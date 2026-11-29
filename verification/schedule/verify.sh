@@ -47,4 +47,4 @@ check TRUE unfenced-finalize Fenced
 check TRUE stale-edit Fenced
 
 cd "$root/backend"
-mise x go@1.26.11 -- go test ./internal/modules/schedule ./internal/interfaces/controllers -run 'Schedule|TestStartAppliesDefaultSessionTTL' -count=1
+mise x go@1.26.11 -- go test ./internal/modules/schedule ./internal/interfaces/controllers -run 'Schedule|TestStartAppliesDefaultSessionTTL|TestTriggerStartBindsSignedIdentity' -count=1
