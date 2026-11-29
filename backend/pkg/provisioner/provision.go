@@ -912,7 +912,7 @@ func (s *Server) restoreSessionState(ctx context.Context, sourceID, cwd string, 
 	statePathID := sourceID
 	stateQuery := ""
 	if strings.HasPrefix(sourceID, "tpl_") {
-		statePathID = strings.TrimSpace(os.Getenv("AGENTAPI_SESSION_ID"))
+		statePathID = sessionControlSessionID()
 		if statePathID == "" {
 			return false, fmt.Errorf("AGENTAPI_SESSION_ID is required to restore a template snapshot")
 		}

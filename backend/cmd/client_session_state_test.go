@@ -27,6 +27,14 @@ func TestUploadVolumeTemplateSnapshotAuthenticatesRuntimeID(t *testing.T) {
 	}
 }
 
+func TestSessionStateRuntimeIDPrefersAllocatedWorkload(t *testing.T) {
+	t.Setenv("AGENTAPI_SESSION_ID", "public-session")
+	t.Setenv("AGENTAPI_ALLOCATED_SESSION_ID", "allocated-workload")
+	if got := sessionStateRuntimeID(); got != "allocated-workload" {
+		t.Fatalf("sessionStateRuntimeID() = %q, want allocated-workload", got)
+	}
+}
+
 func TestBackupSessionStateRejectsCheckpointBeforeRestoreCompletes(t *testing.T) {
 	complete, err := sessionRestoreCompletedInDir(t.TempDir(), "restore-pending-"+t.Name())
 	if err != nil || complete {

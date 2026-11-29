@@ -26,7 +26,7 @@ var scheduleSessionSuspendCmd = &cobra.Command{Use: "schedule-session-suspend", 
 func runScheduleSessionSuspend(_ *cobra.Command, _ []string) error {
 	proxy := strings.TrimRight(os.Getenv("PROVISIONER_PROXY_URL"), "/")
 	token := os.Getenv("PROVISIONER_TOKEN")
-	id := os.Getenv("AGENTAPI_SESSION_ID")
+	id := sessionStateRuntimeID()
 	if proxy == "" || token == "" || id == "" {
 		return fmt.Errorf("PROVISIONER_PROXY_URL, PROVISIONER_TOKEN and AGENTAPI_SESSION_ID are required")
 	}
@@ -51,7 +51,7 @@ func runBackupSessionState(_ *cobra.Command, _ []string) error {
 		proxy = strings.TrimRight(os.Getenv("PROVISIONER_PROXY_URL"), "/")
 	}
 	token := os.Getenv("PROVISIONER_TOKEN")
-	id := os.Getenv("AGENTAPI_SESSION_ID")
+	id := sessionStateRuntimeID()
 	agentType := os.Getenv("AGENTAPI_AGENT_TYPE")
 	if proxy == "" || token == "" || id == "" {
 		return fmt.Errorf("PROVISIONER_PROXY_URL, PROVISIONER_TOKEN and AGENTAPI_SESSION_ID are required")
@@ -128,6 +128,13 @@ func runBackupSessionState(_ *cobra.Command, _ []string) error {
 	return nil
 }
 
+func sessionStateRuntimeID() string {
+	if allocatedID := strings.TrimSpace(os.Getenv("AGENTAPI_ALLOCATED_SESSION_ID")); allocatedID != "" {
+		return allocatedID
+	}
+	return strings.TrimSpace(os.Getenv("AGENTAPI_SESSION_ID"))
+}
+
 func sessionRestoreCompleted(sessionID string) (bool, error) {
 	return sessionRestoreCompletedInDir(os.TempDir(), sessionID)
 }
@@ -160,7 +167,9 @@ func uploadVolumeTemplateSnapshot(proxy, token, runtimeID, snapshotID, path stri
 		return err
 	}
 	req.Header.Set("Content-Type", "application/zstd")
-	resp, err := (&http.Client{Timeout: 10 * time.Minute}).Do(req)
+	// SESSION_STATE_PROXY_URL is an in-cluster control endpoint. Workload HTTP
+	// proxy variables target the local agent and must not intercept snapshots.
+	resp, err := (&http.Client{Timeout: 10 * time.Minute, Transport: &http.Transport{Proxy: nil}}).Do(req)
 	if err != nil {
 		return err
 	}
