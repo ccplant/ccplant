@@ -1635,7 +1635,7 @@ func (c *SessionPoolController) reconcileMissingManagerRunnersInner(ctx context.
 				continue
 			}
 		}
-		retried, e := c.store.RequeueUnstarted(ctx, allocation.SessionID, allocation.RunnerID)
+		retried, e := c.store.RequeueUnstarted(ctx, allocation.SessionID, allocation.RunnerID, allocation.Generation)
 		if errors.Is(e, core.ErrConflict) {
 			continue
 		}

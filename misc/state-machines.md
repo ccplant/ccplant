@@ -1,0 +1,295 @@
+# ステートマシン一覧
+
+この文書は、コード上に明示的または暗黙的に存在するステートマシンを、形式検証へ段階的に移すためのバックログである。
+
+ここでいうステートマシンは、状態によって次に許可される操作や振る舞いが変わるものを指す。HTTP ステータス、単なる表示用フラグ、状態を持たない種別 enum は対象外とする。
+
+## 進め方
+
+各項目を一度にモデル化せず、次の順序で個別に扱う。
+
+1. 実装から状態、イベント、ガード、遷移を抽出する。
+2. 安全性と活性の不変条件を定義する。
+3. TLA+ など、対象に合う検証手段で最小モデルを作る。
+4. 実装のテストケースとモデルのトレースを対応付ける。
+5. 検証済み範囲、抽象化した範囲、未検証範囲をこの文書へ記録する。
+
+優先度は、`P0` が分散競合や重複実行に直結するもの、`P1` が永続リソースのライフサイクル、`P2` が局所的または終端状態中心のものを表す。
+
+## 一覧
+
+| ID | ステートマシン | 主な状態 | 優先度 | 検証状況 |
+|---|---|---|---|---|
+| SM-01 | Session runner allocation | `pending`, `leased`, `claimed`, `running`, `completed`, `failed` | P0 | 検証済み (`verification/session_runner_allocation`) |
+| SM-02 | Session runner | `idle`, `claiming`, `running`, `offline`, `draining` | P0 | 未着手 |
+| SM-03 | Session allocation request | `pending`, `allocating`, `assigned`, `error` | P0 | 未着手 |
+| SM-04 | Session 本体 | `creating`, `starting`, `active`, `running`, `suspending`, `suspended`, `resuming`, `terminating`, `terminated`, `stopped`, `unhealthy`, `error`, `timeout`, `unknown` | P0 | 未着手 |
+| SM-05 | Session route | `templated`, `starting`, `active`, `running`, `suspended`, `resuming`, `terminating`, `delete_failed`, `terminated`, `error` など | P0 | 未着手 |
+| SM-06 | Provision request | `pending`, `claimed`, `provisioning`, `ready`, `error` | P0 | 未着手 |
+| SM-07 | Provisioner server | `pending`, `provisioning`, `ready`, `error` と内部 `phase` | P1 | 未着手 |
+| SM-08 | Native session | `starting/provisioning`, `running`, `terminating`, `stopped`, `error` | P1 | 未着手 |
+| SM-09 | Schedule | `active`, `paused`, `completed` と pending execution | P1 | 未着手 |
+| SM-10 | Codex/Antigravity 認証試行 | `starting`, `waiting_for_user`, `authorized`, `denied`, `failed`, `cancelled` | P1 | 未着手 |
+| SM-11 | Session secret | `registered`, `authorized`, `consumed`, `expired/deleted` | P1 | 未着手 |
+| SM-12 | Storage | `pending`, `ready`, `deleting`, `error` | P1 | 未着手 |
+| SM-13 | Session context template | `preparing`, `ready` | P1 | 未着手 |
+| SM-14 | Notification | `pending`, `delivered`, `failed`, `clicked` | P1 | 未着手 |
+| SM-15 | Webhook 設定 | `active`, `paused` | P2 | 未着手 |
+| SM-16 | Webhook delivery | `processed`, `skipped`, `failed` | P2 | 未着手 |
+| SM-17 | SlackBot 設定／接続 | `active`, `paused` および接続ライフサイクル | P2 | 未着手 |
+| SM-18 | User | `active`, `inactive`, `suspended` | P2 | 未着手 |
+| SM-19 | API token／share／execution token | `valid`, `expired`, `revoked/deleted` | P2 | 未着手 |
+| SM-20 | Storage file tombstone | `present`, `deleted` と revision | P1 | 未着手 |
+| SM-21 | ACP tool call／plan entry | `running`, `success`, `error`, `cancelled` など | P2 | 未着手 |
+| SM-22 | Frontend の作成進捗／SSE 接続 | 作成ステップ、`connecting`, `connected`, `stable`, `running`, `error` | P2 | 未着手 |
+
+## SM-01: Session runner allocation
+
+- 実装: `backend/internal/core/sessionrunner/types.go`, `backend/internal/infrastructure/sessionrunner/lifecycle.go`, `backend/internal/infrastructure/sessionrunner/kv_store.go`
+- 主経路: `pending -> leased -> claimed -> running -> completed`
+- 失敗経路: 処理中状態から `failed`
+- 再試行: `leased/claimed -> pending`、期限切れ lease の再取得
+- 付随状態: `generation`, `lease_id`, `lease_expires_at`, `runner_id`, runtime token
+- 検証候補:
+  - 1つの generation が同時に複数 runner で running にならない。
+  - lease 所有者以外が claim、complete、fail できない。
+  - runtime 接続済み allocation は自動 requeue されない。
+  - 古い generation の通知で新しい allocation が更新されない。
+  - lease 失効後は、障害がなければ再割当可能になる。
+- 検証結果:
+  - TLA+ で runner 2台、lease ID 2個、generation 1〜3の全293状態を検査した。
+  - 遅延した未起動回収が、同じ runner ID に再割当された新しい generation を巻き戻せる不具合を検出した。
+  - `RequeueUnstarted` に generation fence を追加し、モデルと実装回帰テストで修正を確認した。
+  - 再実行コマンドは `verification/session_runner_allocation/verify.sh`。
+
+## SM-02: Session runner
+
+- 実装: `backend/internal/core/sessionrunner/types.go`, `backend/internal/infrastructure/sessionrunner/lifecycle.go`, `backend/internal/interfaces/controllers/session_pool_controller.go`
+- 主経路: `idle -> claiming -> running -> idle`
+- 廃止経路: `idle -> draining`。heartbeat や workload の状態から `offline` も導出される。
+- 検証候補:
+  - `draining` runner が新規 allocation を claim しない。
+  - 1 runner が同時に複数の有効 allocation を所有しない。
+  - allocation の requeue と runner の復帰が不可分、または最終的に整合する。
+  - 遅延した登録イベントが draining tombstone を idle に戻さない。
+
+## SM-03: Session allocation request
+
+- 実装: `backend/internal/core/sessionallocation/types.go`, `backend/internal/infrastructure/services/session_allocator.go`
+- 主経路: `pending -> allocating -> assigned`
+- 失敗経路: `pending/allocating -> error`
+- 検証候補:
+  - 同一要求に複数セッションが割り当てられない。
+  - assigned は割当先 session ID を必ず持つ。
+  - retry と外部 allocator の遅延応答が二重割当を起こさない。
+
+## SM-04: Session 本体
+
+- 実装: `backend/internal/domain/entities/session_status.go`, `backend/internal/infrastructure/services/kubernetes_session.go`, `backend/internal/infrastructure/services/kubernetes_session_manager.go`
+- 正常系: `creating -> starting -> active <-> running`
+- suspend/resume: `active/running -> suspending -> suspended -> resuming -> active/running`
+- 終了系: `* -> terminating -> terminated`
+- 異常系: `stopped`, `unhealthy`, `error`, `timeout`, `unknown`
+- 正規化: `stable` は `active` として扱われる。
+- 検証候補:
+  - terminated から非終端状態へ戻らない。
+  - timestamp の古い status event が新しい状態を上書きしない。
+  - replica、Redis、SSE 購読者が最終的に同じ状態へ収束する。
+  - suspend 中の agent activity と checkpoint の競合で稼働中 session を停止しない。
+
+## SM-05: Session route
+
+- 実装: `backend/internal/usecases/ports/repositories/session_route_repository.go`, `backend/internal/interfaces/controllers/session_controller.go`, `backend/internal/interfaces/controllers/session_pool_controller.go`, `backend/internal/interfaces/controllers/session_route_reconciler.go`
+- 主な経路: 配置時の `starting`、suspend/resume、`terminating -> terminated/delete_failed`、テンプレート化時の `templated`
+- 検証候補:
+  - route と remote session の対応が一意である。
+  - suspended route へ通常の proxy request を転送しない。
+  - delete の成功後に route が復活しない。
+  - session 本体、remote manager、route の状態が最終的に収束する。
+  - status timestamp が逆転したイベントを拒否する。
+
+## SM-06: Provision request
+
+- 実装: `backend/internal/infrastructure/services/provisioner_requests.go`, `backend/internal/infrastructure/services/native_session_manager.go`
+- 主経路: `pending -> claimed -> provisioning -> ready`
+- 失敗経路: `-> error`
+- 再実行: 条件付きで `ready -> pending`
+- 検証候補:
+  - 同一 request を複数 provisioner が同時に claim しない。
+  - claim 所有者以外の status update を受理しない。
+  - ready/error が対応する session 状態へ一度だけ反映される。
+
+## SM-07: Provisioner server
+
+- 実装: `backend/pkg/provisioner/server.go`, `backend/pkg/provisioner/restart.go`, `backend/pkg/provisioner/provision.go`
+- 主経路: `pending -> provisioning -> ready`、失敗時 `-> error`
+- 付随状態: `restart_id`, `phase`, agent process、cancel channel
+- 検証候補:
+  - 同一 restart ID の provisioning が並行実行されない。
+  - 古い worker の完了通知が新しい restart の状態を上書きしない。
+  - ready のとき agent process が利用可能である。
+
+## SM-08: Native session
+
+- 実装: `backend/internal/infrastructure/services/native_session_manager.go`
+- 主経路: `starting/provisioning -> running -> terminating -> stopped`
+- 失敗経路: `-> error`
+- 検証候補:
+  - terminating 後に新しい workload を開始しない。
+  - process、保存状態、proxy route が最終的に一致する。
+  - manager restart 後の復元が終了済み session を再起動しない。
+
+## SM-09: Schedule
+
+- 実装: `backend/internal/modules/schedule/types.go`, `backend/internal/modules/schedule/worker.go`, `backend/internal/modules/schedule/kubernetes_manager.go`
+- 設定状態: `active <-> paused`。one-shot 成功後は `completed`。
+- 実行状態: `PendingExecution` の有無と期限により `idle -> claimed -> completed/expired` を構成する。
+- 検証候補:
+  - 1つの execution ID が複数回実行されない。
+  - paused/completed schedule から新規実行が作られない。
+  - leader 交代や lease 期限切れでも one-shot が重複しない。
+
+## SM-10: Codex/Antigravity 認証試行
+
+- 実装: `backend/pkg/codexauth/types.go`, `backend/internal/interfaces/controllers/codex_device_auth_controller.go`, `backend/internal/interfaces/controllers/antigravity_auth_controller.go`
+- 主経路: `starting -> waiting_for_user -> authorized`
+- 終端状態: `authorized`, `denied`, `failed`, `cancelled`
+- 時間遷移: 非終端状態で TTL を超えると expired 扱い。
+- 検証候補:
+  - 終端状態から別の状態へ遷移しない。
+  - callback token と attempt が正しく対応する。
+  - 遅延 callback がキャンセル済み／期限切れ attempt を authorized にしない。
+
+## SM-11: Session secret
+
+- 実装: `backend/internal/interfaces/controllers/session_secret_controller.go`
+- 暗黙状態: `registered -> authorized -> consumed`、または `expired/deleted`
+- 状態表現: Secret の存在、ラベル、認可情報、消費処理。
+- 検証候補:
+  - secret value は最大1回だけ返される。
+  - session/profile の認可範囲外から取得できない。
+  - consume と reauthorize/delete の競合でも値が再公開されない。
+
+## SM-12: Storage
+
+- 実装: `backend/internal/domain/entities/storage.go`, `backend/internal/infrastructure/repositories/kubernetes_storage_repository.go`, `backend/internal/usecases/storageattachment/resolver.go`
+- 状態: `pending`, `ready`, `deleting`, `error`
+- 検証候補:
+  - ready 以外の storage は session へ attach されない。
+  - deleting 開始後に新しい書き込みや attach を許可しない。
+  - delete と manifest update の競合で削除済み storage が復活しない。
+
+## SM-13: Session context template
+
+- 実装: `backend/internal/domain/entities/session_context_template.go`, `backend/internal/interfaces/controllers/session_context_template_controller.go`
+- 主経路: `preparing -> ready`
+- 連動状態: source route が `templated` になる。
+- 検証候補:
+  - snapshot 完了前に ready にならない。
+  - ready でない template から session を開始できない。
+  - 途中失敗で preparing に永久滞留した項目を識別・回収できる。
+
+## SM-14: Notification
+
+- 実装: `backend/internal/domain/entities/notification.go`
+- 主経路: `pending -> delivered -> clicked`
+- 失敗経路: `pending -> failed`
+- 検証候補:
+  - delivered でない通知が clicked にならない。
+  - failed と delivered/clicked が同時に成立しない。
+  - retry が重複通知を起こさない、または明示した at-least-once 契約を守る。
+
+## SM-15: Webhook 設定
+
+- 実装: `backend/internal/domain/entities/webhook.go`, `backend/internal/modules/webhook/controller.go`
+- 状態: `active <-> paused`
+- 検証候補:
+  - paused webhook はイベントから session を作らない。
+  - pause と受信処理の競合について、許容する線形化点が明確である。
+
+## SM-16: Webhook delivery
+
+- 実装: `backend/internal/domain/entities/webhook.go`, `backend/internal/modules/webhook/launcher.go`
+- 終端状態: `processed`, `skipped`, `failed`
+- 検証候補:
+  - 1 delivery が複数の相反する終端状態を持たない。
+  - 同一 delivery の再送時に session 重複作成の契約を守る。
+
+## SM-17: SlackBot 設定／接続
+
+- 実装: `backend/internal/domain/entities/slackbot.go`, `backend/internal/modules/slackbot/socket_manager.go`, `backend/internal/modules/slackbot/socket_worker.go`
+- 設定状態: `active <-> paused`
+- 暗黙の接続状態: disconnected、connecting、connected、reconnecting、stopped。
+- 検証候補:
+  - bot ごとに有効な socket worker が高々1つである。
+  - paused/deleted bot が再接続しない。
+  - reconnect と設定更新が worker をリークさせない。
+
+## SM-18: User
+
+- 実装: `backend/internal/domain/entities/user.go`, `backend/internal/domain/entities/local_user.go`
+- 状態: `active`, `inactive`, `suspended`
+- 検証候補:
+  - inactive/suspended user に許可されない操作を認証層が拒否する。
+- 復元操作の権限と遷移元が限定される。
+
+## SM-19: API token／share／execution token
+
+- 実装: `backend/internal/domain/entities/api_token.go`, `backend/internal/domain/entities/share.go`, `backend/pkg/executiontoken/execution_token.go`
+- 暗黙状態: `valid -> expired`、`valid -> revoked/deleted`。
+- 状態表現: 期限、永続レコードの存在、失効・削除操作。
+- 検証候補:
+  - 期限切れまたは削除後の credential を受理しない。
+  - clock boundary で判定が一貫する。
+  - revoke と認証中リクエストの線形化点が明確である。
+
+## SM-20: Storage file tombstone
+
+- 実装: `backend/internal/domain/entities/storage.go`
+- 状態: `present <-> deleted`。各更新は単調増加する revision を持つ。
+- 検証候補:
+  - 古い revision が新しい値や tombstone を上書きしない。
+  - stale writer が削除済み file を復活させない。
+  - batch 内の file が同一 revision で原子的に観測される。
+
+## SM-21: ACP tool call／plan entry
+
+- 実装: `backend/pkg/acp/types.go`, `frontend/src/lib/agentapi-proxy-client.ts`, `frontend/src/lib/acp-server-client.ts`
+- Tool call: `running -> success/error/cancelled`
+- Plan entry: `pending -> in_progress -> completed/cancelled`
+- 検証候補:
+  - 終端状態から running へ戻らない。
+  - stream の順序入れ替えで古い update が終端状態を上書きしない。
+
+## SM-22: Frontend の作成進捗／SSE 接続
+
+- 実装: `frontend/src/types/sessionProgress.ts`, `frontend/src/app/components/SessionListView.tsx`, `frontend/src/app/components/AgentAPIChat.tsx`
+- 作成進捗: `creating -> waiting-agent -> sending-message -> completed`、各段階から `failed`。単純版は `creating -> completed/failed`。
+- SSE: `connecting <-> connected`。
+- Agent: `stable <-> running`、失敗時 `error`。
+- 検証候補:
+  - session 切替後に旧 SSE のイベントを新 session へ反映しない。
+  - reconnect で購読や timer が重複しない。
+  - failed/completed の作成処理が途中状態へ戻らない。
+
+## 横断的に検証すべき関係
+
+個別モデルの後、次の組合せを合成して検証する。
+
+1. `SM-01 allocation` と `SM-02 runner`
+2. `SM-03 allocation request` と `SM-01 session runner allocation`
+3. `SM-04 session` と `SM-05 route`
+4. `SM-04 session`、`SM-06 provision request`、`SM-07 provisioner`
+5. `SM-04 session` と `SM-09 schedule`
+6. `SM-04 session`、`SM-05 route`、`SM-11 session secret`
+7. `SM-12 storage` と `SM-20 storage file tombstone`
+
+特に session 状態は、KubernetesSession、Redis、replica 間通知、route、SSE に複製される。個々の遷移だけでなく、timestamp 順序と最終収束を別のモデルとして扱う必要がある。
+
+## 調査上の注意
+
+- `SetStatus(string)` や直接代入が多く、型に現れない遷移が存在する。
+- `stable` と `active`、`restoring` と `resuming`、`stopped` と `terminated` など、層ごとに状態語彙が異なる。
+- enum に存在しても現行経路で生成されない状態がある。
+- 状態を文字列ではなく、レコードの存在、時刻、boolean、ラベルで表現する暗黙状態がある。
+- 形式モデルを作る際は、実装が意図する遷移と、実装が実際に許している遷移を分けて記録する。

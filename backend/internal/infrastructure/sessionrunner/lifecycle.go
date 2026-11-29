@@ -83,10 +83,10 @@ func (s *Store) changeRunnerStatus(ctx context.Context, id string, from, to core
 
 // Requeue only allocations whose runtime never connected. CAS arbitrates with
 // MarkStarted, so a runtime that has started is never automatically duplicated.
-func (s *Store) RequeueUnstarted(ctx context.Context, id, runnerID string) (*core.Allocation, error) {
+func (s *Store) RequeueUnstarted(ctx context.Context, id, runnerID string, generation int64) (*core.Allocation, error) {
 	var a core.Allocation
 	err := s.mutate(ctx, allocationName(id), &a, func() error {
-		if a.RunnerID != runnerID || (a.Status != core.AllocationLeased && a.Status != core.AllocationClaimed) {
+		if a.RunnerID != runnerID || a.Generation != generation || (a.Status != core.AllocationLeased && a.Status != core.AllocationClaimed) {
 			return core.ErrConflict
 		}
 		token, err := randomToken(32)
