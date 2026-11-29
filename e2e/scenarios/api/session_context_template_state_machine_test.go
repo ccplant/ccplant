@@ -24,7 +24,7 @@ func TestSessionContextTemplateStateMachine(t *testing.T) {
 	}
 	c := client(t)
 	marker := "sm13-" + apitest.UniqueName()
-	agentType := envOrDefault("E2E_PARAM_AGENT_TYPE", "pi")
+	agentType := envOrDefault("E2E_PARAM_AGENT_TYPE", "codex-acp")
 	start := func(workspaceID string) string {
 		body := map[string]any{
 			"scope": "user", "tags": map[string]string{"e2e_run": marker},

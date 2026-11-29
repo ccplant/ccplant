@@ -129,7 +129,7 @@ scenarios:
     package: ./scenarios/api
     test: TestSessionLifecycleStateMachine
     timeout: 14m
-    capabilities: [external-session-manager, volume-session-persistence]
+    capabilities: [external-session-manager, volume-session-persistence, billable-agent]
     parameters:
       live_session: true
       agent_type: codex-acp
@@ -144,7 +144,7 @@ scenarios:
     parameters:
       live_session: true
       pool: ""
-      agent_type: pi
+      agent_type: codex-acp
   - id: api.session.native-state-machine
     category: session
     description: Native manager の終了中に再起動し、プロセス、保存状態、proxy route が消失することを確認する
