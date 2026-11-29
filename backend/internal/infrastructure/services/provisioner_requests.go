@@ -14,6 +14,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/util/retry"
 
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
 )
@@ -189,14 +190,14 @@ func (m *KubernetesSessionManager) CreateProvisionRequest(ctx context.Context, s
 		Status:    "pending",
 		UpdatedAt: time.Now().UTC(),
 	}
-	return m.saveProvisionRequest(ctx, req)
+	return m.createProvisionRequest(ctx, req)
 }
 
 func (m *KubernetesSessionManager) CreateProvisionRequestFromSettings(ctx context.Context, sessionID string, settings *sessionsettings.SessionSettings) error {
 	if settings == nil {
 		return fmt.Errorf("session %s has no provision settings", sessionID)
 	}
-	return m.saveProvisionRequest(ctx, &ProvisionRequest{
+	return m.createProvisionRequest(ctx, &ProvisionRequest{
 		RequestID: fmt.Sprintf("%s-provision-1", sessionID),
 		SessionID: sessionID,
 		Type:      provisionRequestType,
@@ -206,168 +207,222 @@ func (m *KubernetesSessionManager) CreateProvisionRequestFromSettings(ctx contex
 	})
 }
 
+func (p *ProvisionRequest) claimableBy(pod string) bool {
+	return pod != "" && p.Status == "pending" && (p.ClaimedBy == "" || p.ClaimedBy == pod)
+}
+
+func (p *ProvisionRequest) claim(pod string) {
+	p.Status = "claimed"
+	p.ClaimedBy = pod
+	p.UpdatedAt = time.Now().UTC()
+}
+
+// advance returns false for an acknowledged retry. Session effects belong to
+// the caller that commits the transition.
+func (p *ProvisionRequest) advance(id string, update ProvisionRequestStatusUpdate) (bool, error) {
+	if p.RequestID != id {
+		return false, fmt.Errorf("provision request id mismatch")
+	}
+	if update.PodName == "" || p.ClaimedBy != update.PodName {
+		return false, fmt.Errorf("provision status update must come from the claim owner")
+	}
+	switch update.Status {
+	case "provisioning", "ready", "error":
+	default:
+		return false, fmt.Errorf("invalid provision status %q", update.Status)
+	}
+	if p.Status == update.Status {
+		return false, nil
+	}
+	if p.Status != "claimed" && p.Status != "provisioning" {
+		return false, fmt.Errorf("cannot update provision request from %q to %q", p.Status, update.Status)
+	}
+	p.Status = update.Status
+	p.Message = update.Message
+	p.ErrorCode = update.ErrorCode
+	p.UpdatedAt = time.Now().UTC()
+	return true, nil
+}
+
 func (m *KubernetesSessionManager) ConnectProvisioner(ctx context.Context, req ProvisionerConnectRequest) error {
-	provisionReq, err := m.getProvisionRequest(ctx, req.SessionID)
-	if err != nil {
-		return err
-	}
-	// A ready request belongs to the previous Pod instance. Requeue it so a
-	// replacement provisioner receives the full in-memory settings again,
-	// including broker bootstrap credentials that are deliberately absent from
-	// the settings Secret mounted into the Pod.
-	if provisionReq.Status == "ready" {
-		provisionReq.Status = "pending"
-		provisionReq.Message = ""
-		provisionReq.ErrorCode = ""
-	}
-	provisionReq.ClaimedBy = req.PodName
-	provisionReq.UpdatedAt = time.Now().UTC()
-	return m.saveProvisionRequest(ctx, provisionReq)
+	_, err := m.mutateProvisionRequest(ctx, req.SessionID, func(p *ProvisionRequest) (bool, error) {
+		// Replacement Pods need the original settings and bootstrap credentials.
+		if req.PodName == "" || p.Status != "ready" || p.ClaimedBy == req.PodName {
+			return false, nil
+		}
+		var generation [16]byte
+		if _, err := rand.Read(generation[:]); err != nil {
+			return false, err
+		}
+		p.RequestID = fmt.Sprintf("%s-provision-%x", p.SessionID, generation)
+		p.Status = "pending"
+		p.ClaimedBy = req.PodName
+		p.Message = ""
+		p.ErrorCode = ""
+		p.UpdatedAt = time.Now().UTC()
+		return true, nil
+	})
+	return err
 }
 
 func (m *KubernetesSessionManager) ClaimProvisionRequest(ctx context.Context, sessionID, podName string) (*ProvisionRequest, bool, error) {
-	provisionReq, err := m.getProvisionRequest(ctx, sessionID)
-	if err != nil {
-		if apierrors.IsNotFound(err) {
-			return nil, false, nil
+	claimed, err := m.mutateProvisionRequest(ctx, sessionID, func(p *ProvisionRequest) (bool, error) {
+		if !p.claimableBy(podName) {
+			return false, nil
 		}
-		return nil, false, err
-	}
-	if provisionReq.Status == "ready" {
+		p.claim(podName)
+		return true, nil
+	})
+	if apierrors.IsNotFound(err) {
 		return nil, false, nil
 	}
-	provisionReq.Status = "claimed"
-	provisionReq.ClaimedBy = podName
-	provisionReq.UpdatedAt = time.Now().UTC()
-	if err := m.saveProvisionRequest(ctx, provisionReq); err != nil {
-		return nil, false, err
-	}
-	return provisionReq, true, nil
+	return claimed, claimed != nil, err
 }
 
 func (m *KubernetesSessionManager) UpdateProvisionRequestStatus(ctx context.Context, sessionID, requestID string, req ProvisionRequestStatusUpdate) error {
-	provisionReq, err := m.getProvisionRequest(ctx, sessionID)
-	if err != nil {
-		return err
-	}
-	if provisionReq.RequestID != requestID {
-		return fmt.Errorf("provision request id mismatch: got %s, want %s", requestID, provisionReq.RequestID)
-	}
-	provisionReq.Status = req.Status
-	provisionReq.Message = req.Message
-	provisionReq.ErrorCode = req.ErrorCode
-	if req.PodName != "" {
-		provisionReq.ClaimedBy = req.PodName
-	}
-	provisionReq.UpdatedAt = time.Now().UTC()
-	if err := m.saveProvisionRequest(ctx, provisionReq); err != nil {
+	applied, err := m.mutateProvisionRequest(ctx, sessionID, func(p *ProvisionRequest) (bool, error) {
+		return p.advance(requestID, req)
+	})
+	if err != nil || applied == nil {
 		return err
 	}
 	m.invalidateSessionListCache("provision request status update")
 
-	if sess := m.GetSession(sessionID); sess != nil {
-		if ks, ok := sess.(*KubernetesSession); ok {
-			switch req.Status {
-			case "provisioning":
-				ks.SetStatus("starting")
-			case "ready":
-				ks.SetStatusMessage("")
-				ks.SetErrorCode("")
-				if ks.Status() != "running" {
-					ks.SetStatus("active")
-				}
-			case "error":
-				ks.SetStatusMessage(req.Message)
-				ks.SetErrorCode(req.ErrorCode)
-				ks.SetStatus("error")
-				if req.ErrorCode == "codex_auth_required" {
-					go m.notifyCodexAuthRequired(ks)
-				}
-			}
+	if sess, ok := m.GetSession(sessionID).(*KubernetesSession); ok {
+		sess.applyProvisionRequestStatus(applied)
+		if applied.Status == "error" && applied.ErrorCode == "codex_auth_required" {
+			go m.notifyCodexAuthRequired(sess)
 		}
 	}
 	return nil
 }
 
-func (m *KubernetesSessionManager) waitForPullProvisioner(ctx context.Context, session *KubernetesSession) error {
+// A report and an asynchronous observer can both see the same committed
+// result. Apply it only once to this session and ignore older projections.
+func (s *KubernetesSession) applyProvisionRequestStatus(p *ProvisionRequest) {
+	s.provisionStatusMu.Lock()
+	defer s.provisionStatusMu.Unlock()
+	if !p.UpdatedAt.After(s.provisionStatusAt) {
+		return
+	}
+	s.provisionStatusAt = p.UpdatedAt
+	switch p.Status {
+	case "provisioning":
+		s.SetStatus("starting")
+	case "ready":
+		s.SetStatusMessage("")
+		s.SetErrorCode("")
+		if s.Status() != "running" {
+			s.SetStatus("active")
+		}
+	case "error":
+		s.SetStatusMessage(p.Message)
+		s.SetErrorCode(p.ErrorCode)
+		s.SetStatus("error")
+	}
+}
+
+func (s *KubernetesSession) setStartingBeforeProvision() {
+	s.provisionStatusMu.Lock()
+	defer s.provisionStatusMu.Unlock()
+	if s.provisionStatusAt.IsZero() {
+		s.SetStatus("starting")
+	}
+}
+
+func (m *KubernetesSessionManager) waitForPullProvisioner(ctx context.Context, session *KubernetesSession) bool {
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 
 	for {
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("context cancelled while waiting for pull provisioner")
+			return false
 		case <-ticker.C:
-			provisionReq, err := m.getProvisionRequest(ctx, session.id)
+			p, err := m.getProvisionRequest(ctx, session.id)
 			if err != nil {
 				log.Printf("[K8S_SESSION] Failed to read provision request for session %s: %v", session.id, err)
 				continue
 			}
-			switch provisionReq.Status {
-			case "ready":
-				return nil
-			case "error":
-				return fmt.Errorf("provisioner reported error: %s", provisionReq.Message)
+			switch p.Status {
+			case "ready", "error":
+				session.applyProvisionRequestStatus(p)
+				return p.Status == "ready"
 			default:
-				log.Printf("[K8S_SESSION] Pull provisioner status for session %s: %s", session.id, provisionReq.Status)
+				log.Printf("[K8S_SESSION] Pull provisioner status for session %s: %s", session.id, p.Status)
 			}
 		}
 	}
 }
 
 func (m *KubernetesSessionManager) getProvisionRequest(ctx context.Context, sessionID string) (*ProvisionRequest, error) {
-	sec, err := m.client.CoreV1().Secrets(m.namespace).Get(ctx, provisionRequestSecretName(sessionID), metav1.GetOptions{})
-	if err != nil {
-		return nil, err
-	}
-	data := sec.Data["request.json"]
-	if len(data) == 0 {
-		return nil, fmt.Errorf("provision request secret %s has no request.json", sec.Name)
-	}
-	var req ProvisionRequest
-	if err := json.Unmarshal(data, &req); err != nil {
-		return nil, fmt.Errorf("decode provision request: %w", err)
-	}
-	return &req, nil
+	p, _, err := m.readProvisionRequest(ctx, sessionID)
+	return p, err
 }
 
-func (m *KubernetesSessionManager) saveProvisionRequest(ctx context.Context, req *ProvisionRequest) error {
+func (m *KubernetesSessionManager) readProvisionRequest(ctx context.Context, sessionID string) (*ProvisionRequest, *corev1.Secret, error) {
+	sec, err := m.client.CoreV1().Secrets(m.namespace).Get(ctx, provisionRequestSecretName(sessionID), metav1.GetOptions{})
+	if err != nil {
+		return nil, nil, err
+	}
+	var req ProvisionRequest
+	if err := json.Unmarshal(sec.Data["request.json"], &req); err != nil {
+		return nil, nil, fmt.Errorf("decode provision request: %w", err)
+	}
+	return &req, sec, nil
+}
+
+func (m *KubernetesSessionManager) mutateProvisionRequest(ctx context.Context, sessionID string, change func(*ProvisionRequest) (bool, error)) (*ProvisionRequest, error) {
+	var committed *ProvisionRequest
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		p, sec, err := m.readProvisionRequest(ctx, sessionID)
+		if err != nil {
+			return err
+		}
+		previous := p.UpdatedAt
+		changed, err := change(p)
+		if err != nil || !changed {
+			return err
+		}
+		if !p.UpdatedAt.After(previous) {
+			p.UpdatedAt = previous.Add(time.Nanosecond)
+		}
+		data, err := json.Marshal(p)
+		if err != nil {
+			return fmt.Errorf("encode provision request: %w", err)
+		}
+		// The Secret retains the resourceVersion read with the request. A
+		// concurrent update forces us to reread and re-evaluate the transition.
+		sec.Data["request.json"] = data
+		if _, err := m.client.CoreV1().Secrets(m.namespace).Update(ctx, sec, metav1.UpdateOptions{}); err != nil {
+			return err
+		}
+		committed = p
+		return nil
+	})
+	return committed, err
+}
+
+func (m *KubernetesSessionManager) createProvisionRequest(ctx context.Context, req *ProvisionRequest) error {
 	data, err := json.Marshal(req)
 	if err != nil {
 		return fmt.Errorf("encode provision request: %w", err)
 	}
-	name := provisionRequestSecretName(req.SessionID)
-	labels := map[string]string{
-		"app.kubernetes.io/managed-by":     "agentapi-proxy",
-		"agentapi.proxy/session-id":        req.SessionID,
-		"agentapi.proxy/provision-request": "true",
-	}
-	ownerReferences := m.sessionServiceOwnerReferences(ctx, req.SessionID)
-	sec, err := m.client.CoreV1().Secrets(m.namespace).Get(ctx, name, metav1.GetOptions{})
-	if apierrors.IsNotFound(err) {
-		sec = &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:            name,
-				Namespace:       m.namespace,
-				Labels:          labels,
-				OwnerReferences: ownerReferences,
+	secret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      provisionRequestSecretName(req.SessionID),
+			Namespace: m.namespace,
+			Labels: map[string]string{
+				"app.kubernetes.io/managed-by":     "agentapi-proxy",
+				"agentapi.proxy/session-id":        req.SessionID,
+				"agentapi.proxy/provision-request": "true",
 			},
-			Type: corev1.SecretTypeOpaque,
-			Data: map[string][]byte{"request.json": data},
-		}
-		_, err = m.client.CoreV1().Secrets(m.namespace).Create(ctx, sec, metav1.CreateOptions{})
-		return err
+			OwnerReferences: m.sessionServiceOwnerReferences(ctx, req.SessionID),
+		},
+		Type: corev1.SecretTypeOpaque,
+		Data: map[string][]byte{"request.json": data},
 	}
-	if err != nil {
-		return err
-	}
-	sec.Labels = labels
-	sec.OwnerReferences = ownerReferences
-	if sec.Data == nil {
-		sec.Data = make(map[string][]byte)
-	}
-	sec.Data["request.json"] = data
-	_, err = m.client.CoreV1().Secrets(m.namespace).Update(ctx, sec, metav1.UpdateOptions{})
+	_, err = m.client.CoreV1().Secrets(m.namespace).Create(ctx, secret, metav1.CreateOptions{})
 	return err
 }
 

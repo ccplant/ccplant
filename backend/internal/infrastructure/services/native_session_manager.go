@@ -341,8 +341,6 @@ func (m *NativeSessionManager) ConnectProvisioner(_ context.Context, req Provisi
 	if p == nil {
 		return fmt.Errorf("provision request for session %s not found", req.SessionID)
 	}
-	p.ClaimedBy = req.PodName
-	p.UpdatedAt = time.Now().UTC()
 	return nil
 }
 
@@ -353,12 +351,10 @@ func (m *NativeSessionManager) ClaimProvisionRequest(_ context.Context, sessionI
 	if p == nil {
 		return nil, false, nil
 	}
-	if p.Status == "ready" || p.Status == "claimed" || p.Status == "provisioning" {
+	if !p.claimableBy(podName) {
 		return nil, false, nil
 	}
-	p.Status = "claimed"
-	p.ClaimedBy = podName
-	p.UpdatedAt = time.Now().UTC()
+	p.claim(podName)
 	copyReq := *p
 	return &copyReq, true, nil
 }
@@ -370,12 +366,9 @@ func (m *NativeSessionManager) UpdateProvisionRequestStatus(_ context.Context, s
 	if p == nil {
 		return fmt.Errorf("provision request for session %s not found", sessionID)
 	}
-	if p.RequestID != requestID {
-		return fmt.Errorf("provision request id mismatch")
-	}
-	p.Status, p.Message, p.UpdatedAt = update.Status, update.Message, time.Now().UTC()
-	if update.PodName != "" {
-		p.ClaimedBy = update.PodName
+	changed, err := p.advance(requestID, update)
+	if err != nil || !changed {
+		return err
 	}
 	if s := m.sessions[sessionID]; s != nil {
 		s.mu.Lock()

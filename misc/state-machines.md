@@ -25,7 +25,7 @@
 | SM-03 | Session allocation request | `pending`, `allocating`, `assigned`, `error` | P0 | 実装済み (`verification/session_allocation_request`) |
 | SM-04 | Session 本体 | `creating`, `starting`, `active`, `running`, `suspending`, `suspended`, `resuming`, `terminating`, `terminated`, `stopped`, `unhealthy`, `error`, `timeout`, `unknown` | P0 | 未着手 |
 | SM-05 | Session route | `templated`, `starting`, `active`, `running`, `suspended`, `resuming`, `terminating`, `delete_failed`, `terminated`, `error` など | P0 | 未着手 |
-| SM-06 | Provision request | `pending`, `claimed`, `provisioning`, `ready`, `error` | P0 | 未着手 |
+| SM-06 | Provision request | `pending`, `claimed`, `provisioning`, `ready`, `error` | P0 | 実装済み (`verification/provision_request`) |
 | SM-07 | Provisioner server | `pending`, `provisioning`, `ready`, `error` と内部 `phase` | P1 | 未着手 |
 | SM-08 | Native session | `starting/provisioning`, `running`, `terminating`, `stopped`, `error` | P1 | 未着手 |
 | SM-09 | Schedule | `active`, `paused`, `completed` と pending execution | P1 | 未着手 |
@@ -126,10 +126,10 @@
 - 主経路: `pending -> claimed -> provisioning -> ready`
 - 失敗経路: `-> error`
 - 再実行: 条件付きで `ready -> pending`
-- 検証候補:
-  - 同一 request を複数 provisioner が同時に claim しない。
-  - claim 所有者以外の status update を受理しない。
-  - ready/error が対応する session 状態へ一度だけ反映される。
+- 形式検証: `verification/provision_request/verify.sh`。Kubernetes は Secret の resourceVersion による競合、Native は mutex による直列化をモデル化する。
+- 検証範囲: 1 request、2 provisioner、最大 2 世代。排他的 claim、所有者だけの status 更新、世代ごとの ready/error の一度の確定と、同一セッションオブジェクトへの重複反映防止、異なる Pod の connect による Kubernetes のみの ready 再キュー。
+- モデルの前提: 対応 session が存在し、確定した結果をハンドラか監視処理が反映する。後続世代が先に反映された場合は古い反映を破棄する。Manager 停止後の復旧、レプリカ間の伝播、Pod 認証、セッション側の独立した状態遷移は対象外。
+- 回帰検証: Go の競合・再送テストと専用 E2E `api.session.provision-request-state-machine`。
 
 ## SM-07: Provisioner server
 

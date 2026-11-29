@@ -35,6 +35,9 @@ type KubernetesSession struct {
 	provisionSettings *sessionsettings.SessionSettings // Settings used for provisioning (stored after successful provisioning)
 	isStock           bool                             // Whether this is a pre-warmed stock session
 
+	provisionStatusMu sync.Mutex
+	provisionStatusAt time.Time
+
 	deploymentWatcherActive  atomic.Bool
 	agentStatusWatcherActive atomic.Bool
 
