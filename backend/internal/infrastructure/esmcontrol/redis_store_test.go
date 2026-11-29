@@ -51,6 +51,22 @@ func TestRedisStoreWaitingReadsDoNotStarveFrameWrites(t *testing.T) {
 	require.NoError(t, <-readDone)
 }
 
+func TestRedisStoreWaitingReadsUseBoundedPollingRate(t *testing.T) {
+	store, server := newTestRedisStore(t)
+	ctx := context.Background()
+
+	// Warm the Redis connection so handshake commands are excluded from the
+	// count. A 600 ms wait should issue only the initial read and reads near the
+	// 250 ms and 500 ms boundaries, plus the final deadline check.
+	_, err := store.ReadFrames(ctx, "warmup-request", "0-0", 0, 1)
+	require.NoError(t, err)
+	before := server.CommandCount()
+
+	_, err = store.ReadFrames(ctx, "waiting-request", "0-0", 600*time.Millisecond, 1)
+	require.NoError(t, err)
+	require.LessOrEqual(t, server.CommandCount()-before, 4)
+}
+
 func TestRedisStoreConcurrentManagerTouches(t *testing.T) {
 	store, _ := newTestRedisStore(t)
 	ctx := context.Background()

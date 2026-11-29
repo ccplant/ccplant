@@ -279,7 +279,11 @@ func TestNativeProvisionRequestPullLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.provisionRequests["session-1"] = &ProvisionRequest{RequestID: "request-1", SessionID: "session-1", Status: "pending"}
-	m.sessions["session-1"] = &NativeSession{id: "session-1", request: &entities.RunServerRequest{}, rootDir: t.TempDir(), status: "starting"}
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "runtime"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	m.sessions["session-1"] = &NativeSession{id: "session-1", request: &entities.RunServerRequest{}, rootDir: root, status: "starting"}
 	if err := m.ConnectProvisioner(context.Background(), ProvisionerConnectRequest{SessionID: "session-1", PodName: "native-worker"}); err != nil {
 		t.Fatal(err)
 	}
@@ -372,5 +376,29 @@ func TestNativeSessionManagerDeleteRemovesReadOnlyDirectories(t *testing.T) {
 	}
 	if _, err := os.Stat(root); !os.IsNotExist(err) {
 		t.Fatalf("read-only session state remains: %v", err)
+	}
+}
+
+func TestNativeSessionManagerRejectsDelayedCreateAfterDeleteAndRestart(t *testing.T) {
+	dir := t.TempDir()
+	newManager := func() *NativeSessionManager {
+		t.Helper()
+		manager, err := NewNativeSessionManager(dir, "http://127.0.0.1:8080", "token", "", "/bin/true", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return manager
+	}
+	manager := newManager()
+	if err := manager.DeleteSession("delayed-runner"); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range []*NativeSessionManager{manager, newManager()} {
+		if _, err := m.CreateSessionDirect(context.Background(), "delayed-runner", &entities.RunServerRequest{}, nil); err == nil {
+			t.Fatal("delayed create was accepted for a deleted runner")
+		}
+		if _, ok, err := m.ClaimProvisionRequest(context.Background(), "delayed-runner", "worker"); ok || err != nil {
+			t.Fatalf("claim ok=%v err=%v", ok, err)
+		}
 	}
 }
