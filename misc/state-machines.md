@@ -28,7 +28,7 @@
 | SM-06 | Provision request | `pending`, `claimed`, `provisioning`, `ready`, `error` | P0 | 実装済み (`verification/provision_request`) |
 | SM-07 | Provisioner server | `pending`, `provisioning`, `ready`, `error` と内部 `phase` | P1 | 未着手 |
 | SM-08 | Native session | `starting/provisioning`, `running`, `terminating`, `stopped`, `error` | P1 | 未着手 |
-| SM-09 | Schedule | `active`, `paused`, `completed` と pending execution | P1 | 未着手 |
+| SM-09 | Schedule | `active`, `paused`, `completed` と pending execution | P1 | 実装済み (`verification/schedule`) |
 | SM-10 | Codex/Antigravity 認証試行 | `starting`, `waiting_for_user`, `authorized`, `denied`, `failed`, `cancelled` | P1 | 未着手 |
 | SM-11 | Session secret | `registered`, `authorized`, `consumed`, `expired/deleted` | P1 | 未着手 |
 | SM-12 | Storage | `pending`, `ready`, `deleting`, `error` | P1 | 未着手 |
@@ -150,13 +150,11 @@
 
 ## SM-09: Schedule
 
-- 実装: `backend/internal/modules/schedule/types.go`, `backend/internal/modules/schedule/worker.go`, `backend/internal/modules/schedule/kubernetes_manager.go`
-- 設定状態: `active <-> paused`。one-shot 成功後は `completed`。
-- 実行状態: `PendingExecution` の有無と期限により `idle -> claimed -> completed/expired` を構成する。
-- 検証候補:
-  - 1つの execution ID が複数回実行されない。
-  - paused/completed schedule から新規実行が作られない。
-  - leader 交代や lease 期限切れでも one-shot が重複しない。
+- 実装: `backend/internal/modules/schedule/kubernetes_manager.go` の claim・開始・確定、`handlers.go` の手動起動、`SessionController.StartSession` の dispatch guard。
+- 設定状態: `active <-> paused`。開始を許可した one-shot は結果が不明でも `completed` となる。
+- 実行状態: `PendingExecution` の同じ ID を lease 期限切れ後も保持する。開始前の claim は引き継げる。開始許可を消費済みの claim は結果の確定だけを行う。
+- 不変条件: execution ID ごとの dispatch・履歴は各一回まで。停止中・完了後の新規起動を拒否し、古い lease と古い設定スナップショットによる更新も拒否する。
+- 検証: `verification/schedule/verify.sh` の TLC と変異検査、`api.integration.schedule-state-machine` の専用 E2E。
 
 ## SM-10: Codex/Antigravity 認証試行
 
