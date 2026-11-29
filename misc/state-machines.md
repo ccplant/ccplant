@@ -21,7 +21,7 @@
 | ID | ステートマシン | 主な状態 | 優先度 | 検証状況 |
 |---|---|---|---|---|
 | SM-01 | Session runner allocation | `pending`, `leased`, `claimed`, `running`, `completed`, `failed` | P0 | 実装済み (`verification/session_runner_allocation`) |
-| SM-02 | Session runner | `idle`, `claiming`, `running`, `offline`, `draining` | P0 | 未着手 |
+| SM-02 | Session runner | `idle`, `claiming`, `running`, `offline`, `draining` | P0 | 実装済み (`verification/session_runner_lifecycle`) |
 | SM-03 | Session allocation request | `pending`, `allocating`, `assigned`, `error` | P0 | 未着手 |
 | SM-04 | Session 本体 | `creating`, `starting`, `active`, `running`, `suspending`, `suspended`, `resuming`, `terminating`, `terminated`, `stopped`, `unhealthy`, `error`, `timeout`, `unknown` | P0 | 未着手 |
 | SM-05 | Session route | `templated`, `starting`, `active`, `running`, `suspended`, `resuming`, `terminating`, `delete_failed`, `terminated`, `error` など | P0 | 未着手 |
@@ -72,6 +72,12 @@
   - 1 runner が同時に複数の有効 allocation を所有しない。
   - allocation の requeue と runner の復帰が不可分、または最終的に整合する。
   - 遅延した登録イベントが draining tombstone を idle に戻さない。
+- 検証結果:
+  - TLA+ で runner 1台、allocation 2件について claim、acknowledge、runtime start、開始前回収、retire、遅延登録の全9到達状態を検査した。
+  - runner が同時に複数allocationを所有しないこと、draining中に所有・claimしないこと、retire tombstoneが遅延登録で解除されないことを確認した。
+  - runner statusのCASを外すmutationで既存競合テストが失敗し、ガードを復元すると通過することを確認した。
+  - 現行実装に新たな不具合は検出されなかった。
+  - 再実行コマンドは `verification/session_runner_lifecycle/verify.sh`。
 
 ## SM-03: Session allocation request
 
