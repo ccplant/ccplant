@@ -70,6 +70,14 @@ scenarios:
     test: TestSessionAllocationRequestStateMachine
     timeout: 2m
     capabilities: [session-manager-private-api]
+  - id: api.session.provisioner-server-state-machine
+    category: session
+    description: Provisioner の restart ID 排他、旧プロセスの停止、ready 後の Unix socket 到達性を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestProvisionerServerStateMachine
+    timeout: 5m
+    capabilities: [kubernetes-provisioner-server-fixture]
   - id: api.session.provision-request-state-machine
     category: session
     description: Provision requestの排他的claim、所有者検証、終端反映、置換Podによる再キューを確認する
@@ -125,6 +133,16 @@ scenarios:
     parameters:
       live_session: true
       agent_type: codex-acp
+  - id: api.session.native-state-machine
+    category: session
+    description: Native manager の終了中に再起動し、プロセス、保存状態、proxy route が消失することを確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestNativeSessionStateMachine
+    timeout: 3m
+    capabilities: [native-session-manager]
+    parameters:
+      live_session: true
   - id: api.session.route-state-machine
     category: session
     description: 外部 Session Manager の route が一意であり、suspend 中の通常リクエストを転送せず、resume 後に同じ ID へ収束し、delete 後も消失する
@@ -213,6 +231,17 @@ scenarios:
     package: ./scenarios/api
     test: TestScheduleLifecycle
     timeout: 3m
+  - id: api.integration.schedule-state-machine
+    category: integration
+    description: 期限到来済みでも停止中は発火せず、再開後に one-shot が一度だけ完了して再実行を拒否する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestScheduleStateMachine
+    timeout: 10m
+    capabilities: [external-session-manager]
+    parameters:
+      live_session: true
+      pool: ""
   - id: api.integration.invalid-schedule
     category: integration
     description: 不正なcron式のスケジュールを拒否する

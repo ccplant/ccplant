@@ -333,6 +333,9 @@ func (h *Handlers) ProxySession(c echo.Context) error {
 	target = sessionProxyTarget(target, suffix)
 
 	proxy := httputil.NewSingleHostReverseProxy(target)
+	if runtime, ok := session.(interface{ RuntimeProxyTransport() http.RoundTripper }); ok {
+		proxy.Transport = runtime.RuntimeProxyTransport()
+	}
 	proxy.FlushInterval = -1
 	originalDirector := proxy.Director
 	proxy.Director = func(req *http.Request) {

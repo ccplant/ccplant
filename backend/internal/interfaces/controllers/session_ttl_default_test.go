@@ -1,14 +1,19 @@
 package controllers
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
+
+	"k8s.io/client-go/kubernetes/fake"
 
 	"github.com/labstack/echo/v4"
 	"github.com/stretchr/testify/require"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	schedulemodule "github.com/takutakahashi/agentapi-proxy/internal/modules/schedule"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	sessionuc "github.com/takutakahashi/agentapi-proxy/internal/usecases/session"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
@@ -20,6 +25,12 @@ type sessionTTLDefaultManager struct{ triggerIdentityManager }
 func (sessionTTLDefaultManager) ListSessions(entities.SessionFilter) []entities.Session { return nil }
 
 func (m sessionTTLDefaultManager) GetSessionManager() repositories.SessionManager { return m }
+
+type allowScheduleStart struct{ schedulemodule.Manager }
+
+func (allowScheduleStart) BeginClaim(context.Context, string, string, string, int64) error {
+	return nil
+}
 
 func TestStartAppliesDefaultSessionTTL(t *testing.T) {
 	schedule := &executiontoken.ExecutionClaims{ScheduleID: "schedule"}
@@ -63,7 +74,7 @@ func TestStartAppliesDefaultSessionTTL(t *testing.T) {
 			}
 			c.Set("authz_context", &auth.AuthorizationContext{User: entities.NewUser("owner", entities.UserTypeRegular, "owner"), PersonalScope: auth.PersonalScopeAuth{UserID: "owner", CanCreate: true}})
 			creator := &triggerIdentityCreator{}
-			controller := NewSessionController(sessionTTLDefaultManager{}, creator, tc.options...)
+			controller := NewSessionController(sessionTTLDefaultManager{}, creator, append(append([]SessionControllerOption{}, tc.options...), WithScheduleExecutionManager(allowScheduleStart{}))...)
 			require.NoError(t, controller.StartSession(c))
 			require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
 			require.Equal(t, tc.want, sessionuc.ResolveSessionTTL(creator.request.Params))
@@ -83,4 +94,44 @@ func TestApplySessionTTLDefault(t *testing.T) {
 	fromProfile := entities.StartRequest{Params: &entities.SessionParams{SessionTTL: "48h"}}
 	applySessionTTLDefault(&fromProfile, "24h", false)
 	require.Equal(t, "48h", fromProfile.Params.SessionTTL)
+}
+
+func TestScheduledStartRejectsReplayBeforeCreatingAnotherSession(t *testing.T) {
+	ctx := context.Background()
+	manager := schedulemodule.NewKubernetesManager(fake.NewSimpleClientset(), "default")
+	now := time.Now()
+	require.NoError(t, manager.Create(ctx, &schedulemodule.Schedule{
+		ID: "one-shot", Name: "One shot", UserID: "owner", Status: schedulemodule.ScheduleStatusActive,
+		ScheduledAt: &now, NextExecutionAt: &now,
+	}))
+	claimed, err := manager.ClaimDueSchedules(ctx, now, schedulemodule.ExecutionLeaseDuration)
+	require.NoError(t, err)
+	require.Len(t, claimed, 1)
+	pending := claimed[0].PendingExecution
+	claims := executiontoken.ExecutionClaims{
+		ScheduleID: "one-shot", SessionID: pending.SessionID, UserID: "owner",
+		Scope: entities.ScopeUser, ExecutionID: pending.ExecutionID, ExpiresAt: pending.ExpiresAt.Unix(),
+	}
+
+	start := func(creator *triggerIdentityCreator) error {
+		req := httptest.NewRequest(http.MethodPost, "/start", strings.NewReader("{}"))
+		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+		c := echo.New().NewContext(req, httptest.NewRecorder())
+		c.Set("trigger_execution_claims", claims)
+		c.Set("authz_context", &auth.AuthorizationContext{
+			User:          entities.NewUser("owner", entities.UserTypeRegular, "owner"),
+			PersonalScope: auth.PersonalScopeAuth{UserID: "owner", CanCreate: true},
+		})
+		controller := NewSessionController(sessionTTLDefaultManager{}, creator, WithScheduleExecutionManager(manager))
+		return controller.StartSession(c)
+	}
+	first := &triggerIdentityCreator{}
+	require.NoError(t, start(first))
+	require.Equal(t, "owner", first.user)
+
+	second := &triggerIdentityCreator{}
+	var httpError *echo.HTTPError
+	require.ErrorAs(t, start(second), &httpError)
+	require.Equal(t, http.StatusConflict, httpError.Code)
+	require.Empty(t, second.user)
 }

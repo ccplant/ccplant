@@ -25,6 +25,7 @@ import (
 	sessionrunnercore "github.com/takutakahashi/agentapi-proxy/internal/core/sessionrunner"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/services"
+	"github.com/takutakahashi/agentapi-proxy/internal/modules/schedule"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	sessionuc "github.com/takutakahashi/agentapi-proxy/internal/usecases/session"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
@@ -109,6 +110,7 @@ type sessionConfigurationOwnerProvider interface {
 
 // SessionController handles session management endpoints
 type SessionController struct {
+	scheduleManager        schedule.Manager
 	sessionManagerProvider SessionManagerProvider
 	sessionCreator         SessionCreator
 	validateTeamUC         *sessionuc.ValidateTeamAccessUseCase
@@ -163,6 +165,10 @@ func WithSessionTokenDebug(enabled bool) SessionControllerOption {
 // WithGitHubBrokerBaseURL sets the session-reachable broker base URL, including any API prefix.
 func WithGitHubBrokerBaseURL(baseURL string) SessionControllerOption {
 	return func(c *SessionController) { c.githubBrokerBaseURL = baseURL }
+}
+
+func WithScheduleExecutionManager(manager schedule.Manager) SessionControllerOption {
+	return func(c *SessionController) { c.scheduleManager = manager }
 }
 
 func WithScheduleSessionTTL(ttl string) SessionControllerOption {
@@ -393,6 +399,14 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 		sessionID = claims.SessionID
 		if existing := c.getSessionManager().GetSession(sessionID); existing != nil {
 			return ctx.JSON(http.StatusOK, map[string]interface{}{"session_id": sessionID})
+		}
+		if claims.ScheduleID != "" && !dryRun {
+			if c.scheduleManager == nil {
+				return echo.NewHTTPError(http.StatusServiceUnavailable, "Schedule execution manager unavailable")
+			}
+			if err := c.scheduleManager.BeginClaim(ctx.Request().Context(), claims.ScheduleID, claims.ExecutionID, sessionID, claims.ExpiresAt); err != nil {
+				return echo.NewHTTPError(http.StatusConflict, "Schedule dispatch unavailable or already attempted")
+			}
 		}
 	}
 

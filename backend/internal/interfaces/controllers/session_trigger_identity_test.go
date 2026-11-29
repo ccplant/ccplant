@@ -78,7 +78,7 @@ func TestTriggerStartBindsSignedIdentity(t *testing.T) {
 			c.Set("trigger_execution_claims", claims)
 			c.Set("authz_context", &auth.AuthorizationContext{User: entities.NewUser("owner", entities.UserTypeRegular, "owner"), PersonalScope: auth.PersonalScopeAuth{UserID: "owner", CanCreate: true}, TeamScope: auth.TeamScopeAuth{Teams: claims.Teams, TeamPermissions: map[string]auth.TeamPermissions{"org/team": {TeamID: "org/team", CanCreate: true}}}})
 			creator := &triggerIdentityCreator{}
-			controller := NewSessionController(triggerIdentityManager{}, creator)
+			controller := NewSessionController(triggerIdentityManager{}, creator, WithScheduleExecutionManager(allowScheduleStart{}))
 			require.NoError(t, controller.StartSession(c))
 			require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
 			require.Equal(t, claims.SessionID, creator.id)

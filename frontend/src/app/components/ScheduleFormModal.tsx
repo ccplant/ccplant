@@ -215,8 +215,6 @@ export default function ScheduleFormModal({
       if (isEditing && editingSchedule) {
         const updateData: UpdateScheduleRequest = {
           ...scheduleData,
-          // 完了済みスケジュールを更新する場合はアクティブ状態に戻す
-          ...(editingSchedule.status === 'completed' ? { status: 'active' } : {}),
         }
         await client.updateSchedule(editingSchedule.id, updateData)
       } else {
@@ -268,7 +266,7 @@ export default function ScheduleFormModal({
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
                 </svg>
                 <p className="text-sm text-blue-700 dark:text-blue-300">
-                  完了済みのスケジュールです。更新すると再度アクティブ状態になり、設定した日時に実行されます。
+                  完了済みのスケジュールです。次の実行には新しいスケジュールを作成してください。
                 </p>
               </div>
             </div>

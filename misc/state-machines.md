@@ -26,9 +26,9 @@
 | SM-04 | Session 本体 | `creating`, `starting`, `active`, `running`, `suspending`, `suspended`, `resuming`, `terminating`, `terminated`, `stopped`, `unhealthy`, `error`, `timeout`, `unknown` | P0 | 実装済み |
 | SM-05 | Session route | `templated`, `starting`, `active`, `running`, `suspended`, `resuming`, `terminating`, `delete_failed`, `terminated`, `error` など | P0 | 実装済み |
 | SM-06 | Provision request | `pending`, `claimed`, `provisioning`, `ready`, `error` | P0 | 実装済み (`verification/provision_request`) |
-| SM-07 | Provisioner server | `pending`, `provisioning`, `ready`, `error` と内部 `phase` | P1 | 未着手 |
-| SM-08 | Native session | `starting/provisioning`, `running`, `terminating`, `stopped`, `error` | P1 | 未着手 |
-| SM-09 | Schedule | `active`, `paused`, `completed` と pending execution | P1 | 未着手 |
+| SM-07 | Provisioner server | `pending`, `provisioning`, `ready`, `error` と内部 `phase` | P1 | 実装済み |
+| SM-08 | Native session | `starting/provisioning`, `running`, `terminating`, `stopped`, `error` | P1 | 実装済み (`verification/native_session`) |
+| SM-09 | Schedule | `active`, `paused`, `completed` と pending execution | P1 | 実装済み (`verification/schedule`) |
 | SM-10 | Codex/Antigravity 認証試行 | `starting`, `waiting_for_user`, `authorized`, `denied`, `failed`, `cancelled` | P1 | 実装済み（[形式検証](../verification/auth_attempt)、専用E2E） |
 | SM-11 | Session secret | `registered`, `authorized`, `consumed`, `expired/deleted` | P1 | 未着手 |
 | SM-12 | Storage | `pending`, `ready`, `deleting`, `error` | P1 | 未着手 |
@@ -133,30 +133,26 @@
 - 実装: `backend/pkg/provisioner/server.go`, `backend/pkg/provisioner/restart.go`, `backend/pkg/provisioner/provision.go`
 - 主経路: `pending -> provisioning -> ready`、失敗時 `-> error`
 - 付随状態: `restart_id`, `phase`, agent process、cancel channel
-- 検証候補:
+- 検証済みの不変条件（`verification/provisioner_server/verify.sh`）:
   - 同一 restart ID の provisioning が並行実行されない。
   - 古い worker の完了通知が新しい restart の状態を上書きしない。
   - ready のとき agent process が利用可能である。
 
 ## SM-08: Native session
 
-- 実装: `backend/internal/infrastructure/services/native_session_manager.go`
-- 主経路: `starting/provisioning -> running -> terminating -> stopped`
-- 失敗経路: `-> error`
-- 検証候補:
-  - terminating 後に新しい workload を開始しない。
-  - process、保存状態、proxy route が最終的に一致する。
-  - manager restart 後の復元が終了済み session を再起動しない。
+- 実装は `backend/internal/infrastructure/services/native_session_manager.go`、`backend/pkg/nativeexecution/start.go`、`backend/pkg/provisioner/provision.go`。
+- 主経路は `creating -> provisioning -> running -> terminating -> stopped`。失敗時は `error` を公開し、process group と作業ディレクトリを cleanup する。
+- 終了状態を保存する処理と agent 起動が同じファイルロックを取る。削除記録により、遅延 create と終了済みの復元を拒否する。
+- TLC は単一 runner ID の起動、claim、削除、再起動の順序を探索し、終了後の起動拒否、proxy 転送の停止、process group と保存状態の収束を検査する。境界と実装の対応は `verify-native-session` スキルに記録した。
+- 専用 E2E `api.session.native-state-machine` は終了中に daemon を強制停止し、再起動後の process group、状態ディレクトリ、proxy route を直接確認する。
 
 ## SM-09: Schedule
 
-- 実装: `backend/internal/modules/schedule/types.go`, `backend/internal/modules/schedule/worker.go`, `backend/internal/modules/schedule/kubernetes_manager.go`
-- 設定状態: `active <-> paused`。one-shot 成功後は `completed`。
-- 実行状態: `PendingExecution` の有無と期限により `idle -> claimed -> completed/expired` を構成する。
-- 検証候補:
-  - 1つの execution ID が複数回実行されない。
-  - paused/completed schedule から新規実行が作られない。
-  - leader 交代や lease 期限切れでも one-shot が重複しない。
+- 実装: `backend/internal/modules/schedule/kubernetes_manager.go` の claim・開始・確定、`handlers.go` の手動起動、`SessionController.StartSession` の dispatch guard。
+- 設定状態: `active <-> paused`。開始を許可した one-shot は結果が不明でも `completed` となる。
+- 実行状態: `PendingExecution` の同じ ID を lease 期限切れ後も保持する。開始前の claim は引き継げる。開始許可を消費済みの claim は結果の確定だけを行う。
+- 不変条件: execution ID ごとの dispatch・履歴は各一回まで。停止中・完了後の新規起動を拒否し、古い lease と古い設定スナップショットによる更新も拒否する。
+- 検証: `verification/schedule/verify.sh` の TLC と変異検査、`api.integration.schedule-state-machine` の専用 E2E。
 
 ## SM-10: Codex/Antigravity 認証試行
 
