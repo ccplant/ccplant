@@ -93,7 +93,7 @@ func TestNativeSessionStateMachine(t *testing.T) {
 	fixture := filepath.Join(root, "agent-fixture")
 	// The real provisioner invokes this HTTP-only agent through its normal
 	// command wrapper, so no model provider or credentials are needed.
-	if err := os.WriteFile(fixture, []byte("#!/bin/sh\nexport E2E_NATIVE_AGENT_FIXTURE=1\nexec "+shellQuote(testExe)+" -test.run '^TestNativeSessionAgentFixture$'\n"), 0o700); err != nil {
+	if err := os.WriteFile(fixture, []byte("#!/bin/sh\nexport E2E_NATIVE_AGENT_FIXTURE=1\nexec "+shellQuote(testExe)+" -test.run '^$'\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 
@@ -309,17 +309,25 @@ func reapNativeFixtureGroup(pgid int) {
 	}
 }
 
-func TestNativeSessionAgentFixture(t *testing.T) {
-	if os.Getenv("E2E_NATIVE_AGENT_FIXTURE") != "1" {
-		t.Skip("subprocess fixture")
+func TestMain(m *testing.M) {
+	if os.Getenv("E2E_NATIVE_AGENT_FIXTURE") == "1" {
+		if err := runNativeSessionAgentFixture(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
 	}
+	os.Exit(m.Run())
+}
+
+func runNativeSessionAgentFixture() error {
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGTERM)
 	defer signal.Stop(sig)
 	socket := os.Getenv("AGENTAPI_LOCAL_SOCKET")
 	listener, err := net.Listen("unix", socket)
 	if err != nil {
-		t.Fatal(err)
+		return err
 	}
 	defer listener.Close()
 	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -335,4 +343,5 @@ func TestNativeSessionAgentFixture(t *testing.T) {
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
+	return nil
 }

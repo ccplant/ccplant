@@ -933,7 +933,8 @@ func nativeProcessGroupMatchesSession(group int, root string) bool {
 	// manager restart. Linux and macOS can still identify its group by a
 	// surviving member that inherited the session root.
 	var pids []string
-	if runtime.GOOS == "linux" {
+	switch runtime.GOOS {
+	case "linux":
 		entries, err := os.ReadDir("/proc")
 		if err != nil {
 			return false
@@ -941,7 +942,7 @@ func nativeProcessGroupMatchesSession(group int, root string) bool {
 		for _, entry := range entries {
 			pids = append(pids, entry.Name())
 		}
-	} else if runtime.GOOS == "darwin" {
+	case "darwin":
 		data, err := exec.Command("ps", "-axo", "pid=").Output()
 		if err != nil {
 			return false
