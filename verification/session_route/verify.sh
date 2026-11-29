@@ -23,7 +23,7 @@ tlc() {
 tlc SessionRoute.cfg
 if [[ "${1:-}" == "--mutations" ]]; then
   for entry in duplicate:OneRoute upsert:NoResurrection clock:TimestampOrdered \
-    forward:NoSuspendedForward probe:Converges; do
+    forward:NoSuspendedForward early:RuntimeConfirmsReadiness probe:Converges; do
     mutation="${entry%:*}"
     property="${entry#*:}"
     sed "s/\"none\"/\"$mutation\"/" SessionRoute.cfg > "$mutation.cfg"
@@ -43,4 +43,4 @@ fi
 
 cd "$root/backend"
 mise exec go@1.26.11 -- go test ./internal/infrastructure/repositories ./internal/interfaces/controllers \
-  -run 'Test(SessionRouteSnapshot|RouteTo(Suspended|Resuming)|RemoteObservationPreserves|ReconcileSessionRoutes)' -count=1
+  -run 'Test(SessionRouteSnapshot|RouteTo(Suspended|Resuming)|RemoteObservationPreserves|ManagerHeartbeatWaitsForDirectRuntimeReadiness|ReconcileSessionRoutes)' -count=1

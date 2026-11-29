@@ -7,9 +7,9 @@ Owners == {"manager-a/runtime-a", "manager-b/runtime-b"}
 Statuses == {"starting", "running", "active", "suspended", "resuming", "terminating"}
 Times == 1..4
 VARIABLES owners, firstOwner, status, stamp, revision, snapshots, deleted, maxStamp, maxStampStatus,
-          forwardedSuspended, settlement
+          forwardedSuspended, settlement, runtimeObserved
 vars == <<owners, firstOwner, status, stamp, revision, snapshots, deleted, maxStamp, maxStampStatus,
-          forwardedSuspended, settlement>>
+          forwardedSuspended, settlement, runtimeObserved>>
 
 Init ==
     /\ owners = {}
@@ -23,6 +23,7 @@ Init ==
     /\ maxStampStatus = "starting"
     /\ forwardedSuspended = FALSE
     /\ settlement = "open"
+    /\ runtimeObserved = FALSE
 
 Create(owner) ==
     /\ ~deleted
@@ -32,13 +33,13 @@ Create(owner) ==
     /\ firstOwner' = IF firstOwner = "" THEN owner ELSE firstOwner
     /\ revision' = 1
     /\ UNCHANGED <<status, stamp, snapshots, deleted, maxStamp, maxStampStatus,
-                     forwardedSuspended, settlement>>
+                     forwardedSuspended, settlement, runtimeObserved>>
 
 Read(r) ==
     /\ owners # {}
     /\ snapshots' = [snapshots EXCEPT ![r] = revision]
     /\ UNCHANGED <<owners, firstOwner, status, stamp, revision, deleted, maxStamp, maxStampStatus,
-                     forwardedSuspended, settlement>>
+                     forwardedSuspended, settlement, runtimeObserved>>
 
 Allowed(before, after) ==
     CASE before = "suspended" -> after \in {"resuming", "terminating"}
@@ -59,6 +60,7 @@ Write(r, nextStatus, nextStamp) ==
     /\ maxStamp' = IF nextStamp > maxStamp THEN nextStamp ELSE maxStamp
     /\ maxStampStatus' = IF nextStamp > maxStamp THEN nextStatus ELSE maxStampStatus
     /\ revision' = revision + 1
+    /\ runtimeObserved' = (nextStatus \in {"active", "running"})
     /\ UNCHANGED <<firstOwner, snapshots, deleted, forwardedSuspended, settlement>>
 
 Delete ==
@@ -66,14 +68,29 @@ Delete ==
     /\ owners' = {}
     /\ deleted' = TRUE
     /\ UNCHANGED <<firstOwner, status, stamp, revision, snapshots, maxStamp, maxStampStatus,
-                     forwardedSuspended, settlement>>
+                     forwardedSuspended, settlement, runtimeObserved>>
 
 OrdinaryProxy ==
     /\ owners # {}
     /\ status # "resuming"
     /\ status # "suspended" \/ Broken = "forward"
     /\ forwardedSuspended' = (forwardedSuspended \/ status = "suspended")
-    /\ UNCHANGED <<owners, firstOwner, status, stamp, revision, snapshots, deleted, maxStamp, maxStampStatus, settlement>>
+    /\ UNCHANGED <<owners, firstOwner, status, stamp, revision, snapshots, deleted, maxStamp, maxStampStatus, settlement, runtimeObserved>>
+
+\* A manager heartbeat can see the Pod before the agent can answer requests.
+ManagerLiveSnapshot ==
+    /\ settlement = "open"
+    /\ owners # {}
+    /\ status \in {"starting", "resuming"}
+    /\ stamp < 4
+    /\ IF Broken = "early" THEN
+         /\ status' = "active"
+         /\ stamp' = stamp + 1
+         /\ maxStamp' = stamp'
+         /\ maxStampStatus' = "active"
+         /\ revision' = revision + 1
+         /\ UNCHANGED <<owners, firstOwner, snapshots, deleted, forwardedSuspended, settlement, runtimeObserved>>
+       ELSE UNCHANGED vars
 
 \* After transitions stop, an orphan-grace-eligible probe can see either the
 \* idle runtime or the manager's definitive workload-not-found response.
@@ -84,7 +101,7 @@ Settle(observation) ==
     /\ stamp < 4
     /\ settlement' = observation
     /\ UNCHANGED <<owners, firstOwner, status, stamp, revision, snapshots, deleted,
-                     maxStamp, maxStampStatus, forwardedSuspended>>
+                     maxStamp, maxStampStatus, forwardedSuspended, runtimeObserved>>
 
 Observe ==
     /\ settlement # "open"
@@ -96,6 +113,7 @@ Observe ==
             /\ stamp' = stamp + 1
             /\ maxStamp' = stamp'
             /\ maxStampStatus' = "active"
+            /\ runtimeObserved' = TRUE
             /\ revision' = revision + 1
             /\ UNCHANGED <<owners, firstOwner, snapshots, deleted, forwardedSuspended, settlement>>
 
@@ -105,6 +123,7 @@ Next ==
     \/ \E r \in Replicas, s \in Statuses, t \in Times: Write(r, s, t)
     \/ Delete
     \/ OrdinaryProxy
+    \/ ManagerLiveSnapshot
     \/ \E observation \in {"idle", "gone"}: Settle(observation)
     \/ Observe
 
@@ -113,6 +132,7 @@ OneRoute == Cardinality(owners) <= 1 /\ (owners # {} => owners = {firstOwner})
 NoResurrection == deleted => owners = {}
 TimestampOrdered == stamp = maxStamp /\ status = maxStampStatus
 NoSuspendedForward == ~forwardedSuspended
+RuntimeConfirmsReadiness == (owners # {} /\ status \in {"active", "running"}) => runtimeObserved
 Converges == /\ (settlement = "idle") ~> (status = "active" \/ owners = {})
              /\ (settlement = "gone") ~> (owners = {})
 =============================================================================
