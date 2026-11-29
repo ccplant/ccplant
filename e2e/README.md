@@ -106,3 +106,5 @@ go test -tags=e2e -v ./scenarios/api -run '^TestSessionPersistenceSuspendResume$
 通常の`go test ./...`はネットワークシナリオを実行せず、helperとcatalogの整合性を検証します。
 
 操作画面または`POST /api/v1/runs`で、対象のAPI URL、Frontend URL、認証方式（なし・Bearer・API key）を実行ごとに指定します。認証値はSQLite、run、event、ログへ保存されません。APIプロセスの一時メモリからworkerのclaim時に一度だけ渡され、直後に削除されます。5分以内にclaimされない場合も削除してrunをキャンセルします。API再起動やclaim時の通信断では復元できないため、認証情報を再入力して新しいrunを作成してください。
+
+`api.session.provisioner-server-state-machine` は PR 専用 namespace に一時 Pod と ConfigMap を作成します。`E2E_SESSION_MANAGER_NAMESPACE` にその namespace、`E2E_PROVISIONER_IMAGE` に preview API の digest 付き image を指定します。kubectl の context には、この namespace 内で Pod と ConfigMap の作成・削除、Pod の読み取りと exec が必要です。実 provisioner と決定的な Unix socket 応答を返す子プロセスで、同一 restart ID の同時要求、旧プロセスの停止、新 ID の ready、ready 直後の接続を検証します。外部エージェント認証やチャット課金は発生しません。

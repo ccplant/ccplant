@@ -18,6 +18,7 @@ const (
 	// long-running tools. The bounded streams and TTL still provide cleanup.
 	streamTTL     = 24 * time.Hour
 	connectionTTL = 75 * time.Second
+	pollInterval  = 250 * time.Millisecond
 )
 
 type RedisStore struct{ client *redis.Client }
@@ -221,7 +222,7 @@ func (s *RedisStore) read(ctx context.Context, key, after string, wait time.Dura
 		if wait <= 0 || !time.Now().Before(deadline) {
 			return nil, nil
 		}
-		delay := 50 * time.Millisecond
+		delay := pollInterval
 		if remaining := time.Until(deadline); remaining < delay {
 			delay = remaining
 		}

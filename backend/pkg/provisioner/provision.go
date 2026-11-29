@@ -249,24 +249,8 @@ func normalizeNativeSettings(settings *sessionsettings.SessionSettings) {
 //  8. Send the initial message if specified in settings
 //  9. Set status to "ready"; supervise the subprocess
 func (s *Server) runProvision(parent context.Context, settings *sessionsettings.SessionSettings) {
-	// Keep the parent credential inside the provisioner. Agent processes never
-	// receive AGENTAPI_KEY; Kubernetes sessions use the local Unix-socket broker
-	// for GitHub credentials while native sessions retain their existing route.
-	if settings.Env == nil {
-		settings.Env = make(map[string]string)
-	}
-	githubCredentialsConfigured := s.configureCLIBrokerForSession(settings)
-	delete(settings.Env, "AGENTAPI_KEY")
-	settings.Env["AGENTAPI_PROXY_ENDPOINT"] = "http+unix://%2Ftmp%2Fccplant%2Fprovisioner.sock"
-	configureAgentGitHubBrokerEnv(settings.Env, githubCredentialsConfigured, os.Getenv("AGENTAPI_NATIVE_SESSION_ROOT"))
 	markerPath := sessionRestoreMarkerPath(settings.Session.ID)
 	abortedMarkerPath := sessionProvisionAbortedMarkerPath(settings.Session.ID)
-	for _, path := range []string{markerPath, abortedMarkerPath} {
-		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-			s.setStatus(StatusError, fmt.Sprintf("failed to reset session restore marker: %v", err))
-			return
-		}
-	}
 	ctx, cancel := context.WithCancel(parent)
 	s.mu.Lock()
 	s.agentCancel = cancel
@@ -276,6 +260,8 @@ func (s *Server) runProvision(parent context.Context, settings *sessionsettings.
 	provisionDone := s.provisionDone
 	s.agentExited = make(chan struct{})
 	exited := s.agentExited
+	s.processExited = false
+	s.status, s.message, s.errorCode = StatusProvisioning, "", ""
 	s.mu.Unlock()
 	defer close(provisionDone)
 	processStarted := false
@@ -292,6 +278,22 @@ func (s *Server) runProvision(parent context.Context, settings *sessionsettings.
 		}
 	}()
 
+	// Keep the parent credential inside the provisioner. Agent processes never
+	// receive AGENTAPI_KEY; Kubernetes sessions use the local Unix-socket broker
+	// for GitHub credentials while native sessions retain their existing route.
+	if settings.Env == nil {
+		settings.Env = make(map[string]string)
+	}
+	githubCredentialsConfigured := s.configureCLIBrokerForSession(settings)
+	delete(settings.Env, "AGENTAPI_KEY")
+	settings.Env["AGENTAPI_PROXY_ENDPOINT"] = "http+unix://%2Ftmp%2Fccplant%2Fprovisioner.sock"
+	configureAgentGitHubBrokerEnv(settings.Env, githubCredentialsConfigured, os.Getenv("AGENTAPI_NATIVE_SESSION_ROOT"))
+	for _, path := range []string{markerPath, abortedMarkerPath} {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			s.setStatus(StatusError, fmt.Sprintf("failed to reset session restore marker: %v", err))
+			return
+		}
+	}
 	if settings.Paused {
 		s.setStatus(Status("paused"), "")
 		return
@@ -636,7 +638,9 @@ func (s *Server) runProvision(parent context.Context, settings *sessionsettings.
 	processStarted = true
 	agentDone := make(chan error, 1)
 	go func() {
-		agentDone <- cmd.Wait()
+		err := cmd.Wait()
+		s.recordAgentExit(err)
+		agentDone <- err
 		if nativeRoot == "" {
 			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		}
@@ -699,8 +703,11 @@ func (s *Server) runProvision(parent context.Context, settings *sessionsettings.
 	}
 
 	// ── Step 10: mark ready and supervise ────────────────────────────────────
-	s.setPhase("provision:ready")
-	s.setStatus(StatusReady, "")
+	if !s.publishAgentReady(ctx) {
+		cancel()
+		s.setStatus(StatusError, "agent process stopped before ready")
+		return
+	}
 	s.agentWorkers.Add(1)
 	go func() {
 		defer s.agentWorkers.Done()
@@ -727,18 +734,38 @@ func (s *Server) runProvision(parent context.Context, settings *sessionsettings.
 	}()
 	s.runStorageSync(ctx, settings)
 
-	// Supervise: if agentapi exits, report error so K8s restarts the Pod.
-	go func() {
-		err := <-agentDone
-		if ctx.Err() != nil {
-			return
-		}
-		if err != nil {
-			s.setStatus(StatusError, fmt.Sprintf("agent process exited: %v", err))
-		} else {
-			s.setStatus(StatusError, "agent process exited with code 0")
-		}
-	}()
+}
+
+// recordAgentExit finishes reporting before agentExited closes. Restart drains
+// that channel before it installs the next generation.
+func (s *Server) recordAgentExit(err error) {
+	s.processMu.Lock()
+	defer s.processMu.Unlock()
+	s.mu.Lock()
+	s.processExited = true
+	if s.status != StatusReady {
+		s.mu.Unlock()
+		return
+	}
+	message := "agent process exited with code 0"
+	if err != nil {
+		message = fmt.Sprintf("agent process exited: %v", err)
+	}
+	s.setStatusLocked(StatusError, message)
+}
+
+func (s *Server) publishAgentReady(ctx context.Context) bool {
+	s.processMu.Lock()
+	defer s.processMu.Unlock()
+	s.mu.Lock()
+	if s.processExited || ctx.Err() != nil || s.status != StatusProvisioning {
+		s.mu.Unlock()
+		return false
+	}
+	s.phase = "provision:ready"
+	s.phaseTime = time.Now()
+	s.setStatusLocked(StatusReady, "")
+	return true
 }
 
 func configureAgentGitHubBrokerEnv(env map[string]string, credentialsConfigured bool, nativeSessionRoot string) {

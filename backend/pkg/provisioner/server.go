@@ -38,7 +38,8 @@ const (
 	// StatusReady means provisioning completed successfully and agentapi is running.
 	StatusReady Status = "ready"
 	// StatusError means provisioning failed.
-	StatusError Status = "error"
+	StatusError    Status = "error"
+	statusStopping Status = "stopping"
 )
 
 // StatusResponse is the JSON body returned by GET /status.
@@ -52,6 +53,8 @@ type StatusResponse struct {
 // Server is the agent-provisioner HTTP server.
 type Server struct {
 	lifecycleMu    sync.Mutex
+	processMu      sync.Mutex // Orders ready and exit notifications.
+	processExited  bool
 	agentCancel    context.CancelFunc
 	provisionDone  chan struct{}
 	agentExited    chan struct{}
@@ -751,6 +754,11 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 // setStatus updates the provisioning state thread-safely.
 func (s *Server) setStatus(st Status, msg string) {
 	s.mu.Lock()
+	s.setStatusLocked(st, msg)
+}
+
+// setStatusLocked commits the snapshot and releases mu before notifying.
+func (s *Server) setStatusLocked(st Status, msg string) {
 	s.status = st
 	s.message = msg
 	s.errorCode = classifyProvisionError(msg)
