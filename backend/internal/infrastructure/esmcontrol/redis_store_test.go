@@ -51,20 +51,55 @@ func TestRedisStoreWaitingReadsDoNotStarveFrameWrites(t *testing.T) {
 	require.NoError(t, <-readDone)
 }
 
-func TestRedisStoreWaitingReadsUseBoundedPollingRate(t *testing.T) {
+func TestRedisStoreWaitingFrameReadDoesNotPoll(t *testing.T) {
 	store, server := newTestRedisStore(t)
 	ctx := context.Background()
+	select {
+	case <-store.frameNotifier.ready:
+	case <-time.After(time.Second):
+		t.Fatal("frame notifier did not become ready")
+	}
 
-	// Warm the Redis connection so handshake commands are excluded from the
-	// count. A 600 ms wait should issue only the initial read and reads near the
-	// 250 ms and 500 ms boundaries, plus the final deadline check.
+	// Warm the command connection so handshake commands are excluded. A waiting
+	// frame reader performs an initial read, a post-registration race check, and
+	// one fallback read at the deadline instead of polling every 250 ms.
 	_, err := store.ReadFrames(ctx, "warmup-request", "0-0", 0, 1)
 	require.NoError(t, err)
 	before := server.CommandCount()
 
 	_, err = store.ReadFrames(ctx, "waiting-request", "0-0", 600*time.Millisecond, 1)
 	require.NoError(t, err)
-	require.LessOrEqual(t, server.CommandCount()-before, 4)
+	require.LessOrEqual(t, server.CommandCount()-before, 3)
+}
+
+func TestRedisStoreFrameNotificationWakesReaderOnAnotherReplica(t *testing.T) {
+	server := miniredis.RunT(t)
+	readerClient := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	writerClient := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	reader := NewRedisStore(readerClient)
+	writer := NewRedisStore(writerClient)
+	t.Cleanup(func() {
+		require.NoError(t, readerClient.Close())
+		require.NoError(t, writerClient.Close())
+	})
+
+	result := make(chan []core.ResponseFrame, 1)
+	errs := make(chan error, 1)
+	go func() {
+		frames, err := reader.ReadFrames(context.Background(), "request-a", "0-0", 2*time.Second, 100)
+		result <- frames
+		errs <- err
+	}()
+
+	time.Sleep(100 * time.Millisecond)
+	started := time.Now()
+	_, err := writer.AppendFrames(context.Background(), "request-a", []core.ResponseFrame{{
+		ID: "frame-a", RequestID: "request-a", Sequence: 1, Done: true,
+	}})
+	require.NoError(t, err)
+	require.NoError(t, <-errs)
+	require.Len(t, <-result, 1)
+	require.Less(t, time.Since(started), time.Second)
 }
 
 func TestRedisStoreConcurrentManagerTouches(t *testing.T) {
