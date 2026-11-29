@@ -20,7 +20,7 @@
 
 | ID | ステートマシン | 主な状態 | 優先度 | 検証状況 |
 |---|---|---|---|---|
-| SM-01 | Session runner allocation | `pending`, `leased`, `claimed`, `running`, `completed`, `failed` | P0 | 検証済み (`verification/session_runner_allocation`) |
+| SM-01 | Session runner allocation | `pending`, `leased`, `claimed`, `running`, `completed`, `failed` | P0 | 実装済み (`verification/session_runner_allocation`) |
 | SM-02 | Session runner | `idle`, `claiming`, `running`, `offline`, `draining` | P0 | 未着手 |
 | SM-03 | Session allocation request | `pending`, `allocating`, `assigned`, `error` | P0 | 未着手 |
 | SM-04 | Session 本体 | `creating`, `starting`, `active`, `running`, `suspending`, `suspended`, `resuming`, `terminating`, `terminated`, `stopped`, `unhealthy`, `error`, `timeout`, `unknown` | P0 | 未着手 |
