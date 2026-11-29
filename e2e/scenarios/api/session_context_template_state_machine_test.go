@@ -88,15 +88,26 @@ func waitForContextTemplateReply(t *testing.T, c *apitest.Client, sessionID, mar
 	t.Helper()
 	deadline := time.Now().Add(timeout)
 	path := "/" + url.PathEscape(sessionID) + "/messages"
+	last, stable := "", 0
 	for time.Now().Before(deadline) {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		var body json.RawMessage
 		err := c.Do(ctx, http.MethodGet, path, nil, &body, http.StatusOK)
 		cancel()
-		// The initial user prompt contains the token once. Waiting for a second
-		// occurrence proves the ACP reply completed before checkpointing.
-		if err == nil && strings.Count(string(body), marker) >= 2 {
-			return
+		current := string(body)
+		if err == nil && strings.Contains(current, marker) {
+			if current == last {
+				stable++
+			} else {
+				last, stable = current, 1
+			}
+			// ACP history is chunked. Require an unchanged marker-bearing history
+			// across several polls so checkpointing cannot race the final chunks.
+			if stable >= 5 {
+				return
+			}
+		} else {
+			last, stable = "", 0
 		}
 		time.Sleep(2 * time.Second)
 	}
