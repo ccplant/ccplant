@@ -290,6 +290,17 @@ scenarios:
     test: TestNotificationStateMachine
     timeout: 2m
     capabilities: [web-push]
+  - id: api.integration.webhook-config-state-machine
+    category: integration
+    description: paused Webhookがsessionを作らず、resume後だけ作成し、再pause後も新規作成しないことを検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestWebhookConfigStateMachine
+    timeout: 6m
+    capabilities: [external-session-manager]
+    parameters:
+      live_session: true
+      pool: ""
   - id: api.smoke.health
     category: smoke
     description: APIが正常に応答する
