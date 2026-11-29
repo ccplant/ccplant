@@ -1,10 +1,31 @@
 package cmd
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
 )
+
+func TestUploadVolumeTemplateSnapshotAuthenticatesRuntimeID(t *testing.T) {
+	var gotPath, gotSnapshot, gotAuth string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath, gotSnapshot, gotAuth = r.URL.Path, r.URL.Query().Get("snapshot_id"), r.Header.Get("Authorization")
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	archive := filepath.Join(t.TempDir(), "state.tar.zst")
+	if err := os.WriteFile(archive, []byte("state"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := uploadVolumeTemplateSnapshot(server.URL, "session-token", "runtime-session", "tpl_snapshot", archive); err != nil {
+		t.Fatal(err)
+	}
+	if gotPath != "/internal/session-state/runtime-session" || gotSnapshot != "tpl_snapshot" || gotAuth != "Bearer session-token" {
+		t.Fatalf("path=%q snapshot=%q auth=%q", gotPath, gotSnapshot, gotAuth)
+	}
+}
 
 func TestBackupSessionStateRejectsCheckpointBeforeRestoreCompletes(t *testing.T) {
 	complete, err := sessionRestoreCompletedInDir(t.TempDir(), "restore-pending-"+t.Name())

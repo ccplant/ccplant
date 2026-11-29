@@ -76,7 +76,7 @@ func runBackupSessionState(_ *cobra.Command, _ []string) error {
 			return err
 		}
 		if snapshotID := strings.TrimSpace(os.Getenv("AGENTAPI_SESSION_TEMPLATE_SNAPSHOT_ID")); snapshotID != "" {
-			return uploadVolumeTemplateSnapshot(proxy, token, snapshotID, volumePath)
+			return uploadVolumeTemplateSnapshot(proxy, token, id, snapshotID, volumePath)
 		}
 		return nil
 	}
@@ -146,7 +146,7 @@ func sessionRestoreCompletedInDir(dir, sessionID string) (bool, error) {
 	return len(matches) == 1, err
 }
 
-func uploadVolumeTemplateSnapshot(proxy, token, snapshotID, path string) error {
+func uploadVolumeTemplateSnapshot(proxy, token, runtimeID, snapshotID, path string) error {
 	if !strings.HasPrefix(snapshotID, "tpl_") {
 		return fmt.Errorf("invalid template snapshot ID")
 	}
@@ -155,7 +155,7 @@ func uploadVolumeTemplateSnapshot(proxy, token, snapshotID, path string) error {
 		return err
 	}
 	defer func() { _ = archive.Close() }()
-	req, err := internalRequest(http.MethodPut, proxy+"/internal/session-state/"+url.PathEscape(snapshotID), token, archive)
+	req, err := internalRequest(http.MethodPut, proxy+"/internal/session-state/"+url.PathEscape(runtimeID)+"?snapshot_id="+url.QueryEscape(snapshotID), token, archive)
 	if err != nil {
 		return err
 	}

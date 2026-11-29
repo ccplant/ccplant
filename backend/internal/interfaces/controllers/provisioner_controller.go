@@ -238,6 +238,12 @@ func (pc *ProvisionerController) SaveSessionState(c echo.Context) error {
 	if !ok {
 		return c.NoContent(http.StatusUnauthorized)
 	}
+	if snapshotID := strings.TrimSpace(c.QueryParam("snapshot_id")); snapshotID != "" {
+		if !validTemplateSnapshotID(snapshotID) {
+			return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid template snapshot ID"})
+		}
+		sessionID = snapshotID
+	}
 	if pc.stateStore == nil {
 		return c.JSON(http.StatusServiceUnavailable, map[string]string{"error": "session persistence is disabled"})
 	}
@@ -251,6 +257,18 @@ func (pc *ProvisionerController) SaveSessionState(c echo.Context) error {
 		return c.JSON(http.StatusServiceUnavailable, map[string]string{"error": "session persistence backend is unavailable"})
 	}
 	return c.NoContent(http.StatusNoContent)
+}
+
+func validTemplateSnapshotID(id string) bool {
+	if !strings.HasPrefix(id, "tpl_") || len(id) <= len("tpl_") || len(id) > 128 {
+		return false
+	}
+	for _, r := range id[len("tpl_"):] {
+		if (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '-' && r != '_' {
+			return false
+		}
+	}
+	return true
 }
 
 func (pc *ProvisionerController) ScheduleSessionSuspend(c echo.Context) error {

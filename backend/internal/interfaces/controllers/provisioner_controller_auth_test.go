@@ -124,6 +124,46 @@ func TestSaveSessionStateAuthenticatesRuntimeIDAndStoresByPublicID(t *testing.T)
 	}
 }
 
+func TestSaveTemplateSnapshotAuthenticatesRuntimeAndStoresByTemplateID(t *testing.T) {
+	store := &recordingSessionStateStore{}
+	controller := NewProvisionerController(routedProvisionerManagerStub{}, nil, nil, nil, store)
+	e := echo.New()
+	req := httptest.NewRequest(http.MethodPut, "/internal/session-state/session-a?snapshot_id=tpl_snapshot_1", strings.NewReader("state"))
+	req.Header.Set(echo.HeaderAuthorization, "Bearer session-a-token")
+	rec := httptest.NewRecorder()
+	ctx := e.NewContext(req, rec)
+	ctx.SetPath("/internal/session-state/:sessionId")
+	ctx.SetParamNames("sessionId")
+	ctx.SetParamValues("session-a")
+
+	if err := controller.SaveSessionState(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Code != http.StatusNoContent || store.savedID != "tpl_snapshot_1" {
+		t.Fatalf("status=%d saved ID=%q", rec.Code, store.savedID)
+	}
+}
+
+func TestSaveTemplateSnapshotRejectsInvalidTarget(t *testing.T) {
+	store := &recordingSessionStateStore{}
+	controller := NewProvisionerController(routedProvisionerManagerStub{}, nil, nil, nil, store)
+	e := echo.New()
+	req := httptest.NewRequest(http.MethodPut, "/internal/session-state/session-a?snapshot_id=other-session", strings.NewReader("state"))
+	req.Header.Set(echo.HeaderAuthorization, "Bearer session-a-token")
+	rec := httptest.NewRecorder()
+	ctx := e.NewContext(req, rec)
+	ctx.SetPath("/internal/session-state/:sessionId")
+	ctx.SetParamNames("sessionId")
+	ctx.SetParamValues("session-a")
+
+	if err := controller.SaveSessionState(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Code != http.StatusBadRequest || store.savedID != "" {
+		t.Fatalf("status=%d saved ID=%q", rec.Code, store.savedID)
+	}
+}
+
 func TestTerminationSuspendUsesSessionScopedCredential(t *testing.T) {
 	manager := &terminatingProvisionerManagerStub{}
 	controller := NewProvisionerController(manager, nil, nil, nil, &recordingSessionStateStore{})
