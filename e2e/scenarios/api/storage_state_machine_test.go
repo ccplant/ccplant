@@ -39,8 +39,8 @@ func TestStorageStateMachine(t *testing.T) {
 	})
 
 	attachment := map[string]any{
-		"scope": "user", "pool": pool, "tags": map[string]string{"e2e_run": name},
-		"params": map[string]any{"storages": []map[string]any{{
+		"scope": "user", "tags": map[string]string{"e2e_run": name},
+		"params": map[string]any{"pool": pool, "storages": []map[string]any{{
 			"storage_id": storage.ID, "mount_path": "/home/agentapi/storage-sm12",
 		}}},
 	}
