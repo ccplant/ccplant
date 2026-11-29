@@ -70,7 +70,9 @@ go test -tags=e2e -v ./scenarios/api -count=1 -timeout 12m
 `E2E_AUTH_VALUE`は実行プロセスの環境変数に渡してください。値をコマンド引数やファイルに記載しないでください。
 CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成・操作し、失敗時も`Cleanup`で削除を試みます。
 スケジュールとWebhookは`paused`、Webhook triggerも無効、プロファイルは非defaultで作成します。
-`api.session.schedule-suspend-resume`だけは実セッションを起動し、再利用スケジュールの発火、suspend、同一セッションのresumeを検証します。E2Eコンソールから単独実行すると自動的に有効になります。コマンドから実行する場合は`E2E_PARAM_LIVE_SESSION=true`を指定してください。必要なら`E2E_PARAM_SESSION_PROFILE_ID`で利用するプロファイルを指定できます。指定しない場合は対象環境のdefaultプロファイルを使います。
+`api.session.schedule-suspend-resume`は実セッションを起動し、再利用スケジュールの発火、suspend、同一セッションのresumeを検証します。E2Eコンソールから単独実行すると自動的に有効になります。コマンドから実行する場合は`E2E_PARAM_LIVE_SESSION=true`を指定してください。必要なら`E2E_PARAM_SESSION_PROFILE_ID`で利用するプロファイルを指定できます。指定しない場合は対象環境のdefaultプロファイルを使います。
+
+`api.integration.schedule-state-machine` は、停止中の期限到来済み one-shot が worker から実行されないこと、手動実行も拒否されること、再開で一度だけ成功すること、完了後の実行と再有効化が拒否されることを検証します。`E2E_PARAM_LIVE_SESSION=true` と専用 Session Manager pool を指す `E2E_PARAM_POOL` が必要です。対象環境の schedule worker を有効にしてください。Pi セッションを一つ起動し、失敗時も実行タグから専用セッションを検索して削除します。
 
 `api.session.persistence-suspend-resume`も実セッションを起動する永続化E2Eです。Session Managerが2 replica以上、`sessionPersistence.backend: volume`、指定したACP agentが利用可能な環境を対象にします。実セッションを起動して課金されるチャットを1回行い、同時suspend、resume、会話履歴の復元を検証します。E2Eコンソールから単独実行すると自動的に有効になります。コマンドから実行する場合は`E2E_PARAM_LIVE_SESSION=true`を指定してください。`agent_type`の既定値は`claude-acp`です。
 

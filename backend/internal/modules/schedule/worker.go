@@ -35,7 +35,6 @@ type Worker struct {
 	config         WorkerConfig
 	logger         *log.Logger
 	clock          Clock
-	ids            IDGenerator
 
 	// Internal state
 	running bool
@@ -53,7 +52,6 @@ func NewWorker(manager Manager, sessionManager portrepos.SessionManager, config 
 		config:         config,
 		logger:         log.Default(),
 		clock:          realClock{},
-		ids:            uuidGenerator{},
 		stopCh:         make(chan struct{}),
 	}
 }
@@ -66,12 +64,9 @@ func (w *Worker) WithSettingsRepository(repo portrepos.SettingsRepository) *Work
 
 // WithRuntime replaces nondeterministic runtime dependencies. It lets tests
 // execute a worker tick synchronously with fixed time and identifiers.
-func (w *Worker) WithRuntime(clock Clock, ids IDGenerator) *Worker {
+func (w *Worker) WithRuntime(clock Clock) *Worker {
 	if clock != nil {
 		w.clock = clock
-	}
-	if ids != nil {
-		w.ids = ids
 	}
 	return w
 }
@@ -138,7 +133,7 @@ func (w *Worker) run(ctx context.Context) {
 func (w *Worker) ProcessDueSchedules(ctx context.Context) (int, error) {
 	now := w.clock.Now()
 
-	schedules, err := w.manager.GetDueSchedules(ctx, now)
+	schedules, err := w.manager.ClaimDueSchedules(ctx, now, ExecutionLeaseDuration)
 	if err != nil {
 		log.Printf("[SCHEDULE_WORKER] Failed to get due schedules: %v", err)
 		return 0, err
@@ -163,71 +158,32 @@ func (w *Worker) processSchedules(ctx context.Context) {
 
 // executeSchedule executes a single schedule
 func (w *Worker) executeSchedule(ctx context.Context, schedule *Schedule) {
-	log.Printf("[SCHEDULE_WORKER] Executing schedule %s (%s)", schedule.ID, schedule.Name)
-	executedAt := w.clock.Now()
-
-	// Create session
-	sessionID := w.ids.New()
-	launchReq := w.buildLaunchRequest(schedule, sessionID, executedAt)
-
-	result, err := w.launcher.Launch(ctx, sessionID, launchReq)
-	if err != nil {
-		log.Printf("[SCHEDULE_WORKER] Failed to create session for schedule %s: %v",
-			schedule.ID, err)
-		w.recordExecution(ctx, schedule, ExecutionRecord{
-			ExecutedAt: executedAt,
-			Status:     "failed",
-			Error:      err.Error(),
-		})
-		// Update next execution time even on failure to prevent retrying every check interval
-		w.updateNextExecution(ctx, schedule)
-		return
-	}
-
-	if result.SessionReused {
-		log.Printf("[SCHEDULE_WORKER] Reused session %s for schedule %s",
-			result.SessionID, schedule.ID)
-	} else {
-		log.Printf("[SCHEDULE_WORKER] Successfully created session %s for schedule %s",
-			result.SessionID, schedule.ID)
-	}
-
-	// Update schedule status
-	if schedule.IsRecurring() {
-		// Record execution first, then update next execution time
-		w.recordExecution(ctx, schedule, ExecutionRecord{
-			ExecutedAt:    executedAt,
-			SessionID:     result.SessionID,
-			Status:        "success",
-			SessionReused: result.SessionReused,
-		})
-		w.updateNextExecution(ctx, schedule)
-	} else {
-		// For one-time schedule: record execution and mark as completed together
-		// First record the execution
-		record := ExecutionRecord{
-			ExecutedAt:    executedAt,
-			SessionID:     result.SessionID,
-			Status:        "success",
-			SessionReused: result.SessionReused,
+	pending := schedule.PendingExecution
+	record := ExecutionRecord{ExecutedAt: w.clock.Now(), Status: "failed"}
+	if !pending.AwaitingStart {
+		if w.sessionManager.GetSession(pending.SessionID) != nil {
+			record.SessionID = pending.SessionID
+			record.Status = "success"
+		} else {
+			record.Error = "Previous dispatch outcome is unknown"
 		}
-		if err := w.manager.RecordExecution(ctx, schedule.ID, record); err != nil {
-			log.Printf("[SCHEDULE_WORKER] Failed to record execution for schedule %s: %v",
-				schedule.ID, err)
-		}
-
-		// Then get the updated schedule and mark as completed
-		updated, err := w.manager.Get(ctx, schedule.ID)
-		if err != nil {
-			log.Printf("[SCHEDULE_WORKER] Failed to get schedule %s for completion: %v",
-				schedule.ID, err)
+	} else {
+		if err := w.manager.BeginClaim(ctx, schedule.ID, pending.ExecutionID, pending.SessionID, pending.ExpiresAt.Unix()); err != nil {
+			w.logger.Printf("[SCHEDULE_WORKER] Could not start schedule %s: %v", schedule.ID, err)
 			return
 		}
-		updated.Status = ScheduleStatusCompleted
-		if err := w.manager.Update(ctx, updated); err != nil {
-			log.Printf("[SCHEDULE_WORKER] Failed to mark schedule %s as completed: %v",
-				schedule.ID, err)
+		launchReq := w.buildLaunchRequest(schedule, pending.SessionID, record.ExecutedAt)
+		result, err := w.launcher.Launch(ctx, pending.SessionID, launchReq)
+		if err != nil {
+			record.Error = err.Error()
+		} else {
+			record.Status = "success"
+			record.SessionID = result.SessionID
+			record.SessionReused = result.SessionReused
 		}
+	}
+	if err := w.manager.FinalizeClaim(ctx, schedule.ID, pending.ExecutionID, pending.ExpiresAt.Unix(), record); err != nil {
+		w.logger.Printf("[SCHEDULE_WORKER] Could not finalize schedule %s: %v", schedule.ID, err)
 	}
 }
 
@@ -240,7 +196,7 @@ func (w *Worker) buildLaunchRequest(schedule *Schedule, sessionID string, execut
 	// while reusable executions keep a stable tag set.
 	tags := schedule.SessionConfig.SessionTags(schedule.ID, schedule.Name, executedAt)
 
-	var initialMessage, githubToken, agentType, model string
+	var initialMessage, githubToken, agentType, model, pool, managerID string
 	var slackParams *entities.SlackParams
 	var sandbox *entities.SandboxParams
 	var docker *entities.DockerParams
@@ -256,6 +212,8 @@ func (w *Worker) buildLaunchRequest(schedule *Schedule, sessionID string, execut
 		}
 		agentType = schedule.SessionConfig.Params.AgentType
 		model = schedule.SessionConfig.Params.Model
+		pool = schedule.SessionConfig.Params.Pool
+		managerID = schedule.SessionConfig.Params.ManagerID
 		slackParams = schedule.SessionConfig.Params.Slack
 		sandbox = schedule.SessionConfig.Params.Sandbox
 		docker = schedule.SessionConfig.Params.Docker
@@ -279,6 +237,8 @@ func (w *Worker) buildLaunchRequest(schedule *Schedule, sessionID string, execut
 		GithubToken:              githubToken,
 		AgentType:                agentType,
 		Model:                    model,
+		Pool:                     pool,
+		ManagerID:                managerID,
 		SlackParams:              slackParams,
 		Sandbox:                  sandbox,
 		Docker:                   docker,
@@ -293,45 +253,5 @@ func (w *Worker) buildLaunchRequest(schedule *Schedule, sessionID string, execut
 		ReuseMessage:             schedule.SessionConfig.EffectiveReuseMessage(),
 		ReuseSession:             schedule.SessionConfig.ReuseSession,
 		DeferReuseToStart:        true,
-	}
-}
-
-// recordExecution records an execution attempt
-func (w *Worker) recordExecution(ctx context.Context, schedule *Schedule, record ExecutionRecord) {
-	if err := w.manager.RecordExecution(ctx, schedule.ID, record); err != nil {
-		log.Printf("[SCHEDULE_WORKER] Failed to record execution for schedule %s: %v",
-			schedule.ID, err)
-	}
-}
-
-// updateNextExecution calculates and updates the next execution time
-func (w *Worker) updateNextExecution(ctx context.Context, schedule *Schedule) {
-	now := w.clock.Now()
-	nextAt, err := CalculateNextExecution(schedule, now)
-	if err != nil {
-		log.Printf("[SCHEDULE_WORKER] Failed to calculate next execution for schedule %s: %v",
-			schedule.ID, err)
-		// Push the next execution time into the future to prevent infinite retry loops.
-		// Without this, the schedule would remain perpetually "due" and be re-executed
-		// every check interval (e.g. every 30 seconds) due to the calculation failure.
-		fallback := now.Add(time.Hour)
-		if updateErr := w.manager.UpdateNextExecution(ctx, schedule.ID, fallback); updateErr != nil {
-			log.Printf("[SCHEDULE_WORKER] Failed to set fallback next execution for schedule %s: %v",
-				schedule.ID, updateErr)
-		} else {
-			log.Printf("[SCHEDULE_WORKER] Set fallback next execution for schedule %s to %v (1h delay due to calculation error)",
-				schedule.ID, fallback)
-		}
-		return
-	}
-
-	if nextAt != nil {
-		if err := w.manager.UpdateNextExecution(ctx, schedule.ID, *nextAt); err != nil {
-			log.Printf("[SCHEDULE_WORKER] Failed to update next execution for schedule %s: %v",
-				schedule.ID, err)
-		} else {
-			log.Printf("[SCHEDULE_WORKER] Next execution for schedule %s: %v",
-				schedule.ID, nextAt)
-		}
 	}
 }

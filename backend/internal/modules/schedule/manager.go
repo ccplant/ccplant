@@ -2,6 +2,7 @@ package schedule
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
@@ -21,7 +22,10 @@ type ScheduleFilter struct {
 	TeamIDs []string
 }
 
-// Manager defines the interface for schedule management
+// ErrExecutionUnavailable indicates that the execution or transition is stale or disallowed.
+var ErrExecutionUnavailable = errors.New("schedule is not available for execution")
+
+// Manager defines the interface for schedule management.
 type Manager interface {
 	// Create creates a new schedule
 	Create(ctx context.Context, schedule *Schedule) error
@@ -41,7 +45,9 @@ type Manager interface {
 	// GetDueSchedules returns schedules that are due for execution
 	GetDueSchedules(ctx context.Context, now time.Time) ([]*Schedule, error)
 	ClaimDueSchedules(ctx context.Context, now time.Time, lease time.Duration) ([]*Schedule, error)
-	FinalizeClaim(ctx context.Context, id, executionID string, record ExecutionRecord, nextAt *time.Time, completed bool) error
+	BeginManualExecution(ctx context.Context, schedule *Schedule, now time.Time) error
+	BeginClaim(ctx context.Context, id, executionID, sessionID string, expiresUnix int64) error
+	FinalizeClaim(ctx context.Context, id, executionID string, expiresUnix int64, record ExecutionRecord) error
 
 	// RecordExecution records an execution attempt
 	RecordExecution(ctx context.Context, id string, record ExecutionRecord) error

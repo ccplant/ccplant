@@ -98,10 +98,13 @@ func TestKubernetesManagerClaimAndFinalizeAreIdempotent(t *testing.T) {
 		t.Fatal("expired claim changed idempotency IDs")
 	}
 	record := ExecutionRecord{ExecutedAt: time.Now(), SessionID: pending.SessionID, Status: "success"}
-	if err := manager.FinalizeClaim(ctx, item.ID, pending.ExecutionID, record, nil, true); err != nil {
+	if err := manager.BeginClaim(ctx, item.ID, pending.ExecutionID, pending.SessionID, expired[0].PendingExecution.ExpiresAt.Unix()); err != nil {
 		t.Fatal(err)
 	}
-	if err := manager.FinalizeClaim(ctx, item.ID, pending.ExecutionID, record, nil, true); err != nil {
+	if err := manager.FinalizeClaim(ctx, item.ID, pending.ExecutionID, expired[0].PendingExecution.ExpiresAt.Unix(), record); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.FinalizeClaim(ctx, item.ID, pending.ExecutionID, expired[0].PendingExecution.ExpiresAt.Unix(), record); err != nil {
 		t.Fatal(err)
 	}
 	got, err := manager.Get(ctx, item.ID)

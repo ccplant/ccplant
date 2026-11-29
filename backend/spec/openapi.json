@@ -571,7 +571,7 @@
     "/internal/worker/schedules/claim-due": {
       "post": {
         "summary": "Claim due schedule jobs",
-        "description": "Atomically claims due schedules and returns short-lived credentials for calling the normal session creation API.",
+        "description": "Atomically claims due schedules and returns a lease expiry and short-lived credentials for calling the normal session creation API. Reclaiming an expired job retains both IDs and cannot grant a second dispatch.",
         "operationId": "claimDueSchedules",
         "tags": [
           "Worker Control"
@@ -587,7 +587,10 @@
                     "jobs": {
                       "type": "array",
                       "items": {
-                        "type": "object"
+                        "type": "object",
+                        "properties": {
+                          "lease_expires_unix": { "type": "integer", "format": "int64" }
+                        }
                       }
                     }
                   }
@@ -608,6 +611,25 @@
       "post": {
         "summary": "Finalize a claimed schedule execution",
         "operationId": "finalizeScheduleExecution",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["execution_id", "lease_expires_unix", "status"],
+                "properties": {
+                  "execution_id": { "type": "string" },
+                  "lease_expires_unix": { "type": "integer", "format": "int64" },
+                  "status": { "type": "string", "enum": ["success", "failed"] },
+                  "session_id": { "type": "string", "description": "Required on success" },
+                  "error": { "type": "string" },
+                  "session_reused": { "type": "boolean" }
+                }
+              }
+            }
+          }
+        },
         "tags": [
           "Worker Control"
         ],
@@ -3090,6 +3112,9 @@
           },
           "404": {
             "description": "Schedule not found"
+          },
+          "409": {
+            "description": "Concurrent schedule change, completed schedule reactivation, or timing change during an execution"
           }
         }
       },
@@ -3143,7 +3168,7 @@
     "/schedules/{id}/trigger": {
       "post": {
         "summary": "Manually trigger a schedule",
-        "description": "Immediately executes a schedule, creating a new session or reusing a matching live session when configured.",
+        "description": "Immediately executes an active schedule, creating a new session or reusing a matching live session when configured. A one-time schedule completes after dispatch even if its result is unknown.",
         "operationId": "triggerSchedule",
         "tags": [
           "Schedules"
@@ -3189,6 +3214,9 @@
           },
           "404": {
             "description": "Schedule not found"
+          },
+          "409": {
+            "description": "Schedule is inactive or has an execution in progress"
           },
           "503": {
             "description": "Failed to create or reuse a session. The response message and schedule execution history contain the underlying error.",

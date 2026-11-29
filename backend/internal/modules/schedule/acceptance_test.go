@@ -98,11 +98,11 @@ func TestScheduleAcceptance_OneTimeLifecycle(t *testing.T) {
 	start := time.Date(2026, time.September, 7, 9, 0, 0, 0, time.UTC)
 	due := start.Add(time.Hour)
 	clock := &fakeClock{now: start}
-	ids := &sequenceIDs{ids: []string{"schedule-fixed", "session-fixed"}}
-	manager := NewKubernetesManager(fake.NewSimpleClientset(), "default").WithRuntime(clock, nil)
+	ids := &sequenceIDs{ids: []string{"schedule-fixed", "execution-fixed", "session-fixed"}}
+	manager := NewKubernetesManager(fake.NewSimpleClientset(), "default").WithRuntime(clock, ids)
 	sessions := newMockProxySessionManager()
 	handlers := NewHandlersWithTimezone(manager, sessions, nil, "UTC").WithRuntime(clock, ids)
-	worker := NewWorker(manager, sessions, WorkerConfig{Enabled: true}, nil).WithRuntime(clock, ids)
+	worker := NewWorker(manager, sessions, WorkerConfig{Enabled: true}, nil).WithRuntime(clock)
 
 	e := echo.New()
 	e.Use(func(next echo.HandlerFunc) echo.HandlerFunc {
@@ -222,4 +222,112 @@ func TestScheduleAcceptance_ConcurrentClaim(t *testing.T) {
 		}
 	}
 	require.Equal(t, 1, claimedCount)
+}
+
+func TestScheduleAcceptance_ConsumedOneShotSurvivesLeaderChange(t *testing.T) {
+	ctx := context.Background()
+	client := fake.NewSimpleClientset()
+	enforceSecretResourceVersions(client)
+	now := time.Now().UTC().Truncate(time.Second)
+	clock := &fakeClock{now: now}
+	oldLeader := NewKubernetesManager(client, "default").WithRuntime(clock, nil)
+	newLeader := NewKubernetesManager(client, "default").WithRuntime(clock, nil)
+	require.NoError(t, oldLeader.Create(ctx, &Schedule{
+		ID: "oneshot", Name: "Example", UserID: "alice", Status: ScheduleStatusActive,
+		ScheduledAt: &now, NextExecutionAt: &now,
+	}))
+
+	staleEdit, err := newLeader.Get(ctx, "oneshot")
+	require.NoError(t, err)
+	claimed, err := oldLeader.ClaimDueSchedules(ctx, now, ExecutionLeaseDuration)
+	require.NoError(t, err)
+	require.Len(t, claimed, 1)
+	first := claimed[0].PendingExecution
+
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	for _, replica := range []*KubernetesManager{oldLeader, newLeader} {
+		go func(replica *KubernetesManager) {
+			<-start
+			results <- replica.BeginClaim(ctx, "oneshot", first.ExecutionID, first.SessionID, first.ExpiresAt.Unix())
+		}(replica)
+	}
+	close(start)
+	var started int
+	for range 2 {
+		if <-results == nil {
+			started++
+		}
+	}
+	require.Equal(t, 1, started)
+
+	clock.Advance(ExecutionLeaseDuration)
+	reclaimed, err := newLeader.ClaimDueSchedules(ctx, clock.Now(), ExecutionLeaseDuration)
+	require.NoError(t, err)
+	require.Len(t, reclaimed, 1)
+	second := reclaimed[0].PendingExecution
+	require.Equal(t, first.ExecutionID, second.ExecutionID)
+	require.Equal(t, first.SessionID, second.SessionID)
+	require.False(t, second.AwaitingStart)
+	require.ErrorIs(t, newLeader.BeginClaim(ctx, "oneshot", second.ExecutionID, second.SessionID, second.ExpiresAt.Unix()), ErrExecutionUnavailable)
+	failed := ExecutionRecord{Status: "failed", Error: "original dispatch outcome unknown"}
+	require.ErrorIs(t, oldLeader.FinalizeClaim(ctx, "oneshot", first.ExecutionID, first.ExpiresAt.Unix(), failed), ErrExecutionUnavailable)
+	require.NoError(t, newLeader.FinalizeClaim(ctx, "oneshot", second.ExecutionID, second.ExpiresAt.Unix(), failed))
+	require.NoError(t, newLeader.FinalizeClaim(ctx, "oneshot", second.ExecutionID, second.ExpiresAt.Unix(), failed))
+	require.ErrorIs(t, oldLeader.Update(ctx, staleEdit), ErrExecutionUnavailable)
+
+	finished, err := newLeader.Get(ctx, "oneshot")
+	require.NoError(t, err)
+	require.Equal(t, ScheduleStatusCompleted, finished.Status)
+	require.Nil(t, finished.NextExecutionAt)
+	require.Equal(t, 1, finished.ExecutionCount)
+	require.Len(t, finished.ExecutionHistory, 1)
+	require.Equal(t, first.ExecutionID, finished.ExecutionHistory[0].ExecutionID)
+	require.ErrorIs(t, oldLeader.BeginManualExecution(ctx, finished, clock.Now()), ErrExecutionUnavailable)
+	finished.Status = ScheduleStatusActive
+	require.ErrorIs(t, newLeader.Update(ctx, finished), ErrExecutionUnavailable)
+	none, err := newLeader.ClaimDueSchedules(ctx, clock.Now().Add(time.Hour), ExecutionLeaseDuration)
+	require.NoError(t, err)
+	require.Empty(t, none)
+}
+
+func TestScheduleAcceptance_PauseAndExpiredUnstartedClaim(t *testing.T) {
+	ctx := context.Background()
+	client := fake.NewSimpleClientset()
+	enforceSecretResourceVersions(client)
+	now := time.Now().UTC().Truncate(time.Second)
+	clock := &fakeClock{now: now}
+	manager := NewKubernetesManager(client, "default").WithRuntime(clock, nil)
+	require.NoError(t, manager.Create(ctx, &Schedule{
+		ID: "due", Name: "Due", UserID: "alice", Status: ScheduleStatusActive,
+		ScheduledAt: &now, NextExecutionAt: &now,
+	}))
+	claimed, err := manager.ClaimDueSchedules(ctx, now, ExecutionLeaseDuration)
+	require.NoError(t, err)
+	require.Len(t, claimed, 1)
+	first := claimed[0].PendingExecution
+	current, err := manager.Get(ctx, "due")
+	require.NoError(t, err)
+	current.Status = ScheduleStatusPaused
+	require.NoError(t, manager.Update(ctx, current))
+	require.ErrorIs(t, manager.BeginClaim(ctx, "due", first.ExecutionID, first.SessionID, first.ExpiresAt.Unix()), ErrExecutionUnavailable)
+	clock.Advance(ExecutionLeaseDuration)
+	paused, err := manager.ClaimDueSchedules(ctx, clock.Now(), ExecutionLeaseDuration)
+	require.NoError(t, err)
+	require.Empty(t, paused)
+	require.ErrorIs(t, manager.BeginManualExecution(ctx, current, clock.Now()), ErrExecutionUnavailable)
+
+	current, err = manager.Get(ctx, "due")
+	require.NoError(t, err)
+	current.Status = ScheduleStatusActive
+	require.NoError(t, manager.Update(ctx, current))
+	reclaimed, err := manager.ClaimDueSchedules(ctx, clock.Now(), ExecutionLeaseDuration)
+	require.NoError(t, err)
+	require.Len(t, reclaimed, 1)
+	second := reclaimed[0].PendingExecution
+	require.Equal(t, first.ExecutionID, second.ExecutionID)
+	require.Equal(t, first.SessionID, second.SessionID)
+	require.True(t, second.AwaitingStart)
+	require.ErrorIs(t, manager.BeginClaim(ctx, "due", first.ExecutionID, first.SessionID, first.ExpiresAt.Unix()), ErrExecutionUnavailable)
+	require.NoError(t, manager.BeginClaim(ctx, "due", second.ExecutionID, second.SessionID, second.ExpiresAt.Unix()))
 }
