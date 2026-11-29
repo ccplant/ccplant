@@ -110,7 +110,9 @@ func TestWebhookConfigStateMachine(t *testing.T) {
 		t.Fatalf("active webhook did not create a session: %+v", launched)
 	}
 	sessionID = launched.SessionID
-	waitForSessionStatus(t, c, name, sessionID, 3*time.Minute, "active", "running", "stable")
+	if sessions := webhookSessions(t, c, searchPath); len(sessions) != 1 || sessions[0].SessionID != sessionID {
+		t.Fatalf("active webhook session was not persisted: %+v", sessions)
+	}
 
 	var pausedAgain webhookConfigState
 	request(t, c, http.MethodPut, webhookPath, map[string]string{"status": "paused"}, &pausedAgain, http.StatusOK)

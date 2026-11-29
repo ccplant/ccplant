@@ -76,7 +76,7 @@ CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成�
 
 `api.integration.notification-state-machine` は一時 Web Push subscription を作成し、決定的に失敗する鍵で2回配送を要求します。各要求が別 attempt として履歴に残る明示的 at-least-once 契約と、failed が delivered/clicked と同時に成立しないことを確認し、subscription を削除します。
 
-`api.integration.webhook-config-state-machine` は一時 custom Webhook を paused で作成し、有効署名のイベントでもsessionが作られないこと、resume後だけPi sessionが1件作られること、再pause完了後のイベントが新しいsessionを作らないことを検証します。`E2E_PARAM_LIVE_SESSION=true` と専用Session Manager poolを指す `E2E_PARAM_POOL` が必要です。Webhookとタグ付きsessionは成功・失敗を問わず削除します。
+`api.integration.webhook-config-state-machine` は一時 custom Webhook を paused で作成し、有効署名のイベントでもsessionが作られないこと、resume後だけPi sessionが1件永続化されること、再pause完了後のイベントが新しいsessionを作らないことを検証します。Webhook設定の検証をSession lifecycleから分離するためruntimeのactive到達は待ちません。`E2E_PARAM_LIVE_SESSION=true` と専用Session Manager poolを指す `E2E_PARAM_POOL` が必要です。Webhookとタグ付きsessionは成功・失敗を問わず削除します。
 
 `api.session.persistence-suspend-resume`も実セッションを起動する永続化E2Eです。Session Managerが2 replica以上、`sessionPersistence.backend: volume`、指定したACP agentが利用可能な環境を対象にします。実セッションを起動して課金されるチャットを1回行い、同時suspend、resume、会話履歴の復元を検証します。E2Eコンソールから単独実行すると自動的に有効になります。コマンドから実行する場合は`E2E_PARAM_LIVE_SESSION=true`を指定してください。`agent_type`の既定値は`claude-acp`です。
 
