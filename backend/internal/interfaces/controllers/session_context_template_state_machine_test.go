@@ -20,14 +20,14 @@ func (t *contextTemplateTunnel) Do(_ context.Context, managerID, _, _ string, _ 
 	return &http.Response{StatusCode: http.StatusNoContent, Body: io.NopCloser(http.NoBody)}, nil
 }
 
-func TestCheckpointTunneledRuntimeTargetsOwningManager(t *testing.T) {
+func TestCheckpointTunneledRuntimeTargetsDirectRuntimeConnection(t *testing.T) {
 	tunnel := &contextTemplateTunnel{}
 	c := &SessionController{esmControlTunnel: tunnel}
-	route := &repositories.SessionRoute{ManagerID: "manager-1", SessionID: "public-1", RemoteSessionID: "runtime-1"}
+	route := &repositories.SessionRoute{ManagerID: "manager-1", SessionID: "public-1", RemoteSessionID: "runtime-1", Transport: repositories.SessionRouteTransportDirectRuntime}
 	if err := c.checkpointTunneledRuntimeSnapshot(context.Background(), route, "tpl_snapshot"); err != nil {
 		t.Fatal(err)
 	}
-	if tunnel.managerID != "manager-1" {
+	if tunnel.managerID != "public-1" {
 		t.Fatalf("manager ID=%q", tunnel.managerID)
 	}
 }

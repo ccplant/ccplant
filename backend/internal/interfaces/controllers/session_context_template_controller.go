@@ -223,7 +223,11 @@ func (c *SessionController) checkpointTunneledRuntimeSnapshot(ctx context.Contex
 	if err != nil {
 		return err
 	}
-	resp, err := c.esmControlTunnel.Do(ctx, route.ManagerID, route.SessionID, route.RemoteSessionID, req)
+	tunnelID := route.ManagerID
+	if route.Transport == repositories.SessionRouteTransportDirectRuntime {
+		tunnelID = route.SessionID
+	}
+	resp, err := c.esmControlTunnel.Do(ctx, tunnelID, route.SessionID, route.RemoteSessionID, req)
 	if err != nil {
 		return err
 	}
