@@ -451,7 +451,7 @@ func (c *CodexDeviceAuthController) finishAttempt(ctx context.Context, attempt *
 		return nil
 	})
 	if errors.Is(err, codexauth.ErrAttemptConflict) && finished != nil && !finished.Finalizing {
-		return c.releaseAttempt(finished)
+		return nil
 	}
 	if err != nil {
 		return err
