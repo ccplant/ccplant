@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/takutakahashi/agentapi-proxy/pkg/agentpolicy"
+	"github.com/takutakahashi/agentapi-proxy/pkg/nativeexecution"
 	"github.com/takutakahashi/agentapi-proxy/pkg/proxybinary"
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionstate"
@@ -608,15 +609,26 @@ func (s *Server) runProvision(parent context.Context, settings *sessionsettings.
 	}
 
 	cmd := exec.CommandContext(ctx, agentCmd, agentArgs...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) }
+	nativeRoot := strings.TrimSpace(os.Getenv("AGENTAPI_NATIVE_SESSION_ROOT"))
+	if nativeRoot == "" {
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) }
+	} else {
+		// Keep the native agent in the provisioner's group so the manager can
+		// reap both even after a daemon restart.
+		cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	}
 	cmd.WaitDelay = 10 * time.Second
 	cmd.Env = agentEnv
 	cmd.Stdout = os.Stdout
 	var agentStderr bytes.Buffer
 	cmd.Stderr = io.MultiWriter(os.Stderr, &agentStderr)
 
-	if err := cmd.Start(); err != nil {
+	start := cmd.Start
+	if nativeRoot != "" {
+		start = func() error { return nativeexecution.Start(nativeRoot, cmd.Start) }
+	}
+	if err := start(); err != nil {
 		s.setStatus(StatusError, fmt.Sprintf("failed to start agent: %v", err))
 		return
 	}
@@ -625,7 +637,9 @@ func (s *Server) runProvision(parent context.Context, settings *sessionsettings.
 	agentDone := make(chan error, 1)
 	go func() {
 		agentDone <- cmd.Wait()
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		if nativeRoot == "" {
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		}
 		close(exited)
 	}()
 

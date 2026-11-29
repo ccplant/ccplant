@@ -22,6 +22,7 @@ import (
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/pkg/nativeexecution"
 )
 
 // NativeSessionManager runs one agent-provisioner process per session on the host.
@@ -46,6 +47,8 @@ type NativeSession struct {
 	request         *entities.RunServerRequest
 	rootDir         string
 	agentPort       int
+	agentSocket     string
+	agentTransport  *http.Transport
 	provisionerPort int
 	cmd             *exec.Cmd
 	pid             int
@@ -65,6 +68,7 @@ type nativeSessionState struct {
 	Request           *entities.RunServerRequest `json:"request"`
 	RootDir           string                     `json:"root_dir"`
 	AgentPort         int                        `json:"agent_port"`
+	AgentSocket       string                     `json:"agent_socket,omitempty"`
 	ProvisionerPort   int                        `json:"provisioner_port"`
 	PID               int                        `json:"pid"`
 	StartedAt         time.Time                  `json:"started_at"`
@@ -101,8 +105,10 @@ func NewNativeSessionManager(stateDir, proxyURL, provisionerToken, upstreamAuthT
 			return nil, fmt.Errorf("native filesystem sandbox requires %s: %w", nativeSandboxExecPath, err)
 		}
 	}
-	if err := os.MkdirAll(filepath.Join(stateDir, "sessions"), 0o700); err != nil {
-		return nil, fmt.Errorf("create native state directory: %w", err)
+	for _, subdir := range []string{"sessions", "deleted"} {
+		if err := os.MkdirAll(filepath.Join(stateDir, subdir), 0o700); err != nil {
+			return nil, fmt.Errorf("create native state directory: %w", err)
+		}
 	}
 	m := &NativeSessionManager{
 		sessions:          make(map[string]*NativeSession),
@@ -115,7 +121,10 @@ func NewNativeSessionManager(stateDir, proxyURL, provisionerToken, upstreamAuthT
 		filesystemSandbox: filesystemSandbox,
 		httpClient:        &http.Client{Timeout: 30 * time.Second},
 	}
-	if err := m.restoreSessions(); err != nil {
+	m.mu.Lock()
+	err := m.restoreSessions()
+	m.mu.Unlock()
+	if err != nil {
 		return nil, err
 	}
 	return m, nil
@@ -133,13 +142,21 @@ func (m *NativeSessionManager) CreateSessionDirect(_ context.Context, id string,
 		return nil, fmt.Errorf("invalid native session ID %q", id)
 	}
 	m.mu.Lock()
+	defer m.mu.Unlock()
 	if _, exists := m.sessions[id]; exists {
-		m.mu.Unlock()
 		return nil, fmt.Errorf("session %s already exists", id)
 	}
-	m.mu.Unlock()
+	if _, err := os.Stat(m.deletionFence(id)); !errors.Is(err, os.ErrNotExist) {
+		if err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("session %s has been deleted", id)
+	}
 
 	root := filepath.Join(m.stateDir, "sessions", id)
+	if err := os.Mkdir(root, 0o700); err != nil {
+		return nil, fmt.Errorf("create native session root: %w", err)
+	}
 	created := false
 	defer func() {
 		if !created {
@@ -184,6 +201,7 @@ func (m *NativeSessionManager) CreateSessionDirect(_ context.Context, id string,
 		provisionerPort: provisionerPort, startedAt: now, updatedAt: now,
 		lastMessageAt: now, status: "creating", description: req.InitialMessage, cancel: cancel,
 	}
+	s.setAgentSocket(filepath.Join(herdrRuntimeDir, "agent.sock"))
 	provisionReq := &ProvisionRequest{
 		RequestID: id + "-provision-1", SessionID: id, Type: provisionRequestType,
 		Settings: req.ProvisionSettings, Status: "pending", UpdatedAt: now,
@@ -214,6 +232,7 @@ func (m *NativeSessionManager) CreateSessionDirect(_ context.Context, id string,
 		"CCPLANT_BINARY_PATH="+m.binaryPath,
 		"AGENTAPI_SESSION_ID="+id,
 		"AGENTAPI_PORT="+strconv.Itoa(agentPort),
+		"AGENTAPI_LOCAL_SOCKET="+s.agentSocket,
 		"PROVISIONER_PROXY_URL="+m.proxyURL,
 		"PROVISIONER_TOKEN="+deriveSessionControlToken(m.provisionerToken, id),
 		"SESSION_CONTROL_TOKEN="+deriveSessionControlToken(m.provisionerToken, id),
@@ -226,62 +245,55 @@ func (m *NativeSessionManager) CreateSessionDirect(_ context.Context, id string,
 	cmd.Stderr = logFile
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
-	m.mu.Lock()
-	m.sessions[id] = s
-	m.provisionRequests[id] = provisionReq
-	m.mu.Unlock()
+	// Callbacks and deletion take m.mu. Publish only after committing the PID.
 	if err := cmd.Start(); err != nil {
 		_ = logFile.Close()
 		cancel()
-		m.mu.Lock()
-		delete(m.sessions, id)
-		delete(m.provisionRequests, id)
-		m.mu.Unlock()
 		return nil, fmt.Errorf("start agent-provisioner: %w", err)
 	}
 	s.cmd = cmd
 	s.pid = cmd.Process.Pid
-	if err := m.persistSession(s); err != nil {
-		s.mu.Lock()
-		s.status = "terminating"
-		s.mu.Unlock()
+	if err := m.persistSessionLocked(s); err != nil {
+		go func() { _ = cmd.Wait() }()
+		cleanupErr := terminateNativeProcessGroup(s.pid, root)
 		cancel()
-		_ = terminateNativeProcessGroup(cmd.Process.Pid, root)
-		m.mu.Lock()
-		delete(m.sessions, id)
-		delete(m.provisionRequests, id)
-		m.mu.Unlock()
-		return nil, err
+		_ = logFile.Close()
+		return nil, errors.Join(err, cleanupErr)
 	}
+	m.sessions[id] = s
+	m.provisionRequests[id] = provisionReq
 	created = true
 	go func() {
 		err := cmd.Wait()
 		_ = logFile.Close()
-		s.mu.Lock()
-		cleanup := s.status != "stopped" && s.status != "terminating"
-		if cleanup {
-			s.status = "error"
-			if err != nil {
-				s.statusMessage = err.Error()
-			}
-		}
-		s.updatedAt = time.Now().UTC()
-		s.mu.Unlock()
-		if !cleanup {
-			return
-		}
-		m.mu.Lock()
-		delete(m.provisionRequests, id)
-		m.mu.Unlock()
-		if err := cleanupNativeSessionDirs(root); err != nil {
-			s.mu.Lock()
-			s.statusMessage = "session cleanup failed: " + err.Error()
-			s.updatedAt = time.Now().UTC()
-			s.mu.Unlock()
-			_ = m.persistSession(s)
-		}
+		m.finishNativeSession(s, err)
 	}()
+	go m.watchNativeSession(sessionCtx, s)
 	return s, nil
+}
+
+func (m *NativeSessionManager) finishNativeSession(s *NativeSession, processErr error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if m.sessions[s.id] != s || s.status == "terminating" || s.status == "stopped" || s.pid == 0 {
+		return
+	}
+	delete(m.provisionRequests, s.id)
+	s.status = "error"
+	s.updatedAt = time.Now().UTC()
+	if processErr != nil {
+		s.statusMessage = processErr.Error()
+	}
+	_ = m.persistSessionLocked(s)
+	if err := terminateNativeProcessGroup(s.pid, s.rootDir); err != nil {
+		s.statusMessage = "session cleanup failed: " + err.Error()
+		_ = m.persistSessionLocked(s)
+	} else {
+		s.pid = 0
+	}
+	s.cancel()
 }
 
 func validNativeSessionID(id string) bool {
@@ -366,12 +378,15 @@ func (m *NativeSessionManager) UpdateProvisionRequestStatus(_ context.Context, s
 	if p == nil {
 		return fmt.Errorf("provision request for session %s not found", sessionID)
 	}
-	changed, err := p.advance(requestID, update)
+	next := *p
+	changed, err := next.advance(requestID, update)
 	if err != nil || !changed {
 		return err
 	}
 	if s := m.sessions[sessionID]; s != nil {
 		s.mu.Lock()
+		defer s.mu.Unlock()
+		status, message, updatedAt := s.status, s.statusMessage, s.updatedAt
 		s.status = update.Status
 		s.statusMessage = update.Message
 		if update.Status == "ready" {
@@ -379,9 +394,15 @@ func (m *NativeSessionManager) UpdateProvisionRequestStatus(_ context.Context, s
 			s.statusMessage = ""
 		}
 		s.updatedAt = time.Now().UTC()
-		s.mu.Unlock()
-		_ = m.persistSession(s)
+		if err := m.persistSessionLocked(s); err != nil {
+			s.status, s.statusMessage, s.updatedAt = status, message, updatedAt
+			return err
+		}
+		if s.status == "error" && s.pid > 0 {
+			go m.finishNativeSession(s, nil)
+		}
 	}
+	*p = next
 	return nil
 }
 
@@ -442,12 +463,30 @@ func nativeSessionStatusActive(status string) bool {
 	}
 }
 
+func (m *NativeSessionManager) deletionFence(id string) string {
+	return filepath.Join(m.stateDir, "deleted", id)
+}
+
+func (m *NativeSessionManager) recordDeletion(id string) error {
+	// Runner IDs are unique. Keep a marker even if a delayed allocation's
+	// DELETE arrives before its create operation.
+	err := os.Mkdir(m.deletionFence(id), 0o700)
+	if errors.Is(err, os.ErrExist) {
+		return nil
+	}
+	return err
+}
+
 func (m *NativeSessionManager) DeleteSession(id string) error {
+	if !validNativeSessionID(id) {
+		return fmt.Errorf("invalid native session ID %q", id)
+	}
 	m.mu.Lock()
 	s := m.sessions[id]
 	if s == nil {
+		err := m.recordDeletion(id)
 		m.mu.Unlock()
-		return nil
+		return err
 	}
 	rel, pathErr := filepath.Rel(filepath.Join(m.stateDir, "sessions"), s.rootDir)
 	if pathErr != nil || rel == "." || rel == "" || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
@@ -465,31 +504,44 @@ func (m *NativeSessionManager) DeleteSession(id string) error {
 		s.mu.RUnlock()
 		return err
 	}
+	if s.status != "terminating" {
+		status, updatedAt := s.status, s.updatedAt
+		s.status, s.updatedAt = "terminating", time.Now().UTC()
+		if s.pid > 0 {
+			if err := nativeexecution.WithStartLock(s.rootDir, func() error {
+				return m.persistSessionLocked(s)
+			}); err != nil {
+				s.status, s.updatedAt = status, updatedAt
+				s.mu.Unlock()
+				m.mu.Unlock()
+				return fmt.Errorf("persist native session termination: %w", err)
+			}
+		}
+	}
+	delete(m.provisionRequests, id)
+	if err := m.recordDeletion(id); err != nil {
+		s.mu.Unlock()
+		m.mu.Unlock()
+		return fmt.Errorf("record native session deletion: %w", err)
+	}
 	s.deleteDone = make(chan struct{})
 	s.deleteErr = nil
 	done := s.deleteDone
-	s.status = "terminating"
-	s.updatedAt = time.Now().UTC()
 	pid := s.pid
 	cancel := s.cancel
 	s.mu.Unlock()
-	delete(m.provisionRequests, id)
 	m.mu.Unlock()
+	err := terminateNativeProcessGroup(pid, s.rootDir)
 	if cancel != nil {
 		cancel()
 	}
-	err := terminateNativeProcessGroup(pid, s.rootDir)
-	if err == nil {
-		m.mu.Lock()
-		if m.sessions[id] == s {
-			delete(m.sessions, id)
-		}
-		m.mu.Unlock()
-	}
+	m.mu.Lock()
 	s.mu.Lock()
 	s.deleteErr = err
-	if err != nil {
+	if err == nil {
 		s.status = "stopped"
+		delete(m.sessions, id)
+	} else {
 		s.statusMessage = "session cleanup failed: " + err.Error()
 		s.updatedAt = time.Now().UTC()
 	}
@@ -498,9 +550,7 @@ func (m *NativeSessionManager) DeleteSession(id string) error {
 		s.deleteDone = nil
 	}
 	s.mu.Unlock()
-	if err != nil {
-		_ = m.persistSession(s)
-	}
+	m.mu.Unlock()
 	return err
 }
 
@@ -583,10 +633,14 @@ func (m *NativeSessionManager) SendMessage(ctx context.Context, id, message stri
 	if s == nil {
 		return fmt.Errorf("session %s not found", id)
 	}
+	addr := s.Addr()
+	if addr == "" {
+		return fmt.Errorf("session %s runtime unavailable", id)
+	}
 	path := "/message"
 	payload, _ := json.Marshal(map[string]string{"content": message, "type": "user"})
 	if s.request != nil && strings.HasSuffix(s.request.AgentType, "-acp") {
-		acpSessionID, err := m.getACPSessionID(ctx, s)
+		acpSessionID, err := m.getACPSessionID(ctx, s, addr)
 		if err != nil {
 			return err
 		}
@@ -601,12 +655,12 @@ func (m *NativeSessionManager) SendMessage(ctx context.Context, id, message stri
 			},
 		})
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+s.Addr()+path, bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+addr+path, bytes.NewReader(payload))
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := m.httpClient.Do(req)
+	resp, err := s.runtimeClient(m.httpClient).Do(req)
 	if err != nil {
 		return err
 	}
@@ -616,18 +670,20 @@ func (m *NativeSessionManager) SendMessage(ctx context.Context, id, message stri
 		return fmt.Errorf("message returned %d: %s", resp.StatusCode, body)
 	}
 	s.mu.Lock()
-	s.lastMessageAt, s.updatedAt = time.Now().UTC(), time.Now().UTC()
+	if s.status == "running" {
+		s.lastMessageAt, s.updatedAt = time.Now().UTC(), time.Now().UTC()
+		_ = m.persistSessionLocked(s)
+	}
 	s.mu.Unlock()
-	_ = m.persistSession(s)
 	return nil
 }
 
-func (m *NativeSessionManager) getACPSessionID(ctx context.Context, s *NativeSession) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+s.Addr()+"/session", nil)
+func (m *NativeSessionManager) getACPSessionID(ctx context.Context, s *NativeSession, addr string) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+"/session", nil)
 	if err != nil {
 		return "", err
 	}
-	resp, err := m.httpClient.Do(req)
+	resp, err := s.runtimeClient(m.httpClient).Do(req)
 	if err != nil {
 		return "", err
 	}
@@ -652,8 +708,12 @@ func (m *NativeSessionManager) StopAgent(ctx context.Context, id string) error {
 	if s == nil {
 		return fmt.Errorf("session %s not found", id)
 	}
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+s.Addr()+"/stop", nil)
-	resp, err := m.httpClient.Do(req)
+	addr := s.Addr()
+	if addr == "" {
+		return fmt.Errorf("session %s runtime unavailable", id)
+	}
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+addr+"/stop", nil)
+	resp, err := s.runtimeClient(m.httpClient).Do(req)
 	if err != nil {
 		return err
 	}
@@ -669,8 +729,12 @@ func (m *NativeSessionManager) GetMessages(ctx context.Context, id string) ([]po
 	if s == nil {
 		return nil, fmt.Errorf("session %s not found", id)
 	}
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+s.Addr()+"/messages", nil)
-	resp, err := m.httpClient.Do(req)
+	addr := s.Addr()
+	if addr == "" {
+		return nil, fmt.Errorf("session %s runtime unavailable", id)
+	}
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+"/messages", nil)
+	resp, err := s.runtimeClient(m.httpClient).Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -706,13 +770,12 @@ func (m *NativeSessionManager) nativeSession(id string) *NativeSession {
 	return m.sessions[id]
 }
 
-func (m *NativeSessionManager) persistSession(s *NativeSession) error {
-	s.mu.RLock()
+// persistSessionLocked serializes snapshots and their writes with lifecycle changes.
+func (m *NativeSessionManager) persistSessionLocked(s *NativeSession) error {
 	state := nativeSessionState{ID: s.id, Request: s.request, RootDir: s.rootDir, AgentPort: s.agentPort,
-		ProvisionerPort: s.provisionerPort, PID: s.pid, StartedAt: s.startedAt, UpdatedAt: s.updatedAt,
+		AgentSocket: s.agentSocket, ProvisionerPort: s.provisionerPort, PID: s.pid, StartedAt: s.startedAt, UpdatedAt: s.updatedAt,
 		LastMessageAt: s.lastMessageAt, Status: s.status, StatusMessage: s.statusMessage, Description: s.description,
 		FilesystemSandbox: m.filesystemSandbox}
-	s.mu.RUnlock()
 	data, err := json.MarshalIndent(state, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshal native session state: %w", err)
@@ -759,7 +822,7 @@ func (m *NativeSessionManager) restoreSessions() error {
 			continue
 		}
 		var state nativeSessionState
-		if json.Unmarshal(data, &state) != nil || state.ID == "" || state.PID <= 0 {
+		if json.Unmarshal(data, &state) != nil || state.ID != entry.Name() || !validNativeSessionID(state.ID) || state.Request == nil || state.PID <= 0 {
 			_ = os.RemoveAll(sessionDir)
 			continue
 		}
@@ -770,34 +833,81 @@ func (m *NativeSessionManager) restoreSessions() error {
 			continue
 		}
 		if state.Status == "terminating" || state.Status == "stopped" {
-			if syscall.Kill(state.PID, 0) == nil && nativeProcessMatchesSession(state.PID, state.RootDir) {
-				_ = terminateNativeProcessGroup(state.PID, sessionDir)
-			} else {
-				_ = os.RemoveAll(sessionDir)
+			if err := m.recordDeletion(state.ID); err != nil {
+				return err
+			}
+		}
+		if !nativeProcessGroupMatchesSession(state.PID, state.RootDir) {
+			if err := cleanupNativeSessionDirs(sessionDir); err != nil {
+				return err
 			}
 			continue
 		}
-		if err := syscall.Kill(state.PID, 0); err != nil || !nativeProcessMatchesSession(state.PID, state.RootDir) {
-			_ = os.RemoveAll(sessionDir)
-			continue
+		// The provision request is in-memory only. Incomplete sessions have
+		// no way to finish provisioning after restart.
+		_, fenceErr := os.Stat(m.deletionFence(state.ID))
+		if fenceErr != nil && !errors.Is(fenceErr, os.ErrNotExist) {
+			return fenceErr
 		}
-		if state.Status == "running" && !nativeAgentHealthy(state.AgentPort) {
-			continue
+		socket := state.AgentSocket
+		if socket == "" {
+			legacySocket := filepath.Join(sessionDir, "runtime", "agent", "agent.sock")
+			if info, err := os.Stat(legacySocket); err == nil && info.Mode()&os.ModeSocket != 0 {
+				socket = legacySocket
+			}
 		}
-		_, cancel := context.WithCancel(context.Background())
-		m.sessions[state.ID] = &NativeSession{id: state.ID, request: state.Request, rootDir: state.RootDir,
+		s := &NativeSession{id: state.ID, request: state.Request, rootDir: state.RootDir,
 			agentPort: state.AgentPort, provisionerPort: state.ProvisionerPort, pid: state.PID,
 			startedAt: state.StartedAt, updatedAt: state.UpdatedAt, lastMessageAt: state.LastMessageAt,
-			status: state.Status, statusMessage: state.StatusMessage, description: state.Description, cancel: cancel}
+			status: state.Status, statusMessage: state.StatusMessage, description: state.Description}
+		s.setAgentSocket(socket)
+		if state.Status != "running" || fenceErr == nil ||
+			!nativeProcessMatchesSession(state.PID, state.RootDir) || !s.runtimeHealthy() {
+			if err := terminateNativeProcessGroup(state.PID, sessionDir); err != nil {
+				return fmt.Errorf("clean up unrestorable native session %s: %w", state.ID, err)
+			}
+			continue
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		s.cancel = cancel
+		m.sessions[state.ID] = s
+		go m.watchNativeSession(ctx, s)
 	}
 	return nil
+}
+
+func (m *NativeSessionManager) watchNativeSession(ctx context.Context, s *NativeSession) {
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	failures := 0
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if s.Status() != "running" || s.runtimeHealthy() {
+				failures = 0
+			} else {
+				failures++
+			}
+			if failures >= 3 {
+				m.finishNativeSession(s, errors.New("native agent health check failed"))
+				return
+			}
+		}
+	}
 }
 
 func nativeProcessMatchesSession(pid int, root string) bool {
 	needle := "AGENTAPI_NATIVE_SESSION_ROOT=" + root
 	if runtime.GOOS == "linux" {
 		data, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "environ"))
-		return err == nil && bytes.Contains(data, []byte(needle))
+		for _, entry := range bytes.Split(data, []byte{0}) {
+			if string(entry) == needle {
+				return err == nil
+			}
+		}
+		return false
 	}
 	if runtime.GOOS == "darwin" {
 		data, err := exec.Command("ps", "eww", "-p", strconv.Itoa(pid), "-o", "command=").Output()
@@ -806,9 +916,74 @@ func nativeProcessMatchesSession(pid int, root string) bool {
 	return false
 }
 
-func nativeAgentHealthy(port int) bool {
-	client := &http.Client{Timeout: 2 * time.Second}
-	resp, err := client.Get("http://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(port)) + "/status")
+func nativeProcessGroupMatchesSession(group int, root string) bool {
+	if nativeProcessMatchesSession(group, root) {
+		return true
+	}
+	if syscall.Kill(-group, 0) != nil {
+		return false
+	}
+	// The provisioner may have exited between the termination write and
+	// manager restart. Linux and macOS can still identify its group by a
+	// surviving member that inherited the session root.
+	var pids []string
+	if runtime.GOOS == "linux" {
+		entries, err := os.ReadDir("/proc")
+		if err != nil {
+			return false
+		}
+		for _, entry := range entries {
+			pids = append(pids, entry.Name())
+		}
+	} else if runtime.GOOS == "darwin" {
+		data, err := exec.Command("ps", "-axo", "pid=").Output()
+		if err != nil {
+			return false
+		}
+		pids = strings.Fields(string(data))
+	}
+	for _, value := range pids {
+		pid, err := strconv.Atoi(value)
+		if err != nil || pid <= 0 {
+			continue
+		}
+		if pgid, err := syscall.Getpgid(pid); err == nil && pgid == group && nativeProcessMatchesSession(pid, root) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *NativeSession) setAgentSocket(path string) {
+	if path != "" {
+		s.agentSocket = path
+		s.agentTransport = &http.Transport{
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(ctx, "unix", path)
+			},
+			DisableKeepAlives: true,
+		}
+	}
+}
+
+// RuntimeProxyTransport is used by the native manager's HMAC-authenticated proxy.
+func (s *NativeSession) RuntimeProxyTransport() http.RoundTripper {
+	if s.agentTransport == nil {
+		return nil
+	}
+	return s.agentTransport
+}
+
+func (s *NativeSession) runtimeClient(fallback *http.Client) *http.Client {
+	if s.agentTransport == nil {
+		return fallback
+	}
+	return &http.Client{Transport: s.agentTransport, Timeout: fallback.Timeout}
+}
+
+func (s *NativeSession) runtimeHealthy() bool {
+	client := s.runtimeClient(&http.Client{Timeout: 2 * time.Second})
+	resp, err := client.Get("http://" + s.Addr() + "/status")
 	if err != nil {
 		return false
 	}
@@ -823,6 +998,12 @@ func (s *NativeSession) Request() *entities.RunServerRequest {
 	return s.request
 }
 func (s *NativeSession) Addr() string {
+	if s.Status() != "running" {
+		return ""
+	}
+	if s.agentSocket != "" {
+		return "native-agent"
+	}
 	return net.JoinHostPort("127.0.0.1", strconv.Itoa(s.agentPort))
 }
 func (s *NativeSession) UserID() string { return s.request.UserID }
