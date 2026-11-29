@@ -58,6 +58,14 @@ scenarios:
     test: TestSessionAllocationRequestStateMachine
     timeout: 2m
     capabilities: [session-manager-private-api]
+  - id: api.session.provision-request-state-machine
+    category: session
+    description: Provision requestの排他的claim、所有者検証、終端反映、置換Podによる再キューを確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestProvisionRequestStateMachine
+    timeout: 3m
+    capabilities: [session-manager-private-api, kubernetes-provision-request-fixture]
   - id: api.session.consume-secret
     category: session
     description: Fly poolのセッションが登録済み一時秘匿情報をローカルUnix socket経由で1回取得できる

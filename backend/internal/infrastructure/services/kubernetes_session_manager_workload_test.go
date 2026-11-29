@@ -1200,7 +1200,7 @@ func TestRefreshRunnerSessionStatusUsesCanonicalProvisionError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := manager.saveProvisionRequest(ctx, &ProvisionRequest{
+	if err := manager.createProvisionRequest(ctx, &ProvisionRequest{
 		RequestID: "request-1", SessionID: sessionID, Status: "error",
 		Message: "setup failed: repository not found", ErrorCode: "setup_failed", UpdatedAt: time.Now(),
 	}); err != nil {

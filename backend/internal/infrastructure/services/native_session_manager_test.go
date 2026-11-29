@@ -290,13 +290,29 @@ func TestNativeProvisionRequestPullLifecycle(t *testing.T) {
 	if _, ok, err := m.ClaimProvisionRequest(context.Background(), "session-1", "other"); err != nil || ok {
 		t.Fatalf("duplicate claim ok=%v err=%v", ok, err)
 	}
+	if err := m.ConnectProvisioner(context.Background(), ProvisionerConnectRequest{SessionID: "session-1", PodName: "other"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.UpdateProvisionRequestStatus(context.Background(), "session-1", req.RequestID, ProvisionRequestStatusUpdate{
+		Status: "ready", PodName: "other",
+	}); err == nil {
+		t.Fatal("non-owner report accepted")
+	}
 	if err := m.UpdateProvisionRequestStatus(context.Background(), "session-1", "request-1", ProvisionRequestStatusUpdate{
-		Status: "error", Message: "failed to start agent: executable not found",
+		Status: "error", PodName: "native-worker", Message: "failed to start agent: executable not found",
 	}); err != nil {
 		t.Fatal(err)
 	}
 	if got := m.sessions["session-1"].StatusMessage(); got != "failed to start agent: executable not found" {
 		t.Fatalf("StatusMessage() = %q", got)
+	}
+	if err := m.UpdateProvisionRequestStatus(context.Background(), "session-1", req.RequestID, ProvisionRequestStatusUpdate{
+		Status: "error", PodName: "native-worker", Message: "duplicate",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.sessions["session-1"].StatusMessage(); got != "failed to start agent: executable not found" {
+		t.Fatalf("duplicate changed StatusMessage() to %q", got)
 	}
 }
 

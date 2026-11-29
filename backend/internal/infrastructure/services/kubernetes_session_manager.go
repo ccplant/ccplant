@@ -579,9 +579,7 @@ func (m *KubernetesSessionManager) RefreshRunnerSessionStatus(ctx context.Contex
 	// starting after setup failed on another replica. Reconcile the terminal
 	// status before reporting it to the parent API.
 	if provisionReq, provisionErr := m.getProvisionRequest(ctx, sessionID); provisionErr == nil && provisionReq.Status == "error" {
-		session.SetStatusMessage(provisionReq.Message)
-		session.SetErrorCode(provisionReq.ErrorCode)
-		session.SetStatus("error")
+		session.applyProvisionRequestStatus(provisionReq)
 		return nil
 	}
 	status := session.Status()
@@ -2567,20 +2565,8 @@ func (m *KubernetesSessionManager) watchStockSession(ctx context.Context, sessio
 	log.Printf("[K8S_SESSION] Stock session %s: Pod is ready", session.id)
 
 	log.Printf("[K8S_SESSION] Waiting for pull provision request to become ready for stock session %s", session.id)
-	if err := m.waitForPullProvisioner(ctx, session); err != nil {
-		log.Printf("[K8S_SESSION] Pull provisioner error for stock session %s: %v", session.id, err)
-		session.SetStatusMessage(err.Error())
-		session.SetStatus("error")
+	if !m.waitForPullProvisioner(ctx, session) {
 		return
-	}
-
-	// Don't downgrade to "active" if watchAgentAPIStatus already detected the
-	// agent is running (e.g. provisioner's initial message is still in flight).
-	if session.Status() != "running" {
-		session.SetStatus("active")
-		log.Printf("[K8S_SESSION] Stock session %s is now active", session.id)
-	} else {
-		log.Printf("[K8S_SESSION] Stock session %s skipped SetStatus(active): agent already running", session.id)
 	}
 	if err := m.ScheduleSessionSuspend(ctx, session.ID()); err != nil {
 		log.Printf("[K8S_SESSION] Failed to schedule initial suspend for stock session %s: %v", session.id, err)
@@ -5657,19 +5643,13 @@ func (m *KubernetesSessionManager) watchSession(ctx context.Context, session *Ku
 
 			// Check workload status
 			if ready {
-				session.SetStatus("starting")
+				session.setStartingBeforeProvision()
 				log.Printf("[K8S_SESSION] Session %s Pod is ready", session.id)
 
 				log.Printf("[K8S_SESSION] Waiting for pull provision request to become ready for session %s", session.id)
-				if err := m.waitForPullProvisioner(ctx, session); err != nil {
-					log.Printf("[K8S_SESSION] Pull provisioner error for session %s: %v", session.id, err)
-					session.SetStatusMessage(err.Error())
-					session.SetStatus("error")
+				if !m.waitForPullProvisioner(ctx, session) {
 					return
 				}
-
-				session.SetStatus("active")
-				log.Printf("[K8S_SESSION] Session %s is now active", session.id)
 				if err := m.ScheduleSessionSuspend(ctx, session.ID()); err != nil {
 					log.Printf("[K8S_SESSION] Failed to schedule initial suspend for session %s: %v", session.id, err)
 				}
@@ -5679,7 +5659,7 @@ func (m *KubernetesSessionManager) watchSession(ctx context.Context, session *Ku
 				return
 			}
 
-			session.SetStatus("starting")
+			session.setStartingBeforeProvision()
 		}
 	}
 }
