@@ -1481,26 +1481,19 @@ func (c *SessionPoolController) reconcileManagerSessionStatusesInner(ctx context
 		if status == "stable" {
 			status = "active"
 		}
-		// Direct runtimes report turn completion themselves. The manager can
-		// still see a healthy, active Pod while the agent is processing a turn;
-		// that coarse heartbeat must not mark running work eligible for TTL cleanup.
-		// Runtime status is authoritative even while running, so a heartbeat
-		// cannot race completion using an earlier route snapshot. A new turn is
-		// reported through RecordRemoteSessionStatus instead.
-		// A lagging manager replica may still report startup after the turn has
-		// finished; those statuses must not reset the completion/TTL timestamp.
-		if route.Transport == portrepos.SessionRouteTransportDirectRuntime &&
-			(route.Tags["session_ttl"] != "" || route.Tags["slackbot_id"] != "") &&
-			(status == "active" || status == "running" || status == "starting" || status == "creating") {
+		direct := route.Transport == portrepos.SessionRouteTransportDirectRuntime
+		ttlManaged := route.Tags["session_ttl"] != "" || route.Tags["slackbot_id"] != ""
+		// Manager inventory observes the workload, which can be active before
+		// the agent socket is ready or while the agent is processing a turn.
+		// Require a runtime observation to finish startup or preserve the TTL clock.
+		if direct && (status == "active" || status == "running") &&
+			(ttlManaged || route.Status == "creating" || route.Status == "starting" || route.Status == "resuming") {
 			continue
 		}
-		// Once a direct runtime has reported that it is live, a manager's
-		// workload snapshot cannot move it back into a startup phase. This is
-		// especially important after an API restart: the manager heartbeat may
-		// lag behind the runtime status restored from Redis.
-		if route.Transport == portrepos.SessionRouteTransportDirectRuntime &&
-			(route.Status == "active" || route.Status == "running") &&
-			(status == "starting" || status == "creating") {
+		// Lagging startup snapshots must preserve runtime readiness and the
+		// completion timestamp used for TTL cleanup.
+		if direct && (status == "starting" || status == "creating") &&
+			(ttlManaged || route.Status == "active" || route.Status == "running") {
 			continue
 		}
 		// Suspension is a parent-controlled lifecycle state. A manager may still
