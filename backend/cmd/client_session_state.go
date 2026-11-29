@@ -56,12 +56,12 @@ func runBackupSessionState(_ *cobra.Command, _ []string) error {
 	if proxy == "" || token == "" || id == "" {
 		return fmt.Errorf("PROVISIONER_PROXY_URL, PROVISIONER_TOKEN and AGENTAPI_SESSION_ID are required")
 	}
-	markerPath := filepath.Join(os.TempDir(), "agentapi-session-restore-complete-"+id)
-	if _, err := os.Stat(markerPath); err != nil {
-		if os.IsNotExist(err) {
-			return fmt.Errorf("session state backup rejected: restore has not completed")
-		}
+	complete, err := sessionRestoreCompleted(id)
+	if err != nil {
 		return fmt.Errorf("check session restore completion: %w", err)
+	}
+	if !complete {
+		return fmt.Errorf("session state backup rejected: restore has not completed")
 	}
 	cwd, err := sessionStateCWD()
 	if err != nil {
@@ -126,6 +126,24 @@ func runBackupSessionState(_ *cobra.Command, _ []string) error {
 		return fmt.Errorf("session state backup failed: HTTP %d", resp.StatusCode)
 	}
 	return nil
+}
+
+func sessionRestoreCompleted(sessionID string) (bool, error) {
+	return sessionRestoreCompletedInDir(os.TempDir(), sessionID)
+}
+
+func sessionRestoreCompletedInDir(dir, sessionID string) (bool, error) {
+	markerPath := filepath.Join(dir, "agentapi-session-restore-complete-"+sessionID)
+	if _, err := os.Stat(markerPath); err == nil {
+		return true, nil
+	} else if !os.IsNotExist(err) {
+		return false, err
+	}
+	// Direct allocation exposes the allocated runtime ID to this process while
+	// provisioning records completion under the public proxy ID. Each workload
+	// Pod owns one provisioner, so exactly one completion marker is unambiguous.
+	matches, err := filepath.Glob(filepath.Join(dir, "agentapi-session-restore-complete-*"))
+	return len(matches) == 1, err
 }
 
 func uploadVolumeTemplateSnapshot(proxy, token, snapshotID, path string) error {
