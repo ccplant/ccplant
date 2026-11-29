@@ -2,11 +2,18 @@ package repositories
 
 import (
 	"context"
+	"errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
@@ -82,12 +89,14 @@ func TestKubernetesSessionRouteRepositoryPersistsSecretCapability(t *testing.T) 
 func TestKubernetesSessionRouteRepositorySaveUpdatesExistingSecret(t *testing.T) {
 	repo := NewKubernetesSessionRouteRepository(fake.NewSimpleClientset(), "test")
 	ctx := context.Background()
-	if err := repo.Save(ctx, &portrepos.SessionRoute{SessionID: "session-a", ManagerID: "manager-a"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := repo.Save(ctx, &portrepos.SessionRoute{SessionID: "session-a", ManagerID: "manager-a", RemoteSessionID: "remote-a", Transport: "direct_session_runtime", RuntimeTokenHash: "hash-a", Generation: 2, Pool: "linux"}); err != nil {
-		t.Fatal(err)
-	}
+	route := &portrepos.SessionRoute{SessionID: "session-a", ManagerID: "manager-a"}
+	require.NoError(t, repo.Save(ctx, route))
+	route.RemoteSessionID = "remote-a"
+	route.Transport = portrepos.SessionRouteTransportDirectRuntime
+	route.RuntimeTokenHash = "hash-a"
+	route.Generation = 2
+	route.Pool = "linux"
+	require.NoError(t, repo.Save(ctx, route))
 	route, err := repo.Get(ctx, "session-a")
 	if err != nil {
 		t.Fatal(err)
@@ -95,6 +104,56 @@ func TestKubernetesSessionRouteRepositorySaveUpdatesExistingSecret(t *testing.T)
 	if route == nil || route.RemoteSessionID != "remote-a" || route.Transport != "direct_session_runtime" || route.RuntimeTokenHash != "hash-a" || route.Generation != 2 || route.Pool != "linux" {
 		t.Fatalf("route was not updated: %#v", route)
 	}
+}
+
+func TestSessionRouteSnapshotCannotOverwriteOrResurrect(t *testing.T) {
+	ctx := context.Background()
+	client := fake.NewSimpleClientset()
+	// The fake tracker does not implement the API server's optimistic locking.
+	resource := schema.GroupVersionResource{Version: "v1", Resource: "secrets"}
+	client.PrependReactor("create", "secrets", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		action.(k8stesting.CreateAction).GetObject().(*corev1.Secret).ResourceVersion = "1"
+		return false, nil, nil
+	})
+	client.PrependReactor("update", "secrets", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		incoming := action.(k8stesting.UpdateAction).GetObject().(*corev1.Secret)
+		current, err := client.Tracker().Get(resource, incoming.Namespace, incoming.Name)
+		if err != nil {
+			return true, nil, err
+		}
+		if incoming.ResourceVersion != current.(*corev1.Secret).ResourceVersion {
+			return true, nil, apierrors.NewConflict(resource.GroupResource(), incoming.Name, errors.New("stale resourceVersion"))
+		}
+		incoming.ResourceVersion += "1"
+		return false, nil, nil
+	})
+	writer := NewKubernetesSessionRouteRepository(client, "test")
+	replica := NewKubernetesSessionRouteRepository(client, "test")
+	at := time.Unix(100, 0)
+	route := &portrepos.SessionRoute{SessionID: "session-a", RemoteSessionID: "runtime-a", ManagerID: "manager-a", Status: "running", StatusUpdatedAt: at}
+	require.NoError(t, writer.Save(ctx, route))
+	stale, err := replica.Get(ctx, route.SessionID)
+	require.NoError(t, err)
+
+	duplicate := &portrepos.SessionRoute{SessionID: route.SessionID, RemoteSessionID: "runtime-b"}
+	require.True(t, apierrors.IsAlreadyExists(replica.Save(ctx, duplicate)))
+	route.Status, route.StatusUpdatedAt = "suspended", at.Add(time.Second)
+	require.NoError(t, writer.Save(ctx, route))
+	stale.Status, stale.StatusUpdatedAt = "active", at.Add(2*time.Second)
+	require.True(t, apierrors.IsConflict(replica.Save(ctx, stale)))
+	fresh, err := replica.GetFresh(ctx, route.SessionID)
+	require.NoError(t, err)
+	require.Equal(t, "suspended", fresh.Status)
+	fresh.Status, fresh.StatusUpdatedAt = "running", at
+	require.True(t, apierrors.IsConflict(replica.Save(ctx, fresh)))
+	fresh.StatusUpdatedAt = route.StatusUpdatedAt
+	require.True(t, apierrors.IsConflict(replica.Save(ctx, fresh)))
+
+	require.NoError(t, writer.Delete(ctx, route.SessionID))
+	require.True(t, apierrors.IsNotFound(replica.Save(ctx, stale)))
+	absent, err := replica.GetFresh(ctx, route.SessionID)
+	require.NoError(t, err)
+	require.Nil(t, absent)
 }
 
 func TestKubernetesSessionRouteRepositoryCachesGets(t *testing.T) {
