@@ -229,6 +229,7 @@ func (c *SessionController) checkpointTunneledRuntimeSnapshot(ctx context.Contex
 	}
 	resp, err := c.esmControlTunnel.Do(ctx, tunnelID, route.SessionID, route.RemoteSessionID, req)
 	if err != nil {
+		log.Printf("failed to checkpoint tunneled context template source %s: %v", route.SessionID, err)
 		return err
 	}
 	defer resp.Body.Close()
