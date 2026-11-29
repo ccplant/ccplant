@@ -33,7 +33,7 @@
 | SM-11 | Session secret | `registered`, `authorized`, `consumed`, `expired/deleted` | P1 | 未着手 |
 | SM-12 | Storage | `pending`, `ready`, `deleting`, `error` | P1 | 未着手 |
 | SM-13 | Session context template | `preparing`, `ready` | P1 | 実装済み（[形式検証](../verification/session_context_template)、専用E2E） |
-| SM-14 | Notification | `pending`, `delivered`, `failed`, `clicked` | P1 | 未着手 |
+| SM-14 | Notification | `pending`, `delivered`, `failed`, `clicked` | P1 | 実装済み（形式検証・変異検査・専用回帰） |
 | SM-15 | Webhook 設定 | `active`, `paused` | P2 | 未着手 |
 | SM-16 | Webhook delivery | `processed`, `skipped`, `failed` | P2 | 未着手 |
 | SM-17 | SlackBot 設定／接続 | `active`, `paused` および接続ライフサイクル | P2 | 未着手 |
@@ -200,6 +200,7 @@
   - delivered でない通知が clicked にならない。
   - failed と delivered/clicked が同時に成立しない。
   - retry が重複通知を起こさない、または明示した at-least-once 契約を守る。
+- 検証: `verification/notification/Notification.tla` と `verify.sh`。配送成功後の retry を拒否する at-most-once 状態契約、click guard、終端状態の相互排他を検査する。
 
 ## SM-15: Webhook 設定
 

@@ -282,6 +282,14 @@ scenarios:
     package: ./scenarios/api
     test: TestSlackbotsList
     timeout: 30s
+  - id: api.integration.notification-state-machine
+    category: integration
+    description: 通知の失敗がdelivered/clickedと排他的に記録され、retryが別attemptになることを検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestNotificationStateMachine
+    timeout: 2m
+    capabilities: [web-push]
   - id: api.smoke.health
     category: smoke
     description: APIが正常に応答する
