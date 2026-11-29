@@ -69,14 +69,19 @@ func (f *fakeAttemptStore) Get(_ context.Context, id string) (*codexauth.Attempt
 	return cloneAttempt(attempt), nil
 }
 
-func (f *fakeAttemptStore) Update(_ context.Context, attempt *codexauth.Attempt) error {
+func (f *fakeAttemptStore) Mutate(_ context.Context, id string, transition func(*codexauth.Attempt) error) (*codexauth.Attempt, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if _, ok := f.attempts[attempt.ID]; !ok {
-		return codexauth.ErrAttemptNotFound
+	attempt, ok := f.attempts[id]
+	if !ok {
+		return nil, codexauth.ErrAttemptNotFound
 	}
-	f.attempts[attempt.ID] = cloneAttempt(attempt)
-	return nil
+	current := cloneAttempt(attempt)
+	if err := transition(current); err != nil {
+		return current, err
+	}
+	f.attempts[id] = cloneAttempt(current)
+	return current, nil
 }
 
 func (f *fakeAttemptStore) ActiveByCredential(_ context.Context, name string) (*codexauth.Attempt, error) {
@@ -114,8 +119,9 @@ func (f *fakeAttemptStore) LatestByUser(_ context.Context, userID string) (*code
 func (f *fakeAttemptStore) Release(_ context.Context, attempt *codexauth.Attempt) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	delete(f.locks, attempt.CredentialName)
-	delete(f.attempts, attempt.ID)
+	if f.locks[attempt.CredentialName] == attempt.ID {
+		delete(f.locks, attempt.CredentialName)
+	}
 	return nil
 }
 

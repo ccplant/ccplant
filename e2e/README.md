@@ -94,6 +94,10 @@ CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成�
 
 `api.session.lifecycle-state-machine` はKubernetes Session Manager上で実セッションを1つ起動し、稼働、suspend、同一IDでのresume、deleteを経て、終了後のresumeが拒否されることを確認します。previewでは `E2E_PARAM_POOL` にPR専用の永続化対応poolを指定し、`E2E_PARAM_LIVE_SESSION=true` を設定してください。`E2E_PARAM_AGENT_TYPE` の既定値は `codex-acp` です。メッセージ送信は行わず、作成したセッションは失敗時も削除を試みます。
 
+`api.auth.attempt-state-machine` は `E2E_PARAM_MANAGER_ID` で指定した PR 専用 Kubernetes Session Manager で Codex と Antigravity の認証 worker を起動し、challenge、同一資格情報に対する競合開始の拒否、キャンセル、別 ID での再試行、旧試行を再キャンセルしても新試行が維持されることを確認します。対象 API には worker から到達可能な callback base URL が必要です。テストは外部プロバイダーにログインせず、作成した試行は失敗時もキャンセルします。preview のストアに残る終端試行レコードは環境の後片付けで確認してください。
+
+Antigravity CLI の外部ログイン待ちから状態遷移を切り離す場合は、`E2E_PARAM_AUTH_CHALLENGE_FIXTURE=true` と `E2E_PARAM_MANAGER_NAMESPACE=ccplant-pr-<PR番号>` を指定します。このモードは `kubectl wait` と `kubectl exec` で、その試行専用 Pod の中からログイン不要の challenge を callback に送ります。実 worker と同じ試行 ID と Pod 内の callback token を使い、token を Pod 外に取り出しません。対象 namespace の Pod の読み取りと exec が必要です。Codex は実 worker の challenge を使います。
+
 workerを介さず直接実行する場合は、実セッションの起動を明示的に許可します。
 
 `api.session.native-state-machine` は Linux の検証ホストで専用の Native Session Manager と実 provisioner を起動します。HTTP fixture をエージェントとして使い、稼働時の socket 転送、終了状態の保存、終了中の転送拒否、daemon の強制再起動後にプロセスグループ、状態ディレクトリ、route が消えることを確認します。課金されるチャットや親 API のリソース作成はありません。preview の完全な version を `E2E_NATIVE_EXPECTED_VERSION` に、同じ preview image から取り出した実行ファイルを `E2E_NATIVE_CCPLANT_BINARY` に指定し、`E2E_TARGET_API_URL` と `E2E_PARAM_LIVE_SESSION=true` を設定します。テストは preview の health と実行ファイルの version が指定値と一致することを検査します。検証用 daemon はループバックにだけ bind し、テストがプロセスと一時ディレクトリを削除します。

@@ -29,7 +29,7 @@
 | SM-07 | Provisioner server | `pending`, `provisioning`, `ready`, `error` と内部 `phase` | P1 | 実装済み |
 | SM-08 | Native session | `starting/provisioning`, `running`, `terminating`, `stopped`, `error` | P1 | 実装済み (`verification/native_session`) |
 | SM-09 | Schedule | `active`, `paused`, `completed` と pending execution | P1 | 実装済み (`verification/schedule`) |
-| SM-10 | Codex/Antigravity 認証試行 | `starting`, `waiting_for_user`, `authorized`, `denied`, `failed`, `cancelled` | P1 | 未着手 |
+| SM-10 | Codex/Antigravity 認証試行 | `starting`, `waiting_for_user`, `authorized`, `denied`, `failed`, `cancelled` | P1 | 実装済み（[形式検証](../verification/auth_attempt)、専用E2E） |
 | SM-11 | Session secret | `registered`, `authorized`, `consumed`, `expired/deleted` | P1 | 未着手 |
 | SM-12 | Storage | `pending`, `ready`, `deleting`, `error` | P1 | 未着手 |
 | SM-13 | Session context template | `preparing`, `ready` | P1 | 未着手 |
@@ -156,14 +156,11 @@
 
 ## SM-10: Codex/Antigravity 認証試行
 
-- 実装: `backend/pkg/codexauth/types.go`, `backend/internal/interfaces/controllers/codex_device_auth_controller.go`, `backend/internal/interfaces/controllers/antigravity_auth_controller.go`
-- 主経路: `starting -> waiting_for_user -> authorized`
-- 終端状態: `authorized`, `denied`, `failed`, `cancelled`
-- 時間遷移: 非終端状態で TTL を超えると expired 扱い。
-- 検証候補:
-  - 終端状態から別の状態へ遷移しない。
-  - callback token と attempt が正しく対応する。
-  - 遅延 callback がキャンセル済み／期限切れ attempt を authorized にしない。
+- 実装: `backend/pkg/codexauth/types.go`、`codex_device_auth_controller.go`、`antigravity_auth_controller.go`、`kubernetes_codex_auth_attempt_repository.go`
+- 主経路: `starting -> waiting_for_user -> authorized`。認証情報の保存前に試行を予約し、保存が成功した場合に `authorized` を確定する。
+- 終端状態: `authorized`、`denied`、`failed`、`cancelled`。期限到達後は worker の書き込みを拒否し、状態の取得時に未予約の試行を `failed` にする。
+- 不変条件: 終端状態の保持、callback token と試行 ID の照合、期限到達後の保存予約禁止、保存予約の排他。永続ストアの競合時は最新状態で条件を再判定する。
+- 検証: [TLC と変異検査](../verification/auth_attempt)、[再実行手順](../.agents/skills/verify-auth-attempt/SKILL.md)、専用 E2E `api.auth.attempt-state-machine`。
 
 ## SM-11: Session secret
 
