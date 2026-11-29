@@ -205,6 +205,9 @@ func TestExternalSessionAllocationIsClaimedOnlyByManager(t *testing.T) {
 	if allocation.RuntimeProfile.Kubernetes.NetworkFilterImage != "nfa:parent" || allocation.RuntimeProfile.Scia.SessionSidecarImage != "scia:parent" {
 		t.Fatalf("allocation runtime profile did not inherit parent config: %#v", allocation.RuntimeProfile)
 	}
+	if _, ok, err := manager.NextExternalSessionAllocation(context.Background(), "manager-a", 0); err != nil || ok {
+		t.Fatalf("second NextExternalSessionAllocation(manager-a) = ok=%t err=%v, want ok=false err=nil", ok, err)
+	}
 	provision, err := manager.getProvisionRequest(context.Background(), "test-session")
 	if err != nil {
 		t.Fatalf("parent provision request was not created: %v", err)
@@ -322,6 +325,61 @@ func TestCompleteSessionAllocationDeletesAllocationSecret(t *testing.T) {
 	_, err = manager.client.CoreV1().Secrets("test-ns").Get(context.Background(), sessionAllocationSecretName("test-session"), metav1.GetOptions{})
 	if !apierrors.IsNotFound(err) {
 		t.Fatalf("allocation Secret should be deleted, got err=%v", err)
+	}
+}
+
+func TestSessionAllocationCannotBeClaimedTwice(t *testing.T) {
+	t.Setenv("LOG_DIR", t.TempDir())
+	cfg := config.DefaultConfig()
+	cfg.KubernetesSession.Namespace = "test-ns"
+	manager, err := NewKubernetesSessionManagerWithClient(cfg, false, logger.NewLogger(), fake.NewSimpleClientset())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.saveSessionAllocation(context.Background(), &sessionallocation.AllocationRequest{
+		SessionID: "test-session",
+		Request:   &entities.RunServerRequest{UserID: "test-user"},
+		Status:    sessionallocation.StatusPending,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, ok, err := manager.NextSessionAllocation(context.Background(), 0); err != nil || !ok {
+		t.Fatalf("first claim = ok=%t err=%v, want ok=true", ok, err)
+	}
+	if _, ok, err := manager.NextSessionAllocation(context.Background(), 0); err != nil || ok {
+		t.Fatalf("second claim = ok=%t err=%v, want ok=false", ok, err)
+	}
+}
+
+func TestCompleteSessionAllocationRejectsInvalidTransition(t *testing.T) {
+	t.Setenv("LOG_DIR", t.TempDir())
+	cfg := config.DefaultConfig()
+	cfg.KubernetesSession.Namespace = "test-ns"
+	manager, err := NewKubernetesSessionManagerWithClient(cfg, false, logger.NewLogger(), fake.NewSimpleClientset())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err := manager.saveSessionAllocation(ctx, &sessionallocation.AllocationRequest{
+		SessionID: "test-session",
+		Request:   &entities.RunServerRequest{UserID: "test-user"},
+		Status:    sessionallocation.StatusPending,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := manager.CompleteSessionAllocation(ctx, "test-session", sessionallocation.AllocationResult{
+		Status: sessionallocation.StatusAssigned,
+	}); err == nil {
+		t.Fatal("completion from pending without allocated session ID succeeded")
+	}
+	allocation, err := manager.getSessionAllocation(ctx, "test-session")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if allocation.Status != sessionallocation.StatusPending {
+		t.Fatalf("status = %q, want pending", allocation.Status)
 	}
 }
 

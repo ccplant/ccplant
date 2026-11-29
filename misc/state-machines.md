@@ -22,7 +22,7 @@
 |---|---|---|---|---|
 | SM-01 | Session runner allocation | `pending`, `leased`, `claimed`, `running`, `completed`, `failed` | P0 | 実装済み (`verification/session_runner_allocation`) |
 | SM-02 | Session runner | `idle`, `claiming`, `running`, `offline`, `draining` | P0 | 実装済み (`verification/session_runner_lifecycle`) |
-| SM-03 | Session allocation request | `pending`, `allocating`, `assigned`, `error` | P0 | 未着手 |
+| SM-03 | Session allocation request | `pending`, `allocating`, `assigned`, `error` | P0 | 実装済み (`verification/session_allocation_request`) |
 | SM-04 | Session 本体 | `creating`, `starting`, `active`, `running`, `suspending`, `suspended`, `resuming`, `terminating`, `terminated`, `stopped`, `unhealthy`, `error`, `timeout`, `unknown` | P0 | 未着手 |
 | SM-05 | Session route | `templated`, `starting`, `active`, `running`, `suspended`, `resuming`, `terminating`, `delete_failed`, `terminated`, `error` など | P0 | 未着手 |
 | SM-06 | Provision request | `pending`, `claimed`, `provisioning`, `ready`, `error` | P0 | 未着手 |
@@ -88,6 +88,12 @@
   - 同一要求に複数セッションが割り当てられない。
   - assigned は割当先 session ID を必ず持つ。
   - retry と外部 allocator の遅延応答が二重割当を起こさない。
+- 検証結果:
+  - TLA+ で allocation 2件、allocator 2台について claim、assigned/error completion、delete の全順序を検査した。
+  - `allocating` を再度 claim 対象にしていたため、同一要求を順次2台へ渡せる不具合を検出した。
+  - claim を `pending` のみに限定し、completion を `allocating -> assigned/error` に限定した。`assigned` には割当先 session ID を必須にした。
+  - 実装回帰テストで二重 claim を検出し、修正後にモデルとテストの両方が通過することを確認した。
+  - 再実行コマンドは `verification/session_allocation_request/verify.sh`。
 
 ## SM-04: Session 本体
 
