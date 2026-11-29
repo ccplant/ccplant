@@ -225,6 +225,12 @@ func (pc *ProvisionerController) PresignSessionStateDownload(c echo.Context) err
 	if err != nil {
 		return err
 	}
+	if snapshotID := strings.TrimSpace(c.QueryParam("snapshot_id")); snapshotID != "" {
+		if !validTemplateSnapshotID(snapshotID) {
+			return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid template snapshot ID"})
+		}
+		sessionID = snapshotID
+	}
 	url, err := store.PresignDownload(c.Request().Context(), sessionID)
 	if err != nil {
 		return c.JSON(http.StatusServiceUnavailable, map[string]string{"error": "session persistence backend is unavailable"})

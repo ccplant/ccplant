@@ -176,11 +176,14 @@ func TestVolumeBackedTemplateFallsBackToPortableSnapshot(t *testing.T) {
 	requested := false
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requested = true
-		if r.URL.Path == "/internal/session-state/tpl_one/download-url" {
+		if r.URL.Query().Get("snapshot_id") != "tpl_one" {
+			t.Fatalf("snapshot_id = %q", r.URL.Query().Get("snapshot_id"))
+		}
+		if r.URL.Path == "/internal/session-state/runtime-one/download-url" {
 			w.WriteHeader(http.StatusNotImplemented)
 			return
 		}
-		if r.URL.Path != "/internal/session-state/tpl_one" {
+		if r.URL.Path != "/internal/session-state/runtime-one" {
 			t.Fatalf("path = %q", r.URL.Path)
 		}
 		w.WriteHeader(http.StatusNotFound)
@@ -189,6 +192,7 @@ func TestVolumeBackedTemplateFallsBackToPortableSnapshot(t *testing.T) {
 	t.Setenv("AGENTAPI_SESSION_STATE_VOLUME_PATH", filepath.Join(t.TempDir(), "missing.tar.zst"))
 	t.Setenv("SESSION_STATE_PROXY_URL", server.URL)
 	t.Setenv("PROVISIONER_TOKEN", "provisioner-token")
+	t.Setenv("AGENTAPI_SESSION_ID", "runtime-one")
 
 	found, err := (&Server{httpClient: server.Client()}).restoreSessionState(context.Background(), "tpl_one", t.TempDir(), false)
 	if err != nil || found || !requested {
