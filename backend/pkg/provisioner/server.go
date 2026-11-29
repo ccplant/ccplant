@@ -48,6 +48,7 @@ type StatusResponse struct {
 	Status    Status `json:"status"`
 	Message   string `json:"message,omitempty"`
 	ErrorCode string `json:"error_code,omitempty"`
+	AgentType string `json:"agent_type,omitempty"`
 }
 
 // Server is the agent-provisioner HTTP server.
@@ -740,6 +741,9 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	s.mu.RLock()
 	resp := StatusResponse{Status: s.status, Message: s.message, ErrorCode: s.errorCode, RestartID: s.restartID}
+	if s.activeSettings != nil {
+		resp.AgentType = s.activeSettings.Session.AgentType
+	}
 	s.mu.RUnlock()
 
 	w.Header().Set("Content-Type", "application/json")
@@ -749,6 +753,15 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewEncoder(w).Encode(resp); err != nil {
 		log.Printf("[PROVISIONER] Failed to encode status response: %v", err)
 	}
+}
+
+func (s *Server) currentAgentType() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.activeSettings != nil && strings.TrimSpace(s.activeSettings.Session.AgentType) != "" {
+		return s.activeSettings.Session.AgentType
+	}
+	return strings.TrimSpace(os.Getenv("AGENTAPI_AGENT_TYPE"))
 }
 
 // setStatus updates the provisioning state thread-safely.

@@ -129,9 +129,21 @@ scenarios:
     package: ./scenarios/api
     test: TestSessionLifecycleStateMachine
     timeout: 14m
+    capabilities: [external-session-manager, volume-session-persistence, billable-agent]
+    parameters:
+      live_session: true
+      agent_type: codex-acp
+  - id: api.session.context-template-state-machine
+    category: session
+    description: snapshot完了後だけcontext templateをready公開し、sourceをtemplated化して新sessionへ復元する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSessionContextTemplateStateMachine
+    timeout: 12m
     capabilities: [external-session-manager, volume-session-persistence]
     parameters:
       live_session: true
+      pool: ""
       agent_type: codex-acp
   - id: api.session.native-state-machine
     category: session

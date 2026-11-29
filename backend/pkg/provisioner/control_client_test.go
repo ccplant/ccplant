@@ -64,6 +64,18 @@ func TestExecuteControlCommandCheckpointsThroughProxyBinary(t *testing.T) {
 	}
 }
 
+func TestExecuteControlCommandCheckpointsAfterPublicSessionRestore(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	t.Setenv("AGENTAPI_SESSION_ID", "allocated-session")
+	t.Setenv("CCPLANT_BINARY_PATH", "/bin/true")
+	if err := os.WriteFile(sessionRestoreMarkerPath("public-session"), []byte("complete"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := executeControlCommand(context.Background(), http.DefaultClient, "codex-acp", controlCommand{Type: "checkpoint_session_state"}); err != nil {
+		t.Fatalf("checkpoint after public-session restore marker: %v", err)
+	}
+}
+
 func TestExecuteControlCommandParksHerdrAfterCheckpoint(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("TMPDIR", dir)

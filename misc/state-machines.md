@@ -32,7 +32,7 @@
 | SM-10 | Codex/Antigravity 認証試行 | `starting`, `waiting_for_user`, `authorized`, `denied`, `failed`, `cancelled` | P1 | 実装済み（[形式検証](../verification/auth_attempt)、専用E2E） |
 | SM-11 | Session secret | `registered`, `authorized`, `consumed`, `expired/deleted` | P1 | 未着手 |
 | SM-12 | Storage | `pending`, `ready`, `deleting`, `error` | P1 | 未着手 |
-| SM-13 | Session context template | `preparing`, `ready` | P1 | 未着手 |
+| SM-13 | Session context template | `preparing`, `ready` | P1 | 実装済み（[形式検証](../verification/session_context_template)、専用E2E） |
 | SM-14 | Notification | `pending`, `delivered`, `failed`, `clicked` | P1 | 未着手 |
 | SM-15 | Webhook 設定 | `active`, `paused` | P2 | 未着手 |
 | SM-16 | Webhook delivery | `processed`, `skipped`, `failed` | P2 | 未着手 |
