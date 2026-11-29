@@ -149,6 +149,7 @@ func (h *Handlers) CreateContextSnapshot(c echo.Context) error {
 	}
 	if creator, ok := h.sessionManager.(repositories.SessionContextSnapshotCreator); ok {
 		if err := creator.CreateSessionContextSnapshot(c.Request().Context(), c.Param("sessionId"), c.Param("snapshotId")); err != nil {
+			log.Printf("[SESSION_MANAGER] Context snapshot %s for session %s failed: %v", c.Param("snapshotId"), c.Param("sessionId"), err)
 			return err
 		}
 		return c.NoContent(http.StatusNoContent)
