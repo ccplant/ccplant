@@ -74,6 +74,8 @@ CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成�
 
 `api.session.persistence-suspend-resume`も実セッションを起動する永続化E2Eです。Session Managerが2 replica以上、`sessionPersistence.backend: volume`、指定したACP agentが利用可能な環境を対象にします。実セッションを起動して課金されるチャットを1回行い、同時suspend、resume、会話履歴の復元を検証します。E2Eコンソールから単独実行すると自動的に有効になります。コマンドから実行する場合は`E2E_PARAM_LIVE_SESSION=true`を指定してください。`agent_type`の既定値は`claude-acp`です。
 
+`api.session.route-state-machine` は外部 Session Manager に実セッションを作ります。検索で active が観測された直後に公開 route の status が runtime の準備完了を返すことを、起動時と再開時に確認します。suspend 中は status が suspended を返し、読み取りの messages リクエストは転送されず再開中の応答になります。同じ公開 ID の検索結果が一件であること、削除後に検索と proxy の両方から route が消えることも確認します。チャットを送信せず、失敗時もセッションを削除します。`E2E_PARAM_LIVE_SESSION=true` と `E2E_PARAM_POOL` が必要です。preview では PR 専用 pool を指定してください。既定の `pi` はこの suspend 経路で会話の checkpoint を要求しません。`E2E_PARAM_AGENT_TYPE` で上書きできます。
+
 `api.session.oneshot-lifecycle`はFly開発pool上で隔離profileを使い、期待応答とTTLによる自動削除だけを検証します。health、認証、検索、dry-runは既存の個別シナリオを組み合わせてください。コマンドから実行する場合は`E2E_PARAM_LIVE_SESSION=true`と`E2E_PARAM_SESSION_PROFILE_ID`が必須で、`E2E_PARAM_POOL`の既定値は`fly-dev`です。
 
 `api.session.allocation-request-state-machine`はSession Managerのprivate APIを通じてKubernetes-backed allocation queueへ要求を投入し、同一要求を同時claimして成功が1件だけになること、claim前の完了、割当先IDなしのassigned完了、二重完了が拒否されることを検証します。公開`/start`はrunner allocationを主に通るため、この状態機械の代替検証には使いません。`E2E_SESSION_MANAGER_API_URL`にprivate APIへ到達可能なorigin（route prefixを含めない）、`E2E_SESSION_MANAGER_API_TOKEN`にそのAPI専用Bearer tokenを指定してください。previewでは一時的なport-forwardを使い、tokenをログやコマンドラインへ出さず環境変数で渡してください。シナリオは一意なallocationとprovision requestだけを作成し、完了またはcleanupで削除します。

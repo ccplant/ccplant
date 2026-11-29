@@ -24,7 +24,7 @@
 | SM-02 | Session runner | `idle`, `claiming`, `running`, `offline`, `draining` | P0 | 実装済み (`verification/session_runner_lifecycle`) |
 | SM-03 | Session allocation request | `pending`, `allocating`, `assigned`, `error` | P0 | 実装済み (`verification/session_allocation_request`) |
 | SM-04 | Session 本体 | `creating`, `starting`, `active`, `running`, `suspending`, `suspended`, `resuming`, `terminating`, `terminated`, `stopped`, `unhealthy`, `error`, `timeout`, `unknown` | P0 | 未着手 |
-| SM-05 | Session route | `templated`, `starting`, `active`, `running`, `suspended`, `resuming`, `terminating`, `delete_failed`, `terminated`, `error` など | P0 | 未着手 |
+| SM-05 | Session route | `templated`, `starting`, `active`, `running`, `suspended`, `resuming`, `terminating`, `delete_failed`, `terminated`, `error` など | P0 | 実装済み |
 | SM-06 | Provision request | `pending`, `claimed`, `provisioning`, `ready`, `error` | P0 | 実装済み (`verification/provision_request`) |
 | SM-07 | Provisioner server | `pending`, `provisioning`, `ready`, `error` と内部 `phase` | P1 | 未着手 |
 | SM-08 | Native session | `starting/provisioning`, `running`, `terminating`, `stopped`, `error` | P1 | 未着手 |
@@ -113,12 +113,8 @@
 
 - 実装: `backend/internal/usecases/ports/repositories/session_route_repository.go`, `backend/internal/interfaces/controllers/session_controller.go`, `backend/internal/interfaces/controllers/session_pool_controller.go`, `backend/internal/interfaces/controllers/session_route_reconciler.go`
 - 主な経路: 配置時の `starting`、suspend/resume、`terminating -> terminated/delete_failed`、テンプレート化時の `templated`
-- 検証候補:
-  - route と remote session の対応が一意である。
-  - suspended route へ通常の proxy request を転送しない。
-  - delete の成功後に route が復活しない。
-  - session 本体、remote manager、route の状態が最終的に収束する。
-  - status timestamp が逆転したイベントを拒否する。
+- 形式検証: [verify-session-route](../.agents/skills/verify-session-route/SKILL.md) で、公開 ID ごとの route の一意性、suspended への通常転送の禁止、古い route 更新による削除後の復活の禁止、永続化 timestamp の逆転拒否、到達可能な remote の応答に基づく収束を確認する。
+- E2E: `api.session.route-state-machine` が外部 Session Manager 上で同じ公開 ID の suspend、通常リクエストからの resume、削除後の消失を確認する。
 
 ## SM-06: Provision request
 

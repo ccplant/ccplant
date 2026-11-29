@@ -1831,6 +1831,48 @@ func TestManagerHeartbeatPreservesInteractiveTTLCompletion(t *testing.T) {
 	}
 }
 
+func TestManagerHeartbeatWaitsForDirectRuntimeReadiness(t *testing.T) {
+	for _, current := range []string{"creating", "starting", "resuming"} {
+		t.Run(current, func(t *testing.T) {
+			ctx := context.Background()
+			routes := repositories.NewKubernetesSessionRouteRepository(fake.NewSimpleClientset(), "test")
+			at := time.Now().Add(-time.Minute)
+			route := &portrepos.SessionRoute{
+				SessionID: "public", RemoteSessionID: "runtime", ManagerID: "manager",
+				Transport: portrepos.SessionRouteTransportDirectRuntime,
+				Status:    current, StatusUpdatedAt: at,
+			}
+			if err := routes.Save(ctx, route); err != nil {
+				t.Fatal(err)
+			}
+			pools := NewSessionPoolController(nil, routes)
+			for _, status := range []string{"active", "stable", "running"} {
+				if err := pools.reconcileManagerSessionStatuses(ctx, "manager", map[string]string{"runtime": status}); err != nil {
+					t.Fatal(err)
+				}
+				got, err := routes.Get(ctx, route.SessionID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got.Status != current || !got.StatusUpdatedAt.Equal(at) {
+					t.Fatalf("manager observation %q changed %q to %q", status, current, got.Status)
+				}
+			}
+			sessions := NewSessionController(nil, nil, WithSessionRouteRepository(routes))
+			if err := sessions.RecordRemoteSessionStatus(ctx, route, "stable"); err != nil {
+				t.Fatal(err)
+			}
+			got, err := routes.Get(ctx, route.SessionID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Status != "active" || !got.StatusUpdatedAt.After(at) {
+				t.Fatalf("runtime observation did not advance the route: %q at %v", got.Status, got.StatusUpdatedAt)
+			}
+		})
+	}
+}
+
 func TestManagerHeartbeatDoesNotRegressLiveDirectRuntimeToStartup(t *testing.T) {
 	for _, current := range []string{"active", "running"} {
 		for _, reported := range []string{"starting", "creating"} {
