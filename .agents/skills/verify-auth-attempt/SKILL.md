@@ -18,4 +18,4 @@ The model explores two attempts and two in-flight worker operations per provider
 
 If a trace depends on a modeled atomic action, compare it with the corresponding mutex or Kubernetes conditional write. If the trace follows legal product operations, add a regression against the code. Move the sync commit after checking changes to the tracked functions against the model.
 
-Sync commit: 57e643e8a6a64533682fafb44b51db942da33c71
+Sync commit: 35db73ea555b11b9e657894ef04d8a7bea2d7312
