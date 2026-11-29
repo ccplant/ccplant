@@ -106,7 +106,9 @@ func (c *WebhookCustomController) HandleCustomWebhook(ctx echo.Context) error {
 	matchResult := c.matchTriggers(matchedWebhook.Triggers(), payload)
 	if matchResult == nil {
 		log.Printf("[WEBHOOK_CUSTOM] No matching trigger for webhook %s", matchedWebhook.ID())
-		c.sessionService.RecordDelivery(ctx.Request().Context(), matchedWebhook.ID(), "", entities.DeliveryStatusSkipped, nil, "", false, nil)
+		if err := c.sessionService.RecordDelivery(ctx.Request().Context(), matchedWebhook.ID(), "", entities.DeliveryStatusSkipped, nil, "", false, nil); err != nil {
+			log.Printf("[WEBHOOK_CUSTOM] Failed to record skipped delivery: %v", err)
+		}
 		return ctx.JSON(http.StatusOK, map[string]string{
 			"message":    "No matching trigger",
 			"webhook_id": matchedWebhook.ID(),
@@ -135,7 +137,9 @@ func (c *WebhookCustomController) HandleCustomWebhook(ctx echo.Context) error {
 	})
 	if err != nil {
 		log.Printf("[WEBHOOK_CUSTOM] Failed to create session: %v", err)
-		c.sessionService.RecordDelivery(ctx.Request().Context(), matchedWebhook.ID(), "", entities.DeliveryStatusFailed, matchResult, "", false, err)
+		if recordErr := c.sessionService.RecordDelivery(ctx.Request().Context(), matchedWebhook.ID(), "", entities.DeliveryStatusFailed, matchResult, "", false, err); recordErr != nil {
+			log.Printf("[WEBHOOK_CUSTOM] Failed to record failed delivery: %v", recordErr)
+		}
 
 		if IsSessionLimitError(err) {
 			return ctx.JSON(http.StatusTooManyRequests, map[string]string{"error": err.Error()})
@@ -143,7 +147,9 @@ func (c *WebhookCustomController) HandleCustomWebhook(ctx echo.Context) error {
 		return ctx.JSON(http.StatusInternalServerError, map[string]string{"error": "Failed to create session"})
 	}
 
-	c.sessionService.RecordDelivery(ctx.Request().Context(), matchedWebhook.ID(), "", entities.DeliveryStatusProcessed, matchResult, sessionID, sessionReused, nil)
+	if err := c.sessionService.RecordDelivery(ctx.Request().Context(), matchedWebhook.ID(), "", entities.DeliveryStatusProcessed, matchResult, sessionID, sessionReused, nil); err != nil {
+		log.Printf("[WEBHOOK_CUSTOM] Failed to record processed delivery: %v", err)
+	}
 
 	log.Printf("[WEBHOOK_CUSTOM] Session created successfully: %s", sessionID)
 
@@ -332,7 +338,9 @@ Please ensure the webhook payload is valid JSON.
 		return ctx.JSON(http.StatusBadRequest, map[string]string{"error": "Invalid JSON payload"})
 	}
 
-	c.sessionService.RecordDelivery(ctx.Request().Context(), wh.ID(), "", entities.DeliveryStatusFailed, nil, result.SessionID, false, fmt.Errorf("JSON parse error: %v", parseErr))
+	if err := c.sessionService.RecordDelivery(ctx.Request().Context(), wh.ID(), "", entities.DeliveryStatusFailed, nil, result.SessionID, false, fmt.Errorf("JSON parse error: %v", parseErr)); err != nil {
+		log.Printf("[WEBHOOK_CUSTOM] Failed to record parse-error delivery: %v", err)
+	}
 
 	log.Printf("[WEBHOOK_CUSTOM] Session created with parse error: %s", result.SessionID)
 

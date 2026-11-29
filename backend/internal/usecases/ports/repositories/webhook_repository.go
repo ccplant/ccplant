@@ -56,3 +56,12 @@ type WebhookRepository interface {
 	// RecordDelivery records a delivery attempt
 	RecordDelivery(ctx context.Context, id string, record *entities.WebhookDeliveryRecord) error
 }
+
+// WebhookDeliveryRepository provides durable, cross-replica delivery claims.
+// ClaimDelivery returns claimed=false with the existing claim when a provider
+// retries the same delivery ID. CompleteDelivery permits exactly one terminal
+// transition for a claimed delivery.
+type WebhookDeliveryRepository interface {
+	ClaimDelivery(ctx context.Context, webhookID, deliveryID string) (*entities.WebhookDeliveryRecord, bool, error)
+	CompleteDelivery(ctx context.Context, webhookID string, record *entities.WebhookDeliveryRecord) error
+}

@@ -1,11 +1,65 @@
 package repositories
 
 import (
+	"context"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"k8s.io/client-go/kubernetes/fake"
 )
+
+func TestWebhookDeliveryClaimIsExclusiveAndTerminalIsImmutable(t *testing.T) {
+	ctx := context.Background()
+	repo := NewKubernetesWebhookRepository(fake.NewSimpleClientset(), "default")
+	webhook := entities.NewWebhook("webhook-id", "webhook", "user-id", entities.WebhookTypeGitHub)
+	webhook.SetTriggers([]entities.WebhookTrigger{entities.NewWebhookTrigger("trigger", "trigger")})
+	if err := repo.Create(ctx, webhook); err != nil {
+		t.Fatal(err)
+	}
+
+	var claimed atomic.Int32
+	var wg sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, won, err := repo.ClaimDelivery(ctx, webhook.ID(), "delivery-1")
+			if err != nil {
+				t.Errorf("ClaimDelivery() error = %v", err)
+			}
+			if won {
+				claimed.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	if claimed.Load() != 1 {
+		t.Fatalf("claim winners = %d, want 1", claimed.Load())
+	}
+
+	processed := entities.NewWebhookDeliveryRecord("delivery-1", entities.DeliveryStatusProcessed)
+	processed.SetSessionID("session-1")
+	if err := repo.CompleteDelivery(ctx, webhook.ID(), processed); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.CompleteDelivery(ctx, webhook.ID(), processed); err != nil {
+		t.Fatalf("same completion must be idempotent: %v", err)
+	}
+	failed := entities.NewWebhookDeliveryRecord("delivery-1", entities.DeliveryStatusFailed)
+	if err := repo.CompleteDelivery(ctx, webhook.ID(), failed); err == nil {
+		t.Fatal("conflicting terminal completion succeeded")
+	}
+	restored, err := repo.Get(ctx, webhook.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if restored.DeliveryCount() != 1 || restored.LastDelivery().Status() != entities.DeliveryStatusProcessed {
+		t.Fatalf("delivery metadata = count %d status %v", restored.DeliveryCount(), restored.LastDelivery())
+	}
+}
 
 func TestWebhookJSONToEntityRestoresPersistedMetadata(t *testing.T) {
 	createdAt := time.Date(2026, time.January, 2, 3, 4, 5, 0, time.UTC)

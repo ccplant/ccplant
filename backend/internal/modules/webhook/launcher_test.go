@@ -28,9 +28,11 @@ type webhookLaunchSessionManager struct {
 	stopCalls         int
 	sendMessageCalls  int
 	listSessionsCalls int
+	createCalls       int
 }
 
 func (m *webhookLaunchSessionManager) CreateSession(_ context.Context, id string, req *entities.RunServerRequest, _ []byte) (entities.Session, error) {
+	m.createCalls++
 	m.createdRequest = req
 	return &webhookLaunchSession{id: id, userID: req.UserID, status: "creating"}, nil
 }

@@ -275,6 +275,18 @@ scenarios:
     package: ./scenarios/api
     test: TestWebhookLifecycle
     timeout: 3m
+  - id: api.integration.webhook-delivery-state-machine
+    category: integration
+    description: 同一GitHub deliveryの再送がsessionを重複作成せず単一のprocessed終端を保持する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestWebhookDeliveryStateMachine
+    timeout: 8m
+    capabilities: [external-session-manager]
+    parameters:
+      live_session: true
+      pool: ""
+      agent_type: codex-acp
   - id: api.integration.slackbots-list
     category: integration
     description: SlackBotを一覧表示できる
