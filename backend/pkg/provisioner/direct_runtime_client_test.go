@@ -79,6 +79,9 @@ func TestProvisionerStatusExposesAllocatedAgentType(t *testing.T) {
 	if got.AgentType != "codex-acp" {
 		t.Fatalf("agent_type=%q", got.AgentType)
 	}
+	if got := s.currentAgentType(); got != "codex-acp" {
+		t.Fatalf("currentAgentType()=%q", got)
+	}
 }
 
 func TestDirectRuntimeLocalStatusUsesAgentStatusAfterProvisioning(t *testing.T) {

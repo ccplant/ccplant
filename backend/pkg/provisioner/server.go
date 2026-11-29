@@ -755,6 +755,15 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (s *Server) currentAgentType() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.activeSettings != nil && strings.TrimSpace(s.activeSettings.Session.AgentType) != "" {
+		return s.activeSettings.Session.AgentType
+	}
+	return strings.TrimSpace(os.Getenv("AGENTAPI_AGENT_TYPE"))
+}
+
 // setStatus updates the provisioning state thread-safely.
 func (s *Server) setStatus(st Status, msg string) {
 	s.mu.Lock()

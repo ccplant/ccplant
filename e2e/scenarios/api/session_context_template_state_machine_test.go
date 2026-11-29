@@ -23,6 +23,9 @@ func TestSessionContextTemplateStateMachine(t *testing.T) {
 		t.Fatal("E2E_PARAM_POOL must identify a Kubernetes Session Manager pool")
 	}
 	c := client(t)
+	// Portable snapshot packing and upload can exceed the suite-wide 20 second
+	// request timeout on a cold persistent workspace.
+	c.HTTP.Timeout = 3 * time.Minute
 	marker := "sm13-" + apitest.UniqueName()
 	agentType := envOrDefault("E2E_PARAM_AGENT_TYPE", "codex-acp")
 	start := func(workspaceID string) string {

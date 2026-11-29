@@ -85,7 +85,7 @@ type controlEvent struct {
 	CreatedAt       time.Time   `json:"created_at"`
 }
 
-func runSessionControlClient(ctx context.Context, client *http.Client, cfg PullClientConfig, agentType string) {
+func runSessionControlClient(ctx context.Context, client *http.Client, cfg PullClientConfig, agentType func() string) {
 	localClient := unixSocketHTTPClient(localAgentSocketPath())
 	cursorPath := os.Getenv("SESSION_CONTROL_CURSOR_FILE")
 	if cursorPath == "" {
@@ -106,7 +106,7 @@ func runSessionControlClient(ctx context.Context, client *http.Client, cfg PullC
 			continue
 		}
 		for _, command := range commands {
-			err := executeControlCommand(ctx, localClient, agentType, command)
+			err := executeControlCommand(ctx, localClient, agentType(), command)
 			eventType := "command_completed"
 			payload := map[string]string{}
 			if err != nil {
