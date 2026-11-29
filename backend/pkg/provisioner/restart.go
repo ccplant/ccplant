@@ -81,13 +81,15 @@ func (s *Server) authorizeLifecycle(w http.ResponseWriter, r *http.Request) bool
 	return true
 }
 func (s *Server) pauseAgent(ctx context.Context) error {
-	s.mu.RLock()
+	s.mu.Lock()
 	cancel, exited, provisionDone := s.agentCancel, s.agentExited, s.provisionDone
-	s.mu.RUnlock()
 	if cancel == nil {
+		s.mu.Unlock()
 		return fmt.Errorf("no agent lifecycle exists")
 	}
+	s.status, s.message, s.errorCode = statusStopping, "", ""
 	cancel()
+	s.mu.Unlock()
 	if provisionDone != nil {
 		select {
 		case <-provisionDone:
@@ -144,11 +146,25 @@ func (s *Server) handleRestartAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.mu.RLock()
-	old, id, status := s.activeSettings, s.restartID, s.status
+	old, id, status, done := s.activeSettings, s.restartID, s.status, s.provisionDone
 	s.mu.RUnlock()
 	if id == settings.RestartID && (status == StatusReady || status == StatusProvisioning) {
 		w.WriteHeader(202)
 		return
+	}
+	if status == StatusProvisioning {
+		http.Error(w, "agent is provisioning", 503)
+		return
+	}
+	// A timed-out pause can leave setup unwinding. Wait for it to stop
+	// mutating the active settings before validating the next request.
+	if status == statusStopping && done != nil {
+		select {
+		case <-done:
+		case <-r.Context().Done():
+			http.Error(w, "agent could not be stopped", 503)
+			return
+		}
 	}
 	if err := sessionsettings.ValidateRestart(old, &settings); err != nil {
 		http.Error(w, err.Error(), 422)
@@ -165,10 +181,6 @@ func (s *Server) handleRestartAgent(w http.ResponseWriter, r *http.Request) {
 	settings.Restart = true
 	settings.RestartInPlace = !old.Paused
 	settings.Paused = false
-	s.setStatus(StatusProvisioning, "")
-	s.mu.Lock()
-	s.restartID = settings.RestartID
-	s.mu.Unlock()
 	parent := s.serverCtx
 	if parent == nil {
 		parent = context.Background()

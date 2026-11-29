@@ -26,7 +26,7 @@
 | SM-04 | Session 本体 | `creating`, `starting`, `active`, `running`, `suspending`, `suspended`, `resuming`, `terminating`, `terminated`, `stopped`, `unhealthy`, `error`, `timeout`, `unknown` | P0 | 実装済み |
 | SM-05 | Session route | `templated`, `starting`, `active`, `running`, `suspended`, `resuming`, `terminating`, `delete_failed`, `terminated`, `error` など | P0 | 実装済み |
 | SM-06 | Provision request | `pending`, `claimed`, `provisioning`, `ready`, `error` | P0 | 実装済み (`verification/provision_request`) |
-| SM-07 | Provisioner server | `pending`, `provisioning`, `ready`, `error` と内部 `phase` | P1 | 未着手 |
+| SM-07 | Provisioner server | `pending`, `provisioning`, `ready`, `error` と内部 `phase` | P1 | 実装済み |
 | SM-08 | Native session | `starting/provisioning`, `running`, `terminating`, `stopped`, `error` | P1 | 未着手 |
 | SM-09 | Schedule | `active`, `paused`, `completed` と pending execution | P1 | 未着手 |
 | SM-10 | Codex/Antigravity 認証試行 | `starting`, `waiting_for_user`, `authorized`, `denied`, `failed`, `cancelled` | P1 | 未着手 |
@@ -133,7 +133,7 @@
 - 実装: `backend/pkg/provisioner/server.go`, `backend/pkg/provisioner/restart.go`, `backend/pkg/provisioner/provision.go`
 - 主経路: `pending -> provisioning -> ready`、失敗時 `-> error`
 - 付随状態: `restart_id`, `phase`, agent process、cancel channel
-- 検証候補:
+- 検証済みの不変条件（`verification/provisioner_server/verify.sh`）:
   - 同一 restart ID の provisioning が並行実行されない。
   - 古い worker の完了通知が新しい restart の状態を上書きしない。
   - ready のとき agent process が利用可能である。

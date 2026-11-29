@@ -185,3 +185,34 @@ func TestRetryScheduleSessionSuspendFromReadyStopsWhenProvisioningStops(t *testi
 		t.Fatal("retry loop did not stop after context cancellation")
 	}
 }
+
+func TestExitedAgentCannotPublishReady(t *testing.T) {
+	s := New(0, "")
+	if !s.claimProvisioning() {
+		t.Fatal("initial claim failed")
+	}
+	s.recordAgentExit(nil)
+	if s.publishAgentReady(context.Background()) || s.GetStatus() == StatusReady {
+		t.Fatal("an exited process published ready after its successful probe")
+	}
+}
+
+func TestPauseRevokesReadyBeforeCancellationCompletes(t *testing.T) {
+	s := New(0, "")
+	s.status = StatusReady
+	s.agentExited = make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s.agentCancel = cancel
+	done := make(chan error, 1)
+	go func() { done <- s.pauseAgent(context.Background()) }()
+	<-ctx.Done()
+	got := s.GetStatus()
+	close(s.agentExited)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if got != statusStopping {
+		t.Fatalf("status during cancellation = %s", got)
+	}
+}
