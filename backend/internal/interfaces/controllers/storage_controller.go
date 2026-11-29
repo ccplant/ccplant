@@ -209,15 +209,14 @@ func (c *StorageController) Delete(ctx echo.Context) error {
 	if err != nil {
 		return err
 	}
-	if storage.State() == entities.StorageStateDeleting {
-		return echo.NewHTTPError(http.StatusConflict, "storage is already being deleted")
-	}
-	storage.SetState(entities.StorageStateDeleting)
-	if updateErr := c.repo.Update(ctx.Request().Context(), storage); updateErr != nil {
-		if k8serrors.IsConflict(updateErr) {
-			return echo.NewHTTPError(http.StatusConflict, "storage was updated concurrently")
+	if storage.State() != entities.StorageStateDeleting {
+		storage.SetState(entities.StorageStateDeleting)
+		if updateErr := c.repo.Update(ctx.Request().Context(), storage); updateErr != nil {
+			if k8serrors.IsConflict(updateErr) {
+				return echo.NewHTTPError(http.StatusConflict, "storage was updated concurrently")
+			}
+			return echo.NewHTTPError(http.StatusInternalServerError, "Failed to start deleting storage")
 		}
-		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to start deleting storage")
 	}
 	if deleteErr := c.repo.Delete(ctx.Request().Context(), storage.ID()); deleteErr != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to delete storage")

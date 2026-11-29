@@ -3,6 +3,7 @@ package controllers
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -55,9 +56,10 @@ func TestCreateStorageDefaultsScopeToUser(t *testing.T) {
 }
 
 type storageStateRepo struct {
-	storage *entities.Storage
-	updates []entities.StorageState
-	deleted bool
+	storage   *entities.Storage
+	updates   []entities.StorageState
+	deleted   bool
+	deleteErr error
 }
 
 func (r *storageStateRepo) Create(context.Context, *entities.Storage) error { return nil }
@@ -75,7 +77,13 @@ func (r *storageStateRepo) Update(_ context.Context, storage *entities.Storage) 
 	r.storage = storage
 	return nil
 }
-func (r *storageStateRepo) Delete(context.Context, string) error { r.deleted = true; return nil }
+func (r *storageStateRepo) Delete(context.Context, string) error {
+	if r.deleteErr != nil {
+		return r.deleteErr
+	}
+	r.deleted = true
+	return nil
+}
 
 func storageStateContext(t *testing.T, method, path string) echo.Context {
 	t.Helper()
@@ -110,4 +118,17 @@ func TestCommitFileRejectsStorageAfterDeletingStarts(t *testing.T) {
 	require.ErrorAs(t, err, &httpErr)
 	require.Equal(t, http.StatusConflict, httpErr.Code)
 	require.Empty(t, repo.updates)
+}
+
+func TestDeleteStorageRetriesRemovalWithoutRepublishingReady(t *testing.T) {
+	storage := entities.NewStorage("storage-1", "shared", "", "alice", entities.ScopeUser, "", entities.StorageKindObjectSnapshot, "", "snapshots", "")
+	repo := &storageStateRepo{storage: storage, deleteErr: errors.New("temporary delete failure")}
+	controller := NewStorageController(repo, storageControllerObjects{})
+
+	require.Error(t, controller.Delete(storageStateContext(t, http.MethodDelete, "/storages/storage-1")))
+	require.Equal(t, entities.StorageStateDeleting, storage.State())
+	repo.deleteErr = nil
+	require.NoError(t, controller.Delete(storageStateContext(t, http.MethodDelete, "/storages/storage-1")))
+	require.Equal(t, []entities.StorageState{entities.StorageStateDeleting}, repo.updates)
+	require.True(t, repo.deleted)
 }
