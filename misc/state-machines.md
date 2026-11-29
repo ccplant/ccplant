@@ -23,7 +23,7 @@
 | SM-01 | Session runner allocation | `pending`, `leased`, `claimed`, `running`, `completed`, `failed` | P0 | 実装済み (`verification/session_runner_allocation`) |
 | SM-02 | Session runner | `idle`, `claiming`, `running`, `offline`, `draining` | P0 | 実装済み (`verification/session_runner_lifecycle`) |
 | SM-03 | Session allocation request | `pending`, `allocating`, `assigned`, `error` | P0 | 実装済み (`verification/session_allocation_request`) |
-| SM-04 | Session 本体 | `creating`, `starting`, `active`, `running`, `suspending`, `suspended`, `resuming`, `terminating`, `terminated`, `stopped`, `unhealthy`, `error`, `timeout`, `unknown` | P0 | 未着手 |
+| SM-04 | Session 本体 | `creating`, `starting`, `active`, `running`, `suspending`, `suspended`, `resuming`, `terminating`, `terminated`, `stopped`, `unhealthy`, `error`, `timeout`, `unknown` | P0 | 実装済み |
 | SM-05 | Session route | `templated`, `starting`, `active`, `running`, `suspended`, `resuming`, `terminating`, `delete_failed`, `terminated`, `error` など | P0 | 実装済み |
 | SM-06 | Provision request | `pending`, `claimed`, `provisioning`, `ready`, `error` | P0 | 未着手 |
 | SM-07 | Provisioner server | `pending`, `provisioning`, `ready`, `error` と内部 `phase` | P1 | 未着手 |
@@ -103,9 +103,10 @@
 - 終了系: `* -> terminating -> terminated`
 - 異常系: `stopped`, `unhealthy`, `error`, `timeout`, `unknown`
 - 正規化: `stable` は `active` として扱われる。
-- 検証候補:
-  - terminated から非終端状態へ戻らない。
-  - timestamp の古い status event が新しい状態を上書きしない。
+- 形式検証: `verification/session_lifecycle/verify.sh`。削除フェーズの後退禁止、status timestamp の単調性、正規化後の状態集合を検証する。
+- 専用 E2E: `api.session.lifecycle-state-machine`。稼働、suspend、同一 ID での resume、削除後の resume 拒否を確認する。
+- 検証済みの不変条件: `terminating` と `terminated` から削除前の状態に戻らず、古い status event が新しい状態を上書きしない。
+- 追加検証候補:
   - replica、Redis、SSE 購読者が最終的に同じ状態へ収束する。
   - suspend 中の agent activity と checkpoint の競合で稼働中 session を停止しない。
 

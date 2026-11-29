@@ -39,7 +39,7 @@ It does not prove wall-clock synchronization between hosts, guaranteed delivery 
 
 ## Keeping the model synchronized
 
-Last synchronized against implementation commit `bcf239eba8fdded7224747ca7129443b577026b2`.
+Last synchronized against implementation commit `28220395a93ddaf38f81a749a5605db4b15de03b`. The session object orders replay against its last accepted status timestamp. Use `verify-session-lifecycle` for deletion fencing and replay before the first observed status.
 
 When any covered function changes, compare its accepted status vocabulary, timestamp ordering, atomic boundary, and broadcast behavior with `verification/session_status_propagation/SessionStatusPropagation.tla`. Update the model and Go tests for intended behavior, rerun the verifier, and move the synchronization commit forward only after confirming the model describes the code at that commit.
 
