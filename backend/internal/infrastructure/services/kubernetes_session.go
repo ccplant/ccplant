@@ -23,6 +23,7 @@ type KubernetesSession struct {
 	namespace         string
 	startedAt         time.Time
 	updatedAt         time.Time
+	statusUpdatedAt   time.Time // Zero until a status transition or snapshot is observed.
 	lastMessageAt     time.Time
 	status            string
 	statusMessage     string
@@ -176,18 +177,40 @@ func (s *KubernetesSession) Cancel() {
 // If the status changed, the statusChangeCallback (if set) is called outside
 // the mutex to notify proxy-wide subscribers without risk of deadlock.
 func (s *KubernetesSession) SetStatus(status string) {
-	s.mutex.Lock()
-	changed := s.status != status
-	s.status = status
-	if changed {
-		s.updatedAt = time.Now()
+	status, valid := entities.NormalizeSessionStatus(status)
+	if !valid {
+		return
 	}
-	updatedAt := s.updatedAt
+
+	s.mutex.Lock()
+	if s.status == status || !s.canSetStatusLocked(status) {
+		s.mutex.Unlock()
+		return
+	}
+	updatedAt := time.Now()
+	if !updatedAt.After(s.statusUpdatedAt) {
+		updatedAt = s.statusUpdatedAt.Add(time.Nanosecond)
+	}
+	s.status = status
+	s.statusUpdatedAt = updatedAt
+	s.updatedAt = updatedAt
 	cb := s.statusChangeCallback
 	s.mutex.Unlock()
 
-	if changed && cb != nil {
+	if cb != nil {
 		cb(s.id, status, updatedAt)
+	}
+}
+
+// canSetStatusLocked keeps watcher results from overwriting deletion.
+func (s *KubernetesSession) canSetStatusLocked(status string) bool {
+	switch s.status {
+	case entities.SessionStatusTerminated:
+		return status == entities.SessionStatusTerminated
+	case entities.SessionStatusTerminating:
+		return status == entities.SessionStatusTerminating || status == entities.SessionStatusTerminated
+	default:
+		return true
 	}
 }
 
@@ -228,6 +251,11 @@ func (s *KubernetesSession) SetStatusSilent(status string) {
 // SetStatusSilentAt preserves the originating status transition time when
 // synchronizing replicas, so TTL cleanup does not use the previous turn's time.
 func (s *KubernetesSession) SetStatusSilentAt(status string, updatedAt time.Time) bool {
+	status, valid := entities.NormalizeSessionStatus(status)
+	if !valid {
+		return false
+	}
+
 	s.mutex.Lock()
 	defer s.mutex.Unlock()
 	if updatedAt.IsZero() {
@@ -235,17 +263,17 @@ func (s *KubernetesSession) SetStatusSilentAt(status string, updatedAt time.Time
 	}
 	// Pub/Sub delivery is at-least-once and can be reordered. Applying an older
 	// event would make another replica and its SSE clients move backwards.
-	if s.status != entities.SessionStatusCreating && updatedAt.Before(s.updatedAt) {
-		return false
-	}
-	if s.status != entities.SessionStatusCreating && updatedAt.Equal(s.updatedAt) && s.status != status {
+	// The constructor's updatedAt describes the object, so it does not fence
+	// the first replay. Activity updates also do not order status transitions.
+	if !s.canSetStatusLocked(status) || !updatedAt.After(s.statusUpdatedAt) {
 		return false
 	}
 	changed := s.status != status
-	s.status = status
-	if changed || updatedAt.After(s.updatedAt) {
+	if (changed && s.statusUpdatedAt.IsZero()) || updatedAt.After(s.updatedAt) {
 		s.updatedAt = updatedAt
 	}
+	s.status = status
+	s.statusUpdatedAt = updatedAt
 	return changed
 }
 

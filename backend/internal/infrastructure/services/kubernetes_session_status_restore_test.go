@@ -85,3 +85,52 @@ func TestSetStatusSilentAtRejectsOutOfOrderAndConflictingEvents(t *testing.T) {
 		t.Fatal("newer event was not accepted")
 	}
 }
+
+func TestSetStatusSilentAtOrdersCreatingAndIgnoresActivityTimestamp(t *testing.T) {
+	now := time.Now()
+	session := newStatusRestoreTestSession("creating", now.Add(-time.Minute))
+	session.TouchUpdatedAt()
+	if session.SetStatusSilentAt("active", now.Add(-2*time.Minute)) {
+		t.Fatal("accepted an event older than the creating snapshot")
+	}
+	if !session.SetStatusSilentAt("stable", now.Add(-time.Second)) || session.Status() != "active" {
+		t.Fatal("a fresh status was masked by activity, or stable was not normalized")
+	}
+}
+
+func TestStatusSilentAtAndLocalStatusRespectDeletion(t *testing.T) {
+	session := newStatusRestoreTestSession("active", time.Now())
+	var notifications []string
+	session.statusChangeCallback = func(_, status string, _ time.Time) {
+		notifications = append(notifications, status)
+	}
+
+	session.SetStatus("terminating")
+	applyAgentRuntimeStatus(session, "running")
+	if session.Status() != "terminating" {
+		t.Fatal("runtime status overwrote deletion in progress")
+	}
+	session.SetStatus("terminated")
+	applyAgentRuntimeStatus(session, "stable")
+	if session.SetStatusSilentAt("running", time.Now().Add(time.Second)) {
+		t.Fatal("a newer replica event revived a terminated session")
+	}
+	if session.Status() != "terminated" || len(notifications) != 2 ||
+		notifications[0] != "terminating" || notifications[1] != "terminated" {
+		t.Fatalf("status = %q, callbacks = %v", session.Status(), notifications)
+	}
+}
+
+func TestStatusSilentAtAndLocalStatusRejectUnknownAndPreserveOrder(t *testing.T) {
+	future := time.Now().Add(time.Minute)
+	session := newStatusRestoreTestSession("active", future)
+	session.SetStatus("surprise")
+	if session.SetStatusSilentAt("surprise", future.Add(time.Second)) || session.Status() != "active" {
+		t.Fatal("unknown status entered the session")
+	}
+
+	session.SetStatus("running")
+	if session.SetStatusSilentAt("active", future) || session.Status() != "running" {
+		t.Fatal("local transition lost its ordering against a previously accepted timestamp")
+	}
+}

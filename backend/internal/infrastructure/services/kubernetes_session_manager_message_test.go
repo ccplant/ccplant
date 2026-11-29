@@ -249,8 +249,7 @@ func jsonResponse(statusCode int) *http.Response {
 func TestCrossPodCompletionPreservesTTLStart(t *testing.T) {
 	m := newTestManagerForCycle(t)
 	session := NewKubernetesSession("ttl-session", &entities.RunServerRequest{}, "deploy", "svc", "pvc", "ns", 9000, nil, nil)
-	session.SetStatus("running")
-	session.SetUpdatedAt(time.Now().Add(-100 * time.Hour))
+	session.SetStatusSilentAt("running", time.Now().Add(-100*time.Hour))
 	m.sessions[session.ID()] = session
 	completedAt := time.Now().Add(-30 * time.Minute)
 	events := make(chan portrepos.StatusChangeEvent, 2)
