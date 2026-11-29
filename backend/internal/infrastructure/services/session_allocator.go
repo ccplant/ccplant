@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
@@ -376,7 +377,7 @@ func (m *KubernetesSessionManager) NextSessionAllocation(ctx context.Context, wa
 
 func (m *KubernetesSessionManager) claimNextSessionAllocation(ctx context.Context) (*sessionallocation.AllocationRequest, bool, error) {
 	secrets, err := m.client.CoreV1().Secrets(m.namespace).List(ctx, metav1.ListOptions{
-		LabelSelector: "agentapi.proxy/session-allocation=true,!agentapi.proxy/external-session-manager-id,agentapi.proxy/session-allocation-status in (pending,allocating)",
+		LabelSelector: "agentapi.proxy/session-allocation=true,!agentapi.proxy/external-session-manager-id,agentapi.proxy/session-allocation-status=pending",
 	})
 	if err != nil {
 		return nil, false, fmt.Errorf("list session allocations: %w", err)
@@ -390,6 +391,9 @@ func (m *KubernetesSessionManager) claimNextSessionAllocation(ctx context.Contex
 		req, err := m.getSessionAllocation(ctx, sessionID)
 		if err != nil {
 			log.Printf("[SESSION_ALLOCATOR] Failed to read allocation %s: %v", sec.Name, err)
+			continue
+		}
+		if req.Status != sessionallocation.StatusPending {
 			continue
 		}
 		req.Status = sessionallocation.StatusAllocating
@@ -469,7 +473,7 @@ func (m *KubernetesSessionManager) claimNextExternalSessionAllocation(ctx contex
 		return nil, false, fmt.Errorf("managerID is required")
 	}
 	secrets, err := m.client.CoreV1().Secrets(m.namespace).List(ctx, metav1.ListOptions{
-		LabelSelector: "agentapi.proxy/session-allocation=true,agentapi.proxy/external-session-manager-id,agentapi.proxy/session-allocation-status in (pending,allocating)",
+		LabelSelector: "agentapi.proxy/session-allocation=true,agentapi.proxy/external-session-manager-id,agentapi.proxy/session-allocation-status=pending",
 	})
 	if err != nil {
 		return nil, false, fmt.Errorf("list external session allocations: %w", err)
@@ -488,6 +492,9 @@ func (m *KubernetesSessionManager) claimNextExternalSessionAllocation(ctx contex
 		if req.ManagerID != managerID {
 			continue
 		}
+		if req.Status != sessionallocation.StatusPending {
+			continue
+		}
 		req.Status = sessionallocation.StatusAllocating
 		if err := m.saveSessionAllocation(ctx, req); err != nil {
 			log.Printf("[EXTERNAL_SESSION_ALLOCATOR] Failed to claim allocation %s: %v", req.SessionID, err)
@@ -501,6 +508,9 @@ func (m *KubernetesSessionManager) claimNextExternalSessionAllocation(ctx contex
 func (m *KubernetesSessionManager) CompleteExternalSessionAllocation(ctx context.Context, sessionID string, result sessionallocation.AllocationResult) (*sessionallocation.AllocationRequest, error) {
 	req, err := m.getSessionAllocation(ctx, sessionID)
 	if err != nil {
+		return nil, err
+	}
+	if err := validateSessionAllocationCompletion(req, result); err != nil {
 		return nil, err
 	}
 	req.Status = result.Status
@@ -525,6 +535,9 @@ func (m *KubernetesSessionManager) CompleteSessionAllocation(ctx context.Context
 	if err != nil {
 		return nil, err
 	}
+	if err := validateSessionAllocationCompletion(req, result); err != nil {
+		return nil, err
+	}
 	req.Status = result.Status
 	req.Message = result.Message
 	req.AllocatedSessionID = result.AllocatedSessionID
@@ -540,6 +553,19 @@ func (m *KubernetesSessionManager) CompleteSessionAllocation(ctx context.Context
 		}
 	}
 	return req, nil
+}
+
+func validateSessionAllocationCompletion(req *sessionallocation.AllocationRequest, result sessionallocation.AllocationResult) error {
+	if req.Status != sessionallocation.StatusAllocating {
+		return fmt.Errorf("session allocation %s is %s, want allocating", req.SessionID, req.Status)
+	}
+	if result.Status != sessionallocation.StatusAssigned && result.Status != sessionallocation.StatusError {
+		return fmt.Errorf("invalid session allocation completion status %q", result.Status)
+	}
+	if result.Status == sessionallocation.StatusAssigned && result.AllocatedSessionID == "" {
+		return errors.New("assigned session allocation requires allocated session ID")
+	}
+	return nil
 }
 
 func (m *KubernetesSessionManager) notifySessionAllocation(ctx context.Context) error {
