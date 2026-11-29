@@ -6,6 +6,8 @@ import (
 	"context"
 	"net/http"
 	"os"
+	"os/exec"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -22,6 +24,11 @@ func TestAuthAttemptStateMachine(t *testing.T) {
 	managerID := strings.TrimSpace(os.Getenv("E2E_PARAM_MANAGER_ID"))
 	if managerID == "" {
 		t.Fatal("E2E_PARAM_MANAGER_ID must identify the dedicated preview Session Manager")
+	}
+	challengeFixture := os.Getenv("E2E_PARAM_AUTH_CHALLENGE_FIXTURE") == "true"
+	namespace := os.Getenv("E2E_PARAM_MANAGER_NAMESPACE")
+	if challengeFixture && !regexp.MustCompile(`^ccplant-pr-[1-9][0-9]*$`).MatchString(namespace) {
+		t.Fatal("the Antigravity challenge fixture requires E2E_PARAM_MANAGER_NAMESPACE to be a dedicated PR namespace")
 	}
 	c := client(t)
 	for _, provider := range []struct {
@@ -66,6 +73,9 @@ func TestAuthAttemptStateMachine(t *testing.T) {
 			}
 
 			first := start()
+			if provider.name == "Antigravity" && challengeFixture {
+				provideAntigravityChallenge(t, namespace, first.ID)
+			}
 			deadline := time.Now().Add(90 * time.Second)
 			for {
 				current := read(first)
@@ -95,9 +105,54 @@ func TestAuthAttemptStateMachine(t *testing.T) {
 			if got := read(first).Status; got != "cancelled" {
 				t.Fatalf("repeated cancel changed terminal state to %s", got)
 			}
-			if got := read(second).Status; got == "cancelled" || got == "authorized" {
+			if got := read(second).Status; got != "starting" && got != "waiting_for_user" {
 				t.Fatalf("new attempt changed unexpectedly to %s", got)
 			}
 		})
 	}
 }
+
+// Use the callback credentials of this test's own worker. Run inside the Pod so
+// the request file and bearer token never leave the workload.
+func provideAntigravityChallenge(t *testing.T, namespace, attempt string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 75*time.Second)
+	defer cancel()
+	pod := "codex-auth-" + attempt
+	wait := exec.CommandContext(ctx, "kubectl", "-n", namespace, "wait",
+		"--for=condition=Ready", "--timeout=60s", "pod/"+pod)
+	if err := wait.Run(); err != nil {
+		t.Fatalf("Antigravity fixture worker was not ready: %v", err)
+	}
+	callback := "https://ccplant-api-" + strings.TrimPrefix(namespace, "ccplant-") + ".fly.dev/internal/antigravity-auth"
+	command := exec.CommandContext(ctx, "kubectl", "-n", namespace, "exec", pod, "-c", "antigravity-auth",
+		"--", "node", "-e", antigravityChallengeFixture, attempt, callback)
+	if err := command.Run(); err != nil {
+		t.Fatalf("Antigravity fixture could not report its challenge: %v", err)
+	}
+	t.Log("Antigravity worker sent a fixture challenge")
+}
+
+const antigravityChallengeFixture = `
+const fs = require("node:fs");
+const request = JSON.parse(fs.readFileSync("/run/agentapi/request.json", "utf8"));
+const [attempt, callback] = process.argv.slice(1);
+if (request.attempt_id !== attempt || request.provider !== "antigravity" || request.callback_url !== callback) {
+  process.exit(1);
+}
+fetch(callback + "/" + attempt + "/challenge", {
+  method: "POST",
+  redirect: "error",
+  signal: AbortSignal.timeout(10000),
+  headers: {
+    Authorization: "Bearer " + request.token,
+    "Content-Type": "application/json"
+  },
+  body: JSON.stringify({
+    verification_uri: "https://example.invalid/sm10",
+    transcript: "SM-10 test challenge"
+  })
+}).then(response => {
+  if (response.status !== 204) process.exitCode = 1;
+}, () => { process.exitCode = 1; });
+`

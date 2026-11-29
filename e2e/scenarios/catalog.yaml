@@ -42,6 +42,8 @@ scenarios:
     capabilities: [external-session-manager]
     parameters:
       manager_id: ""
+      auth_challenge_fixture: false
+      manager_namespace: ""
   - id: api.session.search
     category: session
     description: セッションを一覧表示してタグで検索できる
