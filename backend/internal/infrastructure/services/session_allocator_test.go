@@ -205,6 +205,9 @@ func TestExternalSessionAllocationIsClaimedOnlyByManager(t *testing.T) {
 	if allocation.RuntimeProfile.Kubernetes.NetworkFilterImage != "nfa:parent" || allocation.RuntimeProfile.Scia.SessionSidecarImage != "scia:parent" {
 		t.Fatalf("allocation runtime profile did not inherit parent config: %#v", allocation.RuntimeProfile)
 	}
+	if _, ok, err := manager.NextExternalSessionAllocation(context.Background(), "manager-a", 0); err != nil || ok {
+		t.Fatalf("second NextExternalSessionAllocation(manager-a) = ok=%t err=%v, want ok=false err=nil", ok, err)
+	}
 	provision, err := manager.getProvisionRequest(context.Background(), "test-session")
 	if err != nil {
 		t.Fatalf("parent provision request was not created: %v", err)
