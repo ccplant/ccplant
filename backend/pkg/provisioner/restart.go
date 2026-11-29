@@ -153,7 +153,7 @@ func (s *Server) handleRestartAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if status == StatusProvisioning {
-		http.Error(w, "agent is provisioning", 503)
+		http.Error(w, "agent is provisioning", http.StatusServiceUnavailable)
 		return
 	}
 	// A timed-out pause can leave setup unwinding. Wait for it to stop
@@ -162,7 +162,7 @@ func (s *Server) handleRestartAgent(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-done:
 		case <-r.Context().Done():
-			http.Error(w, "agent could not be stopped", 503)
+			http.Error(w, "agent could not be stopped", http.StatusServiceUnavailable)
 			return
 		}
 	}
