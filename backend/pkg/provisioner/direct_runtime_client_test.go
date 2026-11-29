@@ -64,6 +64,23 @@ func TestDirectRuntimeLocalStatusPreservesProvisionError(t *testing.T) {
 	}
 }
 
+func TestProvisionerStatusExposesAllocatedAgentType(t *testing.T) {
+	s := NewWithHost("127.0.0.1", 0, "")
+	s.mu.Lock()
+	s.status = StatusReady
+	s.activeSettings = &sessionsettings.SessionSettings{Session: sessionsettings.SessionMeta{AgentType: "codex-acp"}}
+	s.mu.Unlock()
+	rec := httptest.NewRecorder()
+	s.handleStatus(rec, httptest.NewRequest(http.MethodGet, "/status", nil))
+	var got StatusResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.AgentType != "codex-acp" {
+		t.Fatalf("agent_type=%q", got.AgentType)
+	}
+}
+
 func TestDirectRuntimeLocalStatusUsesAgentStatusAfterProvisioning(t *testing.T) {
 	provisioner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode(StatusResponse{Status: StatusReady})

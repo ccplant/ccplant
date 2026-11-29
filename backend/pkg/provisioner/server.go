@@ -48,6 +48,7 @@ type StatusResponse struct {
 	Status    Status `json:"status"`
 	Message   string `json:"message,omitempty"`
 	ErrorCode string `json:"error_code,omitempty"`
+	AgentType string `json:"agent_type,omitempty"`
 }
 
 // Server is the agent-provisioner HTTP server.
@@ -740,6 +741,9 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	s.mu.RLock()
 	resp := StatusResponse{Status: s.status, Message: s.message, ErrorCode: s.errorCode, RestartID: s.restartID}
+	if s.activeSettings != nil {
+		resp.AgentType = s.activeSettings.Session.AgentType
+	}
 	s.mu.RUnlock()
 
 	w.Header().Set("Content-Type", "application/json")

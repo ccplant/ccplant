@@ -4,7 +4,6 @@ package api_test
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/url"
 	"os"
@@ -53,7 +52,10 @@ func TestSessionContextTemplateStateMachine(t *testing.T) {
 
 	sourceID := start("")
 	t.Cleanup(func() { deleteSession(sourceID) })
-	waitForContextTemplateReply(t, c, sourceID, marker, 4*time.Minute)
+	waitForConversationMarker(t, c, sourceID, marker, 4*time.Minute)
+	// Message history can expose the final ACP chunk just before the provisioner
+	// clears its busy flag. Let that state settle before asking for a checkpoint.
+	time.Sleep(15 * time.Second)
 	waitForSessionStatus(t, c, marker, sourceID, 2*time.Minute, "active")
 
 	var workspace struct {
@@ -61,7 +63,19 @@ func TestSessionContextTemplateStateMachine(t *testing.T) {
 		Status     string `json:"status"`
 		SnapshotID string `json:"snapshot_id"`
 	}
-	request(t, c, http.MethodPost, "/sessions/"+url.PathEscape(sourceID)+"/templateize", map[string]any{"name": marker, "wait_for_idle": true}, &workspace, http.StatusCreated)
+	for attempt := 1; attempt <= 3; attempt++ {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		err := c.Do(ctx, http.MethodPost, "/sessions/"+url.PathEscape(sourceID)+"/templateize", map[string]any{"name": marker, "wait_for_idle": true}, &workspace, http.StatusCreated, http.StatusServiceUnavailable)
+		cancel()
+		if err != nil {
+			t.Fatalf("templateize attempt %d: %v", attempt, err)
+		}
+		if workspace.Status == "ready" {
+			break
+		}
+		t.Logf("template checkpoint was not idle on attempt %d; retrying", attempt)
+		time.Sleep(15 * time.Second)
+	}
 	if workspace.ID == "" || workspace.SnapshotID == "" || workspace.Status != "ready" {
 		t.Fatalf("template final state = %+v, want ready with snapshot", workspace)
 	}
@@ -80,36 +94,6 @@ func TestSessionContextTemplateStateMachine(t *testing.T) {
 
 	restoredID := start(workspace.ID)
 	t.Cleanup(func() { deleteSession(restoredID) })
-	waitForContextTemplateReply(t, c, restoredID, marker, 4*time.Minute)
+	waitForConversationMarker(t, c, restoredID, marker, 4*time.Minute)
 	t.Logf("ready template %s restored snapshot into session %s after source %s became templated", workspace.ID, restoredID, sourceID)
-}
-
-func waitForContextTemplateReply(t *testing.T, c *apitest.Client, sessionID, marker string, timeout time.Duration) {
-	t.Helper()
-	deadline := time.Now().Add(timeout)
-	path := "/" + url.PathEscape(sessionID) + "/messages"
-	last, stable := "", 0
-	for time.Now().Before(deadline) {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		var body json.RawMessage
-		err := c.Do(ctx, http.MethodGet, path, nil, &body, http.StatusOK)
-		cancel()
-		current := string(body)
-		if err == nil && strings.Contains(current, marker) {
-			if current == last {
-				stable++
-			} else {
-				last, stable = current, 1
-			}
-			// ACP history is chunked. Require an unchanged marker-bearing history
-			// across several polls so checkpointing cannot race the final chunks.
-			if stable >= 5 {
-				return
-			}
-		} else {
-			last, stable = "", 0
-		}
-		time.Sleep(2 * time.Second)
-	}
-	t.Fatalf("ACP reply did not contain marker %q before timeout", marker)
 }
