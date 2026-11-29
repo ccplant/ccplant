@@ -146,7 +146,7 @@ func TestNativeSessionStateMachine(t *testing.T) {
 		stopDaemon()
 		if pgid > 0 {
 			_ = syscall.Kill(-pgid, syscall.SIGKILL)
-			deadline := time.Now().Add(3 * time.Second)
+			deadline := time.Now().Add(10 * time.Second)
 			for syscall.Kill(-pgid, 0) == nil && time.Now().Before(deadline) {
 				reapNativeFixtureGroup(pgid)
 				time.Sleep(25 * time.Millisecond)
@@ -164,12 +164,7 @@ func TestNativeSessionStateMachine(t *testing.T) {
 	startDaemon := func() {
 		t.Helper()
 		daemon = exec.CommandContext(ctx, binary, "native-session-manager", "--config", config)
-		for _, entry := range os.Environ() {
-			if !strings.HasPrefix(entry, "E2E_AUTH_VALUE=") && !strings.HasPrefix(entry, "TMPDIR=") {
-				daemon.Env = append(daemon.Env, entry)
-			}
-		}
-		daemon.Env = append(daemon.Env, "TMPDIR="+root)
+		daemon.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + root, "TMPDIR=" + root, "GIT_ALLOW_PROTOCOL=file"}
 		daemon.Stdout, daemon.Stderr = logFile, logFile
 		if err := daemon.Start(); err != nil {
 			t.Fatal(err)

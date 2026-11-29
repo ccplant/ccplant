@@ -90,6 +90,11 @@ func NewNativeSessionManager(stateDir, proxyURL, provisionerToken, upstreamAuthT
 	if provisionerToken == "" {
 		return nil, errors.New("native provisioner token is required")
 	}
+	absoluteStateDir, err := filepath.Abs(stateDir)
+	if err != nil {
+		return nil, fmt.Errorf("resolve native state directory: %w", err)
+	}
+	stateDir = absoluteStateDir
 	if binaryPath == "" {
 		var err error
 		binaryPath, err = os.Executable()
@@ -122,7 +127,7 @@ func NewNativeSessionManager(stateDir, proxyURL, provisionerToken, upstreamAuthT
 		httpClient:        &http.Client{Timeout: 30 * time.Second},
 	}
 	m.mu.Lock()
-	err := m.restoreSessions()
+	err = m.restoreSessions()
 	m.mu.Unlock()
 	if err != nil {
 		return nil, err
@@ -826,7 +831,8 @@ func (m *NativeSessionManager) restoreSessions() error {
 			_ = os.RemoveAll(sessionDir)
 			continue
 		}
-		if filepath.Clean(state.RootDir) != filepath.Clean(sessionDir) {
+		savedRoot, err := filepath.Abs(state.RootDir)
+		if err != nil || savedRoot != sessionDir {
 			continue
 		}
 		if state.FilesystemSandbox != m.filesystemSandbox {
@@ -856,7 +862,7 @@ func (m *NativeSessionManager) restoreSessions() error {
 				socket = legacySocket
 			}
 		}
-		s := &NativeSession{id: state.ID, request: state.Request, rootDir: state.RootDir,
+		s := &NativeSession{id: state.ID, request: state.Request, rootDir: sessionDir,
 			agentPort: state.AgentPort, provisionerPort: state.ProvisionerPort, pid: state.PID,
 			startedAt: state.StartedAt, updatedAt: state.UpdatedAt, lastMessageAt: state.LastMessageAt,
 			status: state.Status, statusMessage: state.StatusMessage, description: state.Description}
