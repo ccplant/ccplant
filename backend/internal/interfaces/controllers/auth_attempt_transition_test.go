@@ -134,3 +134,33 @@ func (r *blockedAuthSave) Save(context.Context, *entities.Credentials) error {
 	<-r.resume
 	return nil
 }
+
+func TestAuthAttemptUncertainCredentialSaveKeepsReservation(t *testing.T) {
+	store := newFakeAttemptStore()
+	repo := &failingAuthSave{}
+	writer := NewCodexDeviceAuthController(repo).WithAttemptStore(store)
+	hash := sha256.Sum256([]byte("matching"))
+	require.NoError(t, store.Create(t.Context(), &codexauth.Attempt{
+		ID: "fixture", CredentialName: "fixture", Status: codexauth.StatusWaitingForUser,
+		TokenHash: hash[:], ExpiresAt: time.Now().Add(time.Minute),
+	}))
+	attempt, ok := writer.loadAttempt(t.Context(), "fixture")
+	require.True(t, ok)
+
+	_, err := writer.recordResult(authWorkerTestContext("matching"), attempt,
+		codexauth.Result{Status: codexauth.StatusAuthorized, AuthJSON: []byte("{}")}, sessionsettings.FileTypeCodexAuth)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.ErrorIs(t, writer.cancelAttempt(t.Context(), attempt.ID), codexauth.ErrAttemptConflict)
+	final, err := store.Get(t.Context(), attempt.ID)
+	require.NoError(t, err)
+	require.Equal(t, codexauth.StatusWaitingForUser, final.Status)
+	require.True(t, final.Finalizing)
+}
+
+type failingAuthSave struct {
+	fakeCodexCredentialsRepository
+}
+
+func (r *failingAuthSave) Save(context.Context, *entities.Credentials) error {
+	return context.DeadlineExceeded
+}

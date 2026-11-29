@@ -42,6 +42,7 @@ check token TokenBinding TokenBinding
 check ttl LiveAuthorization LiveAuthorization
 check cas TerminalStable TerminalStable
 check reservation ExclusiveSave ExclusiveSave
+check release-on-error ExclusiveSave ExclusiveSave
 
 cd "$root/backend"
 mise x go@1.26.11 -- go test ./internal/interfaces/controllers ./internal/infrastructure/repositories -run 'Codex|Antigravity|AuthAttempt' -count=1

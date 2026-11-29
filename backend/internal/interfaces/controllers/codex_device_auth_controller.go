@@ -339,18 +339,19 @@ func (c *CodexDeviceAuthController) recordResult(ctx echo.Context, attempt *devi
 	}
 	creds := entities.NewCredentials(attempt.CredentialName, json.RawMessage(result.AuthJSON))
 	creds.SetFileType(fileType)
-	saveErr := c.repo.Save(ctx.Request().Context(), creds)
+	// A failed storage response may follow a committed write. Keep the
+	// reservation in that case so cancellation cannot race an uncertain save.
+	saveCtx, stopSave := context.WithTimeout(context.Background(), 15*time.Second)
+	defer stopSave()
+	if err := c.repo.Save(saveCtx, creds); err != nil {
+		return "", err
+	}
 
-	// Finalize even if the worker disconnects during the credential write.
-	finalCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+	finalCtx, stopFinalizing := context.WithTimeout(context.Background(), 10*time.Second)
+	defer stopFinalizing()
 	finished, err := c.mutateAttempt(finalCtx, attempt, func(current *codexauth.Attempt) error {
 		if !current.Finalizing {
 			return codexauth.ErrAttemptConflict
-		}
-		if saveErr != nil {
-			current.Finalizing = false
-			return nil
 		}
 		endAuthAttempt(current, codexauth.StatusAuthorized, "", "")
 		return nil
@@ -358,9 +359,7 @@ func (c *CodexDeviceAuthController) recordResult(ctx echo.Context, attempt *devi
 	if err != nil {
 		return "", err
 	}
-	if saveErr != nil {
-		return "", saveErr
-	}
+
 	return status, c.releaseAttempt(finished)
 }
 

@@ -76,20 +76,30 @@ Save(w, success) ==
     /\ unsafeSave' = (unsafeSave \/ ~records[req.id].busy \/ (records[req.id].status \in Terminal)
                     \/ (\E other \in Workers \ {w}:
                         requests[other].id = req.id /\ requests[other].phase # "read"))
-    /\ requests' = [requests EXCEPT ![w].phase = IF success THEN "saved" ELSE "save-error"]
-    /\ UNCHANGED <<records, expired, firstTerminal, wrongToken, lateClaim>>
+    /\ requests' = [requests EXCEPT ![w].phase = IF success THEN "saved" ELSE "save-uncertain"]
+    /\ IF ~success /\ Broken = "release-on-error"
+       THEN Write(req.id, records[req.id].status, FALSE)
+       ELSE UNCHANGED <<records, firstTerminal>>
+    /\ UNCHANGED <<expired, wrongToken, lateClaim>>
 
 Publish(w) ==
     LET req == requests[w] IN
-    /\ req.phase \in {"saved", "save-error"}
+    /\ req.phase = "saved"
     /\ records[req.id].busy
-    /\ Write(req.id, IF req.phase = "saved" THEN "authorized" ELSE records[req.id].status, FALSE)
+    /\ Write(req.id, "authorized", FALSE)
     /\ requests' = [requests EXCEPT ![w] = IdleRequest]
     /\ UNCHANGED <<expired, wrongToken, lateClaim, unsafeSave>>
 
+LateStorageCommit(w) ==
+    LET req == requests[w] IN
+    /\ req.phase = "save-uncertain"
+    /\ unsafeSave' = (unsafeSave \/ ~records[req.id].busy \/ (records[req.id].status \in Terminal))
+    /\ requests' = [requests EXCEPT ![w].phase = "save-unconfirmed"]
+    /\ UNCHANGED <<records, expired, firstTerminal, wrongToken, lateClaim>>
+
 Next ==
     \/ \E id \in Attempts: Tick(id) \/ Finish(id, "cancelled") \/ Finish(id, "failed")
-    \/ \E w \in Workers: Commit(w) \/ Save(w, TRUE) \/ Save(w, FALSE) \/ Publish(w)
+    \/ \E w \in Workers: Commit(w) \/ Save(w, TRUE) \/ Save(w, FALSE) \/ Publish(w) \/ LateStorageCommit(w)
     \/ \E w \in Workers, id \in Attempts, token \in Attempts, kind \in Kinds: Read(w, id, token, kind)
 
 Spec == Init /\ [][Next]_vars
