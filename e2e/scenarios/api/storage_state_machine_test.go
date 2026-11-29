@@ -6,6 +6,8 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,6 +16,10 @@ import (
 
 func TestStorageStateMachine(t *testing.T) {
 	c := client(t)
+	pool := strings.TrimSpace(os.Getenv("E2E_PARAM_POOL"))
+	if pool == "" {
+		t.Fatal("E2E_PARAM_POOL must identify the dedicated session pool")
+	}
 	name := apitest.UniqueName()
 	var storage struct {
 		ID    string `json:"id"`
@@ -33,7 +39,7 @@ func TestStorageStateMachine(t *testing.T) {
 	})
 
 	attachment := map[string]any{
-		"scope": "user", "tags": map[string]string{"e2e_run": name},
+		"scope": "user", "pool": pool, "tags": map[string]string{"e2e_run": name},
 		"params": map[string]any{"storages": []map[string]any{{
 			"storage_id": storage.ID, "mount_path": "/home/agentapi/storage-sm12",
 		}}},
