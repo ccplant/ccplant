@@ -3,12 +3,34 @@ package controllers
 import (
 	"context"
 	"errors"
+	"io"
+	"net/http"
 	"testing"
 	"time"
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 )
+
+type contextTemplateTunnel struct{ managerID string }
+
+func (*contextTemplateTunnel) IsConnected(context.Context, string) bool { return true }
+func (t *contextTemplateTunnel) Do(_ context.Context, managerID, _, _ string, _ *http.Request) (*http.Response, error) {
+	t.managerID = managerID
+	return &http.Response{StatusCode: http.StatusNoContent, Body: io.NopCloser(http.NoBody)}, nil
+}
+
+func TestCheckpointTunneledRuntimeTargetsOwningManager(t *testing.T) {
+	tunnel := &contextTemplateTunnel{}
+	c := &SessionController{esmControlTunnel: tunnel}
+	route := &repositories.SessionRoute{ManagerID: "manager-1", SessionID: "public-1", RemoteSessionID: "runtime-1"}
+	if err := c.checkpointTunneledRuntimeSnapshot(context.Background(), route, "tpl_snapshot"); err != nil {
+		t.Fatal(err)
+	}
+	if tunnel.managerID != "manager-1" {
+		t.Fatalf("manager ID=%q", tunnel.managerID)
+	}
+}
 
 type contextTemplateStateRepo struct {
 	templates []*entities.SessionContextTemplate

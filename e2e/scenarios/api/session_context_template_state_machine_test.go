@@ -62,6 +62,7 @@ func TestSessionContextTemplateStateMachine(t *testing.T) {
 		ID         string `json:"id"`
 		Status     string `json:"status"`
 		SnapshotID string `json:"snapshot_id"`
+		Message    string `json:"message"`
 	}
 	for attempt := 1; attempt <= 3; attempt++ {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -73,7 +74,7 @@ func TestSessionContextTemplateStateMachine(t *testing.T) {
 		if workspace.Status == "ready" {
 			break
 		}
-		t.Logf("template checkpoint was not idle on attempt %d; retrying", attempt)
+		t.Logf("templateize attempt %d returned %q; retrying", attempt, workspace.Message)
 		time.Sleep(15 * time.Second)
 	}
 	if workspace.ID == "" || workspace.SnapshotID == "" || workspace.Status != "ready" {
