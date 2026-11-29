@@ -142,7 +142,7 @@ func TestRuntimeFencingChecksAllocationEvenWithStaleRoute(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, ok)
 	route := &ports.SessionRoute{SessionID: "session-a", Transport: ports.SessionRouteTransportDirectRuntime, RemoteSessionID: "runner", Generation: a.Generation, RuntimeTokenHash: runtimeTokenHash("secret")}
-	_, err = s.RequeueUnstarted(ctx, a.SessionID, "runner")
+	_, err = s.RequeueUnstarted(ctx, a.SessionID, "runner", a.Generation)
 	require.NoError(t, err)
 	runtime := &runtimeControllerStore{}
 	controller := NewSessionRuntimeController(runtime, &runtimeRouteRepo{route: route}).WithRunnerStore(s)

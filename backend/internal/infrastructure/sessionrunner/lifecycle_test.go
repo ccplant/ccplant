@@ -73,7 +73,7 @@ func TestUnstartedRecoveryRetainsSettingsAndFencesOldRuntime(t *testing.T) {
 	_, err = s.Acknowledge(ctx, a.SessionID, "old", a.LeaseID)
 	require.NoError(t, err)
 	require.ErrorIs(t, s.RetireRunner(ctx, "manager", "old"), core.ErrConflict)
-	recovered, err := s.RequeueUnstarted(ctx, a.SessionID, "old")
+	recovered, err := s.RequeueUnstarted(ctx, a.SessionID, "old", a.Generation)
 	require.NoError(t, err)
 	require.Equal(t, a.Generation+1, recovered.Generation)
 	require.Equal(t, settings, recovered.ProvisionSettings)
@@ -90,7 +90,7 @@ func TestUnstartedRecoveryRetainsSettingsAndFencesOldRuntime(t *testing.T) {
 	require.NoError(t, s.MarkStarted(ctx, next.SessionID, next.Generation))
 	_, err = s.Acknowledge(ctx, next.SessionID, "new", next.LeaseID)
 	require.NoError(t, err)
-	_, err = s.RequeueUnstarted(ctx, next.SessionID, "new")
+	_, err = s.RequeueUnstarted(ctx, next.SessionID, "new", next.Generation)
 	require.ErrorIs(t, err, core.ErrConflict)
 }
 
@@ -108,9 +108,42 @@ func TestRuntimeStartAndRecoveryAreMutuallyExclusive(t *testing.T) {
 		var wg sync.WaitGroup
 		wg.Add(2)
 		go func() { defer wg.Done(); <-ready; startErr = s.MarkStarted(ctx, a.SessionID, a.Generation) }()
-		go func() { defer wg.Done(); <-ready; _, retryErr = s.RequeueUnstarted(ctx, a.SessionID, "runner") }()
+		go func() {
+			defer wg.Done()
+			<-ready
+			_, retryErr = s.RequeueUnstarted(ctx, a.SessionID, "runner", a.Generation)
+		}()
 		close(ready)
 		wg.Wait()
 		require.True(t, (startErr == nil && errors.Is(retryErr, core.ErrConflict)) || (retryErr == nil && errors.Is(startErr, core.ErrConflict)))
 	}
+}
+
+func TestStaleRecoveryCannotRequeueNewGenerationForSameRunner(t *testing.T) {
+	s := newVersionedTestStore(t)
+	ctx := context.Background()
+	require.NoError(t, s.CreateRunner(ctx, &core.Runner{ID: "runner", ManagerID: "manager", Pool: "pool"}))
+	require.NoError(t, s.Enqueue(ctx, &core.Allocation{SessionID: "session", Pool: "pool"}))
+
+	first, ok, err := s.ClaimNext(ctx, "pool", "runner", time.Minute)
+	require.NoError(t, err)
+	require.True(t, ok)
+	requeued, err := s.RequeueUnstarted(ctx, first.SessionID, first.RunnerID, first.Generation)
+	require.NoError(t, err)
+	require.Equal(t, first.Generation+1, requeued.Generation)
+	require.NoError(t, s.DeleteRunner(ctx, "runner"))
+	require.NoError(t, s.CreateRunner(ctx, &core.Runner{ID: "runner", ManagerID: "manager", Pool: "pool"}))
+
+	second, ok, err := s.ClaimNext(ctx, "pool", "runner", time.Minute)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, requeued.Generation, second.Generation)
+
+	_, err = s.RequeueUnstarted(ctx, first.SessionID, first.RunnerID, first.Generation)
+	require.ErrorIs(t, err, core.ErrConflict)
+	current, err := s.GetAllocation(ctx, first.SessionID)
+	require.NoError(t, err)
+	require.Equal(t, core.AllocationLeased, current.Status)
+	require.Equal(t, second.Generation, current.Generation)
+	require.Equal(t, second.LeaseID, current.LeaseID)
 }

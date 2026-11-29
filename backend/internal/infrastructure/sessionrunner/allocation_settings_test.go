@@ -231,7 +231,7 @@ func TestLegacyInlineAllocationIsSplitWhenClaimed(t *testing.T) {
 	require.Equal(t, settings, claimed.ProvisionSettings)
 	require.Empty(t, storedAllocation(t, s, "session").ProvisionSettings)
 
-	requeued, err := s.RequeueUnstarted(ctx, "session", "runner")
+	requeued, err := s.RequeueUnstarted(ctx, "session", "runner", claimed.Generation)
 	require.NoError(t, err)
 	require.Equal(t, settings, requeued.ProvisionSettings)
 }
