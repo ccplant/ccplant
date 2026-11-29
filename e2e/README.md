@@ -74,6 +74,8 @@ CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成�
 
 `api.integration.schedule-state-machine` は、停止中の期限到来済み one-shot が worker から実行されないこと、手動実行も拒否されること、再開で一度だけ成功すること、完了後の実行と再有効化が拒否されることを検証します。`E2E_PARAM_LIVE_SESSION=true` と専用 Session Manager pool を指す `E2E_PARAM_POOL` が必要です。対象環境の schedule worker を有効にしてください。Pi セッションを一つ起動し、失敗時も実行タグから専用セッションを検索して削除します。
 
+`api.integration.notification-state-machine` は一時 Web Push subscription を作成し、決定的に失敗する鍵で2回配送を要求します。各要求が別 attempt として履歴に残る明示的 at-least-once 契約と、failed が delivered/clicked と同時に成立しないことを確認し、subscription を削除します。
+
 `api.session.persistence-suspend-resume`も実セッションを起動する永続化E2Eです。Session Managerが2 replica以上、`sessionPersistence.backend: volume`、指定したACP agentが利用可能な環境を対象にします。実セッションを起動して課金されるチャットを1回行い、同時suspend、resume、会話履歴の復元を検証します。E2Eコンソールから単独実行すると自動的に有効になります。コマンドから実行する場合は`E2E_PARAM_LIVE_SESSION=true`を指定してください。`agent_type`の既定値は`claude-acp`です。
 
 `api.session.route-state-machine` は外部 Session Manager に実セッションを作ります。検索で active が観測された直後に公開 route の status が runtime の準備完了を返すことを、起動時と再開時に確認します。suspend 中は status が suspended を返し、読み取りの messages リクエストは転送されず再開中の応答になります。同じ公開 ID の検索結果が一件であること、削除後に検索と proxy の両方から route が消えることも確認します。チャットを送信せず、失敗時もセッションを削除します。`E2E_PARAM_LIVE_SESSION=true` と `E2E_PARAM_POOL` が必要です。preview では PR 専用 pool を指定してください。既定の `pi` はこの suspend 経路で会話の checkpoint を要求しません。`E2E_PARAM_AGENT_TYPE` で上書きできます。
@@ -84,7 +86,7 @@ CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成�
 
 `api.session.provision-request-state-machine` は PR 専用 Kubernetes Session Manager に対し、実際の pull API で競合 claim、別所有者と旧 request ID の拒否、ready/error のセッション反映、重複報告の無変更、ready からの条件付き再キューを検証します。単一 replica への port-forward を `E2E_SESSION_MANAGER_API_URL` に、private API 用 Bearer token を `E2E_SESSION_MANAGER_API_TOKEN` に設定してください。`E2E_SESSION_MANAGER_NAMESPACE` と、同じ manager の provisioner master token を `E2E_SESSION_MANAGER_PROVISIONER_TOKEN` に環境変数で渡します。kubectl の現在の context には、その専用 namespace に限り Service の作成・削除と Secret の読み取りが必要です。シナリオは workload や agent を起動せず、一意な Service と allocation/request を作成して cleanup します。
 
-`api.session.consume-secret`はFly開発pool上に一時profileとセッションを作成し、ランダムなテスト値をセッションへ登録して、`ccplant client consume-secret`がUnix socket経由で取得した結果、秘匿情報の状態が`pending`から`consumed`へ変わることを検証します。値そのものはログへ出力せず、課金されるチャットも送信しません。コマンドから実行する場合は実セッション起動を許可する`E2E_PARAM_LIVE_SESSION=true`を指定してください。`E2E_PARAM_POOL`の既定値は`fly-dev`、`E2E_PARAM_AGENT_TYPE`の既定値は`codex-acp`です。作成したセッションとprofileは成功・失敗にかかわらず削除を試みます。
+`api.session.secret-state-machine`はFly開発pool上に一時profileとセッションを作成し、ランダムなテスト値を登録して、`pending -> consumed -> authorized -> consumed`を実際のUnix socket経由で検証します。各認可の直後に2回目の取得が拒否されることも確認します。値そのものはログへ出力せず、課金されるチャットも送信しません。コマンドから実行する場合は実セッション起動を許可する`E2E_PARAM_LIVE_SESSION=true`を指定してください。`E2E_PARAM_POOL`の既定値は`fly-dev`、`E2E_PARAM_AGENT_TYPE`の既定値は`codex-acp`です。作成したセッションとprofileは成功・失敗にかかわらず削除を試みます。
 
 `api.session.profile-secret-access`はFly開発pool上に一時Settings Secret、profile、セッションを作成し、profileで選択したSecretだけが`ccplant client list-secrets`に現れ、`get-secret`で取得できることを検証します。同時に、Secretへenv projectionを設定してもセッション環境へ自動展開されないことを確認します。値そのものはログへ出力せず、課金されるチャットも送信しません。コマンドから実行する場合は`E2E_PARAM_LIVE_SESSION=true`を指定してください。`E2E_PARAM_POOL`の既定値は`fly-dev`、`E2E_PARAM_AGENT_TYPE`の既定値は`codex-acp`です。作成したSecret、profile、セッションは成功・失敗にかかわらず削除を試みます。
 
@@ -95,6 +97,8 @@ CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成�
 `api.integration.storage-state-machine`は、一時Storageがready時だけdry-run attachとfile writeを許し、削除後はattach・writeを拒否してmetadataが復活しないことを直接検証します。実セッションやSession Managerは使用せず、作成したStorageは成功・失敗時とも削除します。
 
 `api.session.lifecycle-state-machine` はKubernetes Session Manager上で実セッションを1つ起動し、稼働、suspend、同一IDでのresume、deleteを経て、終了後のresumeが拒否されることを確認します。previewでは `E2E_PARAM_POOL` にPR専用の永続化対応poolを指定し、`E2E_PARAM_LIVE_SESSION=true` を設定してください。`E2E_PARAM_AGENT_TYPE` の既定値は `codex-acp` です。メッセージ送信は行わず、作成したセッションは失敗時も削除を試みます。
+
+`api.session.context-template-state-machine` はKubernetes Session Manager上の実ACPセッションをsnapshot化し、templateが`ready`になった時点でsource routeが`templated`であることと、同じsnapshotから新しいsessionへ会話履歴を復元できることを確認します。previewでは `E2E_PARAM_POOL` にPR専用の永続化対応pool、`E2E_PARAM_LIVE_SESSION=true` を指定してください。`E2E_PARAM_AGENT_TYPE` の既定値は `codex-acp` です。課金されるチャットを1回送信し、source session、復元session、context templateは成功・失敗にかかわらず削除を試みます。
 
 `api.auth.attempt-state-machine` は `E2E_PARAM_MANAGER_ID` で指定した PR 専用 Kubernetes Session Manager で Codex と Antigravity の認証 worker を起動し、challenge、同一資格情報に対する競合開始の拒否、キャンセル、別 ID での再試行、旧試行を再キャンセルしても新試行が維持されることを確認します。対象 API には worker から到達可能な callback base URL が必要です。テストは外部プロバイダーにログインせず、作成した試行は失敗時もキャンセルします。preview のストアに残る終端試行レコードは環境の後片付けで確認してください。
 

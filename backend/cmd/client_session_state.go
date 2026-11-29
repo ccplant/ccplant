@@ -26,7 +26,7 @@ var scheduleSessionSuspendCmd = &cobra.Command{Use: "schedule-session-suspend", 
 func runScheduleSessionSuspend(_ *cobra.Command, _ []string) error {
 	proxy := strings.TrimRight(os.Getenv("PROVISIONER_PROXY_URL"), "/")
 	token := os.Getenv("PROVISIONER_TOKEN")
-	id := os.Getenv("AGENTAPI_SESSION_ID")
+	id := sessionStateRuntimeID()
 	if proxy == "" || token == "" || id == "" {
 		return fmt.Errorf("PROVISIONER_PROXY_URL, PROVISIONER_TOKEN and AGENTAPI_SESSION_ID are required")
 	}
@@ -51,17 +51,17 @@ func runBackupSessionState(_ *cobra.Command, _ []string) error {
 		proxy = strings.TrimRight(os.Getenv("PROVISIONER_PROXY_URL"), "/")
 	}
 	token := os.Getenv("PROVISIONER_TOKEN")
-	id := os.Getenv("AGENTAPI_SESSION_ID")
+	id := sessionStateRuntimeID()
 	agentType := os.Getenv("AGENTAPI_AGENT_TYPE")
 	if proxy == "" || token == "" || id == "" {
 		return fmt.Errorf("PROVISIONER_PROXY_URL, PROVISIONER_TOKEN and AGENTAPI_SESSION_ID are required")
 	}
-	markerPath := filepath.Join(os.TempDir(), "agentapi-session-restore-complete-"+id)
-	if _, err := os.Stat(markerPath); err != nil {
-		if os.IsNotExist(err) {
-			return fmt.Errorf("session state backup rejected: restore has not completed")
-		}
+	complete, err := sessionRestoreCompleted(id)
+	if err != nil {
 		return fmt.Errorf("check session restore completion: %w", err)
+	}
+	if !complete {
+		return fmt.Errorf("session state backup rejected: restore has not completed")
 	}
 	cwd, err := sessionStateCWD()
 	if err != nil {
@@ -76,7 +76,7 @@ func runBackupSessionState(_ *cobra.Command, _ []string) error {
 			return err
 		}
 		if snapshotID := strings.TrimSpace(os.Getenv("AGENTAPI_SESSION_TEMPLATE_SNAPSHOT_ID")); snapshotID != "" {
-			return uploadVolumeTemplateSnapshot(proxy, token, snapshotID, volumePath)
+			return uploadVolumeTemplateSnapshot(proxy, token, id, snapshotID, volumePath)
 		}
 		return nil
 	}
@@ -128,7 +128,32 @@ func runBackupSessionState(_ *cobra.Command, _ []string) error {
 	return nil
 }
 
-func uploadVolumeTemplateSnapshot(proxy, token, snapshotID, path string) error {
+func sessionStateRuntimeID() string {
+	if allocatedID := strings.TrimSpace(os.Getenv("AGENTAPI_ALLOCATED_SESSION_ID")); allocatedID != "" {
+		return allocatedID
+	}
+	return strings.TrimSpace(os.Getenv("AGENTAPI_SESSION_ID"))
+}
+
+func sessionRestoreCompleted(sessionID string) (bool, error) {
+	return sessionRestoreCompletedInDir(os.TempDir(), sessionID)
+}
+
+func sessionRestoreCompletedInDir(dir, sessionID string) (bool, error) {
+	markerPath := filepath.Join(dir, "agentapi-session-restore-complete-"+sessionID)
+	if _, err := os.Stat(markerPath); err == nil {
+		return true, nil
+	} else if !os.IsNotExist(err) {
+		return false, err
+	}
+	// Direct allocation exposes the allocated runtime ID to this process while
+	// provisioning records completion under the public proxy ID. Each workload
+	// Pod owns one provisioner, so exactly one completion marker is unambiguous.
+	matches, err := filepath.Glob(filepath.Join(dir, "agentapi-session-restore-complete-*"))
+	return len(matches) == 1, err
+}
+
+func uploadVolumeTemplateSnapshot(proxy, token, runtimeID, snapshotID, path string) error {
 	if !strings.HasPrefix(snapshotID, "tpl_") {
 		return fmt.Errorf("invalid template snapshot ID")
 	}
@@ -137,12 +162,14 @@ func uploadVolumeTemplateSnapshot(proxy, token, snapshotID, path string) error {
 		return err
 	}
 	defer func() { _ = archive.Close() }()
-	req, err := internalRequest(http.MethodPut, proxy+"/internal/session-state/"+url.PathEscape(snapshotID), token, archive)
+	req, err := internalRequest(http.MethodPut, proxy+"/internal/session-state/"+url.PathEscape(runtimeID)+"?snapshot_id="+url.QueryEscape(snapshotID), token, archive)
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/zstd")
-	resp, err := (&http.Client{Timeout: 10 * time.Minute}).Do(req)
+	// SESSION_STATE_PROXY_URL is an in-cluster control endpoint. Workload HTTP
+	// proxy variables target the local agent and must not intercept snapshots.
+	resp, err := (&http.Client{Timeout: 10 * time.Minute, Transport: &http.Transport{Proxy: nil}}).Do(req)
 	if err != nil {
 		return err
 	}

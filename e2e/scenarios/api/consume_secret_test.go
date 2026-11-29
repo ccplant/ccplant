@@ -16,7 +16,7 @@ import (
 	"github.com/ccplant/ccplant/e2e/pkg/apitest"
 )
 
-func TestConsumeSecret(t *testing.T) {
+func TestSessionSecretStateMachine(t *testing.T) {
 	if !strings.EqualFold(os.Getenv("E2E_PARAM_LIVE_SESSION"), "true") {
 		t.Skip("set E2E_PARAM_LIVE_SESSION=true to run the resource-consuming consume-secret scenario")
 	}
@@ -98,7 +98,11 @@ func TestConsumeSecret(t *testing.T) {
 		t.Fatal("register secret response must contain secret_id")
 	}
 
-	waitForSecretConsumed(t, c, sessionID, registered.SecretID, 4*time.Minute)
+	firstConsumedAt := waitForSecretConsumedAfter(t, c, sessionID, registered.SecretID, "", 4*time.Minute)
+	request(t, c, http.MethodPost, "/sessions/"+url.PathEscape(sessionID)+"/secrets/"+url.PathEscape(registered.SecretID)+"/reauthorize", map[string]any{
+		"expires_in_seconds": 300,
+	}, nil, http.StatusOK)
+	waitForSecretConsumedAfter(t, c, sessionID, registered.SecretID, firstConsumedAt, 2*time.Minute)
 }
 
 func consumeSecretValue(t *testing.T) string {
@@ -113,17 +117,26 @@ func consumeSecretValue(t *testing.T) string {
 func consumeSecretWrapper() string {
 	return "for attempt in $(seq 1 90); do " +
 		"if secret_value=$(ccplant client consume-secret 2>/dev/null); then " +
-		"unset secret_value; break; fi; sleep 2; done; exec {{ .Command }}"
+		"unset secret_value; break; fi; sleep 2; done; " +
+		"test \"$attempt\" -lt 90 || exit 30; " +
+		"if ccplant client consume-secret >/dev/null 2>&1; then exit 31; fi; " +
+		"for attempt in $(seq 1 60); do " +
+		"if secret_value=$(ccplant client consume-secret 2>/dev/null); then " +
+		"unset secret_value; break; fi; sleep 2; done; " +
+		"test \"$attempt\" -lt 60 || exit 32; " +
+		"if ccplant client consume-secret >/dev/null 2>&1; then exit 33; fi; " +
+		"exec {{ .Command }}"
 }
 
-func waitForSecretConsumed(t *testing.T, c *apitest.Client, sessionID, secretID string, timeout time.Duration) {
+func waitForSecretConsumedAfter(t *testing.T, c *apitest.Client, sessionID, secretID, previousConsumedAt string, timeout time.Duration) string {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
 	for {
 		var result struct {
 			Secrets []struct {
-				SecretID string `json:"secret_id"`
-				Status   string `json:"status"`
+				SecretID   string `json:"secret_id"`
+				Status     string `json:"status"`
+				ConsumedAt string `json:"consumed_at"`
 			} `json:"secrets"`
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -131,8 +144,8 @@ func waitForSecretConsumed(t *testing.T, c *apitest.Client, sessionID, secretID 
 		cancel()
 		if err == nil {
 			for _, secret := range result.Secrets {
-				if secret.SecretID == secretID && secret.Status == "consumed" {
-					return
+				if secret.SecretID == secretID && secret.Status == "consumed" && secret.ConsumedAt != "" && secret.ConsumedAt != previousConsumedAt {
+					return secret.ConsumedAt
 				}
 			}
 		}
@@ -141,4 +154,9 @@ func waitForSecretConsumed(t *testing.T, c *apitest.Client, sessionID, secretID 
 		}
 		time.Sleep(2 * time.Second)
 	}
+}
+
+func waitForSecretConsumed(t *testing.T, c *apitest.Client, sessionID, secretID string, timeout time.Duration) {
+	t.Helper()
+	waitForSecretConsumedAfter(t, c, sessionID, secretID, "", timeout)
 }

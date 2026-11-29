@@ -474,24 +474,50 @@ func (n *Notification) AddData(key string, value interface{}) {
 	n.data[key] = value
 }
 
-// MarkDelivered marks the notification as delivered
-func (n *Notification) MarkDelivered() {
+// MarkDelivered records the first successful delivery. Delivery is terminal for
+// retry purposes, although a later user click may refine the state to clicked.
+func (n *Notification) MarkDelivered() error {
+	if n.status == NotificationStatusDelivered {
+		return nil
+	}
+	if n.status != NotificationStatusPending {
+		return fmt.Errorf("cannot mark %s notification as delivered", n.status)
+	}
 	n.status = NotificationStatusDelivered
 	now := time.Now()
 	n.deliveredAt = &now
+	return nil
 }
 
 // MarkFailed marks the notification as failed
-func (n *Notification) MarkFailed(errorMessage string) {
+func (n *Notification) MarkFailed(errorMessage string) error {
+	if n.status == NotificationStatusFailed {
+		return nil
+	}
+	if n.status != NotificationStatusPending {
+		return fmt.Errorf("cannot mark %s notification as failed", n.status)
+	}
+	if errorMessage == "" {
+		return errors.New("notification failure message cannot be empty")
+	}
 	n.status = NotificationStatusFailed
 	n.errorMessage = &errorMessage
+	return nil
 }
 
 // MarkClicked marks the notification as clicked
-func (n *Notification) MarkClicked() {
+
+func (n *Notification) MarkClicked() error {
+	if n.status == NotificationStatusClicked {
+		return nil
+	}
+	if n.status != NotificationStatusDelivered {
+		return fmt.Errorf("cannot mark %s notification as clicked", n.status)
+	}
 	n.status = NotificationStatusClicked
 	now := time.Now()
 	n.clickedAt = &now
+	return nil
 }
 
 // IsDelivered returns true if the notification was delivered
@@ -541,6 +567,16 @@ func (n *Notification) Validate() error {
 
 	if n.sentAt.IsZero() {
 		return errors.New("sent at time cannot be zero")
+	}
+
+	if n.clickedAt != nil && (n.status != NotificationStatusClicked || n.deliveredAt == nil) {
+		return errors.New("clicked notification must have been delivered")
+	}
+	if n.deliveredAt != nil && n.status != NotificationStatusDelivered && n.status != NotificationStatusClicked {
+		return errors.New("only delivered or clicked notification may have delivered timestamp")
+	}
+	if n.errorMessage != nil && n.status != NotificationStatusFailed {
+		return errors.New("only failed notification may have an error message")
 	}
 
 	return nil

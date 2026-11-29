@@ -346,16 +346,14 @@ func TestSendNotificationUseCase_Execute_Success(t *testing.T) {
 	ctx := context.Background()
 	resp, err := uc.Execute(ctx, req)
 
-	// Note: The use case creates a notification with empty SubscriptionID which fails validation
-	// This is a known behavior in the current implementation
-	if err != nil {
-		assert.Contains(t, err.Error(), "subscription ID cannot be empty")
-	} else {
-		assert.NotNil(t, resp)
-		assert.NotNil(t, resp.Notification)
-		assert.Equal(t, 1, resp.SentCount)
-		assert.Equal(t, 0, resp.FailedCount)
-	}
+	assert.NoError(t, err)
+	assert.NotNil(t, resp)
+	assert.NotNil(t, resp.Notification)
+	assert.Equal(t, entities.NotificationStatusDelivered, resp.Notification.Status())
+	assert.NotNil(t, resp.Notification.DeliveredAt())
+	assert.Equal(t, entities.SubscriptionID("sub_123"), resp.Notification.SubscriptionID())
+	assert.Equal(t, 1, resp.SentCount)
+	assert.Equal(t, 0, resp.FailedCount)
 }
 
 func TestSendNotificationUseCase_Execute_NilRequest(t *testing.T) {

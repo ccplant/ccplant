@@ -21,10 +21,13 @@ const (
 	pollInterval  = 250 * time.Millisecond
 )
 
-type RedisStore struct{ client *redis.Client }
+type RedisStore struct {
+	client        *redis.Client
+	frameNotifier *frameNotifier
+}
 
 func NewRedisStore(client *redis.Client) *RedisStore {
-	return &RedisStore{client: client}
+	return &RedisStore{client: client, frameNotifier: newFrameNotifier(client)}
 }
 
 func commandKey(managerID string) string {
@@ -167,11 +170,14 @@ func (s *RedisStore) AppendFrames(ctx context.Context, requestID string, frames 
 			last = value
 		}
 	}
+	if last != "" {
+		s.frameNotifier.publish(ctx, requestID)
+	}
 	return last, nil
 }
 
 func (s *RedisStore) ReadFrames(ctx context.Context, requestID, after string, wait time.Duration, count int64) ([]core.ResponseFrame, error) {
-	msgs, err := s.read(ctx, responseKey(requestID), after, wait, count)
+	msgs, err := s.readFrames(ctx, requestID, after, wait, count)
 	if err != nil {
 		return nil, err
 	}
@@ -185,6 +191,36 @@ func (s *RedisStore) ReadFrames(ctx context.Context, requestID, after string, wa
 		result = append(result, frame)
 	}
 	return result, nil
+}
+
+func (s *RedisStore) readFrames(ctx context.Context, requestID, after string, wait time.Duration, count int64) ([]redis.XMessage, error) {
+	key := responseKey(requestID)
+	msgs, err := s.read(ctx, key, after, 0, count)
+	if err != nil || len(msgs) > 0 || wait <= 0 {
+		return msgs, err
+	}
+
+	notified, unsubscribe := s.frameNotifier.subscribe(requestID)
+	defer unsubscribe()
+
+	// Close the race between the first read and waiter registration.
+	msgs, err = s.read(ctx, key, after, 0, count)
+	if err != nil || len(msgs) > 0 {
+		return msgs, err
+	}
+
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-notified:
+		return s.read(ctx, key, after, 0, count)
+	case <-timer.C:
+		// Pub/Sub is deliberately only a wakeup hint. A final read recovers an
+		// XADD whose notification was lost during disconnect or failover.
+		return s.read(ctx, key, after, 0, count)
+	}
 }
 
 func (s *RedisStore) RequestBelongsToManager(ctx context.Context, requestID, managerID string) (bool, error) {
@@ -208,8 +244,8 @@ func (s *RedisStore) read(ctx context.Context, key, after string, wait time.Dura
 	}
 	deadline := time.Now().Add(wait)
 	for {
-		// Keep reads non-blocking. A blocking XREAD per direct runtime consumes
-		// enough Redis connections to degrade enqueue and frame writes globally.
+		// Keep command reads non-blocking. A blocking XREAD per direct runtime
+		// consumes enough Redis connections to degrade enqueue and writes globally.
 		streams, err := s.client.XRead(ctx, &redis.XReadArgs{
 			Streams: []string{key, after}, Count: count, Block: -1,
 		}).Result()

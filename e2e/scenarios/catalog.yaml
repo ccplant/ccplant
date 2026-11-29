@@ -86,12 +86,12 @@ scenarios:
     test: TestProvisionRequestStateMachine
     timeout: 3m
     capabilities: [session-manager-private-api, kubernetes-provision-request-fixture]
-  - id: api.session.consume-secret
+  - id: api.session.secret-state-machine
     category: session
-    description: Fly poolのセッションが登録済み一時秘匿情報をローカルUnix socket経由で1回取得できる
+    description: 一時秘匿情報が認可ごとに1回だけ取得でき、再認可後だけ再取得できることを確認する
     kind: go-test
     package: ./scenarios/api
-    test: TestConsumeSecret
+    test: TestSessionSecretStateMachine
     timeout: 6m
     capabilities: [external-session-manager]
     parameters:
@@ -129,9 +129,21 @@ scenarios:
     package: ./scenarios/api
     test: TestSessionLifecycleStateMachine
     timeout: 14m
+    capabilities: [external-session-manager, volume-session-persistence, billable-agent]
+    parameters:
+      live_session: true
+      agent_type: codex-acp
+  - id: api.session.context-template-state-machine
+    category: session
+    description: snapshot完了後だけcontext templateをready公開し、sourceをtemplated化して新sessionへ復元する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSessionContextTemplateStateMachine
+    timeout: 12m
     capabilities: [external-session-manager, volume-session-persistence]
     parameters:
       live_session: true
+      pool: ""
       agent_type: codex-acp
   - id: api.session.native-state-machine
     category: session
@@ -277,6 +289,14 @@ scenarios:
     package: ./scenarios/api
     test: TestSlackbotsList
     timeout: 30s
+  - id: api.integration.notification-state-machine
+    category: integration
+    description: 通知の失敗がdelivered/clickedと排他的に記録され、retryが別attemptになることを検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestNotificationStateMachine
+    timeout: 2m
+    capabilities: [web-push]
   - id: api.smoke.health
     category: smoke
     description: APIが正常に応答する

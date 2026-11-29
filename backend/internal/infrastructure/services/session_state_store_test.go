@@ -29,6 +29,26 @@ func (s *testStateStore) Load(_ context.Context, id string) (io.ReadCloser, erro
 }
 func (s *testStateStore) Delete(_ context.Context, id string) error { delete(s.data, id); return nil }
 
+type testMultipartStateStore struct {
+	testStateStore
+	presignedID string
+}
+
+func (*testMultipartStateStore) BeginMultipart(context.Context, string) (string, int64, error) {
+	return "upload", 8 << 20, nil
+}
+func (*testMultipartStateStore) PresignPart(context.Context, string, string, int32) (string, error) {
+	return "https://example.invalid/part", nil
+}
+func (*testMultipartStateStore) CompleteMultipart(context.Context, string, string, []MultipartPart) error {
+	return nil
+}
+func (*testMultipartStateStore) AbortMultipart(context.Context, string, string) error { return nil }
+func (s *testMultipartStateStore) PresignDownload(_ context.Context, id string) (string, error) {
+	s.presignedID = id
+	return "https://example.invalid/snapshot", nil
+}
+
 func TestVolumeSessionStateStore(t *testing.T) {
 	store, err := newVolumeSessionStateStore(t.TempDir())
 	if err != nil {
@@ -103,5 +123,14 @@ func TestRoutedSessionStateStoreKeepsSessionsOnVolumeAndTemplatesPortable(t *tes
 	}
 	if _, ok := templates.data["tpl_one"]; ok {
 		t.Fatal("template snapshot was not deleted")
+	}
+}
+
+func TestRoutedSessionStateStorePresignsTemplateDownload(t *testing.T) {
+	templates := &testMultipartStateStore{testStateStore: testStateStore{data: map[string][]byte{}}}
+	store := routedSessionStateStore{volume: podVolumeSessionStateStore{}, templates: templates}
+	url, err := store.PresignDownload(context.Background(), "tpl_one")
+	if err != nil || url == "" || templates.presignedID != "tpl_one" {
+		t.Fatalf("url=%q id=%q err=%v", url, templates.presignedID, err)
 	}
 }

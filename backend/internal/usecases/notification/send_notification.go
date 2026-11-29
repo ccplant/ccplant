@@ -82,11 +82,20 @@ func (uc *SendNotificationUseCase) Execute(ctx context.Context, req *SendNotific
 	notification := entities.NewNotification(
 		uc.generateNotificationID(),
 		req.UserID,
-		entities.SubscriptionID(""), // Will be set for each subscription
+		subscriptions[0].ID(),
 		req.Title,
 		req.Body,
 		entities.NotificationTypeManual,
 	)
+	if req.URL != nil {
+		notification.SetURL(*req.URL)
+	}
+	if req.IconURL != nil {
+		notification.SetIconURL(*req.IconURL)
+	}
+	for key, value := range req.Tags {
+		notification.AddData("tag:"+key, value)
+	}
 
 	// Validate notification
 	if err := notification.Validate(); err != nil {
@@ -101,6 +110,12 @@ func (uc *SendNotificationUseCase) Execute(ctx context.Context, req *SendNotific
 	// Send notification to all subscriptions
 	results, err := uc.notificationSvc.SendBulkNotifications(ctx, notification, subscriptions)
 	if err != nil {
+		if transitionErr := notification.MarkFailed(err.Error()); transitionErr != nil {
+			return nil, fmt.Errorf("failed to record notification failure: %w", transitionErr)
+		}
+		if updateErr := uc.notificationRepo.UpdateNotification(ctx, notification); updateErr != nil {
+			return nil, fmt.Errorf("failed to persist notification failure after delivery error %v: %w", err, updateErr)
+		}
 		return nil, fmt.Errorf("failed to send notifications: %w", err)
 	}
 
@@ -114,13 +129,19 @@ func (uc *SendNotificationUseCase) Execute(ctx context.Context, req *SendNotific
 			failedCount++
 		}
 	}
+	if sentCount > 0 {
+		if err := notification.MarkDelivered(); err != nil {
+			return nil, fmt.Errorf("failed to record notification delivery: %w", err)
+		}
+	} else {
+		if err := notification.MarkFailed("all notification deliveries failed"); err != nil {
+			return nil, fmt.Errorf("failed to record notification failure: %w", err)
+		}
+	}
 
 	// Update notification with delivery results
-	// TODO: Add SetDeliveryResults method to Notification entity
-	// notification.SetDeliveryResults(results)
 	if err := uc.notificationRepo.UpdateNotification(ctx, notification); err != nil {
-		// Log warning but don't fail the operation
-		fmt.Printf("Warning: failed to update notification delivery results: %v\n", err)
+		return nil, fmt.Errorf("failed to persist notification delivery state: %w", err)
 	}
 
 	return &SendNotificationResponse{
