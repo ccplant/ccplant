@@ -103,7 +103,8 @@ func TestSessionAllocationRequestStateMachine(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	status, err := c.do(ctx, http.MethodPost, allocationPath, map[string]any{
-		"manager_id": managerID,
+		"manager_id":         managerID,
+		"provision_settings": map[string]any{},
 		"request": map[string]any{
 			"user_id": "e2e-session-allocation-state-machine",
 			"scope":   "user",
