@@ -14,8 +14,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes"
-	"k8s.io/client-go/util/retry"
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/services"
@@ -145,26 +145,37 @@ func (r *KubernetesSessionRouteRepository) Save(ctx context.Context, route *port
 		secret.Labels["agentapi.proxy/session-route-tag-"+services.SanitizeLabelKey(key)] = services.SanitizeLabelValue(value)
 	}
 
-	_, err = r.client.CoreV1().Secrets(r.namespace).Create(ctx, secret, metav1.CreateOptions{})
-	if err != nil {
-		if errors.IsAlreadyExists(err) {
-			err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
-				current, getErr := r.client.CoreV1().Secrets(r.namespace).Get(ctx, secret.Name, metav1.GetOptions{})
-				if getErr != nil {
-					return getErr
-				}
-				updated := secret.DeepCopy()
-				updated.ResourceVersion = current.ResourceVersion
-				_, updateErr := r.client.CoreV1().Secrets(r.namespace).Update(ctx, updated, metav1.UpdateOptions{})
-				return updateErr
-			})
-			if err != nil {
-				return fmt.Errorf("failed to update session route secret: %w", err)
+	secrets := r.client.CoreV1().Secrets(r.namespace)
+	var saved *corev1.Secret
+	if route.Revision == nil {
+		saved, err = secrets.Create(ctx, secret, metav1.CreateOptions{})
+		if errors.IsAlreadyExists(err) && route.ManagerID == "" && route.RemoteSessionID != "" {
+			// The local allocation worker may retry completion after persisting
+			// its alias. Reuse the same alias without overwriting changes to it.
+			current, getErr := r.GetFresh(ctx, route.SessionID)
+			if getErr != nil {
+				return getErr
 			}
-			r.cacheRoute(route)
-			return nil
+			if current != nil && current.ManagerID == "" && current.RemoteSessionID == route.RemoteSessionID {
+				return nil
+			}
 		}
-		return fmt.Errorf("failed to create session route secret: %w", err)
+	} else if rev := route.Revision; route.StatusUpdatedAt.Before(rev.StatusUpdatedAt) ||
+		(route.Status != rev.Status && !rev.StatusUpdatedAt.IsZero() && route.StatusUpdatedAt.Equal(rev.StatusUpdatedAt)) {
+		return errors.NewConflict(schema.GroupResource{Resource: "secrets"}, secret.Name,
+			fmt.Errorf("session route status timestamp did not advance"))
+	} else {
+		// A conflict or NotFound invalidates this snapshot. Retrying it on a
+		// different revision could discard a lifecycle transition.
+		secret.ResourceVersion = rev.ResourceVersion
+		saved, err = secrets.Update(ctx, secret, metav1.UpdateOptions{})
+	}
+	if err != nil {
+		r.invalidateRoute(route.SessionID)
+		return fmt.Errorf("save session route secret: %w", err)
+	}
+	route.Revision = &portrepos.SessionRouteRevision{
+		ResourceVersion: saved.ResourceVersion, Status: route.Status, StatusUpdatedAt: route.StatusUpdatedAt,
 	}
 	r.cacheRoute(route)
 	return nil
@@ -179,15 +190,20 @@ func (r *KubernetesSessionRouteRepository) Get(ctx context.Context, sessionID st
 		if route, ok := r.cachedRoute(sessionID); ok {
 			return route, nil
 		}
-		return r.load(ctx, sessionID)
+		route, err := r.GetFresh(ctx, sessionID)
+		if err == nil {
+			r.cacheRoute(route)
+		}
+		return route, err
 	})
-	if err != nil || value == nil {
+	if err != nil || value == nil || value.(*portrepos.SessionRoute) == nil {
 		return nil, err
 	}
 	return cloneSessionRoute(value.(*portrepos.SessionRoute)), nil
 }
 
-func (r *KubernetesSessionRouteRepository) load(ctx context.Context, sessionID string) (*portrepos.SessionRoute, error) {
+// GetFresh reads the authoritative routing state for a forwarding decision.
+func (r *KubernetesSessionRouteRepository) GetFresh(ctx context.Context, sessionID string) (*portrepos.SessionRoute, error) {
 	secret, err := telemetry.Operation(ctx, "repositories.SessionRoute.GetKubernetes", func(operationCtx context.Context) (*corev1.Secret, error) {
 		return r.client.CoreV1().Secrets(r.namespace).Get(operationCtx, r.secretName(sessionID), metav1.GetOptions{})
 	})
@@ -207,8 +223,12 @@ func (r *KubernetesSessionRouteRepository) load(ctx context.Context, sessionID s
 	if err := json.Unmarshal(raw, &rj); err != nil {
 		return nil, fmt.Errorf("failed to unmarshal route: %w", err)
 	}
+	if rj.SessionID != sessionID {
+		return nil, fmt.Errorf("stored route does not match session %q", sessionID)
+	}
 
 	route := &portrepos.SessionRoute{
+		Revision:            &portrepos.SessionRouteRevision{ResourceVersion: secret.ResourceVersion, Status: rj.Status, StatusUpdatedAt: rj.StatusUpdatedAt},
 		SessionID:           rj.SessionID,
 		RemoteSessionID:     rj.RemoteSessionID,
 		ManagerID:           rj.ManagerID,
@@ -231,7 +251,6 @@ func (r *KubernetesSessionRouteRepository) load(ctx context.Context, sessionID s
 		SettingsName:        rj.SettingsName,
 		AuthorizedSecretIDs: rj.AuthorizedSecretIDs,
 	}
-	r.cacheRoute(route)
 	return route, nil
 }
 
@@ -261,6 +280,10 @@ func cloneSessionRoute(route *portrepos.SessionRoute) *portrepos.SessionRoute {
 		return nil
 	}
 	clone := *route
+	if route.Revision != nil {
+		revision := *route.Revision
+		clone.Revision = &revision
+	}
 	clone.Tags = maps.Clone(route.Tags)
 	clone.AuthorizedSecretIDs = append([]string(nil), route.AuthorizedSecretIDs...)
 	return &clone
@@ -375,6 +398,7 @@ func decodeSessionRoutes(secrets []corev1.Secret) []*portrepos.SessionRoute {
 			continue
 		}
 		routes = append(routes, &portrepos.SessionRoute{
+			Revision:            &portrepos.SessionRouteRevision{ResourceVersion: secret.ResourceVersion, Status: rj.Status, StatusUpdatedAt: rj.StatusUpdatedAt},
 			SessionID:           rj.SessionID,
 			RemoteSessionID:     rj.RemoteSessionID,
 			ManagerID:           rj.ManagerID,
@@ -430,17 +454,18 @@ func filterAndCloneSessionRoutes(routes []*portrepos.SessionRoute, userID string
 
 // Delete removes the routing information for the given session ID
 func (r *KubernetesSessionRouteRepository) Delete(ctx context.Context, sessionID string) error {
+	defer r.invalidateRoute(sessionID)
+	err := r.client.CoreV1().Secrets(r.namespace).Delete(ctx, r.secretName(sessionID), metav1.DeleteOptions{})
+	if err != nil && !errors.IsNotFound(err) {
+		return fmt.Errorf("failed to delete session route secret: %w", err)
+	}
+	return nil
+}
+
+func (r *KubernetesSessionRouteRepository) invalidateRoute(sessionID string) {
 	r.cacheMu.Lock()
 	delete(r.cache, sessionID)
 	r.listCache = nil
 	r.listUntil = time.Time{}
 	r.cacheMu.Unlock()
-	err := r.client.CoreV1().Secrets(r.namespace).Delete(ctx, r.secretName(sessionID), metav1.DeleteOptions{})
-	if err != nil {
-		if errors.IsNotFound(err) {
-			return nil // Idempotent delete
-		}
-		return fmt.Errorf("failed to delete session route secret: %w", err)
-	}
-	return nil
 }

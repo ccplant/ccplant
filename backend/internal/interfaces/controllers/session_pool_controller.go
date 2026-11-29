@@ -1478,6 +1478,9 @@ func (c *SessionPoolController) reconcileManagerSessionStatusesInner(ctx context
 		if !ok || route.ManagerID != managerID || status == "" || route.DeletionRequestID != "" {
 			continue
 		}
+		if route.Status == "templated" || route.Status == "terminated" {
+			continue
+		}
 		if status == "stable" {
 			status = "active"
 		}

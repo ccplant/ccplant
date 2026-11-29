@@ -133,6 +133,25 @@ func TestRemoteStatusReachesSubscribersOnOtherReplicas(t *testing.T) {
 	expectNoRouteStatusEvent(t, browserOnB)
 }
 
+func TestRemoteObservationPreservesSuspendedRoute(t *testing.T) {
+	ctx := context.Background()
+	routes := repositories.NewKubernetesSessionRouteRepository(fake.NewSimpleClientset(), "test")
+	at := time.Now()
+	route := &portrepos.SessionRoute{SessionID: "suspended", Status: "suspended", StatusUpdatedAt: at}
+	saveRouteStatusTestRoute(t, routes, route)
+	controller := newRouteStatusTestReplica(t, routes, newMemoryRouteStatusBus())
+	if err := controller.RecordRemoteSessionStatus(ctx, route, "stable"); err != nil {
+		t.Fatal(err)
+	}
+	current, err := routes.GetFresh(ctx, route.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.Status != "suspended" || !current.StatusUpdatedAt.Equal(at) {
+		t.Fatalf("late runtime observation changed suspended route: %s at %v", current.Status, current.StatusUpdatedAt)
+	}
+}
+
 func TestRecordRemoteSessionStatusRejectsUnknownStatus(t *testing.T) {
 	routes := repositories.NewKubernetesSessionRouteRepository(fake.NewSimpleClientset(), "test")
 	route := &portrepos.SessionRoute{SessionID: "s1", Status: "running", StatusUpdatedAt: time.Now()}

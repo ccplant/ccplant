@@ -105,6 +105,18 @@ scenarios:
     parameters:
       live_session: true
       agent_type: codex-acp
+  - id: api.session.route-state-machine
+    category: session
+    description: 外部 Session Manager の route が一意であり、suspend 中の通常リクエストを転送せず、resume 後に同じ ID へ収束し、delete 後も消失する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSessionRouteStateMachine
+    timeout: 10m
+    capabilities: [external-session-manager]
+    parameters:
+      live_session: true
+      pool: ""
+      agent_type: pi
   - id: api.session.schedule-suspend-resume
     category: session
     description: 再利用スケジュールのセッションを停止し同じセッションとして再開できる

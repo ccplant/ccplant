@@ -1461,6 +1461,16 @@ func routedSessionStatus(route *repositories.SessionRoute, allocatedSessions map
 // RecordRemoteSessionStatus persists a status pushed by a direct runtime and
 // immediately fans it out to the proxy-wide SSE subscribers.
 func (c *SessionController) RecordRemoteSessionStatus(ctx context.Context, route *repositories.SessionRoute, runtimeStatus string) error {
+	if route != nil {
+		switch route.Status {
+		case "suspended", "templated", "terminating", "delete_failed", "terminated":
+			return nil
+		}
+	}
+	return c.recordRouteStatus(ctx, route, runtimeStatus)
+}
+
+func (c *SessionController) recordRouteStatus(ctx context.Context, route *repositories.SessionRoute, runtimeStatus string) error {
 	if route == nil || runtimeStatus == "" {
 		return nil
 	}
@@ -2018,7 +2028,7 @@ func (c *SessionController) suspendRemoteSession(ctx echo.Context, route *reposi
 // recordRemoteLifecycleStatus keeps the public route and only the allocated
 // session's local cache entry in sync after a remote lifecycle command.
 func (c *SessionController) recordRemoteLifecycleStatus(ctx context.Context, route *repositories.SessionRoute, status string) error {
-	if err := c.RecordRemoteSessionStatus(ctx, route, status); err != nil {
+	if err := c.recordRouteStatus(ctx, route, status); err != nil {
 		return err
 	}
 	if session := c.getSessionManager().GetSession(route.RemoteSessionID); session != nil {
@@ -2047,7 +2057,13 @@ func (c *SessionController) routeToSession(ctx echo.Context) error {
 	if session == nil {
 		// Check if this is a remote session on External Session Manager
 		if c.sessionRouteRepo != nil {
-			route, err := c.sessionRouteRepo.Get(ctx.Request().Context(), sessionID)
+			getRoute := c.sessionRouteRepo.Get
+			if reader, ok := c.sessionRouteRepo.(interface {
+				GetFresh(context.Context, string) (*repositories.SessionRoute, error)
+			}); ok {
+				getRoute = reader.GetFresh
+			}
+			route, err := getRoute(ctx.Request().Context(), sessionID)
 			if err != nil {
 				log.Printf("[ROUTE] Failed to look up session route for %s: %v", sessionID, err)
 			} else if route != nil {
@@ -2290,6 +2306,15 @@ func (c *SessionController) routeToRemoteSession(ctx echo.Context, route *reposi
 
 func (c *SessionController) routeToRemoteSessionRequest(ctx echo.Context, route *repositories.SessionRoute) error {
 	sessionID := ctx.Param("sessionId")
+	if ctx.Request().Method != "OPTIONS" {
+		authzCtx := auth.GetAuthorizationContext(ctx)
+		if authzCtx == nil {
+			return echo.NewHTTPError(http.StatusUnauthorized, "Authentication required")
+		}
+		if route.UserID != "" && !authzCtx.CanAccessResource(route.UserID, route.Scope, route.TeamID) {
+			return echo.NewHTTPError(http.StatusForbidden, "You don't have permission to access this session")
+		}
+	}
 	if route.Transport != repositories.SessionRouteTransportDirectRuntime && (route.RemoteSessionID == "" || route.ManagerID == "") {
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "External session manager has not reported a routable session yet")
 	}
@@ -2309,17 +2334,6 @@ func (c *SessionController) routeToRemoteSessionRequest(ctx echo.Context, route 
 	}
 	if route.Status == "resuming" {
 		return sessionResumingResponse(ctx, route.SessionID)
-	}
-
-	// Check authorization
-	if ctx.Request().Method != "OPTIONS" {
-		authzCtx := auth.GetAuthorizationContext(ctx)
-		if authzCtx == nil {
-			return echo.NewHTTPError(http.StatusUnauthorized, "Authentication required")
-		}
-		if route.UserID != "" && !authzCtx.CanAccessResource(route.UserID, route.Scope, route.TeamID) {
-			return echo.NewHTTPError(http.StatusForbidden, "You don't have permission to access this session")
-		}
 	}
 
 	// Build target URL: replace A's session ID with B's remote session ID in the path
@@ -2791,7 +2805,7 @@ func (c *SessionController) deleteRemoteSession(ctx echo.Context, route *reposit
 	c.recordSessionStatusUsage(ctx.Request().Context(), repositories.SessionStatusEvent{SessionID: route.SessionID, Status: "terminating", Timestamp: time.Now()})
 	if c.sessionRouteRepo != nil {
 		if err := c.sessionRouteRepo.Delete(ctx.Request().Context(), sessionID); err != nil {
-			log.Printf("[REMOTE_DELETE] Warning: failed to delete route entry for session %s: %v", sessionID, err)
+			return echo.NewHTTPError(http.StatusInternalServerError, "Failed to finalize session route").SetInternal(err)
 		}
 	}
 	c.recordSessionTerminated(ctx.Request().Context(), usageDimensions, "esm_sync", time.Now())
