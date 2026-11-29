@@ -4,6 +4,7 @@ package api_test
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"os"
@@ -52,7 +53,7 @@ func TestSessionContextTemplateStateMachine(t *testing.T) {
 
 	sourceID := start("")
 	t.Cleanup(func() { deleteSession(sourceID) })
-	waitForConversationMarker(t, c, sourceID, marker, 4*time.Minute)
+	waitForContextTemplateReply(t, c, sourceID, marker, 4*time.Minute)
 	waitForSessionStatus(t, c, marker, sourceID, 2*time.Minute, "active")
 
 	var workspace struct {
@@ -79,6 +80,25 @@ func TestSessionContextTemplateStateMachine(t *testing.T) {
 
 	restoredID := start(workspace.ID)
 	t.Cleanup(func() { deleteSession(restoredID) })
-	waitForConversationMarker(t, c, restoredID, marker, 4*time.Minute)
+	waitForContextTemplateReply(t, c, restoredID, marker, 4*time.Minute)
 	t.Logf("ready template %s restored snapshot into session %s after source %s became templated", workspace.ID, restoredID, sourceID)
+}
+
+func waitForContextTemplateReply(t *testing.T, c *apitest.Client, sessionID, marker string, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	path := "/" + url.PathEscape(sessionID) + "/messages"
+	for time.Now().Before(deadline) {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		var body json.RawMessage
+		err := c.Do(ctx, http.MethodGet, path, nil, &body, http.StatusOK)
+		cancel()
+		// The initial user prompt contains the token once. Waiting for a second
+		// occurrence proves the ACP reply completed before checkpointing.
+		if err == nil && strings.Count(string(body), marker) >= 2 {
+			return
+		}
+		time.Sleep(2 * time.Second)
+	}
+	t.Fatalf("ACP reply did not contain marker %q before timeout", marker)
 }
