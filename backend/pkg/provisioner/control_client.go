@@ -38,7 +38,17 @@ func sessionSetupCheckpointError(sessionID string) error {
 	if _, err := os.Stat(sessionRestoreMarkerPath(sessionID)); !os.IsNotExist(err) {
 		return nil
 	}
+	// Direct allocation uses the allocated runtime ID in AGENTAPI_SESSION_ID,
+	// while provisioning deliberately keys its marker by the public proxy ID.
+	// A workload Pod owns one provisioner, so its single completion marker is
+	// the authoritative setup fence even when those IDs differ.
+	if matches, err := filepath.Glob(filepath.Join(os.TempDir(), sessionRestoreMarkerPrefix+"*")); err == nil && len(matches) == 1 {
+		return nil
+	}
 	if _, err := os.Stat(sessionProvisionAbortedMarkerPath(sessionID)); err == nil {
+		return errSessionSetupFailed
+	}
+	if matches, err := filepath.Glob(filepath.Join(os.TempDir(), sessionProvisionAbortedMarkerPrefix+"*")); err == nil && len(matches) == 1 {
 		return errSessionSetupFailed
 	}
 	return errSessionSetupInProgress
