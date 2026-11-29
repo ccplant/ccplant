@@ -3,6 +3,7 @@
 package api_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -65,9 +66,11 @@ func TestProvisionerServerStateMachine(t *testing.T) {
 	kube := func(ctx context.Context, input string, args ...string) (string, error) {
 		cmd := exec.CommandContext(ctx, "kubectl", append([]string{"-n", namespace}, args...)...)
 		cmd.Stdin = strings.NewReader(input)
-		out, err := cmd.CombinedOutput()
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
 		if err != nil {
-			return "", fmt.Errorf("kubectl %s: %w: %s", args[0], err, out)
+			return "", fmt.Errorf("kubectl %s: %w: %s", args[0], err, stderr.String())
 		}
 		return strings.TrimSpace(string(out)), nil
 	}
@@ -204,7 +207,7 @@ spec:
 	}
 	waitStatus("ready", "same-id")
 	secondPID := agentPID()
-	starts, err := kube(t.Context(), "", "exec", name, "--", "cat", "/tmp/starts")
+	starts, err := kube(t.Context(), "", "exec", name, "-c", "provisioner", "--", "cat", "/tmp/starts")
 	if err != nil || secondPID == initialPID || starts != initialPID+"\n"+secondPID {
 		t.Fatalf("concurrent duplicate restart did not start exactly one replacement: %q, %v", starts, err)
 	}
@@ -216,7 +219,7 @@ spec:
 	if nextPID == secondPID {
 		t.Fatal("old agent served traffic after the new restart became ready")
 	}
-	if _, err := kube(t.Context(), "", "exec", name, "--", "kill", "-KILL", nextPID); err != nil {
+	if _, err := kube(t.Context(), "", "exec", name, "-c", "provisioner", "--", "kill", "-KILL", nextPID); err != nil {
 		t.Fatal(err)
 	}
 	waitStatus("error", "next-id")
