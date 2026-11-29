@@ -48,7 +48,9 @@ const nativeFilesystemSandboxPolicy = `(version 1)
 `
 
 func (m *NativeSessionManager) newProvisionerCommand(ctx context.Context, root, runtimeDir string, provisionerPort int) (*exec.Cmd, error) {
-	args := []string{"agent-provisioner", "--port", strconv.Itoa(provisionerPort)}
+	// Native provisioning always pulls from this manager. The default
+	// Kubernetes settings file can belong to a different workload.
+	args := []string{"agent-provisioner", "--port", strconv.Itoa(provisionerPort), "--settings-file", ""}
 	if !m.filesystemSandbox {
 		return exec.CommandContext(ctx, m.binaryPath, args...), nil
 	}

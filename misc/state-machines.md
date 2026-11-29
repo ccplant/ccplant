@@ -27,7 +27,7 @@
 | SM-05 | Session route | `templated`, `starting`, `active`, `running`, `suspended`, `resuming`, `terminating`, `delete_failed`, `terminated`, `error` など | P0 | 実装済み |
 | SM-06 | Provision request | `pending`, `claimed`, `provisioning`, `ready`, `error` | P0 | 実装済み (`verification/provision_request`) |
 | SM-07 | Provisioner server | `pending`, `provisioning`, `ready`, `error` と内部 `phase` | P1 | 実装済み |
-| SM-08 | Native session | `starting/provisioning`, `running`, `terminating`, `stopped`, `error` | P1 | 未着手 |
+| SM-08 | Native session | `starting/provisioning`, `running`, `terminating`, `stopped`, `error` | P1 | 実装済み (`verification/native_session`) |
 | SM-09 | Schedule | `active`, `paused`, `completed` と pending execution | P1 | 未着手 |
 | SM-10 | Codex/Antigravity 認証試行 | `starting`, `waiting_for_user`, `authorized`, `denied`, `failed`, `cancelled` | P1 | 未着手 |
 | SM-11 | Session secret | `registered`, `authorized`, `consumed`, `expired/deleted` | P1 | 未着手 |
@@ -140,13 +140,11 @@
 
 ## SM-08: Native session
 
-- 実装: `backend/internal/infrastructure/services/native_session_manager.go`
-- 主経路: `starting/provisioning -> running -> terminating -> stopped`
-- 失敗経路: `-> error`
-- 検証候補:
-  - terminating 後に新しい workload を開始しない。
-  - process、保存状態、proxy route が最終的に一致する。
-  - manager restart 後の復元が終了済み session を再起動しない。
+- 実装は `backend/internal/infrastructure/services/native_session_manager.go`、`backend/pkg/nativeexecution/start.go`、`backend/pkg/provisioner/provision.go`。
+- 主経路は `creating -> provisioning -> running -> terminating -> stopped`。失敗時は `error` を公開し、process group と作業ディレクトリを cleanup する。
+- 終了状態を保存する処理と agent 起動が同じファイルロックを取る。削除記録により、遅延 create と終了済みの復元を拒否する。
+- TLC は単一 runner ID の起動、claim、削除、再起動の順序を探索し、終了後の起動拒否、proxy 転送の停止、process group と保存状態の収束を検査する。境界と実装の対応は `verify-native-session` スキルに記録した。
+- 専用 E2E `api.session.native-state-machine` は終了中に daemon を強制停止し、再起動後の process group、状態ディレクトリ、proxy route を直接確認する。
 
 ## SM-09: Schedule
 

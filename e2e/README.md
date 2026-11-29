@@ -94,6 +94,8 @@ CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成�
 
 workerを介さず直接実行する場合は、実セッションの起動を明示的に許可します。
 
+`api.session.native-state-machine` は Linux の検証ホストで専用の Native Session Manager と実 provisioner を起動します。HTTP fixture をエージェントとして使い、稼働時の socket 転送、終了状態の保存、終了中の転送拒否、daemon の強制再起動後にプロセスグループ、状態ディレクトリ、route が消えることを確認します。課金されるチャットや親 API のリソース作成はありません。preview の完全な version を `E2E_NATIVE_EXPECTED_VERSION` に、同じ preview image から取り出した実行ファイルを `E2E_NATIVE_CCPLANT_BINARY` に指定し、`E2E_TARGET_API_URL` と `E2E_PARAM_LIVE_SESSION=true` を設定します。テストは preview の health と実行ファイルの version が指定値と一致することを検査します。検証用 daemon はループバックにだけ bind し、テストがプロセスと一時ディレクトリを削除します。
+
 ```bash
 E2E_PARAM_LIVE_SESSION=true \
 E2E_PARAM_AGENT_TYPE=claude-acp \
