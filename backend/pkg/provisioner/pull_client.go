@@ -68,7 +68,7 @@ func RunPullClient(ctx context.Context, srv *Server, cfg PullClientConfig) error
 	}
 	connectProvisioner(ctx, srv, client, cfg)
 	if cfg.SessionControlToken != "" {
-		go runSessionControlClient(ctx, client, cfg, os.Getenv("AGENTAPI_AGENT_TYPE"))
+		go runSessionControlClient(ctx, client, cfg, srv.currentAgentType)
 	}
 
 	for {

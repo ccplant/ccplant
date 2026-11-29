@@ -909,9 +909,18 @@ func (s *Server) restoreSessionState(ctx context.Context, sourceID, cwd string, 
 	if proxy == "" || token == "" {
 		return false, fmt.Errorf("provisioner proxy credentials are missing")
 	}
+	statePathID := sourceID
+	stateQuery := ""
+	if strings.HasPrefix(sourceID, "tpl_") {
+		statePathID = sessionControlSessionID()
+		if statePathID == "" {
+			return false, fmt.Errorf("AGENTAPI_SESSION_ID is required to restore a template snapshot")
+		}
+		stateQuery = "?snapshot_id=" + url.QueryEscape(sourceID)
+	}
 	restoreCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
-	directReq, directErr := http.NewRequestWithContext(restoreCtx, http.MethodGet, proxy+"/internal/session-state/"+sourceID+"/download-url", nil)
+	directReq, directErr := http.NewRequestWithContext(restoreCtx, http.MethodGet, proxy+"/internal/session-state/"+url.PathEscape(statePathID)+"/download-url"+stateQuery, nil)
 	if directErr == nil {
 		directReq.Header.Set("Authorization", "Bearer "+token)
 		directResp, err := s.httpClient.Do(directReq)
@@ -958,7 +967,7 @@ func (s *Server) restoreSessionState(ctx context.Context, sourceID, cwd string, 
 			return false, fmt.Errorf("direct restore endpoint returned HTTP %d", directResp.StatusCode)
 		}
 	}
-	req, err := http.NewRequestWithContext(restoreCtx, http.MethodGet, proxy+"/internal/session-state/"+sourceID, nil)
+	req, err := http.NewRequestWithContext(restoreCtx, http.MethodGet, proxy+"/internal/session-state/"+url.PathEscape(statePathID)+stateQuery, nil)
 	if err != nil {
 		return false, err
 	}

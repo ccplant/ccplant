@@ -56,6 +56,13 @@ func (c *SessionController) TemplateizeSession(ctx echo.Context) error {
 	if input.Name == "" {
 		return echo.NewHTTPError(http.StatusBadRequest, "name is required")
 	}
+	if session == nil {
+		if recovered, recoverErr := c.recoverPendingContextTemplate(ctx.Request().Context(), sessionID, remoteRoute); recoverErr != nil {
+			return echo.NewHTTPError(http.StatusInternalServerError, "template created but finalization is pending").SetInternal(recoverErr)
+		} else if recovered != nil {
+			return ctx.JSON(http.StatusCreated, recovered)
+		}
+	}
 	if status == "running" {
 		if !input.WaitForIdle {
 			return echo.NewHTTPError(http.StatusConflict, "session is busy")
@@ -96,9 +103,6 @@ func (c *SessionController) TemplateizeSession(ctx echo.Context) error {
 		}
 	}()
 	if tunneledSnapshot {
-		if err := c.checkpointTunneledRuntimeSnapshot(ctx.Request().Context(), remoteRoute, templateID); err != nil {
-			return echo.NewHTTPError(http.StatusServiceUnavailable, "failed to checkpoint session").SetInternal(err)
-		}
 		if err := c.manageTunneledContextSnapshot(ctx.Request().Context(), remoteRoute, templateID, http.MethodPost); err != nil {
 			return echo.NewHTTPError(http.StatusServiceUnavailable, "failed to preserve template snapshot").SetInternal(err)
 		}
@@ -133,7 +137,11 @@ func (c *SessionController) TemplateizeSession(ctx echo.Context) error {
 		if route, routeErr := c.sessionRouteRepo.Get(ctx.Request().Context(), sessionID); routeErr == nil && route != nil {
 			route.Status, route.ContextTemplateID, route.StatusUpdatedAt = "templated", templateID, time.Now().UTC()
 			if routeErr = c.sessionRouteRepo.Save(ctx.Request().Context(), route); routeErr != nil {
-				log.Printf("failed to preserve templated session tombstone for %s: %v", sessionID, routeErr)
+				// The snapshot and source retirement have completed. Keep the
+				// preparing reservation so a retry can finish this transition;
+				// ready must never be published before its source tombstone.
+				rollback = false
+				return echo.NewHTTPError(http.StatusInternalServerError, "template created but finalization is pending").SetInternal(routeErr)
 			}
 		}
 	}
@@ -146,6 +154,44 @@ func (c *SessionController) TemplateizeSession(ctx echo.Context) error {
 	}
 	rollback = false
 	return ctx.JSON(http.StatusCreated, template)
+}
+
+// recoverPendingContextTemplate completes a templateization that already
+// preserved its snapshot and retired its source but lost a route or template
+// finalization write. A missing live source is required by the caller, and the
+// preparing reservation is the durable recovery marker.
+func (c *SessionController) recoverPendingContextTemplate(ctx context.Context, sessionID string, route *repositories.SessionRoute) (*entities.SessionContextTemplate, error) {
+	if c.contextTemplateRepo == nil || c.sessionRouteRepo == nil || route == nil {
+		return nil, nil
+	}
+	authzTemplates, err := c.contextTemplateRepo.List(ctx, repositories.SessionContextTemplateFilter{UserID: route.UserID, TeamIDs: []string{route.TeamID}})
+	if err != nil {
+		return nil, err
+	}
+	var pending *entities.SessionContextTemplate
+	for _, candidate := range authzTemplates {
+		if candidate.SourceSessionID == sessionID && candidate.Status == entities.SessionContextTemplatePreparing {
+			if pending != nil {
+				return nil, errors.New("multiple preparing context templates for source session")
+			}
+			pending = candidate
+		}
+	}
+	if pending == nil {
+		return nil, nil
+	}
+	if route.Status != "templated" || route.ContextTemplateID != pending.ID {
+		route.Status, route.ContextTemplateID, route.StatusUpdatedAt = "templated", pending.ID, time.Now().UTC()
+		if err := c.sessionRouteRepo.Save(ctx, route); err != nil {
+			return nil, err
+		}
+	}
+	pending.Status = entities.SessionContextTemplateReady
+	if err := c.contextTemplateRepo.Update(ctx, pending); err != nil {
+		pending.Status = entities.SessionContextTemplatePreparing
+		return nil, err
+	}
+	return pending, nil
 }
 
 // SaveSessionAsWorkspace is the canonical workspace API. TemplateizeSession is
@@ -174,8 +220,13 @@ func (c *SessionController) checkpointTunneledRuntimeSnapshot(ctx context.Contex
 	if err != nil {
 		return err
 	}
-	resp, err := c.esmControlTunnel.Do(ctx, route.SessionID, route.SessionID, route.RemoteSessionID, req)
+	tunnelID := route.ManagerID
+	if route.Transport == repositories.SessionRouteTransportDirectRuntime {
+		tunnelID = route.SessionID
+	}
+	resp, err := c.esmControlTunnel.Do(ctx, tunnelID, route.SessionID, route.RemoteSessionID, req)
 	if err != nil {
+		log.Printf("failed to checkpoint tunneled context template source %s: %v", route.SessionID, err)
 		return err
 	}
 	defer resp.Body.Close()
@@ -325,9 +376,6 @@ func (c *SessionController) manageTunneledContextSnapshot(ctx context.Context, r
 	req, err := http.NewRequestWithContext(ctx, method, target, nil)
 	if err != nil {
 		return err
-	}
-	if method == http.MethodPost {
-		req.Header.Set("X-CCPlant-Template-Snapshot-Ready", "1")
 	}
 	resp, err := c.esmControlTunnel.Do(ctx, route.ManagerID, route.SessionID, route.RemoteSessionID, req)
 	if err != nil {
