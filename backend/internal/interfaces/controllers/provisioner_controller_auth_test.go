@@ -44,14 +44,18 @@ func (routedProvisionerManagerStub) CurrentSessionSettings(context.Context, stri
 	}}, nil
 }
 
-type recordingSessionStateStore struct{ savedID string }
+type recordingSessionStateStore struct {
+	savedID  string
+	loadedID string
+}
 
 func (s *recordingSessionStateStore) Save(_ context.Context, id string, _ io.Reader) error {
 	s.savedID = id
 	return nil
 }
 
-func (*recordingSessionStateStore) Load(context.Context, string) (io.ReadCloser, error) {
+func (s *recordingSessionStateStore) Load(_ context.Context, id string) (io.ReadCloser, error) {
+	s.loadedID = id
 	return io.NopCloser(strings.NewReader("")), nil
 }
 
@@ -161,6 +165,26 @@ func TestSaveTemplateSnapshotRejectsInvalidTarget(t *testing.T) {
 	}
 	if rec.Code != http.StatusBadRequest || store.savedID != "" {
 		t.Fatalf("status=%d saved ID=%q", rec.Code, store.savedID)
+	}
+}
+
+func TestLoadTemplateSnapshotAuthenticatesRuntimeAndLoadsTemplateID(t *testing.T) {
+	store := &recordingSessionStateStore{}
+	controller := NewProvisionerController(routedProvisionerManagerStub{}, nil, nil, nil, store)
+	e := echo.New()
+	req := httptest.NewRequest(http.MethodGet, "/internal/session-state/session-a?snapshot_id=tpl_snapshot_1", nil)
+	req.Header.Set(echo.HeaderAuthorization, "Bearer session-a-token")
+	rec := httptest.NewRecorder()
+	ctx := e.NewContext(req, rec)
+	ctx.SetPath("/internal/session-state/:sessionId")
+	ctx.SetParamNames("sessionId")
+	ctx.SetParamValues("session-a")
+
+	if err := controller.LoadSessionState(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Code != http.StatusOK || store.loadedID != "tpl_snapshot_1" {
+		t.Fatalf("status=%d loaded ID=%q", rec.Code, store.loadedID)
 	}
 }
 

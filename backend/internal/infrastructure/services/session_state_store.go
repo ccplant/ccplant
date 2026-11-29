@@ -81,6 +81,54 @@ func (s routedSessionStateStore) Delete(ctx context.Context, id string) error {
 	return deleter.Delete(ctx, id)
 }
 
+func (s routedSessionStateStore) multipart(id string) (MultipartSessionStateStore, error) {
+	store, ok := s.store(id).(MultipartSessionStateStore)
+	if !ok {
+		return nil, fmt.Errorf("direct session state transfer is unavailable")
+	}
+	return store, nil
+}
+
+func (s routedSessionStateStore) BeginMultipart(ctx context.Context, id string) (string, int64, error) {
+	store, err := s.multipart(id)
+	if err != nil {
+		return "", 0, err
+	}
+	return store.BeginMultipart(ctx, id)
+}
+
+func (s routedSessionStateStore) PresignPart(ctx context.Context, id, uploadID string, number int32) (string, error) {
+	store, err := s.multipart(id)
+	if err != nil {
+		return "", err
+	}
+	return store.PresignPart(ctx, id, uploadID, number)
+}
+
+func (s routedSessionStateStore) CompleteMultipart(ctx context.Context, id, uploadID string, parts []MultipartPart) error {
+	store, err := s.multipart(id)
+	if err != nil {
+		return err
+	}
+	return store.CompleteMultipart(ctx, id, uploadID, parts)
+}
+
+func (s routedSessionStateStore) AbortMultipart(ctx context.Context, id, uploadID string) error {
+	store, err := s.multipart(id)
+	if err != nil {
+		return err
+	}
+	return store.AbortMultipart(ctx, id, uploadID)
+}
+
+func (s routedSessionStateStore) PresignDownload(ctx context.Context, id string) (string, error) {
+	store, err := s.multipart(id)
+	if err != nil {
+		return "", err
+	}
+	return store.PresignDownload(ctx, id)
+}
+
 func (podVolumeSessionStateStore) Save(context.Context, string, io.Reader) error {
 	return fmt.Errorf("volume session state is owned by the session pod")
 }
