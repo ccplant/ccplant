@@ -105,7 +105,7 @@ scenarios:
     parameters:
       live_session: true
       pool: ""
-      agent_type: codex-acp
+      agent_type: pi
   - id: api.session.schedule-suspend-resume
     category: session
     description: 再利用スケジュールのセッションを停止し同じセッションとして再開できる

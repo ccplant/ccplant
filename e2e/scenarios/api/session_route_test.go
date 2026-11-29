@@ -30,7 +30,7 @@ func TestSessionRouteStateMachine(t *testing.T) {
 		"scope": "user",
 		"tags":  map[string]string{"e2e_run": tag},
 		"params": map[string]any{
-			"pool": pool, "agent_type": envOrDefault("E2E_PARAM_AGENT_TYPE", "codex-acp"),
+			"pool": pool, "agent_type": envOrDefault("E2E_PARAM_AGENT_TYPE", "pi"),
 			"docker": map[string]any{"enabled": false},
 		},
 	}, &started, http.StatusOK, http.StatusCreated, http.StatusAccepted)
@@ -49,7 +49,7 @@ func TestSessionRouteStateMachine(t *testing.T) {
 	})
 
 	waitForSessionStatus(t, c, tag, started.SessionID, 4*time.Minute, "active")
-	request(t, c, http.MethodGet, proxyPath+"/messages", nil, nil, http.StatusOK)
+	requireReadyRouteRuntime(t, c, proxyPath)
 	suspendSession(t, c, started.SessionID, time.Minute)
 	var status struct{ Status string }
 	request(t, c, http.MethodGet, proxyPath+"/status", nil, &status, http.StatusOK)
@@ -67,7 +67,7 @@ func TestSessionRouteStateMachine(t *testing.T) {
 		t.Fatalf("ordinary request did not stop at the resume boundary: %+v", resume.Error)
 	}
 	waitForSessionStatus(t, c, tag, started.SessionID, 3*time.Minute, "active")
-	request(t, c, http.MethodGet, proxyPath+"/messages", nil, nil, http.StatusOK)
+	requireReadyRouteRuntime(t, c, proxyPath)
 	requirePublicRoute(t, c, tag, started.SessionID)
 
 	request(t, c, http.MethodDelete, sessionPath, nil, nil, http.StatusOK, http.StatusAccepted, http.StatusNoContent)
@@ -82,6 +82,19 @@ func TestSessionRouteStateMachine(t *testing.T) {
 		request(t, c, http.MethodGet, proxyPath+"/status", nil, nil, http.StatusNotFound)
 		requirePublicRoute(t, c, tag, "")
 		time.Sleep(2 * time.Second)
+	}
+}
+
+func requireReadyRouteRuntime(t *testing.T, c *apitest.Client, proxyPath string) {
+	t.Helper()
+	var health struct {
+		Status string `json:"status"`
+	}
+	// Check immediately after active appears in search. A manager heartbeat
+	// must not publish readiness while the direct runtime still cannot answer.
+	request(t, c, http.MethodGet, proxyPath+"/status", nil, &health, http.StatusOK)
+	if health.Status != "stable" && health.Status != "active" {
+		t.Fatalf("active public route did not reach a ready runtime: status=%q", health.Status)
 	}
 }
 
