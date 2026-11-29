@@ -22,4 +22,4 @@ The runner checks early publication, delayed create, missing agent start fence, 
 
 ## Synchronization
 
-Last synchronized against implementation commit `f16444e6d3b1e98437b9b2974750e6a3491f3ec9`. Compare the transitions with the implementation and rerun the verifier before advancing the synchronization commit.
+Last synchronized against implementation commit `3f727965df1eaad595ede5a494dcbb608006a345`. Compare the transitions with the implementation and rerun the verifier before advancing the synchronization commit.
