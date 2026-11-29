@@ -30,7 +30,7 @@
 | SM-08 | Native session | `starting/provisioning`, `running`, `terminating`, `stopped`, `error` | P1 | 実装済み (`verification/native_session`) |
 | SM-09 | Schedule | `active`, `paused`, `completed` と pending execution | P1 | 実装済み (`verification/schedule`) |
 | SM-10 | Codex/Antigravity 認証試行 | `starting`, `waiting_for_user`, `authorized`, `denied`, `failed`, `cancelled` | P1 | 実装済み（[形式検証](../verification/auth_attempt)、専用E2E） |
-| SM-11 | Session secret | `registered`, `authorized`, `consumed`, `expired/deleted` | P1 | 未着手 |
+| SM-11 | Session secret | `registered`, `authorized`, `consumed`, `expired/deleted` | P1 | 実装済み (`verification/session_secret`) |
 | SM-12 | Storage | `pending`, `ready`, `deleting`, `error` | P1 | 未着手 |
 | SM-13 | Session context template | `preparing`, `ready` | P1 | 未着手 |
 | SM-14 | Notification | `pending`, `delivered`, `failed`, `clicked` | P1 | 未着手 |
@@ -167,10 +167,9 @@
 - 実装: `backend/internal/interfaces/controllers/session_secret_controller.go`
 - 暗黙状態: `registered -> authorized -> consumed`、または `expired/deleted`
 - 状態表現: Secret の存在、ラベル、認可情報、消費処理。
-- 検証候補:
-  - secret value は最大1回だけ返される。
-  - session/profile の認可範囲外から取得できない。
-  - consume と reauthorize/delete の競合でも値が再公開されない。
+- 不変条件: secret value の公開回数は人間による認可回数を超えず、期限切れでは公開せず、削除済みは復活しない。
+- 排他: Kubernetes resource version の compare-and-swap が、同じ認可に対する競合 consume の成功を1件に限定する。
+- 検証: [TLC と変異検査](../verification/session_secret)、認可境界の既存検証 `verification/session_secret_authorization`、専用 E2E `api.session.secret-state-machine`。
 
 ## SM-12: Storage
 

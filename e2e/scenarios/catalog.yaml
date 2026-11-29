@@ -86,12 +86,12 @@ scenarios:
     test: TestProvisionRequestStateMachine
     timeout: 3m
     capabilities: [session-manager-private-api, kubernetes-provision-request-fixture]
-  - id: api.session.consume-secret
+  - id: api.session.secret-state-machine
     category: session
-    description: Fly poolのセッションが登録済み一時秘匿情報をローカルUnix socket経由で1回取得できる
+    description: 一時秘匿情報が認可ごとに1回だけ取得でき、再認可後だけ再取得できることを確認する
     kind: go-test
     package: ./scenarios/api
-    test: TestConsumeSecret
+    test: TestSessionSecretStateMachine
     timeout: 6m
     capabilities: [external-session-manager]
     parameters:
