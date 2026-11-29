@@ -103,9 +103,6 @@ func (c *SessionController) TemplateizeSession(ctx echo.Context) error {
 		}
 	}()
 	if tunneledSnapshot {
-		if err := c.checkpointTunneledRuntimeSnapshot(ctx.Request().Context(), remoteRoute, templateID); err != nil {
-			return echo.NewHTTPError(http.StatusServiceUnavailable, "failed to checkpoint session").SetInternal(err)
-		}
 		if err := c.manageTunneledContextSnapshot(ctx.Request().Context(), remoteRoute, templateID, http.MethodPost); err != nil {
 			return echo.NewHTTPError(http.StatusServiceUnavailable, "failed to preserve template snapshot").SetInternal(err)
 		}
@@ -379,9 +376,6 @@ func (c *SessionController) manageTunneledContextSnapshot(ctx context.Context, r
 	req, err := http.NewRequestWithContext(ctx, method, target, nil)
 	if err != nil {
 		return err
-	}
-	if method == http.MethodPost {
-		req.Header.Set("X-CCPlant-Template-Snapshot-Ready", "1")
 	}
 	resp, err := c.esmControlTunnel.Do(ctx, route.ManagerID, route.SessionID, route.RemoteSessionID, req)
 	if err != nil {
