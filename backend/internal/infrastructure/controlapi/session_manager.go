@@ -55,11 +55,12 @@ type sessionInfo struct {
 }
 
 type ScheduleJob struct {
-	ScheduleID     string                `json:"schedule_id"`
-	ExecutionID    string                `json:"execution_id"`
-	SessionID      string                `json:"session_id"`
-	ExecutionToken string                `json:"execution_token"`
-	StartRequest   entities.StartRequest `json:"start_request"`
+	LeaseExpiresUnix int64                 `json:"lease_expires_unix"`
+	ScheduleID       string                `json:"schedule_id"`
+	ExecutionID      string                `json:"execution_id"`
+	SessionID        string                `json:"session_id"`
+	ExecutionToken   string                `json:"execution_token"`
+	StartRequest     entities.StartRequest `json:"start_request"`
 }
 
 func (m *SessionManager) ClaimDueSchedules(ctx context.Context) ([]ScheduleJob, error) {
@@ -133,7 +134,7 @@ func (m *SessionManager) startSessionResponse(ctx context.Context, apiURL string
 }
 
 func (m *SessionManager) FinalizeSchedule(ctx context.Context, job ScheduleJob, status, sessionID, message string, sessionReused bool) error {
-	return m.do(ctx, http.MethodPost, "/internal/worker/schedules/"+url.PathEscape(job.ScheduleID)+"/finalize", map[string]any{"execution_id": job.ExecutionID, "session_id": sessionID, "status": status, "error": message, "session_reused": sessionReused}, nil)
+	return m.do(ctx, http.MethodPost, "/internal/worker/schedules/"+url.PathEscape(job.ScheduleID)+"/finalize", map[string]any{"lease_expires_unix": job.LeaseExpiresUnix, "execution_id": job.ExecutionID, "session_id": sessionID, "status": status, "error": message, "session_reused": sessionReused}, nil)
 }
 
 func NewSessionManager(baseURL, token string) *SessionManager {

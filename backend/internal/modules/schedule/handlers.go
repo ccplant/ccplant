@@ -1,6 +1,7 @@
 package schedule
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	sessionuc "github.com/takutakahashi/agentapi-proxy/internal/usecases/session"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 )
 
 // Handlers handles schedule management endpoints
@@ -461,6 +463,9 @@ func (h *Handlers) UpdateSchedule(c echo.Context) error {
 	}
 
 	if err := h.manager.Update(c.Request().Context(), schedule); err != nil {
+		if errors.Is(err, ErrExecutionUnavailable) || apierrors.IsConflict(err) {
+			return echo.NewHTTPError(http.StatusConflict, "Schedule changed or the requested transition is unavailable")
+		}
 		log.Printf("Failed to update schedule %s: %v", id, err)
 		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to update schedule")
 	}
@@ -542,8 +547,16 @@ func (h *Handlers) TriggerSchedule(c echo.Context) error {
 	// For the Teams field we prefer the live auth context (most up-to-date team
 	// memberships), falling back to the memberships captured at schedule creation time.
 	scheduleScope := schedule.GetScope() // Use GetScope() to handle default value
-	sessionID := h.ids.New()
 	executedAt := h.clock.Now()
+	ctx := c.Request().Context()
+	if err := h.manager.BeginManualExecution(ctx, schedule, executedAt); err != nil {
+		if errors.Is(err, ErrExecutionUnavailable) || apierrors.IsConflict(err) {
+			return echo.NewHTTPError(http.StatusConflict, "Schedule is not available for execution")
+		}
+		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to reserve schedule execution")
+	}
+	pending := schedule.PendingExecution
+	sessionID := pending.SessionID
 
 	// Resolve user teams: prefer live auth context, fall back to saved UserTeams
 	var userTeams []string
@@ -624,7 +637,9 @@ func (h *Handlers) TriggerSchedule(c echo.Context) error {
 			Status:     "failed",
 			Error:      err.Error(),
 		}
-		_ = h.manager.RecordExecution(c.Request().Context(), id, record)
+		if err := h.manager.FinalizeClaim(ctx, id, pending.ExecutionID, pending.ExpiresAt.Unix(), record); err != nil {
+			log.Printf("Failed to finalize schedule %s: %v", id, err)
+		}
 
 		return c.JSON(http.StatusServiceUnavailable, map[string]interface{}{
 			"message": "Failed to create session: " + err.Error(),
@@ -638,7 +653,7 @@ func (h *Handlers) TriggerSchedule(c echo.Context) error {
 		Status:        "success",
 		SessionReused: result.SessionReused,
 	}
-	if err := h.manager.RecordExecution(c.Request().Context(), id, record); err != nil {
+	if err := h.manager.FinalizeClaim(ctx, id, pending.ExecutionID, pending.ExpiresAt.Unix(), record); err != nil {
 		log.Printf("Failed to record execution for schedule %s: %v", id, err)
 	}
 

@@ -20,6 +20,8 @@ const (
 
 // Schedule represents a scheduled session configuration
 type Schedule struct {
+	resourceVersion string
+
 	// ID is the unique identifier for the schedule
 	ID string `json:"id"`
 	// Name is a human-readable name for the schedule
@@ -72,11 +74,18 @@ type Schedule struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
+// ExecutionLeaseDuration is the time allowed before a claim can be recovered.
+const ExecutionLeaseDuration = 5 * time.Minute
+
 type PendingExecution struct {
-	ExecutionID string    `json:"execution_id"`
-	SessionID   string    `json:"session_id"`
-	ClaimedAt   time.Time `json:"claimed_at"`
-	ExpiresAt   time.Time `json:"expires_at"`
+	// AwaitingStart is consumed durably before dispatch. Legacy claims lack
+	// this field and may already have dispatched.
+	Manual        bool      `json:"manual,omitempty"`
+	AwaitingStart bool      `json:"awaiting_start,omitempty"`
+	ExecutionID   string    `json:"execution_id"`
+	SessionID     string    `json:"session_id"`
+	ClaimedAt     time.Time `json:"claimed_at"`
+	ExpiresAt     time.Time `json:"expires_at"`
 }
 
 // SessionConfig contains session creation parameters

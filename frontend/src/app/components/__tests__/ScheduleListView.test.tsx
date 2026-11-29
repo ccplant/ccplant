@@ -48,7 +48,7 @@ afterEach(() => {
 })
 
 describe('ScheduleListView acceptance contract', () => {
-  it('lists, pauses, triggers, and deletes a schedule through the API client', async () => {
+  it('lists, pauses, resumes, triggers, and deletes a schedule through the API client', async () => {
     render(<ScheduleListView statusFilter={null} onScheduleEdit={vi.fn()} />)
 
     expect(await screen.findByText('Deterministic schedule')).toBeInTheDocument()
@@ -58,9 +58,17 @@ describe('ScheduleListView acceptance contract', () => {
     await waitFor(() => {
       expect(mocks.updateSchedule).toHaveBeenCalledWith('schedule-fixed', { status: 'paused' })
     })
-    expect(screen.getByRole('button', { name: '再開' })).toBeInTheDocument()
+    const trigger = screen.getByRole('button', { name: '今すぐ実行' })
+    expect(trigger).toBeDisabled()
+    fireEvent.click(trigger)
+    expect(mocks.triggerSchedule).not.toHaveBeenCalled()
 
-    fireEvent.click(screen.getByRole('button', { name: '今すぐ実行' }))
+    mocks.updateSchedule.mockResolvedValueOnce(schedule)
+    fireEvent.click(screen.getByRole('button', { name: '再開' }))
+    await waitFor(() => expect(trigger).toBeEnabled())
+    expect(mocks.updateSchedule).toHaveBeenLastCalledWith('schedule-fixed', { status: 'active' })
+
+    fireEvent.click(trigger)
     await waitFor(() => {
       expect(mocks.triggerSchedule).toHaveBeenCalledWith('schedule-fixed')
       expect(window.alert).toHaveBeenCalledWith(

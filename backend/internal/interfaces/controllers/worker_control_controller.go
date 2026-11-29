@@ -119,11 +119,12 @@ func (wc *WorkerControlController) Authenticate(next echo.HandlerFunc) echo.Hand
 }
 
 type scheduleJob struct {
-	ScheduleID     string                `json:"schedule_id"`
-	ExecutionID    string                `json:"execution_id"`
-	SessionID      string                `json:"session_id"`
-	ExecutionToken string                `json:"execution_token"`
-	StartRequest   entities.StartRequest `json:"start_request"`
+	LeaseExpiresUnix int64                 `json:"lease_expires_unix"`
+	ScheduleID       string                `json:"schedule_id"`
+	ExecutionID      string                `json:"execution_id"`
+	SessionID        string                `json:"session_id"`
+	ExecutionToken   string                `json:"execution_token"`
+	StartRequest     entities.StartRequest `json:"start_request"`
 }
 
 func (wc *WorkerControlController) ClaimDueSchedules(c echo.Context) error {
@@ -136,7 +137,7 @@ func (wc *WorkerControlController) ClaimDueSchedules(c echo.Context) error {
 	if wc.scheduleManager == nil {
 		return c.NoContent(http.StatusServiceUnavailable)
 	}
-	items, err := wc.scheduleManager.ClaimDueSchedules(c.Request().Context(), time.Now(), 5*time.Minute)
+	items, err := wc.scheduleManager.ClaimDueSchedules(c.Request().Context(), time.Now(), schedule.ExecutionLeaseDuration)
 	if err != nil {
 		return c.JSON(http.StatusBadGateway, map[string]string{"error": err.Error()})
 	}
@@ -152,7 +153,7 @@ func (wc *WorkerControlController) ClaimDueSchedules(c echo.Context) error {
 		startRequest.ReuseMatchTags = tags
 		startRequest.ReuseMessage = item.SessionConfig.EffectiveReuseMessage()
 		startRequest.ReuseSession = item.SessionConfig.ReuseSession
-		jobs = append(jobs, scheduleJob{ScheduleID: item.ID, ExecutionID: claims.ExecutionID, SessionID: claims.SessionID, ExecutionToken: token, StartRequest: startRequest})
+		jobs = append(jobs, scheduleJob{LeaseExpiresUnix: claims.ExpiresAt, ScheduleID: item.ID, ExecutionID: claims.ExecutionID, SessionID: claims.SessionID, ExecutionToken: token, StartRequest: startRequest})
 	}
 	return c.JSON(http.StatusOK, map[string]any{"jobs": jobs})
 }
@@ -161,40 +162,28 @@ func (wc *WorkerControlController) FinalizeSchedule(c echo.Context) error {
 	if !wc.authorized(c) {
 		return c.NoContent(http.StatusUnauthorized)
 	}
+	if wc.scheduleManager == nil {
+		return c.NoContent(http.StatusServiceUnavailable)
+	}
 	var req struct {
-		ExecutionID   string `json:"execution_id"`
-		SessionID     string `json:"session_id"`
-		Status        string `json:"status"`
-		Error         string `json:"error"`
-		SessionReused bool   `json:"session_reused"`
+		LeaseExpiresUnix int64  `json:"lease_expires_unix"`
+		ExecutionID      string `json:"execution_id"`
+		SessionID        string `json:"session_id"`
+		Status           string `json:"status"`
+		Error            string `json:"error"`
+		SessionReused    bool   `json:"session_reused"`
 	}
 	if err := c.Bind(&req); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "invalid request")
 	}
-	if req.ExecutionID == "" || (req.Status != "success" && req.Status != "failed") {
-		return echo.NewHTTPError(http.StatusBadRequest, "execution_id and a valid status are required")
+	if req.ExecutionID == "" || req.LeaseExpiresUnix <= 0 || (req.Status != "success" && req.Status != "failed") {
+		return echo.NewHTTPError(http.StatusBadRequest, "execution_id, lease_expires_unix, and a valid status are required")
 	}
 	if req.Status == "success" && req.SessionID == "" {
 		return echo.NewHTTPError(http.StatusBadRequest, "session_id is required for successful execution")
 	}
-	item, err := wc.scheduleManager.Get(c.Request().Context(), c.Param("id"))
-	if err != nil {
-		return err
-	}
-	var next *time.Time
-	completed := item.IsOneTime() && req.Status == "success"
-	if item.IsOneTime() && !completed {
-		retryAt := time.Now().Add(time.Minute)
-		next = &retryAt
-	} else if !completed {
-		value, calcErr := schedule.CalculateNextExecution(item, time.Now())
-		if calcErr != nil {
-			return calcErr
-		}
-		next = value
-	}
 	record := schedule.ExecutionRecord{ExecutionID: req.ExecutionID, SessionID: req.SessionID, Status: req.Status, Error: req.Error, ExecutedAt: time.Now(), SessionReused: req.SessionReused}
-	if err := wc.scheduleManager.FinalizeClaim(c.Request().Context(), item.ID, req.ExecutionID, record, next, completed); err != nil {
+	if err := wc.scheduleManager.FinalizeClaim(c.Request().Context(), c.Param("id"), req.ExecutionID, req.LeaseExpiresUnix, record); err != nil {
 		return c.JSON(http.StatusConflict, map[string]string{"error": err.Error()})
 	}
 	return c.NoContent(http.StatusNoContent)

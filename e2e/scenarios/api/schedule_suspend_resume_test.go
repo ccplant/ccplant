@@ -45,7 +45,8 @@ func TestScheduleSuspendResume(t *testing.T) {
 	request(t, c, http.MethodPost, "/schedules", map[string]any{
 		"name":           name,
 		"scope":          "user",
-		"status":         "paused",
+		"status":         "active",
+		"cron_expr":      "0 0 1 1 *",
 		"scheduled_at":   "2099-01-01T00:00:00Z",
 		"timezone":       "UTC",
 		"session_config": sessionConfig,

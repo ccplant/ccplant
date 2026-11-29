@@ -108,7 +108,7 @@ func (m *KubernetesManager) Create(ctx context.Context, schedule *Schedule) erro
 	schedule.CreatedAt = now
 	schedule.UpdatedAt = now
 
-	if err := m.saveSchedule(ctx, schedule); err != nil {
+	if err := m.saveSchedule(ctx, schedule, false); err != nil {
 		return fmt.Errorf("failed to save schedule: %w", err)
 	}
 
@@ -177,23 +177,38 @@ func (m *KubernetesManager) Update(ctx context.Context, schedule *Schedule) erro
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	// Check if schedule exists
-	secretName := scheduleSecretName(schedule.ID)
-	_, err := m.client.CoreV1().Secrets(m.namespace).Get(ctx, secretName, metav1.GetOptions{})
+	current, err := m.loadSchedule(ctx, schedule.ID)
 	if err != nil {
-		if errors.IsNotFound(err) {
-			return ErrScheduleNotFound{ID: schedule.ID}
-		}
-		return fmt.Errorf("failed to get schedule: %w", err)
+		return err
+	}
+	if current.resourceVersion != schedule.resourceVersion {
+		return ErrExecutionUnavailable
+	}
+	if current.Status == ScheduleStatusCompleted && schedule.Status != ScheduleStatusCompleted {
+		return ErrExecutionUnavailable
+	}
+	if schedule.Status == ScheduleStatusCompleted {
+		schedule.NextExecutionAt = nil
+	}
+	if current.PendingExecution != nil && (current.CronExpr != schedule.CronExpr ||
+		!sameScheduledTime(current.ScheduledAt, schedule.ScheduledAt)) {
+		return ErrExecutionUnavailable
 	}
 
 	schedule.UpdatedAt = m.clock.Now()
 
-	if err := m.saveSchedule(ctx, schedule); err != nil {
+	if err := m.saveSchedule(ctx, schedule, true); err != nil {
 		return fmt.Errorf("failed to save schedule: %w", err)
 	}
 
 	return nil
+}
+
+func sameScheduledTime(a, b *time.Time) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Equal(*b)
 }
 
 // Delete removes a schedule by ID
@@ -252,6 +267,9 @@ func (m *KubernetesManager) claimSchedule(ctx context.Context, id string, now ti
 	for range 3 {
 		secret, err := m.client.CoreV1().Secrets(m.namespace).Get(ctx, secretName, metav1.GetOptions{})
 		if err != nil {
+			if errors.IsNotFound(err) {
+				return nil, false, nil
+			}
 			return nil, false, fmt.Errorf("failed to load schedule for claim: %w", err)
 		}
 		data, ok := secret.Data[SecretKeySchedule]
@@ -265,14 +283,15 @@ func (m *KubernetesManager) claimSchedule(ctx context.Context, id string, now ti
 		if teamID := secret.Annotations[AnnotationScheduleTeamID]; teamID != "" {
 			item.TeamID = teamID
 		}
-		if !item.IsDue(now) || (item.PendingExecution != nil && item.PendingExecution.ExpiresAt.After(now)) {
+		if item.Status != ScheduleStatusActive || (item.PendingExecution == nil && !item.IsDue(now)) ||
+			(item.PendingExecution != nil && item.PendingExecution.ExpiresAt.After(now)) {
 			return nil, false, nil
 		}
 		if item.PendingExecution == nil {
-			item.PendingExecution = &PendingExecution{ExecutionID: m.ids.New(), SessionID: m.ids.New()}
+			item.PendingExecution = &PendingExecution{ExecutionID: m.ids.New(), SessionID: m.ids.New(), AwaitingStart: true}
 		}
-		// An expired claim keeps its stable IDs. If session creation succeeded but
-		// finalize was interrupted, retrying /start remains idempotent.
+		// Reclaim the same execution. BeginClaim permits dispatch only if
+		// the prior holder never consumed its start permission.
 		item.PendingExecution.ClaimedAt = now
 		item.PendingExecution.ExpiresAt = now.Add(lease)
 		item.UpdatedAt = now
@@ -290,29 +309,93 @@ func (m *KubernetesManager) claimSchedule(ctx context.Context, id string, now ti
 	return nil, false, fmt.Errorf("failed to claim schedule %s after concurrent updates", id)
 }
 
-func (m *KubernetesManager) FinalizeClaim(ctx context.Context, id, executionID string, record ExecutionRecord, nextAt *time.Time, completed bool) error {
+// BeginManualExecution reserves and consumes start permission in one write.
+func (m *KubernetesManager) BeginManualExecution(ctx context.Context, item *Schedule, now time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if item.Status != ScheduleStatusActive || item.PendingExecution != nil {
+		return ErrExecutionUnavailable
+	}
+	item.PendingExecution = &PendingExecution{
+		ExecutionID: m.ids.New(), SessionID: m.ids.New(),
+		ClaimedAt: now, ExpiresAt: now.Add(ExecutionLeaseDuration), Manual: true,
+	}
+	item.UpdatedAt = now
+	return m.saveSchedule(ctx, item, true)
+}
+
+// BeginClaim consumes the permission to create or reuse a session before either
+// side effect. An interrupted dispatch may be reconciled, but never repeated.
+func (m *KubernetesManager) BeginClaim(ctx context.Context, id, executionID, sessionID string, expiresUnix int64) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	item, err := m.loadSchedule(ctx, id)
 	if err != nil {
 		return err
 	}
-	if item.LastExecution != nil && item.LastExecution.ExecutionID == executionID {
-		return nil
+	pending := item.PendingExecution
+	if item.Status != ScheduleStatusActive || pending == nil || !pending.AwaitingStart ||
+		pending.ExecutionID != executionID || pending.SessionID != sessionID ||
+		pending.ExpiresAt.Unix() != expiresUnix || !pending.ExpiresAt.After(m.clock.Now()) {
+		return ErrExecutionUnavailable
 	}
-	if item.PendingExecution == nil || item.PendingExecution.ExecutionID != executionID {
-		return fmt.Errorf("schedule execution claim does not match")
-	}
-	record.ExecutionID = executionID
-	recordExecution(item, record)
-	item.ExecutionCount++
-	item.PendingExecution = nil
-	item.NextExecutionAt = nextAt
-	if completed {
-		item.Status = ScheduleStatusCompleted
-	}
+	pending.AwaitingStart = false
 	item.UpdatedAt = m.clock.Now()
-	return m.saveSchedule(ctx, item)
+	return m.saveSchedule(ctx, item, true)
+}
+
+func (m *KubernetesManager) FinalizeClaim(ctx context.Context, id, executionID string, expiresUnix int64, record ExecutionRecord) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for range 3 {
+		item, err := m.loadSchedule(ctx, id)
+		if err != nil {
+			return err
+		}
+		if item.LastExecution != nil && item.LastExecution.ExecutionID == executionID {
+			return nil
+		}
+		if item.PendingExecution == nil || item.PendingExecution.ExecutionID != executionID ||
+			item.PendingExecution.ExpiresAt.Unix() != expiresUnix {
+			return ErrExecutionUnavailable
+		}
+		if item.PendingExecution.AwaitingStart && (record.Status == "success" || item.Status != ScheduleStatusActive) {
+			return ErrExecutionUnavailable
+		}
+		// Once admitted, even a failed result can represent a lost response
+		// after creating a session or delivering a message.
+		terminal := item.IsOneTime() && !item.PendingExecution.AwaitingStart
+		nextAt := item.NextExecutionAt
+		if !item.PendingExecution.Manual && !terminal {
+			now := m.clock.Now()
+			if item.IsOneTime() {
+				retryAt := now.Add(time.Minute)
+				nextAt = &retryAt
+			} else {
+				nextAt, err = CalculateNextExecution(item, now)
+				if err != nil {
+					fallback := now.Add(time.Hour)
+					nextAt = &fallback
+				}
+			}
+		}
+		record.ExecutionID = executionID
+		recordExecution(item, record)
+		item.ExecutionCount++
+		item.PendingExecution = nil
+		item.NextExecutionAt = nextAt
+		if terminal {
+			item.Status = ScheduleStatusCompleted
+		}
+		if item.Status == ScheduleStatusCompleted {
+			item.NextExecutionAt = nil
+		}
+		item.UpdatedAt = m.clock.Now()
+		if err := m.saveSchedule(ctx, item, true); !errors.IsConflict(err) {
+			return err
+		}
+	}
+	return ErrExecutionUnavailable
 }
 
 // RecordExecution records an execution attempt
@@ -329,7 +412,7 @@ func (m *KubernetesManager) RecordExecution(ctx context.Context, id string, reco
 	schedule.ExecutionCount++
 	schedule.UpdatedAt = m.clock.Now()
 
-	if err := m.saveSchedule(ctx, schedule); err != nil {
+	if err := m.saveSchedule(ctx, schedule, true); err != nil {
 		return fmt.Errorf("failed to save schedule: %w", err)
 	}
 
@@ -367,7 +450,7 @@ func (m *KubernetesManager) UpdateNextExecution(ctx context.Context, id string, 
 	schedule.NextExecutionAt = &nextAt
 	schedule.UpdatedAt = m.clock.Now()
 
-	if err := m.saveSchedule(ctx, schedule); err != nil {
+	if err := m.saveSchedule(ctx, schedule, true); err != nil {
 		return fmt.Errorf("failed to save schedule: %w", err)
 	}
 
@@ -395,6 +478,10 @@ func (m *KubernetesManager) loadSchedule(ctx context.Context, id string) (*Sched
 		return nil, fmt.Errorf("failed to unmarshal schedule: %w", err)
 	}
 
+	schedule.resourceVersion = secret.ResourceVersion
+	if teamID := secret.Annotations[AnnotationScheduleTeamID]; teamID != "" {
+		schedule.TeamID = teamID
+	}
 	return &schedule, nil
 }
 
@@ -438,7 +525,7 @@ func (m *KubernetesManager) loadAllSchedules(ctx context.Context) ([]*Schedule, 
 }
 
 // saveSchedule saves a schedule to its own Kubernetes Secret
-func (m *KubernetesManager) saveSchedule(ctx context.Context, schedule *Schedule) error {
+func (m *KubernetesManager) saveSchedule(ctx context.Context, schedule *Schedule, update bool) error {
 	data, err := json.Marshal(schedule)
 	if err != nil {
 		return fmt.Errorf("failed to marshal schedule: %w", err)
@@ -461,10 +548,11 @@ func (m *KubernetesManager) saveSchedule(ctx context.Context, schedule *Schedule
 
 	secret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:        secretName,
-			Namespace:   m.namespace,
-			Labels:      labels,
-			Annotations: annotations,
+			Name:            secretName,
+			ResourceVersion: schedule.resourceVersion,
+			Namespace:       m.namespace,
+			Labels:          labels,
+			Annotations:     annotations,
 		},
 		Type: corev1.SecretTypeOpaque,
 		Data: map[string][]byte{
@@ -472,30 +560,12 @@ func (m *KubernetesManager) saveSchedule(ctx context.Context, schedule *Schedule
 		},
 	}
 
-	// Try to create first
-	_, err = m.client.CoreV1().Secrets(m.namespace).Create(ctx, secret, metav1.CreateOptions{})
-	if err != nil {
-		if errors.IsAlreadyExists(err) {
-			existing, getErr := m.client.CoreV1().Secrets(m.namespace).Get(ctx, secretName, metav1.GetOptions{})
-			if getErr != nil {
-				return fmt.Errorf("failed to get existing secret: %w", getErr)
-			}
-
-			existing.Data[SecretKeySchedule] = data
-			// Ensure labels and annotations are set
-			existing.Labels = labels
-			existing.Annotations = annotations
-
-			_, err = m.client.CoreV1().Secrets(m.namespace).Update(ctx, existing, metav1.UpdateOptions{})
-			if err != nil {
-				return fmt.Errorf("failed to update schedule secret: %w", err)
-			}
-			return nil
-		}
-		return fmt.Errorf("failed to create schedule secret: %w", err)
+	if update {
+		_, err = m.client.CoreV1().Secrets(m.namespace).Update(ctx, secret, metav1.UpdateOptions{})
+	} else {
+		_, err = m.client.CoreV1().Secrets(m.namespace).Create(ctx, secret, metav1.CreateOptions{})
 	}
-
-	return nil
+	return err
 }
 
 // deleteScheduleSecret deletes a schedule's Kubernetes Secret
@@ -569,7 +639,7 @@ func (m *KubernetesManager) MigrateFromLegacy(ctx context.Context) error {
 		}
 
 		// Migrate schedule to individual Secret
-		if err := m.saveSchedule(ctx, schedule); err != nil {
+		if err := m.saveSchedule(ctx, schedule, false); err != nil {
 			log.Printf("[SCHEDULE_MIGRATION] Failed to migrate schedule %s: %v, continuing", schedule.ID, err)
 			errorCount++
 			continue
