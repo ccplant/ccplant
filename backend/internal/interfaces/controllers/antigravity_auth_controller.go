@@ -14,7 +14,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
-	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/codexauth"
@@ -93,13 +92,13 @@ func (c *AntigravityAuthController) StartSSO(ctx echo.Context) error {
 	c.active.Store(credentialName, attempt.ID)
 	callbackURL, err := c.callbackURL()
 	if err != nil {
-		c.finishAttempt(attempt, codexauth.StatusFailed)
+		_ = c.finishAttempt(context.Background(), attempt, codexauth.StatusFailed)
 		return echo.NewHTTPError(http.StatusServiceUnavailable, err.Error())
 	}
 	subject := deviceAuthSubject(user, req)
 	workload := codexauth.WorkloadRequest{AttemptID: attempt.ID, CallbackURL: callbackURL, Token: token, ExpiresAt: attempt.ExpiresAt, SubjectType: string(subject.Type), SubjectID: subject.ID, ManagerID: strings.TrimSpace(req.ManagerID), Provider: "antigravity"}
 	if err := c.launcher.StartCodexDeviceAuth(ctx.Request().Context(), workload); err != nil {
-		c.finishAttempt(attempt, codexauth.StatusFailed)
+		_ = c.finishAttempt(context.Background(), attempt, codexauth.StatusFailed)
 		return echo.NewHTTPError(http.StatusServiceUnavailable, fmt.Sprintf("Failed to start Antigravity authentication: %v", err))
 	}
 	return ctx.JSON(http.StatusAccepted, antigravityResponse(attempt))
@@ -114,7 +113,7 @@ func (c *AntigravityAuthController) GetAttempt(ctx echo.Context) error {
 	if !ok || attempt.UserID != string(user.ID()) {
 		return echo.NewHTTPError(http.StatusNotFound, "Antigravity authentication attempt not found")
 	}
-	c.expireAttempt(attempt)
+	attempt = c.expireAttempt(ctx.Request().Context(), attempt)
 	return ctx.JSON(http.StatusOK, antigravityResponse(attempt))
 }
 
@@ -131,18 +130,15 @@ func (c *AntigravityAuthController) SubmitInput(ctx echo.Context) error {
 	if err := bindLimitedJSON(ctx, &request); err != nil || strings.TrimSpace(request.Input) == "" || len(request.Input) > 8192 {
 		return echo.NewHTTPError(http.StatusBadRequest, "Input is required")
 	}
-	attempt.mu.Lock()
-	if attempt.Status != codexauth.StatusWaitingForUser {
-		attempt.mu.Unlock()
-		return ctx.NoContent(http.StatusConflict)
-	}
-	attempt.Input = strings.TrimSpace(request.Input)
-	attempt.InputVersion++
-	attempt.mu.Unlock()
-	if err := c.persistAttempt(ctx.Request().Context(), attempt); err != nil {
-		return echo.NewHTTPError(http.StatusServiceUnavailable, "Failed to submit authentication input")
-	}
-	return ctx.NoContent(http.StatusNoContent)
+	_, err := c.mutateAttempt(ctx.Request().Context(), attempt, func(current *codexauth.Attempt) error {
+		if current.Finalizing || current.Status != codexauth.StatusWaitingForUser || !time.Now().Before(current.ExpiresAt) {
+			return codexauth.ErrAttemptConflict
+		}
+		current.Input = strings.TrimSpace(request.Input)
+		current.InputVersion++
+		return nil
+	})
+	return authTransitionResponse(ctx, err)
 }
 
 func (c *AntigravityAuthController) WorkerInput(ctx echo.Context) error {
@@ -151,6 +147,11 @@ func (c *AntigravityAuthController) WorkerInput(ctx echo.Context) error {
 		return ctx.NoContent(http.StatusUnauthorized)
 	}
 	attempt.mu.RLock()
+	if !matchesWorkerToken(ctx, attempt.TokenHash[:]) || attempt.Finalizing || !time.Now().Before(attempt.ExpiresAt) ||
+		(attempt.Status != codexauth.StatusStarting && attempt.Status != codexauth.StatusWaitingForUser) {
+		attempt.mu.RUnlock()
+		return ctx.NoContent(http.StatusConflict)
+	}
 	response := antigravityAuthInputResponse{Input: attempt.Input, Version: attempt.InputVersion}
 	attempt.mu.RUnlock()
 	return ctx.JSON(http.StatusOK, response)
@@ -165,18 +166,7 @@ func (c *AntigravityAuthController) ReportChallenge(ctx echo.Context) error {
 	if err := bindLimitedJSON(ctx, &challenge); err != nil || !validAntigravityAuthURI(challenge.VerificationURI) || len(challenge.Transcript) > 16<<10 {
 		return echo.NewHTTPError(http.StatusBadRequest, "Invalid Antigravity authentication challenge")
 	}
-	attempt.mu.Lock()
-	if (attempt.Status != codexauth.StatusStarting && attempt.Status != codexauth.StatusWaitingForUser) || time.Now().After(attempt.ExpiresAt) {
-		attempt.mu.Unlock()
-		return ctx.NoContent(http.StatusConflict)
-	}
-	attempt.Challenge = challenge
-	attempt.Status = codexauth.StatusWaitingForUser
-	attempt.mu.Unlock()
-	if err := c.persistAttempt(ctx.Request().Context(), attempt); err != nil {
-		return echo.NewHTTPError(http.StatusServiceUnavailable, "Failed to persist Antigravity authentication challenge")
-	}
-	return ctx.NoContent(http.StatusNoContent)
+	return c.recordChallenge(ctx, attempt, challenge, true)
 }
 
 func (c *AntigravityAuthController) ReportResult(ctx echo.Context) error {
@@ -188,35 +178,20 @@ func (c *AntigravityAuthController) ReportResult(ctx echo.Context) error {
 	if err := bindAntigravityResultJSON(ctx, &result); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "Invalid Antigravity authentication result")
 	}
-	if result.Status != codexauth.StatusAuthorized {
-		if result.Status != codexauth.StatusDenied {
-			result.Status = codexauth.StatusFailed
-		}
-		c.finishAttemptWithError(attempt, result.Status, result.ErrorCode, result.ErrorMessage)
-		log.Printf("[ANTIGRAVITY_AUTH] Attempt %s finished with status=%s error_code=%q error=%q", attempt.ID, result.Status, result.ErrorCode, result.ErrorMessage)
-		if result.Status == codexauth.StatusFailed {
-			time.AfterFunc(failedAntigravityWorkloadRetention, func() {
-				if err := c.launcher.CancelCodexDeviceAuth(context.Background(), attempt.ID); err != nil {
-					log.Printf("[ANTIGRAVITY_AUTH] Failed to clean retained workload for attempt %s: %v", attempt.ID, err)
-				}
-			})
-		} else {
-			go func() { _ = c.launcher.CancelCodexDeviceAuth(context.Background(), attempt.ID) }()
-		}
-		return ctx.NoContent(http.StatusNoContent)
-	}
-	if len(result.AuthJSON) == 0 || len(result.AuthJSON) > maxAntigravityAuthBundleBytes || !validAntigravityBundle(result.AuthJSON) {
+	if result.Status == codexauth.StatusAuthorized &&
+		(len(result.AuthJSON) == 0 || len(result.AuthJSON) > maxAntigravityAuthBundleBytes || !validAntigravityBundle(result.AuthJSON)) {
 		return echo.NewHTTPError(http.StatusBadRequest, "Invalid Antigravity authentication bundle")
 	}
-	creds := entities.NewCredentials(attempt.CredentialName, json.RawMessage(result.AuthJSON))
-	creds.SetFileType(sessionsettings.FileTypeAntigravityAuth)
-	if err := c.repo.Save(ctx.Request().Context(), creds); err != nil {
-		return echo.NewHTTPError(http.StatusServiceUnavailable, "Failed to save Antigravity credentials")
+	status, err := c.recordResult(ctx, attempt, result, sessionsettings.FileTypeAntigravityAuth)
+	if err == nil {
+		delay := time.Duration(0)
+		if status == codexauth.StatusFailed {
+			delay = failedAntigravityWorkloadRetention
+		}
+		c.cleanupWorkload(attempt.ID, delay)
+		log.Printf("[ANTIGRAVITY_AUTH] Attempt %s finished with status=%s", attempt.ID, status)
 	}
-	c.finishAttempt(attempt, codexauth.StatusAuthorized)
-	log.Printf("[ANTIGRAVITY_AUTH] Attempt %s finished with status=%s", attempt.ID, codexauth.StatusAuthorized)
-	go func() { _ = c.launcher.CancelCodexDeviceAuth(context.Background(), attempt.ID) }()
-	return ctx.NoContent(http.StatusNoContent)
+	return authTransitionResponse(ctx, err)
 }
 
 func (c *AntigravityAuthController) callbackURL() (string, error) {

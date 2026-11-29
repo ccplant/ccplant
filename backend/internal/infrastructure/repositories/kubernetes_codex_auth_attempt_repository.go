@@ -77,26 +77,36 @@ func (r *KubernetesCodexAuthAttemptRepository) Get(ctx context.Context, id strin
 	return &attempt, nil
 }
 
-func (r *KubernetesCodexAuthAttemptRepository) Update(ctx context.Context, attempt *codexauth.Attempt) error {
+func (r *KubernetesCodexAuthAttemptRepository) Mutate(ctx context.Context, id string, transition func(*codexauth.Attempt) error) (*codexauth.Attempt, error) {
 	secrets := r.client.CoreV1().Secrets(r.namespace)
 	for i := 0; i < 5; i++ {
-		secret, err := secrets.Get(ctx, r.attemptName(attempt.ID), metav1.GetOptions{})
-		if err != nil {
-			return err
+		secret, err := secrets.Get(ctx, r.attemptName(id), metav1.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			return nil, codexauth.ErrAttemptNotFound
 		}
-		raw, err := json.Marshal(attempt)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		secret.Data = map[string][]byte{"attempt.json": raw}
+		var attempt codexauth.Attempt
+		if err := json.Unmarshal(secret.Data["attempt.json"], &attempt); err != nil {
+			return nil, err
+		}
+		if err := transition(&attempt); err != nil {
+			return &attempt, err
+		}
+		raw, err := json.Marshal(&attempt)
+		if err != nil {
+			return nil, err
+		}
+		secret.Data["attempt.json"] = raw
 		if _, err = secrets.Update(ctx, secret, metav1.UpdateOptions{}); err == nil {
-			return nil
+			return &attempt, nil
 		}
 		if !apierrors.IsConflict(err) {
-			return err
+			return nil, err
 		}
 	}
-	return fmt.Errorf("update device auth attempt: too many conflicts")
+	return nil, fmt.Errorf("update device auth attempt: too many conflicts")
 }
 
 func (r *KubernetesCodexAuthAttemptRepository) ActiveByCredential(ctx context.Context, name string) (*codexauth.Attempt, error) {
@@ -141,7 +151,13 @@ func (r *KubernetesCodexAuthAttemptRepository) Release(ctx context.Context, atte
 	if string(lock.Data["attempt_id"]) != attempt.ID {
 		return nil
 	}
-	return secrets.Delete(ctx, lock.Name, metav1.DeleteOptions{})
+	err = secrets.Delete(ctx, lock.Name, metav1.DeleteOptions{
+		Preconditions: &metav1.Preconditions{UID: &lock.UID, ResourceVersion: &lock.ResourceVersion},
+	})
+	if apierrors.IsNotFound(err) || apierrors.IsConflict(err) {
+		return nil
+	}
+	return err
 }
 
 func (r *KubernetesCodexAuthAttemptRepository) attemptName(id string) string {
