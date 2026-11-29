@@ -16,13 +16,15 @@ const (
 // SessionRoute holds routing information for proxying session requests to an external session manager (External Session Manager).
 // It also stores metadata used when listing ESM-created sessions.
 type SessionRoute struct {
-	SessionID        string // 親プロキシ's session ID (user-facing)
-	RemoteSessionID  string // External Session Manager's session ID
-	ManagerID        string // External Session Manager registration ID
-	HMACSecret       string // HMAC secret for authenticating requests to External Session Manager
-	Transport        string // direct_session_runtime, esm_control_tunnel, or direct_http
-	RuntimeTokenHash string // SHA-256 hash of the per-generation runtime bearer token
-	Generation       int64  // Fences stale Session Pods after replacement
+	// Revision binds an update to the stored snapshot. Nil identifies a new route.
+	Revision         *SessionRouteRevision `json:"-"`
+	SessionID        string                // 親プロキシ's session ID (user-facing)
+	RemoteSessionID  string                // External Session Manager's session ID
+	ManagerID        string                // External Session Manager registration ID
+	HMACSecret       string                // HMAC secret for authenticating requests to External Session Manager
+	Transport        string                // direct_session_runtime, esm_control_tunnel, or direct_http
+	RuntimeTokenHash string                // SHA-256 hash of the per-generation runtime bearer token
+	Generation       int64                 // Fences stale Session Pods after replacement
 	// Metadata for session listing
 	UserID          string
 	Scope           string
@@ -45,6 +47,12 @@ type SessionRoute struct {
 	AuthorizedSecretIDs []string
 }
 
+type SessionRouteRevision struct {
+	ResourceVersion string
+	Status          string
+	StatusUpdatedAt time.Time
+}
+
 // RemoteProvisionSettingsBuilder is an optional interface that SessionManager implementations
 // may provide to build fully-resolved provision settings for forwarding to an external session
 // manager (External Session Manager). 親プロキシ calls this to embed all resolved settings (env vars, Bedrock config,
@@ -58,7 +66,7 @@ type RemoteProvisionSettingsBuilder interface {
 
 // SessionRouteRepository persists and retrieves session routing information
 type SessionRouteRepository interface {
-	// Save creates or updates a session route entry
+	// Save creates a route or conditionally updates a previously read revision.
 	Save(ctx context.Context, route *SessionRoute) error
 	// Get retrieves routing information for the given session ID; returns nil, nil if not found
 	Get(ctx context.Context, sessionID string) (*SessionRoute, error)
