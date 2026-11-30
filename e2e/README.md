@@ -76,6 +76,8 @@ CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成�
 
 `api.integration.notification-state-machine` は一時 Web Push subscription を作成し、決定的に失敗する鍵で2回配送を要求します。各要求が別 attempt として履歴に残る明示的 at-least-once 契約と、failed が delivered/clicked と同時に成立しないことを確認し、subscription を削除します。
 
+`api.integration.webhook-config-state-machine` は一時 custom Webhook を paused で作成し、有効署名のイベントでもsessionが作られないこと、resume後だけPi sessionが1件永続化されること、再pause完了後のイベントが新しいsessionを作らないことを検証します。Webhook設定の検証をSession lifecycleから分離するためruntimeのactive到達は待ちません。`E2E_PARAM_LIVE_SESSION=true` と専用Session Manager poolを指す `E2E_PARAM_POOL` が必要です。Webhookとタグ付きsessionは成功・失敗を問わず削除します。
+
 `api.session.persistence-suspend-resume`も実セッションを起動する永続化E2Eです。Session Managerが2 replica以上、`sessionPersistence.backend: volume`、指定したACP agentが利用可能な環境を対象にします。実セッションを起動して課金されるチャットを1回行い、同時suspend、resume、会話履歴の復元を検証します。E2Eコンソールから単独実行すると自動的に有効になります。コマンドから実行する場合は`E2E_PARAM_LIVE_SESSION=true`を指定してください。`agent_type`の既定値は`claude-acp`です。
 
 `api.session.route-state-machine` は外部 Session Manager に実セッションを作ります。検索で active が観測された直後に公開 route の status が runtime の準備完了を返すことを、起動時と再開時に確認します。suspend 中は status が suspended を返し、読み取りの messages リクエストは転送されず再開中の応答になります。同じ公開 ID の検索結果が一件であること、削除後に検索と proxy の両方から route が消えることも確認します。チャットを送信せず、失敗時もセッションを削除します。`E2E_PARAM_LIVE_SESSION=true` と `E2E_PARAM_POOL` が必要です。preview では PR 専用 pool を指定してください。既定の `pi` はこの suspend 経路で会話の checkpoint を要求しません。`E2E_PARAM_AGENT_TYPE` で上書きできます。
@@ -93,6 +95,8 @@ CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成�
 `api.session.herdr-event-stream`は指定pool上で実ACPエージェントを起動し、HerdrのSSEを購読した状態でエージェントに一時terminalを作成させ、そのterminalがポーリングなしでストリームに現れることを検証します。課金されるチャットを1回送信します。コマンドから実行する場合は`E2E_PARAM_LIVE_SESSION=true`を指定し、previewではPR専用poolを`E2E_PARAM_POOL`へ指定してください。`E2E_PARAM_AGENT_TYPE`の既定値は`codex-acp`です。作成したセッションは成功・失敗にかかわらず削除を試みます。
 
 `api.session.storage-tag-namespace`は、一時StorageとProfileを作成し、同じStorageがrepositoryタグごとに別のnamespaceへ解決されることをdry-runと実セッションのファイル同期で検証します。さらに最初のrepositoryでセッションを再作成し、以前のファイルが復元されることと、別repositoryのnamespaceが維持されることを確認します。チャットメッセージは送信しません。既定では`fly-dev` pool、`codex-acp`、公開repositoryの`ccplant/ccplant`と`ccplant/ccplant-deploy`を使います。コマンドから実行する場合は`E2E_PARAM_LIVE_SESSION=true`を指定し、必要に応じて`E2E_PARAM_POOL`、`E2E_PARAM_AGENT_TYPE`、`E2E_PARAM_REPOSITORY_A`、`E2E_PARAM_REPOSITORY_B`を上書きしてください。
+
+`api.integration.storage-state-machine`は、一時Storageがready時だけdry-run attachとfile writeを許し、削除後はattach・writeを拒否してmetadataが復活しないことを直接検証します。実セッションやSession Managerは使用せず、作成したStorageは成功・失敗時とも削除します。
 
 `api.session.lifecycle-state-machine` はKubernetes Session Manager上で実セッションを1つ起動し、稼働、suspend、同一IDでのresume、deleteを経て、終了後のresumeが拒否されることを確認します。previewでは `E2E_PARAM_POOL` にPR専用の永続化対応poolを指定し、`E2E_PARAM_LIVE_SESSION=true` を設定してください。`E2E_PARAM_AGENT_TYPE` の既定値は `codex-acp` です。メッセージ送信は行わず、作成したセッションは失敗時も削除を試みます。
 

@@ -31,10 +31,10 @@
 | SM-09 | Schedule | `active`, `paused`, `completed` と pending execution | P1 | 実装済み (`verification/schedule`) |
 | SM-10 | Codex/Antigravity 認証試行 | `starting`, `waiting_for_user`, `authorized`, `denied`, `failed`, `cancelled` | P1 | 実装済み（[形式検証](../verification/auth_attempt)、専用E2E） |
 | SM-11 | Session secret | `registered`, `authorized`, `consumed`, `expired/deleted` | P1 | 実装済み (`verification/session_secret`) |
-| SM-12 | Storage | `pending`, `ready`, `deleting`, `error` | P1 | 未着手 |
+| SM-12 | Storage | `pending`, `ready`, `deleting`, `error` | P1 | 実装済み |
 | SM-13 | Session context template | `preparing`, `ready` | P1 | 実装済み（[形式検証](../verification/session_context_template)、専用E2E） |
 | SM-14 | Notification | `pending`, `delivered`, `failed`, `clicked` | P1 | 実装済み（形式検証・変異検査・専用回帰） |
-| SM-15 | Webhook 設定 | `active`, `paused` | P2 | 未着手 |
+| SM-15 | Webhook 設定 | `active`, `paused` | P2 | 実装済み（[形式検証](../verification/webhook_config)、変異検査、専用E2E） |
 | SM-16 | Webhook delivery | `processing` -> `processed`, `skipped`, `failed` | P2 | 実装済み（[形式検証](../verification/webhook_delivery)、専用E2E） |
 | SM-17 | SlackBot 設定／接続 | `active`, `paused` および接続ライフサイクル | P2 | 未着手 |
 | SM-18 | User | `active`, `inactive`, `suspended` | P2 | 未着手 |
@@ -175,6 +175,7 @@
 
 - 実装: `backend/internal/domain/entities/storage.go`, `backend/internal/infrastructure/repositories/kubernetes_storage_repository.go`, `backend/internal/usecases/storageattachment/resolver.go`
 - 状態: `pending`, `ready`, `deleting`, `error`
+- 形式検証: `verification/storage/`（TLC、状態guard・削除fence・復活禁止の変異検査）
 - 検証候補:
   - ready 以外の storage は session へ attach されない。
   - deleting 開始後に新しい書き込みや attach を許可しない。
@@ -203,11 +204,15 @@
 
 ## SM-15: Webhook 設定
 
-- 実装: `backend/internal/domain/entities/webhook.go`, `backend/internal/modules/webhook/controller.go`
+- 実装: `backend/internal/domain/entities/webhook.go`, `backend/internal/modules/webhook/controller.go`, `backend/internal/modules/webhook/operation_gate.go`, `backend/internal/modules/webhook/custom_receiver.go`, `backend/internal/modules/webhook/github_receiver.go`
 - 状態: `active <-> paused`
-- 検証候補:
+- 検証済み不変条件:
   - paused webhook はイベントから session を作らない。
-  - pause と受信処理の競合について、許容する線形化点が明確である。
+  - pause 更新は先に admission された受信処理を待ち、応答後に旧 active 状態の処理が session を作らない。
+  - pause 待機中の writer を後続deliveryが追い越さない。
+- 形式モデル: `verification/webhook_config`。正常系 31 states / 21 distinct states、status guard除去、in-flight drain除去、writer fence除去の3変異を検出する。
+- 製品回帰: `backend/internal/modules/webhook/operation_gate_test.go`, `backend/internal/modules/webhook/paused_receiver_test.go`。
+- 専用E2E: `api.integration.webhook-config-state-machine`。paused受信、resume後の実session作成、再pause後の受信拒否を直接観測する。
 
 ## SM-16: Webhook delivery
 

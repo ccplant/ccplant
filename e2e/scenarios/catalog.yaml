@@ -201,6 +201,13 @@ scenarios:
       agent_type: codex-acp
       repository_a: ccplant/ccplant
       repository_b: ccplant/ccplant-deploy
+  - id: api.integration.storage-state-machine
+    category: integration
+    description: readyのStorageだけがattach・write可能でdelete後にattach・write・復活できない
+    kind: go-test
+    package: ./scenarios/api
+    test: TestStorageStateMachine
+    timeout: 2m
   - id: api.settings.managers
     category: settings
     description: 利用可能な設定マネージャーを取得できる
@@ -302,6 +309,17 @@ scenarios:
     test: TestNotificationStateMachine
     timeout: 2m
     capabilities: [web-push]
+  - id: api.integration.webhook-config-state-machine
+    category: integration
+    description: paused Webhookがsessionを作らず、resume後だけ作成し、再pause後も新規作成しないことを検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestWebhookConfigStateMachine
+    timeout: 6m
+    capabilities: [external-session-manager]
+    parameters:
+      live_session: true
+      pool: ""
   - id: api.smoke.health
     category: smoke
     description: APIが正常に応答する

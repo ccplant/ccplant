@@ -23,6 +23,7 @@ type WebhookGitHubController struct {
 	sessionService      *WebhookSessionService
 	signatureVerifier   *infra.SignatureVerifier
 	gotemplateEvaluator *infra.GoTemplateEvaluator
+	gate                *webhookOperationGate
 }
 
 // NewWebhookGitHubController creates a new GitHub webhook controller
@@ -32,6 +33,7 @@ func NewWebhookGitHubController(repo repositories.WebhookRepository, sessionMana
 		sessionService:      NewWebhookSessionService(repo, sessionManager, sessionProfileRepo),
 		signatureVerifier:   infra.NewSignatureVerifier(),
 		gotemplateEvaluator: infra.NewGoTemplateEvaluator(),
+		gate:                newWebhookOperationGate(),
 	}
 }
 
@@ -143,6 +145,13 @@ func (c *WebhookGitHubController) HandleGitHubWebhook(ctx echo.Context) error {
 		log.Printf("[WEBHOOK] Missing webhook ID in URL path")
 		return ctx.JSON(http.StatusBadRequest, map[string]string{"error": "Missing webhook ID"})
 	}
+
+	return c.gate.delivery(webhookID, func() error {
+		return c.handleGitHubWebhook(ctx, webhookID)
+	})
+}
+
+func (c *WebhookGitHubController) handleGitHubWebhook(ctx echo.Context, webhookID string) error {
 
 	// Read the raw body for signature verification
 	body, err := io.ReadAll(ctx.Request().Body)

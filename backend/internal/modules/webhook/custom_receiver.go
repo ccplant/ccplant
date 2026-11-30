@@ -25,6 +25,7 @@ type WebhookCustomController struct {
 	launcher            *sessionuc.LaunchUseCase
 	signatureVerifier   *infra.SignatureVerifier
 	gotemplateEvaluator *infra.GoTemplateEvaluator
+	gate                *webhookOperationGate
 }
 
 // NewWebhookCustomController creates a new custom webhook controller
@@ -40,6 +41,7 @@ func NewWebhookCustomController(
 		launcher:            sessionuc.NewLaunchUseCase(sessionManager).WithSessionProfileRepository(sessionProfileRepo),
 		signatureVerifier:   infra.NewSignatureVerifier(),
 		gotemplateEvaluator: infra.NewGoTemplateEvaluator(),
+		gate:                newWebhookOperationGate(),
 	}
 }
 
@@ -55,6 +57,13 @@ func (c *WebhookCustomController) HandleCustomWebhook(ctx echo.Context) error {
 		log.Printf("[WEBHOOK_CUSTOM] Missing webhook ID in URL path")
 		return ctx.JSON(http.StatusBadRequest, map[string]string{"error": "Missing webhook ID"})
 	}
+
+	return c.gate.delivery(webhookID, func() error {
+		return c.handleCustomWebhook(ctx, webhookID)
+	})
+}
+
+func (c *WebhookCustomController) handleCustomWebhook(ctx echo.Context, webhookID string) error {
 
 	// Read the raw body for signature verification
 	body, err := io.ReadAll(ctx.Request().Body)
