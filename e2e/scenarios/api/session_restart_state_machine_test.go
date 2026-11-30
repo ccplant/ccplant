@@ -1,0 +1,107 @@
+//go:build e2e
+
+package api_test
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ccplant/ccplant/e2e/pkg/apitest"
+)
+
+type restartStatus struct {
+	RequestID string `json:"request_id"`
+	Phase     string `json:"phase"`
+	Revision  int64  `json:"revision"`
+	Error     string `json:"error"`
+}
+
+func TestSessionRestartStateMachine(t *testing.T) {
+	if !strings.EqualFold(os.Getenv("E2E_PARAM_LIVE_SESSION"), "true") {
+		t.Skip("set E2E_PARAM_LIVE_SESSION=true to allocate a real Kubernetes session")
+	}
+	pool := strings.TrimSpace(os.Getenv("E2E_PARAM_POOL"))
+	if pool == "" {
+		t.Fatal("E2E_PARAM_POOL must identify the preview Session Manager pool")
+	}
+	c := client(t)
+	tag := apitest.UniqueName()
+	var created struct {
+		SessionID string `json:"session_id"`
+	}
+	request(t, c, http.MethodPost, "/start", map[string]any{
+		"scope": "user", "tags": map[string]string{"e2e_run": tag},
+		"params": map[string]any{"pool": pool, "agent_type": envOrDefault("E2E_PARAM_AGENT_TYPE", "codex-acp"), "session_ttl": "15m", "docker": map[string]any{"enabled": false}},
+	}, &created, http.StatusOK, http.StatusCreated, http.StatusAccepted)
+	if created.SessionID == "" {
+		t.Fatal("start response did not contain session_id")
+	}
+	path := "/sessions/" + url.PathEscape(created.SessionID)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+		defer cancel()
+		if err := c.Do(ctx, http.MethodDelete, path, nil, nil, http.StatusOK, http.StatusAccepted, http.StatusNotFound); err != nil {
+			t.Errorf("delete restart test session: %v", err)
+		}
+	})
+	waitForSessionStatus(t, c, tag, created.SessionID, 4*time.Minute, "active", "running")
+
+	pauseKey := tag + "-pause"
+	var accepted restartStatus
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := c.DoIdempotent(ctx, http.MethodPost, path+"/pause", pauseKey, map[string]any{"busy_policy": "wait"}, &accepted, http.StatusAccepted); err != nil {
+		t.Fatal(err)
+	}
+	paused := waitRestartPhase(t, c, path, pauseKey, "paused", 3*time.Minute)
+	var duplicate restartStatus
+	if err := c.DoIdempotent(ctx, http.MethodPost, path+"/pause", pauseKey, map[string]any{"busy_policy": "wait"}, &duplicate, http.StatusOK); err != nil {
+		t.Fatal(err)
+	}
+	if duplicate.Revision != paused.Revision {
+		t.Fatalf("idempotent pause changed revision: %d -> %d", paused.Revision, duplicate.Revision)
+	}
+
+	restartKey := tag + "-restart"
+	if err := c.DoIdempotent(ctx, http.MethodPost, path+"/restart", restartKey, map[string]any{"reload_settings": false, "busy_policy": "wait", "revision": paused.Revision}, &accepted, http.StatusAccepted); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.DoIdempotent(ctx, http.MethodPost, path+"/restart", tag+"-competing", map[string]any{"reload_settings": false}, nil, http.StatusConflict); err != nil {
+		t.Fatal(err)
+	}
+	ready := waitRestartPhase(t, c, path, restartKey, "ready", 4*time.Minute)
+	if ready.Revision != paused.Revision+1 {
+		t.Fatalf("restart revision=%d, want %d", ready.Revision, paused.Revision+1)
+	}
+	waitForSessionStatus(t, c, tag, created.SessionID, 2*time.Minute, "active", "running")
+}
+
+func waitRestartPhase(t *testing.T, c *apitest.Client, path, owner, want string, timeout time.Duration) restartStatus {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		var status restartStatus
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		err := c.Do(ctx, http.MethodGet, path+"/restart", nil, &status, http.StatusOK)
+		cancel()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if status.RequestID == owner && status.Phase == want {
+			return status
+		}
+		if status.Phase == "failed" {
+			t.Fatalf("restart failed: %s", status.Error)
+		}
+		if time.Now().After(deadline) {
+			t.Fatal(fmt.Sprintf("restart did not reach %s; owner=%s phase=%s", want, status.RequestID, status.Phase))
+		}
+		time.Sleep(2 * time.Second)
+	}
+}
