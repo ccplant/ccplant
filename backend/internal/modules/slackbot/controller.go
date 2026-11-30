@@ -401,6 +401,9 @@ func (c *SlackBotController) UpdateSlackBot(ctx echo.Context) error {
 	if err := ctx.Bind(&req); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "invalid request body")
 	}
+	if req.Status != "" && req.Status != entities.SlackBotStatusActive && req.Status != entities.SlackBotStatusPaused {
+		return echo.NewHTTPError(http.StatusBadRequest, "status must be active or paused")
+	}
 
 	if req.Name != "" {
 		bot.SetName(req.Name)
