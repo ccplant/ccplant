@@ -2,6 +2,7 @@ package provisioner
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestHerdrRPCForwardsAllowedMethod(t *testing.T) {
@@ -65,7 +67,9 @@ func TestHerdrRPCMultiplexesConcurrentRequestsOverOneConnection(t *testing.T) {
 			defer wg.Done()
 			// Reusing an id models independent browser clients. The broker must
 			// still route each rewritten response to the right HTTP request.
-			req := httptest.NewRequest(http.MethodPost, "/herdr/rpc", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"terminal.list"}`))
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			req := httptest.NewRequest(http.MethodPost, "/herdr/rpc", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"terminal.list"}`)).WithContext(ctx)
 			responses[index] = httptest.NewRecorder()
 			server.handleHerdrRPC(responses[index], req)
 		}(index)
