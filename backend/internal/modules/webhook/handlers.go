@@ -24,14 +24,20 @@ type Handlers struct {
 
 // NewHandlers creates a new Handlers instance
 func NewHandlers(repo repositories.WebhookRepository, sessionManager repositories.SessionManager, baseURL string, sessionProfileRepo repositories.SessionProfileRepository) *Handlers {
+	gate := newWebhookOperationGate()
 	controller := NewWebhookController(repo)
+	controller.gate = gate
 	if baseURL != "" {
 		controller.SetBaseURL(baseURL)
 	}
+	githubController := NewWebhookGitHubController(repo, sessionManager, sessionProfileRepo)
+	githubController.gate = gate
+	customController := NewWebhookCustomController(repo, sessionManager, sessionProfileRepo)
+	customController.gate = gate
 	return &Handlers{
 		controller:       controller,
-		githubController: NewWebhookGitHubController(repo, sessionManager, sessionProfileRepo),
-		customController: NewWebhookCustomController(repo, sessionManager, sessionProfileRepo),
+		githubController: githubController,
+		customController: customController,
 	}
 }
 
@@ -90,6 +96,13 @@ func (h *Handlers) TriggerWebhook(ctx echo.Context) error {
 	if id == "" {
 		return echo.NewHTTPError(http.StatusBadRequest, "Webhook ID is required")
 	}
+
+	return h.controller.gate.delivery(id, func() error {
+		return h.triggerWebhook(ctx, id)
+	})
+}
+
+func (h *Handlers) triggerWebhook(ctx echo.Context, id string) error {
 
 	// Fetch webhook
 	webhook, err := h.controller.Repo().Get(ctx.Request().Context(), id)

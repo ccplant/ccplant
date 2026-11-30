@@ -20,12 +20,14 @@ import (
 type WebhookController struct {
 	repo    repositories.WebhookRepository
 	baseURL string
+	gate    *webhookOperationGate
 }
 
 // NewWebhookController creates a new webhook controller
 func NewWebhookController(repo repositories.WebhookRepository) *WebhookController {
 	return &WebhookController{
 		repo: repo,
+		gate: newWebhookOperationGate(),
 	}
 }
 
@@ -478,6 +480,13 @@ func (c *WebhookController) UpdateWebhook(ctx echo.Context) error {
 	if id == "" {
 		return echo.NewHTTPError(http.StatusBadRequest, "Webhook ID is required")
 	}
+
+	return c.gate.update(id, func() error {
+		return c.updateWebhook(ctx, id)
+	})
+}
+
+func (c *WebhookController) updateWebhook(ctx echo.Context, id string) error {
 
 	webhook, err := c.repo.Get(ctx.Request().Context(), id)
 	if err != nil {
