@@ -16,7 +16,7 @@ check() {
   cat > model.cfg <<CFG
 CONSTANT Mutation = "$mutation"
 SPECIFICATION Spec
-INVARIANTS SingleGeneration SettingsAfterCheckpoint ReadyRestored FailureKeepsHold OwnerStable
+INVARIANTS SingleGeneration SettingsAfterCheckpoint ReadyRestored FailureKeepsHold OwnerStable RetryOnlyInFlight
 CFG
   mise x java@temurin-21 -- java -XX:ActiveProcessorCount=2 -Xmx512m -cp "$jar" tlc2.TLC \
     -workers 1 -deadlock -config model.cfg SessionRestart.tla > result.log 2>&1 || result=$?
@@ -36,5 +36,6 @@ check apply-before-checkpoint SettingsAfterCheckpoint
 check early-ready ReadyRestored
 check rollback-unholds FailureKeepsHold
 check steal-owner OwnerStable
+check join-completed RetryOnlyInFlight
 cd "$root/backend"
 mise x go@1.26.11 -- go test -race ./internal/interfaces/controllers ./internal/infrastructure/services ./internal/modules/sessionmanager ./internal/infrastructure/sessionmanagerapi -count=1
