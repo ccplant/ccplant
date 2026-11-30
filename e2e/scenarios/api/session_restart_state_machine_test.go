@@ -32,12 +32,13 @@ func TestSessionRestartStateMachine(t *testing.T) {
 	}
 	c := client(t)
 	tag := apitest.UniqueName()
+	marker := tag + "-checkpoint"
 	var created struct {
 		SessionID string `json:"session_id"`
 	}
 	request(t, c, http.MethodPost, "/start", map[string]any{
 		"scope": "user", "tags": map[string]string{"e2e_run": tag},
-		"params": map[string]any{"pool": pool, "agent_type": envOrDefault("E2E_PARAM_AGENT_TYPE", "codex-acp"), "session_ttl": "15m", "docker": map[string]any{"enabled": false}},
+		"params": map[string]any{"pool": pool, "agent_type": envOrDefault("E2E_PARAM_AGENT_TYPE", "codex-acp"), "message": "Reply with exactly this token and nothing else: " + marker, "session_ttl": "15m", "docker": map[string]any{"enabled": false}},
 	}, &created, http.StatusOK, http.StatusCreated, http.StatusAccepted)
 	if created.SessionID == "" {
 		t.Fatal("start response did not contain session_id")
@@ -62,6 +63,7 @@ func TestSessionRestartStateMachine(t *testing.T) {
 		}
 	})
 	waitForSessionStatus(t, c, tag, created.SessionID, 4*time.Minute, "active", "running")
+	waitForConversationMarker(t, c, created.SessionID, marker, 4*time.Minute)
 
 	pauseKey := tag + "-pause"
 	var accepted restartStatus
