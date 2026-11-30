@@ -17,6 +17,7 @@ import (
 )
 
 func TestACPLifecycleStateMachine(t *testing.T) {
+	t.Run("codex-plan-adapter-validation-is-atomic", testE2EPlanAdapterValidationIsAtomic)
 	if !strings.EqualFold(os.Getenv("E2E_PARAM_LIVE_SESSION"), "true") {
 		t.Skip("set E2E_PARAM_LIVE_SESSION=true to allocate a real ACP session")
 	}
@@ -266,7 +267,7 @@ func applyE2EPlanSnapshot(states map[string]string, entries []e2ePlanEntry) erro
 	return nil
 }
 
-func TestE2EPlanAdapterValidationIsAtomic(t *testing.T) {
+func testE2EPlanAdapterValidationIsAtomic(t *testing.T) {
 	validRaw := json.RawMessage(`{"plan":[{"step":"first","status":"pending"},{"step":"second","status":"pending"}]}`)
 	entries, err := e2ePlanEntriesFromTool("", validRaw)
 	if err != nil {
