@@ -57,24 +57,14 @@ func TestRunnerAllocationCoordination(t *testing.T) {
 		if deleted {
 			return
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
-		defer cancel()
-		if err := c.Do(ctx, http.MethodDelete, sessionPath, nil, nil, http.StatusOK, http.StatusAccepted, http.StatusNotFound); err != nil {
-			t.Errorf("delete coordination test session: %v", err)
-		}
+		deleteAndWaitForNoRunnerOwner(t, c, sessionPath, created.SessionID, 2*time.Minute)
 	})
 
 	waitForSessionStatus(t, c, tag, created.SessionID, 4*time.Minute, "active", "running", "stable")
 	waitForSingleRunningOwner(t, c, created.SessionID, pool, 90*time.Second)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
-	err := c.Do(ctx, http.MethodDelete, sessionPath, nil, nil, http.StatusOK, http.StatusAccepted, http.StatusNotFound)
-	cancel()
-	if err != nil {
-		t.Fatal(err)
-	}
+	deleteAndWaitForNoRunnerOwner(t, c, sessionPath, created.SessionID, 2*time.Minute)
 	deleted = true
-	waitForNoRunnerOwner(t, c, created.SessionID, 2*time.Minute)
 }
 
 func runnerOwners(t *testing.T, c *apitest.Client, sessionID string) []runnerInventoryItem {
@@ -116,10 +106,17 @@ func waitForSingleRunningOwner(t *testing.T, c *apitest.Client, sessionID, pool 
 	}
 }
 
-func waitForNoRunnerOwner(t *testing.T, c *apitest.Client, sessionID string, timeout time.Duration) {
+func deleteAndWaitForNoRunnerOwner(t *testing.T, c *apitest.Client, sessionPath, sessionID string, timeout time.Duration) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
 	for {
+		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+		err := c.Do(ctx, http.MethodDelete, sessionPath, nil, nil, http.StatusOK, http.StatusAccepted, http.StatusNotFound)
+		cancel()
+		if err != nil {
+			t.Errorf("delete coordination test session: %v", err)
+			return
+		}
 		owners := runnerOwners(t, c, sessionID)
 		if len(owners) == 0 {
 			return
