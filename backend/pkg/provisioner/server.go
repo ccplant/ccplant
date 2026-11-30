@@ -91,6 +91,8 @@ type Server struct {
 
 	restartProvisionNow     chan struct{}
 	restartProvisionNowOnce sync.Once
+	herdrRPCMu              sync.Mutex
+	herdrRPC                *herdrRPCBroker
 }
 
 // New creates a new Server.
@@ -163,6 +165,7 @@ func (s *Server) Start(ctx context.Context) error {
 	// Store the server-level context so that provisioning goroutines survive
 	// beyond the HTTP request that triggered them.
 	s.serverCtx = ctx
+	defer s.closeHerdrRPC()
 
 	// Run an explicitly configured startup pre-script in the background. Agent
 	// packages are part of the image, so the default startup path stays offline.
@@ -510,24 +513,19 @@ func (s *Server) handleHerdrRPC(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cmd := exec.CommandContext(r.Context(), "hc", "connect")
-	cmd.Stdin = bytes.NewReader(append(body, '\n'))
-	var stdout bytes.Buffer
-	var stderr bytes.Buffer
-	cmd.Stdout = &limitedWriter{writer: &stdout, remaining: 8 << 20}
-	cmd.Stderr = &limitedWriter{writer: &stderr, remaining: 64 << 10}
-	if err := cmd.Run(); err != nil {
-		log.Printf("[PROVISIONER] herdr-core RPC %s failed: %v: %s", request.Method, err, strings.TrimSpace(stderr.String()))
+	response, err := s.herdrRPCBroker().Call(r.Context(), body)
+	if err != nil {
+		log.Printf("[PROVISIONER] herdr-core RPC %s failed: %v", request.Method, err)
 		http.Error(w, "herdr-core is unavailable", http.StatusBadGateway)
 		return
 	}
-	if !json.Valid(stdout.Bytes()) {
+	if !json.Valid(response) {
 		log.Printf("[PROVISIONER] herdr-core RPC %s returned invalid JSON", request.Method)
 		http.Error(w, "invalid response from herdr-core", http.StatusBadGateway)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	_, _ = w.Write(stdout.Bytes())
+	_, _ = w.Write(response)
 }
 
 type limitedWriter struct {
