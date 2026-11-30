@@ -43,6 +43,8 @@
 | SM-21 | ACP tool call／plan entry | `running`, `success`, `error`, `cancelled` など | P2 | 未着手 |
 | SM-22 | Frontend の作成進捗／SSE 接続 | 作成ステップ、`connecting`, `connected`, `stable`, `running`, `error` | P2 | TLA+ / unit / browser E2E (`frontend.session.progress-state-machine`) |
 | SM-23 | Herdr RPC broker | 接続、pending ID 所有権、応答、cancel、切断 | P1 | 実装済み (`verification/herdr_rpc_broker`) |
+| SM-24 | Session restart/checkpoint/apply | `waiting_idle`, `pausing`, `process_paused`, `restarting`, `resuming`, `ready`, `paused`, `failed` | P0 | 実装済み（[形式検証](../verification/session_restart)、変異検査、専用E2E） |
+| SM-25 | Resource ownership transfer | `source ownership`, `transfer in-flight`, `target ownership` | P0 | 実装済み（[形式検証](../verification/resource_transfer)、変異検査、専用E2E） |
 
 ## SM-01: Session runner allocation
 
@@ -334,6 +336,32 @@
 - 変異検査: クライアントID再利用、切断時の要求取り残し、cancel時のpending残留が、それぞれ対応する不変条件を破ることを確認する。実コードの内部ID固定変異も並行回帰テストが検出する。
 - 対象外: OS pipeの容量と書き込みタイミング、プロセス起動時間、JSONデコード、kernel I/O障害。
 - 再実行コマンド: `verification/herdr_rpc_broker/verify.sh`。
+
+## SM-24: Session restart/checkpoint/apply lifecycle
+
+- 実装: `backend/internal/interfaces/controllers/session_restart_controller.go`、`backend/internal/infrastructure/services/kubernetes_session_restart.go`、`backend/internal/modules/sessionmanager/handlers.go`、`backend/internal/infrastructure/sessionmanagerapi/handler.go`、`backend/pkg/provisioner/server.go`、`backend/pkg/provisioner/restart.go`。
+- 状態/event: `restart`/`pause`受付でconfigurationを`waiting_idle`へCAS更新し、idle確認後`pausing`、provisioner pauseとcheckpoint後にmanager Serviceを`process_paused`、settings永続化後`restarting/resuming`、同じrestart IDのruntime ready後だけholdを外して`ready`へ進む。manual pauseは`paused`でholdを保持する。
+- guard/ownership: 親configurationの`Version`と任意`Revision`、Idempotency-Key/hash、Serviceの`restart-request` annotationが要求owner/generationを表す。別ownerは進行中holdで拒否し、同一ownerの再送は既存世代の完了へjoinする。
+- side effect/時刻順序: old runtime停止 → credential/settings再解決 → checkpoint → complete settings Secret更新 → in-place processまたはworkload resume → Pod ready → provisionerの同一restart ID ready → hold解除、の順。古いcredential sync IDはholdまたはowner照合で拒否する。
+- 失敗/回復: 各失敗は`failed`とholdを残し、stale操作の自動resumeを防ぐ。terminal `failed`から新ownerで再試行できる。12分を超えた親の非終端操作はinterrupted failureへ収束し、worker contextはHTTP切断から独立して10分で期限切れとなる。
+- 不変条件: 同一ownerはruntime generationを一つだけ開始する、checkpoint前にsettingsを適用しない、runtime ready前にreadyを公開しない、失敗時holdを解除しない、進行中ownerを別要求が奪わない。
+- 形式検証: `verification/session_restart/verify.sh`。正常モデル45 distinct states（91 generated、深さ11）と6 mutation（duplicate owner、apply順序逆転、early ready、failure unhold、owner theft、完了世代へのstale join）を検査する。同一ownerのrevision越えjoinはin-flightかつrequest ID/hash一致時だけ許可し、完了済み・別owner・古い世代・settings差分はrevision/idempotency fenceで拒否する。
+- 回帰: manager同一ID同時再送race、controller CAS/idempotency、handler validationのGo test、および専用live E2E `api.session.restart-state-machine`。
+- transport boundary: full provisioner APIはPod内Unix socketだけで公開する。managerがService DNSで利用するTCP lifecycle listenerはexact allowlist（`GET /status|/sandbox-domains`、`POST /sandbox-policy|/pause|/restart`）だけを持ち、mutationはsession別credentialでfail-closed、header/body上限を持つ。未知path、probe、debug、secret、broker APIはTCPで404となる。現行Cilium policyはsession Podのegressだけを制約しingress主体は限定しないため、TCP到達性ではなくcredentialと最小route面をsecurity boundaryとする。
+- 検出した製品不具合: provisionerをUnix socket専用へ移行した後もrestart managerがService TCP 9001を呼び続け、live pauseが必ずconnection refusedで`failed`になっていた。restricted lifecycle listenerを明示的に起動し、Unix/TCP双方が同じserverのlifecycle mutex、restart ID、generation guardを共有するよう修正した。
+- credential ownership bug: Session Podはmanager master keyからsession IDごとに導出したcredentialを所有する一方、restart managerはmaster key自体を送っていたため、listener到達後もpause/restartが401で失敗した。全TCP mutationで対象session ID由来credentialを生成し、別session credentialの横流しを拒否する。
+
+## SM-25: Resource ownership transfer
+
+- 実装: `backend/internal/usecases/resource_transfer/transfer.go`、resource transfer controller、Webhook/SlackBot/SessionProfile/SandboxPolicy の各 Kubernetes repository。
+- 状態・event: 永続状態は `source ownership -> transfer in-flight -> target ownership`。event は認可済み開始、dry-run、原子的commit、delete、同一IDのreplacement create、競合失敗。dry-runと認可失敗は永続状態を変えない。
+- guard / ownership: actorはsourceのuser ownerまたはsource team member（teamからuserはadminのみ）で、target user本人またはtarget team memberでなければならない。commitは読み取ったsource scope/owner/teamが永続値と一致するときだけ許可する。
+- side effect / 秘密値: commitは所有権JSON、検索label/annotation、`updated_at`だけを同じSecret/ConfigMap上で更新する。Webhook secret、Slack token、SessionProfile接続情報を含む非ownership dataは最新永続objectから保持し、read/transfer responseへwrite-only値を公開しない。
+- 失敗・回復・時刻順序: Kubernetes `resourceVersion` updateが線形化点。競合、delete、replacement create、repository失敗はcommitを失敗させ、部分更新しない。callerは最新ownershipから認可をやり直して再試行する。壁時計で順序判定せず、ABAは期待ownershipとresourceVersionの両方でfenceする。
+- 不変条件: durable copyは高々1、成功commitでlossなし、dry-run/認可失敗はread-only、replacementをstale transferが上書きしない、secret保持、既知ownership状態のみ。
+- 形式検証: `verification/resource_transfer/verify.sh`。正常系23 states / 12 distinct states、7不変条件。stale owner guard、認可guard、dry-run guard、commit loss、duplicate、secret lossの6変異を検出する。
+- 製品回帰/E2E: use case race testとrepository integration testが並行transfer、delete/create ABA、write-only Slack token保持を検査する。専用E2E `api.integration.resource-transfer-state-machine` はlive APIでdry-run無変更、userからteamへのcommit、read response非公開を観測する。
+- 修正した不具合: 従来の `Get -> Update` はUpdate内部で最新resourceVersionを再取得して古いentity全体を保存したため、並行transferのlost updateとdelete/create replacement上書きを許した。期待ownership付きCASへ置換した。
 
 ## 横断的に検証すべき関係
 

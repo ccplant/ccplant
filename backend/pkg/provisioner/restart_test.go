@@ -2,10 +2,14 @@ package provisioner
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -49,20 +53,54 @@ func TestPausedSettingsDoNotStartAgentAfterPodReplacement(t *testing.T) {
 	}
 }
 func TestLifecycleEndpointRequiresManagerCredential(t *testing.T) {
-	t.Setenv("PROVISIONER_TOKEN", "manager-secret")
+	derived := testSessionControlToken("manager-secret", "session-a")
+	t.Setenv("PROVISIONER_TOKEN", derived)
 	for _, path := range []string{"/pause", "/restart"} {
 		s := New(0, "")
-		req := httptest.NewRequest(http.MethodPost, path, nil)
-		res := httptest.NewRecorder()
-		if path == "/pause" {
-			s.handlePauseAgent(res, req)
-		} else {
-			s.handleRestartAgent(res, req)
+		for name, token := range map[string]string{
+			"empty":         "",
+			"master":        "manager-secret",
+			"other-session": testSessionControlToken("manager-secret", "session-b"),
+			"tampered":      derived + "x",
+		} {
+			t.Run(path+"/"+name, func(t *testing.T) {
+				req := httptest.NewRequest(http.MethodPost, path, nil)
+				if token != "" {
+					req.Header.Set("Authorization", "Bearer "+token)
+				}
+				res := httptest.NewRecorder()
+				if path == "/pause" {
+					s.handlePauseAgent(res, req)
+				} else {
+					s.handleRestartAgent(res, req)
+				}
+				if res.Code != http.StatusUnauthorized {
+					t.Fatalf("status = %d", res.Code)
+				}
+				for _, secret := range []string{"manager-secret", derived, token} {
+					if secret != "" && strings.Contains(res.Body.String(), secret) {
+						t.Fatal("lifecycle response exposed a credential")
+					}
+				}
+			})
 		}
-		if res.Code != 401 {
-			t.Fatalf("unauthenticated %s returned %d", path, res.Code)
+		if path == "/pause" {
+			req := httptest.NewRequest(http.MethodPost, path, nil)
+			req.Header.Set("Authorization", "Bearer "+derived)
+			res := httptest.NewRecorder()
+			s.handlePauseAgent(res, req)
+			if res.Code == http.StatusUnauthorized {
+				t.Fatal("correct session-derived credential was rejected")
+			}
 		}
 	}
+}
+
+func testSessionControlToken(masterKey, sessionID string) string {
+	mac := hmac.New(sha256.New, []byte(masterKey))
+	_, _ = mac.Write([]byte("session-control-auth:v1\x00"))
+	_, _ = mac.Write([]byte(sessionID))
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 func TestProvisionFailureBeforeRestoreRecordsAbortedMarker(t *testing.T) {
 	parent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

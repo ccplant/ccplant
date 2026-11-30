@@ -21,6 +21,7 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/kvstore"
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/services"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
 )
 
 const (
@@ -255,6 +256,65 @@ func (r *KubernetesSessionProfileRepository) Update(ctx context.Context, profile
 
 	profile.SetUpdatedAt(time.Now())
 	return r.saveProfile(ctx, profile)
+}
+
+func (r *KubernetesSessionProfileRepository) TransferOwnership(ctx context.Context, id string, expected, target portrepos.ResourceOwnership) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	secret, err := r.client.CoreV1().Secrets(r.namespace).Get(ctx, sessionProfileSecretName(id), metav1.GetOptions{})
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return entities.ErrSessionProfileNotFound{ID: id}
+		}
+		return fmt.Errorf("failed to get session profile for ownership transfer: %w", err)
+	}
+	var stored sessionProfileJSON
+	if err := json.Unmarshal(secret.Data[SecretKeySessionProfile], &stored); err != nil {
+		return fmt.Errorf("failed to decode session profile for ownership transfer: %w", err)
+	}
+	if stored.Scope == "" {
+		stored.Scope = entities.ScopeUser
+	}
+	if stored.Scope != expected.Scope || stored.UserID != expected.OwnerID || stored.TeamID != expected.TeamID {
+		return portrepos.ErrResourceOwnershipConflict
+	}
+	stored.Scope, stored.UserID, stored.TeamID, stored.UpdatedAt = target.Scope, target.OwnerID, target.TeamID, time.Now()
+	if target.Scope != entities.ScopeTeam {
+		stored.TeamID = ""
+	}
+	candidate := r.jsonToEntity(&stored)
+	profiles, err := r.loadProfiles(ctx, portrepos.SessionProfileFilter{})
+	if err != nil {
+		return err
+	}
+	if err := validateSessionProfileGraph(profiles, candidate); err != nil {
+		return fmt.Errorf("%w: %v", portrepos.ErrSessionProfileGraphConflict, err)
+	}
+	data, err := json.Marshal(&stored)
+	if err != nil {
+		return err
+	}
+	secret.Data[SecretKeySessionProfile] = data
+	if secret.Labels == nil {
+		secret.Labels = map[string]string{}
+	}
+	secret.Labels[LabelSessionProfileScope], secret.Labels[LabelSessionProfileUserID] = string(stored.Scope), stored.UserID
+	delete(secret.Labels, LabelSessionProfileTeamIDHash)
+	if secret.Annotations == nil {
+		secret.Annotations = map[string]string{}
+	}
+	delete(secret.Annotations, AnnotationSessionProfileTeamID)
+	if stored.TeamID != "" {
+		secret.Labels[LabelSessionProfileTeamIDHash] = services.HashTeamID(stored.TeamID)
+		secret.Annotations[AnnotationSessionProfileTeamID] = stored.TeamID
+	}
+	if _, err := r.client.CoreV1().Secrets(r.namespace).Update(authzscope.WithOwnershipTransfer(ctx), secret, metav1.UpdateOptions{}); err != nil {
+		if apierrors.IsConflict(err) {
+			return portrepos.ErrResourceOwnershipConflict
+		}
+		return fmt.Errorf("failed to transfer session profile ownership: %w", err)
+	}
+	return nil
 }
 
 func (r *KubernetesSessionProfileRepository) updateAtomically(ctx context.Context, profile *entities.SessionProfile) error {

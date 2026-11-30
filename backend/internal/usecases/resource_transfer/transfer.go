@@ -172,6 +172,16 @@ func result(req Request, from Endpoint, targetUserID string) Result {
 	}
 }
 
+func transferOwnership(ctx context.Context, repo any, id string, from Endpoint, target portrepos.ResourceOwnership, fallback func()) error {
+	if atomicRepo, ok := repo.(portrepos.ResourceOwnershipTransferRepository); ok {
+		return atomicRepo.TransferOwnership(ctx, id, portrepos.ResourceOwnership{
+			Scope: from.Scope, OwnerID: from.UserID, TeamID: from.TeamID,
+		}, target)
+	}
+	fallback()
+	return nil
+}
+
 func (uc *UseCase) transferWebhook(ctx context.Context, req Request, targetUserID string) (Result, error) {
 	if uc.webhookRepo == nil {
 		return Result{}, fmt.Errorf("webhook repository is not configured")
@@ -188,8 +198,15 @@ func (uc *UseCase) transferWebhook(ctx context.Context, req Request, targetUserI
 	if req.DryRun {
 		return res, nil
 	}
-	w.SetOwnership(req.TargetScope, targetUserID, req.TargetTeamID)
-	if err := uc.webhookRepo.Update(ctx, w); err != nil {
+	err = transferOwnership(ctx, uc.webhookRepo, req.ResourceID, res.From, portrepos.ResourceOwnership{
+		Scope: req.TargetScope, OwnerID: targetUserID, TeamID: req.TargetTeamID,
+	}, func() { w.SetOwnership(req.TargetScope, targetUserID, req.TargetTeamID) })
+	if err == nil {
+		if _, atomic := uc.webhookRepo.(portrepos.ResourceOwnershipTransferRepository); !atomic {
+			err = uc.webhookRepo.Update(ctx, w)
+		}
+	}
+	if err != nil {
 		return Result{}, err
 	}
 	log.Printf("[RESOURCE_TRANSFER] actor=%s type=%s id=%s from=%+v to=%+v", req.Actor.ID(), req.ResourceType, req.ResourceID, res.From, res.To)
@@ -212,8 +229,15 @@ func (uc *UseCase) transferSlackBot(ctx context.Context, req Request, targetUser
 	if req.DryRun {
 		return res, nil
 	}
-	b.SetOwnership(req.TargetScope, targetUserID, req.TargetTeamID)
-	if err := uc.slackBotRepo.Update(ctx, b); err != nil {
+	err = transferOwnership(ctx, uc.slackBotRepo, req.ResourceID, res.From, portrepos.ResourceOwnership{
+		Scope: req.TargetScope, OwnerID: targetUserID, TeamID: req.TargetTeamID,
+	}, func() { b.SetOwnership(req.TargetScope, targetUserID, req.TargetTeamID) })
+	if err == nil {
+		if _, atomic := uc.slackBotRepo.(portrepos.ResourceOwnershipTransferRepository); !atomic {
+			err = uc.slackBotRepo.Update(ctx, b)
+		}
+	}
+	if err != nil {
 		return Result{}, err
 	}
 	log.Printf("[RESOURCE_TRANSFER] actor=%s type=%s id=%s from=%+v to=%+v", req.Actor.ID(), req.ResourceType, req.ResourceID, res.From, res.To)
@@ -235,8 +259,15 @@ func (uc *UseCase) transferSessionProfile(ctx context.Context, req Request, targ
 	if req.DryRun {
 		return res, nil
 	}
-	p.SetOwnership(req.TargetScope, targetUserID, req.TargetTeamID)
-	if err := uc.sessionProfileRepo.Update(ctx, p); err != nil {
+	err = transferOwnership(ctx, uc.sessionProfileRepo, req.ResourceID, res.From, portrepos.ResourceOwnership{
+		Scope: req.TargetScope, OwnerID: targetUserID, TeamID: req.TargetTeamID,
+	}, func() { p.SetOwnership(req.TargetScope, targetUserID, req.TargetTeamID) })
+	if err == nil {
+		if _, atomic := uc.sessionProfileRepo.(portrepos.ResourceOwnershipTransferRepository); !atomic {
+			err = uc.sessionProfileRepo.Update(ctx, p)
+		}
+	}
+	if err != nil {
 		return Result{}, err
 	}
 	log.Printf("[RESOURCE_TRANSFER] actor=%s type=%s id=%s from=%+v to=%+v", req.Actor.ID(), req.ResourceType, req.ResourceID, res.From, res.To)
@@ -259,8 +290,15 @@ func (uc *UseCase) transferSandboxPolicy(ctx context.Context, req Request, targe
 	if req.DryRun {
 		return res, nil
 	}
-	p.SetOwnership(req.TargetScope, targetUserID, req.TargetTeamID)
-	if err := uc.sandboxPolicyRepo.Update(ctx, p); err != nil {
+	err = transferOwnership(ctx, uc.sandboxPolicyRepo, req.ResourceID, res.From, portrepos.ResourceOwnership{
+		Scope: req.TargetScope, OwnerID: targetUserID, TeamID: req.TargetTeamID,
+	}, func() { p.SetOwnership(req.TargetScope, targetUserID, req.TargetTeamID) })
+	if err == nil {
+		if _, atomic := uc.sandboxPolicyRepo.(portrepos.ResourceOwnershipTransferRepository); !atomic {
+			err = uc.sandboxPolicyRepo.Update(ctx, p)
+		}
+	}
+	if err != nil {
 		return Result{}, err
 	}
 	log.Printf("[RESOURCE_TRANSFER] actor=%s type=%s id=%s from=%+v to=%+v", req.Actor.ID(), req.ResourceType, req.ResourceID, res.From, res.To)

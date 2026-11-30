@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import type { AgentAPIProxyClient, HerdrTerminal } from '../../lib/agentapi-proxy-client';
 
 interface Props {
@@ -15,9 +15,6 @@ export default function HerdrTerminalPanel({ client, sessionId, selectedTerminal
   const [terminals, setTerminals] = useState<HerdrTerminal[]>([]);
   const [output, setOutput] = useState('');
   const [error, setError] = useState<string | null>(null);
-  const eventRefreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const eventRefreshRunning = useRef(false);
-  const eventRefreshQueued = useRef(false);
 
   const refreshTerminals = useCallback(async () => {
     try {
@@ -44,45 +41,7 @@ export default function HerdrTerminalPanel({ client, sessionId, selectedTerminal
     }
   }, [client, selectedTerminal, sessionId]);
 
-  useEffect(() => {
-    let closed = false;
-    const runRefresh = async () => {
-      if (closed) return;
-      if (eventRefreshRunning.current) {
-        eventRefreshQueued.current = true;
-        return;
-      }
-      eventRefreshRunning.current = true;
-      await Promise.all([refreshTerminals(), refreshOutput()]);
-      eventRefreshRunning.current = false;
-      if (eventRefreshQueued.current && !closed) {
-        eventRefreshQueued.current = false;
-        eventRefreshTimer.current = setTimeout(() => {
-          eventRefreshTimer.current = null;
-          void runRefresh();
-        }, 500);
-      }
-    };
-    const scheduleRefresh = () => {
-      if (eventRefreshRunning.current) {
-        eventRefreshQueued.current = true;
-        return;
-      }
-      if (eventRefreshTimer.current) return;
-      eventRefreshTimer.current = setTimeout(() => {
-        eventRefreshTimer.current = null;
-        void runRefresh();
-      }, 500);
-    };
-    const subscription = client.subscribeToHerdrEvents(sessionId, scheduleRefresh);
-    return () => {
-      closed = true;
-      subscription.close();
-      if (eventRefreshTimer.current) clearTimeout(eventRefreshTimer.current);
-      eventRefreshTimer.current = null;
-      eventRefreshQueued.current = false;
-    };
-  }, [client, refreshOutput, refreshTerminals, sessionId]);
+  useEffect(() => { void refreshTerminals(); }, [refreshTerminals]);
   useEffect(() => { void refreshOutput(); }, [refreshOutput, refreshToken]);
 
   if (terminals.length === 0) return null;
@@ -99,6 +58,7 @@ export default function HerdrTerminalPanel({ client, sessionId, selectedTerminal
           id="herdr-agent-select"
           aria-label="Herdr エージェント"
           value={selectedTerminal}
+          onFocus={() => { void refreshTerminals(); }}
           onChange={event => onSelectTerminal(event.target.value)}
           className="min-w-0 flex-1 truncate rounded border border-gray-300 bg-white px-2 py-1 text-xs text-gray-700 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 dark:border-gray-600 dark:bg-gray-900 dark:text-gray-200"
         >

@@ -15,6 +15,7 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/services"
 	repoports "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
 )
 
 const (
@@ -208,6 +209,57 @@ func (r *KubernetesSlackBotRepository) Update(ctx context.Context, slackBot *ent
 		return fmt.Errorf("failed to save slackbot: %w", err)
 	}
 
+	return nil
+}
+
+func (r *KubernetesSlackBotRepository) TransferOwnership(ctx context.Context, id string, expected, target repoports.ResourceOwnership) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	secret, err := r.client.CoreV1().Secrets(r.namespace).Get(ctx, slackBotSecretName(id), metav1.GetOptions{})
+	if err != nil {
+		if errors.IsNotFound(err) {
+			return entities.ErrSlackBotNotFound{ID: id}
+		}
+		return fmt.Errorf("failed to get slackbot for ownership transfer: %w", err)
+	}
+	var stored slackBotJSON
+	if err := json.Unmarshal(secret.Data[SecretKeySlackBot], &stored); err != nil {
+		return fmt.Errorf("failed to decode slackbot for ownership transfer: %w", err)
+	}
+	if stored.Scope == "" {
+		stored.Scope = entities.ScopeUser
+	}
+	if stored.Scope != expected.Scope || stored.UserID != expected.OwnerID || stored.TeamID != expected.TeamID {
+		return repoports.ErrResourceOwnershipConflict
+	}
+	stored.Scope, stored.UserID, stored.TeamID, stored.UpdatedAt = target.Scope, target.OwnerID, target.TeamID, time.Now()
+	if target.Scope != entities.ScopeTeam {
+		stored.TeamID = ""
+	}
+	data, err := json.Marshal(&stored)
+	if err != nil {
+		return err
+	}
+	secret.Data[SecretKeySlackBot] = data
+	if secret.Labels == nil {
+		secret.Labels = map[string]string{}
+	}
+	secret.Labels[LabelSlackBotScope], secret.Labels[LabelSlackBotUserID] = string(stored.Scope), stored.UserID
+	delete(secret.Labels, LabelSlackBotTeamIDHash)
+	if secret.Annotations == nil {
+		secret.Annotations = map[string]string{}
+	}
+	delete(secret.Annotations, AnnotationSlackBotTeamID)
+	if stored.TeamID != "" {
+		secret.Labels[LabelSlackBotTeamIDHash] = services.HashTeamID(stored.TeamID)
+		secret.Annotations[AnnotationSlackBotTeamID] = stored.TeamID
+	}
+	if _, err := r.client.CoreV1().Secrets(r.namespace).Update(authzscope.WithOwnershipTransfer(ctx), secret, metav1.UpdateOptions{}); err != nil {
+		if errors.IsConflict(err) {
+			return repoports.ErrResourceOwnershipConflict
+		}
+		return fmt.Errorf("failed to transfer slackbot ownership: %w", err)
+	}
 	return nil
 }
 

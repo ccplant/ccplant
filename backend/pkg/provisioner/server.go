@@ -25,7 +25,11 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
 )
 
-const restartAutoProvisionDelay = 15 * time.Second
+const (
+	restartAutoProvisionDelay = 15 * time.Second
+	lifecycleMaxBodyBytes     = 16 << 20
+	lifecycleMaxHeaderBytes   = 16 << 10
+)
 
 // Status represents the provisioning lifecycle state.
 type Status string
@@ -88,6 +92,8 @@ type Server struct {
 	reporter               func(Status, string, string)
 	restartSettingsHandler func(*sessionsettings.SessionSettings)
 	startupDone            chan struct{}
+	lifecycleHost          string
+	lifecyclePort          int
 
 	restartProvisionNow     chan struct{}
 	restartProvisionNowOnce sync.Once
@@ -134,6 +140,48 @@ func NewWithSocket(socketPath, settingsFile string) *Server {
 	s := NewWithHost("", 0, settingsFile)
 	s.socketPath = socketPath
 	return s
+}
+
+// ConfigureLifecycleListener exposes only the manager-owned restart lifecycle
+// endpoints on TCP while the full provisioner API remains on its Unix socket.
+func (s *Server) ConfigureLifecycleListener(host string, port int) {
+	s.lifecycleHost = strings.TrimSpace(host)
+	s.lifecyclePort = port
+}
+
+func (s *Server) lifecycleHandler() http.Handler {
+	routes := map[string]struct {
+		method      string
+		requireAuth bool
+		handler     http.HandlerFunc
+	}{
+		"/status":          {http.MethodGet, false, s.handleStatus},
+		"/pause":           {http.MethodPost, false, s.handlePauseAgent},
+		"/restart":         {http.MethodPost, false, s.handleRestartAgent},
+		"/sandbox-domains": {http.MethodGet, false, s.handleSandboxDomains},
+		"/sandbox-policy":  {http.MethodPost, true, s.handleSandboxPolicy},
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		route, ok := routes[r.URL.Path]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Method != route.method {
+			w.Header().Set("Allow", route.method)
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if r.ContentLength > lifecycleMaxBodyBytes {
+			http.Error(w, "request body is too large", http.StatusRequestEntityTooLarge)
+			return
+		}
+		if route.requireAuth && !s.authorizeLifecycle(w, r) {
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, lifecycleMaxBodyBytes)
+		route.handler(w, r)
+	})
 }
 
 func (s *Server) StartRestartAutoProvisionNow() {
@@ -241,8 +289,29 @@ func (s *Server) Start(ctx context.Context) error {
 	if listenErr != nil {
 		return fmt.Errorf("listen provisioner: %w", listenErr)
 	}
+	var lifecycleListener net.Listener
+	var lifecycleServer *http.Server
+	if s.socketPath != "" && s.lifecyclePort > 0 {
+		host := s.lifecycleHost
+		if host == "" {
+			host = "0.0.0.0"
+		}
+		lifecycleServer = &http.Server{
+			Handler:           s.lifecycleHandler(),
+			MaxHeaderBytes:    lifecycleMaxHeaderBytes,
+			ReadHeaderTimeout: 5 * time.Second,
+		}
+		lifecycleListener, listenErr = net.Listen("tcp", net.JoinHostPort(host, strconv.Itoa(s.lifecyclePort)))
+		if listenErr != nil {
+			_ = listener.Close()
+			return fmt.Errorf("listen provisioner lifecycle: %w", listenErr)
+		}
+	}
 	defer func() {
 		_ = listener.Close()
+		if lifecycleListener != nil {
+			_ = lifecycleListener.Close()
+		}
 		if s.socketPath != "" {
 			_ = os.Remove(s.socketPath)
 		}
@@ -254,10 +323,20 @@ func (s *Server) Start(ctx context.Context) error {
 		status, msg, phase, elapsed := s.snapshot()
 		log.Printf("[PROVISIONER] Context cancelled, shutting down HTTP server (status=%s, message=%q, phase=%q, phase_elapsed=%s, err=%v)", status, msg, phase, elapsed.Round(time.Millisecond), ctx.Err())
 		_ = srv.Shutdown(context.Background())
+		if lifecycleServer != nil {
+			_ = lifecycleServer.Shutdown(context.Background())
+		}
 	}()
 
 	log.Printf("[PROVISIONER] Listening on %s", listener.Addr())
-	if err := srv.Serve(listener); err != nil && err != http.ErrServerClosed {
+	serveErr := make(chan error, 2)
+	go func() { serveErr <- srv.Serve(listener) }()
+	if lifecycleServer != nil {
+		log.Printf("[PROVISIONER] Lifecycle listening on %s", lifecycleListener.Addr())
+		go func() { serveErr <- lifecycleServer.Serve(lifecycleListener) }()
+	}
+	err := <-serveErr
+	if err != nil && err != http.ErrServerClosed {
 		return fmt.Errorf("provisioner server error: %w", err)
 	}
 	return nil

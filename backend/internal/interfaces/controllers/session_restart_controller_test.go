@@ -54,9 +54,10 @@ func (s *restartStoreStub) UpdateProvisionSettings(context.Context, string, []by
 
 type restartManagerStub struct {
 	repositories.SessionManager
-	old      *sessionsettings.SessionSettings
-	paused   bool
-	received chan *sessionsettings.SessionSettings
+	old         *sessionsettings.SessionSettings
+	paused      bool
+	received    chan *sessionsettings.SessionSettings
+	restartGate chan struct{}
 }
 
 func (m *restartManagerStub) GetSession(id string) entities.Session {
@@ -70,6 +71,9 @@ func (m *restartManagerStub) ValidateSessionRestart(_ context.Context, _ string,
 }
 func (m *restartManagerStub) PauseSession(context.Context, string) error { m.paused = true; return nil }
 func (m *restartManagerStub) RestartSession(_ context.Context, _ string, _ string, s *sessionsettings.SessionSettings) error {
+	if m.restartGate != nil {
+		<-m.restartGate
+	}
 	m.received <- s
 	return nil
 }
@@ -141,6 +145,67 @@ func TestRestartReloadsWholeSettingsAfterStopping(t *testing.T) {
 	duplicate, _ := restartContext(t, "alice", `{"reload_settings":false}`, "request-1")
 	if err := c.RestartSession(duplicate); err == nil || err.(*echo.HTTPError).Code != 409 {
 		t.Fatalf("different body reused request ID: %v", err)
+	}
+}
+
+func TestRestartSameOwnerRetryJoinsAfterRevisionAdvances(t *testing.T) {
+	old := &sessionsettings.SessionSettings{Session: sessionsettings.SessionMeta{ID: "one", AgentType: "codex-acp"}}
+	gate := make(chan struct{})
+	m := &restartManagerStub{old: old, received: make(chan *sessionsettings.SessionSettings, 1), restartGate: gate}
+	store := &restartStoreStub{cfg: core.Configuration{SessionID: "one", UserID: "alice", Scope: "user", Phase: "paused", Revision: 7}}
+	c := NewSessionController(restartProviderStub{m}, restartCreatorStub{m: m}, WithSessionRunnerStore(store))
+	body := `{"reload_settings":false,"revision":7}`
+	first, _ := restartContext(t, "alice", body, "same-owner")
+	if err := c.RestartSession(first); err != nil {
+		t.Fatal(err)
+	}
+	retry, response := restartContext(t, "alice", body, "same-owner")
+	if err := c.RestartSession(retry); err != nil {
+		t.Fatalf("same-owner retry must join after revision advances: %v", err)
+	}
+	if response.Code != http.StatusOK {
+		t.Fatalf("retry status=%d, want 200", response.Code)
+	}
+	close(gate)
+}
+
+func TestRestartCompletedOrDifferentOwnerCannotJoinStaleRevision(t *testing.T) {
+	old := &sessionsettings.SessionSettings{Session: sessionsettings.SessionMeta{ID: "one", AgentType: "codex-acp"}}
+	m := &restartManagerStub{old: old, received: make(chan *sessionsettings.SessionSettings, 1)}
+	store := &restartStoreStub{cfg: core.Configuration{SessionID: "one", UserID: "alice", Scope: "user", Phase: "paused", Revision: 7}}
+	c := NewSessionController(restartProviderStub{m}, restartCreatorStub{m: m}, WithSessionRunnerStore(store))
+	body := `{"reload_settings":false,"revision":7}`
+	first, _ := restartContext(t, "alice", body, "completed-owner")
+	if err := c.RestartSession(first); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(time.Second)
+	for {
+		cfg, _ := store.GetConfiguration(context.Background(), "one")
+		if cfg.Phase == "ready" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("operation did not complete")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	for _, tc := range []struct {
+		name, key, requestBody string
+		want                   int
+	}{
+		{"completed owner", "completed-owner", body, http.StatusPreconditionFailed},
+		{"different owner", "different-owner", body, http.StatusPreconditionFailed},
+		{"same owner settings changed", "completed-owner", `{"reload_settings":true,"revision":7}`, http.StatusConflict},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, _ := restartContext(t, "alice", tc.requestBody, tc.key)
+			err := c.RestartSession(ctx)
+			httpErr, ok := err.(*echo.HTTPError)
+			if !ok || httpErr.Code != tc.want {
+				t.Fatalf("error=%v, want HTTP %d", err, tc.want)
+			}
+		})
 	}
 }
 func TestRestartHoldAndOwnerAuthorization(t *testing.T) {
