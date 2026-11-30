@@ -23,6 +23,10 @@ func (r *blockingLocalUserRepo) GetByID(context.Context, entities.UserID) (*enti
 	<-r.release
 	return nil, entities.ErrLocalUserNotFound
 }
+func (r *blockingLocalUserRepo) TransitionStatus(context.Context, entities.UserID, entities.UserStatus, entities.UserStatus) (*entities.LocalUser, error) {
+	return nil, entities.ErrLocalUserNotFound
+}
+func (r *blockingLocalUserRepo) Delete(context.Context, entities.UserID) error { return nil }
 
 func TestValidateAPITokenRecordExpirationBoundary(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
