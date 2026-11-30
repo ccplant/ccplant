@@ -41,7 +41,7 @@ func TestRestartAppliesCompleteSettingsToPausedProcess(t *testing.T) {
 	m.restartHTTPClient = &http.Client{Transport: restartRoundTripper(func(r *http.Request) (*http.Response, error) {
 		if r.Method == "POST" {
 			calls++
-			if r.URL.Path != "/restart" || r.Header.Get("Authorization") != "Bearer manager-secret" {
+			if r.URL.Path != "/restart" || r.Header.Get("Authorization") != "Bearer "+deriveSessionControlToken("manager-secret", ks.ID()) {
 				t.Error("incorrect runtime request")
 			}
 			var received sessionsettings.SessionSettings

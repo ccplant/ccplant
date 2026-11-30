@@ -338,8 +338,9 @@
 - 不変条件: 同一ownerはruntime generationを一つだけ開始する、checkpoint前にsettingsを適用しない、runtime ready前にreadyを公開しない、失敗時holdを解除しない、進行中ownerを別要求が奪わない。
 - 形式検証: `verification/session_restart/verify.sh`。正常モデル45 distinct states（91 generated、深さ11）と5 mutation（duplicate owner、apply順序逆転、early ready、failure unhold、owner theft）を検査する。
 - 回帰: manager同一ID同時再送race、controller CAS/idempotency、handler validationのGo test、および専用live E2E `api.session.restart-state-machine`。
-- transport boundary: full provisioner APIはPod内Unix socketだけで公開する。managerがService DNSで利用するTCP lifecycle listenerはexact allowlist（`GET /status|/sandbox-domains|/sandbox-policy`、`POST /pause|/restart`）だけを持ち、mutationはsession別credentialでfail-closed、header/body上限を持つ。未知path、probe、debug、secret、broker APIはTCPで404となる。現行Cilium policyはsession Podのegressだけを制約しingress主体は限定しないため、TCP到達性ではなくcredentialと最小route面をsecurity boundaryとする。
+- transport boundary: full provisioner APIはPod内Unix socketだけで公開する。managerがService DNSで利用するTCP lifecycle listenerはexact allowlist（`GET /status|/sandbox-domains`、`POST /sandbox-policy|/pause|/restart`）だけを持ち、mutationはsession別credentialでfail-closed、header/body上限を持つ。未知path、probe、debug、secret、broker APIはTCPで404となる。現行Cilium policyはsession Podのegressだけを制約しingress主体は限定しないため、TCP到達性ではなくcredentialと最小route面をsecurity boundaryとする。
 - 検出した製品不具合: provisionerをUnix socket専用へ移行した後もrestart managerがService TCP 9001を呼び続け、live pauseが必ずconnection refusedで`failed`になっていた。restricted lifecycle listenerを明示的に起動し、Unix/TCP双方が同じserverのlifecycle mutex、restart ID、generation guardを共有するよう修正した。
+- credential ownership bug: Session Podはmanager master keyからsession IDごとに導出したcredentialを所有する一方、restart managerはmaster key自体を送っていたため、listener到達後もpause/restartが401で失敗した。全TCP mutationで対象session ID由来credentialを生成し、別session credentialの横流しを拒否する。
 
 ## 横断的に検証すべき関係
 

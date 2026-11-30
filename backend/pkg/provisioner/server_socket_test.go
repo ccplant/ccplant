@@ -100,6 +100,24 @@ func TestSocketServerRestrictedLifecycleListener(t *testing.T) {
 	if resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("unauthenticated pause status = %d", resp.StatusCode)
 	}
+	resp, err = http.Post(baseURL+"/sandbox-policy", "application/json", strings.NewReader(`{}`)) //nolint:gosec,noctx
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated sandbox policy status = %d", resp.StatusCode)
+	}
+	resp, err = http.Get(baseURL + "/sandbox-policy") //nolint:gosec,noctx
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusMethodNotAllowed || resp.Header.Get("Allow") != http.MethodPost {
+		t.Fatalf("GET /sandbox-policy status = %d Allow=%q", resp.StatusCode, resp.Header.Get("Allow"))
+	}
 	resp, err = http.Get(baseURL + "/livez") //nolint:gosec,noctx
 	if err != nil {
 		cancel()

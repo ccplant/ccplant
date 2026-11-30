@@ -151,14 +151,15 @@ func (s *Server) ConfigureLifecycleListener(host string, port int) {
 
 func (s *Server) lifecycleHandler() http.Handler {
 	routes := map[string]struct {
-		method  string
-		handler http.HandlerFunc
+		method      string
+		requireAuth bool
+		handler     http.HandlerFunc
 	}{
-		"/status":          {http.MethodGet, s.handleStatus},
-		"/pause":           {http.MethodPost, s.handlePauseAgent},
-		"/restart":         {http.MethodPost, s.handleRestartAgent},
-		"/sandbox-domains": {http.MethodGet, s.handleSandboxDomains},
-		"/sandbox-policy":  {http.MethodGet, s.handleSandboxPolicy},
+		"/status":          {http.MethodGet, false, s.handleStatus},
+		"/pause":           {http.MethodPost, false, s.handlePauseAgent},
+		"/restart":         {http.MethodPost, false, s.handleRestartAgent},
+		"/sandbox-domains": {http.MethodGet, false, s.handleSandboxDomains},
+		"/sandbox-policy":  {http.MethodPost, true, s.handleSandboxPolicy},
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		route, ok := routes[r.URL.Path]
@@ -173,6 +174,9 @@ func (s *Server) lifecycleHandler() http.Handler {
 		}
 		if r.ContentLength > lifecycleMaxBodyBytes {
 			http.Error(w, "request body is too large", http.StatusRequestEntityTooLarge)
+			return
+		}
+		if route.requireAuth && !s.authorizeLifecycle(w, r) {
 			return
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, lifecycleMaxBodyBytes)

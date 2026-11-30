@@ -391,7 +391,7 @@ func (m *KubernetesSessionManager) provisionerLifecycle(ctx context.Context, ks 
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+m.k8sConfig.ProvisionerToken)
+	req.Header.Set("Authorization", "Bearer "+deriveSessionControlToken(m.k8sConfig.ProvisionerToken, ks.ID()))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := m.restartClient().Do(req)
 	if err != nil {
