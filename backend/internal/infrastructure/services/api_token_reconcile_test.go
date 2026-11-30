@@ -2,13 +2,64 @@ package services
 
 import (
 	"context"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 )
+
+type snapshotBlockingTokenRepo struct {
+	*memTokenRepo
+	once    sync.Once
+	listed  chan struct{}
+	release chan struct{}
+}
+
+type failingLookupTokenRepo struct{ *memTokenRepo }
+
+func (r *failingLookupTokenRepo) GetBySecret(context.Context, string) (*entities.APIToken, error) {
+	return nil, assert.AnError
+}
+
+func (r *snapshotBlockingTokenRepo) ListAll(ctx context.Context) ([]*entities.APIToken, error) {
+	tokens, err := r.memTokenRepo.ListAll(ctx)
+	r.once.Do(func() { close(r.listed) })
+	<-r.release
+	return tokens, err
+}
+
+func TestSimpleAuthService_ReconcileCannotReviveConcurrentRevocation(t *testing.T) {
+	auth := NewSimpleAuthService()
+	base := newMemTokenRepo()
+	repo := &snapshotBlockingTokenRepo{memTokenRepo: base, listed: make(chan struct{}), release: make(chan struct{})}
+	named := makeToken("apt_stale_snapshot", entities.APITokenScopeUser, "u", "",
+		[]entities.Permission{entities.PermissionSessionRead}, nil)
+	require.NoError(t, base.Create(context.Background(), named))
+	require.NoError(t, auth.LoadAPIToken(context.Background(), named))
+	auth.SetAPITokenRepository(repo)
+
+	reconcileDone := make(chan error, 1)
+	go func() { reconcileDone <- auth.ReconcileAPITokens(context.Background()) }()
+	<-repo.listed // reconciliation now owns a snapshot that still contains named
+	require.NoError(t, base.Delete(context.Background(), named.ID()))
+	revokeDone := make(chan struct{})
+	go func() { auth.RevokeAPIToken(named.Secret()); close(revokeDone) }()
+	select {
+	case <-revokeDone:
+		t.Fatal("revocation bypassed the in-flight stale reconciliation snapshot")
+	default:
+	}
+	close(repo.release)
+	require.NoError(t, <-reconcileDone)
+	<-revokeDone
+	if _, err := auth.ValidateAPIKey(context.Background(), named.Secret()); err == nil {
+		t.Fatal("stale reconciliation revived a deleted API token")
+	}
+}
 
 // ReconcileAPITokens must drop a named token that was deleted on another
 // replica (no longer present in the repository) so that replica cannot keep
@@ -71,14 +122,70 @@ func TestSimpleAuthService_Reconcile_PicksUpTokensCreatedElsewhere(t *testing.T)
 	require.NoError(t, repo.Create(context.Background(), named))
 
 	auth.SetAPITokenRepository(repo)
-	// This replica never loaded the token yet.
-	if _, err := auth.ValidateAPIKey(context.Background(), "apt_other_replica"); err == nil {
-		t.Fatal("token should not authenticate before reconcile on this replica")
+	// This replica never loaded the token yet. The synchronous repository-miss
+	// path makes it valid immediately; reconciliation remains idempotent.
+	if _, err := auth.ValidateAPIKey(context.Background(), "apt_other_replica"); err != nil {
+		t.Fatalf("persisted token should authenticate before reconcile: %v", err)
 	}
 	require.NoError(t, auth.ReconcileAPITokens(context.Background()))
 	if _, err := auth.ValidateAPIKey(context.Background(), "apt_other_replica"); err != nil {
 		t.Fatalf("token should authenticate after reconcile: %v", err)
 	}
+}
+
+func TestSimpleAuthService_RepositoryMissPicksUpTokenCreatedOnAnotherReplica(t *testing.T) {
+	auth := NewSimpleAuthService()
+	repo := newMemTokenRepo()
+	named := makeToken("apt_immediate_other_replica", entities.APITokenScopeUser,
+		entities.UserID("u3"), "", []entities.Permission{entities.PermissionSessionRead}, nil)
+	require.NoError(t, repo.Create(context.Background(), named))
+	auth.SetAPITokenRepository(repo)
+
+	user, err := auth.ValidateAPIKey(context.Background(), named.Secret())
+	require.NoError(t, err, "persisted token must authenticate before periodic reconciliation")
+	assert.Equal(t, entities.UserID("u3"), user.ID())
+	assert.True(t, auth.IsAPITokenLoaded(named.Secret()), "repository miss should warm the local cache")
+}
+
+func TestSimpleAuthService_RepositoryMissRejectsExpiredAndFailsClosed(t *testing.T) {
+	t.Run("expired authoritative token", func(t *testing.T) {
+		auth := NewSimpleAuthService()
+		repo := newMemTokenRepo()
+		expired := time.Now().Add(-time.Second)
+		named := makeToken("apt_expired_other_replica", entities.APITokenScopeUser,
+			entities.UserID("u4"), "", []entities.Permission{entities.PermissionSessionRead}, &expired)
+		require.NoError(t, repo.Create(context.Background(), named))
+		auth.SetAPITokenRepository(repo)
+		_, err := auth.ValidateAPIKey(context.Background(), named.Secret())
+		require.ErrorContains(t, err, "expired")
+		assert.False(t, auth.IsAPITokenLoaded(named.Secret()))
+	})
+
+	t.Run("repository failure", func(t *testing.T) {
+		auth := NewSimpleAuthService()
+		auth.SetAPITokenRepository(&failingLookupTokenRepo{memTokenRepo: newMemTokenRepo()})
+		_, err := auth.ValidateAPIKey(context.Background(), "apt_repository_failure")
+		require.ErrorContains(t, err, "repository unavailable")
+		assert.False(t, auth.IsAPITokenLoaded("apt_repository_failure"))
+	})
+}
+
+func TestSimpleAuthService_RepositoryMissCannotReviveDeletedToken(t *testing.T) {
+	auth := NewSimpleAuthService()
+	repo := newMemTokenRepo()
+	named := makeToken("apt_deleted_other_replica", entities.APITokenScopeUser,
+		entities.UserID("u5"), "", []entities.Permission{entities.PermissionSessionRead}, nil)
+	require.NoError(t, repo.Create(context.Background(), named))
+	auth.SetAPITokenRepository(repo)
+	require.NoError(t, auth.LoadAPIToken(context.Background(), named))
+	require.NoError(t, repo.Delete(context.Background(), named.ID()))
+	auth.RevokeAPIToken(named.Secret())
+
+	for i := 0; i < 3; i++ {
+		_, err := auth.ValidateAPIKey(context.Background(), named.Secret())
+		require.Error(t, err, "deleted token was reaccepted on attempt %d", i+1)
+	}
+	assert.False(t, auth.IsAPITokenLoaded(named.Secret()))
 }
 
 func TestSimpleAuthService_Reconcile_NoRepoNoOp(t *testing.T) {

@@ -38,7 +38,7 @@
 | SM-16 | Webhook delivery | `processing` -> `processed`, `skipped`, `failed` | P2 | 実装済み（[形式検証](../verification/webhook_delivery)、専用E2E） |
 | SM-17 | SlackBot 設定／接続 | `active`, `paused` および接続ライフサイクル | P2 | 実装済み（[形式検証](../verification/slackbot_connection)、変異検査、専用E2E） |
 | SM-18 | User | `active`, `inactive`, `suspended` | P2 | 実装済み（[形式検証](../verification/user)、変異検査、専用E2E） |
-| SM-19 | API token／share／execution token | `valid`, `expired`, `revoked/deleted` | P2 | 未着手 |
+| SM-19 | API token／share／execution token | `valid`, `expired`, `revoked/deleted` | P2 | 実装済み（[形式検証](../verification/token_lifecycle)、変異検査、専用E2E） |
 | SM-20 | Storage file tombstone | `present`, `deleted` と revision | P1 | 実装済み（[形式検証](../verification/storage_file_tombstone)、変異検査、専用E2E） |
 | SM-21 | ACP tool call／plan entry | `running`, `success`, `error`, `cancelled` など | P2 | 未着手 |
 | SM-22 | Frontend の作成進捗／SSE 接続 | 作成ステップ、`connecting`, `connected`, `stable`, `running`, `error` | P2 | 未着手 |
@@ -259,13 +259,34 @@
 
 ## SM-19: API token／share／execution token
 
-- 実装: `backend/internal/domain/entities/api_token.go`, `backend/internal/domain/entities/share.go`, `backend/pkg/executiontoken/execution_token.go`
-- 暗黙状態: `valid -> expired`、`valid -> revoked/deleted`。
-- 状態表現: 期限、永続レコードの存在、失効・削除操作。
-- 検証候補:
-  - 期限切れまたは削除後の credential を受理しない。
-  - clock boundary で判定が一貫する。
-  - revoke と認証中リクエストの線形化点が明確である。
+- 実装: `backend/internal/domain/entities/api_token.go`, `share.go`,
+  `backend/pkg/executiontoken/execution_token.go`, API token use case、
+  `SimpleAuthService`、share controller/repository。
+- 状態: 永続credentialと認証cacheが存在し期限前なら `valid`、
+  `now >= expires_at` で `expired`、明示削除後は `revoked/deleted`。期限は
+  全3種とも排他的上限で、境界時刻そのものは無効。
+- event/guard/side effect: create/loadは永続化後にcacheへ登録する。
+  authenticationは存在・署名・origin・必須claim・期限を検査する。
+  API token deleteはowner/team guard後に永続化を削除しcacheをrevokeする。
+  share deleteはsession owner guard後にtoken索引を削除する。execution tokenは
+  HMAC検証と3 originの排他を満たす場合だけ受理し、永続状態を持たない。
+- concurrency/ownership: API tokenの認証、revoke、reconcileを同じRW lockの
+  線形化領域に置く。認証中のrevokeは先行認証が完了するまで待ち、revokeが
+  完了した後の新規認証を拒否する。reconcileのrepository snapshot取得と適用も
+  revokeに対して直列化し、削除前のstale snapshotによる再受理を禁止する。
+- 失敗/回復: create後のcache load失敗は永続tokenを返し、次回bootstrapで
+  回復する。別replicaでcreateされたtokenはcache miss時にauthoritative repositoryを
+  同期参照して即時受理し、periodic reconcile待ちの401を避ける。replica間revokeは
+  定期reconcileで収束する。削除済みのmigrated
+  legacy secretはsticky shadowによりlegacy mapへfallbackしない。
+- 検証: `verification/token_lifecycle/verify.sh`。正常モデルは56 states / 22
+  distinct statesで、`TypeOK`, `ExpiredCannotBeAdmitted`,
+  `NoSuccessAfterRevoke`, `DeletedNeverRevives`を満たす。期限境界の取り違え、
+  revokeのin-flight drain除去、削除後のstale reconcile復活という3変異を検出する。
+- 回帰/E2E: entity・auth service・execution tokenのrace付きunit testと、専用
+  `api.auth.token-state-machine`がvalid、expired、revoke/delete後の反復拒否を
+  live APIで観測する。実装分析でcreate先と認証先が別replicaの場合に直後の
+  valid tokenをreconcileまで拒否するgapを検出し、repository miss回帰testとともに修正した。
 
 ## SM-20: Storage file tombstone
 

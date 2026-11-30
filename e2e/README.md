@@ -106,6 +106,8 @@ CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成�
 
 `api.auth.attempt-state-machine` は `E2E_PARAM_MANAGER_ID` で指定した PR 専用 Kubernetes Session Manager で Codex と Antigravity の認証 worker を起動し、challenge、同一資格情報に対する競合開始の拒否、キャンセル、別 ID での再試行、旧試行を再キャンセルしても新試行が維持されることを確認します。対象 API には worker から到達可能な callback base URL が必要です。テストは外部プロバイダーにログインせず、作成した試行は失敗時もキャンセルします。preview のストアに残る終端試行レコードは環境の後片付けで確認してください。
 
+`api.auth.token-state-machine` は personal API tokenを短い期限付きで作成し、期限前だけ認証できること、期限到達後は拒否されること、別tokenを明示revoke/deleteした後に反復しても再受理されないことを検証します。実sessionやSession Manager poolは使用せず、作成したtokenは成功・失敗時とも削除します。
+
 Antigravity CLI の外部ログイン待ちから状態遷移を切り離す場合は、`E2E_PARAM_AUTH_CHALLENGE_FIXTURE=true` と `E2E_PARAM_MANAGER_NAMESPACE=ccplant-pr-<PR番号>` を指定します。このモードは `kubectl wait` と `kubectl exec` で、その試行専用 Pod の中からログイン不要の challenge を callback に送ります。実 worker と同じ試行 ID と Pod 内の callback token を使い、token を Pod 外に取り出しません。対象 namespace の Pod の読み取りと exec が必要です。Codex は実 worker の challenge を使います。
 
 workerを介さず直接実行する場合は、実セッションの起動を明示的に許可します。
