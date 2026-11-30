@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 
-test('creation progress and SSE ordering remain monotonic @session-progress-state-machine', async ({ page }) => {
+test('creation progress and SSE ordering remain monotonic @session-progress-state-machine', async ({ page }, testInfo) => {
   const sessionId = 'sm22-browser-session'
   let streamAttempts = 0
   let releaseStart!: () => void
@@ -8,7 +8,8 @@ test('creation progress and SSE ordering remain monotonic @session-progress-stat
 
   // Middleware only requires cookie ownership; every authenticated API request
   // below is intercepted before the placeholder value can reach the server.
-  await page.context().addCookies([{ name: 'agentapi_token', value: 'sm22-browser-fixture', url: 'http://localhost:3000' }])
+  const frontendOrigin = new URL(String(testInfo.project.use.baseURL)).origin
+  await page.context().addCookies([{ name: 'agentapi_token', value: 'sm22-browser-fixture', url: frontendOrigin }])
   await page.route('**/api/v1/**', async route => {
     if (!new URL(route.request().url()).pathname.endsWith('/sessions/status/stream')) {
       await route.fulfill({ json: {} })
