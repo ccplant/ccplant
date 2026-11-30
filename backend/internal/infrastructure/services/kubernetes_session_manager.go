@@ -2380,7 +2380,7 @@ func (m *KubernetesSessionManager) adoptStockSession(
 	log.Printf("[K8S_SESSION] Adopting stock session %s in namespace %s", stockID, m.namespace)
 
 	effectiveSandbox := m.resolveSandboxParams(ctx, req)
-	if err := applySandboxPolicyToProvisioner(ctx, stockSvc, effectiveSandbox); err != nil {
+	if err := m.applySandboxPolicyToProvisioner(ctx, stockID, stockSvc, effectiveSandbox); err != nil {
 		if delErr := m.deleteSessionResources(ctx, session); delErr != nil {
 			log.Printf("[K8S_SESSION] Failed to cleanup stock session after sandbox policy error: %v", delErr)
 		}
@@ -4141,7 +4141,7 @@ func (m *KubernetesSessionManager) buildDeployment(ctx context.Context, session 
 		Command: []string{"/usr/bin/tini"},
 		Args: []string{
 			"-g", "--", "/bin/sh", "-c",
-			"exec " + proxybinary.ShellReference() + " agent-provisioner --socket " + provisionerSocketPath,
+			"exec " + proxybinary.ShellReference() + " agent-provisioner --socket " + provisionerSocketPath + " --lifecycle-host 0.0.0.0 --lifecycle-port 9001",
 		},
 		// Liveness only verifies that the provisioner is serving. Readiness stays
 		// false until startup prefetch completes so runners cannot be claimed early.
@@ -4860,7 +4860,7 @@ func applySandboxDefaults(req *entities.RunServerRequest) {
 	}
 }
 
-func applySandboxPolicyToProvisioner(ctx context.Context, stockSvc *corev1.Service, sandbox *entities.SandboxParams) error {
+func (m *KubernetesSessionManager) applySandboxPolicyToProvisioner(ctx context.Context, stockID string, stockSvc *corev1.Service, sandbox *entities.SandboxParams) error {
 	body, err := json.Marshal(struct {
 		Allowed   []string `json:"allowed,omitempty"`
 		Denied    []string `json:"denied,omitempty"`
@@ -4876,17 +4876,18 @@ func applySandboxPolicyToProvisioner(ctx context.Context, stockSvc *corev1.Servi
 
 	url := fmt.Sprintf("http://%s.%s.svc.cluster.local:%d/sandbox-policy", stockSvc.Name, stockSvc.Namespace, ProvisionerPort)
 	client := &http.Client{Timeout: 2 * time.Second}
-	return retrySandboxPolicy(ctx, client, url, body, 60, 500*time.Millisecond)
+	token := deriveSessionControlToken(m.k8sConfig.ProvisionerToken, stockID)
+	return retrySandboxPolicy(ctx, client, url, body, token, 60, 500*time.Millisecond)
 }
 
 // retrySandboxPolicy tolerates the window between a stock workload becoming
 // claimable and its provisioner HTTP server beginning to listen. Container
 // startup can legitimately take longer than the previous five-second retry
 // window, especially while nodes are under load.
-func retrySandboxPolicy(ctx context.Context, client *http.Client, url string, body []byte, attempts int, delay time.Duration) error {
+func retrySandboxPolicy(ctx context.Context, client *http.Client, url string, body []byte, token string, attempts int, delay time.Duration) error {
 	var lastErr error
 	for attempt := 0; attempt < attempts; attempt++ {
-		if err := postSandboxPolicy(ctx, client, url, body); err == nil {
+		if err := postSandboxPolicy(ctx, client, url, body, token); err == nil {
 			return nil
 		} else {
 			lastErr = err
@@ -4903,12 +4904,15 @@ func retrySandboxPolicy(ctx context.Context, client *http.Client, url string, bo
 	return lastErr
 }
 
-func postSandboxPolicy(ctx context.Context, client *http.Client, url string, body []byte) error {
+func postSandboxPolicy(ctx context.Context, client *http.Client, url string, body []byte, token string) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("create sandbox policy request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("post sandbox policy: %w", err)

@@ -75,7 +75,7 @@ spec:
 	main := template.Spec.Containers[0]
 	assert.Equal(t, "agentapi", main.Name)
 	assert.Equal(t, []string{"/usr/bin/tini"}, main.Command)
-	assert.Equal(t, []string{"-g", "--", "/bin/sh", "-c", `exec "${CCPLANT_BINARY_PATH:-ccplant}" agent-provisioner --socket /tmp/ccplant/provisioner.sock`}, main.Args)
+	assert.Equal(t, []string{"-g", "--", "/bin/sh", "-c", `exec "${CCPLANT_BINARY_PATH:-ccplant}" agent-provisioner --socket /tmp/ccplant/provisioner.sock --lifecycle-host 0.0.0.0 --lifecycle-port 9001`}, main.Args)
 	assert.Contains(t, main.Env, corev1.EnvVar{Name: "AGENTAPI_BIND_HOST", Value: "127.0.0.1"})
 	for _, port := range main.Ports {
 		assert.NotEqual(t, int32(9000), port.ContainerPort, "agent runtime port must remain loopback-only")

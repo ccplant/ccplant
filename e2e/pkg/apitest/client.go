@@ -43,6 +43,15 @@ func FromEnv() (*Client, error) {
 
 // Do never includes response bodies, URLs or credential values in errors.
 func (c *Client) Do(ctx context.Context, method, path string, input, output any, want ...int) error {
+	return c.do(ctx, method, path, "", input, output, want...)
+}
+
+// DoIdempotent sends a lifecycle mutation with a caller-controlled retry key.
+func (c *Client) DoIdempotent(ctx context.Context, method, path, key string, input, output any, want ...int) error {
+	return c.do(ctx, method, path, key, input, output, want...)
+}
+
+func (c *Client) do(ctx context.Context, method, path, idempotencyKey string, input, output any, want ...int) error {
 	var body io.Reader
 	if input != nil {
 		b, err := json.Marshal(input)
@@ -56,6 +65,9 @@ func (c *Client) Do(ctx context.Context, method, path string, input, output any,
 		return fmt.Errorf("invalid request")
 	}
 	req.Header.Set("Accept", "application/json")
+	if idempotencyKey != "" {
+		req.Header.Set("Idempotency-Key", idempotencyKey)
+	}
 	if input != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}

@@ -133,6 +133,9 @@ func (m *KubernetesSessionManager) RestartSession(ctx context.Context, id, reque
 	if svc.Annotations[restartRequestAnnotation] == requestID && phase == "ready" {
 		return nil
 	}
+	if svc.Annotations[restartRequestAnnotation] == requestID && phase != "failed" && phase != "paused" && phase != "process_paused" {
+		return m.waitOwnedRestart(ctx, ks, requestID)
+	}
 	if svc.Annotations[restartHoldAnnotation] == "true" && phase != "paused" && phase != "process_paused" && phase != "failed" && svc.Annotations[restartRequestAnnotation] != requestID {
 		return fmt.Errorf("another restart is in progress")
 	}
@@ -220,6 +223,36 @@ func (m *KubernetesSessionManager) RestartSession(ctx context.Context, id, reque
 	}
 	success = true
 	return nil
+}
+
+// A retry carrying the current request ID joins the operation it owns. Returning
+// success before ready would let the parent publish ready while the first call
+// is still restoring, while starting the transition again can stop the new
+// generation. The Service annotation is the durable ownership record shared by
+// manager replicas.
+func (m *KubernetesSessionManager) waitOwnedRestart(ctx context.Context, ks *KubernetesSession, requestID string) error {
+	ticker := time.NewTicker(250 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		svc, err := m.client.CoreV1().Services(m.namespace).Get(ctx, ks.ServiceName(), metav1.GetOptions{})
+		if err != nil {
+			return err
+		}
+		if svc.Annotations[restartRequestAnnotation] != requestID {
+			return fmt.Errorf("restart ownership changed")
+		}
+		switch svc.Annotations[restartPhaseAnnotation] {
+		case "ready":
+			return nil
+		case "failed":
+			return fmt.Errorf("owned restart failed")
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
+	}
 }
 func (m *KubernetesSessionManager) waitRestartWorkloadStopped(ctx context.Context, ks *KubernetesSession) error {
 	svc, err := m.client.CoreV1().Services(m.namespace).Get(ctx, ks.ServiceName(), metav1.GetOptions{})
@@ -358,7 +391,7 @@ func (m *KubernetesSessionManager) provisionerLifecycle(ctx context.Context, ks 
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+m.k8sConfig.ProvisionerToken)
+	req.Header.Set("Authorization", "Bearer "+deriveSessionControlToken(m.k8sConfig.ProvisionerToken, ks.ID()))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := m.restartClient().Do(req)
 	if err != nil {

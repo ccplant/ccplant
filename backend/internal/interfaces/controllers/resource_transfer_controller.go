@@ -1,11 +1,13 @@
 package controllers
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 
 	"github.com/labstack/echo/v4"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/resource_transfer"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 )
@@ -64,6 +66,8 @@ func (c *ResourceTransferController) TransferResource(ctx echo.Context) error {
 func transferError(err error) error {
 	msg := err.Error()
 	switch {
+	case errors.Is(err, portrepos.ErrResourceOwnershipConflict):
+		return echo.NewHTTPError(http.StatusConflict, msg)
 	case msg == "authentication required":
 		return echo.NewHTTPError(http.StatusUnauthorized, msg)
 	case strings.Contains(msg, "access denied"), strings.Contains(msg, "cannot transfer"), strings.Contains(msg, "not a member"):

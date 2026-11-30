@@ -14,6 +14,7 @@ import (
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
 )
 
 const (
@@ -161,6 +162,45 @@ func (r *KubernetesSandboxPolicyRepository) Update(ctx context.Context, policy *
 	_, err = r.client.CoreV1().ConfigMaps(r.namespace).Update(ctx, existing, metav1.UpdateOptions{})
 	if err != nil {
 		return fmt.Errorf("failed to update sandbox policy ConfigMap: %w", err)
+	}
+	return nil
+}
+
+func (r *KubernetesSandboxPolicyRepository) TransferOwnership(ctx context.Context, id string, expected, target repositories.ResourceOwnership) error {
+	cm, err := r.client.CoreV1().ConfigMaps(r.namespace).Get(ctx, r.configMapName(id), metav1.GetOptions{})
+	if err != nil {
+		if k8serrors.IsNotFound(err) {
+			return entities.ErrSandboxPolicyNotFound{ID: id}
+		}
+		return fmt.Errorf("failed to get sandbox policy for ownership transfer: %w", err)
+	}
+	var stored sandboxPolicyJSON
+	if err := json.Unmarshal([]byte(cm.Data[ConfigMapKeySandboxPolicy]), &stored); err != nil {
+		return fmt.Errorf("failed to decode sandbox policy for ownership transfer: %w", err)
+	}
+	if entities.ResourceScope(stored.Scope) != expected.Scope || stored.OwnerID != expected.OwnerID || stored.TeamID != expected.TeamID {
+		return repositories.ErrResourceOwnershipConflict
+	}
+	stored.Scope, stored.OwnerID, stored.TeamID, stored.UpdatedAt = string(target.Scope), target.OwnerID, target.TeamID, time.Now()
+	if target.Scope != entities.ScopeTeam {
+		stored.TeamID = ""
+	}
+	data, err := json.Marshal(&stored)
+	if err != nil {
+		return err
+	}
+	cm.Data[ConfigMapKeySandboxPolicy] = string(data)
+	policy, err := r.loadFromConfigMap(cm)
+	if err != nil {
+		return err
+	}
+	policy.SetOwnership(target.Scope, target.OwnerID, target.TeamID)
+	cm.Labels, cm.Annotations = r.buildLabels(policy), r.buildAnnotations(policy)
+	if _, err := r.client.CoreV1().ConfigMaps(r.namespace).Update(authzscope.WithOwnershipTransfer(ctx), cm, metav1.UpdateOptions{}); err != nil {
+		if k8serrors.IsConflict(err) {
+			return repositories.ErrResourceOwnershipConflict
+		}
+		return fmt.Errorf("failed to transfer sandbox policy ownership: %w", err)
 	}
 	return nil
 }
