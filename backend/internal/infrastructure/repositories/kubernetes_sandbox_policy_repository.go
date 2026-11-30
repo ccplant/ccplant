@@ -14,6 +14,7 @@ import (
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
 )
 
 const (
@@ -195,7 +196,7 @@ func (r *KubernetesSandboxPolicyRepository) TransferOwnership(ctx context.Contex
 	}
 	policy.SetOwnership(target.Scope, target.OwnerID, target.TeamID)
 	cm.Labels, cm.Annotations = r.buildLabels(policy), r.buildAnnotations(policy)
-	if _, err := r.client.CoreV1().ConfigMaps(r.namespace).Update(ctx, cm, metav1.UpdateOptions{}); err != nil {
+	if _, err := r.client.CoreV1().ConfigMaps(r.namespace).Update(authzscope.WithOwnershipTransfer(ctx), cm, metav1.UpdateOptions{}); err != nil {
 		if k8serrors.IsConflict(err) {
 			return repositories.ErrResourceOwnershipConflict
 		}

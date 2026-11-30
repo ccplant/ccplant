@@ -21,6 +21,7 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/kvstore"
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/services"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
 )
 
 const (
@@ -307,7 +308,7 @@ func (r *KubernetesSessionProfileRepository) TransferOwnership(ctx context.Conte
 		secret.Labels[LabelSessionProfileTeamIDHash] = services.HashTeamID(stored.TeamID)
 		secret.Annotations[AnnotationSessionProfileTeamID] = stored.TeamID
 	}
-	if _, err := r.client.CoreV1().Secrets(r.namespace).Update(ctx, secret, metav1.UpdateOptions{}); err != nil {
+	if _, err := r.client.CoreV1().Secrets(r.namespace).Update(authzscope.WithOwnershipTransfer(ctx), secret, metav1.UpdateOptions{}); err != nil {
 		if apierrors.IsConflict(err) {
 			return portrepos.ErrResourceOwnershipConflict
 		}

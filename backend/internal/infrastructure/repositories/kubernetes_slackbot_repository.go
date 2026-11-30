@@ -15,6 +15,7 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/services"
 	repoports "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
 )
 
 const (
@@ -253,7 +254,7 @@ func (r *KubernetesSlackBotRepository) TransferOwnership(ctx context.Context, id
 		secret.Labels[LabelSlackBotTeamIDHash] = services.HashTeamID(stored.TeamID)
 		secret.Annotations[AnnotationSlackBotTeamID] = stored.TeamID
 	}
-	if _, err := r.client.CoreV1().Secrets(r.namespace).Update(ctx, secret, metav1.UpdateOptions{}); err != nil {
+	if _, err := r.client.CoreV1().Secrets(r.namespace).Update(authzscope.WithOwnershipTransfer(ctx), secret, metav1.UpdateOptions{}); err != nil {
 		if errors.IsConflict(err) {
 			return repoports.ErrResourceOwnershipConflict
 		}

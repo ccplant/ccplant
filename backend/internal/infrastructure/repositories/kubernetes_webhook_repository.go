@@ -19,6 +19,7 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/services"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
 )
 
 const (
@@ -318,7 +319,7 @@ func (r *KubernetesWebhookRepository) TransferOwnership(ctx context.Context, id 
 		secret.Labels[LabelWebhookTeamIDHash] = services.HashTeamID(stored.TeamID)
 		secret.Annotations[AnnotationWebhookTeamID] = stored.TeamID
 	}
-	if _, err := r.client.CoreV1().Secrets(r.namespace).Update(ctx, secret, metav1.UpdateOptions{}); err != nil {
+	if _, err := r.client.CoreV1().Secrets(r.namespace).Update(authzscope.WithOwnershipTransfer(ctx), secret, metav1.UpdateOptions{}); err != nil {
 		if errors.IsConflict(err) {
 			return repositories.ErrResourceOwnershipConflict
 		}

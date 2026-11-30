@@ -5,6 +5,7 @@ package authzscope
 import "context"
 
 type contextKey struct{}
+type ownershipTransferKey struct{}
 
 // Principal is the identity allowed to open user- or team-owned KV records.
 // An absent Principal denotes an internal/system operation for backwards
@@ -26,4 +27,16 @@ func WithPrincipal(ctx context.Context, principal Principal) context.Context {
 func FromContext(ctx context.Context) (Principal, bool) {
 	principal, ok := ctx.Value(contextKey{}).(Principal)
 	return principal, ok
+}
+
+// WithOwnershipTransfer marks the narrow persistence operation which changes a
+// record's owner scope. The storage layer still authorizes both the stored and
+// replacement records; the marker only distinguishes it from a normal update.
+func WithOwnershipTransfer(ctx context.Context) context.Context {
+	return context.WithValue(ctx, ownershipTransferKey{}, true)
+}
+
+func IsOwnershipTransfer(ctx context.Context) bool {
+	allowed, _ := ctx.Value(ownershipTransferKey{}).(bool)
+	return allowed
 }
