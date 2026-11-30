@@ -96,9 +96,11 @@ func validateACPLifecycleTranscript(body []byte) error {
 			Params struct {
 				SessionID string `json:"sessionId"`
 				Update    struct {
-					Kind       string `json:"sessionUpdate"`
-					ToolCallID string `json:"toolCallId"`
-					Status     string `json:"status"`
+					Kind       string          `json:"sessionUpdate"`
+					ToolCallID string          `json:"toolCallId"`
+					Title      string          `json:"title"`
+					Status     string          `json:"status"`
+					RawInput   json.RawMessage `json:"rawInput"`
 					Entries    []struct {
 						Content string `json:"content"`
 						Status  string `json:"status"`
@@ -134,6 +136,14 @@ func validateACPLifecycleTranscript(body []byte) error {
 			}
 			toolStates[update.ToolCallID] = "running"
 			toolCalls++
+			// codex-acp represents update_plan as a tool call rather than a
+			// native ACP plan notification. Normalize both adapter shapes.
+			if entries := e2ePlanEntriesFromTool(update.Title, update.RawInput); len(entries) > 0 {
+				planSnapshots++
+				if err := applyE2EPlanSnapshot(planStates, entries); err != nil {
+					return err
+				}
+			}
 		case "tool_call_update":
 			previous, exists := toolStates[update.ToolCallID]
 			if !exists {
@@ -148,12 +158,12 @@ func validateACPLifecycleTranscript(body []byte) error {
 			}
 		case "plan":
 			planSnapshots++
+			entries := make([]e2ePlanEntry, len(update.Entries))
 			for index, entry := range update.Entries {
-				key := fmt.Sprintf("%d\x00%s", index, entry.Content)
-				if previous, exists := planStates[key]; exists && !e2ePlanTransition(previous, entry.Status) {
-					return fmt.Errorf("plan entry %q regressed from %s to %s", entry.Content, previous, entry.Status)
-				}
-				planStates[key] = entry.Status
+				entries[index] = e2ePlanEntry{Content: entry.Content, Status: entry.Status}
+			}
+			if err := applyE2EPlanSnapshot(planStates, entries); err != nil {
+				return err
 			}
 		}
 	}
@@ -176,6 +186,42 @@ func validateACPLifecycleTranscript(body []byte) error {
 		if status != "completed" && status != "cancelled" {
 			return fmt.Errorf("plan entry %q is not terminal: %s", key, status)
 		}
+	}
+	return nil
+}
+
+type e2ePlanEntry struct {
+	Content string
+	Status  string
+}
+
+func e2ePlanEntriesFromTool(title string, raw json.RawMessage) []e2ePlanEntry {
+	if !strings.Contains(strings.ToLower(title), "plan") || len(raw) == 0 {
+		return nil
+	}
+	var input struct {
+		Plan []struct {
+			Step   string `json:"step"`
+			Status string `json:"status"`
+		} `json:"plan"`
+	}
+	if json.Unmarshal(raw, &input) != nil || len(input.Plan) == 0 {
+		return nil
+	}
+	entries := make([]e2ePlanEntry, len(input.Plan))
+	for index, entry := range input.Plan {
+		entries[index] = e2ePlanEntry{Content: entry.Step, Status: entry.Status}
+	}
+	return entries
+}
+
+func applyE2EPlanSnapshot(states map[string]string, entries []e2ePlanEntry) error {
+	for index, entry := range entries {
+		key := fmt.Sprintf("%d\x00%s", index, entry.Content)
+		if previous, exists := states[key]; exists && !e2ePlanTransition(previous, entry.Status) {
+			return fmt.Errorf("plan entry %q regressed from %s to %s", entry.Content, previous, entry.Status)
+		}
+		states[key] = entry.Status
 	}
 	return nil
 }
