@@ -161,6 +161,18 @@ func validateACPLifecycleTranscript(body []byte) error {
 			if next != "" {
 				toolStates[update.ToolCallID] = next
 			}
+			// Codex may stream update_plan rawInput after the initial tool_call.
+			// Only a complete, schema-valid snapshot is applied.
+			entries, err := e2ePlanEntriesFromTool(update.Title, update.RawInput)
+			if err != nil {
+				return err
+			}
+			if len(entries) > 0 {
+				planSnapshots++
+				if err := applyE2EPlanSnapshot(planStates, entries); err != nil {
+					return err
+				}
+			}
 		case "plan":
 			planSnapshots++
 			entries := make([]e2ePlanEntry, len(update.Entries))
@@ -203,9 +215,7 @@ type e2ePlanEntry struct {
 func e2ePlanEntriesFromTool(title string, raw json.RawMessage) ([]e2ePlanEntry, error) {
 	isPlanTitle := strings.Contains(strings.ToLower(title), "plan")
 	if len(raw) == 0 {
-		if isPlanTitle {
-			return nil, fmt.Errorf("plan tool has empty rawInput")
-		}
+		// ACP adapters may emit the owner event before streaming rawInput.
 		return nil, nil
 	}
 	var probe map[string]json.RawMessage
@@ -217,9 +227,7 @@ func e2ePlanEntriesFromTool(title string, raw json.RawMessage) ([]e2ePlanEntry, 
 	}
 	planRaw, hasPlan := probe["plan"]
 	if !hasPlan {
-		if isPlanTitle {
-			return nil, fmt.Errorf("plan tool rawInput is missing plan")
-		}
+		// A partial streamed object must not replace the last valid snapshot.
 		return nil, nil
 	}
 	var plan []struct {
@@ -281,6 +289,9 @@ func testE2EPlanAdapterValidationIsAtomic(t *testing.T) {
 	invalidRaw := json.RawMessage(`{"plan":[{"step":"first","status":"in_progress"},{"step":"second"}]}`)
 	if _, err := e2ePlanEntriesFromTool("update_plan", invalidRaw); err == nil {
 		t.Fatal("partial codex update_plan rawInput accepted")
+	}
+	if entries, err := e2ePlanEntriesFromTool("update_plan", json.RawMessage(`{"explanation":"streaming"}`)); err != nil || len(entries) != 0 {
+		t.Fatalf("incomplete streamed input changed plan: entries=%v err=%v", entries, err)
 	}
 	invalidSnapshot := []e2ePlanEntry{{Content: "first", Status: "in_progress"}, {Content: "second", Status: "invalid"}}
 	if err := applyE2EPlanSnapshot(states, invalidSnapshot); err == nil {
