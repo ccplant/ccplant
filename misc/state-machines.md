@@ -260,7 +260,9 @@
   完了した後の新規認証を拒否する。reconcileのrepository snapshot取得と適用も
   revokeに対して直列化し、削除前のstale snapshotによる再受理を禁止する。
 - 失敗/回復: create後のcache load失敗は永続tokenを返し、次回bootstrapで
-  回復する。replica間revokeは定期reconcileで収束する。削除済みのmigrated
+  回復する。別replicaでcreateされたtokenはcache miss時にauthoritative repositoryを
+  同期参照して即時受理し、periodic reconcile待ちの401を避ける。replica間revokeは
+  定期reconcileで収束する。削除済みのmigrated
   legacy secretはsticky shadowによりlegacy mapへfallbackしない。
 - 検証: `verification/token_lifecycle/verify.sh`。正常モデルは56 states / 22
   distinct statesで、`TypeOK`, `ExpiredCannotBeAdmitted`,
@@ -268,7 +270,8 @@
   revokeのin-flight drain除去、削除後のstale reconcile復活という3変異を検出する。
 - 回帰/E2E: entity・auth service・execution tokenのrace付きunit testと、専用
   `api.auth.token-state-machine`がvalid、expired、revoke/delete後の反復拒否を
-  live APIで観測する。
+  live APIで観測する。live previewでcreate先と認証先が別replicaになると直後の
+  valid tokenを401にしていた不具合を検出し、repository miss回帰testとともに修正した。
 
 ## SM-20: Storage file tombstone
 

@@ -115,14 +115,29 @@ func TestSimpleAuthService_Reconcile_PicksUpTokensCreatedElsewhere(t *testing.T)
 	require.NoError(t, repo.Create(context.Background(), named))
 
 	auth.SetAPITokenRepository(repo)
-	// This replica never loaded the token yet.
-	if _, err := auth.ValidateAPIKey(context.Background(), "apt_other_replica"); err == nil {
-		t.Fatal("token should not authenticate before reconcile on this replica")
+	// This replica never loaded the token yet. The synchronous repository-miss
+	// path makes it valid immediately; reconciliation remains idempotent.
+	if _, err := auth.ValidateAPIKey(context.Background(), "apt_other_replica"); err != nil {
+		t.Fatalf("persisted token should authenticate before reconcile: %v", err)
 	}
 	require.NoError(t, auth.ReconcileAPITokens(context.Background()))
 	if _, err := auth.ValidateAPIKey(context.Background(), "apt_other_replica"); err != nil {
 		t.Fatalf("token should authenticate after reconcile: %v", err)
 	}
+}
+
+func TestSimpleAuthService_RepositoryMissPicksUpTokenCreatedOnAnotherReplica(t *testing.T) {
+	auth := NewSimpleAuthService()
+	repo := newMemTokenRepo()
+	named := makeToken("apt_immediate_other_replica", entities.APITokenScopeUser,
+		entities.UserID("u3"), "", []entities.Permission{entities.PermissionSessionRead}, nil)
+	require.NoError(t, repo.Create(context.Background(), named))
+	auth.SetAPITokenRepository(repo)
+
+	user, err := auth.ValidateAPIKey(context.Background(), named.Secret())
+	require.NoError(t, err, "persisted token must authenticate before periodic reconciliation")
+	assert.Equal(t, entities.UserID("u3"), user.ID())
+	assert.True(t, auth.IsAPITokenLoaded(named.Secret()), "repository miss should warm the local cache")
 }
 
 func TestSimpleAuthService_Reconcile_NoRepoNoOp(t *testing.T) {

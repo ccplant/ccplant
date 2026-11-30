@@ -330,10 +330,14 @@ func (s *SimpleAuthService) ValidateAPIKey(ctx context.Context, apiKey string) (
 	if !exists {
 		rec, repo, err := s.copyAPITokenLocked(apiKey)
 		s.mu.RUnlock()
-		if err != nil {
-			return nil, err
+		if err == nil {
+			return validateAPITokenRecord(ctx, rec, repo, time.Now())
 		}
-		return validateAPITokenRecord(ctx, rec, repo, time.Now())
+		// A token created on another replica is already authoritative in the
+		// repository even though this replica's periodic cache reconciliation
+		// has not run yet. Resolve a cache miss synchronously so create's 201
+		// response is an immediate global authentication boundary.
+		return s.authenticateAPITokenRepositoryMiss(ctx, apiKey)
 	}
 
 	// Check if API key is expired
@@ -353,6 +357,36 @@ func (s *SimpleAuthService) ValidateAPIKey(ctx context.Context, apiKey string) (
 		return nil, errors.New("user not found")
 	}
 	s.mu.RUnlock()
+	return user, nil
+}
+
+func (s *SimpleAuthService) authenticateAPITokenRepositoryMiss(ctx context.Context, secret string) (*entities.User, error) {
+	s.mu.RLock()
+	repo := s.apiTokenRepo
+	localUsers := s.localUserRepo
+	s.mu.RUnlock()
+	if repo == nil {
+		return nil, errors.New("invalid API key")
+	}
+	token, err := repo.GetBySecret(ctx, secret)
+	if errors.Is(err, entities.ErrAPITokenNotFound) {
+		return nil, errors.New("invalid API key")
+	}
+	if err != nil {
+		return nil, errors.New("API token repository unavailable")
+	}
+	rec := &apiTokenRecord{
+		tokenID: token.ID(), userID: token.UserID(), scope: token.Scope(), teamID: token.TeamID(),
+		permissions: token.Permissions(), expiresAt: token.ExpiresAt(),
+	}
+	user, err := validateAPITokenRecord(ctx, rec, localUsers, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	s.apiTokens[secret] = rec
+	s.markShadowedLocked(secret)
+	s.mu.Unlock()
 	return user, nil
 }
 
