@@ -30,7 +30,14 @@ type ErrStorageNotFound struct{ ID string }
 
 func (e ErrStorageNotFound) Error() string { return "storage not found: " + e.ID }
 
-// StorageFile is the current last-write-wins entry for one relative path.
+// ErrStorageFileDeleted prevents a committed tombstone from being replaced by
+// file content. A path is terminal once deleted so delayed storage syncs cannot
+// resurrect it after losing a repository compare-and-swap race.
+type ErrStorageFileDeleted struct{ Path string }
+
+func (e ErrStorageFileDeleted) Error() string { return "storage file was deleted: " + e.Path }
+
+// StorageFile is the current revisioned entry for one relative path.
 // Deleted entries are retained as tombstones so an older writer cannot
 // accidentally resurrect a file while applying a stale batch.
 type StorageFile struct {
@@ -108,7 +115,17 @@ func (s *Storage) File(filePath string) (StorageFile, bool) {
 
 // ApplyFiles commits one last-write-wins batch under a single server-assigned
 // revision. The repository update is the serialization point.
-func (s *Storage) ApplyFiles(files []StorageFile) int64 {
+func (s *Storage) ApplyFiles(files []StorageFile) (int64, error) {
+	deleted := make(map[string]bool, len(s.files)+len(files))
+	for filePath, current := range s.files {
+		deleted[filePath] = current.Deleted
+	}
+	for _, file := range files {
+		if deleted[file.Path] && !file.Deleted {
+			return s.revision, ErrStorageFileDeleted{Path: file.Path}
+		}
+		deleted[file.Path] = file.Deleted
+	}
 	s.revision++
 	now := time.Now().UTC()
 	if s.files == nil {
@@ -120,7 +137,7 @@ func (s *Storage) ApplyFiles(files []StorageFile) int64 {
 		s.files[file.Path] = file
 	}
 	s.updatedAt = now
-	return s.revision
+	return s.revision, nil
 }
 
 func (s *Storage) SetOwnership(scope ResourceScope, ownerID, teamID string) {

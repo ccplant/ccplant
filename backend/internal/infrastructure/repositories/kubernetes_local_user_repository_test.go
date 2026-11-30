@@ -45,3 +45,30 @@ func TestKubernetesLocalUserRepositoryNotFound(t *testing.T) {
 		t.Fatalf("expected not found, got %v", err)
 	}
 }
+
+func TestKubernetesLocalUserRepositoryStatusTransitionRejectsStaleRestore(t *testing.T) {
+	repo := NewKubernetesLocalUserRepository(fake.NewSimpleClientset(), "default")
+	user, err := entities.NewLocalUser("alice", "Alice", "", entities.RoleUser, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Create(context.Background(), user); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.TransitionStatus(context.Background(), user.ID, entities.UserStatusActive, entities.UserStatusSuspended); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.TransitionStatus(context.Background(), user.ID, entities.UserStatusSuspended, entities.UserStatusInactive); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.TransitionStatus(context.Background(), user.ID, entities.UserStatusSuspended, entities.UserStatusActive); !errors.Is(err, entities.ErrInvalidUserStatusTransition) {
+		t.Fatalf("stale restore error = %v", err)
+	}
+	got, err := repo.GetByID(context.Background(), user.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != entities.UserStatusInactive {
+		t.Fatalf("status = %s, want inactive", got.Status)
+	}
+}

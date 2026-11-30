@@ -398,6 +398,9 @@ func (s *SlackBot) Validate() error {
 	if s.userID == "" {
 		return ErrInvalidSlackBot{Field: "user_id", Message: "user_id is required"}
 	}
+	if s.status != SlackBotStatusActive && s.status != SlackBotStatusPaused {
+		return ErrInvalidSlackBot{Field: "status", Message: "status must be active or paused"}
+	}
 	if s.maxSessions < 0 {
 		return ErrInvalidSlackBot{Field: "max_sessions", Message: "max_sessions must be non-negative"}
 	}

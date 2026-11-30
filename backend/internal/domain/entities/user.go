@@ -41,6 +41,8 @@ const (
 	UserStatusSuspended UserStatus = "suspended"
 )
 
+var ErrInvalidUserStatusTransition = errors.New("invalid user status transition")
+
 // Role represents a user role
 type Role string
 
@@ -376,9 +378,23 @@ func (u *User) Deactivate() {
 	u.status = UserStatusInactive
 }
 
-// Activate activates the user
-func (u *User) Activate() {
+// Suspend temporarily disables the user. Only active users can be suspended.
+func (u *User) Suspend() error {
+	if u.status != UserStatusActive {
+		return fmt.Errorf("%w: %s -> %s", ErrInvalidUserStatusTransition, u.status, UserStatusSuspended)
+	}
+	u.status = UserStatusSuspended
+	return nil
+}
+
+// Activate restores a suspended user. Inactive users are deliberately not
+// restorable: deactivation is the terminal administrative transition.
+func (u *User) Activate() error {
+	if u.status != UserStatusSuspended {
+		return fmt.Errorf("%w: %s -> %s", ErrInvalidUserStatusTransition, u.status, UserStatusActive)
+	}
 	u.status = UserStatusActive
+	return nil
 }
 
 // HasPermission checks if the user has a specific permission

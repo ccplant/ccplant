@@ -457,6 +457,20 @@ func TestAuthenticateUserUseCase_Execute_ExistingUser(t *testing.T) {
 	assert.NotNil(t, resp)
 }
 
+func TestAuthenticateUserUseCase_Execute_DoesNotReviveInactiveStoredUser(t *testing.T) {
+	userRepo := NewMockUserRepository()
+	existing := entities.NewUser("user_123", entities.UserTypeAPIKey, "testuser")
+	existing.Deactivate()
+	userRepo.users["user_123"] = existing
+	authSvc := &MockAuthService{authenticateUser: func(context.Context, *services.Credentials) (*entities.User, error) {
+		return entities.NewUser("user_123", entities.UserTypeAPIKey, "testuser"), nil
+	}}
+	resp, err := NewAuthenticateUserUseCase(userRepo, authSvc).Execute(context.Background(), &AuthenticateUserRequest{Credentials: &services.Credentials{Type: services.CredentialTypePassword, Username: "testuser", Password: "testpass"}})
+	assert.Error(t, err)
+	assert.Nil(t, resp)
+	assert.Equal(t, entities.UserStatusInactive, userRepo.users["user_123"].Status())
+}
+
 func TestAuthenticateUserUseCase_Execute_GenerateAPIKeyFailed(t *testing.T) {
 	userRepo := NewMockUserRepository()
 	authSvc := &MockAuthService{

@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
+	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/modules/schedule"
 	repoports "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"k8s.io/client-go/kubernetes"
@@ -50,6 +51,11 @@ type SlackSocketManager struct {
 
 	mu      sync.Mutex
 	running map[string]runningEntry // botKey → entry
+	stopped bool
+
+	// reconcileMu serializes discovery with Stop. Without this fence, Stop could
+	// remove an entry while a concurrent reconcile starts its replacement.
+	reconcileMu sync.Mutex
 }
 
 type slackBotCredentialRepository interface {
@@ -149,11 +155,20 @@ func (m *SlackSocketManager) Run(ctx context.Context) {
 
 // Stop cancels all running workers
 func (m *SlackSocketManager) Stop() {
-	m.stopAll()
+	m.stopAll(true)
 }
 
 // reconcile lists all SlackBots and starts/stops leader elections as needed
 func (m *SlackSocketManager) reconcile(ctx context.Context) {
+	m.reconcileMu.Lock()
+	defer m.reconcileMu.Unlock()
+
+	m.mu.Lock()
+	stopped := m.stopped
+	m.mu.Unlock()
+	if stopped || ctx.Err() != nil {
+		return
+	}
 	if m.internalRepo == nil {
 		log.Printf("[SOCKET_MANAGER] Internal SlackBot repository is not configured")
 		return
@@ -164,36 +179,14 @@ func (m *SlackSocketManager) reconcile(ctx context.Context) {
 		return
 	}
 
-	// Build required bot key set
-	required := make(map[string]struct{})
-
-	// "default" group: enabled if default App token secret is configured
-	if m.defaultAppTokenSecretName != "" {
-		required[defaultBotKey] = struct{}{}
-	}
-
-	// Custom bots: each SlackBot with a custom BotTokenSecretName gets its own worker
-	for _, bot := range bots {
-		if bot.SettingsSecretID() != "" {
-			required[settingsSecretBotKeyPrefix+bot.SettingsSecretID()] = struct{}{}
-		} else if bot.BotTokenSecretName() != "" {
-			required[bot.ID()] = struct{}{}
-		}
-	}
+	required := m.requiredWorkers(bots)
 
 	// Restart workers whose updatedAt has changed (token updated)
-	for _, bot := range bots {
-		if bot.BotTokenSecretName() == "" && bot.SettingsSecretID() == "" {
-			continue
-		}
-		key := bot.ID()
-		if bot.SettingsSecretID() != "" {
-			key = settingsSecretBotKeyPrefix + bot.SettingsSecretID()
-		}
+	for key, updatedAt := range required {
 		m.mu.Lock()
 		entry, running := m.running[key]
 		m.mu.Unlock()
-		if running && !entry.updatedAt.Equal(bot.UpdatedAt()) {
+		if running && !entry.updatedAt.Equal(updatedAt) {
 			log.Printf("[SOCKET_MANAGER] Bot %s updated (updatedAt changed), restarting worker", key)
 			m.stopWorker(key)
 			// required に入っているので次のループで startLeaderElection される
@@ -201,23 +194,11 @@ func (m *SlackSocketManager) reconcile(ctx context.Context) {
 	}
 
 	// Start new workers for new keys
-	for key := range required {
+	for key, updatedAt := range required {
 		m.mu.Lock()
 		_, alreadyRunning := m.running[key]
 		m.mu.Unlock()
 		if !alreadyRunning {
-			// Find updatedAt for this key (zero value for default bot)
-			var updatedAt time.Time
-			for _, bot := range bots {
-				botKey := bot.ID()
-				if bot.SettingsSecretID() != "" {
-					botKey = settingsSecretBotKeyPrefix + bot.SettingsSecretID()
-				}
-				if botKey == key {
-					updatedAt = bot.UpdatedAt()
-					break
-				}
-			}
 			m.startLeaderElection(ctx, key, updatedAt)
 		}
 	}
@@ -235,6 +216,43 @@ func (m *SlackSocketManager) reconcile(ctx context.Context) {
 	for _, key := range toStop {
 		m.stopWorker(key)
 	}
+}
+
+// requiredWorkers returns one desired generation per active credential group.
+// A group's generation is the newest member update, so multiple bots sharing a
+// Settings Secret converge instead of alternately restarting the same worker.
+func (m *SlackSocketManager) requiredWorkers(bots []*entities.SlackBot) map[string]time.Time {
+	required := make(map[string]time.Time)
+	for _, bot := range bots {
+		if bot.Status() != entities.SlackBotStatusActive {
+			continue
+		}
+		key := m.workerKey(bot)
+		if key == "" {
+			continue
+		}
+		if current, ok := required[key]; !ok || bot.UpdatedAt().After(current) {
+			required[key] = bot.UpdatedAt()
+		}
+	}
+	return required
+}
+
+func (m *SlackSocketManager) workerKey(bot *entities.SlackBot) string {
+	if bot.SettingsSecretID() != "" {
+		owner := bot.UserID()
+		if bot.Scope() == entities.ScopeTeam {
+			owner = bot.TeamID()
+		}
+		return settingsSecretBotKeyPrefix + string(bot.Scope()) + "-" + owner + "-" + bot.SettingsSecretID()
+	}
+	if bot.BotTokenSecretName() != "" {
+		return bot.ID()
+	}
+	if m.defaultAppTokenSecretName != "" || (m.defaultAppToken != "" && m.defaultBotToken != "") {
+		return defaultBotKey
+	}
+	return ""
 }
 
 // startLeaderElection starts a leader election for the given bot key.
@@ -312,14 +330,13 @@ func (m *SlackSocketManager) newWorker(botKey string) *SlackSocketWorker {
 		)
 	}
 	if strings.HasPrefix(botKey, settingsSecretBotKeyPrefix) {
-		secretID := strings.TrimPrefix(botKey, settingsSecretBotKeyPrefix)
 		bots, err := m.internalRepo.ListAll(context.Background())
 		if err != nil {
-			log.Printf("[SOCKET_MANAGER] Failed to find Settings Secret group %s: %v", secretID, err)
+			log.Printf("[SOCKET_MANAGER] Failed to find Settings Secret group %s: %v", botKey, err)
 			return nil
 		}
 		for _, candidate := range bots {
-			if candidate.SettingsSecretID() != secretID {
+			if m.workerKey(candidate) != botKey {
 				continue
 			}
 			if credentials, ok := m.repo.(slackBotCredentialRepository); ok {
@@ -334,14 +351,14 @@ func (m *SlackSocketManager) newWorker(botKey string) *SlackSocketWorker {
 			if candidate.Scope() == "team" {
 				settingsName = candidate.TeamID()
 			}
-			appToken, err := m.channelResolver.GetSettingsSecretValue(context.Background(), settingsName, secretID, candidate.SettingsAppTokenKey())
+			appToken, err := m.channelResolver.GetSettingsSecretValue(context.Background(), settingsName, candidate.SettingsSecretID(), candidate.SettingsAppTokenKey())
 			if err != nil {
-				log.Printf("[SOCKET_MANAGER] Failed to load app token for group %s: %v", secretID, err)
+				log.Printf("[SOCKET_MANAGER] Failed to load app token for group %s: %v", botKey, err)
 				return nil
 			}
-			botToken, err := m.channelResolver.GetSettingsSecretValue(context.Background(), settingsName, secretID, candidate.SettingsBotTokenKey())
+			botToken, err := m.channelResolver.GetSettingsSecretValue(context.Background(), settingsName, candidate.SettingsSecretID(), candidate.SettingsBotTokenKey())
 			if err != nil {
-				log.Printf("[SOCKET_MANAGER] Failed to load bot token for group %s: %v", secretID, err)
+				log.Printf("[SOCKET_MANAGER] Failed to load bot token for group %s: %v", botKey, err)
 				return nil
 			}
 			return NewSlackSocketWorkerWithTokens(botKey, appToken, botToken, m.channelResolver, m.eventHandler)
@@ -416,8 +433,15 @@ func (m *SlackSocketManager) stopWorker(key string) {
 }
 
 // stopAll cancels all running workers
-func (m *SlackSocketManager) stopAll() {
+
+func (m *SlackSocketManager) stopAll(markStopped ...bool) {
+	m.reconcileMu.Lock()
+	defer m.reconcileMu.Unlock()
+
 	m.mu.Lock()
+	if len(markStopped) > 0 && markStopped[0] {
+		m.stopped = true
+	}
 	keys := make([]string, 0, len(m.running))
 	for k := range m.running {
 		keys = append(keys, k)

@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { AgentAPIProxyClient, HerdrTerminal } from '../../lib/agentapi-proxy-client';
 
 interface Props {
@@ -15,6 +15,9 @@ export default function HerdrTerminalPanel({ client, sessionId, selectedTerminal
   const [terminals, setTerminals] = useState<HerdrTerminal[]>([]);
   const [output, setOutput] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const eventRefreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const eventRefreshRunning = useRef(false);
+  const eventRefreshQueued = useRef(false);
 
   const refreshTerminals = useCallback(async () => {
     try {
@@ -42,9 +45,43 @@ export default function HerdrTerminalPanel({ client, sessionId, selectedTerminal
   }, [client, selectedTerminal, sessionId]);
 
   useEffect(() => {
-    const refresh = () => { void refreshTerminals(); void refreshOutput(); };
-    const subscription = client.subscribeToHerdrEvents(sessionId, refresh);
-    return () => subscription.close();
+    let closed = false;
+    const runRefresh = async () => {
+      if (closed) return;
+      if (eventRefreshRunning.current) {
+        eventRefreshQueued.current = true;
+        return;
+      }
+      eventRefreshRunning.current = true;
+      await Promise.all([refreshTerminals(), refreshOutput()]);
+      eventRefreshRunning.current = false;
+      if (eventRefreshQueued.current && !closed) {
+        eventRefreshQueued.current = false;
+        eventRefreshTimer.current = setTimeout(() => {
+          eventRefreshTimer.current = null;
+          void runRefresh();
+        }, 500);
+      }
+    };
+    const scheduleRefresh = () => {
+      if (eventRefreshRunning.current) {
+        eventRefreshQueued.current = true;
+        return;
+      }
+      if (eventRefreshTimer.current) return;
+      eventRefreshTimer.current = setTimeout(() => {
+        eventRefreshTimer.current = null;
+        void runRefresh();
+      }, 500);
+    };
+    const subscription = client.subscribeToHerdrEvents(sessionId, scheduleRefresh);
+    return () => {
+      closed = true;
+      subscription.close();
+      if (eventRefreshTimer.current) clearTimeout(eventRefreshTimer.current);
+      eventRefreshTimer.current = null;
+      eventRefreshQueued.current = false;
+    };
   }, [client, refreshOutput, refreshTerminals, sessionId]);
   useEffect(() => { void refreshOutput(); }, [refreshOutput, refreshToken]);
 

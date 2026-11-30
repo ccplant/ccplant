@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -72,5 +73,41 @@ func TestAdminLocalUserCreateIssueTokenAndAuthenticate(t *testing.T) {
 	}
 	if authenticated.ID() != created.ID || authenticated.Username() != "alice" || !authenticated.HasPermission(entities.PermissionSessionCreate) {
 		t.Fatalf("unexpected identity: %s %s", authenticated.ID(), authenticated.Username())
+	}
+}
+
+func TestAdminLocalUserStatusTransitionAndStaleRestore(t *testing.T) {
+	users := repositories.NewKubernetesLocalUserRepository(fake.NewSimpleClientset(), "default")
+	controller := NewAdminLocalUserController(users, nil, nil)
+	admin := entities.NewUser("admin", entities.UserTypeAdmin, "admin")
+	created, err := entities.NewLocalUser("alice", "Alice", "", entities.RoleUser, admin.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := users.Create(context.Background(), created); err != nil {
+		t.Fatal(err)
+	}
+
+	transition := func(from, to string) error {
+		ctx, _ := localUserContext(t, http.MethodPut, "/admin/users/"+string(created.ID)+"/status", map[string]string{"from": from, "to": to}, admin, []string{"id"}, []string{string(created.ID)})
+		return controller.TransitionStatus(ctx)
+	}
+	if err := transition("active", "suspended"); err != nil {
+		t.Fatal(err)
+	}
+	if err := transition("suspended", "inactive"); err != nil {
+		t.Fatal(err)
+	}
+	err = transition("suspended", "active")
+	var httpErr *echo.HTTPError
+	if !errors.As(err, &httpErr) || httpErr.Code != http.StatusConflict {
+		t.Fatalf("stale restore error = %v", err)
+	}
+	got, err := users.GetByID(context.Background(), created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != entities.UserStatusInactive {
+		t.Fatalf("status = %s", got.Status)
 	}
 }
