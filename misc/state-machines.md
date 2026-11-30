@@ -41,7 +41,7 @@
 | SM-19 | API token／share／execution token | `valid`, `expired`, `revoked/deleted` | P2 | 実装済み（[形式検証](../verification/token_lifecycle)、変異検査、専用E2E） |
 | SM-20 | Storage file tombstone | `present`, `deleted` と revision | P1 | 実装済み（[形式検証](../verification/storage_file_tombstone)、変異検査、専用E2E） |
 | SM-21 | ACP tool call／plan entry | `running`, `success`, `error`, `cancelled` など | P2 | 実装済み（[形式検証](../verification/acp_lifecycle)、専用E2E） |
-| SM-22 | Frontend の作成進捗／SSE 接続 | 作成ステップ、`connecting`, `connected`, `stable`, `running`, `error` | P2 | 未着手 |
+| SM-22 | Frontend の作成進捗／SSE 接続 | 作成ステップ、`connecting`, `connected`, `stable`, `running`, `error` | P2 | TLA+ / unit / browser E2E (`frontend.session.progress-state-machine`) |
 | SM-23 | Herdr RPC broker | 接続、pending ID 所有権、応答、cancel、切断 | P1 | 実装済み (`verification/herdr_rpc_broker`) |
 | SM-24 | Session restart/checkpoint/apply | `waiting_idle`, `pausing`, `process_paused`, `restarting`, `resuming`, `ready`, `paused`, `failed` | P0 | 実装済み（[形式検証](../verification/session_restart)、変異検査、専用E2E） |
 | SM-25 | Resource ownership transfer | `source ownership`, `transfer in-flight`, `target ownership` | P0 | 実装済み（[形式検証](../verification/resource_transfer)、変異検査、専用E2E） |
@@ -337,8 +337,16 @@
 - 作成進捗: `creating -> waiting-agent -> sending-message -> completed`、各段階から `failed`。単純版は `creating -> completed/failed`。
 - SSE: `connecting <-> connected`。
 - Agent: `stable <-> running`、失敗時 `error`。
+- ownership: UIが選択中のsession IDと接続generationだけが状態を更新できる。切替・cleanupでgenerationを進め、旧EventSource callbackを無効化する。
+- 時刻順序: sessionごとの最後のSSE timestampより厳密に新しいeventだけを適用する。同時刻と古いeventは無視する。
+- side effect: accepted eventだけがcallback、SWR cache、session list表示を更新する。切断はbackoff timerを1本だけ予約し、cleanupはEventSourceとtimerを閉じる。
+- 失敗/回復: streamは`disconnected -> connecting -> connected`で復旧する。作成の`completed`/`failed`とruntimeの`error`は同generation内で終端とし、遅延した競合結果から復活させない。
 - 検証候補:
   - session 切替後に旧 SSE のイベントを新 session へ反映しない。
+  - 新しいstatus適用後、遅延した古いtimestampの`error`でUIを巻き戻さない。
+  - reconnect前の旧connection callbackを現接続の`connected`として扱わない。
+  - 作成成功/失敗の最初の終端結果を、遅れて到着した逆側の結果で上書きしない。
+- 検証: `verification/frontend_session_progress`（281 distinct states、4 invariants、4 mutations）と `frontend/src/lib/sessionProgressMachine.test.ts`。
   - reconnect で購読や timer が重複しない。
   - failed/completed の作成処理が途中状態へ戻らない。
 
