@@ -24,6 +24,13 @@ type restartStatus struct {
 }
 
 func TestSessionRestartStateMachine(t *testing.T) {
+	markerProof := "checkpoint-marker"
+	if assistantMarkerPresent(map[string]any{"messages": []any{map[string]any{"role": "user", "content": markerProof}}}, markerProof) {
+		t.Fatal("user prompt must not prove a persisted assistant conversation")
+	}
+	if !assistantMarkerPresent(map[string]any{"messages": []any{map[string]any{"role": "assistant", "content": markerProof}}}, markerProof) {
+		t.Fatal("persisted assistant event was not detected")
+	}
 	if !strings.EqualFold(os.Getenv("E2E_PARAM_LIVE_SESSION"), "true") {
 		t.Skip("set E2E_PARAM_LIVE_SESSION=true to allocate a real Kubernetes session")
 	}
@@ -160,16 +167,6 @@ func assistantMarkerPresent(value any, marker string) bool {
 		}
 	}
 	return false
-}
-
-func TestAssistantMarkerPresentRequiresAssistantEvent(t *testing.T) {
-	marker := "checkpoint-marker"
-	if assistantMarkerPresent(map[string]any{"messages": []any{map[string]any{"role": "user", "content": marker}}}, marker) {
-		t.Fatal("user prompt must not prove a persisted assistant conversation")
-	}
-	if !assistantMarkerPresent(map[string]any{"messages": []any{map[string]any{"role": "assistant", "content": marker}}}, marker) {
-		t.Fatal("persisted assistant event was not detected")
-	}
 }
 
 func waitRestartPhase(t *testing.T, c *apitest.Client, path, owner, want string, timeout time.Duration) restartStatus {
