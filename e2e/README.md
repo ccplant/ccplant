@@ -58,7 +58,7 @@ APIシナリオは`scenarios/api/*_test.go`、画面シナリオは`scenarios/fr
 
 ### API機能シナリオ
 
-APIシナリオは、認証済みユーザー・未認証拒否、セッション検索と作成dry-run、設定マネージャー一覧、プロファイル／スケジュール／Webhook／SlackBot一覧、プロファイル／スケジュール／WebhookのCRUD、不正プロファイル／cron式の拒否、healthを検証します。
+APIシナリオは、認証済みユーザー・未認証拒否、セッション検索と作成dry-run、設定マネージャー一覧、プロファイル／スケジュール／Webhook／SlackBot一覧、プロファイル／スケジュール／WebhookのCRUD、不正プロファイル／cron式の拒否、healthを検証します。`api.integration.slackbot-state-machine`は専用SlackBotをpausedで作成し、event side effectがないこと、resume時だけdry-run eventをadmitすること、再pauseとdelete後に復活しないことを検証して、作成した設定を自身で削除します。
 
 ```bash
 cd e2e
@@ -97,6 +97,8 @@ CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成�
 `api.session.storage-tag-namespace`は、一時StorageとProfileを作成し、同じStorageがrepositoryタグごとに別のnamespaceへ解決されることをdry-runと実セッションのファイル同期で検証します。さらに最初のrepositoryでセッションを再作成し、以前のファイルが復元されることと、別repositoryのnamespaceが維持されることを確認します。チャットメッセージは送信しません。既定では`fly-dev` pool、`codex-acp`、公開repositoryの`ccplant/ccplant`と`ccplant/ccplant-deploy`を使います。コマンドから実行する場合は`E2E_PARAM_LIVE_SESSION=true`を指定し、必要に応じて`E2E_PARAM_POOL`、`E2E_PARAM_AGENT_TYPE`、`E2E_PARAM_REPOSITORY_A`、`E2E_PARAM_REPOSITORY_B`を上書きしてください。
 
 `api.integration.storage-state-machine`は、一時Storageがready時だけdry-run attachとfile writeを許し、削除後はattach・writeを拒否してmetadataが復活しないことを直接検証します。実セッションやSession Managerは使用せず、作成したStorageは成功・失敗時とも削除します。
+
+`api.integration.storage-file-tombstone`は、一時Storageの同一pathへ複数のPUTとDELETEを競合させ、server-assigned revisionが単調に進み、最終manifestがtombstoneへ収束し、遅延PUTが409で拒否されrevisionも値も復活しないことを直接検証します。実セッションは使用せず、作成したStorageは成功・失敗時とも削除します。
 
 `api.session.lifecycle-state-machine` はKubernetes Session Manager上で実セッションを1つ起動し、稼働、suspend、同一IDでのresume、deleteを経て、終了後のresumeが拒否されることを確認します。previewでは `E2E_PARAM_POOL` にPR専用の永続化対応poolを指定し、`E2E_PARAM_LIVE_SESSION=true` を設定してください。`E2E_PARAM_AGENT_TYPE` の既定値は `codex-acp` です。メッセージ送信は行わず、作成したセッションは失敗時も削除を試みます。
 
