@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/takutakahashi/agentapi-proxy/pkg/acp"
@@ -30,6 +31,24 @@ func TestLifecycleGuardToolCallTerminalIsMonotonic(t *testing.T) {
 		if got := g.accept(tc.update); got != tc.want {
 			t.Fatalf("step %d accept=%v, want %v", i, got, tc.want)
 		}
+	}
+}
+
+func TestLifecycleGuardToolCallSemanticDuplicateIsRejected(t *testing.T) {
+	g := newLifecycleGuard()
+	initial := toolUpdate(acp.SessionUpdateKindToolCall, "call", "running")
+	if !g.accept(initial) {
+		t.Fatal("initial tool call rejected")
+	}
+	first := toolUpdate(acp.SessionUpdateKindToolCallUpdate, "call", "in_progress")
+	first.RawInput = json.RawMessage(`{"value": 1}`)
+	if !g.accept(first) {
+		t.Fatal("first tool update rejected")
+	}
+	duplicate := toolUpdate(acp.SessionUpdateKindToolCallUpdate, "call", "running")
+	duplicate.RawInput = json.RawMessage(`{"value":1}`)
+	if g.accept(duplicate) {
+		t.Fatal("semantic duplicate with status alias and JSON whitespace accepted")
 	}
 }
 

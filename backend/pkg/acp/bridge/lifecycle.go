@@ -163,6 +163,19 @@ func validPlanTransition(previous, next string) bool {
 }
 
 func lifecycleFingerprint(update acp.SessionUpdate) string {
+	if update.Kind == acp.SessionUpdateKindToolCall || update.Kind == acp.SessionUpdateKindToolCallUpdate {
+		if status := normalizeToolStatus(string(update.Status)); status != "" {
+			update.Status = acp.ToolCallStatus(status)
+		}
+	}
+	if rawInput, ok := update.RawInput.(json.RawMessage); ok && len(rawInput) > 0 && json.Valid(rawInput) {
+		var input any
+		if err := json.Unmarshal(rawInput, &input); err == nil {
+			if canonical, err := json.Marshal(input); err == nil {
+				update.RawInput = canonical
+			}
+		}
+	}
 	raw, _ := json.Marshal(update)
 	return string(raw)
 }

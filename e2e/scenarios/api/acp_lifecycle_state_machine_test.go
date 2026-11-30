@@ -128,7 +128,19 @@ func validateACPLifecycleTranscript(body []byte) error {
 			return fmt.Errorf("mixed ACP session ownership: got %q, want %q", message.Params.SessionID, owner)
 		}
 		update := message.Params.Update
-		fingerprintBytes, _ := json.Marshal(update)
+		fingerprintUpdate := update
+		if status := e2eToolStatus(fingerprintUpdate.Status); status != "" {
+			fingerprintUpdate.Status = status
+		}
+		if len(fingerprintUpdate.RawInput) > 0 && json.Valid(fingerprintUpdate.RawInput) {
+			var input any
+			if err := json.Unmarshal(fingerprintUpdate.RawInput, &input); err == nil {
+				if canonical, err := json.Marshal(input); err == nil {
+					fingerprintUpdate.RawInput = canonical
+				}
+			}
+		}
+		fingerprintBytes, _ := json.Marshal(fingerprintUpdate)
 		fingerprint := string(fingerprintBytes)
 		switch update.Kind {
 		case "tool_call":
