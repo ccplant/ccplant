@@ -115,6 +115,8 @@ E2E_PARAM_LIVE_SESSION=true \
 E2E_PARAM_AGENT_TYPE=claude-acp \
 go test -tags=e2e -v ./scenarios/api -run '^TestSessionPersistenceSuspendResume$' -count=1 -timeout 8m
 ```
+`api.integration.webhook-delivery-state-machine`はPR専用poolへ実セッションを1つ作成するGitHub webhook deliveryを送り、同じ`X-GitHub-Delivery`を再送しても同一session IDが返り、delivery countが1かつ終端が`processed`のままであることを確認します。`E2E_PARAM_LIVE_SESSION=true`と`E2E_PARAM_POOL`が必要です。作成したsessionとwebhookは成功・失敗にかかわらず削除を試みます。
+
 その他のシナリオは実セッション起動、課金されるチャット、スケジュール発火、Webhook配送、Slack送信を実行しません。
 必要な機能が無効化されている環境や権限不足はskipせず失敗として報告します。
 通常の`go test ./...`はネットワークシナリオを実行せず、helperとcatalogの整合性を検証します。

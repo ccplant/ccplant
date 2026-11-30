@@ -23,7 +23,7 @@ type webhookConfigState struct {
 	Status string `json:"status"`
 }
 
-type webhookDeliveryResponse struct {
+type webhookConfigDeliveryResponse struct {
 	Message   string `json:"message"`
 	SessionID string `json:"session_id"`
 }
@@ -128,7 +128,7 @@ func TestWebhookConfigStateMachine(t *testing.T) {
 	}
 }
 
-func deliverCustomWebhook(t *testing.T, c *apitest.Client, path, secret string, payload []byte, expected int) webhookDeliveryResponse {
+func deliverCustomWebhook(t *testing.T, c *apitest.Client, path, secret string, payload []byte, expected int) webhookConfigDeliveryResponse {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -150,7 +150,7 @@ func deliverCustomWebhook(t *testing.T, c *apitest.Client, path, secret string, 
 	if resp.StatusCode != expected {
 		t.Fatalf("webhook delivery status=%d want=%d body=%s", resp.StatusCode, expected, body)
 	}
-	var result webhookDeliveryResponse
+	var result webhookConfigDeliveryResponse
 	if err := json.Unmarshal(body, &result); err != nil {
 		t.Fatal(fmt.Errorf("decode webhook response: %w", err))
 	}

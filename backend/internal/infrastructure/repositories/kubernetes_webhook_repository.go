@@ -3,6 +3,7 @@ package repositories
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -36,7 +37,10 @@ const (
 	// SecretKeyWebhook is the key in the Secret data for webhook JSON
 	SecretKeyWebhook = "webhook.json"
 	// WebhookSecretPrefix is the prefix for webhook Secret names
-	WebhookSecretPrefix = "agentapi-webhook-"
+	WebhookSecretPrefix         = "agentapi-webhook-"
+	WebhookDeliverySecretPrefix = "agentapi-webhook-delivery-"
+	LabelWebhookDelivery        = "agentapi.proxy/webhook-delivery"
+	SecretKeyWebhookDelivery    = "delivery.json"
 )
 
 // webhookJSON is the JSON representation for storage
@@ -117,6 +121,12 @@ type webhookDeliveryRecordJSON struct {
 	MatchedTrigger string                  `json:"matched_trigger,omitempty"`
 	SessionID      string                  `json:"session_id,omitempty"`
 	Error          string                  `json:"error,omitempty"`
+	SessionReused  bool                    `json:"session_reused,omitempty"`
+}
+
+func webhookDeliverySecretName(webhookID, deliveryID string) string {
+	sum := sha256.Sum256([]byte(webhookID + "\x00" + deliveryID))
+	return WebhookDeliverySecretPrefix + hex.EncodeToString(sum[:16])
 }
 
 // KubernetesWebhookRepository implements WebhookRepository using Kubernetes Secrets
@@ -276,8 +286,105 @@ func (r *KubernetesWebhookRepository) Delete(ctx context.Context, id string) err
 		}
 		return fmt.Errorf("failed to delete webhook secret: %w", err)
 	}
+	selector := fmt.Sprintf("%s=true,%s=%s", LabelWebhookDelivery, LabelWebhookID, id)
+	if err := r.client.CoreV1().Secrets(r.namespace).DeleteCollection(ctx, metav1.DeleteOptions{}, metav1.ListOptions{LabelSelector: selector}); err != nil {
+		return fmt.Errorf("failed to delete webhook delivery claims: %w", err)
+	}
 
 	return nil
+}
+
+// ClaimDelivery atomically creates a durable processing claim. Kubernetes
+// Secret creation is the cross-replica compare-and-set operation.
+func (r *KubernetesWebhookRepository) ClaimDelivery(ctx context.Context, webhookID, deliveryID string) (*entities.WebhookDeliveryRecord, bool, error) {
+	if strings.TrimSpace(deliveryID) == "" {
+		return nil, false, fmt.Errorf("delivery ID is required")
+	}
+	record := entities.NewWebhookDeliveryRecord(deliveryID, entities.DeliveryStatusProcessing)
+	data, err := json.Marshal(deliveryRecordToJSON(record))
+	if err != nil {
+		return nil, false, fmt.Errorf("failed to marshal delivery claim: %w", err)
+	}
+	secretName := webhookDeliverySecretName(webhookID, deliveryID)
+	secret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: secretName, Namespace: r.namespace, Labels: map[string]string{
+			LabelWebhookDelivery: "true", LabelWebhookID: webhookID,
+		}},
+		Type: corev1.SecretTypeOpaque,
+		Data: map[string][]byte{SecretKeyWebhookDelivery: data},
+	}
+	if _, err := r.client.CoreV1().Secrets(r.namespace).Create(ctx, secret, metav1.CreateOptions{}); err == nil {
+		return record, true, nil
+	} else if !errors.IsAlreadyExists(err) {
+		return nil, false, fmt.Errorf("failed to claim delivery: %w", err)
+	}
+	existing, err := r.client.CoreV1().Secrets(r.namespace).Get(ctx, secretName, metav1.GetOptions{})
+	if err != nil {
+		return nil, false, fmt.Errorf("failed to read existing delivery claim: %w", err)
+	}
+	existingRecord, err := deliveryRecordFromData(existing.Data[SecretKeyWebhookDelivery])
+	if err != nil {
+		return nil, false, err
+	}
+	return existingRecord, false, nil
+}
+
+// CompleteDelivery transitions a claim from processing to exactly one terminal
+// state. Repeating the same terminal value is idempotent; a conflicting terminal
+// value is rejected.
+func (r *KubernetesWebhookRepository) CompleteDelivery(ctx context.Context, webhookID string, record *entities.WebhookDeliveryRecord) error {
+	if record == nil || !record.Status().Terminal() {
+		return fmt.Errorf("delivery completion requires a terminal status")
+	}
+	secretName := webhookDeliverySecretName(webhookID, record.ID())
+	for attempts := 0; attempts < 3; attempts++ {
+		secret, err := r.client.CoreV1().Secrets(r.namespace).Get(ctx, secretName, metav1.GetOptions{})
+		if err != nil {
+			return fmt.Errorf("failed to get delivery claim: %w", err)
+		}
+		current, err := deliveryRecordFromData(secret.Data[SecretKeyWebhookDelivery])
+		if err != nil {
+			return err
+		}
+		if current.Status().Terminal() {
+			if current.Status() == record.Status() {
+				return nil
+			}
+			return fmt.Errorf("delivery %s already completed as %s", record.ID(), current.Status())
+		}
+		if current.Status() != entities.DeliveryStatusProcessing {
+			return fmt.Errorf("delivery %s has invalid current status %s", record.ID(), current.Status())
+		}
+		data, err := json.Marshal(deliveryRecordToJSON(record))
+		if err != nil {
+			return fmt.Errorf("failed to marshal delivery completion: %w", err)
+		}
+		secret.Data[SecretKeyWebhookDelivery] = data
+		if _, err = r.client.CoreV1().Secrets(r.namespace).Update(ctx, secret, metav1.UpdateOptions{}); err == nil {
+			return r.RecordDelivery(ctx, webhookID, record)
+		} else if !errors.IsConflict(err) {
+			return fmt.Errorf("failed to complete delivery: %w", err)
+		}
+	}
+	return fmt.Errorf("failed to complete delivery after conflicts")
+}
+
+func deliveryRecordToJSON(record *entities.WebhookDeliveryRecord) webhookDeliveryRecordJSON {
+	return webhookDeliveryRecordJSON{ID: record.ID(), ReceivedAt: record.ReceivedAt(), Status: record.Status(), MatchedTrigger: record.MatchedTrigger(), SessionID: record.SessionID(), Error: record.Error(), SessionReused: record.SessionReused()}
+}
+
+func deliveryRecordFromData(data []byte) (*entities.WebhookDeliveryRecord, error) {
+	var stored webhookDeliveryRecordJSON
+	if err := json.Unmarshal(data, &stored); err != nil {
+		return nil, fmt.Errorf("failed to decode delivery claim: %w", err)
+	}
+	record := entities.NewWebhookDeliveryRecord(stored.ID, stored.Status)
+	record.SetReceivedAt(stored.ReceivedAt)
+	record.SetMatchedTrigger(stored.MatchedTrigger)
+	record.SetSessionID(stored.SessionID)
+	record.SetError(stored.Error)
+	record.SetSessionReused(stored.SessionReused)
+	return record, nil
 }
 
 // FindByGitHubRepository finds webhooks that may match a GitHub webhook
@@ -575,6 +682,7 @@ func (r *KubernetesWebhookRepository) jsonToEntity(wj *webhookJSON) *entities.We
 		record.SetMatchedTrigger(wj.LastDelivery.MatchedTrigger)
 		record.SetSessionID(wj.LastDelivery.SessionID)
 		record.SetError(wj.LastDelivery.Error)
+		record.SetSessionReused(wj.LastDelivery.SessionReused)
 		webhook.SetLastDelivery(record)
 	}
 
@@ -673,6 +781,7 @@ func (r *KubernetesWebhookRepository) entityToJSON(w *entities.Webhook) *webhook
 			MatchedTrigger: ld.MatchedTrigger(),
 			SessionID:      ld.SessionID(),
 			Error:          ld.Error(),
+			SessionReused:  ld.SessionReused(),
 		}
 	}
 

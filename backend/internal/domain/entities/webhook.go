@@ -8,11 +8,20 @@ import (
 type WebhookType string
 
 const (
+	// DeliveryStatusProcessing indicates that a delivery has been claimed but has
+	// not reached a terminal state yet. It is persisted only in the delivery
+	// claim and is never exposed as a completed delivery.
+	DeliveryStatusProcessing DeliveryStatus = "processing"
 	// WebhookTypeGitHub indicates a GitHub/GHES webhook
 	WebhookTypeGitHub WebhookType = "github"
 	// WebhookTypeCustom indicates a custom webhook (reserved for future)
 	WebhookTypeCustom WebhookType = "custom"
 )
+
+// Terminal reports whether the delivery status is final.
+func (s DeliveryStatus) Terminal() bool {
+	return s == DeliveryStatusProcessed || s == DeliveryStatusSkipped || s == DeliveryStatusFailed
+}
 
 // WebhookStatus defines the current status of a webhook
 type WebhookStatus string

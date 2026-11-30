@@ -204,10 +204,31 @@ func (c *WebhookGitHubController) handleGitHubWebhook(ctx echo.Context, webhookI
 		return ctx.JSON(http.StatusOK, map[string]string{"message": "pong", "webhook_id": matchedWebhook.ID()})
 	}
 
+	claim, claimed, err := c.sessionService.ClaimDelivery(ctx.Request().Context(), matchedWebhook.ID(), deliveryID)
+	if err != nil {
+		log.Printf("[WEBHOOK] Failed to claim delivery: %v", err)
+		if deliveryID == "" {
+			return ctx.JSON(http.StatusBadRequest, map[string]string{"error": "Missing X-GitHub-Delivery header"})
+		}
+		return ctx.JSON(http.StatusInternalServerError, map[string]string{"error": "Failed to claim delivery"})
+	}
+	if !claimed {
+		response := map[string]string{
+			"message": "Delivery already accepted", "webhook_id": matchedWebhook.ID(), "delivery_id": deliveryID,
+		}
+		if claim.SessionID() != "" {
+			response["session_id"] = claim.SessionID()
+		}
+		return ctx.JSON(http.StatusOK, response)
+	}
+
 	// Parse payload
 	var payload GitHubPayload
 	if err := json.Unmarshal(body, &payload); err != nil {
 		log.Printf("[WEBHOOK] Failed to parse payload: %v", err)
+		if recordErr := c.sessionService.RecordDelivery(ctx.Request().Context(), matchedWebhook.ID(), deliveryID, entities.DeliveryStatusFailed, nil, "", false, err); recordErr != nil {
+			log.Printf("[WEBHOOK] Failed to complete invalid delivery: %v", recordErr)
+		}
 		return ctx.JSON(http.StatusBadRequest, map[string]string{"error": "Invalid JSON payload"})
 	}
 
@@ -220,6 +241,10 @@ func (c *WebhookGitHubController) handleGitHubWebhook(ctx echo.Context, webhookI
 
 	if payload.Repository == nil {
 		log.Printf("[WEBHOOK] Payload missing repository information")
+		recordErr := fmt.Errorf("payload missing repository information")
+		if err := c.sessionService.RecordDelivery(ctx.Request().Context(), matchedWebhook.ID(), deliveryID, entities.DeliveryStatusFailed, nil, "", false, recordErr); err != nil {
+			log.Printf("[WEBHOOK] Failed to complete invalid delivery: %v", err)
+		}
 		return ctx.JSON(http.StatusBadRequest, map[string]string{"error": "Payload missing repository information"})
 	}
 
@@ -228,7 +253,9 @@ func (c *WebhookGitHubController) handleGitHubWebhook(ctx echo.Context, webhookI
 	if matchResult == nil {
 		log.Printf("[WEBHOOK] No matching trigger for webhook %s, event=%s, action=%s",
 			matchedWebhook.ID(), event, payload.Action)
-		c.sessionService.RecordDelivery(ctx.Request().Context(), matchedWebhook.ID(), deliveryID, entities.DeliveryStatusSkipped, nil, "", false, nil)
+		if err := c.sessionService.RecordDelivery(ctx.Request().Context(), matchedWebhook.ID(), deliveryID, entities.DeliveryStatusSkipped, nil, "", false, nil); err != nil {
+			return ctx.JSON(http.StatusInternalServerError, map[string]string{"error": "Failed to complete delivery"})
+		}
 		return ctx.JSON(http.StatusOK, map[string]string{
 			"message":    "No matching trigger",
 			"webhook_id": matchedWebhook.ID(),
@@ -251,7 +278,9 @@ func (c *WebhookGitHubController) handleGitHubWebhook(ctx echo.Context, webhookI
 	})
 	if err != nil {
 		log.Printf("[WEBHOOK] Failed to create session: %v", err)
-		c.sessionService.RecordDelivery(ctx.Request().Context(), matchedWebhook.ID(), deliveryID, entities.DeliveryStatusFailed, matchResult, "", false, err)
+		if recordErr := c.sessionService.RecordDelivery(ctx.Request().Context(), matchedWebhook.ID(), deliveryID, entities.DeliveryStatusFailed, matchResult, "", false, err); recordErr != nil {
+			return ctx.JSON(http.StatusInternalServerError, map[string]string{"error": "Failed to complete delivery"})
+		}
 
 		if IsSessionLimitError(err) {
 			return ctx.JSON(http.StatusTooManyRequests, map[string]string{"error": err.Error()})
@@ -259,7 +288,9 @@ func (c *WebhookGitHubController) handleGitHubWebhook(ctx echo.Context, webhookI
 		return ctx.JSON(http.StatusInternalServerError, map[string]string{"error": "Failed to create session"})
 	}
 
-	c.sessionService.RecordDelivery(ctx.Request().Context(), matchedWebhook.ID(), deliveryID, entities.DeliveryStatusProcessed, matchResult, sessionID, sessionReused, nil)
+	if err := c.sessionService.RecordDelivery(ctx.Request().Context(), matchedWebhook.ID(), deliveryID, entities.DeliveryStatusProcessed, matchResult, sessionID, sessionReused, nil); err != nil {
+		return ctx.JSON(http.StatusInternalServerError, map[string]string{"error": "Failed to complete delivery"})
+	}
 
 	log.Printf("[WEBHOOK] Session created successfully: %s", sessionID)
 

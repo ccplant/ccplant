@@ -289,7 +289,7 @@ func usernameFromPayloadActor(payload map[string]interface{}, actorKey string) s
 }
 
 // RecordDelivery records a webhook delivery event.
-func (s *WebhookSessionService) RecordDelivery(ctx context.Context, webhookID, deliveryID string, status entities.DeliveryStatus, trigger *entities.WebhookTrigger, sessionID string, sessionReused bool, deliveryErr error) {
+func (s *WebhookSessionService) RecordDelivery(ctx context.Context, webhookID, deliveryID string, status entities.DeliveryStatus, trigger *entities.WebhookTrigger, sessionID string, sessionReused bool, deliveryErr error) error {
 	record := entities.NewWebhookDeliveryRecord(deliveryID, status)
 	if trigger != nil {
 		record.SetMatchedTrigger(trigger.ID())
@@ -301,9 +301,32 @@ func (s *WebhookSessionService) RecordDelivery(ctx context.Context, webhookID, d
 	if deliveryErr != nil {
 		record.SetError(deliveryErr.Error())
 	}
-	if err := s.repo.RecordDelivery(ctx, webhookID, record); err != nil {
-		log.Printf("[WEBHOOK] Failed to record delivery: %v", err)
+	// Custom webhooks do not have a provider delivery ID and retain their
+	// historical append-only delivery metadata behavior.
+	if strings.TrimSpace(deliveryID) == "" {
+		return s.repo.RecordDelivery(ctx, webhookID, record)
 	}
+	repo, ok := s.repo.(repositories.WebhookDeliveryRepository)
+	if !ok {
+		return fmt.Errorf("repository does not support durable delivery completion")
+	}
+	if err := repo.CompleteDelivery(ctx, webhookID, record); err != nil {
+		return err
+	}
+	return nil
+}
+
+// ClaimDelivery atomically claims a GitHub delivery ID before any session side
+// effect. A duplicate returns the original claim and must not be processed.
+func (s *WebhookSessionService) ClaimDelivery(ctx context.Context, webhookID, deliveryID string) (*entities.WebhookDeliveryRecord, bool, error) {
+	if strings.TrimSpace(deliveryID) == "" {
+		return nil, false, fmt.Errorf("delivery ID is required")
+	}
+	repo, ok := s.repo.(repositories.WebhookDeliveryRepository)
+	if !ok {
+		return nil, false, fmt.Errorf("webhook repository does not support delivery claims")
+	}
+	return repo.ClaimDelivery(ctx, webhookID, deliveryID)
 }
 
 // SortTriggersByPriority returns a copy of triggers sorted by priority (lower number = higher priority).

@@ -35,7 +35,7 @@
 | SM-13 | Session context template | `preparing`, `ready` | P1 | 実装済み（[形式検証](../verification/session_context_template)、専用E2E） |
 | SM-14 | Notification | `pending`, `delivered`, `failed`, `clicked` | P1 | 実装済み（形式検証・変異検査・専用回帰） |
 | SM-15 | Webhook 設定 | `active`, `paused` | P2 | 実装済み（[形式検証](../verification/webhook_config)、変異検査、専用E2E） |
-| SM-16 | Webhook delivery | `processed`, `skipped`, `failed` | P2 | 未着手 |
+| SM-16 | Webhook delivery | `processing` -> `processed`, `skipped`, `failed` | P2 | 実装済み（[形式検証](../verification/webhook_delivery)、専用E2E） |
 | SM-17 | SlackBot 設定／接続 | `active`, `paused` および接続ライフサイクル | P2 | 未着手 |
 | SM-18 | User | `active`, `inactive`, `suspended` | P2 | 未着手 |
 | SM-19 | API token／share／execution token | `valid`, `expired`, `revoked/deleted` | P2 | 未着手 |
@@ -216,11 +216,13 @@
 
 ## SM-16: Webhook delivery
 
-- 実装: `backend/internal/domain/entities/webhook.go`, `backend/internal/modules/webhook/launcher.go`
-- 終端状態: `processed`, `skipped`, `failed`
-- 検証候補:
-  - 1 delivery が複数の相反する終端状態を持たない。
-  - 同一 delivery の再送時に session 重複作成の契約を守る。
+- 実装: `backend/internal/domain/entities/webhook.go`, `backend/internal/modules/webhook/github_receiver.go`, `backend/internal/modules/webhook/launcher.go`, `backend/internal/infrastructure/repositories/kubernetes_webhook_repository.go`
+- 状態: `unseen -> processing -> processed | skipped | failed`
+- 不変条件:
+  - Kubernetes Secret の原子的 create を線形化点として、1 delivery を高々1 workerだけが処理する。
+  - 1 delivery は複数の相反する終端状態を持たない。
+  - 同一 `X-GitHub-Delivery` の再送は既存結果を返し、sessionを重複作成しない。
+- 検証: `verification/webhook_delivery`、`api.integration.webhook-delivery-state-machine`
 
 ## SM-17: SlackBot 設定／接続
 
