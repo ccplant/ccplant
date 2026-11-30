@@ -31,6 +31,12 @@ func TestSessionRestartStateMachine(t *testing.T) {
 	if !assistantMarkerPresent(map[string]any{"messages": []any{map[string]any{"role": "assistant", "content": markerProof}}}, markerProof) {
 		t.Fatal("persisted assistant event was not detected")
 	}
+	if assistantMarkerPresent(map[string]any{"sessionUpdate": "user_message_chunk", "content": map[string]any{"text": markerProof}}, markerProof) {
+		t.Fatal("persisted user ACP event must not prove an assistant response")
+	}
+	if !assistantMarkerPresent(map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"text": markerProof}}, markerProof) {
+		t.Fatal("persisted assistant ACP event was not detected")
+	}
 	if !strings.EqualFold(os.Getenv("E2E_PARAM_LIVE_SESSION"), "true") {
 		t.Skip("set E2E_PARAM_LIVE_SESSION=true to allocate a real Kubernetes session")
 	}
@@ -157,6 +163,10 @@ func assistantMarkerPresent(value any, marker string) bool {
 		}
 	case map[string]any:
 		if role, _ := value["role"].(string); role == "assistant" {
+			raw, _ := json.Marshal(value)
+			return strings.Contains(string(raw), marker)
+		}
+		if event, _ := value["sessionUpdate"].(string); event == "agent_message_chunk" {
 			raw, _ := json.Marshal(value)
 			return strings.Contains(string(raw), marker)
 		}
