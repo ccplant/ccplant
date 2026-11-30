@@ -175,6 +175,9 @@ func (c *StorageController) Update(ctx echo.Context) error {
 	if err != nil {
 		return err
 	}
+	if storage.State() != entities.StorageStateReady {
+		return echo.NewHTTPError(http.StatusConflict, "storage is not ready")
+	}
 	var request UpdateStorageRequest
 	if bindErr := ctx.Bind(&request); bindErr != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "Invalid request body")
@@ -205,6 +208,15 @@ func (c *StorageController) Delete(ctx echo.Context) error {
 	storage, _, err := c.authorizedStorage(ctx)
 	if err != nil {
 		return err
+	}
+	if storage.State() != entities.StorageStateDeleting {
+		storage.SetState(entities.StorageStateDeleting)
+		if updateErr := c.repo.Update(ctx.Request().Context(), storage); updateErr != nil {
+			if k8serrors.IsConflict(updateErr) {
+				return echo.NewHTTPError(http.StatusConflict, "storage was updated concurrently")
+			}
+			return echo.NewHTTPError(http.StatusInternalServerError, "Failed to start deleting storage")
+		}
 	}
 	if deleteErr := c.repo.Delete(ctx.Request().Context(), storage.ID()); deleteErr != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to delete storage")
@@ -334,6 +346,9 @@ func (c *StorageController) commitFile(ctx echo.Context, storageID string, file 
 		user := auth.GetUserFromContext(ctx)
 		if user == nil || !storageUserCanAccess(user, storage) {
 			return entities.StorageFile{}, echo.NewHTTPError(http.StatusForbidden, "Access denied")
+		}
+		if storage.State() != entities.StorageStateReady {
+			return entities.StorageFile{}, echo.NewHTTPError(http.StatusConflict, "storage is not ready")
 		}
 		storage.ApplyFiles([]entities.StorageFile{file})
 		updateErr := c.repo.Update(ctx.Request().Context(), storage)

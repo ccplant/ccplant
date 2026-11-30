@@ -31,7 +31,7 @@
 | SM-09 | Schedule | `active`, `paused`, `completed` と pending execution | P1 | 実装済み (`verification/schedule`) |
 | SM-10 | Codex/Antigravity 認証試行 | `starting`, `waiting_for_user`, `authorized`, `denied`, `failed`, `cancelled` | P1 | 実装済み（[形式検証](../verification/auth_attempt)、専用E2E） |
 | SM-11 | Session secret | `registered`, `authorized`, `consumed`, `expired/deleted` | P1 | 実装済み (`verification/session_secret`) |
-| SM-12 | Storage | `pending`, `ready`, `deleting`, `error` | P1 | 未着手 |
+| SM-12 | Storage | `pending`, `ready`, `deleting`, `error` | P1 | 実装済み |
 | SM-13 | Session context template | `preparing`, `ready` | P1 | 実装済み（[形式検証](../verification/session_context_template)、専用E2E） |
 | SM-14 | Notification | `pending`, `delivered`, `failed`, `clicked` | P1 | 実装済み（形式検証・変異検査・専用回帰） |
 | SM-15 | Webhook 設定 | `active`, `paused` | P2 | 実装済み（[形式検証](../verification/webhook_config)、変異検査、専用E2E） |
@@ -175,6 +175,7 @@
 
 - 実装: `backend/internal/domain/entities/storage.go`, `backend/internal/infrastructure/repositories/kubernetes_storage_repository.go`, `backend/internal/usecases/storageattachment/resolver.go`
 - 状態: `pending`, `ready`, `deleting`, `error`
+- 形式検証: `verification/storage/`（TLC、状態guard・削除fence・復活禁止の変異検査）
 - 検証候補:
   - ready 以外の storage は session へ attach されない。
   - deleting 開始後に新しい書き込みや attach を許可しない。
