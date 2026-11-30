@@ -72,6 +72,24 @@ func TestSessionRestartStateMachine(t *testing.T) {
 	if err := c.DoIdempotent(ctx, http.MethodPost, path+"/restart", restartKey, map[string]any{"reload_settings": false, "busy_policy": "wait", "revision": paused.Revision}, &accepted, http.StatusAccepted); err != nil {
 		t.Fatal(err)
 	}
+	var joined restartStatus
+	if err := c.DoIdempotent(ctx, http.MethodPost, path+"/restart", restartKey, map[string]any{"reload_settings": false, "busy_policy": "wait", "revision": paused.Revision}, &joined, http.StatusOK, http.StatusAccepted); err != nil {
+		t.Fatal(err)
+	}
+	if joined.RequestID != restartKey || joined.Revision != accepted.Revision {
+		t.Fatalf("same-owner retry did not join generation: accepted=%+v joined=%+v", accepted, joined)
+	}
+	cancelled, cancelRequest := context.WithCancel(context.Background())
+	cancelRequest()
+	if err := c.DoIdempotent(cancelled, http.MethodPost, path+"/restart", tag+"-cancelled", map[string]any{"reload_settings": false}, nil, http.StatusConflict); err == nil {
+		t.Fatal("cancelled competing restart unexpectedly completed")
+	}
+	timedOut, timeoutRequest := context.WithTimeout(context.Background(), time.Nanosecond)
+	defer timeoutRequest()
+	<-timedOut.Done()
+	if err := c.DoIdempotent(timedOut, http.MethodPost, path+"/restart", tag+"-timeout", map[string]any{"reload_settings": false}, nil, http.StatusConflict); err == nil {
+		t.Fatal("timed-out competing restart unexpectedly completed")
+	}
 	if err := c.DoIdempotent(ctx, http.MethodPost, path+"/restart", tag+"-competing", map[string]any{"reload_settings": false}, nil, http.StatusConflict); err != nil {
 		t.Fatal(err)
 	}
