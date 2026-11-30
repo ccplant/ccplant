@@ -50,6 +50,7 @@ type Store interface {
 	GetAllocation(context.Context, string) (*Allocation, error)
 	ListAllocations(context.Context, string) ([]*Allocation, error)
 	DeleteAllocation(context.Context, string) error
+	DeletePendingAllocation(context.Context, string, int64) error
 	ClaimNext(context.Context, string, string, time.Duration) (*Allocation, bool, error)
 	Acknowledge(context.Context, string, string, string) (*Allocation, error)
 	Fail(context.Context, string, string, string) (*Allocation, error)

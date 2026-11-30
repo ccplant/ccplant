@@ -675,6 +675,31 @@ func (s *Store) DeleteAllocation(ctx context.Context, sessionID string) error {
 	return s.delete(ctx, allocationSettingsName(sessionID))
 }
 
+// DeletePendingAllocation rolls back an allocation only while it is still the
+// exact generation created by the handoff. A runner claim or replacement wins
+// the version/status fence and must never be deleted by delayed cleanup.
+func (s *Store) DeletePendingAllocation(ctx context.Context, sessionID string, generation int64) error {
+	var allocation core.Allocation
+	record, err := s.get(ctx, allocationName(sessionID), &allocation)
+	if err != nil {
+		return err
+	}
+	if allocation.Status != core.AllocationPending || allocation.Generation != generation {
+		return core.ErrConflict
+	}
+	if err := s.kv.Delete(ctx, record.Kind, record.Namespace, record.Key, record.Version); err != nil {
+		if errors.Is(err, kvstore.ErrConflict) {
+			return core.ErrConflict
+		}
+		return err
+	}
+	s.metaRepairAttempted.Delete(sessionID)
+	if err := s.delete(ctx, allocationSettingsName(sessionID)); err != nil && !errors.Is(err, core.ErrNotFound) {
+		return err
+	}
+	return nil
+}
+
 func (s *Store) ClaimNext(ctx context.Context, pool, runnerID string, lease time.Duration) (*core.Allocation, bool, error) {
 	runner, err := s.GetRunner(ctx, runnerID)
 	if err != nil {

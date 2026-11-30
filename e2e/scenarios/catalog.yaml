@@ -85,6 +85,18 @@ scenarios:
     test: TestSessionAllocationRequestStateMachine
     timeout: 2m
     capabilities: [session-manager-private-api]
+  - id: api.session.allocation-request-handoff
+    category: session
+    description: allocation要求がrunner allocationへ一度だけhandoffされ同じ公開IDのruntimeへ収束する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestAllocationRequestHandoff
+    timeout: 5m
+    capabilities: [external-session-manager]
+    parameters:
+      live_session: true
+      pool: ""
+      agent_type: codex-acp
   - id: api.session.provisioner-server-state-machine
     category: session
     description: Provisioner の restart ID 排他、旧プロセスの停止、ready 後の Unix socket 到達性を検証する

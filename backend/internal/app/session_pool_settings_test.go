@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	sessionrunnercore "github.com/takutakahashi/agentapi-proxy/internal/core/sessionrunner"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/kvstore"
 	infrasessionrunner "github.com/takutakahashi/agentapi-proxy/internal/infrastructure/sessionrunner"
@@ -117,6 +118,26 @@ func TestPoolSessionDoesNotIgnoreSettingsAuthorizationError(t *testing.T) {
 	result, err := server.createPoolSession(context.Background(), testAuthorizedRoute(t, "pool", nil), "session", entities.StartRequest{ResolvedSessionProfileID: "profile"}, "user", nil)
 	require.Nil(t, result)
 	require.ErrorContains(t, err, "team membership is required")
+}
+
+func TestPoolSessionRouteFailureRollsBackPendingAllocationForRetry(t *testing.T) {
+	store := infrasessionrunner.NewStore(kvstore.NewKubernetesStore(fake.NewSimpleClientset()), "test")
+	routes := &recordingSessionRouteRepository{saveErr: errors.New("route persistence unavailable")}
+	server := &Server{sessionRunnerStore: store, sessionRouteRepo: routes}
+
+	result, err := server.createPoolSession(context.Background(), testAuthorizedRoute(t, "pool", nil), "session", entities.StartRequest{}, "user", nil)
+	require.Nil(t, result)
+	require.ErrorContains(t, err, "route persistence unavailable")
+	_, err = store.GetAllocation(context.Background(), "session")
+	require.ErrorIs(t, err, sessionrunnercore.ErrNotFound)
+
+	routes.saveErr = nil
+	result, err = server.createPoolSession(context.Background(), testAuthorizedRoute(t, "pool", nil), "session", entities.StartRequest{}, "user", nil)
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	allocation, err := store.GetAllocation(context.Background(), "session")
+	require.NoError(t, err)
+	require.Equal(t, int64(1), allocation.Generation)
 }
 
 func TestPoolSessionOverlaysScopedAutoSuspendPolicy(t *testing.T) {
