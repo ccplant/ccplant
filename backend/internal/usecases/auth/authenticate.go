@@ -67,6 +67,9 @@ func (uc *AuthenticateUserUseCase) Execute(ctx context.Context, req *Authenticat
 			return nil, fmt.Errorf("failed to save user: %w", err)
 		}
 	} else {
+		if !existingUser.IsActive() {
+			return nil, errors.New("user account is not active")
+		}
 		// User exists, update
 		existingUser.UpdateLastUsed()
 		if err := uc.userRepo.Update(ctx, existingUser); err != nil {
@@ -276,6 +279,9 @@ func (uc *GitHubAuthenticateUseCase) Execute(ctx context.Context, req *GitHubAut
 			return nil, fmt.Errorf("failed to save user: %w", err)
 		}
 	} else {
+		if !existingUser.IsActive() {
+			return nil, errors.New("user account is not active")
+		}
 		// User exists, update with new GitHub info
 		existingUser.SetGitHubInfo(githubInfo, teams)
 		existingUser.UpdateLastUsed()

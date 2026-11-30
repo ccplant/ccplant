@@ -55,8 +55,8 @@ func (u *LocalUser) Validate() error {
 	if u.Role != RoleUser && u.Role != RoleAdmin {
 		return errors.New("role must be user or admin")
 	}
-	if u.Status != UserStatusActive {
-		return errors.New("only active local users are supported")
+	if u.Status != UserStatusActive && u.Status != UserStatusInactive && u.Status != UserStatusSuspended {
+		return errors.New("status must be active, inactive, or suspended")
 	}
 	if u.CreatedAt.IsZero() || u.CreatedBy == "" {
 		return errors.New("creation metadata is required")
@@ -69,6 +69,7 @@ func (u *LocalUser) ToUser(permissions []Permission) *User {
 	result.SetEmail(u.Email)
 	result.displayName = &u.DisplayName
 	result.SetPermissions(permissions)
+	result.status = u.Status
 	if u.Role == RoleAdmin {
 		for _, p := range permissions {
 			if p == PermissionAdmin {

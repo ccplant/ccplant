@@ -372,7 +372,11 @@ func validateAPITokenRecord(ctx context.Context, rec *apiTokenRecord, localUsers
 	if localUsers != nil {
 		localUser, err := localUsers.GetByID(ctx, rec.userID)
 		if err == nil {
-			return localUser.ToUser(rec.permissions), nil
+			user := localUser.ToUser(rec.permissions)
+			if !user.IsActive() {
+				return nil, errors.New("user account is not active")
+			}
+			return user, nil
 		}
 		if !errors.Is(err, entities.ErrLocalUserNotFound) {
 			return nil, errors.New("user repository unavailable")

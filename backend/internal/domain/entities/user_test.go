@@ -1,8 +1,29 @@
 package entities
 
 import (
+	"errors"
 	"testing"
 )
+
+func TestUserStatusTransitions(t *testing.T) {
+	u := NewUser("user", UserTypeRegular, "user")
+	if err := u.Suspend(); err != nil {
+		t.Fatal(err)
+	}
+	if u.Status() != UserStatusSuspended || u.IsActive() {
+		t.Fatalf("status = %s", u.Status())
+	}
+	if err := u.Activate(); err != nil {
+		t.Fatal(err)
+	}
+	u.Deactivate()
+	if err := u.Activate(); !errors.Is(err, ErrInvalidUserStatusTransition) {
+		t.Fatalf("inactive restore error = %v", err)
+	}
+	if u.Status() != UserStatusInactive {
+		t.Fatalf("inactive user revived as %s", u.Status())
+	}
+}
 
 func makeGitHubUser(teamMemberships []GitHubTeamMembership) *User {
 	u := &User{

@@ -44,6 +44,14 @@ scenarios:
       manager_id: ""
       auth_challenge_fixture: false
       manager_namespace: ""
+  - id: api.auth.user-state-machine
+    category: auth
+    description: local userのsuspend中認証拒否、admin限定restore、inactive終端性、古いrestoreの拒否を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestUserStateMachine
+    timeout: 2m
+    capabilities: [admin-local-users]
   - id: api.session.search
     category: session
     description: セッションを一覧表示してタグで検索できる

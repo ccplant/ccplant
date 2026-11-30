@@ -736,6 +736,8 @@ func (r *Router) registerConditionalRoutes() error {
 		c := r.handlers.adminLocalUserController
 		r.echo.POST("/admin/users", c.Create, admin)
 		r.echo.GET("/admin/users/:id", c.Get, admin)
+		r.echo.DELETE("/admin/users/:id", c.Delete, admin)
+		r.echo.PUT("/admin/users/:id/status", c.TransitionStatus, admin)
 		r.echo.POST("/admin/users/:id/api-tokens", c.CreateToken, admin)
 		r.echo.GET("/admin/users/:id/api-tokens", c.ListTokens, admin)
 		r.echo.DELETE("/admin/users/:id/api-tokens/:tokenId", c.DeleteToken, admin)

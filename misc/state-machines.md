@@ -37,7 +37,7 @@
 | SM-15 | Webhook 設定 | `active`, `paused` | P2 | 実装済み（[形式検証](../verification/webhook_config)、変異検査、専用E2E） |
 | SM-16 | Webhook delivery | `processing` -> `processed`, `skipped`, `failed` | P2 | 実装済み（[形式検証](../verification/webhook_delivery)、専用E2E） |
 | SM-17 | SlackBot 設定／接続 | `active`, `paused` および接続ライフサイクル | P2 | 未着手 |
-| SM-18 | User | `active`, `inactive`, `suspended` | P2 | 未着手 |
+| SM-18 | User | `active`, `inactive`, `suspended` | P2 | 実装済み（[形式検証](../verification/user)、変異検査、専用E2E） |
 | SM-19 | API token／share／execution token | `valid`, `expired`, `revoked/deleted` | P2 | 未着手 |
 | SM-20 | Storage file tombstone | `present`, `deleted` と revision | P1 | 未着手 |
 | SM-21 | ACP tool call／plan entry | `running`, `success`, `error`, `cancelled` など | P2 | 未着手 |
@@ -236,11 +236,12 @@
 
 ## SM-18: User
 
-- 実装: `backend/internal/domain/entities/user.go`, `backend/internal/domain/entities/local_user.go`
+- 実装: `backend/internal/domain/entities/user.go`, `backend/internal/domain/entities/local_user.go`, `backend/internal/infrastructure/repositories/kubernetes_local_user_repository.go`, `backend/internal/infrastructure/services/simple_auth_service.go`, `backend/internal/usecases/auth/authenticate.go`, `backend/internal/interfaces/controllers/admin_local_user_controller.go`
 - 状態: `active`, `inactive`, `suspended`
-- 検証候補:
-  - inactive/suspended user に許可されない操作を認証層が拒否する。
-- 復元操作の権限と遷移元が限定される。
+- 遷移: admin のみが `active -> suspended|inactive`, `suspended -> active|inactive` を実行できる。`inactive` は終端であり復元できない。
+- guard / side effect: 認証と token 発行は active のみ。status 更新は LocalUser Secret の resourceVersion CAS を線形化点とし、競合した古い `suspended -> active` が新しい inactive 状態を復活させない。
+- 失敗 / 回復 / 時刻 / ownership: repository 不調と CAS conflict は遷移を未完了のまま返す。時刻依存遷移はなく、操作 ownership は admin middleware、復元元は request の expected `from` と永続状態の一致で検証する。
+- 形式検証: [SM-18 User model](../verification/user/README.md) が状態語彙、active-only 認証、admin-only 復元、復元元、inactive 終端性を検証し、認証 guard、復元権限、復元元、stale fence の4変異を検出する。
 
 ## SM-19: API token／share／execution token
 
