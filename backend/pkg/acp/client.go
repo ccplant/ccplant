@@ -61,20 +61,7 @@ func NewClient(r io.Reader, w io.Writer, verbose bool) *Client {
 func (c *Client) registerHandlers() {
 	// session/update notifications (agent→client)
 	c.rpc.RegisterNotificationHandler("session/update", func(raw json.RawMessage) {
-		var n SessionUpdateNotification
-		if err := json.Unmarshal(raw, &n); err != nil {
-			log.Printf("[acp] session/update parse error: %v", err)
-			return
-		}
-		n.Update.Replayed = c.loadingSession.Load()
-		if n.Update.Kind == SessionUpdateKindConfigOptionUpdate {
-			c.updateSessionConfigOptions(n.Update.ConfigOptions)
-		}
-		select {
-		case c.updateCh <- n.Update:
-		default:
-			log.Printf("[acp] updateCh full, dropping update kind=%s", n.Update.Kind)
-		}
+		c.handleSessionUpdate(raw)
 	})
 
 	// session/request_permission (agent→client, bidirectional RPC)
@@ -149,6 +136,28 @@ func (c *Client) registerHandlers() {
 		}
 		return FsWriteTextFileResult{}, nil
 	})
+}
+
+func (c *Client) handleSessionUpdate(raw json.RawMessage) {
+	var n SessionUpdateNotification
+	if err := json.Unmarshal(raw, &n); err != nil {
+		log.Printf("[acp] session/update parse error: %v", err)
+		return
+	}
+	if owner := c.SessionID(); owner != "" && n.SessionId != owner {
+		log.Printf("[acp] ignoring session/update for foreign session")
+		return
+	}
+	n.Update.SourceSessionId = n.SessionId
+	n.Update.Replayed = c.loadingSession.Load()
+	if n.Update.Kind == SessionUpdateKindConfigOptionUpdate {
+		c.updateSessionConfigOptions(n.Update.ConfigOptions)
+	}
+	select {
+	case c.updateCh <- n.Update:
+	default:
+		log.Printf("[acp] updateCh full, dropping update kind=%s", n.Update.Kind)
+	}
 }
 
 // Listen starts the read loop. It blocks until the context is cancelled or

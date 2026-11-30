@@ -40,7 +40,7 @@
 | SM-18 | User | `active`, `inactive`, `suspended` | P2 | 実装済み（[形式検証](../verification/user)、変異検査、専用E2E） |
 | SM-19 | API token／share／execution token | `valid`, `expired`, `revoked/deleted` | P2 | 実装済み（[形式検証](../verification/token_lifecycle)、変異検査、専用E2E） |
 | SM-20 | Storage file tombstone | `present`, `deleted` と revision | P1 | 実装済み（[形式検証](../verification/storage_file_tombstone)、変異検査、専用E2E） |
-| SM-21 | ACP tool call／plan entry | `running`, `success`, `error`, `cancelled` など | P2 | 未着手 |
+| SM-21 | ACP tool call／plan entry | `running`, `success`, `error`, `cancelled` など | P2 | 実装済み（[形式検証](../verification/acp_lifecycle)、専用E2E） |
 | SM-22 | Frontend の作成進捗／SSE 接続 | 作成ステップ、`connecting`, `connected`, `stable`, `running`, `error` | P2 | TLA+ / unit / browser E2E (`frontend.session.progress-state-machine`) |
 | SM-23 | Herdr RPC broker | 接続、pending ID 所有権、応答、cancel、切断 | P1 | 実装済み (`verification/herdr_rpc_broker`) |
 | SM-24 | Session restart/checkpoint/apply | `waiting_idle`, `pausing`, `process_paused`, `restarting`, `resuming`, `ready`, `paused`, `failed` | P0 | 実装済み（[形式検証](../verification/session_restart)、変異検査、専用E2E） |
@@ -302,12 +302,34 @@
 
 ## SM-21: ACP tool call／plan entry
 
-- 実装: `backend/pkg/acp/types.go`, `frontend/src/lib/agentapi-proxy-client.ts`, `frontend/src/lib/acp-server-client.ts`
-- Tool call: `running -> success/error/cancelled`
-- Plan entry: `pending -> in_progress -> completed/cancelled`
-- 検証候補:
-  - 終端状態から running へ戻らない。
-  - stream の順序入れ替えで古い update が終端状態を上書きしない。
+- 実装: `backend/pkg/acp/client.go`, `backend/pkg/acp/bridge/lifecycle.go`,
+  `backend/pkg/acp/bridge/bridge.go`, `backend/pkg/acp/types.go`。agent由来の
+  `session/update`をclientがsession ownerで検査し、bridgeがguard通過後だけ
+  history JSONLへ永続化してSSE subscriberへ配信する。
+- 状態/event: Tool callは`absent --tool_call--> running
+  --tool_call_update--> success/error/cancelled`。ACP adapterの
+  `pending/in_progress/completed/failed`は同じ4状態へ正規化してguardする。
+  Plan entryは`pending -> in_progress -> completed/cancelled`で、plan snapshotが
+  event、history appendとSSE broadcastがside effect。
+- guard/ownership: tool callはagent割当の`toolCallId`をbridge内の単一sessionが
+  ownership keyとして保持し、導入前update、空ID、ID再導入を拒否する。ACP plan
+  entryにはIDがないため、snapshot内の`(position, content)`をowner keyとする。
+  clientはnotificationの`sessionId`が現在のACP session IDと一致する場合だけ渡す。
+- 失敗/回復/時刻: client channelが満杯ならeventをdropして明示logし、永続化前の
+  guard状態はprocess再開時にhistory JSONLを順番にreplayして再構築する。
+  protocol受信順を唯一のlogical clockとし、wall clockは配信時刻表示だけに使う。
+  同一eventは再配信せず、遅延したrunning/in_progressや競合terminal eventは最初の
+  terminal後に拒否する。session/load由来のreplayは既存historyがあれば配信しない。
+- 不変条件: `TerminalNeverRevives`, `PlanTerminalNeverRevives`,
+  `OwnerIsRequired`, `NoDuplicateDelivery`。`verification/acp_lifecycle/verify.sh`
+  の正常モデルは697 states / 227 distinct states（深さ7）で全不変条件を満たし、
+  tool終端後復活、plan終端後復活、foreign owner受理、重複配信の4 mutationを検出する。
+- 回帰/E2E: package unit/race testが遅延・重複・履歴復元・foreign sessionと競合する
+  success/errorを検査する。専用`api.session.acp-lifecycle-state-machine`は実ACP sessionで
+  planとshell toolを生成し、永続transcriptのowner、単調遷移、終端、重複なしを観測する。
+- 修正したproduct bug: 従来はforeign session ID、未知toolCallId、重複event、終端後の
+  stale runningを無条件で永続化・配信できた。client ownership guardとbridge lifecycle
+  guardを追加し、終端後復活を防止した。
 
 ## SM-22: Frontend の作成進捗／SSE 接続
 

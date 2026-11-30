@@ -102,6 +102,7 @@ type Bridge struct {
 	currentStatus string
 	statusSubsMu  sync.Mutex
 	statusSubs    []*statusSubscriber
+	lifecycle     *lifecycleGuard
 }
 
 // SetHistoryFile restores prior raw bridge events and persists future events.
@@ -132,6 +133,12 @@ func (b *Bridge) SetHistoryFile(path string) error {
 		if isUserMessageRaw(raw) {
 			b.lastUserMessageIdx = len(b.history)
 			b.userMessageIndices = append(b.userMessageIndices, len(b.history))
+		}
+		var envelope struct {
+			Params sessionUpdateParams `json:"params"`
+		}
+		if json.Unmarshal(raw, &envelope) == nil && envelope.Params.Update.Kind != "" {
+			b.lifecycle.accept(envelope.Params.Update)
 		}
 		b.history = append(b.history, raw)
 	}
@@ -193,6 +200,7 @@ func New(client *acp.Client, sessionId string, verbose bool, outputFile string, 
 		pendingReplies:     make(map[int64]chan json.RawMessage),
 		currentStatus:      "stable",
 		lastUserMessageIdx: -1,
+		lifecycle:          newLifecycleGuard(),
 	}
 }
 
@@ -471,7 +479,19 @@ func isChunkKind(kind acp.SessionUpdateKind) bool {
 // event arrives.  Non-chunk events (tool_call, plan, …) are broadcast immediately
 // after the pending chunk buffer is flushed.
 func (b *Bridge) emitUpdate(update acp.SessionUpdate) {
+	if update.SourceSessionId != "" && update.SourceSessionId != b.sessionId {
+		if b.verbose {
+			log.Printf("[bridge] rejected update owned by a foreign session kind=%s", update.Kind)
+		}
+		return
+	}
 	if update.Replayed && b.restoredHistory && isTranscriptKind(update.Kind) {
+		return
+	}
+	if !b.lifecycle.accept(update) {
+		if b.verbose {
+			log.Printf("[bridge] rejected non-monotonic or unowned update kind=%s toolCallId=%s", update.Kind, update.ToolCallId)
+		}
 		return
 	}
 	if isChunkKind(update.Kind) {

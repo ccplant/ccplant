@@ -1,0 +1,181 @@
+package bridge
+
+import (
+	"encoding/json"
+	"fmt"
+	"sync"
+
+	"github.com/takutakahashi/agentapi-proxy/pkg/acp"
+)
+
+// lifecycleGuard protects the persisted transcript from delayed, duplicate, or
+// foreign lifecycle updates. ACP tool calls have an explicit toolCallId. Plan
+// entries do not have an ID in the protocol, so their ownership is the stable
+// pair (snapshot position, content).
+type lifecycleGuard struct {
+	mu              sync.Mutex
+	tools           map[string]lifecycleRecord
+	plans           map[string]string
+	planFingerprint string
+}
+
+type lifecycleRecord struct {
+	status      string
+	fingerprint string
+}
+
+func newLifecycleGuard() *lifecycleGuard {
+	return &lifecycleGuard{
+		tools: make(map[string]lifecycleRecord),
+		plans: make(map[string]string),
+	}
+}
+
+func (g *lifecycleGuard) accept(update acp.SessionUpdate) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	switch update.Kind {
+	case acp.SessionUpdateKindToolCall:
+		return g.acceptToolCall(update)
+	case acp.SessionUpdateKindToolCallUpdate:
+		return g.acceptToolCallUpdate(update)
+	case acp.SessionUpdateKindPlan:
+		return g.acceptPlan(update)
+	default:
+		return true
+	}
+}
+
+func (g *lifecycleGuard) acceptToolCall(update acp.SessionUpdate) bool {
+	if update.ToolCallId == "" {
+		return false
+	}
+	fingerprint := lifecycleFingerprint(update)
+	if _, exists := g.tools[update.ToolCallId]; exists {
+		return false
+	}
+	status := normalizeToolStatus(string(update.Status))
+	if status == "" {
+		status = "running"
+	}
+	if status != "running" {
+		return false
+	}
+	g.tools[update.ToolCallId] = lifecycleRecord{status: status, fingerprint: fingerprint}
+	return true
+}
+
+func (g *lifecycleGuard) acceptToolCallUpdate(update acp.SessionUpdate) bool {
+	if update.ToolCallId == "" {
+		return false
+	}
+	previous, exists := g.tools[update.ToolCallId]
+	if !exists {
+		return false
+	}
+	fingerprint := lifecycleFingerprint(update)
+	if previous.fingerprint == fingerprint {
+		return false
+	}
+	next := normalizeToolStatus(string(update.Status))
+	if next != "" {
+		if isTerminalToolStatus(previous.status) && next != previous.status {
+			return false
+		}
+		if previous.status == "running" && next != "running" && !isTerminalToolStatus(next) {
+			return false
+		}
+		previous.status = next
+	}
+	previous.fingerprint = fingerprint
+	g.tools[update.ToolCallId] = previous
+	return true
+}
+
+func (g *lifecycleGuard) acceptPlan(update acp.SessionUpdate) bool {
+	fingerprint := lifecycleFingerprint(update)
+	if fingerprint == g.planFingerprint {
+		return false
+	}
+	next := make(map[string]string, len(update.Entries))
+	for index, entry := range update.Entries {
+		status := normalizePlanStatus(entry.Status)
+		if status == "" {
+			return false
+		}
+		key := fmt.Sprintf("%d\x00%s", index, entry.Content)
+		if previous, exists := g.plans[key]; exists && !validPlanTransition(previous, status) {
+			return false
+		}
+		next[key] = status
+	}
+	for key, status := range next {
+		g.plans[key] = status
+	}
+	g.planFingerprint = fingerprint
+	return true
+}
+
+func normalizeToolStatus(status string) string {
+	switch status {
+	case "", "pending", "in_progress", "running":
+		if status == "" {
+			return ""
+		}
+		return "running"
+	case "completed", "success":
+		return "success"
+	case "failed", "error":
+		return "error"
+	case "cancelled", "canceled":
+		return "cancelled"
+	default:
+		return "invalid"
+	}
+}
+
+func isTerminalToolStatus(status string) bool {
+	return status == "success" || status == "error" || status == "cancelled"
+}
+
+func normalizePlanStatus(status string) string {
+	switch status {
+	case "pending", "in_progress", "completed", "cancelled":
+		return status
+	default:
+		return ""
+	}
+}
+
+func validPlanTransition(previous, next string) bool {
+	if previous == next {
+		return true
+	}
+	switch previous {
+	case "pending":
+		return next == "in_progress" || next == "cancelled"
+	case "in_progress":
+		return next == "completed" || next == "cancelled"
+	default:
+		return false
+	}
+}
+
+func lifecycleFingerprint(update acp.SessionUpdate) string {
+	if update.Kind == acp.SessionUpdateKindToolCall || update.Kind == acp.SessionUpdateKindToolCallUpdate {
+		if status := normalizeToolStatus(string(update.Status)); status != "" {
+			update.Status = acp.ToolCallStatus(status)
+		}
+	}
+	if rawInput, ok := update.RawInput.(json.RawMessage); ok && len(rawInput) > 0 && json.Valid(rawInput) {
+		var input any
+		if err := json.Unmarshal(rawInput, &input); err == nil {
+			if canonical, err := json.Marshal(input); err == nil {
+				update.RawInput = canonical
+			}
+		}
+	}
+	raw, _ := json.Marshal(update)
+	return string(raw)
+}

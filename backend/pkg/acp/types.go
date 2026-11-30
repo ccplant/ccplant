@@ -312,6 +312,10 @@ type SessionUpdate struct {
 	ConfigOptions []ConfigOption `json:"configOptions,omitempty"`
 
 	Replayed bool `json:"-"`
+	// SourceSessionId is the owner carried by the inbound ACP notification. It
+	// is not forwarded on the wire; the bridge uses it to reject cross-session
+	// updates even while session/new or session/load is still completing.
+	SourceSessionId string `json:"-"`
 }
 
 // SessionUpdateNotification is the params for the "session/update" notification
