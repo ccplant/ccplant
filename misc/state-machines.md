@@ -36,7 +36,7 @@
 | SM-14 | Notification | `pending`, `delivered`, `failed`, `clicked` | P1 | 実装済み（形式検証・変異検査・専用回帰） |
 | SM-15 | Webhook 設定 | `active`, `paused` | P2 | 実装済み（[形式検証](../verification/webhook_config)、変異検査、専用E2E） |
 | SM-16 | Webhook delivery | `processing` -> `processed`, `skipped`, `failed` | P2 | 実装済み（[形式検証](../verification/webhook_delivery)、専用E2E） |
-| SM-17 | SlackBot 設定／接続 | `active`, `paused` および接続ライフサイクル | P2 | 未着手 |
+| SM-17 | SlackBot 設定／接続 | `active`, `paused` および接続ライフサイクル | P2 | 実装済み（[形式検証](../verification/slackbot_connection)、変異検査、専用E2E） |
 | SM-18 | User | `active`, `inactive`, `suspended` | P2 | 未着手 |
 | SM-19 | API token／share／execution token | `valid`, `expired`, `revoked/deleted` | P2 | 未着手 |
 | SM-20 | Storage file tombstone | `present`, `deleted` と revision | P1 | 未着手 |
@@ -228,11 +228,24 @@
 
 - 実装: `backend/internal/domain/entities/slackbot.go`, `backend/internal/modules/slackbot/socket_manager.go`, `backend/internal/modules/slackbot/socket_worker.go`
 - 設定状態: `active <-> paused`
-- 暗黙の接続状態: disconnected、connecting、connected、reconnecting、stopped。
-- 検証候補:
-  - bot ごとに有効な socket worker が高々1つである。
-  - paused/deleted bot が再接続しない。
-  - reconnect と設定更新が worker をリークさせない。
+- 暗黙の接続状態: `disconnected -> connecting -> connected -> reconnecting`、停止時は `stopped`。
+- event / guard / side effect:
+  - reconcileはactive botだけをcredential groupへ集約し、workerがないgroupだけleader electionを開始する。
+  - pause/delete/manager stopはgroupを不要にし、worker contextをcancelして完了を待つ。paused/deleted/stopped中のretryは禁止する。
+  - 接続喪失は指数backoffでretryし、context cancelはbackoffと再接続を中断する。
+  - 設定更新はgroup内の最大`updated_at`を世代として旧worker停止完了後に新workerを開始する。同一Settings Secretの所有権はgroup worker 1つへ集約する。
+- 時刻 / ownership:
+  - repositoryが更新時に`updated_at`を進め、managerはcredential groupの最新値をworker世代snapshotとして保持する。
+  - `running` mapとentry UUIDがbot keyの所有者を一意化し、自然終了した旧goroutineは同じUUIDのentryだけを削除する。
+  - reconcile/Stop fenceにより停止と新規起動を直列化し、terminal stop後の復活を禁止する。
+- 不変条件:
+  - credential groupごとの有効なsocket workerは高々1つ。
+  - paused/deleted botおよび停止済みmanagerは再接続しない。
+  - connecting/connected/reconnecting workerは現在の設定世代を所有する。
+  - statusは`active`または`paused`だけで、未知status更新を永続化しない。
+- 形式モデル: `verification/slackbot_connection`。正常系289 states / 90 distinct states、worker重複起動、inactive中retry、更新時の旧新worker重複の3変異を検出する。
+- 製品回帰: `backend/internal/modules/slackbot/socket_manager_test.go`, `backend/internal/modules/slackbot/controller_test.go`。paused worker維持、共有credential groupの再起動loop、Stop後の復活、未知status更新を修正した。
+- 専用E2E: `api.integration.slackbot-state-machine`。pausedでside effectなし、resume後のみevent admission、再pauseとdelete後の非復活をAPI head上で直接観測する。
 
 ## SM-18: User
 

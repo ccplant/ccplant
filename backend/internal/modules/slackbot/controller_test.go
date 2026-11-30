@@ -593,6 +593,21 @@ func TestListSlackBots_StatusFilter(t *testing.T) {
 
 // --- UpdateSlackBot tests ---
 
+func TestUpdateSlackBotRejectsUnknownStatusWithoutMutation(t *testing.T) {
+	repo := newMockSlackBotRepository()
+	controller := NewSlackBotController(repo)
+	bot := entities.NewSlackBot("bot-status", "Test Bot", "user-1")
+	repo.bots[bot.ID()] = bot
+
+	c, _ := makeSlackBotEchoContext(t, http.MethodPut, "/slackbots/bot-status", map[string]string{"status": "unknown"}, "user-1")
+	c.SetParamNames("id")
+	c.SetParamValues(bot.ID())
+
+	err := controller.UpdateSlackBot(c)
+	assertHTTPError(t, err, http.StatusBadRequest)
+	require.Equal(t, entities.SlackBotStatusActive, repo.bots[bot.ID()].Status())
+}
+
 func TestUpdateSlackBot_ClearBotTokenSecretName(t *testing.T) {
 	repo := newMockSlackBotRepository()
 	controller := NewSlackBotController(repo)
