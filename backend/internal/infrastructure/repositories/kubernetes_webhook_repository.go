@@ -273,6 +273,60 @@ func (r *KubernetesWebhookRepository) Update(ctx context.Context, webhook *entit
 	return nil
 }
 
+// TransferOwnership is the ownership transfer linearization point. It updates
+// the Secret with the resourceVersion read alongside the expected owner and
+// leaves all other Secret data untouched.
+func (r *KubernetesWebhookRepository) TransferOwnership(ctx context.Context, id string, expected, target repositories.ResourceOwnership) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	secret, err := r.client.CoreV1().Secrets(r.namespace).Get(ctx, webhookSecretName(id), metav1.GetOptions{})
+	if err != nil {
+		if errors.IsNotFound(err) {
+			return entities.ErrWebhookNotFound{ID: id}
+		}
+		return fmt.Errorf("failed to get webhook for ownership transfer: %w", err)
+	}
+	var stored webhookJSON
+	if err := json.Unmarshal(secret.Data[SecretKeyWebhook], &stored); err != nil {
+		return fmt.Errorf("failed to decode webhook for ownership transfer: %w", err)
+	}
+	if stored.Scope == "" {
+		stored.Scope = entities.ScopeUser
+	}
+	if stored.Scope != expected.Scope || stored.UserID != expected.OwnerID || stored.TeamID != expected.TeamID {
+		return repositories.ErrResourceOwnershipConflict
+	}
+	stored.Scope, stored.UserID, stored.TeamID, stored.UpdatedAt = target.Scope, target.OwnerID, target.TeamID, time.Now()
+	if target.Scope != entities.ScopeTeam {
+		stored.TeamID = ""
+	}
+	data, err := json.Marshal(&stored)
+	if err != nil {
+		return err
+	}
+	secret.Data[SecretKeyWebhook] = data
+	if secret.Labels == nil {
+		secret.Labels = map[string]string{}
+	}
+	secret.Labels[LabelWebhookScope], secret.Labels[LabelWebhookUserID] = string(stored.Scope), stored.UserID
+	delete(secret.Labels, LabelWebhookTeamIDHash)
+	if secret.Annotations == nil {
+		secret.Annotations = map[string]string{}
+	}
+	delete(secret.Annotations, AnnotationWebhookTeamID)
+	if stored.TeamID != "" {
+		secret.Labels[LabelWebhookTeamIDHash] = services.HashTeamID(stored.TeamID)
+		secret.Annotations[AnnotationWebhookTeamID] = stored.TeamID
+	}
+	if _, err := r.client.CoreV1().Secrets(r.namespace).Update(ctx, secret, metav1.UpdateOptions{}); err != nil {
+		if errors.IsConflict(err) {
+			return repositories.ErrResourceOwnershipConflict
+		}
+		return fmt.Errorf("failed to transfer webhook ownership: %w", err)
+	}
+	return nil
+}
+
 // Delete removes a webhook by ID
 func (r *KubernetesWebhookRepository) Delete(ctx context.Context, id string) error {
 	r.mu.Lock()
