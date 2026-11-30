@@ -81,6 +81,23 @@ func (s *Store) changeRunnerStatus(ctx context.Context, id string, from, to core
 	})
 }
 
+// changeRunnerStatusOrAlready makes the second half of a cross-record
+// transition retryable without weakening its ownership fence.
+func (s *Store) changeRunnerStatusOrAlready(ctx context.Context, id string, from, to core.RunnerStatus) error {
+	err := s.changeRunnerStatus(ctx, id, from, to)
+	if !errors.Is(err, core.ErrConflict) {
+		return err
+	}
+	runner, getErr := s.GetRunner(ctx, id)
+	if getErr != nil {
+		return getErr
+	}
+	if runner.Status == to {
+		return nil
+	}
+	return err
+}
+
 // Requeue only allocations whose runtime never connected. CAS arbitrates with
 // MarkStarted, so a runtime that has started is never automatically duplicated.
 func (s *Store) RequeueUnstarted(ctx context.Context, id, runnerID string, generation int64) (*core.Allocation, error) {
