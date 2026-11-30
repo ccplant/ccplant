@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
@@ -22,6 +23,10 @@ func (r localUserRepoStub) GetByID(_ context.Context, id entities.UserID) (*enti
 	}
 	return r.user, nil
 }
+func (r localUserRepoStub) TransitionStatus(context.Context, entities.UserID, entities.UserStatus, entities.UserStatus) (*entities.LocalUser, error) {
+	return nil, errors.New("not implemented")
+}
+func (r localUserRepoStub) Delete(context.Context, entities.UserID) error { return nil }
 
 func TestSimpleAuthServiceAuthenticatesPersistedLocalUser(t *testing.T) {
 	local, err := entities.NewLocalUser("alice", "Alice", "", entities.RoleUser, "admin")
@@ -55,5 +60,17 @@ func TestSimpleAuthServiceDoesNotGrantAdminRoleWithoutAdminPermission(t *testing
 	}
 	if got.IsAdmin() || got.HasPermission(entities.PermissionAdmin) {
 		t.Fatal("limited token gained admin privileges")
+	}
+}
+
+func TestSimpleAuthServiceRejectsSuspendedPersistedLocalUser(t *testing.T) {
+	local, _ := entities.NewLocalUser("suspended", "Suspended", "", entities.RoleUser, "admin")
+	local.Status = entities.UserStatusSuspended
+	svc := NewSimpleAuthService()
+	svc.SetLocalUserRepository(localUserRepoStub{user: local})
+	token := entities.NewAPIToken("tok", "apt_suspended", "apt_susp", "existing", entities.APITokenScopeUser, local.ID, "", []entities.Permission{entities.PermissionSessionRead}, nil, "admin")
+	_ = svc.LoadAPIToken(context.Background(), token)
+	if _, err := svc.ValidateAPIKey(context.Background(), "apt_suspended"); err == nil {
+		t.Fatal("suspended user's existing token authenticated")
 	}
 }

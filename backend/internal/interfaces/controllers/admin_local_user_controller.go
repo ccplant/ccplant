@@ -69,6 +69,46 @@ func (c *AdminLocalUserController) Get(ctx echo.Context) error {
 	return ctx.JSON(http.StatusOK, user)
 }
 
+func (c *AdminLocalUserController) Delete(ctx echo.Context) error {
+	if err := c.users.Delete(ctx.Request().Context(), entities.UserID(ctx.Param("id"))); errors.Is(err, entities.ErrLocalUserNotFound) {
+		return echo.NewHTTPError(http.StatusNotFound, "user not found")
+	} else if err != nil {
+		return echo.NewHTTPError(http.StatusServiceUnavailable, "failed to delete user")
+	}
+	return ctx.NoContent(http.StatusNoContent)
+}
+
+type transitionLocalUserStatusRequest struct {
+	From entities.UserStatus `json:"from"`
+	To   entities.UserStatus `json:"to"`
+}
+
+// TransitionStatus applies an explicit expected-state transition. Routes to
+// this controller are admin-only; requiring from makes stale restore attempts
+// observable and rejectable instead of silently overwriting a newer state.
+func (c *AdminLocalUserController) TransitionStatus(ctx echo.Context) error {
+	var req transitionLocalUserStatusRequest
+	if err := ctx.Bind(&req); err != nil {
+		return echo.NewHTTPError(http.StatusBadRequest, "invalid request")
+	}
+	allowed := (req.From == entities.UserStatusActive && (req.To == entities.UserStatusSuspended || req.To == entities.UserStatusInactive)) ||
+		(req.From == entities.UserStatusSuspended && (req.To == entities.UserStatusActive || req.To == entities.UserStatusInactive))
+	if !allowed {
+		return echo.NewHTTPError(http.StatusConflict, "invalid user status transition")
+	}
+	user, err := c.users.TransitionStatus(ctx.Request().Context(), entities.UserID(ctx.Param("id")), req.From, req.To)
+	if errors.Is(err, entities.ErrLocalUserNotFound) {
+		return echo.NewHTTPError(http.StatusNotFound, "user not found")
+	}
+	if errors.Is(err, entities.ErrInvalidUserStatusTransition) {
+		return echo.NewHTTPError(http.StatusConflict, err.Error())
+	}
+	if err != nil {
+		return echo.NewHTTPError(http.StatusConflict, "failed to transition user status")
+	}
+	return ctx.JSON(http.StatusOK, user)
+}
+
 type createLocalUserTokenRequest struct {
 	Name      string `json:"name"`
 	ExpiresIn string `json:"expires_in"`
@@ -93,6 +133,9 @@ func (c *AdminLocalUserController) CreateToken(ctx echo.Context) error {
 	}
 	if err != nil {
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "failed to read user")
+	}
+	if user.Status != entities.UserStatusActive {
+		return echo.NewHTTPError(http.StatusConflict, "user account is not active")
 	}
 	var req createLocalUserTokenRequest
 	if err := ctx.Bind(&req); err != nil {
