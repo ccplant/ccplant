@@ -330,7 +330,7 @@
 
 ## SM-24: Session restart/checkpoint/apply lifecycle
 
-- 実装: `backend/internal/interfaces/controllers/session_restart_controller.go`、`backend/internal/infrastructure/services/kubernetes_session_restart.go`、`backend/internal/modules/sessionmanager/handlers.go`、`backend/internal/infrastructure/sessionmanagerapi/handler.go`、`backend/pkg/provisioner/restart.go`。
+- 実装: `backend/internal/interfaces/controllers/session_restart_controller.go`、`backend/internal/infrastructure/services/kubernetes_session_restart.go`、`backend/internal/modules/sessionmanager/handlers.go`、`backend/internal/infrastructure/sessionmanagerapi/handler.go`、`backend/pkg/provisioner/server.go`、`backend/pkg/provisioner/restart.go`。
 - 状態/event: `restart`/`pause`受付でconfigurationを`waiting_idle`へCAS更新し、idle確認後`pausing`、provisioner pauseとcheckpoint後にmanager Serviceを`process_paused`、settings永続化後`restarting/resuming`、同じrestart IDのruntime ready後だけholdを外して`ready`へ進む。manual pauseは`paused`でholdを保持する。
 - guard/ownership: 親configurationの`Version`と任意`Revision`、Idempotency-Key/hash、Serviceの`restart-request` annotationが要求owner/generationを表す。別ownerは進行中holdで拒否し、同一ownerの再送は既存世代の完了へjoinする。
 - side effect/時刻順序: old runtime停止 → credential/settings再解決 → checkpoint → complete settings Secret更新 → in-place processまたはworkload resume → Pod ready → provisionerの同一restart ID ready → hold解除、の順。古いcredential sync IDはholdまたはowner照合で拒否する。
@@ -338,6 +338,8 @@
 - 不変条件: 同一ownerはruntime generationを一つだけ開始する、checkpoint前にsettingsを適用しない、runtime ready前にreadyを公開しない、失敗時holdを解除しない、進行中ownerを別要求が奪わない。
 - 形式検証: `verification/session_restart/verify.sh`。正常モデル45 distinct states（91 generated、深さ11）と5 mutation（duplicate owner、apply順序逆転、early ready、failure unhold、owner theft）を検査する。
 - 回帰: manager同一ID同時再送race、controller CAS/idempotency、handler validationのGo test、および専用live E2E `api.session.restart-state-machine`。
+- transport boundary: full provisioner APIはPod内Unix socketだけで公開する。managerがService DNSで利用するTCP lifecycle listenerはexact allowlist（`GET /status|/sandbox-domains|/sandbox-policy`、`POST /pause|/restart`）だけを持ち、mutationはsession別credentialでfail-closed、header/body上限を持つ。未知path、probe、debug、secret、broker APIはTCPで404となる。現行Cilium policyはsession Podのegressだけを制約しingress主体は限定しないため、TCP到達性ではなくcredentialと最小route面をsecurity boundaryとする。
+- 検出した製品不具合: provisionerをUnix socket専用へ移行した後もrestart managerがService TCP 9001を呼び続け、live pauseが必ずconnection refusedで`failed`になっていた。restricted lifecycle listenerを明示的に起動し、Unix/TCP双方が同じserverのlifecycle mutex、restart ID、generation guardを共有するよう修正した。
 
 ## 横断的に検証すべき関係
 

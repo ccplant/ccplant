@@ -4141,7 +4141,7 @@ func (m *KubernetesSessionManager) buildDeployment(ctx context.Context, session 
 		Command: []string{"/usr/bin/tini"},
 		Args: []string{
 			"-g", "--", "/bin/sh", "-c",
-			"exec " + proxybinary.ShellReference() + " agent-provisioner --socket " + provisionerSocketPath,
+			"exec " + proxybinary.ShellReference() + " agent-provisioner --socket " + provisionerSocketPath + " --lifecycle-host 0.0.0.0 --lifecycle-port 9001",
 		},
 		// Liveness only verifies that the provisioner is serving. Readiness stays
 		// false until startup prefetch completes so runners cannot be claimed early.
