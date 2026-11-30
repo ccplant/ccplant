@@ -387,15 +387,17 @@
 
 ## 横断的に検証すべき関係
 
-個別モデルの後、次の組合せを合成して検証する。
+個別モデルの後、次の組合せを合成して検証する。個別の状態機械と区別して追跡できるよう、横断モデルには `XSM`（cross-state-machine）の識別子を付ける。
 
-1. `SM-01 allocation` と `SM-02 runner`
-2. `SM-03 allocation request` と `SM-01 session runner allocation`
-3. `SM-04 session` と `SM-05 route`
-4. `SM-04 session`、`SM-06 provision request`、`SM-07 provisioner`
-5. `SM-04 session` と `SM-09 schedule`
-6. `SM-04 session`、`SM-05 route`、`SM-11 session secret`
-7. `SM-12 storage` と `SM-20 storage file tombstone`
+| ID | 名前 | 対象 | 状況 |
+| --- | --- | --- | --- |
+| XSM-01 | Runner Allocation Coordination | `SM-01 allocation`、`SM-02 runner` | 未着手 |
+| XSM-02 | Allocation Request Handoff | `SM-03 allocation request`、`SM-01 session runner allocation` | 未着手 |
+| XSM-03 | Session Route Convergence | `SM-04 session`、`SM-05 route` | 未着手 |
+| XSM-04 | Provisioning Lifecycle Coordination | `SM-04 session`、`SM-06 provision request`、`SM-07 provisioner` | 未着手 |
+| XSM-05 | Scheduled Session Admission | `SM-04 session`、`SM-09 schedule` | 未着手 |
+| XSM-06 | Secret-Authorized Session Routing | `SM-04 session`、`SM-05 route`、`SM-11 session secret` | 未着手 |
+| XSM-07 | Storage Tombstone Consistency | `SM-12 storage`、`SM-20 storage file tombstone` | 未着手 |
 
 特に session 状態は、KubernetesSession、Redis、replica 間通知、route、SSE に複製される。個々の遷移だけでなく、timestamp 順序と最終収束を別のモデルとして扱う必要がある。
 
