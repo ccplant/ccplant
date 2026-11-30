@@ -51,7 +51,11 @@ func init() {
 	AgentProvisionerCmd.Flags().String("host", "0.0.0.0",
 		"IP address for the provisioner HTTP server to listen on")
 	AgentProvisionerCmd.Flags().String("socket", "",
-		"Unix socket path for the provisioner HTTP server (disables TCP listener)")
+		"Unix socket path for the full provisioner HTTP server")
+	AgentProvisionerCmd.Flags().String("lifecycle-host", "",
+		"IP address for the restricted manager lifecycle listener")
+	AgentProvisionerCmd.Flags().Int("lifecycle-port", 0,
+		"TCP port for the restricted manager lifecycle listener (disabled when zero)")
 	AgentProvisionerCmd.Flags().String("settings-file",
 		"/session-settings/settings.yaml",
 		"Path to the session settings YAML file used for auto-provisioning on Pod restart")
@@ -106,6 +110,15 @@ func runAgentProvisioner(cmd *cobra.Command, args []string) error {
 	var srv *provisioner.Server
 	if socketPath != "" {
 		srv = provisioner.NewWithSocket(socketPath, settingsFile)
+		lifecycleHost, flagErr := cmd.Flags().GetString("lifecycle-host")
+		if flagErr != nil {
+			return flagErr
+		}
+		lifecyclePort, flagErr := cmd.Flags().GetInt("lifecycle-port")
+		if flagErr != nil {
+			return flagErr
+		}
+		srv.ConfigureLifecycleListener(lifecycleHost, lifecyclePort)
 	} else {
 		srv = provisioner.NewWithHost(host, port, settingsFile)
 	}

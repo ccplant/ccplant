@@ -148,6 +148,18 @@ scenarios:
     parameters:
       live_session: true
       agent_type: codex-acp
+  - id: api.session.restart-state-machine
+    category: session
+    description: restart所有権、pause/checkpoint、冪等再送、競合拒否、同一IDでのsettings適用とresumeを検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSessionRestartStateMachine
+    timeout: 14m
+    capabilities: [external-session-manager, volume-session-persistence]
+    parameters:
+      live_session: true
+      pool: ""
+      agent_type: codex-acp
   - id: api.session.context-template-state-machine
     category: session
     description: snapshot完了後だけcontext templateをready公開し、sourceをtemplated化して新sessionへ復元する
