@@ -41,14 +41,19 @@ func TestLifecycleGuardToolCallSemanticDuplicateIsRejected(t *testing.T) {
 		t.Fatal("initial tool call rejected")
 	}
 	first := toolUpdate(acp.SessionUpdateKindToolCallUpdate, "call", "in_progress")
-	first.RawInput = json.RawMessage(`{"value": 1}`)
+	first.RawInput = json.RawMessage(`{"first": 1, "second": 2}`)
 	if !g.accept(first) {
 		t.Fatal("first tool update rejected")
 	}
 	duplicate := toolUpdate(acp.SessionUpdateKindToolCallUpdate, "call", "running")
-	duplicate.RawInput = json.RawMessage(`{"value":1}`)
+	duplicate.RawInput = json.RawMessage(`{"second":2,"first":1}`)
 	if g.accept(duplicate) {
 		t.Fatal("semantic duplicate with status alias and JSON whitespace accepted")
+	}
+	different := toolUpdate(acp.SessionUpdateKindToolCallUpdate, "call", "running")
+	different.RawInput = json.RawMessage(`{"first":1,"second":3}`)
+	if !g.accept(different) {
+		t.Fatal("meaningfully different tool update was conflated with duplicate")
 	}
 }
 
