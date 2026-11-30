@@ -138,7 +138,11 @@ func validateACPLifecycleTranscript(body []byte) error {
 			toolCalls++
 			// codex-acp represents update_plan as a tool call rather than a
 			// native ACP plan notification. Normalize both adapter shapes.
-			if entries := e2ePlanEntriesFromTool(update.Title, update.RawInput); len(entries) > 0 {
+			entries, err := e2ePlanEntriesFromTool(update.Title, update.RawInput)
+			if err != nil {
+				return err
+			}
+			if len(entries) > 0 {
 				planSnapshots++
 				if err := applyE2EPlanSnapshot(planStates, entries); err != nil {
 					return err
@@ -195,35 +199,108 @@ type e2ePlanEntry struct {
 	Status  string
 }
 
-func e2ePlanEntriesFromTool(title string, raw json.RawMessage) []e2ePlanEntry {
-	if !strings.Contains(strings.ToLower(title), "plan") || len(raw) == 0 {
-		return nil
+func e2ePlanEntriesFromTool(title string, raw json.RawMessage) ([]e2ePlanEntry, error) {
+	isPlanTitle := strings.Contains(strings.ToLower(title), "plan")
+	if len(raw) == 0 {
+		if isPlanTitle {
+			return nil, fmt.Errorf("plan tool has empty rawInput")
+		}
+		return nil, nil
 	}
-	var input struct {
-		Plan []struct {
-			Step   string `json:"step"`
-			Status string `json:"status"`
-		} `json:"plan"`
+	var probe map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &probe); err != nil {
+		if isPlanTitle {
+			return nil, fmt.Errorf("decode plan tool rawInput: %w", err)
+		}
+		return nil, nil
 	}
-	if json.Unmarshal(raw, &input) != nil || len(input.Plan) == 0 {
-		return nil
+	planRaw, hasPlan := probe["plan"]
+	if !hasPlan {
+		if isPlanTitle {
+			return nil, fmt.Errorf("plan tool rawInput is missing plan")
+		}
+		return nil, nil
 	}
-	entries := make([]e2ePlanEntry, len(input.Plan))
-	for index, entry := range input.Plan {
+	var plan []struct {
+		Step   string `json:"step"`
+		Status string `json:"status"`
+	}
+	if err := json.Unmarshal(planRaw, &plan); err != nil {
+		return nil, fmt.Errorf("decode plan tool entries: %w", err)
+	}
+	if len(plan) == 0 {
+		return nil, fmt.Errorf("plan tool has no entries")
+	}
+	entries := make([]e2ePlanEntry, len(plan))
+	for index, entry := range plan {
+		if strings.TrimSpace(entry.Step) == "" {
+			return nil, fmt.Errorf("plan tool entry %d has empty step", index)
+		}
+		if e2ePlanStatus(entry.Status) == "" {
+			return nil, fmt.Errorf("plan tool entry %d has invalid status %q", index, entry.Status)
+		}
 		entries[index] = e2ePlanEntry{Content: entry.Step, Status: entry.Status}
 	}
-	return entries
+	return entries, nil
 }
 
 func applyE2EPlanSnapshot(states map[string]string, entries []e2ePlanEntry) error {
+	next := make(map[string]string, len(entries))
 	for index, entry := range entries {
-		key := fmt.Sprintf("%d\x00%s", index, entry.Content)
-		if previous, exists := states[key]; exists && !e2ePlanTransition(previous, entry.Status) {
-			return fmt.Errorf("plan entry %q regressed from %s to %s", entry.Content, previous, entry.Status)
+		if strings.TrimSpace(entry.Content) == "" {
+			return fmt.Errorf("plan entry %d has empty content", index)
 		}
-		states[key] = entry.Status
+		status := e2ePlanStatus(entry.Status)
+		if status == "" {
+			return fmt.Errorf("plan entry %q has invalid status %q", entry.Content, entry.Status)
+		}
+		key := fmt.Sprintf("%d\x00%s", index, entry.Content)
+		if previous, exists := states[key]; exists && !e2ePlanTransition(previous, status) {
+			return fmt.Errorf("plan entry %q regressed from %s to %s", entry.Content, previous, status)
+		}
+		next[key] = status
+	}
+	for key, status := range next {
+		states[key] = status
 	}
 	return nil
+}
+
+func TestE2EPlanAdapterValidationIsAtomic(t *testing.T) {
+	validRaw := json.RawMessage(`{"plan":[{"step":"first","status":"pending"},{"step":"second","status":"pending"}]}`)
+	entries, err := e2ePlanEntriesFromTool("", validRaw)
+	if err != nil {
+		t.Fatalf("valid codex update_plan rawInput rejected: %v", err)
+	}
+	states := map[string]string{}
+	if err := applyE2EPlanSnapshot(states, entries); err != nil {
+		t.Fatalf("initial plan rejected: %v", err)
+	}
+
+	invalidRaw := json.RawMessage(`{"plan":[{"step":"first","status":"in_progress"},{"step":"second"}]}`)
+	if _, err := e2ePlanEntriesFromTool("update_plan", invalidRaw); err == nil {
+		t.Fatal("partial codex update_plan rawInput accepted")
+	}
+	invalidSnapshot := []e2ePlanEntry{{Content: "first", Status: "in_progress"}, {Content: "second", Status: "invalid"}}
+	if err := applyE2EPlanSnapshot(states, invalidSnapshot); err == nil {
+		t.Fatal("partially invalid normalized plan accepted")
+	}
+	if states["0\x00first"] != "pending" || states["1\x00second"] != "pending" {
+		t.Fatalf("invalid snapshot partially mutated plan: %#v", states)
+	}
+	validNext := []e2ePlanEntry{{Content: "first", Status: "in_progress"}, {Content: "second", Status: "in_progress"}}
+	if err := applyE2EPlanSnapshot(states, validNext); err != nil {
+		t.Fatalf("invalid snapshot corrupted subsequent transition: %v", err)
+	}
+}
+
+func e2ePlanStatus(status string) string {
+	switch status {
+	case "pending", "in_progress", "completed", "cancelled":
+		return status
+	default:
+		return ""
+	}
 }
 
 func e2eToolStatus(status string) string {

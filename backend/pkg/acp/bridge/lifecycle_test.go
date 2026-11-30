@@ -70,9 +70,60 @@ func TestLifecycleGuardPlanEntryTerminalIsMonotonic(t *testing.T) {
 	for i, tc := range []struct {
 		status string
 		want   bool
-	}{{"pending", true}, {"in_progress", true}, {"completed", true}, {"in_progress", false}, {"cancelled", false}} {
+	}{{"pending", true}, {"pending", false}, {"in_progress", true}, {"completed", true}, {"in_progress", false}, {"cancelled", false}} {
 		if got := g.accept(plan(tc.status)); got != tc.want {
 			t.Fatalf("step %d status=%s accept=%v, want %v", i, tc.status, got, tc.want)
+		}
+	}
+}
+
+func TestLifecycleGuardPlanSnapshotValidationIsAtomic(t *testing.T) {
+	g := newLifecycleGuard()
+	plan := func(first, second string) acp.SessionUpdate {
+		return acp.SessionUpdate{Kind: acp.SessionUpdateKindPlan, Entries: []acp.PlanEntry{
+			{Content: "first", Status: first},
+			{Content: "second", Status: second},
+		}}
+	}
+	if !g.accept(plan("pending", "pending")) {
+		t.Fatal("initial plan rejected")
+	}
+	if g.accept(plan("in_progress", "invalid")) {
+		t.Fatal("partially invalid plan accepted")
+	}
+	if !g.accept(plan("in_progress", "in_progress")) {
+		t.Fatal("invalid snapshot partially mutated the existing plan")
+	}
+}
+
+func TestLifecycleGuardPlanTerminalRaces(t *testing.T) {
+	for iteration := 0; iteration < 100; iteration++ {
+		g := newLifecycleGuard()
+		plan := func(status string) acp.SessionUpdate {
+			return acp.SessionUpdate{Kind: acp.SessionUpdateKindPlan, Entries: []acp.PlanEntry{{Content: "verify", Status: status}}}
+		}
+		if !g.accept(plan("pending")) || !g.accept(plan("in_progress")) {
+			t.Fatal("initial plan progression rejected")
+		}
+		start := make(chan struct{})
+		results := make(chan bool, 2)
+		for _, status := range []string{"completed", "cancelled"} {
+			status := status
+			go func() {
+				<-start
+				results <- g.accept(plan(status))
+			}()
+		}
+		close(start)
+		accepted := 0
+		if <-results {
+			accepted++
+		}
+		if <-results {
+			accepted++
+		}
+		if accepted != 1 {
+			t.Fatalf("iteration %d accepted %d competing plan terminal events, want 1", iteration, accepted)
 		}
 	}
 }

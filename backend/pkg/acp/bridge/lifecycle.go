@@ -13,9 +13,10 @@ import (
 // entries do not have an ID in the protocol, so their ownership is the stable
 // pair (snapshot position, content).
 type lifecycleGuard struct {
-	mu    sync.Mutex
-	tools map[string]lifecycleRecord
-	plans map[string]string
+	mu              sync.Mutex
+	tools           map[string]lifecycleRecord
+	plans           map[string]string
+	planFingerprint string
 }
 
 type lifecycleRecord struct {
@@ -93,6 +94,10 @@ func (g *lifecycleGuard) acceptToolCallUpdate(update acp.SessionUpdate) bool {
 }
 
 func (g *lifecycleGuard) acceptPlan(update acp.SessionUpdate) bool {
+	fingerprint := lifecycleFingerprint(update)
+	if fingerprint == g.planFingerprint {
+		return false
+	}
 	next := make(map[string]string, len(update.Entries))
 	for index, entry := range update.Entries {
 		status := normalizePlanStatus(entry.Status)
@@ -108,6 +113,7 @@ func (g *lifecycleGuard) acceptPlan(update acp.SessionUpdate) bool {
 	for key, status := range next {
 		g.plans[key] = status
 	}
+	g.planFingerprint = fingerprint
 	return true
 }
 
