@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -9,6 +10,49 @@ import (
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 )
+
+type snapshotBlockingTokenRepo struct {
+	*memTokenRepo
+	once    sync.Once
+	listed  chan struct{}
+	release chan struct{}
+}
+
+func (r *snapshotBlockingTokenRepo) ListAll(ctx context.Context) ([]*entities.APIToken, error) {
+	tokens, err := r.memTokenRepo.ListAll(ctx)
+	r.once.Do(func() { close(r.listed) })
+	<-r.release
+	return tokens, err
+}
+
+func TestSimpleAuthService_ReconcileCannotReviveConcurrentRevocation(t *testing.T) {
+	auth := NewSimpleAuthService()
+	base := newMemTokenRepo()
+	repo := &snapshotBlockingTokenRepo{memTokenRepo: base, listed: make(chan struct{}), release: make(chan struct{})}
+	named := makeToken("apt_stale_snapshot", entities.APITokenScopeUser, "u", "",
+		[]entities.Permission{entities.PermissionSessionRead}, nil)
+	require.NoError(t, base.Create(context.Background(), named))
+	require.NoError(t, auth.LoadAPIToken(context.Background(), named))
+	auth.SetAPITokenRepository(repo)
+
+	reconcileDone := make(chan error, 1)
+	go func() { reconcileDone <- auth.ReconcileAPITokens(context.Background()) }()
+	<-repo.listed // reconciliation now owns a snapshot that still contains named
+	require.NoError(t, base.Delete(context.Background(), named.ID()))
+	revokeDone := make(chan struct{})
+	go func() { auth.RevokeAPIToken(named.Secret()); close(revokeDone) }()
+	select {
+	case <-revokeDone:
+		t.Fatal("revocation bypassed the in-flight stale reconciliation snapshot")
+	default:
+	}
+	close(repo.release)
+	require.NoError(t, <-reconcileDone)
+	<-revokeDone
+	if _, err := auth.ValidateAPIKey(context.Background(), named.Secret()); err == nil {
+		t.Fatal("stale reconciliation revived a deleted API token")
+	}
+}
 
 // ReconcileAPITokens must drop a named token that was deleted on another
 // replica (no longer present in the repository) so that replica cannot keep

@@ -162,10 +162,16 @@ func (t *APIToken) SetUpdatedAt(ts time.Time) { t.updatedAt = ts }
 // IsExpired returns true if the token has an expiration time that is in the
 // past.
 func (t *APIToken) IsExpired() bool {
+	return t.IsExpiredAt(time.Now())
+}
+
+// IsExpiredAt reports whether the token is expired at now. Expiration is an
+// exclusive upper bound: a token is no longer valid at exactly expiresAt.
+func (t *APIToken) IsExpiredAt(now time.Time) bool {
 	if t.expiresAt == nil {
 		return false
 	}
-	return time.Now().After(*t.expiresAt)
+	return !now.Before(*t.expiresAt)
 }
 
 // HasPermission reports whether the token grants the given permission. The

@@ -5,6 +5,18 @@ import (
 	"time"
 )
 
+func TestAPITokenExpirationBoundary(t *testing.T) {
+	expiresAt := time.Unix(1_700_000_000, 0)
+	token := NewAPIToken("id", "secret", "prefix", "name", APITokenScopeUser,
+		UserID("user"), "", []Permission{PermissionSessionRead}, &expiresAt, UserID("user"))
+	if token.IsExpiredAt(expiresAt.Add(-time.Nanosecond)) {
+		t.Fatal("token expired before its deadline")
+	}
+	if !token.IsExpiredAt(expiresAt) {
+		t.Fatal("token must expire at the exact deadline")
+	}
+}
+
 func TestNewAPIToken_Personal(t *testing.T) {
 	exp := time.Now().Add(time.Hour)
 	tok := NewAPIToken("tok_1", "apt_secret", "apt_sec", "my key",

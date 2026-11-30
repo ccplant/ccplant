@@ -193,7 +193,7 @@ func (r *KubernetesShareRepository) CleanupExpired() (int, error) {
 	var toDelete []string
 	now := time.Now()
 	for token, sj := range data.Shares {
-		if sj.ExpiresAt != nil && now.After(*sj.ExpiresAt) {
+		if sj.ExpiresAt != nil && !now.Before(*sj.ExpiresAt) {
 			toDelete = append(toDelete, token)
 		}
 	}

@@ -44,6 +44,13 @@ scenarios:
       manager_id: ""
       auth_challenge_fixture: false
       manager_namespace: ""
+  - id: api.auth.token-state-machine
+    category: auth
+    description: API tokenのvalid、期限到達、revoke/delete後の継続拒否を直接検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestTokenStateMachine
+    timeout: 1m
   - id: api.session.search
     category: session
     description: セッションを一覧表示してタグで検索できる

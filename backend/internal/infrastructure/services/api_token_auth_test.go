@@ -2,11 +2,64 @@ package services
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 )
+
+type blockingLocalUserRepo struct {
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (r *blockingLocalUserRepo) Create(context.Context, *entities.LocalUser) error { return nil }
+func (r *blockingLocalUserRepo) GetByUsername(context.Context, string) (*entities.LocalUser, error) {
+	return nil, entities.ErrLocalUserNotFound
+}
+func (r *blockingLocalUserRepo) GetByID(context.Context, entities.UserID) (*entities.LocalUser, error) {
+	close(r.entered)
+	<-r.release
+	return nil, entities.ErrLocalUserNotFound
+}
+
+func TestValidateAPITokenRecordExpirationBoundary(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	rec := &apiTokenRecord{userID: "u", scope: entities.APITokenScopeUser, expiresAt: &now}
+	if _, err := validateAPITokenRecord(context.Background(), rec, nil, now); err == nil {
+		t.Fatal("API token must be rejected at its exact expiration deadline")
+	}
+}
+
+func TestSimpleAuthService_RevokeLinearizesAfterInFlightAuthentication(t *testing.T) {
+	s := NewSimpleAuthService()
+	repo := &blockingLocalUserRepo{entered: make(chan struct{}), release: make(chan struct{})}
+	s.SetLocalUserRepository(repo)
+	tok := makeToken("apt_linearize", entities.APITokenScopeUser, "u", "",
+		[]entities.Permission{entities.PermissionSessionRead}, nil)
+	if err := s.LoadAPIToken(context.Background(), tok); err != nil {
+		t.Fatal(err)
+	}
+	authDone := make(chan error, 1)
+	go func() { _, err := s.ValidateAPIKey(context.Background(), tok.Secret()); authDone <- err }()
+	<-repo.entered
+	revokeDone := make(chan struct{})
+	go func() { s.RevokeAPIToken(tok.Secret()); close(revokeDone) }()
+	select {
+	case <-revokeDone:
+		t.Fatal("revoke completed while an admitted authentication was still in flight")
+	case <-time.After(20 * time.Millisecond):
+	}
+	close(repo.release)
+	if err := <-authDone; err != nil && !errors.Is(err, entities.ErrLocalUserNotFound) {
+		t.Fatalf("in-flight authentication: %v", err)
+	}
+	<-revokeDone
+	if _, err := s.ValidateAPIKey(context.Background(), tok.Secret()); err == nil {
+		t.Fatal("authentication admitted after revoke completed")
+	}
+}
 
 func makeToken(secret string, scope entities.APITokenScope, userID entities.UserID, teamID string, perms []entities.Permission, exp *time.Time) *entities.APIToken {
 	return entities.NewAPIToken("tok_"+secret, secret, secret[:8], "n",

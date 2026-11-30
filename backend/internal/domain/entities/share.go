@@ -70,10 +70,16 @@ func (s *SessionShare) SetExpiresAt(expiresAt *time.Time) {
 
 // IsExpired returns true if the share has expired
 func (s *SessionShare) IsExpired() bool {
+	return s.IsExpiredAt(time.Now())
+}
+
+// IsExpiredAt reports whether the share is expired at now. The expiration
+// timestamp is the first invalid instant, matching execution and API tokens.
+func (s *SessionShare) IsExpiredAt(now time.Time) bool {
 	if s.expiresAt == nil {
 		return false
 	}
-	return time.Now().After(*s.expiresAt)
+	return !now.Before(*s.expiresAt)
 }
 
 // generateShareToken generates a random 32-character hex token
