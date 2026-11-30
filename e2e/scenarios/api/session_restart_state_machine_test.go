@@ -4,6 +4,7 @@ package api_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -63,7 +64,7 @@ func TestSessionRestartStateMachine(t *testing.T) {
 		}
 	})
 	waitForSessionStatus(t, c, tag, created.SessionID, 4*time.Minute, "active", "running")
-	waitForConversationMarker(t, c, created.SessionID, marker, 4*time.Minute)
+	waitForAssistantConversationMarker(t, c, created.SessionID, marker, 4*time.Minute)
 
 	pauseKey := tag + "-pause"
 	var accepted restartStatus
@@ -120,6 +121,55 @@ func TestSessionRestartStateMachine(t *testing.T) {
 		t.Fatalf("different-owner stale retry did not hit revision fence: %v", err)
 	}
 	waitForSessionStatus(t, c, tag, created.SessionID, 2*time.Minute, "active", "running")
+}
+
+func waitForAssistantConversationMarker(t *testing.T, c *apitest.Client, sessionID, marker string, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	path := "/" + url.PathEscape(sessionID) + "/messages"
+	for time.Now().Before(deadline) {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		var messages any
+		err := c.Do(ctx, http.MethodGet, path, nil, &messages, http.StatusOK)
+		cancel()
+		if err == nil && assistantMarkerPresent(messages, marker) {
+			return
+		}
+		time.Sleep(2 * time.Second)
+	}
+	t.Fatalf("assistant response marker was not persisted before restart")
+}
+
+func assistantMarkerPresent(value any, marker string) bool {
+	switch value := value.(type) {
+	case []any:
+		for _, item := range value {
+			if assistantMarkerPresent(item, marker) {
+				return true
+			}
+		}
+	case map[string]any:
+		if role, _ := value["role"].(string); role == "assistant" {
+			raw, _ := json.Marshal(value)
+			return strings.Contains(string(raw), marker)
+		}
+		for _, item := range value {
+			if assistantMarkerPresent(item, marker) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func TestAssistantMarkerPresentRequiresAssistantEvent(t *testing.T) {
+	marker := "checkpoint-marker"
+	if assistantMarkerPresent(map[string]any{"messages": []any{map[string]any{"role": "user", "content": marker}}}, marker) {
+		t.Fatal("user prompt must not prove a persisted assistant conversation")
+	}
+	if !assistantMarkerPresent(map[string]any{"messages": []any{map[string]any{"role": "assistant", "content": marker}}}, marker) {
+		t.Fatal("persisted assistant event was not detected")
+	}
 }
 
 func waitRestartPhase(t *testing.T, c *apitest.Client, path, owner, want string, timeout time.Duration) restartStatus {
