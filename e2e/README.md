@@ -58,7 +58,7 @@ APIシナリオは`scenarios/api/*_test.go`、画面シナリオは`scenarios/fr
 
 ### API機能シナリオ
 
-APIシナリオは、認証済みユーザー・未認証拒否、セッション検索と作成dry-run、設定マネージャー一覧、プロファイル／スケジュール／Webhook／SlackBot一覧、プロファイル／スケジュール／WebhookのCRUD、不正プロファイル／cron式の拒否、healthを検証します。
+APIシナリオは、認証済みユーザー・未認証拒否、セッション検索と作成dry-run、設定マネージャー一覧、プロファイル／スケジュール／Webhook／SlackBot一覧、プロファイル／スケジュール／WebhookのCRUD、不正プロファイル／cron式の拒否、healthを検証します。`api.integration.slackbot-state-machine`は専用SlackBotをpausedで作成し、event side effectがないこと、resume時だけdry-run eventをadmitすること、再pauseとdelete後に復活しないことを検証して、作成した設定を自身で削除します。
 
 ```bash
 cd e2e
