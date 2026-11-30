@@ -54,12 +54,42 @@ func TestACPLifecycleStateMachine(t *testing.T) {
 		}
 	})
 
-	body := waitForConversationMarker(t, c, created.SessionID, marker, 6*time.Minute)
+	body := waitForACPLifecycleEvidence(t, c, created.SessionID, 6*time.Minute)
 	assertACPLifecycleTranscript(t, body)
+}
+
+func waitForACPLifecycleEvidence(t *testing.T, c *apitest.Client, sessionID string, timeout time.Duration) []byte {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	path := "/" + url.PathEscape(sessionID) + "/messages"
+	var lastErr error
+	for time.Now().Before(deadline) {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		var body json.RawMessage
+		err := c.Do(ctx, http.MethodGet, path, nil, &body, http.StatusOK)
+		cancel()
+		if err == nil {
+			lastErr = validateACPLifecycleTranscript(body)
+			if lastErr == nil {
+				return append([]byte(nil), body...)
+			}
+		} else {
+			lastErr = err
+		}
+		time.Sleep(2 * time.Second)
+	}
+	t.Fatalf("ACP lifecycle evidence did not become complete: %v", lastErr)
+	return nil
 }
 
 func assertACPLifecycleTranscript(t *testing.T, body []byte) {
 	t.Helper()
+	if err := validateACPLifecycleTranscript(body); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func validateACPLifecycleTranscript(body []byte) error {
 	var response struct {
 		Messages []struct {
 			Method string `json:"method"`
@@ -78,7 +108,7 @@ func assertACPLifecycleTranscript(t *testing.T, body []byte) {
 		} `json:"messages"`
 	}
 	if err := json.Unmarshal(body, &response); err != nil {
-		t.Fatalf("decode ACP transcript: %v", err)
+		return fmt.Errorf("decode ACP transcript: %w", err)
 	}
 	toolStates := map[string]string{}
 	planStates := map[string]string{}
@@ -91,27 +121,27 @@ func assertACPLifecycleTranscript(t *testing.T, body []byte) {
 		if owner == "" {
 			owner = message.Params.SessionID
 		} else if message.Params.SessionID != owner {
-			t.Fatalf("mixed ACP session ownership: got %q, want %q", message.Params.SessionID, owner)
+			return fmt.Errorf("mixed ACP session ownership: got %q, want %q", message.Params.SessionID, owner)
 		}
 		update := message.Params.Update
 		switch update.Kind {
 		case "tool_call":
 			if update.ToolCallID == "" {
-				t.Fatal("tool_call has empty toolCallId")
+				return fmt.Errorf("tool_call has empty toolCallId")
 			}
 			if _, duplicate := toolStates[update.ToolCallID]; duplicate {
-				t.Fatalf("duplicate tool_call owner %q", update.ToolCallID)
+				return fmt.Errorf("duplicate tool_call owner %q", update.ToolCallID)
 			}
 			toolStates[update.ToolCallID] = "running"
 			toolCalls++
 		case "tool_call_update":
 			previous, exists := toolStates[update.ToolCallID]
 			if !exists {
-				t.Fatalf("tool update for unowned id %q", update.ToolCallID)
+				return fmt.Errorf("tool update for unowned id %q", update.ToolCallID)
 			}
 			next := e2eToolStatus(update.Status)
 			if isE2ETerminalTool(previous) && next != "" && next != previous {
-				t.Fatalf("tool %q revived from %s to %s", update.ToolCallID, previous, next)
+				return fmt.Errorf("tool %q revived from %s to %s", update.ToolCallID, previous, next)
 			}
 			if next != "" {
 				toolStates[update.ToolCallID] = next
@@ -121,14 +151,14 @@ func assertACPLifecycleTranscript(t *testing.T, body []byte) {
 			for index, entry := range update.Entries {
 				key := fmt.Sprintf("%d\x00%s", index, entry.Content)
 				if previous, exists := planStates[key]; exists && !e2ePlanTransition(previous, entry.Status) {
-					t.Fatalf("plan entry %q regressed from %s to %s", entry.Content, previous, entry.Status)
+					return fmt.Errorf("plan entry %q regressed from %s to %s", entry.Content, previous, entry.Status)
 				}
 				planStates[key] = entry.Status
 			}
 		}
 	}
 	if owner == "" || toolCalls == 0 || planSnapshots == 0 {
-		t.Fatalf("incomplete ACP lifecycle evidence: owner=%t toolCalls=%d planSnapshots=%d", owner != "", toolCalls, planSnapshots)
+		return fmt.Errorf("incomplete ACP lifecycle evidence: owner=%t toolCalls=%d planSnapshots=%d", owner != "", toolCalls, planSnapshots)
 	}
 	terminalTools := 0
 	for _, status := range toolStates {
@@ -137,8 +167,17 @@ func assertACPLifecycleTranscript(t *testing.T, body []byte) {
 		}
 	}
 	if terminalTools == 0 {
-		t.Fatal("no tool call reached a terminal state")
+		return fmt.Errorf("no tool call reached a terminal state")
 	}
+	if len(planStates) < 2 {
+		return fmt.Errorf("only %d plan entries observed, want at least 2", len(planStates))
+	}
+	for key, status := range planStates {
+		if status != "completed" && status != "cancelled" {
+			return fmt.Errorf("plan entry %q is not terminal: %s", key, status)
+		}
+	}
+	return nil
 }
 
 func e2eToolStatus(status string) string {
