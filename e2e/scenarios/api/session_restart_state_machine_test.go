@@ -79,6 +79,9 @@ func TestSessionRestartStateMachine(t *testing.T) {
 	if joined.RequestID != restartKey || joined.Revision != accepted.Revision {
 		t.Fatalf("same-owner retry did not join generation: accepted=%+v joined=%+v", accepted, joined)
 	}
+	if err := c.DoIdempotent(ctx, http.MethodPost, path+"/restart", restartKey, map[string]any{"reload_settings": true, "busy_policy": "wait", "revision": paused.Revision}, nil, http.StatusConflict); err != nil {
+		t.Fatalf("same owner with changed settings did not hit idempotency fence: %v", err)
+	}
 	cancelled, cancelRequest := context.WithCancel(context.Background())
 	cancelRequest()
 	if err := c.DoIdempotent(cancelled, http.MethodPost, path+"/restart", tag+"-cancelled", map[string]any{"reload_settings": false}, nil, http.StatusConflict); err == nil {
@@ -96,6 +99,12 @@ func TestSessionRestartStateMachine(t *testing.T) {
 	ready := waitRestartPhase(t, c, path, restartKey, "ready", 4*time.Minute)
 	if ready.Revision != paused.Revision+1 {
 		t.Fatalf("restart revision=%d, want %d", ready.Revision, paused.Revision+1)
+	}
+	if err := c.DoIdempotent(ctx, http.MethodPost, path+"/restart", restartKey, map[string]any{"reload_settings": false, "busy_policy": "wait", "revision": paused.Revision}, nil, http.StatusPreconditionFailed); err != nil {
+		t.Fatalf("completed same-owner stale retry did not hit revision fence: %v", err)
+	}
+	if err := c.DoIdempotent(ctx, http.MethodPost, path+"/restart", tag+"-stale-owner", map[string]any{"reload_settings": false, "busy_policy": "wait", "revision": paused.Revision}, nil, http.StatusPreconditionFailed); err != nil {
+		t.Fatalf("different-owner stale retry did not hit revision fence: %v", err)
 	}
 	waitForSessionStatus(t, c, tag, created.SessionID, 2*time.Minute, "active", "running")
 }
