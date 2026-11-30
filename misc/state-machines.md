@@ -42,6 +42,7 @@
 | SM-20 | Storage file tombstone | `present`, `deleted` と revision | P1 | 未着手 |
 | SM-21 | ACP tool call／plan entry | `running`, `success`, `error`, `cancelled` など | P2 | 未着手 |
 | SM-22 | Frontend の作成進捗／SSE 接続 | 作成ステップ、`connecting`, `connected`, `stable`, `running`, `error` | P2 | 未着手 |
+| SM-23 | Herdr RPC broker | 接続、pending ID 所有権、応答、cancel、切断 | P1 | 実装済み (`verification/herdr_rpc_broker`) |
 
 ## SM-01: Session runner allocation
 
@@ -280,6 +281,15 @@
   - session 切替後に旧 SSE のイベントを新 session へ反映しない。
   - reconnect で購読や timer が重複しない。
   - failed/completed の作成処理が途中状態へ戻らない。
+
+## SM-23: Herdr RPC broker
+
+- 実装: `backend/pkg/provisioner/herdr_rpc_broker.go`, `backend/pkg/provisioner/server.go`
+- 形式検証: `verification/herdr_rpc_broker/verify.sh`。3要求について call、応答、cancel、切断、再接続の全順序（653状態、深さ8）を検査する。
+- 検証済みの不変条件: pending中の内部IDは一意、応答は発信元のHTTP要求だけへ届く、cancel済み要求へ応答しない、切断後にwaiting要求を残さない。
+- 変異検査: クライアントID再利用、切断時の要求取り残し、cancel時のpending残留が、それぞれ対応する不変条件を破ることを確認する。実コードの内部ID固定変異も並行回帰テストが検出する。
+- 対象外: OS pipeの容量と書き込みタイミング、プロセス起動時間、JSONデコード、kernel I/O障害。
+- 再実行コマンド: `verification/herdr_rpc_broker/verify.sh`。
 
 ## 横断的に検証すべき関係
 
