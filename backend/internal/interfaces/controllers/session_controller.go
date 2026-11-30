@@ -124,6 +124,7 @@ type SessionController struct {
 	esmControlTunnel       ESMControlTunnel
 	statusSubscribersMu    sync.RWMutex
 	statusSubscribers      map[uint64]chan repositories.SessionStatusEvent
+	statusSubscriberLatest map[string]repositories.SessionStatusEvent
 	nextStatusSubscriberID uint64
 	routeStatusBus         repositories.RouteStatusEventBus
 	routeStatusOrigin      string
@@ -279,6 +280,7 @@ func NewSessionController(
 		sessionCreator:         sessionCreator,
 		validateTeamUC:         sessionuc.NewValidateTeamAccessUseCase(),
 		statusSubscribers:      make(map[uint64]chan repositories.SessionStatusEvent),
+		statusSubscriberLatest: make(map[string]repositories.SessionStatusEvent),
 		routeStatusOrigin:      uuid.NewString(),
 		routeStatusOutbox:      make(chan repositories.SessionStatusEvent, routeStatusOutboxSize),
 	}
@@ -1594,8 +1596,16 @@ func (c *SessionController) publishRemoteStatusEvent(evt repositories.SessionSta
 }
 
 func (c *SessionController) deliverRemoteStatusEventLocal(evt repositories.SessionStatusEvent) {
-	c.statusSubscribersMu.RLock()
-	defer c.statusSubscribersMu.RUnlock()
+	if evt.SessionID == "" || evt.Timestamp.IsZero() {
+		return
+	}
+	c.statusSubscribersMu.Lock()
+	defer c.statusSubscribersMu.Unlock()
+	if latest, ok := c.statusSubscriberLatest[evt.SessionID]; ok &&
+		(!evt.Timestamp.After(latest.Timestamp) || latest.Status == "terminated") {
+		return
+	}
+	c.statusSubscriberLatest[evt.SessionID] = evt
 	for _, ch := range c.statusSubscribers {
 		select {
 		case ch <- evt:
