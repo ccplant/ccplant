@@ -39,7 +39,7 @@
 | SM-17 | SlackBot 設定／接続 | `active`, `paused` および接続ライフサイクル | P2 | 未着手 |
 | SM-18 | User | `active`, `inactive`, `suspended` | P2 | 未着手 |
 | SM-19 | API token／share／execution token | `valid`, `expired`, `revoked/deleted` | P2 | 未着手 |
-| SM-20 | Storage file tombstone | `present`, `deleted` と revision | P1 | 未着手 |
+| SM-20 | Storage file tombstone | `present`, `deleted` と revision | P1 | 実装済み（[形式検証](../verification/storage_file_tombstone)、変異検査、専用E2E） |
 | SM-21 | ACP tool call／plan entry | `running`, `success`, `error`, `cancelled` など | P2 | 未着手 |
 | SM-22 | Frontend の作成進捗／SSE 接続 | 作成ステップ、`connecting`, `connected`, `stable`, `running`, `error` | P2 | 未着手 |
 | SM-23 | Herdr RPC broker | 接続、pending ID 所有権、応答、cancel、切断 | P1 | 実装済み (`verification/herdr_rpc_broker`) |
@@ -255,12 +255,13 @@
 
 ## SM-20: Storage file tombstone
 
-- 実装: `backend/internal/domain/entities/storage.go`
-- 状態: `present <-> deleted`。各更新は単調増加する revision を持つ。
-- 検証候補:
-  - 古い revision が新しい値や tombstone を上書きしない。
-  - stale writer が削除済み file を復活させない。
-  - batch 内の file が同一 revision で原子的に観測される。
+- 実装: `backend/internal/domain/entities/storage.go`, `backend/internal/interfaces/controllers/storage_controller.go`, `backend/internal/infrastructure/repositories/kubernetes_storage_repository.go`, `backend/pkg/provisioner/storage_sync.go`
+- 状態: `present -> deleted`。`deleted` はpath単位の終端状態。Storage全体のserver-assigned revisionを各commitで単調増加させ、batch内のfileへ同じrevisionを付与する。
+- event: PUT/DELETEの開始、manifest取得、ConfigMap `resourceVersion` CAS commit、競合時の再読込。side effectはcontent blob PUT、manifest更新、同期先でのfile復元/削除。
+- guard/ownership: Storage scopeの利用権限と`ready`状態を毎retryで再確認する。Kubernetes ConfigMapの`resourceVersion`が競合writerを排他し、`ApplyFiles`がtombstone後のpresentを拒否する。
+- 失敗/回復/時刻: CAS conflictは最大8回再試行し、非競合永続化エラーは失敗する。`UpdatedAt`はserver commit時刻で、順序判定は時刻でなくrevision/CASに依存する。storage syncは失敗したpull/pushを次周期で再試行する。
+- 不変条件: revision単調増加、古いrevisionによる値/tombstone上書き禁止、tombstone payload消去、削除後復活禁止、競合同期のdeleted収束。
+- 検証: `verification/storage_file_tombstone/verify.sh` のTLCと5変異、domain/controller/repositoryのunit/integration test、専用E2E `api.integration.storage-file-tombstone`。
 
 ## SM-21: ACP tool call／plan entry
 
