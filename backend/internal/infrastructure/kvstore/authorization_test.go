@@ -91,6 +91,45 @@ func TestEncryptedStoreRejectsTeamSwap(t *testing.T) {
 	}
 }
 
+func TestEncryptedStoreOwnershipTransferRequiresMarkerAndTargetAccess(t *testing.T) {
+	backend := newMemoryStore()
+	store := encryptedTestStore(t, backend, "current", map[string]string{"current": randomEncodedKey(t)})
+	userLabels := map[string]string{
+		"resource": "webhook", "agentapi.proxy/webhook-user-id": "alice",
+	}
+	created, err := store.Create(context.Background(), Record{
+		Kind: KindSecret, Namespace: "ns", Key: "hook", Labels: userLabels,
+		Value: secretDocument(t, "hook", userLabels, "write-only-secret"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	teamLabels := map[string]string{
+		"resource": "webhook", "agentapi.proxy/webhook-team-id-hash": hashIdentity("org/red")[:63],
+	}
+	replacement := Record{Kind: KindSecret, Namespace: "ns", Key: "hook", Labels: teamLabels,
+		Value: secretDocument(t, "hook", teamLabels, "write-only-secret"), Version: created.Version}
+	alice := authzscope.WithPrincipal(context.Background(), authzscope.Principal{
+		ActorID: "alice", UserID: "alice", TeamIDs: []string{"org/red"},
+	})
+	if _, err := store.Update(alice, replacement); !errors.Is(err, ErrAccessDenied) {
+		t.Fatalf("ordinary owner-scope Update error = %v, want access denied", err)
+	}
+	wrongTeam := authzscope.WithOwnershipTransfer(authzscope.WithPrincipal(context.Background(), authzscope.Principal{
+		ActorID: "alice", UserID: "alice", TeamIDs: []string{"org/blue"},
+	}))
+	if _, err := store.Update(wrongTeam, replacement); !errors.Is(err, ErrAccessDenied) {
+		t.Fatalf("unauthorized target transfer error = %v, want access denied", err)
+	}
+	transferred, err := store.Update(authzscope.WithOwnershipTransfer(alice), replacement)
+	if err != nil {
+		t.Fatalf("authorized ownership transfer: %v", err)
+	}
+	if string(transferred.Value) != string(replacement.Value) {
+		t.Fatal("ownership transfer changed plaintext document")
+	}
+}
+
 func TestEncryptedStoreAllowsExplicitDelegatedUser(t *testing.T) {
 	backend := newMemoryStore()
 	store := encryptedTestStore(t, backend, "current", map[string]string{"current": randomEncodedKey(t)})

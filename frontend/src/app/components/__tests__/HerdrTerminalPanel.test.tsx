@@ -1,5 +1,5 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { describe, expect, it, vi } from 'vitest'
 
 import type { AgentAPIProxyClient } from '../../../lib/agentapi-proxy-client'
 import HerdrTerminalPanel from '../HerdrTerminalPanel'
@@ -8,16 +8,11 @@ function createClient(terminals: Array<{ address: string; name: string; state: s
   return {
     listHerdrTerminals: vi.fn().mockResolvedValue(terminals),
     readHerdrTerminal: vi.fn().mockResolvedValue('agent output'),
-    subscribeToHerdrEvents: vi.fn((_sessionId: string, onEvent: () => void) => {
-      onEvent()
-      return { close: vi.fn() }
-    }),
+    subscribeToHerdrEvents: vi.fn(),
   } as unknown as AgentAPIProxyClient
 }
 
 describe('HerdrTerminalPanel', () => {
-  afterEach(() => vi.useRealTimers())
-
   it('renders nothing when there are no Herdr agents', async () => {
     const { container } = render(
       <HerdrTerminalPanel client={createClient([])} sessionId="session-1" selectedTerminal="" onSelectTerminal={vi.fn()} />,
@@ -50,32 +45,19 @@ describe('HerdrTerminalPanel', () => {
     expect(onSelect).toHaveBeenLastCalledWith('')
   })
 
-  it('coalesces a burst of Herdr events into bounded RPC refreshes', async () => {
-    vi.useFakeTimers()
-    let emitEvent = () => {}
-    const client = {
-      listHerdrTerminals: vi.fn().mockResolvedValue([
-        { address: 'term-1', name: 'researcher', state: 'running' },
-      ]),
-      readHerdrTerminal: vi.fn().mockResolvedValue('agent output'),
-      subscribeToHerdrEvents: vi.fn((_sessionId: string, onEvent: () => void) => {
-        emitEvent = onEvent
-        return { close: vi.fn() }
-      }),
-    } as unknown as AgentAPIProxyClient
+  it('refreshes the agent list on demand when the selector is opened', async () => {
+    const client = createClient([
+      { address: 'term-1', name: 'researcher', state: 'running' },
+    ])
 
     render(
       <HerdrTerminalPanel client={client} sessionId="session-1" selectedTerminal="term-1" onSelectTerminal={vi.fn()} />,
     )
-    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
-    expect(client.readHerdrTerminal).toHaveBeenCalledOnce()
-
-    for (let index = 0; index < 100; index += 1) emitEvent()
-    await act(async () => { await vi.advanceTimersByTimeAsync(499) })
-    expect(client.listHerdrTerminals).not.toHaveBeenCalled()
-
-    await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+    const agentSelect = await screen.findByRole('combobox', { name: 'Herdr エージェント' })
     expect(client.listHerdrTerminals).toHaveBeenCalledOnce()
-    expect(client.readHerdrTerminal).toHaveBeenCalledTimes(2)
+    expect(client.subscribeToHerdrEvents).not.toHaveBeenCalled()
+
+    fireEvent.focus(agentSelect)
+    await waitFor(() => expect(client.listHerdrTerminals).toHaveBeenCalledTimes(2))
   })
 })
