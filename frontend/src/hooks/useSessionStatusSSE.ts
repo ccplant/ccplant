@@ -30,6 +30,8 @@ export function useSessionStatusSSE(options: UseSessionStatusSSEOptions = {}) {
   const eventSourceRef = useRef<EventSource | null>(null)
   const reconnectTimeoutRef = useRef<NodeJS.Timeout | null>(null)
   const reconnectAttemptsRef = useRef(0)
+  const connectionGenerationRef = useRef(0)
+  const latestTimestampRef = useRef(new Map<string, number>())
   const activeRef = useRef(false)
   const onStatusChangeRef = useRef(onStatusChange)
   const onConnectionChangeRef = useRef(onConnectionChange)
@@ -38,6 +40,10 @@ export function useSessionStatusSSE(options: UseSessionStatusSSEOptions = {}) {
   onStatusChangeRef.current = onStatusChange
   onConnectionChangeRef.current = onConnectionChange
 
+  const invalidateConnection = useCallback(() => {
+    connectionGenerationRef.current += 1
+  }, [])
+
   const connect = useCallback(() => {
     if (!activeRef.current) return
 
@@ -45,8 +51,14 @@ export function useSessionStatusSSE(options: UseSessionStatusSSEOptions = {}) {
       eventSourceRef.current.close()
     }
 
+    const generation = ++connectionGenerationRef.current
     const agentAPI = client || createAgentAPIProxyClientFromStorage()
     const eventSource = agentAPI.subscribeToSessionsStatusEvents((data) => {
+      if (!activeRef.current || generation !== connectionGenerationRef.current) return
+      const timestamp = Date.parse(data.timestamp)
+      const previous = latestTimestampRef.current.get(data.session_id)
+      if (!Number.isFinite(timestamp) || (previous !== undefined && timestamp <= previous)) return
+      latestTimestampRef.current.set(data.session_id, timestamp)
       onStatusChangeRef.current?.(data)
 
       mutate(
@@ -63,6 +75,8 @@ export function useSessionStatusSSE(options: UseSessionStatusSSEOptions = {}) {
         false
       )
     }, () => {
+      if (generation !== connectionGenerationRef.current) return
+      invalidateConnection()
       console.error('[SSE] Session status stream error')
       onConnectionChangeRef.current?.(false)
 
@@ -84,12 +98,13 @@ export function useSessionStatusSSE(options: UseSessionStatusSSEOptions = {}) {
     eventSourceRef.current = eventSource
 
     eventSource.onopen = () => {
+      if (!activeRef.current || generation !== connectionGenerationRef.current) return
       console.log('[SSE] Connected to session status stream')
       reconnectAttemptsRef.current = 0
       onConnectionChangeRef.current?.(true)
     }
 
-  }, [client])
+  }, [client, invalidateConnection])
 
   useEffect(() => {
     if (!enabled) return
@@ -99,6 +114,7 @@ export function useSessionStatusSSE(options: UseSessionStatusSSEOptions = {}) {
 
     return () => {
       activeRef.current = false
+      invalidateConnection()
       if (eventSourceRef.current) {
         eventSourceRef.current.close()
         eventSourceRef.current = null
@@ -108,10 +124,11 @@ export function useSessionStatusSSE(options: UseSessionStatusSSEOptions = {}) {
         reconnectTimeoutRef.current = null
       }
     }
-  }, [enabled, connect])
+  }, [enabled, connect, invalidateConnection])
 
   const disconnect = useCallback(() => {
     activeRef.current = false
+    invalidateConnection()
     if (eventSourceRef.current) {
       eventSourceRef.current.close()
       eventSourceRef.current = null
@@ -120,7 +137,7 @@ export function useSessionStatusSSE(options: UseSessionStatusSSEOptions = {}) {
       clearTimeout(reconnectTimeoutRef.current)
       reconnectTimeoutRef.current = null
     }
-  }, [])
+  }, [invalidateConnection])
 
   return { disconnect }
 }
