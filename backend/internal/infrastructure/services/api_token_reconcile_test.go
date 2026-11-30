@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -16,6 +17,12 @@ type snapshotBlockingTokenRepo struct {
 	once    sync.Once
 	listed  chan struct{}
 	release chan struct{}
+}
+
+type failingLookupTokenRepo struct{ *memTokenRepo }
+
+func (r *failingLookupTokenRepo) GetBySecret(context.Context, string) (*entities.APIToken, error) {
+	return nil, assert.AnError
 }
 
 func (r *snapshotBlockingTokenRepo) ListAll(ctx context.Context) ([]*entities.APIToken, error) {
@@ -138,6 +145,47 @@ func TestSimpleAuthService_RepositoryMissPicksUpTokenCreatedOnAnotherReplica(t *
 	require.NoError(t, err, "persisted token must authenticate before periodic reconciliation")
 	assert.Equal(t, entities.UserID("u3"), user.ID())
 	assert.True(t, auth.IsAPITokenLoaded(named.Secret()), "repository miss should warm the local cache")
+}
+
+func TestSimpleAuthService_RepositoryMissRejectsExpiredAndFailsClosed(t *testing.T) {
+	t.Run("expired authoritative token", func(t *testing.T) {
+		auth := NewSimpleAuthService()
+		repo := newMemTokenRepo()
+		expired := time.Now().Add(-time.Second)
+		named := makeToken("apt_expired_other_replica", entities.APITokenScopeUser,
+			entities.UserID("u4"), "", []entities.Permission{entities.PermissionSessionRead}, &expired)
+		require.NoError(t, repo.Create(context.Background(), named))
+		auth.SetAPITokenRepository(repo)
+		_, err := auth.ValidateAPIKey(context.Background(), named.Secret())
+		require.ErrorContains(t, err, "expired")
+		assert.False(t, auth.IsAPITokenLoaded(named.Secret()))
+	})
+
+	t.Run("repository failure", func(t *testing.T) {
+		auth := NewSimpleAuthService()
+		auth.SetAPITokenRepository(&failingLookupTokenRepo{memTokenRepo: newMemTokenRepo()})
+		_, err := auth.ValidateAPIKey(context.Background(), "apt_repository_failure")
+		require.ErrorContains(t, err, "repository unavailable")
+		assert.False(t, auth.IsAPITokenLoaded("apt_repository_failure"))
+	})
+}
+
+func TestSimpleAuthService_RepositoryMissCannotReviveDeletedToken(t *testing.T) {
+	auth := NewSimpleAuthService()
+	repo := newMemTokenRepo()
+	named := makeToken("apt_deleted_other_replica", entities.APITokenScopeUser,
+		entities.UserID("u5"), "", []entities.Permission{entities.PermissionSessionRead}, nil)
+	require.NoError(t, repo.Create(context.Background(), named))
+	auth.SetAPITokenRepository(repo)
+	require.NoError(t, auth.LoadAPIToken(context.Background(), named))
+	require.NoError(t, repo.Delete(context.Background(), named.ID()))
+	auth.RevokeAPIToken(named.Secret())
+
+	for i := 0; i < 3; i++ {
+		_, err := auth.ValidateAPIKey(context.Background(), named.Secret())
+		require.Error(t, err, "deleted token was reaccepted on attempt %d", i+1)
+	}
+	assert.False(t, auth.IsAPITokenLoaded(named.Secret()))
 }
 
 func TestSimpleAuthService_Reconcile_NoRepoNoOp(t *testing.T) {
