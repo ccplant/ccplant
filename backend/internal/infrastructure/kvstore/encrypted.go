@@ -243,7 +243,9 @@ func (s *encryptedStore) Update(ctx context.Context, record Record) (Record, err
 		}
 		record.OwnerScope = ownerScopeForRecord(record)
 		if existingScope := ownerScopeForRecord(existing); existingScope != record.OwnerScope {
-			return Record{}, ErrAccessDenied
+			if !authzscope.IsOwnershipTransfer(ctx) || !authorizeRecord(ctx, record, "transfer") {
+				return Record{}, ErrAccessDenied
+			}
 		}
 	}
 	plaintext := append([]byte(nil), record.Value...)

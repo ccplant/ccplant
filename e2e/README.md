@@ -100,6 +100,8 @@ CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成�
 
 `api.integration.storage-file-tombstone`は、一時Storageの同一pathへ複数のPUTとDELETEを競合させ、server-assigned revisionが単調に進み、最終manifestがtombstoneへ収束し、遅延PUTが409で拒否されrevisionも値も復活しないことを直接検証します。実セッションは使用せず、作成したStorageは成功・失敗時とも削除します。
 
+`api.integration.resource-transfer-state-machine` は一時custom Webhookをuser scopeで作成し、team scopeへのdry-runが永続ownershipを変えないこと、実transferだけが原子的にownershipを変更すること、作成時のwrite-only secretがread/transfer responseへ現れないことを検証します。対象認証ユーザーには専用team bindingが必要です。実sessionは起動せず、作成したWebhookは成功・失敗時とも削除します。
+
 `api.session.lifecycle-state-machine` はKubernetes Session Manager上で実セッションを1つ起動し、稼働、suspend、同一IDでのresume、deleteを経て、終了後のresumeが拒否されることを確認します。previewでは `E2E_PARAM_POOL` にPR専用の永続化対応poolを指定し、`E2E_PARAM_LIVE_SESSION=true` を設定してください。`E2E_PARAM_AGENT_TYPE` の既定値は `codex-acp` です。メッセージ送信は行わず、作成したセッションは失敗時も削除を試みます。
 
 `api.session.context-template-state-machine` はKubernetes Session Manager上の実ACPセッションをsnapshot化し、templateが`ready`になった時点でsource routeが`templated`であることと、同じsnapshotから新しいsessionへ会話履歴を復元できることを確認します。previewでは `E2E_PARAM_POOL` にPR専用の永続化対応pool、`E2E_PARAM_LIVE_SESSION=true` を指定してください。`E2E_PARAM_AGENT_TYPE` の既定値は `codex-acp` です。課金されるチャットを1回送信し、source session、復元session、context templateは成功・失敗にかかわらず削除を試みます。
