@@ -54,7 +54,7 @@ func TestResourceTransferStateMachine(t *testing.T) {
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		if err := c.Do(ctx, http.MethodDelete, webhookPath, nil, nil, http.StatusOK, http.StatusNotFound, http.StatusForbidden); err != nil {
+		if err := c.Do(ctx, http.MethodDelete, webhookPath, nil, nil, http.StatusOK, http.StatusNotFound); err != nil {
 			t.Errorf("delete transferred webhook: %v", err)
 		}
 	})
