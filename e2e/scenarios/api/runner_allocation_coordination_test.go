@@ -83,7 +83,7 @@ func runnerOwners(t *testing.T, c *apitest.Client, sessionID string) []runnerInv
 		Runners []runnerInventoryItem `json:"session_runners"`
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
-	err := c.Do(ctx, http.MethodGet, "/admin/session-runners?scope=system", nil, &inventory, http.StatusOK)
+	err := c.Do(ctx, http.MethodGet, "/admin/session-runners", nil, &inventory, http.StatusOK)
 	cancel()
 	if err != nil {
 		t.Fatal(err)
