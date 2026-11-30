@@ -1,0 +1,169 @@
+//go:build e2e
+
+package api_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ccplant/ccplant/e2e/pkg/apitest"
+)
+
+func TestACPLifecycleStateMachine(t *testing.T) {
+	if !strings.EqualFold(os.Getenv("E2E_PARAM_LIVE_SESSION"), "true") {
+		t.Skip("set E2E_PARAM_LIVE_SESSION=true to allocate a real ACP session")
+	}
+	pool := strings.TrimSpace(os.Getenv("E2E_PARAM_POOL"))
+	if pool == "" {
+		t.Fatal("E2E_PARAM_POOL must identify the dedicated preview pool")
+	}
+	c := client(t)
+	marker := "sm21-" + apitest.UniqueName()
+	prompt := "Use your plan tool first and publish exactly two plan entries. " +
+		"Then use the shell tool to run `printf '%s' " + marker + "`. " +
+		"Complete both plan entries and reply with exactly " + marker + "."
+	params := map[string]any{
+		"pool": pool, "agent_type": envOrDefault("E2E_PARAM_AGENT_TYPE", "codex-acp"),
+		"session_ttl": "10m", "message": prompt, "docker": map[string]any{"enabled": false},
+	}
+	if managerID := os.Getenv("E2E_PARAM_MANAGER_ID"); managerID != "" {
+		params["manager_id"] = managerID
+	}
+	var created struct {
+		SessionID string `json:"session_id"`
+	}
+	request(t, c, http.MethodPost, "/start", map[string]any{
+		"scope": "user", "tags": map[string]string{"e2e_run": marker}, "params": params,
+	}, &created, http.StatusOK, http.StatusCreated, http.StatusAccepted)
+	if created.SessionID == "" {
+		t.Fatal("start response did not contain session_id")
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+		defer cancel()
+		if err := c.Do(ctx, http.MethodDelete, "/sessions/"+url.PathEscape(created.SessionID), nil, nil,
+			http.StatusOK, http.StatusAccepted, http.StatusNoContent, http.StatusNotFound, http.StatusGone); err != nil {
+			t.Errorf("delete ACP lifecycle session: %v", err)
+		}
+	})
+
+	body := waitForConversationMarker(t, c, created.SessionID, marker, 6*time.Minute)
+	assertACPLifecycleTranscript(t, body)
+}
+
+func assertACPLifecycleTranscript(t *testing.T, body []byte) {
+	t.Helper()
+	var response struct {
+		Messages []struct {
+			Method string `json:"method"`
+			Params struct {
+				SessionID string `json:"sessionId"`
+				Update    struct {
+					Kind       string `json:"sessionUpdate"`
+					ToolCallID string `json:"toolCallId"`
+					Status     string `json:"status"`
+					Entries    []struct {
+						Content string `json:"content"`
+						Status  string `json:"status"`
+					} `json:"entries"`
+				} `json:"update"`
+			} `json:"params"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(body, &response); err != nil {
+		t.Fatalf("decode ACP transcript: %v", err)
+	}
+	toolStates := map[string]string{}
+	planStates := map[string]string{}
+	owner := ""
+	toolCalls, planSnapshots := 0, 0
+	for _, message := range response.Messages {
+		if message.Method != "session/update" {
+			continue
+		}
+		if owner == "" {
+			owner = message.Params.SessionID
+		} else if message.Params.SessionID != owner {
+			t.Fatalf("mixed ACP session ownership: got %q, want %q", message.Params.SessionID, owner)
+		}
+		update := message.Params.Update
+		switch update.Kind {
+		case "tool_call":
+			if update.ToolCallID == "" {
+				t.Fatal("tool_call has empty toolCallId")
+			}
+			if _, duplicate := toolStates[update.ToolCallID]; duplicate {
+				t.Fatalf("duplicate tool_call owner %q", update.ToolCallID)
+			}
+			toolStates[update.ToolCallID] = "running"
+			toolCalls++
+		case "tool_call_update":
+			previous, exists := toolStates[update.ToolCallID]
+			if !exists {
+				t.Fatalf("tool update for unowned id %q", update.ToolCallID)
+			}
+			next := e2eToolStatus(update.Status)
+			if isE2ETerminalTool(previous) && next != "" && next != previous {
+				t.Fatalf("tool %q revived from %s to %s", update.ToolCallID, previous, next)
+			}
+			if next != "" {
+				toolStates[update.ToolCallID] = next
+			}
+		case "plan":
+			planSnapshots++
+			for index, entry := range update.Entries {
+				key := fmt.Sprintf("%d\x00%s", index, entry.Content)
+				if previous, exists := planStates[key]; exists && !e2ePlanTransition(previous, entry.Status) {
+					t.Fatalf("plan entry %q regressed from %s to %s", entry.Content, previous, entry.Status)
+				}
+				planStates[key] = entry.Status
+			}
+		}
+	}
+	if owner == "" || toolCalls == 0 || planSnapshots == 0 {
+		t.Fatalf("incomplete ACP lifecycle evidence: owner=%t toolCalls=%d planSnapshots=%d", owner != "", toolCalls, planSnapshots)
+	}
+	terminalTools := 0
+	for _, status := range toolStates {
+		if isE2ETerminalTool(status) {
+			terminalTools++
+		}
+	}
+	if terminalTools == 0 {
+		t.Fatal("no tool call reached a terminal state")
+	}
+}
+
+func e2eToolStatus(status string) string {
+	switch status {
+	case "pending", "running", "in_progress":
+		return "running"
+	case "completed", "success":
+		return "success"
+	case "failed", "error":
+		return "error"
+	case "cancelled", "canceled":
+		return "cancelled"
+	default:
+		return ""
+	}
+}
+
+func isE2ETerminalTool(status string) bool {
+	return status == "success" || status == "error" || status == "cancelled"
+}
+
+func e2ePlanTransition(previous, next string) bool {
+	if previous == next {
+		return true
+	}
+	return previous == "pending" && (next == "in_progress" || next == "cancelled") ||
+		previous == "in_progress" && (next == "completed" || next == "cancelled")
+}
