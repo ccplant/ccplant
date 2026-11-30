@@ -15,7 +15,8 @@ func TestKubernetesStorageRepositoryRoundTripAndScopeList(t *testing.T) {
 	ctx := context.Background()
 	repo := NewKubernetesStorageRepository(fake.NewSimpleClientset(), "test")
 	storage := entities.NewStorage("one", "shared", "desc", "alice", entities.ScopeTeam, "org/team", entities.StorageKindObjectSnapshot, "pool-a", "snapshots", "")
-	storage.ApplyFiles([]entities.StorageFile{{Path: "notes.txt", Digest: "abc", Size: 3, Mode: 0o644}})
+	_, err := storage.ApplyFiles([]entities.StorageFile{{Path: "notes.txt", Digest: "abc", Size: 3, Mode: 0o644}})
+	require.NoError(t, err)
 	require.NoError(t, repo.Create(ctx, storage))
 
 	loaded, err := repo.GetByID(ctx, "one")

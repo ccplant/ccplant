@@ -350,7 +350,13 @@ func (c *StorageController) commitFile(ctx echo.Context, storageID string, file 
 		if storage.State() != entities.StorageStateReady {
 			return entities.StorageFile{}, echo.NewHTTPError(http.StatusConflict, "storage is not ready")
 		}
-		storage.ApplyFiles([]entities.StorageFile{file})
+		if _, applyErr := storage.ApplyFiles([]entities.StorageFile{file}); applyErr != nil {
+			var deleted entities.ErrStorageFileDeleted
+			if errors.As(applyErr, &deleted) {
+				return entities.StorageFile{}, echo.NewHTTPError(http.StatusConflict, "storage file was deleted")
+			}
+			return entities.StorageFile{}, echo.NewHTTPError(http.StatusInternalServerError, "failed to apply file metadata")
+		}
 		updateErr := c.repo.Update(ctx.Request().Context(), storage)
 		if updateErr == nil {
 			committed, _ := storage.File(file.Path)
