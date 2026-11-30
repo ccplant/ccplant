@@ -37,6 +37,9 @@ func TestSessionRestartStateMachine(t *testing.T) {
 	if !assistantMarkerPresent(map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"text": markerProof}}, markerProof) {
 		t.Fatal("persisted assistant ACP event was not detected")
 	}
+	if assistantMarkerPresent(map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"text": "another-session-marker"}, "echo": markerProof}, markerProof) {
+		t.Fatal("marker outside the ACP assistant payload must not prove a response")
+	}
 	if !strings.EqualFold(os.Getenv("E2E_PARAM_LIVE_SESSION"), "true") {
 		t.Skip("set E2E_PARAM_LIVE_SESSION=true to allocate a real Kubernetes session")
 	}
@@ -167,8 +170,9 @@ func assistantMarkerPresent(value any, marker string) bool {
 			return strings.Contains(string(raw), marker)
 		}
 		if event, _ := value["sessionUpdate"].(string); event == "agent_message_chunk" {
-			raw, _ := json.Marshal(value)
-			return strings.Contains(string(raw), marker)
+			content, _ := value["content"].(map[string]any)
+			text, _ := content["text"].(string)
+			return strings.Contains(text, marker)
 		}
 		for _, item := range value {
 			if assistantMarkerPresent(item, marker) {
