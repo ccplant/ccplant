@@ -28,6 +28,7 @@ export function useSessionsStatusStream({
 }: UseSessionsStatusStreamOptions): void {
   const eventSourceRef = useRef<EventSource | null>(null);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const generationRef = useRef(0);
 
   // Keep latest callbacks in refs so we never need to resubscribe just because
   // the caller inline-created a new arrow function.
@@ -39,6 +40,7 @@ export function useSessionsStatusStream({
   const isVisible = usePageVisibility();
 
   const disconnect = useCallback(() => {
+    generationRef.current += 1;
     if (reconnectTimerRef.current) {
       clearTimeout(reconnectTimerRef.current);
       reconnectTimerRef.current = null;
@@ -51,10 +53,16 @@ export function useSessionsStatusStream({
 
   const connect = useCallback(() => {
     if (eventSourceRef.current) return; // already connected
+    const generation = ++generationRef.current;
 
     const es = client.subscribeToSessionsStatusEvents(
-      (event) => onStatusChangeRef.current(event),
+      (event) => {
+        if (generation !== generationRef.current) return;
+        onStatusChangeRef.current(event);
+      },
       (error) => {
+        if (generation !== generationRef.current) return;
+        const reconnectGeneration = ++generationRef.current;
         onErrorRef.current?.(error);
         // Close the broken connection and schedule a reconnect
         if (eventSourceRef.current) {
@@ -64,6 +72,7 @@ export function useSessionsStatusStream({
         if (!reconnectTimerRef.current) {
           reconnectTimerRef.current = setTimeout(() => {
             reconnectTimerRef.current = null;
+            if (reconnectGeneration !== generationRef.current) return;
             connect();
           }, 5000);
         }

@@ -383,3 +383,10 @@ scenarios:
     tag: "@smoke-home"
     timeout: 1m
     capabilities: [chromium]
+  - id: frontend.session.progress-state-machine
+    category: session
+    description: 作成progress、SSE再接続、古いstatus event拒否をブラウザUIで直接検証する
+    kind: playwright
+    tag: "@session-progress-state-machine"
+    timeout: 2m
+    capabilities: [chromium]

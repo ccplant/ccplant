@@ -12,6 +12,7 @@ import { useSessionsStatusStream } from '../hooks/useSessionsStatusStream'
 import { formatDate, formatRelativeTime } from '../../utils/timeUtils'
 import { truncateText } from '../../utils/textUtils'
 import { useTeamScope } from '../../contexts/TeamScopeContext'
+import { isSnapshotCurrent } from '../../lib/sessionProgressMachine'
 
 function createAgentStatusFromSession(session: Pick<Session, 'status' | 'updated_at'>): AgentStatus {
   switch (session.status) {
@@ -109,6 +110,7 @@ export default function SessionListView({ tagFilters, onSessionsUpdate, creating
   
   const [sessions, setSessions] = useState<Session[]>([])
   const sessionsRef = useRef<Session[]>([])
+  const latestStatusEventRef = useRef(new Map<string, { at: number; event: ProxySessionStatusEvent }>())
   const requestedScopeRef = useRef<string | null>(null)
   requestedScopeRef.current = isTeamScopeLoading
     ? null
@@ -167,6 +169,16 @@ export default function SessionListView({ tagFilters, onSessionsUpdate, creating
 
       if (requestedScopeRef.current !== requestedScope) return
 
+      sessionList = sessionList.map(session => {
+        const latest = latestStatusEventRef.current.get(session.session_id)
+        if (!latest || isSnapshotCurrent(session.updated_at || session.started_at, latest.at)) return session
+        return {
+          ...session,
+          status: latest.event.status as Session['status'],
+          updated_at: latest.event.timestamp,
+        }
+      })
+
       sessionsRef.current = sessionList
       setSessions(sessionList)
       setSessionAgentStatus(createAgentStatusMapFromSessions(sessionList))
@@ -188,6 +200,10 @@ export default function SessionListView({ tagFilters, onSessionsUpdate, creating
 
   // SSE でセッションステータス変化を受信したときの処理
   const handleProxyStatusEvent = useCallback((event: ProxySessionStatusEvent) => {
+    const eventAt = Date.parse(event.timestamp)
+    const previousEvent = latestStatusEventRef.current.get(event.session_id)
+    if (!Number.isFinite(eventAt) || (previousEvent !== undefined && eventAt <= previousEvent.at)) return
+    latestStatusEventRef.current.set(event.session_id, { at: eventAt, event })
     const current = sessionsRef.current.find(s => s.session_id === event.session_id)
     const statusChanged = current !== undefined && current.status !== event.status
     if (current) {
@@ -931,6 +947,7 @@ export default function SessionListView({ tagFilters, onSessionsUpdate, creating
                   return (
                   <div
                     key={session.session_id}
+                    data-testid={`session-row-${session.session_id}`}
                     onClick={isSelectionMode ? () => toggleSessionSelection(session.session_id) : undefined}
                     className={`group px-3 py-4 sm:px-4 transition-colors duration-150 ${
                       isSelectionMode ? 'cursor-pointer' : ''
@@ -993,6 +1010,7 @@ export default function SessionListView({ tagFilters, onSessionsUpdate, creating
                             {truncateText(String(description), isMobile ? 60 : 80)}
                           </h3>
                           <div
+                            data-testid={`agent-status-${session.session_id}`}
                             className={`w-3 h-3 rounded-full flex-shrink-0 ${agentStatusInfo.colorClass}`}
                             title={`Agent: ${agentStatusInfo.text}`}
                           />
