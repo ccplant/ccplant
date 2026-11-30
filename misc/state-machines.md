@@ -270,8 +270,8 @@
   revokeのin-flight drain除去、削除後のstale reconcile復活という3変異を検出する。
 - 回帰/E2E: entity・auth service・execution tokenのrace付きunit testと、専用
   `api.auth.token-state-machine`がvalid、expired、revoke/delete後の反復拒否を
-  live APIで観測する。live previewでcreate先と認証先が別replicaになると直後の
-  valid tokenを401にしていた不具合を検出し、repository miss回帰testとともに修正した。
+  live APIで観測する。実装分析でcreate先と認証先が別replicaの場合に直後の
+  valid tokenをreconcileまで拒否するgapを検出し、repository miss回帰testとともに修正した。
 
 ## SM-20: Storage file tombstone
 
