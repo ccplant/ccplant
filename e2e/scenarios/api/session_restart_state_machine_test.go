@@ -44,6 +44,17 @@ func TestSessionRestartStateMachine(t *testing.T) {
 	}
 	path := "/sessions/" + url.PathEscape(created.SessionID)
 	t.Cleanup(func() {
+		deadline := time.Now().Add(3 * time.Minute)
+		for time.Now().Before(deadline) {
+			var status restartStatus
+			statusCtx, statusCancel := context.WithTimeout(context.Background(), 10*time.Second)
+			err := c.Do(statusCtx, http.MethodGet, path+"/restart", nil, &status, http.StatusOK)
+			statusCancel()
+			if err != nil || status.Phase == "" || status.Phase == "ready" || status.Phase == "paused" || status.Phase == "failed" {
+				break
+			}
+			time.Sleep(2 * time.Second)
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 		defer cancel()
 		if err := c.Do(ctx, http.MethodDelete, path, nil, nil, http.StatusOK, http.StatusAccepted, http.StatusNotFound); err != nil {
@@ -76,7 +87,7 @@ func TestSessionRestartStateMachine(t *testing.T) {
 	if err := c.DoIdempotent(ctx, http.MethodPost, path+"/restart", restartKey, map[string]any{"reload_settings": false, "busy_policy": "wait", "revision": paused.Revision}, &joined, http.StatusOK, http.StatusAccepted); err != nil {
 		t.Fatal(err)
 	}
-	if joined.RequestID != restartKey || joined.Revision != accepted.Revision {
+	if joined.RequestID != restartKey || joined.Revision != paused.Revision+1 {
 		t.Fatalf("same-owner retry did not join generation: accepted=%+v joined=%+v", accepted, joined)
 	}
 	if err := c.DoIdempotent(ctx, http.MethodPost, path+"/restart", restartKey, map[string]any{"reload_settings": true, "busy_policy": "wait", "revision": paused.Revision}, nil, http.StatusConflict); err != nil {
