@@ -129,9 +129,6 @@ func (c *SessionController) changeSessionRuntime(ctx echo.Context, pause bool) e
 	if input.BusyPolicy != "" && input.BusyPolicy != "wait" && input.BusyPolicy != "interrupt" {
 		return echo.NewHTTPError(400, "invalid busy_policy")
 	}
-	if input.Revision != nil && *input.Revision != cfg.Revision {
-		return echo.NewHTTPError(412, "settings revision changed")
-	}
 	requestID := ctx.Request().Header.Get("Idempotency-Key")
 	if requestID == "" {
 		requestID = uuid.NewString()
@@ -146,6 +143,12 @@ func (c *SessionController) changeSessionRuntime(ctx echo.Context, pause bool) e
 			return echo.NewHTTPError(409, "idempotency key was used for another request")
 		}
 		return configurationStatus(ctx, cfg)
+	}
+	// A retry owned by the current request joins the durable operation above,
+	// even after that operation advanced the revision. Only a new owner is
+	// subject to the optimistic revision fence.
+	if input.Revision != nil && *input.Revision != cfg.Revision {
+		return echo.NewHTTPError(412, "settings revision changed")
 	}
 	if cfg.Phase != "" && cfg.Phase != "ready" && cfg.Phase != "paused" && cfg.Phase != "failed" {
 		return echo.NewHTTPError(409, "session operation is in progress")
