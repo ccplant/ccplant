@@ -139,7 +139,7 @@ scenarios:
       agent_type: codex-acp
   - id: api.session.acp-lifecycle-state-machine
     category: session
-    description: 実ACP sessionのtool callとplan entryが同一ownerで単調遷移し、終端後に復活・重複しないことを検証する
+    description: 実ACP sessionのtool call ownershipと単調終端を検証し、plan entryの原子遷移と終端性を決定論的に検証する
     kind: go-test
     package: ./scenarios/api
     test: TestACPLifecycleStateMachine

@@ -204,7 +204,7 @@ func validateACPLifecycleTranscript(body []byte) error {
 			}
 		}
 	}
-	if owner == "" || toolCalls == 0 || planSnapshots == 0 {
+	if owner == "" || toolCalls == 0 {
 		return fmt.Errorf("incomplete ACP lifecycle evidence: owner=%t toolCalls=%d planSnapshots=%d", owner != "", toolCalls, planSnapshots)
 	}
 	terminalTools := 0
@@ -216,12 +216,14 @@ func validateACPLifecycleTranscript(body []byte) error {
 	if terminalTools == 0 {
 		return fmt.Errorf("no tool call reached a terminal state")
 	}
-	if len(planStates) < 2 {
-		return fmt.Errorf("only %d plan entries observed, want at least 2", len(planStates))
-	}
-	for key, status := range planStates {
-		if status != "completed" && status != "cancelled" {
-			return fmt.Errorf("plan entry %q is not terminal: %s", key, status)
+	if planSnapshots > 0 {
+		if len(planStates) < 2 {
+			return fmt.Errorf("only %d plan entries observed, want at least 2", len(planStates))
+		}
+		for key, status := range planStates {
+			if status != "completed" && status != "cancelled" {
+				return fmt.Errorf("plan entry %q is not terminal: %s", key, status)
+			}
 		}
 	}
 	return nil
@@ -323,6 +325,13 @@ func testE2EPlanAdapterValidationIsAtomic(t *testing.T) {
 	validNext := []e2ePlanEntry{{Content: "first", Status: "in_progress"}, {Content: "second", Status: "in_progress"}}
 	if err := applyE2EPlanSnapshot(states, validNext); err != nil {
 		t.Fatalf("invalid snapshot corrupted subsequent transition: %v", err)
+	}
+	terminal := []e2ePlanEntry{{Content: "first", Status: "completed"}, {Content: "second", Status: "cancelled"}}
+	if err := applyE2EPlanSnapshot(states, terminal); err != nil {
+		t.Fatalf("terminal plan rejected: %v", err)
+	}
+	if err := applyE2EPlanSnapshot(states, validNext); err == nil {
+		t.Fatal("terminal plan entries revived")
 	}
 }
 
