@@ -114,6 +114,7 @@ func validateACPLifecycleTranscript(body []byte) error {
 		return fmt.Errorf("decode ACP transcript: %w", err)
 	}
 	toolStates := map[string]string{}
+	toolFingerprints := map[string]string{}
 	planStates := map[string]string{}
 	owner := ""
 	toolCalls, planSnapshots := 0, 0
@@ -127,6 +128,8 @@ func validateACPLifecycleTranscript(body []byte) error {
 			return fmt.Errorf("mixed ACP session ownership: got %q, want %q", message.Params.SessionID, owner)
 		}
 		update := message.Params.Update
+		fingerprintBytes, _ := json.Marshal(update)
+		fingerprint := string(fingerprintBytes)
 		switch update.Kind {
 		case "tool_call":
 			if update.ToolCallID == "" {
@@ -136,6 +139,7 @@ func validateACPLifecycleTranscript(body []byte) error {
 				return fmt.Errorf("duplicate tool_call owner %q", update.ToolCallID)
 			}
 			toolStates[update.ToolCallID] = "running"
+			toolFingerprints[update.ToolCallID] = fingerprint
 			toolCalls++
 			// codex-acp represents update_plan as a tool call rather than a
 			// native ACP plan notification. Normalize both adapter shapes.
@@ -154,6 +158,9 @@ func validateACPLifecycleTranscript(body []byte) error {
 			if !exists {
 				return fmt.Errorf("tool update for unowned id %q", update.ToolCallID)
 			}
+			if toolFingerprints[update.ToolCallID] == fingerprint {
+				return fmt.Errorf("duplicate tool update for id %q", update.ToolCallID)
+			}
 			next := e2eToolStatus(update.Status)
 			if isE2ETerminalTool(previous) && next != "" && next != previous {
 				return fmt.Errorf("tool %q revived from %s to %s", update.ToolCallID, previous, next)
@@ -161,6 +168,7 @@ func validateACPLifecycleTranscript(body []byte) error {
 			if next != "" {
 				toolStates[update.ToolCallID] = next
 			}
+			toolFingerprints[update.ToolCallID] = fingerprint
 			// Codex may stream update_plan rawInput after the initial tool_call.
 			// Only a complete, schema-valid snapshot is applied.
 			entries, err := e2ePlanEntriesFromTool(update.Title, update.RawInput)
