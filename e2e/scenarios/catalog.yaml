@@ -446,6 +446,13 @@ scenarios:
     package: ./scenarios/api
     test: TestSlackBotStateMachine
     timeout: 2m
+  - id: api.integration.slackbot-shared-routing-validation
+    category: integration
+    description: 共有credentialと同一channelで非重複userの複数Botを許可し、create・update・resumeの曖昧な重複を拒否する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSlackBotSharedRoutingValidation
+    timeout: 2m
   - id: api.integration.notification-state-machine
     category: integration
     description: 通知の失敗がdelivered/clickedと排他的に記録され、retryが別attemptになることを検証する

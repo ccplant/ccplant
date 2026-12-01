@@ -204,9 +204,16 @@ func (h *SlackBotEventHandler) processEvent(ctx context.Context, botID string, p
 	}
 
 	// Resolve the bot entity (nil for "default" when no registered bot matches)
-	bot, err := h.resolveSlackBot(ctx, botID, event.Channel)
+	bot, err := h.resolveSlackBot(ctx, botID, event)
 	if err != nil {
 		return fmt.Errorf("failed to resolve slackbot: %w", err)
+	}
+	if bot == nil && strings.HasPrefix(botID, settingsSecretBotKeyPrefix) {
+		log.Printf("[SLACKBOT] Shared credential group: no uniquely matching bot for channel=%s, user=%s; dropping event", event.Channel, event.User)
+		return nil
+	}
+	if bot != nil && strings.HasPrefix(botID, settingsSecretBotKeyPrefix) {
+		botID = bot.ID()
 	}
 
 	// For default ID: try to identify the registered bot by channel name filter.
@@ -223,7 +230,10 @@ func (h *SlackBotEventHandler) processEvent(ctx context.Context, botID string, p
 		if resolvedBot != nil {
 			log.Printf("[SLACKBOT] Default endpoint: identified bot from reusable session: id=%s, channel=%s, thread=%s", resolvedBot.ID(), event.Channel, threadKey)
 		} else {
-			resolvedBot = h.resolveBotByChannel(ctx, event.Channel)
+			resolvedBot, err = h.resolveBotByChannel(ctx, event)
+			if err != nil {
+				return fmt.Errorf("failed to resolve default slackbot: %w", err)
+			}
 		}
 		if resolvedBot == nil {
 			log.Printf("[SLACKBOT] Default endpoint: no matching bot found for channel=%s, dropping event", event.Channel)
@@ -577,12 +587,12 @@ func (h *SlackBotEventHandler) processEvent(ctx context.Context, botID string, p
 
 // resolveSlackBot retrieves the SlackBot entity.
 // Returns (bot, error). For id="default", returns nil bot (uses server defaults).
-func (h *SlackBotEventHandler) resolveSlackBot(ctx context.Context, id, channelID string) (*entities.SlackBot, error) {
+func (h *SlackBotEventHandler) resolveSlackBot(ctx context.Context, id string, event *SlackEvent) (*entities.SlackBot, error) {
 	if id == slackBotDefaultID {
 		return nil, nil
 	}
 	if strings.HasPrefix(id, settingsSecretBotKeyPrefix) {
-		return h.resolveBotBySettingsSecret(ctx, strings.TrimPrefix(id, settingsSecretBotKeyPrefix), channelID)
+		return h.resolveBotBySettingsSecret(ctx, id, event)
 	}
 
 	bot, err := h.repo.Get(ctx, id)
@@ -592,7 +602,7 @@ func (h *SlackBotEventHandler) resolveSlackBot(ctx context.Context, id, channelI
 	return bot, nil
 }
 
-func (h *SlackBotEventHandler) resolveBotBySettingsSecret(ctx context.Context, secretID, channelID string) (*entities.SlackBot, error) {
+func (h *SlackBotEventHandler) resolveBotBySettingsSecret(ctx context.Context, groupKey string, event *SlackEvent) (*entities.SlackBot, error) {
 	internalRepo, ok := h.repo.(repositories.SlackBotInternalRepository)
 	if !ok {
 		return nil, fmt.Errorf("internal slackbot repository is not configured")
@@ -603,35 +613,68 @@ func (h *SlackBotEventHandler) resolveBotBySettingsSecret(ctx context.Context, s
 	}
 	candidates := make([]*entities.SlackBot, 0)
 	for _, bot := range bots {
-		if bot.SettingsSecretID() == secretID && bot.Status() == entities.SlackBotStatusActive {
-			if bot.IsChannelNameAllowed(channelID) {
-				return bot, nil
-			}
+		if settingsSecretGroupKey(bot) == groupKey && botMatchesEvent(bot, event) {
 			candidates = append(candidates, bot)
 		}
 	}
-	if len(candidates) > 0 {
-		resolver, ok := h.channelResolver.(interface {
-			GetSettingsSecretValue(context.Context, string, string, string) (string, error)
-		})
-		if ok {
-			owner := candidates[0].UserID()
-			if candidates[0].Scope() == entities.ScopeTeam {
-				owner = candidates[0].TeamID()
-			}
-			token, tokenErr := resolver.GetSettingsSecretValue(ctx, owner, secretID, candidates[0].SettingsBotTokenKey())
-			if tokenErr == nil {
-				if name, resolveErr := h.channelResolver.ResolveChannelName(ctx, channelID, token); resolveErr == nil {
-					for _, candidate := range candidates {
-						if candidate.IsChannelNameAllowed(name) {
-							return candidate, nil
-						}
-					}
-				}
-			}
-		}
+	if len(candidates) == 0 {
+		return nil, nil
 	}
-	return nil, fmt.Errorf("no active slackbot uses settings secret %s", secretID)
+	if matched, err := uniqueMatchingBot(candidates, event.Channel); matched != nil || err != nil {
+		return matched, err
+	}
+	resolver, ok := h.channelResolver.(interface {
+		GetSettingsSecretValue(context.Context, string, string, string) (string, error)
+	})
+	if !ok {
+		return nil, fmt.Errorf("channel resolver cannot load settings secret for credential group %s", groupKey)
+	}
+	owner := candidates[0].UserID()
+	if candidates[0].Scope() == entities.ScopeTeam {
+		owner = candidates[0].TeamID()
+	}
+	token, err := resolver.GetSettingsSecretValue(ctx, owner, candidates[0].SettingsSecretID(), candidates[0].SettingsBotTokenKey())
+	if err != nil {
+		return nil, fmt.Errorf("load bot token for credential group %s: %w", groupKey, err)
+	}
+	name, err := h.channelResolver.ResolveChannelName(ctx, event.Channel, token)
+	if err != nil {
+		return nil, fmt.Errorf("resolve Slack channel %s for credential group %s: %w", event.Channel, groupKey, err)
+	}
+	return uniqueMatchingBot(candidates, name)
+}
+
+func settingsSecretGroupKey(bot *entities.SlackBot) string {
+	owner := bot.UserID()
+	if bot.Scope() == entities.ScopeTeam {
+		owner = bot.TeamID()
+	}
+	return settingsSecretBotKeyPrefix + string(bot.Scope()) + "-" + owner + "-" + bot.SettingsSecretID()
+}
+
+// botMatchesEvent applies all bot-level filters that do not require resolving a
+// Slack channel name. Shared credential groups must use these predicates while
+// selecting a bot; applying them only after selecting by channel can route an
+// event to the wrong bot and prevent another bot in the group from receiving it.
+func botMatchesEvent(bot *entities.SlackBot, event *SlackEvent) bool {
+	if bot.Status() != entities.SlackBotStatusActive || !bot.IsEventTypeAllowed(event.Type) || !bot.IsUserIDAllowed(event.User) {
+		return false
+	}
+	return bot.AllowBotMessages() || (event.BotID == "" && event.SubType != "bot_message")
+}
+
+func uniqueMatchingBot(candidates []*entities.SlackBot, channel string) (*entities.SlackBot, error) {
+	var matched *entities.SlackBot
+	for _, candidate := range candidates {
+		if !candidate.IsChannelNameAllowed(channel) {
+			continue
+		}
+		if matched != nil {
+			return nil, fmt.Errorf("ambiguous slackbot routing for channel %s: both %s and %s match the event", channel, matched.ID(), candidate.ID())
+		}
+		matched = candidate
+	}
+	return matched, nil
 }
 
 func (h *SlackBotEventHandler) resolveBotFromReusableSession(ctx context.Context, channelID, threadTS string) *entities.SlackBot {
@@ -665,20 +708,20 @@ func (h *SlackBotEventHandler) resolveBotFromReusableSession(ctx context.Context
 // resolveBotByChannel attempts to identify a registered SlackBot by the Slack channel ID.
 // It resolves the channel ID to a name using the server-default bot token, then
 // searches active bots (those using default credentials) whose AllowedChannelNames matches.
-// Returns nil if the bot cannot be identified.
-func (h *SlackBotEventHandler) resolveBotByChannel(ctx context.Context, channelID string) *entities.SlackBot {
+// Returns nil if the bot cannot be identified and an error for ambiguous routes.
+func (h *SlackBotEventHandler) resolveBotByChannel(ctx context.Context, event *SlackEvent) (*entities.SlackBot, error) {
 	if h.channelResolver == nil || h.defaultBotTokenSecretName == "" {
-		return nil
+		return nil, nil
 	}
 	internalRepo, ok := h.repo.(repositories.SlackBotInternalRepository)
 	if !ok {
 		log.Printf("[SLACKBOT] resolveBotByChannel: internal slackbot repository is not configured")
-		return nil
+		return nil, nil
 	}
 	allBots, err := internalRepo.ListAll(ctx)
 	if err != nil {
 		log.Printf("[SLACKBOT] resolveBotByChannel: failed to list bots: %v", err)
-		return nil
+		return nil, nil
 	}
 
 	candidates := make([]*entities.SlackBot, 0, len(allBots))
@@ -691,15 +734,16 @@ func (h *SlackBotEventHandler) resolveBotByChannel(ctx context.Context, channelI
 		if len(candidate.AllowedChannelNames()) == 0 {
 			continue
 		}
-		candidates = append(candidates, candidate)
-		if candidate.IsChannelNameAllowed(channelID) {
-			log.Printf("[SLACKBOT] resolveBotByChannel: matched bot id=%s for channel=%s by channel ID",
-				candidate.ID(), channelID)
-			return candidate
+		if !botMatchesEvent(candidate, event) {
+			continue
 		}
+		candidates = append(candidates, candidate)
 	}
 	if len(candidates) == 0 {
-		return nil
+		return nil, nil
+	}
+	if matched, matchErr := uniqueMatchingBot(candidates, event.Channel); matched != nil || matchErr != nil {
+		return matched, matchErr
 	}
 
 	botToken, err := h.channelResolver.GetBotToken(
@@ -709,21 +753,14 @@ func (h *SlackBotEventHandler) resolveBotByChannel(ctx context.Context, channelI
 	)
 	if err != nil {
 		log.Printf("[SLACKBOT] resolveBotByChannel: failed to get default bot token: %v", err)
-		return nil
+		return nil, nil
 	}
-	channelName, err := h.channelResolver.ResolveChannelName(ctx, channelID, botToken)
+	channelName, err := h.channelResolver.ResolveChannelName(ctx, event.Channel, botToken)
 	if err != nil {
-		log.Printf("[SLACKBOT] resolveBotByChannel: failed to resolve channel name: channelID=%s, err=%v", channelID, err)
-		return nil
+		log.Printf("[SLACKBOT] resolveBotByChannel: failed to resolve channel name: channelID=%s, err=%v", event.Channel, err)
+		return nil, nil
 	}
-	for _, candidate := range candidates {
-		if candidate.IsChannelNameAllowed(channelName) {
-			log.Printf("[SLACKBOT] resolveBotByChannel: matched bot id=%s for channel=%s (name=%s)",
-				candidate.ID(), channelID, channelName)
-			return candidate
-		}
-	}
-	return nil
+	return uniqueMatchingBot(candidates, channelName)
 }
 
 func (h *SlackBotEventHandler) isBotAllowedInChannel(ctx context.Context, bot *entities.SlackBot, channelID string) (bool, error) {
