@@ -1,13 +1,53 @@
 package auth
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
 	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/labstack/echo/v4"
+	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"github.com/takutakahashi/agentapi-proxy/pkg/config"
 	"github.com/takutakahashi/agentapi-proxy/pkg/executiontoken"
 )
+
+func TestApplySessionTeamCapabilityRequiresValidSessionToken(t *testing.T) {
+	const master, sessionID = "master", "session-1"
+	mac := hmac.New(sha256.New, []byte(master))
+	_, _ = mac.Write([]byte(sessionControlTokenContext))
+	_, _ = mac.Write([]byte(sessionID))
+	token := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+
+	for _, tt := range []struct {
+		name, token string
+		wantTeams   []string
+	}{
+		{name: "valid", token: token, wantTeams: []string{"acme/platform"}},
+		{name: "invalid", token: "invalid"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			e := echo.New()
+			req := httptest.NewRequest("GET", "/schedules?scope=team&team_id=acme/platform", nil)
+			req.Header.Set("X-CCPlant-Session-ID", sessionID)
+			req.Header.Set("X-CCPlant-Session-Control-Token", tt.token)
+			req.Header.Set("X-CCPlant-Authorized-Teams", "acme/platform")
+			ctx := e.NewContext(req, httptest.NewRecorder())
+			user := entities.NewUser("user-1", entities.UserTypeRegular, "user-1")
+			user.AddPermission(entities.PermissionSessionRead)
+			authz := buildAuthorizationContext(user)
+			applySessionTeamCapability(ctx, &config.Config{KubernetesSession: config.KubernetesSessionConfig{ProvisionerToken: master}}, authz)
+			if len(authz.TeamScope.Teams) != len(tt.wantTeams) {
+				t.Fatalf("teams = %v, want %v", authz.TeamScope.Teams, tt.wantTeams)
+			}
+			if len(tt.wantTeams) > 0 && !authz.CanReadInTeam(tt.wantTeams[0]) {
+				t.Fatalf("expected read capability for %s", tt.wantTeams[0])
+			}
+		})
+	}
+}
 
 func TestWorkerControlAPIUsesInternalTokenAuthentication(t *testing.T) {
 	if !isInternalTokenEndpoint("/internal/worker/sessions") {

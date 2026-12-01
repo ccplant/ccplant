@@ -77,6 +77,7 @@ type sessionProfileConfigJSON struct {
 	UnsyncedFilePaths      []string                     `json:"unsynced_file_paths,omitempty"`
 	SourceSessionProfileID string                       `json:"source_session_profile_id,omitempty"`
 	SecretIDs              []string                     `json:"secret_ids,omitempty"`
+	AuthorizedTeamIDs      []string                     `json:"authorized_team_ids,omitempty"`
 	GitHubRepositories     []string                     `json:"github_repositories,omitempty"`
 	Skills                 []string                     `json:"skills,omitempty"`
 	PiPackages             []string                     `json:"pi_packages,omitempty"`
@@ -716,6 +717,7 @@ func (r *KubernetesSessionProfileRepository) jsonToEntity(pj *sessionProfileJSON
 	cfg.SetPiPackages(pj.Config.PiPackages)
 	cfg.SetSessionState(pj.Config.SessionState)
 	cfg.SetPolicyYAML(pj.Config.PolicyYAML)
+	cfg.SetAuthorizedTeamIDs(pj.Config.AuthorizedTeamIDs)
 	cfg.SetProfileFiles(pj.Config.Files)
 	cfg.SetProfileRepositories(pj.Config.Repositories)
 	if pj.Config.MCPServers != nil {
@@ -782,6 +784,7 @@ func (r *KubernetesSessionProfileRepository) entityToJSON(profile *entities.Sess
 			MCPServers:             mcpServers,
 			SessionState:           cfg.SessionState(),
 			PolicyYAML:             cfg.PolicyYAML(),
+			AuthorizedTeamIDs:      cfg.AuthorizedTeamIDs(),
 		},
 		CreatedAt: profile.CreatedAt(),
 		UpdatedAt: profile.UpdatedAt(),

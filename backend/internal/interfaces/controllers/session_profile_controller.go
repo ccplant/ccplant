@@ -61,6 +61,7 @@ type SessionProfileConfigRequest struct {
 	UnsyncedFilePaths      []string                     `json:"unsynced_file_paths,omitempty"`
 	SourceSessionProfileID string                       `json:"source_session_profile_id,omitempty"`
 	SecretIDs              []string                     `json:"secret_ids,omitempty"`
+	AuthorizedTeamIDs      []string                     `json:"authorized_team_ids,omitempty"`
 	GitHubRepositories     []string                     `json:"github_repositories,omitempty"`
 	Skills                 []string                     `json:"skills,omitempty"`
 	PiPackages             []string                     `json:"pi_packages,omitempty"`
@@ -131,6 +132,7 @@ type SessionProfileConfigResponse struct {
 	UnsyncedFilePaths      []string                             `json:"unsynced_file_paths,omitempty"`
 	SourceSessionProfileID string                               `json:"source_session_profile_id,omitempty"`
 	SecretIDs              []string                             `json:"secret_ids,omitempty"`
+	AuthorizedTeamIDs      []string                             `json:"authorized_team_ids,omitempty"`
 	GitHubRepositories     []string                             `json:"github_repositories,omitempty"`
 	Skills                 []string                             `json:"skills,omitempty"`
 	PiPackages             []string                             `json:"pi_packages,omitempty"`
@@ -209,6 +211,9 @@ func (c *SessionProfileController) CreateSessionProfile(ctx echo.Context) error 
 		return err
 	}
 	if err := validateProfileSettingsTeam(user, profile, config); err != nil {
+		return err
+	}
+	if err := validateProfileAuthorizedTeams(ctx, profile, config); err != nil {
 		return err
 	}
 	if err := c.validateProfileSecrets(ctx.Request().Context(), profile, config); err != nil {
@@ -562,6 +567,9 @@ func (c *SessionProfileController) UpdateSessionProfile(ctx echo.Context) error 
 		if err := validateProfileSettingsTeam(user, profile, config); err != nil {
 			return err
 		}
+		if err := validateProfileAuthorizedTeams(ctx, profile, config); err != nil {
+			return err
+		}
 		if err := c.validateProfileSecrets(ctx.Request().Context(), profile, config); err != nil {
 			return err
 		}
@@ -660,6 +668,32 @@ func validateSessionProfileConfig(config entities.SessionProfileConfig) error {
 			return fmt.Errorf("duplicate profile repository path: %s", repository.Path)
 		}
 		seenRepositoryPaths[cleanPath] = true
+	}
+	return nil
+}
+
+func validateProfileAuthorizedTeams(ctx echo.Context, profile *entities.SessionProfile, config entities.SessionProfileConfig) error {
+	teams := config.AuthorizedTeamIDs()
+	if len(teams) == 0 {
+		return nil
+	}
+	if profile.Scope() != entities.ScopeUser {
+		return echo.NewHTTPError(http.StatusBadRequest, "authorized_team_ids is only supported by personal profiles")
+	}
+	authzCtx := auth.GetAuthorizationContext(ctx)
+	seen := make(map[string]struct{}, len(teams))
+	for _, teamID := range teams {
+		teamID = strings.TrimSpace(teamID)
+		if teamID == "" {
+			return echo.NewHTTPError(http.StatusBadRequest, "authorized_team_ids must not contain empty team IDs")
+		}
+		if _, ok := seen[teamID]; ok {
+			return echo.NewHTTPError(http.StatusBadRequest, "authorized_team_ids must not contain duplicates")
+		}
+		seen[teamID] = struct{}{}
+		if authzCtx == nil || !authzCtx.CanReadInTeam(teamID) {
+			return echo.NewHTTPError(http.StatusForbidden, "cannot authorize a team the profile owner cannot read")
+		}
 	}
 	return nil
 }
@@ -808,6 +842,7 @@ func (c *SessionProfileController) requestToConfig(req SessionProfileConfigReque
 	cfg.SetPiPackages(req.PiPackages)
 	cfg.SetSessionState(req.SessionState)
 	cfg.SetPolicyYAML(req.PolicyYAML)
+	cfg.SetAuthorizedTeamIDs(req.AuthorizedTeamIDs)
 	if req.Files != nil {
 		cfg.SetProfileFiles(req.Files)
 	}
@@ -883,6 +918,7 @@ func (c *SessionProfileController) toResponse(p *entities.SessionProfile) Sessio
 			MCPServers:             mcpServers,
 			SessionState:           cfg.SessionState(),
 			PolicyYAML:             cfg.PolicyYAML(),
+			AuthorizedTeamIDs:      cfg.AuthorizedTeamIDs(),
 		},
 		CreatedAt: p.CreatedAt().Format(time.RFC3339),
 		UpdatedAt: p.UpdatedAt().Format(time.RFC3339),

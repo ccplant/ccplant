@@ -250,6 +250,9 @@ type SessionSettings struct {
 	ParentRuntime *ParentRuntimeConfig `yaml:"parent_runtime,omitempty" json:"parent_runtime,omitempty"`
 	// PolicyYAML is the validated policy.yaml supplied by the selected session profile.
 	PolicyYAML string `yaml:"policy_yaml,omitempty" json:"policy_yaml,omitempty"`
+	// AuthorizedTeamIDs is a server-resolved, launch-time capability used only
+	// by the local API broker. It is never accepted from an agent request.
+	AuthorizedTeamIDs []string `yaml:"authorized_team_ids,omitempty" json:"authorized_team_ids,omitempty"`
 }
 
 // ParentRuntimeConfig is the per-session bootstrap material used by the

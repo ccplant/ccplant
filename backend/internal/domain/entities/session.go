@@ -226,6 +226,7 @@ type StartRequest struct {
 	ProfileCommandWrapper     string                             `json:"-"`
 	ProfileSystemPrompt       string                             `json:"-"`
 	ProfilePolicyYAML         string                             `json:"-"`
+	ProfileAuthorizedTeamIDs  []string                           `json:"-"`
 	ResolvedSessionProfileID  string                             `json:"-"`
 	// ProfileSecretIDs and SettingsTeamID are authorized profile capabilities
 	// resolved by the parent API. They must never be accepted from request JSON.
@@ -321,8 +322,9 @@ type RunServerRequest struct {
 	// ProfileCommandWrapper wraps the final agent command and is resolved from a session profile.
 	ProfileCommandWrapper string
 	// ProfileSystemPrompt is written to the instruction file for the resolved agent type.
-	ProfileSystemPrompt string
-	ProfilePolicyYAML   string
+	ProfileSystemPrompt      string
+	ProfilePolicyYAML        string
+	ProfileAuthorizedTeamIDs []string
 	// ProfileSecretIDs limits settings Secret access to the references stored on
 	// the resolved session profile. Empty fails closed for get-secret requests.
 	ProfileSecretIDs         []string

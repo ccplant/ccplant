@@ -200,7 +200,8 @@ func TestConfigureCLIBrokerForClaimedStockSessionUsesPublicSessionID(t *testing.
 	server := NewWithSocket("", "")
 	server.ConfigureCLIBroker("https://manager.example", "allocation-id")
 	settings := &sessionsettings.SessionSettings{
-		Session: sessionsettings.SessionMeta{ID: "public-session-id"},
+		Session:           sessionsettings.SessionMeta{ID: "public-session-id"},
+		AuthorizedTeamIDs: []string{"acme/platform"},
 		Env: map[string]string{
 			"AGENTAPI_KEY":            "personal-key",
 			"AGENTAPI_PROXY_ENDPOINT": "https://parent.example/api/v1",
@@ -217,6 +218,9 @@ func TestConfigureCLIBrokerForClaimedStockSessionUsesPublicSessionID(t *testing.
 	}
 	if server.brokerKey != "personal-key" {
 		t.Fatal("broker key was not captured")
+	}
+	if len(server.brokerAuthorizedTeamIDs) != 1 || server.brokerAuthorizedTeamIDs[0] != "acme/platform" {
+		t.Fatalf("broker authorized teams = %v", server.brokerAuthorizedTeamIDs)
 	}
 }
 

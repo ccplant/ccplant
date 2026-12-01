@@ -62,6 +62,7 @@ type LaunchRequest struct {
 	ProfileCommandWrapper     string
 	ProfileSystemPrompt       string
 	ProfilePolicyYAML         string
+	ProfileAuthorizedTeamIDs  []string
 	ResolvedSessionProfileID  string
 	Storages                  []entities.ResolvedStorageAttachment
 
@@ -191,6 +192,9 @@ func (uc *LaunchUseCase) launch(ctx context.Context, sessionID string, req Launc
 				return LaunchResult{}, err
 			}
 			applyProfileToLaunchRequest(cfg, &req)
+			if !containsAllTeams(req.Teams, req.ProfileAuthorizedTeamIDs) {
+				return LaunchResult{}, entities.ErrSessionProfileAccessDenied{ID: profile.ID()}
+			}
 			if profile.Scope() == entities.ScopeTeam && req.Scope != entities.ScopeTeam && req.SettingsTeamID == "" {
 				req.SettingsTeamID = profile.TeamID()
 			}
@@ -280,6 +284,7 @@ func (uc *LaunchUseCase) launch(ctx context.Context, sessionID string, req Launc
 		ProfileCommandWrapper:    req.ProfileCommandWrapper,
 		ProfileSystemPrompt:      req.ProfileSystemPrompt,
 		ProfilePolicyYAML:        req.ProfilePolicyYAML,
+		ProfileAuthorizedTeamIDs: append([]string(nil), req.ProfileAuthorizedTeamIDs...),
 		ResolvedSessionProfileID: req.ResolvedSessionProfileID,
 		Storages:                 append([]entities.ResolvedStorageAttachment(nil), req.Storages...),
 	}
@@ -293,6 +298,19 @@ func (uc *LaunchUseCase) launch(ctx context.Context, sessionID string, req Launc
 		reused = aware.SessionReused()
 	}
 	return LaunchResult{SessionID: session.ID(), SessionReused: reused, Session: session}, nil
+}
+
+func containsAllTeams(available, requested []string) bool {
+	allowed := make(map[string]struct{}, len(available))
+	for _, teamID := range available {
+		allowed[teamID] = struct{}{}
+	}
+	for _, teamID := range requested {
+		if _, ok := allowed[teamID]; !ok {
+			return false
+		}
+	}
+	return true
 }
 
 // resolveSessionProfile returns the session profile to apply for the given request.
@@ -534,6 +552,7 @@ func mergeProfileConfigSources(base, override entities.SessionProfileConfig) ent
 	if local.PolicyYAML() == "" {
 		local.SetPolicyYAML(base.PolicyYAML())
 	}
+	local.SetAuthorizedTeamIDs(unionProfileStrings(base.AuthorizedTeamIDs(), local.AuthorizedTeamIDs()))
 	local.SetSkills(unionProfileStrings(base.Skills(), local.Skills()))
 	local.SetPiPackages(unionProfileStrings(base.PiPackages(), local.PiPackages()))
 	return local
@@ -588,6 +607,7 @@ func applyProfileToLaunchRequest(cfg entities.SessionProfileConfig, req *LaunchR
 	req.ProfileCommandWrapper = cfg.CommandWrapperTemplate()
 	req.ProfileSystemPrompt = cfg.SystemPrompt()
 	req.ProfilePolicyYAML = cfg.PolicyYAML()
+	req.ProfileAuthorizedTeamIDs = cfg.AuthorizedTeamIDs()
 	if cfg.SettingsTeamID() != "" {
 		req.SettingsTeamID = cfg.SettingsTeamID()
 	}

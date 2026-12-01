@@ -52,6 +52,7 @@ type SessionProfileConfig struct {
 	// secretIDs selects settings-scoped secrets that sessions created with this
 	// profile may retrieve through the session-control secret API.
 	secretIDs          []string
+	authorizedTeamIDs  []string
 	githubRepositories []string
 	skills             []string
 	piPackages         []string
@@ -462,6 +463,15 @@ func (c *SessionProfileConfig) SetSessionState(value *SessionStateConfig) {
 
 func (c *SessionProfileConfig) PolicyYAML() string         { return c.policyYAML }
 func (c *SessionProfileConfig) SetPolicyYAML(value string) { c.policyYAML = value }
+
+// AuthorizedTeamIDs is the launch-time allowlist of team resources a personal
+// session may access through the local API broker.
+func (c *SessionProfileConfig) AuthorizedTeamIDs() []string {
+	return copyStringSlice(c.authorizedTeamIDs)
+}
+func (c *SessionProfileConfig) SetAuthorizedTeamIDs(values []string) {
+	c.authorizedTeamIDs = copyStringSlice(values)
+}
 
 // --- Error types ---
 

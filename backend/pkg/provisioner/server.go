@@ -67,20 +67,22 @@ type Server struct {
 	activeSettings *sessionsettings.SessionSettings
 	restartID      string
 
-	port              int
-	host              string
-	socketPath        string
-	settingsFile      string // path to optional auto-provision settings file
-	httpClient        *http.Client
-	filterClient      *http.Client
-	filterURL         string
-	brokerURL         string
-	brokerKey         string
-	brokerSessionID   string
-	brokerPolicy      *agentpolicy.ValidatedPolicy
-	githubToken       string
-	githubBrokerURL   string
-	githubBrokerToken string
+	port                    int
+	host                    string
+	socketPath              string
+	settingsFile            string // path to optional auto-provision settings file
+	httpClient              *http.Client
+	filterClient            *http.Client
+	filterURL               string
+	brokerURL               string
+	brokerKey               string
+	brokerSessionID         string
+	brokerPolicy            *agentpolicy.ValidatedPolicy
+	brokerAuthorizedTeamIDs []string
+	brokerControlToken      string
+	githubToken             string
+	githubBrokerURL         string
+	githubBrokerToken       string
 
 	mu                     sync.RWMutex
 	status                 Status
@@ -401,6 +403,8 @@ func (s *Server) ConfigureCLIBroker(parentURL, sessionID string) {
 func (s *Server) handleCLIBroker(w http.ResponseWriter, r *http.Request) {
 	s.mu.RLock()
 	parentURL, apiKey, sessionID, policy := s.brokerURL, s.brokerKey, s.brokerSessionID, s.brokerPolicy
+	authorizedTeamIDs := append([]string(nil), s.brokerAuthorizedTeamIDs...)
+	controlToken := s.brokerControlToken
 	s.mu.RUnlock()
 	if parentURL == "" || apiKey == "" || sessionID == "" {
 		http.Error(w, "CLI broker is not ready", http.StatusServiceUnavailable)
@@ -431,6 +435,11 @@ func (s *Server) handleCLIBroker(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	upstream.Header.Set("Authorization", "Bearer "+apiKey)
+	if len(authorizedTeamIDs) > 0 && controlToken != "" {
+		upstream.Header.Set("X-CCPlant-Session-ID", sessionID)
+		upstream.Header.Set("X-CCPlant-Session-Control-Token", controlToken)
+		upstream.Header.Set("X-CCPlant-Authorized-Teams", strings.Join(authorizedTeamIDs, ","))
+	}
 	for _, name := range []string{"Accept", "Content-Type", "Last-Event-ID"} {
 		if value := r.Header.Get(name); value != "" {
 			upstream.Header.Set(name, value)

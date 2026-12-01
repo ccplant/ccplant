@@ -153,6 +153,19 @@ describe('SessionProfileEditor secrets', () => {
 })
 
 describe('SessionProfileEditor runtime', () => {
+  it('loads and saves authorized teams for a personal profile', async () => {
+    render(<SessionProfileEditor section="runtime" onClose={vi.fn()} onSuccess={vi.fn()} editingProfile={{
+      id: 'profile', name: 'Runtime', created_at: '', updated_at: '',
+      config: { authorized_team_ids: ['acme/platform'] },
+    }} />)
+    const teams = screen.getByLabelText('認可するチーム')
+    expect(teams).toHaveValue('acme/platform')
+    fireEvent.change(teams, { target: { value: 'acme/platform\nacme/infrastructure' } })
+    fireEvent.submit(teams.closest('form')!)
+    await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(1))
+    expect(mocks.update.mock.calls[0][1].config.authorized_team_ids).toEqual(['acme/platform', 'acme/infrastructure'])
+  })
+
   it('loads and saves the command wrapper', async () => {
     render(<SessionProfileEditor section="runtime" onClose={vi.fn()} onSuccess={vi.fn()} editingProfile={{
       id: 'profile', name: 'Runtime', created_at: '', updated_at: '',
