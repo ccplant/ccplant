@@ -3,6 +3,9 @@ package auth
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
 	"io"
 	"log"
 	"net/http"
@@ -163,6 +166,7 @@ func AuthMiddleware(provider config.Provider, authService services.AuthService) 
 			// Always attempt API key auth if an API key is provided.
 			// This allows personal API keys (loaded via bootstrap) to work
 			if user, err = tryInternalAPIKeyAuth(c, cfg, authService); err == nil {
+				user = user.Clone()
 				c.Set("internal_user", user)
 				credential := &CredentialContext{Kind: CredentialKindAPIKey}
 				if resolver, ok := authService.(interface {
@@ -178,6 +182,7 @@ func AuthMiddleware(provider config.Provider, authService services.AuthService) 
 				log.Printf("API key authentication successful: user %s (type: %s)", user.ID(), user.UserType())
 				// Build and store authorization context
 				authzCtx := buildAuthorizationContext(user)
+				applySessionTeamCapability(c, cfg, authzCtx)
 				c.Set("authz_context", authzCtx)
 				attachStoragePrincipal(c, authzCtx)
 				return next(c)
@@ -225,6 +230,66 @@ func AuthMiddleware(provider config.Provider, authService services.AuthService) 
 			return echo.NewHTTPError(http.StatusUnauthorized, "Authentication required")
 		}
 	}
+}
+
+const sessionTeamCapabilityContext = "session-team-capability:v1\x00"
+const sessionControlTokenContext = "session-control-auth:v1\x00"
+
+func applySessionTeamCapability(c echo.Context, cfg *config.Config, authzCtx *AuthorizationContext) {
+	if cfg == nil || authzCtx == nil || authzCtx.User == nil || authzCtx.User.UserType() == entities.UserTypeServiceAccount {
+		return
+	}
+	sessionID := c.Request().Header.Get("X-CCPlant-Session-ID")
+	token := c.Request().Header.Get("X-CCPlant-Session-Control-Token")
+	encodedTeams := c.Request().Header.Get("X-CCPlant-Authorized-Teams")
+	master := cfg.KubernetesSession.ProvisionerToken
+	if sessionID == "" || token == "" || master == "" {
+		return
+	}
+	mac := hmac.New(sha256.New, []byte(master))
+	_, _ = mac.Write([]byte(sessionTeamCapabilityContext))
+	_, _ = mac.Write([]byte(sessionID))
+	_, _ = mac.Write([]byte{0})
+	_, _ = mac.Write([]byte(encodedTeams))
+	expected := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	valid := hmac.Equal([]byte(expected), []byte(token))
+	if !valid && encodedTeams == "" {
+		// Older settings can safely use the session-control token only to clear
+		// ambient team membership. It must never authorize a non-empty team list.
+		legacyMAC := hmac.New(sha256.New, []byte(master))
+		_, _ = legacyMAC.Write([]byte(sessionControlTokenContext))
+		_, _ = legacyMAC.Write([]byte(sessionID))
+		legacyExpected := base64.RawURLEncoding.EncodeToString(legacyMAC.Sum(nil))
+		valid = hmac.Equal([]byte(legacyExpected), []byte(token))
+	}
+	if !valid {
+		return
+	}
+	// A valid session capability replaces the API key's ambient team scope.
+	// Running sessions may only use teams explicitly snapshotted from their
+	// profile when the session was launched.
+	authzCtx.TeamScope.IsAdmin = false
+	authzCtx.TeamScope.Teams = nil
+	authzCtx.TeamScope.TeamPermissions = make(map[string]TeamPermissions)
+	seen := make(map[string]struct{})
+	for _, teamID := range strings.Split(encodedTeams, ",") {
+		teamID = strings.TrimSpace(teamID)
+		if teamID == "" {
+			continue
+		}
+		if _, ok := seen[teamID]; !ok {
+			authzCtx.TeamScope.Teams = append(authzCtx.TeamScope.Teams, teamID)
+			seen[teamID] = struct{}{}
+		}
+		authzCtx.TeamScope.TeamPermissions[teamID] = TeamPermissions{
+			TeamID:    teamID,
+			CanCreate: authzCtx.PersonalScope.CanCreate,
+			CanRead:   authzCtx.PersonalScope.CanRead,
+			CanUpdate: authzCtx.PersonalScope.CanUpdate,
+			CanDelete: authzCtx.PersonalScope.CanDelete,
+		}
+	}
+	authzCtx.User.SetResolvedTeamIDs(authzCtx.TeamScope.Teams)
 }
 
 func authenticateTriggerExecution(c echo.Context, secret string, now time.Time) bool {

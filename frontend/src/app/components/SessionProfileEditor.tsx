@@ -122,6 +122,7 @@ export default function SessionProfileEditor({
   const [systemPrompt, setSystemPrompt] = useState('')
   const [systemPromptMode, setSystemPromptMode] = useState<'override' | 'append'>('override')
   const [policyYaml, setPolicyYaml] = useState('')
+  const [authorizedTeamIds, setAuthorizedTeamIds] = useState('')
   const [githubRepositories, setGitHubRepositories] = useState('')
   const [linkedConnections, setLinkedConnections] = useState<GitHubIdentity[]>([])
   const [connectionId, setConnectionId] = useState('')
@@ -238,6 +239,7 @@ export default function SessionProfileEditor({
       setSystemPrompt(cfg?.system_prompt ?? '')
       setSystemPromptMode(cfg?.system_prompt_mode ?? 'override')
       setPolicyYaml(cfg?.policy_yaml ?? '')
+      setAuthorizedTeamIds((cfg?.authorized_team_ids ?? []).join('\n'))
       setGitHubRepositories((cfg?.github_repositories ?? []).join('\n'))
       setConnectionId(cfg?.params?.connection_id ?? '')
 
@@ -325,6 +327,7 @@ export default function SessionProfileEditor({
       setSystemPrompt('')
       setSystemPromptMode('override')
       setPolicyYaml('')
+      setAuthorizedTeamIds('')
       setAvailableProfiles([])
       setDockerEnabled(false)
       setDockerRegistries([])
@@ -546,8 +549,9 @@ export default function SessionProfileEditor({
       }
       const extraConfig = { ...editingProfile?.config }
       const parsedPiPackages = piPackages.split('\n').map(value => value.trim()).filter(Boolean)
-      for (const key of ['settings_team_id', 'codex_connection', 'claude_connection', 'pi_connection', 'environment', 'tags', 'pool', 'mcp_servers', 'params', 'sandbox_policy_id', 'session_ttl', 'unsynced_file_paths', 'source_session_profile_id', 'secret_ids', 'github_repositories', 'skills', 'pi_packages', 'files', 'repositories', 'command_wrapper_template', 'system_prompt', 'system_prompt_mode', 'session_state', 'policy_yaml'] as const) delete extraConfig[key]
+      for (const key of ['settings_team_id', 'codex_connection', 'claude_connection', 'pi_connection', 'environment', 'tags', 'pool', 'mcp_servers', 'params', 'sandbox_policy_id', 'session_ttl', 'unsynced_file_paths', 'source_session_profile_id', 'secret_ids', 'authorized_team_ids', 'github_repositories', 'skills', 'pi_packages', 'files', 'repositories', 'command_wrapper_template', 'system_prompt', 'system_prompt_mode', 'session_state', 'policy_yaml'] as const) delete extraConfig[key]
       const parsedGitHubRepositories = githubRepositories.split('\n').map(value => value.trim()).filter(Boolean)
+      const parsedAuthorizedTeamIds = authorizedTeamIds.split('\n').map(value => value.trim()).filter(Boolean)
       const config = {
         ...extraConfig,
         ...(settingsTeamId ? { settings_team_id: settingsTeamId } : {}),
@@ -564,6 +568,7 @@ export default function SessionProfileEditor({
         ...(parsedUnsyncedFilePaths.length > 0 ? { unsynced_file_paths: parsedUnsyncedFilePaths } : {}),
         ...(sourceProfileId.trim() ? { source_session_profile_id: sourceProfileId.trim() } : {}),
         ...(selectedSecretIds.length > 0 ? { secret_ids: selectedSecretIds } : {}),
+        ...(parsedAuthorizedTeamIds.length > 0 ? { authorized_team_ids: parsedAuthorizedTeamIds } : {}),
         ...(parsedGitHubRepositories.length > 0 ? { github_repositories: parsedGitHubRepositories } : {}),
         ...(skills.length > 0 ? { skills } : {}),
         ...(parsedPiPackages.length > 0 ? { pi_packages: parsedPiPackages } : {}),
@@ -1244,6 +1249,22 @@ export default function SessionProfileEditor({
                   
             </div>}
             {active.slug === 'runtime' && <div className="space-y-5">
+              {scope !== 'team' && <div>
+                <label htmlFor="session-profile-authorized-teams" className="block text-sm font-medium text-gray-700 dark:text-gray-300">
+                  認可するチーム
+                </label>
+                <textarea
+                  id="session-profile-authorized-teams"
+                  value={authorizedTeamIds}
+                  onChange={e => { setAuthorizedTeamIds(e.target.value); setDirty(true) }}
+                  placeholder={'acme/platform\nacme/infrastructure'}
+                  rows={3}
+                  className="mt-1 w-full rounded-md border border-gray-300 bg-white p-2 font-mono text-xs text-gray-900 focus:outline-none focus:ring-2 focus:ring-blue-500 dark:border-gray-600 dark:bg-gray-800 dark:text-white"
+                />
+                <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                  1行に1チームを指定します。保存時とセッション起動時に現在のチーム所属を検証し、policy.yaml で許可された API 操作に限って参照できます。
+                </p>
+              </div>}
               <div>
                 <label htmlFor="session-profile-policy-yaml" className="block text-sm font-medium text-gray-700 dark:text-gray-300">
                   ccplant policy.yaml

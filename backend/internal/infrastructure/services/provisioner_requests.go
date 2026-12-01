@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -61,11 +62,21 @@ func (m *KubernetesSessionManager) ValidateProvisionerToken(token string) bool {
 }
 
 const sessionControlTokenContext = "session-control-auth:v1\x00"
+const sessionTeamCapabilityContext = "session-team-capability:v1\x00"
 
 func deriveSessionControlToken(masterKey, sessionID string) string {
 	mac := hmac.New(sha256.New, []byte(masterKey))
 	_, _ = mac.Write([]byte(sessionControlTokenContext))
 	_, _ = mac.Write([]byte(sessionID))
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
+func deriveSessionTeamCapability(masterKey, sessionID string, teamIDs []string) string {
+	mac := hmac.New(sha256.New, []byte(masterKey))
+	_, _ = mac.Write([]byte(sessionTeamCapabilityContext))
+	_, _ = mac.Write([]byte(sessionID))
+	_, _ = mac.Write([]byte{0})
+	_, _ = mac.Write([]byte(strings.Join(teamIDs, ",")))
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 

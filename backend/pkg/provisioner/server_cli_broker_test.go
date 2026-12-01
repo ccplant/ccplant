@@ -200,7 +200,9 @@ func TestConfigureCLIBrokerForClaimedStockSessionUsesPublicSessionID(t *testing.
 	server := NewWithSocket("", "")
 	server.ConfigureCLIBroker("https://manager.example", "allocation-id")
 	settings := &sessionsettings.SessionSettings{
-		Session: sessionsettings.SessionMeta{ID: "public-session-id"},
+		Session:                       sessionsettings.SessionMeta{ID: "public-session-id"},
+		AuthorizedTeamIDs:             []string{"acme/platform"},
+		AuthorizedTeamCapabilityToken: "parent-signed-token",
 		Env: map[string]string{
 			"AGENTAPI_KEY":            "personal-key",
 			"AGENTAPI_PROXY_ENDPOINT": "https://parent.example/api/v1",
@@ -217,6 +219,26 @@ func TestConfigureCLIBrokerForClaimedStockSessionUsesPublicSessionID(t *testing.
 	}
 	if server.brokerKey != "personal-key" {
 		t.Fatal("broker key was not captured")
+	}
+	if len(server.brokerAuthorizedTeamIDs) != 1 || server.brokerAuthorizedTeamIDs[0] != "acme/platform" {
+		t.Fatalf("broker authorized teams = %v", server.brokerAuthorizedTeamIDs)
+	}
+	if server.brokerControlToken != "parent-signed-token" {
+		t.Fatalf("broker capability token = %q", server.brokerControlToken)
+	}
+}
+
+func TestCLIBrokerFailsClosedWithoutSignedTeamCapability(t *testing.T) {
+	server := NewWithSocket("", "")
+	server.ConfigureCLIBroker("https://example.invalid", "session-1")
+	server.brokerKey = "personal-key"
+	server.brokerAuthorizedTeamIDs = []string{"acme/platform"}
+
+	rec := httptest.NewRecorder()
+	server.handleCLIBroker(rec, httptest.NewRequest(http.MethodGet, "/schedules?scope=team&team_id=acme/platform", nil))
+
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusServiceUnavailable)
 	}
 }
 

@@ -718,6 +718,9 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 			return sessionProfileResolutionHTTPError(err)
 		}
 		applySessionProfile(&startReq, profile, profileCfg, explicitSandbox, explicitDocker)
+		if !teamIDsSubset(startReq.ProfileAuthorizedTeamIDs, teams) {
+			return echo.NewHTTPError(http.StatusForbidden, "session profile authorizes a team the current user cannot read")
+		}
 	}
 	applySessionTTLDefault(&startReq, sessionTTLDefault, reuseSession)
 	if !dryRun {
@@ -813,6 +816,19 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 		response["context_template_id"] = contextTemplate.ID
 	}
 	return ctx.JSON(http.StatusOK, response)
+}
+
+func teamIDsSubset(requested, available []string) bool {
+	allowed := make(map[string]struct{}, len(available))
+	for _, teamID := range available {
+		allowed[teamID] = struct{}{}
+	}
+	for _, teamID := range requested {
+		if _, ok := allowed[teamID]; !ok {
+			return false
+		}
+	}
+	return true
 }
 
 func withTriggerCredentialPrincipal(ctx context.Context, claims executiontoken.ExecutionClaims, credentialSource string) context.Context {
@@ -3382,6 +3398,7 @@ func applySessionProfile(
 		startReq.ProfileCommandWrapper = cfg.CommandWrapperTemplate()
 		startReq.ProfileSystemPrompt = cfg.SystemPrompt()
 		startReq.ProfilePolicyYAML = cfg.PolicyYAML()
+		startReq.ProfileAuthorizedTeamIDs = cfg.AuthorizedTeamIDs()
 		startReq.ProfileSecretIDs = cfg.SecretIDs()
 		startReq.SettingsTeamID = cfg.SettingsTeamID()
 		if profile.Scope() == entities.ScopeTeam && startReq.Scope != entities.ScopeTeam && startReq.SettingsTeamID == "" {

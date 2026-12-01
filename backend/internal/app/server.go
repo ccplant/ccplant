@@ -1534,9 +1534,10 @@ func (s *Server) createLocalSession(ctx context.Context, route sessionrunnercore
 		CodexAuthMode: codexAuthMode, ClaudeAuthMode: claudeAuthMode, ProfileFiles: startReq.ProfileFiles, ProfileRepositories: startReq.ProfileRepositories,
 		ProfileMCPServers: startReq.ProfileMCPServers, ResolvedSessionProfileID: startReq.ResolvedSessionProfileID,
 		ProfileSkills: startReq.ProfileSkills, ProfileCommandWrapper: startReq.ProfileCommandWrapper,
-		ProfileSystemPrompt: startReq.ProfileSystemPrompt,
-		ProfilePolicyYAML:   startReq.ProfilePolicyYAML,
-		Storages:            startReq.ResolvedStorages,
+		ProfileSystemPrompt:      startReq.ProfileSystemPrompt,
+		ProfilePolicyYAML:        startReq.ProfilePolicyYAML,
+		ProfileAuthorizedTeamIDs: append([]string(nil), startReq.ProfileAuthorizedTeamIDs...),
+		Storages:                 startReq.ResolvedStorages,
 	})
 	if err != nil {
 		return nil, err
@@ -2219,6 +2220,7 @@ func (s *Server) runRequestForStart(sessionID string, startReq entities.StartReq
 		ProfileCommandWrapper:    startReq.ProfileCommandWrapper,
 		ProfileSystemPrompt:      startReq.ProfileSystemPrompt,
 		ProfilePolicyYAML:        startReq.ProfilePolicyYAML,
+		ProfileAuthorizedTeamIDs: append([]string(nil), startReq.ProfileAuthorizedTeamIDs...),
 		ProfileSecretIDs:         append([]string(nil), startReq.ProfileSecretIDs...),
 		SettingsTeamID:           startReq.SettingsTeamID,
 		ResolvedSessionProfileID: startReq.ResolvedSessionProfileID,

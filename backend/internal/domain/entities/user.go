@@ -74,6 +74,19 @@ type User struct {
 	teamsResolved   bool
 }
 
+// Clone returns a request-local copy. Authentication services may cache User
+// pointers, so middleware must clone before applying session-scoped grants.
+func (u *User) Clone() *User {
+	if u == nil {
+		return nil
+	}
+	copy := *u
+	copy.roles = append([]Role(nil), u.roles...)
+	copy.permissions = append([]Permission(nil), u.permissions...)
+	copy.resolvedTeamIDs = append([]string(nil), u.resolvedTeamIDs...)
+	return &copy
+}
+
 // SetResolvedTeamIDs stores canonical ccplant team IDs resolved from external
 // memberships. Calling it with an empty slice intentionally suppresses the
 // legacy organization/team fallback.

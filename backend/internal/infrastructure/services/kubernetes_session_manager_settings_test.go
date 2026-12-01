@@ -34,6 +34,26 @@ type fakeUserFileRepository struct {
 	files map[string][]*entities.UserFile
 }
 
+func TestBuildSessionSettingsSignsAuthorizedTeamsForParentBroker(t *testing.T) {
+	cfg := &config.Config{KubernetesSession: config.KubernetesSessionConfig{
+		Namespace: "test-ns", Image: "test-image:latest", BasePort: 9000,
+		ProvisionerToken: "parent-provisioner-key", PVCEnabled: boolPtrForTest(false),
+	}}
+	manager, err := NewKubernetesSessionManagerWithClient(cfg, false, logger.NewLogger(), fake.NewSimpleClientset(
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "test-ns"}},
+	))
+	require.NoError(t, err)
+	req := &entities.RunServerRequest{
+		UserID: "user-1", Scope: entities.ScopeUser, ProfileAuthorizedTeamIDs: []string{"acme/platform"},
+	}
+	session := NewKubernetesSession("session-1", req, "deploy", "service", "pvc", "test-ns", 9000, nil, nil)
+
+	got := manager.buildSessionSettings(context.Background(), session, req, nil)
+
+	require.Equal(t, []string{"acme/platform"}, got.AuthorizedTeamIDs)
+	require.Equal(t, deriveSessionTeamCapability("parent-provisioner-key", "session-1", []string{"acme/platform"}), got.AuthorizedTeamCapabilityToken)
+}
+
 func TestBuildSessionSettings_DoesNotProjectProfileSecrets(t *testing.T) {
 	settings := entities.NewSettings("user-1")
 	settings.SetSecretSettings([]entities.SecretSetting{{
