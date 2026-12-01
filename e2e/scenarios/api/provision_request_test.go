@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -63,11 +62,11 @@ func TestProvisionRequestStateMachine(t *testing.T) {
 						t.Errorf("cleanup %s returned %d: %v", path, status, err)
 					}
 				}
-				if err := exec.CommandContext(clean, "kubectl", "-n", namespace, "delete", "service", service, "--ignore-not-found", "--wait=false").Run(); err != nil {
+				if err := apitest.KubectlCommand(clean, namespace, "delete", "service", service, "--ignore-not-found", "--wait=false").Run(); err != nil {
 					t.Errorf("cleanup service: %v", err)
 				}
 			})
-			fixture := exec.CommandContext(ctx, "kubectl", "-n", namespace, "create", "-f", "-")
+			fixture := apitest.KubectlCommand(ctx, namespace, "create", "-f", "-")
 			fixture.Stdin = strings.NewReader(fmt.Sprintf(`apiVersion: v1
 kind: Service
 metadata:
@@ -161,7 +160,7 @@ spec:
 			}
 
 			version := func() string {
-				raw, err := exec.CommandContext(ctx, "kubectl", "-n", namespace, "get", "secret",
+				raw, err := apitest.KubectlCommand(ctx, namespace, "get", "secret",
 					"agentapi-provision-request-"+id, "-o", "jsonpath={.metadata.resourceVersion}").Output()
 				if err != nil || len(raw) == 0 {
 					t.Fatalf("read request resourceVersion: %v", err)

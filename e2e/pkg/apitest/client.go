@@ -43,15 +43,22 @@ func FromEnv() (*Client, error) {
 
 // Do never includes response bodies, URLs or credential values in errors.
 func (c *Client) Do(ctx context.Context, method, path string, input, output any, want ...int) error {
-	return c.do(ctx, method, path, "", input, output, want...)
+	return c.do(ctx, method, path, "", input, output, nil, want...)
 }
 
 // DoIdempotent sends a lifecycle mutation with a caller-controlled retry key.
 func (c *Client) DoIdempotent(ctx context.Context, method, path, key string, input, output any, want ...int) error {
-	return c.do(ctx, method, path, key, input, output, want...)
+	return c.do(ctx, method, path, key, input, output, nil, want...)
 }
 
-func (c *Client) do(ctx context.Context, method, path, idempotencyKey string, input, output any, want ...int) error {
+// DoIdempotentAllowlistedMessage includes an API JSON error message only when
+// it exactly matches an explicit non-secret allowlist. This keeps lifecycle
+// validation failures actionable without weakening the default no-body rule.
+func (c *Client) DoIdempotentAllowlistedMessage(ctx context.Context, method, path, key string, input, output any, safeMessages []string, want ...int) error {
+	return c.do(ctx, method, path, key, input, output, safeMessages, want...)
+}
+
+func (c *Client) do(ctx context.Context, method, path, idempotencyKey string, input, output any, safeMessages []string, want ...int) error {
 	var body io.Reader
 	if input != nil {
 		b, err := json.Marshal(input)
@@ -89,6 +96,16 @@ func (c *Client) do(ctx context.Context, method, path, idempotencyKey string, in
 		}
 	}
 	if !ok {
+		var errorBody struct {
+			Message string `json:"message"`
+		}
+		if len(safeMessages) > 0 && json.NewDecoder(io.LimitReader(res.Body, 4096)).Decode(&errorBody) == nil {
+			for _, safe := range safeMessages {
+				if errorBody.Message == safe {
+					return fmt.Errorf("%s returned HTTP %d; expected %v; API message: %s", method, res.StatusCode, want, safe)
+				}
+			}
+		}
 		return fmt.Errorf("%s returned HTTP %d; expected %v", method, res.StatusCode, want)
 	}
 	if output != nil {

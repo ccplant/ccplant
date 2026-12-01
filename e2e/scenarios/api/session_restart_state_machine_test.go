@@ -23,6 +23,22 @@ type restartStatus struct {
 	Error     string `json:"error"`
 }
 
+var restartSafeAPIMessages = []string{
+	"session settings unavailable",
+	"conversation checkpoint storage is required for restart",
+	"conversation resume supports only Claude ACP and Codex ACP",
+	"agent type cannot change when resuming a conversation",
+	"oneshot sessions cannot restart",
+	"repository settings cannot change when resuming a conversation",
+	"model or provider routing cannot change when resuming",
+	"Codex connection or model cannot change when resuming",
+	"Claude connection or model cannot change when resuming",
+}
+
+func restartMutation(ctx context.Context, c *apitest.Client, path, key string, input, output any, want ...int) error {
+	return c.DoIdempotentAllowlistedMessage(ctx, http.MethodPost, path, key, input, output, restartSafeAPIMessages, want...)
+}
+
 func TestSessionRestartStateMachine(t *testing.T) {
 	markerProof := "checkpoint-marker"
 	if assistantMarkerPresent(map[string]any{"messages": []any{map[string]any{"role": "user", "content": markerProof}}}, markerProof) {
@@ -86,12 +102,12 @@ func TestSessionRestartStateMachine(t *testing.T) {
 	var accepted restartStatus
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if err := c.DoIdempotent(ctx, http.MethodPost, path+"/pause", pauseKey, map[string]any{"busy_policy": "wait"}, &accepted, http.StatusAccepted); err != nil {
+	if err := restartMutation(ctx, c, path+"/pause", pauseKey, map[string]any{"busy_policy": "wait"}, &accepted, http.StatusAccepted); err != nil {
 		t.Fatal(err)
 	}
 	paused := waitRestartPhase(t, c, path, pauseKey, "paused", 3*time.Minute)
 	var duplicate restartStatus
-	if err := c.DoIdempotent(ctx, http.MethodPost, path+"/pause", pauseKey, map[string]any{"busy_policy": "wait"}, &duplicate, http.StatusOK); err != nil {
+	if err := restartMutation(ctx, c, path+"/pause", pauseKey, map[string]any{"busy_policy": "wait"}, &duplicate, http.StatusOK); err != nil {
 		t.Fatal(err)
 	}
 	if duplicate.Revision != paused.Revision {
@@ -99,41 +115,41 @@ func TestSessionRestartStateMachine(t *testing.T) {
 	}
 
 	restartKey := tag + "-restart"
-	if err := c.DoIdempotent(ctx, http.MethodPost, path+"/restart", restartKey, map[string]any{"reload_settings": false, "busy_policy": "wait", "revision": paused.Revision}, &accepted, http.StatusAccepted); err != nil {
+	if err := restartMutation(ctx, c, path+"/restart", restartKey, map[string]any{"reload_settings": false, "busy_policy": "wait", "revision": paused.Revision}, &accepted, http.StatusAccepted); err != nil {
 		t.Fatal(err)
 	}
 	var joined restartStatus
-	if err := c.DoIdempotent(ctx, http.MethodPost, path+"/restart", restartKey, map[string]any{"reload_settings": false, "busy_policy": "wait", "revision": paused.Revision}, &joined, http.StatusOK, http.StatusAccepted); err != nil {
+	if err := restartMutation(ctx, c, path+"/restart", restartKey, map[string]any{"reload_settings": false, "busy_policy": "wait", "revision": paused.Revision}, &joined, http.StatusOK, http.StatusAccepted); err != nil {
 		t.Fatal(err)
 	}
 	if joined.RequestID != restartKey || joined.Revision != paused.Revision+1 {
 		t.Fatalf("same-owner retry did not join generation: accepted=%+v joined=%+v", accepted, joined)
 	}
-	if err := c.DoIdempotent(ctx, http.MethodPost, path+"/restart", restartKey, map[string]any{"reload_settings": true, "busy_policy": "wait", "revision": paused.Revision}, nil, http.StatusConflict); err != nil {
+	if err := restartMutation(ctx, c, path+"/restart", restartKey, map[string]any{"reload_settings": true, "busy_policy": "wait", "revision": paused.Revision}, nil, http.StatusConflict); err != nil {
 		t.Fatalf("same owner with changed settings did not hit idempotency fence: %v", err)
 	}
 	cancelled, cancelRequest := context.WithCancel(context.Background())
 	cancelRequest()
-	if err := c.DoIdempotent(cancelled, http.MethodPost, path+"/restart", tag+"-cancelled", map[string]any{"reload_settings": false}, nil, http.StatusConflict); err == nil {
+	if err := restartMutation(cancelled, c, path+"/restart", tag+"-cancelled", map[string]any{"reload_settings": false}, nil, http.StatusConflict); err == nil {
 		t.Fatal("cancelled competing restart unexpectedly completed")
 	}
 	timedOut, timeoutRequest := context.WithTimeout(context.Background(), time.Nanosecond)
 	defer timeoutRequest()
 	<-timedOut.Done()
-	if err := c.DoIdempotent(timedOut, http.MethodPost, path+"/restart", tag+"-timeout", map[string]any{"reload_settings": false}, nil, http.StatusConflict); err == nil {
+	if err := restartMutation(timedOut, c, path+"/restart", tag+"-timeout", map[string]any{"reload_settings": false}, nil, http.StatusConflict); err == nil {
 		t.Fatal("timed-out competing restart unexpectedly completed")
 	}
-	if err := c.DoIdempotent(ctx, http.MethodPost, path+"/restart", tag+"-competing", map[string]any{"reload_settings": false}, nil, http.StatusConflict); err != nil {
+	if err := restartMutation(ctx, c, path+"/restart", tag+"-competing", map[string]any{"reload_settings": false}, nil, http.StatusConflict); err != nil {
 		t.Fatal(err)
 	}
 	ready := waitRestartPhase(t, c, path, restartKey, "ready", 4*time.Minute)
 	if ready.Revision != paused.Revision+1 {
 		t.Fatalf("restart revision=%d, want %d", ready.Revision, paused.Revision+1)
 	}
-	if err := c.DoIdempotent(ctx, http.MethodPost, path+"/restart", restartKey, map[string]any{"reload_settings": false, "busy_policy": "wait", "revision": paused.Revision}, nil, http.StatusPreconditionFailed); err != nil {
+	if err := restartMutation(ctx, c, path+"/restart", restartKey, map[string]any{"reload_settings": false, "busy_policy": "wait", "revision": paused.Revision}, nil, http.StatusPreconditionFailed); err != nil {
 		t.Fatalf("completed same-owner stale retry did not hit revision fence: %v", err)
 	}
-	if err := c.DoIdempotent(ctx, http.MethodPost, path+"/restart", tag+"-stale-owner", map[string]any{"reload_settings": false, "busy_policy": "wait", "revision": paused.Revision}, nil, http.StatusPreconditionFailed); err != nil {
+	if err := restartMutation(ctx, c, path+"/restart", tag+"-stale-owner", map[string]any{"reload_settings": false, "busy_policy": "wait", "revision": paused.Revision}, nil, http.StatusPreconditionFailed); err != nil {
 		t.Fatalf("different-owner stale retry did not hit revision fence: %v", err)
 	}
 	waitForSessionStatus(t, c, tag, created.SessionID, 2*time.Minute, "active", "running")

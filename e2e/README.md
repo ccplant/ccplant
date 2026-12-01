@@ -120,7 +120,20 @@ CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成�
 
 `api.session.restart-state-machine` はKubernetes Session Manager上の実セッションで、manual pauseがcheckpoint完了後に`paused`となること、同じIdempotency-Keyの再送がrevisionを進めないこと、restart中の別ownerを拒否すること、settings applyとconversation resume完了後だけ`ready`となることを検証します。previewでは `E2E_PARAM_POOL` にPR専用pool、`E2E_PARAM_LIVE_SESSION=true` を指定してください。メッセージは送信せず、専用sessionは成功・失敗にかかわらず削除します。
 
-`api.session.restart-coordination` は XSM-08 専用シナリオです。同じ PR preview と同じ digest の Kubernetes Session Manager / provisioner に対し、checkpoint後のpauseとconfiguration revision/idempotency fence、suspend/resume/deleteの終端性、provision requestのowner/generation/stale completion、provisioner restart ID/readiness/exit retryを一つのcatalog runで合成します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、private manager API/token、namespace、provisioner master token、digest付き`E2E_PROVISIONER_IMAGE`が必要です。会話メッセージは送信せず、各subtestが固有fixtureを成功・失敗時ともcleanupします。
+`api.session.restart-coordination` は XSM-08 専用シナリオです。同じ PR preview と同じ digest の Kubernetes Session Manager / provisioner に対し、checkpoint後のpauseとconfiguration revision/idempotency fence、suspend/resume/deleteの終端性、provision requestのowner/generation/stale completion、provisioner restart ID/readiness/exit retryを一つのcatalog runで合成します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、private manager API/token、namespace、provisioner master token、digest付き`E2E_PROVISIONER_IMAGE`が必要です。さらに catalog parameter `session_manager_persistence_backend=volume`（直接実行時は `E2E_PARAM_SESSION_MANAGER_PERSISTENCE_BACKEND=volume`）を指定し、実際のDeploymentにも同じbackendが設定されていることを開始前に検証します。remote clusterでは `E2E_KUBECTL=/path/to/kubectl-wrapper` を指定できます（shell引数を含めず、実行可能ファイル1個を指定）。restart subtestはcheckpointの前提としてagentへmarker応答を依頼し、永続化されたassistant応答を確認してからpauseします。各subtestは固有fixtureを成功・失敗時ともcleanupします。
+
+canonical PR preview の Session Manager は、workspace PVCとconversation checkpoint backendの両方を明示してinstallします。
+
+```bash
+ccplant session-manager install \
+  --upstream "https://ccplant-pr-<PR>.example/api/v1" \
+  --namespace "ccplant-pr-<PR>" \
+  --release "xsm-08-pr-<PR>" \
+  --pool "xsm-08-pr-<PR>" \
+  --persistence \
+  --persistence-backend=volume \
+  --registration-token-file /path/to/token
+```
 
 `api.session.context-template-state-machine` はKubernetes Session Manager上の実ACPセッションをsnapshot化し、templateが`ready`になった時点でsource routeが`templated`であることと、同じsnapshotから新しいsessionへ会話履歴を復元できることを確認します。previewでは `E2E_PARAM_POOL` にPR専用の永続化対応pool、`E2E_PARAM_LIVE_SESSION=true` を指定してください。`E2E_PARAM_AGENT_TYPE` の既定値は `codex-acp` です。課金されるチャットを1回送信し、source session、復元session、context templateは成功・失敗にかかわらず削除を試みます。
 

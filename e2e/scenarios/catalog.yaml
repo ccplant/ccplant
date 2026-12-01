@@ -244,6 +244,7 @@ scenarios:
       live_session: true
       pool: ""
       agent_type: codex-acp
+      session_manager_persistence_backend: volume
   - id: api.session.context-template-state-machine
     category: session
     description: snapshot完了後だけcontext templateをready公開し、sourceをtemplated化して新sessionへ復元する
