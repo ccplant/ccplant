@@ -27,7 +27,11 @@ type scheduleState struct {
 	History        []scheduleExecution `json:"execution_history"`
 }
 
-func TestScheduleStateMachine(t *testing.T) {
+// TestScheduledSessionAdmission is the XSM-05 live boundary: a persisted,
+// already-due one-shot is fenced while paused, admitted exactly once by the
+// cron worker after resume, reaches a real SM-04 runtime, and remains terminal
+// under later manual and edit attempts.
+func TestScheduledSessionAdmission(t *testing.T) {
 	if os.Getenv("E2E_PARAM_LIVE_SESSION") != "true" {
 		t.Skip("set E2E_PARAM_LIVE_SESSION=true to allow the scheduled session")
 	}

@@ -328,12 +328,12 @@ scenarios:
     package: ./scenarios/api
     test: TestScheduleLifecycle
     timeout: 3m
-  - id: api.integration.schedule-state-machine
+  - id: api.integration.scheduled-session-admission
     category: integration
-    description: 期限到来済みでも停止中は発火せず、再開後に one-shot が一度だけ完了して再実行を拒否する
+    description: XSM-05として停止中の期限到来、cron admission、実session起動、one-shot終端とmanual再実行拒否を検証する
     kind: go-test
     package: ./scenarios/api
-    test: TestScheduleStateMachine
+    test: TestScheduledSessionAdmission
     timeout: 10m
     capabilities: [external-session-manager]
     parameters:
