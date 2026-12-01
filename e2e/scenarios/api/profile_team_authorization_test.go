@@ -39,6 +39,30 @@ func TestProfileTeamAuthorization(t *testing.T) {
 	}
 	teamID := user.Teams[0]
 
+	// Run the boundary checks as a deliberately non-admin personal token. The
+	// preview's GitHub QA identity is an administrator and is allowed to cross
+	// team boundaries by design, which would make the negative assertion moot.
+	admin := c
+	var issued tokenStateCreateResponse
+	request(t, admin, http.MethodPost, "/api-tokens", map[string]any{
+		"name": name + "-principal", "scope": "personal",
+		"permissions": []string{"session:create", "session:read", "session:update", "session:delete"},
+		"expires_at":  time.Now().Add(15 * time.Minute).UTC().Format(time.RFC3339),
+	}, &issued, http.StatusCreated)
+	if issued.Token.ID == "" || issued.PlaintextToken == "" {
+		t.Fatal("personal QA token response omitted id or one-time credential")
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		_ = admin.Do(ctx, http.MethodDelete, "/api-tokens/"+url.PathEscape(issued.Token.ID), nil, nil,
+			http.StatusNoContent, http.StatusNotFound)
+	})
+	t.Setenv("E2E_AUTH_TYPE", "api-key")
+	t.Setenv("E2E_AUTH_VALUE", issued.PlaintextToken)
+	c = client(t)
+	issued.PlaintextToken = ""
+
 	// A profile may never mint access to a team its owner cannot currently read.
 	request(t, c, http.MethodPost, "/session-profiles", map[string]any{
 		"name": name + "-invalid", "scope": "user", "is_default": false,
