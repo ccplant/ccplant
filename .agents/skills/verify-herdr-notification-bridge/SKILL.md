@@ -42,6 +42,6 @@ temporarily change `child.Turn <= notified[child.Terminal]` to `<` in
 `herdrCompletionMessages`; the focused Go suite must fail before restoring the
 guard.
 
-Last synchronized against implementation commit `43fdac2c45ec2a997748210bf8202bd5e4389b18`.
+Last synchronized against implementation commit `9df19d43f9e6e793e8b35ff1f2d88db35c2b4156`.
 Move this marker only after comparing the model transitions with the covered
 functions and rerunning the complete verifier.
