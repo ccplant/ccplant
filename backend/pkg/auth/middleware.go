@@ -242,7 +242,7 @@ func applySessionTeamCapability(c echo.Context, cfg *config.Config, authzCtx *Au
 	token := c.Request().Header.Get("X-CCPlant-Session-Control-Token")
 	encodedTeams := c.Request().Header.Get("X-CCPlant-Authorized-Teams")
 	master := cfg.KubernetesSession.ProvisionerToken
-	if sessionID == "" || token == "" || encodedTeams == "" || master == "" {
+	if sessionID == "" || token == "" || master == "" {
 		return
 	}
 	mac := hmac.New(sha256.New, []byte(master))
@@ -252,10 +252,13 @@ func applySessionTeamCapability(c echo.Context, cfg *config.Config, authzCtx *Au
 	if !hmac.Equal([]byte(expected), []byte(token)) {
 		return
 	}
-	seen := make(map[string]struct{}, len(authzCtx.TeamScope.Teams))
-	for _, teamID := range authzCtx.TeamScope.Teams {
-		seen[teamID] = struct{}{}
-	}
+	// A valid session capability replaces the API key's ambient team scope.
+	// Running sessions may only use teams explicitly snapshotted from their
+	// profile when the session was launched.
+	authzCtx.TeamScope.IsAdmin = false
+	authzCtx.TeamScope.Teams = nil
+	authzCtx.TeamScope.TeamPermissions = make(map[string]TeamPermissions)
+	seen := make(map[string]struct{})
 	for _, teamID := range strings.Split(encodedTeams, ",") {
 		teamID = strings.TrimSpace(teamID)
 		if teamID == "" {

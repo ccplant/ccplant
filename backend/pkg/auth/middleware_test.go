@@ -22,21 +22,23 @@ func TestApplySessionTeamCapabilityRequiresValidSessionToken(t *testing.T) {
 	token := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 
 	for _, tt := range []struct {
-		name, token string
-		wantTeams   []string
+		name, token, encodedTeams string
+		wantTeams                 []string
 	}{
-		{name: "valid", token: token, wantTeams: []string{"acme/platform"}},
-		{name: "invalid", token: "invalid"},
+		{name: "valid", token: token, encodedTeams: "acme/platform", wantTeams: []string{"acme/platform"}},
+		{name: "valid empty capability clears ambient membership", token: token},
+		{name: "invalid capability preserves ambient membership", token: "invalid", encodedTeams: "acme/platform", wantTeams: []string{"ambient/team"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			e := echo.New()
 			req := httptest.NewRequest("GET", "/schedules?scope=team&team_id=acme/platform", nil)
 			req.Header.Set("X-CCPlant-Session-ID", sessionID)
 			req.Header.Set("X-CCPlant-Session-Control-Token", tt.token)
-			req.Header.Set("X-CCPlant-Authorized-Teams", "acme/platform")
+			req.Header.Set("X-CCPlant-Authorized-Teams", tt.encodedTeams)
 			ctx := e.NewContext(req, httptest.NewRecorder())
 			user := entities.NewUser("user-1", entities.UserTypeRegular, "user-1")
 			user.AddPermission(entities.PermissionSessionRead)
+			user.SetResolvedTeamIDs([]string{"ambient/team"})
 			authz := buildAuthorizationContext(user)
 			applySessionTeamCapability(ctx, &config.Config{KubernetesSession: config.KubernetesSessionConfig{ProvisionerToken: master}}, authz)
 			if len(authz.TeamScope.Teams) != len(tt.wantTeams) {

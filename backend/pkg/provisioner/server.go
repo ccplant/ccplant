@@ -435,7 +435,7 @@ func (s *Server) handleCLIBroker(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	upstream.Header.Set("Authorization", "Bearer "+apiKey)
-	if len(authorizedTeamIDs) > 0 && controlToken != "" {
+	if controlToken != "" {
 		upstream.Header.Set("X-CCPlant-Session-ID", sessionID)
 		upstream.Header.Set("X-CCPlant-Session-Control-Token", controlToken)
 		upstream.Header.Set("X-CCPlant-Authorized-Teams", strings.Join(authorizedTeamIDs, ","))
