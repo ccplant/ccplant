@@ -88,6 +88,8 @@ CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成�
 
 `api.session.allocation-request-handoff` は XSM-02 専用シナリオです。公開要求を PR 専用 pool へ投入し、SM-01 runner claim を経て同じ公開 ID の runtime が active/running へ収束することと、検索結果に target が一件だけ現れることを確認します。`E2E_PARAM_LIVE_SESSION=true` と `E2E_PARAM_POOL` が必須で、作成した session は失敗時も削除します。
 
+`api.session.runner-allocation-coordination` は XSM-01 専用です。`E2E_PARAM_LIVE_SESSION=true` と preview 専用の `E2E_PARAM_POOL` を指定して実 session を開始し、admin runner inventory 上で同じ session を所有する runner が常に高々1台で、allocation と runner がともに `running` へ収束すること、session 削除後に ownership 関連が消えることを確認します。失敗時も作成した session を cleanup します。
+
 `api.session.provision-request-state-machine` は PR 専用 Kubernetes Session Manager に対し、実際の pull API で競合 claim、別所有者と旧 request ID の拒否、ready/error のセッション反映、重複報告の無変更、ready からの条件付き再キューを検証します。単一 replica への port-forward を `E2E_SESSION_MANAGER_API_URL` に、private API 用 Bearer token を `E2E_SESSION_MANAGER_API_TOKEN` に設定してください。`E2E_SESSION_MANAGER_NAMESPACE` と、同じ manager の provisioner master token を `E2E_SESSION_MANAGER_PROVISIONER_TOKEN` に環境変数で渡します。kubectl の現在の context には、その専用 namespace に限り Service の作成・削除と Secret の読み取りが必要です。シナリオは workload や agent を起動せず、一意な Service と allocation/request を作成して cleanup します。
 
 `api.session.secret-state-machine`はFly開発pool上に一時profileとセッションを作成し、ランダムなテスト値を登録して、`pending -> consumed -> authorized -> consumed`を実際のUnix socket経由で検証します。各認可の直後に2回目の取得が拒否されることも確認します。値そのものはログへ出力せず、課金されるチャットも送信しません。コマンドから実行する場合は実セッション起動を許可する`E2E_PARAM_LIVE_SESSION=true`を指定してください。`E2E_PARAM_POOL`の既定値は`fly-dev`、`E2E_PARAM_AGENT_TYPE`の既定値は`codex-acp`です。作成したセッションとprofileは成功・失敗にかかわらず削除を試みます。

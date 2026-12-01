@@ -186,6 +186,61 @@ func TestKVStoreClaimIsAtomicAndFenced(t *testing.T) {
 	require.Equal(t, core.AllocationClaimed, acked.Status)
 }
 
+type failRunnerUpdateOnceStore struct {
+	kvstore.Store
+	mu        sync.Mutex
+	runnerKey string
+	armed     bool
+}
+
+func (s *failRunnerUpdateOnceStore) Update(ctx context.Context, record kvstore.Record) (kvstore.Record, error) {
+	s.mu.Lock()
+	if s.armed && record.Key == s.runnerKey {
+		s.armed = false
+		s.mu.Unlock()
+		return kvstore.Record{}, errors.New("injected runner update failure")
+	}
+	s.mu.Unlock()
+	return s.Store.Update(ctx, record)
+}
+
+func TestAcknowledgeRetryRepairsRunnerAfterAllocationCommit(t *testing.T) {
+	ctx := context.Background()
+	backend := &failRunnerUpdateOnceStore{
+		Store:     &versionedMemoryStore{records: make(map[string]kvstore.Record)},
+		runnerKey: runnerName("runner-a"),
+	}
+	store := NewStore(backend, "test")
+	require.NoError(t, store.CreateRunner(ctx, &core.Runner{ID: "runner-a", ManagerID: "manager-a", Pool: "linux"}))
+	require.NoError(t, store.Enqueue(ctx, &core.Allocation{SessionID: "session-a", Pool: "linux"}))
+	allocation, found, err := store.ClaimNext(ctx, "linux", "runner-a", time.Minute)
+	require.NoError(t, err)
+	require.True(t, found)
+
+	backend.mu.Lock()
+	backend.armed = true
+	backend.mu.Unlock()
+	_, err = store.Acknowledge(ctx, allocation.SessionID, allocation.RunnerID, allocation.LeaseID)
+	require.ErrorContains(t, err, "injected runner update failure")
+	committed, err := store.GetAllocation(ctx, allocation.SessionID)
+	require.NoError(t, err)
+	require.Equal(t, core.AllocationClaimed, committed.Status)
+	runner, err := store.GetRunner(ctx, allocation.RunnerID)
+	require.NoError(t, err)
+	require.Equal(t, core.RunnerClaiming, runner.Status)
+
+	repaired, err := store.Acknowledge(ctx, allocation.SessionID, allocation.RunnerID, allocation.LeaseID)
+	require.NoError(t, err)
+	require.Equal(t, core.AllocationClaimed, repaired.Status)
+	runner, err = store.GetRunner(ctx, allocation.RunnerID)
+	require.NoError(t, err)
+	require.Equal(t, core.RunnerRunning, runner.Status)
+	_, err = store.Acknowledge(ctx, allocation.SessionID, "stale-runner", allocation.LeaseID)
+	require.ErrorIs(t, err, core.ErrConflict)
+	_, err = store.Acknowledge(ctx, allocation.SessionID, allocation.RunnerID, "stale-lease")
+	require.ErrorIs(t, err, core.ErrConflict)
+}
+
 func TestKVStoreExpiredLeaseCanBeReclaimed(t *testing.T) {
 	ctx := context.Background()
 	store := newVersionedTestStore(t)

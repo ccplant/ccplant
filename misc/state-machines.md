@@ -391,7 +391,7 @@
 
 | ID | 名前 | 対象 | 状況 |
 | --- | --- | --- | --- |
-| XSM-01 | Runner Allocation Coordination | `SM-01 allocation`、`SM-02 runner` | 未着手 |
+| XSM-01 | Runner Allocation Coordination | `SM-01 allocation`、`SM-02 runner` | 実装済み (`verification/runner_allocation_coordination`) |
 | XSM-02 | Allocation Request Handoff | `SM-03 allocation request`、`SM-01 session runner allocation` | 実装済み (`verification/allocation_request_handoff`) |
 | XSM-03 | Session Route Convergence | `SM-04 session`、`SM-05 route` | 未着手 |
 | XSM-04 | Provisioning Lifecycle Coordination | `SM-04 session`、`SM-06 provision request`、`SM-07 provisioner` | 未着手 |
@@ -410,6 +410,17 @@
 - 専用E2E: `api.session.allocation-request-handoff`。PR専用poolへの公開要求がrunner claimを経て同じ公開IDのactive runtime一件へ収束することを観測し、作成sessionをcleanupする。
 
 特に session 状態は、KubernetesSession、Redis、replica 間通知、route、SSE に複製される。個々の遷移だけでなく、timestamp 順序と最終収束を別のモデルとして扱う必要がある。
+
+### XSM-01: Runner Allocation Coordination
+
+- 状態と実装境界: allocation の `pending -> leased -> claimed -> running` と runner の `idle -> claiming -> running` を合成した。`ClaimNext` の runner CAS、allocation CAS、失敗時 rollback、および `transitionLease` の allocation CAS と runner CAS は別々の永続書き込みとしてモデル化した。retire は `idle -> draining` の tombstone、missing inventory recovery は `claimed -> pending` と generation 更新として扱う。
+- event / guard: claim は pool/capability/manager authorization と runner `idle` CAS、acknowledge は同じ runner ID・lease ID・未期限 lease、runtime start は current generation、missing recovery は manager ownership・runner 不在・lease expiry・`claimed`・captured generation、retire は manager ownership と `idle` を要求する。
+- ownership / generation / lease: active allocation は必ず runner owner と lease identity を持ち、同じ runner は runner CAS により一件だけを reserve する。lease reclaim、fail、missing recovery は generation を進め、遅延 recovery と旧 runtime を拒否する。draining runner は ownership を取得しない。
+- failure / recovery: claim の allocation 書き込み前失敗は deferred rollback で runner を `idle` へ戻す。acknowledge は allocation commit 後に runner CAS が失敗し得るため、同一 `(runner, lease)` の再送が `claimed` / `running` allocation から runner を `running` へ修復する。missing runner の未開始 allocation は generation-fenced requeue で別 runner に引き継ぐ。
+- 形式検証: `verification/runner_allocation_coordination/verify.sh`。runner 2台、lease 2個、最大3世代について 1245 generated / 673 distinct states、深さ17を検査し、owner/lease整合、draining非所有、ack gapの再試行可能性、stale lease拒否、recovery generation fenceを確認した。
+- 変異検査: acknowledge retry repair除去、lease guard除去、recovery generation guard除去の3変異を、それぞれ `AckCommitIsRetryable`、`StaleAckRejected`、`RecoveryIsGenerationFenced` が検出する。SM-02 の既存検証は runner status CAS 除去も concrete race test で検出する。
+- product bug / 回帰: allocation の `leased -> claimed` CAS 後に runner の `claiming -> running` 更新が失敗すると、再送 acknowledge が conflict となり、開始不能な allocation と runner が残っていた。同一owner/leaseに限定した冪等修復を追加し、注入した runner update failure 後の再送、stale runner、stale leaseを unit test で検査する。
+- 専用 E2E: `api.session.runner-allocation-coordination`。preview pool で実 session を開始し、admin inventory から owner が常に高々1、allocation/runner が単一の `running` ownerへ収束し、session削除後に関連が消えることを観測する。
 
 ## 調査上の注意
 

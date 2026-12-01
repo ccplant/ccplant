@@ -853,8 +853,14 @@ func (s *Store) transitionLease(ctx context.Context, sessionID, runnerID, leaseI
 		if err != nil {
 			return nil, err
 		}
-		if status == core.AllocationClaimed && allocation.RunnerID == runnerID && allocation.LeaseID == leaseID && allocation.Status == core.AllocationRunning {
-			_ = s.changeRunnerStatus(ctx, runnerID, core.RunnerClaiming, core.RunnerRunning)
+		if status == core.AllocationClaimed && allocation.RunnerID == runnerID && allocation.LeaseID == leaseID &&
+			(allocation.Status == core.AllocationClaimed || allocation.Status == core.AllocationRunning) {
+			// The allocation CAS and runner CAS are separate writes. If the first
+			// acknowledge committed the allocation but the runner update failed,
+			// accept the same fenced request again and finish the runner transition.
+			if err := s.changeRunnerStatusOrAlready(ctx, runnerID, core.RunnerClaiming, core.RunnerRunning); err != nil {
+				return nil, err
+			}
 			return &allocation, nil
 		}
 		if allocation.RunnerID != runnerID || allocation.LeaseID != leaseID || allocation.Status != core.AllocationLeased {
@@ -891,7 +897,7 @@ func (s *Store) transitionLease(ctx context.Context, sessionID, runnerID, leaseI
 		if status == core.AllocationPending {
 			target = core.RunnerIdle
 		}
-		if err := s.changeRunnerStatus(ctx, runnerID, core.RunnerClaiming, target); err != nil {
+		if err := s.changeRunnerStatusOrAlready(ctx, runnerID, core.RunnerClaiming, target); err != nil {
 			return nil, err
 		}
 		return &allocation, nil
