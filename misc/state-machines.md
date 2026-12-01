@@ -45,6 +45,7 @@
 | SM-23 | Herdr RPC broker | 接続、pending ID 所有権、応答、cancel、切断 | P1 | 実装済み (`verification/herdr_rpc_broker`) |
 | SM-24 | Session restart/checkpoint/apply | `waiting_idle`, `pausing`, `process_paused`, `restarting`, `resuming`, `ready`, `paused`, `failed` | P0 | 実装済み（[形式検証](../verification/session_restart)、変異検査、専用E2E） |
 | SM-25 | Resource ownership transfer | `source ownership`, `transfer in-flight`, `target ownership` | P0 | 実装済み（[形式検証](../verification/resource_transfer)、変異検査、専用E2E） |
+| SM-26 | Herdr child completion notification bridge | `startup`, `working`, `done/idle`, `blocked/error`, explicit report, fallback notified | P1 | 実装済み（[形式検証](../verification/herdr_notification_bridge)、5変異、専用統合テスト） |
 
 ## SM-01: Session runner allocation
 
@@ -386,6 +387,16 @@
 - 形式検証: `verification/resource_transfer/verify.sh`。正常系23 states / 12 distinct states、7不変条件。stale owner guard、認可guard、dry-run guard、commit loss、duplicate、secret lossの6変異を検出する。
 - 製品回帰/E2E: use case race testとrepository integration testが並行transfer、delete/create ABA、write-only Slack token保持を検査する。専用E2E `api.integration.resource-transfer-state-machine` はlive APIでdry-run無変更、userからteamへのcommit、read response非公開を観測する。
 - 修正した不具合: 従来の `Get -> Update` はUpdate内部で最新resourceVersionを再取得して古いentity全体を保存したため、並行transferのlost updateとdelete/create replacement上書きを許した。期待ownership付きCASへ置換した。
+
+## SM-26: Herdr child completion notification bridge
+
+- 実装: `backend/pkg/provisioner/herdr_notifications.go` の `RunHerdrNotificationBridge`、`watchHerdrChildCompletions`、`herdrCompletionMessages`。
+- 状態・event: 子terminalは起動時 `turn=0` からtaskの `working` を経て `done/idle`、または `blocked/error/exit` へ進む。bridgeは `hc wait --children any` が返す未読newsだけを処理し、正常完了をACP promptへ変換する。
+- guard: `turn > 0`、`ended=true`、statusが`done/idle`、同一terminalで過去通知turnより新しいことをすべて要求する。`blocked/error/exit`はHerdr Coreの既存parent noteに任せる。子が同じturnで明示的に`hc send`した場合、Herdr Coreがnewsを既読化するためfallbackは返らない。
+- 失敗・回復: `hc wait`の一時失敗と不正JSONはbridgeを終了させず、1秒backoff後に再試行する。子がない即時応答もbackoffしbusy loopを防ぐ。bridge再起動後もHerdr Core側の既読newsは再配送されない。
+- 不変条件: 起動時idleを通知しない、workingを経てsettleしたturnだけ通知する、明示報告済みturnをfallback通知しない、blocked/errorを正常完了通知しない、同一turnを高々一回だけ通知する。
+- 形式検証: `verification/herdr_notification_bridge/verify.sh`。2 turn、`done/idle/blocked/error`、明示報告の全順序について正常モデル73 distinct states（157 generated、深さ7）を検査し、startup guard、status guard、working gate、explicit-report suppression、dedupeを壊す5変異を検出する。
+- 製品回帰: fake `hc wait`とUnix socket ACP serverを使う専用統合テストで、未報告の正常完了が親promptへ届き、起動時idle・blocked・重複turnが届かないことを検査する。
 
 ## 横断的に検証すべき関係
 
