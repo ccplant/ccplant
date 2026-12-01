@@ -105,6 +105,12 @@ func (m *KubernetesSessionManager) setRestartPhase(ctx context.Context, ks *Kube
 	if err != nil {
 		return err
 	}
+	if owner := svc.Annotations[sessionSuspendOwnerAnnotation]; owner != "" {
+		expiresAt, parseErr := time.Parse(time.RFC3339Nano, svc.Annotations[sessionSuspendOwnerExpiresAtAnnotation])
+		if parseErr == nil && expiresAt.After(time.Now()) {
+			return fmt.Errorf("session suspend is in progress")
+		}
+	}
 	if svc.Annotations == nil {
 		svc.Annotations = map[string]string{}
 	}

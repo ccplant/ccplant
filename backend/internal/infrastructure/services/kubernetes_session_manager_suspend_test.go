@@ -166,11 +166,11 @@ func TestAcquireSessionSuspendOwnershipIsExclusiveAndCanBeTakenOverAfterExpiry(t
 	managerB.client = managerA.client
 	managerB.podID = "manager-b"
 
-	_, claimA, acquired, err := managerA.acquireSessionSuspendOwnership(context.Background(), service.Name)
+	_, claimA, acquired, err := managerA.acquireSessionSuspendOwnership(context.Background(), service.Name, false)
 	if err != nil || !acquired || claimA == "" {
 		t.Fatalf("manager A failed to acquire ownership: acquired=%v claim=%q err=%v", acquired, claimA, err)
 	}
-	if _, _, acquired, err = managerB.acquireSessionSuspendOwnership(context.Background(), service.Name); err != nil || acquired {
+	if _, _, acquired, err = managerB.acquireSessionSuspendOwnership(context.Background(), service.Name, false); err != nil || acquired {
 		t.Fatalf("manager B acquired live ownership: acquired=%v err=%v", acquired, err)
 	}
 
@@ -182,10 +182,52 @@ func TestAcquireSessionSuspendOwnershipIsExclusiveAndCanBeTakenOverAfterExpiry(t
 	if _, err := managerA.client.CoreV1().Services("test-ns").Update(context.Background(), stored, metav1.UpdateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	_, claimB, acquired, err := managerB.acquireSessionSuspendOwnership(context.Background(), service.Name)
+	_, claimB, acquired, err := managerB.acquireSessionSuspendOwnership(context.Background(), service.Name, false)
 	if err != nil || !acquired || claimB == "" || claimB == claimA {
 		t.Fatalf("manager B failed to take over expired ownership: acquired=%v claim=%q err=%v", acquired, claimB, err)
 	}
+}
+
+func TestRestartAndSuspendOwnershipAreMutuallyExclusive(t *testing.T) {
+	t.Run("restart hold fences ordinary suspend", func(t *testing.T) {
+		service := &corev1.Service{ObjectMeta: metav1.ObjectMeta{
+			Name: "agentapi-session-session-1-svc", Namespace: "test-ns",
+			Annotations: map[string]string{restartHoldAnnotation: "true", restartRequestAnnotation: "restart-1", restartPhaseAnnotation: "pausing"},
+		}}
+		manager := newSuspendTestManager(t, service)
+		if _, _, acquired, err := manager.acquireSessionSuspendOwnership(context.Background(), service.Name, false); err != errSessionRestartInProgress || acquired {
+			t.Fatalf("ordinary suspend crossed restart hold: acquired=%v err=%v", acquired, err)
+		}
+		stored, err := manager.client.CoreV1().Services("test-ns").Get(context.Background(), service.Name, metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if stored.Annotations[sessionSuspendOwnerAnnotation] != "" {
+			t.Fatalf("rejected suspend persisted an owner: %#v", stored.Annotations)
+		}
+	})
+
+	t.Run("suspend owner fences restart", func(t *testing.T) {
+		service := &corev1.Service{ObjectMeta: metav1.ObjectMeta{
+			Name: "agentapi-session-session-1-svc", Namespace: "test-ns",
+			Annotations: map[string]string{
+				sessionSuspendOwnerAnnotation:          "manager-a/claim",
+				sessionSuspendOwnerExpiresAtAnnotation: time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano),
+			},
+		}}
+		manager := newSuspendTestManager(t, service)
+		session := NewKubernetesSession("session-1", &entities.RunServerRequest{}, "agentapi-session-session-1", service.Name, "", "test-ns", 9000, nil, nil)
+		if err := manager.setRestartPhase(context.Background(), session, "restart-1", "pausing"); err == nil {
+			t.Fatal("restart crossed live suspend ownership")
+		}
+		stored, err := manager.client.CoreV1().Services("test-ns").Get(context.Background(), service.Name, metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if stored.Annotations[restartHoldAnnotation] != "" || stored.Annotations[restartRequestAnnotation] != "" {
+			t.Fatalf("rejected restart persisted ownership: %#v", stored.Annotations)
+		}
+	})
 }
 
 func TestReleaseSessionSuspendOwnershipDoesNotReleaseAnotherClaim(t *testing.T) {

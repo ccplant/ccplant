@@ -24,22 +24,6 @@ type restartStatus struct {
 }
 
 func TestSessionRestartStateMachine(t *testing.T) {
-	markerProof := "checkpoint-marker"
-	if assistantMarkerPresent(map[string]any{"messages": []any{map[string]any{"role": "user", "content": markerProof}}}, markerProof) {
-		t.Fatal("user prompt must not prove a persisted assistant conversation")
-	}
-	if !assistantMarkerPresent(map[string]any{"messages": []any{map[string]any{"role": "assistant", "content": markerProof}}}, markerProof) {
-		t.Fatal("persisted assistant event was not detected")
-	}
-	if assistantMarkerPresent(map[string]any{"sessionUpdate": "user_message_chunk", "content": map[string]any{"text": markerProof}}, markerProof) {
-		t.Fatal("persisted user ACP event must not prove an assistant response")
-	}
-	if !assistantMarkerPresent(map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"text": markerProof}}, markerProof) {
-		t.Fatal("persisted assistant ACP event was not detected")
-	}
-	if assistantMarkerPresent(map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"text": "another-session-marker"}, "echo": markerProof}, markerProof) {
-		t.Fatal("marker outside the ACP assistant payload must not prove a response")
-	}
 	if !strings.EqualFold(os.Getenv("E2E_PARAM_LIVE_SESSION"), "true") {
 		t.Skip("set E2E_PARAM_LIVE_SESSION=true to allocate a real Kubernetes session")
 	}
@@ -49,13 +33,12 @@ func TestSessionRestartStateMachine(t *testing.T) {
 	}
 	c := client(t)
 	tag := apitest.UniqueName()
-	marker := tag + "-checkpoint"
 	var created struct {
 		SessionID string `json:"session_id"`
 	}
 	request(t, c, http.MethodPost, "/start", map[string]any{
 		"scope": "user", "tags": map[string]string{"e2e_run": tag},
-		"params": map[string]any{"pool": pool, "agent_type": envOrDefault("E2E_PARAM_AGENT_TYPE", "codex-acp"), "message": "Reply with exactly this token and nothing else: " + marker, "session_ttl": "15m", "docker": map[string]any{"enabled": false}},
+		"params": map[string]any{"pool": pool, "agent_type": envOrDefault("E2E_PARAM_AGENT_TYPE", "codex-acp"), "session_ttl": "15m", "docker": map[string]any{"enabled": false}},
 	}, &created, http.StatusOK, http.StatusCreated, http.StatusAccepted)
 	if created.SessionID == "" {
 		t.Fatal("start response did not contain session_id")
@@ -80,7 +63,6 @@ func TestSessionRestartStateMachine(t *testing.T) {
 		}
 	})
 	waitForSessionStatus(t, c, tag, created.SessionID, 4*time.Minute, "active", "running")
-	waitForAssistantConversationMarker(t, c, created.SessionID, marker, 4*time.Minute)
 
 	pauseKey := tag + "-pause"
 	var accepted restartStatus
@@ -137,23 +119,6 @@ func TestSessionRestartStateMachine(t *testing.T) {
 		t.Fatalf("different-owner stale retry did not hit revision fence: %v", err)
 	}
 	waitForSessionStatus(t, c, tag, created.SessionID, 2*time.Minute, "active", "running")
-}
-
-func waitForAssistantConversationMarker(t *testing.T, c *apitest.Client, sessionID, marker string, timeout time.Duration) {
-	t.Helper()
-	deadline := time.Now().Add(timeout)
-	path := "/" + url.PathEscape(sessionID) + "/messages"
-	for time.Now().Before(deadline) {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		var messages any
-		err := c.Do(ctx, http.MethodGet, path, nil, &messages, http.StatusOK)
-		cancel()
-		if err == nil && assistantMarkerPresent(messages, marker) {
-			return
-		}
-		time.Sleep(2 * time.Second)
-	}
-	t.Fatalf("assistant response marker was not persisted before restart")
 }
 
 func assistantMarkerPresent(value any, marker string) bool {

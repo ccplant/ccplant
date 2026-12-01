@@ -232,6 +232,18 @@ scenarios:
       live_session: true
       pool: ""
       agent_type: codex-acp
+  - id: api.session.restart-coordination
+    category: session
+    description: XSM-08としてrestartのcheckpoint/settings/owner/revision、session終端、provision世代、runtime readinessを同一previewで合成検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSessionRestartCoordination
+    timeout: 40m
+    capabilities: [external-session-manager, volume-session-persistence, session-manager-private-api, kubernetes-provision-request-fixture, kubernetes-provisioner-server-fixture]
+    parameters:
+      live_session: true
+      pool: ""
+      agent_type: codex-acp
   - id: api.session.context-template-state-machine
     category: session
     description: snapshot完了後だけcontext templateをready公開し、sourceをtemplated化して新sessionへ復元する

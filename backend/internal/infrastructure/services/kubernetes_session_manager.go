@@ -668,6 +668,7 @@ var (
 	errSessionSetupInProgress    = stderrors.New("session setup has not completed")
 	errSessionSetupFailed        = stderrors.New("session setup failed")
 	errSessionSuspendNoLongerDue = stderrors.New("session is no longer due for idle suspend")
+	errSessionRestartInProgress  = stderrors.New("session restart is in progress")
 )
 
 func (m *KubernetesSessionManager) suspendSession(ctx context.Context, sessionID string, settings *sessionsettings.SessionSettings) error {
@@ -714,7 +715,7 @@ func (m *KubernetesSessionManager) suspendSessionIf(ctx context.Context, session
 	if running, _ := m.podReportsRunning(ctx, ks); running {
 		return fmt.Errorf("session is busy")
 	}
-	svc, claim, acquired, err := m.acquireSessionSuspendOwnership(ctx, ks.ServiceName())
+	svc, claim, acquired, err := m.acquireSessionSuspendOwnership(ctx, ks.ServiceName(), false)
 	if err != nil {
 		return fmt.Errorf("acquire session suspend ownership: %w", err)
 	}
@@ -777,7 +778,7 @@ func (m *KubernetesSessionManager) SuspendSessionOnTermination(ctx context.Conte
 	if err != nil {
 		return err
 	}
-	ownedSvc, claim, acquired, err := m.acquireSessionSuspendOwnership(ctx, svc.Name)
+	ownedSvc, claim, acquired, err := m.acquireSessionSuspendOwnership(ctx, svc.Name, false)
 	if err != nil {
 		return err
 	}
@@ -791,10 +792,13 @@ func (m *KubernetesSessionManager) SuspendSessionOnTermination(ctx context.Conte
 	return m.suspendSessionWorkloadOwned(ctx, sessionID, ownedSvc, claim)
 }
 
-func (m *KubernetesSessionManager) acquireSessionSuspendOwnership(ctx context.Context, serviceName string) (*corev1.Service, string, bool, error) {
+func (m *KubernetesSessionManager) acquireSessionSuspendOwnership(ctx context.Context, serviceName string, allowRestart bool) (*corev1.Service, string, bool, error) {
 	svc, err := m.client.CoreV1().Services(m.namespace).Get(ctx, serviceName, metav1.GetOptions{})
 	if err != nil {
 		return nil, "", false, err
+	}
+	if !allowRestart && svc.Annotations[restartHoldAnnotation] == "true" {
+		return svc, "", false, errSessionRestartInProgress
 	}
 	now := time.Now()
 	owner := svc.Annotations[sessionSuspendOwnerAnnotation]
@@ -1097,7 +1101,7 @@ func (m *KubernetesSessionManager) clearStockSuspendTimer(ctx context.Context, s
 }
 
 func (m *KubernetesSessionManager) suspendSessionWorkload(ctx context.Context, sessionID string, svc *corev1.Service) error {
-	ownedSvc, claim, acquired, err := m.acquireSessionSuspendOwnership(ctx, svc.Name)
+	ownedSvc, claim, acquired, err := m.acquireSessionSuspendOwnership(ctx, svc.Name, true)
 	if err != nil {
 		return err
 	}
