@@ -396,7 +396,7 @@
 | XSM-01 | Runner Allocation Coordination | `SM-01 allocation`、`SM-02 runner` | 実装済み (`verification/runner_allocation_coordination`) |
 | XSM-02 | Allocation Request Handoff | `SM-03 allocation request`、`SM-01 session runner allocation` | 実装済み (`verification/allocation_request_handoff`) |
 | XSM-03 | Session Route Convergence | `SM-04 session`、`SM-05 route` | 実装済み (`verification/session_route_convergence`) |
-| XSM-04 | Provisioning Lifecycle Coordination | `SM-04 session`、`SM-06 provision request`、`SM-07 provisioner` | 未着手 |
+| XSM-04 | Provisioning Lifecycle Coordination | `SM-04 session`、`SM-06 provision request`、`SM-07 provisioner` | 実装済み (`verification/provisioning_lifecycle_coordination`) |
 | XSM-05 | Scheduled Session Admission | `SM-04 session`、`SM-09 schedule` | 未着手 |
 | XSM-06 | Secret-Authorized Session Routing | `SM-04 session`、`SM-05 route`、`SM-11 session secret` | 未着手 |
 | XSM-07 | Storage Tombstone Consistency | `SM-12 storage`、`SM-20 storage file tombstone` | 未着手 |
@@ -412,6 +412,16 @@
 - 専用E2E: `api.session.allocation-request-handoff`。PR専用poolへの公開要求がrunner claimを経て同じ公開IDのactive runtime一件へ収束することを観測し、作成sessionをcleanupする。
 
 特に session 状態は、KubernetesSession、Redis、replica 間通知、route、SSE に複製される。個々の遷移だけでなく、timestamp 順序と最終収束を別のモデルとして扱う必要がある。
+
+### XSM-04: Provisioning Lifecycle Coordination
+
+- 実装境界: `provisioner_requests.go` のSecret CAS・owner/request ID、`kubernetes_session_manager.go` / suspend経路のsession投影、`kubernetes_session.go` の終端・時刻fence、`pkg/provisioner/{server,restart,provision}.go` のrestart ID、process、probe、ready/exit順序を合成した。
+- 状態と世代: sessionは`starting -> active -> suspending -> suspended -> resuming`と`terminating -> terminated`、requestは`pending -> claimed -> provisioning -> ready|error`、provisionerは`idle -> starting -> ready -> exited -> reported|paused`。request generation、claim Pod owner、provisioner restart IDを同じ世代として対応付ける。
+- 不変条件: request owner/generationと起動workerが一致する、AgentAPI probeとlive process前にreadyを投影しない、process exit reportをdrainする前に次workerを開始しない、replacement後の旧世代completionをsessionへ反映しない、terminated sessionをready completionが復活させない、一世代のworkerを重複起動しない。
+- 失敗・retry・replacement: process exitは先にerror/reportを記録し、report drain後だけ同じrestart IDのretryまたは次世代を開始する。ready requestは別Pod接続時だけ新request IDへrequeueし、同一Pod再接続はstutterする。旧owner/旧request IDの遅延報告とsession終端後のcompletionは拒否する。
+- 形式検証: `verification/provisioning_lifecycle_coordination/verify.sh`。正常系208 distinct states（459 generated、深さ19）を検査し、generation install guard、early ready、stale completion、undrained restart、terminal revivalの5変異を対応不変条件で検出する。
+- concrete regression: manager側のprovision request/suspend/resume/status orderingとprovisioner側restart/readiness/exitをrace付きfocused suiteで検査する。専用E2E `api.session.provisioning-lifecycle-coordination` は同一preview上でsession lifecycle、request replacement、provisioner process、restart lifecycleを独立cleanup付きsubtestとして実行する。
+- product bug: 合成検証で新規の製品不具合は検出していない。既存の各machine回帰を合成境界の実装根拠として再実行する。
 
 ### XSM-01: Runner Allocation Coordination
 
