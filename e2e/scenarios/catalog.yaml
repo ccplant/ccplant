@@ -85,6 +85,18 @@ scenarios:
     test: TestSessionAllocationRequestStateMachine
     timeout: 2m
     capabilities: [session-manager-private-api]
+  - id: api.session.runner-allocation-coordination
+    category: session
+    description: SM-01 allocation と SM-02 runner が単一ownerで running へ収束し削除後に関連を残さないことを確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestRunnerAllocationCoordination
+    timeout: 8m
+    capabilities: [external-session-manager, session-runner-admin-inventory, billable-agent]
+    parameters:
+      live_session: true
+      pool: ""
+      agent_type: codex-acp
   - id: api.session.provisioner-server-state-machine
     category: session
     description: Provisioner の restart ID 排他、旧プロセスの停止、ready 後の Unix socket 到達性を検証する
