@@ -151,7 +151,7 @@ scenarios:
       agent_type: codex-acp
   - id: api.session.secret-authorized-routing
     category: session
-    description: XSM-06としてprofile選択Secretのroute capability認可、非投影、suspend/resume、同一owner収束、delete後の非復活を実Sessionで確認する
+    description: XSM-06としてprofile選択Secretのroute capability認可と非投影、および専用routeのsuspend/resume、同一owner収束、delete後の非復活を実Sessionで確認する
     kind: go-test
     package: ./scenarios/api
     test: TestSecretAuthorizedSessionRouting

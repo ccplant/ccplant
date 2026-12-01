@@ -82,7 +82,7 @@ CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成�
 
 `api.session.route-state-machine` は XSM-03 専用シナリオとして外部 Session Manager に実セッションを作ります。検索で active が観測された直後に公開 route の status が runtime の準備完了を返すことを、起動時と再開時に確認します。suspend 中は status が suspended を返し、読み取りの messages リクエストは転送されず再開中の応答になります。同じ公開 ID の検索結果が一件であること、削除後に検索と proxy の反復観測の両方から route が消えたままであることも確認します。チャットを送信せず、失敗時もセッションを削除します。`E2E_PARAM_LIVE_SESSION=true` と `E2E_PARAM_POOL` が必要です。preview では PR 専用 pool を指定してください。既定の `pi` はこの suspend 経路で会話の checkpoint を要求しません。`E2E_PARAM_AGENT_TYPE` で上書きできます。
 
-`api.session.secret-authorized-routing` は XSM-06 専用シナリオです。一時profileが選択した settings Secret だけを実runtimeがroute capability経由で取得し、env/fileへ投影されないことをone-time Secretとの照合で証明します。その同じ公開routeをsuspendして通常転送が拒否されること、resume後に同じ公開IDへ収束すること、delete後に検索とproxyから消えることを確認します。`E2E_PARAM_LIVE_SESSION=true` とpreview専用の `E2E_PARAM_POOL` が必要で、既定agentは`codex-acp`です。profile、settings Secret、sessionは成功・失敗を問わず削除します。
+`api.session.secret-authorized-routing` は XSM-06 専用シナリオです。一時profileが選択した settings Secret だけを実runtimeがroute capability経由で取得し、env/fileへ投影されないことをone-time Secretとの照合で証明します。同じシナリオ内の独立したplain routeをsuspendして通常転送が拒否されること、resume後に同じ公開IDへ収束すること、delete後に検索とproxyから消えることを確認します。agent credentialの有無がroute guardの判定へ混ざらないよう2つのsessionを分離します。`E2E_PARAM_LIVE_SESSION=true` とpreview専用の `E2E_PARAM_POOL` が必要です。profile、settings Secret、sessionは成功・失敗を問わず削除します。
 
 `api.session.oneshot-lifecycle`はFly開発pool上で隔離profileを使い、期待応答とTTLによる自動削除だけを検証します。health、認証、検索、dry-runは既存の個別シナリオを組み合わせてください。コマンドから実行する場合は`E2E_PARAM_LIVE_SESSION=true`と`E2E_PARAM_SESSION_PROFILE_ID`が必須で、`E2E_PARAM_POOL`の既定値は`fly-dev`です。
 
