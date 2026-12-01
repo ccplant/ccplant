@@ -61,7 +61,7 @@ func TestHerdrChildCompletionNotification(t *testing.T) {
 		}
 	})
 
-	waitForHerdrCompletionReply(t, c, created.SessionID, completion, 6*time.Minute)
+	waitForHerdrCompletionReply(t, c, created.SessionID, completion, 10*time.Minute)
 }
 
 func waitForHerdrCompletionReply(t *testing.T, c *apitest.Client, sessionID, marker string, timeout time.Duration) {

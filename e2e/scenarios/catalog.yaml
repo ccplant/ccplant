@@ -179,7 +179,7 @@ scenarios:
     kind: go-test
     package: ./scenarios/api
     test: TestHerdrChildCompletionNotification
-    timeout: 8m
+    timeout: 12m
     capabilities: [external-session-manager, billable-agent]
     parameters:
       live_session: true
