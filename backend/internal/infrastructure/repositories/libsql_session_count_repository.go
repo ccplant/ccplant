@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/libsqlpool"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/tursodatabase/libsql-client-go/libsql"
 )
@@ -29,7 +30,7 @@ func NewLibSQLSessionCountRepository(ctx context.Context, databaseURL, authToken
 		return nil, fmt.Errorf("create session count libSQL connector: %w", err)
 	}
 	db := sql.OpenDB(connector)
-	db.SetMaxOpenConns(8)
+	libsqlpool.Configure(db, databaseURL)
 	r := &LibSQLSessionCountRepository{db: db}
 	if err := r.initialize(ctx); err != nil {
 		_ = db.Close()
