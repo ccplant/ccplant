@@ -849,6 +849,7 @@ func TestDeleteLocalSessionAliasRemovesPoolAllocation(t *testing.T) {
 
 func TestDeleteDirectRuntimeUsesAllocatedRunnerID(t *testing.T) {
 	manager := &fakeSessionManager{sessions: map[string]*fakeSession{}}
+	creator := &fakeSessionCreator{}
 	tunnel := &lifecycleTunnel{}
 	routeRepo := &deletionRouteRepo{route: &repositories.SessionRoute{
 		SessionID: "public-id", RemoteSessionID: "allocated-runner-id", ManagerID: "manager-a",
@@ -860,7 +861,7 @@ func TestDeleteDirectRuntimeUsesAllocatedRunnerID(t *testing.T) {
 		Pool: "linux", Scope: string(entities.ScopeUser), PrincipalID: "user-1",
 	}}
 	controller := controllers.NewSessionController(
-		&routeSessionManagerProvider{manager: manager}, nil,
+		&routeSessionManagerProvider{manager: manager}, creator,
 		controllers.WithSessionRouteRepository(routeRepo),
 		controllers.WithESMControlTunnel(tunnel),
 		controllers.WithSessionRunnerStore(store),
@@ -895,6 +896,9 @@ func TestDeleteDirectRuntimeUsesAllocatedRunnerID(t *testing.T) {
 	}
 	if store.deletedConfiguration != "public-id" {
 		t.Fatalf("deleted configuration = %q, want public-id", store.deletedConfiguration)
+	}
+	if !reflect.DeepEqual(creator.deletedAllocations, []string{"public-id"}) {
+		t.Fatalf("deleted allocations = %v, want terminal delete of public-id", creator.deletedAllocations)
 	}
 	if got := []string{usageRecorder.events[0].Status, usageRecorder.events[1].Status}; !reflect.DeepEqual(got, []string{"terminating", "terminated"}) {
 		t.Fatalf("usage statuses = %v, want [terminating terminated]", got)

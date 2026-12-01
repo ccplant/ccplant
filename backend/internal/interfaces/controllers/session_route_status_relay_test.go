@@ -95,6 +95,24 @@ func expectRouteStatusEvent(t *testing.T, events <-chan portrepos.SessionStatusE
 	}
 }
 
+func TestRouteStatusRelayRejectsStaleDuplicateAndPostTerminalEvents(t *testing.T) {
+	controller := NewSessionController(nil, nil)
+	events, cancel := controller.subscribeRemoteStatusEvents()
+	defer cancel()
+	at := time.Now().UTC()
+
+	controller.NotifyRouteStatus(portrepos.SessionStatusEvent{SessionID: "s1", Status: "active", Timestamp: at.Add(2 * time.Second)})
+	expectRouteStatusEvent(t, events, "s1", "active")
+	controller.NotifyRouteStatus(portrepos.SessionStatusEvent{SessionID: "s1", Status: "resuming", Timestamp: at})
+	controller.NotifyRouteStatus(portrepos.SessionStatusEvent{SessionID: "s1", Status: "running", Timestamp: at.Add(2 * time.Second)})
+	expectNoRouteStatusEvent(t, events)
+
+	controller.NotifyRouteStatus(portrepos.SessionStatusEvent{SessionID: "s1", Status: "terminated", Timestamp: at.Add(3 * time.Second)})
+	expectRouteStatusEvent(t, events, "s1", "terminated")
+	controller.NotifyRouteStatus(portrepos.SessionStatusEvent{SessionID: "s1", Status: "active", Timestamp: at.Add(4 * time.Second)})
+	expectNoRouteStatusEvent(t, events)
+}
+
 func expectNoRouteStatusEvent(t *testing.T, events <-chan portrepos.SessionStatusEvent) {
 	t.Helper()
 	select {

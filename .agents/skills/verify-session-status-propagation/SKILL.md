@@ -13,6 +13,9 @@ Run from the repository root:
 verification/session_status_propagation/verify.sh
 ```
 
+When session propagation changes together with public route or SSE behavior, run
+`verification/session_route_convergence/verify.sh --mutations` as well.
+
 The command runs TLC 1.8.0 and the Go tests tied to the real normalization, Redis compare-and-set, in-memory replay, SSE relay, and remote-route code. Java, curl, mise, and network access for the first TLC download are required. The downloaded jar is cached outside the repository.
 
 ## Reading a result
@@ -39,7 +42,7 @@ It does not prove wall-clock synchronization between hosts, guaranteed delivery 
 
 ## Keeping the model synchronized
 
-Last synchronized against implementation commit `28220395a93ddaf38f81a749a5605db4b15de03b`. The session object orders replay against its last accepted status timestamp. Use `verify-session-lifecycle` for deletion fencing and replay before the first observed status.
+Last synchronized against implementation commit `28220395a93ddaf38f81a749a5605db4b15de03b`. The session object orders replay against its last accepted status timestamp. Use `verify-session-lifecycle` for deletion fencing and replay before the first observed status. Cross-machine composition with route and SSE delivery is documented in `verification/session_route_convergence/README.md`.
 
 When any covered function changes, compare its accepted status vocabulary, timestamp ordering, atomic boundary, and broadcast behavior with `verification/session_status_propagation/SessionStatusPropagation.tla`. Update the model and Go tests for intended behavior, rerun the verifier, and move the synchronization commit forward only after confirming the model describes the code at that commit.
 

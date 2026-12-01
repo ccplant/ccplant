@@ -42,9 +42,17 @@ func TestSessionRouteStateMachine(t *testing.T) {
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		if err := c.Do(ctx, http.MethodDelete, sessionPath, nil, nil,
-			http.StatusOK, http.StatusAccepted, http.StatusNoContent, http.StatusNotFound); err != nil {
-			t.Errorf("delete route test session: %v", err)
+		for {
+			if err := c.Do(ctx, http.MethodDelete, sessionPath, nil, nil,
+				http.StatusOK, http.StatusNoContent, http.StatusNotFound); err == nil {
+				return
+			}
+			select {
+			case <-ctx.Done():
+				t.Errorf("delete route test session did not reach a terminal response")
+				return
+			case <-time.After(500 * time.Millisecond):
+			}
 		}
 	})
 

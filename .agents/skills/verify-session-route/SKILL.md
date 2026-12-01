@@ -11,6 +11,10 @@ Run from the repository root:
 verification/session_route/verify.sh --mutations
 ```
 
+For changes crossing KubernetesSession/Redis/replica/SSE, run
+`verification/session_route_convergence/verify.sh --mutations`; it also invokes
+this verifier.
+
 TLC 1.8.0 checks the bounded route model. The runner also executes the linked Go tests. Java 21 and Go 1.26.11 come from mise. The first run downloads the TLC jar and caches it outside the worktree. Omit `--mutations` for a routine pass without the six counterexamples. Read TLC output with `/statechart` when available.
 
 | Property | User-visible failure when it breaks | Code that decides it |
@@ -21,6 +25,7 @@ TLC 1.8.0 checks the bounded route model. The runner also executes the linked Go
 | `NoSuspendedForward` | An ordinary request could hit a workload that was released during suspend. | `routeToSession` reads the durable route using `GetFresh` and `routeToRemoteSessionRequest` uses the status from that decision. Ordinary traffic on suspended/resuming routes is interrupted, while the suspended path can issue a separate resume command. |
 | `RuntimeConfirmsReadiness` | A route could report active while the agent socket still rejects requests. | `reconcileManagerSessionStatusesInner` in `session_pool_controller.go` does not finish direct-runtime startup or resume using manager inventory alone. A runtime observation supplies the active or running status. |
 | `Converges` | A lost completion report could leave a route stuck running, or a missing workload could keep appearing in search. | `classifyRouteForReconcile`, `probeRouteRuntime`, `reconcileByLiveStatus`, and `finalizeReconciledRoute` in `session_route_reconciler.go`. |
+| `SSETimestampOrdered` | A delayed route Pub/Sub event could move another replica's browser backwards or revive it after `terminated`. | `SessionController.deliverRemoteStatusEventLocal` remembers the greatest delivered timestamp and fences terminal state; the composed XSM-03 model covers this boundary. |
 
 The model explores all orders for one public ID, two competing initial owner/remote pairs, two replica snapshot revisions, four advancing nonzero timestamps, and selected creation, workload and deletion states. `Read` and `Write` are separate. The atomic commit is the Secret Update with its resourceVersion precondition, including on the Kubernetes adapter backed by the application KV store. The proxy check is at the authoritative read used for the dispatch decision. Requests already admitted before a suspend can still be in flight. A settled probe takes one model step because the convergence check assumes a quiescent route with no competing status writes after the grace period and an eventually successful scheduled probe. It covers the runtime reporting idle and the tunnel manager definitively reporting the workload missing.
 

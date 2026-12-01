@@ -220,7 +220,7 @@ scenarios:
       live_session: true
   - id: api.session.route-state-machine
     category: session
-    description: 外部 Session Manager の route が一意であり、suspend 中の通常リクエストを転送せず、resume 後に同じ ID へ収束し、delete 後も消失する
+    description: 外部 Session Manager の route が suspend 中の通常転送を拒否し、runtime ready 後だけ同じ公開 ID へ収束し、delete 後の反復観測でも復活しない
     kind: go-test
     package: ./scenarios/api
     test: TestSessionRouteStateMachine
