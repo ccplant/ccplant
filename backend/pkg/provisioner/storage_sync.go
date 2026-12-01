@@ -184,98 +184,7 @@ func runOneStorageSync(ctx context.Context, client *http.Client, endpoint, apiKe
 	}
 	knownRevision := storage.Revision
 	syncOnce := func(syncCtx context.Context) {
-		manifest, listErr := fetchStorageManifest(syncCtx, client, endpoint, apiKey, storage, knownRevision)
-		if listErr != nil {
-			log.Printf("[STORAGE_SYNC] Manifest fetch failed for %s: %v", storage.StorageID, listErr)
-			return
-		}
-		current, scanErr := scanStorageTree(storage.MountPath)
-		if scanErr != nil {
-			log.Printf("[STORAGE_SYNC] Scan failed for %s: %v", storage.StorageID, scanErr)
-			return
-		}
-		current = filterStorageSyncFiles(storage, current)
-		remoteTouched := make(map[string]struct{})
-		for _, remote := range manifest.Files {
-			if remote.Revision <= knownRevision {
-				continue
-			}
-			previous, existed := last[remote.Path]
-			local, existsNow := current[remote.Path]
-			dirty := existed != existsNow || (existed && previous.digest != local.digest)
-			if dirty {
-				continue
-			}
-			target, targetErr := safeStorageTarget(storage.MountPath, remote.Path)
-			if targetErr != nil {
-				continue
-			}
-			if remote.Deleted {
-				_ = os.Remove(target)
-			} else {
-				file := sessionsettings.StorageFile{Path: remote.Path, Digest: remote.Digest, Size: remote.Size, Mode: remote.Mode, Revision: remote.Revision}
-				if restoreErr := restoreStorageFile(syncCtx, client, endpoint, apiKey, storage, file); restoreErr != nil {
-					log.Printf("[STORAGE_SYNC] Pull failed for %s/%s: %v", storage.StorageID, remote.Path, restoreErr)
-					continue
-				}
-			}
-			remoteTouched[remote.Path] = struct{}{}
-		}
-		if len(remoteTouched) > 0 {
-			current, _ = scanStorageTree(storage.MountPath)
-			for filePath := range remoteTouched {
-				if value, ok := current[filePath]; ok {
-					last[filePath] = value
-				} else {
-					delete(last, filePath)
-				}
-			}
-		}
-		knownRevision = manifest.Revision
-		if storage.ReadOnly {
-			return
-		}
-		current, scanErr = scanStorageTree(storage.MountPath)
-		if scanErr != nil {
-			return
-		}
-		current = filterStorageSyncFiles(storage, current)
-		paths := make([]string, 0, len(current))
-		for filePath := range current {
-			paths = append(paths, filePath)
-		}
-		sort.Strings(paths)
-		for _, filePath := range paths {
-			file := current[filePath]
-			if previous, ok := last[filePath]; ok && previous == file {
-				continue
-			}
-			data, readErr := os.ReadFile(filepath.Join(storage.MountPath, filepath.FromSlash(filePath)))
-			if readErr != nil || len(data) > storageSyncMaxFileBytes {
-				continue
-			}
-			body, putErr := storageRequest(syncCtx, client, endpoint, apiKey, http.MethodPut, storage.StorageID, storageRemotePath(storage, filePath), data, file.mode)
-			if body != nil {
-				_ = body.Close()
-			}
-			if putErr != nil {
-				log.Printf("[STORAGE_SYNC] Push failed for %s/%s: %v", storage.StorageID, filePath, putErr)
-				continue
-			}
-			last[filePath] = file
-		}
-		for filePath := range last {
-			if _, ok := current[filePath]; ok {
-				continue
-			}
-			body, deleteErr := storageRequest(syncCtx, client, endpoint, apiKey, http.MethodDelete, storage.StorageID, storageRemotePath(storage, filePath), nil, 0)
-			if body != nil {
-				_ = body.Close()
-			}
-			if deleteErr == nil {
-				delete(last, filePath)
-			}
-		}
+		syncStorageOnce(syncCtx, client, endpoint, apiKey, storage, last, &knownRevision)
 	}
 
 	ticker := time.NewTicker(storageSyncInterval)
@@ -289,6 +198,111 @@ func runOneStorageSync(ctx context.Context, client *http.Client, endpoint, apiKe
 			return
 		case <-ticker.C:
 			syncOnce(ctx)
+		}
+	}
+}
+
+func syncStorageOnce(ctx context.Context, client *http.Client, endpoint, apiKey string, storage sessionsettings.StorageAttachment, last map[string]storageLocalFile, knownRevision *int64) {
+	manifest, listErr := fetchStorageManifest(ctx, client, endpoint, apiKey, storage, *knownRevision)
+	if listErr != nil {
+		log.Printf("[STORAGE_SYNC] Manifest fetch failed for %s: %v", storage.StorageID, listErr)
+		return
+	}
+	current, scanErr := scanStorageTree(storage.MountPath)
+	if scanErr != nil {
+		log.Printf("[STORAGE_SYNC] Scan failed for %s: %v", storage.StorageID, scanErr)
+		return
+	}
+	current = filterStorageSyncFiles(storage, current)
+	remoteTouched := make(map[string]struct{})
+	remoteComplete := true
+	for _, remote := range manifest.Files {
+		if remote.Revision <= *knownRevision {
+			continue
+		}
+		previous, existed := last[remote.Path]
+		local, existsNow := current[remote.Path]
+		dirty := existed != existsNow || (existed && previous.digest != local.digest)
+		// A committed tombstone is terminal. It must win over dirty local data;
+		// otherwise every later PUT is rejected while the stale file survives.
+		if dirty && !remote.Deleted {
+			continue
+		}
+		target, targetErr := safeStorageTarget(storage.MountPath, remote.Path)
+		if targetErr != nil {
+			remoteComplete = false
+			continue
+		}
+		if remote.Deleted {
+			if removeErr := os.Remove(target); removeErr != nil && !os.IsNotExist(removeErr) {
+				remoteComplete = false
+				continue
+			}
+		} else {
+			file := sessionsettings.StorageFile{Path: remote.Path, Digest: remote.Digest, Size: remote.Size, Mode: remote.Mode, Revision: remote.Revision}
+			if restoreErr := restoreStorageFile(ctx, client, endpoint, apiKey, storage, file); restoreErr != nil {
+				log.Printf("[STORAGE_SYNC] Pull failed for %s/%s: %v", storage.StorageID, remote.Path, restoreErr)
+				remoteComplete = false
+				continue
+			}
+		}
+		remoteTouched[remote.Path] = struct{}{}
+	}
+	if len(remoteTouched) > 0 {
+		current, _ = scanStorageTree(storage.MountPath)
+		for filePath := range remoteTouched {
+			if value, ok := current[filePath]; ok {
+				last[filePath] = value
+			} else {
+				delete(last, filePath)
+			}
+		}
+	}
+	if remoteComplete {
+		*knownRevision = manifest.Revision
+	}
+	if storage.ReadOnly {
+		return
+	}
+	current, scanErr = scanStorageTree(storage.MountPath)
+	if scanErr != nil {
+		return
+	}
+	current = filterStorageSyncFiles(storage, current)
+	paths := make([]string, 0, len(current))
+	for filePath := range current {
+		paths = append(paths, filePath)
+	}
+	sort.Strings(paths)
+	for _, filePath := range paths {
+		file := current[filePath]
+		if previous, ok := last[filePath]; ok && previous == file {
+			continue
+		}
+		data, readErr := os.ReadFile(filepath.Join(storage.MountPath, filepath.FromSlash(filePath)))
+		if readErr != nil || len(data) > storageSyncMaxFileBytes {
+			continue
+		}
+		body, putErr := storageRequest(ctx, client, endpoint, apiKey, http.MethodPut, storage.StorageID, storageRemotePath(storage, filePath), data, file.mode)
+		if body != nil {
+			_ = body.Close()
+		}
+		if putErr != nil {
+			log.Printf("[STORAGE_SYNC] Push failed for %s/%s: %v", storage.StorageID, filePath, putErr)
+			continue
+		}
+		last[filePath] = file
+	}
+	for filePath := range last {
+		if _, ok := current[filePath]; ok {
+			continue
+		}
+		body, deleteErr := storageRequest(ctx, client, endpoint, apiKey, http.MethodDelete, storage.StorageID, storageRemotePath(storage, filePath), nil, 0)
+		if body != nil {
+			_ = body.Close()
+		}
+		if deleteErr == nil {
+			delete(last, filePath)
 		}
 	}
 }

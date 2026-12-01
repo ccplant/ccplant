@@ -112,6 +112,77 @@ func TestStorageSyncUploadsFilesPresentBeforeWorkerStarts(t *testing.T) {
 	require.EqualValues(t, 1, uploads.Load())
 }
 
+func TestStorageSyncTombstoneWinsOverDirtyLocalFile(t *testing.T) {
+	mount := t.TempDir()
+	path := filepath.Join(mount, "shared.txt")
+	require.NoError(t, os.WriteFile(path, []byte("locally changed"), 0o640))
+
+	var writes atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		switch request.Method {
+		case http.MethodGet:
+			_, _ = w.Write([]byte(`{"revision":2,"files":[{"path":"shared.txt","deleted":true,"revision":2}]}`))
+		default:
+			writes.Add(1)
+			w.WriteHeader(http.StatusConflict)
+		}
+	}))
+	defer server.Close()
+
+	last := map[string]storageLocalFile{"shared.txt": {digest: "old", mode: 0o640}}
+	knownRevision := int64(1)
+	syncStorageOnce(context.Background(), server.Client(), server.URL, "secret", sessionsettings.StorageAttachment{
+		StorageID: "storage-1", MountPath: mount, Kind: "object_snapshot",
+	}, last, &knownRevision)
+
+	require.NoFileExists(t, path)
+	require.NotContains(t, last, "shared.txt")
+	require.EqualValues(t, 2, knownRevision)
+	require.Zero(t, writes.Load(), "a tombstoned dirty file must not be pushed or deleted again")
+}
+
+func TestStorageSyncRetriesFailedPullBeforeAdvancingRevision(t *testing.T) {
+	mount := t.TempDir()
+	path := filepath.Join(mount, "shared.txt")
+	old := []byte("old")
+	require.NoError(t, os.WriteFile(path, old, 0o640))
+	oldDigest := sha256.Sum256(old)
+	newContent := []byte("new")
+	newDigest := sha256.Sum256(newContent)
+
+	var fileReads atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		if request.URL.RawQuery == "include_deleted=true" {
+			_, _ = w.Write([]byte(`{"revision":2,"files":[{"path":"shared.txt","digest":"` + hex.EncodeToString(newDigest[:]) + `","revision":2}]}`))
+			return
+		}
+		if fileReads.Add(1) == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = w.Write(newContent)
+	}))
+	defer server.Close()
+
+	last := map[string]storageLocalFile{"shared.txt": {digest: hex.EncodeToString(oldDigest[:]), mode: 0o640}}
+	knownRevision := int64(1)
+	storage := sessionsettings.StorageAttachment{StorageID: "storage-1", MountPath: mount, Kind: "object_snapshot", ReadOnly: true}
+	syncStorageOnce(context.Background(), server.Client(), server.URL, "secret", storage, last, &knownRevision)
+	require.EqualValues(t, 1, knownRevision, "failed pull must remain eligible for reconciliation")
+
+	syncStorageOnce(context.Background(), server.Client(), server.URL, "secret", storage, last, &knownRevision)
+	require.EqualValues(t, 2, knownRevision)
+	require.Equal(t, newContent, mustReadFile(t, path))
+	require.EqualValues(t, 2, fileReads.Load())
+}
+
+func mustReadFile(t *testing.T, path string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	return data
+}
+
 func TestRegularRootStorageSyncExcludesManagedNamespaces(t *testing.T) {
 	storage := sessionsettings.StorageAttachment{StorageID: "state", MountPath: "/home/agentapi/memory"}
 	require.True(t, storageSyncPathAllowed(storage, "notes/todo.md"))

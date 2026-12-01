@@ -400,7 +400,16 @@
 | XSM-04 | Provisioning Lifecycle Coordination | `SM-04 session`、`SM-06 provision request`、`SM-07 provisioner` | 実装済み (`verification/provisioning_lifecycle_coordination`) |
 | XSM-05 | Scheduled Session Admission | `SM-04 session`、`SM-09 schedule` | 実装済み (`verification/scheduled_session_admission`) |
 | XSM-06 | Secret-Authorized Session Routing | `SM-04 session`、`SM-05 route`、`SM-11 session secret` | 実装済み (`verification/session_secret_routing`) |
-| XSM-07 | Storage Tombstone Consistency | `SM-12 storage`、`SM-20 storage file tombstone` | 未着手 |
+| XSM-07 | Storage Tombstone Consistency | `SM-12 storage`、`SM-20 storage file tombstone` | 実装済み (`verification/storage_tombstone_consistency`) |
+
+### XSM-07: Storage Tombstone Consistency
+
+- 実装境界: `storageattachment.Resolver.Resolve` のready/ownership attach guard、`StorageController.commitFile` のretryごとのready/owner再確認、`Storage.ApplyFiles` のpath tombstone、`KubernetesStorageRepository.Update` のConfigMap `resourceVersion` CAS、`StorageController.Delete` のdeleting fence、`provisioner.syncStorageOnce` のpull/push/reconcile cursorを合成した。
+- 状態と線形化点: Storageは`pending -> ready|error -> deleting -> absent`、fileは`present -> deleted`。attachとwriterはStorage generationおよびConfigMap resourceVersionを保持し、metadata updateをCAS線形化点とする。file revisionはserverだけが増加させ、tombstoneは同じpathの終端である。Storage IDはUUIDで生成され、repository createは同名を拒否するため、削除済みidentityのreplacement/ABAを許さない。
+- retry/reconcile/failure recovery: CAS loserは最大8回authoritative metadataを再読込し、deletingまたはtombstoneを観測した時点で停止する。同期pull失敗時はknown revisionを進めず次周期に再試行する。remote tombstoneはdirty local fileにも優先し、削除成功後だけcursorをackする。
+- 不変条件: `AttachOnlyReady`、`OwnershipAndDeleteFence`、`TombstoneTerminal`、`TombstoneAckMeansApplied`、`FailedPullRemainsRetryable`、`NoReplacementABA`。正常モデルは5,209 generated / 1,427 distinct states（深さ14）で成立し、non-ready attach、resourceVersion無視、storage delete後write、file復活、dirty tombstone skip、pull失敗後cursor advance、replacement ABAの7変異を検出する。
+- product bug / 回帰: storage syncがdirty localにremote tombstoneを適用せず、pull失敗後にもglobal revisionを進めるため永久に収束・再試行しない不具合を修正した。`TestStorageSyncTombstoneWinsOverDirtyLocalFile` と `TestStorageSyncRetriesFailedPullBeforeAdvancingRevision` が直接回帰を検査する。entity/controller/repository/resolverの既存race付き検査もCAS、owner、ready、revisionを覆う。
+- 専用E2E: `api.integration.storage-tombstone-consistency`。PR専用同一digest Session Manager上の実Sessionでready attach、file create/update、dirty localとremote deleteの競合、local削除のconvergence marker、遅延PUT拒否、tombstone保持、Storage削除後のattach拒否と非復活を観測し、scenario-owned session/profile/storageをcleanupする。
 
 ### XSM-05: Scheduled Session Admission
 
