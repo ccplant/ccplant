@@ -253,6 +253,10 @@ type SessionSettings struct {
 	// AuthorizedTeamIDs is a server-resolved, launch-time capability used only
 	// by the local API broker. It is never accepted from an agent request.
 	AuthorizedTeamIDs []string `yaml:"authorized_team_ids,omitempty" json:"authorized_team_ids,omitempty"`
+	// AuthorizedTeamCapabilityToken is signed by the parent that resolved the
+	// profile. External managers must forward it unchanged because their local
+	// session-control key is not shared with the parent API.
+	AuthorizedTeamCapabilityToken string `yaml:"authorized_team_capability_token,omitempty" json:"authorized_team_capability_token,omitempty"`
 }
 
 // ParentRuntimeConfig is the per-session bootstrap material used by the

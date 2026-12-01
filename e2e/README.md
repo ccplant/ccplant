@@ -98,7 +98,7 @@ CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成�
 
 `api.session.profile-secret-access`はFly開発pool上に一時Settings Secret、profile、セッションを作成し、profileで選択したSecretだけが`ccplant client list-secrets`に現れ、`get-secret`で取得できることを検証します。同時に、Secretへenv projectionを設定してもセッション環境へ自動展開されないことを確認します。値そのものはログへ出力せず、課金されるチャットも送信しません。コマンドから実行する場合は`E2E_PARAM_LIVE_SESSION=true`を指定してください。`E2E_PARAM_POOL`の既定値は`fly-dev`、`E2E_PARAM_AGENT_TYPE`の既定値は`codex-acp`です。作成したSecret、profile、セッションは成功・失敗にかかわらず削除を試みます。
 
-`api.session.profile-team-authorization`はPR専用pool上で個人profileからteam API readを許可し、実sessionのUnix socket brokerを通じてteam sandbox policyが見えることを検証します。未所属teamをprofileへ保存できないこと、profileから認可teamを除去しても起動済みsessionのsnapshotは変化しないこと、その後に起動したsessionでは旧team認可が拒否されることも確認します。`E2E_PARAM_LIVE_SESSION=true`と`E2E_PARAM_POOL`が必須です。外部agentへのmessageは送らず、profile、sandbox policy、sessionは成功・失敗時ともcleanupします。
+`api.session.profile-team-authorization`はPR専用pool上で個人profileからteam API readを許可し、実sessionのUnix socket brokerを通じてteam sandbox policyが見えることを検証します。profileから認可teamを除去しても起動済みsessionのsnapshotは変化しないこと、その後に起動したsessionでは旧team認可が拒否されることも確認します。未所属teamをprofileへ保存できない境界はcontroller testで検証します。`E2E_PARAM_LIVE_SESSION=true`と`E2E_PARAM_POOL`が必須です。外部agentへのmessageは送らず、profile、sandbox policy、sessionは成功・失敗時ともcleanupします。
 
 `api.session.herdr-event-stream`は指定pool上で実ACPエージェントを起動し、HerdrのSSEを購読した状態でエージェントに一時terminalを作成させ、そのterminalがポーリングなしでストリームに現れることを検証します。課金されるチャットを1回送信します。コマンドから実行する場合は`E2E_PARAM_LIVE_SESSION=true`を指定し、previewではPR専用poolを`E2E_PARAM_POOL`へ指定してください。`E2E_PARAM_AGENT_TYPE`の既定値は`codex-acp`です。作成したセッションは成功・失敗にかかわらず削除を試みます。
 

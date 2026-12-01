@@ -793,7 +793,12 @@ func (s *Server) configureCLIBrokerForSession(settings *sessionsettings.SessionS
 	}
 	s.brokerPolicy = policy
 	s.brokerAuthorizedTeamIDs = append([]string(nil), settings.AuthorizedTeamIDs...)
-	s.brokerControlToken = os.Getenv("SESSION_CONTROL_TOKEN")
+	s.brokerControlToken = settings.AuthorizedTeamCapabilityToken
+	if s.brokerControlToken == "" {
+		// Backward compatibility for settings created before the parent-signed
+		// broker capability was introduced.
+		s.brokerControlToken = os.Getenv("SESSION_CONTROL_TOKEN")
+	}
 	if endpoint := strings.TrimSpace(settings.Env["AGENTAPI_PROXY_ENDPOINT"]); endpoint != "" && !strings.HasPrefix(endpoint, "unix:") && !strings.HasPrefix(endpoint, "http+unix:") {
 		s.brokerURL = strings.TrimRight(endpoint, "/")
 	}

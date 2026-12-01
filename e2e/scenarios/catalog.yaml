@@ -163,7 +163,7 @@ scenarios:
       agent_type: codex-acp
   - id: api.session.profile-team-authorization
     category: auth
-    description: 個人profileのteam API認可がsession起動時snapshotに限定され未所属teamや後続sessionへ越境しない
+    description: 個人profileのteam API認可がsession起動時snapshotに限定され後続sessionへ越境しない
     kind: go-test
     package: ./scenarios/api
     test: TestProfileTeamAuthorization
