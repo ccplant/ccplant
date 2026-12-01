@@ -175,4 +175,4 @@ require (
 	sigs.k8s.io/structured-merge-diff/v6 v6.3.0 // indirect
 )
 
-replace github.com/tursodatabase/libsql-client-go => github.com/ccplant/libsql-client-go v0.0.0-20261201014247-76977fa761de
+replace github.com/tursodatabase/libsql-client-go => github.com/ccplant/libsql-client-go v0.0.0-20261201032428-09fa35f1b132
