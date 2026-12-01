@@ -23,12 +23,12 @@
 | SM-01 | Session runner allocation | `pending`, `leased`, `claimed`, `running`, `completed`, `failed` | P0 | 実装済み (`verification/session_runner_allocation`) |
 | SM-02 | Session runner | `idle`, `claiming`, `running`, `offline`, `draining` | P0 | 実装済み (`verification/session_runner_lifecycle`) |
 | SM-03 | Session allocation request | `pending`, `allocating`, `assigned`, `error` | P0 | 実装済み (`verification/session_allocation_request`) |
-| SM-04 | Session 本体 | `creating`, `starting`, `active`, `running`, `suspending`, `suspended`, `resuming`, `terminating`, `terminated`, `stopped`, `unhealthy`, `error`, `timeout`, `unknown` | P0 | XSM-03 合成検証済み (`verification/session_route_convergence`) |
+| SM-04 | Session 本体 | `creating`, `starting`, `active`, `running`, `suspending`, `suspended`, `resuming`, `terminating`, `terminated`, `stopped`, `unhealthy`, `error`, `timeout`, `unknown` | P0 | XSM-03/XSM-05 合成検証済み (`verification/session_route_convergence`, `verification/scheduled_session_admission`) |
 | SM-05 | Session route | `templated`, `starting`, `active`, `running`, `suspended`, `resuming`, `terminating`, `delete_failed`, `terminated`, `error` など | P0 | XSM-03 合成検証済み (`verification/session_route_convergence`) |
 | SM-06 | Provision request | `pending`, `claimed`, `provisioning`, `ready`, `error` | P0 | 実装済み (`verification/provision_request`) |
 | SM-07 | Provisioner server | `pending`, `provisioning`, `ready`, `error` と内部 `phase` | P1 | 実装済み |
 | SM-08 | Native session | `starting/provisioning`, `running`, `terminating`, `stopped`, `error` | P1 | 実装済み (`verification/native_session`) |
-| SM-09 | Schedule | `active`, `paused`, `completed` と pending execution | P1 | 実装済み (`verification/schedule`) |
+| SM-09 | Schedule | `active`, `paused`, `completed` と pending execution | P1 | XSM-05 合成検証済み (`verification/scheduled_session_admission`) |
 | SM-10 | Codex/Antigravity 認証試行 | `starting`, `waiting_for_user`, `authorized`, `denied`, `failed`, `cancelled` | P1 | 実装済み（[形式検証](../verification/auth_attempt)、専用E2E） |
 | SM-11 | Session secret | `registered`, `authorized`, `consumed`, `expired/deleted` | P1 | 実装済み (`verification/session_secret`) |
 | SM-12 | Storage | `pending`, `ready`, `deleting`, `error` | P1 | 実装済み |
@@ -111,6 +111,7 @@
 - 検証済みの不変条件: `terminating` と `terminated` から削除前の状態に戻らず、古い status event が新しい状態を上書きしない。
 - 追加検証候補: suspend 中の agent activity と checkpoint の競合で稼働中 session を停止しない。
 - XSM-03: `verification/session_route_convergence` が同じ suspend/resume/delete 列を Redis、2 replica、route、SSE へ全順序で配送し、50,265 distinct state で timestamp 単調性、runtime readiness、resume workload、終端後復活禁止、allocation 解放を含む最終収束を検査する。session/route/SSE の stale guard、早期 ready、resume race、route 復活、最終配送欠落、allocation leak の8 mutationを反例として検出する。
+- XSM-05: `verification/scheduled_session_admission` が schedule admission と `absent -> creating -> running/error -> terminated` を合成し、session create/start failureでも消費済み one-shot を再実行せず、terminated session を遅延状態で復活させないことを検査する。
 
 ## SM-05: Session route
 
@@ -157,7 +158,7 @@
 - 設定状態: `active <-> paused`。開始を許可した one-shot は結果が不明でも `completed` となる。
 - 実行状態: `PendingExecution` の同じ ID を lease 期限切れ後も保持する。開始前の claim は引き継げる。開始許可を消費済みの claim は結果の確定だけを行う。
 - 不変条件: execution ID ごとの dispatch・履歴は各一回まで。停止中・完了後の新規起動を拒否し、古い lease と古い設定スナップショットによる更新も拒否する。
-- 検証: `verification/schedule/verify.sh` の TLC と変異検査、`api.integration.schedule-state-machine` の専用 E2E。
+- 検証: `verification/schedule/verify.sh` の単体 TLC と、XSM-05 `verification/scheduled_session_admission/verify.sh` の合成 TLC・race 回帰。専用 E2E は `api.integration.scheduled-session-admission`。
 
 ## SM-10: Codex/Antigravity 認証試行
 
@@ -397,9 +398,20 @@
 | XSM-02 | Allocation Request Handoff | `SM-03 allocation request`、`SM-01 session runner allocation` | 実装済み (`verification/allocation_request_handoff`) |
 | XSM-03 | Session Route Convergence | `SM-04 session`、`SM-05 route` | 実装済み (`verification/session_route_convergence`) |
 | XSM-04 | Provisioning Lifecycle Coordination | `SM-04 session`、`SM-06 provision request`、`SM-07 provisioner` | 実装済み (`verification/provisioning_lifecycle_coordination`) |
-| XSM-05 | Scheduled Session Admission | `SM-04 session`、`SM-09 schedule` | 未着手 |
+| XSM-05 | Scheduled Session Admission | `SM-04 session`、`SM-09 schedule` | 実装済み (`verification/scheduled_session_admission`) |
 | XSM-06 | Secret-Authorized Session Routing | `SM-04 session`、`SM-05 route`、`SM-11 session secret` | 実装済み (`verification/session_secret_routing`) |
 | XSM-07 | Storage Tombstone Consistency | `SM-12 storage`、`SM-20 storage file tombstone` | 未着手 |
+
+### XSM-05: Scheduled Session Admission
+
+- 実装境界: `Schedule.IsDue`、`KubernetesManager.claimSchedule/BeginClaim/BeginManualExecution/FinalizeClaim`、`Worker.executeSchedule`、`SessionController.StartSession`、`LaunchUseCase.Launch`、`KubernetesSession.canSetStatusLocked`。
+- 状態と線形化点: cron は `due -> claimed/awaiting_start -> admitted`、manual は単一 conditional write で直接 `admitted` となる。Kubernetes Secret の resourceVersion 更新が claim/admission/finalization と pause の順序を決め、session は admission 後だけ `absent -> creating -> running | error` へ進む。
+- expiry/失敗: 未消費 claim は同じ execution/session ID のまま reclaim できる。消費済み admission は reclaim 後も復活せず、session create/start failure、応答消失、stale finalization のいずれでも one-shot は新 execution を開かない。
+- suspend/delete 競合: pause/delete が先なら新 admission を拒否する。admission が先なら既に消費した一件だけが進行し得るが、後続 execution は許可しない。session の `terminating/terminated` 後は SM-04 timestamp/deletion fence が stale runtime status による復活を拒否する。
+- 不変条件: admission 前のsession side effect禁止、inactive/deleted scheduleの新規admission禁止、executionごとのdispatch/history高々一件、one-shotのexecution高々一件、lease owner finalization、session終端後の復活禁止。
+- 形式検証: `verification/scheduled_session_admission/verify.sh`。one-shot は 548 generated / 148 distinct states、recurring は 1,857 generated / 498 distinct states。inactive admission、delete後admission、admission前create、dispatch replay、reclaim時permission reset、one-shot retry、unfenced finalization、terminated session復活の8 mutationを検出する。
+- 製品回帰: `TestScheduleAcceptance_ScheduledSessionAdmission` がcreate/start failureのone-shot終端、pause/completedとのCAS競合、delete後の未消費claim拒否を検査し、既存のconcurrent claim/leader change回帰と合わせて `-race` で実行する。調査範囲では新規product bugは検出しなかった。
+- 専用E2E: `api.integration.scheduled-session-admission`。pausedの期限到来とmanual拒否、resume後のcron admission、実SM-04 sessionのactive/running到達、完了後のmanual/edit拒否、単一session維持、scenario-owned cleanupを観測する。
 
 ### XSM-02: Allocation Request Handoff
 

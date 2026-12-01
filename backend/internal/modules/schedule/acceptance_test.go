@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -330,4 +331,109 @@ func TestScheduleAcceptance_PauseAndExpiredUnstartedClaim(t *testing.T) {
 	require.True(t, second.AwaitingStart)
 	require.ErrorIs(t, manager.BeginClaim(ctx, "due", first.ExecutionID, first.SessionID, first.ExpiresAt.Unix()), ErrExecutionUnavailable)
 	require.NoError(t, manager.BeginClaim(ctx, "due", second.ExecutionID, second.SessionID, second.ExpiresAt.Unix()))
+}
+
+// TestScheduleAcceptance_ScheduledSessionAdmission composes the persisted
+// schedule lease with the session side effect. An admitted one-shot is
+// terminal even when session creation fails, while pause/delete racing with
+// BeginClaim can only linearize before or after the single admission.
+func TestScheduleAcceptance_ScheduledSessionAdmission(t *testing.T) {
+	t.Run("create failure is terminal and is not retried", func(t *testing.T) {
+		ctx := context.Background()
+		now := time.Date(2026, time.December, 1, 0, 0, 0, 0, time.UTC)
+		clock := &fakeClock{now: now}
+		manager := NewKubernetesManager(fake.NewSimpleClientset(), "default").WithRuntime(clock,
+			&sequenceIDs{ids: []string{"execution-failed", "session-failed"}})
+		repository := newMockProxySessionManager()
+		repository.createErr = fmt.Errorf("injected session start failure")
+		worker := NewWorker(manager, repository, WorkerConfig{Enabled: true}, nil).WithRuntime(clock)
+		require.NoError(t, manager.Create(ctx, &Schedule{
+			ID: "failed-one-shot", Name: "failed", UserID: "alice", Status: ScheduleStatusActive,
+			ScheduledAt: &now, NextExecutionAt: &now,
+		}))
+
+		processed, err := worker.ProcessDueSchedules(ctx)
+		require.NoError(t, err)
+		require.Equal(t, 1, processed)
+		finished, err := manager.Get(ctx, "failed-one-shot")
+		require.NoError(t, err)
+		require.Equal(t, ScheduleStatusCompleted, finished.Status)
+		require.Equal(t, 1, finished.ExecutionCount)
+		require.Len(t, finished.ExecutionHistory, 1)
+		require.Equal(t, "failed", finished.ExecutionHistory[0].Status)
+		require.Equal(t, "execution-failed", finished.ExecutionHistory[0].ExecutionID)
+		require.Empty(t, repository.sessions)
+
+		processed, err = worker.ProcessDueSchedules(ctx)
+		require.NoError(t, err)
+		require.Zero(t, processed)
+		require.ErrorIs(t, manager.BeginManualExecution(ctx, finished, now), ErrExecutionUnavailable)
+	})
+
+	for _, terminal := range []ScheduleStatus{ScheduleStatusPaused, ScheduleStatusCompleted} {
+		t.Run("admission races with "+string(terminal), func(t *testing.T) {
+			ctx := context.Background()
+			now := time.Date(2026, time.December, 1, 1, 0, 0, 0, time.UTC)
+			client := fake.NewSimpleClientset()
+			enforceSecretResourceVersions(client)
+			manager := NewKubernetesManager(client, "default").WithRuntime(&fakeClock{now: now},
+				&sequenceIDs{ids: []string{"execution-race", "session-race"}})
+			replica := NewKubernetesManager(client, "default").WithRuntime(&fakeClock{now: now}, nil)
+			require.NoError(t, manager.Create(ctx, &Schedule{
+				ID: "race", Name: "race", UserID: "alice", Status: ScheduleStatusActive,
+				ScheduledAt: &now, NextExecutionAt: &now,
+			}))
+			claimed, err := manager.ClaimDueSchedules(ctx, now, ExecutionLeaseDuration)
+			require.NoError(t, err)
+			require.Len(t, claimed, 1)
+			pending := claimed[0].PendingExecution
+			edit, err := replica.Get(ctx, "race")
+			require.NoError(t, err)
+			edit.Status = terminal
+
+			start := make(chan struct{})
+			results := make(chan error, 2)
+			go func() {
+				<-start
+				results <- manager.BeginClaim(ctx, "race", pending.ExecutionID, pending.SessionID, pending.ExpiresAt.Unix())
+			}()
+			go func() {
+				<-start
+				results <- replica.Update(ctx, edit)
+			}()
+			close(start)
+			first, second := <-results, <-results
+			successes := 0
+			for _, result := range []error{first, second} {
+				if result == nil {
+					successes++
+				} else {
+					require.True(t, errors.Is(result, ErrExecutionUnavailable) || apierrors.IsConflict(result), result)
+				}
+			}
+			require.GreaterOrEqual(t, successes, 1)
+
+			current, err := manager.Get(ctx, "race")
+			require.NoError(t, err)
+			if current.Status != ScheduleStatusActive {
+				require.ErrorIs(t, manager.BeginClaim(ctx, "race", pending.ExecutionID, pending.SessionID, current.PendingExecution.ExpiresAt.Unix()), ErrExecutionUnavailable)
+			}
+		})
+	}
+
+	t.Run("delete fences unconsumed claim", func(t *testing.T) {
+		ctx := context.Background()
+		now := time.Date(2026, time.December, 1, 2, 0, 0, 0, time.UTC)
+		manager := NewKubernetesManager(fake.NewSimpleClientset(), "default").WithRuntime(&fakeClock{now: now},
+			&sequenceIDs{ids: []string{"execution-delete", "session-delete"}})
+		require.NoError(t, manager.Create(ctx, &Schedule{ID: "delete", Name: "delete", UserID: "alice", Status: ScheduleStatusActive, ScheduledAt: &now, NextExecutionAt: &now}))
+		claimed, err := manager.ClaimDueSchedules(ctx, now, ExecutionLeaseDuration)
+		require.NoError(t, err)
+		pending := claimed[0].PendingExecution
+		require.NoError(t, manager.Delete(ctx, "delete"))
+		require.Error(t, manager.BeginClaim(ctx, "delete", pending.ExecutionID, pending.SessionID, pending.ExpiresAt.Unix()))
+		none, err := manager.ClaimDueSchedules(ctx, now.Add(time.Hour), ExecutionLeaseDuration)
+		require.NoError(t, err)
+		require.Empty(t, none)
+	})
 }
