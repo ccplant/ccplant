@@ -392,12 +392,22 @@
 | ID | 名前 | 対象 | 状況 |
 | --- | --- | --- | --- |
 | XSM-01 | Runner Allocation Coordination | `SM-01 allocation`、`SM-02 runner` | 実装済み (`verification/runner_allocation_coordination`) |
-| XSM-02 | Allocation Request Handoff | `SM-03 allocation request`、`SM-01 session runner allocation` | 未着手 |
+| XSM-02 | Allocation Request Handoff | `SM-03 allocation request`、`SM-01 session runner allocation` | 実装済み (`verification/allocation_request_handoff`) |
 | XSM-03 | Session Route Convergence | `SM-04 session`、`SM-05 route` | 未着手 |
 | XSM-04 | Provisioning Lifecycle Coordination | `SM-04 session`、`SM-06 provision request`、`SM-07 provisioner` | 未着手 |
 | XSM-05 | Scheduled Session Admission | `SM-04 session`、`SM-09 schedule` | 未着手 |
 | XSM-06 | Secret-Authorized Session Routing | `SM-04 session`、`SM-05 route`、`SM-11 session secret` | 未着手 |
 | XSM-07 | Storage Tombstone Consistency | `SM-12 storage`、`SM-20 storage file tombstone` | 未着手 |
+
+### XSM-02: Allocation Request Handoff
+
+- 実装境界: `backend/internal/infrastructure/services/session_allocator.go` の request claim/terminal guard、`backend/internal/app/server.go` の pool handoff、`backend/internal/infrastructure/sessionrunner/kv_store.go` の target create/claim/rollback。
+- 状態と所有権: source は `pending -> allocating/claimed -> assigned | error`、target は `absent -> pending -> leased`。source claim owner と request generation が target generation/creator に対応し、target の Kubernetes/libSQL KV version が rollback と runner claim の競合を裁定する。
+- 不変条件: claim owner は一意、target 存在前に source を成功終端化しない、source/target generation は一致、generation ごとの target は高々1件、runner が lease 済みの target を遅延 rollback が削除しない。
+- 失敗・再試行・replacement: target 作成前の失敗は source を error にし、部分作成後は `DeletePendingAllocation` が pending・generation・KV version をすべて照合してから削除する。削除後だけ次 generation を再試行でき、`Enqueue` の create-only semantics が同一 session ID の重複 target を拒否する。
+- 形式検証: `verification/allocation_request_handoff/verify.sh`。正常系は 37 generated / 30 distinct states、深さ7。owner fence除去、target前の早期terminal、重複create、rollback前retry、lease済みtarget削除の5変異を各不変条件で検出する。
+- 製品回帰: route保存失敗後に pending runner allocation が孤児化し、同じ公開IDのretryを恒久 conflict にする不具合を修正した。条件付きrollback、retry成功、generation違い/lease済みallocationの保持をGo回帰で検査する。
+- 専用E2E: `api.session.allocation-request-handoff`。PR専用poolへの公開要求がrunner claimを経て同じ公開IDのactive runtime一件へ収束することを観測し、作成sessionをcleanupする。
 
 特に session 状態は、KubernetesSession、Redis、replica 間通知、route、SSE に複製される。個々の遷移だけでなく、timestamp 順序と最終収束を別のモデルとして扱う必要がある。
 

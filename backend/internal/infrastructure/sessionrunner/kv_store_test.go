@@ -17,6 +17,27 @@ import (
 	k8stesting "k8s.io/client-go/testing"
 )
 
+func TestDeletePendingAllocationFencesGenerationAndClaimOwnership(t *testing.T) {
+	ctx := context.Background()
+	store := NewStore(kvstore.NewKubernetesStore(fake.NewSimpleClientset()), "test")
+	require.NoError(t, store.Enqueue(ctx, &core.Allocation{SessionID: "retryable", Pool: "linux", Generation: 2}))
+	require.ErrorIs(t, store.DeletePendingAllocation(ctx, "retryable", 1), core.ErrConflict)
+	require.NoError(t, store.DeletePendingAllocation(ctx, "retryable", 2))
+	_, err := store.GetAllocation(ctx, "retryable")
+	require.ErrorIs(t, err, core.ErrNotFound)
+
+	require.NoError(t, store.Enqueue(ctx, &core.Allocation{SessionID: "claimed", Pool: "linux", Generation: 1}))
+	require.NoError(t, store.CreateRunner(ctx, &core.Runner{ID: "runner", ManagerID: "manager", Pool: "linux"}))
+	allocation, found, err := store.ClaimNext(ctx, "linux", "runner", time.Minute)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, "claimed", allocation.SessionID)
+	require.ErrorIs(t, store.DeletePendingAllocation(ctx, "claimed", 1), core.ErrConflict)
+	preserved, err := store.GetAllocation(ctx, "claimed")
+	require.NoError(t, err)
+	require.Equal(t, core.AllocationLeased, preserved.Status)
+}
+
 func TestKVStoreSecretListsUseResourceSelectors(t *testing.T) {
 	ctx := context.Background()
 	client := fake.NewSimpleClientset()

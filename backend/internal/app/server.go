@@ -1656,6 +1656,10 @@ func (s *Server) createPoolSession(ctx context.Context, route sessionrunnercore.
 		Status: "creating", StatusUpdatedAt: startedAt,
 		SettingsName: sessionSettingsName(runReq), AuthorizedSecretIDs: append([]string(nil), runReq.ProfileSecretIDs...),
 	}); err != nil {
+		rollbackErr := s.sessionRunnerStore.DeletePendingAllocation(context.WithoutCancel(ctx), sessionID, allocation.Generation)
+		if rollbackErr != nil && !errors.Is(rollbackErr, sessionrunnercore.ErrNotFound) {
+			return nil, fmt.Errorf("save pending pool session route: %w (rollback allocation: %v)", err, rollbackErr)
+		}
 		return nil, fmt.Errorf("save pending pool session route: %w", err)
 	}
 	if s.sessionAllocationNotifier != nil {
