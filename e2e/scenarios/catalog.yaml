@@ -185,6 +185,18 @@ scenarios:
       live_session: true
       pool: fly-dev
       agent_type: codex-acp
+  - id: api.session.herdr-child-completion
+    category: session
+    description: hc sendを行わない子terminalのdoneを親ACP sessionへのfollow-up通知へ変換できる
+    kind: go-test
+    package: ./scenarios/api
+    test: TestHerdrChildCompletionNotification
+    timeout: 12m
+    capabilities: [external-session-manager, billable-agent]
+    parameters:
+      live_session: true
+      pool: ""
+      agent_type: codex-acp
   - id: api.session.acp-lifecycle-state-machine
     category: session
     description: 実ACP sessionのtool call ownershipと単調終端を検証し、plan entryの原子遷移と終端性を決定論的に検証する

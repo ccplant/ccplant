@@ -100,6 +100,8 @@ CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成�
 
 `api.session.herdr-event-stream`は指定pool上で実ACPエージェントを起動し、HerdrのSSEを購読した状態でエージェントに一時terminalを作成させ、そのterminalがポーリングなしでストリームに現れることを検証します。課金されるチャットを1回送信します。コマンドから実行する場合は`E2E_PARAM_LIVE_SESSION=true`を指定し、previewではPR専用poolを`E2E_PARAM_POOL`へ指定してください。`E2E_PARAM_AGENT_TYPE`の既定値は`codex-acp`です。作成したセッションは成功・失敗にかかわらず削除を試みます。
 
+`api.session.herdr-child-completion`はPR専用pool上で実ACPエージェントに子terminalを起動させ、子が`hc send`を使わず`working -> done`へ遷移したとき、`ccplant-session-agent`のbridgeが自動follow-upを親へ送り、親が第2 turnでのみ完了markerを返すことを検証します。`E2E_PARAM_LIVE_SESSION=true`と`E2E_PARAM_POOL`が必須です。親agentへの初回promptと自動follow-upによる課金turnを使用し、作成したsessionは失敗時も削除を試みます。
+
 `api.session.acp-lifecycle-state-machine`はPR専用pool上で実ACPエージェントにshell tool callを実行させ、永続化されたACP transcriptでsession/tool ID ownership、toolの`running -> success/error/cancelled`が単調で、重複や終端後復活がないことを確認します。plan lifecycleは外部agentがplan機能を公開するかに依存させず、同じcatalog testの決定論的subtestで`pending -> in_progress -> completed/cancelled`、不正snapshotの原子拒否、終端後復活の拒否を常に検証します。実agentがnative ACP `plan` notificationまたは`codex-acp`の`update_plan` tool callを送った場合は、live transcriptでも同じ不変条件を追加検証します。`E2E_PARAM_LIVE_SESSION=true`と`E2E_PARAM_POOL`が必須で、`E2E_PARAM_AGENT_TYPE`の既定値は`codex-acp`です。作成したsessionは失敗時も削除を試みます。
 
 `api.session.storage-tag-namespace`は、一時StorageとProfileを作成し、同じStorageがrepositoryタグごとに別のnamespaceへ解決されることをdry-runと実セッションのファイル同期で検証します。さらに最初のrepositoryでセッションを再作成し、以前のファイルが復元されることと、別repositoryのnamespaceが維持されることを確認します。チャットメッセージは送信しません。既定では`fly-dev` pool、`codex-acp`、公開repositoryの`ccplant/ccplant`と`ccplant/ccplant-deploy`を使います。コマンドから実行する場合は`E2E_PARAM_LIVE_SESSION=true`を指定し、必要に応じて`E2E_PARAM_POOL`、`E2E_PARAM_AGENT_TYPE`、`E2E_PARAM_REPOSITORY_A`、`E2E_PARAM_REPOSITORY_B`を上書きしてください。
