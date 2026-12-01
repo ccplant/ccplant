@@ -310,6 +310,18 @@ scenarios:
     package: ./scenarios/api
     test: TestStorageFileTombstoneStateMachine
     timeout: 2m
+  - id: api.integration.storage-tombstone-consistency
+    category: integration
+    description: XSM-07としてready attach、dirty localへのtombstone収束、retry fence、Storage削除後の非復活を実Sessionで検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestStorageTombstoneConsistency
+    timeout: 10m
+    capabilities: [external-session-manager]
+    parameters:
+      live_session: true
+      pool: ""
+      agent_type: pi
   - id: api.settings.managers
     category: settings
     description: 利用可能な設定マネージャーを取得できる
