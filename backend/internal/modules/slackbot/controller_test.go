@@ -396,6 +396,62 @@ func TestCreateSlackBot_DefaultMaxSessions(t *testing.T) {
 	assert.Equal(t, 10, resp.MaxSessions)
 }
 
+func TestCreateSlackBotRejectsAmbiguousDefaultRoute(t *testing.T) {
+	repo := newMockSlackBotRepository()
+	existing := entities.NewSlackBot("existing", "Existing", "user-1")
+	existing.SetAllowedChannelNames([]string{"general"})
+	existing.SetAllowedUserIDs([]string{"U1"})
+	repo.bots[existing.ID()] = existing
+	controller := NewSlackBotController(repo)
+
+	c, _ := makeSlackBotEchoContext(t, http.MethodPost, "/slackbots", CreateSlackBotRequest{
+		Name:                "Overlapping",
+		AllowedChannelNames: []string{"#GENERAL"},
+		AllowedUserIDs:      []string{"U1"},
+	}, "user-1")
+
+	err := controller.CreateSlackBot(c)
+	assertHTTPError(t, err, http.StatusConflict)
+}
+
+func TestCreateSlackBotAllowsDisjointUsersInSameChannel(t *testing.T) {
+	repo := newMockSlackBotRepository()
+	existing := entities.NewSlackBot("existing", "Existing", "user-1")
+	existing.SetAllowedChannelNames([]string{"general"})
+	existing.SetAllowedUserIDs([]string{"U1"})
+	repo.bots[existing.ID()] = existing
+	controller := NewSlackBotController(repo)
+
+	c, rec := makeSlackBotEchoContext(t, http.MethodPost, "/slackbots", CreateSlackBotRequest{
+		Name:                "Disjoint",
+		AllowedChannelNames: []string{"general"},
+		AllowedUserIDs:      []string{"U2"},
+	}, "user-1")
+
+	require.NoError(t, controller.CreateSlackBot(c))
+	assert.Equal(t, http.StatusCreated, rec.Code)
+}
+
+func TestUpdateSlackBotRejectsAmbiguousSharedSecretRoute(t *testing.T) {
+	repo := newMockSlackBotRepository()
+	for id, userID := range map[string]string{"bot-a": "U1", "bot-b": "U2"} {
+		bot := entities.NewSlackBot(id, id, "user-1")
+		bot.SetSettingsSecret("shared", "bot-token", "app-token")
+		bot.SetAllowedChannelNames([]string{"general"})
+		bot.SetAllowedUserIDs([]string{userID})
+		repo.bots[id] = bot
+	}
+	controller := NewSlackBotController(repo)
+	c, _ := makeSlackBotEchoContext(t, http.MethodPut, "/slackbots/bot-b", UpdateSlackBotRequest{
+		AllowedUserIDs: []string{"U1"},
+	}, "user-1")
+	c.SetParamNames("id")
+	c.SetParamValues("bot-b")
+
+	err := controller.UpdateSlackBot(c)
+	assertHTTPError(t, err, http.StatusConflict)
+}
+
 // --- ListSlackBots team visibility tests ---
 
 // TestListSlackBots_TeamMemberSeesTeamBot verifies that a team member can see

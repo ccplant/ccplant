@@ -1,8 +1,11 @@
 package slackbot
 
 import (
+	"context"
+	"fmt"
 	"net/http"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -267,6 +270,9 @@ func (c *SlackBotController) CreateSlackBot(ctx echo.Context) error {
 	if err := bot.Validate(); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 	}
+	if err := c.validateUnambiguousRouting(ctx.Request().Context(), bot); err != nil {
+		return err
+	}
 
 	if err := c.repo.Create(ctx.Request().Context(), bot); err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to create slackbot")
@@ -461,6 +467,9 @@ func (c *SlackBotController) UpdateSlackBot(ctx echo.Context) error {
 		}
 		bot.SetSettingsSecret(req.Secret.SecretID, req.Secret.BotTokenKey, req.Secret.AppTokenKey)
 	}
+	if err := c.validateUnambiguousRouting(ctx.Request().Context(), bot); err != nil {
+		return err
+	}
 
 	if err := c.repo.Update(ctx.Request().Context(), bot); err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to update slackbot")
@@ -500,6 +509,92 @@ func (c *SlackBotController) DeleteSlackBot(ctx echo.Context) error {
 
 func (c *SlackBotController) toResponse(bot *entities.SlackBot) *SlackBotResponse {
 	return ToResponse(bot)
+}
+
+func (c *SlackBotController) validateUnambiguousRouting(ctx context.Context, candidate *entities.SlackBot) error {
+	if candidate.Status() != entities.SlackBotStatusActive {
+		return nil
+	}
+	group, shared := sharedRoutingGroup(candidate)
+	if !shared {
+		return nil
+	}
+	internalRepo, ok := c.repo.(repositories.SlackBotInternalRepository)
+	if !ok {
+		return echo.NewHTTPError(http.StatusServiceUnavailable, "slackbot routing validation is unavailable")
+	}
+	bots, err := internalRepo.ListAll(ctx)
+	if err != nil {
+		return echo.NewHTTPError(http.StatusInternalServerError, "failed to validate slackbot routing")
+	}
+	for _, existing := range bots {
+		if existing.ID() == candidate.ID() || existing.Status() != entities.SlackBotStatusActive {
+			continue
+		}
+		existingGroup, existingShared := sharedRoutingGroup(existing)
+		if !existingShared || existingGroup != group || !botRoutesOverlap(existing, candidate) {
+			continue
+		}
+		return echo.NewHTTPError(http.StatusConflict,
+			fmt.Sprintf("slackbot routing overlaps with %s; credential group, channel, event type, and allowed users must identify at most one active bot", existing.ID()))
+	}
+	return nil
+}
+
+func sharedRoutingGroup(bot *entities.SlackBot) (string, bool) {
+	if bot.SettingsSecretID() != "" {
+		return settingsSecretGroupKey(bot), true
+	}
+	// Explicit credentials get a dedicated socket worker, even when their
+	// Kubernetes Secret names happen to be the same.
+	if bot.BotTokenSecretName() != "" || bot.BotToken() != "" || bot.AppToken() != "" {
+		return "", false
+	}
+	return defaultBotKey, true
+}
+
+func botRoutesOverlap(left, right *entities.SlackBot) bool {
+	return exactFilterOverlap(left.AllowedUserIDs(), right.AllowedUserIDs()) &&
+		exactFilterOverlap(left.AllowedEventTypes(), right.AllowedEventTypes()) &&
+		channelFilterOverlap(left.AllowedChannelNames(), right.AllowedChannelNames())
+}
+
+func exactFilterOverlap(left, right []string) bool {
+	if len(left) == 0 || len(right) == 0 {
+		return true
+	}
+	values := make(map[string]struct{}, len(left))
+	for _, value := range left {
+		values[value] = struct{}{}
+	}
+	for _, value := range right {
+		if _, ok := values[value]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+func channelFilterOverlap(left, right []string) bool {
+	if len(left) == 0 || len(right) == 0 {
+		return true
+	}
+	for _, leftPattern := range left {
+		leftPattern = normalizeConfiguredChannelPattern(leftPattern)
+		for _, rightPattern := range right {
+			rightPattern = normalizeConfiguredChannelPattern(rightPattern)
+			if leftPattern == "" || rightPattern == "" || strings.Contains(leftPattern, rightPattern) || strings.Contains(rightPattern, leftPattern) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func normalizeConfiguredChannelPattern(value string) string {
+	value = strings.TrimSpace(value)
+	value = strings.TrimPrefix(value, "#")
+	return strings.ToLower(value)
 }
 
 // ToResponse converts a SlackBot entity to its non-secret transport form.

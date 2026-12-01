@@ -19,7 +19,7 @@ check() {
   cat > SlackBotRouting.cfg <<CFG
 CONSTANT Broken = "$mutation"
 SPECIFICATION Spec
-INVARIANTS KnownState AtMostOneDelivery NoWrongBot NoUnmatchedDelivery UniqueEligibleDelivered
+INVARIANTS KnownState AtMostOneDelivery NoWrongBot NoUnmatchedDelivery UniqueEligibleDelivered NoAmbiguousConfig
 CFG
   mise x java@temurin-21 -- java -XX:+UseParallelGC -XX:ActiveProcessorCount=2 -Xmx512m -cp "$jar" tlc2.TLC \
     -workers 1 -deadlock SlackBotRouting > result.log 2>&1 || result=$?
@@ -38,6 +38,7 @@ check none
 check channel-only NoWrongBot
 check drop-second UniqueEligibleDelivered
 check duplicate-delivery AtMostOneDelivery
+check accept-overlap NoAmbiguousConfig
 
 cd "$root/backend"
 mise x go@1.26.11 clang@23.1.6 -- env CGO_ENABLED=1 CC=clang go test -race ./internal/modules/slackbot \

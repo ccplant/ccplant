@@ -2,9 +2,9 @@
 EXTENDS FiniteSets, Naturals
 
 CONSTANT Broken
-VARIABLES phase, eventUser, chosen, deliveries
+VARIABLES phase, eventUser, chosen, deliveries, ambiguousConfig
 
-vars == <<phase, eventUser, chosen, deliveries>>
+vars == <<phase, eventUser, chosen, deliveries, ambiguousConfig>>
 
 Bots == {"botA", "botB"}
 Users == {"userA", "userB", "other"}
@@ -16,6 +16,7 @@ Init ==
     /\ eventUser = "other"
     /\ chosen = "none"
     /\ deliveries = {}
+    /\ ambiguousConfig = "unchecked"
 
 PickEvent(user) ==
     /\ phase = "ready"
@@ -24,6 +25,7 @@ PickEvent(user) ==
     /\ eventUser' = user
     /\ chosen' = "none"
     /\ deliveries' = {}
+    /\ UNCHANGED ambiguousConfig
 
 Route ==
     /\ phase = "routing"
@@ -43,15 +45,21 @@ Route ==
           ELSE /\ chosen' = "none"
                /\ deliveries' = {}
     /\ UNCHANGED eventUser
+    /\ UNCHANGED ambiguousConfig
 
 Reset ==
     /\ phase = "done"
     /\ phase' = "ready"
     /\ chosen' = "none"
     /\ deliveries' = {}
-    /\ UNCHANGED eventUser
+    /\ UNCHANGED <<eventUser, ambiguousConfig>>
 
-Next == (\E user \in Users : PickEvent(user)) \/ Route \/ Reset
+ValidateAmbiguousConfig ==
+    /\ ambiguousConfig = "unchecked"
+    /\ ambiguousConfig' = IF Broken = "accept-overlap" THEN "accepted" ELSE "rejected"
+    /\ UNCHANGED <<phase, eventUser, chosen, deliveries>>
+
+Next == (\E user \in Users : PickEvent(user)) \/ Route \/ Reset \/ ValidateAmbiguousConfig
 Spec == Init /\ [][Next]_vars
 
 KnownState == phase \in {"ready", "routing", "done"}
@@ -61,4 +69,5 @@ NoUnmatchedDelivery == deliveries \subseteq Eligible(eventUser)
 UniqueEligibleDelivered ==
     phase = "done" /\ Cardinality(Eligible(eventUser)) = 1 =>
         deliveries = Eligible(eventUser) /\ chosen \in Eligible(eventUser)
+NoAmbiguousConfig == ambiguousConfig /= "accepted"
 =====================================================================
