@@ -240,11 +240,7 @@ func (m *SlackSocketManager) requiredWorkers(bots []*entities.SlackBot) map[stri
 
 func (m *SlackSocketManager) workerKey(bot *entities.SlackBot) string {
 	if bot.SettingsSecretID() != "" {
-		owner := bot.UserID()
-		if bot.Scope() == entities.ScopeTeam {
-			owner = bot.TeamID()
-		}
-		return settingsSecretBotKeyPrefix + string(bot.Scope()) + "-" + owner + "-" + bot.SettingsSecretID()
+		return settingsSecretGroupKey(bot)
 	}
 	if bot.BotTokenSecretName() != "" {
 		return bot.ID()

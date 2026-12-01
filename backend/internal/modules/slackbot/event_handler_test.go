@@ -236,7 +236,8 @@ func TestResolveBotByChannel_Success(t *testing.T) {
 
 	handler := NewSlackBotEventHandler(repo, &mockSessionManager{}, secretName, "bot-token", resolver, "", false, nil)
 
-	resolved := handler.resolveBotByChannel(context.Background(), channelID)
+	resolved, err := handler.resolveBotByChannel(context.Background(), buildEventPayload(channelID, "test").Event)
+	require.NoError(t, err)
 	require.NotNil(t, resolved, "should resolve bot by channel name")
 	assert.Equal(t, "bot-uuid-1", resolved.ID())
 }
@@ -269,7 +270,8 @@ func TestResolveBotByChannel_TeamScopedBotSuccess(t *testing.T) {
 
 	handler := NewSlackBotEventHandler(repo, &mockSessionManager{}, secretName, "bot-token", resolver, "", false, nil)
 
-	resolved := handler.resolveBotByChannel(context.Background(), channelID)
+	resolved, err := handler.resolveBotByChannel(context.Background(), buildEventPayload(channelID, "test").Event)
+	require.NoError(t, err)
 	require.NotNil(t, resolved, "should resolve team-scoped bot by channel name")
 	assert.Equal(t, "bot-team-uuid", resolved.ID())
 }
@@ -300,7 +302,8 @@ func TestResolveBotByChannel_NoMatch(t *testing.T) {
 
 	handler := NewSlackBotEventHandler(repo, &mockSessionManager{}, secretName, "bot-token", resolver, "", false, nil)
 
-	resolved := handler.resolveBotByChannel(context.Background(), channelID)
+	resolved, err := handler.resolveBotByChannel(context.Background(), buildEventPayload(channelID, "test").Event)
+	require.NoError(t, err)
 	assert.Nil(t, resolved, "should not match any bot when channel name doesn't match AllowedChannelNames")
 }
 
@@ -331,7 +334,8 @@ func TestResolveBotByChannel_BotWithCustomToken_Skipped(t *testing.T) {
 
 	handler := NewSlackBotEventHandler(repo, &mockSessionManager{}, secretName, "bot-token", resolver, "", false, nil)
 
-	resolved := handler.resolveBotByChannel(context.Background(), channelID)
+	resolved, err := handler.resolveBotByChannel(context.Background(), buildEventPayload(channelID, "test").Event)
+	require.NoError(t, err)
 	assert.Nil(t, resolved, "bot with custom bot token must not be matched via default endpoint")
 }
 
@@ -340,7 +344,8 @@ func TestResolveBotByChannel_NilResolver_ReturnsNil(t *testing.T) {
 	// channelResolver = nil → early return
 	handler := NewSlackBotEventHandler(repo, &mockSessionManager{}, "secret-name", "bot-token", nil, "", false, nil)
 
-	resolved := handler.resolveBotByChannel(context.Background(), "C-some-channel")
+	resolved, err := handler.resolveBotByChannel(context.Background(), buildEventPayload("C-some-channel", "test").Event)
+	require.NoError(t, err)
 	assert.Nil(t, resolved, "should return nil when channelResolver is nil")
 }
 
@@ -351,7 +356,8 @@ func TestResolveBotByChannel_EmptyDefaultTokenSecret_ReturnsNil(t *testing.T) {
 	// defaultBotTokenSecretName = "" → early return
 	handler := NewSlackBotEventHandler(repo, &mockSessionManager{}, "", "bot-token", resolver, "", false, nil)
 
-	resolved := handler.resolveBotByChannel(context.Background(), "C-some-channel")
+	resolved, err := handler.resolveBotByChannel(context.Background(), buildEventPayload("C-some-channel", "test").Event)
+	require.NoError(t, err)
 	assert.Nil(t, resolved, "should return nil when defaultBotTokenSecretName is empty")
 }
 
@@ -381,8 +387,37 @@ func TestResolveBotByChannel_EmptyAllowedChannelNames_Skipped(t *testing.T) {
 
 	handler := NewSlackBotEventHandler(repo, &mockSessionManager{}, secretName, "bot-token", resolver, "", false, nil)
 
-	resolved := handler.resolveBotByChannel(context.Background(), channelID)
+	resolved, err := handler.resolveBotByChannel(context.Background(), buildEventPayload(channelID, "test").Event)
+	require.NoError(t, err)
 	assert.Nil(t, resolved, "bot with empty AllowedChannelNames cannot be identified via default endpoint")
+}
+
+func TestResolveBotByChannel_SharedDefaultCredentialRoutesByUser(t *testing.T) {
+	const (
+		namespace  = "test-ns"
+		secretName = "bot-token-secret"
+		channelID  = "C-shared"
+	)
+	fakeClient := fake.NewSimpleClientset(&corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: secretName, Namespace: namespace},
+		Data:       map[string][]byte{"bot-token": []byte("xoxb-test")},
+	})
+	resolver := NewSlackChannelResolver(fakeClient, namespace)
+	repo := newMockSlackBotRepository()
+	for id, userID := range map[string]string{"bot-a": "U1", "bot-b": "U2"} {
+		bot := entities.NewSlackBot(id, id, "owner-1")
+		bot.SetAllowedChannelNames([]string{channelID})
+		bot.SetAllowedUserIDs([]string{userID})
+		repo.bots[id] = bot
+	}
+	handler := NewSlackBotEventHandler(repo, &mockSessionManager{}, secretName, "bot-token", resolver, "", false, nil)
+	payload := buildEventPayload(channelID, "test")
+	payload.Event.User = "U2"
+
+	resolved, err := handler.resolveBotByChannel(context.Background(), payload.Event)
+	require.NoError(t, err)
+	require.NotNil(t, resolved)
+	assert.Equal(t, "bot-b", resolved.ID())
 }
 
 // ---- Tests for ProcessEvent ----
@@ -426,6 +461,71 @@ func TestProcessEvent_BasicEvent_CreatesSession(t *testing.T) {
 	createdTags := sessionMgr.getCreatedSession(0).tags
 	assert.Equal(t, botID, createdTags["slackbot_id"])
 	assert.Equal(t, channelID, createdTags["slack_channel"])
+}
+
+func TestProcessEvent_SharedCredentialRoutesByUser(t *testing.T) {
+	const channelID = "C-shared"
+	repo := newMockSlackBotRepository()
+
+	botA := entities.NewSlackBot("bot-a", "Bot A", "owner-1")
+	botA.SetSettingsSecret("secret-1", "bot-token", "app-token")
+	botA.SetAllowedChannelNames([]string{channelID})
+	botA.SetAllowedUserIDs([]string{"U1"})
+	repo.bots[botA.ID()] = botA
+
+	botB := entities.NewSlackBot("bot-b", "Bot B", "owner-1")
+	botB.SetSettingsSecret("secret-1", "bot-token", "app-token")
+	botB.SetAllowedChannelNames([]string{channelID})
+	botB.SetAllowedUserIDs([]string{"U2"})
+	repo.bots[botB.ID()] = botB
+
+	sessionMgr := &mockSessionManager{}
+	handler := NewSlackBotEventHandler(repo, sessionMgr, "", "", nil, "", false, nil)
+	payload := buildEventPayload(channelID, "route me")
+	payload.Event.User = "U2"
+
+	require.NoError(t, handler.ProcessEvent(context.Background(), settingsSecretGroupKey(botA), payload))
+	require.True(t, waitForCondition(2*time.Second, 10*time.Millisecond, func() bool {
+		return sessionMgr.createdCount() == 1
+	}))
+	assert.Equal(t, botB.ID(), sessionMgr.getCreatedSession(0).tags["slackbot_id"])
+}
+
+func TestProcessEvent_SharedCredentialDropsUnmatchedUser(t *testing.T) {
+	bot := entities.NewSlackBot("bot-a", "Bot A", "owner-1")
+	bot.SetSettingsSecret("secret-1", "bot-token", "app-token")
+	bot.SetAllowedChannelNames([]string{"C-shared"})
+	bot.SetAllowedUserIDs([]string{"U1"})
+	repo := newMockSlackBotRepository()
+	repo.bots[bot.ID()] = bot
+
+	sessionMgr := &mockSessionManager{}
+	handler := NewSlackBotEventHandler(repo, sessionMgr, "", "", nil, "", false, nil)
+	payload := buildEventPayload("C-shared", "ignore me")
+	payload.Event.User = "U2"
+
+	require.NoError(t, handler.ProcessEvent(context.Background(), settingsSecretGroupKey(bot), payload))
+	time.Sleep(50 * time.Millisecond)
+	assert.Equal(t, 0, sessionMgr.createdCount())
+}
+
+func TestProcessEvent_SharedCredentialRejectsAmbiguousRoute(t *testing.T) {
+	repo := newMockSlackBotRepository()
+	for _, id := range []string{"bot-a", "bot-b"} {
+		bot := entities.NewSlackBot(id, id, "owner-1")
+		bot.SetSettingsSecret("secret-1", "bot-token", "app-token")
+		bot.SetAllowedChannelNames([]string{"C-shared"})
+		bot.SetAllowedUserIDs([]string{"U1"})
+		repo.bots[id] = bot
+	}
+
+	sessionMgr := &mockSessionManager{}
+	handler := NewSlackBotEventHandler(repo, sessionMgr, "", "", nil, "", false, nil)
+	payload := buildEventPayload("C-shared", "ambiguous")
+
+	err := handler.ProcessEvent(context.Background(), settingsSecretGroupKey(repo.bots["bot-a"]), payload)
+	require.ErrorContains(t, err, "ambiguous slackbot routing")
+	assert.Equal(t, 0, sessionMgr.createdCount())
 }
 
 // TestProcessEvent_PausedBot_Skipped verifies that a paused bot causes the event to be ignored.

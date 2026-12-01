@@ -247,11 +247,13 @@
   - reconcile/Stop fenceにより停止と新規起動を直列化し、terminal stop後の復活を禁止する。
 - 不変条件:
   - credential groupごとの有効なsocket workerは高々1つ。
+  - 共有credential groupのeventは、発話ユーザーを含む全filterに一致するbotへ一度だけ配送し、不一致botへは配送しない。
+  - 一意に一致するbotがあれば必ず配送し、複数botが一致する曖昧な設定は順序依存で選ばず拒否する。
   - paused/deleted botおよび停止済みmanagerは再接続しない。
   - connecting/connected/reconnecting workerは現在の設定世代を所有する。
   - statusは`active`または`paused`だけで、未知status更新を永続化しない。
-- 形式モデル: `verification/slackbot_connection`。正常系289 states / 90 distinct states、worker重複起動、inactive中retry、更新時の旧新worker重複の3変異を検出する。
-- 製品回帰: `backend/internal/modules/slackbot/socket_manager_test.go`, `backend/internal/modules/slackbot/controller_test.go`。paused worker維持、共有credential groupの再起動loop、Stop後の復活、未知status更新を修正した。
+- 形式モデル: `verification/slackbot_connection`。正常系289 states / 90 distinct states、worker重複起動、inactive中retry、更新時の旧新worker重複の3変異を検出する。`verification/slackbot_routing`は共有credentialのユーザー別配送を検査し、channel-only選択、2人目の取りこぼし、二重配送の3変異を検出する。
+- 製品回帰: `backend/internal/modules/slackbot/socket_manager_test.go`, `backend/internal/modules/slackbot/controller_test.go`, `backend/internal/modules/slackbot/event_handler_test.go`。paused worker維持、共有credential groupの再起動loop、Stop後の復活、未知status更新、共有credentialのユーザー別routingを検査する。
 - 専用E2E: `api.integration.slackbot-state-machine`。pausedでside effectなし、resume後のみevent admission、再pauseとdelete後の非復活をAPI head上で直接観測する。
 
 ## SM-18: User
