@@ -420,7 +420,7 @@
 - 不変条件: request owner/generationと起動workerが一致する、AgentAPI probeとlive process前にreadyを投影しない、process exit reportをdrainする前に次workerを開始しない、replacement後の旧世代completionをsessionへ反映しない、terminated sessionをready completionが復活させない、一世代のworkerを重複起動しない。
 - 失敗・retry・replacement: process exitは先にerror/reportを記録し、report drain後だけ同じrestart IDのretryまたは次世代を開始する。ready requestは別Pod接続時だけ新request IDへrequeueし、同一Pod再接続はstutterする。旧owner/旧request IDの遅延報告とsession終端後のcompletionは拒否する。
 - 形式検証: `verification/provisioning_lifecycle_coordination/verify.sh`。正常系208 distinct states（459 generated、深さ19）を検査し、generation install guard、early ready、stale completion、undrained restart、terminal revivalの5変異を対応不変条件で検出する。
-- concrete regression: manager側のprovision request/suspend/resume/status orderingとprovisioner側restart/readiness/exitをrace付きfocused suiteで検査する。専用E2E `api.session.provisioning-lifecycle-coordination` は同一preview上でsession lifecycle、request replacement、provisioner process、restart lifecycleを独立cleanup付きsubtestとして実行する。
+- concrete regression: manager側のprovision request/suspend/resume/status orderingとprovisioner側restart/readiness/exitをrace付きfocused suiteで検査する。専用E2E `api.session.provisioning-lifecycle-coordination` は同一preview上でsession lifecycle、request replacement、provisioner restart/process lifecycleを独立cleanup付きsubtestとして実行する。
 - product bug: 合成検証で新規の製品不具合は検出していない。既存の各machine回帰を合成境界の実装根拠として再実行する。
 
 ### XSM-01: Runner Allocation Coordination

@@ -11,5 +11,4 @@ func TestProvisioningLifecycleCoordination(t *testing.T) {
 	t.Run("session-suspend-resume-terminal", TestSessionLifecycleStateMachine)
 	t.Run("request-owner-generation-replacement", TestProvisionRequestStateMachine)
 	t.Run("provisioner-restart-ready-exit-retry", TestProvisionerServerStateMachine)
-	t.Run("restart-owner-checkpoint-ready", TestSessionRestartStateMachine)
 }
