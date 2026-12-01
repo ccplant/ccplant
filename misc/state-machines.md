@@ -398,7 +398,7 @@
 | XSM-03 | Session Route Convergence | `SM-04 session`、`SM-05 route` | 実装済み (`verification/session_route_convergence`) |
 | XSM-04 | Provisioning Lifecycle Coordination | `SM-04 session`、`SM-06 provision request`、`SM-07 provisioner` | 実装済み (`verification/provisioning_lifecycle_coordination`) |
 | XSM-05 | Scheduled Session Admission | `SM-04 session`、`SM-09 schedule` | 未着手 |
-| XSM-06 | Secret-Authorized Session Routing | `SM-04 session`、`SM-05 route`、`SM-11 session secret` | 未着手 |
+| XSM-06 | Secret-Authorized Session Routing | `SM-04 session`、`SM-05 route`、`SM-11 session secret` | 実装済み (`verification/session_secret_routing`) |
 | XSM-07 | Storage Tombstone Consistency | `SM-12 storage`、`SM-20 storage file tombstone` | 未着手 |
 
 ### XSM-02: Allocation Request Handoff
@@ -422,6 +422,15 @@
 - 形式検証: `verification/provisioning_lifecycle_coordination/verify.sh`。正常系208 distinct states（459 generated、深さ19）を検査し、generation install guard、early ready、stale completion、undrained restart、terminal revivalの5変異を対応不変条件で検出する。
 - concrete regression: manager側のprovision request/suspend/resume/status orderingとprovisioner側restart/readiness/exitをrace付きfocused suiteで検査する。専用E2E `api.session.provisioning-lifecycle-coordination` は同一preview上でsession lifecycle、request replacement、provisioner restart/process lifecycleを独立cleanup付きsubtestとして実行する。
 - product bug: 合成検証で新規の製品不具合は検出していない。既存の各machine回帰を合成境界の実装根拠として再実行する。
+
+### XSM-06: Secret-Authorized Session Routing
+
+- 実装境界: launch時にserverが解決した`SettingsName`とprofileの`AuthorizedSecretIDs`を`SessionRoute`へ保存する。runtimeはroute所有のtoken hashとgenerationを提示し、`SessionSecretController`がdirect-runtime transport、live session状態、settings scope、選択済みSecret IDをすべて照合する。caller入力からcapabilityを拡張しない。
+- 状態/所有権: routeは`absent -> starting -> active/running -> suspended -> resuming`、または`terminating -> absent`。replacementはowner、runtime token、generationを同時に更新し、profile編集は実行中snapshotへ影響せず、次世代だけが新snapshotを取得する。
+- 不変条件: route ownerは一意、capabilityはlaunch snapshotと一致、suspended/terminal/deleted routeは値を公開しない、旧tokenまたは旧generationはreplacementを認可しない、list応答はID/name/keyだけで値を含めない、delete後にstale capabilityで復活しない。
+- 形式検証: `verification/session_secret_routing/verify.sh`。正常モデルは2世代、2token、2scope、2 Secret、launch/profile edit/suspend/replacement/delete/list/getを合成する。token fence、generation fence、inactive-state gate、replacement snapshot、request-driven expansion、list value disclosure、delete resurrectionの7変異を検出する。
+- 製品回帰: 従来のsettings-secret route認可はtoken/generation/scope/IDを検査したが、`suspended`/`terminating` routeでも保持済みcapabilityを受理した。bootstrapに必要な`starting`/`resuming`を許可しつつinactive/terminal状態をfail closedにし、旧token・旧generation・route削除も同じcontroller回帰で検査する。
+- 専用E2E: `api.session.secret-authorized-routing`。profile選択Secretだけを実runtimeが取得しenv/fileへ投影しないことをone-time Secret照合で確認し、同じ公開routeのsuspend転送拒否、resume収束、delete後の非復活まで観測する。
 
 ### XSM-01: Runner Allocation Coordination
 
