@@ -16,6 +16,14 @@ import (
 )
 
 func TestProfileSecretAccess(t *testing.T) {
+	runProfileSecretAccess(t, false)
+}
+
+func TestSecretAuthorizedSessionRouting(t *testing.T) {
+	runProfileSecretAccess(t, true)
+}
+
+func runProfileSecretAccess(t *testing.T, routeLifecycle bool) {
 	if !strings.EqualFold(os.Getenv("E2E_PARAM_LIVE_SESSION"), "true") {
 		t.Skip("set E2E_PARAM_LIVE_SESSION=true to run the resource-consuming profile-secret scenario")
 	}
@@ -130,6 +138,39 @@ func TestProfileSecretAccess(t *testing.T) {
 	}
 
 	waitForSecretConsumed(t, c, sessionID, registered.SecretID, 4*time.Minute)
+	if !routeLifecycle {
+		return
+	}
+
+	// The consumed one-time value proves that the running workload retrieved
+	// only its profile-selected settings Secret through the route capability.
+	waitForSessionStatus(t, c, name, sessionID, 2*time.Minute, "active", "running")
+	proxyPath := "/" + url.PathEscape(sessionID)
+	requireReadyRouteRuntime(t, c, proxyPath)
+	requirePublicRoute(t, c, name, sessionID)
+
+	suspendSession(t, c, sessionID, time.Minute)
+	var status struct{ Status string }
+	request(t, c, http.MethodGet, proxyPath+"/status", nil, &status, http.StatusOK)
+	if status.Status != "suspended" {
+		t.Fatalf("secret-authorized route served status %q after suspend", status.Status)
+	}
+	request(t, c, http.MethodGet, proxyPath+"/messages", nil, nil, http.StatusServiceUnavailable)
+	waitForSessionStatus(t, c, name, sessionID, 3*time.Minute, "active", "running")
+	requireReadyRouteRuntime(t, c, proxyPath)
+	requirePublicRoute(t, c, name, sessionID)
+
+	request(t, c, http.MethodDelete, "/sessions/"+url.PathEscape(sessionID), nil, nil,
+		http.StatusOK, http.StatusAccepted, http.StatusNoContent)
+	deadline := time.Now().Add(time.Minute)
+	for len(readRouteSessions(t, c, name)) != 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("deleted secret-authorized route remained visible")
+		}
+		time.Sleep(2 * time.Second)
+	}
+	request(t, c, http.MethodGet, proxyPath+"/status", nil, nil, http.StatusNotFound)
+	sessionID = ""
 }
 
 func profileSecretWrapper(secretID, secretName string) string {
