@@ -18,6 +18,29 @@ import (
 // that could select more than one active bot.
 func TestSlackBotSharedRoutingValidation(t *testing.T) {
 	c := client(t)
+	name := apitest.UniqueName()
+	var user struct {
+		PrincipalID string `json:"principal_id"`
+	}
+	request(t, c, http.MethodGet, "/user/info", nil, &user, http.StatusOK)
+	if user.PrincipalID == "" {
+		t.Fatal("authenticated user must have a principal_id")
+	}
+	settingsName := url.PathEscape(user.PrincipalID)
+	var secret struct {
+		ID string `json:"id"`
+	}
+	request(t, c, http.MethodPost, "/settings/"+settingsName+"/secrets", map[string]any{
+		"name": name + "-slack-credential",
+		"values": map[string]string{
+			"bot-token": "xoxb-e2e-shared-routing",
+			"app-token": "xapp-e2e-shared-routing",
+		},
+	}, &secret, http.StatusCreated)
+	if secret.ID == "" {
+		t.Fatal("create settings secret response must contain id")
+	}
+
 	paths := make([]string, 0, 2)
 	t.Cleanup(func() {
 		for _, path := range paths {
@@ -28,18 +51,29 @@ func TestSlackBotSharedRoutingValidation(t *testing.T) {
 				t.Errorf("delete slackbot %s: %v", path, err)
 			}
 		}
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		secretPath := "/settings/" + settingsName + "/secrets/" + url.PathEscape(secret.ID)
+		if err := c.Do(ctx, http.MethodDelete, secretPath, nil, nil, http.StatusNoContent, http.StatusNotFound); err != nil {
+			t.Errorf("delete settings secret: %v", err)
+		}
 	})
 
 	create := func(suffix, userID, status string, wantStatus int) slackBotState {
 		t.Helper()
 		var created slackBotState
 		request(t, c, http.MethodPost, "/slackbots", map[string]any{
-			"name":                  apitest.UniqueName() + "-" + suffix,
+			"name":                  name + "-" + suffix,
 			"scope":                 "user",
 			"status":                status,
 			"allowed_event_types":   []string{"app_mention"},
 			"allowed_channel_names": []string{"e2e-shared-routing"},
 			"allowed_user_ids":      []string{userID},
+			"secret": map[string]string{
+				"secret_id":     secret.ID,
+				"bot_token_key": "bot-token",
+				"app_token_key": "app-token",
+			},
 			"session_config": map[string]any{
 				"initial_message_template": "{{.event.text}}",
 				"reuse_message_template":   "{{.event.text}}",
