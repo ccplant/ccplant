@@ -199,6 +199,13 @@ func TestSessionManagerInstallValuesDoesNotMountServiceAccountTokenByDefault(t *
 	require.Equal(t, map[string]any{"disableServiceAccountToken": true}, session["isolation"])
 }
 
+func TestAPIBaseURLDoesNotAddAPath(t *testing.T) {
+	t.Parallel()
+
+	require.Equal(t, "https://ccplant.example.com", apiBaseURL("https://ccplant.example.com/"))
+	require.Equal(t, "https://ccplant.example.com/custom/api", apiBaseURL("https://ccplant.example.com/custom/api/"))
+}
+
 func TestSessionManagerHelmUpgradeArgsForceServerSideApplyConflicts(t *testing.T) {
 	t.Parallel()
 	opts := sessionManagerInstallOptions{
@@ -257,7 +264,7 @@ func sessionManagerDeploymentForLeaseMigrationTest(env []corev1.EnvVar) *appsv1.
 func TestEnsureManagerCredentialsEnrollsAndPersistsSecret(t *testing.T) {
 	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		require.Equal(t, "/api/v1/session-managers/enroll", r.URL.Path)
+		require.Equal(t, "/session-managers/enroll", r.URL.Path)
 		require.Equal(t, http.MethodPost, r.Method)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"id":"manager-1","connection_token":"connection-1"}`))
@@ -274,7 +281,7 @@ func TestEnsureManagerCredentialsEnrollsAndPersistsSecret(t *testing.T) {
 	require.Equal(t, "manager-1", string(secret.Data["manager-id"]))
 	require.Equal(t, "connection-1", string(secret.Data["connection-token"]))
 	require.Equal(t, "sessions/manager", string(secret.Data["instance-id"]))
-	require.Equal(t, apiBaseURL(server.URL), string(secret.Data["upstream-url"]))
+	require.Equal(t, server.URL, string(secret.Data["upstream-url"]))
 	require.Equal(t, "keep", secret.Annotations["helm.sh/resource-policy"])
 }
 
@@ -295,10 +302,10 @@ func TestEnsureManagerCredentialsKeepsManagerIDAcrossRepeatedInstalls(t *testing
 	var enrollments atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/session-managers/enroll":
+		case r.Method == http.MethodPost && r.URL.Path == "/session-managers/enroll":
 			enrollments.Add(1)
 			_, _ = w.Write([]byte(`{"id":"manager-1","connection_token":"connection-1"}`))
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/internal/session-managers/manager-1/runtime-profile":
+		case r.Method == http.MethodGet && r.URL.Path == "/internal/session-managers/manager-1/runtime-profile":
 			require.Equal(t, "Bearer connection-1", r.Header.Get("Authorization"))
 			_, _ = w.Write([]byte(`{"revision":"test"}`))
 		default:
@@ -358,20 +365,20 @@ func TestEnsureManagerCredentialsRequiresRegistrationTokenInitially(t *testing.T
 func TestEnsureManagerCredentialsIssuesTokenAndEnrolls(t *testing.T) {
 	t.Setenv("INSTALL_TEST_API_KEY", "api-key")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/v1/session-managers/enroll" {
+		if r.URL.Path != "/session-managers/enroll" {
 			require.Equal(t, "api-key", r.Header.Get("X-API-Key"))
 		}
 		switch r.URL.Path {
-		case "/api/v1/session-managers":
+		case "/session-managers":
 			_, _ = w.Write([]byte(`{"session_managers":[]}`))
-		case "/api/v1/session-managers/registration-tokens":
+		case "/session-managers/registration-tokens":
 			var payload map[string]any
 			require.NoError(t, json.NewDecoder(r.Body).Decode(&payload))
 			require.NotContains(t, payload, "pool")
 			require.NotContains(t, payload, "default")
 			w.WriteHeader(http.StatusCreated)
 			_, _ = w.Write([]byte(`{"registration_token":"registration-1"}`))
-		case "/api/v1/session-managers/enroll":
+		case "/session-managers/enroll":
 			var payload map[string]any
 			require.NoError(t, json.NewDecoder(r.Body).Decode(&payload))
 			require.NotContains(t, payload, "pool")
@@ -396,11 +403,11 @@ func TestEnsureManagerCredentialsReenrollsRejectedSecret(t *testing.T) {
 		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/runtime-profile"):
 			w.WriteHeader(http.StatusUnauthorized)
 			_, _ = w.Write([]byte(`{"message":"invalid manager token"}`))
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/session-managers":
+		case r.Method == http.MethodGet && r.URL.Path == "/session-managers":
 			_, _ = w.Write([]byte(`{"session_managers":[{"id":"manager-1","name":"manager","install_pool":"dev","labels":{"namespace":"sessions","release":"manager"}}]}`))
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/session-managers/manager-1/registration-token":
+		case r.Method == http.MethodPost && r.URL.Path == "/session-managers/manager-1/registration-token":
 			_, _ = w.Write([]byte(`{"registration_token":"registration-2"}`))
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/session-managers/enroll":
+		case r.Method == http.MethodPost && r.URL.Path == "/session-managers/enroll":
 			_, _ = w.Write([]byte(`{"id":"manager-1","connection_token":"connection-2"}`))
 		default:
 			t.Fatalf("unexpected %s %s", r.Method, r.URL.Path)

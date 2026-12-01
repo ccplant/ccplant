@@ -574,10 +574,5 @@ func ensureOpaqueSecret(ctx context.Context, client kubernetes.Interface, namesp
 }
 
 func apiBaseURL(raw string) string {
-	value := strings.TrimRight(raw, "/")
-	parsed, err := url.Parse(value)
-	if err == nil && (parsed.Path == "" || parsed.Path == "/") {
-		return value + "/api/v1"
-	}
-	return value
+	return strings.TrimRight(raw, "/")
 }
