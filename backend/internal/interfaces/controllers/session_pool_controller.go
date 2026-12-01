@@ -1455,12 +1455,6 @@ func (c *SessionPoolController) recordManagerHeartbeat(ctx context.Context, mana
 // cleanup through its normal idempotent DeleteSession path. If routes cannot be
 // read, HeartbeatManager fails instead of risking deletion from an incomplete
 // authoritative snapshot.
-func (c *SessionPoolController) orphanedManagerSessionIDs(ctx context.Context, managerID string, statuses map[string]string) ([]string, error) {
-	return telemetry.LoggedOperation(ctx, "session_pool.heartbeat.find_orphaned_sessions", func(operationCtx context.Context) ([]string, error) {
-		return c.findOrphanedManagerSessionIDs(operationCtx, managerID, statuses)
-	}, telemetry.String("session_manager.id", managerID), telemetry.Int64("session_manager.reported_session_count", int64(len(statuses))))
-}
-
 func (c *SessionPoolController) orphanedManagerSessionIDsWithRoutes(ctx context.Context, managerID string, statuses map[string]string, routes []*portrepos.SessionRoute) ([]string, error) {
 	return telemetry.LoggedOperation(ctx, "session_pool.heartbeat.find_orphaned_sessions", func(context.Context) ([]string, error) {
 		if c.routes == nil || len(statuses) == 0 {
@@ -1468,17 +1462,6 @@ func (c *SessionPoolController) orphanedManagerSessionIDsWithRoutes(ctx context.
 		}
 		return findOrphanedManagerSessionIDsInRoutes(managerID, statuses, routes), nil
 	}, telemetry.String("session_manager.id", managerID), telemetry.Int64("session_manager.reported_session_count", int64(len(statuses))))
-}
-
-func (c *SessionPoolController) findOrphanedManagerSessionIDs(ctx context.Context, managerID string, statuses map[string]string) ([]string, error) {
-	if c.routes == nil || len(statuses) == 0 {
-		return []string{}, nil
-	}
-	routes, err := c.routes.List(ctx, "")
-	if err != nil {
-		return nil, err
-	}
-	return findOrphanedManagerSessionIDsInRoutes(managerID, statuses, routes), nil
 }
 
 func findOrphanedManagerSessionIDsInRoutes(managerID string, statuses map[string]string, routes []*portrepos.SessionRoute) []string {

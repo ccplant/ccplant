@@ -48,6 +48,7 @@ type SimpleAuthService struct {
 	githubAuthConfig          *config.GitHubAuthConfig
 	githubCredentialResolver  GitHubConnectionCredentialResolver
 	githubConnectionProviders map[string]*auth.GitHubAuthProvider
+	githubUserMu              sync.Mutex
 	teamConfigRepo            repositories.TeamConfigRepository
 	teamDiscovery             []config.TeamDiscoveryRule
 	githubMembershipResolver  interface {
@@ -666,6 +667,13 @@ func (s *SimpleAuthService) authenticateWithToken(ctx context.Context, token str
 		// Try to authenticate with GitHub
 		userContext, err := githubProvider.Authenticate(ctx, token)
 		if err == nil && userContext != nil {
+			// GitHubAuthProvider intentionally shares the result of concurrent
+			// requests through singleflight. The service enriches that result and
+			// updates its canonical user below, so keep those mutations in one
+			// serialization domain. Remote GitHub work has already completed at
+			// this point; this lock only covers the in-memory mapping step.
+			s.githubUserMu.Lock()
+			defer s.githubUserMu.Unlock()
 			s.mu.RLock()
 			membershipResolver := s.githubMembershipResolver
 			s.mu.RUnlock()
@@ -676,12 +684,12 @@ func (s *SimpleAuthService) authenticateWithToken(ctx context.Context, token str
 				if !ok || userContext.GitHubUser == nil {
 					return nil, errors.New("GitHub connection identity resolver is unavailable")
 				}
-				applicationUserID, principalID, resolveErr := identityResolver.ResolveApplicationUserForExternalIdentity(context.Background(), connectionID, userContext.GitHubUser.ID)
+				applicationUserID, principalID, resolveErr := identityResolver.ResolveApplicationUserForExternalIdentity(ctx, connectionID, userContext.GitHubUser.ID)
 				if resolveErr != nil {
 					return nil, fmt.Errorf("resolve GitHub connection application user: %w", resolveErr)
 				}
 				userContext.UserID = applicationUserID
-				linkedTeams, linked, resolveErr := membershipResolver.ResolveTeamMemberships(context.Background(), principalID)
+				linkedTeams, linked, resolveErr := membershipResolver.ResolveTeamMemberships(ctx, principalID)
 				if resolveErr != nil {
 					return nil, fmt.Errorf("resolve linked GitHub memberships: %w", resolveErr)
 				}
@@ -691,7 +699,7 @@ func (s *SimpleAuthService) authenticateWithToken(ctx context.Context, token str
 			} else if identityResolver, ok := membershipResolver.(interface {
 				ResolveApplicationUserIDForGitHubUser(context.Context, int64, string) (string, error)
 			}); ok && userContext.GitHubUser != nil {
-				applicationUserID, resolveErr := identityResolver.ResolveApplicationUserIDForGitHubUser(context.Background(), userContext.GitHubUser.ID, userContext.GitHubUser.Login)
+				applicationUserID, resolveErr := identityResolver.ResolveApplicationUserIDForGitHubUser(ctx, userContext.GitHubUser.ID, userContext.GitHubUser.Login)
 				if resolveErr != nil {
 					return nil, fmt.Errorf("resolve GitHub application user: %w", resolveErr)
 				}
@@ -704,9 +712,9 @@ func (s *SimpleAuthService) authenticateWithToken(ctx context.Context, token str
 				if builtIn, ok := membershipResolver.(interface {
 					ResolveTeamMembershipsForGitHubUser(context.Context, int64) ([]auth.GitHubTeamMembership, bool, error)
 				}); ok {
-					linkedTeams, linked, resolveErr = builtIn.ResolveTeamMembershipsForGitHubUser(context.Background(), userContext.GitHubUser.ID)
+					linkedTeams, linked, resolveErr = builtIn.ResolveTeamMembershipsForGitHubUser(ctx, userContext.GitHubUser.ID)
 				} else {
-					linkedTeams, linked, resolveErr = membershipResolver.ResolveTeamMemberships(context.Background(), userContext.UserID)
+					linkedTeams, linked, resolveErr = membershipResolver.ResolveTeamMemberships(ctx, userContext.UserID)
 				}
 				if resolveErr != nil {
 					return nil, fmt.Errorf("resolve linked GitHub memberships: %w", resolveErr)
