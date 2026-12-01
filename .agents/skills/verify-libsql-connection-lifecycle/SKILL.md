@@ -24,11 +24,12 @@ connection permits. A violation recreates `429 DbCreateTimeout` under load.
 - `backend/internal/infrastructure/repositories/libsql_session_count_repository.go`:
   session-count pool setup.
 - `backend/go.mod`: replacement of the upstream driver with the CCPlant fork.
-- `ccplant/libsql-client-go` commit `76977fa761de`: stream reuse,
+- the resolved `ccplant/libsql-client-go` replacement: stream reuse,
   expired-stream retry, synchronous `ResetSession`, and five-second bounded
   physical close.
 
-The model was synchronized with product commit
+The driver replacement is verified by running its Hrana lifecycle tests rather
+than matching a commit string. The model was synchronized with product commit
 `1735d82ae86cc1f49287b3051bf60088d7511b07`. Move this commit forward only
 after comparing every covered transition with the implementation and rerunning
 both the passing and mutation checks.
