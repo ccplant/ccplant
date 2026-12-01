@@ -410,6 +410,10 @@ func (s *Server) handleCLIBroker(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "CLI broker is not ready", http.StatusServiceUnavailable)
 		return
 	}
+	if len(authorizedTeamIDs) > 0 && controlToken == "" {
+		http.Error(w, "CLI broker team capability is not ready", http.StatusServiceUnavailable)
+		return
+	}
 	if !allowedCLIBrokerRequest(r, sessionID, policy) {
 		http.Error(w, "CLI broker request is not allowed", http.StatusForbidden)
 		return

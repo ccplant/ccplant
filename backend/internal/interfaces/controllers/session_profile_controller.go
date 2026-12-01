@@ -682,10 +682,13 @@ func validateProfileAuthorizedTeams(ctx echo.Context, profile *entities.SessionP
 	}
 	authzCtx := auth.GetAuthorizationContext(ctx)
 	seen := make(map[string]struct{}, len(teams))
-	for _, teamID := range teams {
-		teamID = strings.TrimSpace(teamID)
+	for _, rawTeamID := range teams {
+		teamID := strings.TrimSpace(rawTeamID)
 		if teamID == "" {
 			return echo.NewHTTPError(http.StatusBadRequest, "authorized_team_ids must not contain empty team IDs")
+		}
+		if teamID != rawTeamID || strings.Contains(teamID, ",") {
+			return echo.NewHTTPError(http.StatusBadRequest, "authorized_team_ids must contain canonical team IDs")
 		}
 		if _, ok := seen[teamID]; ok {
 			return echo.NewHTTPError(http.StatusBadRequest, "authorized_team_ids must not contain duplicates")

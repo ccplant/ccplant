@@ -232,6 +232,7 @@ func AuthMiddleware(provider config.Provider, authService services.AuthService) 
 	}
 }
 
+const sessionTeamCapabilityContext = "session-team-capability:v1\x00"
 const sessionControlTokenContext = "session-control-auth:v1\x00"
 
 func applySessionTeamCapability(c echo.Context, cfg *config.Config, authzCtx *AuthorizationContext) {
@@ -246,10 +247,22 @@ func applySessionTeamCapability(c echo.Context, cfg *config.Config, authzCtx *Au
 		return
 	}
 	mac := hmac.New(sha256.New, []byte(master))
-	_, _ = mac.Write([]byte(sessionControlTokenContext))
+	_, _ = mac.Write([]byte(sessionTeamCapabilityContext))
 	_, _ = mac.Write([]byte(sessionID))
+	_, _ = mac.Write([]byte{0})
+	_, _ = mac.Write([]byte(encodedTeams))
 	expected := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
-	if !hmac.Equal([]byte(expected), []byte(token)) {
+	valid := hmac.Equal([]byte(expected), []byte(token))
+	if !valid && encodedTeams == "" {
+		// Older settings can safely use the session-control token only to clear
+		// ambient team membership. It must never authorize a non-empty team list.
+		legacyMAC := hmac.New(sha256.New, []byte(master))
+		_, _ = legacyMAC.Write([]byte(sessionControlTokenContext))
+		_, _ = legacyMAC.Write([]byte(sessionID))
+		legacyExpected := base64.RawURLEncoding.EncodeToString(legacyMAC.Sum(nil))
+		valid = hmac.Equal([]byte(legacyExpected), []byte(token))
+	}
+	if !valid {
 		return
 	}
 	// A valid session capability replaces the API key's ambient team scope.

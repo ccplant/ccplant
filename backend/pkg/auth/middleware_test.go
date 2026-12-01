@@ -17,16 +17,30 @@ import (
 func TestApplySessionTeamCapabilityRequiresValidSessionToken(t *testing.T) {
 	const master, sessionID = "master", "session-1"
 	mac := hmac.New(sha256.New, []byte(master))
-	_, _ = mac.Write([]byte(sessionControlTokenContext))
+	_, _ = mac.Write([]byte(sessionTeamCapabilityContext))
 	_, _ = mac.Write([]byte(sessionID))
+	_, _ = mac.Write([]byte{0})
+	_, _ = mac.Write([]byte("acme/platform"))
 	token := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	emptyMAC := hmac.New(sha256.New, []byte(master))
+	_, _ = emptyMAC.Write([]byte(sessionTeamCapabilityContext))
+	_, _ = emptyMAC.Write([]byte(sessionID))
+	_, _ = emptyMAC.Write([]byte{0})
+	emptyToken := base64.RawURLEncoding.EncodeToString(emptyMAC.Sum(nil))
+	legacyMAC := hmac.New(sha256.New, []byte(master))
+	_, _ = legacyMAC.Write([]byte(sessionControlTokenContext))
+	_, _ = legacyMAC.Write([]byte(sessionID))
+	legacyToken := base64.RawURLEncoding.EncodeToString(legacyMAC.Sum(nil))
 
 	for _, tt := range []struct {
 		name, token, encodedTeams string
 		wantTeams                 []string
 	}{
 		{name: "valid", token: token, encodedTeams: "acme/platform", wantTeams: []string{"acme/platform"}},
-		{name: "valid empty capability clears ambient membership", token: token},
+		{name: "valid empty capability clears ambient membership", token: emptyToken},
+		{name: "legacy empty capability clears ambient membership", token: legacyToken},
+		{name: "legacy token cannot authorize teams", token: legacyToken, encodedTeams: "acme/platform", wantTeams: []string{"ambient/team"}},
+		{name: "tampered team capability preserves ambient membership", token: token, encodedTeams: "other/team", wantTeams: []string{"ambient/team"}},
 		{name: "invalid capability preserves ambient membership", token: "invalid", encodedTeams: "acme/platform", wantTeams: []string{"ambient/team"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

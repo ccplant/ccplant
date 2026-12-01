@@ -2,10 +2,13 @@ package controllers
 
 import (
 	"encoding/json"
+	"net/http/httptest"
 	"testing"
 
+	"github.com/labstack/echo/v4"
 	"github.com/stretchr/testify/require"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/modelprovider"
 )
 
@@ -352,6 +355,33 @@ func TestProfileTeamSettingsAccess(t *testing.T) {
 	p.SetTeamID("org/other")
 	cfg.SetSettingsTeamID("org/team")
 	require.Error(t, validateProfileSettingsTeam(user, p, cfg))
+}
+
+func TestValidateProfileAuthorizedTeamsRequiresCanonicalReadableTeams(t *testing.T) {
+	e := echo.New()
+	ctx := e.NewContext(httptest.NewRequest("POST", "/session-profiles", nil), httptest.NewRecorder())
+	ctx.Set("authz_context", &auth.AuthorizationContext{TeamScope: auth.TeamScopeAuth{
+		Teams: []string{"org/team"},
+		TeamPermissions: map[string]auth.TeamPermissions{
+			"org/team": {TeamID: "org/team", CanRead: true},
+		},
+	}})
+	profile := entities.NewSessionProfile("profile", "Profile", "user")
+	cfg := entities.NewSessionProfileConfig()
+
+	cfg.SetAuthorizedTeamIDs([]string{"org/team"})
+	require.NoError(t, validateProfileAuthorizedTeams(ctx, profile, cfg))
+
+	for _, teamID := range []string{"org/other", " org/team", "org/team ", "org/team,org/other", ""} {
+		cfg.SetAuthorizedTeamIDs([]string{teamID})
+		require.Error(t, validateProfileAuthorizedTeams(ctx, profile, cfg), teamID)
+	}
+
+	cfg.SetAuthorizedTeamIDs([]string{"org/team", "org/team"})
+	require.Error(t, validateProfileAuthorizedTeams(ctx, profile, cfg))
+	profile.SetScope(entities.ScopeTeam)
+	cfg.SetAuthorizedTeamIDs([]string{"org/team"})
+	require.Error(t, validateProfileAuthorizedTeams(ctx, profile, cfg))
 }
 
 func TestValidateSessionProfileConfigPolicyYAML(t *testing.T) {

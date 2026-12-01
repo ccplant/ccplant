@@ -228,6 +228,20 @@ func TestConfigureCLIBrokerForClaimedStockSessionUsesPublicSessionID(t *testing.
 	}
 }
 
+func TestCLIBrokerFailsClosedWithoutSignedTeamCapability(t *testing.T) {
+	server := NewWithSocket("", "")
+	server.ConfigureCLIBroker("https://example.invalid", "session-1")
+	server.brokerKey = "personal-key"
+	server.brokerAuthorizedTeamIDs = []string{"acme/platform"}
+
+	rec := httptest.NewRecorder()
+	server.handleCLIBroker(rec, httptest.NewRequest(http.MethodGet, "/schedules?scope=team&team_id=acme/platform", nil))
+
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusServiceUnavailable)
+	}
+}
+
 func TestConfigureCLIBrokerForSessionCapturesGitHubCredentials(t *testing.T) {
 	server := NewWithSocket("", "")
 	settings := &sessionsettings.SessionSettings{

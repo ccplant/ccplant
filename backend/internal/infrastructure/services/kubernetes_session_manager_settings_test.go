@@ -51,7 +51,7 @@ func TestBuildSessionSettingsSignsAuthorizedTeamsForParentBroker(t *testing.T) {
 	got := manager.buildSessionSettings(context.Background(), session, req, nil)
 
 	require.Equal(t, []string{"acme/platform"}, got.AuthorizedTeamIDs)
-	require.Equal(t, deriveSessionControlToken("parent-provisioner-key", "session-1"), got.AuthorizedTeamCapabilityToken)
+	require.Equal(t, deriveSessionTeamCapability("parent-provisioner-key", "session-1", []string{"acme/platform"}), got.AuthorizedTeamCapabilityToken)
 }
 
 func TestBuildSessionSettings_DoesNotProjectProfileSecrets(t *testing.T) {

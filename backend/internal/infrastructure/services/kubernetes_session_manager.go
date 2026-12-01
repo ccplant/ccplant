@@ -7898,7 +7898,7 @@ fi`,
 	settings.Startup.CommandWrapperTemplate = req.ProfileCommandWrapper
 	settings.PolicyYAML = req.ProfilePolicyYAML
 	settings.AuthorizedTeamIDs = append([]string(nil), req.ProfileAuthorizedTeamIDs...)
-	settings.AuthorizedTeamCapabilityToken = deriveSessionControlToken(m.k8sConfig.ProvisionerToken, session.id)
+	settings.AuthorizedTeamCapabilityToken = deriveSessionTeamCapability(m.k8sConfig.ProvisionerToken, session.id, settings.AuthorizedTeamIDs)
 
 	// Slack integration: embed SlackParams so the provisioner can launch
 	// acp-posts as a subprocess. This enables stock sessions (which have no
