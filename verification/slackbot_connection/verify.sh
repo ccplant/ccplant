@@ -40,5 +40,5 @@ check retry-inactive NoInactiveReconnect
 check update-overlap AtMostOneWorker
 
 cd "$root/backend"
-mise x go@1.26.11 -- go test -race ./internal/modules/slackbot \
+mise x go@1.26.11 clang@23.1.6 -- env CGO_ENABLED=1 CC=clang go test -race ./internal/modules/slackbot \
   -run 'TestRequiredWorkers|TestStopFencesFutureReconcile' -count=1 -timeout 2m
