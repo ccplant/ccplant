@@ -1,4 +1,4 @@
-.PHONY: backend-build backend-test frontend-install frontend-test frontend-build e2e-test e2e-build e2e-up e2e-down docs-install docs-dev docs-build chart-deps chart-test schedule-test webhook-test slackbot-test session-manager-test lint-policy verify-session-runner-allocation verify-session-runner-lifecycle verify-runner-allocation-coordination verify-session-allocation-request test
+.PHONY: backend-build backend-test frontend-install frontend-test frontend-build e2e-test e2e-build e2e-up e2e-down docs-install docs-dev docs-build chart-deps chart-test schedule-test webhook-test slackbot-test session-manager-test lint-policy verify-session-runner-allocation verify-session-runner-lifecycle verify-runner-allocation-coordination verify-session-allocation-request verify-provisioning-lifecycle-coordination test
 
 HELM ?= helm
 
@@ -16,6 +16,9 @@ verify-runner-allocation-coordination:
 
 verify-session-allocation-request:
 	verification/session_allocation_request/verify.sh
+
+verify-provisioning-lifecycle-coordination:
+	verification/provisioning_lifecycle_coordination/verify.sh
 
 .PHONY: k3s-up k3s-forward k3s-smoke k3s-down
 k3s-up:

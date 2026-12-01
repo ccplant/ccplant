@@ -96,7 +96,7 @@ scenarios:
     parameters:
       live_session: true
       pool: ""
-      agent_type: codex-acp
+      agent_type: pi
   - id: api.session.runner-allocation-coordination
     category: session
     description: SM-01 allocation と SM-02 runner が単一ownerで running へ収束し削除後に関連を残さないことを確認する
@@ -117,6 +117,18 @@ scenarios:
     test: TestProvisionerServerStateMachine
     timeout: 5m
     capabilities: [kubernetes-provisioner-server-fixture]
+  - id: api.session.provisioning-lifecycle-coordination
+    category: session
+    description: XSM-04としてsession停止・再開・終端、request排他・世代置換、provisioner restart・readiness・exit/retryを同一previewで合成検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestProvisioningLifecycleCoordination
+    timeout: 40m
+    capabilities: [external-session-manager, volume-session-persistence, session-manager-private-api, kubernetes-provision-request-fixture, kubernetes-provisioner-server-fixture]
+    parameters:
+      live_session: true
+      pool: ""
+      agent_type: codex-acp
   - id: api.session.provision-request-state-machine
     category: session
     description: Provision requestの排他的claim、所有者検証、終端反映、置換Podによる再キューを確認する

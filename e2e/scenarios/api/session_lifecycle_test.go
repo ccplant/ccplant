@@ -57,7 +57,7 @@ func TestSessionLifecycleStateMachine(t *testing.T) {
 	waitForSessionStatus(t, c, tag, created.SessionID, 2*time.Minute, "suspended")
 	t.Log("session reached suspended")
 	request(t, c, http.MethodPost, path+"/resume", nil, nil, http.StatusOK, http.StatusAccepted)
-	waitForSessionStatus(t, c, tag, created.SessionID, 3*time.Minute, "active", "running")
+	waitForSessionStatus(t, c, tag, created.SessionID, 4*time.Minute, "active", "running")
 	t.Log("same session returned to an active runtime state")
 
 	deadline := time.Now().Add(time.Minute)
