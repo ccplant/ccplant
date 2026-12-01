@@ -228,6 +228,7 @@ func TestSessionSettingsSecretRequiresPersistedCapability(t *testing.T) {
 	route := &portrepos.SessionRoute{
 		SessionID: "session-settings", Transport: portrepos.SessionRouteTransportDirectRuntime,
 		RuntimeTokenHash: hex.EncodeToString(tokenHash[:]), Generation: 4,
+		Status:       "active",
 		SettingsName: "team-a", AuthorizedSecretIDs: []string{"sec_allowed"},
 	}
 	settings := entities.NewSettings("team-a")
@@ -269,4 +270,52 @@ func TestSessionSettingsSecretRequiresPersistedCapability(t *testing.T) {
 	require.JSONEq(t, `{"secrets":[{"id":"sec_allowed","name":"Allowed","keys":["TOKEN","USER"]}]}`, listRec.Body.String())
 	require.NotContains(t, listRec.Body.String(), "allowed-value")
 	require.NotContains(t, listRec.Body.String(), "sec_other")
+}
+
+func TestSessionSettingsSecretRejectsInactiveAndStaleRouteCapabilities(t *testing.T) {
+	tokenHash := sha256.Sum256([]byte("runtime-token"))
+	route := &portrepos.SessionRoute{
+		SessionID: "session-settings", Transport: portrepos.SessionRouteTransportDirectRuntime,
+		RuntimeTokenHash: hex.EncodeToString(tokenHash[:]), Generation: 4, Status: "active",
+		SettingsName: "team-a", AuthorizedSecretIDs: []string{"sec_allowed"},
+	}
+	settings := entities.NewSettings("team-a")
+	settings.SetSecretSettings([]entities.SecretSetting{{
+		ID: "sec_allowed", Name: "Allowed", Values: map[string]string{"TOKEN": "allowed-value"},
+	}})
+	controller := NewSessionSecretController(fake.NewSimpleClientset(), "default", oneTimeSecretManagerStub{}, oneTimeSecretRouteRepo{route: route}, secretSettingsRepoStub{byName: map[string]*entities.Settings{"team-a": settings}})
+	e := echo.New()
+
+	request := func(token string, generation int) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/?generation=%d&key=TOKEN", generation), nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		ctx := e.NewContext(req, rec)
+		ctx.SetParamNames("sessionId", "secretId")
+		ctx.SetParamValues(route.SessionID, "sec_allowed")
+		require.NoError(t, controller.GetAuthorized(ctx))
+		return rec
+	}
+
+	require.Equal(t, http.StatusOK, request("runtime-token", 4).Code)
+	for _, status := range []string{"suspending", "suspended", "terminating", "terminated", "stopped", "error", "timeout"} {
+		route.Status = status
+		require.Equal(t, http.StatusUnauthorized, request("runtime-token", 4).Code, status)
+	}
+
+	// A replacement rotates both generation and token. Neither half of the old
+	// capability may authorize the replacement route.
+	route.Status = "starting"
+	route.Generation = 5
+	replacementHash := sha256.Sum256([]byte("replacement-token"))
+	route.RuntimeTokenHash = hex.EncodeToString(replacementHash[:])
+	require.Equal(t, http.StatusUnauthorized, request("runtime-token", 4).Code)
+	require.Equal(t, http.StatusUnauthorized, request("runtime-token", 5).Code)
+	require.Equal(t, http.StatusUnauthorized, request("replacement-token", 4).Code)
+	require.Equal(t, http.StatusOK, request("replacement-token", 5).Code)
+
+	// Route deletion removes the authorization owner even if a caller retains
+	// the last token and generation.
+	controller.routes = oneTimeSecretRouteRepo{}
+	require.Equal(t, http.StatusUnauthorized, request("replacement-token", 5).Code)
 }

@@ -139,7 +139,7 @@ func (c *SessionSecretController) authorizedSettingsSecrets(ctx echo.Context, se
 		withRequest, hasRequest := session.(interface {
 			Request() *entities.RunServerRequest
 		})
-		if session == nil || !hasRequest || withRequest.Request() == nil {
+		if session == nil || !sessionAllowsSecretAccess(session.Status()) || !hasRequest || withRequest.Request() == nil {
 			return "", nil, false
 		}
 		req := withRequest.Request()
@@ -155,7 +155,7 @@ func (c *SessionSecretController) authorizedSettingsSecrets(ctx echo.Context, se
 		return "", nil, false
 	}
 	route, err := c.routes.Get(ctx.Request().Context(), sessionID)
-	if err != nil || route == nil || route.Transport != portrepos.SessionRouteTransportDirectRuntime || route.RuntimeTokenHash == "" {
+	if err != nil || route == nil || route.Transport != portrepos.SessionRouteTransportDirectRuntime || route.RuntimeTokenHash == "" || !sessionAllowsSecretAccess(route.Status) {
 		return "", nil, false
 	}
 	generation, err := strconv.ParseInt(ctx.QueryParam("generation"), 10, 64)
@@ -167,6 +167,18 @@ func (c *SessionSecretController) authorizedSettingsSecrets(ctx echo.Context, se
 		return "", nil, false
 	}
 	return route.SettingsName, stringSet(route.AuthorizedSecretIDs), true
+}
+
+// sessionAllowsSecretAccess keeps launch and resume bootstrap available while
+// fencing credentials retained by a suspended or terminal session. An empty
+// status is accepted for legacy routes until their first runtime report.
+func sessionAllowsSecretAccess(status string) bool {
+	switch status {
+	case "suspending", "suspended", "terminating", "terminated", "stopped", "error", "timeout":
+		return false
+	default:
+		return true
+	}
 }
 
 func stringSet(values []string) map[string]struct{} {
