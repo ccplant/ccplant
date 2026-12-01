@@ -2597,6 +2597,7 @@ func (m *KubernetesSessionManager) GetSession(id string) entities.Session {
 	// particular, suspension uses the agent type to decide whether an ACP checkpoint
 	// must be written before deleting the workload.
 	if exists && session.UserID() != "" && session.Request() != nil && session.Request().AgentType != "" {
+		m.reconcileProvisionRequestStatus(session)
 		return session
 	}
 
@@ -2641,6 +2642,7 @@ func (m *KubernetesSessionManager) GetSession(id string) entities.Session {
 				session.Request().AgentType = agentType
 			}
 		}
+		m.reconcileProvisionRequestStatus(session)
 		return session
 	}
 
@@ -2649,6 +2651,7 @@ func (m *KubernetesSessionManager) GetSession(id string) entities.Session {
 	if restored == nil {
 		return nil
 	}
+	m.reconcileProvisionRequestStatus(restored)
 
 	// Phase 2: overlay agentapi runtime status from Redis if available.
 	// The Kubernetes Deployment can only tell us "active" or "unhealthy".
@@ -2658,6 +2661,18 @@ func (m *KubernetesSessionManager) GetSession(id string) entities.Session {
 	}
 
 	return restored
+}
+
+// reconcileProvisionRequestStatus projects a committed provision result onto
+// this replica's in-memory session. External Session Managers do not share the
+// Redis status repository, so another replica may have accepted the report.
+// The provision request Secret is the durable cross-replica source of truth.
+func (m *KubernetesSessionManager) reconcileProvisionRequestStatus(session *KubernetesSession) {
+	request, err := m.getProvisionRequest(context.Background(), session.ID())
+	if err != nil {
+		return
+	}
+	session.applyProvisionRequestStatus(request)
 }
 
 // EnsureSessionWorkload lazily recreates a missing Pod/Deployment while the

@@ -146,6 +146,24 @@ spec:
 				call(manager, http.MethodGet, sessionPath, nil, &s, http.StatusOK)
 				return s
 			}
+			waitSessionStatus := func(want string) session {
+				t.Helper()
+				deadline := time.Now().Add(10 * time.Second)
+				for {
+					s := readSession()
+					if s.Status == want {
+						return s
+					}
+					if time.Now().After(deadline) {
+						t.Fatalf("terminal session status = %s, want %s", s.Status, want)
+					}
+					select {
+					case <-ctx.Done():
+						t.Fatal(ctx.Err())
+					case <-time.After(100 * time.Millisecond):
+					}
+				}
+			}
 			connect("replacement")
 			report(winner.ID, terminal, "replacement", "", http.StatusInternalServerError)
 			report(winner.ID, "provisioning", winner.Owner, "", http.StatusOK)
@@ -154,10 +172,10 @@ spec:
 			if terminal == "ready" {
 				wantStatus = "active"
 			}
-			first := readSession()
-			if first.Status != wantStatus {
-				t.Fatalf("terminal session status = %s, want %s", first.Status, wantStatus)
-			}
+			// The request Secret commit and its projection into the canonical
+			// session are separate operations. A different manager replica may
+			// serve the read before it replays the committed result.
+			first := waitSessionStatus(wantStatus)
 
 			version := func() string {
 				raw, err := apitest.KubectlCommand(ctx, namespace, "get", "secret",
@@ -194,9 +212,7 @@ spec:
 			}
 			report(winner.ID, "error", "replacement", "stale generation", http.StatusInternalServerError)
 			report(replacement.request.ID, "error", "replacement", "replacement failed", http.StatusOK)
-			if s := readSession(); s.Status != "error" {
-				t.Fatalf("replacement error was not applied: %+v", s)
-			}
+			_ = waitSessionStatus("error")
 		})
 	}
 }
