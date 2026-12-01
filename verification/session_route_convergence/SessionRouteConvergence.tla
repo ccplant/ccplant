@@ -20,13 +20,15 @@ VARIABLES sourceStamp, sourceStatus, history,
           redisStamp, redisStatus, redisMax,
           replicaStamp, replicaStatus, replicaMax,
           routeExists, routeStamp, routeStatus, routeMax,
-          sseStamp, sseStatus, sseMax, runtimeReady, prematureReady, deleted
+          sseStamp, sseStatus, sseMax, runtimeReady, prematureReady, deleted,
+          workload, resumeCreated, allocationExists
 
 vars == <<sourceStamp, sourceStatus, history,
           redisStamp, redisStatus, redisMax,
           replicaStamp, replicaStatus, replicaMax,
           routeExists, routeStamp, routeStatus, routeMax,
-          sseStamp, sseStatus, sseMax, runtimeReady, prematureReady, deleted>>
+          sseStamp, sseStatus, sseMax, runtimeReady, prematureReady, deleted,
+          workload, resumeCreated, allocationExists>>
 
 Init ==
     /\ sourceStamp = 1 /\ sourceStatus = "active" /\ history = {Event(1)}
@@ -37,17 +39,38 @@ Init ==
     /\ routeExists = TRUE /\ routeStamp = 1 /\ routeStatus = "active" /\ routeMax = 1
     /\ sseStamp = 1 /\ sseStatus = "active" /\ sseMax = 1
     /\ runtimeReady = TRUE /\ prematureReady = FALSE /\ deleted = FALSE
+    /\ workload = "present" /\ resumeCreated = TRUE /\ allocationExists = TRUE
 
 AdvanceSource ==
     /\ sourceStamp < 7
+    /\ (sourceStamp # 3 \/ resumeCreated \/ Broken = "resume_race")
+    /\ (sourceStamp # 4 \/ resumeCreated)
     /\ sourceStamp' = sourceStamp + 1
     /\ sourceStatus' = StatusAt(sourceStamp')
     /\ history' = history \cup {Event(sourceStamp')}
     /\ runtimeReady' = IF sourceStamp' = 4 THEN FALSE
                        ELSE IF sourceStamp' = 5 THEN TRUE ELSE runtimeReady
+    /\ workload' = IF sourceStamp' = 3 THEN "deleting" ELSE workload
+    /\ resumeCreated' = IF sourceStamp' = 3 THEN FALSE ELSE resumeCreated
     /\ UNCHANGED <<redisStamp, redisStatus, redisMax, replicaStamp, replicaStatus,
                      replicaMax, routeExists, routeStamp, routeStatus, routeMax,
-                     sseStamp, sseStatus, sseMax, prematureReady, deleted>>
+                     sseStamp, sseStatus, sseMax, prematureReady, deleted, allocationExists>>
+
+DeleteSuspendedWorkload ==
+    /\ sourceStatus = "suspended" /\ workload = "deleting"
+    /\ workload' = "missing"
+    /\ UNCHANGED <<sourceStamp, sourceStatus, history, redisStamp, redisStatus, redisMax,
+                     replicaStamp, replicaStatus, replicaMax, routeExists, routeStamp,
+                     routeStatus, routeMax, sseStamp, sseStatus, sseMax, runtimeReady,
+                     prematureReady, deleted, resumeCreated, allocationExists>>
+
+RecreateSuspendedWorkload ==
+    /\ sourceStatus = "suspended" /\ workload = "missing"
+    /\ workload' = "present" /\ resumeCreated' = TRUE
+    /\ UNCHANGED <<sourceStamp, sourceStatus, history, redisStamp, redisStatus, redisMax,
+                     replicaStamp, replicaStatus, replicaMax, routeExists, routeStamp,
+                     routeStatus, routeMax, sseStamp, sseStatus, sseMax, runtimeReady,
+                     prematureReady, deleted, allocationExists>>
 
 DeliverRedis(e) ==
     LET accepted == e.stamp > redisStamp \/ Broken = "stale_session"
@@ -56,7 +79,8 @@ DeliverRedis(e) ==
        /\ redisMax' = Max2(redisMax, e.stamp)
        /\ UNCHANGED <<sourceStamp, sourceStatus, history, replicaStamp, replicaStatus,
                         replicaMax, routeExists, routeStamp, routeStatus, routeMax,
-                        sseStamp, sseStatus, sseMax, runtimeReady, prematureReady, deleted>>
+                        sseStamp, sseStatus, sseMax, runtimeReady, prematureReady, deleted,
+                        workload, resumeCreated, allocationExists>>
 
 DeliverReplica(r, e) ==
     LET accepted == e.stamp > replicaStamp[r] \/ Broken = "stale_session"
@@ -65,7 +89,8 @@ DeliverReplica(r, e) ==
        /\ replicaMax' = [replicaMax EXCEPT ![r] = Max2(@, e.stamp)]
        /\ UNCHANGED <<sourceStamp, sourceStatus, history, redisStamp, redisStatus,
                         redisMax, routeExists, routeStamp, routeStatus, routeMax,
-                        sseStamp, sseStatus, sseMax, runtimeReady, prematureReady, deleted>>
+                        sseStamp, sseStatus, sseMax, runtimeReady, prematureReady, deleted,
+                        workload, resumeCreated, allocationExists>>
 
 RouteAccepts(e) ==
     /\ routeExists = TRUE
@@ -80,7 +105,8 @@ DeliverRoute(e) ==
     /\ prematureReady' = prematureReady \/ (e.status = "active" /\ ~runtimeReady)
     /\ UNCHANGED <<sourceStamp, sourceStatus, history, redisStamp, redisStatus,
                      redisMax, replicaStamp, replicaStatus, replicaMax, routeExists,
-                     sseStamp, sseStatus, sseMax, runtimeReady, deleted>>
+                     sseStamp, sseStatus, sseMax, runtimeReady, deleted,
+                     workload, resumeCreated, allocationExists>>
 
 EarlyReady ==
     /\ Broken = "early_ready" /\ sourceStamp = 4 /\ routeExists = TRUE
@@ -88,7 +114,8 @@ EarlyReady ==
     /\ prematureReady' = TRUE
     /\ UNCHANGED <<sourceStamp, sourceStatus, history, redisStamp, redisStatus,
                      redisMax, replicaStamp, replicaStatus, replicaMax, routeExists,
-                     sseStamp, sseStatus, sseMax, runtimeReady, deleted>>
+                     sseStamp, sseStatus, sseMax, runtimeReady, deleted,
+                     workload, resumeCreated, allocationExists>>
 
 DeliverSSE(e) ==
     LET accepted == (e.stamp > sseStamp /\ sseStatus # Terminal) \/ Broken = "stale_sse"
@@ -97,14 +124,16 @@ DeliverSSE(e) ==
        /\ sseMax' = Max2(sseMax, e.stamp)
        /\ UNCHANGED <<sourceStamp, sourceStatus, history, redisStamp, redisStatus,
                         redisMax, replicaStamp, replicaStatus, replicaMax, routeExists,
-                        routeStamp, routeStatus, routeMax, runtimeReady, prematureReady, deleted>>
+                        routeStamp, routeStatus, routeMax, runtimeReady, prematureReady, deleted,
+                        workload, resumeCreated, allocationExists>>
 
 DeleteRoute ==
     /\ routeExists = TRUE /\ sourceStatus = Terminal /\ routeStatus = Terminal
     /\ routeExists' = FALSE /\ deleted' = TRUE
     /\ UNCHANGED <<sourceStamp, sourceStatus, history, redisStamp, redisStatus,
                      redisMax, replicaStamp, replicaStatus, replicaMax, routeStamp,
-                     routeStatus, routeMax, sseStamp, sseStatus, sseMax, runtimeReady, prematureReady>>
+                     routeStatus, routeMax, sseStamp, sseStatus, sseMax, runtimeReady,
+                     prematureReady, workload, resumeCreated, allocationExists>>
 
 ResurrectRoute ==
     /\ Broken = "resurrect" /\ deleted = TRUE
@@ -112,7 +141,8 @@ ResurrectRoute ==
     /\ routeMax' = 8
     /\ UNCHANGED <<sourceStamp, sourceStatus, history, redisStamp, redisStatus,
                      redisMax, replicaStamp, replicaStatus, replicaMax, sseStamp,
-                     sseStatus, sseMax, runtimeReady, prematureReady, deleted>>
+                     sseStatus, sseMax, runtimeReady, prematureReady, deleted,
+                     workload, resumeCreated, allocationExists>>
 
 Settle ==
     /\ sourceStatus = Terminal /\ Broken # "drop_final"
@@ -123,10 +153,13 @@ Settle ==
     /\ routeExists' = FALSE /\ routeStamp' = sourceStamp /\ routeStatus' = Terminal
     /\ routeMax' = sourceStamp /\ deleted' = TRUE
     /\ sseStamp' = sourceStamp /\ sseStatus' = Terminal /\ sseMax' = sourceStamp
-    /\ UNCHANGED <<sourceStamp, sourceStatus, history, runtimeReady, prematureReady>>
+    /\ allocationExists' = IF Broken = "leak_allocation" THEN allocationExists ELSE FALSE
+    /\ UNCHANGED <<sourceStamp, sourceStatus, history, runtimeReady, prematureReady,
+                     workload, resumeCreated>>
 
 Next ==
     \/ AdvanceSource
+    \/ DeleteSuspendedWorkload \/ RecreateSuspendedWorkload
     \/ \E e \in history: DeliverRedis(e)
     \/ \E r \in Replicas, e \in history: DeliverReplica(r, e)
     \/ \E e \in history: DeliverRoute(e)
@@ -141,6 +174,7 @@ SessionTimestampOrdered ==
 RouteTimestampOrdered == routeStamp = routeMax
 SSETimestampOrdered == sseStamp = sseMax
 RuntimeConfirmsReadiness == ~prematureReady
+ResumeHasWorkload == sourceStatus # "resuming" \/ (resumeCreated /\ workload = "present")
 NoTerminalResurrection == deleted => ~routeExists
 OnlyCanonicalStatuses ==
     /\ sourceStatus \in Statuses /\ redisStatus \in Statuses
@@ -148,5 +182,5 @@ OnlyCanonicalStatuses ==
     /\ \A r \in Replicas: replicaStatus[r] \in Statuses
 EventuallyConverges == sourceStatus = Terminal ~>
     (redisStatus = Terminal /\ (\A r \in Replicas: replicaStatus[r] = Terminal)
-     /\ ~routeExists /\ sseStatus = Terminal)
+     /\ ~routeExists /\ sseStatus = Terminal /\ ~allocationExists)
 =============================================================================

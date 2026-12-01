@@ -24,11 +24,12 @@ tlc SessionRouteConvergence.cfg
 if [[ "${1:-}" == "--mutations" ]]; then
   for entry in stale_session:SessionTimestampOrdered stale_route:RouteTimestampOrdered \
     stale_sse:SSETimestampOrdered early_ready:RuntimeConfirmsReadiness \
-    resurrect:NoTerminalResurrection drop_final:EventuallyConverges; do
+    resume_race:ResumeHasWorkload resurrect:NoTerminalResurrection \
+    drop_final:EventuallyConverges leak_allocation:EventuallyConverges; do
     mutation="${entry%:*}"
     property="${entry#*:}"
     sed "s/\"none\"/\"$mutation\"/" SessionRouteConvergence.cfg > "$mutation.cfg"
-    if [[ "$mutation" == drop_final ]]; then
+    if [[ "$mutation" == drop_final || "$mutation" == leak_allocation ]]; then
       expected="Temporal property $property was violated"
     else
       expected="Invariant $property is violated"
@@ -46,4 +47,6 @@ fi
 
 cd "$root/backend"
 mise exec go@1.26.11 -- go test ./internal/interfaces/controllers \
-  -run 'Test(RouteStatusRelayRejectsStaleDuplicateAndPostTerminalEvents|RemoteStatusReachesSubscribersOnOtherReplicas|ManagerHeartbeatWaitsForDirectRuntimeReadiness|ReconcileSessionRoutes)' -count=1
+  -run 'Test(RouteStatusRelayRejectsStaleDuplicateAndPostTerminalEvents|RemoteStatusReachesSubscribersOnOtherReplicas|ManagerHeartbeatWaitsForDirectRuntimeReadiness|ReconcileSessionRoutes|DeleteDirectRuntimeUsesAllocatedRunnerID)' -count=1
+mise exec go@1.26.11 -- go test ./internal/infrastructure/services \
+  -run 'TestEnsureSessionWorkload(WaitsForSuspendedPodDeletionBeforeRecreate|RecreatesMissingDeployment|KeepsLocalManagerResumeBehavior)' -count=1

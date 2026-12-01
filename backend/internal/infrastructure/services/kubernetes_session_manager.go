@@ -50,6 +50,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/apimachinery/pkg/util/strategicpatch"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/informers"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/cache"
@@ -91,6 +92,8 @@ const (
 const sessionSuspendOwnershipTTL = 35 * time.Minute
 
 const podRuntimeStatusUnknownGrace = 2 * time.Minute
+
+const suspendedWorkloadDeletionTimeout = 30 * time.Second
 
 var ErrInvalidRunnerToken = stderrors.New("invalid runner token")
 
@@ -2685,16 +2688,22 @@ func (m *KubernetesSessionManager) EnsureSessionWorkload(ctx context.Context, id
 		readyEndpoint = false
 	}
 
+	suspended := svc.Annotations[sessionSuspendedAtAnnotation] != ""
 	if m.isPVCEnabled() {
-		_, err := m.client.AppsV1().Deployments(m.namespace).Get(ctx, ks.DeploymentName(), metav1.GetOptions{})
+		deployment, err := m.client.AppsV1().Deployments(m.namespace).Get(ctx, ks.DeploymentName(), metav1.GetOptions{})
 		switch {
 		case err == nil:
 			if readyEndpoint {
 				return session, false, nil
 			}
-			ks.SetStatus("starting")
-			m.startWorkloadStatusWatchers(context.Background(), ks)
-			return session, true, nil
+			if !suspended {
+				ks.SetStatus("starting")
+				m.startWorkloadStatusWatchers(context.Background(), ks)
+				return session, true, nil
+			}
+			if err := m.deleteSuspendedDeploymentAndWait(ctx, deployment); err != nil {
+				return session, false, err
+			}
 		case !errors.IsNotFound(err):
 			return session, false, fmt.Errorf("get deployment: %w", err)
 		}
@@ -2711,15 +2720,20 @@ func (m *KubernetesSessionManager) EnsureSessionWorkload(ctx context.Context, id
 			return session, false, fmt.Errorf("recreate deployment: %w", err)
 		}
 	} else {
-		_, err := m.client.CoreV1().Pods(m.namespace).Get(ctx, ks.DeploymentName(), metav1.GetOptions{})
+		pod, err := m.client.CoreV1().Pods(m.namespace).Get(ctx, ks.DeploymentName(), metav1.GetOptions{})
 		switch {
 		case err == nil:
 			if readyEndpoint {
 				return session, false, nil
 			}
-			ks.SetStatus("starting")
-			m.startWorkloadStatusWatchers(context.Background(), ks)
-			return session, true, nil
+			if !suspended {
+				ks.SetStatus("starting")
+				m.startWorkloadStatusWatchers(context.Background(), ks)
+				return session, true, nil
+			}
+			if err := m.deleteSuspendedPodAndWait(ctx, pod); err != nil {
+				return session, false, err
+			}
 		case !errors.IsNotFound(err):
 			return session, false, fmt.Errorf("get pod: %w", err)
 		}
@@ -2742,6 +2756,52 @@ func (m *KubernetesSessionManager) EnsureSessionWorkload(ctx context.Context, id
 	m.startWorkloadStatusWatchers(context.Background(), ks)
 	go m.scheduleSuspendWhenRestoredWorkloadReady(ks)
 	return session, true, nil
+}
+
+func (m *KubernetesSessionManager) deleteSuspendedDeploymentAndWait(ctx context.Context, deployment *appsv1.Deployment) error {
+	uid := deployment.UID
+	err := m.client.AppsV1().Deployments(m.namespace).Delete(ctx, deployment.Name, metav1.DeleteOptions{
+		Preconditions: &metav1.Preconditions{UID: &uid},
+	})
+	if err != nil && !errors.IsNotFound(err) && !errors.IsConflict(err) {
+		return fmt.Errorf("delete suspended deployment: %w", err)
+	}
+	if err := wait.PollUntilContextTimeout(ctx, 100*time.Millisecond, suspendedWorkloadDeletionTimeout, true, func(ctx context.Context) (bool, error) {
+		current, getErr := m.client.AppsV1().Deployments(m.namespace).Get(ctx, deployment.Name, metav1.GetOptions{})
+		if errors.IsNotFound(getErr) {
+			return true, nil
+		}
+		if getErr != nil {
+			return false, getErr
+		}
+		return current.UID != uid, nil
+	}); err != nil {
+		return fmt.Errorf("wait for suspended deployment deletion: %w", err)
+	}
+	return nil
+}
+
+func (m *KubernetesSessionManager) deleteSuspendedPodAndWait(ctx context.Context, pod *corev1.Pod) error {
+	uid := pod.UID
+	err := m.client.CoreV1().Pods(m.namespace).Delete(ctx, pod.Name, metav1.DeleteOptions{
+		Preconditions: &metav1.Preconditions{UID: &uid},
+	})
+	if err != nil && !errors.IsNotFound(err) && !errors.IsConflict(err) {
+		return fmt.Errorf("delete suspended pod: %w", err)
+	}
+	if err := wait.PollUntilContextTimeout(ctx, 100*time.Millisecond, suspendedWorkloadDeletionTimeout, true, func(ctx context.Context) (bool, error) {
+		current, getErr := m.client.CoreV1().Pods(m.namespace).Get(ctx, pod.Name, metav1.GetOptions{})
+		if errors.IsNotFound(getErr) {
+			return true, nil
+		}
+		if getErr != nil {
+			return false, getErr
+		}
+		return current.UID != uid, nil
+	}); err != nil {
+		return fmt.Errorf("wait for suspended pod deletion: %w", err)
+	}
+	return nil
 }
 
 // preparePersistentWorkloadResume makes a recreated persistent workload fail

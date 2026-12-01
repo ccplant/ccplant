@@ -110,7 +110,7 @@
 - 専用 E2E: `api.session.lifecycle-state-machine`。稼働、suspend、同一 ID での resume、削除後の resume 拒否を確認する。
 - 検証済みの不変条件: `terminating` と `terminated` から削除前の状態に戻らず、古い status event が新しい状態を上書きしない。
 - 追加検証候補: suspend 中の agent activity と checkpoint の競合で稼働中 session を停止しない。
-- XSM-03: `verification/session_route_convergence` が同じ suspend/resume/delete 列を Redis、2 replica、route、SSE へ全順序で配送し、49,112 distinct state で timestamp 単調性、runtime readiness、終端後復活禁止、最終収束を検査する。session/route/SSE の stale guard、早期 ready、route 復活、最終配送欠落の6 mutationを反例として検出する。
+- XSM-03: `verification/session_route_convergence` が同じ suspend/resume/delete 列を Redis、2 replica、route、SSE へ全順序で配送し、50,265 distinct state で timestamp 単調性、runtime readiness、resume workload、終端後復活禁止、allocation 解放を含む最終収束を検査する。session/route/SSE の stale guard、早期 ready、resume race、route 復活、最終配送欠落、allocation leak の8 mutationを反例として検出する。
 
 ## SM-05: Session route
 
@@ -119,6 +119,7 @@
 - 形式検証: [verify-session-route](../.agents/skills/verify-session-route/SKILL.md) で、公開 ID ごとの route の一意性、suspended への通常転送の禁止、古い route 更新による削除後の復活の禁止、永続化 timestamp の逆転拒否、到達可能な remote の応答に基づく収束を確認する。
 - E2E: `api.session.route-state-machine` が外部 Session Manager 上で同じ公開 ID の suspend、通常リクエストからの resume、削除後の消失を確認する。
 - XSM-03 で route status の replica relay が timestamp を比較せず古いイベントを SSE へ再通知できる不具合を検出した。`deliverRemoteStatusEventLocal` に session ID ごとの timestamp fence と `terminated` fence を追加し、遅延・重複・終端後イベントの回帰を追加した。
+- XSM-03 の統合 preview で suspend 直後の resume が、削除中の non-ready workload を既存 startup と誤認し、workload 消失後も `resuming` に留まる不具合を再現した。`suspended-at` がある場合だけ Pod/Deployment を UID precondition 付きで削除し、旧 UID の NotFound/置換を bounded wait してから settings 保持、annotation clear、単一 workload create へ進む。通常 startup 分岐は維持し、terminal cleanup は session runner allocation の削除完了まで確認する回帰を追加した。
 - 合成検証: [Session Route Convergence](../verification/session_route_convergence/README.md) が SM-04/SM-05 の実装境界を結び、専用 E2E は suspend 中の転送拒否、resume 後の runtime ready、同じ公開 ID、delete 後の継続消失を観測する。
 
 ## SM-06: Provision request
