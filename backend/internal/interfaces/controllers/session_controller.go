@@ -35,6 +35,7 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
 	"github.com/takutakahashi/agentapi-proxy/pkg/telemetry"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+	"golang.org/x/sync/errgroup"
 )
 
 // SessionCreator is an interface for creating sessions
@@ -1339,7 +1340,7 @@ func (c *SessionController) searchSessions(ctx echo.Context) error {
 	filteredSessions := make([]map[string]interface{}, 0, len(matchingSessions))
 	// Profiles are shared by many sessions, so resolve each one at most once per
 	// request while building the response.
-	modelOptionsCache := make(map[string][]string)
+	modelOptionsCache := c.preloadSessionModelOptions(ctx.Request().Context(), matchingSessions, routes)
 	// Track session IDs already present to avoid duplicates from route-based sessions
 	localSessionIDs := make(map[string]struct{}, len(matchingSessions))
 	telemetry.OperationVoid(ctx.Request().Context(), "controllers.SessionController.SearchSessions.BuildLocalResponse", func(buildCtx context.Context) {
@@ -1472,6 +1473,55 @@ func (c *SessionController) searchSessions(ctx echo.Context) error {
 			"sessions": filteredSessions,
 		})
 	})
+}
+
+func (c *SessionController) preloadSessionModelOptions(ctx context.Context, sessions []entities.Session, routes []*repositories.SessionRoute) map[string][]string {
+	cache := make(map[string][]string)
+	if c.sessionProfileRepo == nil {
+		return cache
+	}
+	profileIDs := make(map[string]struct{})
+	addTags := func(tags map[string]string) {
+		if profileID := strings.TrimSpace(tags["session_profile_id"]); profileID != "" {
+			profileIDs[profileID] = struct{}{}
+		}
+	}
+	for _, session := range sessions {
+		if provider, ok := session.(sessionModelOptionsProvider); ok && len(provider.ModelOptions()) > 0 {
+			continue
+		}
+		addTags(session.Tags())
+	}
+	for _, route := range routes {
+		if route != nil {
+			addTags(route.Tags)
+		}
+	}
+
+	var mu sync.Mutex
+	group, groupCtx := errgroup.WithContext(ctx)
+	group.SetLimit(8)
+	for profileID := range profileIDs {
+		profileID := profileID
+		group.Go(func() error {
+			var options []string
+			profile, err := c.sessionProfileRepo.Get(groupCtx, profileID)
+			if err != nil {
+				log.Printf("[SESSION] Warning: could not preload model options from session profile %q: %v", profileID, err)
+			} else if profile != nil {
+				cfg := profile.Config()
+				if params := cfg.Params(); params != nil {
+					options = append([]string(nil), params.ModelOptions...)
+				}
+			}
+			mu.Lock()
+			cache[profileID] = options
+			mu.Unlock()
+			return nil
+		})
+	}
+	_ = group.Wait()
+	return cache
 }
 
 func routedSessionStatus(route *repositories.SessionRoute, allocatedSessions map[string]entities.Session) string {

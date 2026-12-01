@@ -485,6 +485,98 @@ type countingRunnerStore struct {
 	claimCalls atomic.Int32
 }
 
+type managerAuthCountingStore struct {
+	core.Store
+	getManagerCalls atomic.Int32
+}
+
+func (s *managerAuthCountingStore) GetManager(ctx context.Context, id string) (*core.Manager, error) {
+	s.getManagerCalls.Add(1)
+	return s.Store.GetManager(ctx, id)
+}
+
+func TestManagerAuthenticationCachesVerifiedCredential(t *testing.T) {
+	base := infra.NewStore(kvstore.NewKubernetesStore(fake.NewSimpleClientset()), "test")
+	token, tokenHash, err := newSessionRunnerToken()
+	requireNoError(t, err)
+	requireNoError(t, base.CreateManager(context.Background(), &core.Manager{ID: "manager-a", Enabled: true, ConnectionTokenHash: tokenHash}))
+	store := &managerAuthCountingStore{Store: base}
+	controller := NewSessionPoolController(store, nil)
+	for range 2 {
+		result := callSessionPoolHandler(t, controller.GetManagerVersion, http.MethodGet,
+			"/internal/session-managers/manager-a/version", nil, map[string]string{"id": "manager-a"},
+			map[string]string{"Authorization": "Bearer " + token})
+		if result.Code != http.StatusOK {
+			t.Fatalf("version status=%d body=%s", result.Code, result.Body.String())
+		}
+	}
+	if calls := store.getManagerCalls.Load(); calls != 1 {
+		t.Fatalf("GetManager calls=%d, want 1", calls)
+	}
+}
+
+type concurrentHeartbeatLoadStore struct {
+	core.Store
+	started atomic.Int32
+	release chan struct{}
+}
+
+func (s *concurrentHeartbeatLoadStore) wait() {
+	s.started.Add(1)
+	<-s.release
+}
+
+func (s *concurrentHeartbeatLoadStore) ListRunners(ctx context.Context, managerID string) ([]*core.Runner, error) {
+	s.wait()
+	return s.Store.ListRunners(ctx, managerID)
+}
+
+func (s *concurrentHeartbeatLoadStore) ListAllocations(ctx context.Context, managerID string) ([]*core.Allocation, error) {
+	s.wait()
+	return s.Store.ListAllocations(ctx, managerID)
+}
+
+func (s *concurrentHeartbeatLoadStore) ListPendingAllocations(context.Context) ([]*core.Allocation, error) {
+	s.wait()
+	return nil, nil
+}
+
+func (s *concurrentHeartbeatLoadStore) ListPoolSuppliers(ctx context.Context) ([]*core.PoolSupplier, error) {
+	s.wait()
+	return s.Store.ListPoolSuppliers(ctx)
+}
+
+func (s *concurrentHeartbeatLoadStore) ListLogicalPools(ctx context.Context) ([]*core.LogicalPool, error) {
+	s.wait()
+	return s.Store.ListLogicalPools(ctx)
+}
+
+func TestManagerHeartbeatLoadsIndependentStateConcurrently(t *testing.T) {
+	base := infra.NewStore(kvstore.NewKubernetesStore(fake.NewSimpleClientset()), "test")
+	token, tokenHash, err := newSessionRunnerToken()
+	requireNoError(t, err)
+	requireNoError(t, base.CreateManager(context.Background(), &core.Manager{ID: "manager-a", Enabled: true, ConnectionTokenHash: tokenHash}))
+	store := &concurrentHeartbeatLoadStore{Store: base, release: make(chan struct{})}
+	result := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		result <- callSessionPoolHandler(t, NewSessionPoolController(store, nil).HeartbeatManager, http.MethodPost,
+			"/internal/session-managers/manager-a/heartbeat", nil, map[string]string{"id": "manager-a"},
+			map[string]string{"Authorization": "Bearer " + token})
+	}()
+	deadline := time.Now().Add(time.Second)
+	for store.started.Load() < 5 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if started := store.started.Load(); started != 5 {
+		close(store.release)
+		t.Fatalf("concurrent loads started=%d, want 5", started)
+	}
+	close(store.release)
+	if rec := <-result; rec.Code != http.StatusOK {
+		t.Fatalf("heartbeat status=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
 func (s *countingRunnerStore) ClaimNext(ctx context.Context, pool, runnerID string, lease time.Duration) (*core.Allocation, bool, error) {
 	s.claimCalls.Add(1)
 	return s.Store.ClaimNext(ctx, pool, runnerID, lease)
@@ -1041,6 +1133,41 @@ func TestSessionManagerHeartbeatReturnsOnlySessionsAbsentFromParentRoutes(t *tes
 	decodeRecorder(t, result, &response)
 	if got, want := response.OrphanedSessionIDs, []string{"orphan-a", "orphan-b"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("orphaned_session_ids=%v, want %v", got, want)
+	}
+}
+
+type countingSessionRouteRepository struct {
+	portrepos.SessionRouteRepository
+	listCalls atomic.Int32
+}
+
+func (r *countingSessionRouteRepository) List(ctx context.Context, userID string) ([]*portrepos.SessionRoute, error) {
+	r.listCalls.Add(1)
+	return r.SessionRouteRepository.List(ctx, userID)
+}
+
+func TestSessionManagerHeartbeatSharesRouteSnapshot(t *testing.T) {
+	ctx := context.Background()
+	client := fake.NewSimpleClientset()
+	store := infra.NewStore(kvstore.NewKubernetesStore(client), "test")
+	baseRoutes := repositories.NewKubernetesSessionRouteRepository(client, "test")
+	routes := &countingSessionRouteRepository{SessionRouteRepository: baseRoutes}
+	token, tokenHash, err := newSessionRunnerToken()
+	requireNoError(t, err)
+	requireNoError(t, store.CreateManager(ctx, &core.Manager{ID: "manager-a", Enabled: true, ConnectionTokenHash: tokenHash}))
+	requireNoError(t, baseRoutes.Save(ctx, &portrepos.SessionRoute{
+		SessionID: "public-a", RemoteSessionID: "remote-a", ManagerID: "manager-a", Status: "active",
+	}))
+
+	result := callSessionPoolHandler(t, NewSessionPoolController(store, routes).HeartbeatManager,
+		http.MethodPost, "/internal/session-managers/manager-a/heartbeat",
+		map[string]any{"session_statuses": map[string]string{"remote-a": "running"}},
+		map[string]string{"id": "manager-a"}, map[string]string{"Authorization": "Bearer " + token})
+	if result.Code != http.StatusOK {
+		t.Fatalf("heartbeat status=%d body=%s", result.Code, result.Body.String())
+	}
+	if calls := routes.listCalls.Load(); calls != 1 {
+		t.Fatalf("route List calls=%d, want 1", calls)
 	}
 }
 

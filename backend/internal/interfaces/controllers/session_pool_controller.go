@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/labstack/echo/v4"
@@ -24,6 +25,7 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
 	"github.com/takutakahashi/agentapi-proxy/pkg/telemetry"
+	"golang.org/x/sync/errgroup"
 	validation "k8s.io/apimachinery/pkg/util/validation"
 )
 
@@ -40,6 +42,14 @@ type SessionPoolController struct {
 	managerTunnel ESMControlTunnel
 	managedFiles  managedFileSnapshotStore
 	statusEvents  routeStatusPublisher
+	managerAuthMu sync.RWMutex
+	managerAuth   map[string]cachedManagerCredential
+}
+
+type cachedManagerCredential struct {
+	managerID string
+	tokenHash string
+	expiresAt time.Time
 }
 
 type routeStatusPublisher interface {
@@ -155,6 +165,7 @@ type pendingSessionRunnerStore interface {
 
 const (
 	sessionManagerHeartbeatTTL = 90 * time.Second
+	managerCredentialCacheTTL  = 30 * time.Second
 	// Idle runners continuously long-poll for allocations. Their authenticated
 	// polls refresh LastSeen, so records older than this no longer represent a
 	// live workload and must not suppress stock-runner reconciliation.
@@ -171,7 +182,7 @@ const (
 func NewSessionPoolController(store core.Store, routes portrepos.SessionRouteRepository, providers ...interface {
 	ExternalRuntimeProfile() *sessionsettings.RuntimeProfile
 }) *SessionPoolController {
-	c := &SessionPoolController{store: store, resolver: core.NewResolver(store, sessionManagerHeartbeatTTL), routes: routes, now: func() time.Time { return time.Now().UTC() }}
+	c := &SessionPoolController{store: store, resolver: core.NewResolver(store, sessionManagerHeartbeatTTL), routes: routes, now: func() time.Time { return time.Now().UTC() }, managerAuth: make(map[string]cachedManagerCredential)}
 	if len(providers) > 0 {
 		c.profile = providers[0]
 	}
@@ -1237,35 +1248,63 @@ func (c *SessionPoolController) heartbeatManager(ctx echo.Context) error {
 			localRunners[id] = true
 		}
 	}
-	runners, err := telemetry.LoggedOperation(requestCtx, "session_pool.heartbeat.list_runners", func(operationCtx context.Context) ([]*core.Runner, error) {
-		return c.listManagerRunners(operationCtx, manager.ID)
-	}, telemetry.String("session_manager.id", manager.ID))
-	if err != nil {
-		return sessionRunnerStoreError(err)
-	}
-	managerAllocations, err := telemetry.LoggedOperation(requestCtx, "session_pool.heartbeat.list_manager_allocations", func(operationCtx context.Context) ([]*core.Allocation, error) {
-		return c.listManagerAllocations(operationCtx, manager.ID)
-	}, telemetry.String("session_manager.id", manager.ID))
-	if err != nil {
-		return sessionRunnerStoreError(err)
-	}
-	pendingAllocations, err := telemetry.LoggedOperation(requestCtx, "session_pool.heartbeat.list_pending_allocations", func(operationCtx context.Context) ([]*core.Allocation, error) {
-		if pending, ok := c.store.(pendingSessionRunnerStore); ok {
-			return pending.ListPendingAllocations(operationCtx)
-		}
-		allocations, listErr := c.store.ListAllocations(operationCtx, "")
-		if listErr != nil {
-			return nil, listErr
-		}
-		result := make([]*core.Allocation, 0)
-		for _, allocation := range allocations {
-			if allocation.Status == core.AllocationPending {
-				result = append(result, allocation)
+	var (
+		runners            []*core.Runner
+		managerAllocations []*core.Allocation
+		pendingAllocations []*core.Allocation
+		pools              []*core.PoolSupplier
+		logicalPools       []*core.LogicalPool
+	)
+	loads, loadCtx := errgroup.WithContext(requestCtx)
+	loads.Go(func() error {
+		var loadErr error
+		runners, loadErr = telemetry.LoggedOperation(loadCtx, "session_pool.heartbeat.list_runners", func(operationCtx context.Context) ([]*core.Runner, error) {
+			return c.listManagerRunners(operationCtx, manager.ID)
+		}, telemetry.String("session_manager.id", manager.ID))
+		return loadErr
+	})
+	loads.Go(func() error {
+		var loadErr error
+		managerAllocations, loadErr = telemetry.LoggedOperation(loadCtx, "session_pool.heartbeat.list_manager_allocations", func(operationCtx context.Context) ([]*core.Allocation, error) {
+			return c.listManagerAllocations(operationCtx, manager.ID)
+		}, telemetry.String("session_manager.id", manager.ID))
+		return loadErr
+	})
+	loads.Go(func() error {
+		var loadErr error
+		pendingAllocations, loadErr = telemetry.LoggedOperation(loadCtx, "session_pool.heartbeat.list_pending_allocations", func(operationCtx context.Context) ([]*core.Allocation, error) {
+			if pending, ok := c.store.(pendingSessionRunnerStore); ok {
+				return pending.ListPendingAllocations(operationCtx)
 			}
-		}
-		return result, nil
-	}, telemetry.String("session_manager.id", manager.ID))
-	if err != nil {
+			allocations, listErr := c.store.ListAllocations(operationCtx, "")
+			if listErr != nil {
+				return nil, listErr
+			}
+			result := make([]*core.Allocation, 0)
+			for _, allocation := range allocations {
+				if allocation.Status == core.AllocationPending {
+					result = append(result, allocation)
+				}
+			}
+			return result, nil
+		}, telemetry.String("session_manager.id", manager.ID))
+		return loadErr
+	})
+	loads.Go(func() error {
+		var loadErr error
+		pools, loadErr = telemetry.LoggedOperation(loadCtx, "session_pool.heartbeat.list_pool_suppliers", func(operationCtx context.Context) ([]*core.PoolSupplier, error) {
+			return c.store.ListPoolSuppliers(operationCtx)
+		}, telemetry.String("session_manager.id", manager.ID))
+		return loadErr
+	})
+	loads.Go(func() error {
+		var loadErr error
+		logicalPools, loadErr = telemetry.LoggedOperation(loadCtx, "session_pool.heartbeat.list_logical_pools", func(operationCtx context.Context) ([]*core.LogicalPool, error) {
+			return c.store.ListLogicalPools(operationCtx)
+		}, telemetry.String("session_manager.id", manager.ID))
+		return loadErr
+	})
+	if err := loads.Wait(); err != nil {
 		return sessionRunnerStoreError(err)
 	}
 	if heartbeat.LocalRunnerIDs != nil {
@@ -1274,24 +1313,17 @@ func (c *SessionPoolController) heartbeatManager(ctx echo.Context) error {
 			return sessionRunnerStoreError(err)
 		}
 	}
-	if len(heartbeat.SessionStatuses) > 0 {
-		if err := c.reconcileManagerSessionStatuses(requestCtx, manager.ID, heartbeat.SessionStatuses); err != nil {
+	var managerRoutes []*portrepos.SessionRoute
+	if c.routes != nil && len(heartbeat.SessionStatuses) > 0 {
+		managerRoutes, err = c.routes.List(requestCtx, "")
+		if err != nil {
+			return sessionRunnerStoreError(err)
+		}
+		if err := c.reconcileManagerSessionStatusesWithRoutes(requestCtx, manager.ID, heartbeat.SessionStatuses, managerRoutes); err != nil {
 			return sessionRunnerStoreError(err)
 		}
 	}
-	orphanedSessionIDs, err := c.orphanedManagerSessionIDs(requestCtx, manager.ID, heartbeat.SessionStatuses)
-	if err != nil {
-		return sessionRunnerStoreError(err)
-	}
-	pools, err := telemetry.LoggedOperation(requestCtx, "session_pool.heartbeat.list_pool_suppliers", func(operationCtx context.Context) ([]*core.PoolSupplier, error) {
-		return c.store.ListPoolSuppliers(operationCtx)
-	}, telemetry.String("session_manager.id", manager.ID))
-	if err != nil {
-		return sessionRunnerStoreError(err)
-	}
-	logicalPools, err := telemetry.LoggedOperation(requestCtx, "session_pool.heartbeat.list_logical_pools", func(operationCtx context.Context) ([]*core.LogicalPool, error) {
-		return c.store.ListLogicalPools(operationCtx)
-	}, telemetry.String("session_manager.id", manager.ID))
+	orphanedSessionIDs, err := c.orphanedManagerSessionIDsWithRoutes(requestCtx, manager.ID, heartbeat.SessionStatuses, managerRoutes)
 	if err != nil {
 		return sessionRunnerStoreError(err)
 	}
@@ -1423,20 +1455,16 @@ func (c *SessionPoolController) recordManagerHeartbeat(ctx context.Context, mana
 // cleanup through its normal idempotent DeleteSession path. If routes cannot be
 // read, HeartbeatManager fails instead of risking deletion from an incomplete
 // authoritative snapshot.
-func (c *SessionPoolController) orphanedManagerSessionIDs(ctx context.Context, managerID string, statuses map[string]string) ([]string, error) {
-	return telemetry.LoggedOperation(ctx, "session_pool.heartbeat.find_orphaned_sessions", func(operationCtx context.Context) ([]string, error) {
-		return c.findOrphanedManagerSessionIDs(operationCtx, managerID, statuses)
+func (c *SessionPoolController) orphanedManagerSessionIDsWithRoutes(ctx context.Context, managerID string, statuses map[string]string, routes []*portrepos.SessionRoute) ([]string, error) {
+	return telemetry.LoggedOperation(ctx, "session_pool.heartbeat.find_orphaned_sessions", func(context.Context) ([]string, error) {
+		if c.routes == nil || len(statuses) == 0 {
+			return []string{}, nil
+		}
+		return findOrphanedManagerSessionIDsInRoutes(managerID, statuses, routes), nil
 	}, telemetry.String("session_manager.id", managerID), telemetry.Int64("session_manager.reported_session_count", int64(len(statuses))))
 }
 
-func (c *SessionPoolController) findOrphanedManagerSessionIDs(ctx context.Context, managerID string, statuses map[string]string) ([]string, error) {
-	if c.routes == nil || len(statuses) == 0 {
-		return []string{}, nil
-	}
-	routes, err := c.routes.List(ctx, "")
-	if err != nil {
-		return nil, err
-	}
+func findOrphanedManagerSessionIDsInRoutes(managerID string, statuses map[string]string, routes []*portrepos.SessionRoute) []string {
 	known := make(map[string]bool, len(routes)*2)
 	for _, route := range routes {
 		if route == nil {
@@ -1456,7 +1484,7 @@ func (c *SessionPoolController) findOrphanedManagerSessionIDs(ctx context.Contex
 		}
 	}
 	sort.Strings(orphaned)
-	return orphaned, nil
+	return orphaned
 }
 
 func (c *SessionPoolController) reconcileManagerSessionStatuses(ctx context.Context, managerID string, statuses map[string]string) error {
@@ -1473,6 +1501,10 @@ func (c *SessionPoolController) reconcileManagerSessionStatusesInner(ctx context
 	if err != nil {
 		return err
 	}
+	return c.reconcileManagerSessionStatusesWithRoutes(ctx, managerID, statuses, routes)
+}
+
+func (c *SessionPoolController) reconcileManagerSessionStatusesWithRoutes(ctx context.Context, managerID string, statuses map[string]string, routes []*portrepos.SessionRoute) error {
 	for _, route := range routes {
 		status, ok := statuses[route.RemoteSessionID]
 		if !ok || route.ManagerID != managerID || status == "" || route.DeletionRequestID != "" {
@@ -1667,8 +1699,13 @@ func (c *SessionPoolController) RetireRunner(ctx echo.Context) error {
 
 func (c *SessionPoolController) authenticateManager(ctx echo.Context) (*core.Manager, error) {
 	token := bearerToken(ctx.Request())
-	manager, err := c.store.GetManager(ctx.Request().Context(), ctx.Param("id"))
+	requestedID := ctx.Param("id")
+	if manager := c.cachedAuthenticatedManager(requestedID, token); manager != nil {
+		return manager, nil
+	}
+	manager, err := c.store.GetManager(ctx.Request().Context(), requestedID)
 	if err == nil && verifySessionRunnerToken(manager.ConnectionTokenHash, token) {
+		c.cacheManagerCredential(manager)
 		return manager, nil
 	}
 
@@ -1682,10 +1719,31 @@ func (c *SessionPoolController) authenticateManager(ctx echo.Context) (*core.Man
 	}
 	for _, candidate := range managers {
 		if verifySessionRunnerToken(candidate.ConnectionTokenHash, token) {
+			c.cacheManagerCredential(candidate)
 			return candidate, nil
 		}
 	}
 	return nil, echo.NewHTTPError(http.StatusUnauthorized, "invalid manager token")
+}
+
+func (c *SessionPoolController) cachedAuthenticatedManager(requestedID, token string) *core.Manager {
+	c.managerAuthMu.RLock()
+	entry, ok := c.managerAuth[requestedID]
+	c.managerAuthMu.RUnlock()
+	if !ok || c.now().After(entry.expiresAt) || !verifySessionRunnerToken(entry.tokenHash, token) {
+		return nil
+	}
+	return &core.Manager{ID: entry.managerID, ConnectionTokenHash: entry.tokenHash}
+}
+
+func (c *SessionPoolController) cacheManagerCredential(manager *core.Manager) {
+	if manager == nil {
+		return
+	}
+	entry := cachedManagerCredential{managerID: manager.ID, tokenHash: manager.ConnectionTokenHash, expiresAt: c.now().Add(managerCredentialCacheTTL)}
+	c.managerAuthMu.Lock()
+	c.managerAuth[manager.ID] = entry
+	c.managerAuthMu.Unlock()
 }
 
 func (c *SessionPoolController) authenticateRunner(ctx echo.Context) (*core.Runner, error) {

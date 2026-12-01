@@ -3,11 +3,13 @@ package controllers_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -386,9 +388,17 @@ func (r *filteringListRouteRepo) Delete(context.Context, string) error { return 
 type stubSessionProfileRepo struct {
 	repositories.SessionProfileRepository
 	profiles map[string]*entities.SessionProfile
+	started  *atomic.Int32
+	release  <-chan struct{}
 }
 
 func (r *stubSessionProfileRepo) Get(_ context.Context, id string) (*entities.SessionProfile, error) {
+	if r.started != nil {
+		r.started.Add(1)
+	}
+	if r.release != nil {
+		<-r.release
+	}
 	return r.profiles[id], nil
 }
 
@@ -640,6 +650,49 @@ func TestSearchSessionsExposesModelOptionsFromSessionProfileForRoutedSessions(t 
 	}
 	if got := response.Sessions[0].ModelOptions; !reflect.DeepEqual(got, []string{"sonnet", "opus"}) {
 		t.Fatalf("model_options = %v, want [sonnet opus]", got)
+	}
+}
+
+func TestSearchSessionsPreloadsDistinctProfilesConcurrently(t *testing.T) {
+	profiles := make(map[string]*entities.SessionProfile)
+	routes := make([]*repositories.SessionRoute, 0, 3)
+	for i, id := range []string{"profile-1", "profile-2", "profile-3"} {
+		profile := entities.NewSessionProfile(id, "codex", "user-1")
+		cfg := entities.NewSessionProfileConfig()
+		cfg.SetParams(&entities.SessionParams{ModelOptions: []string{id}})
+		profile.SetConfig(cfg)
+		profiles[id] = profile
+		routes = append(routes, &repositories.SessionRoute{
+			SessionID: fmt.Sprintf("route-%d", i), UserID: "user-1", Scope: string(entities.ScopeUser),
+			Tags: map[string]string{"session_profile_id": id},
+		})
+	}
+	var started atomic.Int32
+	release := make(chan struct{})
+	controller := controllers.NewSessionController(
+		&routeSessionManagerProvider{manager: &fakeSessionManager{sessions: map[string]*fakeSession{}}}, nil,
+		controllers.WithSessionRouteRepository(&listRouteRepo{routes: routes}),
+		controllers.WithSessionProfileRepository(&stubSessionProfileRepo{profiles: profiles, started: &started, release: release}),
+	)
+
+	done := make(chan error, 1)
+	go func() {
+		e := echo.New()
+		ctx := e.NewContext(httptest.NewRequest(http.MethodGet, "/search", nil), httptest.NewRecorder())
+		ctx.Set("authz_context", &auth.AuthorizationContext{PersonalScope: auth.PersonalScopeAuth{UserID: "user-1", CanRead: true}})
+		done <- controller.SearchSessions(ctx)
+	}()
+	deadline := time.Now().Add(time.Second)
+	for started.Load() < 3 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if got := started.Load(); got != 3 {
+		close(release)
+		t.Fatalf("concurrent profile loads=%d, want 3", got)
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }
 
