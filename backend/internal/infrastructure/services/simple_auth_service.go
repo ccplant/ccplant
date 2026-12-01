@@ -35,21 +35,22 @@ type GitHubConnectionCredentialResolver interface {
 
 // SimpleAuthService implements AuthService with simple in-memory authentication
 type SimpleAuthService struct {
-	mu                       sync.RWMutex
-	apiTokenLifecycleMu      sync.RWMutex
-	apiKeys                  map[string]*services.APIKey
-	users                    map[entities.UserID]*entities.User
-	keyToUserID              map[string]entities.UserID
-	apiKeyConnections        map[string]apiKeyConnection
-	apiTokens                map[string]*apiTokenRecord // keyed by plaintext secret
-	apiTokenRepo             repositories.APITokenRepository
-	localUserRepo            repositories.LocalUserRepository
-	githubProvider           *auth.GitHubAuthProvider
-	githubAuthConfig         *config.GitHubAuthConfig
-	githubCredentialResolver GitHubConnectionCredentialResolver
-	teamConfigRepo           repositories.TeamConfigRepository
-	teamDiscovery            []config.TeamDiscoveryRule
-	githubMembershipResolver interface {
+	mu                        sync.RWMutex
+	apiTokenLifecycleMu       sync.RWMutex
+	apiKeys                   map[string]*services.APIKey
+	users                     map[entities.UserID]*entities.User
+	keyToUserID               map[string]entities.UserID
+	apiKeyConnections         map[string]apiKeyConnection
+	apiTokens                 map[string]*apiTokenRecord // keyed by plaintext secret
+	apiTokenRepo              repositories.APITokenRepository
+	localUserRepo             repositories.LocalUserRepository
+	githubProvider            *auth.GitHubAuthProvider
+	githubAuthConfig          *config.GitHubAuthConfig
+	githubCredentialResolver  GitHubConnectionCredentialResolver
+	githubConnectionProviders map[string]*auth.GitHubAuthProvider
+	teamConfigRepo            repositories.TeamConfigRepository
+	teamDiscovery             []config.TeamDiscoveryRule
+	githubMembershipResolver  interface {
 		ResolveTeamMemberships(context.Context, string) ([]auth.GitHubTeamMembership, bool, error)
 	}
 
@@ -103,12 +104,13 @@ func (s *SimpleAuthService) SetGitHubMembershipResolver(resolver interface {
 // NewSimpleAuthService creates a new SimpleAuthService
 func NewSimpleAuthService() *SimpleAuthService {
 	return &SimpleAuthService{
-		apiKeys:           make(map[string]*services.APIKey),
-		users:             make(map[entities.UserID]*entities.User),
-		keyToUserID:       make(map[string]entities.UserID),
-		apiKeyConnections: make(map[string]apiKeyConnection),
-		apiTokens:         make(map[string]*apiTokenRecord),
-		shadowedSecrets:   make(map[string]struct{}),
+		apiKeys:                   make(map[string]*services.APIKey),
+		users:                     make(map[entities.UserID]*entities.User),
+		keyToUserID:               make(map[string]entities.UserID),
+		apiKeyConnections:         make(map[string]apiKeyConnection),
+		apiTokens:                 make(map[string]*apiTokenRecord),
+		shadowedSecrets:           make(map[string]struct{}),
+		githubConnectionProviders: make(map[string]*auth.GitHubAuthProvider),
 	}
 }
 
@@ -295,7 +297,7 @@ func (s *SimpleAuthService) AuthenticateUser(ctx context.Context, credentials *s
 	case services.CredentialTypePassword:
 		return s.authenticateWithPassword(credentials.Username, credentials.Password)
 	case services.CredentialTypeToken:
-		return s.authenticateWithToken(credentials.Token)
+		return s.authenticateWithToken(ctx, credentials.Token)
 	case services.CredentialTypeAPIKey:
 		return s.authenticateWithAPIKey(credentials.APIKey)
 	default:
@@ -627,7 +629,7 @@ func (s *SimpleAuthService) authenticateWithPassword(username, password string) 
 }
 
 // authenticateWithToken authenticates using a token
-func (s *SimpleAuthService) authenticateWithToken(token string) (*entities.User, error) {
+func (s *SimpleAuthService) authenticateWithToken(ctx context.Context, token string) (*entities.User, error) {
 	// First try GitHub authentication if configured
 	s.mu.RLock()
 	githubProvider := s.githubProvider
@@ -641,7 +643,7 @@ func (s *SimpleAuthService) authenticateWithToken(token string) (*entities.User,
 			if credentialResolver == nil || githubConfig == nil {
 				return nil, errors.New("GitHub connection authentication is unavailable")
 			}
-			resolved, err := credentialResolver.ResolveGitHubConnectionCredential(context.Background(), token)
+			resolved, err := credentialResolver.ResolveGitHubConnectionCredential(ctx, token)
 			if err != nil {
 				// A malformed or tampered connection credential must never fall
 				// back to the deployment-wide GitHub endpoint.
@@ -650,12 +652,19 @@ func (s *SimpleAuthService) authenticateWithToken(token string) (*entities.User,
 			connectionConfig := *githubConfig
 			connectionConfig.BaseURL = resolved.APIURL
 			connectionConfig.ConnectionID = resolved.ConnectionID
-			githubProvider = auth.NewGitHubAuthProvider(&connectionConfig)
+			providerKey := resolved.ConnectionID + "\x00" + resolved.APIURL
+			s.mu.Lock()
+			githubProvider = s.githubConnectionProviders[providerKey]
+			if githubProvider == nil {
+				githubProvider = auth.NewGitHubAuthProvider(&connectionConfig)
+				s.githubConnectionProviders[providerKey] = githubProvider
+			}
+			s.mu.Unlock()
 			connectionID = resolved.ConnectionID
 			token = resolved.AccessToken
 		}
 		// Try to authenticate with GitHub
-		userContext, err := githubProvider.Authenticate(context.Background(), token)
+		userContext, err := githubProvider.Authenticate(ctx, token)
 		if err == nil && userContext != nil {
 			s.mu.RLock()
 			membershipResolver := s.githubMembershipResolver
