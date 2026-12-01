@@ -394,7 +394,7 @@
 | --- | --- | --- | --- |
 | XSM-01 | Runner Allocation Coordination | `SM-01 allocation`、`SM-02 runner` | 実装済み (`verification/runner_allocation_coordination`) |
 | XSM-02 | Allocation Request Handoff | `SM-03 allocation request`、`SM-01 session runner allocation` | 未着手 |
-| XSM-03 | Session Route Convergence | `SM-04 session`、`SM-05 route` | 未着手 |
+| XSM-03 | Session Route Convergence | `SM-04 session`、`SM-05 route` | 実装済み (`verification/session_route_convergence`) |
 | XSM-04 | Provisioning Lifecycle Coordination | `SM-04 session`、`SM-06 provision request`、`SM-07 provisioner` | 未着手 |
 | XSM-05 | Scheduled Session Admission | `SM-04 session`、`SM-09 schedule` | 未着手 |
 | XSM-06 | Secret-Authorized Session Routing | `SM-04 session`、`SM-05 route`、`SM-11 session secret` | 未着手 |
