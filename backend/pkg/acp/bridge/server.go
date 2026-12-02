@@ -427,7 +427,8 @@ func (s *Server) handleSSE(c echo.Context) error {
 // agentapi-compatible SSE stream consumed by the proxy's watchAgentAPIStatus goroutine.
 // On connect it immediately emits a status_change event with the current status so
 // reconnecting consumers always get a consistent starting point, then streams every
-// subsequent status transition.
+// subsequent status transition. SubscribeStatus captures that initial value while
+// registering the subscriber, avoiding a lost transition between those operations.
 func (s *Server) handleEvents(c echo.Context) error {
 	w := c.Response()
 	w.Header().Set("Content-Type", "text/event-stream")
@@ -437,13 +438,6 @@ func (s *Server) handleEvents(c echo.Context) error {
 	w.WriteHeader(http.StatusOK)
 
 	flusher, hasFlusher := w.Writer.(http.Flusher)
-
-	// Emit the current status immediately so the consumer doesn't have to wait
-	// for the next transition.
-	_, _ = fmt.Fprintf(w, "event: status_change\ndata: {\"status\":%q}\n\n", s.bridge.Status())
-	if hasFlusher {
-		flusher.Flush()
-	}
 
 	ch, cancel := s.bridge.SubscribeStatus()
 	defer cancel()

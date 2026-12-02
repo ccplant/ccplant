@@ -176,6 +176,7 @@ func (c *Client) Initialize(ctx context.Context) error {
 		ProtocolVersion: ProtocolVersion,
 		ClientCapabilities: ClientCapabilities{
 			Filesystem: &FilesystemCapability{Enabled: true},
+			Meta:       ClaudeAsyncTasksMeta(),
 		},
 	}
 	raw, err := c.rpc.Call(ctx, "initialize", params)

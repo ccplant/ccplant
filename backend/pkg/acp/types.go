@@ -17,6 +17,23 @@ type ClientCapabilities struct {
 	Filesystem *FilesystemCapability `json:"filesystem,omitempty"`
 	// Terminal management
 	Terminal *TerminalCapability `json:"terminal,omitempty"`
+	// Meta is ACP's standard extension point. Values are namespaced by the
+	// extension owner; clients and agents must ignore namespaces they do not
+	// understand.
+	Meta map[string]interface{} `json:"_meta,omitempty"`
+}
+
+// ClaudeAsyncTasksMeta advertises the Claude ACP adapter's AIR asyncTasks
+// extension through ACP's standard _meta extension point.
+func ClaudeAsyncTasksMeta() map[string]interface{} {
+	return map[string]interface{}{
+		"jetbrains": map[string]interface{}{
+			"air": map[string]interface{}{
+				"version":      1,
+				"capabilities": []string{"asyncTasks"},
+			},
+		},
+	}
 }
 
 // AgentCapabilities describes what the agent supports.
@@ -261,6 +278,11 @@ const (
 	SessionUpdateKindSessionInfoUpdate       SessionUpdateKind = "session_info_update"
 	SessionUpdateKindCurrentModeUpdate       SessionUpdateKind = "current_mode_update"
 	SessionUpdateKindConfigOptionUpdate      SessionUpdateKind = "config_option_update"
+	// Claude ACP AIR extension updates. These are carried over ACP's standard
+	// session/update notification but are not part of the core ACP union.
+	SessionUpdateKindAsyncTaskSpawned     SessionUpdateKind = "async_task_spawned"
+	SessionUpdateKindAsyncTaskProgress    SessionUpdateKind = "async_task_progress"
+	SessionUpdateKindAsyncTaskStateUpdate SessionUpdateKind = "async_task_state_update"
 )
 
 // ToolCallStatus describes the lifecycle state of a tool call.
@@ -310,6 +332,10 @@ type SessionUpdate struct {
 
 	// config_option_update
 	ConfigOptions []ConfigOption `json:"configOptions,omitempty"`
+
+	// Claude ACP AIR asyncTasks extension.
+	AsyncTaskId string `json:"asyncTaskId,omitempty"`
+	AsyncState  string `json:"state,omitempty"`
 
 	Replayed bool `json:"-"`
 	// SourceSessionId is the owner carried by the inbound ACP notification. It

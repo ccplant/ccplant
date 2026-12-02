@@ -96,10 +96,13 @@ type Bridge struct {
 	chunkKind acp.SessionUpdateKind
 	chunkText strings.Builder
 
-	// Status tracking: "running" while a prompt is being processed, "stable" otherwise.
+	// Status tracking: "running" while a prompt is being processed or a
+	// non-terminal Claude ACP async task remains active, "stable" otherwise.
 	// Mirrors the agentapi status convention so the proxy can watch GET /events.
 	statusMu      sync.RWMutex
 	currentStatus string
+	promptRunning bool
+	asyncTasks    map[string]struct{}
 	statusSubsMu  sync.Mutex
 	statusSubs    []*statusSubscriber
 	lifecycle     *lifecycleGuard
@@ -199,6 +202,7 @@ func New(client *acp.Client, sessionId string, verbose bool, outputFile string, 
 		outputFile:         outputFile,
 		pendingReplies:     make(map[int64]chan json.RawMessage),
 		currentStatus:      "stable",
+		asyncTasks:         make(map[string]struct{}),
 		lastUserMessageIdx: -1,
 		lifecycle:          newLifecycleGuard(),
 	}
@@ -390,13 +394,19 @@ func (b *Bridge) Status() string {
 	return b.currentStatus
 }
 
-// SubscribeStatus returns a channel that receives status strings whenever the
-// agent status changes, and a cancel function that must be called on disconnect.
+// SubscribeStatus returns a channel that first receives the current status and
+// then every subsequent status change, plus a cancel function that must be
+// called on disconnect. Registering the subscriber and capturing the initial
+// status are ordered against setStatus so a transition cannot fall into the
+// gap between an initial Status read and the subscription.
 func (b *Bridge) SubscribeStatus() (<-chan string, func()) {
 	sub := &statusSubscriber{ch: make(chan string, 4)}
+	b.statusMu.RLock()
 	b.statusSubsMu.Lock()
 	b.statusSubs = append(b.statusSubs, sub)
 	b.statusSubsMu.Unlock()
+	sub.ch <- b.currentStatus
+	b.statusMu.RUnlock()
 
 	cancel := func() {
 		b.statusSubsMu.Lock()
@@ -415,17 +425,65 @@ func (b *Bridge) SubscribeStatus() (<-chan string, func()) {
 // setStatus updates the current status and notifies all subscribers.
 func (b *Bridge) setStatus(status string) {
 	b.statusMu.Lock()
+	defer b.statusMu.Unlock()
 	prev := b.currentStatus
 	b.currentStatus = status
-	b.statusMu.Unlock()
+	b.notifyStatusChange(prev, status)
+}
 
+// setPromptRunning updates the prompt half of the aggregate activity state.
+// A completed parent prompt must not make the session stable while a
+// ScheduleWorker/local workflow announced through asyncTasks is still live.
+func (b *Bridge) setPromptRunning(running bool) {
+	b.statusMu.Lock()
+	defer b.statusMu.Unlock()
+	b.promptRunning = running
+	status := "stable"
+	if b.promptRunning || len(b.asyncTasks) > 0 {
+		status = "running"
+	}
+	prev := b.currentStatus
+	b.currentStatus = status
+	b.notifyStatusChange(prev, status)
+}
+
+// observeAsyncTask folds Claude ACP's AIR asyncTasks lifecycle into the bridge
+// status. Paused tasks remain live; only terminal states release activity.
+func (b *Bridge) observeAsyncTask(update acp.SessionUpdate) {
+	if update.AsyncTaskId == "" {
+		return
+	}
+	b.statusMu.Lock()
+	defer b.statusMu.Unlock()
+	switch update.Kind {
+	case acp.SessionUpdateKindAsyncTaskSpawned:
+		b.asyncTasks[update.AsyncTaskId] = struct{}{}
+	case acp.SessionUpdateKindAsyncTaskStateUpdate:
+		switch update.AsyncState {
+		case "completed", "failed", "stopped", "cancelled":
+			delete(b.asyncTasks, update.AsyncTaskId)
+		case "running", "paused":
+			b.asyncTasks[update.AsyncTaskId] = struct{}{}
+		}
+	}
+	status := "stable"
+	if b.promptRunning || len(b.asyncTasks) > 0 {
+		status = "running"
+	}
+	prev := b.currentStatus
+	b.currentStatus = status
+	b.notifyStatusChange(prev, status)
+}
+
+// notifyStatusChange is called with statusMu held so concurrent transitions
+// reach subscribers in the same order as currentStatus changes.
+func (b *Bridge) notifyStatusChange(prev, status string) {
 	if prev == status {
 		return
 	}
 	if b.verbose {
 		log.Printf("[bridge] status: %s → %s (session=%s)", prev, status, b.sessionId)
 	}
-
 	b.statusSubsMu.Lock()
 	defer b.statusSubsMu.Unlock()
 	for _, sub := range b.statusSubs {
@@ -493,6 +551,10 @@ func (b *Bridge) emitUpdate(update acp.SessionUpdate) {
 			log.Printf("[bridge] rejected non-monotonic or unowned update kind=%s toolCallId=%s", update.Kind, update.ToolCallId)
 		}
 		return
+	}
+	if update.Kind == acp.SessionUpdateKindAsyncTaskSpawned ||
+		update.Kind == acp.SessionUpdateKindAsyncTaskStateUpdate {
+		b.observeAsyncTask(update)
 	}
 	if isChunkKind(update.Kind) {
 		// Text chunks are coalesced to reduce UI churn. Binary content blocks
@@ -670,7 +732,7 @@ func (b *Bridge) SendPrompt(clientID json.RawMessage, prompt []acp.ContentBlock)
 			},
 		})
 	}
-	b.setStatus("running")
+	b.setPromptRunning(true)
 
 	go func() {
 		stopReason, err := b.acp.PromptBlocks(promptCtx, prompt)
@@ -683,7 +745,7 @@ func (b *Bridge) SendPrompt(clientID json.RawMessage, prompt []acp.ContentBlock)
 func (b *Bridge) finishPrompt(clientID json.RawMessage, stopReason acp.StopReason, err error) {
 	// Flush any chunk that was still buffered when the agent turn ended.
 	b.flushChunkBuffer()
-	b.setStatus("stable")
+	b.setPromptRunning(false)
 
 	if err != nil {
 		// A client cancellation or server shutdown interrupts the in-flight ACP
