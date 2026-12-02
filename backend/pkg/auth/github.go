@@ -210,13 +210,44 @@ func (p *GitHubAuthProvider) authenticateUncached(ctx context.Context, token str
 		}
 	}
 
+	var prefetchedTeams []GitHubTeamMembership
+	var prefetchErr error
+	prefetchDone := make(chan struct{})
+	wildcardPatterns := p.hasWildcardPatterns()
+	prefetchCtx, cancelPrefetch := context.WithCancel(ctx)
+	defer cancelPrefetch()
+	if wildcardPatterns {
+		go func() {
+			defer close(prefetchDone)
+			prefetchedTeams, prefetchErr = p.getUserTeamsWithWildcard(prefetchCtx, token)
+		}()
+	} else {
+		close(prefetchDone)
+	}
+
 	user, err := p.getUser(ctx, token)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get user info: %w", err)
 	}
 
 	// Get user's team memberships - optimized to check only configured teams
-	teams, err := p.getUserTeamsOptimized(ctx, token, user.Login)
+	var teams []GitHubTeamMembership
+	if wildcardPatterns {
+		if cachedTeams, found := p.cachedUserTeams(ctx, user.Login); found {
+			teams = cachedTeams
+			cancelPrefetch()
+		} else {
+			<-prefetchDone
+			if prefetchErr != nil {
+				err = prefetchErr
+			} else {
+				teams = prefetchedTeams
+				p.cacheUserTeams(ctx, user.Login, teams)
+			}
+		}
+	} else {
+		teams, err = p.getUserTeamsOptimized(ctx, token, user.Login)
+	}
 	if err != nil {
 		log.Printf("Warning: Failed to get user teams for %s: %v", user.Login, err)
 		teams = []GitHubTeamMembership{}
@@ -316,12 +347,34 @@ func (p *GitHubAuthProvider) getUser(ctx context.Context, token string) (*GitHub
 //
 // On a cache miss, it fetches from GitHub and updates both cache layers.
 func (p *GitHubAuthProvider) getUserTeamsOptimized(ctx context.Context, token, username string) ([]GitHubTeamMembership, error) {
-	// Layer 1: 30-second in-memory cache
+	if teams, found := p.cachedUserTeams(ctx, username); found {
+		return teams, nil
+	}
+
+	// Layer 3: GitHub API
+	var (
+		teams []GitHubTeamMembership
+		err   error
+	)
+	if p.hasWildcardPatterns() {
+		teams, err = p.getUserTeamsWithWildcard(ctx, token)
+	} else {
+		teams, err = p.getUserTeamsExactMatch(ctx, token, username)
+	}
+	if err != nil {
+		return nil, err
+	}
+	p.cacheUserTeams(ctx, username, teams)
+	return teams, nil
+}
+
+func (p *GitHubAuthProvider) cachedUserTeams(ctx context.Context, username string) ([]GitHubTeamMembership, bool) {
+	// Layer 1: in-memory cache
 	if cached, ok := p.teamCache.Get(username); ok {
 		teams := cached.([]GitHubTeamMembership)
 		if len(teams) > 0 {
 			log.Printf("[TEAM_CACHE] in-memory cache hit for user %s", username)
-			return teams, nil
+			return teams, true
 		}
 		log.Printf("[TEAM_CACHE] ignoring empty in-memory cache for user %s", username)
 	}
@@ -334,29 +387,13 @@ func (p *GitHubAuthProvider) getUserTeamsOptimized(ctx context.Context, token, u
 			log.Printf("[TEAM_CACHE] ConfigMap cache hit for user %s (%d teams)", username, len(teams))
 			// Warm up the in-memory cache so subsequent requests within 30s are free
 			p.teamCache.Set(username, teams)
-			return teams, nil
+			return teams, true
 		}
 	}
+	return nil, false
+}
 
-	// Layer 3: GitHub API
-	var (
-		teams []GitHubTeamMembership
-		err   error
-	)
-	if p.hasWildcardPatterns() {
-		// /user/teams returns every team visible to the authenticated user, and
-		// getUserTeamsWithWildcard filters that result against every configured
-		// pattern (including exact ones). Avoid repeating exact matches through
-		// one membership request per team.
-		teams, err = p.getUserTeamsWithWildcard(ctx, token)
-	} else {
-		teams, err = p.getUserTeamsExactMatch(ctx, token, username)
-	}
-	if err != nil {
-		return nil, err
-	}
-
-	// Populate both cache layers
+func (p *GitHubAuthProvider) cacheUserTeams(ctx context.Context, username string, teams []GitHubTeamMembership) {
 	p.teamCache.Set(username, teams)
 	if p.teamMappingRepo != nil {
 		if setErr := p.teamMappingRepo.Set(ctx, username, teams); setErr != nil {
@@ -365,8 +402,6 @@ func (p *GitHubAuthProvider) getUserTeamsOptimized(ctx context.Context, token, u
 			log.Printf("[TEAM_CACHE] ConfigMap cache written for user %s (%d teams)", username, len(teams))
 		}
 	}
-
-	return teams, nil
 }
 
 // getUserTeamsWithWildcard retrieves user teams using /user/teams API and filters by configured patterns

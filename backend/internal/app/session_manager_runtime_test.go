@@ -5,6 +5,9 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sort"
+	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -187,8 +190,11 @@ func TestPurgeSessionManagerStockReturnsPurgeFailure(t *testing.T) {
 }
 
 type fakeRunnerInfrastructure struct {
+	mu          sync.Mutex
 	idle        map[bool]int
+	idleErr     map[bool]error
 	total       int
+	totalErr    error
 	created     int
 	createdDinD []bool
 	registered  map[string]struct{}
@@ -197,20 +203,24 @@ type fakeRunnerInfrastructure struct {
 }
 
 func (f *fakeRunnerInfrastructure) DeleteRunnerSessionsNotRegistered(_ context.Context, registered map[string]struct{}) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.registered = registered
 	f.operations = append(f.operations, "cleanup")
 	return nil
 }
 
 func (f *fakeRunnerInfrastructure) CountStockSessionsForPool(_ context.Context, _ string, dind bool) (int, error) {
-	return f.idle[dind], nil
+	return f.idle[dind], f.idleErr[dind]
 }
 
 func (f *fakeRunnerInfrastructure) CountRunnerSessionsForPool(context.Context, string) (int, error) {
-	return f.total, nil
+	return f.total, f.totalErr
 }
 
 func (f *fakeRunnerInfrastructure) CreateStockSessionForPool(_ context.Context, _ string, dind bool) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.created++
 	f.createdDinD = append(f.createdDinD, dind)
 	f.operations = append(f.operations, "create")
@@ -218,6 +228,8 @@ func (f *fakeRunnerInfrastructure) CreateStockSessionForPool(_ context.Context, 
 }
 
 func (f *fakeRunnerInfrastructure) PurgeStockSessionsForPool(_ context.Context, pool string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.purgedPools = append(f.purgedPools, pool)
 	f.operations = append(f.operations, "purge")
 	return nil
@@ -292,6 +304,16 @@ func TestReconcileSessionRunnerPoolsReplacesLocallyStaleRunner(t *testing.T) {
 	}
 }
 
+func TestReconcileSessionRunnerPoolKeepsSuccessfulIdleVariantOnPartialCountFailure(t *testing.T) {
+	manager := &fakeRunnerInfrastructure{idleErr: map[bool]error{false: errors.New("plain inventory unavailable")}}
+	reconcileSessionRunnerPool(context.Background(), manager, &sessionrunnercore.PoolSupplier{
+		Pool: "managed", Enabled: true, MinIdle: 1, MaxRunners: 20,
+	})
+	if manager.created != 1 || len(manager.createdDinD) != 1 || !manager.createdDinD[0] {
+		t.Fatalf("created variants = %v, want only DinD after plain inventory failure", manager.createdDinD)
+	}
+}
+
 func TestReconcileSessionRunnerPoolsPurgesDisabledAndDrainingPools(t *testing.T) {
 	manager := &fakeRunnerInfrastructure{}
 	reconcileSessionRunnerPools(context.Background(), manager, []*sessionrunnercore.PoolSupplier{
@@ -299,10 +321,63 @@ func TestReconcileSessionRunnerPoolsPurgesDisabledAndDrainingPools(t *testing.T)
 		{Pool: "draining", Enabled: true, Draining: true, MinIdle: 1},
 	})
 	if len(manager.purgedPools) != 2 || manager.purgedPools[0] != "disabled" || manager.purgedPools[1] != "draining" {
+		sort.Strings(manager.purgedPools)
+	}
+	if len(manager.purgedPools) != 2 || manager.purgedPools[0] != "disabled" || manager.purgedPools[1] != "draining" {
 		t.Fatalf("purged pools = %v, want [disabled draining]", manager.purgedPools)
 	}
 	if manager.created != 0 {
 		t.Fatalf("created %d runners for unavailable pools", manager.created)
+	}
+}
+
+type concurrentInventoryRunnerInfrastructure struct {
+	started chan string
+	release chan struct{}
+}
+
+func (f *concurrentInventoryRunnerInfrastructure) CountStockSessionsForPool(_ context.Context, _ string, dind bool) (int, error) {
+	f.started <- "idle-" + strconv.FormatBool(dind)
+	<-f.release
+	return 0, nil
+}
+
+func (f *concurrentInventoryRunnerInfrastructure) CountRunnerSessionsForPool(context.Context, string) (int, error) {
+	f.started <- "total"
+	<-f.release
+	return 0, nil
+}
+
+func (*concurrentInventoryRunnerInfrastructure) CreateStockSessionForPool(context.Context, string, bool) error {
+	return nil
+}
+func (*concurrentInventoryRunnerInfrastructure) PurgeStockSessionsForPool(context.Context, string) error {
+	return nil
+}
+
+func TestReconcileSessionRunnerPoolSnapshotsInventoryConcurrently(t *testing.T) {
+	manager := &concurrentInventoryRunnerInfrastructure{started: make(chan string, 3), release: make(chan struct{})}
+	done := make(chan struct{})
+	go func() {
+		reconcileSessionRunnerPool(context.Background(), manager, &sessionrunnercore.PoolSupplier{Pool: "managed", Enabled: true})
+		close(done)
+	}()
+
+	seen := map[string]bool{}
+	for range 3 {
+		select {
+		case operation := <-manager.started:
+			seen[operation] = true
+		case <-time.After(time.Second):
+			t.Fatal("inventory calls did not overlap")
+		}
+	}
+	close(manager.release)
+	<-done
+	for _, operation := range []string{"total", "idle-false", "idle-true"} {
+		if !seen[operation] {
+			t.Fatalf("missing concurrent operation %q: %v", operation, seen)
+		}
 	}
 }
 
