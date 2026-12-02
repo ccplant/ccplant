@@ -223,6 +223,52 @@ func TestListManageablePoolStatusFiltersPoolsAndFetchesLiveManagerStatus(t *test
 	}
 }
 
+func TestCanManagePoolFromBindingsFailsClosedAtAuthorizationBoundary(t *testing.T) {
+	member := entities.NewUser(entities.UserID("alice"), entities.UserTypeGitHub, "alice")
+	member.SetGitHubInfo(entities.NewGitHubUserInfo(1, "alice", "", "", "", "", ""), []entities.GitHubTeamMembership{{Organization: "org", TeamSlug: "platform"}})
+	tests := []struct {
+		name     string
+		bindings []*core.Binding
+		want     bool
+	}{
+		{name: "exact user grant", bindings: []*core.Binding{{Pool: "target", SubjectType: core.SubjectUser, SubjectID: "alice", Role: core.BindingRoleManage, Enabled: true}}, want: true},
+		{name: "authenticated team grant", bindings: []*core.Binding{{Pool: "target", SubjectType: core.SubjectTeam, SubjectID: "org/platform", Role: core.BindingRoleManage, Enabled: true}}, want: true},
+		{name: "other pool cannot grant", bindings: []*core.Binding{{Pool: "other", SubjectType: core.SubjectUser, SubjectID: "alice", Role: core.BindingRoleManage, Enabled: true}}},
+		{name: "unproven team cannot grant", bindings: []*core.Binding{{Pool: "target", SubjectType: core.SubjectTeam, SubjectID: "org/security", Role: core.BindingRoleManage, Enabled: true}}},
+		{name: "use role cannot grant manage", bindings: []*core.Binding{{Pool: "target", SubjectType: core.SubjectUser, SubjectID: "alice", Role: core.BindingRoleUse, Enabled: true}}},
+		{name: "disabled grant cannot authorize", bindings: []*core.Binding{{Pool: "target", SubjectType: core.SubjectUser, SubjectID: "alice", Role: core.BindingRoleManage, Enabled: false}}},
+		{name: "all subject cannot manufacture manage", bindings: []*core.Binding{{Pool: "target", SubjectType: core.SubjectAll, Role: core.BindingRoleManage, Enabled: true}}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := canManagePoolFromBindings(member, "target", test.bindings); got != test.want {
+				t.Fatalf("canManagePoolFromBindings() = %v, want %v", got, test.want)
+			}
+		})
+	}
+}
+
+func TestCanManagePoolFromBindingsExhaustiveGrantPredicate(t *testing.T) {
+	member := entities.NewUser(entities.UserID("alice"), entities.UserTypeGitHub, "alice")
+	member.SetGitHubInfo(entities.NewGitHubUserInfo(1, "alice", "", "", "", "", ""), []entities.GitHubTeamMembership{{Organization: "org", TeamSlug: "platform"}})
+	for _, pool := range []string{"target", "other"} {
+		for _, subjectType := range []core.SubjectType{core.SubjectUser, core.SubjectTeam, core.SubjectAll} {
+			for _, subjectID := range []string{"alice", "bob", "org/platform", "org/security", ""} {
+				for _, role := range []core.BindingRole{core.BindingRoleUse, core.BindingRoleManage, core.BindingRoleManageAndUse, ""} {
+					for _, enabled := range []bool{false, true} {
+						binding := &core.Binding{Pool: pool, SubjectType: subjectType, SubjectID: subjectID, Role: role, Enabled: enabled}
+						identityMatches := subjectType == core.SubjectUser && subjectID == "alice" || subjectType == core.SubjectTeam && subjectID == "org/platform"
+						want := pool == "target" && enabled && role.GrantsManage() && identityMatches
+						if got := canManagePoolFromBindings(member, "target", []*core.Binding{binding}); got != want {
+							t.Fatalf("pool=%q subject=%q/%q role=%q enabled=%v: got %v, want %v", pool, subjectType, subjectID, role, enabled, got, want)
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
 func TestAdminRunnerInventoryIncludesPooledAndDirectRunners(t *testing.T) {
 	store := infra.NewStore(kvstore.NewKubernetesStore(fake.NewSimpleClientset()), "test")
 	ctx := context.Background()

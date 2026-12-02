@@ -28,6 +28,7 @@ import (
 	ports "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/utils"
+	"golang.org/x/sync/errgroup"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -743,12 +744,29 @@ func (c *GitHubConnectionsController) ListIdentities(ctx echo.Context) error {
 	}
 	result := make([]githubIdentityResponse, 0)
 	credential, _ := auth.GetCredentialContext(ctx)
+	matching := make([]githubIdentity, 0)
 	for _, identity := range identities {
 		if identity.PrincipalID != principal.ID {
 			continue
 		}
-		connection, _, _, loadErr := c.loadConnection(ctx.Request().Context(), identity.ConnectionID)
-		if loadErr == nil {
+		matching = append(matching, identity)
+	}
+	connections := make([]*githubConnection, len(matching))
+	group, groupCtx := errgroup.WithContext(ctx.Request().Context())
+	group.SetLimit(8)
+	for i := range matching {
+		i := i
+		group.Go(func() error {
+			connection, _, _, loadErr := c.loadConnection(groupCtx, matching[i].ConnectionID)
+			if loadErr == nil {
+				connections[i] = &connection
+			}
+			return nil
+		})
+	}
+	_ = group.Wait()
+	for i, identity := range matching {
+		if connection := connections[i]; connection != nil {
 			result = append(result, githubIdentityResponse{githubIdentity: identity, ConnectionName: connection.Name, BaseURL: connection.BaseURL, Current: credential != nil && credential.Kind == auth.CredentialKindGitHub && credential.ConnectionID == identity.ConnectionID})
 		}
 	}

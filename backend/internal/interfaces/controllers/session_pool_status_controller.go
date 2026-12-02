@@ -16,7 +16,9 @@ import (
 
 	"github.com/labstack/echo/v4"
 	core "github.com/takutakahashi/agentapi-proxy/internal/core/sessionrunner"
+	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
+	"golang.org/x/sync/errgroup"
 )
 
 type adminRunnerInventoryItem struct {
@@ -70,36 +72,32 @@ type managerOperationalStatus struct {
 // deliberately fetched live over the outbound control tunnel on every call.
 func (c *SessionPoolController) ListManageablePoolStatus(ctx echo.Context) error {
 	requestCtx := ctx.Request().Context()
-	pools, err := c.store.ListLogicalPools(requestCtx)
-	if err != nil {
+	var pools []*core.LogicalPool
+	var bindings []*core.Binding
+	var suppliers []*core.PoolSupplier
+	var managers []*core.Manager
+	group, groupCtx := errgroup.WithContext(requestCtx)
+	group.Go(func() (err error) { pools, err = c.store.ListLogicalPools(groupCtx); return err })
+	group.Go(func() (err error) { bindings, err = c.store.ListBindings(groupCtx, ""); return err })
+	group.Go(func() (err error) { suppliers, err = c.store.ListPoolSuppliers(groupCtx); return err })
+	group.Go(func() (err error) { managers, err = c.store.ListManagers(groupCtx); return err })
+	if err := group.Wait(); err != nil {
 		return sessionRunnerStoreError(err)
 	}
 	user := auth.GetUserFromContext(ctx)
 	manageable := make(map[string]bool)
 	visiblePools := make([]*core.LogicalPool, 0)
 	for _, pool := range pools {
-		ok, checkErr := c.canManagePool(requestCtx, user, pool.Name)
-		if checkErr != nil {
-			return sessionRunnerStoreError(checkErr)
-		}
-		if ok {
+		if canManagePoolFromBindings(user, pool.Name, bindings) {
 			manageable[pool.Name] = true
 			visiblePools = append(visiblePools, pool)
 		}
-	}
-	suppliers, err := c.store.ListPoolSuppliers(requestCtx)
-	if err != nil {
-		return sessionRunnerStoreError(err)
 	}
 	managerPools := map[string][]string{}
 	for _, supplier := range suppliers {
 		if manageable[supplier.Pool] {
 			managerPools[supplier.ManagerID] = append(managerPools[supplier.ManagerID], supplier.Pool)
 		}
-	}
-	managers, err := c.store.ListManagers(requestCtx)
-	if err != nil {
-		return sessionRunnerStoreError(err)
 	}
 	statuses := make([]managerOperationalStatus, 0, len(managerPools))
 	for _, manager := range managers {
@@ -141,6 +139,24 @@ func (c *SessionPoolController) ListManageablePoolStatus(ctx echo.Context) error
 	}
 	wg.Wait()
 	return ctx.JSON(http.StatusOK, map[string]any{"session_pools": visiblePools, "session_managers": statuses})
+}
+
+func canManagePoolFromBindings(user *entities.User, pool string, bindings []*core.Binding) bool {
+	if user == nil || user.IsAdmin() {
+		return true
+	}
+	for _, binding := range bindings {
+		if binding == nil || binding.Pool != pool || !binding.Enabled || !binding.GrantsManage() {
+			continue
+		}
+		if binding.SubjectType == core.SubjectUser && binding.SubjectID == string(user.ID()) {
+			return true
+		}
+		if binding.SubjectType == core.SubjectTeam && user.IsMemberOfTeam(binding.SubjectID) {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *SessionPoolController) GetManagerLogs(ctx echo.Context) error {

@@ -1954,18 +1954,7 @@ func (c *SessionPoolController) canManagePool(ctx context.Context, user *entitie
 	if err != nil {
 		return false, err
 	}
-	for _, binding := range bindings {
-		if !binding.Enabled || !binding.GrantsManage() {
-			continue
-		}
-		if binding.SubjectType == core.SubjectUser && binding.SubjectID == string(user.ID()) {
-			return true, nil
-		}
-		if binding.SubjectType == core.SubjectTeam && user.IsMemberOfTeam(binding.SubjectID) {
-			return true, nil
-		}
-	}
-	return false, nil
+	return canManagePoolFromBindings(user, pool, bindings), nil
 }
 
 func (c *SessionPoolController) canAccessPool(ctx context.Context, user *entities.User, pool string) (bool, error) {

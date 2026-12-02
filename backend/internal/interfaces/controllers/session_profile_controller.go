@@ -20,6 +20,7 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/modelprovider"
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
+	"golang.org/x/sync/errgroup"
 )
 
 // SessionProfileController handles session profile CRUD endpoints
@@ -265,8 +266,32 @@ func (c *SessionProfileController) ListSessionProfiles(ctx echo.Context) error {
 		filter.Scope = entities.ScopeUser
 	}
 
-	profiles, err := c.repo.List(ctx.Request().Context(), filter)
-	if err != nil {
+	requestCtx := ctx.Request().Context()
+	includeTeamProfiles := scopeFilter != "team" && teamIDFilter == "" && len(userTeamIDs) > 0
+	var profiles, teamProfiles []*entities.SessionProfile
+	var settings *entities.Settings
+	group, groupCtx := errgroup.WithContext(requestCtx)
+	group.Go(func() error {
+		var listErr error
+		profiles, listErr = c.repo.List(groupCtx, filter)
+		return listErr
+	})
+	if includeTeamProfiles {
+		group.Go(func() error {
+			var listErr error
+			teamProfiles, listErr = c.repo.List(groupCtx, repositories.SessionProfileFilter{Scope: entities.ScopeTeam, TeamIDs: userTeamIDs})
+			return listErr
+		})
+		if c.settingsRepo != nil {
+			group.Go(func() error {
+				// Settings are optional here: preserve the existing behavior where a
+				// missing/unavailable preference record simply enables no team profiles.
+				settings, _ = c.settingsRepo.FindByName(groupCtx, userID)
+				return nil
+			})
+		}
+	}
+	if err := group.Wait(); err != nil {
 		log.Printf("Failed to list session profiles: %v", err)
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to list session profiles")
 	}
@@ -275,21 +300,11 @@ func (c *SessionProfileController) ListSessionProfiles(ctx echo.Context) error {
 	// simple AND filters, then append the accessible team profiles.
 	enabledTeamProfileIDs := map[string]struct{}{}
 	includeAvailableTeamProfiles := ctx.QueryParam("include_available_team_profiles") == "true"
-	if scopeFilter != "team" && teamIDFilter == "" && len(userTeamIDs) > 0 {
-		if c.settingsRepo != nil {
-			if settings, settingsErr := c.settingsRepo.FindByName(ctx.Request().Context(), userID); settingsErr == nil && settings != nil {
-				for _, id := range settings.EnabledTeamSessionProfileIDs() {
-					enabledTeamProfileIDs[id] = struct{}{}
-				}
+	if includeTeamProfiles {
+		if settings != nil {
+			for _, id := range settings.EnabledTeamSessionProfileIDs() {
+				enabledTeamProfileIDs[id] = struct{}{}
 			}
-		}
-		teamProfiles, listErr := c.repo.List(ctx.Request().Context(), repositories.SessionProfileFilter{
-			Scope:   entities.ScopeTeam,
-			TeamIDs: userTeamIDs,
-		})
-		if listErr != nil {
-			log.Printf("Failed to list team session profiles: %v", listErr)
-			return echo.NewHTTPError(http.StatusInternalServerError, "failed to list session profiles")
 		}
 		for _, profile := range teamProfiles {
 			_, enabled := enabledTeamProfileIDs[profile.ID()]

@@ -6,6 +6,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"golang.org/x/sync/errgroup"
 )
 
 type Resolver struct {
@@ -114,29 +116,9 @@ func (r *Resolver) WithLocalFallback(enabled bool) *Resolver {
 }
 
 func (r *Resolver) availablePools(ctx context.Context, subject Subject) ([]*ResolvedPool, error) {
-	pools, err := r.store.ListLogicalPools(ctx)
+	pools, _, bindings, suppliers, healthyManagers, err := r.loadInventory(ctx)
 	if err != nil {
 		return nil, err
-	}
-	managers, err := r.store.ListManagers(ctx)
-	if err != nil {
-		return nil, err
-	}
-	bindings, err := r.store.ListBindings(ctx, "")
-	if err != nil {
-		return nil, err
-	}
-	suppliers, err := r.store.ListPoolSuppliers(ctx)
-	if err != nil {
-		return nil, err
-	}
-	healthyManagers := make(map[string]bool, len(managers))
-	for _, manager := range managers {
-		available, err := r.managerAvailable(ctx, manager)
-		if err != nil {
-			return nil, err
-		}
-		healthyManagers[manager.ID] = available
 	}
 	healthy := make(map[string]bool)
 	for _, supplier := range suppliers {
@@ -253,29 +235,9 @@ func (r *Resolver) ResolveRoute(ctx context.Context, subject Subject, request Ro
 // ResolveWithTrace applies the same scheduling algorithm as Resolve and also
 // returns stable reason codes suitable for dry-run assertions.
 func (r *Resolver) ResolveWithTrace(ctx context.Context, subject Subject, requestedPool string, tags map[string]string) (*ResolvedPool, *ResolutionTrace, error) {
-	pools, err := r.store.ListLogicalPools(ctx)
+	pools, _, bindings, suppliers, healthyManagers, err := r.loadInventory(ctx)
 	if err != nil {
 		return nil, nil, err
-	}
-	managers, err := r.store.ListManagers(ctx)
-	if err != nil {
-		return nil, nil, err
-	}
-	bindings, err := r.store.ListBindings(ctx, "")
-	if err != nil {
-		return nil, nil, err
-	}
-	suppliers, err := r.store.ListPoolSuppliers(ctx)
-	if err != nil {
-		return nil, nil, err
-	}
-	healthyManagers := make(map[string]bool, len(managers))
-	for _, manager := range managers {
-		available, err := r.managerAvailable(ctx, manager)
-		if err != nil {
-			return nil, nil, err
-		}
-		healthyManagers[manager.ID] = available
 	}
 	healthySuppliers := make(map[string]int)
 	for _, supplier := range suppliers {
@@ -332,6 +294,41 @@ func (r *Resolver) ResolveWithTrace(ctx context.Context, subject Subject, reques
 	selected := firstPoolByPriority(candidates)
 	trace.SelectedPool, trace.Reason = selected.Pool.Name, "highest_priority_eligible_binding"
 	return selected, trace, nil
+}
+
+func (r *Resolver) loadInventory(ctx context.Context) ([]*LogicalPool, []*Manager, []*Binding, []*PoolSupplier, map[string]bool, error) {
+	var pools []*LogicalPool
+	var managers []*Manager
+	var bindings []*Binding
+	var suppliers []*PoolSupplier
+	group, groupCtx := errgroup.WithContext(ctx)
+	group.Go(func() (err error) { pools, err = r.store.ListLogicalPools(groupCtx); return err })
+	group.Go(func() (err error) { managers, err = r.store.ListManagers(groupCtx); return err })
+	group.Go(func() (err error) { bindings, err = r.store.ListBindings(groupCtx, ""); return err })
+	group.Go(func() (err error) { suppliers, err = r.store.ListPoolSuppliers(groupCtx); return err })
+	if err := group.Wait(); err != nil {
+		return nil, nil, nil, nil, nil, err
+	}
+
+	availability := make([]bool, len(managers))
+	liveness, livenessCtx := errgroup.WithContext(ctx)
+	liveness.SetLimit(8)
+	for i, manager := range managers {
+		i, manager := i, manager
+		liveness.Go(func() error {
+			available, err := r.managerAvailable(livenessCtx, manager)
+			availability[i] = available
+			return err
+		})
+	}
+	if err := liveness.Wait(); err != nil {
+		return nil, nil, nil, nil, nil, err
+	}
+	healthyManagers := make(map[string]bool, len(managers))
+	for i, manager := range managers {
+		healthyManagers[manager.ID] = availability[i]
+	}
+	return pools, managers, bindings, suppliers, healthyManagers, nil
 }
 
 func allocatorLabels(tags map[string]string) map[string]string {
