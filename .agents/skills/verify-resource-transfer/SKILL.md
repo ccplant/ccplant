@@ -42,7 +42,7 @@ TLC treats each resource-version-checked persistence update as one atomic commit
 
 ## Keeping the model synchronized
 
-Last synchronized against commit `0ca604c1f3423169d008140776afb6a42c2bfaa5` plus the working-tree profile transfer fix that introduced `sessionProfileOwnershipChanged`.
+Last synchronized against commit `389459c831da5d4ce3a0aaf24a3ed2f593f80872`.
 
 When a covered function changes, compare its authorization checks, linearization point, marker propagation, and preservation behavior with the corresponding TLA+ action. Update the model and Go tests when behavior intentionally changes, rerun the verifier, and move this synchronization marker to the checked commit only after confirming the model still describes the code.
 
