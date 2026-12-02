@@ -142,8 +142,8 @@ func runProfileSecretAccess(t *testing.T, routeLifecycle bool) {
 		return
 	}
 
-	// The consumed one-time value proves that the workload retrieved only its
-	// profile-selected settings Secret through the route capability. The wrapper
+	// The consumed one-time value proves that the workload received its
+	// profile-selected settings Secret through the route capability and projections. The wrapper
 	// intentionally runs before the selected agent, so keep route lifecycle
 	// independent from agent credentials by using a second plain session.
 	request(t, c, http.MethodDelete, "/sessions/"+url.PathEscape(sessionID), nil, nil,
@@ -204,8 +204,8 @@ func runSecretAuthorizedRouteLifecycle(t *testing.T, c *apitest.Client, pool str
 func profileSecretWrapper(secretID, secretName string) string {
 	id := strconv.Quote(secretID)
 	name := strconv.Quote(secretName)
-	return "test -z \"${E2E_PROFILE_SECRET+x}\" || exit 21; " +
-		"test ! -e /home/agentapi/.e2e-profile-secret || exit 22; " +
+	return "test -n \"${E2E_PROFILE_SECRET+x}\" || exit 21; " +
+		"test -f /home/agentapi/.e2e-profile-secret || exit 22; " +
 		"for attempt in $(seq 1 90); do " +
 		"secret_list=$(ccplant client list-secrets 2>/dev/null) && " +
 		"printf '%s' \"$secret_list\" | jq -e --arg id " + id + " --arg name " + name +
@@ -213,9 +213,12 @@ func profileSecretWrapper(secretID, secretName string) string {
 		"unset secret_list; sleep 2; done; " +
 		"test \"$attempt\" -lt 90 || exit 23; unset secret_list; " +
 		"profile_value=$(ccplant client get-secret " + id + " token 2>/dev/null) || exit 24; " +
+		"profile_file_value=$(cat /home/agentapi/.e2e-profile-secret) || exit 27; " +
 		"for attempt in $(seq 1 90); do " +
 		"if verification_value=$(ccplant client consume-secret 2>/dev/null); then break; fi; sleep 2; done; " +
 		"test \"$attempt\" -lt 90 || exit 25; " +
 		"test \"$profile_value\" = \"$verification_value\" || exit 26; " +
-		"unset profile_value verification_value; exec {{ .Command }}"
+		"test \"$E2E_PROFILE_SECRET\" = \"$verification_value\" || exit 28; " +
+		"test \"$profile_file_value\" = \"$verification_value\" || exit 29; " +
+		"unset E2E_PROFILE_SECRET profile_value profile_file_value verification_value; exec {{ .Command }}"
 }

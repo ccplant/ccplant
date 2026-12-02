@@ -54,16 +54,26 @@ func TestBuildSessionSettingsSignsAuthorizedTeamsForParentBroker(t *testing.T) {
 	require.Equal(t, deriveSessionTeamCapability("parent-provisioner-key", "session-1", []string{"acme/platform"}), got.AuthorizedTeamCapabilityToken)
 }
 
-func TestBuildSessionSettings_DoesNotProjectProfileSecrets(t *testing.T) {
+func TestBuildSessionSettings_ProjectsSelectedProfileSecrets(t *testing.T) {
 	settings := entities.NewSettings("user-1")
-	settings.SetSecretSettings([]entities.SecretSetting{{
-		ID:     "selected",
-		Values: map[string]string{"env-token": "env-value", "file-token": "file-value"},
-		Projections: []entities.SecretProjection{
-			{Key: "env-token", Type: "env", EnvName: "PROJECTED_SECRET"},
-			{Key: "file-token", Type: "file", Path: "/tmp/projected-secret"},
+	settings.SetSecretSettings([]entities.SecretSetting{
+		{
+			ID:     "selected",
+			Values: map[string]string{"env-token": "env-value", "file-token": "file-value"},
+			Projections: []entities.SecretProjection{
+				{Key: "env-token", Type: "env", EnvName: "PROJECTED_SECRET"},
+				{Key: "file-token", Type: "file", Path: "/home/agentapi/.projected-secret", Permissions: "0400"},
+			},
 		},
-	}})
+		{
+			ID:     "not-selected",
+			Values: map[string]string{"env-token": "must-not-leak", "file-token": "must-not-leak"},
+			Projections: []entities.SecretProjection{
+				{Key: "env-token", Type: "env", EnvName: "UNSELECTED_SECRET"},
+				{Key: "file-token", Type: "file", Path: "/home/agentapi/.unselected-secret"},
+			},
+		},
+	})
 	cfg := &config.Config{KubernetesSession: config.KubernetesSessionConfig{
 		Namespace: "test-ns", Image: "test-image:latest", BasePort: 9000,
 		PVCEnabled: boolPtrForTest(false),
@@ -80,14 +90,28 @@ func TestBuildSessionSettings_DoesNotProjectProfileSecrets(t *testing.T) {
 
 	got := manager.buildSessionSettings(context.Background(), session, req, nil)
 
-	if _, ok := got.Env["PROJECTED_SECRET"]; ok {
-		t.Fatal("profile secret was projected into the session environment")
+	if got.Env["PROJECTED_SECRET"] != "env-value" {
+		t.Fatalf("projected environment value = %q, want env-value", got.Env["PROJECTED_SECRET"])
 	}
+	if _, ok := got.Env["UNSELECTED_SECRET"]; ok {
+		t.Fatal("unselected profile secret was projected into the session environment")
+	}
+	foundFile := false
 	for _, file := range got.Files {
-		if file.Path == "/tmp/projected-secret" {
-			t.Fatal("profile secret was projected into a session file")
+		if file.Path == "/home/agentapi/.unselected-secret" {
+			t.Fatal("unselected profile secret was projected into a session file")
+		}
+		if file.Path == "/home/agentapi/.projected-secret" {
+			foundFile = true
+			if file.Content != "file-value" || file.Permissions != "0400" {
+				t.Fatalf("projected file = %#v", file)
+			}
 		}
 	}
+	if !foundFile {
+		t.Fatal("selected profile secret was not projected into a session file")
+	}
+	require.Contains(t, got.UnsyncedFilePaths, "/home/agentapi/.projected-secret")
 }
 
 func (r *fakeUserFileRepository) Save(_ context.Context, userID string, file *entities.UserFile) error {

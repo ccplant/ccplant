@@ -8084,6 +8084,12 @@ fi`,
 		log.Printf("[K8S_SESSION] Injected session profile system prompt for agent type %s in session %s", req.AgentType, session.id)
 	}
 
+	// Materialize only the settings Secrets selected by the session profile.
+	// The profile IDs and SettingsTeamID are server-resolved launch capabilities,
+	// so this keeps both environment and file projections scoped to the same
+	// immutable selection used by the session-local settings-secret API.
+	m.applyProfileSecretProjections(ctx, session.id, req, settings)
+
 	// When CycleMessage is set, write the message into /tmp/check/CYCLE_ENABLED so
 	// the provisioner creates it on startup.  The cycle command reads the message
 	// directly from this file, so no message argument is needed in the Stop hook.
@@ -8134,6 +8140,92 @@ fi`,
 	applyBedrockCredentialsProfile(settings)
 
 	return settings
+}
+
+func (m *KubernetesSessionManager) applyProfileSecretProjections(
+	ctx context.Context,
+	sessionID string,
+	req *entities.RunServerRequest,
+	settings *sessionsettings.SessionSettings,
+) {
+	if m.settingsRepo == nil || req == nil || settings == nil || len(req.ProfileSecretIDs) == 0 {
+		return
+	}
+	settingsName := settingsNameForRequest(req)
+	if settingsName == "" {
+		return
+	}
+	stored, err := m.settingsRepo.FindByName(ctx, settingsName)
+	if err != nil {
+		log.Printf("[K8S_SESSION] Warning: failed to resolve profile Secret projections for session %s: %v", sessionID, err)
+		return
+	}
+	if stored == nil {
+		return
+	}
+	authorized := make(map[string]struct{}, len(req.ProfileSecretIDs))
+	for _, id := range req.ProfileSecretIDs {
+		if id != "" {
+			authorized[id] = struct{}{}
+		}
+	}
+	occupiedPaths := make(map[string]struct{}, len(settings.Files))
+	for _, file := range settings.Files {
+		occupiedPaths[file.Path] = struct{}{}
+	}
+	envCount, fileCount := 0, 0
+	for _, secret := range stored.SecretSettings() {
+		if _, ok := authorized[secret.ID]; !ok {
+			continue
+		}
+		for _, projection := range secret.Projections {
+			value, ok := secret.Values[projection.Key]
+			if !ok {
+				continue
+			}
+			switch projection.Type {
+			case "env":
+				if projection.EnvName == "" {
+					continue
+				}
+				if settings.Env == nil {
+					settings.Env = make(map[string]string)
+				}
+				if _, exists := settings.Env[projection.EnvName]; exists {
+					log.Printf("[K8S_SESSION] Warning: skipped profile Secret environment projection that conflicts with existing session environment for session %s", sessionID)
+					continue
+				}
+				settings.Env[projection.EnvName] = value
+				envCount++
+			case "file":
+				if projection.Path == "" {
+					continue
+				}
+				if _, exists := occupiedPaths[projection.Path]; exists {
+					log.Printf("[K8S_SESSION] Warning: skipped profile Secret file projection that conflicts with an existing session file for session %s", sessionID)
+					continue
+				}
+				settings.Files = append(settings.Files, sessionsettings.ManagedFile{
+					Path: projection.Path, Content: value, Permissions: projection.Permissions,
+				})
+				occupiedPaths[projection.Path] = struct{}{}
+				settings.UnsyncedFilePaths = appendUniqueString(settings.UnsyncedFilePaths, projection.Path)
+				fileCount++
+			}
+		}
+	}
+	if envCount > 0 || fileCount > 0 {
+		log.Printf("[K8S_SESSION] Materialized %d environment and %d file profile Secret projection(s) for session %s", envCount, fileCount, sessionID)
+	}
+}
+
+func appendUniqueString(values []string, value string) []string {
+	for _, existing := range values {
+		if existing == value {
+			return values
+		}
+	}
+	return append(values, value)
 }
 
 func profileSystemPromptFile(agentType, content string) *sessionsettings.ManagedFile {
