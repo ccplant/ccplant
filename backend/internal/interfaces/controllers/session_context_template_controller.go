@@ -242,6 +242,40 @@ func (c *SessionController) checkpointTunneledRuntimeSnapshot(ctx context.Contex
 		log.Printf("failed to checkpoint tunneled context template source %s: %v", route.SessionID, err)
 		return err
 	}
+	// Direct-runtime workloads created before portable template snapshots were
+	// introduced ignore AGENTAPI_SESSION_TEMPLATE_SNAPSHOT_ID on the multipart
+	// path and checkpoint under the public session ID instead. When the parent
+	// and manager share the configured object store, promote that legacy
+	// checkpoint to the immutable template key. New runtimes already upload the
+	// template key, so this is a no-op for them.
+	if route.Transport == repositories.SessionRouteTransportDirectRuntime {
+		if err := c.promoteLegacyRuntimeSnapshot(ctx, route.SessionID, snapshotID); err != nil {
+			log.Printf("failed to promote legacy runtime snapshot for %s: %v", route.SessionID, err)
+			return err
+		}
+	}
+	return nil
+}
+
+func (c *SessionController) promoteLegacyRuntimeSnapshot(ctx context.Context, sessionID, snapshotID string) error {
+	if c.sessionStateStore == nil {
+		return errors.New("parent session persistence is unavailable")
+	}
+	current, err := c.sessionStateStore.Load(ctx, snapshotID)
+	if err == nil {
+		return current.Close()
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("check portable snapshot: %w", err)
+	}
+	legacy, err := c.sessionStateStore.Load(ctx, sessionID)
+	if err != nil {
+		return fmt.Errorf("load legacy session snapshot: %w", err)
+	}
+	defer legacy.Close()
+	if err := c.sessionStateStore.Save(ctx, snapshotID, legacy); err != nil {
+		return fmt.Errorf("save portable snapshot: %w", err)
+	}
 	return nil
 }
 
