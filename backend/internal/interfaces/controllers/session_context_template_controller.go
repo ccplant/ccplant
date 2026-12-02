@@ -372,6 +372,9 @@ func (c *SessionController) DeleteSessionContextTemplate(ctx echo.Context) error
 }
 
 func (c *SessionController) manageTunneledContextSnapshot(ctx context.Context, route *repositories.SessionRoute, snapshotID, method string) error {
+	if method == http.MethodPost && route.Transport == repositories.SessionRouteTransportDirectRuntime {
+		return c.checkpointTunneledRuntimeSnapshot(ctx, route, snapshotID)
+	}
 	target := "http://esm.local/api/v1/sessions/" + url.PathEscape(route.RemoteSessionID) + "/context-snapshots/" + url.PathEscape(snapshotID)
 	req, err := http.NewRequestWithContext(ctx, method, target, nil)
 	if err != nil {
