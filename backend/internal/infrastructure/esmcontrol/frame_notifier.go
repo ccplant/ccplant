@@ -8,13 +8,17 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-const frameNotifyChannel = "agentapi:esm:frames:notify"
+const (
+	frameNotifyChannel   = "agentapi:esm:frames:notify"
+	commandNotifyChannel = "agentapi:esm:commands:notify"
+)
 
 // frameNotifier multiplexes one Redis Pub/Sub subscription into per-request
 // in-process wakeups. Stream entries remain the source of truth; notifications
 // only avoid polling Redis while a response has no new frames.
 type frameNotifier struct {
-	client *redis.Client
+	client  *redis.Client
+	channel string
 
 	mu      sync.Mutex
 	nextID  uint64
@@ -22,9 +26,10 @@ type frameNotifier struct {
 	ready   chan struct{}
 }
 
-func newFrameNotifier(client *redis.Client) *frameNotifier {
+func newStreamNotifier(client *redis.Client, channel string) *frameNotifier {
 	n := &frameNotifier{
 		client:  client,
+		channel: channel,
 		waiters: make(map[string]map[uint64]chan struct{}),
 		ready:   make(chan struct{}),
 	}
@@ -33,7 +38,7 @@ func newFrameNotifier(client *redis.Client) *frameNotifier {
 }
 
 func (n *frameNotifier) run() {
-	pubsub := n.client.Subscribe(context.Background(), frameNotifyChannel)
+	pubsub := n.client.Subscribe(context.Background(), n.channel)
 	defer func() { _ = pubsub.Close() }()
 	if _, err := pubsub.Receive(context.Background()); err != nil {
 		close(n.ready)
@@ -50,7 +55,7 @@ func (n *frameNotifier) publish(ctx context.Context, requestID string) {
 	// Wake same-process readers without waiting for the Redis round trip. The
 	// Redis publication wakes readers attached to other API replicas.
 	n.notifyLocal(requestID)
-	if err := n.client.Publish(ctx, frameNotifyChannel, requestID).Err(); err != nil {
+	if err := n.client.Publish(ctx, n.channel, requestID).Err(); err != nil {
 		// The stream entry is durable, so a missed notification is recovered by
 		// the bounded fallback read in ReadFrames.
 		log.Printf("[ESM_CONTROL] Failed to publish frame notification request=%s: %v", requestID, err)

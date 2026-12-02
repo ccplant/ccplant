@@ -102,6 +102,34 @@ func TestRedisStoreFrameNotificationWakesReaderOnAnotherReplica(t *testing.T) {
 	require.Less(t, time.Since(started), time.Second)
 }
 
+func TestRedisStoreCommandNotificationWakesReaderOnAnotherReplica(t *testing.T) {
+	server := miniredis.RunT(t)
+	readerClient := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	writerClient := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	reader := NewRedisStore(readerClient)
+	writer := NewRedisStore(writerClient)
+	t.Cleanup(func() {
+		require.NoError(t, readerClient.Close())
+		require.NoError(t, writerClient.Close())
+	})
+
+	result := make(chan []core.Command, 1)
+	errs := make(chan error, 1)
+	go func() {
+		commands, err := reader.ReadCommands(context.Background(), "manager-a", "0-0", 2*time.Second, 100)
+		result <- commands
+		errs <- err
+	}()
+
+	time.Sleep(100 * time.Millisecond)
+	started := time.Now()
+	_, err := writer.EnqueueCommand(context.Background(), "manager-a", core.Command{ID: "command-a", ManagerID: "manager-a"})
+	require.NoError(t, err)
+	require.NoError(t, <-errs)
+	require.Len(t, <-result, 1)
+	require.Less(t, time.Since(started), time.Second)
+}
+
 func TestRedisStoreConcurrentManagerTouches(t *testing.T) {
 	store, _ := newTestRedisStore(t)
 	ctx := context.Background()

@@ -5,6 +5,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
@@ -281,83 +282,13 @@ func (s *Service) SendNotificationToUser(userID string, title, body, notificatio
 		return fmt.Errorf("failed to get subscriptions: %w", err)
 	}
 
-	var lastError error
-	successCount := 0
-
+	eligible := make([]Subscription, 0, len(subscriptions))
 	for _, sub := range subscriptions {
-		// Skip inactive subscriptions (channel disabled by user)
-		if !sub.Active {
-			continue
-		}
-		// Check if subscription wants this notification type
-		if !s.shouldSendNotification(sub, notificationType, data) {
-			continue
-		}
-
-		var sendErr error
-		subType := sub.Type
-		if subType == "" {
-			subType = SubscriptionTypeWebPush // backward compat
-		}
-
-		switch subType {
-		case SubscriptionTypeWebPush:
-			if s.webpush == nil {
-				sendErr = fmt.Errorf("web push service not configured")
-			} else {
-				sendErr = s.webpush.SendNotification(sub, title, body, data)
-			}
-		case SubscriptionTypeSlack:
-			if s.slack == nil {
-				sendErr = fmt.Errorf("slack service not configured")
-			} else {
-				url := ""
-				if u, ok := data["url"].(string); ok {
-					url = u
-				}
-				initialMessage := ""
-				if im, ok := data["initial_message"].(string); ok {
-					initialMessage = im
-				}
-				sendErr = s.slack.SendDM(sub.Endpoint, title, body, url, initialMessage)
-			}
-		default:
-			sendErr = fmt.Errorf("unsupported subscription type: %s", subType)
-		}
-
-		// Record history
-		history := NotificationHistory{
-			UserID:         userID,
-			SubscriptionID: sub.ID,
-			Title:          title,
-			Body:           body,
-			Type:           notificationType,
-			SessionID:      getSessionIDFromData(data),
-			Data:           data,
-			SentAt:         time.Now(),
-			Delivered:      sendErr == nil,
-		}
-
-		if sendErr != nil {
-			errMsg := sendErr.Error()
-			history.ErrorMessage = &errMsg
-			lastError = sendErr
-		} else {
-			successCount++
-		}
-
-		// Save to history
-		if histErr := s.storage.AddNotificationHistory(userID, history); histErr != nil {
-			// Log but don't fail the notification send
-			fmt.Printf("Failed to save notification history: %v\n", histErr)
+		if sub.Active && s.shouldSendNotification(sub, notificationType, data) {
+			eligible = append(eligible, sub)
 		}
 	}
-
-	if successCount == 0 && lastError != nil {
-		return fmt.Errorf("failed to send any notifications: %w", lastError)
-	}
-
-	return nil
+	return s.deliverNotifications(eligible, userID, title, body, notificationType, data)
 }
 
 // SendNotificationToSession sends a notification to all users subscribed to a session
@@ -373,68 +304,42 @@ func (s *Service) SendNotificationToSession(sessionID string, title, body, notif
 		return fmt.Errorf("failed to get subscriptions: %w", err)
 	}
 
+	eligible := make([]Subscription, 0, len(subscriptions))
+	for _, sub := range subscriptions {
+		if sub.Active && s.isSubscribedToSession(sub, sessionID) && s.shouldSendNotification(sub, notificationType, data) {
+			eligible = append(eligible, sub)
+		}
+	}
+	return s.deliverNotifications(eligible, "", title, body, notificationType, data)
+}
+
+func (s *Service) deliverNotifications(subscriptions []Subscription, overrideUserID, title, body, notificationType string, data map[string]interface{}) error {
+	errs := make([]error, len(subscriptions))
+	sem := make(chan struct{}, 8)
+	var group sync.WaitGroup
+	for i, sub := range subscriptions {
+		group.Add(1)
+		go func() {
+			defer group.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			errs[i] = s.sendToSubscription(sub, title, body, data)
+		}()
+	}
+	group.Wait()
 	var lastError error
 	successCount := 0
-
-	for _, sub := range subscriptions {
-		// Skip inactive subscriptions (channel disabled by user)
-		if !sub.Active {
-			continue
+	for i, sub := range subscriptions {
+		sendErr := errs[i]
+		userID := overrideUserID
+		if userID == "" {
+			userID = sub.UserID
 		}
-		// Check if user is subscribed to this session
-		if !s.isSubscribedToSession(sub, sessionID) {
-			continue
-		}
-
-		// Check if subscription wants this notification type
-		if !s.shouldSendNotification(sub, notificationType, data) {
-			continue
-		}
-
-		var sendErr error
-		subType := sub.Type
-		if subType == "" {
-			subType = SubscriptionTypeWebPush // backward compat
-		}
-
-		switch subType {
-		case SubscriptionTypeWebPush:
-			if s.webpush == nil {
-				sendErr = fmt.Errorf("web push service not configured")
-			} else {
-				sendErr = s.webpush.SendNotification(sub, title, body, data)
-			}
-		case SubscriptionTypeSlack:
-			if s.slack == nil {
-				sendErr = fmt.Errorf("slack service not configured")
-			} else {
-				url := ""
-				if u, ok := data["url"].(string); ok {
-					url = u
-				}
-				initialMessage := ""
-				if im, ok := data["initial_message"].(string); ok {
-					initialMessage = im
-				}
-				sendErr = s.slack.SendDM(sub.Endpoint, title, body, url, initialMessage)
-			}
-		default:
-			sendErr = fmt.Errorf("unsupported subscription type: %s", subType)
-		}
-
-		// Record history
 		history := NotificationHistory{
-			UserID:         sub.UserID,
-			SubscriptionID: sub.ID,
-			Title:          title,
-			Body:           body,
-			Type:           notificationType,
-			SessionID:      sessionID,
-			Data:           data,
-			SentAt:         time.Now(),
-			Delivered:      sendErr == nil,
+			UserID: userID, SubscriptionID: sub.ID, Title: title, Body: body,
+			Type: notificationType, SessionID: getSessionIDFromData(data), Data: data,
+			SentAt: time.Now(), Delivered: sendErr == nil,
 		}
-
 		if sendErr != nil {
 			errMsg := sendErr.Error()
 			history.ErrorMessage = &errMsg
@@ -442,19 +347,48 @@ func (s *Service) SendNotificationToSession(sessionID string, title, body, notif
 		} else {
 			successCount++
 		}
-
-		// Save to history
-		if histErr := s.storage.AddNotificationHistory(sub.UserID, history); histErr != nil {
-			// Log but don't fail the notification send
+		if histErr := s.storage.AddNotificationHistory(userID, history); histErr != nil {
 			fmt.Printf("Failed to save notification history: %v\n", histErr)
 		}
 	}
-
 	if successCount == 0 && lastError != nil {
 		return fmt.Errorf("failed to send any notifications: %w", lastError)
 	}
-
 	return nil
+}
+
+func (s *Service) sendToSubscription(sub Subscription, title, body string, data map[string]interface{}) error {
+	var sendErr error
+	subType := sub.Type
+	if subType == "" {
+		subType = SubscriptionTypeWebPush // backward compat
+	}
+
+	switch subType {
+	case SubscriptionTypeWebPush:
+		if s.webpush == nil {
+			sendErr = fmt.Errorf("web push service not configured")
+		} else {
+			sendErr = s.webpush.SendNotification(sub, title, body, data)
+		}
+	case SubscriptionTypeSlack:
+		if s.slack == nil {
+			sendErr = fmt.Errorf("slack service not configured")
+		} else {
+			url := ""
+			if u, ok := data["url"].(string); ok {
+				url = u
+			}
+			initialMessage := ""
+			if im, ok := data["initial_message"].(string); ok {
+				initialMessage = im
+			}
+			sendErr = s.slack.SendDM(sub.Endpoint, title, body, url, initialMessage)
+		}
+	default:
+		sendErr = fmt.Errorf("unsupported subscription type: %s", subType)
+	}
+	return sendErr
 }
 
 // ProcessWebhook handles incoming webhooks from agentapi
