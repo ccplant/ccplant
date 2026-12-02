@@ -290,6 +290,65 @@ ccplant session-manager install \
   --version NEW_VERSION
 ```
 
+同じ入力はKubernetes風のmanifestにまとめ、`--file`（`-f`）で読み込めます。
+明示したコマンドラインフラグはmanifestの値より優先されます。`valueOverrides`には
+任意のHelm valuesを直接記述できますが、親API接続や資格情報などインストーラーが
+管理する値は安全のため上書きできません。
+
+`-f`で指定するファイルは常にSessionManager manifestとして読み込みます。Helm
+valuesを別ファイルとして判別することはなく、すべて`valueOverrides`の下に記述します。
+
+```yaml
+version: v1
+kind: SessionManager
+metadata:
+  name: session-manager       # --release（type: kubernetesでは必須）
+  namespace: ccplant-session # --namespace（type: kubernetesでは必須）
+spec:
+  type: kubernetes
+  upstream: https://ccplant.example.com
+  registrationTokenFile: ./registration-token
+  apiKeyEnv: AGENTAPI_KEY
+  apiKeyFile: ""
+  scope: user
+  teamId: ""
+  chart: oci://ghcr.io/ccplant/charts/session-manager
+  chartVersion: v1.2.3
+  pool: default
+  displayName: build-manager
+  instanceId: ccplant-session/session-manager
+  connectionSecret: session-manager-parent
+  internalSecret: session-manager-internal
+  provisionerSecret: session-manager-provisioner
+  sessionServiceAccount: builder
+  persistence: true
+  persistenceBackend: volume
+  persistenceS3Bucket: workspaces
+  persistenceS3Region: garage
+  persistenceS3Prefix: agentapi-sessions/
+  persistenceS3Endpoint: https://s3.example.com
+  persistenceS3AccessKeyIdSecret: workspace-s3
+  persistenceS3AccessKeyIdSecretKey: access-key-id
+  persistenceS3SecretAccessKeySecret: workspace-s3
+  persistenceS3SecretAccessKeySecretKey: secret-access-key
+  storageClass: fast
+  persistenceSize: 20Gi
+  createNamespace: true
+  wait: true
+  timeout: 10m
+valueOverrides:
+  replicaCount: 2
+  nodeSelector:
+    workload: session-manager
+```
+
+```bash
+ccplant session-manager install -f session-manager.yaml
+```
+
+`registrationToken`をmanifestに直接書くこともできますが、Secretをリポジトリに
+残さないため、通常は`registrationTokenFile`を使用してください。
+
 接続先URLまたはPoolを変更した場合、CLIは保存済みの資格情報を使って登録情報を更新します。既存インストールの通常の更新時は、登録トークンを指定しないでください。
 
 資格情報を保持するSecretには`helm.sh/resource-policy: keep`が設定されます。Helm Releaseを削除しても自動では削除されないため、再インストール時に同じ接続情報を再利用できます。
