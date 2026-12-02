@@ -34,6 +34,7 @@ type ProvisionerController struct {
 
 type templateSnapshotSaver interface {
 	SaveTemplateSnapshot(context.Context, string, string, http.Header, io.Reader) error
+	LoadTemplateSnapshot(context.Context, string, string) (io.ReadCloser, error)
 }
 
 type ProvisionerManager interface {
@@ -335,6 +336,15 @@ func (pc *ProvisionerController) LoadSessionState(c echo.Context) error {
 	if snapshotID := strings.TrimSpace(c.QueryParam("snapshot_id")); snapshotID != "" {
 		if !validTemplateSnapshotID(snapshotID) {
 			return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid template snapshot ID"})
+		}
+		if pc.templateSnapshots != nil {
+			body, err := pc.templateSnapshots.LoadTemplateSnapshot(c.Request().Context(), runtimeID, snapshotID)
+			if err != nil {
+				log.Printf("[SESSION_STATE] Parent template snapshot restore failed: %v", err)
+				return c.JSON(http.StatusServiceUnavailable, map[string]string{"error": "session persistence backend is unavailable"})
+			}
+			defer body.Close()
+			return c.Stream(http.StatusOK, "application/zstd", body)
 		}
 		sessionID = snapshotID
 	}

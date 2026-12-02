@@ -158,6 +158,10 @@ func (s *recordingTemplateSnapshotSaver) SaveTemplateSnapshot(_ context.Context,
 	return nil
 }
 
+func (s *recordingTemplateSnapshotSaver) LoadTemplateSnapshot(context.Context, string, string) (io.ReadCloser, error) {
+	return io.NopCloser(strings.NewReader("state")), nil
+}
+
 func TestSaveTemplateSnapshotUsesConfiguredParentSaver(t *testing.T) {
 	store := &recordingSessionStateStore{}
 	saver := &recordingTemplateSnapshotSaver{}

@@ -89,6 +89,42 @@ func (c *SessionPoolController) SaveManagerTemplateSnapshot(ctx echo.Context) er
 	return ctx.NoContent(http.StatusNoContent)
 }
 
+func (c *SessionPoolController) LoadManagerTemplateSnapshot(ctx echo.Context) error {
+	manager, err := c.authenticateManager(ctx)
+	if err != nil {
+		return err
+	}
+	if err := c.authorizeManagerSnapshotRoute(ctx.Request().Context(), manager.ID, ctx.Param("sessionId")); err != nil {
+		return err
+	}
+	snapshotID := strings.TrimSpace(ctx.Param("snapshotId"))
+	if !validTemplateSnapshotID(snapshotID) || c.stateStore == nil {
+		return echo.NewHTTPError(http.StatusServiceUnavailable, "session persistence is unavailable")
+	}
+	body, err := c.stateStore.Load(ctx.Request().Context(), snapshotID)
+	if err != nil {
+		return echo.NewHTTPError(http.StatusServiceUnavailable, "session persistence backend is unavailable")
+	}
+	defer body.Close()
+	return ctx.Stream(http.StatusOK, "application/zstd", body)
+}
+
+func (c *SessionPoolController) authorizeManagerSnapshotRoute(ctx context.Context, managerID, runtimeID string) error {
+	if c.routes == nil {
+		return echo.NewHTTPError(http.StatusNotFound, "session route not found")
+	}
+	routes, err := c.routes.List(ctx, "")
+	if err != nil {
+		return sessionRunnerStoreError(err)
+	}
+	for _, route := range routes {
+		if route != nil && route.ManagerID == managerID && route.RemoteSessionID == runtimeID {
+			return nil
+		}
+	}
+	return echo.NewHTTPError(http.StatusNotFound, "session route not found")
+}
+
 type cachedManagerCredential struct {
 	managerID string
 	tokenHash string

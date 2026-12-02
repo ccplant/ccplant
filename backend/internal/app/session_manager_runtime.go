@@ -386,6 +386,25 @@ func (s *upstreamTemplateSnapshotSaver) SaveTemplateSnapshot(ctx context.Context
 	return nil
 }
 
+func (s *upstreamTemplateSnapshotSaver) LoadTemplateSnapshot(ctx context.Context, runtimeID, snapshotID string) (io.ReadCloser, error) {
+	endpoint := strings.TrimRight(s.baseURL, "/") + "/internal/session-managers/" + url.PathEscape(s.managerID) + "/sessions/" + url.PathEscape(runtimeID) + "/template-snapshots/" + url.PathEscape(snapshotID)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+s.token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		detail, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+		return nil, fmt.Errorf("parent template snapshot download returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(detail)))
+	}
+	return resp.Body, nil
+}
+
 func fetchParentRuntimeProfile(ctx context.Context, upstream, managerID, token string) (*sessionsettings.RuntimeProfile, error) {
 	endpoint := strings.TrimRight(upstream, "/") + "/internal/session-managers/" + url.PathEscape(managerID) + "/runtime-profile"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)

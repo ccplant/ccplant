@@ -542,6 +542,7 @@ func (r *Router) registerCoreRoutes() error {
 		r.echo.GET("/internal/session-managers/:id/runtime-profile", r.handlers.sessionPoolController.GetManagerRuntimeProfile)
 		r.echo.PUT("/internal/session-managers/:id/sessions/:sessionId/managed-files", r.handlers.sessionPoolController.SaveManagerManagedFiles)
 		r.echo.PUT("/internal/session-managers/:id/sessions/:sessionId/template-snapshots/:snapshotId", r.handlers.sessionPoolController.SaveManagerTemplateSnapshot)
+		r.echo.GET("/internal/session-managers/:id/sessions/:sessionId/template-snapshots/:snapshotId", r.handlers.sessionPoolController.LoadManagerTemplateSnapshot)
 		r.echo.GET("/internal/session-managers/:id/version", r.handlers.sessionPoolController.GetManagerVersion)
 	}
 
