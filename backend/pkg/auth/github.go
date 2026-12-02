@@ -344,12 +344,11 @@ func (p *GitHubAuthProvider) getUserTeamsOptimized(ctx context.Context, token, u
 		err   error
 	)
 	if p.hasWildcardPatterns() {
+		// /user/teams returns every team visible to the authenticated user, and
+		// getUserTeamsWithWildcard filters that result against every configured
+		// pattern (including exact ones). Avoid repeating exact matches through
+		// one membership request per team.
 		teams, err = p.getUserTeamsWithWildcard(ctx, token)
-		if err == nil {
-			var exactTeams []GitHubTeamMembership
-			exactTeams, err = p.getUserTeamsExactMatch(ctx, token, username)
-			teams = mergeTeamMemberships(teams, exactTeams)
-		}
 	} else {
 		teams, err = p.getUserTeamsExactMatch(ctx, token, username)
 	}
@@ -481,22 +480,6 @@ func (p *GitHubAuthProvider) getUserTeamsExactMatch(ctx context.Context, token, 
 
 	log.Printf("[AUTH_DEBUG] Found %d matching teams for user %s", len(userTeams), username)
 	return userTeams, nil
-}
-
-func mergeTeamMemberships(groups ...[]GitHubTeamMembership) []GitHubTeamMembership {
-	merged := make([]GitHubTeamMembership, 0)
-	seen := make(map[string]struct{})
-	for _, teams := range groups {
-		for _, team := range teams {
-			key := strings.ToLower(team.Organization + "/" + team.TeamSlug)
-			if _, exists := seen[key]; exists {
-				continue
-			}
-			seen[key] = struct{}{}
-			merged = append(merged, team)
-		}
-	}
-	return merged
 }
 
 // checkTeamMembership checks if user is a member of a specific team without caching

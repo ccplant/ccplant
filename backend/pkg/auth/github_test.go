@@ -846,22 +846,6 @@ func TestGitHubAuthProvider_HasWildcardPatterns(t *testing.T) {
 	}
 }
 
-func TestMergeTeamMembershipsDeduplicates(t *testing.T) {
-	first := []GitHubTeamMembership{{Organization: "takutaka-lab", TeamSlug: "admin", TeamName: "Admin"}}
-	second := []GitHubTeamMembership{
-		{Organization: "TAKUTAKA-LAB", TeamSlug: "ADMIN", TeamName: "duplicate"},
-		{Organization: "takutaka-lab", TeamSlug: "developers", TeamName: "Developers"},
-	}
-
-	merged := mergeTeamMemberships(first, second)
-	if len(merged) != 2 {
-		t.Fatalf("len(merged) = %d, want 2", len(merged))
-	}
-	if merged[0].TeamName != "Admin" || merged[1].TeamSlug != "developers" {
-		t.Fatalf("merged = %#v", merged)
-	}
-}
-
 func TestMatchWildcard(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -1271,6 +1255,8 @@ func TestGitHubAuthProvider_MapUserPermissionsWithWildcard(t *testing.T) {
 }
 
 func TestGitHubAuthProvider_WildcardIntegration(t *testing.T) {
+	var exactMembershipRequests atomic.Int32
+
 	// Mock GitHub API server with /user/teams endpoint
 	mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		authHeader := r.Header.Get("Authorization")
@@ -1317,8 +1303,8 @@ func TestGitHubAuthProvider_WildcardIntegration(t *testing.T) {
 				},
 				{
 					ID:         3,
-					Slug:       "other-team",
-					Name:       "Other Team",
+					Slug:       "admins",
+					Name:       "Admins",
 					Permission: "pull",
 					Organization: struct {
 						Login string `json:"login"`
@@ -1326,6 +1312,10 @@ func TestGitHubAuthProvider_WildcardIntegration(t *testing.T) {
 				},
 			}
 			_ = json.NewEncoder(w).Encode(teams)
+
+		case "/orgs/org-alpha/teams/admins/memberships/wildcard-user":
+			exactMembershipRequests.Add(1)
+			w.WriteHeader(http.StatusInternalServerError)
 
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -1343,6 +1333,10 @@ func TestGitHubAuthProvider_WildcardIntegration(t *testing.T) {
 					Role:        "developer",
 					Permissions: []string{"read", "write"},
 				},
+				"org-alpha/admins": {
+					Role:        "admin",
+					Permissions: []string{"admin"},
+				},
 			},
 		},
 	})
@@ -1351,10 +1345,13 @@ func TestGitHubAuthProvider_WildcardIntegration(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Equal(t, "wildcard-user", userCtx.UserID)
-	assert.Equal(t, "developer", userCtx.Role)
+	assert.Equal(t, "admin", userCtx.Role)
 	assert.Contains(t, userCtx.Permissions, "read")
 	assert.Contains(t, userCtx.Permissions, "write")
+	assert.Contains(t, userCtx.Permissions, "admin")
 
-	// Verify that both org-alpha/cc-users and org-beta/cc-users matched
-	assert.Len(t, userCtx.GitHubUser.Teams, 2)
+	// /user/teams supplies both wildcard and exact matches, so mixed rules do
+	// not need an additional membership request for every exact rule.
+	assert.Len(t, userCtx.GitHubUser.Teams, 3)
+	assert.Zero(t, exactMembershipRequests.Load())
 }
