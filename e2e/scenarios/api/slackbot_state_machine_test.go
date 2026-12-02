@@ -27,6 +27,7 @@ type slackBotSimulation struct {
 func TestSlackBotStateMachine(t *testing.T) {
 	c := client(t)
 	name := apitest.UniqueName()
+	channelName := "slackbot-" + name
 	var path string
 	t.Cleanup(func() {
 		if path == "" {
@@ -42,7 +43,10 @@ func TestSlackBotStateMachine(t *testing.T) {
 	var created slackBotState
 	request(t, c, http.MethodPost, "/slackbots", map[string]any{
 		"name": name, "scope": "user", "status": "paused",
-		"allowed_event_types": []string{"app_mention"},
+		"allowed_event_types":   []string{"app_mention"},
+		"allowed_channel_names": []string{channelName},
+		"bot_token":             "xoxb-" + name,
+		"app_token":             "xapp-" + name,
 		"session_config": map[string]any{
 			"initial_message_template": "{{.event.text}}",
 			"reuse_message_template":   "{{.event.text}}",
@@ -54,7 +58,7 @@ func TestSlackBotStateMachine(t *testing.T) {
 	}
 	path = "/slackbots/" + url.PathEscape(created.ID)
 
-	paused := simulateSlackBot(t, c, path)
+	paused := simulateSlackBot(t, c, path, channelName)
 	if paused.Decision != "ignore" || len(paused.SideEffects) != 0 {
 		t.Fatalf("paused bot admitted event: %+v", paused)
 	}
@@ -64,7 +68,7 @@ func TestSlackBotStateMachine(t *testing.T) {
 	if active.Status != "active" || !active.UpdatedAt.After(created.UpdatedAt) {
 		t.Fatalf("resume did not advance generation: before=%+v after=%+v", created, active)
 	}
-	resumed := simulateSlackBot(t, c, path)
+	resumed := simulateSlackBot(t, c, path, channelName)
 	// Admission is the state-machine boundary under test. The downstream /start
 	// dry-run may report an environment-specific planning error after recording
 	// this side effect; that belongs to the session placement state machine.
@@ -77,7 +81,7 @@ func TestSlackBotStateMachine(t *testing.T) {
 	if pausedAgain.Status != "paused" || !pausedAgain.UpdatedAt.After(active.UpdatedAt) {
 		t.Fatalf("pause did not advance generation: active=%+v paused=%+v", active, pausedAgain)
 	}
-	if got := simulateSlackBot(t, c, path); got.Decision != "ignore" || len(got.SideEffects) != 0 {
+	if got := simulateSlackBot(t, c, path, channelName); got.Decision != "ignore" || len(got.SideEffects) != 0 {
 		t.Fatalf("re-paused bot admitted event: %+v", got)
 	}
 
@@ -86,11 +90,11 @@ func TestSlackBotStateMachine(t *testing.T) {
 	path = ""
 }
 
-func simulateSlackBot(t *testing.T, c *apitest.Client, path string) slackBotSimulation {
+func simulateSlackBot(t *testing.T, c *apitest.Client, path, channelName string) slackBotSimulation {
 	t.Helper()
 	var out slackBotSimulation
 	request(t, c, http.MethodPost, path+"/simulate", map[string]any{
-		"channel_name": "e2e",
+		"channel_name": channelName,
 		"event": map[string]string{
 			"type": "app_mention", "channel": "C-E2E", "user": "U-E2E",
 			"text": "state machine probe", "ts": time.Now().UTC().Format("150405.000000"),
