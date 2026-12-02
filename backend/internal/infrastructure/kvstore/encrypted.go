@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
+	"golang.org/x/sync/errgroup"
 )
 
 const (
@@ -352,13 +353,29 @@ func (s *encryptedStore) List(ctx context.Context, query Query) ([]Record, error
 	if err != nil {
 		return nil, err
 	}
+	allowed := make([]bool, len(records))
+	group, groupCtx := errgroup.WithContext(ctx)
+	group.SetLimit(8)
+	for i := range records {
+		i := i
+		group.Go(func() error {
+			if err := s.open(groupCtx, &records[i]); err != nil {
+				if errors.Is(err, ErrAccessDenied) {
+					return nil
+				}
+				return err
+			}
+			allowed[i] = true
+			return nil
+		})
+	}
+	if err := group.Wait(); err != nil {
+		return nil, err
+	}
 	n := 0
 	for i := range records {
-		if err := s.open(ctx, &records[i]); err != nil {
-			if errors.Is(err, ErrAccessDenied) {
-				continue
-			}
-			return nil, err
+		if !allowed[i] {
+			continue
 		}
 		records[n] = records[i]
 		n++

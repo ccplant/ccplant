@@ -3,6 +3,7 @@ package controllers
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -105,19 +106,26 @@ func (c *UsageController) ExportParquet(ctx echo.Context) error {
 	if len(events) > maxUsageExportEvents {
 		return echo.NewHTTPError(http.StatusRequestEntityTooLarge, "usage export exceeds 100000 events; narrow the filters")
 	}
-	output, err := encodeUsageParquet(events)
-	if err != nil {
-		return echo.NewHTTPError(http.StatusInternalServerError, "failed to encode usage export")
-	}
 	ctx.Response().Header().Set(echo.HeaderContentDisposition, `attachment; filename="usage.parquet"`)
 	ctx.Response().Header().Set("X-Usage-Event-Count", fmt.Sprintf("%d", len(events)))
-	return ctx.Blob(http.StatusOK, "application/vnd.apache.parquet", output)
+	ctx.Response().Header().Set(echo.HeaderContentType, "application/vnd.apache.parquet")
+	ctx.Response().WriteHeader(http.StatusOK)
+	return writeUsageParquet(ctx.Response().Writer, events)
 }
 
 func encodeUsageParquet(events []entities.UsageEvent) ([]byte, error) {
-	rows := make([]usageParquetRow, len(events))
-	for i, event := range events {
-		rows[i] = usageParquetRow{
+	var output bytes.Buffer
+	if err := writeUsageParquet(&output, events); err != nil {
+		return nil, err
+	}
+	return output.Bytes(), nil
+}
+
+func writeUsageParquet(output io.Writer, events []entities.UsageEvent) error {
+	writer := parquet.NewGenericWriter[usageParquetRow](output)
+	rows := make([]usageParquetRow, 0, 512)
+	for _, event := range events {
+		rows = append(rows, usageParquetRow{
 			OccurredAt: event.OccurredAt, SessionID: event.SessionID, AgentSessionID: event.AgentSessionID,
 			AgentType: event.AgentType, Provider: event.Provider, Model: event.Model,
 			OwnerUserID: event.OwnerUserID, TriggeredUserID: event.TriggeredUserID,
@@ -125,17 +133,23 @@ func encodeUsageParquet(events []entities.UsageEvent) ([]byte, error) {
 			WebhookID: event.WebhookID, ScheduleID: event.ScheduleID, SlackbotID: event.SlackbotID,
 			InputTokens: event.InputTokens, OutputTokens: event.OutputTokens, CachedInputTokens: event.CachedInputTokens,
 			CacheCreationToken: event.CacheCreationTokens, ReasoningTokens: event.ReasoningTokens,
+		})
+		if len(rows) == cap(rows) {
+			if _, err := writer.Write(rows); err != nil {
+				return err
+			}
+			rows = rows[:0]
 		}
 	}
-	var output bytes.Buffer
-	writer := parquet.NewGenericWriter[usageParquetRow](&output)
-	if _, err := writer.Write(rows); err != nil {
-		return nil, err
+	if len(rows) > 0 {
+		if _, err := writer.Write(rows); err != nil {
+			return err
+		}
 	}
 	if err := writer.Close(); err != nil {
-		return nil, err
+		return err
 	}
-	return output.Bytes(), nil
+	return nil
 }
 
 func (c *UsageController) GetSession(ctx echo.Context) error {

@@ -11,6 +11,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/takutakahashi/agentapi-proxy/internal/core/kubelabel"
@@ -128,7 +129,17 @@ func (m *KubernetesManager) List(ctx context.Context, filter ScheduleFilter) ([]
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
-	schedules, err := m.loadAllSchedules(ctx)
+	selectorLabels := map[string]string{LabelSchedule: "true"}
+	if filter.UserID != "" {
+		selectorLabels[LabelScheduleUserID] = kubelabel.HashValue(filter.UserID)
+	}
+	if filter.Scope != "" {
+		selectorLabels[LabelScheduleScope] = string(filter.Scope)
+	}
+	if filter.TeamID != "" {
+		selectorLabels[LabelScheduleTeamID] = kubelabel.HashValue(filter.TeamID)
+	}
+	schedules, err := m.loadSchedules(ctx, labels.SelectorFromSet(selectorLabels).String())
 	if err != nil {
 		return nil, fmt.Errorf("failed to load schedules: %w", err)
 	}
@@ -248,6 +259,12 @@ func (m *KubernetesManager) ClaimDueSchedules(ctx context.Context, now time.Time
 	}
 	claimed := make([]*Schedule, 0)
 	for _, item := range schedules {
+		// Avoid a Kubernetes GET/conditional UPDATE attempt for every schedule on
+		// every worker tick. claimSchedule repeats this check against the latest
+		// object, so this is only a safe candidate filter, not the claim fence.
+		if !item.IsDue(now) {
+			continue
+		}
 		item, ok, err := m.claimSchedule(ctx, item.ID, now, lease)
 		if err != nil {
 			return nil, err
@@ -487,7 +504,10 @@ func (m *KubernetesManager) loadSchedule(ctx context.Context, id string) (*Sched
 
 // loadAllSchedules loads all schedules from Kubernetes Secrets using label selector
 func (m *KubernetesManager) loadAllSchedules(ctx context.Context) ([]*Schedule, error) {
-	labelSelector := fmt.Sprintf("%s=true", LabelSchedule)
+	return m.loadSchedules(ctx, fmt.Sprintf("%s=true", LabelSchedule))
+}
+
+func (m *KubernetesManager) loadSchedules(ctx context.Context, labelSelector string) ([]*Schedule, error) {
 	secrets, err := m.client.CoreV1().Secrets(m.namespace).List(ctx, metav1.ListOptions{
 		LabelSelector: labelSelector,
 	})

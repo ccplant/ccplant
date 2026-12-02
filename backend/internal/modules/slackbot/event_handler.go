@@ -60,6 +60,9 @@ type SlackBotEventHandler struct {
 	pendingThreads   map[string]*pendingThreadQueue
 	// processedEvents tracks recently accepted Slack message timestamps.
 	processedEvents sync.Map
+	botCacheMu      sync.Mutex
+	botCache        []*entities.SlackBot
+	botCacheUntil   time.Time
 }
 
 // pendingThreadQueue is a small FIFO chain for one Slack thread. Each reservation
@@ -126,6 +129,22 @@ func (h *SlackBotEventHandler) runDeferred(fn func()) {
 		return
 	}
 	go fn()
+}
+
+func (h *SlackBotEventHandler) listAllBots(ctx context.Context, repo repositories.SlackBotInternalRepository) ([]*entities.SlackBot, error) {
+	now := time.Now()
+	h.botCacheMu.Lock()
+	defer h.botCacheMu.Unlock()
+	if now.Before(h.botCacheUntil) {
+		return append([]*entities.SlackBot(nil), h.botCache...), nil
+	}
+	bots, err := repo.ListAll(ctx)
+	if err != nil {
+		return nil, err
+	}
+	h.botCache = append(h.botCache[:0], bots...)
+	h.botCacheUntil = now.Add(2 * time.Second)
+	return append([]*entities.SlackBot(nil), h.botCache...), nil
 }
 
 // reserveThreadTurn appends work to a per-thread FIFO queue. It returns a wait
@@ -607,7 +626,7 @@ func (h *SlackBotEventHandler) resolveBotBySettingsSecret(ctx context.Context, g
 	if !ok {
 		return nil, fmt.Errorf("internal slackbot repository is not configured")
 	}
-	bots, err := internalRepo.ListAll(ctx)
+	bots, err := h.listAllBots(ctx, internalRepo)
 	if err != nil {
 		return nil, err
 	}
@@ -718,7 +737,7 @@ func (h *SlackBotEventHandler) resolveBotByChannel(ctx context.Context, event *S
 		log.Printf("[SLACKBOT] resolveBotByChannel: internal slackbot repository is not configured")
 		return nil, nil
 	}
-	allBots, err := internalRepo.ListAll(ctx)
+	allBots, err := h.listAllBots(ctx, internalRepo)
 	if err != nil {
 		log.Printf("[SLACKBOT] resolveBotByChannel: failed to list bots: %v", err)
 		return nil, nil

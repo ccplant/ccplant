@@ -14,6 +14,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
@@ -206,7 +207,7 @@ func (r *KubernetesWebhookRepository) List(ctx context.Context, filter repositor
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
-	webhooks, err := r.loadAllWebhooks(ctx)
+	webhooks, err := r.loadAllWebhooks(ctx, filter)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load webhooks: %w", err)
 	}
@@ -447,7 +448,7 @@ func (r *KubernetesWebhookRepository) FindByGitHubRepository(ctx context.Context
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
-	webhooks, err := r.loadAllWebhooks(ctx)
+	webhooks, err := r.loadAllWebhooks(ctx, repositories.WebhookFilter{})
 	if err != nil {
 		return nil, fmt.Errorf("failed to load webhooks: %w", err)
 	}
@@ -558,8 +559,18 @@ func (r *KubernetesWebhookRepository) loadWebhook(ctx context.Context, id string
 }
 
 // loadAllWebhooks loads all webhooks from Kubernetes Secrets
-func (r *KubernetesWebhookRepository) loadAllWebhooks(ctx context.Context) ([]*entities.Webhook, error) {
-	labelSelector := fmt.Sprintf("%s=true", LabelWebhook)
+func (r *KubernetesWebhookRepository) loadAllWebhooks(ctx context.Context, filter repositories.WebhookFilter) ([]*entities.Webhook, error) {
+	selectorLabels := map[string]string{LabelWebhook: "true"}
+	if filter.UserID != "" {
+		selectorLabels[LabelWebhookUserID] = filter.UserID
+	}
+	if filter.Scope != "" {
+		selectorLabels[LabelWebhookScope] = string(filter.Scope)
+	}
+	if filter.TeamID != "" {
+		selectorLabels[LabelWebhookTeamIDHash] = services.HashTeamID(filter.TeamID)
+	}
+	labelSelector := labels.SelectorFromSet(selectorLabels).String()
 	secrets, err := r.client.CoreV1().Secrets(r.namespace).List(ctx, metav1.ListOptions{
 		LabelSelector: labelSelector,
 	})

@@ -11,6 +11,7 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
+	"golang.org/x/sync/errgroup"
 )
 
 const maxSessionRuntimeRange = 90 * 24 * time.Hour
@@ -62,15 +63,23 @@ func (c *SessionUsageController) GetDashboard(ctx echo.Context) error {
 	if partial {
 		effectiveTo = now
 	}
-	events, err := c.repository.ListRuntimeEvents(ctx.Request().Context(), entities.SessionRuntimeQuery{
-		PrincipalID: principalID, Pool: ctx.QueryParam("pool"), From: from.UTC(), To: effectiveTo,
+	var events []entities.SessionStatusUsageEvent
+	var coverage *time.Time
+	group, groupCtx := errgroup.WithContext(ctx.Request().Context())
+	group.Go(func() error {
+		var queryErr error
+		events, queryErr = c.repository.ListRuntimeEvents(groupCtx, entities.SessionRuntimeQuery{
+			PrincipalID: principalID, Pool: ctx.QueryParam("pool"), From: from.UTC(), To: effectiveTo,
+		})
+		return queryErr
 	})
-	if err != nil {
+	group.Go(func() error {
+		var queryErr error
+		coverage, queryErr = c.repository.RuntimeCoverageStart(groupCtx, principalID)
+		return queryErr
+	})
+	if err := group.Wait(); err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to query session runtime")
-	}
-	coverage, err := c.repository.RuntimeCoverageStart(ctx.Request().Context(), principalID)
-	if err != nil {
-		return echo.NewHTTPError(http.StatusInternalServerError, "failed to query session runtime coverage")
 	}
 	dashboard := aggregateSessionRuntime(events, from.UTC(), to.UTC(), effectiveTo, location, limit)
 	dashboard.AsOf = now
@@ -126,7 +135,8 @@ func aggregateSessionRuntime(events []entities.SessionStatusUsageEvent, from, to
 	sessionStarts := []time.Time{}
 	breakdowns := map[string]*entities.SessionRuntimeBreakdown{}
 	for sessionID, sessionEvents := range byID {
-		sort.SliceStable(sessionEvents, func(i, j int) bool { return sessionEvents[i].OccurredAt.Before(sessionEvents[j].OccurredAt) })
+		// The repository contract returns events ordered by session and timestamp;
+		// preserve that order instead of sorting every session again in memory.
 		if len(sessionEvents) > 0 && !sessionEvents[0].OccurredAt.Before(from) && sessionEvents[0].OccurredAt.Before(effectiveTo) {
 			sessionStarts = append(sessionStarts, sessionEvents[0].OccurredAt)
 		}

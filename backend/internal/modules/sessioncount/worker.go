@@ -60,7 +60,11 @@ func (w *Worker) seed(ctx context.Context) error {
 	seen := map[string]struct{}{}
 	for _, session := range w.source.ListSessions(entities.SessionFilter{}) {
 		seen[session.ID()] = struct{}{}
-		if err := w.RecordStatus(ctx, repositories.SessionStatusEvent{SessionID: session.ID(), Status: session.Status(), Timestamp: session.UpdatedAt()}); err != nil {
+		dimensions, err := w.resolve(ctx, session.ID(), "", string(session.Scope()), session.UserID(), session.TeamID(), session.UpdatedAt())
+		if err != nil {
+			return err
+		}
+		if err := w.RecordResolvedStatus(ctx, dimensions, repositories.SessionStatusEvent{SessionID: session.ID(), Status: session.Status(), Timestamp: session.UpdatedAt()}); err != nil {
 			return err
 		}
 	}
