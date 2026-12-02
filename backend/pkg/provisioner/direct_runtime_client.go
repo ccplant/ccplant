@@ -539,6 +539,7 @@ func sessionSetupCheckpointStatus(err error) int {
 }
 
 func (w *directRuntimeWorker) postExecutionError(ctx context.Context, command core.Command, err error) {
+	log.Printf("[DIRECT_RUNTIME] command %s %s failed for session %s: %v", command.Method, command.Path, command.SessionID, err)
 	_ = w.postFrames(ctx, []core.ResponseFrame{{ID: uuid.NewString(), RequestID: command.ID, CommandStreamID: command.StreamID, Sequence: 0, Status: http.StatusBadGateway, Error: err.Error(), Done: true, CreatedAt: time.Now().UTC()}})
 }
 
