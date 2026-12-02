@@ -54,6 +54,7 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/pkg/telemetry"
 	"github.com/takutakahashi/agentapi-proxy/pkg/urlutil"
 	"go.opentelemetry.io/contrib/instrumentation/github.com/labstack/echo/otelecho"
+	"golang.org/x/sync/errgroup"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
@@ -1448,28 +1449,32 @@ func (s *Server) createSession(ctx context.Context, sessionID string, startReq e
 	if explicitManagerID != "" && !authorizedRouteContainsManager(route, explicitManagerID) {
 		return nil, fmt.Errorf("requested session manager is not an authorized supplier of pool %q", route.PoolName())
 	}
-	resolvedStorages, err := s.resolveStorageAttachments(ctx, startReq, userID, route.PoolName())
-	if err != nil {
+	var resolvedStorages []entities.ResolvedStorageAttachment
+	preflight, preflightCtx := errgroup.WithContext(ctx)
+	preflight.Go(func() error {
+		var resolveErr error
+		resolvedStorages, resolveErr = s.resolveStorageAttachments(preflightCtx, startReq, userID, route.PoolName())
+		return resolveErr
+	})
+	preflight.Go(func() error {
+		if startReq.Scope == entities.ScopeTeam && startReq.TeamID != "" && s.teamConfigRepo != nil {
+			if simpleAuth, ok := s.container.AuthService.(*services.SimpleAuthService); ok {
+				ensurer := serviceaccountuc.NewGetOrCreateServiceAccountUseCase(s.teamConfigRepo, simpleAuth)
+				if err := ensurer.EnsureServiceAccount(preflightCtx, startReq.TeamID); err != nil {
+					return fmt.Errorf("ensure team service account: %w", err)
+				}
+			}
+			return nil
+		}
+		if err := s.EnsurePersonalAPIKey(preflightCtx, userID); err != nil {
+			return fmt.Errorf("ensure personal API key: %w", err)
+		}
+		return nil
+	})
+	if err := preflight.Wait(); err != nil {
 		return nil, err
 	}
 	startReq.ResolvedStorages = resolvedStorages
-
-	// Identity and TeamConfig mutation belong to the API. The execution-plane
-	// manager receives an already-authorized request and never initializes the
-	// public authentication service.
-	if startReq.Scope == entities.ScopeTeam && startReq.TeamID != "" && s.teamConfigRepo != nil {
-		if simpleAuth, ok := s.container.AuthService.(*services.SimpleAuthService); ok {
-			ensurer := serviceaccountuc.NewGetOrCreateServiceAccountUseCase(s.teamConfigRepo, simpleAuth)
-			if err := ensurer.EnsureServiceAccount(ctx, startReq.TeamID); err != nil {
-				return nil, fmt.Errorf("ensure team service account: %w", err)
-			}
-		}
-	}
-	if startReq.Scope != entities.ScopeTeam {
-		if err := s.EnsurePersonalAPIKey(ctx, userID); err != nil {
-			return nil, fmt.Errorf("ensure personal API key: %w", err)
-		}
-	}
 	switch route.Kind() {
 	case sessionrunnercore.RouteKindPool:
 		return s.createPoolSession(ctx, route, sessionID, startReq, userID, teams)
@@ -1591,22 +1596,27 @@ func (s *Server) createPoolSession(ctx context.Context, route sessionrunnercore.
 		return nil, fmt.Errorf("authorized session route is required")
 	}
 	pool := route.PoolName()
-	if err := s.checkSessionPoolQuota(ctx, route); err != nil {
-		return nil, err
-	}
 	runReq := s.runRequestForStart(sessionID, startReq, userID, teams)
 	runReq.Pool = pool
 	initialMessage, agentType, sessionTTL, docker := runReq.InitialMessage, runReq.AgentType, runReq.SessionTTL, runReq.Docker
 	var settings *sessionsettings.SessionSettings
+	preflight, preflightCtx := errgroup.WithContext(ctx)
+	preflight.Go(func() error { return s.checkSessionPoolQuota(preflightCtx, route) })
 	if builder, ok := s.sessionManager.(portrepos.RemoteProvisionSettingsBuilder); ok {
-		var err error
-		settings, err = builder.BuildRemoteProvisionSettings(ctx, sessionID, runReq)
-		if err != nil {
-			return nil, fmt.Errorf("resolve pool provision settings: %w", err)
-		}
-		if settings == nil {
-			return nil, fmt.Errorf("session manager returned no provision settings")
-		}
+		preflight.Go(func() error {
+			var buildErr error
+			settings, buildErr = builder.BuildRemoteProvisionSettings(preflightCtx, sessionID, runReq)
+			if buildErr != nil {
+				return fmt.Errorf("resolve pool provision settings: %w", buildErr)
+			}
+			if settings == nil {
+				return fmt.Errorf("session manager returned no provision settings")
+			}
+			return nil
+		})
+	}
+	if err := preflight.Wait(); err != nil {
+		return nil, err
 	}
 	if settings == nil {
 		settings = &sessionsettings.SessionSettings{

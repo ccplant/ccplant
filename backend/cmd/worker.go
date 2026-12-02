@@ -284,33 +284,51 @@ func (w *remoteScheduleWorker) processOnce(ctx context.Context) {
 		log.Printf("[SCHEDULE_WORKER] Claim API failed: %v", err)
 		return
 	}
+	sem := make(chan struct{}, 8)
+	var group sync.WaitGroup
 	for _, job := range jobs {
-		var sessionID string
-		var sessionReused bool
-		var createErr error
-		for attempt := 1; attempt <= 3; attempt++ {
-			sessionID, sessionReused, createErr = w.client.StartScheduledSession(ctx, w.sessionAPIURL, job)
-			if createErr == nil {
-				break
-			}
-			if attempt < 3 {
-				select {
-				case <-ctx.Done():
-					return
-				case <-time.After(time.Duration(attempt) * time.Second):
-				}
-			}
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+			group.Wait()
+			return
 		}
-		status, message := "success", ""
-		if createErr != nil {
-			status, message = "failed", createErr.Error()
-		}
-		if err := w.client.FinalizeSchedule(ctx, job, status, sessionID, message, sessionReused); err != nil {
-			log.Printf("[SCHEDULE_WORKER] Finalize failed for %s: %v", job.ScheduleID, err)
-			continue
-		}
-		log.Printf("[SCHEDULE_WORKER] schedule=%s execution=%s status=%s session=%s reused=%t", job.ScheduleID, job.ExecutionID, status, sessionID, sessionReused)
+		group.Add(1)
+		go func() {
+			defer group.Done()
+			defer func() { <-sem }()
+			w.processJob(ctx, job)
+		}()
 	}
+	group.Wait()
+}
+
+func (w *remoteScheduleWorker) processJob(ctx context.Context, job controlapi.ScheduleJob) {
+	var sessionID string
+	var sessionReused bool
+	var createErr error
+	for attempt := 1; attempt <= 3; attempt++ {
+		sessionID, sessionReused, createErr = w.client.StartScheduledSession(ctx, w.sessionAPIURL, job)
+		if createErr == nil {
+			break
+		}
+		if attempt < 3 {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(time.Duration(attempt) * time.Second):
+			}
+		}
+	}
+	status, message := "success", ""
+	if createErr != nil {
+		status, message = "failed", createErr.Error()
+	}
+	if err := w.client.FinalizeSchedule(ctx, job, status, sessionID, message, sessionReused); err != nil {
+		log.Printf("[SCHEDULE_WORKER] Finalize failed for %s: %v", job.ScheduleID, err)
+		return
+	}
+	log.Printf("[SCHEDULE_WORKER] schedule=%s execution=%s status=%s session=%s reused=%t", job.ScheduleID, job.ExecutionID, status, sessionID, sessionReused)
 }
 
 func (w *remoteScheduleWorker) Stop() {}

@@ -3,6 +3,7 @@ package controllers
 import (
 	"fmt"
 	"net/http"
+	"sync"
 
 	"github.com/labstack/echo/v4"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
@@ -72,10 +73,26 @@ func (c *UserController) GetUserInfo(ctx echo.Context) error {
 		response.Username = user.Username()
 	}
 	if c.teamConfigRepo != nil {
-		for _, teamID := range response.Teams {
-			team, err := c.teamConfigRepo.FindByTeamID(ctx.Request().Context(), teamID)
-			if err == nil {
-				response.TeamPrincipals = append(response.TeamPrincipals, UserTeamResponse{TeamID: teamID, PrincipalID: team.PrincipalID(), Name: team.Name()})
+		results := make([]*UserTeamResponse, len(response.Teams))
+		sem := make(chan struct{}, 8)
+		var group sync.WaitGroup
+		for i, teamID := range response.Teams {
+			group.Add(1)
+			go func() {
+				defer group.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				team, err := c.teamConfigRepo.FindByTeamID(ctx.Request().Context(), teamID)
+				if err == nil {
+					result := UserTeamResponse{TeamID: teamID, PrincipalID: team.PrincipalID(), Name: team.Name()}
+					results[i] = &result
+				}
+			}()
+		}
+		group.Wait()
+		for _, result := range results {
+			if result != nil {
+				response.TeamPrincipals = append(response.TeamPrincipals, *result)
 			}
 		}
 	}

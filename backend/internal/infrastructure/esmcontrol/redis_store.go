@@ -22,12 +22,17 @@ const (
 )
 
 type RedisStore struct {
-	client        *redis.Client
-	frameNotifier *frameNotifier
+	client          *redis.Client
+	frameNotifier   *frameNotifier
+	commandNotifier *frameNotifier
 }
 
 func NewRedisStore(client *redis.Client) *RedisStore {
-	return &RedisStore{client: client, frameNotifier: newFrameNotifier(client)}
+	return &RedisStore{
+		client:          client,
+		frameNotifier:   newStreamNotifier(client, frameNotifyChannel),
+		commandNotifier: newStreamNotifier(client, commandNotifyChannel),
+	}
 }
 
 func commandKey(managerID string) string {
@@ -113,6 +118,7 @@ func (s *RedisStore) EnqueueCommand(ctx context.Context, managerID string, comma
 	if _, err := pipe.Exec(ctx); err != nil {
 		return "", fmt.Errorf("append ESM command: %w", err)
 	}
+	s.commandNotifier.publish(ctx, managerID)
 	return idCommand.Val(), nil
 }
 
@@ -124,7 +130,7 @@ func (s *RedisStore) ReadCommands(ctx context.Context, managerID, after string, 
 	if streamIDLess(after, ack) {
 		after = ack
 	}
-	msgs, err := s.read(ctx, commandKey(managerID), after, wait, count)
+	msgs, err := s.readNotified(ctx, commandKey(managerID), managerID, after, wait, count, s.commandNotifier)
 	if err != nil {
 		return nil, err
 	}
@@ -138,6 +144,29 @@ func (s *RedisStore) ReadCommands(ctx context.Context, managerID, after string, 
 		result = append(result, command)
 	}
 	return result, nil
+}
+
+func (s *RedisStore) readNotified(ctx context.Context, key, notifyKey, after string, wait time.Duration, count int64, notifier *frameNotifier) ([]redis.XMessage, error) {
+	msgs, err := s.read(ctx, key, after, 0, count)
+	if err != nil || len(msgs) > 0 || wait <= 0 {
+		return msgs, err
+	}
+	notified, unsubscribe := notifier.subscribe(notifyKey)
+	defer unsubscribe()
+	msgs, err = s.read(ctx, key, after, 0, count)
+	if err != nil || len(msgs) > 0 {
+		return msgs, err
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-notified:
+		return s.read(ctx, key, after, 0, count)
+	case <-timer.C:
+		return s.read(ctx, key, after, 0, count)
+	}
 }
 
 func (s *RedisStore) AckCommand(ctx context.Context, managerID, streamID string) error {
