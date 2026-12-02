@@ -256,6 +256,18 @@ scenarios:
       live_session: true
       pool: ""
       agent_type: codex-acp
+  - id: api.session.source-clone
+    category: session
+    description: src_session_idからworkspace snapshotを復元して新sessionを起動しsourceを稼働状態で保持する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSessionSourceClone
+    timeout: 12m
+    capabilities: [external-session-manager, volume-session-persistence, billable-agent]
+    parameters:
+      live_session: true
+      pool: ""
+      agent_type: codex-acp
   - id: api.session.native-state-machine
     category: session
     description: Native manager の終了中に再起動し、プロセス、保存状態、proxy route が消失することを確認する

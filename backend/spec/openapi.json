@@ -8507,6 +8507,10 @@
           "params": {
             "$ref": "#/components/schemas/SessionParams"
           },
+          "src_session_id": {
+            "type": "string",
+            "description": "Live source session to snapshot and restore into the new session without retiring the source"
+          },
           "context_template_id": {
             "type": "string",
             "description": "Deprecated alias for workspace_id"
