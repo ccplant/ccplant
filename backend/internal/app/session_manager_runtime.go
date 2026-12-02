@@ -15,6 +15,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -41,6 +42,7 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
 	"github.com/takutakahashi/agentapi-proxy/pkg/telemetry"
 	"go.opentelemetry.io/contrib/instrumentation/github.com/labstack/echo/otelecho"
+	"golang.org/x/sync/errgroup"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	utilversion "k8s.io/apimachinery/pkg/util/version"
 	"k8s.io/client-go/kubernetes"
@@ -689,43 +691,84 @@ type sessionRunnerInfrastructure interface {
 
 func reconcileSessionRunnerPools(ctx context.Context, manager sessionRunnerInfrastructure, pools []*sessionrunnercore.PoolSupplier) {
 	telemetry.OperationVoid(ctx, "app.SessionManagerRuntime.reconcilePools", func(ctx context.Context) {
+		group, groupCtx := errgroup.WithContext(ctx)
+		group.SetLimit(4)
 		for _, pool := range pools {
 			if pool == nil {
 				continue
 			}
-			if !pool.Enabled || pool.Draining {
-				if err := manager.PurgeStockSessionsForPool(ctx, pool.Pool); err != nil {
-					log.Printf("[SESSION_MANAGER] Purge disabled or draining pool %s stock: %v", pool.Pool, err)
-				}
-				continue
-			}
-			localTotal, err := manager.CountRunnerSessionsForPool(ctx, pool.Pool)
-			if err != nil {
-				log.Printf("[SESSION_MANAGER] Count pool %s runners: %v", pool.Pool, err)
-				continue
-			}
-			// The local Service inventory is authoritative for capability-specific
-			// idle counts. The parent only reports aggregate pool counts, which cannot
-			// distinguish DinD from non-DinD runners.
-			total := max(localTotal, pool.TotalRunners)
-			for _, dind := range []bool{false, true} {
-				localIdle, err := manager.CountStockSessionsForPool(ctx, pool.Pool, dind)
-				if err != nil {
-					log.Printf("[SESSION_MANAGER] Count pool %s idle runners (dind=%t): %v", pool.Pool, dind, err)
-					continue
-				}
-				desired := max(pool.MinIdle, pool.PendingRunners[strconv.FormatBool(dind)])
-				for localIdle < desired && (pool.MaxRunners <= 0 || total < pool.MaxRunners) {
-					if err := manager.CreateStockSessionForPool(ctx, pool.Pool, dind); err != nil {
-						log.Printf("[SESSION_MANAGER] Create pool %s runner (dind=%t): %v", pool.Pool, dind, err)
-						break
-					}
-					localIdle++
-					total++
-				}
-			}
+			pool := pool
+			group.Go(func() error {
+				reconcileSessionRunnerPool(groupCtx, manager, pool)
+				return nil
+			})
 		}
+		_ = group.Wait()
 	})
+}
+
+func reconcileSessionRunnerPool(ctx context.Context, manager sessionRunnerInfrastructure, pool *sessionrunnercore.PoolSupplier) {
+	if !pool.Enabled || pool.Draining {
+		if err := manager.PurgeStockSessionsForPool(ctx, pool.Pool); err != nil {
+			log.Printf("[SESSION_MANAGER] Purge disabled or draining pool %s stock: %v", pool.Pool, err)
+		}
+		return
+	}
+
+	var localTotal int
+	var localIdle [2]int
+	var totalErr error
+	var idleErr [2]error
+	var counts sync.WaitGroup
+	counts.Add(3)
+	go func() {
+		defer counts.Done()
+		localTotal, totalErr = manager.CountRunnerSessionsForPool(ctx, pool.Pool)
+	}()
+	for _, dind := range []bool{false, true} {
+		dind := dind
+		go func() {
+			defer counts.Done()
+			count, err := manager.CountStockSessionsForPool(ctx, pool.Pool, dind)
+			if err == nil {
+				localIdle[boolIndex(dind)] = count
+			} else {
+				idleErr[boolIndex(dind)] = err
+			}
+		}()
+	}
+	counts.Wait()
+	if totalErr != nil {
+		log.Printf("[SESSION_MANAGER] Count pool %s runners: %v", pool.Pool, totalErr)
+		return
+	}
+
+	// The three counts above describe one pre-reconciliation snapshot. Creation
+	// remains serialized per pool so MaxRunners is enforced across both variants.
+	total := max(localTotal, pool.TotalRunners)
+	for _, dind := range []bool{false, true} {
+		if err := idleErr[boolIndex(dind)]; err != nil {
+			log.Printf("[SESSION_MANAGER] Count pool %s idle runners (dind=%t): %v", pool.Pool, dind, err)
+			continue
+		}
+		idle := localIdle[boolIndex(dind)]
+		desired := max(pool.MinIdle, pool.PendingRunners[strconv.FormatBool(dind)])
+		for idle < desired && (pool.MaxRunners <= 0 || total < pool.MaxRunners) {
+			if err := manager.CreateStockSessionForPool(ctx, pool.Pool, dind); err != nil {
+				log.Printf("[SESSION_MANAGER] Create pool %s runner (dind=%t): %v", pool.Pool, dind, err)
+				break
+			}
+			idle++
+			total++
+		}
+	}
+}
+
+func boolIndex(value bool) int {
+	if value {
+		return 1
+	}
+	return 0
 }
 
 func newSessionManagerEncryptionRegistry() (*services.EncryptionServiceRegistry, error) {

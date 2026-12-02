@@ -34,6 +34,6 @@ The model treats GitHub's authenticated API response as the identity-provider tr
 
 ## Keeping the model synchronized
 
-Last synchronized against implementation commit `bc43d88b2712729b8491043344659157dc137ae7`.
+Last synchronized against implementation commit `c37e43ddb7d8ff917a8eccdde98067e2df397d67`.
 
 When a covered function changes, compare each trust-boundary step with the corresponding TLA+ action. Update the model and exhaustive Go test for intended behavior, rerun the verifier, and move the synchronization marker only after confirming the model still describes the implementation. Use `/maintain-formal-verification-skill` when covered code changed without rechecking it.

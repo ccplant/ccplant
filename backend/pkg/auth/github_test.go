@@ -1435,3 +1435,52 @@ func TestGitHubAuthProvider_WildcardAuthorizationEvidenceBoundary(t *testing.T) 
 		})
 	}
 }
+
+func TestGitHubAuthProvider_WildcardIdentityAndTeamEvidenceOverlap(t *testing.T) {
+	started := make(chan string, 2)
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/user":
+			started <- "user"
+			<-release
+			_ = json.NewEncoder(w).Encode(map[string]any{"login": "parallel-user", "id": 1})
+		case "/user/teams":
+			started <- "teams"
+			<-release
+			_ = json.NewEncoder(w).Encode([]map[string]any{{
+				"slug": "developers", "name": "Developers", "permission": "pull",
+				"organization": map[string]string{"login": "example"},
+			}})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	provider := NewGitHubAuthProvider(&config.GitHubAuthConfig{
+		BaseURL: server.URL,
+		UserMapping: config.GitHubUserMapping{TeamRoleMapping: map[string]config.TeamRoleRule{
+			"*/developers": {Role: "developer"},
+		}},
+	})
+	done := make(chan error, 1)
+	go func() {
+		_, err := provider.Authenticate(context.Background(), "parallel-token")
+		done <- err
+	}()
+
+	seen := map[string]bool{}
+	for range 2 {
+		select {
+		case request := <-started:
+			seen[request] = true
+		case <-time.After(time.Second):
+			t.Fatal("GitHub identity and team evidence requests did not overlap")
+		}
+	}
+	close(release)
+	require.NoError(t, <-done)
+	assert.True(t, seen["user"])
+	assert.True(t, seen["teams"])
+}
