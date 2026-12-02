@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,11 +15,17 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 )
 
-type contextTemplateTunnel struct{ managerID string }
+type contextTemplateTunnel struct {
+	managerID string
+	response  *http.Response
+}
 
 func (*contextTemplateTunnel) IsConnected(context.Context, string) bool { return true }
 func (t *contextTemplateTunnel) Do(_ context.Context, managerID, _, _ string, _ *http.Request) (*http.Response, error) {
 	t.managerID = managerID
+	if t.response != nil {
+		return t.response, nil
+	}
 	return &http.Response{StatusCode: http.StatusNoContent, Body: io.NopCloser(http.NoBody)}, nil
 }
 
@@ -31,6 +38,20 @@ func TestCheckpointTunneledRuntimeTargetsDirectRuntimeConnection(t *testing.T) {
 	}
 	if tunnel.managerID != "public-1" {
 		t.Fatalf("manager ID=%q", tunnel.managerID)
+	}
+}
+
+func TestCheckpointTunneledRuntimePreservesFailureDetail(t *testing.T) {
+	tunnel := &contextTemplateTunnel{response: &http.Response{
+		StatusCode: http.StatusFailedDependency,
+		Status:     "424 Failed Dependency",
+		Body:       io.NopCloser(strings.NewReader("session setup failed")),
+	}}
+	c := &SessionController{esmControlTunnel: tunnel}
+	route := &repositories.SessionRoute{SessionID: "public-1", RemoteSessionID: "runtime-1", Transport: repositories.SessionRouteTransportDirectRuntime}
+	err := c.manageTunneledContextSnapshot(context.Background(), route, "tpl_snapshot", http.MethodPost)
+	if err == nil || !strings.Contains(err.Error(), "session setup failed") {
+		t.Fatalf("error=%v", err)
 	}
 }
 

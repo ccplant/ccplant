@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"net/url"
@@ -231,7 +233,14 @@ func (c *SessionController) checkpointTunneledRuntimeSnapshot(ctx context.Contex
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return errors.New(resp.Status)
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		detail := strings.TrimSpace(string(body))
+		if detail == "" {
+			detail = resp.Status
+		}
+		err := fmt.Errorf("checkpoint tunneled context template source returned %s: %s", resp.Status, detail)
+		log.Printf("failed to checkpoint tunneled context template source %s: %v", route.SessionID, err)
+		return err
 	}
 	return nil
 }

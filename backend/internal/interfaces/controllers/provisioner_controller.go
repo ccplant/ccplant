@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -23,11 +24,17 @@ import (
 )
 
 type ProvisionerController struct {
-	manager          ProvisionerManager
-	allocationQueue  sessionallocation.Queue
-	settingsRepo     repositories.SettingsRepository
-	sessionRouteRepo repositories.SessionRouteRepository
-	stateStore       services.SessionStateStore
+	manager           ProvisionerManager
+	allocationQueue   sessionallocation.Queue
+	settingsRepo      repositories.SettingsRepository
+	sessionRouteRepo  repositories.SessionRouteRepository
+	stateStore        services.SessionStateStore
+	templateSnapshots templateSnapshotSaver
+}
+
+type templateSnapshotSaver interface {
+	SaveTemplateSnapshot(context.Context, string, string, http.Header, io.Reader) error
+	LoadTemplateSnapshot(context.Context, string, string) (io.ReadCloser, error)
 }
 
 type ProvisionerManager interface {
@@ -101,6 +108,11 @@ func NewProvisionerController(manager ProvisionerManager, allocationQueue sessio
 	if len(stateStore) > 0 {
 		pc.stateStore = stateStore[0]
 	}
+	return pc
+}
+
+func (pc *ProvisionerController) WithTemplateSnapshotSaver(saver templateSnapshotSaver) *ProvisionerController {
+	pc.templateSnapshots = saver
 	return pc
 }
 
@@ -248,6 +260,13 @@ func (pc *ProvisionerController) SaveSessionState(c echo.Context) error {
 		if !validTemplateSnapshotID(snapshotID) {
 			return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid template snapshot ID"})
 		}
+		if pc.templateSnapshots != nil {
+			body := http.MaxBytesReader(c.Response(), c.Request().Body, maxSessionStateBytes)
+			if err := pc.templateSnapshots.SaveTemplateSnapshot(c.Request().Context(), runtimeID, snapshotID, c.Request().Header, body); err != nil {
+				return c.JSON(http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
+			}
+			return c.NoContent(http.StatusNoContent)
+		}
 		sessionID = snapshotID
 	}
 	if pc.stateStore == nil {
@@ -317,6 +336,15 @@ func (pc *ProvisionerController) LoadSessionState(c echo.Context) error {
 	if snapshotID := strings.TrimSpace(c.QueryParam("snapshot_id")); snapshotID != "" {
 		if !validTemplateSnapshotID(snapshotID) {
 			return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid template snapshot ID"})
+		}
+		if pc.templateSnapshots != nil {
+			body, err := pc.templateSnapshots.LoadTemplateSnapshot(c.Request().Context(), runtimeID, snapshotID)
+			if err != nil {
+				log.Printf("[SESSION_STATE] Parent template snapshot restore failed: %v", err)
+				return c.JSON(http.StatusServiceUnavailable, map[string]string{"error": "session persistence backend is unavailable"})
+			}
+			defer body.Close()
+			return c.Stream(http.StatusOK, "application/zstd", body)
 		}
 		sessionID = snapshotID
 	}
