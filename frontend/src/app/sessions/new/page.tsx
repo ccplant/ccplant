@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect, useMemo } from 'react'
+import { Suspense, useState, useEffect, useMemo } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { createAgentAPIClient } from '../../../lib/api'
 import type { AgentAPIProxyClient } from '../../../lib/agentapi-proxy-client'
@@ -69,7 +69,7 @@ function buildRepositoryTags(
   return tags
 }
 
-export default function NewSessionPage() {
+function NewSessionPageContent() {
   const { selectedTeam } = useTeamScope()
   const router = useRouter()
   const searchParams = useSearchParams()
@@ -1215,5 +1215,13 @@ export default function NewSessionPage() {
         />
       )}
     </main>
+  )
+}
+
+export default function NewSessionPage() {
+  return (
+    <Suspense>
+      <NewSessionPageContent />
+    </Suspense>
   )
 }
