@@ -151,7 +151,7 @@ scenarios:
       agent_type: codex-acp
   - id: api.session.profile-secret-access
     category: session
-    description: Fly poolのセッションがprofile認可済みSecretだけをAPI経由で取得しenvへ投影しない
+    description: Fly poolのセッションがprofile認可済みSecretをAPI経由で取得しenv/fileへ投影する
     kind: go-test
     package: ./scenarios/api
     test: TestProfileSecretAccess
@@ -175,7 +175,7 @@ scenarios:
       agent_type: pi
   - id: api.session.secret-authorized-routing
     category: session
-    description: XSM-06としてprofile選択Secretのroute capability認可と非投影、および専用routeのsuspend/resume、同一owner収束、delete後の非復活を実Sessionで確認する
+    description: XSM-06としてprofile選択Secretのroute capability認可とenv/file投影、および専用routeのsuspend/resume、同一owner収束、delete後の非復活を実Sessionで確認する
     kind: go-test
     package: ./scenarios/api
     test: TestSecretAuthorizedSessionRouting
