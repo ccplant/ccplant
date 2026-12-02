@@ -3,8 +3,10 @@ package auth
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -1354,4 +1356,82 @@ func TestGitHubAuthProvider_WildcardIntegration(t *testing.T) {
 	// not need an additional membership request for every exact rule.
 	assert.Len(t, userCtx.GitHubUser.Teams, 3)
 	assert.Zero(t, exactMembershipRequests.Load())
+}
+
+func TestGitHubAuthProvider_WildcardAuthorizationEvidenceBoundary(t *testing.T) {
+	universe := []GitHubTeamMembership{
+		{Organization: "org-alpha", TeamSlug: "admins", TeamName: "Admins"},
+		{Organization: "org-beta", TeamSlug: "cc-users", TeamName: "CC Users"},
+		{Organization: "org-alpha", TeamSlug: "unconfigured", TeamName: "Unconfigured"},
+	}
+	patterns := map[string]config.TeamRoleRule{
+		"org-alpha/admins": {Role: "admin"},
+		"*/cc-users":       {Role: "developer"},
+	}
+
+	for mask := 0; mask < 1<<len(universe); mask++ {
+		mask := mask
+		t.Run(fmt.Sprintf("github-evidence-%03b", mask), func(t *testing.T) {
+			var evidence []GitHubTeamMembership
+			for i, team := range universe {
+				if mask&(1<<i) != 0 {
+					evidence = append(evidence, team)
+				}
+			}
+
+			var exactMembershipRequests atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasPrefix(r.URL.Path, "/orgs/") {
+					exactMembershipRequests.Add(1)
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
+				if r.URL.Path != "/user/teams" {
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				response := make([]map[string]any, 0, len(evidence))
+				for _, team := range evidence {
+					response = append(response, map[string]any{
+						"slug": team.TeamSlug, "name": team.TeamName, "permission": "pull",
+						"organization": map[string]string{"login": team.Organization},
+					})
+				}
+				require.NoError(t, json.NewEncoder(w).Encode(response))
+			}))
+			defer server.Close()
+
+			provider := NewGitHubAuthProvider(&config.GitHubAuthConfig{
+				BaseURL: server.URL,
+				UserMapping: config.GitHubUserMapping{
+					TeamRoleMapping: patterns,
+				},
+			})
+			selected, err := provider.getUserTeamsOptimized(context.Background(), "token", "user")
+			require.NoError(t, err)
+			assert.Zero(t, exactMembershipRequests.Load())
+
+			evidenceKeys := make(map[string]bool, len(evidence))
+			for _, team := range evidence {
+				evidenceKeys[team.Organization+"/"+team.TeamSlug] = true
+			}
+			expectedCount := 0
+			for _, team := range evidence {
+				if matchTeamPattern("org-alpha/admins", team.Organization, team.TeamSlug) ||
+					matchTeamPattern("*/cc-users", team.Organization, team.TeamSlug) {
+					expectedCount++
+				}
+			}
+			assert.Len(t, selected, expectedCount)
+			for _, team := range selected {
+				key := team.Organization + "/" + team.TeamSlug
+				assert.True(t, evidenceKeys[key], "selected team must have GitHub evidence: %s", key)
+				assert.True(t,
+					matchTeamPattern("org-alpha/admins", team.Organization, team.TeamSlug) ||
+						matchTeamPattern("*/cc-users", team.Organization, team.TeamSlug),
+					"selected team must match a configured rule: %s", key,
+				)
+			}
+		})
+	}
 }
