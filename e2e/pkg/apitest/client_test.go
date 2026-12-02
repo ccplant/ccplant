@@ -68,3 +68,44 @@ func TestNoRedirectOrErrorBodyLeak(t *testing.T) {
 		t.Fatal("error leaks confidential content")
 	}
 }
+
+func TestAllowlistedErrorMessage(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_, _ = w.Write([]byte(`{"message":"conversation checkpoint storage is required for restart"}`))
+	}))
+	defer server.Close()
+	t.Setenv("E2E_TARGET_API_URL", server.URL)
+	t.Setenv("E2E_AUTH_TYPE", "none")
+	c, err := FromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = c.DoIdempotentAllowlistedMessage(context.Background(), http.MethodPost, "/pause", "owner", nil, nil,
+		[]string{"conversation checkpoint storage is required for restart"}, http.StatusAccepted)
+	if err == nil || !strings.Contains(err.Error(), "API message: conversation checkpoint storage is required for restart") {
+		t.Fatalf("allowlisted API message missing from error: %v", err)
+	}
+}
+
+func TestUnallowlistedErrorMessageIsNotReported(t *testing.T) {
+	const secret = "runtime-secret-value"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_, _ = w.Write([]byte(`{"message":"` + secret + `"}`))
+	}))
+	defer server.Close()
+	t.Setenv("E2E_TARGET_API_URL", server.URL)
+	t.Setenv("E2E_AUTH_TYPE", "none")
+	c, err := FromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = c.DoIdempotentAllowlistedMessage(context.Background(), http.MethodPost, "/pause", "owner", nil, nil,
+		[]string{"conversation checkpoint storage is required for restart"}, http.StatusAccepted)
+	if err == nil || strings.Contains(err.Error(), secret) {
+		t.Fatalf("unallowlisted API message leaked: %v", err)
+	}
+}

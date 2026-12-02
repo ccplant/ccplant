@@ -668,6 +668,7 @@ var (
 	errSessionSetupInProgress    = stderrors.New("session setup has not completed")
 	errSessionSetupFailed        = stderrors.New("session setup failed")
 	errSessionSuspendNoLongerDue = stderrors.New("session is no longer due for idle suspend")
+	errSessionRestartInProgress  = stderrors.New("session restart is in progress")
 )
 
 func (m *KubernetesSessionManager) suspendSession(ctx context.Context, sessionID string, settings *sessionsettings.SessionSettings) error {
@@ -714,7 +715,7 @@ func (m *KubernetesSessionManager) suspendSessionIf(ctx context.Context, session
 	if running, _ := m.podReportsRunning(ctx, ks); running {
 		return fmt.Errorf("session is busy")
 	}
-	svc, claim, acquired, err := m.acquireSessionSuspendOwnership(ctx, ks.ServiceName())
+	svc, claim, acquired, err := m.acquireSessionSuspendOwnership(ctx, ks.ServiceName(), false)
 	if err != nil {
 		return fmt.Errorf("acquire session suspend ownership: %w", err)
 	}
@@ -777,7 +778,7 @@ func (m *KubernetesSessionManager) SuspendSessionOnTermination(ctx context.Conte
 	if err != nil {
 		return err
 	}
-	ownedSvc, claim, acquired, err := m.acquireSessionSuspendOwnership(ctx, svc.Name)
+	ownedSvc, claim, acquired, err := m.acquireSessionSuspendOwnership(ctx, svc.Name, false)
 	if err != nil {
 		return err
 	}
@@ -791,10 +792,13 @@ func (m *KubernetesSessionManager) SuspendSessionOnTermination(ctx context.Conte
 	return m.suspendSessionWorkloadOwned(ctx, sessionID, ownedSvc, claim)
 }
 
-func (m *KubernetesSessionManager) acquireSessionSuspendOwnership(ctx context.Context, serviceName string) (*corev1.Service, string, bool, error) {
+func (m *KubernetesSessionManager) acquireSessionSuspendOwnership(ctx context.Context, serviceName string, allowRestart bool) (*corev1.Service, string, bool, error) {
 	svc, err := m.client.CoreV1().Services(m.namespace).Get(ctx, serviceName, metav1.GetOptions{})
 	if err != nil {
 		return nil, "", false, err
+	}
+	if !allowRestart && svc.Annotations[restartHoldAnnotation] == "true" {
+		return svc, "", false, errSessionRestartInProgress
 	}
 	now := time.Now()
 	owner := svc.Annotations[sessionSuspendOwnerAnnotation]
@@ -1097,7 +1101,7 @@ func (m *KubernetesSessionManager) clearStockSuspendTimer(ctx context.Context, s
 }
 
 func (m *KubernetesSessionManager) suspendSessionWorkload(ctx context.Context, sessionID string, svc *corev1.Service) error {
-	ownedSvc, claim, acquired, err := m.acquireSessionSuspendOwnership(ctx, svc.Name)
+	ownedSvc, claim, acquired, err := m.acquireSessionSuspendOwnership(ctx, svc.Name, true)
 	if err != nil {
 		return err
 	}
@@ -2593,6 +2597,7 @@ func (m *KubernetesSessionManager) GetSession(id string) entities.Session {
 	// particular, suspension uses the agent type to decide whether an ACP checkpoint
 	// must be written before deleting the workload.
 	if exists && session.UserID() != "" && session.Request() != nil && session.Request().AgentType != "" {
+		m.reconcileProvisionRequestStatus(session)
 		return session
 	}
 
@@ -2637,6 +2642,7 @@ func (m *KubernetesSessionManager) GetSession(id string) entities.Session {
 				session.Request().AgentType = agentType
 			}
 		}
+		m.reconcileProvisionRequestStatus(session)
 		return session
 	}
 
@@ -2645,6 +2651,7 @@ func (m *KubernetesSessionManager) GetSession(id string) entities.Session {
 	if restored == nil {
 		return nil
 	}
+	m.reconcileProvisionRequestStatus(restored)
 
 	// Phase 2: overlay agentapi runtime status from Redis if available.
 	// The Kubernetes Deployment can only tell us "active" or "unhealthy".
@@ -2654,6 +2661,18 @@ func (m *KubernetesSessionManager) GetSession(id string) entities.Session {
 	}
 
 	return restored
+}
+
+// reconcileProvisionRequestStatus projects a committed provision result onto
+// this replica's in-memory session. External Session Managers do not share the
+// Redis status repository, so another replica may have accepted the report.
+// The provision request Secret is the durable cross-replica source of truth.
+func (m *KubernetesSessionManager) reconcileProvisionRequestStatus(session *KubernetesSession) {
+	request, err := m.getProvisionRequest(context.Background(), session.ID())
+	if err != nil {
+		return
+	}
+	session.applyProvisionRequestStatus(request)
 }
 
 // EnsureSessionWorkload lazily recreates a missing Pod/Deployment while the

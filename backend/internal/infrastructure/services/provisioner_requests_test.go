@@ -265,3 +265,46 @@ func TestProvisionRequestCASAndTerminalEffects(t *testing.T) {
 		})
 	}
 }
+
+func TestGetSessionProjectsProvisionResultCommittedByAnotherReplica(t *testing.T) {
+	for _, terminal := range []string{"ready", "error"} {
+		t.Run(terminal, func(t *testing.T) {
+			ctx := context.Background()
+			writer := newWorkloadTestManager(t, false)
+			reader := newWorkloadTestManager(t, false)
+			reader.client = writer.client
+			const id = "cross-replica-provision"
+			newSession := func() *KubernetesSession {
+				session := NewKubernetesSession(id, &entities.RunServerRequest{
+					UserID: "test-user", AgentType: "codex-acp",
+				}, id, id+"-svc", "", "test-ns", 9000, nil, nil)
+				session.SetStatus("starting")
+				return session
+			}
+			writer.sessions[id] = newSession()
+			reader.sessions[id] = newSession()
+
+			if err := writer.CreateProvisionRequestFromSettings(ctx, id, &sessionsettings.SessionSettings{}); err != nil {
+				t.Fatal(err)
+			}
+			request, ok, err := writer.ClaimProvisionRequest(ctx, id, "writer-pod")
+			if err != nil || !ok {
+				t.Fatalf("claim request: ok=%v err=%v", ok, err)
+			}
+			if err := writer.UpdateProvisionRequestStatus(ctx, id, request.RequestID, ProvisionRequestStatusUpdate{
+				Status: terminal, PodName: "writer-pod",
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			got := reader.GetSession(id)
+			want := "active"
+			if terminal == "error" {
+				want = "error"
+			}
+			if got == nil || got.Status() != want {
+				t.Fatalf("reader replica status = %v, want %s", got, want)
+			}
+		})
+	}
+}

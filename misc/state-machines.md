@@ -415,6 +415,16 @@
 | XSM-05 | Scheduled Session Admission | `SM-04 session`、`SM-09 schedule` | 実装済み (`verification/scheduled_session_admission`) |
 | XSM-06 | Secret-Authorized Session Routing | `SM-04 session`、`SM-05 route`、`SM-11 session secret` | 実装済み (`verification/session_secret_routing`) |
 | XSM-07 | Storage Tombstone Consistency | `SM-12 storage`、`SM-20 storage file tombstone` | 実装済み (`verification/storage_tombstone_consistency`) |
+| XSM-08 | Session Restart Coordination | `SM-04 session`、`SM-24 restart`、`SM-06 provision request`、`SM-07 provisioner` | 実装済み (`verification/session_restart_coordination`) |
+
+### XSM-08: Session Restart Coordination
+
+- 実装境界: 親 `Configuration` の `Version` CAS・`Revision`・request ID/hash、Session Service の resourceVersion・restart hold/request/phase・suspend owner、settings Secret、provision request Secret の request ID/generation/Pod owner、workload UID、provisioner restart ID/readiness、SM-04 suspend/resume/deleteを合成した。
+- 順序: request admission → restart hold → old runtime pause → checkpoint → complete settings apply → provision request claim/terminal → old workload消失と新UID生成 → matching restart ID ready → hold解除。failureはholdを維持し、新revisionだけが回復を開始できる。
+- 不変条件: restart ownerとsuspend ownerは同時成立しない、settingsは同revisionのcheckpoint後だけ適用、provision/runtime/readyは現configuration generationと一致、1 revisionのruntime startは高々1、failure中はhold維持、delete後はsession/workloadが復活しない、in-flight ownerは不変。
+- 形式検証: `verification/session_restart_coordination/verify.sh`。正常系762 distinct states（1,714 generated、深さ19）を全探索し、dual ownership、apply-before-checkpoint、stale provision、stale ready、duplicate runtime、failure unhold、delete revive、owner theftの8変異を対応する不変条件で検出する。
+- 回帰/E2E: `TestRestartAndSuspendOwnershipAreMutuallyExclusive` がService CAS境界の両方向競合を再現する。専用 `api.session.restart-coordination` は会話品質に依存せず、restart owner/revision、session終端、provision request generation、provisioner readiness/exitを同一previewで合成する。
+- 修正した製品不具合: 通常suspendとrestartが別々のService annotation ownerを取得でき、checkpoint/settings applyとworkload削除が並走できた。通常suspendのclaimはrestart holdを拒否し、restart phase取得は有効なsuspend ownerを拒否する同一resourceVersion CASへ変更した。restart内部のworkload停止だけは既存hold ownerとして明示許可する。
 
 ### XSM-07: Storage Tombstone Consistency
 

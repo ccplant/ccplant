@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -64,7 +63,7 @@ func TestProvisionerServerStateMachine(t *testing.T) {
 
 	name := apitest.UniqueName()
 	kube := func(ctx context.Context, input string, args ...string) (string, error) {
-		cmd := exec.CommandContext(ctx, "kubectl", append([]string{"-n", namespace}, args...)...)
+		cmd := apitest.KubectlCommand(ctx, namespace, args...)
 		cmd.Stdin = strings.NewReader(input)
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr

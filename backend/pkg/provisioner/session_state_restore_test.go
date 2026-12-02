@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
@@ -173,9 +174,9 @@ func TestRestoreSessionStateNotFoundIsAnEmptyInitialSnapshot(t *testing.T) {
 }
 
 func TestVolumeBackedTemplateFallsBackToPortableSnapshot(t *testing.T) {
-	requested := false
+	var requested atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requested = true
+		requested.Store(true)
 		if r.URL.Query().Get("snapshot_id") != "tpl_one" {
 			t.Fatalf("snapshot_id = %q", r.URL.Query().Get("snapshot_id"))
 		}
@@ -193,10 +194,11 @@ func TestVolumeBackedTemplateFallsBackToPortableSnapshot(t *testing.T) {
 	t.Setenv("SESSION_STATE_PROXY_URL", server.URL)
 	t.Setenv("PROVISIONER_TOKEN", "provisioner-token")
 	t.Setenv("AGENTAPI_SESSION_ID", "runtime-one")
+	t.Setenv("AGENTAPI_ALLOCATED_SESSION_ID", "")
 
 	found, err := (&Server{httpClient: server.Client()}).restoreSessionState(context.Background(), "tpl_one", t.TempDir(), false)
-	if err != nil || found || !requested {
-		t.Fatalf("found=%v requested=%v err=%v", found, requested, err)
+	if err != nil || found || !requested.Load() {
+		t.Fatalf("found=%v requested=%v err=%v", found, requested.Load(), err)
 	}
 }
 
