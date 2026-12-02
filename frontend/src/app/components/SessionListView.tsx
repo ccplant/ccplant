@@ -3,6 +3,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
 import type { FormEvent } from 'react'
 import { useRouter } from 'next/navigation'
+import Link from 'next/link'
 import { CircleAlert, CircleDot, GitPullRequest, LoaderCircle, MoreHorizontal, Pause, X } from 'lucide-react'
 import { Session, AgentStatus, SessionListParams } from '../../types/agentapi'
 import { createAgentAPIProxyClientFromStorage, AgentAPIProxyError, ProxySessionStatusEvent } from '../../lib/agentapi-proxy-client'
@@ -1215,6 +1216,17 @@ export default function SessionListView({ tagFilters, onSessionsUpdate, creating
                                 )}
                                 {!acpMode && (
                                   <>
+                                    {session.status === 'active' && (
+                                      <Link
+                                        href={`/sessions/new?src_session_id=${encodeURIComponent(session.session_id)}`}
+                                        onClick={() => {
+                                          setOpenAnnotationMenuId(null)
+                                        }}
+                                        className="block w-full px-3 py-2 text-left text-blue-700 hover:bg-blue-50 dark:text-blue-300 dark:hover:bg-blue-900/30"
+                                      >
+                                        このセッションから新しく開始
+                                      </Link>
+                                    )}
                                     <button type="button" disabled={suspendingSession === session.session_id} onClick={() => { setOpenAnnotationMenuId(null); void restartSessionWithSettings(session.session_id) }} className="block w-full px-3 py-2 text-left hover:bg-gray-100 dark:hover:bg-gray-800 disabled:opacity-50">設定を再読み込みして再起動</button>
                                   </>
                                 )}

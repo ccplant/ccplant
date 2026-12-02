@@ -647,7 +647,7 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 		}
 	}
 
-	contextTemplate, err := c.resolveContextTemplate(ctx, &startReq)
+	contextTemplate, err := c.resolveStartWorkspace(ctx, &startReq, dryRun)
 	if err != nil {
 		return err
 	}
@@ -766,6 +766,9 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 		}
 		sort.Strings(redactions)
 		effects := []map[string]interface{}{{"kind": "persist_configuration", "would_execute": true}, {"kind": "create_session", "would_execute": true}}
+		if startReq.SrcSessionID != "" {
+			effects = append([]map[string]interface{}{{"kind": "create_workspace_snapshot", "would_execute": true}}, effects...)
+		}
 		if preview.Placement.Transport == repositories.SessionRouteTransportDirectRuntime {
 			effects = append(effects, map[string]interface{}{"kind": "enqueue_allocation", "would_execute": true}, map[string]interface{}{"kind": "save_session_route", "would_execute": true})
 		}

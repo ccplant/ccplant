@@ -435,6 +435,134 @@ func (c *SessionController) resolveContextTemplate(ctx echo.Context, req *entiti
 	return template, nil
 }
 
+// resolveStartWorkspace accepts either an existing workspace or a live source
+// session. A live source is checkpointed into a new immutable workspace without
+// changing or retiring the source session, then follows the normal workspace
+// restore path.
+func (c *SessionController) resolveStartWorkspace(ctx echo.Context, req *entities.StartRequest, dryRun bool) (*entities.SessionContextTemplate, error) {
+	if strings.TrimSpace(req.SrcSessionID) == "" {
+		return c.resolveContextTemplate(ctx, req)
+	}
+	req.SrcSessionID = strings.TrimSpace(req.SrcSessionID)
+	if req.WorkspaceID != "" || req.ContextTemplateID != "" {
+		return nil, echo.NewHTTPError(http.StatusBadRequest, "src_session_id and workspace_id are mutually exclusive")
+	}
+	if req.Params != nil && req.Params.ResumeFrom != "" {
+		return nil, echo.NewHTTPError(http.StatusBadRequest, "src_session_id and resume_from are mutually exclusive")
+	}
+
+	template, err := c.snapshotSourceSessionAsWorkspace(ctx, req.SrcSessionID, req.Scope, req.TeamID, !dryRun)
+	if err != nil {
+		return nil, err
+	}
+	req.WorkspaceID = template.ID
+	if dryRun {
+		applyContextTemplateLaunch(req, template)
+		if req.Params == nil {
+			req.Params = &entities.SessionParams{}
+		}
+		req.Params.ResumeFrom = template.SnapshotID
+		return template, nil
+	}
+	return c.resolveContextTemplate(ctx, req)
+}
+
+func (c *SessionController) snapshotSourceSessionAsWorkspace(ctx echo.Context, sessionID string, targetScope entities.ResourceScope, targetTeamID string, persist bool) (*entities.SessionContextTemplate, error) {
+	if c.contextTemplateRepo == nil {
+		return nil, echo.NewHTTPError(http.StatusNotImplemented, "workspaces are unavailable")
+	}
+	session := c.getSessionManager().GetSession(sessionID)
+	var remoteRoute *repositories.SessionRoute
+	if c.sessionRouteRepo != nil {
+		remoteRoute, _ = c.sessionRouteRepo.Get(ctx.Request().Context(), sessionID)
+	}
+	if session == nil && remoteRoute == nil {
+		return nil, echo.NewHTTPError(http.StatusNotFound, "source session not found")
+	}
+
+	ownerUserID, scope, teamID, status := "", entities.ScopeUser, "", ""
+	if session != nil {
+		ownerUserID, scope, teamID, status = session.UserID(), session.Scope(), session.TeamID(), session.Status()
+	} else {
+		ownerUserID, scope, teamID, status = remoteRoute.UserID, entities.ResourceScope(remoteRoute.Scope), remoteRoute.TeamID, remoteRoute.Status
+	}
+	authz := auth.GetAuthorizationContext(ctx)
+	if authz == nil || !authz.CanAccessResource(ownerUserID, string(scope), teamID) {
+		return nil, echo.NewHTTPError(http.StatusForbidden, "source session access denied")
+	}
+	if targetScope != scope || targetTeamID != teamID {
+		return nil, echo.NewHTTPError(http.StatusBadRequest, "session scope must match source session scope")
+	}
+	if status == "running" {
+		return nil, echo.NewHTTPError(http.StatusConflict, "source session is busy")
+	}
+
+	snapshotManager, remoteSnapshot := c.getSessionManager().(repositories.SessionContextSnapshotManager)
+	tunneledSnapshot := remoteRoute != nil && remoteRoute.ManagerID != "" && remoteRoute.RemoteSessionID != "" && c.esmControlTunnel != nil && c.esmControlTunnel.IsConnected(ctx.Request().Context(), remoteRoute.ManagerID)
+	checkpointer, localSnapshot := c.getSessionManager().(repositories.SessionCheckpointer)
+	if !tunneledSnapshot && !remoteSnapshot && (!localSnapshot || c.sessionStateStore == nil) {
+		return nil, echo.NewHTTPError(http.StatusUnprocessableEntity, "workspace_unsupported")
+	}
+
+	templateID := "<generated-at-apply>"
+	if persist {
+		templateID = "tpl_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	}
+	agentType, sessionProfileID, tags := c.templateLaunchContext(ctx.Request().Context(), sessionID, session, remoteRoute)
+	template := &entities.SessionContextTemplate{
+		ID: templateID, SourceSessionID: sessionID, SnapshotID: templateID,
+		Name: "Session " + sessionID, OwnerUserID: ownerUserID, Scope: scope,
+		TeamID: teamID, AgentType: agentType, SessionProfileID: sessionProfileID,
+		Tags: tags, Status: entities.SessionContextTemplatePreparing, CreatedAt: time.Now().UTC(),
+	}
+	if !persist {
+		template.Status = entities.SessionContextTemplateReady
+		return template, nil
+	}
+	if err := c.contextTemplateRepo.Create(ctx.Request().Context(), template); err != nil {
+		return nil, echo.NewHTTPError(http.StatusConflict, "failed to reserve workspace")
+	}
+	rollback := true
+	defer func() {
+		if rollback {
+			_ = c.contextTemplateRepo.Delete(context.Background(), templateID)
+		}
+	}()
+
+	if tunneledSnapshot {
+		if err := c.manageTunneledContextSnapshot(ctx.Request().Context(), remoteRoute, templateID, http.MethodPost); err != nil {
+			return nil, echo.NewHTTPError(http.StatusServiceUnavailable, "failed to preserve workspace snapshot").SetInternal(err)
+		}
+	} else if remoteSnapshot {
+		if err := snapshotManager.CreateSessionContextSnapshot(ctx.Request().Context(), sessionID, templateID); err != nil {
+			return nil, echo.NewHTTPError(http.StatusServiceUnavailable, "failed to preserve workspace snapshot").SetInternal(err)
+		}
+	} else {
+		if err := checkpointer.CheckpointSessionState(ctx.Request().Context(), sessionID); err != nil {
+			return nil, echo.NewHTTPError(http.StatusServiceUnavailable, "failed to checkpoint source session").SetInternal(err)
+		}
+		snapshot, err := c.sessionStateStore.Load(ctx.Request().Context(), sessionID)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, echo.NewHTTPError(http.StatusConflict, "snapshot_unavailable")
+		}
+		if err != nil {
+			return nil, echo.NewHTTPError(http.StatusUnprocessableEntity, "workspace_not_portable").SetInternal(err)
+		}
+		defer func() { _ = snapshot.Close() }()
+		if err := c.sessionStateStore.Save(ctx.Request().Context(), templateID, snapshot); err != nil {
+			return nil, echo.NewHTTPError(http.StatusServiceUnavailable, "failed to preserve workspace snapshot").SetInternal(err)
+		}
+	}
+
+	template.Status = entities.SessionContextTemplateReady
+	if err := c.contextTemplateRepo.Update(ctx.Request().Context(), template); err != nil {
+		rollback = false
+		return nil, echo.NewHTTPError(http.StatusInternalServerError, "workspace created but finalization is pending").SetInternal(err)
+	}
+	rollback = false
+	return template, nil
+}
+
 func (c *SessionController) templateLaunchContext(ctx context.Context, sessionID string, session entities.Session, route *repositories.SessionRoute) (string, string, map[string]string) {
 	tags := map[string]string{}
 	if session != nil {

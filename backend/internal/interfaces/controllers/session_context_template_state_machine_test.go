@@ -5,9 +5,11 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
+	"github.com/labstack/echo/v4"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 )
@@ -122,5 +124,28 @@ func TestRecoverPendingContextTemplateRejectsAmbiguousReservation(t *testing.T) 
 	controller := &SessionController{contextTemplateRepo: repo, sessionRouteRepo: &contextTemplateRouteRepo{}}
 	if recovered, err := controller.recoverPendingContextTemplate(context.Background(), "session-one", &repositories.SessionRoute{SessionID: "session-one", UserID: "alice"}); err == nil || recovered != nil {
 		t.Fatalf("recovered=%+v err=%v", recovered, err)
+	}
+}
+
+func TestResolveStartWorkspaceRejectsConflictingSources(t *testing.T) {
+	controller := &SessionController{}
+	ctx := echo.New().NewContext(httptest.NewRequest(http.MethodPost, "/start", nil), httptest.NewRecorder())
+
+	tests := []struct {
+		name string
+		req  entities.StartRequest
+	}{
+		{name: "workspace", req: entities.StartRequest{SrcSessionID: "source", WorkspaceID: "workspace"}},
+		{name: "legacy workspace", req: entities.StartRequest{SrcSessionID: "source", ContextTemplateID: "workspace"}},
+		{name: "resume", req: entities.StartRequest{SrcSessionID: "source", Params: &entities.SessionParams{ResumeFrom: "snapshot"}}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := controller.resolveStartWorkspace(ctx, &test.req, false)
+			httpErr, ok := err.(*echo.HTTPError)
+			if !ok || httpErr.Code != http.StatusBadRequest {
+				t.Fatalf("error=%v, want HTTP 400", err)
+			}
+		})
 	}
 }

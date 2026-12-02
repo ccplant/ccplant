@@ -1,7 +1,7 @@
 'use client'
 
-import { useState, useEffect, useMemo } from 'react'
-import { useRouter } from 'next/navigation'
+import { Suspense, useState, useEffect, useMemo } from 'react'
+import { useRouter, useSearchParams } from 'next/navigation'
 import { createAgentAPIClient } from '../../../lib/api'
 import type { AgentAPIProxyClient } from '../../../lib/agentapi-proxy-client'
 import { InitialMessageCache } from '../../../utils/initialMessageCache'
@@ -69,9 +69,11 @@ function buildRepositoryTags(
   return tags
 }
 
-export default function NewSessionPage() {
+function NewSessionPageContent() {
   const { selectedTeam } = useTeamScope()
   const router = useRouter()
+  const searchParams = useSearchParams()
+  const sourceSessionId = searchParams.get('src_session_id')?.trim() || ''
   const [initialMessage, setInitialMessage] = useState('')
   const [freeFormRepository, setFreeFormRepository] = useState('')
   const [checkoutTarget, setCheckoutTarget] = useState<CheckoutTarget>('')
@@ -273,6 +275,7 @@ export default function NewSessionPage() {
         },
         tags: Object.keys(tags).length > 0 ? tags : undefined,
         params,
+        ...(sourceSessionId ? { src_session_id: sourceSessionId } : {}),
         ...(sessionProfileId ? { session_profile_id: sessionProfileId } : {}),
         ...scopeParams
       })
@@ -466,6 +469,14 @@ export default function NewSessionPage() {
 
           {/* フォーム */}
           <form onSubmit={handleSubmit} className="p-6 space-y-6">
+            {sourceSessionId && (
+              <div className="rounded-lg border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-900 dark:border-blue-800 dark:bg-blue-950/40 dark:text-blue-100" role="status">
+                <p className="font-medium">このセッションの会話と作業状態を引き継ぎます</p>
+                <p className="mt-1 text-xs text-blue-700 dark:text-blue-300">
+                  複製元: {sourceSessionId}。元のセッションは終了せず、そのまま残ります。
+                </p>
+              </div>
+            )}
             {/* 初期メッセージ */}
             <div className="relative">
               <label htmlFor="initialMessage" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
@@ -1204,5 +1215,13 @@ export default function NewSessionPage() {
         />
       )}
     </main>
+  )
+}
+
+export default function NewSessionPage() {
+  return (
+    <Suspense>
+      <NewSessionPageContent />
+    </Suspense>
   )
 }

@@ -195,6 +195,9 @@ type UpdateSessionAnnotationsRequest struct {
 
 // StartRequest represents the request body for starting a new agentapi server
 type StartRequest struct {
+	// SrcSessionID snapshots a live session and restores that snapshot into the
+	// new session. The source session remains active and is not retired.
+	SrcSessionID string `json:"src_session_id,omitempty"`
 	// WorkspaceID restores a saved workspace into the new session.
 	WorkspaceID string `json:"workspace_id,omitempty"`
 	// ContextTemplateID restores an immutable context template into the new session.

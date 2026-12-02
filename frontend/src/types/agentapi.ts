@@ -231,6 +231,7 @@ export interface DockerConfig {
 
 export interface CreateSessionRequest {
   user_id: string;
+  src_session_id?: string;
   workspace_id?: string;
   /** @deprecated Use workspace_id. */
   context_template_id?: string;
