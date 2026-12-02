@@ -505,3 +505,10 @@ scenarios:
     tag: "@session-progress-state-machine"
     timeout: 2m
     capabilities: [chromium]
+  - id: frontend.session.source-clone-ui
+    category: session
+    description: active session のメニューから複製元を保持した新規sessionを開始し、src_session_idが送信されることをブラウザUIで検証する
+    kind: playwright
+    tag: "@session-source-clone-ui"
+    timeout: 2m
+    capabilities: [chromium]

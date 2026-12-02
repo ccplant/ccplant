@@ -126,6 +126,8 @@ CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成�
 
 `api.session.source-clone` はKubernetes Session Manager上の実ACPセッションを `src_session_id` に指定して新しいsessionを起動し、自動作成されたworkspaceから会話履歴が復元されることと、source sessionが削除・template化されず稼働状態と会話を維持することを確認します。previewでは `E2E_PARAM_POOL` にPR専用の永続化対応pool、`E2E_PARAM_LIVE_SESSION=true` を指定してください。`E2E_PARAM_AGENT_TYPE` の既定値は `codex-acp` です。課金されるチャットを1回送信し、source session、clone session、workspaceは成功・失敗にかかわらず削除を試みます。
 
+`frontend.session.source-clone-ui` は active session の操作メニューから「このセッションから新しく開始」を選び、複製元を残す案内が表示され、開始リクエストへ `src_session_id` が設定されることをブラウザUIで確認します。API応答はブラウザ内で固定し、実sessionは作成しません。復元処理とsource保持のlive確認は `api.session.source-clone` が担当します。
+
 `api.auth.attempt-state-machine` は `E2E_PARAM_MANAGER_ID` で指定した PR 専用 Kubernetes Session Manager で Codex と Antigravity の認証 worker を起動し、challenge、同一資格情報に対する競合開始の拒否、キャンセル、別 ID での再試行、旧試行を再キャンセルしても新試行が維持されることを確認します。対象 API には worker から到達可能な callback base URL が必要です。テストは外部プロバイダーにログインせず、作成した試行は失敗時もキャンセルします。preview のストアに残る終端試行レコードは環境の後片付けで確認してください。
 
 `api.auth.token-state-machine` は personal API tokenを短い期限付きで作成し、期限前だけ認証できること、期限到達後は拒否されること、別tokenを明示revoke/deleteした後に反復しても再受理されないことを検証します。実sessionやSession Manager poolは使用せず、作成したtokenは成功・失敗時とも削除します。
