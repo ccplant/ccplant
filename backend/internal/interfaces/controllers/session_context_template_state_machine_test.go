@@ -26,7 +26,7 @@ func TestCheckpointTunneledRuntimeTargetsDirectRuntimeConnection(t *testing.T) {
 	tunnel := &contextTemplateTunnel{}
 	c := &SessionController{esmControlTunnel: tunnel}
 	route := &repositories.SessionRoute{ManagerID: "manager-1", SessionID: "public-1", RemoteSessionID: "runtime-1", Transport: repositories.SessionRouteTransportDirectRuntime}
-	if err := c.checkpointTunneledRuntimeSnapshot(context.Background(), route, "tpl_snapshot"); err != nil {
+	if err := c.manageTunneledContextSnapshot(context.Background(), route, "tpl_snapshot", http.MethodPost); err != nil {
 		t.Fatal(err)
 	}
 	if tunnel.managerID != "public-1" {
