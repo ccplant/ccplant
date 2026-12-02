@@ -270,8 +270,19 @@ func (r *KubernetesSessionRouteRepository) cacheRoute(route *portrepos.SessionRo
 	}
 	r.cacheMu.Lock()
 	r.cache[route.SessionID] = cachedSessionRoute{route: cloneSessionRoute(route), expiresAt: time.Now().Add(sessionRouteCacheTTL)}
-	r.listCache = nil
-	r.listUntil = time.Time{}
+	if r.listCache != nil && time.Now().Before(r.listUntil) {
+		updated := false
+		for i, cached := range r.listCache {
+			if cached.SessionID == route.SessionID {
+				r.listCache[i] = cloneSessionRoute(route)
+				updated = true
+				break
+			}
+		}
+		if !updated {
+			r.listCache = append(r.listCache, cloneSessionRoute(route))
+		}
+	}
 	r.cacheMu.Unlock()
 }
 
@@ -454,11 +465,12 @@ func filterAndCloneSessionRoutes(routes []*portrepos.SessionRoute, userID string
 
 // Delete removes the routing information for the given session ID
 func (r *KubernetesSessionRouteRepository) Delete(ctx context.Context, sessionID string) error {
-	defer r.invalidateRoute(sessionID)
 	err := r.client.CoreV1().Secrets(r.namespace).Delete(ctx, r.secretName(sessionID), metav1.DeleteOptions{})
 	if err != nil && !errors.IsNotFound(err) {
+		r.invalidateRoute(sessionID)
 		return fmt.Errorf("failed to delete session route secret: %w", err)
 	}
+	r.removeCachedRoute(sessionID)
 	return nil
 }
 
@@ -467,5 +479,19 @@ func (r *KubernetesSessionRouteRepository) invalidateRoute(sessionID string) {
 	delete(r.cache, sessionID)
 	r.listCache = nil
 	r.listUntil = time.Time{}
+	r.cacheMu.Unlock()
+}
+
+func (r *KubernetesSessionRouteRepository) removeCachedRoute(sessionID string) {
+	r.cacheMu.Lock()
+	delete(r.cache, sessionID)
+	if r.listCache != nil && time.Now().Before(r.listUntil) {
+		for i, route := range r.listCache {
+			if route.SessionID == sessionID {
+				r.listCache = append(r.listCache[:i], r.listCache[i+1:]...)
+				break
+			}
+		}
+	}
 	r.cacheMu.Unlock()
 }

@@ -214,7 +214,7 @@ func TestKubernetesSessionRouteRepositoryCachesListsAndFiltersCopies(t *testing.
 	}
 }
 
-func TestKubernetesSessionRouteRepositoryInvalidatesListCacheOnWrite(t *testing.T) {
+func TestKubernetesSessionRouteRepositoryWritesThroughListCache(t *testing.T) {
 	client := fake.NewSimpleClientset()
 	repo := NewKubernetesSessionRouteRepository(client, "test")
 	ctx := context.Background()
@@ -231,6 +231,9 @@ func TestKubernetesSessionRouteRepositoryInvalidatesListCacheOnWrite(t *testing.
 	if len(routes) != 1 || routes[0].SessionID != "session-a" {
 		t.Fatalf("List() after Save = %#v", routes)
 	}
+	if got := len(client.Actions()); got != 2 {
+		t.Fatalf("Kubernetes calls after cached Save/List = %d, want 2", got)
+	}
 	if err := repo.Delete(ctx, "session-a"); err != nil {
 		t.Fatal(err)
 	}
@@ -240,6 +243,9 @@ func TestKubernetesSessionRouteRepositoryInvalidatesListCacheOnWrite(t *testing.
 	}
 	if len(routes) != 0 {
 		t.Fatalf("List() after Delete = %#v", routes)
+	}
+	if got := len(client.Actions()); got != 3 {
+		t.Fatalf("Kubernetes calls after cached Delete/List = %d, want 3", got)
 	}
 }
 

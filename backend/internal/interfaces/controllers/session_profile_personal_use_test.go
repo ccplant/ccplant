@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 
 	"github.com/labstack/echo/v4"
@@ -17,6 +18,7 @@ import (
 type personalUseProfileRepo struct {
 	profiles []*entities.SessionProfile
 	filters  []repositories.SessionProfileFilter
+	mu       sync.Mutex
 }
 
 type personalUseSettingsRepo struct{ settings *entities.Settings }
@@ -41,7 +43,9 @@ func (r *personalUseProfileRepo) Get(_ context.Context, id string) (*entities.Se
 	return nil, entities.ErrSessionProfileNotFound{ID: id}
 }
 func (r *personalUseProfileRepo) List(_ context.Context, filter repositories.SessionProfileFilter) ([]*entities.SessionProfile, error) {
+	r.mu.Lock()
 	r.filters = append(r.filters, filter)
+	r.mu.Unlock()
 	result := make([]*entities.SessionProfile, 0)
 	for _, profile := range r.profiles {
 		if filter.Scope != "" && profile.Scope() != filter.Scope {
