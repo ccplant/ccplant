@@ -1243,12 +1243,40 @@ func (c *SessionController) searchSessions(ctx echo.Context) error {
 		filter.UserID = userID
 	}
 
-	// Get sessions from session manager. Some implementations perform informer
-	// initialization or Kubernetes fallback reads here, so keep this separate
-	// from the in-memory authorization and response-building work below.
-	sessions, _ := telemetry.Operation(ctx.Request().Context(), "controllers.SessionController.SearchSessions.ListLocalSessions", func(context.Context) ([]entities.Session, error) {
-		return c.getSessionManager().ListSessions(filter), nil
+	// Local sessions and durable routes are independent inventories. Fetch them
+	// together so a slow Kubernetes fallback does not add to route-store latency.
+	var sessions []entities.Session
+	var routes []*repositories.SessionRoute
+	var routeErr error
+	group, groupCtx := errgroup.WithContext(ctx.Request().Context())
+	group.Go(func() error {
+		sessions, _ = telemetry.Operation(groupCtx, "controllers.SessionController.SearchSessions.ListLocalSessions", func(context.Context) ([]entities.Session, error) {
+			return c.getSessionManager().ListSessions(filter), nil
+		})
+		return nil
 	})
+	if c.sessionRouteRepo != nil {
+		group.Go(func() error {
+			routes, routeErr = telemetry.Operation(groupCtx, "controllers.SessionController.SearchSessions.ListRoutes", func(routeCtx context.Context) ([]*repositories.SessionRoute, error) {
+				if scopeFilter == string(entities.ScopeTeam) {
+					if filtered, ok := c.sessionRouteRepo.(repositories.FilteredSessionRouteRepository); ok {
+						routeFilter := repositories.SessionRouteFilter{Scope: string(entities.ScopeTeam), TeamID: teamIDFilter}
+						if teamIDFilter == "" && !authzCtx.TeamScope.IsAdmin {
+							routeFilter.TeamIDs = userTeamIDs
+						}
+						return filtered.ListFiltered(routeCtx, routeFilter)
+					}
+					return c.sessionRouteRepo.List(routeCtx, "")
+				}
+				if filtered, ok := c.sessionRouteRepo.(repositories.FilteredSessionRouteRepository); ok {
+					return filtered.ListFiltered(routeCtx, repositories.SessionRouteFilter{UserID: userID, Scope: string(entities.ScopeUser)})
+				}
+				return c.sessionRouteRepo.List(routeCtx, userID)
+			})
+			return nil
+		})
+	}
+	_ = group.Wait()
 	telemetry.SetAttributes(ctx.Request().Context(), telemetry.Int64("search.local_session_count", int64(len(sessions))))
 
 	// Filter by user authorization using authorization context
@@ -1287,48 +1315,38 @@ func (c *SessionController) searchSessions(ctx echo.Context) error {
 	// Load ESM routes before building the response so the allocated session IDs
 	// can be removed from the local list. Only the parent proxy's SessionID is
 	// public; RemoteSessionID is an implementation detail used for routing.
-	var routes []*repositories.SessionRoute
 	allocatedSessions := make(map[string]entities.Session)
 	if c.sessionRouteRepo != nil {
-		var err error
-		// Team-scoped routes may be owned by another team member (for example,
-		// sessions launched by a team webhook). Do not owner-filter those routes;
-		// the authorization checks below decide visibility. Personal routes remain
-		// owner-filtered at the repository boundary.
-		routes, err = telemetry.Operation(ctx.Request().Context(), "controllers.SessionController.SearchSessions.ListRoutes", func(routeCtx context.Context) ([]*repositories.SessionRoute, error) {
-			if scopeFilter == string(entities.ScopeTeam) {
-				if filtered, ok := c.sessionRouteRepo.(repositories.FilteredSessionRouteRepository); ok {
-					routeFilter := repositories.SessionRouteFilter{Scope: string(entities.ScopeTeam), TeamID: teamIDFilter}
-					if teamIDFilter == "" && !authzCtx.TeamScope.IsAdmin {
-						routeFilter.TeamIDs = userTeamIDs
-					}
-					return filtered.ListFiltered(routeCtx, routeFilter)
-				}
-				return c.sessionRouteRepo.List(routeCtx, "")
-			}
-			if filtered, ok := c.sessionRouteRepo.(repositories.FilteredSessionRouteRepository); ok {
-				return filtered.ListFiltered(routeCtx, repositories.SessionRouteFilter{
-					UserID: userID, Scope: string(entities.ScopeUser),
-				})
-			}
-			return c.sessionRouteRepo.List(routeCtx, userID)
-		})
-		if err != nil {
-			log.Printf("[SEARCH] Failed to list session routes: %v", err)
+		if routeErr != nil {
+			log.Printf("[SEARCH] Failed to list session routes: %v", routeErr)
 			routes = nil
 		} else {
 			telemetry.SetAttributes(ctx.Request().Context(), telemetry.Int64("search.route_count", int64(len(routes))))
 			telemetry.OperationVoid(ctx.Request().Context(), "controllers.SessionController.SearchSessions.ReconcileRoutes", func(reconcileCtx context.Context) {
 				matchingSessions = excludeTemplatedSessions(matchingSessions, routes)
+				removed := make([]bool, len(routes))
+				reconcileGroup, reconcileCtx := errgroup.WithContext(reconcileCtx)
+				reconcileGroup.SetLimit(8)
+				for i, route := range routes {
+					if route.Status == "templated" || route.DeletionRequestID == "" {
+						continue
+					}
+					i, route := i, route
+					reconcileGroup.Go(func() error {
+						removed[i] = c.reconcileQueuedDeletion(reconcileCtx, route)
+						return nil
+					})
+				}
+				_ = reconcileGroup.Wait()
 				activeRoutes := routes[:0]
-				for _, route := range routes {
+				for i, route := range routes {
 					// A templated session is retained as a tombstone so direct access can
 					// explain where it went, but it is no longer a usable session and must
 					// not appear in session listings.
 					if route.Status == "templated" {
 						continue
 					}
-					if c.reconcileQueuedDeletion(reconcileCtx, route) {
+					if removed[i] {
 						continue
 					}
 					activeRoutes = append(activeRoutes, route)

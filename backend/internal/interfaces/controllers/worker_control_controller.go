@@ -14,6 +14,7 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	sessionuc "github.com/takutakahashi/agentapi-proxy/internal/usecases/session"
 	"github.com/takutakahashi/agentapi-proxy/pkg/executiontoken"
+	"golang.org/x/sync/errgroup"
 )
 
 // WorkerControlController is the deliberately small API surface available to
@@ -349,28 +350,34 @@ func (wc *WorkerControlController) ListSessions(c echo.Context) error {
 		}
 	}
 	var sessions []entities.Session
-	var err error
-	if lister, ok := wc.manager.(workerSessionLister); ok {
-		sessions, err = lister.ListSessionsContext(c.Request().Context(), filter)
-	} else {
-		sessions = wc.manager.ListSessions(filter)
+	var routes []*repositories.SessionRoute
+	group, groupCtx := errgroup.WithContext(c.Request().Context())
+	group.Go(func() error {
+		var err error
+		if lister, ok := wc.manager.(workerSessionLister); ok {
+			sessions, err = lister.ListSessionsContext(groupCtx, filter)
+		} else {
+			sessions = wc.manager.ListSessions(filter)
+		}
+		return err
+	})
+	if wc.routes != nil {
+		group.Go(func() error {
+			var err error
+			if filtered, ok := wc.routes.(repositories.FilteredSessionRouteRepository); ok {
+				routes, err = filtered.ListFiltered(groupCtx, repositories.SessionRouteFilter{
+					UserID: filter.UserID, Scope: string(filter.Scope), TeamID: filter.TeamID, Tags: filter.Tags,
+				})
+			} else {
+				routes, err = wc.routes.List(groupCtx, filter.UserID)
+			}
+			return err
+		})
 	}
-	if err != nil {
+	if err := group.Wait(); err != nil {
 		return c.JSON(http.StatusBadGateway, map[string]string{"error": err.Error()})
 	}
 	if wc.routes != nil {
-		var routes []*repositories.SessionRoute
-		var routeErr error
-		if filtered, ok := wc.routes.(repositories.FilteredSessionRouteRepository); ok {
-			routes, routeErr = filtered.ListFiltered(c.Request().Context(), repositories.SessionRouteFilter{
-				UserID: filter.UserID, Scope: string(filter.Scope), TeamID: filter.TeamID, Tags: filter.Tags,
-			})
-		} else {
-			routes, routeErr = wc.routes.List(c.Request().Context(), filter.UserID)
-		}
-		if routeErr != nil {
-			return c.JSON(http.StatusBadGateway, map[string]string{"error": routeErr.Error()})
-		}
 		byID := make(map[string]entities.Session, len(sessions))
 		for _, session := range sessions {
 			byID[session.ID()] = session
