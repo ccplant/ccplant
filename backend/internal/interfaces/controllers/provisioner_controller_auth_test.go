@@ -148,6 +148,39 @@ func TestSaveTemplateSnapshotAuthenticatesRuntimeAndStoresByTemplateID(t *testin
 	}
 }
 
+type recordingTemplateSnapshotSaver struct {
+	runtimeID, snapshotID, body string
+}
+
+func (s *recordingTemplateSnapshotSaver) SaveTemplateSnapshot(_ context.Context, runtimeID, snapshotID string, _ http.Header, body io.Reader) error {
+	raw, _ := io.ReadAll(body)
+	s.runtimeID, s.snapshotID, s.body = runtimeID, snapshotID, string(raw)
+	return nil
+}
+
+func TestSaveTemplateSnapshotUsesConfiguredParentSaver(t *testing.T) {
+	store := &recordingSessionStateStore{}
+	saver := &recordingTemplateSnapshotSaver{}
+	controller := NewProvisionerController(routedProvisionerManagerStub{}, nil, nil, nil, store).WithTemplateSnapshotSaver(saver)
+	e := echo.New()
+	req := httptest.NewRequest(http.MethodPut, "/internal/session-state/session-a?snapshot_id=tpl_snapshot_1", strings.NewReader("state"))
+	req.Header.Set(echo.HeaderAuthorization, "Bearer session-a-token")
+	rec := httptest.NewRecorder()
+	ctx := e.NewContext(req, rec)
+	ctx.SetParamNames("sessionId")
+	ctx.SetParamValues("session-a")
+
+	if err := controller.SaveSessionState(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Code != http.StatusNoContent || saver.runtimeID != "session-a" || saver.snapshotID != "tpl_snapshot_1" || saver.body != "state" {
+		t.Fatalf("status=%d saver=%+v", rec.Code, saver)
+	}
+	if store.savedID != "" {
+		t.Fatalf("local store unexpectedly used for %q", store.savedID)
+	}
+}
+
 func TestSaveTemplateSnapshotRejectsInvalidTarget(t *testing.T) {
 	store := &recordingSessionStateStore{}
 	controller := NewProvisionerController(routedProvisionerManagerStub{}, nil, nil, nil, store)

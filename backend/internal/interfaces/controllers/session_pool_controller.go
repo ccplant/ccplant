@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"log"
 	"net/http"
 	"sort"
@@ -21,6 +22,7 @@ import (
 	sessionallocation "github.com/takutakahashi/agentapi-proxy/internal/core/sessionallocation"
 	core "github.com/takutakahashi/agentapi-proxy/internal/core/sessionrunner"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/services"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
@@ -41,9 +43,50 @@ type SessionPoolController struct {
 	now           func() time.Time
 	managerTunnel ESMControlTunnel
 	managedFiles  managedFileSnapshotStore
+	stateStore    services.SessionStateStore
 	statusEvents  routeStatusPublisher
 	managerAuthMu sync.RWMutex
 	managerAuth   map[string]cachedManagerCredential
+}
+
+func (c *SessionPoolController) WithSessionStateStore(store services.SessionStateStore) *SessionPoolController {
+	c.stateStore = store
+	return c
+}
+
+func (c *SessionPoolController) SaveManagerTemplateSnapshot(ctx echo.Context) error {
+	manager, err := c.authenticateManager(ctx)
+	if err != nil {
+		return err
+	}
+	snapshotID := strings.TrimSpace(ctx.Param("snapshotId"))
+	if !validTemplateSnapshotID(snapshotID) {
+		return echo.NewHTTPError(http.StatusBadRequest, "invalid template snapshot ID")
+	}
+	if c.stateStore == nil {
+		return echo.NewHTTPError(http.StatusServiceUnavailable, "session persistence is disabled")
+	}
+	routes, err := c.routes.List(ctx.Request().Context(), "")
+	if err != nil {
+		return sessionRunnerStoreError(err)
+	}
+	runtimeID := ctx.Param("sessionId")
+	authorized := false
+	for _, route := range routes {
+		if route != nil && route.ManagerID == manager.ID && route.RemoteSessionID == runtimeID {
+			authorized = true
+			break
+		}
+	}
+	if !authorized {
+		return echo.NewHTTPError(http.StatusNotFound, "session route not found")
+	}
+	body := http.MaxBytesReader(ctx.Response(), ctx.Request().Body, maxSessionStateBytes)
+	if err := c.stateStore.Save(ctx.Request().Context(), snapshotID, io.LimitReader(body, maxSessionStateBytes)); err != nil {
+		log.Printf("[SESSION_STATE] Manager template snapshot upload failed: %v", err)
+		return echo.NewHTTPError(http.StatusServiceUnavailable, "session persistence backend is unavailable")
+	}
+	return ctx.NoContent(http.StatusNoContent)
 }
 
 type cachedManagerCredential struct {
