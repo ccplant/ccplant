@@ -70,9 +70,10 @@ func TestSessionManagerInstallValuesFlag(t *testing.T) {
 	t.Parallel()
 	command := newSessionManagerInstallCommand()
 
-	flag := command.Flags().Lookup("values")
+	flag := command.Flags().Lookup("file")
 	require.NotNil(t, flag)
 	require.Equal(t, "f", flag.Shorthand)
+	require.Empty(t, command.Flags().Lookup("values").Shorthand)
 }
 
 func TestEnsureSessionServiceAccount(t *testing.T) {

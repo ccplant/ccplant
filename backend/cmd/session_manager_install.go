@@ -27,6 +27,7 @@ import (
 )
 
 type sessionManagerInstallOptions struct {
+	manifest                                                       string
 	targetType, upstream, registrationToken, registrationTokenFile string
 	apiKeyEnv, apiKeyFile, scope, teamID                           string
 	namespace, release, chart, version, pool, name, instanceID     string
@@ -41,6 +42,7 @@ type sessionManagerInstallOptions struct {
 	createNamespace, wait                                          bool
 	persistence                                                    bool
 	timeout                                                        string
+	valueOverrides                                                 map[string]any
 }
 
 type installedManagerCredentials struct {
@@ -53,11 +55,18 @@ func newSessionManagerInstallCommand() *cobra.Command {
 		Use:   "install",
 		Short: "Install and enroll a session manager",
 		Args:  cobra.NoArgs,
+		PreRunE: func(cmd *cobra.Command, _ []string) error {
+			if opts.manifest == "" {
+				return nil
+			}
+			return loadSessionManagerInstallManifest(opts.manifest, cmd.Flags(), &opts)
+		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return runSessionManagerInstall(cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr(), opts, execInstallCommandRunner{})
 		},
 	}
 	flags := command.Flags()
+	flags.StringVarP(&opts.manifest, "file", "f", "", "SessionManager manifest file")
 	flags.StringVar(&opts.targetType, "type", "kubernetes", "installation type (kubernetes)")
 	flags.StringVar(&opts.upstream, "upstream", "", "parent API base URL (for example https://dev.ccplant.com/api/v1)")
 	flags.StringVar(&opts.registrationToken, "registration-token", "", "one-time registration token (initial install only)")
@@ -70,7 +79,7 @@ func newSessionManagerInstallCommand() *cobra.Command {
 	flags.StringVar(&opts.release, "release", "session-manager", "Helm release name")
 	flags.StringVar(&opts.chart, "chart", "oci://ghcr.io/ccplant/charts/session-manager", "session-manager Helm chart")
 	flags.StringVar(&opts.version, "version", "", "Helm chart version (defaults to the ccplant CLI version)")
-	flags.StringArrayVarP(&opts.valuesFiles, "values", "f", nil, "additional Helm values file (can be specified multiple times)")
+	flags.StringArrayVar(&opts.valuesFiles, "values", nil, "additional Helm values file (can be specified multiple times)")
 	flags.StringVar(&opts.pool, "pool", "default", "logical pool supplied by this manager")
 	flags.StringVar(&opts.name, "name", "", "manager display name")
 	flags.StringVar(&opts.instanceID, "instance-id", "", "stable manager instance ID")
@@ -93,11 +102,13 @@ func newSessionManagerInstallCommand() *cobra.Command {
 	flags.BoolVar(&opts.createNamespace, "create-namespace", true, "create the namespace if missing")
 	flags.BoolVar(&opts.wait, "wait", true, "wait for Helm resources to become ready")
 	flags.StringVar(&opts.timeout, "timeout", "10m", "Helm operation timeout")
-	_ = command.MarkFlagRequired("upstream")
 	return command
 }
 
 func runSessionManagerInstall(ctx context.Context, stdout, stderr io.Writer, opts sessionManagerInstallOptions, runner installCommandRunner) error {
+	if strings.TrimSpace(opts.upstream) == "" {
+		return errors.New("--upstream or spec.upstream in the -f manifest is required")
+	}
 	if opts.targetType != "kubernetes" {
 		return fmt.Errorf("unsupported session manager type %q", opts.targetType)
 	}
@@ -180,7 +191,7 @@ func runSessionManagerInstall(ctx context.Context, stdout, stderr io.Writer, opt
 		return err
 	}
 
-	values := sessionManagerInstallValues(opts, credentials, legacyLeaseMigration)
+	values := mergeSessionManagerValues(opts.valueOverrides, sessionManagerInstallValues(opts, credentials, legacyLeaseMigration))
 	data, err := yaml.Marshal(values)
 	if err != nil {
 		return err
@@ -212,6 +223,26 @@ func runSessionManagerInstall(ctx context.Context, stdout, stderr io.Writer, opt
 		return err
 	}
 	return nil
+}
+
+// mergeSessionManagerValues overlays installer-owned values onto user overrides.
+// Nested maps are merged so valueOverrides can customize chart settings without
+// replacing sibling installer-managed connection settings.
+func mergeSessionManagerValues(overrides, managed map[string]any) map[string]any {
+	result := make(map[string]any, len(overrides)+len(managed))
+	for key, value := range overrides {
+		result[key] = value
+	}
+	for key, value := range managed {
+		managedMap, managedOK := value.(map[string]any)
+		existingMap, existingOK := result[key].(map[string]any)
+		if managedOK && existingOK {
+			result[key] = mergeSessionManagerValues(existingMap, managedMap)
+			continue
+		}
+		result[key] = value
+	}
+	return result
 }
 
 func ensureSessionServiceAccount(ctx context.Context, client kubernetes.Interface, namespace, name string) error {
