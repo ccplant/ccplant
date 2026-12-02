@@ -75,6 +75,54 @@ func TestResourceTransferStateMachine(t *testing.T) {
 		t.Fatalf("unexpected committed transition: %+v", committed)
 	}
 	assertWebhookOwnershipAndSecretHidden(t, c, webhookPath, "team", user.Teams[0], writeOnlySecret)
+
+	profileName := apitest.UniqueName()
+	var profile struct {
+		ID string `json:"id"`
+	}
+	request(t, c, http.MethodPost, "/session-profiles", map[string]any{
+		"name": profileName, "scope": "user", "is_default": false, "config": map[string]any{},
+	}, &profile, http.StatusCreated)
+	if profile.ID == "" {
+		t.Fatal("create profile response omitted id")
+	}
+	profilePath := "/session-profiles/" + url.PathEscape(profile.ID)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		if err := c.Do(ctx, http.MethodDelete, profilePath, nil, nil, http.StatusNoContent, http.StatusNotFound); err != nil {
+			t.Errorf("delete transferred profile: %v", err)
+		}
+	})
+
+	unauthorized := map[string]any{
+		"resource_type": "session_profile", "resource_id": profile.ID,
+		"target_scope": "team", "target_team_id": "e2e/unauthorized-" + apitest.UniqueName(),
+	}
+	request(t, c, http.MethodPost, "/resources/transfer", unauthorized, nil, http.StatusForbidden)
+	assertProfileOwnership(t, c, profilePath, "user", "")
+
+	profileTransfer := map[string]any{
+		"resource_type": "session_profile", "resource_id": profile.ID,
+		"target_scope": "team", "target_team_id": user.Teams[0], "dry_run": true,
+	}
+	request(t, c, http.MethodPost, "/resources/transfer", profileTransfer, &dry, http.StatusOK)
+	assertProfileOwnership(t, c, profilePath, "user", "")
+	profileTransfer["dry_run"] = false
+	request(t, c, http.MethodPost, "/resources/transfer", profileTransfer, &committed, http.StatusOK)
+	assertProfileOwnership(t, c, profilePath, "team", user.Teams[0])
+}
+
+func assertProfileOwnership(t *testing.T, c *apitest.Client, path, scope, teamID string) {
+	t.Helper()
+	var profile struct {
+		Scope  string `json:"scope"`
+		TeamID string `json:"team_id"`
+	}
+	request(t, c, http.MethodGet, path, nil, &profile, http.StatusOK)
+	if profile.Scope != scope || profile.TeamID != teamID {
+		t.Fatalf("profile ownership=(%s,%s), want=(%s,%s)", profile.Scope, profile.TeamID, scope, teamID)
+	}
 }
 
 func assertWebhookOwnershipAndSecretHidden(t *testing.T, c *apitest.Client, path, scope, teamID, secret string) {

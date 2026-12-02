@@ -614,10 +614,18 @@ func (r *KubernetesSessionProfileRepository) saveProfile(ctx context.Context, pr
 			if getErr != nil {
 				return fmt.Errorf("failed to get existing secret: %w", getErr)
 			}
+			ownershipChanged := sessionProfileOwnershipChanged(existing, secret)
 			existing.Data = secret.Data
 			existing.Labels = secret.Labels
 			existing.Annotations = secret.Annotations
-			_, err = r.client.CoreV1().Secrets(r.namespace).Update(ctx, existing, metav1.UpdateOptions{})
+			updateCtx := ctx
+			if ownershipChanged {
+				// The encrypted KV boundary requires ownership changes to be
+				// explicit. It will still authorize access to both the current
+				// and target owners, so this does not grant transfer privileges.
+				updateCtx = authzscope.WithOwnershipTransfer(ctx)
+			}
+			_, err = r.client.CoreV1().Secrets(r.namespace).Update(updateCtx, existing, metav1.UpdateOptions{})
 			if err != nil {
 				return fmt.Errorf("failed to update session profile secret: %w", err)
 			}
@@ -626,6 +634,19 @@ func (r *KubernetesSessionProfileRepository) saveProfile(ctx context.Context, pr
 		return fmt.Errorf("failed to create session profile secret: %w", err)
 	}
 	return nil
+}
+
+func sessionProfileOwnershipChanged(existing, replacement *corev1.Secret) bool {
+	for _, key := range []string{
+		LabelSessionProfileScope,
+		LabelSessionProfileUserID,
+		LabelSessionProfileTeamIDHash,
+	} {
+		if existing.Labels[key] != replacement.Labels[key] {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *KubernetesSessionProfileRepository) buildProfileSecret(ctx context.Context, profile *entities.SessionProfile) (*corev1.Secret, error) {

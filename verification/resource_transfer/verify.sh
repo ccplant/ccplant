@@ -19,7 +19,7 @@ check() {
   cat > ResourceTransfer.cfg <<CFG
 CONSTANT Broken = "$mutation"
 SPECIFICATION Spec
-INVARIANTS KnownOwner SingleCopy NoLossOnCommit AuthorizationRequired DryRunIsReadOnly ReplacementIsFenced SecretPreserved
+INVARIANTS KnownOwner SingleCopy NoLossOnCommit AuthorizationRequired DryRunIsReadOnly ReplacementIsFenced SecretPreserved BothOwnersAuthorized OwnershipChangeIsExplicit
 CFG
   mise x java@temurin-21 -- java -XX:+UseParallelGC -XX:ActiveProcessorCount=2 -Xmx512m -cp "$jar" tlc2.TLC \
     -workers 1 -deadlock ResourceTransfer > result.log 2>&1 || result=$?
@@ -37,12 +37,14 @@ CFG
 check none
 check stale-owner-guard ReplacementIsFenced
 check authorization-guard AuthorizationRequired
+check target-authorization-guard BothOwnersAuthorized
+check ownership-marker OwnershipChangeIsExplicit
 check dry-run-write DryRunIsReadOnly
 check loss-on-commit NoLossOnCommit
 check duplicate-on-commit SingleCopy
 check secret-loss SecretPreserved
 
 cd "$root/backend"
-mise x go@1.26.11 -- go test -race \
+mise x go@1.26.11 clang@23.1.6 -- env CGO_ENABLED=1 CC=clang go test -race \
   ./internal/usecases/resource_transfer ./internal/infrastructure/repositories \
   -run 'Transfer|Ownership|DeleteCreate' -count=1 -timeout 3m

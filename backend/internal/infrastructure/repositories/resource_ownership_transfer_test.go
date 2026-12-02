@@ -2,14 +2,89 @@ package repositories
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
+	"path/filepath"
 	"testing"
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/kvstore"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
 )
+
+func TestSessionProfileUpdateTransfersToAuthorizedTeamThroughEncryptedKV(t *testing.T) {
+	ctx := context.Background()
+	backend, err := kvstore.NewLibSQLStore(ctx, "file://"+filepath.Join(t.TempDir(), "profiles.db"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = backend.Close() })
+	keyring, err := kvstore.NewLocalKeyring("current", map[string]string{
+		"current": base64.StdEncoding.EncodeToString([]byte("0123456789abcdef0123456789abcdef")),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := kvstore.NewEncryptedStore(backend, keyring)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := kvstore.NewKubernetesAdapter(fake.NewSimpleClientset(), store)
+	repo := NewKubernetesSessionProfileRepository(client, "ns")
+	alice := authzscope.WithPrincipal(ctx, authzscope.Principal{
+		ActorID: "alice", UserID: "alice", TeamIDs: []string{"org/team"},
+	})
+	profile := entities.NewSessionProfile("profile", "Profile", "alice")
+	if err := repo.Create(alice, profile); err != nil {
+		t.Fatal(err)
+	}
+
+	profile.SetOwnership(entities.ScopeTeam, "alice", "org/team")
+	if err := repo.Update(alice, profile); err != nil {
+		t.Fatalf("transfer profile to authorized team: %v", err)
+	}
+	got, err := repo.Get(alice, profile.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Scope() != entities.ScopeTeam || got.TeamID() != "org/team" {
+		t.Fatalf("ownership=(%q,%q), want=(team,org/team)", got.Scope(), got.TeamID())
+	}
+}
+
+func TestSessionProfileUpdateRejectsTransferToUnauthorizedTeamThroughEncryptedKV(t *testing.T) {
+	ctx := context.Background()
+	backend, err := kvstore.NewLibSQLStore(ctx, "file://"+filepath.Join(t.TempDir(), "profiles.db"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = backend.Close() })
+	keyring, err := kvstore.NewLocalKeyring("current", map[string]string{
+		"current": base64.StdEncoding.EncodeToString([]byte("0123456789abcdef0123456789abcdef")),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := kvstore.NewEncryptedStore(backend, keyring)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := kvstore.NewKubernetesAdapter(fake.NewSimpleClientset(), store)
+	repo := NewKubernetesSessionProfileRepository(client, "ns")
+	alice := authzscope.WithPrincipal(ctx, authzscope.Principal{ActorID: "alice", UserID: "alice"})
+	profile := entities.NewSessionProfile("profile", "Profile", "alice")
+	if err := repo.Create(alice, profile); err != nil {
+		t.Fatal(err)
+	}
+
+	profile.SetOwnership(entities.ScopeTeam, "alice", "org/other")
+	if err := repo.Update(alice, profile); !errors.Is(err, kvstore.ErrAccessDenied) {
+		t.Fatalf("unauthorized transfer error=%v, want access denied", err)
+	}
+}
 
 func TestSlackBotTransferPreservesWriteOnlyTokensAndRejectsStaleOwner(t *testing.T) {
 	ctx := context.Background()
