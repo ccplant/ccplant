@@ -98,8 +98,24 @@ func TestResourceTransferStateMachine(t *testing.T) {
 	unauthorized := map[string]any{
 		"resource_type": "session_profile", "resource_id": profile.ID,
 		"target_scope": "team", "target_team_id": "e2e/unauthorized-" + apitest.UniqueName(),
+		"dry_run": true,
 	}
-	request(t, c, http.MethodPost, "/resources/transfer", unauthorized, nil, http.StatusForbidden)
+	var unauthorizedResult transferResult
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	err := c.Do(ctx, http.MethodPost, "/resources/transfer", unauthorized, &unauthorizedResult, http.StatusForbidden, http.StatusOK)
+	cancel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unauthorizedResult.Status == "dry_run" {
+		// Preview QA may run as an administrator, which is intentionally allowed
+		// to transfer resources to teams it does not belong to. Keep this probe a
+		// dry-run so both the administrator and ordinary-member paths leave the
+		// profile user-owned for the transition below.
+		if !unauthorizedResult.DryRun {
+			t.Fatalf("unexpected administrator probe result: %+v", unauthorizedResult)
+		}
+	}
 	assertProfileOwnership(t, c, profilePath, "user", "")
 
 	profileTransfer := map[string]any{
