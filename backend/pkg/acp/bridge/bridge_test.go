@@ -11,10 +11,76 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/labstack/echo/v4"
 	"github.com/takutakahashi/agentapi-proxy/pkg/acp"
 )
+
+func TestSubscribeStatusStartsWithCurrentStatusAndDoesNotMissNextTransition(t *testing.T) {
+	b := New(nil, "session-1", false, "", false)
+	b.setStatus("running")
+
+	ch, cancel := b.SubscribeStatus()
+	defer cancel()
+
+	assertStatus := func(want string) {
+		t.Helper()
+		select {
+		case got := <-ch:
+			if got != want {
+				t.Fatalf("status = %q, want %q", got, want)
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("timed out waiting for status %q", want)
+		}
+	}
+
+	assertStatus("running")
+	b.setStatus("stable")
+	assertStatus("stable")
+}
+
+func TestAsyncTaskKeepsStatusRunningAfterPromptFinishes(t *testing.T) {
+	b := New(nil, "session", false, "", false)
+	b.setPromptRunning(true)
+	b.emitUpdate(acp.SessionUpdate{
+		Kind:        acp.SessionUpdateKindAsyncTaskSpawned,
+		AsyncTaskId: "schedule-worker-1",
+	})
+
+	b.setPromptRunning(false)
+	if got := b.Status(); got != "running" {
+		t.Fatalf("status after prompt finished with live async task = %q, want running", got)
+	}
+
+	b.emitUpdate(acp.SessionUpdate{
+		Kind:        acp.SessionUpdateKindAsyncTaskStateUpdate,
+		AsyncTaskId: "schedule-worker-1",
+		AsyncState:  "completed",
+	})
+	if got := b.Status(); got != "stable" {
+		t.Fatalf("status after async task completed = %q, want stable", got)
+	}
+}
+
+func TestAsyncTaskTerminalDoesNotEndRunningPrompt(t *testing.T) {
+	b := New(nil, "session", false, "", false)
+	b.setPromptRunning(true)
+	b.emitUpdate(acp.SessionUpdate{
+		Kind:        acp.SessionUpdateKindAsyncTaskSpawned,
+		AsyncTaskId: "schedule-worker-1",
+	})
+	b.emitUpdate(acp.SessionUpdate{
+		Kind:        acp.SessionUpdateKindAsyncTaskStateUpdate,
+		AsyncTaskId: "schedule-worker-1",
+		AsyncState:  "stopped",
+	})
+
+	if got := b.Status(); got != "running" {
+		t.Fatalf("status while prompt is still running = %q, want running", got)
+	}
+}
 
 func TestFinishPromptPersistsContextCancellationAsCancelledResult(t *testing.T) {
 	b := New(nil, "session-1", false, "", false)
