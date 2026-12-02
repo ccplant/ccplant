@@ -17,10 +17,11 @@ Implementation correspondence:
   current object and Secret data keys are retained.
 
 The checked invariants cover one durable copy, no committed ownership loss,
-authorization and dry-run guards, replacement generation fencing, known
-ownership states, and write-only secret preservation. The verifier requires
-counterexamples for realistic mutations removing the stale-owner guard,
-authorization guard, or dry-run guard, and mutations causing loss, duplicate
-copies, or secret loss during commit.
+authorization of both the current and target owners, an explicit ownership
+transfer marker, dry-run guards, replacement generation fencing, known ownership
+states, and write-only secret preservation. The verifier requires counterexamples
+for realistic mutations removing the stale-owner guard, either authorization
+guard, the explicit transfer marker, or the dry-run guard, and mutations causing
+loss, duplicate copies, or secret loss during commit.
 
 Run `verification/resource_transfer/verify.sh` from the repository root.

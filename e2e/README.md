@@ -116,7 +116,7 @@ CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成�
 
 `api.integration.storage-tombstone-consistency` は XSM-07 専用です。PR専用poolの実SessionへStorageをattachし、同期中に変更され続けるdirty local fileへremote tombstoneを競合させます。tombstoneがlocal fileを除去して同期workerがconvergence markerを公開すること、遅延PUTが拒否されること、manifestにtombstoneが残ること、Storage全体の削除後に同じprofileからattachできずmetadataが復活しないことを検証します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`が必要で、既定agentは`pi`です。session、profile、Storageは成功・失敗時ともcleanupします。
 
-`api.integration.resource-transfer-state-machine` は一時custom Webhookをuser scopeで作成し、team scopeへのdry-runが永続ownershipを変えないこと、実transferだけが原子的にownershipを変更すること、作成時のwrite-only secretがread/transfer responseへ現れないことを検証します。対象認証ユーザーには専用team bindingが必要です。実sessionは起動せず、作成したWebhookは成功・失敗時とも削除します。
+`api.integration.resource-transfer-state-machine` は一時custom Webhookとsession profileをuser scopeで作成し、未認可teamへのprofile移管拒否、team scopeへのdry-runが永続ownershipを変えないこと、実transferだけが原子的にownershipを変更すること、Webhook作成時のwrite-only secretがread/transfer responseへ現れないことを検証します。対象認証ユーザーには専用team bindingが必要です。実sessionは起動せず、作成したWebhookとprofileは成功・失敗時とも削除します。
 
 `api.session.lifecycle-state-machine` はKubernetes Session Manager上で実セッションを1つ起動し、稼働、suspend、同一IDでのresume、deleteを経て、終了後のresumeが拒否されることを確認します。previewでは `E2E_PARAM_POOL` にPR専用の永続化対応poolを指定し、`E2E_PARAM_LIVE_SESSION=true` を設定してください。`E2E_PARAM_AGENT_TYPE` の既定値は `codex-acp` です。メッセージ送信は行わず、作成したセッションは失敗時も削除を試みます。
 
