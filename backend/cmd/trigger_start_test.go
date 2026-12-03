@@ -87,6 +87,8 @@ func TestAPITriggersUseStartEndpoint(t *testing.T) {
 	stored, err := schedules.Get(context.Background(), "schedule")
 	require.NoError(t, err)
 	require.Equal(t, origins[0].SessionID, stored.LastExecution.SessionID)
+	require.Equal(t, stored.LastExecution.ExecutionID, origins[0].ExecutionID)
+	require.NotEqual(t, origins[0].SessionID, origins[0].ExecutionID)
 
 	// GitHub/custom receivers and webhook's manual trigger share this launcher.
 	wh := entities.NewWebhook("webhook", "smoke", "owner", entities.WebhookTypeCustom)

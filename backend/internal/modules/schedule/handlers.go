@@ -615,6 +615,7 @@ func (h *Handlers) TriggerSchedule(c echo.Context) error {
 	}
 
 	result, err := h.launcher.Launch(c.Request().Context(), sessionID, sessionuc.LaunchRequest{
+		TriggerExecutionID:       pending.ExecutionID,
 		UserID:                   schedule.UserID,
 		Scope:                    scheduleScope,
 		TeamID:                   schedule.TeamID,
