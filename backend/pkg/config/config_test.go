@@ -171,6 +171,21 @@ func TestLoadConfigKubernetesSessionDinDResourcesFromEnv(t *testing.T) {
 	assert.Equal(t, "4Gi", loadedConfig.KubernetesSession.DinDMemoryLimit)
 }
 
+func TestLoadConfigKubernetesSessionResourcesAllowExplicitEmptyEnv(t *testing.T) {
+	clearAGENTAPIEnvVars(t)
+	t.Setenv("AGENTAPI_K8S_SESSION_CPU_REQUEST", "")
+	t.Setenv("AGENTAPI_K8S_SESSION_CPU_LIMIT", "")
+	t.Setenv("AGENTAPI_K8S_SESSION_MEMORY_REQUEST", "")
+	t.Setenv("AGENTAPI_K8S_SESSION_MEMORY_LIMIT", "")
+
+	loadedConfig, err := LoadConfig("")
+	assert.NoError(t, err)
+	assert.Empty(t, loadedConfig.KubernetesSession.CPURequest)
+	assert.Empty(t, loadedConfig.KubernetesSession.CPULimit)
+	assert.Empty(t, loadedConfig.KubernetesSession.MemoryRequest)
+	assert.Empty(t, loadedConfig.KubernetesSession.MemoryLimit)
+}
+
 func TestLoadK8sSessionConfigFromYAMLUsesStringKeyedAffinityMaps(t *testing.T) {
 	configFile := t.TempDir() + "/k8s-session-config.yaml"
 	err := os.WriteFile(configFile, []byte(`

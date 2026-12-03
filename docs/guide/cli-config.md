@@ -1,6 +1,6 @@
 # CLI の接続設定
 
-`ccplant client` と `ccplant admin` は、`~/.ccplant/config.yaml` から API endpoint と API token を読み込めます。
+`ccplant client`、`ccplant session`、`ccplant admin` は、`~/.ccplant/config.yaml` から API endpoint と API token を読み込めます。
 
 ```yaml
 api_endpoint: https://ccplant.example.com
@@ -32,3 +32,18 @@ token を直接保存する場合は、設定ディレクトリとファイル�
 chmod 700 ~/.ccplant
 chmod 600 ~/.ccplant/config.yaml
 ```
+
+## ローカルの Claude 会話からセッションを作る
+
+Claude Code が保存した JSONL を所有権付き Workspace としてアップロードし、その会話を引き継ぐ `claude-acp` セッションを作成できます。
+
+```console
+ccplant session create \
+  --resume-jsonl ~/.claude/projects/.../<claude-session-id>.jsonl \
+  --pool my-pool \
+  --message "続きをお願いします"
+```
+
+JSONL 内に `sessionId` がない場合は `--claude-session-id` を指定します。アップロードできる JSONL は 64 MiB までです。CLI は JSONL そのものだけを送り、サーバーが復元用 archive を生成します。ローカルの作業ファイル、Claude の認証情報、環境変数はアップロードしません。
+
+import 後に session 作成だけが失敗した場合、CLI は再利用または削除できる Workspace ID をエラーに表示します。team scope では `--scope team --team-id ORG/TEAM` を指定してください。

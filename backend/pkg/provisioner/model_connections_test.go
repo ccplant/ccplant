@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/takutakahashi/agentapi-proxy/pkg/modelprovider"
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
+	"github.com/takutakahashi/agentapi-proxy/pkg/sessionstate"
 )
 
 func TestModelEnvironmentIsolation(t *testing.T) {
@@ -48,4 +49,24 @@ func TestResumeRejectsChangedConnection(t *testing.T) {
 	settings.CodexConnection.BaseURL = "https://other.example/v1"
 	require.Error(t, persistModelConnectionIdentity(settings, home, true))
 	require.Error(t, persistModelConnectionIdentity(&sessionsettings.SessionSettings{}, home, true))
+}
+
+func TestImportedClaudeTranscriptEstablishesConnectionIdentityOnce(t *testing.T) {
+	home := t.TempDir()
+	marker := filepath.Join(home, sessionstate.ImportedClaudeTranscriptMarker)
+	require.NoError(t, os.MkdirAll(filepath.Dir(marker), 0700))
+	require.NoError(t, os.WriteFile(marker, []byte("claude-session"), 0600))
+	settings := &sessionsettings.SessionSettings{ClaudeConnection: &modelprovider.Connection{
+		Mode: "anthropic_compatible", BaseURL: "https://api.anthropic.com", Model: "sonnet", Authentication: "api_key", APIKey: "private",
+	}}
+
+	require.NoError(t, persistModelConnectionIdentity(settings, home, true))
+	_, err := os.Stat(marker)
+	require.True(t, os.IsNotExist(err))
+	raw, err := os.ReadFile(filepath.Join(home, ".session", "model-connection.json"))
+	require.NoError(t, err)
+	require.NotContains(t, string(raw), "private")
+	require.NoError(t, persistModelConnectionIdentity(settings, home, true))
+	settings.ClaudeConnection.Model = "opus"
+	require.Error(t, persistModelConnectionIdentity(settings, home, true))
 }

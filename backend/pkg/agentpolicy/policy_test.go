@@ -38,6 +38,7 @@ func TestRequestOperation(t *testing.T) {
 		{http.MethodGet, "/search", "sessions", "read"},
 		{http.MethodPost, "/schedules", "schedules", "create"},
 		{http.MethodPost, "/schedules/id/trigger", "schedules", "update"},
+		{http.MethodPost, "/workspaces/imports/claude", "workspaces", "create"},
 		{http.MethodDelete, "/webhooks/id", "webhooks", "delete"},
 	}
 	for _, tt := range tests {

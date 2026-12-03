@@ -111,6 +111,12 @@ func RequestOperation(r *http.Request) (resource, action string, ok bool) {
 			break
 		}
 		fallthrough
+	case "workspaces":
+		if r.Method == http.MethodPost && len(segments) >= 2 && segments[1] == "imports" {
+			action = "create"
+			break
+		}
+		fallthrough
 	default:
 		switch r.Method {
 		case http.MethodGet, http.MethodHead:

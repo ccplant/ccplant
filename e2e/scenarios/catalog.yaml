@@ -339,6 +339,21 @@ scenarios:
     parameters:
       live_session: true
       agent_type: claude-acp
+  - id: api.session.claude-workspace-import-resume
+    category: session
+    description: ローカルClaude JSONLを所有権付きWorkspaceへimportし新規sessionが元の会話をresumeできる
+    kind: go-test
+    package: ./scenarios/api
+    test: TestClaudeWorkspaceImportResume
+    timeout: 8m
+    capabilities: [external-session-manager, portable-session-persistence, billable-agent]
+    parameters:
+      live_session: true
+      pool: ""
+      claude_transcript_path: ""
+      claude_resume_marker: ""
+      session_profile_id: ""
+      connection_id: ""
   - id: api.session.storage-tag-namespace
     category: session
     description: 共有Storageをrepositoryタグごとに分離し同じタグで再起動すると内容を復元できる
