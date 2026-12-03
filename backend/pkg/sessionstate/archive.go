@@ -17,6 +17,13 @@ import (
 
 const maxRestoredFileBytes = 1 << 30
 
+// ImportedClaudeTranscriptMarker identifies a trusted archive assembled by the
+// Claude JSONL import endpoint. Unlike a snapshot produced by ccplant, a local
+// Claude transcript has no ccplant model-connection identity yet. The
+// provisioner consumes this marker when it establishes that identity on the
+// first start.
+const ImportedClaudeTranscriptMarker = ".session/imported-claude-transcript"
+
 // Pack writes the ACP state and workspace files required to resume a session.
 func Pack(w io.Writer, agentType, sessionID, home, cwd string) error {
 	return pack(w, agentType, sessionID, home, cwd, true)
@@ -56,6 +63,9 @@ func PackClaudeTranscript(w io.Writer, sessionID string, transcript io.ReadSeeke
 		return current
 	}
 	if err := addBytes(tw, "cwd/.acp-session-id", []byte(sessionID), 0o600); err != nil {
+		return closeWithError(err)
+	}
+	if err := addBytes(tw, filepath.ToSlash(filepath.Join("home", ImportedClaudeTranscriptMarker)), []byte(sessionID), 0o600); err != nil {
 		return closeWithError(err)
 	}
 	name := filepath.ToSlash(filepath.Join("home", ".claude", "projects", "-ccplant-import", sessionID+".jsonl"))

@@ -106,6 +106,7 @@ func TestPackClaudeTranscriptCreatesMinimalResumeSnapshot(t *testing.T) {
 	want := []string{
 		"cwd/.acp-session-id",
 		"home/.claude/projects/-ccplant-import/" + id + ".jsonl",
+		"home/.session/imported-claude-transcript",
 	}
 	if got := archiveEntries(t, archive.Bytes()); !reflect.DeepEqual(got, want) {
 		t.Fatalf("entries = %v, want %v", got, want)
@@ -115,6 +116,7 @@ func TestPackClaudeTranscriptCreatesMinimalResumeSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertFile(t, filepath.Join(cwd, ".acp-session-id"), id)
+	assertFile(t, filepath.Join(home, ImportedClaudeTranscriptMarker), id)
 	assertFile(t, filepath.Join(home, ".claude", "projects", "-ccplant-import", id+".jsonl"), transcriptString(id))
 }
 

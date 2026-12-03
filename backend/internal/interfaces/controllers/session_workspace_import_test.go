@@ -119,6 +119,7 @@ func TestImportClaudeWorkspaceCreatesAuthorizedMinimalSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertImportedFile(t, filepath.Join(cwd, ".acp-session-id"), id)
+	assertImportedFile(t, filepath.Join(home, sessionstate.ImportedClaudeTranscriptMarker), id)
 	assertImportedFile(t, filepath.Join(home, ".claude", "projects", "-ccplant-import", id+".jsonl"), transcript)
 	var response entities.SessionContextTemplate
 	if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil || response.ID != repo.created.ID {

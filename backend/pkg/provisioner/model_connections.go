@@ -9,6 +9,7 @@ import (
 
 	"github.com/takutakahashi/agentapi-proxy/pkg/modelprovider"
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
+	"github.com/takutakahashi/agentapi-proxy/pkg/sessionstate"
 )
 
 func withoutEnvironment(env []string, unset []string) []string {
@@ -115,6 +116,8 @@ func persistModelConnectionIdentity(settings *sessionsettings.SessionSettings, h
 		}
 	}
 	path := filepath.Join(home, ".session", "model-connection.json")
+	importMarkerPath := filepath.Join(home, sessionstate.ImportedClaudeTranscriptMarker)
+	consumeImportMarker := false
 	if restoring {
 		raw, err := os.ReadFile(path)
 		if err != nil && !os.IsNotExist(err) {
@@ -129,7 +132,13 @@ func persistModelConnectionIdentity(settings *sessionsettings.SessionSettings, h
 				return fmt.Errorf("restored session connection or model differs from the selected profile")
 			}
 		} else if current != nil {
-			return fmt.Errorf("restored session has no connection identity; start a new session")
+			if _, err := os.Stat(importMarkerPath); err == nil {
+				consumeImportMarker = true
+			} else if !os.IsNotExist(err) {
+				return err
+			} else {
+				return fmt.Errorf("restored session has no connection identity; start a new session")
+			}
 		}
 	}
 	if current == nil {
@@ -145,5 +154,13 @@ func persistModelConnectionIdentity(settings *sessionsettings.SessionSettings, h
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return err
 	}
-	return os.WriteFile(path, raw, 0600)
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		return err
+	}
+	if consumeImportMarker {
+		if err := os.Remove(importMarkerPath); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("failed to consume imported transcript marker: %w", err)
+		}
+	}
+	return nil
 }
