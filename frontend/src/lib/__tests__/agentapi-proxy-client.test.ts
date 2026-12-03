@@ -255,28 +255,6 @@ describe('AgentAPIProxyClient ACP message history', () => {
     );
   });
 
-  it('force-stops through a lifecycle pause without cooperative cancellation', async () => {
-    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
-      new Response(JSON.stringify({ session_id: 'session-1', request_id: 'force-1' }), {
-        status: 202,
-        headers: { 'Content-Type': 'application/json' },
-      })
-    );
-    const client = new AgentAPIProxyClient({ baseURL: 'http://proxy.example.test' });
-
-    await expect(client.forceStopSession('session/1')).resolves.toEqual({
-      session_id: 'session-1',
-      request_id: 'force-1',
-    });
-    expect(fetchMock).toHaveBeenCalledWith(
-      'http://proxy.example.test/sessions/session%2F1/pause',
-      expect.objectContaining({
-        method: 'POST',
-        body: JSON.stringify({ busy_policy: 'force' }),
-      }),
-    );
-  });
-
   it('rejects when history cannot be fetched instead of returning an empty history', async () => {
     vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce(new Error('connection lost'));
     const client = new AgentAPIProxyClient({ baseURL: 'http://proxy.example.test' });

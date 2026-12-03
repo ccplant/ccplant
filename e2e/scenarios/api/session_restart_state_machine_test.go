@@ -153,33 +153,6 @@ func TestSessionRestartStateMachine(t *testing.T) {
 		t.Fatalf("different-owner stale retry did not hit revision fence: %v", err)
 	}
 	waitForSessionStatus(t, c, tag, created.SessionID, 2*time.Minute, "active", "running")
-
-	// Force Stop must not wait for the ACP turn to cooperate with cancellation.
-	// Keep a turn busy with a long-running child process, then require the
-	// lifecycle operation to reach paused. The paused phase is published only
-	// after the provisioner has observed the agent process exit.
-	var sessionInfo struct {
-		SessionID string `json:"sessionId"`
-	}
-	request(t, c, http.MethodGet, "/"+url.PathEscape(created.SessionID)+"/session", nil, &sessionInfo, http.StatusOK)
-	if sessionInfo.SessionID == "" {
-		t.Fatal("ACP session endpoint omitted sessionId")
-	}
-	request(t, c, http.MethodPost, "/"+url.PathEscape(created.SessionID)+"/rpc", map[string]any{
-		"jsonrpc": "2.0", "id": tag + "-busy-turn", "method": "session/prompt",
-		"params": map[string]any{
-			"sessionId": sessionInfo.SessionID,
-			"prompt":    []map[string]string{{"type": "text", "text": "Run the shell command `sleep 300` now and do not reply until it finishes."}},
-		},
-	}, nil, http.StatusAccepted)
-	waitForSessionStatus(t, c, tag, created.SessionID, time.Minute, "running")
-	forceKey := tag + "-force-stop"
-	forceCtx, forceCancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer forceCancel()
-	if err := restartMutation(forceCtx, c, path+"/pause", forceKey, map[string]any{"busy_policy": "force"}, &accepted, http.StatusAccepted); err != nil {
-		t.Fatal(err)
-	}
-	waitRestartPhase(t, c, path, forceKey, "paused", 3*time.Minute)
 }
 
 func waitForAssistantConversationMarker(t *testing.T, c *apitest.Client, sessionID, marker string, timeout time.Duration) {

@@ -126,7 +126,7 @@ func (c *SessionController) changeSessionRuntime(ctx echo.Context, pause bool) e
 			input.ProfileID = &profile
 		}
 	}
-	if input.BusyPolicy != "" && input.BusyPolicy != "wait" && input.BusyPolicy != "interrupt" && input.BusyPolicy != "force" {
+	if input.BusyPolicy != "" && input.BusyPolicy != "wait" && input.BusyPolicy != "interrupt" {
 		return echo.NewHTTPError(400, "invalid busy_policy")
 	}
 	requestID := ctx.Request().Header.Get("Idempotency-Key")
@@ -398,12 +398,6 @@ func (c *SessionController) sendRestartToManager(ctx context.Context, route *rep
 	return nil
 }
 func (c *SessionController) waitRestartIdle(ctx context.Context, id string, route *repositories.SessionRoute, policy string) error {
-	// A force operation must not depend on the running turn accepting an ACP
-	// cancellation. Proceed directly to the lifecycle pause, which terminates the
-	// agent process and waits for it to exit before reporting the session paused.
-	if policy == "force" {
-		return nil
-	}
 	if policy == "interrupt" && route != nil {
 		if err := c.sendRestartToManager(ctx, route, "stop", uuid.NewString(), nil); err != nil {
 			return err
