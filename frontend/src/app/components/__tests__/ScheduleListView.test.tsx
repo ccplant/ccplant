@@ -120,4 +120,29 @@ describe('ScheduleListView acceptance contract', () => {
     expect(screen.getByText('no healthy runner is available')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '実行履歴を閉じる' })).toBeInTheDocument()
   })
+
+  it('allows a completed one-shot to retry only after a known runtime failure', async () => {
+    mocks.getSchedules.mockResolvedValue({
+      schedules: [{
+        ...schedule,
+        cron_expr: undefined,
+        scheduled_at: '2026-09-08T09:00:00Z',
+        status: 'completed',
+        last_execution: {
+          executed_at: '2026-09-08T09:00:05Z',
+          status: 'failed',
+          session_id: 'failed-session',
+          error: 'agent.sock: no such file or directory',
+          retryable: true,
+        },
+      }],
+    })
+
+    render(<ScheduleListView statusFilter={null} onScheduleEdit={vi.fn()} />)
+
+    const retry = await screen.findByRole('button', { name: '失敗した実行を再試行' })
+    expect(retry).toBeEnabled()
+    fireEvent.click(retry)
+    await waitFor(() => expect(mocks.triggerSchedule).toHaveBeenCalledWith('schedule-fixed'))
+  })
 })

@@ -173,6 +173,7 @@ func (wc *WorkerControlController) FinalizeSchedule(c echo.Context) error {
 		Status           string `json:"status"`
 		Error            string `json:"error"`
 		SessionReused    bool   `json:"session_reused"`
+		Retryable        bool   `json:"retryable"`
 	}
 	if err := c.Bind(&req); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "invalid request")
@@ -183,7 +184,10 @@ func (wc *WorkerControlController) FinalizeSchedule(c echo.Context) error {
 	if req.Status == "success" && req.SessionID == "" {
 		return echo.NewHTTPError(http.StatusBadRequest, "session_id is required for successful execution")
 	}
-	record := schedule.ExecutionRecord{ExecutionID: req.ExecutionID, SessionID: req.SessionID, Status: req.Status, Error: req.Error, ExecutedAt: time.Now(), SessionReused: req.SessionReused}
+	if req.Retryable && (req.Status != "failed" || req.SessionID == "") {
+		return echo.NewHTTPError(http.StatusBadRequest, "retryable execution requires a failed status and session_id")
+	}
+	record := schedule.ExecutionRecord{ExecutionID: req.ExecutionID, SessionID: req.SessionID, Status: req.Status, Error: req.Error, ExecutedAt: time.Now(), SessionReused: req.SessionReused, Retryable: req.Retryable}
 	if err := wc.scheduleManager.FinalizeClaim(c.Request().Context(), c.Param("id"), req.ExecutionID, req.LeaseExpiresUnix, record); err != nil {
 		return c.JSON(http.StatusConflict, map[string]string{"error": err.Error()})
 	}
@@ -212,6 +216,7 @@ type workerSessionInfo struct {
 	TeamID        string                 `json:"team_id"`
 	Tags          map[string]string      `json:"tags"`
 	Status        string                 `json:"status"`
+	StatusMessage string                 `json:"status_message,omitempty"`
 	StartedAt     time.Time              `json:"started_at"`
 	UpdatedAt     time.Time              `json:"updated_at"`
 	LastMessageAt time.Time              `json:"last_message_at"`
@@ -229,7 +234,11 @@ func workerSessionInfoFrom(session entities.Session) workerSessionInfo {
 			tags["session_ttl"] = provider.Request().SessionTTL
 		}
 	}
-	return workerSessionInfo{ID: session.ID(), UserID: session.UserID(), Scope: session.Scope(), TeamID: session.TeamID(), Tags: tags, Status: session.Status(), StartedAt: session.StartedAt(), UpdatedAt: session.UpdatedAt(), LastMessageAt: session.LastMessageAt()}
+	statusMessage := ""
+	if provider, ok := session.(interface{ StatusMessage() string }); ok {
+		statusMessage = provider.StatusMessage()
+	}
+	return workerSessionInfo{ID: session.ID(), UserID: session.UserID(), Scope: session.Scope(), TeamID: session.TeamID(), Tags: tags, Status: session.Status(), StatusMessage: statusMessage, StartedAt: session.StartedAt(), UpdatedAt: session.UpdatedAt(), LastMessageAt: session.LastMessageAt()}
 }
 
 func NewWorkerControlController(manager repositories.SessionManager, token string, executionTokenKey string, teams workerTeamEnsurer, routes repositories.SessionRouteRepository) *WorkerControlController {

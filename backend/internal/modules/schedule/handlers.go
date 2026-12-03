@@ -1,6 +1,7 @@
 package schedule
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
@@ -24,6 +25,8 @@ type Handlers struct {
 	defaultTimezone string
 	clock           Clock
 	ids             IDGenerator
+	runtimeTimeout  time.Duration
+	runtimePoll     time.Duration
 }
 
 // NewHandlers creates a new Handlers instance
@@ -35,6 +38,8 @@ func NewHandlers(manager Manager, sessionManager portrepos.SessionManager, sessi
 		defaultTimezone: "Asia/Tokyo",
 		clock:           realClock{},
 		ids:             uuidGenerator{},
+		runtimeTimeout:  sessionuc.DefaultRuntimeReadinessTimeout,
+		runtimePoll:     sessionuc.DefaultRuntimePollInterval,
 	}
 }
 
@@ -53,6 +58,8 @@ func NewHandlersWithTimezone(manager Manager, sessionManager portrepos.SessionMa
 		defaultTimezone: defaultTimezone,
 		clock:           realClock{},
 		ids:             uuidGenerator{},
+		runtimeTimeout:  sessionuc.DefaultRuntimeReadinessTimeout,
+		runtimePoll:     sessionuc.DefaultRuntimePollInterval,
 	}
 }
 
@@ -65,6 +72,13 @@ func (h *Handlers) WithRuntime(clock Clock, ids IDGenerator) *Handlers {
 	if ids != nil {
 		h.ids = ids
 	}
+	return h
+}
+
+// WithRuntimeReadiness replaces runtime wait bounds for controlled tests.
+func (h *Handlers) WithRuntimeReadiness(timeout, pollInterval time.Duration) *Handlers {
+	h.runtimeTimeout = timeout
+	h.runtimePoll = pollInterval
 	return h
 }
 
@@ -643,6 +657,31 @@ func (h *Handlers) TriggerSchedule(c echo.Context) error {
 
 		return c.JSON(http.StatusServiceUnavailable, map[string]interface{}{
 			"message": "Failed to create session: " + err.Error(),
+		})
+	}
+
+	runtime, runtimeErr := sessionuc.WaitForRuntimeReadiness(ctx, result.SessionID, h.runtimeTimeout, h.runtimePoll,
+		func(_ context.Context, id string) (entities.Session, error) {
+			return h.sessionManager.GetSession(id), nil
+		})
+	if runtimeErr == nil && !runtime.Ready {
+		runtimeErr = errors.New(runtime.Message)
+	}
+	if runtimeErr != nil {
+		log.Printf("Session %s failed runtime readiness for schedule %s: %v", result.SessionID, id, runtimeErr)
+		record := ExecutionRecord{
+			ExecutedAt: executedAt,
+			SessionID:  result.SessionID,
+			Status:     "failed",
+			Error:      runtimeErr.Error(),
+			Retryable:  runtime.Status != "" && !runtime.Ready,
+		}
+		if err := h.manager.FinalizeClaim(ctx, id, pending.ExecutionID, pending.ExpiresAt.Unix(), record); err != nil {
+			log.Printf("Failed to finalize schedule %s: %v", id, err)
+		}
+		return c.JSON(http.StatusServiceUnavailable, map[string]interface{}{
+			"message":    "Session failed to become ready: " + runtimeErr.Error(),
+			"session_id": result.SessionID,
 		})
 	}
 

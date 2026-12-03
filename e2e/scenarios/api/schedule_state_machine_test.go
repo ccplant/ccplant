@@ -18,6 +18,8 @@ type scheduleExecution struct {
 	ExecutionID string `json:"execution_id"`
 	SessionID   string `json:"session_id"`
 	Status      string `json:"status"`
+	Error       string `json:"error"`
+	Retryable   bool   `json:"retryable"`
 }
 
 type scheduleState struct {
@@ -25,6 +27,130 @@ type scheduleState struct {
 	Status         string              `json:"status"`
 	ExecutionCount int                 `json:"execution_count"`
 	History        []scheduleExecution `json:"execution_history"`
+}
+
+// TestScheduledSessionRuntimeFailure verifies that schedule success follows
+// runtime readiness rather than /start admission. The first profile exits
+// before agent.sock can be created; after correcting the profile, an explicit
+// retry is admitted as a new execution and reaches a usable runtime.
+func TestScheduledSessionRuntimeFailure(t *testing.T) {
+	if os.Getenv("E2E_PARAM_LIVE_SESSION") != "true" {
+		t.Skip("set E2E_PARAM_LIVE_SESSION=true to allow scheduled sessions")
+	}
+	pool := strings.TrimSpace(os.Getenv("E2E_PARAM_POOL"))
+	if pool == "" {
+		t.Fatal("E2E_PARAM_POOL must identify the dedicated session pool")
+	}
+	c := client(t)
+	name := apitest.UniqueName()
+	searchPath := "/search?scope=user&tag.e2e_run=" + url.QueryEscape(name)
+	var profile struct {
+		ID string `json:"id"`
+	}
+	request(t, c, http.MethodPost, "/session-profiles", map[string]any{
+		"name": name + "-profile", "scope": "user", "is_default": false,
+		"config": scheduledRuntimeProfile(pool, "exit 42; {{ .Command }}"),
+	}, &profile, http.StatusCreated)
+	if profile.ID == "" {
+		t.Fatal("profile creation returned no ID")
+	}
+
+	var created scheduleState
+	request(t, c, http.MethodPost, "/schedules", map[string]any{
+		"name": name, "scope": "user", "status": "active",
+		"scheduled_at": time.Now().UTC().Add(5 * time.Second),
+		"session_config": map[string]any{
+			"session_profile_id": profile.ID,
+			"tags":               map[string]string{"e2e_run": name},
+			"params":             map[string]string{"pool": pool, "agent_type": "pi"},
+		},
+	}, &created, http.StatusCreated)
+	if created.ID == "" {
+		t.Fatal("schedule creation returned no ID")
+	}
+	schedulePath := "/schedules/" + url.PathEscape(created.ID)
+	t.Cleanup(func() {
+		cleanupScheduledRuntimeFailure(t, c, searchPath, schedulePath, profile.ID)
+	})
+
+	failed := waitForCompletedSchedule(t, c, schedulePath, 5*time.Minute)
+	if failed.ExecutionCount != 1 || len(failed.History) != 1 {
+		t.Fatalf("expected one failed execution: %+v", failed)
+	}
+	first := failed.History[0]
+	if first.Status != "failed" || !first.Retryable || first.SessionID == "" || first.Error == "" {
+		t.Fatalf("runtime failure was not preserved as retryable: %+v", first)
+	}
+	waitForSessionStatus(t, c, name, first.SessionID, 2*time.Minute, "error", "timeout")
+
+	request(t, c, http.MethodPut, "/session-profiles/"+url.PathEscape(profile.ID), map[string]any{
+		"config": scheduledRuntimeProfile(pool, "exec {{ .Command }}"),
+	}, nil, http.StatusOK)
+	var retried triggerResult
+	request(t, c, http.MethodPost, schedulePath+"/trigger", nil, &retried, http.StatusOK)
+	if retried.SessionID == "" || retried.SessionID == first.SessionID {
+		t.Fatalf("retry did not create a new session: first=%s retry=%s", first.SessionID, retried.SessionID)
+	}
+	waitForSessionStatus(t, c, name, retried.SessionID, 3*time.Minute, "active", "running", "stable")
+
+	var final scheduleState
+	request(t, c, http.MethodGet, schedulePath, nil, &final, http.StatusOK)
+	if final.Status != "completed" || final.ExecutionCount != 2 || len(final.History) != 2 || final.History[1].Status != "success" {
+		t.Fatalf("retry did not finalize successfully: %+v", final)
+	}
+	request(t, c, http.MethodPost, schedulePath+"/trigger", nil, nil, http.StatusConflict)
+}
+
+func scheduledRuntimeProfile(pool, wrapper string) map[string]any {
+	return map[string]any{
+		"pool": pool, "command_wrapper_template": wrapper,
+		"params": map[string]any{"agent_type": "pi", "session_ttl": "10m"},
+	}
+}
+
+func waitForCompletedSchedule(t *testing.T, c *apitest.Client, schedulePath string, timeout time.Duration) scheduleState {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		var state scheduleState
+		request(t, c, http.MethodGet, schedulePath, nil, &state, http.StatusOK)
+		if state.Status == "completed" {
+			return state
+		}
+		if time.Now().Add(2 * time.Second).After(deadline) {
+			t.Fatalf("schedule did not complete: %+v", state)
+		}
+		time.Sleep(2 * time.Second)
+	}
+}
+
+func cleanupScheduledRuntimeFailure(t *testing.T, c *apitest.Client, searchPath, schedulePath, profileID string) {
+	t.Helper()
+	for deadline := time.Now().Add(90 * time.Second); ; time.Sleep(2 * time.Second) {
+		sessions := scheduleSessions(t, c, searchPath)
+		for _, session := range sessions {
+			ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+			err := c.Do(ctx, http.MethodDelete, "/sessions/"+url.PathEscape(session.SessionID), nil, nil, http.StatusOK, http.StatusAccepted, http.StatusNotFound)
+			cancel()
+			if err != nil {
+				t.Errorf("delete schedule-owned session %s: %v", session.SessionID, err)
+			}
+		}
+		if len(sessions) == 0 || time.Now().After(deadline) {
+			if len(sessions) != 0 {
+				t.Errorf("schedule-owned sessions remain: %+v", sessions)
+			}
+			break
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := c.Do(ctx, http.MethodDelete, schedulePath, nil, nil, http.StatusOK, http.StatusNoContent, http.StatusNotFound); err != nil {
+		t.Errorf("delete schedule: %v", err)
+	}
+	if err := c.Do(ctx, http.MethodDelete, "/session-profiles/"+url.PathEscape(profileID), nil, nil, http.StatusNoContent, http.StatusNotFound); err != nil {
+		t.Errorf("delete profile: %v", err)
+	}
 }
 
 // TestScheduledSessionAdmission is the XSM-05 live boundary: a persisted,

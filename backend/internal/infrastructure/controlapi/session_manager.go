@@ -49,6 +49,7 @@ type sessionInfo struct {
 	TeamID        string                 `json:"team_id"`
 	Tags          map[string]string      `json:"tags"`
 	Status        string                 `json:"status"`
+	StatusMessage string                 `json:"status_message,omitempty"`
 	StartedAt     time.Time              `json:"started_at"`
 	UpdatedAt     time.Time              `json:"updated_at"`
 	LastMessageAt time.Time              `json:"last_message_at"`
@@ -133,8 +134,8 @@ func (m *SessionManager) startSessionResponse(ctx context.Context, apiURL string
 	return data, nil
 }
 
-func (m *SessionManager) FinalizeSchedule(ctx context.Context, job ScheduleJob, status, sessionID, message string, sessionReused bool) error {
-	return m.do(ctx, http.MethodPost, "/internal/worker/schedules/"+url.PathEscape(job.ScheduleID)+"/finalize", map[string]any{"lease_expires_unix": job.LeaseExpiresUnix, "execution_id": job.ExecutionID, "session_id": sessionID, "status": status, "error": message, "session_reused": sessionReused}, nil)
+func (m *SessionManager) FinalizeSchedule(ctx context.Context, job ScheduleJob, status, sessionID, message string, sessionReused, retryable bool) error {
+	return m.do(ctx, http.MethodPost, "/internal/worker/schedules/"+url.PathEscape(job.ScheduleID)+"/finalize", map[string]any{"lease_expires_unix": job.LeaseExpiresUnix, "execution_id": job.ExecutionID, "session_id": sessionID, "status": status, "error": message, "session_reused": sessionReused, "retryable": retryable}, nil)
 }
 
 func NewSessionManager(baseURL, token string) *SessionManager {
@@ -160,13 +161,24 @@ func (m *SessionManager) CreateSession(ctx context.Context, id string, request *
 	return info.entity(), nil
 }
 func (m *SessionManager) GetSession(id string) entities.Session {
-	sessions := m.ListSessions(entities.SessionFilter{})
+	session, _ := m.GetSessionContext(context.Background(), id)
+	return session
+}
+
+// GetSessionContext returns one session while preserving control API errors.
+// Runtime-readiness waiters use it so a temporary list failure cannot be
+// mistaken for a missing or failed session.
+func (m *SessionManager) GetSessionContext(ctx context.Context, id string) (entities.Session, error) {
+	sessions, err := m.ListSessionsContext(ctx, entities.SessionFilter{})
+	if err != nil {
+		return nil, err
+	}
 	for _, session := range sessions {
 		if session.ID() == id {
-			return session
+			return session, nil
 		}
 	}
-	return nil
+	return nil, nil
 }
 func (m *SessionManager) ListSessions(filter entities.SessionFilter) []entities.Session {
 	result, _ := m.ListSessionsContext(context.Background(), filter)
@@ -307,6 +319,7 @@ func (i sessionInfo) entity() entities.Session {
 	session := entities.NewProxySessionWithStatus(i.ID, i.UserID, i.Scope, i.TeamID, i.Tags, i.StartedAt, i.Status)
 	session.SetUpdatedAt(i.UpdatedAt)
 	session.SetLastMessageAt(i.LastMessageAt)
+	session.SetStatusMessage(i.StatusMessage)
 	return session
 }
 func matches(session entities.Session, filter entities.SessionFilter) bool {

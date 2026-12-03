@@ -330,8 +330,13 @@ func (m *KubernetesManager) claimSchedule(ctx context.Context, id string, now ti
 func (m *KubernetesManager) BeginManualExecution(ctx context.Context, item *Schedule, now time.Time) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if item.Status != ScheduleStatusActive || item.PendingExecution != nil {
+	retryingKnownFailure := item.Status == ScheduleStatusCompleted && item.IsOneTime() &&
+		item.LastExecution != nil && item.LastExecution.Status == "failed" && item.LastExecution.Retryable
+	if (item.Status != ScheduleStatusActive && !retryingKnownFailure) || item.PendingExecution != nil {
 		return ErrExecutionUnavailable
+	}
+	if retryingKnownFailure {
+		item.Status = ScheduleStatusActive
 	}
 	item.PendingExecution = &PendingExecution{
 		ExecutionID: m.ids.New(), SessionID: m.ids.New(),
@@ -364,6 +369,9 @@ func (m *KubernetesManager) BeginClaim(ctx context.Context, id, executionID, ses
 func (m *KubernetesManager) FinalizeClaim(ctx context.Context, id, executionID string, expiresUnix int64, record ExecutionRecord) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if record.Retryable && (record.Status != "failed" || record.SessionID == "") {
+		return ErrExecutionUnavailable
+	}
 	for range 3 {
 		item, err := m.loadSchedule(ctx, id)
 		if err != nil {
