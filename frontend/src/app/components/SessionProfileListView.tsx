@@ -24,6 +24,8 @@ export default function SessionProfileListView({
   const [savingTeamProfileIds, setSavingTeamProfileIds] = useState<Set<string>>(new Set())
   const [transferProfile, setTransferProfile] = useState<SessionProfile | null>(null)
   const [transferTeamId, setTransferTeamId] = useState('')
+  const [transferSecretDetachConfirmed, setTransferSecretDetachConfirmed] = useState(false)
+  const [serverRequiresSecretDetachConfirmation, setServerRequiresSecretDetachConfirmation] = useState(false)
   const [transferringId, setTransferringId] = useState<string | null>(null)
   const [currentUser, setCurrentUser] = useState<ProxyUserInfo | null>(null)
   const fetchIdRef = useRef(0)
@@ -86,12 +88,16 @@ export default function SessionProfileListView({
   const openTransfer = (profile: SessionProfile) => {
     setTransferProfile(profile)
     setTransferTeamId('')
+    setTransferSecretDetachConfirmed(false)
+    setServerRequiresSecretDetachConfirmation(false)
   }
 
   const handleTransfer = async () => {
     if (!transferProfile) return
     const targetScope: 'user' | 'team' = transferProfile.scope === 'team' ? 'user' : 'team'
     if (targetScope === 'team' && !transferTeamId) return
+    const profileHasSecretReferences = targetScope === 'team' && Boolean(transferProfile.config?.secret_ids?.length)
+    if ((profileHasSecretReferences || serverRequiresSecretDetachConfirmation) && !transferSecretDetachConfirmed) return
     const request = {
       resource_type: 'session_profile' as const,
       resource_id: transferProfile.id,
@@ -101,7 +107,12 @@ export default function SessionProfileListView({
     setTransferringId(transferProfile.id)
     try {
       const client = createAgentAPIProxyClientFromStorage()
-      await client.transferResource({ ...request, dry_run: true })
+      const dryRun = await client.transferResource({ ...request, dry_run: true })
+      const requiresSecretDetachConfirmation = dryRun.warnings?.some((warning) => warning.includes('settings secret references')) ?? false
+      if (requiresSecretDetachConfirmation && !transferSecretDetachConfirmed) {
+        setServerRequiresSecretDetachConfirmation(true)
+        return
+      }
       await client.transferResource(request)
       setTransferProfile(null)
       await fetchProfiles()
@@ -198,6 +209,11 @@ export default function SessionProfileListView({
 
   const personalProfiles = isTeamScope ? profiles : profiles.filter((profile) => profile.scope !== 'team')
   const teamProfiles = isTeamScope ? [] : profiles.filter((profile) => profile.scope === 'team')
+  const transferDetachesSecretReferences = Boolean(
+    transferProfile
+    && transferProfile.scope !== 'team'
+    && (transferProfile.config?.secret_ids?.length || serverRequiresSecretDetachConfirmation),
+  )
 
   return (
     <div className="space-y-8">
@@ -253,20 +269,39 @@ export default function SessionProfileListView({
                 チームから個人への移管は管理者のみ実行できます。
               </p>
             ) : (
-              <label className="mt-4 block text-sm font-medium text-gray-700 dark:text-gray-200">
-                移管先チーム
-                <select value={transferTeamId} onChange={(event) => setTransferTeamId(event.target.value)} className="mt-2 w-full rounded-lg border border-gray-300 bg-white px-3 py-2 dark:border-gray-600 dark:bg-gray-900">
-                  <option value="">チームを選択してください</option>
-                  {(currentUser?.team_principals?.length
-                    ? currentUser.team_principals.map((team) => ({ id: team.team_id, name: team.name || team.team_id }))
-                    : (currentUser?.teams || []).map((team) => ({ id: team, name: team })))
-                    .map((team) => <option key={team.id} value={team.id}>{team.name} ({team.id})</option>)}
-                </select>
-              </label>
+              <>
+                <label className="mt-4 block text-sm font-medium text-gray-700 dark:text-gray-200">
+                  移管先チーム
+                  <select value={transferTeamId} onChange={(event) => setTransferTeamId(event.target.value)} className="mt-2 w-full rounded-lg border border-gray-300 bg-white px-3 py-2 dark:border-gray-600 dark:bg-gray-900">
+                    <option value="">チームを選択してください</option>
+                    {(currentUser?.team_principals?.length
+                      ? currentUser.team_principals.map((team) => ({ id: team.team_id, name: team.name || team.team_id }))
+                      : (currentUser?.teams || []).map((team) => ({ id: team, name: team })))
+                      .map((team) => <option key={team.id} value={team.id}>{team.name} ({team.id})</option>)}
+                  </select>
+                </label>
+                {transferDetachesSecretReferences && (
+                  <div className="mt-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-100">
+                    <p className="text-sm font-medium">個人 Secret の参照が解除されます</p>
+                    <p className="mt-1 text-xs leading-5 text-amber-800 dark:text-amber-200">
+                      Secret 本体は個人設定に残りますが、このプロファイルからは参照できなくなります。
+                    </p>
+                    <label className="mt-3 flex cursor-pointer items-start gap-2 text-sm">
+                      <input
+                        type="checkbox"
+                        checked={transferSecretDetachConfirmed}
+                        onChange={(event) => setTransferSecretDetachConfirmed(event.target.checked)}
+                        className="mt-0.5 h-4 w-4 rounded border-amber-400 text-blue-600 focus:ring-blue-500"
+                      />
+                      <span>Secret の参照が解除されることを確認しました</span>
+                    </label>
+                  </div>
+                )}
+              </>
             )}
             <div className="mt-6 flex justify-end gap-2">
               <button type="button" onClick={() => setTransferProfile(null)} disabled={Boolean(transferringId)} className="rounded-lg px-4 py-2 text-sm text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-700">キャンセル</button>
-              <button type="button" onClick={handleTransfer} disabled={Boolean(transferringId) || (transferProfile.scope !== 'team' && !transferTeamId) || (transferProfile.scope === 'team' && !currentUser?.is_admin)} className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50">
+              <button type="button" onClick={handleTransfer} disabled={Boolean(transferringId) || (transferProfile.scope !== 'team' && !transferTeamId) || (transferProfile.scope === 'team' && !currentUser?.is_admin) || (transferDetachesSecretReferences && !transferSecretDetachConfirmed)} className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50">
                 {transferringId ? '移管中…' : '移管する'}
               </button>
             </div>

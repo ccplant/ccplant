@@ -385,7 +385,7 @@
 - 実装: `backend/internal/usecases/resource_transfer/transfer.go`、resource transfer controller、Webhook/SlackBot/SessionProfile/SandboxPolicy の各 Kubernetes repository。
 - 状態・event: 永続状態は `source ownership -> transfer in-flight -> target ownership`。event は認可済み開始、dry-run、原子的commit、delete、同一IDのreplacement create、競合失敗。dry-runと認可失敗は永続状態を変えない。
 - guard / ownership: actorはsourceのuser ownerまたはsource team member（teamからuserはadminのみ）で、target user本人またはtarget team memberでなければならない。commitは読み取ったsource scope/owner/teamが永続値と一致するときだけ許可する。
-- side effect / 秘密値: commitは所有権JSON、検索label/annotation、`updated_at`だけを同じSecret/ConfigMap上で更新する。Webhook secret、Slack token、SessionProfile接続情報を含む非ownership dataは最新永続objectから保持し、read/transfer responseへwrite-only値を公開しない。
+- side effect / 秘密値: commitは所有権JSON、検索label/annotation、`updated_at`を同じSecret/ConfigMap上で更新する。Webhook secret、Slack token、SessionProfile接続情報を含む非ownership dataは最新永続objectから保持し、read/transfer responseへwrite-only値を公開しない。ただし個人SessionProfileをteamへ移管するときは、個人settingsを指す`secret_ids`だけを同じcommitで除去し、secret本体は変更しない。
 - 失敗・回復・時刻順序: Kubernetes `resourceVersion` updateが線形化点。競合、delete、replacement create、repository失敗はcommitを失敗させ、部分更新しない。callerは最新ownershipから認可をやり直して再試行する。壁時計で順序判定せず、ABAは期待ownershipとresourceVersionの両方でfenceする。
 - 不変条件: durable copyは高々1、成功commitでlossなし、dry-run/認可失敗はread-only、replacementをstale transferが上書きしない、secret保持、既知ownership状態のみ。
 - 形式検証: `verification/resource_transfer/verify.sh`。正常系23 states / 12 distinct states、7不変条件。stale owner guard、認可guard、dry-run guard、commit loss、duplicate、secret lossの6変異を検出する。

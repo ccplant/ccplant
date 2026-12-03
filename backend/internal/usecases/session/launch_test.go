@@ -382,6 +382,7 @@ func TestLaunchAllowsTeamProfileForPersonalSessionWhenUserBelongsToTeam(t *testi
 	profile.SetTeamID("acme/platform")
 	cfg := entities.NewSessionProfileConfig()
 	cfg.SetEnvironment(map[string]string{"SHARED": "team-value"})
+	cfg.SetSecretIDs([]string{"team-secret"})
 	profile.SetConfig(cfg)
 
 	settings := entities.NewSettings("user-1")
@@ -402,6 +403,9 @@ func TestLaunchAllowsTeamProfileForPersonalSessionWhenUserBelongsToTeam(t *testi
 	if got := sessionManager.req.SettingsTeamID; got != "acme/platform" {
 		t.Fatalf("SettingsTeamID = %q, want acme/platform", got)
 	}
+	if got := sessionManager.req.ProfileSecretIDs; len(got) != 1 || got[0] != "team-secret" {
+		t.Fatalf("ProfileSecretIDs = %#v, want team Secret snapshot", got)
+	}
 }
 
 func TestLaunchRejectsTeamProfileForPersonalSessionOutsideUserTeams(t *testing.T) {
@@ -409,6 +413,9 @@ func TestLaunchRejectsTeamProfileForPersonalSessionOutsideUserTeams(t *testing.T
 	profile := entities.NewSessionProfile("profile-team", "shared", "owner")
 	profile.SetScope(entities.ScopeTeam)
 	profile.SetTeamID("other/team")
+	cfg := entities.NewSessionProfileConfig()
+	cfg.SetSecretIDs([]string{"team-secret"})
+	profile.SetConfig(cfg)
 
 	launcher := NewLaunchUseCase(sessionManager).WithSessionProfileRepository(
 		&fakeSessionProfileRepo{profiles: []*entities.SessionProfile{profile}},

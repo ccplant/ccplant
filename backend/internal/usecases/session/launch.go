@@ -195,6 +195,12 @@ func (uc *LaunchUseCase) launch(ctx context.Context, sessionID string, req Launc
 			if !containsAllTeams(req.Teams, req.ProfileAuthorizedTeamIDs) {
 				return LaunchResult{}, entities.ErrSessionProfileAccessDenied{ID: profile.ID()}
 			}
+			// A personal session may use a team profile only after
+			// resolveSessionProfile has checked the caller's launch-time team
+			// membership and personal opt-in. Capture the profile team's settings
+			// scope now so the running session uses the selected team Secrets as an
+			// immutable capability snapshot; later membership changes do not mutate
+			// an already-running session.
 			if profile.Scope() == entities.ScopeTeam && req.Scope != entities.ScopeTeam && req.SettingsTeamID == "" {
 				req.SettingsTeamID = profile.TeamID()
 			}
