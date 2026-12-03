@@ -61,7 +61,7 @@ func runProfileSecretAccess(t *testing.T, routeLifecycle bool) {
 		},
 		"projections": []map[string]any{
 			{"key": "token", "type": "env", "env_name": "E2E_PROFILE_SECRET"},
-			{"key": "file-token", "type": "file", "path": "/home/agentapi/.e2e-profile-secret", "permissions": "0600"},
+			{"key": "file-token", "type": "file", "path": ".e2e-profile-secret", "permissions": "0600"},
 		},
 	}, &secret, http.StatusCreated)
 	if secret.ID == "" {

@@ -1,6 +1,7 @@
 package controllers
 
 import (
+	"fmt"
 	"net/http"
 	"path/filepath"
 	"regexp"
@@ -246,7 +247,8 @@ func validateSecretSetting(values map[string]string, projections []entities.Secr
 		return echo.NewHTTPError(http.StatusRequestEntityTooLarge, "secret values are too large")
 	}
 	seen := make(map[string]bool)
-	for _, projection := range projections {
+	for i := range projections {
+		projection := &projections[i]
 		if _, ok := values[projection.Key]; !ok {
 			return echo.NewHTTPError(http.StatusBadRequest, "projection references an unknown key")
 		}
@@ -260,10 +262,11 @@ func validateSecretSetting(values map[string]string, projections []entities.Secr
 				return echo.NewHTTPError(http.StatusBadRequest, "invalid environment variable name")
 			}
 		case "file":
-			clean := filepath.Clean(projection.Path)
-			if !filepath.IsAbs(clean) || (clean != "/home/agentapi" && !strings.HasPrefix(clean, "/home/agentapi/")) {
+			normalized, err := normalizeSecretFilePath(projection.Path)
+			if err != nil {
 				return echo.NewHTTPError(http.StatusBadRequest, "invalid secret file path")
 			}
+			projection.Path = normalized
 			if projection.Permissions != "" && projection.Permissions != "0400" && projection.Permissions != "0600" {
 				return echo.NewHTTPError(http.StatusBadRequest, "secret file permissions must be 0400 or 0600")
 			}
@@ -272,4 +275,25 @@ func validateSecretSetting(values map[string]string, projections []entities.Secr
 		}
 	}
 	return nil
+}
+
+func normalizeSecretFilePath(value string) (string, error) {
+	const sessionHome = "/home/agentapi"
+	value = strings.TrimSpace(value)
+	for _, segment := range strings.Split(filepath.ToSlash(value), "/") {
+		if segment == "." || segment == ".." {
+			return "", fmt.Errorf("secret file path must not contain traversal segments")
+		}
+	}
+	if value == "" {
+		return "", fmt.Errorf("secret file path is required")
+	}
+	if !filepath.IsAbs(value) {
+		value = filepath.Join(sessionHome, value)
+	}
+	value = filepath.Clean(value)
+	if value == string(filepath.Separator) {
+		return "", fmt.Errorf("secret file path must not be root")
+	}
+	return value, nil
 }

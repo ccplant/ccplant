@@ -215,7 +215,8 @@ Team session に personal Secret を自動混入させず、Personal session に
 
 ### File projection
 
-- absolute path のみ許可し、clean 後の path が許可 root 配下であることを確認する。
+- 相対 path は canonical session home (`/home/agentapi`) 配下へ解決し、native session では runtime の実 HOME へ再配置する。絶対 path はそのまま扱う。
+- 空 path、root、`.` / `..` traversal segment は拒否する。
 - `/proc`、`/sys`、`/dev`、service account token、control files、managed credential の予約 path は禁止する。
 - default mode は `0600`。`0400` と `0600` だけを許可する。
 - provisioner は symlink traversal を拒否し、atomic write する。
