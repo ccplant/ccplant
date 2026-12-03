@@ -18,6 +18,12 @@ import (
 // Callers should use ResolveTeams() to populate the Teams field correctly.
 type LaunchRequest struct {
 	ResumeFrom string
+	// TriggerExecutionID binds trigger-backed remote creation to its persisted
+	// admission claim. Empty falls back to the session ID for other triggers.
+	TriggerExecutionID string
+	// TriggerExpiresAt is the persisted admission lease deadline.
+	// Empty lets non-schedule triggers use a short-lived signing deadline.
+	TriggerExpiresAt int64
 	// Identity
 	UserID string
 	// TriggeredUserID is the external event actor (for example a GitHub login).
@@ -246,6 +252,8 @@ func (uc *LaunchUseCase) launch(ctx context.Context, sessionID string, req Launc
 	// 3. Build RunServerRequest and create the session.
 	// Teams is provided by the caller via ResolveTeams() so it is always set correctly.
 	runReq := &entities.RunServerRequest{
+		TriggerExecutionID:       req.TriggerExecutionID,
+		TriggerExpiresAt:         req.TriggerExpiresAt,
 		ResumeFrom:               req.ResumeFrom,
 		UserID:                   req.UserID,
 		TriggeredUserID:          req.TriggeredUserID,

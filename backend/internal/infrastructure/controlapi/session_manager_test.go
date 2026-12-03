@@ -132,7 +132,7 @@ func TestScheduleClientClaimsStartsAndFinalizes(t *testing.T) {
 	if err != nil || id != "session" || !reused {
 		t.Fatalf("id=%q reused=%t err=%v", id, reused, err)
 	}
-	if err := client.FinalizeSchedule(context.Background(), jobs[0], "success", id, "", reused); err != nil {
+	if err := client.FinalizeSchedule(context.Background(), jobs[0], "success", id, "", reused, false); err != nil {
 		t.Fatal(err)
 	}
 	if !finalized {

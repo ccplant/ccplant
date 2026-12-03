@@ -19,7 +19,7 @@ check() {
   cat > model.cfg <<CFG
 CONSTANTS OneShot = $one_shot Broken = "$mutation"
 SPECIFICATION Spec
-INVARIANTS AdmissionRequired ActiveOnly UniqueDispatch UniqueHistory OneShotOnce Fenced TerminalSession
+INVARIANTS AdmissionRequired ActiveOnly UniqueDispatch UniqueHistory OneShotRetrySafe Fenced TerminalSession SuccessRequiresRuntimeReady
 CFG
   mise exec java@temurin-21 -- java -XX:+UseParallelGC -XX:ActiveProcessorCount=2 -Xmx512m \
     -cp "$jar" tlc2.TLC -workers 1 -deadlock -config model.cfg ScheduledSessionAdmission.tla \
@@ -42,9 +42,10 @@ check TRUE delete-admit ActiveOnly
 check TRUE create-before-admit AdmissionRequired
 check TRUE replay UniqueDispatch
 check TRUE reset-admission AdmissionRequired
-check TRUE retry-one-shot OneShotOnce
+check TRUE retry-one-shot OneShotRetrySafe
 check TRUE unfenced-finalize Fenced
 check TRUE revive-session Fenced
+check TRUE early-success SuccessRequiresRuntimeReady
 
 cd "$root/backend"
 mise exec go@1.26.11 -- go test -race ./internal/modules/schedule \

@@ -51,6 +51,56 @@ func TestHandlers_TriggerScheduleReturnsAndPersistsCreationError(t *testing.T) {
 	require.Len(t, got.ExecutionHistory, 1)
 }
 
+func TestHandlers_TriggerScheduleReturnsAndPersistsRuntimeError(t *testing.T) {
+	e := echo.New()
+	manager := NewKubernetesManager(fake.NewSimpleClientset(), "default")
+	sessionManager := newMockProxySessionManager()
+	sessionManager.createStatus = entities.SessionStatusError
+	sessionManager.statusMessage = "agentapi not ready: dial unix /tmp/ccplant/agent.sock: no such file or directory"
+	handlers := NewHandlers(manager, sessionManager, nil).WithRuntimeReadiness(time.Second, time.Millisecond)
+	now := time.Now()
+	require.NoError(t, manager.Create(context.Background(), &Schedule{
+		ID: "runtime-error", Name: "Runtime Error", UserID: "test-user",
+		Status: ScheduleStatusActive, ScheduledAt: &now,
+	}))
+
+	req := httptest.NewRequest(http.MethodPost, "/schedules/runtime-error/trigger", nil)
+	rec := httptest.NewRecorder()
+	c := e.NewContext(req, rec)
+	c.SetParamNames("id")
+	c.SetParamValues("runtime-error")
+	setTestUser(c, "test-user")
+
+	require.NoError(t, handlers.TriggerSchedule(c))
+	require.Equal(t, http.StatusServiceUnavailable, rec.Code)
+	require.Contains(t, rec.Body.String(), "agent.sock")
+
+	got, err := manager.Get(context.Background(), "runtime-error")
+	require.NoError(t, err)
+	require.Equal(t, ScheduleStatusCompleted, got.Status)
+	require.NotNil(t, got.LastExecution)
+	require.Equal(t, "failed", got.LastExecution.Status)
+	require.Equal(t, sessionManager.statusMessage, got.LastExecution.Error)
+	require.True(t, got.LastExecution.Retryable)
+
+	// A known terminal runtime failure may be retried explicitly. It must reach
+	// the runtime check again instead of being rejected as an unavailable
+	// completed one-shot.
+	retryReq := httptest.NewRequest(http.MethodPost, "/schedules/runtime-error/trigger", nil)
+	retryRec := httptest.NewRecorder()
+	retryContext := e.NewContext(retryReq, retryRec)
+	retryContext.SetParamNames("id")
+	retryContext.SetParamValues("runtime-error")
+	setTestUser(retryContext, "test-user")
+	require.NoError(t, handlers.TriggerSchedule(retryContext))
+	require.Equal(t, http.StatusServiceUnavailable, retryRec.Code)
+	require.Contains(t, retryRec.Body.String(), "agent.sock")
+
+	got, err = manager.Get(context.Background(), "runtime-error")
+	require.NoError(t, err)
+	require.Equal(t, 2, got.ExecutionCount)
+}
+
 func TestHandlers_CreateSchedule(t *testing.T) {
 	e := echo.New()
 	client := fake.NewSimpleClientset()

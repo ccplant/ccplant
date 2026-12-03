@@ -80,6 +80,8 @@ CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成�
 
 `api.integration.scheduled-session-admission` は XSM-05 専用として、停止中の期限到来済み one-shot が worker から実行されず手動実行も拒否されること、再開後の cron admission が実 SM-04 session を一つだけ起動すること、完了後の manual trigger と再有効化が拒否されることを検証します。`E2E_PARAM_LIVE_SESSION=true` と専用 Session Manager pool を指す `E2E_PARAM_POOL` が必要です。対象環境の schedule worker を有効にしてください。Pi セッションを一つ起動し、失敗時も実行タグから専用セッションを検索して削除します。
 
+`api.integration.scheduled-session-runtime-failure` は schedule の `/start` 受付と runtime readiness を分離し、command wrapper で agent を `agent.sock` 作成前に終了させた実行が `failed/retryable` として記録されること、プロファイル修正後の手動 retry が新しい execution/session ID で成功すること、成功後は再び manual trigger が拒否されることを検証します。`E2E_PARAM_LIVE_SESSION=true` と `E2E_PARAM_POOL` が必要で、失敗・成功の Pi セッション、プロファイル、スケジュールを scenario-owned cleanup します。
+
 `api.integration.notification-state-machine` は一時 Web Push subscription を作成し、決定的に失敗する鍵で2回配送を要求します。各要求が別 attempt として履歴に残る明示的 at-least-once 契約と、failed が delivered/clicked と同時に成立しないことを確認し、subscription を削除します。
 
 `api.integration.webhook-config-state-machine` は一時 custom Webhook を paused で作成し、有効署名のイベントでもsessionが作られないこと、resume後だけPi sessionが1件永続化されること、再pause完了後のイベントが新しいsessionを作らないことを検証します。Webhook設定の検証をSession lifecycleから分離するためruntimeのactive到達は待ちません。`E2E_PARAM_LIVE_SESSION=true` と専用Session Manager poolを指す `E2E_PARAM_POOL` が必要です。Webhookとタグ付きsessionは成功・失敗を問わず削除します。

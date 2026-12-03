@@ -57,14 +57,15 @@ func (r *cleanupRouteRepository) Delete(_ context.Context, id string) error {
 func TestWorkerSessionListCopiesRequestTTLForCleanup(t *testing.T) {
 	manager := &fakeSessionManager{sessions: map[string]*fakeSession{
 		"oneshot": {
-			id:        "oneshot",
-			userID:    "alice",
-			scope:     entities.ScopeUser,
-			tags:      map[string]string{"schedule_id": "schedule-1"},
-			status:    "active",
-			startedAt: time.Now(),
-			updatedAt: time.Now(),
-			request:   &entities.RunServerRequest{SessionTTL: "1m"},
+			id:            "oneshot",
+			userID:        "alice",
+			scope:         entities.ScopeUser,
+			tags:          map[string]string{"schedule_id": "schedule-1"},
+			status:        "active",
+			statusMessage: "agent socket not found: agent.sock",
+			startedAt:     time.Now(),
+			updatedAt:     time.Now(),
+			request:       &entities.RunServerRequest{SessionTTL: "1m"},
 		},
 	}}
 	controller := controllers.NewWorkerControlController(manager, "secret", "execution-secret", nil, nil)
@@ -75,11 +76,13 @@ func TestWorkerSessionListCopiesRequestTTLForCleanup(t *testing.T) {
 	require.NoError(t, controller.ListSessions(echo.New().NewContext(req, rec)))
 	require.Equal(t, http.StatusOK, rec.Code)
 	var sessions []struct {
-		Tags map[string]string `json:"tags"`
+		Tags          map[string]string `json:"tags"`
+		StatusMessage string            `json:"status_message"`
 	}
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &sessions))
 	require.Len(t, sessions, 1)
 	require.Equal(t, "1m", sessions[0].Tags["session_ttl"])
+	require.Equal(t, "agent socket not found: agent.sock", sessions[0].StatusMessage)
 }
 
 func TestWorkerDeleteSessionRemovesPoolRouteAfterRuntime(t *testing.T) {

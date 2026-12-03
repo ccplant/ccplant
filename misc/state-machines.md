@@ -112,7 +112,7 @@
 - 検証済みの不変条件: `terminating` と `terminated` から削除前の状態に戻らず、古い status event が新しい状態を上書きしない。
 - 追加検証候補: suspend 中の agent activity と checkpoint の競合で稼働中 session を停止しない。
 - XSM-03: `verification/session_route_convergence` が同じ suspend/resume/delete 列を Redis、2 replica、route、SSE へ全順序で配送し、50,265 distinct state で timestamp 単調性、runtime readiness、resume workload、終端後復活禁止、allocation 解放を含む最終収束を検査する。session/route/SSE の stale guard、早期 ready、resume race、route 復活、最終配送欠落、allocation leak の8 mutationを反例として検出する。
-- XSM-05: `verification/scheduled_session_admission` が schedule admission と `absent -> creating -> running/error -> terminated` を合成し、session create/start failureでも消費済み one-shot を再実行せず、terminated session を遅延状態で復活させないことを検査する。
+- XSM-05: `verification/scheduled_session_admission` が schedule admission と `absent -> creating -> running/error -> terminated` を合成し、runtime ready 前の成功確定を拒否し、既知の終端 runtime failure だけを安全に再実行でき、terminated session を遅延状態で復活させないことを検査する。
 
 ## SM-05: Session route
 
@@ -156,9 +156,9 @@
 ## SM-09: Schedule
 
 - 実装: `backend/internal/modules/schedule/kubernetes_manager.go` の claim・開始・確定、`handlers.go` の手動起動、`SessionController.StartSession` の dispatch guard。
-- 設定状態: `active <-> paused`。開始を許可した one-shot は結果が不明でも `completed` となる。
+- 設定状態: `active <-> paused`。開始を許可した one-shot は結果が不明でも `completed` となる。具体的な session が既知の終端 runtime failure に達した場合だけ、新 execution ID で手動再実行できる。
 - 実行状態: `PendingExecution` の同じ ID を lease 期限切れ後も保持する。開始前の claim は引き継げる。開始許可を消費済みの claim は結果の確定だけを行う。
-- 不変条件: execution ID ごとの dispatch・履歴は各一回まで。停止中・完了後の新規起動を拒否し、古い lease と古い設定スナップショットによる更新も拒否する。
+- 不変条件: execution ID ごとの dispatch・履歴は各一回まで。停止中・完了後の通常起動と結果不明時の再実行を拒否し、古い lease と古い設定スナップショットによる更新も拒否する。
 - 検証: `verification/schedule/verify.sh` の単体 TLC と、XSM-05 `verification/scheduled_session_admission/verify.sh` の合成 TLC・race 回帰。専用 E2E は `api.integration.scheduled-session-admission`。
 
 ## SM-10: Codex/Antigravity 認証試行
@@ -439,12 +439,12 @@
 
 - 実装境界: `Schedule.IsDue`、`KubernetesManager.claimSchedule/BeginClaim/BeginManualExecution/FinalizeClaim`、`Worker.executeSchedule`、`SessionController.StartSession`、`LaunchUseCase.Launch`、`KubernetesSession.canSetStatusLocked`。
 - 状態と線形化点: cron は `due -> claimed/awaiting_start -> admitted`、manual は単一 conditional write で直接 `admitted` となる。Kubernetes Secret の resourceVersion 更新が claim/admission/finalization と pause の順序を決め、session は admission 後だけ `absent -> creating -> running | error` へ進む。
-- expiry/失敗: 未消費 claim は同じ execution/session ID のまま reclaim できる。消費済み admission は reclaim 後も復活せず、session create/start failure、応答消失、stale finalization のいずれでも one-shot は新 execution を開かない。
+- expiry/失敗: 未消費 claim は同じ execution/session ID のまま reclaim できる。消費済み admission は reclaim 後も復活しない。応答消失など結果不明の one-shot は新 execution を開かず、具体的な session が `error` 等の終端 runtime failure に達した場合だけ手動再実行を許す。
 - suspend/delete 競合: pause/delete が先なら新 admission を拒否する。admission が先なら既に消費した一件だけが進行し得るが、後続 execution は許可しない。session の `terminating/terminated` 後は SM-04 timestamp/deletion fence が stale runtime status による復活を拒否する。
-- 不変条件: admission 前のsession side effect禁止、inactive/deleted scheduleの新規admission禁止、executionごとのdispatch/history高々一件、one-shotのexecution高々一件、lease owner finalization、session終端後の復活禁止。
-- 形式検証: `verification/scheduled_session_admission/verify.sh`。one-shot は 548 generated / 148 distinct states、recurring は 1,857 generated / 498 distinct states。inactive admission、delete後admission、admission前create、dispatch replay、reclaim時permission reset、one-shot retry、unfenced finalization、terminated session復活の8 mutationを検出する。
-- 製品回帰: `TestScheduleAcceptance_ScheduledSessionAdmission` がcreate/start failureのone-shot終端、pause/completedとのCAS競合、delete後の未消費claim拒否を検査し、既存のconcurrent claim/leader change回帰と合わせて `-race` で実行する。調査範囲では新規product bugは検出しなかった。
-- 専用E2E: `api.integration.scheduled-session-admission`。pausedの期限到来とmanual拒否、resume後のcron admission、実SM-04 sessionのactive/running到達、完了後のmanual/edit拒否、単一session維持、scenario-owned cleanupを観測する。
+- 不変条件: admission 前のsession side effect禁止、inactive/deleted scheduleの新規admission禁止、executionごとのdispatch/history高々一件、結果不明 one-shot の再実行禁止、lease owner finalization、session終端後の復活禁止、schedule の success 確定前の runtime ready 到達。
+- 形式検証: `verification/scheduled_session_admission/verify.sh`。one-shot は 964 generated / 278 distinct states、recurring は 2,517 generated / 732 distinct states。inactive admission、delete後admission、admission前create、dispatch replay、reclaim時permission reset、結果不明one-shot retry、unfenced finalization、terminated session復活、runtime ready前のsuccess確定の9 mutationを検出する。
+- 製品回帰: runtime readiness helper、local/remote schedule worker、manual trigger が `creating -> active` だけを success とし、`creating -> error` の status message と retryable を保存することを検査する。`early-success` 変異は、`creating` の受付だけでscheduleをsuccessにした後にsessionが`agent.sock` readiness未達のままerrorになり得る実装上の不整合を検出する。
+- 専用E2E: `api.integration.scheduled-session-admission` に加え、`api.integration.scheduled-session-runtime-failure` が `agent.sock` 作成前のprocess exitを failed/retryable として記録し、profile修正後の手動再実行成功と、その後の409を観測する。いずれもscenario-owned resourceをcleanupする。
 
 ### XSM-02: Allocation Request Handoff
 

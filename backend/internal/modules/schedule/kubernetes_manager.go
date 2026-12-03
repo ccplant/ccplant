@@ -326,16 +326,23 @@ func (m *KubernetesManager) claimSchedule(ctx context.Context, id string, now ti
 	return nil, false, fmt.Errorf("failed to claim schedule %s after concurrent updates", id)
 }
 
-// BeginManualExecution reserves and consumes start permission in one write.
+// BeginManualExecution reserves a manual execution. The public /start path
+// consumes AwaitingStart before it creates or reuses a session.
 func (m *KubernetesManager) BeginManualExecution(ctx context.Context, item *Schedule, now time.Time) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if item.Status != ScheduleStatusActive || item.PendingExecution != nil {
+	retryingKnownFailure := item.Status == ScheduleStatusCompleted && item.IsOneTime() &&
+		item.LastExecution != nil && item.LastExecution.Status == "failed" && item.LastExecution.Retryable
+	if (item.Status != ScheduleStatusActive && !retryingKnownFailure) || item.PendingExecution != nil {
 		return ErrExecutionUnavailable
+	}
+	if retryingKnownFailure {
+		item.Status = ScheduleStatusActive
 	}
 	item.PendingExecution = &PendingExecution{
 		ExecutionID: m.ids.New(), SessionID: m.ids.New(),
-		ClaimedAt: now, ExpiresAt: now.Add(ExecutionLeaseDuration), Manual: true,
+		ClaimedAt: now, ExpiresAt: now.Add(ExecutionLeaseDuration),
+		AwaitingStart: true, Manual: true,
 	}
 	item.UpdatedAt = now
 	return m.saveSchedule(ctx, item, true)
@@ -364,6 +371,9 @@ func (m *KubernetesManager) BeginClaim(ctx context.Context, id, executionID, ses
 func (m *KubernetesManager) FinalizeClaim(ctx context.Context, id, executionID string, expiresUnix int64, record ExecutionRecord) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if record.Retryable && (record.Status != "failed" || record.SessionID == "") {
+		return ErrExecutionUnavailable
+	}
 	for range 3 {
 		item, err := m.loadSchedule(ctx, id)
 		if err != nil {
@@ -381,7 +391,10 @@ func (m *KubernetesManager) FinalizeClaim(ctx context.Context, id, executionID s
 		}
 		// Once admitted, even a failed result can represent a lost response
 		// after creating a session or delivering a message.
-		terminal := item.IsOneTime() && !item.PendingExecution.AwaitingStart
+		// A manual one-shot is terminal even when /start returned before the
+		// admission response was observed. That unknown outcome must stay blocked;
+		// only a failure tied to a created terminal session is marked retryable.
+		terminal := item.IsOneTime() && (!item.PendingExecution.AwaitingStart || item.PendingExecution.Manual)
 		nextAt := item.NextExecutionAt
 		if !item.PendingExecution.Manual && !terminal {
 			now := m.clock.Now()

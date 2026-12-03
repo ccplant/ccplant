@@ -16,6 +16,7 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/controlapi"
 	"github.com/takutakahashi/agentapi-proxy/internal/modules/schedule"
 	"github.com/takutakahashi/agentapi-proxy/internal/modules/slackbot"
+	sessionuc "github.com/takutakahashi/agentapi-proxy/internal/usecases/session"
 	"github.com/takutakahashi/agentapi-proxy/pkg/config"
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionttlworker"
 	"github.com/takutakahashi/agentapi-proxy/pkg/telemetry"
@@ -238,10 +239,12 @@ func (c *workerSlackEventClient) GetSettingsSecretValue(ctx context.Context, _ s
 }
 
 type remoteScheduleWorker struct {
-	client        *controlapi.SessionManager
-	sessionAPIURL string
-	elector       *schedule.LeaderElector
-	interval      time.Duration
+	client         *controlapi.SessionManager
+	sessionAPIURL  string
+	elector        *schedule.LeaderElector
+	interval       time.Duration
+	runtimeTimeout time.Duration
+	runtimePoll    time.Duration
 }
 
 func newRemoteScheduleWorker(cfg *config.Config, remote *controlapi.SessionManager, leaseClient schedule.LeaseClient, namespace string) *remoteScheduleWorker {
@@ -250,7 +253,12 @@ func newRemoteScheduleWorker(cfg *config.Config, remote *controlapi.SessionManag
 		interval = 30 * time.Second
 	}
 	election := workerElection(cfg.ScheduleWorker.LeaseDuration, cfg.ScheduleWorker.RenewDeadline, cfg.ScheduleWorker.RetryPeriod, schedule.ScheduleWorkerLeaseName, namespace)
-	return &remoteScheduleWorker{client: remote, sessionAPIURL: cfg.Worker.SessionAPIURL, elector: schedule.NewLeaderElector(leaseClient, election), interval: interval}
+	return &remoteScheduleWorker{
+		client: remote, sessionAPIURL: cfg.Worker.SessionAPIURL,
+		elector: schedule.NewLeaderElector(leaseClient, election), interval: interval,
+		runtimeTimeout: sessionuc.DefaultRuntimeReadinessTimeout,
+		runtimePoll:    sessionuc.DefaultRuntimePollInterval,
+	}
 }
 
 func (w *remoteScheduleWorker) Run(ctx context.Context) {
@@ -302,6 +310,7 @@ func (w *remoteScheduleWorker) processOnce(ctx context.Context) {
 func (w *remoteScheduleWorker) processJob(ctx context.Context, job controlapi.ScheduleJob) {
 	var sessionID string
 	var sessionReused bool
+	var retryable bool
 	var createErr error
 	for attempt := 1; attempt <= 3; attempt++ {
 		sessionID, sessionReused, createErr = w.client.StartScheduledSession(ctx, w.sessionAPIURL, job)
@@ -316,11 +325,21 @@ func (w *remoteScheduleWorker) processJob(ctx context.Context, job controlapi.Sc
 			}
 		}
 	}
+	if createErr == nil {
+		readiness, waitErr := sessionuc.WaitForRuntimeReadiness(ctx, sessionID, w.runtimeTimeout, w.runtimePoll, w.client.GetSessionContext)
+		switch {
+		case waitErr != nil:
+			createErr = waitErr
+		case !readiness.Ready:
+			createErr = errors.New(readiness.Message)
+			retryable = true
+		}
+	}
 	status, message := "success", ""
 	if createErr != nil {
 		status, message = "failed", createErr.Error()
 	}
-	if err := w.client.FinalizeSchedule(ctx, job, status, sessionID, message, sessionReused); err != nil {
+	if err := w.client.FinalizeSchedule(ctx, job, status, sessionID, message, sessionReused, retryable); err != nil {
 		log.Printf("[SCHEDULE_WORKER] Finalize failed for %s: %v", job.ScheduleID, err)
 		return
 	}

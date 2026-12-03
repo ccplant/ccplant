@@ -473,6 +473,17 @@ scenarios:
     parameters:
       live_session: true
       pool: ""
+  - id: api.integration.scheduled-session-runtime-failure
+    category: integration
+    description: schedule成功をruntime readiness後に確定し、agent.sock作成前の失敗だけ明示retryできることを検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestScheduledSessionRuntimeFailure
+    timeout: 12m
+    capabilities: [external-session-manager]
+    parameters:
+      live_session: true
+      pool: ""
   - id: api.integration.invalid-schedule
     category: integration
     description: 不正なcron式のスケジュールを拒否する

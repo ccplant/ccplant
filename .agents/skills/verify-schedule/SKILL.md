@@ -7,7 +7,7 @@ description: Verify persisted schedule execution admission, expiry, finalization
 
 Run `verification/schedule/verify.sh` from the repository root. It runs TLC 1.8.0 for one-shot and recurring schedules, checks seven deliberate mutations, and executes the Go schedule regressions. It requires mise, a Java 21 runtime and Go 1.26.
 
-A schedule can admit a new run only when active. Each execution ID gets at most one dispatch and one history record. An admitted one-shot cannot dispatch again even if the first result is lost. After the claim is replaced, the former lease holder cannot start or finalize it.
+A schedule can admit a new run only when active. Each execution ID gets at most one dispatch and one history record. An admitted one-shot cannot dispatch again if the first result is lost. A completed one-shot may admit a new manual execution only when a concrete session reached a known terminal runtime failure and the persisted record is explicitly retryable. After the claim is replaced, the former lease holder cannot start or finalize it.
 
 ## Code and model correspondence
 
@@ -16,7 +16,7 @@ A schedule can admit a new run only when active. Each execution ID gets at most 
 | Due | `backend/internal/modules/schedule/types.go` `IsDue` and `cron.go` `CalculateNextExecution` |
 | Claim, Reclaim, Expire | `kubernetes_manager.go` `claimSchedule` commits the Secret resourceVersion and preserves both IDs and admission state on reclaim |
 | Begin | `BeginClaim` consumes `AwaitingStart` with the same conditional write. `SessionController.StartSession` calls it before session creation or reuse. The local `Worker.executeSchedule` uses the same admission rule. |
-| Manual claim and begin | `Handlers.TriggerSchedule` calls `BeginManualExecution`, which checks the snapshot and saves the already-consumed claim before invoking the launcher |
+| Manual claim and begin | `Handlers.TriggerSchedule` calls `BeginManualExecution`, which checks the snapshot and saves the already-consumed claim before invoking the launcher. Completed one-shots are reopened only for a failed, explicitly retryable execution with a concrete session ID. |
 | Finalize | `FinalizeClaim` checks execution ID and lease expiry, saves history and status together, and treats a retry of the latest finalized execution as a no-op |
 | Edit, ReadEdit | `Handlers.UpdateSchedule` reads then writes through `KubernetesManager.Update`. A stale resourceVersion or a completed-to-active transition is rejected. |
 
@@ -35,4 +35,4 @@ The normal model must pass in both modes. Each mutation must violate the expecte
 
 Use the pstack `/statechart` skill to read the shortest counterexample for each failure and inspect the state chart for a passing model. For an unexpected result, follow the action-to-code mapping above to establish whether a guard or atomic write changed. Confirm that the corresponding Go regression also detects a scratch change to the guard before accepting a revised model.
 
-The model was synchronized with schedule implementation commit `32468be687c521f16f5e2233685b55d5aaf1abea`. After intentional changes, run the verifier and update the synchronization record to the reviewed implementation commit. The live API scenario is `api.integration.schedule-state-machine`.
+The model was synchronized with schedule implementation commit `aca077ad839e5f82a651e00f6077283c04248444`. After intentional changes, run the verifier and update the synchronization record to the reviewed implementation commit. The live API scenarios are `api.integration.schedule-state-machine`, `api.integration.scheduled-session-admission`, and `api.integration.scheduled-session-runtime-failure`.

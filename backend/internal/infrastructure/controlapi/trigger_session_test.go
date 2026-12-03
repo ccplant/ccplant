@@ -51,7 +51,7 @@ func TestTriggerStartPreservesConfigurationAndIdentity(t *testing.T) {
 			wait := 3
 			authProxy := false
 			req := &entities.RunServerRequest{
-				UserID: "owner", TriggeredUserID: "actor", Scope: entities.ScopeTeam, TeamID: "org/team", Teams: []string{"org/team"},
+				TriggerExecutionID: "claim", TriggerExpiresAt: 1893456000, UserID: "owner", TriggeredUserID: "actor", Scope: entities.ScopeTeam, TeamID: "org/team", Teams: []string{"org/team"},
 				Tags: map[string]string{origin: "trigger", "branch": "main", "pr": "42"}, Pool: "pool", ManagerID: "manager", AgentType: "codex-acp", Model: "model",
 				InitialMessage: "finish", SessionTTL: "2m", InitialMessageWaitSecond: &wait,
 				Environment: map[string]string{"EXPLICIT": "value"}, ResolvedSessionProfileID: "profile",
@@ -69,6 +69,8 @@ func TestTriggerStartPreservesConfigurationAndIdentity(t *testing.T) {
 			require.Equal(t, req.Scope, claims.Scope)
 			require.Equal(t, req.TeamID, claims.TeamID)
 			require.Equal(t, "execution", claims.SessionID)
+			require.Equal(t, "claim", claims.ExecutionID)
+			require.Equal(t, int64(1893456000), claims.ExpiresAt)
 			require.Equal(t, "trigger", map[string]string{"schedule_id": claims.ScheduleID, "webhook_id": claims.WebhookID, "slackbot_id": claims.SlackBotID}[origin])
 			require.Equal(t, req.Environment, start.Environment)
 			require.Equal(t, "profile", start.SessionProfileID)

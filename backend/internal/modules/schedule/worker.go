@@ -35,6 +35,8 @@ type Worker struct {
 	config         WorkerConfig
 	logger         *log.Logger
 	clock          Clock
+	runtimeTimeout time.Duration
+	runtimePoll    time.Duration
 
 	// Internal state
 	running bool
@@ -52,6 +54,8 @@ func NewWorker(manager Manager, sessionManager portrepos.SessionManager, config 
 		config:         config,
 		logger:         log.Default(),
 		clock:          realClock{},
+		runtimeTimeout: sessionuc.DefaultRuntimeReadinessTimeout,
+		runtimePoll:    sessionuc.DefaultRuntimePollInterval,
 		stopCh:         make(chan struct{}),
 	}
 }
@@ -68,6 +72,13 @@ func (w *Worker) WithRuntime(clock Clock) *Worker {
 	if clock != nil {
 		w.clock = clock
 	}
+	return w
+}
+
+// WithRuntimeReadiness replaces runtime wait bounds for controlled tests.
+func (w *Worker) WithRuntimeReadiness(timeout, pollInterval time.Duration) *Worker {
+	w.runtimeTimeout = timeout
+	w.runtimePoll = pollInterval
 	return w
 }
 
@@ -161,12 +172,7 @@ func (w *Worker) executeSchedule(ctx context.Context, schedule *Schedule) {
 	pending := schedule.PendingExecution
 	record := ExecutionRecord{ExecutedAt: w.clock.Now(), Status: "failed"}
 	if !pending.AwaitingStart {
-		if w.sessionManager.GetSession(pending.SessionID) != nil {
-			record.SessionID = pending.SessionID
-			record.Status = "success"
-		} else {
-			record.Error = "Previous dispatch outcome is unknown"
-		}
+		w.applyRuntimeReadiness(ctx, pending.SessionID, &record)
 	} else {
 		if err := w.manager.BeginClaim(ctx, schedule.ID, pending.ExecutionID, pending.SessionID, pending.ExpiresAt.Unix()); err != nil {
 			w.logger.Printf("[SCHEDULE_WORKER] Could not start schedule %s: %v", schedule.ID, err)
@@ -177,14 +183,32 @@ func (w *Worker) executeSchedule(ctx context.Context, schedule *Schedule) {
 		if err != nil {
 			record.Error = err.Error()
 		} else {
-			record.Status = "success"
 			record.SessionID = result.SessionID
 			record.SessionReused = result.SessionReused
+			w.applyRuntimeReadiness(ctx, result.SessionID, &record)
 		}
 	}
 	if err := w.manager.FinalizeClaim(ctx, schedule.ID, pending.ExecutionID, pending.ExpiresAt.Unix(), record); err != nil {
 		w.logger.Printf("[SCHEDULE_WORKER] Could not finalize schedule %s: %v", schedule.ID, err)
 	}
+}
+
+func (w *Worker) applyRuntimeReadiness(ctx context.Context, sessionID string, record *ExecutionRecord) {
+	result, err := sessionuc.WaitForRuntimeReadiness(ctx, sessionID, w.runtimeTimeout, w.runtimePoll,
+		func(_ context.Context, id string) (entities.Session, error) {
+			return w.sessionManager.GetSession(id), nil
+		})
+	record.SessionID = sessionID
+	if err != nil {
+		record.Error = err.Error()
+		return
+	}
+	if !result.Ready {
+		record.Error = result.Message
+		record.Retryable = true
+		return
+	}
+	record.Status = "success"
 }
 
 // buildLaunchRequest builds a LaunchRequest from a schedule.
