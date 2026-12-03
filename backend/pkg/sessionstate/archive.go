@@ -26,6 +26,48 @@ func PackConversation(w io.Writer, agentType, sessionID, home, cwd string) error
 	return pack(w, agentType, sessionID, home, cwd, false)
 }
 
+// PackClaudeTranscript writes the smallest trusted snapshot needed to resume a
+// locally exported Claude conversation. Callers must validate the JSONL and
+// session ID before invoking this function; the archive path itself is derived
+// only from the validated session ID.
+func PackClaudeTranscript(w io.Writer, sessionID string, transcript io.ReadSeeker) error {
+	if sessionID == "" || strings.ContainsAny(sessionID, `/\\`) {
+		return fmt.Errorf("invalid Claude session id")
+	}
+	size, err := transcript.Seek(0, io.SeekEnd)
+	if err != nil {
+		return err
+	}
+	if _, err := transcript.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	zw, err := zstd.NewWriter(w, zstd.WithEncoderLevel(zstd.SpeedFastest), zstd.WithEncoderConcurrency(2))
+	if err != nil {
+		return err
+	}
+	tw := tar.NewWriter(zw)
+	closeWithError := func(current error) error {
+		if err := tw.Close(); current == nil {
+			current = err
+		}
+		if err := zw.Close(); current == nil {
+			current = err
+		}
+		return current
+	}
+	if err := addBytes(tw, "cwd/.acp-session-id", []byte(sessionID), 0o600); err != nil {
+		return closeWithError(err)
+	}
+	name := filepath.ToSlash(filepath.Join("home", ".claude", "projects", "-ccplant-import", sessionID+".jsonl"))
+	if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o600, Size: size, Typeflag: tar.TypeReg}); err != nil {
+		return closeWithError(err)
+	}
+	if _, err := io.CopyN(tw, transcript, size); err != nil {
+		return closeWithError(err)
+	}
+	return closeWithError(nil)
+}
+
 func pack(w io.Writer, agentType, sessionID, home, cwd string, includeWorkspace bool) error {
 	if sessionID == "" {
 		return fmt.Errorf("ACP session id is empty")

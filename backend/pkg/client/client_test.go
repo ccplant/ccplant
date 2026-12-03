@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -114,6 +115,41 @@ func TestClient_Start(t *testing.T) {
 				t.Errorf("Expected session ID %s, got %s", tt.expectedID, resp.SessionID)
 			}
 		})
+	}
+}
+
+func TestClientImportClaudeWorkspace(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/workspaces/imports/claude" {
+			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+		if err := r.ParseMultipartForm(1 << 20); err != nil {
+			t.Fatal(err)
+		}
+		if r.FormValue("name") != "Imported" || r.FormValue("scope") != "team" || r.FormValue("team_id") != "org/team" {
+			t.Fatalf("unexpected form: %#v", r.MultipartForm.Value)
+		}
+		file, _, err := r.FormFile("transcript")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = file.Close() }()
+		data, err := io.ReadAll(file)
+		if err != nil || string(data) != "{\"sessionId\":\"thread-1\"}\n" {
+			t.Fatalf("transcript=%q err=%v", data, err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"id":"tpl_imported","snapshot_id":"tpl_imported","name":"Imported","scope":"team","team_id":"org/team","agent_type":"claude-acp","status":"ready","created_at":"2026-12-03T00:00:00Z"}`))
+	}))
+	defer server.Close()
+
+	workspace, err := NewClient(server.URL).ImportClaudeWorkspace(context.Background(), strings.NewReader("{\"sessionId\":\"thread-1\"}\n"), "thread-1.jsonl", ImportClaudeWorkspaceRequest{Name: "Imported", Scope: "team", TeamID: "org/team"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if workspace.ID != "tpl_imported" || workspace.AgentType != "claude-acp" {
+		t.Fatalf("workspace=%+v", workspace)
 	}
 }
 

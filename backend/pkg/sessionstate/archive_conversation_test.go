@@ -95,3 +95,27 @@ func TestPackConversationRestoresConversationAndKeepsWorkspace(t *testing.T) {
 		})
 	}
 }
+
+func TestPackClaudeTranscriptCreatesMinimalResumeSnapshot(t *testing.T) {
+	id := "99999999-9999-9999-9999-999999999999"
+	transcript := bytes.NewReader([]byte("{\"sessionId\":\"" + id + "\"}\n"))
+	var archive bytes.Buffer
+	if err := PackClaudeTranscript(&archive, id, transcript); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"cwd/.acp-session-id",
+		"home/.claude/projects/-ccplant-import/" + id + ".jsonl",
+	}
+	if got := archiveEntries(t, archive.Bytes()); !reflect.DeepEqual(got, want) {
+		t.Fatalf("entries = %v, want %v", got, want)
+	}
+	home, cwd := t.TempDir(), t.TempDir()
+	if err := Unpack(bytes.NewReader(archive.Bytes()), home, cwd); err != nil {
+		t.Fatal(err)
+	}
+	assertFile(t, filepath.Join(cwd, ".acp-session-id"), id)
+	assertFile(t, filepath.Join(home, ".claude", "projects", "-ccplant-import", id+".jsonl"), transcriptString(id))
+}
+
+func transcriptString(id string) string { return "{\"sessionId\":\"" + id + "\"}\n" }
