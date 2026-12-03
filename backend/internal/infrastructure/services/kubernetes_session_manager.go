@@ -3793,6 +3793,12 @@ func (m *KubernetesSessionManager) SendMessage(ctx context.Context, id string, m
 	if err != nil {
 		return fmt.Errorf("enqueue session control prompt: %w", err)
 	}
+	// A queued prompt is durable work even before the in-session control client
+	// polls it. Reflect that immediately so trigger-based reuse does not continue
+	// to look idle (`active`) while the follow-up turn is pending.
+	if ks, ok := session.(*KubernetesSession); ok {
+		ks.SetStatus(entities.SessionStatusRunning)
+	}
 	return nil
 }
 
