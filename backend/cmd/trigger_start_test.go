@@ -20,9 +20,15 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 )
 
+type triggerStartClock struct{ now time.Time }
+
+func (c triggerStartClock) Now() time.Time { return c.now }
+
 func TestAPITriggersUseStartEndpoint(t *testing.T) {
 	var starts []entities.StartRequest
 	var origins []executiontoken.ExecutionClaims
+	clock := triggerStartClock{now: time.Now().Add(time.Minute)}
+	schedules := schedule.NewKubernetesManager(fake.NewSimpleClientset(), "test").WithRuntime(clock, nil)
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && r.URL.Path == "/internal/worker/sessions" {
 			if len(origins) == 0 {
@@ -51,6 +57,13 @@ func TestAPITriggersUseStartEndpoint(t *testing.T) {
 		}
 		starts = append(starts, start)
 		origins = append(origins, claims)
+		if claims.ScheduleID != "" {
+			if err = schedules.BeginClaim(r.Context(), claims.ScheduleID, claims.ExecutionID, claims.SessionID, claims.ExpiresAt); err != nil {
+				t.Errorf("schedule claim rejected: %v", err)
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
+		}
 		_ = json.NewEncoder(w).Encode(map[string]string{"session_id": claims.SessionID})
 	}))
 	defer api.Close()
@@ -64,10 +77,9 @@ func TestAPITriggersUseStartEndpoint(t *testing.T) {
 	cfg.Worker.ExecutionTokenSigningKey = "secret"
 	manager := newTriggerSessionManager(cfg)
 
-	schedules := schedule.NewKubernetesManager(fake.NewSimpleClientset(), "test")
 	due := time.Now().Add(time.Hour)
 	require.NoError(t, schedules.Create(context.Background(), &schedule.Schedule{ID: "schedule", Name: "manual smoke", UserID: "owner", Scope: entities.ScopeUser, Status: schedule.ScheduleStatusActive, ScheduledAt: &due, Timezone: "UTC", SessionConfig: schedule.SessionConfig{Params: &entities.SessionParams{Oneshot: true, Message: "finish", SessionTTL: "2m"}}}))
-	handler := schedule.NewHandlers(schedules, manager, nil)
+	handler := schedule.NewHandlers(schedules, manager, nil).WithRuntime(clock, nil)
 	e := echo.New()
 	req := httptest.NewRequest(http.MethodPost, "/schedules/schedule/trigger", nil)
 	rec := httptest.NewRecorder()

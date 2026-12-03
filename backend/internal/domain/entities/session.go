@@ -260,7 +260,10 @@ type RepositoryInfo struct {
 type RunServerRequest struct {
 	// TriggerExecutionID binds a signed remote /start request to its persisted
 	// admission claim. It is internal and distinct from the requested session ID.
-	TriggerExecutionID       string `json:"-"`
+	TriggerExecutionID string `json:"-"`
+	// TriggerExpiresAt carries the persisted admission lease deadline.
+	// Schedule /start admission fences on this exact value as well as both IDs.
+	TriggerExpiresAt         int64 `json:"-"`
 	Pool                     string
 	ManagerID                string
 	ModelConnectionsResolved bool                      `json:"-"`
