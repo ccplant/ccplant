@@ -57,6 +57,7 @@ spec:
           fi
           printf '%%s\n' "$server_help" | grep -Eq '^[[:space:]]+kv-store[[:space:]]'
           /usr/local/bin/ccplant-server kv-store --help >/dev/null
+          /usr/local/bin/ccplant-server server --help >/dev/null
           if ldd /usr/local/bin/ccplant >/tmp/ccplant-ldd 2>&1; then
             echo 'ccplant unexpectedly has dynamic dependencies' >&2
             cat /tmp/ccplant-ldd >&2

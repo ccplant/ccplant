@@ -44,6 +44,10 @@ if ! "$binary_dir/ccplant-server" kv-store --help >/dev/null; then
   echo "command drift: ccplant-server kv-store is not executable" >&2
   exit 1
 fi
+if ! "$binary_dir/ccplant-server" server --help >/dev/null; then
+  echo "command drift: ccplant-server no longer accepts the rollout compatibility alias" >&2
+  exit 1
+fi
 
 driver_dir=$(cd "$repo_dir/backend" && "$go_bin" list -m -f '{{.Dir}}' github.com/tursodatabase/go-libsql)
 if ! sed -n '/func (c \*conn) Close() error {/,/^}/p' "$driver_dir/libsql.go" | grep -q 'C.libsql_disconnect(c.nativePtr)'; then
