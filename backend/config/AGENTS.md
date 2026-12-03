@@ -20,6 +20,12 @@ ccplant client consume-secret
 
 作業をプッシュする際は**必ず**ブランチを切って作業してください。default branch にはプッシュしないでください。
 
+### Git author
+
+コミットを作成する前に、現在利用できる GitHub token で `gh auth status` を実行し、対象ホストの active account を確認してください。Git author はその認証済みアカウントの identity を尊重して設定し、リポジトリや image に残っている別ユーザーの `user.name` / `user.email` をそのまま使用しないでください。
+
+名前とメールアドレスが必要な場合は、同じ認証状態で取得した `gh api user` の `name` / `login` / `email` / `id` を使用してください。公開メールアドレスがない場合は `<id>+<login>@users.noreply.github.com` を使用します。認証済みアカウントを特定できない場合は identity を推測してコミットせず、ユーザーへ確認してください。
+
 ### ツール選定
 
 mise コマンドを利用することができます。言語のインタプリタが存在しない場合や実行したいコマンドが存在しない場合、積極的に mise を活用して作業を実施してください。
