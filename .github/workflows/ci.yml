@@ -123,6 +123,8 @@ jobs:
         with:
           go-version-file: backend/go.mod
           cache-dependency-path: backend/go.sum
+      - run: ./scripts/prepare-go-libsql.sh
+        working-directory: backend
       - run: go test ./...
         working-directory: backend
       - run: go build ./...

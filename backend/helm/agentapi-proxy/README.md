@@ -4,7 +4,7 @@ A Helm chart for deploying AgentAPI Proxy - a reverse proxy and process manager 
 
 ## Process separation
 
-The chart keeps three independent workloads in one chart: `ccplant server` for
+The chart keeps three independent workloads in one chart: `ccplant-server` for
 the API proxy, `ccplant worker` for background controllers, and `ccplant
 session-manager` for allocation and Kubernetes session lifecycle. Each role has
 its own image, ServiceAccount, credentials, persistence and Redis client values.

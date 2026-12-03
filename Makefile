@@ -37,7 +37,7 @@ backend-build:
 	$(MAKE) -C backend build
 
 backend-test:
-	cd backend && go test ./...
+	cd backend && ./scripts/prepare-go-libsql.sh && go test ./...
 
 frontend-install:
 	cd frontend && bun install --frozen-lockfile

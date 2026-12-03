@@ -118,14 +118,13 @@ spec:
             {{- toYaml $apiSecurityContext | nindent 12 }}
           image: {{ include "agentapi-proxy.apiImage" . | quote }}
           imagePullPolicy: {{ $apiImage.pullPolicy | default .Values.image.pullPolicy }}
-          command: ["/usr/local/bin/ccplant"]
+          command: ["/usr/local/bin/ccplant-server"]
           {{- if (dig "enabled" false ($api.metrics | default dict)) }}
           args:
-            - server
             - --metrics-port
             - {{ dig "port" 9090 ($api.metrics | default dict) | quote }}
           {{- else }}
-          args: ["server"]
+          args: []
           {{- end }}
           ports:
             - name: http

@@ -192,7 +192,7 @@ fallback はしない。macOS の署名・notarization を release artifact に�
 自動確認は root の `PersistentPreRunE` 相当へ接続するが、次では実行しない。
 
 - `ccplant update ...`（コマンド自身が同期的に処理する）
-- `ccplant server`、`worker`、`session-manager`、`native` など長時間稼働プロセス
+- `ccplant-server` と、`ccplant worker`、`session-manager`、`native` など長時間稼働プロセス
 - executor/provisioner/hook 用コマンド
 - shell completion と `help` / `version`
 - stdin/stdout が protocol transport になる ACP 等のコマンド

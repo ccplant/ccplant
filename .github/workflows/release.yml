@@ -86,7 +86,7 @@ jobs:
           go build \
             -ldflags="-s -w -X github.com/takutakahashi/agentapi-proxy/internal/buildinfo.Version=${RELEASE_TAG} -X github.com/takutakahashi/agentapi-proxy/internal/buildinfo.Distribution=github-release -X github.com/takutakahashi/agentapi-proxy/internal/buildinfo.UpdatePublicKey=${UPDATE_PUBLIC_KEY}" \
             -o ../dist/ccplant \
-            ./main.go
+            ./cmd/ccplant
         working-directory: backend
       - name: Create release archive
         env:
@@ -155,12 +155,12 @@ jobs:
             -trimpath \
             -ldflags="-s -w -X github.com/takutakahashi/agentapi-proxy/internal/buildinfo.Version=${RELEASE_TAG} -X github.com/takutakahashi/agentapi-proxy/internal/buildinfo.Distribution=github-release -X github.com/takutakahashi/agentapi-proxy/internal/buildinfo.UpdatePublicKey=${UPDATE_PUBLIC_KEY}" \
             -o ../dist/ccplant \
-            ./main.go
+            ./cmd/ccplant
           CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build \
             -trimpath \
             -ldflags="-s -w -X github.com/takutakahashi/agentapi-proxy/internal/buildinfo.Distribution=tauri-sidecar" \
             -o ../native/src-tauri/binaries/ccplant-aarch64-apple-darwin \
-            ./main.go
+            ./cmd/ccplant
         working-directory: backend
       - uses: actions/upload-artifact@v4
         with:
