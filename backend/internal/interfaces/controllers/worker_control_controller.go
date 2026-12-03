@@ -4,12 +4,14 @@ import (
 	"context"
 	"crypto/subtle"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"time"
 
 	"github.com/labstack/echo/v4"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/modules/schedule"
+	"github.com/takutakahashi/agentapi-proxy/internal/modules/sessionttl"
 	"github.com/takutakahashi/agentapi-proxy/internal/modules/slackbot"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	sessionuc "github.com/takutakahashi/agentapi-proxy/internal/usecases/session"
@@ -32,6 +34,7 @@ type WorkerControlController struct {
 	allocationCleaner func(context.Context, string) error
 	slackBots         repositories.SlackBotRepository
 	slackTokens       workerSlackTokenResolver
+	sessionTTLDeletes sessionttl.Repository
 }
 
 type workerSlackTokenResolver interface {
@@ -104,6 +107,11 @@ func (wc *WorkerControlController) WithSessionDeleter(deleter func(echo.Context)
 
 func (wc *WorkerControlController) WithSessionPoolAllocationCleaner(cleaner func(context.Context, string) error) *WorkerControlController {
 	wc.allocationCleaner = cleaner
+	return wc
+}
+
+func (wc *WorkerControlController) WithSessionTTLDeletionRepository(repo sessionttl.Repository) *WorkerControlController {
+	wc.sessionTTLDeletes = repo
 	return wc
 }
 
@@ -487,6 +495,39 @@ func (wc *WorkerControlController) DeleteSession(c echo.Context) error {
 		}
 	}
 	return c.NoContent(http.StatusNoContent)
+}
+
+// ExecuteSessionTTLDeletions deletes every due session and acknowledges only
+// reservations whose session deletion completed successfully. Failed requests
+// remain durable and will be retried by the next worker trigger.
+func (wc *WorkerControlController) ExecuteSessionTTLDeletions(c echo.Context) error {
+	if !wc.authorized(c) {
+		return c.NoContent(http.StatusUnauthorized)
+	}
+	if wc.sessionTTLDeletes == nil {
+		return c.NoContent(http.StatusServiceUnavailable)
+	}
+	due, err := wc.sessionTTLDeletes.ListDue(c.Request().Context(), time.Now())
+	if err != nil {
+		return c.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})
+	}
+	succeeded, failed := 0, 0
+	for _, deletion := range due {
+		recorder := httptest.NewRecorder()
+		child := c.Echo().NewContext(c.Request().Clone(c.Request().Context()), recorder)
+		child.SetParamNames("sessionId")
+		child.SetParamValues(deletion.SessionID)
+		if err := wc.DeleteSession(child); err != nil || recorder.Code < 200 || recorder.Code >= 300 {
+			failed++
+			continue
+		}
+		if err := wc.sessionTTLDeletes.Delete(c.Request().Context(), deletion); err != nil {
+			failed++
+			continue
+		}
+		succeeded++
+	}
+	return c.JSON(http.StatusOK, map[string]int{"due": len(due), "succeeded": succeeded, "failed": failed})
 }
 
 func (wc *WorkerControlController) SendMessage(c echo.Context) error {

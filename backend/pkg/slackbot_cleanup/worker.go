@@ -6,28 +6,23 @@ import (
 	"sync"
 	"time"
 
-	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/modules/schedule"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 )
 
-// CleanupWorkerConfig holds configuration for the Slackbot session cleanup worker.
+// CleanupWorkerConfig holds configuration for the session TTL trigger worker.
 type CleanupWorkerConfig struct {
-	// CheckInterval is how often the worker scans for stale Slackbot sessions.
-	// Default: 1h
+	// CheckInterval is retained for configuration compatibility.
 	CheckInterval time.Duration
-	// SessionTTLCheckInterval is how often the worker scans for sessions with an explicit
-	// agentapi.proxy/session-ttl annotation. This can be much shorter than CheckInterval
-	// to support short-lived sessions (e.g. 1m TTL).
+	// SessionTTLCheckInterval is how often the worker triggers deletion queue execution.
 	// Default: 1m
 	SessionTTLCheckInterval time.Duration
-	// SessionTTL is the duration after processing ends before a session is deleted.
+	// SessionTTL is the default duration after startup before a Slackbot session is deleted.
 	// Default: 72h (3 days)
 	SessionTTL time.Duration
 	// Enabled controls whether the worker actually runs.
 	Enabled bool
-	// DryRun disables actual session deletion; stale sessions are only logged.
-	// Useful for verifying TTL settings before enabling real cleanup.
+	// DryRun disables the API trigger.
 	// Default: false
 	DryRun bool
 }
@@ -43,8 +38,7 @@ func DefaultCleanupWorkerConfig() CleanupWorkerConfig {
 	}
 }
 
-// CleanupWorker periodically deletes idle or finished sessions after their TTL.
-// The clock starts at the latest status transition, never at message submission.
+// CleanupWorker periodically asks the API to execute due TTL deletion requests.
 type CleanupWorker struct {
 	sessionManager portrepos.SessionManager
 	config         CleanupWorkerConfig
@@ -85,8 +79,7 @@ func (w *CleanupWorker) Start(ctx context.Context) error {
 	if w.config.DryRun {
 		dryRunNote = " (dry-run mode: no sessions will be deleted)"
 	}
-	log.Printf("[SLACKBOT_CLEANUP] Started with check interval %v, session TTL %v, TTL annotation check interval %v%s",
-		w.config.CheckInterval, w.config.SessionTTL, w.config.SessionTTLCheckInterval, dryRunNote)
+	log.Printf("[SESSION_TTL_CLEANUP] Started with trigger interval %v%s", w.config.SessionTTLCheckInterval, dryRunNote)
 	return nil
 }
 
@@ -109,9 +102,6 @@ func (w *CleanupWorker) Stop() {
 func (w *CleanupWorker) run(ctx context.Context) {
 	defer w.wg.Done()
 
-	slackbotTicker := time.NewTicker(w.config.CheckInterval)
-	defer slackbotTicker.Stop()
-
 	ttlInterval := w.config.SessionTTLCheckInterval
 	if ttlInterval <= 0 {
 		ttlInterval = 1 * time.Minute
@@ -119,8 +109,7 @@ func (w *CleanupWorker) run(ctx context.Context) {
 	ttlTicker := time.NewTicker(ttlInterval)
 	defer ttlTicker.Stop()
 
-	// Run immediately on start
-	w.pruneStaleSlackbotSessions(ctx)
+	// Run immediately on start.
 	w.pruneSessionsWithTTL(ctx)
 
 	for {
@@ -131,153 +120,30 @@ func (w *CleanupWorker) run(ctx context.Context) {
 		case <-w.stopCh:
 			log.Printf("[SLACKBOT_CLEANUP] Stop signal received")
 			return
-		case <-slackbotTicker.C:
-			w.pruneStaleSlackbotSessions(ctx)
 		case <-ttlTicker.C:
 			w.pruneSessionsWithTTL(ctx)
 		}
 	}
 }
 
-// sessionTTLStart shares the completion-based lifetime rule across all session
-// origins and TTL settings. UpdatedAt tracks status transitions; resuming work
-// makes a session ineligible until it enters an idle or terminal state again.
-func sessionTTLStart(session entities.Session) (time.Time, bool) {
-	status := session.Status()
-	switch status {
-	case "active", "stopped", "suspended", "error", "timeout":
-		completedAt := session.UpdatedAt()
-		// Missing completion metadata must not fall back to creation or message
-		// time: either could expire while the agent is still processing a turn.
-		return completedAt, !completedAt.IsZero()
-	default:
-		return time.Time{}, false
-	}
+type sessionTTLCleanupTrigger interface {
+	TriggerSessionTTLCleanup(context.Context) error
 }
 
-func sessionTTL(session entities.Session) string {
-	if provider, ok := session.(interface {
-		Request() *entities.RunServerRequest
-	}); ok && provider.Request() != nil {
-		if ttl := provider.Request().SessionTTL; ttl != "" {
-			return ttl
-		}
-	}
-	// Remote worker transports expose the request TTL as a tag because the
-	// generic Session interface does not carry RunServerRequest.
-	return session.Tags()["session_ttl"]
-}
-
-// pruneStaleSlackbotSessions lists all Slackbot sessions and deletes those whose
-// processing ended more than SessionTTL ago. When DryRun is enabled the
-// worker only logs which sessions would be deleted without touching them.
-func (w *CleanupWorker) pruneStaleSlackbotSessions(ctx context.Context) {
-	now := time.Now()
-
-	sessions := w.sessionManager.ListSessions(entities.SessionFilter{})
-
-	deleted := 0
-	for _, session := range sessions {
-		// Sessions with an explicit TTL are handled by the per-session TTL loop,
-		// even when the session originated from Slack.
-		if session.Tags()["slackbot_id"] == "" || sessionTTL(session) != "" {
-			continue
-		}
-		sessionID := session.ID()
-
-		effectiveTTL := w.config.SessionTTL
-		threshold := now.Add(-effectiveTTL)
-
-		refTime, eligible := sessionTTLStart(session)
-		if !eligible || refTime.After(threshold) {
-			// Session is still within TTL, skip
-			continue
-		}
-
-		if w.config.DryRun {
-			log.Printf("[SLACKBOT_CLEANUP] [DRY-RUN] Would delete session %s (processing ended at %s, threshold %s, ttl %s)",
-				sessionID, refTime.Format(time.RFC3339), threshold.Format(time.RFC3339), effectiveTTL)
-			deleted++
-			continue
-		}
-
-		log.Printf("[SLACKBOT_CLEANUP] Deleting session %s (processing ended at %s, threshold %s, ttl %s)",
-			sessionID, refTime.Format(time.RFC3339), threshold.Format(time.RFC3339), effectiveTTL)
-
-		if err := w.sessionManager.DeleteSession(sessionID); err != nil {
-			log.Printf("[SLACKBOT_CLEANUP] Failed to delete session %s: %v", sessionID, err)
-		} else {
-			log.Printf("[SLACKBOT_CLEANUP] Deleted session %s", sessionID)
-			deleted++
-		}
-	}
-
-	if deleted > 0 {
-		if w.config.DryRun {
-			log.Printf("[SLACKBOT_CLEANUP] [DRY-RUN] Would delete %d stale Slackbot session(s)", deleted)
-		} else {
-			log.Printf("[SLACKBOT_CLEANUP] Deleted %d stale Slackbot session(s)", deleted)
-		}
-	}
-}
-
-// pruneSessionsWithTTL scans all agentapi-proxy sessions (regardless of Slackbot label)
-// that have an explicit session TTL. Interactive Slackbot sessions without an
-// explicit TTL are handled by pruneStaleSlackbotSessions.
+// pruneSessionsWithTTL asks the API to execute its durable deletion queue. The
+// worker deliberately owns neither the queue nor session deletion.
 func (w *CleanupWorker) pruneSessionsWithTTL(ctx context.Context) {
-	now := time.Now()
-
-	dryRunPrefix := ""
 	if w.config.DryRun {
-		dryRunPrefix = "[DRY-RUN] "
+		log.Printf("[SESSION_TTL_CLEANUP] [DRY-RUN] Would trigger the session TTL deletion API")
+		return
 	}
-
-	sessions := w.sessionManager.ListSessions(entities.SessionFilter{})
-	deleted := 0
-	for _, session := range sessions {
-		ttlStr := sessionTTL(session)
-		if ttlStr == "" {
-			continue
-		}
-		ttl, err := time.ParseDuration(ttlStr)
-		if err != nil {
-			log.Printf("[SESSION_TTL_CLEANUP] %sSession %s: invalid session-ttl %q: %v", dryRunPrefix, session.ID(), ttlStr, err)
-			continue
-		}
-
-		sessionID := session.ID()
-
-		threshold := now.Add(-ttl)
-
-		refTime, eligible := sessionTTLStart(session)
-		if !eligible || refTime.After(threshold) {
-			continue
-		}
-
-		if w.config.DryRun {
-			log.Printf("[SESSION_TTL_CLEANUP] [DRY-RUN] Would delete session %s (processing ended at %s, threshold %s, ttl %s)",
-				sessionID, refTime.Format(time.RFC3339), threshold.Format(time.RFC3339), ttl)
-			deleted++
-			continue
-		}
-
-		log.Printf("[SESSION_TTL_CLEANUP] Deleting session %s (processing ended at %s, threshold %s, ttl %s)",
-			sessionID, refTime.Format(time.RFC3339), threshold.Format(time.RFC3339), ttl)
-
-		if err := w.sessionManager.DeleteSession(sessionID); err != nil {
-			log.Printf("[SESSION_TTL_CLEANUP] Failed to delete session %s: %v", sessionID, err)
-		} else {
-			log.Printf("[SESSION_TTL_CLEANUP] Deleted session %s", sessionID)
-			deleted++
-		}
+	trigger, ok := w.sessionManager.(sessionTTLCleanupTrigger)
+	if !ok {
+		log.Printf("[SESSION_TTL_CLEANUP] Session TTL deletion API trigger is unavailable")
+		return
 	}
-
-	if deleted > 0 {
-		if w.config.DryRun {
-			log.Printf("[SESSION_TTL_CLEANUP] [DRY-RUN] Would delete %d session(s) with TTL annotation", deleted)
-		} else {
-			log.Printf("[SESSION_TTL_CLEANUP] Deleted %d session(s) with TTL annotation", deleted)
-		}
+	if err := trigger.TriggerSessionTTLCleanup(ctx); err != nil {
+		log.Printf("[SESSION_TTL_CLEANUP] Failed to trigger deletion API: %v", err)
 	}
 }
 
