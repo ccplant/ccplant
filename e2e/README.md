@@ -66,6 +66,8 @@ APIシナリオは、認証済みユーザー・未認証拒否、セッショ�
 
 `api.integration.slackbot-shared-routing-validation`はdefault Slack credentialを共有する複数Botについて、同一channelでもuser allowlistが非重複なら同時にactive化できることと、create・update・resumeで複数Botが同時一致する設定を`409 Conflict`で拒否することを検証します。実Slack eventの配送は行わず、作成した設定を自身で削除します。
 
+`api.integration.slack-worker-authorization`は通常のuser認証が汎用workerとSlack workerのどちらの内部APIにも使えないこと、managed identityを手動登録できないこと、不正なDM challenge開始がsettingsを変更しないこと、challenge hash・salt・試行回数がsettings応答へ出ないことを検証します。実Slack DMは送信しません。
+
 ```bash
 cd e2e
 E2E_TARGET_API_URL=https://dev.ccplant.com/api/v1 \

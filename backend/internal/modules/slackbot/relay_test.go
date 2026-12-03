@@ -1,0 +1,74 @@
+package slackbot
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+type relaySlackClient struct {
+	mu       sync.Mutex
+	messages []string
+	err      error
+}
+
+func (*relaySlackClient) ResolveChannelName(context.Context, string, string) (string, error) {
+	return "", nil
+}
+func (*relaySlackClient) GetBotToken(context.Context, string, string) (string, error) { return "", nil }
+func (*relaySlackClient) FetchThreadReplies(context.Context, string, string, string) ([]SlackMessage, error) {
+	return nil, nil
+}
+func (c *relaySlackClient) PostMessage(_ context.Context, _, _, message, _ string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.messages = append(c.messages, message)
+	return c.err
+}
+
+func TestWorkerRelayDoesNotAckBeforeSlackPost(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprint(w, "id: 8\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"retry me\"}}}}\n\n")
+	}))
+	defer server.Close()
+	poster := &relaySlackClient{err: errors.New("Slack unavailable")}
+	relay := NewWorkerRelay(server.URL, "token", poster)
+	lastID, err := relay.streamOnce(context.Background(), RelayAssignment{SessionID: "s", BotID: "b", Channel: "C", ThreadTS: "1", WorkspaceID: "T", MemberID: "U"}, "xoxb", "7")
+	require.Error(t, err)
+	require.Equal(t, "7", lastID, "failed Slack delivery must be replayed after reconnect")
+}
+
+func TestWorkerRelayReadsCanonicalACPChunks(t *testing.T) {
+	var gotAuth, gotBot, gotChannel, gotThread string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		gotBot, gotChannel, gotThread = r.URL.Query().Get("slackbot_id"), r.URL.Query().Get("channel"), r.URL.Query().Get("thread_ts")
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprint(w, "id: 41\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"hello \"}}}}\n\n")
+		_, _ = fmt.Fprint(w, "id: 42\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"world\"}}}}\n\n")
+	}))
+	defer server.Close()
+
+	poster := &relaySlackClient{}
+	relay := NewWorkerRelay(server.URL, "scoped-token", poster)
+	lastID, err := relay.streamOnce(context.Background(), RelayAssignment{SessionID: "session-1", BotID: "bot-1", Channel: "C1", ThreadTS: "1.2", WorkspaceID: "T1", MemberID: "U1"}, "xoxb-token", "")
+	require.NoError(t, err)
+	require.Equal(t, "42", lastID)
+	require.Equal(t, "Bearer scoped-token", gotAuth)
+	require.Equal(t, "bot-1", gotBot)
+	require.Equal(t, "C1", gotChannel)
+	require.Equal(t, "1.2", gotThread)
+	require.Equal(t, []string{"hello world"}, poster.messages)
+}
+
+func TestRelayAgentTextRejectsNonAgentFrames(t *testing.T) {
+	require.Empty(t, relayAgentText(`{"method":"session/update","params":{"update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"secret"}}}}`))
+	require.Empty(t, relayAgentText(`{"method":"other"}`))
+}

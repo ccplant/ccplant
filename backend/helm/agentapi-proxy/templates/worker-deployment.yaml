@@ -4,16 +4,10 @@
 {{- $controlToken := $control.tokenSecretRef | default dict }}
 {{- $sessionApi := $worker.sessionApi | default dict }}
 {{- $workerImage := $worker.image | default dict }}
-{{- $slack := $worker.slack | default dict }}
-{{- $slackToken := $slack.tokenSecretRef | default dict }}
 {{- $valuesMap := .Values | toJson | fromJson }}
 {{- $openTelemetry := dig "observability" "openTelemetry" (dict) $valuesMap }}
 {{- $openTelemetrySecret := dig "secretRef" (dict) $openTelemetry }}
 {{- $controlURL := $control.url | default (printf "http://%s.%s.svc.cluster.local:%v" (include "agentapi-proxy.fullname" .) .Release.Namespace .Values.service.port) }}
-{{- $hostname := .Values.config.hostname | default "" }}
-{{- if .Values.global }}
-  {{- $hostname = .Values.global.hostname | default $hostname }}
-{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -111,27 +105,6 @@ spec:
                   key: {{ $executionTokenKey.key | default "execution-token-signing-key" | quote }}
             - name: AGENTAPI_KV_STORE_NAMESPACE
               value: {{ dig "namespace" "default" (.Values.api.kvStore | default dict) | quote }}
-            {{- with $slackToken.name }}
-            - name: AGENTAPI_SLACK_APP_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: {{ . | quote }}
-                  key: {{ $slackToken.appTokenKey | default "app-token" | quote }}
-            - name: AGENTAPI_SLACK_BOT_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: {{ . | quote }}
-                  key: {{ $slackToken.botTokenKey | default "bot-token" | quote }}
-            {{- end }}
-            - {name: AGENTAPI_SLACK_DRY_RUN, value: {{ $slack.dryRun | default false | quote }}}
-            - {name: AGENTAPI_WEBHOOK_BASE_URL, value: {{ $slack.baseUrl | default "" | quote }}}
-            {{- if .Values.config.notification.baseUrl }}
-            - name: NOTIFICATION_BASE_URL
-              value: {{ .Values.config.notification.baseUrl | quote }}
-            {{- else if $hostname }}
-            - name: NOTIFICATION_BASE_URL
-              value: {{ printf "https://%s" $hostname | quote }}
-            {{- end }}
             - {name: AGENTAPI_SCHEDULE_WORKER_ENABLED, value: {{ $worker.schedule.enabled | quote }}}
             - {name: AGENTAPI_SCHEDULE_WORKER_CHECK_INTERVAL, value: {{ $worker.schedule.checkInterval | quote }}}
             - {name: AGENTAPI_SCHEDULE_WORKER_NAMESPACE, value: {{ .Release.Namespace | quote }}}

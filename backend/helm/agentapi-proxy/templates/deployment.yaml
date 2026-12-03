@@ -782,6 +782,14 @@ spec:
                   name: {{ . | quote }}
                   key: {{ dig "key" "token" $workerTokenRef | quote }}
             {{- end }}
+            {{- $slackWorkerTokenRef := dig "slackWorker" "tokenSecretRef" (dict) $api }}
+            {{- with (dig "name" "" $slackWorkerTokenRef) }}
+            - name: AGENTAPI_SLACK_WORKER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ . | quote }}
+                  key: {{ dig "key" "token" $slackWorkerTokenRef | quote }}
+            {{- end }}
             {{- $executionTokenKeyRef := dig "workerControl" "executionTokenSigningKeySecretRef" (dict) $api }}
             {{- with (dig "name" "" $executionTokenKeyRef) }}
             - name: AGENTAPI_EXECUTION_TOKEN_SIGNING_KEY

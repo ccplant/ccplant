@@ -67,7 +67,9 @@ type settingsJSON struct {
 	PreferredTeamID         string                                 `json:"preferred_team_id,omitempty"`  // "org/team-slug" format
 	GitHubAppInstallationID string                                 `json:"github_app_installation_id,omitempty"`
 	GitHubRepositories      []string                               `json:"github_repositories,omitempty"`
-	SlackUserID             string                                 `json:"slack_user_id,omitempty"`             // Slack DM notification user ID
+	SlackUserID             string                                 `json:"slack_user_id,omitempty"` // Slack DM notification user ID
+	SlackIdentity           *entities.SlackMemberIdentity          `json:"slack_identity,omitempty"`
+	SlackChallenge          *slackIdentityChallengeJSON            `json:"slack_identity_challenge,omitempty"`
 	NotificationChannels    []string                               `json:"notification_channels,omitempty"`     // Active notification channels
 	ExternalSessionManagers []entities.ExternalSessionManagerEntry `json:"external_session_managers,omitempty"` // Registered external session managers
 	DefaultSessionProfileID string                                 `json:"default_session_profile_id,omitempty"`
@@ -77,6 +79,15 @@ type settingsJSON struct {
 	SecretSettings          []secretSettingJSON                    `json:"secret_settings,omitempty"`
 	CreatedAt               time.Time                              `json:"created_at"`
 	UpdatedAt               time.Time                              `json:"updated_at"`
+}
+
+type slackIdentityChallengeJSON struct {
+	MemberID          string    `json:"member_id"`
+	WorkspaceID       string    `json:"workspace_id"`
+	Salt              string    `json:"salt"`
+	Hash              string    `json:"hash"`
+	ExpiresAt         time.Time `json:"expires_at"`
+	AttemptsRemaining int       `json:"attempts_remaining"`
 }
 
 // bedrockJSON is the JSON representation of Bedrock settings
@@ -204,6 +215,45 @@ func (r *KubernetesSettingsRepository) FindByName(ctx context.Context, name stri
 	}
 
 	return settings, nil
+}
+
+// CompareAndSetSlackChallenge atomically consumes or updates one challenge.
+// The Secret resourceVersion fences concurrent verification across API pods.
+func (r *KubernetesSettingsRepository) CompareAndSetSlackChallenge(ctx context.Context, name, expectedHash string, next *entities.SlackIdentityChallenge, identity *entities.SlackMemberIdentity) error {
+	for attempt := 0; attempt < 4; attempt++ {
+		secret, err := r.client.CoreV1().Secrets(r.namespace).Get(ctx, r.secretName(name), metav1.GetOptions{})
+		if err != nil {
+			return err
+		}
+		settings, err := r.fromSecret(ctx, secret)
+		if err != nil {
+			return err
+		}
+		current := settings.SlackChallenge()
+		if current == nil || current.Hash != expectedHash {
+			return fmt.Errorf("slack challenge compare failed")
+		}
+		settings.SetSlackChallenge(next)
+		if identity != nil {
+			settings.SetSlackIdentity(identity)
+		}
+		data, err := r.toJSON(ctx, settings)
+		if err != nil {
+			return err
+		}
+		updated := secret.DeepCopy()
+		if updated.Data == nil {
+			updated.Data = make(map[string][]byte)
+		}
+		updated.Data[SecretKeySettings] = data
+		if _, err = r.client.CoreV1().Secrets(r.namespace).Update(ctx, updated, metav1.UpdateOptions{}); err == nil {
+			return nil
+		}
+		if !errors.IsConflict(err) {
+			return err
+		}
+	}
+	return fmt.Errorf("slack challenge update conflicted repeatedly")
 }
 
 // Delete removes settings by name
@@ -371,6 +421,10 @@ func (r *KubernetesSettingsRepository) toJSON(ctx context.Context, settings *ent
 
 	if slackUserID := settings.SlackUserID(); slackUserID != "" {
 		sj.SlackUserID = slackUserID
+	}
+	sj.SlackIdentity = settings.SlackIdentity()
+	if challenge := settings.SlackChallenge(); challenge != nil {
+		sj.SlackChallenge = &slackIdentityChallengeJSON{MemberID: challenge.MemberID, WorkspaceID: challenge.WorkspaceID, Salt: challenge.Salt, Hash: challenge.Hash, ExpiresAt: challenge.ExpiresAt, AttemptsRemaining: challenge.AttemptsRemaining}
 	}
 
 	if channels := settings.NotificationChannels(); len(channels) > 0 {
@@ -606,6 +660,14 @@ func (r *KubernetesSettingsRepository) fromSecret(ctx context.Context, secret *c
 	if sj.SlackUserID != "" {
 		settings.SetSlackUserID(sj.SlackUserID)
 		// Reset updatedAt since SetSlackUserID updates it
+		settings.SetUpdatedAt(sj.UpdatedAt)
+	}
+	if sj.SlackIdentity != nil {
+		settings.SetSlackIdentity(sj.SlackIdentity)
+		settings.SetUpdatedAt(sj.UpdatedAt)
+	}
+	if challenge := sj.SlackChallenge; challenge != nil {
+		settings.SetSlackChallenge(&entities.SlackIdentityChallenge{MemberID: challenge.MemberID, WorkspaceID: challenge.WorkspaceID, Salt: challenge.Salt, Hash: challenge.Hash, ExpiresAt: challenge.ExpiresAt, AttemptsRemaining: challenge.AttemptsRemaining})
 		settings.SetUpdatedAt(sj.UpdatedAt)
 	}
 

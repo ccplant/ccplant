@@ -24,6 +24,20 @@ type Service struct {
 
 func (s *Service) SetBaseURLResolver(resolver func() string) { s.baseURLResolver = resolver }
 
+func (s *Service) SendSlackIdentityChallenge(memberID, code string) error {
+	if s.slack == nil {
+		return fmt.Errorf("managed Slack connection is unavailable")
+	}
+	return s.slack.SendDM(memberID, "Slack member ID の確認", "確認コード: `"+code+"`\nこのコードは10分で期限切れになります。", "", "")
+}
+
+func (s *Service) ManagedSlackWorkspaceID() (string, error) {
+	if s.slack == nil {
+		return "", fmt.Errorf("managed Slack connection is unavailable")
+	}
+	return s.slack.WorkspaceID()
+}
+
 // NewService creates a new notification service
 func NewService(baseDir string) (*Service, error) {
 	storage := NewJSONLStorage(baseDir)

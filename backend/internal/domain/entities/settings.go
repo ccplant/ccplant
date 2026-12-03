@@ -172,7 +172,9 @@ type Settings struct {
 	githubAppInstallationID string            // GitHub App installation ID used for team sessions
 	githubRepositories      []string          // Additional repositories available to scoped sessions through the GitHub App broker
 	slackUserID             string            // Slack DM notification user ID
-	notificationChannels    []string          // Active notification channels (e.g. "web", "slack")
+	slackIdentity           *SlackMemberIdentity
+	slackChallenge          *SlackIdentityChallenge
+	notificationChannels    []string // Active notification channels (e.g. "web", "slack")
 	externalSessionManagers []ExternalSessionManagerEntry
 	defaultSessionProfileID string   // ID of the default session profile for this tenant
 	enabledTeamProfileIDs   []string // Team profiles opted into personal-session selection
@@ -181,6 +183,21 @@ type Settings struct {
 	secretSettings          []SecretSetting
 	createdAt               time.Time
 	updatedAt               time.Time
+}
+
+type SlackMemberIdentity struct {
+	ConnectionID string    `json:"connection_id"`
+	WorkspaceID  string    `json:"workspace_id"`
+	MemberID     string    `json:"member_id"`
+	Assurance    string    `json:"assurance"`
+	VerifiedAt   time.Time `json:"verified_at"`
+}
+
+// SlackIdentityChallenge is persisted but never projected by settings APIs.
+type SlackIdentityChallenge struct {
+	MemberID, WorkspaceID, Salt, Hash string
+	ExpiresAt                         time.Time
+	AttemptsRemaining                 int
 }
 
 // SecretProjection controls whether one key from a SecretSetting is exposed to
@@ -423,6 +440,20 @@ func (s *Settings) SetSlackUserID(id string) {
 	s.updatedAt = time.Now()
 }
 
+func (s *Settings) SlackIdentity() *SlackMemberIdentity { return s.slackIdentity }
+func (s *Settings) SetSlackIdentity(identity *SlackMemberIdentity) {
+	s.slackIdentity = identity
+	if identity != nil {
+		s.slackUserID = identity.MemberID
+	}
+	s.updatedAt = time.Now()
+}
+func (s *Settings) SlackChallenge() *SlackIdentityChallenge { return s.slackChallenge }
+func (s *Settings) SetSlackChallenge(challenge *SlackIdentityChallenge) {
+	s.slackChallenge = challenge
+	s.updatedAt = time.Now()
+}
+
 // NotificationChannels returns the list of active notification channels
 func (s *Settings) NotificationChannels() []string {
 	return s.notificationChannels
@@ -469,6 +500,28 @@ func (s *Settings) Validate() error {
 	}
 	if err := s.autoSuspend.Validate(); err != nil {
 		return fmt.Errorf("invalid auto_suspend settings: %w", err)
+	}
+	if identity := s.slackIdentity; identity != nil {
+		if identity.ConnectionID == "" || identity.WorkspaceID == "" || identity.MemberID == "" || identity.VerifiedAt.IsZero() {
+			return fmt.Errorf("invalid Slack identity binding")
+		}
+		switch identity.Assurance {
+		case "dm_verified":
+			if identity.ConnectionID != "managed" {
+				return fmt.Errorf("dm_verified Slack identity must use managed connection")
+			}
+		case "manual_custom":
+			if identity.ConnectionID == "managed" {
+				return fmt.Errorf("manual_custom Slack identity must use a custom connection")
+			}
+		default:
+			return fmt.Errorf("invalid Slack identity assurance")
+		}
+	}
+	if challenge := s.slackChallenge; challenge != nil {
+		if challenge.MemberID == "" || challenge.WorkspaceID == "" || challenge.Salt == "" || challenge.Hash == "" || challenge.ExpiresAt.IsZero() || challenge.AttemptsRemaining < 1 || challenge.AttemptsRemaining > 5 {
+			return fmt.Errorf("invalid Slack identity challenge")
+		}
 	}
 
 	return nil
