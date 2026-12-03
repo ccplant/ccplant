@@ -165,8 +165,8 @@ func assertProfileState(t *testing.T, c *apitest.Client, path, scope, teamID str
 		Scope  string `json:"scope"`
 		TeamID string `json:"team_id"`
 		Config struct {
-			SecretIDs   []string          `json:"secret_ids"`
-			Environment map[string]string `json:"environment"`
+			SecretIDs       []string `json:"secret_ids"`
+			EnvironmentKeys []string `json:"environment_keys"`
 		} `json:"config"`
 	}
 	request(t, c, http.MethodGet, path, nil, &profile, http.StatusOK)
@@ -181,8 +181,15 @@ func assertProfileState(t *testing.T, c *apitest.Client, path, scope, teamID str
 			t.Fatalf("profile secret_ids=%v, want=%v", profile.Config.SecretIDs, secretIDs)
 		}
 	}
-	if profile.Config.Environment["TRANSFER_PRESERVED"] != "value" {
-		t.Fatalf("profile environment was not preserved: %v", profile.Config.Environment)
+	foundEnvironmentKey := false
+	for _, key := range profile.Config.EnvironmentKeys {
+		if key == "TRANSFER_PRESERVED" {
+			foundEnvironmentKey = true
+			break
+		}
+	}
+	if !foundEnvironmentKey {
+		t.Fatalf("profile environment key was not preserved: %v", profile.Config.EnvironmentKeys)
 	}
 }
 
