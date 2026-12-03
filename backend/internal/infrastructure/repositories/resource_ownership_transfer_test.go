@@ -86,6 +86,40 @@ func TestSessionProfileUpdateRejectsTransferToUnauthorizedTeamThroughEncryptedKV
 	}
 }
 
+func TestSessionProfileTransferOwnershipToTeamDetachesSecretReferencesAtomically(t *testing.T) {
+	ctx := context.Background()
+	client := fake.NewSimpleClientset()
+	repo := NewKubernetesSessionProfileRepository(client, "ns")
+	profile := entities.NewSessionProfile("profile", "Profile", "alice")
+	cfg := entities.NewSessionProfileConfig()
+	cfg.SetSecretIDs([]string{"personal-secret"})
+	cfg.SetEnvironment(map[string]string{"PRESERVED": "value"})
+	profile.SetConfig(cfg)
+	if err := repo.Create(ctx, profile); err != nil {
+		t.Fatal(err)
+	}
+
+	from := portrepos.ResourceOwnership{Scope: entities.ScopeUser, OwnerID: "alice"}
+	to := portrepos.ResourceOwnership{Scope: entities.ScopeTeam, OwnerID: "alice", TeamID: "org/team"}
+	if err := repo.TransferOwnership(ctx, profile.ID(), from, to); err != nil {
+		t.Fatal(err)
+	}
+	got, err := repo.Get(ctx, profile.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Scope() != entities.ScopeTeam || got.TeamID() != "org/team" {
+		t.Fatalf("ownership=(%q,%q), want=(team,org/team)", got.Scope(), got.TeamID())
+	}
+	gotConfig := got.Config()
+	if ids := gotConfig.SecretIDs(); len(ids) != 0 {
+		t.Fatalf("SecretIDs = %#v, want detached", ids)
+	}
+	if value := gotConfig.Environment()["PRESERVED"]; value != "value" {
+		t.Fatalf("environment = %q, want preserved", value)
+	}
+}
+
 func TestSlackBotTransferPreservesWriteOnlyTokensAndRejectsStaleOwner(t *testing.T) {
 	ctx := context.Background()
 	client := fake.NewSimpleClientset()
