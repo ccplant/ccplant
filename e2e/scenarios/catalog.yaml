@@ -151,7 +151,7 @@ scenarios:
       agent_type: codex-acp
   - id: api.session.profile-secret-access
     category: session
-    description: Fly poolのセッションがprofile認可済みSecretをAPI経由で取得しenv/fileへ投影する
+    description: Fly poolのセッションがprofile認可済みSecretをAPI経由で取得しenvと相対path指定のfileへ投影する
     kind: go-test
     package: ./scenarios/api
     test: TestProfileSecretAccess
