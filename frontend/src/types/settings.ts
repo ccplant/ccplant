@@ -135,6 +135,13 @@ export interface SettingsData {
   github_app_installation_id?: string;  // Team sessions で使用する GitHub App installation ID
   github_repositories?: string[];  // clone を許可する owner/repository 全体に適用する RE2 正規表現
   slack_user_id?: string;  // Slack User ID（設定すると Slack DM 通知が有効になる）
+  slack_identity?: {
+    connection_id: string;
+    workspace_id: string;
+    member_id: string;
+    assurance: 'dm_verified' | 'manual_custom';
+    verified_at: string;
+  };
   notification_channels?: string[];  // Active notification channels (e.g. ["web", "slack"])
   external_session_managers?: ExternalSessionManagerConfig[];  // External session managers
   default_session_profile_id?: string;  // Default session profile ID for this settings scope

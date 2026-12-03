@@ -402,6 +402,25 @@
 - 形式検証: `verification/herdr_notification_bridge/verify.sh`。2 turn、`done/idle/blocked/error`、明示報告の全順序について正常モデル73 distinct states（157 generated、深さ7）を検査し、startup guard、status guard、working gate、explicit-report suppression、dedupeを壊す5変異を検出する。
 - 製品回帰: fake `hc wait`とUnix socket ACP serverを使う専用統合テストで、未報告の正常完了が親promptへ届き、起動時idle・blocked・重複turnが届かないことを検査する。
 
+## SM-27: Slack worker reply delivery（設計モデル）
+
+- 設計境界: Slack起点sessionのruntimeにはSlack固有process/tokenを置かず、APIが永続delivery bindingを作成し、server-sideで選択したbindingだけを独立Slack workerへ割り当てる。workerはsession IDを指定してclaimできず、割当session・lease generation・action・expiryに限定したcapabilityでACP JSON-RPC eventを読む。
+- 状態: bindingは`pending -> active -> terminal`。`active`中だけ`unclaimed -> claimed(generation)`となり、lease expiry後はownerを失う。再claimはgenerationを進める。capability renewは同じowner/generation内でversionを進め、旧versionを失効させる。eventは`read -> Slack post accepted -> cursor ack`の順に処理する。
+- ownership / authorization: live ownerは高々1。read/post/ackはactive binding、worker transport、live lease、sole owner、割当session、current generation、許可action、current capability versionの全一致を要求する。通常worker token、別session capability、旧generation/version、禁止actionは拒否する。
+- delivery semantics: cursorは連続単調で、Slack post成功前に進めない。post成功後ack前のcrashでは再送を許すためat-least-onceであり、exactly-onceは主張しない。terminalは全event ack後だけ許可する。legacy acp-postsとworker transportの同時有効化は禁止する。
+- 形式検証: `verification/slack_worker_delivery/verify.sh`。2 workers、Slack/通常session、2 events、2 lease generations、capability rotation/expiry/takeoverについて正常系10,102 generated / 3,458 distinct states（深さ18）を全探索した。二重transport、active前claim、二重owner、別session read、action混同、旧generation、rotation前token、lease喪失後post、post前ack、cursor skip/rollback、旧owner ack、早期terminalの13変異を各不変条件で検出する。
+- 実装状況: 設計モデルのみ。製品実装、対応unit/integration test、専用E2E、preview QAは未実施であり、実装時の完了条件として残す。
+
+### SM-27a: Existing-session attachment / inbound send
+
+- attachment: Slack threadとlive sessionの対応はruntime tagではなく永続`SlackAttachment`に置く。active対応はthread/sessionの両側で高々1件とし、切替は明示detach後のattachだけを許可して`attachment_generation`を進める。attach前の会話はSlackへreplayせず、attach時stream headをreply cursorの開始点とする。
+- authorization: 共通/managed SlackはBot DMのsingle-use challengeを必須とする`dm_verified`、独自token経路は各ユーザー自身のsettingsに登録した`(custom slack_connection_id, Slack workspace/team ID, member ID)`をchallengeなしで信用する`manual_custom`とする。manual mappingはSlack本人確認済みを意味せず、同じconnection/workspace/memberの重複ownerを拒否し、共通/managed connectionや別custom connectionへ流用しない。両経路ともprincipalのsession user/team scope権限、独立した`SlackBot.allowed_user_ids` filter、session live/ACP対応、既存attachment不在をAPIが検査する。
+- send: Slack event IDごとに、attachment/session/thread/generation/principal/event ID/`session:send`へ限定したone-time capabilityを発行する。APIはsend直前にattachment、generation、session status、actor authorization、event dedupを再検査する。同じSlack eventのretryは保存済み結果を返し、agent prompt side effectを再実行しない。
+- capability separation: reply relay capabilityは`events:read`/renew/ack/failだけ、inbound capabilityは`session:send`だけとし、relay侵害からprompt injectionへ権限昇格させない。detach/reattach、session stop、access loss、expiryで未使用send capabilityを失効させる。
+- 形式検証: `verification/slack_worker_delivery/SlackSessionAttachment.tla`。2 workers、allowed/denied actor、新規/既存/foreign/stopped session、2 threads、2 Slack events、2 attachment generationsについて正常系33,253 generated / 13,400 distinct states（深さ12）を全探索した。unauthorized actor/session、inactive attach、active attachment上書き、unauthorized send issue、event重複issue、wrong session/thread、stale generation、stopped send、one-time capability replayの11変異を検出する。
+- identity形式検証: `verification/slack_worker_delivery/SlackMemberIdentity.tla`はself-owned settings登録、Slack challenge、workspace/member複合keyの一意解決、Bot allowlist、解決principalのsession authorizationを独立に検査する。正常系542,701 generated / 91,125 distinct states（深さ22）を全探索し、settings越権書換え、proof省略、重複owner、未検証/曖昧解決、workspace省略、allowlist迂回、session認可迂回の8変異を検出する。
+- custom manual trust形式検証: `verification/slack_worker_delivery/SlackCustomIdentityTrust.tla`はchallengeなしの登録をexact custom connection/workspace/memberへ限定し、managed/default・別custom connectionへのtrust流用、settings owner上書き、session認可迂回を拒否する。正常系541 generated / 189 distinct states（深さ6）を全探索し、6変異を検出する。
+
 ## 横断的に検証すべき関係
 
 個別モデルの後、次の組合せを合成して検証する。個別の状態機械と区別して追跡できるよう、横断モデルには `XSM`（cross-state-machine）の識別子を付ける。

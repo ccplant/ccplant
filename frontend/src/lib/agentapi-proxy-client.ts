@@ -2080,6 +2080,18 @@ export class AgentAPIProxyClient {
     return result;
   }
 
+  async beginSlackIdentityChallenge(name: string, memberId: string): Promise<{ expires_in_seconds: number; workspace_id: string; member_id: string }> {
+    return this.makeRequest(`/settings/${encodeURIComponent(name)}/slack-identity/challenge`, {
+      method: 'POST', body: JSON.stringify({ member_id: memberId }),
+    });
+  }
+
+  async verifySlackIdentityChallenge(name: string, code: string): Promise<SettingsData> {
+    return this.makeRequest(`/settings/${encodeURIComponent(name)}/slack-identity/verify`, {
+      method: 'POST', body: JSON.stringify({ code }),
+    });
+  }
+
   /**
    * Get all external session managers available to the authenticated user
    * (from user's own settings + all team settings they belong to)

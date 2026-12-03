@@ -756,6 +756,48 @@ func (c *ACPController) HandleSessionSSE(ctx echo.Context) error {
 	return nil
 }
 
+// HandleTrustedSessionSSE streams the canonical ACP event source after a
+// caller-specific controller has already authorized one exact session. It is
+// intentionally registered only beneath /internal/slack-worker.
+func (c *ACPController) HandleTrustedSessionSSE(ctx echo.Context) error {
+	sessionID := ctx.Param("sessionId")
+	if c.sessionRouteRepo != nil {
+		route, err := c.sessionRouteRepo.Get(ctx.Request().Context(), sessionID)
+		if err != nil {
+			return ctx.JSON(http.StatusInternalServerError, map[string]string{"message": "session route lookup failed"})
+		}
+		if route != nil && (route.Transport == portrepos.SessionRouteTransportDirectRuntime || (route.ManagerID != "" && route.RemoteSessionID != "")) {
+			return c.handleRemoteSessionSSE(ctx, route)
+		}
+	}
+	session := c.sessionManagerProvider.GetSessionManager().GetSession(sessionID)
+	if session == nil {
+		return ctx.JSON(http.StatusNotFound, map[string]string{"message": "session not found"})
+	}
+	if c.runtimeRequiresOutbound() {
+		return ctx.JSON(http.StatusServiceUnavailable, map[string]string{"message": "session outbound runtime connection is unavailable"})
+	}
+	if session.Addr() == "" {
+		return ctx.JSON(http.StatusServiceUnavailable, map[string]string{"message": "session has no address"})
+	}
+	lastEventID := ctx.Request().Header.Get("Last-Event-ID")
+	if lastEventID == "" {
+		lastEventID = ctx.QueryParam("lastEventId")
+	}
+	w := ctx.Response()
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+	flusher, ok := w.Writer.(http.Flusher)
+	if ok {
+		flusher.Flush()
+	}
+	c.streamBridgeSSE(ctx.Request().Context(), session.Addr(), w, flusher, ok, lastEventID)
+	return nil
+}
+
 func (c *ACPController) runtimeRequiresOutbound() bool {
 	manager, ok := c.sessionManagerProvider.GetSessionManager().(interface{ RuntimeTrafficRequiresOutbound() bool })
 	return ok && manager.RuntimeTrafficRequiresOutbound()

@@ -61,13 +61,11 @@ func runWorkers(_ *cobra.Command, _ []string) error {
 	if controlURL == "" || cfg.Worker.ControlAPIToken == "" {
 		return errors.New("worker control API URL and worker control token are required")
 	}
+	cfg.Worker.ControlAPIURL = controlURL
 	if cfg.Worker.SessionAPIURL == "" {
 		cfg.Worker.SessionAPIURL = controlURL
 	}
 	runtimeNamespace := resolveKubernetesNamespace(cfg.ScheduleWorker.Namespace, cfg.KubernetesSession.Namespace)
-	if err := configureWorkerSlackCredential(cfg); err != nil {
-		return err
-	}
 	remote := controlapi.NewSessionManager(controlURL, cfg.Worker.ControlAPIToken).
 		WithExecutionTokenSigningKey(cfg.Worker.ExecutionTokenSigningKey).
 		WithSessionAPIURL(cfg.Worker.SessionAPIURL)
@@ -100,12 +98,6 @@ func runWorkers(_ *cobra.Command, _ []string) error {
 	go func() {
 		defer workers.Done()
 		ttlWorker.Run(ctx)
-	}()
-	socketManager := newRemoteSlackSocketManager(cfg, runtimeNamespace, remote, slackRepo, leaseClient)
-	workers.Add(1)
-	go func() {
-		defer workers.Done()
-		socketManager.Run(ctx)
 	}()
 	var runErr error
 	select {
@@ -180,6 +172,7 @@ func newRemoteSlackSocketManager(cfg *config.Config, runtimeNamespace string, re
 	resolver := slackbot.NewSlackChannelResolver(fake.NewSimpleClientset(), "worker").WithoutPersistentCache()
 	eventClient := &workerSlackEventClient{SlackChannelResolver: resolver, repo: repo, defaultAppToken: cfg.Slack.AppToken, defaultBotToken: cfg.Slack.BotToken}
 	handler := slackbot.NewSlackBotEventHandler(repo, remote, cfg.KubernetesSession.SlackBotTokenSecretName, cfg.KubernetesSession.SlackBotTokenSecretKey, eventClient, cfg.Webhook.BaseURL, cfg.Slack.DryRun, nil)
+	handler.WithSessionRelay(slackbot.NewWorkerRelay(cfg.Worker.ControlAPIURL, cfg.Worker.SlackAPIToken, eventClient))
 	appSecret := cfg.Slack.AppTokenSecretName
 	if appSecret == "" {
 		appSecret = cfg.KubernetesSession.SlackBotTokenSecretName

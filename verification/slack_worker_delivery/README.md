@@ -1,0 +1,170 @@
+# Slack worker delivery state machine
+
+`SlackWorkerDelivery.tla` formalizes the proposed least-privilege Slack reply
+relay, and `SlackSessionAttachment.tla` formalizes attaching an existing
+session and sending Slack messages into it. `SlackMemberIdentity.tla` formalizes
+resolving a Slack member to a CCPlant principal from that principal's settings.
+`SlackCustomIdentityTrust.tla` formalizes the smaller initial custom-token path
+that trusts a self-registered member without a challenge. All four correspond to
+`backend/docs/slack-worker-rpc-forwarding-design.md`. The product implementation
+does not exist yet, so this is a design model and an implementation contract.
+
+## State and transitions
+
+- A delivery binding moves from `pending` to `active` and finally `terminal`.
+- `Activate` selects exactly one immutable transport, `worker`.
+- `Claim` assigns one worker, advances the lease generation, and creates a
+  capability bound to the Slack session and generation.
+- `Renew` rotates the capability version while retaining the same lease owner.
+- `Read` authorizes one ACP event read. The gate checks active binding,
+  transport, live lease, sole owner, session, generation, action, and current
+  capability version.
+- `Post` records Slack accepting the selected event. Duplicate posts are
+  deliberately allowed, representing a crash after Slack accepted a post but
+  before the cursor acknowledgement committed.
+- `Ack` advances the cursor only for the next event, after a successful post,
+  using the current capability.
+- `Expire` removes the owner but retains old capabilities and in-flight state so
+  stale operations are explored after another worker claims the next
+  generation.
+- `Terminalize` is allowed only after both bounded events are acknowledged.
+
+The bounded model uses two workers, one Slack session, one ordinary session,
+two ordered events, two lease generations, and multiple capability versions.
+That is enough to explore takeover, stale-token, wrong-session, retry, and
+cursor-order interleavings without assuming a favorable scheduler.
+
+## Checked safety properties
+
+- a delivery has at most one live owner;
+- ownership exists only for an active binding and lease;
+- legacy and worker transports are never enabled together;
+- an event read is limited to the assigned Slack session, allowed action,
+  current owner, generation, lease, and rotated capability;
+- posting after lease loss is rejected;
+- acknowledgement requires the current capability and a successful Slack post;
+- the cursor neither skips nor moves backward;
+- every acknowledged prefix event was posted;
+- a delivery cannot become terminal while an event remains unacknowledged.
+
+The model promises **at-least-once**, not exactly-once, Slack delivery. A
+post-success/ack-crash execution may post the same event twice. It must never
+advance the cursor past an event that Slack has not accepted.
+
+## Mutation checks
+
+`verify.sh` first checks the normal model and then requires TLC to reject these
+thirteen realistic broken variants:
+
+1. enable legacy and worker transport together;
+2. claim before the API activates a binding;
+3. give two workers live ownership;
+4. read an ordinary, unassigned session;
+5. use a read capability for a forbidden action;
+6. accept a capability from an old lease generation;
+7. accept the pre-rotation capability;
+8. post after lease loss or takeover;
+9. acknowledge before Slack accepts the post;
+10. skip an event while advancing the cursor;
+11. move the cursor backward;
+12. let a stale owner acknowledge after takeover;
+13. terminalize before all events are acknowledged.
+
+The normal model completes an exhaustive breadth-first search of 10,102
+generated states / 3,458 distinct states at depth 18. All thirteen mutations
+produce the expected invariant counterexample.
+
+## Existing-session attachment and send model
+
+An active `SlackAttachment` is a one-to-one binding between one Slack thread
+and one live, authorized session. Attaching does not mutate the session runtime
+or grant the Slack worker general session access.
+
+`SlackSessionAttachment.tla` models:
+
+- an allowed and denied Slack actor;
+- a newly created session, an authorized existing session, a foreign session,
+  and a stopped session;
+- attach, detach, reattach, and attachment generations;
+- two Slack threads and two Slack event IDs;
+- a one-time send capability bound to session, thread, attachment generation,
+  and Slack event ID;
+- session termination after capability issue but before send;
+- two workers racing or retrying the same Slack event.
+
+The checked properties require that attach is allowed only for a mapped actor
+with session access and a live target, that an active binding cannot be silently
+overwritten, and that send targets exactly the current session/thread/generation.
+Each Slack event causes at most one agent-side send, even when Slack or the
+worker retries it.
+
+The normal attachment model completes an exhaustive search of 33,253 generated
+states / 13,400 distinct states at depth 12. Eleven mutations are rejected:
+
+1. attach by an unauthorized Slack actor;
+2. attach a foreign session;
+3. attach a stopped session;
+4. overwrite an active attachment without detach;
+5. issue send authority for an unauthorized actor;
+6. issue two sends for one Slack event ID;
+7. send to a different session;
+8. send from a different thread;
+9. use a capability from an old attachment generation;
+10. send after the session stopped;
+11. replay a one-time send capability.
+
+Reply delivery remains at-least-once, because Slack posting and cursor ack are
+separate operations. Inbound Slack-to-agent send is idempotent by Slack event ID
+and is modeled as at-most-once to prevent duplicate prompts.
+
+## Settings-backed Slack member identity
+
+For a managed/default Slack connection, the event identity key is the exact
+`(workspace/team ID, member ID)` pair.
+Each user registers that pair in their own settings. Registration starts pending;
+only a single-use challenge code returned by that exact member through a Slack Bot DM
+can mark it verified. Challenge TTL, attempt limiting, code hashing, Slack event
+deduplication, and atomic persistence are implementation requirements; the bounded
+model abstracts their successful evidence as `CompleteSlackChallenge`. Resolution
+fails closed unless there is exactly one verified owner. `SlackBot.allowed_user_ids` is checked
+separately and never substitutes the Bot owner for the resolved user.
+
+`SlackMemberIdentity.tla` checks that settings cannot be written for another user,
+verification requires both registration and Slack proof, one workspace/member pair
+has at most one verified owner, workspace and allowlist boundaries survive
+resolution, and the resulting send retains that owner's session authorization.
+Its mutation suite deliberately attempts foreign settings writes, proof bypass,
+duplicate mappings, unverified or ambiguous resolution, workspace omission,
+allowlist bypass, and session-authorization bypass.
+
+The normal identity model completes an exhaustive search of 542,701 generated
+states / 91,125 distinct states at depth 22. All eight mutations produce the
+expected invariant counterexample.
+
+## Initial custom-token manual trust
+
+DM challenge handling is outside the initial custom-token scope. A user may register a
+member in their own settings with assurance `manual_custom`. That registration is
+accepted only for the exact custom Slack connection, workspace, and member and is still
+subject to `allowed_user_ids` and the registering principal's session authorization.
+It cannot be reused by a managed/default connection or another custom connection.
+
+`SlackCustomIdentityTrust.tla` checks self-owned writes, no silent owner overwrite,
+connection/workspace confinement, rejection by managed connections, and preservation
+of session authorization. This explicitly models the reduced assurance rather than
+calling the manual registration verified.
+
+The normal custom identity model completes 541 generated / 189 distinct states at
+depth 6. Six mutations cover foreign settings writes, owner overwrite,
+cross-connection, cross-workspace, managed-connection reuse, and session-authorization
+bypass; all produce the expected invariant counterexample.
+
+Run:
+
+```bash
+./verification/slack_worker_delivery/verify.sh
+```
+
+Product tests, the dedicated E2E scenario, preview QA, and implementation-line
+mapping remain mandatory when the relay is implemented. They cannot be claimed
+by this design-only model.

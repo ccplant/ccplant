@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
@@ -24,9 +25,19 @@ import (
 // operations use the control API. It has no Kubernetes dependency.
 type SessionManager struct {
 	baseURL, token    string
+	controlPath       string
 	sessionAPIURL     string
 	executionTokenKey string
 	client            *http.Client
+	slackAssignments  sync.Map
+}
+
+type slackAssignment struct {
+	BotID, Channel, ThreadTS, WorkspaceID, MemberID string
+}
+
+func assignmentFromTags(tags map[string]string) slackAssignment {
+	return slackAssignment{BotID: tags["slackbot_id"], Channel: tags["slack_channel"], ThreadTS: tags["slack_thread_ts"], WorkspaceID: tags["slack_workspace_id"], MemberID: tags["slack_member_id"]}
 }
 
 // HTTPStatusError preserves the response status so callers can distinguish a
@@ -53,6 +64,7 @@ type sessionInfo struct {
 	StartedAt     time.Time              `json:"started_at"`
 	UpdatedAt     time.Time              `json:"updated_at"`
 	LastMessageAt time.Time              `json:"last_message_at"`
+	SessionReused bool                   `json:"session_reused,omitempty"`
 }
 
 type ScheduleJob struct {
@@ -146,7 +158,15 @@ func NewSessionManager(baseURL, token string) *SessionManager {
 	// Stock creation waits for a Kubernetes workload to become ready. Keep the
 	// transport timeout above the session manager's 120-second pod start timeout
 	// so the caller does not cancel an otherwise healthy startup prematurely.
-	return &SessionManager{baseURL: strings.TrimRight(baseURL, "/"), token: token, client: utils.NewHTTPClient(utils.HTTPClientConfig{Timeout: 150 * time.Second})}
+	return &SessionManager{baseURL: strings.TrimRight(baseURL, "/"), token: token, controlPath: "/internal/worker", client: utils.NewHTTPClient(utils.HTTPClientConfig{Timeout: 150 * time.Second})}
+}
+
+// WithControlPath selects a restricted control-plane API surface.
+func (m *SessionManager) WithControlPath(path string) *SessionManager {
+	if cleaned := strings.TrimRight(path, "/"); strings.HasPrefix(cleaned, "/internal/") {
+		m.controlPath = cleaned
+	}
+	return m
 }
 
 func (m *SessionManager) WithExecutionTokenSigningKey(key string) *SessionManager {
@@ -155,12 +175,15 @@ func (m *SessionManager) WithExecutionTokenSigningKey(key string) *SessionManage
 }
 
 func (m *SessionManager) CreateSession(ctx context.Context, id string, request *entities.RunServerRequest, webhookPayload []byte) (entities.Session, error) {
-	if request.Tags["slackbot_id"] != "" || request.Tags["schedule_id"] != "" || request.Tags["webhook_id"] != "" {
+	if m.controlPath == "/internal/worker" && (request.Tags["slackbot_id"] != "" || request.Tags["schedule_id"] != "" || request.Tags["webhook_id"] != "") {
 		return m.startTriggerSession(ctx, id, request, webhookPayload)
 	}
 	var info sessionInfo
-	if err := m.do(ctx, http.MethodPost, "/internal/worker/sessions/"+url.PathEscape(id), request, &info); err != nil {
+	if err := m.do(ctx, http.MethodPost, m.controlPath+"/sessions/"+url.PathEscape(id), request, &info); err != nil {
 		return nil, err
+	}
+	if m.controlPath == "/internal/slack-worker" {
+		m.slackAssignments.Store(info.ID, assignmentFromTags(info.Tags))
 	}
 	return info.entity(), nil
 }
@@ -219,7 +242,7 @@ func (m *SessionManager) listSessionsContext(ctx context.Context, filter entitie
 	for _, key := range keys {
 		query.Set("tag."+key, filter.Tags[key])
 	}
-	path := "/internal/worker/sessions"
+	path := m.controlPath + "/sessions"
 	if encoded := query.Encode(); encoded != "" {
 		path += "?" + encoded
 	}
@@ -229,6 +252,9 @@ func (m *SessionManager) listSessionsContext(ctx context.Context, filter entitie
 	}
 	result := make([]entities.Session, 0, len(infos))
 	for _, info := range infos {
+		if m.controlPath == "/internal/slack-worker" {
+			m.slackAssignments.Store(info.ID, assignmentFromTags(info.Tags))
+		}
 		session := info.entity()
 		if matches(session, filter) {
 			result = append(result, session)
@@ -237,13 +263,23 @@ func (m *SessionManager) listSessionsContext(ctx context.Context, filter entitie
 	return result, nil
 }
 func (m *SessionManager) DeleteSession(id string) error {
-	return m.do(context.Background(), http.MethodDelete, "/internal/worker/sessions/"+url.PathEscape(id), nil, nil)
+	return m.do(context.Background(), http.MethodDelete, m.controlPath+"/sessions/"+url.PathEscape(id), nil, nil)
 }
 func (m *SessionManager) SendMessage(ctx context.Context, id, message string) error {
-	return m.do(ctx, http.MethodPost, "/internal/worker/sessions/"+url.PathEscape(id)+"/messages", map[string]string{"message": message}, nil)
+	body := map[string]string{"message": message}
+	if value, ok := m.slackAssignments.Load(id); ok {
+		a := value.(slackAssignment)
+		body["slackbot_id"], body["channel"], body["thread_ts"], body["workspace_id"], body["member_id"] = a.BotID, a.Channel, a.ThreadTS, a.WorkspaceID, a.MemberID
+	}
+	return m.do(ctx, http.MethodPost, m.controlPath+"/sessions/"+url.PathEscape(id)+"/messages", body, nil)
 }
 func (m *SessionManager) StopAgent(ctx context.Context, id string) error {
-	return m.do(ctx, http.MethodPost, "/internal/worker/sessions/"+url.PathEscape(id)+"/stop", nil, nil)
+	body := map[string]string{}
+	if value, ok := m.slackAssignments.Load(id); ok {
+		a := value.(slackAssignment)
+		body["slackbot_id"], body["channel"], body["thread_ts"], body["workspace_id"], body["member_id"] = a.BotID, a.Channel, a.ThreadTS, a.WorkspaceID, a.MemberID
+	}
+	return m.do(ctx, http.MethodPost, m.controlPath+"/sessions/"+url.PathEscape(id)+"/stop", body, nil)
 }
 func (m *SessionManager) GetMessages(context.Context, string) ([]portrepos.Message, error) {
 	return nil, fmt.Errorf("messages are not supported by worker control API")
@@ -273,7 +309,7 @@ func (m *SessionManager) lease(ctx context.Context, key, identity, action string
 	var result struct {
 		Acquired bool `json:"acquired"`
 	}
-	err := m.do(ctx, http.MethodPost, "/internal/worker/leases/"+url.PathEscape(key), leaseRequest{Action: action, Identity: identity, DurationMS: duration.Milliseconds()}, &result)
+	err := m.do(ctx, http.MethodPost, m.controlPath+"/leases/"+url.PathEscape(key), leaseRequest{Action: action, Identity: identity, DurationMS: duration.Milliseconds()}, &result)
 	return result.Acquired, err
 }
 
@@ -324,6 +360,7 @@ func (i sessionInfo) entity() entities.Session {
 	session.SetUpdatedAt(i.UpdatedAt)
 	session.SetLastMessageAt(i.LastMessageAt)
 	session.SetStatusMessage(i.StatusMessage)
+	session.SetSessionReused(i.SessionReused)
 	return session
 }
 func matches(session entities.Session, filter entities.SessionFilter) bool {

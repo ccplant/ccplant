@@ -23,6 +23,7 @@ func init() {
 	rootCmd.AddCommand(cmd.ExecutorClientCmd)
 	rootCmd.AddCommand(cmd.ServerCmd)
 	rootCmd.AddCommand(cmd.WorkerCmd)
+	rootCmd.AddCommand(cmd.SlackWorkerCmd)
 	rootCmd.AddCommand(cmd.SessionManagerCmd)
 	rootCmd.AddCommand(cmd.HelpersCmd)
 	rootCmd.AddCommand(cmd.ClientCmd)

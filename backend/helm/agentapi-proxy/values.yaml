@@ -209,6 +209,11 @@ api:
     executionTokenSigningKeySecretRef:
       name: ""
       key: execution-token-signing-key
+  # Separate credential accepted only by /internal/slack-worker.
+  slackWorker:
+    tokenSecretRef:
+      name: ""
+      key: token
   # Authenticated API client used when session-manager is enabled.
   sessionManager:
     url: ""
@@ -296,6 +301,10 @@ worker:
     executionTokenSigningKeySecretRef:
       name: ""
       key: execution-token-signing-key
+  slackApi:
+    tokenSecretRef:
+      name: ""
+      key: token
   # Normal session creation API used by scheduled jobs. Defaults to controlApi.url.
   sessionApi:
     url: ""
@@ -341,6 +350,7 @@ worker:
   # Default Slack Socket Mode connection. Tokens are injected by kubelet from
   # this Secret; the worker does not require Kubernetes API access.
   slack:
+    enabled: false
     baseUrl: ""
     tokenSecretRef:
       name: ""

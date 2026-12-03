@@ -20,7 +20,7 @@ func NewSlackBotRepository(client *SessionManager) *SlackBotRepository {
 
 func (r *SlackBotRepository) ListAll(ctx context.Context) ([]*entities.SlackBot, error) {
 	var responses []*slackbot.SlackBotResponse
-	if err := r.client.do(ctx, http.MethodGet, "/internal/worker/slackbots", nil, &responses); err != nil {
+	if err := r.client.do(ctx, http.MethodGet, r.client.controlPath+"/slackbots", nil, &responses); err != nil {
 		return nil, err
 	}
 	result := make([]*entities.SlackBot, 0, len(responses))
@@ -48,7 +48,7 @@ func (r *SlackBotRepository) Credentials(ctx context.Context, id string) (string
 		AppToken string `json:"app_token"`
 		BotToken string `json:"bot_token"`
 	}
-	err := r.client.do(ctx, http.MethodGet, "/internal/worker/slackbots/"+url.PathEscape(id)+"/credentials", nil, &response)
+	err := r.client.do(ctx, http.MethodGet, r.client.controlPath+"/slackbots/"+url.PathEscape(id)+"/credentials", nil, &response)
 	return response.AppToken, response.BotToken, err
 }
 
