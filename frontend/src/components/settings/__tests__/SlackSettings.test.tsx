@@ -9,14 +9,14 @@ const props = {
   onChannelsChange: vi.fn(),
 }
 
-describe('SlackSettings identity challenge policy', () => {
-  it('keeps the legacy Slack DM settings free of a challenge prompt', () => {
+describe('SlackSettings identity challenge', () => {
+  it('does not show the challenge outside personal settings', () => {
     render(<SlackSettings {...props} />)
 
     expect(screen.queryByRole('button', { name: 'DM で確認コードを送る' })).not.toBeInTheDocument()
   })
 
-  it('shows the challenge action when the deployment requires it', () => {
+  it('shows the challenge action in personal settings', () => {
     render(<SlackSettings {...props} challengeScopeId="user-1" />)
 
     expect(screen.getByRole('button', { name: 'DM で確認コードを送る' })).toBeInTheDocument()

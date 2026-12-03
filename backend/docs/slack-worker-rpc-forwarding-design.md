@@ -370,12 +370,11 @@ all of `slack_connection_id`, `slack_workspace_id`, and `slack_member_id`; this 
 a manually trusted identity from weakening a managed/default Bot or a different custom
 installation.
 
-DM challenge is opt-in for managed/default connections through
-`slack.require_identity_challenge` / `AGENTAPI_SLACK_REQUIRE_IDENTITY_CHALLENGE`.
-The default is `false` so existing bots continue to use the SlackBot owner/scope and
-`allowed_user_ids` boundaries without an identity migration. When enabled it is
-intentionally skipped only for `manual_custom` entries. The strict managed/default
-flow is:
+DM challenge is opt-in per user-scoped SlackBot through
+`personal_features_enabled`. Existing bots default to `false` and continue to use
+the SlackBot owner/scope and `allowed_user_ids` boundaries without an identity
+migration. Enabling personal features is limited to user-scoped bots and requires
+the owner to complete this managed-connection DM flow before the bot can be saved:
 
 ```text
 CCPlant settings UI
@@ -650,12 +649,12 @@ shared-routing, session lifecycle, and secret-confidentiality coverage.
 - An authorized Slack user can explicitly attach one live session to one Slack thread;
   subsequent messages reach that session exactly once per Slack event ID, while another
   user, thread, session, or attachment generation cannot reuse the authority.
-- A manually registered custom-token identity is accepted only on its exact custom
-  connection/workspace/member and remains subject to Bot allowlisting and the resolved
-  CCPlant user's session authorization. It cannot weaken a managed/default connection.
-- When `slack.require_identity_challenge` is enabled, a managed/default identity cannot
-  attach or send until a single-use DM challenge from the exact workspace/member pair
-  has been consumed successfully. When disabled, the Bot owner/scope and
-  `allowed_user_ids` checks remain mandatory.
+- A manually registered custom-token identity remains isolated to its exact custom
+  connection/workspace/member and cannot satisfy the DM verification required by
+  `personal_features_enabled`.
+- A user-scoped Bot with `personal_features_enabled=true` cannot attach or send
+  until a single-use DM challenge from the exact workspace/member pair has been
+  consumed successfully. Bots with the flag disabled retain the owner/scope and
+  `allowed_user_ids` checks without requiring a challenge.
 - During migration, exactly one of legacy acp-posts and worker relay is selected for a
   session.

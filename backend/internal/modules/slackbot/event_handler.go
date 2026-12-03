@@ -34,13 +34,12 @@ var repoRe = regexp.MustCompile(`(?:^|[\s,])([A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+)(
 
 // SlackBotEventHandler handles incoming Slack events (via Socket Mode) and manages sessions
 type SlackBotEventHandler struct {
-	repo                     repositories.SlackBotRepository
-	sessionManager           repositories.SessionManager
-	launcher                 *sessionuc.LaunchUseCase
-	channelResolver          SlackEventClient
-	relay                    SessionRelay
-	settingsRepo             repositories.SettingsRepository
-	requireIdentityChallenge bool
+	repo            repositories.SlackBotRepository
+	sessionManager  repositories.SessionManager
+	launcher        *sessionuc.LaunchUseCase
+	channelResolver SlackEventClient
+	relay           SessionRelay
+	settingsRepo    repositories.SettingsRepository
 	// Default SlackBot configuration (from server startup config)
 	defaultBotTokenSecretName string
 	defaultBotTokenSecretKey  string
@@ -120,16 +119,8 @@ func (h *SlackBotEventHandler) WithSettingsRepository(repo repositories.Settings
 	return h
 }
 
-// WithIdentityChallengeRequired opts into the settings-backed Slack identity
-// gate. The default is the legacy-compatible policy: bot ownership, scope and
-// allowed_user_ids remain authoritative without a separate DM challenge.
-func (h *SlackBotEventHandler) WithIdentityChallengeRequired(required bool) *SlackBotEventHandler {
-	h.requireIdentityChallenge = required
-	return h
-}
-
 func (h *SlackBotEventHandler) memberIdentityAllowed(ctx context.Context, bot *entities.SlackBot, workspaceID, memberID string) bool {
-	if !h.requireIdentityChallenge {
+	if bot != nil && !bot.PersonalFeaturesEnabled() {
 		return true
 	}
 	if h.settingsRepo == nil {
@@ -146,10 +137,6 @@ func (h *SlackBotEventHandler) memberIdentityAllowed(ctx context.Context, bot *e
 	identity := settings.SlackIdentity()
 	if identity.WorkspaceID != workspaceID || identity.MemberID != memberID {
 		return false
-	}
-	custom := bot.SettingsSecretID() != "" || bot.BotTokenSecretName() != ""
-	if custom {
-		return identity.Assurance == "manual_custom" && identity.ConnectionID == bot.ID()
 	}
 	return identity.Assurance == "dm_verified" && identity.ConnectionID == "managed"
 }

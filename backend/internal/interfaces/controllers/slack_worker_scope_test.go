@@ -62,6 +62,7 @@ func TestSlackWorkerTokenCannotUseGenericWorkerSurface(t *testing.T) {
 
 func TestSlackWorkerListRequiresBoundMemberIdentity(t *testing.T) {
 	bot := entities.NewSlackBot("bot-1", "bot", "owner")
+	bot.SetPersonalFeaturesEnabled(true)
 	settings := entities.NewSettings("owner")
 	settings.SetSlackIdentity(&entities.SlackMemberIdentity{ConnectionID: "managed", WorkspaceID: "T1", MemberID: "U1", Assurance: "dm_verified", VerifiedAt: time.Now()})
 	settingsRepo := &scopedSettingsRepo{}
@@ -69,7 +70,6 @@ func TestSlackWorkerListRequiresBoundMemberIdentity(t *testing.T) {
 	manager := &fakeSessionManager{sessions: map[string]*fakeSession{"session-1": {id: "session-1", userID: "owner", scope: entities.ScopeUser, tags: map[string]string{"slackbot_id": "bot-1", "slack_channel": "C1", "slack_thread_ts": "1.2", "slack_workspace_id": "T1", "slack_member_id": "U1", "slack_delivery_transport": "worker-rpc-v1"}}}}
 	controller := controllers.NewWorkerControlController(manager, "generic", "", nil, nil).
 		WithSlackWorkerToken("slack-token").
-		WithSlackIdentityChallengeRequired(true).
 		WithSlackBots(&scopedSlackBotRepo{bot: bot}, nil).
 		WithSettingsRepository(settingsRepo)
 
@@ -107,6 +107,7 @@ func TestSlackWorkerListAllowsLegacyBotWithoutMemberIdentity(t *testing.T) {
 
 func TestSlackWorkerSendIsFencedToExactAssignment(t *testing.T) {
 	bot := entities.NewSlackBot("bot-1", "bot", "owner")
+	bot.SetPersonalFeaturesEnabled(true)
 	settings := entities.NewSettings("owner")
 	settings.SetSlackIdentity(&entities.SlackMemberIdentity{ConnectionID: "managed", WorkspaceID: "T1", MemberID: "U1", Assurance: "dm_verified", VerifiedAt: time.Now()})
 	settingsRepo := &scopedSettingsRepo{}
@@ -114,7 +115,6 @@ func TestSlackWorkerSendIsFencedToExactAssignment(t *testing.T) {
 	manager := &fakeSessionManager{sessions: map[string]*fakeSession{"session-1": {id: "session-1", userID: "owner", scope: entities.ScopeUser, tags: map[string]string{"slackbot_id": "bot-1", "slack_channel": "C1", "slack_thread_ts": "1.2", "slack_workspace_id": "T1", "slack_member_id": "U1", "slack_delivery_transport": "worker-rpc-v1"}}}}
 	controller := controllers.NewWorkerControlController(manager, "generic", "", nil, nil).
 		WithSlackWorkerToken("slack-token").
-		WithSlackIdentityChallengeRequired(true).
 		WithSlackBots(&scopedSlackBotRepo{bot: bot}, nil).
 		WithSettingsRepository(settingsRepo)
 	invoke := func(body string) int {

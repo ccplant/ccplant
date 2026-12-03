@@ -701,11 +701,6 @@ type SlackConfig struct {
 	// Useful for testing event routing without side effects.
 	// Set via AGENTAPI_SLACK_DRY_RUN environment variable.
 	DryRun bool `json:"dry_run" mapstructure:"dry_run"`
-	// RequireIdentityChallenge requires a settings-backed Slack identity before
-	// an allowed Slack member may create, attach to, or relay a session. It is
-	// opt-in so existing SlackBots continue to rely on their owner/scope and
-	// allowed_user_ids boundaries without a migration-time lockout.
-	RequireIdentityChallenge bool `json:"require_identity_challenge" mapstructure:"require_identity_challenge"`
 }
 
 // LoadConfig loads configuration using viper with support for JSON, YAML, and environment variables
@@ -1371,7 +1366,6 @@ func bindEnvVars(v *viper.Viper) {
 	_ = v.BindEnv("slack.app_token", "AGENTAPI_SLACK_APP_TOKEN")
 	_ = v.BindEnv("slack.bot_token", "AGENTAPI_SLACK_BOT_TOKEN")
 	_ = v.BindEnv("slack.dry_run", "AGENTAPI_SLACK_DRY_RUN")
-	_ = v.BindEnv("slack.require_identity_challenge", "AGENTAPI_SLACK_REQUIRE_IDENTITY_CHALLENGE")
 
 	// Session manager configuration
 	_ = v.BindEnv("session_manager.enabled", "AGENTAPI_SESSION_MANAGER_ENABLED", "SESSION_MANAGER_ENABLED")

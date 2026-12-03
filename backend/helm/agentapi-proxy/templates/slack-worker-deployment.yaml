@@ -57,7 +57,6 @@ spec:
                   key: {{ $slackToken.botTokenKey | default "bot-token" | quote }}
             {{- end }}
             - {name: AGENTAPI_SLACK_DRY_RUN, value: {{ $slack.dryRun | default false | quote }}}
-            - {name: AGENTAPI_SLACK_REQUIRE_IDENTITY_CHALLENGE, value: {{ $slack.requireIdentityChallenge | default false | quote }}}
             - {name: AGENTAPI_WEBHOOK_BASE_URL, value: {{ $slack.baseUrl | default "" | quote }}}
             - {name: AGENTAPI_SCHEDULE_WORKER_NAMESPACE, value: {{ .Release.Namespace | quote }}}
             - {name: AGENTAPI_SCHEDULE_WORKER_LEASE_DURATION, value: {{ $worker.schedule.leaderElection.leaseDuration | quote }}}

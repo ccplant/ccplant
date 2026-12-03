@@ -519,7 +519,7 @@ func registerSlackBotHandlers(configData *config.Config, proxyServer *app.Server
 	slackbotRepo := repositories.NewKubernetesSlackBotRepository(proxyServer.GetPersistenceClient(), namespace)
 
 	// Create and register SlackBot management handlers (no event reception - handled by Socket Mode)
-	slackbotHandlers := slackbot.NewHandlers(slackbotRepo, newTriggerSessionManager(configData), proxyServer.GetSessionProfileRepository(), proxyServer.GetSettingsRepository(), slackbot.IdentityPolicy{RequireChallenge: configData.Slack.RequireIdentityChallenge})
+	slackbotHandlers := slackbot.NewHandlers(slackbotRepo, newTriggerSessionManager(configData), proxyServer.GetSessionProfileRepository(), proxyServer.GetSettingsRepository())
 	proxyServer.AddCustomHandler(slackbotHandlers)
 
 	log.Printf("[SLACKBOT_HANDLERS] SlackBot management handlers registered successfully")
@@ -561,7 +561,6 @@ func startSlackSocketManager(configData *config.Config, proxyServer *app.Server)
 		configData.Slack.DryRun,
 		proxyServer.GetSessionProfileRepository(),
 	).WithSettingsRepository(proxyServer.GetSettingsRepository())
-	eventHandler.WithIdentityChallengeRequired(configData.Slack.RequireIdentityChallenge)
 	if configData.Slack.DryRun {
 		log.Printf("[SOCKET_MANAGER] Slack dry-run mode enabled: session creation and Slack posts will be logged only")
 	}

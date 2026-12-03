@@ -783,7 +783,6 @@ spec:
                   key: {{ dig "key" "token" $workerTokenRef | quote }}
             {{- end }}
             {{- $slackWorkerTokenRef := dig "slackWorker" "tokenSecretRef" (dict) $api }}
-            - {name: AGENTAPI_SLACK_REQUIRE_IDENTITY_CHALLENGE, value: {{ dig "slack" "requireIdentityChallenge" false .Values.worker | quote }}}
             {{- with (dig "name" "" $slackWorkerTokenRef) }}
             - name: AGENTAPI_SLACK_WORKER_TOKEN
               valueFrom:

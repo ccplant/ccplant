@@ -60,7 +60,7 @@ APIシナリオは`scenarios/api/*_test.go`、画面シナリオは`scenarios/fr
 
 APIシナリオは、認証済みユーザー・未認証拒否、セッション検索と作成dry-run、設定マネージャー一覧、プロファイル／スケジュール／Webhook／SlackBot一覧、プロファイル／スケジュール／WebhookのCRUD、不正プロファイル／cron式の拒否、healthを検証します。`api.integration.slackbot-state-machine`は専用SlackBotをpausedで作成し、event side effectがないこと、resume時だけdry-run eventをadmitすること、再pauseとdelete後に復活しないことを検証して、作成した設定を自身で削除します。
 
-`api.integration.slackbot-identity-policy`は、previewのDM challenge無効設定がSettings APIへ反映され、challenge開始が拒否されることを確認します。その上で本人確認情報なしのSlackBotを作成し、`allowed_user_ids`内のmemberだけがdry-run eventをadmitされ、範囲外memberはside effectなしで拒否されることを検証します。
+`api.integration.slackbot-identity-policy`は、個人用機能を指定しないSlackBotがDM確認なしで従来どおり動作し、`allowed_user_ids`外のmemberを拒否することを確認します。さらに、DM本人確認を完了していない所有者がBot単位の`personal_features_enabled`を有効化できないことを検証します。
 
 `api.settings.secret-values-patch` は一時 Settings Secret を作成し、既存値を読み返さずに未指定keyの保持、値の上書き、keyの追加・削除、削除keyのprojection除去、version conflictと全key削除の拒否を検証します。作成・更新・一覧レスポンスに値が含まれないことも確認し、作成したSecretを自身で削除します。
 

@@ -44,6 +44,8 @@ export interface SlackBot {
   notify_on_session_created?: boolean;
   /** 他のボットからのメンションにも反応するかどうか。デフォルト false */
   allow_bot_messages?: boolean;
+  /** DM本人確認済みの所有者として個人スコープ機能を利用する */
+  personal_features_enabled?: boolean;
   created_at: string;
   updated_at: string;
   secret?: SlackBotSecretRef;
@@ -71,6 +73,7 @@ export interface CreateSlackBotRequest {
   notify_on_session_created?: boolean;
   /** 他のボットからのメンションにも反応するかどうか。デフォルト false */
   allow_bot_messages?: boolean;
+  personal_features_enabled?: boolean;
 }
 
 // Update SlackBot request
@@ -94,6 +97,7 @@ export interface UpdateSlackBotRequest {
   notify_on_session_created?: boolean;
   /** 他のボットからのメンションにも反応するかどうか。デフォルト false */
   allow_bot_messages?: boolean;
+  personal_features_enabled?: boolean;
 }
 
 // SlackBot list parameters

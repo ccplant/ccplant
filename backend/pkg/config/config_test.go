@@ -56,19 +56,6 @@ func TestLoadConfigDefaultsEmptyKubernetesSessionBasePort(t *testing.T) {
 	assert.Equal(t, 9000, loadedConfig.KubernetesSession.BasePort)
 }
 
-func TestLoadConfigSlackIdentityChallengeIsOptIn(t *testing.T) {
-	clearAGENTAPIEnvVars(t)
-
-	loadedConfig, err := LoadConfig("")
-	assert.NoError(t, err)
-	assert.False(t, loadedConfig.Slack.RequireIdentityChallenge)
-
-	t.Setenv("AGENTAPI_SLACK_REQUIRE_IDENTITY_CHALLENGE", "true")
-	loadedConfig, err = LoadConfig("")
-	assert.NoError(t, err)
-	assert.True(t, loadedConfig.Slack.RequireIdentityChallenge)
-}
-
 func TestLoadConfigSessionControlPoolSizes(t *testing.T) {
 	clearAGENTAPIEnvVars(t)
 

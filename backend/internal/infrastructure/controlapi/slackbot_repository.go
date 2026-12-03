@@ -99,6 +99,7 @@ func slackBotEntity(response *slackbot.SlackBotResponse) *entities.SlackBot {
 	bot.SetMaxSessions(response.MaxSessions)
 	bot.SetNotifyOnSessionCreated(&response.NotifyOnSessionCreated)
 	bot.SetAllowBotMessages(&response.AllowBotMessages)
+	bot.SetPersonalFeaturesEnabled(response.PersonalFeaturesEnabled)
 	if response.Secret != nil {
 		bot.SetSettingsSecret(response.Secret.SecretID, response.Secret.BotTokenKey, response.Secret.AppTokenKey)
 	}

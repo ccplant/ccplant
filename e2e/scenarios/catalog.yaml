@@ -545,10 +545,10 @@ scenarios:
     timeout: 2m
   - id: api.integration.slackbot-identity-policy
     category: integration
-    description: DM challenge無効の互換モードでallowed_user_ids内のmemberだけがSlackBot eventを実行できる
+    description: 通常BotはDM確認なしで動作し、個人用Bot機能はDM確認前に有効化できない
     kind: go-test
     package: ./scenarios/api
-    test: TestSlackBotLegacyIdentityPolicy
+    test: TestSlackBotPersonalFeaturesOptIn
     timeout: 2m
   - id: api.integration.slackbot-shared-routing-validation
     category: integration

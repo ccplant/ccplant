@@ -17,16 +17,11 @@ import (
 
 // SlackBotController handles SlackBot management API requests
 type SlackBotController struct {
-	repo                     repositories.SlackBotRepository
-	sessionManager           repositories.SessionManager
-	sessionProfileRepo       repositories.SessionProfileRepository
-	settingsRepo             repositories.SettingsRepository
-	requireIdentityChallenge bool
+	repo               repositories.SlackBotRepository
+	sessionManager     repositories.SessionManager
+	sessionProfileRepo repositories.SessionProfileRepository
+	settingsRepo       repositories.SettingsRepository
 }
-
-// IdentityPolicy controls whether Slack events must also match a verified
-// settings-backed identity. The zero value preserves legacy SlackBot behavior.
-type IdentityPolicy struct{ RequireChallenge bool }
 
 // NewSlackBotController creates a new SlackBotController
 func NewSlackBotController(repo repositories.SlackBotRepository, dependencies ...interface{}) *SlackBotController {
@@ -39,8 +34,6 @@ func NewSlackBotController(repo repositories.SlackBotRepository, dependencies ..
 			controller.sessionProfileRepo = typed
 		case repositories.SettingsRepository:
 			controller.settingsRepo = typed
-		case IdentityPolicy:
-			controller.requireIdentityChallenge = typed.RequireChallenge
 		}
 	}
 	return controller
@@ -82,6 +75,9 @@ type CreateSlackBotRequest struct {
 	// AllowBotMessages controls whether the bot processes messages posted by other bots.
 	// Defaults to false to prevent recursive session creation.
 	AllowBotMessages *bool `json:"allow_bot_messages,omitempty"`
+	// PersonalFeaturesEnabled requires DM-verified owner identity before this
+	// bot can operate in the owner's personal scope.
+	PersonalFeaturesEnabled bool `json:"personal_features_enabled,omitempty"`
 	// BotToken is the Slack bot token (xoxb-...). Write-only: stored in K8s Secret, never returned.
 	BotToken string `json:"bot_token,omitempty"`
 	// AppToken is the Slack app-level token (xapp-...). Write-only: stored in K8s Secret, never returned.
@@ -113,7 +109,8 @@ type UpdateSlackBotRequest struct {
 	NotifyOnSessionCreated *bool `json:"notify_on_session_created,omitempty"`
 	// AllowBotMessages controls whether the bot processes messages posted by other bots.
 	// Defaults to false to prevent recursive session creation.
-	AllowBotMessages *bool `json:"allow_bot_messages,omitempty"`
+	AllowBotMessages        *bool `json:"allow_bot_messages,omitempty"`
+	PersonalFeaturesEnabled *bool `json:"personal_features_enabled,omitempty"`
 	// BotToken is the Slack bot token (xoxb-...). Write-only: stored in K8s Secret, never returned.
 	BotToken string `json:"bot_token,omitempty"`
 	// AppToken is the Slack app-level token (xapp-...). Write-only: stored in K8s Secret, never returned.
@@ -149,25 +146,26 @@ type SlackBotSessionParams struct {
 
 // SlackBotResponse is the API response for a SlackBot
 type SlackBotResponse struct {
-	ID                     string                  `json:"id"`
-	Name                   string                  `json:"name"`
-	UserID                 string                  `json:"user_id"`
-	Scope                  entities.ResourceScope  `json:"scope,omitempty"`
-	TeamID                 string                  `json:"team_id,omitempty"`
-	Teams                  []string                `json:"teams,omitempty"`
-	Status                 entities.SlackBotStatus `json:"status"`
-	BotTokenSecretName     string                  `json:"bot_token_secret_name,omitempty"`
-	BotTokenSecretKey      string                  `json:"bot_token_secret_key,omitempty"`
-	AllowedEventTypes      []string                `json:"allowed_event_types,omitempty"`
-	AllowedChannelNames    []string                `json:"allowed_channel_names,omitempty"`
-	AllowedUserIDs         []string                `json:"allowed_user_ids,omitempty"`
-	SessionConfig          *SlackBotSessionConfig  `json:"session_config,omitempty"`
-	MaxSessions            int                     `json:"max_sessions"`
-	NotifyOnSessionCreated bool                    `json:"notify_on_session_created"`
-	AllowBotMessages       bool                    `json:"allow_bot_messages"`
-	CreatedAt              time.Time               `json:"created_at"`
-	UpdatedAt              time.Time               `json:"updated_at"`
-	Secret                 *SlackBotSecretRef      `json:"secret,omitempty"`
+	ID                      string                  `json:"id"`
+	Name                    string                  `json:"name"`
+	UserID                  string                  `json:"user_id"`
+	Scope                   entities.ResourceScope  `json:"scope,omitempty"`
+	TeamID                  string                  `json:"team_id,omitempty"`
+	Teams                   []string                `json:"teams,omitempty"`
+	Status                  entities.SlackBotStatus `json:"status"`
+	BotTokenSecretName      string                  `json:"bot_token_secret_name,omitempty"`
+	BotTokenSecretKey       string                  `json:"bot_token_secret_key,omitempty"`
+	AllowedEventTypes       []string                `json:"allowed_event_types,omitempty"`
+	AllowedChannelNames     []string                `json:"allowed_channel_names,omitempty"`
+	AllowedUserIDs          []string                `json:"allowed_user_ids,omitempty"`
+	SessionConfig           *SlackBotSessionConfig  `json:"session_config,omitempty"`
+	MaxSessions             int                     `json:"max_sessions"`
+	NotifyOnSessionCreated  bool                    `json:"notify_on_session_created"`
+	AllowBotMessages        bool                    `json:"allow_bot_messages"`
+	PersonalFeaturesEnabled bool                    `json:"personal_features_enabled"`
+	CreatedAt               time.Time               `json:"created_at"`
+	UpdatedAt               time.Time               `json:"updated_at"`
+	Secret                  *SlackBotSecretRef      `json:"secret,omitempty"`
 }
 
 // --- Handler methods ---
@@ -250,6 +248,7 @@ func (c *SlackBotController) CreateSlackBot(ctx echo.Context) error {
 	if req.AllowBotMessages != nil {
 		bot.SetAllowBotMessages(req.AllowBotMessages)
 	}
+	bot.SetPersonalFeaturesEnabled(req.PersonalFeaturesEnabled)
 
 	// Set team memberships so that sessions created by this bot receive team-level
 	// settings (MCP servers, Bedrock config, env vars, etc.).
@@ -276,6 +275,9 @@ func (c *SlackBotController) CreateSlackBot(ctx echo.Context) error {
 
 	if err := bot.Validate(); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
+	}
+	if err := c.validatePersonalFeatures(ctx.Request().Context(), bot); err != nil {
+		return err
 	}
 	if err := c.validateUnambiguousRouting(ctx.Request().Context(), bot); err != nil {
 		return err
@@ -387,7 +389,7 @@ func (c *SlackBotController) SimulateSlackBot(ctx echo.Context) error {
 	if req.Event.Type == "" || req.Event.Channel == "" || req.Event.User == "" || req.Event.Ts == "" {
 		return echo.NewHTTPError(http.StatusBadRequest, "event.type, event.channel, event.user, and event.ts are required")
 	}
-	return ctx.JSON(http.StatusOK, SimulateSlackBotEvent(ctx.Request().Context(), c.repo, c.sessionManager, c.sessionProfileRepo, c.settingsRepo, c.requireIdentityChallenge, bot, req))
+	return ctx.JSON(http.StatusOK, SimulateSlackBotEvent(ctx.Request().Context(), c.repo, c.sessionManager, c.sessionProfileRepo, c.settingsRepo, bot, req))
 }
 
 // UpdateSlackBot handles PUT /slackbots/:id
@@ -451,6 +453,9 @@ func (c *SlackBotController) UpdateSlackBot(ctx echo.Context) error {
 	if req.AllowBotMessages != nil {
 		bot.SetAllowBotMessages(req.AllowBotMessages)
 	}
+	if req.PersonalFeaturesEnabled != nil {
+		bot.SetPersonalFeaturesEnabled(*req.PersonalFeaturesEnabled)
+	}
 
 	// Update team memberships.
 	// If an explicit list is supplied in the request, use it (allows API-key users
@@ -473,6 +478,12 @@ func (c *SlackBotController) UpdateSlackBot(ctx echo.Context) error {
 			return err
 		}
 		bot.SetSettingsSecret(req.Secret.SecretID, req.Secret.BotTokenKey, req.Secret.AppTokenKey)
+	}
+	if err := bot.Validate(); err != nil {
+		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
+	}
+	if err := c.validatePersonalFeatures(ctx.Request().Context(), bot); err != nil {
+		return err
 	}
 	if err := c.validateUnambiguousRouting(ctx.Request().Context(), bot); err != nil {
 		return err
@@ -516,6 +527,24 @@ func (c *SlackBotController) DeleteSlackBot(ctx echo.Context) error {
 
 func (c *SlackBotController) toResponse(bot *entities.SlackBot) *SlackBotResponse {
 	return ToResponse(bot)
+}
+
+func (c *SlackBotController) validatePersonalFeatures(ctx context.Context, bot *entities.SlackBot) error {
+	if !bot.PersonalFeaturesEnabled() {
+		return nil
+	}
+	if c.settingsRepo == nil {
+		return echo.NewHTTPError(http.StatusServiceUnavailable, "Slack identity verification is unavailable")
+	}
+	settings, err := c.settingsRepo.FindByName(ctx, bot.UserID())
+	if err != nil || settings.SlackIdentity() == nil {
+		return echo.NewHTTPError(http.StatusConflict, "complete the Slack DM challenge before enabling personal bot features")
+	}
+	identity := settings.SlackIdentity()
+	if identity.Assurance != "dm_verified" || identity.ConnectionID != "managed" || !bot.IsUserIDAllowed(identity.MemberID) {
+		return echo.NewHTTPError(http.StatusConflict, "the verified Slack identity is not authorized for this bot")
+	}
+	return nil
 }
 
 func (c *SlackBotController) validateUnambiguousRouting(ctx context.Context, candidate *entities.SlackBot) error {
@@ -607,23 +636,24 @@ func normalizeConfiguredChannelPattern(value string) string {
 // ToResponse converts a SlackBot entity to its non-secret transport form.
 func ToResponse(bot *entities.SlackBot) *SlackBotResponse {
 	resp := &SlackBotResponse{
-		ID:                     bot.ID(),
-		Name:                   bot.Name(),
-		UserID:                 bot.UserID(),
-		Scope:                  bot.Scope(),
-		TeamID:                 bot.TeamID(),
-		Teams:                  bot.Teams(),
-		Status:                 bot.Status(),
-		BotTokenSecretName:     bot.BotTokenSecretName(),
-		BotTokenSecretKey:      bot.BotTokenSecretKey(),
-		AllowedEventTypes:      bot.AllowedEventTypes(),
-		AllowedChannelNames:    bot.AllowedChannelNames(),
-		AllowedUserIDs:         bot.AllowedUserIDs(),
-		MaxSessions:            bot.MaxSessions(),
-		NotifyOnSessionCreated: bot.NotifyOnSessionCreated(),
-		AllowBotMessages:       bot.AllowBotMessages(),
-		CreatedAt:              bot.CreatedAt(),
-		UpdatedAt:              bot.UpdatedAt(),
+		ID:                      bot.ID(),
+		Name:                    bot.Name(),
+		UserID:                  bot.UserID(),
+		Scope:                   bot.Scope(),
+		TeamID:                  bot.TeamID(),
+		Teams:                   bot.Teams(),
+		Status:                  bot.Status(),
+		BotTokenSecretName:      bot.BotTokenSecretName(),
+		BotTokenSecretKey:       bot.BotTokenSecretKey(),
+		AllowedEventTypes:       bot.AllowedEventTypes(),
+		AllowedChannelNames:     bot.AllowedChannelNames(),
+		AllowedUserIDs:          bot.AllowedUserIDs(),
+		MaxSessions:             bot.MaxSessions(),
+		NotifyOnSessionCreated:  bot.NotifyOnSessionCreated(),
+		AllowBotMessages:        bot.AllowBotMessages(),
+		PersonalFeaturesEnabled: bot.PersonalFeaturesEnabled(),
+		CreatedAt:               bot.CreatedAt(),
+		UpdatedAt:               bot.UpdatedAt(),
 	}
 	if bot.SessionConfig() != nil {
 		resp.SessionConfig = fromEntitySessionConfig(bot.SessionConfig())

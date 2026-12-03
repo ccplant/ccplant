@@ -12,10 +12,10 @@ import (
 	"github.com/ccplant/ccplant/e2e/pkg/apitest"
 )
 
-// TestSlackBotLegacyIdentityPolicy verifies the deployment's compatibility
-// policy end to end: DM challenges are disabled, while the bot's explicit
-// allowed_user_ids boundary still admits only configured Slack members.
-func TestSlackBotLegacyIdentityPolicy(t *testing.T) {
+// TestSlackBotPersonalFeaturesOptIn verifies that existing bots remain usable
+// without a challenge and that personal features cannot be enabled before the
+// owner completes the Slack DM identity challenge.
+func TestSlackBotPersonalFeaturesOptIn(t *testing.T) {
 	c := client(t)
 	var user struct {
 		PrincipalID string `json:"principal_id"`
@@ -24,16 +24,6 @@ func TestSlackBotLegacyIdentityPolicy(t *testing.T) {
 	if user.PrincipalID == "" {
 		t.Fatal("authenticated user must have a principal_id")
 	}
-
-	settingsPath := "/settings/" + url.PathEscape(user.PrincipalID)
-	var settings struct {
-		ChallengeRequired bool `json:"slack_identity_challenge_required"`
-	}
-	request(t, c, http.MethodGet, settingsPath, nil, &settings, http.StatusOK)
-	if settings.ChallengeRequired {
-		t.Fatal("preview must use the legacy-compatible Slack identity policy")
-	}
-	request(t, c, http.MethodPost, settingsPath+"/slack-identity/challenge", map[string]string{"member_id": "U12345"}, nil, http.StatusConflict)
 
 	name := apitest.UniqueName()
 	channel := "legacy-" + name
@@ -50,6 +40,9 @@ func TestSlackBotLegacyIdentityPolicy(t *testing.T) {
 	}, &created, http.StatusCreated)
 	if created.ID == "" {
 		t.Fatal("created SlackBot has no ID")
+	}
+	if created.PersonalFeaturesEnabled {
+		t.Fatal("personal features must default to disabled")
 	}
 	path := "/slackbots/" + url.PathEscape(created.ID)
 	t.Cleanup(func() {
@@ -68,6 +61,10 @@ func TestSlackBotLegacyIdentityPolicy(t *testing.T) {
 	if disallowed.Decision != "ignore" || len(disallowed.SideEffects) != 0 {
 		t.Fatalf("legacy-compatible bot admitted a user outside allowed_user_ids: %+v", disallowed)
 	}
+
+	request(t, c, http.MethodPut, path, map[string]any{
+		"personal_features_enabled": true,
+	}, nil, http.StatusConflict)
 }
 
 func simulateSlackIdentityPolicy(t *testing.T, c *apitest.Client, path, channel, member string) slackBotSimulation {

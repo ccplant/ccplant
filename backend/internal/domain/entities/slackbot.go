@@ -20,28 +20,29 @@ const (
 // Each SlackBot corresponds to a Slack App installation (one bot token).
 // In Socket Mode, events are received via WebSocket rather than HTTP webhook.
 type SlackBot struct {
-	id                     string
-	name                   string
-	userID                 string
-	scope                  ResourceScope
-	teamID                 string
-	teams                  []string // GitHub team slugs (e.g., ["org/team-a"]) resolved at create/update time
-	status                 SlackBotStatus
-	botTokenSecretName     string                // K8s Secret name for xoxb-... token; empty = use global default
-	botTokenSecretKey      string                // Key within the Secret; default: "bot-token"
-	appTokenSecretKey      string                // Key within botTokenSecretName Secret for xapp-... token; default: "app-token"
-	settingsSecretID       string                // Settings Secret ID used by the SlackBot flow
-	settingsBotTokenKey    string                // Key containing xoxb token in settings secret
-	settingsAppTokenKey    string                // Key containing xapp token in settings secret
-	allowedEventTypes      []string              // Empty means all event types
-	allowedChannelNames    []string              // Empty means all channels; partial match on resolved channel name
-	allowedUserIDs         []string              // Empty means all users; exact match on Slack user ID
-	sessionConfig          *WebhookSessionConfig // Reuse existing type
-	maxSessions            int
-	notifyOnSessionCreated *bool // nil means true (default: notify)
-	allowBotMessages       *bool // nil means false (default: ignore bot messages)
-	createdAt              time.Time
-	updatedAt              time.Time
+	id                      string
+	name                    string
+	userID                  string
+	scope                   ResourceScope
+	teamID                  string
+	teams                   []string // GitHub team slugs (e.g., ["org/team-a"]) resolved at create/update time
+	status                  SlackBotStatus
+	botTokenSecretName      string                // K8s Secret name for xoxb-... token; empty = use global default
+	botTokenSecretKey       string                // Key within the Secret; default: "bot-token"
+	appTokenSecretKey       string                // Key within botTokenSecretName Secret for xapp-... token; default: "app-token"
+	settingsSecretID        string                // Settings Secret ID used by the SlackBot flow
+	settingsBotTokenKey     string                // Key containing xoxb token in settings secret
+	settingsAppTokenKey     string                // Key containing xapp token in settings secret
+	allowedEventTypes       []string              // Empty means all event types
+	allowedChannelNames     []string              // Empty means all channels; partial match on resolved channel name
+	allowedUserIDs          []string              // Empty means all users; exact match on Slack user ID
+	sessionConfig           *WebhookSessionConfig // Reuse existing type
+	maxSessions             int
+	notifyOnSessionCreated  *bool // nil means true (default: notify)
+	allowBotMessages        *bool // nil means false (default: ignore bot messages)
+	personalFeaturesEnabled bool  // opt in to owner-bound personal operations after DM verification
+	createdAt               time.Time
+	updatedAt               time.Time
 
 	// Transient write-only fields - stored directly in K8s Secret, never serialized
 	botToken string // xoxb-... token value (write-only)
@@ -303,6 +304,16 @@ func (s *SlackBot) RawAllowBotMessages() *bool {
 	return s.allowBotMessages
 }
 
+// PersonalFeaturesEnabled reports whether owner-bound personal Slack features
+// require a DM-verified Slack identity for this bot.
+func (s *SlackBot) PersonalFeaturesEnabled() bool { return s.personalFeaturesEnabled }
+
+// SetPersonalFeaturesEnabled opts this bot into owner-bound personal features.
+func (s *SlackBot) SetPersonalFeaturesEnabled(enabled bool) {
+	s.personalFeaturesEnabled = enabled
+	s.updatedAt = time.Now()
+}
+
 // CreatedAt returns the creation time
 func (s *SlackBot) CreatedAt() time.Time { return s.createdAt }
 
@@ -403,6 +414,9 @@ func (s *SlackBot) Validate() error {
 	}
 	if s.maxSessions < 0 {
 		return ErrInvalidSlackBot{Field: "max_sessions", Message: "max_sessions must be non-negative"}
+	}
+	if s.personalFeaturesEnabled && s.Scope() != ScopeUser {
+		return ErrInvalidSlackBot{Field: "personal_features_enabled", Message: "personal features require user scope"}
 	}
 	return nil
 }

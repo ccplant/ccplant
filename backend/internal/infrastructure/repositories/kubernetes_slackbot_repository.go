@@ -39,28 +39,29 @@ const (
 
 // slackBotJSON is the JSON representation for storage
 type slackBotJSON struct {
-	ID                     string                    `json:"id"`
-	Name                   string                    `json:"name"`
-	UserID                 string                    `json:"user_id"`
-	Scope                  entities.ResourceScope    `json:"scope,omitempty"`
-	TeamID                 string                    `json:"team_id,omitempty"`
-	Teams                  []string                  `json:"teams,omitempty"`
-	Status                 entities.SlackBotStatus   `json:"status"`
-	BotTokenSecretName     string                    `json:"bot_token_secret_name,omitempty"`
-	BotTokenSecretKey      string                    `json:"bot_token_secret_key,omitempty"`
-	AppTokenSecretKey      string                    `json:"app_token_secret_key,omitempty"`
-	SettingsSecretID       string                    `json:"settings_secret_id,omitempty"`
-	SettingsBotTokenKey    string                    `json:"settings_bot_token_key,omitempty"`
-	SettingsAppTokenKey    string                    `json:"settings_app_token_key,omitempty"`
-	AllowedEventTypes      []string                  `json:"allowed_event_types,omitempty"`
-	AllowedChannelNames    []string                  `json:"allowed_channel_names,omitempty"`
-	AllowedUserIDs         []string                  `json:"allowed_user_ids,omitempty"`
-	SessionConfig          *webhookSessionConfigJSON `json:"session_config,omitempty"`
-	MaxSessions            int                       `json:"max_sessions,omitempty"`
-	NotifyOnSessionCreated *bool                     `json:"notify_on_session_created,omitempty"`
-	AllowBotMessages       *bool                     `json:"allow_bot_messages,omitempty"`
-	CreatedAt              time.Time                 `json:"created_at"`
-	UpdatedAt              time.Time                 `json:"updated_at"`
+	ID                      string                    `json:"id"`
+	Name                    string                    `json:"name"`
+	UserID                  string                    `json:"user_id"`
+	Scope                   entities.ResourceScope    `json:"scope,omitempty"`
+	TeamID                  string                    `json:"team_id,omitempty"`
+	Teams                   []string                  `json:"teams,omitempty"`
+	Status                  entities.SlackBotStatus   `json:"status"`
+	BotTokenSecretName      string                    `json:"bot_token_secret_name,omitempty"`
+	BotTokenSecretKey       string                    `json:"bot_token_secret_key,omitempty"`
+	AppTokenSecretKey       string                    `json:"app_token_secret_key,omitempty"`
+	SettingsSecretID        string                    `json:"settings_secret_id,omitempty"`
+	SettingsBotTokenKey     string                    `json:"settings_bot_token_key,omitempty"`
+	SettingsAppTokenKey     string                    `json:"settings_app_token_key,omitempty"`
+	AllowedEventTypes       []string                  `json:"allowed_event_types,omitempty"`
+	AllowedChannelNames     []string                  `json:"allowed_channel_names,omitempty"`
+	AllowedUserIDs          []string                  `json:"allowed_user_ids,omitempty"`
+	SessionConfig           *webhookSessionConfigJSON `json:"session_config,omitempty"`
+	MaxSessions             int                       `json:"max_sessions,omitempty"`
+	NotifyOnSessionCreated  *bool                     `json:"notify_on_session_created,omitempty"`
+	AllowBotMessages        *bool                     `json:"allow_bot_messages,omitempty"`
+	PersonalFeaturesEnabled bool                      `json:"personal_features_enabled,omitempty"`
+	CreatedAt               time.Time                 `json:"created_at"`
+	UpdatedAt               time.Time                 `json:"updated_at"`
 }
 
 // KubernetesSlackBotRepository implements SlackBotRepository using Kubernetes Secrets
@@ -469,6 +470,7 @@ func (r *KubernetesSlackBotRepository) jsonToEntity(sbj *slackBotJSON) *entities
 	}
 	slackBot.SetNotifyOnSessionCreated(sbj.NotifyOnSessionCreated)
 	slackBot.SetAllowBotMessages(sbj.AllowBotMessages)
+	slackBot.SetPersonalFeaturesEnabled(sbj.PersonalFeaturesEnabled)
 	slackBot.SetCreatedAt(sbj.CreatedAt)
 	slackBot.SetUpdatedAt(sbj.UpdatedAt)
 	return slackBot
@@ -477,25 +479,26 @@ func (r *KubernetesSlackBotRepository) jsonToEntity(sbj *slackBotJSON) *entities
 // entityToJSON converts entity to JSON representation
 func (r *KubernetesSlackBotRepository) entityToJSON(sb *entities.SlackBot) *slackBotJSON {
 	sbj := &slackBotJSON{
-		ID:                  sb.ID(),
-		Name:                sb.Name(),
-		UserID:              sb.UserID(),
-		Scope:               sb.Scope(),
-		TeamID:              sb.TeamID(),
-		Teams:               sb.Teams(),
-		Status:              sb.Status(),
-		BotTokenSecretName:  sb.BotTokenSecretName(),
-		BotTokenSecretKey:   sb.BotTokenSecretKey(),
-		AppTokenSecretKey:   sb.AppTokenSecretKey(),
-		SettingsSecretID:    sb.SettingsSecretID(),
-		SettingsBotTokenKey: sb.SettingsBotTokenKey(),
-		SettingsAppTokenKey: sb.SettingsAppTokenKey(),
-		AllowedEventTypes:   sb.AllowedEventTypes(),
-		AllowedChannelNames: sb.AllowedChannelNames(),
-		AllowedUserIDs:      sb.AllowedUserIDs(),
-		MaxSessions:         sb.MaxSessions(),
-		CreatedAt:           sb.CreatedAt(),
-		UpdatedAt:           sb.UpdatedAt(),
+		ID:                      sb.ID(),
+		Name:                    sb.Name(),
+		UserID:                  sb.UserID(),
+		Scope:                   sb.Scope(),
+		TeamID:                  sb.TeamID(),
+		Teams:                   sb.Teams(),
+		Status:                  sb.Status(),
+		BotTokenSecretName:      sb.BotTokenSecretName(),
+		BotTokenSecretKey:       sb.BotTokenSecretKey(),
+		AppTokenSecretKey:       sb.AppTokenSecretKey(),
+		SettingsSecretID:        sb.SettingsSecretID(),
+		SettingsBotTokenKey:     sb.SettingsBotTokenKey(),
+		SettingsAppTokenKey:     sb.SettingsAppTokenKey(),
+		AllowedEventTypes:       sb.AllowedEventTypes(),
+		AllowedChannelNames:     sb.AllowedChannelNames(),
+		AllowedUserIDs:          sb.AllowedUserIDs(),
+		PersonalFeaturesEnabled: sb.PersonalFeaturesEnabled(),
+		MaxSessions:             sb.MaxSessions(),
+		CreatedAt:               sb.CreatedAt(),
+		UpdatedAt:               sb.UpdatedAt(),
 	}
 	// Only store notify_on_session_created when explicitly set to false,
 	// to avoid bloating stored data for the default (true) case.

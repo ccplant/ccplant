@@ -124,7 +124,7 @@ check_identity_policy() {
   cat > SlackIdentityPolicy.cfg <<CFG
 CONSTANT Broken = "$mutation"
 SPECIFICATION Spec
-INVARIANTS TypeOK ConfiguredIdentityPolicyIsPreserved
+INVARIANTS TypeOK ConfiguredIdentityPolicyIsPreserved PersonalOptInRequiresVerifiedIdentity
 CFG
   mise x java@temurin-21 -- java -XX:+UseParallelGC -XX:ActiveProcessorCount=2 -Xmx768m \
     -cp "$jar" tlc2.TLC -workers 1 -deadlock SlackIdentityPolicy > result.log 2>&1 || result=$?
@@ -140,9 +140,10 @@ CFG
 }
 
 check_identity_policy none
-check_identity_policy compat-allowlist-bypass ConfiguredIdentityPolicyIsPreserved
-check_identity_policy strict-proof-bypass ConfiguredIdentityPolicyIsPreserved
+check_identity_policy basic-allowlist-bypass ConfiguredIdentityPolicyIsPreserved
+check_identity_policy personal-proof-bypass ConfiguredIdentityPolicyIsPreserved
 check_identity_policy owner-session-bypass ConfiguredIdentityPolicyIsPreserved
+check_identity_policy enable-without-proof PersonalOptInRequiresVerifiedIdentity
 
 cp "$root/verification/slack_worker_delivery/SlackCustomIdentityTrust.tla" "$scratch/"
 

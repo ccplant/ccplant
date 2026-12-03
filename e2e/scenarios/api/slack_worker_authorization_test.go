@@ -33,11 +33,7 @@ func TestSlackWorkerAuthorizationBoundary(t *testing.T) {
 	request(t, c, http.MethodPut, settingsPath, map[string]any{"slack_identity": map[string]string{
 		"connection_id": "managed", "workspace_id": "T-E2E", "member_id": "U-E2E",
 	}}, nil, http.StatusBadRequest)
-	challengeStatus := http.StatusBadRequest
-	if required, _ := before["slack_identity_challenge_required"].(bool); !required {
-		challengeStatus = http.StatusConflict
-	}
-	request(t, c, http.MethodPost, settingsPath+"/slack-identity/challenge", map[string]string{"member_id": "not a slack id"}, nil, challengeStatus)
+	request(t, c, http.MethodPost, settingsPath+"/slack-identity/challenge", map[string]string{"member_id": "not a slack id"}, nil, http.StatusBadRequest)
 
 	var after map[string]any
 	request(t, c, http.MethodGet, settingsPath, nil, &after, http.StatusOK)

@@ -25,7 +25,6 @@ func TestSlackIdentityDMChallengeIsSingleUseAndWriteOnly(t *testing.T) {
 	controller := NewSettingsController(repo, nil)
 	challenger := &slackChallengeStub{}
 	controller.SetSlackIdentityChallenger(challenger)
-	controller.SetSlackIdentityChallengeRequired(true)
 	e := echo.New()
 
 	beginBody, _ := json.Marshal(map[string]string{"member_id": "U12345"})
@@ -70,23 +69,6 @@ func TestSlackIdentityDMChallengeIsSingleUseAndWriteOnly(t *testing.T) {
 	replayCtx.SetParamValues("user-1")
 	replayCtx.Set("internal_user", createTestUser("user-1", false))
 	err = controller.VerifySlackIdentityChallenge(replayCtx)
-	require.Error(t, err)
-	require.Equal(t, http.StatusConflict, err.(*echo.HTTPError).Code)
-}
-
-func TestSlackIdentityDMChallengeIsDisabledByDefault(t *testing.T) {
-	controller := NewSettingsController(newMockSettingsRepository(), nil)
-	e := echo.New()
-	body, _ := json.Marshal(map[string]string{"member_id": "U12345"})
-	req := httptest.NewRequest(http.MethodPost, "/settings/user-1/slack-identity/challenge", bytes.NewReader(body))
-	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
-	rec := httptest.NewRecorder()
-	ctx := e.NewContext(req, rec)
-	ctx.SetParamNames("name")
-	ctx.SetParamValues("user-1")
-	ctx.Set("internal_user", createTestUser("user-1", false))
-
-	err := controller.BeginSlackIdentityChallenge(ctx)
 	require.Error(t, err)
 	require.Equal(t, http.StatusConflict, err.(*echo.HTTPError).Code)
 }
