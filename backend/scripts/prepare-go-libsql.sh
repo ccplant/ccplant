@@ -11,6 +11,9 @@ if ! command -v objcopy >/dev/null 2>&1 || ! command -v objdump >/dev/null 2>&1;
   exit 1
 fi
 
+# CI invokes this preparation before go test or go build on an empty module
+# cache, so ensure the archive exists before resolving its module directory.
+go mod download github.com/tursodatabase/go-libsql
 driver_dir=$(go list -m -f '{{.Dir}}' github.com/tursodatabase/go-libsql)
 archive_dir="$driver_dir/lib/${goos}_${goarch}"
 archive="$archive_dir/libsql_experimental.a"
