@@ -2050,6 +2050,13 @@ export class AgentAPIProxyClient {
     );
   }
 
+  async patchSettingsSecretValues(name: string, secretId: string, values: Record<string, string | null>, baseVersion: number) {
+    return this.makeRequest<import('../types/settings').SettingsSecret>(
+      `/settings/${encodeURIComponent(name)}/secrets/${encodeURIComponent(secretId)}/values`,
+      { method: 'PATCH', body: JSON.stringify({ values, base_version: baseVersion }) },
+    );
+  }
+
   async deleteSettingsSecret(name: string, secretId: string): Promise<void> {
     await this.makeRequest(`/settings/${encodeURIComponent(name)}/secrets/${encodeURIComponent(secretId)}`, { method: 'DELETE' });
   }

@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/labstack/echo/v4"
 	"github.com/stretchr/testify/require"
@@ -92,4 +93,76 @@ func TestCreateSecretNormalizesRelativeFilePath(t *testing.T) {
 		Key: "credential", Type: "file", Path: "/home/agentapi/.config/service/credential", Permissions: "0600",
 	}}, response.Projections)
 	require.NotContains(t, rec.Body.String(), "secret-value")
+}
+
+func TestPatchSecretValuesAddsReplacesAndDeletesWithoutDisclosure(t *testing.T) {
+	repo := newMockSettingsRepository()
+	settings := entities.NewSettings("alice")
+	settings.SetSecretSettings([]entities.SecretSetting{{
+		ID:      "sec_test",
+		Name:    "service credential",
+		Values:  map[string]string{"keep": "unchanged-secret", "replace": "old-secret", "remove": "deleted-secret"},
+		Version: 3,
+		Projections: []entities.SecretProjection{
+			{Key: "keep", Type: "env", EnvName: "KEEP_SECRET"},
+			{Key: "remove", Type: "file", Path: "/tmp/remove", Permissions: "0600"},
+		},
+		CreatedAt: time.Now().UTC(),
+		UpdatedAt: time.Now().UTC(),
+	}})
+	require.NoError(t, repo.Save(context.Background(), settings))
+
+	e := echo.New()
+	req := httptest.NewRequest(http.MethodPatch, "/settings/alice/secrets/sec_test/values", strings.NewReader(`{
+		"values":{"replace":"new-secret","added":"added-secret","remove":null},
+		"base_version":3
+	}`))
+	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+	rec := httptest.NewRecorder()
+	ctx := e.NewContext(req, rec)
+	ctx.SetParamNames("name", "secretId")
+	ctx.SetParamValues("alice", "sec_test")
+	ctx.Set("internal_user", createTestUser("alice", false))
+
+	require.NoError(t, NewSettingsController(repo, nil).PatchSecretValues(ctx))
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
+	for _, secretValue := range []string{"unchanged-secret", "old-secret", "deleted-secret", "new-secret", "added-secret"} {
+		require.NotContains(t, rec.Body.String(), secretValue)
+	}
+
+	var response secretSettingResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &response))
+	require.Equal(t, []string{"added", "keep", "replace"}, response.Keys)
+	require.Equal(t, int64(4), response.Version)
+	require.Equal(t, []entities.SecretProjection{{Key: "keep", Type: "env", EnvName: "KEEP_SECRET"}}, response.Projections)
+
+	stored, err := repo.FindByName(context.Background(), "alice")
+	require.NoError(t, err)
+	storedSecrets := stored.SecretSettings()
+	require.Equal(t, map[string]string{"keep": "unchanged-secret", "replace": "new-secret", "added": "added-secret"}, storedSecrets[0].Values)
+}
+
+func TestPatchSecretValuesRejectsDeletingLastValue(t *testing.T) {
+	repo := newMockSettingsRepository()
+	settings := entities.NewSettings("alice")
+	settings.SetSecretSettings([]entities.SecretSetting{{
+		ID: "sec_test", Name: "only credential", Values: map[string]string{"only": "secret-value"}, Version: 1,
+	}})
+	require.NoError(t, repo.Save(context.Background(), settings))
+
+	e := echo.New()
+	req := httptest.NewRequest(http.MethodPatch, "/settings/alice/secrets/sec_test/values", strings.NewReader(`{"values":{"only":null},"base_version":1}`))
+	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+	rec := httptest.NewRecorder()
+	ctx := e.NewContext(req, rec)
+	ctx.SetParamNames("name", "secretId")
+	ctx.SetParamValues("alice", "sec_test")
+	ctx.Set("internal_user", createTestUser("alice", false))
+
+	err := NewSettingsController(repo, nil).PatchSecretValues(ctx)
+	var httpErr *echo.HTTPError
+	require.ErrorAs(t, err, &httpErr)
+	require.Equal(t, http.StatusBadRequest, httpErr.Code)
+	require.Equal(t, map[string]string{"only": "secret-value"}, settings.SecretSettings()[0].Values)
 }

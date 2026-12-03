@@ -107,6 +107,7 @@ Secret は Settings の一機能だが、通常の Settings 一括 PUT に秘密
 | `POST` | `/settings/:name/secrets` | secret setting を追加 |
 | `PATCH` | `/settings/:name/secrets/:id` | name、projection を更新 |
 | `PUT` | `/settings/:name/secrets/:id/values` | key/value map を全置換 |
+| `PATCH` | `/settings/:name/secrets/:id/values` | string の key を追加・上書き、`null` の key を削除。未指定 key は保持 |
 | `DELETE` | `/settings/:name/secrets/:id` | 未参照の場合に削除 |
 
 これらは top-level resource API ではなく、既存 Settings controller の sub-feature として実装する。`:name` の user/team 解決と認可は既存 `/settings/:name` と同じ処理を必ず共用する。

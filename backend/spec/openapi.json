@@ -5030,7 +5030,8 @@
       "delete":{"summary":"Delete a settings secret","operationId":"deleteSettingsSecret","tags":["Settings"],"parameters":[{"name":"name","in":"path","required":true,"schema":{"type":"string"}},{"name":"secretId","in":"path","required":true,"schema":{"type":"string"}}],"responses":{"204":{"description":"Deleted"},"404":{"description":"Not found"}}}
     },
     "/settings/{name}/secrets/{secretId}/values": {
-      "put":{"summary":"Replace settings secret values","description":"Values are never returned.","operationId":"updateSettingsSecretValues","tags":["Settings"],"parameters":[{"name":"name","in":"path","required":true,"schema":{"type":"string"}},{"name":"secretId","in":"path","required":true,"schema":{"type":"string"}}],"responses":{"200":{"description":"Updated metadata"},"409":{"description":"Version conflict"}}}
+      "put":{"summary":"Replace settings secret values","description":"Values are never returned.","operationId":"updateSettingsSecretValues","tags":["Settings"],"parameters":[{"name":"name","in":"path","required":true,"schema":{"type":"string"}},{"name":"secretId","in":"path","required":true,"schema":{"type":"string"}}],"responses":{"200":{"description":"Updated metadata"},"409":{"description":"Version conflict"}}},
+      "patch":{"summary":"Patch settings secret values","description":"Adds or replaces string-valued keys and deletes null-valued keys. Unspecified values are preserved and values are never returned.","operationId":"patchSettingsSecretValues","tags":["Settings"],"parameters":[{"name":"name","in":"path","required":true,"schema":{"type":"string"}},{"name":"secretId","in":"path","required":true,"schema":{"type":"string"}}],"requestBody":{"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/PatchSettingsSecretValuesRequest"}}}},"responses":{"200":{"description":"Updated metadata","content":{"application/json":{"schema":{"$ref":"#/components/schemas/SettingsSecret"}}}},"400":{"description":"Invalid or empty patch"},"409":{"description":"Version conflict"}}}
     },
     "/credentials/{name}": {
       "get": {
@@ -7701,6 +7702,9 @@
       },
       "CreateSettingsSecretRequest": {
         "type":"object","required":["name","values"],"properties":{"name":{"type":"string"},"values":{"type":"object","additionalProperties":{"type":"string"},"writeOnly":true},"projections":{"type":"array","items":{"$ref":"#/components/schemas/SecretProjection"}}}
+      },
+      "PatchSettingsSecretValuesRequest": {
+        "type":"object","required":["values","base_version"],"properties":{"values":{"type":"object","minProperties":1,"additionalProperties":{"type":"string","nullable":true},"writeOnly":true,"description":"String values add or replace keys; null values delete keys."},"base_version":{"type":"integer","format":"int64"}}
       },
       "ExternalTeamBinding": {
         "type": "object",
