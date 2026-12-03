@@ -416,6 +416,13 @@ scenarios:
     package: ./scenarios/api
     test: TestSessionProfilesList
     timeout: 30s
+  - id: api.settings.secret-values-patch
+    category: settings
+    description: Settings Secret の未指定値を保持しながら値の上書き、追加、削除ができ、応答と一覧に値を公開しない
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSettingsSecretValuePatch
+    timeout: 2m
   - id: api.settings.profile-lifecycle
     category: settings
     description: セッションプロファイルを作成・更新・削除できる
@@ -553,6 +560,13 @@ scenarios:
     kind: playwright
     tag: "@smoke-home"
     timeout: 1m
+    capabilities: [chromium]
+  - id: frontend.settings.secret-values-edit
+    category: settings
+    description: 保存済みSecret値を表示せず、画面から値の上書き、keyの追加・削除を差分更新できる
+    kind: playwright
+    tag: "@settings-secret-values-edit"
+    timeout: 2m
     capabilities: [chromium]
   - id: frontend.session.progress-state-machine
     category: session

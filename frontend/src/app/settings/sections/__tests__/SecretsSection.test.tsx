@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildSecretPayload, type SecretEntry } from '../SecretsSection'
+import { buildSecretPayload, buildSecretValuePatch, type SecretEntry } from '../SecretsSection'
 
 describe('buildSecretPayload', () => {
   it('maps environment, file, and arbitrary key/value usages to the API payload', () => {
@@ -17,5 +17,16 @@ describe('buildSecretPayload', () => {
         { key: '.config/service/credential', type: 'file', path: '.config/service/credential', permissions: '0400' },
       ],
     })
+  })
+})
+
+describe('buildSecretValuePatch', () => {
+  it('omits unchanged values, updates supplied values, adds keys, and encodes deletions as null', () => {
+    expect(buildSecretValuePatch([
+      { key: 'unchanged', value: '', existing: true, deleted: false },
+      { key: ' replace ', value: 'new-secret', existing: true, deleted: false },
+      { key: 'remove', value: '', existing: true, deleted: true },
+      { key: ' added ', value: 'added-secret', existing: false, deleted: false },
+    ])).toEqual({ replace: 'new-secret', remove: null, added: 'added-secret' })
   })
 })

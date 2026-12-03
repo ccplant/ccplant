@@ -36,6 +36,11 @@ type secretValuesRequest struct {
 	BaseVersion int64             `json:"base_version"`
 }
 
+type secretValuesPatchRequest struct {
+	Values      map[string]*string `json:"values"`
+	BaseVersion int64              `json:"base_version"`
+}
+
 type secretSettingResponse struct {
 	ID          string                      `json:"id"`
 	Name        string                      `json:"name"`
@@ -156,6 +161,68 @@ func (c *SettingsController) UpdateSecretValues(ctx echo.Context) error {
 		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 	}
 	secret.Values = req.Values
+	secret.Version++
+	secret.UpdatedAt = time.Now().UTC()
+	values[index] = secret
+	settings.SetSecretSettings(values)
+	if err := c.repo.Save(ctx.Request().Context(), settings); err != nil {
+		return echo.NewHTTPError(http.StatusInternalServerError, "failed to update secret values")
+	}
+	ctx.Response().Header().Set("Cache-Control", "no-store")
+	return ctx.JSON(http.StatusOK, toSecretSettingResponse(secret))
+}
+
+// PatchSecretValues updates only the supplied keys. A string value adds or
+// replaces a key, while null deletes it. Values are intentionally omitted from
+// the response so callers can mutate a secret without ever reading it back.
+func (c *SettingsController) PatchSecretValues(ctx echo.Context) error {
+	settings, err := c.authorizedSecretSettings(ctx, true, false)
+	if err != nil {
+		return err
+	}
+	var req secretValuesPatchRequest
+	if err := ctx.Bind(&req); err != nil {
+		return echo.NewHTTPError(http.StatusBadRequest, "invalid request body")
+	}
+	if len(req.Values) == 0 {
+		return echo.NewHTTPError(http.StatusBadRequest, "at least one value change is required")
+	}
+	values := settings.SecretSettings()
+	index := findSecretSetting(values, ctx.Param("secretId"))
+	if index < 0 {
+		return echo.NewHTTPError(http.StatusNotFound, "secret not found")
+	}
+	secret := values[index]
+	if req.BaseVersion != secret.Version {
+		return echo.NewHTTPError(http.StatusConflict, "secret version conflict")
+	}
+
+	merged := make(map[string]string, len(secret.Values)+len(req.Values))
+	for key, value := range secret.Values {
+		merged[key] = value
+	}
+	for key, value := range req.Values {
+		if value == nil {
+			delete(merged, key)
+			continue
+		}
+		merged[key] = *value
+	}
+	if len(merged) == 0 {
+		return echo.NewHTTPError(http.StatusBadRequest, "at least one value is required")
+	}
+
+	projections := make([]entities.SecretProjection, 0, len(secret.Projections))
+	for _, projection := range secret.Projections {
+		if _, exists := merged[projection.Key]; exists {
+			projections = append(projections, projection)
+		}
+	}
+	if err := validateSecretSetting(merged, projections); err != nil {
+		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
+	}
+	secret.Values = merged
+	secret.Projections = projections
 	secret.Version++
 	secret.UpdatedAt = time.Now().UTC()
 	values[index] = secret
