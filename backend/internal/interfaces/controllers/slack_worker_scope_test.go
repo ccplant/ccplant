@@ -69,6 +69,7 @@ func TestSlackWorkerListRequiresBoundMemberIdentity(t *testing.T) {
 	manager := &fakeSessionManager{sessions: map[string]*fakeSession{"session-1": {id: "session-1", userID: "owner", scope: entities.ScopeUser, tags: map[string]string{"slackbot_id": "bot-1", "slack_channel": "C1", "slack_thread_ts": "1.2", "slack_workspace_id": "T1", "slack_member_id": "U1", "slack_delivery_transport": "worker-rpc-v1"}}}}
 	controller := controllers.NewWorkerControlController(manager, "generic", "", nil, nil).
 		WithSlackWorkerToken("slack-token").
+		WithSlackIdentityChallengeRequired(true).
 		WithSlackBots(&scopedSlackBotRepo{bot: bot}, nil).
 		WithSettingsRepository(settingsRepo)
 
@@ -89,6 +90,21 @@ func TestSlackWorkerListRequiresBoundMemberIdentity(t *testing.T) {
 	require.Equal(t, http.StatusForbidden, invoke("T2"))
 }
 
+func TestSlackWorkerListAllowsLegacyBotWithoutMemberIdentity(t *testing.T) {
+	bot := entities.NewSlackBot("bot-1", "bot", "owner")
+	bot.SetAllowedUserIDs([]string{"U1"})
+	manager := &fakeSessionManager{sessions: map[string]*fakeSession{"session-1": {id: "session-1", userID: "owner", scope: entities.ScopeUser, tags: map[string]string{"slackbot_id": "bot-1", "slack_channel": "C1", "slack_thread_ts": "1.2", "slack_workspace_id": "T1", "slack_member_id": "U1", "slack_delivery_transport": "worker-rpc-v1"}}}}
+	controller := controllers.NewWorkerControlController(manager, "generic", "", nil, nil).
+		WithSlackWorkerToken("slack-token").
+		WithSlackBots(&scopedSlackBotRepo{bot: bot}, nil)
+	e := echo.New()
+	req := httptest.NewRequest(http.MethodGet, "/internal/slack-worker/sessions?tag.slackbot_id=bot-1&tag.slack_channel=C1&tag.slack_thread_ts=1.2&tag.slack_workspace_id=T1&tag.slack_member_id=U1", nil)
+	req.Header.Set(echo.HeaderAuthorization, "Bearer slack-token")
+	rec := httptest.NewRecorder()
+	require.NoError(t, controller.AuthenticateSlack(controller.SlackListSessions)(e.NewContext(req, rec)))
+	require.Equal(t, http.StatusOK, rec.Code)
+}
+
 func TestSlackWorkerSendIsFencedToExactAssignment(t *testing.T) {
 	bot := entities.NewSlackBot("bot-1", "bot", "owner")
 	settings := entities.NewSettings("owner")
@@ -98,6 +114,7 @@ func TestSlackWorkerSendIsFencedToExactAssignment(t *testing.T) {
 	manager := &fakeSessionManager{sessions: map[string]*fakeSession{"session-1": {id: "session-1", userID: "owner", scope: entities.ScopeUser, tags: map[string]string{"slackbot_id": "bot-1", "slack_channel": "C1", "slack_thread_ts": "1.2", "slack_workspace_id": "T1", "slack_member_id": "U1", "slack_delivery_transport": "worker-rpc-v1"}}}}
 	controller := controllers.NewWorkerControlController(manager, "generic", "", nil, nil).
 		WithSlackWorkerToken("slack-token").
+		WithSlackIdentityChallengeRequired(true).
 		WithSlackBots(&scopedSlackBotRepo{bot: bot}, nil).
 		WithSettingsRepository(settingsRepo)
 	invoke := func(body string) int {

@@ -70,7 +70,7 @@ type triggerSessionDryRunner interface {
 // SimulateSlackBotEvent enters through SlackBotEventHandler.ProcessEvent, exactly
 // like Socket Mode after payload decoding. Only its Slack and session adapters are
 // replaced with recorders, and deferred work is run synchronously for the response.
-func SimulateSlackBotEvent(ctx context.Context, repo repositories.SlackBotRepository, sessionManager repositories.SessionManager, profileRepo repositories.SessionProfileRepository, bot *entities.SlackBot, req SlackBotSimulationRequest) SlackBotSimulationResponse {
+func SimulateSlackBotEvent(ctx context.Context, repo repositories.SlackBotRepository, sessionManager repositories.SessionManager, profileRepo repositories.SessionProfileRepository, settingsRepo repositories.SettingsRepository, requireIdentityChallenge bool, bot *entities.SlackBot, req SlackBotSimulationRequest) SlackBotSimulationResponse {
 	dryRun := req.isDryRun()
 	recorder := &simulationSessionManager{reader: sessionManager, execute: !dryRun}
 	if dryRunner, ok := sessionManager.(triggerSessionDryRunner); ok {
@@ -78,6 +78,7 @@ func SimulateSlackBotEvent(ctx context.Context, repo repositories.SlackBotReposi
 	}
 	slack := &simulationSlackClient{channelName: req.ChannelName, threadMessages: req.ThreadMessages}
 	handler := NewSlackBotEventHandler(repo, recorder, "simulation-secret", "bot-token", slack, "https://simulation.invalid", false, profileRepo)
+	handler.WithSettingsRepository(settingsRepo).WithIdentityChallengeRequired(requireIdentityChallenge)
 	handler.synchronous = true
 	payloadType := req.Type
 	if payloadType == "" {

@@ -370,8 +370,12 @@ all of `slack_connection_id`, `slack_workspace_id`, and `slack_member_id`; this 
 a manually trusted identity from weakening a managed/default Bot or a different custom
 installation.
 
-DM challenge is required for managed/default connections. It is intentionally skipped
-only for `manual_custom` entries. The managed/default flow is:
+DM challenge is opt-in for managed/default connections through
+`slack.require_identity_challenge` / `AGENTAPI_SLACK_REQUIRE_IDENTITY_CHALLENGE`.
+The default is `false` so existing bots continue to use the SlackBot owner/scope and
+`allowed_user_ids` boundaries without an identity migration. When enabled it is
+intentionally skipped only for `manual_custom` entries. The strict managed/default
+flow is:
 
 ```text
 CCPlant settings UI
@@ -649,7 +653,9 @@ shared-routing, session lifecycle, and secret-confidentiality coverage.
 - A manually registered custom-token identity is accepted only on its exact custom
   connection/workspace/member and remains subject to Bot allowlisting and the resolved
   CCPlant user's session authorization. It cannot weaken a managed/default connection.
-- A managed/default identity cannot attach or send until a single-use DM challenge from
-  the exact workspace/member pair has been consumed successfully.
+- When `slack.require_identity_challenge` is enabled, a managed/default identity cannot
+  attach or send until a single-use DM challenge from the exact workspace/member pair
+  has been consumed successfully. When disabled, the Bot owner/scope and
+  `allowed_user_ids` checks remain mandatory.
 - During migration, exactly one of legacy acp-posts and worker relay is selected for a
   session.

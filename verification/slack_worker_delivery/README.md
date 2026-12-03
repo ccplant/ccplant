@@ -137,6 +137,15 @@ Its mutation suite deliberately attempts foreign settings writes, proof bypass,
 duplicate mappings, unverified or ambiguous resolution, workspace omission,
 allowlist bypass, and session-authorization bypass.
 
+`SlackIdentityPolicy.tla` covers the deployment switch added for backward
+compatibility. Both policy values are explored: strict mode requires verified
+identity evidence, while compatibility mode omits only that proof and still
+requires the SlackBot member allowlist and the bot owner's session boundary.
+Three mutations prove that the model catches a compatibility allowlist bypass,
+a strict-mode proof bypass, and a cross-owner session grant.
+The normal policy model completes 9 generated / 7 distinct states at depth 3;
+all three mutations produce the expected invariant counterexample.
+
 The normal identity model completes an exhaustive search of 542,701 generated
 states / 91,125 distinct states at depth 22. All eight mutations produce the
 expected invariant counterexample.

@@ -17,11 +17,16 @@ import (
 
 // SlackBotController handles SlackBot management API requests
 type SlackBotController struct {
-	repo               repositories.SlackBotRepository
-	sessionManager     repositories.SessionManager
-	sessionProfileRepo repositories.SessionProfileRepository
-	settingsRepo       repositories.SettingsRepository
+	repo                     repositories.SlackBotRepository
+	sessionManager           repositories.SessionManager
+	sessionProfileRepo       repositories.SessionProfileRepository
+	settingsRepo             repositories.SettingsRepository
+	requireIdentityChallenge bool
 }
+
+// IdentityPolicy controls whether Slack events must also match a verified
+// settings-backed identity. The zero value preserves legacy SlackBot behavior.
+type IdentityPolicy struct{ RequireChallenge bool }
 
 // NewSlackBotController creates a new SlackBotController
 func NewSlackBotController(repo repositories.SlackBotRepository, dependencies ...interface{}) *SlackBotController {
@@ -34,6 +39,8 @@ func NewSlackBotController(repo repositories.SlackBotRepository, dependencies ..
 			controller.sessionProfileRepo = typed
 		case repositories.SettingsRepository:
 			controller.settingsRepo = typed
+		case IdentityPolicy:
+			controller.requireIdentityChallenge = typed.RequireChallenge
 		}
 	}
 	return controller
@@ -380,7 +387,7 @@ func (c *SlackBotController) SimulateSlackBot(ctx echo.Context) error {
 	if req.Event.Type == "" || req.Event.Channel == "" || req.Event.User == "" || req.Event.Ts == "" {
 		return echo.NewHTTPError(http.StatusBadRequest, "event.type, event.channel, event.user, and event.ts are required")
 	}
-	return ctx.JSON(http.StatusOK, SimulateSlackBotEvent(ctx.Request().Context(), c.repo, c.sessionManager, c.sessionProfileRepo, bot, req))
+	return ctx.JSON(http.StatusOK, SimulateSlackBotEvent(ctx.Request().Context(), c.repo, c.sessionManager, c.sessionProfileRepo, c.settingsRepo, c.requireIdentityChallenge, bot, req))
 }
 
 // UpdateSlackBot handles PUT /slackbots/:id

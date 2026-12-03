@@ -10384,6 +10384,10 @@
             "type": "string",
             "description": "Slack user ID for DM notifications."
           },
+          "slack_identity_challenge_required": {
+            "type": "boolean",
+            "description": "Whether this deployment requires a DM-verified Slack identity in addition to SlackBot ownership, scope, and allowed_user_ids."
+          },
           "default_session_profile_id": {
             "type": "string",
             "description": "Default session profile ID for this settings scope."

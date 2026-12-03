@@ -117,6 +117,33 @@ check_identity workspace-omission ResolutionRequiresVerifiedAllowedWorkspaceMemb
 check_identity allowlist-bypass ResolutionRequiresVerifiedAllowedWorkspaceMember
 check_identity session-authorization-bypass ResolutionPreservesSessionAuthorization
 
+cp "$root/verification/slack_worker_delivery/SlackIdentityPolicy.tla" "$scratch/"
+
+check_identity_policy() {
+  local mutation=$1 expected=${2:-} result=0
+  cat > SlackIdentityPolicy.cfg <<CFG
+CONSTANT Broken = "$mutation"
+SPECIFICATION Spec
+INVARIANTS TypeOK ConfiguredIdentityPolicyIsPreserved
+CFG
+  mise x java@temurin-21 -- java -XX:+UseParallelGC -XX:ActiveProcessorCount=2 -Xmx768m \
+    -cp "$jar" tlc2.TLC -workers 1 -deadlock SlackIdentityPolicy > result.log 2>&1 || result=$?
+  if [[ -z "$expected" ]]; then
+    cat result.log
+    [[ "$result" == 0 ]]
+  elif [[ "$result" != 0 ]] && rg -Fq "Invariant $expected is violated" result.log; then
+    printf 'identity policy %s rejected by %s\n' "$mutation" "$expected"
+  else
+    cat result.log
+    return 1
+  fi
+}
+
+check_identity_policy none
+check_identity_policy compat-allowlist-bypass ConfiguredIdentityPolicyIsPreserved
+check_identity_policy strict-proof-bypass ConfiguredIdentityPolicyIsPreserved
+check_identity_policy owner-session-bypass ConfiguredIdentityPolicyIsPreserved
+
 cp "$root/verification/slack_worker_delivery/SlackCustomIdentityTrust.tla" "$scratch/"
 
 check_custom_identity() {

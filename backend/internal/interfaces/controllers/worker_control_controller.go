@@ -24,25 +24,31 @@ import (
 // background workers. Its credential is not accepted by provisioner or
 // session-manager endpoints.
 type WorkerControlController struct {
-	manager           repositories.SessionManager
-	token             string
-	slackToken        string
-	executionTokenKey string
-	teams             workerTeamEnsurer
-	routes            repositories.SessionRouteRepository
-	leases            schedule.LeaseClient
-	scheduleManager   schedule.Manager
-	sessionDeleter    func(echo.Context) error
-	allocationCleaner func(context.Context, string) error
-	slackBots         repositories.SlackBotRepository
-	slackTokens       workerSlackTokenResolver
-	settings          repositories.SettingsRepository
-	profiles          repositories.SessionProfileRepository
-	sessionTTLDeletes sessionttl.Repository
+	manager                       repositories.SessionManager
+	token                         string
+	slackToken                    string
+	executionTokenKey             string
+	teams                         workerTeamEnsurer
+	routes                        repositories.SessionRouteRepository
+	leases                        schedule.LeaseClient
+	scheduleManager               schedule.Manager
+	sessionDeleter                func(echo.Context) error
+	allocationCleaner             func(context.Context, string) error
+	slackBots                     repositories.SlackBotRepository
+	slackTokens                   workerSlackTokenResolver
+	settings                      repositories.SettingsRepository
+	requireSlackIdentityChallenge bool
+	profiles                      repositories.SessionProfileRepository
+	sessionTTLDeletes             sessionttl.Repository
 }
 
 func (wc *WorkerControlController) WithSettingsRepository(repo repositories.SettingsRepository) *WorkerControlController {
 	wc.settings = repo
+	return wc
+}
+
+func (wc *WorkerControlController) WithSlackIdentityChallengeRequired(required bool) *WorkerControlController {
+	wc.requireSlackIdentityChallenge = required
 	return wc
 }
 
@@ -378,7 +384,13 @@ func (wc *WorkerControlController) slackBotForRequest(ctx context.Context, botID
 }
 
 func (wc *WorkerControlController) slackIdentityAllowed(ctx context.Context, bot *entities.SlackBot, workspaceID, memberID string) bool {
-	if wc.settings == nil || bot == nil || workspaceID == "" || memberID == "" {
+	if bot == nil || workspaceID == "" || memberID == "" || !bot.IsUserIDAllowed(memberID) {
+		return false
+	}
+	if !wc.requireSlackIdentityChallenge {
+		return true
+	}
+	if wc.settings == nil {
 		return false
 	}
 	settings, err := wc.settings.FindByName(ctx, bot.UserID())

@@ -18,7 +18,7 @@ export function NotificationsSection() {
         onSlackUserIdChange={(slack_user_id) => update({ slack_user_id })}
         onChannelsChange={(notification_channels) => update({ notification_channels })}
         identity={settings.slack_identity}
-        challengeScopeId={scopeKind === 'personal' ? scopeId : undefined}
+        challengeScopeId={scopeKind === 'personal' && settings.slack_identity_challenge_required ? scopeId : undefined}
       />
     </>
   )

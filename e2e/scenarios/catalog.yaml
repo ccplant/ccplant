@@ -543,6 +543,13 @@ scenarios:
     package: ./scenarios/api
     test: TestSlackBotStateMachine
     timeout: 2m
+  - id: api.integration.slackbot-identity-policy
+    category: integration
+    description: DM challenge無効の互換モードでallowed_user_ids内のmemberだけがSlackBot eventを実行できる
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSlackBotLegacyIdentityPolicy
+    timeout: 2m
   - id: api.integration.slackbot-shared-routing-validation
     category: integration
     description: 共有credentialと同一channelで非重複userの複数Botを許可し、create・update・resumeの曖昧な重複を拒否する

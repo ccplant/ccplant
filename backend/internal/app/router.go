@@ -80,6 +80,7 @@ type CustomHandler interface {
 func NewRouter(e *echo.Echo, server *Server) *Router {
 	// Create settings controller
 	settingsController := controllers.NewSettingsController(server.settingsRepo, server.notificationSvc)
+	settingsController.SetSlackIdentityChallengeRequired(server.config.Slack.RequireIdentityChallenge)
 	settingsController.SetESMControlTunnel(server.esmControlTunnel)
 	settingsController.SetSessionRunnerStore(server.sessionRunnerStore)
 	var sessionPoolController *controllers.SessionPoolController
@@ -364,6 +365,7 @@ func NewRouter(e *echo.Echo, server *Server) *Router {
 		slackResolver := slackbot.NewSlackChannelResolver(server.GetPersistenceClient(), namespace).WithSettingsRepository(server.GetSettingsRepository())
 		workerControlController = controllers.NewWorkerControlController(server.sessionManager, cfg.Worker.ControlAPIToken, cfg.Worker.ExecutionTokenSigningKey, server, server.sessionRouteRepo).
 			WithSlackWorkerToken(cfg.Worker.SlackAPIToken).
+			WithSlackIdentityChallengeRequired(cfg.Slack.RequireIdentityChallenge).
 			WithSettingsRepository(server.settingsRepo).
 			WithSessionProfileRepository(server.sessionProfileRepo).
 			WithSlackBots(slackRepo, slackResolver).

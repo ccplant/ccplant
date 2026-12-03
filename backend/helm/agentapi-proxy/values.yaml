@@ -351,6 +351,9 @@ worker:
   # this Secret; the worker does not require Kubernetes API access.
   slack:
     enabled: false
+    # Opt in to binding each allowed Slack member to a settings identity by DM.
+    # false preserves the legacy owner/scope/allowed_user_ids authorization path.
+    requireIdentityChallenge: false
     baseUrl: ""
     tokenSecretRef:
       name: ""

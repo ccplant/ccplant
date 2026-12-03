@@ -13,7 +13,7 @@ import (
 // TestSlackWorkerAuthorizationBoundary verifies the public side of the Slack
 // worker boundary without requiring a real Slack delivery. User credentials
 // cannot call either internal worker role, malformed identity registration is
-// rejected atomically, and challenge material is never projected by settings.
+// rejected atomically, and challenge secrets are never projected by settings.
 func TestSlackWorkerAuthorizationBoundary(t *testing.T) {
 	c := client(t)
 	var user struct {
@@ -33,7 +33,11 @@ func TestSlackWorkerAuthorizationBoundary(t *testing.T) {
 	request(t, c, http.MethodPut, settingsPath, map[string]any{"slack_identity": map[string]string{
 		"connection_id": "managed", "workspace_id": "T-E2E", "member_id": "U-E2E",
 	}}, nil, http.StatusBadRequest)
-	request(t, c, http.MethodPost, settingsPath+"/slack-identity/challenge", map[string]string{"member_id": "not a slack id"}, nil, http.StatusBadRequest)
+	challengeStatus := http.StatusBadRequest
+	if required, _ := before["slack_identity_challenge_required"].(bool); !required {
+		challengeStatus = http.StatusConflict
+	}
+	request(t, c, http.MethodPost, settingsPath+"/slack-identity/challenge", map[string]string{"member_id": "not a slack id"}, nil, challengeStatus)
 
 	var after map[string]any
 	request(t, c, http.MethodGet, settingsPath, nil, &after, http.StatusOK)
@@ -41,7 +45,7 @@ func TestSlackWorkerAuthorizationBoundary(t *testing.T) {
 		t.Fatal("rejected identity mutations must leave the stored identity unchanged")
 	}
 	encoded := strings.ToLower(string(mustJSON(t, after)))
-	for _, forbidden := range []string{"slack_identity_challenge", "attempts_remaining", "\"hash\"", "\"salt\""} {
+	for _, forbidden := range []string{"attempts_remaining", "\"hash\"", "\"salt\""} {
 		if strings.Contains(encoded, forbidden) {
 			t.Fatalf("settings response exposed challenge field %q", forbidden)
 		}

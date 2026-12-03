@@ -35,13 +35,14 @@ var slackIdentifierPattern = regexp.MustCompile(`^[A-Z0-9][A-Z0-9_-]{1,127}$`)
 
 // SettingsController handles settings-related HTTP requests
 type SettingsController struct {
-	repo               repositories.SettingsRepository
-	notificationSvc    *notification.Service // Optional
-	slackIdentitySvc   slackIdentityChallenger
-	esmMu              sync.Mutex
-	slackIdentityMu    sync.Mutex
-	esmControlTunnel   ESMControlTunnel
-	sessionRunnerStore sessionrunnercore.Store
+	repo                          repositories.SettingsRepository
+	notificationSvc               *notification.Service // Optional
+	slackIdentitySvc              slackIdentityChallenger
+	requireSlackIdentityChallenge bool
+	esmMu                         sync.Mutex
+	slackIdentityMu               sync.Mutex
+	esmControlTunnel              ESMControlTunnel
+	sessionRunnerStore            sessionrunnercore.Store
 }
 
 type slackIdentityChallenger interface {
@@ -57,6 +58,10 @@ func (c *SettingsController) SetSlackIdentityChallenger(service slackIdentityCha
 	c.slackIdentitySvc = service
 }
 
+func (c *SettingsController) SetSlackIdentityChallengeRequired(required bool) {
+	c.requireSlackIdentityChallenge = required
+}
+
 func slackChallengeDigest(name, memberID, workspaceID, salt, code string) string {
 	sum := sha256.Sum256([]byte(name + "\x00" + memberID + "\x00" + workspaceID + "\x00" + salt + "\x00" + code))
 	return hex.EncodeToString(sum[:])
@@ -64,6 +69,9 @@ func slackChallengeDigest(name, memberID, workspaceID, salt, code string) string
 
 // BeginSlackIdentityChallenge sends a code over the managed Slack connection.
 func (c *SettingsController) BeginSlackIdentityChallenge(ctx echo.Context) error {
+	if !c.requireSlackIdentityChallenge {
+		return echo.NewHTTPError(http.StatusConflict, "Slack identity challenge is disabled")
+	}
 	user := auth.GetUserFromContext(ctx)
 	name := urlutil.DecodeSlashParam(ctx.Param("name"))
 	if user == nil || name != string(user.ID()) {
@@ -112,6 +120,9 @@ func (c *SettingsController) BeginSlackIdentityChallenge(ctx echo.Context) error
 }
 
 func (c *SettingsController) VerifySlackIdentityChallenge(ctx echo.Context) error {
+	if !c.requireSlackIdentityChallenge {
+		return echo.NewHTTPError(http.StatusConflict, "Slack identity challenge is disabled")
+	}
 	user := auth.GetUserFromContext(ctx)
 	name := urlutil.DecodeSlashParam(ctx.Param("name"))
 	if user == nil || name != string(user.ID()) {
@@ -287,32 +298,33 @@ type MarketplaceResponse struct {
 
 // SettingsResponse is the response body for settings
 type SettingsResponse struct {
-	CodexConnection         *modelprovider.Connection        `json:"codex_connection,omitempty"`
-	ClaudeConnection        *modelprovider.Connection        `json:"claude_connection,omitempty"`
-	DefaultOpenAIBaseURL    string                           `json:"default_openai_base_url,omitempty"`
-	DefaultAnthropicBaseURL string                           `json:"default_anthropic_base_url,omitempty"`
-	Name                    string                           `json:"name"`
-	Bedrock                 *BedrockSettingsResponse         `json:"bedrock,omitempty"`
-	MCPServers              map[string]*MCPServerResponse    `json:"mcp_servers,omitempty"`
-	Marketplaces            map[string]*MarketplaceResponse  `json:"marketplaces,omitempty"`
-	HasClaudeCodeOAuthToken bool                             `json:"has_claude_code_oauth_token"`
-	AuthMode                string                           `json:"auth_mode,omitempty"`
-	EnabledPlugins          []string                         `json:"enabled_plugins,omitempty"`   // plugin@marketplace format
-	Skills                  []string                         `json:"skills,omitempty"`            // skills.sh package sources
-	EnvVarKeys              []string                         `json:"env_var_keys,omitempty"`      // only keys, not values
-	PreferredTeamID         string                           `json:"preferred_team_id,omitempty"` // "org/team-slug" format
-	GitHubAppInstallationID string                           `json:"github_app_installation_id,omitempty"`
-	GitHubRepositories      []string                         `json:"github_repositories,omitempty"`
-	SlackUserID             string                           `json:"slack_user_id,omitempty"` // Slack DM notification user ID
-	SlackIdentity           *entities.SlackMemberIdentity    `json:"slack_identity,omitempty"`
-	NotificationChannels    []string                         `json:"notification_channels,omitempty"`      // Active notification channels
-	ExternalSessionManagers []ExternalSessionManagerResponse `json:"external_session_managers,omitempty"`  // Registered external session managers
-	DefaultSessionProfileID string                           `json:"default_session_profile_id,omitempty"` // Default session profile ID for this settings scope
-	EnabledTeamProfileIDs   []string                         `json:"enabled_team_session_profile_ids,omitempty"`
-	DefaultAgentType        string                           `json:"default_agent_type,omitempty"` // Default agent type for sessions in this settings scope
-	AutoSuspend             *entities.AutoSuspendSettings    `json:"auto_suspend,omitempty"`
-	CreatedAt               string                           `json:"created_at"`
-	UpdatedAt               string                           `json:"updated_at"`
+	CodexConnection                *modelprovider.Connection        `json:"codex_connection,omitempty"`
+	ClaudeConnection               *modelprovider.Connection        `json:"claude_connection,omitempty"`
+	DefaultOpenAIBaseURL           string                           `json:"default_openai_base_url,omitempty"`
+	DefaultAnthropicBaseURL        string                           `json:"default_anthropic_base_url,omitempty"`
+	Name                           string                           `json:"name"`
+	Bedrock                        *BedrockSettingsResponse         `json:"bedrock,omitempty"`
+	MCPServers                     map[string]*MCPServerResponse    `json:"mcp_servers,omitempty"`
+	Marketplaces                   map[string]*MarketplaceResponse  `json:"marketplaces,omitempty"`
+	HasClaudeCodeOAuthToken        bool                             `json:"has_claude_code_oauth_token"`
+	AuthMode                       string                           `json:"auth_mode,omitempty"`
+	EnabledPlugins                 []string                         `json:"enabled_plugins,omitempty"`   // plugin@marketplace format
+	Skills                         []string                         `json:"skills,omitempty"`            // skills.sh package sources
+	EnvVarKeys                     []string                         `json:"env_var_keys,omitempty"`      // only keys, not values
+	PreferredTeamID                string                           `json:"preferred_team_id,omitempty"` // "org/team-slug" format
+	GitHubAppInstallationID        string                           `json:"github_app_installation_id,omitempty"`
+	GitHubRepositories             []string                         `json:"github_repositories,omitempty"`
+	SlackUserID                    string                           `json:"slack_user_id,omitempty"` // Slack DM notification user ID
+	SlackIdentity                  *entities.SlackMemberIdentity    `json:"slack_identity,omitempty"`
+	SlackIdentityChallengeRequired bool                             `json:"slack_identity_challenge_required"`
+	NotificationChannels           []string                         `json:"notification_channels,omitempty"`      // Active notification channels
+	ExternalSessionManagers        []ExternalSessionManagerResponse `json:"external_session_managers,omitempty"`  // Registered external session managers
+	DefaultSessionProfileID        string                           `json:"default_session_profile_id,omitempty"` // Default session profile ID for this settings scope
+	EnabledTeamProfileIDs          []string                         `json:"enabled_team_session_profile_ids,omitempty"`
+	DefaultAgentType               string                           `json:"default_agent_type,omitempty"` // Default agent type for sessions in this settings scope
+	AutoSuspend                    *entities.AutoSuspendSettings    `json:"auto_suspend,omitempty"`
+	CreatedAt                      string                           `json:"created_at"`
+	UpdatedAt                      string                           `json:"updated_at"`
 }
 
 // ExternalSessionManagerResponse represents a single external session manager in responses
@@ -960,15 +972,16 @@ func (c *SettingsController) determineAuthMode(settings *entities.Settings, requ
 // toResponse converts Settings entity to response
 func (c *SettingsController) toResponse(settings *entities.Settings) *SettingsResponse {
 	resp := &SettingsResponse{
-		CodexConnection:         settings.CodexConnection(),
-		ClaudeConnection:        settings.ClaudeConnection(),
-		DefaultOpenAIBaseURL:    strings.TrimSpace(os.Getenv("OPENAI_BASE_URL")),
-		DefaultAnthropicBaseURL: strings.TrimSpace(os.Getenv("ANTHROPIC_BASE_URL")),
-		Name:                    settings.Name(),
-		HasClaudeCodeOAuthToken: settings.HasClaudeCodeOAuthToken(),
-		AuthMode:                string(settings.AuthMode()),
-		CreatedAt:               settings.CreatedAt().Format("2006-01-02T15:04:05Z07:00"),
-		UpdatedAt:               settings.UpdatedAt().Format("2006-01-02T15:04:05Z07:00"),
+		CodexConnection:                settings.CodexConnection(),
+		ClaudeConnection:               settings.ClaudeConnection(),
+		DefaultOpenAIBaseURL:           strings.TrimSpace(os.Getenv("OPENAI_BASE_URL")),
+		DefaultAnthropicBaseURL:        strings.TrimSpace(os.Getenv("ANTHROPIC_BASE_URL")),
+		Name:                           settings.Name(),
+		HasClaudeCodeOAuthToken:        settings.HasClaudeCodeOAuthToken(),
+		AuthMode:                       string(settings.AuthMode()),
+		SlackIdentityChallengeRequired: c.requireSlackIdentityChallenge,
+		CreatedAt:                      settings.CreatedAt().Format("2006-01-02T15:04:05Z07:00"),
+		UpdatedAt:                      settings.UpdatedAt().Format("2006-01-02T15:04:05Z07:00"),
 	}
 
 	if bedrock := settings.Bedrock(); bedrock != nil {
