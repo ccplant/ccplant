@@ -15,7 +15,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -59,21 +58,10 @@ type restartManagerStub struct {
 	paused      bool
 	received    chan *sessionsettings.SessionSettings
 	restartGate chan struct{}
-	status      string
-	stopCalls   atomic.Int32
 }
 
 func (m *restartManagerStub) GetSession(id string) entities.Session {
-	status := m.status
-	if status == "" {
-		status = "stable"
-	}
-	return entities.NewProxySessionWithStatus(id, "alice", entities.ScopeUser, "", nil, time.Now(), status)
-}
-
-func (m *restartManagerStub) StopAgent(context.Context, string) error {
-	m.stopCalls.Add(1)
-	return nil
+	return entities.NewProxySessionWithStatus(id, "alice", entities.ScopeUser, "", nil, time.Now(), "stable")
 }
 func (m *restartManagerStub) CurrentSessionSettings(context.Context, string) (*sessionsettings.SessionSettings, error) {
 	return m.old, nil
@@ -157,38 +145,6 @@ func TestRestartReloadsWholeSettingsAfterStopping(t *testing.T) {
 	duplicate, _ := restartContext(t, "alice", `{"reload_settings":false}`, "request-1")
 	if err := c.RestartSession(duplicate); err == nil || err.(*echo.HTTPError).Code != 409 {
 		t.Fatalf("different body reused request ID: %v", err)
-	}
-}
-
-func TestForcePauseSkipsCooperativeCancellationAndStopsRunningProcess(t *testing.T) {
-	old := &sessionsettings.SessionSettings{Session: sessionsettings.SessionMeta{ID: "one", AgentType: "codex-acp"}}
-	m := &restartManagerStub{old: old, received: make(chan *sessionsettings.SessionSettings, 1), status: "running"}
-	store := &restartStoreStub{cfg: core.Configuration{SessionID: "one", UserID: "alice", Scope: "user"}}
-	c := NewSessionController(restartProviderStub{m}, restartCreatorStub{m: m}, WithSessionRunnerStore(store))
-	ctx, res := restartContext(t, "alice", `{"busy_policy":"force"}`, "force-stop")
-
-	if err := c.PauseSession(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if res.Code != http.StatusAccepted {
-		t.Fatalf("status=%d, want %d", res.Code, http.StatusAccepted)
-	}
-	deadline := time.Now().Add(time.Second)
-	for {
-		cfg, _ := store.GetConfiguration(context.Background(), "one")
-		if cfg.Phase == "paused" {
-			break
-		}
-		if cfg.Phase == "failed" || time.Now().After(deadline) {
-			t.Fatalf("force stop did not reach paused: phase=%s error=%s", cfg.Phase, cfg.Error)
-		}
-		time.Sleep(time.Millisecond)
-	}
-	if !m.paused {
-		t.Fatal("force stop did not invoke the process lifecycle pause")
-	}
-	if got := m.stopCalls.Load(); got != 0 {
-		t.Fatalf("force stop sent %d cooperative cancellations", got)
 	}
 }
 

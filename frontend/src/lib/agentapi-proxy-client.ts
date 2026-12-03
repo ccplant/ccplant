@@ -1286,12 +1286,6 @@ export class AgentAPIProxyClient {
     });
   }
 
-  async forceStopSession(sessionId: string): Promise<{ session_id: string; request_id: string }> {
-    return this.makeRequest(`/sessions/${encodeURIComponent(sessionId)}/pause`, {
-      method: 'POST', headers: { 'Idempotency-Key': crypto.randomUUID() }, body: JSON.stringify({ busy_policy: 'force' }),
-    });
-  }
-
   async restartStatus(sessionId: string): Promise<{ phase: string; revision: number; error?: string }> {
     return this.makeRequest(`/sessions/${encodeURIComponent(sessionId)}/restart`);
   }
