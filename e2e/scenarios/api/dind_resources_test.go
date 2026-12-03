@@ -61,15 +61,12 @@ func TestDinDSidecarResources(t *testing.T) {
 	}
 	sessionPath := "/sessions/" + url.PathEscape(created.SessionID)
 	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
-		defer cancel()
-		if err := c.Do(ctx, http.MethodDelete, sessionPath, nil, nil, http.StatusOK, http.StatusAccepted, http.StatusNotFound); err != nil {
-			t.Errorf("cleanup DinD resource test session: %v", err)
-		}
+		deleteAndWaitForNoRunnerOwner(t, c, sessionPath, created.SessionID, 2*time.Minute)
 	})
 
 	waitForSessionStatus(t, c, tag, created.SessionID, 4*time.Minute, "active", "running", "stable")
-	actual := dindResourcesForSession(t, namespace, created.SessionID)
+	runnerID := waitForDinDRunnerID(t, c, created.SessionID, pool, 90*time.Second)
+	actual := dindResourcesForRunner(t, namespace, runnerID)
 	for name, want := range expected {
 		if got := actual[name]; got != want {
 			t.Errorf("docker-dind %s = %q, want %q", name, got, want)
@@ -77,36 +74,82 @@ func TestDinDSidecarResources(t *testing.T) {
 	}
 }
 
-func dindResourcesForSession(t *testing.T, namespace, sessionID string) map[string]string {
+func waitForDinDRunnerID(t *testing.T, c *apitest.Client, sessionID, pool string, timeout time.Duration) string {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		owners := runnerOwners(t, c, sessionID)
+		if len(owners) == 1 && owners[0].Status == "running" && owners[0].Pool == pool && owners[0].ID != "" {
+			return owners[0].ID
+		}
+		if len(owners) > 1 {
+			t.Fatalf("session %s has multiple runner owners: %+v", sessionID, owners)
+		}
+		if time.Now().Add(2 * time.Second).After(deadline) {
+			t.Fatalf("session %s did not acquire one running runner in pool %s: %+v", sessionID, pool, owners)
+		}
+		time.Sleep(2 * time.Second)
+	}
+}
+
+func dindResourcesForRunner(t *testing.T, namespace, runnerID string) map[string]string {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	cmd := apitest.KubectlCommand(ctx, namespace, "get", "deployment", "-l", "agentapi.proxy/session-id="+sessionID, "-o", "json")
-	raw, err := cmd.Output()
+	serviceRaw, err := apitest.KubectlCommand(ctx, namespace, "get", "service", "-l", "agentapi.proxy/session-id="+runnerID, "-o", "json").Output()
 	if err != nil {
-		t.Fatalf("get session deployment with E2E_KUBECTL: %v", err)
+		t.Fatalf("get runner service with E2E_KUBECTL: %v", err)
 	}
-	var deployments struct {
+	var services struct {
 		Items []struct {
 			Spec struct {
-				Template struct {
-					Spec struct {
-						Containers []struct {
-							Name      string                       `json:"name"`
-							Resources map[string]map[string]string `json:"resources"`
-						} `json:"containers"`
-					} `json:"spec"`
-				} `json:"template"`
+				Selector map[string]string `json:"selector"`
 			} `json:"spec"`
 		} `json:"items"`
 	}
-	if err := json.Unmarshal(raw, &deployments); err != nil {
-		t.Fatalf("decode session deployment: %v", err)
+	if err := json.Unmarshal(serviceRaw, &services); err != nil {
+		t.Fatalf("decode runner service: %v", err)
 	}
-	if len(deployments.Items) != 1 {
-		t.Fatalf("expected one deployment for session %s, got %d", sessionID, len(deployments.Items))
+	if len(services.Items) != 1 {
+		t.Fatalf("expected one service for runner %s, got %d", runnerID, len(services.Items))
 	}
-	for _, container := range deployments.Items[0].Spec.Template.Spec.Containers {
+	podRaw, err := apitest.KubectlCommand(ctx, namespace, "get", "pods", "-o", "json").Output()
+	if err != nil {
+		t.Fatalf("get runner pods with E2E_KUBECTL: %v", err)
+	}
+	var pods struct {
+		Items []struct {
+			Metadata struct {
+				Labels map[string]string `json:"labels"`
+			} `json:"metadata"`
+			Spec struct {
+				Containers []struct {
+					Name      string                       `json:"name"`
+					Resources map[string]map[string]string `json:"resources"`
+				} `json:"containers"`
+			} `json:"spec"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(podRaw, &pods); err != nil {
+		t.Fatalf("decode runner pods: %v", err)
+	}
+	matching := pods.Items[:0]
+	for _, pod := range pods.Items {
+		matches := true
+		for key, value := range services.Items[0].Spec.Selector {
+			if pod.Metadata.Labels[key] != value {
+				matches = false
+				break
+			}
+		}
+		if matches {
+			matching = append(matching, pod)
+		}
+	}
+	if len(matching) != 1 {
+		t.Fatalf("runner %s service selector matched %d pods", runnerID, len(matching))
+	}
+	for _, container := range matching[0].Spec.Containers {
 		if container.Name != "docker-dind" {
 			continue
 		}
@@ -117,6 +160,6 @@ func dindResourcesForSession(t *testing.T, namespace, sessionID string) map[stri
 			"limits.memory":   container.Resources["limits"]["memory"],
 		}
 	}
-	t.Fatalf("session %s deployment has no docker-dind container", sessionID)
+	t.Fatalf("runner %s pod has no docker-dind container", runnerID)
 	return nil
 }
