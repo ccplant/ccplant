@@ -343,8 +343,10 @@
                     "type": "string",
                     "enum": [
                       "wait",
-                      "interrupt"
+                      "interrupt",
+                      "force"
                     ],
+                    "description": "wait waits for an idle turn, interrupt requests cooperative cancellation first, and force proceeds directly to process termination.",
                     "default": "wait"
                   },
                   "session_profile_id": {
@@ -479,8 +481,10 @@
                     "type": "string",
                     "enum": [
                       "wait",
-                      "interrupt"
+                      "interrupt",
+                      "force"
                     ],
+                    "description": "wait waits for an idle turn, interrupt requests cooperative cancellation first, and force proceeds directly to process termination.",
                     "default": "wait"
                   },
                   "revision": {

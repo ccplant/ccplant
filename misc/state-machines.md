@@ -369,7 +369,7 @@
 ## SM-24: Session restart/checkpoint/apply lifecycle
 
 - 実装: `backend/internal/interfaces/controllers/session_restart_controller.go`、`backend/internal/infrastructure/services/kubernetes_session_restart.go`、`backend/internal/modules/sessionmanager/handlers.go`、`backend/internal/infrastructure/sessionmanagerapi/handler.go`、`backend/pkg/provisioner/server.go`、`backend/pkg/provisioner/restart.go`。
-- 状態/event: `restart`/`pause`受付でconfigurationを`waiting_idle`へCAS更新し、idle確認後`pausing`、provisioner pauseとcheckpoint後にmanager Serviceを`process_paused`、settings永続化後`restarting/resuming`、同じrestart IDのruntime ready後だけholdを外して`ready`へ進む。manual pauseは`paused`でholdを保持する。
+- 状態/event: `restart`/`pause`受付でconfigurationを`waiting_idle`へCAS更新し、通常はidle確認後`pausing`へ進む。`busy_policy=force`は協調的cancelを送らず直ちに`pausing`へ進み、provisionerがagent processの終了を待つ。checkpoint後にmanager Serviceを`process_paused`、settings永続化後`restarting/resuming`、同じrestart IDのruntime ready後だけholdを外して`ready`へ進む。manual pauseは`paused`でholdを保持する。
 - guard/ownership: 親configurationの`Version`と任意`Revision`、Idempotency-Key/hash、Serviceの`restart-request` annotationが要求owner/generationを表す。別ownerは進行中holdで拒否し、同一ownerの再送は既存世代の完了へjoinする。
 - side effect/時刻順序: old runtime停止 → credential/settings再解決 → checkpoint → complete settings Secret更新 → in-place processまたはworkload resume → Pod ready → provisionerの同一restart ID ready → hold解除、の順。古いcredential sync IDはholdまたはowner照合で拒否する。
 - 失敗/回復: 各失敗は`failed`とholdを残し、stale操作の自動resumeを防ぐ。terminal `failed`から新ownerで再試行できる。12分を超えた親の非終端操作はinterrupted failureへ収束し、worker contextはHTTP切断から独立して10分で期限切れとなる。

@@ -1925,33 +1925,10 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
     }
 
     try {
-      if (acpInfo) {
-        // ACP セッション: cancel
-        if (acpServerEnabled && acpServerClientRef.current) {
-          // ACP server mode: global POST /acp endpoint
-          await acpServerClientRef.current.cancelSession(sessionId);
-          console.log('Stop signal sent via ACP session/cancel (global ACP server)');
-        } else {
-          // Per-session bridge mode: POST /{proxySessionId}/rpc directly
-          await agentAPIRef.current.cancelACPSession(sessionId, acpInfo.sessionId);
-          console.log('Stop signal sent via ACP session/cancel (per-session bridge)');
-        }
-      } else if (acpServerEnabled && acpServerClientRef.current) {
-        // グローバル ACP サーバーモード (per-session bridge なし): ACP cancel を使用
-        await acpServerClientRef.current.cancelSession(sessionId);
-        console.log('Stop signal sent via ACP session/cancel (global ACP server)');
-      } else if (agentType === 'claude' || agentType === 'codex') {
-        // agentapi ベースのエージェント（claude, codex）: /action エンドポイントを使用
-        await agentAPIRef.current.sendAction(sessionId, { type: 'stop_agent' });
-        console.log('Stop signal sent via /action endpoint (agent type:', agentType, ')');
-      } else {
-        // デフォルト・素のシェルセッション: Ctrl+C を送信
-        await agentAPIRef.current.sendSessionMessage(sessionId, {
-          content: '\x03', // Ctrl+C
-          type: 'raw'
-        });
-        console.log('Stop signal sent via Ctrl+C (raw message)');
-      }
+      // Force Stop is a lifecycle operation: it skips cooperative turn
+      // cancellation and terminates the agent process before entering paused.
+      await agentAPIRef.current.forceStopSession(sessionId);
+      console.log('Agent force-stop lifecycle requested');
     } catch (err) {
       console.error('Failed to send stop signal:', err);
       setError('停止シグナルの送信に失敗しました');

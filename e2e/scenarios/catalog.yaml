@@ -250,7 +250,7 @@ scenarios:
       agent_type: codex-acp
   - id: api.session.restart-state-machine
     category: session
-    description: restart所有権、pause/checkpoint、冪等再送、競合拒否、同一IDでのsettings適用とresumeを検証する
+    description: restart所有権、pause/checkpoint、冪等再送、競合拒否、同一IDでのsettings適用とresume、実行中agentの強制停止を検証する
     kind: go-test
     package: ./scenarios/api
     test: TestSessionRestartStateMachine
