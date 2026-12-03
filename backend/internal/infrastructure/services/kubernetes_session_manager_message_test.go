@@ -19,6 +19,33 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 )
 
+func TestSendMessageMarksQueuedSessionRunning(t *testing.T) {
+	m := newTestManagerForCycle(t)
+	m.SetSessionControlStore(&compatibilityControlStore{connected: true})
+	session := NewKubernetesSession(
+		"test-session",
+		&entities.RunServerRequest{UserID: "user1", AgentType: "codex-acp"},
+		"test-deploy", "test-svc", "test-pvc", "test-ns",
+		9000, nil, nil,
+	)
+	session.SetStatusSilent(entities.SessionStatusActive)
+	m.mutex.Lock()
+	m.sessions[session.ID()] = session
+	m.mutex.Unlock()
+	if _, err := m.client.CoreV1().Services("test-ns").Create(context.Background(), &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Name: "test-svc", Namespace: "test-ns"},
+	}, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := m.SendMessage(context.Background(), session.ID(), "follow up"); err != nil {
+		t.Fatal(err)
+	}
+	if got := session.Status(); got != entities.SessionStatusRunning {
+		t.Fatalf("session status = %q, want running", got)
+	}
+}
+
 // TestBroadcastMessageUpdate_UpdatesLastMessageAt verifies that broadcastMessageUpdate
 // updates the session's lastMessageAt field so late-arriving pollers can detect missed events.
 func TestBroadcastMessageUpdate_UpdatesLastMessageAt(t *testing.T) {

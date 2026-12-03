@@ -473,6 +473,18 @@ scenarios:
       live_session: true
       pool: ""
       agent_type: codex-acp
+  - id: api.integration.webhook-reuse-status
+    category: integration
+    description: Webhookの2回目配送が同じsessionを再利用し、直後のstatusをrunningとして公開する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestWebhookReuseStatus
+    timeout: 8m
+    capabilities: [external-session-manager, billable-agent]
+    parameters:
+      live_session: true
+      pool: ""
+      agent_type: pi
   - id: api.integration.slackbots-list
     category: integration
     description: SlackBotを一覧表示できる

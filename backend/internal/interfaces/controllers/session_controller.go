@@ -949,6 +949,12 @@ func (c *SessionController) reuseStartSession(ctx echo.Context, startReq entitie
 			if err != nil {
 				return "", false, echo.NewHTTPError(http.StatusServiceUnavailable, "failed to queue reusable session prompt").SetInternal(err)
 			}
+			// The prompt is now durable work for this session. Publish the busy
+			// state immediately instead of leaving an idle `active` route visible
+			// until the runtime polls the command and reports its next status.
+			if err := c.recordRouteStatus(ctx.Request().Context(), route, entities.SessionStatusRunning); err != nil {
+				return "", false, echo.NewHTTPError(http.StatusServiceUnavailable, "failed to record reusable session status").SetInternal(err)
+			}
 			log.Printf("[SESSION_REUSE] Reused direct runtime %s command_id=%s for tags %v", route.SessionID, commandID, startReq.ReuseMatchTags)
 			return route.SessionID, true, nil
 		}

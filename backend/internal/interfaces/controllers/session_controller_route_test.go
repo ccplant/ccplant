@@ -215,6 +215,9 @@ func TestStartSessionReusesMatchingDirectRuntimeThroughPromptCommand(t *testing.
 	if got := string(tunnel.body); got != `{"content":"follow up","type":"user"}` {
 		t.Fatalf("queued body = %s", got)
 	}
+	if routes.route.Status != entities.SessionStatusRunning || !routes.saved {
+		t.Fatalf("reused route status=%q saved=%t, want running and persisted", routes.route.Status, routes.saved)
+	}
 }
 
 func TestStartSessionInterruptsRunningDirectRuntimeBeforePrompt(t *testing.T) {
