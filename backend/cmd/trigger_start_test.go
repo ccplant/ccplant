@@ -25,7 +25,11 @@ func TestAPITriggersUseStartEndpoint(t *testing.T) {
 	var origins []executiontoken.ExecutionClaims
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && r.URL.Path == "/internal/worker/sessions" {
-			_, _ = w.Write([]byte(`[]`))
+			if len(origins) == 0 {
+				_, _ = w.Write([]byte(`[]`))
+				return
+			}
+			_ = json.NewEncoder(w).Encode([]map[string]string{{"id": origins[len(origins)-1].SessionID, "status": "active"}})
 			return
 		}
 		if r.Method != http.MethodPost || r.URL.Path != "/start" {
