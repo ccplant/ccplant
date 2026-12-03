@@ -125,9 +125,9 @@ func runHelmMigrateValues(stdin io.Reader, stdout, stderr io.Writer, o *helmMigr
 			"url":            fmt.Sprintf("http://%s.%s.svc.cluster.local:8080", serviceName, o.namespace),
 			"tokenSecretRef": secretRef(o.workerControlSecret, "token"),
 		},
-		"schedule":        migratedWorkerSection(values, "scheduleWorker", "schedule"),
-		"slackbotCleanup": migratedWorkerSection(values, "slackbotCleanupWorker", "slackbotCleanup"),
-		"slack":           migratedSlack(values),
+		"schedule":   migratedWorkerSection(values, "scheduleWorker", "schedule"),
+		"sessionTTL": migratedSessionTTLWorkerSection(values),
+		"slack":      migratedSlack(values),
 	}
 	copyKeys(worker, values, "imagePullSecrets", "podAnnotations", "podLabels", "podSecurityContext", "securityContext", "resources", "nodeSelector", "tolerations", "affinity", "env", "envFrom")
 
@@ -250,6 +250,42 @@ func migratedWorkerSection(values map[string]any, legacy, current string) map[st
 	}
 	if len(section) == 0 {
 		section = map[string]any{"enabled": false}
+	}
+	return section
+}
+
+func migratedSessionTTLWorkerSection(values map[string]any) map[string]any {
+	section := cloneMap(nestedMap(values, "slackbotCleanupWorker"))
+	if len(section) == 0 {
+		section = cloneMap(nestedMap(values, "config", "slackbotCleanupWorker"))
+	}
+	if len(section) == 0 {
+		section = cloneMap(nestedMap(values, "worker", "slackbotCleanup"))
+	}
+	if len(section) == 0 {
+		section = cloneMap(nestedMap(values, "worker", "sessionTTL"))
+	}
+	delete(section, "enabled")
+	delete(section, "checkInterval")
+	if value, ok := section["sessionTTL"]; ok {
+		section["slackbotSessionTTL"] = value
+		delete(section, "sessionTTL")
+	}
+	if value, ok := section["sessionTTLCheckInterval"]; ok {
+		section["triggerInterval"] = value
+		delete(section, "sessionTTLCheckInterval")
+	}
+	if stringValue(section["slackbotSessionTTL"]) == "" {
+		section["slackbotSessionTTL"] = "72h"
+	}
+	if stringValue(section["triggerInterval"]) == "" {
+		section["triggerInterval"] = "1m"
+	}
+	if _, ok := section["dryRun"]; !ok {
+		section["dryRun"] = false
+	}
+	if len(nestedMap(section, "leaderElection")) == 0 {
+		section["leaderElection"] = map[string]any{"leaseDuration": "9m", "renewDeadline": "6m", "retryPeriod": "1m"}
 	}
 	return section
 }

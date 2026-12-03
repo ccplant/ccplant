@@ -162,7 +162,7 @@
     },
     "worker": {
       "type": "object",
-      "required": ["enabled", "replicaCount", "image", "serviceAccount", "controlApi", "kvStore", "redis", "slack", "schedule", "slackbotCleanup"],
+      "required": ["enabled", "replicaCount", "image", "serviceAccount", "controlApi", "kvStore", "redis", "slack", "schedule", "sessionTTL"],
       "properties": {
         "enabled": { "type": "boolean" },
         "replicaCount": { "type": "integer", "minimum": 1 },
@@ -203,7 +203,7 @@
           }
         },
         "schedule": { "$ref": "#/definitions/workerConfig" },
-        "slackbotCleanup": { "$ref": "#/definitions/workerConfig" }
+        "sessionTTL": { "$ref": "#/definitions/sessionTTLWorkerConfig" }
       }
     },
     "sessionManager": {
@@ -759,6 +759,16 @@
       "required": ["enabled", "leaderElection"],
       "properties": {
         "enabled": { "type": "boolean" },
+        "leaderElection": { "$ref": "#/definitions/leaderElection" }
+      }
+    },
+    "sessionTTLWorkerConfig": {
+      "type": "object",
+      "required": ["slackbotSessionTTL", "triggerInterval", "dryRun", "leaderElection"],
+      "properties": {
+        "slackbotSessionTTL": { "type": "string", "minLength": 1 },
+        "triggerInterval": { "type": "string", "minLength": 1 },
+        "dryRun": { "type": "boolean" },
         "leaderElection": { "$ref": "#/definitions/leaderElection" }
       }
     },

@@ -14,7 +14,7 @@ import (
 
 const (
 	ScheduleWorkerLeaseName         = "agentapi-schedule-worker"
-	SlackbotCleanupWorkerLeaseName  = "agentapi-slackbot-cleanup-worker"
+	SessionTTLWorkerLeaseName       = "agentapi-session-ttl-worker"
 	StockInventoryWorkerLeaseName   = "agentapi-stock-inventory-worker"
 	SessionAllocatorLeaseName       = "agentapi-session-allocator"
 	SessionRouteReconcilerLeaseName = "agentapi-session-route-reconciler"

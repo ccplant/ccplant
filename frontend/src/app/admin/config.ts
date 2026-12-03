@@ -89,10 +89,7 @@ export const adminSections: AdminSection[] = [
       { path: 'bot_token', label: 'Bot Token', type: 'secret', placeholder: 'xoxb-...' },
       { path: 'app_token', label: 'App Token', type: 'secret', placeholder: 'xapp-...' },
       { path: 'signing_secret', label: 'Signing Secret', type: 'secret' },
-      { path: 'cleanup_enabled', label: 'Slackbot Session Cleanup', type: 'toggle' },
       { path: 'session_ttl', label: 'Session TTL', type: 'text', placeholder: '72h' },
-      { path: 'cleanup_check_interval', label: 'Cleanup間隔', type: 'text', placeholder: '1h' },
-      { path: 'cleanup_dry_run', label: 'Cleanup Dry-run', type: 'toggle' },
     ],
   },
   {

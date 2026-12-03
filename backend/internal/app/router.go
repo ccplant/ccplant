@@ -208,7 +208,7 @@ func NewRouter(e *echo.Echo, server *Server) *Router {
 		controllers.WithScheduleSessionTTL(server.config.ScheduleSessionTTL),
 		controllers.WithWebhookSessionTTL(server.config.WebhookSessionTTL),
 		controllers.WithInteractiveSessionTTL(server.config.InteractiveSessionTTL),
-		controllers.WithSlackbotSessionTTL(server.config.SlackbotCleanupWorker.SessionTTL),
+		controllers.WithSlackbotSessionTTL(server.config.SessionTTLWorker.SlackbotSessionTTL),
 		controllers.WithSessionTTLDeletionRepository(sessionTTLDeletions),
 		controllers.WithRouteStatusEventBus(server.routeStatusBus),
 	}

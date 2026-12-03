@@ -218,23 +218,11 @@ func applySections(cfg *config.Config, sections map[string]interface{}) error {
 	}
 
 	var slack struct {
-		CleanupEnabled       *bool   `json:"cleanup_enabled"`
-		SessionTTL           *string `json:"session_ttl"`
-		CleanupCheckInterval *string `json:"cleanup_check_interval"`
-		CleanupDryRun        *bool   `json:"cleanup_dry_run"`
+		SessionTTL *string `json:"session_ttl"`
 	}
 	decode("slack", &slack)
-	if slack.CleanupEnabled != nil {
-		cfg.SlackbotCleanupWorker.Enabled = *slack.CleanupEnabled
-	}
 	if slack.SessionTTL != nil {
-		cfg.SlackbotCleanupWorker.SessionTTL = *slack.SessionTTL
-	}
-	if slack.CleanupCheckInterval != nil {
-		cfg.SlackbotCleanupWorker.CheckInterval = *slack.CleanupCheckInterval
-	}
-	if slack.CleanupDryRun != nil {
-		cfg.SlackbotCleanupWorker.DryRun = *slack.CleanupDryRun
+		cfg.SessionTTLWorker.SlackbotSessionTTL = *slack.SessionTTL
 	}
 
 	var notifications struct {

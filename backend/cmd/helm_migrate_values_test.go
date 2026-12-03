@@ -69,6 +69,12 @@ env: [{name: AWS_REGION, value: test-region}]
 	if got := stringValue(nestedValue(values, "worker", "schedule", "checkInterval")); got != "10s" {
 		t.Fatalf("schedule interval=%q", got)
 	}
+	if got := stringValue(nestedValue(values, "worker", "sessionTTL", "slackbotSessionTTL")); got != "24h" {
+		t.Fatalf("Slackbot session TTL=%q", got)
+	}
+	if _, ok := nestedMap(values, "worker", "sessionTTL")["enabled"]; ok {
+		t.Fatal("session TTL worker retained an enabled toggle")
+	}
 	if _, ok := nestedMap(values, "worker")["stockInventory"]; ok {
 		t.Fatal("deprecated stock inventory config was migrated to worker")
 	}
