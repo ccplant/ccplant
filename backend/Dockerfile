@@ -23,14 +23,13 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 # Copy source code
 COPY . .
 
-# Go 1.26.11+ rejects the LLVM bitcode sections in go-libsql's current
-# precompiled archive (upstream issue #93). Remove metadata sections without
-# changing the native machine code before compiling the CGO server.
-RUN ./scripts/prepare-go-libsql.sh
-
 # Build the pure-Go CLI and the CGO-backed API server independently.
+# Go 1.26.11+ rejects the LLVM bitcode sections in go-libsql's current
+# precompiled archive (upstream issue #93). Prepare and build under the same
+# module-cache mount so an unmodified cached archive cannot shadow the fix.
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
+    ./scripts/prepare-go-libsql.sh && \
     CGO_ENABLED=0 go build -ldflags="-s -w -X github.com/takutakahashi/agentapi-proxy/internal/buildinfo.Version=${RELEASE_VERSION} -X github.com/takutakahashi/agentapi-proxy/internal/buildinfo.Distribution=container" -o bin/ccplant ./cmd/ccplant && \
     CGO_ENABLED=1 go build -ldflags="-s -w -X github.com/takutakahashi/agentapi-proxy/internal/buildinfo.Version=${RELEASE_VERSION} -X github.com/takutakahashi/agentapi-proxy/internal/buildinfo.Distribution=container" -o bin/ccplant-server ./cmd/ccplant-server
 
