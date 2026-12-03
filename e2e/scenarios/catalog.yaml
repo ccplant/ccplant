@@ -77,6 +77,17 @@ scenarios:
     parameters:
       live_session: true
       pool: fly-dev
+  - id: api.session.ttl-deletion
+    category: session
+    description: 起動時に確定したTTL削除予約が稼働中セッションにも適用される
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSessionTTLDeletion
+    timeout: 6m
+    capabilities: [kubernetes-session-manager]
+    parameters:
+      live_session: true
+      pool: ""
   - id: api.session.allocation-request-state-machine
     category: session
     description: Kubernetes-backed session allocation要求が競合claimを排他し不正な完了遷移を拒否する

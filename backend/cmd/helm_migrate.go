@@ -334,7 +334,7 @@ var migrationWorkerLeases = []struct {
 	always    bool
 }{
 	{"scheduleWorker", "schedule", schedule.ScheduleWorkerLeaseName, false},
-	{"slackbotCleanupWorker", "slackbot cleanup", schedule.SlackbotCleanupWorkerLeaseName, false},
+	{"sessionTTLWorker", "session TTL", schedule.SessionTTLWorkerLeaseName, true},
 	{"", "session allocator", schedule.SessionAllocatorLeaseName, true},
 }
 

@@ -137,6 +137,10 @@ func (m *SessionManager) FinalizeSchedule(ctx context.Context, job ScheduleJob, 
 	return m.do(ctx, http.MethodPost, "/internal/worker/schedules/"+url.PathEscape(job.ScheduleID)+"/finalize", map[string]any{"lease_expires_unix": job.LeaseExpiresUnix, "execution_id": job.ExecutionID, "session_id": sessionID, "status": status, "error": message, "session_reused": sessionReused}, nil)
 }
 
+func (m *SessionManager) TriggerSessionTTLCleanup(ctx context.Context) error {
+	return m.do(ctx, http.MethodPost, "/internal/worker/session-ttl-deletions/execute", nil, nil)
+}
+
 func NewSessionManager(baseURL, token string) *SessionManager {
 	// Stock creation waits for a Kubernetes workload to become ready. Keep the
 	// transport timeout above the session manager's 120-second pod start timeout

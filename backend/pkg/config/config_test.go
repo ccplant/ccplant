@@ -107,11 +107,15 @@ func TestLoadConfigSessionTTLDefaults(t *testing.T) {
 	assert.Empty(t, loadedConfig.ScheduleSessionTTL)
 	assert.Empty(t, loadedConfig.WebhookSessionTTL)
 	assert.Empty(t, loadedConfig.InteractiveSessionTTL)
+	assert.Equal(t, "72h", loadedConfig.SessionTTLWorker.SlackbotSessionTTL)
+	assert.Equal(t, "1m", loadedConfig.SessionTTLWorker.TriggerInterval)
 
 	valid := map[string]string{
-		"AGENTAPI_SCHEDULE_SESSION_TTL":    "24h",
-		"AGENTAPI_WEBHOOK_SESSION_TTL":     "48h",
-		"AGENTAPI_INTERACTIVE_SESSION_TTL": "168h",
+		"AGENTAPI_SCHEDULE_SESSION_TTL":                    "24h",
+		"AGENTAPI_WEBHOOK_SESSION_TTL":                     "48h",
+		"AGENTAPI_INTERACTIVE_SESSION_TTL":                 "168h",
+		"AGENTAPI_SESSION_TTL_WORKER_SLACKBOT_SESSION_TTL": "96h",
+		"AGENTAPI_SESSION_TTL_WORKER_TRIGGER_INTERVAL":     "30s",
 	}
 	for name, value := range valid {
 		t.Setenv(name, value)
@@ -121,6 +125,8 @@ func TestLoadConfigSessionTTLDefaults(t *testing.T) {
 	assert.Equal(t, "24h", loadedConfig.ScheduleSessionTTL)
 	assert.Equal(t, "48h", loadedConfig.WebhookSessionTTL)
 	assert.Equal(t, "168h", loadedConfig.InteractiveSessionTTL)
+	assert.Equal(t, "96h", loadedConfig.SessionTTLWorker.SlackbotSessionTTL)
+	assert.Equal(t, "30s", loadedConfig.SessionTTLWorker.TriggerInterval)
 
 	for name := range valid {
 		for _, invalid := range []string{"1d", "0s", "-1h"} {

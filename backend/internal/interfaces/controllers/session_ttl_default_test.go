@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	schedulemodule "github.com/takutakahashi/agentapi-proxy/internal/modules/schedule"
+	"github.com/takutakahashi/agentapi-proxy/internal/modules/sessionttl"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	sessionuc "github.com/takutakahashi/agentapi-proxy/internal/usecases/session"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
@@ -32,11 +33,40 @@ func (allowScheduleStart) BeginClaim(context.Context, string, string, string, in
 	return nil
 }
 
+type recordingTTLDeletions struct {
+	items []sessionttl.Deletion
+}
+
+func (r *recordingTTLDeletions) Schedule(_ context.Context, sessionID string, deleteAt time.Time) error {
+	r.items = append(r.items, sessionttl.Deletion{SessionID: sessionID, DeleteAt: deleteAt})
+	return nil
+}
+func (*recordingTTLDeletions) ListDue(context.Context, time.Time) ([]sessionttl.Deletion, error) {
+	return nil, nil
+}
+func (*recordingTTLDeletions) Delete(context.Context, sessionttl.Deletion) error { return nil }
+
+func TestStartSchedulesSessionTTLDeletionFromStartTime(t *testing.T) {
+	request := httptest.NewRequest(http.MethodPost, "/start", strings.NewReader(`{"params":{"session_ttl":"2h"}}`))
+	request.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+	recorder := httptest.NewRecorder()
+	c := echo.New().NewContext(request, recorder)
+	c.Set("authz_context", &auth.AuthorizationContext{User: entities.NewUser("owner", entities.UserTypeRegular, "owner"), PersonalScope: auth.PersonalScopeAuth{UserID: "owner", CanCreate: true}})
+	repo := &recordingTTLDeletions{}
+	before := time.Now().UTC().Add(2 * time.Hour)
+	controller := NewSessionController(sessionTTLDefaultManager{}, &triggerIdentityCreator{}, WithSessionTTLDeletionRepository(repo))
+
+	require.NoError(t, controller.StartSession(c))
+	require.Len(t, repo.items, 1)
+	require.NotEmpty(t, repo.items[0].SessionID)
+	require.WithinDuration(t, before, repo.items[0].DeleteAt, time.Second)
+}
+
 func TestStartAppliesDefaultSessionTTL(t *testing.T) {
 	schedule := &executiontoken.ExecutionClaims{ScheduleID: "schedule"}
 	webhook := &executiontoken.ExecutionClaims{WebhookID: "webhook"}
 	slackbot := &executiontoken.ExecutionClaims{SlackBotID: "bot"}
-	all := []SessionControllerOption{WithScheduleSessionTTL("24h"), WithWebhookSessionTTL("48h"), WithInteractiveSessionTTL("168h")}
+	all := []SessionControllerOption{WithScheduleSessionTTL("24h"), WithWebhookSessionTTL("48h"), WithInteractiveSessionTTL("168h"), WithSlackbotSessionTTL("72h")}
 	cases := []struct {
 		name    string
 		claims  *executiontoken.ExecutionClaims
@@ -51,7 +81,7 @@ func TestStartAppliesDefaultSessionTTL(t *testing.T) {
 		{name: "schedule oneshot", claims: schedule, options: all, body: `{"params":{"oneshot":true}}`, want: "1m"},
 		{name: "schedule without schedule default", claims: schedule, options: []SessionControllerOption{WithWebhookSessionTTL("48h"), WithInteractiveSessionTTL("168h")}, body: `{}`, want: ""},
 		{name: "webhook without webhook default", claims: webhook, options: []SessionControllerOption{WithScheduleSessionTTL("24h"), WithInteractiveSessionTTL("168h")}, body: `{}`, want: ""},
-		{name: "slackbot", claims: slackbot, options: all, body: `{}`, want: ""},
+		{name: "slackbot", claims: slackbot, options: all, body: `{}`, want: "72h"},
 		{name: "interactive without ttl", options: all, body: `{}`, want: "168h"},
 		{name: "interactive with own ttl", options: all, body: `{"params":{"session_ttl":"2h"}}`, want: "2h"},
 		{name: "interactive with trigger tag", options: all, body: `{"tags":{"schedule_id":"forged"}}`, want: "168h"},

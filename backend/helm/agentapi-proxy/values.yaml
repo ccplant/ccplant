@@ -356,11 +356,10 @@ worker:
       renewDeadline: "6m"
       retryPeriod: "1m"
 
-  slackbotCleanup:
-    enabled: false
-    sessionTTL: "72h"
-    checkInterval: "1h"
-    sessionTTLCheckInterval: "1m"
+  # Always-on trigger for durable session TTL deletion reservations.
+  sessionTTL:
+    slackbotSessionTTL: "72h"
+    triggerInterval: "1m"
     dryRun: false
     leaderElection:
       leaseDuration: "9m"

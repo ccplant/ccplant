@@ -124,6 +124,7 @@ func TestRunHelmMigrateVerifyChecksShadowAndSharedLeaderLease(t *testing.T) {
 		readyEndpoints("ccplant-backend", namespace), readyEndpoints("ccplant-frontend", namespace),
 		&corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "control", Namespace: namespace}, Spec: corev1.ServiceSpec{Selector: map[string]string{"app.kubernetes.io/name": "agentapi-proxy", "app.kubernetes.io/instance": "agentapi-proxy", "app.kubernetes.io/component": "proxy"}}},
 		&coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Name: "agentapi-schedule-worker", Namespace: namespace}, Spec: coordinationv1.LeaseSpec{HolderIdentity: &holder}},
+		&coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Name: "agentapi-session-ttl-worker", Namespace: namespace}, Spec: coordinationv1.LeaseSpec{HolderIdentity: &holder}},
 		&coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Name: "agentapi-session-allocator", Namespace: namespace}, Spec: coordinationv1.LeaseSpec{HolderIdentity: &holder}},
 	)
 	o := &helmMigratePlanOptions{namespace: namespace, backendRelease: "agentapi-proxy", targetRelease: "ccplant", output: "text"}
@@ -142,7 +143,7 @@ func TestRunHelmMigrateVerifyChecksShadowAndSharedLeaderLease(t *testing.T) {
 	if probes != 1 {
 		t.Fatalf("probe calls = %d, want 1", probes)
 	}
-	for _, want := range []string{"Shadow verification: PASS", "Phase: shadow", "agentapi-schedule-worker", "agentapi-session-allocator"} {
+	for _, want := range []string{"Shadow verification: PASS", "Phase: shadow", "agentapi-schedule-worker", "agentapi-session-ttl-worker", "agentapi-session-allocator"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("output missing %q:\n%s", want, out.String())
 		}
@@ -157,6 +158,7 @@ func TestRunHelmMigrateVerifyDetectsCutoverAndProbeFailure(t *testing.T) {
 		readyDeployment("ccplant-backend", namespace, 1), readyDeployment("ccplant-frontend", namespace, 1),
 		readyEndpoints("ccplant-backend", namespace), readyEndpoints("ccplant-frontend", namespace),
 		&corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "control", Namespace: namespace}, Spec: corev1.ServiceSpec{Selector: map[string]string{"app.kubernetes.io/name": "backend", "app.kubernetes.io/instance": "ccplant", "app.kubernetes.io/component": "proxy"}}},
+		&coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Name: "agentapi-session-ttl-worker", Namespace: namespace}, Spec: coordinationv1.LeaseSpec{HolderIdentity: &holder}},
 		&coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Name: "agentapi-session-allocator", Namespace: namespace}, Spec: coordinationv1.LeaseSpec{HolderIdentity: &holder}},
 	)
 	o := &helmMigratePlanOptions{namespace: namespace, backendRelease: "agentapi-proxy", targetRelease: "ccplant", output: "text"}

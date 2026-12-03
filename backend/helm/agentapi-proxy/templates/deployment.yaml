@@ -7,6 +7,7 @@
 {{- $scheduleSessions := $api.scheduleSessions | default dict }}
 {{- $webhookSessions := $api.webhookSessions | default dict }}
 {{- $interactiveSessions := $api.interactiveSessions | default dict }}
+{{- $sessionTTLWorker := .Values.worker.sessionTTL | default dict }}
 {{- $githubBroker := $api.githubBroker | default dict }}
 {{- $apiImage := $api.image | default .Values.image }}
 {{- $apiPodAnnotations := deepCopy ($api.podAnnotations | default .Values.podAnnotations | default dict) }}
@@ -138,6 +139,7 @@ spec:
             {{- end }}
           env:
             - {name: AGENTAPI_VERSION, value: {{ .Chart.AppVersion | quote }}}
+            - {name: AGENTAPI_SESSION_TTL_WORKER_SLACKBOT_SESSION_TTL, value: {{ $sessionTTLWorker.slackbotSessionTTL | quote }}}
             - name: HOME
               value: "/home/agentapi"
             {{- if $githubBroker.inCluster }}

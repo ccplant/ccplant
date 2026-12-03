@@ -41,7 +41,7 @@ type SessionProfileConfig struct {
 	// sandboxPolicyID is a reference to a SandboxPolicy resource.
 	// When set, the sandbox sidecar is enabled automatically with this policy applied.
 	sandboxPolicyID string
-	// sessionTTL overrides the global cleanup worker TTL for sessions created with this profile.
+	// sessionTTL overrides the default TTL for sessions created with this profile.
 	// Accepted format: Go duration string (e.g. "48h", "168h").
 	// Empty string means the global cleanup worker TTL is used.
 	sessionTTL        string

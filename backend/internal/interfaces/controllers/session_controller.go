@@ -26,6 +26,7 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/services"
 	"github.com/takutakahashi/agentapi-proxy/internal/modules/schedule"
+	"github.com/takutakahashi/agentapi-proxy/internal/modules/sessionttl"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	sessionuc "github.com/takutakahashi/agentapi-proxy/internal/usecases/session"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
@@ -146,6 +147,8 @@ type SessionController struct {
 	scheduleSessionTTL    string
 	webhookSessionTTL     string
 	interactiveSessionTTL string
+	slackbotSessionTTL    string
+	sessionTTLDeletions   sessionttl.Repository
 }
 
 func WithGitHubTokenResolver(resolver interface {
@@ -183,6 +186,14 @@ func WithWebhookSessionTTL(ttl string) SessionControllerOption {
 
 func WithInteractiveSessionTTL(ttl string) SessionControllerOption {
 	return func(c *SessionController) { c.interactiveSessionTTL = ttl }
+}
+
+func WithSlackbotSessionTTL(ttl string) SessionControllerOption {
+	return func(c *SessionController) { c.slackbotSessionTTL = ttl }
+}
+
+func WithSessionTTLDeletionRepository(repo sessionttl.Repository) SessionControllerOption {
+	return func(c *SessionController) { c.sessionTTLDeletions = repo }
 }
 
 func applySessionTTLDefault(req *entities.StartRequest, defaultTTL string, reuseSession bool) {
@@ -425,6 +436,8 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 			sessionTTLDefault = c.scheduleSessionTTL
 		case claims.WebhookID != "":
 			sessionTTLDefault = c.webhookSessionTTL
+		case claims.SlackBotID != "":
+			sessionTTLDefault = c.slackbotSessionTTL
 		default:
 			sessionTTLDefault = ""
 		}
@@ -725,6 +738,14 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 		}
 	}
 	applySessionTTLDefault(&startReq, sessionTTLDefault, reuseSession)
+	var sessionTTLDuration time.Duration
+	if ttlValue := sessionuc.ResolveSessionTTL(startReq.Params); ttlValue != "" {
+		ttl, err := time.ParseDuration(ttlValue)
+		if err != nil || ttl <= 0 {
+			return echo.NewHTTPError(http.StatusBadRequest, "session_ttl must be a positive Go duration")
+		}
+		sessionTTLDuration = ttl
+	}
 	if !dryRun {
 		if store, ok := c.sessionRunnerStore.(sessionConfigurationStore); ok {
 			config := &sessionrunnercore.Configuration{SessionID: sessionID, TriggeredUserID: startReq.TriggeredUserID, Input: startInput, ProfileID: startReq.ResolvedSessionProfileID, UserID: userID, Scope: string(startReq.Scope), TeamID: startReq.TeamID, Teams: teams}
@@ -767,6 +788,9 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 		}
 		sort.Strings(redactions)
 		effects := []map[string]interface{}{{"kind": "persist_configuration", "would_execute": true}, {"kind": "create_session", "would_execute": true}}
+		if sessionTTLDuration > 0 {
+			effects = append(effects, map[string]interface{}{"kind": "schedule_ttl_deletion", "would_execute": true, "delete_at": time.Now().UTC().Add(sessionTTLDuration)})
+		}
 		if startReq.SrcSessionID != "" {
 			effects = append([]map[string]interface{}{{"kind": "create_workspace_snapshot", "would_execute": true}}, effects...)
 		}
@@ -811,6 +835,16 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 			apiVersion, kind, name, uid := owner.ConfigurationOwnerReference()
 			if err := store.SetConfigurationOwnerReference(ctx.Request().Context(), sessionID, sessionrunnercore.OwnerReference{APIVersion: apiVersion, Kind: kind, Name: name, UID: uid}); err != nil {
 				log.Printf("Failed to set configuration owner reference for session %s: %v", sessionID, err)
+			}
+		}
+	}
+	if sessionTTLDuration > 0 {
+		if c.sessionTTLDeletions != nil {
+			if err := c.sessionTTLDeletions.Schedule(ctx.Request().Context(), session.ID(), time.Now().UTC().Add(sessionTTLDuration)); err != nil {
+				if cleanupErr := c.sessionCreator.DeleteSessionByID(session.ID()); cleanupErr != nil {
+					log.Printf("Failed to compensate session %s after TTL reservation failure: %v", session.ID(), cleanupErr)
+				}
+				return echo.NewHTTPError(http.StatusServiceUnavailable, "failed to schedule session TTL deletion")
 			}
 		}
 	}

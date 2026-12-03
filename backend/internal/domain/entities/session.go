@@ -153,7 +153,7 @@ type SessionParams struct {
 	// AuthProxy controls whether the session auth proxy sidecar is injected.
 	// nil means use the global server configuration.
 	AuthProxy *bool `json:"auth_proxy,omitempty"`
-	// SessionTTL is the duration after processing ends before this session is automatically deleted.
+	// SessionTTL is the duration after session startup before this session is automatically deleted.
 	// Accepted format: Go duration string (e.g. "48h", "168h").
 	// Empty uses the global cleanup TTL for Slackbot sessions and disables
 	// automatic deletion for other sessions. Oneshot is shorthand for "1m".
@@ -309,7 +309,7 @@ type RunServerRequest struct {
 	// ParentRuntime is internal bootstrap material for a Session Pod that
 	// connects directly to the parent proxy. It is never accepted from user JSON.
 	ParentRuntime *sessionsettings.ParentRuntimeConfig
-	// SessionTTL is the duration after processing ends before this session is auto-deleted.
+	// SessionTTL is the duration after session startup before this session is auto-deleted.
 	// Stored as a Go duration string (e.g. "48h"). Empty uses the default for the session type.
 	SessionTTL string
 	// UnsyncedFilePaths excludes managed file paths from syncing changes back to storage.

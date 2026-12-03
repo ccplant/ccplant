@@ -150,21 +150,14 @@ type ScheduleWorkerConfig struct {
 	RetryPeriod string `json:"retry_period" mapstructure:"retry_period"`
 }
 
-// SlackbotCleanupWorkerConfig represents Slackbot session cleanup worker configuration.
-// The worker deletes Slackbot sessions whose processing ended more than SessionTTL ago.
-type SlackbotCleanupWorkerConfig struct {
-	// Enabled enables the Slackbot cleanup worker
-	Enabled bool `json:"enabled" mapstructure:"enabled"`
-	// CheckInterval is how often to scan for stale sessions (e.g., "1h", "30m")
-	CheckInterval string `json:"check_interval" mapstructure:"check_interval"`
-	// SessionTTL is the duration after processing ends before a session is deleted (e.g., "72h")
-	SessionTTL string `json:"session_ttl" mapstructure:"session_ttl"`
-	// SessionTTLCheckInterval is how often to scan for non-Slackbot sessions that have an
-	// explicit agentapi.proxy/session-ttl annotation. This can be much shorter than
-	// CheckInterval to support short-lived sessions. Default: "1m"
-	SessionTTLCheckInterval string `json:"session_ttl_check_interval" mapstructure:"session_ttl_check_interval"`
-	// DryRun disables actual deletion; stale sessions are only logged.
-	// Useful for verifying TTL settings before enabling real cleanup.
+// SessionTTLWorkerConfig configures the always-on worker that triggers durable
+// session TTL deletion reservations.
+type SessionTTLWorkerConfig struct {
+	// SlackbotSessionTTL is applied at startup to Slackbot sessions without an explicit TTL.
+	SlackbotSessionTTL string `json:"slackbot_session_ttl" mapstructure:"slackbot_session_ttl"`
+	// TriggerInterval controls how often the worker asks the API to execute due reservations.
+	TriggerInterval string `json:"trigger_interval" mapstructure:"trigger_interval"`
+	// DryRun keeps the trigger loop running without calling the API.
 	DryRun bool `json:"dry_run" mapstructure:"dry_run"`
 	// LeaseDuration is the duration that non-leader candidates will wait to force acquire leadership
 	LeaseDuration string `json:"lease_duration" mapstructure:"lease_duration"`
@@ -643,8 +636,8 @@ type Config struct {
 	KubernetesSession KubernetesSessionConfig `json:"kubernetes_session" mapstructure:"kubernetes_session"`
 	// ScheduleWorker is the configuration for the schedule worker
 	ScheduleWorker ScheduleWorkerConfig `json:"schedule_worker" mapstructure:"schedule_worker"`
-	// SlackbotCleanupWorker is the configuration for the Slackbot session cleanup worker
-	SlackbotCleanupWorker SlackbotCleanupWorkerConfig `json:"slackbot_cleanup_worker" mapstructure:"slackbot_cleanup_worker"`
+	// SessionTTLWorker configures the always-on session TTL trigger worker.
+	SessionTTLWorker SessionTTLWorkerConfig `json:"session_ttl_worker" mapstructure:"session_ttl_worker"`
 	// SessionRouteReconciler finalizes abandoned session routes and orphaned configurations.
 	SessionRouteReconciler SessionRouteReconcilerConfig `json:"session_route_reconciler" mapstructure:"session_route_reconciler"`
 	// StockInventoryWorker is the configuration for the stock session inventory worker.
@@ -755,6 +748,17 @@ func LoadConfig(filename string) (*Config, error) {
 			continue
 		}
 		if ttl, err := time.ParseDuration(value); err != nil || ttl <= 0 {
+			return nil, fmt.Errorf("invalid %s %q: must be a positive duration", name, value)
+		}
+	}
+	for name, value := range map[string]string{
+		"session_ttl_worker.slackbot_session_ttl": config.SessionTTLWorker.SlackbotSessionTTL,
+		"session_ttl_worker.trigger_interval":     config.SessionTTLWorker.TriggerInterval,
+	} {
+		if value == "" {
+			continue
+		}
+		if duration, err := time.ParseDuration(value); err != nil || duration <= 0 {
 			return nil, fmt.Errorf("invalid %s %q: must be a positive duration", name, value)
 		}
 	}
@@ -1322,15 +1326,13 @@ func bindEnvVars(v *viper.Viper) {
 	_ = v.BindEnv("schedule_worker.renew_deadline", "AGENTAPI_SCHEDULE_WORKER_RENEW_DEADLINE")
 	_ = v.BindEnv("schedule_worker.retry_period", "AGENTAPI_SCHEDULE_WORKER_RETRY_PERIOD")
 
-	// Slackbot cleanup worker configuration
-	_ = v.BindEnv("slackbot_cleanup_worker.enabled", "AGENTAPI_SLACKBOT_CLEANUP_WORKER_ENABLED")
-	_ = v.BindEnv("slackbot_cleanup_worker.check_interval", "AGENTAPI_SLACKBOT_CLEANUP_WORKER_CHECK_INTERVAL")
-	_ = v.BindEnv("slackbot_cleanup_worker.session_ttl", "AGENTAPI_SLACKBOT_CLEANUP_WORKER_SESSION_TTL")
-	_ = v.BindEnv("slackbot_cleanup_worker.session_ttl_check_interval", "AGENTAPI_SLACKBOT_CLEANUP_WORKER_SESSION_TTL_CHECK_INTERVAL")
-	_ = v.BindEnv("slackbot_cleanup_worker.dry_run", "AGENTAPI_SLACKBOT_CLEANUP_WORKER_DRY_RUN")
-	_ = v.BindEnv("slackbot_cleanup_worker.lease_duration", "AGENTAPI_SLACKBOT_CLEANUP_WORKER_LEASE_DURATION")
-	_ = v.BindEnv("slackbot_cleanup_worker.renew_deadline", "AGENTAPI_SLACKBOT_CLEANUP_WORKER_RENEW_DEADLINE")
-	_ = v.BindEnv("slackbot_cleanup_worker.retry_period", "AGENTAPI_SLACKBOT_CLEANUP_WORKER_RETRY_PERIOD")
+	// Session TTL worker configuration. The worker is always started by the worker process.
+	_ = v.BindEnv("session_ttl_worker.slackbot_session_ttl", "AGENTAPI_SESSION_TTL_WORKER_SLACKBOT_SESSION_TTL")
+	_ = v.BindEnv("session_ttl_worker.trigger_interval", "AGENTAPI_SESSION_TTL_WORKER_TRIGGER_INTERVAL")
+	_ = v.BindEnv("session_ttl_worker.dry_run", "AGENTAPI_SESSION_TTL_WORKER_DRY_RUN")
+	_ = v.BindEnv("session_ttl_worker.lease_duration", "AGENTAPI_SESSION_TTL_WORKER_LEASE_DURATION")
+	_ = v.BindEnv("session_ttl_worker.renew_deadline", "AGENTAPI_SESSION_TTL_WORKER_RENEW_DEADLINE")
+	_ = v.BindEnv("session_ttl_worker.retry_period", "AGENTAPI_SESSION_TTL_WORKER_RETRY_PERIOD")
 
 	// Session route reconciler configuration
 	_ = v.BindEnv("session_route_reconciler.enabled", "AGENTAPI_SESSION_ROUTE_RECONCILER_ENABLED")
@@ -1547,15 +1549,12 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("schedule_worker.renew_deadline", "6m")
 	v.SetDefault("schedule_worker.retry_period", "1m")
 
-	// Slackbot cleanup worker defaults
-	v.SetDefault("slackbot_cleanup_worker.enabled", false)
-	v.SetDefault("slackbot_cleanup_worker.check_interval", "1h")
-	v.SetDefault("slackbot_cleanup_worker.session_ttl", "72h")
-	v.SetDefault("slackbot_cleanup_worker.session_ttl_check_interval", "1m")
-	v.SetDefault("slackbot_cleanup_worker.namespace", "")
-	v.SetDefault("slackbot_cleanup_worker.lease_duration", "9m")
-	v.SetDefault("slackbot_cleanup_worker.renew_deadline", "6m")
-	v.SetDefault("slackbot_cleanup_worker.retry_period", "1m")
+	// Session TTL worker defaults. There is intentionally no enabled toggle.
+	v.SetDefault("session_ttl_worker.slackbot_session_ttl", "72h")
+	v.SetDefault("session_ttl_worker.trigger_interval", "1m")
+	v.SetDefault("session_ttl_worker.lease_duration", "9m")
+	v.SetDefault("session_ttl_worker.renew_deadline", "6m")
+	v.SetDefault("session_ttl_worker.retry_period", "1m")
 
 	// Session route reconciler defaults. Every rule acts only on definitive
 	// signals (deleted manager/runner records, an unacknowledged deletion, the
@@ -1623,6 +1622,21 @@ func setDefaults(v *viper.Viper) {
 
 // applyConfigDefaults applies default values to any unset configuration fields
 func applyConfigDefaults(config *Config) {
+	if config.SessionTTLWorker.SlackbotSessionTTL == "" {
+		config.SessionTTLWorker.SlackbotSessionTTL = "72h"
+	}
+	if config.SessionTTLWorker.TriggerInterval == "" {
+		config.SessionTTLWorker.TriggerInterval = "1m"
+	}
+	if config.SessionTTLWorker.LeaseDuration == "" {
+		config.SessionTTLWorker.LeaseDuration = "9m"
+	}
+	if config.SessionTTLWorker.RenewDeadline == "" {
+		config.SessionTTLWorker.RenewDeadline = "6m"
+	}
+	if config.SessionTTLWorker.RetryPeriod == "" {
+		config.SessionTTLWorker.RetryPeriod = "1m"
+	}
 	if config.KubernetesSession.BasePort == 0 {
 		config.KubernetesSession.BasePort = 9000
 	}

@@ -11,6 +11,7 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/repositories"
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/services"
 	"github.com/takutakahashi/agentapi-proxy/internal/interfaces/controllers"
+	"github.com/takutakahashi/agentapi-proxy/internal/modules/sessionttl"
 	"github.com/takutakahashi/agentapi-proxy/internal/modules/slackbot"
 	apitokenuc "github.com/takutakahashi/agentapi-proxy/internal/usecases/api_token"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/personal_api_key"
@@ -193,6 +194,7 @@ func NewRouter(e *echo.Echo, server *Server) *Router {
 	// server implements SessionManagerProvider interface via GetSessionManager()
 	// Note: ServiceAccount creation for team-scoped sessions is now handled in
 	// KubernetesSessionManager.CreateSession() via the injected ServiceAccountEnsurer.
+	sessionTTLDeletions := sessionttl.NewKVRepository(server.GetApplicationKVStore(), server.namespace)
 	sessionControllerOptions := []controllers.SessionControllerOption{
 		controllers.WithSessionRouteRepository(server.GetSessionRouteRepository()),
 		controllers.WithSettingsRepository(server.settingsRepo),
@@ -206,6 +208,8 @@ func NewRouter(e *echo.Echo, server *Server) *Router {
 		controllers.WithScheduleSessionTTL(server.config.ScheduleSessionTTL),
 		controllers.WithWebhookSessionTTL(server.config.WebhookSessionTTL),
 		controllers.WithInteractiveSessionTTL(server.config.InteractiveSessionTTL),
+		controllers.WithSlackbotSessionTTL(server.config.SessionTTLWorker.SlackbotSessionTTL),
+		controllers.WithSessionTTLDeletionRepository(sessionTTLDeletions),
 		controllers.WithRouteStatusEventBus(server.routeStatusBus),
 	}
 	if githubConnectionsController != nil {
@@ -362,7 +366,8 @@ func NewRouter(e *echo.Echo, server *Server) *Router {
 			WithSlackBots(slackRepo, slackResolver).
 			WithLeases(buildWorkerLeaseClient(cfg)).
 			WithSessionDeleter(sessionController.DeleteSessionFromWorker).
-			WithSessionPoolAllocationCleaner(server.DeleteSessionPoolAllocation)
+			WithSessionPoolAllocationCleaner(server.DeleteSessionPoolAllocation).
+			WithSessionTTLDeletionRepository(sessionTTLDeletions)
 		if server.scheduleManager != nil {
 			workerControlController.WithScheduleManager(server.scheduleManager)
 		}
@@ -599,6 +604,7 @@ func (r *Router) registerCoreRoutes() error {
 		worker.POST("/leases/:leaseName", r.handlers.workerControlController.Lease)
 		worker.POST("/schedules/claim-due", r.handlers.workerControlController.ClaimDueSchedules)
 		worker.POST("/schedules/:id/finalize", r.handlers.workerControlController.FinalizeSchedule)
+		worker.POST("/session-ttl-deletions/execute", r.handlers.workerControlController.ExecuteSessionTTLDeletions)
 		worker.GET("/slackbots", r.handlers.workerControlController.ListSlackBots)
 		worker.GET("/slackbots/:id/credentials", r.handlers.workerControlController.GetSlackBotCredentials)
 		log.Printf("[ROUTES] Isolated worker-control endpoints registered")
