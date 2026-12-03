@@ -162,6 +162,8 @@ go test -tags=e2e -v ./scenarios/api -run '^TestSessionPersistenceSuspendResume$
 ```
 `api.integration.webhook-delivery-state-machine`はPR専用poolへ実セッションを1つ作成するGitHub webhook deliveryを送り、同じ`X-GitHub-Delivery`を再送しても同一session IDが返り、delivery countが1かつ終端が`processed`のままであることを確認します。`E2E_PARAM_LIVE_SESSION=true`と`E2E_PARAM_POOL`が必要です。作成したsessionとwebhookは成功・失敗にかかわらず削除を試みます。
 
+`api.integration.webhook-reuse-status`はPR専用poolへ実セッションを1つ作成するcustom Webhookを2回配送し、1回目のsessionがidleの`active`へ到達した後、2回目が同じsession IDを再利用して配送応答直後の検索statusを`running`として公開することを確認します。`E2E_PARAM_LIVE_SESSION=true`と`E2E_PARAM_POOL`が必要で、`E2E_PARAM_AGENT_TYPE`の既定値は`pi`です。作成したsessionとWebhookは成功・失敗にかかわらず削除します。
+
 その他のシナリオは実セッション起動、課金されるチャット、スケジュール発火、Webhook配送、Slack送信を実行しません。
 `frontend.session.progress-state-machine` はブラウザ上の実UIに対してsession作成APIとstatus SSEだけを決定的に置換し、作成中から完了への表示、SSE切断後の再接続、newerな`active`の後に届くold `error`の拒否を直接観測します。外部sessionは作成しません。
 必要な機能が無効化されている環境や権限不足はskipせず失敗として報告します。
