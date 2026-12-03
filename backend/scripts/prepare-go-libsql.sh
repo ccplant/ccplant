@@ -22,9 +22,15 @@ if [[ ! -f "$archive" ]]; then
   exit 1
 fi
 
-if ! objdump -h "$archive" | grep -Eq '\.(llvmbc|llvmcmd)'; then
+archive_headers=$(objdump -h "$archive")
+if ! grep -Eq '\.(llvmbc|llvmcmd)' <<<"$archive_headers"; then
   exit 0
 fi
 
 chmod u+w "$archive_dir" "$archive"
 objcopy --remove-section=.llvmbc --remove-section=.llvmcmd "$archive"
+archive_headers=$(objdump -h "$archive")
+if grep -Eq '\.(llvmbc|llvmcmd)' <<<"$archive_headers"; then
+  echo "failed to remove LLVM metadata from go-libsql archive" >&2
+  exit 1
+fi
