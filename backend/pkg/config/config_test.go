@@ -171,7 +171,7 @@ func TestLoadConfigKubernetesSessionDinDResourcesFromEnv(t *testing.T) {
 	assert.Equal(t, "4Gi", loadedConfig.KubernetesSession.DinDMemoryLimit)
 }
 
-func TestLoadConfigKubernetesSessionExplicitEmptyResourcesFromEnv(t *testing.T) {
+func TestLoadConfigKubernetesSessionResourcesAllowExplicitEmptyEnv(t *testing.T) {
 	clearAGENTAPIEnvVars(t)
 	t.Setenv("AGENTAPI_K8S_SESSION_CPU_REQUEST", "")
 	t.Setenv("AGENTAPI_K8S_SESSION_CPU_LIMIT", "")

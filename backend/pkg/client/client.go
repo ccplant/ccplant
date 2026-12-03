@@ -5,8 +5,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net"
 	"net/http"
 	"net/url"
@@ -151,6 +153,7 @@ type StartParams struct {
 	Message      string `json:"message,omitempty"`
 	Oneshot      bool   `json:"oneshot,omitempty"`
 	AgentType    string `json:"agent_type,omitempty"`
+	Pool         string `json:"pool,omitempty"`
 	AuthProxy    *bool  `json:"auth_proxy,omitempty"`
 	ConnectionID string `json:"connection_id,omitempty"`
 }
@@ -158,11 +161,33 @@ type StartParams struct {
 // StartRequest represents the request body for starting a new agentapi server
 type StartRequest struct {
 	ContextTemplateID string            `json:"context_template_id,omitempty"`
+	WorkspaceID       string            `json:"workspace_id,omitempty"`
 	Environment       map[string]string `json:"environment,omitempty"`
 	Tags              map[string]string `json:"tags,omitempty"`
 	Params            *StartParams      `json:"params,omitempty"`
 	Scope             string            `json:"scope,omitempty"`
 	TeamID            string            `json:"team_id,omitempty"`
+	SessionProfileID  string            `json:"session_profile_id,omitempty"`
+}
+
+type ImportClaudeWorkspaceRequest struct {
+	Name        string
+	Description string
+	Scope       string
+	TeamID      string
+	SessionID   string
+}
+
+type Workspace struct {
+	ID          string    `json:"id"`
+	SnapshotID  string    `json:"snapshot_id"`
+	Name        string    `json:"name"`
+	Description string    `json:"description,omitempty"`
+	Scope       string    `json:"scope"`
+	TeamID      string    `json:"team_id,omitempty"`
+	AgentType   string    `json:"agent_type"`
+	Status      string    `json:"status"`
+	CreatedAt   time.Time `json:"created_at"`
 }
 
 // StartResponse represents the response from starting a new agentapi server
@@ -307,6 +332,72 @@ func (c *Client) Start(ctx context.Context, req *StartRequest) (*StartResponse, 
 	}
 
 	return &startResp, nil
+}
+
+// ImportClaudeWorkspace uploads a raw Claude JSONL transcript. The server
+// validates it and creates the trusted resume archive; clients never upload a
+// runtime filesystem archive directly.
+func (c *Client) ImportClaudeWorkspace(ctx context.Context, transcript io.Reader, filename string, input ImportClaudeWorkspaceRequest) (*Workspace, error) {
+	reader, writer := io.Pipe()
+	multipartWriter := multipart.NewWriter(writer)
+	writeDone := make(chan error, 1)
+	go func() {
+		writeField := func(name, value string) error {
+			if value == "" {
+				return nil
+			}
+			return multipartWriter.WriteField(name, value)
+		}
+		for _, field := range []struct{ name, value string }{
+			{"name", input.Name}, {"description", input.Description}, {"scope", input.Scope},
+			{"team_id", input.TeamID}, {"session_id", input.SessionID},
+		} {
+			if err := writeField(field.name, field.value); err != nil {
+				_ = writer.CloseWithError(err)
+				writeDone <- err
+				return
+			}
+		}
+		part, err := multipartWriter.CreateFormFile("transcript", filename)
+		if err == nil {
+			_, err = io.Copy(part, transcript)
+		}
+		if closeErr := multipartWriter.Close(); err == nil {
+			err = closeErr
+		}
+		_ = writer.CloseWithError(err)
+		writeDone <- err
+	}()
+
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/workspaces/imports/claude", reader)
+	if err != nil {
+		_ = reader.CloseWithError(err)
+		return nil, err
+	}
+	httpReq.Header.Set("Content-Type", multipartWriter.FormDataContentType())
+	if err := c.applyMiddlewares(httpReq); err != nil {
+		_ = reader.CloseWithError(err)
+		return nil, err
+	}
+	resp, err := c.httpClient.Do(httpReq)
+	if err != nil {
+		_ = reader.CloseWithError(err)
+		writeErr := <-writeDone
+		return nil, fmt.Errorf("failed to upload Claude transcript: %w", errors.Join(err, writeErr))
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if writeErr := <-writeDone; writeErr != nil {
+		return nil, fmt.Errorf("failed to encode Claude transcript upload: %w", writeErr)
+	}
+	if resp.StatusCode != http.StatusCreated {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+		return nil, fmt.Errorf("server returned status %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	var workspace Workspace
+	if err := json.NewDecoder(resp.Body).Decode(&workspace); err != nil {
+		return nil, fmt.Errorf("failed to decode imported workspace: %w", err)
+	}
+	return &workspace, nil
 }
 
 // DryRunStart resolves a session start request without creating a session.

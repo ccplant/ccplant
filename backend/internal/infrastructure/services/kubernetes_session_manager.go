@@ -4073,6 +4073,13 @@ func (m *KubernetesSessionManager) buildDeployment(ctx context.Context, session 
 	}
 	replicas := int32(1)
 
+	resources := buildResourceRequirements(
+		m.k8sConfig.CPURequest,
+		m.k8sConfig.CPULimit,
+		m.k8sConfig.MemoryRequest,
+		m.k8sConfig.MemoryLimit,
+	)
+
 	// Build init containers and sandbox sidecar.
 	// Sandbox (network filter) is now always enabled - it cannot be opted out.
 	sandboxEnabled := true
@@ -4204,13 +4211,8 @@ func (m *KubernetesSessionManager) buildDeployment(ctx context.Context, session 
 		WorkingDir:      workingDir,
 		Env:             append(append(envVars, sandboxEnvVars...), dindEnvVars...),
 		EnvFrom:         envFrom,
-		Resources: buildResourceRequirements(
-			m.k8sConfig.CPURequest,
-			m.k8sConfig.CPULimit,
-			m.k8sConfig.MemoryRequest,
-			m.k8sConfig.MemoryLimit,
-		),
-		VolumeMounts: m.buildMainContainerVolumeMounts(session, req),
+		Resources:       resources,
+		VolumeMounts:    m.buildMainContainerVolumeMounts(session, req),
 		// Kubernetes command overrides the image ENTRYPOINT, so invoke tini here
 		// explicitly. It remains PID 1 and reaps orphaned agent/tool processes.
 		Command: []string{"/usr/bin/tini"},

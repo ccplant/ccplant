@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/url"
 	"os"
@@ -46,6 +47,65 @@ func (c *Client) Do(ctx context.Context, method, path string, input, output any,
 	return c.do(ctx, method, path, "", input, output, nil, want...)
 }
 
+// DoMultipartFile sends one file plus string fields without placing their
+// contents in errors. It is intended for bounded black-box upload scenarios.
+func (c *Client) DoMultipartFile(ctx context.Context, path string, fields map[string]string, fieldName, filename string, file io.Reader, output any, want ...int) error {
+	reader, writer := io.Pipe()
+	form := multipart.NewWriter(writer)
+	done := make(chan error, 1)
+	go func() {
+		var err error
+		for name, value := range fields {
+			if err = form.WriteField(name, value); err != nil {
+				break
+			}
+		}
+		if err == nil {
+			var part io.Writer
+			part, err = form.CreateFormFile(fieldName, filename)
+			if err == nil {
+				_, err = io.Copy(part, file)
+			}
+		}
+		if closeErr := form.Close(); err == nil {
+			err = closeErr
+		}
+		_ = writer.CloseWithError(err)
+		done <- err
+	}()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+path, reader)
+	if err != nil {
+		_ = reader.CloseWithError(err)
+		return fmt.Errorf("invalid request")
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Content-Type", form.FormDataContentType())
+	c.applyAuthentication(req)
+	res, err := c.HTTP.Do(req)
+	if err != nil {
+		_ = reader.CloseWithError(err)
+		<-done
+		return fmt.Errorf("POST request failed (transport or timeout)")
+	}
+	defer func() { _ = res.Body.Close() }()
+	if err := <-done; err != nil {
+		return fmt.Errorf("encode multipart request")
+	}
+	accepted := false
+	for _, status := range want {
+		accepted = accepted || res.StatusCode == status
+	}
+	if !accepted {
+		return fmt.Errorf("POST returned HTTP %d; expected %v", res.StatusCode, want)
+	}
+	if output != nil {
+		if err := json.NewDecoder(io.LimitReader(res.Body, 8<<20)).Decode(output); err != nil {
+			return fmt.Errorf("invalid JSON response")
+		}
+	}
+	return nil
+}
+
 // DoIdempotent sends a lifecycle mutation with a caller-controlled retry key.
 func (c *Client) DoIdempotent(ctx context.Context, method, path, key string, input, output any, want ...int) error {
 	return c.do(ctx, method, path, key, input, output, nil, want...)
@@ -78,12 +138,7 @@ func (c *Client) do(ctx context.Context, method, path, idempotencyKey string, in
 	if input != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	switch c.authType {
-	case "bearer":
-		req.Header.Set("Authorization", "Bearer "+c.authValue)
-	case "api-key":
-		req.Header.Set("X-API-Key", c.authValue)
-	}
+	c.applyAuthentication(req)
 	res, err := c.HTTP.Do(req)
 	if err != nil {
 		return fmt.Errorf("%s request failed (transport or timeout)", method)
@@ -114,6 +169,15 @@ func (c *Client) do(ctx context.Context, method, path, idempotencyKey string, in
 		}
 	}
 	return nil
+}
+
+func (c *Client) applyAuthentication(req *http.Request) {
+	switch c.authType {
+	case "bearer":
+		req.Header.Set("Authorization", "Bearer "+c.authValue)
+	case "api-key":
+		req.Header.Set("X-API-Key", c.authValue)
+	}
 }
 
 func UniqueName() string {

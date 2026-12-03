@@ -72,5 +72,5 @@ CMD ["server"]
 
 # Compatibility runtime for Docker Compose and local process sessions.
 # Kubernetes managers use the api target and inject its CLI into ccplant-agent.
-FROM ghcr.io/ccplant/ccplant-agent:assets-a906c04a3e805ada770a51c2e4b50670 AS runtime
+FROM ghcr.io/ccplant/ccplant-agent:assets-ce09c6ee4aaafad5d9ad6a933def96ce AS runtime
 COPY --from=builder /app/bin/ccplant /opt/ccplant/bin/ccplant

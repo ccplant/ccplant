@@ -1,6 +1,7 @@
 package controllers
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,8 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -19,7 +22,12 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/services"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
+	"github.com/takutakahashi/agentapi-proxy/pkg/sessionstate"
 )
+
+const maxClaudeTranscriptImportBytes = 64 << 20
+
+var validClaudeSessionID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 
 type templateizeSessionRequest struct {
 	Name        string `json:"name"`
@@ -200,6 +208,152 @@ func (c *SessionController) recoverPendingContextTemplate(ctx context.Context, s
 // retained as a backwards-compatible alias for older clients.
 func (c *SessionController) SaveSessionAsWorkspace(ctx echo.Context) error {
 	return c.TemplateizeSession(ctx)
+}
+
+// ImportClaudeWorkspace converts a local Claude JSONL transcript into the
+// existing immutable Workspace representation. The client never supplies an
+// archive, so imported data cannot place arbitrary files in the runtime home.
+func (c *SessionController) ImportClaudeWorkspace(ctx echo.Context) error {
+	if c.contextTemplateRepo == nil || c.sessionStateStore == nil {
+		return echo.NewHTTPError(http.StatusNotImplemented, "workspace imports are unavailable")
+	}
+	authz := auth.GetAuthorizationContext(ctx)
+	if authz == nil {
+		return echo.NewHTTPError(http.StatusUnauthorized)
+	}
+	ctx.Request().Body = http.MaxBytesReader(ctx.Response(), ctx.Request().Body, maxClaudeTranscriptImportBytes+(1<<20))
+	parseErr := ctx.Request().ParseMultipartForm(1 << 20)
+	if ctx.Request().MultipartForm != nil {
+		defer func() { _ = ctx.Request().MultipartForm.RemoveAll() }()
+	}
+	if parseErr != nil {
+		return echo.NewHTTPError(http.StatusBadRequest, "invalid or oversized multipart upload")
+	}
+	scope := entities.ResourceScope(strings.TrimSpace(ctx.FormValue("scope")))
+	teamID := strings.TrimSpace(ctx.FormValue("team_id"))
+	if scope == "" {
+		scope = entities.ScopeUser
+	}
+	if scope != entities.ScopeUser && scope != entities.ScopeTeam {
+		return echo.NewHTTPError(http.StatusBadRequest, "scope must be user or team")
+	}
+	resolvedScope, resolvedTeamID := authz.ResolveScope(string(scope), teamID)
+	scope, teamID = entities.ResourceScope(resolvedScope), resolvedTeamID
+	if scope == entities.ScopeTeam && teamID == "" {
+		return echo.NewHTTPError(http.StatusBadRequest, "team_id is required for team scope")
+	}
+	if !authz.CanCreateResource(string(scope), teamID) {
+		return echo.NewHTTPError(http.StatusForbidden, "user cannot create workspaces in the requested scope")
+	}
+
+	file, header, err := ctx.Request().FormFile("transcript")
+	if err != nil {
+		return echo.NewHTTPError(http.StatusBadRequest, "transcript file is required")
+	}
+	defer func() { _ = file.Close() }()
+
+	sessionID, err := inspectClaudeTranscript(file)
+	if err != nil {
+		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
+	}
+	explicitSessionID := strings.TrimSpace(ctx.FormValue("session_id"))
+	if explicitSessionID != "" {
+		if sessionID != "" && sessionID != explicitSessionID {
+			return echo.NewHTTPError(http.StatusBadRequest, "session_id does not match transcript")
+		}
+		sessionID = explicitSessionID
+	}
+	if sessionID == "" && header != nil {
+		filenameID := strings.TrimSuffix(filepath.Base(header.Filename), filepath.Ext(header.Filename))
+		if _, err := uuid.Parse(filenameID); err == nil {
+			sessionID = filenameID
+		}
+	}
+	if !validClaudeSessionID.MatchString(sessionID) {
+		return echo.NewHTTPError(http.StatusBadRequest, "Claude session ID is missing or invalid")
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return echo.NewHTTPError(http.StatusBadRequest, "transcript is not seekable")
+	}
+
+	templateID := "tpl_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	archiveReader, archiveWriter := io.Pipe()
+	packErr := make(chan error, 1)
+	go func() {
+		err := sessionstate.PackClaudeTranscript(archiveWriter, sessionID, file)
+		_ = archiveWriter.CloseWithError(err)
+		packErr <- err
+	}()
+	if err := c.sessionStateStore.Save(ctx.Request().Context(), templateID, archiveReader); err != nil {
+		_ = archiveReader.CloseWithError(err)
+		packFailure := <-packErr
+		return echo.NewHTTPError(http.StatusServiceUnavailable, "failed to preserve imported workspace").SetInternal(errors.Join(err, packFailure))
+	}
+	if err := <-packErr; err != nil {
+		if deleter, ok := c.sessionStateStore.(services.SessionStateDeleter); ok {
+			_ = deleter.Delete(context.Background(), templateID)
+		}
+		return echo.NewHTTPError(http.StatusBadRequest, "failed to encode Claude transcript").SetInternal(err)
+	}
+
+	ownerUserID := authz.PersonalScope.UserID
+	if ownerUserID == "" && authz.User != nil {
+		ownerUserID = string(authz.User.ID())
+	}
+	name := strings.TrimSpace(ctx.FormValue("name"))
+	if name == "" {
+		name = "Claude session " + sessionID
+	}
+	template := &entities.SessionContextTemplate{
+		ID: templateID, SourceSessionID: "import:" + templateID, SnapshotID: templateID,
+		Name: name, Description: strings.TrimSpace(ctx.FormValue("description")),
+		OwnerUserID: ownerUserID, Scope: scope, TeamID: teamID, AgentType: "claude-acp",
+		Status: entities.SessionContextTemplateReady, CreatedAt: time.Now().UTC(),
+	}
+	if err := c.contextTemplateRepo.Create(ctx.Request().Context(), template); err != nil {
+		if deleter, ok := c.sessionStateStore.(services.SessionStateDeleter); ok {
+			_ = deleter.Delete(context.Background(), templateID)
+		}
+		return echo.NewHTTPError(http.StatusConflict, "failed to create imported workspace").SetInternal(err)
+	}
+	return ctx.JSON(http.StatusCreated, template)
+}
+
+func inspectClaudeTranscript(file io.ReadSeeker) (string, error) {
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return "", err
+	}
+	scanner := bufio.NewScanner(io.LimitReader(file, maxClaudeTranscriptImportBytes+1))
+	scanner.Buffer(make([]byte, 64<<10), maxClaudeTranscriptImportBytes)
+	var sessionID string
+	records := 0
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		records++
+		var record struct {
+			SessionID string `json:"sessionId"`
+		}
+		if err := json.Unmarshal([]byte(line), &record); err != nil {
+			return "", fmt.Errorf("invalid Claude JSONL record %d", records)
+		}
+		if record.SessionID == "" {
+			continue
+		}
+		if sessionID != "" && sessionID != record.SessionID {
+			return "", fmt.Errorf("transcript contains multiple Claude session IDs")
+		}
+		sessionID = record.SessionID
+	}
+	if err := scanner.Err(); err != nil {
+		return "", fmt.Errorf("invalid or oversized Claude transcript")
+	}
+	if records == 0 {
+		return "", fmt.Errorf("claude transcript is empty")
+	}
+	return sessionID, nil
 }
 
 func (c *SessionController) retireTunneledContextSource(ctx context.Context, route *repositories.SessionRoute) error {
@@ -389,19 +543,25 @@ func (c *SessionController) DeleteSessionContextTemplate(ctx echo.Context) error
 	}
 	snapshotManager, remoteSnapshot := c.getSessionManager().(repositories.SessionContextSnapshotManager)
 	deleter, localSnapshot := c.sessionStateStore.(services.SessionStateDeleter)
+	importedSnapshot := strings.HasPrefix(template.SourceSessionID, "import:")
 	var remoteRoute *repositories.SessionRoute
 	if c.sessionRouteRepo != nil {
 		remoteRoute, _ = c.sessionRouteRepo.Get(ctx.Request().Context(), template.SourceSessionID)
 	}
 	tunneledSnapshot := remoteRoute != nil && remoteRoute.ManagerID != "" && remoteRoute.RemoteSessionID != "" && c.esmControlTunnel != nil && c.esmControlTunnel.IsConnected(ctx.Request().Context(), remoteRoute.ManagerID)
-	if !tunneledSnapshot && !remoteSnapshot && !localSnapshot {
+	if importedSnapshot && !localSnapshot {
+		return echo.NewHTTPError(http.StatusNotImplemented, "imported workspace snapshot deletion is unavailable")
+	}
+	if !importedSnapshot && !tunneledSnapshot && !remoteSnapshot && !localSnapshot {
 		return echo.NewHTTPError(http.StatusNotImplemented, "template snapshot deletion is unavailable")
 	}
 	if err := c.contextTemplateRepo.Delete(ctx.Request().Context(), template.ID); err != nil {
 		return err
 	}
 	var deleteErr error
-	if tunneledSnapshot {
+	if importedSnapshot {
+		deleteErr = deleter.Delete(ctx.Request().Context(), template.SnapshotID)
+	} else if tunneledSnapshot {
 		deleteErr = c.manageTunneledContextSnapshot(ctx.Request().Context(), remoteRoute, template.SnapshotID, http.MethodDelete)
 	} else if remoteSnapshot {
 		deleteErr = snapshotManager.DeleteSessionContextSnapshot(ctx.Request().Context(), template.SnapshotID)

@@ -8,7 +8,9 @@ import type { SecretProjection, SettingsSecret } from '@/types/settings'
 import { useSettingsScope } from '../SettingsScopeContext'
 
 export type SecretEntry = { key: string; value: string; type: 'unset' | 'env' | 'file' | 'kv'; target: string; permissions: '0400' | '0600' }
+export type SecretValueEdit = { key: string; value: string; existing: boolean; deleted: boolean }
 const emptyEntry = (): SecretEntry => ({ key: '', value: '', type: 'unset', target: '', permissions: '0600' })
+const emptyValueEdit = (): SecretValueEdit => ({ key: '', value: '', existing: false, deleted: false })
 const entryKey = (entry: SecretEntry) => entry.type === 'kv' ? entry.key.trim() : entry.target.trim()
 
 export const buildSecretPayload = (name: string, entries: SecretEntry[]) => {
@@ -25,10 +27,23 @@ export const buildSecretPayload = (name: string, entries: SecretEntry[]) => {
   }
 }
 
+export const buildSecretValuePatch = (entries: SecretValueEdit[]) => {
+  const values: Record<string, string | null> = {}
+  for (const entry of entries) {
+    const key = entry.key.trim()
+    if (!key) continue
+    if (entry.deleted) values[key] = null
+    else if (entry.value) values[key] = entry.value
+  }
+  return values
+}
+
 export function SecretsSection() {
   const { scopeId } = useSettingsScope()
   const [secrets, setSecrets] = useState<SettingsSecret[]>([])
   const [isCreateOpen, setIsCreateOpen] = useState(false)
+  const [editingSecret, setEditingSecret] = useState<SettingsSecret | null>(null)
+  const [valueEdits, setValueEdits] = useState<SecretValueEdit[]>([])
   const [name, setName] = useState('')
   const [entries, setEntries] = useState<SecretEntry[]>([emptyEntry()])
   const [error, setError] = useState('')
@@ -46,6 +61,16 @@ export function SecretsSection() {
   }
   const closeCreate = () => { if (!isSubmitting) resetCreate() }
 
+  const openEdit = (secret: SettingsSecret) => {
+    setEditingSecret(secret)
+    setValueEdits(secret.keys.map(key => ({ key, value: '', existing: true, deleted: false })))
+    setError('')
+  }
+  const closeEdit = () => {
+    if (isSubmitting) return
+    setEditingSecret(null); setValueEdits([]); setError('')
+  }
+
   const create = async (event: React.FormEvent) => {
     event.preventDefault()
     if (!name.trim()) { setError('名前を入力してください'); return }
@@ -61,6 +86,25 @@ export function SecretsSection() {
     finally { setIsSubmitting(false) }
   }
 
+  const saveEdits = async (event: React.FormEvent) => {
+    event.preventDefault()
+    if (!editingSecret) return
+    const active = valueEdits.filter(entry => !entry.deleted)
+    if (active.some(entry => !entry.key.trim())) { setError('追加する項目のキーを入力してください'); return }
+    if (active.some(entry => !entry.existing && !entry.value)) { setError('追加する項目の値を入力してください'); return }
+    const keys = active.map(entry => entry.key.trim())
+    if (new Set(keys).size !== keys.length) { setError('キーが重複しています'); return }
+    const values = buildSecretValuePatch(valueEdits)
+    if (Object.keys(values).length === 0) { setError('変更する値、追加する項目、または削除する項目を指定してください'); return }
+    if (active.length === 0) { setError('少なくとも1つの項目を残してください'); return }
+    try {
+      setIsSubmitting(true); setError('')
+      await createAgentAPIProxyClientFromStorage().patchSettingsSecretValues(scopeId, editingSecret.id, values, editingSecret.version)
+      setEditingSecret(null); setValueEdits([]); await reload()
+    } catch { setError('シークレットを更新できませんでした。再読み込みしてもう一度お試しください') }
+    finally { setIsSubmitting(false) }
+  }
+
   return <>
     <SettingsPageHeader title="シークレット" description="任意のキーと値を安全に保存します。保存済みの値は再表示されません。SlackBot やセッションプロファイルから参照できます。" />
     <div className="space-y-4">
@@ -68,10 +112,10 @@ export function SecretsSection() {
         <p className="text-sm text-gray-600 dark:text-gray-400">登録したシークレットは、利用する機能側で選択して参照できます。</p>
         <button type="button" onClick={() => setIsCreateOpen(true)} className="inline-flex shrink-0 items-center gap-1.5 rounded-md bg-blue-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-700"><Plus className="h-4 w-4" /> 追加</button>
       </div>
-      {error && !isCreateOpen && <p role="alert" className="text-sm text-red-600">{error}</p>}
+      {error && !isCreateOpen && !editingSecret && <p role="alert" className="text-sm text-red-600">{error}</p>}
       {secrets.length > 0 ? <div className="space-y-2">{secrets.map(secret => <div key={secret.id} className="flex items-center justify-between rounded-lg border border-gray-200 p-4 transition-colors hover:border-gray-300 dark:border-gray-700 dark:hover:border-gray-600">
         <div className="flex min-w-0 items-center gap-3"><KeyRound className="h-5 w-5 shrink-0 text-gray-400" /><div className="min-w-0"><div className="font-medium text-gray-900 dark:text-white">{secret.name}</div><div className="mt-1 truncate text-xs text-gray-500">キー: {secret.keys.join(', ')}</div></div></div>
-        <button type="button" className="rounded px-3 py-1 text-sm text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-900/20" onClick={async () => { if (confirm(`「${secret.name}」を削除しますか？`)) { await createAgentAPIProxyClientFromStorage().deleteSettingsSecret(scopeId, secret.id); await reload() } }}>削除</button>
+        <div className="flex items-center gap-1"><button type="button" className="rounded px-3 py-1 text-sm text-blue-600 hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-900/20" onClick={() => openEdit(secret)}>中身を編集</button><button type="button" className="rounded px-3 py-1 text-sm text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-900/20" onClick={async () => { if (confirm(`「${secret.name}」を削除しますか？`)) { await createAgentAPIProxyClientFromStorage().deleteSettingsSecret(scopeId, secret.id); await reload() } }}>削除</button></div>
       </div>)}</div> : !error && <div className="rounded-lg bg-gray-50 py-8 text-center text-sm text-gray-500 dark:bg-gray-800 dark:text-gray-400">シークレットはまだありません</div>}
     </div>
 
@@ -100,6 +144,22 @@ export function SecretsSection() {
             <button type="button" className="mt-3 inline-flex items-center gap-1 text-sm text-blue-600 hover:text-blue-800 dark:text-blue-400" onClick={() => setEntries(rows => [...rows, emptyEntry()])}><Plus className="h-4 w-4" /> 項目を追加</button>
           </div>
           <div className="flex justify-end gap-3 border-t border-gray-200 pt-4 dark:border-gray-700"><button type="button" disabled={isSubmitting} onClick={closeCreate} className="rounded-md bg-gray-100 px-4 py-2 text-sm text-gray-700 hover:bg-gray-200 disabled:opacity-50 dark:bg-gray-700 dark:text-gray-300 dark:hover:bg-gray-600">キャンセル</button><button type="submit" disabled={isSubmitting} className="rounded-md bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50">{isSubmitting ? '保存中…' : '保存'}</button></div>
+        </form>
+      </div>
+    </div>}
+
+    {editingSecret && <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+      <div className="w-full max-w-2xl overflow-hidden rounded-lg bg-white shadow-xl dark:bg-gray-800">
+        <div className="flex items-center justify-between border-b border-gray-200 px-6 py-4 dark:border-gray-700"><div><h2 className="text-lg font-semibold text-gray-900 dark:text-white">{editingSecret.name} の中身を編集</h2><p className="mt-1 text-xs text-gray-500">保存済みの値は表示されません。空欄のままなら現在の値を保持します。</p></div><button type="button" aria-label="閉じる" disabled={isSubmitting} onClick={closeEdit} className="text-gray-400 hover:text-gray-600 disabled:opacity-50 dark:hover:text-gray-300"><X className="h-5 w-5" /></button></div>
+        <form onSubmit={saveEdits} className="max-h-[75vh] space-y-4 overflow-y-auto px-6 py-4">
+          {error && <div role="alert" className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-800 dark:bg-red-900/20 dark:text-red-400">{error}</div>}
+          <div className="space-y-3">{valueEdits.map((entry, index) => <div key={`${entry.existing ? 'existing' : 'new'}-${index}`} className={`grid gap-2 rounded-lg border p-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] ${entry.deleted ? 'border-red-200 bg-red-50/50 opacity-70 dark:border-red-900 dark:bg-red-900/10' : 'border-gray-200 bg-gray-50 dark:border-gray-600 dark:bg-gray-900/40'}`}>
+            <input aria-label={`キー ${index + 1}`} readOnly={entry.existing} className="rounded-md border border-gray-300 bg-white px-3 py-2 font-mono text-sm read-only:bg-gray-100 dark:border-gray-600 dark:bg-gray-700 dark:read-only:bg-gray-800" placeholder="キー" value={entry.key} onChange={e => setValueEdits(rows => rows.map((row, i) => i === index ? { ...row, key: e.target.value } : row))} />
+            <input aria-label={`新しい値 ${index + 1}`} disabled={entry.deleted} type="password" autoComplete="new-password" className="rounded-md border border-gray-300 bg-white px-3 py-2 font-mono text-sm disabled:opacity-50 dark:border-gray-600 dark:bg-gray-700" placeholder={entry.existing ? '変更する場合のみ入力' : '値'} value={entry.value} onChange={e => setValueEdits(rows => rows.map((row, i) => i === index ? { ...row, value: e.target.value } : row))} />
+            <button type="button" className={`rounded px-3 py-2 text-sm ${entry.deleted ? 'text-blue-600 hover:bg-blue-50 dark:text-blue-400' : 'text-red-600 hover:bg-red-50 dark:text-red-400'}`} onClick={() => setValueEdits(rows => entry.existing ? rows.map((row, i) => i === index ? { ...row, deleted: !row.deleted, value: '' } : row) : rows.filter((_, i) => i !== index))}>{entry.deleted ? '元に戻す' : '削除'}</button>
+          </div>)}</div>
+          <button type="button" className="inline-flex items-center gap-1 text-sm text-blue-600 hover:text-blue-800 dark:text-blue-400" onClick={() => setValueEdits(rows => [...rows, emptyValueEdit()])}><Plus className="h-4 w-4" /> 項目を追加</button>
+          <div className="flex justify-end gap-3 border-t border-gray-200 pt-4 dark:border-gray-700"><button type="button" disabled={isSubmitting} onClick={closeEdit} className="rounded-md bg-gray-100 px-4 py-2 text-sm text-gray-700 hover:bg-gray-200 disabled:opacity-50 dark:bg-gray-700 dark:text-gray-300 dark:hover:bg-gray-600">キャンセル</button><button type="submit" disabled={isSubmitting} className="rounded-md bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50">{isSubmitting ? '更新中…' : '変更を保存'}</button></div>
         </form>
       </div>
     </div>}

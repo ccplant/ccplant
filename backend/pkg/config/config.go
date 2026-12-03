@@ -281,7 +281,7 @@ type SciaConfig struct {
 // DefaultKubernetesSessionImage is the immutable agent-assets revision used by
 // Kubernetes session Pods. Application releases supply the ccplant CLI from
 // the session-manager image independently.
-const DefaultKubernetesSessionImage = "ghcr.io/ccplant/ccplant-agent:assets-a906c04a3e805ada770a51c2e4b50670"
+const DefaultKubernetesSessionImage = "ghcr.io/ccplant/ccplant-agent:assets-ce09c6ee4aaafad5d9ad6a933def96ce"
 
 const DefaultMoliImage = "ghcr.io/ccplant/ccplant-browser:moli-1.1.24-r1"
 
@@ -749,20 +749,7 @@ func LoadConfig(filename string) (*Config, error) {
 	if err := v.Unmarshal(&config, viper.DecodeHook(decodeHook)); err != nil {
 		return nil, err
 	}
-	// Viper treats an explicitly empty environment variable as unset and falls
-	// back to its default. Session Manager preview installs intentionally use
-	// empty resource values to omit requests and limits from session Pods, so
-	// preserve those four values after unmarshalling.
-	for envName, target := range map[string]*string{
-		"AGENTAPI_K8S_SESSION_CPU_REQUEST":    &config.KubernetesSession.CPURequest,
-		"AGENTAPI_K8S_SESSION_CPU_LIMIT":      &config.KubernetesSession.CPULimit,
-		"AGENTAPI_K8S_SESSION_MEMORY_REQUEST": &config.KubernetesSession.MemoryRequest,
-		"AGENTAPI_K8S_SESSION_MEMORY_LIMIT":   &config.KubernetesSession.MemoryLimit,
-	} {
-		if value, ok := os.LookupEnv(envName); ok {
-			*target = value
-		}
-	}
+	applyExplicitSessionResourceEnv(&config)
 	for name, value := range map[string]string{"schedule_session_ttl": config.ScheduleSessionTTL, "webhook_session_ttl": config.WebhookSessionTTL, "interactive_session_ttl": config.InteractiveSessionTTL} {
 		if value == "" {
 			continue
@@ -801,6 +788,23 @@ func LoadConfig(filename string) (*Config, error) {
 	log.Printf("[CONFIG] Role-based env files enabled: %v", config.RoleEnvFiles.Enabled)
 
 	return &config, nil
+}
+
+// applyExplicitSessionResourceEnv preserves intentionally empty resource
+// values. Viper otherwise treats an empty bound environment variable as
+// unset and falls back to its default, which prevents preview deployments
+// from disabling requests and limits for session Pods.
+func applyExplicitSessionResourceEnv(config *Config) {
+	for name, target := range map[string]*string{
+		"AGENTAPI_K8S_SESSION_CPU_REQUEST":    &config.KubernetesSession.CPURequest,
+		"AGENTAPI_K8S_SESSION_CPU_LIMIT":      &config.KubernetesSession.CPULimit,
+		"AGENTAPI_K8S_SESSION_MEMORY_REQUEST": &config.KubernetesSession.MemoryRequest,
+		"AGENTAPI_K8S_SESSION_MEMORY_LIMIT":   &config.KubernetesSession.MemoryLimit,
+	} {
+		if value, ok := os.LookupEnv(name); ok {
+			*target = value
+		}
+	}
 }
 
 func stringMapJSONDecodeHook() mapstructure.DecodeHookFunc {

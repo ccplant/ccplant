@@ -294,6 +294,26 @@ func TestBuildDeploymentMountsGitHubConfigSecretWithoutAuthentication(t *testing
 	}
 }
 
+func TestBuildDeploymentAllowsEmptyMainContainerResources(t *testing.T) {
+	manager := newWorkloadTestManager(t, false)
+	manager.k8sConfig.CPURequest = ""
+	manager.k8sConfig.CPULimit = ""
+	manager.k8sConfig.MemoryRequest = ""
+	manager.k8sConfig.MemoryLimit = ""
+
+	deployment, err := manager.buildDeployment(context.Background(), newWorkloadTestSession(), newWorkloadTestSession().Request())
+	if err != nil {
+		t.Fatal(err)
+	}
+	main := findContainerByName(deployment.Spec.Template.Spec.Containers, "agentapi")
+	if main == nil {
+		t.Fatal("agentapi container not found")
+	}
+	if len(main.Resources.Requests) != 0 || len(main.Resources.Limits) != 0 {
+		t.Fatalf("resources = %#v, want no requests or limits", main.Resources)
+	}
+}
+
 func TestBuildDeploymentPreparesPersistentWorkdirPermissions(t *testing.T) {
 	t.Run("PVC", func(t *testing.T) {
 		manager := newWorkloadTestManager(t, true)

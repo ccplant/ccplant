@@ -372,6 +372,7 @@ func (c *SessionController) RegisterRoutes(e *echo.Echo) error {
 	e.POST("/sessions/:sessionId/pause", c.PauseSession)
 	e.POST("/sessions/:sessionId/templateize", c.TemplateizeSession)
 	e.POST("/sessions/:sessionId/workspace", c.SaveSessionAsWorkspace)
+	e.POST("/workspaces/imports/claude", c.ImportClaudeWorkspace)
 	e.GET("/workspaces", c.ListWorkspaces)
 	e.GET("/workspaces/:workspaceId", c.GetWorkspace)
 	e.PATCH("/workspaces/:workspaceId", c.UpdateWorkspace)
