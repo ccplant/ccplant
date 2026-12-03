@@ -87,7 +87,7 @@ func TestScheduledSessionRuntimeFailure(t *testing.T) {
 		"config": scheduledRuntimeProfile(pool, "exec {{ .Command }}"),
 	}, nil, http.StatusOK)
 	var retried triggerResult
-	request(t, c, http.MethodPost, schedulePath+"/trigger", nil, &retried, http.StatusOK)
+	requestScheduledTrigger(t, c, schedulePath+"/trigger", &retried)
 	if retried.SessionID == "" || retried.SessionID == first.SessionID {
 		t.Fatalf("retry did not create a new session: first=%s retry=%s", first.SessionID, retried.SessionID)
 	}
@@ -99,6 +99,21 @@ func TestScheduledSessionRuntimeFailure(t *testing.T) {
 		t.Fatalf("retry did not finalize successfully: %+v", final)
 	}
 	request(t, c, http.MethodPost, schedulePath+"/trigger", nil, nil, http.StatusConflict)
+}
+
+func requestScheduledTrigger(t *testing.T, c *apitest.Client, path string, out any) {
+	t.Helper()
+	// Manual schedule execution does not report success until the runtime is
+	// ready. Match the client bound to the server's four-minute readiness bound.
+	bounded := *c
+	httpClient := *c.HTTP
+	httpClient.Timeout = 5 * time.Minute
+	bounded.HTTP = &httpClient
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	if err := bounded.Do(ctx, http.MethodPost, path, nil, out, http.StatusOK); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func scheduledRuntimeProfile(pool, wrapper string) map[string]any {
