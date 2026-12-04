@@ -7,11 +7,11 @@ session attachment, inbound sends, and Slack-member identity verification. It pr
 the ordinary session runtime and the existing SlackBot message filters, but adds
 control-plane state and a DM-only verification path to Socket Mode admission.
 
-The implemented slice uses a separately deployed `slack-worker`, a distinct
-`AGENTAPI_SLACK_WORKER_TOKEN`, and exact server-validated
+The implemented slice runs Slack handling in the shared `worker` process with a distinct
+`AGENTAPI_SLACK_WORKER_TOKEN` and exact server-validated
 `(bot, workspace, member, channel, thread, session)` assignments for list/create/send,
-stop, and ACP SSE. The generic worker Pod has no Slack token, and the Slack worker Pod
-has no generic worker-control or execution-signing token. Relay cursors advance in
+stop, and ACP SSE. The generic and Slack clients retain separate tokens and API surfaces
+inside that process. Relay cursors advance in
 memory only after Slack accepts a post, so a reconnect is at-least-once.
 
 The generation-fenced persisted claim/capability repository described later in this
@@ -542,8 +542,7 @@ delivery generation, and error class, but never message text or tokens.
 
 The Slack worker readiness check should fail only when its narrow admission/claim APIs
 are unavailable; an individual Slack delivery failure degrades that delivery and must
-not restart Socket Mode admission. It cannot affect the separately deployed schedule or
-TTL workers.
+not restart Socket Mode admission. It cannot affect the schedule or TTL worker loops.
 
 ## Verification plan for implementation
 
