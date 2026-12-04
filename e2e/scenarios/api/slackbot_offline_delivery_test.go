@@ -38,6 +38,7 @@ func TestSlackBotOfflineDelivery(t *testing.T) {
 	if pool == "" {
 		t.Fatal("E2E_PARAM_POOL must identify the preview Session Manager pool")
 	}
+	agentType := envOrDefault("E2E_PARAM_AGENT_TYPE", "pi")
 
 	c := client(t)
 	name := apitest.UniqueName()
@@ -77,7 +78,7 @@ func TestSlackBotOfflineDelivery(t *testing.T) {
 			// dropping session_profile_id before the authoritative /start call.
 			"pool": pool,
 			"params": map[string]any{
-				"agent_type":  envOrDefault("E2E_PARAM_AGENT_TYPE", "pi"),
+				"agent_type":  agentType,
 				"session_ttl": "15m", "docker": map[string]any{"enabled": false},
 			},
 		},
@@ -102,6 +103,9 @@ func TestSlackBotOfflineDelivery(t *testing.T) {
 			"initial_message_template": "Offline SlackBot initial event: {{.event.text}}",
 			"reuse_message_template":   "Reply with exactly this marker and no other text: {{.event.text}}",
 			"tags":                     map[string]string{"e2e_run": name},
+			// SlackBot sets its own default agent type before profile resolution,
+			// so make the scenario's requested agent explicit at this boundary.
+			"params": map[string]any{"agent_type": agentType},
 		},
 	}, &created, http.StatusCreated)
 	if created.ID == "" || created.Status != "paused" {
