@@ -33,6 +33,10 @@ func TestSlackBotPersonalFeaturesOptIn(t *testing.T) {
 		"allowed_event_types":   []string{"app_mention"},
 		"allowed_channel_names": []string{channel},
 		"allowed_user_ids":      []string{"U-ALLOWED"},
+		// Isolate routing from managed bots that may already cover every
+		// channel in a shared preview environment.
+		"bot_token": "xoxb-" + name,
+		"app_token": "xapp-" + name,
 		"session_config": map[string]any{
 			"initial_message_template": "{{.event.text}}",
 			"tags":                     map[string]string{"e2e_run": name},
