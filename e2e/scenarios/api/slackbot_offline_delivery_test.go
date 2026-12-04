@@ -38,10 +38,12 @@ func TestSlackBotOfflineDelivery(t *testing.T) {
 	if pool == "" {
 		t.Fatal("E2E_PARAM_POOL must identify the preview Session Manager pool")
 	}
+	agentType := envOrDefault("E2E_PARAM_AGENT_TYPE", "pi")
 
 	c := client(t)
 	name := apitest.UniqueName()
 	channelName := "slackbot-" + name
+	replyMarker := name + "-relay-reply"
 	rootTS := fmt.Sprintf("%d.000001", time.Now().Unix())
 	searchPath := "/search?scope=user&tag.e2e_run=" + url.QueryEscape(name)
 	var botPath string
@@ -76,7 +78,7 @@ func TestSlackBotOfflineDelivery(t *testing.T) {
 			// dropping session_profile_id before the authoritative /start call.
 			"pool": pool,
 			"params": map[string]any{
-				"agent_type":  envOrDefault("E2E_PARAM_AGENT_TYPE", "pi"),
+				"agent_type":  agentType,
 				"session_ttl": "15m", "docker": map[string]any{"enabled": false},
 			},
 		},
@@ -99,8 +101,11 @@ func TestSlackBotOfflineDelivery(t *testing.T) {
 		"session_config": map[string]any{
 			"session_profile_id":       profile.ID,
 			"initial_message_template": "Offline SlackBot initial event: {{.event.text}}",
-			"reuse_message_template":   "Offline SlackBot reused event: {{.event.text}}",
+			"reuse_message_template":   "Reply with exactly this marker and no other text: {{.event.text}}",
 			"tags":                     map[string]string{"e2e_run": name},
+			// SlackBot sets its own default agent type before profile resolution,
+			// so make the scenario's requested agent explicit at this boundary.
+			"params": map[string]any{"agent_type": agentType},
 		},
 	}, &created, http.StatusCreated)
 	if created.ID == "" || created.Status != "paused" {
@@ -117,18 +122,42 @@ func TestSlackBotOfflineDelivery(t *testing.T) {
 	waitForSingleRunningOwner(t, c, sessionID, pool, 90*time.Second)
 
 	secondTS := fmt.Sprintf("%d.000002", time.Now().Unix())
-	second := simulateSlackBotDelivery(t, c, botPath, channelName, secondTS, rootTS, "reuse the session")
+	second := simulateSlackBotDelivery(t, c, botPath, channelName, secondTS, rootTS, replyMarker)
 	if second.DryRun || second.Decision != "create_or_reuse" || second.Session == nil {
 		t.Fatalf("reused offline delivery was not admitted: %+v", second)
 	}
 	if second.Session.ID != sessionID || !second.Session.Reused {
 		t.Fatalf("offline delivery created another session: first=%q second=%+v", sessionID, second.Session)
 	}
+	waitForSlackBotRouteReply(t, c, sessionID, replyMarker, 3*time.Minute)
 
 	sessions := webhookSessions(t, c, searchPath)
 	if len(sessions) != 1 || sessions[0].SessionID != sessionID {
 		t.Fatalf("offline delivery did not preserve exactly one session: %+v", sessions)
 	}
+}
+
+func waitForSlackBotRouteReply(t *testing.T, c *apitest.Client, sessionID, marker string, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	path := "/" + url.PathEscape(sessionID) + "/messages"
+	var lastErr error
+	for time.Now().Before(deadline) {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		var messages any
+		err := c.Do(ctx, http.MethodGet, path, nil, &messages, http.StatusOK)
+		cancel()
+		if err == nil && assistantMarkerPresent(messages, marker) {
+			return
+		}
+		if err != nil {
+			lastErr = err
+		} else {
+			lastErr = fmt.Errorf("agent_message_chunk with marker %q is not present yet", marker)
+		}
+		time.Sleep(2 * time.Second)
+	}
+	t.Fatalf("SlackBot routed reply did not become available: %v", lastErr)
 }
 
 func simulateSlackBotDelivery(t *testing.T, c *apitest.Client, botPath, channelName, ts, threadTS, text string) slackBotDeliverySimulation {

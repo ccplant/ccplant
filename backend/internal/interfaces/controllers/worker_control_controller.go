@@ -404,6 +404,23 @@ func slackIdentityAllowed(ctx context.Context, settingsRepo repositories.Setting
 
 func (wc *WorkerControlController) slackSession(ctx context.Context, id string) (entities.Session, error) {
 	session := wc.manager.GetSession(id)
+	if session == nil && wc.routes != nil {
+		route, err := wc.routes.Get(ctx, id)
+		if err != nil {
+			return nil, echo.NewHTTPError(http.StatusInternalServerError, "session route lookup failed").SetInternal(err)
+		}
+		if route != nil {
+			session = entities.NewProxySessionWithStatus(
+				route.SessionID,
+				route.UserID,
+				entities.ResourceScope(route.Scope),
+				route.TeamID,
+				route.Tags,
+				route.StartedAt,
+				route.Status,
+			)
+		}
+	}
 	if session == nil {
 		return nil, echo.NewHTTPError(http.StatusNotFound, "session not found")
 	}
