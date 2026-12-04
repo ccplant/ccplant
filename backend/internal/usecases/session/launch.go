@@ -251,6 +251,13 @@ func (uc *LaunchUseCase) launch(ctx context.Context, sessionID string, req Launc
 
 	// 3. Build RunServerRequest and create the session.
 	// Teams is provided by the caller via ResolveTeams() so it is always set correctly.
+	// Remote trigger workers intentionally do not have a SessionProfileRepository.
+	// Preserve their requested profile ID so the authoritative /start API can resolve
+	// and authorize the profile instead of silently dropping its configuration.
+	resolvedSessionProfileID := req.ResolvedSessionProfileID
+	if resolvedSessionProfileID == "" && uc.sessionProfileRepo == nil {
+		resolvedSessionProfileID = req.SessionProfileID
+	}
 	runReq := &entities.RunServerRequest{
 		TriggerExecutionID:       req.TriggerExecutionID,
 		TriggerExpiresAt:         req.TriggerExpiresAt,
@@ -299,7 +306,7 @@ func (uc *LaunchUseCase) launch(ctx context.Context, sessionID string, req Launc
 		ProfileSystemPrompt:      req.ProfileSystemPrompt,
 		ProfilePolicyYAML:        req.ProfilePolicyYAML,
 		ProfileAuthorizedTeamIDs: append([]string(nil), req.ProfileAuthorizedTeamIDs...),
-		ResolvedSessionProfileID: req.ResolvedSessionProfileID,
+		ResolvedSessionProfileID: resolvedSessionProfileID,
 		Storages:                 append([]entities.ResolvedStorageAttachment(nil), req.Storages...),
 	}
 
