@@ -45,6 +45,7 @@ func TestSlackBotOfflineDelivery(t *testing.T) {
 	rootTS := fmt.Sprintf("%d.000001", time.Now().Unix())
 	searchPath := "/search?scope=user&tag.e2e_run=" + url.QueryEscape(name)
 	var botPath string
+	var profilePath string
 	t.Cleanup(func() {
 		if botPath != "" {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -55,7 +56,35 @@ func TestSlackBotOfflineDelivery(t *testing.T) {
 			}
 		}
 		cleanupSlackBotDeliverySessions(t, c, searchPath)
+		if profilePath != "" {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			err := c.Do(ctx, http.MethodDelete, profilePath, nil, nil, http.StatusNoContent, http.StatusNotFound)
+			cancel()
+			if err != nil {
+				t.Errorf("delete Session Profile: %v", err)
+			}
+		}
 	})
+
+	var profile struct {
+		ID string `json:"id"`
+	}
+	request(t, c, http.MethodPost, "/session-profiles", map[string]any{
+		"name": name + "-profile", "scope": "user", "is_default": false,
+		"config": map[string]any{
+			// The pool exists only in the profile. This catches remote workers
+			// dropping session_profile_id before the authoritative /start call.
+			"pool": pool,
+			"params": map[string]any{
+				"agent_type":  envOrDefault("E2E_PARAM_AGENT_TYPE", "pi"),
+				"session_ttl": "15m", "docker": map[string]any{"enabled": false},
+			},
+		},
+	}, &profile, http.StatusCreated)
+	if profile.ID == "" {
+		t.Fatal("created Session Profile has no ID")
+	}
+	profilePath = "/session-profiles/" + url.PathEscape(profile.ID)
 
 	var created slackBotState
 	request(t, c, http.MethodPost, "/slackbots", map[string]any{
@@ -68,13 +97,10 @@ func TestSlackBotOfflineDelivery(t *testing.T) {
 		"bot_token": "xoxb-" + name,
 		"app_token": "xapp-" + name,
 		"session_config": map[string]any{
+			"session_profile_id":       profile.ID,
 			"initial_message_template": "Offline SlackBot initial event: {{.event.text}}",
 			"reuse_message_template":   "Offline SlackBot reused event: {{.event.text}}",
 			"tags":                     map[string]string{"e2e_run": name},
-			"params": map[string]any{
-				"pool": pool, "agent_type": envOrDefault("E2E_PARAM_AGENT_TYPE", "pi"),
-				"session_ttl": "15m", "docker": map[string]any{"enabled": false},
-			},
 		},
 	}, &created, http.StatusCreated)
 	if created.ID == "" || created.Status != "paused" {
@@ -88,6 +114,7 @@ func TestSlackBotOfflineDelivery(t *testing.T) {
 	}
 	sessionID := first.Session.ID
 	waitForSessionStatus(t, c, name, sessionID, 4*time.Minute, "active", "running", "stable")
+	waitForSingleRunningOwner(t, c, sessionID, pool, 90*time.Second)
 
 	secondTS := fmt.Sprintf("%d.000002", time.Now().Unix())
 	second := simulateSlackBotDelivery(t, c, botPath, channelName, secondTS, rootTS, "reuse the session")

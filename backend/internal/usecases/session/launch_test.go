@@ -1131,6 +1131,26 @@ func boolPointer(v bool) *bool {
 	return &v
 }
 
+func TestLaunchForwardsSessionProfileIDWhenRepositoryUnavailable(t *testing.T) {
+	manager := &recordingSessionManager{}
+	launcher := NewLaunchUseCase(manager)
+
+	_, err := launcher.Launch(context.Background(), "session-1", LaunchRequest{
+		UserID:           "user-1",
+		Scope:            entities.ScopeUser,
+		SessionProfileID: "profile-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if manager.req == nil {
+		t.Fatal("CreateSession was not called")
+	}
+	if manager.req.ResolvedSessionProfileID != "profile-1" {
+		t.Fatalf("profile ID was not forwarded: got %q", manager.req.ResolvedSessionProfileID)
+	}
+}
+
 func TestLaunchProfileAuthenticationMethods(t *testing.T) {
 	for _, override := range []string{"", "auth_json"} {
 		t.Run("request_"+override, func(t *testing.T) {
