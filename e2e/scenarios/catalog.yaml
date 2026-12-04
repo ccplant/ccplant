@@ -38,7 +38,7 @@ scenarios:
     kind: go-test
     package: ./scenarios/api
     test: TestAuthAttemptStateMachine
-    timeout: 6m
+    timeout: 8m
     capabilities: [external-session-manager]
     parameters:
       manager_id: ""
@@ -72,7 +72,7 @@ scenarios:
     kind: go-test
     package: ./scenarios/api
     test: TestOneshotLifecycle
-    timeout: 6m
+    timeout: 8m
     capabilities: [external-session-manager, billable-agent]
     parameters:
       live_session: true

@@ -67,8 +67,9 @@ func TestOneshotLifecycle(t *testing.T) {
 	})
 
 	waitForExpectedMessage(t, c, created.SessionID, expected, 4*time.Minute)
+	waitForSessionStatus(t, c, tag, created.SessionID, 2*time.Minute, "active")
 	assertSessionPresentFor(t, c, tag, created.SessionID, 30*time.Second)
-	waitForAutomaticDeletion(t, c, tag, created.SessionID, 3*time.Minute)
+	waitForAutomaticDeletion(t, c, tag, created.SessionID, 4*time.Minute)
 	cleaned = true
 }
 

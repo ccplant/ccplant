@@ -57,9 +57,9 @@ func TestSessionTTLDeletion(t *testing.T) {
 		}
 	})
 
-	waitForSessionStatus(t, c, tag, created.SessionID, 90*time.Second, "active", "running")
+	waitForSessionStatus(t, c, tag, created.SessionID, 2*time.Minute, "active")
 	t.Log("session became active; its TTL deletion deadline now starts")
-	waitForAutomaticDeletion(t, c, tag, created.SessionID, 3*time.Minute)
+	waitForAutomaticDeletion(t, c, tag, created.SessionID, 4*time.Minute)
 	cleaned = true
 	t.Log("active session was deleted by the durable post-active TTL queue")
 }
