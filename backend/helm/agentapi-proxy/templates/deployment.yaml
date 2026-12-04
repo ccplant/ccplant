@@ -2,18 +2,20 @@
 {{- $openTelemetry := dig "observability" "openTelemetry" (dict) $valuesMap }}
 {{- $openTelemetrySecret := dig "secretRef" (dict) $openTelemetry }}
 {{- $api := .Values.api | default dict }}
+{{- $apiMetrics := $api.metrics | default (dict "enabled" true "port" 9090) }}
 {{- $apiAWSCredentials := $api.awsCredentials | default dict }}
 {{- $codexDeviceAuth := $api.codexDeviceAuth | default dict }}
 {{- $scheduleSessions := $api.scheduleSessions | default dict }}
 {{- $webhookSessions := $api.webhookSessions | default dict }}
 {{- $interactiveSessions := $api.interactiveSessions | default dict }}
-{{- $sessionTTLWorker := .Values.worker.sessionTTL | default dict }}
+{{- $worker := .Values.worker | default dict }}
+{{- $sessionTTLWorker := $worker.sessionTTL | default dict }}
 {{- $githubBroker := $api.githubBroker | default dict }}
 {{- $apiImage := $api.image | default .Values.image }}
 {{- $apiPodAnnotations := deepCopy ($api.podAnnotations | default .Values.podAnnotations | default dict) }}
-{{- if (dig "enabled" false ($api.metrics | default dict)) }}
+{{- if (dig "enabled" false $apiMetrics) }}
 {{- $_ := set $apiPodAnnotations "prometheus.io/scrape" "true" }}
-{{- $_ := set $apiPodAnnotations "prometheus.io/port" (dig "port" 9090 ($api.metrics | default dict) | toString) }}
+{{- $_ := set $apiPodAnnotations "prometheus.io/port" (dig "port" 9090 $apiMetrics | toString) }}
 {{- $_ := set $apiPodAnnotations "prometheus.io/path" "/metrics" }}
 {{- end }}
 {{- $apiPodLabels := $api.podLabels | default .Values.podLabels }}
@@ -120,10 +122,10 @@ spec:
           image: {{ include "agentapi-proxy.apiImage" . | quote }}
           imagePullPolicy: {{ $apiImage.pullPolicy | default .Values.image.pullPolicy }}
           command: ["/usr/local/bin/ccplant-server"]
-          {{- if (dig "enabled" false ($api.metrics | default dict)) }}
+          {{- if (dig "enabled" false $apiMetrics) }}
           args:
             - --metrics-port
-            - {{ dig "port" 9090 ($api.metrics | default dict) | quote }}
+            - {{ dig "port" 9090 $apiMetrics | quote }}
           {{- else }}
           args: []
           {{- end }}
@@ -131,9 +133,9 @@ spec:
             - name: http
               containerPort: 8080
               protocol: TCP
-            {{- if (dig "enabled" false ($api.metrics | default dict)) }}
+            {{- if (dig "enabled" false $apiMetrics) }}
             - name: metrics
-              containerPort: {{ dig "port" 9090 ($api.metrics | default dict) }}
+              containerPort: {{ dig "port" 9090 $apiMetrics }}
               protocol: TCP
             {{- end }}
           env:
@@ -556,8 +558,6 @@ spec:
             # session-manager workload is enabled.
             - name: AGENTAPI_K8S_SESSION_NAMESPACE
               value: {{ .Release.Namespace | quote }}
-            - name: AGENTAPI_K8S_SESSION_CLI_IMAGE
-              value: {{ .Values.kubernetesSession.cliImage | default (include "agentapi-proxy.apiImage" .) | quote }}
             - name: AGENTAPI_K8S_SESSION_IMAGE
               value: {{ .Values.kubernetesSession.image | default (printf "%s:%s" .Values.image.repository .Chart.AppVersion) | quote }}
             - name: AGENTAPI_K8S_SESSION_NETWORK_FILTER_IMAGE
