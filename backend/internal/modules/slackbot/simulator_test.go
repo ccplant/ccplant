@@ -75,6 +75,26 @@ func TestSimulateSlackBotEventBuildsOfflinePlan(t *testing.T) {
 	assert.Equal(t, []string{"create_or_reuse_session", "post_message_to_slack"}, result.SideEffects)
 }
 
+func TestSimulateSlackBotEventCanAssumePausedBotIsActiveWithoutPersistingStatus(t *testing.T) {
+	bot := entities.NewSlackBot("bot-1", "debug", "owner")
+	bot.SetStatus(entities.SlackBotStatusPaused)
+	repo := newMockSlackBotRepository()
+	require.NoError(t, repo.Create(t.Context(), bot))
+	req := SlackBotSimulationRequest{
+		ChannelName: "dev",
+		Event:       SlackEvent{Type: "app_mention", User: "U1", Channel: "C1", Text: "probe", Ts: "100.1"},
+	}
+
+	paused := SimulateSlackBotEvent(t.Context(), repo, nil, nil, nil, bot, req)
+	assert.Equal(t, simulationDecisionIgnore, paused.Decision)
+
+	req.AssumeActive = true
+	active := SimulateSlackBotEvent(t.Context(), repo, nil, nil, nil, bot, req)
+	assert.Equal(t, simulationDecisionCreateOrReuse, active.Decision)
+	assert.Contains(t, active.SideEffects, "create_or_reuse_session")
+	assert.Equal(t, entities.SlackBotStatusPaused, bot.Status(), "simulation must not mutate persisted status")
+}
+
 func TestSimulateSlackBotEventIncludesStartAPIDryRunResponse(t *testing.T) {
 	bot := entities.NewSlackBot("bot-1", "debug", "owner")
 	repo := newMockSlackBotRepository()

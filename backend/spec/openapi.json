@@ -4049,7 +4049,7 @@
     "/slackbots/{id}/simulate": {
       "post": {
         "summary": "Simulate a SlackBot event",
-        "description": "Evaluates filters, templates, tags, environment, and session launch settings without contacting Slack, creating or stopping a session, or posting a message.",
+        "description": "Evaluates filters, templates, tags, environment, and session launch settings without contacting Slack. The request is side-effect-free by default; dry_run=false creates or reuses a real session while Slack APIs remain disabled.",
         "operationId": "simulateSlackBot",
         "tags": [
           "SlackBots"
@@ -4077,7 +4077,7 @@
         },
         "responses": {
           "200": {
-            "description": "Side-effect-free simulation result",
+            "description": "Simulation result. Side-effect-free unless dry_run=false requests real session creation or reuse.",
             "content": {
               "application/json": {
                 "schema": {
@@ -11506,6 +11506,11 @@
           "type": "boolean",
           "default": true,
           "description": "When false, creates or reuses a real session through the production /start API. Slack APIs are never called."
+        },
+        "assume_active": {
+          "type": "boolean",
+          "default": false,
+          "description": "Evaluate a paused bot as active for this simulation only. The stored status remains paused and no Socket Mode worker is started, enabling a fully offline test."
         },
         "type": {
           "type": "string",

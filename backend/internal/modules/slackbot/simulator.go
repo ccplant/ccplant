@@ -21,7 +21,10 @@ const (
 type SlackBotSimulationRequest struct {
 	// DryRun defaults to true. Set it explicitly to false to create or reuse a
 	// real session through the production /start API.
-	DryRun         *bool          `json:"dry_run,omitempty"`
+	DryRun *bool `json:"dry_run,omitempty"`
+	// AssumeActive evaluates a paused bot as active for this request only. This
+	// leaves its Socket Mode worker stopped, guaranteeing a fully offline test.
+	AssumeActive   bool           `json:"assume_active,omitempty"`
 	Type           string         `json:"type,omitempty"`
 	TeamID         string         `json:"team_id,omitempty"`
 	ChannelName    string         `json:"channel_name,omitempty"`
@@ -80,6 +83,7 @@ func SimulateSlackBotEvent(ctx context.Context, repo repositories.SlackBotReposi
 	handler := NewSlackBotEventHandler(repo, recorder, "simulation-secret", "bot-token", slack, "https://simulation.invalid", false, profileRepo)
 	handler.WithSettingsRepository(settingsRepo)
 	handler.synchronous = true
+	handler.assumeActive = req.AssumeActive
 	payloadType := req.Type
 	if payloadType == "" {
 		payloadType = "event_callback"
