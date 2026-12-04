@@ -683,7 +683,7 @@ func (h *SlackBotEventHandler) resolveBotBySettingsSecret(ctx context.Context, g
 	}
 	candidates := make([]*entities.SlackBot, 0)
 	for _, bot := range bots {
-		if settingsSecretGroupKey(bot) == groupKey && botMatchesEvent(bot, event) {
+		if settingsSecretGroupKey(bot) == groupKey && h.botMatchesEvent(bot, event) {
 			candidates = append(candidates, bot)
 		}
 	}
@@ -726,8 +726,8 @@ func settingsSecretGroupKey(bot *entities.SlackBot) string {
 // Slack channel name. Shared credential groups must use these predicates while
 // selecting a bot; applying them only after selecting by channel can route an
 // event to the wrong bot and prevent another bot in the group from receiving it.
-func botMatchesEvent(bot *entities.SlackBot, event *SlackEvent) bool {
-	if bot.Status() != entities.SlackBotStatusActive || !bot.IsEventTypeAllowed(event.Type) || !bot.IsUserIDAllowed(event.User) {
+func (h *SlackBotEventHandler) botMatchesEvent(bot *entities.SlackBot, event *SlackEvent) bool {
+	if (!h.assumeActive && bot.Status() != entities.SlackBotStatusActive) || !bot.IsEventTypeAllowed(event.Type) || !bot.IsUserIDAllowed(event.User) {
 		return false
 	}
 	return bot.AllowBotMessages() || (event.BotID == "" && event.SubType != "bot_message")
@@ -797,14 +797,14 @@ func (h *SlackBotEventHandler) resolveBotByChannel(ctx context.Context, event *S
 	candidates := make([]*entities.SlackBot, 0, len(allBots))
 	for _, candidate := range allBots {
 		// Only match bots that rely on the default bot token
-		if candidate.BotTokenSecretName() != "" {
+		if candidate.BotTokenSecretName() != "" || candidate.SettingsSecretID() != "" {
 			continue
 		}
 		// Must have at least one AllowedChannelName to be identifiable via the default endpoint
 		if len(candidate.AllowedChannelNames()) == 0 {
 			continue
 		}
-		if !botMatchesEvent(candidate, event) {
+		if !h.botMatchesEvent(candidate, event) {
 			continue
 		}
 		candidates = append(candidates, candidate)

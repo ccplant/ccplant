@@ -239,16 +239,24 @@ func (m *SlackSocketManager) requiredWorkers(bots []*entities.SlackBot) map[stri
 }
 
 func (m *SlackSocketManager) workerKey(bot *entities.SlackBot) string {
+	key := slackBotCredentialGroupKey(bot)
+	if key != defaultBotKey || m.defaultAppTokenSecretName != "" || (m.defaultAppToken != "" && m.defaultBotToken != "") {
+		return key
+	}
+	return ""
+}
+
+// slackBotCredentialGroupKey returns the key used by the production Socket Mode
+// manager to deliver an event. Keep this independent of manager availability so
+// offline simulation can exercise the same routing decision without credentials.
+func slackBotCredentialGroupKey(bot *entities.SlackBot) string {
 	if bot.SettingsSecretID() != "" {
 		return settingsSecretGroupKey(bot)
 	}
 	if bot.BotTokenSecretName() != "" {
 		return bot.ID()
 	}
-	if m.defaultAppTokenSecretName != "" || (m.defaultAppToken != "" && m.defaultBotToken != "") {
-		return defaultBotKey
-	}
-	return ""
+	return defaultBotKey
 }
 
 // startLeaderElection starts a leader election for the given bot key.

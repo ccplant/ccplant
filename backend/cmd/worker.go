@@ -135,6 +135,7 @@ func newIntegratedSlackManager(cfg *config.Config, runtimeNamespace string) (*sl
 	}
 	slackRemote := controlapi.NewSessionManager(cfg.Worker.ControlAPIURL, cfg.Worker.SlackAPIToken).
 		WithControlPath("/internal/slack-worker").
+		WithExecutionTokenSigningKey(cfg.Worker.ExecutionTokenSigningKey).
 		WithSessionAPIURL(cfg.Worker.SessionAPIURL)
 	slackRepo := controlapi.NewSlackBotRepository(slackRemote)
 	startupCtx, startupCancel := context.WithTimeout(context.Background(), 15*time.Second)

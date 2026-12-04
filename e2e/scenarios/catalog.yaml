@@ -538,7 +538,7 @@ scenarios:
     timeout: 30s
   - id: api.integration.slackbot-state-machine
     category: integration
-    description: paused SlackBotがevent side effectを持たず、resume時のみadmitし、再pause/deletion後に復活しないことを検証する
+    description: productionのmention ingress、pause/resume、deletionを通じてSlackBot event admissionとside effectを検証する
     kind: go-test
     package: ./scenarios/api
     test: TestSlackBotStateMachine

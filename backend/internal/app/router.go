@@ -195,6 +195,14 @@ func NewRouter(e *echo.Echo, server *Server) *Router {
 	// Note: ServiceAccount creation for team-scoped sessions is now handled in
 	// KubernetesSessionManager.CreateSession() via the injected ServiceAccountEnsurer.
 	sessionTTLDeletions := sessionttl.NewKVRepository(server.GetApplicationKVStore(), server.namespace)
+	var slackBotRepo portrepos.SlackBotRepository
+	if cfg := server.GetConfig(); cfg != nil && (cfg.Worker.ControlAPIToken != "" || cfg.Worker.SlackAPIToken != "") {
+		namespace := cfg.KVStore.Namespace
+		if namespace == "" {
+			namespace = "default"
+		}
+		slackBotRepo = repositories.NewKubernetesSlackBotRepository(server.GetPersistenceClient(), namespace)
+	}
 	sessionControllerOptions := []controllers.SessionControllerOption{
 		controllers.WithSessionRouteRepository(server.GetSessionRouteRepository()),
 		controllers.WithSettingsRepository(server.settingsRepo),
@@ -211,6 +219,9 @@ func NewRouter(e *echo.Echo, server *Server) *Router {
 		controllers.WithSlackbotSessionTTL(server.config.SessionTTLWorker.SlackbotSessionTTL),
 		controllers.WithSessionTTLDeletionRepository(sessionTTLDeletions),
 		controllers.WithRouteStatusEventBus(server.routeStatusBus),
+	}
+	if slackBotRepo != nil {
+		sessionControllerOptions = append(sessionControllerOptions, controllers.WithSlackBotRepository(slackBotRepo))
 	}
 	if githubConnectionsController != nil {
 		sessionControllerOptions = append(sessionControllerOptions, controllers.WithGitHubTokenResolver(githubConnectionsController))
@@ -360,13 +371,12 @@ func NewRouter(e *echo.Echo, server *Server) *Router {
 		if namespace == "" {
 			namespace = "default"
 		}
-		slackRepo := repositories.NewKubernetesSlackBotRepository(server.GetPersistenceClient(), namespace)
 		slackResolver := slackbot.NewSlackChannelResolver(server.GetPersistenceClient(), namespace).WithSettingsRepository(server.GetSettingsRepository())
 		workerControlController = controllers.NewWorkerControlController(server.sessionManager, cfg.Worker.ControlAPIToken, cfg.Worker.ExecutionTokenSigningKey, server, server.sessionRouteRepo).
 			WithSlackWorkerToken(cfg.Worker.SlackAPIToken).
 			WithSettingsRepository(server.settingsRepo).
 			WithSessionProfileRepository(server.sessionProfileRepo).
-			WithSlackBots(slackRepo, slackResolver).
+			WithSlackBots(slackBotRepo, slackResolver).
 			WithLeases(buildWorkerLeaseClient(cfg)).
 			WithSessionDeleter(sessionController.DeleteSessionFromWorker).
 			WithSessionPoolAllocationCleaner(server.DeleteSessionPoolAllocation).

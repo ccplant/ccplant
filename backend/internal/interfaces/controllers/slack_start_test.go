@@ -36,7 +36,10 @@ func (s *slackStartCreator) CreateSession(_ context.Context, id string, req enti
 // POST /start controller together. The control API must never receive creation.
 func TestSlackWorkerUsesNormalStartAPI(t *testing.T) {
 	creator := &slackStartCreator{}
-	controller := NewSessionController(&slackStartManager{}, creator)
+	bot := entities.NewSlackBot("bot", "bot", "owner")
+	bot.SetOwnership(entities.ScopeTeam, "owner", "org/team")
+	bot.SetAllowedUserIDs([]string{"U1"})
+	controller := NewSessionController(&slackStartManager{}, creator, WithSlackBotRepository(&triggerSlackBotRepo{bot: bot}))
 	cfg := &config.Config{}
 	cfg.Worker.ControlAPIToken = "worker-secret"
 	cfg.Worker.ExecutionTokenSigningKey = "worker-secret"
@@ -50,10 +53,10 @@ func TestSlackWorkerUsesNormalStartAPI(t *testing.T) {
 		w.WriteHeader(http.StatusNotFound)
 	}))
 	defer control.Close()
-	client := controlapi.NewSessionManager(control.URL, "worker-secret").WithExecutionTokenSigningKey("worker-secret").WithSessionAPIURL(api.URL)
+	client := controlapi.NewSessionManager(control.URL, "worker-secret").WithControlPath("/internal/slack-worker").WithExecutionTokenSigningKey("worker-secret").WithSessionAPIURL(api.URL)
 	request := &entities.RunServerRequest{
 		UserID: "owner", TriggeredUserID: "actor", Scope: entities.ScopeTeam, TeamID: "org/team", Teams: []string{"org/team"},
-		Tags: map[string]string{"slackbot_id": "bot", "slack_channel": "channel", "slack_thread_ts": "123.45"},
+		Tags: map[string]string{"slackbot_id": "bot", "slack_channel": "channel", "slack_thread_ts": "123.45", "slack_workspace_id": "T1", "slack_member_id": "U1", "slack_delivery_transport": "worker-rpc-v1"},
 		Pool: "linux", InitialMessage: "Investigate", AgentType: "codex", Model: "test-model",
 		SlackParams: &entities.SlackParams{Channel: "channel", ThreadTS: "123.45", BotTokenSecretName: "custom-bot"},
 		RepoInfo:    &entities.RepositoryInfo{FullName: "org/repo"}, ResolvedSessionProfileID: "profile",

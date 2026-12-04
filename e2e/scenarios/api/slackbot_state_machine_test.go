@@ -21,6 +21,7 @@ type slackBotState struct {
 
 type slackBotSimulation struct {
 	Decision    string   `json:"decision"`
+	Reason      string   `json:"reason"`
 	SideEffects []string `json:"side_effects"`
 	Errors      []string `json:"errors"`
 }
@@ -44,7 +45,7 @@ func TestSlackBotStateMachine(t *testing.T) {
 	var created slackBotState
 	request(t, c, http.MethodPost, "/slackbots", map[string]any{
 		"name": name, "scope": "user", "status": "paused",
-		"allowed_event_types":   []string{"app_mention"},
+		"allowed_event_types":   []string{"app_mention", "message"},
 		"allowed_channel_names": []string{channelName},
 		"bot_token":             "xoxb-" + name,
 		"app_token":             "xapp-" + name,
@@ -69,6 +70,10 @@ func TestSlackBotStateMachine(t *testing.T) {
 	if active.Status != "active" || !active.UpdatedAt.After(created.UpdatedAt) {
 		t.Fatalf("resume did not advance generation: before=%+v after=%+v", created, active)
 	}
+	unmentioned := simulateSlackBotUnmentionedMessage(t, c, path, channelName)
+	if unmentioned.Decision != "ignore" || unmentioned.Reason != "message_does_not_mention_bot" || len(unmentioned.SideEffects) != 0 {
+		t.Fatalf("production mention ingress admitted an unmentioned message: %+v", unmentioned)
+	}
 	resumed := simulateSlackBot(t, c, path, channelName)
 	// Admission is the state-machine boundary under test. The downstream /start
 	// dry-run may report an environment-specific planning error after recording
@@ -89,6 +94,19 @@ func TestSlackBotStateMachine(t *testing.T) {
 	request(t, c, http.MethodDelete, path, nil, nil, http.StatusNoContent)
 	request(t, c, http.MethodGet, path, nil, nil, http.StatusNotFound)
 	path = ""
+}
+
+func simulateSlackBotUnmentionedMessage(t *testing.T, c *apitest.Client, path, channelName string) slackBotSimulation {
+	t.Helper()
+	var out slackBotSimulation
+	request(t, c, http.MethodPost, path+"/simulate", map[string]any{
+		"bot_user_id": "U-BOT", "channel_name": channelName,
+		"event": map[string]string{
+			"type": "message", "channel": "C-E2E", "user": "U-E2E",
+			"text": "message without a bot mention", "ts": time.Now().UTC().Format("150405.000000"),
+		},
+	}, &out, http.StatusOK)
+	return out
 }
 
 func simulateSlackBot(t *testing.T, c *apitest.Client, path, channelName string) slackBotSimulation {
