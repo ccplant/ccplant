@@ -49,6 +49,10 @@ type SlackBotEventHandler struct {
 	// dryRun disables actual session creation and Slack posts; actions are only logged.
 	// Enabled via AGENTAPI_SLACK_DRY_RUN environment variable.
 	dryRun bool
+	// assumeActive is used only by the offline simulator. It bypasses the paused
+	// admission guard without changing the stored bot status or starting a Socket
+	// Mode worker, so the rest of the production event path can be tested offline.
+	assumeActive bool
 	// synchronous runs deferred session work inline. Production leaves this false;
 	// the simulator enables it so it can return the exact effects of the shared path.
 	synchronous bool
@@ -307,9 +311,11 @@ func (h *SlackBotEventHandler) processEvent(ctx context.Context, botID string, p
 		log.Printf("[SLACKBOT] Default endpoint: identified bot by channel filter: id=%s, channel=%s", botID, event.Channel)
 	}
 
-	// Hard guardrail: paused bots never respond to any event, regardless of allow_bot_messages
-	// or any other setting. This check must remain first among all bot-level filters.
-	if bot != nil && bot.Status() == entities.SlackBotStatusPaused {
+	// Hard guardrail: paused bots never respond to production events, regardless of
+	// allow_bot_messages or any other setting. The offline simulator can evaluate
+	// an active event without changing status or starting a Socket Mode worker.
+	// This check must remain first among all bot-level filters.
+	if bot != nil && bot.Status() == entities.SlackBotStatusPaused && !h.assumeActive {
 		log.Printf("[SLACKBOT] Bot is paused, ignoring all events: id=%s", botID)
 		return nil
 	}

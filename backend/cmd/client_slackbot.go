@@ -17,6 +17,7 @@ var (
 	slackbotFilterTeamID string
 	slackbotFile         string
 	slackbotExecute      bool
+	slackbotAssumeActive bool
 )
 
 var slackbotCmd = &cobra.Command{
@@ -174,7 +175,8 @@ var slackbotSimulateCmd = &cobra.Command{
 	Long: `Evaluate filters, templates, tags, environment, and session launch settings.
 By default no session is created and no message is posted to Slack. Pass --execute
 to create or reuse a real session through the production /start API; Slack is
-still not contacted.
+still not contacted. Pass --assume-active when testing a paused bot so its Socket
+Mode worker remains stopped while the event is evaluated as active.
 
 Reads a synthetic event from --file or stdin. Example:
   echo '{"channel_name":"dev","event":{"type":"app_mention","user":"U_DEBUG","channel":"C_DEBUG","text":"org/repo investigate this","ts":"debug-001"}}' |
@@ -194,6 +196,7 @@ func init() {
 	slackbotApplyCmd.Flags().StringVarP(&slackbotFile, "file", "f", "", `Path to JSON file, or "-" for stdin (default: stdin)`)
 	slackbotSimulateCmd.Flags().StringVarP(&slackbotFile, "file", "f", "", `Path to JSON file, or "-" for stdin (default: stdin)`)
 	slackbotSimulateCmd.Flags().BoolVar(&slackbotExecute, "execute", false, "Create or reuse a real session through the /start API")
+	slackbotSimulateCmd.Flags().BoolVar(&slackbotAssumeActive, "assume-active", false, "Evaluate a paused bot as active without starting its Socket Mode worker")
 
 	slackbotCmd.AddCommand(slackbotListCmd)
 	slackbotCmd.AddCommand(slackbotGetCmd)
@@ -211,13 +214,18 @@ func runSlackBotSimulate(cmd *cobra.Command, args []string) {
 		fmt.Fprintf(os.Stderr, "Error reading input: %v\n", err)
 		os.Exit(1)
 	}
-	if slackbotExecute {
+	if slackbotExecute || slackbotAssumeActive {
 		var request map[string]interface{}
 		if err := json.Unmarshal(data, &request); err != nil {
 			fmt.Fprintf(os.Stderr, "Error parsing input: %v\n", err)
 			os.Exit(1)
 		}
-		request["dry_run"] = false
+		if slackbotExecute {
+			request["dry_run"] = false
+		}
+		if slackbotAssumeActive {
+			request["assume_active"] = true
+		}
 		data, err = json.Marshal(request)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Error encoding input: %v\n", err)
