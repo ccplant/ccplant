@@ -14,8 +14,8 @@ import (
 	"github.com/ccplant/ccplant/e2e/pkg/apitest"
 )
 
-// TestSessionTTLDeletion verifies that a session's deletion deadline is fixed
-// when the session starts, rather than beginning after processing completes.
+// TestSessionTTLDeletion verifies that the deletion deadline starts only after
+// the session is observed active.
 func TestSessionTTLDeletion(t *testing.T) {
 	if !strings.EqualFold(os.Getenv("E2E_PARAM_LIVE_SESSION"), "true") {
 		t.Skip("set E2E_PARAM_LIVE_SESSION=true to allocate a real Kubernetes session")
@@ -36,7 +36,7 @@ func TestSessionTTLDeletion(t *testing.T) {
 		"params": map[string]any{
 			"pool":        pool,
 			"agent_type":  envOrDefault("E2E_PARAM_AGENT_TYPE", "pi"),
-			"session_ttl": "2m",
+			"session_ttl": "1m",
 			"docker":      map[string]any{"enabled": false},
 		},
 	}, &created, http.StatusOK, http.StatusCreated, http.StatusAccepted)
@@ -58,8 +58,8 @@ func TestSessionTTLDeletion(t *testing.T) {
 	})
 
 	waitForSessionStatus(t, c, tag, created.SessionID, 90*time.Second, "active", "running")
-	t.Log("session became active before its startup-relative TTL deadline")
+	t.Log("session became active; its TTL deletion deadline now starts")
 	waitForAutomaticDeletion(t, c, tag, created.SessionID, 3*time.Minute)
 	cleaned = true
-	t.Log("active session was deleted by the durable TTL deletion queue")
+	t.Log("active session was deleted by the durable post-active TTL queue")
 }

@@ -14,20 +14,27 @@ import (
 )
 
 const (
-	deletionLabel = "agentapi.proxy/session-ttl-deletion"
-	keyPrefix     = "agentapi-session-ttl-deletion-"
+	deletionLabel   = "agentapi.proxy/session-ttl-deletion"
+	deletionLabelV1 = "true"
+	deletionLabelV2 = "v2"
+	keyPrefix       = "agentapi-session-ttl-deletion-"
 )
 
 // Deletion is a durable request to delete one session at DeleteAt.
 type Deletion struct {
-	SessionID string    `json:"session_id"`
-	DeleteAt  time.Time `json:"delete_at"`
-	Version   int64     `json:"-"`
+	SessionID string        `json:"session_id"`
+	DeleteAt  time.Time     `json:"delete_at"`
+	TTL       time.Duration `json:"ttl,omitempty"`
+	Phase     string        `json:"phase,omitempty"`
+	Version   int64         `json:"-"`
 }
+
+const PhaseScheduled = "scheduled"
 
 // Repository persists and consumes session TTL deletion requests.
 type Repository interface {
-	Schedule(context.Context, string, time.Time) error
+	Schedule(context.Context, string, time.Time, time.Duration) error
+	Reschedule(context.Context, Deletion, time.Time, string) error
 	ListDue(context.Context, time.Time) ([]Deletion, error)
 	Delete(context.Context, Deletion) error
 }
@@ -41,25 +48,13 @@ func NewKVRepository(store kvstore.Store, namespace string) *KVRepository {
 	return &KVRepository{store: store, namespace: namespace}
 }
 
-func (r *KVRepository) Schedule(ctx context.Context, sessionID string, deleteAt time.Time) error {
-	if sessionID == "" || deleteAt.IsZero() {
-		return errors.New("session id and deletion time are required")
+func (r *KVRepository) Schedule(ctx context.Context, sessionID string, checkAt time.Time, ttl time.Duration) error {
+	if sessionID == "" || checkAt.IsZero() || ttl <= 0 {
+		return errors.New("session id, check time, and positive TTL are required")
 	}
-	deletionValue, err := json.Marshal(Deletion{SessionID: sessionID, DeleteAt: deleteAt.UTC()})
+	record, err := r.deletionRecord(Deletion{SessionID: sessionID, DeleteAt: checkAt.UTC(), TTL: ttl})
 	if err != nil {
-		return fmt.Errorf("encode session TTL deletion: %w", err)
-	}
-	key := keyPrefix + sessionID
-	value, err := json.Marshal(corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: key, Namespace: r.namespace, Labels: map[string]string{deletionLabel: "true"}},
-		Data:       map[string]string{"deletion.json": string(deletionValue)},
-	})
-	if err != nil {
-		return fmt.Errorf("encode session TTL deletion record: %w", err)
-	}
-	record := kvstore.Record{
-		Kind: kvstore.KindConfigMap, Namespace: r.namespace, Key: key,
-		Labels: map[string]string{deletionLabel: "true"}, Value: value,
+		return err
 	}
 	if _, err := r.store.Create(ctx, record); err == nil {
 		return nil
@@ -77,12 +72,51 @@ func (r *KVRepository) Schedule(ctx context.Context, sessionID string, deleteAt 
 	return nil
 }
 
-func (r *KVRepository) ListDue(ctx context.Context, now time.Time) ([]Deletion, error) {
-	records, err := r.store.List(ctx, kvstore.Query{
-		Kind: kvstore.KindConfigMap, Namespace: r.namespace, LabelSelector: deletionLabel + "=true",
+func (r *KVRepository) Reschedule(ctx context.Context, deletion Deletion, deleteAt time.Time, phase string) error {
+	if deletion.SessionID == "" || deleteAt.IsZero() || deletion.TTL <= 0 {
+		return errors.New("session id, deletion time, and positive TTL are required")
+	}
+	deletion.DeleteAt, deletion.Phase = deleteAt.UTC(), phase
+	record, err := r.deletionRecord(deletion)
+	if err != nil {
+		return err
+	}
+	record.Version = deletion.Version
+	if _, err := r.store.Update(ctx, record); err != nil {
+		return fmt.Errorf("reschedule session TTL deletion: %w", err)
+	}
+	return nil
+}
+
+func (r *KVRepository) deletionRecord(deletion Deletion) (kvstore.Record, error) {
+	deletionValue, err := json.Marshal(deletion)
+	if err != nil {
+		return kvstore.Record{}, fmt.Errorf("encode session TTL deletion: %w", err)
+	}
+	key := keyPrefix + deletion.SessionID
+	value, err := json.Marshal(corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: key, Namespace: r.namespace, Labels: map[string]string{deletionLabel: deletionLabelV2}},
+		Data:       map[string]string{"deletion.json": string(deletionValue)},
 	})
 	if err != nil {
-		return nil, fmt.Errorf("list session TTL deletions: %w", err)
+		return kvstore.Record{}, fmt.Errorf("encode session TTL deletion record: %w", err)
+	}
+	return kvstore.Record{
+		Kind: kvstore.KindConfigMap, Namespace: r.namespace, Key: key,
+		Labels: map[string]string{deletionLabel: deletionLabelV2}, Value: value,
+	}, nil
+}
+
+func (r *KVRepository) ListDue(ctx context.Context, now time.Time) ([]Deletion, error) {
+	var records []kvstore.Record
+	for _, version := range []string{deletionLabelV1, deletionLabelV2} {
+		listed, err := r.store.List(ctx, kvstore.Query{
+			Kind: kvstore.KindConfigMap, Namespace: r.namespace, LabelSelector: deletionLabel + "=" + version,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("list session TTL deletions: %w", err)
+		}
+		records = append(records, listed...)
 	}
 	due := make([]Deletion, 0, len(records))
 	for _, record := range records {

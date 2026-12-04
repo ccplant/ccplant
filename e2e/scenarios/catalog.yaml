@@ -68,7 +68,7 @@ scenarios:
     timeout: 1m
   - id: api.session.oneshot-lifecycle
     category: session
-    description: Fly poolのoneshotセッションが応答後に自動削除される
+    description: Fly poolのoneshotがTTLを超えてrunningでも保持され、active復帰後のTTLで自動削除される
     kind: go-test
     package: ./scenarios/api
     test: TestOneshotLifecycle
@@ -79,7 +79,7 @@ scenarios:
       pool: fly-dev
   - id: api.session.ttl-deletion
     category: session
-    description: 起動時に確定したTTL削除予約が稼働中セッションにも適用される
+    description: active観測後にTTL削除期限が開始される
     kind: go-test
     package: ./scenarios/api
     test: TestSessionTTLDeletion
