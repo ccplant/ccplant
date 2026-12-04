@@ -175,8 +175,13 @@ func (m *SessionManager) WithExecutionTokenSigningKey(key string) *SessionManage
 }
 
 func (m *SessionManager) CreateSession(ctx context.Context, id string, request *entities.RunServerRequest, webhookPayload []byte) (entities.Session, error) {
-	if m.controlPath == "/internal/worker" && (request.Tags["slackbot_id"] != "" || request.Tags["schedule_id"] != "" || request.Tags["webhook_id"] != "") {
-		return m.startTriggerSession(ctx, id, request, webhookPayload)
+	isTrigger := request.Tags["slackbot_id"] != "" || request.Tags["schedule_id"] != "" || request.Tags["webhook_id"] != ""
+	if isTrigger && (m.controlPath == "/internal/worker" || m.controlPath == "/internal/slack-worker") {
+		session, err := m.startTriggerSession(ctx, id, request, webhookPayload)
+		if err == nil && m.controlPath == "/internal/slack-worker" {
+			m.slackAssignments.Store(session.ID(), assignmentFromTags(request.Tags))
+		}
+		return session, err
 	}
 	var info sessionInfo
 	if err := m.do(ctx, http.MethodPost, m.controlPath+"/sessions/"+url.PathEscape(id), request, &info); err != nil {

@@ -378,16 +378,20 @@ func (wc *WorkerControlController) slackBotForRequest(ctx context.Context, botID
 }
 
 func (wc *WorkerControlController) slackIdentityAllowed(ctx context.Context, bot *entities.SlackBot, workspaceID, memberID string) bool {
+	return slackIdentityAllowed(ctx, wc.settings, bot, workspaceID, memberID)
+}
+
+func slackIdentityAllowed(ctx context.Context, settingsRepo repositories.SettingsRepository, bot *entities.SlackBot, workspaceID, memberID string) bool {
 	if bot == nil || workspaceID == "" || memberID == "" || !bot.IsUserIDAllowed(memberID) {
 		return false
 	}
 	if !bot.PersonalFeaturesEnabled() {
 		return true
 	}
-	if wc.settings == nil {
+	if settingsRepo == nil {
 		return false
 	}
-	settings, err := wc.settings.FindByName(ctx, bot.UserID())
+	settings, err := settingsRepo.FindByName(ctx, bot.UserID())
 	if err != nil || settings.SlackIdentity() == nil {
 		return false
 	}

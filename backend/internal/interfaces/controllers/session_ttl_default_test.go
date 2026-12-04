@@ -72,6 +72,9 @@ func TestStartAppliesDefaultSessionTTL(t *testing.T) {
 	webhook := &executiontoken.ExecutionClaims{WebhookID: "webhook"}
 	slackbot := &executiontoken.ExecutionClaims{SlackBotID: "bot"}
 	all := []SessionControllerOption{WithScheduleSessionTTL("24h"), WithWebhookSessionTTL("48h"), WithInteractiveSessionTTL("168h"), WithSlackbotSessionTTL("72h")}
+	slackBotEntity := entities.NewSlackBot("bot", "bot", "owner")
+	slackBotEntity.SetAllowedUserIDs([]string{"U1"})
+	slackOptions := append(append([]SessionControllerOption{}, all...), WithSlackBotRepository(&triggerSlackBotRepo{bot: slackBotEntity}))
 	cases := []struct {
 		name    string
 		claims  *executiontoken.ExecutionClaims
@@ -86,7 +89,7 @@ func TestStartAppliesDefaultSessionTTL(t *testing.T) {
 		{name: "schedule oneshot", claims: schedule, options: all, body: `{"params":{"oneshot":true}}`, want: "1m"},
 		{name: "schedule without schedule default", claims: schedule, options: []SessionControllerOption{WithWebhookSessionTTL("48h"), WithInteractiveSessionTTL("168h")}, body: `{}`, want: ""},
 		{name: "webhook without webhook default", claims: webhook, options: []SessionControllerOption{WithScheduleSessionTTL("24h"), WithInteractiveSessionTTL("168h")}, body: `{}`, want: ""},
-		{name: "slackbot", claims: slackbot, options: all, body: `{}`, want: "72h"},
+		{name: "slackbot", claims: slackbot, options: slackOptions, body: `{"tags":{"slack_channel":"C1","slack_thread_ts":"1.2","slack_workspace_id":"T1","slack_member_id":"U1","slack_delivery_transport":"worker-rpc-v1"}}`, want: "72h"},
 		{name: "interactive without ttl", options: all, body: `{}`, want: "168h"},
 		{name: "interactive with own ttl", options: all, body: `{"params":{"session_ttl":"2h"}}`, want: "2h"},
 		{name: "interactive with trigger tag", options: all, body: `{"tags":{"schedule_id":"forged"}}`, want: "168h"},
