@@ -60,6 +60,60 @@ func TestSlackWorkerTokenCannotUseGenericWorkerSurface(t *testing.T) {
 	require.Equal(t, http.StatusUnauthorized, rec.Code)
 }
 
+func TestSlackRelayAuthorizesDurableRouteSession(t *testing.T) {
+	bot := entities.NewSlackBot("bot-1", "bot", "owner")
+	tags := map[string]string{
+		"slackbot_id":              "bot-1",
+		"slack_channel":            "C1",
+		"slack_thread_ts":          "1.2",
+		"slack_workspace_id":       "T1",
+		"slack_member_id":          "U1",
+		"slack_delivery_transport": "worker-rpc-v1",
+	}
+	routes := &cleanupRouteRepository{route: &portrepos.SessionRoute{
+		SessionID: "session-1", UserID: "owner", Scope: string(entities.ScopeUser),
+		Tags: tags, StartedAt: time.Now(), Status: entities.SessionStatusActive,
+	}}
+	controller := controllers.NewWorkerControlController(&fakeSessionManager{}, "generic", "", nil, routes).
+		WithSlackWorkerToken("slack-token").
+		WithSlackBots(&scopedSlackBotRepo{bot: bot}, nil)
+
+	e := echo.New()
+	req := httptest.NewRequest(http.MethodGet, "/internal/slack-worker/sessions/session-1/events?slackbot_id=bot-1&channel=C1&thread_ts=1.2&workspace_id=T1&member_id=U1", nil)
+	rec := httptest.NewRecorder()
+	ctx := e.NewContext(req, rec)
+	ctx.SetParamNames("sessionId")
+	ctx.SetParamValues("session-1")
+
+	require.NoError(t, controller.ValidateSlackRelay(ctx))
+}
+
+func TestSlackRelayDurableRouteKeepsExactAssignmentFence(t *testing.T) {
+	bot := entities.NewSlackBot("bot-1", "bot", "owner")
+	routes := &cleanupRouteRepository{route: &portrepos.SessionRoute{
+		SessionID: "session-1", UserID: "owner", Scope: string(entities.ScopeUser),
+		Tags: map[string]string{
+			"slackbot_id": "bot-1", "slack_channel": "C1", "slack_thread_ts": "1.2",
+			"slack_workspace_id": "T1", "slack_member_id": "U1", "slack_delivery_transport": "worker-rpc-v1",
+		}, StartedAt: time.Now(), Status: entities.SessionStatusActive,
+	}}
+	controller := controllers.NewWorkerControlController(&fakeSessionManager{}, "generic", "", nil, routes).
+		WithSlackWorkerToken("slack-token").
+		WithSlackBots(&scopedSlackBotRepo{bot: bot}, nil)
+
+	e := echo.New()
+	req := httptest.NewRequest(http.MethodGet, "/internal/slack-worker/sessions/session-1/events?slackbot_id=bot-1&channel=C2&thread_ts=1.2&workspace_id=T1&member_id=U1", nil)
+	rec := httptest.NewRecorder()
+	ctx := e.NewContext(req, rec)
+	ctx.SetParamNames("sessionId")
+	ctx.SetParamValues("session-1")
+
+	err := controller.ValidateSlackRelay(ctx)
+	var httpErr *echo.HTTPError
+	require.ErrorAs(t, err, &httpErr)
+	require.Equal(t, http.StatusForbidden, httpErr.Code)
+}
+
 func TestSlackWorkerListRequiresBoundMemberIdentity(t *testing.T) {
 	bot := entities.NewSlackBot("bot-1", "bot", "owner")
 	bot.SetPersonalFeaturesEnabled(true)
