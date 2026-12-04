@@ -776,8 +776,34 @@ func (wc *WorkerControlController) ExecuteSessionTTLDeletions(c echo.Context) er
 	if err != nil {
 		return c.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})
 	}
-	succeeded, failed := 0, 0
+	succeeded, failed, deferred := 0, 0, 0
 	for _, deletion := range due {
+		status, ttl, exists, stateErr := wc.sessionTTLDeletionState(c.Request().Context(), deletion)
+		if stateErr != nil {
+			failed++
+			continue
+		}
+		if ttl > 0 {
+			deletion.TTL = ttl
+		}
+		if exists && sessionTTLDeletionBusy(status) {
+			if deletion.Phase == sessionttl.PhaseScheduled {
+				if err := wc.sessionTTLDeletes.Reschedule(c.Request().Context(), deletion, time.Now().UTC(), ""); err != nil {
+					failed++
+					continue
+				}
+			}
+			deferred++
+			continue
+		}
+		if exists && deletion.Phase != sessionttl.PhaseScheduled {
+			if err := wc.sessionTTLDeletes.Reschedule(c.Request().Context(), deletion, time.Now().UTC().Add(ttl), sessionttl.PhaseScheduled); err != nil {
+				failed++
+				continue
+			}
+			deferred++
+			continue
+		}
 		recorder := httptest.NewRecorder()
 		child := c.Echo().NewContext(c.Request().Clone(c.Request().Context()), recorder)
 		child.SetParamNames("sessionId")
@@ -792,7 +818,77 @@ func (wc *WorkerControlController) ExecuteSessionTTLDeletions(c echo.Context) er
 		}
 		succeeded++
 	}
-	return c.JSON(http.StatusOK, map[string]int{"due": len(due), "succeeded": succeeded, "failed": failed})
+	return c.JSON(http.StatusOK, map[string]int{"due": len(due), "succeeded": succeeded, "failed": failed, "deferred": deferred})
+}
+
+// sessionTTLDeletionState resolves the public route first because it owns the
+// lifecycle status for pool-backed sessions. TTL is stored in new queue
+// records; route/request metadata is retained as a rolling-upgrade fallback.
+func (wc *WorkerControlController) sessionTTLDeletionState(ctx context.Context, deletion sessionttl.Deletion) (string, time.Duration, bool, error) {
+	ttl := deletion.TTL
+	publicID := deletion.SessionID
+	var route *repositories.SessionRoute
+	if wc.routes != nil {
+		var err error
+		route, err = wc.routes.Get(ctx, publicID)
+		if err != nil {
+			return "", 0, false, err
+		}
+		if route != nil {
+			if ttl <= 0 && route.Tags["session_ttl"] != "" {
+				ttl, err = time.ParseDuration(route.Tags["session_ttl"])
+				if err != nil || ttl <= 0 {
+					return "", 0, true, fmt.Errorf("invalid session TTL for %s", publicID)
+				}
+			}
+			if route.Status != "" {
+				if ttl <= 0 {
+					return "", 0, true, fmt.Errorf("missing session TTL for %s", publicID)
+				}
+				return route.Status, ttl, true, nil
+			}
+		}
+	}
+	session := wc.manager.GetSession(wc.runtimeID(ctx, publicID))
+	if session == nil {
+		if route != nil {
+			return entities.SessionStatusUnknown, ttl, true, nil
+		}
+		return "", ttl, false, nil
+	}
+	if ttl <= 0 {
+		if provider, ok := session.(interface {
+			Request() *entities.RunServerRequest
+		}); ok && provider.Request() != nil {
+			var err error
+			ttl, err = time.ParseDuration(provider.Request().SessionTTL)
+			if err != nil || ttl <= 0 {
+				return "", 0, true, fmt.Errorf("invalid session TTL for %s", publicID)
+			}
+		}
+	}
+	if ttl <= 0 {
+		return "", 0, true, fmt.Errorf("missing session TTL for %s", publicID)
+	}
+	return session.Status(), ttl, true, nil
+}
+
+func sessionTTLDeletionBusy(status string) bool {
+	status, valid := entities.NormalizeSessionStatus(status)
+	if !valid {
+		return true
+	}
+	switch status {
+	case entities.SessionStatusCreating,
+		entities.SessionStatusStarting,
+		entities.SessionStatusRunning,
+		entities.SessionStatusSuspending,
+		entities.SessionStatusResuming,
+		entities.SessionStatusUnknown:
+		return true
+	default:
+		return false
+	}
 }
 
 func (wc *WorkerControlController) SendMessage(c echo.Context) error {

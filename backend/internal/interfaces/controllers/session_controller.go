@@ -789,7 +789,7 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 		sort.Strings(redactions)
 		effects := []map[string]interface{}{{"kind": "persist_configuration", "would_execute": true}, {"kind": "create_session", "would_execute": true}}
 		if sessionTTLDuration > 0 {
-			effects = append(effects, map[string]interface{}{"kind": "schedule_ttl_deletion", "would_execute": true, "delete_at": time.Now().UTC().Add(sessionTTLDuration)})
+			effects = append(effects, map[string]interface{}{"kind": "schedule_ttl_deletion", "would_execute": true, "after_active": sessionTTLDuration.String()})
 		}
 		if startReq.SrcSessionID != "" {
 			effects = append([]map[string]interface{}{{"kind": "create_workspace_snapshot", "would_execute": true}}, effects...)
@@ -840,7 +840,7 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 	}
 	if sessionTTLDuration > 0 {
 		if c.sessionTTLDeletions != nil {
-			if err := c.sessionTTLDeletions.Schedule(ctx.Request().Context(), session.ID(), time.Now().UTC().Add(sessionTTLDuration)); err != nil {
+			if err := c.sessionTTLDeletions.Schedule(ctx.Request().Context(), session.ID(), time.Now().UTC(), sessionTTLDuration); err != nil {
 				if cleanupErr := c.sessionCreator.DeleteSessionByID(session.ID()); cleanupErr != nil {
 					log.Printf("Failed to compensate session %s after TTL reservation failure: %v", session.ID(), cleanupErr)
 				}

@@ -46,6 +46,16 @@
 | SM-24 | Session restart/checkpoint/apply | `waiting_idle`, `pausing`, `process_paused`, `restarting`, `resuming`, `ready`, `paused`, `failed` | P0 | 実装済み（[形式検証](../verification/session_restart)、変異検査、専用E2E） |
 | SM-25 | Resource ownership transfer | `source ownership`, `transfer in-flight`, `target ownership` | P0 | 実装済み（[形式検証](../verification/resource_transfer)、変異検査、専用E2E） |
 | SM-26 | Herdr child completion notification bridge | `startup`, `working`, `done/idle`, `blocked/error`, explicit report, fallback notified | P1 | 実装済み（[形式検証](../verification/herdr_notification_bridge)、5変異、専用統合テスト） |
+| SM-27 | Session TTL deletion | `awaiting_active`, `scheduled`, `deleted` | P1 | 実装済み（[形式検証](../verification/session_ttl_deletion)、3変異、専用E2E） |
+
+## SM-27: Session TTL deletion
+
+- 実装: `backend/internal/modules/sessionttl/repository.go` の durable queue と `WorkerControlController.ExecuteSessionTTLDeletions`。
+- 主経路: session作成時は `awaiting_active` とし、`active` 観測後に `scheduled` へ進んでTTL期限を設定し、期限時も `active` なら削除する。
+- 再待機: 期限時に `creating` / `starting` / `running` / `suspending` / `resuming` なら削除せず `awaiting_active` へ戻し、次の `active` 観測後に完全なTTLを再設定する。v2 labelによりrolling update中の旧workerは新形式を処理せず、新workerはv1予約をTTL metadataから移行する。
+- 不変条件: busy状態を削除しない、`active` 観測なしに削除期限を有効化しない、busyだった期限を次の`active`後に再利用しない。
+- 形式検証: `verification/session_ttl_deletion/verify.sh`。正常系11 generated / 7 distinct states（深さ4）を全探索し、active前schedule、running中delete、期限切れdeadline再利用の3変異を対応不変条件で検出する。
+- 回帰/E2E: repository CAS/rolling upgrade、worker二相遷移をrace付きGo testで検査する。専用 `api.session.oneshot-lifecycle` はTTLを超えて`running`の実sessionが保持され、応答後の`active`からTTL経過後に削除されることをpreviewで観測する。
 
 ## SM-01: Session runner allocation
 

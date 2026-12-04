@@ -37,8 +37,11 @@ type recordingTTLDeletions struct {
 	items []sessionttl.Deletion
 }
 
-func (r *recordingTTLDeletions) Schedule(_ context.Context, sessionID string, deleteAt time.Time) error {
-	r.items = append(r.items, sessionttl.Deletion{SessionID: sessionID, DeleteAt: deleteAt})
+func (r *recordingTTLDeletions) Schedule(_ context.Context, sessionID string, checkAt time.Time, ttl time.Duration) error {
+	r.items = append(r.items, sessionttl.Deletion{SessionID: sessionID, DeleteAt: checkAt, TTL: ttl})
+	return nil
+}
+func (*recordingTTLDeletions) Reschedule(context.Context, sessionttl.Deletion, time.Time, string) error {
 	return nil
 }
 func (*recordingTTLDeletions) ListDue(context.Context, time.Time) ([]sessionttl.Deletion, error) {
@@ -46,20 +49,22 @@ func (*recordingTTLDeletions) ListDue(context.Context, time.Time) ([]sessionttl.
 }
 func (*recordingTTLDeletions) Delete(context.Context, sessionttl.Deletion) error { return nil }
 
-func TestStartSchedulesSessionTTLDeletionFromStartTime(t *testing.T) {
+func TestStartSchedulesSessionTTLDeletionAfterActive(t *testing.T) {
 	request := httptest.NewRequest(http.MethodPost, "/start", strings.NewReader(`{"params":{"session_ttl":"2h"}}`))
 	request.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
 	recorder := httptest.NewRecorder()
 	c := echo.New().NewContext(request, recorder)
 	c.Set("authz_context", &auth.AuthorizationContext{User: entities.NewUser("owner", entities.UserTypeRegular, "owner"), PersonalScope: auth.PersonalScopeAuth{UserID: "owner", CanCreate: true}})
 	repo := &recordingTTLDeletions{}
-	before := time.Now().UTC().Add(2 * time.Hour)
+	before := time.Now().UTC()
 	controller := NewSessionController(sessionTTLDefaultManager{}, &triggerIdentityCreator{}, WithSessionTTLDeletionRepository(repo))
 
 	require.NoError(t, controller.StartSession(c))
 	require.Len(t, repo.items, 1)
 	require.NotEmpty(t, repo.items[0].SessionID)
 	require.WithinDuration(t, before, repo.items[0].DeleteAt, time.Second)
+	require.Equal(t, 2*time.Hour, repo.items[0].TTL)
+	require.Empty(t, repo.items[0].Phase)
 }
 
 func TestStartAppliesDefaultSessionTTL(t *testing.T) {

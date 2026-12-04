@@ -107,8 +107,8 @@ type LaunchResult struct {
 }
 
 // ResolveSessionTTL keeps the public oneshot parameter as backwards-compatible
-// shorthand for a one-minute session TTL. Internal session creation only carries
-// the resolved TTL.
+// shorthand for a one-minute post-active session TTL. Internal session creation
+// only carries the resolved TTL.
 func ResolveSessionTTL(params *entities.SessionParams) string {
 	if params == nil {
 		return ""
