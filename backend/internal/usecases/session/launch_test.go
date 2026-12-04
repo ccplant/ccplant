@@ -382,6 +382,7 @@ func TestLaunchAllowsTeamProfileForPersonalSessionWhenUserBelongsToTeam(t *testi
 	profile.SetTeamID("acme/platform")
 	cfg := entities.NewSessionProfileConfig()
 	cfg.SetEnvironment(map[string]string{"SHARED": "team-value"})
+	cfg.SetSecretIDs([]string{"team-secret"})
 	profile.SetConfig(cfg)
 
 	settings := entities.NewSettings("user-1")
@@ -402,6 +403,9 @@ func TestLaunchAllowsTeamProfileForPersonalSessionWhenUserBelongsToTeam(t *testi
 	if got := sessionManager.req.SettingsTeamID; got != "acme/platform" {
 		t.Fatalf("SettingsTeamID = %q, want acme/platform", got)
 	}
+	if got := sessionManager.req.ProfileSecretIDs; len(got) != 1 || got[0] != "team-secret" {
+		t.Fatalf("ProfileSecretIDs = %#v, want team Secret snapshot", got)
+	}
 }
 
 func TestLaunchRejectsTeamProfileForPersonalSessionOutsideUserTeams(t *testing.T) {
@@ -409,6 +413,9 @@ func TestLaunchRejectsTeamProfileForPersonalSessionOutsideUserTeams(t *testing.T
 	profile := entities.NewSessionProfile("profile-team", "shared", "owner")
 	profile.SetScope(entities.ScopeTeam)
 	profile.SetTeamID("other/team")
+	cfg := entities.NewSessionProfileConfig()
+	cfg.SetSecretIDs([]string{"team-secret"})
+	profile.SetConfig(cfg)
 
 	launcher := NewLaunchUseCase(sessionManager).WithSessionProfileRepository(
 		&fakeSessionProfileRepo{profiles: []*entities.SessionProfile{profile}},
@@ -1122,6 +1129,26 @@ func TestLaunchReuseReturnsErrorForNonStaleSendFailure(t *testing.T) {
 
 func boolPointer(v bool) *bool {
 	return &v
+}
+
+func TestLaunchForwardsSessionProfileIDWhenRepositoryUnavailable(t *testing.T) {
+	manager := &recordingSessionManager{}
+	launcher := NewLaunchUseCase(manager)
+
+	_, err := launcher.Launch(context.Background(), "session-1", LaunchRequest{
+		UserID:           "user-1",
+		Scope:            entities.ScopeUser,
+		SessionProfileID: "profile-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if manager.req == nil {
+		t.Fatal("CreateSession was not called")
+	}
+	if manager.req.ResolvedSessionProfileID != "profile-1" {
+		t.Fatalf("profile ID was not forwarded: got %q", manager.req.ResolvedSessionProfileID)
+	}
 }
 
 func TestLaunchProfileAuthenticationMethods(t *testing.T) {

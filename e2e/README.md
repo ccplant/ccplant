@@ -58,13 +58,19 @@ APIシナリオは`scenarios/api/*_test.go`、画面シナリオは`scenarios/fr
 
 ### API機能シナリオ
 
-APIシナリオは、認証済みユーザー・未認証拒否、セッション検索と作成dry-run、設定マネージャー一覧、プロファイル／スケジュール／Webhook／SlackBot一覧、プロファイル／スケジュール／WebhookのCRUD、不正プロファイル／cron式の拒否、healthを検証します。`api.integration.slackbot-state-machine`は専用SlackBotをpausedで作成し、event side effectがないこと、resume時だけdry-run eventをadmitすること、再pauseとdelete後に復活しないことを検証して、作成した設定を自身で削除します。
+APIシナリオは、認証済みユーザー・未認証拒否、セッション検索と作成dry-run、設定マネージャー一覧、プロファイル／スケジュール／Webhook／SlackBot一覧、プロファイル／スケジュール／WebhookのCRUD、不正プロファイル／cron式の拒否、healthを検証します。`api.integration.slackbot-state-machine`は専用SlackBotをpausedで作成し、event side effectがないこと、resume後もbot mentionのないmessageはproduction ingressで拒否されること、app_mentionだけをadmitすること、再pauseとdelete後に復活しないことを検証して、作成した設定を自身で削除します。
+
+`api.integration.slackbot-offline-delivery`はpausedのSlackBotへ`assume_active`付きsynthetic eventを注入し、Socket Mode workerを起動せずにproductionのSlackBot event handlerからSession Profileだけで指定したPR専用poolへ実sessionを作成します。runner inventoryでも同じpoolへの配置を確認し、同じSlack threadへの2件目が同じsessionを再利用することまで検証します。Slack workspace、Slack API、実tokenは使用しません。`E2E_PARAM_LIVE_SESSION=true`と`E2E_PARAM_POOL`が必要で、`E2E_PARAM_AGENT_TYPE`の既定値は`pi`です。作成したSession Profile、SlackBot、sessionは成功・失敗にかかわらず削除します。手動確認ではpaused Botに対して`ccplant client slackbot simulate <id> --assume-active`でdry-runし、さらに`--execute`を付けると同じSlack非依存経路で実sessionを作成できます。
+
+`api.integration.slackbot-identity-policy`は、個人用機能を指定しないSlackBotがDM確認なしで従来どおり動作し、`allowed_user_ids`外のmemberを拒否することを確認します。さらに、DM本人確認を完了していない所有者がBot単位の`personal_features_enabled`を有効化できないことを検証します。
 
 `api.settings.secret-values-patch` は一時 Settings Secret を作成し、既存値を読み返さずに未指定keyの保持、値の上書き、keyの追加・削除、削除keyのprojection除去、version conflictと全key削除の拒否を検証します。作成・更新・一覧レスポンスに値が含まれないことも確認し、作成したSecretを自身で削除します。
 
 `frontend.settings.secret-values-edit` は Secrets 設定画面を実frontendで開き、保存済み値がDOMへ現れないこと、既存値の空欄保持、値の上書き、keyの追加・削除が単一の差分PATCHとして送信されることを検証します。API応答だけをブラウザ内で隔離して、画面操作とrequest payloadを決定的に確認します。
 
 `api.integration.slackbot-shared-routing-validation`はdefault Slack credentialを共有する複数Botについて、同一channelでもuser allowlistが非重複なら同時にactive化できることと、create・update・resumeで複数Botが同時一致する設定を`409 Conflict`で拒否することを検証します。実Slack eventの配送は行わず、作成した設定を自身で削除します。
+
+`api.integration.slack-worker-authorization`は通常のuser認証が汎用workerとSlack workerのどちらの内部APIにも使えないこと、managed identityを手動登録できないこと、不正なDM challenge開始がsettingsを変更しないこと、challenge hash・salt・試行回数がsettings応答へ出ないことを検証します。実Slack DMは送信しません。
 
 ```bash
 cd e2e
@@ -80,6 +86,8 @@ CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成�
 
 `api.integration.scheduled-session-admission` は XSM-05 専用として、停止中の期限到来済み one-shot が worker から実行されず手動実行も拒否されること、再開後の cron admission が実 SM-04 session を一つだけ起動すること、完了後の manual trigger と再有効化が拒否されることを検証します。`E2E_PARAM_LIVE_SESSION=true` と専用 Session Manager pool を指す `E2E_PARAM_POOL` が必要です。対象環境の schedule worker を有効にしてください。Pi セッションを一つ起動し、失敗時も実行タグから専用セッションを検索して削除します。
 
+`api.integration.scheduled-session-runtime-failure` は schedule の `/start` 受付と runtime readiness を分離し、command wrapper で agent を `agent.sock` 作成前に終了させた実行が `failed/retryable` として記録されること、プロファイル修正後の手動 retry が新しい execution/session ID で成功すること、成功後は再び manual trigger が拒否されることを検証します。`E2E_PARAM_LIVE_SESSION=true` と `E2E_PARAM_POOL` が必要で、失敗・成功の Pi セッション、プロファイル、スケジュールを scenario-owned cleanup します。
+
 `api.integration.notification-state-machine` は一時 Web Push subscription を作成し、決定的に失敗する鍵で2回配送を要求します。各要求が別 attempt として履歴に残る明示的 at-least-once 契約と、failed が delivered/clicked と同時に成立しないことを確認し、subscription を削除します。
 
 `api.integration.webhook-config-state-machine` は一時 custom Webhook を paused で作成し、有効署名のイベントでもsessionが作られないこと、resume後だけPi sessionが1件永続化されること、再pause完了後のイベントが新しいsessionを作らないことを検証します。Webhook設定の検証をSession lifecycleから分離するためruntimeのactive到達は待ちません。`E2E_PARAM_LIVE_SESSION=true` と専用Session Manager poolを指す `E2E_PARAM_POOL` が必要です。Webhookとタグ付きsessionは成功・失敗を問わず削除します。
@@ -92,7 +100,9 @@ CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成�
 
 `api.session.secret-authorized-routing` は XSM-06 専用シナリオです。一時profileが選択した settings Secret だけを実runtimeがroute capability経由で取得し、env/fileへ投影されることをone-time Secretとの照合で証明します。同じシナリオ内の独立したplain routeをsuspendして通常転送が拒否されること、resume後に同じ公開IDへ収束すること、delete後に検索とproxyから消えることを確認します。agent credentialの有無がroute guardの判定へ混ざらないよう2つのsessionを分離します。`E2E_PARAM_LIVE_SESSION=true` とpreview専用の `E2E_PARAM_POOL` が必要です。profile、settings Secret、sessionは成功・失敗を問わず削除します。
 
-`api.session.oneshot-lifecycle`はFly開発pool上で隔離profileを使い、期待応答とTTLによる自動削除だけを検証します。health、認証、検索、dry-runは既存の個別シナリオを組み合わせてください。コマンドから実行する場合は`E2E_PARAM_LIVE_SESSION=true`と`E2E_PARAM_SESSION_PROFILE_ID`が必須で、`E2E_PARAM_POOL`の既定値は`fly-dev`です。
+`api.session.oneshot-lifecycle`はFly開発pool上で隔離profileを使い、開始後のTTLを超えてagentが`running`でも削除されないこと、期待応答で`active`へ戻った後にTTLが開始され、その期限後に自動削除されることを検証します。health、認証、検索、dry-runは既存の個別シナリオを組み合わせてください。コマンドから実行する場合は`E2E_PARAM_LIVE_SESSION=true`と`E2E_PARAM_SESSION_PROFILE_ID`が必須で、`E2E_PARAM_POOL`の既定値は`fly-dev`です。
+
+`api.session.ttl-deletion`はpreview専用poolに通常セッションを作成し、`active`観測後に1分の削除期限が開始されて自動削除されることを検証します。`E2E_PARAM_LIVE_SESSION=true`とpreview専用の`E2E_PARAM_POOL`が必要です。失敗時も作成したセッションを削除します。
 
 `api.session.allocation-request-state-machine`はSession Managerのprivate APIを通じてKubernetes-backed allocation queueへ要求を投入し、同一要求を同時claimして成功が1件だけになること、claim前の完了、割当先IDなしのassigned完了、二重完了が拒否されることを検証します。公開`/start`はrunner allocationを主に通るため、この状態機械の代替検証には使いません。`E2E_SESSION_MANAGER_API_URL`にprivate APIへ到達可能なorigin（route prefixを含めない）、`E2E_SESSION_MANAGER_API_TOKEN`にそのAPI専用Bearer tokenを指定してください。previewでは一時的なport-forwardを使い、tokenをログやコマンドラインへ出さず環境変数で渡してください。シナリオは一意なallocationとprovision requestだけを作成し、完了またはcleanupで削除します。
 
@@ -124,7 +134,7 @@ CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成�
 
 `api.integration.storage-tombstone-consistency` は XSM-07 専用です。PR専用poolの実SessionへStorageをattachし、同期中に変更され続けるdirty local fileへremote tombstoneを競合させます。tombstoneがlocal fileを除去して同期workerがconvergence markerを公開すること、遅延PUTが拒否されること、manifestにtombstoneが残ること、Storage全体の削除後に同じprofileからattachできずmetadataが復活しないことを検証します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`が必要で、既定agentは`pi`です。session、profile、Storageは成功・失敗時ともcleanupします。
 
-`api.integration.resource-transfer-state-machine` は一時custom Webhookとsession profileをuser scopeで作成し、未認可teamへのprofile移管拒否、team scopeへのdry-runが永続ownershipを変えないこと、実transferだけが原子的にownershipを変更すること、Webhook作成時のwrite-only secretがread/transfer responseへ現れないことを検証します。対象認証ユーザーには専用team bindingが必要です。実sessionは起動せず、作成したWebhookとprofileは成功・失敗時とも削除します。
+`api.integration.resource-transfer-state-machine` は一時custom Webhook、個人Settings Secret、session profileをuser scopeで作成し、未認可teamへのprofile移管拒否、team scopeへのdry-runがownershipと`secret_ids`を変えず解除warningを返すこと、実transferだけが原子的にownershipを変更して個人secret参照を解除すること、Secret本体と他のprofile設定を保持すること、Webhook作成時のwrite-only secretがread/transfer responseへ現れないことを検証します。対象認証ユーザーには専用team bindingが必要です。実sessionは起動せず、作成したWebhook、Settings Secret、profileは成功・失敗時とも削除します。
 
 `api.session.lifecycle-state-machine` はKubernetes Session Manager上で実セッションを1つ起動し、稼働、suspend、同一IDでのresume、deleteを経て、終了後のresumeが拒否されることを確認します。previewでは `E2E_PARAM_POOL` にPR専用の永続化対応poolを指定し、`E2E_PARAM_LIVE_SESSION=true` を設定してください。`E2E_PARAM_AGENT_TYPE` の既定値は `codex-acp` です。メッセージ送信は行わず、作成したセッションは失敗時も削除を試みます。
 

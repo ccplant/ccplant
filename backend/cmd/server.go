@@ -25,7 +25,6 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/modules/webhook"
 	"github.com/takutakahashi/agentapi-proxy/pkg/config"
 	prommetrics "github.com/takutakahashi/agentapi-proxy/pkg/metrics"
-	slackbotcleanup "github.com/takutakahashi/agentapi-proxy/pkg/slackbot_cleanup"
 	stock_inventory "github.com/takutakahashi/agentapi-proxy/pkg/stock_inventory"
 	"github.com/takutakahashi/agentapi-proxy/pkg/telemetry"
 	"k8s.io/client-go/kubernetes"
@@ -48,7 +47,7 @@ var ServerCmd = &cobra.Command{
 
 // Legacy constructors remain temporarily for focused unit coverage while all
 // production worker wiring lives in worker.go and uses the control API.
-var _ = []any{startScheduleWorker, startSlackbotCleanupWorker, startStockInventoryWorker, startSlackSocketManager}
+var _ = []any{startScheduleWorker, startStockInventoryWorker, startSlackSocketManager}
 
 func resolveKubernetesNamespace(candidates ...string) string {
 	for _, candidate := range candidates {
@@ -348,91 +347,6 @@ func startScheduleWorker(configData *config.Config, proxyServer *app.Server) *sc
 
 	log.Printf("[SCHEDULE_WORKER] Schedule worker started in namespace: %s", namespace)
 	return leaderWorker
-}
-
-// startSlackbotCleanupWorker starts the Slackbot session cleanup worker with leader election.
-// It follows the same pattern as startScheduleWorker.
-func startSlackbotCleanupWorker(configData *config.Config, proxyServer *app.Server) *slackbotcleanup.LeaderCleanupWorker {
-	log.Printf("[SLACKBOT_CLEANUP] Initializing Slackbot cleanup worker...")
-
-	redisClient, err := newWorkerRedisClient(configData)
-	if err != nil {
-		log.Printf("[SLACKBOT_CLEANUP] %v", err)
-		return nil
-	}
-
-	namespace := resolveKubernetesNamespace(configData.KubernetesSession.Namespace)
-
-	checkInterval, err := time.ParseDuration(configData.SlackbotCleanupWorker.CheckInterval)
-	if err != nil || checkInterval <= 0 {
-		log.Printf("[SLACKBOT_CLEANUP] Invalid check_interval, using default 1h: %v", err)
-		checkInterval = 1 * time.Hour
-	}
-
-	sessionTTL, err := time.ParseDuration(configData.SlackbotCleanupWorker.SessionTTL)
-	if err != nil || sessionTTL <= 0 {
-		log.Printf("[SLACKBOT_CLEANUP] Invalid session_ttl, using default 72h: %v", err)
-		sessionTTL = 72 * time.Hour
-	}
-
-	sessionTTLCheckInterval := 1 * time.Minute
-	if configData.SlackbotCleanupWorker.SessionTTLCheckInterval != "" {
-		if d, err := time.ParseDuration(configData.SlackbotCleanupWorker.SessionTTLCheckInterval); err == nil && d > 0 {
-			sessionTTLCheckInterval = d
-		} else {
-			log.Printf("[SLACKBOT_CLEANUP] Invalid session_ttl_check_interval, using default 1m: %v", err)
-		}
-	}
-
-	workerConfig := slackbotcleanup.CleanupWorkerConfig{
-		CheckInterval:           checkInterval,
-		SessionTTLCheckInterval: sessionTTLCheckInterval,
-		SessionTTL:              sessionTTL,
-		Enabled:                 true,
-		DryRun:                  configData.SlackbotCleanupWorker.DryRun,
-	}
-
-	leaseDuration, err := time.ParseDuration(configData.SlackbotCleanupWorker.LeaseDuration)
-	if err != nil || leaseDuration <= 0 {
-		log.Printf("[SLACKBOT_CLEANUP] Invalid lease_duration, using default 9m: %v", err)
-		leaseDuration = 9 * time.Minute
-	}
-
-	renewDeadline, err := time.ParseDuration(configData.SlackbotCleanupWorker.RenewDeadline)
-	if err != nil || renewDeadline <= 0 {
-		log.Printf("[SLACKBOT_CLEANUP] Invalid renew_deadline, using default 6m: %v", err)
-		renewDeadline = 6 * time.Minute
-	}
-
-	retryPeriod, err := time.ParseDuration(configData.SlackbotCleanupWorker.RetryPeriod)
-	if err != nil || retryPeriod <= 0 {
-		log.Printf("[SLACKBOT_CLEANUP] Invalid retry_period, using default 1m: %v", err)
-		retryPeriod = time.Minute
-	}
-
-	electionConfig := schedule.LeaderElectionConfig{
-		LeaseDuration: leaseDuration,
-		RenewDeadline: renewDeadline,
-		RetryPeriod:   retryPeriod,
-		Namespace:     namespace,
-		// LeaseName is overridden inside NewLeaderCleanupWorker to "agentapi-slackbot-cleanup-worker"
-	}
-
-	leaderCleanupWorker := slackbotcleanup.NewLeaderCleanupWorker(
-		proxyServer.GetSessionManager(),
-		schedule.NewRedisLeaseClient(redisClient),
-		workerConfig,
-		electionConfig,
-	)
-
-	go leaderCleanupWorker.Run(context.Background())
-
-	dryRunNote := ""
-	if configData.SlackbotCleanupWorker.DryRun {
-		dryRunNote = " [DRY-RUN]"
-	}
-	log.Printf("[SLACKBOT_CLEANUP] Slackbot cleanup worker started in namespace: %s (TTL: %v)%s", namespace, sessionTTL, dryRunNote)
-	return leaderCleanupWorker
 }
 
 // startStockInventoryWorker starts the stock session inventory worker with leader election.

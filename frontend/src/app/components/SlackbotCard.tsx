@@ -60,6 +60,11 @@ export default function SlackbotCard({
           <h3 className="text-base font-semibold text-gray-900 dark:text-white truncate">
             {slackbot.name}
           </h3>
+          {slackbot.personal_features_enabled && (
+            <span className="shrink-0 rounded-full bg-blue-50 px-2 py-0.5 text-[10px] font-medium text-blue-700 dark:bg-blue-900/30 dark:text-blue-300">
+              個人用
+            </span>
+          )}
         </div>
         <SlackbotStatusBadge status={slackbot.status} />
       </div>

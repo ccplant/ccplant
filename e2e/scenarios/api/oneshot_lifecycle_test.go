@@ -46,7 +46,7 @@ func TestOneshotLifecycle(t *testing.T) {
 			"pool":        pool,
 			"oneshot":     true,
 			"session_ttl": "1m",
-			"message":     "Return exactly " + expected,
+			"message":     "Run `sleep 90` in the shell, wait for it to finish, then return exactly " + expected,
 		},
 	}, &created, http.StatusOK)
 	if created.SessionID == "" {
@@ -66,9 +66,35 @@ func TestOneshotLifecycle(t *testing.T) {
 		}
 	})
 
-	waitForExpectedMessage(t, c, created.SessionID, expected, 2*time.Minute)
-	waitForAutomaticDeletion(t, c, tag, created.SessionID, 3*time.Minute)
+	waitForExpectedMessage(t, c, created.SessionID, expected, 4*time.Minute)
+	waitForSessionStatus(t, c, tag, created.SessionID, 2*time.Minute, "active")
+	assertSessionPresentFor(t, c, tag, created.SessionID, 30*time.Second)
+	waitForAutomaticDeletion(t, c, tag, created.SessionID, 4*time.Minute)
 	cleaned = true
+}
+
+func assertSessionPresentFor(t *testing.T, c *apitest.Client, tag, sessionID string, duration time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(duration)
+	for time.Now().Before(deadline) {
+		var out struct {
+			Sessions []searchSession `json:"sessions"`
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+		err := c.Do(ctx, http.MethodGet, "/search?scope=user&tag.e2e_run="+url.QueryEscape(tag), nil, &out, http.StatusOK)
+		cancel()
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, session := range out.Sessions {
+			found = found || session.SessionID == sessionID
+		}
+		if !found {
+			t.Fatalf("oneshot session %s was deleted less than %s after becoming active", sessionID, duration)
+		}
+		time.Sleep(5 * time.Second)
+	}
 }
 
 func waitForExpectedMessage(t *testing.T, c *apitest.Client, sessionID, expected string, timeout time.Duration) {

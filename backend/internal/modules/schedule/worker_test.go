@@ -12,18 +12,21 @@ import (
 
 // mockProxySessionManager implements portrepos.SessionManager for testing
 type mockProxySessionManager struct {
-	sessions  map[string]*mockProxySession
-	createErr error
+	sessions      map[string]*mockProxySession
+	createErr     error
+	createStatus  string
+	statusMessage string
 }
 
 type mockProxySession struct {
-	id        string
-	userID    string
-	status    string
-	addr      string
-	tags      map[string]string
-	startedAt time.Time
-	updatedAt time.Time
+	id            string
+	userID        string
+	status        string
+	statusMessage string
+	addr          string
+	tags          map[string]string
+	startedAt     time.Time
+	updatedAt     time.Time
 }
 
 func (s *mockProxySession) ID() string                    { return s.id }
@@ -31,6 +34,7 @@ func (s *mockProxySession) Addr() string                  { return s.addr }
 func (s *mockProxySession) UserID() string                { return s.userID }
 func (s *mockProxySession) Tags() map[string]string       { return s.tags }
 func (s *mockProxySession) Status() string                { return s.status }
+func (s *mockProxySession) StatusMessage() string         { return s.statusMessage }
 func (s *mockProxySession) StartedAt() time.Time          { return s.startedAt }
 func (s *mockProxySession) UpdatedAt() time.Time          { return s.updatedAt }
 func (s *mockProxySession) LastMessageAt() time.Time      { return s.startedAt }
@@ -48,17 +52,52 @@ func (m *mockProxySessionManager) CreateSession(ctx context.Context, id string, 
 		return nil, m.createErr
 	}
 	now := time.Now()
+	status := m.createStatus
+	if status == "" {
+		status = "active"
+	}
 	session := &mockProxySession{
-		id:        id,
-		userID:    req.UserID,
-		status:    "active",
-		addr:      "localhost:9000",
-		tags:      req.Tags,
-		startedAt: now,
-		updatedAt: now,
+		id:            id,
+		userID:        req.UserID,
+		status:        status,
+		statusMessage: m.statusMessage,
+		addr:          "localhost:9000",
+		tags:          req.Tags,
+		startedAt:     now,
+		updatedAt:     now,
 	}
 	m.sessions[id] = session
 	return session, nil
+}
+
+func TestWorkerRecordsRuntimeFailureAfterSessionAdmission(t *testing.T) {
+	manager := NewKubernetesManager(fake.NewSimpleClientset(), "default")
+	sessionManager := newMockProxySessionManager()
+	sessionManager.createStatus = entities.SessionStatusError
+	sessionManager.statusMessage = "agentapi not ready: dial unix /tmp/ccplant/agent.sock: no such file or directory"
+	now := time.Now()
+	record := &Schedule{
+		ID: "runtime-failure", Name: "runtime failure", UserID: "user", Status: ScheduleStatusActive,
+		ScheduledAt: &now, NextExecutionAt: &now,
+	}
+	if err := manager.Create(context.Background(), record); err != nil {
+		t.Fatal(err)
+	}
+	worker := NewWorker(manager, sessionManager, WorkerConfig{Enabled: true}, nil).
+		WithRuntimeReadiness(time.Second, time.Millisecond)
+	if processed, err := worker.ProcessDueSchedules(context.Background()); err != nil || processed != 1 {
+		t.Fatalf("processed=%d err=%v", processed, err)
+	}
+	updated, err := manager.Get(context.Background(), record.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.Status != ScheduleStatusCompleted || updated.LastExecution == nil || updated.LastExecution.Status != "failed" {
+		t.Fatalf("schedule=%#v", updated)
+	}
+	if updated.LastExecution.Error != sessionManager.statusMessage {
+		t.Fatalf("error=%q", updated.LastExecution.Error)
+	}
 }
 
 func TestWorkerBuildLaunchRequestDelegatesReuseToStart(t *testing.T) {

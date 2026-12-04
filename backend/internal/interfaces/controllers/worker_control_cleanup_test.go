@@ -13,8 +13,32 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/interfaces/controllers"
+	"github.com/takutakahashi/agentapi-proxy/internal/modules/sessionttl"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 )
+
+type cleanupTTLRepository struct {
+	due         []sessionttl.Deletion
+	deleted     []string
+	rescheduled []sessionttl.Deletion
+}
+
+func (r *cleanupTTLRepository) Schedule(context.Context, string, time.Time, time.Duration) error {
+	return nil
+}
+func (r *cleanupTTLRepository) Reschedule(_ context.Context, deletion sessionttl.Deletion, deleteAt time.Time, phase string) error {
+	deletion.DeleteAt, deletion.Phase = deleteAt, phase
+	r.rescheduled = append(r.rescheduled, deletion)
+	r.due = []sessionttl.Deletion{deletion}
+	return nil
+}
+func (r *cleanupTTLRepository) ListDue(context.Context, time.Time) ([]sessionttl.Deletion, error) {
+	return append([]sessionttl.Deletion(nil), r.due...), nil
+}
+func (r *cleanupTTLRepository) Delete(_ context.Context, deletion sessionttl.Deletion) error {
+	r.deleted = append(r.deleted, deletion.SessionID)
+	return nil
+}
 
 type cleanupRouteRepository struct {
 	route      *portrepos.SessionRoute
@@ -42,14 +66,15 @@ func (r *cleanupRouteRepository) Delete(_ context.Context, id string) error {
 func TestWorkerSessionListCopiesRequestTTLForCleanup(t *testing.T) {
 	manager := &fakeSessionManager{sessions: map[string]*fakeSession{
 		"oneshot": {
-			id:        "oneshot",
-			userID:    "alice",
-			scope:     entities.ScopeUser,
-			tags:      map[string]string{"schedule_id": "schedule-1"},
-			status:    "active",
-			startedAt: time.Now(),
-			updatedAt: time.Now(),
-			request:   &entities.RunServerRequest{SessionTTL: "1m"},
+			id:            "oneshot",
+			userID:        "alice",
+			scope:         entities.ScopeUser,
+			tags:          map[string]string{"schedule_id": "schedule-1"},
+			status:        "active",
+			statusMessage: "agent socket not found: agent.sock",
+			startedAt:     time.Now(),
+			updatedAt:     time.Now(),
+			request:       &entities.RunServerRequest{SessionTTL: "1m"},
 		},
 	}}
 	controller := controllers.NewWorkerControlController(manager, "secret", "execution-secret", nil, nil)
@@ -60,11 +85,13 @@ func TestWorkerSessionListCopiesRequestTTLForCleanup(t *testing.T) {
 	require.NoError(t, controller.ListSessions(echo.New().NewContext(req, rec)))
 	require.Equal(t, http.StatusOK, rec.Code)
 	var sessions []struct {
-		Tags map[string]string `json:"tags"`
+		Tags          map[string]string `json:"tags"`
+		StatusMessage string            `json:"status_message"`
 	}
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &sessions))
 	require.Len(t, sessions, 1)
 	require.Equal(t, "1m", sessions[0].Tags["session_ttl"])
+	require.Equal(t, "agent socket not found: agent.sock", sessions[0].StatusMessage)
 }
 
 func TestWorkerDeleteSessionRemovesPoolRouteAfterRuntime(t *testing.T) {
@@ -91,6 +118,111 @@ func TestWorkerDeleteSessionRemovesPoolRouteAfterRuntime(t *testing.T) {
 	require.Equal(t, []string{"runtime-session"}, manager.deletedIDs)
 	require.Equal(t, []string{"public-session"}, cleanedAllocations)
 	require.Equal(t, []string{"public-session"}, routes.deletedIDs)
+}
+
+func TestExecuteSessionTTLDeletionsAcknowledgesSuccessfulDeletion(t *testing.T) {
+	manager := &fakeSessionManager{sessions: map[string]*fakeSession{}}
+	repo := &cleanupTTLRepository{due: []sessionttl.Deletion{{SessionID: "expired", DeleteAt: time.Now().Add(-time.Minute), Version: 1}}}
+	controller := controllers.NewWorkerControlController(manager, "secret", "execution-secret", nil, nil).
+		WithSessionTTLDeletionRepository(repo)
+	req := httptest.NewRequest(http.MethodPost, "/internal/worker/session-ttl-deletions/execute", nil)
+	req.Header.Set(echo.HeaderAuthorization, "Bearer secret")
+	rec := httptest.NewRecorder()
+
+	require.NoError(t, controller.ExecuteSessionTTLDeletions(echo.New().NewContext(req, rec)))
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, []string{"expired"}, manager.deletedIDs)
+	require.Equal(t, []string{"expired"}, repo.deleted)
+}
+
+func TestExecuteSessionTTLDeletionsStartsTTLAfterActiveAndRestartsItAfterRunning(t *testing.T) {
+	manager := &fakeSessionManager{sessions: map[string]*fakeSession{
+		"expired": {id: "expired", status: "running"},
+	}}
+	repo := &cleanupTTLRepository{due: []sessionttl.Deletion{{SessionID: "expired", DeleteAt: time.Now().Add(-time.Minute), TTL: time.Minute, Version: 1}}}
+	controller := controllers.NewWorkerControlController(manager, "secret", "execution-secret", nil, nil).
+		WithSessionTTLDeletionRepository(repo)
+	execute := func() map[string]int {
+		req := httptest.NewRequest(http.MethodPost, "/internal/worker/session-ttl-deletions/execute", nil)
+		req.Header.Set(echo.HeaderAuthorization, "Bearer secret")
+		rec := httptest.NewRecorder()
+		require.NoError(t, controller.ExecuteSessionTTLDeletions(echo.New().NewContext(req, rec)))
+		require.Equal(t, http.StatusOK, rec.Code)
+		var result map[string]int
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &result))
+		return result
+	}
+
+	require.Equal(t, 1, execute()["deferred"])
+	require.Empty(t, manager.deletedIDs)
+	require.Empty(t, repo.deleted, "deferred reservation must remain queued")
+	require.Empty(t, repo.rescheduled, "an active deadline must not start while running")
+
+	manager.sessions["expired"].status = "active"
+	result := execute()
+	require.Equal(t, 1, result["deferred"])
+	require.Len(t, repo.rescheduled, 1)
+	require.Equal(t, sessionttl.PhaseScheduled, repo.rescheduled[0].Phase)
+	require.WithinDuration(t, time.Now().Add(time.Minute), repo.rescheduled[0].DeleteAt, time.Second)
+	require.Empty(t, manager.deletedIDs)
+
+	manager.sessions["expired"].status = "running"
+	require.Equal(t, 1, execute()["deferred"])
+	require.Len(t, repo.rescheduled, 2)
+	require.Empty(t, repo.rescheduled[1].Phase, "running at the deadline must return to active-waiting")
+	require.Empty(t, manager.deletedIDs)
+
+	manager.sessions["expired"].status = "active"
+	require.Equal(t, 1, execute()["deferred"])
+	require.Len(t, repo.rescheduled, 3)
+	require.Equal(t, sessionttl.PhaseScheduled, repo.rescheduled[2].Phase)
+	require.WithinDuration(t, time.Now().Add(time.Minute), repo.rescheduled[2].DeleteAt, time.Second)
+
+	result = execute()
+	require.Equal(t, 1, result["succeeded"])
+	require.Equal(t, []string{"expired"}, manager.deletedIDs)
+	require.Equal(t, []string{"expired"}, repo.deleted)
+}
+
+func TestExecuteSessionTTLDeletionsUsesPublicRouteStatus(t *testing.T) {
+	manager := &fakeSessionManager{sessions: map[string]*fakeSession{
+		"runtime": {id: "runtime", status: "active"},
+	}}
+	routes := &cleanupRouteRepository{route: &portrepos.SessionRoute{
+		SessionID: "public", RemoteSessionID: "runtime", Status: "running",
+		Tags: map[string]string{"session_ttl": "1m"},
+	}}
+	// TTL=0 represents a v1 record created by the previous release. The route
+	// metadata must migrate it safely when it is first rescheduled.
+	repo := &cleanupTTLRepository{due: []sessionttl.Deletion{{SessionID: "public", DeleteAt: time.Now().Add(-time.Minute), Phase: sessionttl.PhaseScheduled, Version: 1}}}
+	controller := controllers.NewWorkerControlController(manager, "secret", "execution-secret", nil, routes).
+		WithSessionTTLDeletionRepository(repo)
+	req := httptest.NewRequest(http.MethodPost, "/internal/worker/session-ttl-deletions/execute", nil)
+	req.Header.Set(echo.HeaderAuthorization, "Bearer secret")
+	rec := httptest.NewRecorder()
+
+	require.NoError(t, controller.ExecuteSessionTTLDeletions(echo.New().NewContext(req, rec)))
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Empty(t, manager.deletedIDs)
+	require.Empty(t, repo.deleted)
+	require.Len(t, repo.rescheduled, 1)
+	require.Empty(t, repo.rescheduled[0].Phase)
+	require.Equal(t, time.Minute, repo.rescheduled[0].TTL)
+}
+
+func TestExecuteSessionTTLDeletionsKeepsFailedDeletion(t *testing.T) {
+	routes := &cleanupRouteRepository{route: &portrepos.SessionRoute{SessionID: "expired", ManagerID: "manager", Status: "active"}}
+	repo := &cleanupTTLRepository{due: []sessionttl.Deletion{{SessionID: "expired", DeleteAt: time.Now().Add(-time.Minute), TTL: time.Minute, Phase: sessionttl.PhaseScheduled, Version: 1}}}
+	controller := controllers.NewWorkerControlController(&fakeSessionManager{sessions: map[string]*fakeSession{}}, "secret", "execution-secret", nil, routes).
+		WithSessionDeleter(func(c echo.Context) error { return c.NoContent(http.StatusBadGateway) }).
+		WithSessionTTLDeletionRepository(repo)
+	req := httptest.NewRequest(http.MethodPost, "/internal/worker/session-ttl-deletions/execute", nil)
+	req.Header.Set(echo.HeaderAuthorization, "Bearer secret")
+	rec := httptest.NewRecorder()
+
+	require.NoError(t, controller.ExecuteSessionTTLDeletions(echo.New().NewContext(req, rec)))
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Empty(t, repo.deleted, "failed session deletion must remain queued")
 }
 
 func TestWorkerDeleteSessionKeepsPoolRouteWhenAllocationCleanupFails(t *testing.T) {

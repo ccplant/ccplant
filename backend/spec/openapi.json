@@ -4049,7 +4049,7 @@
     "/slackbots/{id}/simulate": {
       "post": {
         "summary": "Simulate a SlackBot event",
-        "description": "Evaluates filters, templates, tags, environment, and session launch settings without contacting Slack, creating or stopping a session, or posting a message.",
+        "description": "Evaluates filters, templates, tags, environment, and session launch settings without contacting Slack. The request is side-effect-free by default; dry_run=false creates or reuses a real session while Slack APIs remain disabled.",
         "operationId": "simulateSlackBot",
         "tags": [
           "SlackBots"
@@ -4077,7 +4077,7 @@
         },
         "responses": {
           "200": {
-            "description": "Side-effect-free simulation result",
+            "description": "Simulation result. Side-effect-free unless dry_run=false requests real session creation or reuse.",
             "content": {
               "application/json": {
                 "schema": {
@@ -8642,7 +8642,7 @@
           },
           "session_ttl": {
             "type": "string",
-            "description": "Duration after processing ends before this session is automatically deleted. Running or starting sessions are never deleted by TTL. The clock restarts after each completed turn. Accepted format: Go duration string (e.g. '48h', '168h', '7d' is not valid — use hours). Empty string uses a one-minute TTL for oneshot sessions and the global cleanup worker TTL for other Slackbot sessions; other sessions without this field are not auto-deleted.",
+            "description": "Duration after session startup before this session is automatically deleted. The deletion time is reserved when the session starts. Accepted format: Go duration string (e.g. '48h', '168h', '7d' is not valid — use hours). Empty string uses a one-minute TTL for oneshot sessions and the global cleanup worker TTL for other Slackbot sessions; other sessions without this field are not auto-deleted.",
             "example": "48h"
           },
           "unsynced_file_paths": {
@@ -9756,7 +9756,7 @@
               },
               "session_ttl": {
                 "type": "string",
-                "description": "Duration after processing ends before the session is automatically deleted, in Go duration format.",
+                "description": "Duration after session startup before the session is automatically deleted, in Go duration format.",
                 "example": "48h"
               },
               "auth_proxy": {
@@ -11406,6 +11406,11 @@
           "description": "Whether to process messages posted by other bots. Defaults to false to prevent recursive session creation.",
           "default": false
         },
+        "personal_features_enabled": {
+          "type": "boolean",
+          "description": "Enable owner-bound personal features. Requires the owner to verify their Slack identity by DM.",
+          "default": false
+        },
         "bot_token": {
           "type": "string",
           "description": "Slack bot token (xoxb-...). Write-only: stored securely in the bot's Kubernetes Secret, never returned in API responses.",
@@ -11475,6 +11480,10 @@
           "description": "Whether to process messages posted by other bots. Defaults to false to prevent recursive session creation.",
           "default": false
         },
+        "personal_features_enabled": {
+          "type": "boolean",
+          "description": "Enable owner-bound personal features after DM verification."
+        },
         "bot_token": {
           "type": "string",
           "description": "Slack bot token (xoxb-...). Write-only: stored securely in the bot's Kubernetes Secret, never returned in API responses.",
@@ -11497,6 +11506,11 @@
           "type": "boolean",
           "default": true,
           "description": "When false, creates or reuses a real session through the production /start API. Slack APIs are never called."
+        },
+        "assume_active": {
+          "type": "boolean",
+          "default": false,
+          "description": "Evaluate a paused bot as active for this simulation only. The stored status remains paused and no Socket Mode worker is started, enabling a fully offline test."
         },
         "type": {
           "type": "string",
@@ -11678,6 +11692,10 @@
           "type": "boolean",
           "description": "Whether the bot processes messages posted by other bots. Defaults to false."
         },
+        "personal_features_enabled": {
+          "type": "boolean",
+          "description": "Whether owner-bound personal features are enabled for this bot."
+        },
         "created_at": {
           "type": "string",
           "format": "date-time"
@@ -11842,7 +11860,7 @@
         },
         "session_ttl": {
           "type": "string",
-          "description": "Default TTL after processing ends for sessions created with this profile. Running or starting sessions are never deleted by TTL. Overrides the global cleanup worker TTL. Accepted format: Go duration string (e.g. '48h', '168h'). Can be overridden per-session via params.session_ttl.",
+          "description": "Default TTL after session startup for sessions created with this profile. The deletion time is reserved when the session starts. Overrides the global cleanup worker TTL. Accepted format: Go duration string (e.g. '48h', '168h'). Can be overridden per-session via params.session_ttl.",
           "example": "72h"
         },
         "unsynced_file_paths": {

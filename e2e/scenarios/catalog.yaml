@@ -38,7 +38,7 @@ scenarios:
     kind: go-test
     package: ./scenarios/api
     test: TestAuthAttemptStateMachine
-    timeout: 6m
+    timeout: 8m
     capabilities: [external-session-manager]
     parameters:
       manager_id: ""
@@ -68,15 +68,26 @@ scenarios:
     timeout: 1m
   - id: api.session.oneshot-lifecycle
     category: session
-    description: Fly poolのoneshotセッションが応答後に自動削除される
+    description: Fly poolのoneshotがTTLを超えてrunningでも保持され、active復帰後のTTLで自動削除される
     kind: go-test
     package: ./scenarios/api
     test: TestOneshotLifecycle
-    timeout: 6m
+    timeout: 8m
     capabilities: [external-session-manager, billable-agent]
     parameters:
       live_session: true
       pool: fly-dev
+  - id: api.session.ttl-deletion
+    category: session
+    description: active観測後にTTL削除期限が開始される
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSessionTTLDeletion
+    timeout: 6m
+    capabilities: [kubernetes-session-manager]
+    parameters:
+      live_session: true
+      pool: ""
   - id: api.session.allocation-request-state-machine
     category: session
     description: Kubernetes-backed session allocation要求が競合claimを排他し不正な完了遷移を拒否する
@@ -385,7 +396,7 @@ scenarios:
     timeout: 2m
   - id: api.integration.resource-transfer-state-machine
     category: integration
-    description: webhookとprofileの移管で未認可team拒否、dry-run無変更、認可teamへの原子的commit、write-only secret非公開を検証する
+    description: webhookとprofileの移管で未認可team拒否、dry-run無変更、個人secret参照の解除、認可teamへの原子的commit、write-only secret非公開を検証する
     kind: go-test
     package: ./scenarios/api
     test: TestResourceTransferStateMachine
@@ -470,6 +481,17 @@ scenarios:
     parameters:
       live_session: true
       pool: ""
+  - id: api.integration.scheduled-session-runtime-failure
+    category: integration
+    description: schedule成功をruntime readiness後に確定し、agent.sock作成前の失敗だけ明示retryできることを検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestScheduledSessionRuntimeFailure
+    timeout: 12m
+    capabilities: [external-session-manager]
+    parameters:
+      live_session: true
+      pool: ""
   - id: api.integration.invalid-schedule
     category: integration
     description: 不正なcron式のスケジュールを拒否する
@@ -524,10 +546,29 @@ scenarios:
     timeout: 30s
   - id: api.integration.slackbot-state-machine
     category: integration
-    description: paused SlackBotがevent side effectを持たず、resume時のみadmitし、再pause/deletion後に復活しないことを検証する
+    description: productionのmention ingress、pause/resume、deletionを通じてSlackBot event admissionとside effectを検証する
     kind: go-test
     package: ./scenarios/api
     test: TestSlackBotStateMachine
+    timeout: 2m
+  - id: api.integration.slackbot-offline-delivery
+    category: integration
+    description: Slackを使わないsynthetic eventでprofile指定poolに実sessionを作成し、同一threadの次イベントが同じsessionを再利用する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSlackBotOfflineDelivery
+    timeout: 8m
+    capabilities: [external-session-manager, billable-agent]
+    parameters:
+      live_session: true
+      pool: ""
+      agent_type: pi
+  - id: api.integration.slackbot-identity-policy
+    category: integration
+    description: 通常BotはDM確認なしで動作し、個人用Bot機能はDM確認前に有効化できない
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSlackBotPersonalFeaturesOptIn
     timeout: 2m
   - id: api.integration.slackbot-shared-routing-validation
     category: integration
@@ -536,6 +577,13 @@ scenarios:
     package: ./scenarios/api
     test: TestSlackBotSharedRoutingValidation
     timeout: 2m
+  - id: api.integration.slack-worker-authorization
+    category: integration
+    description: Slack worker tokenを通常worker・userから分離し、不正identity更新の原子拒否とchallenge秘匿を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSlackWorkerAuthorizationBoundary
+    timeout: 1m
   - id: api.integration.notification-state-machine
     category: integration
     description: 通知の失敗がdelivered/clickedと排他的に記録され、retryが別attemptになることを検証する

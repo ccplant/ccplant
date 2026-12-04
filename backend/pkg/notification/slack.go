@@ -23,6 +23,14 @@ func NewSlackService() (*SlackService, error) {
 	}, nil
 }
 
+func (s *SlackService) WorkspaceID() (string, error) {
+	response, err := s.client.AuthTest()
+	if err != nil {
+		return "", fmt.Errorf("slack auth test failed: %w", err)
+	}
+	return response.TeamID, nil
+}
+
 // SendDM sends a DM to the specified Slack user ID
 // initialMessage is an optional initial message to display as a linked quote
 func (s *SlackService) SendDM(slackUserID, title, body, url, initialMessage string) error {

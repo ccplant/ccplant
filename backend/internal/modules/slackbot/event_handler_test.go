@@ -116,13 +116,6 @@ func (m *mockSessionManager) sentCount() int {
 	return len(m.sentMessages)
 }
 
-// getSentMessage returns the sent message at index i (thread-safe).
-func (m *mockSessionManager) getSentMessage(i int) string {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.sentMessages[i]
-}
-
 func (m *mockSessionManager) GetMessages(_ context.Context, _ string) ([]portrepos.Message, error) {
 	return nil, nil
 }
@@ -998,6 +991,8 @@ func TestProcessEvent_ReuseSession_RoutesToExistingSession(t *testing.T) {
 	assert.Equal(t, map[string]string{
 		"slackbot_id": botID, "slack_channel": channelID,
 		"slack_thread_ts": threadTS, "triggered_user_id": "",
+		"slack_workspace_id": "T1", "slack_member_id": "U1",
+		"slack_delivery_transport": "worker-rpc-v1",
 	}, created.reuseMatchTags)
 	assert.Equal(t, 0, sessionMgr.sentCount(), "worker must not use the legacy message API")
 }
@@ -2044,7 +2039,7 @@ func TestProcessEvent_NoConfiguredRepo_FallsBackToMessageDetection(t *testing.T)
 	assert.Equal(t, "myorg/detected-repo", sess.repoInfo.FullName)
 }
 
-func TestProcessEvent_ForwardsSlackCredentials(t *testing.T) {
+func TestProcessEvent_DoesNotForwardSlackCredentialsToRuntime(t *testing.T) {
 	for _, tc := range []struct {
 		name, customName, customKey, wantName, wantKey string
 	}{
@@ -2065,12 +2060,7 @@ func TestProcessEvent_ForwardsSlackCredentials(t *testing.T) {
 			payload.Event.ThreadTs = "123.456"
 			require.NoError(t, handler.ProcessEvent(context.Background(), bot.ID(), payload))
 			require.Eventually(t, func() bool { return manager.createdCount() == 1 }, 2*time.Second, 10*time.Millisecond)
-			params := manager.getCreatedSession(0).slackParams
-			require.NotNil(t, params)
-			assert.Equal(t, "channel", params.Channel)
-			assert.Equal(t, "123.456", params.ThreadTS)
-			assert.Equal(t, tc.wantName, params.BotTokenSecretName)
-			assert.Equal(t, tc.wantKey, params.BotTokenSecretKey)
+			assert.Nil(t, manager.getCreatedSession(0).slackParams)
 		})
 	}
 }

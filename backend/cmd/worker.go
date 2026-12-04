@@ -16,8 +16,9 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/controlapi"
 	"github.com/takutakahashi/agentapi-proxy/internal/modules/schedule"
 	"github.com/takutakahashi/agentapi-proxy/internal/modules/slackbot"
+	sessionuc "github.com/takutakahashi/agentapi-proxy/internal/usecases/session"
 	"github.com/takutakahashi/agentapi-proxy/pkg/config"
-	slackbotcleanup "github.com/takutakahashi/agentapi-proxy/pkg/slackbot_cleanup"
+	"github.com/takutakahashi/agentapi-proxy/pkg/sessionttlworker"
 	"github.com/takutakahashi/agentapi-proxy/pkg/telemetry"
 	"k8s.io/client-go/kubernetes/fake"
 )
@@ -60,13 +61,11 @@ func runWorkers(_ *cobra.Command, _ []string) error {
 	if controlURL == "" || cfg.Worker.ControlAPIToken == "" {
 		return errors.New("worker control API URL and worker control token are required")
 	}
+	cfg.Worker.ControlAPIURL = controlURL
 	if cfg.Worker.SessionAPIURL == "" {
 		cfg.Worker.SessionAPIURL = controlURL
 	}
 	runtimeNamespace := resolveKubernetesNamespace(cfg.ScheduleWorker.Namespace, cfg.KubernetesSession.Namespace)
-	if err := configureWorkerSlackCredential(cfg); err != nil {
-		return err
-	}
 	remote := controlapi.NewSessionManager(controlURL, cfg.Worker.ControlAPIToken).
 		WithExecutionTokenSigningKey(cfg.Worker.ExecutionTokenSigningKey).
 		WithSessionAPIURL(cfg.Worker.SessionAPIURL)
@@ -78,6 +77,13 @@ func runWorkers(_ *cobra.Command, _ []string) error {
 		return fmt.Errorf("worker control API startup check failed: %w", err)
 	}
 	leaseClient := remote
+	var slackManager *slackbot.SlackSocketManager
+	if cfg.Worker.SlackAPIToken != "" {
+		slackManager, err = newIntegratedSlackManager(cfg, runtimeNamespace)
+		if err != nil {
+			return err
+		}
+	}
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
@@ -85,7 +91,14 @@ func runWorkers(_ *cobra.Command, _ []string) error {
 	var mu sync.Mutex
 	var workers sync.WaitGroup
 	var scheduleWorker *remoteScheduleWorker
-	var cleanupWorker *slackbotcleanup.LeaderCleanupWorker
+	var ttlWorker *sessionttlworker.LeaderWorker
+	if slackManager != nil {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			slackManager.Run(ctx)
+		}()
+	}
 	if cfg.ScheduleWorker.Enabled {
 		scheduleWorker = newRemoteScheduleWorker(cfg, remote, leaseClient, runtimeNamespace)
 		workers.Add(1)
@@ -94,19 +107,11 @@ func runWorkers(_ *cobra.Command, _ []string) error {
 			scheduleWorker.Run(ctx)
 		}()
 	}
-	if cfg.SlackbotCleanupWorker.Enabled {
-		cleanupWorker = newRemoteCleanupWorker(cfg, remote, leaseClient, runtimeNamespace)
-		workers.Add(1)
-		go func() {
-			defer workers.Done()
-			cleanupWorker.Run(ctx)
-		}()
-	}
-	socketManager := newRemoteSlackSocketManager(cfg, runtimeNamespace, remote, slackRepo, leaseClient)
+	ttlWorker = newRemoteSessionTTLWorker(cfg, remote, leaseClient, runtimeNamespace)
 	workers.Add(1)
 	go func() {
 		defer workers.Done()
-		socketManager.Run(ctx)
+		ttlWorker.Run(ctx)
 	}()
 	var runErr error
 	select {
@@ -119,11 +124,26 @@ func runWorkers(_ *cobra.Command, _ []string) error {
 	if scheduleWorker != nil {
 		scheduleWorker.Stop()
 	}
-	if cleanupWorker != nil {
-		cleanupWorker.Stop()
-	}
+	ttlWorker.Stop()
 	workers.Wait()
 	return runErr
+}
+
+func newIntegratedSlackManager(cfg *config.Config, runtimeNamespace string) (*slackbot.SlackSocketManager, error) {
+	if err := configureWorkerSlackCredential(cfg); err != nil {
+		return nil, err
+	}
+	slackRemote := controlapi.NewSessionManager(cfg.Worker.ControlAPIURL, cfg.Worker.SlackAPIToken).
+		WithControlPath("/internal/slack-worker").
+		WithExecutionTokenSigningKey(cfg.Worker.ExecutionTokenSigningKey).
+		WithSessionAPIURL(cfg.Worker.SessionAPIURL)
+	slackRepo := controlapi.NewSlackBotRepository(slackRemote)
+	startupCtx, startupCancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer startupCancel()
+	if _, err := slackRepo.ListAll(startupCtx); err != nil {
+		return nil, fmt.Errorf("Slack worker API startup check failed: %w", err)
+	}
+	return newRemoteSlackSocketManager(cfg, runtimeNamespace, slackRemote, slackRepo, slackRemote), nil
 }
 
 func monitorWorkerControlAPI(ctx context.Context, repo *controlapi.SlackBotRepository, interval time.Duration, maxTransientFailures int) <-chan error {
@@ -183,6 +203,7 @@ func newRemoteSlackSocketManager(cfg *config.Config, runtimeNamespace string, re
 	resolver := slackbot.NewSlackChannelResolver(fake.NewSimpleClientset(), "worker").WithoutPersistentCache()
 	eventClient := &workerSlackEventClient{SlackChannelResolver: resolver, repo: repo, defaultAppToken: cfg.Slack.AppToken, defaultBotToken: cfg.Slack.BotToken}
 	handler := slackbot.NewSlackBotEventHandler(repo, remote, cfg.KubernetesSession.SlackBotTokenSecretName, cfg.KubernetesSession.SlackBotTokenSecretKey, eventClient, cfg.Webhook.BaseURL, cfg.Slack.DryRun, nil)
+	handler.WithSessionRelay(slackbot.NewWorkerRelay(cfg.Worker.ControlAPIURL, cfg.Worker.SlackAPIToken, eventClient))
 	appSecret := cfg.Slack.AppTokenSecretName
 	if appSecret == "" {
 		appSecret = cfg.KubernetesSession.SlackBotTokenSecretName
@@ -242,10 +263,12 @@ func (c *workerSlackEventClient) GetSettingsSecretValue(ctx context.Context, _ s
 }
 
 type remoteScheduleWorker struct {
-	client        *controlapi.SessionManager
-	sessionAPIURL string
-	elector       *schedule.LeaderElector
-	interval      time.Duration
+	client         *controlapi.SessionManager
+	sessionAPIURL  string
+	elector        *schedule.LeaderElector
+	interval       time.Duration
+	runtimeTimeout time.Duration
+	runtimePoll    time.Duration
 }
 
 func newRemoteScheduleWorker(cfg *config.Config, remote *controlapi.SessionManager, leaseClient schedule.LeaseClient, namespace string) *remoteScheduleWorker {
@@ -254,7 +277,12 @@ func newRemoteScheduleWorker(cfg *config.Config, remote *controlapi.SessionManag
 		interval = 30 * time.Second
 	}
 	election := workerElection(cfg.ScheduleWorker.LeaseDuration, cfg.ScheduleWorker.RenewDeadline, cfg.ScheduleWorker.RetryPeriod, schedule.ScheduleWorkerLeaseName, namespace)
-	return &remoteScheduleWorker{client: remote, sessionAPIURL: cfg.Worker.SessionAPIURL, elector: schedule.NewLeaderElector(leaseClient, election), interval: interval}
+	return &remoteScheduleWorker{
+		client: remote, sessionAPIURL: cfg.Worker.SessionAPIURL,
+		elector: schedule.NewLeaderElector(leaseClient, election), interval: interval,
+		runtimeTimeout: sessionuc.DefaultRuntimeReadinessTimeout,
+		runtimePoll:    sessionuc.DefaultRuntimePollInterval,
+	}
 }
 
 func (w *remoteScheduleWorker) Run(ctx context.Context) {
@@ -306,6 +334,7 @@ func (w *remoteScheduleWorker) processOnce(ctx context.Context) {
 func (w *remoteScheduleWorker) processJob(ctx context.Context, job controlapi.ScheduleJob) {
 	var sessionID string
 	var sessionReused bool
+	var retryable bool
 	var createErr error
 	for attempt := 1; attempt <= 3; attempt++ {
 		sessionID, sessionReused, createErr = w.client.StartScheduledSession(ctx, w.sessionAPIURL, job)
@@ -320,11 +349,21 @@ func (w *remoteScheduleWorker) processJob(ctx context.Context, job controlapi.Sc
 			}
 		}
 	}
+	if createErr == nil {
+		readiness, waitErr := sessionuc.WaitForRuntimeReadiness(ctx, sessionID, w.runtimeTimeout, w.runtimePoll, w.client.GetSessionContext)
+		switch {
+		case waitErr != nil:
+			createErr = waitErr
+		case !readiness.Ready:
+			createErr = errors.New(readiness.Message)
+			retryable = true
+		}
+	}
 	status, message := "success", ""
 	if createErr != nil {
 		status, message = "failed", createErr.Error()
 	}
-	if err := w.client.FinalizeSchedule(ctx, job, status, sessionID, message, sessionReused); err != nil {
+	if err := w.client.FinalizeSchedule(ctx, job, status, sessionID, message, sessionReused, retryable); err != nil {
 		log.Printf("[SCHEDULE_WORKER] Finalize failed for %s: %v", job.ScheduleID, err)
 		return
 	}
@@ -333,12 +372,10 @@ func (w *remoteScheduleWorker) processJob(ctx context.Context, job controlapi.Sc
 
 func (w *remoteScheduleWorker) Stop() {}
 
-func newRemoteCleanupWorker(cfg *config.Config, remote *controlapi.SessionManager, leaseClient schedule.LeaseClient, namespace string) *slackbotcleanup.LeaderCleanupWorker {
-	check, _ := time.ParseDuration(cfg.SlackbotCleanupWorker.CheckInterval)
-	ttl, _ := time.ParseDuration(cfg.SlackbotCleanupWorker.SessionTTL)
-	ttlCheck, _ := time.ParseDuration(cfg.SlackbotCleanupWorker.SessionTTLCheckInterval)
-	election := workerElection(cfg.SlackbotCleanupWorker.LeaseDuration, cfg.SlackbotCleanupWorker.RenewDeadline, cfg.SlackbotCleanupWorker.RetryPeriod, schedule.SlackbotCleanupWorkerLeaseName, namespace)
-	return slackbotcleanup.NewLeaderCleanupWorker(remote, leaseClient, slackbotcleanup.CleanupWorkerConfig{CheckInterval: check, SessionTTL: ttl, SessionTTLCheckInterval: ttlCheck, Enabled: true, DryRun: cfg.SlackbotCleanupWorker.DryRun}, election)
+func newRemoteSessionTTLWorker(cfg *config.Config, remote *controlapi.SessionManager, leaseClient schedule.LeaseClient, namespace string) *sessionttlworker.LeaderWorker {
+	triggerInterval, _ := time.ParseDuration(cfg.SessionTTLWorker.TriggerInterval)
+	election := workerElection(cfg.SessionTTLWorker.LeaseDuration, cfg.SessionTTLWorker.RenewDeadline, cfg.SessionTTLWorker.RetryPeriod, schedule.SessionTTLWorkerLeaseName, namespace)
+	return sessionttlworker.NewLeaderWorker(remote, leaseClient, sessionttlworker.Config{TriggerInterval: triggerInterval, DryRun: cfg.SessionTTLWorker.DryRun}, election)
 }
 
 func workerElection(lease, renew, retry, name, namespace string) schedule.LeaderElectionConfig {

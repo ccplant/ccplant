@@ -2,6 +2,7 @@ package slackbot
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -9,10 +10,41 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 )
 
+type simulationSettingsRepo struct{ settings *entities.Settings }
+
+func (r *simulationSettingsRepo) Save(_ context.Context, settings *entities.Settings) error {
+	r.settings = settings
+	return nil
+}
+func (r *simulationSettingsRepo) FindByName(_ context.Context, name string) (*entities.Settings, error) {
+	if r.settings == nil || r.settings.Name() != name {
+		return nil, errors.New("not found")
+	}
+	return r.settings, nil
+}
+func (*simulationSettingsRepo) Delete(context.Context, string) error { return nil }
+func (r *simulationSettingsRepo) Exists(_ context.Context, name string) (bool, error) {
+	return r.settings != nil && r.settings.Name() == name, nil
+}
+func (r *simulationSettingsRepo) List(context.Context) ([]*entities.Settings, error) {
+	if r.settings == nil {
+		return nil, nil
+	}
+	return []*entities.Settings{r.settings}, nil
+}
+
 type simulationDryRunManager struct {
 	*mockSessionManager
 	response map[string]interface{}
 	err      error
+}
+
+func newDirectSimulationBot(id, name, owner string) *entities.SlackBot {
+	bot := entities.NewSlackBot(id, name, owner)
+	// A bot-specific credential is delivered by production with the entity ID.
+	// Tests that need default/shared routing configure that explicitly instead.
+	bot.SetBotTokenSecretName("simulation-bot-token")
+	return bot
 }
 
 func (m *simulationDryRunManager) DryRunTriggerSession(context.Context, string, *entities.RunServerRequest, []byte) (map[string]interface{}, error) {
@@ -33,7 +65,7 @@ func TestSimulateSlackBotEventBuildsOfflinePlan(t *testing.T) {
 
 	repo := newMockSlackBotRepository()
 	require.NoError(t, repo.Create(t.Context(), bot))
-	result := SimulateSlackBotEvent(t.Context(), repo, nil, nil, bot, SlackBotSimulationRequest{
+	result := SimulateSlackBotEvent(t.Context(), repo, nil, nil, nil, bot, SlackBotSimulationRequest{
 		TeamID: "T1", ChannelName: "#dev-tools", ThreadMessages: []SlackMessage{{User: "U0", Text: "earlier context", Ts: "100.0"}},
 		Event: SlackEvent{Type: "app_mention", User: "U1", Channel: "C1", Text: "other/repo investigate", Ts: "100.1", ThreadTs: "100.0"},
 	})
@@ -43,6 +75,7 @@ func TestSimulateSlackBotEventBuildsOfflinePlan(t *testing.T) {
 	assert.Equal(t, "initial: other/repo investigate [U0]: earlier context", result.Plan.InitialMessage)
 	assert.Equal(t, "reuse: other/repo investigate", result.Plan.ReuseMessage)
 	assert.Equal(t, "U1", result.Plan.Tags["triggered_user_id"])
+	assert.Equal(t, "bot-1", result.Plan.Tags["slackbot_id"], "simulation must resolve the production default credential route back to the bot")
 	assert.Equal(t, "T1", result.Plan.Tags["source"])
 	assert.Equal(t, "configured/repo", result.Plan.Repository)
 	assert.Equal(t, "configured/repo", result.Plan.Tags["repository"])
@@ -51,8 +84,28 @@ func TestSimulateSlackBotEventBuildsOfflinePlan(t *testing.T) {
 	assert.Equal(t, []string{"create_or_reuse_session", "post_message_to_slack"}, result.SideEffects)
 }
 
+func TestSimulateSlackBotEventCanAssumePausedBotIsActiveWithoutPersistingStatus(t *testing.T) {
+	bot := newDirectSimulationBot("bot-1", "debug", "owner")
+	bot.SetStatus(entities.SlackBotStatusPaused)
+	repo := newMockSlackBotRepository()
+	require.NoError(t, repo.Create(t.Context(), bot))
+	req := SlackBotSimulationRequest{
+		ChannelName: "dev",
+		Event:       SlackEvent{Type: "app_mention", User: "U1", Channel: "C1", Text: "probe", Ts: "100.1"},
+	}
+
+	paused := SimulateSlackBotEvent(t.Context(), repo, nil, nil, nil, bot, req)
+	assert.Equal(t, simulationDecisionIgnore, paused.Decision)
+
+	req.AssumeActive = true
+	active := SimulateSlackBotEvent(t.Context(), repo, nil, nil, nil, bot, req)
+	assert.Equal(t, simulationDecisionCreateOrReuse, active.Decision)
+	assert.Contains(t, active.SideEffects, "create_or_reuse_session")
+	assert.Equal(t, entities.SlackBotStatusPaused, bot.Status(), "simulation must not mutate persisted status")
+}
+
 func TestSimulateSlackBotEventIncludesStartAPIDryRunResponse(t *testing.T) {
-	bot := entities.NewSlackBot("bot-1", "debug", "owner")
+	bot := newDirectSimulationBot("bot-1", "debug", "owner")
 	repo := newMockSlackBotRepository()
 	require.NoError(t, repo.Create(t.Context(), bot))
 	manager := &simulationDryRunManager{mockSessionManager: &mockSessionManager{}, response: map[string]interface{}{
@@ -60,7 +113,7 @@ func TestSimulateSlackBotEventIncludesStartAPIDryRunResponse(t *testing.T) {
 		"placement": map[string]interface{}{"transport": "direct_runtime", "pool": "dev"},
 	}}
 
-	result := SimulateSlackBotEvent(t.Context(), repo, manager, nil, bot, SlackBotSimulationRequest{
+	result := SimulateSlackBotEvent(t.Context(), repo, manager, nil, nil, bot, SlackBotSimulationRequest{
 		ChannelName: "debug",
 		Event:       SlackEvent{Type: "message", Text: "investigate", User: "U1", Channel: "C1", Ts: "1"},
 	})
@@ -71,14 +124,30 @@ func TestSimulateSlackBotEventIncludesStartAPIDryRunResponse(t *testing.T) {
 	assert.Equal(t, "create", result.SessionDryRun["decision"])
 }
 
+func TestSimulateSlackBotEventIdentityChallengePolicy(t *testing.T) {
+	bot := newDirectSimulationBot("bot-1", "legacy", "owner")
+	bot.SetAllowedUserIDs([]string{"U1"})
+	repo := newMockSlackBotRepository()
+	require.NoError(t, repo.Create(t.Context(), bot))
+	req := SlackBotSimulationRequest{TeamID: "T1", ChannelName: "dev", Event: SlackEvent{Type: "message", Text: "hello", User: "U1", Channel: "C1", Ts: "1"}}
+	settingsRepo := &simulationSettingsRepo{settings: entities.NewSettings("owner")}
+
+	legacy := SimulateSlackBotEvent(t.Context(), repo, nil, nil, settingsRepo, bot, req)
+	assert.Equal(t, simulationDecisionCreateOrReuse, legacy.Decision)
+
+	bot.SetPersonalFeaturesEnabled(true)
+	strict := SimulateSlackBotEvent(t.Context(), repo, nil, nil, settingsRepo, bot, req)
+	assert.Equal(t, simulationDecisionIgnore, strict.Decision)
+}
+
 func TestSimulateSlackBotEventCanCreateRealSession(t *testing.T) {
-	bot := entities.NewSlackBot("bot-1", "debug", "owner")
+	bot := newDirectSimulationBot("bot-1", "debug", "owner")
 	repo := newMockSlackBotRepository()
 	require.NoError(t, repo.Create(t.Context(), bot))
 	manager := &mockSessionManager{}
 	dryRun := false
 
-	result := SimulateSlackBotEvent(t.Context(), repo, manager, nil, bot, SlackBotSimulationRequest{
+	result := SimulateSlackBotEvent(t.Context(), repo, manager, nil, nil, bot, SlackBotSimulationRequest{
 		DryRun:      &dryRun,
 		ChannelName: "debug",
 		Event:       SlackEvent{Type: "message", Text: "create this", User: "U1", Channel: "C1", Ts: "1"},
@@ -95,43 +164,64 @@ func TestSimulateSlackBotEventCanCreateRealSession(t *testing.T) {
 }
 
 func TestSimulateSlackBotEventExplainsIgnoredAndInvalidEvents(t *testing.T) {
-	bot := entities.NewSlackBot("bot-1", "debug", "owner")
+	bot := newDirectSimulationBot("bot-1", "debug", "owner")
 	bot.SetAllowedChannelNames([]string{"production"})
 
 	repo := newMockSlackBotRepository()
 	require.NoError(t, repo.Create(t.Context(), bot))
-	missingName := SimulateSlackBotEvent(t.Context(), repo, nil, nil, bot, SlackBotSimulationRequest{Event: SlackEvent{Type: "message"}})
+	missingName := SimulateSlackBotEvent(t.Context(), repo, nil, nil, nil, bot, SlackBotSimulationRequest{Event: SlackEvent{Type: "message"}})
 	assert.Equal(t, simulationDecisionError, missingName.Decision)
 	assert.NotEmpty(t, missingName.Errors)
 	assert.Equal(t, []string{"post_message_to_slack"}, missingName.SideEffects)
 
-	notAllowed := SimulateSlackBotEvent(t.Context(), repo, nil, nil, bot, SlackBotSimulationRequest{ChannelName: "development", Event: SlackEvent{Type: "message"}})
+	notAllowed := SimulateSlackBotEvent(t.Context(), repo, nil, nil, nil, bot, SlackBotSimulationRequest{ChannelName: "development", Event: SlackEvent{Type: "message"}})
 	assert.Equal(t, simulationDecisionIgnore, notAllowed.Decision)
 	assert.Equal(t, "filtered_or_not_actionable", notAllowed.Reason)
 	assert.Empty(t, notAllowed.SideEffects)
 }
 
 func TestSimulateSlackBotEventStopHasNoActualSideEffects(t *testing.T) {
-	bot := entities.NewSlackBot("bot-1", "debug", "owner")
+	bot := newDirectSimulationBot("bot-1", "debug", "owner")
 	repo := newMockSlackBotRepository()
 	require.NoError(t, repo.Create(t.Context(), bot))
-	result := SimulateSlackBotEvent(t.Context(), repo, nil, nil, bot, SlackBotSimulationRequest{Event: SlackEvent{Type: "message", Text: "<@UBOT> /stop"}})
+	result := SimulateSlackBotEvent(t.Context(), repo, nil, nil, nil, bot, SlackBotSimulationRequest{Event: SlackEvent{Type: "message", Text: "<@UBOT> /stop"}})
 	assert.Equal(t, simulationDecisionStop, result.Decision)
 	assert.True(t, result.DryRun)
 	assert.Equal(t, []string{"post_message_to_slack"}, result.SideEffects)
 }
 
 func TestSimulateSlackBotEventReturnsTemplateError(t *testing.T) {
-	bot := entities.NewSlackBot("bot-1", "debug", "owner")
+	bot := newDirectSimulationBot("bot-1", "debug", "owner")
 	cfg := entities.NewWebhookSessionConfig()
 	cfg.SetInitialMessageTemplate("{{")
 	bot.SetSessionConfig(cfg)
 	repo := newMockSlackBotRepository()
 	require.NoError(t, repo.Create(t.Context(), bot))
-	result := SimulateSlackBotEvent(t.Context(), repo, nil, nil, bot, SlackBotSimulationRequest{Event: SlackEvent{Type: "message", Text: "hello", User: "U1", Channel: "C1", Ts: "1"}})
+	result := SimulateSlackBotEvent(t.Context(), repo, nil, nil, nil, bot, SlackBotSimulationRequest{Event: SlackEvent{Type: "message", Text: "hello", User: "U1", Channel: "C1", Ts: "1"}})
 	// Production logs an invalid message template and falls back to the event text;
 	// simulation deliberately follows that same behavior.
 	assert.Equal(t, simulationDecisionCreateOrReuse, result.Decision)
 	require.NotNil(t, result.Plan)
 	assert.Equal(t, "hello", result.Plan.InitialMessage)
+}
+
+func TestSimulateSlackBotEventAppliesProductionMentionFilter(t *testing.T) {
+	bot := newDirectSimulationBot("bot-1", "debug", "owner")
+	repo := newMockSlackBotRepository()
+	require.NoError(t, repo.Create(t.Context(), bot))
+	req := SlackBotSimulationRequest{
+		BotUserID: "UBOT",
+		Event:     SlackEvent{Type: "message", Text: "start a session", User: "U1", Channel: "C1", Ts: "1"},
+	}
+
+	ignored := SimulateSlackBotEvent(t.Context(), repo, nil, nil, nil, bot, req)
+	assert.Equal(t, simulationDecisionIgnore, ignored.Decision)
+	assert.Equal(t, slackIngressReasonMessageWithoutMention, ignored.Reason)
+	assert.Empty(t, ignored.SideEffects)
+
+	req.Event.Text = "<@UBOT> start a session"
+	req.Event.Ts = "2"
+	accepted := SimulateSlackBotEvent(t.Context(), repo, nil, nil, nil, bot, req)
+	assert.Equal(t, simulationDecisionCreateOrReuse, accepted.Decision)
+	assert.Contains(t, accepted.SideEffects, "create_or_reuse_session")
 }

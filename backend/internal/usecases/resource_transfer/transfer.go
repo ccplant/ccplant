@@ -256,12 +256,24 @@ func (uc *UseCase) transferSessionProfile(ctx context.Context, req Request, targ
 		return Result{}, fmt.Errorf("access denied")
 	}
 	res := result(req, endpoint(p.Scope(), p.UserID(), p.TeamID()), targetUserID)
+	profileConfig := p.Config()
+	detachSecretReferences := p.Scope() == entities.ScopeUser && req.TargetScope == entities.ScopeTeam && len(profileConfig.SecretIDs()) > 0
+	if detachSecretReferences {
+		res.Warnings = append(res.Warnings, "settings secret references will be removed when transferring a personal session profile to a team")
+	}
 	if req.DryRun {
 		return res, nil
 	}
 	err = transferOwnership(ctx, uc.sessionProfileRepo, req.ResourceID, res.From, portrepos.ResourceOwnership{
 		Scope: req.TargetScope, OwnerID: targetUserID, TeamID: req.TargetTeamID,
-	}, func() { p.SetOwnership(req.TargetScope, targetUserID, req.TargetTeamID) })
+	}, func() {
+		p.SetOwnership(req.TargetScope, targetUserID, req.TargetTeamID)
+		if detachSecretReferences {
+			cfg := p.Config()
+			cfg.SetSecretIDs(nil)
+			p.SetConfig(cfg)
+		}
+	})
 	if err == nil {
 		if _, atomic := uc.sessionProfileRepo.(portrepos.ResourceOwnershipTransferRepository); !atomic {
 			err = uc.sessionProfileRepo.Update(ctx, p)

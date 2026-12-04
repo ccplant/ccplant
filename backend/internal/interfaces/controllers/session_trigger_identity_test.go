@@ -48,6 +48,21 @@ func TestWithTriggerCredentialPrincipalDelegatesOnlyExplicitCredentialSources(t 
 
 type triggerIdentityManager struct{ repositories.SessionManager }
 
+type triggerSlackBotRepo struct{ bot *entities.SlackBot }
+
+func (*triggerSlackBotRepo) Create(context.Context, *entities.SlackBot) error { return nil }
+func (*triggerSlackBotRepo) Update(context.Context, *entities.SlackBot) error { return nil }
+func (*triggerSlackBotRepo) Delete(context.Context, string) error             { return nil }
+func (r *triggerSlackBotRepo) Get(_ context.Context, id string) (*entities.SlackBot, error) {
+	if r.bot != nil && r.bot.ID() == id {
+		return r.bot, nil
+	}
+	return nil, entities.ErrSlackBotNotFound{ID: id}
+}
+func (r *triggerSlackBotRepo) List(context.Context, repositories.SlackBotFilter) ([]*entities.SlackBot, error) {
+	return []*entities.SlackBot{r.bot}, nil
+}
+
 func (triggerIdentityManager) GetSession(string) entities.Session { return nil }
 
 func (m triggerIdentityManager) GetSessionManager() repositories.SessionManager { return m }
@@ -71,14 +86,23 @@ func TestTriggerStartBindsSignedIdentity(t *testing.T) {
 				claims.SlackBotID = "bot"
 			}
 			e := echo.New()
-			request := httptest.NewRequest(http.MethodPost, "/start", strings.NewReader(`{"scope":"user","team_id":"other/team","tags":{"schedule_id":"forged","webhook_id":"forged","slackbot_id":"forged"},"params":{"oneshot":true}}`))
+			body := `{"scope":"user","team_id":"other/team","tags":{"schedule_id":"forged","webhook_id":"forged","slackbot_id":"forged"},"params":{"oneshot":true}}`
+			options := []SessionControllerOption{WithScheduleExecutionManager(allowScheduleStart{})}
+			if origin == "slackbot_id" {
+				body = `{"scope":"user","team_id":"other/team","tags":{"schedule_id":"forged","webhook_id":"forged","slackbot_id":"forged","slack_channel":"C1","slack_thread_ts":"1.2","slack_workspace_id":"T1","slack_member_id":"U1","slack_delivery_transport":"worker-rpc-v1"},"params":{"oneshot":true}}`
+				bot := entities.NewSlackBot("bot", "bot", "owner")
+				bot.SetOwnership(entities.ScopeTeam, "owner", "org/team")
+				bot.SetAllowedUserIDs([]string{"U1"})
+				options = append(options, WithSlackBotRepository(&triggerSlackBotRepo{bot: bot}))
+			}
+			request := httptest.NewRequest(http.MethodPost, "/start", strings.NewReader(body))
 			request.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
 			recorder := httptest.NewRecorder()
 			c := e.NewContext(request, recorder)
 			c.Set("trigger_execution_claims", claims)
 			c.Set("authz_context", &auth.AuthorizationContext{User: entities.NewUser("owner", entities.UserTypeRegular, "owner"), PersonalScope: auth.PersonalScopeAuth{UserID: "owner", CanCreate: true}, TeamScope: auth.TeamScopeAuth{Teams: claims.Teams, TeamPermissions: map[string]auth.TeamPermissions{"org/team": {TeamID: "org/team", CanCreate: true}}}})
 			creator := &triggerIdentityCreator{}
-			controller := NewSessionController(triggerIdentityManager{}, creator, WithScheduleExecutionManager(allowScheduleStart{}))
+			controller := NewSessionController(triggerIdentityManager{}, creator, options...)
 			require.NoError(t, controller.StartSession(c))
 			require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
 			require.Equal(t, claims.SessionID, creator.id)
@@ -94,6 +118,38 @@ func TestTriggerStartBindsSignedIdentity(t *testing.T) {
 			var response map[string]string
 			require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &response))
 			require.Equal(t, "session", response["session_id"])
+		})
+	}
+}
+
+func TestSlackTriggerStartRejectsUnverifiedAssignment(t *testing.T) {
+	claims := executiontoken.ExecutionClaims{SessionID: "session", SlackBotID: "bot", UserID: "owner", Scope: entities.ScopeTeam, TeamID: "org/team", Teams: []string{"org/team"}}
+	body := `{"tags":{"slack_channel":"C1","slack_thread_ts":"1.2","slack_workspace_id":"T1","slack_member_id":"U1","slack_delivery_transport":"worker-rpc-v1"}}`
+	bot := entities.NewSlackBot("bot", "bot", "owner")
+	bot.SetOwnership(entities.ScopeTeam, "owner", "org/team")
+	bot.SetAllowedUserIDs([]string{"U2"})
+
+	for _, tc := range []struct {
+		name    string
+		options []SessionControllerOption
+		status  int
+	}{
+		{name: "repository unavailable", status: http.StatusServiceUnavailable},
+		{name: "member not allowed", options: []SessionControllerOption{WithSlackBotRepository(&triggerSlackBotRepo{bot: bot})}, status: http.StatusForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := echo.New()
+			request := httptest.NewRequest(http.MethodPost, "/start", strings.NewReader(body))
+			request.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+			recorder := httptest.NewRecorder()
+			ctx := e.NewContext(request, recorder)
+			ctx.Set("trigger_execution_claims", claims)
+			ctx.Set("authz_context", &auth.AuthorizationContext{User: entities.NewUser("owner", entities.UserTypeRegular, "owner"), TeamScope: auth.TeamScopeAuth{Teams: claims.Teams, TeamPermissions: map[string]auth.TeamPermissions{"org/team": {TeamID: "org/team", CanCreate: true}}}})
+			controller := NewSessionController(triggerIdentityManager{}, &triggerIdentityCreator{}, tc.options...)
+			err := controller.StartSession(ctx)
+			var httpErr *echo.HTTPError
+			require.ErrorAs(t, err, &httpErr)
+			require.Equal(t, tc.status, httpErr.Code)
 		})
 	}
 }

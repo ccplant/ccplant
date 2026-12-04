@@ -234,10 +234,7 @@ func adminSettingsDefaults(cfg *proxyconfig.Config) map[string]interface{} {
 			put("github.oauth.scope", cfg.Auth.GitHub.OAuth.Scope)
 		}
 	}
-	put("slack.cleanup_enabled", cfg.SlackbotCleanupWorker.Enabled)
-	put("slack.session_ttl", cfg.SlackbotCleanupWorker.SessionTTL)
-	put("slack.cleanup_check_interval", cfg.SlackbotCleanupWorker.CheckInterval)
-	put("slack.cleanup_dry_run", cfg.SlackbotCleanupWorker.DryRun)
+	put("slack.session_ttl", cfg.SessionTTLWorker.SlackbotSessionTTL)
 	put("notifications.webhook_base_url", cfg.Webhook.BaseURL)
 	put("notifications.github_enterprise_host", cfg.Webhook.GitHubEnterpriseHost)
 	put("workers.schedule.enabled", cfg.ScheduleWorker.Enabled)

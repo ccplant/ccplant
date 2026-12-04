@@ -74,6 +74,15 @@ func TestWorkerControlAPIUsesInternalTokenAuthentication(t *testing.T) {
 	}
 }
 
+func TestSlackWorkerAPIUsesInternalTokenAuthentication(t *testing.T) {
+	if !isInternalTokenEndpoint("/internal/slack-worker/slackbots") {
+		t.Fatal("Slack worker API must bypass user authentication middleware")
+	}
+	if isInternalTokenEndpoint("/internal/slack-workers") {
+		t.Fatal("unrelated path must not bypass user authentication middleware")
+	}
+}
+
 func TestCodexDeviceAuthCallbackUsesAttemptTokenAuthentication(t *testing.T) {
 	if !isInternalTokenEndpoint("/internal/codex-device-auth/cda-123/challenge") {
 		t.Fatal("Codex device auth callback must bypass user authentication middleware")

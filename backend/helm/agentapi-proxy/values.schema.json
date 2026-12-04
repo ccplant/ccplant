@@ -162,7 +162,7 @@
     },
     "worker": {
       "type": "object",
-      "required": ["enabled", "replicaCount", "image", "serviceAccount", "controlApi", "kvStore", "redis", "slack", "schedule", "slackbotCleanup"],
+      "required": ["enabled", "replicaCount", "image", "serviceAccount", "controlApi", "kvStore", "redis", "slack", "schedule", "sessionTTL"],
       "properties": {
         "enabled": { "type": "boolean" },
         "replicaCount": { "type": "integer", "minimum": 1 },
@@ -183,12 +183,27 @@
             "tokenSecretRef": { "$ref": "#/definitions/secretRef" }
           }
         },
+        "slackApi": {
+          "type": "object",
+          "required": ["tokenSecretRef"],
+          "properties": {
+            "tokenSecretRef": { "$ref": "#/definitions/secretRef" }
+          }
+        },
+        "sessionApi": {
+          "type": "object",
+          "required": ["url"],
+          "properties": {
+            "url": { "type": "string" }
+          }
+        },
         "kvStore": { "$ref": "#/definitions/kvStore" },
         "redis": { "$ref": "#/definitions/redisClient" },
         "slack": {
           "type": "object",
-          "required": ["baseUrl", "tokenSecretRef", "dryRun"],
+          "required": ["enabled", "baseUrl", "tokenSecretRef", "dryRun"],
           "properties": {
+            "enabled": { "type": "boolean" },
             "baseUrl": { "type": "string" },
             "tokenSecretRef": {
               "type": "object",
@@ -203,7 +218,7 @@
           }
         },
         "schedule": { "$ref": "#/definitions/workerConfig" },
-        "slackbotCleanup": { "$ref": "#/definitions/workerConfig" }
+        "sessionTTL": { "$ref": "#/definitions/sessionTTLWorkerConfig" }
       }
     },
     "sessionManager": {
@@ -759,6 +774,16 @@
       "required": ["enabled", "leaderElection"],
       "properties": {
         "enabled": { "type": "boolean" },
+        "leaderElection": { "$ref": "#/definitions/leaderElection" }
+      }
+    },
+    "sessionTTLWorkerConfig": {
+      "type": "object",
+      "required": ["slackbotSessionTTL", "triggerInterval", "dryRun", "leaderElection"],
+      "properties": {
+        "slackbotSessionTTL": { "type": "string", "minLength": 1 },
+        "triggerInterval": { "type": "string", "minLength": 1 },
+        "dryRun": { "type": "boolean" },
         "leaderElection": { "$ref": "#/definitions/leaderElection" }
       }
     },

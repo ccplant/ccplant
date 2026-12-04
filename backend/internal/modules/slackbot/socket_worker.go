@@ -241,20 +241,23 @@ func (w *SlackSocketWorker) processEventsAPIEvent(ctx context.Context, eventsAPI
 	log.Printf("[SOCKET_WORKER] Received event: botID=%s, type=%s, eventType=%s, channel=%s",
 		w.botID, payload.Type, payload.Event.Type, payload.Event.Channel)
 
-	// Mention filter: only process events that are directed at this bot.
-	// - app_mention: Slack already guarantees the bot was @-mentioned → always process.
-	// - message: only process if the text contains <@botUserID> (explicit mention).
-	// - other event types (e.g. reaction_added): pass through unchanged.
-	// If botUserID is empty (auth.test failed at startup), skip the filter as a fallback.
-	if w.botUserID != "" {
-		evt := payload.Event
-		if evt.Type == "message" && !strings.Contains(evt.Text, "<@"+w.botUserID+">") {
-			log.Printf("[SOCKET_WORKER] Skipping message without mention: botID=%s userID=%s", w.botID, w.botUserID)
-			return
-		}
-	}
-
-	if err := w.eventHandler.ProcessEvent(ctx, w.botID, payload); err != nil {
+	if _, err := processSlackEventPayload(ctx, w.botID, w.botUserID, payload, w.eventHandler); err != nil {
 		log.Printf("[SOCKET_WORKER] Failed to process event: botID=%s, err=%v", w.botID, err)
 	}
+}
+
+const slackIngressReasonMessageWithoutMention = "message_does_not_mention_bot"
+
+// processSlackEventPayload is the common post-decode ingress for production
+// Socket Mode delivery and offline simulation. It deliberately owns filters
+// that happen before SlackBotEventHandler so simulation cannot bypass them.
+func processSlackEventPayload(ctx context.Context, botID, botUserID string, payload SlackPayload, handler *SlackBotEventHandler) (string, error) {
+	// Slack already guarantees app_mention is directed at this bot. Plain message
+	// events must explicitly mention the authenticated bot user. If auth.test did
+	// not return an ID, production retains its existing fallback behavior.
+	if botUserID != "" && payload.Event != nil && payload.Event.Type == "message" && !strings.Contains(payload.Event.Text, "<@"+botUserID+">") {
+		log.Printf("[SOCKET_WORKER] Skipping message without mention: botID=%s userID=%s", botID, botUserID)
+		return slackIngressReasonMessageWithoutMention, nil
+	}
+	return "", handler.ProcessEvent(ctx, botID, payload)
 }

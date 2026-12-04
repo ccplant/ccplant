@@ -46,6 +46,16 @@
 | SM-24 | Session restart/checkpoint/apply | `waiting_idle`, `pausing`, `process_paused`, `restarting`, `resuming`, `ready`, `paused`, `failed` | P0 | 実装済み（[形式検証](../verification/session_restart)、変異検査、専用E2E） |
 | SM-25 | Resource ownership transfer | `source ownership`, `transfer in-flight`, `target ownership` | P0 | 実装済み（[形式検証](../verification/resource_transfer)、変異検査、専用E2E） |
 | SM-26 | Herdr child completion notification bridge | `startup`, `working`, `done/idle`, `blocked/error`, explicit report, fallback notified | P1 | 実装済み（[形式検証](../verification/herdr_notification_bridge)、5変異、専用統合テスト） |
+| SM-27 | Session TTL deletion | `awaiting_active`, `scheduled`, `deleted` | P1 | 実装済み（[形式検証](../verification/session_ttl_deletion)、3変異、専用E2E） |
+
+## SM-27: Session TTL deletion
+
+- 実装: `backend/internal/modules/sessionttl/repository.go` の durable queue と `WorkerControlController.ExecuteSessionTTLDeletions`。
+- 主経路: session作成時は `awaiting_active` とし、`active` 観測後に `scheduled` へ進んでTTL期限を設定し、期限時も `active` なら削除する。
+- 再待機: 期限時に `creating` / `starting` / `running` / `suspending` / `resuming` なら削除せず `awaiting_active` へ戻し、次の `active` 観測後に完全なTTLを再設定する。v2 labelによりrolling update中の旧workerは新形式を処理せず、新workerはv1予約をTTL metadataから移行する。
+- 不変条件: busy状態を削除しない、`active` 観測なしに削除期限を有効化しない、busyだった期限を次の`active`後に再利用しない。
+- 形式検証: `verification/session_ttl_deletion/verify.sh`。正常系11 generated / 7 distinct states（深さ4）を全探索し、active前schedule、running中delete、期限切れdeadline再利用の3変異を対応不変条件で検出する。
+- 回帰/E2E: repository CAS/rolling upgrade、worker二相遷移をrace付きGo testで検査する。専用 `api.session.oneshot-lifecycle` はTTLを超えて`running`の実sessionが保持され、応答後の`active`からTTL経過後に削除されることをpreviewで観測する。
 
 ## SM-01: Session runner allocation
 
@@ -112,7 +122,7 @@
 - 検証済みの不変条件: `terminating` と `terminated` から削除前の状態に戻らず、古い status event が新しい状態を上書きしない。
 - 追加検証候補: suspend 中の agent activity と checkpoint の競合で稼働中 session を停止しない。
 - XSM-03: `verification/session_route_convergence` が同じ suspend/resume/delete 列を Redis、2 replica、route、SSE へ全順序で配送し、50,265 distinct state で timestamp 単調性、runtime readiness、resume workload、終端後復活禁止、allocation 解放を含む最終収束を検査する。session/route/SSE の stale guard、早期 ready、resume race、route 復活、最終配送欠落、allocation leak の8 mutationを反例として検出する。
-- XSM-05: `verification/scheduled_session_admission` が schedule admission と `absent -> creating -> running/error -> terminated` を合成し、session create/start failureでも消費済み one-shot を再実行せず、terminated session を遅延状態で復活させないことを検査する。
+- XSM-05: `verification/scheduled_session_admission` が schedule admission と `absent -> creating -> running/error -> terminated` を合成し、runtime ready 前の成功確定を拒否し、既知の終端 runtime failure だけを安全に再実行でき、terminated session を遅延状態で復活させないことを検査する。
 
 ## SM-05: Session route
 
@@ -156,9 +166,9 @@
 ## SM-09: Schedule
 
 - 実装: `backend/internal/modules/schedule/kubernetes_manager.go` の claim・開始・確定、`handlers.go` の手動起動、`SessionController.StartSession` の dispatch guard。
-- 設定状態: `active <-> paused`。開始を許可した one-shot は結果が不明でも `completed` となる。
+- 設定状態: `active <-> paused`。開始を許可した one-shot は結果が不明でも `completed` となる。具体的な session が既知の終端 runtime failure に達した場合だけ、新 execution ID で手動再実行できる。
 - 実行状態: `PendingExecution` の同じ ID を lease 期限切れ後も保持する。開始前の claim は引き継げる。開始許可を消費済みの claim は結果の確定だけを行う。
-- 不変条件: execution ID ごとの dispatch・履歴は各一回まで。停止中・完了後の新規起動を拒否し、古い lease と古い設定スナップショットによる更新も拒否する。
+- 不変条件: execution ID ごとの dispatch・履歴は各一回まで。停止中・完了後の通常起動と結果不明時の再実行を拒否し、古い lease と古い設定スナップショットによる更新も拒否する。
 - 検証: `verification/schedule/verify.sh` の単体 TLC と、XSM-05 `verification/scheduled_session_admission/verify.sh` の合成 TLC・race 回帰。専用 E2E は `api.integration.scheduled-session-admission`。
 
 ## SM-10: Codex/Antigravity 認証試行
@@ -385,7 +395,7 @@
 - 実装: `backend/internal/usecases/resource_transfer/transfer.go`、resource transfer controller、Webhook/SlackBot/SessionProfile/SandboxPolicy の各 Kubernetes repository。
 - 状態・event: 永続状態は `source ownership -> transfer in-flight -> target ownership`。event は認可済み開始、dry-run、原子的commit、delete、同一IDのreplacement create、競合失敗。dry-runと認可失敗は永続状態を変えない。
 - guard / ownership: actorはsourceのuser ownerまたはsource team member（teamからuserはadminのみ）で、target user本人またはtarget team memberでなければならない。commitは読み取ったsource scope/owner/teamが永続値と一致するときだけ許可する。
-- side effect / 秘密値: commitは所有権JSON、検索label/annotation、`updated_at`だけを同じSecret/ConfigMap上で更新する。Webhook secret、Slack token、SessionProfile接続情報を含む非ownership dataは最新永続objectから保持し、read/transfer responseへwrite-only値を公開しない。
+- side effect / 秘密値: commitは所有権JSON、検索label/annotation、`updated_at`を同じSecret/ConfigMap上で更新する。Webhook secret、Slack token、SessionProfile接続情報を含む非ownership dataは最新永続objectから保持し、read/transfer responseへwrite-only値を公開しない。ただし個人SessionProfileをteamへ移管するときは、個人settingsを指す`secret_ids`だけを同じcommitで除去し、secret本体は変更しない。
 - 失敗・回復・時刻順序: Kubernetes `resourceVersion` updateが線形化点。競合、delete、replacement create、repository失敗はcommitを失敗させ、部分更新しない。callerは最新ownershipから認可をやり直して再試行する。壁時計で順序判定せず、ABAは期待ownershipとresourceVersionの両方でfenceする。
 - 不変条件: durable copyは高々1、成功commitでlossなし、dry-run/認可失敗はread-only、replacementをstale transferが上書きしない、secret保持、既知ownership状態のみ。
 - 形式検証: `verification/resource_transfer/verify.sh`。正常系23 states / 12 distinct states、7不変条件。stale owner guard、認可guard、dry-run guard、commit loss、duplicate、secret lossの6変異を検出する。
@@ -401,6 +411,25 @@
 - 不変条件: 起動時idleを通知しない、workingを経てsettleしたturnだけ通知する、明示報告済みturnをfallback通知しない、blocked/errorを正常完了通知しない、同一turnを高々一回だけ通知する。
 - 形式検証: `verification/herdr_notification_bridge/verify.sh`。2 turn、`done/idle/blocked/error`、明示報告の全順序について正常モデル73 distinct states（157 generated、深さ7）を検査し、startup guard、status guard、working gate、explicit-report suppression、dedupeを壊す5変異を検出する。
 - 製品回帰: fake `hc wait`とUnix socket ACP serverを使う専用統合テストで、未報告の正常完了が親promptへ届き、起動時idle・blocked・重複turnが届かないことを検査する。
+
+## SM-27: Slack worker reply delivery（設計モデル）
+
+- 設計境界: Slack起点sessionのruntimeにはSlack固有process/tokenを置かず、APIが永続delivery bindingを作成し、server-sideで選択したbindingだけを独立Slack workerへ割り当てる。workerはsession IDを指定してclaimできず、割当session・lease generation・action・expiryに限定したcapabilityでACP JSON-RPC eventを読む。
+- 状態: bindingは`pending -> active -> terminal`。`active`中だけ`unclaimed -> claimed(generation)`となり、lease expiry後はownerを失う。再claimはgenerationを進める。capability renewは同じowner/generation内でversionを進め、旧versionを失効させる。eventは`read -> Slack post accepted -> cursor ack`の順に処理する。
+- ownership / authorization: live ownerは高々1。read/post/ackはactive binding、worker transport、live lease、sole owner、割当session、current generation、許可action、current capability versionの全一致を要求する。通常worker token、別session capability、旧generation/version、禁止actionは拒否する。
+- delivery semantics: cursorは連続単調で、Slack post成功前に進めない。post成功後ack前のcrashでは再送を許すためat-least-onceであり、exactly-onceは主張しない。terminalは全event ack後だけ許可する。legacy acp-postsとworker transportの同時有効化は禁止する。
+- 形式検証: `verification/slack_worker_delivery/verify.sh`。2 workers、Slack/通常session、2 events、2 lease generations、capability rotation/expiry/takeoverについて正常系10,102 generated / 3,458 distinct states（深さ18）を全探索した。二重transport、active前claim、二重owner、別session read、action混同、旧generation、rotation前token、lease喪失後post、post前ack、cursor skip/rollback、旧owner ack、早期terminalの13変異を各不変条件で検出する。
+- 実装状況: 設計モデルのみ。製品実装、対応unit/integration test、専用E2E、preview QAは未実施であり、実装時の完了条件として残す。
+
+### SM-27a: Existing-session attachment / inbound send
+
+- attachment: Slack threadとlive sessionの対応はruntime tagではなく永続`SlackAttachment`に置く。active対応はthread/sessionの両側で高々1件とし、切替は明示detach後のattachだけを許可して`attachment_generation`を進める。attach前の会話はSlackへreplayせず、attach時stream headをreply cursorの開始点とする。
+- authorization: 共通/managed SlackはBot DMのsingle-use challengeを必須とする`dm_verified`、独自token経路は各ユーザー自身のsettingsに登録した`(custom slack_connection_id, Slack workspace/team ID, member ID)`をchallengeなしで信用する`manual_custom`とする。manual mappingはSlack本人確認済みを意味せず、同じconnection/workspace/memberの重複ownerを拒否し、共通/managed connectionや別custom connectionへ流用しない。両経路ともprincipalのsession user/team scope権限、独立した`SlackBot.allowed_user_ids` filter、session live/ACP対応、既存attachment不在をAPIが検査する。
+- send: Slack event IDごとに、attachment/session/thread/generation/principal/event ID/`session:send`へ限定したone-time capabilityを発行する。APIはsend直前にattachment、generation、session status、actor authorization、event dedupを再検査する。同じSlack eventのretryは保存済み結果を返し、agent prompt side effectを再実行しない。
+- capability separation: reply relay capabilityは`events:read`/renew/ack/failだけ、inbound capabilityは`session:send`だけとし、relay侵害からprompt injectionへ権限昇格させない。detach/reattach、session stop、access loss、expiryで未使用send capabilityを失効させる。
+- 形式検証: `verification/slack_worker_delivery/SlackSessionAttachment.tla`。2 workers、allowed/denied actor、新規/既存/foreign/stopped session、2 threads、2 Slack events、2 attachment generationsについて正常系33,253 generated / 13,400 distinct states（深さ12）を全探索した。unauthorized actor/session、inactive attach、active attachment上書き、unauthorized send issue、event重複issue、wrong session/thread、stale generation、stopped send、one-time capability replayの11変異を検出する。
+- identity形式検証: `verification/slack_worker_delivery/SlackMemberIdentity.tla`はself-owned settings登録、Slack challenge、workspace/member複合keyの一意解決、Bot allowlist、解決principalのsession authorizationを独立に検査する。正常系542,701 generated / 91,125 distinct states（深さ22）を全探索し、settings越権書換え、proof省略、重複owner、未検証/曖昧解決、workspace省略、allowlist迂回、session認可迂回の8変異を検出する。
+- custom manual trust形式検証: `verification/slack_worker_delivery/SlackCustomIdentityTrust.tla`はchallengeなしの登録をexact custom connection/workspace/memberへ限定し、managed/default・別custom connectionへのtrust流用、settings owner上書き、session認可迂回を拒否する。正常系541 generated / 189 distinct states（深さ6）を全探索し、6変異を検出する。
 
 ## 横断的に検証すべき関係
 
@@ -439,12 +468,12 @@
 
 - 実装境界: `Schedule.IsDue`、`KubernetesManager.claimSchedule/BeginClaim/BeginManualExecution/FinalizeClaim`、`Worker.executeSchedule`、`SessionController.StartSession`、`LaunchUseCase.Launch`、`KubernetesSession.canSetStatusLocked`。
 - 状態と線形化点: cron は `due -> claimed/awaiting_start -> admitted`、manual は単一 conditional write で直接 `admitted` となる。Kubernetes Secret の resourceVersion 更新が claim/admission/finalization と pause の順序を決め、session は admission 後だけ `absent -> creating -> running | error` へ進む。
-- expiry/失敗: 未消費 claim は同じ execution/session ID のまま reclaim できる。消費済み admission は reclaim 後も復活せず、session create/start failure、応答消失、stale finalization のいずれでも one-shot は新 execution を開かない。
+- expiry/失敗: 未消費 claim は同じ execution/session ID のまま reclaim できる。消費済み admission は reclaim 後も復活しない。応答消失など結果不明の one-shot は新 execution を開かず、具体的な session が `error` 等の終端 runtime failure に達した場合だけ手動再実行を許す。
 - suspend/delete 競合: pause/delete が先なら新 admission を拒否する。admission が先なら既に消費した一件だけが進行し得るが、後続 execution は許可しない。session の `terminating/terminated` 後は SM-04 timestamp/deletion fence が stale runtime status による復活を拒否する。
-- 不変条件: admission 前のsession side effect禁止、inactive/deleted scheduleの新規admission禁止、executionごとのdispatch/history高々一件、one-shotのexecution高々一件、lease owner finalization、session終端後の復活禁止。
-- 形式検証: `verification/scheduled_session_admission/verify.sh`。one-shot は 548 generated / 148 distinct states、recurring は 1,857 generated / 498 distinct states。inactive admission、delete後admission、admission前create、dispatch replay、reclaim時permission reset、one-shot retry、unfenced finalization、terminated session復活の8 mutationを検出する。
-- 製品回帰: `TestScheduleAcceptance_ScheduledSessionAdmission` がcreate/start failureのone-shot終端、pause/completedとのCAS競合、delete後の未消費claim拒否を検査し、既存のconcurrent claim/leader change回帰と合わせて `-race` で実行する。調査範囲では新規product bugは検出しなかった。
-- 専用E2E: `api.integration.scheduled-session-admission`。pausedの期限到来とmanual拒否、resume後のcron admission、実SM-04 sessionのactive/running到達、完了後のmanual/edit拒否、単一session維持、scenario-owned cleanupを観測する。
+- 不変条件: admission 前のsession side effect禁止、inactive/deleted scheduleの新規admission禁止、executionごとのdispatch/history高々一件、結果不明 one-shot の再実行禁止、lease owner finalization、session終端後の復活禁止、schedule の success 確定前の runtime ready 到達。
+- 形式検証: `verification/scheduled_session_admission/verify.sh`。one-shot は 964 generated / 278 distinct states、recurring は 2,517 generated / 732 distinct states。inactive admission、delete後admission、admission前create、dispatch replay、reclaim時permission reset、結果不明one-shot retry、unfenced finalization、terminated session復活、runtime ready前のsuccess確定の9 mutationを検出する。
+- 製品回帰: runtime readiness helper、local/remote schedule worker、manual trigger が `creating -> active` だけを success とし、`creating -> error` の status message と retryable を保存することを検査する。`early-success` 変異は、`creating` の受付だけでscheduleをsuccessにした後にsessionが`agent.sock` readiness未達のままerrorになり得る実装上の不整合を検出する。
+- 専用E2E: `api.integration.scheduled-session-admission` に加え、`api.integration.scheduled-session-runtime-failure` が `agent.sock` 作成前のprocess exitを failed/retryable として記録し、profile修正後の手動再実行成功と、その後の409を観測する。いずれもscenario-owned resourceをcleanupする。
 
 ### XSM-02: Allocation Request Handoff
 

@@ -4,7 +4,7 @@ import { SettingsPageHeader, SlackSettings } from '@/components/settings'
 import { useSettingsScope } from '../SettingsScopeContext'
 
 export function NotificationsSection() {
-  const { settings, update } = useSettingsScope()
+  const { settings, update, scopeKind, scopeId } = useSettingsScope()
 
   return (
     <>
@@ -17,6 +17,8 @@ export function NotificationsSection() {
         notificationChannels={settings.notification_channels}
         onSlackUserIdChange={(slack_user_id) => update({ slack_user_id })}
         onChannelsChange={(notification_channels) => update({ notification_channels })}
+        identity={settings.slack_identity}
+        challengeScopeId={scopeKind === 'personal' ? scopeId : undefined}
       />
     </>
   )

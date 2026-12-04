@@ -25,17 +25,18 @@ import (
 // ----------------------------------------------------------------------------
 
 type fakeSession struct {
-	id          string
-	addr        string
-	userID      string
-	scope       entities.ResourceScope
-	teamID      string
-	tags        map[string]string
-	status      string
-	startedAt   time.Time
-	updatedAt   time.Time
-	description string
-	request     *entities.RunServerRequest
+	id            string
+	addr          string
+	userID        string
+	scope         entities.ResourceScope
+	teamID        string
+	tags          map[string]string
+	status        string
+	statusMessage string
+	startedAt     time.Time
+	updatedAt     time.Time
+	description   string
+	request       *entities.RunServerRequest
 }
 
 func (s *fakeSession) ID() string                          { return s.id }
@@ -45,6 +46,7 @@ func (s *fakeSession) Scope() entities.ResourceScope       { return s.scope }
 func (s *fakeSession) TeamID() string                      { return s.teamID }
 func (s *fakeSession) Tags() map[string]string             { return s.tags }
 func (s *fakeSession) Status() string                      { return s.status }
+func (s *fakeSession) StatusMessage() string               { return s.statusMessage }
 func (s *fakeSession) StartedAt() time.Time                { return s.startedAt }
 func (s *fakeSession) UpdatedAt() time.Time                { return s.updatedAt }
 func (s *fakeSession) LastMessageAt() time.Time            { return s.updatedAt }

@@ -16,6 +16,29 @@ type ownershipWebhookRepo struct {
 	w  *entities.Webhook
 }
 
+type ownershipSessionProfileRepo struct {
+	profile *entities.SessionProfile
+}
+
+func (r *ownershipSessionProfileRepo) Create(context.Context, *entities.SessionProfile) error {
+	return nil
+}
+
+func (r *ownershipSessionProfileRepo) Get(context.Context, string) (*entities.SessionProfile, error) {
+	return r.profile, nil
+}
+
+func (r *ownershipSessionProfileRepo) List(context.Context, portrepos.SessionProfileFilter) ([]*entities.SessionProfile, error) {
+	return []*entities.SessionProfile{r.profile}, nil
+}
+
+func (r *ownershipSessionProfileRepo) Update(_ context.Context, profile *entities.SessionProfile) error {
+	r.profile = profile
+	return nil
+}
+
+func (r *ownershipSessionProfileRepo) Delete(context.Context, string) error { return nil }
+
 func (r *ownershipWebhookRepo) Get(context.Context, string) (*entities.Webhook, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -84,6 +107,62 @@ func TestTransferAuthorizationPrecedesPersistence(t *testing.T) {
 	if repo.w.UserID() != "alice" {
 		t.Fatal("unauthorized transfer changed owner")
 	}
+}
+
+func TestPersonalSessionProfileTransferToTeamDetachesSecretReferences(t *testing.T) {
+	newRepo := func() *ownershipSessionProfileRepo {
+		profile := entities.NewSessionProfile("profile", "profile", "alice")
+		cfg := entities.NewSessionProfileConfig()
+		cfg.SetSecretIDs([]string{"personal-secret"})
+		cfg.SetEnvironment(map[string]string{"PRESERVED": "value"})
+		profile.SetConfig(cfg)
+		return &ownershipSessionProfileRepo{profile: profile}
+	}
+
+	t.Run("commit", func(t *testing.T) {
+		repo := newRepo()
+		result, err := New(WithSessionProfileRepository(repo)).Transfer(context.Background(), Request{
+			ResourceType: ResourceSessionProfile, ResourceID: "profile", TargetScope: entities.ScopeTeam,
+			TargetUserID: "alice", TargetTeamID: "org/team", Actor: member("alice", "org/team"),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(result.Warnings) != 1 {
+			t.Fatalf("warnings = %#v, want secret reference removal warning", result.Warnings)
+		}
+		if repo.profile.Scope() != entities.ScopeTeam || repo.profile.TeamID() != "org/team" {
+			t.Fatalf("ownership = (%s,%s), want (team,org/team)", repo.profile.Scope(), repo.profile.TeamID())
+		}
+		cfg := repo.profile.Config()
+		if got := cfg.SecretIDs(); len(got) != 0 {
+			t.Fatalf("SecretIDs = %#v, want detached", got)
+		}
+		if got := cfg.Environment()["PRESERVED"]; got != "value" {
+			t.Fatalf("environment = %q, want preserved", got)
+		}
+	})
+
+	t.Run("dry run", func(t *testing.T) {
+		repo := newRepo()
+		result, err := New(WithSessionProfileRepository(repo)).Transfer(context.Background(), Request{
+			ResourceType: ResourceSessionProfile, ResourceID: "profile", TargetScope: entities.ScopeTeam,
+			TargetUserID: "alice", TargetTeamID: "org/team", DryRun: true, Actor: member("alice", "org/team"),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(result.Warnings) != 1 {
+			t.Fatalf("warnings = %#v, want secret reference removal warning", result.Warnings)
+		}
+		if repo.profile.Scope() != entities.ScopeUser {
+			t.Fatalf("dry-run scope = %s, want user", repo.profile.Scope())
+		}
+		cfg := repo.profile.Config()
+		if got := cfg.SecretIDs(); len(got) != 1 || got[0] != "personal-secret" {
+			t.Fatalf("dry-run SecretIDs = %#v, want unchanged", got)
+		}
+	})
 }
 
 func member(id string, teams ...string) *entities.User {

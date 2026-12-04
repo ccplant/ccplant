@@ -136,6 +136,13 @@ worker:
   controlApi:
     tokenSecretRef:
       name: worker-control
+  slackApi:
+    tokenSecretRef:
+      name: slack-worker-control
+  slack:
+    enabled: true
+    tokenSecretRef:
+      name: slack-socket-mode
   kvStore:
     backend: libsql
     databaseUrlSecretRef:
@@ -160,6 +167,9 @@ api:
       name: worker-control
     executionTokenSigningKeySecretRef:
       name: worker-execution-signing
+  slackWorker:
+    tokenSecretRef:
+      name: slack-worker-control
   sessionManager:
     url: http://agentapi-proxy-session-manager:8080
     tokenSecretRef:

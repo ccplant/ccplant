@@ -152,6 +152,9 @@ type ExecutionRecord struct {
 	Error string `json:"error,omitempty"`
 	// SessionReused indicates whether an existing session was reused instead of creating a new one
 	SessionReused bool `json:"session_reused,omitempty"`
+	// Retryable is true only when a concrete session reached a known terminal
+	// runtime failure. Unknown dispatch outcomes remain non-retryable.
+	Retryable bool `json:"retryable,omitempty"`
 }
 
 // GetScope returns the resource scope, defaulting to "user" if not set

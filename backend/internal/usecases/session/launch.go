@@ -18,6 +18,12 @@ import (
 // Callers should use ResolveTeams() to populate the Teams field correctly.
 type LaunchRequest struct {
 	ResumeFrom string
+	// TriggerExecutionID binds trigger-backed remote creation to its persisted
+	// admission claim. Empty falls back to the session ID for other triggers.
+	TriggerExecutionID string
+	// TriggerExpiresAt is the persisted admission lease deadline.
+	// Empty lets non-schedule triggers use a short-lived signing deadline.
+	TriggerExpiresAt int64
 	// Identity
 	UserID string
 	// TriggeredUserID is the external event actor (for example a GitHub login).
@@ -101,8 +107,8 @@ type LaunchResult struct {
 }
 
 // ResolveSessionTTL keeps the public oneshot parameter as backwards-compatible
-// shorthand for a one-minute session TTL. Internal session creation only carries
-// the resolved TTL.
+// shorthand for a one-minute post-active session TTL. Internal session creation
+// only carries the resolved TTL.
 func ResolveSessionTTL(params *entities.SessionParams) string {
 	if params == nil {
 		return ""
@@ -195,6 +201,12 @@ func (uc *LaunchUseCase) launch(ctx context.Context, sessionID string, req Launc
 			if !containsAllTeams(req.Teams, req.ProfileAuthorizedTeamIDs) {
 				return LaunchResult{}, entities.ErrSessionProfileAccessDenied{ID: profile.ID()}
 			}
+			// A personal session may use a team profile only after
+			// resolveSessionProfile has checked the caller's launch-time team
+			// membership and personal opt-in. Capture the profile team's settings
+			// scope now so the running session uses the selected team Secrets as an
+			// immutable capability snapshot; later membership changes do not mutate
+			// an already-running session.
 			if profile.Scope() == entities.ScopeTeam && req.Scope != entities.ScopeTeam && req.SettingsTeamID == "" {
 				req.SettingsTeamID = profile.TeamID()
 			}
@@ -239,7 +251,16 @@ func (uc *LaunchUseCase) launch(ctx context.Context, sessionID string, req Launc
 
 	// 3. Build RunServerRequest and create the session.
 	// Teams is provided by the caller via ResolveTeams() so it is always set correctly.
+	// Remote trigger workers intentionally do not have a SessionProfileRepository.
+	// Preserve their requested profile ID so the authoritative /start API can resolve
+	// and authorize the profile instead of silently dropping its configuration.
+	resolvedSessionProfileID := req.ResolvedSessionProfileID
+	if resolvedSessionProfileID == "" && uc.sessionProfileRepo == nil {
+		resolvedSessionProfileID = req.SessionProfileID
+	}
 	runReq := &entities.RunServerRequest{
+		TriggerExecutionID:       req.TriggerExecutionID,
+		TriggerExpiresAt:         req.TriggerExpiresAt,
 		ResumeFrom:               req.ResumeFrom,
 		UserID:                   req.UserID,
 		TriggeredUserID:          req.TriggeredUserID,
@@ -285,7 +306,7 @@ func (uc *LaunchUseCase) launch(ctx context.Context, sessionID string, req Launc
 		ProfileSystemPrompt:      req.ProfileSystemPrompt,
 		ProfilePolicyYAML:        req.ProfilePolicyYAML,
 		ProfileAuthorizedTeamIDs: append([]string(nil), req.ProfileAuthorizedTeamIDs...),
-		ResolvedSessionProfileID: req.ResolvedSessionProfileID,
+		ResolvedSessionProfileID: resolvedSessionProfileID,
 		Storages:                 append([]entities.ResolvedStorageAttachment(nil), req.Storages...),
 	}
 

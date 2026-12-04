@@ -38,6 +38,8 @@ type SlackBotEventHandler struct {
 	sessionManager  repositories.SessionManager
 	launcher        *sessionuc.LaunchUseCase
 	channelResolver SlackEventClient
+	relay           SessionRelay
+	settingsRepo    repositories.SettingsRepository
 	// Default SlackBot configuration (from server startup config)
 	defaultBotTokenSecretName string
 	defaultBotTokenSecretKey  string
@@ -47,6 +49,10 @@ type SlackBotEventHandler struct {
 	// dryRun disables actual session creation and Slack posts; actions are only logged.
 	// Enabled via AGENTAPI_SLACK_DRY_RUN environment variable.
 	dryRun bool
+	// assumeActive is used only by the offline simulator. It bypasses the paused
+	// admission guard without changing the stored bot status or starting a Socket
+	// Mode worker, so the rest of the production event path can be tested offline.
+	assumeActive bool
 	// synchronous runs deferred session work inline. Production leaves this false;
 	// the simulator enables it so it can return the exact effects of the shared path.
 	synchronous bool
@@ -63,6 +69,20 @@ type SlackBotEventHandler struct {
 	botCacheMu      sync.Mutex
 	botCache        []*entities.SlackBot
 	botCacheUntil   time.Time
+}
+
+type RelayAssignment struct {
+	SessionID, BotID, Channel, ThreadTS, WorkspaceID, MemberID string
+}
+
+// SessionRelay owns agent-to-Slack delivery outside the agent runtime.
+type SessionRelay interface {
+	Ensure(context.Context, RelayAssignment, string)
+}
+
+func (h *SlackBotEventHandler) WithSessionRelay(relay SessionRelay) *SlackBotEventHandler {
+	h.relay = relay
+	return h
 }
 
 // pendingThreadQueue is a small FIFO chain for one Slack thread. Each reservation
@@ -99,7 +119,30 @@ func NewSlackBotEventHandler(
 // WithSettingsRepository enables personal team-profile opt-in resolution.
 func (h *SlackBotEventHandler) WithSettingsRepository(repo repositories.SettingsRepository) *SlackBotEventHandler {
 	h.launcher.WithSettingsRepository(repo)
+	h.settingsRepo = repo
 	return h
+}
+
+func (h *SlackBotEventHandler) memberIdentityAllowed(ctx context.Context, bot *entities.SlackBot, workspaceID, memberID string) bool {
+	if bot != nil && !bot.PersonalFeaturesEnabled() {
+		return true
+	}
+	if h.settingsRepo == nil {
+		// Remote workers defer the authoritative check to /internal/slack-worker.
+		return true
+	}
+	if bot == nil {
+		return false
+	}
+	settings, err := h.settingsRepo.FindByName(ctx, bot.UserID())
+	if err != nil || settings.SlackIdentity() == nil {
+		return false
+	}
+	identity := settings.SlackIdentity()
+	if identity.WorkspaceID != workspaceID || identity.MemberID != memberID {
+		return false
+	}
+	return identity.Assurance == "dm_verified" && identity.ConnectionID == "managed"
 }
 
 // SlackEventClient is the Slack boundary used after Socket Mode has decoded an event.
@@ -268,9 +311,11 @@ func (h *SlackBotEventHandler) processEvent(ctx context.Context, botID string, p
 		log.Printf("[SLACKBOT] Default endpoint: identified bot by channel filter: id=%s, channel=%s", botID, event.Channel)
 	}
 
-	// Hard guardrail: paused bots never respond to any event, regardless of allow_bot_messages
-	// or any other setting. This check must remain first among all bot-level filters.
-	if bot != nil && bot.Status() == entities.SlackBotStatusPaused {
+	// Hard guardrail: paused bots never respond to production events, regardless of
+	// allow_bot_messages or any other setting. The offline simulator can evaluate
+	// an active event without changing status or starting a Socket Mode worker.
+	// This check must remain first among all bot-level filters.
+	if bot != nil && bot.Status() == entities.SlackBotStatusPaused && !h.assumeActive {
 		log.Printf("[SLACKBOT] Bot is paused, ignoring all events: id=%s", botID)
 		return nil
 	}
@@ -294,6 +339,10 @@ func (h *SlackBotEventHandler) processEvent(ctx context.Context, botID string, p
 		// User ID filter: check if the sender's Slack user ID is allowed
 		if !bot.IsUserIDAllowed(event.User) {
 			log.Printf("[SLACKBOT] User ID not allowed: id=%s, user=%s", botID, event.User)
+			return nil
+		}
+		if !h.memberIdentityAllowed(ctx, bot, payload.TeamID, event.User) {
+			log.Printf("[SLACKBOT] Member identity not bound to bot connection: id=%s, workspace=%s, member=%s", botID, payload.TeamID, event.User)
 			return nil
 		}
 		// Channel filter: allow either Slack channel ID or resolved channel name.
@@ -370,9 +419,12 @@ func (h *SlackBotEventHandler) processEvent(ctx context.Context, botID string, p
 
 	// Build session tags
 	tags := map[string]string{
-		"slackbot_id":     botID,
-		"slack_channel":   channel,
-		"slack_thread_ts": threadKey,
+		"slackbot_id":              botID,
+		"slack_channel":            channel,
+		"slack_thread_ts":          threadKey,
+		"slack_workspace_id":       payload.TeamID,
+		"slack_member_id":          event.User,
+		"slack_delivery_transport": "worker-rpc-v1",
 	}
 
 	// Auto-detect "org/repo" identifier from the message text.
@@ -438,10 +490,13 @@ func (h *SlackBotEventHandler) processEvent(ctx context.Context, botID string, p
 
 	reuseFilter := entities.SessionFilter{
 		Tags: map[string]string{
-			"slackbot_id":       botID,
-			"slack_channel":     channel,
-			"slack_thread_ts":   threadKey,
-			"triggered_user_id": triggeredUserID,
+			"slackbot_id":              botID,
+			"slack_channel":            channel,
+			"slack_thread_ts":          threadKey,
+			"triggered_user_id":        triggeredUserID,
+			"slack_workspace_id":       payload.TeamID,
+			"slack_member_id":          event.User,
+			"slack_delivery_transport": "worker-rpc-v1",
 		},
 	}
 
@@ -568,21 +623,9 @@ func (h *SlackBotEventHandler) processEvent(ctx context.Context, botID string, p
 					}
 					return ""
 				}(),
-				SlackParams: func() *entities.SlackParams {
-					sp := &entities.SlackParams{
-						Channel:            channel,
-						ThreadTS:           threadKey,
-						BotTokenSecretName: h.defaultBotTokenSecretName,
-						BotTokenSecretKey:  h.defaultBotTokenSecretKey,
-					}
-					if bot != nil && bot.BotTokenSecretName() != "" {
-						sp.BotTokenSecretName = bot.BotTokenSecretName()
-					}
-					if bot != nil && bot.BotTokenSecretKey() != "" {
-						sp.BotTokenSecretKey = bot.BotTokenSecretKey()
-					}
-					return sp
-				}(),
+				// Slack delivery is owned by the worker relay. No channel or token
+				// reference is injected into the agent runtime.
+				SlackParams: nil,
 			})
 		}, telemetry.String("slackbot.id", botID), telemetry.String("slack.channel", channel), telemetry.String("slack.thread_ts", threadKey))
 		if err != nil {
@@ -595,6 +638,14 @@ func (h *SlackBotEventHandler) processEvent(ctx context.Context, botID string, p
 			log.Printf("[SLACKBOT] Reused session %s for thread %s", result.SessionID, threadKey)
 		} else {
 			log.Printf("[SLACKBOT] Created session %s for thread %s", result.SessionID, threadKey)
+		}
+		if h.relay != nil {
+			botToken, tokenErr := h.getBotToken(bgCtx, bot)
+			if tokenErr != nil {
+				log.Printf("[SLACKBOT] Failed to resolve relay token: %v", tokenErr)
+			} else {
+				h.relay.Ensure(asyncCtx, RelayAssignment{SessionID: result.SessionID, BotID: botID, Channel: channel, ThreadTS: threadKey, WorkspaceID: payload.TeamID, MemberID: event.User}, botToken)
+			}
 		}
 		if !result.SessionReused && bot.NotifyOnSessionCreated() {
 			h.postSessionURLToSlack(bgCtx, channel, threadKey, result.SessionID, tags["repository"], bot)
@@ -632,7 +683,7 @@ func (h *SlackBotEventHandler) resolveBotBySettingsSecret(ctx context.Context, g
 	}
 	candidates := make([]*entities.SlackBot, 0)
 	for _, bot := range bots {
-		if settingsSecretGroupKey(bot) == groupKey && botMatchesEvent(bot, event) {
+		if settingsSecretGroupKey(bot) == groupKey && h.botMatchesEvent(bot, event) {
 			candidates = append(candidates, bot)
 		}
 	}
@@ -675,8 +726,8 @@ func settingsSecretGroupKey(bot *entities.SlackBot) string {
 // Slack channel name. Shared credential groups must use these predicates while
 // selecting a bot; applying them only after selecting by channel can route an
 // event to the wrong bot and prevent another bot in the group from receiving it.
-func botMatchesEvent(bot *entities.SlackBot, event *SlackEvent) bool {
-	if bot.Status() != entities.SlackBotStatusActive || !bot.IsEventTypeAllowed(event.Type) || !bot.IsUserIDAllowed(event.User) {
+func (h *SlackBotEventHandler) botMatchesEvent(bot *entities.SlackBot, event *SlackEvent) bool {
+	if (!h.assumeActive && bot.Status() != entities.SlackBotStatusActive) || !bot.IsEventTypeAllowed(event.Type) || !bot.IsUserIDAllowed(event.User) {
 		return false
 	}
 	return bot.AllowBotMessages() || (event.BotID == "" && event.SubType != "bot_message")
@@ -746,14 +797,14 @@ func (h *SlackBotEventHandler) resolveBotByChannel(ctx context.Context, event *S
 	candidates := make([]*entities.SlackBot, 0, len(allBots))
 	for _, candidate := range allBots {
 		// Only match bots that rely on the default bot token
-		if candidate.BotTokenSecretName() != "" {
+		if candidate.BotTokenSecretName() != "" || candidate.SettingsSecretID() != "" {
 			continue
 		}
 		// Must have at least one AllowedChannelName to be identifiable via the default endpoint
 		if len(candidate.AllowedChannelNames()) == 0 {
 			continue
 		}
-		if !botMatchesEvent(candidate, event) {
+		if !h.botMatchesEvent(candidate, event) {
 			continue
 		}
 		candidates = append(candidates, candidate)

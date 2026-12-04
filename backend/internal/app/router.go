@@ -11,6 +11,7 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/repositories"
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/services"
 	"github.com/takutakahashi/agentapi-proxy/internal/interfaces/controllers"
+	"github.com/takutakahashi/agentapi-proxy/internal/modules/sessionttl"
 	"github.com/takutakahashi/agentapi-proxy/internal/modules/slackbot"
 	apitokenuc "github.com/takutakahashi/agentapi-proxy/internal/usecases/api_token"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/personal_api_key"
@@ -193,6 +194,15 @@ func NewRouter(e *echo.Echo, server *Server) *Router {
 	// server implements SessionManagerProvider interface via GetSessionManager()
 	// Note: ServiceAccount creation for team-scoped sessions is now handled in
 	// KubernetesSessionManager.CreateSession() via the injected ServiceAccountEnsurer.
+	sessionTTLDeletions := sessionttl.NewKVRepository(server.GetApplicationKVStore(), server.namespace)
+	var slackBotRepo portrepos.SlackBotRepository
+	if cfg := server.GetConfig(); cfg != nil && (cfg.Worker.ControlAPIToken != "" || cfg.Worker.SlackAPIToken != "") {
+		namespace := cfg.KVStore.Namespace
+		if namespace == "" {
+			namespace = "default"
+		}
+		slackBotRepo = repositories.NewKubernetesSlackBotRepository(server.GetPersistenceClient(), namespace)
+	}
 	sessionControllerOptions := []controllers.SessionControllerOption{
 		controllers.WithSessionRouteRepository(server.GetSessionRouteRepository()),
 		controllers.WithSettingsRepository(server.settingsRepo),
@@ -206,7 +216,12 @@ func NewRouter(e *echo.Echo, server *Server) *Router {
 		controllers.WithScheduleSessionTTL(server.config.ScheduleSessionTTL),
 		controllers.WithWebhookSessionTTL(server.config.WebhookSessionTTL),
 		controllers.WithInteractiveSessionTTL(server.config.InteractiveSessionTTL),
+		controllers.WithSlackbotSessionTTL(server.config.SessionTTLWorker.SlackbotSessionTTL),
+		controllers.WithSessionTTLDeletionRepository(sessionTTLDeletions),
 		controllers.WithRouteStatusEventBus(server.routeStatusBus),
+	}
+	if slackBotRepo != nil {
+		sessionControllerOptions = append(sessionControllerOptions, controllers.WithSlackBotRepository(slackBotRepo))
 	}
 	if githubConnectionsController != nil {
 		sessionControllerOptions = append(sessionControllerOptions, controllers.WithGitHubTokenResolver(githubConnectionsController))
@@ -351,18 +366,21 @@ func NewRouter(e *echo.Echo, server *Server) *Router {
 	if server.esmControlStore != nil && server.sessionRouteRepo != nil {
 		sessionRuntimeController = controllers.NewSessionRuntimeController(server.esmControlStore, server.sessionRouteRepo, sessionController).WithRunnerStore(server.sessionRunnerStore)
 	}
-	if cfg := server.GetConfig(); cfg != nil && cfg.Worker.ControlAPIToken != "" {
+	if cfg := server.GetConfig(); cfg != nil && (cfg.Worker.ControlAPIToken != "" || cfg.Worker.SlackAPIToken != "") {
 		namespace := cfg.KVStore.Namespace
 		if namespace == "" {
 			namespace = "default"
 		}
-		slackRepo := repositories.NewKubernetesSlackBotRepository(server.GetPersistenceClient(), namespace)
 		slackResolver := slackbot.NewSlackChannelResolver(server.GetPersistenceClient(), namespace).WithSettingsRepository(server.GetSettingsRepository())
 		workerControlController = controllers.NewWorkerControlController(server.sessionManager, cfg.Worker.ControlAPIToken, cfg.Worker.ExecutionTokenSigningKey, server, server.sessionRouteRepo).
-			WithSlackBots(slackRepo, slackResolver).
+			WithSlackWorkerToken(cfg.Worker.SlackAPIToken).
+			WithSettingsRepository(server.settingsRepo).
+			WithSessionProfileRepository(server.sessionProfileRepo).
+			WithSlackBots(slackBotRepo, slackResolver).
 			WithLeases(buildWorkerLeaseClient(cfg)).
 			WithSessionDeleter(sessionController.DeleteSessionFromWorker).
-			WithSessionPoolAllocationCleaner(server.DeleteSessionPoolAllocation)
+			WithSessionPoolAllocationCleaner(server.DeleteSessionPoolAllocation).
+			WithSessionTTLDeletionRepository(sessionTTLDeletions)
 		if server.scheduleManager != nil {
 			workerControlController.WithScheduleManager(server.scheduleManager)
 		}
@@ -599,9 +617,26 @@ func (r *Router) registerCoreRoutes() error {
 		worker.POST("/leases/:leaseName", r.handlers.workerControlController.Lease)
 		worker.POST("/schedules/claim-due", r.handlers.workerControlController.ClaimDueSchedules)
 		worker.POST("/schedules/:id/finalize", r.handlers.workerControlController.FinalizeSchedule)
+		worker.POST("/session-ttl-deletions/execute", r.handlers.workerControlController.ExecuteSessionTTLDeletions)
 		worker.GET("/slackbots", r.handlers.workerControlController.ListSlackBots)
 		worker.GET("/slackbots/:id/credentials", r.handlers.workerControlController.GetSlackBotCredentials)
 		log.Printf("[ROUTES] Isolated worker-control endpoints registered")
+
+		slackWorker := r.echo.Group("/internal/slack-worker", r.handlers.workerControlController.AuthenticateSlack)
+		slackWorker.GET("/slackbots", r.handlers.workerControlController.ListSlackBots)
+		slackWorker.GET("/slackbots/:id/credentials", r.handlers.workerControlController.GetSlackBotCredentials)
+		slackWorker.GET("/sessions", r.handlers.workerControlController.SlackListSessions)
+		slackWorker.POST("/sessions/:sessionId", r.handlers.workerControlController.SlackCreateSession)
+		slackWorker.POST("/sessions/:sessionId/messages", r.handlers.workerControlController.SlackSendMessage)
+		slackWorker.POST("/sessions/:sessionId/stop", r.handlers.workerControlController.SlackStopAgent)
+		slackWorker.POST("/leases/:leaseName", r.handlers.workerControlController.SlackLease)
+		slackWorker.GET("/sessions/:sessionId/events", func(c echo.Context) error {
+			if err := r.handlers.workerControlController.ValidateSlackRelay(c); err != nil {
+				return err
+			}
+			return r.handlers.acpController.HandleTrustedSessionSSE(c)
+		})
+		log.Printf("[ROUTES] Restricted Slack worker endpoints registered")
 	}
 	if r.handlers.sessionControlController != nil {
 		r.echo.GET("/internal/session-control/:sessionId/commands", r.handlers.sessionControlController.WaitCommands)
@@ -726,6 +761,9 @@ func (r *Router) registerConditionalRoutes() error {
 		r.echo.DELETE("/settings/:name/secrets/:secretId", r.handlers.settingsController.DeleteSecret, auth.RequirePermission(entities.PermissionSessionCreate, r.server.container.AuthService))
 		r.echo.GET("/settings/:name", r.handlers.settingsController.GetSettings, auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
 		r.echo.PUT("/settings/:name", r.handlers.settingsController.UpdateSettings, auth.RequirePermission(entities.PermissionSessionCreate, r.server.container.AuthService))
+		r.echo.POST("/settings/:name/slack-identity/challenge", r.handlers.settingsController.BeginSlackIdentityChallenge, auth.RequirePermission(entities.PermissionSessionCreate, r.server.container.AuthService))
+		r.echo.POST("/settings/:name/slack-identity/verify", r.handlers.settingsController.VerifySlackIdentityChallenge, auth.RequirePermission(entities.PermissionSessionCreate, r.server.container.AuthService))
+		r.echo.DELETE("/settings/:name/slack-identity", r.handlers.settingsController.ClearSlackIdentity, auth.RequirePermission(entities.PermissionSessionCreate, r.server.container.AuthService))
 		r.echo.DELETE("/settings/:name", r.handlers.settingsController.DeleteSettings, auth.RequirePermission(entities.PermissionSessionCreate, r.server.container.AuthService))
 		log.Printf("[ROUTES] Settings endpoints registered")
 	} else {

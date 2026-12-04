@@ -4,7 +4,17 @@ import (
 	"encoding/json"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
+
+func TestSettingsValidateSlackIdentityAssurance(t *testing.T) {
+	settings := NewSettings("owner")
+	settings.SetSlackIdentity(&SlackMemberIdentity{ConnectionID: "managed", WorkspaceID: "T1", MemberID: "U1", Assurance: "manual_custom", VerifiedAt: time.Now()})
+	require.Error(t, settings.Validate())
+	settings.SetSlackIdentity(&SlackMemberIdentity{ConnectionID: "managed", WorkspaceID: "T1", MemberID: "U1", Assurance: "dm_verified", VerifiedAt: time.Now()})
+	require.NoError(t, settings.Validate())
+}
 
 func TestExternalSessionManagerAutomaticAssignmentBackwardCompatibility(t *testing.T) {
 	var legacy ExternalSessionManagerEntry

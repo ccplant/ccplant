@@ -19,10 +19,11 @@ type transferUserInfo struct {
 }
 
 type transferResult struct {
-	Status string           `json:"status"`
-	DryRun bool             `json:"dry_run"`
-	From   transferEndpoint `json:"from"`
-	To     transferEndpoint `json:"to"`
+	Status   string           `json:"status"`
+	DryRun   bool             `json:"dry_run"`
+	From     transferEndpoint `json:"from"`
+	To       transferEndpoint `json:"to"`
+	Warnings []string         `json:"warnings"`
 }
 
 type transferEndpoint struct {
@@ -76,12 +77,35 @@ func TestResourceTransferStateMachine(t *testing.T) {
 	}
 	assertWebhookOwnershipAndSecretHidden(t, c, webhookPath, "team", user.Teams[0], writeOnlySecret)
 
+	settingsName := url.PathEscape(user.PrincipalID)
+	var settingsSecret struct {
+		ID string `json:"id"`
+	}
+	request(t, c, http.MethodPost, "/settings/"+settingsName+"/secrets", map[string]any{
+		"name": apitest.UniqueName(), "values": map[string]string{"TOKEN": apitest.UniqueName()},
+	}, &settingsSecret, http.StatusCreated)
+	if settingsSecret.ID == "" {
+		t.Fatal("create settings secret response omitted id")
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		if err := c.Do(ctx, http.MethodDelete, "/settings/"+settingsName+"/secrets/"+url.PathEscape(settingsSecret.ID), nil, nil,
+			http.StatusNoContent, http.StatusNotFound); err != nil {
+			t.Errorf("delete settings secret: %v", err)
+		}
+	})
+
 	profileName := apitest.UniqueName()
 	var profile struct {
 		ID string `json:"id"`
 	}
 	request(t, c, http.MethodPost, "/session-profiles", map[string]any{
-		"name": profileName, "scope": "user", "is_default": false, "config": map[string]any{},
+		"name": profileName, "scope": "user", "is_default": false,
+		"config": map[string]any{
+			"secret_ids":  []string{settingsSecret.ID},
+			"environment": map[string]string{"TRANSFER_PRESERVED": "value"},
+		},
 	}, &profile, http.StatusCreated)
 	if profile.ID == "" {
 		t.Fatal("create profile response omitted id")
@@ -116,28 +140,56 @@ func TestResourceTransferStateMachine(t *testing.T) {
 			t.Fatalf("unexpected administrator probe result: %+v", unauthorizedResult)
 		}
 	}
-	assertProfileOwnership(t, c, profilePath, "user", "")
+	assertProfileState(t, c, profilePath, "user", "", []string{settingsSecret.ID})
 
 	profileTransfer := map[string]any{
 		"resource_type": "session_profile", "resource_id": profile.ID,
 		"target_scope": "team", "target_team_id": user.Teams[0], "dry_run": true,
 	}
 	request(t, c, http.MethodPost, "/resources/transfer", profileTransfer, &dry, http.StatusOK)
-	assertProfileOwnership(t, c, profilePath, "user", "")
+	if len(dry.Warnings) == 0 {
+		t.Fatal("profile transfer dry-run omitted secret reference removal warning")
+	}
+	assertProfileState(t, c, profilePath, "user", "", []string{settingsSecret.ID})
 	profileTransfer["dry_run"] = false
 	request(t, c, http.MethodPost, "/resources/transfer", profileTransfer, &committed, http.StatusOK)
-	assertProfileOwnership(t, c, profilePath, "team", user.Teams[0])
+	if len(committed.Warnings) == 0 {
+		t.Fatal("profile transfer response omitted secret reference removal warning")
+	}
+	assertProfileState(t, c, profilePath, "team", user.Teams[0], nil)
 }
 
-func assertProfileOwnership(t *testing.T, c *apitest.Client, path, scope, teamID string) {
+func assertProfileState(t *testing.T, c *apitest.Client, path, scope, teamID string, secretIDs []string) {
 	t.Helper()
 	var profile struct {
 		Scope  string `json:"scope"`
 		TeamID string `json:"team_id"`
+		Config struct {
+			SecretIDs       []string `json:"secret_ids"`
+			EnvironmentKeys []string `json:"environment_keys"`
+		} `json:"config"`
 	}
 	request(t, c, http.MethodGet, path, nil, &profile, http.StatusOK)
 	if profile.Scope != scope || profile.TeamID != teamID {
 		t.Fatalf("profile ownership=(%s,%s), want=(%s,%s)", profile.Scope, profile.TeamID, scope, teamID)
+	}
+	if len(profile.Config.SecretIDs) != len(secretIDs) {
+		t.Fatalf("profile secret_ids=%v, want=%v", profile.Config.SecretIDs, secretIDs)
+	}
+	for i := range secretIDs {
+		if profile.Config.SecretIDs[i] != secretIDs[i] {
+			t.Fatalf("profile secret_ids=%v, want=%v", profile.Config.SecretIDs, secretIDs)
+		}
+	}
+	foundEnvironmentKey := false
+	for _, key := range profile.Config.EnvironmentKeys {
+		if key == "TRANSFER_PRESERVED" {
+			foundEnvironmentKey = true
+			break
+		}
+	}
+	if !foundEnvironmentKey {
+		t.Fatalf("profile environment key was not preserved: %v", profile.Config.EnvironmentKeys)
 	}
 }
 

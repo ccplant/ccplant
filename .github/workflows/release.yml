@@ -174,8 +174,8 @@ jobs:
   macos-release:
     needs: [metadata, release-draft, macos-binaries]
     environment: macos-signing
-    # macOS 14 GitHub-hosted runners were retired on 2026-11-02.
-    runs-on: macos-15
+    # Keep the signing environment on GitHub's latest GA Apple Silicon image.
+    runs-on: macos-26
     env:
       TARGET: aarch64-apple-darwin
       CCPLANT_USE_PREBUILT_SIDECAR: "1"
@@ -189,7 +189,7 @@ jobs:
         run: chmod +x dist/ccplant native/src-tauri/binaries/ccplant-aarch64-apple-darwin
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.3.5
+          bun-version: 1.4.5
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin
@@ -261,7 +261,7 @@ jobs:
           exit 1
       - name: Build and upload unsigned native app
         if: steps.apple.outputs.signed == 'false'
-        uses: tauri-apps/tauri-action@v0
+        uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
@@ -270,7 +270,7 @@ jobs:
           args: --target ${{ env.TARGET }} --bundles app,dmg
       - name: Build and upload signed native app
         if: steps.apple.outputs.signed == 'true'
-        uses: tauri-apps/tauri-action@v0
+        uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}

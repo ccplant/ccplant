@@ -279,6 +279,9 @@ func (r *KubernetesSessionProfileRepository) TransferOwnership(ctx context.Conte
 	if stored.Scope != expected.Scope || stored.UserID != expected.OwnerID || stored.TeamID != expected.TeamID {
 		return portrepos.ErrResourceOwnershipConflict
 	}
+	if expected.Scope == entities.ScopeUser && target.Scope == entities.ScopeTeam {
+		stored.Config.SecretIDs = nil
+	}
 	stored.Scope, stored.UserID, stored.TeamID, stored.UpdatedAt = target.Scope, target.OwnerID, target.TeamID, time.Now()
 	if target.Scope != entities.ScopeTeam {
 		stored.TeamID = ""

@@ -3,17 +3,15 @@
 {{- $control := $worker.controlApi | default dict }}
 {{- $controlToken := $control.tokenSecretRef | default dict }}
 {{- $sessionApi := $worker.sessionApi | default dict }}
-{{- $workerImage := $worker.image | default dict }}
 {{- $slack := $worker.slack | default dict }}
+{{- $slackApi := $worker.slackApi | default dict }}
+{{- $slackApiToken := $slackApi.tokenSecretRef | default dict }}
 {{- $slackToken := $slack.tokenSecretRef | default dict }}
+{{- $workerImage := $worker.image | default dict }}
 {{- $valuesMap := .Values | toJson | fromJson }}
 {{- $openTelemetry := dig "observability" "openTelemetry" (dict) $valuesMap }}
 {{- $openTelemetrySecret := dig "secretRef" (dict) $openTelemetry }}
 {{- $controlURL := $control.url | default (printf "http://%s.%s.svc.cluster.local:%v" (include "agentapi-proxy.fullname" .) .Release.Namespace .Values.service.port) }}
-{{- $hostname := .Values.config.hostname | default "" }}
-{{- if .Values.global }}
-  {{- $hostname = .Values.global.hostname | default $hostname }}
-{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -109,8 +107,12 @@ spec:
                 secretKeyRef:
                   name: {{ required "worker.controlApi.executionTokenSigningKeySecretRef.name is required when worker is enabled" $executionTokenKey.name | quote }}
                   key: {{ $executionTokenKey.key | default "execution-token-signing-key" | quote }}
-            - name: AGENTAPI_KV_STORE_NAMESPACE
-              value: {{ dig "namespace" "default" (.Values.api.kvStore | default dict) | quote }}
+            {{- if (dig "enabled" false $slack) }}
+            - name: AGENTAPI_SLACK_WORKER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "worker.slackApi.tokenSecretRef.name is required when Slack worker is enabled" $slackApiToken.name | quote }}
+                  key: {{ $slackApiToken.key | default "token" | quote }}
             {{- with $slackToken.name }}
             - name: AGENTAPI_SLACK_APP_TOKEN
               valueFrom:
@@ -125,27 +127,21 @@ spec:
             {{- end }}
             - {name: AGENTAPI_SLACK_DRY_RUN, value: {{ $slack.dryRun | default false | quote }}}
             - {name: AGENTAPI_WEBHOOK_BASE_URL, value: {{ $slack.baseUrl | default "" | quote }}}
-            {{- if .Values.config.notification.baseUrl }}
-            - name: NOTIFICATION_BASE_URL
-              value: {{ .Values.config.notification.baseUrl | quote }}
-            {{- else if $hostname }}
-            - name: NOTIFICATION_BASE_URL
-              value: {{ printf "https://%s" $hostname | quote }}
             {{- end }}
+            - name: AGENTAPI_KV_STORE_NAMESPACE
+              value: {{ dig "namespace" "default" (.Values.api.kvStore | default dict) | quote }}
             - {name: AGENTAPI_SCHEDULE_WORKER_ENABLED, value: {{ $worker.schedule.enabled | quote }}}
             - {name: AGENTAPI_SCHEDULE_WORKER_CHECK_INTERVAL, value: {{ $worker.schedule.checkInterval | quote }}}
             - {name: AGENTAPI_SCHEDULE_WORKER_NAMESPACE, value: {{ .Release.Namespace | quote }}}
             - {name: AGENTAPI_SCHEDULE_WORKER_LEASE_DURATION, value: {{ $worker.schedule.leaderElection.leaseDuration | quote }}}
             - {name: AGENTAPI_SCHEDULE_WORKER_RENEW_DEADLINE, value: {{ $worker.schedule.leaderElection.renewDeadline | quote }}}
             - {name: AGENTAPI_SCHEDULE_WORKER_RETRY_PERIOD, value: {{ $worker.schedule.leaderElection.retryPeriod | quote }}}
-            - {name: AGENTAPI_SLACKBOT_CLEANUP_WORKER_ENABLED, value: {{ $worker.slackbotCleanup.enabled | quote }}}
-            - {name: AGENTAPI_SLACKBOT_CLEANUP_WORKER_SESSION_TTL, value: {{ $worker.slackbotCleanup.sessionTTL | quote }}}
-            - {name: AGENTAPI_SLACKBOT_CLEANUP_WORKER_CHECK_INTERVAL, value: {{ $worker.slackbotCleanup.checkInterval | quote }}}
-            - {name: AGENTAPI_SLACKBOT_CLEANUP_WORKER_SESSION_TTL_CHECK_INTERVAL, value: {{ $worker.slackbotCleanup.sessionTTLCheckInterval | quote }}}
-            - {name: AGENTAPI_SLACKBOT_CLEANUP_WORKER_DRY_RUN, value: {{ $worker.slackbotCleanup.dryRun | quote }}}
-            - {name: AGENTAPI_SLACKBOT_CLEANUP_WORKER_LEASE_DURATION, value: {{ $worker.slackbotCleanup.leaderElection.leaseDuration | quote }}}
-            - {name: AGENTAPI_SLACKBOT_CLEANUP_WORKER_RENEW_DEADLINE, value: {{ $worker.slackbotCleanup.leaderElection.renewDeadline | quote }}}
-            - {name: AGENTAPI_SLACKBOT_CLEANUP_WORKER_RETRY_PERIOD, value: {{ $worker.slackbotCleanup.leaderElection.retryPeriod | quote }}}
+            - {name: AGENTAPI_SESSION_TTL_WORKER_SLACKBOT_SESSION_TTL, value: {{ $worker.sessionTTL.slackbotSessionTTL | quote }}}
+            - {name: AGENTAPI_SESSION_TTL_WORKER_TRIGGER_INTERVAL, value: {{ $worker.sessionTTL.triggerInterval | quote }}}
+            - {name: AGENTAPI_SESSION_TTL_WORKER_DRY_RUN, value: {{ $worker.sessionTTL.dryRun | quote }}}
+            - {name: AGENTAPI_SESSION_TTL_WORKER_LEASE_DURATION, value: {{ $worker.sessionTTL.leaderElection.leaseDuration | quote }}}
+            - {name: AGENTAPI_SESSION_TTL_WORKER_RENEW_DEADLINE, value: {{ $worker.sessionTTL.leaderElection.renewDeadline | quote }}}
+            - {name: AGENTAPI_SESSION_TTL_WORKER_RETRY_PERIOD, value: {{ $worker.sessionTTL.leaderElection.retryPeriod | quote }}}
             {{- with $worker.env }}
             {{- toYaml . | nindent 12 }}
             {{- end }}

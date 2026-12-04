@@ -69,6 +69,7 @@ export default function ScheduleCard({
 
   const isPaused = schedule.status === 'paused'
   const isCompleted = schedule.status === 'completed'
+  const canRetry = isCompleted && schedule.last_execution?.status === 'failed' && schedule.last_execution.retryable === true
 
   return (
     <div className="bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 p-4 hover:shadow-md transition-shadow">
@@ -252,7 +253,7 @@ export default function ScheduleCard({
 
         <button
           onClick={handleTrigger}
-          disabled={isTriggering || isPaused || isCompleted}
+          disabled={isTriggering || isPaused || (isCompleted && !canRetry)}
           className="flex items-center gap-1 px-3 py-1.5 text-sm text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/20 rounded transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
         >
           {isTriggering ? (
@@ -269,7 +270,7 @@ export default function ScheduleCard({
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z" />
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
               </svg>
-              今すぐ実行
+              {canRetry ? '失敗した実行を再試行' : '今すぐ実行'}
             </>
           )}
         </button>

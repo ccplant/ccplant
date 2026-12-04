@@ -209,6 +209,12 @@ api:
     executionTokenSigningKeySecretRef:
       name: ""
       key: execution-token-signing-key
+  # Separate credential accepted only by /internal/slack-worker. It is injected
+  # into the shared worker process without widening either API surface.
+  slackWorker:
+    tokenSecretRef:
+      name: ""
+      key: token
   # Authenticated API client used when session-manager is enabled.
   sessionManager:
     url: ""
@@ -246,7 +252,7 @@ cloudRun:
 # Deprecated API aliases retained for upgrades using older values files.
 replicaCount: 1
 
-# Background controllers run in a dedicated process. Workload settings and
+# Background controllers, including Slack Socket Mode, run in one worker process. Workload settings and
 # controller settings intentionally live under this key rather than the proxy.
 worker:
   enabled: false
@@ -296,6 +302,11 @@ worker:
     executionTokenSigningKeySecretRef:
       name: ""
       key: execution-token-signing-key
+  slackApi:
+    # Kept separate from controlApi even though both clients run in one process.
+    tokenSecretRef:
+      name: ""
+      key: token
   # Normal session creation API used by scheduled jobs. Defaults to controlApi.url.
   sessionApi:
     url: ""
@@ -341,6 +352,7 @@ worker:
   # Default Slack Socket Mode connection. Tokens are injected by kubelet from
   # this Secret; the worker does not require Kubernetes API access.
   slack:
+    enabled: false
     baseUrl: ""
     tokenSecretRef:
       name: ""
@@ -356,11 +368,10 @@ worker:
       renewDeadline: "6m"
       retryPeriod: "1m"
 
-  slackbotCleanup:
-    enabled: false
-    sessionTTL: "72h"
-    checkInterval: "1h"
-    sessionTTLCheckInterval: "1m"
+  # Always-on trigger for durable session TTL deletion reservations.
+  sessionTTL:
+    slackbotSessionTTL: "72h"
+    triggerInterval: "1m"
     dryRun: false
     leaderElection:
       leaseDuration: "9m"

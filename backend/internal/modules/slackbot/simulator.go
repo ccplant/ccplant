@@ -21,7 +21,13 @@ const (
 type SlackBotSimulationRequest struct {
 	// DryRun defaults to true. Set it explicitly to false to create or reuse a
 	// real session through the production /start API.
-	DryRun         *bool          `json:"dry_run,omitempty"`
+	DryRun *bool `json:"dry_run,omitempty"`
+	// AssumeActive evaluates a paused bot as active for this request only. This
+	// leaves its Socket Mode worker stopped, guaranteeing a fully offline test.
+	AssumeActive bool `json:"assume_active,omitempty"`
+	// BotUserID applies the same plain-message mention filter as the production
+	// Socket Mode worker. app_mention events do not require this value.
+	BotUserID      string         `json:"bot_user_id,omitempty"`
 	Type           string         `json:"type,omitempty"`
 	TeamID         string         `json:"team_id,omitempty"`
 	ChannelName    string         `json:"channel_name,omitempty"`
@@ -70,7 +76,7 @@ type triggerSessionDryRunner interface {
 // SimulateSlackBotEvent enters through SlackBotEventHandler.ProcessEvent, exactly
 // like Socket Mode after payload decoding. Only its Slack and session adapters are
 // replaced with recorders, and deferred work is run synchronously for the response.
-func SimulateSlackBotEvent(ctx context.Context, repo repositories.SlackBotRepository, sessionManager repositories.SessionManager, profileRepo repositories.SessionProfileRepository, bot *entities.SlackBot, req SlackBotSimulationRequest) SlackBotSimulationResponse {
+func SimulateSlackBotEvent(ctx context.Context, repo repositories.SlackBotRepository, sessionManager repositories.SessionManager, profileRepo repositories.SessionProfileRepository, settingsRepo repositories.SettingsRepository, bot *entities.SlackBot, req SlackBotSimulationRequest) SlackBotSimulationResponse {
 	dryRun := req.isDryRun()
 	recorder := &simulationSessionManager{reader: sessionManager, execute: !dryRun}
 	if dryRunner, ok := sessionManager.(triggerSessionDryRunner); ok {
@@ -78,12 +84,15 @@ func SimulateSlackBotEvent(ctx context.Context, repo repositories.SlackBotReposi
 	}
 	slack := &simulationSlackClient{channelName: req.ChannelName, threadMessages: req.ThreadMessages}
 	handler := NewSlackBotEventHandler(repo, recorder, "simulation-secret", "bot-token", slack, "https://simulation.invalid", false, profileRepo)
+	handler.WithSettingsRepository(settingsRepo)
 	handler.synchronous = true
+	handler.assumeActive = req.AssumeActive
 	payloadType := req.Type
 	if payloadType == "" {
 		payloadType = "event_callback"
 	}
-	err := handler.ProcessEvent(ctx, bot.ID(), SlackPayload{Type: payloadType, TeamID: req.TeamID, Event: &req.Event})
+	botKey := slackBotCredentialGroupKey(bot)
+	ingressReason, err := processSlackEventPayload(ctx, botKey, req.BotUserID, SlackPayload{Type: payloadType, TeamID: req.TeamID, Event: &req.Event}, handler)
 	response := SlackBotSimulationResponse{DryRun: dryRun, Decision: handler.eventOutcome(), SideEffects: recorder.sideEffects()}
 	if response.Decision == "" {
 		response.Decision = simulationDecisionIgnore
@@ -106,7 +115,9 @@ func SimulateSlackBotEvent(ctx context.Context, repo repositories.SlackBotReposi
 	if len(slack.posts) > 0 {
 		response.SideEffects = append(response.SideEffects, "post_message_to_slack")
 	}
-	if response.Decision == simulationDecisionIgnore {
+	if ingressReason != "" {
+		response.Reason = ingressReason
+	} else if response.Decision == simulationDecisionIgnore {
 		response.Reason = "filtered_or_not_actionable"
 	}
 	return response
@@ -135,6 +146,9 @@ func (s *simulationSlackClient) ResolveChannelName(context.Context, string, stri
 	return s.channelName, nil
 }
 func (*simulationSlackClient) GetBotToken(context.Context, string, string) (string, error) {
+	return "simulation-token", nil
+}
+func (*simulationSlackClient) GetSettingsSecretValue(context.Context, string, string, string) (string, error) {
 	return "simulation-token", nil
 }
 func (s *simulationSlackClient) FetchThreadReplies(context.Context, string, string, string) ([]SlackMessage, error) {

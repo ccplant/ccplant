@@ -55,12 +55,20 @@ func (m *SessionManager) triggerStartRequest(id string, req *entities.RunServerR
 	if m.executionTokenKey == "" {
 		return entities.StartRequest{}, "", fmt.Errorf("worker execution signing key is required")
 	}
+	executionID := req.TriggerExecutionID
+	if executionID == "" {
+		executionID = id
+	}
+	expiresAt := req.TriggerExpiresAt
+	if expiresAt == 0 {
+		expiresAt = time.Now().Add(5 * time.Minute).Unix()
+	}
 	claims := executiontoken.ExecutionClaims{
-		SlackBotID: req.Tags["slackbot_id"], ExecutionID: id, SessionID: id,
+		SlackBotID: req.Tags["slackbot_id"], ExecutionID: executionID, SessionID: id,
 		ScheduleID: req.Tags["schedule_id"], WebhookID: req.Tags["webhook_id"],
 		UserID: req.UserID, TriggeredUserID: req.TriggeredUserID,
 		Scope: req.Scope, TeamID: req.TeamID, Teams: req.Teams,
-		ExpiresAt: time.Now().Add(5 * time.Minute).Unix(),
+		ExpiresAt: expiresAt,
 	}
 	token, err := executiontoken.SignExecutionToken([]byte(m.executionTokenKey), claims)
 	if err != nil {

@@ -89,6 +89,7 @@ export interface ExecutionRecord {
   status: 'success' | 'failed' | 'skipped';
   error?: string;
   session_reused?: boolean;
+  retryable?: boolean;
 }
 
 // Trigger schedule response
