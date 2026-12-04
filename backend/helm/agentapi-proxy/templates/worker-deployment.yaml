@@ -3,6 +3,10 @@
 {{- $control := $worker.controlApi | default dict }}
 {{- $controlToken := $control.tokenSecretRef | default dict }}
 {{- $sessionApi := $worker.sessionApi | default dict }}
+{{- $slack := $worker.slack | default dict }}
+{{- $slackApi := $worker.slackApi | default dict }}
+{{- $slackApiToken := $slackApi.tokenSecretRef | default dict }}
+{{- $slackToken := $slack.tokenSecretRef | default dict }}
 {{- $workerImage := $worker.image | default dict }}
 {{- $valuesMap := .Values | toJson | fromJson }}
 {{- $openTelemetry := dig "observability" "openTelemetry" (dict) $valuesMap }}
@@ -103,6 +107,27 @@ spec:
                 secretKeyRef:
                   name: {{ required "worker.controlApi.executionTokenSigningKeySecretRef.name is required when worker is enabled" $executionTokenKey.name | quote }}
                   key: {{ $executionTokenKey.key | default "execution-token-signing-key" | quote }}
+            {{- if (dig "enabled" false $slack) }}
+            - name: AGENTAPI_SLACK_WORKER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "worker.slackApi.tokenSecretRef.name is required when Slack worker is enabled" $slackApiToken.name | quote }}
+                  key: {{ $slackApiToken.key | default "token" | quote }}
+            {{- with $slackToken.name }}
+            - name: AGENTAPI_SLACK_APP_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ . | quote }}
+                  key: {{ $slackToken.appTokenKey | default "app-token" | quote }}
+            - name: AGENTAPI_SLACK_BOT_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ . | quote }}
+                  key: {{ $slackToken.botTokenKey | default "bot-token" | quote }}
+            {{- end }}
+            - {name: AGENTAPI_SLACK_DRY_RUN, value: {{ $slack.dryRun | default false | quote }}}
+            - {name: AGENTAPI_WEBHOOK_BASE_URL, value: {{ $slack.baseUrl | default "" | quote }}}
+            {{- end }}
             - name: AGENTAPI_KV_STORE_NAMESPACE
               value: {{ dig "namespace" "default" (.Values.api.kvStore | default dict) | quote }}
             - {name: AGENTAPI_SCHEDULE_WORKER_ENABLED, value: {{ $worker.schedule.enabled | quote }}}

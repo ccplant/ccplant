@@ -77,6 +77,13 @@ func runWorkers(_ *cobra.Command, _ []string) error {
 		return fmt.Errorf("worker control API startup check failed: %w", err)
 	}
 	leaseClient := remote
+	var slackManager *slackbot.SlackSocketManager
+	if cfg.Worker.SlackAPIToken != "" {
+		slackManager, err = newIntegratedSlackManager(cfg, runtimeNamespace)
+		if err != nil {
+			return err
+		}
+	}
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
@@ -85,6 +92,13 @@ func runWorkers(_ *cobra.Command, _ []string) error {
 	var workers sync.WaitGroup
 	var scheduleWorker *remoteScheduleWorker
 	var ttlWorker *sessionttlworker.LeaderWorker
+	if slackManager != nil {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			slackManager.Run(ctx)
+		}()
+	}
 	if cfg.ScheduleWorker.Enabled {
 		scheduleWorker = newRemoteScheduleWorker(cfg, remote, leaseClient, runtimeNamespace)
 		workers.Add(1)
@@ -113,6 +127,22 @@ func runWorkers(_ *cobra.Command, _ []string) error {
 	ttlWorker.Stop()
 	workers.Wait()
 	return runErr
+}
+
+func newIntegratedSlackManager(cfg *config.Config, runtimeNamespace string) (*slackbot.SlackSocketManager, error) {
+	if err := configureWorkerSlackCredential(cfg); err != nil {
+		return nil, err
+	}
+	slackRemote := controlapi.NewSessionManager(cfg.Worker.ControlAPIURL, cfg.Worker.SlackAPIToken).
+		WithControlPath("/internal/slack-worker").
+		WithSessionAPIURL(cfg.Worker.SessionAPIURL)
+	slackRepo := controlapi.NewSlackBotRepository(slackRemote)
+	startupCtx, startupCancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer startupCancel()
+	if _, err := slackRepo.ListAll(startupCtx); err != nil {
+		return nil, fmt.Errorf("Slack worker API startup check failed: %w", err)
+	}
+	return newRemoteSlackSocketManager(cfg, runtimeNamespace, slackRemote, slackRepo, slackRemote), nil
 }
 
 func monitorWorkerControlAPI(ctx context.Context, repo *controlapi.SlackBotRepository, interval time.Duration, maxTransientFailures int) <-chan error {

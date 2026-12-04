@@ -337,6 +337,24 @@ assert_contains 'automountServiceAccountToken: false' "$TMP_DIR/backend-worker-d
 assert_not_contains 'name: AGENTAPI_KV_STORE_BACKEND' "$TMP_DIR/backend-worker-default.yaml"
 assert_not_contains 'name: AGENTAPI_KV_STORE_DATABASE_URL' "$TMP_DIR/backend-worker-default.yaml"
 
+"$HELM_BIN" template backend-worker-slack "$REPO_ROOT/backend/helm/agentapi-proxy" \
+  --show-only templates/worker-deployment.yaml \
+  --set worker.enabled=true \
+  --set api.workerControl.tokenSecretRef.name=worker-control \
+  --set api.workerControl.executionTokenSigningKeySecretRef.name=worker-execution-signing \
+  --set api.slackWorker.tokenSecretRef.name=slack-worker-control \
+  --set worker.controlApi.tokenSecretRef.name=worker-control \
+  --set worker.controlApi.executionTokenSigningKeySecretRef.name=worker-execution-signing \
+  --set worker.slack.enabled=true \
+  --set worker.slackApi.tokenSecretRef.name=slack-worker-control \
+  --set worker.slack.tokenSecretRef.name=slack-socket-mode \
+  >"$TMP_DIR/backend-worker-slack.yaml"
+assert_contains 'app.kubernetes.io/component: worker' "$TMP_DIR/backend-worker-slack.yaml"
+assert_not_contains 'app.kubernetes.io/component: slack-worker' "$TMP_DIR/backend-worker-slack.yaml"
+assert_contains 'name: AGENTAPI_SLACK_WORKER_TOKEN' "$TMP_DIR/backend-worker-slack.yaml"
+assert_contains 'name: AGENTAPI_SLACK_APP_TOKEN' "$TMP_DIR/backend-worker-slack.yaml"
+assert_contains 'name: AGENTAPI_SLACK_BOT_TOKEN' "$TMP_DIR/backend-worker-slack.yaml"
+
 # Role image tags are release-controlled by Chart.appVersion and are not valid
 # Helm values.
 if "$HELM_BIN" template backend-image-tag-override "$REPO_ROOT/backend/helm/agentapi-proxy" \

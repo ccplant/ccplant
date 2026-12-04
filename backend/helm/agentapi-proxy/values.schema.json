@@ -183,12 +183,27 @@
             "tokenSecretRef": { "$ref": "#/definitions/secretRef" }
           }
         },
+        "slackApi": {
+          "type": "object",
+          "required": ["tokenSecretRef"],
+          "properties": {
+            "tokenSecretRef": { "$ref": "#/definitions/secretRef" }
+          }
+        },
+        "sessionApi": {
+          "type": "object",
+          "required": ["url"],
+          "properties": {
+            "url": { "type": "string" }
+          }
+        },
         "kvStore": { "$ref": "#/definitions/kvStore" },
         "redis": { "$ref": "#/definitions/redisClient" },
         "slack": {
           "type": "object",
-          "required": ["baseUrl", "tokenSecretRef", "dryRun"],
+          "required": ["enabled", "baseUrl", "tokenSecretRef", "dryRun"],
           "properties": {
+            "enabled": { "type": "boolean" },
             "baseUrl": { "type": "string" },
             "tokenSecretRef": {
               "type": "object",
