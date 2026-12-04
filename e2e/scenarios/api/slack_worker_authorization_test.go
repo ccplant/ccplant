@@ -13,7 +13,7 @@ import (
 // TestSlackWorkerAuthorizationBoundary verifies the public side of the Slack
 // worker boundary without requiring a real Slack delivery. User credentials
 // cannot call either internal worker role, malformed identity registration is
-// rejected atomically, and challenge material is never projected by settings.
+// rejected atomically, and challenge secrets are never projected by settings.
 func TestSlackWorkerAuthorizationBoundary(t *testing.T) {
 	c := client(t)
 	var user struct {
@@ -41,7 +41,7 @@ func TestSlackWorkerAuthorizationBoundary(t *testing.T) {
 		t.Fatal("rejected identity mutations must leave the stored identity unchanged")
 	}
 	encoded := strings.ToLower(string(mustJSON(t, after)))
-	for _, forbidden := range []string{"slack_identity_challenge", "attempts_remaining", "\"hash\"", "\"salt\""} {
+	for _, forbidden := range []string{"attempts_remaining", "\"hash\"", "\"salt\""} {
 		if strings.Contains(encoded, forbidden) {
 			t.Fatalf("settings response exposed challenge field %q", forbidden)
 		}

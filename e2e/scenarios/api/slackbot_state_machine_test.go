@@ -13,9 +13,10 @@ import (
 )
 
 type slackBotState struct {
-	ID        string    `json:"id"`
-	Status    string    `json:"status"`
-	UpdatedAt time.Time `json:"updated_at"`
+	ID                      string    `json:"id"`
+	Status                  string    `json:"status"`
+	PersonalFeaturesEnabled bool      `json:"personal_features_enabled"`
+	UpdatedAt               time.Time `json:"updated_at"`
 }
 
 type slackBotSimulation struct {

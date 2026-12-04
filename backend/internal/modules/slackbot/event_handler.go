@@ -120,6 +120,9 @@ func (h *SlackBotEventHandler) WithSettingsRepository(repo repositories.Settings
 }
 
 func (h *SlackBotEventHandler) memberIdentityAllowed(ctx context.Context, bot *entities.SlackBot, workspaceID, memberID string) bool {
+	if bot != nil && !bot.PersonalFeaturesEnabled() {
+		return true
+	}
 	if h.settingsRepo == nil {
 		// Remote workers defer the authoritative check to /internal/slack-worker.
 		return true
@@ -134,10 +137,6 @@ func (h *SlackBotEventHandler) memberIdentityAllowed(ctx context.Context, bot *e
 	identity := settings.SlackIdentity()
 	if identity.WorkspaceID != workspaceID || identity.MemberID != memberID {
 		return false
-	}
-	custom := bot.SettingsSecretID() != "" || bot.BotTokenSecretName() != ""
-	if custom {
-		return identity.Assurance == "manual_custom" && identity.ConnectionID == bot.ID()
 	}
 	return identity.Assurance == "dm_verified" && identity.ConnectionID == "managed"
 }

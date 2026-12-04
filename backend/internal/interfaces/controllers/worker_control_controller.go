@@ -378,7 +378,13 @@ func (wc *WorkerControlController) slackBotForRequest(ctx context.Context, botID
 }
 
 func (wc *WorkerControlController) slackIdentityAllowed(ctx context.Context, bot *entities.SlackBot, workspaceID, memberID string) bool {
-	if wc.settings == nil || bot == nil || workspaceID == "" || memberID == "" {
+	if bot == nil || workspaceID == "" || memberID == "" || !bot.IsUserIDAllowed(memberID) {
+		return false
+	}
+	if !bot.PersonalFeaturesEnabled() {
+		return true
+	}
+	if wc.settings == nil {
 		return false
 	}
 	settings, err := wc.settings.FindByName(ctx, bot.UserID())
@@ -388,10 +394,6 @@ func (wc *WorkerControlController) slackIdentityAllowed(ctx context.Context, bot
 	identity := settings.SlackIdentity()
 	if identity.WorkspaceID != workspaceID || identity.MemberID != memberID {
 		return false
-	}
-	custom := bot.SettingsSecretID() != "" || bot.BotTokenSecretName() != ""
-	if custom {
-		return identity.Assurance == "manual_custom" && identity.ConnectionID == bot.ID()
 	}
 	return identity.Assurance == "dm_verified" && identity.ConnectionID == "managed"
 }

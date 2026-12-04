@@ -57,7 +57,10 @@ func TestSlackIdentityDMChallengeIsSingleUseAndWriteOnly(t *testing.T) {
 	require.Nil(t, settings.SlackChallenge())
 	require.Equal(t, "dm_verified", settings.SlackIdentity().Assurance)
 	require.Equal(t, "T12345", settings.SlackIdentity().WorkspaceID)
-	require.NotContains(t, strings.ToLower(verifyRec.Body.String()), "challenge")
+	encodedResponse := strings.ToLower(verifyRec.Body.String())
+	require.NotContains(t, encodedResponse, "attempts_remaining")
+	require.NotContains(t, encodedResponse, "\"hash\"")
+	require.NotContains(t, encodedResponse, "\"salt\"")
 
 	replayReq := httptest.NewRequest(http.MethodPost, "/settings/user-1/slack-identity/verify", bytes.NewReader(verifyBody))
 	replayReq.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)

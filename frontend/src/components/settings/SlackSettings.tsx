@@ -132,7 +132,7 @@ export function SlackSettings({
             {challengeScopeId && (
               <div className="rounded-md border border-gray-200 p-3 dark:border-gray-600 space-y-2">
                 <p className="text-xs text-gray-600 dark:text-gray-300">
-                  Slackbot からセッションを操作するには DM 確認が必要です。
+                  個人用Bot機能を有効にするには DM 本人確認が必要です。
                 </p>
                 {identity?.assurance === "dm_verified" && identity.member_id === slackUserId ? (
                   <p className="text-xs font-medium text-green-700 dark:text-green-400">確認済み（workspace: {identity.workspace_id}）</p>

@@ -245,6 +245,38 @@ func TestCreateSlackBot_Success(t *testing.T) {
 	assert.Equal(t, entities.SlackBotStatusActive, resp.Status)
 }
 
+func TestCreateSlackBot_PersonalFeaturesRequireDMVerification(t *testing.T) {
+	repo := newMockSlackBotRepository()
+	settingsRepo := &simulationSettingsRepo{settings: entities.NewSettings("user-1")}
+	controller := NewSlackBotController(repo, settingsRepo)
+
+	request := CreateSlackBotRequest{Name: "Personal Bot", PersonalFeaturesEnabled: true}
+	c, _ := makeSlackBotEchoContext(t, http.MethodPost, "/slackbots", request, "user-1")
+	assertHTTPError(t, controller.CreateSlackBot(c), http.StatusConflict)
+
+	settingsRepo.settings.SetSlackIdentity(&entities.SlackMemberIdentity{
+		ConnectionID: "managed", WorkspaceID: "T1", MemberID: "U1", Assurance: "dm_verified",
+	})
+	c, rec := makeSlackBotEchoContext(t, http.MethodPost, "/slackbots", request, "user-1")
+	require.NoError(t, controller.CreateSlackBot(c))
+	assert.Equal(t, http.StatusCreated, rec.Code)
+	var response SlackBotResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &response))
+	assert.True(t, response.PersonalFeaturesEnabled)
+}
+
+func TestCreateSlackBot_PersonalFeaturesRejectTeamScope(t *testing.T) {
+	settings := entities.NewSettings("user-1")
+	settings.SetSlackIdentity(&entities.SlackMemberIdentity{
+		ConnectionID: "managed", WorkspaceID: "T1", MemberID: "U1", Assurance: "dm_verified",
+	})
+	controller := NewSlackBotController(newMockSlackBotRepository(), &simulationSettingsRepo{settings: settings})
+
+	teamRequest := CreateSlackBotRequest{Name: "Team Bot", Scope: entities.ScopeTeam, TeamID: "org/team", PersonalFeaturesEnabled: true}
+	c, _ := makeSlackBotEchoContext(t, http.MethodPost, "/slackbots", teamRequest, "user-1")
+	assertHTTPError(t, controller.CreateSlackBot(c), http.StatusBadRequest)
+}
+
 func TestCreateSlackBot_Paused(t *testing.T) {
 	repo := newMockSlackBotRepository()
 	controller := NewSlackBotController(repo)

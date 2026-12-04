@@ -137,6 +137,15 @@ Its mutation suite deliberately attempts foreign settings writes, proof bypass,
 duplicate mappings, unverified or ambiguous resolution, workspace omission,
 allowlist bypass, and session-authorization bypass.
 
+`SlackIdentityPolicy.tla` covers the per-Bot personal feature opt-in. Basic bots
+do not require identity evidence but still preserve the member allowlist and bot
+owner session boundary. A personal Bot can only be enabled after verification
+and every operation then requires that proof. Mutations exercise basic allowlist
+bypass, personal proof bypass, cross-owner session grant, and enabling personal
+features without proof; each must produce an invariant counterexample.
+The normal policy model completes 15 generated / 8 distinct states at depth 5;
+all four mutations produce the expected invariant counterexample.
+
 The normal identity model completes an exhaustive search of 542,701 generated
 states / 91,125 distinct states at depth 22. All eight mutations produce the
 expected invariant counterexample.
