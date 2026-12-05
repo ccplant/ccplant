@@ -211,6 +211,18 @@ func TestNativeSessionStateMachine(t *testing.T) {
 		status, data, _ := call("GET", route, nil)
 		return status == 200 && string(data) == "native-agent-fixture" && readState().Status == "running"
 	})
+	var sessionLogs struct {
+		Lines  []string `json:"lines"`
+		Source string   `json:"source"`
+	}
+	logsPath := "/internal/esm-management/logs?session_id=" + created.ID + "&tail=200"
+	if err := json.Unmarshal(requireStatus("GET", logsPath, nil, 200), &sessionLogs); err != nil {
+		t.Fatal(err)
+	}
+	wantLogSource := filepath.Join(sessionRoot, "runtime", "provisioner.log")
+	if sessionLogs.Source != wantLogSource || len(sessionLogs.Lines) == 0 {
+		t.Fatalf("native session logs = source %q lines %d, want source %q and non-empty lines", sessionLogs.Source, len(sessionLogs.Lines), wantLogSource)
+	}
 
 	// The fixture holds SIGTERM so we can observe the terminating boundary,
 	// crash the daemon before cleanup, then watch restart finish deletion.

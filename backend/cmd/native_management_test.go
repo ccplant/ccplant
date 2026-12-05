@@ -4,8 +4,30 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"path/filepath"
 	"testing"
 )
+
+func TestNativeSessionLogPathUsesSessionStateDirectory(t *testing.T) {
+	stateDir := filepath.Join(t.TempDir(), "state")
+	want := filepath.Join(stateDir, "sessions", "session-a", "runtime", "provisioner.log")
+	if got := nativeSessionLogPath(stateDir, "session-a"); got != want {
+		t.Fatalf("nativeSessionLogPath() = %q, want %q", got, want)
+	}
+}
+
+func TestNativeManagementSessionActiveExcludesTerminalStates(t *testing.T) {
+	for _, status := range []string{"error", "failed", "exited", "stopped", "terminated"} {
+		if nativeManagementSessionActive(status) {
+			t.Fatalf("nativeManagementSessionActive(%q) = true", status)
+		}
+	}
+	for _, status := range []string{"creating", "provisioning", "running", "terminating"} {
+		if !nativeManagementSessionActive(status) {
+			t.Fatalf("nativeManagementSessionActive(%q) = false", status)
+		}
+	}
+}
 
 func TestTailFileAndReleaseVersionValidation(t *testing.T) {
 	path := t.TempDir() + "/native.log"

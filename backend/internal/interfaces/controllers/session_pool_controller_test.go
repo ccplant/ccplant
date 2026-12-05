@@ -147,9 +147,8 @@ func TestManagerAndRunnerLogsUseSeparateEndpoints(t *testing.T) {
 	tunnel := &statusTestTunnel{connected: map[string]bool{"manager-a": true}}
 	controller := NewSessionPoolController(store, nil).WithManagerTunnel(tunnel)
 	user := entities.NewUser("alice", entities.UserTypeRegular, "alice")
-	requireNoError(t, user.SetRoles([]entities.Role{entities.RoleAdmin}))
 
-	managerLogs := callSessionPoolHandlerAs(t, controller.GetManagerLogs, http.MethodGet, "/session-managers/manager-a/logs?tail=10", nil, map[string]string{"id": "manager-a"}, nil, user)
+	managerLogs := callSessionPoolHandlerAs(t, controller.GetManagerLogs, http.MethodGet, "/session-managers/manager-a/logs?session_id=session-a&tail=10", nil, map[string]string{"id": "manager-a"}, nil, user)
 	if managerLogs.Code != http.StatusOK {
 		t.Fatalf("manager logs status=%d body=%s", managerLogs.Code, managerLogs.Body.String())
 	}
@@ -160,8 +159,51 @@ func TestManagerAndRunnerLogsUseSeparateEndpoints(t *testing.T) {
 
 	tunnel.mu.Lock()
 	defer tunnel.mu.Unlock()
-	if len(tunnel.requests) != 2 || tunnel.requests[0] != "http://manager/internal/esm-management/logs?tail=10" || tunnel.requests[1] != "http://manager/internal/esm-management/logs?runner_id=runner-a&session_id=session-a&tail=20" {
+	if len(tunnel.requests) != 2 || tunnel.requests[0] != "http://manager/internal/esm-management/logs?session_id=session-a&tail=10" || tunnel.requests[1] != "http://manager/internal/esm-management/logs?runner_id=runner-a&session_id=session-a&tail=20" {
 		t.Fatalf("requests=%v", tunnel.requests)
+	}
+}
+
+func TestManageBindingCanRestartAndUpgradeManager(t *testing.T) {
+	store := infra.NewStore(kvstore.NewKubernetesStore(fake.NewSimpleClientset()), "test")
+	requestCtx := context.Background()
+	requireNoError(t, store.CreateLogicalPool(requestCtx, &core.LogicalPool{Name: "managed", Enabled: true}))
+	requireNoError(t, store.CreateManager(requestCtx, &core.Manager{ID: "manager-a", Enabled: true}))
+	requireNoError(t, store.CreatePoolSupplier(requestCtx, &core.PoolSupplier{Pool: "managed", ManagerID: "manager-a", Enabled: true}))
+	requireNoError(t, store.CreateBinding(requestCtx, &core.Binding{Pool: "managed", SubjectType: core.SubjectUser, SubjectID: "alice", Role: core.BindingRoleManage, Enabled: true}))
+	tunnel := &statusTestTunnel{connected: map[string]bool{"manager-a": true}}
+	controller := NewSessionPoolController(store, nil).WithManagerTunnel(tunnel)
+	user := entities.NewUser("alice", entities.UserTypeRegular, "alice")
+
+	restart := callSessionPoolHandlerAs(t, controller.RestartManager, http.MethodPost, "/session-managers/manager-a/restart", nil, map[string]string{"id": "manager-a"}, nil, user)
+	if restart.Code != http.StatusOK {
+		t.Fatalf("restart status=%d body=%s", restart.Code, restart.Body.String())
+	}
+	upgrade := callSessionPoolHandlerAs(t, controller.UpgradeManager, http.MethodPost, "/session-managers/manager-a/upgrade", map[string]string{"version": "v0.3.516"}, map[string]string{"id": "manager-a"}, nil, user)
+	if upgrade.Code != http.StatusOK {
+		t.Fatalf("upgrade status=%d body=%s", upgrade.Code, upgrade.Body.String())
+	}
+
+	tunnel.mu.Lock()
+	defer tunnel.mu.Unlock()
+	if len(tunnel.requests) != 2 || tunnel.requests[0] != "http://manager/internal/esm-management/restart" || tunnel.requests[1] != "http://manager/internal/esm-management/upgrade" {
+		t.Fatalf("requests=%v", tunnel.requests)
+	}
+}
+
+func TestUseBindingCannotOperateManager(t *testing.T) {
+	store := infra.NewStore(kvstore.NewKubernetesStore(fake.NewSimpleClientset()), "test")
+	requestCtx := context.Background()
+	requireNoError(t, store.CreateLogicalPool(requestCtx, &core.LogicalPool{Name: "managed", Enabled: true}))
+	requireNoError(t, store.CreateManager(requestCtx, &core.Manager{ID: "manager-a", Enabled: true}))
+	requireNoError(t, store.CreatePoolSupplier(requestCtx, &core.PoolSupplier{Pool: "managed", ManagerID: "manager-a", Enabled: true}))
+	requireNoError(t, store.CreateBinding(requestCtx, &core.Binding{Pool: "managed", SubjectType: core.SubjectUser, SubjectID: "alice", Role: core.BindingRoleUse, Enabled: true}))
+	controller := NewSessionPoolController(store, nil).WithManagerTunnel(&statusTestTunnel{connected: map[string]bool{"manager-a": true}})
+	user := entities.NewUser("alice", entities.UserTypeRegular, "alice")
+
+	result := callSessionPoolHandlerAs(t, controller.RestartManager, http.MethodPost, "/session-managers/manager-a/restart", nil, map[string]string{"id": "manager-a"}, nil, user)
+	if result.Code != http.StatusNotFound {
+		t.Fatalf("restart status=%d body=%s", result.Code, result.Body.String())
 	}
 }
 
@@ -1179,6 +1221,30 @@ func TestSessionManagerHeartbeatReturnsOnlySessionsAbsentFromParentRoutes(t *tes
 	decodeRecorder(t, result, &response)
 	if got, want := response.OrphanedSessionIDs, []string{"orphan-a", "orphan-b"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("orphaned_session_ids=%v, want %v", got, want)
+	}
+}
+
+func TestHeartbeatDoesNotDeleteNativeRunnerBeforeAllocationAckCreatesRoute(t *testing.T) {
+	statuses := map[string]string{
+		"leased-runner":    "creating",
+		"claimed-runner":   "creating",
+		"running-runner":   "running",
+		"completed-runner": "stopped",
+		"other-manager":    "creating",
+		"unknown-runner":   "creating",
+	}
+	allocations := []*core.Allocation{
+		{ManagerID: "manager-a", RunnerID: "leased-runner", Status: core.AllocationLeased},
+		{ManagerID: "manager-a", RunnerID: "claimed-runner", Status: core.AllocationClaimed},
+		{ManagerID: "manager-a", RunnerID: "running-runner", Status: core.AllocationRunning},
+		{ManagerID: "manager-a", RunnerID: "completed-runner", Status: core.AllocationCompleted},
+		{ManagerID: "manager-b", RunnerID: "other-manager", Status: core.AllocationLeased},
+	}
+
+	got := findOrphanedManagerSessionIDsInRoutes("manager-a", statuses, nil, allocations)
+	want := []string{"completed-runner", "other-manager", "unknown-runner"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("orphaned session IDs = %v, want %v", got, want)
 	}
 }
 

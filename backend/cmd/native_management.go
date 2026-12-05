@@ -45,7 +45,7 @@ func registerNativeManagementRoutes(e *echo.Echo, options struct {
 		active := manager.ActiveSessionCount()
 		usedRunnerIDs := make([]string, 0, active)
 		for _, session := range manager.ListSessions(entities.SessionFilter{}) {
-			if session != nil && session.Status() != "stopped" && session.Status() != "failed" {
+			if session != nil && nativeManagementSessionActive(session.Status()) {
 				usedRunnerIDs = append(usedRunnerIDs, session.ID())
 			}
 		}
@@ -68,7 +68,7 @@ func registerNativeManagementRoutes(e *echo.Echo, options struct {
 			if manager.GetSession(sessionID) == nil {
 				return echo.NewHTTPError(http.StatusNotFound, "runner not found")
 			}
-			logPath = filepath.Join(options.stateDir, sessionID, "runtime", "provisioner.log")
+			logPath = nativeSessionLogPath(options.stateDir, sessionID)
 		}
 		lines, err := tailFile(logPath, tail, 2<<20)
 		if err != nil {
@@ -105,6 +105,19 @@ func registerNativeManagementRoutes(e *echo.Echo, options struct {
 		}()
 		return c.JSON(http.StatusAccepted, map[string]string{"status": "upgrading", "version": request.Version})
 	})
+}
+
+func nativeSessionLogPath(stateDir, sessionID string) string {
+	return filepath.Join(stateDir, "sessions", sessionID, "runtime", "provisioner.log")
+}
+
+func nativeManagementSessionActive(status string) bool {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "error", "failed", "exited", "stopped", "terminated":
+		return false
+	default:
+		return true
+	}
 }
 
 func nativeManagementAuth(secret []byte) echo.MiddlewareFunc {

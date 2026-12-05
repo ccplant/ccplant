@@ -7018,6 +7018,15 @@
               "maximum": 5000,
               "default": 200
             }
+          },
+          {
+            "name": "session_id",
+            "in": "query",
+            "required": false,
+            "description": "Read the provisioner log for a native or direct session managed by this manager.",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -7244,6 +7253,90 @@
         "responses": {
           "204": {
             "description": "Manager deleted"
+          }
+        }
+      }
+    },
+    "/session-managers/{id}/restart": {
+      "post": {
+        "summary": "Restart a session manager",
+        "description": "Requires manage access to at least one pool supplied by the manager.",
+        "operationId": "restartSessionManager",
+        "tags": [
+          "Session Pools"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Manager accepted the restart"
+          },
+          "404": {
+            "description": "Manager is not manageable by the caller"
+          },
+          "503": {
+            "description": "Manager control channel is offline"
+          }
+        }
+      }
+    },
+    "/session-managers/{id}/upgrade": {
+      "post": {
+        "summary": "Upgrade a native session manager",
+        "description": "Requires manage access to at least one pool supplied by the manager. The manager must have no active sessions.",
+        "operationId": "upgradeSessionManager",
+        "tags": [
+          "Session Pools"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "version"
+                ],
+                "properties": {
+                  "version": {
+                    "type": "string",
+                    "pattern": "^v[0-9]+\\.[0-9]+\\.[0-9]+(?:-[0-9A-Za-z.-]+)?$"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Manager accepted the upgrade"
+          },
+          "404": {
+            "description": "Manager is not manageable by the caller"
+          },
+          "409": {
+            "description": "Manager still has active sessions"
+          },
+          "503": {
+            "description": "Manager control channel is offline"
           }
         }
       }
