@@ -3,6 +3,7 @@ package services
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -306,7 +307,18 @@ func validNativeSessionID(id string) bool {
 }
 
 func nativeHerdrRuntimeDir(id string) string {
-	return filepath.Join(os.TempDir(), "ccplant-hc-"+id)
+	// Darwin limits sockaddr_un paths to 103 usable bytes. os.TempDir() is
+	// commonly a long /var/folders/... path there, so a UUID-sized session
+	// suffix plus agent.sock can exceed the kernel limit. Hash the session ID
+	// and fall back to the short, system-wide temporary directory while keeping
+	// the per-session directory private (0700 at creation).
+	sum := sha256.Sum256([]byte(id))
+	name := fmt.Sprintf("ccp-hc-%x", sum[:16])
+	candidate := filepath.Join(os.TempDir(), name)
+	if len(filepath.Join(candidate, "agent.sock")) <= 103 {
+		return candidate
+	}
+	return filepath.Join("/tmp", name)
 }
 
 func nativeProvisionerEnvironment(base []string, values ...string) []string {
