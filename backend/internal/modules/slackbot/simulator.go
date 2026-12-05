@@ -143,7 +143,10 @@ type simulationSlackClient struct {
 	channelName    string
 	threadMessages []SlackMessage
 	posts          []string
+	ephemeral      []simulationEphemeralPost
 }
+
+type simulationEphemeralPost struct{ channel, memberID, threadTS, message string }
 
 func (s *simulationSlackClient) ResolveChannelName(context.Context, string, string) (string, error) {
 	if s.channelName == "" {
@@ -162,6 +165,11 @@ func (s *simulationSlackClient) FetchThreadReplies(context.Context, string, stri
 }
 func (s *simulationSlackClient) PostMessage(_ context.Context, _, _, message, _ string) error {
 	s.posts = append(s.posts, message)
+	return nil
+}
+func (s *simulationSlackClient) PostEphemeral(_ context.Context, channel, memberID, threadTS, message, _ string) error {
+	s.posts = append(s.posts, message)
+	s.ephemeral = append(s.ephemeral, simulationEphemeralPost{channel: channel, memberID: memberID, threadTS: threadTS, message: message})
 	return nil
 }
 

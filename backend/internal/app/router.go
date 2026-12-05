@@ -374,6 +374,7 @@ func NewRouter(e *echo.Echo, server *Server) *Router {
 		slackResolver := slackbot.NewSlackChannelResolver(server.GetPersistenceClient(), namespace).WithSettingsRepository(server.GetSettingsRepository())
 		workerControlController = controllers.NewWorkerControlController(server.sessionManager, cfg.Worker.ControlAPIToken, cfg.Worker.ExecutionTokenSigningKey, server, server.sessionRouteRepo).
 			WithSlackWorkerToken(cfg.Worker.SlackAPIToken).
+			WithESMControlTunnel(server.esmControlTunnel).
 			WithSettingsRepository(server.settingsRepo).
 			WithSessionProfileRepository(server.sessionProfileRepo).
 			WithSlackBots(slackBotRepo, slackResolver).
@@ -632,7 +633,9 @@ func (r *Router) registerCoreRoutes() error {
 		slackWorker.POST("/slack-identities/complete", r.handlers.workerControlController.SlackCompleteIdentity)
 		slackWorker.GET("/slack-home/resolve", r.handlers.workerControlController.SlackResolveHome)
 		slackWorker.GET("/sessions", r.handlers.workerControlController.SlackListSessions)
+		slackWorker.GET("/attachable-sessions", r.handlers.workerControlController.SlackListAttachableSessions)
 		slackWorker.POST("/sessions/:sessionId", r.handlers.workerControlController.SlackCreateSession)
+		slackWorker.POST("/sessions/:sessionId/attach", r.handlers.workerControlController.SlackAttachSession)
 		slackWorker.POST("/sessions/:sessionId/messages", r.handlers.workerControlController.SlackSendMessage)
 		slackWorker.POST("/sessions/:sessionId/stop", r.handlers.workerControlController.SlackStopAgent)
 		slackWorker.POST("/leases/:leaseName", r.handlers.workerControlController.SlackLease)

@@ -1,0 +1,136 @@
+//go:build e2e
+
+package api_test
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ccplant/ccplant/e2e/pkg/apitest"
+)
+
+// TestSlackSessionAttach verifies the durable API boundary used by the
+// @sessions and @attach commands without contacting Slack.
+func TestSlackSessionAttach(t *testing.T) {
+	if !strings.EqualFold(os.Getenv("E2E_PARAM_LIVE_SESSION"), "true") {
+		t.Skip("set E2E_PARAM_LIVE_SESSION=true to allocate the attached session")
+	}
+	pool := strings.TrimSpace(os.Getenv("E2E_PARAM_POOL"))
+	if pool == "" {
+		t.Fatal("E2E_PARAM_POOL must identify the preview Session Manager pool")
+	}
+	workerToken := os.Getenv("E2E_SLACK_WORKER_TOKEN")
+	if workerToken == "" {
+		t.Fatal("E2E_SLACK_WORKER_TOKEN is required")
+	}
+	c := client(t)
+	var user struct {
+		PrincipalID string `json:"principal_id"`
+	}
+	request(t, c, http.MethodGet, "/user/info", nil, &user, http.StatusOK)
+	if user.PrincipalID == "" {
+		t.Fatal("authenticated user must have a principal_id")
+	}
+
+	workspaceID := envOrDefault("E2E_PARAM_SLACK_WORKSPACE_ID", "T-E2E")
+	requestSlackWorker(t, c, workerToken, http.MethodPost, "/internal/slack-worker/managed-workspace",
+		map[string]string{"workspace_id": workspaceID}, nil, http.StatusNoContent)
+	settingsPath := "/settings/" + url.PathEscape(user.PrincipalID)
+	var settings map[string]any
+	request(t, c, http.MethodGet, settingsPath, nil, &settings, http.StatusOK)
+	if settings["slack_identity"] != nil {
+		t.Fatal("scenario requires a dedicated principal without an existing Slack identity")
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		if err := c.Do(ctx, http.MethodDelete, settingsPath+"/slack-identity", nil, nil, http.StatusNoContent, http.StatusNotFound); err != nil {
+			t.Errorf("delete Slack identity: %v", err)
+		}
+	})
+
+	var challenge struct {
+		Code        string `json:"code"`
+		WorkspaceID string `json:"workspace_id"`
+	}
+	request(t, c, http.MethodPost, settingsPath+"/slack-identity/challenge", map[string]any{}, &challenge, http.StatusAccepted)
+	memberID := fmt.Sprintf("UE2E%d", time.Now().UnixNano())
+	requestSlackWorker(t, c, workerToken, http.MethodPost, "/internal/slack-worker/slack-identities/complete", map[string]string{
+		"workspace_id": challenge.WorkspaceID, "member_id": memberID, "channel_type": "im",
+		"event_id": fmt.Sprintf("EvAttach%d", time.Now().UnixNano()), "code": challenge.Code,
+	}, nil, http.StatusNoContent)
+
+	tag := apitest.UniqueName()
+	var started searchSession
+	request(t, c, http.MethodPost, "/start", map[string]any{
+		"scope": "user", "tags": map[string]string{"e2e_run": tag},
+		"params": map[string]any{"pool": pool, "agent_type": envOrDefault("E2E_PARAM_AGENT_TYPE", "pi"), "docker": map[string]any{"enabled": false}},
+	}, &started, http.StatusOK, http.StatusCreated, http.StatusAccepted)
+	if started.SessionID == "" {
+		t.Fatal("missing session ID")
+	}
+	sessionPath := "/sessions/" + url.PathEscape(started.SessionID)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		defer cancel()
+		if err := c.Do(ctx, http.MethodDelete, sessionPath, nil, nil, http.StatusOK, http.StatusAccepted, http.StatusNoContent, http.StatusNotFound); err != nil {
+			t.Errorf("delete attached session: %v", err)
+		}
+	})
+	waitForSessionStatus(t, c, tag, started.SessionID, 4*time.Minute, "active", "running", "stable")
+
+	botID := "slack-home:" + user.PrincipalID
+	commandQuery := "slackbot_id=" + url.QueryEscape(botID) + "&workspace_id=" + url.QueryEscape(challenge.WorkspaceID) + "&member_id=" + url.QueryEscape(memberID)
+	var attachable []struct {
+		ID string `json:"id"`
+	}
+	requestSlackWorker(t, c, workerToken, http.MethodGet, "/internal/slack-worker/attachable-sessions?"+commandQuery, nil, &attachable, http.StatusOK)
+	found := false
+	for _, session := range attachable {
+		found = found || session.ID == started.SessionID
+	}
+	if !found {
+		t.Fatalf("@sessions result did not include %s: %+v", started.SessionID, attachable)
+	}
+
+	channel, thread := "C-E2E", fmt.Sprintf("%d.000001", time.Now().Unix())
+	assignment := map[string]string{
+		"slackbot_id": botID, "channel": channel, "thread_ts": thread,
+		"workspace_id": challenge.WorkspaceID, "member_id": memberID,
+	}
+	attachPath := "/internal/slack-worker/sessions/" + url.PathEscape(started.SessionID) + "/attach"
+	requestSlackWorker(t, c, workerToken, http.MethodPost, attachPath, assignment, nil, http.StatusOK)
+
+	exactQuery := "tag.slackbot_id=" + url.QueryEscape(botID) + "&tag.slack_channel=" + url.QueryEscape(channel) +
+		"&tag.slack_thread_ts=" + url.QueryEscape(thread) + "&tag.slack_workspace_id=" + url.QueryEscape(challenge.WorkspaceID) +
+		"&tag.slack_member_id=" + url.QueryEscape(memberID)
+	var attached []struct {
+		ID string `json:"id"`
+	}
+	requestSlackWorker(t, c, workerToken, http.MethodGet, "/internal/slack-worker/sessions?"+exactQuery, nil, &attached, http.StatusOK)
+	if len(attached) != 1 || attached[0].ID != started.SessionID {
+		t.Fatalf("attached thread did not resolve exactly one session: %+v", attached)
+	}
+
+	messagePath := "/internal/slack-worker/sessions/" + url.PathEscape(started.SessionID) + "/messages"
+	wrong := mapsClone(assignment)
+	wrong["channel"] = "C-WRONG"
+	wrong["message"] = "must be rejected"
+	requestSlackWorker(t, c, workerToken, http.MethodPost, messagePath, wrong, nil, http.StatusForbidden)
+	assignment["message"] = "Slack attach E2E follow-up"
+	requestSlackWorker(t, c, workerToken, http.MethodPost, messagePath, assignment, nil, http.StatusNoContent)
+}
+
+func mapsClone(input map[string]string) map[string]string {
+	result := make(map[string]string, len(input))
+	for key, value := range input {
+		result[key] = value
+	}
+	return result
+}

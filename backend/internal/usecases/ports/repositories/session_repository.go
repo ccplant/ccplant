@@ -68,6 +68,12 @@ type SessionManager interface {
 	Shutdown(timeout time.Duration) error
 }
 
+// SessionTagUpdater persists a partial tag update for an existing session.
+// Implementations must preserve tags that are not present in the update.
+type SessionTagUpdater interface {
+	UpdateSessionTags(context.Context, string, map[string]string) error
+}
+
 // SessionWorkloadEnsurer is implemented by managers that can lazily recreate
 // a missing runtime while retaining the same logical session ID.
 type SessionWorkloadEnsurer interface {

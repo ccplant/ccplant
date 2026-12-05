@@ -351,6 +351,13 @@ type postMessageRequest struct {
 	ThreadTS string `json:"thread_ts,omitempty"`
 }
 
+type postEphemeralRequest struct {
+	Channel  string `json:"channel"`
+	User     string `json:"user"`
+	Text     string `json:"text"`
+	ThreadTS string `json:"thread_ts,omitempty"`
+}
+
 // postMessageResponse is the response from chat.postMessage
 type postMessageResponse struct {
 	OK    bool   `json:"ok"`
@@ -412,5 +419,47 @@ func (r *SlackChannelResolver) PostMessage(ctx context.Context, channel, threadT
 	}
 
 	log.Printf("[CHANNEL_RESOLVER] Posted message to channel=%s thread=%s", channel, threadTS)
+	return nil
+}
+
+// PostEphemeral posts a message visible only to one Slack member.
+func (r *SlackChannelResolver) PostEphemeral(ctx context.Context, channel, memberID, threadTS, text, botToken string) error {
+	if botToken == "" {
+		return fmt.Errorf("bot token is empty; cannot post ephemeral message to Slack")
+	}
+	payload, err := json.Marshal(postEphemeralRequest{Channel: channel, User: memberID, Text: text, ThreadTS: threadTS})
+	if err != nil {
+		return fmt.Errorf("failed to marshal ephemeral message payload: %w", err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, r.slackAPIBase+"/chat.postEphemeral", bytes.NewReader(payload))
+	if err != nil {
+		return fmt.Errorf("failed to create ephemeral request: %w", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+botToken)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("slack ephemeral API request failed: %w", err)
+	}
+	defer func() {
+		if closeErr := resp.Body.Close(); closeErr != nil {
+			log.Printf("[CHANNEL_RESOLVER] Failed to close PostEphemeral response body: %v", closeErr)
+		}
+	}()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return fmt.Errorf("failed to read Slack ephemeral API response: %w", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("slack API returned status %d: %s", resp.StatusCode, string(body))
+	}
+	var result postMessageResponse
+	if err := json.Unmarshal(body, &result); err != nil {
+		return fmt.Errorf("failed to parse Slack ephemeral API response: %w", err)
+	}
+	if !result.OK {
+		return fmt.Errorf("slack API error: %s", result.Error)
+	}
+	log.Printf("[CHANNEL_RESOLVER] Posted ephemeral message to channel=%s thread=%s member=%s", channel, threadTS, memberID)
 	return nil
 }

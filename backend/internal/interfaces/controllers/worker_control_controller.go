@@ -1,12 +1,16 @@
 package controllers
 
 import (
+	"bytes"
 	"context"
 	"crypto/subtle"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"sort"
 	"strings"
 	"time"
 
@@ -19,6 +23,7 @@ import (
 	sessionuc "github.com/takutakahashi/agentapi-proxy/internal/usecases/session"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/slackidentity"
 	"github.com/takutakahashi/agentapi-proxy/pkg/executiontoken"
+	"github.com/takutakahashi/agentapi-proxy/pkg/hmacutil"
 	"github.com/takutakahashi/agentapi-proxy/pkg/notification"
 	"golang.org/x/sync/errgroup"
 )
@@ -43,6 +48,12 @@ type WorkerControlController struct {
 	profiles          repositories.SessionProfileRepository
 	sessionTTLDeletes sessionttl.Repository
 	managedSlack      managedSlackWorkspaceRegistrar
+	esmControlTunnel  ESMControlTunnel
+}
+
+func (wc *WorkerControlController) WithESMControlTunnel(tunnel ESMControlTunnel) *WorkerControlController {
+	wc.esmControlTunnel = tunnel
+	return wc
 }
 
 type managedSlackWorkspaceRegistrar interface {
@@ -301,6 +312,7 @@ type workerSessionInfo struct {
 	UpdatedAt     time.Time              `json:"updated_at"`
 	LastMessageAt time.Time              `json:"last_message_at"`
 	SessionReused bool                   `json:"session_reused,omitempty"`
+	Description   string                 `json:"description,omitempty"`
 }
 
 func workerSessionInfoFrom(session entities.Session) workerSessionInfo {
@@ -323,7 +335,7 @@ func workerSessionInfoFrom(session entities.Session) workerSessionInfo {
 	if aware, ok := session.(interface{ SessionReused() bool }); ok {
 		reused = aware.SessionReused()
 	}
-	return workerSessionInfo{ID: session.ID(), UserID: session.UserID(), Scope: session.Scope(), TeamID: session.TeamID(), Tags: tags, Status: session.Status(), StatusMessage: statusMessage, StartedAt: session.StartedAt(), UpdatedAt: session.UpdatedAt(), LastMessageAt: session.LastMessageAt(), SessionReused: reused}
+	return workerSessionInfo{ID: session.ID(), UserID: session.UserID(), Scope: session.Scope(), TeamID: session.TeamID(), Tags: tags, Status: session.Status(), StatusMessage: statusMessage, StartedAt: session.StartedAt(), UpdatedAt: session.UpdatedAt(), LastMessageAt: session.LastMessageAt(), SessionReused: reused, Description: session.Description()}
 }
 
 func NewWorkerControlController(manager repositories.SessionManager, token string, executionTokenKey string, teams workerTeamEnsurer, routes repositories.SessionRouteRepository) *WorkerControlController {
@@ -524,29 +536,50 @@ func slackIdentityAllowed(ctx context.Context, settingsRepo repositories.Setting
 }
 
 func (wc *WorkerControlController) slackSession(ctx context.Context, id string) (entities.Session, error) {
+	session, err := wc.sessionForSlackCommand(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(session.Tags()["slackbot_id"]) == "" || session.Tags()["slack_delivery_transport"] != "worker-rpc-v1" {
+		return nil, echo.NewHTTPError(http.StatusForbidden, "session is not assigned to Slack")
+	}
+	return session, nil
+}
+
+func sessionFromRoute(route *repositories.SessionRoute) entities.Session {
+	tags := make(map[string]string, len(route.Tags)+1)
+	for key, value := range route.Tags {
+		tags[key] = value
+	}
+	description := route.Annotations.Description
+	if description == "" {
+		description = route.InitialMessage
+	}
+	if description != "" {
+		tags["description"] = description
+	}
+	session := entities.NewProxySessionWithStatus(
+		route.SessionID, route.UserID, entities.ResourceScope(route.Scope), route.TeamID,
+		tags, route.StartedAt, route.Status,
+	)
+	return session
+}
+
+func (wc *WorkerControlController) sessionForSlackCommand(ctx context.Context, id string) (entities.Session, error) {
 	session := wc.manager.GetSession(id)
-	if session == nil && wc.routes != nil {
+	if wc.routes != nil {
 		route, err := wc.routes.Get(ctx, id)
 		if err != nil {
 			return nil, echo.NewHTTPError(http.StatusInternalServerError, "session route lookup failed").SetInternal(err)
 		}
 		if route != nil {
-			session = entities.NewProxySessionWithStatus(
-				route.SessionID,
-				route.UserID,
-				entities.ResourceScope(route.Scope),
-				route.TeamID,
-				route.Tags,
-				route.StartedAt,
-				route.Status,
-			)
+			// The parent-owned route is authoritative for a Slack attachment. It
+			// survives worker and execution-plane restarts.
+			session = sessionFromRoute(route)
 		}
 	}
 	if session == nil {
 		return nil, echo.NewHTTPError(http.StatusNotFound, "session not found")
-	}
-	if strings.TrimSpace(session.Tags()["slackbot_id"]) == "" || session.Tags()["slack_delivery_transport"] != "worker-rpc-v1" {
-		return nil, echo.NewHTTPError(http.StatusForbidden, "session is not assigned to Slack")
 	}
 	return session, nil
 }
@@ -623,11 +656,192 @@ func (wc *WorkerControlController) SlackListSessions(c echo.Context) error {
 		filter.Tags["triggered_user_id"] = triggered
 	}
 	sessions := wc.manager.ListSessions(filter)
+	byID := make(map[string]entities.Session, len(sessions))
+	for _, session := range sessions {
+		if slackSessionOwnedByBot(session, bot) && matchesSlackTags(session.Tags(), filter.Tags) {
+			byID[session.ID()] = session
+		}
+	}
+	if wc.routes != nil {
+		routeFilter := repositories.SessionRouteFilter{
+			UserID: bot.UserID(), Scope: string(bot.Scope()), TeamID: bot.TeamID(), Tags: filter.Tags,
+		}
+		var routes []*repositories.SessionRoute
+		var routeErr error
+		if filtered, ok := wc.routes.(repositories.FilteredSessionRouteRepository); ok {
+			routes, routeErr = filtered.ListFiltered(c.Request().Context(), routeFilter)
+		} else {
+			routes, routeErr = wc.routes.List(c.Request().Context(), bot.UserID())
+		}
+		if routeErr != nil {
+			return echo.NewHTTPError(http.StatusInternalServerError, "session route lookup failed").SetInternal(routeErr)
+		}
+		for _, route := range routes {
+			session := sessionFromRoute(route)
+			if slackSessionOwnedByBot(session, bot) && matchesSlackTags(session.Tags(), filter.Tags) {
+				byID[session.ID()] = session
+			}
+		}
+	}
+	result := make([]workerSessionInfo, 0, len(byID))
+	for _, session := range byID {
+		result = append(result, workerSessionInfoFrom(session))
+	}
+	sort.Slice(result, func(i, j int) bool { return result[i].ID < result[j].ID })
+	return c.JSON(http.StatusOK, result)
+}
+
+func matchesSlackTags(actual, wanted map[string]string) bool {
+	for key, value := range wanted {
+		if actual[key] != value {
+			return false
+		}
+	}
+	return true
+}
+
+func slackCommandAssignment(c echo.Context) slackAssignmentRequest {
+	return slackAssignmentRequest{
+		SlackBotID:  strings.TrimSpace(c.QueryParam("slackbot_id")),
+		WorkspaceID: strings.TrimSpace(c.QueryParam("workspace_id")),
+		MemberID:    strings.TrimSpace(c.QueryParam("member_id")),
+	}
+}
+
+func slackAttachableStatus(status string) bool {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "creating", "starting", "active", "running":
+		return true
+	default:
+		return false
+	}
+}
+
+func slackSessionOwnedByBot(session entities.Session, bot *entities.SlackBot) bool {
+	return session != nil && session.UserID() == bot.UserID() && session.Scope() == bot.Scope() && session.TeamID() == bot.TeamID()
+}
+
+func (wc *WorkerControlController) slackAttachableSessions(ctx context.Context, bot *entities.SlackBot) ([]entities.Session, error) {
+	filter := entities.SessionFilter{UserID: bot.UserID(), Scope: bot.Scope(), TeamID: bot.TeamID()}
+	sessions := wc.manager.ListSessions(filter)
+	byID := make(map[string]entities.Session, len(sessions))
+	for _, session := range sessions {
+		if slackSessionOwnedByBot(session, bot) && slackAttachableStatus(session.Status()) {
+			byID[session.ID()] = session
+		}
+	}
+	if wc.routes != nil {
+		routes, err := wc.routes.List(ctx, bot.UserID())
+		if err != nil {
+			return nil, err
+		}
+		for _, route := range routes {
+			session := sessionFromRoute(route)
+			if slackSessionOwnedByBot(session, bot) && slackAttachableStatus(session.Status()) {
+				byID[session.ID()] = session
+			}
+		}
+	}
+	result := make([]entities.Session, 0, len(byID))
+	for _, session := range byID {
+		result = append(result, session)
+	}
+	sort.Slice(result, func(i, j int) bool {
+		if result[i].StartedAt().Equal(result[j].StartedAt()) {
+			return result[i].ID() < result[j].ID()
+		}
+		return result[i].StartedAt().After(result[j].StartedAt())
+	})
+	return result, nil
+}
+
+// SlackListAttachableSessions lists only sessions owned by the Slack bot's
+// authoritative user/team principal.
+func (wc *WorkerControlController) SlackListAttachableSessions(c echo.Context) error {
+	assignment := slackCommandAssignment(c)
+	if assignment.SlackBotID == "" || assignment.WorkspaceID == "" || assignment.MemberID == "" {
+		return echo.NewHTTPError(http.StatusBadRequest, "slackbot_id, workspace_id, and member_id are required")
+	}
+	bot, err := wc.slackBotForRequest(c.Request().Context(), assignment.SlackBotID, assignment.WorkspaceID, assignment.MemberID)
+	if err != nil || !wc.slackIdentityAllowed(c.Request().Context(), bot, assignment.WorkspaceID, assignment.MemberID) {
+		return echo.NewHTTPError(http.StatusForbidden, "Slack member identity is not authorized")
+	}
+	sessions, err := wc.slackAttachableSessions(c.Request().Context(), bot)
+	if err != nil {
+		return echo.NewHTTPError(http.StatusInternalServerError, "session lookup failed").SetInternal(err)
+	}
 	result := make([]workerSessionInfo, 0, len(sessions))
 	for _, session := range sessions {
 		result = append(result, workerSessionInfoFrom(session))
 	}
 	return c.JSON(http.StatusOK, result)
+}
+
+// SlackAttachSession binds one existing session to an exact Slack thread.
+func (wc *WorkerControlController) SlackAttachSession(c echo.Context) error {
+	var values map[string]string
+	if err := c.Bind(&values); err != nil {
+		return echo.NewHTTPError(http.StatusBadRequest, "invalid Slack assignment")
+	}
+	var assignment slackAssignmentRequest
+	assignment.bind(values)
+	if assignment.SlackBotID == "" || assignment.Channel == "" || assignment.ThreadTS == "" || assignment.WorkspaceID == "" || assignment.MemberID == "" {
+		return echo.NewHTTPError(http.StatusBadRequest, "complete Slack assignment is required")
+	}
+	bot, err := wc.slackBotForRequest(c.Request().Context(), assignment.SlackBotID, assignment.WorkspaceID, assignment.MemberID)
+	if err != nil || !wc.slackIdentityAllowed(c.Request().Context(), bot, assignment.WorkspaceID, assignment.MemberID) {
+		return echo.NewHTTPError(http.StatusForbidden, "Slack member identity is not authorized")
+	}
+	sessionID := strings.TrimSpace(c.Param("sessionId"))
+	session, err := wc.sessionForSlackCommand(c.Request().Context(), sessionID)
+	if err != nil {
+		return err
+	}
+	if !slackSessionOwnedByBot(session, bot) {
+		return echo.NewHTTPError(http.StatusForbidden, "Slack session owner mismatch")
+	}
+	if !slackAttachableStatus(session.Status()) {
+		return echo.NewHTTPError(http.StatusConflict, "session is not attachable")
+	}
+	tags := map[string]string{
+		"slackbot_id": assignment.SlackBotID, "slack_channel": assignment.Channel, "slack_thread_ts": assignment.ThreadTS,
+		"slack_workspace_id": assignment.WorkspaceID, "slack_member_id": assignment.MemberID, "slack_delivery_transport": "worker-rpc-v1",
+	}
+	persisted := false
+	if wc.routes != nil {
+		route, routeErr := wc.routes.Get(c.Request().Context(), sessionID)
+		if routeErr != nil {
+			return echo.NewHTTPError(http.StatusInternalServerError, "session route lookup failed").SetInternal(routeErr)
+		}
+		if route != nil {
+			if route.Tags == nil {
+				route.Tags = make(map[string]string)
+			}
+			for key, value := range tags {
+				route.Tags[key] = value
+			}
+			if routeErr = wc.routes.Save(c.Request().Context(), route); routeErr != nil {
+				return echo.NewHTTPError(http.StatusConflict, "session attachment changed concurrently").SetInternal(routeErr)
+			}
+			persisted = true
+		}
+	}
+	if !persisted {
+		if updater, ok := wc.manager.(repositories.SessionTagUpdater); ok {
+			if updateErr := updater.UpdateSessionTags(c.Request().Context(), sessionID, tags); updateErr != nil {
+				return echo.NewHTTPError(http.StatusInternalServerError, "failed to persist Slack attachment").SetInternal(updateErr)
+			}
+			persisted = true
+		}
+	}
+	if !persisted {
+		return echo.NewHTTPError(http.StatusServiceUnavailable, "session attachments are not supported by this runtime")
+	}
+	info := workerSessionInfoFrom(session)
+	for key, value := range tags {
+		info.Tags[key] = value
+	}
+	return c.JSON(http.StatusOK, info)
 }
 
 func (wc *WorkerControlController) SlackCreateSession(c echo.Context) error {
@@ -693,10 +907,92 @@ func (wc *WorkerControlController) SlackSendMessage(c echo.Context) error {
 	if err := wc.authorizeSlackAssignment(c.Request().Context(), session, assignment); err != nil {
 		return err
 	}
-	if err := wc.manager.SendMessage(c.Request().Context(), wc.runtimeID(c.Request().Context(), c.Param("sessionId")), values["message"]); err != nil {
+	if err := wc.sendMessage(c.Request().Context(), c.Param("sessionId"), values["message"]); err != nil {
 		return c.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})
 	}
 	return c.NoContent(http.StatusNoContent)
+}
+
+func (wc *WorkerControlController) sendMessage(ctx context.Context, publicID, message string) error {
+	if wc.routes != nil {
+		route, err := wc.routes.Get(ctx, publicID)
+		if err != nil {
+			return fmt.Errorf("session route lookup failed: %w", err)
+		}
+		if route != nil && route.ManagerID != "" && route.RemoteSessionID != "" {
+			return wc.sendRemoteMessage(ctx, route, message)
+		}
+	}
+	return wc.manager.SendMessage(ctx, wc.runtimeID(ctx, publicID), message)
+}
+
+func (wc *WorkerControlController) sendRemoteMessage(ctx context.Context, route *repositories.SessionRoute, message string) error {
+	infoResp, err := wc.doRemoteSessionRequest(ctx, route, http.MethodGet, "/session", nil)
+	if err != nil {
+		return fmt.Errorf("resolve remote session: %w", err)
+	}
+	var info struct {
+		SessionID string `json:"sessionId"`
+	}
+	if infoResp.StatusCode >= http.StatusOK && infoResp.StatusCode < http.StatusMultipleChoices {
+		_ = json.NewDecoder(infoResp.Body).Decode(&info)
+	}
+	_ = infoResp.Body.Close()
+
+	path := "/message"
+	payload := any(map[string]string{"content": message, "type": "user"})
+	if info.SessionID != "" {
+		path = "/rpc"
+		payload = map[string]any{
+			"jsonrpc": "2.0", "id": time.Now().UnixNano(), "method": "session/prompt",
+			"params": map[string]any{
+				"sessionId": info.SessionID,
+				"prompt":    []map[string]string{{"type": "text", "text": message}},
+			},
+		}
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return fmt.Errorf("encode remote message: %w", err)
+	}
+	resp, err := wc.doRemoteSessionRequest(ctx, route, http.MethodPost, path, body)
+	if err != nil {
+		return fmt.Errorf("send remote message: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		return fmt.Errorf("remote message returned HTTP %d", resp.StatusCode)
+	}
+	return nil
+}
+
+func (wc *WorkerControlController) doRemoteSessionRequest(ctx context.Context, route *repositories.SessionRoute, method, path string, body []byte) (*http.Response, error) {
+	if wc.esmControlTunnel == nil {
+		return nil, fmt.Errorf("session outbound runtime connection is unavailable")
+	}
+	tunnelKey := route.ManagerID
+	target := "http://esm.local/" + url.PathEscape(route.RemoteSessionID) + path
+	directRuntime := route.Transport == repositories.SessionRouteTransportDirectRuntime
+	if directRuntime {
+		tunnelKey = route.SessionID
+		target = "http://session.local" + path
+	}
+	if !wc.esmControlTunnel.IsConnected(ctx, tunnelKey) {
+		return nil, fmt.Errorf("session outbound runtime connection is unavailable")
+	}
+	req, err := http.NewRequestWithContext(ctx, method, target, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	if len(body) > 0 {
+		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+	}
+	if !directRuntime {
+		ts := hmacutil.NowTimestamp()
+		req.Header.Set("X-Hub-Signature-256", hmacutil.Sign([]byte(route.HMACSecret), hmacutil.BuildMessage(req.Method, req.URL.RequestURI(), ts, body)))
+		req.Header.Set(hmacutil.TimestampHeader, ts)
+	}
+	return wc.esmControlTunnel.Do(ctx, tunnelKey, route.SessionID, route.RemoteSessionID, req)
 }
 
 func (wc *WorkerControlController) SlackStopAgent(c echo.Context) error {
