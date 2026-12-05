@@ -118,6 +118,41 @@ func TestSlackSessionAttach(t *testing.T) {
 		t.Fatalf("attached thread did not resolve exactly one session: %+v", attached)
 	}
 
+	// Exercise the production Socket Mode ingress through the offline simulator.
+	// The receiving connection is "default", while the durable attachment stores
+	// slack-home:<owner>; attachment lookup must win before bot discovery.
+	var simulationBot slackBotState
+	simulationBotPath := ""
+	request(t, c, http.MethodPost, "/slackbots", map[string]any{
+		"name": apitest.UniqueName(), "scope": "user", "status": "paused",
+		"allowed_event_types": []string{"message"}, "bot_token": "xoxb-attach-simulation", "app_token": "xapp-attach-simulation",
+	}, &simulationBot, http.StatusCreated)
+	if simulationBot.ID == "" {
+		t.Fatal("missing simulation SlackBot ID")
+	}
+	simulationBotPath = "/slackbots/" + url.PathEscape(simulationBot.ID)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		if err := c.Do(ctx, http.MethodDelete, simulationBotPath, nil, nil, http.StatusNoContent, http.StatusNotFound); err != nil {
+			t.Errorf("delete simulation SlackBot: %v", err)
+		}
+	})
+	var routed slackBotSimulation
+	request(t, c, http.MethodPost, simulationBotPath+"/simulate", map[string]any{
+		"default_connection": true, "bot_user_id": "U-BOT", "team_id": challenge.WorkspaceID,
+		"event": map[string]string{
+			"type": "message", "channel": channel, "user": memberID, "text": "attached thread follow-up",
+			"ts": fmt.Sprintf("%d.000002", time.Now().Unix()), "thread_ts": thread,
+		},
+	}, &routed, http.StatusOK)
+	if routed.Decision != "create_or_reuse" ||
+		!containsString(routed.SideEffects, "stop_session") ||
+		!containsString(routed.SideEffects, "send_message_to_session") ||
+		containsString(routed.SideEffects, "post_message_to_slack") || len(routed.Errors) != 0 {
+		t.Fatalf("attached thread did not take priority over default bot discovery: %+v", routed)
+	}
+
 	messagePath := "/internal/slack-worker/sessions/" + url.PathEscape(started.SessionID) + "/messages"
 	wrong := mapsClone(assignment)
 	wrong["channel"] = "C-WRONG"

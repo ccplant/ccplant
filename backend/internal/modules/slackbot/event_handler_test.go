@@ -340,6 +340,55 @@ func TestAttachedThreadAcceptsFollowUpWithoutMention(t *testing.T) {
 	require.Eventually(t, func() bool { return manager.sentCount() == 1 }, time.Second, 10*time.Millisecond)
 }
 
+func TestAttachedSlackHomeThreadTakesPriorityOverDefaultBotDiscovery(t *testing.T) {
+	settings := entities.NewSettings("owner-1")
+	settings.SetSlackIdentity(&entities.SlackMemberIdentity{
+		ConnectionID: "managed", WorkspaceID: "T1", MemberID: "U1", Assurance: "dm_verified", VerifiedAt: time.Now(),
+	})
+	settings.SetSlackHomeChannelEnabled(true)
+	settingsRepo := &simulationSettingsRepo{settings: settings}
+	manager := &mockSessionManager{existingSessions: []entities.Session{&mockSession{id: "session-1", status: "active", tags: map[string]string{
+		"slackbot_id": slackHomeBotID("owner-1"), "slack_channel": "C1", "slack_thread_ts": "100.1",
+		"slack_workspace_id": "T1", "slack_member_id": "U1", "slack_delivery_transport": "worker-rpc-v1",
+	}}}}
+	client := &simulationSlackClient{}
+	handler := NewSlackBotEventHandler(newMockSlackBotRepository(), manager, "secret", "bot-token", client, "", false, nil).
+		WithSettingsRepository(settingsRepo)
+
+	unmentioned := buildEventPayload("C1", "続きの依頼です")
+	unmentioned.Event.ThreadTs, unmentioned.Event.Ts = "100.1", "100.2"
+	reason, err := processSlackEventPayload(context.Background(), slackBotDefaultID, "UBOT", unmentioned, handler)
+	require.NoError(t, err)
+	require.Empty(t, reason)
+	require.Eventually(t, func() bool { return manager.sentCount() == 1 }, time.Second, 10*time.Millisecond)
+
+	mentioned := buildEventPayload("C1", "<@UBOT> さらに続きです")
+	mentioned.Event.Type, mentioned.Event.ThreadTs, mentioned.Event.Ts = "app_mention", "100.1", "100.3"
+	reason, err = processSlackEventPayload(context.Background(), slackBotDefaultID, "UBOT", mentioned, handler)
+	require.NoError(t, err)
+	require.Empty(t, reason)
+	require.Eventually(t, func() bool { return manager.sentCount() == 2 }, time.Second, 10*time.Millisecond)
+	require.Empty(t, client.posts, "attached messages must not fall through to the no-matching-bot warning")
+}
+
+func TestAttachedThreadDoesNotCrossRegisteredBotBoundary(t *testing.T) {
+	repo := newMockSlackBotRepository()
+	otherBot := entities.NewSlackBot("bot-2", "other bot", "owner")
+	repo.bots[otherBot.ID()] = otherBot
+	manager := &mockSessionManager{existingSessions: []entities.Session{&mockSession{id: "session-1", status: "active", tags: map[string]string{
+		"slackbot_id": "bot-1", "slack_channel": "C1", "slack_thread_ts": "100.1",
+		"slack_workspace_id": "T1", "slack_member_id": "U1", "slack_delivery_transport": "worker-rpc-v1",
+	}}}}
+	handler := NewSlackBotEventHandler(repo, manager, "secret", "bot-token", &simulationSlackClient{}, "", false, nil)
+	payload := buildEventPayload("C1", "別 bot の投稿")
+	payload.Event.ThreadTs, payload.Event.Ts = "100.1", "100.2"
+
+	reason, err := processSlackEventPayload(context.Background(), otherBot.ID(), "UBOT", payload, handler)
+	require.NoError(t, err)
+	require.Equal(t, slackIngressReasonMessageWithoutMention, reason)
+	require.Zero(t, manager.sentCount())
+}
+
 func TestSlackDMLinksIdentityThenCreatesPersonalHomeSession(t *testing.T) {
 	settings := entities.NewSettings("owner-1")
 	displayCode, normalized, lookup, err := slackidentity.NewCode()
