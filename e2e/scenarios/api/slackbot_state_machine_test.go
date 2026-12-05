@@ -70,7 +70,7 @@ func TestSlackBotStateMachine(t *testing.T) {
 	if active.Status != "active" || !active.UpdatedAt.After(created.UpdatedAt) {
 		t.Fatalf("resume did not advance generation: before=%+v after=%+v", created, active)
 	}
-	dmHelp := simulateSlackBotDMHelp(t, c, path)
+	dmHelp := simulateSlackBotDMHelp(t, c, path, channelName)
 	if dmHelp.Decision != "ignore" ||
 		!containsString(dmHelp.SideEffects, "post_message_to_slack") ||
 		containsString(dmHelp.SideEffects, "post_ephemeral_message_to_slack") ||
@@ -107,13 +107,14 @@ func TestSlackBotStateMachine(t *testing.T) {
 	path = ""
 }
 
-func simulateSlackBotDMHelp(t *testing.T, c *apitest.Client, path string) slackBotSimulation {
+func simulateSlackBotDMHelp(t *testing.T, c *apitest.Client, path, channelName string) slackBotSimulation {
 	t.Helper()
 	var out slackBotSimulation
 	request(t, c, http.MethodPost, path+"/simulate", map[string]any{
+		"channel_name": channelName,
 		"event": map[string]string{
 			"type": "app_mention", "channel": "D-E2E", "channel_type": "im", "user": "U-E2E",
-			"text": "<@U-BOT> help", "ts": time.Now().UTC().Format("150405.000000"),
+			"text": "<@UBOT> help", "ts": time.Now().UTC().Format("150405.000000"),
 		},
 	}, &out, http.StatusOK)
 	return out
