@@ -25,6 +25,9 @@ type SlackBotSimulationRequest struct {
 	// AssumeActive evaluates a paused bot as active for this request only. This
 	// leaves its Socket Mode worker stopped, guaranteeing a fully offline test.
 	AssumeActive bool `json:"assume_active,omitempty"`
+	// DefaultConnection routes the synthetic event through the managed default
+	// Socket Mode connection instead of the selected bot's credential group.
+	DefaultConnection bool `json:"default_connection,omitempty"`
 	// BotUserID applies the same plain-message mention filter as the production
 	// Socket Mode worker. app_mention events do not require this value.
 	BotUserID      string         `json:"bot_user_id,omitempty"`
@@ -92,6 +95,9 @@ func SimulateSlackBotEvent(ctx context.Context, repo repositories.SlackBotReposi
 		payloadType = "event_callback"
 	}
 	botKey := slackBotCredentialGroupKey(bot)
+	if req.DefaultConnection {
+		botKey = slackBotDefaultID
+	}
 	ingressReason, err := processSlackEventPayload(ctx, botKey, req.BotUserID, SlackPayload{Type: payloadType, TeamID: req.TeamID, Event: &req.Event}, handler)
 	response := SlackBotSimulationResponse{DryRun: dryRun, Decision: handler.eventOutcome(), SideEffects: recorder.sideEffects()}
 	if response.Decision == "" {

@@ -332,6 +332,14 @@ func (h *SlackBotEventHandler) processEvent(ctx context.Context, botID string, p
 	}
 
 	event := payload.Event
+	// The default Socket Mode connection has no registered bot configuration
+	// from which to read AllowBotMessages. Drop bot-authored events before DM
+	// identity handling or channel discovery; otherwise the "no matching bot"
+	// warning is posted back to Slack and can recursively trigger itself.
+	if botID == slackBotDefaultID && (event.BotID != "" || event.SubType == "bot_message") {
+		log.Printf("[SLACKBOT] Ignoring bot message on default connection: event.bot_id=%s, subtype=%s", event.BotID, event.SubType)
+		return nil
+	}
 	if botID == slackBotDefaultID && event.Type == "message" && event.ChannelType == "im" {
 		if handled := h.handleSlackIdentityLink(ctx, payload); handled {
 			return nil
