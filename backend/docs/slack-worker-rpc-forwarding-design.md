@@ -14,12 +14,14 @@ stop, and ACP SSE. The generic and Slack clients retain separate tokens and API 
 inside that process. Relay cursors advance in
 memory only after Slack accepts a post, so a reconnect is at-least-once.
 
-When the Slack worker runs separately from the API, configure the API with
-`AGENTAPI_SLACK_MANAGED_WORKSPACE_ID`. This is the server-trusted workspace that may
-issue DM link challenges; the worker still has to authenticate with
-`AGENTAPI_SLACK_WORKER_TOKEN` and supplies the member ID from the authenticated Slack
-event. If the explicit workspace is omitted, an in-process `SLACK_BOT_TOKEN` connection
-may discover it through Slack `auth.test` for backward compatibility.
+When the Slack worker runs separately from the API, its managed/default connection
+discovers the workspace through Slack `auth.test` and registers that evidence through
+the `AGENTAPI_SLACK_WORKER_TOKEN`-protected control API. The API persists the first
+workspace registration and accepts idempotent reconnects, but rejects a different
+workspace instead of silently moving existing identities. `AGENTAPI_SLACK_MANAGED_WORKSPACE_ID`
+remains an authoritative migration fallback. An in-process `SLACK_BOT_TOKEN` connection
+may also discover the workspace directly through Slack `auth.test` for backward
+compatibility.
 
 The generation-fenced persisted claim/capability repository described later in this
 document remains the next hardening step. Until it lands, bot-scoped leader election

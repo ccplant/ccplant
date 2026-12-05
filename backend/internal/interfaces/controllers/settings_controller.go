@@ -1,6 +1,7 @@
 package controllers
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -41,7 +42,7 @@ type SettingsController struct {
 }
 
 type slackIdentityChallenger interface {
-	ManagedSlackWorkspaceID() (string, error)
+	ManagedSlackWorkspaceID(context.Context) (string, error)
 }
 
 func (c *SettingsController) SetSlackIdentityChallenger(service slackIdentityChallenger) {
@@ -60,7 +61,7 @@ func (c *SettingsController) BeginSlackIdentityChallenge(ctx echo.Context) error
 	if c.slackIdentitySvc == nil {
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "managed Slack connection is unavailable")
 	}
-	workspaceID, err := c.slackIdentitySvc.ManagedSlackWorkspaceID()
+	workspaceID, err := c.slackIdentitySvc.ManagedSlackWorkspaceID(ctx.Request().Context())
 	if err != nil || !slackIdentifierPattern.MatchString(workspaceID) {
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "managed Slack connection is unavailable")
 	}

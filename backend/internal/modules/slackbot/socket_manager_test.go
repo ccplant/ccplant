@@ -26,6 +26,17 @@ func TestRequiredWorkersOnlyIncludesActiveBots(t *testing.T) {
 	require.Equal(t, map[string]time.Time{"active": time.Unix(10, 0)}, required)
 }
 
+func TestDefaultWorkerReceivesManagedWorkspaceReporter(t *testing.T) {
+	reporter := &managedWorkspaceReporterStub{}
+	manager := NewSlackSocketManager(nil, "test", newMockSlackBotRepository(), nil, nil, SlackSocketManagerConfig{
+		DefaultAppToken: "xapp", DefaultBotToken: "xoxb", ManagedWorkspaceReporter: reporter,
+	})
+
+	worker := manager.newWorker(defaultBotKey)
+	require.NotNil(t, worker)
+	require.Same(t, reporter, worker.workspaceReporter)
+}
+
 func TestRequiredWorkersCoalescesSharedCredentialGeneration(t *testing.T) {
 	manager := &SlackSocketManager{}
 	older := entities.NewSlackBot("older", "older", "owner")

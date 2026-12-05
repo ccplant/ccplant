@@ -1,6 +1,7 @@
 package controllers
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -14,7 +15,9 @@ import (
 
 type slackChallengeStub struct{}
 
-func (*slackChallengeStub) ManagedSlackWorkspaceID() (string, error) { return "T12345", nil }
+func (*slackChallengeStub) ManagedSlackWorkspaceID(context.Context) (string, error) {
+	return "T12345", nil
+}
 
 func TestSlackIdentityChallengeGetsMemberFromSlackDM(t *testing.T) {
 	repo := newMockSettingsRepository()

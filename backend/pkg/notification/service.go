@@ -1,6 +1,8 @@
 package notification
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -16,12 +18,27 @@ import (
 type Service struct {
 	storage            Storage
 	webpush            *WebPushService
-	slack              *SlackService            // Optional, for Slack DM notifications
-	managedWorkspaceID string                   // Trusted workspace handled by the external Slack worker
+	slack              *SlackService // Optional, for Slack DM notifications
+	managedWorkspaceID string        // Trusted workspace handled by the external Slack worker
+	managedWorkspace   ManagedSlackWorkspaceRepository
 	secretSyncer       SubscriptionSecretSyncer // Optional, for syncing subscriptions to K8s Secrets (legacy)
 	subscriptionReader SubscriptionReader       // Optional, for reading subscriptions from K8s Secrets
 	subscriptionWriter SubscriptionWriter       // Optional, for writing subscriptions directly to K8s Secrets
 	baseURLResolver    func() string
+}
+
+var ErrManagedSlackWorkspaceConflict = errors.New("managed Slack workspace conflicts with the registered workspace")
+
+// ManagedSlackWorkspaceRepository persists the workspace authenticated by the
+// managed/default Slack worker. Register is immutable: it returns the existing
+// workspace when another value was registered first.
+type ManagedSlackWorkspaceRepository interface {
+	Get(context.Context) (workspaceID string, found bool, err error)
+	Register(context.Context, string) (workspaceID string, err error)
+}
+
+func (s *Service) SetManagedSlackWorkspaceRepository(repo ManagedSlackWorkspaceRepository) {
+	s.managedWorkspace = repo
 }
 
 func (s *Service) SetBaseURLResolver(resolver func() string) { s.baseURLResolver = resolver }
@@ -33,14 +50,52 @@ func (s *Service) SendSlackIdentityChallenge(memberID, code string) error {
 	return s.slack.SendDM(memberID, "Slack member ID の確認", "確認コード: `"+code+"`\nこのコードは10分で期限切れになります。", "", "")
 }
 
-func (s *Service) ManagedSlackWorkspaceID() (string, error) {
+func (s *Service) ManagedSlackWorkspaceID(ctx context.Context) (string, error) {
 	if s.managedWorkspaceID != "" {
 		return s.managedWorkspaceID, nil
+	}
+	if s.managedWorkspace != nil {
+		workspaceID, found, err := s.managedWorkspace.Get(ctx)
+		if err != nil {
+			return "", fmt.Errorf("load managed Slack workspace: %w", err)
+		}
+		if found {
+			return workspaceID, nil
+		}
 	}
 	if s.slack == nil {
 		return "", fmt.Errorf("managed Slack connection is unavailable")
 	}
 	return s.slack.WorkspaceID()
+}
+
+// RegisterManagedSlackWorkspace records Slack-authenticated evidence from the
+// restricted worker surface. An explicit environment setting remains
+// authoritative during migration. Persisted registrations are immutable so a
+// stale or misconfigured worker cannot silently move existing identities to a
+// different Slack workspace.
+func (s *Service) RegisterManagedSlackWorkspace(ctx context.Context, workspaceID string) error {
+	workspaceID = strings.TrimSpace(workspaceID)
+	if workspaceID == "" {
+		return fmt.Errorf("managed Slack workspace ID is required")
+	}
+	if s.managedWorkspaceID != "" {
+		if s.managedWorkspaceID != workspaceID {
+			return ErrManagedSlackWorkspaceConflict
+		}
+		return nil
+	}
+	if s.managedWorkspace == nil {
+		return fmt.Errorf("managed Slack workspace persistence is unavailable")
+	}
+	registered, err := s.managedWorkspace.Register(ctx, workspaceID)
+	if err != nil {
+		return fmt.Errorf("register managed Slack workspace: %w", err)
+	}
+	if registered != workspaceID {
+		return ErrManagedSlackWorkspaceConflict
+	}
+	return nil
 }
 
 // NewService creates a new notification service

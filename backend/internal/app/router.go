@@ -381,6 +381,9 @@ func NewRouter(e *echo.Echo, server *Server) *Router {
 			WithSessionDeleter(sessionController.DeleteSessionFromWorker).
 			WithSessionPoolAllocationCleaner(server.DeleteSessionPoolAllocation).
 			WithSessionTTLDeletionRepository(sessionTTLDeletions)
+		if server.notificationSvc != nil {
+			workerControlController.WithManagedSlackWorkspaceRegistrar(server.notificationSvc)
+		}
 		if server.scheduleManager != nil {
 			workerControlController.WithScheduleManager(server.scheduleManager)
 		}
@@ -624,6 +627,7 @@ func (r *Router) registerCoreRoutes() error {
 
 		slackWorker := r.echo.Group("/internal/slack-worker", r.handlers.workerControlController.AuthenticateSlack)
 		slackWorker.GET("/slackbots", r.handlers.workerControlController.ListSlackBots)
+		slackWorker.POST("/managed-workspace", r.handlers.workerControlController.RegisterManagedSlackWorkspace)
 		slackWorker.GET("/slackbots/:id/credentials", r.handlers.workerControlController.GetSlackBotCredentials)
 		slackWorker.POST("/slack-identities/complete", r.handlers.workerControlController.SlackCompleteIdentity)
 		slackWorker.GET("/slack-home/resolve", r.handlers.workerControlController.SlackResolveHome)

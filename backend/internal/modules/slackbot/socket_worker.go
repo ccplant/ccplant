@@ -3,6 +3,7 @@ package slackbot
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log"
 	"strings"
 	"time"
@@ -29,8 +30,9 @@ type SlackSocketWorker struct {
 	appToken          string
 	botToken          string
 
-	channelResolver *SlackChannelResolver
-	eventHandler    *SlackBotEventHandler
+	channelResolver   *SlackChannelResolver
+	eventHandler      *SlackBotEventHandler
+	workspaceReporter ManagedSlackWorkspaceReporter
 
 	// botUserID is the Slack user ID of this bot (e.g. "U01234567").
 	// Resolved via auth.test during Run() and used to filter incoming events:
@@ -38,6 +40,15 @@ type SlackSocketWorker struct {
 	// are forwarded to the event handler.
 	// If empty (auth.test failed), mention filtering is disabled as a fallback.
 	botUserID string
+}
+
+type ManagedSlackWorkspaceReporter interface {
+	RegisterManagedSlackWorkspace(context.Context, string) error
+}
+
+func (w *SlackSocketWorker) WithManagedSlackWorkspaceReporter(reporter ManagedSlackWorkspaceReporter) *SlackSocketWorker {
+	w.workspaceReporter = reporter
+	return w
 }
 
 func NewSlackSocketWorkerWithTokens(botID, appToken, botToken string, channelResolver *SlackChannelResolver, eventHandler *SlackBotEventHandler) *SlackSocketWorker {
@@ -136,6 +147,10 @@ func (w *SlackSocketWorker) runOnce(ctx context.Context) {
 	} else {
 		w.botUserID = authResp.UserID
 		log.Printf("[SOCKET_WORKER] Resolved bot user ID: botID=%s, userID=%s", w.botID, w.botUserID)
+		if err := w.reportManagedWorkspace(ctx, authResp.TeamID); err != nil {
+			log.Printf("[SOCKET_WORKER] Failed to register managed workspace for botID=%s: %v", w.botID, err)
+			return
+		}
 	}
 
 	client := socketmode.New(api)
@@ -147,6 +162,17 @@ func (w *SlackSocketWorker) runOnce(ctx context.Context) {
 	if err := client.RunContext(ctx); ctx.Err() == nil {
 		log.Printf("[SOCKET_WORKER] Socket Mode client exited for botID=%s: %v", w.botID, err)
 	}
+}
+
+func (w *SlackSocketWorker) reportManagedWorkspace(ctx context.Context, workspaceID string) error {
+	if w.workspaceReporter == nil {
+		return nil
+	}
+	workspaceID = strings.TrimSpace(workspaceID)
+	if workspaceID == "" {
+		return fmt.Errorf("slack auth.test returned an empty team ID")
+	}
+	return w.workspaceReporter.RegisterManagedSlackWorkspace(ctx, workspaceID)
 }
 
 // handleEvents dispatches Socket Mode events to the event handler
