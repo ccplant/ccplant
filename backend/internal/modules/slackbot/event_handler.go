@@ -515,7 +515,10 @@ func (h *SlackBotEventHandler) processEvent(ctx context.Context, botID string, p
 	channel := event.Channel
 	log.Printf("[SLACKBOT] Processing event: id=%s, type=%s, channel=%s, thread=%s", botID, event.Type, channel, threadKey)
 
-	if slackMentionRe.MatchString(event.Text) && h.handleMentionCommand(ctx, payload, bot, botID, threadKey) {
+	// In a DM the recipient is unambiguous, so commands do not need an @mention.
+	// Channel messages still require one to avoid treating ordinary conversation
+	// (for example a message beginning with "help") as a bot command.
+	if (event.ChannelType == "im" || slackMentionRe.MatchString(event.Text)) && h.handleSlackCommand(ctx, payload, bot, botID, threadKey) {
 		return nil
 	}
 
@@ -822,7 +825,7 @@ func (h *SlackBotEventHandler) processEvent(ctx context.Context, botID string, p
 	return nil
 }
 
-func mentionCommand(text string) (string, []string, bool) {
+func slackCommand(text string) (string, []string, bool) {
 	fields := strings.Fields(strings.TrimSpace(slackMentionRe.ReplaceAllString(text, "")))
 	if len(fields) == 0 {
 		return "", nil, false
@@ -836,8 +839,8 @@ func mentionCommand(text string) (string, []string, bool) {
 	}
 }
 
-func (h *SlackBotEventHandler) handleMentionCommand(ctx context.Context, payload SlackPayload, bot *entities.SlackBot, botID, threadTS string) bool {
-	command, args, ok := mentionCommand(payload.Event.Text)
+func (h *SlackBotEventHandler) handleSlackCommand(ctx context.Context, payload SlackPayload, bot *entities.SlackBot, botID, threadTS string) bool {
+	command, args, ok := slackCommand(payload.Event.Text)
 	if !ok {
 		return false
 	}
@@ -849,6 +852,10 @@ func (h *SlackBotEventHandler) handleMentionCommand(ctx context.Context, payload
 	assignment := SlackSessionAssignment{
 		BotID: botID, Channel: payload.Event.Channel, ThreadTS: threadTS,
 		WorkspaceID: payload.TeamID, MemberID: payload.Event.User,
+	}
+	commandPrefix := "@CCPlant "
+	if payload.Event.ChannelType == "im" {
+		commandPrefix = ""
 	}
 	post := func(message string) {
 		if h.dryRun {
@@ -872,13 +879,13 @@ func (h *SlackBotEventHandler) handleMentionCommand(ctx context.Context, payload
 	switch command {
 	case "help":
 		if len(args) != 0 {
-			post("使い方: `@CCPlant help`")
+			post(fmt.Sprintf("使い方: `%shelp`", commandPrefix))
 			return true
 		}
-		post("*CCPlant Slack コマンド*\n• `@CCPlant help` — このヘルプを表示\n• `@CCPlant sessions` — 接続できるセッションを表示\n• `@CCPlant attach <session-id>` — このスレッドを既存セッションへ接続")
+		post(fmt.Sprintf("*CCPlant Slack コマンド*\n• `%shelp` — このヘルプを表示\n• `%ssessions` — 接続できるセッションを表示\n• `%sattach <session-id>` — このスレッドを既存セッションへ接続", commandPrefix, commandPrefix, commandPrefix))
 	case "sessions":
 		if len(args) != 0 {
-			post("使い方: `@CCPlant sessions`")
+			post(fmt.Sprintf("使い方: `%ssessions`", commandPrefix))
 			return true
 		}
 		sessions, listErr := h.listAttachableSlackSessions(ctx, bot, assignment)
@@ -906,7 +913,7 @@ func (h *SlackBotEventHandler) handleMentionCommand(ctx context.Context, payload
 		post(message.String())
 	case "attach":
 		if len(args) != 1 {
-			post("使い方: `@CCPlant attach <session-id>`")
+			post(fmt.Sprintf("使い方: `%sattach <session-id>`", commandPrefix))
 			return true
 		}
 		session, attachErr := h.attachSlackSession(ctx, bot, args[0], assignment)
