@@ -339,15 +339,38 @@ func (h *SlackBotEventHandler) ProcessEvent(ctx context.Context, botID string, p
 // ProcessAttachedThreadEvent admits a channel message without a fresh @mention
 // only when its exact Slack thread is already bound to a live session.
 func (h *SlackBotEventHandler) ProcessAttachedThreadEvent(ctx context.Context, botID string, payload SlackPayload) (bool, error) {
+	return h.processAttachedThreadEvent(ctx, botID, payload)
+}
+
+func (h *SlackBotEventHandler) processAttachedThreadEvent(ctx context.Context, incomingBotID string, payload SlackPayload) (bool, error) {
 	if payload.Event == nil || payload.Event.ThreadTs == "" {
 		return false, nil
 	}
 	filter := entities.SessionFilter{Tags: map[string]string{
-		"slackbot_id": botID, "slack_channel": payload.Event.Channel, "slack_thread_ts": payload.Event.ThreadTs,
+		"slack_channel": payload.Event.Channel, "slack_thread_ts": payload.Event.ThreadTs,
 		"slack_workspace_id": payload.TeamID, "slack_member_id": payload.Event.User, "slack_delivery_transport": "worker-rpc-v1",
 	}}
-	if len(liveSlackSessions(h.sessionManager.ListSessions(filter))) == 0 {
+	sessions := liveSlackSessions(h.sessionManager.ListSessions(filter))
+	if incomingBotID != "" && incomingBotID != slackBotDefaultID {
+		matching := sessions[:0]
+		for _, session := range sessions {
+			if session.Tags()["slackbot_id"] == incomingBotID {
+				matching = append(matching, session)
+			}
+		}
+		sessions = matching
+	}
+	if len(sessions) == 0 {
 		return false, nil
+	}
+	if len(sessions) != 1 {
+		log.Printf("[SLACKBOT] Attached thread resolved ambiguously: channel=%s thread=%s workspace=%s member=%s sessions=%d", payload.Event.Channel, payload.Event.ThreadTs, payload.TeamID, payload.Event.User, len(sessions))
+		return true, nil
+	}
+	botID := strings.TrimSpace(sessions[0].Tags()["slackbot_id"])
+	if botID == "" {
+		log.Printf("[SLACKBOT] Attached thread session %s has no slackbot_id; dropping event", sessions[0].ID())
+		return true, nil
 	}
 	err := telemetry.LoggedOperationErr(ctx, "slackbot.ProcessAttachedThreadEvent", func(operationCtx context.Context) error {
 		return h.processEvent(operationCtx, botID, payload, true)
@@ -373,6 +396,15 @@ func (h *SlackBotEventHandler) processEvent(ctx context.Context, botID string, p
 		log.Printf("[SLACKBOT] Ignoring bot message on default connection: event.bot_id=%s, subtype=%s", event.BotID, event.SubType)
 		return nil
 	}
+	// A durable thread attachment is an explicit routing decision. Resolve it
+	// before commands or channel-to-bot discovery so a personal slack-home
+	// attachment cannot fall through to the "no matching bot" warning merely
+	// because the receiving Socket Mode worker is identified as "default".
+	if !attachedThread {
+		if handled, attachedErr := h.processAttachedThreadEvent(ctx, botID, payload); handled || attachedErr != nil {
+			return attachedErr
+		}
+	}
 	if botID == slackBotDefaultID && event.Type == "message" && event.ChannelType == "im" {
 		if handled := h.handleSlackIdentityLink(ctx, payload); handled {
 			return nil
@@ -386,20 +418,35 @@ func (h *SlackBotEventHandler) processEvent(ctx context.Context, botID string, p
 	// Resolve the bot entity (nil for "default" when no registered bot matches)
 	var bot *entities.SlackBot
 	var err error
-	if botID == slackBotDefaultID && event.ChannelType == "im" && h.homeControl != nil {
+	if (botID == slackBotDefaultID && event.ChannelType == "im" || isSlackHomeBotID(botID)) && h.homeControl != nil {
 		if principal, homeErr := h.homeControl.ResolveSlackHome(ctx, payload.TeamID, event.User); homeErr == nil {
 			settings := entities.NewSettings(principal.Owner)
 			settings.SetSlackIdentity(&entities.SlackMemberIdentity{ConnectionID: "managed", WorkspaceID: payload.TeamID, MemberID: event.User, Assurance: "dm_verified", VerifiedAt: time.Now()})
 			settings.SetSlackHomeChannelEnabled(true)
-			bot = newSlackHomeBot(settings)
-			botID = bot.ID()
+			resolvedHomeBot := newSlackHomeBot(settings)
+			if botID == slackBotDefaultID || botID == resolvedHomeBot.ID() {
+				bot = resolvedHomeBot
+				botID = bot.ID()
+			}
+		} else if attachedThread && isSlackHomeBotID(botID) {
+			log.Printf("[SLACKBOT] Attached Slack home identity is no longer authorized: botID=%s workspace=%s member=%s", botID, payload.TeamID, event.User)
+			return nil
 		}
 	}
 	if bot == nil {
 		bot, err = h.resolveSlackBot(ctx, botID, event)
 	}
 	if err != nil {
-		return fmt.Errorf("failed to resolve slackbot: %w", err)
+		if attachedThread {
+			// The exact durable assignment remains sufficient to deliver a
+			// follow-up even if its original registered bot was removed. Token
+			// lookup for the optional Slack relay remains best-effort below.
+			log.Printf("[SLACKBOT] Attached thread bot %s is unavailable; routing directly to the session: %v", botID, err)
+			bot = nil
+			err = nil
+		} else {
+			return fmt.Errorf("failed to resolve slackbot: %w", err)
+		}
 	}
 	if bot == nil && strings.HasPrefix(botID, settingsSecretBotKeyPrefix) {
 		log.Printf("[SLACKBOT] Shared credential group: no uniquely matching bot for channel=%s, user=%s; dropping event", event.Channel, event.User)
