@@ -9,16 +9,11 @@ const props = {
   onChannelsChange: vi.fn(),
 }
 
-describe('SlackSettings identity challenge', () => {
-  it('does not show the challenge outside personal settings', () => {
+describe('SlackSettings notifications', () => {
+  it('keeps identity linking out of notification settings', () => {
     render(<SlackSettings {...props} />)
 
-    expect(screen.queryByRole('button', { name: 'DM で確認コードを送る' })).not.toBeInTheDocument()
-  })
-
-  it('shows the challenge action in personal settings', () => {
-    render(<SlackSettings {...props} challengeScopeId="user-1" />)
-
-    expect(screen.getByRole('button', { name: 'DM で確認コードを送る' })).toBeInTheDocument()
+    expect(screen.getByText('Slack DM')).toBeInTheDocument()
+    expect(screen.queryByText(/本人確認/)).not.toBeInTheDocument()
   })
 })

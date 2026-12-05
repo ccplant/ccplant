@@ -14,6 +14,13 @@ stop, and ACP SSE. The generic and Slack clients retain separate tokens and API 
 inside that process. Relay cursors advance in
 memory only after Slack accepts a post, so a reconnect is at-least-once.
 
+When the Slack worker runs separately from the API, configure the API with
+`AGENTAPI_SLACK_MANAGED_WORKSPACE_ID`. This is the server-trusted workspace that may
+issue DM link challenges; the worker still has to authenticate with
+`AGENTAPI_SLACK_WORKER_TOKEN` and supplies the member ID from the authenticated Slack
+event. If the explicit workspace is omitted, an in-process `SLACK_BOT_TOKEN` connection
+may discover it through Slack `auth.test` for backward compatibility.
+
 The generation-fenced persisted claim/capability repository described later in this
 document remains the next hardening step. Until it lands, bot-scoped leader election
 provides single active Socket Mode ownership, while every session operation still
@@ -561,8 +568,10 @@ not restart Socket Mode admission. It cannot affect the schedule or TTL worker l
 - SlackBot token rotation without session restart;
 - custom identity registration is self-owned, unique, and bound to the exact custom
   connection/workspace/member; a managed or different custom connection cannot use it;
-- managed/default identity requires a single-use DM challenge with expiry, attempt
-  limits, Slack event deduplication, and atomic unique verification;
+- managed/default identity challenge is created without a member claim; the restricted
+  Slack worker obtains workspace/member from the authenticated DM event carrying the
+  single-use code, with expiry, attempt limits, event deduplication, and atomic unique
+  verification;
 - settings ownership and identity-generation revocation of unconsumed send authority;
 - no Slack fields or token in provision settings, Pod environment, logs, or API DTOs;
 - mixed-version marker prevents both missing delivery and dual delivery;
@@ -596,10 +605,11 @@ cursor skip/rollback, post-before-ack, and early terminalization.
 
 Settings-backed Slack identity resolution is modeled independently in
 `verification/slack_worker_delivery/SlackMemberIdentity.tla`. It separates Bot member
-admission from principal resolution and checks self-owned settings writes, Slack-side
-proof, uniqueness of a verified workspace/member mapping, exact workspace matching,
-and preservation of the resolved principal's session authorization. The normal model
-covers 542,701 generated / 91,125 distinct states at depth 22. Eight mutations prove
+admission from principal resolution and checks self-owned challenge creation, member
+selection by Slack-side proof rather than browser input, uniqueness of a verified
+workspace/member mapping, exact workspace matching, and preservation of the resolved
+principal's session authorization. The normal model covers 43,013 generated / 8,463
+distinct states at depth 16. Eight mutations prove
 that foreign settings writes, proof bypass, duplicate identity ownership, unverified or
 ambiguous resolution, workspace omission, allowlist bypass, and session-authorization
 bypass are rejected.
@@ -651,9 +661,10 @@ shared-routing, session lifecycle, and secret-confidentiality coverage.
 - A manually registered custom-token identity remains isolated to its exact custom
   connection/workspace/member and cannot satisfy the DM verification required by
   `personal_features_enabled`.
-- A user-scoped Bot with `personal_features_enabled=true` cannot attach or send
-  until a single-use DM challenge from the exact workspace/member pair has been
-  consumed successfully. Bots with the flag disabled retain the owner/scope and
+- A user-scoped Bot with `personal_features_enabled=true`, and the managed Bot's
+  personal home channel, cannot attach, create, or send until a single-use code has
+  been consumed by an authenticated DM event from the exact workspace/member pair.
+  The browser never supplies that member ID. Bots with the flag disabled retain the owner/scope and
   `allowed_user_ids` checks without requiring a challenge.
 - During migration, exactly one of legacy acp-posts and worker relay is selected for a
   session.

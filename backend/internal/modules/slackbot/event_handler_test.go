@@ -18,6 +18,7 @@ import (
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/internal/usecases/slackidentity"
 )
 
 // --- Mocks ---
@@ -197,6 +198,44 @@ func buildEventPayload(channel, text string) SlackPayload {
 			Ts:      "123.456",
 		},
 	}
+}
+
+func TestSlackDMLinksIdentityThenCreatesPersonalHomeSession(t *testing.T) {
+	settings := entities.NewSettings("owner-1")
+	displayCode, normalized, lookup, err := slackidentity.NewCode()
+	require.NoError(t, err)
+	settings.SetSlackChallenge(&entities.SlackIdentityChallenge{
+		Lookup: lookup, WorkspaceID: "T1", Salt: "salt",
+		Hash:      slackidentity.Digest("owner-1", "T1", "salt", normalized),
+		ExpiresAt: time.Now().Add(time.Minute), AttemptsRemaining: 5,
+	})
+	settingsRepo := &simulationSettingsRepo{settings: settings}
+	slackClient := &simulationSlackClient{}
+	sessions := &mockSessionManager{}
+	handler := NewSlackBotEventHandler(newMockSlackBotRepository(), sessions, "default-secret", "bot-token", slackClient, "", false, nil).
+		WithSettingsRepository(settingsRepo)
+
+	linkPayload := buildEventPayload("D1", "link "+displayCode)
+	linkPayload.EventID = "Ev-link-1"
+	linkPayload.Event.ChannelType = "im"
+	require.NoError(t, handler.ProcessEvent(context.Background(), slackBotDefaultID, linkPayload))
+	require.Equal(t, 0, sessions.createdCount())
+	require.NotNil(t, settings.SlackIdentity())
+	require.Equal(t, "U1", settings.SlackIdentity().MemberID)
+	require.Len(t, slackClient.posts, 1)
+	require.Contains(t, slackClient.posts[0], "連携しました")
+
+	settings.SetSlackHomeChannelEnabled(true)
+	homePayload := buildEventPayload("D1", "個人セッションを作って")
+	homePayload.EventID = "Ev-home-1"
+	homePayload.Event.ChannelType = "im"
+	homePayload.Event.Ts = "123.789"
+	require.NoError(t, handler.ProcessEvent(context.Background(), slackBotDefaultID, homePayload))
+	require.Eventually(t, func() bool { return sessions.createdCount() == 1 }, 2*time.Second, 10*time.Millisecond)
+	created := sessions.getCreatedSession(0)
+	require.Equal(t, entities.ScopeUser, created.scope)
+	require.Equal(t, slackHomeBotID("owner-1"), created.tags["slackbot_id"])
+	require.Equal(t, "U1", created.tags["slack_member_id"])
 }
 
 // ---- Tests for resolveBotByChannel ----

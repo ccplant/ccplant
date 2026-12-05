@@ -5021,6 +5021,35 @@
         }
       }
     },
+    "/settings/{name}/slack-identity/challenge": {
+      "post": {
+        "summary": "Begin managed Slack identity linking",
+        "description": "Creates a single-use code for the authenticated CCPlant user to send to the managed bot in a Slack DM. The Slack member ID is obtained from that DM event and is never accepted from this request.",
+        "operationId": "beginSlackIdentityChallenge",
+        "tags": ["Settings"],
+        "parameters": [{"name":"name","in":"path","required":true,"schema":{"type":"string"}}],
+        "responses": {
+          "202": {"description":"Challenge created","content":{"application/json":{"schema":{"$ref":"#/components/schemas/SlackIdentityChallengeResponse"}}}},
+          "403": {"description":"Personal settings are required"},
+          "409": {"description":"A Slack identity is already linked"},
+          "503": {"description":"Managed Slack connection is unavailable"}
+        }
+      }
+    },
+    "/settings/{name}/slack-identity": {
+      "delete": {
+        "summary": "Unlink managed Slack identity",
+        "description": "Revokes the Slack identity binding and disables the personal Slack home channel.",
+        "operationId": "clearSlackIdentity",
+        "tags": ["Settings"],
+        "parameters": [{"name":"name","in":"path","required":true,"schema":{"type":"string"}}],
+        "responses": {
+          "204": {"description":"Slack identity unlinked"},
+          "403": {"description":"Personal settings are required"},
+          "409": {"description":"The identity binding could not be safely released"}
+        }
+      }
+    },
     "/settings/{name}/secrets": {
       "get": {"summary":"List settings secrets","description":"Lists metadata and key names. Values are never returned.","operationId":"listSettingsSecrets","tags":["Settings"],"parameters":[{"name":"name","in":"path","required":true,"schema":{"type":"string"}}],"responses":{"200":{"description":"Secret metadata"},"403":{"description":"Forbidden"}}},
       "post": {"summary":"Create a settings secret","description":"Stores arbitrary key/value data. Values are write-only.","operationId":"createSettingsSecret","tags":["Settings"],"parameters":[{"name":"name","in":"path","required":true,"schema":{"type":"string"}}],"requestBody":{"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/CreateSettingsSecretRequest"}}}},"responses":{"201":{"description":"Created","content":{"application/json":{"schema":{"$ref":"#/components/schemas/SettingsSecret"}}}},"400":{"description":"Invalid request"}}}
@@ -10163,6 +10192,10 @@
             "type": "string",
             "description": "Slack user ID for DM notifications. Set to empty string to remove."
           },
+          "slack_home_channel_enabled": {
+            "type": "boolean",
+            "description": "Whether authenticated DMs to the managed Slack bot may create and operate personal sessions. Requires a DM-verified managed Slack identity."
+          },
           "default_session_profile_id": {
             "type": "string",
             "description": "Default session profile ID for this settings scope. Set to empty string to clear."
@@ -10195,6 +10228,36 @@
           "claude_connection": {
             "$ref": "#/components/schemas/ClaudeConnectionRequest"
           }
+        }
+      },
+      "SlackIdentityChallengeResponse": {
+        "type": "object",
+        "required": ["code", "workspace_id", "expires_in_seconds"],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "Single-use code to send to the managed bot as `link CODE`."
+          },
+          "workspace_id": {
+            "type": "string",
+            "description": "Managed Slack workspace in which the DM must be sent."
+          },
+          "expires_in_seconds": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
+      },
+      "SlackMemberIdentity": {
+        "type": "object",
+        "readOnly": true,
+        "required": ["connection_id", "workspace_id", "member_id", "assurance", "verified_at"],
+        "properties": {
+          "connection_id": {"type":"string"},
+          "workspace_id": {"type":"string"},
+          "member_id": {"type":"string"},
+          "assurance": {"type":"string","enum":["dm_verified","manual_custom"]},
+          "verified_at": {"type":"string","format":"date-time"}
         }
       },
       "BedrockSettingsRequest": {
@@ -10383,6 +10446,13 @@
           "slack_user_id": {
             "type": "string",
             "description": "Slack user ID for DM notifications."
+          },
+          "slack_identity": {
+            "$ref": "#/components/schemas/SlackMemberIdentity"
+          },
+          "slack_home_channel_enabled": {
+            "type": "boolean",
+            "description": "Whether the verified Slack identity may use managed bot DMs as a personal home channel."
           },
           "default_session_profile_id": {
             "type": "string",

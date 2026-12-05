@@ -571,7 +571,7 @@ scenarios:
     timeout: 2m
   - id: api.integration.slack-worker-authorization
     category: integration
-    description: Slack worker tokenを通常worker・userから分離し、不正identity更新の原子拒否とchallenge秘匿を検証する
+    description: DM challengeのmemberをSlack workerだけが確定し、検証済みidentityによるホーム解決とunlink後の失効を検証する
     kind: go-test
     package: ./scenarios/api
     test: TestSlackWorkerAuthorizationBoundary
@@ -614,6 +614,12 @@ scenarios:
     description: 保存済みSecret値を表示せず、画面から値の上書き、keyの追加・削除を差分更新できる
     kind: playwright
     tag: "@settings-secret-values-edit"
+    timeout: 2m
+  - id: frontend.settings.home-channel-link
+    category: settings
+    description: ホームチャンネル連携でmember ID入力を求めず、発行コードをSlack DMへ送るUIを検証する
+    kind: playwright
+    tag: "@settings-home-channel"
     timeout: 2m
     capabilities: [chromium]
   - id: frontend.session.progress-state-machine

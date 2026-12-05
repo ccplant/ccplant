@@ -4,10 +4,10 @@
 relay, and `SlackSessionAttachment.tla` formalizes attaching an existing
 session and sending Slack messages into it. `SlackMemberIdentity.tla` formalizes
 resolving a Slack member to a CCPlant principal from that principal's settings.
-`SlackCustomIdentityTrust.tla` formalizes the smaller initial custom-token path
-that trusts a self-registered member without a challenge. All four correspond to
-`backend/docs/slack-worker-rpc-forwarding-design.md`. The product implementation
-does not exist yet, so this is a design model and an implementation contract.
+`SlackCustomIdentityTrust.tla` formalizes the smaller custom-token path that
+trusts a self-registered member without a challenge. These models correspond to
+`backend/docs/slack-worker-rpc-forwarding-design.md` and act as implementation
+contracts for the worker, identity, and session authorization paths.
 
 ## State and transitions
 
@@ -121,16 +121,18 @@ and is modeled as at-most-once to prevent duplicate prompts.
 
 For a managed/default Slack connection, the event identity key is the exact
 `(workspace/team ID, member ID)` pair.
-Each user registers that pair in their own settings. Registration starts pending;
-only a single-use challenge code returned by that exact member through a Slack Bot DM
-can mark it verified. Challenge TTL, attempt limiting, code hashing, Slack event
+The browser creates a challenge for the current CCPlant principal without claiming a
+Slack member ID. The managed Slack worker takes the exact workspace/member pair from
+the authenticated DM event carrying that single-use code and only then binds it to the
+challenge owner. Challenge TTL, attempt limiting, code hashing, Slack event
 deduplication, and atomic persistence are implementation requirements; the bounded
 model abstracts their successful evidence as `CompleteSlackChallenge`. Resolution
 fails closed unless there is exactly one verified owner. `SlackBot.allowed_user_ids` is checked
 separately and never substitutes the Bot owner for the resolved user.
 
-`SlackMemberIdentity.tla` checks that settings cannot be written for another user,
-verification requires both registration and Slack proof, one workspace/member pair
+`SlackMemberIdentity.tla` checks that challenges cannot be written for another user,
+verification requires both that self-owned challenge and Slack DM proof, the browser
+never chooses the external member, one workspace/member pair
 has at most one verified owner, workspace and allowlist boundaries survive
 resolution, and the resulting send retains that owner's session authorization.
 Its mutation suite deliberately attempts foreign settings writes, proof bypass,
@@ -146,8 +148,8 @@ features without proof; each must produce an invariant counterexample.
 The normal policy model completes 15 generated / 8 distinct states at depth 5;
 all four mutations produce the expected invariant counterexample.
 
-The normal identity model completes an exhaustive search of 542,701 generated
-states / 91,125 distinct states at depth 22. All eight mutations produce the
+The normal identity model completes an exhaustive search of 43,013 generated
+states / 8,463 distinct states at depth 16. All eight mutations produce the
 expected invariant counterexample.
 
 ## Initial custom-token manual trust

@@ -15,6 +15,7 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	sessionuc "github.com/takutakahashi/agentapi-proxy/internal/usecases/session"
+	"github.com/takutakahashi/agentapi-proxy/internal/usecases/slackidentity"
 	"github.com/takutakahashi/agentapi-proxy/pkg/telemetry"
 )
 
@@ -40,6 +41,7 @@ type SlackBotEventHandler struct {
 	channelResolver SlackEventClient
 	relay           SessionRelay
 	settingsRepo    repositories.SettingsRepository
+	homeControl     SlackHomeControl
 	// Default SlackBot configuration (from server startup config)
 	defaultBotTokenSecretName string
 	defaultBotTokenSecretKey  string
@@ -120,7 +122,72 @@ func NewSlackBotEventHandler(
 func (h *SlackBotEventHandler) WithSettingsRepository(repo repositories.SettingsRepository) *SlackBotEventHandler {
 	h.launcher.WithSettingsRepository(repo)
 	h.settingsRepo = repo
+	h.homeControl = localSlackHomeControl{repo: repo}
 	return h
+}
+
+type SlackHomePrincipal struct {
+	Owner string
+}
+
+type SlackHomeControl interface {
+	CompleteSlackIdentity(context.Context, string, string, string, string) error
+	ResolveSlackHome(context.Context, string, string) (SlackHomePrincipal, error)
+}
+
+func (h *SlackBotEventHandler) WithSlackHomeControl(control SlackHomeControl) *SlackBotEventHandler {
+	h.homeControl = control
+	return h
+}
+
+type localSlackHomeControl struct {
+	repo repositories.SettingsRepository
+}
+
+func (c localSlackHomeControl) CompleteSlackIdentity(ctx context.Context, workspaceID, memberID, eventID, code string) error {
+	_, err := slackidentity.Complete(ctx, c.repo, workspaceID, memberID, code)
+	return err
+}
+
+func (c localSlackHomeControl) ResolveSlackHome(ctx context.Context, workspaceID, memberID string) (SlackHomePrincipal, error) {
+	settings, err := resolveSlackHomeSettings(ctx, c.repo, workspaceID, memberID)
+	if err != nil {
+		return SlackHomePrincipal{}, err
+	}
+	return SlackHomePrincipal{Owner: settings.Name()}, nil
+}
+
+// handleSlackIdentityLink consumes `link CODE` only in an authenticated Slack
+// DM. workspace/member come from Slack's event envelope, never from the UI.
+func (h *SlackBotEventHandler) handleSlackIdentityLink(ctx context.Context, payload SlackPayload) bool {
+	if payload.Event == nil || h.homeControl == nil {
+		return false
+	}
+	text := strings.TrimSpace(slackMentionRe.ReplaceAllString(payload.Event.Text, ""))
+	parts := strings.Fields(text)
+	if len(parts) != 2 || !strings.EqualFold(parts[0], "link") {
+		return false
+	}
+	dedupKey := "slack-link:" + payload.EventID
+	if payload.EventID == "" {
+		dedupKey = "slack-link:" + payload.TeamID + ":" + payload.Event.Channel + ":" + payload.Event.Ts
+	}
+	if _, duplicate := h.processedEvents.LoadOrStore(dedupKey, struct{}{}); duplicate {
+		return true
+	}
+	time.AfterFunc(slackEventDedupTTL, func() { h.processedEvents.Delete(dedupKey) })
+
+	err := h.homeControl.CompleteSlackIdentity(ctx, payload.TeamID, payload.Event.User, payload.EventID, parts[1])
+	message := ":white_check_mark: CCPlantアカウントと連携しました。CCPlantの個人設定からホームチャンネルを有効にできます。"
+	if err != nil {
+		// Keep the response intentionally generic so a Slack user cannot probe
+		// another CCPlant account or learn whether an identity is already linked.
+		message = ":warning: 連携コードを確認できませんでした。CCPlantで新しいコードを発行して、もう一度お試しください。"
+	}
+	if token, tokenErr := h.getBotToken(ctx, nil); tokenErr == nil {
+		h.postErrorToSlack(ctx, payload.Event.Channel, payload.Event.Ts, message, token)
+	}
+	return true
 }
 
 func (h *SlackBotEventHandler) memberIdentityAllowed(ctx context.Context, bot *entities.SlackBot, workspaceID, memberID string) bool {
@@ -136,6 +203,9 @@ func (h *SlackBotEventHandler) memberIdentityAllowed(ctx context.Context, bot *e
 	}
 	settings, err := h.settingsRepo.FindByName(ctx, bot.UserID())
 	if err != nil || settings.SlackIdentity() == nil {
+		return false
+	}
+	if isSlackHomeBotID(bot.ID()) && !settings.SlackHomeChannelEnabled() {
 		return false
 	}
 	identity := settings.SlackIdentity()
@@ -226,19 +296,21 @@ type SlackPayload struct {
 	Type      string      `json:"type"`
 	Challenge string      `json:"challenge,omitempty"`
 	TeamID    string      `json:"team_id,omitempty"`
+	EventID   string      `json:"event_id,omitempty"`
 	Event     *SlackEvent `json:"event,omitempty"`
 }
 
 // SlackEvent represents the inner Slack event
 type SlackEvent struct {
-	Type     string `json:"type"`
-	SubType  string `json:"subtype,omitempty"`
-	BotID    string `json:"bot_id,omitempty"`
-	Text     string `json:"text"`
-	User     string `json:"user"`
-	Channel  string `json:"channel"`
-	Ts       string `json:"ts"`
-	ThreadTs string `json:"thread_ts,omitempty"`
+	Type        string `json:"type"`
+	SubType     string `json:"subtype,omitempty"`
+	BotID       string `json:"bot_id,omitempty"`
+	Text        string `json:"text"`
+	User        string `json:"user"`
+	Channel     string `json:"channel"`
+	Ts          string `json:"ts"`
+	ThreadTs    string `json:"thread_ts,omitempty"`
+	ChannelType string `json:"channel_type,omitempty"`
 }
 
 // ProcessEvent processes a parsed Slack event received via Socket Mode.
@@ -260,13 +332,31 @@ func (h *SlackBotEventHandler) processEvent(ctx context.Context, botID string, p
 	}
 
 	event := payload.Event
+	if botID == slackBotDefaultID && event.Type == "message" && event.ChannelType == "im" {
+		if handled := h.handleSlackIdentityLink(ctx, payload); handled {
+			return nil
+		}
+	}
 	threadKey := event.ThreadTs
 	if threadKey == "" {
 		threadKey = event.Ts
 	}
 
 	// Resolve the bot entity (nil for "default" when no registered bot matches)
-	bot, err := h.resolveSlackBot(ctx, botID, event)
+	var bot *entities.SlackBot
+	var err error
+	if botID == slackBotDefaultID && event.ChannelType == "im" && h.homeControl != nil {
+		if principal, homeErr := h.homeControl.ResolveSlackHome(ctx, payload.TeamID, event.User); homeErr == nil {
+			settings := entities.NewSettings(principal.Owner)
+			settings.SetSlackIdentity(&entities.SlackMemberIdentity{ConnectionID: "managed", WorkspaceID: payload.TeamID, MemberID: event.User, Assurance: "dm_verified", VerifiedAt: time.Now()})
+			settings.SetSlackHomeChannelEnabled(true)
+			bot = newSlackHomeBot(settings)
+			botID = bot.ID()
+		}
+	}
+	if bot == nil {
+		bot, err = h.resolveSlackBot(ctx, botID, event)
+	}
 	if err != nil {
 		return fmt.Errorf("failed to resolve slackbot: %w", err)
 	}

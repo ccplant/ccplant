@@ -1,15 +1,10 @@
 package controllers
 
 import (
-	"context"
 	"crypto/rand"
-	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"log"
-	"math/big"
 	"net/http"
 	"os"
 	"regexp"
@@ -22,6 +17,7 @@ import (
 	sessionrunnercore "github.com/takutakahashi/agentapi-proxy/internal/core/sessionrunner"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/internal/usecases/slackidentity"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/modelprovider"
 	"github.com/takutakahashi/agentapi-proxy/pkg/notification"
@@ -45,24 +41,16 @@ type SettingsController struct {
 }
 
 type slackIdentityChallenger interface {
-	SendSlackIdentityChallenge(string, string) error
 	ManagedSlackWorkspaceID() (string, error)
-}
-
-type slackChallengeCASRepository interface {
-	CompareAndSetSlackChallenge(context.Context, string, string, *entities.SlackIdentityChallenge, *entities.SlackMemberIdentity) error
 }
 
 func (c *SettingsController) SetSlackIdentityChallenger(service slackIdentityChallenger) {
 	c.slackIdentitySvc = service
 }
 
-func slackChallengeDigest(name, memberID, workspaceID, salt, code string) string {
-	sum := sha256.Sum256([]byte(name + "\x00" + memberID + "\x00" + workspaceID + "\x00" + salt + "\x00" + code))
-	return hex.EncodeToString(sum[:])
-}
-
-// BeginSlackIdentityChallenge sends a code over the managed Slack connection.
+// BeginSlackIdentityChallenge creates a single-use code that the authenticated
+// CCPlant user sends to the managed Bot in Slack DM. Slack supplies member_id
+// during completion; the browser never claims an external identity.
 func (c *SettingsController) BeginSlackIdentityChallenge(ctx echo.Context) error {
 	user := auth.GetUserFromContext(ctx)
 	name := urlutil.DecodeSlashParam(ctx.Param("name"))
@@ -72,21 +60,14 @@ func (c *SettingsController) BeginSlackIdentityChallenge(ctx echo.Context) error
 	if c.slackIdentitySvc == nil {
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "managed Slack connection is unavailable")
 	}
-	var req struct {
-		MemberID string `json:"member_id"`
-	}
-	if ctx.Bind(&req) != nil || !slackIdentifierPattern.MatchString(req.MemberID) {
-		return echo.NewHTTPError(http.StatusBadRequest, "valid member_id is required")
-	}
 	workspaceID, err := c.slackIdentitySvc.ManagedSlackWorkspaceID()
 	if err != nil || !slackIdentifierPattern.MatchString(workspaceID) {
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "managed Slack connection is unavailable")
 	}
-	n, err := rand.Int(rand.Reader, big.NewInt(1_000_000))
+	displayCode, normalizedCode, lookup, err := slackidentity.NewCode()
 	if err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to create challenge")
 	}
-	code := fmt.Sprintf("%06d", n.Int64())
 	saltBytes := make([]byte, 16)
 	if _, err := rand.Read(saltBytes); err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to create challenge")
@@ -99,79 +80,14 @@ func (c *SettingsController) BeginSlackIdentityChallenge(ctx echo.Context) error
 	if err != nil {
 		settings = entities.NewSettings(name)
 	}
-	settings.SetSlackChallenge(&entities.SlackIdentityChallenge{MemberID: req.MemberID, WorkspaceID: workspaceID, Salt: salt, Hash: slackChallengeDigest(name, req.MemberID, workspaceID, salt, code), ExpiresAt: time.Now().Add(10 * time.Minute).UTC(), AttemptsRemaining: 5})
+	if current := settings.SlackIdentity(); current != nil {
+		return echo.NewHTTPError(http.StatusConflict, "clear the existing Slack identity before linking another account")
+	}
+	settings.SetSlackChallenge(&entities.SlackIdentityChallenge{Lookup: lookup, WorkspaceID: workspaceID, Salt: salt, Hash: slackidentity.Digest(name, workspaceID, salt, normalizedCode), ExpiresAt: time.Now().Add(10 * time.Minute).UTC(), AttemptsRemaining: 5})
 	if err := c.repo.Save(ctx.Request().Context(), settings); err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to save challenge")
 	}
-	if err := c.slackIdentitySvc.SendSlackIdentityChallenge(req.MemberID, code); err != nil {
-		settings.SetSlackChallenge(nil)
-		_ = c.repo.Save(ctx.Request().Context(), settings)
-		return echo.NewHTTPError(http.StatusBadGateway, "failed to send Slack DM challenge")
-	}
-	return ctx.JSON(http.StatusAccepted, map[string]any{"expires_in_seconds": 600, "member_id": req.MemberID, "workspace_id": workspaceID})
-}
-
-func (c *SettingsController) VerifySlackIdentityChallenge(ctx echo.Context) error {
-	user := auth.GetUserFromContext(ctx)
-	name := urlutil.DecodeSlashParam(ctx.Param("name"))
-	if user == nil || name != string(user.ID()) {
-		return echo.NewHTTPError(http.StatusForbidden, "personal settings are required")
-	}
-	var req struct {
-		Code string `json:"code"`
-	}
-	if ctx.Bind(&req) != nil || len(req.Code) != 6 {
-		return echo.NewHTTPError(http.StatusBadRequest, "six-digit code is required")
-	}
-	c.slackIdentityMu.Lock()
-	defer c.slackIdentityMu.Unlock()
-	settings, err := c.repo.FindByName(ctx.Request().Context(), name)
-	if err != nil || settings.SlackChallenge() == nil {
-		return echo.NewHTTPError(http.StatusConflict, "no active Slack challenge")
-	}
-	challenge := settings.SlackChallenge()
-	if time.Now().After(challenge.ExpiresAt) || challenge.AttemptsRemaining <= 0 {
-		settings.SetSlackChallenge(nil)
-		_ = c.repo.Save(ctx.Request().Context(), settings)
-		return echo.NewHTTPError(http.StatusGone, "Slack challenge expired")
-	}
-	provided := slackChallengeDigest(name, challenge.MemberID, challenge.WorkspaceID, challenge.Salt, req.Code)
-	if subtle.ConstantTimeCompare([]byte(provided), []byte(challenge.Hash)) != 1 {
-		challenge.AttemptsRemaining--
-		next := challenge
-		if challenge.AttemptsRemaining == 0 {
-			next = nil
-		}
-		if cas, ok := c.repo.(slackChallengeCASRepository); ok {
-			if err := cas.CompareAndSetSlackChallenge(ctx.Request().Context(), name, settings.SlackChallenge().Hash, next, nil); err != nil {
-				return echo.NewHTTPError(http.StatusConflict, "Slack challenge changed; retry verification")
-			}
-		} else {
-			settings.SetSlackChallenge(next)
-			_ = c.repo.Save(ctx.Request().Context(), settings)
-		}
-		return echo.NewHTTPError(http.StatusUnauthorized, "invalid Slack challenge code")
-	}
-	identity := &entities.SlackMemberIdentity{ConnectionID: "managed", WorkspaceID: challenge.WorkspaceID, MemberID: challenge.MemberID, Assurance: "dm_verified", VerifiedAt: time.Now().UTC()}
-	if cas, ok := c.repo.(slackChallengeCASRepository); ok {
-		if err := cas.CompareAndSetSlackChallenge(ctx.Request().Context(), name, challenge.Hash, nil, identity); err != nil {
-			return echo.NewHTTPError(http.StatusConflict, "Slack challenge was already consumed")
-		}
-		settings, err = c.repo.FindByName(ctx.Request().Context(), name)
-	} else {
-		settings.SetSlackIdentity(identity)
-		settings.SetSlackChallenge(nil)
-		err = c.repo.Save(ctx.Request().Context(), settings)
-	}
-	if err != nil {
-		return echo.NewHTTPError(http.StatusInternalServerError, "failed to verify Slack identity")
-	}
-	if c.notificationSvc != nil {
-		if _, err := c.notificationSvc.SubscribeSlack(user, challenge.MemberID); err != nil {
-			log.Printf("[SETTINGS] Failed to create verified Slack subscription: %v", err)
-		}
-	}
-	return ctx.JSON(http.StatusOK, c.toResponse(settings))
+	return ctx.JSON(http.StatusAccepted, map[string]any{"code": displayCode, "expires_in_seconds": 600, "workspace_id": workspaceID})
 }
 
 func (c *SettingsController) SetSessionRunnerStore(store sessionrunnercore.Store) {
@@ -238,6 +154,7 @@ type UpdateSettingsRequest struct {
 	GitHubRepositories      *[]string                        `json:"github_repositories,omitempty"`
 	SlackUserID             *string                          `json:"slack_user_id,omitempty"` // Slack DM notification user ID
 	SlackIdentity           *SlackIdentityRequest            `json:"slack_identity,omitempty"`
+	SlackHomeChannelEnabled *bool                            `json:"slack_home_channel_enabled,omitempty"`
 	NotificationChannels    *[]string                        `json:"notification_channels,omitempty"`      // Active notification channels (e.g. ["web", "slack"])
 	ExternalSessionManagers *[]ExternalSessionManagerRequest `json:"external_session_managers,omitempty"`  // External session managers (External Session Manager registrations)
 	DefaultSessionProfileID *string                          `json:"default_session_profile_id,omitempty"` // Default session profile ID for this settings scope
@@ -305,6 +222,7 @@ type SettingsResponse struct {
 	GitHubRepositories      []string                         `json:"github_repositories,omitempty"`
 	SlackUserID             string                           `json:"slack_user_id,omitempty"` // Slack DM notification user ID
 	SlackIdentity           *entities.SlackMemberIdentity    `json:"slack_identity,omitempty"`
+	SlackHomeChannelEnabled bool                             `json:"slack_home_channel_enabled"`
 	NotificationChannels    []string                         `json:"notification_channels,omitempty"`      // Active notification channels
 	ExternalSessionManagers []ExternalSessionManagerResponse `json:"external_session_managers,omitempty"`  // Registered external session managers
 	DefaultSessionProfileID string                           `json:"default_session_profile_id,omitempty"` // Default session profile ID for this settings scope
@@ -624,12 +542,26 @@ func (c *SettingsController) UpdateSettings(ctx echo.Context) error {
 		settings.SetSlackIdentity(&entities.SlackMemberIdentity{ConnectionID: identity.ConnectionID, WorkspaceID: identity.WorkspaceID, MemberID: identity.MemberID, Assurance: "manual_custom", VerifiedAt: time.Now().UTC()})
 		settings.SetSlackChallenge(nil)
 	}
+	if req.SlackHomeChannelEnabled != nil {
+		if name != string(user.ID()) {
+			return echo.NewHTTPError(http.StatusBadRequest, "Slack home channel is available only in personal settings")
+		}
+		if *req.SlackHomeChannelEnabled {
+			identity := settings.SlackIdentity()
+			if identity == nil || identity.Assurance != "dm_verified" || identity.ConnectionID != "managed" {
+				return echo.NewHTTPError(http.StatusConflict, "complete the Slack DM challenge before enabling the home channel")
+			}
+			if bindings, ok := c.repo.(repositories.SlackIdentityBindingRepository); ok {
+				owner, err := bindings.ResolveVerifiedSlackIdentity(ctx.Request().Context(), identity.ConnectionID, identity.WorkspaceID, identity.MemberID)
+				if err != nil || owner != name {
+					return echo.NewHTTPError(http.StatusConflict, "the verified Slack identity is no longer linked to this user")
+				}
+			}
+		}
+		settings.SetSlackHomeChannelEnabled(*req.SlackHomeChannelEnabled)
+	}
 
 	if req.SlackUserID != nil {
-		if current := settings.SlackIdentity(); current != nil && current.MemberID != *req.SlackUserID {
-			settings.SetSlackIdentity(nil)
-			settings.SetSlackChallenge(nil)
-		}
 		settings.SetSlackUserID(*req.SlackUserID)
 
 		if c.notificationSvc != nil {
@@ -788,6 +720,14 @@ func (c *SettingsController) ClearSlackIdentity(ctx echo.Context) error {
 	if err != nil {
 		return echo.NewHTTPError(http.StatusNotFound, "settings not found")
 	}
+	identity := settings.SlackIdentity()
+	if bindings, ok := c.repo.(repositories.SlackIdentityBindingRepository); ok {
+		// Remove the global authority first. A crash can leave stale display data,
+		// but can never leave Slack access active after unlinking.
+		if err := bindings.ReleaseSlackIdentity(ctx.Request().Context(), name, identity); err != nil {
+			return echo.NewHTTPError(http.StatusConflict, "failed to release Slack identity").SetInternal(err)
+		}
+	}
 	settings.SetSlackIdentity(nil)
 	settings.SetSlackChallenge(nil)
 	if err := c.repo.Save(ctx.Request().Context(), settings); err != nil {
@@ -814,6 +754,15 @@ func (c *SettingsController) DeleteSettings(ctx echo.Context) error {
 	}
 
 	settings, _ := c.repo.FindByName(ctx.Request().Context(), name)
+	if settings != nil {
+		if bindings, ok := c.repo.(repositories.SlackIdentityBindingRepository); ok {
+			// Revoke the external principal before deleting its settings. This is
+			// fail-closed if deletion is interrupted between the two operations.
+			if err := bindings.ReleaseSlackIdentity(ctx.Request().Context(), name, settings.SlackIdentity()); err != nil {
+				return echo.NewHTTPError(http.StatusConflict, "failed to release Slack identity").SetInternal(err)
+			}
+		}
+	}
 	err := c.repo.Delete(ctx.Request().Context(), name)
 	if err != nil {
 		if strings.Contains(err.Error(), "not found") {
@@ -1020,6 +969,7 @@ func (c *SettingsController) toResponse(settings *entities.Settings) *SettingsRe
 	resp.GitHubRepositories = settings.GitHubRepositories()
 	resp.SlackUserID = settings.SlackUserID()
 	resp.SlackIdentity = settings.SlackIdentity()
+	resp.SlackHomeChannelEnabled = settings.SlackHomeChannelEnabled()
 	resp.NotificationChannels = settings.NotificationChannels()
 	resp.DefaultSessionProfileID = settings.DefaultSessionProfileID()
 	resp.EnabledTeamProfileIDs = settings.EnabledTeamSessionProfileIDs()

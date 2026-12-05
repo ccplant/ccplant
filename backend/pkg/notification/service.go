@@ -5,6 +5,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -16,6 +17,7 @@ type Service struct {
 	storage            Storage
 	webpush            *WebPushService
 	slack              *SlackService            // Optional, for Slack DM notifications
+	managedWorkspaceID string                   // Trusted workspace handled by the external Slack worker
 	secretSyncer       SubscriptionSecretSyncer // Optional, for syncing subscriptions to K8s Secrets (legacy)
 	subscriptionReader SubscriptionReader       // Optional, for reading subscriptions from K8s Secrets
 	subscriptionWriter SubscriptionWriter       // Optional, for writing subscriptions directly to K8s Secrets
@@ -32,6 +34,9 @@ func (s *Service) SendSlackIdentityChallenge(memberID, code string) error {
 }
 
 func (s *Service) ManagedSlackWorkspaceID() (string, error) {
+	if s.managedWorkspaceID != "" {
+		return s.managedWorkspaceID, nil
+	}
 	if s.slack == nil {
 		return "", fmt.Errorf("managed Slack connection is unavailable")
 	}
@@ -49,9 +54,10 @@ func NewService(baseDir string) (*Service, error) {
 	slackSvc, _ := NewSlackService()
 
 	return &Service{
-		storage: storage,
-		webpush: webpush,
-		slack:   slackSvc,
+		storage:            storage,
+		webpush:            webpush,
+		slack:              slackSvc,
+		managedWorkspaceID: strings.TrimSpace(os.Getenv("AGENTAPI_SLACK_MANAGED_WORKSPACE_ID")),
 	}, nil
 }
 

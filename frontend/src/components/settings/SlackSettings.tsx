@@ -1,17 +1,13 @@
 "use client";
 
-import React, { useState } from "react";
+import React from "react";
 import { OneClickPushNotifications } from "@/app/components/OneClickPushNotifications";
-import { createAgentAPIProxyClientFromStorage } from "@/lib/agentapi-proxy-client";
-import type { SettingsData } from "@/types/settings";
 
 interface NotificationChannelSettingsProps {
   slackUserId?: string;
   notificationChannels?: string[];
   onSlackUserIdChange: (slackUserId: string) => void;
   onChannelsChange: (channels: string[]) => void;
-  identity?: SettingsData['slack_identity'];
-  challengeScopeId?: string;
 }
 
 // Default channels when none configured (backward compat)
@@ -22,13 +18,7 @@ export function SlackSettings({
   notificationChannels,
   onSlackUserIdChange,
   onChannelsChange,
-  identity,
-  challengeScopeId,
 }: NotificationChannelSettingsProps) {
-  const [code, setCode] = useState("");
-  const [challengeSent, setChallengeSent] = useState(false);
-  const [challengeError, setChallengeError] = useState("");
-  const [challengeBusy, setChallengeBusy] = useState(false);
   const channels = notificationChannels ?? DEFAULT_CHANNELS;
   const webEnabled = channels.includes("web");
   const slackEnabled = channels.includes("slack");
@@ -45,27 +35,6 @@ export function SlackSettings({
     onChannelsChange(newChannels);
   };
 
-  const beginChallenge = async () => {
-    if (!challengeScopeId || !slackUserId) return;
-    setChallengeBusy(true); setChallengeError("");
-    try {
-      await createAgentAPIProxyClientFromStorage().beginSlackIdentityChallenge(challengeScopeId, slackUserId);
-      setChallengeSent(true);
-    } catch (error) {
-      setChallengeError(error instanceof Error ? error.message : "DM challenge を開始できませんでした");
-    } finally { setChallengeBusy(false); }
-  };
-
-  const verifyChallenge = async () => {
-    if (!challengeScopeId || code.length !== 6) return;
-    setChallengeBusy(true); setChallengeError("");
-    try {
-      await createAgentAPIProxyClientFromStorage().verifySlackIdentityChallenge(challengeScopeId, code);
-      window.location.reload();
-    } catch (error) {
-      setChallengeError(error instanceof Error ? error.message : "確認コードを検証できませんでした");
-    } finally { setChallengeBusy(false); }
-  };
 
   return (
     <div className="space-y-6">
@@ -129,24 +98,6 @@ export function SlackSettings({
             <p className="text-xs text-gray-500 dark:text-gray-400">
               空欄にすると Slack DM 通知が送信されません。
             </p>
-            {challengeScopeId && (
-              <div className="rounded-md border border-gray-200 p-3 dark:border-gray-600 space-y-2">
-                <p className="text-xs text-gray-600 dark:text-gray-300">
-                  個人用Bot機能を有効にするには DM 本人確認が必要です。
-                </p>
-                {identity?.assurance === "dm_verified" && identity.member_id === slackUserId ? (
-                  <p className="text-xs font-medium text-green-700 dark:text-green-400">確認済み（workspace: {identity.workspace_id}）</p>
-                ) : !challengeSent ? (
-                  <button type="button" disabled={challengeBusy || !slackUserId} onClick={beginChallenge} className="rounded bg-blue-600 px-3 py-1.5 text-xs text-white disabled:opacity-50">DM で確認コードを送る</button>
-                ) : (
-                  <div className="flex gap-2">
-                    <input aria-label="Slack verification code" value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))} placeholder="6桁のコード" className="w-36 rounded border border-gray-300 px-2 py-1 text-sm font-mono dark:border-gray-600 dark:bg-gray-700" />
-                    <button type="button" disabled={challengeBusy || code.length !== 6} onClick={verifyChallenge} className="rounded bg-blue-600 px-3 py-1.5 text-xs text-white disabled:opacity-50">確認する</button>
-                  </div>
-                )}
-                {challengeError && <p className="text-xs text-red-600">{challengeError}</p>}
-              </div>
-            )}
           </div>
         )}
       </div>

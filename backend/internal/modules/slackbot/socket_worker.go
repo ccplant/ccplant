@@ -255,7 +255,7 @@ func processSlackEventPayload(ctx context.Context, botID, botUserID string, payl
 	// Slack already guarantees app_mention is directed at this bot. Plain message
 	// events must explicitly mention the authenticated bot user. If auth.test did
 	// not return an ID, production retains its existing fallback behavior.
-	if botUserID != "" && payload.Event != nil && payload.Event.Type == "message" && !strings.Contains(payload.Event.Text, "<@"+botUserID+">") {
+	if botUserID != "" && payload.Event != nil && payload.Event.Type == "message" && payload.Event.ChannelType != "im" && !strings.Contains(payload.Event.Text, "<@"+botUserID+">") {
 		log.Printf("[SOCKET_WORKER] Skipping message without mention: botID=%s userID=%s", botID, botUserID)
 		return slackIngressReasonMessageWithoutMention, nil
 	}

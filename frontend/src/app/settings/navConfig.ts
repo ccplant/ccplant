@@ -18,6 +18,7 @@ import {
   TimerOff,
   WandSparkles,
   Users,
+  MessageCircle,
 } from 'lucide-react'
 import { SettingsData } from '@/types/settings'
 
@@ -82,6 +83,14 @@ export const settingsNavItems: SettingsNavItem[] = [
     group: '',
     scopes: ['personal'],
     fields: ['slack_user_id', 'notification_channels'],
+  },
+  {
+    slug: 'home-channel',
+    label: 'ホームチャンネル',
+    icon: MessageCircle,
+    group: '',
+    scopes: ['personal'],
+    fields: ['slack_home_channel_enabled'],
   },
   {
     slug: 'ai-providers',

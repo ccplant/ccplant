@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"github.com/takutakahashi/agentapi-proxy/internal/modules/slackbot"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/pkg/telemetry"
 	"github.com/takutakahashi/agentapi-proxy/pkg/utils"
@@ -172,6 +173,21 @@ func (m *SessionManager) WithControlPath(path string) *SessionManager {
 func (m *SessionManager) WithExecutionTokenSigningKey(key string) *SessionManager {
 	m.executionTokenKey = key
 	return m
+}
+
+func (m *SessionManager) CompleteSlackIdentity(ctx context.Context, workspaceID, memberID, eventID, code string) error {
+	return m.do(ctx, http.MethodPost, "/internal/slack-worker/slack-identities/complete", map[string]string{
+		"workspace_id": workspaceID, "member_id": memberID, "channel_type": "im", "event_id": eventID, "code": code,
+	}, nil)
+}
+
+func (m *SessionManager) ResolveSlackHome(ctx context.Context, workspaceID, memberID string) (slackbot.SlackHomePrincipal, error) {
+	query := url.Values{"workspace_id": {workspaceID}, "member_id": {memberID}}
+	var result struct {
+		Owner string `json:"owner"`
+	}
+	err := m.do(ctx, http.MethodGet, "/internal/slack-worker/slack-home/resolve?"+query.Encode(), nil, &result)
+	return slackbot.SlackHomePrincipal{Owner: result.Owner}, err
 }
 
 func (m *SessionManager) CreateSession(ctx context.Context, id string, request *entities.RunServerRequest, webhookPayload []byte) (entities.Session, error) {
