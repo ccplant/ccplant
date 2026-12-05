@@ -266,7 +266,47 @@ func TestMentionCommandsReplyEphemerallyWithoutCreatingSession(t *testing.T) {
 	require.Zero(t, manager.createdCount())
 }
 
-func TestMentionCommandInDMRepliesWithNormalMessage(t *testing.T) {
+func TestDMCommandWithoutMentionRepliesWithNormalMessage(t *testing.T) {
+	repo := newMockSlackBotRepository()
+	bot := entities.NewSlackBot("bot-1", "bot", "owner")
+	repo.bots[bot.ID()] = bot
+	manager := &commandSessionManager{
+		mockSessionManager: &mockSessionManager{},
+		summaries:          []SlackSessionSummary{{ID: "session-1", Status: "active"}},
+		attachResponse:     SlackSessionSummary{ID: "session-1", Status: "active"},
+	}
+	client := &simulationSlackClient{}
+	handler := NewSlackBotEventHandler(repo, manager, "secret", "bot-token", client, "", false, nil)
+
+	help := buildEventPayload("D1", "help")
+	help.Event.ChannelType = "im"
+	reason, err := processSlackEventPayload(context.Background(), bot.ID(), "UBOT", help, handler)
+	require.NoError(t, err)
+	require.Empty(t, reason)
+	require.Len(t, client.posts, 1)
+	require.Empty(t, client.ephemeral)
+	require.Contains(t, client.posts[0], "sessions")
+	require.NotContains(t, client.posts[0], "@CCPlant")
+
+	sessions := buildEventPayload("D1", "sessions")
+	sessions.Event.ChannelType, sessions.Event.Ts = "im", "123.457"
+	reason, err = processSlackEventPayload(context.Background(), bot.ID(), "UBOT", sessions, handler)
+	require.NoError(t, err)
+	require.Empty(t, reason)
+	require.Contains(t, client.posts[1], "session-1")
+
+	attach := buildEventPayload("D1", "attach session-1")
+	attach.Event.ChannelType, attach.Event.Ts = "im", "123.458"
+	reason, err = processSlackEventPayload(context.Background(), bot.ID(), "UBOT", attach, handler)
+	require.NoError(t, err)
+	require.Empty(t, reason)
+	require.Equal(t, "session-1", manager.attachedID)
+	require.Contains(t, client.posts[2], "接続しました")
+	require.Empty(t, client.ephemeral)
+	require.Zero(t, manager.createdCount())
+}
+
+func TestChannelCommandWithoutMentionIsIgnored(t *testing.T) {
 	repo := newMockSlackBotRepository()
 	bot := entities.NewSlackBot("bot-1", "bot", "owner")
 	repo.bots[bot.ID()] = bot
@@ -274,12 +314,11 @@ func TestMentionCommandInDMRepliesWithNormalMessage(t *testing.T) {
 	client := &simulationSlackClient{}
 	handler := NewSlackBotEventHandler(repo, manager, "secret", "bot-token", client, "", false, nil)
 
-	help := buildEventPayload("D1", "<@UBOT> help")
-	help.Event.ChannelType = "im"
-	require.NoError(t, handler.ProcessEvent(context.Background(), bot.ID(), help))
-	require.Len(t, client.posts, 1)
-	require.Empty(t, client.ephemeral)
-	require.Contains(t, client.posts[0], "sessions")
+	help := buildEventPayload("C1", "help")
+	reason, err := processSlackEventPayload(context.Background(), bot.ID(), "UBOT", help, handler)
+	require.NoError(t, err)
+	require.Equal(t, slackIngressReasonMessageWithoutMention, reason)
+	require.Empty(t, client.posts)
 	require.Zero(t, manager.createdCount())
 }
 

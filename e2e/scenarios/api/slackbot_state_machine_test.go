@@ -113,8 +113,8 @@ func simulateSlackBotDMHelp(t *testing.T, c *apitest.Client, path, channelName s
 	request(t, c, http.MethodPost, path+"/simulate", map[string]any{
 		"channel_name": channelName,
 		"event": map[string]string{
-			"type": "app_mention", "channel": "D-E2E", "channel_type": "im", "user": "U-E2E",
-			"text": "<@UBOT> help", "ts": time.Now().UTC().Format("150405.000000"),
+			"type": "message", "channel": "D-E2E", "channel_type": "im", "user": "U-E2E",
+			"text": "help", "ts": time.Now().UTC().Format("150405.000000"),
 		},
 	}, &out, http.StatusOK)
 	return out
@@ -142,7 +142,7 @@ func simulateSlackBotUnmentionedMessage(t *testing.T, c *apitest.Client, path, c
 		"bot_user_id": "U-BOT", "channel_name": channelName,
 		"event": map[string]string{
 			"type": "message", "channel": "C-E2E", "user": "U-E2E",
-			"text": "message without a bot mention", "ts": time.Now().UTC().Format("150405.000000"),
+			"text": "help", "ts": time.Now().UTC().Format("150405.000000"),
 		},
 	}, &out, http.StatusOK)
 	return out
