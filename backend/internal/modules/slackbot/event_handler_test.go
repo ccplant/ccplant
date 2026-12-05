@@ -820,7 +820,8 @@ func TestProcessEvent_SessionLimit_Reached(t *testing.T) {
 func TestProcessEvent_BotMessage_BotID_Ignored(t *testing.T) {
 	repo := newMockSlackBotRepository()
 	sessionMgr := &mockSessionManager{}
-	handler := NewSlackBotEventHandler(repo, sessionMgr, "", "", nil, "", false, nil)
+	slackClient := &simulationSlackClient{channelName: "general"}
+	handler := NewSlackBotEventHandler(repo, sessionMgr, "", "", slackClient, "", false, nil)
 	payload := SlackPayload{
 		Type:   "event_callback",
 		TeamID: "T1",
@@ -838,6 +839,7 @@ func TestProcessEvent_BotMessage_BotID_Ignored(t *testing.T) {
 
 	time.Sleep(50 * time.Millisecond)
 	assert.Equal(t, 0, sessionMgr.createdCount(), "bot message (bot_id set) must be ignored to prevent recursion")
+	assert.Empty(t, slackClient.posts, "default bot messages must not emit an error reply that recursively triggers itself")
 }
 
 // TestProcessEvent_BotMessage_Subtype_Ignored verifies that events with subtype="bot_message"
@@ -845,7 +847,8 @@ func TestProcessEvent_BotMessage_BotID_Ignored(t *testing.T) {
 func TestProcessEvent_BotMessage_Subtype_Ignored(t *testing.T) {
 	repo := newMockSlackBotRepository()
 	sessionMgr := &mockSessionManager{}
-	handler := NewSlackBotEventHandler(repo, sessionMgr, "", "", nil, "", false, nil)
+	slackClient := &simulationSlackClient{channelName: "general"}
+	handler := NewSlackBotEventHandler(repo, sessionMgr, "", "", slackClient, "", false, nil)
 	payload := SlackPayload{
 		Type:   "event_callback",
 		TeamID: "T1",
@@ -863,6 +866,7 @@ func TestProcessEvent_BotMessage_Subtype_Ignored(t *testing.T) {
 
 	time.Sleep(50 * time.Millisecond)
 	assert.Equal(t, 0, sessionMgr.createdCount(), "bot_message subtype must be ignored to prevent recursion")
+	assert.Empty(t, slackClient.posts, "default bot messages must not emit an error reply that recursively triggers itself")
 }
 
 // TestProcessEvent_PausedBot_NeverResponds verifies that a paused bot never responds to any event,

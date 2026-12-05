@@ -74,6 +74,10 @@ func TestSlackBotStateMachine(t *testing.T) {
 	if unmentioned.Decision != "ignore" || unmentioned.Reason != "message_does_not_mention_bot" || len(unmentioned.SideEffects) != 0 {
 		t.Fatalf("production mention ingress admitted an unmentioned message: %+v", unmentioned)
 	}
+	selfReply := simulateDefaultConnectionBotMessage(t, c, path, "unregistered-"+channelName)
+	if selfReply.Decision != "ignore" || len(selfReply.SideEffects) != 0 {
+		t.Fatalf("default connection replied to a bot-authored message: %+v", selfReply)
+	}
 	resumed := simulateSlackBot(t, c, path, channelName)
 	// Admission is the state-machine boundary under test. The downstream /start
 	// dry-run may report an environment-specific planning error after recording
@@ -94,6 +98,21 @@ func TestSlackBotStateMachine(t *testing.T) {
 	request(t, c, http.MethodDelete, path, nil, nil, http.StatusNoContent)
 	request(t, c, http.MethodGet, path, nil, nil, http.StatusNotFound)
 	path = ""
+}
+
+func simulateDefaultConnectionBotMessage(t *testing.T, c *apitest.Client, path, channelName string) slackBotSimulation {
+	t.Helper()
+	var out slackBotSimulation
+	request(t, c, http.MethodPost, path+"/simulate", map[string]any{
+		"default_connection": true,
+		"channel_name":       channelName,
+		"event": map[string]string{
+			"type": "message", "subtype": "bot_message", "bot_id": "B-E2E",
+			"channel": "D-E2E", "channel_type": "im", "user": "U-BOT-E2E", "text": "bot reply",
+			"ts": time.Now().UTC().Format("150405.000000"),
+		},
+	}, &out, http.StatusOK)
+	return out
 }
 
 func simulateSlackBotUnmentionedMessage(t *testing.T, c *apitest.Client, path, channelName string) slackBotSimulation {

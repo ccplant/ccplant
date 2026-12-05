@@ -11582,6 +11582,11 @@
           "default": false,
           "description": "Evaluate a paused bot as active for this simulation only. The stored status remains paused and no Socket Mode worker is started, enabling a fully offline test."
         },
+        "default_connection": {
+          "type": "boolean",
+          "default": false,
+          "description": "Route the synthetic event through the managed default Socket Mode connection."
+        },
         "type": {
           "type": "string",
           "default": "event_callback"
