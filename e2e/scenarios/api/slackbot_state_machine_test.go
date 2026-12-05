@@ -108,7 +108,7 @@ func simulateDefaultConnectionBotMessage(t *testing.T, c *apitest.Client, path, 
 		"channel_name":       channelName,
 		"event": map[string]string{
 			"type": "message", "subtype": "bot_message", "bot_id": "B-E2E",
-			"channel": "D-E2E", "channel_type": "im", "text": "bot reply",
+			"channel": "D-E2E", "channel_type": "im", "user": "U-BOT-E2E", "text": "bot reply",
 			"ts": time.Now().UTC().Format("150405.000000"),
 		},
 	}, &out, http.StatusOK)
