@@ -17,18 +17,18 @@ SessionAccess(user) ==
 Pair(user, key) == <<user, key>>
 OwnersFor(key, relation) == {user \in Users: Pair(user, key) \in relation}
 
-VARIABLES registrations, proofs, verified,
+VARIABLES challenges, proofs, verified,
           issued, capOwner, capKey, capSession,
           foreignSettingsWriteEver, invalidVerificationEver,
           invalidResolutionEver, unauthorizedSessionEver
 
-vars == <<registrations, proofs, verified,
+vars == <<challenges, proofs, verified,
           issued, capOwner, capKey, capSession,
           foreignSettingsWriteEver, invalidVerificationEver,
           invalidResolutionEver, unauthorizedSessionEver>>
 
 TypeOK ==
-    /\ registrations \subseteq (Users \X Keys)
+    /\ challenges \subseteq Users
     /\ proofs \subseteq (Users \X Keys)
     /\ verified \subseteq (Users \X Keys)
     /\ issued \in BOOLEAN
@@ -41,7 +41,7 @@ TypeOK ==
     /\ unauthorizedSessionEver \in BOOLEAN
 
 Init ==
-    /\ registrations = {}
+    /\ challenges = {}
     /\ proofs = {}
     /\ verified = {}
     /\ issued = FALSE
@@ -53,36 +53,39 @@ Init ==
     /\ invalidResolutionEver = FALSE
     /\ unauthorizedSessionEver = FALSE
 
-Register(caller, owner, key) ==
-    /\ Pair(owner, key) \notin registrations
+(* The browser creates a challenge for its own CCPlant principal. It does not
+   submit a Slack workspace/member claim. *)
+BeginChallenge(caller, owner) ==
+    /\ owner \notin challenges
     /\ (IF Broken = "foreign-settings-write" THEN TRUE ELSE caller = owner)
-    /\ registrations' = registrations \cup {Pair(owner, key)}
+    /\ challenges' = challenges \cup {owner}
     /\ foreignSettingsWriteEver' = (foreignSettingsWriteEver \/ caller # owner)
     /\ UNCHANGED <<proofs, verified, issued, capOwner, capKey, capSession,
                     invalidVerificationEver, invalidResolutionEver,
                     unauthorizedSessionEver>>
 
-(* Represents completing a challenge delivered through the claimed Slack identity. *)
+(* The managed Slack worker obtains key from the authenticated DM event and
+   combines it with the code's owner. *)
 CompleteSlackChallenge(owner, key) ==
-    /\ Pair(owner, key) \in registrations
+    /\ owner \in challenges
     /\ Pair(owner, key) \notin proofs
     /\ proofs' = proofs \cup {Pair(owner, key)}
-    /\ UNCHANGED <<registrations, verified, issued, capOwner, capKey,
+    /\ UNCHANGED <<challenges, verified, issued, capOwner, capKey,
                     capSession, foreignSettingsWriteEver,
                     invalidVerificationEver, invalidResolutionEver,
                     unauthorizedSessionEver>>
 
 CorrectVerifyGate(owner, key) ==
-    /\ Pair(owner, key) \in registrations
+    /\ owner \in challenges
     /\ Pair(owner, key) \in proofs
     /\ OwnersFor(key, verified) = {}
 
 VerifyGate(owner, key) ==
     IF Broken = "verify-without-proof"
-       THEN /\ Pair(owner, key) \in registrations
+       THEN /\ owner \in challenges
             /\ OwnersFor(key, verified) = {}
     ELSE IF Broken = "duplicate-verified-member"
-       THEN /\ Pair(owner, key) \in registrations
+       THEN /\ owner \in challenges
             /\ Pair(owner, key) \in proofs
     ELSE CorrectVerifyGate(owner, key)
 
@@ -91,9 +94,9 @@ Verify(owner, key) ==
     /\ VerifyGate(owner, key)
     /\ verified' = verified \cup {Pair(owner, key)}
     /\ invalidVerificationEver' = (invalidVerificationEver \/
-         Pair(owner, key) \notin registrations \/
+         owner \notin challenges \/
          Pair(owner, key) \notin proofs)
-    /\ UNCHANGED <<registrations, proofs, issued, capOwner, capKey,
+    /\ UNCHANGED <<challenges, proofs, issued, capOwner, capKey,
                     capSession, foreignSettingsWriteEver,
                     invalidResolutionEver, unauthorizedSessionEver>>
 
@@ -103,7 +106,7 @@ CorrectIdentityGate(key) ==
 
 ResolutionRelation(key) ==
     IF Broken = "unverified-member-resolution" \/ Broken = "ambiguous-member-resolution"
-       THEN registrations
+       THEN proofs
     ELSE IF Broken = "workspace-omission" /\ key = "wb:ma"
        THEN {pair \in verified: pair[2] = "wa:ma"}
     ELSE verified
@@ -116,10 +119,10 @@ ResolvedOwner(key) == CHOOSE user \in Users:
 
 IssueGate(key, session) ==
     IF Broken = "unverified-member-resolution"
-       THEN /\ Cardinality(OwnersFor(key, registrations)) = 1
+       THEN /\ Cardinality(OwnersFor(key, proofs)) = 1
             /\ session \in SessionAccess(ResolvedOwner(key))
     ELSE IF Broken = "ambiguous-member-resolution"
-       THEN /\ Cardinality(OwnersFor(key, registrations)) > 1
+       THEN /\ Cardinality(OwnersFor(key, proofs)) > 1
             /\ session \in SessionAccess(ResolvedOwner(key))
     ELSE IF Broken = "workspace-omission"
        THEN /\ key = "wb:ma"
@@ -143,12 +146,12 @@ IssueSendIdentity(key, session) ==
     /\ invalidResolutionEver' = (invalidResolutionEver \/ ~CorrectIdentityGate(key))
     /\ unauthorizedSessionEver' = (unauthorizedSessionEver \/
          session \notin SessionAccess(ResolvedOwner(key)))
-    /\ UNCHANGED <<registrations, proofs, verified,
+    /\ UNCHANGED <<challenges, proofs, verified,
                     foreignSettingsWriteEver, invalidVerificationEver>>
 
 Next ==
-    \/ \E caller \in Users, owner \in Users, key \in Keys:
-          Register(caller, owner, key)
+    \/ \E caller \in Users, owner \in Users:
+          BeginChallenge(caller, owner)
     \/ \E owner \in Users, key \in Keys: CompleteSlackChallenge(owner, key)
     \/ \E owner \in Users, key \in Keys: Verify(owner, key)
     \/ \E key \in Keys, session \in Sessions: IssueSendIdentity(key, session)
@@ -156,7 +159,7 @@ Next ==
 Spec == Init /\ [][Next]_vars
 
 SettingsAreSelfOwned == ~foreignSettingsWriteEver
-VerificationRequiresRegistrationAndProof == ~invalidVerificationEver
+VerificationRequiresChallengeAndSlackProof == ~invalidVerificationEver
 VerifiedMemberIsUnique ==
     \A key \in Keys: Cardinality(OwnersFor(key, verified)) <= 1
 ResolutionRequiresVerifiedAllowedWorkspaceMember == ~invalidResolutionEver

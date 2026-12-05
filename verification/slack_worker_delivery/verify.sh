@@ -92,7 +92,7 @@ check_identity() {
   cat > SlackMemberIdentity.cfg <<CFG
 CONSTANT Broken = "$mutation"
 SPECIFICATION Spec
-INVARIANTS TypeOK SettingsAreSelfOwned VerificationRequiresRegistrationAndProof VerifiedMemberIsUnique ResolutionRequiresVerifiedAllowedWorkspaceMember ResolutionPreservesSessionAuthorization
+INVARIANTS TypeOK SettingsAreSelfOwned VerificationRequiresChallengeAndSlackProof VerifiedMemberIsUnique ResolutionRequiresVerifiedAllowedWorkspaceMember ResolutionPreservesSessionAuthorization
 CFG
   mise x java@temurin-21 -- java -XX:+UseParallelGC -XX:ActiveProcessorCount=2 -Xmx768m \
     -cp "$jar" tlc2.TLC -workers 1 -deadlock SlackMemberIdentity > result.log 2>&1 || result=$?
@@ -109,7 +109,7 @@ CFG
 
 check_identity none
 check_identity foreign-settings-write SettingsAreSelfOwned
-check_identity verify-without-proof VerificationRequiresRegistrationAndProof
+check_identity verify-without-proof VerificationRequiresChallengeAndSlackProof
 check_identity duplicate-verified-member VerifiedMemberIsUnique
 check_identity unverified-member-resolution ResolutionRequiresVerifiedAllowedWorkspaceMember
 check_identity ambiguous-member-resolution ResolutionRequiresVerifiedAllowedWorkspaceMember
