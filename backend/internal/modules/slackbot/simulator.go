@@ -118,8 +118,11 @@ func SimulateSlackBotEvent(ctx context.Context, repo repositories.SlackBotReposi
 		}
 		response.Session = &SlackBotSimulationSession{ID: recorder.session.ID(), Status: recorder.session.Status(), Reused: reused}
 	}
-	if len(slack.posts) > 0 {
+	if slack.normalPosts > 0 {
 		response.SideEffects = append(response.SideEffects, "post_message_to_slack")
+	}
+	if len(slack.ephemeral) > 0 {
+		response.SideEffects = append(response.SideEffects, "post_ephemeral_message_to_slack")
 	}
 	if ingressReason != "" {
 		response.Reason = ingressReason
@@ -143,6 +146,7 @@ type simulationSlackClient struct {
 	channelName    string
 	threadMessages []SlackMessage
 	posts          []string
+	normalPosts    int
 	ephemeral      []simulationEphemeralPost
 }
 
@@ -165,6 +169,7 @@ func (s *simulationSlackClient) FetchThreadReplies(context.Context, string, stri
 }
 func (s *simulationSlackClient) PostMessage(_ context.Context, _, _, message, _ string) error {
 	s.posts = append(s.posts, message)
+	s.normalPosts++
 	return nil
 }
 func (s *simulationSlackClient) PostEphemeral(_ context.Context, channel, memberID, threadTS, message, _ string) error {

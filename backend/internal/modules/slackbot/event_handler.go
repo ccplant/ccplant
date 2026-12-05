@@ -852,7 +852,16 @@ func (h *SlackBotEventHandler) handleMentionCommand(ctx context.Context, payload
 	}
 	post := func(message string) {
 		if h.dryRun {
-			log.Printf("[SLACKBOT] [DRY-RUN] Would post ephemeral command response: command=%s channel=%s thread=%s member=%s", command, assignment.Channel, assignment.ThreadTS, assignment.MemberID)
+			log.Printf("[SLACKBOT] [DRY-RUN] Would post command response: command=%s channel=%s channel_type=%s thread=%s member=%s", command, assignment.Channel, payload.Event.ChannelType, assignment.ThreadTS, assignment.MemberID)
+			return
+		}
+		// A normal DM is already visible only to the recipient. Slack accepts
+		// chat.postEphemeral for an IM but does not render the result, so use a
+		// regular threaded reply there and keep channel responses ephemeral.
+		if payload.Event.ChannelType == "im" {
+			if err := h.channelResolver.PostMessage(ctx, assignment.Channel, assignment.ThreadTS, message, botToken); err != nil {
+				log.Printf("[SLACKBOT] Failed to post DM %s response: %v", command, err)
+			}
 			return
 		}
 		if err := h.channelResolver.PostEphemeral(ctx, assignment.Channel, assignment.MemberID, assignment.ThreadTS, message, botToken); err != nil {

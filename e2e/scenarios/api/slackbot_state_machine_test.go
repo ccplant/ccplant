@@ -70,6 +70,13 @@ func TestSlackBotStateMachine(t *testing.T) {
 	if active.Status != "active" || !active.UpdatedAt.After(created.UpdatedAt) {
 		t.Fatalf("resume did not advance generation: before=%+v after=%+v", created, active)
 	}
+	dmHelp := simulateSlackBotDMHelp(t, c, path, channelName)
+	if dmHelp.Decision != "ignore" ||
+		!containsString(dmHelp.SideEffects, "post_message_to_slack") ||
+		containsString(dmHelp.SideEffects, "post_ephemeral_message_to_slack") ||
+		containsString(dmHelp.SideEffects, "create_or_reuse_session") {
+		t.Fatalf("DM help command did not use a visible normal reply: %+v", dmHelp)
+	}
 	unmentioned := simulateSlackBotUnmentionedMessage(t, c, path, channelName)
 	if unmentioned.Decision != "ignore" || unmentioned.Reason != "message_does_not_mention_bot" || len(unmentioned.SideEffects) != 0 {
 		t.Fatalf("production mention ingress admitted an unmentioned message: %+v", unmentioned)
@@ -98,6 +105,19 @@ func TestSlackBotStateMachine(t *testing.T) {
 	request(t, c, http.MethodDelete, path, nil, nil, http.StatusNoContent)
 	request(t, c, http.MethodGet, path, nil, nil, http.StatusNotFound)
 	path = ""
+}
+
+func simulateSlackBotDMHelp(t *testing.T, c *apitest.Client, path, channelName string) slackBotSimulation {
+	t.Helper()
+	var out slackBotSimulation
+	request(t, c, http.MethodPost, path+"/simulate", map[string]any{
+		"channel_name": channelName,
+		"event": map[string]string{
+			"type": "app_mention", "channel": "D-E2E", "channel_type": "im", "user": "U-E2E",
+			"text": "<@UBOT> help", "ts": time.Now().UTC().Format("150405.000000"),
+		},
+	}, &out, http.StatusOK)
+	return out
 }
 
 func simulateDefaultConnectionBotMessage(t *testing.T, c *apitest.Client, path, channelName string) slackBotSimulation {
