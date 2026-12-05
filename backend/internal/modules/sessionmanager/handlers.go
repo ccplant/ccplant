@@ -107,7 +107,6 @@ func (h *Handlers) RegisterRoutes(e *echo.Echo) error {
 	g.DELETE("/:sessionId/context-snapshots/:snapshotId", h.DeleteContextSnapshot)
 	g.POST("/:sessionId/restart", h.RestartSession)
 	g.POST("/:sessionId/restart/validate", h.ValidateRestart)
-	g.POST("/:sessionId/messages", h.SendMessage)
 	g.POST("/:sessionId/stop", h.StopSessionAgent)
 	g.POST("/:sessionId/pause", h.PauseSession)
 	g.DELETE("/:sessionId", h.DeleteSession)
@@ -142,22 +141,6 @@ func (h *Handlers) RegisterRoutes(e *echo.Echo) error {
 
 	log.Printf("[SESSION_MANAGER] Registered routes under /api/v1/sessions")
 	return nil
-}
-
-// SendMessage queues a follow-up prompt through the manager-owned session
-// control store. The HMAC middleware keeps this endpoint exclusive to the
-// parent that owns the durable public route.
-func (h *Handlers) SendMessage(c echo.Context) error {
-	var input struct {
-		Message string `json:"message"`
-	}
-	if err := c.Bind(&input); err != nil || strings.TrimSpace(input.Message) == "" {
-		return echo.NewHTTPError(http.StatusBadRequest, "message is required")
-	}
-	if err := h.sessionManager.SendMessage(c.Request().Context(), c.Param("sessionId"), input.Message); err != nil {
-		return echo.NewHTTPError(http.StatusInternalServerError, "failed to send message").SetInternal(err)
-	}
-	return c.NoContent(http.StatusNoContent)
 }
 
 func (h *Handlers) CreateContextSnapshot(c echo.Context) error {

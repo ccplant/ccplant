@@ -44,8 +44,6 @@ type proxyTestManager struct {
 	suspendedID string
 	resumedID   string
 	preparedID  string
-	messageID   string
-	message     string
 }
 
 func (m *proxyTestManager) PrepareSessionResume(_ context.Context, id string, _ *sessionsettings.SessionSettings) error {
@@ -67,11 +65,8 @@ func (m *proxyTestManager) DeleteSession(id string) error {
 	m.deletedID = id
 	return nil
 }
-func (m *proxyTestManager) SendMessage(_ context.Context, id, message string) error {
-	m.messageID, m.message = id, message
-	return nil
-}
-func (m *proxyTestManager) StopAgent(context.Context, string) error { return nil }
+func (m *proxyTestManager) SendMessage(context.Context, string, string) error { return nil }
+func (m *proxyTestManager) StopAgent(context.Context, string) error           { return nil }
 func (m *proxyTestManager) GetMessages(context.Context, string) ([]repositories.Message, error) {
 	return nil, nil
 }
@@ -109,27 +104,6 @@ func TestSuspendSessionUsesManagerPolicy(t *testing.T) {
 	e.ServeHTTP(rec, req)
 	if rec.Code != http.StatusNoContent || manager.suspendedID != "remote-1" {
 		t.Fatalf("status=%d suspended=%q body=%s", rec.Code, manager.suspendedID, rec.Body.String())
-	}
-}
-
-func TestSendMessageUsesManagerControlStore(t *testing.T) {
-	const secret = "test-secret"
-	manager := &proxyTestManager{session: &proxyTestSession{}}
-	e := echo.New()
-	if err := NewHandlers(manager, secret).RegisterRoutes(e); err != nil {
-		t.Fatal(err)
-	}
-	path := "/api/v1/sessions/remote-1/messages"
-	body := []byte(`{"message":"follow up"}`)
-	req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	ts := hmacutil.NowTimestamp()
-	req.Header.Set(hmacutil.TimestampHeader, ts)
-	req.Header.Set("X-Hub-Signature-256", hmacutil.Sign([]byte(secret), hmacutil.BuildMessage(http.MethodPost, path, ts, body)))
-	rec := httptest.NewRecorder()
-	e.ServeHTTP(rec, req)
-	if rec.Code != http.StatusNoContent || manager.messageID != "remote-1" || manager.message != "follow up" {
-		t.Fatalf("status=%d id=%q message=%q body=%s", rec.Code, manager.messageID, manager.message, rec.Body.String())
 	}
 }
 

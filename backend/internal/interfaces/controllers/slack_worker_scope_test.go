@@ -21,15 +21,20 @@ import (
 type slackMessageTunnel struct {
 	managerID, sessionID, remoteID, path string
 	body                                 []byte
+	requests                             int
 }
 
 func (t *slackMessageTunnel) IsConnected(_ context.Context, managerID string) bool {
-	return managerID == "manager-a"
+	return managerID == "session-1"
 }
 
 func (t *slackMessageTunnel) Do(_ context.Context, managerID, sessionID, remoteID string, req *http.Request) (*http.Response, error) {
+	t.requests++
 	t.managerID, t.sessionID, t.remoteID, t.path = managerID, sessionID, remoteID, req.URL.Path
 	t.body, _ = io.ReadAll(req.Body)
+	if req.Method == http.MethodGet && req.URL.Path == "/session" {
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewBufferString(`{"sessionId":"bridge-1"}`)), Header: make(http.Header)}, nil
+	}
 	return &http.Response{StatusCode: http.StatusNoContent, Body: io.NopCloser(bytes.NewReader(nil)), Header: make(http.Header)}, nil
 }
 
@@ -303,12 +308,13 @@ func TestSlackWorkerSendIsFencedToExactAssignment(t *testing.T) {
 	require.Equal(t, http.StatusForbidden, invoke(`{"message":"hello","slackbot_id":"bot-1","channel":"C1","thread_ts":"1.2","workspace_id":"T1","member_id":"U1"}`))
 }
 
-func TestSlackWorkerSendUsesExternalSessionManagerTunnel(t *testing.T) {
+func TestSlackWorkerSendUsesDirectRuntimeTunnel(t *testing.T) {
 	bot := entities.NewSlackBot("bot-1", "bot", "owner")
 	bot.SetAllowedUserIDs([]string{"U1"})
 	routes := &cleanupRouteRepository{route: &portrepos.SessionRoute{
 		SessionID: "session-1", RemoteSessionID: "remote-1", ManagerID: "manager-a", HMACSecret: "route-secret",
-		UserID: "owner", Scope: string(entities.ScopeUser), Status: entities.SessionStatusActive,
+		Transport: portrepos.SessionRouteTransportDirectRuntime,
+		UserID:    "owner", Scope: string(entities.ScopeUser), Status: entities.SessionStatusActive,
 		Tags: map[string]string{
 			"slackbot_id": "bot-1", "slack_channel": "C1", "slack_thread_ts": "1.2",
 			"slack_workspace_id": "T1", "slack_member_id": "U1", "slack_delivery_transport": "worker-rpc-v1",
@@ -324,9 +330,15 @@ func TestSlackWorkerSendUsesExternalSessionManagerTunnel(t *testing.T) {
 		`{"message":"hello","slackbot_id":"bot-1","channel":"C1","thread_ts":"1.2","workspace_id":"T1","member_id":"U1"}`,
 		controller.SlackSendMessage, "session-1")
 	require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
-	require.Equal(t, "manager-a", tunnel.managerID)
+	require.Equal(t, 2, tunnel.requests)
+	require.Equal(t, "session-1", tunnel.managerID)
 	require.Equal(t, "session-1", tunnel.sessionID)
 	require.Equal(t, "remote-1", tunnel.remoteID)
-	require.Equal(t, "/api/v1/sessions/remote-1/messages", tunnel.path)
-	require.JSONEq(t, `{"message":"hello"}`, string(tunnel.body))
+	require.Equal(t, "/rpc", tunnel.path)
+	var rpc map[string]any
+	require.NoError(t, json.Unmarshal(tunnel.body, &rpc))
+	require.Equal(t, "session/prompt", rpc["method"])
+	params := rpc["params"].(map[string]any)
+	require.Equal(t, "bridge-1", params["sessionId"])
+	require.Equal(t, "hello", params["prompt"].([]any)[0].(map[string]any)["text"])
 }

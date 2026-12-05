@@ -927,23 +927,35 @@ func (wc *WorkerControlController) sendMessage(ctx context.Context, publicID, me
 }
 
 func (wc *WorkerControlController) sendRemoteMessage(ctx context.Context, route *repositories.SessionRoute, message string) error {
-	if wc.esmControlTunnel == nil || !wc.esmControlTunnel.IsConnected(ctx, route.ManagerID) {
-		return fmt.Errorf("external session manager outbound control connection is unavailable")
+	infoResp, err := wc.doRemoteSessionRequest(ctx, route, http.MethodGet, "/session", nil)
+	if err != nil {
+		return fmt.Errorf("resolve remote session: %w", err)
 	}
-	body, err := json.Marshal(map[string]string{"message": message})
+	var info struct {
+		SessionID string `json:"sessionId"`
+	}
+	if infoResp.StatusCode >= http.StatusOK && infoResp.StatusCode < http.StatusMultipleChoices {
+		_ = json.NewDecoder(infoResp.Body).Decode(&info)
+	}
+	_ = infoResp.Body.Close()
+
+	path := "/message"
+	payload := any(map[string]string{"content": message, "type": "user"})
+	if info.SessionID != "" {
+		path = "/rpc"
+		payload = map[string]any{
+			"jsonrpc": "2.0", "id": time.Now().UnixNano(), "method": "session/prompt",
+			"params": map[string]any{
+				"sessionId": info.SessionID,
+				"prompt":    []map[string]string{{"type": "text", "text": message}},
+			},
+		}
+	}
+	body, err := json.Marshal(payload)
 	if err != nil {
 		return fmt.Errorf("encode remote message: %w", err)
 	}
-	target := "http://esm.local/api/v1/sessions/" + url.PathEscape(route.RemoteSessionID) + "/messages"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(body))
-	if err != nil {
-		return fmt.Errorf("build remote message request: %w", err)
-	}
-	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
-	ts := hmacutil.NowTimestamp()
-	req.Header.Set("X-Hub-Signature-256", hmacutil.Sign([]byte(route.HMACSecret), hmacutil.BuildMessage(req.Method, req.URL.RequestURI(), ts, body)))
-	req.Header.Set(hmacutil.TimestampHeader, ts)
-	resp, err := wc.esmControlTunnel.Do(ctx, route.ManagerID, route.SessionID, route.RemoteSessionID, req)
+	resp, err := wc.doRemoteSessionRequest(ctx, route, http.MethodPost, path, body)
 	if err != nil {
 		return fmt.Errorf("send remote message: %w", err)
 	}
@@ -952,6 +964,35 @@ func (wc *WorkerControlController) sendRemoteMessage(ctx context.Context, route 
 		return fmt.Errorf("remote message returned HTTP %d", resp.StatusCode)
 	}
 	return nil
+}
+
+func (wc *WorkerControlController) doRemoteSessionRequest(ctx context.Context, route *repositories.SessionRoute, method, path string, body []byte) (*http.Response, error) {
+	if wc.esmControlTunnel == nil {
+		return nil, fmt.Errorf("session outbound runtime connection is unavailable")
+	}
+	tunnelKey := route.ManagerID
+	target := "http://esm.local/" + url.PathEscape(route.RemoteSessionID) + path
+	directRuntime := route.Transport == repositories.SessionRouteTransportDirectRuntime
+	if directRuntime {
+		tunnelKey = route.SessionID
+		target = "http://session.local" + path
+	}
+	if !wc.esmControlTunnel.IsConnected(ctx, tunnelKey) {
+		return nil, fmt.Errorf("session outbound runtime connection is unavailable")
+	}
+	req, err := http.NewRequestWithContext(ctx, method, target, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	if len(body) > 0 {
+		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+	}
+	if !directRuntime {
+		ts := hmacutil.NowTimestamp()
+		req.Header.Set("X-Hub-Signature-256", hmacutil.Sign([]byte(route.HMACSecret), hmacutil.BuildMessage(req.Method, req.URL.RequestURI(), ts, body)))
+		req.Header.Set(hmacutil.TimestampHeader, ts)
+	}
+	return wc.esmControlTunnel.Do(ctx, tunnelKey, route.SessionID, route.RemoteSessionID, req)
 }
 
 func (wc *WorkerControlController) SlackStopAgent(c echo.Context) error {
