@@ -229,6 +229,19 @@ func TestNativeSessionManagerRejectsUnsafeSessionID(t *testing.T) {
 	}
 }
 
+func TestNativeHerdrRuntimeDirFitsDarwinUnixSocketLimit(t *testing.T) {
+	t.Setenv("TMPDIR", "/var/folders/aa/very-long-macos-temporary-directory-name/T")
+
+	runtimeDir := nativeHerdrRuntimeDir("a-session-id-that-can-also-be-arbitrarily-long-" + strings.Repeat("x", 200))
+	socketPath := filepath.Join(runtimeDir, "agent.sock")
+	if len(socketPath) > 103 {
+		t.Fatalf("native agent socket path has %d bytes, want at most 103: %q", len(socketPath), socketPath)
+	}
+	if !strings.HasPrefix(runtimeDir, "/tmp/ccp-hc-") {
+		t.Fatalf("runtime directory = %q, want short /tmp fallback", runtimeDir)
+	}
+}
+
 func TestNativeSessionManagerActiveSessionCountExcludesTerminalStates(t *testing.T) {
 	m, err := NewNativeSessionManager(t.TempDir(), "http://127.0.0.1:8080", "token", "", os.Args[0], false)
 	if err != nil {
