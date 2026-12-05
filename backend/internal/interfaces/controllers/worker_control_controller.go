@@ -1,12 +1,15 @@
 package controllers
 
 import (
+	"bytes"
 	"context"
 	"crypto/subtle"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -20,6 +23,7 @@ import (
 	sessionuc "github.com/takutakahashi/agentapi-proxy/internal/usecases/session"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/slackidentity"
 	"github.com/takutakahashi/agentapi-proxy/pkg/executiontoken"
+	"github.com/takutakahashi/agentapi-proxy/pkg/hmacutil"
 	"github.com/takutakahashi/agentapi-proxy/pkg/notification"
 	"golang.org/x/sync/errgroup"
 )
@@ -44,6 +48,12 @@ type WorkerControlController struct {
 	profiles          repositories.SessionProfileRepository
 	sessionTTLDeletes sessionttl.Repository
 	managedSlack      managedSlackWorkspaceRegistrar
+	esmControlTunnel  ESMControlTunnel
+}
+
+func (wc *WorkerControlController) WithESMControlTunnel(tunnel ESMControlTunnel) *WorkerControlController {
+	wc.esmControlTunnel = tunnel
+	return wc
 }
 
 type managedSlackWorkspaceRegistrar interface {
@@ -897,10 +907,51 @@ func (wc *WorkerControlController) SlackSendMessage(c echo.Context) error {
 	if err := wc.authorizeSlackAssignment(c.Request().Context(), session, assignment); err != nil {
 		return err
 	}
-	if err := wc.manager.SendMessage(c.Request().Context(), wc.runtimeID(c.Request().Context(), c.Param("sessionId")), values["message"]); err != nil {
+	if err := wc.sendMessage(c.Request().Context(), c.Param("sessionId"), values["message"]); err != nil {
 		return c.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})
 	}
 	return c.NoContent(http.StatusNoContent)
+}
+
+func (wc *WorkerControlController) sendMessage(ctx context.Context, publicID, message string) error {
+	if wc.routes != nil {
+		route, err := wc.routes.Get(ctx, publicID)
+		if err != nil {
+			return fmt.Errorf("session route lookup failed: %w", err)
+		}
+		if route != nil && route.ManagerID != "" && route.RemoteSessionID != "" {
+			return wc.sendRemoteMessage(ctx, route, message)
+		}
+	}
+	return wc.manager.SendMessage(ctx, wc.runtimeID(ctx, publicID), message)
+}
+
+func (wc *WorkerControlController) sendRemoteMessage(ctx context.Context, route *repositories.SessionRoute, message string) error {
+	if wc.esmControlTunnel == nil || !wc.esmControlTunnel.IsConnected(ctx, route.ManagerID) {
+		return fmt.Errorf("external session manager outbound control connection is unavailable")
+	}
+	body, err := json.Marshal(map[string]string{"message": message})
+	if err != nil {
+		return fmt.Errorf("encode remote message: %w", err)
+	}
+	target := "http://esm.local/api/v1/sessions/" + url.PathEscape(route.RemoteSessionID) + "/messages"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(body))
+	if err != nil {
+		return fmt.Errorf("build remote message request: %w", err)
+	}
+	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+	ts := hmacutil.NowTimestamp()
+	req.Header.Set("X-Hub-Signature-256", hmacutil.Sign([]byte(route.HMACSecret), hmacutil.BuildMessage(req.Method, req.URL.RequestURI(), ts, body)))
+	req.Header.Set(hmacutil.TimestampHeader, ts)
+	resp, err := wc.esmControlTunnel.Do(ctx, route.ManagerID, route.SessionID, route.RemoteSessionID, req)
+	if err != nil {
+		return fmt.Errorf("send remote message: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		return fmt.Errorf("remote message returned HTTP %d", resp.StatusCode)
+	}
+	return nil
 }
 
 func (wc *WorkerControlController) SlackStopAgent(c echo.Context) error {

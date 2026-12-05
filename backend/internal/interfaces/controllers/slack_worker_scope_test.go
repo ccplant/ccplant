@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -16,6 +17,21 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/interfaces/controllers"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 )
+
+type slackMessageTunnel struct {
+	managerID, sessionID, remoteID, path string
+	body                                 []byte
+}
+
+func (t *slackMessageTunnel) IsConnected(_ context.Context, managerID string) bool {
+	return managerID == "manager-a"
+}
+
+func (t *slackMessageTunnel) Do(_ context.Context, managerID, sessionID, remoteID string, req *http.Request) (*http.Response, error) {
+	t.managerID, t.sessionID, t.remoteID, t.path = managerID, sessionID, remoteID, req.URL.Path
+	t.body, _ = io.ReadAll(req.Body)
+	return &http.Response{StatusCode: http.StatusNoContent, Body: io.NopCloser(bytes.NewReader(nil)), Header: make(http.Header)}, nil
+}
 
 func invokeSlackController(t *testing.T, controller *controllers.WorkerControlController, method, target, body string, handler echo.HandlerFunc, sessionID string) *httptest.ResponseRecorder {
 	t.Helper()
@@ -285,4 +301,32 @@ func TestSlackWorkerSendIsFencedToExactAssignment(t *testing.T) {
 	require.Equal(t, http.StatusNoContent, invoke(`{"message":"hello","slackbot_id":"bot-1","channel":"C1","thread_ts":"1.2","workspace_id":"T1","member_id":"U1"}`))
 	settings.SetSlackIdentity(nil)
 	require.Equal(t, http.StatusForbidden, invoke(`{"message":"hello","slackbot_id":"bot-1","channel":"C1","thread_ts":"1.2","workspace_id":"T1","member_id":"U1"}`))
+}
+
+func TestSlackWorkerSendUsesExternalSessionManagerTunnel(t *testing.T) {
+	bot := entities.NewSlackBot("bot-1", "bot", "owner")
+	bot.SetAllowedUserIDs([]string{"U1"})
+	routes := &cleanupRouteRepository{route: &portrepos.SessionRoute{
+		SessionID: "session-1", RemoteSessionID: "remote-1", ManagerID: "manager-a", HMACSecret: "route-secret",
+		UserID: "owner", Scope: string(entities.ScopeUser), Status: entities.SessionStatusActive,
+		Tags: map[string]string{
+			"slackbot_id": "bot-1", "slack_channel": "C1", "slack_thread_ts": "1.2",
+			"slack_workspace_id": "T1", "slack_member_id": "U1", "slack_delivery_transport": "worker-rpc-v1",
+		},
+	}}
+	tunnel := &slackMessageTunnel{}
+	controller := controllers.NewWorkerControlController(&fakeSessionManager{}, "generic", "", nil, routes).
+		WithSlackWorkerToken("slack-token").
+		WithSlackBots(&scopedSlackBotRepo{bot: bot}, nil).
+		WithESMControlTunnel(tunnel)
+
+	rec := invokeSlackController(t, controller, http.MethodPost, "/internal/slack-worker/sessions/session-1/messages",
+		`{"message":"hello","slackbot_id":"bot-1","channel":"C1","thread_ts":"1.2","workspace_id":"T1","member_id":"U1"}`,
+		controller.SlackSendMessage, "session-1")
+	require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+	require.Equal(t, "manager-a", tunnel.managerID)
+	require.Equal(t, "session-1", tunnel.sessionID)
+	require.Equal(t, "remote-1", tunnel.remoteID)
+	require.Equal(t, "/api/v1/sessions/remote-1/messages", tunnel.path)
+	require.JSONEq(t, `{"message":"hello"}`, string(tunnel.body))
 }

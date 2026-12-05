@@ -374,6 +374,7 @@ func NewRouter(e *echo.Echo, server *Server) *Router {
 		slackResolver := slackbot.NewSlackChannelResolver(server.GetPersistenceClient(), namespace).WithSettingsRepository(server.GetSettingsRepository())
 		workerControlController = controllers.NewWorkerControlController(server.sessionManager, cfg.Worker.ControlAPIToken, cfg.Worker.ExecutionTokenSigningKey, server, server.sessionRouteRepo).
 			WithSlackWorkerToken(cfg.Worker.SlackAPIToken).
+			WithESMControlTunnel(server.esmControlTunnel).
 			WithSettingsRepository(server.settingsRepo).
 			WithSessionProfileRepository(server.sessionProfileRepo).
 			WithSlackBots(slackBotRepo, slackResolver).
