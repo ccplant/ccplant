@@ -54,6 +54,7 @@ func TestCompleteBindsSlackEventMemberAndConsumesCode(t *testing.T) {
 	require.Equal(t, settings.Name(), owner)
 	require.Equal(t, "U_FROM_SLACK", settings.SlackIdentity().MemberID)
 	require.Equal(t, "dm_verified", settings.SlackIdentity().Assurance)
+	require.True(t, settings.SlackHomeChannelEnabled())
 	require.Nil(t, settings.SlackChallenge())
 
 	_, err = Complete(context.Background(), repo, "T1", "U_OTHER", display)

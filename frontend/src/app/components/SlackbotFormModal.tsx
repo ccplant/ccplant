@@ -537,7 +537,7 @@ export default function SlackbotFormModal({
                     </p>
                   ) : (
                     <p className="text-xs text-amber-700 dark:text-amber-400">
-                      個人設定の<a href="/settings/personal/home-channel" className="mx-1 font-medium underline">ホームチャンネル</a>でSlackアカウントを本人確認してください。
+                      個人設定の<a href="/settings/personal/home-channel" className="mx-1 font-medium underline">Slack連携</a>でSlackアカウントを本人確認してください。
                     </p>
                   )}
                 </div>

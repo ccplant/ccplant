@@ -87,6 +87,9 @@ func TestSlackWorkerAuthorizationBoundary(t *testing.T) {
 	if !ok || identity["member_id"] != memberID || identity["workspace_id"] != challenge.WorkspaceID || identity["assurance"] != "dm_verified" {
 		t.Fatal("Slack DM evidence was not projected as the verified identity")
 	}
+	if enabled, _ := after["slack_home_channel_enabled"].(bool); !enabled {
+		t.Fatal("verified Slack DM identity did not automatically enable personal session control")
+	}
 	encoded := strings.ToLower(string(mustJSON(t, after)))
 	for _, forbidden := range []string{"attempts_remaining", "\"hash\"", "\"salt\""} {
 		if strings.Contains(encoded, forbidden) {
@@ -94,7 +97,6 @@ func TestSlackWorkerAuthorizationBoundary(t *testing.T) {
 		}
 	}
 
-	request(t, c, http.MethodPut, settingsPath, map[string]any{"slack_home_channel_enabled": true}, nil, http.StatusOK)
 	resolvePath := "/internal/slack-worker/slack-home/resolve?workspace_id=" + url.QueryEscape(challenge.WorkspaceID) + "&member_id=" + url.QueryEscape(memberID)
 	var resolved struct {
 		Owner string `json:"owner"`

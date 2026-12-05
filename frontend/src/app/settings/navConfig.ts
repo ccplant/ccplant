@@ -86,11 +86,11 @@ export const settingsNavItems: SettingsNavItem[] = [
   },
   {
     slug: 'home-channel',
-    label: 'ホームチャンネル',
+    label: 'Slack連携',
     icon: MessageCircle,
     group: '',
     scopes: ['personal'],
-    fields: ['slack_home_channel_enabled'],
+    fields: [],
   },
   {
     slug: 'ai-providers',

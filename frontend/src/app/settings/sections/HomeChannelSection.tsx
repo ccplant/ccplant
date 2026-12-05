@@ -9,7 +9,7 @@ import { useSettingsScope } from '../SettingsScopeContext'
 type Challenge = { code: string; workspaceId: string; expiresAt: number }
 
 export function HomeChannelSection() {
-  const { settings, scopeId, update } = useSettingsScope()
+  const { settings, scopeId } = useSettingsScope()
   const [challenge, setChallenge] = useState<Challenge | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -52,7 +52,7 @@ export function HomeChannelSection() {
   }
 
   const unlink = async () => {
-    if (!confirm('Slackアカウントとの紐付けを解除しますか？ ホームチャンネルからセッションを操作できなくなります。')) return
+    if (!confirm('Slackアカウントとの連携を解除しますか？ botとのDMから個人セッションを操作できなくなります。')) return
     setBusy(true); setError('')
     try {
       await createAgentAPIProxyClientFromStorage().clearSlackIdentity(scopeId)
@@ -64,13 +64,13 @@ export function HomeChannelSection() {
   }
 
   return <>
-    <SettingsPageHeader title="ホームチャンネル" description="本人確認したSlackアカウントから、個人セッションを作成・操作します。" />
+    <SettingsPageHeader title="Slack連携" description="本人確認したSlackアカウントから、個人セッションを作成・操作します。" />
 
     <section className="overflow-hidden rounded-xl border border-gray-200 bg-white dark:border-gray-700 dark:bg-gray-900">
       <div className="grid gap-0 md:grid-cols-[13rem_1fr]">
         <div className="border-b border-gray-200 bg-slate-950 p-5 text-white md:border-b-0 md:border-r dark:border-gray-700">
           <MessageCircle className="h-7 w-7 text-sky-300" />
-          <h2 className="mt-4 font-semibold">Slack identity</h2>
+          <h2 className="mt-4 font-semibold">Slack連携</h2>
           <p className="mt-2 text-sm leading-6 text-slate-300">DMイベントからSlackユーザーを取得し、現在のCCPlantユーザーへ紐付けます。</p>
         </div>
 
@@ -81,14 +81,11 @@ export function HomeChannelSection() {
               <div><h3 className="font-medium text-gray-950 dark:text-white">本人確認済み</h3><p className="mt-1 text-sm text-gray-600 dark:text-gray-300">Workspace <code>{identity.workspace_id}</code> の <code>{identity.member_id}</code></p></div>
             </div>
 
-            <div className="border-l-2 border-gray-200 pl-4 dark:border-gray-700">
-              <label className="flex cursor-pointer items-start justify-between gap-4">
-                <span><span className="block text-sm font-medium text-gray-950 dark:text-white">個人セッションの操作を許可</span><span className="mt-1 block text-sm text-gray-500 dark:text-gray-400">DM直下の投稿でセッションを作り、同じスレッドから追加指示や停止ができます。</span></span>
-                <input type="checkbox" checked={settings.slack_home_channel_enabled === true} onChange={(event) => update({ slack_home_channel_enabled: event.target.checked })} className="mt-1 h-5 w-5 rounded border-gray-300 text-blue-600 focus:ring-blue-500" />
-              </label>
+            <div className="border-l-2 border-gray-200 pl-4 text-sm text-gray-600 dark:border-gray-700 dark:text-gray-300">
+              botへのDM直下の投稿で個人セッションを作り、同じスレッドから追加指示や停止ができます。
             </div>
 
-            <button type="button" onClick={unlink} disabled={busy} className="inline-flex items-center gap-2 rounded-md border border-red-200 px-3 py-2 text-sm font-medium text-red-700 hover:bg-red-50 disabled:opacity-50 dark:border-red-900 dark:text-red-300 dark:hover:bg-red-950/30"><Unplug className="h-4 w-4" />紐付けを解除</button>
+            <button type="button" onClick={unlink} disabled={busy} className="inline-flex items-center gap-2 rounded-md border border-red-200 px-3 py-2 text-sm font-medium text-red-700 hover:bg-red-50 disabled:opacity-50 dark:border-red-900 dark:text-red-300 dark:hover:bg-red-950/30"><Unplug className="h-4 w-4" />連携を解除</button>
           </div> : challenge ? <div className="space-y-5">
             <div className="flex items-start gap-3"><span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-blue-100 text-blue-700 dark:bg-blue-950 dark:text-blue-300"><Link2 className="h-4 w-4" /></span><div><h3 className="font-medium text-gray-950 dark:text-white">Slack DMで連携を完了</h3><p className="mt-1 text-sm text-gray-600 dark:text-gray-300">managed BotとのDMを開き、次のコマンドを送信してください。Slack User IDの入力は不要です。</p></div></div>
             <button type="button" onClick={copyCommand} className="group flex w-full items-center justify-between gap-4 rounded-lg border border-blue-200 bg-blue-50 px-4 py-3 text-left dark:border-blue-900 dark:bg-blue-950/30">
