@@ -16,6 +16,7 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/modules/slackbot"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	sessionuc "github.com/takutakahashi/agentapi-proxy/internal/usecases/session"
+	"github.com/takutakahashi/agentapi-proxy/internal/usecases/slackidentity"
 	"github.com/takutakahashi/agentapi-proxy/pkg/executiontoken"
 	"golang.org/x/sync/errgroup"
 )
@@ -370,15 +371,104 @@ func (wc *WorkerControlController) authorized(c echo.Context) bool {
 	return constantTimeBearer(c, wc.token)
 }
 
-func (wc *WorkerControlController) slackBotForRequest(ctx context.Context, botID string) (*entities.SlackBot, error) {
+func (wc *WorkerControlController) slackBotForRequest(ctx context.Context, botID, workspaceID, memberID string) (*entities.SlackBot, error) {
+	if strings.HasPrefix(botID, "slack-home:") {
+		settings, err := resolveSlackHomeSettingsForWorker(ctx, wc.settings, workspaceID, memberID)
+		if err != nil || botID != "slack-home:"+settings.Name() {
+			return nil, fmt.Errorf("Slack home identity is not authorized")
+		}
+		bot := entities.NewSlackBot(botID, "Slack home", settings.Name())
+		bot.SetAllowedEventTypes([]string{"message"})
+		bot.SetAllowedUserIDs([]string{memberID})
+		bot.SetPersonalFeaturesEnabled(true)
+		return bot, nil
+	}
 	if wc.slackBots == nil || botID == "" || botID == "default" {
 		return nil, fmt.Errorf("registered slackbot_id is required")
 	}
 	return wc.slackBots.Get(ctx, botID)
 }
 
+func resolveSlackHomeSettingsForWorker(ctx context.Context, repo repositories.SettingsRepository, workspaceID, memberID string) (*entities.Settings, error) {
+	if repo == nil {
+		return nil, fmt.Errorf("settings repository is required")
+	}
+	var owner string
+	if bindings, ok := repo.(repositories.SlackIdentityBindingRepository); ok {
+		resolved, err := bindings.ResolveVerifiedSlackIdentity(ctx, "managed", workspaceID, memberID)
+		if err != nil {
+			return nil, err
+		}
+		owner = resolved
+	}
+	if owner != "" {
+		settings, err := repo.FindByName(ctx, owner)
+		if err != nil || !validSlackHomeSettingsForWorker(settings, workspaceID, memberID) {
+			return nil, fmt.Errorf("Slack home channel is disabled")
+		}
+		return settings, nil
+	}
+	all, err := repo.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var matched *entities.Settings
+	for _, settings := range all {
+		if validSlackHomeSettingsForWorker(settings, workspaceID, memberID) {
+			if matched != nil {
+				return nil, fmt.Errorf("ambiguous Slack identity")
+			}
+			matched = settings
+		}
+	}
+	if matched == nil {
+		return nil, fmt.Errorf("Slack home identity not found")
+	}
+	return matched, nil
+}
+
+func validSlackHomeSettingsForWorker(settings *entities.Settings, workspaceID, memberID string) bool {
+	if settings == nil || !settings.SlackHomeChannelEnabled() || settings.SlackIdentity() == nil {
+		return false
+	}
+	identity := settings.SlackIdentity()
+	return identity.ConnectionID == "managed" && identity.Assurance == "dm_verified" && identity.WorkspaceID == workspaceID && identity.MemberID == memberID
+}
+
 func (wc *WorkerControlController) slackIdentityAllowed(ctx context.Context, bot *entities.SlackBot, workspaceID, memberID string) bool {
 	return slackIdentityAllowed(ctx, wc.settings, bot, workspaceID, memberID)
+}
+
+// SlackCompleteIdentity accepts identity evidence only from the restricted
+// Slack worker credential. member_id is taken from Slack's authenticated event.
+func (wc *WorkerControlController) SlackCompleteIdentity(c echo.Context) error {
+	if wc.settings == nil {
+		return c.NoContent(http.StatusServiceUnavailable)
+	}
+	var req struct {
+		WorkspaceID string `json:"workspace_id"`
+		MemberID    string `json:"member_id"`
+		ChannelType string `json:"channel_type"`
+		EventID     string `json:"event_id"`
+		Code        string `json:"code"`
+	}
+	if c.Bind(&req) != nil || req.ChannelType != "im" || req.WorkspaceID == "" || req.MemberID == "" || req.EventID == "" || req.Code == "" {
+		return echo.NewHTTPError(http.StatusBadRequest, "authenticated Slack DM evidence is required")
+	}
+	if _, err := slackidentity.Complete(c.Request().Context(), wc.settings, req.WorkspaceID, req.MemberID, req.Code); err != nil {
+		// Never expose whether the code, CCPlant owner, or Slack identity caused
+		// the rejection.
+		return echo.NewHTTPError(http.StatusConflict, "Slack identity link could not be completed")
+	}
+	return c.NoContent(http.StatusNoContent)
+}
+
+func (wc *WorkerControlController) SlackResolveHome(c echo.Context) error {
+	settings, err := resolveSlackHomeSettingsForWorker(c.Request().Context(), wc.settings, c.QueryParam("workspace_id"), c.QueryParam("member_id"))
+	if err != nil {
+		return echo.NewHTTPError(http.StatusForbidden, "Slack home identity is not authorized")
+	}
+	return c.JSON(http.StatusOK, map[string]string{"owner": settings.Name()})
 }
 
 func slackIdentityAllowed(ctx context.Context, settingsRepo repositories.SettingsRepository, bot *entities.SlackBot, workspaceID, memberID string) bool {
@@ -466,7 +556,7 @@ func (wc *WorkerControlController) authorizeSlackAssignment(ctx context.Context,
 	if err := validateSlackSessionAssignment(session, assignment); err != nil {
 		return err
 	}
-	bot, err := wc.slackBotForRequest(ctx, assignment.SlackBotID)
+	bot, err := wc.slackBotForRequest(ctx, assignment.SlackBotID, assignment.WorkspaceID, assignment.MemberID)
 	if err != nil || bot.UserID() != session.UserID() || bot.Scope() != session.Scope() || bot.TeamID() != session.TeamID() {
 		return echo.NewHTTPError(http.StatusForbidden, "Slack session owner mismatch")
 	}
@@ -487,7 +577,7 @@ func (wc *WorkerControlController) SlackListSessions(c echo.Context) error {
 	if botID == "" || channel == "" || thread == "" || workspaceID == "" || memberID == "" {
 		return echo.NewHTTPError(http.StatusBadRequest, "slackbot_id, slack_channel, and slack_thread_ts are required")
 	}
-	bot, err := wc.slackBotForRequest(c.Request().Context(), botID)
+	bot, err := wc.slackBotForRequest(c.Request().Context(), botID, workspaceID, memberID)
 	if err != nil {
 		return echo.NewHTTPError(http.StatusForbidden, "unknown Slack assignment")
 	}
@@ -514,7 +604,7 @@ func (wc *WorkerControlController) SlackCreateSession(c echo.Context) error {
 	if err := c.Bind(&req); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "invalid request")
 	}
-	bot, err := wc.slackBotForRequest(c.Request().Context(), req.Tags["slackbot_id"])
+	bot, err := wc.slackBotForRequest(c.Request().Context(), req.Tags["slackbot_id"], req.Tags["slack_workspace_id"], req.Tags["slack_member_id"])
 	if err != nil || req.Tags["slack_channel"] == "" || req.Tags["slack_thread_ts"] == "" || req.Tags["slack_delivery_transport"] != "worker-rpc-v1" {
 		return echo.NewHTTPError(http.StatusForbidden, "invalid Slack assignment")
 	}

@@ -1,7 +1,6 @@
 package controllers
 
 import (
-	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -10,25 +9,20 @@ import (
 
 	"github.com/labstack/echo/v4"
 	"github.com/stretchr/testify/require"
+	"github.com/takutakahashi/agentapi-proxy/internal/usecases/slackidentity"
 )
 
-type slackChallengeStub struct{ memberID, code string }
+type slackChallengeStub struct{}
 
-func (s *slackChallengeStub) SendSlackIdentityChallenge(memberID, code string) error {
-	s.memberID, s.code = memberID, code
-	return nil
-}
 func (*slackChallengeStub) ManagedSlackWorkspaceID() (string, error) { return "T12345", nil }
 
-func TestSlackIdentityDMChallengeIsSingleUseAndWriteOnly(t *testing.T) {
+func TestSlackIdentityChallengeGetsMemberFromSlackDM(t *testing.T) {
 	repo := newMockSettingsRepository()
 	controller := NewSettingsController(repo, nil)
-	challenger := &slackChallengeStub{}
-	controller.SetSlackIdentityChallenger(challenger)
+	controller.SetSlackIdentityChallenger(&slackChallengeStub{})
 	e := echo.New()
 
-	beginBody, _ := json.Marshal(map[string]string{"member_id": "U12345"})
-	beginReq := httptest.NewRequest(http.MethodPost, "/settings/user-1/slack-identity/challenge", bytes.NewReader(beginBody))
+	beginReq := httptest.NewRequest(http.MethodPost, "/settings/user-1/slack-identity/challenge", strings.NewReader(`{}`))
 	beginReq.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
 	beginRec := httptest.NewRecorder()
 	beginCtx := e.NewContext(beginReq, beginRec)
@@ -37,38 +31,44 @@ func TestSlackIdentityDMChallengeIsSingleUseAndWriteOnly(t *testing.T) {
 	beginCtx.Set("internal_user", createTestUser("user-1", false))
 	require.NoError(t, controller.BeginSlackIdentityChallenge(beginCtx))
 	require.Equal(t, http.StatusAccepted, beginRec.Code)
-	require.Equal(t, "U12345", challenger.memberID)
-	require.Len(t, challenger.code, 6)
-	require.NotContains(t, beginRec.Body.String(), challenger.code)
-	require.NotContains(t, strings.ToLower(beginRec.Body.String()), "hash")
+	var response struct {
+		Code        string `json:"code"`
+		WorkspaceID string `json:"workspace_id"`
+	}
+	require.NoError(t, json.Unmarshal(beginRec.Body.Bytes(), &response))
+	require.Len(t, strings.ReplaceAll(response.Code, "-", ""), 16)
+	require.Equal(t, "T12345", response.WorkspaceID)
+	require.NotContains(t, strings.ToLower(beginRec.Body.String()), "member_id")
 
-	verifyBody, _ := json.Marshal(map[string]string{"code": challenger.code})
-	verifyReq := httptest.NewRequest(http.MethodPost, "/settings/user-1/slack-identity/verify", bytes.NewReader(verifyBody))
-	verifyReq.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
-	verifyRec := httptest.NewRecorder()
-	verifyCtx := e.NewContext(verifyReq, verifyRec)
-	verifyCtx.SetParamNames("name")
-	verifyCtx.SetParamValues("user-1")
-	verifyCtx.Set("internal_user", createTestUser("user-1", false))
-	require.NoError(t, controller.VerifySlackIdentityChallenge(verifyCtx))
-	require.Equal(t, http.StatusOK, verifyRec.Code)
-	settings, err := repo.FindByName(verifyReq.Context(), "user-1")
+	owner, err := slackidentity.Complete(beginReq.Context(), repo, "T12345", "U_FROM_SLACK", response.Code)
+	require.NoError(t, err)
+	require.Equal(t, "user-1", owner)
+	settings, err := repo.FindByName(beginReq.Context(), owner)
 	require.NoError(t, err)
 	require.Nil(t, settings.SlackChallenge())
+	require.Equal(t, "U_FROM_SLACK", settings.SlackIdentity().MemberID)
 	require.Equal(t, "dm_verified", settings.SlackIdentity().Assurance)
-	require.Equal(t, "T12345", settings.SlackIdentity().WorkspaceID)
-	encodedResponse := strings.ToLower(verifyRec.Body.String())
-	require.NotContains(t, encodedResponse, "attempts_remaining")
-	require.NotContains(t, encodedResponse, "\"hash\"")
-	require.NotContains(t, encodedResponse, "\"salt\"")
 
-	replayReq := httptest.NewRequest(http.MethodPost, "/settings/user-1/slack-identity/verify", bytes.NewReader(verifyBody))
-	replayReq.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
-	replayCtx := e.NewContext(replayReq, httptest.NewRecorder())
-	replayCtx.SetParamNames("name")
-	replayCtx.SetParamValues("user-1")
-	replayCtx.Set("internal_user", createTestUser("user-1", false))
-	err = controller.VerifySlackIdentityChallenge(replayCtx)
-	require.Error(t, err)
-	require.Equal(t, http.StatusConflict, err.(*echo.HTTPError).Code)
+	_, err = slackidentity.Complete(beginReq.Context(), repo, "T12345", "U_FROM_SLACK", response.Code)
+	require.ErrorIs(t, err, slackidentity.ErrInvalidCode)
+}
+
+func TestSlackIdentityChallengeRejectsWrongWorkspace(t *testing.T) {
+	repo := newMockSettingsRepository()
+	controller := NewSettingsController(repo, nil)
+	controller.SetSlackIdentityChallenger(&slackChallengeStub{})
+	e := echo.New()
+	req := httptest.NewRequest(http.MethodPost, "/settings/user-1/slack-identity/challenge", strings.NewReader(`{}`))
+	rec := httptest.NewRecorder()
+	ctx := e.NewContext(req, rec)
+	ctx.SetParamNames("name")
+	ctx.SetParamValues("user-1")
+	ctx.Set("internal_user", createTestUser("user-1", false))
+	require.NoError(t, controller.BeginSlackIdentityChallenge(ctx))
+	var response struct {
+		Code string `json:"code"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &response))
+	_, err := slackidentity.Complete(req.Context(), repo, "T_OTHER", "U1", response.Code)
+	require.ErrorIs(t, err, slackidentity.ErrInvalidCode)
 }

@@ -23,3 +23,12 @@ type SettingsRepository interface {
 	// List retrieves all settings
 	List(ctx context.Context) ([]*entities.Settings, error)
 }
+
+// SlackIdentityBindingRepository is implemented by settings stores that can
+// atomically claim the globally unique external Slack principal. The binding,
+// rather than a DM channel ID, is the authority used by home-channel routing.
+type SlackIdentityBindingRepository interface {
+	ClaimVerifiedSlackIdentity(ctx context.Context, owner, expectedChallengeHash string, identity *entities.SlackMemberIdentity) error
+	ReleaseSlackIdentity(ctx context.Context, owner string, identity *entities.SlackMemberIdentity) error
+	ResolveVerifiedSlackIdentity(ctx context.Context, connectionID, workspaceID, memberID string) (string, error)
+}

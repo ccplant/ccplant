@@ -2080,15 +2080,15 @@ export class AgentAPIProxyClient {
     return result;
   }
 
-  async beginSlackIdentityChallenge(name: string, memberId: string): Promise<{ expires_in_seconds: number; workspace_id: string; member_id: string }> {
+  async beginSlackIdentityChallenge(name: string): Promise<{ code: string; expires_in_seconds: number; workspace_id: string }> {
     return this.makeRequest(`/settings/${encodeURIComponent(name)}/slack-identity/challenge`, {
-      method: 'POST', body: JSON.stringify({ member_id: memberId }),
+      method: 'POST', body: JSON.stringify({}),
     });
   }
 
-  async verifySlackIdentityChallenge(name: string, code: string): Promise<SettingsData> {
-    return this.makeRequest(`/settings/${encodeURIComponent(name)}/slack-identity/verify`, {
-      method: 'POST', body: JSON.stringify({ code }),
+  async clearSlackIdentity(name: string): Promise<void> {
+    return this.makeRequest(`/settings/${encodeURIComponent(name)}/slack-identity`, {
+      method: 'DELETE',
     });
   }
 

@@ -174,6 +174,7 @@ type Settings struct {
 	slackUserID             string            // Slack DM notification user ID
 	slackIdentity           *SlackMemberIdentity
 	slackChallenge          *SlackIdentityChallenge
+	slackHomeChannelEnabled bool     // Allow the verified Slack identity to operate personal sessions from DM
 	notificationChannels    []string // Active notification channels (e.g. "web", "slack")
 	externalSessionManagers []ExternalSessionManagerEntry
 	defaultSessionProfileID string   // ID of the default session profile for this tenant
@@ -195,9 +196,9 @@ type SlackMemberIdentity struct {
 
 // SlackIdentityChallenge is persisted but never projected by settings APIs.
 type SlackIdentityChallenge struct {
-	MemberID, WorkspaceID, Salt, Hash string
-	ExpiresAt                         time.Time
-	AttemptsRemaining                 int
+	Lookup, WorkspaceID, Salt, Hash string
+	ExpiresAt                       time.Time
+	AttemptsRemaining               int
 }
 
 // SecretProjection controls whether one key from a SecretSetting is exposed to
@@ -443,14 +444,26 @@ func (s *Settings) SetSlackUserID(id string) {
 func (s *Settings) SlackIdentity() *SlackMemberIdentity { return s.slackIdentity }
 func (s *Settings) SetSlackIdentity(identity *SlackMemberIdentity) {
 	s.slackIdentity = identity
-	if identity != nil {
-		s.slackUserID = identity.MemberID
+	if identity == nil {
+		// A home channel never survives unlinking the identity that authorizes it.
+		s.slackHomeChannelEnabled = false
 	}
 	s.updatedAt = time.Now()
 }
 func (s *Settings) SlackChallenge() *SlackIdentityChallenge { return s.slackChallenge }
 func (s *Settings) SetSlackChallenge(challenge *SlackIdentityChallenge) {
 	s.slackChallenge = challenge
+	s.updatedAt = time.Now()
+}
+
+// SlackHomeChannelEnabled reports whether the DM-verified Slack identity may
+// create and operate sessions in this user's personal scope.
+func (s *Settings) SlackHomeChannelEnabled() bool { return s.slackHomeChannelEnabled }
+
+// SetSlackHomeChannelEnabled changes only the home-channel grant. Identity
+// verification remains a separate concern and is validated by Settings.Validate.
+func (s *Settings) SetSlackHomeChannelEnabled(enabled bool) {
+	s.slackHomeChannelEnabled = enabled
 	s.updatedAt = time.Now()
 }
 
@@ -518,8 +531,14 @@ func (s *Settings) Validate() error {
 			return fmt.Errorf("invalid Slack identity assurance")
 		}
 	}
+	if s.slackHomeChannelEnabled {
+		identity := s.slackIdentity
+		if identity == nil || identity.Assurance != "dm_verified" || identity.ConnectionID != "managed" {
+			return fmt.Errorf("Slack home channel requires a DM-verified managed Slack identity")
+		}
+	}
 	if challenge := s.slackChallenge; challenge != nil {
-		if challenge.MemberID == "" || challenge.WorkspaceID == "" || challenge.Salt == "" || challenge.Hash == "" || challenge.ExpiresAt.IsZero() || challenge.AttemptsRemaining < 1 || challenge.AttemptsRemaining > 5 {
+		if challenge.Lookup == "" || challenge.WorkspaceID == "" || challenge.Salt == "" || challenge.Hash == "" || challenge.ExpiresAt.IsZero() || challenge.AttemptsRemaining < 1 || challenge.AttemptsRemaining > 5 {
 			return fmt.Errorf("invalid Slack identity challenge")
 		}
 	}

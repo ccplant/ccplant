@@ -39,13 +39,7 @@ export default function SlackbotFormModal({
   const [notifyOnSessionCreated, setNotifyOnSessionCreated] = useState<boolean>(true)
   const [allowBotMessages, setAllowBotMessages] = useState<boolean>(false)
   const [personalFeaturesEnabled, setPersonalFeaturesEnabled] = useState(false)
-  const [personalScopeId, setPersonalScopeId] = useState('')
-  const [slackUserId, setSlackUserId] = useState('')
   const [slackIdentity, setSlackIdentity] = useState<SettingsData['slack_identity']>()
-  const [challengeCode, setChallengeCode] = useState('')
-  const [challengeSent, setChallengeSent] = useState(false)
-  const [challengeBusy, setChallengeBusy] = useState(false)
-  const [challengeError, setChallengeError] = useState('')
 
   // Allowed channel names (chip/tag input, partial match)
   const [allowedChannelNames, setAllowedChannelNames] = useState<string[]>([])
@@ -142,9 +136,6 @@ export default function SlackbotFormModal({
       setRepoFullName('')
       setSessionProfileId('')
     }
-    setChallengeCode('')
-    setChallengeSent(false)
-    setChallengeError('')
     setError(null)
   }, [editingSlackbot, isOpen])
 
@@ -156,14 +147,10 @@ export default function SlackbotFormModal({
         const owner = selectedTeam || (await client.getUserInfo()).principal_id
         setSecretOwner(owner)
         if (!selectedTeam) {
-          setPersonalScopeId(owner)
           const settings = await client.getSettings(owner)
           setSlackIdentity(settings.slack_identity)
-          setSlackUserId(settings.slack_identity?.member_id || settings.slack_user_id || '')
         } else {
-          setPersonalScopeId('')
           setSlackIdentity(undefined)
-          setSlackUserId('')
         }
         const secrets = await client.listSettingsSecrets(owner)
         setAvailableSecrets(secrets.filter(s => s.keys.includes('bot-token') && s.keys.includes('app-token')))
@@ -175,38 +162,7 @@ export default function SlackbotFormModal({
 
   const identityVerified = slackIdentity?.assurance === 'dm_verified'
     && slackIdentity.connection_id === 'managed'
-    && slackIdentity.member_id === slackUserId.trim()
   const isPersonalScope = editingSlackbot ? editingSlackbot.scope !== 'team' : !selectedTeam
-
-  const beginIdentityChallenge = async () => {
-    if (!personalScopeId || !slackUserId.trim()) return
-    setChallengeBusy(true)
-    setChallengeError('')
-    try {
-      await createAgentAPIProxyClientFromStorage().beginSlackIdentityChallenge(personalScopeId, slackUserId.trim())
-      setChallengeSent(true)
-    } catch (err) {
-      setChallengeError(err instanceof Error ? err.message : 'DMチャレンジを開始できませんでした')
-    } finally {
-      setChallengeBusy(false)
-    }
-  }
-
-  const verifyIdentityChallenge = async () => {
-    if (!personalScopeId || challengeCode.length !== 6) return
-    setChallengeBusy(true)
-    setChallengeError('')
-    try {
-      const settings = await createAgentAPIProxyClientFromStorage().verifySlackIdentityChallenge(personalScopeId, challengeCode)
-      setSlackIdentity(settings.slack_identity)
-      setChallengeSent(false)
-      setChallengeCode('')
-    } catch (err) {
-      setChallengeError(err instanceof Error ? err.message : '確認コードを検証できませんでした')
-    } finally {
-      setChallengeBusy(false)
-    }
-  }
 
   // Keyboard handler
   const handleKeyDown = useCallback(
@@ -317,7 +273,7 @@ export default function SlackbotFormModal({
       setError('個人用Bot機能を利用するにはSlack DMで本人確認を完了してください')
       return
     }
-    if (personalFeaturesEnabled && allowedUserIDs.length > 0 && !allowedUserIDs.includes(slackUserId.trim())) {
+    if (personalFeaturesEnabled && allowedUserIDs.length > 0 && slackIdentity?.member_id && !allowedUserIDs.includes(slackIdentity.member_id)) {
       setError('本人確認したSlack User IDを許可ユーザーに追加してください')
       return
     }
@@ -575,39 +531,15 @@ export default function SlackbotFormModal({
 
               {personalFeaturesEnabled && (
                 <div className="mt-3 space-y-2 border-l-2 border-blue-200 pl-4 dark:border-blue-700">
-                  <label htmlFor="personal-slack-user-id" className="block text-xs font-medium text-gray-700 dark:text-gray-300">
-                    本人確認するSlack User ID
-                  </label>
-                  <input
-                    id="personal-slack-user-id"
-                    value={slackUserId}
-                    onChange={(e) => { setSlackUserId(e.target.value); setChallengeSent(false); setChallengeError('') }}
-                    placeholder="U012AB3CD"
-                    className="w-full rounded-md border border-gray-300 px-3 py-2 text-sm font-mono dark:border-gray-600 dark:bg-gray-700 dark:text-white"
-                  />
                   {identityVerified ? (
                     <p className="text-xs font-medium text-green-700 dark:text-green-400">
-                      DM本人確認済み（workspace: {slackIdentity?.workspace_id}）
+                      DM本人確認済み: {slackIdentity?.member_id}（workspace: {slackIdentity?.workspace_id}）
                     </p>
-                  ) : !challengeSent ? (
-                    <button type="button" disabled={challengeBusy || !slackUserId.trim()} onClick={beginIdentityChallenge} className="rounded bg-blue-600 px-3 py-1.5 text-xs text-white disabled:opacity-50">
-                      DMで確認コードを送る
-                    </button>
                   ) : (
-                    <div className="flex gap-2">
-                      <input
-                        aria-label="Slack verification code"
-                        value={challengeCode}
-                        onChange={(e) => setChallengeCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                        placeholder="6桁のコード"
-                        className="w-36 rounded border border-gray-300 px-2 py-1 text-sm font-mono dark:border-gray-600 dark:bg-gray-700"
-                      />
-                      <button type="button" disabled={challengeBusy || challengeCode.length !== 6} onClick={verifyIdentityChallenge} className="rounded bg-blue-600 px-3 py-1.5 text-xs text-white disabled:opacity-50">
-                        確認する
-                      </button>
-                    </div>
+                    <p className="text-xs text-amber-700 dark:text-amber-400">
+                      個人設定の<a href="/settings/personal/home-channel" className="mx-1 font-medium underline">ホームチャンネル</a>でSlackアカウントを本人確認してください。
+                    </p>
                   )}
-                  {challengeError && <p className="text-xs text-red-600">{challengeError}</p>}
                 </div>
               )}
             </div>

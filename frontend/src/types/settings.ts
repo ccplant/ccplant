@@ -142,6 +142,7 @@ export interface SettingsData {
     assurance: 'dm_verified' | 'manual_custom';
     verified_at: string;
   };
+  slack_home_channel_enabled?: boolean;
   notification_channels?: string[];  // Active notification channels (e.g. ["web", "slack"])
   external_session_managers?: ExternalSessionManagerConfig[];  // External session managers
   default_session_profile_id?: string;  // Default session profile ID for this settings scope

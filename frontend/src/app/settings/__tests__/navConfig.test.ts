@@ -19,6 +19,7 @@ describe('navItemsForScope', () => {
   it('keeps personal-only pages out of the team sidebar', () => {
     const teamSlugs = navItemsForScope('team').map((item) => item.slug)
     expect(teamSlugs).not.toContain('notifications')
+    expect(teamSlugs).not.toContain('home-channel')
     expect(teamSlugs).not.toContain('files')
   })
 

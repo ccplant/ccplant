@@ -68,9 +68,11 @@ APIシナリオは、認証済みユーザー・未認証拒否、セッショ�
 
 `frontend.settings.secret-values-edit` は Secrets 設定画面を実frontendで開き、保存済み値がDOMへ現れないこと、既存値の空欄保持、値の上書き、keyの追加・削除が単一の差分PATCHとして送信されることを検証します。API応答だけをブラウザ内で隔離して、画面操作とrequest payloadを決定的に確認します。
 
+`frontend.settings.home-channel-link` は個人設定のホームチャンネル画面を実frontendで開き、member IDの入力欄がなく、空のchallenge開始リクエストから発行された `link CODE` をSlack DMへ送る導線になっていることを検証します。API応答だけをブラウザ内で隔離し、実Slack送信は行いません。
+
 `api.integration.slackbot-shared-routing-validation`はdefault Slack credentialを共有する複数Botについて、同一channelでもuser allowlistが非重複なら同時にactive化できることと、create・update・resumeで複数Botが同時一致する設定を`409 Conflict`で拒否することを検証します。実Slack eventの配送は行わず、作成した設定を自身で削除します。
 
-`api.integration.slack-worker-authorization`は通常のuser認証が汎用workerとSlack workerのどちらの内部APIにも使えないこと、managed identityを手動登録できないこと、不正なDM challenge開始がsettingsを変更しないこと、challenge hash・salt・試行回数がsettings応答へ出ないことを検証します。実Slack DMは送信しません。
+`api.integration.slack-worker-authorization`は通常のuser認証がSlack worker内部APIに使えないこと、challenge開始時にmemberを入力せず、`E2E_SLACK_WORKER_TOKEN`で認証したSlack workerだけがDMイベント由来のworkspace/memberを確定できることを検証します。検証済みidentityでホームチャンネルを解決でき、unlink直後に解決不能となること、challenge hash・salt・試行回数がsettings応答へ出ないことも確認します。previewでは専用principalを使用し、Slack worker Secretの値はcatalog parameterへ保存せず、直接実行プロセスの環境変数として渡してください。実Slack DMは送信しません。
 
 ```bash
 cd e2e

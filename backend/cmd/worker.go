@@ -203,6 +203,7 @@ func newRemoteSlackSocketManager(cfg *config.Config, runtimeNamespace string, re
 	resolver := slackbot.NewSlackChannelResolver(fake.NewSimpleClientset(), "worker").WithoutPersistentCache()
 	eventClient := &workerSlackEventClient{SlackChannelResolver: resolver, repo: repo, defaultAppToken: cfg.Slack.AppToken, defaultBotToken: cfg.Slack.BotToken}
 	handler := slackbot.NewSlackBotEventHandler(repo, remote, cfg.KubernetesSession.SlackBotTokenSecretName, cfg.KubernetesSession.SlackBotTokenSecretKey, eventClient, cfg.Webhook.BaseURL, cfg.Slack.DryRun, nil)
+	handler.WithSlackHomeControl(remote)
 	handler.WithSessionRelay(slackbot.NewWorkerRelay(cfg.Worker.ControlAPIURL, cfg.Worker.SlackAPIToken, eventClient))
 	appSecret := cfg.Slack.AppTokenSecretName
 	if appSecret == "" {

@@ -2,6 +2,7 @@ package repositories
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -27,7 +28,97 @@ const (
 	SecretKeySettings = "settings.json"
 	// SettingsSecretPrefix is the prefix for settings Secret names
 	SettingsSecretPrefix = "agentapi-settings-"
+	// LabelSlackIdentity marks the deterministic Secret that owns one external
+	// Slack principal. Kubernetes Create supplies the cross-replica uniqueness.
+	LabelSlackIdentity = "agentapi.proxy/slack-identity"
 )
+
+const (
+	slackIdentityOwnerKey      = "owner"
+	slackIdentityConnectionKey = "connection_id"
+	slackIdentityWorkspaceKey  = "workspace_id"
+	slackIdentityMemberKey     = "member_id"
+)
+
+func slackIdentitySecretName(connectionID, workspaceID, memberID string) string {
+	sum := sha256.Sum256([]byte(connectionID + "\x00" + workspaceID + "\x00" + memberID))
+	return fmt.Sprintf("agentapi-slack-identity-%x", sum[:16])
+}
+
+// ClaimVerifiedSlackIdentity makes the Slack principal globally unique before
+// consuming the per-user challenge. A retry by the same owner is idempotent.
+func (r *KubernetesSettingsRepository) ClaimVerifiedSlackIdentity(ctx context.Context, owner, expectedChallengeHash string, identity *entities.SlackMemberIdentity) error {
+	if identity == nil || identity.Assurance != "dm_verified" || identity.ConnectionID != "managed" {
+		return fmt.Errorf("invalid verified Slack identity claim")
+	}
+	name := slackIdentitySecretName(identity.ConnectionID, identity.WorkspaceID, identity.MemberID)
+	secret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: r.namespace, Labels: map[string]string{LabelSlackIdentity: "true"}},
+		Type:       corev1.SecretTypeOpaque,
+		Data: map[string][]byte{
+			slackIdentityOwnerKey:      []byte(owner),
+			slackIdentityConnectionKey: []byte(identity.ConnectionID),
+			slackIdentityWorkspaceKey:  []byte(identity.WorkspaceID),
+			slackIdentityMemberKey:     []byte(identity.MemberID),
+		},
+	}
+	created, err := r.client.CoreV1().Secrets(r.namespace).Create(ctx, secret, metav1.CreateOptions{})
+	createdNow := err == nil
+	if errors.IsAlreadyExists(err) {
+		created, err = r.client.CoreV1().Secrets(r.namespace).Get(ctx, name, metav1.GetOptions{})
+	}
+	if err != nil {
+		return fmt.Errorf("claim Slack identity: %w", err)
+	}
+	if string(created.Data[slackIdentityOwnerKey]) != owner ||
+		string(created.Data[slackIdentityConnectionKey]) != identity.ConnectionID ||
+		string(created.Data[slackIdentityWorkspaceKey]) != identity.WorkspaceID ||
+		string(created.Data[slackIdentityMemberKey]) != identity.MemberID {
+		return fmt.Errorf("Slack identity is already linked to another CCPlant user")
+	}
+	if err := r.CompareAndSetSlackChallenge(ctx, owner, expectedChallengeHash, nil, identity); err != nil {
+		if createdNow {
+			uid := created.UID
+			_ = r.client.CoreV1().Secrets(r.namespace).Delete(ctx, name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid}})
+		}
+		return err
+	}
+	return nil
+}
+
+func (r *KubernetesSettingsRepository) ResolveVerifiedSlackIdentity(ctx context.Context, connectionID, workspaceID, memberID string) (string, error) {
+	secret, err := r.client.CoreV1().Secrets(r.namespace).Get(ctx, slackIdentitySecretName(connectionID, workspaceID, memberID), metav1.GetOptions{})
+	if err != nil {
+		return "", err
+	}
+	if string(secret.Data[slackIdentityConnectionKey]) != connectionID || string(secret.Data[slackIdentityWorkspaceKey]) != workspaceID || string(secret.Data[slackIdentityMemberKey]) != memberID {
+		return "", fmt.Errorf("Slack identity binding mismatch")
+	}
+	owner := string(secret.Data[slackIdentityOwnerKey])
+	if owner == "" {
+		return "", fmt.Errorf("Slack identity binding has no owner")
+	}
+	return owner, nil
+}
+
+func (r *KubernetesSettingsRepository) ReleaseSlackIdentity(ctx context.Context, owner string, identity *entities.SlackMemberIdentity) error {
+	if identity == nil {
+		return nil
+	}
+	name := slackIdentitySecretName(identity.ConnectionID, identity.WorkspaceID, identity.MemberID)
+	secret, err := r.client.CoreV1().Secrets(r.namespace).Get(ctx, name, metav1.GetOptions{})
+	if errors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if string(secret.Data[slackIdentityOwnerKey]) != owner {
+		return fmt.Errorf("Slack identity belongs to another CCPlant user")
+	}
+	uid := secret.UID
+	return r.client.CoreV1().Secrets(r.namespace).Delete(ctx, name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid}})
+}
 
 // encryptedEnvVarJSON is the JSON representation of a single encrypted env var value.
 // It embeds the encryption metadata needed to select the correct decryptor.
@@ -70,6 +161,7 @@ type settingsJSON struct {
 	SlackUserID             string                                 `json:"slack_user_id,omitempty"` // Slack DM notification user ID
 	SlackIdentity           *entities.SlackMemberIdentity          `json:"slack_identity,omitempty"`
 	SlackChallenge          *slackIdentityChallengeJSON            `json:"slack_identity_challenge,omitempty"`
+	SlackHomeChannelEnabled bool                                   `json:"slack_home_channel_enabled,omitempty"`
 	NotificationChannels    []string                               `json:"notification_channels,omitempty"`     // Active notification channels
 	ExternalSessionManagers []entities.ExternalSessionManagerEntry `json:"external_session_managers,omitempty"` // Registered external session managers
 	DefaultSessionProfileID string                                 `json:"default_session_profile_id,omitempty"`
@@ -82,7 +174,7 @@ type settingsJSON struct {
 }
 
 type slackIdentityChallengeJSON struct {
-	MemberID          string    `json:"member_id"`
+	Lookup            string    `json:"lookup"`
 	WorkspaceID       string    `json:"workspace_id"`
 	Salt              string    `json:"salt"`
 	Hash              string    `json:"hash"`
@@ -423,8 +515,9 @@ func (r *KubernetesSettingsRepository) toJSON(ctx context.Context, settings *ent
 		sj.SlackUserID = slackUserID
 	}
 	sj.SlackIdentity = settings.SlackIdentity()
+	sj.SlackHomeChannelEnabled = settings.SlackHomeChannelEnabled()
 	if challenge := settings.SlackChallenge(); challenge != nil {
-		sj.SlackChallenge = &slackIdentityChallengeJSON{MemberID: challenge.MemberID, WorkspaceID: challenge.WorkspaceID, Salt: challenge.Salt, Hash: challenge.Hash, ExpiresAt: challenge.ExpiresAt, AttemptsRemaining: challenge.AttemptsRemaining}
+		sj.SlackChallenge = &slackIdentityChallengeJSON{Lookup: challenge.Lookup, WorkspaceID: challenge.WorkspaceID, Salt: challenge.Salt, Hash: challenge.Hash, ExpiresAt: challenge.ExpiresAt, AttemptsRemaining: challenge.AttemptsRemaining}
 	}
 
 	if channels := settings.NotificationChannels(); len(channels) > 0 {
@@ -666,8 +759,12 @@ func (r *KubernetesSettingsRepository) fromSecret(ctx context.Context, secret *c
 		settings.SetSlackIdentity(sj.SlackIdentity)
 		settings.SetUpdatedAt(sj.UpdatedAt)
 	}
+	if sj.SlackHomeChannelEnabled {
+		settings.SetSlackHomeChannelEnabled(true)
+		settings.SetUpdatedAt(sj.UpdatedAt)
+	}
 	if challenge := sj.SlackChallenge; challenge != nil {
-		settings.SetSlackChallenge(&entities.SlackIdentityChallenge{MemberID: challenge.MemberID, WorkspaceID: challenge.WorkspaceID, Salt: challenge.Salt, Hash: challenge.Hash, ExpiresAt: challenge.ExpiresAt, AttemptsRemaining: challenge.AttemptsRemaining})
+		settings.SetSlackChallenge(&entities.SlackIdentityChallenge{Lookup: challenge.Lookup, WorkspaceID: challenge.WorkspaceID, Salt: challenge.Salt, Hash: challenge.Hash, ExpiresAt: challenge.ExpiresAt, AttemptsRemaining: challenge.AttemptsRemaining})
 		settings.SetUpdatedAt(sj.UpdatedAt)
 	}
 
