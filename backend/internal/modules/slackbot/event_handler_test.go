@@ -266,6 +266,23 @@ func TestMentionCommandsReplyEphemerallyWithoutCreatingSession(t *testing.T) {
 	require.Zero(t, manager.createdCount())
 }
 
+func TestMentionCommandInDMRepliesWithNormalMessage(t *testing.T) {
+	repo := newMockSlackBotRepository()
+	bot := entities.NewSlackBot("bot-1", "bot", "owner")
+	repo.bots[bot.ID()] = bot
+	manager := &commandSessionManager{mockSessionManager: &mockSessionManager{}}
+	client := &simulationSlackClient{}
+	handler := NewSlackBotEventHandler(repo, manager, "secret", "bot-token", client, "", false, nil)
+
+	help := buildEventPayload("D1", "<@UBOT> help")
+	help.Event.ChannelType = "im"
+	require.NoError(t, handler.ProcessEvent(context.Background(), bot.ID(), help))
+	require.Len(t, client.posts, 1)
+	require.Empty(t, client.ephemeral)
+	require.Contains(t, client.posts[0], "sessions")
+	require.Zero(t, manager.createdCount())
+}
+
 func TestAttachedThreadAcceptsFollowUpWithoutMention(t *testing.T) {
 	repo := newMockSlackBotRepository()
 	bot := entities.NewSlackBot("bot-1", "bot", "owner")
