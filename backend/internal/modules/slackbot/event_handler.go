@@ -135,6 +135,19 @@ type SlackHomeControl interface {
 	ResolveSlackHome(context.Context, string, string) (SlackHomePrincipal, error)
 }
 
+type SlackSessionAssignment struct {
+	BotID, Channel, ThreadTS, WorkspaceID, MemberID string
+}
+
+type SlackSessionSummary struct {
+	ID, Status, Description string
+}
+
+type SlackSessionControl interface {
+	ListAttachableSlackSessions(context.Context, SlackSessionAssignment) ([]SlackSessionSummary, error)
+	AttachSlackSession(context.Context, string, SlackSessionAssignment) (SlackSessionSummary, error)
+}
+
 func (h *SlackBotEventHandler) WithSlackHomeControl(control SlackHomeControl) *SlackBotEventHandler {
 	h.homeControl = control
 	return h
@@ -222,6 +235,7 @@ type SlackEventClient interface {
 	GetBotToken(ctx context.Context, secretName, secretKey string) (string, error)
 	FetchThreadReplies(ctx context.Context, channel, threadTS, botToken string) ([]SlackMessage, error)
 	PostMessage(ctx context.Context, channel, threadTS, message, botToken string) error
+	PostEphemeral(ctx context.Context, channel, memberID, threadTS, message, botToken string) error
 }
 
 func (h *SlackBotEventHandler) setOutcome(outcome string) {
@@ -318,11 +332,30 @@ type SlackEvent struct {
 // This method is called by SlackSocketWorker after acknowledging the event to Slack.
 func (h *SlackBotEventHandler) ProcessEvent(ctx context.Context, botID string, payload SlackPayload) error {
 	return telemetry.LoggedOperationErr(ctx, "slackbot.ProcessEvent", func(operationCtx context.Context) error {
-		return h.processEvent(operationCtx, botID, payload)
+		return h.processEvent(operationCtx, botID, payload, false)
 	}, telemetry.String("slackbot.id", botID), telemetry.String("slack.event_type", payload.Type))
 }
 
-func (h *SlackBotEventHandler) processEvent(ctx context.Context, botID string, payload SlackPayload) error {
+// ProcessAttachedThreadEvent admits a channel message without a fresh @mention
+// only when its exact Slack thread is already bound to a live session.
+func (h *SlackBotEventHandler) ProcessAttachedThreadEvent(ctx context.Context, botID string, payload SlackPayload) (bool, error) {
+	if payload.Event == nil || payload.Event.ThreadTs == "" {
+		return false, nil
+	}
+	filter := entities.SessionFilter{Tags: map[string]string{
+		"slackbot_id": botID, "slack_channel": payload.Event.Channel, "slack_thread_ts": payload.Event.ThreadTs,
+		"slack_workspace_id": payload.TeamID, "slack_member_id": payload.Event.User, "slack_delivery_transport": "worker-rpc-v1",
+	}}
+	if len(liveSlackSessions(h.sessionManager.ListSessions(filter))) == 0 {
+		return false, nil
+	}
+	err := telemetry.LoggedOperationErr(ctx, "slackbot.ProcessAttachedThreadEvent", func(operationCtx context.Context) error {
+		return h.processEvent(operationCtx, botID, payload, true)
+	}, telemetry.String("slackbot.id", botID), telemetry.String("slack.thread_ts", payload.Event.ThreadTs))
+	return true, err
+}
+
+func (h *SlackBotEventHandler) processEvent(ctx context.Context, botID string, payload SlackPayload, attachedThread bool) error {
 	h.setOutcome(simulationDecisionIgnore)
 	log.Printf("[SLACKBOT] ProcessEvent called: botID=%s, type=%s", botID, payload.Type)
 	// We only process event_callback type
@@ -430,7 +463,7 @@ func (h *SlackBotEventHandler) processEvent(ctx context.Context, botID string, p
 
 	// Apply remaining filters (if this is a registered bot, not default)
 	if bot != nil {
-		if !bot.IsEventTypeAllowed(event.Type) {
+		if !attachedThread && !bot.IsEventTypeAllowed(event.Type) {
 			log.Printf("[SLACKBOT] Event type not allowed: id=%s, type=%s", botID, event.Type)
 			return nil
 		}
@@ -481,6 +514,10 @@ func (h *SlackBotEventHandler) processEvent(ctx context.Context, botID string, p
 
 	channel := event.Channel
 	log.Printf("[SLACKBOT] Processing event: id=%s, type=%s, channel=%s, thread=%s", botID, event.Type, channel, threadKey)
+
+	if slackMentionRe.MatchString(event.Text) && h.handleMentionCommand(ctx, payload, bot, botID, threadKey) {
+		return nil
+	}
 
 	// Handle /stop command: interrupt the running agent in the associated session
 	if isStopCommand(event.Text) {
@@ -575,6 +612,39 @@ func (h *SlackBotEventHandler) processEvent(ctx context.Context, botID string, p
 	// Thread history is available as {{ .thread_messages }} in templates, e.g.:
 	//   initial_message_template: "{{ .thread_messages }}\n---\n{{ .event.text }}"
 	initialMessage := h.buildMessage(bot, payloadMap, event.Text, false)
+	if attachedThread {
+		filter := entities.SessionFilter{Tags: map[string]string{
+			"slackbot_id": botID, "slack_channel": channel, "slack_thread_ts": threadKey,
+			"slack_workspace_id": payload.TeamID, "slack_member_id": event.User, "slack_delivery_transport": "worker-rpc-v1",
+		}}
+		sessions := liveSlackSessions(h.sessionManager.ListSessions(filter))
+		if len(sessions) == 0 {
+			return nil
+		}
+		session := sessions[0]
+		reuseMessage := h.buildMessage(bot, payloadMap, event.Text, true)
+		h.setOutcome(simulationDecisionCreateOrReuse)
+		h.runDeferred(func() {
+			bgCtx := context.WithoutCancel(ctx)
+			if err := h.sessionManager.StopAgent(bgCtx, session.ID()); err != nil {
+				log.Printf("[SLACKBOT] Failed to stop attached session %s before follow-up: %v", session.ID(), err)
+				h.processedEvents.Delete(eventKey)
+				return
+			}
+			if err := h.sessionManager.SendMessage(bgCtx, session.ID(), reuseMessage); err != nil {
+				log.Printf("[SLACKBOT] Failed to send follow-up to attached session %s: %v", session.ID(), err)
+				h.processedEvents.Delete(eventKey)
+				return
+			}
+			if h.relay != nil {
+				if botToken, tokenErr := h.getBotToken(bgCtx, bot); tokenErr == nil {
+					h.relay.Ensure(bgCtx, RelayAssignment{SessionID: session.ID(), BotID: botID, Channel: channel, ThreadTS: threadKey, WorkspaceID: payload.TeamID, MemberID: event.User}, botToken)
+				}
+			}
+			log.Printf("[SLACKBOT] Routed unmentioned follow-up to attached session %s", session.ID())
+		})
+		return nil
+	}
 
 	// Determine agent type: default to "claude-acp"; bot session_config may override.
 	agentType := "claude-acp"
@@ -597,7 +667,6 @@ func (h *SlackBotEventHandler) processEvent(ctx context.Context, botID string, p
 			"slack_delivery_transport": "worker-rpc-v1",
 		},
 	}
-
 	// Determine scope and ownership.
 	// ResolveTeams ensures team-level settings are always injected correctly,
 	// using the same rule as schedule and webhook trigger sources.
@@ -751,6 +820,150 @@ func (h *SlackBotEventHandler) processEvent(ctx context.Context, botID string, p
 	})
 
 	return nil
+}
+
+func mentionCommand(text string) (string, []string, bool) {
+	fields := strings.Fields(strings.TrimSpace(slackMentionRe.ReplaceAllString(text, "")))
+	if len(fields) == 0 {
+		return "", nil, false
+	}
+	command := strings.ToLower(fields[0])
+	switch command {
+	case "help", "sessions", "attach":
+		return command, fields[1:], true
+	default:
+		return "", nil, false
+	}
+}
+
+func (h *SlackBotEventHandler) handleMentionCommand(ctx context.Context, payload SlackPayload, bot *entities.SlackBot, botID, threadTS string) bool {
+	command, args, ok := mentionCommand(payload.Event.Text)
+	if !ok {
+		return false
+	}
+	botToken, err := h.getBotToken(ctx, bot)
+	if err != nil {
+		log.Printf("[SLACKBOT] Failed to resolve bot token for %s command: %v", command, err)
+		return true
+	}
+	assignment := SlackSessionAssignment{
+		BotID: botID, Channel: payload.Event.Channel, ThreadTS: threadTS,
+		WorkspaceID: payload.TeamID, MemberID: payload.Event.User,
+	}
+	post := func(message string) {
+		if h.dryRun {
+			log.Printf("[SLACKBOT] [DRY-RUN] Would post ephemeral command response: command=%s channel=%s thread=%s member=%s", command, assignment.Channel, assignment.ThreadTS, assignment.MemberID)
+			return
+		}
+		if err := h.channelResolver.PostEphemeral(ctx, assignment.Channel, assignment.MemberID, assignment.ThreadTS, message, botToken); err != nil {
+			log.Printf("[SLACKBOT] Failed to post ephemeral %s response: %v", command, err)
+		}
+	}
+
+	switch command {
+	case "help":
+		if len(args) != 0 {
+			post("使い方: `@CCPlant help`")
+			return true
+		}
+		post("*CCPlant Slack コマンド*\n• `@CCPlant help` — このヘルプを表示\n• `@CCPlant sessions` — 接続できるセッションを表示\n• `@CCPlant attach <session-id>` — このスレッドを既存セッションへ接続")
+	case "sessions":
+		if len(args) != 0 {
+			post("使い方: `@CCPlant sessions`")
+			return true
+		}
+		sessions, listErr := h.listAttachableSlackSessions(ctx, bot, assignment)
+		if listErr != nil {
+			log.Printf("[SLACKBOT] Failed to list attachable sessions: %v", listErr)
+			post(":warning: セッション一覧を取得できませんでした。しばらく待ってから再度お試しください。")
+			return true
+		}
+		if len(sessions) == 0 {
+			post("接続できるセッションはありません。")
+			return true
+		}
+		var message strings.Builder
+		message.WriteString("*接続できるセッション*")
+		for index, session := range sessions {
+			if index == 20 {
+				message.WriteString("\n• ほかにもセッションがあります。CCPlantで確認してください。")
+				break
+			}
+			fmt.Fprintf(&message, "\n• `%s` (%s)", session.ID, session.Status)
+			if description := truncateSlackText(session.Description, 80); description != "" {
+				fmt.Fprintf(&message, " — %s", description)
+			}
+		}
+		post(message.String())
+	case "attach":
+		if len(args) != 1 {
+			post("使い方: `@CCPlant attach <session-id>`")
+			return true
+		}
+		session, attachErr := h.attachSlackSession(ctx, bot, args[0], assignment)
+		if attachErr != nil {
+			log.Printf("[SLACKBOT] Failed to attach session %s: %v", args[0], attachErr)
+			post(":warning: 指定したセッションを接続できませんでした。セッションIDとアクセス権を確認してください。")
+			return true
+		}
+		if h.relay != nil {
+			h.relay.Ensure(context.WithoutCancel(ctx), RelayAssignment{
+				SessionID: session.ID, BotID: assignment.BotID, Channel: assignment.Channel, ThreadTS: assignment.ThreadTS,
+				WorkspaceID: assignment.WorkspaceID, MemberID: assignment.MemberID,
+			}, botToken)
+		}
+		post(fmt.Sprintf(":white_check_mark: セッション `%s` をこのスレッドに接続しました。以降の投稿はこのセッションへ送信されます。", session.ID))
+	}
+	return true
+}
+
+func (h *SlackBotEventHandler) listAttachableSlackSessions(ctx context.Context, bot *entities.SlackBot, assignment SlackSessionAssignment) ([]SlackSessionSummary, error) {
+	if control, ok := h.sessionManager.(SlackSessionControl); ok {
+		return control.ListAttachableSlackSessions(ctx, assignment)
+	}
+	filter := entities.SessionFilter{UserID: bot.UserID(), Scope: bot.Scope(), TeamID: bot.TeamID()}
+	sessions := liveSlackSessions(h.sessionManager.ListSessions(filter))
+	result := make([]SlackSessionSummary, 0, len(sessions))
+	for _, session := range sessions {
+		result = append(result, SlackSessionSummary{ID: session.ID(), Status: session.Status(), Description: session.Description()})
+	}
+	return result, nil
+}
+
+func (h *SlackBotEventHandler) attachSlackSession(ctx context.Context, bot *entities.SlackBot, sessionID string, assignment SlackSessionAssignment) (SlackSessionSummary, error) {
+	if control, ok := h.sessionManager.(SlackSessionControl); ok {
+		return control.AttachSlackSession(ctx, sessionID, assignment)
+	}
+	for _, session := range liveSlackSessions(h.sessionManager.ListSessions(entities.SessionFilter{UserID: bot.UserID(), Scope: bot.Scope(), TeamID: bot.TeamID()})) {
+		if session.ID() != sessionID {
+			continue
+		}
+		tags := slackAssignmentTags(assignment)
+		if updater, ok := h.sessionManager.(repositories.SessionTagUpdater); ok {
+			if err := updater.UpdateSessionTags(ctx, sessionID, tags); err != nil {
+				return SlackSessionSummary{}, err
+			}
+		} else {
+			return SlackSessionSummary{}, fmt.Errorf("session attachments are not supported by this runtime")
+		}
+		return SlackSessionSummary{ID: session.ID(), Status: session.Status(), Description: session.Description()}, nil
+	}
+	return SlackSessionSummary{}, fmt.Errorf("session not found or is not attachable")
+}
+
+func slackAssignmentTags(assignment SlackSessionAssignment) map[string]string {
+	return map[string]string{
+		"slackbot_id": assignment.BotID, "slack_channel": assignment.Channel, "slack_thread_ts": assignment.ThreadTS,
+		"slack_workspace_id": assignment.WorkspaceID, "slack_member_id": assignment.MemberID, "slack_delivery_transport": "worker-rpc-v1",
+	}
+}
+
+func truncateSlackText(text string, limit int) string {
+	text = strings.Join(strings.Fields(text), " ")
+	if len([]rune(text)) <= limit {
+		return text
+	}
+	return string([]rune(text)[:limit-1]) + "…"
 }
 
 // resolveSlackBot retrieves the SlackBot entity.

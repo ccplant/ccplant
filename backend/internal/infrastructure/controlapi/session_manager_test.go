@@ -9,7 +9,62 @@ import (
 	"time"
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"github.com/takutakahashi/agentapi-proxy/internal/modules/slackbot"
 )
+
+func TestSlackSessionCommandsUseRestrictedEndpointsAndBindMessages(t *testing.T) {
+	requests := make(chan string, 3)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests <- r.Method + " " + r.URL.RequestURI()
+		switch r.URL.Path {
+		case "/internal/slack-worker/attachable-sessions":
+			_ = json.NewEncoder(w).Encode([]sessionInfo{{ID: "session-1", Status: "active", Description: "調査"}})
+		case "/internal/slack-worker/sessions/session-1/attach":
+			var body map[string]string
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Fatal(err)
+			}
+			if body["channel"] != "C1" || body["thread_ts"] != "100.1" || body["member_id"] != "U1" {
+				t.Fatalf("attach body = %#v", body)
+			}
+			_ = json.NewEncoder(w).Encode(sessionInfo{ID: "session-1", Status: "active"})
+		case "/internal/slack-worker/sessions/session-1/messages":
+			var body map[string]string
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Fatal(err)
+			}
+			if body["message"] != "続き" || body["slackbot_id"] != "bot-1" || body["channel"] != "C1" || body["thread_ts"] != "100.1" || body["workspace_id"] != "T1" || body["member_id"] != "U1" {
+				t.Fatalf("message body = %#v", body)
+			}
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	manager := NewSessionManager(server.URL, "token").WithControlPath("/internal/slack-worker")
+	assignment := slackbot.SlackSessionAssignment{BotID: "bot-1", Channel: "C1", ThreadTS: "100.1", WorkspaceID: "T1", MemberID: "U1"}
+	sessions, err := manager.ListAttachableSlackSessions(context.Background(), assignment)
+	if err != nil || len(sessions) != 1 || sessions[0].Description != "調査" {
+		t.Fatalf("sessions=%#v err=%v", sessions, err)
+	}
+	if _, err := manager.AttachSlackSession(context.Background(), "session-1", assignment); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.SendMessage(context.Background(), "session-1", "続き"); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-requests; got != "GET /internal/slack-worker/attachable-sessions?member_id=U1&slackbot_id=bot-1&workspace_id=T1" {
+		t.Fatalf("list request = %q", got)
+	}
+	if got := <-requests; got != "POST /internal/slack-worker/sessions/session-1/attach" {
+		t.Fatalf("attach request = %q", got)
+	}
+	if got := <-requests; got != "POST /internal/slack-worker/sessions/session-1/messages" {
+		t.Fatalf("message request = %q", got)
+	}
+}
 
 func TestSessionManagerForwardsListFilterToControlAPI(t *testing.T) {
 	var requestURI string

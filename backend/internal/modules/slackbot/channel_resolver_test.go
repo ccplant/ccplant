@@ -63,6 +63,31 @@ func TestSlackChannelResolver_GetBotToken(t *testing.T) {
 	})
 }
 
+func TestSlackChannelResolverPostEphemeralTargetsMemberAndThread(t *testing.T) {
+	var received postEphemeralRequest
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/chat.postEphemeral" {
+			t.Fatalf("path = %s", r.URL.Path)
+		}
+		if got := r.Header.Get("Authorization"); got != "Bearer xoxb-test" {
+			t.Fatalf("authorization = %q", got)
+		}
+		if err := json.NewDecoder(r.Body).Decode(&received); err != nil {
+			t.Fatalf("decode request: %v", err)
+		}
+		_ = json.NewEncoder(w).Encode(postMessageResponse{OK: true})
+	}))
+	defer server.Close()
+
+	resolver := NewSlackChannelResolver(fake.NewSimpleClientset(), "test-ns").WithSlackAPIBase(server.URL)
+	if err := resolver.PostEphemeral(context.Background(), "C1", "U1", "123.4", "help", "xoxb-test"); err != nil {
+		t.Fatalf("PostEphemeral: %v", err)
+	}
+	if received.Channel != "C1" || received.User != "U1" || received.ThreadTS != "123.4" || received.Text != "help" {
+		t.Fatalf("unexpected request: %+v", received)
+	}
+}
+
 func TestSlackChannelResolver_GetBotTokenUsesSeparateSecretClient(t *testing.T) {
 	cacheClient := fake.NewSimpleClientset()
 	secretClient := fake.NewSimpleClientset(&corev1.Secret{

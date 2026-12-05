@@ -3,6 +3,7 @@ package controllers_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +16,29 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/interfaces/controllers"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 )
+
+func invokeSlackController(t *testing.T, controller *controllers.WorkerControlController, method, target, body string, handler echo.HandlerFunc, sessionID string) *httptest.ResponseRecorder {
+	t.Helper()
+	e := echo.New()
+	req := httptest.NewRequest(method, target, bytes.NewBufferString(body))
+	req.Header.Set(echo.HeaderAuthorization, "Bearer slack-token")
+	if body != "" {
+		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+	}
+	rec := httptest.NewRecorder()
+	ctx := e.NewContext(req, rec)
+	if sessionID != "" {
+		ctx.SetParamNames("sessionId")
+		ctx.SetParamValues(sessionID)
+	}
+	err := controller.AuthenticateSlack(handler)(ctx)
+	if httpErr, ok := err.(*echo.HTTPError); ok {
+		rec.Code = httpErr.Code
+	} else {
+		require.NoError(t, err)
+	}
+	return rec
+}
 
 type scopedSlackBotRepo struct{ bot *entities.SlackBot }
 type scopedSettingsRepo struct{ settings *entities.Settings }
@@ -86,6 +110,75 @@ func TestSlackRelayAuthorizesDurableRouteSession(t *testing.T) {
 	ctx.SetParamValues("session-1")
 
 	require.NoError(t, controller.ValidateSlackRelay(ctx))
+}
+
+func TestSlackAttachPersistsExactThreadAndMakesItReusable(t *testing.T) {
+	bot := entities.NewSlackBot("bot-1", "bot", "owner")
+	bot.SetAllowedUserIDs([]string{"U1"})
+	route := &portrepos.SessionRoute{
+		SessionID: "session-1", UserID: "owner", Scope: string(entities.ScopeUser),
+		Tags: map[string]string{"existing": "kept"}, StartedAt: time.Now(), Status: entities.SessionStatusActive,
+	}
+	routes := &cleanupRouteRepository{route: route}
+	controller := controllers.NewWorkerControlController(&fakeSessionManager{}, "generic", "", nil, routes).
+		WithSlackWorkerToken("slack-token").
+		WithSlackBots(&scopedSlackBotRepo{bot: bot}, nil)
+
+	attach := invokeSlackController(t, controller, http.MethodPost, "/internal/slack-worker/sessions/session-1/attach",
+		`{"slackbot_id":"bot-1","channel":"C1","thread_ts":"100.1","workspace_id":"T1","member_id":"U1"}`,
+		controller.SlackAttachSession, "session-1")
+	require.Equal(t, http.StatusOK, attach.Code)
+	require.Equal(t, "kept", route.Tags["existing"])
+	require.Equal(t, "C1", route.Tags["slack_channel"])
+	require.Equal(t, "100.1", route.Tags["slack_thread_ts"])
+	require.Equal(t, "worker-rpc-v1", route.Tags["slack_delivery_transport"])
+
+	listed := invokeSlackController(t, controller, http.MethodGet,
+		"/internal/slack-worker/sessions?tag.slackbot_id=bot-1&tag.slack_channel=C1&tag.slack_thread_ts=100.1&tag.slack_workspace_id=T1&tag.slack_member_id=U1",
+		"", controller.SlackListSessions, "")
+	require.Equal(t, http.StatusOK, listed.Code)
+	var sessions []map[string]any
+	require.NoError(t, json.Unmarshal(listed.Body.Bytes(), &sessions))
+	require.Len(t, sessions, 1)
+	require.Equal(t, "session-1", sessions[0]["id"])
+}
+
+func TestSlackAttachRejectsSessionOwnedByAnotherPrincipal(t *testing.T) {
+	bot := entities.NewSlackBot("bot-1", "bot", "owner")
+	bot.SetAllowedUserIDs([]string{"U1"})
+	route := &portrepos.SessionRoute{
+		SessionID: "session-1", UserID: "someone-else", Scope: string(entities.ScopeUser),
+		Tags: map[string]string{}, StartedAt: time.Now(), Status: entities.SessionStatusActive,
+	}
+	controller := controllers.NewWorkerControlController(&fakeSessionManager{}, "generic", "", nil, &cleanupRouteRepository{route: route}).
+		WithSlackWorkerToken("slack-token").
+		WithSlackBots(&scopedSlackBotRepo{bot: bot}, nil)
+
+	rec := invokeSlackController(t, controller, http.MethodPost, "/internal/slack-worker/sessions/session-1/attach",
+		`{"slackbot_id":"bot-1","channel":"C1","thread_ts":"100.1","workspace_id":"T1","member_id":"U1"}`,
+		controller.SlackAttachSession, "session-1")
+	require.Equal(t, http.StatusForbidden, rec.Code)
+	require.Empty(t, route.Tags)
+}
+
+func TestSlackAttachableSessionsOnlyListsOwnedLiveSessions(t *testing.T) {
+	bot := entities.NewSlackBot("bot-1", "bot", "owner")
+	bot.SetAllowedUserIDs([]string{"U1"})
+	manager := &fakeSessionManager{sessions: map[string]*fakeSession{
+		"live":    {id: "live", userID: "owner", scope: entities.ScopeUser, status: "active", tags: map[string]string{}},
+		"stopped": {id: "stopped", userID: "owner", scope: entities.ScopeUser, status: "stopped", tags: map[string]string{}},
+		"foreign": {id: "foreign", userID: "other", scope: entities.ScopeUser, status: "active", tags: map[string]string{}},
+	}}
+	controller := controllers.NewWorkerControlController(manager, "generic", "", nil, nil).
+		WithSlackWorkerToken("slack-token").WithSlackBots(&scopedSlackBotRepo{bot: bot}, nil)
+	rec := invokeSlackController(t, controller, http.MethodGet,
+		"/internal/slack-worker/attachable-sessions?slackbot_id=bot-1&workspace_id=T1&member_id=U1", "",
+		controller.SlackListAttachableSessions, "")
+	require.Equal(t, http.StatusOK, rec.Code)
+	var sessions []map[string]any
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &sessions))
+	require.Len(t, sessions, 1)
+	require.Equal(t, "live", sessions[0]["id"])
 }
 
 func TestSlackRelayDurableRouteKeepsExactAssignmentFence(t *testing.T) {

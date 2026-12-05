@@ -125,6 +125,19 @@ func (s *KubernetesSession) Tags() map[string]string {
 	return s.request.Tags
 }
 
+// MergeTags updates routing metadata retained by the in-memory session after
+// the canonical Kubernetes Service has been persisted.
+func (s *KubernetesSession) MergeTags(tags map[string]string) {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+	if s.request.Tags == nil {
+		s.request.Tags = make(map[string]string)
+	}
+	for key, value := range tags {
+		s.request.Tags[key] = value
+	}
+}
+
 // Status returns the current status of the session
 func (s *KubernetesSession) Status() string {
 	s.mutex.RLock()

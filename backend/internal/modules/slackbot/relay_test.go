@@ -31,6 +31,9 @@ func (c *relaySlackClient) PostMessage(_ context.Context, _, _, message, _ strin
 	c.messages = append(c.messages, message)
 	return c.err
 }
+func (c *relaySlackClient) PostEphemeral(context.Context, string, string, string, string, string) error {
+	return nil
+}
 
 func TestWorkerRelayDoesNotAckBeforeSlackPost(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

@@ -34,6 +34,31 @@ type mockSessionManager struct {
 	createDelay      time.Duration      // optional delay to simulate slow session creation
 }
 
+type commandSessionManager struct {
+	*mockSessionManager
+	summaries      []SlackSessionSummary
+	listed         []SlackSessionAssignment
+	attachedID     string
+	attached       SlackSessionAssignment
+	attachResponse SlackSessionSummary
+}
+
+func (m *commandSessionManager) ListAttachableSlackSessions(_ context.Context, assignment SlackSessionAssignment) ([]SlackSessionSummary, error) {
+	m.listed = append(m.listed, assignment)
+	return m.summaries, nil
+}
+
+func (m *commandSessionManager) AttachSlackSession(_ context.Context, sessionID string, assignment SlackSessionAssignment) (SlackSessionSummary, error) {
+	m.attachedID, m.attached = sessionID, assignment
+	return m.attachResponse, nil
+}
+
+type commandRelay struct{ assignments []RelayAssignment }
+
+func (r *commandRelay) Ensure(_ context.Context, assignment RelayAssignment, _ string) {
+	r.assignments = append(r.assignments, assignment)
+}
+
 func (m *mockSessionManager) CreateSession(_ context.Context, id string, req *entities.RunServerRequest, _ []byte) (entities.Session, error) {
 	if m.createDelay > 0 {
 		time.Sleep(m.createDelay)
@@ -198,6 +223,65 @@ func buildEventPayload(channel, text string) SlackPayload {
 			Ts:      "123.456",
 		},
 	}
+}
+
+func TestMentionCommandsReplyEphemerallyWithoutCreatingSession(t *testing.T) {
+	repo := newMockSlackBotRepository()
+	bot := entities.NewSlackBot("bot-1", "bot", "owner")
+	repo.bots[bot.ID()] = bot
+	manager := &commandSessionManager{
+		mockSessionManager: &mockSessionManager{},
+		summaries:          []SlackSessionSummary{{ID: "session-1", Status: "active", Description: "調査中"}},
+		attachResponse:     SlackSessionSummary{ID: "session-1", Status: "active"},
+	}
+	client := &simulationSlackClient{}
+	relay := &commandRelay{}
+	handler := NewSlackBotEventHandler(repo, manager, "secret", "bot-token", client, "", false, nil).WithSessionRelay(relay)
+
+	help := buildEventPayload("C1", "<@UBOT> help")
+	help.Event.Type = "app_mention"
+	require.NoError(t, handler.ProcessEvent(context.Background(), bot.ID(), help))
+	require.Len(t, client.posts, 1)
+	require.Equal(t, "U1", client.ephemeral[0].memberID)
+	require.Equal(t, "123.456", client.ephemeral[0].threadTS)
+	require.Contains(t, client.posts[0], "sessions")
+	require.Zero(t, manager.createdCount())
+
+	sessions := buildEventPayload("C1", "<@UBOT> sessions")
+	sessions.Event.Type, sessions.Event.Ts = "app_mention", "123.457"
+	require.NoError(t, handler.ProcessEvent(context.Background(), bot.ID(), sessions))
+	require.Len(t, manager.listed, 1)
+	require.Equal(t, "U1", manager.listed[0].MemberID)
+	require.Contains(t, client.posts[1], "session-1")
+	require.Zero(t, manager.createdCount())
+
+	attach := buildEventPayload("C1", "<@UBOT> attach session-1")
+	attach.Event.Type, attach.Event.Ts = "app_mention", "123.458"
+	require.NoError(t, handler.ProcessEvent(context.Background(), bot.ID(), attach))
+	require.Equal(t, "session-1", manager.attachedID)
+	require.Equal(t, "123.458", manager.attached.ThreadTS)
+	require.Len(t, relay.assignments, 1)
+	require.Equal(t, "session-1", relay.assignments[0].SessionID)
+	require.Contains(t, client.posts[2], "接続しました")
+	require.Zero(t, manager.createdCount())
+}
+
+func TestAttachedThreadAcceptsFollowUpWithoutMention(t *testing.T) {
+	repo := newMockSlackBotRepository()
+	bot := entities.NewSlackBot("bot-1", "bot", "owner")
+	bot.SetAllowedEventTypes([]string{"app_mention"})
+	repo.bots[bot.ID()] = bot
+	manager := &mockSessionManager{existingSessions: []entities.Session{&mockSession{id: "session-1", status: "active", tags: map[string]string{
+		"slackbot_id": "bot-1", "slack_channel": "C1", "slack_thread_ts": "100.1", "slack_workspace_id": "T1", "slack_member_id": "U1", "slack_delivery_transport": "worker-rpc-v1",
+	}}}}
+	handler := NewSlackBotEventHandler(repo, manager, "secret", "bot-token", &simulationSlackClient{}, "", false, nil)
+	payload := buildEventPayload("C1", "続きの依頼です")
+	payload.Event.ThreadTs, payload.Event.Ts = "100.1", "100.2"
+
+	reason, err := processSlackEventPayload(context.Background(), bot.ID(), "UBOT", payload, handler)
+	require.NoError(t, err)
+	require.Empty(t, reason)
+	require.Eventually(t, func() bool { return manager.sentCount() == 1 }, time.Second, 10*time.Millisecond)
 }
 
 func TestSlackDMLinksIdentityThenCreatesPersonalHomeSession(t *testing.T) {

@@ -66,6 +66,7 @@ type sessionInfo struct {
 	UpdatedAt     time.Time              `json:"updated_at"`
 	LastMessageAt time.Time              `json:"last_message_at"`
 	SessionReused bool                   `json:"session_reused,omitempty"`
+	Description   string                 `json:"description,omitempty"`
 }
 
 type ScheduleJob struct {
@@ -194,6 +195,37 @@ func (m *SessionManager) ResolveSlackHome(ctx context.Context, workspaceID, memb
 	}
 	err := m.do(ctx, http.MethodGet, "/internal/slack-worker/slack-home/resolve?"+query.Encode(), nil, &result)
 	return slackbot.SlackHomePrincipal{Owner: result.Owner}, err
+}
+
+func (m *SessionManager) ListAttachableSlackSessions(ctx context.Context, assignment slackbot.SlackSessionAssignment) ([]slackbot.SlackSessionSummary, error) {
+	query := url.Values{
+		"slackbot_id": {assignment.BotID}, "workspace_id": {assignment.WorkspaceID}, "member_id": {assignment.MemberID},
+	}
+	var infos []sessionInfo
+	if err := m.do(ctx, http.MethodGet, "/internal/slack-worker/attachable-sessions?"+query.Encode(), nil, &infos); err != nil {
+		return nil, err
+	}
+	result := make([]slackbot.SlackSessionSummary, 0, len(infos))
+	for _, info := range infos {
+		result = append(result, slackbot.SlackSessionSummary{ID: info.ID, Status: info.Status, Description: info.Description})
+	}
+	return result, nil
+}
+
+func (m *SessionManager) AttachSlackSession(ctx context.Context, sessionID string, assignment slackbot.SlackSessionAssignment) (slackbot.SlackSessionSummary, error) {
+	body := map[string]string{
+		"slackbot_id": assignment.BotID, "channel": assignment.Channel, "thread_ts": assignment.ThreadTS,
+		"workspace_id": assignment.WorkspaceID, "member_id": assignment.MemberID,
+	}
+	var info sessionInfo
+	if err := m.do(ctx, http.MethodPost, "/internal/slack-worker/sessions/"+url.PathEscape(sessionID)+"/attach", body, &info); err != nil {
+		return slackbot.SlackSessionSummary{}, err
+	}
+	m.slackAssignments.Store(sessionID, slackAssignment{
+		BotID: assignment.BotID, Channel: assignment.Channel, ThreadTS: assignment.ThreadTS,
+		WorkspaceID: assignment.WorkspaceID, MemberID: assignment.MemberID,
+	})
+	return slackbot.SlackSessionSummary{ID: info.ID, Status: info.Status, Description: info.Description}, nil
 }
 
 func (m *SessionManager) CreateSession(ctx context.Context, id string, request *entities.RunServerRequest, webhookPayload []byte) (entities.Session, error) {
@@ -383,7 +415,14 @@ func (m *SessionManager) do(ctx context.Context, method, path string, input, out
 }
 
 func (i sessionInfo) entity() entities.Session {
-	session := entities.NewProxySessionWithStatus(i.ID, i.UserID, i.Scope, i.TeamID, i.Tags, i.StartedAt, i.Status)
+	tags := make(map[string]string, len(i.Tags)+1)
+	for key, value := range i.Tags {
+		tags[key] = value
+	}
+	if i.Description != "" {
+		tags["description"] = i.Description
+	}
+	session := entities.NewProxySessionWithStatus(i.ID, i.UserID, i.Scope, i.TeamID, tags, i.StartedAt, i.Status)
 	session.SetUpdatedAt(i.UpdatedAt)
 	session.SetLastMessageAt(i.LastMessageAt)
 	session.SetStatusMessage(i.StatusMessage)

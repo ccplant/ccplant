@@ -578,6 +578,19 @@ scenarios:
     timeout: 1m
     parameters:
       slack_workspace_id: T-E2E
+  - id: api.integration.slack-session-attach
+    category: integration
+    description: 個人Slack identityが所有する実sessionをthreadへattachし、exact assignmentだけが一覧・投稿を許可されることを検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSlackSessionAttach
+    timeout: 7m
+    capabilities: [external-session-manager]
+    parameters:
+      live_session: true
+      pool: ""
+      agent_type: pi
+      slack_workspace_id: T-E2E
   - id: api.integration.notification-state-machine
     category: integration
     description: 通知の失敗がdelivered/clickedと排他的に記録され、retryが別attemptになることを検証する

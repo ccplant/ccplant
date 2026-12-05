@@ -2663,6 +2663,37 @@ func (m *KubernetesSessionManager) GetSession(id string) entities.Session {
 	return restored
 }
 
+// UpdateSessionTags persists routing tags on the Service used as the canonical
+// legacy Kubernetes session inventory. This keeps Slack attachments durable
+// across API process restarts.
+func (m *KubernetesSessionManager) UpdateSessionTags(ctx context.Context, id string, tags map[string]string) error {
+	serviceName := fmt.Sprintf("agentapi-session-%s-svc", id)
+	if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		svc, err := m.client.CoreV1().Services(m.namespace).Get(ctx, serviceName, metav1.GetOptions{})
+		if err != nil {
+			return err
+		}
+		if svc.Labels == nil {
+			svc.Labels = make(map[string]string)
+		}
+		for key, value := range tags {
+			svc.Labels["agentapi.proxy/tag-"+sanitizeLabelKey(key)] = sanitizeLabelValue(value)
+		}
+		_, err = m.client.CoreV1().Services(m.namespace).Update(ctx, svc, metav1.UpdateOptions{})
+		return err
+	}); err != nil {
+		return fmt.Errorf("update session %s tags: %w", id, err)
+	}
+	m.mutex.RLock()
+	session := m.sessions[id]
+	m.mutex.RUnlock()
+	if session != nil {
+		session.MergeTags(tags)
+	}
+	m.invalidateSessionListCache("session tag update")
+	return nil
+}
+
 // reconcileProvisionRequestStatus projects a committed provision result onto
 // this replica's in-memory session. External Session Managers do not share the
 // Redis status repository, so another replica may have accepted the report.
