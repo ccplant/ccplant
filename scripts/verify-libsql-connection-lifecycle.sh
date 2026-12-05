@@ -15,11 +15,45 @@ if [[ "$max_open" != "16" ]]; then
 fi
 
 go_bin=$(cd "$repo_dir/backend" && mise which go)
-driver_dir=$(cd "$repo_dir/backend" && "$go_bin" list -m -f '{{.Dir}}' github.com/tursodatabase/libsql-client-go)
-(
-  cd "$driver_dir"
-  "$go_bin" test ./libsql/internal/http/hranaV2
-)
+cli_deps=$(cd "$repo_dir/backend" && CGO_ENABLED=0 "$go_bin" list -deps ./cmd/ccplant)
+if grep -qx 'github.com/tursodatabase/go-libsql' <<<"$cli_deps"; then
+  echo "dependency drift: ccplant CLI imports go-libsql" >&2
+  exit 1
+fi
+server_deps=$(cd "$repo_dir/backend" && CGO_ENABLED=1 "$go_bin" list -deps ./cmd/ccplant-server)
+if ! grep -qx 'github.com/tursodatabase/go-libsql' <<<"$server_deps"; then
+  echo "dependency drift: ccplant-server does not import go-libsql" >&2
+  exit 1
+fi
+
+binary_dir=$(mktemp -d)
+trap 'rm -rf "$binary_dir"' EXIT
+(cd "$repo_dir/backend" && CGO_ENABLED=0 "$go_bin" build -o "$binary_dir/ccplant" ./cmd/ccplant)
+(cd "$repo_dir/backend" && CGO_ENABLED=1 "$go_bin" build -o "$binary_dir/ccplant-server" ./cmd/ccplant-server)
+cli_help=$($binary_dir/ccplant --help)
+server_help=$($binary_dir/ccplant-server --help)
+if grep -Eq '^[[:space:]]+(server|kv-store)[[:space:]]' <<<"$cli_help"; then
+  echo "command drift: ccplant exposes a CGO-backed server or kv-store command" >&2
+  exit 1
+fi
+if ! grep -Eq '^[[:space:]]+kv-store[[:space:]]' <<<"$server_help"; then
+  echo "command drift: ccplant-server does not expose kv-store maintenance" >&2
+  exit 1
+fi
+if ! "$binary_dir/ccplant-server" kv-store --help >/dev/null; then
+  echo "command drift: ccplant-server kv-store is not executable" >&2
+  exit 1
+fi
+if ! "$binary_dir/ccplant-server" server --help >/dev/null; then
+  echo "command drift: ccplant-server no longer accepts the rollout compatibility alias" >&2
+  exit 1
+fi
+
+driver_dir=$(cd "$repo_dir/backend" && "$go_bin" list -m -f '{{.Dir}}' github.com/tursodatabase/go-libsql)
+if ! sed -n '/func (c \*conn) Close() error {/,/^}/p' "$driver_dir/libsql.go" | grep -q 'C.libsql_disconnect(c.nativePtr)'; then
+  echo "driver drift: native connection close is no longer synchronous" >&2
+  exit 1
+fi
 
 mkdir -p "$cache_dir"
 if [[ ! -f "$jar" ]] || [[ "$(sha256sum "$jar" | awk '{print $1}')" != "$jar_sha256" ]]; then
@@ -38,17 +72,18 @@ cd "$model_dir"
 run_tlc LibSQLConnectionLifecycle.cfg
 
 broken_output=$(mktemp)
-trap 'rm -f "$broken_output"' EXIT
+trap 'rm -rf "$binary_dir"; rm -f "$broken_output"' EXIT
 if run_tlc LibSQLConnectionLifecycleBroken.cfg >"$broken_output" 2>&1; then
   echo "broken asynchronous-close model unexpectedly passed" >&2
   exit 1
 fi
-if ! grep -q 'Invariant StreamsOwnedByPhysical is violated' "$broken_output"; then
+if ! grep -q 'Invariant ConnectionsOwnedByPhysical is violated' "$broken_output"; then
   echo "broken model failed without the expected stream-ownership counterexample" >&2
   cat "$broken_output" >&2
   exit 1
 fi
 
-echo "Verified: synchronous close respects the 80/128 connection budget."
-echo "Verified: the resolved libSQL driver passes its Hrana stream lifecycle tests."
-echo "Mutation check: asynchronous close violates stream ownership as expected."
+echo "Verified: synchronous native close respects the 80/128 connection budget."
+echo "Verified: ccplant excludes go-libsql while ccplant-server includes it."
+echo "Verified: remote kv-store maintenance is exposed only by ccplant-server."
+echo "Mutation check: asynchronous native close violates connection ownership as expected."

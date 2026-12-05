@@ -73,7 +73,7 @@ database requires one). Set `AGENTAPI_SESSION_MANAGER_API_URL` and
 `AGENTAPI_SESSION_MANAGER_API_TOKEN` when session execution is remote.
 Authentication, Redis, encryption, and provider-specific environment variables remain
 feature-dependent; the Helm chart renders these from `api.*` values. Mount a
-JSON/YAML config and add `server --config /path/to/config` only when file-based
+JSON/YAML config and add `--config /path/to/config` to `ccplant-server` only when file-based
 configuration is preferred. Static API/OpenAPI content is embedded in the Go
 binary, so `backend/public` and source configuration examples are not copied.
 
@@ -95,13 +95,13 @@ Without Helm, use `AGENTAPI_K8S_SESSION_IMAGE` and
 
 ```bash
 # Using the built binary
-./bin/ccplant server
+./bin/ccplant-server
 
 # With custom configuration
-./bin/ccplant server --config config.json --port 8080 --verbose
+./bin/ccplant-server --config config.json --port 8080 --verbose
 
 # Using Docker
-docker run -p 8080:8080 -v $(pwd)/config.json:/app/config.json ghcr.io/takutakahashi/agentapi-proxy:latest server
+docker run -p 8080:8080 -v $(pwd)/config.json:/app/config.json ghcr.io/takutakahashi/agentapi-proxy:latest --config /app/config.json
 ```
 
 ### Command Line Options
@@ -109,6 +109,14 @@ docker run -p 8080:8080 -v $(pwd)/config.json:/app/config.json ghcr.io/takutakah
 - `--port, -p`: Port to listen on (default: 8080)
 - `--config, -c`: Configuration file path (default: config.json)
 - `--verbose, -v`: Enable verbose logging
+
+Remote libSQL maintenance commands use the same CGO-backed binary:
+
+```bash
+./bin/ccplant-server kv-store --help
+```
+
+They are intentionally absent from the pure-Go `ccplant` CLI.
 
 ### Checking a Helm Installation
 

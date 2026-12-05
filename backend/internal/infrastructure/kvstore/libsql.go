@@ -12,11 +12,9 @@ import (
 	"time"
 
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/libsqlpool"
-	"github.com/tursodatabase/libsql-client-go/libsql"
 	"golang.org/x/sync/singleflight"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/selection"
-	_ "modernc.org/sqlite" // register the sqlite driver for local file:// databases
 )
 
 type LibSQLStore struct {
@@ -40,16 +38,10 @@ func (s *LibSQLStore) validateValueMode(value []byte) error {
 }
 
 func NewLibSQLStore(ctx context.Context, databaseURL, authToken string) (*LibSQLStore, error) {
-	opts := []libsql.Option{}
-	if authToken != "" {
-		opts = append(opts, libsql.WithAuthToken(authToken))
-	}
-	connector, err := libsql.NewConnector(databaseURL, opts...)
+	db, err := libsqlpool.Open(databaseURL, authToken)
 	if err != nil {
-		return nil, fmt.Errorf("create libSQL connector: %w", err)
+		return nil, fmt.Errorf("open libSQL database: %w", err)
 	}
-	db := sql.OpenDB(connector)
-	libsqlpool.Configure(db, databaseURL)
 	s := &LibSQLStore{db: db}
 	if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS agentapi_kv (
 kind TEXT NOT NULL, namespace TEXT NOT NULL, key TEXT NOT NULL,

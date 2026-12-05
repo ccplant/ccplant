@@ -144,6 +144,14 @@ scenarios:
     test: TestProvisionerServerStateMachine
     timeout: 5m
     capabilities: [kubernetes-provisioner-server-fixture]
+  - id: api.session.server-binary-split
+    category: session
+    description: preview imageがDebian上で静的ccplantとCGO版ccplant-serverを分離し、kv-storeをserver側だけに公開する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestServerBinarySplit
+    timeout: 3m
+    capabilities: [kubernetes-provisioner-server-fixture]
   - id: api.session.provisioning-lifecycle-coordination
     category: session
     description: XSM-04としてsession停止・再開・終端、request排他・世代置換、provisioner restart・readiness・exit/retryを同一previewで合成検証する
