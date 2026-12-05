@@ -72,7 +72,7 @@ APIシナリオは、認証済みユーザー・未認証拒否、セッショ�
 
 `api.integration.slackbot-shared-routing-validation`はdefault Slack credentialを共有する複数Botについて、同一channelでもuser allowlistが非重複なら同時にactive化できることと、create・update・resumeで複数Botが同時一致する設定を`409 Conflict`で拒否することを検証します。実Slack eventの配送は行わず、作成した設定を自身で削除します。
 
-`api.integration.slack-worker-authorization`は通常のuser認証がSlack worker内部APIに使えないこと、challenge開始時にmemberを入力せず、`E2E_SLACK_WORKER_TOKEN`で認証したSlack workerだけがDMイベント由来のworkspace/memberを確定できることを検証します。検証済みidentityでホームチャンネルを解決でき、unlink直後に解決不能となること、challenge hash・salt・試行回数がsettings応答へ出ないことも確認します。previewでは専用principalを使用し、Slack worker Secretの値はcatalog parameterへ保存せず、直接実行プロセスの環境変数として渡してください。実Slack DMは送信しません。
+`api.integration.slack-worker-authorization`は通常のuser認証がSlack worker内部APIに使えないこと、`auth.test`で確認したmanaged workspaceの登録を模したworker専用リクエストが冪等であること、challenge開始時にmemberを入力せず、`E2E_SLACK_WORKER_TOKEN`で認証したSlack workerだけがDMイベント由来のworkspace/memberを確定できることを検証します。検証済みidentityでホームチャンネルを解決でき、unlink直後に解決不能となること、challenge hash・salt・試行回数がsettings応答へ出ないことも確認します。workspaceは`E2E_PARAM_SLACK_WORKSPACE_ID`（既定`T-E2E`）で指定します。previewでは専用principalを使用し、Slack worker Secretの値はcatalog parameterへ保存せず、直接実行プロセスの環境変数として渡してください。実Slack DMは送信しません。
 
 ```bash
 cd e2e

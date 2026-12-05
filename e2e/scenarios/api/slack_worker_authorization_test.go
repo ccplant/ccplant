@@ -38,6 +38,14 @@ func TestSlackWorkerAuthorizationBoundary(t *testing.T) {
 
 	request(t, c, http.MethodGet, "/internal/worker/sessions", nil, nil, http.StatusUnauthorized)
 	request(t, c, http.MethodGet, "/internal/slack-worker/sessions", nil, nil, http.StatusUnauthorized)
+	workspaceID := os.Getenv("E2E_PARAM_SLACK_WORKSPACE_ID")
+	if workspaceID == "" {
+		workspaceID = "T-E2E"
+	}
+	registration := map[string]string{"workspace_id": workspaceID}
+	request(t, c, http.MethodPost, "/internal/slack-worker/managed-workspace", registration, nil, http.StatusUnauthorized)
+	requestSlackWorker(t, c, workerToken, http.MethodPost, "/internal/slack-worker/managed-workspace", registration, nil, http.StatusNoContent)
+	requestSlackWorker(t, c, workerToken, http.MethodPost, "/internal/slack-worker/managed-workspace", registration, nil, http.StatusNoContent)
 
 	settingsPath := "/settings/" + url.PathEscape(user.PrincipalID)
 	var before map[string]any
@@ -58,6 +66,9 @@ func TestSlackWorkerAuthorizationBoundary(t *testing.T) {
 	request(t, c, http.MethodPost, settingsPath+"/slack-identity/challenge", map[string]any{}, &challenge, http.StatusAccepted)
 	if challenge.Code == "" || challenge.WorkspaceID == "" {
 		t.Fatal("challenge must return a code and managed workspace")
+	}
+	if challenge.WorkspaceID != workspaceID {
+		t.Fatalf("challenge workspace %q does not match worker registration %q", challenge.WorkspaceID, workspaceID)
 	}
 	memberID := fmt.Sprintf("UE2E%d", time.Now().UnixNano())
 	completion := map[string]string{

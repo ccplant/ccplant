@@ -45,9 +45,10 @@ type SlackSocketManager struct {
 	defaultAppToken           string
 	defaultBotToken           string
 
-	reconcileInterval    time.Duration
-	leaderElectionConfig schedule.LeaderElectionConfig
-	leaderElectionClient schedule.LeaseClient
+	reconcileInterval        time.Duration
+	leaderElectionConfig     schedule.LeaderElectionConfig
+	leaderElectionClient     schedule.LeaseClient
+	managedWorkspaceReporter ManagedSlackWorkspaceReporter
 
 	mu      sync.Mutex
 	running map[string]runningEntry // botKey → entry
@@ -82,6 +83,7 @@ type SlackSocketManagerConfig struct {
 	LeaderElectionConfig      schedule.LeaderElectionConfig
 	RedisClient               redis.UniversalClient // Deprecated: use LeaderElectionClient.
 	LeaderElectionClient      schedule.LeaseClient
+	ManagedWorkspaceReporter  ManagedSlackWorkspaceReporter
 }
 
 func firstLeaderElectionClient(preferred schedule.LeaseClient, fallback redis.UniversalClient) schedule.LeaseClient {
@@ -128,6 +130,7 @@ func NewSlackSocketManager(
 		reconcileInterval:         cfg.ReconcileInterval,
 		leaderElectionConfig:      cfg.LeaderElectionConfig,
 		leaderElectionClient:      firstLeaderElectionClient(cfg.LeaderElectionClient, cfg.RedisClient),
+		managedWorkspaceReporter:  cfg.ManagedWorkspaceReporter,
 		running:                   make(map[string]runningEntry),
 	}
 }
@@ -311,7 +314,8 @@ func (m *SlackSocketManager) startLeaderElection(ctx context.Context, botKey str
 func (m *SlackSocketManager) newWorker(botKey string) *SlackSocketWorker {
 	if botKey == defaultBotKey {
 		if m.defaultAppToken != "" && m.defaultBotToken != "" {
-			return NewSlackSocketWorkerWithTokens(defaultBotKey, m.defaultAppToken, m.defaultBotToken, m.channelResolver, m.eventHandler)
+			return NewSlackSocketWorkerWithTokens(defaultBotKey, m.defaultAppToken, m.defaultBotToken, m.channelResolver, m.eventHandler).
+				WithManagedSlackWorkspaceReporter(m.managedWorkspaceReporter)
 		}
 		// Default worker: uses server-configured App token and bot token
 		if m.defaultAppTokenSecretName == "" {
@@ -331,7 +335,7 @@ func (m *SlackSocketManager) newWorker(botKey string) *SlackSocketWorker {
 			m.defaultBotTokenSecretKey,
 			m.channelResolver,
 			m.eventHandler,
-		)
+		).WithManagedSlackWorkspaceReporter(m.managedWorkspaceReporter)
 	}
 	if strings.HasPrefix(botKey, settingsSecretBotKeyPrefix) {
 		bots, err := m.internalRepo.ListAll(context.Background())

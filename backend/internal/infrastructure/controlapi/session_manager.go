@@ -181,6 +181,12 @@ func (m *SessionManager) CompleteSlackIdentity(ctx context.Context, workspaceID,
 	}, nil)
 }
 
+func (m *SessionManager) RegisterManagedSlackWorkspace(ctx context.Context, workspaceID string) error {
+	return m.do(ctx, http.MethodPost, "/internal/slack-worker/managed-workspace", map[string]string{
+		"workspace_id": workspaceID,
+	}, nil)
+}
+
 func (m *SessionManager) ResolveSlackHome(ctx context.Context, workspaceID, memberID string) (slackbot.SlackHomePrincipal, error) {
 	query := url.Values{"workspace_id": {workspaceID}, "member_id": {memberID}}
 	var result struct {

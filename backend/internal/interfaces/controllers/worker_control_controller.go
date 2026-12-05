@@ -3,6 +3,7 @@ package controllers
 import (
 	"context"
 	"crypto/subtle"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +19,7 @@ import (
 	sessionuc "github.com/takutakahashi/agentapi-proxy/internal/usecases/session"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/slackidentity"
 	"github.com/takutakahashi/agentapi-proxy/pkg/executiontoken"
+	"github.com/takutakahashi/agentapi-proxy/pkg/notification"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -40,6 +42,16 @@ type WorkerControlController struct {
 	settings          repositories.SettingsRepository
 	profiles          repositories.SessionProfileRepository
 	sessionTTLDeletes sessionttl.Repository
+	managedSlack      managedSlackWorkspaceRegistrar
+}
+
+type managedSlackWorkspaceRegistrar interface {
+	RegisterManagedSlackWorkspace(context.Context, string) error
+}
+
+func (wc *WorkerControlController) WithManagedSlackWorkspaceRegistrar(registrar managedSlackWorkspaceRegistrar) *WorkerControlController {
+	wc.managedSlack = registrar
+	return wc
 }
 
 func (wc *WorkerControlController) WithSettingsRepository(repo repositories.SettingsRepository) *WorkerControlController {
@@ -78,6 +90,25 @@ func (wc *WorkerControlController) AuthenticateSlack(next echo.HandlerFunc) echo
 		c.Response().Header().Set("Cache-Control", "no-store")
 		return next(c)
 	}
+}
+
+func (wc *WorkerControlController) RegisterManagedSlackWorkspace(c echo.Context) error {
+	if wc.managedSlack == nil {
+		return c.NoContent(http.StatusServiceUnavailable)
+	}
+	var req struct {
+		WorkspaceID string `json:"workspace_id"`
+	}
+	if err := c.Bind(&req); err != nil || !slackIdentifierPattern.MatchString(strings.TrimSpace(req.WorkspaceID)) {
+		return echo.NewHTTPError(http.StatusBadRequest, "valid workspace_id is required")
+	}
+	if err := wc.managedSlack.RegisterManagedSlackWorkspace(c.Request().Context(), strings.TrimSpace(req.WorkspaceID)); err != nil {
+		if errors.Is(err, notification.ErrManagedSlackWorkspaceConflict) {
+			return echo.NewHTTPError(http.StatusConflict, err.Error())
+		}
+		return echo.NewHTTPError(http.StatusServiceUnavailable, "failed to register managed Slack workspace")
+	}
+	return c.NoContent(http.StatusNoContent)
 }
 
 func constantTimeBearer(c echo.Context, expected string) bool {

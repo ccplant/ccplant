@@ -1,13 +1,37 @@
 package slackbot
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 
 	"github.com/slack-go/slack/slackevents"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+type managedWorkspaceReporterStub struct {
+	workspaceID string
+	err         error
+}
+
+func (r *managedWorkspaceReporterStub) RegisterManagedSlackWorkspace(_ context.Context, workspaceID string) error {
+	r.workspaceID = workspaceID
+	return r.err
+}
+
+func TestSocketWorkerReportsAuthenticatedManagedWorkspace(t *testing.T) {
+	reporter := &managedWorkspaceReporterStub{}
+	worker := NewSlackSocketWorkerWithTokens(defaultBotKey, "xapp-test", "xoxb-test", nil, nil).
+		WithManagedSlackWorkspaceReporter(reporter)
+
+	require.NoError(t, worker.reportManagedWorkspace(t.Context(), " T12345 "))
+	require.Equal(t, "T12345", reporter.workspaceID)
+	reporter.err = errors.New("registration failed")
+	require.ErrorContains(t, worker.reportManagedWorkspace(t.Context(), "T12345"), "registration failed")
+	require.Error(t, worker.reportManagedWorkspace(t.Context(), ""))
+}
 
 func TestSocketWorkerAndSimulationShareMentionIngress(t *testing.T) {
 	bot := newDirectSimulationBot("bot-1", "production", "owner")

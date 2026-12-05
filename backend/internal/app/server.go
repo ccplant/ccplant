@@ -724,6 +724,9 @@ func NewServer(cfg *config.Config, verbose bool) *Server {
 	} else {
 		s.notificationSvc = notificationSvc
 		notificationSvc.SetBaseURLResolver(func() string { return runtimeProvider.String("notifications.base_url") })
+		if applicationKVStore != nil {
+			notificationSvc.SetManagedSlackWorkspaceRepository(repositories.NewKVStoreManagedSlackWorkspaceRepository(applicationKVStore, namespace))
+		}
 		log.Printf("Notification service initialized successfully")
 
 		// Notification subscriptions are application data owned by the API role.
