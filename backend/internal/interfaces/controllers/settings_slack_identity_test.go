@@ -51,6 +51,7 @@ func TestSlackIdentityChallengeGetsMemberFromSlackDM(t *testing.T) {
 	require.Nil(t, settings.SlackChallenge())
 	require.Equal(t, "U_FROM_SLACK", settings.SlackIdentity().MemberID)
 	require.Equal(t, "dm_verified", settings.SlackIdentity().Assurance)
+	require.True(t, settings.SlackHomeChannelEnabled())
 
 	_, err = slackidentity.Complete(beginReq.Context(), repo, "T12345", "U_FROM_SLACK", response.Code)
 	require.ErrorIs(t, err, slackidentity.ErrInvalidCode)

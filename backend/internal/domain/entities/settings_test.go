@@ -16,6 +16,15 @@ func TestSettingsValidateSlackIdentityAssurance(t *testing.T) {
 	require.NoError(t, settings.Validate())
 }
 
+func TestVerifiedManagedSlackIdentityAutomaticallyEnablesPersonalSessions(t *testing.T) {
+	settings := NewSettings("owner")
+	settings.SetSlackIdentity(&SlackMemberIdentity{ConnectionID: "managed", WorkspaceID: "T1", MemberID: "U1", Assurance: "dm_verified", VerifiedAt: time.Now()})
+	require.True(t, settings.SlackHomeChannelEnabled())
+
+	settings.SetSlackIdentity(nil)
+	require.False(t, settings.SlackHomeChannelEnabled())
+}
+
 func TestExternalSessionManagerAutomaticAssignmentBackwardCompatibility(t *testing.T) {
 	var legacy ExternalSessionManagerEntry
 	if err := json.Unmarshal([]byte(`{"id":"legacy","default":true}`), &legacy); err != nil {

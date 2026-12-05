@@ -178,7 +178,7 @@ func (h *SlackBotEventHandler) handleSlackIdentityLink(ctx context.Context, payl
 	time.AfterFunc(slackEventDedupTTL, func() { h.processedEvents.Delete(dedupKey) })
 
 	err := h.homeControl.CompleteSlackIdentity(ctx, payload.TeamID, payload.Event.User, payload.EventID, parts[1])
-	message := ":white_check_mark: CCPlantアカウントと連携しました。CCPlantの個人設定からホームチャンネルを有効にできます。"
+	message := ":white_check_mark: CCPlantアカウントと連携しました。このDMから個人セッションを操作できます。"
 	if err != nil {
 		// Keep the response intentionally generic so a Slack user cannot probe
 		// another CCPlant account or learn whether an identity is already linked.

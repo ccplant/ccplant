@@ -619,7 +619,7 @@ scenarios:
     timeout: 2m
   - id: frontend.settings.home-channel-link
     category: settings
-    description: ホームチャンネル連携でmember ID入力を求めず、発行コードをSlack DMへ送るUIを検証する
+    description: Slack連携でmember ID入力を求めず、発行コードをSlack DMへ送るUIを検証する
     kind: playwright
     tag: "@settings-home-channel"
     timeout: 2m

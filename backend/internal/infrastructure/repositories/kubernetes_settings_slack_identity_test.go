@@ -23,6 +23,7 @@ func TestSlackChallengeConsumeIsSingleUse(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, stored.SlackChallenge())
 	require.Equal(t, "dm_verified", stored.SlackIdentity().Assurance)
+	require.True(t, stored.SlackHomeChannelEnabled())
 }
 
 func TestVerifiedSlackIdentityHasOneGlobalOwner(t *testing.T) {

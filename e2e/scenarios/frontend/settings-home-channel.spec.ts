@@ -1,8 +1,9 @@
 import { expect, test } from '@playwright/test'
 
-test('Slack home linking obtains the member from DM instead of browser input @settings-home-channel', async ({ page }, testInfo) => {
+test('Slack linking obtains the member from DM and enables personal sessions without another toggle @settings-home-channel', async ({ page }, testInfo) => {
   const principalID = 'home-channel-ui-e2e'
   let challengeBody: unknown
+  let linked = false
 
   const frontendOrigin = new URL(String(testInfo.project.use.baseURL)).origin
   await page.context().addCookies([{ name: 'agentapi_token', value: 'home-channel-ui-e2e-fixture', url: frontendOrigin }])
@@ -19,7 +20,11 @@ test('Slack home linking obtains the member from DM instead of browser input @se
       return
     }
     if (path.endsWith(`/settings/${principalID}`)) {
-      await route.fulfill({ json: { name: principalID, slack_home_channel_enabled: false } })
+      await route.fulfill({
+        json: linked
+          ? { name: principalID, slack_home_channel_enabled: true, slack_identity: { connection_id: 'managed', workspace_id: 'T_MANAGED', member_id: 'U_FROM_SLACK', assurance: 'dm_verified' } }
+          : { name: principalID, slack_home_channel_enabled: false },
+      })
       return
     }
     if (path.endsWith(`/credentials/${principalID}`)) {
@@ -30,7 +35,7 @@ test('Slack home linking obtains the member from DM instead of browser input @se
   })
 
   await page.goto('/settings/personal/home-channel')
-  await expect(page.getByRole('heading', { name: 'ホームチャンネル' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Slack連携' })).toBeVisible()
   await expect(page.getByText('User IDを入力する必要はありません。')).toBeVisible()
   await expect(page.locator('input[type="text"]')).toHaveCount(0)
 
@@ -38,4 +43,10 @@ test('Slack home linking obtains the member from DM instead of browser input @se
   await expect.poll(() => challengeBody).toEqual({})
   await expect(page.getByText('link ABCD-EFGH-IJKL-MNOP')).toBeVisible()
   await expect(page.getByText(/Workspace: T_MANAGED/)).toBeVisible()
+
+  linked = true
+  await expect(page.getByText('本人確認済み')).toBeVisible({ timeout: 5_000 })
+  await expect(page.getByText(/botへのDM直下の投稿で個人セッションを作り/)).toBeVisible()
+  await expect(page.getByText('個人セッションの操作を許可')).toHaveCount(0)
+  await expect(page.locator('input[type="checkbox"]')).toHaveCount(0)
 })

@@ -444,10 +444,10 @@ func (s *Settings) SetSlackUserID(id string) {
 func (s *Settings) SlackIdentity() *SlackMemberIdentity { return s.slackIdentity }
 func (s *Settings) SetSlackIdentity(identity *SlackMemberIdentity) {
 	s.slackIdentity = identity
-	if identity == nil {
-		// A home channel never survives unlinking the identity that authorizes it.
-		s.slackHomeChannelEnabled = false
-	}
+	// Completing the managed Slack DM challenge is the opt-in for personal
+	// session control. This also migrates existing verified identities when
+	// their persisted settings are read. Unlinking remains the way to revoke it.
+	s.slackHomeChannelEnabled = identity != nil && identity.ConnectionID == "managed" && identity.Assurance == "dm_verified"
 	s.updatedAt = time.Now()
 }
 func (s *Settings) SlackChallenge() *SlackIdentityChallenge { return s.slackChallenge }

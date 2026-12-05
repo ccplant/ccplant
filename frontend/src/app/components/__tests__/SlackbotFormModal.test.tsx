@@ -35,7 +35,7 @@ describe('SlackbotFormModal personal features', () => {
     const checkbox = screen.getByRole('checkbox', { name: /個人用Bot機能を利用する/ })
     fireEvent.click(checkbox)
 
-    const link = await screen.findByRole('link', { name: 'ホームチャンネル' })
+    const link = await screen.findByRole('link', { name: 'Slack連携' })
     expect(link).toHaveAttribute('href', '/settings/personal/home-channel')
     expect(screen.queryByText('本人確認するSlack User ID')).not.toBeInTheDocument()
     expect(screen.queryByLabelText('Slack verification code')).not.toBeInTheDocument()
