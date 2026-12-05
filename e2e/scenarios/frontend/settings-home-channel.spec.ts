@@ -35,7 +35,7 @@ test('Slack linking obtains the member from DM and enables personal sessions wit
   })
 
   await page.goto('/settings/personal/home-channel')
-  await expect(page.getByRole('heading', { name: 'Slack連携' })).toBeVisible()
+  await expect(page.locator('section').getByRole('heading', { name: 'Slack連携' })).toBeVisible()
   await expect(page.getByText('User IDを入力する必要はありません。')).toBeVisible()
   await expect(page.locator('input[type="text"]')).toHaveCount(0)
 
