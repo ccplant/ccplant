@@ -310,7 +310,7 @@ scenarios:
       agent_type: codex-acp
   - id: api.session.native-state-machine
     category: session
-    description: Native manager の終了中に再起動し、プロセス、保存状態、proxy route が消失することを確認する
+    description: Native manager の session log 経路を確認し、終了中に再起動してプロセス、保存状態、proxy route が消失することを確認する
     kind: go-test
     package: ./scenarios/api
     test: TestNativeSessionStateMachine

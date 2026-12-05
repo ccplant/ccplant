@@ -1402,7 +1402,7 @@ func (c *SessionPoolController) heartbeatManager(ctx echo.Context) error {
 			return sessionRunnerStoreError(err)
 		}
 	}
-	orphanedSessionIDs, err := c.orphanedManagerSessionIDsWithRoutes(requestCtx, manager.ID, heartbeat.SessionStatuses, managerRoutes)
+	orphanedSessionIDs, err := c.orphanedManagerSessionIDsWithRoutes(requestCtx, manager.ID, heartbeat.SessionStatuses, managerRoutes, managerAllocations)
 	if err != nil {
 		return sessionRunnerStoreError(err)
 	}
@@ -1534,17 +1534,17 @@ func (c *SessionPoolController) recordManagerHeartbeat(ctx context.Context, mana
 // cleanup through its normal idempotent DeleteSession path. If routes cannot be
 // read, HeartbeatManager fails instead of risking deletion from an incomplete
 // authoritative snapshot.
-func (c *SessionPoolController) orphanedManagerSessionIDsWithRoutes(ctx context.Context, managerID string, statuses map[string]string, routes []*portrepos.SessionRoute) ([]string, error) {
+func (c *SessionPoolController) orphanedManagerSessionIDsWithRoutes(ctx context.Context, managerID string, statuses map[string]string, routes []*portrepos.SessionRoute, allocations []*core.Allocation) ([]string, error) {
 	return telemetry.LoggedOperation(ctx, "session_pool.heartbeat.find_orphaned_sessions", func(context.Context) ([]string, error) {
 		if c.routes == nil || len(statuses) == 0 {
 			return []string{}, nil
 		}
-		return findOrphanedManagerSessionIDsInRoutes(managerID, statuses, routes), nil
+		return findOrphanedManagerSessionIDsInRoutes(managerID, statuses, routes, allocations), nil
 	}, telemetry.String("session_manager.id", managerID), telemetry.Int64("session_manager.reported_session_count", int64(len(statuses))))
 }
 
-func findOrphanedManagerSessionIDsInRoutes(managerID string, statuses map[string]string, routes []*portrepos.SessionRoute) []string {
-	known := make(map[string]bool, len(routes)*2)
+func findOrphanedManagerSessionIDsInRoutes(managerID string, statuses map[string]string, routes []*portrepos.SessionRoute, allocations []*core.Allocation) []string {
+	known := make(map[string]bool, len(routes)*2+len(allocations))
 	for _, route := range routes {
 		if route == nil {
 			continue
@@ -1554,6 +1554,19 @@ func findOrphanedManagerSessionIDsInRoutes(managerID string, statuses map[string
 		known[route.SessionID] = true
 		if route.ManagerID == managerID && route.RemoteSessionID != "" {
 			known[route.RemoteSessionID] = true
+		}
+	}
+	// A native manager publishes the local process before acknowledging the
+	// allocation. A heartbeat in that narrow window sees no RemoteSessionID on
+	// the route yet. Preserve the leased runner (and later active states) so the
+	// heartbeat cannot delete the process that the ACK is about to attach.
+	for _, allocation := range allocations {
+		if allocation == nil || allocation.ManagerID != managerID || allocation.RunnerID == "" {
+			continue
+		}
+		switch allocation.Status {
+		case core.AllocationLeased, core.AllocationClaimed, core.AllocationRunning:
+			known[allocation.RunnerID] = true
 		}
 	}
 	orphaned := make([]string, 0)

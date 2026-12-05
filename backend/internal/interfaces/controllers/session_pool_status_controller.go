@@ -1,6 +1,7 @@
 package controllers
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -160,15 +161,56 @@ func canManagePoolFromBindings(user *entities.User, pool string, bindings []*cor
 }
 
 func (c *SessionPoolController) GetManagerLogs(ctx echo.Context) error {
-	user := auth.GetUserFromContext(ctx)
-	if user == nil || !user.IsAdmin() {
-		return echo.NewHTTPError(http.StatusNotFound, "session manager not found")
-	}
 	managerID := ctx.Param("id")
 	if err := c.requireManageableManager(ctx, managerID); err != nil {
 		return err
 	}
-	return c.proxyManagerLogs(ctx, managerID, "", "")
+	return c.proxyManagerLogs(ctx, managerID, "", strings.TrimSpace(ctx.QueryParam("session_id")))
+}
+
+func (c *SessionPoolController) RestartManager(ctx echo.Context) error {
+	return c.proxyManagerOperation(ctx, ctx.Param("id"), "/internal/esm-management/restart", []byte("{}"))
+}
+
+func (c *SessionPoolController) UpgradeManager(ctx echo.Context) error {
+	var request struct {
+		Version string `json:"version"`
+	}
+	if err := ctx.Bind(&request); err != nil || strings.TrimSpace(request.Version) == "" {
+		return echo.NewHTTPError(http.StatusBadRequest, "version is required")
+	}
+	body, err := json.Marshal(map[string]string{"version": strings.TrimSpace(request.Version)})
+	if err != nil {
+		return echo.NewHTTPError(http.StatusInternalServerError, "failed to encode upgrade request").SetInternal(err)
+	}
+	return c.proxyManagerOperation(ctx, ctx.Param("id"), "/internal/esm-management/upgrade", body)
+}
+
+func (c *SessionPoolController) proxyManagerOperation(ctx echo.Context, managerID, path string, body []byte) error {
+	if err := c.requireManageableManager(ctx, managerID); err != nil {
+		return err
+	}
+	if c.managerTunnel == nil || !c.managerTunnel.IsConnected(ctx.Request().Context(), managerID) {
+		return echo.NewHTTPError(http.StatusServiceUnavailable, "session manager control channel is offline")
+	}
+	req, err := http.NewRequestWithContext(ctx.Request().Context(), http.MethodPost, "http://manager"+path, bytes.NewReader(body))
+	if err != nil {
+		return echo.NewHTTPError(http.StatusInternalServerError, "failed to create session manager operation").SetInternal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.managerTunnel.Do(ctx.Request().Context(), managerID, "", "", req)
+	if err != nil {
+		return echo.NewHTTPError(http.StatusBadGateway, "session manager operation failed").SetInternal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	for key, values := range resp.Header {
+		for _, value := range values {
+			ctx.Response().Header().Add(key, value)
+		}
+	}
+	ctx.Response().WriteHeader(resp.StatusCode)
+	_, err = io.Copy(ctx.Response(), resp.Body)
+	return err
 }
 
 func (c *SessionPoolController) GetRunnerLogs(ctx echo.Context) error {
