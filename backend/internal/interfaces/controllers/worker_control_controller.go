@@ -49,6 +49,12 @@ type WorkerControlController struct {
 	sessionTTLDeletes sessionttl.Repository
 	managedSlack      managedSlackWorkspaceRegistrar
 	esmControlTunnel  ESMControlTunnel
+	deliveries        repositories.DeliveryRepository
+}
+
+func (wc *WorkerControlController) WithDeliveryRepository(repo repositories.DeliveryRepository) *WorkerControlController {
+	wc.deliveries = repo
+	return wc
 }
 
 func (wc *WorkerControlController) WithESMControlTunnel(tunnel ESMControlTunnel) *WorkerControlController {

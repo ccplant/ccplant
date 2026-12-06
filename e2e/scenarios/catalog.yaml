@@ -580,7 +580,7 @@ scenarios:
       slack_workspace_id: T-E2E
   - id: api.integration.slack-session-attach
     category: integration
-    description: 個人Slack identityが所有する実sessionをthreadへattachし、bot ID未確定のdefault workerがexact attachmentから保存済みbotを安全に解決してremote sessionを停止後に投稿できることを検証する
+    description: 個人Slack identityの実sessionをthreadへattachし、exact assignmentのagent deliveryがAPI outboxへ永続化されてpreview workerにclaim・配送・completeされることを検証する
     kind: go-test
     package: ./scenarios/api
     test: TestSlackSessionAttach

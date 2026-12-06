@@ -340,6 +340,94 @@ func (m *SessionManager) StopAgent(ctx context.Context, id string) error {
 	}
 	return m.do(ctx, http.MethodPost, m.controlPath+"/sessions/"+url.PathEscape(id)+"/stop", body, nil)
 }
+
+func deliveryAssignmentBody(assignment slackbot.RelayAssignment) map[string]any {
+	return map[string]any{
+		"slackbot_id": assignment.BotID, "channel": assignment.Channel, "thread_ts": assignment.ThreadTS,
+		"workspace_id": assignment.WorkspaceID, "member_id": assignment.MemberID,
+	}
+}
+
+func (m *SessionManager) EnqueueAgentDelivery(ctx context.Context, assignment slackbot.RelayAssignment, message, idempotencyKey string) (string, error) {
+	body := deliveryAssignmentBody(assignment)
+	body["message"], body["idempotency_key"], body["stop_first"] = message, idempotencyKey, true
+	var delivery entities.Delivery
+	err := m.do(ctx, http.MethodPost, "/internal/slack-worker/sessions/"+url.PathEscape(assignment.SessionID)+"/deliveries/agent", body, &delivery)
+	return delivery.ID, err
+}
+
+func (m *SessionManager) EnqueueSlackDelivery(ctx context.Context, assignment slackbot.RelayAssignment, cursor, message, idempotencyKey string) (string, error) {
+	body := deliveryAssignmentBody(assignment)
+	body["message"], body["cursor"], body["idempotency_key"] = message, cursor, idempotencyKey
+	var delivery entities.Delivery
+	err := m.do(ctx, http.MethodPost, "/internal/slack-worker/sessions/"+url.PathEscape(assignment.SessionID)+"/deliveries/slack", body, &delivery)
+	return delivery.ID, err
+}
+
+func (m *SessionManager) WaitDelivery(ctx context.Context, id string) error {
+	ticker := time.NewTicker(250 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		var delivery entities.Delivery
+		if err := m.do(ctx, http.MethodGet, "/internal/slack-worker/deliveries/"+url.PathEscape(id), nil, &delivery); err != nil {
+			return err
+		}
+		switch delivery.Status {
+		case entities.OutboxDeliveryDelivered:
+			return nil
+		case entities.OutboxDeliveryFailed:
+			return fmt.Errorf("delivery failed: %s", delivery.LastError)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
+	}
+}
+
+func (m *SessionManager) ClaimDelivery(ctx context.Context, owner string) (*entities.Delivery, error) {
+	var delivery entities.Delivery
+	err := m.do(ctx, http.MethodPost, "/internal/slack-worker/deliveries/claim", map[string]any{
+		"owner": owner, "destinations": []entities.DeliveryDestination{entities.DeliveryDestinationAgent, entities.DeliveryDestinationSlack},
+	}, &delivery)
+	if err != nil {
+		return nil, err
+	}
+	if delivery.ID == "" {
+		return nil, nil
+	}
+	return &delivery, nil
+}
+
+func (m *SessionManager) CompleteDelivery(ctx context.Context, delivery *entities.Delivery, owner string) error {
+	return m.do(ctx, http.MethodPost, "/internal/slack-worker/deliveries/"+url.PathEscape(delivery.ID)+"/complete",
+		map[string]any{"owner": owner, "generation": delivery.LeaseGeneration}, nil)
+}
+
+func (m *SessionManager) RetryDelivery(ctx context.Context, delivery *entities.Delivery, owner, message string, delay time.Duration) error {
+	return m.do(ctx, http.MethodPost, "/internal/slack-worker/deliveries/"+url.PathEscape(delivery.ID)+"/retry",
+		map[string]any{"owner": owner, "generation": delivery.LeaseGeneration, "error": message, "delay_ms": delay.Milliseconds()}, nil)
+}
+
+func (m *SessionManager) FailDelivery(ctx context.Context, delivery *entities.Delivery, owner, message string) error {
+	return m.do(ctx, http.MethodPost, "/internal/slack-worker/deliveries/"+url.PathEscape(delivery.ID)+"/fail",
+		map[string]any{"owner": owner, "generation": delivery.LeaseGeneration, "error": message}, nil)
+}
+
+func (m *SessionManager) ExecuteAgentDelivery(ctx context.Context, payload entities.AgentDeliveryPayload) error {
+	assignment := map[string]string{}
+	for key, value := range payload.Assignment {
+		assignment[key] = value
+	}
+	if payload.StopFirst {
+		if err := m.do(ctx, http.MethodPost, "/internal/slack-worker/sessions/"+url.PathEscape(payload.SessionID)+"/stop", assignment, nil); err != nil {
+			return err
+		}
+	}
+	assignment["message"] = payload.Message
+	return m.do(ctx, http.MethodPost, "/internal/slack-worker/sessions/"+url.PathEscape(payload.SessionID)+"/messages", assignment, nil)
+}
 func (m *SessionManager) GetMessages(context.Context, string) ([]portrepos.Message, error) {
 	return nil, fmt.Errorf("messages are not supported by worker control API")
 }

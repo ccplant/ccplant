@@ -23,6 +23,7 @@ type WorkerRelay struct {
 	baseURL, token string
 	client         *http.Client
 	poster         SlackEventClient
+	outbox         DeliveryOutbox
 	mu             sync.Mutex
 	running        map[string]relayRun
 }
@@ -39,6 +40,11 @@ type relayEvent struct {
 
 func NewWorkerRelay(baseURL, token string, poster SlackEventClient) *WorkerRelay {
 	return &WorkerRelay{baseURL: strings.TrimRight(baseURL, "/"), token: token, client: &http.Client{}, poster: poster, running: make(map[string]relayRun)}
+}
+
+func (r *WorkerRelay) WithDeliveryOutbox(outbox DeliveryOutbox) *WorkerRelay {
+	r.outbox = outbox
+	return r
 }
 
 func (r *WorkerRelay) Ensure(parent context.Context, assignment RelayAssignment, botToken string) {
@@ -119,7 +125,16 @@ func (r *WorkerRelay) streamOnce(ctx context.Context, assignment RelayAssignment
 		if strings.TrimSpace(text) == "" {
 			return nil
 		}
-		if err := r.poster.PostMessage(ctx, assignment.Channel, assignment.ThreadTS, text, botToken); err != nil {
+		if r.outbox != nil && pendingLastID != "" {
+			deliveryID, err := r.outbox.EnqueueSlackDelivery(ctx, assignment, pendingLastID, text, assignment.SessionID+":"+pendingLastID)
+			if err == nil {
+				err = r.outbox.WaitDelivery(ctx, deliveryID)
+			}
+			if err != nil {
+				pending.WriteString(text)
+				return err
+			}
+		} else if err := r.poster.PostMessage(ctx, assignment.Channel, assignment.ThreadTS, text, botToken); err != nil {
 			pending.WriteString(text)
 			return err
 		}

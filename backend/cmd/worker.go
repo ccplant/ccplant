@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -78,8 +79,9 @@ func runWorkers(_ *cobra.Command, _ []string) error {
 	}
 	leaseClient := remote
 	var slackManager *slackbot.SlackSocketManager
+	var deliveryWorker *slackbot.DeliveryWorker
 	if cfg.Worker.SlackAPIToken != "" {
-		slackManager, err = newIntegratedSlackManager(cfg, runtimeNamespace)
+		slackManager, deliveryWorker, err = newIntegratedSlackManager(cfg, runtimeNamespace)
 		if err != nil {
 			return err
 		}
@@ -97,6 +99,13 @@ func runWorkers(_ *cobra.Command, _ []string) error {
 		go func() {
 			defer workers.Done()
 			slackManager.Run(ctx)
+		}()
+	}
+	if deliveryWorker != nil {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			deliveryWorker.Run(ctx)
 		}()
 	}
 	if cfg.ScheduleWorker.Enabled {
@@ -129,9 +138,9 @@ func runWorkers(_ *cobra.Command, _ []string) error {
 	return runErr
 }
 
-func newIntegratedSlackManager(cfg *config.Config, runtimeNamespace string) (*slackbot.SlackSocketManager, error) {
+func newIntegratedSlackManager(cfg *config.Config, runtimeNamespace string) (*slackbot.SlackSocketManager, *slackbot.DeliveryWorker, error) {
 	if err := configureWorkerSlackCredential(cfg); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	slackRemote := controlapi.NewSessionManager(cfg.Worker.ControlAPIURL, cfg.Worker.SlackAPIToken).
 		WithControlPath("/internal/slack-worker").
@@ -141,9 +150,10 @@ func newIntegratedSlackManager(cfg *config.Config, runtimeNamespace string) (*sl
 	startupCtx, startupCancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer startupCancel()
 	if _, err := slackRepo.ListAll(startupCtx); err != nil {
-		return nil, fmt.Errorf("Slack worker API startup check failed: %w", err)
+		return nil, nil, fmt.Errorf("Slack worker API startup check failed: %w", err)
 	}
-	return newRemoteSlackSocketManager(cfg, runtimeNamespace, slackRemote, slackRepo, slackRemote), nil
+	manager, worker := newRemoteSlackSocketManager(cfg, runtimeNamespace, slackRemote, slackRepo, slackRemote)
+	return manager, worker, nil
 }
 
 func monitorWorkerControlAPI(ctx context.Context, repo *controlapi.SlackBotRepository, interval time.Duration, maxTransientFailures int) <-chan error {
@@ -199,12 +209,13 @@ func configureWorkerSlackCredential(cfg *config.Config) error {
 	return nil
 }
 
-func newRemoteSlackSocketManager(cfg *config.Config, runtimeNamespace string, remote *controlapi.SessionManager, repo *controlapi.SlackBotRepository, leaseClient schedule.LeaseClient) *slackbot.SlackSocketManager {
+func newRemoteSlackSocketManager(cfg *config.Config, runtimeNamespace string, remote *controlapi.SessionManager, repo *controlapi.SlackBotRepository, leaseClient schedule.LeaseClient) (*slackbot.SlackSocketManager, *slackbot.DeliveryWorker) {
 	resolver := slackbot.NewSlackChannelResolver(fake.NewSimpleClientset(), "worker").WithoutPersistentCache()
 	eventClient := &workerSlackEventClient{SlackChannelResolver: resolver, repo: repo, defaultAppToken: cfg.Slack.AppToken, defaultBotToken: cfg.Slack.BotToken}
 	handler := slackbot.NewSlackBotEventHandler(repo, remote, cfg.KubernetesSession.SlackBotTokenSecretName, cfg.KubernetesSession.SlackBotTokenSecretKey, eventClient, cfg.Webhook.BaseURL, cfg.Slack.DryRun, nil)
 	handler.WithSlackHomeControl(remote)
-	handler.WithSessionRelay(slackbot.NewWorkerRelay(cfg.Worker.ControlAPIURL, cfg.Worker.SlackAPIToken, eventClient))
+	handler.WithDeliveryOutbox(remote)
+	handler.WithSessionRelay(slackbot.NewWorkerRelay(cfg.Worker.ControlAPIURL, cfg.Worker.SlackAPIToken, eventClient).WithDeliveryOutbox(remote))
 	appSecret := cfg.Slack.AppTokenSecretName
 	if appSecret == "" {
 		appSecret = cfg.KubernetesSession.SlackBotTokenSecretName
@@ -214,13 +225,27 @@ func newRemoteSlackSocketManager(cfg *config.Config, runtimeNamespace string, re
 		appKey = "app-token"
 	}
 	election := workerElection(cfg.ScheduleWorker.LeaseDuration, cfg.ScheduleWorker.RenewDeadline, cfg.ScheduleWorker.RetryPeriod, "", runtimeNamespace)
-	return slackbot.NewSlackSocketManager(fake.NewSimpleClientset(), runtimeNamespace, repo, handler, resolver, slackbot.SlackSocketManagerConfig{DefaultAppToken: cfg.Slack.AppToken, DefaultBotToken: cfg.Slack.BotToken, DefaultAppTokenSecretName: appSecret, DefaultAppTokenSecretKey: appKey, DefaultBotTokenSecretName: cfg.KubernetesSession.SlackBotTokenSecretName, DefaultBotTokenSecretKey: cfg.KubernetesSession.SlackBotTokenSecretKey, LeaderElectionConfig: election, LeaderElectionClient: leaseClient, ManagedWorkspaceReporter: remote})
+	manager := slackbot.NewSlackSocketManager(fake.NewSimpleClientset(), runtimeNamespace, repo, handler, resolver, slackbot.SlackSocketManagerConfig{DefaultAppToken: cfg.Slack.AppToken, DefaultBotToken: cfg.Slack.BotToken, DefaultAppTokenSecretName: appSecret, DefaultAppTokenSecretKey: appKey, DefaultBotTokenSecretName: cfg.KubernetesSession.SlackBotTokenSecretName, DefaultBotTokenSecretKey: cfg.KubernetesSession.SlackBotTokenSecretKey, LeaderElectionConfig: election, LeaderElectionClient: leaseClient, ManagedWorkspaceReporter: remote})
+	hostname, _ := os.Hostname()
+	owner := fmt.Sprintf("%s-%d", hostname, os.Getpid())
+	return manager, slackbot.NewDeliveryWorker(remote, eventClient, owner)
 }
 
 type workerSlackEventClient struct {
 	*slackbot.SlackChannelResolver
 	repo                             *controlapi.SlackBotRepository
 	defaultAppToken, defaultBotToken string
+}
+
+func (c *workerSlackEventClient) DeliveryBotToken(ctx context.Context, botID string) (string, error) {
+	if botID == "default" || strings.HasPrefix(botID, "slack-home:") {
+		if c.defaultBotToken == "" {
+			return "", fmt.Errorf("default Slack credential is unavailable")
+		}
+		return c.defaultBotToken, nil
+	}
+	_, token, err := c.repo.Credentials(ctx, botID)
+	return token, err
 }
 
 func (c *workerSlackEventClient) GetBotToken(ctx context.Context, secretName, secretKey string) (string, error) {

@@ -50,6 +50,35 @@ check rewind-cursor CursorNeverRegresses
 check stale-ack AcksRequireCurrentCapability
 check terminal-early TerminalAfterAllEvents
 
+cp "$root/verification/slack_worker_delivery/DeliveryOutbox.tla" "$scratch/"
+
+check_outbox() {
+  local mutation=$1 expected=${2:-} result=0
+  cat > DeliveryOutbox.cfg <<CFG
+CONSTANT Broken = "$mutation"
+SPECIFICATION Spec
+INVARIANTS TypeOK OneRecordPerIdempotencyKey LeaseHasCurrentOwner EffectsRequireCurrentLease DeliveredAfterEffect CompletionUsesCurrentGeneration
+CFG
+  mise x java@temurin-21 -- java -XX:+UseParallelGC -XX:ActiveProcessorCount=2 -Xmx768m \
+    -cp "$jar" tlc2.TLC -workers 1 -deadlock DeliveryOutbox > result.log 2>&1 || result=$?
+  if [[ -z "$expected" ]]; then
+    cat result.log
+    [[ "$result" == 0 ]]
+  elif [[ "$result" != 0 ]] && rg -Fq "Invariant $expected is violated" result.log; then
+    printf 'outbox %s rejected by %s\n' "$mutation" "$expected"
+  else
+    cat result.log
+    return 1
+  fi
+}
+
+check_outbox none
+check_outbox duplicate-enqueue OneRecordPerIdempotencyKey
+check_outbox lease-without-owner LeaseHasCurrentOwner
+check_outbox effect-before-claim EffectsRequireCurrentLease
+check_outbox ack-before-effect DeliveredAfterEffect
+check_outbox stale-complete CompletionUsesCurrentGeneration
+
 cp "$root/verification/slack_worker_delivery/SlackSessionAttachment.tla" "$scratch/"
 
 check_attachment() {

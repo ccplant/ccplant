@@ -38,8 +38,9 @@ func TestIntegratedSlackManagerUsesRestrictedAPIAndCredential(t *testing.T) {
 		SlackAPIToken: slackToken,
 	}}
 
-	manager, err := newIntegratedSlackManager(cfg, "default")
+	manager, worker, err := newIntegratedSlackManager(cfg, "default")
 
 	require.NoError(t, err)
 	require.NotNil(t, manager)
+	require.NotNil(t, worker)
 }

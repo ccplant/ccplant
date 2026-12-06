@@ -165,14 +165,40 @@ func TestSlackSessionAttach(t *testing.T) {
 	}
 
 	messagePath := "/internal/slack-worker/sessions/" + url.PathEscape(started.SessionID) + "/messages"
-	stopPath := "/internal/slack-worker/sessions/" + url.PathEscape(started.SessionID) + "/stop"
-	requestSlackWorker(t, c, workerToken, http.MethodPost, stopPath, assignment, nil, http.StatusNoContent)
 	wrong := mapsClone(assignment)
 	wrong["channel"] = "C-WRONG"
 	wrong["message"] = "must be rejected"
 	requestSlackWorker(t, c, workerToken, http.MethodPost, messagePath, wrong, nil, http.StatusForbidden)
-	assignment["message"] = "Slack attach E2E follow-up"
-	requestSlackWorker(t, c, workerToken, http.MethodPost, messagePath, assignment, nil, http.StatusNoContent)
+	outbox := map[string]any{
+		"idempotency_key": "e2e-" + tag, "message": "Slack attach E2E follow-up", "stop_first": true,
+	}
+	for key, value := range assignment {
+		outbox[key] = value
+	}
+	var queued struct {
+		ID     string `json:"id"`
+		Status string `json:"status"`
+	}
+	enqueuePath := "/internal/slack-worker/sessions/" + url.PathEscape(started.SessionID) + "/deliveries/agent"
+	requestSlackWorker(t, c, workerToken, http.MethodPost, enqueuePath, outbox, &queued, http.StatusAccepted)
+	if queued.ID == "" || queued.Status != "pending" {
+		t.Fatalf("agent delivery was not persisted as pending: %+v", queued)
+	}
+	deadline := time.Now().Add(2 * time.Minute)
+	for {
+		var delivery struct {
+			Status    string `json:"status"`
+			LastError string `json:"last_error"`
+		}
+		requestSlackWorker(t, c, workerToken, http.MethodGet, "/internal/slack-worker/deliveries/"+url.PathEscape(queued.ID), nil, &delivery, http.StatusOK)
+		if delivery.Status == "delivered" {
+			break
+		}
+		if delivery.Status == "failed" || time.Now().After(deadline) {
+			t.Fatalf("agent delivery did not complete: status=%s error=%s", delivery.Status, delivery.LastError)
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
 }
 
 func mapsClone(input map[string]string) map[string]string {

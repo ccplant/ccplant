@@ -40,6 +40,7 @@ type SlackBotEventHandler struct {
 	launcher        *sessionuc.LaunchUseCase
 	channelResolver SlackEventClient
 	relay           SessionRelay
+	deliveryOutbox  DeliveryOutbox
 	settingsRepo    repositories.SettingsRepository
 	homeControl     SlackHomeControl
 	// Default SlackBot configuration (from server startup config)
@@ -82,8 +83,21 @@ type SessionRelay interface {
 	Ensure(context.Context, RelayAssignment, string)
 }
 
+// DeliveryOutbox persists both directions before a worker performs an external
+// side effect. Enqueue methods are idempotent for their key.
+type DeliveryOutbox interface {
+	EnqueueAgentDelivery(context.Context, RelayAssignment, string, string) (string, error)
+	EnqueueSlackDelivery(context.Context, RelayAssignment, string, string, string) (string, error)
+	WaitDelivery(context.Context, string) error
+}
+
 func (h *SlackBotEventHandler) WithSessionRelay(relay SessionRelay) *SlackBotEventHandler {
 	h.relay = relay
+	return h
+}
+
+func (h *SlackBotEventHandler) WithDeliveryOutbox(outbox DeliveryOutbox) *SlackBotEventHandler {
+	h.deliveryOutbox = outbox
 	return h
 }
 
@@ -676,6 +690,21 @@ func (h *SlackBotEventHandler) processEvent(ctx context.Context, botID string, p
 		h.setOutcome(simulationDecisionCreateOrReuse)
 		h.runDeferred(func() {
 			bgCtx := context.WithoutCancel(ctx)
+			assignment := RelayAssignment{SessionID: session.ID(), BotID: botID, Channel: channel, ThreadTS: threadKey, WorkspaceID: payload.TeamID, MemberID: event.User}
+			if h.deliveryOutbox != nil {
+				if _, err := h.deliveryOutbox.EnqueueAgentDelivery(bgCtx, assignment, reuseMessage, eventKey); err != nil {
+					log.Printf("[SLACKBOT] Failed to enqueue attached follow-up for session %s: %v", session.ID(), err)
+					h.processedEvents.Delete(eventKey)
+					return
+				}
+				if h.relay != nil {
+					if botToken, tokenErr := h.getBotToken(bgCtx, bot); tokenErr == nil {
+						h.relay.Ensure(bgCtx, assignment, botToken)
+					}
+				}
+				log.Printf("[SLACKBOT] Enqueued attached follow-up for session %s", session.ID())
+				return
+			}
 			if err := h.sessionManager.StopAgent(bgCtx, session.ID()); err != nil {
 				log.Printf("[SLACKBOT] Failed to stop attached session %s before follow-up: %v", session.ID(), err)
 				h.processedEvents.Delete(eventKey)
@@ -688,7 +717,7 @@ func (h *SlackBotEventHandler) processEvent(ctx context.Context, botID string, p
 			}
 			if h.relay != nil {
 				if botToken, tokenErr := h.getBotToken(bgCtx, bot); tokenErr == nil {
-					h.relay.Ensure(bgCtx, RelayAssignment{SessionID: session.ID(), BotID: botID, Channel: channel, ThreadTS: threadKey, WorkspaceID: payload.TeamID, MemberID: event.User}, botToken)
+					h.relay.Ensure(bgCtx, assignment, botToken)
 				}
 			}
 			log.Printf("[SLACKBOT] Routed unmentioned follow-up to attached session %s", session.ID())

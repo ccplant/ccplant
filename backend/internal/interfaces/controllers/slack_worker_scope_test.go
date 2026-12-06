@@ -8,12 +8,15 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/labstack/echo/v4"
 	"github.com/stretchr/testify/require"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	infras "github.com/takutakahashi/agentapi-proxy/internal/infrastructure/kvstore"
+	infrapos "github.com/takutakahashi/agentapi-proxy/internal/infrastructure/repositories"
 	"github.com/takutakahashi/agentapi-proxy/internal/interfaces/controllers"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 )
@@ -410,4 +413,39 @@ func TestSlackWorkerStopUsesDirectRuntimeTunnel(t *testing.T) {
 	require.Equal(t, "session-1", tunnel.sessionID)
 	require.Equal(t, "remote-1", tunnel.remoteID)
 	require.Equal(t, "/stop", tunnel.path)
+}
+
+func TestSlackWorkerAgentDeliveryIsPersistedBeforeDispatch(t *testing.T) {
+	store, err := infras.NewLibSQLStore(context.Background(), "file://"+filepath.Join(t.TempDir(), "deliveries.db"), "")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, store.Close()) })
+	deliveries := infrapos.NewDeliveryRepository(store, "test")
+	bot := entities.NewSlackBot("bot-1", "bot", "owner")
+	bot.SetAllowedUserIDs([]string{"U1"})
+	routes := &cleanupRouteRepository{route: &portrepos.SessionRoute{
+		SessionID: "session-1", UserID: "owner", Scope: string(entities.ScopeUser), Status: entities.SessionStatusActive,
+		Tags: map[string]string{
+			"slackbot_id": "bot-1", "slack_channel": "C1", "slack_thread_ts": "1.2",
+			"slack_workspace_id": "T1", "slack_member_id": "U1", "slack_delivery_transport": "worker-rpc-v1",
+		},
+	}}
+	controller := controllers.NewWorkerControlController(&fakeSessionManager{}, "generic", "", nil, routes).
+		WithSlackWorkerToken("slack-token").
+		WithSlackBots(&scopedSlackBotRepo{bot: bot}, nil).
+		WithDeliveryRepository(deliveries)
+	rec := invokeSlackController(t, controller, http.MethodPost, "/internal/slack-worker/sessions/session-1/deliveries/agent",
+		`{"idempotency_key":"event-1","message":"follow up","stop_first":true,"slackbot_id":"bot-1","channel":"C1","thread_ts":"1.2","workspace_id":"T1","member_id":"U1"}`,
+		controller.SlackEnqueueAgentDelivery, "session-1")
+	require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+	var response entities.Delivery
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &response))
+	stored, err := deliveries.Get(context.Background(), response.ID)
+	require.NoError(t, err)
+	require.Equal(t, entities.OutboxDeliveryPending, stored.Status)
+	require.Equal(t, entities.DeliveryDestinationAgent, stored.Destination)
+	var payload entities.AgentDeliveryPayload
+	require.NoError(t, json.Unmarshal(stored.Payload, &payload))
+	require.Equal(t, "session-1", payload.SessionID)
+	require.Equal(t, "follow up", payload.Message)
+	require.True(t, payload.StopFirst)
 }
