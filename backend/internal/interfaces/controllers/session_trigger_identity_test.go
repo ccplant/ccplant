@@ -49,6 +49,20 @@ func TestWithTriggerCredentialPrincipalDelegatesOnlyExplicitCredentialSources(t 
 type triggerIdentityManager struct{ repositories.SessionManager }
 
 type triggerSlackBotRepo struct{ bot *entities.SlackBot }
+type triggerSettingsRepo struct{ settings *entities.Settings }
+
+func (r *triggerSettingsRepo) Save(_ context.Context, settings *entities.Settings) error {
+	r.settings = settings
+	return nil
+}
+func (r *triggerSettingsRepo) FindByName(context.Context, string) (*entities.Settings, error) {
+	return r.settings, nil
+}
+func (*triggerSettingsRepo) Delete(context.Context, string) error         { return nil }
+func (*triggerSettingsRepo) Exists(context.Context, string) (bool, error) { return true, nil }
+func (r *triggerSettingsRepo) List(context.Context) ([]*entities.Settings, error) {
+	return []*entities.Settings{r.settings}, nil
+}
 
 func (*triggerSlackBotRepo) Create(context.Context, *entities.SlackBot) error { return nil }
 func (*triggerSlackBotRepo) Update(context.Context, *entities.SlackBot) error { return nil }
@@ -152,4 +166,64 @@ func TestSlackTriggerStartRejectsUnverifiedAssignment(t *testing.T) {
 			require.Equal(t, tc.status, httpErr.Code)
 		})
 	}
+}
+
+func TestSlackHomeTriggerStartAcceptsVerifiedIdentityWithoutPersistedBot(t *testing.T) {
+	settings := entities.NewSettings("owner")
+	settings.SetSlackIdentity(&entities.SlackMemberIdentity{
+		ConnectionID: "managed", WorkspaceID: "T1", MemberID: "U1", Assurance: "dm_verified", VerifiedAt: time.Now(),
+	})
+	settings.SetSlackHomeChannelEnabled(true)
+
+	claims := executiontoken.ExecutionClaims{
+		SessionID: "session", SlackBotID: "slack-home:owner", UserID: "owner", Scope: entities.ScopeUser,
+	}
+	body := `{"tags":{"slack_channel":"D1","slack_thread_ts":"1.2","slack_workspace_id":"T1","slack_member_id":"U1","slack_delivery_transport":"worker-rpc-v1"},"params":{"oneshot":true}}`
+	e := echo.New()
+	request := httptest.NewRequest(http.MethodPost, "/start", strings.NewReader(body))
+	request.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+	recorder := httptest.NewRecorder()
+	ctx := e.NewContext(request, recorder)
+	ctx.Set("trigger_execution_claims", claims)
+	ctx.Set("authz_context", &auth.AuthorizationContext{
+		User:          entities.NewUser("owner", entities.UserTypeRegular, "owner"),
+		PersonalScope: auth.PersonalScopeAuth{UserID: "owner", CanCreate: true},
+	})
+	creator := &triggerIdentityCreator{}
+	controller := NewSessionController(triggerIdentityManager{}, creator,
+		WithSettingsRepository(&triggerSettingsRepo{settings: settings}))
+
+	require.NoError(t, controller.StartSession(ctx))
+	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+	require.Equal(t, claims.SessionID, creator.id)
+	require.Equal(t, claims.UserID, creator.user)
+	require.Equal(t, claims.SlackBotID, creator.request.Tags["slackbot_id"])
+}
+
+func TestSlackHomeTriggerStartRejectsMismatchedSyntheticBot(t *testing.T) {
+	settings := entities.NewSettings("owner")
+	settings.SetSlackIdentity(&entities.SlackMemberIdentity{
+		ConnectionID: "managed", WorkspaceID: "T1", MemberID: "U1", Assurance: "dm_verified", VerifiedAt: time.Now(),
+	})
+	settings.SetSlackHomeChannelEnabled(true)
+	claims := executiontoken.ExecutionClaims{
+		SessionID: "session", SlackBotID: "slack-home:other", UserID: "owner", Scope: entities.ScopeUser,
+	}
+	body := `{"tags":{"slack_channel":"D1","slack_thread_ts":"1.2","slack_workspace_id":"T1","slack_member_id":"U1","slack_delivery_transport":"worker-rpc-v1"}}`
+	e := echo.New()
+	request := httptest.NewRequest(http.MethodPost, "/start", strings.NewReader(body))
+	request.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+	ctx := e.NewContext(request, httptest.NewRecorder())
+	ctx.Set("trigger_execution_claims", claims)
+	ctx.Set("authz_context", &auth.AuthorizationContext{
+		User:          entities.NewUser("owner", entities.UserTypeRegular, "owner"),
+		PersonalScope: auth.PersonalScopeAuth{UserID: "owner", CanCreate: true},
+	})
+	controller := NewSessionController(triggerIdentityManager{}, &triggerIdentityCreator{},
+		WithSettingsRepository(&triggerSettingsRepo{settings: settings}))
+
+	err := controller.StartSession(ctx)
+	var httpErr *echo.HTTPError
+	require.ErrorAs(t, err, &httpErr)
+	require.Equal(t, http.StatusForbidden, httpErr.Code)
 }

@@ -425,6 +425,25 @@ func TestAttachedSlackHomeThreadTakesPriorityOverDefaultBotDiscovery(t *testing.
 	require.Empty(t, client.posts, "attached messages must not fall through to the no-matching-bot warning")
 }
 
+func TestUnattachedSlackHomeThreadDoesNotCreateReplacementSession(t *testing.T) {
+	settings := entities.NewSettings("owner-1")
+	settings.SetSlackIdentity(&entities.SlackMemberIdentity{
+		ConnectionID: "managed", WorkspaceID: "T1", MemberID: "U1", Assurance: "dm_verified", VerifiedAt: time.Now(),
+	})
+	settings.SetSlackHomeChannelEnabled(true)
+	manager := &mockSessionManager{}
+	client := &simulationSlackClient{}
+	handler := NewSlackBotEventHandler(newMockSlackBotRepository(), manager, "secret", "bot-token", client, "", false, nil).
+		WithSettingsRepository(&simulationSettingsRepo{settings: settings})
+	payload := buildEventPayload("D1", "終了したセッションへの続きです")
+	payload.Event.ChannelType, payload.Event.ThreadTs, payload.Event.Ts = "im", "100.1", "100.2"
+
+	require.NoError(t, handler.ProcessEvent(context.Background(), slackBotDefaultID, payload))
+	require.Zero(t, manager.createdCount())
+	require.Len(t, client.posts, 1)
+	require.Contains(t, client.posts[0], "アクティブなセッションが接続されていません")
+}
+
 func TestAttachedThreadDoesNotCrossRegisteredBotBoundary(t *testing.T) {
 	repo := newMockSlackBotRepository()
 	otherBot := entities.NewSlackBot("bot-2", "other bot", "owner")

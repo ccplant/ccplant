@@ -872,16 +872,22 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 }
 
 func (c *SessionController) authorizeSlackTrigger(ctx context.Context, claims executiontoken.ExecutionClaims, req entities.StartRequest) error {
-	if c.slackBotRepo == nil {
-		return echo.NewHTTPError(http.StatusServiceUnavailable, "Slack trigger admission is unavailable")
-	}
-	bot, err := c.slackBotRepo.Get(ctx, claims.SlackBotID)
-	if err != nil || bot == nil {
-		return echo.NewHTTPError(http.StatusForbidden, "unknown Slack assignment")
-	}
 	tags := req.Tags
 	if tags["slack_channel"] == "" || tags["slack_thread_ts"] == "" || tags["slack_delivery_transport"] != "worker-rpc-v1" {
 		return echo.NewHTTPError(http.StatusForbidden, "invalid Slack assignment")
+	}
+	var bot *entities.SlackBot
+	var err error
+	if strings.HasPrefix(claims.SlackBotID, slackHomeBotIDPrefix) {
+		bot, err = resolveSlackHomeBotForRequest(ctx, c.settingsRepo, claims.SlackBotID, tags["slack_workspace_id"], tags["slack_member_id"])
+	} else {
+		if c.slackBotRepo == nil {
+			return echo.NewHTTPError(http.StatusServiceUnavailable, "Slack trigger admission is unavailable")
+		}
+		bot, err = c.slackBotRepo.Get(ctx, claims.SlackBotID)
+	}
+	if err != nil || bot == nil {
+		return echo.NewHTTPError(http.StatusForbidden, "unknown Slack assignment")
 	}
 	if claims.UserID != bot.UserID() || claims.Scope != bot.Scope() || claims.TeamID != bot.TeamID() {
 		return echo.NewHTTPError(http.StatusForbidden, "Slack assignment ownership mismatch")

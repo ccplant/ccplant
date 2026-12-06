@@ -421,21 +421,32 @@ func (wc *WorkerControlController) authorized(c echo.Context) bool {
 }
 
 func (wc *WorkerControlController) slackBotForRequest(ctx context.Context, botID, workspaceID, memberID string) (*entities.SlackBot, error) {
-	if strings.HasPrefix(botID, "slack-home:") {
-		settings, err := resolveSlackHomeSettingsForWorker(ctx, wc.settings, workspaceID, memberID)
-		if err != nil || botID != "slack-home:"+settings.Name() {
-			return nil, fmt.Errorf("Slack home identity is not authorized")
-		}
-		bot := entities.NewSlackBot(botID, "Slack home", settings.Name())
-		bot.SetAllowedEventTypes([]string{"message"})
-		bot.SetAllowedUserIDs([]string{memberID})
-		bot.SetPersonalFeaturesEnabled(true)
-		return bot, nil
+	if strings.HasPrefix(botID, slackHomeBotIDPrefix) {
+		return resolveSlackHomeBotForRequest(ctx, wc.settings, botID, workspaceID, memberID)
 	}
 	if wc.slackBots == nil || botID == "" || botID == "default" {
 		return nil, fmt.Errorf("registered slackbot_id is required")
 	}
 	return wc.slackBots.Get(ctx, botID)
+}
+
+const slackHomeBotIDPrefix = "slack-home:"
+
+// resolveSlackHomeBotForRequest reconstructs the synthetic personal-DM bot
+// from the verified Slack identity. Slack home bots are intentionally not
+// persisted as SlackBot resources, so every API boundary that authorizes one
+// must derive the same principal from Settings instead of looking it up in the
+// SlackBot repository.
+func resolveSlackHomeBotForRequest(ctx context.Context, repo repositories.SettingsRepository, botID, workspaceID, memberID string) (*entities.SlackBot, error) {
+	settings, err := resolveSlackHomeSettingsForWorker(ctx, repo, workspaceID, memberID)
+	if err != nil || botID != slackHomeBotIDPrefix+settings.Name() {
+		return nil, fmt.Errorf("Slack home identity is not authorized")
+	}
+	bot := entities.NewSlackBot(botID, "Slack home", settings.Name())
+	bot.SetAllowedEventTypes([]string{"message"})
+	bot.SetAllowedUserIDs([]string{memberID})
+	bot.SetPersonalFeaturesEnabled(true)
+	return bot, nil
 }
 
 func resolveSlackHomeSettingsForWorker(ctx context.Context, repo repositories.SettingsRepository, workspaceID, memberID string) (*entities.Settings, error) {
