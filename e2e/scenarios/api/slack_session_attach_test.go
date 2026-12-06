@@ -71,7 +71,6 @@ func TestSlackSessionAttach(t *testing.T) {
 	if settings["slack_identity"] != nil {
 		t.Fatal("scenario requires a dedicated principal without an existing Slack identity")
 	}
-	originalDefaultProfileID, _ := settings["default_session_profile_id"].(string)
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
@@ -176,14 +175,15 @@ func TestSlackSessionAttach(t *testing.T) {
 	})
 
 	// A synthetic Slack home bot intentionally has no persisted SlackBot row or
-	// session_config, so session defaults come from the owner's settings. Keep
-	// this preview-isolated and deterministic instead of inheriting a profile
-	// whose pool may not exist in the PR environment.
+	// session_config. Select a preview-isolated profile through the durable
+	// slackbot_id tag instead of inheriting a default whose pool may not exist in
+	// the PR environment.
 	var homeProfile struct {
 		ID string `json:"id"`
 	}
 	request(t, c, http.MethodPost, "/session-profiles", map[string]any{
 		"name": apitest.UniqueName() + "-slack-home", "scope": "user", "is_default": false,
+		"selector_tags": map[string]string{"slackbot_id": "slack-home:" + user.PrincipalID},
 		"config": map[string]any{
 			"pool": pool,
 			"params": map[string]any{
@@ -196,17 +196,9 @@ func TestSlackSessionAttach(t *testing.T) {
 		t.Fatal("created Slack home Session Profile has no ID")
 	}
 	homeProfilePath := "/session-profiles/" + url.PathEscape(homeProfile.ID)
-	request(t, c, http.MethodPut, settingsPath, map[string]any{
-		"default_session_profile_id": homeProfile.ID,
-	}, nil, http.StatusOK)
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		if err := c.Do(ctx, http.MethodPut, settingsPath, map[string]any{
-			"default_session_profile_id": originalDefaultProfileID,
-		}, nil, http.StatusOK); err != nil {
-			t.Errorf("restore default Session Profile: %v", err)
-		}
 		if err := c.Do(ctx, http.MethodDelete, homeProfilePath, nil, nil, http.StatusNoContent, http.StatusNotFound); err != nil {
 			t.Errorf("delete Slack home Session Profile: %v", err)
 		}
