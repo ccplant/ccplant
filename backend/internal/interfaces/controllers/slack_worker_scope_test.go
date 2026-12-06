@@ -407,12 +407,16 @@ func TestSlackWorkerStopUsesDirectRuntimeTunnel(t *testing.T) {
 		`{"slackbot_id":"bot-1","channel":"C1","thread_ts":"1.2","workspace_id":"T1","member_id":"U1"}`,
 		controller.SlackStopAgent, "session-1")
 	require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
-	require.Equal(t, 1, tunnel.requests)
+	require.Equal(t, 2, tunnel.requests)
 	require.Equal(t, http.MethodPost, tunnel.method)
 	require.Equal(t, "session-1", tunnel.managerID)
 	require.Equal(t, "session-1", tunnel.sessionID)
 	require.Equal(t, "remote-1", tunnel.remoteID)
-	require.Equal(t, "/stop", tunnel.path)
+	require.Equal(t, "/rpc", tunnel.path)
+	var rpc map[string]any
+	require.NoError(t, json.Unmarshal(tunnel.body, &rpc))
+	require.Equal(t, "session/cancel", rpc["method"])
+	require.Equal(t, "bridge-1", rpc["params"].(map[string]any)["sessionId"])
 }
 
 func TestSlackWorkerAgentDeliveryIsPersistedBeforeDispatch(t *testing.T) {

@@ -966,26 +966,16 @@ func (wc *WorkerControlController) sendMessage(ctx context.Context, publicID, me
 }
 
 func (wc *WorkerControlController) sendRemoteMessage(ctx context.Context, route *repositories.SessionRoute, message string) error {
-	infoResp, err := wc.doRemoteSessionRequest(ctx, route, http.MethodGet, "/session", nil)
-	if err != nil {
-		return fmt.Errorf("resolve remote session: %w", err)
-	}
-	var info struct {
-		SessionID string `json:"sessionId"`
-	}
-	if infoResp.StatusCode >= http.StatusOK && infoResp.StatusCode < http.StatusMultipleChoices {
-		_ = json.NewDecoder(infoResp.Body).Decode(&info)
-	}
-	_ = infoResp.Body.Close()
+	bridgeSessionID, _ := wc.remoteBridgeSessionID(ctx, route)
 
 	path := "/message"
 	payload := any(map[string]string{"content": message, "type": "user"})
-	if info.SessionID != "" {
+	if bridgeSessionID != "" {
 		path = "/rpc"
 		payload = map[string]any{
 			"jsonrpc": "2.0", "id": time.Now().UnixNano(), "method": "session/prompt",
 			"params": map[string]any{
-				"sessionId": info.SessionID,
+				"sessionId": bridgeSessionID,
 				"prompt":    []map[string]string{{"type": "text", "text": message}},
 			},
 		}
@@ -1003,6 +993,24 @@ func (wc *WorkerControlController) sendRemoteMessage(ctx context.Context, route 
 		return fmt.Errorf("remote message returned HTTP %d", resp.StatusCode)
 	}
 	return nil
+}
+
+func (wc *WorkerControlController) remoteBridgeSessionID(ctx context.Context, route *repositories.SessionRoute) (string, error) {
+	infoResp, err := wc.doRemoteSessionRequest(ctx, route, http.MethodGet, "/session", nil)
+	if err != nil {
+		return "", fmt.Errorf("resolve remote session: %w", err)
+	}
+	defer func() { _ = infoResp.Body.Close() }()
+	if infoResp.StatusCode < http.StatusOK || infoResp.StatusCode >= http.StatusMultipleChoices {
+		return "", fmt.Errorf("resolve remote session returned HTTP %d", infoResp.StatusCode)
+	}
+	var info struct {
+		SessionID string `json:"sessionId"`
+	}
+	if err := json.NewDecoder(infoResp.Body).Decode(&info); err != nil {
+		return "", fmt.Errorf("decode remote session: %w", err)
+	}
+	return info.SessionID, nil
 }
 
 func (wc *WorkerControlController) doRemoteSessionRequest(ctx context.Context, route *repositories.SessionRoute, method, path string, body []byte) (*http.Response, error) {
@@ -1061,13 +1069,27 @@ func (wc *WorkerControlController) stopAgent(ctx context.Context, publicID strin
 			return fmt.Errorf("session route lookup failed: %w", err)
 		}
 		if route != nil && route.ManagerID != "" && route.RemoteSessionID != "" {
-			resp, err := wc.doRemoteSessionRequest(ctx, route, http.MethodPost, "/stop", nil)
+			bridgeSessionID, err := wc.remoteBridgeSessionID(ctx, route)
+			if err != nil {
+				return err
+			}
+			if bridgeSessionID == "" {
+				return fmt.Errorf("remote session did not expose an ACP session ID")
+			}
+			body, err := json.Marshal(map[string]any{
+				"jsonrpc": "2.0", "id": time.Now().UnixNano(), "method": "session/cancel",
+				"params": map[string]string{"sessionId": bridgeSessionID},
+			})
+			if err != nil {
+				return fmt.Errorf("encode remote cancel: %w", err)
+			}
+			resp, err := wc.doRemoteSessionRequest(ctx, route, http.MethodPost, "/rpc", body)
 			if err != nil {
 				return fmt.Errorf("stop remote session: %w", err)
 			}
 			defer func() { _ = resp.Body.Close() }()
 			if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-				return fmt.Errorf("remote stop returned HTTP %d", resp.StatusCode)
+				return fmt.Errorf("remote cancel returned HTTP %d", resp.StatusCode)
 			}
 			return nil
 		}
