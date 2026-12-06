@@ -590,6 +590,20 @@ func (h *SlackBotEventHandler) processEvent(ctx context.Context, botID string, p
 		return nil
 	}
 
+	// A reply in the personal DM is an explicit thread-routing attempt. If its
+	// attached session is no longer live, do not silently reinterpret the reply
+	// as a request to create another session. Commands are handled above so the
+	// user can still run sessions/attach in this thread to reconnect it.
+	if !attachedThread && isSlackHomeBotID(botID) && event.ChannelType == "im" && event.ThreadTs != "" {
+		h.setOutcome(simulationDecisionIgnore)
+		if botToken, tokenErr := h.getBotToken(ctx, bot); tokenErr == nil {
+			h.postErrorToSlack(ctx, channel, threadKey,
+				":warning: このスレッドにはアクティブなセッションが接続されていません。`sessions` で一覧を確認し、`attach <session-id>` で接続してください。",
+				botToken)
+		}
+		return nil
+	}
+
 	// Fetch thread context if the triggering message is already inside an existing thread.
 	// This gives the new session the full conversation history from the root message onward.
 	// Best-effort: errors are logged and an empty string is used as fallback.

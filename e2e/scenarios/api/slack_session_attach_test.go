@@ -173,6 +173,40 @@ func TestSlackSessionAttach(t *testing.T) {
 			t.Errorf("delete simulation SlackBot: %v", err)
 		}
 	})
+	// A personal DM bot is synthetic and therefore has no SlackBot row. Its
+	// signed /start dry-run must still be authorized from the verified identity.
+	homeChannel := "D-E2E-HOME"
+	homeRootTS := fmt.Sprintf("%d.000003", time.Now().Unix())
+	var homeStart slackBotSimulation
+	request(t, c, http.MethodPost, simulationBotPath+"/simulate", map[string]any{
+		"default_connection": true, "bot_user_id": "U-BOT", "team_id": challenge.WorkspaceID,
+		"event": map[string]string{
+			"type": "message", "channel": homeChannel, "channel_type": "im", "user": memberID,
+			"text": "start a personal session", "ts": homeRootTS,
+		},
+	}, &homeStart, http.StatusOK)
+	if homeStart.Decision != "create_or_reuse" ||
+		!containsString(homeStart.SideEffects, "create_or_reuse_session") || len(homeStart.Errors) != 0 {
+		t.Fatalf("verified Slack home identity could not authorize a session start dry-run: %+v", homeStart)
+	}
+
+	// A reply whose personal-DM thread has no live attachment must not create a
+	// replacement session. The normal Slack reply tells the user how to attach.
+	var staleThread slackBotSimulation
+	request(t, c, http.MethodPost, simulationBotPath+"/simulate", map[string]any{
+		"default_connection": true, "bot_user_id": "U-BOT", "team_id": challenge.WorkspaceID,
+		"event": map[string]string{
+			"type": "message", "channel": homeChannel, "channel_type": "im", "user": memberID,
+			"text": "follow-up after the attached session ended", "ts": fmt.Sprintf("%d.000004", time.Now().Unix()),
+			"thread_ts": homeRootTS,
+		},
+	}, &staleThread, http.StatusOK)
+	if staleThread.Decision != "ignore" ||
+		!containsString(staleThread.SideEffects, "post_message_to_slack") ||
+		containsString(staleThread.SideEffects, "create_or_reuse_session") || len(staleThread.Errors) != 0 {
+		t.Fatalf("unattached personal DM thread fell through to session creation: %+v", staleThread)
+	}
+
 	var routed slackBotSimulation
 	request(t, c, http.MethodPost, simulationBotPath+"/simulate", map[string]any{
 		"default_connection": true, "bot_user_id": "U-BOT", "team_id": challenge.WorkspaceID,
