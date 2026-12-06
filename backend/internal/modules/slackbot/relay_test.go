@@ -61,6 +61,9 @@ func (c *relaySlackClient) PostMessage(_ context.Context, _, _, message, _ strin
 	c.messages = append(c.messages, message)
 	return c.err
 }
+func (c *relaySlackClient) PostMessageBlocks(context.Context, string, string, string, []SlackMessageBlock, string) error {
+	return errors.New("unexpected block message")
+}
 func (c *relaySlackClient) PostEphemeral(context.Context, string, string, string, string, string) error {
 	return nil
 }

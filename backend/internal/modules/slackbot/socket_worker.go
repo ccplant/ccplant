@@ -224,6 +224,48 @@ func (w *SlackSocketWorker) dispatchEvent(ctx context.Context, client *socketmod
 		// Process asynchronously so we don't block the event loop
 		go w.processEventsAPIEvent(ctx, eventsAPIEvent)
 
+	case socketmode.EventTypeInteractive:
+		callback, ok := evt.Data.(slack.InteractionCallback)
+		if !ok {
+			log.Printf("[SOCKET_WORKER] Unexpected interactive data type: %T", evt.Data)
+			if evt.Request != nil && evt.Request.EnvelopeID != "" {
+				client.Ack(*evt.Request)
+			}
+			return
+		}
+		// Slack requires an acknowledgement within three seconds. Perform the
+		// authorized attach asynchronously after the envelope has been accepted.
+		if evt.Request != nil && evt.Request.EnvelopeID != "" {
+			client.Ack(*evt.Request)
+		}
+		if callback.Type != slack.InteractionTypeBlockActions {
+			return
+		}
+		for _, action := range callback.ActionCallback.BlockActions {
+			if action == nil || action.ActionID != slackAttachActionID {
+				continue
+			}
+			threadTS := callback.Container.ThreadTs
+			if threadTS == "" {
+				threadTS = callback.Message.ThreadTimestamp
+			}
+			channelID := callback.Channel.ID
+			if channelID == "" {
+				channelID = callback.Container.ChannelID
+			}
+			interaction := SlackBlockInteraction{
+				TeamID: callback.Team.ID, ChannelID: channelID, UserID: callback.User.ID,
+				ThreadTS: threadTS, MessageTS: callback.Message.Timestamp,
+				ActionID: action.ActionID, Value: action.Value,
+			}
+			go func() {
+				if err := w.eventHandler.HandleSlackBlockInteraction(ctx, w.botID, interaction); err != nil {
+					log.Printf("[SOCKET_WORKER] Failed to process Slack block action: botID=%s action=%s err=%v", w.botID, interaction.ActionID, err)
+				}
+			}()
+			return
+		}
+
 	default:
 		// For unknown event types, only ack if there is a valid envelope ID.
 		// Events like "hello" and "disconnect" have no envelope_id and must not be acked.

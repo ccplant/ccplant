@@ -20,10 +20,15 @@ type slackBotState struct {
 }
 
 type slackBotSimulation struct {
-	Decision    string   `json:"decision"`
-	Reason      string   `json:"reason"`
-	SideEffects []string `json:"side_effects"`
-	Errors      []string `json:"errors"`
+	Decision     string   `json:"decision"`
+	Reason       string   `json:"reason"`
+	SideEffects  []string `json:"side_effects"`
+	Errors       []string `json:"errors"`
+	BlockActions []struct {
+		ActionID string `json:"action_id"`
+		Text     string `json:"text"`
+		Value    string `json:"value"`
+	} `json:"block_actions"`
 }
 
 func TestSlackBotStateMachine(t *testing.T) {

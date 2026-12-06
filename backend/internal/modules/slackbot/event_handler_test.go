@@ -60,6 +60,16 @@ func (r *commandRelay) Ensure(_ context.Context, assignment RelayAssignment, _ s
 	r.assignments = append(r.assignments, assignment)
 }
 
+type commandSlackHomeControl struct{ owner string }
+
+func (c commandSlackHomeControl) CompleteSlackIdentity(context.Context, string, string, string, string) error {
+	return nil
+}
+
+func (c commandSlackHomeControl) ResolveSlackHome(context.Context, string, string) (SlackHomePrincipal, error) {
+	return SlackHomePrincipal{Owner: c.owner}, nil
+}
+
 type eventOutbox struct {
 	mu          sync.Mutex
 	assignments []RelayAssignment
@@ -341,6 +351,15 @@ func TestDMCommandWithoutMentionRepliesWithNormalMessage(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, reason)
 	require.Contains(t, client.posts[1], "session-1")
+	require.Len(t, client.blocks, 1)
+	require.Len(t, client.blocks[0], 2)
+	button := client.blocks[0][1].Accessory
+	require.NotNil(t, button)
+	require.Equal(t, slackAttachActionID, button.ActionID)
+	require.Equal(t, "この会話に接続", button.Text.Text)
+	var actionValue slackAttachActionValue
+	require.NoError(t, json.Unmarshal([]byte(button.Value), &actionValue))
+	require.Equal(t, slackAttachActionValue{BotID: bot.ID(), SessionID: "session-1"}, actionValue)
 
 	attach := buildEventPayload("D1", "attach session-1")
 	attach.Event.ChannelType, attach.Event.Ts = "im", "123.458"
@@ -351,6 +370,75 @@ func TestDMCommandWithoutMentionRepliesWithNormalMessage(t *testing.T) {
 	require.Contains(t, client.posts[2], "接続しました")
 	require.Empty(t, client.ephemeral)
 	require.Zero(t, manager.createdCount())
+}
+
+func TestSlackAttachButtonConnectsSelectedSession(t *testing.T) {
+	repo := newMockSlackBotRepository()
+	bot := entities.NewSlackBot("bot-1", "bot", "owner")
+	bot.SetBotTokenSecretName("secret")
+	bot.SetBotTokenSecretKey("bot-token")
+	repo.bots[bot.ID()] = bot
+	manager := &commandSessionManager{
+		mockSessionManager: &mockSessionManager{},
+		attachResponse:     SlackSessionSummary{ID: "session-1", Status: "active"},
+	}
+	client := &simulationSlackClient{}
+	relay := &commandRelay{}
+	handler := NewSlackBotEventHandler(repo, manager, "secret", "bot-token", client, "", false, nil).WithSessionRelay(relay)
+	value, err := json.Marshal(slackAttachActionValue{BotID: bot.ID(), SessionID: "session-1"})
+	require.NoError(t, err)
+
+	err = handler.HandleSlackBlockInteraction(context.Background(), bot.ID(), SlackBlockInteraction{
+		TeamID: "T1", ChannelID: "D1", UserID: "U1", ThreadTS: "123.457",
+		ActionID: slackAttachActionID, Value: string(value),
+	})
+	require.NoError(t, err)
+	require.Equal(t, "session-1", manager.attachedID)
+	require.Equal(t, SlackSessionAssignment{
+		BotID: bot.ID(), Channel: "D1", ThreadTS: "123.457", WorkspaceID: "T1", MemberID: "U1",
+	}, manager.attached)
+	require.Len(t, relay.assignments, 1)
+	require.Contains(t, client.posts[0], "ここからそのまま依頼できます")
+}
+
+func TestSlackAttachButtonRejectsAnotherCredentialGroup(t *testing.T) {
+	repo := newMockSlackBotRepository()
+	bot := entities.NewSlackBot("bot-1", "bot", "owner")
+	bot.SetBotTokenSecretName("secret")
+	bot.SetBotTokenSecretKey("bot-token")
+	repo.bots[bot.ID()] = bot
+	manager := &commandSessionManager{mockSessionManager: &mockSessionManager{}}
+	handler := NewSlackBotEventHandler(repo, manager, "secret", "bot-token", &simulationSlackClient{}, "", false, nil)
+	value, err := json.Marshal(slackAttachActionValue{BotID: bot.ID(), SessionID: "session-1"})
+	require.NoError(t, err)
+
+	err = handler.HandleSlackBlockInteraction(context.Background(), "other-bot", SlackBlockInteraction{
+		TeamID: "T1", ChannelID: "D1", UserID: "U1", ThreadTS: "123.457",
+		ActionID: slackAttachActionID, Value: string(value),
+	})
+	require.ErrorContains(t, err, "does not belong")
+	require.Empty(t, manager.attachedID)
+}
+
+func TestSlackHomeAttachButtonRevalidatesDMIdentity(t *testing.T) {
+	repo := newMockSlackBotRepository()
+	manager := &commandSessionManager{
+		mockSessionManager: &mockSessionManager{},
+		attachResponse:     SlackSessionSummary{ID: "session-1", Status: "active"},
+	}
+	client := &simulationSlackClient{}
+	handler := NewSlackBotEventHandler(repo, manager, "secret", "bot-token", client, "", false, nil).
+		WithSlackHomeControl(commandSlackHomeControl{owner: "owner"})
+	value, err := json.Marshal(slackAttachActionValue{BotID: "slack-home:owner", SessionID: "session-1"})
+	require.NoError(t, err)
+
+	err = handler.HandleSlackBlockInteraction(context.Background(), slackBotDefaultID, SlackBlockInteraction{
+		TeamID: "T1", ChannelID: "D1", UserID: "U1", ThreadTS: "123.457",
+		ActionID: slackAttachActionID, Value: string(value),
+	})
+	require.NoError(t, err)
+	require.Equal(t, "session-1", manager.attachedID)
+	require.Equal(t, "slack-home:owner", manager.attached.BotID)
 }
 
 func TestChannelCommandWithoutMentionIsIgnored(t *testing.T) {

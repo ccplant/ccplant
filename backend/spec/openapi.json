@@ -11775,6 +11775,19 @@
           "description": "Actions attempted by this request. Session creation/reuse is performed only when dry_run is false; Slack calls are always recorded only.",
           "items": { "type": "string" }
         },
+        "block_actions": {
+          "type": "array",
+          "description": "Non-secret Block Kit actions that would be included in simulated Slack messages.",
+          "items": {
+            "type": "object",
+            "required": ["action_id", "text", "value"],
+            "properties": {
+              "action_id": { "type": "string" },
+              "text": { "type": "string" },
+              "value": { "type": "string" }
+            }
+          }
+        },
         "errors": {
           "type": "array",
           "items": { "type": "string" }

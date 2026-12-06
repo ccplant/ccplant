@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
@@ -86,6 +87,27 @@ func TestSlackChannelResolverPostEphemeralTargetsMemberAndThread(t *testing.T) {
 	if received.Channel != "C1" || received.User != "U1" || received.ThreadTS != "123.4" || received.Text != "help" {
 		t.Fatalf("unexpected request: %+v", received)
 	}
+}
+
+func TestSlackChannelResolverPostMessageBlocksIncludesFallbackAndActions(t *testing.T) {
+	var received postMessageRequest
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&received); err != nil {
+			t.Fatalf("decode request: %v", err)
+		}
+		_ = json.NewEncoder(w).Encode(postMessageResponse{OK: true})
+	}))
+	defer server.Close()
+
+	resolver := NewSlackChannelResolver(fake.NewSimpleClientset(), "test-ns").WithSlackAPIBase(server.URL)
+	blocks := []SlackMessageBlock{{Type: "section", Text: &SlackBlockText{Type: "mrkdwn", Text: "session"}, Accessory: &SlackBlockAccessory{
+		Type: "button", Text: &SlackBlockText{Type: "plain_text", Text: "この会話に接続"}, ActionID: slackAttachActionID, Value: "session-1", Style: "primary",
+	}}}
+	require.NoError(t, resolver.PostMessageBlocks(context.Background(), "D1", "123.4", "fallback", blocks, "xoxb-test"))
+	require.Equal(t, "fallback", received.Text)
+	require.Equal(t, "D1", received.Channel)
+	require.Equal(t, "123.4", received.ThreadTS)
+	require.Equal(t, blocks, received.Blocks)
 }
 
 func TestSlackChannelResolver_GetBotTokenUsesSeparateSecretClient(t *testing.T) {
