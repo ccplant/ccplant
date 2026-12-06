@@ -65,6 +65,13 @@ revalidate the full `(bot, workspace, member, channel, thread, session)` assignm
 - `POST /internal/slack-worker/sessions/:id/deliveries/slack`
 - `POST /internal/slack-worker/deliveries/claim`
 - `GET /internal/slack-worker/deliveries?trace_id=:traceId`
+
+The trace response returns the authoritative append-only journal together with
+`journal_event_count`, `projected_event_count`, and
+`event_projection_complete`. This makes a missing or divergent row in the
+dedicated event table observable instead of silently reconstructing it from the
+journal. E2E waits for terminal delivery and requires a complete, gap-free
+projection before succeeding.
 - `GET /internal/slack-worker/deliveries/:deliveryId`
 - `POST /internal/slack-worker/deliveries/:deliveryId/complete`
 - `POST /internal/slack-worker/deliveries/:deliveryId/retry`

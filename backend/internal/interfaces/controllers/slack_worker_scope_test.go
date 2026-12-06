@@ -459,9 +459,12 @@ func TestSlackWorkerAgentDeliveryIsPersistedBeforeDispatch(t *testing.T) {
 	require.NotContains(t, trace.Body.String(), "follow up")
 	require.NotContains(t, trace.Body.String(), "idempotency_key")
 	var observation struct {
-		TraceID    string                   `json:"trace_id"`
-		Deliveries []map[string]any         `json:"deliveries"`
-		Events     []entities.DeliveryEvent `json:"events"`
+		TraceID                 string                   `json:"trace_id"`
+		Deliveries              []map[string]any         `json:"deliveries"`
+		Events                  []entities.DeliveryEvent `json:"events"`
+		JournalEventCount       int                      `json:"journal_event_count"`
+		ProjectedEventCount     int                      `json:"projected_event_count"`
+		EventProjectionComplete bool                     `json:"event_projection_complete"`
 	}
 	require.NoError(t, json.Unmarshal(trace.Body.Bytes(), &observation))
 	require.Equal(t, "trace-controller-1", observation.TraceID)
@@ -470,4 +473,7 @@ func TestSlackWorkerAgentDeliveryIsPersistedBeforeDispatch(t *testing.T) {
 	require.Equal(t, "session-1", observation.Deliveries[0]["session_id"])
 	require.Len(t, observation.Events, 1)
 	require.Equal(t, entities.DeliveryEventQueued, observation.Events[0].Type)
+	require.Equal(t, 1, observation.JournalEventCount)
+	require.Equal(t, 1, observation.ProjectedEventCount)
+	require.True(t, observation.EventProjectionComplete)
 }

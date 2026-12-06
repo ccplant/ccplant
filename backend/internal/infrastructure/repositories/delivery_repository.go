@@ -215,47 +215,48 @@ func (r *DeliveryRepository) Get(ctx context.Context, id string) (*entities.Deli
 	return delivery, err
 }
 
-func (r *DeliveryRepository) Trace(ctx context.Context, traceID string) ([]*entities.Delivery, []entities.DeliveryEvent, error) {
+func (r *DeliveryRepository) Trace(ctx context.Context, traceID string) (*entities.DeliveryTrace, error) {
 	if strings.TrimSpace(traceID) == "" {
-		return nil, nil, errors.New("delivery trace ID is required")
+		return nil, errors.New("delivery trace ID is required")
 	}
 	records, err := r.store.List(ctx, kvstore.Query{Kind: kvstore.KindConfigMap, Namespace: r.namespace,
 		LabelSelector: deliveryLabelResource + "=true," + deliveryLabelTrace + "=" + deliveryLabelHash(traceID)})
 	if err != nil {
-		return nil, nil, fmt.Errorf("list delivery trace: %w", err)
+		return nil, fmt.Errorf("list delivery trace: %w", err)
 	}
 	deliveries := make([]*entities.Delivery, 0, len(records))
-	eventsByID := map[string]entities.DeliveryEvent{}
+	journalByID := map[string]entities.DeliveryEvent{}
 	for _, record := range records {
 		delivery, err := decodeDelivery(record)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		if delivery.TraceID != traceID {
 			continue
 		}
 		deliveries = append(deliveries, delivery)
 		for _, event := range delivery.EventJournal {
-			eventsByID[event.ID] = event
+			journalByID[event.ID] = event
 		}
 	}
 	eventRecords, err := r.store.List(ctx, kvstore.Query{Kind: kvstore.KindConfigMap, Namespace: r.namespace,
 		LabelSelector: deliveryEventLabelResource + "=true," + deliveryEventLabelTrace + "=" + deliveryLabelHash(traceID)})
 	if err != nil {
-		return nil, nil, fmt.Errorf("list delivery trace events: %w", err)
+		return nil, fmt.Errorf("list delivery trace events: %w", err)
 	}
+	projectedByID := map[string]entities.DeliveryEvent{}
 	for _, record := range eventRecords {
 		event, err := decodeDeliveryEvent(record)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		if event.TraceID == traceID {
-			eventsByID[event.ID] = event
+			projectedByID[event.ID] = event
 		}
 	}
 	sort.Slice(deliveries, func(i, j int) bool { return deliveries[i].CreatedAt.Before(deliveries[j].CreatedAt) })
-	events := make([]entities.DeliveryEvent, 0, len(eventsByID))
-	for _, event := range eventsByID {
+	events := make([]entities.DeliveryEvent, 0, len(journalByID))
+	for _, event := range journalByID {
 		events = append(events, event)
 	}
 	sort.Slice(events, func(i, j int) bool {
@@ -267,7 +268,18 @@ func (r *DeliveryRepository) Trace(ctx context.Context, traceID string) ([]*enti
 		}
 		return events[i].CreatedAt.Before(events[j].CreatedAt)
 	})
-	return deliveries, events, nil
+	projectionComplete := len(journalByID) == len(projectedByID)
+	if projectionComplete {
+		for id, journalEvent := range journalByID {
+			projectedEvent, ok := projectedByID[id]
+			if !ok || projectedEvent != journalEvent {
+				projectionComplete = false
+				break
+			}
+		}
+	}
+	return &entities.DeliveryTrace{TraceID: traceID, Deliveries: deliveries, Events: events,
+		JournalEventCount: len(journalByID), ProjectedEventCount: len(projectedByID), ProjectionComplete: projectionComplete}, nil
 }
 
 type deliveryCandidate struct {

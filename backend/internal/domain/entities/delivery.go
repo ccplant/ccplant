@@ -49,6 +49,18 @@ type DeliveryEvent struct {
 	CreatedAt       time.Time            `json:"created_at"`
 }
 
+// DeliveryTrace is the storage observation for one caller-provided trace ID.
+// Events is the authoritative journal timeline. ProjectionComplete proves the
+// dedicated event table contains exactly the same immutable events.
+type DeliveryTrace struct {
+	TraceID             string          `json:"trace_id"`
+	Deliveries          []*Delivery     `json:"-"`
+	Events              []DeliveryEvent `json:"events"`
+	JournalEventCount   int             `json:"journal_event_count"`
+	ProjectedEventCount int             `json:"projected_event_count"`
+	ProjectionComplete  bool            `json:"event_projection_complete"`
+}
+
 // Delivery is one durable outbox item. Payload is destination-specific JSON;
 // credentials are never persisted in it.
 type Delivery struct {

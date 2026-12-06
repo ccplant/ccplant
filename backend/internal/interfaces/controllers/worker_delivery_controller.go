@@ -216,12 +216,12 @@ func (wc *WorkerControlController) SlackGetDeliveryTrace(c echo.Context) error {
 	if traceID == "" {
 		return echo.NewHTTPError(http.StatusBadRequest, "trace_id is required")
 	}
-	deliveries, events, err := wc.deliveries.Trace(c.Request().Context(), traceID)
+	trace, err := wc.deliveries.Trace(c.Request().Context(), traceID)
 	if err != nil {
 		return err
 	}
-	observations := make([]deliveryObservation, 0, len(deliveries))
-	for _, delivery := range deliveries {
+	observations := make([]deliveryObservation, 0, len(trace.Deliveries))
+	for _, delivery := range trace.Deliveries {
 		observations = append(observations, deliveryObservation{
 			ID: delivery.ID, TraceID: delivery.TraceID, SessionID: delivery.SessionID,
 			Destination: delivery.Destination, Status: delivery.Status, Attempts: delivery.Attempts,
@@ -230,5 +230,9 @@ func (wc *WorkerControlController) SlackGetDeliveryTrace(c echo.Context) error {
 			CreatedAt: delivery.CreatedAt, UpdatedAt: delivery.UpdatedAt,
 		})
 	}
-	return c.JSON(http.StatusOK, map[string]any{"trace_id": traceID, "deliveries": observations, "events": events})
+	return c.JSON(http.StatusOK, map[string]any{
+		"trace_id": traceID, "deliveries": observations, "events": trace.Events,
+		"journal_event_count": trace.JournalEventCount, "projected_event_count": trace.ProjectedEventCount,
+		"event_projection_complete": trace.ProjectionComplete,
+	})
 }

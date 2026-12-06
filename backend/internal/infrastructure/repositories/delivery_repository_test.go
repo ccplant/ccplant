@@ -109,15 +109,18 @@ func TestDeliveryRepositoryTracePreservesEveryAcceptedTransition(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, repo.Complete(context.Background(), delivery.ID, "worker-b", second.LeaseGeneration, now.Add(3*time.Second)))
 
-	deliveries, events, err := repo.Trace(context.Background(), "trace-observable")
+	trace, err := repo.Trace(context.Background(), "trace-observable")
 	require.NoError(t, err)
-	require.Len(t, deliveries, 1)
-	require.Equal(t, entities.OutboxDeliveryDelivered, deliveries[0].Status)
+	require.Len(t, trace.Deliveries, 1)
+	require.Equal(t, entities.OutboxDeliveryDelivered, trace.Deliveries[0].Status)
 	require.Equal(t, []entities.DeliveryEventType{
 		entities.DeliveryEventQueued, entities.DeliveryEventClaimed, entities.DeliveryEventRetryScheduled,
 		entities.DeliveryEventClaimed, entities.DeliveryEventDelivered,
-	}, eventTypes(events))
-	for i, event := range events {
+	}, eventTypes(trace.Events))
+	require.Equal(t, len(trace.Events), trace.JournalEventCount)
+	require.Equal(t, len(trace.Events), trace.ProjectedEventCount)
+	require.True(t, trace.ProjectionComplete)
+	for i, event := range trace.Events {
 		require.Equal(t, int64(i+1), event.Sequence)
 		require.Equal(t, delivery.ID, event.DeliveryID)
 		require.Equal(t, "trace-observable", event.TraceID)
@@ -125,7 +128,15 @@ func TestDeliveryRepositoryTracePreservesEveryAcceptedTransition(t *testing.T) {
 	records, err := repo.store.List(context.Background(), kvstore.Query{Kind: kvstore.KindConfigMap, Namespace: "test",
 		LabelSelector: deliveryEventLabelResource + "=true," + deliveryEventLabelTrace + "=" + deliveryLabelHash("trace-observable")})
 	require.NoError(t, err)
-	require.Len(t, records, len(events), "each journal event must also exist in the dedicated event table")
+	require.Len(t, records, len(trace.Events), "each journal event must also exist in the dedicated event table")
+	require.NoError(t, repo.store.Delete(context.Background(), records[0].Kind, records[0].Namespace, records[0].Key, records[0].Version))
+
+	incomplete, err := repo.Trace(context.Background(), "trace-observable")
+	require.NoError(t, err)
+	require.Equal(t, trace.Events, incomplete.Events, "the authoritative journal remains observable")
+	require.Equal(t, len(trace.Events), incomplete.JournalEventCount)
+	require.Equal(t, len(trace.Events)-1, incomplete.ProjectedEventCount)
+	require.False(t, incomplete.ProjectionComplete, "a missing event-table row must be explicit")
 }
 
 func TestDeliveryRepositoryEventConflictRollsBackStateTransition(t *testing.T) {

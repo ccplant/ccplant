@@ -16,8 +16,11 @@ import (
 )
 
 type deliveryTraceObservation struct {
-	TraceID    string `json:"trace_id"`
-	Deliveries []struct {
+	TraceID                 string `json:"trace_id"`
+	JournalEventCount       int    `json:"journal_event_count"`
+	ProjectedEventCount     int    `json:"projected_event_count"`
+	EventProjectionComplete bool   `json:"event_projection_complete"`
+	Deliveries              []struct {
 		ID        string `json:"id"`
 		Status    string `json:"status"`
 		Attempts  int    `json:"attempts"`
@@ -244,6 +247,9 @@ func observedDelivery(trace deliveryTraceObservation, id string) (struct {
 
 func assertCompleteDeliveryTimeline(t *testing.T, trace deliveryTraceObservation, deliveryID string) {
 	t.Helper()
+	if !trace.EventProjectionComplete || trace.JournalEventCount != len(trace.Events) || trace.ProjectedEventCount != len(trace.Events) {
+		t.Fatalf("delivery event table projection is incomplete\n%s", formatDeliveryTrace(trace))
+	}
 	events := trace.Events[:0]
 	for _, event := range trace.Events {
 		if event.DeliveryID == deliveryID {
@@ -285,7 +291,8 @@ func assertCompleteDeliveryTimeline(t *testing.T, trace deliveryTraceObservation
 
 func formatDeliveryTrace(trace deliveryTraceObservation) string {
 	var out strings.Builder
-	fmt.Fprintf(&out, "TRACE %s\n", trace.TraceID)
+	fmt.Fprintf(&out, "TRACE %s journal_events=%d projected_events=%d projection_complete=%t\n",
+		trace.TraceID, trace.JournalEventCount, trace.ProjectedEventCount, trace.EventProjectionComplete)
 	for _, delivery := range trace.Deliveries {
 		fmt.Fprintf(&out, "DELIVERY id=%s status=%s attempts=%d error=%q\n", delivery.ID, delivery.Status, delivery.Attempts, delivery.LastError)
 	}
