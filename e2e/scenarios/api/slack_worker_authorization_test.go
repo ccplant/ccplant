@@ -51,7 +51,13 @@ func TestSlackWorkerAuthorizationBoundary(t *testing.T) {
 	var before map[string]any
 	request(t, c, http.MethodGet, settingsPath, nil, &before, http.StatusOK)
 	if before["slack_identity"] != nil {
-		t.Fatal("scenario requires a dedicated principal without an existing Slack identity")
+		// The preview deploy reuses one deterministic QA principal. A previous
+		// interrupted or failed run may therefore leave the identity behind.
+		request(t, c, http.MethodDelete, settingsPath+"/slack-identity", nil, nil, http.StatusNoContent)
+		request(t, c, http.MethodGet, settingsPath, nil, &before, http.StatusOK)
+		if before["slack_identity"] != nil {
+			t.Fatal("failed to reset the dedicated principal's Slack identity")
+		}
 	}
 	defer request(t, c, http.MethodDelete, settingsPath+"/slack-identity", nil, nil, http.StatusNoContent)
 
