@@ -739,8 +739,10 @@ func (h *SlackBotEventHandler) processEvent(ctx context.Context, botID string, p
 		return nil
 	}
 
-	// Determine agent type: default to "claude-acp"; bot session_config may override.
-	agentType := "claude-acp"
+	// Only forward an agent type that the SlackBot explicitly configured. Leaving
+	// it empty lets the authoritative /start path apply the selected (or default)
+	// session profile instead of treating a SlackBot fallback as an override.
+	var agentType string
 	model := ""
 	if bot != nil && bot.SessionConfig() != nil && bot.SessionConfig().Params() != nil {
 		model = bot.SessionConfig().Params().Model

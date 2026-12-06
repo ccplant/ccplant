@@ -103,9 +103,8 @@ func TestSlackBotOfflineDelivery(t *testing.T) {
 			"initial_message_template": "Offline SlackBot initial event: {{.event.text}}",
 			"reuse_message_template":   "Reply with exactly this marker and no other text: {{.event.text}}",
 			"tags":                     map[string]string{"e2e_run": name},
-			// SlackBot sets its own default agent type before profile resolution,
-			// so make the scenario's requested agent explicit at this boundary.
-			"params": map[string]any{"agent_type": agentType},
+			// agent_type intentionally exists only in the profile. This catches a
+			// SlackBot fallback overriding the authoritative profile resolution.
 		},
 	}, &created, http.StatusCreated)
 	if created.ID == "" || created.Status != "paused" {
