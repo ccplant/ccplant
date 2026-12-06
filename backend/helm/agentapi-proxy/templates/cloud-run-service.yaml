@@ -29,8 +29,8 @@ spec:
       containers:
         - name: agentapi-proxy
           image: {{ printf "%s@%s" $api.image.repository (required "cloudRun.imageDigest is required" $cloudRun.imageDigest) | quote }}
-          command: [/usr/local/bin/ccplant]
-          args: [server]
+          command: [/usr/local/bin/ccplant-server]
+          args: []
           ports:
             - name: http1
               containerPort: {{ .Values.service.port }}

@@ -10,7 +10,6 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/libsqlpool"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
-	"github.com/tursodatabase/libsql-client-go/libsql"
 )
 
 type LibSQLUsageRepository struct{ db *sql.DB }
@@ -21,16 +20,10 @@ func NewLibSQLUsageRepository(ctx context.Context, databaseURL, authToken string
 	if databaseURL == "" {
 		return nil, fmt.Errorf("usage database URL is required")
 	}
-	opts := []libsql.Option{}
-	if authToken != "" {
-		opts = append(opts, libsql.WithAuthToken(authToken))
-	}
-	connector, err := libsql.NewConnector(databaseURL, opts...)
+	db, err := libsqlpool.Open(databaseURL, authToken)
 	if err != nil {
-		return nil, fmt.Errorf("create usage libSQL connector: %w", err)
+		return nil, fmt.Errorf("open usage libSQL database: %w", err)
 	}
-	db := sql.OpenDB(connector)
-	libsqlpool.Configure(db, databaseURL)
 	r := &LibSQLUsageRepository{db: db}
 	if err := r.initialize(ctx); err != nil {
 		_ = db.Close()

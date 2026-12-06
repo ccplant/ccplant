@@ -1,3 +1,5 @@
+{{- $api := .Values.api | default dict }}
+{{- $metrics := $api.metrics | default dict }}
 apiVersion: v1
 kind: Service
 metadata:
@@ -11,8 +13,8 @@ spec:
       targetPort: http
       protocol: TCP
       name: http
-    {{- if (dig "enabled" false (.Values.api.metrics | default dict)) }}
-    - port: {{ dig "port" 9090 (.Values.api.metrics | default dict) }}
+    {{- if (dig "enabled" false $metrics) }}
+    - port: {{ dig "port" 9090 $metrics }}
       targetPort: metrics
       protocol: TCP
       name: metrics

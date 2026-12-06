@@ -1,6 +1,7 @@
-.PHONY: help install-deps build test lint lint-policy clean docker-build docker-build-api docker-push e2e ci gofmt setup-envtest envtest devbuild devbuild-image devbuild-helm
+.PHONY: help install-deps prepare-go-libsql build test lint lint-policy clean docker-build docker-build-api docker-push e2e ci gofmt setup-envtest envtest devbuild devbuild-image devbuild-helm
 
 BINARY_NAME := ccplant
+SERVER_BINARY_NAME := ccplant-server
 GO_FILES := $(shell find . -name "*.go" -type f)
 IMAGE_NAME := agentapi-proxy
 IMAGE_TAG := latest
@@ -47,16 +48,20 @@ install-deps:
 	}
 	@echo "Dependencies installed successfully"
 
-build:
-	@echo "Building $(BINARY_NAME)..."
+prepare-go-libsql:
+	./scripts/prepare-go-libsql.sh
+
+build: prepare-go-libsql
+	@echo "Building $(BINARY_NAME) and $(SERVER_BINARY_NAME)..."
 	go mod tidy
-	go build -o bin/$(BINARY_NAME) main.go
+	CGO_ENABLED=0 go build -o bin/$(BINARY_NAME) ./cmd/ccplant
+	CGO_ENABLED=1 go build -o bin/$(SERVER_BINARY_NAME) ./cmd/ccplant-server
 
 gofmt:
 	@echo "Formatting Go code..."
 	go fmt ./...
 
-test: gofmt
+test: gofmt prepare-go-libsql
 	@echo "Running tests..."
 	@OUTPUT=$$(CGO_ENABLED=1 go test -race ./... 2>&1); \
 	EXIT_CODE=$$?; \
@@ -73,7 +78,7 @@ test: gofmt
 		echo "For detailed output, run: make test-verbose PKG=./path/to/package"; \
 	fi
 
-test-verbose: gofmt
+test-verbose: gofmt prepare-go-libsql
 	@echo "Running tests with verbose output..."
 	@if [ -z "$(PKG)" ]; then \
 		echo "❌ Error: PKG parameter is required"; \
@@ -89,7 +94,7 @@ test-verbose: gofmt
 	fi
 	CGO_ENABLED=1 go test -v -race $(PKG)
 
-lint: gofmt
+lint: gofmt prepare-go-libsql
 	@echo "Running linters..."
 	golangci-lint run --timeout=5m
 

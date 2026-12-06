@@ -14,7 +14,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tursodatabase/libsql-client-go/libsql"
+	_ "github.com/takutakahashi/agentapi-proxy/internal/infrastructure/libsqldriver"
+	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/libsqlpool"
 )
 
 const (
@@ -66,11 +67,10 @@ func main() {
 	if databaseURL == "" {
 		fatal(errors.New("AGENTAPI_KV_STORE_DATABASE_URL is required"))
 	}
-	connector, err := libsql.NewConnector(databaseURL, libsql.WithAuthToken(authToken))
+	db, err := libsqlpool.Open(databaseURL, authToken)
 	if err != nil {
 		fatal(err)
 	}
-	db := sql.OpenDB(connector)
 	defer func() { _ = db.Close() }()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()

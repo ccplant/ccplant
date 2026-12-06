@@ -3,75 +3,64 @@ EXTENDS Integers
 
 CONSTANTS PoolCount, MaxOpenPerPool, ServerLimit, AsyncClose
 
-VARIABLES physical, reusable, closing
+VARIABLES physical, serverConnections, closing
 
-vars == <<physical, reusable, closing>>
+vars == <<physical, serverConnections, closing>>
 TotalPoolBudget == PoolCount * MaxOpenPerPool
-ServerStreams == reusable + closing
 
 Init ==
     /\ physical = 0
-    /\ reusable = 0
+    /\ serverConnections = 0
     /\ closing = 0
 
 OpenPhysical ==
     /\ physical < TotalPoolBudget
-    /\ ServerStreams < ServerLimit
+    /\ serverConnections < ServerLimit
     /\ physical' = physical + 1
-    /\ reusable' = reusable + 1
+    /\ serverConnections' = serverConnections + 1
     /\ UNCHANGED closing
 
-BeginSynchronousClose ==
-    /\ reusable > 0
-    /\ reusable' = reusable - 1
+CloseSynchronously ==
+    /\ physical > 0
+    /\ physical' = physical - 1
+    /\ serverConnections' = serverConnections - 1
+    /\ UNCHANGED closing
+
+ReuseOrCRUD == UNCHANGED vars
+
+\* Mutation: database/sql reuses a pool slot before the native disconnect has
+\* released its server-side connection. The replacement consumes a second
+\* server permit while one physical pool slot owns both.
+AsynchronousCloseAndOpen ==
+    /\ AsyncClose
+    /\ physical > 0
+    /\ serverConnections < ServerLimit
+    /\ serverConnections' = serverConnections + 1
     /\ closing' = closing + 1
     /\ UNCHANGED physical
 
-FinishSynchronousClose ==
+FinishAsynchronousClose ==
     /\ closing > 0
     /\ closing' = closing - 1
-    /\ UNCHANGED <<physical, reusable>>
-
-ReuseAfterClose ==
-    /\ physical > ServerStreams
-    /\ ServerStreams < ServerLimit
-    /\ reusable' = reusable + 1
-    /\ UNCHANGED <<physical, closing>>
-
-RetireStreamlessPhysical ==
-    /\ physical > ServerStreams
-    /\ physical' = physical - 1
-    /\ UNCHANGED <<reusable, closing>>
-
-PlainCRUD == UNCHANGED vars
-
-\* This is the pre-fix ResetSession behavior: close is dispatched in a
-\* goroutine and the same physical connection may open a replacement stream
-\* before the old stream has released its server permit.
-AsynchronousCloseAndReuse ==
-    /\ AsyncClose
-    /\ reusable > 0
-    /\ closing' = closing + 1
-    /\ UNCHANGED <<physical, reusable>>
+    /\ serverConnections' = serverConnections - 1
+    /\ UNCHANGED physical
 
 Next ==
     \/ OpenPhysical
-    \/ BeginSynchronousClose
-    \/ FinishSynchronousClose
-    \/ ReuseAfterClose
-    \/ RetireStreamlessPhysical
-    \/ PlainCRUD
-    \/ AsynchronousCloseAndReuse
+    \/ CloseSynchronously
+    \/ ReuseOrCRUD
+    \/ AsynchronousCloseAndOpen
+    \/ FinishAsynchronousClose
 
 Spec == Init /\ [][Next]_vars
 
 TypeOK ==
     /\ physical \in 0..TotalPoolBudget
-    /\ reusable \in 0..ServerLimit
+    /\ serverConnections \in 0..ServerLimit
     /\ closing \in 0..ServerLimit
 
 PoolBudget == physical <= TotalPoolBudget
-StreamsOwnedByPhysical == ServerStreams <= physical
-ServerCapacity == ServerStreams <= ServerLimit
+ConnectionsOwnedByPhysical == serverConnections <= physical
+ServerCapacity == serverConnections <= ServerLimit
 
 =============================================================================

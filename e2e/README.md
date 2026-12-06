@@ -193,4 +193,6 @@ go test -tags=e2e -v ./scenarios/api -run '^TestSessionPersistenceSuspendResume$
 
 `api.session.provisioner-server-state-machine` は PR 専用 namespace に一時 Pod と ConfigMap を作成します。`E2E_SESSION_MANAGER_NAMESPACE` にその namespace、`E2E_PROVISIONER_IMAGE` に preview API の digest 付き image を指定します。kubectl の context には、この namespace 内で Pod と ConfigMap の作成・削除、Pod の読み取りと exec が必要です。実 provisioner と決定的な Unix socket 応答を返す子プロセスで、同一 restart ID の同時要求、旧プロセスの停止、新 ID の ready、ready 直後の接続を検証します。外部エージェント認証やチャット課金は発生しません。
 
+`api.session.server-binary-split` は同じ preview image の一時 Pod で、OS が Debian であること、`ccplant` が静的リンクかつ `server` / `kv-store` を公開しないこと、CGO 動的リンクされた `ccplant-server` だけが `kv-store` を公開することを検証します。`E2E_SESSION_MANAGER_NAMESPACE` と digest 付き `E2E_PROVISIONER_IMAGE` が必要です。
+
 `api.session.provisioning-lifecycle-coordination` は XSM-04 専用シナリオです。同じ PR preview と同じ digest の Kubernetes Session Manager / provisioner image に対し、session の suspend/resume/delete、provision request の競合 claim・owner/generation・replacement・stale completion、provisioner の restart ID・AgentAPI probe・process exit/retryを一つの catalog run で検証します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、private manager API/token、namespace、provisioner master token、digest 付き `E2E_PROVISIONER_IMAGE` が必要です。外部agent認証と会話応答を検証対象から分離するため既定agentは`pi`で、各 subtest は固有 fixture を作り、成功・失敗時とも独立して cleanup します。
