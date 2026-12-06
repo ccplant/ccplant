@@ -239,13 +239,24 @@ type workerSlackEventClient struct {
 
 func (c *workerSlackEventClient) DeliveryBotToken(ctx context.Context, botID string) (string, error) {
 	if botID == "default" || strings.HasPrefix(botID, "slack-home:") {
-		if c.defaultBotToken == "" {
-			return "", fmt.Errorf("default Slack credential is unavailable")
-		}
-		return c.defaultBotToken, nil
+		return c.defaultDeliveryBotToken()
 	}
-	_, token, err := c.repo.Credentials(ctx, botID)
+	bot, err := c.repo.Get(ctx, botID)
+	if err != nil {
+		return "", err
+	}
+	if bot.SettingsSecretID() == "" && bot.BotTokenSecretName() == "" {
+		return c.defaultDeliveryBotToken()
+	}
+	_, token, err := c.repo.Credentials(ctx, bot.ID())
 	return token, err
+}
+
+func (c *workerSlackEventClient) defaultDeliveryBotToken() (string, error) {
+	if c.defaultBotToken == "" {
+		return "", fmt.Errorf("default Slack credential is unavailable")
+	}
+	return c.defaultBotToken, nil
 }
 
 func (c *workerSlackEventClient) GetBotToken(ctx context.Context, secretName, secretKey string) (string, error) {

@@ -51,7 +51,9 @@ func TestSlackWorkerAuthorizationBoundary(t *testing.T) {
 	var before map[string]any
 	request(t, c, http.MethodGet, settingsPath, nil, &before, http.StatusOK)
 	if before["slack_identity"] != nil {
-		t.Fatal("scenario requires a dedicated principal without an existing Slack identity")
+		// The preview deploy reuses one deterministic QA principal. A previous
+		// interrupted or failed run may therefore leave the identity behind.
+		request(t, c, http.MethodDelete, settingsPath+"/slack-identity", nil, nil, http.StatusNoContent)
 	}
 	defer request(t, c, http.MethodDelete, settingsPath+"/slack-identity", nil, nil, http.StatusNoContent)
 
@@ -108,6 +110,112 @@ func TestSlackWorkerAuthorizationBoundary(t *testing.T) {
 
 	request(t, c, http.MethodDelete, settingsPath+"/slack-identity", nil, nil, http.StatusNoContent)
 	requestSlackWorker(t, c, workerToken, http.MethodGet, resolvePath, nil, nil, http.StatusForbidden)
+
+	// The deploy workflow owns the restricted worker credential. Once the
+	// separately installed PR Session Manager exposes its deterministic pool,
+	// reuse that credential to run the reply-delivery scenario in the same job.
+	if pool := availablePreviewPool(t, c); pool != "" {
+		t.Run("default-credential-reply-delivery", func(t *testing.T) {
+			testDefaultCredentialSlackDelivery(t, c, workerToken, pool, workspaceID)
+		})
+	}
+}
+
+func testDefaultCredentialSlackDelivery(t *testing.T, c *apitest.Client, workerToken, pool, workspaceID string) {
+	t.Helper()
+	tag := apitest.UniqueName()
+	memberID := "U-DEFAULT-" + tag
+	var bot slackBotState
+	request(t, c, http.MethodPost, "/slackbots", map[string]any{
+		"name": tag, "scope": "user", "status": "paused",
+		"allowed_event_types": []string{"message"}, "allowed_user_ids": []string{memberID},
+	}, &bot, http.StatusCreated)
+	if bot.ID == "" {
+		t.Fatal("default-credential SlackBot has no ID")
+	}
+	botPath := "/slackbots/" + url.PathEscape(bot.ID)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		if err := c.Do(ctx, http.MethodDelete, botPath, nil, nil, http.StatusNoContent, http.StatusNotFound); err != nil {
+			t.Errorf("delete default-credential SlackBot: %v", err)
+		}
+	})
+
+	var started searchSession
+	request(t, c, http.MethodPost, "/start", map[string]any{
+		"scope": "user", "tags": map[string]string{"e2e_run": tag},
+		"params": map[string]any{"pool": pool, "agent_type": "pi", "docker": map[string]any{"enabled": false}},
+	}, &started, http.StatusOK, http.StatusCreated, http.StatusAccepted)
+	if started.SessionID == "" {
+		t.Fatal("default-credential delivery session has no ID")
+	}
+	sessionPath := "/sessions/" + url.PathEscape(started.SessionID)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := c.Do(ctx, http.MethodDelete, sessionPath, nil, nil, http.StatusOK, http.StatusAccepted, http.StatusNoContent, http.StatusNotFound); err != nil {
+			t.Errorf("delete default-credential delivery session: %v", err)
+		}
+	})
+
+	query := "slackbot_id=" + url.QueryEscape(bot.ID) + "&workspace_id=" + url.QueryEscape(workspaceID) + "&member_id=" + url.QueryEscape(memberID)
+	deadline := time.Now().Add(45 * time.Second)
+	for {
+		var attachable []struct {
+			ID string `json:"id"`
+		}
+		requestSlackWorker(t, c, workerToken, http.MethodGet, "/internal/slack-worker/attachable-sessions?"+query, nil, &attachable, http.StatusOK)
+		found := false
+		for _, session := range attachable {
+			found = found || session.ID == started.SessionID
+		}
+		if found {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("new session did not become attachable")
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+
+	assignment := map[string]string{
+		"slackbot_id": bot.ID, "channel": "C-E2E-DEFAULT", "thread_ts": fmt.Sprintf("%d.000001", time.Now().Unix()),
+		"workspace_id": workspaceID, "member_id": memberID,
+	}
+	attachPath := "/internal/slack-worker/sessions/" + url.PathEscape(started.SessionID) + "/attach"
+	requestSlackWorker(t, c, workerToken, http.MethodPost, attachPath, assignment, nil, http.StatusOK)
+	assertDefaultCredentialDeliverySelected(t, c, workerToken, started.SessionID, assignment, tag)
+}
+
+func availablePreviewPool(t *testing.T, c *apitest.Client) string {
+	t.Helper()
+	parsed, err := url.Parse(c.BaseURL)
+	if err != nil {
+		return ""
+	}
+	const prefix = "ccplant-api-pr-"
+	host := parsed.Hostname()
+	if !strings.HasPrefix(host, prefix) {
+		return ""
+	}
+	prNumber := strings.TrimPrefix(strings.SplitN(host, ".", 2)[0], prefix)
+	if prNumber == "" {
+		return ""
+	}
+	pool := "preview-pr-" + prNumber
+	var response struct {
+		Pools []struct {
+			Name string `json:"name"`
+		} `json:"session_pools"`
+	}
+	request(t, c, http.MethodGet, "/available-session-pools", nil, &response, http.StatusOK)
+	for _, candidate := range response.Pools {
+		if candidate.Name == pool {
+			return pool
+		}
+	}
+	return ""
 }
 
 func requestSlackWorker(t *testing.T, c *apitest.Client, token, method, path string, input, output any, want int) {
