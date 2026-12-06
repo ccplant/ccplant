@@ -67,7 +67,7 @@ jobs:
         env:
           IMAGE: ghcr.io/ccplant/ccplant-agent:${{ needs.metadata.outputs.tag }}
         run: |
-          docker build --target api -t ccplant-cli-test backend
+          docker build --target ccplant -t ccplant-cli-test backend
           volume=$(docker volume create)
           trap 'docker volume rm "$volume"' EXIT
           docker run --rm --user 0 -v "$volume:/opt/ccplant/bin" --entrypoint /bin/sh ccplant-cli-test \

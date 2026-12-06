@@ -359,6 +359,20 @@ jobs:
             platform: linux/arm64
             runner: ubuntu-24.04-arm
             arch: arm64
+          - component: backend
+            image: ccplant/ccplant
+            artifact: ccplant
+            target: ccplant
+            platform: linux/amd64
+            runner: ubuntu-24.04
+            arch: amd64
+          - component: backend
+            image: ccplant/ccplant
+            artifact: ccplant
+            target: ccplant
+            platform: linux/arm64
+            runner: ubuntu-24.04-arm
+            arch: arm64
           - component: frontend
             image: ccplant/ccplant-frontend
             artifact: frontend
@@ -415,6 +429,9 @@ jobs:
           - component: backend
             image: ccplant/ccplant-api
             artifact: api
+          - component: backend
+            image: ccplant/ccplant
+            artifact: ccplant
           - component: frontend
             image: ccplant/ccplant-frontend
             artifact: frontend

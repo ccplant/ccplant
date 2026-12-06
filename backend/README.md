@@ -77,11 +77,14 @@ JSON/YAML config and add `--config /path/to/config` to `ccplant-server` only whe
 configuration is preferred. Static API/OpenAPI content is embedded in the Go
 binary, so `backend/public` and source configuration examples are not copied.
 
-The published multi-architecture image is
-`ghcr.io/ccplant/ccplant-api:<release-tag>`. Kubernetes sessions run the separately
-versioned `ccplant-agent:assets-<hash>` image. An initContainer copies the release
-CLI into an `emptyDir`, mounted at `/opt/ccplant/bin`. The full `ccplant-backend`
-image extends these assets for direct/local process sessions.
+Two role-specific multi-architecture images are published for each release:
+`ghcr.io/ccplant/ccplant-api:<release-tag>` contains only the CGO-backed API server,
+while `ghcr.io/ccplant/ccplant:<release-tag>` contains the pure-Go CLI used by
+workers, Session Managers, and Kubernetes CLI injection. Kubernetes sessions run
+the separately versioned `ccplant-agent:assets-<hash>` image. An initContainer
+copies the CLI from the `ccplant` image into an `emptyDir`, mounted at
+`/opt/ccplant/bin`. The full `ccplant-backend` image extends these assets for
+direct/local process sessions.
 
 Session image and CLI source overrides are available in Helm under
 `kubernetesSession.image` / `cliImage` (or

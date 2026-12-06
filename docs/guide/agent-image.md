@@ -13,7 +13,8 @@ processes. Copying runs as UID/GID 999 with the Pod's fsGroup; it needs no netwo
 or root privileges. The CLI remains available across container restarts; a new
 Pod gets a fresh copy. Ephemeral, PVC and stock sessions use the same Pod builder.
 
-The API and Kubernetes session-manager use the lightweight `ccplant-api` image.
+The API uses the server-only `ccplant-api` image. Workers, Kubernetes Session
+Managers, and the CLI-copy initContainer use the pure-Go `ccplant` image.
 The full `ccplant-backend` image remains available for Docker Compose and local
 process sessions; it extends the same agent image and adds the ccplant binary.
 
@@ -36,8 +37,8 @@ Dockerfile.agent and update the calculated tag.
 ## Configuration
 
 For the backend chart, set `kubernetesSession.image` to the independent agent
-image. `kubernetesSession.cliImage` defaults to the session-manager release image
-(or the API image for an in-process manager). The standalone session-manager
+image. `kubernetesSession.cliImage` defaults to the `ccplant` Session Manager
+release image, including for the deprecated in-process manager. The standalone session-manager
 chart has the equivalent `session.image` setting. Its CLI source always uses the
 session-manager image repository and the version embedded at image build time;
 it is not independently configurable. Both images use `imagePullPolicy`,

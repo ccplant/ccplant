@@ -96,6 +96,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       api_image: ${{ steps.reference.outputs.api_image }}
+      ccplant_image: ${{ steps.reference.outputs.ccplant_image }}
     env:
       PR_NUMBER: ${{ needs.prepare.outputs.pr_number }}
       SOURCE_SHA: ${{ needs.prepare.outputs.source_sha }}
@@ -125,12 +126,27 @@ jobs:
           cache-from: type=gha,scope=preview-api
           cache-to: type=gha,mode=max,scope=preview-api,ignore-error=true
 
+      - id: build-ccplant
+        name: Build and publish preview ccplant image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./backend
+          target: ccplant
+          build-args: RELEASE_VERSION=preview.pr-${{ env.PR_NUMBER }}.${{ env.SOURCE_SHA }}
+          push: true
+          tags: ghcr.io/ccplant/ccplant:preview.pr-${{ env.PR_NUMBER }}.${{ env.SOURCE_SHA }}
+          cache-from: type=gha,scope=preview-ccplant
+          cache-to: type=gha,mode=max,scope=preview-ccplant,ignore-error=true
+
       - id: reference
         env:
-          DIGEST: ${{ steps.build.outputs.digest }}
+          API_DIGEST: ${{ steps.build.outputs.digest }}
+          CCPLANT_DIGEST: ${{ steps.build-ccplant.outputs.digest }}
         run: |
-          [[ "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
-          echo "api_image=ghcr.io/ccplant/ccplant-api@${DIGEST}" >> "$GITHUB_OUTPUT"
+          [[ "$API_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
+          [[ "$CCPLANT_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
+          echo "api_image=ghcr.io/ccplant/ccplant-api@${API_DIGEST}" >> "$GITHUB_OUTPUT"
+          echo "ccplant_image=ghcr.io/ccplant/ccplant@${CCPLANT_DIGEST}" >> "$GITHUB_OUTPUT"
 
   dispatch-deploy:
     needs: [prepare, build-preview-image]
@@ -143,6 +159,7 @@ jobs:
           PR_NUMBER: ${{ needs.prepare.outputs.pr_number }}
           SOURCE_SHA: ${{ needs.prepare.outputs.source_sha }}
           API_IMAGE: ${{ needs.build-preview-image.outputs.api_image }}
+          CCPLANT_IMAGE: ${{ needs.build-preview-image.outputs.ccplant_image }}
         run: |
           set -euo pipefail
           gh workflow run preview-deploy.yml \
@@ -150,7 +167,8 @@ jobs:
             --ref main \
             -f pr_number="$PR_NUMBER" \
             -f source_sha="$SOURCE_SHA" \
-            -f api_image="$API_IMAGE"
+            -f api_image="$API_IMAGE" \
+            -f ccplant_image="$CCPLANT_IMAGE"
 
   dispatch-destroy:
     needs: prepare
