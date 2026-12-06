@@ -126,7 +126,7 @@ jobs:
           cache-from: type=gha,scope=preview-api
           cache-to: type=gha,mode=max,scope=preview-api,ignore-error=true
 
-      - id: build-ccplant
+      - id: build_ccplant
         name: Build and publish preview ccplant image
         uses: docker/build-push-action@v6
         with:
@@ -141,7 +141,7 @@ jobs:
       - id: reference
         env:
           API_DIGEST: ${{ steps.build.outputs.digest }}
-          CCPLANT_DIGEST: ${{ steps.build-ccplant.outputs.digest }}
+          CCPLANT_DIGEST: ${{ steps.build_ccplant.outputs.digest }}
         run: |
           [[ "$API_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
           [[ "$CCPLANT_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
