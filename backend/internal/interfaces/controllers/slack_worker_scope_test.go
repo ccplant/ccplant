@@ -164,6 +164,44 @@ func TestSlackAttachPersistsExactThreadAndMakesItReusable(t *testing.T) {
 	require.Equal(t, "session-1", sessions[0]["id"])
 }
 
+func TestSlackAttachedThreadLookupResolvesStoredSlackHomeBot(t *testing.T) {
+	settings := entities.NewSettings("owner")
+	settings.SetSlackIdentity(&entities.SlackMemberIdentity{
+		ConnectionID: "managed", WorkspaceID: "T1", MemberID: "U1", Assurance: "dm_verified", VerifiedAt: time.Now(),
+	})
+	settings.SetSlackHomeChannelEnabled(true)
+	settingsRepo := &scopedSettingsRepo{}
+	require.NoError(t, settingsRepo.Save(context.Background(), settings))
+	route := &portrepos.SessionRoute{
+		SessionID: "session-1", UserID: "owner", Scope: string(entities.ScopeUser),
+		Tags: map[string]string{
+			"slackbot_id": "slack-home:owner", "slack_channel": "C1", "slack_thread_ts": "100.1",
+			"slack_workspace_id": "T1", "slack_member_id": "U1", "slack_delivery_transport": "worker-rpc-v1",
+		}, StartedAt: time.Now(), Status: entities.SessionStatusActive,
+	}
+	controller := controllers.NewWorkerControlController(&fakeSessionManager{}, "generic", "", nil, &cleanupRouteRepository{route: route}).
+		WithSlackWorkerToken("slack-token").
+		WithSettingsRepository(settingsRepo)
+
+	listed := invokeSlackController(t, controller, http.MethodGet,
+		"/internal/slack-worker/sessions?tag.slack_channel=C1&tag.slack_thread_ts=100.1&tag.slack_workspace_id=T1&tag.slack_member_id=U1",
+		"", controller.SlackListSessions, "")
+	require.Equal(t, http.StatusOK, listed.Code)
+	var sessions []map[string]any
+	require.NoError(t, json.Unmarshal(listed.Body.Bytes(), &sessions))
+	require.Len(t, sessions, 1)
+	require.Equal(t, "session-1", sessions[0]["id"])
+	tags := sessions[0]["tags"].(map[string]any)
+	require.Equal(t, "slack-home:owner", tags["slackbot_id"])
+
+	settings.SetSlackIdentity(nil)
+	rejected := invokeSlackController(t, controller, http.MethodGet,
+		"/internal/slack-worker/sessions?tag.slack_channel=C1&tag.slack_thread_ts=100.1&tag.slack_workspace_id=T1&tag.slack_member_id=U1",
+		"", controller.SlackListSessions, "")
+	require.Equal(t, http.StatusOK, rejected.Code)
+	require.JSONEq(t, `[]`, rejected.Body.String())
+}
+
 func TestSlackAttachRejectsSessionOwnedByAnotherPrincipal(t *testing.T) {
 	bot := entities.NewSlackBot("bot-1", "bot", "owner")
 	bot.SetAllowedUserIDs([]string{"U1"})
