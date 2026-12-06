@@ -19,9 +19,9 @@ import (
 )
 
 type slackMessageTunnel struct {
-	managerID, sessionID, remoteID, path string
-	body                                 []byte
-	requests                             int
+	managerID, sessionID, remoteID, method, path string
+	body                                         []byte
+	requests                                     int
 }
 
 func (t *slackMessageTunnel) IsConnected(_ context.Context, managerID string) bool {
@@ -30,7 +30,7 @@ func (t *slackMessageTunnel) IsConnected(_ context.Context, managerID string) bo
 
 func (t *slackMessageTunnel) Do(_ context.Context, managerID, sessionID, remoteID string, req *http.Request) (*http.Response, error) {
 	t.requests++
-	t.managerID, t.sessionID, t.remoteID, t.path = managerID, sessionID, remoteID, req.URL.Path
+	t.managerID, t.sessionID, t.remoteID, t.method, t.path = managerID, sessionID, remoteID, req.Method, req.URL.Path
 	t.body, _ = io.ReadAll(req.Body)
 	if req.Method == http.MethodGet && req.URL.Path == "/session" {
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewBufferString(`{"sessionId":"bridge-1"}`)), Header: make(http.Header)}, nil
@@ -379,4 +379,35 @@ func TestSlackWorkerSendUsesDirectRuntimeTunnel(t *testing.T) {
 	params := rpc["params"].(map[string]any)
 	require.Equal(t, "bridge-1", params["sessionId"])
 	require.Equal(t, "hello", params["prompt"].([]any)[0].(map[string]any)["text"])
+}
+
+func TestSlackWorkerStopUsesDirectRuntimeTunnel(t *testing.T) {
+	bot := entities.NewSlackBot("bot-1", "bot", "owner")
+	bot.SetAllowedUserIDs([]string{"U1"})
+	routes := &cleanupRouteRepository{route: &portrepos.SessionRoute{
+		SessionID: "session-1", RemoteSessionID: "remote-1", ManagerID: "manager-a", HMACSecret: "route-secret",
+		Transport: portrepos.SessionRouteTransportDirectRuntime,
+		UserID:    "owner", Scope: string(entities.ScopeUser), Status: entities.SessionStatusActive,
+		Tags: map[string]string{
+			"slackbot_id": "bot-1", "slack_channel": "C1", "slack_thread_ts": "1.2",
+			"slack_workspace_id": "T1", "slack_member_id": "U1", "slack_delivery_transport": "worker-rpc-v1",
+		},
+	}}
+	tunnel := &slackMessageTunnel{}
+	manager := &fakeSessionManager{}
+	controller := controllers.NewWorkerControlController(manager, "generic", "", nil, routes).
+		WithSlackWorkerToken("slack-token").
+		WithSlackBots(&scopedSlackBotRepo{bot: bot}, nil).
+		WithESMControlTunnel(tunnel)
+
+	rec := invokeSlackController(t, controller, http.MethodPost, "/internal/slack-worker/sessions/session-1/stop",
+		`{"slackbot_id":"bot-1","channel":"C1","thread_ts":"1.2","workspace_id":"T1","member_id":"U1"}`,
+		controller.SlackStopAgent, "session-1")
+	require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+	require.Equal(t, 1, tunnel.requests)
+	require.Equal(t, http.MethodPost, tunnel.method)
+	require.Equal(t, "session-1", tunnel.managerID)
+	require.Equal(t, "session-1", tunnel.sessionID)
+	require.Equal(t, "remote-1", tunnel.remoteID)
+	require.Equal(t, "/stop", tunnel.path)
 }

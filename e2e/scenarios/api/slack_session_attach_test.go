@@ -165,6 +165,8 @@ func TestSlackSessionAttach(t *testing.T) {
 	}
 
 	messagePath := "/internal/slack-worker/sessions/" + url.PathEscape(started.SessionID) + "/messages"
+	stopPath := "/internal/slack-worker/sessions/" + url.PathEscape(started.SessionID) + "/stop"
+	requestSlackWorker(t, c, workerToken, http.MethodPost, stopPath, assignment, nil, http.StatusNoContent)
 	wrong := mapsClone(assignment)
 	wrong["channel"] = "C-WRONG"
 	wrong["message"] = "must be rejected"

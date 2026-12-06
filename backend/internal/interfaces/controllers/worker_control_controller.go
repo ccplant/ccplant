@@ -1042,10 +1042,31 @@ func (wc *WorkerControlController) SlackStopAgent(c echo.Context) error {
 	if err := wc.authorizeSlackAssignment(c.Request().Context(), session, assignment); err != nil {
 		return err
 	}
-	if err := wc.manager.StopAgent(c.Request().Context(), wc.runtimeID(c.Request().Context(), c.Param("sessionId"))); err != nil {
+	if err := wc.stopAgent(c.Request().Context(), c.Param("sessionId")); err != nil {
 		return c.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})
 	}
 	return c.NoContent(http.StatusNoContent)
+}
+
+func (wc *WorkerControlController) stopAgent(ctx context.Context, publicID string) error {
+	if wc.routes != nil {
+		route, err := wc.routes.Get(ctx, publicID)
+		if err != nil {
+			return fmt.Errorf("session route lookup failed: %w", err)
+		}
+		if route != nil && route.ManagerID != "" && route.RemoteSessionID != "" {
+			resp, err := wc.doRemoteSessionRequest(ctx, route, http.MethodPost, "/stop", nil)
+			if err != nil {
+				return fmt.Errorf("stop remote session: %w", err)
+			}
+			defer func() { _ = resp.Body.Close() }()
+			if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+				return fmt.Errorf("remote stop returned HTTP %d", resp.StatusCode)
+			}
+			return nil
+		}
+	}
+	return wc.manager.StopAgent(ctx, wc.runtimeID(ctx, publicID))
 }
 
 func (wc *WorkerControlController) CreateSession(c echo.Context) error {
