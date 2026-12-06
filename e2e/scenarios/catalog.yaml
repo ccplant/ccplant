@@ -146,7 +146,7 @@ scenarios:
     capabilities: [kubernetes-provisioner-server-fixture]
   - id: api.session.server-binary-split
     category: session
-    description: preview imageがDebian上で静的ccplantとCGO版ccplant-serverを分離し、kv-storeをserver側だけに公開する
+    description: previewのccplant imageとccplant-api imageが純Go CLIとCGO serverの役割を相互に混在させない
     kind: go-test
     package: ./scenarios/api
     test: TestServerBinarySplit

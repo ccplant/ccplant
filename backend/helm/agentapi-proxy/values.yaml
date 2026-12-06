@@ -55,7 +55,6 @@ api:
     inCluster: false
   image:
     # The public API does not need agent CLIs or session tooling.
-    # Use the full backend image only for legacy direct/local execution.
     repository: ghcr.io/ccplant/ccplant-api
     pullPolicy: IfNotPresent
   imagePullSecrets: []
@@ -258,8 +257,9 @@ worker:
   enabled: false
   replicaCount: 1
   image:
-    # Workers only need the ccplant binary and share the lightweight API image.
-    repository: ghcr.io/ccplant/ccplant-api
+    # Workers only need the pure-Go ccplant binary. The API image is reserved
+    # for the CGO-backed ccplant-server process.
+    repository: ghcr.io/ccplant/ccplant
     pullPolicy: IfNotPresent
   imagePullSecrets: []
   serviceAccount:
@@ -397,7 +397,7 @@ sessionManager:
   # to use the in-cluster agentapi-proxy Service.
   apiUrl: ""
   image:
-    repository: ghcr.io/ccplant/ccplant-api
+    repository: ghcr.io/ccplant/ccplant
     pullPolicy: IfNotPresent
   imagePullSecrets: []
   serviceAccount:
@@ -647,7 +647,8 @@ sessionManager:
     failureThreshold: 3
 
 image:
-  repository: ghcr.io/ccplant/ccplant-backend
+  # Deprecated role fallback. Non-API control-plane processes use ccplant.
+  repository: ghcr.io/ccplant/ccplant
   pullPolicy: IfNotPresent
 
 imagePullSecrets: []

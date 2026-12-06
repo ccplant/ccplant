@@ -8,10 +8,9 @@ global:
 
 backend:
   enabled: true
-  # Full runtime image for compatibility/local process workloads.
-  # Kubernetes sessions use the independently versioned ccplant-agent image.
+  # Pure-Go CLI image for workers, Session Managers, and CLI injection.
   image:
-    repository: ghcr.io/ccplant/ccplant-backend
+    repository: ghcr.io/ccplant/ccplant
   # Lightweight image used only by the backend API Deployment.
   api:
     githubBroker:

@@ -318,8 +318,8 @@ assert_contains 'name: "session-count-db"' "$TMP_DIR/session-count.yaml"
 assert_contains 'name: AGENTAPI_SESSION_COUNT_ENABLED' "$TMP_DIR/session-count-cloud-run.yaml"
 assert_contains 'name: AGENTAPI_SESSION_COUNT_DATABASE_URL' "$TMP_DIR/session-count-cloud-run.yaml"
 
-# The umbrella chart keeps the full image as the session/runtime fallback while
-# selecting the lightweight image only for the API Deployment.
+# The umbrella chart selects the API image only for the API Deployment and the
+# pure-Go ccplant image for all non-API roles.
 assert_contains 'image: "ghcr.io/ccplant/ccplant-api:1.173.0"' "$TMP_DIR/ccplant-default.yaml"
 
 "$HELM_BIN" template backend-worker-default "$REPO_ROOT/backend/helm/agentapi-proxy" \
@@ -332,7 +332,7 @@ assert_contains 'image: "ghcr.io/ccplant/ccplant-api:1.173.0"' "$TMP_DIR/ccplant
   --set worker.controlApi.executionTokenSigningKeySecretRef.name=worker-execution-signing \
   --set worker.kvStore.databaseUrl=file:///tmp/worker.db \
   >"$TMP_DIR/backend-worker-default.yaml"
-assert_contains 'image: "ghcr.io/ccplant/ccplant-api:1.173.0"' "$TMP_DIR/backend-worker-default.yaml"
+assert_contains 'image: "ghcr.io/ccplant/ccplant:1.173.0"' "$TMP_DIR/backend-worker-default.yaml"
 assert_contains 'automountServiceAccountToken: false' "$TMP_DIR/backend-worker-default.yaml"
 assert_not_contains 'name: AGENTAPI_KV_STORE_BACKEND' "$TMP_DIR/backend-worker-default.yaml"
 assert_not_contains 'name: AGENTAPI_KV_STORE_DATABASE_URL' "$TMP_DIR/backend-worker-default.yaml"
@@ -713,7 +713,7 @@ agent_image="ghcr.io/ccplant/ccplant-agent:$("$REPO_ROOT/scripts/agent-image-tag
   --set image.tag=v9.9.9 >"$TMP_DIR/manager-agent-assets.yaml"
 assert_contains "value: \"${agent_image}\"" "$TMP_DIR/manager-agent-assets.yaml"
 assert_not_contains 'name: AGENTAPI_K8S_SESSION_CLI_IMAGE' "$TMP_DIR/manager-agent-assets.yaml"
-assert_contains 'name: AGENTAPI_SESSION_MANAGER_IMAGE_REPOSITORY, value: "ghcr.io/ccplant/ccplant-api"' "$TMP_DIR/manager-agent-assets.yaml"
+assert_contains 'name: AGENTAPI_SESSION_MANAGER_IMAGE_REPOSITORY, value: "ghcr.io/ccplant/ccplant"' "$TMP_DIR/manager-agent-assets.yaml"
 assert_contains 'name: AGENTAPI_K8S_SESSION_SERVICE_ACCOUNT, value: "agentapi-proxy-session"' "$TMP_DIR/manager-agent-assets.yaml"
 assert_contains 'name: AGENTAPI_K8S_SESSION_DISABLE_SERVICE_ACCOUNT_TOKEN, value: "true"' "$TMP_DIR/manager-agent-assets.yaml"
 assert_not_contains 'name: AGENTAPI_SESSION_MANAGER_CURRENT_VERSION' "$TMP_DIR/manager-agent-assets.yaml"

@@ -53,7 +53,7 @@ Volume persistence automatically enables `session.pvc`; no shared manager PVC
 is created. `suspendAfter` controls how long an idle session waits before it is
 checkpointed and suspended.
 
-The default manager image is `ccplant-api`. Session Pods use `ccplant-agent`
+The default manager image is the pure-Go `ccplant` image. Session Pods use `ccplant-agent`
 with an independent content-based tag and `IfNotPresent`. An initContainer
 copies ccplant into an `emptyDir` mounted read-only at `/opt/ccplant/bin`.
 The CLI source always uses the session-manager image repository and the version

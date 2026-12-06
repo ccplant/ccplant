@@ -302,17 +302,18 @@ The command removes all the Kubernetes components associated with the chart and 
 | Name                | Description                       | Value                                      |
 | ------------------- | --------------------------------- | ------------------------------------------ |
 | `api.image.repository` | API image repository | `ghcr.io/ccplant/ccplant-api` |
-| `worker.image.repository` | Worker image repository | `ghcr.io/ccplant/ccplant-api` |
-| `sessionManager.image.repository` | Session-manager image repository | `ghcr.io/ccplant/ccplant-api` |
+| `worker.image.repository` | Worker image repository | `ghcr.io/ccplant/ccplant` |
+| `sessionManager.image.repository` | Session-manager image repository | `ghcr.io/ccplant/ccplant` |
 | `kubernetesSession.image` | Independent session asset image | `ghcr.io/ccplant/ccplant-agent:assets-<hash>` |
-| `kubernetesSession.cliImage` | CLI source copied by an initContainer | Manager/API release image |
+| `kubernetesSession.cliImage` | CLI source copied by an initContainer | `ghcr.io/ccplant/ccplant` release image |
 | `sessionManager.kubernetesSession.image` | Dedicated manager asset image | `ghcr.io/ccplant/ccplant-agent:assets-<hash>` |
 
 The API, worker, and session-manager image tags always use the chart's
 `appVersion`. Helm values can select each image repository, but cannot override
 these image tags.
 
-The API, worker and Kubernetes session-manager use the lightweight image.
+The API uses the server-only image. Workers and Kubernetes session managers use
+the pure-Go `ccplant` image.
 Session Pods use a separately published `ccplant-agent` image containing agent
 CLIs, adapters, tools and configuration. An initContainer copies ccplant from
 the manager release image into an `emptyDir` mounted at `/opt/ccplant/bin`.

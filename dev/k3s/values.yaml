@@ -23,7 +23,7 @@ config:
 worker:
   enabled: true
   image:
-    repository: ccplant-local-api
+    repository: ccplant-local
   controlApi:
     tokenSecretRef: {name: ccplant-local, key: worker-token}
     executionTokenSigningKeySecretRef: {name: ccplant-local, key: execution-token-signing-key}
@@ -35,7 +35,7 @@ sessionManager:
   redis:
     addr: ccplant-redis:6379
   image:
-    repository: ccplant-local-api
+    repository: ccplant-local
   internalApi:
     tokenSecretRef: {name: ccplant-local, key: manager-token}
   kvStore:

@@ -21,7 +21,9 @@ case "${1:-up}" in
     version=$(helm show chart "$chart" | awk '/^appVersion:/ {gsub(/"/, "", $2); print $2}')
     docker build --target api --build-arg RELEASE_VERSION="$version" \
       -t "ccplant-local-api:$version" backend
-    k3d image import "ccplant-local-api:$version" --cluster "$cluster"
+    docker build --target ccplant --build-arg RELEASE_VERSION="$version" \
+      -t "ccplant-local:$version" backend
+    k3d image import "ccplant-local-api:$version" "ccplant-local:$version" --cluster "$cluster"
     "${kube[@]}" create namespace "$namespace" --dry-run=client -o yaml | "${kube[@]}" apply -f -
     "${kube[@]}" apply -f dev/k3s/redis.yaml
     "${kube[@]}" rollout status deployment/ccplant-redis --timeout=180s

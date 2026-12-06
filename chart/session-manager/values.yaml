@@ -1,7 +1,7 @@
 replicaCount: 2
 
 image:
-  repository: ghcr.io/ccplant/ccplant-api
+  repository: ghcr.io/ccplant/ccplant
   tag: ""
   pullPolicy: IfNotPresent
 imagePullSecrets: []

@@ -560,6 +560,8 @@ spec:
               value: {{ .Release.Namespace | quote }}
             - name: AGENTAPI_K8S_SESSION_IMAGE
               value: {{ .Values.kubernetesSession.image | default (printf "%s:%s" .Values.image.repository .Chart.AppVersion) | quote }}
+            - name: AGENTAPI_K8S_SESSION_CLI_IMAGE
+              value: {{ .Values.kubernetesSession.cliImage | default (printf "%s:%s" .Values.sessionManager.image.repository .Chart.AppVersion) | quote }}
             - name: AGENTAPI_K8S_SESSION_NETWORK_FILTER_IMAGE
               value: {{ .Values.kubernetesSession.networkFilterImage | quote }}
             - name: AGENTAPI_K8S_SESSION_NETWORK_FILTER_CPU_REQUEST

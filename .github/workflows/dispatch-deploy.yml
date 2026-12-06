@@ -40,22 +40,26 @@ jobs:
     steps:
       - uses: docker/setup-buildx-action@v3
 
-      - id: image
-        name: Resolve released API image digest
+      - id: images
+        name: Resolve released image digests
         env:
           RELEASE_TAG: ${{ github.event.workflow_run.head_branch }}
         run: |
           set -euo pipefail
           [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-].*)?$ ]]
-          tagged="ghcr.io/ccplant/ccplant-api:${RELEASE_TAG}"
-          digest="sha256:$(docker buildx imagetools inspect "$tagged" --raw | sha256sum | cut -d' ' -f1)"
-          echo "image=ghcr.io/ccplant/ccplant-api@${digest}" >> "$GITHUB_OUTPUT"
+          for image in ccplant-api ccplant; do
+            tagged="ghcr.io/ccplant/${image}:${RELEASE_TAG}"
+            digest="sha256:$(docker buildx imagetools inspect "$tagged" --raw | sha256sum | cut -d' ' -f1)"
+            output_name=${image//-/_}
+            echo "${output_name}_image=ghcr.io/ccplant/${image}@${digest}" >> "$GITHUB_OUTPUT"
+          done
 
       - name: Dispatch production deployment
         env:
           GH_TOKEN: ${{ secrets.CCPLANT_DEPLOY_TOKEN }}
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
-          API_IMAGE: ${{ steps.image.outputs.image }}
+          API_IMAGE: ${{ steps.images.outputs.ccplant_api_image }}
+          CCPLANT_IMAGE: ${{ steps.images.outputs.ccplant_image }}
           SOURCE_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
           set -euo pipefail
@@ -64,8 +68,9 @@ jobs:
           jq -n \
             --arg environment production \
             --arg api_image "$API_IMAGE" \
+            --arg ccplant_image "$CCPLANT_IMAGE" \
             --arg source_sha "$SOURCE_SHA" \
-            '{event_type:"deploy",client_payload:{environment:$environment,api_image:$api_image,source_sha:$source_sha}}' \
+            '{event_type:"deploy",client_payload:{environment:$environment,api_image:$api_image,ccplant_image:$ccplant_image,source_sha:$source_sha}}' \
             | gh api --method POST repos/ccplant/ccplant-deploy/dispatches --input -
 
   prepare-manual:
@@ -101,6 +106,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       api_image: ${{ format('ghcr.io/ccplant/ccplant-api@{0}', steps.api.outputs.digest) }}
+      ccplant_image: ${{ format('ghcr.io/ccplant/ccplant@{0}', steps.ccplant.outputs.digest) }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -125,6 +131,18 @@ jobs:
           tags: ghcr.io/ccplant/ccplant-api:dev.ccplant.${{ needs.prepare-manual.outputs.source_sha }}
           cache-from: type=gha,scope=deploy-manual-api
           cache-to: type=gha,mode=max,scope=deploy-manual-api
+
+      - id: ccplant
+        name: Build and publish ccplant image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./backend
+          target: ccplant
+          build-args: RELEASE_VERSION=dev.ccplant.${{ needs.prepare-manual.outputs.source_sha }}
+          push: true
+          tags: ghcr.io/ccplant/ccplant:dev.ccplant.${{ needs.prepare-manual.outputs.source_sha }}
+          cache-from: type=gha,scope=deploy-manual-ccplant
+          cache-to: type=gha,mode=max,scope=deploy-manual-ccplant
 
       - name: Build and publish session runtime image
         uses: docker/build-push-action@v6
@@ -201,16 +219,19 @@ jobs:
           GH_TOKEN: ${{ secrets.CCPLANT_DEPLOY_TOKEN }}
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
           API_IMAGE: ${{ needs.publish-manual-dev-images.outputs.api_image }}
+          CCPLANT_IMAGE: ${{ needs.publish-manual-dev-images.outputs.ccplant_image }}
           SOURCE_SHA: ${{ needs.prepare-manual.outputs.source_sha }}
         run: |
           set -euo pipefail
           [[ "$SOURCE_SHA" =~ ^[a-f0-9]{40}$ ]]
           [[ "$API_IMAGE" =~ ^ghcr\.io/ccplant/ccplant-api@sha256:[a-f0-9]{64}$ ]]
+          [[ "$CCPLANT_IMAGE" =~ ^ghcr\.io/ccplant/ccplant@sha256:[a-f0-9]{64}$ ]]
           test -n "$FLY_API_TOKEN"
           printf '%s' "$FLY_API_TOKEN" | gh secret set FLY_API_TOKEN --repo ccplant/ccplant-deploy --env dev
           jq -n \
             --arg environment dev \
             --arg api_image "$API_IMAGE" \
+            --arg ccplant_image "$CCPLANT_IMAGE" \
             --arg source_sha "$SOURCE_SHA" \
-            '{event_type:"deploy",client_payload:{environment:$environment,api_image:$api_image,source_sha:$source_sha}}' \
+            '{event_type:"deploy",client_payload:{environment:$environment,api_image:$api_image,ccplant_image:$ccplant_image,source_sha:$source_sha}}' \
             | gh api --method POST repos/ccplant/ccplant-deploy/dispatches --input -
