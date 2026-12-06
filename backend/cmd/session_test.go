@@ -25,6 +25,9 @@ func TestRunSessionCreateImportsThenStartsClaude(t *testing.T) {
 			if r.FormValue("scope") != "user" {
 				t.Fatalf("scope=%q", r.FormValue("scope"))
 			}
+			if _, supplied := r.MultipartForm.Value["session_id"]; supplied {
+				t.Fatal("session_id must be inferred from the transcript or its filename")
+			}
 			w.WriteHeader(http.StatusCreated)
 			_, _ = w.Write([]byte(`{"id":"tpl_one","snapshot_id":"tpl_one","agent_type":"claude-acp","status":"ready","created_at":"2026-12-03T00:00:00Z"}`))
 		case "/start":

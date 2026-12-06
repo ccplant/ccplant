@@ -175,7 +175,6 @@ type ImportClaudeWorkspaceRequest struct {
 	Description string
 	Scope       string
 	TeamID      string
-	SessionID   string
 }
 
 type Workspace struct {
@@ -350,7 +349,7 @@ func (c *Client) ImportClaudeWorkspace(ctx context.Context, transcript io.Reader
 		}
 		for _, field := range []struct{ name, value string }{
 			{"name", input.Name}, {"description", input.Description}, {"scope", input.Scope},
-			{"team_id", input.TeamID}, {"session_id", input.SessionID},
+			{"team_id", input.TeamID},
 		} {
 			if err := writeField(field.name, field.value); err != nil {
 				_ = writer.CloseWithError(err)

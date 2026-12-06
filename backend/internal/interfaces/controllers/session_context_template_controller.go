@@ -256,16 +256,9 @@ func (c *SessionController) ImportClaudeWorkspace(ctx echo.Context) error {
 	if err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 	}
-	explicitSessionID := strings.TrimSpace(ctx.FormValue("session_id"))
-	if explicitSessionID != "" {
-		if sessionID != "" && sessionID != explicitSessionID {
-			return echo.NewHTTPError(http.StatusBadRequest, "session_id does not match transcript")
-		}
-		sessionID = explicitSessionID
-	}
 	if sessionID == "" && header != nil {
 		filenameID := strings.TrimSuffix(filepath.Base(header.Filename), filepath.Ext(header.Filename))
-		if _, err := uuid.Parse(filenameID); err == nil {
+		if validClaudeSessionID.MatchString(filenameID) {
 			sessionID = filenameID
 		}
 	}
