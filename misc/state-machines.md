@@ -417,7 +417,7 @@
 - 実装境界: APIはagent向け・Slack向けcontentを共通`agentapi_deliveries` tableへ副作用前に永続化する。workerはrestricted APIをlong-pollし、claim済みrowだけをsession routeまたはSlack APIへ配送してcomplete/retryを返す。credentialはrowへ保存せず配送時に解決する。
 - outbox状態: `pending -> leased(owner, generation, expiry) -> delivered|failed`。一時失敗はavailability delay付きで`pending`へ戻り、8回到達時は`failed`へ終端して無限retryを防ぐ。lease expiry後の再claimはgenerationを進める。complete/retry/failはcurrent owner/generationのCASを要求し、旧workerを拒否する。同じidempotency keyは同じ1 rowとなる。
 - delivery semantics: 外部副作用成功後・complete前のcrashでは再送を許すat-least-onceであり、exactly-onceは主張しない。agent向けは必要ならturn stop後にpromptを送り、Slack向けはexact channel/threadへpostする。relay cursorはSlack rowの`delivered`確認後だけ進める。
-- 形式検証: `verification/slack_worker_delivery/DeliveryOutbox.tla`を`verify.sh`から実行する。2 workers、lease expiry/takeover、retry、3 generationsを探索し、重複enqueue、ownerなしlease、claim前副作用、副作用前ack、旧generation完了の5変異を不変条件で検出する。
+- 形式検証: `verification/slack_worker_delivery/DeliveryOutbox.tla`を`verify.sh`から実行する。2 workers、lease expiry/takeover、retry、3 generations、状態とappend-only event journal／専用event table投影の一致を探索し、重複enqueue、ownerなしlease、claim前副作用、副作用前ack、旧generation完了、状態だけ更新、event table投影欠落の7変異を不変条件で検出する。
 - 製品検証: repositoryでidempotent enqueue・排他的claim・retry delay・lease takeover・stale completionを検証し、handler/relayで両方向がoutboxを迂回しないこと、worker adapterでagent/Slack配送とcompleteを検証する。専用E2E `api.integration.slack-session-attach` はpreview上でagent delivery rowが`pending`からworker配送を経て`delivered`になるまで確認する。
 
 ### 旧 reply relay capability model

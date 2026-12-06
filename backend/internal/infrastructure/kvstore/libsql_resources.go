@@ -89,6 +89,7 @@ var libSQLResourceTables = []libSQLResourceTable{
 	{name: "agentapi_session_allocation_settings", kind: KindSecret, labelKey: "agentapi.proxy/session-runner-resource", labelValue: "allocation-settings"},
 	{name: "agentapi_session_ttl_deletions", kind: KindConfigMap, labelKey: "agentapi.proxy/session-ttl-deletion", labelValue: "true"},
 	{name: "agentapi_deliveries", kind: KindConfigMap, labelKey: "agentapi.proxy/delivery", labelValue: "true"},
+	{name: "agentapi_delivery_events", kind: KindConfigMap, labelKey: "agentapi.proxy/delivery-event", labelValue: "true"},
 }
 
 const libSQLFallbackTable = "agentapi_kv"

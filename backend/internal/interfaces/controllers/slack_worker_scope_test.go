@@ -438,7 +438,7 @@ func TestSlackWorkerAgentDeliveryIsPersistedBeforeDispatch(t *testing.T) {
 		WithSlackBots(&scopedSlackBotRepo{bot: bot}, nil).
 		WithDeliveryRepository(deliveries)
 	rec := invokeSlackController(t, controller, http.MethodPost, "/internal/slack-worker/sessions/session-1/deliveries/agent",
-		`{"idempotency_key":"event-1","message":"follow up","stop_first":true,"slackbot_id":"bot-1","channel":"C1","thread_ts":"1.2","workspace_id":"T1","member_id":"U1"}`,
+		`{"idempotency_key":"event-1","trace_id":"trace-controller-1","message":"follow up","stop_first":true,"slackbot_id":"bot-1","channel":"C1","thread_ts":"1.2","workspace_id":"T1","member_id":"U1"}`,
 		controller.SlackEnqueueAgentDelivery, "session-1")
 	require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
 	var response entities.Delivery
@@ -452,4 +452,22 @@ func TestSlackWorkerAgentDeliveryIsPersistedBeforeDispatch(t *testing.T) {
 	require.Equal(t, "session-1", payload.SessionID)
 	require.Equal(t, "follow up", payload.Message)
 	require.True(t, payload.StopFirst)
+
+	trace := invokeSlackController(t, controller, http.MethodGet, "/internal/slack-worker/deliveries?trace_id=trace-controller-1", "",
+		controller.SlackGetDeliveryTrace, "")
+	require.Equal(t, http.StatusOK, trace.Code, trace.Body.String())
+	require.NotContains(t, trace.Body.String(), "follow up")
+	require.NotContains(t, trace.Body.String(), "idempotency_key")
+	var observation struct {
+		TraceID    string                   `json:"trace_id"`
+		Deliveries []map[string]any         `json:"deliveries"`
+		Events     []entities.DeliveryEvent `json:"events"`
+	}
+	require.NoError(t, json.Unmarshal(trace.Body.Bytes(), &observation))
+	require.Equal(t, "trace-controller-1", observation.TraceID)
+	require.Len(t, observation.Deliveries, 1)
+	require.Equal(t, "pending", observation.Deliveries[0]["status"])
+	require.Equal(t, "session-1", observation.Deliveries[0]["session_id"])
+	require.Len(t, observation.Events, 1)
+	require.Equal(t, entities.DeliveryEventQueued, observation.Events[0].Type)
 }

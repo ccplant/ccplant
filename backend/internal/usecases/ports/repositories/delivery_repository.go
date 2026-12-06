@@ -20,4 +20,5 @@ type DeliveryRepository interface {
 	Retry(context.Context, string, string, int64, string, time.Time, time.Time) error
 	Fail(context.Context, string, string, int64, string, time.Time) error
 	Get(context.Context, string) (*entities.Delivery, error)
+	Trace(context.Context, string) ([]*entities.Delivery, []entities.DeliveryEvent, error)
 }

@@ -642,6 +642,7 @@ func (r *Router) registerCoreRoutes() error {
 		slackWorker.POST("/sessions/:sessionId/deliveries/agent", r.handlers.workerControlController.SlackEnqueueAgentDelivery)
 		slackWorker.POST("/sessions/:sessionId/deliveries/slack", r.handlers.workerControlController.SlackEnqueueSlackDelivery)
 		slackWorker.POST("/deliveries/claim", r.handlers.workerControlController.SlackClaimDelivery)
+		slackWorker.GET("/deliveries", r.handlers.workerControlController.SlackGetDeliveryTrace)
 		slackWorker.GET("/deliveries/:deliveryId", r.handlers.workerControlController.SlackGetDelivery)
 		slackWorker.POST("/deliveries/:deliveryId/complete", r.handlers.workerControlController.SlackCompleteDelivery)
 		slackWorker.POST("/deliveries/:deliveryId/retry", r.handlers.workerControlController.SlackRetryDelivery)

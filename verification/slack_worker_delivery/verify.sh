@@ -57,7 +57,7 @@ check_outbox() {
   cat > DeliveryOutbox.cfg <<CFG
 CONSTANT Broken = "$mutation"
 SPECIFICATION Spec
-INVARIANTS TypeOK OneRecordPerIdempotencyKey LeaseHasCurrentOwner EffectsRequireCurrentLease DeliveredAfterEffect CompletionUsesCurrentGeneration
+INVARIANTS TypeOK OneRecordPerIdempotencyKey LeaseHasCurrentOwner EffectsRequireCurrentLease DeliveredAfterEffect CompletionUsesCurrentGeneration EventJournalMatchesState EventProjectionIsComplete
 CFG
   mise x java@temurin-21 -- java -XX:+UseParallelGC -XX:ActiveProcessorCount=2 -Xmx768m \
     -cp "$jar" tlc2.TLC -workers 1 -deadlock DeliveryOutbox > result.log 2>&1 || result=$?
@@ -78,6 +78,8 @@ check_outbox lease-without-owner LeaseHasCurrentOwner
 check_outbox effect-before-claim EffectsRequireCurrentLease
 check_outbox ack-before-effect DeliveredAfterEffect
 check_outbox stale-complete CompletionUsesCurrentGeneration
+check_outbox state-without-journal EventJournalMatchesState
+check_outbox journal-without-event-row EventProjectionIsComplete
 
 cp "$root/verification/slack_worker_delivery/SlackSessionAttachment.tla" "$scratch/"
 

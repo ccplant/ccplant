@@ -21,10 +21,40 @@ const (
 	OutboxDeliveryFailed    OutboxDeliveryStatus = "failed"
 )
 
+type DeliveryEventType string
+
+const (
+	DeliveryEventQueued         DeliveryEventType = "queued"
+	DeliveryEventClaimed        DeliveryEventType = "claimed"
+	DeliveryEventRetryScheduled DeliveryEventType = "retry_scheduled"
+	DeliveryEventDelivered      DeliveryEventType = "delivered"
+	DeliveryEventFailed         DeliveryEventType = "failed"
+)
+
+// DeliveryEvent is an immutable observation of one accepted delivery state
+// transition. Sequence is scoped to a delivery and is assigned while the
+// delivery record is version-checked, so fast transitions cannot disappear
+// between E2E polling intervals.
+type DeliveryEvent struct {
+	ID              string               `json:"id"`
+	DeliveryID      string               `json:"delivery_id"`
+	TraceID         string               `json:"trace_id"`
+	Sequence        int64                `json:"sequence"`
+	Type            DeliveryEventType    `json:"type"`
+	Status          OutboxDeliveryStatus `json:"status"`
+	Owner           string               `json:"owner,omitempty"`
+	LeaseGeneration int64                `json:"lease_generation"`
+	Attempts        int                  `json:"attempts"`
+	Error           string               `json:"error,omitempty"`
+	CreatedAt       time.Time            `json:"created_at"`
+}
+
 // Delivery is one durable outbox item. Payload is destination-specific JSON;
 // credentials are never persisted in it.
 type Delivery struct {
 	ID              string               `json:"id"`
+	TraceID         string               `json:"trace_id"`
+	SessionID       string               `json:"session_id"`
 	IdempotencyKey  string               `json:"idempotency_key"`
 	Destination     DeliveryDestination  `json:"destination"`
 	Payload         json.RawMessage      `json:"payload"`
@@ -37,6 +67,10 @@ type Delivery struct {
 	LastError       string               `json:"last_error,omitempty"`
 	CreatedAt       time.Time            `json:"created_at"`
 	UpdatedAt       time.Time            `json:"updated_at"`
+	// EventJournal is the authoritative append-only timeline. It lives in the
+	// same versioned record as Status, making every accepted transition and its
+	// observation atomic even on storage backends without multi-object writes.
+	EventJournal []DeliveryEvent `json:"event_journal"`
 }
 
 type AgentDeliveryPayload struct {

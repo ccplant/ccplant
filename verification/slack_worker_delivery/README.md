@@ -22,9 +22,11 @@ forever; repository and worker tests cover that bounded-retry policy.
 The bounded model explores two workers, lease expiry/takeover, retry, and up to three
 generations. It verifies that an idempotency key creates one row, a live lease has a
 current owner, an external effect requires a current lease, completion follows an
-effect, and completion uses the current generation. The mutation suite breaks each of
-those rules with duplicate enqueue, ownerless lease, pre-claim effect, pre-effect ack,
-and stale completion.
+effect, completion uses the current generation, every persisted state has its matching
+append-only journal event, and the dedicated event-table projection is complete. The
+mutation suite breaks those rules with duplicate enqueue, ownerless lease, pre-claim
+effect, pre-effect ack, stale completion, a state update without a journal append, and
+a journal append without its event-table projection.
 
 ## State and transitions
 

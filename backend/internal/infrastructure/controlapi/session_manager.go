@@ -350,7 +350,7 @@ func deliveryAssignmentBody(assignment slackbot.RelayAssignment) map[string]any 
 
 func (m *SessionManager) EnqueueAgentDelivery(ctx context.Context, assignment slackbot.RelayAssignment, message, idempotencyKey string) (string, error) {
 	body := deliveryAssignmentBody(assignment)
-	body["message"], body["idempotency_key"], body["stop_first"] = message, idempotencyKey, true
+	body["message"], body["idempotency_key"], body["trace_id"], body["stop_first"] = message, idempotencyKey, idempotencyKey, true
 	var delivery entities.Delivery
 	err := m.do(ctx, http.MethodPost, "/internal/slack-worker/sessions/"+url.PathEscape(assignment.SessionID)+"/deliveries/agent", body, &delivery)
 	return delivery.ID, err
@@ -358,7 +358,7 @@ func (m *SessionManager) EnqueueAgentDelivery(ctx context.Context, assignment sl
 
 func (m *SessionManager) EnqueueSlackDelivery(ctx context.Context, assignment slackbot.RelayAssignment, cursor, message, idempotencyKey string) (string, error) {
 	body := deliveryAssignmentBody(assignment)
-	body["message"], body["cursor"], body["idempotency_key"] = message, cursor, idempotencyKey
+	body["message"], body["cursor"], body["idempotency_key"], body["trace_id"] = message, cursor, idempotencyKey, idempotencyKey
 	var delivery entities.Delivery
 	err := m.do(ctx, http.MethodPost, "/internal/slack-worker/sessions/"+url.PathEscape(assignment.SessionID)+"/deliveries/slack", body, &delivery)
 	return delivery.ID, err

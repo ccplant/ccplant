@@ -91,3 +91,72 @@ func TestDeliveryRepositoryFailedDeliveryIsTerminal(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, none)
 }
+
+func TestDeliveryRepositoryTracePreservesEveryAcceptedTransition(t *testing.T) {
+	repo := newDeliveryTestRepository(t)
+	payload, err := json.Marshal(entities.AgentDeliveryPayload{SessionID: "session-1", Message: "hello"})
+	require.NoError(t, err)
+	delivery, _, err := repo.Enqueue(context.Background(), &entities.Delivery{
+		TraceID: "trace-observable", SessionID: "session-1", IdempotencyKey: "trace-event-1",
+		Destination: entities.DeliveryDestinationAgent, Payload: payload,
+	})
+	require.NoError(t, err)
+	now := time.Now().UTC()
+	first, err := repo.ClaimNext(context.Background(), "worker-a", nil, now, time.Minute)
+	require.NoError(t, err)
+	require.NoError(t, repo.Retry(context.Background(), delivery.ID, "worker-a", first.LeaseGeneration, "temporary", now, now.Add(time.Second)))
+	second, err := repo.ClaimNext(context.Background(), "worker-b", nil, now.Add(2*time.Second), time.Minute)
+	require.NoError(t, err)
+	require.NoError(t, repo.Complete(context.Background(), delivery.ID, "worker-b", second.LeaseGeneration, now.Add(3*time.Second)))
+
+	deliveries, events, err := repo.Trace(context.Background(), "trace-observable")
+	require.NoError(t, err)
+	require.Len(t, deliveries, 1)
+	require.Equal(t, entities.OutboxDeliveryDelivered, deliveries[0].Status)
+	require.Equal(t, []entities.DeliveryEventType{
+		entities.DeliveryEventQueued, entities.DeliveryEventClaimed, entities.DeliveryEventRetryScheduled,
+		entities.DeliveryEventClaimed, entities.DeliveryEventDelivered,
+	}, eventTypes(events))
+	for i, event := range events {
+		require.Equal(t, int64(i+1), event.Sequence)
+		require.Equal(t, delivery.ID, event.DeliveryID)
+		require.Equal(t, "trace-observable", event.TraceID)
+	}
+	records, err := repo.store.List(context.Background(), kvstore.Query{Kind: kvstore.KindConfigMap, Namespace: "test",
+		LabelSelector: deliveryEventLabelResource + "=true," + deliveryEventLabelTrace + "=" + deliveryLabelHash("trace-observable")})
+	require.NoError(t, err)
+	require.Len(t, records, len(events), "each journal event must also exist in the dedicated event table")
+}
+
+func TestDeliveryRepositoryEventConflictRollsBackStateTransition(t *testing.T) {
+	repo := newDeliveryTestRepository(t)
+	payload, err := json.Marshal(entities.AgentDeliveryPayload{SessionID: "session-1", Message: "hello"})
+	require.NoError(t, err)
+	delivery, _, err := repo.Enqueue(context.Background(), &entities.Delivery{
+		TraceID: "trace-atomic", SessionID: "session-1", IdempotencyKey: "trace-atomic-1",
+		Destination: entities.DeliveryDestinationAgent, Payload: payload,
+	})
+	require.NoError(t, err)
+	conflicting := entities.DeliveryEvent{ID: delivery.ID + "-00000000000000000002", DeliveryID: delivery.ID,
+		TraceID: delivery.TraceID, Sequence: 2, Type: entities.DeliveryEventClaimed, Status: entities.OutboxDeliveryLeased, CreatedAt: time.Now().UTC()}
+	record, err := repo.encodeEvent(conflicting)
+	require.NoError(t, err)
+	_, err = repo.store.Create(context.Background(), record)
+	require.NoError(t, err)
+
+	_, err = repo.ClaimNext(context.Background(), "worker-a", nil, time.Now().UTC(), time.Minute)
+	require.ErrorIs(t, err, portrepos.ErrDeliveryConflict)
+	stored, err := repo.Get(context.Background(), delivery.ID)
+	require.NoError(t, err)
+	require.Equal(t, entities.OutboxDeliveryPending, stored.Status)
+	require.Zero(t, stored.Attempts)
+	require.Len(t, stored.EventJournal, 1)
+}
+
+func eventTypes(events []entities.DeliveryEvent) []entities.DeliveryEventType {
+	result := make([]entities.DeliveryEventType, 0, len(events))
+	for _, event := range events {
+		result = append(result, event.Type)
+	}
+	return result
+}

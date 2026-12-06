@@ -27,9 +27,10 @@ ownership and retry policy belong to the worker.
 
 ## Record and state machine
 
-Each row contains a deterministic ID derived from its idempotency key, destination,
-JSON payload, attempts, availability time, lease owner/generation/expiry, last error,
-and timestamps. The common state machine is:
+Each row contains a deterministic ID derived from its idempotency key, a caller-visible
+trace ID, session ID, destination, JSON payload, attempts, availability time, lease
+owner/generation/expiry, last error, timestamps, and an append-only event journal. The
+common state machine is:
 
 ```text
 pending -> leased(owner, generation) -> delivered
@@ -44,6 +45,13 @@ generation, so a stale worker cannot finish a newer claim. Enqueue is idempotent
 returns the existing row for the same key. After eight failed claims, the worker marks
 the row `failed` instead of retrying forever.
 
+Every accepted transition appends `queued`, `claimed`, `retry_scheduled`, `delivered`,
+or `failed` to the journal in the same version-checked delivery update. libSQL also
+projects each immutable event into `agentapi_delivery_events` in the same transaction.
+The journal remains authoritative on Kubernetes, where multi-object transactions do
+not exist. This makes short-lived states observable after the fact instead of relying
+on a poll happening while the state is current.
+
 Delivery is at-least-once. A worker can crash after the external service accepts a
 request but before completion is persisted. Consumers therefore must tolerate a
 duplicate; the design does not claim exactly-once delivery.
@@ -56,6 +64,7 @@ revalidate the full `(bot, workspace, member, channel, thread, session)` assignm
 - `POST /internal/slack-worker/sessions/:id/deliveries/agent`
 - `POST /internal/slack-worker/sessions/:id/deliveries/slack`
 - `POST /internal/slack-worker/deliveries/claim`
+- `GET /internal/slack-worker/deliveries?trace_id=:traceId`
 - `GET /internal/slack-worker/deliveries/:deliveryId`
 - `POST /internal/slack-worker/deliveries/:deliveryId/complete`
 - `POST /internal/slack-worker/deliveries/:deliveryId/retry`
@@ -63,13 +72,21 @@ revalidate the full `(bot, workspace, member, channel, thread, session)` assignm
 
 ## Verification
 
+The trace endpoint returns a credential-free observation projection: delivery status,
+attempts, leases, errors, and the complete event timeline. It deliberately omits
+payloads and idempotency keys.
+
 Repository tests cover idempotent insert, exclusive claim, retry delay, expired-lease
-takeover, and stale completion rejection. Controller tests prove an inbound prompt is
-persisted as `pending`; event-handler and relay tests prove neither direction bypasses
-the outbox; worker tests prove both adapters run and complete a claimed row. The
-`api.integration.slack-session-attach` E2E waits for a persisted agent delivery to
-reach `delivered` through a real preview worker.
+takeover, stale completion rejection, contiguous event history, the physical event
+projection, and rollback when an event insert conflicts. Controller tests prove an
+inbound prompt is persisted as `pending` and that observation responses omit message
+payloads; event-handler and relay tests prove neither direction bypasses the outbox;
+worker tests prove both adapters run and complete a claimed row. The
+`api.integration.slack-session-attach` E2E reads one trace until delivery and then
+validates the persisted, gap-free `queued -> claimed -> delivered` history through a
+real preview worker.
 
 `verification/slack_worker_delivery/DeliveryOutbox.tla` checks one-record
-idempotency, lease ownership, side-effect ordering, completion ordering, and
-generation fencing across two workers, including lease expiry and takeover.
+idempotency, lease ownership, side-effect ordering, completion ordering, generation
+fencing, event-journal/state agreement, and complete event-table projection across two
+workers, including lease expiry and takeover.
