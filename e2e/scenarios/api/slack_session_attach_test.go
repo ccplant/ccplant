@@ -294,6 +294,52 @@ func TestSlackSessionAttach(t *testing.T) {
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
+
+	// The preview worker deliberately has no default Slack token. A persisted
+	// Bot with no per-Bot secret must therefore fail at the explicit default
+	// credential lookup. The old regression instead requested empty per-Bot
+	// credentials and failed later with "bot token is empty".
+	if strings.EqualFold(os.Getenv("E2E_EXPECT_DEFAULT_SLACK_CREDENTIAL_UNAVAILABLE"), "true") {
+		assertDefaultCredentialDeliverySelected(t, c, workerToken, started.SessionID, assignment, tag)
+	}
+}
+
+func assertDefaultCredentialDeliverySelected(t *testing.T, c *apitest.Client, workerToken, sessionID string, assignment map[string]string, tag string) {
+	t.Helper()
+	traceID := "slack-default-credential-" + tag
+	requestBody := map[string]any{
+		"idempotency_key": "default-credential-" + tag,
+		"trace_id":        traceID,
+		"cursor":          "e2e-default-credential",
+		"message":         "must not reach Slack in preview",
+	}
+	for key, value := range assignment {
+		requestBody[key] = value
+	}
+	var queued struct {
+		ID string `json:"id"`
+	}
+	path := "/internal/slack-worker/sessions/" + url.PathEscape(sessionID) + "/deliveries/slack"
+	requestSlackWorker(t, c, workerToken, http.MethodPost, path, requestBody, &queued, http.StatusAccepted)
+	if queued.ID == "" {
+		t.Fatal("default-credential Slack delivery has no ID")
+	}
+
+	tracePath := "/internal/slack-worker/deliveries?trace_id=" + url.QueryEscape(traceID)
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		var trace deliveryTraceObservation
+		requestSlackWorker(t, c, workerToken, http.MethodGet, tracePath, nil, &trace, http.StatusOK)
+		delivery, found := observedDelivery(trace, queued.ID)
+		if found && delivery.Attempts > 0 && delivery.LastError != "" {
+			if delivery.LastError != "default Slack credential is unavailable" {
+				t.Fatalf("persisted default-credential Bot used the wrong credential path: %q\n%s", delivery.LastError, formatDeliveryTrace(trace))
+			}
+			return
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	t.Fatal("default-credential Slack delivery was not attempted")
 }
 
 func observedDelivery(trace deliveryTraceObservation, id string) (struct {

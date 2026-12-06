@@ -108,6 +108,49 @@ func TestSlackWorkerAuthorizationBoundary(t *testing.T) {
 
 	request(t, c, http.MethodDelete, settingsPath+"/slack-identity", nil, nil, http.StatusNoContent)
 	requestSlackWorker(t, c, workerToken, http.MethodGet, resolvePath, nil, nil, http.StatusForbidden)
+
+	// The deploy workflow owns the restricted worker credential. Once the
+	// separately installed PR Session Manager exposes its deterministic pool,
+	// reuse that credential to run the reply-delivery scenario in the same job.
+	if pool := availablePreviewPool(t, c); pool != "" {
+		t.Run("default-credential-reply-delivery", func(t *testing.T) {
+			t.Setenv("E2E_PARAM_LIVE_SESSION", "true")
+			t.Setenv("E2E_PARAM_POOL", pool)
+			t.Setenv("E2E_PARAM_AGENT_TYPE", "pi")
+			t.Setenv("E2E_EXPECT_DEFAULT_SLACK_CREDENTIAL_UNAVAILABLE", "true")
+			TestSlackSessionAttach(t)
+		})
+	}
+}
+
+func availablePreviewPool(t *testing.T, c *apitest.Client) string {
+	t.Helper()
+	parsed, err := url.Parse(c.BaseURL)
+	if err != nil {
+		return ""
+	}
+	const prefix = "ccplant-api-pr-"
+	host := parsed.Hostname()
+	if !strings.HasPrefix(host, prefix) {
+		return ""
+	}
+	prNumber := strings.TrimPrefix(strings.SplitN(host, ".", 2)[0], prefix)
+	if prNumber == "" {
+		return ""
+	}
+	pool := "preview-pr-" + prNumber
+	var response struct {
+		Pools []struct {
+			Name string `json:"name"`
+		} `json:"session_pools"`
+	}
+	request(t, c, http.MethodGet, "/available-session-pools", nil, &response, http.StatusOK)
+	for _, candidate := range response.Pools {
+		if candidate.Name == pool {
+			return pool
+		}
+	}
+	return ""
 }
 
 func requestSlackWorker(t *testing.T, c *apitest.Client, token, method, path string, input, output any, want int) {
