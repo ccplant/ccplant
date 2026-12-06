@@ -1,13 +1,32 @@
 # Slack worker delivery state machine
 
-`SlackWorkerDelivery.tla` formalizes the proposed least-privilege Slack reply
-relay, and `SlackSessionAttachment.tla` formalizes attaching an existing
+`DeliveryOutbox.tla` formalizes the implemented durable queue shared by both delivery
+directions. `SlackWorkerDelivery.tla` retains the least-privilege reply relay model,
+and `SlackSessionAttachment.tla` formalizes attaching an existing
 session and sending Slack messages into it. `SlackMemberIdentity.tla` formalizes
 resolving a Slack member to a CCPlant principal from that principal's settings.
 `SlackCustomIdentityTrust.tla` formalizes the smaller custom-token path that
 trusts a self-registered member without a challenge. These models correspond to
 `backend/docs/slack-worker-rpc-forwarding-design.md` and act as implementation
-contracts for the worker, identity, and session authorization paths.
+contracts for the outbox worker, identity, and session authorization paths.
+
+## Durable delivery outbox
+
+One idempotent row moves through `pending -> leased -> delivered`; retry returns it to
+`pending`. A claim records one worker, increments the generation, and has an expiring
+lease. Only the current owner/generation may complete or retry. An expired delivery can
+be reclaimed, while a stale worker's later completion is rejected. The implementation
+also terminates at `failed` after eight unsuccessful claims so poison rows do not loop
+forever; repository and worker tests cover that bounded-retry policy.
+
+The bounded model explores two workers, lease expiry/takeover, retry, and up to three
+generations. It verifies that an idempotency key creates one row, a live lease has a
+current owner, an external effect requires a current lease, completion follows an
+effect, completion uses the current generation, every persisted state has its matching
+append-only journal event, and the dedicated event-table projection is complete. The
+mutation suite breaks those rules with duplicate enqueue, ownerless lease, pre-claim
+effect, pre-effect ack, stale completion, a state update without a journal append, and
+a journal append without its event-table projection.
 
 ## State and transitions
 
@@ -176,6 +195,6 @@ Run:
 ./verification/slack_worker_delivery/verify.sh
 ```
 
-Product tests, the dedicated E2E scenario, preview QA, and implementation-line
-mapping remain mandatory when the relay is implemented. They cannot be claimed
-by this design-only model.
+Product tests and `api.integration.slack-session-attach` provide the corresponding
+implementation and preview coverage; the formal model complements rather than replaces
+those executable checks.

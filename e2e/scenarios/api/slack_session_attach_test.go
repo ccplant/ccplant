@@ -15,6 +15,30 @@ import (
 	"github.com/ccplant/ccplant/e2e/pkg/apitest"
 )
 
+type deliveryTraceObservation struct {
+	TraceID                 string `json:"trace_id"`
+	JournalEventCount       int    `json:"journal_event_count"`
+	ProjectedEventCount     int    `json:"projected_event_count"`
+	EventProjectionComplete bool   `json:"event_projection_complete"`
+	Deliveries              []struct {
+		ID        string `json:"id"`
+		Status    string `json:"status"`
+		Attempts  int    `json:"attempts"`
+		LastError string `json:"last_error"`
+	} `json:"deliveries"`
+	Events []struct {
+		DeliveryID      string    `json:"delivery_id"`
+		Sequence        int64     `json:"sequence"`
+		Type            string    `json:"type"`
+		Status          string    `json:"status"`
+		Owner           string    `json:"owner"`
+		LeaseGeneration int64     `json:"lease_generation"`
+		Attempts        int       `json:"attempts"`
+		Error           string    `json:"error"`
+		CreatedAt       time.Time `json:"created_at"`
+	} `json:"events"`
+}
+
 // TestSlackSessionAttach verifies the durable API boundary used by the
 // @sessions and @attach commands without contacting Slack.
 func TestSlackSessionAttach(t *testing.T) {
@@ -169,8 +193,114 @@ func TestSlackSessionAttach(t *testing.T) {
 	wrong["channel"] = "C-WRONG"
 	wrong["message"] = "must be rejected"
 	requestSlackWorker(t, c, workerToken, http.MethodPost, messagePath, wrong, nil, http.StatusForbidden)
-	assignment["message"] = "Slack attach E2E follow-up"
-	requestSlackWorker(t, c, workerToken, http.MethodPost, messagePath, assignment, nil, http.StatusNoContent)
+	traceID := "slack-attach-" + tag
+	outbox := map[string]any{
+		"idempotency_key": "e2e-" + tag, "trace_id": traceID, "message": "Slack attach E2E follow-up", "stop_first": true,
+	}
+	for key, value := range assignment {
+		outbox[key] = value
+	}
+	var queued struct {
+		ID     string `json:"id"`
+		Status string `json:"status"`
+	}
+	enqueuePath := "/internal/slack-worker/sessions/" + url.PathEscape(started.SessionID) + "/deliveries/agent"
+	requestSlackWorker(t, c, workerToken, http.MethodPost, enqueuePath, outbox, &queued, http.StatusAccepted)
+	if queued.ID == "" || queued.Status != "pending" {
+		t.Fatalf("agent delivery was not persisted as pending: %+v", queued)
+	}
+	tracePath := "/internal/slack-worker/deliveries?trace_id=" + url.QueryEscape(traceID)
+	deadline := time.Now().Add(2 * time.Minute)
+	for {
+		var trace deliveryTraceObservation
+		requestSlackWorker(t, c, workerToken, http.MethodGet, tracePath, nil, &trace, http.StatusOK)
+		delivery, found := observedDelivery(trace, queued.ID)
+		if found && delivery.Status == "delivered" {
+			assertCompleteDeliveryTimeline(t, trace, queued.ID)
+			break
+		}
+		if found && delivery.Status == "failed" || time.Now().After(deadline) {
+			t.Fatalf("agent delivery did not complete\n%s", formatDeliveryTrace(trace))
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+}
+
+func observedDelivery(trace deliveryTraceObservation, id string) (struct {
+	ID        string `json:"id"`
+	Status    string `json:"status"`
+	Attempts  int    `json:"attempts"`
+	LastError string `json:"last_error"`
+}, bool) {
+	for _, delivery := range trace.Deliveries {
+		if delivery.ID == id {
+			return delivery, true
+		}
+	}
+	return struct {
+		ID        string `json:"id"`
+		Status    string `json:"status"`
+		Attempts  int    `json:"attempts"`
+		LastError string `json:"last_error"`
+	}{}, false
+}
+
+func assertCompleteDeliveryTimeline(t *testing.T, trace deliveryTraceObservation, deliveryID string) {
+	t.Helper()
+	if !trace.EventProjectionComplete || trace.JournalEventCount != len(trace.Events) || trace.ProjectedEventCount != len(trace.Events) {
+		t.Fatalf("delivery event table projection is incomplete\n%s", formatDeliveryTrace(trace))
+	}
+	events := trace.Events[:0]
+	for _, event := range trace.Events {
+		if event.DeliveryID == deliveryID {
+			events = append(events, event)
+		}
+	}
+	if len(events) < 3 || events[0].Type != "queued" || events[len(events)-1].Type != "delivered" {
+		t.Fatalf("delivery timeline is incomplete\n%s", formatDeliveryTrace(trace))
+	}
+	for i, event := range events {
+		if event.Sequence != int64(i+1) {
+			t.Fatalf("delivery event sequence has a gap at index %d\n%s", i, formatDeliveryTrace(trace))
+		}
+		if i > 0 && event.CreatedAt.Before(events[i-1].CreatedAt) {
+			t.Fatalf("delivery events are not timestamp ordered\n%s", formatDeliveryTrace(trace))
+		}
+		switch event.Type {
+		case "queued":
+			if event.Status != "pending" || event.Sequence != 1 {
+				t.Fatalf("invalid queued event\n%s", formatDeliveryTrace(trace))
+			}
+		case "claimed":
+			if event.Status != "leased" || event.Owner == "" || event.LeaseGeneration < 1 {
+				t.Fatalf("invalid claimed event\n%s", formatDeliveryTrace(trace))
+			}
+		case "retry_scheduled":
+			if event.Status != "pending" {
+				t.Fatalf("invalid retry event\n%s", formatDeliveryTrace(trace))
+			}
+		case "delivered":
+			if event.Status != "delivered" {
+				t.Fatalf("invalid delivered event\n%s", formatDeliveryTrace(trace))
+			}
+		default:
+			t.Fatalf("unexpected event type %q\n%s", event.Type, formatDeliveryTrace(trace))
+		}
+	}
+}
+
+func formatDeliveryTrace(trace deliveryTraceObservation) string {
+	var out strings.Builder
+	fmt.Fprintf(&out, "TRACE %s journal_events=%d projected_events=%d projection_complete=%t\n",
+		trace.TraceID, trace.JournalEventCount, trace.ProjectedEventCount, trace.EventProjectionComplete)
+	for _, delivery := range trace.Deliveries {
+		fmt.Fprintf(&out, "DELIVERY id=%s status=%s attempts=%d error=%q\n", delivery.ID, delivery.Status, delivery.Attempts, delivery.LastError)
+	}
+	for _, event := range trace.Events {
+		fmt.Fprintf(&out, "EVENT delivery=%s seq=%d type=%s status=%s owner=%s generation=%d attempts=%d error=%q\n",
+			event.DeliveryID, event.Sequence, event.Type, event.Status, event.Owner, event.LeaseGeneration, event.Attempts, event.Error)
+	}
+	return out.String()
 }
 
 func mapsClone(input map[string]string) map[string]string {

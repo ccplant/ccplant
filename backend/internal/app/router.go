@@ -374,6 +374,7 @@ func NewRouter(e *echo.Echo, server *Server) *Router {
 		slackResolver := slackbot.NewSlackChannelResolver(server.GetPersistenceClient(), namespace).WithSettingsRepository(server.GetSettingsRepository())
 		workerControlController = controllers.NewWorkerControlController(server.sessionManager, cfg.Worker.ControlAPIToken, cfg.Worker.ExecutionTokenSigningKey, server, server.sessionRouteRepo).
 			WithSlackWorkerToken(cfg.Worker.SlackAPIToken).
+			WithDeliveryRepository(repositories.NewDeliveryRepository(server.GetApplicationKVStore(), namespace)).
 			WithESMControlTunnel(server.esmControlTunnel).
 			WithSettingsRepository(server.settingsRepo).
 			WithSessionProfileRepository(server.sessionProfileRepo).
@@ -638,6 +639,14 @@ func (r *Router) registerCoreRoutes() error {
 		slackWorker.POST("/sessions/:sessionId/attach", r.handlers.workerControlController.SlackAttachSession)
 		slackWorker.POST("/sessions/:sessionId/messages", r.handlers.workerControlController.SlackSendMessage)
 		slackWorker.POST("/sessions/:sessionId/stop", r.handlers.workerControlController.SlackStopAgent)
+		slackWorker.POST("/sessions/:sessionId/deliveries/agent", r.handlers.workerControlController.SlackEnqueueAgentDelivery)
+		slackWorker.POST("/sessions/:sessionId/deliveries/slack", r.handlers.workerControlController.SlackEnqueueSlackDelivery)
+		slackWorker.POST("/deliveries/claim", r.handlers.workerControlController.SlackClaimDelivery)
+		slackWorker.GET("/deliveries", r.handlers.workerControlController.SlackGetDeliveryTrace)
+		slackWorker.GET("/deliveries/:deliveryId", r.handlers.workerControlController.SlackGetDelivery)
+		slackWorker.POST("/deliveries/:deliveryId/complete", r.handlers.workerControlController.SlackCompleteDelivery)
+		slackWorker.POST("/deliveries/:deliveryId/retry", r.handlers.workerControlController.SlackRetryDelivery)
+		slackWorker.POST("/deliveries/:deliveryId/fail", r.handlers.workerControlController.SlackFailDelivery)
 		slackWorker.POST("/leases/:leaseName", r.handlers.workerControlController.SlackLease)
 		slackWorker.GET("/sessions/:sessionId/events", func(c echo.Context) error {
 			if err := r.handlers.workerControlController.ValidateSlackRelay(c); err != nil {

@@ -412,14 +412,22 @@
 - 形式検証: `verification/herdr_notification_bridge/verify.sh`。2 turn、`done/idle/blocked/error`、明示報告の全順序について正常モデル73 distinct states（157 generated、深さ7）を検査し、startup guard、status guard、working gate、explicit-report suppression、dedupeを壊す5変異を検出する。
 - 製品回帰: fake `hc wait`とUnix socket ACP serverを使う専用統合テストで、未報告の正常完了が親promptへ届き、起動時idle・blocked・重複turnが届かないことを検査する。
 
-## SM-27: Slack worker reply delivery（設計モデル）
+## SM-27: Slack worker durable delivery outbox
+
+- 実装境界: APIはagent向け・Slack向けcontentを共通`agentapi_deliveries` tableへ副作用前に永続化する。workerはrestricted APIをlong-pollし、claim済みrowだけをsession routeまたはSlack APIへ配送してcomplete/retryを返す。credentialはrowへ保存せず配送時に解決する。
+- outbox状態: `pending -> leased(owner, generation, expiry) -> delivered|failed`。一時失敗はavailability delay付きで`pending`へ戻り、8回到達時は`failed`へ終端して無限retryを防ぐ。lease expiry後の再claimはgenerationを進める。complete/retry/failはcurrent owner/generationのCASを要求し、旧workerを拒否する。同じidempotency keyは同じ1 rowとなる。
+- delivery semantics: 外部副作用成功後・complete前のcrashでは再送を許すat-least-onceであり、exactly-onceは主張しない。agent向けは必要ならturn stop後にpromptを送り、Slack向けはexact channel/threadへpostする。relay cursorはSlack rowの`delivered`確認後だけ進める。
+- 形式検証: `verification/slack_worker_delivery/DeliveryOutbox.tla`を`verify.sh`から実行する。2 workers、lease expiry/takeover、retry、3 generations、状態とappend-only event journal／専用event table投影の一致を探索し、重複enqueue、ownerなしlease、claim前副作用、副作用前ack、旧generation完了、状態だけ更新、event table投影欠落の7変異を不変条件で検出する。
+- 製品検証: repositoryでidempotent enqueue・排他的claim・retry delay・lease takeover・stale completionを検証し、handler/relayで両方向がoutboxを迂回しないこと、worker adapterでagent/Slack配送とcompleteを検証する。専用E2E `api.integration.slack-session-attach` はpreview上でagent delivery rowが`pending`からworker配送を経て`delivered`になるまで確認する。
+
+### 旧 reply relay capability model
 
 - 設計境界: Slack起点sessionのruntimeにはSlack固有process/tokenを置かず、APIが永続delivery bindingを作成し、server-sideで選択したbindingだけを独立Slack workerへ割り当てる。workerはsession IDを指定してclaimできず、割当session・lease generation・action・expiryに限定したcapabilityでACP JSON-RPC eventを読む。
 - 状態: bindingは`pending -> active -> terminal`。`active`中だけ`unclaimed -> claimed(generation)`となり、lease expiry後はownerを失う。再claimはgenerationを進める。capability renewは同じowner/generation内でversionを進め、旧versionを失効させる。eventは`read -> Slack post accepted -> cursor ack`の順に処理する。
 - ownership / authorization: live ownerは高々1。read/post/ackはactive binding、worker transport、live lease、sole owner、割当session、current generation、許可action、current capability versionの全一致を要求する。通常worker token、別session capability、旧generation/version、禁止actionは拒否する。
 - delivery semantics: cursorは連続単調で、Slack post成功前に進めない。post成功後ack前のcrashでは再送を許すためat-least-onceであり、exactly-onceは主張しない。terminalは全event ack後だけ許可する。legacy acp-postsとworker transportの同時有効化は禁止する。
 - 形式検証: `verification/slack_worker_delivery/verify.sh`。2 workers、Slack/通常session、2 events、2 lease generations、capability rotation/expiry/takeoverについて正常系10,102 generated / 3,458 distinct states（深さ18）を全探索した。二重transport、active前claim、二重owner、別session read、action混同、旧generation、rotation前token、lease喪失後post、post前ack、cursor skip/rollback、旧owner ack、早期terminalの13変異を各不変条件で検出する。
-- 実装状況: 設計モデルのみ。製品実装、対応unit/integration test、専用E2E、preview QAは未実施であり、実装時の完了条件として残す。
+- 実装状況: 認可・cursor順序の形式契約として維持する。実配送の耐久性とworker ownershipは上記共通outboxが担う。
 
 ### SM-27a: Existing-session attachment / inbound send
 

@@ -1,5 +1,10 @@
 # Slack reply forwarding from the worker
 
+> The direct in-memory relay described here is retained as historical context. The
+> implemented delivery path now uses the API-owned durable outbox documented in
+> [delivery-outbox-design.md](delivery-outbox-design.md) for both agent and Slack
+> destinations.
+
 ## Status
 
 Implemented initial production slice. This document covers SlackBot-triggered session replies, existing
@@ -7,12 +12,13 @@ session attachment, inbound sends, and Slack-member identity verification. It pr
 the ordinary session runtime and the existing SlackBot message filters, but adds
 control-plane state and a DM-only verification path to Socket Mode admission.
 
-The implemented slice runs Slack handling in the shared `worker` process with a distinct
+The Slack integration runs in the shared `worker` process with a distinct
 `AGENTAPI_SLACK_WORKER_TOKEN` and exact server-validated
 `(bot, workspace, member, channel, thread, session)` assignments for list/create/send,
 stop, and ACP SSE. The generic and Slack clients retain separate tokens and API surfaces
-inside that process. Relay cursors advance in
-memory only after Slack accepts a post, so a reconnect is at-least-once.
+inside that process. Relay cursors advance only after the corresponding durable Slack
+delivery reaches `delivered`, so reconnect remains at-least-once without losing queued
+content across worker restarts.
 
 When the Slack worker runs separately from the API, its managed/default connection
 discovers the workspace through Slack `auth.test` and registers that evidence through
@@ -23,10 +29,9 @@ remains an authoritative migration fallback. An in-process `SLACK_BOT_TOKEN` con
 may also discover the workspace directly through Slack `auth.test` for backward
 compatibility.
 
-The generation-fenced persisted claim/capability repository described later in this
-document remains the next hardening step. Until it lands, bot-scoped leader election
-provides single active Socket Mode ownership, while every session operation still
-fails closed unless its complete immutable assignment matches server-side tags.
+The generation-fenced delivery repository is implemented as a shared outbox. Bot-scoped
+leader election still owns Socket Mode admission, while delivery claims use their own
+owner, generation, and expiry fence.
 
 ## Goal
 

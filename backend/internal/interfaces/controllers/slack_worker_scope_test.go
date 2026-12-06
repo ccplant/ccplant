@@ -8,20 +8,23 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/labstack/echo/v4"
 	"github.com/stretchr/testify/require"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	infras "github.com/takutakahashi/agentapi-proxy/internal/infrastructure/kvstore"
+	infrapos "github.com/takutakahashi/agentapi-proxy/internal/infrastructure/repositories"
 	"github.com/takutakahashi/agentapi-proxy/internal/interfaces/controllers"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 )
 
 type slackMessageTunnel struct {
-	managerID, sessionID, remoteID, path string
-	body                                 []byte
-	requests                             int
+	managerID, sessionID, remoteID, method, path string
+	body                                         []byte
+	requests                                     int
 }
 
 func (t *slackMessageTunnel) IsConnected(_ context.Context, managerID string) bool {
@@ -30,7 +33,7 @@ func (t *slackMessageTunnel) IsConnected(_ context.Context, managerID string) bo
 
 func (t *slackMessageTunnel) Do(_ context.Context, managerID, sessionID, remoteID string, req *http.Request) (*http.Response, error) {
 	t.requests++
-	t.managerID, t.sessionID, t.remoteID, t.path = managerID, sessionID, remoteID, req.URL.Path
+	t.managerID, t.sessionID, t.remoteID, t.method, t.path = managerID, sessionID, remoteID, req.Method, req.URL.Path
 	t.body, _ = io.ReadAll(req.Body)
 	if req.Method == http.MethodGet && req.URL.Path == "/session" {
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewBufferString(`{"sessionId":"bridge-1"}`)), Header: make(http.Header)}, nil
@@ -379,4 +382,98 @@ func TestSlackWorkerSendUsesDirectRuntimeTunnel(t *testing.T) {
 	params := rpc["params"].(map[string]any)
 	require.Equal(t, "bridge-1", params["sessionId"])
 	require.Equal(t, "hello", params["prompt"].([]any)[0].(map[string]any)["text"])
+}
+
+func TestSlackWorkerStopUsesDirectRuntimeTunnel(t *testing.T) {
+	bot := entities.NewSlackBot("bot-1", "bot", "owner")
+	bot.SetAllowedUserIDs([]string{"U1"})
+	routes := &cleanupRouteRepository{route: &portrepos.SessionRoute{
+		SessionID: "session-1", RemoteSessionID: "remote-1", ManagerID: "manager-a", HMACSecret: "route-secret",
+		Transport: portrepos.SessionRouteTransportDirectRuntime,
+		UserID:    "owner", Scope: string(entities.ScopeUser), Status: entities.SessionStatusActive,
+		Tags: map[string]string{
+			"slackbot_id": "bot-1", "slack_channel": "C1", "slack_thread_ts": "1.2",
+			"slack_workspace_id": "T1", "slack_member_id": "U1", "slack_delivery_transport": "worker-rpc-v1",
+		},
+	}}
+	tunnel := &slackMessageTunnel{}
+	manager := &fakeSessionManager{}
+	controller := controllers.NewWorkerControlController(manager, "generic", "", nil, routes).
+		WithSlackWorkerToken("slack-token").
+		WithSlackBots(&scopedSlackBotRepo{bot: bot}, nil).
+		WithESMControlTunnel(tunnel)
+
+	rec := invokeSlackController(t, controller, http.MethodPost, "/internal/slack-worker/sessions/session-1/stop",
+		`{"slackbot_id":"bot-1","channel":"C1","thread_ts":"1.2","workspace_id":"T1","member_id":"U1"}`,
+		controller.SlackStopAgent, "session-1")
+	require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+	require.Equal(t, 2, tunnel.requests)
+	require.Equal(t, http.MethodPost, tunnel.method)
+	require.Equal(t, "session-1", tunnel.managerID)
+	require.Equal(t, "session-1", tunnel.sessionID)
+	require.Equal(t, "remote-1", tunnel.remoteID)
+	require.Equal(t, "/rpc", tunnel.path)
+	var rpc map[string]any
+	require.NoError(t, json.Unmarshal(tunnel.body, &rpc))
+	require.Equal(t, "session/cancel", rpc["method"])
+	require.Equal(t, "bridge-1", rpc["params"].(map[string]any)["sessionId"])
+}
+
+func TestSlackWorkerAgentDeliveryIsPersistedBeforeDispatch(t *testing.T) {
+	store, err := infras.NewLibSQLStore(context.Background(), "file://"+filepath.Join(t.TempDir(), "deliveries.db"), "")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, store.Close()) })
+	deliveries := infrapos.NewDeliveryRepository(store, "test")
+	bot := entities.NewSlackBot("bot-1", "bot", "owner")
+	bot.SetAllowedUserIDs([]string{"U1"})
+	routes := &cleanupRouteRepository{route: &portrepos.SessionRoute{
+		SessionID: "session-1", UserID: "owner", Scope: string(entities.ScopeUser), Status: entities.SessionStatusActive,
+		Tags: map[string]string{
+			"slackbot_id": "bot-1", "slack_channel": "C1", "slack_thread_ts": "1.2",
+			"slack_workspace_id": "T1", "slack_member_id": "U1", "slack_delivery_transport": "worker-rpc-v1",
+		},
+	}}
+	controller := controllers.NewWorkerControlController(&fakeSessionManager{}, "generic", "", nil, routes).
+		WithSlackWorkerToken("slack-token").
+		WithSlackBots(&scopedSlackBotRepo{bot: bot}, nil).
+		WithDeliveryRepository(deliveries)
+	rec := invokeSlackController(t, controller, http.MethodPost, "/internal/slack-worker/sessions/session-1/deliveries/agent",
+		`{"idempotency_key":"event-1","trace_id":"trace-controller-1","message":"follow up","stop_first":true,"slackbot_id":"bot-1","channel":"C1","thread_ts":"1.2","workspace_id":"T1","member_id":"U1"}`,
+		controller.SlackEnqueueAgentDelivery, "session-1")
+	require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+	var response entities.Delivery
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &response))
+	stored, err := deliveries.Get(context.Background(), response.ID)
+	require.NoError(t, err)
+	require.Equal(t, entities.OutboxDeliveryPending, stored.Status)
+	require.Equal(t, entities.DeliveryDestinationAgent, stored.Destination)
+	var payload entities.AgentDeliveryPayload
+	require.NoError(t, json.Unmarshal(stored.Payload, &payload))
+	require.Equal(t, "session-1", payload.SessionID)
+	require.Equal(t, "follow up", payload.Message)
+	require.True(t, payload.StopFirst)
+
+	trace := invokeSlackController(t, controller, http.MethodGet, "/internal/slack-worker/deliveries?trace_id=trace-controller-1", "",
+		controller.SlackGetDeliveryTrace, "")
+	require.Equal(t, http.StatusOK, trace.Code, trace.Body.String())
+	require.NotContains(t, trace.Body.String(), "follow up")
+	require.NotContains(t, trace.Body.String(), "idempotency_key")
+	var observation struct {
+		TraceID                 string                   `json:"trace_id"`
+		Deliveries              []map[string]any         `json:"deliveries"`
+		Events                  []entities.DeliveryEvent `json:"events"`
+		JournalEventCount       int                      `json:"journal_event_count"`
+		ProjectedEventCount     int                      `json:"projected_event_count"`
+		EventProjectionComplete bool                     `json:"event_projection_complete"`
+	}
+	require.NoError(t, json.Unmarshal(trace.Body.Bytes(), &observation))
+	require.Equal(t, "trace-controller-1", observation.TraceID)
+	require.Len(t, observation.Deliveries, 1)
+	require.Equal(t, "pending", observation.Deliveries[0]["status"])
+	require.Equal(t, "session-1", observation.Deliveries[0]["session_id"])
+	require.Len(t, observation.Events, 1)
+	require.Equal(t, entities.DeliveryEventQueued, observation.Events[0].Type)
+	require.Equal(t, 1, observation.JournalEventCount)
+	require.Equal(t, 1, observation.ProjectedEventCount)
+	require.True(t, observation.EventProjectionComplete)
 }

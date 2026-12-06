@@ -3,6 +3,7 @@ package slackbot
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -58,6 +59,28 @@ type commandRelay struct{ assignments []RelayAssignment }
 func (r *commandRelay) Ensure(_ context.Context, assignment RelayAssignment, _ string) {
 	r.assignments = append(r.assignments, assignment)
 }
+
+type eventOutbox struct {
+	mu          sync.Mutex
+	assignments []RelayAssignment
+	messages    []string
+	keys        []string
+}
+
+func (o *eventOutbox) EnqueueAgentDelivery(_ context.Context, assignment RelayAssignment, message, key string) (string, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.assignments = append(o.assignments, assignment)
+	o.messages = append(o.messages, message)
+	o.keys = append(o.keys, key)
+	return "delivery-1", nil
+}
+
+func (*eventOutbox) EnqueueSlackDelivery(context.Context, RelayAssignment, string, string, string) (string, error) {
+	return "", errors.New("unexpected Slack delivery")
+}
+
+func (*eventOutbox) WaitDelivery(context.Context, string) error { return nil }
 
 func (m *mockSessionManager) CreateSession(_ context.Context, id string, req *entities.RunServerRequest, _ []byte) (entities.Session, error) {
 	if m.createDelay > 0 {
@@ -338,6 +361,37 @@ func TestAttachedThreadAcceptsFollowUpWithoutMention(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, reason)
 	require.Eventually(t, func() bool { return manager.sentCount() == 1 }, time.Second, 10*time.Millisecond)
+}
+
+func TestAttachedThreadPersistsAgentDeliveryInsteadOfCallingSessionDirectly(t *testing.T) {
+	repo := newMockSlackBotRepository()
+	bot := entities.NewSlackBot("bot-1", "bot", "owner")
+	bot.SetAllowedEventTypes([]string{"app_mention"})
+	repo.bots[bot.ID()] = bot
+	manager := &mockSessionManager{existingSessions: []entities.Session{&mockSession{id: "session-1", status: "active", tags: map[string]string{
+		"slackbot_id": "bot-1", "slack_channel": "C1", "slack_thread_ts": "100.1", "slack_workspace_id": "T1", "slack_member_id": "U1", "slack_delivery_transport": "worker-rpc-v1",
+	}}}}
+	outbox := &eventOutbox{}
+	handler := NewSlackBotEventHandler(repo, manager, "secret", "bot-token", &simulationSlackClient{}, "", false, nil).
+		WithDeliveryOutbox(outbox)
+	payload := buildEventPayload("C1", "続きの依頼です")
+	payload.Event.ThreadTs, payload.Event.Ts = "100.1", "100.2"
+
+	reason, err := processSlackEventPayload(context.Background(), bot.ID(), "UBOT", payload, handler)
+	require.NoError(t, err)
+	require.Empty(t, reason)
+	require.Eventually(t, func() bool {
+		outbox.mu.Lock()
+		defer outbox.mu.Unlock()
+		return len(outbox.messages) == 1
+	}, time.Second, 10*time.Millisecond)
+	require.Zero(t, manager.stoppedCount())
+	require.Zero(t, manager.sentCount())
+	outbox.mu.Lock()
+	defer outbox.mu.Unlock()
+	require.Equal(t, "session-1", outbox.assignments[0].SessionID)
+	require.Contains(t, outbox.messages[0], "続きの依頼です")
+	require.Equal(t, []string{"bot-1:C1:100.2"}, outbox.keys)
 }
 
 func TestAttachedSlackHomeThreadTakesPriorityOverDefaultBotDiscovery(t *testing.T) {
