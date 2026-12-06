@@ -44,6 +44,6 @@ ccplant session create \
   --message "続きをお願いします"
 ```
 
-JSONL 内に `sessionId` がない場合は `--claude-session-id` を指定します。アップロードできる JSONL は 64 MiB までです。CLI は JSONL そのものだけを送り、サーバーが復元用 archive を生成します。ローカルの作業ファイル、Claude の認証情報、環境変数はアップロードしません。
+Claude session ID は JSONL の内容から読み取り、含まれていない場合は JSONL のファイル名から自動的に判定します。ID を別途指定する必要はありません。アップロードできる JSONL は 64 MiB までです。CLI は JSONL そのものだけを送り、サーバーが復元用 archive を生成します。ローカルの作業ファイル、Claude の認証情報、環境変数はアップロードしません。
 
 import 後に session 作成だけが失敗した場合、CLI は再利用または削除できる Workspace ID をエラーに表示します。team scope では `--scope team --team-id ORG/TEAM` を指定してください。

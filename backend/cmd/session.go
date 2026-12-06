@@ -16,7 +16,6 @@ import (
 type sessionCreateOptions struct {
 	endpoint         string
 	resumeJSONL      string
-	claudeSessionID  string
 	message          string
 	pool             string
 	sessionProfileID string
@@ -41,7 +40,6 @@ func newSessionCommand() *cobra.Command {
 	}
 	create.Flags().StringVarP(&opts.endpoint, "endpoint", "e", "", "AgentAPI endpoint URL")
 	create.Flags().StringVar(&opts.resumeJSONL, "resume-jsonl", "", "Path to a local Claude JSONL transcript (required)")
-	create.Flags().StringVar(&opts.claudeSessionID, "claude-session-id", "", "Claude session ID override when the JSONL does not contain one")
 	create.Flags().StringVarP(&opts.message, "message", "m", "", "Initial message sent after the conversation is resumed")
 	create.Flags().StringVar(&opts.pool, "pool", "", "Session runner pool")
 	create.Flags().StringVar(&opts.sessionProfileID, "session-profile-id", "", "Session profile ID")
@@ -90,7 +88,7 @@ func runSessionCreate(cmd *cobra.Command, opts *sessionCreateOptions) error {
 	defer cancel()
 	workspace, err := api.ImportClaudeWorkspace(ctx, transcript, filepath.Base(opts.resumeJSONL), client.ImportClaudeWorkspaceRequest{
 		Name: opts.workspaceName, Description: opts.description, Scope: opts.scope,
-		TeamID: opts.teamID, SessionID: opts.claudeSessionID,
+		TeamID: opts.teamID,
 	})
 	if err != nil {
 		return fmt.Errorf("import Claude transcript: %w", err)

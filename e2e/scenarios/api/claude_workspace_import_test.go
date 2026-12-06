@@ -15,6 +15,33 @@ import (
 	"github.com/ccplant/ccplant/e2e/pkg/apitest"
 )
 
+func TestClaudeWorkspaceImportInfersSessionIDFromFilename(t *testing.T) {
+	c := client(t)
+	claudeSessionID := apitest.UniqueName()
+	var workspace struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	err := c.DoMultipartFile(ctx, "/workspaces/imports/claude", map[string]string{
+		"scope": "user",
+	}, "transcript", claudeSessionID+".jsonl", strings.NewReader("{\"type\":\"summary\"}\n"), &workspace, http.StatusCreated)
+	cancel()
+	if err != nil {
+		t.Fatalf("import Claude workspace without explicit session ID: %v", err)
+	}
+	if workspace.ID == "" || workspace.Name != "Claude session "+claudeSessionID {
+		t.Fatalf("session ID was not inferred from filename: id=%q name=%q", workspace.ID, workspace.Name)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := c.Do(ctx, http.MethodDelete, "/workspaces/"+url.PathEscape(workspace.ID), nil, nil, http.StatusNoContent, http.StatusNotFound); err != nil {
+			t.Errorf("delete imported workspace: %v", err)
+		}
+	})
+}
+
 func TestClaudeWorkspaceImportResume(t *testing.T) {
 	if !strings.EqualFold(os.Getenv("E2E_PARAM_LIVE_SESSION"), "true") {
 		t.Skip("set E2E_PARAM_LIVE_SESSION=true to run the Claude import scenario")

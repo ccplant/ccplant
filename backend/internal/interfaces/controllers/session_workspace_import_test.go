@@ -64,6 +64,10 @@ func (s *importedWorkspaceStore) Delete(_ context.Context, id string) error {
 }
 
 func claudeImportContext(t *testing.T, transcript string, fields map[string]string) (echo.Context, *httptest.ResponseRecorder) {
+	return claudeImportContextWithFilename(t, transcript, "conversation.jsonl", fields)
+}
+
+func claudeImportContextWithFilename(t *testing.T, transcript, filename string, fields map[string]string) (echo.Context, *httptest.ResponseRecorder) {
 	t.Helper()
 	var body bytes.Buffer
 	writer := multipart.NewWriter(&body)
@@ -72,7 +76,7 @@ func claudeImportContext(t *testing.T, transcript string, fields map[string]stri
 			t.Fatal(err)
 		}
 	}
-	part, err := writer.CreateFormFile("transcript", "conversation.jsonl")
+	part, err := writer.CreateFormFile("transcript", filename)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,6 +95,31 @@ func claudeImportContext(t *testing.T, transcript string, fields map[string]stri
 		PersonalScope: auth.PersonalScopeAuth{UserID: "alice", CanCreate: true, CanRead: true},
 	})
 	return ctx, recorder
+}
+
+func TestImportClaudeWorkspaceInfersSessionIDFromFilename(t *testing.T) {
+	const id = "claude-session-from-filename"
+	ctx, recorder := claudeImportContextWithFilename(t, "{\"type\":\"summary\"}\n", id+".jsonl", nil)
+	repo := &importedWorkspaceRepo{}
+	store := &importedWorkspaceStore{values: map[string][]byte{}}
+	controller := &SessionController{contextTemplateRepo: repo, sessionStateStore: store}
+	if err := controller.ImportClaudeWorkspace(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if recorder.Code != http.StatusCreated {
+		t.Fatalf("status=%d body=%s", recorder.Code, recorder.Body.String())
+	}
+	if repo.created == nil || repo.created.Name != "Claude session "+id {
+		t.Fatalf("workspace=%+v", repo.created)
+	}
+	archive := store.values[repo.created.SnapshotID]
+	home, cwd := t.TempDir(), t.TempDir()
+	if err := sessionstate.Unpack(bytes.NewReader(archive), home, cwd); err != nil {
+		t.Fatal(err)
+	}
+	assertImportedFile(t, filepath.Join(cwd, ".acp-session-id"), id)
+	assertImportedFile(t, filepath.Join(home, sessionstate.ImportedClaudeTranscriptMarker), id)
+	assertImportedFile(t, filepath.Join(home, ".claude", "projects", "-ccplant-import", id+".jsonl"), "{\"type\":\"summary\"}\n")
 }
 
 func TestImportClaudeWorkspaceCreatesAuthorizedMinimalSnapshot(t *testing.T) {

@@ -365,6 +365,13 @@ scenarios:
       claude_resume_marker: ""
       session_profile_id: ""
       connection_id: ""
+  - id: api.session.claude-workspace-import-infers-id
+    category: session
+    description: session IDを別指定せずClaude JSONLのファイル名から推定してWorkspaceをimportできる
+    kind: go-test
+    package: ./scenarios/api
+    test: TestClaudeWorkspaceImportInfersSessionIDFromFilename
+    timeout: 1m
   - id: api.session.storage-tag-namespace
     category: session
     description: 共有Storageをrepositoryタグごとに分離し同じタグで再起動すると内容を復元できる

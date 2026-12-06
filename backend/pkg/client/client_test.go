@@ -129,6 +129,9 @@ func TestClientImportClaudeWorkspace(t *testing.T) {
 		if r.FormValue("name") != "Imported" || r.FormValue("scope") != "team" || r.FormValue("team_id") != "org/team" {
 			t.Fatalf("unexpected form: %#v", r.MultipartForm.Value)
 		}
+		if _, supplied := r.MultipartForm.Value["session_id"]; supplied {
+			t.Fatal("session_id must not be sent separately from the transcript")
+		}
 		file, _, err := r.FormFile("transcript")
 		if err != nil {
 			t.Fatal(err)
