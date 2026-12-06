@@ -160,7 +160,7 @@ func TestSlackSessionAttach(t *testing.T) {
 	simulationBotPath := ""
 	request(t, c, http.MethodPost, "/slackbots", map[string]any{
 		"name": apitest.UniqueName(), "scope": "user", "status": "paused",
-		"allowed_event_types": []string{"message"}, "bot_token": "xoxb-attach-simulation", "app_token": "xapp-attach-simulation",
+		"allowed_event_types": []string{"message"},
 	}, &simulationBot, http.StatusCreated)
 	if simulationBot.ID == "" {
 		t.Fatal("missing simulation SlackBot ID")
@@ -252,6 +252,12 @@ func TestSlackSessionAttach(t *testing.T) {
 		t.Fatalf("attached thread did not take priority over default bot discovery: %+v", routed)
 	}
 
+	// Reattach the same thread to a persisted Bot which deliberately has no
+	// bot-specific secret. This is an explicit selection of the worker's default
+	// Slack credential, and exercises the production delivery lookup which must
+	// not call the empty per-Bot credentials endpoint.
+	assignment["slackbot_id"] = simulationBot.ID
+	requestSlackWorker(t, c, workerToken, http.MethodPost, attachPath, assignment, nil, http.StatusOK)
 	messagePath := "/internal/slack-worker/sessions/" + url.PathEscape(started.SessionID) + "/messages"
 	wrong := mapsClone(assignment)
 	wrong["channel"] = "C-WRONG"

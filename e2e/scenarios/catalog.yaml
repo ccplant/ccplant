@@ -595,7 +595,7 @@ scenarios:
       slack_workspace_id: T-E2E
   - id: api.integration.slack-session-attach
     category: integration
-    description: 検証済み個人DMのsynthetic botが新規sessionを認可でき、未接続threadは新規作成へ落ちず、実sessionのattachとtrace単位の欠落ないdeliveryイベント列を検証する
+    description: 検証済み個人DMのsynthetic botが新規sessionを認可でき、未接続threadは新規作成へ落ちず、実sessionのattach、default資格情報を明示した永続Botの返信配送、trace単位の欠落ないdeliveryイベント列を検証する
     kind: go-test
     package: ./scenarios/api
     test: TestSlackSessionAttach

@@ -1,11 +1,17 @@
 package cmd
 
 import (
+	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/controlapi"
+	"github.com/takutakahashi/agentapi-proxy/internal/modules/slackbot"
 	"github.com/takutakahashi/agentapi-proxy/pkg/config"
 )
 
@@ -43,4 +49,67 @@ func TestIntegratedSlackManagerUsesRestrictedAPIAndCredential(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, manager)
 	require.NotNil(t, worker)
+}
+
+func TestDeliveryBotTokenUsesDefaultForBotConfiguredWithDefaultCredential(t *testing.T) {
+	var credentialRequests atomic.Int32
+	client := newWorkerSlackEventClientForTest(t, &slackbot.SlackBotResponse{
+		ID: "bot-default", Name: "default", UserID: "owner", Status: entities.SlackBotStatusActive,
+	}, func(w http.ResponseWriter, _ *http.Request) {
+		credentialRequests.Add(1)
+		w.WriteHeader(http.StatusNoContent)
+	})
+
+	token, err := client.DeliveryBotToken(context.Background(), "bot-default")
+
+	require.NoError(t, err)
+	require.Equal(t, "xoxb-default", token)
+	require.Zero(t, credentialRequests.Load(), "default credential selection must not request bot-specific credentials")
+}
+
+func TestDeliveryBotTokenUsesConfiguredBotCredentialWithoutDefaultFallback(t *testing.T) {
+	client := newWorkerSlackEventClientForTest(t, &slackbot.SlackBotResponse{
+		ID: "bot-custom", Name: "custom", UserID: "owner", Status: entities.SlackBotStatusActive,
+		BotTokenSecretName: "custom-slack", BotTokenSecretKey: "bot-token",
+	}, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"app_token":"xapp-custom","bot_token":"xoxb-custom"}`))
+	})
+
+	token, err := client.DeliveryBotToken(context.Background(), "bot-custom")
+
+	require.NoError(t, err)
+	require.Equal(t, "xoxb-custom", token)
+}
+
+func TestDeliveryBotTokenDoesNotHideMissingConfiguredCredential(t *testing.T) {
+	client := newWorkerSlackEventClientForTest(t, &slackbot.SlackBotResponse{
+		ID: "bot-custom", Name: "custom", UserID: "owner", Status: entities.SlackBotStatusActive,
+		BotTokenSecretName: "custom-slack", BotTokenSecretKey: "bot-token",
+	}, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+
+	token, err := client.DeliveryBotToken(context.Background(), "bot-custom")
+
+	require.NoError(t, err)
+	require.Empty(t, token)
+}
+
+func newWorkerSlackEventClientForTest(t *testing.T, bot *slackbot.SlackBotResponse, credentials http.HandlerFunc) *workerSlackEventClient {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/internal/slack-worker/slackbots":
+			w.Header().Set("Content-Type", "application/json")
+			require.NoError(t, json.NewEncoder(w).Encode([]*slackbot.SlackBotResponse{bot}))
+		case "/internal/slack-worker/slackbots/" + bot.ID + "/credentials":
+			credentials(w, r)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	manager := controlapi.NewSessionManager(server.URL, "slack-token").WithControlPath("/internal/slack-worker")
+	return &workerSlackEventClient{repo: controlapi.NewSlackBotRepository(manager), defaultBotToken: "xoxb-default"}
 }
