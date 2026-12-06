@@ -90,6 +90,49 @@ func TestSessionManagerForwardsListFilterToControlAPI(t *testing.T) {
 	}
 }
 
+func TestSlackSessionManagerDiscoversStoredBotForAttachedThread(t *testing.T) {
+	var messageBody map[string]string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/internal/slack-worker/sessions":
+			if got := r.URL.Query().Get("tag.slackbot_id"); got != "" {
+				t.Fatalf("unexpected slackbot_id before attachment discovery: %q", got)
+			}
+			_ = json.NewEncoder(w).Encode([]sessionInfo{{
+				ID: "session-1", UserID: "owner", Scope: entities.ScopeUser, Status: "active",
+				Tags: map[string]string{
+					"slackbot_id": "slack-home:owner", "slack_channel": "C1", "slack_thread_ts": "1.2",
+					"slack_workspace_id": "T1", "slack_member_id": "U1", "slack_delivery_transport": "worker-rpc-v1",
+				},
+			}})
+		case "/internal/slack-worker/sessions/session-1/messages":
+			if err := json.NewDecoder(r.Body).Decode(&messageBody); err != nil {
+				t.Fatal(err)
+			}
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	manager := NewSessionManager(server.URL, "token").WithControlPath("/internal/slack-worker")
+	filter := entities.SessionFilter{Tags: map[string]string{
+		"slack_channel": "C1", "slack_thread_ts": "1.2", "slack_workspace_id": "T1", "slack_member_id": "U1",
+		"slack_delivery_transport": "worker-rpc-v1",
+	}}
+	sessions, err := manager.ListSessionsContext(context.Background(), filter)
+	if err != nil || len(sessions) != 1 {
+		t.Fatalf("sessions=%v err=%v", sessions, err)
+	}
+	if err := manager.SendMessage(context.Background(), "session-1", "follow-up"); err != nil {
+		t.Fatal(err)
+	}
+	if messageBody["slackbot_id"] != "slack-home:owner" || messageBody["channel"] != "C1" || messageBody["thread_ts"] != "1.2" {
+		t.Fatalf("message assignment = %#v", messageBody)
+	}
+}
+
 func TestSessionManagerDelegatesCreateAndStockToControlAPI(t *testing.T) {
 	requests := make(chan string, 2)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

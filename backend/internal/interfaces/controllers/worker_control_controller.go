@@ -638,49 +638,82 @@ func (wc *WorkerControlController) SlackListSessions(c echo.Context) error {
 	thread := strings.TrimSpace(c.QueryParam("tag.slack_thread_ts"))
 	workspaceID := strings.TrimSpace(c.QueryParam("tag.slack_workspace_id"))
 	memberID := strings.TrimSpace(c.QueryParam("tag.slack_member_id"))
-	if botID == "" || channel == "" || thread == "" || workspaceID == "" || memberID == "" {
-		return echo.NewHTTPError(http.StatusBadRequest, "slackbot_id, slack_channel, and slack_thread_ts are required")
+	if channel == "" || thread == "" || workspaceID == "" || memberID == "" {
+		return echo.NewHTTPError(http.StatusBadRequest, "slack_channel, slack_thread_ts, slack_workspace_id, and slack_member_id are required")
 	}
-	bot, err := wc.slackBotForRequest(c.Request().Context(), botID, workspaceID, memberID)
-	if err != nil {
-		return echo.NewHTTPError(http.StatusForbidden, "unknown Slack assignment")
-	}
-	if !wc.slackIdentityAllowed(c.Request().Context(), bot, workspaceID, memberID) {
-		return echo.NewHTTPError(http.StatusForbidden, "Slack member identity is not authorized")
-	}
-	filter := entities.SessionFilter{UserID: bot.UserID(), Scope: bot.Scope(), TeamID: bot.TeamID(), Tags: map[string]string{
-		"slackbot_id": botID, "slack_channel": channel, "slack_thread_ts": thread, "slack_workspace_id": workspaceID, "slack_member_id": memberID,
+	tags := map[string]string{
+		"slack_channel": channel, "slack_thread_ts": thread, "slack_workspace_id": workspaceID, "slack_member_id": memberID,
 		"slack_delivery_transport": "worker-rpc-v1",
-	}}
+	}
 	if triggered := strings.TrimSpace(c.QueryParam("tag.triggered_user_id")); triggered != "" {
-		filter.Tags["triggered_user_id"] = triggered
+		tags["triggered_user_id"] = triggered
+	}
+
+	// A default Socket Mode connection does not know which durable bot identity
+	// owns an attached thread. In that case, first perform an exact lookup using
+	// only Slack-authenticated routing dimensions, then authorize every result
+	// against its stored bot ID and owner before returning it. Callers that do
+	// supply a bot ID retain the existing fail-closed assignment checks.
+	var requestedBot *entities.SlackBot
+	if botID != "" {
+		bot, err := wc.slackBotForRequest(c.Request().Context(), botID, workspaceID, memberID)
+		if err != nil {
+			return echo.NewHTTPError(http.StatusForbidden, "unknown Slack assignment")
+		}
+		if !wc.slackIdentityAllowed(c.Request().Context(), bot, workspaceID, memberID) {
+			return echo.NewHTTPError(http.StatusForbidden, "Slack member identity is not authorized")
+		}
+		requestedBot = bot
+		tags["slackbot_id"] = botID
+	}
+
+	filter := entities.SessionFilter{Tags: tags}
+	if requestedBot != nil {
+		filter.UserID, filter.Scope, filter.TeamID = requestedBot.UserID(), requestedBot.Scope(), requestedBot.TeamID()
 	}
 	sessions := wc.manager.ListSessions(filter)
 	byID := make(map[string]entities.Session, len(sessions))
-	for _, session := range sessions {
-		if slackSessionOwnedByBot(session, bot) && matchesSlackTags(session.Tags(), filter.Tags) {
+	authorizeCandidate := func(session entities.Session) {
+		if session == nil || !matchesSlackTags(session.Tags(), filter.Tags) {
+			return
+		}
+		bot := requestedBot
+		if bot == nil {
+			storedBotID := strings.TrimSpace(session.Tags()["slackbot_id"])
+			var err error
+			bot, err = wc.slackBotForRequest(c.Request().Context(), storedBotID, workspaceID, memberID)
+			if err != nil || !wc.slackIdentityAllowed(c.Request().Context(), bot, workspaceID, memberID) {
+				return
+			}
+		}
+		if slackSessionOwnedByBot(session, bot) {
 			byID[session.ID()] = session
 		}
 	}
+	for _, session := range sessions {
+		authorizeCandidate(session)
+	}
 	if wc.routes != nil {
-		routeFilter := repositories.SessionRouteFilter{
-			UserID: bot.UserID(), Scope: string(bot.Scope()), TeamID: bot.TeamID(), Tags: filter.Tags,
+		routeFilter := repositories.SessionRouteFilter{Tags: filter.Tags}
+		if requestedBot != nil {
+			routeFilter.UserID, routeFilter.Scope, routeFilter.TeamID = requestedBot.UserID(), string(requestedBot.Scope()), requestedBot.TeamID()
 		}
 		var routes []*repositories.SessionRoute
 		var routeErr error
 		if filtered, ok := wc.routes.(repositories.FilteredSessionRouteRepository); ok {
 			routes, routeErr = filtered.ListFiltered(c.Request().Context(), routeFilter)
 		} else {
-			routes, routeErr = wc.routes.List(c.Request().Context(), bot.UserID())
+			userID := ""
+			if requestedBot != nil {
+				userID = requestedBot.UserID()
+			}
+			routes, routeErr = wc.routes.List(c.Request().Context(), userID)
 		}
 		if routeErr != nil {
 			return echo.NewHTTPError(http.StatusInternalServerError, "session route lookup failed").SetInternal(routeErr)
 		}
 		for _, route := range routes {
-			session := sessionFromRoute(route)
-			if slackSessionOwnedByBot(session, bot) && matchesSlackTags(session.Tags(), filter.Tags) {
-				byID[session.ID()] = session
-			}
+			authorizeCandidate(sessionFromRoute(route))
 		}
 	}
 	result := make([]workerSessionInfo, 0, len(byID))

@@ -117,6 +117,17 @@ func TestSlackSessionAttach(t *testing.T) {
 	if len(attached) != 1 || attached[0].ID != started.SessionID {
 		t.Fatalf("attached thread did not resolve exactly one session: %+v", attached)
 	}
+	// The production default Socket Mode worker receives the thread event before
+	// it knows the durable bot ID. The restricted API must discover that ID from
+	// the exact attachment and still enforce workspace/member ownership.
+	exactQueryWithoutBot := "tag.slack_channel=" + url.QueryEscape(channel) +
+		"&tag.slack_thread_ts=" + url.QueryEscape(thread) + "&tag.slack_workspace_id=" + url.QueryEscape(challenge.WorkspaceID) +
+		"&tag.slack_member_id=" + url.QueryEscape(memberID)
+	attached = nil
+	requestSlackWorker(t, c, workerToken, http.MethodGet, "/internal/slack-worker/sessions?"+exactQueryWithoutBot, nil, &attached, http.StatusOK)
+	if len(attached) != 1 || attached[0].ID != started.SessionID {
+		t.Fatalf("default worker could not discover the stored attachment bot: %+v", attached)
+	}
 
 	// Exercise the production Socket Mode ingress through the offline simulator.
 	// The receiving connection is "default", while the durable attachment stores
