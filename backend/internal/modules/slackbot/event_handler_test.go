@@ -103,6 +103,8 @@ func (m *mockSessionManager) CreateSession(_ context.Context, id string, req *en
 		slackParams:     req.SlackParams,
 		pool:            req.Pool,
 		managerID:       req.ManagerID,
+		agentType:       req.AgentType,
+		profileID:       req.ResolvedSessionProfileID,
 	}
 	m.mu.Lock()
 	m.createdSessions = append(m.createdSessions, sess)
@@ -199,6 +201,8 @@ type mockSession struct {
 	slackParams     *entities.SlackParams
 	pool            string
 	managerID       string
+	agentType       string
+	profileID       string
 }
 
 func (s *mockSession) ID() string                    { return s.id }
@@ -246,6 +250,26 @@ func buildEventPayload(channel, text string) SlackPayload {
 			Ts:      "123.456",
 		},
 	}
+}
+
+func TestProcessEvent_ProfileChoosesAgentWhenSlackBotDoesNotOverride(t *testing.T) {
+	repo := newMockSlackBotRepository()
+	bot := entities.NewSlackBot("profile-agent-bot", "Profile Agent Bot", "user-1")
+	sessionConfig := entities.NewWebhookSessionConfig()
+	sessionConfig.SetSessionProfileID("profile-codex")
+	bot.SetSessionConfig(sessionConfig)
+	repo.bots[bot.ID()] = bot
+
+	manager := &mockSessionManager{}
+	handler := NewSlackBotEventHandler(repo, manager, "", "", nil, "", false, nil)
+	require.NoError(t, handler.ProcessEvent(context.Background(), bot.ID(), buildEventPayload("C-profile", "use the profile agent")))
+	require.True(t, waitForCondition(2*time.Second, 10*time.Millisecond, func() bool {
+		return manager.createdCount() == 1
+	}))
+
+	session := manager.getCreatedSession(0)
+	assert.Empty(t, session.agentType, "an implicit SlackBot fallback must not override the session profile agent")
+	assert.Equal(t, "profile-codex", session.profileID)
 }
 
 func TestMentionCommandsReplyEphemerallyWithoutCreatingSession(t *testing.T) {
