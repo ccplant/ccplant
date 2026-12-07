@@ -80,6 +80,12 @@ func runBackupSessionState(_ *cobra.Command, _ []string) error {
 		}
 		return nil
 	}
+	// A Workspace snapshot only needs the template object store. Upload it
+	// under its immutable tpl_* key instead of the per-session checkpoint key,
+	// so saving a Workspace works without session persistence (backend "").
+	if snapshotID := strings.TrimSpace(os.Getenv("AGENTAPI_SESSION_TEMPLATE_SNAPSHOT_ID")); snapshotID != "" {
+		return uploadPackedTemplateSnapshot(proxy, token, id, snapshotID, agentType, readACPSessionID(cwd), home, cwd)
+	}
 	client := &http.Client{Timeout: 10 * time.Minute}
 	strict := os.Getenv("AGENTAPI_REQUIRE_SESSION_STATE_BACKUP") == "1"
 	direct, err := beginDirectUpload(client, proxy, token, id)
@@ -162,7 +168,27 @@ func uploadVolumeTemplateSnapshot(proxy, token, runtimeID, snapshotID, path stri
 		return err
 	}
 	defer func() { _ = archive.Close() }()
-	req, err := internalRequest(http.MethodPut, proxy+"/internal/session-state/"+url.PathEscape(runtimeID)+"?snapshot_id="+url.QueryEscape(snapshotID), token, archive)
+	return putTemplateSnapshot(proxy, token, runtimeID, snapshotID, archive)
+}
+
+// uploadPackedTemplateSnapshot packs the current agent state and workspace
+// and stores it as an immutable template snapshot. Unlike the checkpoint path
+// it never targets the per-session key, which is unavailable when the session
+// manager runs with Workspace enabled but session persistence disabled.
+func uploadPackedTemplateSnapshot(proxy, token, runtimeID, snapshotID, agentType, acpSessionID, home, cwd string) error {
+	if !strings.HasPrefix(snapshotID, "tpl_") {
+		return fmt.Errorf("invalid template snapshot ID")
+	}
+	bodyReader, bodyWriter := io.Pipe()
+	go func() {
+		bodyWriter.CloseWithError(sessionstate.Pack(bodyWriter, agentType, acpSessionID, home, cwd))
+	}()
+	defer func() { _ = bodyReader.Close() }()
+	return putTemplateSnapshot(proxy, token, runtimeID, snapshotID, bodyReader)
+}
+
+func putTemplateSnapshot(proxy, token, runtimeID, snapshotID string, body io.Reader) error {
+	req, err := internalRequest(http.MethodPut, proxy+"/internal/session-state/"+url.PathEscape(runtimeID)+"?snapshot_id="+url.QueryEscape(snapshotID), token, body)
 	if err != nil {
 		return err
 	}

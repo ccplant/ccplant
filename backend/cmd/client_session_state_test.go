@@ -1,10 +1,12 @@
 package cmd
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 )
 
@@ -108,5 +110,69 @@ func TestWriteSessionStateVolumeAtomicallyCreatesArchive(t *testing.T) {
 	matches, err := filepath.Glob(filepath.Join(filepath.Dir(path), ".session-state-*.tmp"))
 	if err != nil || len(matches) != 0 {
 		t.Fatalf("temporary archives remain: %v (err=%v)", matches, err)
+	}
+}
+
+// Workspace-only managers (session persistence backend "") reject the
+// per-session checkpoint key. A template checkpoint must therefore upload
+// straight to its tpl_* key and never start a per-session multipart upload.
+func TestBackupSessionStateUploadsTemplateSnapshotWithoutVolume(t *testing.T) {
+	var mu sync.Mutex
+	var requests []string
+	var gotSnapshot, gotAuth string
+	var gotBody int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		requests = append(requests, r.Method+" "+r.URL.Path)
+		if r.Method != http.MethodPut || r.URL.Path != "/internal/session-state/runtime-session" {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		gotSnapshot, gotAuth = r.URL.Query().Get("snapshot_id"), r.Header.Get("Authorization")
+		body, _ := io.ReadAll(r.Body)
+		gotBody = len(body)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	if err := os.WriteFile(filepath.Join(tmp, "agentapi-session-restore-complete-runtime-session"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cwd := t.TempDir()
+	if err := os.WriteFile(filepath.Join(cwd, ".acp-session-id"), []byte("thread-1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cwd, "notes.txt"), []byte("workspace"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(cwd)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("SESSION_STATE_PROXY_URL", server.URL)
+	t.Setenv("PROVISIONER_TOKEN", "session-token")
+	t.Setenv("AGENTAPI_SESSION_ID", "runtime-session")
+	t.Setenv("AGENTAPI_ALLOCATED_SESSION_ID", "")
+	t.Setenv("AGENTAPI_AGENT_TYPE", "claude-acp")
+	t.Setenv("AGENTAPI_CLONE_DIR", "")
+	t.Setenv("AGENTAPI_SESSION_STATE_VOLUME_PATH", "")
+	t.Setenv("AGENTAPI_REQUIRE_SESSION_STATE_BACKUP", "1")
+	t.Setenv("AGENTAPI_SESSION_TEMPLATE_SNAPSHOT_ID", "tpl_snapshot")
+
+	err := runBackupSessionState(nil, nil)
+	mu.Lock()
+	defer mu.Unlock()
+	if err != nil {
+		t.Fatalf("runBackupSessionState() error = %v (requests=%v)", err, requests)
+	}
+	if len(requests) != 1 || gotSnapshot != "tpl_snapshot" || gotAuth != "Bearer session-token" || gotBody == 0 {
+		t.Fatalf("requests=%v snapshot=%q auth=%q body=%d", requests, gotSnapshot, gotAuth, gotBody)
+	}
+}
+
+func TestBackupSessionStateRejectsInvalidTemplateSnapshotID(t *testing.T) {
+	if err := uploadPackedTemplateSnapshot("http://127.0.0.1:0", "token", "runtime", "not-a-template", "claude-acp", "", t.TempDir(), t.TempDir()); err == nil {
+		t.Fatal("expected invalid template snapshot ID to be rejected")
 	}
 }
