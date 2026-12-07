@@ -1620,7 +1620,11 @@ func isStopCommand(text string) bool {
 func liveSlackSessions(sessions []entities.Session) []entities.Session {
 	live := make([]entities.Session, 0, len(sessions))
 	for _, session := range sessions {
-		switch session.Status() {
+		status, valid := entities.NormalizeSessionStatus(session.Status())
+		if !valid {
+			continue
+		}
+		switch status {
 		case "creating", "starting", "active", "running":
 			live = append(live, session)
 		}
