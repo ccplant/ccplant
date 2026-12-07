@@ -83,11 +83,18 @@ func (r *LibSQLSessionCountRepository) Close() error { return r.db.Close() }
 func (r *LibSQLSessionCountRepository) ListRuntimeEvents(ctx context.Context, query entities.SessionRuntimeQuery) ([]entities.SessionStatusUsageEvent, error) {
 	filters := []string{"principal_id = ?"}
 	args := []interface{}{query.PrincipalID}
+	if query.AllPrincipals {
+		filters = nil
+		args = nil
+	}
 	if query.Pool != "" {
 		filters = append(filters, "pool = ?")
 		args = append(args, query.Pool)
 	}
-	where := strings.Join(filters, " AND ")
+	where := "1 = 1"
+	if len(filters) > 0 {
+		where = strings.Join(filters, " AND ")
+	}
 	statement := `WITH ranked AS (
 SELECT event_id,occurred_at,session_id,pool,scope,principal_id,status,
 ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY occurred_at DESC,event_id DESC) AS position
@@ -134,6 +141,21 @@ func (r *LibSQLSessionCountRepository) RuntimeCoverageStart(ctx context.Context,
 	parsed, err := time.Parse(time.RFC3339Nano, value.String)
 	if err != nil {
 		return nil, fmt.Errorf("parse session runtime coverage: %w", err)
+	}
+	return &parsed, nil
+}
+
+func (r *LibSQLSessionCountRepository) RuntimeCoverageStartAll(ctx context.Context) (*time.Time, error) {
+	var value sql.NullString
+	if err := r.db.QueryRowContext(ctx, `SELECT MIN(occurred_at) FROM agentapi_session_status_events`).Scan(&value); err != nil {
+		return nil, fmt.Errorf("read global session runtime coverage: %w", err)
+	}
+	if !value.Valid {
+		return nil, nil
+	}
+	parsed, err := time.Parse(time.RFC3339Nano, value.String)
+	if err != nil {
+		return nil, fmt.Errorf("parse global session runtime coverage: %w", err)
 	}
 	return &parsed, nil
 }

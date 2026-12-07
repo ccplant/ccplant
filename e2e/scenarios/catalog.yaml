@@ -458,6 +458,13 @@ scenarios:
     package: ./scenarios/api
     test: TestSettingsManagers
     timeout: 30s
+  - id: api.settings.admin-usage-privacy
+    category: settings
+    description: 管理者向けUsageが全principalのruntimeを合算し、team・user・pool・session次元を返さず、非admin tokenを拒否する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestAdminUsagePrivacyBoundary
+    timeout: 1m
   - id: api.settings.profiles-list
     category: settings
     description: セッションプロファイルを一覧表示できる
@@ -668,6 +675,13 @@ scenarios:
     kind: playwright
     tag: "@settings-secret-values-edit"
     timeout: 2m
+  - id: frontend.settings.admin-usage
+    category: settings
+    description: 管理者Usage画面がplatform集計だけを表示しteam・session filterを送信しない
+    kind: playwright
+    tag: "@admin-usage"
+    timeout: 2m
+    capabilities: [chromium]
   - id: frontend.settings.home-channel-link
     category: settings
     description: Slack連携でmember ID入力を求めず、発行コードをSlack DMへ送るUIを検証する

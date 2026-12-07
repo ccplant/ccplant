@@ -148,9 +148,14 @@ COALESCE(SUM(cached_input_tokens),0), COALESCE(SUM(cache_creation_tokens),0), CO
 	if err != nil {
 		return entities.UsageSummary{}, err
 	}
-	summary.BySession, err = r.aggregateBy(ctx, "session_id", where, args)
-	if err != nil {
-		return entities.UsageSummary{}, err
+	if !query.OmitSessionBreakdown {
+		summary.BySession, err = r.aggregateBy(ctx, "session_id", where, args)
+		if err != nil {
+			return entities.UsageSummary{}, err
+		}
+	}
+	if summary.BySession == nil {
+		summary.BySession = []entities.UsageBreakdown{}
 	}
 	return summary, nil
 }

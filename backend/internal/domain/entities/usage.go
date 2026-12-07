@@ -42,15 +42,16 @@ type UsageInsertResult struct {
 }
 
 type UsageQuery struct {
-	SessionID string
-	UserID    string
-	TeamID    string
-	AgentType string
-	Provider  string
-	Model     string
-	From      *time.Time
-	To        *time.Time
-	Limit     int
+	SessionID            string
+	UserID               string
+	TeamID               string
+	AgentType            string
+	Provider             string
+	Model                string
+	From                 *time.Time
+	To                   *time.Time
+	Limit                int
+	OmitSessionBreakdown bool
 }
 
 type UsageSummary struct {

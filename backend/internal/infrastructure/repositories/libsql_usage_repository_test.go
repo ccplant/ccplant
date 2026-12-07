@@ -48,3 +48,29 @@ func TestLibSQLUsageRepositoryDeduplicatesEvents(t *testing.T) {
 		t.Fatalf("events = %#v", events)
 	}
 }
+
+func TestLibSQLUsageRepositoryCanOmitSessionBreakdown(t *testing.T) {
+	repo, err := NewLibSQLUsageRepository(context.Background(), "file://"+filepath.Join(t.TempDir(), "usage.db"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = repo.Close() }()
+	_, err = repo.InsertEvents(context.Background(), []entities.UsageEvent{{
+		EventID: "event-private", SessionID: "session-private", UserID: "user-private", Scope: "team", TeamID: "team-private",
+		AgentType: "codex-acp", Model: "model-a", InputTokens: 10, OccurredAt: time.Now(),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	summary, err := repo.Aggregate(context.Background(), entities.UsageQuery{OmitSessionBreakdown: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if summary.Events != 1 || len(summary.ByModel) != 1 {
+		t.Fatalf("aggregate = %#v", summary)
+	}
+	if summary.BySession == nil || len(summary.BySession) != 0 {
+		t.Fatalf("session breakdown must be a non-nil empty array: %#v", summary.BySession)
+	}
+}

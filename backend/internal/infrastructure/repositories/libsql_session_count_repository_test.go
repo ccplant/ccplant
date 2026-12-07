@@ -57,4 +57,13 @@ func TestLibSQLSessionCountRepositoryListsCarryForwardAndRangeEvents(t *testing.
 	require.NoError(t, err)
 	require.NotNil(t, coverage)
 	require.True(t, coverage.Equal(base.Add(-time.Hour)))
+
+	global, err := runtimeRepo.ListRuntimeEvents(ctx, entities.SessionRuntimeQuery{AllPrincipals: true, From: base, To: base.Add(24 * time.Hour)})
+	require.NoError(t, err)
+	require.Len(t, global, 3)
+	require.Equal(t, []string{"before", "inside", "other"}, []string{global[0].EventID, global[1].EventID, global[2].EventID})
+	globalCoverage, err := runtimeRepo.RuntimeCoverageStartAll(ctx)
+	require.NoError(t, err)
+	require.NotNil(t, globalCoverage)
+	require.True(t, globalCoverage.Equal(base.Add(-time.Hour)))
 }

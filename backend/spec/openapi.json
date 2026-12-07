@@ -737,6 +737,67 @@
         }
       }
     },
+    "/admin/usage": {
+      "get": {
+        "summary": "Get platform-wide usage totals",
+        "description": "Returns usage aggregated across all scopes for administrators. The response deliberately excludes team, user, and session dimensions.",
+        "operationId": "getAdminUsage",
+        "tags": [
+          "Usage"
+        ],
+        "parameters": [
+          {
+            "name": "from",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Platform-wide usage without tenant dimensions",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminUsageSummary"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrator permission required"
+          }
+        }
+      }
+    },
+    "/admin/session-usage/dashboard": {
+      "get": {
+        "summary": "Get platform-wide session runtime statistics",
+        "description": "Returns one aggregate across all principals for administrators. Team, user, pool, and session dimensions are deliberately excluded.",
+        "operationId": "getAdminSessionUsageDashboard",
+        "tags": ["Usage"],
+        "parameters": [
+          {"name": "from", "in": "query", "required": true, "schema": {"type": "string", "format": "date-time"}},
+          {"name": "to", "in": "query", "required": true, "schema": {"type": "string", "format": "date-time"}},
+          {"name": "timezone", "in": "query", "schema": {"type": "string", "default": "UTC"}}
+        ],
+        "responses": {
+          "200": {"description": "Platform-wide runtime aggregate without tenant dimensions", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AdminSessionRuntimeDashboard"}}}},
+          "400": {"description": "Invalid range or timezone"},
+          "403": {"description": "Administrator permission required"}
+        }
+      }
+    },
     "/usage": {
       "get": {
         "summary": "Get usage totals",
@@ -8344,6 +8405,32 @@
           }
         }
       },
+      "AdminUsageSummary": {
+        "type": "object",
+        "description": "Platform-wide usage aggregate with no team, user, or session dimensions.",
+        "required": [
+          "events",
+          "input_tokens",
+          "output_tokens",
+          "cached_input_tokens",
+          "cache_creation_tokens",
+          "reasoning_tokens",
+          "by_model"
+        ],
+        "properties": {
+          "events": { "type": "integer", "format": "int64" },
+          "input_tokens": { "type": "integer", "format": "int64" },
+          "output_tokens": { "type": "integer", "format": "int64" },
+          "cached_input_tokens": { "type": "integer", "format": "int64" },
+          "cache_creation_tokens": { "type": "integer", "format": "int64" },
+          "reasoning_tokens": { "type": "integer", "format": "int64" },
+          "by_model": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/UsageBreakdown" }
+          }
+        },
+        "additionalProperties": false
+      },
       "UsageSummary": {
         "type": "object",
         "required": [
@@ -8410,6 +8497,22 @@
           "by_session": {"type": "array", "items": {"$ref": "#/components/schemas/SessionRuntimeBreakdown"}},
           "available_pools": {"type": "array", "items": {"type": "string"}}
         }
+      },
+      "AdminSessionRuntimeDashboard": {
+        "type": "object",
+        "description": "Platform-wide runtime aggregate with no team, user, pool, or session dimensions.",
+        "required": ["from", "to", "as_of", "is_partial", "timezone", "summary", "trend"],
+        "properties": {
+          "from": {"type": "string", "format": "date-time"},
+          "to": {"type": "string", "format": "date-time"},
+          "as_of": {"type": "string", "format": "date-time"},
+          "is_partial": {"type": "boolean"},
+          "timezone": {"type": "string"},
+          "coverage_started_at": {"type": "string", "format": "date-time"},
+          "summary": {"$ref": "#/components/schemas/SessionRuntimeSummary"},
+          "trend": {"type": "array", "items": {"$ref": "#/components/schemas/SessionRuntimeBucket"}}
+        },
+        "additionalProperties": false
       },
       "SessionRuntimeSummary": {
         "type": "object",

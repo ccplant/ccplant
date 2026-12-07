@@ -17,9 +17,12 @@ type SessionStatusUsageEvent struct {
 
 type SessionRuntimeQuery struct {
 	PrincipalID string
-	Pool        string
-	From        time.Time
-	To          time.Time
+	// AllPrincipals is reserved for administrator-only aggregate queries. It
+	// must never be derived from an empty or missing principal identifier.
+	AllPrincipals bool
+	Pool          string
+	From          time.Time
+	To            time.Time
 }
 
 type SessionRuntimeSummary struct {
