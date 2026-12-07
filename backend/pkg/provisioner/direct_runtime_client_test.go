@@ -702,3 +702,34 @@ func TestDirectRuntimeDoesNotHoldOrdinaryRequests(t *testing.T) {
 		t.Fatalf("forwarded requests = %d, want 1", got)
 	}
 }
+
+func TestDirectRuntimeStatusPushErrorIncludesParentMessage(t *testing.T) {
+	parent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"message":"save session route secret: conflict"}`))
+	}))
+	defer parent.Close()
+	worker := &directRuntimeWorker{cfg: &sessionsettings.ParentRuntimeConfig{Endpoint: parent.URL, SessionID: "session-a", Token: "secret", Generation: 1}, client: parent.Client()}
+
+	err := worker.postStatus(context.Background(), "starting")
+
+	want := `status push returned HTTP 503: "save session route secret: conflict"`
+	if err == nil || err.Error() != want {
+		t.Fatalf("postStatus() error = %v, want %s", err, want)
+	}
+}
+
+func TestDirectRuntimeStatusPushErrorWithoutBody(t *testing.T) {
+	parent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer parent.Close()
+	worker := &directRuntimeWorker{cfg: &sessionsettings.ParentRuntimeConfig{Endpoint: parent.URL, SessionID: "session-a", Token: "secret", Generation: 1}, client: parent.Client()}
+
+	err := worker.postStatus(context.Background(), "starting")
+
+	if err == nil || err.Error() != "status push returned HTTP 503" {
+		t.Fatalf("postStatus() error = %v", err)
+	}
+}
