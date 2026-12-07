@@ -28,6 +28,26 @@ mutation suite breaks those rules with duplicate enqueue, ownerless lease, pre-c
 effect, pre-effect ack, stale completion, a state update without a journal append, and
 a journal append without its event-table projection.
 
+## Relay handoff and top-level DM recovery
+
+`SlackDMRelayRecovery.tla` models the boundary added after a production relay
+stalled behind one failed Slack delivery. The relay cursor advances only after
+the corresponding payload is durably present in the outbox; it does not wait
+for the delivery worker to finish its external Slack call. A failed poison row
+therefore cannot prevent a later ACP chunk from receiving its own durable row.
+
+The same model covers Slack DM ingress without `thread_ts`. A top-level message
+may recover the persisted thread only when it is a DM and the exact
+workspace/member/channel has one live attachment. Zero or multiple matches
+remain fail-closed, and the routed send retains the attachment's stored thread
+rather than the incoming message timestamp.
+
+The bounded model completes 578 generated / 70 distinct states at depth 9. It
+checks the durable cursor prefix, poison-row isolation, persisted-thread use,
+ambiguous-match rejection, and the DM-only boundary. Five mutations respectively
+advance before enqueue, block after a failed row, use the incoming timestamp,
+route an ambiguous match, and route a non-DM top-level message; all are rejected.
+
 ## State and transitions
 
 - A delivery binding moves from `pending` to `active` and finally `terminal`.

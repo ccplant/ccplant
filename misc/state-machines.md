@@ -416,9 +416,10 @@
 
 - 実装境界: APIはagent向け・Slack向けcontentを共通`agentapi_deliveries` tableへ副作用前に永続化する。workerはrestricted APIをlong-pollし、claim済みrowだけをsession routeまたはSlack APIへ配送してcomplete/retryを返す。credentialはrowへ保存せず配送時に解決する。
 - outbox状態: `pending -> leased(owner, generation, expiry) -> delivered|failed`。一時失敗はavailability delay付きで`pending`へ戻り、8回到達時は`failed`へ終端して無限retryを防ぐ。lease expiry後の再claimはgenerationを進める。complete/retry/failはcurrent owner/generationのCASを要求し、旧workerを拒否する。同じidempotency keyは同じ1 rowとなる。
-- delivery semantics: 外部副作用成功後・complete前のcrashでは再送を許すat-least-onceであり、exactly-onceは主張しない。agent向けは必要ならturn stop後にpromptを送り、Slack向けはexact channel/threadへpostする。relay cursorはSlack rowの`delivered`確認後だけ進める。
+- delivery semantics: 外部副作用成功後・complete前のcrashでは再送を許すat-least-onceであり、exactly-onceは主張しない。agent向けは必要ならturn stop後にpromptを送り、Slack向けはexact channel/threadへpostする。relay cursorはSlack rowのdurable enqueue成功後だけ進める。
 - 形式検証: `verification/slack_worker_delivery/DeliveryOutbox.tla`を`verify.sh`から実行する。2 workers、lease expiry/takeover、retry、3 generations、状態とappend-only event journal／専用event table投影の一致を探索し、重複enqueue、ownerなしlease、claim前副作用、副作用前ack、旧generation完了、状態だけ更新、event table投影欠落の7変異を不変条件で検出する。
-- 製品検証: repositoryでidempotent enqueue・排他的claim・retry delay・lease takeover・stale completionを検証し、handler/relayで両方向がoutboxを迂回しないこと、worker adapterでagent/Slack配送とcompleteを検証する。専用E2E `api.integration.slack-session-attach` はpreview上でagent delivery rowが`pending`からworker配送を経て`delivered`になるまで確認する。
+- relay handoff: ACP reply cursorはSlack外部投稿完了ではなく、対応payloadのdurable outbox enqueue成功後にだけ進める。delivery workerのretry/terminal failureはSSE readerと分離し、poison rowが後続chunkの永続化をhead-of-line blockしない。`verification/slack_worker_delivery/SlackDMRelayRecovery.tla`は正常系578 generated / 70 distinct states（深さ9）でdurable prefixとfailed row後の継続を検査し、enqueue前cursor更新とfailed rowによる停止の2変異を検出する。
+- 製品検証: repositoryでidempotent enqueue・排他的claim・retry delay・lease takeover・stale completionを検証し、handler/relayで両方向がoutboxを迂回せず、relayがdelivery完了を同期waitしないこと、worker adapterでagent/Slack配送とcompleteを検証する。専用E2E `api.integration.slack-session-attach` はpreview上でagent delivery rowが`pending`からworker配送を経て`delivered`になるまで確認する。
 
 ### 旧 reply relay capability model
 
@@ -432,6 +433,7 @@
 ### SM-27a: Existing-session attachment / inbound send
 
 - attachment: Slack threadとlive sessionの対応はruntime tagではなく永続`SlackAttachment`に置く。active対応はthread/sessionの両側で高々1件とし、切替は明示detach後のattachだけを許可して`attachment_generation`を進める。attach前の会話はSlackへreplayせず、attach時stream headをreply cursorの開始点とする。
+- DM top-level ingress: `thread_ts`のないDMはexact workspace/member/channelにlive attachmentが一件だけある場合に限り、その保存済みthreadへrouteする。0件は通常DM処理へ戻し、複数件は曖昧配送せずfail-closedとする。channelのtop-level messageへこのfallbackを適用しない。`SlackDMRelayRecovery.tla`は保存済みthread、曖昧拒否、DM-onlyの3不変条件と対応する3変異を検査する。
 - authorization: 共通/managed SlackはBot DMのsingle-use challengeを必須とする`dm_verified`、独自token経路は各ユーザー自身のsettingsに登録した`(custom slack_connection_id, Slack workspace/team ID, member ID)`をchallengeなしで信用する`manual_custom`とする。manual mappingはSlack本人確認済みを意味せず、同じconnection/workspace/memberの重複ownerを拒否し、共通/managed connectionや別custom connectionへ流用しない。両経路ともprincipalのsession user/team scope権限、独立した`SlackBot.allowed_user_ids` filter、session live/ACP対応、既存attachment不在をAPIが検査する。
 - send: Slack event IDごとに、attachment/session/thread/generation/principal/event ID/`session:send`へ限定したone-time capabilityを発行する。APIはsend直前にattachment、generation、session status、actor authorization、event dedupを再検査する。同じSlack eventのretryは保存済み結果を返し、agent prompt side effectを再実行しない。
 - capability separation: reply relay capabilityは`events:read`/renew/ack/failだけ、inbound capabilityは`session:send`だけとし、relay侵害からprompt injectionへ権限昇格させない。detach/reattach、session stop、access loss、expiryで未使用send capabilityを失効させる。

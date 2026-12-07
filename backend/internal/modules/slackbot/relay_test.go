@@ -24,7 +24,7 @@ type relayOutbox struct {
 	cursors     []string
 	messages    []string
 	keys        []string
-	waited      []string
+	enqueueErr  error
 }
 
 func (*relayOutbox) EnqueueAgentDelivery(context.Context, RelayAssignment, string, string) (string, error) {
@@ -38,14 +38,7 @@ func (o *relayOutbox) EnqueueSlackDelivery(_ context.Context, assignment RelayAs
 	o.cursors = append(o.cursors, cursor)
 	o.messages = append(o.messages, message)
 	o.keys = append(o.keys, key)
-	return "delivery-1", nil
-}
-
-func (o *relayOutbox) WaitDelivery(_ context.Context, id string) error {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	o.waited = append(o.waited, id)
-	return nil
+	return "delivery-1", o.enqueueErr
 }
 
 func (*relaySlackClient) ResolveChannelName(context.Context, string, string) (string, error) {
@@ -122,8 +115,21 @@ func TestWorkerRelayPersistsSlackDeliveryBeforeAdvancingCursor(t *testing.T) {
 	require.Equal(t, []string{"42"}, outbox.cursors)
 	require.Equal(t, []string{"persist me"}, outbox.messages)
 	require.Equal(t, []string{"session-1:42"}, outbox.keys)
-	require.Equal(t, []string{"delivery-1"}, outbox.waited)
 	require.Empty(t, poster.messages, "relay must not bypass the durable outbox")
+}
+
+func TestWorkerRelayDoesNotAdvanceCursorBeforeDurableEnqueue(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprint(w, "id: 42\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"persist me\"}}}}\n\n")
+	}))
+	defer server.Close()
+
+	outbox := &relayOutbox{enqueueErr: errors.New("outbox unavailable")}
+	relay := NewWorkerRelay(server.URL, "scoped-token", &relaySlackClient{}).WithDeliveryOutbox(outbox)
+	lastID, err := relay.streamOnce(context.Background(), RelayAssignment{SessionID: "session-1", BotID: "bot-1", Channel: "C1", ThreadTS: "1.2", WorkspaceID: "T1", MemberID: "U1"}, "xoxb-token", "41")
+	require.Error(t, err)
+	require.Equal(t, "41", lastID)
 }
 
 func TestRelayAgentTextRejectsNonAgentFrames(t *testing.T) {
