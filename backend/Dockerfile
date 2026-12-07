@@ -87,10 +87,13 @@ COPY --from=cli-builder /app/bin/ccplant /usr/local/bin/ccplant
 
 ENTRYPOINT ["/usr/bin/tini", "-g", "--", "/usr/local/bin/ccplant"]
 
-# CGO-backed control-plane API runtime. Non-API roles must use the ccplant
-# target above instead of depending on this server-only image.
+# CGO-backed control-plane API runtime. Keep the CLI as a compatibility shim:
+# existing session-manager installations may retain ccplant-api as their image
+# repository while auto-upgrading, and use this image to inject the CLI into
+# session Pods. New non-API deployments should use the ccplant target above.
 FROM runtime-base AS api
 
+COPY --from=cli-builder /app/bin/ccplant /usr/local/bin/ccplant
 COPY --from=server-builder /app/bin/ccplant-server /usr/local/bin/ccplant-server
 COPY --from=codex /codex /usr/local/bin/codex
 
