@@ -123,6 +123,22 @@ func TestDirectRuntimeLocalStatusUsesAgentStatusAfterProvisioning(t *testing.T) 
 	}
 }
 
+func TestDirectRuntimeLocalStatusMapsProvisionerStartupToPublicStarting(t *testing.T) {
+	for _, status := range []Status{StatusPending, StatusProvisioning} {
+		t.Run(string(status), func(t *testing.T) {
+			provisioner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_ = json.NewEncoder(w).Encode(StatusResponse{Status: status})
+			}))
+			defer provisioner.Close()
+
+			worker := &directRuntimeWorker{client: provisioner.Client(), provisionerURL: provisioner.URL}
+			if got := worker.localStatus(context.Background()); got != "starting" {
+				t.Fatalf("localStatus() = %q, want starting", got)
+			}
+		})
+	}
+}
+
 func TestDirectRuntimeLocalStatusIncludesRunningHerdrTerminals(t *testing.T) {
 	tests := []struct {
 		name     string

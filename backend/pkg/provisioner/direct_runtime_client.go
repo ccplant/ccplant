@@ -128,6 +128,12 @@ func (w *directRuntimeWorker) reportStatus(ctx context.Context) {
 
 func (w *directRuntimeWorker) localStatus(ctx context.Context) string {
 	provisionerStatus := w.readLocalStatus(ctx, w.provisionerURL+"/status", true)
+	// Provisioner lifecycle states are internal vocabulary. The parent accepts
+	// only public session states, so report both pre-start phases as starting
+	// instead of repeatedly pushing values it must reject with HTTP 503.
+	if provisionerStatus == string(StatusPending) || provisionerStatus == string(StatusProvisioning) {
+		return "starting"
+	}
 	if provisionerStatus != string(StatusReady) {
 		return provisionerStatus
 	}
