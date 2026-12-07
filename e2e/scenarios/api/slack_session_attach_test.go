@@ -4,6 +4,7 @@ package api_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -173,6 +174,40 @@ func TestSlackSessionAttach(t *testing.T) {
 			t.Errorf("delete simulation SlackBot: %v", err)
 		}
 	})
+
+	// The DM session picker must expose the live session as a one-click Block Kit
+	// action. This observes the production message layout without contacting Slack.
+	var picker slackBotSimulation
+	request(t, c, http.MethodPost, simulationBotPath+"/simulate", map[string]any{
+		"default_connection": true, "bot_user_id": "U-BOT", "team_id": challenge.WorkspaceID,
+		"event": map[string]string{
+			"type": "message", "channel": "D-E2E-PICKER", "channel_type": "im", "user": memberID,
+			"text": "sessions", "ts": fmt.Sprintf("%d.000009", time.Now().Unix()),
+		},
+	}, &picker, http.StatusOK)
+	if picker.Decision != "ignore" || !containsString(picker.SideEffects, "post_message_to_slack") {
+		t.Fatalf("DM sessions command did not post the interactive picker: %+v", picker)
+	}
+	foundPickerAction := false
+	for _, action := range picker.BlockActions {
+		if action.ActionID != "ccplant_attach_session" || action.Text != "この会話に接続" {
+			continue
+		}
+		var value struct {
+			BotID     string `json:"bot_id"`
+			SessionID string `json:"session_id"`
+		}
+		if err := json.Unmarshal([]byte(action.Value), &value); err != nil {
+			t.Fatalf("decode picker action: %v", err)
+		}
+		if value.BotID == botID && value.SessionID == started.SessionID {
+			foundPickerAction = true
+			break
+		}
+	}
+	if !foundPickerAction {
+		t.Fatalf("DM picker did not include a one-click action for session %s: %+v", started.SessionID, picker.BlockActions)
+	}
 
 	// A synthetic Slack home bot intentionally has no persisted SlackBot row or
 	// session_config. Select a preview-isolated profile through the durable

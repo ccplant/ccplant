@@ -76,6 +76,9 @@ func (f *deliverySlackFake) PostMessage(_ context.Context, channel, thread, mess
 	f.channel, f.thread, f.message, f.token = channel, thread, message, token
 	return nil
 }
+func (f *deliverySlackFake) PostMessageBlocks(context.Context, string, string, string, []SlackMessageBlock, string) error {
+	return nil
+}
 
 func TestDeliveryWorkerDispatchesPersistedAgentDelivery(t *testing.T) {
 	payload, err := json.Marshal(entities.AgentDeliveryPayload{SessionID: "session-1", Message: "follow up", StopFirst: true})

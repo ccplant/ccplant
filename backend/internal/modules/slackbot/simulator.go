@@ -63,7 +63,16 @@ type SlackBotSimulationResponse struct {
 	SessionDryRun map[string]interface{}     `json:"session_dry_run,omitempty"`
 	Session       *SlackBotSimulationSession `json:"session,omitempty"`
 	SideEffects   []string                   `json:"side_effects"`
+	BlockActions  []SlackBotSimulationAction `json:"block_actions,omitempty"`
 	Errors        []string                   `json:"errors,omitempty"`
+}
+
+// SlackBotSimulationAction exposes only the non-secret interactive controls
+// that would be sent to Slack, allowing preview QA without contacting Slack.
+type SlackBotSimulationAction struct {
+	ActionID string `json:"action_id"`
+	Text     string `json:"text"`
+	Value    string `json:"value"`
 }
 
 type SlackBotSimulationSession struct {
@@ -124,6 +133,16 @@ func SimulateSlackBotEvent(ctx context.Context, repo repositories.SlackBotReposi
 	if len(slack.ephemeral) > 0 {
 		response.SideEffects = append(response.SideEffects, "post_ephemeral_message_to_slack")
 	}
+	for _, messageBlocks := range slack.blocks {
+		for _, block := range messageBlocks {
+			if block.Accessory == nil || block.Accessory.Text == nil {
+				continue
+			}
+			response.BlockActions = append(response.BlockActions, SlackBotSimulationAction{
+				ActionID: block.Accessory.ActionID, Text: block.Accessory.Text.Text, Value: block.Accessory.Value,
+			})
+		}
+	}
 	if ingressReason != "" {
 		response.Reason = ingressReason
 	} else if response.Decision == simulationDecisionIgnore {
@@ -148,6 +167,7 @@ type simulationSlackClient struct {
 	posts          []string
 	normalPosts    int
 	ephemeral      []simulationEphemeralPost
+	blocks         [][]SlackMessageBlock
 }
 
 type simulationEphemeralPost struct{ channel, memberID, threadTS, message string }
@@ -169,6 +189,12 @@ func (s *simulationSlackClient) FetchThreadReplies(context.Context, string, stri
 }
 func (s *simulationSlackClient) PostMessage(_ context.Context, _, _, message, _ string) error {
 	s.posts = append(s.posts, message)
+	s.normalPosts++
+	return nil
+}
+func (s *simulationSlackClient) PostMessageBlocks(_ context.Context, _, _ string, fallback string, blocks []SlackMessageBlock, _ string) error {
+	s.posts = append(s.posts, fallback)
+	s.blocks = append(s.blocks, blocks)
 	s.normalPosts++
 	return nil
 }

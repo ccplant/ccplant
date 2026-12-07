@@ -346,9 +346,10 @@ func (r *SlackChannelResolver) FetchThreadReplies(ctx context.Context, channel, 
 
 // postMessageRequest is the request body for chat.postMessage
 type postMessageRequest struct {
-	Channel  string `json:"channel"`
-	Text     string `json:"text"`
-	ThreadTS string `json:"thread_ts,omitempty"`
+	Channel  string              `json:"channel"`
+	Text     string              `json:"text"`
+	ThreadTS string              `json:"thread_ts,omitempty"`
+	Blocks   []SlackMessageBlock `json:"blocks,omitempty"`
 }
 
 type postEphemeralRequest struct {
@@ -368,14 +369,17 @@ type postMessageResponse struct {
 // If threadTS is non-empty, the message is posted as a thread reply.
 // Requires a bot token with chat:write scope.
 func (r *SlackChannelResolver) PostMessage(ctx context.Context, channel, threadTS, text, botToken string) error {
+	return r.postMessage(ctx, postMessageRequest{Channel: channel, Text: text, ThreadTS: threadTS}, botToken)
+}
+
+// PostMessageBlocks posts an accessible text fallback with an interactive Block Kit layout.
+func (r *SlackChannelResolver) PostMessageBlocks(ctx context.Context, channel, threadTS, fallback string, blocks []SlackMessageBlock, botToken string) error {
+	return r.postMessage(ctx, postMessageRequest{Channel: channel, Text: fallback, ThreadTS: threadTS, Blocks: blocks}, botToken)
+}
+
+func (r *SlackChannelResolver) postMessage(ctx context.Context, payload postMessageRequest, botToken string) error {
 	if botToken == "" {
 		return fmt.Errorf("bot token is empty; cannot post message to Slack")
-	}
-
-	payload := postMessageRequest{
-		Channel:  channel,
-		Text:     text,
-		ThreadTS: threadTS,
 	}
 
 	body, err := json.Marshal(payload)
@@ -418,7 +422,7 @@ func (r *SlackChannelResolver) PostMessage(ctx context.Context, channel, threadT
 		return fmt.Errorf("slack API error: %s", result.Error)
 	}
 
-	log.Printf("[CHANNEL_RESOLVER] Posted message to channel=%s thread=%s", channel, threadTS)
+	log.Printf("[CHANNEL_RESOLVER] Posted message to channel=%s thread=%s", payload.Channel, payload.ThreadTS)
 	return nil
 }
 

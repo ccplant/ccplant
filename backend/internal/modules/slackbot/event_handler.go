@@ -2,6 +2,7 @@ package slackbot
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
 	"os"
@@ -23,7 +24,8 @@ const (
 	// slackBotDefaultID is the special ID for the server-configured default SlackBot
 	slackBotDefaultID = "default"
 	// slackEventDedupTTL covers delayed duplicate Events API deliveries and informer lag.
-	slackEventDedupTTL = time.Minute
+	slackEventDedupTTL  = time.Minute
+	slackAttachActionID = "ccplant_attach_session"
 )
 
 // slackMentionRe matches Slack user/bot mention tokens of the form <@UXXXXXXXX>.
@@ -249,7 +251,39 @@ type SlackEventClient interface {
 	GetBotToken(ctx context.Context, secretName, secretKey string) (string, error)
 	FetchThreadReplies(ctx context.Context, channel, threadTS, botToken string) ([]SlackMessage, error)
 	PostMessage(ctx context.Context, channel, threadTS, message, botToken string) error
+	PostMessageBlocks(ctx context.Context, channel, threadTS, fallback string, blocks []SlackMessageBlock, botToken string) error
 	PostEphemeral(ctx context.Context, channel, memberID, threadTS, message, botToken string) error
+}
+
+// SlackMessageBlock is the small Block Kit subset used by the session picker.
+// Keeping it local makes the Slack transport replaceable in simulations and tests.
+type SlackMessageBlock struct {
+	Type      string               `json:"type"`
+	Text      *SlackBlockText      `json:"text,omitempty"`
+	Accessory *SlackBlockAccessory `json:"accessory,omitempty"`
+}
+
+type SlackBlockText struct {
+	Type string `json:"type"`
+	Text string `json:"text"`
+}
+
+type SlackBlockAccessory struct {
+	Type     string          `json:"type"`
+	Text     *SlackBlockText `json:"text"`
+	ActionID string          `json:"action_id"`
+	Value    string          `json:"value"`
+	Style    string          `json:"style,omitempty"`
+}
+
+type slackAttachActionValue struct {
+	BotID     string `json:"bot_id"`
+	SessionID string `json:"session_id"`
+}
+
+// SlackBlockInteraction is the authenticated subset of a Socket Mode block action.
+type SlackBlockInteraction struct {
+	TeamID, ChannelID, UserID, ThreadTS, MessageTS, ActionID, Value string
 }
 
 func (h *SlackBotEventHandler) setOutcome(outcome string) {
@@ -991,7 +1025,7 @@ func (h *SlackBotEventHandler) handleSlackCommand(ctx context.Context, payload S
 			return true
 		}
 		var message strings.Builder
-		message.WriteString("*接続できるセッション*")
+		message.WriteString("*接続するセッションを選択*")
 		for index, session := range sessions {
 			if index == 20 {
 				message.WriteString("\n• ほかにもセッションがあります。CCPlantで確認してください。")
@@ -1002,7 +1036,16 @@ func (h *SlackBotEventHandler) handleSlackCommand(ctx context.Context, payload S
 				fmt.Fprintf(&message, " — %s", description)
 			}
 		}
-		post(message.String())
+		fallback := message.String()
+		if payload.Event.ChannelType == "im" && !h.dryRun {
+			blocks := slackSessionPickerBlocks(botID, sessions)
+			if err := h.channelResolver.PostMessageBlocks(ctx, assignment.Channel, assignment.ThreadTS, fallback, blocks, botToken); err != nil {
+				log.Printf("[SLACKBOT] Failed to post DM session picker, falling back to text: %v", err)
+				post(fallback)
+			}
+			return true
+		}
+		post(fallback)
 	case "attach":
 		if len(args) != 1 {
 			post(fmt.Sprintf("使い方: `%sattach <session-id>`", commandPrefix))
@@ -1023,6 +1066,114 @@ func (h *SlackBotEventHandler) handleSlackCommand(ctx context.Context, payload S
 		post(fmt.Sprintf(":white_check_mark: セッション `%s` をこのスレッドに接続しました。以降の投稿はこのセッションへ送信されます。", session.ID))
 	}
 	return true
+}
+
+func slackSessionPickerBlocks(botID string, sessions []SlackSessionSummary) []SlackMessageBlock {
+	blocks := []SlackMessageBlock{{
+		Type: "section",
+		Text: &SlackBlockText{Type: "mrkdwn", Text: "*接続するセッションを選択*\n接続後、この会話の投稿が選んだセッションへ届きます。"},
+	}}
+	for index, session := range sessions {
+		if index == 20 {
+			blocks = append(blocks, SlackMessageBlock{Type: "section", Text: &SlackBlockText{Type: "mrkdwn", Text: "ほかにもセッションがあります。CCPlantで確認してください。"}})
+			break
+		}
+		value, err := json.Marshal(slackAttachActionValue{BotID: botID, SessionID: session.ID})
+		if err != nil {
+			continue
+		}
+		description := escapeSlackMrkdwn(truncateSlackText(session.Description, 80))
+		if description == "" {
+			description = "説明なし"
+		}
+		text := fmt.Sprintf("*%s*\n`%s` · %s", description, session.ID, session.Status)
+		blocks = append(blocks, SlackMessageBlock{
+			Type: "section",
+			Text: &SlackBlockText{Type: "mrkdwn", Text: text},
+			Accessory: &SlackBlockAccessory{
+				Type: "button", Text: &SlackBlockText{Type: "plain_text", Text: "この会話に接続"},
+				ActionID: slackAttachActionID, Value: string(value), Style: "primary",
+			},
+		})
+	}
+	return blocks
+}
+
+func escapeSlackMrkdwn(text string) string {
+	replacer := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
+	return replacer.Replace(text)
+}
+
+// HandleSlackBlockInteraction attaches a session selected from the DM picker.
+// The same attach method used by the text command remains the authorization boundary.
+func (h *SlackBotEventHandler) HandleSlackBlockInteraction(ctx context.Context, workerBotID string, interaction SlackBlockInteraction) error {
+	if interaction.ActionID != slackAttachActionID {
+		return nil
+	}
+	var value slackAttachActionValue
+	if err := json.Unmarshal([]byte(interaction.Value), &value); err != nil || value.BotID == "" || value.SessionID == "" {
+		return fmt.Errorf("invalid Slack attach action value")
+	}
+	bot, err := h.resolveInteractionBot(ctx, value.BotID, interaction.TeamID, interaction.UserID)
+	if err != nil {
+		return err
+	}
+	if slackBotCredentialGroupKey(bot) != workerBotID {
+		return fmt.Errorf("slack attach action bot does not belong to this connection")
+	}
+	threadTS := interaction.ThreadTS
+	if threadTS == "" {
+		threadTS = interaction.MessageTS
+	}
+	assignment := SlackSessionAssignment{
+		BotID: value.BotID, Channel: interaction.ChannelID, ThreadTS: threadTS,
+		WorkspaceID: interaction.TeamID, MemberID: interaction.UserID,
+	}
+	botToken, err := h.getBotToken(ctx, bot)
+	if err != nil {
+		return fmt.Errorf("resolve bot token for Slack attach: %w", err)
+	}
+	session, err := h.attachSlackSession(ctx, bot, value.SessionID, assignment)
+	if err != nil {
+		if postErr := h.channelResolver.PostMessage(ctx, assignment.Channel, assignment.ThreadTS,
+			":warning: このセッションには接続できませんでした。一覧を開き直して、もう一度お試しください。", botToken); postErr != nil {
+			log.Printf("[SLACKBOT] Failed to post attach action error: %v", postErr)
+		}
+		return fmt.Errorf("attach Slack session %s: %w", value.SessionID, err)
+	}
+	if h.relay != nil {
+		h.relay.Ensure(context.WithoutCancel(ctx), RelayAssignment{
+			SessionID: session.ID, BotID: assignment.BotID, Channel: assignment.Channel, ThreadTS: assignment.ThreadTS,
+			WorkspaceID: assignment.WorkspaceID, MemberID: assignment.MemberID,
+		}, botToken)
+	}
+	message := fmt.Sprintf(":white_check_mark: セッション `%s` に接続しました。ここからそのまま依頼できます。", session.ID)
+	return h.channelResolver.PostMessage(ctx, assignment.Channel, assignment.ThreadTS, message, botToken)
+}
+
+func (h *SlackBotEventHandler) resolveInteractionBot(ctx context.Context, botID, workspaceID, memberID string) (*entities.SlackBot, error) {
+	if isSlackHomeBotID(botID) {
+		if h.homeControl == nil {
+			return nil, fmt.Errorf("slack home control is unavailable")
+		}
+		principal, err := h.homeControl.ResolveSlackHome(ctx, workspaceID, memberID)
+		if err != nil {
+			return nil, fmt.Errorf("resolve Slack home: %w", err)
+		}
+		settings := entities.NewSettings(principal.Owner)
+		settings.SetSlackIdentity(&entities.SlackMemberIdentity{ConnectionID: "managed", WorkspaceID: workspaceID, MemberID: memberID, Assurance: "dm_verified", VerifiedAt: time.Now()})
+		settings.SetSlackHomeChannelEnabled(true)
+		bot := newSlackHomeBot(settings)
+		if bot.ID() != botID {
+			return nil, fmt.Errorf("slack home identity does not match attach action")
+		}
+		return bot, nil
+	}
+	bot, err := h.repo.Get(ctx, botID)
+	if err != nil || bot == nil {
+		return nil, fmt.Errorf("slackbot not found: %s", botID)
+	}
+	return bot, nil
 }
 
 func (h *SlackBotEventHandler) listAttachableSlackSessions(ctx context.Context, bot *entities.SlackBot, assignment SlackSessionAssignment) ([]SlackSessionSummary, error) {
