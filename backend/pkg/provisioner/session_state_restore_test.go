@@ -258,6 +258,65 @@ func TestKubernetesSessionImplicitlyRestoresPersistentSession(t *testing.T) {
 	}
 }
 
+func TestIgnoreStartupRestoreFailure(t *testing.T) {
+	enabled := true
+	disabled := false
+	tests := []struct {
+		name       string
+		settings   *sessionsettings.SessionSettings
+		restoreErr error
+		found      bool
+		required   bool
+		want       bool
+		wantSource string
+	}{
+		{
+			name:       "auto suspend accepts restore error as fresh state",
+			settings:   &sessionsettings.SessionSettings{Session: sessionsettings.SessionMeta{ResumeFrom: "session-1", AutoSuspendEnabled: &enabled}},
+			restoreErr: errors.New("corrupt snapshot"),
+			required:   true,
+			want:       true,
+		},
+		{
+			name:     "auto suspend accepts missing required snapshot as fresh state",
+			settings: &sessionsettings.SessionSettings{Session: sessionsettings.SessionMeta{ResumeFrom: "session-1", AutoSuspendEnabled: &enabled}},
+			required: true,
+			want:     true,
+		},
+		{
+			name:       "successful restore remains a resume",
+			settings:   &sessionsettings.SessionSettings{Session: sessionsettings.SessionMeta{ResumeFrom: "session-1", AutoSuspendEnabled: &enabled}},
+			found:      true,
+			required:   true,
+			wantSource: "session-1",
+		},
+		{
+			name:       "disabled auto suspend remains fail closed",
+			settings:   &sessionsettings.SessionSettings{Session: sessionsettings.SessionMeta{ResumeFrom: "session-1", AutoSuspendEnabled: &disabled}},
+			restoreErr: errors.New("corrupt snapshot"),
+			required:   true,
+			wantSource: "session-1",
+		},
+		{
+			name:       "restart remains fail closed",
+			settings:   &sessionsettings.SessionSettings{Restart: true, Session: sessionsettings.SessionMeta{ResumeFrom: "session-1", AutoSuspendEnabled: &enabled}},
+			restoreErr: errors.New("corrupt snapshot"),
+			required:   true,
+			wantSource: "session-1",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := ignoreStartupRestoreFailure(tt.settings, tt.restoreErr, tt.found, tt.required); got != tt.want {
+				t.Fatalf("ignoreStartupRestoreFailure() = %v, want %v", got, tt.want)
+			}
+			if got := tt.settings.Session.ResumeFrom; got != tt.wantSource {
+				t.Fatalf("ResumeFrom = %q, want %q", got, tt.wantSource)
+			}
+		})
+	}
+}
+
 func TestTemplateRestoreRequiresConversationResume(t *testing.T) {
 	tests := []struct {
 		name     string
