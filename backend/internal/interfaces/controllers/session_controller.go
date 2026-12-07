@@ -37,6 +37,7 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/pkg/telemetry"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"golang.org/x/sync/errgroup"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 )
 
 // SessionCreator is an interface for creating sessions
@@ -1646,13 +1647,31 @@ func routedSessionStatus(route *repositories.SessionRoute, allocatedSessions map
 // RecordRemoteSessionStatus persists a status pushed by a direct runtime and
 // immediately fans it out to the proxy-wide SSE subscribers.
 func (c *SessionController) RecordRemoteSessionStatus(ctx context.Context, route *repositories.SessionRoute, runtimeStatus string) error {
-	if route != nil {
-		switch route.Status {
-		case "suspended", "templated", "terminating", "delete_failed", "terminated":
+	for attempt := 0; ; attempt++ {
+		if route != nil {
+			switch route.Status {
+			case "suspended", "templated", "terminating", "delete_failed", "terminated":
+				return nil
+			}
+		}
+		err := c.recordRouteStatus(ctx, route, runtimeStatus)
+		if err == nil || !apierrors.IsConflict(err) || attempt > 0 || route == nil || c.sessionRouteRepo == nil {
+			return err
+		}
+		// Runtime status and lifecycle/reconciliation writes can race on the
+		// route Secret. Re-read after the repository invalidates its stale
+		// snapshot, then retry only this observational status update. Lifecycle
+		// writes keep their existing fail-on-conflict behavior.
+		fresh, getErr := c.sessionRouteRepo.Get(ctx, route.SessionID)
+		if getErr != nil {
+			return getErr
+		}
+		if fresh == nil {
+			// The session was deleted while its runtime was reporting status.
 			return nil
 		}
+		route = fresh
 	}
-	return c.recordRouteStatus(ctx, route, runtimeStatus)
 }
 
 func (c *SessionController) recordRouteStatus(ctx context.Context, route *repositories.SessionRoute, runtimeStatus string) error {

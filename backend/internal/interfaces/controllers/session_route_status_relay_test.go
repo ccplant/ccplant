@@ -2,14 +2,45 @@ package controllers
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/repositories"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes/fake"
 )
+
+type conflictingRouteStatusRepository struct {
+	portrepos.SessionRouteRepository
+	mu       sync.Mutex
+	current  *portrepos.SessionRoute
+	saves    int
+	conflict bool
+}
+
+func (r *conflictingRouteStatusRepository) Get(context.Context, string) (*portrepos.SessionRoute, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	copy := *r.current
+	return &copy, nil
+}
+
+func (r *conflictingRouteStatusRepository) Save(_ context.Context, route *portrepos.SessionRoute) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.saves++
+	if r.conflict {
+		r.conflict = false
+		return apierrors.NewConflict(schema.GroupResource{Resource: "secrets"}, route.SessionID, errors.New("stale resourceVersion"))
+	}
+	copy := *route
+	r.current = &copy
+	return nil
+}
 
 type memoryRouteStatusBus struct {
 	mu     sync.Mutex
@@ -167,6 +198,41 @@ func TestRemoteObservationPreservesSuspendedRoute(t *testing.T) {
 	}
 	if current.Status != "suspended" || !current.StatusUpdatedAt.Equal(at) {
 		t.Fatalf("late runtime observation changed suspended route: %s at %v", current.Status, current.StatusUpdatedAt)
+	}
+}
+
+func TestRecordRemoteSessionStatusRetriesOneRouteConflict(t *testing.T) {
+	at := time.Now().Add(-time.Minute)
+	repo := &conflictingRouteStatusRepository{
+		current:  &portrepos.SessionRoute{SessionID: "s1", Status: "starting", StatusUpdatedAt: at},
+		conflict: true,
+	}
+	controller := NewSessionController(nil, nil, WithSessionRouteRepository(repo))
+	route, err := repo.Get(context.Background(), "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := controller.RecordRemoteSessionStatus(context.Background(), route, "stable"); err != nil {
+		t.Fatal(err)
+	}
+	if repo.saves != 2 || repo.current.Status != "active" || !repo.current.StatusUpdatedAt.After(at) {
+		t.Fatalf("saves=%d route=%+v", repo.saves, repo.current)
+	}
+}
+
+func TestRecordRemoteSessionStatusConflictDoesNotOverwriteTerminalRoute(t *testing.T) {
+	at := time.Now().Add(-time.Minute)
+	repo := &conflictingRouteStatusRepository{
+		current:  &portrepos.SessionRoute{SessionID: "s1", Status: "suspended", StatusUpdatedAt: at},
+		conflict: true,
+	}
+	controller := NewSessionController(nil, nil, WithSessionRouteRepository(repo))
+	stale := &portrepos.SessionRoute{SessionID: "s1", Status: "starting", StatusUpdatedAt: at.Add(-time.Minute)}
+	if err := controller.RecordRemoteSessionStatus(context.Background(), stale, "stable"); err != nil {
+		t.Fatal(err)
+	}
+	if repo.saves != 1 || repo.current.Status != "suspended" {
+		t.Fatalf("saves=%d route=%+v", repo.saves, repo.current)
 	}
 }
 

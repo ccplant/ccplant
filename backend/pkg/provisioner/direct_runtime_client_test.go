@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,6 +17,22 @@ import (
 	core "github.com/takutakahashi/agentapi-proxy/internal/core/esmcontrol"
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
 )
+
+func TestDirectRuntimeStatusErrorIncludesBoundedResponseDetail(t *testing.T) {
+	parent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"message":"route status conflict"}`))
+	}))
+	defer parent.Close()
+	worker := &directRuntimeWorker{
+		cfg:    &sessionsettings.ParentRuntimeConfig{Endpoint: parent.URL, SessionID: "session-a", Token: "secret", Generation: 1},
+		client: parent.Client(),
+	}
+	err := worker.postStatus(context.Background(), "running")
+	if err == nil || !strings.Contains(err.Error(), "route status conflict") {
+		t.Fatalf("postStatus error = %v", err)
+	}
+}
 
 func TestDirectRuntimeCompressesLargeFrameUpload(t *testing.T) {
 	var contentEncoding string
@@ -103,6 +120,22 @@ func TestDirectRuntimeLocalStatusUsesAgentStatusAfterProvisioning(t *testing.T) 
 	agentStatus = "stable"
 	if got := worker.localStatus(context.Background()); got != "stable" {
 		t.Fatalf("localStatus() = %q, want stable", got)
+	}
+}
+
+func TestDirectRuntimeLocalStatusMapsProvisionerStartupToPublicStarting(t *testing.T) {
+	for _, status := range []Status{StatusPending, StatusProvisioning} {
+		t.Run(string(status), func(t *testing.T) {
+			provisioner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_ = json.NewEncoder(w).Encode(StatusResponse{Status: status})
+			}))
+			defer provisioner.Close()
+
+			worker := &directRuntimeWorker{client: provisioner.Client(), provisionerURL: provisioner.URL}
+			if got := worker.localStatus(context.Background()); got != "starting" {
+				t.Fatalf("localStatus() = %q, want starting", got)
+			}
+		})
 	}
 }
 
