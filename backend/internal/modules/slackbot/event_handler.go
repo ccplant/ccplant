@@ -24,8 +24,10 @@ const (
 	// slackBotDefaultID is the special ID for the server-configured default SlackBot
 	slackBotDefaultID = "default"
 	// slackEventDedupTTL covers delayed duplicate Events API deliveries and informer lag.
-	slackEventDedupTTL  = time.Minute
-	slackAttachActionID = "ccplant_attach_session"
+	slackEventDedupTTL    = time.Minute
+	slackAttachActionTTL  = 10 * time.Minute
+	slackAttachActionID   = "ccplant_attach_session"
+	slackAttachButtonText = "新しいスレッドで接続"
 )
 
 // slackMentionRe matches Slack user/bot mention tokens of the form <@UXXXXXXXX>.
@@ -71,6 +73,12 @@ type SlackBotEventHandler struct {
 	pendingThreads   map[string]*pendingThreadQueue
 	// processedEvents tracks recently accepted Slack message timestamps.
 	processedEvents sync.Map
+	// attachActions prevents a repeated or concurrent click on one picker action
+	// from creating more than one Slack root thread. Failed attempts are released
+	// immediately so the user can retry; successful attempts expire after a short
+	// window so this in-memory guard remains bounded.
+	attachActionsMu sync.Mutex
+	attachActions   map[string]time.Time
 	botCacheMu      sync.Mutex
 	botCache        []*entities.SlackBot
 	botCacheUntil   time.Time
@@ -131,6 +139,7 @@ func NewSlackBotEventHandler(
 		baseURL:                   baseURL,
 		dryRun:                    dryRun,
 		pendingThreads:            make(map[string]*pendingThreadQueue),
+		attachActions:             make(map[string]time.Time),
 	}
 }
 
@@ -279,11 +288,16 @@ type SlackBlockAccessory struct {
 type slackAttachActionValue struct {
 	BotID     string `json:"bot_id"`
 	SessionID string `json:"session_id"`
+	Title     string `json:"title,omitempty"`
 }
 
 // SlackBlockInteraction is the authenticated subset of a Socket Mode block action.
 type SlackBlockInteraction struct {
 	TeamID, ChannelID, UserID, ThreadTS, MessageTS, ActionID, Value string
+}
+
+type slackRootMessagePoster interface {
+	PostRootMessage(context.Context, string, string, string) (string, error)
 }
 
 func (h *SlackBotEventHandler) setOutcome(outcome string) {
@@ -1071,18 +1085,19 @@ func (h *SlackBotEventHandler) handleSlackCommand(ctx context.Context, payload S
 func slackSessionPickerBlocks(botID string, sessions []SlackSessionSummary) []SlackMessageBlock {
 	blocks := []SlackMessageBlock{{
 		Type: "section",
-		Text: &SlackBlockText{Type: "mrkdwn", Text: "*接続するセッションを選択*\n接続後、この会話の投稿が選んだセッションへ届きます。"},
+		Text: &SlackBlockText{Type: "mrkdwn", Text: "*接続するセッションを選択*\n選択するとBotが新しい親投稿を作り、そのスレッドをセッションへ接続します。"},
 	}}
 	for index, session := range sessions {
 		if index == 20 {
 			blocks = append(blocks, SlackMessageBlock{Type: "section", Text: &SlackBlockText{Type: "mrkdwn", Text: "ほかにもセッションがあります。CCPlantで確認してください。"}})
 			break
 		}
-		value, err := json.Marshal(slackAttachActionValue{BotID: botID, SessionID: session.ID})
+		title := truncateSlackText(session.Description, 80)
+		value, err := json.Marshal(slackAttachActionValue{BotID: botID, SessionID: session.ID, Title: title})
 		if err != nil {
 			continue
 		}
-		description := escapeSlackMrkdwn(truncateSlackText(session.Description, 80))
+		description := escapeSlackMrkdwn(title)
 		if description == "" {
 			description = "説明なし"
 		}
@@ -1091,7 +1106,7 @@ func slackSessionPickerBlocks(botID string, sessions []SlackSessionSummary) []Sl
 			Type: "section",
 			Text: &SlackBlockText{Type: "mrkdwn", Text: text},
 			Accessory: &SlackBlockAccessory{
-				Type: "button", Text: &SlackBlockText{Type: "plain_text", Text: "この会話に接続"},
+				Type: "button", Text: &SlackBlockText{Type: "plain_text", Text: slackAttachButtonText},
 				ActionID: slackAttachActionID, Value: string(value), Style: "primary",
 			},
 		})
@@ -1121,17 +1136,28 @@ func (h *SlackBotEventHandler) HandleSlackBlockInteraction(ctx context.Context, 
 	if slackBotCredentialGroupKey(bot) != workerBotID {
 		return fmt.Errorf("slack attach action bot does not belong to this connection")
 	}
-	threadTS := interaction.ThreadTS
-	if threadTS == "" {
-		threadTS = interaction.MessageTS
+	actionKey := strings.Join([]string{interaction.TeamID, interaction.ChannelID, interaction.UserID, interaction.MessageTS, value.SessionID}, "\x00")
+	if !h.reserveAttachAction(actionKey, time.Now()) {
+		return nil
 	}
-	assignment := SlackSessionAssignment{
-		BotID: value.BotID, Channel: interaction.ChannelID, ThreadTS: threadTS,
-		WorkspaceID: interaction.TeamID, MemberID: interaction.UserID,
+	succeeded := false
+	defer func() { h.finishAttachAction(actionKey, succeeded, time.Now()) }()
+
+	rootPoster, ok := h.channelResolver.(slackRootMessagePoster)
+	if !ok {
+		return fmt.Errorf("slack client cannot create a root message for session attachment")
 	}
 	botToken, err := h.getBotToken(ctx, bot)
 	if err != nil {
 		return fmt.Errorf("resolve bot token for Slack attach: %w", err)
+	}
+	rootTS, err := rootPoster.PostRootMessage(ctx, interaction.ChannelID, slackSessionRootMessage(value), botToken)
+	if err != nil {
+		return fmt.Errorf("create Slack root message for session %s: %w", value.SessionID, err)
+	}
+	assignment := SlackSessionAssignment{
+		BotID: value.BotID, Channel: interaction.ChannelID, ThreadTS: rootTS,
+		WorkspaceID: interaction.TeamID, MemberID: interaction.UserID,
 	}
 	session, err := h.attachSlackSession(ctx, bot, value.SessionID, assignment)
 	if err != nil {
@@ -1141,6 +1167,7 @@ func (h *SlackBotEventHandler) HandleSlackBlockInteraction(ctx context.Context, 
 		}
 		return fmt.Errorf("attach Slack session %s: %w", value.SessionID, err)
 	}
+	succeeded = true
 	if h.relay != nil {
 		h.relay.Ensure(context.WithoutCancel(ctx), RelayAssignment{
 			SessionID: session.ID, BotID: assignment.BotID, Channel: assignment.Channel, ThreadTS: assignment.ThreadTS,
@@ -1149,6 +1176,39 @@ func (h *SlackBotEventHandler) HandleSlackBlockInteraction(ctx context.Context, 
 	}
 	message := fmt.Sprintf(":white_check_mark: セッション `%s` に接続しました。ここからそのまま依頼できます。", session.ID)
 	return h.channelResolver.PostMessage(ctx, assignment.Channel, assignment.ThreadTS, message, botToken)
+}
+
+func slackSessionRootMessage(value slackAttachActionValue) string {
+	title := strings.TrimSpace(value.Title)
+	if title == "" {
+		title = "セッション " + value.SessionID
+	}
+	return fmt.Sprintf("*%s*\nセッション `%s` の新しい会話を開始します。", escapeSlackMrkdwn(truncateSlackText(title, 80)), value.SessionID)
+}
+
+func (h *SlackBotEventHandler) reserveAttachAction(key string, now time.Time) bool {
+	h.attachActionsMu.Lock()
+	defer h.attachActionsMu.Unlock()
+	for existingKey, expiresAt := range h.attachActions {
+		if !expiresAt.After(now) {
+			delete(h.attachActions, existingKey)
+		}
+	}
+	if _, exists := h.attachActions[key]; exists {
+		return false
+	}
+	h.attachActions[key] = now.Add(slackAttachActionTTL)
+	return true
+}
+
+func (h *SlackBotEventHandler) finishAttachAction(key string, succeeded bool, now time.Time) {
+	h.attachActionsMu.Lock()
+	defer h.attachActionsMu.Unlock()
+	if !succeeded {
+		delete(h.attachActions, key)
+		return
+	}
+	h.attachActions[key] = now.Add(slackAttachActionTTL)
 }
 
 func (h *SlackBotEventHandler) resolveInteractionBot(ctx context.Context, botID, workspaceID, memberID string) (*entities.SlackBot, error) {

@@ -2,6 +2,7 @@ package slackbot
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 
@@ -161,6 +162,38 @@ func TestSimulateSlackBotEventCanCreateRealSession(t *testing.T) {
 	assert.Equal(t, "active", result.Session.Status)
 	assert.False(t, result.Session.Reused)
 	assert.Equal(t, 1, manager.createdCount())
+}
+
+func TestSimulateSlackBotEventAttachesToNewRootMessage(t *testing.T) {
+	bot := newDirectSimulationBot("bot-1", "debug", "owner")
+	bot.SetBotTokenSecretName("secret")
+	bot.SetBotTokenSecretKey("bot-token")
+	repo := newMockSlackBotRepository()
+	require.NoError(t, repo.Create(t.Context(), bot))
+	manager := &commandSessionManager{
+		mockSessionManager: &mockSessionManager{},
+		attachResponse:     SlackSessionSummary{ID: "session-1", Status: "active"},
+	}
+	dryRun := false
+	value, err := json.Marshal(slackAttachActionValue{BotID: bot.ID(), SessionID: "session-1", Title: "認証フローの修正"})
+	require.NoError(t, err)
+
+	result := SimulateSlackBotEvent(t.Context(), repo, manager, nil, nil, bot, SlackBotSimulationRequest{
+		DryRun:        &dryRun,
+		RootMessageTS: "900.001",
+		BlockInteraction: &SlackBotSimulationInteraction{
+			TeamID: "T1", ChannelID: "D1", UserID: "U1", MessageTS: "123.457",
+			ActionID: slackAttachActionID, Value: string(value),
+		},
+		Event: SlackEvent{Type: "message", Text: "sessions", User: "U1", Channel: "D1", Ts: "123.457"},
+	})
+
+	require.Empty(t, result.Errors)
+	require.Equal(t, "900.001", manager.attached.ThreadTS)
+	require.Len(t, result.Posts, 2)
+	require.Empty(t, result.Posts[0].ThreadTS)
+	require.Contains(t, result.Posts[0].Text, "認証フローの修正")
+	require.Equal(t, "900.001", result.Posts[1].ThreadTS)
 }
 
 func TestSimulateSlackBotEventExplainsIgnoredAndInvalidEvents(t *testing.T) {

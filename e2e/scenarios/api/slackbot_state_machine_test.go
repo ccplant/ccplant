@@ -29,6 +29,11 @@ type slackBotSimulation struct {
 		Text     string `json:"text"`
 		Value    string `json:"value"`
 	} `json:"block_actions"`
+	Posts []struct {
+		Channel  string `json:"channel"`
+		ThreadTS string `json:"thread_ts"`
+		Text     string `json:"text"`
+	} `json:"posts"`
 }
 
 func TestSlackBotStateMachine(t *testing.T) {

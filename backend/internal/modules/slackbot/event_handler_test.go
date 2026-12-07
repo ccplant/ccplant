@@ -42,6 +42,8 @@ type commandSessionManager struct {
 	attachedID     string
 	attached       SlackSessionAssignment
 	attachResponse SlackSessionSummary
+	attachErr      error
+	attachedCount  int
 }
 
 func (m *commandSessionManager) ListAttachableSlackSessions(_ context.Context, assignment SlackSessionAssignment) ([]SlackSessionSummary, error) {
@@ -50,8 +52,8 @@ func (m *commandSessionManager) ListAttachableSlackSessions(_ context.Context, a
 }
 
 func (m *commandSessionManager) AttachSlackSession(_ context.Context, sessionID string, assignment SlackSessionAssignment) (SlackSessionSummary, error) {
-	m.attachedID, m.attached = sessionID, assignment
-	return m.attachResponse, nil
+	m.attachedID, m.attached, m.attachedCount = sessionID, assignment, m.attachedCount+1
+	return m.attachResponse, m.attachErr
 }
 
 type commandRelay struct{ assignments []RelayAssignment }
@@ -356,7 +358,7 @@ func TestDMCommandWithoutMentionRepliesWithNormalMessage(t *testing.T) {
 	button := client.blocks[0][1].Accessory
 	require.NotNil(t, button)
 	require.Equal(t, slackAttachActionID, button.ActionID)
-	require.Equal(t, "この会話に接続", button.Text.Text)
+	require.Equal(t, slackAttachButtonText, button.Text.Text)
 	var actionValue slackAttachActionValue
 	require.NoError(t, json.Unmarshal([]byte(button.Value), &actionValue))
 	require.Equal(t, slackAttachActionValue{BotID: bot.ID(), SessionID: "session-1"}, actionValue)
@@ -382,23 +384,67 @@ func TestSlackAttachButtonConnectsSelectedSession(t *testing.T) {
 		mockSessionManager: &mockSessionManager{},
 		attachResponse:     SlackSessionSummary{ID: "session-1", Status: "active"},
 	}
-	client := &simulationSlackClient{}
+	client := &simulationSlackClient{rootMessageTS: "900.001"}
 	relay := &commandRelay{}
 	handler := NewSlackBotEventHandler(repo, manager, "secret", "bot-token", client, "", false, nil).WithSessionRelay(relay)
-	value, err := json.Marshal(slackAttachActionValue{BotID: bot.ID(), SessionID: "session-1"})
+	value, err := json.Marshal(slackAttachActionValue{BotID: bot.ID(), SessionID: "session-1", Title: "認証フローの修正"})
 	require.NoError(t, err)
 
 	err = handler.HandleSlackBlockInteraction(context.Background(), bot.ID(), SlackBlockInteraction{
-		TeamID: "T1", ChannelID: "D1", UserID: "U1", ThreadTS: "123.457",
+		TeamID: "T1", ChannelID: "D1", UserID: "U1", ThreadTS: "123.457", MessageTS: "123.457",
 		ActionID: slackAttachActionID, Value: string(value),
 	})
 	require.NoError(t, err)
 	require.Equal(t, "session-1", manager.attachedID)
 	require.Equal(t, SlackSessionAssignment{
-		BotID: bot.ID(), Channel: "D1", ThreadTS: "123.457", WorkspaceID: "T1", MemberID: "U1",
+		BotID: bot.ID(), Channel: "D1", ThreadTS: "900.001", WorkspaceID: "T1", MemberID: "U1",
 	}, manager.attached)
 	require.Len(t, relay.assignments, 1)
-	require.Contains(t, client.posts[0], "ここからそのまま依頼できます")
+	require.Len(t, client.postTargets, 2)
+	require.Empty(t, client.postTargets[0].threadTS)
+	require.Contains(t, client.postTargets[0].message, "認証フローの修正")
+	require.Equal(t, "900.001", client.postTargets[1].threadTS)
+	require.Contains(t, client.postTargets[1].message, "ここからそのまま依頼できます")
+
+	// Slack may deliver the same action more than once. The picker message and
+	// selected session identify one action, so a duplicate must not create a
+	// second root message or move the session attachment.
+	err = handler.HandleSlackBlockInteraction(context.Background(), bot.ID(), SlackBlockInteraction{
+		TeamID: "T1", ChannelID: "D1", UserID: "U1", ThreadTS: "123.457", MessageTS: "123.457",
+		ActionID: slackAttachActionID, Value: string(value),
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1, manager.attachedCount)
+	require.Len(t, client.postTargets, 2)
+}
+
+func TestSlackAttachButtonDoesNotAttachWhenRootMessageFails(t *testing.T) {
+	repo := newMockSlackBotRepository()
+	bot := entities.NewSlackBot("bot-1", "bot", "owner")
+	bot.SetBotTokenSecretName("secret")
+	bot.SetBotTokenSecretKey("bot-token")
+	repo.bots[bot.ID()] = bot
+	manager := &commandSessionManager{mockSessionManager: &mockSessionManager{}}
+	client := &simulationSlackClient{rootMessageErr: errors.New("Slack unavailable")}
+	handler := NewSlackBotEventHandler(repo, manager, "secret", "bot-token", client, "", false, nil)
+	value, err := json.Marshal(slackAttachActionValue{BotID: bot.ID(), SessionID: "session-1", Title: "認証フローの修正"})
+	require.NoError(t, err)
+
+	err = handler.HandleSlackBlockInteraction(context.Background(), bot.ID(), SlackBlockInteraction{
+		TeamID: "T1", ChannelID: "D1", UserID: "U1", MessageTS: "123.457",
+		ActionID: slackAttachActionID, Value: string(value),
+	})
+	require.ErrorContains(t, err, "create Slack root message")
+	require.Zero(t, manager.attachedCount)
+
+	// A failed reservation is released so the same picker action can be retried.
+	client.rootMessageErr = nil
+	client.rootMessageTS = "900.001"
+	require.NoError(t, handler.HandleSlackBlockInteraction(context.Background(), bot.ID(), SlackBlockInteraction{
+		TeamID: "T1", ChannelID: "D1", UserID: "U1", MessageTS: "123.457",
+		ActionID: slackAttachActionID, Value: string(value),
+	}))
+	require.Equal(t, 1, manager.attachedCount)
 }
 
 func TestSlackAttachButtonRejectsAnotherCredentialGroup(t *testing.T) {

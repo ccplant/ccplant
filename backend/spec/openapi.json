@@ -11705,6 +11705,24 @@
             }
           }
         },
+        "block_interaction": {
+          "type": "object",
+          "description": "Offline Block Kit action input. Requires dry_run=false and persistently attaches the selected session to root_message_ts.",
+          "required": ["team_id", "channel_id", "user_id", "message_ts", "action_id", "value"],
+          "properties": {
+            "team_id": { "type": "string" },
+            "channel_id": { "type": "string" },
+            "user_id": { "type": "string" },
+            "thread_ts": { "type": "string" },
+            "message_ts": { "type": "string" },
+            "action_id": { "type": "string" },
+            "value": { "type": "string" }
+          }
+        },
+        "root_message_ts": {
+          "type": "string",
+          "description": "Deterministic timestamp returned by the offline Slack recorder for a simulated new root message."
+        },
         "event": {
           "type": "object",
           "required": [
@@ -11785,6 +11803,19 @@
               "action_id": { "type": "string" },
               "text": { "type": "string" },
               "value": { "type": "string" }
+            }
+          }
+        },
+        "posts": {
+          "type": "array",
+          "description": "Offline Slack posts attempted by the simulation, including whether each post is a root or thread reply.",
+          "items": {
+            "type": "object",
+            "required": ["channel", "text"],
+            "properties": {
+              "channel": { "type": "string" },
+              "thread_ts": { "type": "string" },
+              "text": { "type": "string" }
             }
           }
         },
