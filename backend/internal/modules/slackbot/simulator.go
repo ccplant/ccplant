@@ -73,16 +73,17 @@ type SlackBotSimulationPlan struct {
 }
 
 type SlackBotSimulationResponse struct {
-	DryRun        bool                       `json:"dry_run"`
-	Decision      string                     `json:"decision"`
-	Reason        string                     `json:"reason,omitempty"`
-	Plan          *SlackBotSimulationPlan    `json:"plan,omitempty"`
-	SessionDryRun map[string]interface{}     `json:"session_dry_run,omitempty"`
-	Session       *SlackBotSimulationSession `json:"session,omitempty"`
-	SideEffects   []string                   `json:"side_effects"`
-	BlockActions  []SlackBotSimulationAction `json:"block_actions,omitempty"`
-	Posts         []SlackBotSimulationPost   `json:"posts,omitempty"`
-	Errors        []string                   `json:"errors,omitempty"`
+	DryRun         bool                       `json:"dry_run"`
+	Decision       string                     `json:"decision"`
+	Reason         string                     `json:"reason,omitempty"`
+	Plan           *SlackBotSimulationPlan    `json:"plan,omitempty"`
+	SessionDryRun  map[string]interface{}     `json:"session_dry_run,omitempty"`
+	Session        *SlackBotSimulationSession `json:"session,omitempty"`
+	SideEffects    []string                   `json:"side_effects"`
+	PostedMessages []string                   `json:"posted_messages,omitempty"`
+	BlockActions   []SlackBotSimulationAction `json:"block_actions,omitempty"`
+	Posts          []SlackBotSimulationPost   `json:"posts,omitempty"`
+	Errors         []string                   `json:"errors,omitempty"`
 }
 
 // SlackBotSimulationAction exposes only the non-secret interactive controls
@@ -169,6 +170,7 @@ func SimulateSlackBotEvent(ctx context.Context, repo repositories.SlackBotReposi
 	if slack.normalPosts > 0 {
 		response.SideEffects = append(response.SideEffects, "post_message_to_slack")
 	}
+	response.PostedMessages = append(response.PostedMessages, slack.posts...)
 	if len(slack.ephemeral) > 0 {
 		response.SideEffects = append(response.SideEffects, "post_ephemeral_message_to_slack")
 	}

@@ -359,6 +359,7 @@ func TestResolveAutoSuspendPolicyForRemoteSessionWithoutLocalPersistence(t *test
 func TestCheckpointSessionStateAcceptsReconstructedPersistentSession(t *testing.T) {
 	manager := newSuspendTestManager(t)
 	manager.config.SessionPersistence.Backend = "s3"
+	manager.config.Workspace.Enabled = true
 	session := NewKubernetesSession("session-1", &entities.RunServerRequest{},
 		"agentapi-session-session-1", "agentapi-session-session-1-svc", "session-1-pvc", "test-ns", 9000, nil, nil)
 	manager.sessions[session.id] = session

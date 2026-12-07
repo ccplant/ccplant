@@ -637,7 +637,8 @@ func TestSlackDMLinksIdentityThenCreatesPersonalHomeSession(t *testing.T) {
 
 	linkPayload := buildEventPayload("D1", "link "+displayCode)
 	linkPayload.EventID = "Ev-link-1"
-	linkPayload.Event.ChannelType = "im"
+	// Socket Mode can omit channel_type. The D-prefixed conversation ID still
+	// identifies this as a DM and must prevent fallthrough to bot discovery.
 	require.NoError(t, handler.ProcessEvent(context.Background(), slackBotDefaultID, linkPayload))
 	require.Equal(t, 0, sessions.createdCount())
 	require.NotNil(t, settings.SlackIdentity())
@@ -870,6 +871,23 @@ func TestResolveBotByChannel_SharedDefaultCredentialRoutesByUser(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, resolved)
 	assert.Equal(t, "bot-b", resolved.ID())
+}
+
+func TestProcessEvent_DefaultConnectionDropsUnmatchedDirectMessageWithoutWarning(t *testing.T) {
+	repo := newMockSlackBotRepository()
+	bot := entities.NewSlackBot("bot-1", "channel bot", "owner-1")
+	bot.SetAllowedChannelNames([]string{"named-channel"})
+	repo.bots[bot.ID()] = bot
+
+	slackClient := &simulationSlackClient{}
+	sessions := &mockSessionManager{}
+	handler := NewSlackBotEventHandler(repo, sessions, "default-secret", "bot-token", slackClient, "", false, nil)
+	payload := buildEventPayload("D08T033L1AN", "unbound direct message")
+	payload.Event.ChannelType = "im"
+
+	require.NoError(t, handler.ProcessEvent(context.Background(), slackBotDefaultID, payload))
+	require.Empty(t, slackClient.posts, "unmatched DMs must not receive a configuration warning")
+	require.Equal(t, 0, sessions.createdCount())
 }
 
 // ---- Tests for ProcessEvent ----

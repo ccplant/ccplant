@@ -29,12 +29,11 @@ type s3StorageObjectStore struct {
 	bucket, prefix string
 }
 
-// NewStorageObjectStore uses the configured session-persistence S3 service as
-// the first storage provider. A dedicated provider registry can replace this
-// adapter without changing the public storage API.
+// NewStorageObjectStore uses the resolved object-storage S3 configuration.
+// The resolver applies the process-wide S3 configuration before this point.
 func NewStorageObjectStore(ctx context.Context, cfg *config.S3StorageConfig) (StorageObjectStore, error) {
 	if cfg == nil || cfg.Bucket == "" {
-		return nil, nil
+		return nil, fmt.Errorf("object storage S3 bucket is required")
 	}
 	options := []func(*awsconfig.LoadOptions) error{}
 	if cfg.Region != "" {
@@ -42,7 +41,7 @@ func NewStorageObjectStore(ctx context.Context, cfg *config.S3StorageConfig) (St
 	}
 	if cfg.AccessKeyID != "" || cfg.SecretAccessKey != "" {
 		if cfg.AccessKeyID == "" || cfg.SecretAccessKey == "" {
-			return nil, fmt.Errorf("session persistence S3 access key ID and secret access key must be configured together")
+			return nil, fmt.Errorf("object storage S3 access key ID and secret access key must be configured together")
 		}
 		options = append(options, awsconfig.WithCredentialsProvider(credentials.NewStaticCredentialsProvider(cfg.AccessKeyID, cfg.SecretAccessKey, "")))
 	}

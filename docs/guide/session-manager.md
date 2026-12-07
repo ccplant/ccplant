@@ -129,6 +129,20 @@ ccplant session-manager install \
 
 セッションを再利用可能なWorkspaceとして保存するには、元セッションのPVCとは別に、Workspace snapshotを保持するS3またはS3互換ストレージが必要です。資格情報はコマンドラインへ直接指定せず、Session Managerと同じnamespaceにあるKubernetes Secretを参照します。ワークロードアイデンティティなどでS3認証を提供する場合、Secret参照は省略できます。
 
+Workspaceだけを有効化する最小構成は次のとおりです。`--persistence`や
+`--persistence-backend`は不要で、自動suspend/resumeは有効になりません。
+
+```bash
+ccplant session-manager install \
+  --upstream https://ccplant.example.com \
+  --registration-token-file ./registration-token \
+  --namespace ccplant-session \
+  --version X.Y.Z \
+  --workspace \
+  --s3-bucket ccplant-workspaces \
+  --s3-region ap-northeast-1
+```
+
 ```bash
 kubectl -n ccplant-session create secret generic workspace-s3 \
   --from-literal=access-key-id="$AWS_ACCESS_KEY_ID" \
@@ -145,12 +159,21 @@ ccplant session-manager install \
   --persistence-backend volume \
   --storage-class standard \
   --persistence-size 20Gi \
-  --persistence-s3-bucket ccplant-workspaces \
-  --persistence-s3-region us-east-1 \
-  --persistence-s3-prefix agentapi-sessions/ \
-  --persistence-s3-access-key-id-secret workspace-s3 \
-  --persistence-s3-secret-access-key-secret workspace-s3
+  --workspace \
+  --s3-bucket ccplant-workspaces \
+  --s3-region us-east-1 \
+  --s3-prefix agentapi-sessions/ \
+  --s3-access-key-id-secret workspace-s3 \
+  --s3-secret-access-key-secret workspace-s3
 ```
+
+`--workspace`は再利用可能なWorkspaceだけを有効化し、通常セッションの
+suspend/resumeは有効化しません。Workspace専用S3が必要な場合は
+`--workspace-s3-*`を指定し、省略時は共有の`--s3-*`を利用します。
+
+EKSではSession ManagerのServiceAccountにIRSA roleをannotationし、2つの
+credential Secret flagを省略します。`--s3-*`はManager全体の既定値、
+`--persistence-s3-*`と`--workspace-s3-*`は各機能だけの完全なoverrideです。
 
 ネイティブ版は、現在の`ccplant`実行ファイルを管理対象の場所へコピーし、Linuxではsystemd service、macOSではユーザーのLaunchAgentとして起動します。macOSでは`sudo`を外して同じコマンドを実行してください。`os`、`arch`、`hostname`ラベルは自動で追加されます。
 
@@ -323,6 +346,10 @@ spec:
   sessionServiceAccount: builder
   persistence: true
   persistenceBackend: volume
+  s3Bucket: workspaces
+  s3Region: us-east-1
+  s3AccessKeyIdSecret: workspace-s3
+  s3SecretAccessKeySecret: workspace-s3
   persistenceS3Bucket: workspaces
   persistenceS3Region: garage
   persistenceS3Prefix: agentapi-sessions/
@@ -393,9 +420,20 @@ sudo ccplant native uninstall \
 | `--session-service-account` | 未指定 | Session PodにマウントするServiceAccount。存在しなければ権限なしで作成する。未指定時はServiceAccount tokenをマウントしない |
 | `--persistence` | `false` | Session Podのworkspaceに専用PVCを作成する |
 | `--persistence-backend` | 未指定 | セッション状態の永続化方式。`volume`でsuspend/resume時の会話履歴をSession PVCへ保存する |
-| `--persistence-s3-bucket` | 未指定 | 保存済みWorkspace snapshotを格納するS3 bucket |
-| `--persistence-s3-region` | `garage` | Workspace snapshot用S3 region |
-| `--persistence-s3-prefix` | `agentapi-sessions/` | Workspace snapshotのS3 key prefix |
+| `--s3-bucket` | 未指定 | Session Manager機能で共有するS3 bucket |
+| `--s3-region` | 未指定 | 共有S3のAWS region |
+| `--s3-prefix` | 未指定 | 共有S3のkey prefix |
+| `--s3-endpoint` | 未指定 | 共有S3互換endpoint |
+| `--s3-access-key-id-secret` | 未指定 | 共有S3 Access Key IDのSecret。IRSA利用時は省略 |
+| `--s3-secret-access-key-secret` | 未指定 | 共有S3 Secret Access KeyのSecret。IRSA利用時は省略 |
+| `--workspace` | `false` | 再利用可能なWorkspace snapshot機能を有効化 |
+| `--workspace-s3-bucket` | 未指定 | Workspace専用S3 bucket。省略時は共有S3を利用 |
+| `--workspace-s3-region` | 未指定 | Workspace専用S3 region |
+| `--workspace-s3-prefix` | 未指定 | Workspace専用S3 key prefix |
+| `--workspace-s3-endpoint` | 未指定 | Workspace専用S3互換endpoint |
+| `--persistence-s3-bucket` | 未指定 | セッションcheckpoint専用S3 bucket |
+| `--persistence-s3-region` | 未指定 | checkpoint用S3 region |
+| `--persistence-s3-prefix` | 未指定 | checkpoint用S3 key prefix |
 | `--persistence-s3-endpoint` | 未指定 | S3互換ストレージのendpoint |
 | `--persistence-s3-access-key-id-secret` | 未指定 | S3 Access Key IDを格納したSecret名 |
 | `--persistence-s3-access-key-id-secret-key` | `access-key-id` | Secret内のAccess Key IDのkey |

@@ -46,12 +46,24 @@ detects the missing variable and performs the one-time safe Lease migration
 described below. Managers already installed with the new chart keep their
 release-specific Lease across auto-upgrades.
 
-Session checkpoint persistence is configured with `sessionPersistence`. Set
-`backend` to `s3` and provide the bucket and credential Secret references, or
-set it to `volume` to keep each checkpoint on that session's workdir PVC.
+Configure shared object storage once under `s3`. Enable reusable Workspace
+snapshots independently with `workspace.enabled`; this does not enable idle
+suspension or ordinary per-session checkpoint persistence. The optional
+`workspace.s3` block selects a complete dedicated S3 service, otherwise the
+shared `s3` service is used.
+
+Enable checkpoint persistence separately with `sessionPersistence.enabled`.
+Set `backend` to `s3`, or set it to `volume` to keep each session checkpoint on
+its workdir PVC. The optional `sessionPersistence.s3` block selects a complete
+dedicated S3 service when it is configured.
 Volume persistence automatically enables `session.pvc`; no shared manager PVC
 is created. `suspendAfter` controls how long an idle session waits before it is
 checkpointed and suspended.
+
+On EKS, annotate `serviceAccount.annotations` with
+`eks.amazonaws.com/role-arn` and leave both credential Secret references empty.
+The manager uses the AWS SDK default credential chain, including IRSA. Static
+credentials remain available for S3-compatible services outside AWS.
 
 The default manager image is the pure-Go `ccplant` image. Session Pods use `ccplant-agent`
 with an independent content-based tag and `IfNotPresent`. An initContainer

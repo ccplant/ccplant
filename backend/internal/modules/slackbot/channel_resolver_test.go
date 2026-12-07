@@ -253,6 +253,29 @@ func TestSlackChannelResolver_ResolveChannelName_SlackAPI(t *testing.T) {
 	}
 }
 
+func TestSlackChannelResolver_ResolveChannelName_DirectMessageFallsBackToID(t *testing.T) {
+	const channelID = "D08T033L1AN"
+	mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, channelID, r.URL.Query().Get("channel"))
+		require.Equal(t, "Bearer xoxb-real-token", r.Header.Get("Authorization"))
+		w.Header().Set("Content-Type", "application/json")
+		require.NoError(t, json.NewEncoder(w).Encode(map[string]any{
+			"ok": true,
+			"channel": map[string]any{
+				"id":    channelID,
+				"is_im": true,
+				"user":  "U08TEST",
+			},
+		}))
+	}))
+	defer mockServer.Close()
+
+	resolver := NewSlackChannelResolver(fake.NewSimpleClientset(), "test-ns").WithSlackAPIBase(mockServer.URL)
+	name, err := resolver.ResolveChannelName(context.Background(), channelID, "xoxb-real-token")
+	require.NoError(t, err)
+	require.Equal(t, channelID, name)
+}
+
 func TestSlackChannelResolver_UpsertConfigMap_Create(t *testing.T) {
 	client := fake.NewSimpleClientset()
 	resolver := NewSlackChannelResolver(client, "test-ns")

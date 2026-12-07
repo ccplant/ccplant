@@ -228,6 +228,14 @@ func (h *SlackBotEventHandler) handleSlackIdentityLink(ctx context.Context, payl
 	return true
 }
 
+// isSlackDirectMessage accepts Slack's explicit channel_type when present and
+// falls back to the stable D-prefixed conversation ID. Some Socket Mode message
+// payloads omit channel_type; treating those D conversations as ordinary
+// channels makes a valid `link CODE` fall through to the unmatched-bot warning.
+func isSlackDirectMessage(event *SlackEvent) bool {
+	return event != nil && (event.ChannelType == "im" || strings.HasPrefix(event.Channel, "D"))
+}
+
 func (h *SlackBotEventHandler) memberIdentityAllowed(ctx context.Context, bot *entities.SlackBot, workspaceID, memberID string) bool {
 	if bot != nil && !bot.PersonalFeaturesEnabled() {
 		return true
@@ -467,7 +475,7 @@ func (h *SlackBotEventHandler) processEvent(ctx context.Context, botID string, p
 			return attachedErr
 		}
 	}
-	if botID == slackBotDefaultID && event.Type == "message" && event.ChannelType == "im" {
+	if botID == slackBotDefaultID && event.Type == "message" && isSlackDirectMessage(event) {
 		if handled := h.handleSlackIdentityLink(ctx, payload); handled {
 			return nil
 		}
@@ -480,7 +488,7 @@ func (h *SlackBotEventHandler) processEvent(ctx context.Context, botID string, p
 	// Resolve the bot entity (nil for "default" when no registered bot matches)
 	var bot *entities.SlackBot
 	var err error
-	if (botID == slackBotDefaultID && event.ChannelType == "im" || isSlackHomeBotID(botID)) && h.homeControl != nil {
+	if (botID == slackBotDefaultID && isSlackDirectMessage(event) || isSlackHomeBotID(botID)) && h.homeControl != nil {
 		if principal, homeErr := h.homeControl.ResolveSlackHome(ctx, payload.TeamID, event.User); homeErr == nil {
 			settings := entities.NewSettings(principal.Owner)
 			settings.SetSlackIdentity(&entities.SlackMemberIdentity{ConnectionID: "managed", WorkspaceID: payload.TeamID, MemberID: event.User, Assurance: "dm_verified", VerifiedAt: time.Now()})
@@ -539,6 +547,13 @@ func (h *SlackBotEventHandler) processEvent(ctx context.Context, botID string, p
 		}
 		if resolvedBot == nil {
 			log.Printf("[SLACKBOT] Default endpoint: no matching bot found for channel=%s, dropping event", event.Channel)
+			// A DM conversation has no channel name, and an unbound DM is not a
+			// configuration error the sender can fix. Drop it silently instead of
+			// posting a warning for every incoming DM. Configurations that opt into
+			// a specific DM still match its stable D... ID above.
+			if isSlackDirectMessage(event) {
+				return nil
+			}
 			if botToken, tokenErr := h.getBotToken(ctx, nil); tokenErr == nil {
 				h.postErrorToSlack(ctx, event.Channel, threadKey,
 					":warning: このチャンネルに対応する bot が登録されていません。チャンネルの設定を確認してください。",

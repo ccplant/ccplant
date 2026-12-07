@@ -268,8 +268,15 @@ func (r *SlackChannelResolver) fetchFromSlack(ctx context.Context, channelID, bo
 		return "", fmt.Errorf("slack API error: %s", result.Error)
 	}
 
+	// Direct-message conversations (D...) do not have a channel name. Treat the
+	// stable conversation ID as their resolvable name so callers can use the
+	// same channel filter path without turning a successful Slack response into
+	// an error.
 	if result.Channel.Name == "" {
-		return "", fmt.Errorf("slack API returned empty channel name for ID %s", channelID)
+		if result.Channel.ID != "" {
+			return result.Channel.ID, nil
+		}
+		return "", fmt.Errorf("slack API returned channel without name or ID for %s", channelID)
 	}
 
 	log.Printf("[CHANNEL_RESOLVER] Resolved channel %s → %s", channelID, result.Channel.Name)
