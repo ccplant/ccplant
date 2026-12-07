@@ -98,7 +98,6 @@ type SessionRelay interface {
 type DeliveryOutbox interface {
 	EnqueueAgentDelivery(context.Context, RelayAssignment, string, string) (string, error)
 	EnqueueSlackDelivery(context.Context, RelayAssignment, string, string, string) (string, error)
-	WaitDelivery(context.Context, string) error
 }
 
 func (h *SlackBotEventHandler) WithSessionRelay(relay SessionRelay) *SlackBotEventHandler {
@@ -413,13 +412,23 @@ func (h *SlackBotEventHandler) ProcessAttachedThreadEvent(ctx context.Context, b
 }
 
 func (h *SlackBotEventHandler) processAttachedThreadEvent(ctx context.Context, incomingBotID string, payload SlackPayload) (bool, error) {
-	if payload.Event == nil || payload.Event.ThreadTs == "" {
+	if payload.Event == nil {
+		return false, nil
+	}
+	// Slack DMs commonly continue as top-level messages rather than thread
+	// replies. When there is exactly one live attachment for the authenticated
+	// workspace/member/channel, route that message back to the attachment's
+	// persisted thread. Channel messages still require an explicit thread_ts.
+	if payload.Event.ThreadTs == "" && !isSlackDirectMessage(payload.Event) {
 		return false, nil
 	}
 	filter := entities.SessionFilter{Tags: map[string]string{
-		"slack_channel": payload.Event.Channel, "slack_thread_ts": payload.Event.ThreadTs,
+		"slack_channel":      payload.Event.Channel,
 		"slack_workspace_id": payload.TeamID, "slack_member_id": payload.Event.User, "slack_delivery_transport": "worker-rpc-v1",
 	}}
+	if payload.Event.ThreadTs != "" {
+		filter.Tags["slack_thread_ts"] = payload.Event.ThreadTs
+	}
 	sessions := liveSlackSessions(h.sessionManager.ListSessions(filter))
 	if incomingBotID != "" && incomingBotID != slackBotDefaultID {
 		matching := sessions[:0]
@@ -434,13 +443,24 @@ func (h *SlackBotEventHandler) processAttachedThreadEvent(ctx context.Context, i
 		return false, nil
 	}
 	if len(sessions) != 1 {
-		log.Printf("[SLACKBOT] Attached thread resolved ambiguously: channel=%s thread=%s workspace=%s member=%s sessions=%d", payload.Event.Channel, payload.Event.ThreadTs, payload.TeamID, payload.Event.User, len(sessions))
+		log.Printf("[SLACKBOT] Attached conversation resolved ambiguously: channel=%s thread=%s workspace=%s member=%s sessions=%d", payload.Event.Channel, payload.Event.ThreadTs, payload.TeamID, payload.Event.User, len(sessions))
 		return true, nil
 	}
-	botID := strings.TrimSpace(sessions[0].Tags()["slackbot_id"])
+	session := sessions[0]
+	botID := strings.TrimSpace(session.Tags()["slackbot_id"])
 	if botID == "" {
-		log.Printf("[SLACKBOT] Attached thread session %s has no slackbot_id; dropping event", sessions[0].ID())
+		log.Printf("[SLACKBOT] Attached conversation session %s has no slackbot_id; dropping event", session.ID())
 		return true, nil
+	}
+	if payload.Event.ThreadTs == "" {
+		storedThread := strings.TrimSpace(session.Tags()["slack_thread_ts"])
+		if storedThread == "" {
+			log.Printf("[SLACKBOT] Attached DM session %s has no persisted thread; dropping event", session.ID())
+			return true, nil
+		}
+		event := *payload.Event
+		event.ThreadTs = storedThread
+		payload.Event = &event
 	}
 	err := telemetry.LoggedOperationErr(ctx, "slackbot.ProcessAttachedThreadEvent", func(operationCtx context.Context) error {
 		return h.processEvent(operationCtx, botID, payload, true)
@@ -513,7 +533,6 @@ func (h *SlackBotEventHandler) processEvent(ctx context.Context, botID string, p
 			// lookup for the optional Slack relay remains best-effort below.
 			log.Printf("[SLACKBOT] Attached thread bot %s is unavailable; routing directly to the session: %v", botID, err)
 			bot = nil
-			err = nil
 		} else {
 			return fmt.Errorf("failed to resolve slackbot: %w", err)
 		}

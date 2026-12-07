@@ -655,12 +655,15 @@ func (wc *WorkerControlController) SlackListSessions(c echo.Context) error {
 	thread := strings.TrimSpace(c.QueryParam("tag.slack_thread_ts"))
 	workspaceID := strings.TrimSpace(c.QueryParam("tag.slack_workspace_id"))
 	memberID := strings.TrimSpace(c.QueryParam("tag.slack_member_id"))
-	if channel == "" || thread == "" || workspaceID == "" || memberID == "" {
-		return echo.NewHTTPError(http.StatusBadRequest, "slack_channel, slack_thread_ts, slack_workspace_id, and slack_member_id are required")
+	if channel == "" || workspaceID == "" || memberID == "" || (thread == "" && !strings.HasPrefix(channel, "D")) {
+		return echo.NewHTTPError(http.StatusBadRequest, "slack_channel, slack_workspace_id, slack_member_id, and slack_thread_ts for non-DM channels are required")
 	}
 	tags := map[string]string{
-		"slack_channel": channel, "slack_thread_ts": thread, "slack_workspace_id": workspaceID, "slack_member_id": memberID,
+		"slack_channel": channel, "slack_workspace_id": workspaceID, "slack_member_id": memberID,
 		"slack_delivery_transport": "worker-rpc-v1",
+	}
+	if thread != "" {
+		tags["slack_thread_ts"] = thread
 	}
 	if triggered := strings.TrimSpace(c.QueryParam("tag.triggered_user_id")); triggered != "" {
 		tags["triggered_user_id"] = triggered

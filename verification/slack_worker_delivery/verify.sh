@@ -116,6 +116,35 @@ check_attachment stale-attachment-send SendTargetsCurrentAttachment
 check_attachment stopped-session-send SendTargetsCurrentAttachment
 check_attachment replay-send SendCapabilityIsOneTime
 
+cp "$root/verification/slack_worker_delivery/SlackDMRelayRecovery.tla" "$scratch/"
+
+check_dm_relay_recovery() {
+  local mutation=$1 expected=${2:-} result=0
+  cat > SlackDMRelayRecovery.cfg <<CFG
+CONSTANT Broken = "$mutation"
+SPECIFICATION Spec
+INVARIANTS TypeOK DurablePrefix FailureDoesNotBlockLaterHandoff DMUsesPersistedThread AmbiguousDMFailsClosed OnlyDMTopLevelRoutes
+CFG
+  mise x java@temurin-21 -- java -XX:+UseParallelGC -XX:ActiveProcessorCount=2 -Xmx768m \
+    -cp "$jar" tlc2.TLC -workers 1 -deadlock SlackDMRelayRecovery > result.log 2>&1 || result=$?
+  if [[ -z "$expected" ]]; then
+    cat result.log
+    [[ "$result" == 0 ]]
+  elif [[ "$result" != 0 ]] && rg -Fq "Invariant $expected is violated" result.log; then
+    printf 'dm relay recovery %s rejected by %s\n' "$mutation" "$expected"
+  else
+    cat result.log
+    return 1
+  fi
+}
+
+check_dm_relay_recovery none
+check_dm_relay_recovery cursor-before-enqueue DurablePrefix
+check_dm_relay_recovery failed-blocks-handoff FailureDoesNotBlockLaterHandoff
+check_dm_relay_recovery top-level-current-ts DMUsesPersistedThread
+check_dm_relay_recovery ambiguous-dm-route AmbiguousDMFailsClosed
+check_dm_relay_recovery non-dm-top-level-route OnlyDMTopLevelRoutes
+
 cp "$root/verification/slack_worker_delivery/SlackMemberIdentity.tla" "$scratch/"
 
 check_identity() {

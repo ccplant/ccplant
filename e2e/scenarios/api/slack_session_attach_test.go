@@ -124,7 +124,7 @@ func TestSlackSessionAttach(t *testing.T) {
 		t.Fatalf("@sessions result did not include %s: %+v", started.SessionID, attachable)
 	}
 
-	channel, thread := "C-E2E", fmt.Sprintf("%d.000001", time.Now().Unix())
+	channel, thread := "D-E2E-ATTACH", fmt.Sprintf("%d.000001", time.Now().Unix())
 	assignment := map[string]string{
 		"slackbot_id": botID, "channel": channel, "thread_ts": thread,
 		"workspace_id": challenge.WorkspaceID, "member_id": memberID,
@@ -327,6 +327,25 @@ func TestSlackSessionAttach(t *testing.T) {
 		!containsString(routed.SideEffects, "send_message_to_session") ||
 		containsString(routed.SideEffects, "post_message_to_slack") || len(routed.Errors) != 0 {
 		t.Fatalf("attached thread did not take priority over default bot discovery: %+v", routed)
+	}
+
+	// Slack DMs usually continue as top-level messages with no thread_ts. When
+	// this DM has exactly one live attachment, production ingress must recover
+	// its persisted thread instead of creating a replacement session.
+	var topLevelDM slackBotSimulation
+	request(t, c, http.MethodPost, simulationBotPath+"/simulate", map[string]any{
+		"default_connection": true, "bot_user_id": "U-BOT", "team_id": challenge.WorkspaceID,
+		"event": map[string]string{
+			"type": "message", "channel": channel, "channel_type": "im", "user": memberID,
+			"text": "top-level DM follow-up", "ts": fmt.Sprintf("%d.000010", time.Now().Unix()),
+		},
+	}, &topLevelDM, http.StatusOK)
+	if topLevelDM.Decision != "create_or_reuse" ||
+		!containsString(topLevelDM.SideEffects, "stop_session") ||
+		!containsString(topLevelDM.SideEffects, "send_message_to_session") ||
+		containsString(topLevelDM.SideEffects, "create_or_reuse_session") ||
+		containsString(topLevelDM.SideEffects, "post_message_to_slack") || len(topLevelDM.Errors) != 0 {
+		t.Fatalf("top-level DM did not route to its unique persisted attachment: %+v", topLevelDM)
 	}
 
 	// Reattach the same thread to a persisted Bot which deliberately has no

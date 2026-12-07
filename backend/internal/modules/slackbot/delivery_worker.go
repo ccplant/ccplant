@@ -54,9 +54,12 @@ func (w *DeliveryWorker) Run(ctx context.Context) {
 			continue
 		}
 		if err := w.deliver(ctx, delivery); err != nil {
+			log.Printf("[DELIVERY_WORKER] delivery failed delivery=%s destination=%s attempt=%d: %v", delivery.ID, delivery.Destination, delivery.Attempts, err)
 			if delivery.Attempts >= deliveryMaxAttempts {
 				if failErr := w.api.FailDelivery(ctx, delivery, w.owner, err.Error()); failErr != nil && ctx.Err() == nil {
 					log.Printf("[DELIVERY_WORKER] failure transition failed delivery=%s: %v", delivery.ID, failErr)
+				} else {
+					log.Printf("[DELIVERY_WORKER] delivery terminally failed delivery=%s destination=%s attempts=%d", delivery.ID, delivery.Destination, delivery.Attempts)
 				}
 				continue
 			}

@@ -92,8 +92,6 @@ func (*eventOutbox) EnqueueSlackDelivery(context.Context, RelayAssignment, strin
 	return "", errors.New("unexpected Slack delivery")
 }
 
-func (*eventOutbox) WaitDelivery(context.Context, string) error { return nil }
-
 func (m *mockSessionManager) CreateSession(_ context.Context, id string, req *entities.RunServerRequest, _ []byte) (entities.Session, error) {
 	if m.createDelay > 0 {
 		time.Sleep(m.createDelay)
@@ -550,6 +548,61 @@ func TestAttachedThreadPersistsAgentDeliveryInsteadOfCallingSessionDirectly(t *t
 	require.Equal(t, "session-1", outbox.assignments[0].SessionID)
 	require.Contains(t, outbox.messages[0], "続きの依頼です")
 	require.Equal(t, []string{"bot-1:C1:100.2"}, outbox.keys)
+}
+
+func TestAttachedTopLevelDMPersistsToUniqueAttachmentThread(t *testing.T) {
+	repo := newMockSlackBotRepository()
+	bot := entities.NewSlackBot("bot-1", "bot", "owner")
+	bot.SetAllowedEventTypes([]string{"app_mention"})
+	repo.bots[bot.ID()] = bot
+	manager := &mockSessionManager{existingSessions: []entities.Session{&mockSession{id: "session-1", status: "active", tags: map[string]string{
+		"slackbot_id": "bot-1", "slack_channel": "D1", "slack_thread_ts": "100.1", "slack_workspace_id": "T1", "slack_member_id": "U1", "slack_delivery_transport": "worker-rpc-v1",
+	}}}}
+	outbox := &eventOutbox{}
+	handler := NewSlackBotEventHandler(repo, manager, "secret", "bot-token", &simulationSlackClient{}, "", false, nil).
+		WithDeliveryOutbox(outbox)
+	payload := buildEventPayload("D1", "DMから続きの依頼です")
+	payload.Event.ChannelType, payload.Event.Ts = "im", "100.2"
+
+	require.NoError(t, handler.ProcessEvent(context.Background(), slackBotDefaultID, payload))
+	require.Eventually(t, func() bool {
+		outbox.mu.Lock()
+		defer outbox.mu.Unlock()
+		return len(outbox.messages) == 1
+	}, time.Second, 10*time.Millisecond)
+	require.Zero(t, manager.createdCount(), "a top-level DM with one attachment must not create a replacement session")
+	outbox.mu.Lock()
+	defer outbox.mu.Unlock()
+	require.Equal(t, "session-1", outbox.assignments[0].SessionID)
+	require.Equal(t, "100.1", outbox.assignments[0].ThreadTS)
+	require.Contains(t, outbox.messages[0], "DMから続きの依頼です")
+	require.Equal(t, []string{"bot-1:D1:100.2"}, outbox.keys)
+}
+
+func TestAttachedTopLevelDMAmbiguityFailsClosed(t *testing.T) {
+	repo := newMockSlackBotRepository()
+	bot := entities.NewSlackBot("bot-1", "bot", "owner")
+	repo.bots[bot.ID()] = bot
+	tags := func(thread string) map[string]string {
+		return map[string]string{
+			"slackbot_id": "bot-1", "slack_channel": "D1", "slack_thread_ts": thread,
+			"slack_workspace_id": "T1", "slack_member_id": "U1", "slack_delivery_transport": "worker-rpc-v1",
+		}
+	}
+	manager := &mockSessionManager{existingSessions: []entities.Session{
+		&mockSession{id: "session-1", status: "active", tags: tags("100.1")},
+		&mockSession{id: "session-2", status: "active", tags: tags("200.1")},
+	}}
+	outbox := &eventOutbox{}
+	handler := NewSlackBotEventHandler(repo, manager, "secret", "bot-token", &simulationSlackClient{}, "", false, nil).
+		WithDeliveryOutbox(outbox)
+	payload := buildEventPayload("D1", "曖昧なDM")
+	payload.Event.ChannelType, payload.Event.Ts = "im", "300.1"
+
+	require.NoError(t, handler.ProcessEvent(context.Background(), slackBotDefaultID, payload))
+	time.Sleep(50 * time.Millisecond)
+	require.Empty(t, outbox.messages)
+	require.Zero(t, manager.createdCount(), "an ambiguous attached DM must not fall through to session creation")
 }
 
 func TestAttachedSlackHomeThreadTakesPriorityOverDefaultBotDiscovery(t *testing.T) {

@@ -126,10 +126,7 @@ func (r *WorkerRelay) streamOnce(ctx context.Context, assignment RelayAssignment
 			return nil
 		}
 		if r.outbox != nil && pendingLastID != "" {
-			deliveryID, err := r.outbox.EnqueueSlackDelivery(ctx, assignment, pendingLastID, text, assignment.SessionID+":"+pendingLastID)
-			if err == nil {
-				err = r.outbox.WaitDelivery(ctx, deliveryID)
-			}
+			_, err := r.outbox.EnqueueSlackDelivery(ctx, assignment, pendingLastID, text, assignment.SessionID+":"+pendingLastID)
 			if err != nil {
 				pending.WriteString(text)
 				return err
@@ -139,6 +136,9 @@ func (r *WorkerRelay) streamOnce(ctx context.Context, assignment RelayAssignment
 			return err
 		}
 		if pendingLastID != "" {
+			// A durable outbox enqueue is the relay handoff point. Delivery retries
+			// and terminal poison-row handling must not stop this SSE reader or
+			// prevent later agent chunks from being persisted independently.
 			lastID = pendingLastID
 			pendingLastID = ""
 		}
@@ -176,7 +176,7 @@ func (r *WorkerRelay) streamOnce(ctx context.Context, assignment RelayAssignment
 				timer.Reset(relayFlushDelay)
 			} else if event.id != "" && pending.Len() == 0 {
 				// Non-delivery frames can advance immediately. Agent chunks advance
-				// only after Slack acknowledges the corresponding post.
+				// only after their durable Slack delivery has been enqueued.
 				lastID = event.id
 			}
 		}
