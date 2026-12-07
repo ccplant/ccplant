@@ -85,9 +85,9 @@ sessionPersistence:
     accessKeyIdSecretRef:
       name: ""
       key: access-key-id
-      secretAccessKeySecretRef:
-        name: ""
-        key: secret-access-key
+    secretAccessKeySecretRef:
+      name: ""
+      key: secret-access-key
 
 # Reusable ACP Workspace snapshots. Independent from idle session
 # persistence; the optional override defaults to the shared s3 service.
