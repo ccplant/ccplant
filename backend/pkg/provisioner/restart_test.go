@@ -166,11 +166,31 @@ func TestScheduleSessionSuspendFromReadyUsesSessionControlToken(t *testing.T) {
 	}
 }
 
+func TestRetryScheduleSessionSuspendFromReadyStopsWhenUnsupported(t *testing.T) {
+	var attempts atomic.Int32
+	manager := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		attempts.Add(1)
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer manager.Close()
+	t.Setenv("PROVISIONER_LOCAL_PROXY_URL", manager.URL)
+	t.Setenv("SESSION_CONTROL_TOKEN", "control-token")
+	t.Setenv("AGENTAPI_SESSION_ID", "session-1")
+	t.Setenv("AGENTAPI_ALLOCATED_SESSION_ID", "")
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	retryScheduleSessionSuspendFromReady(ctx, "session-1", time.Millisecond, time.Millisecond)
+	if got := attempts.Load(); got != 1 {
+		t.Fatalf("attempts = %d, want 1", got)
+	}
+}
+
 func TestRetryScheduleSessionSuspendFromReadyRecoversAfterTransientFailure(t *testing.T) {
 	var attempts atomic.Int32
 	manager := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		if attempts.Add(1) == 1 {
-			w.WriteHeader(http.StatusNotFound)
+			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)

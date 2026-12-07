@@ -237,6 +237,10 @@ func (w *directRuntimeWorker) postStatus(ctx context.Context, status string) err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		if detail := strings.TrimSpace(string(body)); detail != "" {
+			return fmt.Errorf("status push returned HTTP %d: %s", resp.StatusCode, detail)
+		}
 		return fmt.Errorf("status push returned HTTP %d", resp.StatusCode)
 	}
 	return nil

@@ -38,6 +38,7 @@ const (
 )
 
 var errSessionStateBackendUnavailable = errors.New("session persistence backend is unavailable")
+var errSessionSuspendUnsupported = errors.New("session suspend endpoint is unavailable")
 
 var runtimeHome = provisionerHome()
 var claudeMDPath = filepath.Join(runtimeHome, ".claude", "CLAUDE.md")
@@ -107,6 +108,9 @@ func scheduleSessionSuspendFromReady(ctx context.Context) error {
 		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusNotImplemented {
+		return fmt.Errorf("%w: HTTP %d", errSessionSuspendUnsupported, resp.StatusCode)
+	}
 	if resp.StatusCode != http.StatusNoContent {
 		return fmt.Errorf("schedule session suspend returned HTTP %d", resp.StatusCode)
 	}
@@ -122,6 +126,9 @@ func retryScheduleSessionSuspendFromReady(ctx context.Context, sessionID string,
 	backoff := initialBackoff
 	for {
 		if err := scheduleSessionSuspendFromReady(ctx); err == nil {
+			return
+		} else if errors.Is(err, errSessionSuspendUnsupported) {
+			log.Printf("[PROVISIONER] Idle suspend is unavailable for session %s; automatic scheduling disabled: %v", sessionID, err)
 			return
 		} else {
 			log.Printf("[PROVISIONER] Failed to schedule idle suspend after setup for session %s; retrying in %s: %v", sessionID, backoff, err)
