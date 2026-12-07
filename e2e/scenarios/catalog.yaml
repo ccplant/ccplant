@@ -564,7 +564,7 @@ scenarios:
     timeout: 30s
   - id: api.integration.slackbot-state-machine
     category: integration
-    description: DMのmentionなしコマンドとchannel_type欠落時のlink、チャンネルのmention必須ingress、default接続の自己返信抑止、pause/resume、deletionを通じてSlackBot event admissionとside effectを検証する
+    description: DMのmentionなしコマンドと通常返信、channel_type欠落時のlink、未登録DMへの警告抑止、チャンネルのmention必須ingress、default接続の自己返信抑止、pause/resume、deletionを通じてSlackBot event admissionとside effectを検証する
     kind: go-test
     package: ./scenarios/api
     test: TestSlackBotStateMachine

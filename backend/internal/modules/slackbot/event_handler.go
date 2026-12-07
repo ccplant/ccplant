@@ -533,6 +533,13 @@ func (h *SlackBotEventHandler) processEvent(ctx context.Context, botID string, p
 		}
 		if resolvedBot == nil {
 			log.Printf("[SLACKBOT] Default endpoint: no matching bot found for channel=%s, dropping event", event.Channel)
+			// A DM conversation has no channel name, and an unbound DM is not a
+			// configuration error the sender can fix. Drop it silently instead of
+			// posting a warning for every incoming DM. Configurations that opt into
+			// a specific DM still match its stable D... ID above.
+			if isSlackDirectMessage(event) {
+				return nil
+			}
 			if botToken, tokenErr := h.getBotToken(ctx, nil); tokenErr == nil {
 				h.postErrorToSlack(ctx, event.Channel, threadKey,
 					":warning: このチャンネルに対応する bot が登録されていません。チャンネルの設定を確認してください。",
