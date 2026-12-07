@@ -45,6 +45,14 @@ type sessionManagerManifestSpec struct {
 	SessionServiceAccount              *string `json:"sessionServiceAccount,omitempty"`
 	Persistence                        *bool   `json:"persistence,omitempty"`
 	PersistenceBackend                 *string `json:"persistenceBackend,omitempty"`
+	S3Bucket                           *string `json:"s3Bucket,omitempty"`
+	S3Region                           *string `json:"s3Region,omitempty"`
+	S3Prefix                           *string `json:"s3Prefix,omitempty"`
+	S3Endpoint                         *string `json:"s3Endpoint,omitempty"`
+	S3AccessKeyIDSecret                *string `json:"s3AccessKeyIdSecret,omitempty"`
+	S3AccessKeyIDSecretKey             *string `json:"s3AccessKeyIdSecretKey,omitempty"`
+	S3SecretAccessKeySecret            *string `json:"s3SecretAccessKeySecret,omitempty"`
+	S3SecretAccessKeyKey               *string `json:"s3SecretAccessKeySecretKey,omitempty"`
 	PersistenceS3Bucket                *string `json:"persistenceS3Bucket,omitempty"`
 	PersistenceS3Region                *string `json:"persistenceS3Region,omitempty"`
 	PersistenceS3Prefix                *string `json:"persistenceS3Prefix,omitempty"`
@@ -119,6 +127,14 @@ func loadSessionManagerInstallManifest(path string, flags *pflag.FlagSet, opts *
 	setString("session-service-account", s.SessionServiceAccount, &opts.sessionServiceAccount)
 	setBool("persistence", s.Persistence, &opts.persistence)
 	setString("persistence-backend", s.PersistenceBackend, &opts.persistenceBackend)
+	setString("s3-bucket", s.S3Bucket, &opts.s3Bucket)
+	setString("s3-region", s.S3Region, &opts.s3Region)
+	setString("s3-prefix", s.S3Prefix, &opts.s3Prefix)
+	setString("s3-endpoint", s.S3Endpoint, &opts.s3Endpoint)
+	setString("s3-access-key-id-secret", s.S3AccessKeyIDSecret, &opts.s3AccessKeySecret)
+	setString("s3-access-key-id-secret-key", s.S3AccessKeyIDSecretKey, &opts.s3AccessKeySecretKey)
+	setString("s3-secret-access-key-secret", s.S3SecretAccessKeySecret, &opts.s3SecretKeySecret)
+	setString("s3-secret-access-key-secret-key", s.S3SecretAccessKeyKey, &opts.s3SecretKeySecretKey)
 	setString("persistence-s3-bucket", s.PersistenceS3Bucket, &opts.persistenceS3Bucket)
 	setString("persistence-s3-region", s.PersistenceS3Region, &opts.persistenceS3Region)
 	setString("persistence-s3-prefix", s.PersistenceS3Prefix, &opts.persistenceS3Prefix)

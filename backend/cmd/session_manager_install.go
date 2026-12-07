@@ -35,6 +35,9 @@ type sessionManagerInstallOptions struct {
 	connectionSecret, internalSecret, provisionerSecret            string
 	sessionServiceAccount                                          string
 	storageClass, persistenceSize, persistenceBackend              string
+	s3Bucket, s3Region, s3Prefix, s3Endpoint                       string
+	s3AccessKeySecret, s3AccessKeySecretKey                        string
+	s3SecretKeySecret, s3SecretKeySecretKey                        string
 	persistenceS3Bucket, persistenceS3Region, persistenceS3Prefix  string
 	persistenceS3Endpoint                                          string
 	persistenceS3AccessKeySecret, persistenceS3AccessKeySecretKey  string
@@ -89,6 +92,14 @@ func newSessionManagerInstallCommand() *cobra.Command {
 	flags.StringVar(&opts.sessionServiceAccount, "session-service-account", "", "ServiceAccount mounted in session Pods (disabled when empty)")
 	flags.BoolVar(&opts.persistence, "persistence", false, "enable a PersistentVolumeClaim for each session workspace")
 	flags.StringVar(&opts.persistenceBackend, "persistence-backend", "", "session state persistence backend (volume)")
+	flags.StringVar(&opts.s3Bucket, "s3-bucket", "", "shared S3 bucket for Session Manager features")
+	flags.StringVar(&opts.s3Region, "s3-region", "", "AWS region for the shared S3 service")
+	flags.StringVar(&opts.s3Prefix, "s3-prefix", "", "shared S3 key prefix")
+	flags.StringVar(&opts.s3Endpoint, "s3-endpoint", "", "custom shared S3-compatible endpoint")
+	flags.StringVar(&opts.s3AccessKeySecret, "s3-access-key-id-secret", "", "Secret containing the shared S3 access key ID (omit for workload identity)")
+	flags.StringVar(&opts.s3AccessKeySecretKey, "s3-access-key-id-secret-key", "access-key-id", "key in the shared S3 access key ID Secret")
+	flags.StringVar(&opts.s3SecretKeySecret, "s3-secret-access-key-secret", "", "Secret containing the shared S3 secret access key (omit for workload identity)")
+	flags.StringVar(&opts.s3SecretKeySecretKey, "s3-secret-access-key-secret-key", "secret-access-key", "key in the shared S3 secret access key Secret")
 	flags.StringVar(&opts.persistenceS3Bucket, "persistence-s3-bucket", "", "S3 bucket for saved workspace snapshots")
 	flags.StringVar(&opts.persistenceS3Region, "persistence-s3-region", "garage", "S3 region for saved workspace snapshots")
 	flags.StringVar(&opts.persistenceS3Prefix, "persistence-s3-prefix", "agentapi-sessions/", "S3 key prefix for saved workspace snapshots")
@@ -126,6 +137,12 @@ func runSessionManagerInstall(ctx context.Context, stdout, stderr io.Writer, opt
 	}
 	if opts.persistenceS3Bucket != "" && opts.persistenceBackend != "volume" {
 		return errors.New("--persistence-s3-bucket requires --persistence-backend=volume")
+	}
+	if (opts.s3AccessKeySecret == "") != (opts.s3SecretKeySecret == "") {
+		return errors.New("--s3-access-key-id-secret and --s3-secret-access-key-secret must be configured together")
+	}
+	if opts.s3Bucket == "" && (opts.s3Region != "" || opts.s3Prefix != "" || opts.s3Endpoint != "" || opts.s3AccessKeySecret != "") {
+		return errors.New("--s3-bucket is required when another shared S3 option is configured")
 	}
 	if opts.persistence || opts.persistenceBackend == "volume" {
 		quantity, err := resource.ParseQuantity(opts.persistenceSize)
@@ -305,7 +322,7 @@ func sessionManagerHelmUpgradeArgs(opts sessionManagerInstallOptions, valuesFile
 
 func sessionManagerInstallValues(opts sessionManagerInstallOptions, credentials *installedManagerCredentials, legacyLeaseMigration bool) map[string]any {
 	sessionServiceAccount := strings.TrimSpace(opts.sessionServiceAccount)
-	sessionPersistence := map[string]any{"backend": opts.persistenceBackend}
+	sessionPersistence := map[string]any{"enabled": opts.persistenceBackend != "", "backend": opts.persistenceBackend}
 	if opts.persistenceS3Bucket != "" {
 		sessionPersistence["s3"] = map[string]any{
 			"bucket":   opts.persistenceS3Bucket,
@@ -322,7 +339,7 @@ func sessionManagerInstallValues(opts sessionManagerInstallOptions, credentials 
 			},
 		}
 	}
-	return map[string]any{
+	values := map[string]any{
 		"fullnameOverride": opts.release,
 		"parent": map[string]any{"url": apiBaseURL(opts.upstream),
 			"connectionTokenSecretRef": map[string]any{"name": opts.connectionSecret, "key": "connection-token"},
@@ -346,6 +363,14 @@ func sessionManagerInstallValues(opts sessionManagerInstallOptions, credentials 
 			"migrateLegacyLease": legacyLeaseMigration,
 		},
 	}
+	if opts.s3Bucket != "" {
+		values["s3"] = map[string]any{
+			"bucket": opts.s3Bucket, "region": opts.s3Region, "prefix": opts.s3Prefix, "endpoint": opts.s3Endpoint,
+			"accessKeyIdSecretRef":     map[string]any{"name": opts.s3AccessKeySecret, "key": opts.s3AccessKeySecretKey},
+			"secretAccessKeySecretRef": map[string]any{"name": opts.s3SecretKeySecret, "key": opts.s3SecretKeySecretKey},
+		}
+	}
+	return values
 }
 
 func requiresLegacySessionManagerLeaseMigration(ctx context.Context, client kubernetes.Interface, namespace, deploymentName string) (bool, error) {

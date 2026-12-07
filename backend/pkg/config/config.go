@@ -438,9 +438,49 @@ type S3StorageConfig struct {
 	SecretAccessKey string `json:"secret_access_key" mapstructure:"secret_access_key"`
 }
 
+// ObjectStorageConfig controls the API's immutable object_snapshot blob store.
+// S3 may override the process-wide S3 configuration for this feature only.
+type ObjectStorageConfig struct {
+	Enabled bool             `json:"enabled" mapstructure:"enabled"`
+	S3      *S3StorageConfig `json:"s3,omitempty" mapstructure:"s3"`
+}
+
+func readS3StorageConfig(v *viper.Viper, key string) *S3StorageConfig {
+	cfg := &S3StorageConfig{
+		Bucket:          v.GetString(key + ".bucket"),
+		Region:          v.GetString(key + ".region"),
+		Prefix:          v.GetString(key + ".prefix"),
+		Endpoint:        v.GetString(key + ".endpoint"),
+		AccessKeyID:     v.GetString(key + ".access_key_id"),
+		SecretAccessKey: v.GetString(key + ".secret_access_key"),
+	}
+	if cfg.Bucket == "" && cfg.Region == "" && cfg.Prefix == "" && cfg.Endpoint == "" && cfg.AccessKeyID == "" && cfg.SecretAccessKey == "" {
+		return nil
+	}
+	return cfg
+}
+
+// resolveS3StorageConfig selects a complete feature-specific service when any
+// feature S3 setting is present; otherwise it falls back to the complete
+// process-wide service. Constructors reject an incomplete selected service.
+// Never mixing fields prevents credentials or endpoints from different S3
+// providers from being combined accidentally.
+func resolveS3StorageConfig(global, feature *S3StorageConfig) *S3StorageConfig {
+	selected := global
+	if feature != nil {
+		selected = feature
+	}
+	if selected == nil {
+		return nil
+	}
+	copy := *selected
+	return &copy
+}
+
 // SessionPersistenceConfig stores ACP conversation snapshots. "volume" writes
 // to each Kubernetes session's workdir PVC; "s3" uses an S3-compatible service.
 type SessionPersistenceConfig struct {
+	Enabled      bool             `json:"enabled" mapstructure:"enabled"`
 	Backend      string           `json:"backend" mapstructure:"backend"`
 	Path         string           `json:"path" mapstructure:"path"`
 	SuspendAfter string           `json:"suspend_after" mapstructure:"suspend_after"`
@@ -647,7 +687,11 @@ type Config struct {
 	// Webhook is the configuration for webhook functionality
 	Webhook WebhookConfig `json:"webhook" mapstructure:"webhook"`
 	// Scia is the configuration for scia OAuth token broker/proxy integration.
-	Scia               SciaConfig               `json:"scia" mapstructure:"scia"`
+	Scia SciaConfig `json:"scia" mapstructure:"scia"`
+	// S3 is the process-wide object storage configuration. API and Session
+	// Manager deployments receive independent values for this same key.
+	S3                 *S3StorageConfig         `json:"s3,omitempty" mapstructure:"s3"`
+	ObjectStorage      ObjectStorageConfig      `json:"object_storage" mapstructure:"object_storage"`
 	SessionPersistence SessionPersistenceConfig `json:"session_persistence" mapstructure:"session_persistence"`
 	// Slack is the configuration for Slack bot inbound webhook functionality
 	Slack SlackConfig `json:"slack" mapstructure:"slack"`
@@ -981,15 +1025,30 @@ func initializeConfigStructsFromEnv(config *Config, v *viper.Viper) {
 		}
 	}
 
+	config.S3 = readS3StorageConfig(v, "s3")
+	config.ObjectStorage.Enabled = v.GetBool("object_storage.enabled")
+	config.ObjectStorage.S3 = resolveS3StorageConfig(config.S3, readS3StorageConfig(v, "object_storage.s3"))
+
 	config.SessionPersistence.Backend = v.GetString("session_persistence.backend")
 	config.SessionPersistence.Path = v.GetString("session_persistence.path")
 	config.SessionPersistence.SuspendAfter = v.GetString("session_persistence.suspend_after")
-	if bucket := v.GetString("session_persistence.s3.bucket"); bucket != "" {
-		config.SessionPersistence.S3 = &S3StorageConfig{
-			Bucket: bucket, Region: v.GetString("session_persistence.s3.region"),
-			Prefix: v.GetString("session_persistence.s3.prefix"), Endpoint: v.GetString("session_persistence.s3.endpoint"),
-			AccessKeyID: v.GetString("session_persistence.s3.access_key_id"), SecretAccessKey: v.GetString("session_persistence.s3.secret_access_key"),
+	if v.IsSet("session_persistence.enabled") {
+		config.SessionPersistence.Enabled = v.GetBool("session_persistence.enabled")
+		if !config.SessionPersistence.Enabled {
+			config.SessionPersistence.Backend = ""
 		}
+	} else {
+		// Preserve the legacy contract in which a non-empty backend enabled the
+		// feature. New configurations can use enabled=true with the default S3 backend.
+		config.SessionPersistence.Enabled = config.SessionPersistence.Backend != ""
+	}
+	if config.SessionPersistence.Enabled && config.SessionPersistence.Backend == "" {
+		config.SessionPersistence.Backend = "s3"
+	}
+	if config.SessionPersistence.Enabled {
+		config.SessionPersistence.S3 = resolveS3StorageConfig(config.S3, readS3StorageConfig(v, "session_persistence.s3"))
+	} else {
+		config.SessionPersistence.S3 = nil
 	}
 	// Static API key authentication was removed. Warn loudly when its legacy
 	// settings are still present so operators do not assume they take effect.
@@ -1407,6 +1466,7 @@ func bindEnvVars(v *viper.Viper) {
 	_ = v.BindEnv("worker.session_api_url", "AGENTAPI_WORKER_SESSION_API_URL")
 
 	_ = v.BindEnv("session_persistence.backend", "AGENTAPI_SESSION_PERSISTENCE_BACKEND")
+	_ = v.BindEnv("session_persistence.enabled", "AGENTAPI_SESSION_PERSISTENCE_ENABLED")
 	_ = v.BindEnv("session_persistence.path", "AGENTAPI_SESSION_PERSISTENCE_PATH")
 	_ = v.BindEnv("session_persistence.suspend_after", "AGENTAPI_SESSION_PERSISTENCE_SUSPEND_AFTER")
 	_ = v.BindEnv("session_persistence.s3.bucket", "AGENTAPI_SESSION_PERSISTENCE_S3_BUCKET")
@@ -1415,6 +1475,19 @@ func bindEnvVars(v *viper.Viper) {
 	_ = v.BindEnv("session_persistence.s3.endpoint", "AGENTAPI_SESSION_PERSISTENCE_S3_ENDPOINT")
 	_ = v.BindEnv("session_persistence.s3.access_key_id", "AGENTAPI_SESSION_PERSISTENCE_S3_ACCESS_KEY_ID")
 	_ = v.BindEnv("session_persistence.s3.secret_access_key", "AGENTAPI_SESSION_PERSISTENCE_S3_SECRET_ACCESS_KEY")
+	_ = v.BindEnv("s3.bucket", "AGENTAPI_S3_BUCKET")
+	_ = v.BindEnv("s3.region", "AGENTAPI_S3_REGION")
+	_ = v.BindEnv("s3.prefix", "AGENTAPI_S3_PREFIX")
+	_ = v.BindEnv("s3.endpoint", "AGENTAPI_S3_ENDPOINT")
+	_ = v.BindEnv("s3.access_key_id", "AGENTAPI_S3_ACCESS_KEY_ID")
+	_ = v.BindEnv("s3.secret_access_key", "AGENTAPI_S3_SECRET_ACCESS_KEY")
+	_ = v.BindEnv("object_storage.enabled", "AGENTAPI_OBJECT_STORAGE_ENABLED")
+	_ = v.BindEnv("object_storage.s3.bucket", "AGENTAPI_OBJECT_STORAGE_S3_BUCKET")
+	_ = v.BindEnv("object_storage.s3.region", "AGENTAPI_OBJECT_STORAGE_S3_REGION")
+	_ = v.BindEnv("object_storage.s3.prefix", "AGENTAPI_OBJECT_STORAGE_S3_PREFIX")
+	_ = v.BindEnv("object_storage.s3.endpoint", "AGENTAPI_OBJECT_STORAGE_S3_ENDPOINT")
+	_ = v.BindEnv("object_storage.s3.access_key_id", "AGENTAPI_OBJECT_STORAGE_S3_ACCESS_KEY_ID")
+	_ = v.BindEnv("object_storage.s3.secret_access_key", "AGENTAPI_OBJECT_STORAGE_S3_SECRET_ACCESS_KEY")
 
 	// External memory-server backend configuration
 
@@ -1607,7 +1680,6 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("session_persistence.backend", "")
 	v.SetDefault("session_persistence.path", "/var/lib/agentapi-session-state")
 	v.SetDefault("session_persistence.suspend_after", "1h")
-	v.SetDefault("session_persistence.s3.prefix", "agentapi-sessions/")
 
 	// Slack defaults
 	v.SetDefault("slack.dry_run", false)

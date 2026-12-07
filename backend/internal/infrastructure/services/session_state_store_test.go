@@ -104,6 +104,18 @@ func TestVolumeSessionStateStoreIsOwnedBySessionPod(t *testing.T) {
 	}
 }
 
+func TestSessionStateStoreS3ConfigDoesNotImplicitlyEnablePersistence(t *testing.T) {
+	store, err := NewSessionStateStore(context.Background(), config.SessionPersistenceConfig{
+		S3: &config.S3StorageConfig{Bucket: "shared-bucket"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if store != nil {
+		t.Fatalf("store type = %T, want disabled persistence", store)
+	}
+}
+
 func TestRoutedSessionStateStoreKeepsSessionsOnVolumeAndTemplatesPortable(t *testing.T) {
 	volume := &testStateStore{data: map[string][]byte{}}
 	templates := &testStateStore{data: map[string][]byte{}}

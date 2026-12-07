@@ -50,6 +50,9 @@ func TestSessionManagerInstallPersistenceFlags(t *testing.T) {
 
 	require.Equal(t, "false", command.Flags().Lookup("persistence").DefValue)
 	require.Equal(t, "", command.Flags().Lookup("persistence-backend").DefValue)
+	require.Equal(t, "", command.Flags().Lookup("s3-bucket").DefValue)
+	require.Equal(t, "", command.Flags().Lookup("s3-region").DefValue)
+	require.Equal(t, "access-key-id", command.Flags().Lookup("s3-access-key-id-secret-key").DefValue)
 	require.Equal(t, "", command.Flags().Lookup("persistence-s3-bucket").DefValue)
 	require.Equal(t, "garage", command.Flags().Lookup("persistence-s3-region").DefValue)
 	require.Equal(t, "agentapi-sessions/", command.Flags().Lookup("persistence-s3-prefix").DefValue)
@@ -123,6 +126,18 @@ func TestSessionManagerInstallRequiresVolumeBackendForWorkspaceS3(t *testing.T) 
 	require.ErrorContains(t, err, "--persistence-s3-bucket requires --persistence-backend=volume")
 }
 
+func TestSessionManagerInstallRequiresBucketForSharedS3(t *testing.T) {
+	t.Parallel()
+	command := newSessionManagerInstallCommand()
+	command.SetArgs([]string{
+		"--upstream", "https://ccplant.example.com",
+		"--s3-region", "us-east-1",
+	})
+
+	err := command.ExecuteContext(context.Background())
+	require.ErrorContains(t, err, "--s3-bucket is required")
+}
+
 func TestSessionManagerInstallRejectsInvalidPersistenceBackend(t *testing.T) {
 	t.Parallel()
 	command := newSessionManagerInstallCommand()
@@ -160,6 +175,12 @@ func TestSessionManagerInstallValuesIncludesSessionPVC(t *testing.T) {
 		sessionServiceAccount:           "builder-session",
 		persistence:                     true,
 		persistenceBackend:              "volume",
+		s3Bucket:                        "global-workspaces",
+		s3Region:                        "eu-west-1",
+		s3AccessKeySecret:               "global-s3",
+		s3AccessKeySecretKey:            "access-key-id",
+		s3SecretKeySecret:               "global-s3",
+		s3SecretKeySecretKey:            "secret-access-key",
 		persistenceS3Bucket:             "workspaces",
 		persistenceS3Region:             "us-east-1",
 		persistenceS3Prefix:             "snapshots/",
@@ -181,6 +202,7 @@ func TestSessionManagerInstallValuesIncludesSessionPVC(t *testing.T) {
 	require.Equal(t, "fast", pvc["storageClass"])
 	require.Equal(t, "20Gi", pvc["storageSize"])
 	persistence := values["sessionPersistence"].(map[string]any)
+	require.Equal(t, true, persistence["enabled"])
 	require.Equal(t, "volume", persistence["backend"])
 	s3 := persistence["s3"].(map[string]any)
 	require.Equal(t, "workspaces", s3["bucket"])
@@ -189,6 +211,10 @@ func TestSessionManagerInstallValuesIncludesSessionPVC(t *testing.T) {
 	require.Equal(t, "https://s3.example.com", s3["endpoint"])
 	require.Equal(t, map[string]any{"name": "workspace-s3", "key": "access-key-id"}, s3["accessKeyIdSecretRef"])
 	require.Equal(t, map[string]any{"name": "workspace-s3", "key": "secret-access-key"}, s3["secretAccessKeySecretRef"])
+	globalS3 := values["s3"].(map[string]any)
+	require.Equal(t, "global-workspaces", globalS3["bucket"])
+	require.Equal(t, "eu-west-1", globalS3["region"])
+	require.Equal(t, map[string]any{"name": "global-s3", "key": "access-key-id"}, globalS3["accessKeyIdSecretRef"])
 }
 
 func TestSessionManagerInstallValuesDoesNotMountServiceAccountTokenByDefault(t *testing.T) {

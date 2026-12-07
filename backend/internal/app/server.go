@@ -563,10 +563,13 @@ func NewServer(cfg *config.Config, verbose bool) *Server {
 		log.Printf("[SERVER] Session persistence disabled because S3 store initialization failed: %v", err)
 		sessionStateStore = nil
 	}
-	storageObjectStore, err := services.NewStorageObjectStore(context.Background(), cfg.SessionPersistence.S3)
-	if err != nil {
-		log.Printf("[SERVER] Object-backed storage disabled because S3 store initialization failed: %v", err)
-		storageObjectStore = nil
+	var storageObjectStore services.StorageObjectStore
+	if cfg.ObjectStorage.Enabled {
+		storageObjectStore, err = services.NewStorageObjectStore(context.Background(), cfg.ObjectStorage.S3)
+		if err != nil {
+			log.Printf("[SERVER] Object-backed storage disabled because S3 store initialization failed: %v", err)
+			storageObjectStore = nil
+		}
 	}
 
 	var sessionControlStore sessioncontrol.Store

@@ -145,12 +145,16 @@ ccplant session-manager install \
   --persistence-backend volume \
   --storage-class standard \
   --persistence-size 20Gi \
-  --persistence-s3-bucket ccplant-workspaces \
-  --persistence-s3-region us-east-1 \
-  --persistence-s3-prefix agentapi-sessions/ \
-  --persistence-s3-access-key-id-secret workspace-s3 \
-  --persistence-s3-secret-access-key-secret workspace-s3
+  --s3-bucket ccplant-workspaces \
+  --s3-region us-east-1 \
+  --s3-prefix agentapi-sessions/ \
+  --s3-access-key-id-secret workspace-s3 \
+  --s3-secret-access-key-secret workspace-s3
 ```
+
+EKSではSession ManagerのServiceAccountにIRSA roleをannotationし、2つの
+credential Secret flagを省略します。`--s3-*`はManager全体の既定値、
+`--persistence-s3-*`はcheckpoint機能だけのoverrideです。
 
 ネイティブ版は、現在の`ccplant`実行ファイルを管理対象の場所へコピーし、Linuxではsystemd service、macOSではユーザーのLaunchAgentとして起動します。macOSでは`sudo`を外して同じコマンドを実行してください。`os`、`arch`、`hostname`ラベルは自動で追加されます。
 
@@ -323,6 +327,10 @@ spec:
   sessionServiceAccount: builder
   persistence: true
   persistenceBackend: volume
+  s3Bucket: workspaces
+  s3Region: us-east-1
+  s3AccessKeyIdSecret: workspace-s3
+  s3SecretAccessKeySecret: workspace-s3
   persistenceS3Bucket: workspaces
   persistenceS3Region: garage
   persistenceS3Prefix: agentapi-sessions/
@@ -393,6 +401,12 @@ sudo ccplant native uninstall \
 | `--session-service-account` | 未指定 | Session PodにマウントするServiceAccount。存在しなければ権限なしで作成する。未指定時はServiceAccount tokenをマウントしない |
 | `--persistence` | `false` | Session Podのworkspaceに専用PVCを作成する |
 | `--persistence-backend` | 未指定 | セッション状態の永続化方式。`volume`でsuspend/resume時の会話履歴をSession PVCへ保存する |
+| `--s3-bucket` | 未指定 | Session Manager機能で共有するS3 bucket |
+| `--s3-region` | 未指定 | 共有S3のAWS region |
+| `--s3-prefix` | 未指定 | 共有S3のkey prefix |
+| `--s3-endpoint` | 未指定 | 共有S3互換endpoint |
+| `--s3-access-key-id-secret` | 未指定 | 共有S3 Access Key IDのSecret。IRSA利用時は省略 |
+| `--s3-secret-access-key-secret` | 未指定 | 共有S3 Secret Access KeyのSecret。IRSA利用時は省略 |
 | `--persistence-s3-bucket` | 未指定 | 保存済みWorkspace snapshotを格納するS3 bucket |
 | `--persistence-s3-region` | `garage` | Workspace snapshot用S3 region |
 | `--persistence-s3-prefix` | `agentapi-sessions/` | Workspace snapshotのS3 key prefix |

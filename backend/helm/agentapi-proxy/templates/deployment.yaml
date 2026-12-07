@@ -4,6 +4,11 @@
 {{- $api := .Values.api | default dict }}
 {{- $apiMetrics := $api.metrics | default (dict "enabled" true "port" 9090) }}
 {{- $apiAWSCredentials := $api.awsCredentials | default dict }}
+{{- $apiS3 := $api.s3 | default dict }}
+{{- $apiObjectStorage := $api.objectStorage | default dict }}
+{{- $apiObjectStorageS3 := $apiObjectStorage.s3 | default dict }}
+{{- $apiSessionPersistence := $api.sessionPersistence | default dict }}
+{{- $apiSessionPersistenceS3 := $apiSessionPersistence.s3 | default dict }}
 {{- $codexDeviceAuth := $api.codexDeviceAuth | default dict }}
 {{- $scheduleSessions := $api.scheduleSessions | default dict }}
 {{- $webhookSessions := $api.webhookSessions | default dict }}
@@ -56,6 +61,7 @@
 {{- if (dig "accessKeyIdSecretRef" "name" "" $apiAWSCredentials) }}{{- $_ := set $canonicalApiEnv "AWS_ACCESS_KEY_ID" true }}{{- end }}
 {{- if (dig "secretAccessKeySecretRef" "name" "" $apiAWSCredentials) }}{{- $_ := set $canonicalApiEnv "AWS_SECRET_ACCESS_KEY" true }}{{- end }}
 {{- if (dig "sessionTokenSecretRef" "name" "" $apiAWSCredentials) }}{{- $_ := set $canonicalApiEnv "AWS_SESSION_TOKEN" true }}{{- end }}
+{{- range $name := list "AGENTAPI_S3_BUCKET" "AGENTAPI_S3_REGION" "AGENTAPI_S3_PREFIX" "AGENTAPI_S3_ENDPOINT" "AGENTAPI_S3_ACCESS_KEY_ID" "AGENTAPI_S3_SECRET_ACCESS_KEY" "AGENTAPI_OBJECT_STORAGE_ENABLED" "AGENTAPI_OBJECT_STORAGE_S3_BUCKET" "AGENTAPI_OBJECT_STORAGE_S3_REGION" "AGENTAPI_OBJECT_STORAGE_S3_PREFIX" "AGENTAPI_OBJECT_STORAGE_S3_ENDPOINT" "AGENTAPI_OBJECT_STORAGE_S3_ACCESS_KEY_ID" "AGENTAPI_OBJECT_STORAGE_S3_SECRET_ACCESS_KEY" "AGENTAPI_SESSION_PERSISTENCE_ENABLED" "AGENTAPI_SESSION_PERSISTENCE_BACKEND" "AGENTAPI_SESSION_PERSISTENCE_SUSPEND_AFTER" "AGENTAPI_SESSION_PERSISTENCE_S3_BUCKET" "AGENTAPI_SESSION_PERSISTENCE_S3_REGION" "AGENTAPI_SESSION_PERSISTENCE_S3_PREFIX" "AGENTAPI_SESSION_PERSISTENCE_S3_ENDPOINT" "AGENTAPI_SESSION_PERSISTENCE_S3_ACCESS_KEY_ID" "AGENTAPI_SESSION_PERSISTENCE_S3_SECRET_ACCESS_KEY" }}{{- $_ := set $canonicalApiEnv $name true }}{{- end }}
 {{- $filteredApiEnv := list }}
 {{- range $apiEnv }}
 {{- if not (hasKey $canonicalApiEnv .name) }}
@@ -106,7 +112,7 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       serviceAccountName: {{ include "agentapi-proxy.apiServiceAccountName" . }}
-      automountServiceAccountToken: {{ or ($apiSA.automount | default false) (eq (dig "backend" "" ($api.kvStore | default dict)) "kubernetes") (eq (dig "primary" "backend" "" ($api.kvStore | default dict)) "kubernetes") (eq (dig "secondary" "backend" "" ($api.kvStore | default dict)) "kubernetes") }}
+      automountServiceAccountToken: {{ or ($apiSA.automount | default false) (and (or (dig "enabled" false $apiObjectStorage) (dig "enabled" false $apiSessionPersistence) (ne (dig "backend" "" $apiSessionPersistence) "")) (or (ne (dig "bucket" "" $apiS3) "") (ne (dig "bucket" "" $apiObjectStorageS3) "") (ne (dig "bucket" "" $apiSessionPersistenceS3) ""))) (eq (dig "backend" "" ($api.kvStore | default dict)) "kubernetes") (eq (dig "primary" "backend" "" ($api.kvStore | default dict)) "kubernetes") (eq (dig "secondary" "backend" "" ($api.kvStore | default dict)) "kubernetes") }}
       securityContext:
         {{- if $apiPodSecurityContext }}
         {{- toYaml $apiPodSecurityContext | nindent 8 }}
@@ -293,6 +299,19 @@ spec:
             {{- include "agentapi-proxy.kvEncryptionEnv" (dict "encryption" (dig "primary" "encryption" (dict) $apiKV) "prefix" "AGENTAPI_KV_STORE_PRIMARY_ENCRYPTION") | nindent 12 }}
             {{- include "agentapi-proxy.kvEncryptionEnv" (dict "encryption" (dig "secondary" "encryption" (dict) $apiKV) "prefix" "AGENTAPI_KV_STORE_SECONDARY_ENCRYPTION") | nindent 12 }}
             {{- include "agentapi-proxy.awsCredentialsEnv" $apiAWSCredentials | nindent 12 }}
+            {{- include "agentapi-proxy.s3ConfigEnv" (dict "s3" $apiS3 "prefix" "AGENTAPI_S3") | nindent 12 }}
+            - name: AGENTAPI_OBJECT_STORAGE_ENABLED
+              value: {{ dig "enabled" false $apiObjectStorage | quote }}
+            {{- include "agentapi-proxy.s3ConfigEnv" (dict "s3" $apiObjectStorageS3 "prefix" "AGENTAPI_OBJECT_STORAGE_S3") | nindent 12 }}
+            {{- if or (dig "enabled" false $apiSessionPersistence) (ne (dig "backend" "" $apiSessionPersistence) "") }}
+            - name: AGENTAPI_SESSION_PERSISTENCE_ENABLED
+              value: {{ or (dig "enabled" false $apiSessionPersistence) (ne (dig "backend" "" $apiSessionPersistence) "") | quote }}
+            - name: AGENTAPI_SESSION_PERSISTENCE_BACKEND
+              value: {{ dig "backend" "" $apiSessionPersistence | quote }}
+            - name: AGENTAPI_SESSION_PERSISTENCE_SUSPEND_AFTER
+              value: {{ dig "suspendAfter" "1h" $apiSessionPersistence | quote }}
+            {{- include "agentapi-proxy.s3ConfigEnv" (dict "s3" $apiSessionPersistenceS3 "prefix" "AGENTAPI_SESSION_PERSISTENCE_S3") | nindent 12 }}
+            {{- end }}
             - name: AGENTAPI_USAGE_ENABLED
               value: {{ dig "usage" "enabled" false .Values.config | quote }}
             {{- if (dig "usage" "enabled" false .Values.config) }}

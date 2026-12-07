@@ -359,13 +359,6 @@ func (s *s3SessionStateStore) Delete(ctx context.Context, id string) error {
 func NewSessionStateStore(ctx context.Context, cfg config.SessionPersistenceConfig) (SessionStateStore, error) {
 	switch cfg.Backend {
 	case "":
-		// Control-plane previews and remote-manager parents configure the object
-		// store independently from the workload persistence backend. A bucket is
-		// therefore sufficient to enable portable tpl_* snapshots even when this
-		// process does not own ordinary session checkpoints.
-		if cfg.S3 != nil && cfg.S3.Bucket != "" {
-			return newS3SessionStateStore(ctx, cfg.S3)
-		}
 		return nil, nil
 	case "volume":
 		volume := podVolumeSessionStateStore{}

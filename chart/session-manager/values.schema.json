@@ -59,6 +59,7 @@
       "type": "object",
       "required": ["backend", "suspendAfter", "s3"],
       "properties": {
+        "enabled": {"type": "boolean"},
         "backend": {"enum": ["", "volume", "s3"]},
         "suspendAfter": {"type": "string", "minLength": 1},
         "s3": {
@@ -74,6 +75,7 @@
         }
       }
     },
+    "s3": {"$ref": "#/$defs/s3Config"},
     "session": {
       "type": "object",
       "required": ["provisioner"],
@@ -145,6 +147,17 @@
       "properties": {
         "name": {"type": "string"},
         "key": {"type": "string", "minLength": 1}
+      }
+    },
+    "s3Config": {
+      "type": "object",
+      "properties": {
+        "bucket": {"type": "string"},
+        "region": {"type": "string"},
+        "prefix": {"type": "string"},
+        "endpoint": {"type": "string"},
+        "accessKeyIdSecretRef": {"$ref": "#/$defs/optionalNamedSecretRef"},
+        "secretAccessKeySecretRef": {"$ref": "#/$defs/optionalNamedSecretRef"}
       }
     }
   }

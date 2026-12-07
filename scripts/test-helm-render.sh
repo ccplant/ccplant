@@ -549,8 +549,8 @@ assert_contains 'name: AGENTAPI_SESSION_MANAGER_ALLOCATION_LEASE_NAME, value: "b
 assert_contains 'name: AGENTAPI_ENCRYPTION_KEY' "$TMP_DIR/backend-session-manager-deployment.yaml"
 assert_contains 'name: "shared-encryption"' "$TMP_DIR/backend-session-manager-deployment.yaml"
 assert_contains 'name: AGENTAPI_SESSION_PERSISTENCE_S3_BUCKET, value: "manager-sessions"' "$TMP_DIR/backend-session-manager-deployment.yaml"
-assert_contains 'name: AWS_ACCESS_KEY_ID' "$TMP_DIR/backend-session-manager-deployment.yaml"
-assert_contains 'name: AWS_SECRET_ACCESS_KEY' "$TMP_DIR/backend-session-manager-deployment.yaml"
+assert_contains 'name: AGENTAPI_SESSION_PERSISTENCE_S3_ACCESS_KEY_ID' "$TMP_DIR/backend-session-manager-deployment.yaml"
+assert_contains 'name: AGENTAPI_SESSION_PERSISTENCE_S3_SECRET_ACCESS_KEY' "$TMP_DIR/backend-session-manager-deployment.yaml"
 assert_contains 'name: "r2-credentials"' "$TMP_DIR/backend-session-manager-deployment.yaml"
 assert_contains 'name: AGENTAPI_SCIA_ENABLED, value: "true"' "$TMP_DIR/backend-session-manager-deployment.yaml"
 assert_contains 'name: AGENTAPI_K8S_SESSION_GITHUB_SECRET_NAME' "$TMP_DIR/backend-session-manager-deployment.yaml"
@@ -778,8 +778,35 @@ assert_not_contains 'name: AGENTAPI_K8S_SESSION_CLI_IMAGE' "$TMP_DIR/backend-ses
   --set sessionPersistence.s3.accessKeyIdSecretRef.name=s3-credentials \
   --set sessionPersistence.s3.secretAccessKeySecretRef.name=s3-credentials >"$TMP_DIR/manager-s3.yaml"
 assert_contains 'name: AGENTAPI_SESSION_PERSISTENCE_S3_BUCKET, value: "manager-sessions"' "$TMP_DIR/manager-s3.yaml"
-assert_contains 'name: AWS_ACCESS_KEY_ID' "$TMP_DIR/manager-s3.yaml"
-assert_contains 'name: AWS_SECRET_ACCESS_KEY' "$TMP_DIR/manager-s3.yaml"
+assert_contains 'name: AGENTAPI_SESSION_PERSISTENCE_S3_ACCESS_KEY_ID' "$TMP_DIR/manager-s3.yaml"
+assert_contains 'name: AGENTAPI_SESSION_PERSISTENCE_S3_SECRET_ACCESS_KEY' "$TMP_DIR/manager-s3.yaml"
+
+# A shared S3 block is inherited by enabled features, and EKS IRSA can supply
+# credentials without static AWS_* environment variables.
+"$HELM_BIN" template backend-irsa "$REPO_ROOT/backend/helm/agentapi-proxy" \
+  --set api.objectStorage.enabled=true \
+  --set api.sessionPersistence.enabled=true \
+  --set api.s3.bucket=api-global \
+  --set-string 'api.serviceAccount.annotations.eks\.amazonaws\.com/role-arn=arn:aws:iam::123456789012:role/api-s3' \
+  >"$TMP_DIR/backend-s3-irsa.yaml"
+assert_contains 'name: AGENTAPI_S3_BUCKET, value: "api-global"' "$TMP_DIR/backend-s3-irsa.yaml"
+assert_contains 'name: AGENTAPI_OBJECT_STORAGE_ENABLED' "$TMP_DIR/backend-s3-irsa.yaml"
+assert_contains 'name: AGENTAPI_SESSION_PERSISTENCE_ENABLED' "$TMP_DIR/backend-s3-irsa.yaml"
+assert_not_contains 'name: AGENTAPI_SESSION_PERSISTENCE_S3_BUCKET' "$TMP_DIR/backend-s3-irsa.yaml"
+assert_contains 'eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/api-s3' "$TMP_DIR/backend-s3-irsa.yaml"
+assert_contains 'automountServiceAccountToken: true' "$TMP_DIR/backend-s3-irsa.yaml"
+assert_not_contains 'name: AWS_ACCESS_KEY_ID' "$TMP_DIR/backend-s3-irsa.yaml"
+
+"$HELM_BIN" template manager-irsa "$REPO_ROOT/chart/session-manager" \
+  --set s3.bucket=manager-global \
+  --set sessionPersistence.enabled=true \
+  --set sessionPersistence.backend=volume \
+  --set-string 'serviceAccount.annotations.eks\.amazonaws\.com/role-arn=arn:aws:iam::123456789012:role/manager-s3' \
+  >"$TMP_DIR/manager-s3-irsa.yaml"
+assert_contains 'name: AGENTAPI_S3_BUCKET, value: "manager-global"' "$TMP_DIR/manager-s3-irsa.yaml"
+assert_contains 'name: AGENTAPI_SESSION_PERSISTENCE_ENABLED, value: "true"' "$TMP_DIR/manager-s3-irsa.yaml"
+assert_contains 'eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/manager-s3' "$TMP_DIR/manager-s3-irsa.yaml"
+assert_not_contains 'name: AWS_ACCESS_KEY_ID' "$TMP_DIR/manager-s3-irsa.yaml"
 
 "$HELM_BIN" template manager "$REPO_ROOT/chart/session-manager" \
   --set sessionPersistence.backend=volume \

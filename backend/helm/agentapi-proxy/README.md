@@ -751,29 +751,39 @@ kubectl create secret generic agentapi-r2-credentials \
   --from-literal=secret-access-key='<R2_SECRET_ACCESS_KEY>'
 ```
 
-Configure the Session Manager role under `sessionManager.sessionPersistence`:
+Configure the Session Manager's shared S3 service once, then enable checkpoint
+persistence. A configured `sessionPersistence.s3` selects that complete
+feature-specific service; otherwise `sessionManager.s3` is used:
 
 ```yaml
 sessionManager:
+  s3:
+    bucket: agentapi-sessions
+    region: auto
+    endpoint: https://<CLOUDFLARE_ACCOUNT_ID>.r2.cloudflarestorage.com
+    accessKeyIdSecretRef:
+      name: agentapi-r2-credentials
+      key: access-key-id
+    secretAccessKeySecretRef:
+      name: agentapi-r2-credentials
+      key: secret-access-key
   sessionPersistence:
+    enabled: true
     backend: s3
     suspendAfter: 1h
-    s3:
-      bucket: agentapi-sessions
-      region: auto
-      endpoint: https://<CLOUDFLARE_ACCOUNT_ID>.r2.cloudflarestorage.com
-      prefix: agentapi-sessions/
-      accessKeyIdSecretRef:
-        name: agentapi-r2-credentials
-        key: access-key-id
-      secretAccessKeySecretRef:
-        name: agentapi-r2-credentials
-        key: secret-access-key
 ```
 
 The endpoint enables path-style S3 requests, which are supported by R2. The
 credentials are injected only into the API or session-manager process that
 owns checkpoint persistence, not into agent session Pods.
+
+The API follows the same pattern with one `api.s3` shared by explicitly enabled
+`api.objectStorage` and `api.sessionPersistence` features. A configured
+feature-local `s3` block selects a complete dedicated service. On EKS, leave credential
+Secret references empty and set `eks.amazonaws.com/role-arn` under the role's
+`serviceAccount.annotations`. The chart mounts the projected ServiceAccount
+token when an S3 feature is enabled, and the AWS SDK uses IRSA's default
+credential chain.
 
 ## Health Checks
 

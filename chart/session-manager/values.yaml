@@ -74,12 +74,13 @@ leaderElection:
   migrateLegacyLease: false
 
 sessionPersistence:
+  enabled: false
   backend: ""
   suspendAfter: 1h
   s3:
     bucket: ""
-    region: garage
-    prefix: agentapi-sessions/
+    region: ""
+    prefix: ""
     endpoint: ""
     accessKeyIdSecretRef:
       name: ""
@@ -87,6 +88,20 @@ sessionPersistence:
     secretAccessKeySecretRef:
       name: ""
       key: secret-access-key
+
+# Shared S3 configuration for Session Manager features. On EKS, annotate the
+# ServiceAccount with an IAM role and leave the credential refs empty.
+s3:
+  bucket: ""
+  region: ""
+  prefix: ""
+  endpoint: ""
+  accessKeyIdSecretRef:
+    name: ""
+    key: access-key-id
+  secretAccessKeySecretRef:
+    name: ""
+    key: secret-access-key
 
 session:
   image: "ghcr.io/ccplant/ccplant-agent:assets-ce09c6ee4aaafad5d9ad6a933def96ce"

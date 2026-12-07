@@ -136,6 +136,17 @@ scenarios:
       dind_cpu_limit: ""
       dind_memory_request: ""
       dind_memory_limit: ""
+  - id: api.session.s3-global-keyless-config
+    category: session
+    description: Session Managerが共有S3を機能既定値として継承し、静的credentialなしのIRSA構成を維持する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestS3GlobalKeylessConfig
+    timeout: 1m
+    capabilities: [kubernetes-session-inspection, eks-workload-identity-config]
+    parameters:
+      s3_bucket: ""
+      s3_role_arn: ""
   - id: api.session.provisioner-server-state-machine
     category: session
     description: Provisioner の restart ID 排他、旧プロセスの停止、ready 後の Unix socket 到達性を検証する

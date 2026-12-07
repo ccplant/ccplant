@@ -20,6 +20,7 @@
 {{- $sessionPersistence := $manager.sessionPersistence | default dict }}
 {{- $sessionPersistenceBackend := $sessionPersistence.backend | default "" }}
 {{- $sessionPersistenceS3 := $sessionPersistence.s3 | default dict }}
+{{- $managerS3 := $manager.s3 | default dict }}
 {{- /* SCIA is a release-wide session runtime. Keep the API, the standalone
       broker and the session manager on one source of truth so externally
       allocated sessions inherit the same sidecar configuration. */}}
@@ -264,30 +265,11 @@ spec:
             - {name: AGENTAPI_REDIS_SESSION_CONTROL_BLOCKING_POOL_SIZE, value: {{ $redisClient.sessionControlBlockingPoolSize | default 400 | quote }}}
             {{- end }}
             - {name: LOG_DIR, value: "/var/log/agentapi/sessions"}
+            {{- include "agentapi-proxy.s3ConfigEnv" (dict "s3" $managerS3 "prefix" "AGENTAPI_S3") | nindent 12 }}
+            - {name: AGENTAPI_SESSION_PERSISTENCE_ENABLED, value: {{ or ($sessionPersistence.enabled | default false) (ne $sessionPersistenceBackend "") | quote }}}
             - {name: AGENTAPI_SESSION_PERSISTENCE_BACKEND, value: {{ $sessionPersistenceBackend | quote }}}
             - {name: AGENTAPI_SESSION_PERSISTENCE_SUSPEND_AFTER, value: {{ $sessionPersistence.suspendAfter | default "1h" | quote }}}
-            {{- if $sessionPersistenceS3.bucket }}
-            - {name: AGENTAPI_SESSION_PERSISTENCE_S3_BUCKET, value: {{ $sessionPersistenceS3.bucket | quote }}}
-            - {name: AGENTAPI_SESSION_PERSISTENCE_S3_REGION, value: {{ $sessionPersistenceS3.region | default "garage" | quote }}}
-            - {name: AGENTAPI_SESSION_PERSISTENCE_S3_PREFIX, value: {{ $sessionPersistenceS3.prefix | default "agentapi-sessions/" | quote }}}
-            - {name: AGENTAPI_SESSION_PERSISTENCE_S3_ENDPOINT, value: {{ $sessionPersistenceS3.endpoint | default "" | quote }}}
-            {{- $sessionPersistenceAccessKeyRef := $sessionPersistenceS3.accessKeyIdSecretRef | default dict }}
-            {{- if $sessionPersistenceAccessKeyRef.name }}
-            - name: AWS_ACCESS_KEY_ID
-              valueFrom:
-                secretKeyRef:
-                  name: {{ $sessionPersistenceAccessKeyRef.name | quote }}
-                  key: {{ $sessionPersistenceAccessKeyRef.key | default "access-key-id" | quote }}
-            {{- end }}
-            {{- $sessionPersistenceSecretKeyRef := $sessionPersistenceS3.secretAccessKeySecretRef | default dict }}
-            {{- if $sessionPersistenceSecretKeyRef.name }}
-            - name: AWS_SECRET_ACCESS_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: {{ $sessionPersistenceSecretKeyRef.name | quote }}
-                  key: {{ $sessionPersistenceSecretKeyRef.key | default "secret-access-key" | quote }}
-            {{- end }}
-            {{- end }}
+            {{- include "agentapi-proxy.s3ConfigEnv" (dict "s3" $sessionPersistenceS3 "prefix" "AGENTAPI_SESSION_PERSISTENCE_S3") | nindent 12 }}
             - {name: AGENTAPI_SCIA_ENABLED, value: {{ dig "enabled" false $scia | quote }}}
             - {name: AGENTAPI_SCIA_PUBLIC_BASE_URL, value: {{ dig "publicBaseUrl" "" $scia | quote }}}
             - {name: AGENTAPI_SCIA_OAUTH_INTERNAL_URL, value: {{ dig "oauthInternalUrl" (printf "http://%s.%s.svc.cluster.local:8081" (include "agentapi-proxy.sciaServiceName" .) .Release.Namespace) $scia | quote }}}
