@@ -314,12 +314,23 @@ func (w *SlackSocketWorker) processEventsAPIEvent(ctx context.Context, eventsAPI
 	}
 }
 
-const slackIngressReasonMessageWithoutMention = "message_does_not_mention_bot"
+const (
+	slackIngressReasonSelfMessage           = "message_from_authenticated_bot"
+	slackIngressReasonMessageWithoutMention = "message_does_not_mention_bot"
+)
 
 // processSlackEventPayload is the common post-decode ingress for production
 // Socket Mode delivery and offline simulation. It deliberately owns filters
 // that happen before SlackBotEventHandler so simulation cannot bypass them.
 func processSlackEventPayload(ctx context.Context, botID, botUserID string, payload SlackPayload, handler *SlackBotEventHandler) (string, error) {
+	// Slack can deliver a bot-authored post both with bot_id and as a plain
+	// message whose user is the authenticated bot. The handler rejects the first
+	// form; reject the second here, where auth.test's authoritative user ID is
+	// available, or an error reply can trigger itself indefinitely.
+	if botUserID != "" && payload.Event != nil && payload.Event.User == botUserID {
+		log.Printf("[SOCKET_WORKER] Skipping message from authenticated bot: botID=%s userID=%s", botID, botUserID)
+		return slackIngressReasonSelfMessage, nil
+	}
 	// Slack already guarantees app_mention is directed at this bot. Plain message
 	// events must explicitly mention the authenticated bot user. If auth.test did
 	// not return an ID, production retains its existing fallback behavior.
