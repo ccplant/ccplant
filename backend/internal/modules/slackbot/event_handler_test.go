@@ -591,7 +591,8 @@ func TestSlackDMLinksIdentityThenCreatesPersonalHomeSession(t *testing.T) {
 
 	linkPayload := buildEventPayload("D1", "link "+displayCode)
 	linkPayload.EventID = "Ev-link-1"
-	linkPayload.Event.ChannelType = "im"
+	// Socket Mode can omit channel_type. The D-prefixed conversation ID still
+	// identifies this as a DM and must prevent fallthrough to bot discovery.
 	require.NoError(t, handler.ProcessEvent(context.Background(), slackBotDefaultID, linkPayload))
 	require.Equal(t, 0, sessions.createdCount())
 	require.NotNil(t, settings.SlackIdentity())

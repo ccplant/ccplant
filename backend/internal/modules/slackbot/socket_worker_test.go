@@ -60,6 +60,19 @@ func TestSocketWorkerAndSimulationShareMentionIngress(t *testing.T) {
 	assert.Equal(t, 1, manager.createdCount())
 }
 
+func TestSocketWorkerDropsAuthenticatedBotMessageWithoutBotID(t *testing.T) {
+	client := &simulationSlackClient{}
+	handler := NewSlackBotEventHandler(newMockSlackBotRepository(), &mockSessionManager{}, "simulation-secret", "bot-token", client, "", false, nil)
+	payload := SlackPayload{Type: "event_callback", TeamID: "T1", Event: &SlackEvent{
+		Type: "message", User: "UBOT", Text: "warning posted by this bot", Channel: "D1", Ts: "1",
+	}}
+
+	reason, err := processSlackEventPayload(t.Context(), slackBotDefaultID, "UBOT", payload, handler)
+	require.NoError(t, err)
+	require.Equal(t, slackIngressReasonSelfMessage, reason)
+	require.Empty(t, client.posts, "self-authored messages must not reach unmatched-bot warning handling")
+}
+
 func mustJSONText(t *testing.T, value string) string {
 	t.Helper()
 	raw, err := json.Marshal(value)
