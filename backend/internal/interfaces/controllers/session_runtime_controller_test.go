@@ -5,8 +5,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -46,11 +49,14 @@ func (s *runtimeControllerStore) RequestBelongsToManager(context.Context, string
 
 type runtimeRouteRepo struct{ route *repositories.SessionRoute }
 
-type runtimeStatusRecorder struct{ status string }
+type runtimeStatusRecorder struct {
+	status string
+	err    error
+}
 
 func (r *runtimeStatusRecorder) RecordRemoteSessionStatus(_ context.Context, _ *repositories.SessionRoute, status string) error {
 	r.status = status
-	return nil
+	return r.err
 }
 
 func (r *runtimeRouteRepo) Save(context.Context, *repositories.SessionRoute) error { return nil }
@@ -137,5 +143,50 @@ func TestSessionRuntimeRejectsWrongTokenOrGeneration(t *testing.T) {
 		if rec.Code != want {
 			t.Fatalf("target=%s code=%d, want %d", target, rec.Code, want)
 		}
+	}
+}
+
+func captureRuntimeLog(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var output bytes.Buffer
+	previousWriter := log.Writer()
+	previousFlags := log.Flags()
+	log.SetOutput(&output)
+	log.SetFlags(0)
+	t.Cleanup(func() {
+		log.SetOutput(previousWriter)
+		log.SetFlags(previousFlags)
+	})
+	return &output
+}
+
+func TestSessionRuntimeUpdateStatusLogsRecorderFailure(t *testing.T) {
+	output := captureRuntimeLog(t)
+	route := &repositories.SessionRoute{SessionID: "session-a", Transport: repositories.SessionRouteTransportDirectRuntime, RuntimeTokenHash: runtimeTokenHash("secret"), Generation: 3}
+	recorder := &runtimeStatusRecorder{err: errors.New("save session route secret: conflict")}
+	controller := NewSessionRuntimeController(&runtimeControllerStore{}, &runtimeRouteRepo{route: route}, recorder)
+	e := echo.New()
+	req := httptest.NewRequest(http.MethodPost, "/internal/session-runtime/session-a/status?generation=3", bytes.NewBufferString(`{"status":"starting"}`))
+	req.Header.Set("Authorization", "Bearer secret")
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	ctx := e.NewContext(req, rec)
+	ctx.SetParamNames("sessionId")
+	ctx.SetParamValues("session-a")
+
+	err := controller.UpdateStatus(ctx)
+
+	var httpErr *echo.HTTPError
+	if !errors.As(err, &httpErr) || httpErr.Code != http.StatusServiceUnavailable {
+		t.Fatalf("UpdateStatus() error = %v, want 503", err)
+	}
+	logged := output.String()
+	for _, want := range []string{"HTTP 503", "session session-a", "generation=3", `record status "starting"`, "save session route secret: conflict"} {
+		if !strings.Contains(logged, want) {
+			t.Fatalf("log %q does not contain %q", logged, want)
+		}
+	}
+	if strings.Contains(logged, "Bearer") {
+		t.Fatalf("log leaks credentials: %q", logged)
 	}
 }
