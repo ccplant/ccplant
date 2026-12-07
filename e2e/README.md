@@ -184,7 +184,7 @@ E2E_PARAM_LIVE_SESSION=true \
 E2E_PARAM_AGENT_TYPE=claude-acp \
 go test -tags=e2e -v ./scenarios/api -run '^TestSessionPersistenceSuspendResume$' -count=1 -timeout 8m
 ```
-`api.integration.webhook-delivery-state-machine`はPR専用poolへ実セッションを1つ作成するGitHub webhook deliveryを送り、同じ`X-GitHub-Delivery`を再送しても同一session IDが返り、delivery countが1かつ終端が`processed`のままであることを確認します。`E2E_PARAM_LIVE_SESSION=true`と`E2E_PARAM_POOL`が必要です。作成したsessionとwebhookは成功・失敗にかかわらず削除を試みます。
+`api.integration.webhook-delivery-state-machine`は認証元を`none`にしたGitHub webhookからPR専用poolへ実セッションを1つ作成し、payloadのsender metadataが`credential_source=github_sender`を付与しないことを確認します。同じ`X-GitHub-Delivery`を再送しても同一session IDが返り、delivery countが1かつ終端が`processed`のままであることも確認します。`E2E_PARAM_LIVE_SESSION=true`と`E2E_PARAM_POOL`が必要です。作成したsessionとwebhookは成功・失敗にかかわらず削除を試みます。
 
 `api.integration.webhook-reuse-status`はPR専用poolへ実セッションを1つ作成するcustom Webhookを2回配送し、1回目のsessionがidleの`active`へ到達した後、2回目が同じsession IDを再利用して配送応答直後の検索statusを`running`として公開することを確認します。`E2E_PARAM_LIVE_SESSION=true`と`E2E_PARAM_POOL`が必要で、`E2E_PARAM_AGENT_TYPE`の既定値は`pi`です。作成したsessionとWebhookは成功・失敗にかかわらず削除します。
 

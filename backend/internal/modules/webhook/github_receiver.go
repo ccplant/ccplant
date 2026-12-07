@@ -692,7 +692,6 @@ func buildGitHubTags(
 		if payload.Sender.ID > 0 {
 			tags["github_sender_id"] = strconv.FormatInt(payload.Sender.ID, 10)
 		}
-		tags["credential_source"] = "github_sender"
 	}
 	return tags
 }
