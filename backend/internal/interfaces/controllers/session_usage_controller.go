@@ -22,6 +22,20 @@ type SessionUsageController struct {
 	now        func() time.Time
 }
 
+// AdminSessionRuntimeDashboard intentionally contains no principal, team,
+// pool, user, or session dimensions. It is safe to expose only as one global
+// aggregate to administrators.
+type AdminSessionRuntimeDashboard struct {
+	From              time.Time                       `json:"from"`
+	To                time.Time                       `json:"to"`
+	AsOf              time.Time                       `json:"as_of"`
+	IsPartial         bool                            `json:"is_partial"`
+	Timezone          string                          `json:"timezone"`
+	CoverageStartedAt *time.Time                      `json:"coverage_started_at,omitempty"`
+	Summary           entities.SessionRuntimeSummary  `json:"summary"`
+	Trend             []entities.SessionRuntimeBucket `json:"trend"`
+}
+
 func NewSessionUsageController(repository portrepos.SessionRuntimeRepository, teams portrepos.TeamConfigRepository) *SessionUsageController {
 	return &SessionUsageController{repository: repository, teams: teams, now: func() time.Time { return time.Now().UTC() }}
 }
@@ -87,6 +101,72 @@ func (c *SessionUsageController) GetDashboard(ctx echo.Context) error {
 	dashboard.Timezone = timezone
 	dashboard.CoverageStartedAt = coverage
 	return ctx.JSON(http.StatusOK, dashboard)
+}
+
+func (c *SessionUsageController) GetAdminDashboard(ctx echo.Context) error {
+	from, to, timezone, location, limit, err := bindSessionRuntimeRange(ctx)
+	if err != nil {
+		return err
+	}
+	now := c.now().UTC()
+	effectiveTo := to.UTC()
+	partial := effectiveTo.After(now)
+	if partial {
+		effectiveTo = now
+	}
+	var events []entities.SessionStatusUsageEvent
+	var coverage *time.Time
+	group, groupCtx := errgroup.WithContext(ctx.Request().Context())
+	group.Go(func() error {
+		var queryErr error
+		events, queryErr = c.repository.ListRuntimeEvents(groupCtx, entities.SessionRuntimeQuery{
+			AllPrincipals: true, From: from.UTC(), To: effectiveTo,
+		})
+		return queryErr
+	})
+	group.Go(func() error {
+		var queryErr error
+		coverage, queryErr = c.repository.RuntimeCoverageStartAll(groupCtx)
+		return queryErr
+	})
+	if err := group.Wait(); err != nil {
+		return echo.NewHTTPError(http.StatusInternalServerError, "failed to query global session runtime")
+	}
+	dashboard := aggregateSessionRuntime(events, from.UTC(), to.UTC(), effectiveTo, location, limit)
+	return ctx.JSON(http.StatusOK, AdminSessionRuntimeDashboard{
+		From: dashboard.From, To: dashboard.To, AsOf: now, IsPartial: partial,
+		Timezone: timezone, CoverageStartedAt: coverage, Summary: dashboard.Summary, Trend: dashboard.Trend,
+	})
+}
+
+func bindSessionRuntimeRange(ctx echo.Context) (time.Time, time.Time, string, *time.Location, int, error) {
+	from, err := time.Parse(time.RFC3339, ctx.QueryParam("from"))
+	if err != nil {
+		return time.Time{}, time.Time{}, "", nil, 0, echo.NewHTTPError(http.StatusBadRequest, "from must be RFC3339")
+	}
+	to, err := time.Parse(time.RFC3339, ctx.QueryParam("to"))
+	if err != nil {
+		return time.Time{}, time.Time{}, "", nil, 0, echo.NewHTTPError(http.StatusBadRequest, "to must be RFC3339")
+	}
+	if !from.Before(to) || to.Sub(from) > maxSessionRuntimeRange {
+		return time.Time{}, time.Time{}, "", nil, 0, echo.NewHTTPError(http.StatusBadRequest, "usage range must be positive and not exceed 90 days")
+	}
+	timezone := ctx.QueryParam("timezone")
+	if timezone == "" {
+		timezone = "UTC"
+	}
+	location, err := time.LoadLocation(timezone)
+	if err != nil {
+		return time.Time{}, time.Time{}, "", nil, 0, echo.NewHTTPError(http.StatusBadRequest, "timezone must be a valid IANA timezone")
+	}
+	limit := 10
+	if value := ctx.QueryParam("breakdown_limit"); value != "" {
+		limit, err = strconv.Atoi(value)
+		if err != nil || limit < 1 || limit > 50 {
+			return time.Time{}, time.Time{}, "", nil, 0, echo.NewHTTPError(http.StatusBadRequest, "breakdown_limit must be between 1 and 50")
+		}
+	}
+	return from, to, timezone, location, limit, nil
 }
 
 func (c *SessionUsageController) resolvePrincipal(ctx echo.Context) (string, error) {

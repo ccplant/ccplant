@@ -11,6 +11,7 @@ import {
   MessageSquare,
   Boxes,
   History,
+  ChartNoAxesCombined,
   ShieldCheck,
   Sparkles,
   ServerCog,
@@ -187,4 +188,5 @@ export const adminNavExtras: AdminNavExtra[] = [
   { href: '/admin/runners', title: 'Runners', group: '実行基盤', icon: ServerCog },
   { href: '/admin/pools', title: 'Session Pools', group: '実行基盤', icon: Layers },
   { href: '/admin/history', title: '変更履歴', group: '運用', icon: History },
+  { href: '/admin/usage', title: 'Usage 統計', group: '運用', icon: ChartNoAxesCombined },
 ]

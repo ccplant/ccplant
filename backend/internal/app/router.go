@@ -515,6 +515,8 @@ func (r *Router) registerCoreRoutes() error {
 			auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
 		r.echo.GET("/usage", r.handlers.usageController.Get,
 			auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
+		r.echo.GET("/admin/usage", r.handlers.usageController.GetAdmin,
+			auth.RequirePermission(entities.PermissionAdmin, r.server.container.AuthService))
 		r.echo.GET("/usage/export.parquet", r.handlers.usageController.ExportParquet,
 			auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
 		r.echo.GET("/sessions/:sessionId/usage", r.handlers.usageController.GetSession,
@@ -523,6 +525,8 @@ func (r *Router) registerCoreRoutes() error {
 	if r.handlers.sessionUsageController != nil {
 		r.echo.GET("/session-usage/dashboard", r.handlers.sessionUsageController.GetDashboard,
 			auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
+		r.echo.GET("/admin/session-usage/dashboard", r.handlers.sessionUsageController.GetAdminDashboard,
+			auth.RequirePermission(entities.PermissionAdmin, r.server.container.AuthService))
 	}
 	r.echo.PATCH("/sessions/:sessionId/annotations", r.handlers.sessionController.UpdateSessionAnnotations)
 	r.echo.POST("/sessions/:sessionId/resume", r.handlers.sessionController.ResumeSession)

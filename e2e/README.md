@@ -68,6 +68,8 @@ APIシナリオは、認証済みユーザー・未認証拒否、セッショ�
 
 `frontend.settings.secret-values-edit` は Secrets 設定画面を実frontendで開き、保存済み値がDOMへ現れないこと、既存値の空欄保持、値の上書き、keyの追加・削除が単一の差分PATCHとして送信されることを検証します。API応答だけをブラウザ内で隔離して、画面操作とrequest payloadを決定的に確認します。
 
+`api.settings.admin-usage-privacy` は管理者用 Usage API が全 principal の session runtime を合算し、レスポンスを総量と日別集計だけに制限して team、user、pool、session の次元を公開しないことを確認します。さらに `session:read` だけの一時 personal API token ではこの API を利用できないことを検証し、token は成功・失敗時とも削除します。`frontend.settings.admin-usage` は実 frontend 上で同じ管理画面を開き、team/session filter を送信せず全体集計だけを表示することをブラウザ内の固定 API 応答で確認します。
+
 `frontend.settings.home-channel-link` は個人設定のSlack連携画面を実frontendで開き、member IDの入力欄がなく、空のchallenge開始リクエストから発行された `link CODE` をSlack DMへ送る導線になっていることを検証します。API応答だけをブラウザ内で隔離し、実Slack送信は行いません。
 
 `api.integration.slackbot-shared-routing-validation`はdefault Slack credentialを共有する複数Botについて、同一channelでもuser allowlistが非重複なら同時にactive化できることと、create・update・resumeで複数Botが同時一致する設定を`409 Conflict`で拒否することを検証します。実Slack eventの配送は行わず、作成した設定を自身で削除します。

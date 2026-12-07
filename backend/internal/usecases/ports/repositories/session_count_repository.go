@@ -29,4 +29,5 @@ type SessionCountRepository interface {
 type SessionRuntimeRepository interface {
 	ListRuntimeEvents(context.Context, entities.SessionRuntimeQuery) ([]entities.SessionStatusUsageEvent, error)
 	RuntimeCoverageStart(context.Context, string) (*time.Time, error)
+	RuntimeCoverageStartAll(context.Context) (*time.Time, error)
 }

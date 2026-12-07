@@ -48,6 +48,19 @@ type UsageController struct {
 	sessions portrepos.SessionManager
 }
 
+// AdminUsageSummary deliberately excludes user, team, and session dimensions.
+// The administrator view is intended for platform-level capacity analysis, not
+// tenant discovery.
+type AdminUsageSummary struct {
+	Events              int64                     `json:"events"`
+	InputTokens         int64                     `json:"input_tokens"`
+	OutputTokens        int64                     `json:"output_tokens"`
+	CachedInputTokens   int64                     `json:"cached_input_tokens"`
+	CacheCreationTokens int64                     `json:"cache_creation_tokens"`
+	ReasoningTokens     int64                     `json:"reasoning_tokens"`
+	ByModel             []entities.UsageBreakdown `json:"by_model"`
+}
+
 func (c *UsageController) Get(ctx echo.Context) error {
 	query, err := c.authorizedQuery(ctx)
 	if err != nil {
@@ -57,6 +70,27 @@ func (c *UsageController) Get(ctx echo.Context) error {
 		return err
 	}
 	return c.aggregate(ctx, query)
+}
+
+func (c *UsageController) GetAdmin(ctx echo.Context) error {
+	query := entities.UsageQuery{
+		AgentType:            ctx.QueryParam("agent_type"),
+		Provider:             ctx.QueryParam("provider"),
+		Model:                ctx.QueryParam("model"),
+		OmitSessionBreakdown: true,
+	}
+	if err := bindUsageRange(ctx, &query); err != nil {
+		return err
+	}
+	summary, err := c.repo.Aggregate(ctx.Request().Context(), query)
+	if err != nil {
+		return echo.NewHTTPError(http.StatusInternalServerError, "failed to aggregate usage")
+	}
+	return ctx.JSON(http.StatusOK, AdminUsageSummary{
+		Events: summary.Events, InputTokens: summary.InputTokens, OutputTokens: summary.OutputTokens,
+		CachedInputTokens: summary.CachedInputTokens, CacheCreationTokens: summary.CacheCreationTokens,
+		ReasoningTokens: summary.ReasoningTokens, ByModel: summary.ByModel,
+	})
 }
 
 func (c *UsageController) authorizedQuery(ctx echo.Context) (entities.UsageQuery, error) {
