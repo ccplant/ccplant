@@ -87,6 +87,7 @@ func TestLoadConfigSessionManagerLeaseNameCompatibility(t *testing.T) {
 
 func TestLoadConfigSessionPersistenceS3DedicatedCredentials(t *testing.T) {
 	clearAGENTAPIEnvVars(t)
+	t.Setenv("AGENTAPI_SESSION_PERSISTENCE_ENABLED", "true")
 	t.Setenv("AGENTAPI_SESSION_PERSISTENCE_S3_BUCKET", "storage-bucket")
 	t.Setenv("AGENTAPI_SESSION_PERSISTENCE_S3_ACCESS_KEY_ID", "storage-access")
 	t.Setenv("AGENTAPI_SESSION_PERSISTENCE_S3_SECRET_ACCESS_KEY", "storage-secret")
@@ -96,6 +97,59 @@ func TestLoadConfigSessionPersistenceS3DedicatedCredentials(t *testing.T) {
 	if assert.NotNil(t, loadedConfig.SessionPersistence.S3) {
 		assert.Equal(t, "storage-access", loadedConfig.SessionPersistence.S3.AccessKeyID)
 		assert.Equal(t, "storage-secret", loadedConfig.SessionPersistence.S3.SecretAccessKey)
+	}
+}
+
+func TestLoadConfigS3FeaturesDefaultToGlobalAndAllowOverrides(t *testing.T) {
+	clearAGENTAPIEnvVars(t)
+	t.Setenv("AGENTAPI_S3_BUCKET", "global-bucket")
+	t.Setenv("AGENTAPI_S3_REGION", "us-west-2")
+	t.Setenv("AGENTAPI_S3_ACCESS_KEY_ID", "global-access")
+	t.Setenv("AGENTAPI_S3_SECRET_ACCESS_KEY", "global-secret")
+	t.Setenv("AGENTAPI_OBJECT_STORAGE_ENABLED", "true")
+	t.Setenv("AGENTAPI_SESSION_PERSISTENCE_ENABLED", "true")
+	t.Setenv("AGENTAPI_SESSION_PERSISTENCE_S3_BUCKET", "checkpoints")
+	t.Setenv("AGENTAPI_SESSION_PERSISTENCE_S3_REGION", "eu-central-1")
+
+	loadedConfig, err := LoadConfig("")
+	assert.NoError(t, err)
+	if assert.NotNil(t, loadedConfig.ObjectStorage.S3) {
+		assert.Equal(t, "global-bucket", loadedConfig.ObjectStorage.S3.Bucket)
+		assert.Equal(t, "global-access", loadedConfig.ObjectStorage.S3.AccessKeyID)
+	}
+	assert.True(t, loadedConfig.SessionPersistence.Enabled)
+	assert.Equal(t, "s3", loadedConfig.SessionPersistence.Backend)
+	if assert.NotNil(t, loadedConfig.SessionPersistence.S3) {
+		assert.Equal(t, "checkpoints", loadedConfig.SessionPersistence.S3.Bucket)
+		assert.Equal(t, "eu-central-1", loadedConfig.SessionPersistence.S3.Region)
+		assert.Empty(t, loadedConfig.SessionPersistence.S3.SecretAccessKey)
+	}
+}
+
+func TestLoadConfigSessionPersistenceExplicitDisableWinsOverLegacyBackend(t *testing.T) {
+	clearAGENTAPIEnvVars(t)
+	t.Setenv("AGENTAPI_SESSION_PERSISTENCE_ENABLED", "false")
+	t.Setenv("AGENTAPI_SESSION_PERSISTENCE_BACKEND", "s3")
+	t.Setenv("AGENTAPI_S3_BUCKET", "must-not-enable-persistence")
+
+	loadedConfig, err := LoadConfig("")
+	assert.NoError(t, err)
+	assert.False(t, loadedConfig.SessionPersistence.Enabled)
+	assert.Empty(t, loadedConfig.SessionPersistence.Backend)
+	assert.Nil(t, loadedConfig.SessionPersistence.S3)
+}
+
+func TestLoadConfigSessionPersistenceUsesGlobalS3ByDefault(t *testing.T) {
+	clearAGENTAPIEnvVars(t)
+	t.Setenv("AGENTAPI_S3_BUCKET", "shared-bucket")
+	t.Setenv("AGENTAPI_S3_REGION", "ap-northeast-1")
+	t.Setenv("AGENTAPI_SESSION_PERSISTENCE_ENABLED", "true")
+
+	loadedConfig, err := LoadConfig("")
+	assert.NoError(t, err)
+	if assert.NotNil(t, loadedConfig.SessionPersistence.S3) {
+		assert.Equal(t, "shared-bucket", loadedConfig.SessionPersistence.S3.Bucket)
+		assert.Equal(t, "ap-northeast-1", loadedConfig.SessionPersistence.S3.Region)
 	}
 }
 
@@ -790,6 +844,36 @@ func TestSessionCLIImageConfig(t *testing.T) {
 	loaded, err := LoadConfig("")
 	assert.NoError(t, err)
 	assert.Equal(t, "example/cli:v2", loaded.KubernetesSession.CLIImage)
+}
+
+func TestLoadConfigWorkspaceUsesGlobalS3WithoutEnablingPersistence(t *testing.T) {
+	t.Setenv("AGENTAPI_S3_BUCKET", "workspace-shared")
+	t.Setenv("AGENTAPI_S3_REGION", "ap-northeast-1")
+	t.Setenv("AGENTAPI_WORKSPACE_ENABLED", "true")
+
+	loadedConfig, err := LoadConfig("")
+	assert.NoError(t, err)
+	assert.True(t, loadedConfig.Workspace.Enabled)
+	assert.False(t, loadedConfig.SessionPersistence.Enabled)
+	assert.Empty(t, loadedConfig.SessionPersistence.Backend)
+	if assert.NotNil(t, loadedConfig.Workspace.S3) {
+		assert.Equal(t, "workspace-shared", loadedConfig.Workspace.S3.Bucket)
+		assert.Equal(t, "ap-northeast-1", loadedConfig.Workspace.S3.Region)
+	}
+}
+
+func TestLoadConfigWorkspaceDedicatedS3IsCompleteOverride(t *testing.T) {
+	t.Setenv("AGENTAPI_S3_BUCKET", "global")
+	t.Setenv("AGENTAPI_S3_REGION", "ap-northeast-1")
+	t.Setenv("AGENTAPI_WORKSPACE_ENABLED", "true")
+	t.Setenv("AGENTAPI_WORKSPACE_S3_BUCKET", "workspace-only")
+
+	loadedConfig, err := LoadConfig("")
+	assert.NoError(t, err)
+	if assert.NotNil(t, loadedConfig.Workspace.S3) {
+		assert.Equal(t, "workspace-only", loadedConfig.Workspace.S3.Bucket)
+		assert.Empty(t, loadedConfig.Workspace.S3.Region)
+	}
 }
 
 func TestSessionManagerBuiltinRegistrationFromEnv(t *testing.T) {

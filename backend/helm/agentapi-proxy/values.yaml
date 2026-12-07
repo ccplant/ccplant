@@ -107,6 +107,32 @@ api:
     sessionTokenSecretRef:
       name: ""
       key: AWS_SESSION_TOKEN
+  # Shared S3 configuration for API features. Leave credential refs empty on
+  # EKS and annotate the API ServiceAccount to use IRSA.
+  s3:
+    bucket: ""
+    region: ""
+    prefix: ""
+    endpoint: ""
+    accessKeyIdSecretRef: {name: "", key: access-key-id}
+    secretAccessKeySecretRef: {name: "", key: secret-access-key}
+  objectStorage:
+    enabled: false
+    # Optional complete feature-specific service. Any configured field selects
+    # this block instead of api.s3, so bucket is required when it is used.
+    s3: {}
+  # Reusable ACP Workspace snapshots. Independent from idle session
+  # persistence; the optional override defaults to api.s3.
+  workspace:
+    enabled: false
+    s3: {}
+  sessionPersistence:
+    enabled: false
+    # Empty defaults to s3 when enabled. Set volume only in a workload that
+    # owns session PVCs.
+    backend: ""
+    suspendAfter: 1h
+    s3: {}
   # API application persistence. This is independent from the worker and
   # session-manager stores even when all three roles use the same libSQL
   # service and credentials.
@@ -505,12 +531,13 @@ sessionManager:
     sessionControlPoolSize: 50
     sessionControlBlockingPoolSize: 400
   sessionPersistence:
+    enabled: false
     backend: ""
     suspendAfter: 1h
     s3:
       bucket: ""
-      region: garage
-      prefix: agentapi-sessions/
+      region: ""
+      prefix: ""
       endpoint: ""
       accessKeyIdSecretRef:
         name: ""
@@ -518,6 +545,20 @@ sessionManager:
       secretAccessKeySecretRef:
         name: ""
         key: secret-access-key
+  # Reusable ACP Workspace snapshots. Independent from idle session
+  # persistence; the optional override defaults to sessionManager.s3.
+  workspace:
+    enabled: false
+    s3: {}
+  # Shared S3 configuration for Session Manager features. With EKS IRSA,
+  # annotate sessionManager.serviceAccount and leave credential refs empty.
+  s3:
+    bucket: ""
+    region: ""
+    prefix: ""
+    endpoint: ""
+    accessKeyIdSecretRef: {name: "", key: access-key-id}
+    secretAccessKeySecretRef: {name: "", key: secret-access-key}
   # GitHub material copied into Session Pod Secrets. API OAuth/application
   # credentials remain independently configured at the root github key.
   # GitHub App settings and Enterprise URLs fall back to the root github key

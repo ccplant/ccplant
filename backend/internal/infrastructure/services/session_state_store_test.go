@@ -104,6 +104,38 @@ func TestVolumeSessionStateStoreIsOwnedBySessionPod(t *testing.T) {
 	}
 }
 
+func TestSessionStateStoreS3ConfigDoesNotImplicitlyEnablePersistence(t *testing.T) {
+	store, err := NewSessionStateStore(context.Background(), config.SessionPersistenceConfig{
+		S3: &config.S3StorageConfig{Bucket: "shared-bucket"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if store != nil {
+		t.Fatalf("store type = %T, want disabled persistence", store)
+	}
+}
+
+func TestSessionStateStoreWorkspaceOnlyRoutesTemplatesWithoutPersistence(t *testing.T) {
+	store, err := NewSessionStateStoreWithWorkspace(context.Background(), config.SessionPersistenceConfig{}, config.WorkspaceConfig{
+		Enabled: true,
+		S3:      &config.S3StorageConfig{Bucket: "workspaces", Region: "us-east-1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	routed, ok := store.(routedSessionStateStore)
+	if !ok {
+		t.Fatalf("store type = %T, want routedSessionStateStore", store)
+	}
+	if _, ok := routed.volume.(unavailableSessionStateStore); !ok {
+		t.Fatalf("ordinary store type = %T, want unavailableSessionStateStore", routed.volume)
+	}
+	if _, ok := routed.templates.(*s3SessionStateStore); !ok {
+		t.Fatalf("template store type = %T, want s3SessionStateStore", routed.templates)
+	}
+}
+
 func TestRoutedSessionStateStoreKeepsSessionsOnVolumeAndTemplatesPortable(t *testing.T) {
 	volume := &testStateStore{data: map[string][]byte{}}
 	templates := &testStateStore{data: map[string][]byte{}}

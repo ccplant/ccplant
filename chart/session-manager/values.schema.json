@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
-  "required": ["replicaCount", "image", "parent", "runner", "internalApi", "sessionPersistence", "session", "metrics"],
+  "required": ["replicaCount", "image", "parent", "runner", "internalApi", "sessionPersistence", "workspace", "session", "metrics"],
   "properties": {
     "replicaCount": {"type": "integer", "minimum": 1},
     "resources": {"$ref": "#/$defs/resourceRequirements"},
@@ -59,6 +59,7 @@
       "type": "object",
       "required": ["backend", "suspendAfter", "s3"],
       "properties": {
+        "enabled": {"type": "boolean"},
         "backend": {"enum": ["", "volume", "s3"]},
         "suspendAfter": {"type": "string", "minLength": 1},
         "s3": {
@@ -74,6 +75,15 @@
         }
       }
     },
+    "workspace": {
+      "type": "object",
+      "required": ["enabled", "s3"],
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "s3": {"$ref": "#/$defs/s3Config"}
+      }
+    },
+    "s3": {"$ref": "#/$defs/s3Config"},
     "session": {
       "type": "object",
       "required": ["provisioner"],
@@ -145,6 +155,17 @@
       "properties": {
         "name": {"type": "string"},
         "key": {"type": "string", "minLength": 1}
+      }
+    },
+    "s3Config": {
+      "type": "object",
+      "properties": {
+        "bucket": {"type": "string"},
+        "region": {"type": "string"},
+        "prefix": {"type": "string"},
+        "endpoint": {"type": "string"},
+        "accessKeyIdSecretRef": {"$ref": "#/$defs/optionalNamedSecretRef"},
+        "secretAccessKeySecretRef": {"$ref": "#/$defs/optionalNamedSecretRef"}
       }
     }
   }

@@ -87,6 +87,40 @@ Expand the name of the chart.
 {{- end }}
 {{- end }}
 
+{{/* S3 settings and optional static credentials for a single config scope. */}}
+{{- define "agentapi-proxy.s3ConfigEnv" -}}
+{{- $s3 := .s3 | default dict -}}
+{{- $prefix := .prefix -}}
+{{- with (dig "bucket" "" $s3) }}
+- {name: {{ printf "%s_BUCKET" $prefix }}, value: {{ . | quote }}}
+{{- end }}
+{{- with (dig "region" "" $s3) }}
+- {name: {{ printf "%s_REGION" $prefix }}, value: {{ . | quote }}}
+{{- end }}
+{{- with (dig "prefix" "" $s3) }}
+- {name: {{ printf "%s_PREFIX" $prefix }}, value: {{ . | quote }}}
+{{- end }}
+{{- with (dig "endpoint" "" $s3) }}
+- {name: {{ printf "%s_ENDPOINT" $prefix }}, value: {{ . | quote }}}
+{{- end }}
+{{- $accessKeyRef := dig "accessKeyIdSecretRef" (dict) $s3 -}}
+{{- if (dig "name" "" $accessKeyRef) }}
+- name: {{ printf "%s_ACCESS_KEY_ID" $prefix }}
+  valueFrom:
+    secretKeyRef:
+      name: {{ dig "name" "" $accessKeyRef | quote }}
+      key: {{ dig "key" "access-key-id" $accessKeyRef | quote }}
+{{- end }}
+{{- $secretKeyRef := dig "secretAccessKeySecretRef" (dict) $s3 -}}
+{{- if (dig "name" "" $secretKeyRef) }}
+- name: {{ printf "%s_SECRET_ACCESS_KEY" $prefix }}
+  valueFrom:
+    secretKeyRef:
+      name: {{ dig "name" "" $secretKeyRef | quote }}
+      key: {{ dig "key" "secret-access-key" $secretKeyRef | quote }}
+{{- end }}
+{{- end }}
+
 {{/* Role-specific image helpers. Empty role values preserve the legacy root image. */}}
 {{- define "agentapi-proxy.apiImage" -}}
 {{- $api := .Values.api | default dict -}}

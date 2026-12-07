@@ -933,8 +933,8 @@ func (m *KubernetesSessionManager) CheckpointSessionState(ctx context.Context, s
 	// not retain their original RunServerRequest. The public template endpoint
 	// has already restricted this operation to ACP sessions, so a missing
 	// request must not make an otherwise persistent session look unsupported.
-	if m.config.SessionPersistence.Backend == "" {
-		return fmt.Errorf("session context templates require a persistent ACP session")
+	if !m.config.Workspace.Enabled {
+		return fmt.Errorf("workspace snapshots are disabled")
 	}
 	if req := session.Request(); req != nil && req.AgentType != "" && req.AgentType != "claude-acp" && req.AgentType != "codex-acp" {
 		return fmt.Errorf("session context templates require a persistent ACP session")
@@ -943,6 +943,9 @@ func (m *KubernetesSessionManager) CheckpointSessionState(ctx context.Context, s
 }
 
 func (m *KubernetesSessionManager) CreateSessionContextSnapshot(ctx context.Context, sessionID, snapshotID string) error {
+	if !m.config.Workspace.Enabled {
+		return fmt.Errorf("workspace snapshots are disabled")
+	}
 	if !isTemplateSnapshotID(snapshotID) {
 		return fmt.Errorf("invalid template snapshot ID")
 	}
