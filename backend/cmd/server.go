@@ -262,6 +262,18 @@ func newTriggerSessionManager(cfg *config.Config) *controlapi.SessionManager {
 		WithSessionAPIURL(apiURL)
 }
 
+func newSlackTriggerSessionManager(cfg *config.Config) *controlapi.SessionManager {
+	localURL := "http://127.0.0.1:" + port
+	apiURL := cfg.Worker.SessionAPIURL
+	if apiURL == "" {
+		apiURL = localURL
+	}
+	return controlapi.NewSessionManager(localURL, cfg.Worker.SlackAPIToken).
+		WithControlPath("/internal/slack-worker").
+		WithExecutionTokenSigningKey(cfg.Worker.ExecutionTokenSigningKey).
+		WithSessionAPIURL(apiURL)
+}
+
 // registerScheduleHandlers registers schedule REST API handlers
 func registerScheduleHandlers(proxyServer *app.Server) {
 	log.Printf("[SCHEDULE_HANDLERS] Registering schedule handlers...")
@@ -519,7 +531,7 @@ func registerSlackBotHandlers(configData *config.Config, proxyServer *app.Server
 	slackbotRepo := repositories.NewKubernetesSlackBotRepository(proxyServer.GetPersistenceClient(), namespace)
 
 	// Create and register SlackBot management handlers (no event reception - handled by Socket Mode)
-	slackbotHandlers := slackbot.NewHandlers(slackbotRepo, newTriggerSessionManager(configData), proxyServer.GetSessionProfileRepository(), proxyServer.GetSettingsRepository())
+	slackbotHandlers := slackbot.NewHandlers(slackbotRepo, newSlackTriggerSessionManager(configData), proxyServer.GetSessionProfileRepository(), proxyServer.GetSettingsRepository())
 	proxyServer.AddCustomHandler(slackbotHandlers)
 
 	log.Printf("[SLACKBOT_HANDLERS] SlackBot management handlers registered successfully")

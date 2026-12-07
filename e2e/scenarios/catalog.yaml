@@ -606,7 +606,7 @@ scenarios:
       slack_workspace_id: T-E2E
   - id: api.integration.slack-session-attach
     category: integration
-    description: 検証済み個人DMのsynthetic botが実sessionをワンクリック接続用Block Kit actionとして提示し、新規session認可、未接続thread、attach、default資格情報の返信配送、trace単位のdeliveryイベント列を検証する
+    description: 検証済み個人DMのsynthetic botが実sessionをBlock Kit actionとして提示し、選択時にbotの新規root投稿を作成して返却tsへattachすること、新規session認可、未接続thread、default資格情報の返信配送、trace単位のdeliveryイベント列を検証する
     kind: go-test
     package: ./scenarios/api
     test: TestSlackSessionAttach
