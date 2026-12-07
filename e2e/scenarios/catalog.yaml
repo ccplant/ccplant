@@ -533,7 +533,7 @@ scenarios:
     timeout: 3m
   - id: api.integration.webhook-delivery-state-machine
     category: integration
-    description: 同一GitHub deliveryの再送がsessionを重複作成せず単一のprocessed終端を保持する
+    description: GitHub senderが無効な認証元を上書きせず、同一deliveryの再送がsessionを重複作成しない
     kind: go-test
     package: ./scenarios/api
     test: TestWebhookDeliveryStateMachine
