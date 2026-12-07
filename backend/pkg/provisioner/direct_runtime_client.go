@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -237,13 +238,32 @@ func (w *directRuntimeWorker) postStatus(ctx context.Context, status string) err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		if detail := strings.TrimSpace(string(body)); detail != "" {
-			return fmt.Errorf("status push returned HTTP %d: %s", resp.StatusCode, detail)
-		}
-		return fmt.Errorf("status push returned HTTP %d", resp.StatusCode)
+		return fmt.Errorf("status push returned HTTP %d%s", resp.StatusCode, responseErrorDetail(resp.Body))
 	}
 	return nil
+}
+
+// responseErrorDetail returns the parent's error message so a rejected push is
+// diagnosable from the Session Pod log alone. Status codes such as 503 are used
+// for several distinct failures on the parent side.
+func responseErrorDetail(body io.Reader) string {
+	raw, _ := io.ReadAll(io.LimitReader(body, 1024))
+	detail := strings.TrimSpace(string(raw))
+	var payload struct {
+		Message string `json:"message"`
+		Error   string `json:"error"`
+	}
+	if json.Unmarshal(raw, &payload) == nil {
+		if payload.Message != "" {
+			detail = payload.Message
+		} else if payload.Error != "" {
+			detail = payload.Error
+		}
+	}
+	if detail == "" {
+		return ""
+	}
+	return ": " + strconv.Quote(detail)
 }
 
 func (w *directRuntimeWorker) run(ctx context.Context) {

@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/modules/schedule"
+	"github.com/takutakahashi/agentapi-proxy/internal/modules/slackbot"
 	"github.com/takutakahashi/agentapi-proxy/internal/modules/webhook"
 	"github.com/takutakahashi/agentapi-proxy/pkg/config"
 	"github.com/takutakahashi/agentapi-proxy/pkg/executiontoken"
@@ -23,6 +24,29 @@ import (
 type triggerStartClock struct{ now time.Time }
 
 func (c triggerStartClock) Now() time.Time { return c.now }
+
+func TestSlackSimulationManagerUsesSlackWorkerSurface(t *testing.T) {
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, "/internal/slack-worker/attachable-sessions", r.URL.Path)
+		require.Equal(t, "Bearer slack-secret", r.Header.Get("Authorization"))
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[]`))
+	}))
+	defer api.Close()
+	u, err := url.Parse(api.URL)
+	require.NoError(t, err)
+	previousPort := port
+	port = u.Port()
+	t.Cleanup(func() { port = previousPort })
+
+	cfg := config.DefaultConfig()
+	cfg.Worker.SlackAPIToken = "slack-secret"
+	manager := newSlackTriggerSessionManager(cfg)
+	_, err = manager.ListAttachableSlackSessions(t.Context(), slackbot.SlackSessionAssignment{
+		BotID: "bot", WorkspaceID: "workspace", MemberID: "member",
+	})
+	require.NoError(t, err)
+}
 
 func TestAPITriggersUseStartEndpoint(t *testing.T) {
 	var starts []entities.StartRequest

@@ -9,8 +9,10 @@ import (
 	"errors"
 	runnercore "github.com/takutakahashi/agentapi-proxy/internal/core/sessionrunner"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
+	"path"
 	"strconv"
 	"strings"
 
@@ -58,7 +60,7 @@ func (c *SessionRuntimeController) Checkpoint(ctx echo.Context) error {
 	}
 	resp, err := tunnel.Do(ctx.Request().Context(), route.SessionID, route.SessionID, route.RemoteSessionID, req)
 	if err != nil {
-		return echo.NewHTTPError(http.StatusServiceUnavailable, err.Error())
+		return c.unavailable(ctx, route, "checkpoint tunnel", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -95,10 +97,10 @@ func (c *SessionRuntimeController) UpdateStatus(ctx echo.Context) error {
 		return echo.NewHTTPError(http.StatusBadRequest, "status is required")
 	}
 	if c.status == nil {
-		return echo.NewHTTPError(http.StatusServiceUnavailable, "status recorder is unavailable")
+		return c.unavailable(ctx, route, "record status", errors.New("status recorder is unavailable"))
 	}
 	if err := c.status.RecordRemoteSessionStatus(ctx.Request().Context(), route, input.Status); err != nil {
-		return echo.NewHTTPError(http.StatusServiceUnavailable, err.Error())
+		return c.unavailable(ctx, route, "record status "+strconv.Quote(input.Status), err)
 	}
 	return ctx.NoContent(http.StatusNoContent)
 }
@@ -130,10 +132,12 @@ func (c *SessionRuntimeController) authorize(ctx echo.Context) (*repositories.Se
 	}
 	if c.runners != nil {
 		if err := c.runners.MarkStarted(ctx.Request().Context(), route.SessionID, generation); err != nil && !errors.Is(err, runnercore.ErrNotFound) {
+			status := http.StatusServiceUnavailable
 			if errors.Is(err, runnercore.ErrConflict) {
-				return route, http.StatusConflict
+				status = http.StatusConflict
 			}
-			return route, http.StatusServiceUnavailable
+			logSessionRuntimeFailure(ctx, route, "mark allocation started", status, err)
+			return route, status
 		}
 	}
 	return route, http.StatusOK
@@ -145,11 +149,11 @@ func (c *SessionRuntimeController) WaitRequests(ctx echo.Context) error {
 		return ctx.NoContent(status)
 	}
 	if err := c.store.TouchManager(ctx.Request().Context(), route.SessionID, ctx.QueryParam("instance_id")); err != nil {
-		return ctx.JSON(http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
+		return c.unavailableJSON(ctx, route, "touch manager", err)
 	}
 	requests, err := c.store.ReadCommands(ctx.Request().Context(), route.SessionID, ctx.QueryParam("after"), parseWait(ctx.QueryParam("wait")), parseControlCount(ctx.QueryParam("count")))
 	if err != nil {
-		return ctx.JSON(http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
+		return c.unavailableJSON(ctx, route, "read commands", err)
 	}
 	if len(requests) == 0 {
 		return ctx.NoContent(http.StatusNoContent)
@@ -163,7 +167,7 @@ func (c *SessionRuntimeController) AppendFrames(ctx echo.Context) error {
 		return ctx.NoContent(status)
 	}
 	if err := c.store.TouchManager(ctx.Request().Context(), route.SessionID, ctx.QueryParam("instance_id")); err != nil {
-		return ctx.JSON(http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
+		return c.unavailableJSON(ctx, route, "touch manager", err)
 	}
 	if ctx.Request().Header.Get("Content-Encoding") == "gzip" {
 		reader, err := gzip.NewReader(ctx.Request().Body)
@@ -183,7 +187,7 @@ func (c *SessionRuntimeController) AppendFrames(ctx echo.Context) error {
 	requestID := request.Frames[0].RequestID
 	belongs, err := c.store.RequestBelongsToManager(ctx.Request().Context(), requestID, route.SessionID)
 	if err != nil {
-		return ctx.JSON(http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
+		return c.unavailableJSON(ctx, route, "check request ownership", err)
 	}
 	if !belongs {
 		return ctx.NoContent(http.StatusForbidden)
@@ -198,12 +202,12 @@ func (c *SessionRuntimeController) AppendFrames(ctx echo.Context) error {
 		return c.store.AppendFrames(operationCtx, requestID, request.Frames)
 	}, telemetry.Int64("esm.response.frame_count", int64(len(request.Frames))), telemetry.Int64("esm.response.body.size", responseFrameBytes(request.Frames)))
 	if err != nil {
-		return ctx.JSON(http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
+		return c.unavailableJSON(ctx, route, "append frames", err)
 	}
 	for _, frame := range request.Frames {
 		if frame.CommandStreamID != "" {
 			if err := c.store.AckCommand(ctx.Request().Context(), route.SessionID, frame.CommandStreamID); err != nil {
-				return ctx.JSON(http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
+				return c.unavailableJSON(ctx, route, "ack command", err)
 			}
 		}
 	}
@@ -216,4 +220,26 @@ func responseFrameBytes(frames []core.ResponseFrame) int64 {
 		total += int64(len(frame.Body))
 	}
 	return total
+}
+
+// unavailable logs why a runtime request is rejected with 503 before returning
+// the error to the Session Pod. The runtime only reports the HTTP status in its
+// own logs, so without this the cause of a failed start cannot be recovered.
+func (c *SessionRuntimeController) unavailable(ctx echo.Context, route *repositories.SessionRoute, operation string, err error) error {
+	logSessionRuntimeFailure(ctx, route, operation, http.StatusServiceUnavailable, err)
+	return echo.NewHTTPError(http.StatusServiceUnavailable, err.Error())
+}
+
+func (c *SessionRuntimeController) unavailableJSON(ctx echo.Context, route *repositories.SessionRoute, operation string, err error) error {
+	logSessionRuntimeFailure(ctx, route, operation, http.StatusServiceUnavailable, err)
+	return ctx.JSON(http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
+}
+
+func logSessionRuntimeFailure(ctx echo.Context, route *repositories.SessionRoute, operation string, status int, err error) {
+	sessionID := ctx.Param("sessionId")
+	if route != nil && route.SessionID != "" {
+		sessionID = route.SessionID
+	}
+	log.Printf("[SESSION_RUNTIME] %s %s rejected with HTTP %d for session %s (generation=%s, operation=%s): %v",
+		ctx.Request().Method, path.Base(ctx.Request().URL.Path), status, sessionID, ctx.QueryParam("generation"), operation, err)
 }

@@ -46,7 +46,7 @@ func TestWebhookDeliveryStateMachine(t *testing.T) {
 		"triggers": []any{map[string]any{"name": "push", "enabled": true, "conditions": map[string]any{"github": map[string]any{"events": []string{"push"}}}}},
 		"session_config": map[string]any{
 			"initial_message_template": "SM-16 delivery verification", "tags": map[string]string{"e2e_run": name},
-			"params": map[string]any{"pool": pool, "agent_type": envOrDefault("E2E_PARAM_AGENT_TYPE", "codex-acp"), "session_ttl": "15m", "docker": map[string]any{"enabled": false}},
+			"params": map[string]any{"pool": pool, "agent_type": envOrDefault("E2E_PARAM_AGENT_TYPE", "codex-acp"), "credential_source": "none", "session_ttl": "15m", "docker": map[string]any{"enabled": false}},
 		},
 	}, &created, http.StatusCreated)
 	if created.ID == "" || created.WebhookURL == "" {
@@ -77,6 +77,13 @@ func TestWebhookDeliveryStateMachine(t *testing.T) {
 	second := postGitHubDelivery(t, created.WebhookURL, secret, deliveryID, body)
 	if second.SessionID != sessionID {
 		t.Fatalf("duplicate delivery session_id differs: got %q", second.SessionID)
+	}
+	var senderCredentialSessions struct {
+		Sessions []searchSession `json:"sessions"`
+	}
+	request(t, c, http.MethodGet, "/search?scope=user&tag.e2e_run="+url.QueryEscape(name)+"&tag.credential_source=github_sender", nil, &senderCredentialSessions, http.StatusOK)
+	if len(senderCredentialSessions.Sessions) != 0 {
+		t.Fatalf("credential_source=none was overridden by GitHub sender metadata: %+v", senderCredentialSessions.Sessions)
 	}
 
 	var got struct {

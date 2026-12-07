@@ -110,6 +110,34 @@ func TestSlackChannelResolverPostMessageBlocksIncludesFallbackAndActions(t *test
 	require.Equal(t, blocks, received.Blocks)
 }
 
+func TestSlackChannelResolverPostRootMessageReturnsTimestamp(t *testing.T) {
+	var received postMessageRequest
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&received))
+		require.NoError(t, json.NewEncoder(w).Encode(postMessageResponse{OK: true, TS: "1710000000.123456"}))
+	}))
+	defer server.Close()
+
+	resolver := NewSlackChannelResolver(fake.NewSimpleClientset(), "test-ns").WithSlackAPIBase(server.URL)
+	ts, err := resolver.PostRootMessage(context.Background(), "D1", "session title", "xoxb-test")
+	require.NoError(t, err)
+	require.Equal(t, "1710000000.123456", ts)
+	require.Equal(t, "D1", received.Channel)
+	require.Empty(t, received.ThreadTS)
+	require.Equal(t, "session title", received.Text)
+}
+
+func TestSlackChannelResolverPostRootMessageRequiresTimestamp(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		require.NoError(t, json.NewEncoder(w).Encode(postMessageResponse{OK: true}))
+	}))
+	defer server.Close()
+
+	resolver := NewSlackChannelResolver(fake.NewSimpleClientset(), "test-ns").WithSlackAPIBase(server.URL)
+	_, err := resolver.PostRootMessage(context.Background(), "D1", "session title", "xoxb-test")
+	require.ErrorContains(t, err, "did not include")
+}
+
 func TestSlackChannelResolver_GetBotTokenUsesSeparateSecretClient(t *testing.T) {
 	cacheClient := fake.NewSimpleClientset()
 	secretClient := fake.NewSimpleClientset(&corev1.Secret{
@@ -223,6 +251,29 @@ func TestSlackChannelResolver_ResolveChannelName_SlackAPI(t *testing.T) {
 	if name != "prod-deploys" {
 		t.Errorf("ResolveChannelName() = %q, want %q", name, "prod-deploys")
 	}
+}
+
+func TestSlackChannelResolver_ResolveChannelName_DirectMessageFallsBackToID(t *testing.T) {
+	const channelID = "D08T033L1AN"
+	mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, channelID, r.URL.Query().Get("channel"))
+		require.Equal(t, "Bearer xoxb-real-token", r.Header.Get("Authorization"))
+		w.Header().Set("Content-Type", "application/json")
+		require.NoError(t, json.NewEncoder(w).Encode(map[string]any{
+			"ok": true,
+			"channel": map[string]any{
+				"id":    channelID,
+				"is_im": true,
+				"user":  "U08TEST",
+			},
+		}))
+	}))
+	defer mockServer.Close()
+
+	resolver := NewSlackChannelResolver(fake.NewSimpleClientset(), "test-ns").WithSlackAPIBase(mockServer.URL)
+	name, err := resolver.ResolveChannelName(context.Background(), channelID, "xoxb-real-token")
+	require.NoError(t, err)
+	require.Equal(t, channelID, name)
 }
 
 func TestSlackChannelResolver_UpsertConfigMap_Create(t *testing.T) {

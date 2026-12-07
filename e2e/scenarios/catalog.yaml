@@ -533,7 +533,7 @@ scenarios:
     timeout: 3m
   - id: api.integration.webhook-delivery-state-machine
     category: integration
-    description: 同一GitHub deliveryの再送がsessionを重複作成せず単一のprocessed終端を保持する
+    description: GitHub senderが無効な認証元を上書きせず、同一deliveryの再送がsessionを重複作成しない
     kind: go-test
     package: ./scenarios/api
     test: TestWebhookDeliveryStateMachine
@@ -564,7 +564,7 @@ scenarios:
     timeout: 30s
   - id: api.integration.slackbot-state-machine
     category: integration
-    description: DMのmentionなしコマンドとchannel_type欠落時のlink、チャンネルのmention必須ingress、default接続の自己返信抑止、pause/resume、deletionを通じてSlackBot event admissionとside effectを検証する
+    description: DMのmentionなしコマンドと通常返信、channel_type欠落時のlink、未登録DMへの警告抑止、チャンネルのmention必須ingress、default接続の自己返信抑止、pause/resume、deletionを通じてSlackBot event admissionとside effectを検証する
     kind: go-test
     package: ./scenarios/api
     test: TestSlackBotStateMachine
@@ -606,7 +606,7 @@ scenarios:
       slack_workspace_id: T-E2E
   - id: api.integration.slack-session-attach
     category: integration
-    description: 検証済み個人DMのsynthetic botが実sessionをワンクリック接続用Block Kit actionとして提示し、新規session認可、未接続thread、attach、default資格情報の返信配送、trace単位のdeliveryイベント列を検証する
+    description: 検証済み個人DMのsynthetic botが実sessionをBlock Kit actionとして提示し、選択時にbotの新規root投稿を作成して返却tsへattachすること、新規session認可、未接続thread、default資格情報の返信配送、trace単位のdeliveryイベント列を検証する
     kind: go-test
     package: ./scenarios/api
     test: TestSlackSessionAttach

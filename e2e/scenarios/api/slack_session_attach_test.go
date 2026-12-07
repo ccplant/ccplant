@@ -189,8 +189,9 @@ func TestSlackSessionAttach(t *testing.T) {
 		t.Fatalf("DM sessions command did not post the interactive picker: %+v", picker)
 	}
 	foundPickerAction := false
+	selectedActionValue := ""
 	for _, action := range picker.BlockActions {
-		if action.ActionID != "ccplant_attach_session" || action.Text != "この会話に接続" {
+		if action.ActionID != "ccplant_attach_session" || action.Text != "新しいスレッドで接続" {
 			continue
 		}
 		var value struct {
@@ -202,12 +203,53 @@ func TestSlackSessionAttach(t *testing.T) {
 		}
 		if value.BotID == botID && value.SessionID == started.SessionID {
 			foundPickerAction = true
+			selectedActionValue = action.Value
 			break
 		}
 	}
 	if !foundPickerAction {
 		t.Fatalf("DM picker did not include a one-click action for session %s: %+v", started.SessionID, picker.BlockActions)
 	}
+
+	// Selecting the picker action must create a new bot root message, then move
+	// the durable attachment to that returned timestamp. The picker message must
+	// not become the conversation root.
+	rootTS := fmt.Sprintf("%d.000010", time.Now().UnixNano())
+	pickerMessageTS := fmt.Sprintf("%d.000009", time.Now().UnixNano())
+	var selected slackBotSimulation
+	request(t, c, http.MethodPost, simulationBotPath+"/simulate", map[string]any{
+		"dry_run": false, "default_connection": true, "bot_user_id": "U-BOT", "team_id": challenge.WorkspaceID,
+		"root_message_ts": rootTS,
+		"block_interaction": map[string]string{
+			"team_id": challenge.WorkspaceID, "channel_id": "D-E2E-PICKER", "user_id": memberID,
+			"message_ts": pickerMessageTS, "action_id": "ccplant_attach_session", "value": selectedActionValue,
+		},
+		"event": map[string]string{
+			"type": "message", "channel": "D-E2E-PICKER", "channel_type": "im", "user": memberID,
+			"text": "sessions", "ts": pickerMessageTS,
+		},
+	}, &selected, http.StatusOK)
+	if selected.Decision == "error" || len(selected.Errors) > 0 {
+		t.Fatalf("session picker action failed: %+v", selected)
+	}
+	if len(selected.Posts) != 2 || selected.Posts[0].ThreadTS != "" || selected.Posts[1].ThreadTS != rootTS {
+		t.Fatalf("picker action did not create a root followed by a threaded confirmation: %+v", selected.Posts)
+	}
+	if selected.Posts[0].Channel != "D-E2E-PICKER" || !strings.Contains(selected.Posts[0].Text, started.SessionID) {
+		t.Fatalf("new root did not identify the selected session: %+v", selected.Posts[0])
+	}
+	var rootAttached []struct {
+		ID string `json:"id"`
+	}
+	rootQuery := "tag.slack_channel=" + url.QueryEscape("D-E2E-PICKER") + "&tag.slack_thread_ts=" + url.QueryEscape(rootTS) +
+		"&tag.slack_workspace_id=" + url.QueryEscape(challenge.WorkspaceID) + "&tag.slack_member_id=" + url.QueryEscape(memberID)
+	requestSlackWorker(t, c, workerToken, http.MethodGet, "/internal/slack-worker/sessions?"+rootQuery, nil, &rootAttached, http.StatusOK)
+	if len(rootAttached) != 1 || rootAttached[0].ID != started.SessionID {
+		t.Fatalf("new root timestamp was not persisted as the exact attachment: %+v", rootAttached)
+	}
+	// Restore the original fixture assignment for the remaining routing and
+	// delivery assertions in this composed scenario.
+	requestSlackWorker(t, c, workerToken, http.MethodPost, attachPath, assignment, nil, http.StatusOK)
 
 	// A synthetic Slack home bot intentionally has no persisted SlackBot row or
 	// session_config. Select a preview-isolated profile through the durable

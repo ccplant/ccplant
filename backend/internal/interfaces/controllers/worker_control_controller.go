@@ -759,7 +759,11 @@ func slackCommandAssignment(c echo.Context) slackAssignmentRequest {
 }
 
 func slackAttachableStatus(status string) bool {
-	switch strings.ToLower(strings.TrimSpace(status)) {
+	status, valid := entities.NormalizeSessionStatus(strings.ToLower(strings.TrimSpace(status)))
+	if !valid {
+		return false
+	}
+	switch status {
 	case "creating", "starting", "active", "running":
 		return true
 	default:

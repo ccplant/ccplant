@@ -35,7 +35,24 @@ type SlackBotSimulationRequest struct {
 	TeamID         string         `json:"team_id,omitempty"`
 	ChannelName    string         `json:"channel_name,omitempty"`
 	ThreadMessages []SlackMessage `json:"thread_messages,omitempty"`
-	Event          SlackEvent     `json:"event"`
+	// BlockInteraction enters through the production session-picker action path.
+	// It requires dry_run=false because a successful action persistently moves the
+	// selected session attachment to the synthetic root message timestamp.
+	BlockInteraction *SlackBotSimulationInteraction `json:"block_interaction,omitempty"`
+	// RootMessageTS is the deterministic timestamp returned by the offline Slack
+	// recorder when BlockInteraction creates a new top-level message.
+	RootMessageTS string     `json:"root_message_ts,omitempty"`
+	Event         SlackEvent `json:"event"`
+}
+
+type SlackBotSimulationInteraction struct {
+	TeamID    string `json:"team_id"`
+	ChannelID string `json:"channel_id"`
+	UserID    string `json:"user_id"`
+	ThreadTS  string `json:"thread_ts,omitempty"`
+	MessageTS string `json:"message_ts"`
+	ActionID  string `json:"action_id"`
+	Value     string `json:"value"`
 }
 
 func (r SlackBotSimulationRequest) isDryRun() bool {
@@ -65,6 +82,7 @@ type SlackBotSimulationResponse struct {
 	SideEffects    []string                   `json:"side_effects"`
 	PostedMessages []string                   `json:"posted_messages,omitempty"`
 	BlockActions   []SlackBotSimulationAction `json:"block_actions,omitempty"`
+	Posts          []SlackBotSimulationPost   `json:"posts,omitempty"`
 	Errors         []string                   `json:"errors,omitempty"`
 }
 
@@ -74,6 +92,12 @@ type SlackBotSimulationAction struct {
 	ActionID string `json:"action_id"`
 	Text     string `json:"text"`
 	Value    string `json:"value"`
+}
+
+type SlackBotSimulationPost struct {
+	Channel  string `json:"channel"`
+	ThreadTS string `json:"thread_ts,omitempty"`
+	Text     string `json:"text"`
 }
 
 type SlackBotSimulationSession struct {
@@ -95,7 +119,7 @@ func SimulateSlackBotEvent(ctx context.Context, repo repositories.SlackBotReposi
 	if dryRunner, ok := sessionManager.(triggerSessionDryRunner); ok {
 		recorder.dryRunner = dryRunner
 	}
-	slack := &simulationSlackClient{channelName: req.ChannelName, threadMessages: req.ThreadMessages}
+	slack := &simulationSlackClient{channelName: req.ChannelName, threadMessages: req.ThreadMessages, rootMessageTS: req.RootMessageTS}
 	handler := NewSlackBotEventHandler(repo, recorder, "simulation-secret", "bot-token", slack, "https://simulation.invalid", false, profileRepo)
 	handler.WithSettingsRepository(settingsRepo)
 	handler.synchronous = true
@@ -108,7 +132,22 @@ func SimulateSlackBotEvent(ctx context.Context, repo repositories.SlackBotReposi
 	if req.DefaultConnection {
 		botKey = slackBotDefaultID
 	}
-	ingressReason, err := processSlackEventPayload(ctx, botKey, req.BotUserID, SlackPayload{Type: payloadType, TeamID: req.TeamID, Event: &req.Event}, handler)
+	ingressReason := ""
+	var err error
+	if req.BlockInteraction != nil {
+		if dryRun {
+			err = fmt.Errorf("block_interaction requires dry_run=false")
+		} else {
+			interaction := req.BlockInteraction
+			err = handler.HandleSlackBlockInteraction(ctx, botKey, SlackBlockInteraction{
+				TeamID: interaction.TeamID, ChannelID: interaction.ChannelID, UserID: interaction.UserID,
+				ThreadTS: interaction.ThreadTS, MessageTS: interaction.MessageTS,
+				ActionID: interaction.ActionID, Value: interaction.Value,
+			})
+		}
+	} else {
+		ingressReason, err = processSlackEventPayload(ctx, botKey, req.BotUserID, SlackPayload{Type: payloadType, TeamID: req.TeamID, Event: &req.Event}, handler)
+	}
 	response := SlackBotSimulationResponse{DryRun: dryRun, Decision: handler.eventOutcome(), SideEffects: recorder.sideEffects()}
 	if response.Decision == "" {
 		response.Decision = simulationDecisionIgnore
@@ -145,6 +184,9 @@ func SimulateSlackBotEvent(ctx context.Context, repo repositories.SlackBotReposi
 			})
 		}
 	}
+	for _, post := range slack.postTargets {
+		response.Posts = append(response.Posts, SlackBotSimulationPost{Channel: post.channel, ThreadTS: post.threadTS, Text: post.message})
+	}
 	if ingressReason != "" {
 		response.Reason = ingressReason
 	} else if response.Decision == simulationDecisionIgnore {
@@ -167,12 +209,16 @@ type simulationSlackClient struct {
 	channelName    string
 	threadMessages []SlackMessage
 	posts          []string
+	postTargets    []simulationPostTarget
+	rootMessageTS  string
+	rootMessageErr error
 	normalPosts    int
 	ephemeral      []simulationEphemeralPost
 	blocks         [][]SlackMessageBlock
 }
 
 type simulationEphemeralPost struct{ channel, memberID, threadTS, message string }
+type simulationPostTarget struct{ channel, threadTS, message string }
 
 func (s *simulationSlackClient) ResolveChannelName(context.Context, string, string) (string, error) {
 	if s.channelName == "" {
@@ -189,10 +235,24 @@ func (*simulationSlackClient) GetSettingsSecretValue(context.Context, string, st
 func (s *simulationSlackClient) FetchThreadReplies(context.Context, string, string, string) ([]SlackMessage, error) {
 	return s.threadMessages, nil
 }
-func (s *simulationSlackClient) PostMessage(_ context.Context, _, _, message, _ string) error {
+func (s *simulationSlackClient) PostMessage(_ context.Context, channel, threadTS, message, _ string) error {
 	s.posts = append(s.posts, message)
+	s.postTargets = append(s.postTargets, simulationPostTarget{channel: channel, threadTS: threadTS, message: message})
 	s.normalPosts++
 	return nil
+}
+func (s *simulationSlackClient) PostRootMessage(_ context.Context, channel, message, _ string) (string, error) {
+	if s.rootMessageErr != nil {
+		return "", s.rootMessageErr
+	}
+	threadTS := s.rootMessageTS
+	if threadTS == "" {
+		threadTS = "simulation-root-ts"
+	}
+	s.posts = append(s.posts, message)
+	s.postTargets = append(s.postTargets, simulationPostTarget{channel: channel, message: message})
+	s.normalPosts++
+	return threadTS, nil
 }
 func (s *simulationSlackClient) PostMessageBlocks(_ context.Context, _, _ string, fallback string, blocks []SlackMessageBlock, _ string) error {
 	s.posts = append(s.posts, fallback)
@@ -251,6 +311,20 @@ func (s *simulationSessionManager) ListSessions(filter entities.SessionFilter) [
 		return s.reader.ListSessions(filter)
 	}
 	return nil
+}
+func (s *simulationSessionManager) ListAttachableSlackSessions(ctx context.Context, assignment SlackSessionAssignment) ([]SlackSessionSummary, error) {
+	control, ok := s.reader.(SlackSessionControl)
+	if !ok {
+		return nil, fmt.Errorf("session attachments are not supported by the simulation target")
+	}
+	return control.ListAttachableSlackSessions(ctx, assignment)
+}
+func (s *simulationSessionManager) AttachSlackSession(ctx context.Context, sessionID string, assignment SlackSessionAssignment) (SlackSessionSummary, error) {
+	control, ok := s.reader.(SlackSessionControl)
+	if !ok {
+		return SlackSessionSummary{}, fmt.Errorf("session attachments are not supported by the simulation target")
+	}
+	return control.AttachSlackSession(ctx, sessionID, assignment)
 }
 func (*simulationSessionManager) DeleteSession(string) error { return nil }
 func (s *simulationSessionManager) SendMessage(_ context.Context, id, _ string) error {

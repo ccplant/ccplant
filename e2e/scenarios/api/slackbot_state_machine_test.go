@@ -31,6 +31,11 @@ type slackBotSimulation struct {
 		Text     string `json:"text"`
 		Value    string `json:"value"`
 	} `json:"block_actions"`
+	Posts []struct {
+		Channel  string `json:"channel"`
+		ThreadTS string `json:"thread_ts"`
+		Text     string `json:"text"`
+	} `json:"posts"`
 }
 
 func TestSlackBotStateMachine(t *testing.T) {
@@ -98,6 +103,10 @@ func TestSlackBotStateMachine(t *testing.T) {
 		containsSubstring(linkWithoutChannelType.PostedMessages, "このチャンネルに対応する bot が登録されていません") {
 		t.Fatalf("D-prefixed link command fell through to unmatched bot discovery: %+v", linkWithoutChannelType)
 	}
+	unmatchedDM := simulateDefaultConnectionUnmatchedDM(t, c, path)
+	if unmatchedDM.Decision != "ignore" || len(unmatchedDM.SideEffects) != 0 {
+		t.Fatalf("default connection warned on an unmatched DM: %+v", unmatchedDM)
+	}
 	resumed := simulateSlackBot(t, c, path, channelName)
 	// Admission is the state-machine boundary under test. The downstream /start
 	// dry-run may report an environment-specific planning error after recording
@@ -158,6 +167,19 @@ func simulateDefaultConnectionLink(t *testing.T, c *apitest.Client, path, channe
 		"event": map[string]string{
 			"type": "message", "channel": "D-E2E", "user": "U-E2E",
 			"text": "link INVALID-CODE", "ts": time.Now().UTC().Format("150405.000000"),
+		},
+	}, &out, http.StatusOK)
+	return out
+}
+
+func simulateDefaultConnectionUnmatchedDM(t *testing.T, c *apitest.Client, path string) slackBotSimulation {
+	t.Helper()
+	var out slackBotSimulation
+	request(t, c, http.MethodPost, path+"/simulate", map[string]any{
+		"default_connection": true,
+		"event": map[string]string{
+			"type": "message", "channel": "D-E2E-UNMATCHED", "channel_type": "im", "user": "U-E2E",
+			"text": "unmatched direct message", "ts": time.Now().UTC().Format("150405.000000"),
 		},
 	}, &out, http.StatusOK)
 	return out
