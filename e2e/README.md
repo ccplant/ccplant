@@ -98,6 +98,8 @@ CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成�
 
 `api.session.persistence-suspend-resume`も実セッションを起動する永続化E2Eです。Session Managerが2 replica以上、`sessionPersistence.backend: volume`、指定したACP agentが利用可能な環境を対象にします。実セッションを起動して課金されるチャットを1回行い、同時suspend、resume、会話履歴の復元を検証します。E2Eコンソールから単独実行すると自動的に有効になります。コマンドから実行する場合は`E2E_PARAM_LIVE_SESSION=true`を指定してください。`agent_type`の既定値は`claude-acp`です。
 
+`api.session.suspend-restore-failure`は、suspendが有効な永続化対応Session Managerへ存在しないsnapshotを指定して実セッションを起動し、restore失敗をfresh stateとして受け入れてruntimeがactiveになることを確認します。`E2E_PARAM_LIVE_SESSION=true`とpreview専用の`E2E_PARAM_POOL`が必要です。既定agentは`pi`で、作成したsessionは失敗時も削除します。
+
 `api.session.claude-workspace-import-resume`は、手元のClaude Codeが生成したJSONLを公開import APIへ送り、所有権付きWorkspaceから`claude-acp` sessionを開始して以前の会話markerを回答できることを検証します。`E2E_PARAM_LIVE_SESSION=true`、preview専用の`E2E_PARAM_POOL`、ローカルJSONLを指す`E2E_PARAM_CLAUDE_TRANSCRIPT_PATH`、その会話だけが知る非秘匿markerを`E2E_PARAM_CLAUDE_RESUME_MARKER`へ指定してください。必要ならClaude credentialを投影する一時profileを`E2E_PARAM_SESSION_PROFILE_ID`、既存connectionを`E2E_PARAM_CONNECTION_ID`で選べます。JSONL本文はログへ出力しません。作成したsessionとWorkspaceは成功・失敗にかかわらず削除します。
 
 `api.session.claude-workspace-import-infers-id`は、`sessionId`を含まないJSONLを`<claude-session-id>.jsonl`という名前で公開import APIへ送り、別の`session_id`指定なしでWorkspace名と復元用snapshotへIDが反映される経路を検証します。作成したWorkspaceは成功・失敗にかかわらず削除します。

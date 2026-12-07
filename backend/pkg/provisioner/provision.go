@@ -379,7 +379,10 @@ func (s *Server) runProvision(parent context.Context, settings *sessionsettings.
 			restoreCWD = workdirRepoPath
 		}
 		found, err := s.restoreSessionState(ctx, restoreSource, restoreCWD, settings.WorkspaceKept)
-		if errors.Is(err, errSessionStateBackendUnavailable) && !settings.Restart {
+		if ignoreStartupRestoreFailure(settings, err, found, restoreRequired) {
+			log.Printf("[PROVISIONER] Session state restore failed while auto-suspend is enabled; continuing with fresh state: %v", sessionRestoreFailure(err, found, restoreSource))
+			restoreRequired = false
+		} else if errors.Is(err, errSessionStateBackendUnavailable) && !settings.Restart {
 			restoreCompleted = false
 			log.Printf("[PROVISIONER] Session state restore skipped; continuing without persisted state: %v", err)
 		} else if err != nil {
@@ -848,6 +851,30 @@ func usesACPUnixSocket(agentType string) bool {
 
 func shouldImplicitlyRestoreSessionState(settings *sessionsettings.SessionSettings) bool {
 	return settings != nil && settings.Session.PersistenceEnabled && strings.TrimSpace(os.Getenv("AGENTAPI_NATIVE_SESSION_ROOT")) == ""
+}
+
+func ignoreStartupRestoreFailure(settings *sessionsettings.SessionSettings, restoreErr error, found, required bool) bool {
+	if settings == nil || settings.Restart || settings.Session.AutoSuspendEnabled == nil || !*settings.Session.AutoSuspendEnabled {
+		return false
+	}
+	if restoreErr == nil && (found || !required) {
+		return false
+	}
+	// A failed startup restore becomes a fresh conversation when auto-suspend is
+	// enabled. Clear the explicit source so the ACP bridge does not fail again
+	// under --require-resume after provisioning deliberately accepted the loss.
+	settings.Session.ResumeFrom = ""
+	return true
+}
+
+func sessionRestoreFailure(restoreErr error, found bool, source string) error {
+	if restoreErr != nil {
+		return restoreErr
+	}
+	if !found {
+		return fmt.Errorf("snapshot %s was not found", source)
+	}
+	return nil
 }
 
 func shouldRequireConversationResume(settings *sessionsettings.SessionSettings) bool {

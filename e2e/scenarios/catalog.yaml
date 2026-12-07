@@ -369,6 +369,18 @@ scenarios:
     parameters:
       live_session: true
       agent_type: claude-acp
+  - id: api.session.suspend-restore-failure
+    category: session
+    description: suspend有効時は起動時のrestoreが失敗してもfresh stateで実sessionを起動できる
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSessionStartupIgnoresRestoreFailureWithSuspendEnabled
+    timeout: 6m
+    capabilities: [external-session-manager, volume-session-persistence]
+    parameters:
+      live_session: true
+      pool: ""
+      agent_type: pi
   - id: api.session.claude-workspace-import-resume
     category: session
     description: ローカルClaude JSONLを所有権付きWorkspaceへimportし新規sessionが元の会話をresumeできる
