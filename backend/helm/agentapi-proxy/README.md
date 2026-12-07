@@ -778,7 +778,7 @@ credentials are injected only into the API or session-manager process that
 owns checkpoint persistence, not into agent session Pods.
 
 The API follows the same pattern with one `api.s3` shared by explicitly enabled
-`api.objectStorage` and `api.sessionPersistence` features. A configured
+`api.objectStorage`, `api.workspace`, and `api.sessionPersistence` features. A configured
 feature-local `s3` block selects a complete dedicated service. On EKS, leave credential
 Secret references empty and set `eks.amazonaws.com/role-arn` under the role's
 `serviceAccount.annotations`. The chart mounts the projected ServiceAccount

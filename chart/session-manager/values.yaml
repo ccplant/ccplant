@@ -85,9 +85,15 @@ sessionPersistence:
     accessKeyIdSecretRef:
       name: ""
       key: access-key-id
-    secretAccessKeySecretRef:
-      name: ""
-      key: secret-access-key
+      secretAccessKeySecretRef:
+        name: ""
+        key: secret-access-key
+
+# Reusable ACP Workspace snapshots. Independent from idle session
+# persistence; the optional override defaults to the shared s3 service.
+workspace:
+  enabled: false
+  s3: {}
 
 # Shared S3 configuration for Session Manager features. On EKS, annotate the
 # ServiceAccount with an IAM role and leave the credential refs empty.

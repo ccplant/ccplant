@@ -138,7 +138,7 @@ scenarios:
       dind_memory_limit: ""
   - id: api.session.s3-global-keyless-config
     category: session
-    description: Session Managerが共有S3を機能既定値として継承し、静的credentialなしのIRSA構成を維持する
+    description: Session Managerが共有S3を継承してWorkspaceだけを有効化し、静的credentialなしのIRSA構成を維持する
     kind: go-test
     package: ./scenarios/api
     test: TestS3GlobalKeylessConfig

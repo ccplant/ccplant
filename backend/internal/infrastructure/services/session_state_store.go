@@ -65,6 +65,15 @@ func (s routedSessionStateStore) store(id string) SessionStateStore {
 	return s.volume
 }
 
+type unavailableSessionStateStore struct{}
+
+func (unavailableSessionStateStore) Save(context.Context, string, io.Reader) error {
+	return fmt.Errorf("session persistence is disabled")
+}
+func (unavailableSessionStateStore) Load(context.Context, string) (io.ReadCloser, error) {
+	return nil, fmt.Errorf("session persistence is disabled")
+}
+
 func (s routedSessionStateStore) Save(ctx context.Context, id string, r io.Reader) error {
 	return s.store(id).Save(ctx, id, r)
 }
@@ -357,22 +366,38 @@ func (s *s3SessionStateStore) Delete(ctx context.Context, id string) error {
 
 // NewSessionStateStore builds the configured backend. Empty backend disables persistence.
 func NewSessionStateStore(ctx context.Context, cfg config.SessionPersistenceConfig) (SessionStateStore, error) {
+	return NewSessionStateStoreWithWorkspace(ctx, cfg, config.WorkspaceConfig{})
+}
+
+// NewSessionStateStoreWithWorkspace keeps ordinary checkpoint persistence and
+// immutable Workspace snapshots independently configurable. Workspace-only
+// mode exposes template snapshot transfer without enabling idle suspension or
+// durable per-session checkpoints.
+func NewSessionStateStoreWithWorkspace(ctx context.Context, cfg config.SessionPersistenceConfig, workspace config.WorkspaceConfig) (SessionStateStore, error) {
+	var persistence SessionStateStore
 	switch cfg.Backend {
 	case "":
-		return nil, nil
+		persistence = nil
 	case "volume":
-		volume := podVolumeSessionStateStore{}
-		if cfg.S3 == nil || cfg.S3.Bucket == "" {
-			return volume, nil
-		}
-		templates, err := newS3SessionStateStore(ctx, cfg.S3)
+		persistence = podVolumeSessionStateStore{}
+	case "s3":
+		store, err := newS3SessionStateStore(ctx, cfg.S3)
 		if err != nil {
 			return nil, err
 		}
-		return routedSessionStateStore{volume: volume, templates: templates}, nil
-	case "s3":
-		return newS3SessionStateStore(ctx, cfg.S3)
+		persistence = store
 	default:
 		return nil, fmt.Errorf("unsupported session persistence backend %q", cfg.Backend)
 	}
+	if !workspace.Enabled {
+		return persistence, nil
+	}
+	templates, err := newS3SessionStateStore(ctx, workspace.S3)
+	if err != nil {
+		return nil, fmt.Errorf("initialize workspace store: %w", err)
+	}
+	if persistence == nil {
+		persistence = unavailableSessionStateStore{}
+	}
+	return routedSessionStateStore{volume: persistence, templates: templates}, nil
 }

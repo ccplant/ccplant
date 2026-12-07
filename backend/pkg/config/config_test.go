@@ -846,6 +846,36 @@ func TestSessionCLIImageConfig(t *testing.T) {
 	assert.Equal(t, "example/cli:v2", loaded.KubernetesSession.CLIImage)
 }
 
+func TestLoadConfigWorkspaceUsesGlobalS3WithoutEnablingPersistence(t *testing.T) {
+	t.Setenv("AGENTAPI_S3_BUCKET", "workspace-shared")
+	t.Setenv("AGENTAPI_S3_REGION", "ap-northeast-1")
+	t.Setenv("AGENTAPI_WORKSPACE_ENABLED", "true")
+
+	loadedConfig, err := LoadConfig("")
+	assert.NoError(t, err)
+	assert.True(t, loadedConfig.Workspace.Enabled)
+	assert.False(t, loadedConfig.SessionPersistence.Enabled)
+	assert.Empty(t, loadedConfig.SessionPersistence.Backend)
+	if assert.NotNil(t, loadedConfig.Workspace.S3) {
+		assert.Equal(t, "workspace-shared", loadedConfig.Workspace.S3.Bucket)
+		assert.Equal(t, "ap-northeast-1", loadedConfig.Workspace.S3.Region)
+	}
+}
+
+func TestLoadConfigWorkspaceDedicatedS3IsCompleteOverride(t *testing.T) {
+	t.Setenv("AGENTAPI_S3_BUCKET", "global")
+	t.Setenv("AGENTAPI_S3_REGION", "ap-northeast-1")
+	t.Setenv("AGENTAPI_WORKSPACE_ENABLED", "true")
+	t.Setenv("AGENTAPI_WORKSPACE_S3_BUCKET", "workspace-only")
+
+	loadedConfig, err := LoadConfig("")
+	assert.NoError(t, err)
+	if assert.NotNil(t, loadedConfig.Workspace.S3) {
+		assert.Equal(t, "workspace-only", loadedConfig.Workspace.S3.Bucket)
+		assert.Empty(t, loadedConfig.Workspace.S3.Region)
+	}
+}
+
 func TestSessionManagerBuiltinRegistrationFromEnv(t *testing.T) {
 	t.Setenv("AGENTAPI_SESSION_MANAGER_BUILTIN_ENABLED", "true")
 	t.Setenv("AGENTAPI_SESSION_MANAGER_BUILTIN_MANAGER_ID", "builtin-dev")

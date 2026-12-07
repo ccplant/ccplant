@@ -38,10 +38,13 @@ func TestS3GlobalKeylessConfig(t *testing.T) {
 	if env["AGENTAPI_S3_BUCKET"] != wantBucket {
 		t.Fatalf("AGENTAPI_S3_BUCKET=%q, want %q", env["AGENTAPI_S3_BUCKET"], wantBucket)
 	}
-	if env["AGENTAPI_SESSION_PERSISTENCE_ENABLED"] != "true" {
-		t.Fatalf("AGENTAPI_SESSION_PERSISTENCE_ENABLED=%q, want true", env["AGENTAPI_SESSION_PERSISTENCE_ENABLED"])
+	if env["AGENTAPI_WORKSPACE_ENABLED"] != "true" {
+		t.Fatalf("AGENTAPI_WORKSPACE_ENABLED=%q, want true", env["AGENTAPI_WORKSPACE_ENABLED"])
 	}
-	if _, exists := env["AGENTAPI_SESSION_PERSISTENCE_S3_BUCKET"]; exists {
+	if env["AGENTAPI_SESSION_PERSISTENCE_ENABLED"] != "false" {
+		t.Fatalf("AGENTAPI_SESSION_PERSISTENCE_ENABLED=%q, want false", env["AGENTAPI_SESSION_PERSISTENCE_ENABLED"])
+	}
+	if _, exists := env["AGENTAPI_WORKSPACE_S3_BUCKET"]; exists {
 		t.Fatal("feature-specific S3 bucket is set; scenario requires inheritance from the shared S3 config")
 	}
 	for _, name := range []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AGENTAPI_S3_ACCESS_KEY_ID", "AGENTAPI_S3_SECRET_ACCESS_KEY"} {

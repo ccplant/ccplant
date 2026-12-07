@@ -54,8 +54,8 @@ func TestSessionManagerInstallPersistenceFlags(t *testing.T) {
 	require.Equal(t, "", command.Flags().Lookup("s3-region").DefValue)
 	require.Equal(t, "access-key-id", command.Flags().Lookup("s3-access-key-id-secret-key").DefValue)
 	require.Equal(t, "", command.Flags().Lookup("persistence-s3-bucket").DefValue)
-	require.Equal(t, "garage", command.Flags().Lookup("persistence-s3-region").DefValue)
-	require.Equal(t, "agentapi-sessions/", command.Flags().Lookup("persistence-s3-prefix").DefValue)
+	require.Equal(t, "", command.Flags().Lookup("persistence-s3-region").DefValue)
+	require.Equal(t, "", command.Flags().Lookup("persistence-s3-prefix").DefValue)
 	require.Equal(t, "access-key-id", command.Flags().Lookup("persistence-s3-access-key-id-secret-key").DefValue)
 	require.Equal(t, "secret-access-key", command.Flags().Lookup("persistence-s3-secret-access-key-secret-key").DefValue)
 	require.Equal(t, "", command.Flags().Lookup("storage-class").DefValue)
@@ -114,7 +114,7 @@ func TestEnsureSessionServiceAccount(t *testing.T) {
 	})
 }
 
-func TestSessionManagerInstallRequiresVolumeBackendForWorkspaceS3(t *testing.T) {
+func TestSessionManagerInstallRequiresS3BackendForPersistenceS3(t *testing.T) {
 	t.Parallel()
 	command := newSessionManagerInstallCommand()
 	command.SetArgs([]string{
@@ -123,7 +123,7 @@ func TestSessionManagerInstallRequiresVolumeBackendForWorkspaceS3(t *testing.T) 
 	})
 
 	err := command.ExecuteContext(context.Background())
-	require.ErrorContains(t, err, "--persistence-s3-bucket requires --persistence-backend=volume")
+	require.ErrorContains(t, err, "--persistence-s3-bucket requires --persistence-backend=s3")
 }
 
 func TestSessionManagerInstallRequiresBucketForSharedS3(t *testing.T) {
@@ -147,7 +147,7 @@ func TestSessionManagerInstallRejectsInvalidPersistenceBackend(t *testing.T) {
 	})
 
 	err := command.ExecuteContext(context.Background())
-	require.ErrorContains(t, err, "--persistence-backend must be volume or empty")
+	require.ErrorContains(t, err, "--persistence-backend must be volume, s3, or empty")
 }
 
 func TestSessionManagerInstallRejectsInvalidPersistenceSize(t *testing.T) {
@@ -224,6 +224,23 @@ func TestSessionManagerInstallValuesDoesNotMountServiceAccountTokenByDefault(t *
 	session := values["session"].(map[string]any)
 	require.Equal(t, "", session["serviceAccountName"])
 	require.Equal(t, map[string]any{"disableServiceAccountToken": true}, session["isolation"])
+}
+
+func TestSessionManagerInstallValuesEnablesWorkspaceWithoutPersistence(t *testing.T) {
+	t.Parallel()
+	values := sessionManagerInstallValues(sessionManagerInstallOptions{
+		workspace:       true,
+		s3Bucket:        "shared-workspaces",
+		s3Region:        "ap-northeast-1",
+		persistenceSize: "10Gi",
+	}, &installedManagerCredentials{}, false)
+
+	workspace := values["workspace"].(map[string]any)
+	require.Equal(t, true, workspace["enabled"])
+	persistence := values["sessionPersistence"].(map[string]any)
+	require.Equal(t, false, persistence["enabled"])
+	require.Equal(t, "", persistence["backend"])
+	require.Equal(t, "shared-workspaces", values["s3"].(map[string]any)["bucket"])
 }
 
 func TestAPIBaseURLDoesNotAddAPath(t *testing.T) {

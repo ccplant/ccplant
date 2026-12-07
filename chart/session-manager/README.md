@@ -46,11 +46,16 @@ detects the missing variable and performs the one-time safe Lease migration
 described below. Managers already installed with the new chart keep their
 release-specific Lease across auto-upgrades.
 
-Configure shared object storage once under `s3`, then enable checkpoint
-persistence with `sessionPersistence.enabled`. Set `backend` to `s3`, or set it
-to `volume` to keep each session checkpoint on its workdir PVC. The optional
-`sessionPersistence.s3` block selects a complete dedicated S3 service when it
-is configured; otherwise portable template snapshots use `s3`.
+Configure shared object storage once under `s3`. Enable reusable Workspace
+snapshots independently with `workspace.enabled`; this does not enable idle
+suspension or ordinary per-session checkpoint persistence. The optional
+`workspace.s3` block selects a complete dedicated S3 service, otherwise the
+shared `s3` service is used.
+
+Enable checkpoint persistence separately with `sessionPersistence.enabled`.
+Set `backend` to `s3`, or set it to `volume` to keep each session checkpoint on
+its workdir PVC. The optional `sessionPersistence.s3` block selects a complete
+dedicated S3 service when it is configured.
 Volume persistence automatically enables `session.pvc`; no shared manager PVC
 is created. `suspendAfter` controls how long an idle session waits before it is
 checkpointed and suspended.

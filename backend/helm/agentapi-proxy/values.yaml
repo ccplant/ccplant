@@ -121,6 +121,11 @@ api:
     # Optional complete feature-specific service. Any configured field selects
     # this block instead of api.s3, so bucket is required when it is used.
     s3: {}
+  # Reusable ACP Workspace snapshots. Independent from idle session
+  # persistence; the optional override defaults to api.s3.
+  workspace:
+    enabled: false
+    s3: {}
   sessionPersistence:
     enabled: false
     # Empty defaults to s3 when enabled. Set volume only in a workload that
@@ -540,6 +545,11 @@ sessionManager:
       secretAccessKeySecretRef:
         name: ""
         key: secret-access-key
+  # Reusable ACP Workspace snapshots. Independent from idle session
+  # persistence; the optional override defaults to sessionManager.s3.
+  workspace:
+    enabled: false
+    s3: {}
   # Shared S3 configuration for Session Manager features. With EKS IRSA,
   # annotate sessionManager.serviceAccount and leave credential refs empty.
   s3:

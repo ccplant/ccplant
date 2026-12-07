@@ -445,6 +445,13 @@ type ObjectStorageConfig struct {
 	S3      *S3StorageConfig `json:"s3,omitempty" mapstructure:"s3"`
 }
 
+// WorkspaceConfig controls immutable, reusable ACP workspace snapshots.
+// S3 may override the process-wide S3 configuration for this feature only.
+type WorkspaceConfig struct {
+	Enabled bool             `json:"enabled" mapstructure:"enabled"`
+	S3      *S3StorageConfig `json:"s3,omitempty" mapstructure:"s3"`
+}
+
 func readS3StorageConfig(v *viper.Viper, key string) *S3StorageConfig {
 	cfg := &S3StorageConfig{
 		Bucket:          v.GetString(key + ".bucket"),
@@ -692,6 +699,7 @@ type Config struct {
 	// Manager deployments receive independent values for this same key.
 	S3                 *S3StorageConfig         `json:"s3,omitempty" mapstructure:"s3"`
 	ObjectStorage      ObjectStorageConfig      `json:"object_storage" mapstructure:"object_storage"`
+	Workspace          WorkspaceConfig          `json:"workspace" mapstructure:"workspace"`
 	SessionPersistence SessionPersistenceConfig `json:"session_persistence" mapstructure:"session_persistence"`
 	// Slack is the configuration for Slack bot inbound webhook functionality
 	Slack SlackConfig `json:"slack" mapstructure:"slack"`
@@ -1028,6 +1036,10 @@ func initializeConfigStructsFromEnv(config *Config, v *viper.Viper) {
 	config.S3 = readS3StorageConfig(v, "s3")
 	config.ObjectStorage.Enabled = v.GetBool("object_storage.enabled")
 	config.ObjectStorage.S3 = resolveS3StorageConfig(config.S3, readS3StorageConfig(v, "object_storage.s3"))
+	config.Workspace.Enabled = v.GetBool("workspace.enabled")
+	if config.Workspace.Enabled {
+		config.Workspace.S3 = resolveS3StorageConfig(config.S3, readS3StorageConfig(v, "workspace.s3"))
+	}
 
 	config.SessionPersistence.Backend = v.GetString("session_persistence.backend")
 	config.SessionPersistence.Path = v.GetString("session_persistence.path")
@@ -1488,6 +1500,13 @@ func bindEnvVars(v *viper.Viper) {
 	_ = v.BindEnv("object_storage.s3.endpoint", "AGENTAPI_OBJECT_STORAGE_S3_ENDPOINT")
 	_ = v.BindEnv("object_storage.s3.access_key_id", "AGENTAPI_OBJECT_STORAGE_S3_ACCESS_KEY_ID")
 	_ = v.BindEnv("object_storage.s3.secret_access_key", "AGENTAPI_OBJECT_STORAGE_S3_SECRET_ACCESS_KEY")
+	_ = v.BindEnv("workspace.enabled", "AGENTAPI_WORKSPACE_ENABLED")
+	_ = v.BindEnv("workspace.s3.bucket", "AGENTAPI_WORKSPACE_S3_BUCKET")
+	_ = v.BindEnv("workspace.s3.region", "AGENTAPI_WORKSPACE_S3_REGION")
+	_ = v.BindEnv("workspace.s3.prefix", "AGENTAPI_WORKSPACE_S3_PREFIX")
+	_ = v.BindEnv("workspace.s3.endpoint", "AGENTAPI_WORKSPACE_S3_ENDPOINT")
+	_ = v.BindEnv("workspace.s3.access_key_id", "AGENTAPI_WORKSPACE_S3_ACCESS_KEY_ID")
+	_ = v.BindEnv("workspace.s3.secret_access_key", "AGENTAPI_WORKSPACE_S3_SECRET_ACCESS_KEY")
 
 	// External memory-server backend configuration
 

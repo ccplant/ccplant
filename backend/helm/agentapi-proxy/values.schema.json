@@ -84,6 +84,8 @@
           "uniqueItems": true
         },
         "awsCredentials": { "$ref": "#/definitions/awsCredentials" },
+        "s3": { "$ref": "#/definitions/s3Config" },
+        "workspace": { "$ref": "#/definitions/workspace" },
         "serviceAccount": { "$ref": "#/definitions/serviceAccount" },
         "kvStore": { "$ref": "#/definitions/enabledAPIKVStore" },
         "redis": { "$ref": "#/definitions/redisClient" },
@@ -223,7 +225,7 @@
     },
     "sessionManager": {
       "type": "object",
-      "required": ["enabled", "replicaCount", "port", "image", "serviceAccount", "externalRegistration", "internalApi", "encryption", "allocation", "kvStore", "redis", "sessionPersistence", "github", "kubernetesSession"],
+      "required": ["enabled", "replicaCount", "port", "image", "serviceAccount", "externalRegistration", "internalApi", "encryption", "allocation", "kvStore", "redis", "sessionPersistence", "workspace", "github", "kubernetesSession"],
       "properties": {
         "enabled": { "type": "boolean" },
         "autoUpgrade": { "type": "boolean" },
@@ -252,6 +254,7 @@
         "kvStore": { "$ref": "#/definitions/kvStore" },
         "redis": { "$ref": "#/definitions/redisClient" },
         "sessionPersistence": { "$ref": "#/definitions/sessionPersistence" },
+        "workspace": { "$ref": "#/definitions/workspace" },
         "github": { "$ref": "#/definitions/sessionManagerGitHub" },
         "kubernetesSession": {
           "type": "object",
@@ -703,6 +706,25 @@
             "secretAccessKeySecretRef": { "$ref": "#/definitions/secretRef" }
           }
         }
+      }
+    },
+    "workspace": {
+      "type": "object",
+      "required": ["enabled", "s3"],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "s3": { "$ref": "#/definitions/s3Config" }
+      }
+    },
+    "s3Config": {
+      "type": "object",
+      "properties": {
+        "bucket": { "type": "string" },
+        "region": { "type": "string" },
+        "prefix": { "type": "string" },
+        "endpoint": { "type": "string" },
+        "accessKeyIdSecretRef": { "$ref": "#/definitions/secretRef" },
+        "secretAccessKeySecretRef": { "$ref": "#/definitions/secretRef" }
       }
     },
     "sessionManagerScia": {

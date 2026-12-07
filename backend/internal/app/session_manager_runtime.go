@@ -173,7 +173,7 @@ func NewSessionManagerRuntime(parent context.Context, cfg *config.Config, verbos
 		manager.SetSessionListCacheRepository(cache)
 	}
 
-	stateStore, err := services.NewSessionStateStore(parent, cfg.SessionPersistence)
+	stateStore, err := services.NewSessionStateStoreWithWorkspace(parent, cfg.SessionPersistence, cfg.Workspace)
 	if err != nil {
 		runtimeCancel()
 		if applicationStore != nil {

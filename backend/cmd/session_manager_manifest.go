@@ -61,6 +61,15 @@ type sessionManagerManifestSpec struct {
 	PersistenceS3AccessKeyIDSecretKey  *string `json:"persistenceS3AccessKeyIdSecretKey,omitempty"`
 	PersistenceS3SecretAccessKeySecret *string `json:"persistenceS3SecretAccessKeySecret,omitempty"`
 	PersistenceS3SecretAccessKeyKey    *string `json:"persistenceS3SecretAccessKeySecretKey,omitempty"`
+	Workspace                          *bool   `json:"workspace,omitempty"`
+	WorkspaceS3Bucket                  *string `json:"workspaceS3Bucket,omitempty"`
+	WorkspaceS3Region                  *string `json:"workspaceS3Region,omitempty"`
+	WorkspaceS3Prefix                  *string `json:"workspaceS3Prefix,omitempty"`
+	WorkspaceS3Endpoint                *string `json:"workspaceS3Endpoint,omitempty"`
+	WorkspaceS3AccessKeyIDSecret       *string `json:"workspaceS3AccessKeyIdSecret,omitempty"`
+	WorkspaceS3AccessKeyIDSecretKey    *string `json:"workspaceS3AccessKeyIdSecretKey,omitempty"`
+	WorkspaceS3SecretAccessKeySecret   *string `json:"workspaceS3SecretAccessKeySecret,omitempty"`
+	WorkspaceS3SecretAccessKeyKey      *string `json:"workspaceS3SecretAccessKeySecretKey,omitempty"`
 	StorageClass                       *string `json:"storageClass,omitempty"`
 	PersistenceSize                    *string `json:"persistenceSize,omitempty"`
 	CreateNamespace                    *bool   `json:"createNamespace,omitempty"`
@@ -143,6 +152,15 @@ func loadSessionManagerInstallManifest(path string, flags *pflag.FlagSet, opts *
 	setString("persistence-s3-access-key-id-secret-key", s.PersistenceS3AccessKeyIDSecretKey, &opts.persistenceS3AccessKeySecretKey)
 	setString("persistence-s3-secret-access-key-secret", s.PersistenceS3SecretAccessKeySecret, &opts.persistenceS3SecretKeySecret)
 	setString("persistence-s3-secret-access-key-secret-key", s.PersistenceS3SecretAccessKeyKey, &opts.persistenceS3SecretKeySecretKey)
+	setBool("workspace", s.Workspace, &opts.workspace)
+	setString("workspace-s3-bucket", s.WorkspaceS3Bucket, &opts.workspaceS3Bucket)
+	setString("workspace-s3-region", s.WorkspaceS3Region, &opts.workspaceS3Region)
+	setString("workspace-s3-prefix", s.WorkspaceS3Prefix, &opts.workspaceS3Prefix)
+	setString("workspace-s3-endpoint", s.WorkspaceS3Endpoint, &opts.workspaceS3Endpoint)
+	setString("workspace-s3-access-key-id-secret", s.WorkspaceS3AccessKeyIDSecret, &opts.workspaceS3AccessKeySecret)
+	setString("workspace-s3-access-key-id-secret-key", s.WorkspaceS3AccessKeyIDSecretKey, &opts.workspaceS3AccessKeySecretKey)
+	setString("workspace-s3-secret-access-key-secret", s.WorkspaceS3SecretAccessKeySecret, &opts.workspaceS3SecretKeySecret)
+	setString("workspace-s3-secret-access-key-secret-key", s.WorkspaceS3SecretAccessKeyKey, &opts.workspaceS3SecretKeySecretKey)
 	setString("storage-class", s.StorageClass, &opts.storageClass)
 	setString("persistence-size", s.PersistenceSize, &opts.persistenceSize)
 	setBool("create-namespace", s.CreateNamespace, &opts.createNamespace)

@@ -530,7 +530,10 @@ func NewServer(cfg *config.Config, verbose bool) *Server {
 		persistenceClient,
 		namespace, applicationKVStore, encryptionRegistry,
 	))
-	contextTemplateRepo := portrepos.SessionContextTemplateRepository(repositories.NewKubernetesSessionContextTemplateRepository(persistenceClient, namespace))
+	var contextTemplateRepo portrepos.SessionContextTemplateRepository
+	if cfg.Workspace.Enabled {
+		contextTemplateRepo = repositories.NewKubernetesSessionContextTemplateRepository(persistenceClient, namespace)
+	}
 	if k8sSessionManager != nil {
 		k8sSessionManager.SetSessionProfileRepository(sessionProfileRepo)
 	}
@@ -555,9 +558,9 @@ func NewServer(cfg *config.Config, verbose bool) *Server {
 	}
 	log.Printf("[SERVER] Session profile repository initialized")
 
-	sessionStateStore, err := services.NewSessionStateStore(context.Background(), cfg.SessionPersistence)
+	sessionStateStore, err := services.NewSessionStateStoreWithWorkspace(context.Background(), cfg.SessionPersistence, cfg.Workspace)
 	if err != nil {
-		if cfg.SessionPersistence.Backend != "s3" {
+		if cfg.SessionPersistence.Backend != "s3" && !cfg.Workspace.Enabled {
 			log.Fatalf("[SERVER] Failed to initialize session state store: %v", err)
 		}
 		log.Printf("[SERVER] Session persistence disabled because S3 store initialization failed: %v", err)

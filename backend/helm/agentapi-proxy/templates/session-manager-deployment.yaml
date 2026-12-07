@@ -21,6 +21,8 @@
 {{- $sessionPersistenceBackend := $sessionPersistence.backend | default "" }}
 {{- $sessionPersistenceS3 := $sessionPersistence.s3 | default dict }}
 {{- $managerS3 := $manager.s3 | default dict }}
+{{- $workspace := $manager.workspace | default dict }}
+{{- $workspaceS3 := $workspace.s3 | default dict }}
 {{- /* SCIA is a release-wide session runtime. Keep the API, the standalone
       broker and the session manager on one source of truth so externally
       allocated sessions inherit the same sidecar configuration. */}}
@@ -266,6 +268,8 @@ spec:
             {{- end }}
             - {name: LOG_DIR, value: "/var/log/agentapi/sessions"}
             {{- include "agentapi-proxy.s3ConfigEnv" (dict "s3" $managerS3 "prefix" "AGENTAPI_S3") | nindent 12 }}
+            - {name: AGENTAPI_WORKSPACE_ENABLED, value: {{ dig "enabled" false $workspace | quote }}}
+            {{- include "agentapi-proxy.s3ConfigEnv" (dict "s3" $workspaceS3 "prefix" "AGENTAPI_WORKSPACE_S3") | nindent 12 }}
             - {name: AGENTAPI_SESSION_PERSISTENCE_ENABLED, value: {{ or ($sessionPersistence.enabled | default false) (ne $sessionPersistenceBackend "") | quote }}}
             - {name: AGENTAPI_SESSION_PERSISTENCE_BACKEND, value: {{ $sessionPersistenceBackend | quote }}}
             - {name: AGENTAPI_SESSION_PERSISTENCE_SUSPEND_AFTER, value: {{ $sessionPersistence.suspendAfter | default "1h" | quote }}}
