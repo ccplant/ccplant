@@ -25,15 +25,27 @@ func TestSessionRouteStateMachine(t *testing.T) {
 	}
 	c := client(t)
 	tag := apitest.UniqueName()
-	var started searchSession
-	request(t, c, http.MethodPost, "/start", map[string]any{
+	startRequest := map[string]any{
 		"scope": "user",
 		"tags":  map[string]string{"e2e_run": tag},
 		"params": map[string]any{
 			"pool": pool, "agent_type": envOrDefault("E2E_PARAM_AGENT_TYPE", "pi"),
 			"docker": map[string]any{"enabled": false},
 		},
-	}, &started, http.StatusOK, http.StatusCreated, http.StatusAccepted)
+	}
+	var preview struct {
+		DryRun    bool `json:"dry_run"`
+		Placement struct {
+			Transport string `json:"transport"`
+			Pool      string `json:"pool"`
+		} `json:"placement"`
+	}
+	request(t, c, http.MethodPost, "/start?dry_run=true", startRequest, &preview, http.StatusOK)
+	if !preview.DryRun || preview.Placement.Transport != "direct_session_runtime" || preview.Placement.Pool != pool {
+		t.Fatalf("pool placement did not require direct runtime: %+v", preview)
+	}
+	var started searchSession
+	request(t, c, http.MethodPost, "/start", startRequest, &started, http.StatusOK, http.StatusCreated, http.StatusAccepted)
 	if started.SessionID == "" {
 		t.Fatal("missing public session ID")
 	}

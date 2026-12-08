@@ -10,7 +10,6 @@ import (
 
 const (
 	SessionRouteTransportDirectRuntime = "direct_session_runtime"
-	SessionRouteTransportESMTunnel     = "esm_control_tunnel"
 )
 
 // SessionRoute holds routing information for proxying session requests to an external session manager (External Session Manager).
@@ -22,7 +21,7 @@ type SessionRoute struct {
 	RemoteSessionID  string                // External Session Manager's session ID
 	ManagerID        string                // External Session Manager registration ID
 	HMACSecret       string                // HMAC secret for authenticating requests to External Session Manager
-	Transport        string                // direct_session_runtime, esm_control_tunnel, or direct_http
+	Transport        string                // direct_session_runtime for external runtimes; empty for local aliases
 	RuntimeTokenHash string                // SHA-256 hash of the per-generation runtime bearer token
 	Generation       int64                 // Fences stale Session Pods after replacement
 	// Metadata for session listing

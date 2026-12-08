@@ -47,6 +47,14 @@
 | SM-25 | Resource ownership transfer | `source ownership`, `transfer in-flight`, `target ownership` | P0 | 実装済み（[形式検証](../verification/resource_transfer)、変異検査、専用E2E） |
 | SM-26 | Herdr child completion notification bridge | `startup`, `working`, `done/idle`, `blocked/error`, explicit report, fallback notified | P1 | 実装済み（[形式検証](../verification/herdr_notification_bridge)、5変異、専用統合テスト） |
 | SM-27 | Session TTL deletion | `awaiting_active`, `scheduled`, `deleted` | P1 | 実装済み（[形式検証](../verification/session_ttl_deletion)、3変異、専用E2E） |
+| XSM-09 | Manager control lifecycle | `queued`, `claimed`, `ok/error`, route適用 | P0 | 実装済み（[形式検証](../verification/manager_control_lifecycle)、5変異、`api.session.route-state-machine`） |
+
+## XSM-09: Manager control lifecycle
+
+- Session の通常 HTTP/ACP/worker traffic は public session ID で接続された direct runtime のみに流し、manager control connection への data-plane fallback は持たない。
+- suspend/resume/restart/delete は登録 manager が処理する制御操作として残し、manager の切断中には成功適用しない。delete は成功結果の後だけ public route へ反映する。
+- `verification/manager_control_lifecycle/verify.sh` は direct data plane、owner、成功前適用、終端結果一意性、削除後復活禁止を検査し、5 mutation を反例として検出する。
+- SM-01/SM-02 から fenced runner を受け、SM-05 に制御結果を渡す。Native の process teardown は SM-08、restart 内部順序は SM-24 が担当し、本モデルはそれらの合成境界を検証する。
 
 ## SM-27: Session TTL deletion
 

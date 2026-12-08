@@ -1124,7 +1124,8 @@ func TestResumeRemoteSessionFallsBackToPublicSessionID(t *testing.T) {
 	tunnel := &lifecycleTunnel{statuses: []int{http.StatusNotFound, http.StatusOK}}
 	routeRepo := &deletionRouteRepo{route: &repositories.SessionRoute{
 		SessionID: "public-id", RemoteSessionID: "remote-id", ManagerID: "manager-a",
-		UserID: "user-1", Scope: string(entities.ScopeUser), Status: "suspended",
+		Transport: repositories.SessionRouteTransportDirectRuntime,
+		UserID:    "user-1", Scope: string(entities.ScopeUser), Status: "suspended",
 	}}
 	controller := controllers.NewSessionController(
 		&routeSessionManagerProvider{manager: &fakeSessionManager{sessions: map[string]*fakeSession{}}}, nil,
@@ -1213,7 +1214,8 @@ func TestResumeRemoteSessionRefreshesCredentialsFromSavedInput(t *testing.T) {
 		&routeSessionManagerProvider{manager: manager}, resumeSettingsCreator{},
 		controllers.WithSessionRouteRepository(&deletionRouteRepo{route: &repositories.SessionRoute{
 			SessionID: "public-id", RemoteSessionID: "remote-id", ManagerID: "manager-a",
-			UserID: "user-1", Scope: string(entities.ScopeUser), Status: "suspended",
+			Transport: repositories.SessionRouteTransportDirectRuntime,
+			UserID:    "user-1", Scope: string(entities.ScopeUser), Status: "suspended",
 		}}),
 		controllers.WithESMControlTunnel(tunnel),
 		controllers.WithSessionRunnerStore(store),
@@ -1313,12 +1315,31 @@ func TestRouteToBuiltInSessionUsesOutboundDirectRuntime(t *testing.T) {
 	}
 }
 
+func TestRouteToLegacyManagerTransportFailsClosed(t *testing.T) {
+	controller := controllers.NewSessionController(
+		&routeSessionManagerProvider{manager: &fakeSessionManager{sessions: map[string]*fakeSession{}}}, nil,
+		controllers.WithSessionRouteRepository(&deletionRouteRepo{route: &repositories.SessionRoute{
+			SessionID: "public-id", RemoteSessionID: "remote-id", ManagerID: "manager-a",
+			UserID: "user-1", Scope: string(entities.ScopeUser), Status: "active",
+		}}),
+		controllers.WithESMControlTunnel(&lifecycleTunnel{}),
+	)
+	ctx, _ := routeContext(echo.New(), http.MethodGet, "/public-id/messages", "public-id")
+
+	err := controller.RouteToSession(ctx)
+	httpErr, ok := err.(*echo.HTTPError)
+	if !ok || httpErr.Code != http.StatusGone {
+		t.Fatalf("legacy manager transport error = %#v, want HTTP 410", err)
+	}
+}
+
 func TestRouteToSuspendedRemoteSessionTransparentlyStartsResume(t *testing.T) {
 	manager := &fakeSessionManager{sessions: map[string]*fakeSession{}}
 	tunnel := &lifecycleTunnel{}
 	routeRepo := &deletionRouteRepo{route: &repositories.SessionRoute{
 		SessionID: "public-id", RemoteSessionID: "remote-id", ManagerID: "manager-a",
-		UserID: "user-1", Scope: string(entities.ScopeUser), Status: "suspended",
+		Transport: repositories.SessionRouteTransportDirectRuntime,
+		UserID:    "user-1", Scope: string(entities.ScopeUser), Status: "suspended",
 	}}
 	var statusWhenResumeSent string
 	tunnel.onDo = func() { statusWhenResumeSent = routeRepo.route.Status }
@@ -1352,7 +1373,8 @@ func TestRouteToSuspendedRemoteSessionStatusDoesNotResume(t *testing.T) {
 		&routeSessionManagerProvider{manager: &fakeSessionManager{sessions: map[string]*fakeSession{}}}, nil,
 		controllers.WithSessionRouteRepository(&deletionRouteRepo{route: &repositories.SessionRoute{
 			SessionID: "public-id", RemoteSessionID: "remote-id", ManagerID: "manager-a",
-			UserID: "user-1", Scope: string(entities.ScopeUser), Status: "suspended",
+			Transport: repositories.SessionRouteTransportDirectRuntime,
+			UserID:    "user-1", Scope: string(entities.ScopeUser), Status: "suspended",
 		}}),
 		controllers.WithESMControlTunnel(tunnel),
 	)
@@ -1374,7 +1396,8 @@ func TestRouteToResumingRemoteSessionReturnsStructuredRecoveryResponse(t *testin
 		&routeSessionManagerProvider{manager: &fakeSessionManager{sessions: map[string]*fakeSession{}}}, nil,
 		controllers.WithSessionRouteRepository(&deletionRouteRepo{route: &repositories.SessionRoute{
 			SessionID: "public-id", RemoteSessionID: "remote-id", ManagerID: "manager-a",
-			UserID: "user-1", Scope: string(entities.ScopeUser), Status: "resuming",
+			Transport: repositories.SessionRouteTransportDirectRuntime,
+			UserID:    "user-1", Scope: string(entities.ScopeUser), Status: "resuming",
 		}}),
 		controllers.WithESMControlTunnel(tunnel),
 	)

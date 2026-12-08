@@ -90,7 +90,10 @@ func (d *fakeDirectory) ListPoolSuppliers(context.Context) ([]*sessionrunnercore
 }
 
 func managerEntry(id string, mutate func(*sessionrunnercore.Manager)) *sessionrunnercore.Manager {
-	manager := &sessionrunnercore.Manager{ID: id, Enabled: true}
+	manager := &sessionrunnercore.Manager{ID: id, Enabled: true, Capabilities: []string{
+		sessionrunnercore.CapabilityRunnerClaimV1,
+		sessionrunnercore.CapabilityDirectRuntimeV1,
+	}}
 	if mutate != nil {
 		mutate(manager)
 	}
@@ -263,7 +266,7 @@ func TestLauncherPoolRouteOutranksLocalRoute(t *testing.T) {
 func TestLauncherStartOnlyUsesSupplierOfResolvedPool(t *testing.T) {
 	authorized := managerEntry("authorized-manager", nil)
 	unauthorized := managerEntry("unauthorized-manager", func(m *sessionrunnercore.Manager) {
-		m.Capabilities = []string{sessionrunnercore.CapabilityCodexDeviceAuthV1}
+		m.Capabilities = append(m.Capabilities, sessionrunnercore.CapabilityCodexDeviceAuthV1)
 		m.Default = true
 	})
 	directory := authorizedDirectory(authorized)
@@ -302,7 +305,7 @@ func TestLauncherPrefersCapabilityThenDefaultThenHeartbeat(t *testing.T) {
 		managerEntry("plain", nil),
 		managerEntry("default", func(m *sessionrunnercore.Manager) { m.Default = true }),
 		managerEntry("capable", func(m *sessionrunnercore.Manager) {
-			m.Capabilities = []string{sessionrunnercore.CapabilityCodexDeviceAuthV1}
+			m.Capabilities = append(m.Capabilities, sessionrunnercore.CapabilityCodexDeviceAuthV1)
 		}),
 		managerEntry("fresh", func(m *sessionrunnercore.Manager) { m.LastHeartbeatAt = time.Now() }),
 	))

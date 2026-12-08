@@ -698,19 +698,6 @@ func (c *ACPController) HandleSessionSSE(ctx echo.Context) error {
 	}
 	session := c.sessionManagerProvider.GetSessionManager().GetSession(sessionId)
 	if session == nil {
-		if c.sessionRouteRepo != nil {
-			route, err := c.sessionRouteRepo.Get(ctx.Request().Context(), sessionId)
-			if err != nil {
-				log.Printf("[ACP] HandleSessionSSE: route lookup failed (sessionId=%s): %v", sessionId, err)
-				return ctx.JSON(http.StatusInternalServerError, map[string]string{"message": "session route lookup failed"})
-			}
-			if route != nil && route.ManagerID != "" && route.RemoteSessionID != "" {
-				if !authzCtx.CanAccessResource(route.UserID, route.Scope, route.TeamID) {
-					return ctx.JSON(http.StatusForbidden, map[string]string{"message": "permission denied"})
-				}
-				return c.handleRemoteSessionSSE(ctx, route)
-			}
-		}
 		log.Printf("[ACP] HandleSessionSSE: session not found (sessionId=%s)", sessionId)
 		return ctx.JSON(http.StatusNotFound, map[string]string{"message": "session not found"})
 	}
@@ -766,7 +753,7 @@ func (c *ACPController) HandleTrustedSessionSSE(ctx echo.Context) error {
 		if err != nil {
 			return ctx.JSON(http.StatusInternalServerError, map[string]string{"message": "session route lookup failed"})
 		}
-		if route != nil && (route.Transport == portrepos.SessionRouteTransportDirectRuntime || (route.ManagerID != "" && route.RemoteSessionID != "")) {
+		if route != nil && route.Transport == portrepos.SessionRouteTransportDirectRuntime {
 			return c.handleRemoteSessionSSE(ctx, route)
 		}
 	}
@@ -1026,21 +1013,15 @@ func (c *ACPController) dialRemoteBridgeSSE(
 	lastEventID string,
 ) (<-chan sseEvent, func()) {
 	eventCh := make(chan sseEvent, 8)
-	targetURL := ""
-	directRuntime := route.Transport == portrepos.SessionRouteTransportDirectRuntime
-	tunnelKey := route.ManagerID
-	if directRuntime {
-		tunnelKey = route.SessionID
+	if route.Transport != portrepos.SessionRouteTransportDirectRuntime {
+		log.Printf("[ACP] SSE: legacy external session transport is unsupported")
+		close(eventCh)
+		return eventCh, func() {}
 	}
-	useTunnel := c.esmControlTunnel != nil && c.esmControlTunnel.IsConnected(ctx, tunnelKey)
-	if useTunnel {
-		if directRuntime {
-			targetURL = "http://session.local/sse"
-		} else {
-			targetURL = "http://esm.local/" + route.RemoteSessionID + "/sse"
-		}
-	} else {
-		log.Printf("[ACP] SSE: outbound ESM control connection is unavailable")
+	tunnelKey := route.SessionID
+	targetURL := "http://session.local/sse"
+	if c.esmControlTunnel == nil || !c.esmControlTunnel.IsConnected(ctx, tunnelKey) {
+		log.Printf("[ACP] SSE: outbound session runtime connection is unavailable")
 		close(eventCh)
 		return eventCh, func() {}
 	}

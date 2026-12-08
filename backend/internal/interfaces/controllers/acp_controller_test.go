@@ -562,11 +562,11 @@ func TestACPController_BuiltInPromptUsesOutboundRuntime(t *testing.T) {
 	}
 }
 
-func TestACPController_RemoteSessionSSEUsesOutboundTunnel(t *testing.T) {
+func TestACPController_DirectRuntimeSSEUsesOutboundTunnel(t *testing.T) {
 	const secret = "remote-sse-secret"
 	requestSeen := make(chan struct{}, 1)
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/remote-session/sse" {
+		if r.URL.Path != "/sse" {
 			t.Errorf("remote path = %q", r.URL.Path)
 			http.NotFound(w, r)
 			return
@@ -594,7 +594,7 @@ func TestACPController_RemoteSessionSSEUsesOutboundTunnel(t *testing.T) {
 	creator := &fakeSessionCreator{}
 	ctrl := controllers.NewACPController(&testSessionManagerProvider{mgr: mgr}, creator, &fakeACPRouteRepo{route: &repositories.SessionRoute{
 		SessionID: "proxy-session", RemoteSessionID: "remote-session", ManagerID: "manager-a",
-		HMACSecret: secret, UserID: "user1", Scope: string(entities.ScopeUser),
+		Transport: repositories.SessionRouteTransportDirectRuntime, HMACSecret: secret, UserID: "user1", Scope: string(entities.ScopeUser),
 	}})
 	remoteURL, err := url.Parse(remote.URL)
 	if err != nil {

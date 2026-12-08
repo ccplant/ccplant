@@ -2527,8 +2527,8 @@ func (c *SessionController) routeToRemoteSessionRequest(ctx echo.Context, route 
 			return echo.NewHTTPError(http.StatusForbidden, "You don't have permission to access this session")
 		}
 	}
-	if route.Transport != repositories.SessionRouteTransportDirectRuntime && (route.RemoteSessionID == "" || route.ManagerID == "") {
-		return echo.NewHTTPError(http.StatusServiceUnavailable, "External session manager has not reported a routable session yet")
+	if route.Transport != repositories.SessionRouteTransportDirectRuntime {
+		return echo.NewHTTPError(http.StatusGone, "Legacy external session transport is no longer supported")
 	}
 	if (route.Status == "suspended" || route.Status == "resuming") && ctx.Request().Method == http.MethodGet && strings.HasSuffix(ctx.Request().URL.Path, "/status") {
 		return ctx.JSON(http.StatusOK, map[string]string{"status": route.Status})
@@ -2548,134 +2548,40 @@ func (c *SessionController) routeToRemoteSessionRequest(ctx echo.Context, route 
 		return sessionResumingResponse(ctx, route.SessionID)
 	}
 
-	// Build target URL: replace A's session ID with B's remote session ID in the path
 	originalPath := ctx.Request().URL.Path
-	// Path is /<sessionId>/rest/of/path - replace sessionId with remoteSessionID
-	suffix := strings.TrimPrefix(originalPath, "/"+sessionID)
-	targetPath := "/" + route.RemoteSessionID + suffix
 
-	// Read body for HMAC signing
+	// Buffer the body so the outbound runtime request can replay it.
 	body, err := io.ReadAll(ctx.Request().Body)
 	if err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "Failed to read request body")
 	}
 	ctx.Request().Body = io.NopCloser(bytes.NewReader(body))
 
-	if route.Transport == repositories.SessionRouteTransportDirectRuntime {
-		if c.esmControlTunnel == nil || !c.esmControlTunnel.IsConnected(ctx.Request().Context(), route.SessionID) {
-			ctx.Response().Header().Set("Retry-After", "2")
-			return echo.NewHTTPError(http.StatusServiceUnavailable, "Session runtime connection is unavailable")
-		}
-		suffix := strings.TrimPrefix(originalPath, "/"+sessionID)
-		if suffix == "" {
-			suffix = "/"
-		}
-		requestURL := &url.URL{Scheme: "http", Host: "session.local", Path: suffix, RawQuery: ctx.Request().URL.RawQuery}
-		req, reqErr := http.NewRequestWithContext(ctx.Request().Context(), ctx.Request().Method, requestURL.String(), bytes.NewReader(body))
-		if reqErr != nil {
-			return echo.NewHTTPError(http.StatusInternalServerError, "Failed to build direct runtime request")
-		}
-		req.Header = ctx.Request().Header.Clone()
-		telemetry.InjectHTTP(ctx.Request().Context(), req)
-		resp, tunnelErr := c.esmControlTunnel.Do(ctx.Request().Context(), route.SessionID, route.SessionID, route.RemoteSessionID, req)
-		if tunnelErr != nil {
-			return echo.NewHTTPError(http.StatusBadGateway, tunnelErr.Error())
-		}
-		defer func() { _ = resp.Body.Close() }()
-		if suffix == "/status" && ctx.Request().Method == http.MethodGet {
-			c.rememberRemoteSessionStatus(ctx.Request().Context(), route, resp)
-		}
-		copyResponseHeaders(ctx.Response().Header(), resp.Header)
-		return streamTunnelResponse(ctx, resp)
+	if c.esmControlTunnel == nil || !c.esmControlTunnel.IsConnected(ctx.Request().Context(), route.SessionID) {
+		ctx.Response().Header().Set("Retry-After", "2")
+		return echo.NewHTTPError(http.StatusServiceUnavailable, "Session runtime connection is unavailable")
 	}
-
-	if c.esmControlTunnel != nil && c.esmControlTunnel.IsConnected(ctx.Request().Context(), route.ManagerID) {
-		requestURL := &url.URL{Scheme: "http", Host: "esm.local", Path: targetPath, RawQuery: ctx.Request().URL.RawQuery}
-		send := func() (*http.Response, error) {
-			req, reqErr := http.NewRequestWithContext(ctx.Request().Context(), ctx.Request().Method, requestURL.String(), bytes.NewReader(body))
-			if reqErr != nil {
-				return nil, echo.NewHTTPError(http.StatusInternalServerError, "Failed to build outbound ESM request")
-			}
-			req.Header = ctx.Request().Header.Clone()
-			telemetry.InjectHTTP(ctx.Request().Context(), req)
-			authzCtx := auth.GetAuthorizationContext(ctx)
-			if authzCtx != nil && authzCtx.PersonalScope.UserID != "" {
-				req.Header.Set("X-Forwarded-User", authzCtx.PersonalScope.UserID)
-			}
-			if route.TeamID != "" {
-				req.Header.Set("X-Forwarded-Team", route.TeamID)
-			}
-			resp, tunnelErr := c.esmControlTunnel.Do(ctx.Request().Context(), route.ManagerID, route.SessionID, route.RemoteSessionID, req)
-			if tunnelErr != nil {
-				return nil, echo.NewHTTPError(http.StatusBadGateway, tunnelErr.Error())
-			}
-			return resp, nil
-		}
-		resp, err := send()
-		if err != nil {
-			return err
-		}
-		if remoteWorkloadSuspended(resp) {
-			_ = resp.Body.Close()
-			if suffix == "/status" && ctx.Request().Method == http.MethodGet {
-				if err := c.recordRemoteLifecycleStatus(ctx.Request().Context(), route, "suspended"); err != nil {
-					log.Printf("[ROUTE] Failed to record suspended status for %s: %v", route.SessionID, err)
-				}
-				return ctx.JSON(http.StatusOK, map[string]string{"status": "suspended"})
-			}
-			resp, err = c.resumeAndRetryRemoteRequest(ctx, route, send)
-			if err != nil {
-				return err
-			}
-			if resp == nil {
-				return sessionResumingResponse(ctx, route.SessionID)
-			}
-		}
-		defer func() { _ = resp.Body.Close() }()
-		if suffix == "/status" && ctx.Request().Method == http.MethodGet {
-			c.rememberRemoteSessionStatus(ctx.Request().Context(), route, resp)
-		}
-		copyResponseHeaders(ctx.Response().Header(), resp.Header)
-		return streamTunnelResponse(ctx, resp)
+	suffix := strings.TrimPrefix(originalPath, "/"+sessionID)
+	if suffix == "" {
+		suffix = "/"
 	}
-	return echo.NewHTTPError(http.StatusServiceUnavailable, "External session manager outbound control connection is unavailable")
-}
-
-func (c *SessionController) resumeAndRetryRemoteRequest(ctx echo.Context, route *repositories.SessionRoute, send func() (*http.Response, error)) (*http.Response, error) {
-	resumeResp, err := c.requestRemoteResume(ctx, route)
-	if err != nil {
-		return nil, err
+	requestURL := &url.URL{Scheme: "http", Host: "session.local", Path: suffix, RawQuery: ctx.Request().URL.RawQuery}
+	req, reqErr := http.NewRequestWithContext(ctx.Request().Context(), ctx.Request().Method, requestURL.String(), bytes.NewReader(body))
+	if reqErr != nil {
+		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to build direct runtime request")
 	}
-	_ = resumeResp.Body.Close()
-	if resumeResp.StatusCode < 200 || resumeResp.StatusCode >= 300 {
-		return nil, echo.NewHTTPError(http.StatusServiceUnavailable, "Failed to resume external session workload")
+	req.Header = ctx.Request().Header.Clone()
+	telemetry.InjectHTTP(ctx.Request().Context(), req)
+	resp, tunnelErr := c.esmControlTunnel.Do(ctx.Request().Context(), route.SessionID, route.SessionID, route.RemoteSessionID, req)
+	if tunnelErr != nil {
+		return echo.NewHTTPError(http.StatusBadGateway, tunnelErr.Error())
 	}
-	resp, err := send()
-	if err != nil {
-		return nil, err
+	defer func() { _ = resp.Body.Close() }()
+	if suffix == "/status" && ctx.Request().Method == http.MethodGet {
+		c.rememberRemoteSessionStatus(ctx.Request().Context(), route, resp)
 	}
-	if remoteWorkloadSuspended(resp) {
-		_ = resp.Body.Close()
-		return nil, nil
-	}
-	return resp, nil
-}
-
-func remoteWorkloadSuspended(resp *http.Response) bool {
-	if resp.StatusCode != http.StatusConflict {
-		return false
-	}
-	data, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	resp.Body = struct {
-		io.Reader
-		io.Closer
-	}{io.MultiReader(bytes.NewReader(data), resp.Body), resp.Body}
-	var payload struct {
-		Error struct {
-			Code string `json:"code"`
-		} `json:"error"`
-	}
-	return json.Unmarshal(data, &payload) == nil && payload.Error.Code == "session_suspended"
+	copyResponseHeaders(ctx.Response().Header(), resp.Header)
+	return streamTunnelResponse(ctx, resp)
 }
 
 func sessionResumingResponse(ctx echo.Context, sessionID string) error {

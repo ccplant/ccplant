@@ -334,11 +334,12 @@ Only the parent accesses Redis. Neither ESM nor Session Pod receives Redis crede
 ## ESM capability negotiation and transport selection
 
 ESM registration and heartbeat advertise capabilities, including
-`direct_session_runtime_v1`. A session route stores one explicit transport:
+`direct_session_runtime_v1`. A routable external session stores one explicit transport:
 
-- `direct_session_runtime`: target state;
-- `esm_control_tunnel`: migration fallback;
-- `direct_http`: legacy public URL fallback.
+- `direct_session_runtime`: the only supported external data plane.
+
+Manager data-plane fallback has been removed; existing legacy routes fail closed. Local aliases
+use an empty transport because they resolve inside the parent rather than through an external route.
 
 Transport is selected once per generation and never changes silently while a request is active.
 The remaining enforcement flag is:
@@ -385,7 +386,7 @@ heartbeat, and owning manager without exposing credentials.
 
 - Generalize the current ESM command/frame store and tunnel into reusable reverse-RPC components.
 - Add per-session runtime controllers, authentication, generation fencing, snapshots, and tests.
-- Keep all existing routing on `esm_control_tunnel`.
+- Keep lifecycle operations on the manager control connection while session data uses direct runtime routing.
 
 ### Phase 2: Add the Pod worker
 
@@ -397,14 +398,14 @@ heartbeat, and owning manager without exposing credentials.
 ### Phase 3: Opt-in routing
 
 - Create new capable sessions with `transport=direct_session_runtime` behind the enabled flag.
-- Keep existing sessions on their original transport until deletion.
+- Drain pre-existing manager data-plane routes before enforcing direct runtime.
 - Compare success rate, latency, reconnects, and stream completion with the ESM tunnel.
 
 ### Phase 4: Make direct runtime required
 
 - Enable `REQUIRED=true` after all active ESM versions support the protocol.
 - Add the typed manager lifecycle operation queue.
-- Stop creating new `esm_control_tunnel` routes.
+- Reject managers without `runner_claim_v1` and `direct_session_runtime_v1`, and reject legacy manager data-plane routes.
 
 ### Phase 5: Remove the ESM data plane
 
