@@ -251,7 +251,7 @@ func (t *probeTunnel) Do(_ context.Context, _, sessionID, _ string, req *http.Re
 
 // A route that looks frozen is decided by its runtime, never by its age: a
 // lost completion is healed, a long turn is kept, and only a runtime that stays
-// gone (or a workload the manager disowns) is reclaimed.
+// gone is reclaimed.
 func TestReconcileSessionRoutesDecidesFrozenRoutesByLiveStatus(t *testing.T) {
 	now := time.Now()
 	old := now.Add(-2 * time.Hour)
@@ -268,13 +268,9 @@ func TestReconcileSessionRoutesDecidesFrozenRoutesByLiveStatus(t *testing.T) {
 		"runtime-gone":        direct("runtime-gone", ttl),
 		"runtime-gone-no-ttl": direct("runtime-gone-no-ttl", nil),
 		"flapping":            direct("flapping", ttl),
-		"workload-gone": {
-			SessionID: "workload-gone", RemoteSessionID: "remote-workload-gone", ManagerID: "manager-esm", Status: "running", StatusUpdatedAt: old,
-			Transport: repositories.SessionRouteTransportESMTunnel, UserID: "user-9", Scope: string(entities.ScopeUser), Tags: ttl,
-		},
 	}}
 	store := &reconcileRunnerStore{
-		managers:    map[string]*sessionrunnercore.Manager{"manager-direct": {ID: "manager-direct"}, "manager-esm": {ID: "manager-esm"}},
+		managers:    map[string]*sessionrunnercore.Manager{"manager-direct": {ID: "manager-direct"}},
 		runners:     map[string]*sessionrunnercore.Runner{},
 		allocations: map[string]*sessionrunnercore.Allocation{},
 	}
@@ -284,11 +280,10 @@ func TestReconcileSessionRoutesDecidesFrozenRoutesByLiveStatus(t *testing.T) {
 		store.allocations[id] = &sessionrunnercore.Allocation{SessionID: id, RunnerID: "runner-" + id}
 	}
 	tunnel := &probeTunnel{
-		connected: map[string]bool{"completion-lost": true, "long-turn": true, "manager-esm": true},
+		connected: map[string]bool{"completion-lost": true, "long-turn": true},
 		responses: map[string]probeResponse{
 			"completion-lost": {code: http.StatusOK, body: `{"status":"stable"}`},
 			"long-turn":       {code: http.StatusOK, body: `{"status":"running"}`},
-			"workload-gone":   {code: http.StatusNotFound, body: `{"error":"not found"}`},
 		},
 	}
 	controller := controllers.NewSessionController(
@@ -302,8 +297,8 @@ func TestReconcileSessionRoutesDecidesFrozenRoutesByLiveStatus(t *testing.T) {
 	}
 
 	first := pass(now)
-	if !reflect.DeepEqual(routes.deleted, []string{"workload-gone"}) {
-		t.Fatalf("first pass deleted %v, want only the workload the manager disowned", routes.deleted)
+	if len(routes.deleted) != 0 {
+		t.Fatalf("first pass deleted %v, want no routes", routes.deleted)
 	}
 	if got := routes.routes["completion-lost"].Status; got != "active" || first.StatusesRefreshed != 1 {
 		t.Fatalf("lost completion not healed: status=%q refreshed=%d", got, first.StatusesRefreshed)
@@ -320,7 +315,7 @@ func TestReconcileSessionRoutesDecidesFrozenRoutesByLiveStatus(t *testing.T) {
 
 	third := pass(now.Add(11 * time.Minute))
 	sort.Strings(routes.deleted)
-	if want := []string{"runtime-gone", "workload-gone"}; !reflect.DeepEqual(routes.deleted, want) {
+	if want := []string{"runtime-gone"}; !reflect.DeepEqual(routes.deleted, want) {
 		t.Fatalf("after the disconnect grace deleted %v, want %v", routes.deleted, want)
 	}
 	if third.Finalized[controllers.RouteReconcileRuntimeLost] != 1 {

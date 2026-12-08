@@ -57,7 +57,10 @@ func testAuthorizedRoute(t *testing.T, pool string, binding *sessionrunnercore.B
 	binding.Role = sessionrunnercore.BindingRoleUse
 	binding.Enabled = true
 	store := authorizedRouteTestStore{
-		manager: &sessionrunnercore.Manager{ID: "test-manager", Enabled: true},
+		manager: &sessionrunnercore.Manager{ID: "test-manager", Enabled: true, Capabilities: []string{
+			sessionrunnercore.CapabilityRunnerClaimV1,
+			sessionrunnercore.CapabilityDirectRuntimeV1,
+		}},
 		pool:    &sessionrunnercore.LogicalPool{Name: pool, Enabled: true},
 		binding: binding,
 	}

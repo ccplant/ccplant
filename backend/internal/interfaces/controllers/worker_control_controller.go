@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -23,7 +22,6 @@ import (
 	sessionuc "github.com/takutakahashi/agentapi-proxy/internal/usecases/session"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/slackidentity"
 	"github.com/takutakahashi/agentapi-proxy/pkg/executiontoken"
-	"github.com/takutakahashi/agentapi-proxy/pkg/hmacutil"
 	"github.com/takutakahashi/agentapi-proxy/pkg/notification"
 	"golang.org/x/sync/errgroup"
 )
@@ -1032,16 +1030,14 @@ func (wc *WorkerControlController) remoteBridgeSessionID(ctx context.Context, ro
 }
 
 func (wc *WorkerControlController) doRemoteSessionRequest(ctx context.Context, route *repositories.SessionRoute, method, path string, body []byte) (*http.Response, error) {
+	if route.Transport != repositories.SessionRouteTransportDirectRuntime {
+		return nil, fmt.Errorf("legacy external session transport is unsupported")
+	}
 	if wc.esmControlTunnel == nil {
 		return nil, fmt.Errorf("session outbound runtime connection is unavailable")
 	}
-	tunnelKey := route.ManagerID
-	target := "http://esm.local/" + url.PathEscape(route.RemoteSessionID) + path
-	directRuntime := route.Transport == repositories.SessionRouteTransportDirectRuntime
-	if directRuntime {
-		tunnelKey = route.SessionID
-		target = "http://session.local" + path
-	}
+	tunnelKey := route.SessionID
+	target := "http://session.local" + path
 	if !wc.esmControlTunnel.IsConnected(ctx, tunnelKey) {
 		return nil, fmt.Errorf("session outbound runtime connection is unavailable")
 	}
@@ -1051,11 +1047,6 @@ func (wc *WorkerControlController) doRemoteSessionRequest(ctx context.Context, r
 	}
 	if len(body) > 0 {
 		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
-	}
-	if !directRuntime {
-		ts := hmacutil.NowTimestamp()
-		req.Header.Set("X-Hub-Signature-256", hmacutil.Sign([]byte(route.HMACSecret), hmacutil.BuildMessage(req.Method, req.URL.RequestURI(), ts, body)))
-		req.Header.Set(hmacutil.TimestampHeader, ts)
 	}
 	return wc.esmControlTunnel.Do(ctx, tunnelKey, route.SessionID, route.RemoteSessionID, req)
 }

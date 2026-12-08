@@ -33,9 +33,6 @@ const (
 	// RouteReconcileRuntimeLost: a TTL session's runtime stayed disconnected from
 	// its control channel for RuntimeDisconnectGrace.
 	RouteReconcileRuntimeLost = "runtime_lost"
-	// RouteReconcileWorkloadGone: the owning manager answered that the workload
-	// does not exist.
-	RouteReconcileWorkloadGone = "workload_gone"
 )
 
 // routeStatusProbeTimeout bounds one status request so a slow runtime cannot
@@ -216,10 +213,8 @@ const (
 	probeUnknown routeProbeOutcome = iota
 	// probeAnswered: the runtime reported its live status, which was recorded.
 	probeAnswered
-	// probeDisconnected: the runtime/manager holds no control connection.
+	// probeDisconnected: the runtime holds no control connection.
 	probeDisconnected
-	// probeWorkloadGone: the manager answered that the workload does not exist.
-	probeWorkloadGone
 )
 
 // probeRouteRuntime asks the runtime behind a route for its live status over the
@@ -231,14 +226,12 @@ func (c *SessionController) probeRouteRuntime(ctx context.Context, route *reposi
 	if c.esmControlTunnel == nil {
 		return probeUnknown
 	}
-	direct := route.Transport == repositories.SessionRouteTransportDirectRuntime
-	connectionID, target := route.ManagerID, (&url.URL{Scheme: "http", Host: "esm.local", Path: "/" + route.RemoteSessionID + "/status"})
-	if direct {
-		// A direct runtime holds its own control connection keyed by the public ID.
-		connectionID, target = route.SessionID, (&url.URL{Scheme: "http", Host: "session.local", Path: "/status"})
-	} else if route.RemoteSessionID == "" {
+	if route.Transport != repositories.SessionRouteTransportDirectRuntime {
 		return probeUnknown
 	}
+	// A direct runtime holds its own control connection keyed by the public ID.
+	connectionID := route.SessionID
+	target := &url.URL{Scheme: "http", Host: "session.local", Path: "/status"}
 	if !c.esmControlTunnel.IsConnected(ctx, connectionID) {
 		return probeDisconnected
 	}
@@ -260,9 +253,6 @@ func (c *SessionController) probeRouteRuntime(ctx context.Context, route *reposi
 		return probeUnknown
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode == http.StatusNotFound && !direct {
-		return probeWorkloadGone
-	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return probeUnknown
 	}
@@ -335,9 +325,8 @@ func (c *SessionController) ReconcileSessionRoutes(ctx context.Context, opts Ses
 }
 
 // reconcileByLiveStatus decides a frozen route from its runtime's live state.
-// It returns a finalization reason only when the workload is definitively gone:
-// the manager says so, or a TTL session's runtime has stayed disconnected for
-// RuntimeDisconnectGrace. A runtime that answers is never ended here.
+// It returns a finalization reason only when a TTL session's runtime has stayed
+// disconnected for RuntimeDisconnectGrace. A runtime that answers is never ended here.
 func (c *SessionController) reconcileByLiveStatus(ctx context.Context, route *repositories.SessionRoute, now time.Time, opts SessionRouteReconcileOptions, disconnected map[string]bool, result *SessionRouteReconcileResult) string {
 	previous := route.Status
 	switch c.probeRouteRuntime(ctx, route, opts.DryRun) {
@@ -346,8 +335,6 @@ func (c *SessionController) reconcileByLiveStatus(ctx context.Context, route *re
 			log.Printf("[ROUTE_RECONCILE] Refreshed session %s status from runtime: %q -> %q", route.SessionID, previous, route.Status)
 			result.StatusesRefreshed++
 		}
-	case probeWorkloadGone:
-		return RouteReconcileWorkloadGone
 	case probeDisconnected:
 		disconnected[route.SessionID] = true
 		since := c.routeReconcile.observeDisconnected(route.SessionID, now)

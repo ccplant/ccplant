@@ -339,7 +339,7 @@ scenarios:
       live_session: true
   - id: api.session.route-state-machine
     category: session
-    description: 外部 Session Manager の route が suspend 中の通常転送を拒否し、runtime ready 後だけ同じ公開 ID へ収束し、delete 後の反復観測でも復活しない
+    description: pool配置がdirect runtimeを必須とし、manager制御のsuspend/resume/delete後も同じ公開IDへ収束して削除後に復活しない
     kind: go-test
     package: ./scenarios/api
     test: TestSessionRouteStateMachine

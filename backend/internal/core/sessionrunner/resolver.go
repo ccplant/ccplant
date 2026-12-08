@@ -214,7 +214,7 @@ func (r *Resolver) ResolveRoute(ctx context.Context, subject Subject, request Ro
 	}
 	route := &authorizedRoute{kind: RouteKindPool, poolName: resolved.Pool.Name, bindingID: resolved.Binding.ID, maxConcurrent: resolved.Binding.MaxConcurrent}
 	for _, manager := range managers {
-		if manager == nil || !allowed[manager.ID] {
+		if manager == nil || !allowed[manager.ID] || !managerSupportsDirectRuntime(manager) {
 			continue
 		}
 		available, err := r.managerAvailable(ctx, manager)
@@ -230,6 +230,22 @@ func (r *Resolver) ResolveRoute(ctx context.Context, subject Subject, request Ro
 	}
 	sort.Slice(route.managers, func(i, j int) bool { return route.managers[i].ID < route.managers[j].ID })
 	return route, nil
+}
+
+func managerSupportsDirectRuntime(manager *Manager) bool {
+	if manager == nil {
+		return false
+	}
+	hasRunnerClaim, hasDirectRuntime := false, false
+	for _, capability := range manager.Capabilities {
+		switch capability {
+		case CapabilityRunnerClaimV1:
+			hasRunnerClaim = true
+		case CapabilityDirectRuntimeV1:
+			hasDirectRuntime = true
+		}
+	}
+	return hasRunnerClaim && hasDirectRuntime
 }
 
 // ResolveWithTrace applies the same scheduling algorithm as Resolve and also
