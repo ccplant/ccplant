@@ -6,8 +6,10 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"net/http"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -33,6 +35,12 @@ func TestPostgresEncryptedSessionRoundTrip(t *testing.T) {
 	if err := db.PingContext(ctx); err != nil {
 		t.Fatalf("connect to Fly Managed Postgres: %v", err)
 	}
+
+	pool := strings.TrimSpace(os.Getenv("E2E_PARAM_POOL"))
+	if pool == "" {
+		pool = "fly-dev"
+	}
+	waitForPostgresSessionPool(t, client(t), pool, 3*time.Minute)
 
 	runProfileSecretAccessWithProof(t, false, func(settingsName, _ string, plaintext string) {
 		t.Helper()
@@ -61,6 +69,35 @@ FROM agentapi_kv WHERE kind = 'secret' AND namespace = $1 AND key = $2`, namespa
 			t.Fatal("PostgreSQL raw row contains the plaintext settings Secret")
 		}
 	})
+}
+
+func waitForPostgresSessionPool(t *testing.T, c interface {
+	Do(context.Context, string, string, any, any, ...int) error
+}, pool string, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		var status struct {
+			Managers []struct {
+				Pools  []string `json:"pools"`
+				Online bool     `json:"online"`
+			} `json:"session_managers"`
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		err := c.Do(ctx, http.MethodGet, "/session-pools/status", nil, &status, http.StatusOK)
+		cancel()
+		if err == nil {
+			for _, manager := range status.Managers {
+				if manager.Online && slices.Contains(manager.Pools, pool) {
+					return
+				}
+			}
+		}
+		if time.Now().Add(2 * time.Second).After(deadline) {
+			t.Fatalf("session pool %q did not become online after PostgreSQL migration", pool)
+		}
+		time.Sleep(2 * time.Second)
+	}
 }
 
 var nonSecretNameCharacter = regexp.MustCompile(`[^a-z0-9-]`)
