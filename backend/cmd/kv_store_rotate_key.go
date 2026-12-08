@@ -13,6 +13,7 @@ import (
 
 type kvStoreRotateKeyOptions struct {
 	namespace         string
+	backend           string
 	databaseURL       string
 	authToken         string
 	activeKeyID       string
@@ -29,7 +30,7 @@ func newKVStoreRotateKeyCommand() *cobra.Command {
 	o := &kvStoreRotateKeyOptions{}
 	command := &cobra.Command{
 		Use:   "rotate-key",
-		Short: "Rewrap encrypted libSQL data keys with the active key",
+		Short: "Rewrap encrypted SQL data keys with the active key",
 		Long: `Rewrap each encrypted record's data key without re-encrypting its value.
 
 Stop every application process that can write the target database before
@@ -44,19 +45,34 @@ provided keyring until the command completes successfully.`,
 			if err := json.Unmarshal([]byte(o.keysJSON), &keys); err != nil {
 				return fmt.Errorf("decode encryption keys JSON: %w", err)
 			}
-			store, err := kvstore.NewLibSQLStore(cmd.Context(), o.databaseURL, o.authToken)
+			var (
+				store kvstore.Store
+				err   error
+			)
+			switch o.backend {
+			case "", "libsql-encrypted":
+				store, err = kvstore.NewLibSQLStore(cmd.Context(), o.databaseURL, o.authToken)
+			case "postgres-encrypted":
+				store, err = kvstore.NewPostgreSQLStore(cmd.Context(), o.databaseURL)
+			default:
+				return fmt.Errorf("unsupported encrypted backend %q", o.backend)
+			}
 			if err != nil {
 				return err
 			}
 			defer func() { _ = store.Close() }()
+			registry, ok := store.(kvstore.BranchKeyRegistry)
+			if !ok {
+				return errors.New("encrypted backend does not provide a branch key registry")
+			}
 			var keyring kvstore.EnvelopeKeyring
 			switch o.provider {
 			case "", "local":
 				keyring, err = kvstore.NewLocalKeyring(o.activeKeyID, keys)
 			case "aws-kms-branch-scoped":
-				keyring, err = kvstore.NewScopedBranchKMSKeyring(cmd.Context(), o.activeKeyID, o.kmsRegion, keys, store, 0, 0)
+				keyring, err = kvstore.NewScopedBranchKMSKeyring(cmd.Context(), o.activeKeyID, o.kmsRegion, keys, registry, 0, 0)
 			case "cloud-kms-branch-scoped":
-				keyring, err = kvstore.NewScopedCloudBranchKMSKeyring(cmd.Context(), o.activeKeyID, keys, store, 0, 0)
+				keyring, err = kvstore.NewScopedCloudBranchKMSKeyring(cmd.Context(), o.activeKeyID, keys, registry, 0, 0)
 			default:
 				return fmt.Errorf("unsupported rotation provider %q", o.provider)
 			}
@@ -73,7 +89,7 @@ provided keyring until the command completes successfully.`,
 				case "", "local":
 					sourceKeyring, err = kvstore.NewLocalKeyring(o.sourceActiveKeyID, sourceKeys)
 				case "cloud-kms-branch":
-					sourceKeyring, err = kvstore.NewCloudBranchKMSKeyring(cmd.Context(), o.sourceActiveKeyID, sourceKeys, store, 0, 0)
+					sourceKeyring, err = kvstore.NewCloudBranchKMSKeyring(cmd.Context(), o.sourceActiveKeyID, sourceKeys, registry, 0, 0)
 				default:
 					return fmt.Errorf("unsupported source rotation provider %q", o.sourceProvider)
 				}
@@ -91,7 +107,8 @@ provided keyring until the command completes successfully.`,
 	}
 	flags := command.Flags()
 	flags.StringVarP(&o.namespace, "namespace", "n", resolveKubernetesNamespace(), "application KV namespace")
-	flags.StringVar(&o.databaseURL, "database-url", os.Getenv("AGENTAPI_KV_STORE_DATABASE_URL"), "libSQL database URL")
+	flags.StringVar(&o.backend, "backend", os.Getenv("AGENTAPI_KV_STORE_BACKEND"), "encrypted backend (libsql-encrypted or postgres-encrypted)")
+	flags.StringVar(&o.databaseURL, "database-url", os.Getenv("AGENTAPI_KV_STORE_DATABASE_URL"), "database URL")
 	flags.StringVar(&o.authToken, "auth-token", os.Getenv("AGENTAPI_KV_STORE_AUTH_TOKEN"), "libSQL authentication token")
 	flags.StringVar(&o.activeKeyID, "active-key-id", os.Getenv("AGENTAPI_KV_ENCRYPTION_ACTIVE_KEY_ID"), "new active key ID")
 	flags.StringVar(&o.keysJSON, "keys-json", os.Getenv("AGENTAPI_KV_ENCRYPTION_KEYS"), "JSON object mapping key IDs to local keys or KMS key references")

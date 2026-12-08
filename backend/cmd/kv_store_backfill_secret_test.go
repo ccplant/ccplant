@@ -149,7 +149,7 @@ func TestBackfillSecretEncryptsOperationalSecretInLibSQLFallback(t *testing.T) {
 func TestBackfillSecretRequiresEncryptionConfiguration(t *testing.T) {
 	store := newMemoryKVStore()
 	_, err := encryptedMigrationDestination(context.Background(), store, true, "", "", "", "")
-	if err == nil || !strings.Contains(err.Error(), "libsql-encrypted destination requires") {
+	if err == nil || !strings.Contains(err.Error(), "encrypted backend requires") {
 		t.Fatalf("error = %v", err)
 	}
 }

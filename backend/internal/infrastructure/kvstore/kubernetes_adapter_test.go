@@ -2,6 +2,7 @@ package kvstore
 
 import (
 	"context"
+	"sync"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -11,13 +12,18 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 )
 
-type memoryStore struct{ records map[string]Record }
+type memoryStore struct {
+	mu      sync.RWMutex
+	records map[string]Record
+}
 
 func newMemoryStore() *memoryStore { return &memoryStore{records: map[string]Record{}} }
 func recordKey(kind Kind, namespace, key string) string {
 	return string(kind) + "/" + namespace + "/" + key
 }
 func (s *memoryStore) Create(_ context.Context, r Record) (Record, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	k := recordKey(r.Kind, r.Namespace, r.Key)
 	if _, ok := s.records[k]; ok {
 		return Record{}, ErrConflict
@@ -27,6 +33,8 @@ func (s *memoryStore) Create(_ context.Context, r Record) (Record, error) {
 	return r, nil
 }
 func (s *memoryStore) Update(_ context.Context, r Record) (Record, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	k := recordKey(r.Kind, r.Namespace, r.Key)
 	old, ok := s.records[k]
 	if !ok || old.Version != r.Version {
@@ -37,6 +45,8 @@ func (s *memoryStore) Update(_ context.Context, r Record) (Record, error) {
 	return r, nil
 }
 func (s *memoryStore) Get(_ context.Context, kind Kind, namespace, key string) (Record, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	r, ok := s.records[recordKey(kind, namespace, key)]
 	if !ok {
 		return Record{}, ErrNotFound
@@ -44,6 +54,8 @@ func (s *memoryStore) Get(_ context.Context, kind Kind, namespace, key string) (
 	return r, nil
 }
 func (s *memoryStore) Delete(_ context.Context, kind Kind, namespace, key string, version int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	k := recordKey(kind, namespace, key)
 	r, ok := s.records[k]
 	if !ok {
@@ -56,6 +68,8 @@ func (s *memoryStore) Delete(_ context.Context, kind Kind, namespace, key string
 	return nil
 }
 func (s *memoryStore) List(_ context.Context, q Query) ([]Record, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	var out []Record
 	for _, r := range s.records {
 		if r.Kind == q.Kind && r.Namespace == q.Namespace {

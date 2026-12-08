@@ -20,23 +20,27 @@ import (
 )
 
 type kvStoreMigrateOptions struct {
-	namespace             string
-	destinationNamespace  string
-	primaryBackend        string
-	primaryDatabaseURL    string
-	primaryAuthToken      string
-	secondaryBackend      string
-	secondaryDatabaseURL  string
-	secondaryAuthToken    string
-	legacyDatabaseURL     string
-	legacyAuthToken       string
-	encryptionActiveKeyID string
-	encryptionKeysJSON    string
-	encryptionProvider    string
-	encryptionKMSRegion   string
-	dryRun                bool
-	overwrite             bool
-	output                string
+	namespace                    string
+	destinationNamespace         string
+	primaryBackend               string
+	primaryDatabaseURL           string
+	primaryAuthToken             string
+	primaryEncryptionActiveKeyID string
+	primaryEncryptionKeysJSON    string
+	primaryEncryptionProvider    string
+	primaryEncryptionKMSRegion   string
+	secondaryBackend             string
+	secondaryDatabaseURL         string
+	secondaryAuthToken           string
+	legacyDatabaseURL            string
+	legacyAuthToken              string
+	encryptionActiveKeyID        string
+	encryptionKeysJSON           string
+	encryptionProvider           string
+	encryptionKMSRegion          string
+	dryRun                       bool
+	overwrite                    bool
+	output                       string
 }
 
 type kvStoreMigrationEntry struct {
@@ -87,7 +91,13 @@ anything.`,
 			if err != nil {
 				return err
 			}
-			wrappedSecondary, err := encryptedMigrationDestination(cmd.Context(), secondary, o.secondaryBackend == "libsql-encrypted", o.encryptionProvider, o.encryptionActiveKeyID, o.encryptionKMSRegion, o.encryptionKeysJSON)
+			wrappedPrimary, err := encryptedMigrationDestination(cmd.Context(), primary, backendRequiresEncryption(primaryConfig.backend), o.primaryEncryptionProvider, o.primaryEncryptionActiveKeyID, o.primaryEncryptionKMSRegion, o.primaryEncryptionKeysJSON)
+			if err != nil {
+				_ = errors.Join(primary.Close(), secondary.Close())
+				return fmt.Errorf("configure primary encryption: %w", err)
+			}
+			primary = wrappedPrimary
+			wrappedSecondary, err := encryptedMigrationDestination(cmd.Context(), secondary, backendRequiresEncryption(secondaryConfig.backend), o.encryptionProvider, o.encryptionActiveKeyID, o.encryptionKMSRegion, o.encryptionKeysJSON)
 			if err != nil {
 				_ = errors.Join(primary.Close(), secondary.Close())
 				return fmt.Errorf("configure secondary encryption: %w", err)
@@ -105,11 +115,15 @@ anything.`,
 	flags := command.Flags()
 	flags.StringVarP(&o.namespace, "namespace", "n", resolveKubernetesNamespace(), "Kubernetes namespace containing application KV data")
 	flags.StringVar(&o.destinationNamespace, "destination-namespace", "", "rewrite copied records into this destination namespace")
-	flags.StringVar(&o.primaryBackend, "primary-backend", os.Getenv("AGENTAPI_KV_STORE_PRIMARY_BACKEND"), "primary backend (kubernetes or libsql)")
-	flags.StringVar(&o.primaryDatabaseURL, "primary-database-url", os.Getenv("AGENTAPI_KV_STORE_PRIMARY_DATABASE_URL"), "primary libSQL database URL")
+	flags.StringVar(&o.primaryBackend, "primary-backend", os.Getenv("AGENTAPI_KV_STORE_PRIMARY_BACKEND"), "primary backend (kubernetes, libsql, libsql-encrypted, or postgres-encrypted)")
+	flags.StringVar(&o.primaryDatabaseURL, "primary-database-url", os.Getenv("AGENTAPI_KV_STORE_PRIMARY_DATABASE_URL"), "primary database URL")
 	flags.StringVar(&o.primaryAuthToken, "primary-auth-token", os.Getenv("AGENTAPI_KV_STORE_PRIMARY_AUTH_TOKEN"), "primary libSQL authentication token")
-	flags.StringVar(&o.secondaryBackend, "secondary-backend", os.Getenv("AGENTAPI_KV_STORE_SECONDARY_BACKEND"), "secondary backend (kubernetes or libsql)")
-	flags.StringVar(&o.secondaryDatabaseURL, "secondary-database-url", os.Getenv("AGENTAPI_KV_STORE_SECONDARY_DATABASE_URL"), "secondary libSQL database URL")
+	flags.StringVar(&o.primaryEncryptionActiveKeyID, "primary-encryption-active-key-id", os.Getenv("AGENTAPI_KV_STORE_PRIMARY_ENCRYPTION_ACTIVE_KEY_ID"), "active key ID used to decrypt primary values")
+	flags.StringVar(&o.primaryEncryptionKeysJSON, "primary-encryption-keys-json", os.Getenv("AGENTAPI_KV_STORE_PRIMARY_ENCRYPTION_KEYS"), "JSON object mapping primary key IDs to local keys or KMS key references")
+	flags.StringVar(&o.primaryEncryptionProvider, "primary-encryption-provider", os.Getenv("AGENTAPI_KV_STORE_PRIMARY_ENCRYPTION_PROVIDER"), "primary encryption provider")
+	flags.StringVar(&o.primaryEncryptionKMSRegion, "primary-encryption-kms-region", os.Getenv("AGENTAPI_KV_STORE_PRIMARY_ENCRYPTION_KMS_REGION"), "AWS region for a primary AWS KMS provider")
+	flags.StringVar(&o.secondaryBackend, "secondary-backend", os.Getenv("AGENTAPI_KV_STORE_SECONDARY_BACKEND"), "secondary backend (kubernetes, libsql, libsql-encrypted, or postgres-encrypted)")
+	flags.StringVar(&o.secondaryDatabaseURL, "secondary-database-url", os.Getenv("AGENTAPI_KV_STORE_SECONDARY_DATABASE_URL"), "secondary database URL")
 	flags.StringVar(&o.secondaryAuthToken, "secondary-auth-token", os.Getenv("AGENTAPI_KV_STORE_SECONDARY_AUTH_TOKEN"), "secondary libSQL authentication token")
 	flags.StringVar(&o.legacyDatabaseURL, "database-url", os.Getenv("AGENTAPI_KV_STORE_DATABASE_URL"), "deprecated: destination libSQL database URL")
 	flags.StringVar(&o.legacyAuthToken, "auth-token", os.Getenv("AGENTAPI_KV_STORE_AUTH_TOKEN"), "deprecated: destination libSQL authentication token")
@@ -126,7 +140,7 @@ anything.`,
 func encryptedMigrationDestination(ctx context.Context, store kvstore.Store, encryptionRequired bool, provider, activeKeyID, kmsRegion, keysJSON string) (kvstore.Store, error) {
 	if activeKeyID == "" && strings.TrimSpace(keysJSON) == "" {
 		if encryptionRequired {
-			return nil, errors.New("libsql-encrypted destination requires an encryption active key ID and encryption keys JSON")
+			return nil, errors.New("encrypted backend requires an encryption active key ID and encryption keys JSON")
 		}
 		return store, nil
 	}
@@ -149,13 +163,14 @@ func encryptedMigrationDestination(ctx context.Context, store kvstore.Store, enc
 		if !ok {
 			return nil, fmt.Errorf("encryption provider %q requires a branch key registry", provider)
 		}
-		if provider == "aws-kms-branch" {
+		switch provider {
+		case "aws-kms-branch":
 			keyring, err = kvstore.NewBranchKMSKeyring(ctx, activeKeyID, kmsRegion, keys, registry, 15*time.Minute, 128)
-		} else if provider == "aws-kms-branch-scoped" {
+		case "aws-kms-branch-scoped":
 			keyring, err = kvstore.NewScopedBranchKMSKeyring(ctx, activeKeyID, kmsRegion, keys, registry, 15*time.Minute, 128)
-		} else if provider == "cloud-kms-branch" {
+		case "cloud-kms-branch":
 			keyring, err = kvstore.NewCloudBranchKMSKeyring(ctx, activeKeyID, keys, registry, 15*time.Minute, 128)
-		} else {
+		case "cloud-kms-branch-scoped":
 			keyring, err = kvstore.NewScopedCloudBranchKMSKeyring(ctx, activeKeyID, keys, registry, 15*time.Minute, 128)
 		}
 	default:
@@ -165,6 +180,10 @@ func encryptedMigrationDestination(ctx context.Context, store kvstore.Store, enc
 		return nil, err
 	}
 	return kvstore.NewEncryptedStore(store, keyring)
+}
+
+func backendRequiresEncryption(backend string) bool {
+	return backend == "libsql-encrypted" || backend == "postgres-encrypted"
 }
 
 type migrationStoreConfig struct {
@@ -214,6 +233,8 @@ func buildMigrationStore(ctx context.Context, config migrationStoreConfig, clien
 			return nil, errors.New("database URL is required for libsql")
 		}
 		return kvstore.NewLibSQLStore(ctx, config.databaseURL, config.authToken)
+	case "postgres-encrypted":
+		return kvstore.NewPostgreSQLStore(ctx, config.databaseURL)
 	default:
 		return nil, fmt.Errorf("unsupported backend %q", config.backend)
 	}

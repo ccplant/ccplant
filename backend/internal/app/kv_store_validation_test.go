@@ -9,7 +9,7 @@ import (
 )
 
 func TestValidateAPIKVStoreSupportsCustomerBackends(t *testing.T) {
-	for _, backend := range []string{"kubernetes", "libsql", "libsql-encrypted"} {
+	for _, backend := range []string{"kubernetes", "libsql", "libsql-encrypted", "postgres-encrypted"} {
 		t.Run(backend, func(t *testing.T) {
 			if err := validateAPIKVStore(config.KVStoreConfig{Backend: backend}); err != nil {
 				t.Fatalf("validateAPIKVStore(%q): %v", backend, err)
@@ -28,6 +28,7 @@ func TestSupportsGitHubSecretStorage(t *testing.T) {
 		{name: "legacy kubernetes", cfg: config.KVStoreConfig{Backend: "kubernetes"}, want: true},
 		{name: "primary kubernetes", cfg: config.KVStoreConfig{Primary: &config.KVStoreBackendConfig{Backend: "kubernetes"}}, want: true},
 		{name: "encrypted libsql", cfg: config.KVStoreConfig{Backend: "libsql-encrypted"}, want: true},
+		{name: "encrypted PostgreSQL", cfg: config.KVStoreConfig{Backend: "postgres-encrypted"}, want: true},
 		{name: "plaintext libsql", cfg: config.KVStoreConfig{Backend: "libsql"}, want: false},
 	}
 	for _, tt := range tests {
@@ -54,6 +55,18 @@ func TestLibSQLBackendNameControlsEncryption(t *testing.T) {
 	}, nil)
 	if err == nil || !strings.Contains(err.Error(), "encryption keys are required") {
 		t.Fatalf("libsql-encrypted missing-key error = %v", err)
+	}
+}
+
+func TestPostgreSQLBackendAlwaysRequiresEncryption(t *testing.T) {
+	_, err := buildKVBackend(config.KVStoreBackendConfig{
+		Backend: "postgres-encrypted", DatabaseURL: "postgres://unreachable.invalid/test",
+	}, nil)
+	if err == nil || !strings.Contains(err.Error(), "encryption keys are required") {
+		t.Fatalf("postgres-encrypted missing-key error = %v", err)
+	}
+	if err := validateAPIKVStore(config.KVStoreConfig{Backend: "postgres"}); err == nil {
+		t.Fatal("plaintext postgres backend was accepted")
 	}
 }
 

@@ -14,7 +14,8 @@ github_broker_base_url: ""
 # Persistence for application KV data represented as Secrets and ConfigMaps.
 # Inject auth_token with AGENTAPI_KV_STORE_AUTH_TOKEN in production.
 kv_store:
-  # kubernetes, libsql (plaintext), or libsql-encrypted
+  # kubernetes, libsql (plaintext), libsql-encrypted, or postgres-encrypted.
+  # PostgreSQL intentionally has no plaintext backend.
   backend: kubernetes
   database_url: ""
   auth_token: ""
@@ -33,6 +34,15 @@ kv_store:
   #       production: arn:aws:kms:ap-northeast-1:123456789012:key/example
   # replication:
   #   mode: rollback # rollback or best_effort
+  # PostgreSQL uses the same mandatory envelope-encryption settings:
+  # backend: postgres-encrypted
+  # database_url: "postgres://ccplant:password@postgres.example/ccplant?sslmode=verify-full"
+  # encryption:
+  #   provider: aws-kms-branch
+  #   active_key_id: production
+  #   kms_region: ap-northeast-1
+  #   keys:
+  #     production: arn:aws:kms:ap-northeast-1:123456789012:key/example
 
 # Authentication configuration
 auth:
