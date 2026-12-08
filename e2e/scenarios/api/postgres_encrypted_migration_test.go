@@ -180,7 +180,7 @@ spec:
 		t.Fatalf("roundtrip marker missing: %s", logs)
 	}
 	raw, err := kube(t.Context(), "", "exec", name+"-postgres", "--", "psql", "-U", "ccplant", "-d", "ccplant", "-Atc",
-		`SELECT convert_from(value, 'UTF8')::jsonb->>'format' || ':' || convert_from(value, 'UTF8')::jsonb->>'key_id' FROM agentapi_kv WHERE namespace='e2e' AND key='e2e-settings'`)
+		`SELECT (convert_from(value, 'UTF8')::jsonb->>'format') || ':' || (convert_from(value, 'UTF8')::jsonb->>'key_id') FROM agentapi_kv WHERE namespace='e2e' AND key='e2e-settings'`)
 	if err != nil {
 		t.Fatal(err)
 	}
