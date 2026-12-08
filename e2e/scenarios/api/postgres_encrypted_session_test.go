@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -33,11 +34,11 @@ func TestPostgresEncryptedSessionRoundTrip(t *testing.T) {
 		t.Fatalf("connect to Fly Managed Postgres: %v", err)
 	}
 
-	runProfileSecretAccessWithProof(t, false, func(secretID, plaintext string) {
+	runProfileSecretAccessWithProof(t, false, func(settingsName, _ string, plaintext string) {
 		t.Helper()
 		var rawValue, rawMetadata string
 		err := db.QueryRowContext(t.Context(), `SELECT convert_from(value, 'UTF8'), metadata::text
-FROM agentapi_kv WHERE kind = 'secret' AND namespace = $1 AND key = $2`, namespace, secretID).
+FROM agentapi_kv WHERE kind = 'secret' AND namespace = $1 AND key = $2`, namespace, postgresSettingsKey(settingsName)).
 			Scan(&rawValue, &rawMetadata)
 		if err != nil {
 			t.Fatalf("settings Secret was not written to PostgreSQL: %v", err)
@@ -60,4 +61,17 @@ FROM agentapi_kv WHERE kind = 'secret' AND namespace = $1 AND key = $2`, namespa
 			t.Fatal("PostgreSQL raw row contains the plaintext settings Secret")
 		}
 	})
+}
+
+var nonSecretNameCharacter = regexp.MustCompile(`[^a-z0-9-]`)
+var repeatedSecretNameDash = regexp.MustCompile(`-+`)
+
+func postgresSettingsKey(settingsName string) string {
+	const prefix = "agentapi-settings-"
+	sanitized := nonSecretNameCharacter.ReplaceAllString(strings.ToLower(settingsName), "-")
+	sanitized = repeatedSecretNameDash.ReplaceAllString(strings.Trim(sanitized, "-"), "-")
+	if len(sanitized) > 253-len(prefix) {
+		sanitized = sanitized[:253-len(prefix)]
+	}
+	return prefix + sanitized
 }

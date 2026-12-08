@@ -27,7 +27,7 @@ func runProfileSecretAccess(t *testing.T, routeLifecycle bool) {
 	runProfileSecretAccessWithProof(t, routeLifecycle, nil)
 }
 
-func runProfileSecretAccessWithProof(t *testing.T, routeLifecycle bool, proveSecret func(secretID, plaintext string)) {
+func runProfileSecretAccessWithProof(t *testing.T, routeLifecycle bool, proveSecret func(settingsName, secretID, plaintext string)) {
 	if !strings.EqualFold(os.Getenv("E2E_PARAM_LIVE_SESSION"), "true") {
 		t.Skip("set E2E_PARAM_LIVE_SESSION=true to run the resource-consuming profile-secret scenario")
 	}
@@ -72,7 +72,7 @@ func runProfileSecretAccessWithProof(t *testing.T, routeLifecycle bool, proveSec
 		t.Fatal("create settings secret response must contain id")
 	}
 	if proveSecret != nil {
-		proveSecret(secret.ID, secretValue)
+		proveSecret(user.PrincipalID, secret.ID, secretValue)
 	}
 
 	var profile struct {
