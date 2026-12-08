@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -322,7 +323,7 @@ func TestEncryptedMigrationDestinationRejectsUnsupportedProvider(t *testing.T) {
 func TestEncryptedMigrationDestinationRequiresKeysForEncryptedBackend(t *testing.T) {
 	store := newMemoryKVStore()
 	_, err := encryptedMigrationDestination(context.Background(), store, true, "", "", "", "")
-	if err == nil || !strings.Contains(err.Error(), "libsql-encrypted destination requires") {
+	if err == nil || !strings.Contains(err.Error(), "encrypted backend requires") {
 		t.Fatalf("expected missing encryption configuration error, got %v", err)
 	}
 	plain, err := encryptedMigrationDestination(context.Background(), store, false, "", "", "", "")
@@ -339,6 +340,60 @@ func TestBuildMigrationStoreAcceptsEncryptedLibSQLBackend(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = store.Close()
+}
+
+func TestEncryptedSQLMigrationDecryptsSourceAndReencryptsDestination(t *testing.T) {
+	ctx := context.Background()
+	sourceBackend, err := kvstore.NewLibSQLStore(ctx, "file://"+filepath.Join(t.TempDir(), "source.db"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	source, err := encryptedMigrationDestination(ctx, sourceBackend, true, "local", "source-key", "", `{"source-key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = source.Close() }()
+	destinationBackend, err := kvstore.NewLibSQLStore(ctx, "file://"+filepath.Join(t.TempDir(), "destination.db"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	destination, err := encryptedMigrationDestination(ctx, destinationBackend, true, "local", "destination-key", "", `{"destination-key":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = destination.Close() }()
+
+	value := []byte(`{"metadata":{"name":"settings","namespace":"test","labels":{"agentapi.proxy/settings":"true"}},"data":{"token":"c2VjcmV0"}}`)
+	if _, err := source.Create(ctx, kvstore.Record{Kind: kvstore.KindSecret, Namespace: "test", Key: "settings", Value: value}); err != nil {
+		t.Fatal(err)
+	}
+	result, err := migrateKVStores(ctx, source, destination, kvStoreMigrateOptions{namespace: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Copied != 1 {
+		t.Fatalf("result = %#v", result)
+	}
+	got, err := destination.Get(ctx, kvstore.KindSecret, "test", "settings")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got.Value, value) {
+		t.Fatalf("migrated plaintext = %q, want %q", got.Value, value)
+	}
+}
+
+func TestBackendRequiresEncryption(t *testing.T) {
+	for _, backend := range []string{"libsql-encrypted", "postgres-encrypted"} {
+		if !backendRequiresEncryption(backend) {
+			t.Fatalf("%s should require encryption", backend)
+		}
+	}
+	for _, backend := range []string{"kubernetes", "libsql", "postgres"} {
+		if backendRequiresEncryption(backend) {
+			t.Fatalf("%s unexpectedly marked encrypted", backend)
+		}
+	}
 }
 
 func TestMigrateConfiguredStorePair(t *testing.T) {
@@ -482,7 +537,7 @@ func (s *deleteAfterScanStore) Scan(ctx context.Context, query kvstore.ScanQuery
 	records, err := s.memoryKVStore.Scan(ctx, query)
 	if err == nil && !s.done && query.Kind == s.delete.Kind {
 		s.done = true
-		_ = s.memoryKVStore.Delete(ctx, s.delete.Kind, s.delete.Namespace, s.delete.Key, s.delete.Version)
+		_ = s.Delete(ctx, s.delete.Kind, s.delete.Namespace, s.delete.Key, s.delete.Version)
 	}
 	return records, err
 }

@@ -1,8 +1,9 @@
-# libSQL resource persistence
+# SQL resource persistence
 
 The application repository interfaces continue to define the persistence
 boundary. Kubernetes deployments implement those interfaces with Secrets and
-ConfigMaps. When `kv_store.backend` is `libsql` or `libsql-encrypted`, the
+ConfigMaps. When `kv_store.backend` is `libsql`, `libsql-encrypted`, or
+`postgres-encrypted`, the
 Kubernetes compatibility adapter now routes each repository resource to a
 dedicated SQL table instead of putting all application data in `agentapi_kv`.
 
@@ -58,6 +59,33 @@ Reads and bounded list operations cover both the resource tables and the
 fallback table. Deploy the database-writing processes from the same release
 during this schema transition; an older process only knows `agentapi_kv` and
 must not write concurrently with the resource-table migration.
+
+## PostgreSQL and encrypted SQL-to-SQL migration
+
+PostgreSQL is available only as `postgres-encrypted`; there is deliberately no
+plaintext `postgres` mode. Values use the same envelope format and key
+providers as `libsql-encrypted`, so migration decrypts with the source keyring
+and re-encrypts with the destination keyring. The database URL is a normal
+PostgreSQL connection string. Production deployments should also require TLS,
+for example with `sslmode=verify-full`.
+
+For a `libsql-encrypted` to PostgreSQL migration, configure both keyrings:
+
+```sh
+agentapi-proxy kv-store migrate \
+  --primary-backend libsql-encrypted \
+  --primary-database-url "$LIBSQL_DATABASE_URL" \
+  --primary-encryption-active-key-id "$LIBSQL_KEY_ID" \
+  --primary-encryption-keys-json "$LIBSQL_KEYS_JSON" \
+  --secondary-backend postgres-encrypted \
+  --secondary-database-url "$POSTGRES_DATABASE_URL" \
+  --encryption-active-key-id "$POSTGRES_KEY_ID" \
+  --encryption-keys-json "$POSTGRES_KEYS_JSON"
+```
+
+Swap the primary and secondary backends and their key settings to migrate back
+to `libsql-encrypted`. Follow with `kv-store verify`, using its matching
+primary and secondary encryption flags.
 
 ## Migrating from Kubernetes
 

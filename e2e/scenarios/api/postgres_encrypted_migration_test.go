@@ -1,0 +1,275 @@
+//go:build e2e
+
+package api_test
+
+import (
+	"bytes"
+	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
+	"database/sql"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ccplant/ccplant/e2e/pkg/apitest"
+	_ "modernc.org/sqlite"
+)
+
+func TestPostgreSQLEncryptedMigration(t *testing.T) {
+	namespace := os.Getenv("E2E_SESSION_MANAGER_NAMESPACE")
+	apiImage := os.Getenv("E2E_API_IMAGE")
+	if namespace == "" || apiImage == "" {
+		t.Fatal("E2E_SESSION_MANAGER_NAMESPACE and E2E_API_IMAGE are required")
+	}
+	if !strings.Contains(apiImage, "@sha256:") {
+		t.Fatal("E2E_API_IMAGE must use an immutable sha256 digest")
+	}
+	name := apitest.UniqueName()
+	sourceDB := filepath.Join(t.TempDir(), "source.db")
+	createEncryptedLibSQLFixture(t, sourceDB)
+	fixture, err := os.ReadFile(sourceDB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kube := func(ctx context.Context, input string, args ...string) (string, error) {
+		cmd := apitest.KubectlCommand(ctx, namespace, args...)
+		cmd.Stdin = strings.NewReader(input)
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		if err != nil {
+			return "", fmt.Errorf("kubectl %s: %w: %s", args[0], err, stderr.String())
+		}
+		return strings.TrimSpace(string(out)), nil
+	}
+	manifest := fmt.Sprintf(`
+apiVersion: v1
+kind: Secret
+metadata:
+  name: %[1]s-fixture
+type: Opaque
+data:
+  source.db: %[2]s
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: %[1]s-postgres
+  labels:
+    app: %[1]s-postgres
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  containers:
+    - name: postgres
+      image: postgres:17-alpine
+      env:
+        - {name: POSTGRES_DB, value: ccplant}
+        - {name: POSTGRES_USER, value: ccplant}
+        - {name: POSTGRES_PASSWORD, value: e2e-password}
+      readinessProbe:
+        exec: {command: ["pg_isready", "-U", "ccplant", "-d", "ccplant"]}
+        periodSeconds: 2
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: %[1]s-postgres
+spec:
+  selector: {app: %[1]s-postgres}
+  ports:
+    - {name: postgres, port: 5432, targetPort: 5432}
+`, name, base64.StdEncoding.EncodeToString(fixture))
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Second)
+		defer cancel()
+		_, cleanupErr := kube(ctx, "", "delete", "pod/"+name+"-verify", "pod/"+name+"-postgres", "service/"+name+"-postgres", "secret/"+name+"-fixture", "--ignore-not-found", "--timeout=40s")
+		if cleanupErr != nil {
+			t.Error(cleanupErr)
+		}
+	})
+	if _, err := kube(t.Context(), manifest, "create", "-f", "-"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := kube(t.Context(), "", "wait", "--for=condition=Ready", "pod/"+name+"-postgres", "--timeout=2m"); err != nil {
+		t.Fatal(err)
+	}
+	postgresURL := fmt.Sprintf("postgres://ccplant:e2e-password@%s-postgres:5432/ccplant?sslmode=disable", name)
+	verifyManifest := fmt.Sprintf(`
+apiVersion: v1
+kind: Pod
+metadata:
+  name: %[1]s-verify
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  initContainers:
+    - name: fixture
+      image: %[2]q
+      command: ["/bin/sh", "-ec"]
+      args: ["cp /fixture/source.db /work/source.db"]
+      volumeMounts:
+        - {name: fixture, mountPath: /fixture, readOnly: true}
+        - {name: work, mountPath: /work}
+  containers:
+    - name: verify
+      image: %[2]q
+      command: ["/bin/sh", "-ec"]
+      args:
+        - |
+          set -eu
+          bin=/usr/local/bin/ccplant-server
+          "$bin" kv-store migrate -n e2e \
+            --primary-backend libsql-encrypted --primary-database-url file:///work/source.db \
+            --primary-encryption-provider local --primary-encryption-active-key-id source \
+            --primary-encryption-keys-json '{"source":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}' \
+            --secondary-backend postgres-encrypted --secondary-database-url "$POSTGRES_URL" \
+            --encryption-provider local --encryption-active-key-id postgres \
+            --encryption-keys-json '{"postgres":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="}'
+          "$bin" kv-store verify -n e2e \
+            --primary-backend libsql-encrypted --primary-database-url file:///work/source.db \
+            --primary-encryption-provider local --primary-encryption-active-key-id source \
+            --primary-encryption-keys-json '{"source":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}' \
+            --secondary-backend postgres-encrypted --secondary-database-url "$POSTGRES_URL" \
+            --secondary-encryption-provider local --secondary-encryption-active-key-id postgres \
+            --secondary-encryption-keys-json '{"postgres":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="}'
+          "$bin" kv-store migrate -n e2e \
+            --primary-backend postgres-encrypted --primary-database-url "$POSTGRES_URL" \
+            --primary-encryption-provider local --primary-encryption-active-key-id postgres \
+            --primary-encryption-keys-json '{"postgres":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="}' \
+            --secondary-backend libsql-encrypted --secondary-database-url file:///work/roundtrip.db \
+            --encryption-provider local --encryption-active-key-id roundtrip \
+            --encryption-keys-json '{"roundtrip":"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI="}'
+          "$bin" kv-store verify -n e2e \
+            --primary-backend postgres-encrypted --primary-database-url "$POSTGRES_URL" \
+            --primary-encryption-provider local --primary-encryption-active-key-id postgres \
+            --primary-encryption-keys-json '{"postgres":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="}' \
+            --secondary-backend libsql-encrypted --secondary-database-url file:///work/roundtrip.db \
+            --secondary-encryption-provider local --secondary-encryption-active-key-id roundtrip \
+            --secondary-encryption-keys-json '{"roundtrip":"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI="}'
+          echo verified-postgres-encrypted-roundtrip
+      env:
+        - {name: POSTGRES_URL, value: %[3]q}
+      volumeMounts:
+        - {name: work, mountPath: /work}
+  volumes:
+    - name: fixture
+      secret: {secretName: %[1]s-fixture}
+    - name: work
+      emptyDir: {}
+`, name, apiImage, postgresURL)
+	if _, err := kube(t.Context(), verifyManifest, "create", "-f", "-"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := kube(t.Context(), "", "wait", "--for=jsonpath={.status.phase}=Succeeded", "pod/"+name+"-verify", "--timeout=4m"); err != nil {
+		logs, _ := kube(t.Context(), "", "logs", name+"-verify", "--all-containers=true")
+		t.Fatalf("encrypted migration pod failed: %v: %s", err, logs)
+	}
+	logs, err := kube(t.Context(), "", "logs", name+"-verify", "-c", "verify")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(logs, "verified-postgres-encrypted-roundtrip") {
+		t.Fatalf("roundtrip marker missing: %s", logs)
+	}
+	raw, err := kube(t.Context(), "", "exec", name+"-postgres", "--", "psql", "-U", "ccplant", "-d", "ccplant", "-Atc",
+		`SELECT convert_from(value, 'UTF8')::jsonb->>'format' || ':' || convert_from(value, 'UTF8')::jsonb->>'key_id' FROM agentapi_kv WHERE namespace='e2e' AND key='e2e-settings'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if raw != "agentapi-kv-envelope/v1:postgres" {
+		t.Fatalf("PostgreSQL stored value is not the expected envelope: %q", raw)
+	}
+}
+
+func createEncryptedLibSQLFixture(t *testing.T, path string) {
+	t.Helper()
+	labels := map[string]string{"agentapi.proxy/settings": "true"}
+	plaintext := []byte(`{"metadata":{"name":"e2e-settings","namespace":"e2e","labels":{"agentapi.proxy/settings":"true"}},"data":{"value":"cG9zdGdyZXMtcm91bmR0cmlw"}}`)
+	kek := make([]byte, 32)
+	dek := make([]byte, 32)
+	if _, err := rand.Read(dek); err != nil {
+		t.Fatal(err)
+	}
+	wrapped := sealE2E(t, kek, dek, []byte("agentapi-kv-dek/v1\x00secret\x00e2e\x00e2e-settings"), true)
+	aad, err := json.Marshal(struct {
+		Format    string            `json:"format"`
+		Kind      string            `json:"kind"`
+		Namespace string            `json:"namespace"`
+		Key       string            `json:"key"`
+		Labels    map[string]string `json:"labels"`
+	}{"agentapi-kv-envelope/v1", "secret", "e2e", "e2e-settings", labels})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ciphertext, nonce := sealE2EValue(t, dek, plaintext, aad)
+	envelope, err := json.Marshal(map[string]string{
+		"format": "agentapi-kv-envelope/v1", "key_id": "source",
+		"wrapped_dek": base64.StdEncoding.EncodeToString(wrapped),
+		"nonce":       base64.StdEncoding.EncodeToString(nonce),
+		"ciphertext":  base64.StdEncoding.EncodeToString(ciphertext),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	metadata, _ := json.Marshal(map[string]any{"format": "agentapi-kv-metadata/v1", "labels": labels})
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	_, err = db.Exec(`CREATE TABLE agentapi_kv (
+kind TEXT NOT NULL, namespace TEXT NOT NULL, key TEXT NOT NULL, version INTEGER NOT NULL,
+value BLOB NOT NULL, updated_at TEXT NOT NULL, owner_scope TEXT NOT NULL DEFAULT '',
+metadata TEXT NOT NULL, PRIMARY KEY(kind, namespace, key));
+INSERT INTO agentapi_kv(kind, namespace, key, version, value, updated_at, owner_scope, metadata)
+VALUES (?, ?, ?, 1, ?, ?, '', ?)`, "secret", "e2e", "e2e-settings", envelope, time.Now().UTC().Format(time.RFC3339Nano), metadata)
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func sealE2E(t *testing.T, key, plaintext, aad []byte, prefixNonce bool) []byte {
+	t.Helper()
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aead, err := cipher.NewGCM(block)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonce := make([]byte, aead.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		t.Fatal(err)
+	}
+	sealed := aead.Seal(nil, nonce, plaintext, aad)
+	if prefixNonce {
+		return append(nonce, sealed...)
+	}
+	return sealed
+}
+
+func sealE2EValue(t *testing.T, key, plaintext, aad []byte) ([]byte, []byte) {
+	t.Helper()
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aead, err := cipher.NewGCM(block)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonce := make([]byte, aead.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		t.Fatal(err)
+	}
+	return aead.Seal(nil, nonce, plaintext, aad), nonce
+}

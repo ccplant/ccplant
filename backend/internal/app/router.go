@@ -452,7 +452,7 @@ func NewRouter(e *echo.Echo, server *Server) *Router {
 
 func supportsGitHubSecretStorage(cfg config.KVStoreConfig) bool {
 	backend := configuredKVBackend(cfg)
-	return backend == "libsql-encrypted" || backend == "kubernetes"
+	return backend == "libsql-encrypted" || backend == "postgres-encrypted" || backend == "kubernetes"
 }
 
 // AddCustomHandler adds a custom handler to the registry

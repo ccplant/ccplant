@@ -292,7 +292,7 @@ func NewServer(cfg *config.Config, verbose bool) *Server {
 			persistenceClient = kvstore.NewKubernetesAdapter(persistenceClient, applicationKVStore)
 		}
 	}
-	if backend := configuredKVBackend(cfg.KVStore); backend == "libsql" || backend == "libsql-encrypted" {
+	if backend := configuredKVBackend(cfg.KVStore); backend == "libsql" || backend == "libsql-encrypted" || backend == "postgres-encrypted" {
 		destinationName := cfg.KubernetesSession.SettingsBaseSecret
 		if destinationName == "" {
 			destinationName = "agentapi-settings-base"
@@ -997,11 +997,11 @@ func resolveApplicationNamespace(configured string) string {
 
 func validateAPIKVStore(cfg config.KVStoreConfig) error {
 	backend := configuredKVBackend(cfg)
-	if backend != "libsql" && backend != "libsql-encrypted" && backend != "kubernetes" {
-		return fmt.Errorf("primary backend must be libsql, libsql-encrypted, or kubernetes, got %q", backend)
+	if backend != "libsql" && backend != "libsql-encrypted" && backend != "postgres-encrypted" && backend != "kubernetes" {
+		return fmt.Errorf("primary backend must be libsql, libsql-encrypted, postgres-encrypted, or kubernetes, got %q", backend)
 	}
-	if cfg.Secondary != nil && cfg.Secondary.Backend != "libsql" && cfg.Secondary.Backend != "libsql-encrypted" && cfg.Secondary.Backend != "kubernetes" {
-		return fmt.Errorf("secondary backend must be libsql, libsql-encrypted, or kubernetes in the API role, got %q", cfg.Secondary.Backend)
+	if cfg.Secondary != nil && cfg.Secondary.Backend != "libsql" && cfg.Secondary.Backend != "libsql-encrypted" && cfg.Secondary.Backend != "postgres-encrypted" && cfg.Secondary.Backend != "kubernetes" {
+		return fmt.Errorf("secondary backend must be libsql, libsql-encrypted, postgres-encrypted, or kubernetes in the API role, got %q", cfg.Secondary.Backend)
 	}
 	return nil
 }
@@ -1038,6 +1038,31 @@ func buildKVBackend(cfg config.KVStoreBackendConfig, kubeClient kubernetes.Inter
 		if cfg.Encryption.ActiveKeyID == "" || len(cfg.Encryption.Keys) == 0 {
 			_ = store.Close()
 			return nil, errors.New("KV encryption keys are required for libsql-encrypted")
+		}
+		keyring, err := buildKVEncryptionKeyring(ctx, cfg.Encryption, store)
+		if err != nil {
+			_ = store.Close()
+			return nil, fmt.Errorf("configure KV encryption: %w", err)
+		}
+		encrypted, err := kvstore.NewEncryptedStore(store, keyring)
+		if err != nil {
+			_ = store.Close()
+			return nil, err
+		}
+		return encrypted, nil
+	case "postgres-encrypted":
+		if strings.TrimSpace(cfg.DatabaseURL) == "" {
+			return nil, errors.New("database_url is required for PostgreSQL")
+		}
+		cfg.Encryption.Keys = cfg.Encryption.EffectiveKeys()
+		if cfg.Encryption.ActiveKeyID == "" || len(cfg.Encryption.Keys) == 0 {
+			return nil, errors.New("KV encryption keys are required for postgres-encrypted")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		store, err := kvstore.NewPostgreSQLStore(ctx, cfg.DatabaseURL)
+		if err != nil {
+			return nil, err
 		}
 		keyring, err := buildKVEncryptionKeyring(ctx, cfg.Encryption, store)
 		if err != nil {
