@@ -171,6 +171,20 @@ scenarios:
     test: TestPostgreSQLEncryptedMigration
     timeout: 6m
     capabilities: [kubernetes-provisioner-server-fixture]
+  - id: api.integration.postgres-encrypted-session
+    category: integration
+    description: Fly Managed Postgresをprimaryにしたpreview APIで暗号化Secretを保存し、実Sessionへenv/file/API経由で投影する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestPostgresEncryptedSessionRoundTrip
+    timeout: 8m
+    capabilities: [fly-managed-postgres, external-session-manager]
+    parameters:
+      live_session: true
+      pool: ""
+      agent_type: codex-acp
+      postgres_namespace: ""
+      postgres_key_id: ""
   - id: api.session.provisioning-lifecycle-coordination
     category: session
     description: XSM-04としてsession停止・再開・終端、request排他・世代置換、provisioner restart・readiness・exit/retryを同一previewで合成検証する
