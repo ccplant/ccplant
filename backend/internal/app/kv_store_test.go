@@ -32,12 +32,15 @@ func TestBuildApplicationKVStoreReplicated(t *testing.T) {
 	}
 }
 
-func TestBuildApplicationKVStoreRejectsMixedConfig(t *testing.T) {
+func TestBuildApplicationKVStoreStructuredConfigTakesPrecedenceOverLegacyFields(t *testing.T) {
 	cfg := config.KVStoreConfig{
-		Backend: "libsql",
-		Primary: &config.KVStoreBackendConfig{Backend: "kubernetes"},
+		Backend:     "libsql",
+		DatabaseURL: "file:///stale-legacy.db",
+		AuthToken:   "stale-legacy-token",
+		Primary:     &config.KVStoreBackendConfig{Backend: "kubernetes"},
 	}
-	if _, _, err := buildApplicationKVStore(cfg, fake.NewSimpleClientset()); err == nil {
-		t.Fatal("mixed legacy and nested config succeeded")
+	store, wrap, err := buildApplicationKVStore(cfg, fake.NewSimpleClientset())
+	if err != nil || store != nil || wrap {
+		t.Fatalf("store=%v wrap=%v err=%v", store, wrap, err)
 	}
 }

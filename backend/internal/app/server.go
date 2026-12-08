@@ -948,9 +948,10 @@ func buildApplicationKVStore(cfg config.KVStoreConfig, kubeClient kubernetes.Int
 	if cfg.Primary == nil {
 		return nil, false, errors.New("kv_store.primary is required when secondary is configured")
 	}
-	if cfg.Backend != "" || cfg.DatabaseURL != "" || cfg.AuthToken != "" {
-		return nil, false, errors.New("legacy kv_store fields cannot be combined with primary/secondary")
-	}
+	// Explicit primary/secondary configuration takes precedence over legacy
+	// fields. During a backend cutover Fly promotes the new configuration and
+	// its staged secrets as one release; the old secrets must remain available
+	// until that release is healthy so it can be rolled back safely.
 	primary, err := buildKVBackend(*cfg.Primary, kubeClient)
 	if err != nil {
 		return nil, false, fmt.Errorf("primary: %w", err)
