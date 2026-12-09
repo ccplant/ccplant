@@ -14,7 +14,7 @@ permissions:
 concurrency:
   group: >-
     preview-source-${{
-      github.event.workflow_run.pull_requests[0].number ||
+      github.event.workflow_run.head_sha ||
       github.run_id
     }}
   cancel-in-progress: true
@@ -36,7 +36,7 @@ jobs:
         name: Resolve trusted lifecycle request
         env:
           GH_TOKEN: ${{ github.token }}
-          WORKFLOW_NAME: ${{ github.event.workflow_run.name }}
+          WORKFLOW_PATH: ${{ github.event.workflow_run.path }}
           WORKFLOW_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
           WORKFLOW_EVENT: ${{ github.event.workflow_run.event }}
           WORKFLOW_PR_NUMBER: ${{ github.event.workflow_run.pull_requests[0].number }}

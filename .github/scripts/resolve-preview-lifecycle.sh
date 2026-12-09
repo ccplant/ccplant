@@ -19,6 +19,31 @@ if [[ "$WORKFLOW_CONCLUSION" != success || "$WORKFLOW_EVENT" != pull_request ]];
   exit 0
 fi
 
+case "$WORKFLOW_PATH" in
+  .github/workflows/ci.yml)
+    ;;
+  .github/workflows/pr-preview-signal.yml)
+    if [[ ! "$WORKFLOW_PR_NUMBER" =~ ^[0-9]+$ ]]; then
+      associated_prs=$(gh api \
+        "repos/$GITHUB_REPOSITORY/commits/$WORKFLOW_HEAD_SHA/pulls")
+      matching_prs=$(jq \
+        --arg repository "$GITHUB_REPOSITORY" \
+        --arg head_sha "$WORKFLOW_HEAD_SHA" \
+        '[.[] | select(.head.repo.full_name == $repository and .head.sha == $head_sha)]' \
+        <<<"$associated_prs")
+      if [[ "$(jq 'length' <<<"$matching_prs")" != 1 ]]; then
+        echo 'Signal source commit is not associated with exactly one same-repository pull request; nothing to do.'
+        exit 0
+      fi
+      WORKFLOW_PR_NUMBER=$(jq -r '.[0].number' <<<"$matching_prs")
+    fi
+    ;;
+  *)
+    echo "Unsupported source workflow path: $WORKFLOW_PATH"
+    exit 0
+    ;;
+esac
+
 if [[ ! "$WORKFLOW_PR_NUMBER" =~ ^[0-9]+$ ]]; then
   echo 'Source run is not associated with a pull request; nothing to do.'
   exit 0
@@ -35,8 +60,8 @@ if [[ "$head_repository" != "$GITHUB_REPOSITORY" ]]; then
   exit 0
 fi
 
-case "$WORKFLOW_NAME" in
-  CI)
+case "$WORKFLOW_PATH" in
+  .github/workflows/ci.yml)
     if [[ "$state" != open || "$current_sha" != "$WORKFLOW_HEAD_SHA" ]]; then
       echo 'CI result is stale or the pull request is closed; skipping preview deployment.'
     elif jq -e 'any(.labels[]; .name == "preview")' >/dev/null <<<"$pr"; then
@@ -46,7 +71,7 @@ case "$WORKFLOW_NAME" in
       echo 'The pull request does not request a preview environment.'
     fi
     ;;
-  'PR preview lifecycle signal')
+  .github/workflows/pr-preview-signal.yml)
     if [[ "$state" != open ]] || ! jq -e 'any(.labels[]; .name == "preview")' >/dev/null <<<"$pr"; then
       action=destroy
     else
@@ -60,8 +85,5 @@ case "$WORKFLOW_NAME" in
         echo 'The preview was requested before CI succeeded; the successful CI run will deploy it.'
       fi
     fi
-    ;;
-  *)
-    echo "Unsupported source workflow: $WORKFLOW_NAME"
     ;;
 esac
