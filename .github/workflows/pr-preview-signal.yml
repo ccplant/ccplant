@@ -17,4 +17,5 @@ jobs:
       - name: Signal lifecycle reconciliation
         env:
           PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: echo "Reconcile preview lifecycle for PR #${PR_NUMBER}."
+        run: |
+          echo "Reconcile preview lifecycle for PR #${PR_NUMBER}."
