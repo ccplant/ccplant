@@ -30,7 +30,7 @@ beforeEach(() => {
   mocks.getUserInfo.mockResolvedValue({ principal_id: 'alice', username: 'alice', teams: ['acme/platform'] })
   mocks.getSettings.mockResolvedValue({ enabled_team_session_profile_ids: [] })
   mocks.saveSettings.mockResolvedValue({ enabled_team_session_profile_ids: ['team-profile'] })
-  mocks.transferResource.mockResolvedValue({ status: 'transferred' })
+  mocks.transferResource.mockResolvedValue({ status: 'copied', target_resource_id: 'copied-profile' })
   mocks.isTeamScope = false
   vi.stubGlobal('alert', vi.fn())
 })
@@ -57,16 +57,16 @@ describe('SessionProfileListView personal team profiles', () => {
     expect(checkbox).toBeChecked()
   })
 
-  it('transfers a personal profile to a selected team after validation', async () => {
+  it('copies a personal profile to a selected team after validation', async () => {
     mocks.getSessionProfiles
       .mockResolvedValueOnce({ session_profiles: [{ id: 'personal-profile', name: 'Personal', scope: 'user', created_at: '', updated_at: '', config: {} }] })
       .mockResolvedValueOnce({ session_profiles: [] })
     mocks.getUserInfo.mockResolvedValue({ principal_id: 'alice', username: 'alice', teams: ['acme/platform'] })
 
     render(<SessionProfileListView onProfileEdit={vi.fn()} />)
-    fireEvent.click(await screen.findByRole('button', { name: '移管' }))
-    fireEvent.change(screen.getByRole('combobox', { name: '移管先チーム' }), { target: { value: 'acme/platform' } })
-    fireEvent.click(screen.getByRole('button', { name: '移管する' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'コピー' }))
+    fireEvent.change(screen.getByRole('combobox', { name: 'コピー先チーム' }), { target: { value: 'acme/platform' } })
+    fireEvent.click(screen.getByRole('button', { name: 'コピーする' }))
 
     await waitFor(() => expect(mocks.transferResource).toHaveBeenNthCalledWith(1, {
       resource_type: 'session_profile', resource_id: 'personal-profile', target_scope: 'team', target_team_id: 'acme/platform', dry_run: true,
@@ -85,10 +85,10 @@ describe('SessionProfileListView personal team profiles', () => {
       .mockResolvedValueOnce({ session_profiles: [] })
 
     render(<SessionProfileListView onProfileEdit={vi.fn()} />)
-    fireEvent.click(await screen.findByRole('button', { name: '移管' }))
-    fireEvent.change(screen.getByRole('combobox', { name: '移管先チーム' }), { target: { value: 'acme/platform' } })
+    fireEvent.click(await screen.findByRole('button', { name: 'コピー' }))
+    fireEvent.change(screen.getByRole('combobox', { name: 'コピー先チーム' }), { target: { value: 'acme/platform' } })
 
-    const transferButton = screen.getByRole('button', { name: '移管する' })
+    const transferButton = screen.getByRole('button', { name: 'コピーする' })
     expect(screen.getByText('個人 Secret の参照が解除されます')).toBeInTheDocument()
     expect(transferButton).toBeDisabled()
     expect(mocks.transferResource).not.toHaveBeenCalled()
@@ -108,19 +108,19 @@ describe('SessionProfileListView personal team profiles', () => {
       .mockResolvedValueOnce({ session_profiles: [] })
     mocks.transferResource.mockResolvedValueOnce({
       status: 'dry_run', dry_run: true,
-      warnings: ['settings secret references will be removed when transferring a personal session profile to a team'],
+      warnings: ['settings secret references will be removed from the team copy of a personal session profile'],
     })
 
     render(<SessionProfileListView onProfileEdit={vi.fn()} />)
-    fireEvent.click(await screen.findByRole('button', { name: '移管' }))
-    fireEvent.change(screen.getByRole('combobox', { name: '移管先チーム' }), { target: { value: 'acme/platform' } })
-    fireEvent.click(screen.getByRole('button', { name: '移管する' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'コピー' }))
+    fireEvent.change(screen.getByRole('combobox', { name: 'コピー先チーム' }), { target: { value: 'acme/platform' } })
+    fireEvent.click(screen.getByRole('button', { name: 'コピーする' }))
 
     expect(await screen.findByText('個人 Secret の参照が解除されます')).toBeInTheDocument()
     expect(mocks.transferResource).toHaveBeenCalledTimes(1)
 
     fireEvent.click(screen.getByRole('checkbox', { name: 'Secret の参照が解除されることを確認しました' }))
-    fireEvent.click(screen.getByRole('button', { name: '移管する' }))
+    fireEvent.click(screen.getByRole('button', { name: 'コピーする' }))
 
     await waitFor(() => expect(mocks.transferResource).toHaveBeenCalledTimes(3))
     expect(mocks.transferResource).toHaveBeenLastCalledWith({
@@ -128,7 +128,7 @@ describe('SessionProfileListView personal team profiles', () => {
     })
   })
 
-  it('lets an administrator transfer a team profile to personal scope', async () => {
+  it('lets an administrator copy a team profile to personal scope', async () => {
     mocks.isTeamScope = true
     mocks.getScopeParams.mockReturnValue({ scope: 'team', team_id: 'acme/platform' })
     mocks.getSessionProfiles
@@ -137,8 +137,8 @@ describe('SessionProfileListView personal team profiles', () => {
     mocks.getUserInfo.mockResolvedValue({ principal_id: 'alice', username: 'alice', teams: ['acme/platform'], is_admin: true })
 
     render(<SessionProfileListView onProfileEdit={vi.fn()} />)
-    fireEvent.click(await screen.findByRole('button', { name: '移管' }))
-    fireEvent.click(screen.getByRole('button', { name: '移管する' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'コピー' }))
+    fireEvent.click(screen.getByRole('button', { name: 'コピーする' }))
 
     await waitFor(() => expect(mocks.transferResource).toHaveBeenNthCalledWith(1, {
       resource_type: 'session_profile', resource_id: 'team-profile', target_scope: 'user', dry_run: true,

@@ -19,7 +19,7 @@ check() {
   cat > ResourceTransfer.cfg <<CFG
 CONSTANT Broken = "$mutation"
 SPECIFICATION Spec
-INVARIANTS KnownOwner SingleCopy NoLossOnCommit AuthorizationRequired DryRunIsReadOnly ReplacementIsFenced SecretPreserved BothOwnersAuthorized OwnershipChangeIsExplicit
+INVARIANTS KnownOwner SingleCopy NoLossOnCommit AuthorizationRequired DryRunIsReadOnly ReplacementIsFenced SecretPreserved BothOwnersAuthorized OwnershipChangeIsExplicit ProfileCopyPreservesSource ProfileCopyPreservesSecret ProfileCopyDetachesPersonalRefs ProfileCopyIsAuthorized
 CFG
   mise x java@temurin-21 -- java -XX:+UseParallelGC -XX:ActiveProcessorCount=2 -Xmx512m -cp "$jar" tlc2.TLC \
     -workers 1 -deadlock ResourceTransfer > result.log 2>&1 || result=$?
@@ -43,6 +43,10 @@ check dry-run-write DryRunIsReadOnly
 check loss-on-commit NoLossOnCommit
 check duplicate-on-commit SingleCopy
 check secret-loss SecretPreserved
+check profile-copy-source-loss ProfileCopyPreservesSource
+check profile-copy-secret-loss ProfileCopyPreservesSecret
+check profile-copy-reference-leak ProfileCopyDetachesPersonalRefs
+check profile-copy-authorization ProfileCopyIsAuthorized
 
 cd "$root/backend"
 mise x go@1.26.11 clang@23.1.6 -- env CGO_ENABLED=1 CC=clang go test -race \

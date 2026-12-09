@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 
+	"github.com/google/uuid"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 )
@@ -35,13 +36,14 @@ type Endpoint struct {
 }
 
 type Result struct {
-	ResourceType ResourceType `json:"resource_type"`
-	ResourceID   string       `json:"resource_id"`
-	From         Endpoint     `json:"from"`
-	To           Endpoint     `json:"to"`
-	Status       string       `json:"status"`
-	DryRun       bool         `json:"dry_run"`
-	Warnings     []string     `json:"warnings,omitempty"`
+	ResourceType     ResourceType `json:"resource_type"`
+	ResourceID       string       `json:"resource_id"`
+	TargetResourceID string       `json:"target_resource_id,omitempty"`
+	From             Endpoint     `json:"from"`
+	To               Endpoint     `json:"to"`
+	Status           string       `json:"status"`
+	DryRun           bool         `json:"dry_run"`
+	Warnings         []string     `json:"warnings,omitempty"`
 }
 
 type UseCase struct {
@@ -259,30 +261,28 @@ func (uc *UseCase) transferSessionProfile(ctx context.Context, req Request, targ
 	profileConfig := p.Config()
 	detachSecretReferences := p.Scope() == entities.ScopeUser && req.TargetScope == entities.ScopeTeam && len(profileConfig.SecretIDs()) > 0
 	if detachSecretReferences {
-		res.Warnings = append(res.Warnings, "settings secret references will be removed when transferring a personal session profile to a team")
+		res.Warnings = append(res.Warnings, "settings secret references will be removed from the team copy of a personal session profile")
 	}
 	if req.DryRun {
 		return res, nil
 	}
-	err = transferOwnership(ctx, uc.sessionProfileRepo, req.ResourceID, res.From, portrepos.ResourceOwnership{
-		Scope: req.TargetScope, OwnerID: targetUserID, TeamID: req.TargetTeamID,
-	}, func() {
-		p.SetOwnership(req.TargetScope, targetUserID, req.TargetTeamID)
-		if detachSecretReferences {
-			cfg := p.Config()
-			cfg.SetSecretIDs(nil)
-			p.SetConfig(cfg)
-		}
-	})
-	if err == nil {
-		if _, atomic := uc.sessionProfileRepo.(portrepos.ResourceOwnershipTransferRepository); !atomic {
-			err = uc.sessionProfileRepo.Update(ctx, p)
-		}
+	copied := entities.NewSessionProfile(uuid.New().String(), p.Name(), targetUserID)
+	copied.SetDescription(p.Description())
+	copied.SetOwnership(req.TargetScope, targetUserID, req.TargetTeamID)
+	copied.SetIsDefault(p.IsDefault())
+	copied.SetSelectorTags(p.SelectorTags())
+	copied.SetSelectorRepositories(p.SelectorRepositories())
+	cfg := p.Config()
+	if detachSecretReferences {
+		cfg.SetSecretIDs(nil)
 	}
-	if err != nil {
+	copied.SetConfig(cfg)
+	if err := uc.sessionProfileRepo.Create(ctx, copied); err != nil {
 		return Result{}, err
 	}
-	log.Printf("[RESOURCE_TRANSFER] actor=%s type=%s id=%s from=%+v to=%+v", req.Actor.ID(), req.ResourceType, req.ResourceID, res.From, res.To)
+	res.Status = "copied"
+	res.TargetResourceID = copied.ID()
+	log.Printf("[RESOURCE_COPY] actor=%s type=%s source_id=%s target_id=%s from=%+v to=%+v", req.Actor.ID(), req.ResourceType, req.ResourceID, copied.ID(), res.From, res.To)
 	return res, nil
 }
 

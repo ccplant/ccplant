@@ -19,11 +19,12 @@ type transferUserInfo struct {
 }
 
 type transferResult struct {
-	Status   string           `json:"status"`
-	DryRun   bool             `json:"dry_run"`
-	From     transferEndpoint `json:"from"`
-	To       transferEndpoint `json:"to"`
-	Warnings []string         `json:"warnings"`
+	Status           string           `json:"status"`
+	TargetResourceID string           `json:"target_resource_id"`
+	DryRun           bool             `json:"dry_run"`
+	From             transferEndpoint `json:"from"`
+	To               transferEndpoint `json:"to"`
+	Warnings         []string         `json:"warnings"`
 }
 
 type transferEndpoint struct {
@@ -148,15 +149,27 @@ func TestResourceTransferStateMachine(t *testing.T) {
 	}
 	request(t, c, http.MethodPost, "/resources/transfer", profileTransfer, &dry, http.StatusOK)
 	if len(dry.Warnings) == 0 {
-		t.Fatal("profile transfer dry-run omitted secret reference removal warning")
+		t.Fatal("profile copy dry-run omitted secret reference removal warning")
 	}
 	assertProfileState(t, c, profilePath, "user", "", []string{settingsSecret.ID})
 	profileTransfer["dry_run"] = false
 	request(t, c, http.MethodPost, "/resources/transfer", profileTransfer, &committed, http.StatusOK)
 	if len(committed.Warnings) == 0 {
-		t.Fatal("profile transfer response omitted secret reference removal warning")
+		t.Fatal("profile copy response omitted secret reference removal warning")
 	}
-	assertProfileState(t, c, profilePath, "team", user.Teams[0], nil)
+	if committed.Status != "copied" || committed.TargetResourceID == "" || committed.TargetResourceID == profile.ID {
+		t.Fatalf("unexpected profile copy result: %+v", committed)
+	}
+	copiedProfilePath := "/session-profiles/" + url.PathEscape(committed.TargetResourceID)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		if err := c.Do(ctx, http.MethodDelete, copiedProfilePath, nil, nil, http.StatusNoContent, http.StatusNotFound); err != nil {
+			t.Errorf("delete copied profile: %v", err)
+		}
+	})
+	assertProfileState(t, c, profilePath, "user", "", []string{settingsSecret.ID})
+	assertProfileState(t, c, copiedProfilePath, "team", user.Teams[0], nil)
 }
 
 func assertProfileState(t *testing.T, c *apitest.Client, path, scope, teamID string, secretIDs []string) {

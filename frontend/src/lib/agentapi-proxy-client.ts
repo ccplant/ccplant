@@ -132,7 +132,8 @@ export interface TransferResourceResult {
   resource_id: string;
   from: { scope: ResourceScope; user_id?: string; team_id?: string };
   to: { scope: ResourceScope; user_id?: string; team_id?: string };
-  status: 'transferred' | 'dry_run';
+  status: 'transferred' | 'copied' | 'dry_run';
+  target_resource_id?: string;
   dry_run: boolean;
   warnings?: string[];
 }
@@ -2803,7 +2804,7 @@ export class AgentAPIProxyClient {
     });
   }
 
-  /** Validate or perform an ownership transfer between user/team scopes. */
+  /** Validate or perform an ownership transfer. Session profiles are copied to preserve the source. */
   async transferResource(data: {
     resource_type: TransferableResourceType;
     resource_id: string;

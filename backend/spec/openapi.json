@@ -12457,8 +12457,13 @@
             "type": "string",
             "enum": [
               "transferred",
+              "copied",
               "dry_run"
             ]
+          },
+          "target_resource_id": {
+            "type": "string",
+            "description": "ID of the newly created target resource when the operation copies instead of moving."
           },
           "dry_run": {
             "type": "boolean"

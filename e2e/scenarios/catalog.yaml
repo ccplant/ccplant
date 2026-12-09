@@ -448,7 +448,7 @@ scenarios:
     timeout: 2m
   - id: api.integration.resource-transfer-state-machine
     category: integration
-    description: webhookとprofileの移管で未認可team拒否、dry-run無変更、個人secret参照の解除、認可teamへの原子的commit、write-only secret非公開を検証する
+    description: webhook移管とprofileコピーで未認可team拒否、dry-run無変更、コピー元保持、コピー先の個人secret参照解除、write-only secret非公開を検証する
     kind: go-test
     package: ./scenarios/api
     test: TestResourceTransferStateMachine

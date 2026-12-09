@@ -8,6 +8,7 @@ import (
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/pkg/modelprovider"
 )
 
 type ownershipWebhookRepo struct {
@@ -18,9 +19,11 @@ type ownershipWebhookRepo struct {
 
 type ownershipSessionProfileRepo struct {
 	profile *entities.SessionProfile
+	created *entities.SessionProfile
 }
 
-func (r *ownershipSessionProfileRepo) Create(context.Context, *entities.SessionProfile) error {
+func (r *ownershipSessionProfileRepo) Create(_ context.Context, profile *entities.SessionProfile) error {
+	r.created = profile
 	return nil
 }
 
@@ -109,12 +112,13 @@ func TestTransferAuthorizationPrecedesPersistence(t *testing.T) {
 	}
 }
 
-func TestPersonalSessionProfileTransferToTeamDetachesSecretReferences(t *testing.T) {
+func TestPersonalSessionProfileCopyToTeamPreservesSourceAndDetachesTargetSecretReferences(t *testing.T) {
 	newRepo := func() *ownershipSessionProfileRepo {
 		profile := entities.NewSessionProfile("profile", "profile", "alice")
 		cfg := entities.NewSessionProfileConfig()
 		cfg.SetSecretIDs([]string{"personal-secret"})
 		cfg.SetEnvironment(map[string]string{"PRESERVED": "value"})
+		cfg.SetCodexConnection(&modelprovider.Connection{Mode: "openai_compatible", APIKey: "write-only-key"})
 		profile.SetConfig(cfg)
 		return &ownershipSessionProfileRepo{profile: profile}
 	}
@@ -131,15 +135,28 @@ func TestPersonalSessionProfileTransferToTeamDetachesSecretReferences(t *testing
 		if len(result.Warnings) != 1 {
 			t.Fatalf("warnings = %#v, want secret reference removal warning", result.Warnings)
 		}
-		if repo.profile.Scope() != entities.ScopeTeam || repo.profile.TeamID() != "org/team" {
-			t.Fatalf("ownership = (%s,%s), want (team,org/team)", repo.profile.Scope(), repo.profile.TeamID())
+		if result.Status != "copied" || result.TargetResourceID == "" || result.TargetResourceID == repo.profile.ID() {
+			t.Fatalf("copy result = %+v", result)
 		}
-		cfg := repo.profile.Config()
+		if repo.profile.Scope() != entities.ScopeUser || repo.profile.TeamID() != "" {
+			t.Fatalf("source ownership = (%s,%s), want (user,empty)", repo.profile.Scope(), repo.profile.TeamID())
+		}
+		sourceConfig := repo.profile.Config()
+		if got := sourceConfig.SecretIDs(); len(got) != 1 || got[0] != "personal-secret" {
+			t.Fatalf("source SecretIDs = %#v, want preserved", got)
+		}
+		if repo.created == nil || repo.created.Scope() != entities.ScopeTeam || repo.created.TeamID() != "org/team" {
+			t.Fatalf("copied profile = %+v, want team-owned copy", repo.created)
+		}
+		cfg := repo.created.Config()
 		if got := cfg.SecretIDs(); len(got) != 0 {
 			t.Fatalf("SecretIDs = %#v, want detached", got)
 		}
 		if got := cfg.Environment()["PRESERVED"]; got != "value" {
 			t.Fatalf("environment = %q, want preserved", got)
+		}
+		if connection := cfg.CodexConnection(); connection == nil || connection.APIKey != "write-only-key" {
+			t.Fatal("copied profile did not preserve write-only connection secret")
 		}
 	})
 
