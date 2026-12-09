@@ -62,7 +62,7 @@ atomicity between runner and allocation records, or unbounded state sizes.
 
 ## Keeping the model synchronized
 
-Last synchronized against implementation commit `bf280ac685097465264c90c80dfa2b7adb26916e`.
+Last synchronized against implementation commit `050c68d2fd9f23a9508f6d1d40ee74a4d0aa4614`.
 
 When covered code changes, compare its guards, CAS boundary, generation
 increments, lease identity checks, and recovery inputs with
