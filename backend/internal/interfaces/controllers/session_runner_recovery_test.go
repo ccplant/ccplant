@@ -65,6 +65,77 @@ func TestMissingRunnerRequeuesUnstartedButPreservesStarted(t *testing.T) {
 	}
 }
 
+func TestMissingAcknowledgedRunnerIsFencedAndCollected(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().UTC()
+	client := fake.NewSimpleClientset()
+	s := infra.NewStore(kvstore.NewKubernetesStore(client), "test")
+	require.NoError(t, s.CreateRunner(ctx, &core.Runner{ID: "missing", ManagerID: "manager", Pool: "pool"}))
+	require.NoError(t, s.Enqueue(ctx, &core.Allocation{SessionID: "session", Pool: "pool"}))
+	a, ok, err := s.ClaimNext(ctx, "pool", "missing", time.Minute)
+	require.NoError(t, err)
+	require.True(t, ok)
+	_, err = s.Acknowledge(ctx, a.SessionID, a.RunnerID, a.LeaseID)
+	require.NoError(t, err)
+
+	c := NewSessionPoolController(s, nil)
+	c.now = func() time.Time { return now.Add(2 * time.Minute) }
+	require.NoError(t, c.reconcileMissingManagerRunners(ctx, "manager", nil))
+	allocation, err := s.GetAllocation(ctx, a.SessionID)
+	require.NoError(t, err)
+	require.Equal(t, core.AllocationPending, allocation.Status)
+	require.Empty(t, allocation.RunnerID)
+	runner, err := s.GetRunner(ctx, "missing")
+	require.NoError(t, err)
+	require.Equal(t, core.RunnerDraining, runner.Status)
+	require.ErrorIs(t, s.CreateRunner(ctx, &core.Runner{ID: "missing", ManagerID: "manager", Pool: "pool"}), core.ErrConflict)
+
+	c.now = func() time.Time { return now.Add(9 * time.Minute) }
+	require.NoError(t, c.reconcileMissingManagerRunners(ctx, "manager", nil))
+	_, err = s.GetRunner(ctx, "missing")
+	require.NoError(t, err)
+	c.now = func() time.Time { return now.Add(11 * time.Minute) }
+	require.NoError(t, c.reconcileMissingManagerRunners(ctx, "manager", nil))
+	_, err = s.GetRunner(ctx, "missing")
+	require.ErrorIs(t, err, core.ErrNotFound)
+}
+
+func TestLegacyClaimingOrphanRequiresMissingInventoryAndRetention(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().UTC()
+	client := fake.NewSimpleClientset()
+	s := infra.NewStore(kvstore.NewKubernetesStore(client), "test")
+	require.NoError(t, s.CreateRunner(ctx, &core.Runner{ID: "legacy", ManagerID: "manager", Pool: "pool"}))
+	require.NoError(t, s.Enqueue(ctx, &core.Allocation{SessionID: "session", Pool: "pool"}))
+	a, ok, err := s.ClaimNext(ctx, "pool", "legacy", time.Minute)
+	require.NoError(t, err)
+	require.True(t, ok)
+	_, err = s.RequeueUnstarted(ctx, a.SessionID, a.RunnerID, a.Generation)
+	require.NoError(t, err)
+
+	c := NewSessionPoolController(s, nil)
+	c.now = func() time.Time { return now.Add(9 * time.Minute) }
+	require.NoError(t, c.reconcileMissingManagerRunners(ctx, "manager", nil))
+	runner, err := s.GetRunner(ctx, "legacy")
+	require.NoError(t, err)
+	require.Equal(t, core.RunnerClaiming, runner.Status)
+
+	c.now = func() time.Time { return now.Add(11 * time.Minute) }
+	require.NoError(t, c.reconcileMissingManagerRunners(ctx, "manager", []string{"legacy"}))
+	runner, err = s.GetRunner(ctx, "legacy")
+	require.NoError(t, err)
+	require.Equal(t, core.RunnerClaiming, runner.Status)
+	require.NoError(t, c.reconcileMissingManagerRunners(ctx, "manager", nil))
+	runner, err = s.GetRunner(ctx, "legacy")
+	require.NoError(t, err)
+	require.Equal(t, core.RunnerDraining, runner.Status)
+
+	c.now = func() time.Time { return now.Add(22 * time.Minute) }
+	require.NoError(t, c.reconcileMissingManagerRunners(ctx, "manager", nil))
+	_, err = s.GetRunner(ctx, "legacy")
+	require.ErrorIs(t, err, core.ErrNotFound)
+}
+
 func TestMissingRunningRunnerMakesStaleResumeRetryable(t *testing.T) {
 	for _, tc := range []struct {
 		name       string

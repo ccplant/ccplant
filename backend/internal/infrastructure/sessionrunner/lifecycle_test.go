@@ -59,6 +59,27 @@ func TestRetirementFencesDelayedRegistration(t *testing.T) {
 	require.ErrorIs(t, s.RetireRunner(ctx, "other-manager", "runner"), core.ErrUnauthorized)
 }
 
+func TestRecoveredRunnerFenceRequiresDetachedAllocation(t *testing.T) {
+	s := newVersionedTestStore(t)
+	ctx := context.Background()
+	require.NoError(t, s.CreateRunner(ctx, &core.Runner{ID: "runner", ManagerID: "manager", Pool: "pool"}))
+	require.ErrorIs(t, s.FenceRecoveredRunner(ctx, "manager", "runner"), core.ErrConflict)
+	require.NoError(t, s.Enqueue(ctx, &core.Allocation{SessionID: "session", Pool: "pool"}))
+	a, ok, err := s.ClaimNext(ctx, "pool", "runner", time.Minute)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.ErrorIs(t, s.FenceRecoveredRunner(ctx, "manager", "runner"), core.ErrConflict)
+	_, err = s.RequeueUnstarted(ctx, a.SessionID, a.RunnerID, a.Generation)
+	require.NoError(t, err)
+	require.NoError(t, s.FenceRecoveredRunner(ctx, "manager", "runner"))
+	require.NoError(t, s.FenceRecoveredRunner(ctx, "manager", "runner"))
+	runner, err := s.GetRunner(ctx, "runner")
+	require.NoError(t, err)
+	require.Equal(t, core.RunnerDraining, runner.Status)
+	require.ErrorIs(t, s.CreateRunner(ctx, &core.Runner{ID: "runner", ManagerID: "manager", Pool: "pool"}), core.ErrConflict)
+	require.ErrorIs(t, s.FenceRecoveredRunner(ctx, "other-manager", "runner"), core.ErrUnauthorized)
+}
+
 func TestUnstartedRecoveryRetainsSettingsAndFencesOldRuntime(t *testing.T) {
 	s := newVersionedTestStore(t)
 	ctx := context.Background()

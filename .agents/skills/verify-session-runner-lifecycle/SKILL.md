@@ -21,8 +21,10 @@ deleted.
   the allocation lease write that follows it.
 - `Acknowledge` models `transitionLease` moving the allocation to `claimed`
   and the runner from `claiming` to `running`.
-- `RequeueBeforeStart` models `RequeueUnstarted`; the missing runner remains
-  fenced in `claiming` while only the allocation returns to `pending`.
+- `RequeueBeforeStart` models `RequeueUnstarted`; the allocation returns to
+  `pending` before the recovery-specific runner fence is written.
+- `FenceRecoveredRunner` moves an unowned `claiming` or `running` runner to the
+  durable `draining` tombstone after generation-fenced recovery.
 - `Retire` models `RetireRunner` writing a durable `draining` tombstone.
 - `DelayedRegister` models `CreateRunner` conflicting with that tombstone.
 
@@ -57,6 +59,6 @@ Covered files:
 - `backend/internal/infrastructure/sessionrunner/lifecycle.go`
 - `backend/internal/interfaces/controllers/session_pool_controller.go`
 
-Last synchronized commit: `1f3cb18dff9643b3fdca4287a87c3a2b6e2d2df2`.
+Last synchronized commit: `050c68d2fd9f23a9508f6d1d40ee74a4d0aa4614`.
 Move this commit forward only after confirming the model still describes the
 implementation and the verification passes.

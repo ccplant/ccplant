@@ -43,6 +43,7 @@ type Store interface {
 	ListRunners(context.Context, string) ([]*Runner, error)
 	DeleteRunner(context.Context, string) error
 	RetireRunner(context.Context, string, string) error
+	FenceRecoveredRunner(context.Context, string, string) error
 	RequeueUnstarted(context.Context, string, string, int64) (*Allocation, error)
 	MarkStarted(context.Context, string, int64) error
 

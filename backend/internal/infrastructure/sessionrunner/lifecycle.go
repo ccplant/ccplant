@@ -69,6 +69,37 @@ func (s *Store) RetireRunner(ctx context.Context, managerID, id string) error {
 	return err
 }
 
+// FenceRecoveredRunner retires a claiming or acknowledged runner only after
+// its unstarted allocation has been generation-fenced and requeued. Keep this
+// separate from RetireRunner: ordinary manager retirement must never be able
+// to take a live claim away from its allocation.
+func (s *Store) FenceRecoveredRunner(ctx context.Context, managerID, id string) error {
+	allocations, err := s.ListAllocations(ctx, "")
+	if err != nil {
+		return err
+	}
+	for _, allocation := range allocations {
+		if allocation.RunnerID == id && (allocation.Status == core.AllocationLeased || allocation.Status == core.AllocationClaimed || allocation.Status == core.AllocationRunning) {
+			return core.ErrConflict
+		}
+	}
+	var runner core.Runner
+	return s.mutate(ctx, runnerName(id), &runner, func() error {
+		if runner.ManagerID != managerID {
+			return core.ErrUnauthorized
+		}
+		if runner.Status == core.RunnerDraining {
+			return nil
+		}
+		if runner.Status != core.RunnerClaiming && runner.Status != core.RunnerRunning {
+			return core.ErrConflict
+		}
+		runner.Status = core.RunnerDraining
+		runner.UpdatedAt = s.now()
+		return nil
+	})
+}
+
 func (s *Store) changeRunnerStatus(ctx context.Context, id string, from, to core.RunnerStatus) error {
 	var runner core.Runner
 	return s.mutate(ctx, runnerName(id), &runner, func() error {
