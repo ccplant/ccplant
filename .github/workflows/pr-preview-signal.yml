@@ -1,6 +1,6 @@
 name: PR preview lifecycle signal
 
-run-name: PR #${{ github.event.pull_request.number }} lifecycle signal
+run-name: "PR #${{ github.event.pull_request.number }} lifecycle signal"
 
 on:
   pull_request:

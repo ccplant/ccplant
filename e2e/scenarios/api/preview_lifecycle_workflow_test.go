@@ -16,7 +16,7 @@ func TestPreviewLifecycleWorkflow(t *testing.T) {
 
 	tests := []struct {
 		name          string
-		workflow      string
+		workflowPath  string
 		conclusion    string
 		event         string
 		prNumber      string
@@ -28,14 +28,14 @@ func TestPreviewLifecycleWorkflow(t *testing.T) {
 		wantAction    string
 		wantSourceSHA string
 	}{
-		{name: "successful current CI deploys", workflow: "CI", conclusion: "success", event: "pull_request", prNumber: "42", headSHA: "abc123", state: "open", repository: "ccplant/ccplant", labels: `[ {"name":"preview"} ]`, ciCount: "0", wantAction: "deploy", wantSourceSHA: "abc123"},
-		{name: "stale CI does nothing", workflow: "CI", conclusion: "success", event: "pull_request", prNumber: "42", headSHA: "old", state: "open", repository: "ccplant/ccplant", labels: `[ {"name":"preview"} ]`, ciCount: "0"},
-		{name: "closed PR is destroyed", workflow: "PR preview lifecycle signal", conclusion: "success", event: "pull_request", prNumber: "42", headSHA: "abc123", state: "closed", repository: "ccplant/ccplant", labels: `[ {"name":"preview"} ]`, ciCount: "1", wantAction: "destroy"},
-		{name: "open PR without label is destroyed", workflow: "PR preview lifecycle signal", conclusion: "success", event: "pull_request", prNumber: "42", headSHA: "abc123", state: "open", repository: "ccplant/ccplant", labels: `[]`, ciCount: "1", wantAction: "destroy"},
-		{name: "labeled PR with successful CI deploys", workflow: "PR preview lifecycle signal", conclusion: "success", event: "pull_request", prNumber: "42", headSHA: "abc123", state: "open", repository: "ccplant/ccplant", labels: `[ {"name":"preview"} ]`, ciCount: "1", wantAction: "deploy", wantSourceSHA: "abc123"},
-		{name: "labeled PR waits for CI", workflow: "PR preview lifecycle signal", conclusion: "success", event: "pull_request", prNumber: "42", headSHA: "abc123", state: "open", repository: "ccplant/ccplant", labels: `[ {"name":"preview"} ]`, ciCount: "0"},
-		{name: "fork PR does nothing", workflow: "PR preview lifecycle signal", conclusion: "success", event: "pull_request", prNumber: "42", headSHA: "abc123", state: "closed", repository: "someone/fork", labels: `[]`, ciCount: "1"},
-		{name: "failed signal does nothing", workflow: "PR preview lifecycle signal", conclusion: "failure", event: "pull_request", prNumber: "42", headSHA: "abc123", state: "closed", repository: "ccplant/ccplant", labels: `[]`, ciCount: "1"},
+		{name: "successful current CI deploys", workflowPath: ".github/workflows/ci.yml", conclusion: "success", event: "pull_request", prNumber: "42", headSHA: "abc123", state: "open", repository: "ccplant/ccplant", labels: `[ {"name":"preview"} ]`, ciCount: "0", wantAction: "deploy", wantSourceSHA: "abc123"},
+		{name: "stale CI does nothing", workflowPath: ".github/workflows/ci.yml", conclusion: "success", event: "pull_request", prNumber: "42", headSHA: "old", state: "open", repository: "ccplant/ccplant", labels: `[ {"name":"preview"} ]`, ciCount: "0"},
+		{name: "closed PR with missing workflow association is destroyed", workflowPath: ".github/workflows/pr-preview-signal.yml", conclusion: "success", event: "pull_request", headSHA: "abc123", state: "closed", repository: "ccplant/ccplant", labels: `[ {"name":"preview"} ]`, ciCount: "1", wantAction: "destroy"},
+		{name: "open PR without label is destroyed", workflowPath: ".github/workflows/pr-preview-signal.yml", conclusion: "success", event: "pull_request", headSHA: "abc123", state: "open", repository: "ccplant/ccplant", labels: `[]`, ciCount: "1", wantAction: "destroy"},
+		{name: "labeled PR with successful CI deploys", workflowPath: ".github/workflows/pr-preview-signal.yml", conclusion: "success", event: "pull_request", headSHA: "abc123", state: "open", repository: "ccplant/ccplant", labels: `[ {"name":"preview"} ]`, ciCount: "1", wantAction: "deploy", wantSourceSHA: "abc123"},
+		{name: "labeled PR waits for CI", workflowPath: ".github/workflows/pr-preview-signal.yml", conclusion: "success", event: "pull_request", headSHA: "abc123", state: "open", repository: "ccplant/ccplant", labels: `[ {"name":"preview"} ]`, ciCount: "0"},
+		{name: "fork PR does nothing", workflowPath: ".github/workflows/pr-preview-signal.yml", conclusion: "success", event: "pull_request", headSHA: "abc123", state: "closed", repository: "someone/fork", labels: `[]`, ciCount: "1"},
+		{name: "failed signal does nothing", workflowPath: ".github/workflows/pr-preview-signal.yml", conclusion: "failure", event: "pull_request", headSHA: "abc123", state: "closed", repository: "ccplant/ccplant", labels: `[]`, ciCount: "1"},
 	}
 
 	for _, tt := range tests {
@@ -48,7 +48,9 @@ func TestPreviewLifecycleWorkflow(t *testing.T) {
 			fakeGH := filepath.Join(tmp, "gh")
 			fake := `#!/usr/bin/env bash
 set -euo pipefail
-if [[ "$2" == *"/pulls/"* ]]; then
+if [[ "$2" == *"/commits/"*"/pulls" ]]; then
+  printf '[{"number":42,"head":{"sha":"%s","repo":{"full_name":"ccplant/ccplant"}}}]\n' "$MOCK_CURRENT_SHA"
+elif [[ "$2" == *"/pulls/"* ]]; then
   printf '{"state":"%s","head":{"sha":"%s","repo":{"full_name":"%s"}},"labels":%s}\n' \
     "$MOCK_STATE" "$MOCK_CURRENT_SHA" "$MOCK_HEAD_REPOSITORY" "$MOCK_LABELS"
 else
@@ -64,7 +66,7 @@ fi
 				"PATH="+tmp+string(os.PathListSeparator)+os.Getenv("PATH"),
 				"GITHUB_OUTPUT="+output,
 				"GITHUB_REPOSITORY=ccplant/ccplant",
-				"WORKFLOW_NAME="+tt.workflow,
+				"WORKFLOW_PATH="+tt.workflowPath,
 				"WORKFLOW_CONCLUSION="+tt.conclusion,
 				"WORKFLOW_EVENT="+tt.event,
 				"WORKFLOW_PR_NUMBER="+tt.prNumber,
@@ -87,8 +89,12 @@ fi
 			if values["action"] != tt.wantAction || values["source_sha"] != tt.wantSourceSHA {
 				t.Fatalf("unexpected output: action=%q source_sha=%q; log:\n%s", values["action"], values["source_sha"], combined)
 			}
-			if values["pr_number"] != tt.prNumber && tt.conclusion == "success" {
-				t.Fatalf("pr_number=%q, want %q", values["pr_number"], tt.prNumber)
+			wantPRNumber := tt.prNumber
+			if wantPRNumber == "" && tt.conclusion == "success" {
+				wantPRNumber = "42"
+			}
+			if values["pr_number"] != wantPRNumber {
+				t.Fatalf("pr_number=%q, want %q", values["pr_number"], wantPRNumber)
 			}
 		})
 	}
