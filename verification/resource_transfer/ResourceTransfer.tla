@@ -4,11 +4,25 @@ EXTENDS Naturals
 CONSTANT Broken
 VARIABLES owner, exists, copies, inFlight, snapshotOwner, committed,
           commitLost, unauthorizedChanged, dryRunChanged, replacementCreated, secret,
-          sourceAuthorized, targetAuthorized, transferMarked
+          sourceAuthorized, targetAuthorized, transferMarked,
+          profileSourceExists, profileTargetExists, profileCopyCommitted,
+          profileSourceSecret, profileTargetSecret, profileSourceRefs, profileTargetRefs,
+          profileSourceAuthorized, profileTargetAuthorized
 
 vars == <<owner, exists, copies, inFlight, snapshotOwner, committed, commitLost,
           unauthorizedChanged, dryRunChanged, replacementCreated, secret,
-          sourceAuthorized, targetAuthorized, transferMarked>>
+          sourceAuthorized, targetAuthorized, transferMarked,
+          profileSourceExists, profileTargetExists, profileCopyCommitted,
+          profileSourceSecret, profileTargetSecret, profileSourceRefs, profileTargetRefs,
+          profileSourceAuthorized, profileTargetAuthorized>>
+
+ownershipVars == <<owner, exists, copies, inFlight, snapshotOwner, committed, commitLost,
+                   unauthorizedChanged, dryRunChanged, replacementCreated, secret,
+                   sourceAuthorized, targetAuthorized, transferMarked>>
+
+profileVars == <<profileSourceExists, profileTargetExists, profileCopyCommitted,
+                 profileSourceSecret, profileTargetSecret, profileSourceRefs,
+                 profileTargetRefs, profileSourceAuthorized, profileTargetAuthorized>>
 
 Init ==
     /\ owner = "source"
@@ -25,6 +39,15 @@ Init ==
     /\ sourceAuthorized = TRUE
     /\ targetAuthorized = TRUE
     /\ transferMarked = FALSE
+    /\ profileSourceExists = TRUE
+    /\ profileTargetExists = FALSE
+    /\ profileCopyCommitted = FALSE
+    /\ profileSourceSecret = "preserved"
+    /\ profileTargetSecret = "none"
+    /\ profileSourceRefs = "present"
+    /\ profileTargetRefs = "none"
+    /\ profileSourceAuthorized = TRUE
+    /\ profileTargetAuthorized = TRUE
 
 BeginAuthorizedTransfer ==
     /\ exists
@@ -37,7 +60,7 @@ BeginAuthorizedTransfer ==
     /\ transferMarked' = IF Broken = "ownership-marker" THEN FALSE ELSE TRUE
     /\ UNCHANGED <<owner, exists, copies, committed, commitLost, unauthorizedChanged,
                    dryRunChanged, replacementCreated, secret, sourceAuthorized,
-                   targetAuthorized>>
+                   targetAuthorized, profileVars>>
 
 BeginUnauthorizedTargetTransfer ==
     /\ exists
@@ -53,7 +76,7 @@ BeginUnauthorizedTargetTransfer ==
                /\ snapshotOwner' = snapshotOwner
                /\ transferMarked' = transferMarked
     /\ UNCHANGED <<owner, exists, copies, committed, commitLost, unauthorizedChanged,
-                   dryRunChanged, replacementCreated, secret>>
+                   dryRunChanged, replacementCreated, secret, profileVars>>
 
 CommitTransfer ==
     /\ inFlight
@@ -68,7 +91,7 @@ CommitTransfer ==
     /\ secret' = IF Broken = "secret-loss" THEN "cleared" ELSE secret
     /\ UNCHANGED <<snapshotOwner, unauthorizedChanged, dryRunChanged,
                    replacementCreated, sourceAuthorized, targetAuthorized,
-                   transferMarked>>
+                   transferMarked, profileVars>>
 
 DryRun ==
     /\ exists
@@ -80,7 +103,7 @@ DryRun ==
                /\ dryRunChanged' = FALSE
     /\ UNCHANGED <<exists, copies, inFlight, snapshotOwner, committed, commitLost,
                    unauthorizedChanged, replacementCreated, secret, sourceAuthorized,
-                   targetAuthorized, transferMarked>>
+                   targetAuthorized, transferMarked, profileVars>>
 
 UnauthorizedTransfer ==
     /\ exists
@@ -91,7 +114,7 @@ UnauthorizedTransfer ==
                /\ unauthorizedChanged' = FALSE
     /\ UNCHANGED <<exists, copies, inFlight, snapshotOwner, committed, commitLost,
                    dryRunChanged, replacementCreated, secret, sourceAuthorized,
-                   targetAuthorized, transferMarked>>
+                   targetAuthorized, transferMarked, profileVars>>
 
 Delete ==
     /\ exists
@@ -100,7 +123,7 @@ Delete ==
     /\ owner' = "none"
     /\ UNCHANGED <<inFlight, snapshotOwner, committed, commitLost, unauthorizedChanged,
                    dryRunChanged, replacementCreated, secret, sourceAuthorized,
-                   targetAuthorized, transferMarked>>
+                   targetAuthorized, transferMarked, profileVars>>
 
 CreateReplacement ==
     /\ ~exists
@@ -110,10 +133,42 @@ CreateReplacement ==
     /\ replacementCreated' = TRUE
     /\ secret' = "replacement"
     /\ UNCHANGED <<inFlight, snapshotOwner, committed, commitLost, unauthorizedChanged,
-                   dryRunChanged, sourceAuthorized, targetAuthorized, transferMarked>>
+                   dryRunChanged, sourceAuthorized, targetAuthorized, transferMarked,
+                   profileVars>>
+
+CopyProfile ==
+    /\ profileSourceExists
+    /\ ~profileTargetExists
+    /\ profileSourceAuthorized
+    /\ profileTargetAuthorized
+    /\ profileSourceExists' = IF Broken = "profile-copy-source-loss" THEN FALSE ELSE TRUE
+    /\ profileTargetExists' = TRUE
+    /\ profileCopyCommitted' = TRUE
+    /\ profileTargetSecret' = IF Broken = "profile-copy-secret-loss" THEN "cleared" ELSE profileSourceSecret
+    /\ profileTargetRefs' = IF Broken = "profile-copy-reference-leak" THEN "present" ELSE "detached"
+    /\ UNCHANGED <<profileSourceSecret, profileSourceRefs, profileSourceAuthorized,
+                   profileTargetAuthorized, ownershipVars>>
+
+UnauthorizedProfileCopy ==
+    /\ profileSourceExists
+    /\ ~profileTargetExists
+    /\ profileSourceAuthorized' = TRUE
+    /\ profileTargetAuthorized' = FALSE
+    /\ IF Broken = "profile-copy-authorization"
+          THEN /\ profileTargetExists' = TRUE
+               /\ profileCopyCommitted' = TRUE
+               /\ profileTargetSecret' = profileSourceSecret
+               /\ profileTargetRefs' = "detached"
+          ELSE /\ profileTargetExists' = profileTargetExists
+               /\ profileCopyCommitted' = profileCopyCommitted
+               /\ profileTargetSecret' = profileTargetSecret
+               /\ profileTargetRefs' = profileTargetRefs
+    /\ UNCHANGED <<profileSourceExists, profileSourceSecret, profileSourceRefs,
+                   ownershipVars>>
 
 Next == BeginAuthorizedTransfer \/ BeginUnauthorizedTargetTransfer \/ CommitTransfer \/
-        DryRun \/ UnauthorizedTransfer \/ Delete \/ CreateReplacement
+        DryRun \/ UnauthorizedTransfer \/ Delete \/ CreateReplacement \/
+        CopyProfile \/ UnauthorizedProfileCopy
 Spec == Init /\ [][Next]_vars
 
 KnownOwner == owner \in {"source", "target", "replacement", "none"}
@@ -125,4 +180,8 @@ ReplacementIsFenced == replacementCreated => owner \in {"replacement", "none"}
 SecretPreserved == (committed /\ ~replacementCreated) => secret = "preserved"
 BothOwnersAuthorized == committed => (sourceAuthorized /\ targetAuthorized)
 OwnershipChangeIsExplicit == committed => transferMarked
+ProfileCopyPreservesSource == profileCopyCommitted => profileSourceExists
+ProfileCopyPreservesSecret == profileCopyCommitted => profileTargetSecret = "preserved"
+ProfileCopyDetachesPersonalRefs == profileCopyCommitted => profileTargetRefs = "detached"
+ProfileCopyIsAuthorized == profileCopyCommitted => (profileSourceAuthorized /\ profileTargetAuthorized)
 =============================================================================

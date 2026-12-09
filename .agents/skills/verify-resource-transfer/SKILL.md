@@ -5,7 +5,7 @@ description: Verify atomic resource ownership transfer, dual source/target autho
 
 # Verify resource ownership transfer
 
-The user-facing promise is: a resource changes owner only when the actor can access both its current owner and its target owner, the change is explicitly marked as a transfer, and the same durable object and write-only secret data survive the transition.
+The user-facing promise is: ordinary resources change owner only when the actor can access both owners and the change is explicitly marked as a transfer. Session profiles instead create a new target-owned copy while the source and write-only configuration remain intact; personal Settings Secret references are removed only from a team-scoped copy.
 
 Run from the repository root:
 
@@ -23,13 +23,14 @@ The script runs TLC 1.8.0 over `verification/resource_transfer/ResourceTransfer.
 - `ReplacementIsFenced` failing means a stale transfer overwrote a delete/create replacement.
 - `SecretPreserved` failing means write-only data was cleared during transfer.
 - `DryRunIsReadOnly`, `SingleCopy`, or `NoLossOnCommit` identify the corresponding mutation.
+- `ProfileCopyPreservesSource`, `ProfileCopyPreservesSecret`, `ProfileCopyDetachesPersonalRefs`, or `ProfileCopyIsAuthorized` identify a broken session-profile copy boundary.
 - A Go test failure identifies drift in the real use case, repository, or KV authorization code.
 
 For a TLC failure, use `/statechart` to render the shortest counterexample in repository terms. Do not weaken an invariant to make a failure pass. Decide whether product code violates the promise or whether the model no longer describes the intended implementation.
 
 ## Code covered by the model
 
-- `backend/internal/usecases/resource_transfer/transfer.go`: target authorization, source modification authorization, dry-run, and repository dispatch.
+- `backend/internal/usecases/resource_transfer/transfer.go`: target authorization, source modification authorization, dry-run, repository dispatch, and session-profile copy construction.
 - `backend/internal/usecases/ports/repositories/resource_ownership.go`: ownership transfer contract.
 - `backend/internal/infrastructure/repositories/kubernetes_session_profile_repository.go`: `TransferOwnership`, `saveProfile`, and `sessionProfileOwnershipChanged`.
 - `backend/internal/infrastructure/repositories/kubernetes_webhook_repository.go`: `TransferOwnership`.
@@ -38,7 +39,7 @@ For a TLC failure, use `/statechart` to render the shortest counterexample in re
 - `backend/internal/infrastructure/kvstore/encrypted.go`: explicit marker and current/target owner authorization in `Update`.
 - `backend/pkg/authzscope/context.go`: ownership-transfer context marker.
 
-TLC treats each resource-version-checked persistence update as one atomic commit. It explores transfer, denial, dry-run, deletion/replacement races, and failure mutations for one source and one target owner. It does not prove identity hashing, Kubernetes or libSQL implementation correctness, HTTP authentication, more than one concurrent replacement, or confidentiality of process memory.
+TLC treats each resource-version-checked transfer and each profile-copy create as one atomic commit. It explores transfer, profile copy, denial, dry-run, deletion/replacement races, and failure mutations for one source and one target owner. It does not prove identity hashing, Kubernetes or libSQL implementation correctness, HTTP authentication, more than one concurrent replacement, or confidentiality of process memory.
 
 ## Keeping the model synchronized
 
