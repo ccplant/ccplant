@@ -267,6 +267,7 @@ export interface Workspace {
   created_at: string;
   last_used_at?: string;
   use_count: number;
+  tags?: Record<string, string>;
 }
 
 /** @deprecated Use Workspace. */

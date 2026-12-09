@@ -957,6 +957,9 @@ config:
   # ホスト名設定 (例: agentapi.example.com)
   hostname: ""
 
+  # Operator-approved isolated addon frontends.
+  addons: {}
+
   # Response-level token usage persistence. Credentials are supplied only via
   # an operator-managed Secret and are independent from kvStore.
   usage:

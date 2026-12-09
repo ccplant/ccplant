@@ -52,6 +52,7 @@ type webhookJSON struct {
 	UserID string                 `json:"user_id"`
 	Scope  entities.ResourceScope `json:"scope,omitempty"`
 	TeamID string                 `json:"team_id,omitempty"`
+	Labels map[string]string      `json:"labels,omitempty"`
 	// UserTeams holds the GitHub team slugs of the webhook creator, captured at
 	// create/update time.  Persisted so the webhook handler can inject team-level
 	// settings without a live auth context.
@@ -670,6 +671,7 @@ func (r *KubernetesWebhookRepository) jsonToEntity(wj *webhookJSON) *entities.We
 	webhook := entities.NewWebhook(wj.ID, wj.Name, wj.UserID, wj.Type)
 	webhook.SetScope(wj.Scope)
 	webhook.SetTeamID(wj.TeamID)
+	webhook.SetLabels(wj.Labels)
 	if len(wj.UserTeams) > 0 {
 		webhook.SetUserTeams(wj.UserTeams)
 	}
@@ -772,6 +774,7 @@ func (r *KubernetesWebhookRepository) entityToJSON(w *entities.Webhook) *webhook
 		UserID:          w.UserID(),
 		Scope:           w.Scope(),
 		TeamID:          w.TeamID(),
+		Labels:          w.Labels(),
 		UserTeams:       w.UserTeams(),
 		Status:          w.Status(),
 		Type:            w.WebhookType(),

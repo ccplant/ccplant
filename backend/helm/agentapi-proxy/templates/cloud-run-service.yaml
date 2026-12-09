@@ -71,6 +71,7 @@ spec:
             - {name: AGENTAPI_REDIS_SESSION_CONTROL_BLOCKING_POOL_SIZE, value: {{ $redis.sessionControlBlockingPoolSize | default 400 | quote }}}
             {{- end }}
             - {name: AGENTAPI_USAGE_ENABLED, value: {{ .Values.config.usage.enabled | quote }}}
+            - {name: AGENTAPI_ADDONS, value: {{ dig "addons" (dict) .Values.config | toJson | quote }}}
             - {name: AGENTAPI_SESSION_COUNT_ENABLED, value: {{ dig "sessionCount" "enabled" false .Values.config | quote }}}
             {{- if (dig "sessionCount" "enabled" false .Values.config) }}
             - {name: AGENTAPI_SESSION_COUNT_BACKEND, value: {{ dig "sessionCount" "backend" "libsql" .Values.config | quote }}}

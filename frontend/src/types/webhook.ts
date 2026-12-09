@@ -84,6 +84,7 @@ export interface Webhook {
   user_id?: string;
   scope?: ResourceScope;
   team_id?: string;
+  labels?: Record<string, string>;
   status: WebhookStatus;
   type: WebhookType;
   secret?: string;
@@ -114,6 +115,7 @@ export interface CreateWebhookRequest {
   session_config?: WebhookSessionConfig;
   scope?: ResourceScope;
   team_id?: string;
+  labels?: Record<string, string>;
 }
 
 // Update webhook request
@@ -127,6 +129,7 @@ export interface UpdateWebhookRequest {
   github?: GitHubWebhookConfig;
   triggers?: WebhookTrigger[];
   session_config?: WebhookSessionConfig;
+  labels?: Record<string, string>;
 }
 
 // Webhook list parameters
@@ -137,6 +140,7 @@ export interface WebhookListParams {
   limit?: number;
   scope?: ResourceScope;
   team_id?: string;
+  labels?: Record<string, string>;
 }
 
 // Webhook list response

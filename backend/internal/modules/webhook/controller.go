@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
+	"github.com/takutakahashi/agentapi-proxy/internal/core/resourcelabel"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/modules/webhook/infra"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
@@ -56,6 +57,7 @@ type CreateWebhookRequest struct {
 	Triggers        []TriggerRequest              `json:"triggers"`
 	SessionConfig   *SessionConfigRequest         `json:"session_config,omitempty"`
 	MaxSessions     int                           `json:"max_sessions,omitempty"`
+	Labels          map[string]string             `json:"labels,omitempty"`
 }
 
 // GitHubConfigRequest represents GitHub-specific configuration in requests
@@ -119,6 +121,7 @@ type UpdateWebhookRequest struct {
 	Triggers        []TriggerRequest               `json:"triggers,omitempty"`
 	SessionConfig   *SessionConfigRequest          `json:"session_config,omitempty"`
 	MaxSessions     *int                           `json:"max_sessions,omitempty"`
+	Labels          *map[string]string             `json:"labels,omitempty"`
 }
 
 // WebhookResponse represents the response for a webhook
@@ -128,6 +131,7 @@ type WebhookResponse struct {
 	UserID          string                        `json:"user_id"`
 	Scope           entities.ResourceScope        `json:"scope,omitempty"`
 	TeamID          string                        `json:"team_id,omitempty"`
+	Labels          map[string]string             `json:"labels,omitempty"`
 	Status          entities.WebhookStatus        `json:"status"`
 	Type            entities.WebhookType          `json:"type"`
 	Secret          string                        `json:"secret,omitempty"`
@@ -267,6 +271,9 @@ func (c *WebhookController) CreateWebhook(ctx echo.Context) error {
 	if len(req.Triggers) == 0 {
 		return echo.NewHTTPError(http.StatusBadRequest, "at least one trigger is required")
 	}
+	if err := resourcelabel.Validate(req.Labels); err != nil {
+		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
+	}
 
 	// Validate templates before creating webhook
 	if err := c.validateWebhookTemplates(req.Type, req); err != nil {
@@ -316,6 +323,7 @@ func (c *WebhookController) CreateWebhook(ctx echo.Context) error {
 	webhook := entities.NewWebhook(uuid.New().String(), req.Name, userID, req.Type)
 	webhook.SetScope(req.Scope)
 	webhook.SetTeamID(req.TeamID)
+	webhook.SetLabels(req.Labels)
 	if req.Status != "" {
 		webhook.SetStatus(req.Status)
 	}
@@ -403,6 +411,10 @@ func (c *WebhookController) ListWebhooks(ctx echo.Context) error {
 	if status := ctx.QueryParam("status"); status != "" {
 		filter.Status = entities.WebhookStatus(status)
 	}
+	labelSelector, err := resourcelabel.ParseSelector(ctx.QueryParams()["label"])
+	if err != nil {
+		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
+	}
 	// For non-team scope, always filter by user ID - even admins should not see
 	// other users' personal webhooks. Admin privileges apply to team-scoped resources only.
 	if user != nil && scopeFilter != "team" && teamIDFilter == "" {
@@ -417,6 +429,9 @@ func (c *WebhookController) ListWebhooks(ctx echo.Context) error {
 
 	responses := make([]WebhookResponse, 0, len(webhooks))
 	for _, w := range webhooks {
+		if !resourcelabel.Matches(w.Labels(), labelSelector) {
+			continue
+		}
 
 		webhookScope := w.Scope()
 		if scopeFilter == string(entities.ScopeTeam) {
@@ -538,6 +553,12 @@ func (c *WebhookController) updateWebhook(ctx echo.Context, id string) error {
 	}
 	if req.MaxSessions != nil && *req.MaxSessions > 0 {
 		webhook.SetMaxSessions(*req.MaxSessions)
+	}
+	if req.Labels != nil {
+		if err := resourcelabel.Validate(*req.Labels); err != nil {
+			return echo.NewHTTPError(http.StatusBadRequest, err.Error())
+		}
+		webhook.SetLabels(*req.Labels)
 	}
 	if req.GitHub != nil {
 		webhook.SetGitHub(c.requestToGitHubConfig(req.GitHub))
@@ -738,6 +759,7 @@ func (c *WebhookController) toResponse(ctx echo.Context, w *entities.Webhook, in
 		UserID:          w.UserID(),
 		Scope:           w.Scope(),
 		TeamID:          w.TeamID(),
+		Labels:          w.Labels(),
 		Status:          w.Status(),
 		Type:            w.WebhookType(),
 		HasSecret:       w.Secret() != "",

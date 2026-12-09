@@ -2954,6 +2954,26 @@
         }
       }
     },
+    "/addon-catalog": {
+      "get": {
+        "summary": "List enabled addons",
+        "description": "Returns browser-safe metadata for enabled addons visible to the authenticated caller.",
+        "operationId": "listAddonCatalog",
+        "tags": ["Addons"],
+        "responses": {
+          "200": {
+            "description": "Visible addon catalog",
+            "content": {
+              "application/json": {
+                "schema": {"$ref": "#/components/schemas/AddonCatalogResponse"}
+              }
+            }
+          },
+          "401": {"description": "Unauthorized"},
+          "403": {"description": "Insufficient permissions"}
+        }
+      }
+    },
     "/schedules": {
       "post": {
         "summary": "Create a new schedule",
@@ -3061,6 +3081,14 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "label",
+            "in": "query",
+            "description": "Repeatable exact label selector in key=value form",
+            "schema": {"type": "array", "items": {"type": "string"}},
+            "style": "form",
+            "explode": true
           }
         ],
         "responses": {
@@ -3454,6 +3482,14 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "label",
+            "in": "query",
+            "description": "Repeatable exact label selector in key=value form",
+            "schema": {"type": "array", "items": {"type": "string"}},
+            "style": "form",
+            "explode": true
           }
         ],
         "responses": {
@@ -9368,6 +9404,9 @@
           },
           "session_config": {
             "$ref": "#/components/schemas/SessionConfig"
+          },
+          "labels": {
+            "$ref": "#/components/schemas/ResourceLabels"
           }
         }
       },
@@ -9396,6 +9435,9 @@
           },
           "session_config": {
             "$ref": "#/components/schemas/SessionConfig"
+          },
+          "labels": {
+            "$ref": "#/components/schemas/ResourceLabels"
           }
         }
       },
@@ -9424,6 +9466,9 @@
           },
           "status": {
             "$ref": "#/components/schemas/ScheduleStatus"
+          },
+          "labels": {
+            "$ref": "#/components/schemas/ResourceLabels"
           },
           "scheduled_at": {
             "type": "string",
@@ -9631,6 +9676,9 @@
             "default": 10,
             "minimum": 1,
             "maximum": 100
+          },
+          "labels": {
+            "$ref": "#/components/schemas/ResourceLabels"
           }
         }
       },
@@ -9676,6 +9724,9 @@
             "default": 10,
             "minimum": 1,
             "maximum": 100
+          },
+          "labels": {
+            "$ref": "#/components/schemas/ResourceLabels"
           }
         }
       },
@@ -9697,6 +9748,9 @@
           },
           "team_id": {
             "type": "string"
+          },
+          "labels": {
+            "$ref": "#/components/schemas/ResourceLabels"
           },
           "status": {
             "$ref": "#/components/schemas/WebhookStatus"
@@ -10025,6 +10079,36 @@
           },
           "error": {
             "type": "string"
+          }
+        }
+      },
+      "ResourceLabels": {
+        "type": "object",
+        "maxProperties": 32,
+        "additionalProperties": {"type": "string", "maxLength": 256},
+        "description": "Grouping metadata. Labels never grant authorization. ccplant.io/addon, ccplant.io/addon-instance, and ccplant.io/addon-component are reserved for the addon broker."
+      },
+      "AddonCatalogResponse": {
+        "type": "object",
+        "required": ["addons"],
+        "properties": {
+          "addons": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["name", "display_name", "ui_origin", "entry_url", "access", "capabilities"],
+              "properties": {
+                "name": {"type": "string"},
+                "display_name": {"type": "string"},
+                "description": {"type": "string"},
+                "publisher": {"type": "string"},
+                "icon_url": {"type": "string"},
+                "ui_origin": {"type": "string", "format": "uri"},
+                "entry_url": {"type": "string"},
+                "access": {"type": "string", "enum": ["authenticated", "admin"]},
+                "capabilities": {"type": "array", "items": {"type": "string"}}
+              }
+            }
           }
         }
       },

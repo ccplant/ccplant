@@ -41,6 +41,7 @@ export interface Schedule {
   user_id?: string;
   scope?: ResourceScope;
   team_id?: string;
+  labels?: Record<string, string>;
 }
 
 // Create schedule request
@@ -52,6 +53,7 @@ export interface CreateScheduleRequest {
   session_config?: ScheduleSessionConfig;
   scope?: ResourceScope;
   team_id?: string;
+  labels?: Record<string, string>;
 }
 
 // Update schedule request
@@ -62,6 +64,7 @@ export interface UpdateScheduleRequest {
   timezone?: string;
   session_config?: ScheduleSessionConfig;
   status?: ScheduleStatus;
+  labels?: Record<string, string>;
 }
 
 // Schedule list parameters
@@ -71,6 +74,7 @@ export interface ScheduleListParams {
   limit?: number;
   scope?: ResourceScope;
   team_id?: string;
+  labels?: Record<string, string>;
 }
 
 // Schedule list response

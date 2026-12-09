@@ -39,6 +39,8 @@ type Schedule struct {
 	UserTeams []string `json:"user_teams,omitempty"`
 	// Status is the current status of the schedule
 	Status ScheduleStatus `json:"status"`
+	// Labels are resource metadata used for grouping. They never affect authorization.
+	Labels map[string]string `json:"labels,omitempty"`
 
 	// ScheduledAt is the time when the schedule should first execute (optional)
 	// If set without CronExpr, this is a one-time schedule

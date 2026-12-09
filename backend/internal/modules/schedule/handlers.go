@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/labstack/echo/v4"
+	"github.com/takutakahashi/agentapi-proxy/internal/core/resourcelabel"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	sessionuc "github.com/takutakahashi/agentapi-proxy/internal/usecases/session"
@@ -112,16 +113,18 @@ type CreateScheduleRequest struct {
 	CronExpr      string                 `json:"cron_expr,omitempty"`
 	Timezone      string                 `json:"timezone,omitempty"`
 	SessionConfig SessionConfig          `json:"session_config"`
+	Labels        map[string]string      `json:"labels,omitempty"`
 }
 
 // UpdateScheduleRequest represents the request body for updating a schedule
 type UpdateScheduleRequest struct {
-	Name          *string         `json:"name,omitempty"`
-	Status        *ScheduleStatus `json:"status,omitempty"`
-	ScheduledAt   *time.Time      `json:"scheduled_at,omitempty"`
-	CronExpr      *string         `json:"cron_expr,omitempty"`
-	Timezone      *string         `json:"timezone,omitempty"`
-	SessionConfig *SessionConfig  `json:"session_config,omitempty"`
+	Name          *string            `json:"name,omitempty"`
+	Status        *ScheduleStatus    `json:"status,omitempty"`
+	ScheduledAt   *time.Time         `json:"scheduled_at,omitempty"`
+	CronExpr      *string            `json:"cron_expr,omitempty"`
+	Timezone      *string            `json:"timezone,omitempty"`
+	SessionConfig *SessionConfig     `json:"session_config,omitempty"`
+	Labels        *map[string]string `json:"labels,omitempty"`
 }
 
 // ScheduleResponse represents the response for a schedule
@@ -132,6 +135,7 @@ type ScheduleResponse struct {
 	Scope            entities.ResourceScope        `json:"scope,omitempty"`
 	TeamID           string                        `json:"team_id,omitempty"`
 	Status           ScheduleStatus                `json:"status"`
+	Labels           map[string]string             `json:"labels,omitempty"`
 	ScheduledAt      *time.Time                    `json:"scheduled_at,omitempty"`
 	CronExpr         string                        `json:"cron_expr,omitempty"`
 	Timezone         string                        `json:"timezone,omitempty"`
@@ -171,6 +175,9 @@ func (h *Handlers) CreateSchedule(c echo.Context) error {
 	}
 	if req.Status != nil && *req.Status != ScheduleStatusActive && *req.Status != ScheduleStatusPaused {
 		return echo.NewHTTPError(http.StatusBadRequest, "status must be active or paused")
+	}
+	if err := resourcelabel.Validate(req.Labels); err != nil {
+		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 	}
 
 	// Validate cron expression if provided
@@ -253,6 +260,7 @@ func (h *Handlers) CreateSchedule(c echo.Context) error {
 		TeamID:        req.TeamID,
 		UserTeams:     userTeams,
 		Status:        status,
+		Labels:        resourcelabel.Copy(req.Labels),
 		ScheduledAt:   req.ScheduledAt,
 		CronExpr:      req.CronExpr,
 		Timezone:      timezone,
@@ -308,6 +316,10 @@ func (h *Handlers) ListSchedules(c echo.Context) error {
 		TeamID:  teamIDFilter,
 		TeamIDs: userTeamIDs,
 	}
+	labelSelector, err := resourcelabel.ParseSelector(c.QueryParams()["label"])
+	if err != nil {
+		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
+	}
 
 	// Filter by status if provided
 	if status := c.QueryParam("status"); status != "" {
@@ -332,6 +344,9 @@ func (h *Handlers) ListSchedules(c echo.Context) error {
 	// when filtering by scope=user or no scope filter (default to user scope)
 	responses := make([]ScheduleResponse, 0, len(schedules))
 	for _, s := range schedules {
+		if !resourcelabel.Matches(s.Labels, labelSelector) {
+			continue
+		}
 
 		// Scope isolation: resources are only visible within their respective scope
 		// - scope=team filter: only show team-scoped resources
@@ -457,6 +472,12 @@ func (h *Handlers) UpdateSchedule(c echo.Context) error {
 			req.SessionConfig.Environment = mergeScheduleSecretMap(schedule.SessionConfig.Environment, req.SessionConfig.Environment)
 		}
 		schedule.SessionConfig = *req.SessionConfig
+	}
+	if req.Labels != nil {
+		if err := resourcelabel.Validate(*req.Labels); err != nil {
+			return echo.NewHTTPError(http.StatusBadRequest, err.Error())
+		}
+		schedule.Labels = resourcelabel.Copy(*req.Labels)
 	}
 
 	// Refresh UserTeams from the current auth context so that team membership
@@ -720,6 +741,7 @@ func (h *Handlers) toResponse(s *Schedule) ScheduleResponse {
 		Scope:            s.GetScope(), // Use GetScope() to handle default value
 		TeamID:           s.TeamID,
 		Status:           s.Status,
+		Labels:           resourcelabel.Copy(s.Labels),
 		ScheduledAt:      s.ScheduledAt,
 		CronExpr:         s.CronExpr,
 		Timezone:         s.Timezone,

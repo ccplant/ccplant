@@ -36,6 +36,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net/url"
 	"os"
 	"reflect"
 	"regexp"
@@ -452,6 +453,89 @@ type WorkspaceConfig struct {
 	S3      *S3StorageConfig `json:"s3,omitempty" mapstructure:"s3"`
 }
 
+// AddonArtifactConfig records the immutable artifact identity approved by the
+// operator. It stays server-side; deployment admission is responsible for
+// verifying the digest and signer.
+type AddonArtifactConfig struct {
+	Image  string `json:"image,omitempty" mapstructure:"image"`
+	Signer string `json:"signer,omitempty" mapstructure:"signer"`
+}
+
+// AddonConfig describes one independently deployed, frontend-only addon.
+// Resource templates and credentials deliberately do not belong here.
+type AddonConfig struct {
+	Enabled      bool                `json:"enabled" mapstructure:"enabled"`
+	DisplayName  string              `json:"display_name" mapstructure:"display_name"`
+	Description  string              `json:"description,omitempty" mapstructure:"description"`
+	Publisher    string              `json:"publisher,omitempty" mapstructure:"publisher"`
+	IconURL      string              `json:"icon_url,omitempty" mapstructure:"icon_url"`
+	UIOrigin     string              `json:"ui_origin" mapstructure:"ui_origin"`
+	Access       string              `json:"access" mapstructure:"access"`
+	Capabilities []string            `json:"capabilities,omitempty" mapstructure:"capabilities"`
+	Artifact     AddonArtifactConfig `json:"artifact,omitempty" mapstructure:"artifact"`
+}
+
+var addonCapabilities = map[string]struct{}{
+	"schedules.read":   {},
+	"schedules.create": {},
+	"schedules.delete": {},
+	"webhooks.read":    {},
+	"webhooks.create":  {},
+	"webhooks.delete":  {},
+	"workspaces.read":  {},
+}
+
+func validateAddons(addons map[string]AddonConfig) error {
+	namePattern := regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
+	for name, addon := range addons {
+		if !namePattern.MatchString(name) {
+			return fmt.Errorf("invalid addon name %q", name)
+		}
+		if !addon.Enabled {
+			continue
+		}
+		if strings.TrimSpace(addon.DisplayName) == "" {
+			return fmt.Errorf("addon %q display_name is required", name)
+		}
+		origin, err := url.Parse(addon.UIOrigin)
+		if err != nil || origin.Scheme == "" || origin.Host == "" || origin.Path != "" || origin.RawQuery != "" || origin.Fragment != "" || origin.User != nil {
+			return fmt.Errorf("addon %q ui_origin must be an origin without path, query, credentials, or fragment", name)
+		}
+		if addon.UIOrigin != strings.ToLower(origin.Scheme)+"://"+strings.ToLower(origin.Host) || (origin.Scheme == "https" && origin.Port() == "443") || (origin.Scheme == "http" && origin.Port() == "80") {
+			return fmt.Errorf("addon %q ui_origin must use the browser-canonical lowercase origin without a default port", name)
+		}
+		if strings.ContainsFunc(origin.Hostname(), func(r rune) bool { return r > 127 }) {
+			return fmt.Errorf("addon %q ui_origin hostname must use ASCII/punycode form", name)
+		}
+		if port := origin.Port(); port != "" {
+			value, parseErr := strconv.Atoi(port)
+			if parseErr != nil || value < 1 || value > 65535 {
+				return fmt.Errorf("addon %q ui_origin has an invalid port", name)
+			}
+		}
+		if origin.Scheme != "https" {
+			return fmt.Errorf("addon %q ui_origin must use https", name)
+		}
+		if addon.Access != "" && addon.Access != "authenticated" && addon.Access != "admin" {
+			return fmt.Errorf("addon %q access must be authenticated or admin", name)
+		}
+		if addon.IconURL != "" && (!strings.HasPrefix(addon.IconURL, "/") || strings.HasPrefix(addon.IconURL, "//")) {
+			return fmt.Errorf("addon %q icon_url must be a same-origin absolute path", name)
+		}
+		seen := make(map[string]struct{}, len(addon.Capabilities))
+		for _, capability := range addon.Capabilities {
+			if _, ok := addonCapabilities[capability]; !ok {
+				return fmt.Errorf("addon %q has unsupported capability %q", name, capability)
+			}
+			if _, ok := seen[capability]; ok {
+				return fmt.Errorf("addon %q repeats capability %q", name, capability)
+			}
+			seen[capability] = struct{}{}
+		}
+	}
+	return nil
+}
+
 func readS3StorageConfig(v *viper.Viper, key string) *S3StorageConfig {
 	cfg := &S3StorageConfig{
 		Bucket:          v.GetString(key + ".bucket"),
@@ -697,9 +781,11 @@ type Config struct {
 	Scia SciaConfig `json:"scia" mapstructure:"scia"`
 	// S3 is the process-wide object storage configuration. API and Session
 	// Manager deployments receive independent values for this same key.
-	S3                 *S3StorageConfig         `json:"s3,omitempty" mapstructure:"s3"`
-	ObjectStorage      ObjectStorageConfig      `json:"object_storage" mapstructure:"object_storage"`
-	Workspace          WorkspaceConfig          `json:"workspace" mapstructure:"workspace"`
+	S3            *S3StorageConfig    `json:"s3,omitempty" mapstructure:"s3"`
+	ObjectStorage ObjectStorageConfig `json:"object_storage" mapstructure:"object_storage"`
+	Workspace     WorkspaceConfig     `json:"workspace" mapstructure:"workspace"`
+	// Addons is an operator-controlled allowlist of isolated frontend applications.
+	Addons             map[string]AddonConfig   `json:"addons,omitempty" mapstructure:"addons"`
 	SessionPersistence SessionPersistenceConfig `json:"session_persistence" mapstructure:"session_persistence"`
 	// Slack is the configuration for Slack bot inbound webhook functionality
 	Slack SlackConfig `json:"slack" mapstructure:"slack"`
@@ -792,7 +878,7 @@ func LoadConfig(filename string) (*Config, error) {
 	}
 
 	var config Config
-	decodeHook := mapstructure.ComposeDecodeHookFunc(stockInventoryPoolsDecodeHook(), teamDiscoveryDecodeHook(), stringMapJSONDecodeHook())
+	decodeHook := mapstructure.ComposeDecodeHookFunc(stockInventoryPoolsDecodeHook(), teamDiscoveryDecodeHook(), addonMapJSONDecodeHook(), stringMapJSONDecodeHook())
 	if err := v.Unmarshal(&config, viper.DecodeHook(decodeHook)); err != nil {
 		return nil, err
 	}
@@ -834,6 +920,9 @@ func LoadConfig(filename string) (*Config, error) {
 
 	// Apply post-processing
 	if err := postProcessConfig(&config); err != nil {
+		return nil, err
+	}
+	if err := validateAddons(config.Addons); err != nil {
 		return nil, err
 	}
 
@@ -879,6 +968,23 @@ func stringMapJSONDecodeHook() mapstructure.DecodeHookFunc {
 			return nil, err
 		}
 		return values, nil
+	}
+}
+
+func addonMapJSONDecodeHook() mapstructure.DecodeHookFunc {
+	addonMapType := reflect.TypeOf(map[string]AddonConfig{})
+	return func(from reflect.Type, to reflect.Type, data interface{}) (interface{}, error) {
+		if from.Kind() != reflect.String || to != addonMapType {
+			return data, nil
+		}
+		if data == "" {
+			return map[string]AddonConfig{}, nil
+		}
+		var addons map[string]AddonConfig
+		if err := json.Unmarshal([]byte(data.(string)), &addons); err != nil {
+			return nil, fmt.Errorf("parse addons JSON: %w", err)
+		}
+		return addons, nil
 	}
 }
 
@@ -1242,6 +1348,7 @@ func bindEnvVars(v *viper.Viper) {
 	// Note: BindEnv errors are generally not critical and can be ignored
 	// as they typically occur only when the key is already bound
 	_ = v.BindEnv("binary_path", "CCPLANT_BINARY_PATH")
+	_ = v.BindEnv("addons")
 
 	// Auth configuration
 	_ = v.BindEnv("auth.admin_key")

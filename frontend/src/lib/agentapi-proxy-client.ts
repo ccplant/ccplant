@@ -79,6 +79,7 @@ import { AdminSessionRunner, ClusterSessionManager, LogicalSessionPool, SessionP
 import { GitHubConnection, GitHubConnectionInput, GitHubIdentitiesResponse } from '../types/github-connection';
 import { GoogleConnection, GoogleConnectionInput, GoogleIdentitiesResponse } from '../types/google-connection';
 import { handleAuthenticationRequired, isAuthenticationRequiredError } from './auth-error-handler';
+import { AddonCatalogResponse } from '../types/addon';
 
 // React trees can mount multiple consumers of the same read endpoint at once
 // (for example the conversation list and its tag sidebar). Share only the
@@ -1317,6 +1318,10 @@ export class AgentAPIProxyClient {
     return this.makeRequest('/workspaces');
   }
 
+  async getAddonCatalog(): Promise<AddonCatalogResponse> {
+    return this.makeRequest('/addon-catalog');
+  }
+
   async getWorkspace(workspaceId: string): Promise<Workspace> {
     return this.makeRequest(`/workspaces/${encodeURIComponent(workspaceId)}`);
   }
@@ -1934,6 +1939,7 @@ export class AgentAPIProxyClient {
     if (params?.limit) searchParams.set('limit', params.limit.toString());
     if (params?.scope) searchParams.set('scope', params.scope);
     if (params?.team_id) searchParams.set('team_id', params.team_id);
+    Object.entries(params?.labels || {}).forEach(([key, value]) => searchParams.append('label', `${key}=${value}`));
 
     const endpoint = `/schedules${searchParams.toString() ? `?${searchParams.toString()}` : ''}`;
     const result = await this.makeRequest<ScheduleListResponse>(endpoint);
@@ -2448,6 +2454,7 @@ export class AgentAPIProxyClient {
     if (params?.limit) searchParams.set('limit', params.limit.toString());
     if (params?.scope) searchParams.set('scope', params.scope);
     if (params?.team_id) searchParams.set('team_id', params.team_id);
+    Object.entries(params?.labels || {}).forEach(([key, value]) => searchParams.append('label', `${key}=${value}`));
 
     const endpoint = `/webhooks${searchParams.toString() ? `?${searchParams.toString()}` : ''}`;
     const result = await this.makeRequest<WebhookListResponse>(endpoint);
