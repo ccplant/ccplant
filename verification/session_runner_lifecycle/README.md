@@ -3,7 +3,7 @@
 This model verifies the durable runner lifecycle used to arbitrate allocation
 claims and retirement. It explores every ordering for one runner and two
 allocations across claim, acknowledge, runtime start, pre-start recovery,
-retirement, and delayed registration.
+recovered-runner fencing, retirement, and delayed registration.
 
 Run from the repository root:
 
@@ -26,5 +26,6 @@ reversed by delayed registration, and runner/allocation ownership states agree.
 This is a bounded safety check. It does not prove progress during permanent
 storage failures, behavior after the draining tombstone retention period,
 Kubernetes Pod deletion, heartbeat delivery, or an unbounded number of
-allocations. A missing runner remains fenced in `claiming` when its allocation
-is requeued; the model does not make that runner reusable.
+allocations. Requeue first removes the runner's allocation ownership. The
+recovery-specific fence may then move the unowned runner from `claiming` or
+`running` to the durable `draining` tombstone; it can never become reusable.

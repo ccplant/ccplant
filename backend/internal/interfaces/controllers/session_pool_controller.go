@@ -1692,26 +1692,7 @@ func (c *SessionPoolController) reconcileMissingManagerRunnersInner(ctx context.
 	for _, id := range localRunnerIDs {
 		local[id] = true
 	}
-	allocated := make(map[string]bool, len(allocations))
-	for _, allocation := range allocations {
-		if allocation.RunnerID != "" {
-			allocated[allocation.RunnerID] = true
-		}
-	}
-	remainingRunners := make([]*core.Runner, 0, len(runners))
-	for _, runner := range runners {
-		if runner.ManagerID != managerID || runner.Status != core.RunnerDraining || local[runner.ID] || allocated[runner.ID] {
-			remainingRunners = append(remainingRunners, runner)
-			continue
-		}
-		if c.now().Sub(runner.UpdatedAt) < sessionRunnerDrainingRetention {
-			remainingRunners = append(remainingRunners, runner)
-			continue
-		}
-		if err := c.store.DeleteRunner(ctx, runner.ID); err != nil && !errors.Is(err, core.ErrNotFound) {
-			return nil, nil, err
-		}
-	}
+	fencedRunners := make(map[string]bool)
 	remainingAllocations := make([]*core.Allocation, 0, len(allocations))
 	for _, allocation := range allocations {
 		remainingAllocations = append(remainingAllocations, allocation)
@@ -1767,10 +1748,56 @@ func (c *SessionPoolController) reconcileMissingManagerRunnersInner(ctx context.
 			return nil, nil, e
 		}
 		remainingAllocations = remainingAllocations[:len(remainingAllocations)-1]
+		if e = c.store.FenceRecoveredRunner(ctx, managerID, allocation.RunnerID); e != nil {
+			if !errors.Is(e, core.ErrNotFound) {
+				return nil, nil, e
+			}
+		} else {
+			fencedRunners[allocation.RunnerID] = true
+		}
 		if c.notifier != nil {
 			if e = c.notifier.Notify(ctx, retried.Pool); e != nil {
 				return nil, nil, e
 			}
+		}
+	}
+
+	allocated := make(map[string]bool, len(remainingAllocations))
+	for _, allocation := range remainingAllocations {
+		if allocation.RunnerID != "" {
+			allocated[allocation.RunnerID] = true
+		}
+	}
+	remainingRunners := make([]*core.Runner, 0, len(runners))
+	for _, runner := range runners {
+		if runner.ManagerID != managerID || local[runner.ID] || allocated[runner.ID] {
+			remainingRunners = append(remainingRunners, runner)
+			continue
+		}
+		if fencedRunners[runner.ID] {
+			copy := *runner
+			copy.Status = core.RunnerDraining
+			copy.UpdatedAt = c.now()
+			runner = &copy
+		} else if (runner.Status == core.RunnerClaiming || runner.Status == core.RunnerRunning) && c.now().Sub(runner.UpdatedAt) >= sessionRunnerDrainingRetention {
+			if err := c.store.FenceRecoveredRunner(ctx, managerID, runner.ID); err != nil {
+				if errors.Is(err, core.ErrConflict) || errors.Is(err, core.ErrNotFound) {
+					remainingRunners = append(remainingRunners, runner)
+					continue
+				}
+				return nil, nil, err
+			}
+			copy := *runner
+			copy.Status = core.RunnerDraining
+			copy.UpdatedAt = c.now()
+			runner = &copy
+		}
+		if runner.Status != core.RunnerDraining || c.now().Sub(runner.UpdatedAt) < sessionRunnerDrainingRetention {
+			remainingRunners = append(remainingRunners, runner)
+			continue
+		}
+		if err := c.store.DeleteRunner(ctx, runner.ID); err != nil && !errors.Is(err, core.ErrNotFound) {
+			return nil, nil, err
 		}
 	}
 

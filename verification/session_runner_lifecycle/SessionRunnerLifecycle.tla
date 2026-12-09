@@ -47,13 +47,20 @@ RuntimeStarted(a) ==
     /\ UNCHANGED <<runnerState, allocationOwner, retired>>
 
 RequeueBeforeStart(a) ==
-    /\ runnerState = "claiming"
     /\ allocationOwner[a]
     /\ allocationState[a] \in {"leased", "claimed"}
+    /\ runnerState = IF allocationState[a] = "leased" THEN "claiming" ELSE "running"
     /\ allocationState' = [allocationState EXCEPT ![a] = "pending"]
     /\ allocationOwner' = [allocationOwner EXCEPT ![a] = FALSE]
-    \* The missing runner stays fenced in claiming; only the allocation is reusable.
+    \* Requeue and runner fencing are separate durable writes.
     /\ UNCHANGED <<runnerState, retired>>
+
+FenceRecoveredRunner ==
+    /\ runnerState \in {"claiming", "running"}
+    /\ \A a \in Allocations: ~allocationOwner[a]
+    /\ runnerState' = "draining"
+    /\ retired' = TRUE
+    /\ UNCHANGED <<allocationState, allocationOwner>>
 
 Retire ==
     /\ runnerState = "idle"
@@ -71,6 +78,7 @@ Next ==
     \/ \E a \in Allocations: Acknowledge(a)
     \/ \E a \in Allocations: RuntimeStarted(a)
     \/ \E a \in Allocations: RequeueBeforeStart(a)
+    \/ FenceRecoveredRunner
     \/ Retire
     \/ DelayedRegister
 

@@ -120,6 +120,17 @@ scenarios:
       live_session: true
       pool: ""
       agent_type: codex-acp
+  - id: api.session.missing-runner-recovery
+    category: session
+    description: inventory から消えた未開始 runner の allocation を再キューし旧 runner を draining tombstone へ回収する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestMissingRunnerRecovery
+    timeout: 5m
+    capabilities: [external-session-manager, session-runner-admin-inventory]
+    parameters:
+      live_session: true
+      manager_id: ""
   - id: api.session.dind-resources
     category: session
     description: Session Manager の DinD resource 設定が実 session の docker-dind container に反映される
