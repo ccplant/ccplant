@@ -56,6 +56,8 @@ APIシナリオは`scenarios/api/*_test.go`、画面シナリオは`scenarios/fr
 
 ## 任意環境を検証する
 
+`api.integration.preview-lifecycle-workflow` は、PRコードやsecretへアクセスしない `pull_request` workflowを通知専用にし、default branchの `workflow_run` handlerだけが現在のPR状態を再取得してdeploy/destroyを決める境界を検証します。CIの成功・stale SHA・preview labelの有無・close・forkを網羅し、イベントの順序が前後しても現在状態へ収束することを確認します。対象APIのリソースは変更しません。
+
 ### API機能シナリオ
 
 APIシナリオは、認証済みユーザー・未認証拒否、セッション検索と作成dry-run、設定マネージャー一覧、プロファイル／スケジュール／Webhook／SlackBot一覧、プロファイル／スケジュール／WebhookのCRUD、不正プロファイル／cron式の拒否、healthを検証します。`api.integration.slackbot-state-machine`は専用SlackBotをpausedで作成し、event side effectがないこと、resume後のDM `help` がmentionなしで認識され、表示されないephemeralではなく通常メッセージで返信されること、`channel_type` が欠落したD-prefixのDMでも `link` が未登録チャンネル警告へフォールスルーしないこと、未登録DMには設定警告を返信しないこと、チャンネルのmentionなし `help` はproduction ingressで拒否されること、default接続がbot自身のmessageへ警告返信して再帰しないこと、app_mentionだけをadmitすること、再pauseとdelete後に復活しないことを検証して、作成した設定を自身で削除します。

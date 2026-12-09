@@ -2,10 +2,8 @@ name: PR preview lifecycle
 
 on:
   workflow_run:
-    workflows: [CI]
+    workflows: [CI, PR preview lifecycle signal]
     types: [completed]
-  pull_request_target:
-    types: [labeled, unlabeled, closed]
 
 permissions:
   actions: read
@@ -17,7 +15,6 @@ concurrency:
   group: >-
     preview-source-${{
       github.event.workflow_run.pull_requests[0].number ||
-      github.event.pull_request.number ||
       github.run_id
     }}
   cancel-in-progress: true
@@ -30,65 +27,21 @@ jobs:
       pr_number: ${{ steps.preview.outputs.pr_number }}
       source_sha: ${{ steps.preview.outputs.source_sha }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
       - id: preview
         name: Resolve trusted lifecycle request
         env:
           GH_TOKEN: ${{ github.token }}
-          EVENT_NAME: ${{ github.event_name }}
+          WORKFLOW_NAME: ${{ github.event.workflow_run.name }}
           WORKFLOW_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
           WORKFLOW_EVENT: ${{ github.event.workflow_run.event }}
           WORKFLOW_PR_NUMBER: ${{ github.event.workflow_run.pull_requests[0].number }}
           WORKFLOW_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
-          PR_ACTION: ${{ github.event.action }}
-          PR_LABEL: ${{ github.event.label.name }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          PR_HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
-        run: |
-          set -euo pipefail
-          action=
-          pr_number=
-          source_sha=
-
-          if [[ "$EVENT_NAME" == workflow_run ]]; then
-            if [[ "$WORKFLOW_CONCLUSION" != success || "$WORKFLOW_EVENT" != pull_request || -z "$WORKFLOW_PR_NUMBER" ]]; then
-              echo 'CI run is not a successful pull request run; nothing to do.'
-            else
-              pr_number=$WORKFLOW_PR_NUMBER
-              source_sha=$WORKFLOW_HEAD_SHA
-              pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$pr_number")
-              current_sha=$(jq -r .head.sha <<<"$pr")
-              if [[ "$(jq -r .state <<<"$pr")" != open || "$current_sha" != "$source_sha" ]]; then
-                echo 'CI result is stale or the pull request is closed; skipping preview deployment.'
-              elif ! jq -e 'any(.labels[]; .name == "preview")' >/dev/null <<<"$pr"; then
-                echo 'The pull request does not request a preview environment.'
-              elif [[ "$(jq -r .head.repo.full_name <<<"$pr")" == "$GITHUB_REPOSITORY" ]]; then
-                action=deploy
-              else
-                echo 'Fork pull requests do not receive preview environments.'
-              fi
-            fi
-          elif [[ "$PR_HEAD_REPOSITORY" != "$GITHUB_REPOSITORY" ]]; then
-            echo 'Fork pull requests do not receive preview environments.'
-          elif [[ "$PR_ACTION" == closed || ( "$PR_ACTION" == unlabeled && "$PR_LABEL" == preview ) ]]; then
-            action=destroy
-            pr_number=$PR_NUMBER
-          elif [[ "$PR_ACTION" == labeled && "$PR_LABEL" == preview ]]; then
-            pr_number=$PR_NUMBER
-            source_sha=$PR_HEAD_SHA
-            successful_ci_runs=$(gh api \
-              "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=pull_request&status=success&head_sha=$source_sha&per_page=1" \
-              --jq '.total_count')
-            if [[ "$successful_ci_runs" -gt 0 ]]; then
-              action=deploy
-            else
-              echo 'The preview was requested before CI succeeded; the successful CI run will deploy it.'
-            fi
-          fi
-
-          echo "action=$action" >> "$GITHUB_OUTPUT"
-          echo "pr_number=$pr_number" >> "$GITHUB_OUTPUT"
-          echo "source_sha=$source_sha" >> "$GITHUB_OUTPUT"
+        run: .github/scripts/resolve-preview-lifecycle.sh
 
   build-preview-image:
     needs: prepare

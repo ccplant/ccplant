@@ -11,6 +11,13 @@ categories:
     description: 外部連携
 
 scenarios:
+  - id: api.integration.preview-lifecycle-workflow
+    category: integration
+    description: PR previewのCI・label・unlabel・close通知が信頼済みworkflowでdeployまたはdestroyへ収束する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestPreviewLifecycleWorkflow
+    timeout: 30s
   - id: api.session.dry-run
     category: session
     description: セッション作成を実行せずにプレビューできる
