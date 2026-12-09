@@ -1,0 +1,21 @@
+name: PR preview lifecycle signal
+
+run-name: PR #${{ github.event.pull_request.number }} lifecycle signal
+
+on:
+  pull_request:
+    types: [labeled, unlabeled, closed]
+
+# This workflow only wakes the trusted workflow_run handler. It deliberately
+# has no repository permissions, secrets, or checkout of pull request code.
+permissions: {}
+
+jobs:
+  signal:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Signal lifecycle reconciliation
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          echo "Reconcile preview lifecycle for PR #${PR_NUMBER}."
