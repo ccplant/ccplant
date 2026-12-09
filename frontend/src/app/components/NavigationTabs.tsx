@@ -88,6 +88,15 @@ const allTabs: Tab[] = [
     ),
   },
   {
+    label: 'Addons',
+    href: '/addons',
+    icon: (
+      <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 7h6v6H4zM14 7h6v6h-6zM9 15h6v5H9z" />
+      </svg>
+    ),
+  },
+  {
     label: 'Usage',
     href: '/usage',
     icon: (

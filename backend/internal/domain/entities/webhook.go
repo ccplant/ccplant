@@ -62,6 +62,7 @@ type Webhook struct {
 	userID string
 	scope  ResourceScope
 	teamID string
+	labels map[string]string
 	// userTeams holds the GitHub team slugs of the webhook creator, captured at
 	// create/update time.  Used to inject team-level settings (Bedrock, MCP, etc.)
 	// when the webhook fires, because there is no live auth context at trigger time.
@@ -134,6 +135,24 @@ func (w *Webhook) TeamID() string { return w.teamID }
 // SetTeamID sets the team ID
 func (w *Webhook) SetTeamID(teamID string) {
 	w.teamID = teamID
+	w.updatedAt = time.Now()
+}
+
+// Labels returns a defensive copy of grouping metadata.
+func (w *Webhook) Labels() map[string]string {
+	result := make(map[string]string, len(w.labels))
+	for key, value := range w.labels {
+		result[key] = value
+	}
+	return result
+}
+
+// SetLabels replaces grouping metadata. Authorization must not depend on it.
+func (w *Webhook) SetLabels(labels map[string]string) {
+	w.labels = make(map[string]string, len(labels))
+	for key, value := range labels {
+		w.labels[key] = value
+	}
 	w.updatedAt = time.Now()
 }
 

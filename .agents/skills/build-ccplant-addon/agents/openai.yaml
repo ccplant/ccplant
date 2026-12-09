@@ -1,0 +1,4 @@
+interface:
+  display_name: "Build ccplant addon"
+  short_description: "Build an isolated ccplant addon safely"
+  default_prompt: "Use $build-ccplant-addon to build a secure frontend-only ccplant addon."

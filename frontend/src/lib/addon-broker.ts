@@ -1,0 +1,286 @@
+import type { Workspace } from '@/types/agentapi'
+import type { AddonCatalogEntry, AddonRequestMessage } from '@/types/addon'
+import type { CreateScheduleRequest, Schedule, ScheduleListResponse } from '@/types/schedule'
+import type { CreateWebhookRequest, Webhook, WebhookListResponse } from '@/types/webhook'
+
+const ADDON_LABEL = 'ccplant.io/addon'
+const INSTANCE_LABEL = 'ccplant.io/addon-instance'
+const COMPONENT_LABEL = 'ccplant.io/addon-component'
+const COMPONENT_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
+const REQUEST_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/
+const ADDON_NAME_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
+const ACTION_PATTERN = /^[a-z]+(?:\.[a-z]+)*$/
+const MAX_MESSAGE_BYTES = 128 * 1024
+
+type AddonAPI = {
+  getSchedules(params?: { scope?: 'user' | 'team'; team_id?: string; labels?: Record<string, string> }): Promise<ScheduleListResponse>
+  getSchedule(id: string): Promise<Schedule>
+  createSchedule(input: CreateScheduleRequest): Promise<Schedule>
+  deleteSchedule(id: string): Promise<void>
+  getWebhooks(params?: { scope?: 'user' | 'team'; team_id?: string; labels?: Record<string, string> }): Promise<WebhookListResponse>
+  getWebhook(id: string): Promise<Webhook>
+  createWebhook(input: CreateWebhookRequest): Promise<Webhook>
+  deleteWebhook(id: string): Promise<void>
+  listWorkspaces(): Promise<{ workspaces: Workspace[] }>
+}
+
+export type AddonBrokerOptions = {
+  addon: AddonCatalogEntry
+  api: AddonAPI
+  confirm: (message: string) => boolean | Promise<boolean>
+  onGeneratedSecret?: (resource: { type: 'webhook'; id: string; name: string; secret: string }) => void
+  now?: () => number
+}
+
+export class AddonBrokerError extends Error {
+  constructor(public readonly code: string, message: string) {
+    super(message)
+  }
+}
+
+function object(value: unknown): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new AddonBrokerError('invalid_payload', 'payload must be an object')
+  return value as Record<string, unknown>
+}
+
+function string(value: unknown, field: string, max = 256): string {
+  if (typeof value !== 'string' || value.length === 0 || value.length > max) throw new AddonBrokerError('invalid_payload', `${field} is invalid`)
+  return value
+}
+
+function optionalString(value: unknown, field: string, max = 2048): string | undefined {
+  if (value === undefined) return undefined
+  return string(value, field, max)
+}
+
+function stringArray(value: unknown, field: string): string[] | undefined {
+  if (value === undefined) return undefined
+  if (!Array.isArray(value) || value.length > 100) throw new AddonBrokerError('invalid_payload', `${field} is invalid`)
+  return value.map((item) => string(item, field, 512))
+}
+
+function scopePayload(payload: Record<string, unknown>): { scope?: 'user' | 'team'; team_id?: string } {
+  const scope = payload.scope
+  if (scope !== undefined && scope !== 'user' && scope !== 'team') throw new AddonBrokerError('invalid_payload', 'scope is invalid')
+  const teamID = optionalString(payload.team_id, 'team_id')
+  if (scope === 'team' && !teamID) throw new AddonBrokerError('invalid_payload', 'team_id is required for team scope')
+  return { scope, team_id: teamID }
+}
+
+function safeLabels(input: unknown): Record<string, string> {
+  if (input === undefined) return {}
+  const source = object(input)
+  if (Object.keys(source).length > 24) throw new AddonBrokerError('invalid_payload', 'too many labels')
+  const result: Record<string, string> = {}
+  for (const [key, value] of Object.entries(source)) {
+    if (key.startsWith('ccplant.io/')) continue
+    if (!/^[A-Za-z0-9][A-Za-z0-9._/-]{0,126}[A-Za-z0-9]$|^[A-Za-z0-9]$/.test(key) || typeof value !== 'string' || value.length > 256 || /[\0\r\n]/.test(value)) {
+      throw new AddonBrokerError('invalid_payload', `label ${key} is invalid`)
+    }
+    result[key] = value
+  }
+  return result
+}
+
+function safeSessionConfig(input: unknown): CreateScheduleRequest['session_config'] {
+  if (input === undefined) return undefined
+  const source = object(input)
+  if ('environment' in source || 'github_token' in source) throw new AddonBrokerError('secret_forbidden', 'addon messages cannot contain secrets')
+  const params = source.params === undefined ? undefined : object(source.params)
+  if (params && ('github_token' in params || 'docker' in params)) throw new AddonBrokerError('secret_forbidden', 'addon messages cannot contain credentials')
+  return {
+    tags: safeLabels(source.tags),
+    params: params ? {
+      message: optionalString(params.message, 'params.message', 32_768),
+      model: optionalString(params.model, 'params.model'),
+      oneshot: typeof params.oneshot === 'boolean' ? params.oneshot : undefined,
+    } : undefined,
+    reuse_session: typeof source.reuse_session === 'boolean' ? source.reuse_session : undefined,
+    reuse_message: optionalString(source.reuse_message, 'reuse_message', 32_768),
+    session_profile_id: optionalString(source.session_profile_id, 'session_profile_id'),
+  }
+}
+
+function sanitizeSchedule(schedule: Schedule) {
+  return {
+    id: schedule.id, name: schedule.name, status: schedule.status, scheduled_at: schedule.scheduled_at,
+    cron_expr: schedule.cron_expr, timezone: schedule.timezone, next_execution_at: schedule.next_execution_at,
+    scope: schedule.scope, team_id: schedule.team_id, labels: schedule.labels, created_at: schedule.created_at, updated_at: schedule.updated_at,
+  }
+}
+
+function sanitizeWebhook(webhook: Webhook) {
+  return {
+    id: webhook.id, name: webhook.name, status: webhook.status, type: webhook.type,
+    webhook_url: webhook.webhook_url, has_secret: webhook.has_secret, scope: webhook.scope,
+    team_id: webhook.team_id, labels: webhook.labels, created_at: webhook.created_at, updated_at: webhook.updated_at,
+  }
+}
+
+function sanitizeWorkspace(workspace: Workspace) {
+  return {
+    id: workspace.id, name: workspace.name, description: workspace.description, scope: workspace.scope,
+    team_id: workspace.team_id, status: workspace.status, tags: workspace.tags, created_at: workspace.created_at,
+  }
+}
+
+export function isAddonRequestMessage(value: unknown): value is AddonRequestMessage {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const message = value as Record<string, unknown>
+  const shapeIsValid = message.version === 1
+    && typeof message.addon === 'string' && ADDON_NAME_PATTERN.test(message.addon)
+    && typeof message.action === 'string' && message.action.length <= 128 && ACTION_PATTERN.test(message.action)
+    && typeof message.request_id === 'string'
+    && REQUEST_ID_PATTERN.test(message.request_id)
+  if (!shapeIsValid) return false
+  try {
+    return JSON.stringify(value).length <= MAX_MESSAGE_BYTES
+  } catch {
+    return false
+  }
+}
+
+export class AddonCapabilityBroker {
+  private readonly instanceIDs = new Set<string>()
+  private readonly timestamps: number[] = []
+  private readonly capabilities: Set<string>
+  private readonly now: () => number
+
+  constructor(private readonly options: AddonBrokerOptions) {
+    this.capabilities = new Set(options.addon.capabilities)
+    this.now = options.now || Date.now
+  }
+
+  private allow(capability: string) {
+    if (!this.capabilities.has(capability)) throw new AddonBrokerError('capability_denied', `${capability} is not granted`)
+  }
+
+  private rateLimit() {
+    const threshold = this.now() - 60_000
+    while (this.timestamps.length && this.timestamps[0] < threshold) this.timestamps.shift()
+    if (this.timestamps.length >= 60) throw new AddonBrokerError('rate_limited', 'addon request rate exceeded')
+    this.timestamps.push(this.now())
+  }
+
+  private composition(payload: Record<string, unknown>) {
+    const instanceID = string(payload.instance_id, 'instance_id', 64)
+    if (!this.instanceIDs.has(instanceID)) throw new AddonBrokerError('invalid_instance', 'instance_id was not issued by this broker')
+    const component = string(payload.component, 'component', 64)
+    if (!COMPONENT_PATTERN.test(component)) throw new AddonBrokerError('invalid_payload', 'component is invalid')
+    return { instanceID, component }
+  }
+
+  async request(message: AddonRequestMessage): Promise<unknown> {
+    if (message.addon !== this.options.addon.name) throw new AddonBrokerError('addon_mismatch', 'addon identity does not match this shell')
+    this.rateLimit()
+    if (message.action === 'instance.start') {
+      const instanceID = crypto.randomUUID()
+      if (this.instanceIDs.size >= 128) {
+        const oldest = this.instanceIDs.values().next().value
+        if (oldest) this.instanceIDs.delete(oldest)
+      }
+      this.instanceIDs.add(instanceID)
+      return { instance_id: instanceID }
+    }
+
+    const payload = object(message.payload)
+    const labels = { [ADDON_LABEL]: this.options.addon.name }
+    switch (message.action) {
+      case 'schedules.list': {
+        this.allow('schedules.read')
+        const result = await this.options.api.getSchedules({ ...scopePayload(payload), labels })
+        return { schedules: result.schedules.map(sanitizeSchedule) }
+      }
+      case 'schedules.create': {
+        this.allow('schedules.create')
+        const { instanceID, component } = this.composition(payload)
+        const resource = object(payload.resource)
+        const scope = scopePayload(resource)
+        const input: CreateScheduleRequest = {
+          name: string(resource.name, 'name'), scheduled_at: optionalString(resource.scheduled_at, 'scheduled_at'),
+          cron_expr: optionalString(resource.cron_expr, 'cron_expr'), timezone: optionalString(resource.timezone, 'timezone'),
+          session_config: safeSessionConfig(resource.session_config), ...scope,
+          labels: { ...safeLabels(resource.labels), ...labels, [INSTANCE_LABEL]: instanceID, [COMPONENT_LABEL]: component },
+        }
+        if (!input.scheduled_at && !input.cron_expr) throw new AddonBrokerError('invalid_payload', 'scheduled_at or cron_expr is required')
+        return sanitizeSchedule(await this.options.api.createSchedule(input))
+      }
+      case 'schedules.delete': {
+        this.allow('schedules.delete')
+        const id = string(payload.id, 'id')
+        const existing = await this.options.api.getSchedule(id)
+        if (existing.labels?.[ADDON_LABEL] !== this.options.addon.name) throw new AddonBrokerError('resource_boundary', 'resource is not owned by this addon')
+        if (!await this.options.confirm(`Delete schedule “${existing.name}”?`)) throw new AddonBrokerError('cancelled', 'deletion was cancelled')
+        await this.options.api.deleteSchedule(id)
+        return { id }
+      }
+      case 'webhooks.list': {
+        this.allow('webhooks.read')
+        const result = await this.options.api.getWebhooks({ ...scopePayload(payload), labels })
+        return { webhooks: result.webhooks.map(sanitizeWebhook) }
+      }
+      case 'webhooks.create': {
+        this.allow('webhooks.create')
+        const { instanceID, component } = this.composition(payload)
+        const resource = object(payload.resource)
+        if ('secret' in resource) throw new AddonBrokerError('secret_forbidden', 'addon messages cannot contain webhook secrets')
+        const scope = scopePayload(resource)
+        const triggerValues = resource.triggers
+        if (!Array.isArray(triggerValues) || triggerValues.length === 0 || triggerValues.length > 20) throw new AddonBrokerError('invalid_payload', 'triggers are required')
+        const triggers = triggerValues.map((value, index) => {
+          const trigger = object(value)
+          const conditions = object(trigger.conditions)
+          const github = conditions.github === undefined ? undefined : object(conditions.github)
+          return {
+            name: string(trigger.name, `triggers[${index}].name`), priority: typeof trigger.priority === 'number' ? trigger.priority : 0,
+            enabled: trigger.enabled !== false, stop_on_match: trigger.stop_on_match === true,
+            conditions: {
+              go_template: optionalString(conditions.go_template, 'go_template', 32_768),
+              github: github ? {
+                events: stringArray(github.events, 'events'), actions: stringArray(github.actions, 'actions'),
+                branches: stringArray(github.branches, 'branches'), repositories: stringArray(github.repositories, 'repositories'),
+                labels: stringArray(github.labels, 'labels'), paths: stringArray(github.paths, 'paths'),
+                base_branches: stringArray(github.base_branches, 'base_branches'),
+                draft: typeof github.draft === 'boolean' ? github.draft : undefined,
+                sender: stringArray(github.sender, 'sender'),
+              } : undefined,
+            },
+            session_config: safeSessionConfig(trigger.session_config),
+          }
+        })
+        const githubValue = resource.github === undefined ? undefined : object(resource.github)
+        const created = await this.options.api.createWebhook({
+          name: string(resource.name, 'name'), type: resource.type === 'custom' ? 'custom' : 'github', ...scope,
+          signature_header: optionalString(resource.signature_header, 'signature_header'),
+          signature_type: resource.signature_type === 'static' ? 'static' : resource.signature_type === 'hmac' ? 'hmac' : undefined,
+          signature_prefix: optionalString(resource.signature_prefix, 'signature_prefix'),
+          github: githubValue ? {
+            enterprise_url: optionalString(githubValue.enterprise_url, 'enterprise_url'),
+            allowed_events: stringArray(githubValue.allowed_events, 'allowed_events'),
+            allowed_repositories: stringArray(githubValue.allowed_repositories, 'allowed_repositories'),
+          } : undefined,
+          triggers, session_config: safeSessionConfig(resource.session_config),
+          labels: { ...safeLabels(resource.labels), ...labels, [INSTANCE_LABEL]: instanceID, [COMPONENT_LABEL]: component },
+        })
+        if (created.secret) this.options.onGeneratedSecret?.({ type: 'webhook', id: created.id, name: created.name, secret: created.secret })
+        return sanitizeWebhook(created)
+      }
+      case 'webhooks.delete': {
+        this.allow('webhooks.delete')
+        const id = string(payload.id, 'id')
+        const existing = await this.options.api.getWebhook(id)
+        if (existing.labels?.[ADDON_LABEL] !== this.options.addon.name) throw new AddonBrokerError('resource_boundary', 'resource is not owned by this addon')
+        if (!await this.options.confirm(`Delete webhook “${existing.name}”?`)) throw new AddonBrokerError('cancelled', 'deletion was cancelled')
+        await this.options.api.deleteWebhook(id)
+        return { id }
+      }
+      case 'workspaces.list': {
+        this.allow('workspaces.read')
+        const result = await this.options.api.listWorkspaces()
+        return { workspaces: result.workspaces.map(sanitizeWorkspace) }
+      }
+      default:
+        throw new AddonBrokerError('unknown_action', 'action is not supported')
+    }
+  }
+}

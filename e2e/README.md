@@ -2,6 +2,8 @@
 
 実backendを検証するGo APIシナリオと、実frontendを検証するPlaywrightシナリオを、共通のAPI・worker・操作画面で実行します。
 
+Addon は `api.integration.addon-security-boundary` でcatalog認証とresource labelの分離を、`frontend.integration.addon-trusted-shell` でiframe sandboxとcapability brokerの往復を検証します。
+
 ## ローカル起動
 
 ```bash

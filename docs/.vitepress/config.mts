@@ -39,6 +39,7 @@ export default defineConfig({
           { text: 'ローカルで起動・開発', link: '/guide/local-development' },
           { text: 'アーキテクチャ', link: '/guide/architecture' },
           { text: 'デプロイ', link: '/guide/deployment' },
+          { text: 'Addon開発', link: '/guide/addons' },
           { text: 'Session Manager', link: '/guide/session-manager' }
         ]
       }

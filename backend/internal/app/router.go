@@ -11,6 +11,7 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/repositories"
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/services"
 	"github.com/takutakahashi/agentapi-proxy/internal/interfaces/controllers"
+	addonmodule "github.com/takutakahashi/agentapi-proxy/internal/modules/addon"
 	"github.com/takutakahashi/agentapi-proxy/internal/modules/sessionttl"
 	"github.com/takutakahashi/agentapi-proxy/internal/modules/slackbot"
 	apitokenuc "github.com/takutakahashi/agentapi-proxy/internal/usecases/api_token"
@@ -32,6 +33,7 @@ type Router struct {
 
 // HandlerRegistry contains all handlers
 type HandlerRegistry struct {
+	addonCatalog                   *addonmodule.Catalog
 	notificationHandlers           *controllers.NotificationHandlers
 	healthController               *controllers.HealthController
 	sessionController              *controllers.SessionController
@@ -410,6 +412,7 @@ func NewRouter(e *echo.Echo, server *Server) *Router {
 		echo:   e,
 		server: server,
 		handlers: &HandlerRegistry{
+			addonCatalog:                   addonmodule.NewCatalog(server.GetConfig().Addons),
 			notificationHandlers:           controllers.NewNotificationHandlers(server.notificationSvc, server.sessionManager, server.sessionRouteRepo),
 			healthController:               controllers.NewHealthController(),
 			sessionController:              sessionController,
@@ -487,6 +490,8 @@ func (r *Router) RegisterRoutes() error {
 func (r *Router) registerCoreRoutes() error {
 	// Health check endpoint
 	r.echo.GET("/health", r.handlers.healthController.HealthCheck)
+	r.echo.GET("/addon-catalog", r.handlers.addonCatalog.List,
+		auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
 
 	// Static file serving for /public/* (no authentication required)
 	// Embedded from spec/openapi.json - independent of working directory

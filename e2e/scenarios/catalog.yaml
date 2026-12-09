@@ -11,6 +11,20 @@ categories:
     description: 外部連携
 
 scenarios:
+  - id: api.integration.addon-security-boundary
+    category: integration
+    description: addon catalogの認証境界とSchedule・Webhookのラベル分離を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestAddonSecurityBoundary
+    timeout: 2m
+  - id: frontend.integration.addon-trusted-shell
+    category: integration
+    description: addon UIを分離iframeで読み込み、信頼済みshell経由でcapability brokerを利用できる
+    kind: playwright
+    file: addon-trusted-shell.spec.ts
+    tag: "@addon-trusted-shell"
+    timeout: 2m
   - id: api.integration.preview-lifecycle-workflow
     category: integration
     description: PR previewのCI・label・unlabel・close通知が信頼済みworkflowでdeployまたはdestroyへ収束する

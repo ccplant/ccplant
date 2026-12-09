@@ -148,6 +148,7 @@ spec:
             {{- end }}
           env:
             - {name: AGENTAPI_VERSION, value: {{ .Chart.AppVersion | quote }}}
+            - {name: AGENTAPI_ADDONS, value: {{ dig "addons" (dict) .Values.config | toJson | quote }}}
             - {name: AGENTAPI_SESSION_TTL_WORKER_SLACKBOT_SESSION_TTL, value: {{ $sessionTTLWorker.slackbotSessionTTL | quote }}}
             - name: HOME
               value: "/home/agentapi"
