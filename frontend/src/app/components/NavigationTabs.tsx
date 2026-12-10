@@ -3,6 +3,8 @@
 import { useState, useEffect, useRef } from 'react'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
+import { createCurrentDeploymentAgentAPIProxyClient } from '@/lib/agentapi-proxy-client'
+import type { AddonCatalogEntry } from '@/types/addon'
 
 interface Tab {
   label: string
@@ -14,7 +16,7 @@ interface NavigationTabsProps {
   className?: string
 }
 
-const allTabs: Tab[] = [
+const resourceTabs: Tab[] = [
   {
     label: 'Sessions',
     href: '/chats',
@@ -88,15 +90,6 @@ const allTabs: Tab[] = [
     ),
   },
   {
-    label: 'Addons',
-    href: '/addons',
-    icon: (
-      <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 7h6v6H4zM14 7h6v6h-6zM9 15h6v5H9z" />
-      </svg>
-    ),
-  },
-  {
     label: 'Usage',
     href: '/usage',
     icon: (
@@ -116,10 +109,30 @@ const allTabs: Tab[] = [
   },
 ]
 
+const addonIcon = (
+  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 7h6v6H4zM14 7h6v6h-6zM9 15h6v5H9z" />
+  </svg>
+)
+
 export default function NavigationTabs({ className = '' }: NavigationTabsProps) {
   const pathname = usePathname()
   const [isOpen, setIsOpen] = useState(false)
+  const [addons, setAddons] = useState<AddonCatalogEntry[]>([])
   const dropdownRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    let cancelled = false
+    createCurrentDeploymentAgentAPIProxyClient().getAddonCatalog()
+      .then((catalog) => {
+        if (!cancelled) setAddons(catalog.addons)
+      })
+      // Navigation remains usable when the optional addon catalog is unavailable.
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
@@ -131,7 +144,12 @@ export default function NavigationTabs({ className = '' }: NavigationTabsProps) 
     return () => document.removeEventListener('mousedown', handleClickOutside)
   }, [])
 
-  const tabs = allTabs
+  const addonTabs = addons.map((addon): Tab => ({
+    label: addon.display_name,
+    href: addon.entry_url,
+    icon: addonIcon,
+  }))
+  const tabs = [...resourceTabs, ...addonTabs]
 
   const isActive = (href: string) => {
     if (href === '/chats') {
@@ -140,7 +158,8 @@ export default function NavigationTabs({ className = '' }: NavigationTabsProps) 
     return pathname === href || pathname.startsWith(`${href}/`)
   }
 
-  const currentTab = tabs.find(tab => isActive(tab.href)) || tabs[0]
+  const currentTab = tabs.find(tab => isActive(tab.href))
+    || (pathname === '/addons' ? { label: 'Addons', href: '/addons', icon: addonIcon } : tabs[0])
 
   // Don't render if only one tab is visible
   if (tabs.length <= 1) {
@@ -169,7 +188,7 @@ export default function NavigationTabs({ className = '' }: NavigationTabsProps) 
 
       {isOpen && (
         <div className="absolute z-50 w-full mt-1 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-600 rounded-lg shadow-lg overflow-hidden">
-          {tabs.map((tab) => {
+          {resourceTabs.map((tab) => {
             const active = isActive(tab.href)
             return (
               <Link
@@ -194,6 +213,42 @@ export default function NavigationTabs({ className = '' }: NavigationTabsProps) 
               </Link>
             )
           })}
+          {addonTabs.length > 0 && (
+            <>
+              <div
+                role="separator"
+                aria-label="addons"
+                className="border-t border-gray-200 px-4 pb-1 pt-2 text-xs text-gray-400 dark:border-gray-600 dark:text-gray-500"
+              >
+                --- addons ---
+              </div>
+              {addonTabs.map((tab) => {
+                const active = isActive(tab.href)
+                return (
+                  <Link
+                    key={tab.href}
+                    href={tab.href}
+                    onClick={() => setIsOpen(false)}
+                    className={`
+                      flex items-center gap-2 px-4 py-2.5 text-sm transition-colors
+                      ${active
+                        ? 'bg-blue-50 dark:bg-blue-900/20 text-blue-600 dark:text-blue-400'
+                        : 'text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700'
+                      }
+                    `}
+                  >
+                    {tab.icon}
+                    <span>{tab.label}</span>
+                    {active && (
+                      <svg className="w-4 h-4 ml-auto" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
+                      </svg>
+                    )}
+                  </Link>
+                )
+              })}
+            </>
+          )}
         </div>
       )}
     </div>

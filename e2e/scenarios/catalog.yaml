@@ -25,6 +25,13 @@ scenarios:
     file: addon-trusted-shell.spec.ts
     tag: "@addon-trusted-shell"
     timeout: 2m
+  - id: frontend.integration.addon-resource-dropdown
+    category: integration
+    description: リソースドロップダウンでcatalogのaddonを専用グループに表示する
+    kind: playwright
+    file: addon-resource-dropdown.spec.ts
+    tag: "@addon-resource-dropdown"
+    timeout: 2m
   - id: api.integration.preview-lifecycle-workflow
     category: integration
     description: PR previewのCI・label・unlabel・close通知が信頼済みworkflowでdeployまたはdestroyへ収束する
