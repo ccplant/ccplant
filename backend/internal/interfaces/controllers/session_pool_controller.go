@@ -693,7 +693,9 @@ func (c *SessionPoolController) CreateLogicalPool(ctx echo.Context) error {
 	}
 	user := auth.GetUserFromContext(ctx)
 	if user != nil && !user.IsAdmin() {
-		return echo.NewHTTPError(http.StatusForbidden, "administrator access required")
+		if input.TeamID == "" || !user.IsMemberOfTeam(input.TeamID) {
+			return echo.NewHTTPError(http.StatusForbidden, "team membership required")
+		}
 	}
 	enabled := true
 	if input.Enabled != nil {

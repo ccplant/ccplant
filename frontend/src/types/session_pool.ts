@@ -1,6 +1,8 @@
 export interface ClusterSessionManager {
   id: string
   name: string
+  scope?: 'user' | 'team' | 'system'
+  owner_id?: string
   enabled: boolean
   draining?: boolean
   last_heartbeat_at?: string

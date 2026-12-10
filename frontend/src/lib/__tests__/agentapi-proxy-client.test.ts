@@ -136,6 +136,28 @@ describe('AgentAPIProxyClient Session Runner Pools', () => {
       expect.any(Object),
     );
   });
+
+  it('creates team-owned managers and pools with the selected team ID', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        manager: { id: 'manager-a', name: 'Team Manager', scope: 'team', owner_id: 'acme/platform', enabled: false },
+        registration_token: 'one-time-token', expires_at: '2026-12-10T12:00:00Z',
+      }), { status: 201, headers: { 'Content-Type': 'application/json' } }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ name: 'team-pool', enabled: true }), {
+        status: 201, headers: { 'Content-Type': 'application/json' },
+      }));
+    const client = new AgentAPIProxyClient({ baseURL: 'http://proxy.example.test' });
+
+    await client.createClusterSessionManager('Team Manager', 'team', 'acme/platform');
+    await client.createSessionPool({ name: 'team-pool', team_id: 'acme/platform' });
+
+    expect(JSON.parse(String((fetchMock.mock.calls[0][1] as RequestInit).body))).toEqual({
+      name: 'Team Manager', scope: 'team', team_id: 'acme/platform',
+    });
+    expect(JSON.parse(String((fetchMock.mock.calls[1][1] as RequestInit).body))).toEqual({
+      name: 'team-pool', team_id: 'acme/platform',
+    });
+  });
 });
 
 describe('AgentAPIProxyClient concurrent reads', () => {

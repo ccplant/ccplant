@@ -3611,8 +3611,8 @@ export class AgentAPIProxyClient {
     return result.session_managers ?? [];
   }
 
-  async createClusterSessionManager(name: string): Promise<{ manager: ClusterSessionManager; registration_token: string; expires_at: string }> {
-    return this.makeRequest('/session-managers/registration-tokens', { method: 'POST', body: JSON.stringify({ name, scope: 'system' }) });
+  async createClusterSessionManager(name: string, scope: 'user' | 'team' | 'system' = 'system', teamID?: string): Promise<{ manager: ClusterSessionManager; registration_token: string; expires_at: string }> {
+    return this.makeRequest('/session-managers/registration-tokens', { method: 'POST', body: JSON.stringify({ name, scope, ...(teamID ? { team_id: teamID } : {}) }) });
   }
 
   async deleteClusterSessionManager(managerID: string): Promise<void> {
@@ -3624,7 +3624,7 @@ export class AgentAPIProxyClient {
     return result.session_pools ?? [];
   }
 
-  async createSessionPool(input: Pick<LogicalSessionPool, 'name'> & Partial<Pick<LogicalSessionPool, 'labels'>>): Promise<LogicalSessionPool> {
+  async createSessionPool(input: Pick<LogicalSessionPool, 'name'> & Partial<Pick<LogicalSessionPool, 'labels'>> & { team_id?: string }): Promise<LogicalSessionPool> {
     return this.makeRequest('/session-pools', { method: 'POST', body: JSON.stringify(input) });
   }
 
