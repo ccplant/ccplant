@@ -40,6 +40,11 @@ func TestNetworkSandboxEnforcement(t *testing.T) {
 	if policy.ID == "" {
 		t.Fatal("sandbox policy response omitted id")
 	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		_ = c.Do(ctx, http.MethodDelete, "/sandbox-policies/"+url.PathEscape(policy.ID), nil, nil, http.StatusNoContent, http.StatusNotFound)
+	})
 
 	var profile struct {
 		ID string `json:"id"`
@@ -54,6 +59,11 @@ func TestNetworkSandboxEnforcement(t *testing.T) {
 	if profile.ID == "" {
 		t.Fatal("session profile response omitted id")
 	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		_ = c.Do(ctx, http.MethodDelete, "/session-profiles/"+url.PathEscape(profile.ID), nil, nil, http.StatusNoContent, http.StatusNotFound)
+	})
 
 	var created struct {
 		SessionID string `json:"session_id"`
@@ -69,10 +79,6 @@ func TestNetworkSandboxEnforcement(t *testing.T) {
 
 	t.Cleanup(func() {
 		deleteAndWaitForNoRunnerOwner(t, c, "/sessions/"+url.PathEscape(created.SessionID), created.SessionID, 2*time.Minute)
-		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-		defer cancel()
-		_ = c.Do(ctx, http.MethodDelete, "/session-profiles/"+url.PathEscape(profile.ID), nil, nil, http.StatusNoContent, http.StatusNotFound)
-		_ = c.Do(ctx, http.MethodDelete, "/sandbox-policies/"+url.PathEscape(policy.ID), nil, nil, http.StatusNoContent, http.StatusNotFound)
 	})
 
 	waitForSessionStatus(t, c, name, created.SessionID, 4*time.Minute, "active", "running", "stable")
