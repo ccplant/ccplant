@@ -92,6 +92,26 @@ mounts these settings into the manager and applies them to newly created session
 Pods; the top-level `nodeSelector`, `affinity`, and `tolerations` continue to
 configure the session-manager Pods themselves.
 
+Add sidecars to the Session Manager Pod with top-level `extraContainers`, and
+declare their volumes with `extraVolumes`. Both values accept native Kubernetes
+Container and Volume objects. For example, this mounts an existing ConfigMap in
+a sidecar:
+
+```yaml
+extraContainers:
+  - name: config-watcher
+    image: busybox:1.37
+    command: ["sh", "-c", "while true; do sleep 3600; done"]
+    volumeMounts:
+      - name: watcher-config
+        mountPath: /etc/watcher
+        readOnly: true
+extraVolumes:
+  - name: watcher-config
+    configMap:
+      name: watcher-config
+```
+
 Resource names and the leader-election Lease are derived from the Helm release
 name by default. This allows multiple session-manager releases to run in one
 namespace without sharing Kubernetes objects or electing a leader across managers.

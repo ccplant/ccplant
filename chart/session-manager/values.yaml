@@ -183,3 +183,9 @@ tolerations: []
 affinity: {}
 extraEnv: []
 extraEnvFrom: []
+# Additional sidecars for the Session Manager Pod. Each entry is rendered as a
+# Kubernetes Container and may mount entries declared in extraVolumes.
+extraContainers: []
+# Additional volumes for the Session Manager Pod, including ConfigMap, Secret,
+# PVC, CSI, projected, and ephemeral volume sources.
+extraVolumes: []

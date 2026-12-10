@@ -130,6 +130,8 @@ CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成�
 
 `api.session.s3-global-keyless-config` は preview の Session Manager Deployment と ServiceAccount を直接検査し、`s3` の共有 bucketを継承してWorkspaceだけが有効、session persistenceは無効、機能専用 bucketと静的AWS credentialがなく、ServiceAccount tokenと`eks.amazonaws.com/role-arn`が設定されていることを確認します。`E2E_SESSION_MANAGER_NAMESPACE`、`E2E_PARAM_S3_BUCKET`、`E2E_PARAM_S3_ROLE_ARN` が必要です。
 
+`api.session.manager-extra-containers` は preview の Session Manager Deployment と実Podを検査し、`extraContainers` で追加したsidecarがReadyであること、`extraVolumes` のConfigMap volumeをread-onlyでmountして実ファイルを読めることを確認します。`E2E_SESSION_MANAGER_NAMESPACE` と、期待する `E2E_PARAM_SIDECAR_NAME`、`E2E_PARAM_VOLUME_NAME`、`E2E_PARAM_CONFIGMAP_NAME`、`E2E_PARAM_MOUNT_PATH`、`E2E_PARAM_MOUNTED_FILE` が必要です。
+
 `api.session.provision-request-state-machine` は PR 専用 Kubernetes Session Manager に対し、実際の pull API で競合 claim、別所有者と旧 request ID の拒否、ready/error のセッション反映、重複報告の無変更、ready からの条件付き再キューを検証します。単一 replica への port-forward を `E2E_SESSION_MANAGER_API_URL` に、private API 用 Bearer token を `E2E_SESSION_MANAGER_API_TOKEN` に設定してください。`E2E_SESSION_MANAGER_NAMESPACE` と、同じ manager の provisioner master token を `E2E_SESSION_MANAGER_PROVISIONER_TOKEN` に環境変数で渡します。kubectl の現在の context には、その専用 namespace に限り Service の作成・削除と Secret の読み取りが必要です。シナリオは workload や agent を起動せず、一意な Service と allocation/request を作成して cleanup します。
 
 `api.session.secret-state-machine`はFly開発pool上に一時profileとセッションを作成し、ランダムなテスト値を登録して、`pending -> consumed -> authorized -> consumed`を実際のUnix socket経由で検証します。各認可の直後に2回目の取得が拒否されることも確認します。値そのものはログへ出力せず、課金されるチャットも送信しません。コマンドから実行する場合は実セッション起動を許可する`E2E_PARAM_LIVE_SESSION=true`を指定してください。`E2E_PARAM_POOL`の既定値は`fly-dev`、`E2E_PARAM_AGENT_TYPE`の既定値は`codex-acp`です。作成したセッションとprofileは成功・失敗にかかわらず削除を試みます。

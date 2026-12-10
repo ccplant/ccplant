@@ -5,6 +5,16 @@
   "properties": {
     "replicaCount": {"type": "integer", "minimum": 1},
     "resources": {"$ref": "#/$defs/resourceRequirements"},
+    "extraContainers": {
+      "type": "array",
+      "description": "Additional Kubernetes containers for the Session Manager Pod.",
+      "items": {"type": "object"}
+    },
+    "extraVolumes": {
+      "type": "array",
+      "description": "Additional Kubernetes volumes for the Session Manager Pod.",
+      "items": {"type": "object"}
+    },
     "metrics": {
       "type": "object",
       "required": ["enabled", "port"],
