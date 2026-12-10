@@ -938,7 +938,13 @@ func (s *Server) handleSandboxDomains(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resp, err := s.client().Get(s.controlURL() + "/domains") //nolint:noctx
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, s.controlURL()+"/domains", nil)
+	if err != nil {
+		http.Error(w, "invalid network filter request", http.StatusInternalServerError)
+		return
+	}
+	s.authorizeNetworkFilter(req)
+	resp, err := s.networkFilterClient().Do(req)
 	if err != nil {
 		http.Error(w, "network filter not available", http.StatusServiceUnavailable)
 		return
@@ -965,6 +971,7 @@ func (s *Server) handleSandboxPolicy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.Header.Set("Content-Type", "application/json")
+	s.authorizeNetworkFilter(req)
 	resp, err := s.networkFilterClient().Do(req)
 	if err != nil {
 		http.Error(w, "network filter not available", http.StatusServiceUnavailable)
@@ -997,6 +1004,12 @@ func (s *Server) controlURL() string {
 		return s.filterURL
 	}
 	return "http://127.0.0.1:3129"
+}
+
+func (s *Server) authorizeNetworkFilter(req *http.Request) {
+	if token := strings.TrimSpace(os.Getenv("PROVISIONER_TOKEN")); token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
 }
 
 // runStartupScript executes PROVISIONER_PRE_SCRIPT, when explicitly configured,

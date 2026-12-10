@@ -9,7 +9,7 @@ import (
 
 func TestNetworkFilterWaitsForProvisionerBeforeStopping(t *testing.T) {
 	manager := &KubernetesSessionManager{k8sConfig: &config.KubernetesSessionConfig{}}
-	_, sidecar, _ := manager.buildSandboxContainers(nil)
+	_, sidecar, _ := manager.buildSandboxContainers(nil, "test-control-token")
 	if sidecar.Lifecycle == nil || sidecar.Lifecycle.PreStop == nil || sidecar.Lifecycle.PreStop.Exec == nil {
 		t.Fatal("network-filter has no preStop exec hook")
 	}

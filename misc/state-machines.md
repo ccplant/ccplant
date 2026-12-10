@@ -28,6 +28,7 @@
 | SM-06 | Provision request | `pending`, `claimed`, `provisioning`, `ready`, `error` | P0 | 実装済み (`verification/provision_request`) |
 | SM-07 | Provisioner server | `pending`, `provisioning`, `ready`, `error` と内部 `phase` | P1 | 実装済み |
 | SM-08 | Native session | `starting/provisioning`, `running`, `terminating`, `stopped`, `error` | P1 | 実装済み (`verification/native_session`) |
+| NS-01 | Network sandbox enforcement | `sidecar-starting`, `policy-pending`, `policy-applied`, `untrusted-running`, `ready`, `error` | P0 | 実装済み (`verification/network_sandbox_lifecycle`) |
 | SM-09 | Schedule | `active`, `paused`, `completed` と pending execution | P1 | XSM-05 合成検証済み (`verification/scheduled_session_admission`) |
 | SM-10 | Codex/Antigravity 認証試行 | `starting`, `waiting_for_user`, `authorized`, `denied`, `failed`, `cancelled` | P1 | 実装済み（[形式検証](../verification/auth_attempt)、専用E2E） |
 | SM-11 | Session secret | `registered`, `authorized`, `consumed`, `expired/deleted` | P1 | 実装済み (`verification/session_secret`) |
@@ -542,3 +543,10 @@
 - enum に存在しても現行経路で生成されない状態がある。
 - 状態を文字列ではなく、レコードの存在、時刻、boolean、ラベルで表現する暗黙状態がある。
 - 形式モデルを作る際は、実装が意図する遷移と、実装が実際に許している遷移を分けて記録する。
+
+## NS-01 Network sandbox enforcement lifecycle
+
+- state: sidecar startup -> policy pending -> policy applied -> untrusted runtime -> ready; policy failure terminates before runtime startup.
+- implementation: `backend/pkg/provisioner/provision.go` and `backend/internal/infrastructure/services/kubernetes_session_manager.go`.
+- invariants: user-controlled processes and ready sessions require the current enforced policy; a policy lookup or application failure never becomes ready.
+- verification: `verification/network_sandbox_lifecycle/verify.sh` checks the valid TLA+ model, four realistic mutations, and focused Go regressions. Preview E2E is `api.session.network-sandbox-enforcement`.

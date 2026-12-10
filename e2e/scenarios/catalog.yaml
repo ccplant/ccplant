@@ -175,6 +175,18 @@ scenarios:
       dind_cpu_limit: ""
       dind_memory_request: ""
       dind_memory_limit: ""
+  - id: api.session.network-sandbox-enforcement
+    category: session
+    description: 実Podでallowlist、直接通信遮断、認証済みcontrol API、deferred passthrough廃止を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestNetworkSandboxEnforcement
+    timeout: 8m
+    capabilities: [external-session-manager, kubernetes-session-inspection]
+    parameters:
+      live_session: true
+      pool: ""
+      agent_type: pi
   - id: api.session.s3-global-keyless-config
     category: session
     description: Session Managerが共有S3を継承してWorkspaceだけを有効化し、静的credentialなしのIRSA構成を維持する

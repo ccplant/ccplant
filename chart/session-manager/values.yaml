@@ -126,7 +126,7 @@ session:
     # entity, and this release's authenticated session-manager endpoint while
     # denying all other cluster-internal egress.
     egressMode: ""
-  networkFilterImage: ghcr.io/takutakahashi/nfa:0.12.6
+  networkFilterImage: ghcr.io/takutakahashi/nfa@sha256:3164921b2e3523cbc869d076777b5f9e484a07c097b061b2172a12d3ff2b7aaf
   imagePullPolicy: IfNotPresent
   # Pod-local agent runtime port. The agent binds this on loopback only; it is
   # not exposed by the session Service.

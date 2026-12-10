@@ -130,6 +130,8 @@ CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成�
 
 `api.session.dind-resources` は Docker を有効にした実 session を preview 専用 pool へ作成し、実 Pod の `docker-dind` container にある CPU／memory requests／limits が Session Manager の設定値と一致することを確認します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_SESSION_MANAGER_NAMESPACE` と、期待値を指定する `E2E_PARAM_DIND_CPU_REQUEST`、`E2E_PARAM_DIND_CPU_LIMIT`、`E2E_PARAM_DIND_MEMORY_REQUEST`、`E2E_PARAM_DIND_MEMORY_LIMIT` が必要です。kubectl は `E2E_KUBECTL` で差し替えられ、作成した session は成功・失敗を問わず削除します。
 
+`api.session.network-sandbox-enforcement` は preview 専用 pool の実 Pod に allowlist policy を適用し、proxy 環境変数を無視した直接 HTTPS でも許可先だけ成功すること、禁止先が失敗すること、agent workload から nfa control API の参照・変更がともに `401` になることを検証します。Pod spec でも deferred passthrough と control credential/socket の露出がないことを確認します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_SESSION_MANAGER_NAMESPACE` が必要で、作成した session、profile、sandbox policy は成功・失敗時とも cleanup します。
+
 `api.session.s3-global-keyless-config` は preview の Session Manager Deployment と ServiceAccount を直接検査し、`s3` の共有 bucketを継承してWorkspaceだけが有効、session persistenceは無効、機能専用 bucketと静的AWS credentialがなく、ServiceAccount tokenと`eks.amazonaws.com/role-arn`が設定されていることを確認します。`E2E_SESSION_MANAGER_NAMESPACE`、`E2E_PARAM_S3_BUCKET`、`E2E_PARAM_S3_ROLE_ARN` が必要です。
 
 `api.session.manager-extra-containers` は preview の Session Manager Deployment と実Podを検査し、`extraContainers` で追加したsidecarがReadyであること、`extraVolumes` のConfigMap volumeをread-onlyでmountして実ファイルを読めることを確認します。`E2E_SESSION_MANAGER_NAMESPACE` と、期待する `E2E_PARAM_SIDECAR_NAME`、`E2E_PARAM_VOLUME_NAME`、`E2E_PARAM_CONFIGMAP_NAME`、`E2E_PARAM_MOUNT_PATH`、`E2E_PARAM_MOUNTED_FILE` が必要です。

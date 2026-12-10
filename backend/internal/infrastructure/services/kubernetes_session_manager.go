@@ -67,7 +67,6 @@ const provisionerPort = 9001
 const (
 	agentSocketPath       = "/tmp/ccplant/agent.sock"
 	provisionerSocketPath = "/tmp/ccplant/provisioner.sock"
-	nfaControlSocketPath  = "/run/nfa/control.sock"
 	nfaLogPath            = "/run/nfa/network-filter.log"
 )
 
@@ -4127,7 +4126,7 @@ func (m *KubernetesSessionManager) buildDeployment(ctx context.Context, session 
 	var sandboxSidecar *corev1.Container
 	var sandboxEnvVars []corev1.EnvVar
 	effectiveSandbox := m.resolveSandboxParams(ctx, req)
-	initContainers, sandboxSidecar, sandboxEnvVars = m.buildSandboxContainers(effectiveSandbox)
+	initContainers, sandboxSidecar, sandboxEnvVars = m.buildSandboxContainers(effectiveSandbox, deriveSessionControlToken(m.k8sConfig.ProvisionerToken, session.id))
 	if m.isPVCEnabled() {
 		// Persistent workspaces can outlive the runtime image and its user setup.
 		// Older sessions may therefore contain files owned by root (notably Git
@@ -4271,7 +4270,6 @@ func (m *KubernetesSessionManager) buildDeployment(ctx context.Context, session 
 	container.Env = append(container.Env,
 		corev1.EnvVar{Name: "AGENTAPI_LOCAL_SOCKET", Value: agentSocketPath},
 		corev1.EnvVar{Name: "PROVISIONER_LOCAL_SOCKET", Value: provisionerSocketPath},
-		corev1.EnvVar{Name: "NETWORK_FILTER_CONTROL_SOCKET", Value: nfaControlSocketPath},
 	)
 	var moliSidecar *corev1.Container
 	if m.k8sConfig.MoliEnabled {
@@ -4945,8 +4943,8 @@ func (m *KubernetesSessionManager) resolveSandboxParams(ctx context.Context, req
 	}
 	policy, err := m.sandboxPolicyRepo.GetByID(ctx, req.Sandbox.PolicyID)
 	if err != nil {
-		log.Printf("[K8S_SESSION] sandbox policy %s not found, ignoring: %v", req.Sandbox.PolicyID, err)
-		return effective
+		log.Printf("[K8S_SESSION] sandbox policy %s unavailable; enforcing deny-all: %v", req.Sandbox.PolicyID, err)
+		return &entities.SandboxParams{Enabled: true}
 	}
 	effective.AllowedDomains = append(policy.AllowedDomains(), effective.AllowedDomains...)
 	effective.DeniedDomains = append(policy.DeniedDomains(), effective.DeniedDomains...)
@@ -5040,7 +5038,7 @@ func postSandboxPolicy(ctx context.Context, client *http.Client, url string, bod
 // and restore) and sidecar (network-filter proxy) needed for session network sandboxing.
 // The sidecar runs as UID 0 (root) so that iptables rules can skip its traffic
 // via the "--uid-owner 0" match, preventing redirect loops.
-func (m *KubernetesSessionManager) buildSandboxContainers(sandbox *entities.SandboxParams) ([]corev1.Container, *corev1.Container, []corev1.EnvVar) {
+func (m *KubernetesSessionManager) buildSandboxContainers(sandbox *entities.SandboxParams, controlToken string) ([]corev1.Container, *corev1.Container, []corev1.EnvVar) {
 	var filterEnvVars []corev1.EnvVar
 	if sandbox != nil && len(sandbox.AllowedDomains) > 0 {
 		filterEnvVars = []corev1.EnvVar{
@@ -5115,10 +5113,10 @@ exec nfa setup-iptables --output /etc/iptables/rules.v4 --config /tmp/nfa-config
 		ImagePullPolicy: corev1.PullPolicy(m.k8sConfig.ImagePullPolicy),
 		Command:         []string{"/bin/sh", "-ec"},
 		Args: []string{fmt.Sprintf(
-			"exec nfa proxy --deferred-policy --listen-address 127.0.0.1:3128 --control-socket %s --control-socket-mode 438 2>%s",
-			nfaControlSocketPath, nfaLogPath,
+			"exec nfa proxy --listen-address 127.0.0.1:3128 2>%s",
+			nfaLogPath,
 		)},
-		Env: filterEnvVars,
+		Env: append(filterEnvVars, corev1.EnvVar{Name: "NETWORK_FILTER_CONTROL_TOKEN", Value: controlToken}),
 		SecurityContext: &corev1.SecurityContext{
 			RunAsUser:                &rootUID,
 			RunAsNonRoot:             &falseVal,
@@ -5228,7 +5226,7 @@ func buildNFAConfig(sandbox *entities.SandboxParams) string {
 	for _, domain := range domains {
 		fmt.Fprintf(&b, "    - %s\n", strconv.Quote(domain))
 	}
-	b.WriteString("deferredPolicy: true\n")
+	b.WriteString("deferredPolicy: false\n")
 	return b.String()
 }
 

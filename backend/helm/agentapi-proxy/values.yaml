@@ -591,7 +591,7 @@ sessionManager:
     # Source image for the ccplant binary injected into session Pods.
     # Empty follows the session-manager image.
     cliImage: ""
-    networkFilterImage: "ghcr.io/takutakahashi/nfa:0.12.6"
+    networkFilterImage: "ghcr.io/takutakahashi/nfa@sha256:3164921b2e3523cbc869d076777b5f9e484a07c097b061b2172a12d3ff2b7aaf"
     networkFilter:
       resources:
         requests: {cpu: "250m", memory: "256Mi"}
@@ -1233,7 +1233,7 @@ kubernetesSession:
   cliImage: ""
 
   # Container image for the network-filter sidecar and initContainer (sandbox feature)
-  networkFilterImage: "ghcr.io/takutakahashi/nfa:0.12.6"
+  networkFilterImage: "ghcr.io/takutakahashi/nfa@sha256:3164921b2e3523cbc869d076777b5f9e484a07c097b061b2172a12d3ff2b7aaf"
 
   # Resource configuration for the network-filter sidecar and initContainer (sandbox feature)
   networkFilter:
