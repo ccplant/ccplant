@@ -4,6 +4,7 @@
 {{- $managerS3 := .Values.s3 | default dict -}}
 {{- $workspace := .Values.workspace | default dict -}}
 {{- $workspaceS3 := $workspace.s3 | default dict -}}
+{{- $hasSessionConfig := or .Values.session.nodeSelector .Values.session.affinity .Values.session.tolerations .Values.session.podTemplate -}}
 {{- $podAnnotations := deepCopy (.Values.podAnnotations | default dict) -}}
 {{- if .Values.metrics.enabled -}}
 {{- $_ := set $podAnnotations "prometheus.io/scrape" "true" -}}
@@ -145,17 +146,25 @@ spec:
           {{- with .Values.resources }}
           resources: {{ toYaml . | nindent 12 }}
           {{- end }}
-          {{- if or .Values.session.nodeSelector .Values.session.affinity .Values.session.tolerations .Values.session.podTemplate }}
+          {{- if $hasSessionConfig }}
           volumeMounts:
             - name: session-config
               mountPath: /etc/k8s-session-config
               readOnly: true
           {{- end }}
-      {{- if or .Values.session.nodeSelector .Values.session.affinity .Values.session.tolerations .Values.session.podTemplate }}
+        {{- with .Values.extraContainers }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- if or $hasSessionConfig .Values.extraVolumes }}
       volumes:
+        {{- if $hasSessionConfig }}
         - name: session-config
           configMap:
             name: {{ include "session-manager.fullname" . }}-session-config
+        {{- end }}
+        {{- with .Values.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
       {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector: {{ toYaml . | nindent 8 }}

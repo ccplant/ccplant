@@ -179,6 +179,20 @@ scenarios:
     parameters:
       s3_bucket: ""
       s3_role_arn: ""
+  - id: api.session.manager-extra-containers
+    category: session
+    description: Session Manager chartのextraContainersとConfigMap extraVolumesが実Podへ反映される
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSessionManagerExtraContainers
+    timeout: 1m
+    capabilities: [kubernetes-session-inspection]
+    parameters:
+      sidecar_name: ""
+      volume_name: ""
+      configmap_name: ""
+      mount_path: ""
+      mounted_file: ""
   - id: api.session.provisioner-server-state-machine
     category: session
     description: Provisioner の restart ID 排他、旧プロセスの停止、ready 後の Unix socket 到達性を検証する
