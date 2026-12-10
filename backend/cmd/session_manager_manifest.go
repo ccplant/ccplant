@@ -74,6 +74,7 @@ type sessionManagerManifestSpec struct {
 	PersistenceSize                    *string `json:"persistenceSize,omitempty"`
 	CreateNamespace                    *bool   `json:"createNamespace,omitempty"`
 	Wait                               *bool   `json:"wait,omitempty"`
+	SecretsOnly                        *bool   `json:"secretsOnly,omitempty"`
 	Timeout                            *string `json:"timeout,omitempty"`
 }
 
@@ -165,6 +166,7 @@ func loadSessionManagerInstallManifest(path string, flags *pflag.FlagSet, opts *
 	setString("persistence-size", s.PersistenceSize, &opts.persistenceSize)
 	setBool("create-namespace", s.CreateNamespace, &opts.createNamespace)
 	setBool("wait", s.Wait, &opts.wait)
+	setBool("secrets-only", s.SecretsOnly, &opts.secretsOnly)
 	setString("timeout", s.Timeout, &opts.timeout)
 	opts.valueOverrides = manifest.ValueOverrides
 	return nil

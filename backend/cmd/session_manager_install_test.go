@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/buildinfo"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
 )
@@ -161,6 +163,57 @@ func TestSessionManagerInstallRejectsInvalidPersistenceSize(t *testing.T) {
 
 	err := command.ExecuteContext(context.Background())
 	require.ErrorContains(t, err, "--persistence-size must be a positive Kubernetes resource quantity")
+}
+
+func TestSessionManagerInstallSecretsOnlyCreatesOnlySecrets(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/session-managers/enroll":
+			_, _ = w.Write([]byte(`{"id":"manager-1","connection_token":"connection-1"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/internal/session-managers/manager-1/runtime-profile":
+			require.Equal(t, "Bearer connection-1", r.Header.Get("Authorization"))
+			_, _ = w.Write([]byte(`{}`))
+		default:
+			t.Fatalf("unexpected %s %s", r.Method, r.URL.Path)
+		}
+	}))
+	defer server.Close()
+
+	client := fake.NewSimpleClientset()
+	runner := &recordingInstallCommandRunner{}
+	var stdout strings.Builder
+	opts := sessionManagerInstallOptions{
+		upstream:              server.URL,
+		registrationToken:     "registration-1",
+		namespace:             "gitops-managed",
+		release:               "manager",
+		pool:                  "builders",
+		instanceID:            "gitops-managed/manager",
+		connectionSecret:      "manager-parent",
+		internalSecret:        "manager-internal",
+		provisionerSecret:     "manager-provisioner",
+		sessionServiceAccount: "gitops-service-account",
+		createNamespace:       true,
+		secretsOnly:           true,
+	}
+
+	err := runSessionManagerInstallWithClient(context.Background(), &stdout, io.Discard, opts, runner, client)
+	require.NoError(t, err)
+	require.Empty(t, runner.name)
+	require.Empty(t, runner.args)
+	require.Contains(t, stdout.String(), "Session manager Secrets reconciled in namespace gitops-managed (manager manager-1)")
+
+	secrets, err := client.CoreV1().Secrets("gitops-managed").List(context.Background(), metav1.ListOptions{})
+	require.NoError(t, err)
+	require.Len(t, secrets.Items, 3)
+	require.ElementsMatch(t, []string{"manager-parent", "manager-internal", "manager-provisioner"}, []string{
+		secrets.Items[0].Name, secrets.Items[1].Name, secrets.Items[2].Name,
+	})
+	_, err = client.CoreV1().Namespaces().Get(context.Background(), "gitops-managed", metav1.GetOptions{})
+	require.True(t, apierrors.IsNotFound(err))
+	_, err = client.CoreV1().ServiceAccounts("gitops-managed").Get(context.Background(), "gitops-service-account", metav1.GetOptions{})
+	require.True(t, apierrors.IsNotFound(err))
 }
 
 func TestSessionManagerInstallValuesIncludesSessionPVC(t *testing.T) {

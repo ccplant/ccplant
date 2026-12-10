@@ -125,6 +125,30 @@ ccplant session-manager install \
 
 `X.Y.Z`は使用するccplantリリースのChartバージョンへ置き換えてください。Kubernetes版はNamespaceを必要に応じて作成し、OCI Chart `oci://ghcr.io/ccplant/charts/session-manager`をインストールして、リソースがReadyになるまで最大10分待ちます。
 
+### SecretだけをCLIで管理する
+
+Deployment、Service、RBACなどをGitOpsで管理する場合は、`--secrets-only`を指定します。
+このモードは親APIへのSession Manager登録と、接続用・内部API用・provisioner用の
+3つのKubernetes Secretの作成または再利用だけを行います。Namespace、ServiceAccount、
+Helm releaseなど、Secret以外のリソースは作成・更新しません。対象NamespaceはGitOps側で
+事前に作成してください。
+
+```bash
+ccplant session-manager install \
+  --upstream https://ccplant.example.com \
+  --registration-token-file ./registration-token \
+  --namespace ccplant-session \
+  --release session-manager \
+  --pool default \
+  --secrets-only
+```
+
+作成されるSecret名は既定で`<release>-parent`、`<release>-internal`、
+`<release>-provisioner`です。GitOps側のChart valuesからこれらを参照してください。
+名前を固定する場合は`--connection-secret`、`--internal-secret`、
+`--provisioner-secret`で上書きできます。SessionManager manifestでは
+`spec.secretsOnly: true`を指定します。
+
 `--persistence`を指定すると、各Session Podのworkdirに専用PVCを作成します。suspend/resume時に会話履歴も保存・復元するには、`--persistence-backend volume`を指定します。`volume`バックエンドはSession PVCも自動的に有効化し、Claude Code、Codex、Piのセッション履歴とherdr-coreの状態を同じPVC上の専用ディレクトリに保持します。`--storage-class`を省略した場合はクラスタのデフォルトStorageClassを使用し、`--persistence-size`のデフォルトは`10Gi`です。これはSession Manager Pod自身の共有PVCではありません。
 
 セッションを再利用可能なWorkspaceとして保存するには、元セッションのPVCとは別に、Workspace snapshotを保持するS3またはS3互換ストレージが必要です。資格情報はコマンドラインへ直接指定せず、Session Managerと同じnamespaceにあるKubernetes Secretを参照します。ワークロードアイデンティティなどでS3認証を提供する場合、Secret参照は省略できます。
