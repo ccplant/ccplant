@@ -1729,7 +1729,7 @@ func TestPoolCreatorReceivesManageAndUseBinding(t *testing.T) {
 	}
 }
 
-func TestCreateLogicalPoolRequiresAdministrator(t *testing.T) {
+func TestCreateLogicalPoolRequiresAdministratorOrTeamMembership(t *testing.T) {
 	store := infra.NewStore(kvstore.NewKubernetesStore(fake.NewSimpleClientset()), "test")
 	controller := NewSessionPoolController(store, nil)
 	member := entities.NewUser(entities.UserID("member"), entities.UserTypeAPIKey, "member")
@@ -1738,6 +1738,24 @@ func TestCreateLogicalPoolRequiresAdministrator(t *testing.T) {
 		map[string]any{"name": "shared"}, nil, nil, member)
 	if result.Code != http.StatusForbidden {
 		t.Fatalf("create pool status=%d body=%s", result.Code, result.Body.String())
+	}
+
+	teamMember := entities.NewUser(entities.UserID("alice"), entities.UserTypeGitHub, "alice")
+	teamMember.SetGitHubInfo(entities.NewGitHubUserInfo(1, "alice", "", "", "", "", ""), []entities.GitHubTeamMembership{{Organization: "org", TeamSlug: "platform"}})
+	result = callSessionPoolHandlerAs(t, controller.CreateLogicalPool, http.MethodPost, "/session-pools",
+		map[string]any{"name": "team-pool", "team_id": "org/platform"}, nil, nil, teamMember)
+	if result.Code != http.StatusCreated {
+		t.Fatalf("team member create pool status=%d body=%s", result.Code, result.Body.String())
+	}
+	bindings, err := store.ListBindings(context.Background(), "team-pool")
+	if err != nil || len(bindings) != 1 || bindings[0].SubjectType != core.SubjectTeam || bindings[0].SubjectID != "org/platform" || bindings[0].Role != core.BindingRoleManageAndUse {
+		t.Fatalf("team manage-and-use binding missing: bindings=%+v err=%v", bindings, err)
+	}
+
+	result = callSessionPoolHandlerAs(t, controller.CreateLogicalPool, http.MethodPost, "/session-pools",
+		map[string]any{"name": "other-team-pool", "team_id": "org/security"}, nil, nil, teamMember)
+	if result.Code != http.StatusForbidden {
+		t.Fatalf("other team create pool status=%d body=%s", result.Code, result.Body.String())
 	}
 }
 

@@ -403,6 +403,19 @@ scenarios:
       live_session: true
       pool: ""
       agent_type: pi
+  - id: api.session.team-pool
+    category: session
+    description: team所有Managerを確認し、team Pool・Supplierを作成して同じteam scopeの実Sessionを起動する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestTeamPoolSession
+    timeout: 8m
+    capabilities: [external-session-manager]
+    parameters:
+      live_session: true
+      manager_id: ""
+      team_id: ""
+      agent_type: pi
   - id: api.session.schedule-suspend-resume
     category: session
     description: 再利用スケジュールのセッションを停止し同じセッションとして再開できる

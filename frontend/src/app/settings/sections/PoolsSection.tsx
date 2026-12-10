@@ -10,6 +10,7 @@ import { createCurrentDeploymentAgentAPIProxyClient } from '@/lib/agentapi-proxy
 import type { ExternalSessionManagerConfig } from '@/types/settings'
 import type { LogicalSessionPool, SessionPoolBinding, SessionPoolSupplier } from '@/types/session_pool'
 import { useSettingsScope } from '../SettingsScopeContext'
+import { SessionPoolsWorkspace } from '@/components/settings/SessionPoolsWorkspace'
 
 interface PoolRuntime {
   pool: LogicalSessionPool
@@ -26,6 +27,14 @@ const heartbeatOnline = (manager: ExternalSessionManagerConfig) =>
 const card = 'rounded-xl border border-gray-200 bg-white p-4 shadow-sm dark:border-gray-800 dark:bg-gray-900'
 
 export function PoolsSection({ showHeader = true }: { showHeader?: boolean }) {
+  const { scopeKind, scopeId } = useSettingsScope()
+  if (scopeKind === 'team') {
+    return <SessionPoolsWorkspace scope="team" scopeId={scopeId} showHeader={showHeader} />
+  }
+  return <PersonalPoolsSection showHeader={showHeader} />
+}
+
+function PersonalPoolsSection({ showHeader = true }: { showHeader?: boolean }) {
   const client = useMemo(() => createCurrentDeploymentAgentAPIProxyClient(), [])
   const {
     scopeKind, scopeId, settings, update, revealedTokens, regenerateEsmToken, regeneratingEsmId,
