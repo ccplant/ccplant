@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -311,6 +312,70 @@ func TestBuildDeploymentAllowsEmptyMainContainerResources(t *testing.T) {
 	}
 	if len(main.Resources.Requests) != 0 || len(main.Resources.Limits) != 0 {
 		t.Fatalf("resources = %#v, want no requests or limits", main.Resources)
+	}
+}
+
+func TestBuildDeploymentRunsDinDWithoutPrivilegedInPodUserNamespace(t *testing.T) {
+	manager := newWorkloadTestManager(t, false)
+	session := newWorkloadTestSession()
+	session.request.Docker = &entities.DockerParams{Enabled: true}
+
+	deployment, err := manager.buildDeployment(context.Background(), session, session.Request())
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := deployment.Spec.Template.Spec
+	if spec.HostUsers == nil || *spec.HostUsers {
+		t.Fatalf("hostUsers = %v, want false", spec.HostUsers)
+	}
+	if spec.RuntimeClassName != nil {
+		t.Fatalf("runtimeClassName = %v, want cluster default", spec.RuntimeClassName)
+	}
+	dind := findContainerByName(spec.Containers, "docker-dind")
+	if dind == nil {
+		t.Fatal("docker-dind container not found")
+	}
+	security := dind.SecurityContext
+	if security == nil {
+		t.Fatal("docker-dind securityContext is nil")
+	}
+	if security.Privileged == nil || *security.Privileged {
+		t.Fatalf("privileged = %v, want false", security.Privileged)
+	}
+	if security.RunAsUser == nil || *security.RunAsUser != 0 {
+		t.Fatalf("runAsUser = %v, want namespace-local root", security.RunAsUser)
+	}
+	if security.RunAsGroup == nil || *security.RunAsGroup != 0 {
+		t.Fatalf("runAsGroup = %v, want namespace-local root group", security.RunAsGroup)
+	}
+	if security.Capabilities == nil || !reflect.DeepEqual(security.Capabilities.Drop, []corev1.Capability{"ALL"}) {
+		t.Fatalf("dropped capabilities = %#v, want ALL", security.Capabilities)
+	}
+	for _, capability := range []corev1.Capability{"SYS_ADMIN", "NET_ADMIN", "SETUID", "SETGID"} {
+		if !slices.Contains(security.Capabilities.Add, capability) {
+			t.Fatalf("added capabilities = %#v, missing %s", security.Capabilities.Add, capability)
+		}
+	}
+	if security.ProcMount == nil || *security.ProcMount != corev1.UnmaskedProcMount {
+		t.Fatalf("procMount = %#v, want Unmasked", security.ProcMount)
+	}
+	if security.SeccompProfile == nil || security.SeccompProfile.Type != corev1.SeccompProfileTypeUnconfined {
+		t.Fatalf("seccompProfile = %#v, want Unconfined", security.SeccompProfile)
+	}
+	if security.AppArmorProfile == nil || security.AppArmorProfile.Type != corev1.AppArmorProfileTypeUnconfined {
+		t.Fatalf("appArmorProfile = %#v, want Unconfined", security.AppArmorProfile)
+	}
+	if got := dind.Command; !reflect.DeepEqual(got, []string{"/bin/sh", "-ec"}) {
+		t.Fatalf("command = %v, want bootstrap shell", got)
+	}
+
+	plain := newWorkloadTestSession()
+	plainDeployment, err := manager.buildDeployment(context.Background(), plain, plain.Request())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plainDeployment.Spec.Template.Spec.HostUsers != nil {
+		t.Fatalf("non-DinD hostUsers = %v, want unset", plainDeployment.Spec.Template.Spec.HostUsers)
 	}
 }
 

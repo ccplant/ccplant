@@ -409,8 +409,8 @@ type KubernetesSessionConfig struct {
 	NetworkFilterInitMemoryLimit   string `json:"network_filter_init_memory_limit" mapstructure:"network_filter_init_memory_limit"`
 
 	// DinD (Docker in Docker) sidecar configuration.
-	// Sessions with docker.enabled=true in their params get a privileged DinD sidecar
-	// and DOCKER_HOST set so the main container can run docker commands.
+	// Sessions with docker.enabled=true run DinD without privileged in a
+	// Kubernetes Pod user namespace and get DOCKER_HOST for docker commands.
 
 	// DinDImage is the container image for the DinD sidecar.
 	// Defaults to "docker:dind" if not specified.

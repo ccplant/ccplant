@@ -130,6 +130,8 @@ CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成�
 
 `api.session.dind-resources` は Docker を有効にした実 session を preview 専用 pool へ作成し、実 Pod の `docker-dind` container にある CPU／memory requests／limits が Session Manager の設定値と一致することを確認します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_SESSION_MANAGER_NAMESPACE` と、期待値を指定する `E2E_PARAM_DIND_CPU_REQUEST`、`E2E_PARAM_DIND_CPU_LIMIT`、`E2E_PARAM_DIND_MEMORY_REQUEST`、`E2E_PARAM_DIND_MEMORY_LIMIT` が必要です。kubectl は `E2E_KUBECTL` で差し替えられ、作成した session は成功・失敗を問わず削除します。
 
+`api.session.dind-unprivileged` は Docker を有効にした実 session が Kubernetes の Pod user namespace (`hostUsers: false`) で隔離され、`docker-dind` container に `privileged: true` がないことを確認します。その Pod の共有 workdir に fixture を作り、実際に Docker image を build し、通常の bridge network 上で nested container 間通信を行うため、非 privileged 化後も Docker が機能するところまで検証します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_SESSION_MANAGER_NAMESPACE` が必須です。kubectl は `E2E_KUBECTL` で差し替えられ、作成した session は成功・失敗を問わず削除します。
+
 `api.session.s3-global-keyless-config` は preview の Session Manager Deployment と ServiceAccount を直接検査し、`s3` の共有 bucketを継承してWorkspaceだけが有効、session persistenceは無効、機能専用 bucketと静的AWS credentialがなく、ServiceAccount tokenと`eks.amazonaws.com/role-arn`が設定されていることを確認します。`E2E_SESSION_MANAGER_NAMESPACE`、`E2E_PARAM_S3_BUCKET`、`E2E_PARAM_S3_ROLE_ARN` が必要です。
 
 `api.session.manager-extra-containers` は preview の Session Manager Deployment と実Podを検査し、`extraContainers` で追加したsidecarがReadyであること、`extraVolumes` のConfigMap volumeをread-onlyでmountして実ファイルを読めることを確認します。`E2E_SESSION_MANAGER_NAMESPACE` と、期待する `E2E_PARAM_SIDECAR_NAME`、`E2E_PARAM_VOLUME_NAME`、`E2E_PARAM_CONFIGMAP_NAME`、`E2E_PARAM_MOUNT_PATH`、`E2E_PARAM_MOUNTED_FILE` が必要です。

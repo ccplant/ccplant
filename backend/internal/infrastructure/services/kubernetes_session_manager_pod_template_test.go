@@ -108,6 +108,35 @@ func TestDinDDaemonBindsOnlyToPodLoopback(t *testing.T) {
 	assert.Contains(t, mainEnv, corev1.EnvVar{Name: "DOCKER_HOST", Value: "tcp://127.0.0.1:2375"})
 }
 
+func TestSessionPodTemplateCannotMakeDinDPrivilegedOrEscapeUserNamespace(t *testing.T) {
+	templateFile := filepath.Join(t.TempDir(), "session-pod-template.yaml")
+	if err := os.WriteFile(templateFile, []byte(`
+spec:
+  hostUsers: true
+  containers:
+    - name: docker-dind
+      command: ["sleep"]
+      securityContext:
+        privileged: true
+`), 0o600); err != nil {
+		t.Fatalf("failed to write pod template: %v", err)
+	}
+	manager := newPodTemplateTestManager(templateFile)
+	session := newPodTemplateTestSession()
+	session.request.Docker = &entities.DockerParams{Enabled: true}
+
+	deployment, err := manager.buildDeployment(context.Background(), session, session.Request())
+	require.NoError(t, err)
+	require.NotNil(t, deployment.Spec.Template.Spec.HostUsers)
+	assert.False(t, *deployment.Spec.Template.Spec.HostUsers)
+	dind := findContainerByName(deployment.Spec.Template.Spec.Containers, "docker-dind")
+	require.NotNil(t, dind)
+	require.NotNil(t, dind.SecurityContext)
+	require.NotNil(t, dind.SecurityContext.Privileged)
+	assert.False(t, *dind.SecurityContext.Privileged)
+	assert.Equal(t, []string{"/bin/sh", "-ec"}, dind.Command)
+}
+
 func TestBuildDeploymentFailsOnInvalidSessionPodTemplateFile(t *testing.T) {
 	templateFile := filepath.Join(t.TempDir(), "session-pod-template.yaml")
 	if err := os.WriteFile(templateFile, []byte("metadata:\n  annotations: ["), 0o600); err != nil {
