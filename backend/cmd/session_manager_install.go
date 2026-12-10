@@ -46,7 +46,7 @@ type sessionManagerInstallOptions struct {
 	workspaceS3Endpoint                                            string
 	workspaceS3AccessKeySecret, workspaceS3AccessKeySecretKey      string
 	workspaceS3SecretKeySecret, workspaceS3SecretKeySecretKey      string
-	createNamespace, wait                                          bool
+	createNamespace, wait, secretsOnly                             bool
 	persistence, workspace                                         bool
 	timeout                                                        string
 	valueOverrides                                                 map[string]any
@@ -125,6 +125,7 @@ func newSessionManagerInstallCommand() *cobra.Command {
 	flags.StringVar(&opts.persistenceSize, "persistence-size", "10Gi", "size of each session workspace PVC")
 	flags.BoolVar(&opts.createNamespace, "create-namespace", true, "create the namespace if missing")
 	flags.BoolVar(&opts.wait, "wait", true, "wait for Helm resources to become ready")
+	flags.BoolVar(&opts.secretsOnly, "secrets-only", false, "create or reconcile only the Session Manager Secrets (all other resources are managed externally)")
 	flags.StringVar(&opts.timeout, "timeout", "10m", "Helm operation timeout")
 	return command
 }
@@ -212,7 +213,12 @@ func runSessionManagerInstall(ctx context.Context, stdout, stderr io.Writer, opt
 	if err != nil {
 		return fmt.Errorf("create Kubernetes client: %w", err)
 	}
-	if opts.createNamespace {
+	return runSessionManagerInstallWithClient(ctx, stdout, stderr, opts, runner, client)
+}
+
+func runSessionManagerInstallWithClient(ctx context.Context, stdout, stderr io.Writer, opts sessionManagerInstallOptions, runner installCommandRunner, client kubernetes.Interface) error {
+	if opts.createNamespace && !opts.secretsOnly {
+		var err error
 		_, err = client.CoreV1().Namespaces().Get(ctx, opts.namespace, metav1.GetOptions{})
 		if apierrors.IsNotFound(err) {
 			_, err = client.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: opts.namespace}}, metav1.CreateOptions{})
@@ -221,8 +227,10 @@ func runSessionManagerInstall(ctx context.Context, stdout, stderr io.Writer, opt
 			return fmt.Errorf("ensure namespace: %w", err)
 		}
 	}
-	if err = ensureSessionServiceAccount(ctx, client, opts.namespace, opts.sessionServiceAccount); err != nil {
-		return err
+	if !opts.secretsOnly {
+		if err := ensureSessionServiceAccount(ctx, client, opts.namespace, opts.sessionServiceAccount); err != nil {
+			return err
+		}
 	}
 	credentials, err := ensureManagerCredentials(ctx, client, opts)
 	if err != nil {
@@ -232,6 +240,13 @@ func runSessionManagerInstall(ctx context.Context, stdout, stderr io.Writer, opt
 		return err
 	}
 	if err = ensureOpaqueSecret(ctx, client, opts.namespace, opts.provisionerSecret, "provisioner-token"); err != nil {
+		return err
+	}
+	if opts.secretsOnly {
+		if err = verifyManagerCredential(ctx, opts.upstream, credentials); err != nil {
+			return fmt.Errorf("verify installed manager credentials: %w", err)
+		}
+		_, err = fmt.Fprintf(stdout, "Session manager Secrets reconciled in namespace %s (manager %s)\n", opts.namespace, credentials.ManagerID)
 		return err
 	}
 	legacyLeaseMigration, err := requiresLegacySessionManagerLeaseMigration(ctx, client, opts.namespace, opts.release)

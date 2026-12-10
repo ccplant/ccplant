@@ -193,6 +193,14 @@ scenarios:
       configmap_name: ""
       mount_path: ""
       mounted_file: ""
+  - id: api.session.manager-secrets-only-install
+    category: session
+    description: Session Manager CLIが3つのSecretだけを作成・再利用しGitOps管理対象へ触れない
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSessionManagerSecretsOnlyInstall
+    timeout: 2m
+    capabilities: [kubernetes-session-inspection]
   - id: api.session.provisioner-server-state-machine
     category: session
     description: Provisioner の restart ID 排他、旧プロセスの停止、ready 後の Unix socket 到達性を検証する
