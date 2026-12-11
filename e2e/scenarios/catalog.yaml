@@ -187,6 +187,18 @@ scenarios:
       live_session: true
       pool: ""
       agent_type: pi
+  - id: api.session.dind-unprivileged
+    category: session
+    description: DinD session が Pod user namespace 内で privileged なしに image build と bridge network 上の nested container 実行を完遂する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestDinDUnprivileged
+    timeout: 6m
+    capabilities: [external-session-manager, kubernetes-session-inspection]
+    parameters:
+      live_session: true
+      pool: ""
+      agent_type: pi
   - id: api.session.s3-global-keyless-config
     category: session
     description: Session Managerが共有S3を継承してWorkspaceだけを有効化し、静的credentialなしのIRSA構成を維持する

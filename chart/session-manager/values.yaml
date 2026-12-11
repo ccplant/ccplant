@@ -150,6 +150,13 @@ session:
     resources:
       requests: {cpu: 100m, memory: 128Mi}
       limits: {cpu: "1", memory: 512Mi}
+  dind:
+    # Opt in to non-privileged DinD backed by Kubernetes Pod user namespaces.
+    # Keep false unless every target node supports Pod user namespaces.
+    rootless: false
+    resources:
+      requests: {cpu: "2", memory: 2Gi}
+      limits: {cpu: "2", memory: 2Gi}
   # Scheduling rules for the session Pods created by this manager.
   nodeSelector: {}
   affinity: {}

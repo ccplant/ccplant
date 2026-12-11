@@ -8962,11 +8962,11 @@
       },
       "DockerParams": {
         "type": "object",
-        "description": "Docker-in-Docker (DinD) configuration for the session. When enabled, a privileged DinD sidecar is injected into the session Pod and DOCKER_HOST is set so the main container can run docker commands.",
+        "description": "Docker-in-Docker (DinD) configuration for the session. When enabled, a non-privileged DinD sidecar is isolated in the session Pod's user namespace and DOCKER_HOST is set so the main container can run docker commands.",
         "properties": {
           "enabled": {
             "type": "boolean",
-            "description": "When true, a DinD sidecar (docker:dind) is added to the session Pod and DOCKER_HOST=tcp://127.0.0.1:2375 is set in the main container.",
+            "description": "When true, an unprivileged DinD sidecar is added to a Pod user namespace and DOCKER_HOST=tcp://127.0.0.1:2375 is set in the main container.",
             "default": false
           },
           "registries": {
