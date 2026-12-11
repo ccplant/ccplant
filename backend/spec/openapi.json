@@ -6779,6 +6779,17 @@
         "tags": [
           "Session Pools"
         ],
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "query",
+            "required": false,
+            "description": "Resolve pools available to this team instead of the caller's personal scope",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Authorized and healthy logical pools",
