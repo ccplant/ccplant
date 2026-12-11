@@ -333,6 +333,15 @@ func (s *Server) runProvision(parent context.Context, settings *sessionsettings.
 		return
 	}
 
+	// Enforce the concrete network policy before setup, pre-scripts, registry
+	// login, or any user-controlled process can make an outbound connection.
+	// Kubernetes sessions fail closed when the network-filter is unavailable.
+	s.setPhase("provision:apply-network-policy")
+	if err := configureNetworkFilterPolicy(ctx, settings.Sandbox); err != nil {
+		s.setStatus(StatusError, "failed to enforce network sandbox: "+err.Error())
+		return
+	}
+
 	// ── Step 1.5: write webhook payload file ─────────────────────────────────
 	// The session manager sends the payload in the provision request. Write it
 	// to the well-known path inside the session instead of relying on a
@@ -691,12 +700,6 @@ func (s *Server) runProvision(parent context.Context, settings *sessionsettings.
 		return
 	}
 	log.Printf("[PROVISIONER] agentapi is ready")
-
-	// Enable the network-filter policy now that the agent is fully started.
-	// This is a best-effort call; if there is no sandbox sidecar the request
-	// simply fails and is ignored.
-	configureNetworkFilterPolicy(settings.Sandbox)
-	enableNetworkFilterPolicy()
 
 	// ── Step 9: send initial message ─────────────────────────────────────────
 	if settings.InitialMessage != "" && !settings.Restart {
@@ -2721,55 +2724,144 @@ func cloneEnvironment(source map[string]string) map[string]string {
 // execute session-controlled code. The API key is a provisioner bootstrap
 // credential and must remain available only to the in-process CLI broker.
 func sessionProcessEnvironment(base []string, unset []string, overlay map[string]string) []string {
+	sensitive := []string{"AGENTAPI_KEY", "PROVISIONER_TOKEN", "SESSION_CONTROL_TOKEN", "NETWORK_FILTER_CONTROL_TOKEN", "NETWORK_FILTER_CONTROL_SOCKET"}
 	blocked := append([]string(nil), unset...)
-	blocked = append(blocked, "AGENTAPI_KEY")
+	blocked = append(blocked, sensitive...)
 
 	sanitizedOverlay := cloneEnvironment(overlay)
-	delete(sanitizedOverlay, "AGENTAPI_KEY")
+	for _, key := range sensitive {
+		delete(sanitizedOverlay, key)
+	}
 	return mergeEnv(withoutEnvironment(base, blocked), sanitizedOverlay)
 }
 
-// configureNetworkFilterPolicy calls POST /policy on the nfa control server to
-// apply the concrete sandbox policy from SessionSettings. This is important for
-// stock sessions: their sandbox sidecar starts before the user's policy/count
-// mode settings are known.
-func configureNetworkFilterPolicy(sandbox *sessionsettings.SandboxConfig) {
+// configureNetworkFilterPolicy applies the concrete policy before untrusted
+// setup or agent execution. A configured Kubernetes sandbox is a security
+// boundary, so transport errors and non-2xx responses are fatal.
+func configureNetworkFilterPolicy(ctx context.Context, sandbox *sessionsettings.SandboxConfig) error {
 	if sandbox == nil || !sandbox.Enabled {
-		return
+		return nil
 	}
-	payload := map[string]interface{}{
-		"allowed":    sessionsettings.SandboxAllowedDomains(sandbox.AllowedDomains, sandbox.DeniedDomains),
-		"denied":     sandbox.DeniedDomains,
-		"count_mode": sandbox.CountMode,
-	}
-	data, err := json.Marshal(payload)
-	if err != nil {
-		log.Printf("[PROVISIONER] network-filter configure-policy marshal: %v", err)
-		return
-	}
-	client, base := networkFilterControlClient()
-	resp, err := client.Post(base+"/policy", "application/json", bytes.NewReader(data))
-	if err != nil {
-		log.Printf("[PROVISIONER] network-filter configure-policy: %v (no sandbox sidecar?)", err)
-		return
-	}
-	defer resp.Body.Close() //nolint:errcheck
-	log.Printf("[PROVISIONER] network-filter policy configured (status %s, count_mode=%t)", resp.Status, sandbox.CountMode)
+	payload := sessionsettings.NewSandboxPolicyPayload(sandbox.AllowedDomains, sandbox.DeniedDomains, sandbox.CountMode)
+	client, controlURL := networkFilterControlClient()
+	_, err := retryApplyAndVerifyNetworkFilterPolicy(
+		ctx, client, controlURL, "http://127.0.0.1:3128",
+		strings.TrimSpace(os.Getenv("PROVISIONER_TOKEN")), payload, 30, 200*time.Millisecond,
+	)
+	return err
 }
 
-// enableNetworkFilterPolicy calls POST /enable-policy on the network-filter
-// control server (localhost:3129) so that the sandbox policy takes effect after
-// the agent has fully started. The call is best-effort: if there is no sandbox
-// sidecar the connection is refused and the error is silently ignored.
-func enableNetworkFilterPolicy() {
-	client, base := networkFilterControlClient()
-	resp, err := client.Post(base+"/enable-policy", "", nil)
+// retryApplyAndVerifyNetworkFilterPolicy tolerates the short startup window in
+// which the provisioner is already serving while the nfa sidecar has not bound
+// its loopback listeners yet. Verification still completes before any
+// session-controlled process starts, and contract mismatches fail immediately.
+func retryApplyAndVerifyNetworkFilterPolicy(
+	ctx context.Context,
+	controlClient *http.Client,
+	controlURL string,
+	proxyURL string,
+	token string,
+	payload sessionsettings.SandboxPolicyPayload,
+	attempts int,
+	delay time.Duration,
+) (sessionsettings.SandboxPolicyApplyResponse, error) {
+	var last sessionsettings.SandboxPolicyApplyResponse
+	var lastErr error
+	for attempt := 0; attempt < attempts; attempt++ {
+		last, lastErr = applyAndVerifyNetworkFilterPolicy(ctx, controlClient, controlURL, proxyURL, token, payload)
+		if lastErr == nil || !retryableNetworkFilterStartupError(lastErr) {
+			return last, lastErr
+		}
+		if attempt == attempts-1 {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return last, ctx.Err()
+		case <-time.After(delay):
+		}
+	}
+	return last, lastErr
+}
+
+func retryableNetworkFilterStartupError(err error) bool {
+	message := err.Error()
+	return strings.HasPrefix(message, "post policy: ") || strings.HasPrefix(message, "network-filter canary request: ")
+}
+
+func applyAndVerifyNetworkFilterPolicy(
+	ctx context.Context,
+	controlClient *http.Client,
+	controlURL string,
+	proxyURL string,
+	token string,
+	payload sessionsettings.SandboxPolicyPayload,
+) (sessionsettings.SandboxPolicyApplyResponse, error) {
+	data, err := json.Marshal(payload)
 	if err != nil {
-		log.Printf("[PROVISIONER] network-filter enable-policy: %v (no sandbox sidecar?)", err)
-		return
+		return sessionsettings.SandboxPolicyApplyResponse{}, fmt.Errorf("marshal policy: %w", err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, controlURL+"/policy", bytes.NewReader(data))
+	if err != nil {
+		return sessionsettings.SandboxPolicyApplyResponse{}, fmt.Errorf("create policy request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := controlClient.Do(req)
+	if err != nil {
+		return sessionsettings.SandboxPolicyApplyResponse{}, fmt.Errorf("post policy: %w", err)
 	}
 	defer resp.Body.Close() //nolint:errcheck
-	log.Printf("[PROVISIONER] network-filter policy enabled (status %s)", resp.Status)
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+		return sessionsettings.SandboxPolicyApplyResponse{}, fmt.Errorf("post policy returned %s: %s", resp.Status, strings.TrimSpace(string(body)))
+	}
+	var applied sessionsettings.SandboxPolicyApplyResponse
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<10)).Decode(&applied); err != nil {
+		return applied, fmt.Errorf("decode applied policy confirmation: %w", err)
+	}
+	expectedFingerprint := payload.Fingerprint()
+	if applied.Fingerprint != expectedFingerprint {
+		return applied, fmt.Errorf(
+			"applied policy confirmation mismatch: fingerprint=%q want=%q",
+			applied.Fingerprint, expectedFingerprint,
+		)
+	}
+	if err := probeNetworkFilterCanary(ctx, proxyURL, sessionsettings.SandboxCanaryDomain, payload.CanaryShouldBlock(sessionsettings.SandboxCanaryDomain)); err != nil {
+		return applied, err
+	}
+	log.Printf("[PROVISIONER] network-filter policy verified (fingerprint=%s, count_mode=%t)", applied.Fingerprint, payload.CountMode)
+	return applied, nil
+}
+
+func probeNetworkFilterCanary(ctx context.Context, proxyAddress, canaryDomain string, shouldBlock bool) error {
+	proxy, err := url.Parse(proxyAddress)
+	if err != nil {
+		return fmt.Errorf("parse network-filter proxy URL: %w", err)
+	}
+	client := &http.Client{
+		Timeout:   5 * time.Second,
+		Transport: &http.Transport{Proxy: http.ProxyURL(proxy)},
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+canaryDomain+"/", nil)
+	if err != nil {
+		return fmt.Errorf("create network-filter canary request: %w", err)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("network-filter canary request: %w", err)
+	}
+	defer resp.Body.Close() //nolint:errcheck
+	want := http.StatusNoContent
+	if shouldBlock {
+		want = http.StatusForbidden
+	}
+	if resp.StatusCode != want {
+		return fmt.Errorf("network-filter canary returned %s, want %d", resp.Status, want)
+	}
+	return nil
 }
 
 func networkFilterControlClient() (*http.Client, string) {

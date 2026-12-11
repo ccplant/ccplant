@@ -87,6 +87,13 @@ jobs:
             esac
           done < <(git diff --name-only "$BASE_SHA" "$HEAD_SHA")
 
+          # API/session Pod changes can invalidate live E2E contracts even when
+          # no file under e2e/ changed. Always compile the tagged scenarios for
+          # backend and chart changes so security-boundary probes cannot drift.
+          if [[ "$backend" == true || "$charts" == true ]]; then
+            e2e=true
+          fi
+
           echo "backend=$backend" >> "$GITHUB_OUTPUT"
           echo "frontend=$frontend" >> "$GITHUB_OUTPUT"
           echo "native=$native" >> "$GITHUB_OUTPUT"
@@ -107,6 +114,8 @@ jobs:
         with:
           bun-version: 1.4.5
       - run: go test -race ./...
+        working-directory: e2e
+      - run: go test -tags=e2e ./scenarios/api -run '^$'
         working-directory: e2e
       - run: bun install --frozen-lockfile
         working-directory: e2e/frontend

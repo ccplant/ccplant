@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -12,9 +13,26 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/pkg/config"
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
 )
+
+type failingSandboxPolicyRepository struct{}
+
+func (failingSandboxPolicyRepository) Create(context.Context, *entities.SandboxPolicy) error {
+	return nil
+}
+func (failingSandboxPolicyRepository) GetByID(context.Context, string) (*entities.SandboxPolicy, error) {
+	return nil, errors.New("policy unavailable")
+}
+func (failingSandboxPolicyRepository) List(context.Context, portrepos.SandboxPolicyFilter) ([]*entities.SandboxPolicy, error) {
+	return nil, nil
+}
+func (failingSandboxPolicyRepository) Update(context.Context, *entities.SandboxPolicy) error {
+	return nil
+}
+func (failingSandboxPolicyRepository) Delete(context.Context, string) error { return nil }
 
 func TestBuildSandboxContainersGeneratesIPAllowlistRulesThenRestoresWithIptablesImage(t *testing.T) {
 	manager := &KubernetesSessionManager{
@@ -37,7 +55,7 @@ func TestBuildSandboxContainersGeneratesIPAllowlistRulesThenRestoresWithIptables
 		Enabled:        true,
 		AllowedDomains: []string{"example.com", "192.0.2.10", "198.51.100.0/24"},
 		CountMode:      true,
-	})
+	}, "test-control-token")
 
 	assert.Len(t, initContainers, 2)
 
@@ -51,7 +69,7 @@ func TestBuildSandboxContainersGeneratesIPAllowlistRulesThenRestoresWithIptables
 		Value: "filter:\n  mode: allowlist\n  countMode: true\n  domains:\n" +
 			"    - \"example.com\"\n    - \"192.0.2.10\"\n    - \"198.51.100.0/24\"\n" +
 			"    - \"127.0.0.0/8\"\n    - \"10.0.0.0/8\"\n    - \"172.16.0.0/12\"\n    - \"192.168.0.0/16\"\n" +
-			"deferredPolicy: true\n",
+			"deferredPolicy: false\n",
 	})
 	assert.Equal(t, corev1.ResourceRequirements{
 		Requests: corev1.ResourceList{
@@ -87,8 +105,9 @@ func TestBuildSandboxContainersGeneratesIPAllowlistRulesThenRestoresWithIptables
 	assert.NotEmpty(t, sidecar.Resources.Limits)
 	assert.Equal(t, []string{"/bin/sh", "-ec"}, sidecar.Command)
 	assert.Equal(t, []string{
-		"exec nfa proxy --deferred-policy --listen-address 127.0.0.1:3128 --control-socket /run/nfa/control.sock --control-socket-mode 438 2>/run/nfa/network-filter.log",
+		"exec nfa proxy --listen-address 127.0.0.1:3128 --canary-domain network-sandbox-canary.invalid 2>/run/nfa/network-filter.log",
 	}, sidecar.Args)
+	assert.Contains(t, sidecar.Env, corev1.EnvVar{Name: "NETWORK_FILTER_CONTROL_TOKEN", Value: "test-control-token"})
 	assert.Contains(t, sidecar.Env, corev1.EnvVar{Name: "NETWORK_FILTER_COUNT_MODE", Value: "true"})
 	assert.Equal(t, []corev1.Capability{"NET_ADMIN"}, sidecar.SecurityContext.Capabilities.Add)
 	assert.Empty(t, sidecar.VolumeMounts)
@@ -129,6 +148,23 @@ func TestResolveSandboxParamsPreservesSessionCountModeWithoutPolicy(t *testing.T
 	assert.NotNil(t, effective)
 	assert.True(t, effective.Enabled)
 	assert.True(t, effective.CountMode)
+}
+
+func TestResolveSandboxParamsFailsClosedWhenReferencedPolicyIsUnavailable(t *testing.T) {
+	manager := &KubernetesSessionManager{sandboxPolicyRepo: failingSandboxPolicyRepository{}}
+	req := &entities.RunServerRequest{Sandbox: &entities.SandboxParams{
+		Enabled:        true,
+		PolicyID:       "missing-policy",
+		AllowedDomains: []string{"session-override.example"},
+		CountMode:      true,
+	}}
+
+	effective := manager.resolveSandboxParams(context.Background(), req)
+
+	assert.True(t, effective.Enabled)
+	assert.Empty(t, effective.AllowedDomains)
+	assert.Empty(t, effective.DeniedDomains)
+	assert.False(t, effective.CountMode)
 }
 
 func TestBuildDeploymentAddsSciaSidecarAndChainsThroughNFA(t *testing.T) {
