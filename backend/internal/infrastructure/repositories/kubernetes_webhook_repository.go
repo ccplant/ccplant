@@ -107,14 +107,15 @@ type webhookGitHubConditionsJSON struct {
 }
 
 type webhookSessionConfigJSON struct {
-	Environment            map[string]string       `json:"environment,omitempty"`
-	Tags                   map[string]string       `json:"tags,omitempty"`
-	InitialMessageTemplate string                  `json:"initial_message_template,omitempty"`
-	ReuseMessageTemplate   string                  `json:"reuse_message_template,omitempty"`
-	Params                 *entities.SessionParams `json:"params,omitempty"`
-	ReuseSession           bool                    `json:"reuse_session,omitempty"`
-	MountPayload           bool                    `json:"mount_payload,omitempty"`
-	SessionProfileID       string                  `json:"session_profile_id,omitempty"`
+	Environment            map[string]string           `json:"environment,omitempty"`
+	Tags                   map[string]string           `json:"tags,omitempty"`
+	InitialMessageTemplate string                      `json:"initial_message_template,omitempty"`
+	ReuseMessageTemplate   string                      `json:"reuse_message_template,omitempty"`
+	Params                 *entities.SessionParams     `json:"params,omitempty"`
+	ReuseSession           bool                        `json:"reuse_session,omitempty"`
+	MountPayload           bool                        `json:"mount_payload,omitempty"`
+	SessionProfileID       string                      `json:"session_profile_id,omitempty"`
+	WorkspaceSelector      *entities.WorkspaceSelector `json:"workspace_selector,omitempty"`
 }
 
 type webhookDeliveryRecordJSON struct {

@@ -57,6 +57,9 @@ export default function SlackbotFormModal({
   const [envPairs, setEnvPairs] = useState<KeyValuePair[]>([{ key: '', value: '' }])
   const [tagPairs, setTagPairs] = useState<KeyValuePair[]>([{ key: '', value: '' }])
   const [repoFullName, setRepoFullName] = useState('')
+  const [workspaceId, setWorkspaceId] = useState('')
+  const [workspaceName, setWorkspaceName] = useState('')
+  const [workspaceTagPairs, setWorkspaceTagPairs] = useState<KeyValuePair[]>([{ key: '', value: '' }])
 
   const [sessionProfileId, setSessionProfileId] = useState('')
 
@@ -83,6 +86,12 @@ export default function SlackbotFormModal({
       setSessionProfileId(sc?.session_profile_id || '')
       setInitialMessageTemplate(sc?.initial_message_template ?? '{{ .event.text }}')
       setReuseMessageTemplate(sc?.reuse_message_template ?? '{{ .event.text }}')
+      setWorkspaceId(sc?.workspace_selector?.id || '')
+      setWorkspaceName(sc?.workspace_selector?.name || '')
+      setWorkspaceTagPairs(sc?.workspace_selector?.tags && Object.keys(sc.workspace_selector.tags).length > 0
+        ? Object.entries(sc.workspace_selector.tags).map(([key, value]) => ({ key, value }))
+        : [{ key: '', value: '' }])
+      if (sc?.workspace_selector) setShowAdvanced(true)
 
       if ((sc?.environment && Object.keys(sc.environment).length > 0) || sc?.environment_keys?.length) {
         setEnvPairs(sc.environment
@@ -134,6 +143,9 @@ export default function SlackbotFormModal({
       setShowBotTokenSection(false)
       setShowAdvanced(false)
       setRepoFullName('')
+      setWorkspaceId('')
+      setWorkspaceName('')
+      setWorkspaceTagPairs([{ key: '', value: '' }])
       setSessionProfileId('')
     }
     setError(null)
@@ -283,6 +295,12 @@ export default function SlackbotFormModal({
 
       const environment = pairsToRecord(envPairs)
       const tags = pairsToRecord(tagPairs)
+      const workspaceTags = pairsToRecord(workspaceTagPairs)
+      const workspaceSelector = {
+        ...(workspaceId.trim() ? { id: workspaceId.trim() } : {}),
+        ...(workspaceName.trim() ? { name: workspaceName.trim() } : {}),
+        ...(Object.keys(workspaceTags).length > 0 ? { tags: workspaceTags } : {}),
+      }
 
       // Build session params (only include non-empty values)
       const sessionParams = {
@@ -296,6 +314,7 @@ export default function SlackbotFormModal({
         ...(Object.keys(tags).length > 0 ? { tags } : {}),
         ...(Object.keys(sessionParams).length > 0 ? { params: sessionParams } : {}),
         ...(sessionProfileId.trim() ? { session_profile_id: sessionProfileId.trim() } : {}),
+        ...(Object.keys(workspaceSelector).length > 0 ? { workspace_selector: workspaceSelector } : {}),
       }
 
       let secret = selectedSecretId
@@ -693,6 +712,43 @@ export default function SlackbotFormModal({
                     <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
                       セッション起動時に自動でクローンする GitHub リポジトリ（<code className="bg-gray-100 dark:bg-gray-700 px-1 rounded">org/repo</code> 形式）。設定するとメッセージ内のリポジトリ自動検出より優先されます。
                     </p>
+                  </div>
+
+                  {/* Workspace selector */}
+                  <div className="space-y-2">
+                    <div>
+                      <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                        起動 workspace
+                      </label>
+                      <p className="text-xs text-gray-500 dark:text-gray-400 mb-2">
+                        ID・名前・タグはすべて完全一致です。名前やタグで指定すると、同じ条件の workspace へ入れ替えた後も自動で追従します。
+                      </p>
+                    </div>
+                    <input
+                      type="text"
+                      value={workspaceId}
+                      onChange={(e) => setWorkspaceId(e.target.value)}
+                      placeholder="Workspace ID（固定したい場合）"
+                      className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-sm bg-white dark:bg-gray-700 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500 font-mono"
+                    />
+                    <input
+                      type="text"
+                      value={workspaceName}
+                      onChange={(e) => setWorkspaceName(e.target.value)}
+                      placeholder="Workspace 名（例: slackbot-base）"
+                      className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-sm bg-white dark:bg-gray-700 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    />
+                    <div className="space-y-2 pt-1">
+                      {workspaceTagPairs.map((pair, idx) => (
+                        <div key={idx} className="flex items-center gap-2">
+                          <input type="text" value={pair.key} onChange={(e) => updatePair(workspaceTagPairs, setWorkspaceTagPairs, idx, 'key', e.target.value)} placeholder="tag key" className="flex-1 px-2 py-1.5 border border-gray-300 dark:border-gray-600 rounded text-xs bg-white dark:bg-gray-700 text-gray-900 dark:text-white font-mono" />
+                          <span className="text-gray-400 text-xs">=</span>
+                          <input type="text" value={pair.value} onChange={(e) => updatePair(workspaceTagPairs, setWorkspaceTagPairs, idx, 'value', e.target.value)} placeholder="tag value" className="flex-1 px-2 py-1.5 border border-gray-300 dark:border-gray-600 rounded text-xs bg-white dark:bg-gray-700 text-gray-900 dark:text-white font-mono" />
+                          <button type="button" aria-label="workspace タグを削除" onClick={() => removePair(workspaceTagPairs, setWorkspaceTagPairs, idx)} className="p-1 text-gray-400 hover:text-red-500">×</button>
+                        </div>
+                      ))}
+                      <button type="button" onClick={() => addPair(setWorkspaceTagPairs)} className="text-xs text-blue-600 dark:text-blue-400 hover:text-blue-800">+ selector tag</button>
+                    </div>
                   </div>
 
                   {/* Notify on session created */}

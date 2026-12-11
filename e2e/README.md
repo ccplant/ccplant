@@ -66,6 +66,8 @@ APIシナリオは、認証済みユーザー・未認証拒否、セッショ�
 
 `api.integration.slackbot-offline-delivery`はpausedのSlackBotへ`assume_active`付きsynthetic eventを注入し、Socket Mode workerを起動せずにproductionのSlackBot event handlerからSession Profileだけで指定したPR専用poolへ実sessionを作成します。runner inventoryでも同じpoolへの配置を確認し、同じSlack threadへの2件目が同じsessionを再利用すること、route経由の会話履歴にagent返信が現れることまで検証します。Slack workspace、Slack API、実tokenは使用しません。内部Slack worker relayのroute-only認可境界はcontroller回帰テストで検証します。`E2E_PARAM_LIVE_SESSION=true`と`E2E_PARAM_POOL`が必要で、`E2E_PARAM_AGENT_TYPE`の既定値は`pi`です。作成したSession Profile、SlackBot、sessionは成功・失敗にかかわらず削除します。手動確認ではpaused Botに対して`ccplant client slackbot simulate <id> --assume-active`でdry-runし、さらに`--execute`を付けると同じSlack非依存経路で実sessionを作成できます。
 
+`api.integration.slackbot-workspace-selector`はSlackBotにworkspaceの名前selectorを保存し、起動dry-runで一致するworkspaceが選ばれることを確認します。そのworkspaceを削除して同名workspaceへ入れ替えた後、SlackBot設定を更新しなくても新しいworkspaceへ解決されることまで検証し、作成したSlackBotとworkspaceを自身で削除します。
+
 `api.integration.slackbot-identity-policy`は、個人用機能を指定しないSlackBotがDM確認なしで従来どおり動作し、`allowed_user_ids`外のmemberを拒否することを確認します。さらに、DM本人確認を完了していない所有者がBot単位の`personal_features_enabled`を有効化できないことを検証します。
 
 `api.settings.secret-values-patch` は一時 Settings Secret を作成し、既存値を読み返さずに未指定keyの保持、値の上書き、keyの追加・削除、削除keyのprojection除去、version conflictと全key削除の拒否を検証します。作成・更新・一覧レスポンスに値が含まれないことも確認し、作成したSecretを自身で削除します。

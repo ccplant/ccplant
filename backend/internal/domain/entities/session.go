@@ -200,6 +200,10 @@ type StartRequest struct {
 	SrcSessionID string `json:"src_session_id,omitempty"`
 	// WorkspaceID restores a saved workspace into the new session.
 	WorkspaceID string `json:"workspace_id,omitempty"`
+	// WorkspaceSelector resolves a workspace dynamically by exact ID/name and
+	// exact tag matches. It is evaluated for every start, allowing replacement
+	// workspaces with the same name/tags to be picked up automatically.
+	WorkspaceSelector *WorkspaceSelector `json:"workspace_selector,omitempty"`
 	// ContextTemplateID restores an immutable context template into the new session.
 	// Deprecated: use WorkspaceID.
 	ContextTemplateID string `json:"context_template_id,omitempty"`
@@ -271,6 +275,7 @@ type RunServerRequest struct {
 	ClaudeConnection         *modelprovider.Connection `json:"-"`
 	PiConnection             *modelprovider.Connection `json:"-"`
 	ResumeFrom               string
+	WorkspaceSelector        *WorkspaceSelector
 	UserID                   string
 	// TriggeredUserID identifies the external actor that caused a trigger-backed session.
 	// It is distinct from UserID, which remains the trigger configuration owner.

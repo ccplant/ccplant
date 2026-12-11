@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import SlackbotFormModal from '../SlackbotFormModal'
 
@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
     getUserInfo: vi.fn(),
     getSettings: vi.fn(),
     listSettingsSecrets: vi.fn(),
+    updateSlackBot: vi.fn(),
   },
 }))
 
@@ -53,5 +54,25 @@ describe('SlackbotFormModal personal features', () => {
     fireEvent.click(screen.getByRole('checkbox', { name: /個人用Bot機能を利用する/ }))
 
     expect(await screen.findByText(/DM本人確認済み: U12345/)).toBeInTheDocument()
+  })
+})
+
+describe('SlackbotFormModal workspace selector', () => {
+  it('edits and submits a dynamic workspace name selector', async () => {
+    mocks.client.updateSlackBot.mockResolvedValue({})
+    render(<SlackbotFormModal isOpen onClose={vi.fn()} onSuccess={vi.fn()} editingSlackbot={{
+      id: 'bot-1', name: 'workspace-bot', status: 'paused', created_at: '', updated_at: '',
+      allowed_channel_names: ['dev'],
+      session_config: { workspace_selector: { name: 'old-base' } },
+    }} />)
+
+    const input = screen.getByPlaceholderText('Workspace 名（例: slackbot-base）')
+    expect(input).toHaveValue('old-base')
+    fireEvent.change(input, { target: { value: 'new-base' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+
+    await waitFor(() => expect(mocks.client.updateSlackBot).toHaveBeenCalledWith('bot-1', expect.objectContaining({
+      session_config: expect.objectContaining({ workspace_selector: { name: 'new-base' } }),
+    })))
   })
 })

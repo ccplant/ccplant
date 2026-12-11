@@ -17,7 +17,8 @@ import (
 // trigger source (schedule, webhook, slackbot, etc.).
 // Callers should use ResolveTeams() to populate the Teams field correctly.
 type LaunchRequest struct {
-	ResumeFrom string
+	ResumeFrom        string
+	WorkspaceSelector *entities.WorkspaceSelector
 	// TriggerExecutionID binds trigger-backed remote creation to its persisted
 	// admission claim. Empty falls back to the session ID for other triggers.
 	TriggerExecutionID string
@@ -262,6 +263,7 @@ func (uc *LaunchUseCase) launch(ctx context.Context, sessionID string, req Launc
 		TriggerExecutionID:       req.TriggerExecutionID,
 		TriggerExpiresAt:         req.TriggerExpiresAt,
 		ResumeFrom:               req.ResumeFrom,
+		WorkspaceSelector:        req.WorkspaceSelector,
 		UserID:                   req.UserID,
 		TriggeredUserID:          req.TriggeredUserID,
 		Environment:              req.Environment,

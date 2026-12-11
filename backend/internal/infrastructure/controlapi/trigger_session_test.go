@@ -58,6 +58,7 @@ func TestTriggerStartPreservesConfigurationAndIdentity(t *testing.T) {
 				RepoInfo: &entities.RepositoryInfo{FullName: "org/repo"}, CycleMessage: "continue", CycleMaxCount: 2,
 				Docker: &entities.DockerParams{Enabled: true}, Sandbox: &entities.SandboxParams{Enabled: true}, AuthProxy: &authProxy,
 				CredentialSource: "triggered_user", CodexAuthMode: "oauth", ClaudeAuthMode: "api_key", UnsyncedFilePaths: []string{"/tmp/private"},
+				WorkspaceSelector: &entities.WorkspaceSelector{Name: "slackbot-base", Tags: map[string]string{"purpose": "slackbot"}},
 			}
 			payload := []byte(`{"event":"test"}`)
 			session, err := NewSessionManager(control.URL, "control-secret").WithExecutionTokenSigningKey("secret").WithSessionAPIURL(api.URL).CreateSession(context.Background(), "execution", req, payload)
@@ -75,6 +76,7 @@ func TestTriggerStartPreservesConfigurationAndIdentity(t *testing.T) {
 			require.Equal(t, req.Environment, start.Environment)
 			require.Equal(t, "profile", start.SessionProfileID)
 			require.Equal(t, payload, start.WebhookPayload)
+			require.Equal(t, req.WorkspaceSelector, start.WorkspaceSelector)
 			require.Equal(t, "org/repo", start.Tags["repository"])
 			require.NotContains(t, req.Tags, "repository", "caller tags must not be mutated")
 			require.Equal(t, "main", start.Tags["branch"])

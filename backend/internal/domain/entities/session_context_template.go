@@ -25,3 +25,12 @@ type SessionContextTemplate struct {
 	LastUsedAt       *time.Time        `json:"last_used_at,omitempty"`
 	UseCount         int64             `json:"use_count"`
 }
+
+// WorkspaceSelector identifies a reusable workspace at session start time.
+// Name and Tags are deliberately resolved on every start so replacing a
+// workspace does not require updating the trigger that refers to it.
+type WorkspaceSelector struct {
+	ID   string            `json:"id,omitempty"`
+	Name string            `json:"name,omitempty"`
+	Tags map[string]string `json:"tags,omitempty"`
+}
