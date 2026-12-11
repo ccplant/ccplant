@@ -81,7 +81,7 @@ func sendACPTextPrompt(t *testing.T, c *apitest.Client, sessionID string, reques
 			"prompt":    []map[string]string{{"type": "text", "text": text}},
 		},
 	}
-	request(t, c, http.MethodPost, "/"+url.PathEscape(sessionID)+"/rpc", body, nil, http.StatusOK)
+	request(t, c, http.MethodPost, "/"+url.PathEscape(sessionID)+"/rpc", body, nil, http.StatusOK, http.StatusAccepted)
 }
 
 func waitForNativeCompaction(t *testing.T, c *apitest.Client, sessionID string, timeout time.Duration) []byte {
