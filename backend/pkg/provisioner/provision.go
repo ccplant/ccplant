@@ -2742,34 +2742,90 @@ func configureNetworkFilterPolicy(ctx context.Context, sandbox *sessionsettings.
 	if sandbox == nil || !sandbox.Enabled {
 		return nil
 	}
-	payload := map[string]interface{}{
-		"allowed":    sessionsettings.SandboxAllowedDomains(sandbox.AllowedDomains, sandbox.DeniedDomains),
-		"denied":     sandbox.DeniedDomains,
-		"count_mode": sandbox.CountMode,
+	payload := sessionsettings.NewSandboxPolicyPayload(sandbox.AllowedDomains, sandbox.DeniedDomains, sandbox.CountMode)
+	client, controlURL := networkFilterControlClient()
+	_, err := applyAndVerifyNetworkFilterPolicy(
+		ctx, client, controlURL, "http://127.0.0.1:3128",
+		strings.TrimSpace(os.Getenv("PROVISIONER_TOKEN")), payload,
+	)
+	return err
+}
+
+func applyAndVerifyNetworkFilterPolicy(
+	ctx context.Context,
+	controlClient *http.Client,
+	controlURL string,
+	proxyURL string,
+	token string,
+	payload sessionsettings.SandboxPolicyPayload,
+) (sessionsettings.SandboxPolicyApplyResponse, error) {
+	if payload.CanaryDomain != sessionsettings.SandboxCanaryDomain {
+		return sessionsettings.SandboxPolicyApplyResponse{}, fmt.Errorf("network-filter policy missing required canary domain")
 	}
 	data, err := json.Marshal(payload)
 	if err != nil {
-		return fmt.Errorf("marshal policy: %w", err)
+		return sessionsettings.SandboxPolicyApplyResponse{}, fmt.Errorf("marshal policy: %w", err)
 	}
-	client, base := networkFilterControlClient()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/policy", bytes.NewReader(data))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, controlURL+"/policy", bytes.NewReader(data))
 	if err != nil {
-		return fmt.Errorf("create policy request: %w", err)
+		return sessionsettings.SandboxPolicyApplyResponse{}, fmt.Errorf("create policy request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if token := strings.TrimSpace(os.Getenv("PROVISIONER_TOKEN")); token != "" {
+	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
-	resp, err := client.Do(req)
+	resp, err := controlClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("post policy: %w", err)
+		return sessionsettings.SandboxPolicyApplyResponse{}, fmt.Errorf("post policy: %w", err)
 	}
 	defer resp.Body.Close() //nolint:errcheck
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
-		return fmt.Errorf("post policy returned %s: %s", resp.Status, strings.TrimSpace(string(body)))
+		return sessionsettings.SandboxPolicyApplyResponse{}, fmt.Errorf("post policy returned %s: %s", resp.Status, strings.TrimSpace(string(body)))
 	}
-	log.Printf("[PROVISIONER] network-filter policy configured (status %s, count_mode=%t)", resp.Status, sandbox.CountMode)
+	var applied sessionsettings.SandboxPolicyApplyResponse
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<10)).Decode(&applied); err != nil {
+		return applied, fmt.Errorf("decode applied policy confirmation: %w", err)
+	}
+	expectedFingerprint := payload.Fingerprint()
+	if applied.Fingerprint != expectedFingerprint || applied.CanaryDomain != payload.CanaryDomain {
+		return applied, fmt.Errorf(
+			"applied policy confirmation mismatch: fingerprint=%q want=%q canary=%q want=%q",
+			applied.Fingerprint, expectedFingerprint, applied.CanaryDomain, payload.CanaryDomain,
+		)
+	}
+	if err := probeNetworkFilterCanary(ctx, proxyURL, payload.CountMode); err != nil {
+		return applied, err
+	}
+	log.Printf("[PROVISIONER] network-filter policy verified (fingerprint=%s, count_mode=%t)", applied.Fingerprint, payload.CountMode)
+	return applied, nil
+}
+
+func probeNetworkFilterCanary(ctx context.Context, proxyAddress string, countMode bool) error {
+	proxy, err := url.Parse(proxyAddress)
+	if err != nil {
+		return fmt.Errorf("parse network-filter proxy URL: %w", err)
+	}
+	client := &http.Client{
+		Timeout:   5 * time.Second,
+		Transport: &http.Transport{Proxy: http.ProxyURL(proxy)},
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+sessionsettings.SandboxCanaryDomain+"/", nil)
+	if err != nil {
+		return fmt.Errorf("create network-filter canary request: %w", err)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("network-filter canary request: %w", err)
+	}
+	defer resp.Body.Close() //nolint:errcheck
+	want := http.StatusForbidden
+	if countMode {
+		want = http.StatusNoContent
+	}
+	if resp.StatusCode != want {
+		return fmt.Errorf("network-filter canary returned %s, want %d", resp.Status, want)
+	}
 	return nil
 }
 

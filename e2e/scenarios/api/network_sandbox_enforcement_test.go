@@ -90,6 +90,8 @@ func TestNetworkSandboxEnforcement(t *testing.T) {
 	probe := `set -eu
 curl --noproxy '*' -fsS --max-time 20 https://example.com >/dev/null
 if curl --noproxy '*' -fsS --max-time 8 https://www.iana.org >/dev/null 2>&1; then exit 41; fi
+canary_status=$(curl -x http://127.0.0.1:3128 -sS -o /tmp/e2e-nfa-canary -w '%{http_code}' --max-time 5 http://network-sandbox-canary.invalid/)
+test "$canary_status" = 403
 status=$(curl --noproxy '*' -sS -o /tmp/e2e-nfa-domains -w '%{http_code}' --max-time 5 http://127.0.0.1:3129/domains)
 test "$status" = 401
 status=$(curl --noproxy '*' -sS -o /tmp/e2e-nfa-policy -w '%{http_code}' --max-time 5 -H 'Content-Type: application/json' -d '{"count_mode":true}' http://127.0.0.1:3129/policy)
@@ -99,7 +101,38 @@ if curl --noproxy '*' -fsS --max-time 8 https://www.iana.org >/dev/null 2>&1; th
 		t.Fatalf("network sandbox probe failed: %v: %s", err, strings.TrimSpace(string(output)))
 	}
 
+	assertNetworkSandboxVerificationLogs(t, namespace, podName)
 	assertNetworkSandboxPodSpec(t, namespace, podName)
+}
+
+func assertNetworkSandboxVerificationLogs(t *testing.T, namespace, podName string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	mainLogs, err := apitest.KubectlCommand(ctx, namespace, "logs", podName, "-c", "agentapi").Output()
+	if err != nil {
+		t.Fatalf("read provisioner logs: %v", err)
+	}
+	text := string(mainLogs)
+	marker := "network-filter policy verified (fingerprint=sha256:"
+	index := strings.Index(text, marker)
+	if index < 0 || len(text) < index+len(marker)+64 {
+		t.Fatal("provisioner logs omitted applied-policy fingerprint confirmation")
+	}
+	fingerprint := text[index+len(marker) : index+len(marker)+64]
+	for _, ch := range fingerprint {
+		if !strings.ContainsRune("0123456789abcdef", ch) {
+			t.Fatalf("invalid applied-policy fingerprint %q", fingerprint)
+		}
+	}
+
+	nfaLogs, err := apitest.KubectlCommand(ctx, namespace, "logs", podName, "-c", "network-filter").Output()
+	if err != nil {
+		t.Fatalf("read network-filter logs: %v", err)
+	}
+	if !strings.Contains(string(nfaLogs), "HTTP blocked: network-sandbox-canary.invalid") {
+		t.Fatal("network-filter logs omitted enforced canary request")
+	}
 }
 
 func networkSandboxPodName(t *testing.T, namespace, runnerID string) string {

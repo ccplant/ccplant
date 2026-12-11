@@ -74,6 +74,7 @@ type Server struct {
 	httpClient              *http.Client
 	filterClient            *http.Client
 	filterURL               string
+	filterProxyURL          string
 	brokerURL               string
 	brokerKey               string
 	brokerSessionID         string
@@ -118,15 +119,16 @@ func NewWithHost(host string, port int, settingsFile string) *Server {
 		host = "0.0.0.0"
 	}
 	s := &Server{
-		host:         host,
-		port:         port,
-		settingsFile: settingsFile,
-		httpClient:   http.DefaultClient,
-		filterURL:    "http://127.0.0.1:3129",
-		status:       StatusPending,
-		phase:        "starting",
-		phaseTime:    time.Now(),
-		startupDone:  make(chan struct{}),
+		host:           host,
+		port:           port,
+		settingsFile:   settingsFile,
+		httpClient:     http.DefaultClient,
+		filterURL:      "http://127.0.0.1:3129",
+		filterProxyURL: "http://127.0.0.1:3128",
+		status:         StatusPending,
+		phase:          "starting",
+		phaseTime:      time.Now(),
+		startupDone:    make(chan struct{}),
 
 		restartProvisionNow: make(chan struct{}),
 	}
@@ -965,23 +967,21 @@ func (s *Server) handleSandboxPolicy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, s.controlURL()+"/policy", r.Body)
-	if err != nil {
-		http.Error(w, "invalid network filter request", http.StatusInternalServerError)
+	var payload sessionsettings.SandboxPolicyPayload
+	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+		http.Error(w, "invalid network filter policy", http.StatusBadRequest)
 		return
 	}
-	req.Header.Set("Content-Type", "application/json")
-	s.authorizeNetworkFilter(req)
-	resp, err := s.networkFilterClient().Do(req)
+	result, err := applyAndVerifyNetworkFilterPolicy(
+		r.Context(), s.networkFilterClient(), s.controlURL(), s.proxyURL(),
+		strings.TrimSpace(os.Getenv("PROVISIONER_TOKEN")), payload,
+	)
 	if err != nil {
-		http.Error(w, "network filter not available", http.StatusServiceUnavailable)
+		http.Error(w, err.Error(), http.StatusServiceUnavailable)
 		return
 	}
-	defer resp.Body.Close() //nolint:errcheck
-
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	w.WriteHeader(resp.StatusCode)
-	_, _ = io.Copy(w, resp.Body)
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(result)
 }
 
 func (s *Server) client() *http.Client {
@@ -1004,6 +1004,13 @@ func (s *Server) controlURL() string {
 		return s.filterURL
 	}
 	return "http://127.0.0.1:3129"
+}
+
+func (s *Server) proxyURL() string {
+	if s.filterProxyURL != "" {
+		return s.filterProxyURL
+	}
+	return "http://127.0.0.1:3128"
 }
 
 func (s *Server) authorizeNetworkFilter(req *http.Request) {

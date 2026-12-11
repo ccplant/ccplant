@@ -177,7 +177,7 @@ scenarios:
       dind_memory_limit: ""
   - id: api.session.network-sandbox-enforcement
     category: session
-    description: 実Podでallowlist、直接通信遮断、認証済みcontrol API、deferred passthrough廃止を検証する
+    description: 実Podでallowlist、直接通信遮断、適用fingerprint、実proxyカナリア、認証済みcontrol APIを検証する
     kind: go-test
     package: ./scenarios/api
     test: TestNetworkSandboxEnforcement

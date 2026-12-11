@@ -4970,15 +4970,8 @@ func applySandboxDefaults(req *entities.RunServerRequest) {
 }
 
 func (m *KubernetesSessionManager) applySandboxPolicyToProvisioner(ctx context.Context, stockID string, stockSvc *corev1.Service, sandbox *entities.SandboxParams) error {
-	body, err := json.Marshal(struct {
-		Allowed   []string `json:"allowed,omitempty"`
-		Denied    []string `json:"denied,omitempty"`
-		CountMode bool     `json:"count_mode,omitempty"`
-	}{
-		Allowed:   sessionsettings.SandboxAllowedDomains(sandbox.AllowedDomains, sandbox.DeniedDomains),
-		Denied:    sandbox.DeniedDomains,
-		CountMode: sandbox.CountMode,
-	})
+	payload := sessionsettings.NewSandboxPolicyPayload(sandbox.AllowedDomains, sandbox.DeniedDomains, sandbox.CountMode)
+	body, err := json.Marshal(payload)
 	if err != nil {
 		return fmt.Errorf("marshal sandbox policy: %w", err)
 	}
@@ -4986,17 +4979,17 @@ func (m *KubernetesSessionManager) applySandboxPolicyToProvisioner(ctx context.C
 	url := fmt.Sprintf("http://%s.%s.svc.cluster.local:%d/sandbox-policy", stockSvc.Name, stockSvc.Namespace, ProvisionerPort)
 	client := &http.Client{Timeout: 2 * time.Second}
 	token := deriveSessionControlToken(m.k8sConfig.ProvisionerToken, stockID)
-	return retrySandboxPolicy(ctx, client, url, body, token, 60, 500*time.Millisecond)
+	return retrySandboxPolicy(ctx, client, url, body, token, payload, 60, 500*time.Millisecond)
 }
 
 // retrySandboxPolicy tolerates the window between a stock workload becoming
 // claimable and its provisioner HTTP server beginning to listen. Container
 // startup can legitimately take longer than the previous five-second retry
 // window, especially while nodes are under load.
-func retrySandboxPolicy(ctx context.Context, client *http.Client, url string, body []byte, token string, attempts int, delay time.Duration) error {
+func retrySandboxPolicy(ctx context.Context, client *http.Client, url string, body []byte, token string, payload sessionsettings.SandboxPolicyPayload, attempts int, delay time.Duration) error {
 	var lastErr error
 	for attempt := 0; attempt < attempts; attempt++ {
-		if err := postSandboxPolicy(ctx, client, url, body, token); err == nil {
+		if err := postSandboxPolicy(ctx, client, url, body, token, payload); err == nil {
 			return nil
 		} else {
 			lastErr = err
@@ -5013,7 +5006,7 @@ func retrySandboxPolicy(ctx context.Context, client *http.Client, url string, bo
 	return lastErr
 }
 
-func postSandboxPolicy(ctx context.Context, client *http.Client, url string, body []byte, token string) error {
+func postSandboxPolicy(ctx context.Context, client *http.Client, url string, body []byte, token string, payload sessionsettings.SandboxPolicyPayload) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("create sandbox policy request: %w", err)
@@ -5030,6 +5023,16 @@ func postSandboxPolicy(ctx context.Context, client *http.Client, url string, bod
 	if resp.StatusCode != http.StatusOK {
 		responseBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
 		return fmt.Errorf("post sandbox policy returned %s: %s", resp.Status, strings.TrimSpace(string(responseBody)))
+	}
+	var applied sessionsettings.SandboxPolicyApplyResponse
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<10)).Decode(&applied); err != nil {
+		return fmt.Errorf("decode sandbox policy confirmation: %w", err)
+	}
+	if applied.Fingerprint != payload.Fingerprint() || applied.CanaryDomain != payload.CanaryDomain {
+		return fmt.Errorf(
+			"sandbox policy confirmation mismatch: fingerprint=%q want=%q canary=%q want=%q",
+			applied.Fingerprint, payload.Fingerprint(), applied.CanaryDomain, payload.CanaryDomain,
+		)
 	}
 	return nil
 }

@@ -37,6 +37,9 @@ check deferred-start UntrustedRequiresCurrentPolicy
 check stale-policy UntrustedRequiresCurrentPolicy
 check ignore-failure UntrustedRequiresCurrentPolicy
 check early-ready ReadyRequiresCurrentPolicy
+check skip-fingerprint UntrustedRequiresCurrentPolicy
+check skip-canary UntrustedRequiresCurrentPolicy
+check ignore-canary-failure UntrustedRequiresCurrentPolicy
 
 cd "$root/backend"
 mise exec -- go test ./pkg/provisioner ./internal/infrastructure/services \

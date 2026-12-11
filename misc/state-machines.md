@@ -546,7 +546,7 @@
 
 ## NS-01 Network sandbox enforcement lifecycle
 
-- state: sidecar startup -> policy pending -> policy applied -> untrusted runtime -> ready; policy failure terminates before runtime startup.
+- state: sidecar startup -> policy pending -> policy applied -> fingerprint verified -> live canary verified -> untrusted runtime -> ready; any verification failure terminates before runtime startup.
 - implementation: `backend/pkg/provisioner/provision.go` and `backend/internal/infrastructure/services/kubernetes_session_manager.go`.
-- invariants: user-controlled processes and ready sessions require the current enforced policy; a policy lookup or application failure never becomes ready.
-- verification: `verification/network_sandbox_lifecycle/verify.sh` checks the valid TLA+ model, four realistic mutations, and focused Go regressions. Preview E2E is `api.session.network-sandbox-enforcement`.
+- invariants: user-controlled processes and ready sessions require the current enforced policy, an exact applied-policy fingerprint, and the expected real proxy canary outcome; a lookup, application, fingerprint, or canary failure never becomes ready.
+- verification: `verification/network_sandbox_lifecycle/verify.sh` checks all 10 reachable states in the valid TLA+ model, detects seven realistic mutations, and runs focused Go regressions. Preview E2E is `api.session.network-sandbox-enforcement`.

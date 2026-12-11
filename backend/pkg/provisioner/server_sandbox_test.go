@@ -1,6 +1,8 @@
 package provisioner
 
 import (
+	"bytes"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -13,19 +15,32 @@ import (
 func TestHandleSandboxPolicyForwardsToNetworkFilter(t *testing.T) {
 	t.Setenv("PROVISIONER_TOKEN", "network-control-secret")
 	var gotMethod, gotContentType, gotAuthorization, gotBody string
+	payload := sessionsettings.SandboxPolicyPayload{
+		Allowed: []string{"slack.com"}, CanaryDomain: sessionsettings.SandboxCanaryDomain,
+	}
 	filter := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotMethod = r.Method
 		gotContentType = r.Header.Get("Content-Type")
 		gotAuthorization = r.Header.Get("Authorization")
 		body, _ := io.ReadAll(r.Body)
 		gotBody = string(body)
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("policy configured"))
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(sessionsettings.SandboxPolicyApplyResponse{
+			Fingerprint: payload.Fingerprint(), CanaryDomain: sessionsettings.SandboxCanaryDomain,
+		})
 	}))
 	defer filter.Close()
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host != sessionsettings.SandboxCanaryDomain {
+			t.Errorf("canary host = %q", r.Host)
+		}
+		http.Error(w, "blocked", http.StatusForbidden)
+	}))
+	defer proxy.Close()
 
-	server := &Server{httpClient: filter.Client(), filterURL: filter.URL}
-	req := httptest.NewRequest(http.MethodPost, "/sandbox-policy", strings.NewReader(`{"allowed":["slack.com"],"count_mode":false}`))
+	server := &Server{httpClient: filter.Client(), filterURL: filter.URL, filterProxyURL: proxy.URL}
+	body, _ := json.Marshal(payload)
+	req := httptest.NewRequest(http.MethodPost, "/sandbox-policy", bytes.NewReader(body))
 	resp := httptest.NewRecorder()
 
 	server.handleSandboxPolicy(resp, req)
@@ -39,8 +54,15 @@ func TestHandleSandboxPolicyForwardsToNetworkFilter(t *testing.T) {
 	if gotAuthorization != "Bearer network-control-secret" {
 		t.Fatalf("Authorization = %q, want authenticated control request", gotAuthorization)
 	}
-	if gotBody != `{"allowed":["slack.com"],"count_mode":false}` {
+	if gotBody != string(body) {
 		t.Fatalf("forwarded body = %q", gotBody)
+	}
+	var result sessionsettings.SandboxPolicyApplyResponse
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		t.Fatalf("decode result: %v", err)
+	}
+	if result.Fingerprint != payload.Fingerprint() {
+		t.Fatalf("fingerprint = %q", result.Fingerprint)
 	}
 }
 
@@ -70,6 +92,59 @@ func TestConfigureNetworkFilterPolicyFailsClosed(t *testing.T) {
 	err := configureNetworkFilterPolicy(t.Context(), &sessionsettings.SandboxConfig{Enabled: true, AllowedDomains: []string{"example.com"}})
 	if err == nil || !strings.Contains(err.Error(), "401 Unauthorized") {
 		t.Fatalf("configureNetworkFilterPolicy() error = %v, want 401 failure", err)
+	}
+}
+
+func TestApplyAndVerifyNetworkFilterPolicyRejectsFingerprintMismatchBeforeCanary(t *testing.T) {
+	payload := sessionsettings.NewSandboxPolicyPayload([]string{"example.com"}, nil, false)
+	filter := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(sessionsettings.SandboxPolicyApplyResponse{
+			Fingerprint: "sha256:wrong", CanaryDomain: sessionsettings.SandboxCanaryDomain,
+		})
+	}))
+	defer filter.Close()
+	var canaryCalls int
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		canaryCalls++
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer proxy.Close()
+
+	_, err := applyAndVerifyNetworkFilterPolicy(t.Context(), filter.Client(), filter.URL, proxy.URL, "", payload)
+	if err == nil || !strings.Contains(err.Error(), "confirmation mismatch") {
+		t.Fatalf("error = %v, want fingerprint mismatch", err)
+	}
+	if canaryCalls != 0 {
+		t.Fatalf("canary calls = %d, want 0", canaryCalls)
+	}
+}
+
+func TestApplyAndVerifyNetworkFilterPolicyChecksCountModeCanaryOutcome(t *testing.T) {
+	payload := sessionsettings.NewSandboxPolicyPayload(nil, nil, true)
+	filter := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(sessionsettings.SandboxPolicyApplyResponse{
+			Fingerprint: payload.Fingerprint(), CanaryDomain: payload.CanaryDomain,
+		})
+	}))
+	defer filter.Close()
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer proxy.Close()
+
+	_, err := applyAndVerifyNetworkFilterPolicy(t.Context(), filter.Client(), filter.URL, proxy.URL, "", payload)
+	if err == nil || !strings.Contains(err.Error(), "want 204") {
+		t.Fatalf("error = %v, want count-mode canary mismatch", err)
+	}
+}
+
+func TestApplyAndVerifyNetworkFilterPolicyRequiresCanary(t *testing.T) {
+	_, err := applyAndVerifyNetworkFilterPolicy(
+		t.Context(), http.DefaultClient, "http://127.0.0.1:1", "http://127.0.0.1:1", "",
+		sessionsettings.SandboxPolicyPayload{},
+	)
+	if err == nil || !strings.Contains(err.Error(), "missing required canary") {
+		t.Fatalf("error = %v, want missing canary", err)
 	}
 }
 
