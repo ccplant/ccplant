@@ -208,12 +208,15 @@ func (c *TeamAddonController) List(ctx echo.Context) error {
 	}
 	teamIDs := authz.TeamScope.Teams
 	if requested := strings.TrimSpace(ctx.QueryParam("team_id")); requested != "" {
-		if !authz.CanReadInTeam(requested) {
+		if !canReadTeamAddon(authz, requested) {
 			return echo.NewHTTPError(http.StatusForbidden, "team access denied")
 		}
 		teamIDs = []string{requested}
 	}
-	addons, err := c.repository.List(ctx.Request().Context(), teamIDs, authz.TeamScope.IsAdmin && ctx.QueryParam("team_id") == "")
+	// Team addon administration is intentionally membership-bound. A global
+	// administrator may operate the separately configured operator catalog,
+	// but must not implicitly enumerate or execute a team's untrusted UI.
+	addons, err := c.repository.List(ctx.Request().Context(), teamIDs, false)
 	if err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to list team addons").SetInternal(err)
 	}
@@ -234,7 +237,7 @@ func (c *TeamAddonController) Create(ctx echo.Context) error {
 	if request.TeamID == "" {
 		return echo.NewHTTPError(http.StatusBadRequest, "team_id is required")
 	}
-	if !authz.CanCreateInTeam(request.TeamID) {
+	if !canCreateTeamAddon(authz, request.TeamID) {
 		return echo.NewHTTPError(http.StatusForbidden, "team creation denied")
 	}
 	now := c.now().UTC()
@@ -268,7 +271,7 @@ func (c *TeamAddonController) Update(ctx echo.Context) error {
 	if addon == nil {
 		return echo.NewHTTPError(http.StatusNotFound, "team addon not found")
 	}
-	if !authz.CanUpdateInTeam(addon.TeamID) {
+	if !canUpdateTeamAddon(authz, addon.TeamID) {
 		return echo.NewHTTPError(http.StatusForbidden, "team update denied")
 	}
 	var request teamAddonRequest
@@ -312,7 +315,7 @@ func (c *TeamAddonController) Delete(ctx echo.Context) error {
 	if addon == nil {
 		return echo.NewHTTPError(http.StatusNotFound, "team addon not found")
 	}
-	if !authz.CanDeleteInTeam(addon.TeamID) {
+	if !canDeleteTeamAddon(authz, addon.TeamID) {
 		return echo.NewHTTPError(http.StatusForbidden, "team deletion denied")
 	}
 	if err := c.repository.Delete(ctx.Request().Context(), addon); err != nil && !errors.Is(err, kvstore.ErrNotFound) {
@@ -322,6 +325,30 @@ func (c *TeamAddonController) Delete(ctx echo.Context) error {
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to delete team addon").SetInternal(err)
 	}
 	return ctx.NoContent(http.StatusNoContent)
+}
+
+// Team addon permissions deliberately do not inherit AuthorizationContext's
+// global administrator bypass. Loading an addon executes code from a
+// team-controlled origin, so explicit membership evidence and its resolved
+// per-team permission are required at every CRUD boundary.
+func canCreateTeamAddon(authz *auth.AuthorizationContext, teamID string) bool {
+	permissions, ok := authz.TeamScope.TeamPermissions[teamID]
+	return ok && permissions.CanCreate
+}
+
+func canReadTeamAddon(authz *auth.AuthorizationContext, teamID string) bool {
+	permissions, ok := authz.TeamScope.TeamPermissions[teamID]
+	return ok && permissions.CanRead
+}
+
+func canUpdateTeamAddon(authz *auth.AuthorizationContext, teamID string) bool {
+	permissions, ok := authz.TeamScope.TeamPermissions[teamID]
+	return ok && permissions.CanUpdate
+}
+
+func canDeleteTeamAddon(authz *auth.AuthorizationContext, teamID string) bool {
+	permissions, ok := authz.TeamScope.TeamPermissions[teamID]
+	return ok && permissions.CanDelete
 }
 
 func validateTeamAddon(addon *TeamAddon) error {

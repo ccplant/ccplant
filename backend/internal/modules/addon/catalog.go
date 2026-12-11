@@ -69,12 +69,12 @@ func (c *Catalog) List(ctx echo.Context) error {
 		if authz == nil {
 			return echo.NewHTTPError(http.StatusUnauthorized)
 		}
-		registered, err := c.teamRepository.List(ctx.Request().Context(), authz.TeamScope.Teams, authz.TeamScope.IsAdmin)
+		registered, err := c.teamRepository.List(ctx.Request().Context(), authz.TeamScope.Teams, false)
 		if err != nil {
 			return echo.NewHTTPError(http.StatusInternalServerError, "failed to list team addons").SetInternal(err)
 		}
 		for _, addon := range registered {
-			if !addon.Enabled || !authz.CanReadInTeam(addon.TeamID) {
+			if !addon.Enabled || !canReadTeamAddon(authz, addon.TeamID) {
 				continue
 			}
 			if _, operatorOwned := operatorOrigins[addon.UIOrigin]; operatorOwned {
@@ -86,7 +86,7 @@ func (c *Catalog) List(ctx echo.Context) error {
 				Name: addon.ID, DisplayName: addon.DisplayName, Description: addon.Description,
 				Publisher: addon.TeamID, UIOrigin: addon.UIOrigin, EntryURL: "/addons/" + addon.ID,
 				Access: "authenticated", Capabilities: capabilities, Scope: "team", TeamID: addon.TeamID,
-				Manageable: authz.CanUpdateInTeam(addon.TeamID) || authz.CanDeleteInTeam(addon.TeamID),
+				Manageable: canUpdateTeamAddon(authz, addon.TeamID) || canDeleteTeamAddon(authz, addon.TeamID),
 			})
 		}
 	}

@@ -132,6 +132,33 @@ func TestTeamAddonControllerCreatesOnlyInsideAuthorizedTeam(t *testing.T) {
 	require.Equal(t, http.StatusForbidden, err.(*echo.HTTPError).Code)
 }
 
+func TestTeamAddonControllerDoesNotTreatGlobalAdminAsTeamMember(t *testing.T) {
+	repository := &fakeTeamAddonRepository{addons: map[string]*TeamAddon{
+		"ta-private": {ID: "ta-private", TeamID: "acme/private", DisplayName: "Private", UIOrigin: "https://private.example.net", Enabled: true},
+	}}
+	controller := NewTeamAddonController(repository)
+	ctx, rec := teamAddonContext(t, http.MethodPost, "/team-addons", map[string]interface{}{
+		"team_id": "acme/private", "display_name": "Admin escape", "ui_origin": "https://escape.example.net",
+	}, nil)
+	authz := auth.GetAuthorizationContext(ctx)
+	authz.TeamScope.IsAdmin = true
+	err := controller.Create(ctx)
+	require.Equal(t, http.StatusForbidden, err.(*echo.HTTPError).Code)
+
+	ctx, rec = teamAddonContext(t, http.MethodGet, "/team-addons", nil, nil)
+	authz = auth.GetAuthorizationContext(ctx)
+	authz.TeamScope.IsAdmin = true
+	require.NoError(t, controller.List(ctx))
+	require.NotContains(t, rec.Body.String(), "ta-private")
+
+	catalog := NewCatalog(nil).WithTeamRepository(repository)
+	ctx, rec = teamAddonContext(t, http.MethodGet, "/addon-catalog", nil, nil)
+	authz = auth.GetAuthorizationContext(ctx)
+	authz.TeamScope.IsAdmin = true
+	require.NoError(t, catalog.List(ctx))
+	require.NotContains(t, rec.Body.String(), "ta-private")
+}
+
 func TestTeamAddonControllerRejectsUnsafeOriginAndTeamTransfer(t *testing.T) {
 	repository := &fakeTeamAddonRepository{addons: map[string]*TeamAddon{}}
 	controller := NewTeamAddonController(repository)
