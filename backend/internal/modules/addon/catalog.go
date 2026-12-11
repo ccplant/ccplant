@@ -12,32 +12,44 @@ import (
 // Catalog exposes only browser-safe addon metadata. Templates, credentials,
 // cluster service names, and deployment details never cross this boundary.
 type Catalog struct {
-	addons map[string]config.AddonConfig
+	addons         map[string]config.AddonConfig
+	teamRepository TeamAddonRepository
 }
 
 type CatalogEntry struct {
-	Name         string   `json:"name"`
-	DisplayName  string   `json:"display_name"`
-	Description  string   `json:"description,omitempty"`
-	Publisher    string   `json:"publisher,omitempty"`
-	IconURL      string   `json:"icon_url,omitempty"`
-	UIOrigin     string   `json:"ui_origin"`
-	EntryURL     string   `json:"entry_url"`
-	Access       string   `json:"access"`
-	Capabilities []string `json:"capabilities"`
+	Name         string                 `json:"name"`
+	DisplayName  string                 `json:"display_name"`
+	Description  string                 `json:"description,omitempty"`
+	Publisher    string                 `json:"publisher,omitempty"`
+	IconURL      string                 `json:"icon_url,omitempty"`
+	UIOrigin     string                 `json:"ui_origin"`
+	EntryURL     string                 `json:"entry_url"`
+	Access       string                 `json:"access"`
+	Capabilities []string               `json:"capabilities"`
+	TagPolicy    *config.AddonTagPolicy `json:"tag_policy,omitempty"`
+	Scope        string                 `json:"scope"`
+	TeamID       string                 `json:"team_id,omitempty"`
+	Manageable   bool                   `json:"manageable,omitempty"`
 }
 
 func NewCatalog(addons map[string]config.AddonConfig) *Catalog {
 	return &Catalog{addons: addons}
 }
 
+func (c *Catalog) WithTeamRepository(repository TeamAddonRepository) *Catalog {
+	c.teamRepository = repository
+	return c
+}
+
 func (c *Catalog) List(ctx echo.Context) error {
 	user := auth.GetUserFromContext(ctx)
 	entries := make([]CatalogEntry, 0, len(c.addons))
+	operatorOrigins := make(map[string]struct{}, len(c.addons))
 	for name, configured := range c.addons {
 		if !configured.Enabled {
 			continue
 		}
+		operatorOrigins[configured.UIOrigin] = struct{}{}
 		access := configured.Access
 		if access == "" {
 			access = "authenticated"
@@ -50,8 +62,34 @@ func (c *Catalog) List(ctx echo.Context) error {
 		entries = append(entries, CatalogEntry{
 			Name: name, DisplayName: configured.DisplayName, Description: configured.Description,
 			Publisher: configured.Publisher, IconURL: configured.IconURL, UIOrigin: configured.UIOrigin,
-			EntryURL: "/addons/" + name, Access: access, Capabilities: capabilities,
+			EntryURL: "/addons/" + name, Access: access, Capabilities: capabilities, TagPolicy: configured.TagPolicy, Scope: "operator",
 		})
+	}
+	if c.teamRepository != nil {
+		authz := auth.GetAuthorizationContext(ctx)
+		if authz == nil {
+			return echo.NewHTTPError(http.StatusUnauthorized)
+		}
+		registered, err := c.teamRepository.List(ctx.Request().Context(), authz.TeamScope.Teams, false)
+		if err != nil {
+			return echo.NewHTTPError(http.StatusInternalServerError, "failed to list team addons").SetInternal(err)
+		}
+		for _, addon := range registered {
+			if !addon.Enabled || !canReadTeamAddon(authz, addon.TeamID) {
+				continue
+			}
+			if _, operatorOwned := operatorOrigins[addon.UIOrigin]; operatorOwned {
+				continue
+			}
+			capabilities := append([]string(nil), addon.Capabilities...)
+			sort.Strings(capabilities)
+			entries = append(entries, CatalogEntry{
+				Name: addon.ID, DisplayName: addon.DisplayName, Description: addon.Description,
+				Publisher: addon.TeamID, UIOrigin: addon.UIOrigin, EntryURL: "/addons/" + addon.ID,
+				Access: "authenticated", Capabilities: capabilities, TagPolicy: addon.TagPolicy, Scope: "team", TeamID: addon.TeamID,
+				Manageable: canUpdateTeamAddon(authz, addon.TeamID) || canDeleteTeamAddon(authz, addon.TeamID),
+			})
+		}
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Name < entries[j].Name })
 	return ctx.JSON(http.StatusOK, map[string]interface{}{"addons": entries})

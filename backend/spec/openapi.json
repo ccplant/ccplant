@@ -2974,6 +2974,58 @@
         }
       }
     },
+    "/team-addons": {
+      "get": {
+        "summary": "List manageable team addon registrations",
+        "operationId": "listTeamAddons",
+        "tags": ["Addons"],
+        "parameters": [{"name": "team_id", "in": "query", "schema": {"type": "string"}}],
+        "responses": {
+          "200": {"description": "Team addon registrations", "content": {"application/json": {"schema": {"type": "object", "required": ["addons"], "properties": {"addons": {"type": "array", "items": {"$ref": "#/components/schemas/TeamAddon"}}}}}}},
+          "401": {"description": "Unauthorized"},
+          "403": {"description": "Team access denied"}
+        }
+      },
+      "post": {
+        "summary": "Register a team addon",
+        "operationId": "createTeamAddon",
+        "tags": ["Addons"],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/TeamAddonRequest"}}}},
+        "responses": {
+          "201": {"description": "Registered team addon", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/TeamAddon"}}}},
+          "400": {"description": "Invalid registration"},
+          "403": {"description": "Team creation denied"},
+          "409": {"description": "UI origin already registered"}
+        }
+      }
+    },
+    "/team-addons/{id}": {
+      "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+      "put": {
+        "summary": "Update a team addon registration",
+        "operationId": "updateTeamAddon",
+        "tags": ["Addons"],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/TeamAddonRequest"}}}},
+        "responses": {
+          "200": {"description": "Updated team addon", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/TeamAddon"}}}},
+          "400": {"description": "Invalid registration"},
+          "403": {"description": "Team update denied"},
+          "404": {"description": "Registration not found"},
+          "409": {"description": "Registration changed concurrently"}
+        }
+      },
+      "delete": {
+        "summary": "Delete a team addon registration",
+        "operationId": "deleteTeamAddon",
+        "tags": ["Addons"],
+        "responses": {
+          "204": {"description": "Registration deleted"},
+          "403": {"description": "Team deletion denied"},
+          "404": {"description": "Registration not found"},
+          "409": {"description": "Registration changed concurrently"}
+        }
+      }
+    },
     "/schedules": {
       "post": {
         "summary": "Create a new schedule",
@@ -10099,6 +10151,55 @@
         "additionalProperties": {"type": "string", "maxLength": 256},
         "description": "Grouping metadata. Labels never grant authorization. ccplant.io/addon, ccplant.io/addon-instance, and ccplant.io/addon-component are reserved for the addon broker."
       },
+      "AddonTagPolicy": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "required": {
+            "type": "object",
+            "maxProperties": 24,
+            "additionalProperties": {"type": "string", "maxLength": 256},
+            "description": "Fixed tags enforced by the addon broker as resource selectors. Reserved ccplant.io keys are forbidden."
+          },
+          "visible_keys": {
+            "type": "array",
+            "maxItems": 24,
+            "uniqueItems": true,
+            "items": {"type": "string"},
+            "description": "Ordinary tag keys that addon code may submit or receive. Reserved ownership labels remain visible."
+          }
+        }
+      },
+      "TeamAddonRequest": {
+        "type": "object",
+        "required": ["display_name", "ui_origin", "capabilities"],
+        "properties": {
+          "team_id": {"type": "string", "description": "Required on create and immutable afterward."},
+          "display_name": {"type": "string", "maxLength": 120},
+          "description": {"type": "string", "maxLength": 2000},
+          "ui_origin": {"type": "string", "format": "uri", "description": "Exact HTTPS origin; immutable after registration."},
+          "capabilities": {"type": "array", "maxItems": 16, "items": {"type": "string"}},
+          "tag_policy": {"$ref": "#/components/schemas/AddonTagPolicy"},
+          "enabled": {"type": "boolean"}
+        }
+      },
+      "TeamAddon": {
+        "allOf": [
+          {"$ref": "#/components/schemas/TeamAddonRequest"},
+          {
+            "type": "object",
+            "required": ["id", "team_id", "enabled", "created_by", "created_at", "updated_at"],
+            "properties": {
+              "id": {"type": "string"},
+              "team_id": {"type": "string"},
+              "enabled": {"type": "boolean"},
+              "created_by": {"type": "string"},
+              "created_at": {"type": "string", "format": "date-time"},
+              "updated_at": {"type": "string", "format": "date-time"}
+            }
+          }
+        ]
+      },
       "AddonCatalogResponse": {
         "type": "object",
         "required": ["addons"],
@@ -10117,7 +10218,11 @@
                 "ui_origin": {"type": "string", "format": "uri"},
                 "entry_url": {"type": "string"},
                 "access": {"type": "string", "enum": ["authenticated", "admin"]},
-                "capabilities": {"type": "array", "items": {"type": "string"}}
+                "capabilities": {"type": "array", "items": {"type": "string"}},
+                "tag_policy": {"$ref": "#/components/schemas/AddonTagPolicy"},
+                "scope": {"type": "string", "enum": ["operator", "team"]},
+                "team_id": {"type": "string"},
+                "manageable": {"type": "boolean"}
               }
             }
           }

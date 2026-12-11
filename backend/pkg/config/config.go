@@ -463,6 +463,14 @@ type AddonArtifactConfig struct {
 	Signer string `json:"signer,omitempty" mapstructure:"signer"`
 }
 
+// AddonTagPolicy narrows the resources and metadata visible to untrusted addon
+// code. Required tags are broker-enforced selectors; VisibleKeys controls which
+// non-reserved tags may cross the iframe boundary.
+type AddonTagPolicy struct {
+	Required    map[string]string `json:"required,omitempty" mapstructure:"required"`
+	VisibleKeys []string          `json:"visible_keys,omitempty" mapstructure:"visible_keys"`
+}
+
 // AddonConfig describes one independently deployed, frontend-only addon.
 // Resource templates and credentials deliberately do not belong here.
 type AddonConfig struct {
@@ -474,6 +482,7 @@ type AddonConfig struct {
 	UIOrigin     string              `json:"ui_origin" mapstructure:"ui_origin"`
 	Access       string              `json:"access" mapstructure:"access"`
 	Capabilities []string            `json:"capabilities,omitempty" mapstructure:"capabilities"`
+	TagPolicy    *AddonTagPolicy     `json:"tag_policy,omitempty" mapstructure:"tag_policy"`
 	Artifact     AddonArtifactConfig `json:"artifact,omitempty" mapstructure:"artifact"`
 }
 
@@ -488,52 +497,106 @@ var addonCapabilities = map[string]struct{}{
 }
 
 func validateAddons(addons map[string]AddonConfig) error {
-	namePattern := regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
+	origins := make(map[string]string, len(addons))
 	for name, addon := range addons {
-		if !namePattern.MatchString(name) {
-			return fmt.Errorf("invalid addon name %q", name)
+		if err := ValidateAddon(name, addon); err != nil {
+			return err
 		}
-		if !addon.Enabled {
-			continue
-		}
-		if strings.TrimSpace(addon.DisplayName) == "" {
-			return fmt.Errorf("addon %q display_name is required", name)
-		}
-		origin, err := url.Parse(addon.UIOrigin)
-		if err != nil || origin.Scheme == "" || origin.Host == "" || origin.Path != "" || origin.RawQuery != "" || origin.Fragment != "" || origin.User != nil {
-			return fmt.Errorf("addon %q ui_origin must be an origin without path, query, credentials, or fragment", name)
-		}
-		if addon.UIOrigin != strings.ToLower(origin.Scheme)+"://"+strings.ToLower(origin.Host) || (origin.Scheme == "https" && origin.Port() == "443") || (origin.Scheme == "http" && origin.Port() == "80") {
-			return fmt.Errorf("addon %q ui_origin must use the browser-canonical lowercase origin without a default port", name)
-		}
-		if strings.ContainsFunc(origin.Hostname(), func(r rune) bool { return r > 127 }) {
-			return fmt.Errorf("addon %q ui_origin hostname must use ASCII/punycode form", name)
-		}
-		if port := origin.Port(); port != "" {
-			value, parseErr := strconv.Atoi(port)
-			if parseErr != nil || value < 1 || value > 65535 {
-				return fmt.Errorf("addon %q ui_origin has an invalid port", name)
+		if addon.Enabled {
+			if existing := origins[addon.UIOrigin]; existing != "" {
+				return fmt.Errorf("addons %q and %q share ui_origin %q", existing, name, addon.UIOrigin)
 			}
+			origins[addon.UIOrigin] = name
 		}
-		if origin.Scheme != "https" {
-			return fmt.Errorf("addon %q ui_origin must use https", name)
+	}
+	return nil
+}
+
+// ValidateAddon applies the same browser and capability boundary to
+// operator-configured and dynamically registered addons.
+func ValidateAddon(name string, addon AddonConfig) error {
+	namePattern := regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
+	if !namePattern.MatchString(name) {
+		return fmt.Errorf("invalid addon name %q", name)
+	}
+	if !addon.Enabled {
+		return nil
+	}
+	if strings.TrimSpace(addon.DisplayName) == "" {
+		return fmt.Errorf("addon %q display_name is required", name)
+	}
+	origin, err := url.Parse(addon.UIOrigin)
+	if err != nil || origin.Scheme == "" || origin.Host == "" || origin.Path != "" || origin.RawQuery != "" || origin.Fragment != "" || origin.User != nil {
+		return fmt.Errorf("addon %q ui_origin must be an origin without path, query, credentials, or fragment", name)
+	}
+	if addon.UIOrigin != strings.ToLower(origin.Scheme)+"://"+strings.ToLower(origin.Host) || (origin.Scheme == "https" && origin.Port() == "443") || (origin.Scheme == "http" && origin.Port() == "80") {
+		return fmt.Errorf("addon %q ui_origin must use the browser-canonical lowercase origin without a default port", name)
+	}
+	if strings.ContainsFunc(origin.Hostname(), func(r rune) bool { return r > 127 }) {
+		return fmt.Errorf("addon %q ui_origin hostname must use ASCII/punycode form", name)
+	}
+	if port := origin.Port(); port != "" {
+		value, parseErr := strconv.Atoi(port)
+		if parseErr != nil || value < 1 || value > 65535 {
+			return fmt.Errorf("addon %q ui_origin has an invalid port", name)
 		}
-		if addon.Access != "" && addon.Access != "authenticated" && addon.Access != "admin" {
-			return fmt.Errorf("addon %q access must be authenticated or admin", name)
+	}
+	if origin.Scheme != "https" {
+		return fmt.Errorf("addon %q ui_origin must use https", name)
+	}
+	if addon.Access != "" && addon.Access != "authenticated" && addon.Access != "admin" {
+		return fmt.Errorf("addon %q access must be authenticated or admin", name)
+	}
+	if addon.IconURL != "" && (!strings.HasPrefix(addon.IconURL, "/") || strings.HasPrefix(addon.IconURL, "//")) {
+		return fmt.Errorf("addon %q icon_url must be a same-origin absolute path", name)
+	}
+	seen := make(map[string]struct{}, len(addon.Capabilities))
+	for _, capability := range addon.Capabilities {
+		if _, ok := addonCapabilities[capability]; !ok {
+			return fmt.Errorf("addon %q has unsupported capability %q", name, capability)
 		}
-		if addon.IconURL != "" && (!strings.HasPrefix(addon.IconURL, "/") || strings.HasPrefix(addon.IconURL, "//")) {
-			return fmt.Errorf("addon %q icon_url must be a same-origin absolute path", name)
+		if _, ok := seen[capability]; ok {
+			return fmt.Errorf("addon %q repeats capability %q", name, capability)
 		}
-		seen := make(map[string]struct{}, len(addon.Capabilities))
-		for _, capability := range addon.Capabilities {
-			if _, ok := addonCapabilities[capability]; !ok {
-				return fmt.Errorf("addon %q has unsupported capability %q", name, capability)
-			}
-			if _, ok := seen[capability]; ok {
-				return fmt.Errorf("addon %q repeats capability %q", name, capability)
-			}
-			seen[capability] = struct{}{}
+		seen[capability] = struct{}{}
+	}
+	if err := validateAddonTagPolicy(name, addon.TagPolicy); err != nil {
+		return err
+	}
+	return nil
+}
+
+func validateAddonTagPolicy(name string, policy *AddonTagPolicy) error {
+	if policy == nil {
+		return nil
+	}
+	if len(policy.Required) > 24 || len(policy.VisibleKeys) > 24 {
+		return fmt.Errorf("addon %q tag_policy has too many tags", name)
+	}
+	keyPattern := regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9._/-]{0,126}[A-Za-z0-9])?$|^[A-Za-z0-9]$`)
+	validateKey := func(key string) error {
+		if !keyPattern.MatchString(key) || strings.HasPrefix(key, "ccplant.io/") {
+			return fmt.Errorf("addon %q tag_policy contains invalid tag key %q", name, key)
 		}
+		return nil
+	}
+	for key, value := range policy.Required {
+		if err := validateKey(key); err != nil {
+			return err
+		}
+		if len(value) > 256 || strings.ContainsAny(value, "\x00\r\n") {
+			return fmt.Errorf("addon %q tag_policy contains invalid value for %q", name, key)
+		}
+	}
+	seen := make(map[string]struct{}, len(policy.VisibleKeys))
+	for _, key := range policy.VisibleKeys {
+		if err := validateKey(key); err != nil {
+			return err
+		}
+		if _, exists := seen[key]; exists {
+			return fmt.Errorf("addon %q tag_policy contains duplicate visible key %q", name, key)
+		}
+		seen[key] = struct{}{}
 	}
 	return nil
 }

@@ -3,7 +3,7 @@
 The parent shell sends this after the iframe loads:
 
 ```json
-{"version":1,"type":"ccplant.addon.ready","addon":"repository-review","capabilities":["schedules.read"]}
+{"version":1,"type":"ccplant.addon.ready","addon":"repository-review","capabilities":["schedules.read"],"tag_policy":{"required":{"environment":"staging"},"visible_keys":["environment","repository"]},"scope":"operator"}
 ```
 
 An addon request is:
@@ -33,4 +33,8 @@ Errors use `ok:false` and `error:{code,message}`. Keep each request ID stable ac
 
 Create payloads may include ordinary labels, but the broker overwrites the three reserved addon labels. Schedule and webhook session configuration may not contain `environment`, `github_token`, Docker credentials, or webhook `secret`. A generated webhook secret is shown by the trusted shell and is never returned to the addon.
 
+For a team registration, `ready` contains `scope:"team"` and its `team_id`. The broker rejects conflicting `scope` or `team_id` values, pins schedule and webhook list/create operations to the registered team, checks both registration identity and team ownership before deletion, and filters workspace responses to that team. The registration ID in `addon` and `ccplant.io/addon` is the ownership identity; display names are never authorization keys.
+
 The broker returns minimal DTOs. Do not depend on unlisted fields from native resource APIs.
+
+When the registration has `tag_policy`, `required` tags are added to schedule and webhook list selectors and forced onto created resources. Workspace reads are filtered by the same tags. The broker rejects addon-supplied resource tags outside `visible_keys` and removes non-visible keys from schedule labels, webhook labels, and workspace tags before returning them. The three reserved `ccplant.io/addon*` ownership labels remain visible for instance grouping. This policy applies only to addon broker traffic; native ccplant UI, CLI, and API responses are unchanged.

@@ -54,3 +54,50 @@ test('addon shell rejects a same-origin application @addon-trusted-shell', async
   await expect(page.getByText('Addonはccplantと別originで配信する必要があります')).toBeVisible()
   await expect(page.locator('iframe')).toHaveCount(0)
 })
+
+test('team addon broker pins resource creation to its registered team @addon-trusted-shell', async ({ page }, testInfo) => {
+  const frontendOrigin = new URL(String(testInfo.project.use.baseURL)).origin
+  const addonOrigin = 'https://team-addon.example.test'
+  const addonName = 'ta-0123456789abcdef0123456789abcdef'
+  const scheduleRequests: Array<Record<string, unknown>> = []
+  await page.context().addCookies([{ name: 'agentapi_token', value: 'addon-ui-e2e-fixture', url: frontendOrigin }])
+  await page.route('**/api/v1/addon-catalog', route => route.fulfill({
+    json: { addons: [{
+      name: addonName, display_name: 'Team addon', ui_origin: addonOrigin, entry_url: `/addons/${addonName}`,
+      access: 'authenticated', scope: 'team', team_id: 'acme/platform', capabilities: ['schedules.create'],
+      tag_policy: { required: { environment: 'staging' }, visible_keys: ['environment', 'repository'] },
+    }] },
+  }))
+  await page.route('**/api/v1/schedules', async route => {
+    const input = route.request().postDataJSON() as Record<string, unknown>
+    scheduleRequests.push(input)
+    await route.fulfill({ status: 201, json: { ...input, id: 'schedule-team', status: 'active', created_at: '', updated_at: '' } })
+  })
+  await page.route(`${addonOrigin}/`, route => route.fulfill({
+    contentType: 'text/html',
+    body: `<!doctype html><body><p id="status">waiting</p><script>
+      let instance
+      addEventListener('message', event => {
+        const message = event.data
+        if (message?.type === 'ccplant.addon.ready') {
+          document.querySelector('#status').textContent = message.scope + ':' + message.team_id
+          parent.postMessage({version: 1, addon: '${addonName}', request_id: 'start', action: 'instance.start', payload: {}}, '${frontendOrigin}')
+        } else if (message?.request_id === 'start' && message.ok) {
+          instance = message.result.instance_id
+          parent.postMessage({version: 1, addon: '${addonName}', request_id: 'escape', action: 'schedules.create', payload: {instance_id: instance, component: 'escape', resource: {name: 'Escape', cron_expr: '0 9 * * *', scope: 'user'}}}, '${frontendOrigin}')
+        } else if (message?.request_id === 'escape' && !message.ok && message.error?.code === 'scope_boundary') {
+          parent.postMessage({version: 1, addon: '${addonName}', request_id: 'create', action: 'schedules.create', payload: {instance_id: instance, component: 'review', resource: {name: 'Review', cron_expr: '0 9 * * *', labels: {environment: 'production', repository: 'acme/service'}}}}, '${frontendOrigin}')
+        } else if (message?.request_id === 'create' && message.ok) {
+          parent.postMessage({version: 1, addon: '${addonName}', request_id: 'hidden', action: 'schedules.create', payload: {instance_id: instance, component: 'hidden', resource: {name: 'Hidden', cron_expr: '0 9 * * *', labels: {confidential: 'blocked'}}}}, '${frontendOrigin}')
+        } else if (message?.request_id === 'hidden' && !message.ok) {
+          document.querySelector('#status').textContent = message.error.code
+        }
+      })
+    </script></body>`,
+  }))
+
+  await page.goto(`/addons/${addonName}`)
+  await expect(page.frameLocator('iframe[title="Team addon"]').locator('#status')).toHaveText('tag_denied')
+  expect(scheduleRequests).toHaveLength(1)
+  expect(scheduleRequests[0]).toMatchObject({ scope: 'team', team_id: 'acme/platform', labels: { environment: 'staging', repository: 'acme/service' } })
+})
