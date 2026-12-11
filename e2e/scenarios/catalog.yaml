@@ -748,7 +748,7 @@ scenarios:
       agent_type: pi
   - id: api.integration.slackbot-workspace-selector
     category: integration
-    description: SlackBotのworkspace名前selectorを保存し、同名workspaceの入れ替え後も起動時解決が新workspaceへ追従する
+    description: workspaceへ任意タグを保存し、SlackBotの名前・タグselectorが同条件のworkspace入れ替え後も新workspaceへ追従する
     kind: go-test
     package: ./scenarios/api
     test: TestSlackBotWorkspaceSelectorFollowsReplacement

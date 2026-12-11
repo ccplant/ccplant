@@ -212,6 +212,54 @@ func TestResolveStartWorkspaceRejectsConflictingSources(t *testing.T) {
 	}
 }
 
+func TestUpdateWorkspaceReplacesTags(t *testing.T) {
+	template := &entities.SessionContextTemplate{
+		ID: "workspace-one", Name: "base", OwnerUserID: "alice", Scope: entities.ScopeUser,
+		Tags: map[string]string{"old": "tag"}, Status: entities.SessionContextTemplateReady,
+	}
+	repo := &contextTemplateStateRepo{templates: []*entities.SessionContextTemplate{template}}
+	controller := &SessionController{contextTemplateRepo: repo}
+	req := httptest.NewRequest(http.MethodPatch, "/workspaces/workspace-one", strings.NewReader(`{"tags":{" purpose ":" slackbot ","environment":"production"}}`))
+	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+	recorder := httptest.NewRecorder()
+	ctx := echo.New().NewContext(req, recorder)
+	ctx.SetPath("/workspaces/:workspaceId")
+	ctx.SetParamNames("workspaceId")
+	ctx.SetParamValues(template.ID)
+	ctx.Set("authz_context", &auth.AuthorizationContext{PersonalScope: auth.PersonalScopeAuth{UserID: "alice"}})
+
+	if err := controller.UpdateWorkspace(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if recorder.Code != http.StatusOK || len(template.Tags) != 2 || template.Tags["purpose"] != "slackbot" || template.Tags["environment"] != "production" {
+		t.Fatalf("status=%d tags=%v body=%s", recorder.Code, template.Tags, recorder.Body.String())
+	}
+}
+
+func TestUpdateWorkspaceRejectsEmptyTagWithoutMutation(t *testing.T) {
+	template := &entities.SessionContextTemplate{
+		ID: "workspace-one", Name: "base", OwnerUserID: "alice", Scope: entities.ScopeUser,
+		Tags: map[string]string{"purpose": "slackbot"}, Status: entities.SessionContextTemplateReady,
+	}
+	controller := &SessionController{contextTemplateRepo: &contextTemplateStateRepo{templates: []*entities.SessionContextTemplate{template}}}
+	req := httptest.NewRequest(http.MethodPatch, "/workspaces/workspace-one", strings.NewReader(`{"tags":{"purpose":" "}}`))
+	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+	ctx := echo.New().NewContext(req, httptest.NewRecorder())
+	ctx.SetPath("/workspaces/:workspaceId")
+	ctx.SetParamNames("workspaceId")
+	ctx.SetParamValues(template.ID)
+	ctx.Set("authz_context", &auth.AuthorizationContext{PersonalScope: auth.PersonalScopeAuth{UserID: "alice"}})
+
+	err := controller.UpdateWorkspace(ctx)
+	httpErr, ok := err.(*echo.HTTPError)
+	if !ok || httpErr.Code != http.StatusBadRequest {
+		t.Fatalf("error=%v, want HTTP 400", err)
+	}
+	if len(template.Tags) != 1 || template.Tags["purpose"] != "slackbot" {
+		t.Fatalf("rejected update mutated tags=%v", template.Tags)
+	}
+}
+
 func TestResolveStartWorkspaceSelectorFollowsReplacement(t *testing.T) {
 	repo := &contextTemplateStateRepo{templates: []*entities.SessionContextTemplate{{
 		ID: "workspace-old", SnapshotID: "snapshot-old", Name: "slackbot-base", OwnerUserID: "alice",

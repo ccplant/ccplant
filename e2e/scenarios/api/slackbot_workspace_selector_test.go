@@ -25,6 +25,7 @@ func TestSlackBotWorkspaceSelectorFollowsReplacement(t *testing.T) {
 	c := client(t)
 	name := apitest.UniqueName()
 	workspaceName := name + "-workspace"
+	workspaceTags := map[string]string{"purpose": "slackbot", "environment": name}
 	workspaceIDs := make([]string, 0, 2)
 	var botPath string
 	t.Cleanup(func() {
@@ -56,6 +57,9 @@ func TestSlackBotWorkspaceSelectorFollowsReplacement(t *testing.T) {
 			return "", fmt.Errorf("import workspace %q returned an empty id", filename)
 		}
 		workspaceIDs = append(workspaceIDs, workspace.ID)
+		request(t, c, http.MethodPatch, "/workspaces/"+url.PathEscape(workspace.ID), map[string]any{
+			"tags": workspaceTags,
+		}, nil, http.StatusOK)
 		return workspace.ID, nil
 	}
 
@@ -67,7 +71,7 @@ func TestSlackBotWorkspaceSelectorFollowsReplacement(t *testing.T) {
 		"allowed_channel_names": []string{name},
 		"bot_token":             "xoxb-" + name, "app_token": "xapp-" + name,
 		"session_config": map[string]any{
-			"workspace_selector": map[string]any{"name": workspaceName},
+			"workspace_selector": map[string]any{"name": workspaceName, "tags": workspaceTags},
 		},
 	}, &created, http.StatusCreated)
 	if created.ID == "" {
@@ -84,6 +88,9 @@ func TestSlackBotWorkspaceSelectorFollowsReplacement(t *testing.T) {
 		request(t, c, http.MethodGet, botPath, nil, &bot, http.StatusOK)
 		if bot.SessionConfig.WorkspaceSelector.Name != workspaceName {
 			t.Fatalf("stored workspace selector=%+v", bot.SessionConfig.WorkspaceSelector)
+		}
+		if bot.SessionConfig.WorkspaceSelector.Tags["purpose"] != workspaceTags["purpose"] || bot.SessionConfig.WorkspaceSelector.Tags["environment"] != workspaceTags["environment"] {
+			t.Fatalf("stored workspace selector tags=%v", bot.SessionConfig.WorkspaceSelector.Tags)
 		}
 		return bot.SessionConfig.WorkspaceSelector
 	}

@@ -11,6 +11,8 @@ import { createAgentAPIProxyClientFromStorage } from '../../lib/agentapi-proxy-c
 import { Workspace } from '../../types/agentapi'
 import { formatDate } from '../../utils/timeUtils'
 
+type TagPair = { key: string; value: string }
+
 export default function WorkspacesPage() {
   const router = useRouter()
   const { selectedTeam, isLoading: isTeamScopeLoading } = useTeamScope()
@@ -24,6 +26,7 @@ export default function WorkspacesPage() {
   const [editTarget, setEditTarget] = useState<Workspace | null>(null)
   const [editName, setEditName] = useState('')
   const [editDescription, setEditDescription] = useState('')
+  const [editTags, setEditTags] = useState<TagPair[]>([{ key: '', value: '' }])
   const [saving, setSaving] = useState(false)
   const [deletingId, setDeletingId] = useState<string | null>(null)
 
@@ -49,14 +52,43 @@ export default function WorkspacesPage() {
     setEditTarget(workspace)
     setEditName(workspace.name)
     setEditDescription(workspace.description || '')
+    setEditTags(workspace.tags && Object.keys(workspace.tags).length > 0
+      ? Object.entries(workspace.tags).map(([key, value]) => ({ key, value }))
+      : [{ key: '', value: '' }])
+  }
+
+  const updateEditTag = (index: number, field: keyof TagPair, value: string) => {
+    setEditTags(items => items.map((item, itemIndex) => itemIndex === index ? { ...item, [field]: value } : item))
+  }
+
+  const removeEditTag = (index: number) => {
+    setEditTags(items => items.length === 1 ? [{ key: '', value: '' }] : items.filter((_, itemIndex) => itemIndex !== index))
+  }
+
+  const workspaceTags = () => {
+    const tags: Record<string, string> = {}
+    for (const pair of editTags) {
+      const key = pair.key.trim()
+      const value = pair.value.trim()
+      if (!key && !value) continue
+      if (!key || !value) throw new Error('タグのキーと値を両方入力してください')
+      if (Object.prototype.hasOwnProperty.call(tags, key)) throw new Error(`タグ「${key}」が重複しています`)
+      tags[key] = value
+    }
+    return tags
   }
 
   const updateWorkspace = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     if (!editTarget || !editName.trim()) return
-    setSaving(true)
     try {
-      const updated = await agentAPI.updateWorkspace(editTarget.id, { name: editName.trim(), description: editDescription.trim() })
+      const tags = workspaceTags()
+      setSaving(true)
+      const updated = await agentAPI.updateWorkspace(editTarget.id, {
+        name: editName.trim(),
+        description: editDescription.trim(),
+        tags,
+      })
       setWorkspaces(items => items.map(item => item.id === updated.id ? updated : item))
       setEditTarget(null)
     } catch (err) {
@@ -148,6 +180,9 @@ export default function WorkspacesPage() {
                           <h2 className="truncate font-semibold text-gray-950 dark:text-white">{workspace.name}</h2>
                         </div>
                         {workspace.description && <p className="mt-2 text-sm text-gray-600 dark:text-gray-300">{workspace.description}</p>}
+                        {workspace.tags && Object.keys(workspace.tags).length > 0 && <div className="mt-2 flex flex-wrap gap-1.5" aria-label="ワークスペースタグ">
+                          {Object.entries(workspace.tags).map(([key, value]) => <span key={key} className="rounded border border-amber-200 bg-amber-50 px-2 py-0.5 font-mono text-xs text-amber-900 dark:border-amber-900 dark:bg-amber-950/50 dark:text-amber-200">{key}={value}</span>)}
+                        </div>}
                         <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-gray-500 dark:text-gray-400">
                           <span className="inline-flex items-center gap-1"><Clock3 className="h-3.5 w-3.5" />保存 {formatDate(workspace.created_at)}</span>
                           <span>{workspace.use_count} 回使用</span>
@@ -179,7 +214,23 @@ export default function WorkspacesPage() {
       {editTarget && <div className="fixed inset-0 z-50 flex items-center justify-center bg-gray-950/50 px-4" onMouseDown={event => { if (event.target === event.currentTarget && !saving) setEditTarget(null) }}>
         <form onSubmit={updateWorkspace} className="w-full max-w-lg rounded-xl bg-white shadow-2xl dark:bg-gray-900" role="dialog" aria-modal="true" aria-labelledby="workspace-edit-title">
           <div className="flex justify-between border-b border-gray-200 px-5 py-4 dark:border-gray-700"><h2 id="workspace-edit-title" className="text-lg font-semibold text-gray-950 dark:text-white">ワークスペースを編集</h2><button type="button" onClick={() => setEditTarget(null)} disabled={saving} className="rounded p-1 text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-800" aria-label="閉じる"><X className="h-5 w-5" /></button></div>
-          <div className="space-y-4 px-5 py-5"><label className="block"><span className="text-sm font-medium text-gray-800 dark:text-gray-200">名前</span><input autoFocus required maxLength={120} value={editName} onChange={event => setEditName(event.target.value)} className="mt-1.5 w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-gray-900 dark:border-gray-600 dark:bg-gray-950 dark:text-white" /></label><label className="block"><span className="text-sm font-medium text-gray-800 dark:text-gray-200">説明</span><textarea rows={3} maxLength={500} value={editDescription} onChange={event => setEditDescription(event.target.value)} className="mt-1.5 w-full resize-none rounded-md border border-gray-300 bg-white px-3 py-2 text-gray-900 dark:border-gray-600 dark:bg-gray-950 dark:text-white" /></label></div>
+          <div className="space-y-4 px-5 py-5">
+            <label className="block"><span className="text-sm font-medium text-gray-800 dark:text-gray-200">名前</span><input autoFocus required maxLength={120} value={editName} onChange={event => setEditName(event.target.value)} className="mt-1.5 w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-gray-900 dark:border-gray-600 dark:bg-gray-950 dark:text-white" /></label>
+            <label className="block"><span className="text-sm font-medium text-gray-800 dark:text-gray-200">説明</span><textarea rows={3} maxLength={500} value={editDescription} onChange={event => setEditDescription(event.target.value)} className="mt-1.5 w-full resize-none rounded-md border border-gray-300 bg-white px-3 py-2 text-gray-900 dark:border-gray-600 dark:bg-gray-950 dark:text-white" /></label>
+            <fieldset>
+              <legend className="text-sm font-medium text-gray-800 dark:text-gray-200">タグ</legend>
+              <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">SlackBot の workspace selector などで、完全一致する workspace を選ぶために使えます。</p>
+              <div className="mt-2 space-y-2">
+                {editTags.map((pair, index) => <div key={index} className="flex items-center gap-2">
+                  <input aria-label={`タグ ${index + 1} のキー`} value={pair.key} onChange={event => updateEditTag(index, 'key', event.target.value)} placeholder="key" className="min-w-0 flex-1 rounded-md border border-gray-300 bg-white px-2.5 py-2 font-mono text-sm text-gray-900 dark:border-gray-600 dark:bg-gray-950 dark:text-white" />
+                  <span className="text-sm text-gray-400">=</span>
+                  <input aria-label={`タグ ${index + 1} の値`} value={pair.value} onChange={event => updateEditTag(index, 'value', event.target.value)} placeholder="value" className="min-w-0 flex-1 rounded-md border border-gray-300 bg-white px-2.5 py-2 font-mono text-sm text-gray-900 dark:border-gray-600 dark:bg-gray-950 dark:text-white" />
+                  <button type="button" aria-label={`タグ ${index + 1} を削除`} onClick={() => removeEditTag(index)} className="rounded p-1.5 text-gray-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40">×</button>
+                </div>)}
+              </div>
+              <button type="button" onClick={() => setEditTags(items => [...items, { key: '', value: '' }])} className="mt-2 text-sm font-medium text-amber-700 hover:text-amber-900 dark:text-amber-300 dark:hover:text-amber-200">+ タグを追加</button>
+            </fieldset>
+          </div>
           <div className="flex justify-end gap-2 border-t border-gray-200 bg-gray-50 px-5 py-3 dark:border-gray-700 dark:bg-gray-900"><button type="button" onClick={() => setEditTarget(null)} disabled={saving} className="rounded-md px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-200 dark:text-gray-300 dark:hover:bg-gray-800">キャンセル</button><button type="submit" disabled={saving || !editName.trim()} className="inline-flex items-center gap-2 rounded-md bg-gray-900 px-4 py-2 text-sm font-medium text-white hover:bg-gray-700 disabled:opacity-50 dark:bg-white dark:text-gray-900">{saving && <LoaderCircle className="h-4 w-4 animate-spin" />}保存</button></div>
         </form>
       </div>}
