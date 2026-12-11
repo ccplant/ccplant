@@ -797,6 +797,13 @@ scenarios:
     tag: "@settings-home-channel"
     timeout: 2m
     capabilities: [chromium]
+  - id: frontend.settings.pools-scope-navigation
+    category: settings
+    description: team設定からPool操作へ移動しても設定サイドバーと選択中のteam scopeを維持する
+    kind: playwright
+    tag: "@settings-pools-scope"
+    timeout: 2m
+    capabilities: [chromium]
   - id: frontend.session.progress-state-machine
     category: session
     description: 作成progress、SSE再接続、古いstatus event拒否をブラウザUIで直接検証する
