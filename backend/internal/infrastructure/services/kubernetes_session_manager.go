@@ -4551,6 +4551,12 @@ func (m *KubernetesSessionManager) buildDeployment(ctx context.Context, session 
 			},
 		},
 	}
+	if dindEnabled && m.k8sConfig.DinDRootless {
+		// Keep DinD's namespace-local root and capabilities out of the node user
+		// namespace. Unlike a sandbox RuntimeClass, this uses Kubernetes' native
+		// Pod user namespace and needs no node runtime installation.
+		deployment.Spec.Template.Spec.HostUsers = boolPtr(false)
+	}
 	if err := m.applySessionPodTemplateFile(&deployment.Spec.Template); err != nil {
 		return nil, err
 	}
@@ -4688,6 +4694,18 @@ func restoreSessionPodTemplateInvariants(template *corev1.PodTemplateSpec, gener
 	template.Spec.EnableServiceLinks = generated.Spec.EnableServiceLinks
 	template.Spec.AutomountServiceAccountToken = generated.Spec.AutomountServiceAccountToken
 	template.Spec.RestartPolicy = generated.Spec.RestartPolicy
+	if generatedDind := findContainerByName(generated.Spec.Containers, "docker-dind"); generatedDind != nil {
+		// Keep the selected privileged or rootless DinD boundary intact. Do not
+		// let a pod-template patch switch modes or replace the runtime command.
+		template.Spec.HostUsers = generated.Spec.HostUsers
+		if existing := findContainerByName(template.Spec.Containers, generatedDind.Name); existing != nil {
+			existing.SecurityContext = generatedDind.SecurityContext.DeepCopy()
+			existing.Command = append([]string(nil), generatedDind.Command...)
+			existing.Args = append([]string(nil), generatedDind.Args...)
+		} else {
+			template.Spec.Containers = append(template.Spec.Containers, *generatedDind)
+		}
+	}
 
 	// Manager-owned sidecars must not be removed or weakened by a pod template.
 	// Moli intentionally binds to loopback, so replacing its generated command or
@@ -5449,6 +5467,68 @@ func (m *KubernetesSessionManager) buildDinDContainers(docker *sessionsettings.D
 	rootUID := int64(0)
 
 	dindArgs := []string{"dockerd", "--host=tcp://127.0.0.1:2375", "--tls=false"}
+	var command []string
+	securityContext := &corev1.SecurityContext{
+		Privileged:   &trueVal,
+		RunAsUser:    &rootUID,
+		RunAsNonRoot: &falseVal,
+	}
+	if m.k8sConfig.DinDRootless {
+		rootGID := int64(0)
+		unmaskedProcMount := corev1.UnmaskedProcMount
+		command = []string{"/bin/sh", "-ec"}
+		dindArgs = []string{
+			`cat >/tmp/ccplant-userns-runc <<'EOF'
+#!/bin/sh
+bundle=
+take_bundle=false
+for arg in "$@"; do
+  if "$take_bundle"; then bundle=$arg; take_bundle=false; fi
+  case "$arg" in
+    --bundle) take_bundle=true ;;
+    --bundle=*) bundle=${arg#--bundle=} ;;
+  esac
+done
+if [ -n "$bundle" ] && [ -f "$bundle/config.json" ]; then
+  sed -i \
+    -e 's/,"cgroupsPath"[[:space:]]*:[[:space:]]*"[^"]*"//' \
+    -e 's/"cgroupsPath"[[:space:]]*:[[:space:]]*"[^"]*",//' \
+    "$bundle/config.json"
+fi
+exec runc --rootless=true "$@"
+EOF
+chmod 0755 /tmp/ccplant-userns-runc
+exec "$@"`,
+			"dind-bootstrap",
+			"dockerd",
+			"--host=tcp://127.0.0.1:2375",
+			"--tls=false",
+			"--storage-driver=vfs",
+			"--add-runtime=ccplant-userns=/tmp/ccplant-userns-runc",
+			"--default-runtime=ccplant-userns",
+		}
+		securityContext = &corev1.SecurityContext{
+			Privileged:   &falseVal,
+			RunAsUser:    &rootUID,
+			RunAsGroup:   &rootGID,
+			RunAsNonRoot: &falseVal,
+			// These capabilities are scoped to the Pod user namespace because
+			// hostUsers=false. They cannot act on the node user namespace.
+			Capabilities: &corev1.Capabilities{
+				Drop: []corev1.Capability{"ALL"},
+				Add: []corev1.Capability{
+					"SYS_ADMIN", "NET_ADMIN", "SYS_CHROOT", "MKNOD",
+					"SETUID", "SETGID", "SETPCAP", "SETFCAP",
+					"DAC_OVERRIDE", "CHOWN", "FOWNER", "FSETID", "KILL",
+					"AUDIT_WRITE", "NET_BIND_SERVICE", "NET_RAW",
+				},
+			},
+			// Nested container runtimes need mount(2) and namespace creation.
+			ProcMount:       &unmaskedProcMount,
+			SeccompProfile:  &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeUnconfined},
+			AppArmorProfile: &corev1.AppArmorProfile{Type: corev1.AppArmorProfileTypeUnconfined},
+		}
+	}
 	if docker != nil {
 		for _, reg := range docker.Registries {
 			if reg.Insecure && reg.Server != "" {
@@ -5461,12 +5541,9 @@ func (m *KubernetesSessionManager) buildDinDContainers(docker *sessionsettings.D
 		Name:            "docker-dind",
 		Image:           dindImage,
 		ImagePullPolicy: corev1.PullPolicy(m.k8sConfig.ImagePullPolicy),
+		Command:         command,
 		Args:            dindArgs,
-		SecurityContext: &corev1.SecurityContext{
-			Privileged:   &trueVal,
-			RunAsUser:    &rootUID,
-			RunAsNonRoot: &falseVal,
-		},
+		SecurityContext: securityContext,
 		Resources: buildResourceRequirements(
 			defaultIfEmpty(m.k8sConfig.DinDCPURequest, "2"),
 			defaultIfEmpty(m.k8sConfig.DinDCPULimit, "2"),

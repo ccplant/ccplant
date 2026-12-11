@@ -409,8 +409,10 @@ type KubernetesSessionConfig struct {
 	NetworkFilterInitMemoryLimit   string `json:"network_filter_init_memory_limit" mapstructure:"network_filter_init_memory_limit"`
 
 	// DinD (Docker in Docker) sidecar configuration.
-	// Sessions with docker.enabled=true in their params get a privileged DinD sidecar
-	// and DOCKER_HOST set so the main container can run docker commands.
+	// Sessions with docker.enabled=true get DOCKER_HOST for docker commands.
+	// DinDRootless opts into running DinD without privileged in a Kubernetes
+	// Pod user namespace. The default keeps the legacy privileged DinD mode.
+	DinDRootless bool `json:"dind_rootless" mapstructure:"dind_rootless"`
 
 	// DinDImage is the container image for the DinD sidecar.
 	// Defaults to "docker:dind" if not specified.
@@ -1457,6 +1459,7 @@ func bindEnvVars(v *viper.Viper) {
 	_ = v.BindEnv("kubernetes_session.moli_cpu_limit", "AGENTAPI_K8S_SESSION_MOLI_CPU_LIMIT")
 	_ = v.BindEnv("kubernetes_session.moli_memory_request", "AGENTAPI_K8S_SESSION_MOLI_MEMORY_REQUEST")
 	_ = v.BindEnv("kubernetes_session.moli_memory_limit", "AGENTAPI_K8S_SESSION_MOLI_MEMORY_LIMIT")
+	_ = v.BindEnv("kubernetes_session.dind_rootless", "AGENTAPI_K8S_SESSION_DIND_ROOTLESS")
 	_ = v.BindEnv("kubernetes_session.dind_cpu_request", "AGENTAPI_K8S_SESSION_DIND_CPU_REQUEST")
 	_ = v.BindEnv("kubernetes_session.dind_cpu_limit", "AGENTAPI_K8S_SESSION_DIND_CPU_LIMIT")
 	_ = v.BindEnv("kubernetes_session.dind_memory_request", "AGENTAPI_K8S_SESSION_DIND_MEMORY_REQUEST")
@@ -1696,6 +1699,7 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("kubernetes_session.moli_cpu_limit", "1")
 	v.SetDefault("kubernetes_session.moli_memory_request", "128Mi")
 	v.SetDefault("kubernetes_session.moli_memory_limit", "512Mi")
+	v.SetDefault("kubernetes_session.dind_rootless", false)
 	v.SetDefault("kubernetes_session.dind_cpu_request", "2")
 	v.SetDefault("kubernetes_session.dind_cpu_limit", "2")
 	v.SetDefault("kubernetes_session.dind_memory_request", "2Gi")

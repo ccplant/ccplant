@@ -111,6 +111,7 @@
         "dind": {
           "type": "object",
           "properties": {
+            "rootless": {"type": "boolean", "description": "Run DinD without privileged in a Kubernetes Pod user namespace."},
             "resources": {"$ref": "#/$defs/resourceRequirements"}
           }
         },
