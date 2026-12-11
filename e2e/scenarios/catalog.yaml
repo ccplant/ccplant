@@ -851,6 +851,13 @@ scenarios:
     tag: "@settings-pools-scope"
     timeout: 2m
     capabilities: [chromium]
+  - id: frontend.settings.team-session-profile-pool
+    category: settings
+    description: team Session ProfileのPool候補取得がteam_idを送り、そのチームで利用可能なPoolを選択肢に表示する
+    kind: playwright
+    tag: "@team-session-profile-pool"
+    timeout: 2m
+    capabilities: [chromium]
   - id: frontend.session.progress-state-machine
     category: session
     description: 作成progress、SSE再接続、古いstatus event拒否をブラウザUIで直接検証する

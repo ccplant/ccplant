@@ -56,6 +56,14 @@ describe('SessionProfileEditor storage', () => {
 })
 
 describe('SessionProfileEditor legacy pool settings', () => {
+  it('loads pool choices for the team that owns the profile', async () => {
+    mocks.client.getAvailableSessionPools.mockResolvedValueOnce([{ name: 'team-pool', enabled: true }])
+    render(<SessionProfileEditor section="pool" onClose={vi.fn()} onSuccess={vi.fn()} editingProfile={{ id: 'profile', name: 'Team', scope: 'team', team_id: 'org/team', created_at: '', updated_at: '', config: {} }} />)
+
+    expect(await screen.findByRole('option', { name: 'team-pool' })).toBeVisible()
+    expect(mocks.client.getAvailableSessionPools).toHaveBeenCalledWith('org/team')
+  })
+
   it('returns the saved profile without closing the editor', async () => {
     const saved = { id: 'profile', name: 'Saved', created_at: '', updated_at: '', config: {} }
     const onSuccess = vi.fn()

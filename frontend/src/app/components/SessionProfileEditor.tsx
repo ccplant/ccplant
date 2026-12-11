@@ -174,7 +174,7 @@ export default function SessionProfileEditor({
         setSandboxPolicies([])
       }
       try {
-        setAvailablePools(await client.getAvailableSessionPools())
+        setAvailablePools(await client.getAvailableSessionPools(scope === 'team' ? teamId : undefined))
       } catch {
         setAvailablePools([])
       }
