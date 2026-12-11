@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -92,9 +93,13 @@ func TestSlackBotWorkspaceSelectorFollowsReplacement(t *testing.T) {
 				WorkspaceID string `json:"workspace_id"`
 			} `json:"effective_request"`
 		}
-		request(t, c, http.MethodPost, "/start?dry_run=true", map[string]any{
+		input := map[string]any{
 			"scope": "user", "workspace_selector": selector,
-		}, &preview, http.StatusOK)
+		}
+		if pool := strings.TrimSpace(os.Getenv("E2E_PARAM_POOL")); pool != "" {
+			input["params"] = map[string]any{"pool": pool}
+		}
+		request(t, c, http.MethodPost, "/start?dry_run=true", input, &preview, http.StatusOK)
 		return preview.EffectiveRequest.WorkspaceID
 	}
 
@@ -127,4 +132,5 @@ func TestSlackBotWorkspaceSelectorFollowsReplacement(t *testing.T) {
 	if got := previewWorkspace(readSelector()); got != newID {
 		t.Fatalf("replacement selector resolved workspace %q, want %q", got, newID)
 	}
+	t.Logf("workspace selector followed replacement %s -> %s", oldID, newID)
 }

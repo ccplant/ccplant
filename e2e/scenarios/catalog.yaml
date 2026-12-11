@@ -703,6 +703,8 @@ scenarios:
     package: ./scenarios/api
     test: TestSlackBotWorkspaceSelectorFollowsReplacement
     timeout: 2m
+    parameters:
+      pool: ""
   - id: api.integration.slackbot-identity-policy
     category: integration
     description: 通常BotはDM確認なしで動作し、個人用Bot機能はDM確認前に有効化できない
