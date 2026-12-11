@@ -25,11 +25,15 @@ test('team member registers a least-privilege addon @team-addon-management', asy
   await page.getByLabel('説明').fill('Team-owned review UI')
   await page.getByLabel('schedules.read').check()
   await page.getByLabel('schedules.create').check()
+  await page.getByLabel('固定タグ（1行に key=value）').fill('environment=staging')
+  await page.getByLabel('表示可能なタグキー（カンマ区切り）').fill('environment, repository')
   await page.getByRole('button', { name: '登録する' }).click()
 
   await expect.poll(() => created).toMatchObject({
     team_id: 'acme/platform', display_name: 'Repository review', ui_origin: 'https://review.addons.example.net',
     capabilities: ['schedules.read', 'schedules.create'],
+    tag_policy: { required: { environment: 'staging' }, visible_keys: ['environment', 'repository'] },
   })
   await expect(page.getByText('acme/platform · https://review.addons.example.net')).toBeVisible()
+  await expect(page.getByText('固定タグ environment=staging · 表示 environment, repository')).toBeVisible()
 })

@@ -17,18 +17,19 @@ type Catalog struct {
 }
 
 type CatalogEntry struct {
-	Name         string   `json:"name"`
-	DisplayName  string   `json:"display_name"`
-	Description  string   `json:"description,omitempty"`
-	Publisher    string   `json:"publisher,omitempty"`
-	IconURL      string   `json:"icon_url,omitempty"`
-	UIOrigin     string   `json:"ui_origin"`
-	EntryURL     string   `json:"entry_url"`
-	Access       string   `json:"access"`
-	Capabilities []string `json:"capabilities"`
-	Scope        string   `json:"scope"`
-	TeamID       string   `json:"team_id,omitempty"`
-	Manageable   bool     `json:"manageable,omitempty"`
+	Name         string                 `json:"name"`
+	DisplayName  string                 `json:"display_name"`
+	Description  string                 `json:"description,omitempty"`
+	Publisher    string                 `json:"publisher,omitempty"`
+	IconURL      string                 `json:"icon_url,omitempty"`
+	UIOrigin     string                 `json:"ui_origin"`
+	EntryURL     string                 `json:"entry_url"`
+	Access       string                 `json:"access"`
+	Capabilities []string               `json:"capabilities"`
+	TagPolicy    *config.AddonTagPolicy `json:"tag_policy,omitempty"`
+	Scope        string                 `json:"scope"`
+	TeamID       string                 `json:"team_id,omitempty"`
+	Manageable   bool                   `json:"manageable,omitempty"`
 }
 
 func NewCatalog(addons map[string]config.AddonConfig) *Catalog {
@@ -61,7 +62,7 @@ func (c *Catalog) List(ctx echo.Context) error {
 		entries = append(entries, CatalogEntry{
 			Name: name, DisplayName: configured.DisplayName, Description: configured.Description,
 			Publisher: configured.Publisher, IconURL: configured.IconURL, UIOrigin: configured.UIOrigin,
-			EntryURL: "/addons/" + name, Access: access, Capabilities: capabilities, Scope: "operator",
+			EntryURL: "/addons/" + name, Access: access, Capabilities: capabilities, TagPolicy: configured.TagPolicy, Scope: "operator",
 		})
 	}
 	if c.teamRepository != nil {
@@ -85,7 +86,7 @@ func (c *Catalog) List(ctx echo.Context) error {
 			entries = append(entries, CatalogEntry{
 				Name: addon.ID, DisplayName: addon.DisplayName, Description: addon.Description,
 				Publisher: addon.TeamID, UIOrigin: addon.UIOrigin, EntryURL: "/addons/" + addon.ID,
-				Access: "authenticated", Capabilities: capabilities, Scope: "team", TeamID: addon.TeamID,
+				Access: "authenticated", Capabilities: capabilities, TagPolicy: addon.TagPolicy, Scope: "team", TeamID: addon.TeamID,
 				Manageable: canUpdateTeamAddon(authz, addon.TeamID) || canDeleteTeamAddon(authz, addon.TeamID),
 			})
 		}

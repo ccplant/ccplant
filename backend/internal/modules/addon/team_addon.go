@@ -31,16 +31,17 @@ const (
 // TeamAddon is a team-owned registration for an independently deployed UI.
 // It intentionally has no credential, artifact, icon, or template fields.
 type TeamAddon struct {
-	ID           string    `json:"id"`
-	TeamID       string    `json:"team_id"`
-	DisplayName  string    `json:"display_name"`
-	Description  string    `json:"description,omitempty"`
-	UIOrigin     string    `json:"ui_origin"`
-	Capabilities []string  `json:"capabilities"`
-	Enabled      bool      `json:"enabled"`
-	CreatedBy    string    `json:"created_by"`
-	CreatedAt    time.Time `json:"created_at"`
-	UpdatedAt    time.Time `json:"updated_at"`
+	ID           string                 `json:"id"`
+	TeamID       string                 `json:"team_id"`
+	DisplayName  string                 `json:"display_name"`
+	Description  string                 `json:"description,omitempty"`
+	UIOrigin     string                 `json:"ui_origin"`
+	Capabilities []string               `json:"capabilities"`
+	TagPolicy    *config.AddonTagPolicy `json:"tag_policy,omitempty"`
+	Enabled      bool                   `json:"enabled"`
+	CreatedBy    string                 `json:"created_by"`
+	CreatedAt    time.Time              `json:"created_at"`
+	UpdatedAt    time.Time              `json:"updated_at"`
 	version      int64
 }
 
@@ -180,12 +181,13 @@ type TeamAddonController struct {
 }
 
 type teamAddonRequest struct {
-	TeamID       string   `json:"team_id"`
-	DisplayName  string   `json:"display_name"`
-	Description  string   `json:"description,omitempty"`
-	UIOrigin     string   `json:"ui_origin"`
-	Capabilities []string `json:"capabilities"`
-	Enabled      *bool    `json:"enabled,omitempty"`
+	TeamID       string                 `json:"team_id"`
+	DisplayName  string                 `json:"display_name"`
+	Description  string                 `json:"description,omitempty"`
+	UIOrigin     string                 `json:"ui_origin"`
+	Capabilities []string               `json:"capabilities"`
+	TagPolicy    *config.AddonTagPolicy `json:"tag_policy,omitempty"`
+	Enabled      *bool                  `json:"enabled,omitempty"`
 }
 
 func NewTeamAddonController(repository TeamAddonRepository) *TeamAddonController {
@@ -242,7 +244,7 @@ func (c *TeamAddonController) Create(ctx echo.Context) error {
 	}
 	now := c.now().UTC()
 	origin := strings.TrimSpace(request.UIOrigin)
-	addon := &TeamAddon{ID: "ta-" + strings.ReplaceAll(uuid.NewString(), "-", ""), TeamID: request.TeamID, DisplayName: strings.TrimSpace(request.DisplayName), Description: strings.TrimSpace(request.Description), UIOrigin: origin, Capabilities: append([]string(nil), request.Capabilities...), Enabled: true, CreatedBy: authz.PersonalScope.UserID, CreatedAt: now, UpdatedAt: now}
+	addon := &TeamAddon{ID: "ta-" + strings.ReplaceAll(uuid.NewString(), "-", ""), TeamID: request.TeamID, DisplayName: strings.TrimSpace(request.DisplayName), Description: strings.TrimSpace(request.Description), UIOrigin: origin, Capabilities: append([]string(nil), request.Capabilities...), TagPolicy: cloneAddonTagPolicy(request.TagPolicy), Enabled: true, CreatedBy: authz.PersonalScope.UserID, CreatedAt: now, UpdatedAt: now}
 	if err := validateTeamAddon(addon); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 	}
@@ -287,6 +289,7 @@ func (c *TeamAddonController) Update(ctx echo.Context) error {
 	addon.DisplayName = strings.TrimSpace(request.DisplayName)
 	addon.Description = strings.TrimSpace(request.Description)
 	addon.Capabilities = append([]string(nil), request.Capabilities...)
+	addon.TagPolicy = cloneAddonTagPolicy(request.TagPolicy)
 	if request.Enabled != nil {
 		addon.Enabled = *request.Enabled
 	}
@@ -358,6 +361,20 @@ func validateTeamAddon(addon *TeamAddon) error {
 	if len(addon.Capabilities) > 16 {
 		return errors.New("too many capabilities")
 	}
-	configuration := config.AddonConfig{Enabled: true, DisplayName: addon.DisplayName, Description: addon.Description, UIOrigin: addon.UIOrigin, Access: "authenticated", Capabilities: addon.Capabilities}
+	configuration := config.AddonConfig{Enabled: true, DisplayName: addon.DisplayName, Description: addon.Description, UIOrigin: addon.UIOrigin, Access: "authenticated", Capabilities: addon.Capabilities, TagPolicy: addon.TagPolicy}
 	return config.ValidateAddon(addon.ID, configuration)
+}
+
+func cloneAddonTagPolicy(policy *config.AddonTagPolicy) *config.AddonTagPolicy {
+	if policy == nil {
+		return nil
+	}
+	clone := &config.AddonTagPolicy{VisibleKeys: append([]string(nil), policy.VisibleKeys...)}
+	if policy.Required != nil {
+		clone.Required = make(map[string]string, len(policy.Required))
+		for key, value := range policy.Required {
+			clone.Required[key] = value
+		}
+	}
+	return clone
 }

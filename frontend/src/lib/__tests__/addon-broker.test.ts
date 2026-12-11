@@ -67,6 +67,47 @@ describe('AddonCapabilityBroker', () => {
     expect(api.deleteSchedule).not.toHaveBeenCalled()
   })
 
+  it('enforces required tags and discloses only granted tag keys', async () => {
+    const restrictedAddon: AddonCatalogEntry = {
+      ...addon,
+      capabilities: [...addon.capabilities, 'workspaces.read'],
+      tag_policy: { required: { environment: 'staging' }, visible_keys: ['environment', 'repository'] },
+    }
+    const { api, broker } = setup(restrictedAddon)
+    api.createSchedule.mockImplementation(async (input) => ({ ...input, id: 'schedule-1', status: 'active', created_at: '', updated_at: '' }))
+    const instance = await broker.request(message('instance.start')) as { instance_id: string }
+    const created = await broker.request(message('schedules.create', {
+      instance_id: instance.instance_id,
+      component: 'review',
+      resource: { name: 'Review', cron_expr: '0 9 * * *', labels: { environment: 'production', repository: 'acme/service' } },
+    })) as { labels: Record<string, string> }
+    expect(api.createSchedule).toHaveBeenCalledWith(expect.objectContaining({ labels: expect.objectContaining({ environment: 'staging', repository: 'acme/service' }) }))
+    expect(created.labels).toMatchObject({ environment: 'staging', repository: 'acme/service', 'ccplant.io/addon': 'review' })
+
+    await expect(broker.request(message('schedules.create', {
+      instance_id: instance.instance_id,
+      component: 'hidden',
+      resource: { name: 'Hidden', cron_expr: '0 9 * * *', labels: { confidential: 'do-not-disclose' } },
+    }))).rejects.toMatchObject({ code: 'tag_denied' })
+
+    api.getSchedules.mockResolvedValue({ schedules: [
+      { id: 'visible', name: 'Visible', status: 'active', created_at: '', updated_at: '', labels: { 'ccplant.io/addon': 'review', environment: 'staging', repository: 'acme/service', confidential: 'hidden' } },
+      { id: 'outside', name: 'Outside', status: 'active', created_at: '', updated_at: '', labels: { 'ccplant.io/addon': 'review', environment: 'production' } },
+    ] })
+    const listed = await broker.request(message('schedules.list', {})) as { schedules: Array<{ id: string; labels: Record<string, string> }> }
+    expect(api.getSchedules).toHaveBeenCalledWith(expect.objectContaining({ labels: { 'ccplant.io/addon': 'review', environment: 'staging' } }))
+    expect(listed.schedules).toEqual([expect.objectContaining({ id: 'visible', labels: {
+      'ccplant.io/addon': 'review', environment: 'staging', repository: 'acme/service',
+    } })])
+
+    api.listWorkspaces.mockResolvedValue({ workspaces: [
+      { id: 'workspace-visible', name: 'Visible', scope: 'team', status: 'ready', created_at: '', tags: { environment: 'staging', repository: 'acme/service', confidential: 'hidden' } },
+      { id: 'workspace-outside', name: 'Outside', scope: 'team', status: 'ready', created_at: '', tags: { environment: 'production' } },
+    ] })
+    const workspaces = await broker.request(message('workspaces.list', {})) as { workspaces: Array<{ id: string; tags: Record<string, string> }> }
+    expect(workspaces.workspaces).toEqual([expect.objectContaining({ id: 'workspace-visible', tags: { environment: 'staging', repository: 'acme/service' } })])
+  })
+
 	it('pins team addons to their registered team for create, list, and delete', async () => {
 		const teamAddon: AddonCatalogEntry = {
 			...addon,

@@ -65,6 +65,7 @@ test('team addon broker pins resource creation to its registered team @addon-tru
     json: { addons: [{
       name: addonName, display_name: 'Team addon', ui_origin: addonOrigin, entry_url: `/addons/${addonName}`,
       access: 'authenticated', scope: 'team', team_id: 'acme/platform', capabilities: ['schedules.create'],
+      tag_policy: { required: { environment: 'staging' }, visible_keys: ['environment', 'repository'] },
     }] },
   }))
   await page.route('**/api/v1/schedules', async route => {
@@ -85,16 +86,18 @@ test('team addon broker pins resource creation to its registered team @addon-tru
           instance = message.result.instance_id
           parent.postMessage({version: 1, addon: '${addonName}', request_id: 'escape', action: 'schedules.create', payload: {instance_id: instance, component: 'escape', resource: {name: 'Escape', cron_expr: '0 9 * * *', scope: 'user'}}}, '${frontendOrigin}')
         } else if (message?.request_id === 'escape' && !message.ok && message.error?.code === 'scope_boundary') {
-          parent.postMessage({version: 1, addon: '${addonName}', request_id: 'create', action: 'schedules.create', payload: {instance_id: instance, component: 'review', resource: {name: 'Review', cron_expr: '0 9 * * *'}}}, '${frontendOrigin}')
+          parent.postMessage({version: 1, addon: '${addonName}', request_id: 'create', action: 'schedules.create', payload: {instance_id: instance, component: 'review', resource: {name: 'Review', cron_expr: '0 9 * * *', labels: {environment: 'production', repository: 'acme/service'}}}}, '${frontendOrigin}')
         } else if (message?.request_id === 'create' && message.ok) {
-          document.querySelector('#status').textContent = 'created:' + message.result.team_id
+          parent.postMessage({version: 1, addon: '${addonName}', request_id: 'hidden', action: 'schedules.create', payload: {instance_id: instance, component: 'hidden', resource: {name: 'Hidden', cron_expr: '0 9 * * *', labels: {confidential: 'blocked'}}}}, '${frontendOrigin}')
+        } else if (message?.request_id === 'hidden' && !message.ok) {
+          document.querySelector('#status').textContent = message.error.code
         }
       })
     </script></body>`,
   }))
 
   await page.goto(`/addons/${addonName}`)
-  await expect(page.frameLocator('iframe[title="Team addon"]').locator('#status')).toHaveText('created:acme/platform')
+  await expect(page.frameLocator('iframe[title="Team addon"]').locator('#status')).toHaveText('tag_denied')
   expect(scheduleRequests).toHaveLength(1)
-  expect(scheduleRequests[0]).toMatchObject({ scope: 'team', team_id: 'acme/platform' })
+  expect(scheduleRequests[0]).toMatchObject({ scope: 'team', team_id: 'acme/platform', labels: { environment: 'staging', repository: 'acme/service' } })
 })

@@ -38,6 +38,12 @@ addons:
       - webhooks.create
       - webhooks.delete
       - workspaces.read
+    tag_policy:
+      required:
+        environment: staging
+      visible_keys:
+        - environment
+        - repository
     artifact:
       image: ghcr.io/example/repository-review@sha256:<digest>
       signer: https://github.com/example/repository-review/.github/workflows/release.yml@refs/tags/v*
@@ -49,7 +55,7 @@ For the Helm chart, place the same map under `backend.config.addons`. A direct s
 
 ### Team-owned registration
 
-Authenticated team members with create permission can register an addon from `/addons` or `POST /team-addons`. Team registrations accept only a display name, description, exact HTTPS UI origin, and the capability list. They cannot provide deployment artifacts, icons, credentials, templates, an access mode, or an ownership label.
+Authenticated team members with create permission can register an addon from `/addons` or `POST /team-addons`. Team registrations accept only a display name, description, exact HTTPS UI origin, capability list, and optional addon tag policy. They cannot provide deployment artifacts, icons, credentials, templates, an access mode, or an ownership label.
 
 The server assigns an opaque registration ID such as `ta-…`. That ID is both the iframe protocol identity and the value of `ccplant.io/addon`; a user-supplied display name is never used for authorization. The owning `team_id` and `ui_origin` are immutable. Changing deployed code to another origin requires a new registration and therefore a new capability grant. An origin can belong to only one enabled registration, including operator registrations, so browser storage cannot become an implicit cross-team channel. If an operator later reserves an existing team origin, the operator registration takes precedence and the team registration is suppressed from the runtime catalog until it is removed. Update and delete require the corresponding current team permission, and the catalog returns a registration only to current readers of that team.
 
@@ -59,6 +65,8 @@ The trusted broker pins team registrations to their owning scope:
 - conflicting scope input from the iframe is rejected;
 - deletion checks the registration label, resource scope, and team ID;
 - workspace disclosure is filtered to the registered team.
+
+An optional `tag_policy` narrows this boundary without changing native ccplant authorization. `required` is a fixed tag selector: the broker adds it to schedule/webhook list calls, forces it onto created resources, requires it before deletion, and filters workspaces by it. `visible_keys` is the allowlist of ordinary label/tag keys that addon code may submit or receive. Other ordinary keys are removed from responses, while the reserved `ccplant.io/addon*` labels remain visible for grouping. A configured empty `visible_keys` list reveals no ordinary tags. Omitting `tag_policy` preserves the existing addon behavior.
 
 Deleting a registration removes catalog access but deliberately does not cascade-delete schedules or webhooks. Those remain visible as native team resources so that removing an untrusted UI cannot destroy team data.
 

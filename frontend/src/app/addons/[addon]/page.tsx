@@ -63,7 +63,7 @@ export default function AddonShellPage() {
   const notifyReady = useCallback(() => {
     setFrameLoaded(true)
     if (!addon) return
-    iframeRef.current?.contentWindow?.postMessage({ version: 1, type: 'ccplant.addon.ready', addon: addon.name, capabilities: addon.capabilities, scope: addon.scope, team_id: addon.team_id }, addon.ui_origin)
+    iframeRef.current?.contentWindow?.postMessage({ version: 1, type: 'ccplant.addon.ready', addon: addon.name, capabilities: addon.capabilities, tag_policy: addon.tag_policy, scope: addon.scope, team_id: addon.team_id }, addon.ui_origin)
   }, [addon])
 
   if (loading) return <main className="grid min-h-dvh place-items-center bg-slate-950 text-white"><LoaderCircle className="h-7 w-7 animate-spin" aria-label="読み込み中" /></main>

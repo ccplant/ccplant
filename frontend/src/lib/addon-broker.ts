@@ -1,5 +1,5 @@
 import type { Workspace } from '@/types/agentapi'
-import type { AddonCatalogEntry, AddonRequestMessage } from '@/types/addon'
+import type { AddonCatalogEntry, AddonRequestMessage, AddonTagPolicy } from '@/types/addon'
 import type { CreateScheduleRequest, Schedule, ScheduleListResponse } from '@/types/schedule'
 import type { CreateWebhookRequest, Webhook, WebhookListResponse } from '@/types/webhook'
 
@@ -11,6 +11,7 @@ const REQUEST_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/
 const ADDON_NAME_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
 const ACTION_PATTERN = /^[a-z]+(?:\.[a-z]+)*$/
 const MAX_MESSAGE_BYTES = 128 * 1024
+const RESERVED_ADDON_LABELS = new Set([ADDON_LABEL, INSTANCE_LABEL, COMPONENT_LABEL])
 
 type AddonAPI = {
   getSchedules(params?: { scope?: 'user' | 'team'; team_id?: string; labels?: Record<string, string> }): Promise<ScheduleListResponse>
@@ -101,26 +102,36 @@ function safeSessionConfig(input: unknown): CreateScheduleRequest['session_confi
   }
 }
 
-function sanitizeSchedule(schedule: Schedule) {
+function matchesRequiredTags(tags: Record<string, string> | undefined, policy: AddonTagPolicy | undefined): boolean {
+  return Object.entries(policy?.required || {}).every(([key, value]) => tags?.[key] === value)
+}
+
+function sanitizeTags(tags: Record<string, string> | undefined, policy: AddonTagPolicy | undefined): Record<string, string> | undefined {
+  if (!tags || !policy) return tags
+  const visible = new Set(policy.visible_keys || [])
+  return Object.fromEntries(Object.entries(tags).filter(([key]) => RESERVED_ADDON_LABELS.has(key) || visible.has(key)))
+}
+
+function sanitizeSchedule(schedule: Schedule, policy?: AddonTagPolicy) {
   return {
     id: schedule.id, name: schedule.name, status: schedule.status, scheduled_at: schedule.scheduled_at,
     cron_expr: schedule.cron_expr, timezone: schedule.timezone, next_execution_at: schedule.next_execution_at,
-    scope: schedule.scope, team_id: schedule.team_id, labels: schedule.labels, created_at: schedule.created_at, updated_at: schedule.updated_at,
+    scope: schedule.scope, team_id: schedule.team_id, labels: sanitizeTags(schedule.labels, policy), created_at: schedule.created_at, updated_at: schedule.updated_at,
   }
 }
 
-function sanitizeWebhook(webhook: Webhook) {
+function sanitizeWebhook(webhook: Webhook, policy?: AddonTagPolicy) {
   return {
     id: webhook.id, name: webhook.name, status: webhook.status, type: webhook.type,
     webhook_url: webhook.webhook_url, has_secret: webhook.has_secret, scope: webhook.scope,
-    team_id: webhook.team_id, labels: webhook.labels, created_at: webhook.created_at, updated_at: webhook.updated_at,
+    team_id: webhook.team_id, labels: sanitizeTags(webhook.labels, policy), created_at: webhook.created_at, updated_at: webhook.updated_at,
   }
 }
 
-function sanitizeWorkspace(workspace: Workspace) {
+function sanitizeWorkspace(workspace: Workspace, policy?: AddonTagPolicy) {
   return {
     id: workspace.id, name: workspace.name, description: workspace.description, scope: workspace.scope,
-    team_id: workspace.team_id, status: workspace.status, tags: workspace.tags, created_at: workspace.created_at,
+    team_id: workspace.team_id, status: workspace.status, tags: sanitizeTags(workspace.tags, policy), created_at: workspace.created_at,
   }
 }
 
@@ -180,11 +191,23 @@ export class AddonCapabilityBroker {
 		return { scope: 'team', team_id: teamID }
 	}
 
-	private owns(resource: { labels?: Record<string, string>; scope?: string; team_id?: string }): boolean {
+  private owns(resource: { labels?: Record<string, string>; scope?: string; team_id?: string }): boolean {
 		if (resource.labels?.[ADDON_LABEL] !== this.options.addon.name) return false
+		if (!matchesRequiredTags(resource.labels, this.options.addon.tag_policy)) return false
 		if (this.options.addon.scope !== 'team') return true
 		return resource.scope === 'team' && resource.team_id === this.options.addon.team_id
 	}
+
+  private labels(input: unknown): Record<string, string> {
+    const labels = safeLabels(input)
+    const policy = this.options.addon.tag_policy
+    if (!policy) return labels
+    const visible = new Set(policy.visible_keys || [])
+    for (const key of Object.keys(labels)) {
+      if (!visible.has(key)) throw new AddonBrokerError('tag_denied', `tag ${key} is not granted`)
+    }
+    return { ...labels, ...(policy.required || {}) }
+  }
 
   async request(message: AddonRequestMessage): Promise<unknown> {
     if (message.addon !== this.options.addon.name) throw new AddonBrokerError('addon_mismatch', 'addon identity does not match this shell')
@@ -200,13 +223,13 @@ export class AddonCapabilityBroker {
     }
 
     const payload = object(message.payload)
-    const labels = { [ADDON_LABEL]: this.options.addon.name }
+    const labels = { ...(this.options.addon.tag_policy?.required || {}), [ADDON_LABEL]: this.options.addon.name }
     switch (message.action) {
       case 'schedules.list': {
         this.allow('schedules.read')
 		const scope = this.scope(payload)
 		const result = await this.options.api.getSchedules({ ...scope, labels })
-		return { schedules: result.schedules.filter((item) => this.owns(item)).map(sanitizeSchedule) }
+		return { schedules: result.schedules.filter((item) => this.owns(item)).map((item) => sanitizeSchedule(item, this.options.addon.tag_policy)) }
       }
       case 'schedules.create': {
         this.allow('schedules.create')
@@ -217,10 +240,10 @@ export class AddonCapabilityBroker {
           name: string(resource.name, 'name'), scheduled_at: optionalString(resource.scheduled_at, 'scheduled_at'),
           cron_expr: optionalString(resource.cron_expr, 'cron_expr'), timezone: optionalString(resource.timezone, 'timezone'),
           session_config: safeSessionConfig(resource.session_config), ...scope,
-          labels: { ...safeLabels(resource.labels), ...labels, [INSTANCE_LABEL]: instanceID, [COMPONENT_LABEL]: component },
+          labels: { ...this.labels(resource.labels), ...labels, [INSTANCE_LABEL]: instanceID, [COMPONENT_LABEL]: component },
         }
         if (!input.scheduled_at && !input.cron_expr) throw new AddonBrokerError('invalid_payload', 'scheduled_at or cron_expr is required')
-        return sanitizeSchedule(await this.options.api.createSchedule(input))
+        return sanitizeSchedule(await this.options.api.createSchedule(input), this.options.addon.tag_policy)
       }
       case 'schedules.delete': {
         this.allow('schedules.delete')
@@ -235,7 +258,7 @@ export class AddonCapabilityBroker {
         this.allow('webhooks.read')
 		const scope = this.scope(payload)
 		const result = await this.options.api.getWebhooks({ ...scope, labels })
-		return { webhooks: result.webhooks.filter((item) => this.owns(item)).map(sanitizeWebhook) }
+		return { webhooks: result.webhooks.filter((item) => this.owns(item)).map((item) => sanitizeWebhook(item, this.options.addon.tag_policy)) }
       }
       case 'webhooks.create': {
         this.allow('webhooks.create')
@@ -278,10 +301,10 @@ export class AddonCapabilityBroker {
             allowed_repositories: stringArray(githubValue.allowed_repositories, 'allowed_repositories'),
           } : undefined,
           triggers, session_config: safeSessionConfig(resource.session_config),
-          labels: { ...safeLabels(resource.labels), ...labels, [INSTANCE_LABEL]: instanceID, [COMPONENT_LABEL]: component },
+          labels: { ...this.labels(resource.labels), ...labels, [INSTANCE_LABEL]: instanceID, [COMPONENT_LABEL]: component },
         })
         if (created.secret) this.options.onGeneratedSecret?.({ type: 'webhook', id: created.id, name: created.name, secret: created.secret })
-        return sanitizeWebhook(created)
+        return sanitizeWebhook(created, this.options.addon.tag_policy)
       }
       case 'webhooks.delete': {
         this.allow('webhooks.delete')
@@ -298,7 +321,7 @@ export class AddonCapabilityBroker {
 		const workspaces = this.options.addon.scope === 'team'
 			? result.workspaces.filter((item) => item.scope === 'team' && item.team_id === this.options.addon.team_id)
 			: result.workspaces
-		return { workspaces: workspaces.map(sanitizeWorkspace) }
+		return { workspaces: workspaces.filter((item) => matchesRequiredTags(item.tags, this.options.addon.tag_policy)).map((item) => sanitizeWorkspace(item, this.options.addon.tag_policy)) }
       }
       default:
         throw new AddonBrokerError('unknown_action', 'action is not supported')

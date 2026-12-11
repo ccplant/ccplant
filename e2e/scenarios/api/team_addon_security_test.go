@@ -19,6 +19,10 @@ type teamAddonE2E struct {
 	DisplayName  string   `json:"display_name"`
 	UIOrigin     string   `json:"ui_origin"`
 	Capabilities []string `json:"capabilities"`
+	TagPolicy    *struct {
+		Required    map[string]string `json:"required"`
+		VisibleKeys []string          `json:"visible_keys"`
+	} `json:"tag_policy,omitempty"`
 }
 
 func TestTeamAddonSecurityBoundary(t *testing.T) {
@@ -44,9 +48,13 @@ func TestTeamAddonSecurityBoundary(t *testing.T) {
 	request(t, c, http.MethodPost, "/team-addons", map[string]any{
 		"team_id": teamID, "display_name": name, "description": "team ownership E2E",
 		"ui_origin": "https://team-addon.example.test", "capabilities": []string{"schedules.read", "schedules.create"},
+		"tag_policy": map[string]any{"required": map[string]string{"environment": "staging"}, "visible_keys": []string{"environment", "repository"}},
 	}, &created, http.StatusCreated)
 	if !strings.HasPrefix(created.ID, "ta-") || created.TeamID != teamID {
 		t.Fatalf("unexpected team addon identity: %+v", created)
+	}
+	if created.TagPolicy == nil || created.TagPolicy.Required["environment"] != "staging" || len(created.TagPolicy.VisibleKeys) != 2 {
+		t.Fatalf("tag policy was not persisted: %+v", created.TagPolicy)
 	}
 	path := "/team-addons/" + url.PathEscape(created.ID)
 	t.Cleanup(func() {
@@ -59,16 +67,19 @@ func TestTeamAddonSecurityBoundary(t *testing.T) {
 
 	var catalog struct {
 		Addons []struct {
-			Name   string `json:"name"`
-			Scope  string `json:"scope"`
-			TeamID string `json:"team_id"`
+			Name      string `json:"name"`
+			Scope     string `json:"scope"`
+			TeamID    string `json:"team_id"`
+			TagPolicy *struct {
+				Required map[string]string `json:"required"`
+			} `json:"tag_policy"`
 		} `json:"addons"`
 	}
 	request(t, c, http.MethodGet, "/addon-catalog", nil, &catalog, http.StatusOK)
 	found := false
 	for _, addon := range catalog.Addons {
 		if addon.Name == created.ID {
-			found = addon.Scope == "team" && addon.TeamID == teamID
+			found = addon.Scope == "team" && addon.TeamID == teamID && addon.TagPolicy != nil && addon.TagPolicy.Required["environment"] == "staging"
 		}
 	}
 	if !found {

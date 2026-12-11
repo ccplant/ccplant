@@ -7,6 +7,13 @@ export type AddonCapability =
   | 'webhooks.delete'
   | 'workspaces.read'
 
+export interface AddonTagPolicy {
+  /** Tags the trusted broker forces onto created resources and uses as a read selector. */
+  required?: Record<string, string>
+  /** Non-reserved tag keys that may be sent to and returned from addon code. */
+  visible_keys?: string[]
+}
+
 export interface AddonCatalogEntry {
   name: string
   display_name: string
@@ -17,6 +24,7 @@ export interface AddonCatalogEntry {
   entry_url: string
   access: 'authenticated' | 'admin'
   capabilities: AddonCapability[]
+	tag_policy?: AddonTagPolicy
 	/** operator registrations may choose resource scope; team registrations are broker-pinned. */
 	scope?: 'operator' | 'team'
 	team_id?: string
@@ -30,6 +38,7 @@ export interface TeamAddon {
 	description?: string
 	ui_origin: string
 	capabilities: AddonCapability[]
+	tag_policy?: AddonTagPolicy
 	enabled: boolean
 	created_by: string
 	created_at: string

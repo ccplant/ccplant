@@ -117,6 +117,7 @@ func TestTeamAddonControllerCreatesOnlyInsideAuthorizedTeam(t *testing.T) {
 	}
 	ctx, rec := teamAddonContext(t, http.MethodPost, "/team-addons", map[string]interface{}{
 		"team_id": "acme/platform", "display_name": "Review", "ui_origin": "https://review.addons.example.net", "capabilities": []string{"schedules.create"},
+		"tag_policy": map[string]interface{}{"required": map[string]string{"environment": "staging"}, "visible_keys": []string{"environment", "repository"}},
 	}, permissions)
 	require.NoError(t, controller.Create(ctx))
 	require.Equal(t, http.StatusCreated, rec.Code)
@@ -124,6 +125,8 @@ func TestTeamAddonControllerCreatesOnlyInsideAuthorizedTeam(t *testing.T) {
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &created))
 	require.Equal(t, "acme/platform", created.TeamID)
 	require.Regexp(t, `^ta-[0-9a-f]{32}$`, created.ID)
+	require.Equal(t, map[string]string{"environment": "staging"}, created.TagPolicy.Required)
+	require.Equal(t, []string{"environment", "repository"}, created.TagPolicy.VisibleKeys)
 
 	ctx, _ = teamAddonContext(t, http.MethodPost, "/team-addons", map[string]interface{}{
 		"team_id": "acme/security", "display_name": "Escape", "ui_origin": "https://escape.addons.example.net",
@@ -137,7 +140,7 @@ func TestTeamAddonControllerDoesNotTreatGlobalAdminAsTeamMember(t *testing.T) {
 		"ta-private": {ID: "ta-private", TeamID: "acme/private", DisplayName: "Private", UIOrigin: "https://private.example.net", Enabled: true},
 	}}
 	controller := NewTeamAddonController(repository)
-	ctx, rec := teamAddonContext(t, http.MethodPost, "/team-addons", map[string]interface{}{
+	ctx, _ := teamAddonContext(t, http.MethodPost, "/team-addons", map[string]interface{}{
 		"team_id": "acme/private", "display_name": "Admin escape", "ui_origin": "https://escape.example.net",
 	}, nil)
 	authz := auth.GetAuthorizationContext(ctx)
@@ -145,7 +148,7 @@ func TestTeamAddonControllerDoesNotTreatGlobalAdminAsTeamMember(t *testing.T) {
 	err := controller.Create(ctx)
 	require.Equal(t, http.StatusForbidden, err.(*echo.HTTPError).Code)
 
-	ctx, rec = teamAddonContext(t, http.MethodGet, "/team-addons", nil, nil)
+	ctx, rec := teamAddonContext(t, http.MethodGet, "/team-addons", nil, nil)
 	authz = auth.GetAuthorizationContext(ctx)
 	authz.TeamScope.IsAdmin = true
 	require.NoError(t, controller.List(ctx))
@@ -207,7 +210,7 @@ func TestTeamAddonControllerRejectsOperatorOrigin(t *testing.T) {
 
 func TestCatalogIncludesOnlyAuthorizedTeamAddons(t *testing.T) {
 	repository := &fakeTeamAddonRepository{addons: map[string]*TeamAddon{
-		"ta-platform": {ID: "ta-platform", TeamID: "acme/platform", DisplayName: "Platform", UIOrigin: "https://platform.example.net", Enabled: true, Capabilities: []string{"schedules.read"}},
+		"ta-platform": {ID: "ta-platform", TeamID: "acme/platform", DisplayName: "Platform", UIOrigin: "https://platform.example.net", Enabled: true, Capabilities: []string{"schedules.read"}, TagPolicy: &config.AddonTagPolicy{Required: map[string]string{"environment": "staging"}, VisibleKeys: []string{"repository"}}},
 		"ta-security": {ID: "ta-security", TeamID: "acme/security", DisplayName: "Security", UIOrigin: "https://security.example.net", Enabled: true},
 	}}
 	catalog := NewCatalog(nil).WithTeamRepository(repository)
@@ -218,6 +221,7 @@ func TestCatalogIncludesOnlyAuthorizedTeamAddons(t *testing.T) {
 	require.Contains(t, rec.Body.String(), `"name":"ta-platform"`)
 	require.Contains(t, rec.Body.String(), `"scope":"team"`)
 	require.Contains(t, rec.Body.String(), `"team_id":"acme/platform"`)
+	require.Contains(t, rec.Body.String(), `"tag_policy":{"required":{"environment":"staging"},"visible_keys":["repository"]}`)
 	require.NotContains(t, rec.Body.String(), "ta-security")
 }
 
