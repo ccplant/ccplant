@@ -508,8 +508,9 @@ func (c *SessionController) UpdateSessionContextTemplate(ctx echo.Context) error
 		return err
 	}
 	var input struct {
-		Name        *string `json:"name"`
-		Description *string `json:"description"`
+		Name        *string            `json:"name"`
+		Description *string            `json:"description"`
+		Tags        *map[string]string `json:"tags"`
 	}
 	if err := ctx.Bind(&input); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "invalid request")
@@ -523,10 +524,32 @@ func (c *SessionController) UpdateSessionContextTemplate(ctx echo.Context) error
 	if input.Description != nil {
 		template.Description = strings.TrimSpace(*input.Description)
 	}
+	if input.Tags != nil {
+		tags, err := normalizeWorkspaceTags(*input.Tags)
+		if err != nil {
+			return echo.NewHTTPError(http.StatusBadRequest, err.Error())
+		}
+		template.Tags = tags
+	}
 	if err := c.contextTemplateRepo.Update(ctx.Request().Context(), template); err != nil {
 		return err
 	}
 	return ctx.JSON(http.StatusOK, template)
+}
+
+func normalizeWorkspaceTags(input map[string]string) (map[string]string, error) {
+	tags := make(map[string]string, len(input))
+	for key, value := range input {
+		key, value = strings.TrimSpace(key), strings.TrimSpace(value)
+		if key == "" || value == "" {
+			return nil, errors.New("workspace tags require non-empty keys and values")
+		}
+		if _, exists := tags[key]; exists {
+			return nil, errors.New("workspace tags require unique keys")
+		}
+		tags[key] = value
+	}
+	return tags, nil
 }
 
 func (c *SessionController) DeleteSessionContextTemplate(ctx echo.Context) error {
