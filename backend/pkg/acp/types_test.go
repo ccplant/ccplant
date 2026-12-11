@@ -16,6 +16,33 @@ func TestClaudeAsyncTasksMetaUsesACPMetadataExtensionPoint(t *testing.T) {
 	}
 }
 
+func TestCompactionCapabilitySerializesAsSupportedEmptyObject(t *testing.T) {
+	raw, err := json.Marshal(ClientCapabilities{
+		Session: &ClientSessionCapabilities{
+			Compaction: &CompactionCapabilities{},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var capabilities map[string]interface{}
+	if err := json.Unmarshal(raw, &capabilities); err != nil {
+		t.Fatal(err)
+	}
+	session, ok := capabilities["session"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("session capability = %#v, want object", capabilities["session"])
+	}
+	compaction, ok := session["compaction"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("compaction capability = %#v, want object", session["compaction"])
+	}
+	if len(compaction) != 0 {
+		t.Fatalf("compaction capability = %#v, want empty object", compaction)
+	}
+}
+
 func TestSessionUpdateDecodesClaudeAsyncTaskLifecycle(t *testing.T) {
 	var update SessionUpdate
 	if err := json.Unmarshal([]byte(`{"sessionUpdate":"async_task_state_update","asyncTaskId":"worker-1","state":"completed"}`), &update); err != nil {

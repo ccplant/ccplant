@@ -350,6 +350,18 @@ scenarios:
       live_session: true
       pool: ""
       agent_type: codex-acp
+  - id: api.session.acp-compaction-visibility
+    category: session
+    description: Codex ACPのcompactionを会話本文やsynthetic tool callではなく専用イベントとして扱い、resume後もYouメッセージとして表示しない
+    kind: go-test
+    package: ./scenarios/api
+    test: TestACPCompactionIsNotUserMessage
+    timeout: 10m
+    capabilities: [external-session-manager, volume-session-persistence, billable-agent]
+    parameters:
+      live_session: true
+      pool: ""
+      agent_type: codex-acp
   - id: api.session.lifecycle-state-machine
     category: session
     description: Kubernetesセッションが稼働、停止、同一IDでの再開、終了を経て、終了後の再開を拒否する

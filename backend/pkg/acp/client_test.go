@@ -1,9 +1,54 @@
 package acp
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"testing"
+	"time"
 )
+
+func TestInitializeAdvertisesCompactionCapability(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	agentOut, toClient := io.Pipe()
+	fromClient, agentIn := io.Pipe()
+	c := NewClient(agentOut, agentIn, false)
+	go func() { _ = c.Listen(ctx) }()
+
+	agentErr := make(chan error, 1)
+	go func() {
+		var req struct {
+			ID     json.RawMessage  `json:"id"`
+			Method string           `json:"method"`
+			Params InitializeParams `json:"params"`
+		}
+		if err := json.NewDecoder(fromClient).Decode(&req); err != nil {
+			agentErr <- err
+			return
+		}
+		if req.Method != "initialize" {
+			agentErr <- fmt.Errorf("method=%s", req.Method)
+			return
+		}
+		session := req.Params.ClientCapabilities.Session
+		if session == nil || session.Compaction == nil {
+			agentErr <- fmt.Errorf("compaction capability missing: %+v", req.Params.ClientCapabilities)
+			return
+		}
+		_, _ = fmt.Fprintf(toClient, `{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":0,"agentCapabilities":{}}}`+"\n", req.ID)
+		agentErr <- nil
+	}()
+
+	if err := c.Initialize(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-agentErr; err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestHandleSessionUpdateRejectsForeignSessionOwner(t *testing.T) {
 	c := NewClient(nil, nil, false)

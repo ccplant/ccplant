@@ -17,11 +17,24 @@ type ClientCapabilities struct {
 	Filesystem *FilesystemCapability `json:"filesystem,omitempty"`
 	// Terminal management
 	Terminal *TerminalCapability `json:"terminal,omitempty"`
+	// Session-scoped protocol features.
+	Session *ClientSessionCapabilities `json:"session,omitempty"`
 	// Meta is ACP's standard extension point. Values are namespaced by the
 	// extension owner; clients and agents must ignore namespaces they do not
 	// understand.
 	Meta map[string]interface{} `json:"_meta,omitempty"`
 }
+
+// ClientSessionCapabilities describes the session updates understood by the
+// client. Compaction is capability-negotiated so agents can avoid representing
+// a context summary as ordinary conversation content.
+type ClientSessionCapabilities struct {
+	Compaction *CompactionCapabilities `json:"compaction,omitempty"`
+}
+
+// CompactionCapabilities advertises support for the standard ID-addressed
+// compaction lifecycle. The ACP capability currently has no options.
+type CompactionCapabilities struct{}
 
 // ClaudeAsyncTasksMeta advertises the Claude ACP adapter's AIR asyncTasks
 // extension through ACP's standard _meta extension point.

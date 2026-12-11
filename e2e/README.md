@@ -150,6 +150,8 @@ CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成�
 
 `api.session.acp-lifecycle-state-machine`はPR専用pool上で実ACPエージェントにshell tool callを実行させ、永続化されたACP transcriptでsession/tool ID ownership、toolの`running -> success/error/cancelled`が単調で、重複や終端後復活がないことを確認します。plan lifecycleは外部agentがplan機能を公開するかに依存させず、同じcatalog testの決定論的subtestで`pending -> in_progress -> completed/cancelled`、不正snapshotの原子拒否、終端後復活の拒否を常に検証します。実agentがnative ACP `plan` notificationまたは`codex-acp`の`update_plan` tool callを送った場合は、live transcriptでも同じ不変条件を追加検証します。`E2E_PARAM_LIVE_SESSION=true`と`E2E_PARAM_POOL`が必須で、`E2E_PARAM_AGENT_TYPE`の既定値は`codex-acp`です。作成したsessionは失敗時も削除を試みます。
 
+`api.session.acp-compaction-visibility`はPR専用の永続化pool上で実Codex ACP sessionに`/compact`を送り、標準`compaction_update`が記録される一方、compaction summaryが`user_message_chunk`（画面上のYou）や`Compact conversation` synthetic tool callへフォールバックしないことを確認します。さらにsessionをsuspend/resumeし、復元後のtranscriptにも同じ表示境界が維持されることを検証します。`E2E_PARAM_LIVE_SESSION=true`と`E2E_PARAM_POOL`が必須で、課金turnを使用し、作成したsessionは失敗時も削除します。
+
 `api.session.storage-tag-namespace`は、一時StorageとProfileを作成し、同じStorageがrepositoryタグごとに別のnamespaceへ解決されることをdry-runと実セッションのファイル同期で検証します。さらに最初のrepositoryでセッションを再作成し、以前のファイルが復元されることと、別repositoryのnamespaceが維持されることを確認します。チャットメッセージは送信しません。既定では`fly-dev` pool、`codex-acp`、公開repositoryの`ccplant/ccplant`と`ccplant/ccplant-deploy`を使います。コマンドから実行する場合は`E2E_PARAM_LIVE_SESSION=true`を指定し、必要に応じて`E2E_PARAM_POOL`、`E2E_PARAM_AGENT_TYPE`、`E2E_PARAM_REPOSITORY_A`、`E2E_PARAM_REPOSITORY_B`を上書きしてください。
 
 `api.integration.storage-state-machine`は、一時Storageがready時だけdry-run attachとfile writeを許し、削除後はattach・writeを拒否してmetadataが復活しないことを直接検証します。実セッションやSession Managerは使用せず、作成したStorageは成功・失敗時とも削除します。
