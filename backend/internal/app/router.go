@@ -34,6 +34,7 @@ type Router struct {
 // HandlerRegistry contains all handlers
 type HandlerRegistry struct {
 	addonCatalog                   *addonmodule.Catalog
+	teamAddonController            *addonmodule.TeamAddonController
 	notificationHandlers           *controllers.NotificationHandlers
 	healthController               *controllers.HealthController
 	sessionController              *controllers.SessionController
@@ -408,11 +409,13 @@ func NewRouter(e *echo.Echo, server *Server) *Router {
 		sessionUsageController = controllers.NewSessionUsageController(repository, server.teamConfigRepo)
 	}
 
+	teamAddonRepository := addonmodule.NewKVTeamAddonRepository(server.GetApplicationKVStore(), server.namespace)
 	return &Router{
 		echo:   e,
 		server: server,
 		handlers: &HandlerRegistry{
-			addonCatalog:                   addonmodule.NewCatalog(server.GetConfig().Addons),
+			addonCatalog:                   addonmodule.NewCatalog(server.GetConfig().Addons).WithTeamRepository(teamAddonRepository),
+			teamAddonController:            addonmodule.NewTeamAddonController(teamAddonRepository).WithOperatorAddons(server.GetConfig().Addons),
 			notificationHandlers:           controllers.NewNotificationHandlers(server.notificationSvc, server.sessionManager, server.sessionRouteRepo),
 			healthController:               controllers.NewHealthController(),
 			sessionController:              sessionController,
@@ -492,6 +495,14 @@ func (r *Router) registerCoreRoutes() error {
 	r.echo.GET("/health", r.handlers.healthController.HealthCheck)
 	r.echo.GET("/addon-catalog", r.handlers.addonCatalog.List,
 		auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
+	r.echo.GET("/team-addons", r.handlers.teamAddonController.List,
+		auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
+	r.echo.POST("/team-addons", r.handlers.teamAddonController.Create,
+		auth.RequirePermission(entities.PermissionSessionCreate, r.server.container.AuthService))
+	r.echo.PUT("/team-addons/:id", r.handlers.teamAddonController.Update,
+		auth.RequirePermission(entities.PermissionSessionUpdate, r.server.container.AuthService))
+	r.echo.DELETE("/team-addons/:id", r.handlers.teamAddonController.Delete,
+		auth.RequirePermission(entities.PermissionSessionDelete, r.server.container.AuthService))
 
 	// Static file serving for /public/* (no authentication required)
 	// Embedded from spec/openapi.json - independent of working directory

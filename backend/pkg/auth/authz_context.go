@@ -103,6 +103,28 @@ func (a *AuthorizationContext) CanReadInTeam(teamID string) bool {
 	return false
 }
 
+// CanUpdateInTeam checks if the user may update resources owned by the team.
+func (a *AuthorizationContext) CanUpdateInTeam(teamID string) bool {
+	if a.TeamScope.IsAdmin {
+		return true
+	}
+	if perms, ok := a.TeamScope.TeamPermissions[teamID]; ok {
+		return perms.CanUpdate
+	}
+	return false
+}
+
+// CanDeleteInTeam checks if the user may delete resources owned by the team.
+func (a *AuthorizationContext) CanDeleteInTeam(teamID string) bool {
+	if a.TeamScope.IsAdmin {
+		return true
+	}
+	if perms, ok := a.TeamScope.TeamPermissions[teamID]; ok {
+		return perms.CanDelete
+	}
+	return false
+}
+
 // CanAccessResource checks if the user can access a resource based on scope
 func (a *AuthorizationContext) CanAccessResource(ownerUserID string, scope string, teamID string) bool {
 	// Team-scoped resources - admin can access all teams

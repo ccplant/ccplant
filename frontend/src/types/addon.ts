@@ -17,6 +17,23 @@ export interface AddonCatalogEntry {
   entry_url: string
   access: 'authenticated' | 'admin'
   capabilities: AddonCapability[]
+	/** operator registrations may choose resource scope; team registrations are broker-pinned. */
+	scope?: 'operator' | 'team'
+	team_id?: string
+	manageable?: boolean
+}
+
+export interface TeamAddon {
+	id: string
+	team_id: string
+	display_name: string
+	description?: string
+	ui_origin: string
+	capabilities: AddonCapability[]
+	enabled: boolean
+	created_by: string
+	created_at: string
+	updated_at: string
 }
 
 export interface AddonCatalogResponse {

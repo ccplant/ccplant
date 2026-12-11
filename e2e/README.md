@@ -2,7 +2,7 @@
 
 実backendを検証するGo APIシナリオと、実frontendを検証するPlaywrightシナリオを、共通のAPI・worker・操作画面で実行します。
 
-Addon は `api.integration.addon-security-boundary` でcatalog認証とresource labelの分離を、`frontend.integration.addon-trusted-shell` でiframe sandboxとcapability brokerの往復を、`frontend.integration.addon-resource-dropdown` でリソースドロップダウン内のaddonグループ表示を検証します。
+Addon は `api.integration.addon-security-boundary` でcatalog認証とresource labelの分離を、`api.integration.team-addon-security-boundary` でチーム登録のHTTPS・所有権・catalog境界を、`frontend.integration.addon-trusted-shell` でiframe sandbox、capability brokerの往復、team scope固定を、`frontend.integration.team-addon-management` でチーム登録画面の最小権限payloadを、`frontend.integration.addon-resource-dropdown` でリソースドロップダウン内のaddonグループ表示を検証します。
 
 ## ローカル起動
 

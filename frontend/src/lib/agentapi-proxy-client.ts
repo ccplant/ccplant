@@ -79,7 +79,7 @@ import { AdminSessionRunner, ClusterSessionManager, LogicalSessionPool, SessionP
 import { GitHubConnection, GitHubConnectionInput, GitHubIdentitiesResponse } from '../types/github-connection';
 import { GoogleConnection, GoogleConnectionInput, GoogleIdentitiesResponse } from '../types/google-connection';
 import { handleAuthenticationRequired, isAuthenticationRequiredError } from './auth-error-handler';
-import { AddonCatalogResponse } from '../types/addon';
+import { AddonCatalogResponse, AddonCapability, TeamAddon } from '../types/addon';
 
 // React trees can mount multiple consumers of the same read endpoint at once
 // (for example the conversation list and its tag sidebar). Share only the
@@ -1320,6 +1320,23 @@ export class AgentAPIProxyClient {
 
   async getAddonCatalog(): Promise<AddonCatalogResponse> {
     return this.makeRequest('/addon-catalog');
+  }
+
+  async listTeamAddons(teamId?: string): Promise<{ addons: TeamAddon[] }> {
+    const query = teamId ? `?team_id=${encodeURIComponent(teamId)}` : '';
+    return this.makeRequest(`/team-addons${query}`);
+  }
+
+  async createTeamAddon(input: { team_id: string; display_name: string; description?: string; ui_origin: string; capabilities: AddonCapability[] }): Promise<TeamAddon> {
+    return this.makeRequest('/team-addons', { method: 'POST', body: JSON.stringify(input) });
+  }
+
+  async updateTeamAddon(id: string, input: { display_name: string; description?: string; ui_origin: string; capabilities: AddonCapability[]; enabled?: boolean }): Promise<TeamAddon> {
+    return this.makeRequest(`/team-addons/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(input) });
+  }
+
+  async deleteTeamAddon(id: string): Promise<void> {
+    await this.makeRequest(`/team-addons/${encodeURIComponent(id)}`, { method: 'DELETE' });
   }
 
   async getWorkspace(workspaceId: string): Promise<Workspace> {

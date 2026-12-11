@@ -12,7 +12,7 @@ function message(action: string, payload?: unknown): AddonRequestMessage {
   return { version: 1, addon: 'review', request_id: crypto.randomUUID(), action, payload }
 }
 
-function setup() {
+function setup(catalogAddon: AddonCatalogEntry = addon) {
   const api = {
     getSchedules: vi.fn().mockResolvedValue({ schedules: [] }),
     getSchedule: vi.fn(), createSchedule: vi.fn(), deleteSchedule: vi.fn(),
@@ -20,7 +20,7 @@ function setup() {
     getWebhook: vi.fn(), createWebhook: vi.fn(), deleteWebhook: vi.fn(),
     listWorkspaces: vi.fn().mockResolvedValue({ workspaces: [] }),
   }
-  const broker = new AddonCapabilityBroker({ addon, api, confirm: () => true })
+  const broker = new AddonCapabilityBroker({ addon: catalogAddon, api, confirm: () => true })
   return { api, broker }
 }
 
@@ -66,6 +66,42 @@ describe('AddonCapabilityBroker', () => {
     await expect(broker.request(message('schedules.delete', { id: 'schedule-1' }))).rejects.toMatchObject({ code: 'resource_boundary' })
     expect(api.deleteSchedule).not.toHaveBeenCalled()
   })
+
+	it('pins team addons to their registered team for create, list, and delete', async () => {
+		const teamAddon: AddonCatalogEntry = {
+			...addon,
+			name: 'ta-0123456789abcdef0123456789abcdef',
+			scope: 'team',
+			team_id: 'acme/platform',
+			capabilities: [...addon.capabilities, 'workspaces.read'],
+		}
+		const { api, broker } = setup(teamAddon)
+		const request = (action: string, payload?: unknown): AddonRequestMessage => ({
+			version: 1, addon: teamAddon.name, request_id: crypto.randomUUID(), action, payload,
+		})
+		api.createSchedule.mockImplementation(async (input) => ({ ...input, id: 'schedule-1', status: 'active', created_at: '', updated_at: '' }))
+		const instance = await broker.request(request('instance.start')) as { instance_id: string }
+		await broker.request(request('schedules.create', {
+			instance_id: instance.instance_id, component: 'review', resource: { name: 'Review', cron_expr: '0 9 * * *' },
+		}))
+		expect(api.createSchedule).toHaveBeenCalledWith(expect.objectContaining({ scope: 'team', team_id: 'acme/platform' }))
+
+		await expect(broker.request(request('schedules.create', {
+			instance_id: instance.instance_id, component: 'escape', resource: { name: 'Escape', cron_expr: '0 9 * * *', scope: 'user' },
+		}))).rejects.toMatchObject({ code: 'scope_boundary' })
+
+		api.getSchedules.mockResolvedValue({ schedules: [
+			{ id: 'right', name: 'Right', status: 'active', created_at: '', updated_at: '', scope: 'team', team_id: 'acme/platform', labels: { 'ccplant.io/addon': teamAddon.name } },
+			{ id: 'wrong', name: 'Wrong', status: 'active', created_at: '', updated_at: '', scope: 'team', team_id: 'acme/other', labels: { 'ccplant.io/addon': teamAddon.name } },
+		] })
+		const listed = await broker.request(request('schedules.list', {})) as { schedules: Array<{ id: string }> }
+		expect(listed.schedules.map((item) => item.id)).toEqual(['right'])
+		expect(api.getSchedules).toHaveBeenCalledWith(expect.objectContaining({ scope: 'team', team_id: 'acme/platform' }))
+
+		api.getSchedule.mockResolvedValue({ id: 'wrong', name: 'Wrong', scope: 'team', team_id: 'acme/other', labels: { 'ccplant.io/addon': teamAddon.name } })
+		await expect(broker.request(request('schedules.delete', { id: 'wrong' }))).rejects.toMatchObject({ code: 'resource_boundary' })
+		expect(api.deleteSchedule).not.toHaveBeenCalled()
+	})
 
   it('rejects secrets in addon messages', async () => {
     const { broker } = setup()

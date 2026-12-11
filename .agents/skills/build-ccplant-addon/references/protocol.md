@@ -3,7 +3,7 @@
 The parent shell sends this after the iframe loads:
 
 ```json
-{"version":1,"type":"ccplant.addon.ready","addon":"repository-review","capabilities":["schedules.read"]}
+{"version":1,"type":"ccplant.addon.ready","addon":"repository-review","capabilities":["schedules.read"],"scope":"operator"}
 ```
 
 An addon request is:
@@ -32,5 +32,7 @@ Errors use `ok:false` and `error:{code,message}`. Keep each request ID stable ac
 - `workspaces.list` with `{}`. Requires `workspaces.read`.
 
 Create payloads may include ordinary labels, but the broker overwrites the three reserved addon labels. Schedule and webhook session configuration may not contain `environment`, `github_token`, Docker credentials, or webhook `secret`. A generated webhook secret is shown by the trusted shell and is never returned to the addon.
+
+For a team registration, `ready` contains `scope:"team"` and its `team_id`. The broker rejects conflicting `scope` or `team_id` values, pins schedule and webhook list/create operations to the registered team, checks both registration identity and team ownership before deletion, and filters workspace responses to that team. The registration ID in `addon` and `ccplant.io/addon` is the ownership identity; display names are never authorization keys.
 
 The broker returns minimal DTOs. Do not depend on unlisted fields from native resource APIs.

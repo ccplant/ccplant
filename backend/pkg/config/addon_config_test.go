@@ -49,6 +49,7 @@ func TestLoadConfigRejectsUnsafeAddonConfiguration(t *testing.T) {
 		"remote icon":          `addons: {bad: {enabled: true, display_name: Bad, ui_origin: https://bad.example.net, icon_url: https://bad.example.net/icon.svg}}`,
 		"unknown capability":   `addons: {bad: {enabled: true, display_name: Bad, ui_origin: https://bad.example.net, capabilities: [admin.all]}}`,
 		"duplicate capability": `addons: {bad: {enabled: true, display_name: Bad, ui_origin: https://bad.example.net, capabilities: [schedules.read, schedules.read]}}`,
+		"duplicate origin":     `addons: {one: {enabled: true, display_name: One, ui_origin: https://same.example.net}, two: {enabled: true, display_name: Two, ui_origin: https://same.example.net}}`,
 	}
 	for name, body := range tests {
 		t.Run(name, func(t *testing.T) {

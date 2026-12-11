@@ -170,6 +170,22 @@ export class AddonCapabilityBroker {
     return { instanceID, component }
   }
 
+	private scope(payload: Record<string, unknown>): { scope?: 'user' | 'team'; team_id?: string } {
+		if (this.options.addon.scope !== 'team') return scopePayload(payload)
+		const teamID = this.options.addon.team_id
+		if (!teamID) throw new AddonBrokerError('scope_boundary', 'team addon is missing its trusted team identity')
+		if ((payload.scope !== undefined && payload.scope !== 'team') || (payload.team_id !== undefined && payload.team_id !== teamID)) {
+			throw new AddonBrokerError('scope_boundary', 'team addon cannot select another ownership scope')
+		}
+		return { scope: 'team', team_id: teamID }
+	}
+
+	private owns(resource: { labels?: Record<string, string>; scope?: string; team_id?: string }): boolean {
+		if (resource.labels?.[ADDON_LABEL] !== this.options.addon.name) return false
+		if (this.options.addon.scope !== 'team') return true
+		return resource.scope === 'team' && resource.team_id === this.options.addon.team_id
+	}
+
   async request(message: AddonRequestMessage): Promise<unknown> {
     if (message.addon !== this.options.addon.name) throw new AddonBrokerError('addon_mismatch', 'addon identity does not match this shell')
     this.rateLimit()
@@ -188,14 +204,15 @@ export class AddonCapabilityBroker {
     switch (message.action) {
       case 'schedules.list': {
         this.allow('schedules.read')
-        const result = await this.options.api.getSchedules({ ...scopePayload(payload), labels })
-        return { schedules: result.schedules.map(sanitizeSchedule) }
+		const scope = this.scope(payload)
+		const result = await this.options.api.getSchedules({ ...scope, labels })
+		return { schedules: result.schedules.filter((item) => this.owns(item)).map(sanitizeSchedule) }
       }
       case 'schedules.create': {
         this.allow('schedules.create')
         const { instanceID, component } = this.composition(payload)
         const resource = object(payload.resource)
-        const scope = scopePayload(resource)
+		const scope = this.scope(resource)
         const input: CreateScheduleRequest = {
           name: string(resource.name, 'name'), scheduled_at: optionalString(resource.scheduled_at, 'scheduled_at'),
           cron_expr: optionalString(resource.cron_expr, 'cron_expr'), timezone: optionalString(resource.timezone, 'timezone'),
@@ -209,22 +226,23 @@ export class AddonCapabilityBroker {
         this.allow('schedules.delete')
         const id = string(payload.id, 'id')
         const existing = await this.options.api.getSchedule(id)
-        if (existing.labels?.[ADDON_LABEL] !== this.options.addon.name) throw new AddonBrokerError('resource_boundary', 'resource is not owned by this addon')
+		if (!this.owns(existing)) throw new AddonBrokerError('resource_boundary', 'resource is not owned by this addon registration')
         if (!await this.options.confirm(`Delete schedule “${existing.name}”?`)) throw new AddonBrokerError('cancelled', 'deletion was cancelled')
         await this.options.api.deleteSchedule(id)
         return { id }
       }
       case 'webhooks.list': {
         this.allow('webhooks.read')
-        const result = await this.options.api.getWebhooks({ ...scopePayload(payload), labels })
-        return { webhooks: result.webhooks.map(sanitizeWebhook) }
+		const scope = this.scope(payload)
+		const result = await this.options.api.getWebhooks({ ...scope, labels })
+		return { webhooks: result.webhooks.filter((item) => this.owns(item)).map(sanitizeWebhook) }
       }
       case 'webhooks.create': {
         this.allow('webhooks.create')
         const { instanceID, component } = this.composition(payload)
         const resource = object(payload.resource)
         if ('secret' in resource) throw new AddonBrokerError('secret_forbidden', 'addon messages cannot contain webhook secrets')
-        const scope = scopePayload(resource)
+		const scope = this.scope(resource)
         const triggerValues = resource.triggers
         if (!Array.isArray(triggerValues) || triggerValues.length === 0 || triggerValues.length > 20) throw new AddonBrokerError('invalid_payload', 'triggers are required')
         const triggers = triggerValues.map((value, index) => {
@@ -269,7 +287,7 @@ export class AddonCapabilityBroker {
         this.allow('webhooks.delete')
         const id = string(payload.id, 'id')
         const existing = await this.options.api.getWebhook(id)
-        if (existing.labels?.[ADDON_LABEL] !== this.options.addon.name) throw new AddonBrokerError('resource_boundary', 'resource is not owned by this addon')
+		if (!this.owns(existing)) throw new AddonBrokerError('resource_boundary', 'resource is not owned by this addon registration')
         if (!await this.options.confirm(`Delete webhook “${existing.name}”?`)) throw new AddonBrokerError('cancelled', 'deletion was cancelled')
         await this.options.api.deleteWebhook(id)
         return { id }
@@ -277,7 +295,10 @@ export class AddonCapabilityBroker {
       case 'workspaces.list': {
         this.allow('workspaces.read')
         const result = await this.options.api.listWorkspaces()
-        return { workspaces: result.workspaces.map(sanitizeWorkspace) }
+		const workspaces = this.options.addon.scope === 'team'
+			? result.workspaces.filter((item) => item.scope === 'team' && item.team_id === this.options.addon.team_id)
+			: result.workspaces
+		return { workspaces: workspaces.map(sanitizeWorkspace) }
       }
       default:
         throw new AddonBrokerError('unknown_action', 'action is not supported')

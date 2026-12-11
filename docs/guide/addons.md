@@ -47,6 +47,21 @@ Enabled origins must use HTTPS, including development deployments. `icon_url` is
 
 For the Helm chart, place the same map under `backend.config.addons`. A direct server deployment can use the config-file form above or set `AGENTAPI_ADDONS` to the equivalent JSON object. Changing the allowlist restarts the API deployment; `enabled: false` is the kill switch.
 
+### Team-owned registration
+
+Authenticated team members with create permission can register an addon from `/addons` or `POST /team-addons`. Team registrations accept only a display name, description, exact HTTPS UI origin, and the capability list. They cannot provide deployment artifacts, icons, credentials, templates, an access mode, or an ownership label.
+
+The server assigns an opaque registration ID such as `ta-…`. That ID is both the iframe protocol identity and the value of `ccplant.io/addon`; a user-supplied display name is never used for authorization. The owning `team_id` and `ui_origin` are immutable. Changing deployed code to another origin requires a new registration and therefore a new capability grant. An origin can belong to only one enabled registration, including operator registrations, so browser storage cannot become an implicit cross-team channel. If an operator later reserves an existing team origin, the operator registration takes precedence and the team registration is suppressed from the runtime catalog until it is removed. Update and delete require the corresponding current team permission, and the catalog returns a registration only to current readers of that team.
+
+The trusted broker pins team registrations to their owning scope:
+
+- schedule and webhook list/create calls always use `scope=team` and the registered `team_id`;
+- conflicting scope input from the iframe is rejected;
+- deletion checks the registration label, resource scope, and team ID;
+- workspace disclosure is filtered to the registered team.
+
+Deleting a registration removes catalog access but deliberately does not cascade-delete schedules or webhooks. Those remain visible as native team resources so that removing an untrusted UI cannot destroy team data.
+
 The `artifact` block is operator-only audit metadata and is not returned by the browser catalog. ccplant does not fetch or execute that image. Enforce the digest and signer in the addon application's own deployment admission policy; filling these fields alone does not verify a signature.
 
 ## Connect to the broker

@@ -8,17 +8,22 @@ import NavigationTabs from '../components/NavigationTabs'
 import TopBar from '../components/TopBar'
 import { createCurrentDeploymentAgentAPIProxyClient } from '@/lib/agentapi-proxy-client'
 import type { AddonCatalogEntry } from '@/types/addon'
+import TeamAddonManager from './TeamAddonManager'
 
 export default function AddonsPage() {
   const [addons, setAddons] = useState<AddonCatalogEntry[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
-  useEffect(() => {
-    createCurrentDeploymentAgentAPIProxyClient().getAddonCatalog()
+  const loadCatalog = () => {
+    return createCurrentDeploymentAgentAPIProxyClient().getAddonCatalog()
       .then((result) => setAddons(result.addons))
       .catch((reason) => setError(reason instanceof Error ? reason.message : 'Addon catalogを取得できませんでした'))
       .finally(() => setLoading(false))
+  }
+
+  useEffect(() => {
+    void loadCatalog()
   }, [])
 
   return (
@@ -36,6 +41,7 @@ export default function AddonsPage() {
               <p className="mt-3 text-sm leading-6 text-slate-600 dark:text-slate-300">Schedule、Webhook、Workspaceを組み合わせた、この環境専用の操作画面です。各addonは本体と分離して実行されます。</p>
             </div>
             {error && <div role="alert" className="border-l-4 border-red-600 bg-red-50 px-4 py-3 text-sm text-red-900 dark:bg-red-950/40 dark:text-red-100">{error}</div>}
+			<TeamAddonManager onChanged={() => void loadCatalog()} />
             {loading ? <div className="flex py-20 justify-center"><LoaderCircle className="h-7 w-7 animate-spin text-teal-700" aria-label="読み込み中" /></div>
               : addons.length === 0 ? <div className="border-y border-slate-300 py-14 text-center dark:border-slate-700"><ShieldCheck className="mx-auto h-8 w-8 text-slate-400" /><h2 className="mt-4 font-medium text-slate-900 dark:text-white">利用できるaddonはありません</h2><p className="mt-2 text-sm text-slate-500">管理者が有効にすると、ここに表示されます。</p></div>
               : <div className="divide-y divide-slate-200 border-y border-slate-200 dark:divide-slate-800 dark:border-slate-800">{addons.map((addon) => (
