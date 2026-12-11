@@ -75,14 +75,14 @@ func NewSessionManagerRuntime(parent context.Context, cfg *config.Config, verbos
 	if cfg.SessionManager.InternalAPIToken == "" {
 		return nil, errors.New("session-manager internal API token is required")
 	}
-	if cfg.SessionManager.UpstreamURL != "" && cfg.SessionManager.ConnectionToken != "" && (cfg.SessionManager.ID == "" || cfg.SessionManager.RunnerPool == "") {
-		return nil, errors.New("session-manager ID and runner pool are required")
+	if cfg.SessionManager.UpstreamURL != "" && cfg.SessionManager.ConnectionToken != "" && cfg.SessionManager.ID == "" {
+		return nil, errors.New("session-manager ID is required")
 	}
 	manager, err := services.NewKubernetesSessionManager(cfg, verbose, logger.NewLogger())
 	if err != nil {
 		return nil, fmt.Errorf("initialize Kubernetes session manager: %w", err)
 	}
-	if cfg.SessionManager.RunnerPool != "" {
+	if remoteMode {
 		manager.ConfigureSessionRunnerPool(cfg.SessionManager.UpstreamURL, cfg.SessionManager.ID, cfg.SessionManager.ConnectionToken, cfg.SessionManager.RunnerPool)
 	}
 	if remoteMode {

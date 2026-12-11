@@ -36,7 +36,6 @@ type sessionManagerManifestSpec struct {
 	TeamID                             *string `json:"teamId,omitempty"`
 	Chart                              *string `json:"chart,omitempty"`
 	ChartVersion                       *string `json:"chartVersion,omitempty"`
-	Pool                               *string `json:"pool,omitempty"`
 	DisplayName                        *string `json:"displayName,omitempty"`
 	InstanceID                         *string `json:"instanceId,omitempty"`
 	ConnectionSecret                   *string `json:"connectionSecret,omitempty"`
@@ -128,7 +127,6 @@ func loadSessionManagerInstallManifest(path string, flags *pflag.FlagSet, opts *
 	setString("team-id", s.TeamID, &opts.teamID)
 	setString("chart", s.Chart, &opts.chart)
 	setString("version", s.ChartVersion, &opts.version)
-	setString("pool", s.Pool, &opts.pool)
 	setString("name", s.DisplayName, &opts.name)
 	setString("instance-id", s.InstanceID, &opts.instanceID)
 	setString("connection-secret", s.ConnectionSecret, &opts.connectionSecret)

@@ -60,7 +60,6 @@ func TestSessionManagerSecretsOnlyInstall(t *testing.T) {
 		"--upstream", c.BaseURL,
 		"--namespace", namespace,
 		"--release", release,
-		"--pool", release,
 		"--session-service-account", serviceAccount,
 		"--secrets-only",
 	}
@@ -76,6 +75,15 @@ func TestSessionManagerSecretsOnlyInstall(t *testing.T) {
 		if output, err := apitest.KubectlCommand(ctx, namespace, "get", "secret", name, "-o", "name").CombinedOutput(); err != nil {
 			t.Fatalf("get expected Secret %s: %v: %s", name, err, strings.TrimSpace(string(output)))
 		}
+	}
+	parentSecret := release + "-parent"
+	if output, err := apitest.KubectlCommand(ctx, namespace, "get", "secret", parentSecret, "-o", "jsonpath={.data.manager-id}").CombinedOutput(); err != nil || len(output) == 0 {
+		t.Fatalf("connection Secret does not contain manager-id: %v", err)
+	}
+	if output, err := apitest.KubectlCommand(ctx, namespace, "get", "secret", parentSecret, "-o", "jsonpath={.data.pool}").CombinedOutput(); err != nil {
+		t.Fatalf("inspect connection Secret pool key: %v", err)
+	} else if len(output) != 0 {
+		t.Fatal("connection Secret unexpectedly contains installer-owned pool")
 	}
 	for resource, names := range map[string][]string{
 		"serviceaccount": {serviceAccount},

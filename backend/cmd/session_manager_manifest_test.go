@@ -19,7 +19,6 @@ metadata:
   namespace: sessions
 spec:
   upstream: https://ccplant.example.com
-  pool: build
   wait: false
   secretsOnly: true
 valueOverrides:
@@ -34,7 +33,6 @@ valueOverrides:
 	require.Equal(t, "builders", opts.release)
 	require.Equal(t, "sessions", opts.namespace)
 	require.Equal(t, "https://ccplant.example.com", opts.upstream)
-	require.Equal(t, "build", opts.pool)
 	require.False(t, opts.wait)
 	require.True(t, opts.secretsOnly)
 	require.Equal(t, float64(2), opts.valueOverrides["replicaCount"])

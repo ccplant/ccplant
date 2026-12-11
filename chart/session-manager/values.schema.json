@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
-  "required": ["replicaCount", "image", "parent", "runner", "internalApi", "sessionPersistence", "workspace", "session", "metrics"],
+  "required": ["replicaCount", "image", "parent", "internalApi", "sessionPersistence", "workspace", "session", "metrics"],
   "properties": {
     "replicaCount": {"type": "integer", "minimum": 1},
     "resources": {"$ref": "#/$defs/resourceRequirements"},
@@ -40,14 +40,6 @@
         "url": {"type": "string", "minLength": 1},
         "connectionTokenSecretRef": {"$ref": "#/$defs/namedSecretRef"},
         "hmacSecretRef": {"$ref": "#/$defs/namedSecretRef"}
-      }
-    },
-    "runner": {
-      "type": "object",
-      "required": ["managerId", "pool"],
-      "properties": {
-        "managerId": {"type": "string", "minLength": 1},
-        "pool": {"type": "string", "minLength": 1}
       }
     },
     "internalApi": {

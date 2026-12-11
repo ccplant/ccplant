@@ -6093,6 +6093,9 @@ func (m *KubernetesSessionManager) buildLabels(session *KubernetesSession) map[s
 	if m.config != nil && m.config.SessionManager.ID != "" {
 		labels["agentapi.proxy/session-manager-id"] = sanitizeLabelValue(m.config.SessionManager.ID)
 	}
+	if m.config != nil && m.config.SessionManager.Allocation.LeaseName != "" {
+		labels["agentapi.proxy/session-manager-release"] = sanitizeLabelValue(m.config.SessionManager.Allocation.LeaseName)
+	}
 
 	// Add scope and team_id labels for filtering
 	// Always set scope label (default to "user" if not specified)
