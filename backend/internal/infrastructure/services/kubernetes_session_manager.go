@@ -4551,7 +4551,7 @@ func (m *KubernetesSessionManager) buildDeployment(ctx context.Context, session 
 			},
 		},
 	}
-	if dindEnabled {
+	if dindEnabled && m.k8sConfig.DinDRootless {
 		// Keep DinD's namespace-local root and capabilities out of the node user
 		// namespace. Unlike a sandbox RuntimeClass, this uses Kubernetes' native
 		// Pod user namespace and needs no node runtime installation.
@@ -4695,9 +4695,8 @@ func restoreSessionPodTemplateInvariants(template *corev1.PodTemplateSpec, gener
 	template.Spec.AutomountServiceAccountToken = generated.Spec.AutomountServiceAccountToken
 	template.Spec.RestartPolicy = generated.Spec.RestartPolicy
 	if generatedDind := findContainerByName(generated.Spec.Containers, "docker-dind"); generatedDind != nil {
-		// DinD is only safe without privileged while the Pod user namespace and
-		// generated sidecar boundary remain intact. Do not let an operator
-		// pod-template patch weaken that boundary or skip the runtime wrapper.
+		// Keep the selected privileged or rootless DinD boundary intact. Do not
+		// let a pod-template patch switch modes or replace the runtime command.
 		template.Spec.HostUsers = generated.Spec.HostUsers
 		if existing := findContainerByName(template.Spec.Containers, generatedDind.Name); existing != nil {
 			existing.SecurityContext = generatedDind.SecurityContext.DeepCopy()
@@ -5463,13 +5462,23 @@ func (m *KubernetesSessionManager) buildDinDContainers(docker *sessionsettings.D
 		dindImage = "docker:dind"
 	}
 
+	trueVal := true
 	falseVal := false
 	rootUID := int64(0)
-	rootGID := int64(0)
-	unmaskedProcMount := corev1.UnmaskedProcMount
 
-	dindArgs := []string{
-		`cat >/tmp/ccplant-userns-runc <<'EOF'
+	dindArgs := []string{"dockerd", "--host=tcp://127.0.0.1:2375", "--tls=false"}
+	var command []string
+	securityContext := &corev1.SecurityContext{
+		Privileged:   &trueVal,
+		RunAsUser:    &rootUID,
+		RunAsNonRoot: &falseVal,
+	}
+	if m.k8sConfig.DinDRootless {
+		rootGID := int64(0)
+		unmaskedProcMount := corev1.UnmaskedProcMount
+		command = []string{"/bin/sh", "-ec"}
+		dindArgs = []string{
+			`cat >/tmp/ccplant-userns-runc <<'EOF'
 #!/bin/sh
 bundle=
 take_bundle=false
@@ -5490,29 +5499,15 @@ exec runc --rootless=true "$@"
 EOF
 chmod 0755 /tmp/ccplant-userns-runc
 exec "$@"`,
-		"dind-bootstrap",
-		"dockerd",
-		"--host=tcp://127.0.0.1:2375",
-		"--tls=false",
-		"--storage-driver=vfs",
-		"--add-runtime=ccplant-userns=/tmp/ccplant-userns-runc",
-		"--default-runtime=ccplant-userns",
-	}
-	if docker != nil {
-		for _, reg := range docker.Registries {
-			if reg.Insecure && reg.Server != "" {
-				dindArgs = append(dindArgs, "--insecure-registry="+reg.Server)
-			}
+			"dind-bootstrap",
+			"dockerd",
+			"--host=tcp://127.0.0.1:2375",
+			"--tls=false",
+			"--storage-driver=vfs",
+			"--add-runtime=ccplant-userns=/tmp/ccplant-userns-runc",
+			"--default-runtime=ccplant-userns",
 		}
-	}
-
-	sidecar := corev1.Container{
-		Name:            "docker-dind",
-		Image:           dindImage,
-		ImagePullPolicy: corev1.PullPolicy(m.k8sConfig.ImagePullPolicy),
-		Command:         []string{"/bin/sh", "-ec"},
-		Args:            dindArgs,
-		SecurityContext: &corev1.SecurityContext{
+		securityContext = &corev1.SecurityContext{
 			Privileged:   &falseVal,
 			RunAsUser:    &rootUID,
 			RunAsGroup:   &rootGID,
@@ -5532,7 +5527,23 @@ exec "$@"`,
 			ProcMount:       &unmaskedProcMount,
 			SeccompProfile:  &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeUnconfined},
 			AppArmorProfile: &corev1.AppArmorProfile{Type: corev1.AppArmorProfileTypeUnconfined},
-		},
+		}
+	}
+	if docker != nil {
+		for _, reg := range docker.Registries {
+			if reg.Insecure && reg.Server != "" {
+				dindArgs = append(dindArgs, "--insecure-registry="+reg.Server)
+			}
+		}
+	}
+
+	sidecar := corev1.Container{
+		Name:            "docker-dind",
+		Image:           dindImage,
+		ImagePullPolicy: corev1.PullPolicy(m.k8sConfig.ImagePullPolicy),
+		Command:         command,
+		Args:            dindArgs,
+		SecurityContext: securityContext,
 		Resources: buildResourceRequirements(
 			defaultIfEmpty(m.k8sConfig.DinDCPURequest, "2"),
 			defaultIfEmpty(m.k8sConfig.DinDCPULimit, "2"),

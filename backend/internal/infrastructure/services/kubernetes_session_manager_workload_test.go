@@ -317,6 +317,7 @@ func TestBuildDeploymentAllowsEmptyMainContainerResources(t *testing.T) {
 
 func TestBuildDeploymentRunsDinDWithoutPrivilegedInPodUserNamespace(t *testing.T) {
 	manager := newWorkloadTestManager(t, false)
+	manager.k8sConfig.DinDRootless = true
 	session := newWorkloadTestSession()
 	session.request.Docker = &entities.DockerParams{Enabled: true}
 
@@ -376,6 +377,34 @@ func TestBuildDeploymentRunsDinDWithoutPrivilegedInPodUserNamespace(t *testing.T
 	}
 	if plainDeployment.Spec.Template.Spec.HostUsers != nil {
 		t.Fatalf("non-DinD hostUsers = %v, want unset", plainDeployment.Spec.Template.Spec.HostUsers)
+	}
+}
+
+func TestBuildDeploymentUsesPrivilegedDinDByDefault(t *testing.T) {
+	manager := newWorkloadTestManager(t, false)
+	session := newWorkloadTestSession()
+	session.request.Docker = &entities.DockerParams{Enabled: true}
+
+	deployment, err := manager.buildDeployment(context.Background(), session, session.Request())
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := deployment.Spec.Template.Spec
+	if spec.HostUsers != nil {
+		t.Fatalf("hostUsers = %v, want unset", spec.HostUsers)
+	}
+	dind := findContainerByName(spec.Containers, "docker-dind")
+	if dind == nil || dind.SecurityContext == nil {
+		t.Fatal("docker-dind container or securityContext not found")
+	}
+	if dind.SecurityContext.Privileged == nil || !*dind.SecurityContext.Privileged {
+		t.Fatalf("privileged = %v, want true", dind.SecurityContext.Privileged)
+	}
+	if len(dind.Command) != 0 {
+		t.Fatalf("command = %v, want image entrypoint", dind.Command)
+	}
+	if slices.Contains(dind.Args, "--storage-driver=vfs") {
+		t.Fatalf("args = %v, privileged mode must use the image's default storage driver", dind.Args)
 	}
 }
 

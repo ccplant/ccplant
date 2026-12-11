@@ -21,6 +21,12 @@ The manager and session Pods are sized independently in this chart. Use top-leve
 When the executor sidecar is enabled, configure it with
 `session.executor.resources`.
 
+Docker-enabled sessions use the legacy privileged DinD sidecar by default.
+Set `session.dind.rootless=true` to run DinD without `privileged` in a
+Kubernetes Pod user namespace. Rootless mode requires Pod user namespace
+support on every node that can host a session; it does not require Kata or a
+custom RuntimeClass.
+
 ```yaml
 resources:
   requests: {cpu: "100m", memory: "256Mi"}
