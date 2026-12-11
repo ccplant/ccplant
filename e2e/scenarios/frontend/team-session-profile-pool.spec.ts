@@ -38,7 +38,7 @@ test('team session profile lists pools available to its team @team-session-profi
 
   await page.goto(`/session-profiles/${profileID}?section=pool`)
 
-  await expect(page.getByRole('heading', { name: 'Team profile' })).toBeVisible()
+  await expect(page.getByText('Team profile', { exact: true })).toBeVisible()
   await expect(page.getByLabel('Session Runner Pool')).toContainText('team-linux')
   expect(requestedTeamID).toBe(teamID)
 })
