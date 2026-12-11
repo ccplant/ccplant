@@ -1,6 +1,8 @@
-import { redirect } from 'next/navigation'
+'use client'
 
-export default async function Page({ params }: { params: Promise<{ team: string }> }) {
-  const { team } = await params
-  redirect(`/pools?team=${encodeURIComponent(team)}`)
+import { ScopeGate } from '../../../sections/ScopeGate'
+import { PoolsSection } from '../../../sections/PoolsSection'
+
+export default function Page() {
+  return <ScopeGate><PoolsSection /></ScopeGate>
 }
