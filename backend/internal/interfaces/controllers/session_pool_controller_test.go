@@ -1759,6 +1759,46 @@ func TestCreateLogicalPoolRequiresAdministratorOrTeamMembership(t *testing.T) {
 	}
 }
 
+func TestListAvailablePoolsUsesSelectedTeamBinding(t *testing.T) {
+	ctx := context.Background()
+	store := infra.NewStore(kvstore.NewKubernetesStore(fake.NewSimpleClientset()), "test")
+	controller := NewSessionPoolController(store, nil)
+	requireNoError(t, store.CreateManager(ctx, &core.Manager{
+		ID: "manager-a", Name: "Manager A", Enabled: true, LastHeartbeatAt: time.Now().UTC(),
+	}))
+	requireNoError(t, store.CreateLogicalPool(ctx, &core.LogicalPool{Name: "team-linux", Enabled: true}))
+	requireNoError(t, store.CreatePoolSupplier(ctx, &core.PoolSupplier{
+		Pool: "team-linux", ManagerID: "manager-a", Enabled: true,
+	}))
+	requireNoError(t, store.CreateBinding(ctx, &core.Binding{
+		Pool: "team-linux", SubjectType: core.SubjectTeam, SubjectID: "acme/platform",
+		Role: core.BindingRoleManageAndUse, Enabled: true,
+	}))
+
+	member := entities.NewUser(entities.UserID("alice"), entities.UserTypeGitHub, "alice")
+	member.SetGitHubInfo(entities.NewGitHubUserInfo(1, "alice", "", "", "", "", ""), []entities.GitHubTeamMembership{
+		{Organization: "acme", TeamSlug: "platform"},
+	})
+
+	personal := callSessionPoolHandlerAs(t, controller.ListAvailablePools, http.MethodGet,
+		"/available-session-pools", nil, nil, nil, member)
+	if personal.Code != http.StatusOK || bytes.Contains(personal.Body.Bytes(), []byte(`"name":"team-linux"`)) {
+		t.Fatalf("personal pools status=%d body=%s", personal.Code, personal.Body.String())
+	}
+
+	team := callSessionPoolHandlerAs(t, controller.ListAvailablePools, http.MethodGet,
+		"/available-session-pools?team_id=acme%2Fplatform", nil, nil, nil, member)
+	if team.Code != http.StatusOK || !bytes.Contains(team.Body.Bytes(), []byte(`"name":"team-linux"`)) {
+		t.Fatalf("team pools status=%d body=%s", team.Code, team.Body.String())
+	}
+
+	forbidden := callSessionPoolHandlerAs(t, controller.ListAvailablePools, http.MethodGet,
+		"/available-session-pools?team_id=acme%2Fsecurity", nil, nil, nil, member)
+	if forbidden.Code != http.StatusForbidden {
+		t.Fatalf("other team pools status=%d body=%s", forbidden.Code, forbidden.Body.String())
+	}
+}
+
 func TestCreateBindingAcceptsMultipleRoles(t *testing.T) {
 	store := infra.NewStore(kvstore.NewKubernetesStore(fake.NewSimpleClientset()), "test")
 	controller := NewSessionPoolController(store, nil)

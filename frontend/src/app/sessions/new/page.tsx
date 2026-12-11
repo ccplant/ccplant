@@ -121,9 +121,12 @@ function NewSessionPageContent() {
   useEffect(() => {
     loadTemplates()
     loadRecentMessages()
-    loadAvailablePools()
     loadLinkedConnections()
   }, [])
+
+  useEffect(() => {
+    loadAvailablePools(selectedTeam)
+  }, [selectedTeam])
 
   // ESCキーで戻る
   useEffect(() => {
@@ -160,13 +163,16 @@ function NewSessionPageContent() {
     }
   }
 
-  const loadAvailablePools = async () => {
+  const loadAvailablePools = async (teamID: string | null) => {
     try {
       const client = createAgentAPIProxyClientFromStorage()
-      const pools = await client.getAvailableSessionPools()
+      const pools = await client.getAvailableSessionPools(teamID || undefined)
       setAvailablePools(pools)
+      setSelectedManagerId(current => pools.some(pool => pool.name === current) ? current : '')
     } catch (error) {
       console.error('Failed to load available pools:', error)
+      setAvailablePools([])
+      setSelectedManagerId('')
     }
   }
 

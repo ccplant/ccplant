@@ -2663,8 +2663,9 @@ export class AgentAPIProxyClient {
   /**
    * Get the healthy Session Runner Pools available to the current user.
    */
-  async getAvailableSessionPools(): Promise<LogicalSessionPool[]> {
-    const result = await this.makeRequest<{ session_pools: LogicalSessionPool[] }>('/available-session-pools');
+  async getAvailableSessionPools(teamID?: string): Promise<LogicalSessionPool[]> {
+    const query = teamID ? `?team_id=${encodeURIComponent(teamID)}` : '';
+    const result = await this.makeRequest<{ session_pools: LogicalSessionPool[] }>(`/available-session-pools${query}`);
     return result.session_pools || [];
   }
 

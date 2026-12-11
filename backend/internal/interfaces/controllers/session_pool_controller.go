@@ -1145,7 +1145,14 @@ func (c *SessionPoolController) ListAvailablePools(ctx echo.Context) error {
 	if user == nil {
 		return echo.NewHTTPError(http.StatusUnauthorized, "authentication required")
 	}
-	pools, err := c.resolver.AvailablePools(ctx.Request().Context(), poolSubjectForUser(user))
+	subject := poolSubjectForUser(user)
+	if teamID := strings.TrimSpace(ctx.QueryParam("team_id")); teamID != "" {
+		if !user.IsAdmin() && !user.IsMemberOfTeam(teamID) {
+			return echo.NewHTTPError(http.StatusForbidden, "team membership required")
+		}
+		subject = core.Subject{Type: core.SubjectTeam, ID: teamID}
+	}
+	pools, err := c.resolver.AvailablePools(ctx.Request().Context(), subject)
 	if err != nil {
 		return sessionRunnerStoreError(err)
 	}

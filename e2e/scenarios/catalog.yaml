@@ -458,7 +458,7 @@ scenarios:
       agent_type: pi
   - id: api.session.team-pool
     category: session
-    description: team所有Managerを確認し、team Pool・Supplierを作成して同じteam scopeの実Sessionを起動する
+    description: team Pool・Supplierを作成し、セッション作成候補への表示と同じteam scopeの実Session起動を検証する
     kind: go-test
     package: ./scenarios/api
     test: TestTeamPoolSession

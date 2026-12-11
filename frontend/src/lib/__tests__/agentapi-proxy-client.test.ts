@@ -137,6 +137,26 @@ describe('AgentAPIProxyClient Session Runner Pools', () => {
     );
   });
 
+  it('lists pools available to the selected team', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(JSON.stringify({
+        session_pools: [{ name: 'team-linux', enabled: true }],
+      }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+    const client = new AgentAPIProxyClient({ baseURL: 'http://proxy.example.test' });
+
+    await expect(client.getAvailableSessionPools('acme/platform')).resolves.toEqual([
+      { name: 'team-linux', enabled: true },
+    ]);
+    expect(fetchMock).toHaveBeenCalledWith(
+      'http://proxy.example.test/available-session-pools?team_id=acme%2Fplatform',
+      expect.any(Object),
+    );
+  });
+
   it('creates team-owned managers and pools with the selected team ID', async () => {
     const fetchMock = vi.spyOn(globalThis, 'fetch')
       .mockResolvedValueOnce(new Response(JSON.stringify({

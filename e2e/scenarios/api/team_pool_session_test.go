@@ -133,6 +133,23 @@ func TestTeamPoolSession(t *testing.T) {
 	}, nil, http.StatusCreated)
 	waitForTeamPoolOnline(t, c, pool, managerID, 2*time.Minute)
 
+	var available struct {
+		Pools []struct {
+			Name string `json:"name"`
+		} `json:"session_pools"`
+	}
+	request(t, c, http.MethodGet, "/available-session-pools?team_id="+url.QueryEscape(teamID), nil, &available, http.StatusOK)
+	foundAvailablePool := false
+	for _, candidate := range available.Pools {
+		if candidate.Name == pool {
+			foundAvailablePool = true
+			break
+		}
+	}
+	if !foundAvailablePool {
+		t.Fatalf("team pool %q was not listed as available for team %q", pool, teamID)
+	}
+
 	tag := apitest.UniqueName()
 	var started struct {
 		SessionID string `json:"session_id"`
