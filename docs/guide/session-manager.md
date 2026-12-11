@@ -72,7 +72,6 @@ ccplant session-manager install \
   --registration-token-file ./registration-token \
   --namespace ccplant-session \
   --release session-manager \
-  --pool default \
   --version X.Y.Z
 ```
 
@@ -124,6 +123,7 @@ ccplant session-manager install \
 ```
 
 `X.Y.Z`は使用するccplantリリースのChartバージョンへ置き換えてください。Kubernetes版はNamespaceを必要に応じて作成し、OCI Chart `oci://ghcr.io/ccplant/charts/session-manager`をインストールして、リソースがReadyになるまで最大10分待ちます。
+Session Manager が供給する論理 pool は親 ccplant 側で紐づけます。installer や Chart values では pool を指定しません。
 
 ### SecretだけをCLIで管理する
 
@@ -139,7 +139,6 @@ ccplant session-manager install \
   --registration-token-file ./registration-token \
   --namespace ccplant-session \
   --release session-manager \
-  --pool default \
   --secrets-only
 ```
 
@@ -258,7 +257,6 @@ ccplant session-manager install \
   --registration-token-file ./registration-token \
   --namespace ccplant-session \
   --release team-builders \
-  --pool builders \
   --version X.Y.Z
 ```
 
@@ -333,7 +331,6 @@ ccplant session-manager install \
   --upstream https://ccplant.example.com \
   --namespace ccplant-session \
   --release session-manager \
-  --pool default \
   --version NEW_VERSION
 ```
 
@@ -361,7 +358,6 @@ spec:
   teamId: ""
   chart: oci://ghcr.io/ccplant/charts/session-manager
   chartVersion: v1.2.3
-  pool: default
   displayName: build-manager
   instanceId: ccplant-session/session-manager
   connectionSecret: session-manager-parent

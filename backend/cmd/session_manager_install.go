@@ -30,7 +30,7 @@ type sessionManagerInstallOptions struct {
 	manifest                                                       string
 	targetType, upstream, registrationToken, registrationTokenFile string
 	apiKeyEnv, apiKeyFile, scope, teamID                           string
-	namespace, release, chart, version, pool, name, instanceID     string
+	namespace, release, chart, version, name, instanceID           string
 	valuesFiles                                                    []string
 	connectionSecret, internalSecret, provisionerSecret            string
 	sessionServiceAccount                                          string
@@ -87,7 +87,6 @@ func newSessionManagerInstallCommand() *cobra.Command {
 	flags.StringVar(&opts.chart, "chart", "oci://ghcr.io/ccplant/charts/session-manager", "session-manager Helm chart")
 	flags.StringVar(&opts.version, "version", "", "Helm chart version (defaults to the ccplant CLI version)")
 	flags.StringArrayVar(&opts.valuesFiles, "values", nil, "additional Helm values file (can be specified multiple times)")
-	flags.StringVar(&opts.pool, "pool", "default", "logical pool supplied by this manager")
 	flags.StringVar(&opts.name, "name", "", "manager display name")
 	flags.StringVar(&opts.instanceID, "instance-id", "", "stable manager instance ID")
 	flags.StringVar(&opts.connectionSecret, "connection-secret", "", "Secret holding manager credentials")
@@ -254,7 +253,7 @@ func runSessionManagerInstallWithClient(ctx context.Context, stdout, stderr io.W
 		return err
 	}
 
-	values := mergeSessionManagerValues(opts.valueOverrides, sessionManagerInstallValues(opts, credentials, legacyLeaseMigration))
+	values := mergeSessionManagerValues(opts.valueOverrides, sessionManagerInstallValues(opts, legacyLeaseMigration))
 	data, err := yaml.Marshal(values)
 	if err != nil {
 		return err
@@ -366,7 +365,7 @@ func sessionManagerHelmUpgradeArgs(opts sessionManagerInstallOptions, valuesFile
 	return args
 }
 
-func sessionManagerInstallValues(opts sessionManagerInstallOptions, credentials *installedManagerCredentials, legacyLeaseMigration bool) map[string]any {
+func sessionManagerInstallValues(opts sessionManagerInstallOptions, legacyLeaseMigration bool) map[string]any {
 	sessionServiceAccount := strings.TrimSpace(opts.sessionServiceAccount)
 	sessionPersistence := map[string]any{"enabled": opts.persistenceBackend != "", "backend": opts.persistenceBackend}
 	if opts.persistenceS3Bucket != "" {
@@ -390,7 +389,6 @@ func sessionManagerInstallValues(opts sessionManagerInstallOptions, credentials 
 		"parent": map[string]any{"url": apiBaseURL(opts.upstream),
 			"connectionTokenSecretRef": map[string]any{"name": opts.connectionSecret, "key": "connection-token"},
 			"hmacSecretRef":            map[string]any{"name": opts.connectionSecret, "key": "hmac-secret"}},
-		"runner":      map[string]any{"managerId": credentials.ManagerID, "pool": opts.pool},
 		"internalApi": map[string]any{"tokenSecretRef": map[string]any{"name": opts.internalSecret, "key": "token"}},
 		"session": map[string]any{
 			"serviceAccountName": sessionServiceAccount,
@@ -460,8 +458,8 @@ func ensureManagerCredentials(ctx context.Context, client kubernetes.Interface, 
 			return nil, fmt.Errorf("secret %s/%s is missing manager-id or connection-token", opts.namespace, opts.connectionSecret)
 		}
 		credentials := &installedManagerCredentials{ManagerID: managerID, ConnectionToken: token}
-		storedPool, storedUpstream := string(existing.Data["pool"]), string(existing.Data["upstream-url"])
-		drifted := (storedPool != "" && storedPool != opts.pool) || (storedUpstream != "" && storedUpstream != apiBaseURL(opts.upstream))
+		storedUpstream := string(existing.Data["upstream-url"])
+		drifted := storedUpstream != "" && storedUpstream != apiBaseURL(opts.upstream)
 		if !drifted && opts.registrationToken == "" {
 			if verifyErr := verifyManagerCredential(ctx, opts.upstream, credentials); verifyErr == nil {
 				if err = persistManagerCredentials(ctx, secrets, existing, opts, credentials); err != nil {
@@ -517,7 +515,7 @@ func persistManagerCredentials(ctx context.Context, secrets typedcorev1.SecretIn
 	secret.Data = map[string][]byte{
 		"manager-id": []byte(credentials.ManagerID), "connection-token": []byte(credentials.ConnectionToken),
 		"hmac-secret": []byte(credentials.ConnectionToken), "instance-id": []byte(opts.instanceID),
-		"pool": []byte(opts.pool), "upstream-url": []byte(apiBaseURL(opts.upstream)),
+		"upstream-url": []byte(apiBaseURL(opts.upstream)),
 	}
 	var err error
 	if existing == nil {

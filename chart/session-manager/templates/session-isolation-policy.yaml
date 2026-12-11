@@ -10,7 +10,7 @@ spec:
     matchLabels:
       app.kubernetes.io/managed-by: agentapi-proxy
       app.kubernetes.io/name: agentapi-session
-      agentapi.proxy/session-manager-id: {{ include "session-manager.managerIdLabelValue" . | quote }}
+      agentapi.proxy/session-manager-release: {{ include "session-manager.fullname" . | quote }}
   {{- if eq .Values.session.isolation.egressMode "public-only" }}
   # Permit public destinations, cluster DNS, and this release's session-manager
   # endpoint. Pool runners must call the local claim-pool-stock endpoint after

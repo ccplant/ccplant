@@ -32,7 +32,6 @@ func TestNewSessionManagerRuntimeRemoteModeDoesNotRequireRedis(t *testing.T) {
 	cfg.SessionManager.UpstreamURL = "https://parent.example.com"
 	cfg.SessionManager.ConnectionToken = "connection-token"
 	cfg.SessionManager.ID = "manager-id"
-	cfg.SessionManager.RunnerPool = "managed"
 
 	_, err := NewSessionManagerRuntime(context.Background(), cfg, false)
 	if err == nil || err.Error() != "session-manager internal API token is required" {

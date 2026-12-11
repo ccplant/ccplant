@@ -202,7 +202,7 @@ scenarios:
       mounted_file: ""
   - id: api.session.manager-secrets-only-install
     category: session
-    description: Session Manager CLIが3つのSecretだけを作成・再利用しGitOps管理対象へ触れない
+    description: Session Manager CLIがpool指定なしで3つのSecretだけを作成・再利用し、manager IDを接続Secretへ保存してGitOps管理対象へ触れない
     kind: go-test
     package: ./scenarios/api
     test: TestSessionManagerSecretsOnlyInstall

@@ -12,8 +12,13 @@ resources. The parent neither stores nor overrides the manager's agent image or
 other workload settings.
 
 Required values are `parent.url`, the parent connection/HMAC
-Secret references, `runner.managerId`, `runner.pool`, `internalApi.tokenSecretRef.name`, and
+Secret references, `internalApi.tokenSecretRef.name`, and
 `session.provisioner.tokenSecretRef.name`.
+
+The connection Secret must contain `manager-id`, `connection-token`, and
+`hmac-secret`. The manager ID is read directly from that Secret. Logical pool
+suppliers are assigned by the parent API and returned by heartbeat; this chart
+does not configure a pool.
 
 The manager and session Pods are sized independently in this chart. Use top-level
 `resources.requests` / `resources.limits` for the manager container and
@@ -117,7 +122,8 @@ name by default. This allows multiple session-manager releases to run in one
 namespace without sharing Kubernetes objects or electing a leader across managers.
 Use a distinct release name for each manager. `fullnameOverride` remains available
 when a fixed resource name is required and must also be unique within the namespace.
-Session and stock inventory discovery is also scoped by `runner.managerId`, so a
+Session and stock inventory discovery is scoped by the manager ID loaded from
+the connection Secret, so a
 manager cannot adopt, count, reconcile, or purge another manager's workloads in
 the shared namespace.
 

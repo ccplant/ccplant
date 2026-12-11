@@ -188,7 +188,6 @@ func TestSessionManagerInstallSecretsOnlyCreatesOnlySecrets(t *testing.T) {
 		registrationToken:     "registration-1",
 		namespace:             "gitops-managed",
 		release:               "manager",
-		pool:                  "builders",
 		instanceID:            "gitops-managed/manager",
 		connectionSecret:      "manager-parent",
 		internalSecret:        "manager-internal",
@@ -221,7 +220,6 @@ func TestSessionManagerInstallValuesIncludesSessionPVC(t *testing.T) {
 	opts := sessionManagerInstallOptions{
 		upstream:                        "https://ccplant.example.com",
 		release:                         "manager",
-		pool:                            "builders",
 		connectionSecret:                "manager-parent",
 		internalSecret:                  "manager-internal",
 		provisionerSecret:               "manager-provisioner",
@@ -246,7 +244,8 @@ func TestSessionManagerInstallValuesIncludesSessionPVC(t *testing.T) {
 		persistenceSize:                 "20Gi",
 	}
 
-	values := sessionManagerInstallValues(opts, &installedManagerCredentials{ManagerID: "manager-1"}, false)
+	values := sessionManagerInstallValues(opts, false)
+	require.NotContains(t, values, "runner")
 	session := values["session"].(map[string]any)
 	require.Equal(t, "builder-session", session["serviceAccountName"])
 	require.Equal(t, map[string]any{"disableServiceAccountToken": false}, session["isolation"])
@@ -272,7 +271,7 @@ func TestSessionManagerInstallValuesIncludesSessionPVC(t *testing.T) {
 
 func TestSessionManagerInstallValuesDoesNotMountServiceAccountTokenByDefault(t *testing.T) {
 	t.Parallel()
-	values := sessionManagerInstallValues(sessionManagerInstallOptions{}, &installedManagerCredentials{}, false)
+	values := sessionManagerInstallValues(sessionManagerInstallOptions{}, false)
 
 	session := values["session"].(map[string]any)
 	require.Equal(t, "", session["serviceAccountName"])
@@ -286,7 +285,7 @@ func TestSessionManagerInstallValuesEnablesWorkspaceWithoutPersistence(t *testin
 		s3Bucket:        "shared-workspaces",
 		s3Region:        "ap-northeast-1",
 		persistenceSize: "10Gi",
-	}, &installedManagerCredentials{}, false)
+	}, false)
 
 	workspace := values["workspace"].(map[string]any)
 	require.Equal(t, true, workspace["enabled"])
@@ -417,7 +416,6 @@ func TestEnsureManagerCredentialsKeepsManagerIDAcrossRepeatedInstalls(t *testing
 		registrationToken: "registration-1",
 		namespace:         "sessions",
 		release:           "manager",
-		pool:              "dev",
 		instanceID:        "sessions/manager",
 		connectionSecret:  "manager-parent",
 	}
@@ -487,7 +485,7 @@ func TestEnsureManagerCredentialsIssuesTokenAndEnrolls(t *testing.T) {
 	}))
 	defer server.Close()
 
-	opts := sessionManagerInstallOptions{upstream: server.URL, apiKeyEnv: "INSTALL_TEST_API_KEY", scope: "user", name: "manager", pool: "dev", namespace: "sessions", release: "manager", instanceID: "sessions/manager", connectionSecret: "manager-parent"}
+	opts := sessionManagerInstallOptions{upstream: server.URL, apiKeyEnv: "INSTALL_TEST_API_KEY", scope: "user", name: "manager", namespace: "sessions", release: "manager", instanceID: "sessions/manager", connectionSecret: "manager-parent"}
 	result, err := ensureManagerCredentials(context.Background(), fake.NewSimpleClientset(), opts)
 	require.NoError(t, err)
 	require.Equal(t, "manager-1", result.ManagerID)
@@ -513,13 +511,19 @@ func TestEnsureManagerCredentialsReenrollsRejectedSecret(t *testing.T) {
 	defer server.Close()
 
 	client := fake.NewSimpleClientset(&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "manager-parent", Namespace: "sessions"}, Data: map[string][]byte{
-		"manager-id": []byte("manager-1"), "connection-token": []byte("connection-1"), "pool": []byte("dev"), "upstream-url": []byte(apiBaseURL(server.URL)),
+		"manager-id": []byte("manager-1"), "connection-token": []byte("connection-1"), "pool": []byte("legacy"), "upstream-url": []byte(apiBaseURL(server.URL)),
 	}})
-	opts := sessionManagerInstallOptions{upstream: server.URL, apiKeyEnv: "INSTALL_TEST_API_KEY", scope: "user", name: "manager", pool: "dev", namespace: "sessions", release: "manager", instanceID: "sessions/manager", connectionSecret: "manager-parent"}
+	opts := sessionManagerInstallOptions{upstream: server.URL, apiKeyEnv: "INSTALL_TEST_API_KEY", scope: "user", name: "manager", namespace: "sessions", release: "manager", instanceID: "sessions/manager", connectionSecret: "manager-parent"}
 	result, err := ensureManagerCredentials(context.Background(), client, opts)
 	require.NoError(t, err)
 	require.Equal(t, "connection-2", result.ConnectionToken)
 	secret, err := client.CoreV1().Secrets("sessions").Get(context.Background(), "manager-parent", metav1.GetOptions{})
 	require.NoError(t, err)
 	require.Equal(t, "connection-2", string(secret.Data["connection-token"]))
+	require.NotContains(t, secret.Data, "pool")
+}
+
+func TestSessionManagerInstallDoesNotExposePoolFlag(t *testing.T) {
+	t.Parallel()
+	require.Nil(t, newSessionManagerInstallCommand().Flags().Lookup("pool"))
 }

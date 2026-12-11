@@ -31,7 +31,6 @@ ccplant session-manager install --type kubernetes \
   --upstream https://dev.ccplant.com \
   --namespace ccplant-session-dev \
   --release session-manager \
-  --pool default \
   --registration-token-file ./registration-token
 ```
 
