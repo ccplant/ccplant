@@ -2744,11 +2744,49 @@ func configureNetworkFilterPolicy(ctx context.Context, sandbox *sessionsettings.
 	}
 	payload := sessionsettings.NewSandboxPolicyPayload(sandbox.AllowedDomains, sandbox.DeniedDomains, sandbox.CountMode)
 	client, controlURL := networkFilterControlClient()
-	_, err := applyAndVerifyNetworkFilterPolicy(
+	_, err := retryApplyAndVerifyNetworkFilterPolicy(
 		ctx, client, controlURL, "http://127.0.0.1:3128",
-		strings.TrimSpace(os.Getenv("PROVISIONER_TOKEN")), payload,
+		strings.TrimSpace(os.Getenv("PROVISIONER_TOKEN")), payload, 30, 200*time.Millisecond,
 	)
 	return err
+}
+
+// retryApplyAndVerifyNetworkFilterPolicy tolerates the short startup window in
+// which the provisioner is already serving while the nfa sidecar has not bound
+// its loopback listeners yet. Verification still completes before any
+// session-controlled process starts, and contract mismatches fail immediately.
+func retryApplyAndVerifyNetworkFilterPolicy(
+	ctx context.Context,
+	controlClient *http.Client,
+	controlURL string,
+	proxyURL string,
+	token string,
+	payload sessionsettings.SandboxPolicyPayload,
+	attempts int,
+	delay time.Duration,
+) (sessionsettings.SandboxPolicyApplyResponse, error) {
+	var last sessionsettings.SandboxPolicyApplyResponse
+	var lastErr error
+	for attempt := 0; attempt < attempts; attempt++ {
+		last, lastErr = applyAndVerifyNetworkFilterPolicy(ctx, controlClient, controlURL, proxyURL, token, payload)
+		if lastErr == nil || !retryableNetworkFilterStartupError(lastErr) {
+			return last, lastErr
+		}
+		if attempt == attempts-1 {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return last, ctx.Err()
+		case <-time.After(delay):
+		}
+	}
+	return last, lastErr
+}
+
+func retryableNetworkFilterStartupError(err error) bool {
+	message := err.Error()
+	return strings.HasPrefix(message, "post policy: ") || strings.HasPrefix(message, "network-filter canary request: ")
 }
 
 func applyAndVerifyNetworkFilterPolicy(

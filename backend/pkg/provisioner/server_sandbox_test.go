@@ -3,11 +3,13 @@ package provisioner
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
 )
@@ -145,6 +147,64 @@ func TestApplyAndVerifyNetworkFilterPolicyRequiresCanary(t *testing.T) {
 	)
 	if err == nil || !strings.Contains(err.Error(), "missing required canary") {
 		t.Fatalf("error = %v, want missing canary", err)
+	}
+}
+
+func TestRetryApplyAndVerifyNetworkFilterPolicyWaitsForSidecarListener(t *testing.T) {
+	payload := sessionsettings.NewSandboxPolicyPayload([]string{"example.com"}, nil, false)
+	filter := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(sessionsettings.SandboxPolicyApplyResponse{
+			Fingerprint: payload.Fingerprint(), CanaryDomain: payload.CanaryDomain,
+		})
+	}))
+	defer filter.Close()
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer proxy.Close()
+
+	base := filter.Client().Transport
+	var attempts int
+	client := &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Host == strings.TrimPrefix(filter.URL, "http://") {
+			attempts++
+			if attempts < 3 {
+				return nil, fmt.Errorf("sidecar listener not ready")
+			}
+		}
+		return base.RoundTrip(req)
+	})}
+
+	_, err := retryApplyAndVerifyNetworkFilterPolicy(
+		t.Context(), client, filter.URL, proxy.URL, "", payload, 3, time.Millisecond,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if attempts != 3 {
+		t.Fatalf("attempts = %d, want 3", attempts)
+	}
+}
+
+func TestRetryApplyAndVerifyNetworkFilterPolicyDoesNotRetryContractMismatch(t *testing.T) {
+	payload := sessionsettings.NewSandboxPolicyPayload([]string{"example.com"}, nil, false)
+	var attempts int
+	filter := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		attempts++
+		_ = json.NewEncoder(w).Encode(sessionsettings.SandboxPolicyApplyResponse{
+			Fingerprint: "sha256:wrong", CanaryDomain: payload.CanaryDomain,
+		})
+	}))
+	defer filter.Close()
+
+	_, err := retryApplyAndVerifyNetworkFilterPolicy(
+		t.Context(), filter.Client(), filter.URL, "http://127.0.0.1:1", "", payload, 3, time.Millisecond,
+	)
+	if err == nil || !strings.Contains(err.Error(), "confirmation mismatch") {
+		t.Fatalf("error = %v, want confirmation mismatch", err)
+	}
+	if attempts != 1 {
+		t.Fatalf("attempts = %d, want 1", attempts)
 	}
 }
 
