@@ -40,6 +40,7 @@ check early-ready ReadyRequiresCurrentPolicy
 check skip-fingerprint UntrustedRequiresCurrentPolicy
 check skip-canary UntrustedRequiresCurrentPolicy
 check ignore-canary-failure UntrustedRequiresCurrentPolicy
+check accept-inverted-canary UntrustedRequiresCurrentPolicy
 
 cd "$root/backend"
 mise exec -- go test ./pkg/provisioner ./internal/infrastructure/services \

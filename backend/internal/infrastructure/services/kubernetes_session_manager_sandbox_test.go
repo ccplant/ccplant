@@ -105,7 +105,7 @@ func TestBuildSandboxContainersGeneratesIPAllowlistRulesThenRestoresWithIptables
 	assert.NotEmpty(t, sidecar.Resources.Limits)
 	assert.Equal(t, []string{"/bin/sh", "-ec"}, sidecar.Command)
 	assert.Equal(t, []string{
-		"exec nfa proxy --listen-address 127.0.0.1:3128 2>/run/nfa/network-filter.log",
+		"exec nfa proxy --listen-address 127.0.0.1:3128 --canary-domain network-sandbox-canary.invalid 2>/run/nfa/network-filter.log",
 	}, sidecar.Args)
 	assert.Contains(t, sidecar.Env, corev1.EnvVar{Name: "NETWORK_FILTER_CONTROL_TOKEN", Value: "test-control-token"})
 	assert.Contains(t, sidecar.Env, corev1.EnvVar{Name: "NETWORK_FILTER_COUNT_MODE", Value: "true"})

@@ -178,6 +178,9 @@ func assertNetworkSandboxPodSpec(t *testing.T, namespace, podName string) {
 			if strings.Contains(strings.Join(container.Args, " "), "--deferred-policy") {
 				t.Fatal("network-filter still starts in deferred passthrough mode")
 			}
+			if !strings.Contains(strings.Join(container.Args, " "), "--canary-domain network-sandbox-canary.invalid") {
+				t.Fatal("network-filter canary is not configured independently at process startup")
+			}
 		case "agentapi":
 			for _, env := range container.Env {
 				if env.Name == "NETWORK_FILTER_CONTROL_SOCKET" || env.Name == "NETWORK_FILTER_CONTROL_TOKEN" {

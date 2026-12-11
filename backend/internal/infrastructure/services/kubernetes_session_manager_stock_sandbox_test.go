@@ -47,7 +47,7 @@ func TestApplySandboxDefaultsPreservesEnforcedRules(t *testing.T) {
 
 func TestPostSandboxPolicy(t *testing.T) {
 	var gotBody string
-	payload := sessionsettings.SandboxPolicyPayload{Allowed: []string{"slack.com"}, CanaryDomain: sessionsettings.SandboxCanaryDomain}
+	payload := sessionsettings.SandboxPolicyPayload{Allowed: []string{"slack.com"}}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.Header.Get("Content-Type") != "application/json" || r.Header.Get("Authorization") != "Bearer session-token" {
 			t.Errorf("request = %s content-type=%q", r.Method, r.Header.Get("Content-Type"))
@@ -55,7 +55,7 @@ func TestPostSandboxPolicy(t *testing.T) {
 		body, _ := io.ReadAll(r.Body)
 		gotBody = string(body)
 		_ = json.NewEncoder(w).Encode(sessionsettings.SandboxPolicyApplyResponse{
-			Fingerprint: payload.Fingerprint(), CanaryDomain: payload.CanaryDomain,
+			Fingerprint: payload.Fingerprint(),
 		})
 	}))
 	defer server.Close()
@@ -67,10 +67,10 @@ func TestPostSandboxPolicy(t *testing.T) {
 }
 
 func TestPostSandboxPolicyRejectsConfirmationMismatch(t *testing.T) {
-	payload := sessionsettings.SandboxPolicyPayload{Allowed: []string{"slack.com"}, CanaryDomain: sessionsettings.SandboxCanaryDomain}
+	payload := sessionsettings.SandboxPolicyPayload{Allowed: []string{"slack.com"}}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode(sessionsettings.SandboxPolicyApplyResponse{
-			Fingerprint: "sha256:wrong", CanaryDomain: payload.CanaryDomain,
+			Fingerprint: "sha256:wrong",
 		})
 	}))
 	defer server.Close()
@@ -82,14 +82,14 @@ func TestPostSandboxPolicyRejectsConfirmationMismatch(t *testing.T) {
 
 func TestRetrySandboxPolicyWaitsForProvisioner(t *testing.T) {
 	var attempts atomic.Int32
-	payload := sessionsettings.SandboxPolicyPayload{CanaryDomain: sessionsettings.SandboxCanaryDomain}
+	payload := sessionsettings.SandboxPolicyPayload{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		if attempts.Add(1) < 3 {
 			http.Error(w, "starting", http.StatusServiceUnavailable)
 			return
 		}
 		_ = json.NewEncoder(w).Encode(sessionsettings.SandboxPolicyApplyResponse{
-			Fingerprint: payload.Fingerprint(), CanaryDomain: payload.CanaryDomain,
+			Fingerprint: payload.Fingerprint(),
 		})
 	}))
 	defer server.Close()

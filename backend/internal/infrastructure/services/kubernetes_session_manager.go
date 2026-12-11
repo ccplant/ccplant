@@ -5028,10 +5028,10 @@ func postSandboxPolicy(ctx context.Context, client *http.Client, url string, bod
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<10)).Decode(&applied); err != nil {
 		return fmt.Errorf("decode sandbox policy confirmation: %w", err)
 	}
-	if applied.Fingerprint != payload.Fingerprint() || applied.CanaryDomain != payload.CanaryDomain {
+	if applied.Fingerprint != payload.Fingerprint() {
 		return fmt.Errorf(
-			"sandbox policy confirmation mismatch: fingerprint=%q want=%q canary=%q want=%q",
-			applied.Fingerprint, payload.Fingerprint(), applied.CanaryDomain, payload.CanaryDomain,
+			"sandbox policy confirmation mismatch: fingerprint=%q want=%q",
+			applied.Fingerprint, payload.Fingerprint(),
 		)
 	}
 	return nil
@@ -5116,8 +5116,8 @@ exec nfa setup-iptables --output /etc/iptables/rules.v4 --config /tmp/nfa-config
 		ImagePullPolicy: corev1.PullPolicy(m.k8sConfig.ImagePullPolicy),
 		Command:         []string{"/bin/sh", "-ec"},
 		Args: []string{fmt.Sprintf(
-			"exec nfa proxy --listen-address 127.0.0.1:3128 2>%s",
-			nfaLogPath,
+			"exec nfa proxy --listen-address 127.0.0.1:3128 --canary-domain %s 2>%s",
+			sessionsettings.SandboxCanaryDomain, nfaLogPath,
 		)},
 		Env: append(filterEnvVars, corev1.EnvVar{Name: "NETWORK_FILTER_CONTROL_TOKEN", Value: controlToken}),
 		SecurityContext: &corev1.SecurityContext{

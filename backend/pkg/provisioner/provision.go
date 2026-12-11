@@ -2797,9 +2797,6 @@ func applyAndVerifyNetworkFilterPolicy(
 	token string,
 	payload sessionsettings.SandboxPolicyPayload,
 ) (sessionsettings.SandboxPolicyApplyResponse, error) {
-	if payload.CanaryDomain != sessionsettings.SandboxCanaryDomain {
-		return sessionsettings.SandboxPolicyApplyResponse{}, fmt.Errorf("network-filter policy missing required canary domain")
-	}
 	data, err := json.Marshal(payload)
 	if err != nil {
 		return sessionsettings.SandboxPolicyApplyResponse{}, fmt.Errorf("marshal policy: %w", err)
@@ -2826,20 +2823,20 @@ func applyAndVerifyNetworkFilterPolicy(
 		return applied, fmt.Errorf("decode applied policy confirmation: %w", err)
 	}
 	expectedFingerprint := payload.Fingerprint()
-	if applied.Fingerprint != expectedFingerprint || applied.CanaryDomain != payload.CanaryDomain {
+	if applied.Fingerprint != expectedFingerprint {
 		return applied, fmt.Errorf(
-			"applied policy confirmation mismatch: fingerprint=%q want=%q canary=%q want=%q",
-			applied.Fingerprint, expectedFingerprint, applied.CanaryDomain, payload.CanaryDomain,
+			"applied policy confirmation mismatch: fingerprint=%q want=%q",
+			applied.Fingerprint, expectedFingerprint,
 		)
 	}
-	if err := probeNetworkFilterCanary(ctx, proxyURL, payload.CountMode); err != nil {
+	if err := probeNetworkFilterCanary(ctx, proxyURL, sessionsettings.SandboxCanaryDomain, payload.CanaryShouldBlock(sessionsettings.SandboxCanaryDomain)); err != nil {
 		return applied, err
 	}
 	log.Printf("[PROVISIONER] network-filter policy verified (fingerprint=%s, count_mode=%t)", applied.Fingerprint, payload.CountMode)
 	return applied, nil
 }
 
-func probeNetworkFilterCanary(ctx context.Context, proxyAddress string, countMode bool) error {
+func probeNetworkFilterCanary(ctx context.Context, proxyAddress, canaryDomain string, shouldBlock bool) error {
 	proxy, err := url.Parse(proxyAddress)
 	if err != nil {
 		return fmt.Errorf("parse network-filter proxy URL: %w", err)
@@ -2848,7 +2845,7 @@ func probeNetworkFilterCanary(ctx context.Context, proxyAddress string, countMod
 		Timeout:   5 * time.Second,
 		Transport: &http.Transport{Proxy: http.ProxyURL(proxy)},
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+sessionsettings.SandboxCanaryDomain+"/", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+canaryDomain+"/", nil)
 	if err != nil {
 		return fmt.Errorf("create network-filter canary request: %w", err)
 	}
@@ -2857,9 +2854,9 @@ func probeNetworkFilterCanary(ctx context.Context, proxyAddress string, countMod
 		return fmt.Errorf("network-filter canary request: %w", err)
 	}
 	defer resp.Body.Close() //nolint:errcheck
-	want := http.StatusForbidden
-	if countMode {
-		want = http.StatusNoContent
+	want := http.StatusNoContent
+	if shouldBlock {
+		want = http.StatusForbidden
 	}
 	if resp.StatusCode != want {
 		return fmt.Errorf("network-filter canary returned %s, want %d", resp.Status, want)
