@@ -556,7 +556,8 @@ type WebhookSessionConfig struct {
 	mountPayload           bool
 	// sessionProfileID is an optional reference to a SessionProfile.
 	// When set, the profile's config is used as a base; explicit fields override it.
-	sessionProfileID string
+	sessionProfileID  string
+	workspaceSelector *WorkspaceSelector
 }
 
 // NewWebhookSessionConfig creates a new session config
@@ -618,6 +619,14 @@ func (c *WebhookSessionConfig) SessionProfileID() string { return c.sessionProfi
 
 // SetSessionProfileID sets the optional session profile ID reference
 func (c *WebhookSessionConfig) SetSessionProfileID(id string) { c.sessionProfileID = id }
+
+// WorkspaceSelector returns the dynamic workspace selector used for new sessions.
+func (c *WebhookSessionConfig) WorkspaceSelector() *WorkspaceSelector { return c.workspaceSelector }
+
+// SetWorkspaceSelector configures dynamic workspace selection for new sessions.
+func (c *WebhookSessionConfig) SetWorkspaceSelector(selector *WorkspaceSelector) {
+	c.workspaceSelector = selector
+}
 
 // WebhookDeliveryRecord represents a single webhook delivery
 type WebhookDeliveryRecord struct {

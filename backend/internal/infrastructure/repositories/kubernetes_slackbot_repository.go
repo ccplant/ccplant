@@ -535,6 +535,9 @@ func (r *KubernetesSlackBotRepository) sessionConfigJSONToSlackBotEntity(scj *we
 	if scj.SessionProfileID != "" {
 		sc.SetSessionProfileID(scj.SessionProfileID)
 	}
+	if scj.WorkspaceSelector != nil {
+		sc.SetWorkspaceSelector(scj.WorkspaceSelector)
+	}
 	return sc
 }
 
@@ -549,6 +552,7 @@ func (r *KubernetesSlackBotRepository) sessionConfigSlackBotEntityToJSON(sc *ent
 		ReuseSession:           sc.ReuseSession(),
 		MountPayload:           sc.MountPayload(),
 		SessionProfileID:       sc.SessionProfileID(),
+		WorkspaceSelector:      sc.WorkspaceSelector(),
 	}
 	if params := sc.Params(); params != nil {
 		scj.Params = params

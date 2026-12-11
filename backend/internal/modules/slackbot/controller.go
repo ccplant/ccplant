@@ -120,13 +120,14 @@ type UpdateSlackBotRequest struct {
 
 // SlackBotSessionConfig is the session configuration for a SlackBot
 type SlackBotSessionConfig struct {
-	InitialMessageTemplate string                 `json:"initial_message_template,omitempty"`
-	ReuseMessageTemplate   string                 `json:"reuse_message_template,omitempty"`
-	Tags                   map[string]string      `json:"tags,omitempty"`
-	Environment            map[string]string      `json:"environment,omitempty"`
-	EnvironmentKeys        []string               `json:"environment_keys,omitempty"`
-	Params                 *SlackBotSessionParams `json:"params,omitempty"`
-	SessionProfileID       string                 `json:"session_profile_id,omitempty"`
+	InitialMessageTemplate string                      `json:"initial_message_template,omitempty"`
+	ReuseMessageTemplate   string                      `json:"reuse_message_template,omitempty"`
+	Tags                   map[string]string           `json:"tags,omitempty"`
+	Environment            map[string]string           `json:"environment,omitempty"`
+	EnvironmentKeys        []string                    `json:"environment_keys,omitempty"`
+	Params                 *SlackBotSessionParams      `json:"params,omitempty"`
+	SessionProfileID       string                      `json:"session_profile_id,omitempty"`
+	WorkspaceSelector      *entities.WorkspaceSelector `json:"workspace_selector,omitempty"`
 }
 
 // SlackBotSessionParams contains session parameters for SlackBot sessions
@@ -191,6 +192,9 @@ func (c *SlackBotController) CreateSlackBot(ctx echo.Context) error {
 	}
 	if req.Status != "" && req.Status != entities.SlackBotStatusActive && req.Status != entities.SlackBotStatusPaused {
 		return echo.NewHTTPError(http.StatusBadRequest, "status must be active or paused")
+	}
+	if err := validateWorkspaceSelector(req.SessionConfig); err != nil {
+		return err
 	}
 
 	userID := getSlackBotUserID(ctx)
@@ -418,6 +422,9 @@ func (c *SlackBotController) UpdateSlackBot(ctx echo.Context) error {
 	}
 	if req.Status != "" && req.Status != entities.SlackBotStatusActive && req.Status != entities.SlackBotStatusPaused {
 		return echo.NewHTTPError(http.StatusBadRequest, "status must be active or paused")
+	}
+	if err := validateWorkspaceSelector(req.SessionConfig); err != nil {
+		return err
 	}
 
 	if req.Name != "" {
@@ -728,6 +735,9 @@ func toEntitySessionConfig(cfg *SlackBotSessionConfig) *entities.WebhookSessionC
 	if cfg.SessionProfileID != "" {
 		sc.SetSessionProfileID(cfg.SessionProfileID)
 	}
+	if cfg.WorkspaceSelector != nil {
+		sc.SetWorkspaceSelector(cfg.WorkspaceSelector)
+	}
 	if cfg.Params != nil {
 		params := &entities.SessionParams{
 			Pool:             cfg.Params.Pool,
@@ -744,6 +754,28 @@ func toEntitySessionConfig(cfg *SlackBotSessionConfig) *entities.WebhookSessionC
 	return sc
 }
 
+func validateWorkspaceSelector(cfg *SlackBotSessionConfig) error {
+	if cfg == nil || cfg.WorkspaceSelector == nil {
+		return nil
+	}
+	selector := cfg.WorkspaceSelector
+	selector.ID = strings.TrimSpace(selector.ID)
+	selector.Name = strings.TrimSpace(selector.Name)
+	if selector.ID == "" && selector.Name == "" && len(selector.Tags) == 0 {
+		return echo.NewHTTPError(http.StatusBadRequest, "workspace_selector requires id, name, or tags")
+	}
+	normalizedTags := make(map[string]string, len(selector.Tags))
+	for key, value := range selector.Tags {
+		key, value = strings.TrimSpace(key), strings.TrimSpace(value)
+		if key == "" || value == "" {
+			return echo.NewHTTPError(http.StatusBadRequest, "workspace_selector tags require non-empty keys and values")
+		}
+		normalizedTags[key] = value
+	}
+	selector.Tags = normalizedTags
+	return nil
+}
+
 func fromEntitySessionConfig(sc *entities.WebhookSessionConfig) *SlackBotSessionConfig {
 	if sc == nil {
 		return nil
@@ -754,6 +786,7 @@ func fromEntitySessionConfig(sc *entities.WebhookSessionConfig) *SlackBotSession
 		Tags:                   sc.Tags(),
 		EnvironmentKeys:        slackbotSortedMapKeys(sc.Environment()),
 		SessionProfileID:       sc.SessionProfileID(),
+		WorkspaceSelector:      sc.WorkspaceSelector(),
 	}
 	if sc.Params() != nil {
 		cfg.Params = &SlackBotSessionParams{

@@ -22,6 +22,7 @@ export interface SlackBotSessionConfig {
   environment_keys?: string[];
   params?: SlackBotSessionParams;
   session_profile_id?: string;
+  workspace_selector?: { id?: string; name?: string; tags?: Record<string, string> };
 }
 
 // SlackBot entity

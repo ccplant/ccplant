@@ -588,6 +588,23 @@ func (c *SessionController) manageTunneledContextSnapshot(ctx context.Context, r
 }
 
 func (c *SessionController) resolveContextTemplate(ctx echo.Context, req *entities.StartRequest) (*entities.SessionContextTemplate, error) {
+	if req.WorkspaceSelector != nil {
+		if req.WorkspaceID != "" || req.ContextTemplateID != "" {
+			return nil, echo.NewHTTPError(http.StatusBadRequest, "workspace_selector and workspace_id are mutually exclusive")
+		}
+		if req.Params != nil && req.Params.ResumeFrom != "" {
+			return nil, echo.NewHTTPError(http.StatusBadRequest, "workspace_selector and resume_from are mutually exclusive")
+		}
+		workspace, err := c.resolveWorkspaceSelector(ctx, req.WorkspaceSelector)
+		if err != nil {
+			return nil, err
+		}
+		req.WorkspaceID = workspace.ID
+		// Persist the concrete workspace on the created session. The selector
+		// remains on the SlackBot and is intentionally re-evaluated for the next
+		// new session rather than during restarts of this one.
+		req.WorkspaceSelector = nil
+	}
 	workspaceID := req.WorkspaceID
 	if workspaceID == "" {
 		workspaceID = req.ContextTemplateID
@@ -634,6 +651,62 @@ func (c *SessionController) resolveContextTemplate(ctx echo.Context, req *entiti
 	return template, nil
 }
 
+func (c *SessionController) resolveWorkspaceSelector(ctx echo.Context, selector *entities.WorkspaceSelector) (*entities.SessionContextTemplate, error) {
+	if c.contextTemplateRepo == nil {
+		return nil, echo.NewHTTPError(http.StatusNotImplemented, "workspaces are unavailable")
+	}
+	selector.ID = strings.TrimSpace(selector.ID)
+	selector.Name = strings.TrimSpace(selector.Name)
+	if selector.ID == "" && selector.Name == "" && len(selector.Tags) == 0 {
+		return nil, echo.NewHTTPError(http.StatusBadRequest, "workspace_selector requires id, name, or tags")
+	}
+	normalizedTags := make(map[string]string, len(selector.Tags))
+	for key, value := range selector.Tags {
+		key, value = strings.TrimSpace(key), strings.TrimSpace(value)
+		if key == "" || value == "" {
+			return nil, echo.NewHTTPError(http.StatusBadRequest, "workspace_selector tags require non-empty keys and values")
+		}
+		normalizedTags[key] = value
+	}
+	selector.Tags = normalizedTags
+	authz := auth.GetAuthorizationContext(ctx)
+	if authz == nil {
+		return nil, echo.NewHTTPError(http.StatusUnauthorized)
+	}
+	items, err := c.contextTemplateRepo.List(ctx.Request().Context(), repositories.SessionContextTemplateFilter{
+		UserID: authz.PersonalScope.UserID, TeamIDs: authz.TeamScope.Teams,
+	})
+	if err != nil {
+		return nil, err
+	}
+	matches := make([]*entities.SessionContextTemplate, 0, 1)
+	for _, item := range items {
+		if !authz.CanAccessResource(item.OwnerUserID, string(item.Scope), item.TeamID) {
+			continue
+		}
+		if item.Status != entities.SessionContextTemplateReady || (selector.ID != "" && item.ID != selector.ID) || (selector.Name != "" && item.Name != selector.Name) {
+			continue
+		}
+		matched := true
+		for key, value := range selector.Tags {
+			if item.Tags[key] != value {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			matches = append(matches, item)
+		}
+	}
+	if len(matches) == 0 {
+		return nil, echo.NewHTTPError(http.StatusNotFound, "workspace selector matched no ready workspace")
+	}
+	if len(matches) > 1 {
+		return nil, echo.NewHTTPError(http.StatusConflict, "workspace selector matched multiple workspaces")
+	}
+	return matches[0], nil
+}
+
 // resolveStartWorkspace accepts either an existing workspace or a live source
 // session. A live source is checkpointed into a new immutable workspace without
 // changing or retiring the source session, then follows the normal workspace
@@ -643,7 +716,7 @@ func (c *SessionController) resolveStartWorkspace(ctx echo.Context, req *entitie
 		return c.resolveContextTemplate(ctx, req)
 	}
 	req.SrcSessionID = strings.TrimSpace(req.SrcSessionID)
-	if req.WorkspaceID != "" || req.ContextTemplateID != "" {
+	if req.WorkspaceID != "" || req.ContextTemplateID != "" || req.WorkspaceSelector != nil {
 		return nil, echo.NewHTTPError(http.StatusBadRequest, "src_session_id and workspace_id are mutually exclusive")
 	}
 	if req.Params != nil && req.Params.ResumeFrom != "" {

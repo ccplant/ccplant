@@ -961,6 +961,12 @@ func (h *SlackBotEventHandler) processEvent(ctx context.Context, botID string, p
 				CycleMaxCount:            slackCycleMaxCount,
 				SessionTTL:               slackSessionTTL,
 				SessionProfileID:         slackSessionProfileID,
+				WorkspaceSelector: func() *entities.WorkspaceSelector {
+					if bot != nil && bot.SessionConfig() != nil {
+						return bot.SessionConfig().WorkspaceSelector()
+					}
+					return nil
+				}(),
 				CredentialSource: func() string {
 					if bot != nil && bot.SessionConfig() != nil && bot.SessionConfig().Params() != nil {
 						return bot.SessionConfig().Params().CredentialSource

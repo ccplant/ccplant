@@ -15,6 +15,7 @@ import (
 	"github.com/labstack/echo/v4"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 )
 
 type contextTemplateStateStore struct{ values map[string][]byte }
@@ -198,6 +199,7 @@ func TestResolveStartWorkspaceRejectsConflictingSources(t *testing.T) {
 		{name: "workspace", req: entities.StartRequest{SrcSessionID: "source", WorkspaceID: "workspace"}},
 		{name: "legacy workspace", req: entities.StartRequest{SrcSessionID: "source", ContextTemplateID: "workspace"}},
 		{name: "resume", req: entities.StartRequest{SrcSessionID: "source", Params: &entities.SessionParams{ResumeFrom: "snapshot"}}},
+		{name: "selector", req: entities.StartRequest{SrcSessionID: "source", WorkspaceSelector: &entities.WorkspaceSelector{Name: "base"}}},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -207,5 +209,50 @@ func TestResolveStartWorkspaceRejectsConflictingSources(t *testing.T) {
 				t.Fatalf("error=%v, want HTTP 400", err)
 			}
 		})
+	}
+}
+
+func TestResolveStartWorkspaceSelectorFollowsReplacement(t *testing.T) {
+	repo := &contextTemplateStateRepo{templates: []*entities.SessionContextTemplate{{
+		ID: "workspace-old", SnapshotID: "snapshot-old", Name: "slackbot-base", OwnerUserID: "alice",
+		Scope: entities.ScopeUser, Status: entities.SessionContextTemplateReady, Tags: map[string]string{"purpose": "slackbot"},
+	}}}
+	controller := &SessionController{contextTemplateRepo: repo}
+	newContext := func() echo.Context {
+		ctx := echo.New().NewContext(httptest.NewRequest(http.MethodPost, "/start", nil), httptest.NewRecorder())
+		ctx.Set("authz_context", &auth.AuthorizationContext{PersonalScope: auth.PersonalScopeAuth{UserID: "alice", CanRead: true}})
+		return ctx
+	}
+	selector := &entities.WorkspaceSelector{Name: "slackbot-base", Tags: map[string]string{"purpose": "slackbot"}}
+	first := entities.StartRequest{Scope: entities.ScopeUser, WorkspaceSelector: selector}
+	workspace, err := controller.resolveStartWorkspace(newContext(), &first, false)
+	if err != nil || workspace.ID != "workspace-old" || first.Params.ResumeFrom != "snapshot-old" {
+		t.Fatalf("first resolution workspace=%+v request=%+v err=%v", workspace, first, err)
+	}
+
+	repo.templates = []*entities.SessionContextTemplate{{
+		ID: "workspace-new", SnapshotID: "snapshot-new", Name: "slackbot-base", OwnerUserID: "alice",
+		Scope: entities.ScopeUser, Status: entities.SessionContextTemplateReady, Tags: map[string]string{"purpose": "slackbot"},
+	}}
+	second := entities.StartRequest{Scope: entities.ScopeUser, WorkspaceSelector: selector}
+	workspace, err = controller.resolveStartWorkspace(newContext(), &second, false)
+	if err != nil || workspace.ID != "workspace-new" || second.Params.ResumeFrom != "snapshot-new" {
+		t.Fatalf("replacement resolution workspace=%+v request=%+v err=%v", workspace, second, err)
+	}
+}
+
+func TestResolveStartWorkspaceSelectorRejectsAmbiguousMatch(t *testing.T) {
+	repo := &contextTemplateStateRepo{templates: []*entities.SessionContextTemplate{
+		{ID: "one", Name: "base", OwnerUserID: "alice", Scope: entities.ScopeUser, Status: entities.SessionContextTemplateReady},
+		{ID: "two", Name: "base", OwnerUserID: "alice", Scope: entities.ScopeUser, Status: entities.SessionContextTemplateReady},
+	}}
+	controller := &SessionController{contextTemplateRepo: repo}
+	ctx := echo.New().NewContext(httptest.NewRequest(http.MethodPost, "/start", nil), httptest.NewRecorder())
+	ctx.Set("authz_context", &auth.AuthorizationContext{PersonalScope: auth.PersonalScopeAuth{UserID: "alice", CanRead: true}})
+	req := entities.StartRequest{Scope: entities.ScopeUser, WorkspaceSelector: &entities.WorkspaceSelector{Name: "base"}}
+	_, err := controller.resolveStartWorkspace(ctx, &req, false)
+	httpErr, ok := err.(*echo.HTTPError)
+	if !ok || httpErr.Code != http.StatusConflict {
+		t.Fatalf("error=%v, want HTTP 409", err)
 	}
 }
