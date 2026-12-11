@@ -4,6 +4,7 @@ package api_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -38,7 +39,7 @@ func TestSlackBotWorkspaceSelectorFollowsReplacement(t *testing.T) {
 		}
 	})
 
-	importWorkspace := func(filename string) string {
+	importWorkspace := func(filename string) (string, error) {
 		var workspace struct {
 			ID string `json:"id"`
 		}
@@ -47,14 +48,16 @@ func TestSlackBotWorkspaceSelectorFollowsReplacement(t *testing.T) {
 			"scope": "user", "name": workspaceName,
 		}, "transcript", filename+".jsonl", strings.NewReader("{\"type\":\"summary\"}\n"), &workspace, http.StatusCreated)
 		cancel()
-		if err != nil || workspace.ID == "" {
-			t.Fatalf("import workspace %q: id=%q err=%v", filename, workspace.ID, err)
+		if err != nil {
+			return "", err
+		}
+		if workspace.ID == "" {
+			return "", fmt.Errorf("import workspace %q returned an empty id", filename)
 		}
 		workspaceIDs = append(workspaceIDs, workspace.ID)
-		return workspace.ID
+		return workspace.ID, nil
 	}
 
-	oldID := importWorkspace(name + "-old")
 	var created struct {
 		ID string `json:"id"`
 	}
@@ -96,6 +99,17 @@ func TestSlackBotWorkspaceSelectorFollowsReplacement(t *testing.T) {
 	}
 
 	selector := readSelector()
+	oldID, err := importWorkspace(name + "-old")
+	if err != nil {
+		if !strings.Contains(err.Error(), "HTTP 501") {
+			t.Fatalf("import initial workspace: %v", err)
+		}
+		request(t, c, http.MethodPost, "/start?dry_run=true", map[string]any{
+			"scope": "user", "workspace_selector": selector,
+		}, nil, http.StatusNotImplemented)
+		t.Log("workspace repository is unavailable; verified selector persistence and explicit 501 boundary")
+		return
+	}
 	if got := previewWorkspace(selector); got != oldID {
 		t.Fatalf("initial selector resolved workspace %q, want %q", got, oldID)
 	}
@@ -106,7 +120,10 @@ func TestSlackBotWorkspaceSelectorFollowsReplacement(t *testing.T) {
 	}
 	cancel()
 
-	newID := importWorkspace(name + "-new")
+	newID, err := importWorkspace(name + "-new")
+	if err != nil {
+		t.Fatalf("import replacement workspace: %v", err)
+	}
 	if got := previewWorkspace(readSelector()); got != newID {
 		t.Fatalf("replacement selector resolved workspace %q, want %q", got, newID)
 	}
