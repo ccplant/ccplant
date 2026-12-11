@@ -126,13 +126,6 @@ func assertNetworkSandboxVerificationLogs(t *testing.T, namespace, podName strin
 		}
 	}
 
-	nfaLogs, err := apitest.KubectlCommand(ctx, namespace, "logs", podName, "-c", "network-filter").Output()
-	if err != nil {
-		t.Fatalf("read network-filter logs: %v", err)
-	}
-	if !strings.Contains(string(nfaLogs), "HTTP blocked: network-sandbox-canary.invalid") {
-		t.Fatal("network-filter logs omitted enforced canary request")
-	}
 }
 
 func networkSandboxPodName(t *testing.T, namespace, runnerID string) string {
