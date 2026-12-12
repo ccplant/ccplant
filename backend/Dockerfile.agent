@@ -135,9 +135,9 @@ RUN node --version && npm --version && npx --version
 # Resolve agent CLIs and ACP adapters when the image is built. Build arguments
 # make upgrades explicit; session Pods use the resulting image contents and
 # never update packages during startup.
-ARG CODEX_VERSION=latest
-ARG CLAUDE_AGENT_ACP_VERSION=0.87.0
-ARG CODEX_ACP_VERSION=2.1.1
+ARG CODEX_VERSION=0.177.3
+ARG CLAUDE_AGENT_ACP_VERSION=0.117.1
+ARG CODEX_ACP_VERSION=2.14.1
 # `skills@latest` may resolve to a different npm package that does not expose
 # the CLI binary. Keep the runtime image on the known-compatible CLI release
 # and fail the image build if its executable is missing.
@@ -184,7 +184,7 @@ RUN curl -fsSL https://antigravity.google/cli/install.sh | bash && \
     agy acp --help >/dev/null
 
 # Install claude-agent-sdk CLI and create arch-agnostic symlink.
-ARG CLAUDE_AGENT_SDK_VERSION=latest
+ARG CLAUDE_AGENT_SDK_VERSION=0.3.346
 RUN npm install --global "@anthropic-ai/claude-agent-sdk@${CLAUDE_AGENT_SDK_VERSION}" && \
     ARCH=$(dpkg --print-architecture) && \
     case "$ARCH" in \
