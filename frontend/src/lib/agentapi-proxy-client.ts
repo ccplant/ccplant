@@ -2414,11 +2414,11 @@ export class AgentAPIProxyClient {
     });
   }
 
-  async getSessionSandboxDomains(sessionId: string): Promise<{ allowed: string[]; denied: string[] }> {
+  async getSessionSandboxDomains(sessionId: string): Promise<{ allowed: string[]; denied: string[]; sandbox?: { enabled: boolean; count_mode: boolean; policy_id?: string } }> {
     if (this.debug) {
       console.log(`[AgentAPIProxy] Fetching sandbox domains for session: ${sessionId}`);
     }
-    return this.makeRequest<{ allowed: string[]; denied: string[] }>(`/sessions/${sessionId}/sandbox-domains`);
+    return this.makeRequest<{ allowed: string[]; denied: string[]; sandbox?: { enabled: boolean; count_mode: boolean; policy_id?: string } }>(`/sessions/${sessionId}/sandbox-domains`);
   }
 
   async revokeShare(sessionId: string): Promise<RevokeShareResponse> {

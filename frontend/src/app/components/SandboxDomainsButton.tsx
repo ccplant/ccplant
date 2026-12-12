@@ -14,6 +14,7 @@ export default function SandboxDomainsButton({ sessionId, agentAPI }: SandboxDom
   const [isLoading, setIsLoading] = useState(false);
   const [allowed, setAllowed] = useState<string[]>([]);
   const [denied, setDenied] = useState<string[]>([]);
+  const [countMode, setCountMode] = useState<boolean | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
   const [policies, setPolicies] = useState<SandboxPolicy[]>([]);
   const [selectedPolicyId, setSelectedPolicyId] = useState('');
@@ -29,6 +30,7 @@ export default function SandboxDomainsButton({ sessionId, agentAPI }: SandboxDom
       const result = await agentAPI.getSessionSandboxDomains(sessionId);
       setAllowed(result.allowed ?? []);
       setDenied(result.denied ?? []);
+      setCountMode(result.sandbox?.count_mode);
     } catch (err) {
       if (err instanceof AgentAPIProxyError && err.status === 503) {
         setError('このセッションにはネットワークフィルター（サンドボックス）が設定されていません');
@@ -61,6 +63,11 @@ export default function SandboxDomainsButton({ sessionId, agentAPI }: SandboxDom
     }
   }, [isOpen, fetchDomains, fetchPolicies]);
 
+  useEffect(() => {
+    setSelectedDomains(new Set());
+    setAddSuccess(null);
+  }, [sessionId, activeTab]);
+
   const toggleDomain = (domain: string) => {
     setSelectedDomains((prev) => {
       const next = new Set(prev);
@@ -88,8 +95,11 @@ export default function SandboxDomainsButton({ sessionId, agentAPI }: SandboxDom
         ? { allowed_domains: [...(policy.allowed_domains ?? []), ...domainsToAdd.filter((d) => !policy.allowed_domains?.includes(d))] }
         : { denied_domains: (policy.denied_domains ?? []).filter((d) => !domainsToAdd.includes(d)) };
 
-      await agentAPI.updateSandboxPolicy(selectedPolicyId, update);
-      setAddSuccess(`${domainsToAdd.length} 件のドメインをポリシー「${policy.name}」に追加しました`);
+      const updated = await agentAPI.updateSandboxPolicy(selectedPolicyId, update);
+      setPolicies((current) => current.map((item) => item.id === updated.id ? updated : item));
+      setAddSuccess(isAllowlist
+        ? `${domainsToAdd.length} 件のドメインをポリシー「${policy.name}」の許可リストに追加しました`
+        : `${domainsToAdd.length} 件のドメインをポリシー「${policy.name}」の拒否リストから除外しました`);
       setSelectedDomains(new Set());
     } catch (err) {
       setError(err instanceof AgentAPIProxyError ? err.message : 'ポリシーの更新に失敗しました');
@@ -99,6 +109,10 @@ export default function SandboxDomainsButton({ sessionId, agentAPI }: SandboxDom
   };
 
   const currentDomains = activeTab === 'denied' ? denied : allowed;
+  const selectedPolicy = policies.find((policy) => policy.id === selectedPolicyId);
+  const selectedPolicyIsAllowlist = !!selectedPolicy && ((selectedPolicy.allowed_domains?.length ?? 0) > 0 || (selectedPolicy.denied_domains?.length ?? 0) === 0);
+  const deniedLabel = countMode === true ? '拒否判定（通信は許可）' : countMode === false ? 'ブロック済み' : '拒否判定';
+  const allowedLabel = countMode === false ? '許可済み' : '許可判定';
 
   return (
     <>
@@ -158,6 +172,11 @@ export default function SandboxDomainsButton({ sessionId, agentAPI }: SandboxDom
 
               {!isLoading && !error && (
                 <>
+                  {countMode === true && (
+                    <div className="p-3 bg-yellow-50 dark:bg-yellow-900/20 border border-yellow-200 dark:border-yellow-800 rounded-md text-yellow-800 dark:text-yellow-300 text-sm">
+                      カウントモードです。拒否判定された接続も遮断されず、観測のみ行われています。
+                    </div>
+                  )}
                   {/* Tab switcher */}
                   <div className="flex border-b border-gray-200 dark:border-gray-700">
                     <button
@@ -168,7 +187,7 @@ export default function SandboxDomainsButton({ sessionId, agentAPI }: SandboxDom
                           : 'border-transparent text-gray-500 hover:text-gray-700 dark:text-gray-400'
                       }`}
                     >
-                      ブロック済み ({denied.length})
+                      {deniedLabel} ({denied.length})
                     </button>
                     <button
                       onClick={() => setActiveTab('allowed')}
@@ -178,14 +197,14 @@ export default function SandboxDomainsButton({ sessionId, agentAPI }: SandboxDom
                           : 'border-transparent text-gray-500 hover:text-gray-700 dark:text-gray-400'
                       }`}
                     >
-                      許可済み ({allowed.length})
+                      {allowedLabel} ({allowed.length})
                     </button>
                   </div>
 
                   {/* Domain list */}
                   {currentDomains.length === 0 ? (
                     <p className="text-sm text-gray-500 dark:text-gray-400 py-4 text-center">
-                      {activeTab === 'denied' ? 'ブロックされたドメインはありません' : '許可されたドメインはありません'}
+                      {activeTab === 'denied' ? '拒否判定されたドメインはありません' : '許可判定されたドメインはありません'}
                     </p>
                   ) : (
                     <div className="space-y-1 max-h-48 overflow-y-auto">
@@ -230,7 +249,7 @@ export default function SandboxDomainsButton({ sessionId, agentAPI }: SandboxDom
                         disabled={isAdding}
                         className="w-full px-4 py-2 bg-blue-600 hover:bg-blue-700 disabled:bg-gray-300 dark:disabled:bg-gray-600 text-white rounded-md transition-colors disabled:cursor-not-allowed text-sm"
                       >
-                        {isAdding ? '追加中...' : 'ポリシーに追加（許可リスト更新）'}
+                        {isAdding ? '更新中...' : selectedPolicyIsAllowlist ? '許可リストに追加' : '拒否リストから除外'}
                       </button>
                     </div>
                   )}

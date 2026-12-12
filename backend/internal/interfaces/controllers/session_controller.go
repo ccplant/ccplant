@@ -3231,8 +3231,9 @@ func applyProfileSandboxDefaults(cfg entities.SessionProfileConfig, params *enti
 
 // SandboxDomainsResponse is the JSON body returned by GET /sessions/:sessionId/sandbox-domains.
 type SandboxDomainsResponse struct {
-	Allowed []string `json:"allowed"`
-	Denied  []string `json:"denied"`
+	Allowed []string                            `json:"allowed"`
+	Denied  []string                            `json:"denied"`
+	Sandbox *repositories.SessionSandboxRuntime `json:"sandbox,omitempty"`
 }
 
 // GetSessionSandboxDomains handles GET /sessions/:sessionId/sandbox-domains.
@@ -3261,7 +3262,13 @@ func (c *SessionController) GetSessionSandboxDomains(ctx echo.Context) error {
 		log.Printf("[SESSION] Failed to fetch sandbox domains for %s: %v", sessionID, err)
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "Network filter not available")
 	}
-	return ctx.JSON(http.StatusOK, domains)
+	response := SandboxDomainsResponse{Allowed: domains.Allowed, Denied: domains.Denied}
+	if provider, ok := session.(repositories.SessionSandboxRuntimeProvider); ok {
+		if sandbox, known := provider.SandboxRuntime(); known {
+			response.Sandbox = &sandbox
+		}
+	}
+	return ctx.JSON(http.StatusOK, response)
 }
 
 // resolveSessionProfile returns the session profile to apply for a session creation request.

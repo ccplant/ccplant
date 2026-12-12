@@ -2547,7 +2547,7 @@
     "/sessions/{sessionId}/sandbox-domains": {
       "get": {
         "summary": "Get domains accessed by a sandboxed session",
-        "description": "Returns the list of domains that the session's network filter proxy has seen, split into allowed (accessed) and denied (blocked) sets. Only available for Kubernetes sessions with a sandbox sidecar. Returns 503 when the network filter is not running.",
+        "description": "Returns the list of domains that the session's network filter proxy has seen, split into allowed and denied policy decisions. In count mode, denied requests are observed but still allowed. Only available for Kubernetes sessions with a sandbox sidecar. Returns 503 when the network filter is not running.",
         "operationId": "getSessionSandboxDomains",
         "tags": [
           "Sessions",
@@ -2584,7 +2584,26 @@
                       "items": {
                         "type": "string"
                       },
-                      "description": "Domains that were blocked by the filter"
+                      "description": "Domains that were denied by policy evaluation. Traffic is still allowed when sandbox.count_mode is true."
+                    },
+                    "sandbox": {
+                      "type": "object",
+                      "description": "Applied sandbox runtime metadata. Omitted when an older Session Manager cannot report it.",
+                      "properties": {
+                        "enabled": {
+                          "type": "boolean"
+                        },
+                        "count_mode": {
+                          "type": "boolean"
+                        },
+                        "policy_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "enabled",
+                        "count_mode"
+                      ]
                     }
                   },
                   "required": [

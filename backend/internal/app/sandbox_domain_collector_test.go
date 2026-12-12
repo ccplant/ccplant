@@ -1,0 +1,108 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+)
+
+type collectorSessionManager struct {
+	portrepos.SessionManager
+	sessions []entities.Session
+	err      error
+}
+
+func (m *collectorSessionManager) ListSessions(entities.SessionFilter) []entities.Session {
+	return m.sessions
+}
+func (m *collectorSessionManager) ListSessionsContext(context.Context, entities.SessionFilter) ([]entities.Session, error) {
+	return m.sessions, m.err
+}
+
+type collectorDomainReader struct {
+	mu      sync.Mutex
+	results map[string]*portrepos.SandboxDomains
+	calls   []string
+}
+
+func (r *collectorDomainReader) GetSessionSandboxDomains(_ context.Context, id string) (*portrepos.SandboxDomains, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls = append(r.calls, id)
+	return r.results[id], nil
+}
+
+type collectorDomainRepository struct {
+	mu     sync.Mutex
+	merges map[string]*portrepos.SandboxDomainData
+}
+
+func (r *collectorDomainRepository) Get(context.Context, string) (*portrepos.SandboxDomainData, error) {
+	return nil, nil
+}
+func (r *collectorDomainRepository) MergeObserved(_ context.Context, policy string, allowed, denied []string, at time.Time) (*portrepos.SandboxDomainData, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	data := &portrepos.SandboxDomainData{Allowed: allowed, Denied: denied, UpdatedAt: at}
+	r.merges[policy] = data
+	return data, nil
+}
+func (r *collectorDomainRepository) ReplaceIgnored(context.Context, string, []string, time.Time) (*portrepos.SandboxDomainData, error) {
+	return nil, nil
+}
+func (r *collectorDomainRepository) Delete(context.Context, string) error { return nil }
+
+type collectorSession struct {
+	id      string
+	runtime portrepos.SessionSandboxRuntime
+	known   bool
+}
+
+func (s collectorSession) ID() string                    { return s.id }
+func (s collectorSession) Addr() string                  { return "" }
+func (s collectorSession) UserID() string                { return "user" }
+func (s collectorSession) Scope() entities.ResourceScope { return entities.ScopeUser }
+func (s collectorSession) TeamID() string                { return "" }
+func (s collectorSession) Tags() map[string]string       { return nil }
+func (s collectorSession) Status() string                { return "active" }
+func (s collectorSession) StartedAt() time.Time          { return time.Time{} }
+func (s collectorSession) UpdatedAt() time.Time          { return time.Time{} }
+func (s collectorSession) LastMessageAt() time.Time      { return time.Time{} }
+func (s collectorSession) Description() string           { return "" }
+func (s collectorSession) Cancel()                       {}
+func (s collectorSession) SandboxRuntime() (portrepos.SessionSandboxRuntime, bool) {
+	return s.runtime, s.known
+}
+
+func TestSandboxDomainCollectorCollectsRemoteRuntimeAndMergesByPolicy(t *testing.T) {
+	manager := &collectorSessionManager{sessions: []entities.Session{
+		collectorSession{id: "session-1", runtime: portrepos.SessionSandboxRuntime{Enabled: true, CountMode: true, PolicyID: "policy-1"}, known: true},
+		collectorSession{id: "session-2", runtime: portrepos.SessionSandboxRuntime{Enabled: true, PolicyID: "policy-1"}, known: true},
+		collectorSession{id: "policyless", runtime: portrepos.SessionSandboxRuntime{Enabled: true, CountMode: true}, known: true},
+	}}
+	reader := &collectorDomainReader{results: map[string]*portrepos.SandboxDomains{
+		"session-1": {Allowed: []string{"allowed.example"}, Denied: []string{"denied.example"}},
+		"session-2": {Allowed: []string{"second.example"}, Denied: []string{"denied.example"}},
+	}}
+	repo := &collectorDomainRepository{merges: make(map[string]*portrepos.SandboxDomainData)}
+	newSandboxDomainCollector(manager, reader, repo, time.Minute).collect(context.Background())
+
+	require.ElementsMatch(t, []string{"session-1", "session-2"}, reader.calls)
+	require.Equal(t, []string{"allowed.example", "second.example"}, repo.merges["policy-1"].Allowed)
+	require.Equal(t, []string{"denied.example"}, repo.merges["policy-1"].Denied)
+}
+
+func TestSandboxDomainCollectorPreservesListErrors(t *testing.T) {
+	manager := &collectorSessionManager{err: errors.New("manager unavailable")}
+	reader := &collectorDomainReader{results: make(map[string]*portrepos.SandboxDomains)}
+	repo := &collectorDomainRepository{merges: make(map[string]*portrepos.SandboxDomainData)}
+	newSandboxDomainCollector(manager, reader, repo, time.Minute).collect(context.Background())
+	require.Empty(t, reader.calls)
+	require.Empty(t, repo.merges)
+}
