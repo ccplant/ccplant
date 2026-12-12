@@ -81,7 +81,7 @@ ccplant client send-notification \
 
 ### セッション情報の更新
 
-作業中は、セッションに紐づく情報を `ccplant client annotate-session` で更新してください。`client` は必須のサブコマンドです。`ccplant annotate-session` は存在しないため使用しないでください。
+作業中は、セッションに紐づく情報を `ccplant client annotate-session` で更新してください。常に `client` を含むこの完全な形式で実行してください。
 更新できる情報は `pr_url`, `issue_url`, `description`, `running_task` です。
 
 特に以下のタイミングでは、該当する情報を更新してください：
