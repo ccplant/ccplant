@@ -48,7 +48,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 # Node.js and npm in this throwaway stage lets the API image contain Codex only.
 FROM node:22-bookworm-slim AS codex
 
-ARG CODEX_VERSION=latest
+ARG CODEX_VERSION=0.177.3
 
 RUN npm install --global "@openai/codex@${CODEX_VERSION}" && \
     codex_binary="$(find /usr/local/lib/node_modules/@openai/codex/node_modules/@openai \
