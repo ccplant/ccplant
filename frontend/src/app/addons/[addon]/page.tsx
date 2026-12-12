@@ -23,10 +23,11 @@ export default function AddonShellPage() {
   const api = useMemo(() => createCurrentDeploymentAgentAPIProxyClient(), [])
 
   useEffect(() => {
-    api.getAddonCatalog().then((catalog) => {
+    api.getAddonCatalog().then(async (catalog) => {
       const found = catalog.addons.find((item) => item.name === addonName)
       if (!found) throw new Error('このaddonは無効か、利用権限がありません')
       if (new URL(found.ui_origin).origin === window.location.origin) throw new Error('Addonはccplantと別originで配信する必要があります')
+	  await api.validateAddonManifest(found.name)
       setAddon(found)
     }).catch((reason) => setError(reason instanceof Error ? reason.message : 'Addonを読み込めませんでした')).finally(() => setLoading(false))
   }, [addonName, api])

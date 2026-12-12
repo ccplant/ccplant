@@ -79,7 +79,7 @@ import { AdminSessionRunner, ClusterSessionManager, LogicalSessionPool, SessionP
 import { GitHubConnection, GitHubConnectionInput, GitHubIdentitiesResponse } from '../types/github-connection';
 import { GoogleConnection, GoogleConnectionInput, GoogleIdentitiesResponse } from '../types/google-connection';
 import { handleAuthenticationRequired, isAuthenticationRequiredError } from './auth-error-handler';
-import { AddonCatalogResponse, AddonCapability, AddonTagPolicy, SystemAddon, TeamAddon } from '../types/addon';
+import { AddonCatalogResponse, AddonPermissionManifest, SystemAddon, TeamAddon } from '../types/addon';
 
 // React trees can mount multiple consumers of the same read endpoint at once
 // (for example the conversation list and its tag sidebar). Share only the
@@ -1322,16 +1322,28 @@ export class AgentAPIProxyClient {
     return this.makeRequest('/addon-catalog');
   }
 
+  async validateAddonManifest(name: string): Promise<{ valid: true; manifest_digest: string }> {
+    return this.makeRequest(`/addon-catalog/${encodeURIComponent(name)}/validate-manifest`);
+  }
+
+  async discoverTeamAddonManifest(teamId: string, uiOrigin: string): Promise<AddonPermissionManifest> {
+    return this.makeRequest('/team-addons/manifest', { method: 'POST', body: JSON.stringify({ team_id: teamId, ui_origin: uiOrigin }) });
+  }
+
+  async discoverSystemAddonManifest(uiOrigin: string): Promise<AddonPermissionManifest> {
+    return this.makeRequest('/admin/system-addons/manifest', { method: 'POST', body: JSON.stringify({ ui_origin: uiOrigin }) });
+  }
+
   async listTeamAddons(teamId?: string): Promise<{ addons: TeamAddon[] }> {
     const query = teamId ? `?team_id=${encodeURIComponent(teamId)}` : '';
     return this.makeRequest(`/team-addons${query}`);
   }
 
-  async createTeamAddon(input: { team_id: string; display_name: string; description?: string; ui_origin: string; capabilities: AddonCapability[]; tag_policy?: AddonTagPolicy }): Promise<TeamAddon> {
+  async createTeamAddon(input: { team_id: string; display_name: string; description?: string; ui_origin: string; manifest_digest: string }): Promise<TeamAddon> {
     return this.makeRequest('/team-addons', { method: 'POST', body: JSON.stringify(input) });
   }
 
-  async updateTeamAddon(id: string, input: { display_name: string; description?: string; ui_origin: string; capabilities: AddonCapability[]; tag_policy?: AddonTagPolicy; enabled?: boolean }): Promise<TeamAddon> {
+  async updateTeamAddon(id: string, input: { display_name: string; description?: string; ui_origin: string; manifest_digest: string; enabled?: boolean }): Promise<TeamAddon> {
     return this.makeRequest(`/team-addons/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(input) });
   }
 
@@ -1343,11 +1355,11 @@ export class AgentAPIProxyClient {
     return this.makeRequest('/admin/system-addons');
   }
 
-  async createSystemAddon(input: Omit<SystemAddon, 'created_by' | 'created_at' | 'updated_at'>): Promise<SystemAddon> {
+  async createSystemAddon(input: Omit<SystemAddon, 'created_by' | 'created_at' | 'updated_at' | 'capabilities' | 'tag_policy'>): Promise<SystemAddon> {
     return this.makeRequest('/admin/system-addons', { method: 'POST', body: JSON.stringify(input) });
   }
 
-  async updateSystemAddon(name: string, input: Omit<SystemAddon, 'created_by' | 'created_at' | 'updated_at'>): Promise<SystemAddon> {
+  async updateSystemAddon(name: string, input: Omit<SystemAddon, 'created_by' | 'created_at' | 'updated_at' | 'capabilities' | 'tag_policy'>): Promise<SystemAddon> {
     return this.makeRequest(`/admin/system-addons/${encodeURIComponent(name)}`, { method: 'PUT', body: JSON.stringify(input) });
   }
 

@@ -15,6 +15,15 @@ export interface AddonTagPolicy {
   visible_keys?: string[]
 }
 
+export interface AddonPermissionManifest {
+  version: 1
+  permissions: {
+    capabilities: AddonCapability[]
+    tag_policy?: AddonTagPolicy
+  }
+  digest: string
+}
+
 export interface AddonCatalogEntry {
   name: string
   display_name: string
@@ -40,6 +49,7 @@ export interface TeamAddon {
 	ui_origin: string
 	capabilities: AddonCapability[]
 	tag_policy?: AddonTagPolicy
+	manifest_digest: string
 	enabled: boolean
 	created_by: string
 	created_at: string
@@ -56,6 +66,7 @@ export interface SystemAddon {
 	access: 'authenticated' | 'admin'
 	capabilities: AddonCapability[]
 	tag_policy?: AddonTagPolicy
+	manifest_digest: string
 	enabled: boolean
 	created_by: string
 	created_at: string

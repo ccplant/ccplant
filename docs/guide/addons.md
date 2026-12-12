@@ -18,7 +18,24 @@ Use a different registrable domain from ccplant where possible. Do not host two 
 
 ## Register an addon
 
-Registration is operator-controlled configuration, not a general user-facing install operation. A system administrator can register a system-wide addon from `/admin/addons`; the registration is persisted in the application KV store and becomes visible in the catalog immediately. The Admin form supports the browser-safe identity, exact HTTPS origin, access mode, capabilities, tag policy, enabled state, and an optional same-origin icon path. It does not accept credentials or deployment artifacts.
+Registration is operator-controlled configuration, not a general user-facing install operation. A system administrator can register a system-wide addon from `/admin/addons`; the registration is persisted in the application KV store and becomes visible in the catalog immediately. The Admin form accepts the browser-safe identity, exact HTTPS origin, access mode, enabled state, and an optional same-origin icon path. ccplant obtains capabilities and tag policy from the addon's permission manifest and asks the administrator to approve them. It does not accept credentials or deployment artifacts.
+
+The addon must serve `/.well-known/ccplant-addon.json` from its exact `ui_origin`:
+
+```json
+{
+  "version": 1,
+  "permissions": {
+    "capabilities": ["schedules.read"],
+    "tag_policy": {
+      "required": {"environment": "staging"},
+      "visible_keys": ["environment", "repository"]
+    }
+  }
+}
+```
+
+The backend rejects redirects, oversized documents, private-network destinations, unknown fields, unsupported capabilities, and invalid tag policies. Registration sends only the digest the user reviewed; the backend refetches the manifest and persists the normalized permissions only if that digest still matches. The trusted shell repeats this check before loading the iframe. Changing either capabilities or tag policy invalidates the approval and the addon cannot run until a team owner or administrator reviews and approves the new digest.
 
 ```yaml
 addons:
@@ -45,6 +62,7 @@ addons:
       visible_keys:
         - environment
         - repository
+    manifest_digest: <sha256-of-normalized-permission-manifest>
     artifact:
       image: ghcr.io/example/repository-review@sha256:<digest>
       signer: https://github.com/example/repository-review/.github/workflows/release.yml@refs/tags/v*
@@ -56,7 +74,7 @@ For immutable GitOps registration, place the same map under `backend.config.addo
 
 ### Team-owned registration
 
-Authenticated team members with create permission can register an addon from `/addons` or `POST /team-addons`. Team registrations accept only a display name, description, exact HTTPS UI origin, capability list, and optional addon tag policy. They cannot provide deployment artifacts, icons, credentials, templates, an access mode, or an ownership label.
+Authenticated team members with create permission can register an addon from `/addons` or `POST /team-addons`. Team registrations accept only a display name, description, and exact HTTPS UI origin. The capability list and addon tag policy come exclusively from the permission manifest and require explicit approval. They cannot provide deployment artifacts, icons, credentials, templates, an access mode, or an ownership label.
 
 The server assigns an opaque registration ID such as `ta-…`. That ID is both the iframe protocol identity and the value of `ccplant.io/addon`; a user-supplied display name is never used for authorization. The owning `team_id` and `ui_origin` are immutable. Changing deployed code to another origin requires a new registration and therefore a new capability grant. An origin can belong to only one enabled registration, including operator registrations, so browser storage cannot become an implicit cross-team channel. If an operator later reserves an existing team origin, the operator registration takes precedence and the team registration is suppressed from the runtime catalog until it is removed. Update and delete require the corresponding current team permission, and the catalog returns a registration only to current readers of that team.
 
