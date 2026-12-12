@@ -20,6 +20,10 @@ jobs:
       - uses: azure/setup-kubectl@v4
         with:
           version: v1.34.1
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: e2e/go.mod
+          cache-dependency-path: e2e/go.sum
       - name: Install k3d
         run: |
           curl -fsSL https://github.com/k3d-io/k3d/releases/download/v5.8.3/k3d-linux-amd64 -o /tmp/k3d
@@ -39,6 +43,11 @@ jobs:
             sleep 1
           done
           make k3s-smoke
+          (
+            cd e2e
+            E2E_TARGET_API_URL=http://127.0.0.1:8080 E2E_AUTH_TYPE=none \
+              go test -tags=e2e -v ./scenarios/api -run '^TestHealth$' -count=1 -timeout 30s
+          )
       - name: Cluster diagnostics
         if: failure()
         run: |

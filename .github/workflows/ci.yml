@@ -82,6 +82,9 @@ jobs:
                 frontend=true ;;
               native/*)
                 native=true ;;
+              e2e/scenarios/frontend/*)
+                e2e=true
+                frontend=true ;;
               e2e/*)
                 e2e=true ;;
             esac
@@ -117,6 +120,10 @@ jobs:
         working-directory: e2e
       - run: go test -tags=e2e ./scenarios/api -run '^$'
         working-directory: e2e
+      - run: bun install --frozen-lockfile
+        working-directory: e2e/scenarios/frontend
+      - run: bun run test -- --list
+        working-directory: e2e/scenarios/frontend
       - run: bun install --frozen-lockfile
         working-directory: e2e/frontend
       - run: bun run build
@@ -155,6 +162,32 @@ jobs:
       - run: bun run test
         working-directory: frontend
       - run: bun run build
+        working-directory: frontend
+      - run: bun install --frozen-lockfile
+        working-directory: e2e/scenarios/frontend
+      - name: Run catalogued browser smoke scenario
+        run: |
+          set -euo pipefail
+          (cd ../e2e/scenarios/frontend && bunx playwright install --with-deps chromium)
+          bun run start > /tmp/ccplant-frontend.log 2>&1 &
+          frontend_pid=$!
+          trap 'kill "$frontend_pid" 2>/dev/null || true' EXIT
+          for attempt in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:3000 >/dev/null; then
+              break
+            fi
+            if ! kill -0 "$frontend_pid" 2>/dev/null; then
+              cat /tmp/ccplant-frontend.log
+              exit 1
+            fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:3000 >/dev/null
+          (
+            cd ../e2e/scenarios/frontend
+            E2E_TARGET_FRONTEND_URL=http://127.0.0.1:3000 \
+              bun run test -- --grep '@smoke-home'
+          )
         working-directory: frontend
 
   native:
