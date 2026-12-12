@@ -104,7 +104,7 @@ s3:
     key: secret-access-key
 
 session:
-  image: "ghcr.io/ccplant/ccplant-agent:assets-ce09c6ee4aaafad5d9ad6a933def96ce"
+  image: "ghcr.io/ccplant/ccplant-agent:assets-44173a531175dec52ada9dba388f43b6"
   # Source image for the ccplant binary injected into session Pods.
   # Empty follows the session-manager image.
   cliImage: ""
