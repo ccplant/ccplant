@@ -6,7 +6,7 @@ test('team member registers a least-privilege addon @team-addon-management', asy
   await page.context().addCookies([{ name: 'agentapi_token', value: 'addon-ui-e2e-fixture', url: frontendOrigin }])
   await page.route('**/api/v1/addon-catalog', route => route.fulfill({ json: { addons: [] } }))
   await page.route('**/api/v1/user/info', route => route.fulfill({ json: { principal_id: 'user-e2e', username: 'e2e', teams: ['acme/platform'] } }))
-  await page.route('**/api/v1/team-addons*', async route => {
+  await page.route('**/api/v1/team-addons**', async route => {
     if (route.request().method() === 'POST') {
       if (new URL(route.request().url()).pathname.endsWith('/team-addons/manifest')) {
         await route.fulfill({ json: { version: 1, permissions: {
