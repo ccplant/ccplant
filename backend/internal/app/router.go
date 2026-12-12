@@ -412,13 +412,14 @@ func NewRouter(e *echo.Echo, server *Server) *Router {
 
 	teamAddonRepository := addonmodule.NewKVTeamAddonRepository(server.GetApplicationKVStore(), server.namespace)
 	systemAddonRepository := addonmodule.NewKVSystemAddonRepository(server.GetApplicationKVStore(), server.namespace)
+	addonManifestResolver := addonmodule.NewHTTPManifestResolver()
 	return &Router{
 		echo:   e,
 		server: server,
 		handlers: &HandlerRegistry{
-			addonCatalog:                   addonmodule.NewCatalog(server.GetConfig().Addons).WithSystemRepository(systemAddonRepository).WithTeamRepository(teamAddonRepository),
-			systemAddonController:          addonmodule.NewSystemAddonController(systemAddonRepository).WithTeamRepository(teamAddonRepository).WithStaticAddons(server.GetConfig().Addons),
-			teamAddonController:            addonmodule.NewTeamAddonController(teamAddonRepository).WithOperatorAddons(server.GetConfig().Addons).WithSystemRepository(systemAddonRepository),
+			addonCatalog:                   addonmodule.NewCatalog(server.GetConfig().Addons).WithManifestResolver(addonManifestResolver).WithSystemRepository(systemAddonRepository).WithTeamRepository(teamAddonRepository),
+			systemAddonController:          addonmodule.NewSystemAddonController(systemAddonRepository).WithManifestResolver(addonManifestResolver).WithTeamRepository(teamAddonRepository).WithStaticAddons(server.GetConfig().Addons),
+			teamAddonController:            addonmodule.NewTeamAddonController(teamAddonRepository).WithManifestResolver(addonManifestResolver).WithOperatorAddons(server.GetConfig().Addons).WithSystemRepository(systemAddonRepository),
 			notificationHandlers:           controllers.NewNotificationHandlers(server.notificationSvc, server.sessionManager, server.sessionRouteRepo),
 			healthController:               controllers.NewHealthController(),
 			sessionController:              sessionController,
@@ -498,9 +499,13 @@ func (r *Router) registerCoreRoutes() error {
 	r.echo.GET("/health", r.handlers.healthController.HealthCheck)
 	r.echo.GET("/addon-catalog", r.handlers.addonCatalog.List,
 		auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
+	r.echo.GET("/addon-catalog/:name/validate-manifest", r.handlers.addonCatalog.ValidateManifest,
+		auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
 	r.echo.GET("/team-addons", r.handlers.teamAddonController.List,
 		auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
 	r.echo.POST("/team-addons", r.handlers.teamAddonController.Create,
+		auth.RequirePermission(entities.PermissionSessionCreate, r.server.container.AuthService))
+	r.echo.POST("/team-addons/manifest", r.handlers.teamAddonController.DiscoverManifest,
 		auth.RequirePermission(entities.PermissionSessionCreate, r.server.container.AuthService))
 	r.echo.PUT("/team-addons/:id", r.handlers.teamAddonController.Update,
 		auth.RequirePermission(entities.PermissionSessionUpdate, r.server.container.AuthService))
@@ -509,6 +514,7 @@ func (r *Router) registerCoreRoutes() error {
 	admin := auth.RequirePermission(entities.PermissionAdmin, r.server.container.AuthService)
 	r.echo.GET("/admin/system-addons", r.handlers.systemAddonController.List, admin)
 	r.echo.POST("/admin/system-addons", r.handlers.systemAddonController.Create, admin)
+	r.echo.POST("/admin/system-addons/manifest", r.handlers.systemAddonController.DiscoverManifest, admin)
 	r.echo.PUT("/admin/system-addons/:name", r.handlers.systemAddonController.Update, admin)
 	r.echo.DELETE("/admin/system-addons/:name", r.handlers.systemAddonController.Delete, admin)
 

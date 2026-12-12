@@ -20,21 +20,25 @@ scenarios:
     timeout: 2m
   - id: api.integration.team-addon-security-boundary
     category: integration
-    description: チームaddon登録のHTTPS・team所有権・catalog可視性・tag policy永続化・所有権移動拒否を検証する
+    description: addon permission manifestの取得・承認、team所有権、catalog可視性、所有権移動拒否を検証する
     kind: go-test
     package: ./scenarios/api
     test: TestTeamAddonSecurityBoundary
     timeout: 2m
+    parameters:
+      addon_manifest_origin: ""
   - id: api.integration.system-addon-management
     category: integration
-    description: Adminがsystem-wide addonを永続登録しcatalogへ即時反映した後、更新・無効化・削除できることを検証する
+    description: Adminがpermission manifestを承認してsystem-wide addonを登録し、更新・無効化・削除できることを検証する
     kind: go-test
     package: ./scenarios/api
     test: TestSystemAddonManagement
     timeout: 2m
+    parameters:
+      addon_manifest_origin: ""
   - id: frontend.integration.addon-trusted-shell
     category: integration
-    description: addon UIを分離iframeで読み込み、brokerがteam scopeと固定タグを強制し非許可タグを拒否する
+    description: manifest再照合と変更時の起動拒否、分離iframe、team scope、固定タグ、非許可タグ拒否を検証する
     kind: playwright
     file: addon-trusted-shell.spec.ts
     tag: "@addon-trusted-shell"
@@ -67,14 +71,14 @@ scenarios:
     timeout: 2m
   - id: frontend.integration.team-addon-management
     category: integration
-    description: チームaddon登録画面がteam ID・最小capability・固定タグ・可視タグキーを管理APIへ送信する
+    description: チームaddon登録画面がmanifestのcapability・tag policyを表示しdigestだけを承認登録する
     kind: playwright
     file: team-addon-management.spec.ts
     tag: "@team-addon-management"
     timeout: 2m
   - id: frontend.integration.system-addon-management
     category: integration
-    description: Adminがsystem-wide addonを登録・更新・削除し、公開範囲・最小capability・tag policyを設定する
+    description: Adminがsystem-wide addon manifestを承認して登録・再承認・削除する
     kind: playwright
     file: system-addon-management.spec.ts
     tag: "@system-addon-management"

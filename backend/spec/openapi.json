@@ -2993,6 +2993,34 @@
         }
       }
     },
+    "/addon-catalog/{name}/validate-manifest": {
+      "get": {
+        "summary": "Validate an addon's approved permission manifest before execution",
+        "operationId": "validateAddonManifest",
+        "tags": ["Addons"],
+        "parameters": [{"name": "name", "in": "path", "required": true, "schema": {"type": "string"}}],
+        "responses": {
+          "200": {"description": "The deployed manifest still matches the approved digest"},
+          "404": {"description": "Addon unavailable or manifest not approved"},
+          "409": {"description": "Permission declaration changed and requires approval"},
+          "502": {"description": "Manifest endpoint unavailable or invalid"}
+        }
+      }
+    },
+    "/team-addons/manifest": {
+      "post": {
+        "summary": "Fetch and validate a team addon's permission manifest before approval",
+        "operationId": "discoverTeamAddonManifest",
+        "tags": ["Addons"],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AddonManifestDiscoveryRequest"}}}},
+        "responses": {
+          "200": {"description": "Normalized permission manifest", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AddonPermissionManifest"}}}},
+          "400": {"description": "Invalid origin"},
+          "403": {"description": "Team creation permission required"},
+          "502": {"description": "Manifest endpoint unavailable or invalid"}
+        }
+      }
+    },
     "/team-addons": {
       "get": {
         "summary": "List manageable team addon registrations",
@@ -3065,6 +3093,19 @@
           "400": {"description": "Invalid registration"},
           "403": {"description": "Administrator permission required"},
           "409": {"description": "Name or UI origin already registered"}
+        }
+      }
+    },
+    "/admin/system-addons/manifest": {
+      "post": {
+        "summary": "Fetch and validate a system addon's permission manifest before approval",
+        "operationId": "discoverSystemAddonManifest",
+        "tags": ["Addons"],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AddonManifestDiscoveryRequest"}}}},
+        "responses": {
+          "200": {"description": "Normalized permission manifest", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AddonPermissionManifest"}}}},
+          "403": {"description": "Administrator permission required"},
+          "502": {"description": "Manifest endpoint unavailable or invalid"}
         }
       }
     },
@@ -10239,16 +10280,43 @@
           }
         }
       },
+      "AddonManifestDiscoveryRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["ui_origin"],
+        "properties": {
+          "ui_origin": {"type": "string", "format": "uri", "description": "Exact HTTPS addon origin."},
+          "team_id": {"type": "string", "description": "Required by the team manifest discovery endpoint and checked against create permission."}
+        }
+      },
+      "AddonPermissionManifest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["version", "permissions", "digest"],
+        "properties": {
+          "version": {"type": "integer", "enum": [1]},
+          "permissions": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["capabilities"],
+            "properties": {
+              "capabilities": {"type": "array", "maxItems": 16, "uniqueItems": true, "items": {"type": "string"}},
+              "tag_policy": {"$ref": "#/components/schemas/AddonTagPolicy"}
+            }
+          },
+          "digest": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "SHA-256 of the normalized v1 permission declaration."}
+        }
+      },
       "TeamAddonRequest": {
         "type": "object",
-        "required": ["display_name", "ui_origin", "capabilities"],
+        "additionalProperties": false,
+        "required": ["display_name", "ui_origin", "manifest_digest"],
         "properties": {
           "team_id": {"type": "string", "description": "Required on create and immutable afterward."},
           "display_name": {"type": "string", "maxLength": 120},
           "description": {"type": "string", "maxLength": 2000},
           "ui_origin": {"type": "string", "format": "uri", "description": "Exact HTTPS origin; immutable after registration."},
-          "capabilities": {"type": "array", "maxItems": 16, "items": {"type": "string"}},
-          "tag_policy": {"$ref": "#/components/schemas/AddonTagPolicy"},
+          "manifest_digest": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "Digest displayed and explicitly approved by the registering user."},
           "enabled": {"type": "boolean"}
         }
       },
@@ -10257,10 +10325,12 @@
           {"$ref": "#/components/schemas/TeamAddonRequest"},
           {
             "type": "object",
-            "required": ["id", "team_id", "enabled", "created_by", "created_at", "updated_at"],
+            "required": ["id", "team_id", "capabilities", "manifest_digest", "enabled", "created_by", "created_at", "updated_at"],
             "properties": {
               "id": {"type": "string"},
               "team_id": {"type": "string"},
+              "capabilities": {"type": "array", "items": {"type": "string"}, "readOnly": true},
+              "tag_policy": {"allOf": [{"$ref": "#/components/schemas/AddonTagPolicy"}], "readOnly": true},
               "enabled": {"type": "boolean"},
               "created_by": {"type": "string"},
               "created_at": {"type": "string", "format": "date-time"},
@@ -10271,7 +10341,8 @@
       },
       "SystemAddonRequest": {
         "type": "object",
-        "required": ["name", "display_name", "ui_origin", "access", "capabilities"],
+        "additionalProperties": false,
+        "required": ["name", "display_name", "ui_origin", "access", "manifest_digest"],
         "properties": {
           "name": {"type": "string", "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$", "description": "Immutable after registration."},
           "display_name": {"type": "string", "maxLength": 120},
@@ -10280,8 +10351,7 @@
           "icon_url": {"type": "string", "description": "Optional same-origin absolute path."},
           "ui_origin": {"type": "string", "format": "uri", "description": "Exact canonical HTTPS origin."},
           "access": {"type": "string", "enum": ["authenticated", "admin"]},
-          "capabilities": {"type": "array", "maxItems": 16, "items": {"type": "string"}},
-          "tag_policy": {"$ref": "#/components/schemas/AddonTagPolicy"},
+          "manifest_digest": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "Digest displayed and explicitly approved by the administrator."},
           "enabled": {"type": "boolean"}
         }
       },
@@ -10290,8 +10360,10 @@
           {"$ref": "#/components/schemas/SystemAddonRequest"},
           {
             "type": "object",
-            "required": ["enabled", "created_by", "created_at", "updated_at"],
+            "required": ["capabilities", "manifest_digest", "enabled", "created_by", "created_at", "updated_at"],
             "properties": {
+              "capabilities": {"type": "array", "items": {"type": "string"}, "readOnly": true},
+              "tag_policy": {"allOf": [{"$ref": "#/components/schemas/AddonTagPolicy"}], "readOnly": true},
               "enabled": {"type": "boolean"},
               "created_by": {"type": "string"},
               "created_at": {"type": "string", "format": "date-time"},

@@ -1,5 +1,13 @@
 # Addon broker protocol
 
+Every addon serves its requested authority from `/.well-known/ccplant-addon.json`:
+
+```json
+{"version":1,"permissions":{"capabilities":["schedules.read"],"tag_policy":{"required":{"environment":"staging"},"visible_keys":["environment","repository"]}}}
+```
+
+ccplant fetches and normalizes this document during registration. The user approves its SHA-256 digest; capabilities and tag policy are never accepted as registration-form authority. The trusted shell fetches it again immediately before loading the iframe and refuses to start when the digest differs. Any capability or tag-policy change therefore requires a fresh approval.
+
 The parent shell sends this after the iframe loads:
 
 ```json

@@ -31,18 +31,19 @@ const (
 // TeamAddon is a team-owned registration for an independently deployed UI.
 // It intentionally has no credential, artifact, icon, or template fields.
 type TeamAddon struct {
-	ID           string                 `json:"id"`
-	TeamID       string                 `json:"team_id"`
-	DisplayName  string                 `json:"display_name"`
-	Description  string                 `json:"description,omitempty"`
-	UIOrigin     string                 `json:"ui_origin"`
-	Capabilities []string               `json:"capabilities"`
-	TagPolicy    *config.AddonTagPolicy `json:"tag_policy,omitempty"`
-	Enabled      bool                   `json:"enabled"`
-	CreatedBy    string                 `json:"created_by"`
-	CreatedAt    time.Time              `json:"created_at"`
-	UpdatedAt    time.Time              `json:"updated_at"`
-	version      int64
+	ID             string                 `json:"id"`
+	TeamID         string                 `json:"team_id"`
+	DisplayName    string                 `json:"display_name"`
+	Description    string                 `json:"description,omitempty"`
+	UIOrigin       string                 `json:"ui_origin"`
+	Capabilities   []string               `json:"capabilities"`
+	TagPolicy      *config.AddonTagPolicy `json:"tag_policy,omitempty"`
+	ManifestDigest string                 `json:"manifest_digest"`
+	Enabled        bool                   `json:"enabled"`
+	CreatedBy      string                 `json:"created_by"`
+	CreatedAt      time.Time              `json:"created_at"`
+	UpdatedAt      time.Time              `json:"updated_at"`
+	version        int64
 }
 
 type TeamAddonRepository interface {
@@ -179,6 +180,7 @@ type TeamAddonController struct {
 	systemRepository SystemAddonRepository
 	reservedOrigins  map[string]struct{}
 	now              func() time.Time
+	manifestResolver ManifestResolver
 }
 
 func (c *TeamAddonController) WithSystemRepository(repository SystemAddonRepository) *TeamAddonController {
@@ -187,17 +189,38 @@ func (c *TeamAddonController) WithSystemRepository(repository SystemAddonReposit
 }
 
 type teamAddonRequest struct {
-	TeamID       string                 `json:"team_id"`
-	DisplayName  string                 `json:"display_name"`
-	Description  string                 `json:"description,omitempty"`
-	UIOrigin     string                 `json:"ui_origin"`
-	Capabilities []string               `json:"capabilities"`
-	TagPolicy    *config.AddonTagPolicy `json:"tag_policy,omitempty"`
-	Enabled      *bool                  `json:"enabled,omitempty"`
+	TeamID         string `json:"team_id"`
+	DisplayName    string `json:"display_name"`
+	Description    string `json:"description,omitempty"`
+	UIOrigin       string `json:"ui_origin"`
+	ManifestDigest string `json:"manifest_digest"`
+	Enabled        *bool  `json:"enabled,omitempty"`
 }
 
 func NewTeamAddonController(repository TeamAddonRepository) *TeamAddonController {
-	return &TeamAddonController{repository: repository, reservedOrigins: map[string]struct{}{}, now: time.Now}
+	return &TeamAddonController{repository: repository, reservedOrigins: map[string]struct{}{}, now: time.Now, manifestResolver: NewHTTPManifestResolver()}
+}
+
+func (c *TeamAddonController) WithManifestResolver(resolver ManifestResolver) *TeamAddonController {
+	c.manifestResolver = resolver
+	return c
+}
+
+func (c *TeamAddonController) DiscoverManifest(ctx echo.Context) error {
+	return discoverManifest(ctx, c.manifestResolver, func(request manifestDiscoveryRequest) error {
+		authz := auth.GetAuthorizationContext(ctx)
+		if authz == nil {
+			return echo.NewHTTPError(http.StatusUnauthorized)
+		}
+		teamID := strings.TrimSpace(request.TeamID)
+		if teamID == "" {
+			return echo.NewHTTPError(http.StatusBadRequest, "team_id is required")
+		}
+		if !canCreateTeamAddon(authz, teamID) {
+			return echo.NewHTTPError(http.StatusForbidden, "team creation denied")
+		}
+		return nil
+	})
 }
 
 func (c *TeamAddonController) WithOperatorAddons(addons map[string]config.AddonConfig) *TeamAddonController {
@@ -238,7 +261,9 @@ func (c *TeamAddonController) Create(ctx echo.Context) error {
 	}
 	ctx.Request().Body = http.MaxBytesReader(ctx.Response(), ctx.Request().Body, 64<<10)
 	var request teamAddonRequest
-	if err := ctx.Bind(&request); err != nil {
+	decoder := json.NewDecoder(ctx.Request().Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&request); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "invalid request")
 	}
 	request.TeamID = strings.TrimSpace(request.TeamID)
@@ -250,7 +275,14 @@ func (c *TeamAddonController) Create(ctx echo.Context) error {
 	}
 	now := c.now().UTC()
 	origin := strings.TrimSpace(request.UIOrigin)
-	addon := &TeamAddon{ID: "ta-" + strings.ReplaceAll(uuid.NewString(), "-", ""), TeamID: request.TeamID, DisplayName: strings.TrimSpace(request.DisplayName), Description: strings.TrimSpace(request.Description), UIOrigin: origin, Capabilities: append([]string(nil), request.Capabilities...), TagPolicy: cloneAddonTagPolicy(request.TagPolicy), Enabled: true, CreatedBy: authz.PersonalScope.UserID, CreatedAt: now, UpdatedAt: now}
+	if err := validateManifestOrigin(origin); err != nil {
+		return err
+	}
+	manifest, manifestErr := approveManifest(ctx.Request().Context(), c.manifestResolver, origin, strings.TrimSpace(request.ManifestDigest))
+	if manifestErr != nil {
+		return manifestErr
+	}
+	addon := &TeamAddon{ID: "ta-" + strings.ReplaceAll(uuid.NewString(), "-", ""), TeamID: request.TeamID, DisplayName: strings.TrimSpace(request.DisplayName), Description: strings.TrimSpace(request.Description), UIOrigin: origin, Capabilities: append([]string(nil), manifest.Permissions.Capabilities...), TagPolicy: cloneAddonTagPolicy(manifest.Permissions.TagPolicy), ManifestDigest: manifest.Digest, Enabled: true, CreatedBy: authz.PersonalScope.UserID, CreatedAt: now, UpdatedAt: now}
 	if err := validateTeamAddon(addon); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 	}
@@ -294,7 +326,9 @@ func (c *TeamAddonController) Update(ctx echo.Context) error {
 		return echo.NewHTTPError(http.StatusForbidden, "team update denied")
 	}
 	var request teamAddonRequest
-	if err := ctx.Bind(&request); err != nil {
+	decoder := json.NewDecoder(ctx.Request().Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&request); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "invalid request")
 	}
 	if request.TeamID != "" && strings.TrimSpace(request.TeamID) != addon.TeamID {
@@ -303,10 +337,15 @@ func (c *TeamAddonController) Update(ctx echo.Context) error {
 	if strings.TrimSpace(request.UIOrigin) != addon.UIOrigin {
 		return echo.NewHTTPError(http.StatusBadRequest, "ui_origin is immutable; create a new registration")
 	}
+	manifest, manifestErr := approveManifest(ctx.Request().Context(), c.manifestResolver, addon.UIOrigin, strings.TrimSpace(request.ManifestDigest))
+	if manifestErr != nil {
+		return manifestErr
+	}
 	addon.DisplayName = strings.TrimSpace(request.DisplayName)
 	addon.Description = strings.TrimSpace(request.Description)
-	addon.Capabilities = append([]string(nil), request.Capabilities...)
-	addon.TagPolicy = cloneAddonTagPolicy(request.TagPolicy)
+	addon.Capabilities = append([]string(nil), manifest.Permissions.Capabilities...)
+	addon.TagPolicy = cloneAddonTagPolicy(manifest.Permissions.TagPolicy)
+	addon.ManifestDigest = manifest.Digest
 	if request.Enabled != nil {
 		addon.Enabled = *request.Enabled
 	}

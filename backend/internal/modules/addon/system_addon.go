@@ -27,27 +27,28 @@ const (
 // SystemAddon is an administrator-managed, system-wide addon registration.
 // Deployment artifacts and credentials deliberately do not belong here.
 type SystemAddon struct {
-	Name         string                 `json:"name"`
-	DisplayName  string                 `json:"display_name"`
-	Description  string                 `json:"description,omitempty"`
-	Publisher    string                 `json:"publisher,omitempty"`
-	IconURL      string                 `json:"icon_url,omitempty"`
-	UIOrigin     string                 `json:"ui_origin"`
-	Access       string                 `json:"access"`
-	Capabilities []string               `json:"capabilities"`
-	TagPolicy    *config.AddonTagPolicy `json:"tag_policy,omitempty"`
-	Enabled      bool                   `json:"enabled"`
-	CreatedBy    string                 `json:"created_by"`
-	CreatedAt    time.Time              `json:"created_at"`
-	UpdatedAt    time.Time              `json:"updated_at"`
-	version      int64
+	Name           string                 `json:"name"`
+	DisplayName    string                 `json:"display_name"`
+	Description    string                 `json:"description,omitempty"`
+	Publisher      string                 `json:"publisher,omitempty"`
+	IconURL        string                 `json:"icon_url,omitempty"`
+	UIOrigin       string                 `json:"ui_origin"`
+	Access         string                 `json:"access"`
+	Capabilities   []string               `json:"capabilities"`
+	TagPolicy      *config.AddonTagPolicy `json:"tag_policy,omitempty"`
+	ManifestDigest string                 `json:"manifest_digest"`
+	Enabled        bool                   `json:"enabled"`
+	CreatedBy      string                 `json:"created_by"`
+	CreatedAt      time.Time              `json:"created_at"`
+	UpdatedAt      time.Time              `json:"updated_at"`
+	version        int64
 }
 
 func (a *SystemAddon) configuration() config.AddonConfig {
 	return config.AddonConfig{
 		Enabled: a.Enabled, DisplayName: a.DisplayName, Description: a.Description,
 		Publisher: a.Publisher, IconURL: a.IconURL, UIOrigin: a.UIOrigin, Access: a.Access,
-		Capabilities: append([]string(nil), a.Capabilities...), TagPolicy: cloneAddonTagPolicy(a.TagPolicy),
+		Capabilities: append([]string(nil), a.Capabilities...), TagPolicy: cloneAddonTagPolicy(a.TagPolicy), ManifestDigest: a.ManifestDigest,
 	}
 }
 
@@ -155,27 +156,36 @@ func decodeSystemAddon(record kvstore.Record) (*SystemAddon, error) {
 }
 
 type systemAddonRequest struct {
-	Name         string                 `json:"name"`
-	DisplayName  string                 `json:"display_name"`
-	Description  string                 `json:"description,omitempty"`
-	Publisher    string                 `json:"publisher,omitempty"`
-	IconURL      string                 `json:"icon_url,omitempty"`
-	UIOrigin     string                 `json:"ui_origin"`
-	Access       string                 `json:"access"`
-	Capabilities []string               `json:"capabilities"`
-	TagPolicy    *config.AddonTagPolicy `json:"tag_policy,omitempty"`
-	Enabled      *bool                  `json:"enabled,omitempty"`
+	Name           string `json:"name"`
+	DisplayName    string `json:"display_name"`
+	Description    string `json:"description,omitempty"`
+	Publisher      string `json:"publisher,omitempty"`
+	IconURL        string `json:"icon_url,omitempty"`
+	UIOrigin       string `json:"ui_origin"`
+	Access         string `json:"access"`
+	ManifestDigest string `json:"manifest_digest"`
+	Enabled        *bool  `json:"enabled,omitempty"`
 }
 
 type SystemAddonController struct {
-	repository     SystemAddonRepository
-	teamRepository TeamAddonRepository
-	staticAddons   map[string]config.AddonConfig
-	now            func() time.Time
+	repository       SystemAddonRepository
+	teamRepository   TeamAddonRepository
+	staticAddons     map[string]config.AddonConfig
+	now              func() time.Time
+	manifestResolver ManifestResolver
 }
 
 func NewSystemAddonController(repository SystemAddonRepository) *SystemAddonController {
-	return &SystemAddonController{repository: repository, staticAddons: map[string]config.AddonConfig{}, now: time.Now}
+	return &SystemAddonController{repository: repository, staticAddons: map[string]config.AddonConfig{}, now: time.Now, manifestResolver: NewHTTPManifestResolver()}
+}
+
+func (c *SystemAddonController) WithManifestResolver(resolver ManifestResolver) *SystemAddonController {
+	c.manifestResolver = resolver
+	return c
+}
+
+func (c *SystemAddonController) DiscoverManifest(ctx echo.Context) error {
+	return discoverManifest(ctx, c.manifestResolver, nil)
 }
 
 func (c *SystemAddonController) WithTeamRepository(repository TeamAddonRepository) *SystemAddonController {
@@ -205,7 +215,15 @@ func (c *SystemAddonController) Create(ctx echo.Context) error {
 	if request.Enabled != nil {
 		enabled = *request.Enabled
 	}
-	addon := &SystemAddon{Name: strings.TrimSpace(request.Name), DisplayName: strings.TrimSpace(request.DisplayName), Description: strings.TrimSpace(request.Description), Publisher: strings.TrimSpace(request.Publisher), IconURL: strings.TrimSpace(request.IconURL), UIOrigin: strings.TrimSpace(request.UIOrigin), Access: strings.TrimSpace(request.Access), Capabilities: append([]string(nil), request.Capabilities...), TagPolicy: cloneAddonTagPolicy(request.TagPolicy), Enabled: enabled, CreatedBy: requestUserID(ctx), CreatedAt: now, UpdatedAt: now}
+	origin := strings.TrimSpace(request.UIOrigin)
+	if err := validateManifestOrigin(origin); err != nil {
+		return err
+	}
+	manifest, manifestErr := approveManifest(ctx.Request().Context(), c.manifestResolver, origin, strings.TrimSpace(request.ManifestDigest))
+	if manifestErr != nil {
+		return manifestErr
+	}
+	addon := &SystemAddon{Name: strings.TrimSpace(request.Name), DisplayName: strings.TrimSpace(request.DisplayName), Description: strings.TrimSpace(request.Description), Publisher: strings.TrimSpace(request.Publisher), IconURL: strings.TrimSpace(request.IconURL), UIOrigin: origin, Access: strings.TrimSpace(request.Access), Capabilities: append([]string(nil), manifest.Permissions.Capabilities...), TagPolicy: cloneAddonTagPolicy(manifest.Permissions.TagPolicy), ManifestDigest: manifest.Digest, Enabled: enabled, CreatedBy: requestUserID(ctx), CreatedAt: now, UpdatedAt: now}
 	if addon.Access == "" {
 		addon.Access = "authenticated"
 	}
@@ -236,17 +254,26 @@ func (c *SystemAddonController) Update(ctx echo.Context) error {
 	if request.Name != "" && strings.TrimSpace(request.Name) != addon.Name {
 		return echo.NewHTTPError(http.StatusBadRequest, "name is immutable")
 	}
+	origin := strings.TrimSpace(request.UIOrigin)
+	if err := validateManifestOrigin(origin); err != nil {
+		return err
+	}
+	manifest, manifestErr := approveManifest(ctx.Request().Context(), c.manifestResolver, origin, strings.TrimSpace(request.ManifestDigest))
+	if manifestErr != nil {
+		return manifestErr
+	}
 	addon.DisplayName = strings.TrimSpace(request.DisplayName)
 	addon.Description = strings.TrimSpace(request.Description)
 	addon.Publisher = strings.TrimSpace(request.Publisher)
 	addon.IconURL = strings.TrimSpace(request.IconURL)
-	addon.UIOrigin = strings.TrimSpace(request.UIOrigin)
+	addon.UIOrigin = origin
 	addon.Access = strings.TrimSpace(request.Access)
 	if addon.Access == "" {
 		addon.Access = "authenticated"
 	}
-	addon.Capabilities = append([]string(nil), request.Capabilities...)
-	addon.TagPolicy = cloneAddonTagPolicy(request.TagPolicy)
+	addon.Capabilities = append([]string(nil), manifest.Permissions.Capabilities...)
+	addon.TagPolicy = cloneAddonTagPolicy(manifest.Permissions.TagPolicy)
+	addon.ManifestDigest = manifest.Digest
 	if request.Enabled != nil {
 		addon.Enabled = *request.Enabled
 	}

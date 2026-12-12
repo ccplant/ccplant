@@ -129,6 +129,8 @@ API key や token を query parameter、iframe URL、`postMessage` payload に�
 
 addon は ambient authority を一切持たない。shell と addon の通信は version 付きの狭い message schema に固定する。
 
+addon は `/.well-known/ccplant-addon.json` で必要な capability と tag policy を宣言する。登録画面はこの endpoint を取得して宣言全体を表示し、承認された正規化 digest だけを登録 API に渡す。backend は登録時に再取得して digest が一致した宣言だけを保存する。trusted shell も iframe をロードする直前に再取得し、宣言が変化していれば broker を開始しない。resource capability と tag policy は同じ承認単位であり、どちらか一方でも変われば再承認が必要になる。
+
 ```json
 {
   "version": 1,

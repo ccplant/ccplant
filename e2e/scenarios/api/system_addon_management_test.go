@@ -6,6 +6,8 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -27,14 +29,20 @@ func TestSystemAddonManagement(t *testing.T) {
 	c := client(t)
 	name := apitest.UniqueName()
 	path := "/admin/system-addons/" + url.PathEscape(name)
-	origin := "https://" + name + ".example.test"
+	origin := strings.TrimSpace(os.Getenv("E2E_PARAM_ADDON_MANIFEST_ORIGIN"))
+	if origin == "" {
+		t.Skip("E2E_PARAM_ADDON_MANIFEST_ORIGIN is required")
+	}
+	var manifest struct {
+		Digest string `json:"digest"`
+	}
+	request(t, c, http.MethodPost, "/admin/system-addons/manifest", map[string]any{"ui_origin": origin}, &manifest, http.StatusOK)
 	var created systemAddonE2E
 	request(t, c, http.MethodPost, "/admin/system-addons", map[string]any{
 		"name": name, "display_name": "System addon E2E", "publisher": "E2E", "ui_origin": origin,
-		"access": "authenticated", "capabilities": []string{"schedules.read"},
-		"tag_policy": map[string]any{"required": map[string]string{"environment": "staging"}, "visible_keys": []string{"environment"}},
+		"access": "authenticated", "manifest_digest": manifest.Digest,
 	}, &created, http.StatusCreated)
-	if created.Name != name || created.UIOrigin != origin || !created.Enabled || created.TagPolicy == nil || created.TagPolicy.Required["environment"] != "staging" {
+	if created.Name != name || created.UIOrigin != origin || !created.Enabled {
 		t.Fatalf("unexpected system addon: %+v", created)
 	}
 	t.Cleanup(func() {
@@ -60,7 +68,7 @@ func TestSystemAddonManagement(t *testing.T) {
 	var updated systemAddonE2E
 	request(t, c, http.MethodPut, path, map[string]any{
 		"name": name, "display_name": "System addon E2E updated", "publisher": "E2E", "ui_origin": origin,
-		"access": "admin", "capabilities": []string{"schedules.read"}, "enabled": false,
+		"access": "admin", "manifest_digest": manifest.Digest, "enabled": false,
 	}, &updated, http.StatusOK)
 	if updated.Access != "admin" || updated.Enabled {
 		t.Fatalf("system addon update was not persisted: %+v", updated)

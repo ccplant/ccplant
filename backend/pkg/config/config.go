@@ -32,6 +32,8 @@
 package config
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -40,6 +42,7 @@ import (
 	"os"
 	"reflect"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -474,16 +477,17 @@ type AddonTagPolicy struct {
 // AddonConfig describes one independently deployed, frontend-only addon.
 // Resource templates and credentials deliberately do not belong here.
 type AddonConfig struct {
-	Enabled      bool                `json:"enabled" mapstructure:"enabled"`
-	DisplayName  string              `json:"display_name" mapstructure:"display_name"`
-	Description  string              `json:"description,omitempty" mapstructure:"description"`
-	Publisher    string              `json:"publisher,omitempty" mapstructure:"publisher"`
-	IconURL      string              `json:"icon_url,omitempty" mapstructure:"icon_url"`
-	UIOrigin     string              `json:"ui_origin" mapstructure:"ui_origin"`
-	Access       string              `json:"access" mapstructure:"access"`
-	Capabilities []string            `json:"capabilities,omitempty" mapstructure:"capabilities"`
-	TagPolicy    *AddonTagPolicy     `json:"tag_policy,omitempty" mapstructure:"tag_policy"`
-	Artifact     AddonArtifactConfig `json:"artifact,omitempty" mapstructure:"artifact"`
+	Enabled        bool                `json:"enabled" mapstructure:"enabled"`
+	DisplayName    string              `json:"display_name" mapstructure:"display_name"`
+	Description    string              `json:"description,omitempty" mapstructure:"description"`
+	Publisher      string              `json:"publisher,omitempty" mapstructure:"publisher"`
+	IconURL        string              `json:"icon_url,omitempty" mapstructure:"icon_url"`
+	UIOrigin       string              `json:"ui_origin" mapstructure:"ui_origin"`
+	Access         string              `json:"access" mapstructure:"access"`
+	Capabilities   []string            `json:"capabilities,omitempty" mapstructure:"capabilities"`
+	TagPolicy      *AddonTagPolicy     `json:"tag_policy,omitempty" mapstructure:"tag_policy"`
+	ManifestDigest string              `json:"manifest_digest,omitempty" mapstructure:"manifest_digest"`
+	Artifact       AddonArtifactConfig `json:"artifact,omitempty" mapstructure:"artifact"`
 }
 
 var addonCapabilities = map[string]struct{}{
@@ -564,7 +568,39 @@ func ValidateAddon(name string, addon AddonConfig) error {
 	if err := validateAddonTagPolicy(name, addon.TagPolicy); err != nil {
 		return err
 	}
+	if addon.ManifestDigest != "" {
+		if !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(addon.ManifestDigest) {
+			return fmt.Errorf("addon %q manifest_digest must be a lowercase SHA-256 digest", name)
+		}
+		if AddonPermissionDigest(addon.Capabilities, addon.TagPolicy) != addon.ManifestDigest {
+			return fmt.Errorf("addon %q manifest_digest does not match capabilities and tag_policy", name)
+		}
+	}
 	return nil
+}
+
+// AddonPermissionDigest is the stable approval identity shared by deployment
+// config and runtime-discovered addon permission manifests.
+func AddonPermissionDigest(capabilities []string, policy *AddonTagPolicy) string {
+	capabilities = append([]string(nil), capabilities...)
+	sort.Strings(capabilities)
+	var normalized *AddonTagPolicy
+	if policy != nil {
+		normalized = &AddonTagPolicy{Required: policy.Required, VisibleKeys: append([]string(nil), policy.VisibleKeys...)}
+		sort.Strings(normalized.VisibleKeys)
+	}
+	canonical, _ := json.Marshal(struct {
+		Version     int `json:"version"`
+		Permissions struct {
+			Capabilities []string        `json:"capabilities"`
+			TagPolicy    *AddonTagPolicy `json:"tag_policy,omitempty"`
+		} `json:"permissions"`
+	}{Version: 1, Permissions: struct {
+		Capabilities []string        `json:"capabilities"`
+		TagPolicy    *AddonTagPolicy `json:"tag_policy,omitempty"`
+	}{Capabilities: capabilities, TagPolicy: normalized}})
+	digest := sha256.Sum256(canonical)
+	return hex.EncodeToString(digest[:])
 }
 
 func validateAddonTagPolicy(name string, policy *AddonTagPolicy) error {

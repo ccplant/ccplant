@@ -66,10 +66,12 @@ func systemAddonContext(t *testing.T, method, path string, body interface{}) (ec
 
 func TestSystemAddonControllerCRUDAndCatalog(t *testing.T) {
 	repository := &fakeSystemAddonRepository{addons: map[string]*SystemAddon{}}
-	controller := NewSystemAddonController(repository)
+	resolver := fakeManifestResolver{capabilities: []string{"schedules.read"}, tagPolicy: &config.AddonTagPolicy{Required: map[string]string{"environment": "staging"}}}
+	digest := config.AddonPermissionDigest(resolver.capabilities, resolver.tagPolicy)
+	controller := NewSystemAddonController(repository).WithManifestResolver(resolver)
 	ctx, recorder := systemAddonContext(t, http.MethodPost, "/admin/system-addons", map[string]interface{}{
 		"name": "review", "display_name": "Review", "publisher": "Platform", "ui_origin": "https://review.example.net",
-		"access": "authenticated", "capabilities": []string{"schedules.read"}, "tag_policy": map[string]interface{}{"required": map[string]string{"environment": "staging"}},
+		"access": "authenticated", "manifest_digest": digest,
 	})
 	require.NoError(t, controller.Create(ctx))
 	require.Equal(t, http.StatusCreated, recorder.Code)
@@ -82,7 +84,7 @@ func TestSystemAddonControllerCRUDAndCatalog(t *testing.T) {
 	require.Contains(t, recorder.Body.String(), `"scope":"operator"`)
 
 	ctx, _ = systemAddonContext(t, http.MethodPut, "/admin/system-addons/review", map[string]interface{}{
-		"name": "review", "display_name": "Review 2", "ui_origin": "https://review.example.net", "access": "admin", "enabled": false,
+		"name": "review", "display_name": "Review 2", "ui_origin": "https://review.example.net", "access": "admin", "enabled": false, "manifest_digest": digest,
 	})
 	ctx.SetParamNames("name")
 	ctx.SetParamValues("review")
@@ -100,12 +102,14 @@ func TestSystemAddonControllerCRUDAndCatalog(t *testing.T) {
 func TestSystemAddonControllerRejectsStaticAndTeamCollisions(t *testing.T) {
 	repository := &fakeSystemAddonRepository{addons: map[string]*SystemAddon{}}
 	teams := &fakeTeamAddonRepository{addons: map[string]*TeamAddon{"ta-team": {ID: "ta-team", TeamID: "acme/platform", UIOrigin: "https://team.example.net"}}}
-	controller := NewSystemAddonController(repository).WithTeamRepository(teams).WithStaticAddons(map[string]config.AddonConfig{
+	resolver := fakeManifestResolver{}
+	digest := config.AddonPermissionDigest(nil, nil)
+	controller := NewSystemAddonController(repository).WithManifestResolver(resolver).WithTeamRepository(teams).WithStaticAddons(map[string]config.AddonConfig{
 		"static": {Enabled: true, UIOrigin: "https://static.example.net"},
 	})
 	for _, input := range []map[string]interface{}{
-		{"name": "static", "display_name": "Collision", "ui_origin": "https://other.example.net"},
-		{"name": "other", "display_name": "Collision", "ui_origin": "https://team.example.net"},
+		{"name": "static", "display_name": "Collision", "ui_origin": "https://other.example.net", "manifest_digest": digest},
+		{"name": "other", "display_name": "Collision", "ui_origin": "https://team.example.net", "manifest_digest": digest},
 	} {
 		ctx, _ := systemAddonContext(t, http.MethodPost, "/admin/system-addons", input)
 		err := controller.Create(ctx)
@@ -136,7 +140,7 @@ func TestKVSystemAddonRepositoryRoundTrip(t *testing.T) {
 
 func TestDeploymentAddonSuppressesStaleManagedOrigin(t *testing.T) {
 	repository := &fakeSystemAddonRepository{addons: map[string]*SystemAddon{
-		"managed": {Name: "managed", DisplayName: "Managed", UIOrigin: "https://shared.example.net", Access: "authenticated", Enabled: true},
+		"managed": {Name: "managed", DisplayName: "Managed", UIOrigin: "https://shared.example.net", Access: "authenticated", Enabled: true, ManifestDigest: "approved"},
 	}}
 	catalog := NewCatalog(map[string]config.AddonConfig{
 		"deployment": {Enabled: true, DisplayName: "Deployment", UIOrigin: "https://shared.example.net", Access: "authenticated"},

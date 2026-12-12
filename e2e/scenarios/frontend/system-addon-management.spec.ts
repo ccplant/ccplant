@@ -10,11 +10,17 @@ test('admin manages a system-wide addon @system-addon-management', async ({ page
   await page.route('**/api/v1/admin/system-addons**', async route => {
     const request = route.request()
     const method = request.method()
+    if (method === 'POST' && new URL(request.url()).pathname.endsWith('/system-addons/manifest')) {
+      return route.fulfill({ json: { version: 1, permissions: {
+        capabilities: ['schedules.read'],
+        tag_policy: { required: { environment: 'staging' }, visible_keys: ['environment', 'repository'] },
+      }, digest: 'b'.repeat(64) } })
+    }
     if (method === 'GET') return route.fulfill({ json: { addons: addon ? [addon] : [] } })
     if (method === 'DELETE') { requests.push({ method }); addon = undefined; return route.fulfill({ status: 204 }) }
     const body = request.postDataJSON() as Record<string, unknown>
     requests.push({ method, body })
-    addon = { ...body, created_by: 'admin', created_at: '', updated_at: '' }
+    addon = { ...body, capabilities: ['schedules.read'], tag_policy: { required: { environment: 'staging' }, visible_keys: ['environment', 'repository'] }, created_by: 'admin', created_at: '', updated_at: '' }
     return route.fulfill({ status: method === 'POST' ? 201 : 200, json: addon })
   })
 
@@ -26,19 +32,18 @@ test('admin manages a system-wide addon @system-addon-management', async ({ page
   await page.getByLabel('UI origin').fill('https://review.addons.example.net')
   await page.getByLabel('提供元').fill('Platform team')
   await page.getByLabel('公開範囲').selectOption('authenticated')
-  await page.getByText('schedules.read', { exact: true }).click()
-  await page.getByLabel('固定タグ（1行に key=value）').fill('environment=staging')
-  await page.getByLabel('表示可能なタグキー（カンマ区切り）').fill('environment, repository')
+  page.once('dialog', dialog => dialog.accept())
   await page.getByRole('button', { name: '登録する' }).click()
 
   await expect(page.getByText('Repository review')).toBeVisible()
   expect(requests[0]).toEqual({ method: 'POST', body: expect.objectContaining({
     name: 'repository-review', ui_origin: 'https://review.addons.example.net', access: 'authenticated',
-    capabilities: ['schedules.read'], tag_policy: { required: { environment: 'staging' }, visible_keys: ['environment', 'repository'] }, enabled: true,
+    manifest_digest: 'b'.repeat(64), enabled: true,
   }) })
 
-  await page.getByRole('button', { name: 'Repository reviewを編集' }).click()
+  await page.getByRole('button', { name: 'Repository reviewを編集・再承認' }).click()
   await page.getByLabel('公開範囲').selectOption('admin')
+  page.once('dialog', dialog => dialog.accept())
   await page.getByRole('button', { name: '変更を保存' }).click()
   await expect.poll(() => requests.length).toBe(2)
   expect(requests[1]).toEqual({ method: 'PUT', body: expect.objectContaining({ name: 'repository-review', access: 'admin' }) })
