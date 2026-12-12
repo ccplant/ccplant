@@ -1293,6 +1293,7 @@ kubernetesSession:
   dind:
     # Opt in to non-privileged DinD backed by Kubernetes Pod user namespaces.
     rootless: false
+    image: docker:dind
     resources:
       requests: {cpu: "2", memory: 2Gi}
       limits: {cpu: "2", memory: 2Gi}

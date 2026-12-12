@@ -32,6 +32,10 @@ Kubernetes Pod user namespace. Rootless mode requires Pod user namespace
 support on every node that can host a session; it does not require Kata or a
 custom RuntimeClass.
 
+The DinD sidecar image defaults to `docker:dind`. Set `session.dind.image` to
+a version tag or digest (for example `docker:28.5.2-dind` or
+`docker:dind@sha256:...`) to pin the image used by session Pods.
+
 ```yaml
 resources:
   requests: {cpu: "100m", memory: "256Mi"}

@@ -211,6 +211,7 @@ func TestLoadConfigKubernetesSessionDinDResourcesDefault(t *testing.T) {
 	loadedConfig, err := LoadConfig("")
 	assert.NoError(t, err)
 	assert.False(t, loadedConfig.KubernetesSession.DinDRootless)
+	assert.Equal(t, "docker:dind", loadedConfig.KubernetesSession.DinDImage)
 	assert.Equal(t, "2", loadedConfig.KubernetesSession.DinDCPURequest)
 	assert.Equal(t, "2", loadedConfig.KubernetesSession.DinDCPULimit)
 	assert.Equal(t, "2Gi", loadedConfig.KubernetesSession.DinDMemoryRequest)
@@ -220,6 +221,7 @@ func TestLoadConfigKubernetesSessionDinDResourcesDefault(t *testing.T) {
 func TestLoadConfigKubernetesSessionDinDResourcesFromEnv(t *testing.T) {
 	clearAGENTAPIEnvVars(t)
 	t.Setenv("AGENTAPI_K8S_SESSION_DIND_ROOTLESS", "true")
+	t.Setenv("AGENTAPI_K8S_SESSION_DIND_IMAGE", "docker:28.5.2-dind")
 	t.Setenv("AGENTAPI_K8S_SESSION_DIND_CPU_REQUEST", "250m")
 	t.Setenv("AGENTAPI_K8S_SESSION_DIND_CPU_LIMIT", "3")
 	t.Setenv("AGENTAPI_K8S_SESSION_DIND_MEMORY_REQUEST", "512Mi")
@@ -228,6 +230,7 @@ func TestLoadConfigKubernetesSessionDinDResourcesFromEnv(t *testing.T) {
 	loadedConfig, err := LoadConfig("")
 	assert.NoError(t, err)
 	assert.True(t, loadedConfig.KubernetesSession.DinDRootless)
+	assert.Equal(t, "docker:28.5.2-dind", loadedConfig.KubernetesSession.DinDImage)
 	assert.Equal(t, "250m", loadedConfig.KubernetesSession.DinDCPURequest)
 	assert.Equal(t, "3", loadedConfig.KubernetesSession.DinDCPULimit)
 	assert.Equal(t, "512Mi", loadedConfig.KubernetesSession.DinDMemoryRequest)
