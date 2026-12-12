@@ -37,6 +37,7 @@ addons:
       - webhooks.read
       - webhooks.create
       - webhooks.delete
+      - session-profiles.read
       - workspaces.read
     tag_policy:
       required:
@@ -62,6 +63,7 @@ The server assigns an opaque registration ID such as `ta-…`. That ID is both t
 The trusted broker pins team registrations to their owning scope:
 
 - schedule and webhook list/create calls always use `scope=team` and the registered `team_id`;
+- session profile list calls use the registered team and return only selection-safe identity fields;
 - conflicting scope input from the iframe is rejected;
 - deletion checks the registration label, resource scope, and team ID;
 - workspace disclosure is filtered to the registered team.

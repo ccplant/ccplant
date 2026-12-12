@@ -7,7 +7,8 @@ import type { AddonCapability, AddonTagPolicy, TeamAddon } from '@/types/addon'
 
 const capabilities: AddonCapability[] = [
   'schedules.read', 'schedules.create', 'schedules.delete',
-  'webhooks.read', 'webhooks.create', 'webhooks.delete', 'workspaces.read',
+  'webhooks.read', 'webhooks.create', 'webhooks.delete',
+  'session-profiles.read', 'workspaces.read',
 ]
 
 function parseTagPolicy(requiredInput: string, visibleInput: string): AddonTagPolicy | undefined {
