@@ -86,6 +86,18 @@ func TestKubernetesSessionRouteRepositoryPersistsSecretCapability(t *testing.T) 
 	require.Equal(t, wantIDs, again.AuthorizedSecretIDs)
 }
 
+func TestKubernetesSessionRouteRepositoryPersistsSandboxRuntime(t *testing.T) {
+	client := fake.NewSimpleClientset()
+	writer := NewKubernetesSessionRouteRepository(client, "test")
+	want := &portrepos.SessionSandboxRuntime{Enabled: true, CountMode: true, PolicyID: "policy-a"}
+	require.NoError(t, writer.Save(context.Background(), &portrepos.SessionRoute{SessionID: "session-a", Sandbox: want}))
+
+	reader := NewKubernetesSessionRouteRepository(client, "test")
+	got, err := reader.Get(context.Background(), "session-a")
+	require.NoError(t, err)
+	require.Equal(t, want, got.Sandbox)
+}
+
 func TestKubernetesSessionRouteRepositorySaveUpdatesExistingSecret(t *testing.T) {
 	repo := NewKubernetesSessionRouteRepository(fake.NewSimpleClientset(), "test")
 	ctx := context.Background()

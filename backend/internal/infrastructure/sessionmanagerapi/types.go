@@ -17,20 +17,21 @@ const RoutePrefix = "/internal/session-manager/v1"
 // field the API process needs for authorization, routing, and public response
 // rendering without depending on a concrete Kubernetes session type.
 type SessionDTO struct {
-	ID              string                      `json:"id"`
-	Addr            string                      `json:"addr"`
-	UserID          string                      `json:"user_id"`
-	Scope           entities.ResourceScope      `json:"scope"`
-	TeamID          string                      `json:"team_id,omitempty"`
-	Tags            map[string]string           `json:"tags"`
-	Status          string                      `json:"status"`
-	StartedAt       time.Time                   `json:"started_at"`
-	UpdatedAt       time.Time                   `json:"updated_at"`
-	LastMessageAt   time.Time                   `json:"last_message_at"`
-	Description     string                      `json:"description,omitempty"`
-	Annotations     entities.SessionAnnotations `json:"annotations"`
-	SandboxPolicyID string                      `json:"sandbox_policy_id,omitempty"`
-	ModelOptions    []string                    `json:"model_options,omitempty"`
+	ID              string                           `json:"id"`
+	Addr            string                           `json:"addr"`
+	UserID          string                           `json:"user_id"`
+	Scope           entities.ResourceScope           `json:"scope"`
+	TeamID          string                           `json:"team_id,omitempty"`
+	Tags            map[string]string                `json:"tags"`
+	Status          string                           `json:"status"`
+	StartedAt       time.Time                        `json:"started_at"`
+	UpdatedAt       time.Time                        `json:"updated_at"`
+	LastMessageAt   time.Time                        `json:"last_message_at"`
+	Description     string                           `json:"description,omitempty"`
+	Annotations     entities.SessionAnnotations      `json:"annotations"`
+	SandboxPolicyID string                           `json:"sandbox_policy_id,omitempty"`
+	Sandbox         *portrepos.SessionSandboxRuntime `json:"sandbox,omitempty"`
+	ModelOptions    []string                         `json:"model_options,omitempty"`
 }
 
 type createSessionRequest struct {
@@ -116,10 +117,18 @@ func newSessionDTO(session entities.Session) SessionDTO {
 	if provider, ok := session.(sessionAnnotationsProvider); ok {
 		dto.Annotations = provider.Annotations()
 	}
+	if provider, ok := session.(portrepos.SessionSandboxRuntimeProvider); ok {
+		if sandbox, known := provider.SandboxRuntime(); known {
+			dto.Sandbox = &sandbox
+			dto.SandboxPolicyID = sandbox.PolicyID
+		}
+	}
 	if provider, ok := session.(sessionRequestProvider); ok {
 		if req := provider.Request(); req != nil {
-			if req.Sandbox != nil {
+			if req.Sandbox != nil && dto.Sandbox == nil {
 				dto.SandboxPolicyID = req.Sandbox.PolicyID
+				sandbox := portrepos.SessionSandboxRuntime{Enabled: req.Sandbox.Enabled, CountMode: req.Sandbox.CountMode, PolicyID: req.Sandbox.PolicyID}
+				dto.Sandbox = &sandbox
 			}
 			if len(req.ModelOptions) > 0 {
 				dto.ModelOptions = append([]string(nil), req.ModelOptions...)
@@ -169,7 +178,13 @@ func (s *remoteSession) Description() string                      { return s.dto
 func (s *remoteSession) Cancel()                                  {}
 func (s *remoteSession) Annotations() entities.SessionAnnotations { return s.dto.Annotations }
 func (s *remoteSession) SandboxPolicyID() string                  { return s.dto.SandboxPolicyID }
-func (s *remoteSession) ModelOptions() []string                   { return append([]string(nil), s.dto.ModelOptions...) }
+func (s *remoteSession) SandboxRuntime() (portrepos.SessionSandboxRuntime, bool) {
+	if s.dto.Sandbox == nil {
+		return portrepos.SessionSandboxRuntime{}, false
+	}
+	return *s.dto.Sandbox, true
+}
+func (s *remoteSession) ModelOptions() []string { return append([]string(nil), s.dto.ModelOptions...) }
 
 func (d SessionDTO) entity() entities.Session {
 	d.Tags = cloneTags(d.Tags)

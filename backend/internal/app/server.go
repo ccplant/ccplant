@@ -90,11 +90,13 @@ type Server struct {
 	sandboxPolicyRepo           portrepos.SandboxPolicyRepository // Sandbox policy repository
 	storageRepo                 portrepos.StorageRepository       // Scoped persistent storage metadata
 	storageAttachmentResolver   *storageattachmentuc.Resolver
-	storageObjectStore          services.StorageObjectStore                     // Immutable object_snapshot blobs
-	sandboxDomainRepo           *repositories.KubernetesSandboxDomainRepository // Sandbox domain log repository
-	sessionRouteRepo            portrepos.SessionRouteRepository                // Session route repository for External Session Manager routing
-	sessionRunnerStore          sessionrunnercore.Store                         // Cluster-wide managers, pools, bindings, runners and pool allocations
-	sessionAllocationNotifier   sessionrunnercore.AllocationNotifier            // Wakes long-polling runners when durable allocations are created
+	storageObjectStore          services.StorageObjectStore       // Immutable object_snapshot blobs
+	sandboxDomainRepo           portrepos.SandboxDomainRepository // Sandbox domain log repository
+	sandboxDomainCancel         context.CancelFunc
+	sandboxDomainWorkers        sync.WaitGroup
+	sessionRouteRepo            portrepos.SessionRouteRepository     // Session route repository for External Session Manager routing
+	sessionRunnerStore          sessionrunnercore.Store              // Cluster-wide managers, pools, bindings, runners and pool allocations
+	sessionAllocationNotifier   sessionrunnercore.AllocationNotifier // Wakes long-polling runners when durable allocations are created
 	sessionAllocationRedis      *redis.Client
 	routeStatusBus              portrepos.RouteStatusEventBus
 	routeStatusCancel           context.CancelFunc
@@ -494,12 +496,15 @@ func NewServer(cfg *config.Config, verbose bool) *Server {
 	))
 	log.Printf("[SERVER] Storage repository initialized")
 
-	// Initialize sandbox domain repository (Kubernetes ConfigMap-backed)
-	sandboxDomainRepo := repositories.NewKubernetesSandboxDomainRepository(
-		persistenceClient,
-		namespace,
-	)
-	log.Printf("[SERVER] Sandbox domain repository initialized")
+	// Sandbox domain observations are API-owned application data. Use the
+	// storage-neutral Store directly so libSQL deployments do not round-trip
+	// through the Kubernetes compatibility adapter.
+	sandboxDomainStore := applicationKVStore
+	if sandboxDomainStore == nil {
+		sandboxDomainStore = kvstore.NewKubernetesStore(persistenceClient)
+	}
+	sandboxDomainRepo := portrepos.SandboxDomainRepository(repositories.NewKVStoreSandboxDomainRepository(sandboxDomainStore, namespace))
+	log.Printf("[SERVER] Sandbox domain datastore repository initialized")
 
 	// Initialize session route repository (Kubernetes Secret-backed)
 	sessionRouteRepo := repositories.NewKubernetesSessionRouteRepository(
@@ -757,11 +762,37 @@ func NewServer(cfg *config.Config, verbose bool) *Server {
 	// Start cleanup goroutine for defunct processes
 	go s.cleanupDefunctProcesses()
 
-	// Start sandbox domain collector (Kubernetes mode only)
-	if k8sMgr, ok := s.sessionManager.(*services.KubernetesSessionManager); ok && s.sandboxDomainRepo != nil {
-		collector := newSandboxDomainCollector(k8sMgr, s.sandboxDomainRepo, 60*time.Second)
-		go collector.start(context.Background())
-		log.Printf("[SERVER] Sandbox domain collector started (interval: 60s)")
+	// Start application-owned collectors for both the isolated manager and
+	// externally routed managers. They share one cancellation boundary so API
+	// shutdown waits for every datastore writer.
+	if s.sandboxDomainRepo != nil {
+		collectorCtx, cancel := context.WithCancel(context.Background())
+		started := false
+		if reader, ok := s.sessionManager.(portrepos.SessionSandboxDomainReader); ok {
+			collector := newSandboxDomainCollector(s.sessionManager, reader, s.sandboxDomainRepo, 60*time.Second)
+			s.sandboxDomainWorkers.Add(1)
+			go func() {
+				defer s.sandboxDomainWorkers.Done()
+				collector.start(collectorCtx)
+			}()
+			started = true
+			log.Printf("[SERVER] Sandbox domain collector started (interval: 60s)")
+		}
+		if s.sessionRouteRepo != nil && s.esmControlTunnel != nil {
+			collector := newRoutedSandboxDomainCollector(s.sessionRouteRepo, s.esmControlTunnel, s.sandboxDomainRepo, 60*time.Second)
+			s.sandboxDomainWorkers.Add(1)
+			go func() {
+				defer s.sandboxDomainWorkers.Done()
+				collector.start(collectorCtx)
+			}()
+			started = true
+			log.Printf("[SERVER] Routed sandbox domain collector started (interval: 60s)")
+		}
+		if started {
+			s.sandboxDomainCancel = cancel
+		} else {
+			cancel()
+		}
 	}
 
 	// Start cleanup goroutine for expired shares
@@ -1701,6 +1732,7 @@ func (s *Server) createPoolSession(ctx context.Context, route sessionrunnercore.
 		TeamID: startReq.TeamID, Pool: pool, Tags: routeTags, StartedAt: startedAt, InitialMessage: initialMessage,
 		Status: "creating", StatusUpdatedAt: startedAt,
 		SettingsName: sessionSettingsName(runReq), AuthorizedSecretIDs: append([]string(nil), runReq.ProfileSecretIDs...),
+		Sandbox: sessionRouteSandbox(settings.Sandbox),
 	}); err != nil {
 		rollbackErr := s.sessionRunnerStore.DeletePendingAllocation(context.WithoutCancel(ctx), sessionID, allocation.Generation)
 		if rollbackErr != nil && !errors.Is(rollbackErr, sessionrunnercore.ErrNotFound) {
@@ -1714,6 +1746,15 @@ func (s *Server) createPoolSession(ctx context.Context, route sessionrunnercore.
 		}
 	}
 	return entities.NewProxySessionWithStatus(sessionID, userID, startReq.Scope, startReq.TeamID, startReq.Tags, startedAt, "creating"), nil
+}
+
+func sessionRouteSandbox(sandbox *sessionsettings.SandboxConfig) *portrepos.SessionSandboxRuntime {
+	if sandbox == nil {
+		return nil
+	}
+	return &portrepos.SessionSandboxRuntime{
+		Enabled: sandbox.Enabled, CountMode: sandbox.CountMode, PolicyID: sandbox.PolicyID,
+	}
 }
 
 func sessionSettingsName(req *entities.RunServerRequest) string {
@@ -1979,6 +2020,10 @@ func (s *Server) Shutdown(timeout time.Duration) error {
 	}
 	if s.routeStatusCancel != nil {
 		s.routeStatusCancel()
+	}
+	if s.sandboxDomainCancel != nil {
+		s.sandboxDomainCancel()
+		s.sandboxDomainWorkers.Wait()
 	}
 	var managerErr error
 	if s.sessionManager != nil {

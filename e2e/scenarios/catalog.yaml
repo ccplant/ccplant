@@ -201,6 +201,18 @@ scenarios:
       live_session: true
       pool: ""
       agent_type: pi
+  - id: api.session.sandbox-count-mode-domain-discovery
+    category: session
+    description: count mode の通信継続、live domain verdict、remote manager 越しの datastore 集約を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSandboxCountModeDomainDiscovery
+    timeout: 8m
+    capabilities: [external-session-manager, kubernetes-session-inspection]
+    parameters:
+      live_session: true
+      pool: ""
+      agent_type: pi
   - id: api.session.dind-unprivileged
     category: session
     description: DinD session が Pod user namespace 内で privileged なしに image build と bridge network 上の nested container 実行を完遂する

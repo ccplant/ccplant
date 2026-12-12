@@ -2,42 +2,35 @@ package app
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
-	"io"
 	"log"
-	"net/http"
+	"sort"
+	"sync"
 	"time"
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
-	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/repositories"
-	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/services"
+	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 )
 
-// SandboxDomainCollector runs as a background goroutine, periodically querying
-// each sandboxed session's network filter domain log and aggregating the results
-// into per-policy Kubernetes ConfigMaps.
+const sandboxDomainCollectionConcurrency = 8
+
+// SandboxDomainCollector periodically reads execution-plane domain logs and
+// merges policy-owned observations into the application datastore.
 type SandboxDomainCollector struct {
-	sessionManager *services.KubernetesSessionManager
-	domainRepo     *repositories.KubernetesSandboxDomainRepository
-	httpClient     *http.Client
+	sessionManager portrepos.SessionManager
+	domainReader   portrepos.SessionSandboxDomainReader
+	domainRepo     portrepos.SandboxDomainRepository
 	interval       time.Duration
 }
 
 func newSandboxDomainCollector(
-	sessionManager *services.KubernetesSessionManager,
-	domainRepo *repositories.KubernetesSandboxDomainRepository,
+	sessionManager portrepos.SessionManager,
+	domainReader portrepos.SessionSandboxDomainReader,
+	domainRepo portrepos.SandboxDomainRepository,
 	interval time.Duration,
 ) *SandboxDomainCollector {
-	return &SandboxDomainCollector{
-		sessionManager: sessionManager,
-		domainRepo:     domainRepo,
-		httpClient:     &http.Client{Timeout: 5 * time.Second},
-		interval:       interval,
-	}
+	return &SandboxDomainCollector{sessionManager: sessionManager, domainReader: domainReader, domainRepo: domainRepo, interval: interval}
 }
 
-// start runs the collector loop until ctx is cancelled.
 func (c *SandboxDomainCollector) start(ctx context.Context) {
 	log.Printf("[SANDBOX_DOMAIN_COLLECTOR] Starting (interval: %s)", c.interval)
 	c.collect(ctx)
@@ -55,106 +48,118 @@ func (c *SandboxDomainCollector) start(ctx context.Context) {
 	}
 }
 
-// collect queries all active sandboxed sessions and writes aggregated domain
-// data to the per-policy ConfigMaps.
+type sandboxDomainCollectionResult struct {
+	policyID string
+	session  string
+	domains  *portrepos.SandboxDomains
+	err      error
+}
+
 func (c *SandboxDomainCollector) collect(ctx context.Context) {
-	allSessions := c.sessionManager.ListSessions(entities.SessionFilter{})
+	startedAt := time.Now()
+	sessions, err := c.listSessions(ctx)
+	if err != nil {
+		log.Printf("[SANDBOX_DOMAIN_COLLECTOR] List sessions failed: %v", err)
+		return
+	}
+
+	results := make(chan sandboxDomainCollectionResult)
+	semaphore := make(chan struct{}, sandboxDomainCollectionConcurrency)
+	var workers sync.WaitGroup
+	eligible := 0
+	for _, session := range sessions {
+		policyID := sandboxPolicyID(session)
+		if policyID == "" {
+			continue
+		}
+		eligible++
+		workers.Add(1)
+		go func(session entities.Session, policyID string) {
+			defer workers.Done()
+			select {
+			case semaphore <- struct{}{}:
+				defer func() { <-semaphore }()
+			case <-ctx.Done():
+				return
+			}
+			readCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			domains, readErr := c.domainReader.GetSessionSandboxDomains(readCtx, session.ID())
+			select {
+			case results <- sandboxDomainCollectionResult{policyID: policyID, session: session.ID(), domains: domains, err: readErr}:
+			case <-ctx.Done():
+			}
+		}(session, policyID)
+	}
+	go func() {
+		workers.Wait()
+		close(results)
+	}()
 
 	type domainSets struct {
 		allowed map[string]struct{}
 		denied  map[string]struct{}
 	}
 	policyData := make(map[string]*domainSets)
-
-	for _, session := range allSessions {
-		ks, ok := session.(*services.KubernetesSession)
-		if !ok {
+	succeeded := 0
+	failed := 0
+	for result := range results {
+		if result.err != nil || result.domains == nil {
+			failed++
+			log.Printf("[SANDBOX_DOMAIN_COLLECTOR] Read failed session=%s: %v", result.session, result.err)
 			continue
 		}
-		req := ks.Request()
-		if req == nil || req.Sandbox == nil || req.Sandbox.PolicyID == "" {
-			continue
+		succeeded++
+		sets := policyData[result.policyID]
+		if sets == nil {
+			sets = &domainSets{allowed: make(map[string]struct{}), denied: make(map[string]struct{})}
+			policyData[result.policyID] = sets
 		}
-		policyID := req.Sandbox.PolicyID
-
-		domains, err := c.fetchDomains(ks)
-		if err != nil {
-			log.Printf("[SANDBOX_DOMAIN_COLLECTOR] Failed to fetch domains for session %s: %v", ks.ID(), err)
-			continue
+		for _, domain := range result.domains.Allowed {
+			sets.allowed[domain] = struct{}{}
 		}
-
-		if _, ok := policyData[policyID]; !ok {
-			policyData[policyID] = &domainSets{
-				allowed: make(map[string]struct{}),
-				denied:  make(map[string]struct{}),
-			}
-		}
-		for _, d := range domains.Allowed {
-			policyData[policyID].allowed[d] = struct{}{}
-		}
-		for _, d := range domains.Denied {
-			policyData[policyID].denied[d] = struct{}{}
+		for _, domain := range result.domains.Denied {
+			sets.denied[domain] = struct{}{}
 		}
 	}
 
+	updated := 0
 	for policyID, sets := range policyData {
-		allowed := make([]string, 0, len(sets.allowed))
-		denied := make([]string, 0, len(sets.denied))
-		for d := range sets.allowed {
-			allowed = append(allowed, d)
+		allowed := sortedDomainSet(sets.allowed)
+		denied := sortedDomainSet(sets.denied)
+		if _, err := c.domainRepo.MergeObserved(ctx, policyID, allowed, denied, time.Now()); err != nil {
+			log.Printf("[SANDBOX_DOMAIN_COLLECTOR] Merge failed policy=%s: %v", policyID, err)
+			continue
 		}
-		for d := range sets.denied {
-			denied = append(denied, d)
-		}
-
-		// Preserve the existing ignored list so user dismissals survive re-collection.
-		var ignored []string
-		if existing, err := c.domainRepo.Get(ctx, policyID); err == nil && existing != nil {
-			ignored = existing.Ignored
-		}
-
-		data := &repositories.SandboxDomainData{
-			Allowed:   allowed,
-			Denied:    denied,
-			Ignored:   ignored,
-			UpdatedAt: time.Now(),
-		}
-		if err := c.domainRepo.Upsert(ctx, policyID, data); err != nil {
-			log.Printf("[SANDBOX_DOMAIN_COLLECTOR] Failed to upsert domain data for policy %s: %v", policyID, err)
-		} else {
-			log.Printf("[SANDBOX_DOMAIN_COLLECTOR] Updated policy %s: %d allowed, %d denied domains", policyID, len(allowed), len(denied))
-		}
+		updated++
 	}
+	log.Printf("[SANDBOX_DOMAIN_COLLECTOR] Completed sessions_seen=%d eligible=%d succeeded=%d failed=%d policies_updated=%d duration_ms=%d", len(sessions), eligible, succeeded, failed, updated, time.Since(startedAt).Milliseconds())
 }
 
-type sandboxDomainsResponse struct {
-	Allowed []string `json:"allowed"`
-	Denied  []string `json:"denied"`
+func (c *SandboxDomainCollector) listSessions(ctx context.Context) ([]entities.Session, error) {
+	if lister, ok := c.sessionManager.(portrepos.SessionContextLister); ok {
+		return lister.ListSessionsContext(ctx, entities.SessionFilter{})
+	}
+	return c.sessionManager.ListSessions(entities.SessionFilter{}), nil
 }
 
-func (c *SandboxDomainCollector) fetchDomains(ks *services.KubernetesSession) (*sandboxDomainsResponse, error) {
-	url := fmt.Sprintf("http://%s:%d/sandbox-domains", ks.ServiceDNS(), services.ProvisionerPort)
-	resp, err := c.httpClient.Get(url) //nolint:noctx
-	if err != nil {
-		return nil, err
+func sandboxPolicyID(session entities.Session) string {
+	if provider, ok := session.(portrepos.SessionSandboxRuntimeProvider); ok {
+		if sandbox, known := provider.SandboxRuntime(); known {
+			return sandbox.PolicyID
+		}
 	}
-	defer resp.Body.Close() //nolint:errcheck
+	if provider, ok := session.(interface{ SandboxPolicyID() string }); ok {
+		return provider.SandboxPolicyID()
+	}
+	return ""
+}
 
-	if resp.StatusCode == http.StatusServiceUnavailable {
-		return &sandboxDomainsResponse{}, nil
+func sortedDomainSet(values map[string]struct{}) []string {
+	result := make([]string, 0, len(values))
+	for value := range values {
+		result = append(result, value)
 	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("unexpected status %d", resp.StatusCode)
-	}
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-
-	var result sandboxDomainsResponse
-	if err := json.Unmarshal(body, &result); err != nil {
-		return nil, err
-	}
-	return &result, nil
+	sort.Strings(result)
+	return result
 }

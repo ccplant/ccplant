@@ -15,6 +15,7 @@ import { recentMessagesManager } from '../../utils/recentMessagesManager';
 import { pushNotificationManager } from '../../utils/pushNotification';
 import { getEnterKeyBehavior, getFontSettings, FontSettings, setFontSettings as saveFontSettings, FontFamily } from '../../types/settings';
 import ShareSessionButton from './ShareSessionButton';
+import SandboxDomainsButton from './SandboxDomainsButton';
 import MessageItem from './MessageItem';
 import ToolExecutionPane from './ToolExecutionPane';
 import HerdrTerminalPanel from './HerdrTerminalPanel';
@@ -2196,6 +2197,10 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
 
 
             {/* Share Session Button */}
+            {sessionId && agentAPI && (
+              <SandboxDomainsButton sessionId={sessionId} agentAPI={agentAPI} />
+            )}
+
             {sessionId && agentAPI && (
               <ShareSessionButton sessionId={sessionId} agentAPI={agentAPI} />
             )}

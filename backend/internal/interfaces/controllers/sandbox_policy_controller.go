@@ -8,7 +8,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
-	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/repositories"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 )
@@ -16,10 +15,10 @@ import (
 // SandboxPolicyController handles sandbox policy HTTP requests.
 type SandboxPolicyController struct {
 	repo       portrepos.SandboxPolicyRepository
-	domainRepo *repositories.KubernetesSandboxDomainRepository
+	domainRepo portrepos.SandboxDomainRepository
 }
 
-func NewSandboxPolicyController(repo portrepos.SandboxPolicyRepository, domainRepo *repositories.KubernetesSandboxDomainRepository) *SandboxPolicyController {
+func NewSandboxPolicyController(repo portrepos.SandboxPolicyRepository, domainRepo portrepos.SandboxDomainRepository) *SandboxPolicyController {
 	return &SandboxPolicyController{repo: repo, domainRepo: domainRepo}
 }
 
@@ -286,6 +285,12 @@ func (c *SandboxPolicyController) DeleteSandboxPolicy(ctx echo.Context) error {
 		return echo.NewHTTPError(http.StatusForbidden, "Access denied")
 	}
 
+	if c.domainRepo != nil {
+		if err := c.domainRepo.Delete(ctx.Request().Context(), policy.ID()); err != nil {
+			return echo.NewHTTPError(http.StatusInternalServerError, "Failed to delete sandbox policy domain data")
+		}
+	}
+
 	if err := c.repo.Delete(ctx.Request().Context(), policy.ID()); err != nil {
 		var notFound entities.ErrSandboxPolicyNotFound
 		if errors.As(err, &notFound) {
@@ -326,16 +331,8 @@ func (c *SandboxPolicyController) UpdateIgnoredDomains(ctx echo.Context) error {
 		return echo.NewHTTPError(http.StatusBadRequest, "Invalid request body")
 	}
 
-	data, err := c.domainRepo.Get(ctx.Request().Context(), policy.ID())
+	data, err := c.domainRepo.ReplaceIgnored(ctx.Request().Context(), policy.ID(), req.Ignored, time.Now())
 	if err != nil {
-		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to read domain data")
-	}
-	if data == nil {
-		data = &repositories.SandboxDomainData{}
-	}
-	data.Ignored = req.Ignored
-
-	if err := c.domainRepo.Upsert(ctx.Request().Context(), policy.ID(), data); err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to update ignored domains")
 	}
 

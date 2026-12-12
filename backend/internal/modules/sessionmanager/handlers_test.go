@@ -221,6 +221,51 @@ func TestProxySessionUsesParentCompatiblePathAndPreservesQuery(t *testing.T) {
 	}
 }
 
+type sandboxDomainTestManager struct {
+	repositories.SessionManager
+	called string
+}
+
+func (m *sandboxDomainTestManager) GetSessionSandboxDomains(_ context.Context, id string) (*repositories.SandboxDomains, error) {
+	m.called = id
+	return &repositories.SandboxDomains{Allowed: []string{"ok.example"}, Denied: []string{"audit.example"}}, nil
+}
+
+func TestSandboxDomainsRouteRequiresHMACAndReadsRuntime(t *testing.T) {
+	const secret = "test-secret"
+	manager := &sandboxDomainTestManager{}
+	e := echo.New()
+	if err := NewHandlers(manager, secret).RegisterRoutes(e); err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/v1/sessions/remote-1/sandbox-domains"
+	unsignedRecorder := httptest.NewRecorder()
+	e.ServeHTTP(unsignedRecorder, httptest.NewRequest(http.MethodGet, path, nil))
+	if unsignedRecorder.Code != http.StatusUnauthorized {
+		t.Fatalf("unsigned status = %d, want %d", unsignedRecorder.Code, http.StatusUnauthorized)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, path, nil)
+	ts := hmacutil.NowTimestamp()
+	req.Header.Set(hmacutil.TimestampHeader, ts)
+	req.Header.Set("X-Hub-Signature-256", hmacutil.Sign([]byte(secret), hmacutil.BuildMessage(req.Method, path, ts, nil)))
+	recorder := httptest.NewRecorder()
+	e.ServeHTTP(recorder, req)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", recorder.Code, recorder.Body.String())
+	}
+	if manager.called != "remote-1" {
+		t.Fatalf("runtime ID = %q, want remote-1", manager.called)
+	}
+	var response repositories.SandboxDomains
+	if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if len(response.Denied) != 1 || response.Denied[0] != "audit.example" {
+		t.Fatalf("response = %#v", response)
+	}
+}
+
 func TestProxySessionRequiresHMAC(t *testing.T) {
 	e := echo.New()
 	h := NewHandlers(&proxyTestManager{}, "test-secret")
