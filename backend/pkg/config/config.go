@@ -487,13 +487,14 @@ type AddonConfig struct {
 }
 
 var addonCapabilities = map[string]struct{}{
-	"schedules.read":   {},
-	"schedules.create": {},
-	"schedules.delete": {},
-	"webhooks.read":    {},
-	"webhooks.create":  {},
-	"webhooks.delete":  {},
-	"workspaces.read":  {},
+	"schedules.read":        {},
+	"schedules.create":      {},
+	"schedules.delete":      {},
+	"webhooks.read":         {},
+	"webhooks.create":       {},
+	"webhooks.delete":       {},
+	"session-profiles.read": {},
+	"workspaces.read":       {},
 }
 
 func validateAddons(addons map[string]AddonConfig) error {

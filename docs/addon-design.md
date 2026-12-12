@@ -24,6 +24,7 @@ trusted shell capability broker
   | 許可済み操作だけを既存 ccplant API へ変換
   +--> /schedules
   +--> /webhooks
+  +--> /session-profiles (選択用fieldのみ)
   +--> /workspaces
 ```
 
@@ -62,6 +63,7 @@ addons:
     ui_origin: https://repository-review.addons.example.net
     access: authenticated
     capabilities:
+      - session-profiles.read
       - schedules.read
       - schedules.create
       - schedules.delete

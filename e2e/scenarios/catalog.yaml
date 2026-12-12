@@ -32,6 +32,13 @@ scenarios:
     file: addon-trusted-shell.spec.ts
     tag: "@addon-trusted-shell"
     timeout: 2m
+  - id: frontend.integration.addon-session-profile-selection
+    category: integration
+    description: addon brokerがteam scopeのprofile選択情報だけを公開し、configやsecretを隠したまま選択profileをWebhookへ適用する
+    kind: playwright
+    file: addon-session-profile-selection.spec.ts
+    tag: "@addon-session-profile-selection"
+    timeout: 2m
   - id: frontend.integration.addon-resource-dropdown
     category: integration
     description: リソースドロップダウンでcatalogのaddonを専用グループに表示する

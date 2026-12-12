@@ -5,6 +5,7 @@ export type AddonCapability =
   | 'webhooks.read'
   | 'webhooks.create'
   | 'webhooks.delete'
+  | 'session-profiles.read'
   | 'workspaces.read'
 
 export interface AddonTagPolicy {
