@@ -46,6 +46,22 @@ export interface TeamAddon {
 	updated_at: string
 }
 
+export interface SystemAddon {
+	name: string
+	display_name: string
+	description?: string
+	publisher?: string
+	icon_url?: string
+	ui_origin: string
+	access: 'authenticated' | 'admin'
+	capabilities: AddonCapability[]
+	tag_policy?: AddonTagPolicy
+	enabled: boolean
+	created_by: string
+	created_at: string
+	updated_at: string
+}
+
 export interface AddonCatalogResponse {
   addons: AddonCatalogEntry[]
 }

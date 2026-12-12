@@ -25,6 +25,13 @@ scenarios:
     package: ./scenarios/api
     test: TestTeamAddonSecurityBoundary
     timeout: 2m
+  - id: api.integration.system-addon-management
+    category: integration
+    description: Adminがsystem-wide addonを永続登録しcatalogへ即時反映した後、更新・無効化・削除できることを検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSystemAddonManagement
+    timeout: 2m
   - id: frontend.integration.addon-trusted-shell
     category: integration
     description: addon UIを分離iframeで読み込み、brokerがteam scopeと固定タグを強制し非許可タグを拒否する
@@ -64,6 +71,13 @@ scenarios:
     kind: playwright
     file: team-addon-management.spec.ts
     tag: "@team-addon-management"
+    timeout: 2m
+  - id: frontend.integration.system-addon-management
+    category: integration
+    description: Adminがsystem-wide addonを登録・更新・削除し、公開範囲・最小capability・tag policyを設定する
+    kind: playwright
+    file: system-addon-management.spec.ts
+    tag: "@system-addon-management"
     timeout: 2m
   - id: api.integration.preview-lifecycle-workflow
     category: integration

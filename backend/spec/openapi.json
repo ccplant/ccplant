@@ -3045,6 +3045,56 @@
         }
       }
     },
+    "/admin/system-addons": {
+      "get": {
+        "summary": "List administrator-managed system-wide addons",
+        "operationId": "listSystemAddons",
+        "tags": ["Addons"],
+        "responses": {
+          "200": {"description": "System addon registrations", "content": {"application/json": {"schema": {"type": "object", "required": ["addons"], "properties": {"addons": {"type": "array", "items": {"$ref": "#/components/schemas/SystemAddon"}}}}}}},
+          "403": {"description": "Administrator permission required"}
+        }
+      },
+      "post": {
+        "summary": "Register a system-wide addon",
+        "operationId": "createSystemAddon",
+        "tags": ["Addons"],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/SystemAddonRequest"}}}},
+        "responses": {
+          "201": {"description": "Registered system addon", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/SystemAddon"}}}},
+          "400": {"description": "Invalid registration"},
+          "403": {"description": "Administrator permission required"},
+          "409": {"description": "Name or UI origin already registered"}
+        }
+      }
+    },
+    "/admin/system-addons/{name}": {
+      "parameters": [{"name": "name", "in": "path", "required": true, "schema": {"type": "string"}}],
+      "put": {
+        "summary": "Update a system-wide addon",
+        "operationId": "updateSystemAddon",
+        "tags": ["Addons"],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/SystemAddonRequest"}}}},
+        "responses": {
+          "200": {"description": "Updated system addon", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/SystemAddon"}}}},
+          "400": {"description": "Invalid registration"},
+          "403": {"description": "Administrator permission required"},
+          "404": {"description": "Registration not found"},
+          "409": {"description": "Registration changed concurrently or conflicts"}
+        }
+      },
+      "delete": {
+        "summary": "Delete a system-wide addon",
+        "operationId": "deleteSystemAddon",
+        "tags": ["Addons"],
+        "responses": {
+          "204": {"description": "Registration deleted"},
+          "403": {"description": "Administrator permission required"},
+          "404": {"description": "Registration not found"},
+          "409": {"description": "Registration changed concurrently"}
+        }
+      }
+    },
     "/schedules": {
       "post": {
         "summary": "Create a new schedule",
@@ -10211,6 +10261,37 @@
             "properties": {
               "id": {"type": "string"},
               "team_id": {"type": "string"},
+              "enabled": {"type": "boolean"},
+              "created_by": {"type": "string"},
+              "created_at": {"type": "string", "format": "date-time"},
+              "updated_at": {"type": "string", "format": "date-time"}
+            }
+          }
+        ]
+      },
+      "SystemAddonRequest": {
+        "type": "object",
+        "required": ["name", "display_name", "ui_origin", "access", "capabilities"],
+        "properties": {
+          "name": {"type": "string", "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$", "description": "Immutable after registration."},
+          "display_name": {"type": "string", "maxLength": 120},
+          "description": {"type": "string", "maxLength": 2000},
+          "publisher": {"type": "string", "maxLength": 120},
+          "icon_url": {"type": "string", "description": "Optional same-origin absolute path."},
+          "ui_origin": {"type": "string", "format": "uri", "description": "Exact canonical HTTPS origin."},
+          "access": {"type": "string", "enum": ["authenticated", "admin"]},
+          "capabilities": {"type": "array", "maxItems": 16, "items": {"type": "string"}},
+          "tag_policy": {"$ref": "#/components/schemas/AddonTagPolicy"},
+          "enabled": {"type": "boolean"}
+        }
+      },
+      "SystemAddon": {
+        "allOf": [
+          {"$ref": "#/components/schemas/SystemAddonRequest"},
+          {
+            "type": "object",
+            "required": ["enabled", "created_by", "created_at", "updated_at"],
+            "properties": {
               "enabled": {"type": "boolean"},
               "created_by": {"type": "string"},
               "created_at": {"type": "string", "format": "date-time"},

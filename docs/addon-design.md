@@ -170,9 +170,9 @@ addon iframe の外側には core が所有する trusted chrome を常時表示
 
 ### Registration と supply chain
 
-- runtime の user 操作による addon install は提供しない。登録は GitOps/Helm config の変更だけにする。
+- 一般ユーザーによる runtime install は提供しない。system-wide 登録は GitOps/Helm config または管理者専用の `/admin/addons` から行い、team 登録は明示的な team 権限で分離する。
 - addon image は tag ではなく digest で pin し、承認済み registry と signer を admission policy で検証する。
-- catalog/config の変更は code review、監査 log、可能なら二者承認を必須にする。
+- GitOps の catalog/config 変更は code review を通し、Admin 管理の変更は永続 record の作成者・時刻と API 認可境界を監査対象にする。必要なら運用上の二者承認を追加する。
 - SBOM、provenance、署名検証を release gate にし、検証できない artifact は deploy しない。
 - `enabled: false` を kill switch とし、shell/catalog/capability を即時無効化できるようにする。
 

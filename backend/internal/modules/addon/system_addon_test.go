@@ -1,0 +1,148 @@
+package addon
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/labstack/echo/v4"
+	"github.com/stretchr/testify/require"
+	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/kvstore"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
+	"github.com/takutakahashi/agentapi-proxy/pkg/config"
+	"k8s.io/client-go/kubernetes/fake"
+)
+
+type fakeSystemAddonRepository struct{ addons map[string]*SystemAddon }
+
+func (r *fakeSystemAddonRepository) Create(_ context.Context, addon *SystemAddon) error {
+	if _, exists := r.addons[addon.Name]; exists {
+		return kvstore.ErrConflict
+	}
+	copy := *addon
+	r.addons[addon.Name] = &copy
+	return nil
+}
+func (r *fakeSystemAddonRepository) Get(_ context.Context, name string) (*SystemAddon, error) {
+	addon := r.addons[name]
+	if addon == nil {
+		return nil, nil
+	}
+	copy := *addon
+	return &copy, nil
+}
+func (r *fakeSystemAddonRepository) List(context.Context) ([]*SystemAddon, error) {
+	result := make([]*SystemAddon, 0, len(r.addons))
+	for _, addon := range r.addons {
+		copy := *addon
+		result = append(result, &copy)
+	}
+	return result, nil
+}
+func (r *fakeSystemAddonRepository) Update(_ context.Context, addon *SystemAddon) error {
+	copy := *addon
+	r.addons[addon.Name] = &copy
+	return nil
+}
+func (r *fakeSystemAddonRepository) Delete(_ context.Context, addon *SystemAddon) error {
+	delete(r.addons, addon.Name)
+	return nil
+}
+
+func systemAddonContext(t *testing.T, method, path string, body interface{}) (echo.Context, *httptest.ResponseRecorder) {
+	t.Helper()
+	payload, err := json.Marshal(body)
+	require.NoError(t, err)
+	e := echo.New()
+	request := httptest.NewRequest(method, path, bytes.NewReader(payload))
+	request.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+	recorder := httptest.NewRecorder()
+	return e.NewContext(request, recorder), recorder
+}
+
+func TestSystemAddonControllerCRUDAndCatalog(t *testing.T) {
+	repository := &fakeSystemAddonRepository{addons: map[string]*SystemAddon{}}
+	controller := NewSystemAddonController(repository)
+	ctx, recorder := systemAddonContext(t, http.MethodPost, "/admin/system-addons", map[string]interface{}{
+		"name": "review", "display_name": "Review", "publisher": "Platform", "ui_origin": "https://review.example.net",
+		"access": "authenticated", "capabilities": []string{"schedules.read"}, "tag_policy": map[string]interface{}{"required": map[string]string{"environment": "staging"}},
+	})
+	require.NoError(t, controller.Create(ctx))
+	require.Equal(t, http.StatusCreated, recorder.Code)
+	require.Equal(t, "Platform", repository.addons["review"].Publisher)
+
+	catalog := NewCatalog(nil).WithSystemRepository(repository)
+	ctx, recorder = teamAddonContext(t, http.MethodGet, "/addon-catalog", nil, map[string]auth.TeamPermissions{})
+	require.NoError(t, catalog.List(ctx))
+	require.Contains(t, recorder.Body.String(), `"name":"review"`)
+	require.Contains(t, recorder.Body.String(), `"scope":"operator"`)
+
+	ctx, _ = systemAddonContext(t, http.MethodPut, "/admin/system-addons/review", map[string]interface{}{
+		"name": "review", "display_name": "Review 2", "ui_origin": "https://review.example.net", "access": "admin", "enabled": false,
+	})
+	ctx.SetParamNames("name")
+	ctx.SetParamValues("review")
+	require.NoError(t, controller.Update(ctx))
+	require.False(t, repository.addons["review"].Enabled)
+
+	ctx, recorder = systemAddonContext(t, http.MethodDelete, "/admin/system-addons/review", nil)
+	ctx.SetParamNames("name")
+	ctx.SetParamValues("review")
+	require.NoError(t, controller.Delete(ctx))
+	require.Equal(t, http.StatusNoContent, recorder.Code)
+	require.Empty(t, repository.addons)
+}
+
+func TestSystemAddonControllerRejectsStaticAndTeamCollisions(t *testing.T) {
+	repository := &fakeSystemAddonRepository{addons: map[string]*SystemAddon{}}
+	teams := &fakeTeamAddonRepository{addons: map[string]*TeamAddon{"ta-team": {ID: "ta-team", TeamID: "acme/platform", UIOrigin: "https://team.example.net"}}}
+	controller := NewSystemAddonController(repository).WithTeamRepository(teams).WithStaticAddons(map[string]config.AddonConfig{
+		"static": {Enabled: true, UIOrigin: "https://static.example.net"},
+	})
+	for _, input := range []map[string]interface{}{
+		{"name": "static", "display_name": "Collision", "ui_origin": "https://other.example.net"},
+		{"name": "other", "display_name": "Collision", "ui_origin": "https://team.example.net"},
+	} {
+		ctx, _ := systemAddonContext(t, http.MethodPost, "/admin/system-addons", input)
+		err := controller.Create(ctx)
+		require.Equal(t, http.StatusConflict, err.(*echo.HTTPError).Code)
+	}
+}
+
+func TestKVSystemAddonRepositoryRoundTrip(t *testing.T) {
+	repository := NewKVSystemAddonRepository(kvstore.NewKubernetesStore(fake.NewSimpleClientset()), "test")
+	addon := &SystemAddon{Name: "review", DisplayName: "Review", UIOrigin: "https://review.example.net", Access: "authenticated", Enabled: true, CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC()}
+	require.NoError(t, repository.Create(context.Background(), addon))
+	loaded, err := repository.Get(context.Background(), "review")
+	require.NoError(t, err)
+	require.Equal(t, addon.Name, loaded.Name)
+	require.NotZero(t, loaded.version)
+
+	loaded.DisplayName = "Updated"
+	require.NoError(t, repository.Update(context.Background(), loaded))
+	listed, err := repository.List(context.Background())
+	require.NoError(t, err)
+	require.Len(t, listed, 1)
+	require.Equal(t, "Updated", listed[0].DisplayName)
+	require.NoError(t, repository.Delete(context.Background(), listed[0]))
+	missing, err := repository.Get(context.Background(), "review")
+	require.NoError(t, err)
+	require.Nil(t, missing)
+}
+
+func TestDeploymentAddonSuppressesStaleManagedOrigin(t *testing.T) {
+	repository := &fakeSystemAddonRepository{addons: map[string]*SystemAddon{
+		"managed": {Name: "managed", DisplayName: "Managed", UIOrigin: "https://shared.example.net", Access: "authenticated", Enabled: true},
+	}}
+	catalog := NewCatalog(map[string]config.AddonConfig{
+		"deployment": {Enabled: true, DisplayName: "Deployment", UIOrigin: "https://shared.example.net", Access: "authenticated"},
+	}).WithSystemRepository(repository)
+	ctx, recorder := teamAddonContext(t, http.MethodGet, "/addon-catalog", nil, map[string]auth.TeamPermissions{})
+	require.NoError(t, catalog.List(ctx))
+	require.Contains(t, recorder.Body.String(), `"name":"deployment"`)
+	require.NotContains(t, recorder.Body.String(), `"name":"managed"`)
+}

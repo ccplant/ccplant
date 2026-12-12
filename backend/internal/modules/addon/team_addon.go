@@ -175,9 +175,15 @@ func decodeTeamAddon(record kvstore.Record) (*TeamAddon, error) {
 }
 
 type TeamAddonController struct {
-	repository      TeamAddonRepository
-	reservedOrigins map[string]struct{}
-	now             func() time.Time
+	repository       TeamAddonRepository
+	systemRepository SystemAddonRepository
+	reservedOrigins  map[string]struct{}
+	now              func() time.Time
+}
+
+func (c *TeamAddonController) WithSystemRepository(repository SystemAddonRepository) *TeamAddonController {
+	c.systemRepository = repository
+	return c
 }
 
 type teamAddonRequest struct {
@@ -250,6 +256,17 @@ func (c *TeamAddonController) Create(ctx echo.Context) error {
 	}
 	if _, reserved := c.reservedOrigins[addon.UIOrigin]; reserved {
 		return echo.NewHTTPError(http.StatusConflict, "ui_origin is already registered")
+	}
+	if c.systemRepository != nil {
+		registered, err := c.systemRepository.List(ctx.Request().Context())
+		if err != nil {
+			return echo.NewHTTPError(http.StatusInternalServerError, "failed to validate team addon").SetInternal(err)
+		}
+		for _, existing := range registered {
+			if existing.UIOrigin == addon.UIOrigin {
+				return echo.NewHTTPError(http.StatusConflict, "ui_origin is already registered")
+			}
+		}
 	}
 	if err := c.repository.Create(ctx.Request().Context(), addon); err != nil {
 		if errors.Is(err, kvstore.ErrConflict) {

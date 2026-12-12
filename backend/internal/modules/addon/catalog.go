@@ -12,8 +12,9 @@ import (
 // Catalog exposes only browser-safe addon metadata. Templates, credentials,
 // cluster service names, and deployment details never cross this boundary.
 type Catalog struct {
-	addons         map[string]config.AddonConfig
-	teamRepository TeamAddonRepository
+	addons           map[string]config.AddonConfig
+	systemRepository SystemAddonRepository
+	teamRepository   TeamAddonRepository
 }
 
 type CatalogEntry struct {
@@ -41,6 +42,11 @@ func (c *Catalog) WithTeamRepository(repository TeamAddonRepository) *Catalog {
 	return c
 }
 
+func (c *Catalog) WithSystemRepository(repository SystemAddonRepository) *Catalog {
+	c.systemRepository = repository
+	return c
+}
+
 func (c *Catalog) List(ctx echo.Context) error {
 	user := auth.GetUserFromContext(ctx)
 	entries := make([]CatalogEntry, 0, len(c.addons))
@@ -64,6 +70,34 @@ func (c *Catalog) List(ctx echo.Context) error {
 			Publisher: configured.Publisher, IconURL: configured.IconURL, UIOrigin: configured.UIOrigin,
 			EntryURL: "/addons/" + name, Access: access, Capabilities: capabilities, TagPolicy: configured.TagPolicy, Scope: "operator",
 		})
+	}
+	if c.systemRepository != nil {
+		registered, err := c.systemRepository.List(ctx.Request().Context())
+		if err != nil {
+			return echo.NewHTTPError(http.StatusInternalServerError, "failed to list system addons").SetInternal(err)
+		}
+		for _, addon := range registered {
+			// A deployment-configured registration remains authoritative if a
+			// stale managed record with the same name exists.
+			if _, configured := c.addons[addon.Name]; configured {
+				continue
+			}
+			if _, reserved := operatorOrigins[addon.UIOrigin]; reserved {
+				continue
+			}
+			operatorOrigins[addon.UIOrigin] = struct{}{}
+			if !addon.Enabled || (addon.Access == "admin" && (user == nil || !user.IsAdmin())) {
+				continue
+			}
+			capabilities := append([]string(nil), addon.Capabilities...)
+			sort.Strings(capabilities)
+			entries = append(entries, CatalogEntry{
+				Name: addon.Name, DisplayName: addon.DisplayName, Description: addon.Description,
+				Publisher: addon.Publisher, IconURL: addon.IconURL, UIOrigin: addon.UIOrigin,
+				EntryURL: "/addons/" + addon.Name, Access: addon.Access, Capabilities: capabilities,
+				TagPolicy: addon.TagPolicy, Scope: "operator", Manageable: user != nil && user.IsAdmin(),
+			})
+		}
 	}
 	if c.teamRepository != nil {
 		authz := auth.GetAuthorizationContext(ctx)
