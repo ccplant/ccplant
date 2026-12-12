@@ -10,7 +10,7 @@ test('addon broker exposes selection-safe team profiles and applies the selected
   page.on('pageerror', error => pageErrors.push(error.message))
 
   await page.context().addCookies([{ name: 'agentapi_token', value: 'addon-profile-e2e-fixture', url: frontendOrigin }])
-  await page.route('**/api/v1/addon-catalog', route => route.fulfill({
+  await page.route(/\/api\/v1\/addon-catalog(?:\?.*)?$/, route => route.fulfill({
     json: { addons: [{
       name: addonName,
       display_name: 'Profile review addon',
@@ -23,7 +23,7 @@ test('addon broker exposes selection-safe team profiles and applies the selected
       tag_policy: { visible_keys: ['repository'] },
     }] },
   }))
-  await page.route('**/api/v1/session-profiles*', route => {
+  await page.route(/\/api\/v1\/session-profiles(?:\?.*)?$/, route => {
     profileRequestURL = route.request().url()
     return route.fulfill({ json: { session_profiles: [
       {
@@ -34,7 +34,7 @@ test('addon broker exposes selection-safe team profiles and applies the selected
       { id: 'profile-other', name: 'Other team', scope: 'team', team_id: 'acme/other', created_at: '', updated_at: '' },
     ] } })
   })
-  await page.route('**/api/v1/webhooks', async route => {
+  await page.route(/\/api\/v1\/webhooks(?:\?.*)?$/, async route => {
     const input = route.request().postDataJSON() as Record<string, unknown>
     webhookRequests.push(input)
     await route.fulfill({ status: 201, json: { ...input, id: 'webhook-review', status: 'active', has_secret: true, created_at: '', updated_at: '' } })
