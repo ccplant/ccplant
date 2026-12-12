@@ -1,16 +1,20 @@
 import { expect, test } from '@playwright/test'
 
-test('deployed code review addon creates and cleans up a team webhook @code-review-addon-live', async ({ browser }, testInfo) => {
+test('deployed code review addon creates and cleans up a scoped webhook @code-review-addon-live', async ({ browser }, testInfo) => {
   test.setTimeout(120_000)
   const frontendURL = String(testInfo.project.use.baseURL)
   const frontendOrigin = new URL(frontendURL).origin
   const addonID = process.env.E2E_PARAM_ADDON_ID?.trim()
   const addonOrigin = process.env.E2E_PARAM_ADDON_ORIGIN?.trim()
+  const addonScope = process.env.E2E_PARAM_ADDON_SCOPE?.trim() || 'team'
   const teamID = process.env.E2E_PARAM_TEAM_ID?.trim()
   const profileID = process.env.E2E_PARAM_SESSION_PROFILE_ID?.trim()
   const authValue = process.env.E2E_AUTH_VALUE?.trim()
-  if (!addonID || !addonOrigin || !teamID || !profileID || !authValue) {
-    throw new Error('E2E_PARAM_ADDON_ID, E2E_PARAM_ADDON_ORIGIN, E2E_PARAM_TEAM_ID, E2E_PARAM_SESSION_PROFILE_ID, and E2E_AUTH_VALUE are required')
+  if (!addonID || !addonOrigin || !profileID || !authValue || !['operator', 'team'].includes(addonScope)) {
+    throw new Error('E2E_PARAM_ADDON_ID, E2E_PARAM_ADDON_ORIGIN, E2E_PARAM_SESSION_PROFILE_ID, E2E_PARAM_ADDON_SCOPE (operator or team), and E2E_AUTH_VALUE are required')
+  }
+  if (addonScope === 'team' && !teamID) {
+    throw new Error('E2E_PARAM_TEAM_ID is required for a team addon')
   }
 
   // A fresh context deliberately avoids the project-wide Authorization header.
@@ -68,14 +72,18 @@ test('deployed code review addon creates and cleans up a team webhook @code-revi
     expect(createdResponse.ok()).toBeTruthy()
     const requestPayload = createdResponse.request().postDataJSON()
     expect(requestPayload).toMatchObject({
-      scope: 'team',
-      team_id: teamID,
       labels: { repository: 'ccplant/addons' },
       github: {
         allowed_events: ['pull_request', 'issue_comment'],
         allowed_repositories: ['ccplant/addons'],
       },
     })
+    if (addonScope === 'team') {
+      expect(requestPayload).toMatchObject({ scope: 'team', team_id: teamID })
+    } else {
+      expect(requestPayload.scope).toBeUndefined()
+      expect(requestPayload.team_id).toBeUndefined()
+    }
     expect(requestPayload.triggers).toHaveLength(3)
     expect(requestPayload.triggers).toEqual(expect.arrayContaining([
       expect.objectContaining({
@@ -90,6 +98,7 @@ test('deployed code review addon creates and cleans up a team webhook @code-revi
     webhookID = created.id || ''
     expect(webhookID).not.toBe('')
     await expect(frame.locator('#status')).toContainText('Review webhook created')
+    await expect(frame.locator('#webhook-list')).toContainText('ccplant/addons code review')
     expect(addonRequests.length).toBeGreaterThan(0)
     expect(addonRequests).toEqual(addonRequests.map(() => ({ hasAuthorization: false, hasCookie: false })))
   } finally {
