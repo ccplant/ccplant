@@ -98,6 +98,7 @@ test('deployed code review addon creates and cleans up a scoped webhook @code-re
     webhookID = created.id || ''
     expect(webhookID).not.toBe('')
     await expect(frame.locator('#status')).toContainText('Review webhook created')
+    await expect(frame.locator('#webhook-list')).toContainText('ccplant/addons code review')
     expect(addonRequests.length).toBeGreaterThan(0)
     expect(addonRequests).toEqual(addonRequests.map(() => ({ hasAuthorization: false, hasCookie: false })))
   } finally {

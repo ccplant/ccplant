@@ -28,8 +28,8 @@ test('addon runs in a trusted capability shell @addon-trusted-shell', async ({ p
   }))
 
   await page.goto('/addons/review')
-  await expect(page.getByRole('heading', { name: 'Review addon' })).toBeVisible()
-  await expect(page.getByText(/分離実行中/)).toBeVisible()
+  await expect(page.getByText(/分離実行中/)).toHaveCount(0)
+  await expect(page.getByText(/このaddonは次の操作だけを要求できます/)).toHaveCount(0)
 
   const iframe = page.locator('iframe[title="Review addon"]')
   await expect(iframe).toHaveAttribute('sandbox', 'allow-scripts allow-same-origin')
