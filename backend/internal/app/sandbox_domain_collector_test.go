@@ -3,6 +3,9 @@ package app
 import (
 	"context"
 	"errors"
+	"io"
+	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -105,4 +108,37 @@ func TestSandboxDomainCollectorPreservesListErrors(t *testing.T) {
 	newSandboxDomainCollector(manager, reader, repo, time.Minute).collect(context.Background())
 	require.Empty(t, reader.calls)
 	require.Empty(t, repo.merges)
+}
+
+type routedCollectorRoutes struct{ routes []*portrepos.SessionRoute }
+
+func (r *routedCollectorRoutes) Save(context.Context, *portrepos.SessionRoute) error { return nil }
+func (r *routedCollectorRoutes) Get(context.Context, string) (*portrepos.SessionRoute, error) {
+	return nil, nil
+}
+func (r *routedCollectorRoutes) List(context.Context, string) ([]*portrepos.SessionRoute, error) {
+	return r.routes, nil
+}
+func (r *routedCollectorRoutes) Delete(context.Context, string) error { return nil }
+
+type routedCollectorTunnel struct{ calls []string }
+
+func (*routedCollectorTunnel) IsConnected(context.Context, string) bool { return true }
+func (t *routedCollectorTunnel) Do(_ context.Context, managerID, sessionID, remoteID string, req *http.Request) (*http.Response, error) {
+	t.calls = append(t.calls, strings.Join([]string{managerID, sessionID, remoteID, req.URL.Path}, ":"))
+	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"allowed":[],"denied":["audit.example"]}`))}, nil
+}
+
+func TestRoutedSandboxDomainCollectorUsesDurableRoutePolicy(t *testing.T) {
+	routes := &routedCollectorRoutes{routes: []*portrepos.SessionRoute{
+		{SessionID: "public", RemoteSessionID: "runtime", ManagerID: "manager", Sandbox: &portrepos.SessionSandboxRuntime{Enabled: true, CountMode: true, PolicyID: "policy"}},
+		{SessionID: "unknown-policy", RemoteSessionID: "runtime-2", ManagerID: "manager"},
+	}}
+	tunnel := &routedCollectorTunnel{}
+	repo := &collectorDomainRepository{merges: make(map[string]*portrepos.SandboxDomainData)}
+
+	newRoutedSandboxDomainCollector(routes, tunnel, repo, time.Minute).collect(context.Background())
+
+	require.Equal(t, []string{"manager:public:runtime:/api/v1/sessions/runtime/sandbox-domains"}, tunnel.calls)
+	require.Equal(t, []string{"audit.example"}, repo.merges["policy"].Denied)
 }

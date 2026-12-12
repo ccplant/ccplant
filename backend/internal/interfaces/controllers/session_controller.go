@@ -1562,6 +1562,9 @@ func (c *SessionController) searchSessions(ctx echo.Context) error {
 					"description": description,
 				},
 			}
+			if route.Sandbox != nil && route.Sandbox.PolicyID != "" {
+				sessionData["sandbox_policy_id"] = route.Sandbox.PolicyID
+			}
 			// External session managers keep the run request on their side, so the
 			// candidates are recovered from the session profile referenced by the route.
 			if modelOptions := c.sessionModelOptionsFromTags(buildCtx, tags, modelOptionsCache); len(modelOptions) > 0 {
@@ -3245,7 +3248,7 @@ func (c *SessionController) GetSessionSandboxDomains(ctx echo.Context) error {
 
 	session := c.getSessionManager().GetSession(sessionID)
 	if session == nil {
-		return echo.NewHTTPError(http.StatusNotFound, "Session not found")
+		return c.getRoutedSessionSandboxDomains(ctx, sessionID)
 	}
 
 	authzCtx := auth.GetAuthorizationContext(ctx)
@@ -3267,6 +3270,51 @@ func (c *SessionController) GetSessionSandboxDomains(ctx echo.Context) error {
 		if sandbox, known := provider.SandboxRuntime(); known {
 			response.Sandbox = &sandbox
 		}
+	}
+	return ctx.JSON(http.StatusOK, response)
+}
+
+func (c *SessionController) getRoutedSessionSandboxDomains(ctx echo.Context, sessionID string) error {
+	if c.sessionRouteRepo == nil {
+		return echo.NewHTTPError(http.StatusNotFound, "Session not found")
+	}
+	route, err := c.sessionRouteRepo.Get(ctx.Request().Context(), sessionID)
+	if err != nil {
+		return echo.NewHTTPError(http.StatusServiceUnavailable, "Session route not available").SetInternal(err)
+	}
+	if route == nil || route.ManagerID == "" || route.RemoteSessionID == "" {
+		return echo.NewHTTPError(http.StatusNotFound, "Session not found")
+	}
+	authzCtx := auth.GetAuthorizationContext(ctx)
+	if authzCtx == nil || !authzCtx.CanAccessResource(route.UserID, route.Scope, route.TeamID) {
+		return echo.NewHTTPError(http.StatusForbidden, "You don't have permission to access this session")
+	}
+	if c.esmControlTunnel == nil || !c.esmControlTunnel.IsConnected(ctx.Request().Context(), route.ManagerID) {
+		return echo.NewHTTPError(http.StatusServiceUnavailable, "Network filter not available")
+	}
+	targetURL := "http://esm.local/api/v1/sessions/" + url.PathEscape(route.RemoteSessionID) + "/sandbox-domains"
+	req, err := http.NewRequestWithContext(ctx.Request().Context(), http.MethodGet, targetURL, nil)
+	if err != nil {
+		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to build sandbox domain request").SetInternal(err)
+	}
+	resp, err := c.esmControlTunnel.Do(ctx.Request().Context(), route.ManagerID, route.SessionID, route.RemoteSessionID, req)
+	if err != nil {
+		return echo.NewHTTPError(http.StatusServiceUnavailable, "Network filter not available").SetInternal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return echo.NewHTTPError(http.StatusServiceUnavailable, "Network filter not available")
+	}
+	var domains repositories.SandboxDomains
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&domains); err != nil {
+		return echo.NewHTTPError(http.StatusServiceUnavailable, "Network filter not available").SetInternal(err)
+	}
+	response := SandboxDomainsResponse{Allowed: domains.Allowed, Denied: domains.Denied, Sandbox: route.Sandbox}
+	if response.Allowed == nil {
+		response.Allowed = []string{}
+	}
+	if response.Denied == nil {
+		response.Denied = []string{}
 	}
 	return ctx.JSON(http.StatusOK, response)
 }

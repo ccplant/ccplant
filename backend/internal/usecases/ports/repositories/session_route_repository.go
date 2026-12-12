@@ -44,6 +44,10 @@ type SessionRoute struct {
 	// replica can enforce settings-secret reads without trusting caller input.
 	SettingsName        string
 	AuthorizedSecretIDs []string
+	// Sandbox is the immutable runtime sandbox configuration resolved before
+	// allocation. Keeping it on the public route lets API replicas authorize and
+	// describe execution-plane observations without re-reading a mutable profile.
+	Sandbox *SessionSandboxRuntime
 }
 
 type SessionRouteRevision struct {

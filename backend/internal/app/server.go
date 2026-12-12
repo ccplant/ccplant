@@ -762,18 +762,37 @@ func NewServer(cfg *config.Config, verbose bool) *Server {
 	// Start cleanup goroutine for defunct processes
 	go s.cleanupDefunctProcesses()
 
-	// Start domain collection for any execution plane that exposes the reader
-	// capability, including the isolated production Session Manager client.
-	if reader, ok := s.sessionManager.(portrepos.SessionSandboxDomainReader); ok && s.sandboxDomainRepo != nil {
-		collector := newSandboxDomainCollector(s.sessionManager, reader, s.sandboxDomainRepo, 60*time.Second)
+	// Start application-owned collectors for both the isolated manager and
+	// externally routed managers. They share one cancellation boundary so API
+	// shutdown waits for every datastore writer.
+	if s.sandboxDomainRepo != nil {
 		collectorCtx, cancel := context.WithCancel(context.Background())
-		s.sandboxDomainCancel = cancel
-		s.sandboxDomainWorkers.Add(1)
-		go func() {
-			defer s.sandboxDomainWorkers.Done()
-			collector.start(collectorCtx)
-		}()
-		log.Printf("[SERVER] Sandbox domain collector started (interval: 60s)")
+		started := false
+		if reader, ok := s.sessionManager.(portrepos.SessionSandboxDomainReader); ok {
+			collector := newSandboxDomainCollector(s.sessionManager, reader, s.sandboxDomainRepo, 60*time.Second)
+			s.sandboxDomainWorkers.Add(1)
+			go func() {
+				defer s.sandboxDomainWorkers.Done()
+				collector.start(collectorCtx)
+			}()
+			started = true
+			log.Printf("[SERVER] Sandbox domain collector started (interval: 60s)")
+		}
+		if s.sessionRouteRepo != nil && s.esmControlTunnel != nil {
+			collector := newRoutedSandboxDomainCollector(s.sessionRouteRepo, s.esmControlTunnel, s.sandboxDomainRepo, 60*time.Second)
+			s.sandboxDomainWorkers.Add(1)
+			go func() {
+				defer s.sandboxDomainWorkers.Done()
+				collector.start(collectorCtx)
+			}()
+			started = true
+			log.Printf("[SERVER] Routed sandbox domain collector started (interval: 60s)")
+		}
+		if started {
+			s.sandboxDomainCancel = cancel
+		} else {
+			cancel()
+		}
 	}
 
 	// Start cleanup goroutine for expired shares
@@ -1713,6 +1732,7 @@ func (s *Server) createPoolSession(ctx context.Context, route sessionrunnercore.
 		TeamID: startReq.TeamID, Pool: pool, Tags: routeTags, StartedAt: startedAt, InitialMessage: initialMessage,
 		Status: "creating", StatusUpdatedAt: startedAt,
 		SettingsName: sessionSettingsName(runReq), AuthorizedSecretIDs: append([]string(nil), runReq.ProfileSecretIDs...),
+		Sandbox: sessionRouteSandbox(settings.Sandbox),
 	}); err != nil {
 		rollbackErr := s.sessionRunnerStore.DeletePendingAllocation(context.WithoutCancel(ctx), sessionID, allocation.Generation)
 		if rollbackErr != nil && !errors.Is(rollbackErr, sessionrunnercore.ErrNotFound) {
@@ -1726,6 +1746,15 @@ func (s *Server) createPoolSession(ctx context.Context, route sessionrunnercore.
 		}
 	}
 	return entities.NewProxySessionWithStatus(sessionID, userID, startReq.Scope, startReq.TeamID, startReq.Tags, startedAt, "creating"), nil
+}
+
+func sessionRouteSandbox(sandbox *sessionsettings.SandboxConfig) *portrepos.SessionSandboxRuntime {
+	if sandbox == nil {
+		return nil
+	}
+	return &portrepos.SessionSandboxRuntime{
+		Enabled: sandbox.Enabled, CountMode: sandbox.CountMode, PolicyID: sandbox.PolicyID,
+	}
 }
 
 func sessionSettingsName(req *entities.RunServerRequest) string {

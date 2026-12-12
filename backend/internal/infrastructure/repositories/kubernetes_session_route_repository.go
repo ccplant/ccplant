@@ -31,27 +31,28 @@ const (
 )
 
 type routeJSON struct {
-	SessionID           string                      `json:"session_id"`
-	RemoteSessionID     string                      `json:"remote_session_id"`
-	ManagerID           string                      `json:"manager_id,omitempty"`
-	HMACSecret          string                      `json:"hmac_secret"`
-	Transport           string                      `json:"transport,omitempty"`
-	RuntimeTokenHash    string                      `json:"runtime_token_hash,omitempty"`
-	Generation          int64                       `json:"generation,omitempty"`
-	UserID              string                      `json:"user_id,omitempty"`
-	Scope               string                      `json:"scope,omitempty"`
-	TeamID              string                      `json:"team_id,omitempty"`
-	Pool                string                      `json:"pool,omitempty"`
-	Tags                map[string]string           `json:"tags,omitempty"`
-	StartedAt           time.Time                   `json:"started_at,omitempty"`
-	InitialMessage      string                      `json:"initial_message,omitempty"`
-	Annotations         entities.SessionAnnotations `json:"annotations,omitempty"`
-	Status              string                      `json:"status,omitempty"`
-	StatusUpdatedAt     time.Time                   `json:"status_updated_at,omitempty"`
-	DeletionRequestID   string                      `json:"deletion_request_id,omitempty"`
-	ContextTemplateID   string                      `json:"context_template_id,omitempty"`
-	SettingsName        string                      `json:"settings_name,omitempty"`
-	AuthorizedSecretIDs []string                    `json:"authorized_secret_ids,omitempty"`
+	SessionID           string                           `json:"session_id"`
+	RemoteSessionID     string                           `json:"remote_session_id"`
+	ManagerID           string                           `json:"manager_id,omitempty"`
+	HMACSecret          string                           `json:"hmac_secret"`
+	Transport           string                           `json:"transport,omitempty"`
+	RuntimeTokenHash    string                           `json:"runtime_token_hash,omitempty"`
+	Generation          int64                            `json:"generation,omitempty"`
+	UserID              string                           `json:"user_id,omitempty"`
+	Scope               string                           `json:"scope,omitempty"`
+	TeamID              string                           `json:"team_id,omitempty"`
+	Pool                string                           `json:"pool,omitempty"`
+	Tags                map[string]string                `json:"tags,omitempty"`
+	StartedAt           time.Time                        `json:"started_at,omitempty"`
+	InitialMessage      string                           `json:"initial_message,omitempty"`
+	Annotations         entities.SessionAnnotations      `json:"annotations,omitempty"`
+	Status              string                           `json:"status,omitempty"`
+	StatusUpdatedAt     time.Time                        `json:"status_updated_at,omitempty"`
+	DeletionRequestID   string                           `json:"deletion_request_id,omitempty"`
+	ContextTemplateID   string                           `json:"context_template_id,omitempty"`
+	SettingsName        string                           `json:"settings_name,omitempty"`
+	AuthorizedSecretIDs []string                         `json:"authorized_secret_ids,omitempty"`
+	Sandbox             *portrepos.SessionSandboxRuntime `json:"sandbox,omitempty"`
 }
 
 // KubernetesSessionRouteRepository implements SessionRouteRepository using Kubernetes Secrets
@@ -108,6 +109,7 @@ func (r *KubernetesSessionRouteRepository) Save(ctx context.Context, route *port
 		ContextTemplateID:   route.ContextTemplateID,
 		SettingsName:        route.SettingsName,
 		AuthorizedSecretIDs: route.AuthorizedSecretIDs,
+		Sandbox:             route.Sandbox,
 	})
 	if err != nil {
 		return fmt.Errorf("failed to marshal route: %w", err)
@@ -250,6 +252,7 @@ func (r *KubernetesSessionRouteRepository) GetFresh(ctx context.Context, session
 		ContextTemplateID:   rj.ContextTemplateID,
 		SettingsName:        rj.SettingsName,
 		AuthorizedSecretIDs: rj.AuthorizedSecretIDs,
+		Sandbox:             rj.Sandbox,
 	}
 	return route, nil
 }
@@ -297,6 +300,10 @@ func cloneSessionRoute(route *portrepos.SessionRoute) *portrepos.SessionRoute {
 	}
 	clone.Tags = maps.Clone(route.Tags)
 	clone.AuthorizedSecretIDs = append([]string(nil), route.AuthorizedSecretIDs...)
+	if route.Sandbox != nil {
+		sandbox := *route.Sandbox
+		clone.Sandbox = &sandbox
+	}
 	return &clone
 }
 
@@ -431,6 +438,7 @@ func decodeSessionRoutes(secrets []corev1.Secret) []*portrepos.SessionRoute {
 			ContextTemplateID:   rj.ContextTemplateID,
 			SettingsName:        rj.SettingsName,
 			AuthorizedSecretIDs: rj.AuthorizedSecretIDs,
+			Sandbox:             rj.Sandbox,
 		})
 	}
 	return cloneSessionRoutes(routes)

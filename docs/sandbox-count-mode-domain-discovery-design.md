@@ -17,6 +17,9 @@ The current composition leaves that path incomplete:
 - the collector skips sessions without `sandbox.policy_id`, which is exactly
   how the profile editor represents the implicit "no policy (count mode)"
   choice;
+- sessions allocated to an External Session Manager exist in the public API as
+  durable routes, not in the API's configured Session Manager inventory, so a
+  public session ID must be resolved to its remote runtime ID before reading;
 - `SandboxDomainsButton` can read a live session directly but is not mounted in
   any page;
 - the response does not say whether count mode is active, so the UI calls the
@@ -160,18 +163,22 @@ that only decode `allowed` and `denied` remain compatible. The endpoint obtains
 domain data from `SessionSandboxDomainReader` and metadata from the selected
 session; it does not trust client-supplied sandbox parameters.
 
-The existing resource authorization remains unchanged. The private Session
-Manager endpoint remains protected by its manager token and is not exposed to
-the browser.
+For an externally routed session, the API authorizes the durable public route,
+then sends the read over the existing outbound control tunnel using the remote
+runtime ID. The immutable sandbox summary is persisted on the route when the
+provision settings are resolved; the API never re-reads a mutable profile to
+describe a running session. The private Session Manager endpoint remains
+protected by the manager control channel and is not exposed to the browser.
 
 ## 6. Collector placement and abstraction
 
-Run the collector in the public API process whenever all of these capabilities
-are present:
+Run collectors in the public API process for both inventories:
 
-1. `SessionManager` for listing sessions;
-2. `SessionSandboxDomainReader` for reading execution-plane domain state;
-3. the datastore-backed sandbox-domain persistence repository.
+1. the configured `SessionManager` plus `SessionSandboxDomainReader` for local
+   or isolated-manager sessions;
+2. `SessionRouteRepository` plus the outbound manager control tunnel for
+   externally allocated sessions;
+3. the shared datastore-backed sandbox-domain persistence repository.
 
 Do not type-assert the manager to `*KubernetesSessionManager`. Both
 `KubernetesSessionManager` and `sessionmanagerapi.Client` already satisfy the
@@ -200,6 +207,12 @@ public API
               -> NFA /domains
   -> sandbox domain repository
 ```
+
+The routed collector performs the corresponding path through
+`SessionRoute.RemoteSessionID`. It ignores legacy routes without immutable
+sandbox metadata and sessions without a policy ID; those sessions remain
+available through the live endpoint but have no durable policy aggregation
+owner. Both collectors use bounded reads and merge into the same policy record.
 
 The public API owns policy resources and their domain discovery records, so it
 also owns the reconciliation loop and datastore repository. The Session

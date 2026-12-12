@@ -52,6 +52,19 @@ type directRuntimeTunnel struct {
 	path      string
 }
 
+type sandboxDomainTunnel struct {
+	managerID, sessionID, remoteID, path string
+}
+
+func (t *sandboxDomainTunnel) IsConnected(_ context.Context, managerID string) bool {
+	return managerID == "manager-a"
+}
+
+func (t *sandboxDomainTunnel) Do(_ context.Context, managerID, sessionID, remoteID string, req *http.Request) (*http.Response, error) {
+	t.managerID, t.sessionID, t.remoteID, t.path = managerID, sessionID, remoteID, req.URL.Path
+	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"allowed":["ok.example"],"denied":["audit.example"]}`))}, nil
+}
+
 type lifecycleTunnel struct {
 	path     string
 	paths    []string
@@ -523,6 +536,33 @@ func routeContext(e *echo.Echo, method, path, sessionID string) (echo.Context, *
 		PersonalScope: auth.PersonalScopeAuth{UserID: "user-1", CanRead: true},
 	})
 	return ctx, rec
+}
+
+func TestGetSessionSandboxDomainsRoutesToExternalRuntime(t *testing.T) {
+	manager := &fakeSessionManager{sessions: map[string]*fakeSession{}}
+	tunnel := &sandboxDomainTunnel{}
+	sandbox := &repositories.SessionSandboxRuntime{Enabled: true, CountMode: true, PolicyID: "policy-a"}
+	controller := controllers.NewSessionController(
+		&routeSessionManagerProvider{manager: manager}, nil,
+		controllers.WithSessionRouteRepository(&fakeACPRouteRepo{route: &repositories.SessionRoute{
+			SessionID: "public-id", RemoteSessionID: "remote-id", ManagerID: "manager-a",
+			UserID: "user-1", Scope: string(entities.ScopeUser), Sandbox: sandbox,
+		}}),
+		controllers.WithESMControlTunnel(tunnel),
+	)
+	ctx, recorder := routeContext(echo.New(), http.MethodGet, "/sessions/public-id/sandbox-domains", "public-id")
+
+	require.NoError(t, controller.GetSessionSandboxDomains(ctx))
+	require.Equal(t, http.StatusOK, recorder.Code)
+	require.Equal(t, "manager-a", tunnel.managerID)
+	require.Equal(t, "public-id", tunnel.sessionID)
+	require.Equal(t, "remote-id", tunnel.remoteID)
+	require.Equal(t, "/api/v1/sessions/remote-id/sandbox-domains", tunnel.path)
+	var response controllers.SandboxDomainsResponse
+	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &response))
+	require.Equal(t, []string{"ok.example"}, response.Allowed)
+	require.Equal(t, []string{"audit.example"}, response.Denied)
+	require.Equal(t, sandbox, response.Sandbox)
 }
 
 func TestSearchSessionsIsolatesRequestedTeamAcrossLocalAndRoutedSessions(t *testing.T) {
