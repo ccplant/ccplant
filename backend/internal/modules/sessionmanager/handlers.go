@@ -109,6 +109,7 @@ func (h *Handlers) RegisterRoutes(e *echo.Echo) error {
 	g.POST("/:sessionId/restart/validate", h.ValidateRestart)
 	g.POST("/:sessionId/stop", h.StopSessionAgent)
 	g.POST("/:sessionId/pause", h.PauseSession)
+	g.GET("/:sessionId/sandbox-domains", h.GetSandboxDomains)
 	g.DELETE("/:sessionId", h.DeleteSession)
 
 	// Codex device auth workloads are manager-level operations addressed by the
@@ -141,6 +142,22 @@ func (h *Handlers) RegisterRoutes(e *echo.Echo) error {
 
 	log.Printf("[SESSION_MANAGER] Registered routes under /api/v1/sessions")
 	return nil
+}
+
+// GetSandboxDomains exposes network-filter observations over the
+// HMAC-authenticated manager control surface. The parent API authorizes the
+// durable public session route before issuing this execution-plane read.
+func (h *Handlers) GetSandboxDomains(c echo.Context) error {
+	reader, ok := h.sessionManager.(repositories.SessionSandboxDomainReader)
+	if !ok {
+		return echo.NewHTTPError(http.StatusNotImplemented, "sandbox domains are not supported")
+	}
+	domains, err := reader.GetSessionSandboxDomains(c.Request().Context(), c.Param("sessionId"))
+	if err != nil {
+		log.Printf("[SESSION_MANAGER] Sandbox domain read failed for %s: %v", c.Param("sessionId"), err)
+		return echo.NewHTTPError(http.StatusServiceUnavailable, "sandbox domains are unavailable")
+	}
+	return c.JSON(http.StatusOK, domains)
 }
 
 func (h *Handlers) CreateContextSnapshot(c echo.Context) error {
