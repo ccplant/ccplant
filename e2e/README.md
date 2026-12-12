@@ -2,7 +2,7 @@
 
 実backendを検証するGo APIシナリオと、実frontendを検証するPlaywrightシナリオを、共通のAPI・worker・操作画面で実行します。
 
-Addon は `api.integration.addon-security-boundary` でcatalog認証とresource labelの分離を、`api.integration.team-addon-security-boundary` でチーム登録のHTTPS・所有権・catalog・tag policy境界を、`frontend.integration.addon-trusted-shell` でiframe sandbox、capability brokerの往復、team scope固定、固定タグ強制、非許可タグ拒否を検証します。`frontend.integration.addon-session-profile-selection` はprofile一覧を選択用fieldだけへ削減し、configやsecretをaddonへ渡さず、選択したprofile IDだけをWebhookへ反映することを検証します。`frontend.integration.code-review-addon-live` は実際に外部配備したCode Review addonをiframeで読み込み、ccplant認証を外部originへ送らず、team profileからskill限定Webhookを作成して自身で削除します。`frontend.integration.team-addon-management` はチーム登録画面の最小権限とtag policy payloadを、`frontend.integration.addon-resource-dropdown` はリソースドロップダウン内のaddonグループ表示を検証します。
+Addon は `api.integration.addon-security-boundary` でcatalog認証とresource labelの分離を、`api.integration.team-addon-security-boundary` でチーム登録のHTTPS・所有権・catalog・tag policy境界を、`api.integration.system-addon-management` でAdmin管理のsystem-wide登録・即時catalog反映・更新・削除を、`frontend.integration.addon-trusted-shell` でiframe sandbox、capability brokerの往復、team scope固定、固定タグ強制、非許可タグ拒否を検証します。`frontend.integration.addon-session-profile-selection` はprofile一覧を選択用fieldだけへ削減し、configやsecretをaddonへ渡さず、選択したprofile IDだけをWebhookへ反映することを検証します。`frontend.integration.code-review-addon-live` は実際に外部配備したCode Review addonをiframeで読み込み、ccplant認証を外部originへ送らず、team profileからskill限定Webhookを作成して自身で削除します。`frontend.integration.team-addon-management` はチーム登録画面の最小権限とtag policy payloadを、`frontend.integration.system-addon-management` はAdmin画面でsystem-wide addonの登録・更新・削除と公開範囲を、`frontend.integration.addon-resource-dropdown` はリソースドロップダウン内のaddonグループ表示を検証します。
 
 ## ローカル起動
 

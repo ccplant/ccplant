@@ -18,7 +18,7 @@ Use a different registrable domain from ccplant where possible. Do not host two 
 
 ## Register an addon
 
-Registration is operator-controlled configuration, not a user-facing install operation.
+Registration is operator-controlled configuration, not a general user-facing install operation. A system administrator can register a system-wide addon from `/admin/addons`; the registration is persisted in the application KV store and becomes visible in the catalog immediately. The Admin form supports the browser-safe identity, exact HTTPS origin, access mode, capabilities, tag policy, enabled state, and an optional same-origin icon path. It does not accept credentials or deployment artifacts.
 
 ```yaml
 addons:
@@ -52,7 +52,7 @@ addons:
 
 Enabled origins must use HTTPS, including development deployments. `icon_url` is a same-origin ccplant asset path. Unsupported or duplicate capabilities make configuration loading fail.
 
-For the Helm chart, place the same map under `backend.config.addons`. A direct server deployment can use the config-file form above or set `AGENTAPI_ADDONS` to the equivalent JSON object. Changing the allowlist restarts the API deployment; `enabled: false` is the kill switch.
+For immutable GitOps registration, place the same map under `backend.config.addons` in the Helm chart. A direct server deployment can use the config-file form above or set `AGENTAPI_ADDONS` to the equivalent JSON object. Changing that allowlist restarts the API deployment; those entries remain deployment-owned and cannot be edited from Admin. Admin-managed and deployment-owned registrations share the same name/origin collision boundary, and `enabled: false` is the kill switch.
 
 ### Team-owned registration
 

@@ -79,7 +79,7 @@ import { AdminSessionRunner, ClusterSessionManager, LogicalSessionPool, SessionP
 import { GitHubConnection, GitHubConnectionInput, GitHubIdentitiesResponse } from '../types/github-connection';
 import { GoogleConnection, GoogleConnectionInput, GoogleIdentitiesResponse } from '../types/google-connection';
 import { handleAuthenticationRequired, isAuthenticationRequiredError } from './auth-error-handler';
-import { AddonCatalogResponse, AddonCapability, AddonTagPolicy, TeamAddon } from '../types/addon';
+import { AddonCatalogResponse, AddonCapability, AddonTagPolicy, SystemAddon, TeamAddon } from '../types/addon';
 
 // React trees can mount multiple consumers of the same read endpoint at once
 // (for example the conversation list and its tag sidebar). Share only the
@@ -1337,6 +1337,22 @@ export class AgentAPIProxyClient {
 
   async deleteTeamAddon(id: string): Promise<void> {
     await this.makeRequest(`/team-addons/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  }
+
+  async listSystemAddons(): Promise<{ addons: SystemAddon[] }> {
+    return this.makeRequest('/admin/system-addons');
+  }
+
+  async createSystemAddon(input: Omit<SystemAddon, 'created_by' | 'created_at' | 'updated_at'>): Promise<SystemAddon> {
+    return this.makeRequest('/admin/system-addons', { method: 'POST', body: JSON.stringify(input) });
+  }
+
+  async updateSystemAddon(name: string, input: Omit<SystemAddon, 'created_by' | 'created_at' | 'updated_at'>): Promise<SystemAddon> {
+    return this.makeRequest(`/admin/system-addons/${encodeURIComponent(name)}`, { method: 'PUT', body: JSON.stringify(input) });
+  }
+
+  async deleteSystemAddon(name: string): Promise<void> {
+    await this.makeRequest(`/admin/system-addons/${encodeURIComponent(name)}`, { method: 'DELETE' });
   }
 
   async getWorkspace(workspaceId: string): Promise<Workspace> {

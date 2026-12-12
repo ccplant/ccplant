@@ -183,6 +183,7 @@ export interface AdminNavExtra {
 }
 
 export const adminNavExtras: AdminNavExtra[] = [
+  { href: '/admin/addons', title: 'Addons', group: '連携', icon: Boxes },
   { href: '/admin/github-connections', title: 'GitHub Connections', group: '連携', icon: Github },
   { href: '/admin/google-connections', title: 'Google Connections', group: '連携', icon: Globe },
   { href: '/admin/runners', title: 'Runners', group: '実行基盤', icon: ServerCog },
