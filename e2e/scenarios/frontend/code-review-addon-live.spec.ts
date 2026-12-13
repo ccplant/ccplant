@@ -43,15 +43,27 @@ test('deployed code review addon creates and cleans up a scoped webhook @code-re
 
     await page.goto(`/addons/${encodeURIComponent(addonID)}`)
     const frame = page.frameLocator('iframe[title="Code review"]')
-    const profile = frame.locator('#profile')
-    await expect(profile.locator(`option[value="${profileID}"]`)).toHaveText(/default/)
-    await profile.selectOption(profileID)
+    await expect(frame.getByRole('heading', { name: 'コードレビュー', exact: true })).toBeVisible()
+    await expect(frame.getByRole('heading', { name: 'レビュー設定' })).toBeVisible()
+    await frame.getByRole('button', { name: '新規作成' }).click()
+    await expect(frame.getByRole('heading', { name: 'レビュー設定を新規作成' })).toBeVisible()
     await frame.locator('input[name="repository"]').fill('ccplant/addons')
+    await frame.locator('#guide-next').click()
+
+    await expect(frame.getByRole('heading', { name: 'レビューを始めるタイミング' })).toBeVisible()
     await frame.locator('input[name="trigger"][value="labeled"]').check({ force: true })
     await frame.locator('input[name="label"]').fill('code-review')
     await frame.locator('input[name="trigger"][value="commented"]').check({ force: true })
     await frame.locator('input[name="authorOnly"]').check({ force: true })
+    await frame.locator('#guide-next').click()
+
+    await expect(frame.getByRole('heading', { name: 'レビューで実行する内容' })).toBeVisible()
+    const profile = frame.locator('#profile')
+    await expect(profile.locator(`option[value="${profileID}"]`)).toHaveText(/デフォルト/)
+    await profile.selectOption(profileID)
     await frame.locator('textarea[name="commands"]').fill('/review-pr')
+    await frame.locator('#guide-next').click()
+    await expect(frame.getByRole('heading', { name: '設定内容を確認' })).toBeVisible()
     const invalidFields = await frame.locator('#review-form').evaluate((form: HTMLFormElement) =>
       Array.from(form.elements)
         .filter((field): field is HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement => 'checkValidity' in field && !field.checkValidity())
@@ -97,7 +109,7 @@ test('deployed code review addon creates and cleans up a scoped webhook @code-re
     const created = await createdResponse.json() as { id?: string }
     webhookID = created.id || ''
     expect(webhookID).not.toBe('')
-    await expect(frame.locator('#status')).toContainText('Review webhook created')
+    await expect(frame.locator('#status')).toContainText('レビュー設定を作成しました')
     await expect(frame.locator('#webhook-list')).toContainText('ccplant/addons code review')
     expect(addonRequests.length).toBeGreaterThan(0)
     expect(addonRequests).toEqual(addonRequests.map(() => ({ hasAuthorization: false, hasCookie: false })))
