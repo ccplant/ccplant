@@ -16,7 +16,7 @@ import (
 
 // ProtocolVersion is the ACP version this client targets.
 // Per spec: uint16, only bumped for breaking changes.
-const ProtocolVersion = 0
+const ProtocolVersion = 1
 
 // PermissionRequest is an inbound permission request from the agent.
 type PermissionRequest struct {
