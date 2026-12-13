@@ -220,7 +220,7 @@ export default function NavigationTabs({ className = '' }: NavigationTabsProps) 
                 aria-label="addons"
                 className="border-t border-gray-200 px-4 pb-1 pt-2 text-xs text-gray-400 dark:border-gray-600 dark:text-gray-500"
               >
-                --- addons ---
+                addons
               </div>
               {addonTabs.map((tab) => {
                 const active = isActive(tab.href)

@@ -39,7 +39,7 @@ describe('NavigationTabs addon group', () => {
     fireEvent.click(screen.getByRole('button', { name: /Sessions/ }))
 
     const separator = screen.getByRole('separator', { name: 'addons' })
-    expect(separator).toHaveTextContent('--- addons ---')
+    expect(separator).toHaveTextContent(/^addons$/)
     const menu = separator.parentElement as HTMLElement
     const links = within(menu).getAllByRole('link')
     expect(links.slice(-3).map((link) => link.textContent)).toEqual(['xxx', 'yyy', 'zzz'])
