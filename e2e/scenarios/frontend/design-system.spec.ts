@@ -39,7 +39,8 @@ test('resource primitives and addon appearance share semantic tokens @design-sys
   await expect(list.locator('.cc-tag')).toHaveText('schedules.read')
 
   await page.context().addCookies([authCookie])
-  await page.goto(addon.entry_url)
+  await list.getByRole('link', { name: '開く' }).click()
+  await page.waitForURL(`**${addon.entry_url}`)
   const appearance = page.frameLocator(`iframe[title="${addon.display_name}"]`).locator('#appearance')
   await expect(appearance).toHaveText(/^1:light:accent$/)
 })
