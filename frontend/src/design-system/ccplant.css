@@ -1,0 +1,170 @@
+/*
+ * ccplant design system v1
+ *
+ * This file is intentionally framework-free. Core screens import it directly;
+ * independently deployed addons may vendor the same file and override the
+ * --cc-* custom properties from the trusted shell's appearance payload.
+ */
+:root {
+  color-scheme: light;
+  --cc-color-canvas: #f7f9f9;
+  --cc-color-surface: #ffffff;
+  --cc-color-surface-subtle: #f0f4f4;
+  --cc-color-text: #102a2d;
+  --cc-color-text-muted: #607174;
+  --cc-color-border: #d7e0e1;
+  --cc-color-border-strong: #aebdc0;
+  --cc-color-accent: var(--main-color-dark, #176b73);
+  --cc-color-accent-hover: var(--main-color, #23828b);
+  --cc-color-accent-soft: var(--main-color-bg, #e6f3f4);
+  --cc-color-on-accent: #ffffff;
+  --cc-color-info: #2563eb;
+  --cc-color-success: #15803d;
+  --cc-color-warning: #a16207;
+  --cc-color-danger: #b91c1c;
+  --cc-radius-control: 0.375rem;
+  --cc-radius-surface: 0.5rem;
+  --cc-shadow-float: 0 16px 40px rgb(16 42 45 / 0.14);
+  --cc-focus-ring: 0 0 0 3px var(--main-color-ring, rgb(35 130 139 / 0.35));
+  --cc-space-page: clamp(1rem, 3vw, 2rem);
+  --cc-content-width: 72rem;
+}
+
+.dark {
+  color-scheme: dark;
+  --cc-color-canvas: #081719;
+  --cc-color-surface: #102326;
+  --cc-color-surface-subtle: #172d30;
+  --cc-color-text: #edf5f5;
+  --cc-color-text-muted: #9fb2b5;
+  --cc-color-border: #294044;
+  --cc-color-border-strong: #476166;
+  --cc-color-accent-soft: rgb(35 130 139 / 0.2);
+  --cc-color-on-accent: #ffffff;
+  --cc-shadow-float: 0 18px 48px rgb(0 0 0 / 0.38);
+}
+
+.cc-page {
+  min-height: 100dvh;
+  background: var(--cc-color-canvas);
+  color: var(--cc-color-text);
+}
+
+.cc-page__content {
+  width: min(100%, var(--cc-content-width));
+  margin-inline: auto;
+  padding: var(--cc-space-page);
+}
+
+.cc-page-intro {
+  max-width: 44rem;
+  margin-block-end: 2rem;
+}
+
+.cc-page-intro__title {
+  margin: 0;
+  font-size: clamp(1.5rem, 2vw, 1.875rem);
+  font-weight: 650;
+  line-height: 1.2;
+  letter-spacing: -0.025em;
+}
+
+.cc-page-intro__description {
+  margin: 0.75rem 0 0;
+  max-width: 68ch;
+  color: var(--cc-color-text-muted);
+  font-size: 0.875rem;
+  line-height: 1.65;
+}
+
+.cc-resource-list {
+  overflow: hidden;
+  border-block: 1px solid var(--cc-color-border);
+  background: var(--cc-color-surface);
+}
+
+.cc-resource-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 1rem;
+  padding: 1.25rem;
+  border-block-end: 1px solid var(--cc-color-border);
+}
+
+.cc-resource-row:last-child { border-block-end: 0; }
+.cc-resource-row[data-interactive='true']:hover { background: var(--cc-color-surface-subtle); }
+.cc-resource-row[data-selected='true'] { box-shadow: inset 3px 0 var(--cc-color-accent); background: var(--cc-color-accent-soft); }
+
+.cc-resource-row__content { min-width: 0; }
+.cc-resource-row__actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 0.5rem; }
+
+.cc-action {
+  display: inline-flex;
+  min-height: 2.25rem;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  border: 1px solid transparent;
+  border-radius: var(--cc-radius-control);
+  padding: 0.45rem 0.8rem;
+  font-size: 0.875rem;
+  font-weight: 600;
+  line-height: 1.25;
+  text-decoration: none;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.cc-action:focus-visible { outline: none; box-shadow: var(--cc-focus-ring); }
+.cc-action[aria-disabled='true'], .cc-action:disabled { cursor: not-allowed; opacity: 0.55; }
+.cc-action--primary { background: var(--cc-color-accent); color: var(--cc-color-on-accent); }
+.cc-action--primary:hover:not(:disabled) { background: var(--cc-color-accent-hover); }
+.cc-action--secondary { border-color: var(--cc-color-border-strong); background: var(--cc-color-surface); color: var(--cc-color-text); }
+.cc-action--secondary:hover:not(:disabled) { background: var(--cc-color-surface-subtle); }
+.cc-action--quiet { color: var(--cc-color-accent); }
+.cc-action--quiet:hover:not(:disabled) { background: var(--cc-color-accent-soft); }
+.cc-action--danger { color: var(--cc-color-danger); }
+.cc-action--danger:hover:not(:disabled) { background: color-mix(in srgb, var(--cc-color-danger) 10%, transparent); }
+
+.cc-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  padding: 0.18rem 0.55rem;
+  color: var(--cc-color-text-muted);
+  font-size: 0.75rem;
+  font-weight: 650;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+
+.cc-status::before { width: 0.45rem; height: 0.45rem; border-radius: 50%; background: currentColor; content: ''; }
+.cc-status[data-tone='info'] { color: var(--cc-color-info); }
+.cc-status[data-tone='success'] { color: var(--cc-color-success); }
+.cc-status[data-tone='warning'] { color: var(--cc-color-warning); }
+.cc-status[data-tone='danger'] { color: var(--cc-color-danger); }
+.cc-status[data-progress='true']::before { animation: cc-status-pulse 1.4s ease-in-out infinite; }
+
+.cc-tag { display: inline-flex; align-items: center; border: 1px solid var(--cc-color-border); border-radius: 999px; padding: 0.18rem 0.5rem; color: var(--cc-color-text-muted); font-size: 0.75rem; line-height: 1.25; }
+.cc-alert { border-inline-start: 3px solid var(--cc-color-info); background: var(--cc-color-surface); padding: 0.85rem 1rem; color: var(--cc-color-text); font-size: 0.875rem; line-height: 1.5; }
+.cc-alert[data-tone='danger'] { border-inline-start-color: var(--cc-color-danger); }
+.cc-alert[data-tone='warning'] { border-inline-start-color: var(--cc-color-warning); }
+.cc-alert[data-tone='success'] { border-inline-start-color: var(--cc-color-success); }
+.cc-empty { padding: 3.5rem 1.5rem; border-block: 1px solid var(--cc-color-border); text-align: center; }
+.cc-empty__title { margin: 0; color: var(--cc-color-text); font-size: 1rem; font-weight: 650; }
+.cc-empty__description { margin: 0.5rem auto 0; max-width: 54ch; color: var(--cc-color-text-muted); font-size: 0.875rem; line-height: 1.6; }
+
+@keyframes cc-status-pulse { 50% { opacity: 0.28; transform: scale(0.72); } }
+
+@media (max-width: 640px) {
+  .cc-resource-row { grid-template-columns: minmax(0, 1fr); padding: 1rem; }
+  .cc-resource-row__actions { justify-content: flex-start; }
+  .cc-action { min-height: 2.75rem; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cc-action { transition: none; }
+  .cc-status[data-progress='true']::before { animation: none; }
+}

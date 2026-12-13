@@ -11,6 +11,13 @@ categories:
     description: 外部連携
 
 scenarios:
+  - id: frontend.integration.design-system
+    category: integration
+    description: resource primitiveとaddon iframeへ渡すsemantic appearance tokenが同じdesign-system契約を使う
+    kind: playwright
+    file: design-system.spec.ts
+    tag: "@design-system"
+    timeout: 2m
   - id: api.integration.addon-security-boundary
     category: integration
     description: addon catalogの認証境界とSchedule・Webhookのラベル分離を検証する

@@ -40,6 +40,7 @@ export default defineConfig({
           { text: 'アーキテクチャ', link: '/guide/architecture' },
           { text: 'デプロイ', link: '/guide/deployment' },
           { text: 'Addon開発', link: '/guide/addons' },
+          { text: 'Design system', link: '/guide/design-system' },
           { text: 'Session Manager', link: '/guide/session-manager' }
         ]
       }
