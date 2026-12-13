@@ -7,6 +7,8 @@ import { useParams } from 'next/navigation'
 import { AddonBrokerError, AddonCapabilityBroker, isAddonRequestMessage } from '@/lib/addon-broker'
 import { createCurrentDeploymentAgentAPIProxyClient } from '@/lib/agentapi-proxy-client'
 import type { AddonCatalogEntry, AddonResponseMessage } from '@/types/addon'
+import NavigationTabs from '../../components/NavigationTabs'
+import TopBar from '../../components/TopBar'
 
 type GeneratedSecret = { type: 'webhook'; id: string; name: string; secret: string }
 
@@ -67,14 +69,30 @@ export default function AddonShellPage() {
     iframeRef.current?.contentWindow?.postMessage({ version: 1, type: 'ccplant.addon.ready', addon: addon.name, capabilities: addon.capabilities, tag_policy: addon.tag_policy, scope: addon.scope, team_id: addon.team_id }, addon.ui_origin)
   }, [addon])
 
-  if (loading) return <main className="grid min-h-dvh place-items-center bg-slate-950 text-white"><LoaderCircle className="h-7 w-7 animate-spin" aria-label="読み込み中" /></main>
-  if (error || !addon) return <main className="grid min-h-dvh place-items-center bg-slate-950 px-6 text-white"><div className="max-w-md text-center"><TriangleAlert className="mx-auto h-9 w-9 text-amber-300" /><h1 className="mt-4 text-xl font-semibold">Addonを開けません</h1><p className="mt-2 text-sm text-slate-300">{error}</p><Link href="/addons" className="mt-6 inline-flex items-center gap-2 rounded-md bg-white px-4 py-2 text-sm font-medium text-slate-950"><ArrowLeft className="h-4 w-4" />一覧へ戻る</Link></div></main>
-
   return (
-    <main className="flex min-h-dvh flex-col bg-slate-950">
-      <div className="relative min-h-0 flex-1 bg-white">
-        {!frameLoaded && <div className="absolute inset-0 z-10 grid place-items-center bg-slate-100"><div className="text-center"><LoaderCircle className="mx-auto h-7 w-7 animate-spin text-teal-800" /><p className="mt-3 text-sm text-slate-600">Addonを読み込んでいます</p></div></div>}
-        <iframe ref={iframeRef} src={`${addon.ui_origin}/`} title={addon.display_name} sandbox="allow-scripts allow-same-origin" referrerPolicy="no-referrer" allow="" onLoad={notifyReady} className="h-full min-h-dvh w-full border-0" />
+    <main className="flex h-dvh min-h-0 flex-col overflow-hidden bg-slate-50 dark:bg-slate-950">
+      <div className="shrink-0">
+        <TopBar title={addon?.display_name || 'Addons'} showSettingsButton>
+          <div className="md:hidden"><NavigationTabs /></div>
+        </TopBar>
+      </div>
+      <div className="flex min-h-0 min-w-0 flex-1">
+        <aside className="hidden w-64 shrink-0 overflow-y-auto border-r border-slate-200 bg-white p-4 md:block dark:border-slate-800 dark:bg-slate-900">
+          <NavigationTabs />
+          <p className="mt-4 px-1 text-xs leading-5 text-slate-500 dark:text-slate-400">Addon は ccplant から分離された画面で実行されます。</p>
+        </aside>
+        <section className="relative min-h-0 min-w-0 flex-1 bg-white dark:bg-slate-950" aria-label="Addon content">
+          {loading ? (
+            <div className="absolute inset-0 grid place-items-center"><LoaderCircle className="h-7 w-7 animate-spin text-teal-800 dark:text-teal-300" aria-label="読み込み中" /></div>
+          ) : error || !addon ? (
+            <div className="absolute inset-0 grid place-items-center overflow-y-auto px-6 py-10"><div className="max-w-md text-center"><TriangleAlert className="mx-auto h-9 w-9 text-amber-500" /><h1 className="mt-4 text-xl font-semibold text-slate-950 dark:text-white">Addonを開けません</h1><p className="mt-2 text-sm text-slate-600 dark:text-slate-300">{error}</p><Link href="/addons" className="mt-6 inline-flex items-center gap-2 rounded-md bg-slate-950 px-4 py-2 text-sm font-medium text-white dark:bg-white dark:text-slate-950"><ArrowLeft className="h-4 w-4" />一覧へ戻る</Link></div></div>
+          ) : (
+            <>
+              {!frameLoaded && <div className="absolute inset-0 z-10 grid place-items-center bg-slate-100 dark:bg-slate-950"><div className="text-center"><LoaderCircle className="mx-auto h-7 w-7 animate-spin text-teal-800 dark:text-teal-300" /><p className="mt-3 text-sm text-slate-600 dark:text-slate-300">Addonを読み込んでいます</p></div></div>}
+              <iframe ref={iframeRef} src={`${addon.ui_origin}/`} title={addon.display_name} sandbox="allow-scripts allow-same-origin" referrerPolicy="no-referrer" allow="" onLoad={notifyReady} className="h-full w-full border-0" />
+            </>
+          )}
+        </section>
       </div>
       {generatedSecret && <div className="fixed inset-0 z-50 grid place-items-center bg-slate-950/70 px-4"><section role="dialog" aria-modal="true" aria-labelledby="generated-secret-title" className="w-full max-w-lg rounded-lg bg-white p-6 shadow-2xl"><div className="flex items-start justify-between gap-4"><div><p className="text-xs font-medium text-teal-800">ccplant trusted UI</p><h2 id="generated-secret-title" className="mt-1 text-lg font-semibold text-slate-950">Webhook secretを保存してください</h2></div><button onClick={() => setGeneratedSecret(null)} className="rounded p-1 text-slate-500 hover:bg-slate-100" aria-label="閉じる"><X className="h-5 w-5" /></button></div><p className="mt-3 text-sm leading-6 text-slate-600">{generatedSecret.name} のsecretはaddonには渡されません。この画面を閉じると再表示できません。</p><div className="mt-4 flex items-center gap-2 rounded-md bg-slate-950 p-3 text-white"><code className="min-w-0 flex-1 break-all text-sm">{generatedSecret.secret}</code><button onClick={() => void navigator.clipboard.writeText(generatedSecret.secret)} className="rounded p-2 hover:bg-white/10" aria-label="secretをコピー"><Copy className="h-4 w-4" /></button></div><button onClick={() => setGeneratedSecret(null)} className="mt-5 w-full rounded-md bg-teal-800 px-4 py-2 text-sm font-medium text-white hover:bg-teal-700">保存しました</button></section></div>}
     </main>
