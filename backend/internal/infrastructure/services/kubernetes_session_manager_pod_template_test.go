@@ -108,6 +108,33 @@ func TestDinDDaemonBindsOnlyToPodLoopback(t *testing.T) {
 	assert.Contains(t, mainEnv, corev1.EnvVar{Name: "DOCKER_HOST", Value: "tcp://127.0.0.1:2375"})
 }
 
+func TestDinDSidecarImage(t *testing.T) {
+	tests := []struct {
+		name       string
+		configured string
+		want       string
+	}{
+		{name: "empty falls back to docker:dind", configured: "", want: "docker:dind"},
+		{name: "version tag", configured: "docker:28.5.2-dind", want: "docker:28.5.2-dind"},
+		{
+			name:       "digest",
+			configured: "docker:dind@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+			want:       "docker:dind@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			manager := &KubernetesSessionManager{k8sConfig: &config.KubernetesSessionConfig{DinDImage: tt.configured}}
+
+			sidecar, _, _ := manager.buildDinDContainers(nil)
+
+			require.NotNil(t, sidecar)
+			assert.Equal(t, tt.want, sidecar.Image)
+		})
+	}
+}
+
 func TestSessionPodTemplateCannotMakeDinDPrivilegedOrEscapeUserNamespace(t *testing.T) {
 	templateFile := filepath.Join(t.TempDir(), "session-pod-template.yaml")
 	if err := os.WriteFile(templateFile, []byte(`
