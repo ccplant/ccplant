@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test'
 
 test('resource primitives and addon appearance share semantic tokens @design-system', async ({ page }, testInfo) => {
   const frontendOrigin = new URL(String(testInfo.project.use.baseURL)).origin
-  const addonOrigin = 'https://design-system-addon.example.test'
+  const addonOrigin = 'https://addon.example.test'
   const addon = {
     name: 'design-system-fixture', display_name: 'Design system fixture',
     description: 'Shared resource row fixture', publisher: 'E2E', ui_origin: addonOrigin,
@@ -11,10 +11,8 @@ test('resource primitives and addon appearance share semantic tokens @design-sys
 
   const authCookie = { name: 'agentapi_token', value: process.env.E2E_AUTH_COOKIE || 'design-system-e2e-fixture', url: frontendOrigin }
   await page.context().addCookies([authCookie])
-  await page.route('**/api/v1/addon-catalog*', route => {
-    if (route.request().url().includes('validate-manifest')) return route.fulfill({ json: { valid: true, manifest_digest: 'approved' } })
-    return route.fulfill({ json: { addons: [addon] } })
-  })
+  await page.route('**/api/v1/addon-catalog', route => route.fulfill({ json: { addons: [addon] } }))
+  await page.route('**/api/v1/addon-catalog/design-system-fixture/validate-manifest', route => route.fulfill({ json: { valid: true, manifest_digest: 'approved' } }))
   await page.route('**/api/v1/team-addons*', route => route.fulfill({ json: { addons: [] } }))
   await page.route('**/api/user/info', route => route.fulfill({ json: { proxy: { teams: [], team_principals: [], repositories: [] } } }))
   await page.route(`${addonOrigin}/`, route => route.fulfill({
