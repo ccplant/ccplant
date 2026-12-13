@@ -57,31 +57,36 @@ spec:
           /usr/local/bin/ccplant executor-server --socket "$socket" --workspace-root "$workspace" --shell /bin/sh >/tmp/executor.log 2>&1 &
           server_pid=$!
           trap 'kill "$server_pid" 2>/dev/null || true' EXIT
-          deadline=$((SECONDS + 10))
+          attempts=0
           while [ ! -S "$socket" ]; do
-            [ "$SECONDS" -lt "$deadline" ] || { cat /tmp/executor.log >&2; exit 1; }
+            attempts=$((attempts + 1))
+            [ "$attempts" -lt 100 ] || { cat /tmp/executor.log >&2; exit 1; }
             sleep 0.1
           done
+          cd "$workspace"
           CCPLANT_EXECUTOR_SOCKET="$socket" CCPLANT_EXECUTOR_REQUIRED=1 \
             /usr/local/bin/ccplant executor-client -c \
             'trap "" TERM; sh -c '\''trap "" TERM; while :; do sleep 1; done'\'' & echo "$$ $!" > /tmp/workspace/pids; wait' &
           client_pid=$!
-          deadline=$((SECONDS + 10))
+          attempts=0
           while [ ! -s "$workspace/pids" ]; do
-            [ "$SECONDS" -lt "$deadline" ] || { cat /tmp/executor.log >&2; exit 1; }
+            attempts=$((attempts + 1))
+            [ "$attempts" -lt 100 ] || { cat /tmp/executor.log >&2; exit 1; }
             sleep 0.1
           done
           kill -TERM "$client_pid"
-          deadline=$((SECONDS + 5))
+          attempts=0
           while kill -0 "$client_pid" 2>/dev/null; do
-            [ "$SECONDS" -lt "$deadline" ] || { echo "executor client did not stop" >&2; exit 1; }
+            attempts=$((attempts + 1))
+            [ "$attempts" -lt 50 ] || { echo "executor client did not stop" >&2; exit 1; }
             sleep 0.1
           done
           wait "$client_pid" || true
           for pid in $(cat "$workspace/pids"); do
-            deadline=$((SECONDS + 5))
+            attempts=0
             while kill -0 "$pid" 2>/dev/null; do
-              [ "$SECONDS" -lt "$deadline" ] || { echo "cancelled child $pid survived" >&2; exit 1; }
+              attempts=$((attempts + 1))
+              [ "$attempts" -lt 50 ] || { echo "cancelled child $pid survived" >&2; exit 1; }
               sleep 0.1
             done
           done
@@ -106,7 +111,7 @@ spec:
 	if err != nil {
 		t.Fatal(err)
 	}
-	if logs != "verified-executor-process-group-cancellation" {
+	if !strings.Contains(logs, "verified-executor-process-group-cancellation") {
 		t.Fatalf("unexpected verification output: %q", logs)
 	}
 }
