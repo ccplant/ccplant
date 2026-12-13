@@ -3,10 +3,14 @@ package cmd
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -72,6 +76,145 @@ func TestExecutorServerStreamsOutputAndExit(t *testing.T) {
 			}
 			return
 		}
+	}
+}
+
+func TestExecutorServerCancellationKillsChildProcessGroup(t *testing.T) {
+	dir := t.TempDir()
+	socket := filepath.Join(dir, "executor.sock")
+	pidFile := filepath.Join(dir, "pids")
+	ctx, cancel := context.WithCancel(context.Background())
+	serverDone := make(chan struct{})
+	go func() {
+		defer close(serverDone)
+		_ = runExecutorServer(ctx, socket, "/bin/bash", dir)
+	}()
+	waitForExecutorSocket(t, socket)
+
+	conn, err := net.Dial("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	request := executorproxy.Request{
+		Args: []string{"bash", "-c", `trap '' TERM; sh -c 'trap "" TERM; while :; do sleep 1; done' & echo "$$ $!" > "$0"; wait`, pidFile},
+		Cwd:  dir,
+		Env:  os.Environ(),
+	}
+	if err := executorproxy.WriteJSON(conn, request); err != nil {
+		t.Fatal(err)
+	}
+	pids := waitForExecutorPIDs(t, pidFile)
+
+	cancel()
+	select {
+	case <-serverDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("executor server did not stop after cancellation")
+	}
+	for _, pid := range pids {
+		waitForProcessExit(t, pid)
+	}
+}
+
+func TestExecutorServerTerminationSignalKillsChildProcessGroup(t *testing.T) {
+	dir := t.TempDir()
+	socket := filepath.Join(dir, "executor.sock")
+	pidFile := filepath.Join(dir, "pids")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = runExecutorServer(ctx, socket, "/bin/bash", dir) }()
+	waitForExecutorSocket(t, socket)
+
+	conn, err := net.Dial("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	request := executorproxy.Request{
+		Args: []string{"bash", "-c", `trap '' TERM; sh -c 'trap "" TERM; while :; do sleep 1; done' & echo "$$ $!" > "$0"; wait`, pidFile},
+		Cwd:  dir,
+		Env:  os.Environ(),
+	}
+	if err := executorproxy.WriteJSON(conn, request); err != nil {
+		t.Fatal(err)
+	}
+	pids := waitForExecutorPIDs(t, pidFile)
+	if err := executorproxy.WriteFrame(conn, executorproxy.FrameSignal, []byte(strconv.Itoa(int(syscall.SIGTERM)))); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		kind, _, err := executorproxy.ReadFrame(conn)
+		if err != nil {
+			t.Fatalf("executor did not finish after SIGTERM: %v", err)
+		}
+		if kind == executorproxy.FrameExit {
+			break
+		}
+	}
+	for _, pid := range pids {
+		waitForProcessExit(t, pid)
+	}
+}
+
+func waitForExecutorSocket(t *testing.T, socket string) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if _, err := os.Stat(socket); err == nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("executor socket was not created")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func waitForExecutorPIDs(t *testing.T, path string) []int {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		data, err := os.ReadFile(path)
+		if err == nil {
+			fields := strings.Fields(string(data))
+			if len(fields) == 2 {
+				pids := make([]int, 0, len(fields))
+				for _, field := range fields {
+					pid, parseErr := strconv.Atoi(field)
+					if parseErr != nil {
+						t.Fatalf("parse pid %q: %v", field, parseErr)
+					}
+					pids = append(pids, pid)
+				}
+				return pids
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("executor did not write process IDs: %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func waitForProcessExit(t *testing.T, pid int) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		err := syscall.Kill(pid, 0)
+		if errors.Is(err, syscall.ESRCH) {
+			return
+		}
+		if err != nil {
+			t.Fatalf("check process %d: %v", pid, err)
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("process %d survived executor cancellation", pid)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
