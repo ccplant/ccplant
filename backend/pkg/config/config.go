@@ -282,7 +282,50 @@ const DefaultKubernetesSessionImage = "ghcr.io/ccplant/ccplant-agent:assets-41fa
 
 const DefaultMoliImage = "ghcr.io/ccplant/ccplant-browser:moli-1.1.24-r1"
 
-// KubernetesSessionConfig represents Kubernetes session manager configuration
+const (
+	KubernetesSessionDinDModePrivileged       = "privileged"
+	KubernetesSessionDinDModePodUserNamespace = "pod-userns"
+)
+
+func validateKubernetesSessionDinDMode(mode string) error {
+	switch mode {
+	case KubernetesSessionDinDModePrivileged, KubernetesSessionDinDModePodUserNamespace:
+		return nil
+	default:
+		return fmt.Errorf("invalid kubernetes_session.dind_mode %q: must be %q or %q", mode, KubernetesSessionDinDModePrivileged, KubernetesSessionDinDModePodUserNamespace)
+	}
+}
+
+func applyLegacyKubernetesSessionDinDMode(v *viper.Viper) error {
+	const (
+		modeKey       = "kubernetes_session.dind_mode"
+		legacyKey     = "kubernetes_session.dind_rootless"
+		modeEnv       = "AGENTAPI_K8S_SESSION_DIND_MODE"
+		legacyModeEnv = "AGENTAPI_K8S_SESSION_DIND_ROOTLESS"
+	)
+	if _, explicitlySet := os.LookupEnv(modeEnv); explicitlySet || v.InConfig(modeKey) {
+		return nil
+	}
+	legacyValue, fromEnvironment := os.LookupEnv(legacyModeEnv)
+	if !fromEnvironment {
+		if !v.InConfig(legacyKey) {
+			return nil
+		}
+		legacyValue = fmt.Sprint(v.Get(legacyKey))
+	}
+	enabled, err := strconv.ParseBool(legacyValue)
+	if err != nil {
+		return fmt.Errorf("invalid deprecated kubernetes_session.dind_rootless %q: must be a boolean", legacyValue)
+	}
+	if enabled {
+		v.Set(modeKey, KubernetesSessionDinDModePodUserNamespace)
+	} else {
+		v.Set(modeKey, KubernetesSessionDinDModePrivileged)
+	}
+	return nil
+}
+
+// KubernetesSessionConfig represents Kubernetes session manager configuration.
 type KubernetesSessionConfig struct {
 	// Namespace is the Kubernetes namespace where session resources are created
 	Namespace string `json:"namespace" mapstructure:"namespace"`
@@ -413,9 +456,10 @@ type KubernetesSessionConfig struct {
 
 	// DinD (Docker in Docker) sidecar configuration.
 	// Sessions with docker.enabled=true get DOCKER_HOST for docker commands.
-	// DinDRootless opts into running DinD without privileged in a Kubernetes
-	// Pod user namespace. The default keeps the legacy privileged DinD mode.
-	DinDRootless bool `json:"dind_rootless" mapstructure:"dind_rootless"`
+	// DinDMode selects how the DinD sidecar is isolated. Supported values are
+	// "privileged" and "pod-userns". The latter runs a rootful Docker daemon
+	// inside a Kubernetes Pod user namespace without privileged=true.
+	DinDMode string `json:"dind_mode" mapstructure:"dind_mode"`
 
 	// DinDImage is the container image for the DinD sidecar.
 	// Defaults to "docker:dind" if not specified.
@@ -978,10 +1022,19 @@ func LoadConfig(filename string) (*Config, error) {
 	} else {
 		log.Printf("[CONFIG] Using config file: %s", v.ConfigFileUsed())
 	}
+	if err := applyLegacyKubernetesSessionDinDMode(v); err != nil {
+		return nil, err
+	}
 
 	var config Config
 	decodeHook := mapstructure.ComposeDecodeHookFunc(stockInventoryPoolsDecodeHook(), teamDiscoveryDecodeHook(), addonMapJSONDecodeHook(), stringMapJSONDecodeHook())
 	if err := v.Unmarshal(&config, viper.DecodeHook(decodeHook)); err != nil {
+		return nil, err
+	}
+	if config.KubernetesSession.DinDMode == "" {
+		config.KubernetesSession.DinDMode = KubernetesSessionDinDModePrivileged
+	}
+	if err := validateKubernetesSessionDinDMode(config.KubernetesSession.DinDMode); err != nil {
 		return nil, err
 	}
 	applyExplicitSessionResourceEnv(&config)
@@ -1559,7 +1612,7 @@ func bindEnvVars(v *viper.Viper) {
 	_ = v.BindEnv("kubernetes_session.moli_cpu_limit", "AGENTAPI_K8S_SESSION_MOLI_CPU_LIMIT")
 	_ = v.BindEnv("kubernetes_session.moli_memory_request", "AGENTAPI_K8S_SESSION_MOLI_MEMORY_REQUEST")
 	_ = v.BindEnv("kubernetes_session.moli_memory_limit", "AGENTAPI_K8S_SESSION_MOLI_MEMORY_LIMIT")
-	_ = v.BindEnv("kubernetes_session.dind_rootless", "AGENTAPI_K8S_SESSION_DIND_ROOTLESS")
+	_ = v.BindEnv("kubernetes_session.dind_mode", "AGENTAPI_K8S_SESSION_DIND_MODE")
 	_ = v.BindEnv("kubernetes_session.dind_cpu_request", "AGENTAPI_K8S_SESSION_DIND_CPU_REQUEST")
 	_ = v.BindEnv("kubernetes_session.dind_cpu_limit", "AGENTAPI_K8S_SESSION_DIND_CPU_LIMIT")
 	_ = v.BindEnv("kubernetes_session.dind_memory_request", "AGENTAPI_K8S_SESSION_DIND_MEMORY_REQUEST")
@@ -1799,7 +1852,7 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("kubernetes_session.moli_cpu_limit", "1")
 	v.SetDefault("kubernetes_session.moli_memory_request", "128Mi")
 	v.SetDefault("kubernetes_session.moli_memory_limit", "512Mi")
-	v.SetDefault("kubernetes_session.dind_rootless", false)
+	v.SetDefault("kubernetes_session.dind_mode", KubernetesSessionDinDModePrivileged)
 	v.SetDefault("kubernetes_session.dind_cpu_request", "2")
 	v.SetDefault("kubernetes_session.dind_cpu_limit", "2")
 	v.SetDefault("kubernetes_session.dind_memory_request", "2Gi")

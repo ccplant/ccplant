@@ -210,7 +210,7 @@ func TestLoadConfigKubernetesSessionDinDResourcesDefault(t *testing.T) {
 
 	loadedConfig, err := LoadConfig("")
 	assert.NoError(t, err)
-	assert.False(t, loadedConfig.KubernetesSession.DinDRootless)
+	assert.Equal(t, KubernetesSessionDinDModePrivileged, loadedConfig.KubernetesSession.DinDMode)
 	assert.Equal(t, "2", loadedConfig.KubernetesSession.DinDCPURequest)
 	assert.Equal(t, "2", loadedConfig.KubernetesSession.DinDCPULimit)
 	assert.Equal(t, "2Gi", loadedConfig.KubernetesSession.DinDMemoryRequest)
@@ -219,7 +219,7 @@ func TestLoadConfigKubernetesSessionDinDResourcesDefault(t *testing.T) {
 
 func TestLoadConfigKubernetesSessionDinDResourcesFromEnv(t *testing.T) {
 	clearAGENTAPIEnvVars(t)
-	t.Setenv("AGENTAPI_K8S_SESSION_DIND_ROOTLESS", "true")
+	t.Setenv("AGENTAPI_K8S_SESSION_DIND_MODE", KubernetesSessionDinDModePodUserNamespace)
 	t.Setenv("AGENTAPI_K8S_SESSION_DIND_CPU_REQUEST", "250m")
 	t.Setenv("AGENTAPI_K8S_SESSION_DIND_CPU_LIMIT", "3")
 	t.Setenv("AGENTAPI_K8S_SESSION_DIND_MEMORY_REQUEST", "512Mi")
@@ -227,11 +227,38 @@ func TestLoadConfigKubernetesSessionDinDResourcesFromEnv(t *testing.T) {
 
 	loadedConfig, err := LoadConfig("")
 	assert.NoError(t, err)
-	assert.True(t, loadedConfig.KubernetesSession.DinDRootless)
+	assert.Equal(t, KubernetesSessionDinDModePodUserNamespace, loadedConfig.KubernetesSession.DinDMode)
 	assert.Equal(t, "250m", loadedConfig.KubernetesSession.DinDCPURequest)
 	assert.Equal(t, "3", loadedConfig.KubernetesSession.DinDCPULimit)
 	assert.Equal(t, "512Mi", loadedConfig.KubernetesSession.DinDMemoryRequest)
 	assert.Equal(t, "4Gi", loadedConfig.KubernetesSession.DinDMemoryLimit)
+}
+
+func TestLoadConfigRejectsUnknownKubernetesSessionDinDMode(t *testing.T) {
+	clearAGENTAPIEnvVars(t)
+	t.Setenv("AGENTAPI_K8S_SESSION_DIND_MODE", "rootless")
+
+	_, err := LoadConfig("")
+	assert.EqualError(t, err, `invalid kubernetes_session.dind_mode "rootless": must be "privileged" or "pod-userns"`)
+}
+
+func TestLoadConfigMapsDeprecatedKubernetesSessionDinDRootlessEnvToMode(t *testing.T) {
+	clearAGENTAPIEnvVars(t)
+	t.Setenv("AGENTAPI_K8S_SESSION_DIND_ROOTLESS", "true")
+
+	loadedConfig, err := LoadConfig("")
+	assert.NoError(t, err)
+	assert.Equal(t, KubernetesSessionDinDModePodUserNamespace, loadedConfig.KubernetesSession.DinDMode)
+}
+
+func TestLoadConfigPrefersKubernetesSessionDinDModeOverDeprecatedEnv(t *testing.T) {
+	clearAGENTAPIEnvVars(t)
+	t.Setenv("AGENTAPI_K8S_SESSION_DIND_MODE", KubernetesSessionDinDModePrivileged)
+	t.Setenv("AGENTAPI_K8S_SESSION_DIND_ROOTLESS", "true")
+
+	loadedConfig, err := LoadConfig("")
+	assert.NoError(t, err)
+	assert.Equal(t, KubernetesSessionDinDModePrivileged, loadedConfig.KubernetesSession.DinDMode)
 }
 
 func TestLoadConfigKubernetesSessionResourcesAllowExplicitEmptyEnv(t *testing.T) {

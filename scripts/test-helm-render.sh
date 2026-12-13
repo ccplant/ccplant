@@ -189,22 +189,57 @@ assert_env_value AGENTAPI_K8S_SESSION_EXECUTOR_ENABLED true "$TMP_DIR/executor-s
 assert_env_value AGENTAPI_K8S_SESSION_MOLI_LAYOUT true "$TMP_DIR/executor-standalone-default.yaml"
 
 # DinD sidecar resources keep the previous 2 CPU / 2Gi defaults unless set.
+assert_env_value AGENTAPI_K8S_SESSION_DIND_MODE privileged "$TMP_DIR/executor-builtin-default.yaml"
+assert_env_value AGENTAPI_K8S_SESSION_DIND_MODE privileged "$TMP_DIR/executor-manager-default.yaml"
+assert_env_value AGENTAPI_K8S_SESSION_DIND_MODE privileged "$TMP_DIR/executor-standalone-default.yaml"
 assert_env_value AGENTAPI_K8S_SESSION_DIND_CPU_REQUEST 2 "$TMP_DIR/executor-builtin-default.yaml"
 assert_env_value AGENTAPI_K8S_SESSION_DIND_MEMORY_LIMIT 2Gi "$TMP_DIR/executor-manager-default.yaml"
 assert_env_value AGENTAPI_K8S_SESSION_DIND_CPU_REQUEST 2 "$TMP_DIR/executor-standalone-default.yaml"
 assert_env_value AGENTAPI_K8S_SESSION_DIND_MEMORY_REQUEST 2Gi "$TMP_DIR/executor-standalone-default.yaml"
 "$HELM_BIN" template dind-standalone "$REPO_ROOT/chart/session-manager" \
-  --set session.dind.rootless=true \
+  --set session.dind.mode=pod-userns \
   --set session.dind.resources.requests.cpu=250m \
   --set session.dind.resources.requests.memory=512Mi \
   --set session.dind.resources.limits.cpu=3 \
   --set session.dind.resources.limits.memory=4Gi \
   >"$TMP_DIR/dind-standalone.yaml"
 assert_env_value AGENTAPI_K8S_SESSION_DIND_CPU_REQUEST 250m "$TMP_DIR/dind-standalone.yaml"
-assert_env_value AGENTAPI_K8S_SESSION_DIND_ROOTLESS true "$TMP_DIR/dind-standalone.yaml"
+assert_env_value AGENTAPI_K8S_SESSION_DIND_MODE pod-userns "$TMP_DIR/dind-standalone.yaml"
 assert_env_value AGENTAPI_K8S_SESSION_DIND_MEMORY_REQUEST 512Mi "$TMP_DIR/dind-standalone.yaml"
 assert_env_value AGENTAPI_K8S_SESSION_DIND_CPU_LIMIT 3 "$TMP_DIR/dind-standalone.yaml"
 assert_env_value AGENTAPI_K8S_SESSION_DIND_MEMORY_LIMIT 4Gi "$TMP_DIR/dind-standalone.yaml"
+
+"$HELM_BIN" template dind-builtin "$REPO_ROOT/backend/helm/agentapi-proxy" \
+  --show-only templates/deployment.yaml \
+  --set kubernetesSession.enabled=true \
+  --set kubernetesSession.dind.mode=pod-userns \
+  >"$TMP_DIR/dind-builtin.yaml"
+assert_env_value AGENTAPI_K8S_SESSION_DIND_MODE pod-userns "$TMP_DIR/dind-builtin.yaml"
+
+"$HELM_BIN" template dind-manager "$REPO_ROOT/backend/helm/agentapi-proxy" \
+  --show-only templates/session-manager-deployment.yaml \
+  --set sessionManager.enabled=true \
+  --set api.sessionManager.url=http://session-manager:8080 \
+  --set api.sessionManager.tokenSecretRef.name=internal-api \
+  --set sessionManager.internalApi.tokenSecretRef.name=internal-api \
+  --set sessionManager.kubernetesSession.provisioner.tokenSecretRef.name=provisioner \
+  --set sessionManager.kvStore.databaseUrl=file:///tmp/session-manager.db \
+  --set sessionManager.kubernetesSession.dind.mode=pod-userns \
+  >"$TMP_DIR/dind-manager.yaml"
+assert_env_value AGENTAPI_K8S_SESSION_DIND_MODE pod-userns "$TMP_DIR/dind-manager.yaml"
+
+# Existing releases that stored the old boolean continue to render the new,
+# accurately named mode during an upgrade.
+"$HELM_BIN" template dind-legacy-rootless "$REPO_ROOT/chart/session-manager" \
+  --set session.dind.rootless=true \
+  >"$TMP_DIR/dind-legacy-rootless.yaml"
+assert_env_value AGENTAPI_K8S_SESSION_DIND_MODE pod-userns "$TMP_DIR/dind-legacy-rootless.yaml"
+
+if "$HELM_BIN" template dind-invalid "$REPO_ROOT/chart/session-manager" \
+  --set session.dind.mode=rootless >"$TMP_DIR/dind-invalid.yaml" 2>&1; then
+  echo "expected unsupported session.dind.mode to fail rendering" >&2
+  exit 1
+fi
 
 # Public-only session egress must retain the authenticated callback from pool
 # runners to their own manager while denying arbitrary cluster-internal peers.
