@@ -334,6 +334,14 @@ scenarios:
     test: TestServerBinarySplit
     timeout: 3m
     capabilities: [kubernetes-provisioner-server-fixture]
+  - id: api.session.executor-cancellation
+    category: session
+    description: executorの終了シグナルがTERMを無視する子を含むprocess group全体を停止する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestExecutorCancellation
+    timeout: 3m
+    capabilities: [kubernetes-provisioner-server-fixture]
   - id: api.integration.postgres-encrypted-migration
     category: integration
     description: 暗号化済みlibSQLからPostgreSQLへ移行し、別鍵のlibSQLへ戻して平文一致とPostgreSQL上の暗号文を確認する

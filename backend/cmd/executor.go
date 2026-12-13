@@ -23,6 +23,8 @@ import (
 
 const defaultExecutorSocket = "/run/ccplant-executor/executor.sock"
 
+const executorTerminationGrace = time.Second
+
 var executorManagedFilePaths = []string{
 	"/home/agentapi/.gitconfig",
 	"/home/agentapi/.local/bin/agentapi-github-credential",
@@ -108,6 +110,42 @@ func handleExecutorConnection(parent context.Context, conn net.Conn, shell, work
 	process.Dir = request.Cwd
 	process.Env = request.Env
 	process.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	var terminationMu sync.Mutex
+	terminationRequested := false
+	terminationDone := make(chan struct{})
+	defer close(terminationDone)
+	terminateProcessGroup := func(signal syscall.Signal, force bool) error {
+		if process.Process == nil {
+			return os.ErrProcessDone
+		}
+		if force {
+			terminationMu.Lock()
+			firstRequest := !terminationRequested
+			terminationRequested = true
+			terminationMu.Unlock()
+			if firstRequest {
+				go func(pid int) {
+					timer := time.NewTimer(executorTerminationGrace)
+					defer timer.Stop()
+					select {
+					case <-timer.C:
+						_ = syscall.Kill(-pid, syscall.SIGKILL)
+					case <-terminationDone:
+					}
+				}(process.Process.Pid)
+			}
+		}
+		err := syscall.Kill(-process.Process.Pid, signal)
+		if errors.Is(err, syscall.ESRCH) {
+			return os.ErrProcessDone
+		}
+		return err
+	}
+	// CommandContext's default cancellation only kills the shell process. A child
+	// can then keep running (and keep its pipes open), preventing cancellation from
+	// completing. Terminate the whole process group and bound the graceful wait.
+	process.Cancel = func() error { return terminateProcessGroup(syscall.SIGTERM, true) }
+	process.WaitDelay = executorTerminationGrace
 	stdin, err := process.StdinPipe()
 	if err != nil {
 		writeExecutorExit(conn, executorproxy.Exit{Code: 126, Error: err.Error()})
@@ -142,7 +180,7 @@ func handleExecutorConnection(parent context.Context, conn net.Conn, shell, work
 		for {
 			kind, data, readErr := executorproxy.ReadFrame(conn)
 			if readErr != nil {
-				_ = syscall.Kill(-process.Process.Pid, syscall.SIGTERM)
+				_ = terminateProcessGroup(syscall.SIGTERM, true)
 				return
 			}
 			switch kind {
@@ -152,13 +190,23 @@ func handleExecutorConnection(parent context.Context, conn net.Conn, shell, work
 				_ = stdin.Close()
 			case executorproxy.FrameSignal:
 				if number, parseErr := strconv.Atoi(string(data)); parseErr == nil {
-					_ = syscall.Kill(-process.Process.Pid, syscall.Signal(number))
+					signal := syscall.Signal(number)
+					force := signal == syscall.SIGINT || signal == syscall.SIGTERM || signal == syscall.SIGHUP
+					_ = terminateProcessGroup(signal, force)
 				}
 			}
 		}
 	}()
 	waitErr := process.Wait()
 	outputWG.Wait()
+	terminationMu.Lock()
+	wasTerminated := terminationRequested
+	terminationMu.Unlock()
+	if wasTerminated {
+		// The group leader may have exited before descendants. Ensure no child from
+		// a cancelled command survives after this request has completed.
+		_ = syscall.Kill(-process.Process.Pid, syscall.SIGKILL)
+	}
 	exit := executorproxy.Exit{}
 	if waitErr != nil {
 		var exitErr *exec.ExitError
