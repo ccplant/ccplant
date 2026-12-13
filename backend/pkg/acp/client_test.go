@@ -33,12 +33,16 @@ func TestInitializeAdvertisesCompactionCapability(t *testing.T) {
 			agentErr <- fmt.Errorf("method=%s", req.Method)
 			return
 		}
+		if req.Params.ProtocolVersion != ProtocolVersion {
+			agentErr <- fmt.Errorf("protocolVersion=%d, want %d", req.Params.ProtocolVersion, ProtocolVersion)
+			return
+		}
 		session := req.Params.ClientCapabilities.Session
 		if session == nil || session.Compaction == nil {
 			agentErr <- fmt.Errorf("compaction capability missing: %+v", req.Params.ClientCapabilities)
 			return
 		}
-		_, _ = fmt.Fprintf(toClient, `{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":0,"agentCapabilities":{}}}`+"\n", req.ID)
+		_, _ = fmt.Fprintf(toClient, `{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentCapabilities":{}}}`+"\n", req.ID)
 		agentErr <- nil
 	}()
 
