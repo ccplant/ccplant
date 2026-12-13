@@ -317,7 +317,7 @@ func TestBuildDeploymentAllowsEmptyMainContainerResources(t *testing.T) {
 
 func TestBuildDeploymentRunsDinDWithoutPrivilegedInPodUserNamespace(t *testing.T) {
 	manager := newWorkloadTestManager(t, false)
-	manager.k8sConfig.DinDRootless = true
+	manager.k8sConfig.DinDMode = config.KubernetesSessionDinDModePodUserNamespace
 	session := newWorkloadTestSession()
 	session.request.Docker = &entities.DockerParams{Enabled: true}
 

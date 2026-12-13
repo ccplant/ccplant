@@ -4549,7 +4549,7 @@ func (m *KubernetesSessionManager) buildDeployment(ctx context.Context, session 
 			},
 		},
 	}
-	if dindEnabled && m.k8sConfig.DinDRootless {
+	if dindEnabled && m.k8sConfig.DinDMode == config.KubernetesSessionDinDModePodUserNamespace {
 		// Keep DinD's namespace-local root and capabilities out of the node user
 		// namespace. Unlike a sandbox RuntimeClass, this uses Kubernetes' native
 		// Pod user namespace and needs no node runtime installation.
@@ -5474,7 +5474,7 @@ func (m *KubernetesSessionManager) buildDinDContainers(docker *sessionsettings.D
 		RunAsUser:    &rootUID,
 		RunAsNonRoot: &falseVal,
 	}
-	if m.k8sConfig.DinDRootless {
+	if m.k8sConfig.DinDMode == config.KubernetesSessionDinDModePodUserNamespace {
 		rootGID := int64(0)
 		unmaskedProcMount := corev1.UnmaskedProcMount
 		command = []string{"/bin/sh", "-ec"}

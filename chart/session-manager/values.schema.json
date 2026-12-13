@@ -103,7 +103,8 @@
         "dind": {
           "type": "object",
           "properties": {
-            "rootless": {"type": "boolean", "description": "Run DinD without privileged in a Kubernetes Pod user namespace."},
+            "mode": {"type": "string", "enum": ["privileged", "pod-userns"], "description": "DinD isolation mode. pod-userns uses a rootful daemon confined by a Kubernetes Pod user namespace."},
+            "rootless": {"type": "boolean", "description": "Deprecated compatibility alias. true maps to mode=pod-userns and false maps to mode=privileged."},
             "resources": {"$ref": "#/$defs/resourceRequirements"}
           }
         },
