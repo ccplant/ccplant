@@ -31,7 +31,7 @@ test('resource primitives and addon appearance share semantic tokens @design-sys
   }))
 
   await page.goto('/addons')
-  const list = page.getByRole('region', { name: '利用可能なaddon' })
+  const list = page.locator('.cc-resource-list[aria-label="利用可能なaddon"]')
   await expect(list).toHaveClass(/cc-resource-list/)
   await expect(list.locator('.cc-resource-row')).toHaveCount(1)
   await expect(list.getByRole('link', { name: '開く' })).toHaveClass(/cc-action--primary/)
