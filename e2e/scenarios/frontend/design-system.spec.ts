@@ -9,7 +9,9 @@ test('resource primitives and addon appearance share semantic tokens @design-sys
     entry_url: '/addons/design-system-fixture', access: 'authenticated', capabilities: ['schedules.read'],
   }
 
-  await page.context().addCookies([{ name: 'agentapi_token', value: 'design-system-e2e-fixture', url: frontendOrigin }])
+  if (!process.env.E2E_AUTH_VALUE) {
+    await page.context().addCookies([{ name: 'agentapi_token', value: 'design-system-e2e-fixture', url: frontendOrigin }])
+  }
   await page.route('**/api/v1/addon-catalog*', route => {
     if (route.request().url().includes('validate-manifest')) return route.fulfill({ json: { valid: true, manifest_digest: 'approved' } })
     return route.fulfill({ json: { addons: [addon] } })
