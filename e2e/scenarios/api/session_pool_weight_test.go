@@ -22,6 +22,24 @@ func TestSessionPoolWeightedRouting(t *testing.T) {
 
 	c := client(t)
 	group := apitest.UniqueName()
+	var profile struct {
+		ID string `json:"id"`
+	}
+	request(t, c, http.MethodPost, "/session-profiles", map[string]any{
+		"name": group + "-profile", "scope": "user", "is_default": false,
+		"config": map[string]any{"params": map[string]any{"agent_type": "pi"}},
+	}, &profile, http.StatusCreated)
+	if profile.ID == "" {
+		t.Fatal("weighted routing profile response omitted id")
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := c.Do(ctx, http.MethodDelete, "/session-profiles/"+url.PathEscape(profile.ID), nil, nil,
+			http.StatusNoContent, http.StatusNotFound); err != nil {
+			t.Errorf("delete weighted routing profile: %v", err)
+		}
+	})
 	pools := []struct {
 		name   string
 		weight int
@@ -83,9 +101,10 @@ func TestSessionPoolWeightedRouting(t *testing.T) {
 			} `json:"placement"`
 		}
 		request(t, c, http.MethodPost, "/start?dry_run=true", map[string]any{
-			"scope":  "user",
-			"tags":   map[string]string{"allocator.e2e-weight-group": group},
-			"params": map[string]any{"agent_type": "pi", "docker": map[string]any{"enabled": false}},
+			"scope":              "user",
+			"session_profile_id": profile.ID,
+			"tags":               map[string]string{"allocator.e2e-weight-group": group},
+			"params":             map[string]any{"agent_type": "pi", "docker": map[string]any{"enabled": false}},
 		}, &preview, http.StatusOK)
 		if !preview.DryRun {
 			t.Fatal("weighted routing preview did not report dry_run")
