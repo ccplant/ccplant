@@ -476,7 +476,7 @@ sessionManager:
       name: ""
       labels: {}
       explicitOnly: false
-      priority: -1
+      weight: 1
       binding:
         subjectType: all
         role: use

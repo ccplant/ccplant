@@ -1660,7 +1660,7 @@ func TestCreateClusterWidePoolBinding(t *testing.T) {
 	}
 }
 
-func TestBindingPriorityAndMaxConcurrentValidationAndPatch(t *testing.T) {
+func TestBindingWeightAndMaxConcurrentValidationAndPatch(t *testing.T) {
 	store := infra.NewStore(kvstore.NewKubernetesStore(fake.NewSimpleClientset()), "test")
 	controller := NewSessionPoolController(store, nil)
 	if err := store.CreateLogicalPool(context.Background(), &core.LogicalPool{Name: "linux", Enabled: true}); err != nil {
@@ -1672,24 +1672,29 @@ func TestBindingPriorityAndMaxConcurrentValidationAndPatch(t *testing.T) {
 	if invalid.Code != http.StatusBadRequest {
 		t.Fatalf("negative max_concurrent status=%d body=%s", invalid.Code, invalid.Body.String())
 	}
+	invalid = callSessionPoolHandler(t, controller.CreateBinding, http.MethodPost, "/admin/session-pools/linux/bindings",
+		map[string]any{"subject_type": "user", "subject_id": "alice", "weight": 0}, map[string]string{"pool": "linux"}, nil)
+	if invalid.Code != http.StatusBadRequest {
+		t.Fatalf("non-positive weight status=%d body=%s", invalid.Code, invalid.Body.String())
+	}
 
 	created := callSessionPoolHandler(t, controller.CreateBinding, http.MethodPost, "/admin/session-pools/linux/bindings",
-		map[string]any{"subject_type": "user", "subject_id": "alice", "priority": 10, "max_concurrent": 2}, map[string]string{"pool": "linux"}, nil)
+		map[string]any{"subject_type": "user", "subject_id": "alice", "weight": 10, "max_concurrent": 2}, map[string]string{"pool": "linux"}, nil)
 	if created.Code != http.StatusCreated {
 		t.Fatalf("create binding status=%d body=%s", created.Code, created.Body.String())
 	}
 	bindings, err := store.ListBindings(context.Background(), "linux")
-	if err != nil || len(bindings) != 1 || bindings[0].Priority != 10 || bindings[0].MaxConcurrent != 2 {
+	if err != nil || len(bindings) != 1 || bindings[0].Weight != 10 || bindings[0].MaxConcurrent != 2 {
 		t.Fatalf("created binding quota: bindings=%+v err=%v", bindings, err)
 	}
 
 	patched := callSessionPoolHandler(t, controller.PatchBinding, http.MethodPatch, "/admin/session-pools/linux/bindings/"+bindings[0].ID,
-		map[string]any{"priority": 20, "max_concurrent": 4}, map[string]string{"pool": "linux", "bindingId": bindings[0].ID}, nil)
+		map[string]any{"weight": 20, "max_concurrent": 4}, map[string]string{"pool": "linux", "bindingId": bindings[0].ID}, nil)
 	if patched.Code != http.StatusOK {
 		t.Fatalf("patch binding status=%d body=%s", patched.Code, patched.Body.String())
 	}
 	bindings, err = store.ListBindings(context.Background(), "linux")
-	if err != nil || bindings[0].Priority != 20 || bindings[0].MaxConcurrent != 4 {
+	if err != nil || bindings[0].Weight != 20 || bindings[0].MaxConcurrent != 4 {
 		t.Fatalf("patched binding quota: bindings=%+v err=%v", bindings, err)
 	}
 }
@@ -1913,9 +1918,9 @@ func TestUseBindingCanListPoolAndOnlyToggleOwnUsage(t *testing.T) {
 		t.Fatalf("toggle use binding status=%d body=%s", patched.Code, patched.Body.String())
 	}
 	forbidden := callSessionPoolHandlerAs(t, controller.PatchBinding, http.MethodPatch, "/session-pools/linux/bindings/"+binding.ID,
-		map[string]any{"priority": 10}, map[string]string{"pool": "linux", "bindingId": binding.ID}, nil, alice)
+		map[string]any{"weight": 10}, map[string]string{"pool": "linux", "bindingId": binding.ID}, nil, alice)
 	if forbidden.Code != http.StatusForbidden {
-		t.Fatalf("patch use binding priority status=%d body=%s", forbidden.Code, forbidden.Body.String())
+		t.Fatalf("patch use binding weight status=%d body=%s", forbidden.Code, forbidden.Body.String())
 	}
 	forbidden = callSessionPoolHandlerAs(t, controller.PatchBinding, http.MethodPatch, "/session-pools/linux/bindings/"+binding.ID,
 		map[string]any{"roles": []string{"manage"}}, map[string]string{"pool": "linux", "bindingId": binding.ID}, nil, alice)

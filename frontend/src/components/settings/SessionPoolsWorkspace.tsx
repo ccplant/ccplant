@@ -83,7 +83,7 @@ export function SessionPoolsWorkspace({ scope = 'system', scopeId = '', showHead
   const [subjectID, setSubjectID] = useState(scope === 'team' ? scopeId : '')
   const [bindingRoles, setBindingRoles] = useState<Array<'use' | 'manage'>>(['use'])
   const [bindingPool, setBindingPool] = useState('')
-  const [bindingPriority, setBindingPriority] = useState(0)
+  const [bindingWeight, setBindingWeight] = useState(1)
   const [maxConcurrent, setMaxConcurrent] = useState(0)
   const [connectionToken, setConnectionToken] = useState('')
   const [error, setError] = useState('')
@@ -188,7 +188,7 @@ export function SessionPoolsWorkspace({ scope = 'system', scopeId = '', showHead
   const addBinding = async (event: FormEvent) => {
     event.preventDefault()
     try {
-      await client.createSessionPoolBinding(bindingPool, subjectType, subjectID, bindingRoles, bindingPriority, maxConcurrent)
+      await client.createSessionPoolBinding(bindingPool, subjectType, subjectID, bindingRoles, bindingWeight, maxConcurrent)
       setSubjectID(scope === 'team' ? scopeId : '')
       await reload()
     } catch (reason) {
@@ -265,7 +265,7 @@ export function SessionPoolsWorkspace({ scope = 'system', scopeId = '', showHead
     }
   }
 
-  const patchBinding = async (binding: SessionPoolBinding, patch: { roles?: Array<'use' | 'manage'>; enabled?: boolean; priority?: number; max_concurrent?: number }) => {
+  const patchBinding = async (binding: SessionPoolBinding, patch: { roles?: Array<'use' | 'manage'>; enabled?: boolean; weight?: number; max_concurrent?: number }) => {
     try {
       await client.patchManagedSessionPoolBinding(binding.pool, binding.id, patch)
       await reload()
@@ -420,7 +420,7 @@ export function SessionPoolsWorkspace({ scope = 'system', scopeId = '', showHead
             </fieldset>
             <input required={subjectType !== 'all'} disabled={subjectType === 'all'} className={input} value={subjectID} onChange={(event) => setSubjectID(event.target.value)} placeholder={subjectType === 'all' ? 'Subject ID は不要です' : subjectType === 'team' ? 'org/team' : 'user-id'} />
             <div className="grid grid-cols-2 gap-3">
-              <label className="text-xs text-gray-500 dark:text-gray-400">Priority<input type="number" className={input} value={bindingPriority} onChange={(event) => setBindingPriority(Number(event.target.value))} /></label>
+              <label className="text-xs text-gray-500 dark:text-gray-400">Weight<input type="number" min={1} className={input} value={bindingWeight} onChange={(event) => setBindingWeight(Number(event.target.value))} /></label>
               <label className="text-xs text-gray-500 dark:text-gray-400">Max concurrent<input min={0} type="number" className={input} value={maxConcurrent} onChange={(event) => setMaxConcurrent(Number(event.target.value))} /></label>
             </div>
             <button disabled={!bindingPool || bindingRoles.length === 0} className={stepButton}>Binding を追加</button>

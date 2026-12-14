@@ -789,7 +789,7 @@ type SessionManagerBuiltinPoolConfig struct {
 	Labels       map[string]string                  `json:"labels" mapstructure:"labels"`
 	LabelsJSON   string                             `json:"labels_json" mapstructure:"labels_json"`
 	ExplicitOnly bool                               `json:"explicit_only" mapstructure:"explicit_only"`
-	Priority     int                                `json:"priority" mapstructure:"priority"`
+	Weight       int                                `json:"weight" mapstructure:"weight"`
 	Binding      SessionManagerBuiltinBindingConfig `json:"binding" mapstructure:"binding"`
 }
 
@@ -1276,8 +1276,15 @@ func initializeConfigStructsFromEnv(config *Config, v *viper.Viper) {
 	if value, ok := os.LookupEnv("AGENTAPI_SESSION_MANAGER_BUILTIN_POOL_EXPLICIT_ONLY"); ok {
 		config.SessionManager.Builtin.Pool.ExplicitOnly, _ = strconv.ParseBool(value)
 	}
-	if value, ok := os.LookupEnv("AGENTAPI_SESSION_MANAGER_BUILTIN_POOL_PRIORITY"); ok {
-		config.SessionManager.Builtin.Pool.Priority, _ = strconv.Atoi(value)
+	if value, ok := os.LookupEnv("AGENTAPI_SESSION_MANAGER_BUILTIN_POOL_WEIGHT"); ok {
+		config.SessionManager.Builtin.Pool.Weight, _ = strconv.Atoi(value)
+	} else if value, ok := os.LookupEnv("AGENTAPI_SESSION_MANAGER_BUILTIN_POOL_PRIORITY"); ok {
+		// Compatibility for a rolling upgrade from charts that still emit the
+		// former priority setting.
+		config.SessionManager.Builtin.Pool.Weight, _ = strconv.Atoi(value)
+		if config.SessionManager.Builtin.Pool.Weight <= 0 {
+			config.SessionManager.Builtin.Pool.Weight = 1
+		}
 	}
 	if value, ok := os.LookupEnv("AGENTAPI_SESSION_MANAGER_BUILTIN_BINDING_SUBJECT_TYPE"); ok {
 		config.SessionManager.Builtin.Pool.Binding.SubjectType = value
@@ -1727,7 +1734,7 @@ func bindEnvVars(v *viper.Viper) {
 	_ = v.BindEnv("session_manager.builtin.connection_token", "AGENTAPI_SESSION_MANAGER_BUILTIN_CONNECTION_TOKEN")
 	_ = v.BindEnv("session_manager.builtin.pool.name", "AGENTAPI_SESSION_MANAGER_BUILTIN_POOL")
 	_ = v.BindEnv("session_manager.builtin.pool.explicit_only", "AGENTAPI_SESSION_MANAGER_BUILTIN_POOL_EXPLICIT_ONLY")
-	_ = v.BindEnv("session_manager.builtin.pool.priority", "AGENTAPI_SESSION_MANAGER_BUILTIN_POOL_PRIORITY")
+	_ = v.BindEnv("session_manager.builtin.pool.weight", "AGENTAPI_SESSION_MANAGER_BUILTIN_POOL_WEIGHT")
 	_ = v.BindEnv("session_manager.builtin.pool.labels_json", "AGENTAPI_SESSION_MANAGER_BUILTIN_POOL_LABELS")
 	_ = v.BindEnv("session_manager.builtin.pool.binding.subject_type", "AGENTAPI_SESSION_MANAGER_BUILTIN_BINDING_SUBJECT_TYPE")
 	_ = v.BindEnv("session_manager.builtin.pool.binding.role", "AGENTAPI_SESSION_MANAGER_BUILTIN_BINDING_ROLE")
@@ -1892,7 +1899,7 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("session_manager.builtin.pool.name", "")
 	v.SetDefault("session_manager.builtin.pool.labels_json", "")
 	v.SetDefault("session_manager.builtin.pool.explicit_only", false)
-	v.SetDefault("session_manager.builtin.pool.priority", -1)
+	v.SetDefault("session_manager.builtin.pool.weight", 1)
 	v.SetDefault("session_manager.builtin.pool.binding.subject_type", "all")
 	v.SetDefault("session_manager.builtin.pool.binding.role", "use")
 

@@ -87,13 +87,13 @@ export function SupplierSettingsEditor({ supplier, onSave, triggerClassName = bu
 
 export function BindingSettingsEditor({ binding, onSave, triggerClassName = button }: {
   binding: SessionPoolBinding
-  onSave: (patch: { roles?: Array<'use' | 'manage'>; enabled?: boolean; priority?: number; max_concurrent?: number }) => Promise<void>
+  onSave: (patch: { roles?: Array<'use' | 'manage'>; enabled?: boolean; weight?: number; max_concurrent?: number }) => Promise<void>
   triggerClassName?: string
 }) {
   const initialRoles = binding.roles ?? (binding.role === 'manage_and_use' ? ['use', 'manage'] : [binding.role])
   const [editing, setEditing] = useState(false)
   const [roles, setRoles] = useState<Array<'use' | 'manage'>>(initialRoles)
-  const [priority, setPriority] = useState(binding.priority ?? 0)
+  const [weight, setWeight] = useState(binding.weight ?? 1)
   const [maxConcurrent, setMaxConcurrent] = useState(binding.max_concurrent ?? 0)
   const [enabled, setEnabled] = useState(binding.enabled)
   const [saving, setSaving] = useState(false)
@@ -104,12 +104,12 @@ export function BindingSettingsEditor({ binding, onSave, triggerClassName = butt
     if (roles.length === 0) return
     setError('')
     setSaving(true)
-    try { await onSave({ roles, priority, max_concurrent: maxConcurrent, enabled }); setEditing(false) } catch (reason) { setError(reason instanceof Error ? reason.message : 'Bindingの更新に失敗しました') } finally { setSaving(false) }
+    try { await onSave({ roles, weight, max_concurrent: maxConcurrent, enabled }); setEditing(false) } catch (reason) { setError(reason instanceof Error ? reason.message : 'Bindingの更新に失敗しました') } finally { setSaving(false) }
   }
 
-  return <><button type="button" className={triggerClassName} onClick={() => { setRoles(initialRoles); setPriority(binding.priority ?? 0); setMaxConcurrent(binding.max_concurrent ?? 0); setEnabled(binding.enabled); setEditing(true) }}>編集</button>{editing && <EditorModal title={`${binding.subject_id || 'everyone'} のBinding設定`} onClose={() => setEditing(false)}><form onSubmit={submit} className="grid gap-3 sm:grid-cols-2">
+  return <><button type="button" className={triggerClassName} onClick={() => { setRoles(initialRoles); setWeight(binding.weight ?? 1); setMaxConcurrent(binding.max_concurrent ?? 0); setEnabled(binding.enabled); setEditing(true) }}>編集</button>{editing && <EditorModal title={`${binding.subject_id || 'everyone'} のBinding設定`} onClose={() => setEditing(false)}><form onSubmit={submit} className="grid gap-3 sm:grid-cols-2">
     <fieldset className="flex gap-4 sm:col-span-2"><legend className="text-xs text-gray-500">Roles</legend>{(['use', 'manage'] as const).map((role) => <label key={role} className="flex items-center gap-1.5 text-sm"><input type="checkbox" checked={roles.includes(role)} disabled={binding.subject_type === 'all' && role === 'manage'} onChange={(event) => setRoles((current) => event.target.checked ? [...current, role] : current.filter((value) => value !== role))} />{role}</label>)}</fieldset>
-    <label className="text-xs text-gray-500">Priority<input aria-label="Priority" type="number" className={`${input} mt-1`} value={priority} onChange={(event) => setPriority(Number(event.target.value))} /></label>
+    <label className="text-xs text-gray-500">Weight<input aria-label="Weight" type="number" min={1} className={`${input} mt-1`} value={weight} onChange={(event) => setWeight(Number(event.target.value))} /></label>
     <label className="text-xs text-gray-500">Max concurrent（0は無制限）<input aria-label="Max concurrent" min={0} type="number" className={`${input} mt-1`} value={maxConcurrent} onChange={(event) => setMaxConcurrent(Number(event.target.value))} /></label>
     <label className="flex items-center gap-2 text-sm sm:col-span-2"><input type="checkbox" checked={enabled} onChange={(event) => setEnabled(event.target.checked)} />有効</label>
     {error && <p role="alert" className="text-xs text-red-600 sm:col-span-2 dark:text-red-400">{error}</p>}

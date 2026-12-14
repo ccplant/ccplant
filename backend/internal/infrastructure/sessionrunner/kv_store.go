@@ -432,6 +432,9 @@ func (s *Store) DeletePoolSupplier(ctx context.Context, managerID, pool string) 
 
 func (s *Store) CreateBinding(ctx context.Context, binding *core.Binding) error {
 	binding.NormalizeRoles()
+	if binding.Weight <= 0 {
+		binding.Weight = 1
+	}
 	existing, err := s.ListBindings(ctx, binding.Pool)
 	if err != nil {
 		return err
@@ -464,16 +467,19 @@ func (s *Store) ListBindings(ctx context.Context, pool string) ([]*core.Binding,
 		return nil
 	}, pool)
 	sort.Slice(result, func(i, j int) bool {
-		if result[i].Priority == result[j].Priority {
+		if result[i].Weight == result[j].Weight {
 			return result[i].ID < result[j].ID
 		}
-		return result[i].Priority > result[j].Priority
+		return result[i].Weight > result[j].Weight
 	})
 	return result, err
 }
 
 func (s *Store) UpdateBinding(ctx context.Context, binding *core.Binding) error {
 	binding.NormalizeRoles()
+	if binding.Weight <= 0 {
+		binding.Weight = 1
+	}
 	bindings, err := s.ListBindings(ctx, binding.Pool)
 	if err != nil {
 		return err

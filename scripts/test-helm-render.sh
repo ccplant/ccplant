@@ -737,7 +737,7 @@ fi
   >"$TMP_DIR/backend-builtin-manager.yaml"
 assert_contains 'name: AGENTAPI_SESSION_MANAGER_BUILTIN_MANAGER_ID, value: "builtin-separation"' "$TMP_DIR/backend-builtin-api.yaml"
 assert_contains 'name: AGENTAPI_SESSION_MANAGER_BUILTIN_POOL, value: "builtin"' "$TMP_DIR/backend-builtin-api.yaml"
-assert_contains 'name: AGENTAPI_SESSION_MANAGER_BUILTIN_POOL_PRIORITY, value: "-1"' "$TMP_DIR/backend-builtin-api.yaml"
+assert_contains 'name: AGENTAPI_SESSION_MANAGER_BUILTIN_POOL_WEIGHT, value: "1"' "$TMP_DIR/backend-builtin-api.yaml"
 assert_contains 'name: AGENTAPI_SESSION_MANAGER_ID, value: "builtin-separation"' "$TMP_DIR/backend-builtin-manager.yaml"
 assert_contains 'name: AGENTAPI_SESSION_MANAGER_RUNNER_POOL, value: "builtin"' "$TMP_DIR/backend-builtin-manager.yaml"
 assert_contains 'name: "builtin-connection"' "$TMP_DIR/backend-builtin-api.yaml"

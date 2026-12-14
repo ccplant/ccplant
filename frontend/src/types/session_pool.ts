@@ -34,7 +34,7 @@ export interface SessionPoolBinding {
   role: 'use' | 'manage' | 'manage_and_use'
   roles?: Array<'use' | 'manage'>
   enabled: boolean
-  priority?: number
+  weight: number
   max_concurrent?: number
 }
 

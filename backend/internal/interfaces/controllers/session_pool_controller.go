@@ -935,6 +935,7 @@ func allocationIsActive(allocation *core.Allocation) bool {
 func (c *SessionPoolController) CreateBinding(ctx echo.Context) error {
 	var binding core.Binding
 	binding.Enabled = true
+	binding.Weight = 1
 	if err := ctx.Bind(&binding); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "invalid request")
 	}
@@ -953,6 +954,9 @@ func (c *SessionPoolController) CreateBinding(ctx echo.Context) error {
 	}
 	if binding.MaxConcurrent < 0 {
 		return echo.NewHTTPError(http.StatusBadRequest, "max_concurrent must be non-negative")
+	}
+	if binding.Weight <= 0 {
+		return echo.NewHTTPError(http.StatusBadRequest, "weight must be positive")
 	}
 	if err := c.ensureLogicalPoolExists(ctx.Request().Context(), binding.Pool); err != nil {
 		return sessionRunnerStoreError(err)
@@ -986,7 +990,7 @@ func (c *SessionPoolController) CreateBinding(ctx echo.Context) error {
 		}
 		// Self-service bindings may narrow a global grant, but must not override
 		// its scheduling policy or quota.
-		binding.Priority = globalUse.Priority
+		binding.Weight = globalUse.Weight
 		binding.MaxConcurrent = globalUse.MaxConcurrent
 		binding.ExplicitOnly = globalUse.ExplicitOnly
 	}
@@ -1074,7 +1078,7 @@ func (c *SessionPoolController) PatchBinding(ctx echo.Context) error {
 		Role          *core.BindingRole   `json:"role,omitempty"`
 		Roles         *[]core.BindingRole `json:"roles,omitempty"`
 		Enabled       *bool               `json:"enabled,omitempty"`
-		Priority      *int                `json:"priority,omitempty"`
+		Weight        *int                `json:"weight,omitempty"`
 		MaxConcurrent *int                `json:"max_concurrent,omitempty"`
 	}
 	if err := ctx.Bind(&patch); err != nil {
@@ -1092,7 +1096,7 @@ func (c *SessionPoolController) PatchBinding(ctx echo.Context) error {
 		if binding.Role != core.BindingRoleUse || binding.SubjectType == core.SubjectAll || !bindingAppliesToUser(binding, user) {
 			return echo.NewHTTPError(http.StatusForbidden, "pool manage binding required")
 		}
-		if patch.Enabled == nil || patch.Role != nil || patch.Roles != nil || patch.Priority != nil || patch.MaxConcurrent != nil {
+		if patch.Enabled == nil || patch.Role != nil || patch.Roles != nil || patch.Weight != nil || patch.MaxConcurrent != nil {
 			return echo.NewHTTPError(http.StatusForbidden, "use binding may only change enabled")
 		}
 	}
@@ -1108,8 +1112,11 @@ func (c *SessionPoolController) PatchBinding(ctx echo.Context) error {
 	if patch.Enabled != nil {
 		binding.Enabled = *patch.Enabled
 	}
-	if patch.Priority != nil {
-		binding.Priority = *patch.Priority
+	if patch.Weight != nil {
+		if *patch.Weight <= 0 {
+			return echo.NewHTTPError(http.StatusBadRequest, "weight must be positive")
+		}
+		binding.Weight = *patch.Weight
 	}
 	if patch.MaxConcurrent != nil {
 		if *patch.MaxConcurrent < 0 {

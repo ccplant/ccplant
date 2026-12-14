@@ -121,15 +121,15 @@ sessionManager:
       labels:
         runtime: kubernetes
       explicitOnly: false
-      priority: -1
+      weight: 1
       binding:
         subjectType: all
         role: use
 ```
 
-`priority: -1` keeps the built-in pool below operator-created pools that use the
-normal default priority. An explicit pool request can still select it. Operators
-who want built-in placement by default can raise the priority.
+`weight: 1` gives the built-in pool one share of automatic placement alongside
+other eligible pools. Operators can raise its weight to make it more likely to
+be selected, or use `explicitOnly: true` to require an explicit pool request.
 
 ## Parent-side reconciler
 
@@ -221,8 +221,8 @@ advertising a connected manager that has no authorized binding.
   authorization.
 - Existing ESM records remain owned by their original user or team. The
   built-in reconciler does not mutate them unless the origin and token match.
-- Existing bindings and pool suppliers take precedence when they have higher
-  priority. The built-in pool defaults to lower priority.
+- Existing bindings and pool suppliers are preserved. Their positive binding
+  weights participate in probabilistic automatic placement.
 - The private API contract used by `session_manager.api_url` does not change.
 - Old managers that do not support the Codex auth endpoint return `404` or
   `501`; the launcher continues to the next candidate or reports a stable
@@ -276,9 +276,9 @@ advertising a connected manager that has no authorized binding.
 
 - Whether to expose built-in manager credentials through the existing settings
   ESM API or through a new managed-manager read API.
-- Whether default automatic assignment should be disabled or lower priority by
-  default. This design recommends lower priority because it minimizes surprise
-  while still allowing explicit selection.
+- Whether default automatic assignment should be disabled. The current default
+  gives the built-in pool weight 1; operators can enable `explicitOnly` when
+  automatic placement would be surprising.
 - Whether connection-token rotation needs a two-hash overlap window before
   rollout. It can be deferred if initial deployments treat rotation as a
   managed rollout.

@@ -476,12 +476,12 @@
         "name": { "type": "string" },
         "pool": {
           "type": "object",
-          "required": ["name", "labels", "explicitOnly", "priority", "binding"],
+          "required": ["name", "labels", "explicitOnly", "weight", "binding"],
           "properties": {
             "name": { "type": "string" },
             "labels": { "type": "object", "additionalProperties": { "type": "string" } },
             "explicitOnly": { "type": "boolean" },
-            "priority": { "type": "integer" },
+            "weight": { "type": "integer", "minimum": 1 },
             "binding": {
               "type": "object",
               "required": ["subjectType", "role"],

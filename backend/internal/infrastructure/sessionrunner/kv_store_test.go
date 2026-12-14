@@ -72,7 +72,7 @@ func TestKVStorePoolBindings(t *testing.T) {
 	require.NoError(t, store.CreateManager(ctx, &core.Manager{ID: "manager-a", Name: "manager-a", Enabled: true}))
 	require.NoError(t, store.CreateLogicalPool(ctx, &core.LogicalPool{Name: "linux", Enabled: true}))
 	require.NoError(t, store.CreatePoolSupplier(ctx, &core.PoolSupplier{Pool: "linux", ManagerID: "manager-a", Enabled: true}))
-	require.NoError(t, store.CreateBinding(ctx, &core.Binding{Pool: "linux", SubjectType: core.SubjectTeam, SubjectID: "org/team", Enabled: true, Priority: 10, MaxConcurrent: 3}))
+	require.NoError(t, store.CreateBinding(ctx, &core.Binding{Pool: "linux", SubjectType: core.SubjectTeam, SubjectID: "org/team", Enabled: true, Weight: 10, MaxConcurrent: 3}))
 
 	pools, err := store.ListLogicalPools(ctx)
 	require.NoError(t, err)

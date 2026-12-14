@@ -100,10 +100,35 @@ type Binding struct {
 	// ExplicitOnly makes the pool available for explicit selection without
 	// allowing the resolver to choose it for requests that omit params.pool.
 	ExplicitOnly  bool      `json:"explicit_only,omitempty"`
-	Priority      int       `json:"priority,omitempty"`
+	Weight        int       `json:"weight"`
 	MaxConcurrent int       `json:"max_concurrent,omitempty"`
 	CreatedAt     time.Time `json:"created_at"`
 	UpdatedAt     time.Time `json:"updated_at"`
+}
+
+// UnmarshalJSON accepts the former priority field so persisted bindings can be
+// upgraded without a data migration. A non-positive legacy priority becomes
+// the nginx-like default weight of 1; new API responses only expose weight.
+func (b *Binding) UnmarshalJSON(data []byte) error {
+	type bindingAlias Binding
+	var value struct {
+		*bindingAlias
+		Weight   *int `json:"weight"`
+		Priority *int `json:"priority"`
+	}
+	value.bindingAlias = (*bindingAlias)(b)
+	if err := json.Unmarshal(data, &value); err != nil {
+		return err
+	}
+	switch {
+	case value.Weight != nil:
+		b.Weight = *value.Weight
+	case value.Priority != nil && *value.Priority > 0:
+		b.Weight = *value.Priority
+	default:
+		b.Weight = 1
+	}
+	return nil
 }
 
 // NormalizeRoles keeps the legacy scalar role and the multi-value roles in

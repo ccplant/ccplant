@@ -562,6 +562,16 @@ scenarios:
       live_session: true
       pool: ""
       agent_type: pi
+  - id: api.session.pool-weighted-routing
+    category: session
+    description: Binding weightが自動pool選択へ確率的に反映され、明示poolを要求せず両方へ振り分けられる
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSessionPoolWeightedRouting
+    timeout: 3m
+    capabilities: [external-session-manager]
+    parameters:
+      manager_id: ""
   - id: api.session.team-pool
     category: session
     description: team Pool・Supplierを作成し、セッション作成候補への表示と同じteam scopeの実Session起動を検証する

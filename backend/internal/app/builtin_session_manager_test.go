@@ -27,7 +27,7 @@ func builtInTestConfig() *config.Config {
 	cfg.SessionManager.Builtin.Pool.Name = "builtin"
 	cfg.SessionManager.Builtin.Pool.Labels = map[string]string{"runtime": "kubernetes"}
 	cfg.SessionManager.Builtin.Pool.ExplicitOnly = true
-	cfg.SessionManager.Builtin.Pool.Priority = -1
+	cfg.SessionManager.Builtin.Pool.Weight = 1
 	cfg.SessionManager.Builtin.Pool.Binding.SubjectType = "all"
 	cfg.SessionManager.Builtin.Pool.Binding.Role = "use"
 	return cfg
@@ -80,8 +80,8 @@ func TestReconcileBuiltInSessionManagerCreatesRegistryResources(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(bindings) != 1 || !bindings[0].ExplicitOnly || bindings[0].Priority != -1 || !bindings[0].Role.GrantsUse() {
-		t.Fatalf("bindings = %#v, want explicit low-priority use binding", bindings)
+	if len(bindings) != 1 || !bindings[0].ExplicitOnly || bindings[0].Weight != 1 || !bindings[0].Role.GrantsUse() {
+		t.Fatalf("bindings = %#v, want explicit use binding with weight 1", bindings)
 	}
 }
 
