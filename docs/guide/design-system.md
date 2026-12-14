@@ -23,6 +23,12 @@ semantic tokens (--cc-color-*, radius, focus, spacing)
 - 44px の mobile target、`:focus-visible`、reduced motion、light/dark を primitive 側で保証する。
 - プロダクト固有の情報は primitive の children として構成し、resource ごとの巨大な variant は作らない。
 
+## Adoption rule
+
+新しく追加する resource の一覧・詳細・作成画面は、この design system を標準の UI 契約として使います。`cc-page` / `cc-page__content` と `PageIntro` をページの骨格にし、一覧、状態、タグ、通知、空状態、操作には下記の primitive を使ってください。既存 primitive で表現できない共通パターンは、画面内に別の component system を作らず `frontend/src/design-system` 側を先に拡張します。
+
+Addon も同じ情報構造を使いますが、独立 origin のため React primitive は import しません。build 時に framework-free CSS を vendor し、同名の `cc-*` class contract を使用します。
+
 ## Core usage
 
 ```tsx
@@ -43,10 +49,19 @@ Available primitives are `PageIntro`, `ResourceList`, `ResourceRow`, `StatusPill
 Addon は独立 origin と restrictive CSP を維持し、ccplant の stylesheet を実行時に読み込みません。リリース時に `ccplant.css` を自分の static artifact へ vendor し、trusted shell の `ccplant.addon.ready` に含まれる `appearance.tokens` を allowlist のまま適用します。
 
 ```ts
+const appearanceTokens = new Set([
+  '--cc-color-canvas', '--cc-color-surface', '--cc-color-surface-subtle',
+  '--cc-color-text', '--cc-color-text-muted', '--cc-color-border',
+  '--cc-color-border-strong', '--cc-color-accent', '--cc-color-accent-hover',
+  '--cc-color-accent-soft', '--cc-color-on-accent', '--cc-color-info',
+  '--cc-color-success', '--cc-color-warning', '--cc-color-danger',
+  '--cc-radius-control', '--cc-radius-surface', '--cc-focus-ring',
+])
+
 if (message.type === 'ccplant.addon.ready' && message.appearance?.version === 1) {
   document.documentElement.dataset.theme = message.appearance.color_scheme
   for (const [name, value] of Object.entries(message.appearance.tokens)) {
-    if (name.startsWith('--cc-') && typeof value === 'string') {
+    if (appearanceTokens.has(name) && typeof value === 'string') {
       document.documentElement.style.setProperty(name, value)
     }
   }
