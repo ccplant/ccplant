@@ -13,7 +13,7 @@ categories:
 scenarios:
   - id: frontend.integration.design-system
     category: integration
-    description: Workspace・Storage・Addonのresource primitiveとaddon iframeへ渡すsemantic appearance tokenが同じdesign-system契約を使う
+    description: Workspace・Storage・Addonのresource primitive、Session一覧に揃えたmobile情報構造、addon iframeへ渡すsemantic appearance tokenが同じdesign-system契約を使う
     kind: playwright
     file: design-system.spec.ts
     tag: "@design-system"

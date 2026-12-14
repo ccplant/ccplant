@@ -8,7 +8,7 @@ function classes(...values: Array<string | false | null | undefined>) {
 }
 
 export function PageIntro({ title, description, children, className }: { title: ReactNode; description?: ReactNode; children?: ReactNode; className?: string }) {
-  return <header className={classes('cc-page-intro', className)}><div className="cc-page-intro__copy"><h1 className="cc-page-intro__title">{title}</h1>{description && <p className="cc-page-intro__description">{description}</p>}</div>{children && <div className="cc-page-intro__actions">{children}</div>}</header>
+  return <header className={classes('cc-page-intro', className)} data-has-actions={children ? 'true' : undefined}><div className="cc-page-intro__copy"><h1 className="cc-page-intro__title">{title}</h1>{description && <p className="cc-page-intro__description">{description}</p>}</div>{children && <div className="cc-page-intro__actions">{children}</div>}</header>
 }
 
 export function ResourceList({ className, ...props }: HTMLAttributes<HTMLDivElement>) {

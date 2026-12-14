@@ -102,16 +102,16 @@ export default function StoragesPage() {
         <p className="mt-4 px-1 text-xs leading-5 text-slate-500 dark:text-slate-400">Session ProfileでStorageとマウント先を選ぶと、セッション間でファイルを共有できます。</p>
       </aside>
       <section className="min-w-0 flex-1"><div className="cc-page__content max-w-5xl">
-        <PageIntro title={<span className="flex items-center gap-3"><Database className="h-7 w-7 text-teal-700 dark:text-teal-300" />Storage</span>} description="Session Profileに接続して、複数のセッションで同じファイルを引き継ぎます。最後に保存された内容が現在のrevisionになります。">
+        <PageIntro title={<span className="flex items-center gap-3"><Database className="h-6 w-6 text-[var(--cc-color-accent)]" />Storage</span>} description="Session Profileに接続して、複数のセッションで同じファイルを引き継ぎます。最後に保存された内容が現在のrevisionになります。">
           <button className={actionClass('primary')} onClick={() => open(null)}><Plus size={18} />新しい Storage</button>
         </PageIntro>
         {error && <Alert tone="danger" className="mb-5">{error}<button className={actionClass('quiet', 'ml-2')} onClick={() => setRefresh(value => value + 1)}>再読み込み</button></Alert>}
-        {loading ? <div className="flex justify-center py-20" role="status"><LoaderCircle className="h-7 w-7 animate-spin text-teal-700" aria-label="読み込み中" /></div> : !error && storages.length === 0 ? <EmptyState title="Storage はまだありません" description="新しいStorageを作成し、Session Profileへ追加してください。"><Database className="mx-auto mb-4 h-8 w-8 text-slate-400" /></EmptyState> :
+        {loading ? <div className="flex justify-center py-20" role="status"><LoaderCircle className="h-7 w-7 animate-spin text-[var(--cc-color-accent)]" aria-label="読み込み中" /></div> : !error && storages.length === 0 ? <EmptyState title="Storage はまだありません" description="新しいStorageを作成し、Session Profileへ追加してください。"><Database className="mx-auto mb-4 h-8 w-8 text-slate-400" /></EmptyState> :
           <ResourceList aria-label="Storage一覧">{storages.map(storage => {
             const state = storageState(storage.state)
             return <ResourceRow key={storage.id} actions={<><button onClick={() => open(storage)} className={actionClass('quiet')}><Pencil size={15} />編集</button><button disabled={deleting !== null} onClick={() => remove(storage)} className={actionClass('danger')}><Trash2 size={15} />{deleting === storage.id ? '削除中…' : '削除'}</button></>}>
               <div className="min-w-0">
-                <div className="flex items-center gap-3"><span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-[var(--cc-color-accent-soft)] text-[var(--cc-color-accent)]"><Database className="h-4 w-4" /></span><h2 className="break-words font-semibold text-[var(--cc-color-text)]">{storage.name}</h2><StatusPill tone={state.tone} progress={state.progress}>{state.label}</StatusPill></div>
+                <div className="flex items-center gap-3"><Database className="h-4 w-4 shrink-0 text-[var(--cc-color-accent)]" /><h2 className="break-words font-semibold text-[var(--cc-color-text)]">{storage.name}</h2><StatusPill tone={state.tone} progress={state.progress}>{state.label}</StatusPill></div>
                 {storage.description && <p className="mt-2 whitespace-pre-wrap break-words text-sm text-[var(--cc-color-text-muted)]">{storage.description}</p>}
                 <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-[var(--cc-color-text-muted)]"><span>{storage.file_count} ファイル</span><span>Revision {storage.revision}</span><span>更新 {new Date(storage.updated_at).toLocaleString()}</span></div>
               </div>
