@@ -1,13 +1,11 @@
 package controllers
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -18,32 +16,16 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 )
 
-type contextTemplateStateStore struct{ values map[string][]byte }
-
-func (s *contextTemplateStateStore) Save(_ context.Context, id string, body io.Reader) error {
-	data, err := io.ReadAll(body)
-	if err == nil {
-		s.values[id] = data
-	}
-	return err
-}
-
-func (s *contextTemplateStateStore) Load(_ context.Context, id string) (io.ReadCloser, error) {
-	data, ok := s.values[id]
-	if !ok {
-		return nil, os.ErrNotExist
-	}
-	return io.NopCloser(bytes.NewReader(data)), nil
-}
-
 type contextTemplateTunnel struct {
 	managerID string
+	request   *http.Request
 	response  *http.Response
 }
 
 func (*contextTemplateTunnel) IsConnected(context.Context, string) bool { return true }
-func (t *contextTemplateTunnel) Do(_ context.Context, managerID, _, _ string, _ *http.Request) (*http.Response, error) {
+func (t *contextTemplateTunnel) Do(_ context.Context, managerID, _, _ string, req *http.Request) (*http.Response, error) {
 	t.managerID = managerID
+	t.request = req
 	if t.response != nil {
 		return t.response, nil
 	}
@@ -52,8 +34,7 @@ func (t *contextTemplateTunnel) Do(_ context.Context, managerID, _, _ string, _ 
 
 func TestCheckpointTunneledRuntimeTargetsDirectRuntimeConnection(t *testing.T) {
 	tunnel := &contextTemplateTunnel{}
-	store := &contextTemplateStateStore{values: map[string][]byte{"public-1": []byte("legacy")}}
-	c := &SessionController{esmControlTunnel: tunnel, sessionStateStore: store}
+	c := &SessionController{esmControlTunnel: tunnel}
 	route := &repositories.SessionRoute{ManagerID: "manager-1", SessionID: "public-1", RemoteSessionID: "runtime-1", Transport: repositories.SessionRouteTransportDirectRuntime}
 	if err := c.manageTunneledContextSnapshot(context.Background(), route, "tpl_snapshot", http.MethodPost); err != nil {
 		t.Fatal(err)
@@ -61,23 +42,8 @@ func TestCheckpointTunneledRuntimeTargetsDirectRuntimeConnection(t *testing.T) {
 	if tunnel.managerID != "public-1" {
 		t.Fatalf("manager ID=%q", tunnel.managerID)
 	}
-	if got := string(store.values["tpl_snapshot"]); got != "legacy" {
-		t.Fatalf("promoted snapshot=%q", got)
-	}
-}
-
-func TestCheckpointTunneledRuntimeKeepsPortableSnapshot(t *testing.T) {
-	store := &contextTemplateStateStore{values: map[string][]byte{
-		"public-1":     []byte("legacy"),
-		"tpl_snapshot": []byte("portable"),
-	}}
-	c := &SessionController{esmControlTunnel: &contextTemplateTunnel{}, sessionStateStore: store}
-	route := &repositories.SessionRoute{SessionID: "public-1", RemoteSessionID: "runtime-1", Transport: repositories.SessionRouteTransportDirectRuntime}
-	if err := c.manageTunneledContextSnapshot(context.Background(), route, "tpl_snapshot", http.MethodPost); err != nil {
-		t.Fatal(err)
-	}
-	if got := string(store.values["tpl_snapshot"]); got != "portable" {
-		t.Fatalf("portable snapshot overwritten with %q", got)
+	if got := tunnel.request.URL.Query().Get("snapshot_id"); got != "tpl_snapshot" {
+		t.Fatalf("snapshot ID=%q", got)
 	}
 }
 

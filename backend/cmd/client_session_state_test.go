@@ -27,6 +27,19 @@ func TestUploadVolumeTemplateSnapshotAuthenticatesRuntimeID(t *testing.T) {
 	}
 }
 
+func TestSessionStateUploadURLTargetsImmutableTemplateSnapshot(t *testing.T) {
+	got, err := sessionStateUploadURL("https://manager.example/api/v1/", "runtime/session", "tpl_snapshot")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "https://manager.example/api/v1/internal/session-state/runtime%2Fsession?snapshot_id=tpl_snapshot" {
+		t.Fatalf("upload URL = %q", got)
+	}
+	if _, err := sessionStateUploadURL("https://manager.example/api/v1", "runtime", "session-snapshot"); err == nil {
+		t.Fatal("non-template snapshot ID was accepted")
+	}
+}
+
 func TestSessionStateRuntimeIDPrefersAllocatedWorkload(t *testing.T) {
 	t.Setenv("AGENTAPI_SESSION_ID", "public-session")
 	t.Setenv("AGENTAPI_ALLOCATED_SESSION_ID", "allocated-workload")
