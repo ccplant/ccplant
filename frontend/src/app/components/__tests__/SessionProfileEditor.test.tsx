@@ -178,6 +178,21 @@ describe('SessionProfileEditor secrets', () => {
   })
 })
 
+describe('SessionProfileEditor inheritance', () => {
+  it('lists team profiles as parents for a personal profile', async () => {
+    mocks.client.getSessionProfiles.mockResolvedValueOnce({ session_profiles: [{
+      id: 'team-parent', name: 'Shared parent', scope: 'team', team_id: 'org/team', created_at: '', updated_at: '', config: {},
+    }] })
+    render(<SessionProfileEditor section="inheritance" onClose={vi.fn()} onSuccess={vi.fn()} editingProfile={{ id: 'personal-child', name: 'Child', scope: 'user', created_at: '', updated_at: '', config: {} }} />)
+    expect(await screen.findByRole('option', { name: 'チーム: org/team / Shared parent' })).toBeVisible()
+    expect(mocks.client.getSessionProfiles).toHaveBeenCalledWith({ scope: 'user', include_available_team_profiles: true })
+    fireEvent.change(screen.getByLabelText('設定ソースプロファイル'), { target: { value: 'team-parent' } })
+    fireEvent.submit(screen.getByLabelText('設定ソースプロファイル').closest('form')!)
+    await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(1))
+    expect(mocks.update.mock.calls[0][1].config.source_session_profile_id).toBe('team-parent')
+  })
+})
+
 describe('SessionProfileEditor runtime', () => {
   it('loads and saves authorized teams for a personal profile', async () => {
     render(<SessionProfileEditor section="runtime" onClose={vi.fn()} onSuccess={vi.fn()} editingProfile={{

@@ -157,6 +157,26 @@ func TestCanUseTeamProfileFromPersonalScopeRequiresMembership(t *testing.T) {
 	}, profile, entities.ScopeUser, ""))
 }
 
+func TestPersonalProfileTeamParentRequiresMembership(t *testing.T) {
+	parent := entities.NewSessionProfile("team-parent", "Team parent", "owner")
+	parent.SetScope(entities.ScopeTeam)
+	parent.SetTeamID("acme/platform")
+	child := entities.NewSessionProfile("personal-child", "Personal child", "alice")
+	cfg := entities.NewSessionProfileConfig()
+	cfg.SetSourceSessionProfileID(parent.ID())
+	controller := NewSessionProfileController(&personalUseProfileRepo{profiles: []*entities.SessionProfile{parent}}, nil)
+
+	member := entities.NewUser("alice", entities.UserTypeRegular, "alice")
+	member.SetResolvedTeamIDs([]string{"acme/platform"})
+	require.NoError(t, controller.validateSourceSessionProfile(context.Background(), member, child, cfg))
+
+	nonMember := entities.NewUser("alice", entities.UserTypeRegular, "alice")
+	err := controller.validateSourceSessionProfile(context.Background(), nonMember, child, cfg)
+	var httpErr *echo.HTTPError
+	require.ErrorAs(t, err, &httpErr)
+	require.Equal(t, http.StatusForbidden, httpErr.Code)
+}
+
 func TestResolveSessionProfileIncludesEnabledTeamProfileInAutomaticSelection(t *testing.T) {
 	team := entities.NewSessionProfile("team", "Team", "owner")
 	team.SetScope(entities.ScopeTeam)

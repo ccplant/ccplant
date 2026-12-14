@@ -525,7 +525,7 @@ func validateSessionProfileGraph(profiles []*entities.SessionProfile, candidate 
 			if !exists {
 				return entities.ErrSessionProfileNotFound{ID: sourceID}
 			}
-			if !sessionProfilesShareTenant(source, profile) {
+			if !sessionProfileInheritanceEdgeAllowed(source, current) {
 				return fmt.Errorf("session profile source belongs to another tenant")
 			}
 			current = source
@@ -535,12 +535,13 @@ func validateSessionProfileGraph(profiles []*entities.SessionProfile, candidate 
 	return nil
 }
 
-func sessionProfilesShareTenant(source, profile *entities.SessionProfile) bool {
-	switch profile.Scope() {
+func sessionProfileInheritanceEdgeAllowed(source, child *entities.SessionProfile) bool {
+	switch child.Scope() {
 	case entities.ScopeUser:
-		return source.Scope() == entities.ScopeUser && source.UserID() == profile.UserID()
+		return (source.Scope() == entities.ScopeUser && source.UserID() == child.UserID()) ||
+			(source.Scope() == entities.ScopeTeam && source.TeamID() != "")
 	case entities.ScopeTeam:
-		return source.Scope() == entities.ScopeTeam && source.TeamID() == profile.TeamID()
+		return source.Scope() == entities.ScopeTeam && source.TeamID() == child.TeamID()
 	default:
 		return false
 	}

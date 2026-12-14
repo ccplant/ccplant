@@ -83,7 +83,7 @@ func (m *KubernetesSessionManager) prepareBuiltInDirectRuntime(ctx context.Conte
 		RuntimeTokenHash: hex.EncodeToString(digest[:]), Generation: 1, UserID: req.UserID,
 		Scope: string(req.Scope), TeamID: req.TeamID, Tags: req.Tags, StartedAt: now,
 		InitialMessage: req.InitialMessage, Status: "creating", StatusUpdatedAt: now,
-		SettingsName: settingsNameForRequest(req), AuthorizedSecretIDs: append([]string(nil), req.ProfileSecretIDs...),
+		SettingsName: settingsNameForRequest(req), AuthorizedSecretIDs: append([]string(nil), req.ProfileSecretIDs...), AuthorizedSecretReferences: append([]entities.ProfileSecretReference(nil), req.ProfileSecretReferences...),
 	}
 	if err := repo.Save(ctx, route); err != nil {
 		return nil, fmt.Errorf("save built-in direct runtime route: %w", err)

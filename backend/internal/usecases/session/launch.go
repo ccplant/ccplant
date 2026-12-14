@@ -62,6 +62,7 @@ type LaunchRequest struct {
 	ProfileFiles              []sessionsettings.ManagedFile
 	ProfileRepositories       []sessionsettings.RepositoryConfig
 	ProfileSecretIDs          []string
+	ProfileSecretReferences   []entities.ProfileSecretReference
 	SettingsTeamID            string
 	ProfileMCPServers         *entities.MCPServersSettings
 	ProfileSkills             []string
@@ -192,8 +193,8 @@ func (uc *LaunchUseCase) launch(ctx context.Context, sessionID string, req Launc
 			return LaunchResult{}, err
 		}
 		if profile != nil {
-			cfg, err := ResolveEffectiveSessionProfileConfig(
-				ctx, uc.sessionProfileRepo, profile, req.Scope, req.UserID, req.TeamID,
+			cfg, err := ResolveEffectiveSessionProfileConfigForTeams(
+				ctx, uc.sessionProfileRepo, profile, req.Scope, req.UserID, req.TeamID, req.Teams,
 			)
 			if err != nil {
 				return LaunchResult{}, err
@@ -271,6 +272,7 @@ func (uc *LaunchUseCase) launch(ctx context.Context, sessionID string, req Launc
 		ProfileFiles:             req.ProfileFiles,
 		ProfileRepositories:      req.ProfileRepositories,
 		ProfileSecretIDs:         req.ProfileSecretIDs,
+		ProfileSecretReferences:  req.ProfileSecretReferences,
 		SettingsTeamID:           req.SettingsTeamID,
 		Tags:                     req.Tags,
 		Scope:                    req.Scope,
@@ -468,10 +470,25 @@ func ResolveEffectiveSessionProfileConfig(
 	userID string,
 	teamID string,
 ) (entities.SessionProfileConfig, error) {
+	return ResolveEffectiveSessionProfileConfigForTeams(ctx, repo, profile, scope, userID, teamID, nil)
+}
+
+// ResolveEffectiveSessionProfileConfigForTeams resolves profile sources while
+// allowing a personal profile to inherit from a profile owned by one of the
+// caller's currently authorized teams.
+func ResolveEffectiveSessionProfileConfigForTeams(
+	ctx context.Context,
+	repo repositories.SessionProfileRepository,
+	profile *entities.SessionProfile,
+	scope entities.ResourceScope,
+	userID string,
+	teamID string,
+	authorizedTeamIDs []string,
+) (entities.SessionProfileConfig, error) {
 	if profile == nil {
 		return entities.NewSessionProfileConfig(), nil
 	}
-	return resolveEffectiveSessionProfileConfig(ctx, repo, profile, scope, userID, teamID, map[string]struct{}{profile.ID(): {}})
+	return resolveEffectiveSessionProfileConfig(ctx, repo, profile, scope, userID, teamID, authorizedTeamIDs, map[string]struct{}{profile.ID(): {}})
 }
 
 func resolveEffectiveSessionProfileConfig(
@@ -481,9 +498,11 @@ func resolveEffectiveSessionProfileConfig(
 	scope entities.ResourceScope,
 	userID string,
 	teamID string,
+	authorizedTeamIDs []string,
 	visited map[string]struct{},
 ) (entities.SessionProfileConfig, error) {
 	cfg := profile.Config()
+	cfg.SetResolvedSecretReferences(profileSecretReferences(profile, cfg))
 	sourceID := cfg.SourceSessionProfileID()
 	if sourceID == "" {
 		return cfg, nil
@@ -502,15 +521,48 @@ func resolveEffectiveSessionProfileConfig(
 	// profiles must stay within that profile's ownership tenant; this also lets a
 	// team profile retain its team-local inheritance when used by a personal
 	// session.
-	if !profilesShareTenant(source, profile) {
+	if !profilesMayInherit(source, profile, authorizedTeamIDs) {
 		return entities.SessionProfileConfig{}, entities.ErrSessionProfileAccessDenied{ID: source.ID()}
 	}
 	visited[source.ID()] = struct{}{}
-	sourceCfg, err := resolveEffectiveSessionProfileConfig(ctx, repo, source, scope, userID, teamID, visited)
+	sourceCfg, err := resolveEffectiveSessionProfileConfig(ctx, repo, source, scope, userID, teamID, authorizedTeamIDs, visited)
 	if err != nil {
 		return entities.SessionProfileConfig{}, err
 	}
 	return mergeProfileConfigSources(sourceCfg, cfg), nil
+}
+
+func profilesMayInherit(source, child *entities.SessionProfile, authorizedTeamIDs []string) bool {
+	if profilesShareTenant(source, child) {
+		return true
+	}
+	if child == nil || source == nil || child.Scope() != entities.ScopeUser || source.Scope() != entities.ScopeTeam {
+		return false
+	}
+	for _, teamID := range authorizedTeamIDs {
+		if teamID == source.TeamID() && teamID != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func profileSecretReferences(profile *entities.SessionProfile, cfg entities.SessionProfileConfig) []entities.ProfileSecretReference {
+	settingsName := cfg.SettingsTeamID()
+	if settingsName == "" && profile != nil {
+		if profile.Scope() == entities.ScopeTeam {
+			settingsName = profile.TeamID()
+		} else {
+			settingsName = profile.UserID()
+		}
+	}
+	refs := make([]entities.ProfileSecretReference, 0, len(cfg.SecretIDs()))
+	for _, id := range cfg.SecretIDs() {
+		if settingsName != "" && id != "" {
+			refs = append(refs, entities.ProfileSecretReference{SettingsName: settingsName, SecretID: id})
+		}
+	}
+	return refs
 }
 
 func profilesShareTenant(left, right *entities.SessionProfile) bool {
@@ -576,9 +628,29 @@ func mergeProfileConfigSources(base, override entities.SessionProfileConfig) ent
 		local.SetPolicyYAML(base.PolicyYAML())
 	}
 	local.SetAuthorizedTeamIDs(unionProfileStrings(base.AuthorizedTeamIDs(), local.AuthorizedTeamIDs()))
+	local.SetSecretIDs(unionProfileStrings(base.SecretIDs(), local.SecretIDs()))
+	local.SetResolvedSecretReferences(unionProfileSecretReferences(base.ResolvedSecretReferences(), local.ResolvedSecretReferences()))
 	local.SetSkills(unionProfileStrings(base.Skills(), local.Skills()))
 	local.SetPiPackages(unionProfileStrings(base.PiPackages(), local.PiPackages()))
 	return local
+}
+
+func unionProfileSecretReferences(base, override []entities.ProfileSecretReference) []entities.ProfileSecretReference {
+	seen := make(map[entities.ProfileSecretReference]struct{}, len(base)+len(override))
+	result := make([]entities.ProfileSecretReference, 0, len(base)+len(override))
+	for _, refs := range [][]entities.ProfileSecretReference{base, override} {
+		for _, ref := range refs {
+			if ref.SettingsName == "" || ref.SecretID == "" {
+				continue
+			}
+			if _, ok := seen[ref]; ok {
+				continue
+			}
+			seen[ref] = struct{}{}
+			result = append(result, ref)
+		}
+	}
+	return result
 }
 
 func unionProfileStrings(base, override []string) []string {
@@ -748,6 +820,7 @@ func applyProfileToLaunchRequest(cfg entities.SessionProfileConfig, req *LaunchR
 	if len(cfg.SecretIDs()) > 0 {
 		req.ProfileSecretIDs = cfg.SecretIDs()
 	}
+	req.ProfileSecretReferences = cfg.ResolvedSecretReferences()
 	applyProfileSandboxDefaults(cfg, req)
 }
 

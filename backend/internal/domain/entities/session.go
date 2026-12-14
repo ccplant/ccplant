@@ -241,8 +241,9 @@ type StartRequest struct {
 	ResolvedSessionProfileVersion int                                `json:"-"`
 	// ProfileSecretIDs and SettingsTeamID are authorized profile capabilities
 	// resolved by the parent API. They must never be accepted from request JSON.
-	ProfileSecretIDs []string `json:"-"`
-	SettingsTeamID   string   `json:"-"`
+	ProfileSecretIDs        []string                 `json:"-"`
+	ProfileSecretReferences []ProfileSecretReference `json:"-"`
+	SettingsTeamID          string                   `json:"-"`
 	// ResolvedStorages is populated by the parent API after authorization.
 	ResolvedStorages []ResolvedStorageAttachment `json:"-"`
 	// ReuseMatchTags asks /start to reuse a live session matching every tag.
@@ -254,6 +255,15 @@ type StartRequest struct {
 	StopBeforeReuse bool              `json:"stop_before_reuse,omitempty"`
 	LimitMatchTags  map[string]string `json:"limit_match_tags,omitempty"`
 	MaxSessions     int               `json:"max_sessions,omitempty"`
+}
+
+// ProfileSecretReference is an immutable launch-time authorization binding.
+// A Secret ID is meaningful only together with the Settings owner that stores
+// it; keeping both prevents inherited team Secrets from being looked up in a
+// child's personal Settings (or vice versa).
+type ProfileSecretReference struct {
+	SettingsName string `json:"settings_name"`
+	SecretID     string `json:"secret_id"`
 }
 
 // RepositoryInfo contains repository information extracted from tags
@@ -346,6 +356,7 @@ type RunServerRequest struct {
 	// ProfileSecretIDs limits settings Secret access to the references stored on
 	// the resolved session profile. Empty fails closed for get-secret requests.
 	ProfileSecretIDs         []string
+	ProfileSecretReferences  []ProfileSecretReference
 	ResolvedSessionProfileID string
 	// SettingsTeamID is authorized and resolved from the profile at launch.
 	SettingsTeamID string `json:"-"`

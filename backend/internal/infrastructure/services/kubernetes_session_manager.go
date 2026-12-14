@@ -8261,25 +8261,14 @@ func (m *KubernetesSessionManager) applyProfileSecretProjections(
 	req *entities.RunServerRequest,
 	settings *sessionsettings.SessionSettings,
 ) {
-	if m.settingsRepo == nil || req == nil || settings == nil || len(req.ProfileSecretIDs) == 0 {
+	if m.settingsRepo == nil || req == nil || settings == nil || (len(req.ProfileSecretReferences) == 0 && len(req.ProfileSecretIDs) == 0) {
 		return
 	}
-	settingsName := settingsNameForRequest(req)
-	if settingsName == "" {
-		return
-	}
-	stored, err := m.settingsRepo.FindByName(ctx, settingsName)
-	if err != nil {
-		log.Printf("[K8S_SESSION] Warning: failed to resolve profile Secret projections for session %s: %v", sessionID, err)
-		return
-	}
-	if stored == nil {
-		return
-	}
-	authorized := make(map[string]struct{}, len(req.ProfileSecretIDs))
-	for _, id := range req.ProfileSecretIDs {
-		if id != "" {
-			authorized[id] = struct{}{}
+	refs := append([]entities.ProfileSecretReference(nil), req.ProfileSecretReferences...)
+	if len(refs) == 0 {
+		settingsName := settingsNameForRequest(req)
+		for _, id := range req.ProfileSecretIDs {
+			refs = append(refs, entities.ProfileSecretReference{SettingsName: settingsName, SecretID: id})
 		}
 	}
 	occupiedPaths := make(map[string]struct{}, len(settings.Files))
@@ -8287,43 +8276,61 @@ func (m *KubernetesSessionManager) applyProfileSecretProjections(
 		occupiedPaths[file.Path] = struct{}{}
 	}
 	envCount, fileCount := 0, 0
-	for _, secret := range stored.SecretSettings() {
-		if _, ok := authorized[secret.ID]; !ok {
+	settingsCache := make(map[string]*entities.Settings)
+	for _, ref := range refs {
+		if ref.SettingsName == "" || ref.SecretID == "" {
 			continue
 		}
-		for _, projection := range secret.Projections {
-			value, ok := secret.Values[projection.Key]
-			if !ok {
+		stored, loaded := settingsCache[ref.SettingsName]
+		if !loaded {
+			var err error
+			stored, err = m.settingsRepo.FindByName(ctx, ref.SettingsName)
+			if err != nil {
+				log.Printf("[K8S_SESSION] Warning: failed to resolve profile Secret projections for session %s: %v", sessionID, err)
+			}
+			settingsCache[ref.SettingsName] = stored
+		}
+		if stored == nil {
+			continue
+		}
+		for _, secret := range stored.SecretSettings() {
+			if secret.ID != ref.SecretID {
 				continue
 			}
-			switch projection.Type {
-			case "env":
-				if projection.EnvName == "" {
+			for _, projection := range secret.Projections {
+				value, ok := secret.Values[projection.Key]
+				if !ok {
 					continue
 				}
-				if settings.Env == nil {
-					settings.Env = make(map[string]string)
+				switch projection.Type {
+				case "env":
+					if projection.EnvName == "" {
+						continue
+					}
+					if settings.Env == nil {
+						settings.Env = make(map[string]string)
+					}
+					if _, exists := settings.Env[projection.EnvName]; exists {
+						log.Printf("[K8S_SESSION] Warning: skipped profile Secret environment projection that conflicts with existing session environment for session %s", sessionID)
+						continue
+					}
+					settings.Env[projection.EnvName] = value
+					envCount++
+				case "file":
+					if projection.Path == "" {
+						continue
+					}
+					if _, exists := occupiedPaths[projection.Path]; exists {
+						log.Printf("[K8S_SESSION] Warning: skipped profile Secret file projection that conflicts with an existing session file for session %s", sessionID)
+						continue
+					}
+					settings.Files = append(settings.Files, sessionsettings.ManagedFile{
+						Path: projection.Path, Content: value, Permissions: projection.Permissions,
+					})
+					occupiedPaths[projection.Path] = struct{}{}
+					settings.UnsyncedFilePaths = appendUniqueString(settings.UnsyncedFilePaths, projection.Path)
+					fileCount++
 				}
-				if _, exists := settings.Env[projection.EnvName]; exists {
-					log.Printf("[K8S_SESSION] Warning: skipped profile Secret environment projection that conflicts with existing session environment for session %s", sessionID)
-					continue
-				}
-				settings.Env[projection.EnvName] = value
-				envCount++
-			case "file":
-				if projection.Path == "" {
-					continue
-				}
-				if _, exists := occupiedPaths[projection.Path]; exists {
-					log.Printf("[K8S_SESSION] Warning: skipped profile Secret file projection that conflicts with an existing session file for session %s", sessionID)
-					continue
-				}
-				settings.Files = append(settings.Files, sessionsettings.ManagedFile{
-					Path: projection.Path, Content: value, Permissions: projection.Permissions,
-				})
-				occupiedPaths[projection.Path] = struct{}{}
-				settings.UnsyncedFilePaths = appendUniqueString(settings.UnsyncedFilePaths, projection.Path)
-				fileCount++
 			}
 		}
 	}

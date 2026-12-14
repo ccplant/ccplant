@@ -1732,7 +1732,7 @@ func (s *Server) createPoolSession(ctx context.Context, route sessionrunnercore.
 		RuntimeTokenHash: tokenHash, Generation: 1, UserID: userID, Scope: string(startReq.Scope),
 		TeamID: startReq.TeamID, Pool: pool, Tags: routeTags, StartedAt: startedAt, InitialMessage: initialMessage,
 		Status: "creating", StatusUpdatedAt: startedAt,
-		SettingsName: sessionSettingsName(runReq), AuthorizedSecretIDs: append([]string(nil), runReq.ProfileSecretIDs...),
+		SettingsName: sessionSettingsName(runReq), AuthorizedSecretIDs: append([]string(nil), runReq.ProfileSecretIDs...), AuthorizedSecretReferences: append([]entities.ProfileSecretReference(nil), runReq.ProfileSecretReferences...),
 		Sandbox: sessionRouteSandbox(settings.Sandbox),
 	}); err != nil {
 		rollbackErr := s.sessionRunnerStore.DeletePendingAllocation(context.WithoutCancel(ctx), sessionID, allocation.Generation)
@@ -2313,6 +2313,7 @@ func (s *Server) runRequestForStart(sessionID string, startReq entities.StartReq
 		ProfilePolicyYAML:        startReq.ProfilePolicyYAML,
 		ProfileAuthorizedTeamIDs: append([]string(nil), startReq.ProfileAuthorizedTeamIDs...),
 		ProfileSecretIDs:         append([]string(nil), startReq.ProfileSecretIDs...),
+		ProfileSecretReferences:  append([]entities.ProfileSecretReference(nil), startReq.ProfileSecretReferences...),
 		SettingsTeamID:           startReq.SettingsTeamID,
 		ResolvedSessionProfileID: startReq.ResolvedSessionProfileID,
 		Storages:                 append([]entities.ResolvedStorageAttachment(nil), startReq.ResolvedStorages...),
