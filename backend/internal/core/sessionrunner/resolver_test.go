@@ -84,6 +84,50 @@ func TestResolveRouteReturnsSealedAuthorizedRoute(t *testing.T) {
 	require.Len(t, route.Managers(), 1, "callers must not be able to add managers to an authorized route")
 }
 
+func TestResolveRouteSelectsSupplierByWeight(t *testing.T) {
+	store := &resolverStore{
+		managers: []*Manager{directManager("manager-b"), directManager("manager-a")},
+		pools:    []*LogicalPool{{Name: "linux", Enabled: true}},
+		suppliers: []*PoolSupplier{
+			{Pool: "linux", ManagerID: "manager-a", Enabled: true, Weight: 1},
+			{Pool: "linux", ManagerID: "manager-b", Enabled: true, Weight: 9},
+		},
+		bindings: []*Binding{{ID: "binding-alice", Pool: "linux", SubjectType: SubjectUser, SubjectID: "alice", Enabled: true}},
+	}
+	resolver := NewResolver(store, 0)
+	resolver.randomFloat64 = func() float64 { return 0 }
+	route, err := resolver.ResolveRoute(context.Background(), Subject{Type: SubjectUser, ID: "alice"}, RouteRequest{RequestedPool: "linux"})
+	require.NoError(t, err)
+	require.Equal(t, "manager-a", route.Managers()[0].ID)
+
+	resolver.randomFloat64 = func() float64 { return 0.99 }
+	route, err = resolver.ResolveRoute(context.Background(), Subject{Type: SubjectUser, ID: "alice"}, RouteRequest{RequestedPool: "linux"})
+	require.NoError(t, err)
+	require.Equal(t, "manager-b", route.Managers()[0].ID)
+
+	resolver.randomFloat64 = func() float64 { return 0.99 }
+	route, err = resolver.ResolveRoute(context.Background(), Subject{Type: SubjectUser, ID: "alice"}, RouteRequest{RequestedPool: "linux", RequiredManagerID: "manager-a"})
+	require.NoError(t, err)
+	require.Equal(t, "manager-a", route.Managers()[0].ID, "an explicit manager must bypass supplier weighting")
+}
+
+func TestResolveRouteTreatsLegacySupplierWeightAsOne(t *testing.T) {
+	store := &resolverStore{
+		managers: []*Manager{directManager("manager-a"), directManager("manager-b")},
+		pools:    []*LogicalPool{{Name: "linux", Enabled: true}},
+		suppliers: []*PoolSupplier{
+			{Pool: "linux", ManagerID: "manager-a", Enabled: true},
+			{Pool: "linux", ManagerID: "manager-b", Enabled: true, Weight: 1},
+		},
+		bindings: []*Binding{{ID: "binding-alice", Pool: "linux", SubjectType: SubjectUser, SubjectID: "alice", Enabled: true}},
+	}
+	resolver := NewResolver(store, 0)
+	resolver.randomFloat64 = func() float64 { return 0.75 }
+	route, err := resolver.ResolveRoute(context.Background(), Subject{Type: SubjectUser, ID: "alice"}, RouteRequest{RequestedPool: "linux"})
+	require.NoError(t, err)
+	require.Equal(t, "manager-b", route.Managers()[0].ID)
+}
+
 func TestResolveRouteRejectsManagerWithoutDirectRuntimeCapabilities(t *testing.T) {
 	store := &resolverStore{
 		managers:  []*Manager{{ID: "legacy-manager", Enabled: true}},

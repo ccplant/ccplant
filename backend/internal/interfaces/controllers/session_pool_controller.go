@@ -650,6 +650,7 @@ func (c *SessionPoolController) CreatePoolSupplier(ctx echo.Context) error {
 	}
 	var supplier core.PoolSupplier
 	supplier.Enabled = true
+	supplier.Weight = 1
 	if err := ctx.Bind(&supplier); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "invalid request")
 	}
@@ -670,6 +671,9 @@ func (c *SessionPoolController) CreatePoolSupplier(ctx echo.Context) error {
 	}
 	if supplier.MinIdle < 0 || supplier.MaxRunners < 0 || (supplier.MaxRunners > 0 && supplier.MinIdle > supplier.MaxRunners) {
 		return echo.NewHTTPError(http.StatusBadRequest, "invalid runner limits")
+	}
+	if supplier.Weight <= 0 {
+		return echo.NewHTTPError(http.StatusBadRequest, "weight must be greater than zero")
 	}
 	supplier.ManagerID = manager.ID
 	if err := c.store.CreatePoolSupplier(ctx.Request().Context(), &supplier); err != nil {
@@ -861,6 +865,7 @@ func (c *SessionPoolController) PatchPoolSupplier(ctx echo.Context) error {
 		Labels     map[string]string `json:"labels,omitempty"`
 		MinIdle    *int              `json:"min_idle,omitempty"`
 		MaxRunners *int              `json:"max_runners,omitempty"`
+		Weight     *int              `json:"weight,omitempty"`
 		Enabled    *bool             `json:"enabled,omitempty"`
 		Draining   *bool             `json:"draining,omitempty"`
 	}
@@ -876,6 +881,9 @@ func (c *SessionPoolController) PatchPoolSupplier(ctx echo.Context) error {
 	if patch.MaxRunners != nil {
 		pool.MaxRunners = *patch.MaxRunners
 	}
+	if patch.Weight != nil {
+		pool.Weight = *patch.Weight
+	}
 	if patch.Enabled != nil {
 		pool.Enabled = *patch.Enabled
 	}
@@ -884,6 +892,9 @@ func (c *SessionPoolController) PatchPoolSupplier(ctx echo.Context) error {
 	}
 	if pool.MinIdle < 0 || pool.MaxRunners < 0 || (pool.MaxRunners > 0 && pool.MinIdle > pool.MaxRunners) {
 		return echo.NewHTTPError(http.StatusBadRequest, "invalid runner limits")
+	}
+	if pool.Weight <= 0 {
+		return echo.NewHTTPError(http.StatusBadRequest, "weight must be greater than zero")
 	}
 	if err := c.store.UpdatePoolSupplier(ctx.Request().Context(), pool); err != nil {
 		return sessionRunnerStoreError(err)

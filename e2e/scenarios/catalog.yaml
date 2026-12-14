@@ -572,6 +572,17 @@ scenarios:
     capabilities: [external-session-manager]
     parameters:
       manager_id: ""
+  - id: api.session.pool-supplier-weighted-routing
+    category: session
+    description: 同一Pool内のSupplier weightがmanager選択へ確率的に反映され、両Managerへ振り分けられる
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSessionPoolSupplierWeightedRouting
+    timeout: 3m
+    capabilities: [external-session-manager]
+    parameters:
+      manager_id: ""
+      manager_id_2: ""
   - id: api.session.team-pool
     category: session
     description: team Pool・Supplierを作成し、セッション作成候補への表示と同じteam scopeの実Session起動を検証する

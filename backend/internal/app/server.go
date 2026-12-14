@@ -1410,6 +1410,9 @@ func (s *Server) PreviewSession(ctx context.Context, sessionID string, startReq 
 				return nil, err
 			}
 			placement := entities.SessionStartPlacement{Transport: portrepos.SessionRouteTransportDirectRuntime, Pool: route.PoolName(), BindingID: route.BindingID()}
+			if managers := route.Managers(); len(managers) == 1 {
+				placement.ManagerID = managers[0].ID
+			}
 			preview, err := s.previewWithPlacement(ctx, sessionID, startReq, userID, teams, placement)
 			if preview != nil {
 				preview.Resolution = map[string]interface{}{"pool": trace, "placement": map[string]interface{}{"reason": "session_runner_pool_selected"}}

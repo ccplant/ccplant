@@ -73,6 +73,7 @@ type PoolSupplier struct {
 	Pool         string            `json:"pool"`
 	ManagerID    string            `json:"manager_id"`
 	Labels       map[string]string `json:"labels,omitempty"`
+	Weight       int               `json:"weight"`
 	MinIdle      int               `json:"min_idle,omitempty"`
 	MaxRunners   int               `json:"max_runners,omitempty"`
 	Enabled      bool              `json:"enabled"`

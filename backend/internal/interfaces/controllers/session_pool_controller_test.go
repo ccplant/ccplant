@@ -816,6 +816,40 @@ func TestCreatePoolSupplierRequiresManagerAuthorization(t *testing.T) {
 	}
 }
 
+func TestPoolSupplierWeightCreatePatchAndValidation(t *testing.T) {
+	ctx := context.Background()
+	store := infra.NewStore(kvstore.NewKubernetesStore(fake.NewSimpleClientset()), "test")
+	controller := NewSessionPoolController(store, nil)
+	requireNoError(t, store.CreateManager(ctx, &core.Manager{ID: "manager-a", Name: "Manager A", Enabled: true}))
+	requireNoError(t, store.CreateLogicalPool(ctx, &core.LogicalPool{Name: "linux", Enabled: true}))
+
+	created := callSessionPoolHandler(t, controller.CreatePoolSupplier, http.MethodPost, "/session-pools/linux/suppliers/manager-a",
+		map[string]any{"weight": 9}, map[string]string{"pool": "linux", "id": "manager-a"}, nil)
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create weighted supplier status=%d body=%s", created.Code, created.Body.String())
+	}
+	var supplier core.PoolSupplier
+	decodeRecorder(t, created, &supplier)
+	if supplier.Weight != 9 {
+		t.Fatalf("created supplier weight=%d, want 9", supplier.Weight)
+	}
+
+	invalid := callSessionPoolHandler(t, controller.PatchPoolSupplier, http.MethodPatch, "/session-pools/linux/suppliers/manager-a",
+		map[string]any{"weight": 0}, map[string]string{"pool": "linux", "id": "manager-a"}, nil)
+	if invalid.Code != http.StatusBadRequest {
+		t.Fatalf("zero weight patch status=%d body=%s", invalid.Code, invalid.Body.String())
+	}
+	updated := callSessionPoolHandler(t, controller.PatchPoolSupplier, http.MethodPatch, "/session-pools/linux/suppliers/manager-a",
+		map[string]any{"weight": 3}, map[string]string{"pool": "linux", "id": "manager-a"}, nil)
+	if updated.Code != http.StatusOK {
+		t.Fatalf("patch weighted supplier status=%d body=%s", updated.Code, updated.Body.String())
+	}
+	decodeRecorder(t, updated, &supplier)
+	if supplier.Weight != 3 {
+		t.Fatalf("updated supplier weight=%d, want 3", supplier.Weight)
+	}
+}
+
 func requireNoError(t *testing.T, err error) {
 	t.Helper()
 	if err != nil {

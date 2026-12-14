@@ -3687,7 +3687,7 @@ export class AgentAPIProxyClient {
     return suppliers.flat().filter((supplier) => supplier.manager_id === managerID);
   }
 
-  async createSessionPoolSupplier(managerID: string, input: Pick<SessionPoolSupplier, 'pool' | 'min_idle' | 'max_runners'>): Promise<SessionPoolSupplier> {
+  async createSessionPoolSupplier(managerID: string, input: Pick<SessionPoolSupplier, 'pool' | 'min_idle' | 'max_runners'> & Partial<Pick<SessionPoolSupplier, 'weight'>>): Promise<SessionPoolSupplier> {
     return this.makeRequest(`/session-pools/${encodeURIComponent(input.pool)}/suppliers/${encodeURIComponent(managerID)}`, { method: 'POST', body: JSON.stringify(input) });
   }
 
@@ -3732,11 +3732,11 @@ export class AgentAPIProxyClient {
     return result.pool_suppliers ?? [];
   }
 
-  async createManagedSessionPoolSupplier(pool: string, managerID: string, input: { min_idle?: number; max_runners?: number; enabled?: boolean }): Promise<SessionPoolSupplier> {
+  async createManagedSessionPoolSupplier(pool: string, managerID: string, input: { weight?: number; min_idle?: number; max_runners?: number; enabled?: boolean }): Promise<SessionPoolSupplier> {
     return this.makeRequest(`/session-pools/${encodeURIComponent(pool)}/suppliers/${encodeURIComponent(managerID)}`, { method: 'POST', body: JSON.stringify(input) });
   }
 
-  async patchManagedSessionPoolSupplier(pool: string, managerID: string, input: { enabled?: boolean; draining?: boolean; min_idle?: number; max_runners?: number }): Promise<SessionPoolSupplier> {
+  async patchManagedSessionPoolSupplier(pool: string, managerID: string, input: { enabled?: boolean; draining?: boolean; weight?: number; min_idle?: number; max_runners?: number }): Promise<SessionPoolSupplier> {
     return this.makeRequest(`/session-pools/${encodeURIComponent(pool)}/suppliers/${encodeURIComponent(managerID)}`, { method: 'PATCH', body: JSON.stringify(input) });
   }
 

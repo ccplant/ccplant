@@ -122,6 +122,8 @@ CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成�
 
 `api.session.pool-weighted-routing` は `E2E_PARAM_MANAGER_ID` の online Session Manager に、一意な allocator labelを共有する一時poolを2つ作成します。既定profileのpool指定を隔離する一時profileを使い、各creator bindingをweight 1と9へ更新し、weight 0が拒否されること、poolを明示しないdry-run 100回で両poolが選ばれ、weight 9側の選択回数がweight 1側を上回ることを確認します。厳密な比率は要求しません。実Sessionや課金チャットは作成せず、Profile、Supplier、Poolは失敗時も削除します。
 
+`api.session.pool-supplier-weighted-routing` は同じ一時poolへ `E2E_PARAM_MANAGER_ID` と `E2E_PARAM_MANAGER_ID_2` の online Session Manager 2台をsupplierとして登録します。supplier weightを1と9へ設定し、weight 0が拒否されること、明示poolのdry-run 100回で両managerが選ばれ、weight 9側が多いことを確認します。厳密な比率は要求せず、実Sessionは作成しません。
+
 `api.session.team-pool` は、`E2E_PARAM_MANAGER_ID` で指定したインストール済み Session Manager が `E2E_PARAM_TEAM_ID` のteam所有であることを確認します。team IDを省略した場合は認証ユーザーの先頭teamを使います。一時的なteam manager登録と、同じteamへ`manage_and_use` bindingを持つPool、既存ManagerのSupplierを作成し、`available-session-pools` の選択team向け候補にそのPoolが現れることと、そのPoolを明示したteam scopeのPi Sessionがactive/runningになることを確認します。`E2E_PARAM_LIVE_SESSION=true`が必要です。Session、Supplier、Pool、一時Managerは失敗時も削除します。
 
 `api.session.secret-authorized-routing` は XSM-06 専用シナリオです。一時profileが選択した settings Secret だけを実runtimeがroute capability経由で取得し、env/fileへ投影されることをone-time Secretとの照合で証明します。同じシナリオ内の独立したplain routeをsuspendして通常転送が拒否されること、resume後に同じ公開IDへ収束すること、delete後に検索とproxyから消えることを確認します。agent credentialの有無がroute guardの判定へ混ざらないよう2つのsessionを分離します。`E2E_PARAM_LIVE_SESSION=true` とpreview専用の `E2E_PARAM_POOL` が必要です。profile、settings Secret、sessionは成功・失敗を問わず削除します。

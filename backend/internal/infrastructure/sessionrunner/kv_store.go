@@ -387,6 +387,9 @@ func (s *Store) DeleteLogicalPool(ctx context.Context, name string) error {
 }
 
 func (s *Store) CreatePoolSupplier(ctx context.Context, supplier *core.PoolSupplier) error {
+	if supplier.Weight <= 0 {
+		supplier.Weight = 1
+	}
 	now := s.now()
 	supplier.CreatedAt, supplier.UpdatedAt = now, now
 	return s.create(ctx, poolSupplierName(supplier.ManagerID, supplier.Pool), "pool-supplier", supplier.Pool, supplier)
@@ -395,6 +398,9 @@ func (s *Store) CreatePoolSupplier(ctx context.Context, supplier *core.PoolSuppl
 func (s *Store) GetPoolSupplier(ctx context.Context, managerID, pool string) (*core.PoolSupplier, error) {
 	var value core.PoolSupplier
 	_, err := s.get(ctx, poolSupplierName(managerID, pool), &value)
+	if value.Weight <= 0 {
+		value.Weight = 1
+	}
 	return &value, err
 }
 
@@ -404,6 +410,9 @@ func (s *Store) ListPoolSuppliers(ctx context.Context) ([]*core.PoolSupplier, er
 		var value core.PoolSupplier
 		if err := json.Unmarshal(raw, &value); err != nil {
 			return err
+		}
+		if value.Weight <= 0 {
+			value.Weight = 1
 		}
 		result = append(result, &value)
 		return nil
@@ -418,6 +427,9 @@ func (s *Store) ListPoolSuppliers(ctx context.Context) ([]*core.PoolSupplier, er
 }
 
 func (s *Store) UpdatePoolSupplier(ctx context.Context, supplier *core.PoolSupplier) error {
+	if supplier.Weight <= 0 {
+		supplier.Weight = 1
+	}
 	current, err := s.GetPoolSupplier(ctx, supplier.ManagerID, supplier.Pool)
 	if err != nil {
 		return err

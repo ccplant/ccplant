@@ -211,15 +211,24 @@ func (r *Resolver) ResolveRoute(ctx context.Context, subject Subject, request Ro
 	if err != nil {
 		return nil, err
 	}
-	allowed := make(map[string]bool)
+	allowed := make(map[string]*PoolSupplier)
 	for _, supplier := range suppliers {
 		if supplier != nil && supplier.Pool == resolved.Pool.Name && supplier.Enabled && !supplier.Draining {
-			allowed[supplier.ManagerID] = true
+			allowed[supplier.ManagerID] = supplier
 		}
 	}
 	route := &authorizedRoute{kind: RouteKindPool, poolName: resolved.Pool.Name, bindingID: resolved.Binding.ID, maxConcurrent: resolved.Binding.MaxConcurrent}
+	type managerCandidate struct {
+		manager  *Manager
+		supplier *PoolSupplier
+	}
+	candidates := make([]managerCandidate, 0, len(allowed))
 	for _, manager := range managers {
-		if manager == nil || !allowed[manager.ID] || !managerSupportsDirectRuntime(manager) {
+		if manager == nil {
+			continue
+		}
+		supplier := allowed[manager.ID]
+		if supplier == nil || !managerSupportsDirectRuntime(manager) {
 			continue
 		}
 		available, err := r.managerAvailable(ctx, manager)
@@ -227,13 +236,29 @@ func (r *Resolver) ResolveRoute(ctx context.Context, subject Subject, request Ro
 			return nil, err
 		}
 		if available && (managerID == "" || manager.ID == managerID) {
-			route.managers = append(route.managers, manager)
+			candidates = append(candidates, managerCandidate{manager: manager, supplier: supplier})
 		}
 	}
-	if len(route.managers) == 0 {
+	if len(candidates) == 0 {
 		return nil, nil
 	}
-	sort.Slice(route.managers, func(i, j int) bool { return route.managers[i].ID < route.managers[j].ID })
+	sort.Slice(candidates, func(i, j int) bool { return candidates[i].manager.ID < candidates[j].manager.ID })
+	selected := candidates[0]
+	if managerID == "" && len(candidates) > 1 {
+		total := 0.0
+		for _, candidate := range candidates {
+			total += float64(normalizedWeight(candidate.supplier.Weight))
+		}
+		pick := r.randomFloat64() * total
+		for _, candidate := range candidates {
+			selected = candidate
+			pick -= float64(normalizedWeight(candidate.supplier.Weight))
+			if pick < 0 {
+				break
+			}
+		}
+	}
+	route.managers = []*Manager{selected.manager}
 	return route, nil
 }
 

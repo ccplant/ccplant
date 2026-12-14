@@ -61,10 +61,11 @@ export function PoolSettingsEditor({ pool, onSave }: {
 
 export function SupplierSettingsEditor({ supplier, onSave, triggerClassName = button }: {
   supplier: SessionPoolSupplier
-  onSave: (patch: { min_idle?: number; max_runners?: number; enabled?: boolean; draining?: boolean }) => Promise<void>
+  onSave: (patch: { weight?: number; min_idle?: number; max_runners?: number; enabled?: boolean; draining?: boolean }) => Promise<void>
   triggerClassName?: string
 }) {
   const [editing, setEditing] = useState(false)
+  const [weight, setWeight] = useState(supplier.weight ?? 1)
   const [minIdle, setMinIdle] = useState(supplier.min_idle ?? 0)
   const [maxRunners, setMaxRunners] = useState(supplier.max_runners ?? 0)
   const [saving, setSaving] = useState(false)
@@ -74,10 +75,11 @@ export function SupplierSettingsEditor({ supplier, onSave, triggerClassName = bu
     event.preventDefault()
     setError('')
     setSaving(true)
-    try { await onSave({ min_idle: minIdle, max_runners: maxRunners }); setEditing(false) } catch (reason) { setError(reason instanceof Error ? reason.message : 'Supplierの更新に失敗しました') } finally { setSaving(false) }
+    try { await onSave({ weight, min_idle: minIdle, max_runners: maxRunners }); setEditing(false) } catch (reason) { setError(reason instanceof Error ? reason.message : 'Supplierの更新に失敗しました') } finally { setSaving(false) }
   }
 
-  return <><button type="button" className={triggerClassName} onClick={() => { setMinIdle(supplier.min_idle ?? 0); setMaxRunners(supplier.max_runners ?? 0); setEditing(true) }}>編集</button>{editing && <EditorModal title={`${supplier.manager_id} のSupplier設定`} onClose={() => setEditing(false)}><form onSubmit={submit} className="grid w-full gap-3 sm:grid-cols-2">
+  return <><button type="button" className={triggerClassName} onClick={() => { setWeight(supplier.weight ?? 1); setMinIdle(supplier.min_idle ?? 0); setMaxRunners(supplier.max_runners ?? 0); setEditing(true) }}>編集</button>{editing && <EditorModal title={`${supplier.manager_id} のSupplier設定`} onClose={() => setEditing(false)}><form onSubmit={submit} className="grid w-full gap-3 sm:grid-cols-2">
+    <label className="text-xs text-gray-500">Weight<input aria-label="Supplier weight" required min={1} type="number" className={`${input} mt-1`} value={weight} onChange={(event) => setWeight(Number(event.target.value))} /></label>
     <label className="text-xs text-gray-500">Min idle<input aria-label="Min idle" required min={0} type="number" className={`${input} mt-1`} value={minIdle} onChange={(event) => setMinIdle(Number(event.target.value))} /></label>
     <label className="text-xs text-gray-500">Max runners（0は無制限）<input aria-label="Max runners" required min={0} type="number" className={`${input} mt-1`} value={maxRunners} onChange={(event) => setMaxRunners(Number(event.target.value))} /></label>
     {error && <p role="alert" className="text-xs text-red-600 sm:col-span-2 dark:text-red-400">{error}</p>}
