@@ -105,10 +105,11 @@ mounts these settings into the manager and applies them to newly created session
 Pods; the top-level `nodeSelector`, `affinity`, and `tolerations` continue to
 configure the session-manager Pods themselves.
 
-Add sidecars to the Session Manager Pod with top-level `extraContainers`, and
-declare their volumes with `extraVolumes`. Both values accept native Kubernetes
-Container and Volume objects. For example, this mounts an existing ConfigMap in
-a sidecar:
+Add sidecars to every runner Pod created by the Session Manager with top-level
+`extraContainers`, and declare their volumes with `extraVolumes`. Both values
+accept native Kubernetes Container and Volume objects and are merged with
+`session.podTemplate`. They are not added to the Session Manager Deployment.
+For example, this mounts an existing ConfigMap in each runner sidecar:
 
 ```yaml
 extraContainers:

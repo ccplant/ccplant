@@ -1,5 +1,16 @@
 {{- $session := .Values.session | default dict -}}
-{{- if or $session.nodeSelector $session.affinity $session.tolerations $session.podTemplate }}
+{{- $podTemplate := deepCopy ($session.podTemplate | default dict) -}}
+{{- if or .Values.extraContainers .Values.extraVolumes -}}
+{{- $podSpec := deepCopy (get $podTemplate "spec" | default dict) -}}
+{{- with .Values.extraContainers -}}
+{{- $_ := set $podSpec "containers" (concat (get $podSpec "containers" | default list) .) -}}
+{{- end -}}
+{{- with .Values.extraVolumes -}}
+{{- $_ := set $podSpec "volumes" (concat (get $podSpec "volumes" | default list) .) -}}
+{{- end -}}
+{{- $_ := set $podTemplate "spec" $podSpec -}}
+{{- end -}}
+{{- if or $session.nodeSelector $session.affinity $session.tolerations $podTemplate }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -23,7 +34,7 @@ data:
         {{- toYaml . | nindent 8 }}
       {{- end }}
   {{- end }}
-  {{- with $session.podTemplate }}
+  {{- with $podTemplate }}
   session-pod-template.yaml: |
     {{- toYaml . | nindent 4 }}
   {{- end }}
