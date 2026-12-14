@@ -6,11 +6,16 @@ const mocks = vi.hoisted(() => ({
   scope: () => ({ scope: 'user' }),
   create: vi.fn().mockResolvedValue(undefined),
   update: vi.fn().mockResolvedValue(undefined),
+  rollback: vi.fn().mockResolvedValue({ id: 'profile', version: 4, name: 'Restored', created_at: '', updated_at: '', config: {} }),
   client: {
     getStorages: vi.fn().mockResolvedValue({ storages: [{ id: 'shared', name: 'Shared files' }], total: 1 }),
     getSandboxPolicies: vi.fn().mockResolvedValue({ sandbox_policies: [] }),
     getAvailableSessionPools: vi.fn().mockResolvedValue([]),
     getSessionProfiles: vi.fn().mockResolvedValue({ session_profiles: [] }),
+    getSessionProfileVersions: vi.fn().mockResolvedValue({ versions: [
+      { id: 'profile', version: 3, name: 'Current', created_at: '', updated_at: '2026-01-03T00:00:00Z', config: {} },
+      { id: 'profile', version: 2, name: 'Previous', created_at: '', updated_at: '2026-01-02T00:00:00Z', config: {} },
+    ] }),
     getUserInfo: vi.fn().mockResolvedValue({ principal_id: 'user-1' }),
     listSettingsSecrets: vi.fn().mockResolvedValue([{ id: 'secret-1', name: 'Deploy key', keys: ['token'], version: 1 }]),
     listGitHubIdentities: vi.fn().mockResolvedValue({ identities: [{ id: 'identity-1', connection_id: 'connection-1', connection_name: 'GitHub Enterprise', login: 'octocat' }] }),
@@ -18,7 +23,7 @@ const mocks = vi.hoisted(() => ({
 }))
 vi.mock('next/navigation', () => ({ usePathname: () => '/session-profiles/profile', useSearchParams: () => new URLSearchParams() }))
 vi.mock('../../../contexts/TeamScopeContext', () => ({ useTeamScope: () => ({ getScopeParams: mocks.scope, availableTeams: ['org/team', 'org/other'] }) }))
-vi.mock('../../../lib/agentapi-proxy-client', () => ({ createAgentAPIProxyClientFromStorage: () => ({ ...mocks.client, updateSessionProfile: mocks.update, createSessionProfile: mocks.create }) }))
+vi.mock('../../../lib/agentapi-proxy-client', () => ({ createAgentAPIProxyClientFromStorage: () => ({ ...mocks.client, updateSessionProfile: mocks.update, createSessionProfile: mocks.create, rollbackSessionProfile: mocks.rollback }) }))
 vi.mock('../../../components/settings/MCPServerSettings', () => ({ MCPServerSettings: () => null }))
 afterEach(() => { cleanup(); vi.clearAllMocks() })
 
@@ -52,6 +57,19 @@ describe('SessionProfileEditor storage', () => {
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
     await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(2))
     expect(mocks.update.mock.calls[1][1].config.params.storages).toEqual([])
+  })
+})
+
+describe('SessionProfileEditor version history', () => {
+  it('rolls a retained revision forward as a new current version', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const onSuccess = vi.fn()
+    render(<SessionProfileEditor section="history" onClose={vi.fn()} onSuccess={onSuccess} editingProfile={{ id: 'profile', version: 3, name: 'Current', scope: 'user', created_at: '', updated_at: '', config: {} }} />)
+
+    expect(await screen.findByText('v3')).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'この版へロールバック' }))
+    await waitFor(() => expect(mocks.rollback).toHaveBeenCalledWith('profile', 2))
+    expect(onSuccess).toHaveBeenCalledWith(expect.objectContaining({ version: 4 }))
   })
 })
 

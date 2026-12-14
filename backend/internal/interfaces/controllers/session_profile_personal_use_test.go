@@ -174,7 +174,7 @@ func TestResolveSessionProfileIncludesEnabledTeamProfileInAutomaticSelection(t *
 	}
 
 	profile, reason, err := controller.resolveSessionProfile(
-		context.Background(), "", "alice", entities.ScopeUser, "",
+		context.Background(), "", 0, "alice", entities.ScopeUser, "",
 		map[string]string{"repository": "acme/app"}, authz,
 	)
 	require.NoError(t, err)
@@ -183,14 +183,14 @@ func TestResolveSessionProfileIncludesEnabledTeamProfileInAutomaticSelection(t *
 
 	settings.SetEnabledTeamSessionProfileIDs(nil)
 	profile, _, err = controller.resolveSessionProfile(
-		context.Background(), "", "alice", entities.ScopeUser, "",
+		context.Background(), "", 0, "alice", entities.ScopeUser, "",
 		map[string]string{"repository": "acme/app"}, authz,
 	)
 	require.NoError(t, err)
 	require.Nil(t, profile)
 
 	profile, _, err = controller.resolveSessionProfile(
-		context.Background(), "team", "alice", entities.ScopeUser, "", nil, authz,
+		context.Background(), "team", 0, "alice", entities.ScopeUser, "", nil, authz,
 	)
 	require.Error(t, err)
 	require.Nil(t, profile)

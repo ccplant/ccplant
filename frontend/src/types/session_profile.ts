@@ -92,6 +92,7 @@ export interface SessionStateConfig {
 // SessionProfile entity
 export interface SessionProfile {
   id: string;
+  version?: number;
   name: string;
   description?: string;
   user_id?: string;
@@ -141,4 +142,12 @@ export interface SessionProfileListResponse {
   total?: number;
   page?: number;
   limit?: number;
+}
+
+export interface SessionProfileVersionsResponse {
+  versions: SessionProfileVersion[];
+}
+
+export interface SessionProfileVersion extends SessionProfile {
+  version: number;
 }

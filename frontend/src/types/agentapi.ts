@@ -252,6 +252,7 @@ export interface CreateSessionRequest {
   scope?: ResourceScope;
   team_id?: string;
   session_profile_id?: string;
+  session_profile_version?: number;
 }
 
 export interface Workspace {

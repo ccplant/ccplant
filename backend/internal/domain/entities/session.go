@@ -224,17 +224,21 @@ type StartRequest struct {
 	// SessionProfileID is an optional reference to a SessionProfile.
 	// When set, the profile's config is used as a base; explicit fields override it.
 	SessionProfileID string `json:"session_profile_id,omitempty"`
+	// SessionProfileVersion pins an explicit SessionProfileID to a retained revision.
+	// Zero selects the current revision and is the only valid value for automatic selection.
+	SessionProfileVersion int `json:"session_profile_version,omitempty"`
 	// ProfileMCPServers is resolved from SessionProfileID and is never accepted from the API.
-	ProfileFiles              []sessionsettings.ManagedFile      `json:"-"`
-	ProfileRepositories       []sessionsettings.RepositoryConfig `json:"-"`
-	ProfileMCPServers         *MCPServersSettings                `json:"-"`
-	ProfileSkills             []string                           `json:"-"`
-	ProfileGitHubRepositories []string                           `json:"-"`
-	ProfileCommandWrapper     string                             `json:"-"`
-	ProfileSystemPrompt       string                             `json:"-"`
-	ProfilePolicyYAML         string                             `json:"-"`
-	ProfileAuthorizedTeamIDs  []string                           `json:"-"`
-	ResolvedSessionProfileID  string                             `json:"-"`
+	ProfileFiles                  []sessionsettings.ManagedFile      `json:"-"`
+	ProfileRepositories           []sessionsettings.RepositoryConfig `json:"-"`
+	ProfileMCPServers             *MCPServersSettings                `json:"-"`
+	ProfileSkills                 []string                           `json:"-"`
+	ProfileGitHubRepositories     []string                           `json:"-"`
+	ProfileCommandWrapper         string                             `json:"-"`
+	ProfileSystemPrompt           string                             `json:"-"`
+	ProfilePolicyYAML             string                             `json:"-"`
+	ProfileAuthorizedTeamIDs      []string                           `json:"-"`
+	ResolvedSessionProfileID      string                             `json:"-"`
+	ResolvedSessionProfileVersion int                                `json:"-"`
 	// ProfileSecretIDs and SettingsTeamID are authorized profile capabilities
 	// resolved by the parent API. They must never be accepted from request JSON.
 	ProfileSecretIDs []string `json:"-"`

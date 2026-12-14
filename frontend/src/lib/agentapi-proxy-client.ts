@@ -49,6 +49,7 @@ import {
   SessionProfile,
   SessionProfileListParams,
   SessionProfileListResponse,
+  SessionProfileVersionsResponse,
   CreateSessionProfileRequest,
   UpdateSessionProfileRequest
 } from '../types/session_profile';
@@ -1154,7 +1155,7 @@ export class AgentAPIProxyClient {
     // Handle backward compatibility and new format
     let data: Partial<CreateSessionRequest>;
 
-    if (sessionData && (sessionData.environment || sessionData.tags || sessionData.metadata || sessionData.params || sessionData.scope || sessionData.team_id || sessionData.session_profile_id || sessionData.src_session_id || sessionData.workspace_id || sessionData.context_template_id)) {
+    if (sessionData && (sessionData.environment || sessionData.tags || sessionData.metadata || sessionData.params || sessionData.scope || sessionData.team_id || sessionData.session_profile_id || sessionData.session_profile_version || sessionData.src_session_id || sessionData.workspace_id || sessionData.context_template_id)) {
       // New format: sessionData contains environment, metadata, tags, params, scope, and/or team_id
       data = {
         environment: sessionData.environment as Record<string, string> | undefined,
@@ -1164,6 +1165,7 @@ export class AgentAPIProxyClient {
         scope: sessionData.scope as CreateSessionRequest['scope'],
         team_id: sessionData.team_id as string | undefined,
 		session_profile_id: sessionData.session_profile_id as string | undefined,
+		session_profile_version: sessionData.session_profile_version as number | undefined,
 		src_session_id: sessionData.src_session_id as string | undefined,
 		workspace_id: sessionData.workspace_id as string | undefined,
 		context_template_id: sessionData.context_template_id as string | undefined,
@@ -2778,6 +2780,17 @@ export class AgentAPIProxyClient {
    */
   async getSessionProfile(profileId: string): Promise<SessionProfile> {
     return this.makeRequest<SessionProfile>(`/session-profiles/${profileId}`);
+  }
+
+  async getSessionProfileVersions(profileId: string): Promise<SessionProfileVersionsResponse> {
+    return this.makeRequest<SessionProfileVersionsResponse>(`/session-profiles/${profileId}/versions`);
+  }
+
+  async rollbackSessionProfile(profileId: string, version: number): Promise<SessionProfile> {
+    return this.makeRequest<SessionProfile>(`/session-profiles/${profileId}/rollback`, {
+      method: 'POST',
+      body: JSON.stringify({ version }),
+    });
   }
 
   /**

@@ -9,6 +9,7 @@ import (
 // SessionProfile represents a named, reusable session configuration for a tenant
 type SessionProfile struct {
 	id                   string
+	version              int
 	name                 string
 	description          string
 	userID               string
@@ -103,6 +104,7 @@ func NewSessionProfile(id, name, userID string) *SessionProfile {
 	now := time.Now()
 	return &SessionProfile{
 		id:        id,
+		version:   1,
 		name:      name,
 		userID:    userID,
 		scope:     ScopeUser,
@@ -113,6 +115,22 @@ func NewSessionProfile(id, name, userID string) *SessionProfile {
 
 // ID returns the profile ID
 func (p *SessionProfile) ID() string { return p.id }
+
+// Version returns the immutable revision number represented by this profile.
+func (p *SessionProfile) Version() int {
+	if p.version < 1 {
+		return 1
+	}
+	return p.version
+}
+
+// SetVersion restores a persisted profile revision number.
+func (p *SessionProfile) SetVersion(version int) {
+	if version < 1 {
+		version = 1
+	}
+	p.version = version
+}
 
 // Name returns the profile name
 func (p *SessionProfile) Name() string { return p.name }

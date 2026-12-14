@@ -47,6 +47,27 @@ type githubRoutingProfileRepo struct {
 	profile *entities.SessionProfile
 }
 
+type versionedRoutingProfileRepo struct {
+	githubRoutingProfileRepo
+	versions map[int]*entities.SessionProfile
+}
+
+func (r versionedRoutingProfileRepo) GetVersion(_ context.Context, _ string, version int) (*entities.SessionProfile, error) {
+	profile := r.versions[version]
+	if profile == nil {
+		return nil, entities.ErrSessionProfileNotFound{ID: "version"}
+	}
+	return profile, nil
+}
+
+func (r versionedRoutingProfileRepo) ListVersions(context.Context, string) ([]*entities.SessionProfile, error) {
+	return nil, nil
+}
+
+func (r versionedRoutingProfileRepo) Rollback(context.Context, string, int) (*entities.SessionProfile, error) {
+	return nil, nil
+}
+
 type missingSettingsRepo struct {
 	repositories.SettingsRepository
 }
@@ -451,6 +472,25 @@ func TestGitHubRoutingDefaultsUsesProfileRepositoryAndConnection(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "acme/shared", repository)
 	require.Equal(t, "connection-1", connectionID)
+}
+
+func TestGitHubRoutingDefaultsUsesRequestedProfileVersion(t *testing.T) {
+	current := entities.NewSessionProfile("profile", "Current", "user-1")
+	currentConfig := entities.NewSessionProfileConfig()
+	currentConfig.SetProfileRepositories([]entities.ProfileRepository{{Repository: "acme/current", Path: "/current"}})
+	current.SetConfig(currentConfig)
+	historical := entities.NewSessionProfile("profile", "Historical", "user-1")
+	historical.SetVersion(2)
+	historicalConfig := entities.NewSessionProfileConfig()
+	historicalConfig.SetProfileRepositories([]entities.ProfileRepository{{Repository: "acme/historical", Path: "/historical"}})
+	historical.SetConfig(historicalConfig)
+	repo := versionedRoutingProfileRepo{githubRoutingProfileRepo: githubRoutingProfileRepo{profile: current}, versions: map[int]*entities.SessionProfile{2: historical}}
+	controller := &SessionController{sessionProfileRepo: repo}
+	authz := &auth.AuthorizationContext{User: entities.NewUser("user-1", entities.UserTypeRegular, "user-1"), PersonalScope: auth.PersonalScopeAuth{UserID: "user-1", CanRead: true, CanCreate: true}}
+
+	repository, _, err := controller.githubRoutingDefaults(context.Background(), entities.StartRequest{SessionProfileID: "profile", SessionProfileVersion: 2, Scope: entities.ScopeUser}, "user-1", authz)
+	require.NoError(t, err)
+	require.Equal(t, "acme/historical", repository)
 }
 
 func TestGitHubRepositoriesForSessionAllowsTeamWithoutSettings(t *testing.T) {

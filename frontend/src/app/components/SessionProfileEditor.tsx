@@ -1,6 +1,7 @@
 'use client'
 
-import { ArrowLeft, PanelLeft, X, Settings, KeyRound, Bot, Server, Terminal, Tags, Shield, Container, Clock, Files, LockKeyhole, Sparkles } from 'lucide-react'
+import { ArrowLeft, PanelLeft, X, Settings, KeyRound, Bot, Server, Terminal, Tags, Shield, Container, Clock, Files, LockKeyhole, Sparkles, History } from 'lucide-react'
+import { Alert, StatusPill, actionClass } from '@/design-system'
 import { SideNav } from '@/components/settings/ui/SideNav'
 import { SettingsPageHeader } from '@/components/settings/ui/SettingsPageHeader'
 import { usePathname, useSearchParams } from 'next/navigation'
@@ -8,6 +9,7 @@ import { usePathname, useSearchParams } from 'next/navigation'
 import { useState, useEffect, useRef } from 'react'
 import {
   SessionProfile,
+  SessionProfileVersion,
   CreateSessionProfileRequest,
   UpdateSessionProfileRequest,
   SessionProfileParams,
@@ -56,6 +58,7 @@ const profileSections = [
   { slug: 'sandbox', label: 'ネットワーク制限', icon: Shield, group: '実行基盤' },
   { slug: 'docker', label: 'Docker', icon: Container, group: '実行基盤' },
   { slug: 'lifecycle', label: '自動削除', icon: Clock, group: '実行基盤' },
+  { slug: 'history', label: 'バージョン履歴', icon: History, group: '管理' },
 ]
 
 type KeyValuePair = { key: string; value: string }
@@ -126,6 +129,9 @@ export default function SessionProfileEditor({
   const [githubRepositories, setGitHubRepositories] = useState('')
   const [linkedConnections, setLinkedConnections] = useState<GitHubIdentity[]>([])
   const [connectionId, setConnectionId] = useState('')
+  const [versions, setVersions] = useState<SessionProfileVersion[]>([])
+  const [versionsLoading, setVersionsLoading] = useState(false)
+  const [rollbackVersion, setRollbackVersion] = useState<number | null>(null)
 
   // Docker / DinD fields
   const [dockerEnabled, setDockerEnabled] = useState(false)
@@ -189,6 +195,35 @@ export default function SessionProfileEditor({
     }
     fetchConfigOptions()
   }, [getScopeParams, scope, teamId])
+
+  useEffect(() => {
+    if (!editingProfile) {
+      setVersions([])
+      return
+    }
+    let cancelled = false
+    setVersionsLoading(true)
+    createAgentAPIProxyClientFromStorage().getSessionProfileVersions(editingProfile.id)
+      .then(result => { if (!cancelled) setVersions(result.versions) })
+      .catch(() => { if (!cancelled) setVersions([]) })
+      .finally(() => { if (!cancelled) setVersionsLoading(false) })
+    return () => { cancelled = true }
+  }, [editingProfile])
+
+  const handleRollback = async (version: number) => {
+    if (!editingProfile || !window.confirm(`v${version} の内容を新しい最新版として復元しますか？`)) return
+    setRollbackVersion(version)
+    setError(null)
+    try {
+      const rolled = await createAgentAPIProxyClientFromStorage().rollbackSessionProfile(editingProfile.id, version)
+      setDirty(false)
+      onSuccess(rolled)
+    } catch (rollbackError) {
+      setError(rollbackError instanceof Error ? rollbackError.message : 'ロールバックに失敗しました')
+    } finally {
+      setRollbackVersion(null)
+    }
+  }
 
   useEffect(() => {
     const loadSecrets = async () => {
@@ -643,6 +678,39 @@ export default function SessionProfileEditor({
             <p className="mb-5 text-sm text-gray-500">ベース: {settingsTeamId ? `チーム ${settingsTeamId}` : '既定の個人・チーム設定'}。未指定の認証方法・モデル・環境変数・MCP はベースの設定を使用します。</p>
             {error && <p role="alert" className="mb-4 rounded-md bg-red-50 p-3 text-sm text-red-700 dark:bg-red-900/20 dark:text-red-400">{error}</p>}
             <fieldset disabled={isSubmitting} className="space-y-5">
+            {active.slug === 'history' && <div className="space-y-4">
+              {!editingProfile ? (
+                <Alert>バージョン履歴はプロファイルを最初に保存した後で利用できます。</Alert>
+              ) : versionsLoading ? (
+                <p role="status" className="text-sm text-gray-500">履歴を読み込んでいます...</p>
+              ) : versions.length === 0 ? (
+                <Alert tone="warning">バージョン履歴を読み込めませんでした。</Alert>
+              ) : (
+                <>
+                  <Alert>最新版に加えて直前3版を保持します。ロールバックすると、選んだ内容を持つ新しい版が作成されます。</Alert>
+                  <div className="space-y-3">
+                    {versions.map((profile, index) => (
+                      <div key={profile.version} className="rounded-lg border border-gray-200 bg-white p-4 dark:border-gray-700 dark:bg-gray-900">
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <div>
+                            <div className="flex items-center gap-2">
+                              <span className="font-semibold">v{profile.version}</span>
+                              {index === 0 && <StatusPill tone="success">最新版</StatusPill>}
+                            </div>
+                            <p className="mt-1 text-xs text-gray-500">{new Date(profile.updated_at).toLocaleString()} · {profile.name}</p>
+                          </div>
+                          {index > 0 && (
+                            <button type="button" className={actionClass('secondary')} disabled={rollbackVersion !== null} onClick={() => void handleRollback(profile.version)}>
+                              {rollbackVersion === profile.version ? '復元中...' : 'この版へロールバック'}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </>
+              )}
+            </div>}
             {active.slug === 'basic' && <div className="space-y-5">
 {/* Name */}
             <div>

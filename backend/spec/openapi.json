@@ -4585,6 +4585,37 @@
         }
       }
     },
+    "/session-profiles/{id}/versions": {
+      "get": {
+        "summary": "List retained session profile versions",
+        "description": "Returns the current profile followed by up to three retained previous revisions. Write-only values remain redacted.",
+        "operationId": "listSessionProfileVersions",
+        "tags": ["SessionProfiles"],
+        "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+        "responses": {
+          "200": {"description": "Current and retained profile revisions", "content": {"application/json": {"schema": {"type": "object", "properties": {"versions": {"type": "array", "items": {"$ref": "#/components/schemas/SessionProfileResponse"}}}}}}},
+          "403": {"description": "Forbidden"},
+          "404": {"description": "Session profile not found"}
+        }
+      }
+    },
+    "/session-profiles/{id}/rollback": {
+      "post": {
+        "summary": "Roll back a session profile",
+        "description": "Copies a retained revision into a new monotonically increasing current version.",
+        "operationId": "rollbackSessionProfile",
+        "tags": ["SessionProfiles"],
+        "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["version"], "properties": {"version": {"type": "integer", "minimum": 1}}}}}},
+        "responses": {
+          "200": {"description": "New current profile revision", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/SessionProfileResponse"}}}},
+          "400": {"description": "Invalid version"},
+          "403": {"description": "Forbidden"},
+          "404": {"description": "Session profile or retained version not found"},
+          "409": {"description": "Concurrent session profile graph update"}
+        }
+      }
+    },
     "/storages": {
       "post": {
         "summary": "Create persistent storage", "operationId": "createStorage", "tags": ["Storage"],
@@ -8904,6 +8935,11 @@
           "resolved_session_profile_id": {
             "type": "string"
           },
+          "resolved_session_profile_version": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Resolved profile revision, or 0 when no profile was selected."
+          },
           "placement": {
             "$ref": "#/components/schemas/SessionStartPlacement"
           },
@@ -9022,6 +9058,15 @@
           "team_id": {
             "type": "string",
             "description": "Team identifier (e.g., 'org/team-slug') when scope is 'team'"
+          },
+          "session_profile_id": {
+            "type": "string",
+            "description": "Explicit session profile to apply"
+          },
+          "session_profile_version": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Retained revision of the explicit session profile. Requires session_profile_id; omitted means the current revision."
           }
         }
       },
@@ -12764,6 +12809,11 @@
           "id": {
             "type": "string",
             "description": "Session profile ID"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Monotonically increasing profile revision"
           },
           "name": {
             "type": "string",

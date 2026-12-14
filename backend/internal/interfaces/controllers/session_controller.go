@@ -217,7 +217,7 @@ func (c *SessionController) githubRepositoriesForSession(ctx context.Context, re
 		repositories = append(repositories, "^"+regexp.QuoteMeta(repository.FullName)+"$")
 	}
 	if len(repositories) == 0 && c.sessionProfileRepo != nil {
-		profile, _, err := c.resolveSessionProfile(ctx, req.SessionProfileID, userID, req.Scope, req.TeamID, req.Tags, authzCtx)
+		profile, _, err := c.resolveSessionProfile(ctx, req.SessionProfileID, req.SessionProfileVersion, userID, req.Scope, req.TeamID, req.Tags, authzCtx)
 		if err != nil {
 			return nil, err
 		}
@@ -264,7 +264,7 @@ func (c *SessionController) githubRoutingDefaults(ctx context.Context, req entit
 	if c.sessionProfileRepo == nil || (repository != "" && connectionID != "") {
 		return repository, connectionID, nil
 	}
-	profile, _, err := c.resolveSessionProfile(ctx, req.SessionProfileID, userID, req.Scope, req.TeamID, req.Tags, authzCtx)
+	profile, _, err := c.resolveSessionProfile(ctx, req.SessionProfileID, req.SessionProfileVersion, userID, req.Scope, req.TeamID, req.Tags, authzCtx)
 	if err != nil {
 		return "", "", err
 	}
@@ -708,6 +708,9 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 	startReq.ReuseMatchTags, startReq.ReuseMessage, startReq.StopBeforeReuse = nil, "", false
 	startReq.ReuseSession = false
 	startReq.LimitMatchTags, startReq.MaxSessions = nil, 0
+	if startReq.SessionProfileVersion < 0 || (startReq.SessionProfileVersion > 0 && startReq.SessionProfileID == "") {
+		return echo.NewHTTPError(http.StatusBadRequest, "session_profile_version requires an explicit session_profile_id")
+	}
 
 	// Persist the explicit input before profile defaults are merged.
 	startInput, err := json.Marshal(startReq)
@@ -719,6 +722,7 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 		profile, profileReason, err := c.resolveSessionProfile(
 			ctx.Request().Context(),
 			startReq.SessionProfileID,
+			startReq.SessionProfileVersion,
 			userID,
 			startReq.Scope,
 			startReq.TeamID,
@@ -732,6 +736,7 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 		if profile != nil {
 			profileResolution["selected_profile_id"] = profile.ID()
 			profileResolution["selected_profile_name"] = profile.Name()
+			profileResolution["selected_profile_version"] = profile.Version()
 			if tags := profile.SelectorTags(); len(tags) > 0 {
 				profileResolution["selector_tags"] = tags
 			}
@@ -821,7 +826,8 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 		return ctx.JSON(http.StatusOK, map[string]interface{}{
 			"dry_run": true, "session_id": sessionID, "decision": "create",
 			"effective_request": effectiveRequest, "resolved_session_profile_id": startReq.ResolvedSessionProfileID,
-			"placement": preview.Placement, "settings": settings, "redactions": redactions,
+			"resolved_session_profile_version": startReq.ResolvedSessionProfileVersion,
+			"placement":                        preview.Placement, "settings": settings, "redactions": redactions,
 			"resolution": resolution,
 			"effects":    effects,
 			"warnings":   []string{"Dry-run does not reserve capacity; a later start may resolve differently."},
@@ -3325,7 +3331,8 @@ func (c *SessionController) getRoutedSessionSandboxDomains(ctx echo.Context, ses
 // then the legacy profile-level default flag.
 func (c *SessionController) resolveSessionProfile(
 	ctx context.Context,
-	profileID,
+	profileID string,
+	profileVersion int,
 	userID string,
 	scope entities.ResourceScope,
 	teamID string,
@@ -3333,7 +3340,17 @@ func (c *SessionController) resolveSessionProfile(
 	authzCtx *auth.AuthorizationContext,
 ) (*entities.SessionProfile, string, error) {
 	if profileID != "" {
-		profile, err := c.sessionProfileRepo.Get(ctx, profileID)
+		var profile *entities.SessionProfile
+		var err error
+		if profileVersion > 0 {
+			versionRepo, ok := c.sessionProfileRepo.(repositories.SessionProfileVersionRepository)
+			if !ok {
+				return nil, "", echo.NewHTTPError(http.StatusNotImplemented, "session profile versions are unavailable")
+			}
+			profile, err = versionRepo.GetVersion(ctx, profileID, profileVersion)
+		} else {
+			profile, err = c.sessionProfileRepo.Get(ctx, profileID)
+		}
 		if err != nil {
 			log.Printf("[SESSION] Warning: could not resolve session_profile_id %q: %v", profileID, err)
 			if _, ok := err.(entities.ErrSessionProfileNotFound); ok {
@@ -3519,7 +3536,9 @@ func applySessionProfile(
 			startReq.Tags = make(map[string]string)
 		}
 		startReq.Tags["session_profile_id"] = profile.ID()
+		startReq.Tags["session_profile_version"] = strconv.Itoa(profile.Version())
 		startReq.ResolvedSessionProfileID = profile.ID()
+		startReq.ResolvedSessionProfileVersion = profile.Version()
 		startReq.ProfileMCPServers = cfg.MCPServers()
 		startReq.ProfileSkills = cfg.Skills()
 		startReq.ProfileGitHubRepositories = cfg.GitHubRepositories()
