@@ -3687,7 +3687,7 @@ export class AgentAPIProxyClient {
     return suppliers.flat().filter((supplier) => supplier.manager_id === managerID);
   }
 
-  async createSessionPoolSupplier(managerID: string, input: Pick<SessionPoolSupplier, 'pool' | 'min_idle' | 'max_runners'>): Promise<SessionPoolSupplier> {
+  async createSessionPoolSupplier(managerID: string, input: Pick<SessionPoolSupplier, 'pool' | 'min_idle' | 'max_runners'> & Partial<Pick<SessionPoolSupplier, 'weight'>>): Promise<SessionPoolSupplier> {
     return this.makeRequest(`/session-pools/${encodeURIComponent(input.pool)}/suppliers/${encodeURIComponent(managerID)}`, { method: 'POST', body: JSON.stringify(input) });
   }
 
@@ -3700,9 +3700,9 @@ export class AgentAPIProxyClient {
     return result.pool_bindings ?? [];
   }
 
-  async createSessionPoolBinding(pool: string, subjectType: 'user' | 'team' | 'all', subjectID: string, roles: 'use' | 'manage' | 'manage_and_use' | Array<'use' | 'manage'> = 'use', priority = 0, maxConcurrent = 0): Promise<SessionPoolBinding> {
+  async createSessionPoolBinding(pool: string, subjectType: 'user' | 'team' | 'all', subjectID: string, roles: 'use' | 'manage' | 'manage_and_use' | Array<'use' | 'manage'> = 'use', weight = 1, maxConcurrent = 0): Promise<SessionPoolBinding> {
     const roleInput = Array.isArray(roles) ? { roles } : { role: roles };
-    return this.makeRequest(`/session-pools/${encodeURIComponent(pool)}/bindings`, { method: 'POST', body: JSON.stringify({ subject_type: subjectType, subject_id: subjectID, ...roleInput, priority, max_concurrent: maxConcurrent }) });
+    return this.makeRequest(`/session-pools/${encodeURIComponent(pool)}/bindings`, { method: 'POST', body: JSON.stringify({ subject_type: subjectType, subject_id: subjectID, ...roleInput, weight, max_concurrent: maxConcurrent }) });
   }
 
   async listManagedSessionPools(): Promise<LogicalSessionPool[]> {
@@ -3732,11 +3732,11 @@ export class AgentAPIProxyClient {
     return result.pool_suppliers ?? [];
   }
 
-  async createManagedSessionPoolSupplier(pool: string, managerID: string, input: { min_idle?: number; max_runners?: number; enabled?: boolean }): Promise<SessionPoolSupplier> {
+  async createManagedSessionPoolSupplier(pool: string, managerID: string, input: { weight?: number; min_idle?: number; max_runners?: number; enabled?: boolean }): Promise<SessionPoolSupplier> {
     return this.makeRequest(`/session-pools/${encodeURIComponent(pool)}/suppliers/${encodeURIComponent(managerID)}`, { method: 'POST', body: JSON.stringify(input) });
   }
 
-  async patchManagedSessionPoolSupplier(pool: string, managerID: string, input: { enabled?: boolean; draining?: boolean; min_idle?: number; max_runners?: number }): Promise<SessionPoolSupplier> {
+  async patchManagedSessionPoolSupplier(pool: string, managerID: string, input: { enabled?: boolean; draining?: boolean; weight?: number; min_idle?: number; max_runners?: number }): Promise<SessionPoolSupplier> {
     return this.makeRequest(`/session-pools/${encodeURIComponent(pool)}/suppliers/${encodeURIComponent(managerID)}`, { method: 'PATCH', body: JSON.stringify(input) });
   }
 
@@ -3744,11 +3744,11 @@ export class AgentAPIProxyClient {
     await this.makeRequest(`/session-pools/${encodeURIComponent(pool)}/suppliers/${encodeURIComponent(managerID)}`, { method: 'DELETE' });
   }
 
-  async createManagedSessionPoolBinding(pool: string, subjectType: 'user' | 'team' | 'all', subjectID: string, role: 'use' | 'manage' | 'manage_and_use', priority = 0, maxConcurrent = 0, enabled = true): Promise<SessionPoolBinding> {
-    return this.makeRequest(`/session-pools/${encodeURIComponent(pool)}/bindings`, { method: 'POST', body: JSON.stringify({ subject_type: subjectType, subject_id: subjectID, role, priority, max_concurrent: maxConcurrent, enabled }) });
+  async createManagedSessionPoolBinding(pool: string, subjectType: 'user' | 'team' | 'all', subjectID: string, role: 'use' | 'manage' | 'manage_and_use', weight = 1, maxConcurrent = 0, enabled = true): Promise<SessionPoolBinding> {
+    return this.makeRequest(`/session-pools/${encodeURIComponent(pool)}/bindings`, { method: 'POST', body: JSON.stringify({ subject_type: subjectType, subject_id: subjectID, role, weight, max_concurrent: maxConcurrent, enabled }) });
   }
 
-  async patchManagedSessionPoolBinding(pool: string, bindingID: string, input: { role?: 'use' | 'manage' | 'manage_and_use'; roles?: Array<'use' | 'manage'>; enabled?: boolean; priority?: number; max_concurrent?: number }): Promise<SessionPoolBinding> {
+  async patchManagedSessionPoolBinding(pool: string, bindingID: string, input: { role?: 'use' | 'manage' | 'manage_and_use'; roles?: Array<'use' | 'manage'>; enabled?: boolean; weight?: number; max_concurrent?: number }): Promise<SessionPoolBinding> {
     return this.makeRequest(`/session-pools/${encodeURIComponent(pool)}/bindings/${encodeURIComponent(bindingID)}`, { method: 'PATCH', body: JSON.stringify(input) });
   }
 

@@ -1410,6 +1410,9 @@ func (s *Server) PreviewSession(ctx context.Context, sessionID string, startReq 
 				return nil, err
 			}
 			placement := entities.SessionStartPlacement{Transport: portrepos.SessionRouteTransportDirectRuntime, Pool: route.PoolName(), BindingID: route.BindingID()}
+			if manager := route.SelectedManager(); manager != nil {
+				placement.ManagerID = manager.ID
+			}
 			preview, err := s.previewWithPlacement(ctx, sessionID, startReq, userID, teams, placement)
 			if preview != nil {
 				preview.Resolution = map[string]interface{}{"pool": trace, "placement": map[string]interface{}{"reason": "session_runner_pool_selected"}}
@@ -1700,11 +1703,9 @@ func (s *Server) createPoolSession(ctx context.Context, route sessionrunnercore.
 	if err != nil {
 		return nil, fmt.Errorf("create pool runtime credential: %w", err)
 	}
-	authorizedManagerIDs := make([]string, 0, len(route.Managers()))
-	for _, manager := range route.Managers() {
-		if manager != nil {
-			authorizedManagerIDs = append(authorizedManagerIDs, manager.ID)
-		}
+	authorizedManagerIDs := make([]string, 0, 1)
+	if manager := route.SelectedManager(); manager != nil {
+		authorizedManagerIDs = append(authorizedManagerIDs, manager.ID)
 	}
 	allocation := &sessionrunnercore.Allocation{
 		SessionID: sessionID, Pool: pool, BindingID: route.BindingID(), Generation: 1,

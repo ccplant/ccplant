@@ -170,7 +170,7 @@ func ensureBuiltInPool(ctx context.Context, store sessionrunnercore.Store, manag
 	}
 	if err := store.CreateBinding(ctx, &sessionrunnercore.Binding{
 		Pool: poolName, SubjectType: subjectType, Role: role,
-		ExplicitOnly: registration.Pool.ExplicitOnly, Priority: registration.Pool.Priority,
+		ExplicitOnly: registration.Pool.ExplicitOnly, Weight: registration.Pool.Weight,
 		Enabled: true,
 	}); err != nil {
 		return fmt.Errorf("create pool binding: %w", err)

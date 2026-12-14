@@ -18,6 +18,7 @@ export interface SessionPoolSupplier {
   pool: string
   manager_id: string
   labels?: Record<string, string>
+  weight?: number
   min_idle?: number
   max_runners?: number
   enabled: boolean
@@ -34,7 +35,7 @@ export interface SessionPoolBinding {
   role: 'use' | 'manage' | 'manage_and_use'
   roles?: Array<'use' | 'manage'>
   enabled: boolean
-  priority?: number
+  weight: number
   max_concurrent?: number
 }
 

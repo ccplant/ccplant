@@ -861,7 +861,7 @@ spec:
             - {name: AGENTAPI_SESSION_MANAGER_BUILTIN_POOL, value: {{ required "sessionManager.builtin.pool.name is required when builtin registration is enabled" (dig "pool" "name" "" $builtin) | quote }}}
             - {name: AGENTAPI_SESSION_MANAGER_BUILTIN_POOL_LABELS, value: {{ dig "pool" "labels" (dict) $builtin | toJson | quote }}}
             - {name: AGENTAPI_SESSION_MANAGER_BUILTIN_POOL_EXPLICIT_ONLY, value: {{ dig "pool" "explicitOnly" false $builtin | quote }}}
-            - {name: AGENTAPI_SESSION_MANAGER_BUILTIN_POOL_PRIORITY, value: {{ dig "pool" "priority" -1 $builtin | quote }}}
+            - {name: AGENTAPI_SESSION_MANAGER_BUILTIN_POOL_WEIGHT, value: {{ dig "pool" "weight" 1 $builtin | quote }}}
             - {name: AGENTAPI_SESSION_MANAGER_BUILTIN_BINDING_SUBJECT_TYPE, value: {{ dig "pool" "binding" "subjectType" "all" $builtin | quote }}}
             - {name: AGENTAPI_SESSION_MANAGER_BUILTIN_BINDING_ROLE, value: {{ dig "pool" "binding" "role" "use" $builtin | quote }}}
             {{- end }}

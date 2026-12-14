@@ -911,6 +911,7 @@ func TestSessionManagerBuiltinRegistrationFromEnv(t *testing.T) {
 	t.Setenv("AGENTAPI_SESSION_MANAGER_BUILTIN_MANAGER_ID", "builtin-dev")
 	t.Setenv("AGENTAPI_SESSION_MANAGER_BUILTIN_CONNECTION_TOKEN", "connection-token")
 	t.Setenv("AGENTAPI_SESSION_MANAGER_BUILTIN_POOL", "builtin")
+	t.Setenv("AGENTAPI_SESSION_MANAGER_BUILTIN_POOL_WEIGHT", "7")
 	t.Setenv("AGENTAPI_SESSION_MANAGER_BUILTIN_POOL_LABELS", `{"environment":"dev"}`)
 
 	loaded, err := LoadConfig("")
@@ -918,5 +919,14 @@ func TestSessionManagerBuiltinRegistrationFromEnv(t *testing.T) {
 	assert.Equal(t, "builtin-dev", loaded.SessionManager.Builtin.ManagerID)
 	assert.Equal(t, "connection-token", loaded.SessionManager.Builtin.ConnectionToken)
 	assert.Equal(t, "builtin", loaded.SessionManager.Builtin.Pool.Name)
+	assert.Equal(t, 7, loaded.SessionManager.Builtin.Pool.Weight)
 	assert.Equal(t, "dev", loaded.SessionManager.Builtin.Pool.Labels["environment"])
+}
+
+func TestSessionManagerBuiltinLegacyPriorityEnvBecomesWeight(t *testing.T) {
+	t.Setenv("AGENTAPI_SESSION_MANAGER_BUILTIN_POOL_PRIORITY", "-1")
+
+	loaded, err := LoadConfig("")
+	assert.NoError(t, err)
+	assert.Equal(t, 1, loaded.SessionManager.Builtin.Pool.Weight)
 }

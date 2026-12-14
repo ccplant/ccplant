@@ -7737,6 +7737,34 @@
         "tags": [
           "Session Pools"
         ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "weight": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "default": 1
+                  },
+                  "min_idle": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "max_runners": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        },
         "responses": {
           "201": {
             "description": "Supplier created"
@@ -7749,6 +7777,36 @@
         "tags": [
           "Session Pools"
         ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "weight": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "min_idle": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "max_runners": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "draining": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "Supplier updated"

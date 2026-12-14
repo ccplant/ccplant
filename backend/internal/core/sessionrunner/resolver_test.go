@@ -77,11 +77,57 @@ func TestResolveRouteReturnsSealedAuthorizedRoute(t *testing.T) {
 	require.Equal(t, "linux", route.PoolName())
 	require.Equal(t, "binding-alice", route.BindingID())
 	require.Equal(t, []string{"manager-a"}, []string{route.Managers()[0].ID})
+	require.Equal(t, "manager-a", route.SelectedManager().ID)
 
 	managers := route.Managers()
 	managers = append(managers, store.managers[1])
 	require.Len(t, managers, 2)
 	require.Len(t, route.Managers(), 1, "callers must not be able to add managers to an authorized route")
+}
+
+func TestResolveRouteSelectsSupplierByWeight(t *testing.T) {
+	store := &resolverStore{
+		managers: []*Manager{directManager("manager-b"), directManager("manager-a")},
+		pools:    []*LogicalPool{{Name: "linux", Enabled: true}},
+		suppliers: []*PoolSupplier{
+			{Pool: "linux", ManagerID: "manager-a", Enabled: true, Weight: 1},
+			{Pool: "linux", ManagerID: "manager-b", Enabled: true, Weight: 9},
+		},
+		bindings: []*Binding{{ID: "binding-alice", Pool: "linux", SubjectType: SubjectUser, SubjectID: "alice", Enabled: true}},
+	}
+	resolver := NewResolver(store, 0)
+	resolver.randomFloat64 = func() float64 { return 0 }
+	route, err := resolver.ResolveRoute(context.Background(), Subject{Type: SubjectUser, ID: "alice"}, RouteRequest{RequestedPool: "linux"})
+	require.NoError(t, err)
+	require.Equal(t, "manager-a", route.SelectedManager().ID)
+	require.Equal(t, []string{"manager-a", "manager-b"}, []string{route.Managers()[0].ID, route.Managers()[1].ID})
+
+	resolver.randomFloat64 = func() float64 { return 0.99 }
+	route, err = resolver.ResolveRoute(context.Background(), Subject{Type: SubjectUser, ID: "alice"}, RouteRequest{RequestedPool: "linux"})
+	require.NoError(t, err)
+	require.Equal(t, "manager-b", route.SelectedManager().ID)
+
+	resolver.randomFloat64 = func() float64 { return 0.99 }
+	route, err = resolver.ResolveRoute(context.Background(), Subject{Type: SubjectUser, ID: "alice"}, RouteRequest{RequestedPool: "linux", RequiredManagerID: "manager-a"})
+	require.NoError(t, err)
+	require.Equal(t, "manager-a", route.SelectedManager().ID, "an explicit manager must bypass supplier weighting")
+}
+
+func TestResolveRouteTreatsLegacySupplierWeightAsOne(t *testing.T) {
+	store := &resolverStore{
+		managers: []*Manager{directManager("manager-a"), directManager("manager-b")},
+		pools:    []*LogicalPool{{Name: "linux", Enabled: true}},
+		suppliers: []*PoolSupplier{
+			{Pool: "linux", ManagerID: "manager-a", Enabled: true},
+			{Pool: "linux", ManagerID: "manager-b", Enabled: true, Weight: 1},
+		},
+		bindings: []*Binding{{ID: "binding-alice", Pool: "linux", SubjectType: SubjectUser, SubjectID: "alice", Enabled: true}},
+	}
+	resolver := NewResolver(store, 0)
+	resolver.randomFloat64 = func() float64 { return 0.75 }
+	route, err := resolver.ResolveRoute(context.Background(), Subject{Type: SubjectUser, ID: "alice"}, RouteRequest{RequestedPool: "linux"})
+	require.NoError(t, err)
+	require.Equal(t, "manager-b", route.SelectedManager().ID)
 }
 
 func TestResolveRouteRejectsManagerWithoutDirectRuntimeCapabilities(t *testing.T) {
@@ -102,7 +148,7 @@ func TestResolveRouteRejectsManagerWithoutDirectRuntimeCapabilities(t *testing.T
 	require.NotNil(t, route)
 }
 
-func TestResolveRouteUsesLocalOnlyAsLowestPriority(t *testing.T) {
+func TestResolveRouteUsesLocalOnlyWhenNoWeightedPoolIsEligible(t *testing.T) {
 	store := &resolverStore{
 		managers:  []*Manager{directManager("manager-a")},
 		pools:     []*LogicalPool{{Name: "linux", Enabled: true}},
@@ -146,8 +192,8 @@ func TestResolveRouteConstrainsExplicitManagerThroughSuppliedAuthorizedPool(t *t
 			{Pool: "manager-pool", ManagerID: "manager-a", Enabled: true},
 		},
 		bindings: []*Binding{
-			{ID: "high-binding", Pool: "high", SubjectType: SubjectUser, SubjectID: "alice", Enabled: true, Priority: 100},
-			{ID: "manager-binding", Pool: "manager-pool", SubjectType: SubjectUser, SubjectID: "alice", Enabled: true, Priority: 10},
+			{ID: "high-binding", Pool: "high", SubjectType: SubjectUser, SubjectID: "alice", Enabled: true, Weight: 100},
+			{ID: "manager-binding", Pool: "manager-pool", SubjectType: SubjectUser, SubjectID: "alice", Enabled: true, Weight: 10},
 		},
 	}
 
@@ -205,7 +251,7 @@ func TestResolverManageAndUseBindingGrantsUseAccess(t *testing.T) {
 	require.Equal(t, "linux", resolved.Pool.Name)
 }
 
-func TestResolverSelectsHighestPriorityEffectiveBinding(t *testing.T) {
+func TestResolverSelectsPoolByWeight(t *testing.T) {
 	store := &resolverStore{
 		managers: []*Manager{{ID: "manager-a", Enabled: true}},
 		pools: []*LogicalPool{
@@ -217,16 +263,23 @@ func TestResolverSelectsHighestPriorityEffectiveBinding(t *testing.T) {
 			{Pool: "higher", ManagerID: "manager-a", Enabled: true},
 		},
 		bindings: []*Binding{
-			{Pool: "lower", SubjectType: SubjectUser, SubjectID: "alice", Enabled: true, Priority: 10},
-			{Pool: "higher", SubjectType: SubjectUser, SubjectID: "alice", Enabled: true, Priority: 20},
+			{Pool: "lower", SubjectType: SubjectUser, SubjectID: "alice", Enabled: true, Weight: 10},
+			{Pool: "higher", SubjectType: SubjectUser, SubjectID: "alice", Enabled: true, Weight: 20},
 		},
 	}
 
-	resolved, err := NewResolver(store, 0).Resolve(context.Background(), Subject{Type: SubjectUser, ID: "alice"}, "", nil)
+	resolver := NewResolver(store, 0)
+	resolver.randomFloat64 = func() float64 { return 0 }
+	resolved, err := resolver.Resolve(context.Background(), Subject{Type: SubjectUser, ID: "alice"}, "", nil)
 	require.NoError(t, err)
 	require.Equal(t, "higher", resolved.Pool.Name)
 
-	resolved, err = NewResolver(store, 0).Resolve(context.Background(), Subject{Type: SubjectUser, ID: "alice"}, "lower", nil)
+	resolver.randomFloat64 = func() float64 { return 0.99 }
+	resolved, err = resolver.Resolve(context.Background(), Subject{Type: SubjectUser, ID: "alice"}, "", nil)
+	require.NoError(t, err)
+	require.Equal(t, "lower", resolved.Pool.Name)
+
+	resolved, err = resolver.Resolve(context.Background(), Subject{Type: SubjectUser, ID: "alice"}, "lower", nil)
 	require.NoError(t, err)
 	require.Equal(t, "lower", resolved.Pool.Name)
 }
@@ -245,8 +298,8 @@ func TestResolverTraceExplainsSelectionAndExclusions(t *testing.T) {
 			{Pool: "private", ManagerID: "manager-a", Enabled: true},
 		},
 		bindings: []*Binding{
-			{ID: "binding-selected", Pool: "selected", SubjectType: SubjectUser, SubjectID: "alice", Enabled: true, Priority: 20},
-			{ID: "binding-explicit", Pool: "explicit", SubjectType: SubjectUser, SubjectID: "alice", Enabled: true, Priority: 100, ExplicitOnly: true},
+			{ID: "binding-selected", Pool: "selected", SubjectType: SubjectUser, SubjectID: "alice", Enabled: true, Weight: 20},
+			{ID: "binding-explicit", Pool: "explicit", SubjectType: SubjectUser, SubjectID: "alice", Enabled: true, Weight: 100, ExplicitOnly: true},
 			{ID: "binding-private", Pool: "private", SubjectType: SubjectUser, SubjectID: "bob", Enabled: true},
 		},
 	}
@@ -254,7 +307,7 @@ func TestResolverTraceExplainsSelectionAndExclusions(t *testing.T) {
 	resolved, trace, err := NewResolver(store, 0).ResolveWithTrace(context.Background(), Subject{Type: SubjectUser, ID: "alice"}, "", map[string]string{"allocator.arch": "amd64"})
 	require.NoError(t, err)
 	require.Equal(t, "selected", resolved.Pool.Name)
-	require.Equal(t, "highest_priority_eligible_binding", trace.Reason)
+	require.Equal(t, "weighted_eligible_binding", trace.Reason)
 	require.Equal(t, "selected", trace.SelectedPool)
 	require.Len(t, trace.Candidates, 2, "unauthorized pools must not be disclosed")
 	require.Equal(t, []string{"explicit_selection_required"}, trace.Candidates[0].ExcludedBy)
@@ -301,7 +354,7 @@ func TestResolverDoesNotUseAllocatorPoolTagAsPoolSelector(t *testing.T) {
 	require.Nil(t, resolved)
 }
 
-func TestResolverBreaksEqualPriorityByPoolName(t *testing.T) {
+func TestResolverUsesStablePoolOrderForWeightedBoundary(t *testing.T) {
 	store := &resolverStore{
 		managers: []*Manager{{ID: "manager-a", Enabled: true}},
 		pools: []*LogicalPool{
@@ -313,12 +366,14 @@ func TestResolverBreaksEqualPriorityByPoolName(t *testing.T) {
 			{Pool: "a-pool", ManagerID: "manager-a", Enabled: true},
 		},
 		bindings: []*Binding{
-			{Pool: "z-pool", SubjectType: SubjectAll, Enabled: true, Priority: 10},
-			{Pool: "a-pool", SubjectType: SubjectAll, Enabled: true, Priority: 10},
+			{Pool: "z-pool", SubjectType: SubjectAll, Enabled: true, Weight: 10},
+			{Pool: "a-pool", SubjectType: SubjectAll, Enabled: true, Weight: 10},
 		},
 	}
 
-	resolved, err := NewResolver(store, 0).Resolve(context.Background(), Subject{Type: SubjectUser, ID: "alice"}, "", nil)
+	resolver := NewResolver(store, 0)
+	resolver.randomFloat64 = func() float64 { return 0 }
+	resolved, err := resolver.Resolve(context.Background(), Subject{Type: SubjectUser, ID: "alice"}, "", nil)
 	require.NoError(t, err)
 	require.Equal(t, "a-pool", resolved.Pool.Name)
 }
@@ -363,7 +418,7 @@ func TestResolverExcludesManagerUntilHeartbeatAndRestoresItsPoolAfterRecovery(t 
 		managers:  []*Manager{manager},
 		pools:     []*LogicalPool{{Name: "linux", Enabled: true}},
 		suppliers: []*PoolSupplier{{Pool: "linux", ManagerID: "manager-a", Enabled: true}},
-		bindings:  []*Binding{{Pool: "linux", SubjectType: SubjectUser, SubjectID: "alice", Enabled: true, Priority: 100}},
+		bindings:  []*Binding{{Pool: "linux", SubjectType: SubjectUser, SubjectID: "alice", Enabled: true, Weight: 100}},
 	}
 	resolver := NewResolver(store, 90*time.Second)
 	resolver.now = func() time.Time { return now }
@@ -380,7 +435,7 @@ func TestResolverExcludesManagerUntilHeartbeatAndRestoresItsPoolAfterRecovery(t 
 	manager.LastHeartbeatAt = now
 	resolved, err = resolver.Resolve(context.Background(), Subject{Type: SubjectUser, ID: "alice"}, "", nil)
 	require.NoError(t, err)
-	require.Equal(t, "linux", resolved.Pool.Name, "healthy heartbeat must restore the original pool priority")
+	require.Equal(t, "linux", resolved.Pool.Name, "healthy heartbeat must restore the pool with its original weight")
 }
 
 func TestResolverUsesSharedManagerLivenessInsteadOfPersistedHeartbeat(t *testing.T) {
