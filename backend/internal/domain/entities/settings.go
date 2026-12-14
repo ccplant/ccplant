@@ -177,9 +177,10 @@ type Settings struct {
 	slackHomeChannelEnabled bool     // Allow the verified Slack identity to operate personal sessions from DM
 	notificationChannels    []string // Active notification channels (e.g. "web", "slack")
 	externalSessionManagers []ExternalSessionManagerEntry
-	defaultSessionProfileID string   // ID of the default session profile for this tenant
-	enabledTeamProfileIDs   []string // Team profiles opted into personal-session selection
-	defaultAgentType        string   // Agent type used when a session does not specify one
+	defaultSessionProfileID string            // ID of the default session profile for this tenant
+	enabledTeamProfileIDs   []string          // Team profiles opted into personal-session selection
+	teamProfileCredentials  map[string]string // Per-profile credential source for personal use; absent preserves legacy team credentials
+	defaultAgentType        string            // Agent type used when a session does not specify one
 	autoSuspend             *AutoSuspendSettings
 	secretSettings          []SecretSetting
 	createdAt               time.Time
@@ -565,7 +566,44 @@ func (s *Settings) EnabledTeamSessionProfileIDs() []string {
 // SetEnabledTeamSessionProfileIDs replaces the team profiles opted into personal use.
 func (s *Settings) SetEnabledTeamSessionProfileIDs(ids []string) {
 	s.enabledTeamProfileIDs = append([]string(nil), ids...)
+	if len(s.teamProfileCredentials) > 0 {
+		enabled := make(map[string]struct{}, len(ids))
+		for _, id := range ids {
+			enabled[id] = struct{}{}
+		}
+		for id := range s.teamProfileCredentials {
+			if _, ok := enabled[id]; !ok {
+				delete(s.teamProfileCredentials, id)
+			}
+		}
+	}
 	s.updatedAt = time.Now()
+}
+
+// TeamProfileCredentialSources returns explicit credential choices for team
+// profiles used by personal sessions. Missing entries retain the legacy team
+// credential behavior so existing opt-ins do not change silently.
+func (s *Settings) TeamProfileCredentialSources() map[string]string {
+	result := make(map[string]string, len(s.teamProfileCredentials))
+	for id, source := range s.teamProfileCredentials {
+		result[id] = source
+	}
+	return result
+}
+
+func (s *Settings) SetTeamProfileCredentialSources(sources map[string]string) {
+	s.teamProfileCredentials = make(map[string]string, len(sources))
+	for id, source := range sources {
+		s.teamProfileCredentials[id] = source
+	}
+	s.updatedAt = time.Now()
+}
+
+// TeamProfileCredentialSource returns the explicit choice and whether one was
+// stored. Callers must treat a missing choice as the legacy team source.
+func (s *Settings) TeamProfileCredentialSource(profileID string) (string, bool) {
+	source, ok := s.teamProfileCredentials[profileID]
+	return source, ok
 }
 
 // GitHubRepositories returns repositories that sessions in this settings scope may access through the GitHub App broker.

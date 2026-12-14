@@ -166,6 +166,7 @@ type settingsJSON struct {
 	ExternalSessionManagers []entities.ExternalSessionManagerEntry `json:"external_session_managers,omitempty"` // Registered external session managers
 	DefaultSessionProfileID string                                 `json:"default_session_profile_id,omitempty"`
 	TeamProfileIDs          []string                               `json:"enabled_team_session_profile_ids,omitempty"`
+	TeamProfileCredentials  map[string]string                      `json:"team_profile_credential_sources,omitempty"`
 	DefaultAgentType        string                                 `json:"default_agent_type,omitempty"`
 	AutoSuspend             *entities.AutoSuspendSettings          `json:"auto_suspend,omitempty"`
 	SecretSettings          []secretSettingJSON                    `json:"secret_settings,omitempty"`
@@ -532,6 +533,7 @@ func (r *KubernetesSettingsRepository) toJSON(ctx context.Context, settings *ent
 		sj.DefaultSessionProfileID = id
 	}
 	sj.TeamProfileIDs = settings.EnabledTeamSessionProfileIDs()
+	sj.TeamProfileCredentials = settings.TeamProfileCredentialSources()
 	if agentType := settings.DefaultAgentType(); agentType != "" {
 		sj.DefaultAgentType = agentType
 	}
@@ -785,6 +787,7 @@ func (r *KubernetesSettingsRepository) fromSecret(ctx context.Context, secret *c
 		settings.SetDefaultSessionProfileID(sj.DefaultSessionProfileID)
 	}
 	settings.SetEnabledTeamSessionProfileIDs(sj.TeamProfileIDs)
+	settings.SetTeamProfileCredentialSources(sj.TeamProfileCredentials)
 	settings.SetUpdatedAt(sj.UpdatedAt)
 	if sj.DefaultAgentType != "" {
 		settings.SetDefaultAgentType(sj.DefaultAgentType)

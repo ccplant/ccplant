@@ -147,6 +147,7 @@ export interface SettingsData {
   external_session_managers?: ExternalSessionManagerConfig[];  // External session managers
   default_session_profile_id?: string;  // Default session profile ID for this settings scope
   enabled_team_session_profile_ids?: string[]; // Team profiles opted into personal-session use
+  team_profile_credential_sources?: Record<string, 'session_user' | 'team' | 'none'>; // Explicit auth owner for personal use; absent entries preserve legacy team auth
   default_agent_type?: Exclude<AgentApiType, 'default' | 'claude-legacy'>;  // Personal or team default for sessions without an explicit agent type
   auto_suspend?: {
     enabled: boolean;
@@ -457,6 +458,10 @@ export const prepareSettingsForSave = (data: SettingsData): SettingsData => {
 
   if (data.enabled_team_session_profile_ids !== undefined) {
     prepared.enabled_team_session_profile_ids = data.enabled_team_session_profile_ids
+  }
+
+  if (data.team_profile_credential_sources !== undefined) {
+    prepared.team_profile_credential_sources = data.team_profile_credential_sources
   }
 
   if (data.auto_suspend !== undefined) {

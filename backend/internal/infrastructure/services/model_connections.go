@@ -51,6 +51,7 @@ func (m *KubernetesSessionManager) prepareModelConnections(ctx context.Context, 
 		req.Model = strings.TrimSpace(req.Model)
 	}
 	var profileConfig entities.SessionProfileConfig
+	useProfileConnections := req.CredentialSource != "none"
 	req.SettingsTeamID = ""
 	if req.ResolvedSessionProfileID != "" {
 		if m.sessionProfileRepo == nil {
@@ -61,6 +62,9 @@ func (m *KubernetesSessionManager) prepareModelConnections(ctx context.Context, 
 			return fmt.Errorf("failed to load session profile connection")
 		}
 		profileConfig = profile.Config()
+		if profile.Scope() == entities.ScopeTeam && req.Scope != entities.ScopeTeam && req.CredentialSource == "session_user" {
+			useProfileConnections = false
+		}
 		team := profileConfig.SettingsTeamID()
 		if team == "" && profile.Scope() == entities.ScopeTeam && req.Scope != entities.ScopeTeam {
 			team = profile.TeamID()
@@ -92,6 +96,9 @@ func (m *KubernetesSessionManager) prepareModelConnections(ctx context.Context, 
 	}
 	var codexConnection, claudeConnection *modelprovider.Connection
 	piConnection := profileConfig.PiConnection()
+	if !useProfileConnections {
+		piConnection = nil
+	}
 	owners := credentialOwnersForRequest(req)
 	// Team-scoped API connections default to the team's settings. Legacy auth
 	// file mounting keeps its existing credential_source behavior.
@@ -126,8 +133,10 @@ func (m *KubernetesSessionManager) prepareModelConnections(ctx context.Context, 
 			break
 		}
 	}
-	codexConnection = selectProfileConnection(codexConnection, profileConfig.CodexConnection(), req.CodexAuthMode)
-	claudeConnection = selectProfileConnection(claudeConnection, profileConfig.ClaudeConnection(), req.ClaudeAuthMode)
+	if useProfileConnections {
+		codexConnection = selectProfileConnection(codexConnection, profileConfig.CodexConnection(), req.CodexAuthMode)
+		claudeConnection = selectProfileConnection(claudeConnection, profileConfig.ClaudeConnection(), req.ClaudeAuthMode)
+	}
 	var err error
 	codexConnection, err = modelprovider.SelectAuthMode(codexConnection, req.CodexAuthMode)
 	if err != nil {

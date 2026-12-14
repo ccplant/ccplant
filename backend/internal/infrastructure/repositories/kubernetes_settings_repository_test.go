@@ -598,11 +598,13 @@ func TestKubernetesSettingsRepositoryEnabledTeamProfilesRoundTrip(t *testing.T) 
 	repo := NewKubernetesSettingsRepository(fake.NewSimpleClientset(), "default")
 	settings := entities.NewSettings("alice")
 	settings.SetEnabledTeamSessionProfileIDs([]string{"profile-a", "profile-b"})
+	settings.SetTeamProfileCredentialSources(map[string]string{"profile-a": "session_user", "profile-b": "none"})
 
 	require.NoError(t, repo.Save(context.Background(), settings))
 	loaded, err := repo.FindByName(context.Background(), "alice")
 	require.NoError(t, err)
 	require.Equal(t, []string{"profile-a", "profile-b"}, loaded.EnabledTeamSessionProfileIDs())
+	require.Equal(t, map[string]string{"profile-a": "session_user", "profile-b": "none"}, loaded.TeamProfileCredentialSources())
 }
 
 func TestSanitizeLabelValue(t *testing.T) {

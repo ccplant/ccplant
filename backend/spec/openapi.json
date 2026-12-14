@@ -10832,6 +10832,14 @@
             "uniqueItems": true,
             "description": "Team session profile IDs opted into personal-session selection and automatic matching."
           },
+          "team_profile_credential_sources": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string",
+              "enum": ["session_user", "team", "none"]
+            },
+            "description": "Credential source selected for each team profile used by personal sessions. Missing entries retain legacy shared-team authentication."
+          },
           "default_agent_type": {
             "type": "string",
             "enum": [
@@ -11088,6 +11096,14 @@
             "type": "array",
             "items": { "type": "string" },
             "description": "Team session profile IDs opted into personal-session selection and automatic matching."
+          },
+          "team_profile_credential_sources": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string",
+              "enum": ["session_user", "team", "none"]
+            },
+            "description": "Credential source selected for each enabled team profile."
           },
           "default_agent_type": {
             "type": "string",

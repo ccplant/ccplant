@@ -499,6 +499,16 @@ func (c *SessionController) reloadSessionSettings(ctx context.Context, cfg *core
 			return nil, sessionProfileResolutionHTTPError(err)
 		}
 		applySessionProfile(&start, profile, profileCfg, start.Params != nil && start.Params.Sandbox != nil, start.Params != nil && start.Params.Docker != nil)
+		if profile.Scope() == entities.ScopeTeam && start.Scope != entities.ScopeTeam {
+			source, sourceErr := sessionuc.ResolvePersonalTeamProfileCredentialSource(ctx, c.settingsRepo, cfg.UserID, profile.ID())
+			if sourceErr != nil {
+				return nil, echo.NewHTTPError(503, "team profile credential preference unavailable")
+			}
+			if start.Params == nil {
+				start.Params = &entities.SessionParams{}
+			}
+			start.Params.CredentialSource = source
+		}
 	}
 	// Never allow a team member to select another person's private credentials.
 	if start.Params != nil {
