@@ -44,6 +44,6 @@ TLC treats each profile edit, restart, or request as atomic and verifies a two-s
 
 ## Keeping the model synchronized
 
-Last synchronized against implementation commit `59a51f5`.
+Last synchronized against implementation commit `82dfeae`.
 
 When covered code changes, compare every authentication and authorization gate with `Gate`, `AuthorizedDisclosure`, and `CapabilityIsLaunchSnapshot`. Update the model and focused tests when behavior intentionally changes. Run the verifier, confirm all five broken configurations are still caught, and move the synchronization marker only after the implementation commit is known.
