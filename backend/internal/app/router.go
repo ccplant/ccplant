@@ -103,6 +103,9 @@ func NewRouter(e *echo.Echo, server *Server) *Router {
 	if server.sessionStateStore != nil {
 		sessionPoolController.WithSessionStateStore(server.sessionStateStore)
 	}
+	if server.contextTemplateRepo != nil {
+		sessionPoolController.WithSessionContextTemplates(server.contextTemplateRepo)
+	}
 	if server.sessionAllocationNotifier != nil {
 		sessionPoolController.WithAllocationNotifier(server.sessionAllocationNotifier)
 	}

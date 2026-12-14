@@ -1596,8 +1596,12 @@ func (s *Server) createLocalSession(ctx context.Context, route sessionrunnercore
 		model = startReq.Params.Model
 		modelOptions = append([]string(nil), startReq.Params.ModelOptions...)
 	}
+	contextTemplateID := startReq.WorkspaceID
+	if contextTemplateID == "" {
+		contextTemplateID = startReq.ContextTemplateID
+	}
 	result, err := sessionuc.NewLaunchUseCase(s.sessionManager).Launch(ctx, sessionID, sessionuc.LaunchRequest{
-		WebhookPayload: startReq.WebhookPayload, ResumeFrom: resumeFrom, TriggeredUserID: startReq.TriggeredUserID,
+		WebhookPayload: startReq.WebhookPayload, ResumeFrom: resumeFrom, ContextTemplateID: contextTemplateID, TriggeredUserID: startReq.TriggeredUserID,
 		UserID: userID, Environment: startReq.Environment, ProfileEnvironment: startReq.ProfileEnvironment,
 		Tags: startReq.Tags, RepoInfo: repoInfo, InitialMessage: initialMessage, Teams: teams,
 		GithubToken: githubTokenForStartRequest(startReq), Scope: startReq.Scope, TeamID: startReq.TeamID,
@@ -1732,7 +1736,8 @@ func (s *Server) createPoolSession(ctx context.Context, route sessionrunnercore.
 		RuntimeTokenHash: tokenHash, Generation: 1, UserID: userID, Scope: string(startReq.Scope),
 		TeamID: startReq.TeamID, Pool: pool, Tags: routeTags, StartedAt: startedAt, InitialMessage: initialMessage,
 		Status: "creating", StatusUpdatedAt: startedAt,
-		SettingsName: sessionSettingsName(runReq), AuthorizedSecretIDs: append([]string(nil), runReq.ProfileSecretIDs...), AuthorizedSecretReferences: append([]entities.ProfileSecretReference(nil), runReq.ProfileSecretReferences...),
+		ContextTemplateID: runReq.ContextTemplateID,
+		SettingsName:      sessionSettingsName(runReq), AuthorizedSecretIDs: append([]string(nil), runReq.ProfileSecretIDs...), AuthorizedSecretReferences: append([]entities.ProfileSecretReference(nil), runReq.ProfileSecretReferences...),
 		Sandbox: sessionRouteSandbox(settings.Sandbox),
 	}); err != nil {
 		rollbackErr := s.sessionRunnerStore.DeletePendingAllocation(context.WithoutCancel(ctx), sessionID, allocation.Generation)
@@ -2295,8 +2300,9 @@ func (s *Server) runRequestForStart(sessionID string, startReq entities.StartReq
 	}
 	runReq := &entities.RunServerRequest{
 		UserID: userID, Teams: teams, Scope: startReq.Scope, TeamID: startReq.TeamID,
-		TriggeredUserID: startReq.TriggeredUserID,
-		Pool:            requestedSessionPool(startReq), AgentType: agentType, Model: model, SessionTTL: sessionTTL, Environment: startReq.Environment,
+		ContextTemplateID: startReq.WorkspaceID,
+		TriggeredUserID:   startReq.TriggeredUserID,
+		Pool:              requestedSessionPool(startReq), AgentType: agentType, Model: model, SessionTTL: sessionTTL, Environment: startReq.Environment,
 		ModelOptions:       modelOptions,
 		ProfileEnvironment: startReq.ProfileEnvironment, Tags: startReq.Tags,
 		InitialMessage: initialMessage, RepoInfo: s.extractRepositoryInfo(sessionID, startReq.Tags),
@@ -2317,6 +2323,9 @@ func (s *Server) runRequestForStart(sessionID string, startReq entities.StartReq
 		SettingsTeamID:           startReq.SettingsTeamID,
 		ResolvedSessionProfileID: startReq.ResolvedSessionProfileID,
 		Storages:                 append([]entities.ResolvedStorageAttachment(nil), startReq.ResolvedStorages...),
+	}
+	if runReq.ContextTemplateID == "" {
+		runReq.ContextTemplateID = startReq.ContextTemplateID
 	}
 	if startReq.Params != nil {
 		runReq.SlackParams = startReq.Params.Slack

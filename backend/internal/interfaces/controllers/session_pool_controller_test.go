@@ -135,6 +135,109 @@ func TestSaveManagerManagedFilesPersistsInParentStore(t *testing.T) {
 	}
 }
 
+func TestManagerTemplateSnapshotBindsWorkspaceToSessionRoute(t *testing.T) {
+	ctx := context.Background()
+	client := fake.NewSimpleClientset()
+	store := infra.NewStore(kvstore.NewKubernetesStore(client), "test")
+	token, tokenHash, err := newSessionRunnerToken()
+	requireNoError(t, err)
+	manager := &core.Manager{ID: "manager-a", Enabled: true, ConnectionTokenHash: tokenHash}
+	requireNoError(t, store.CreateManager(ctx, manager))
+	routes := repositories.NewKubernetesSessionRouteRepository(client, "test")
+	for _, route := range []*portrepos.SessionRoute{
+		{SessionID: "source-session", RemoteSessionID: "source-runtime", ManagerID: manager.ID, UserID: "alice", Scope: string(entities.ScopeUser)},
+		{SessionID: "restore-session", RemoteSessionID: "restore-runtime", ManagerID: manager.ID, UserID: "alice", Scope: string(entities.ScopeUser), ContextTemplateID: "tpl_ready"},
+		{SessionID: "foreign-session", RemoteSessionID: "foreign-runtime", ManagerID: manager.ID, UserID: "alice", Scope: string(entities.ScopeUser), ContextTemplateID: "tpl_foreign"},
+		{SessionID: "unbound-session", RemoteSessionID: "unbound-runtime", ManagerID: manager.ID, UserID: "alice", Scope: string(entities.ScopeUser)},
+	} {
+		requireNoError(t, routes.Save(ctx, route))
+	}
+	templates := &contextTemplateStateRepo{templates: []*entities.SessionContextTemplate{
+		{ID: "tpl_saving", SnapshotID: "tpl_saving", SourceSessionID: "source-session", OwnerUserID: "alice", Scope: entities.ScopeUser, Status: entities.SessionContextTemplatePreparing},
+		{ID: "tpl_foreign_saving", SnapshotID: "tpl_foreign_saving", SourceSessionID: "other-session", OwnerUserID: "mallory", Scope: entities.ScopeUser, Status: entities.SessionContextTemplatePreparing},
+		{ID: "tpl_ready", SnapshotID: "tpl_ready", SourceSessionID: "source-session", OwnerUserID: "alice", Scope: entities.ScopeUser, Status: entities.SessionContextTemplateReady},
+		{ID: "tpl_other", SnapshotID: "tpl_other", SourceSessionID: "other-session", OwnerUserID: "mallory", Scope: entities.ScopeUser, Status: entities.SessionContextTemplateReady},
+		{ID: "tpl_foreign", SnapshotID: "tpl_foreign", SourceSessionID: "foreign-source", OwnerUserID: "mallory", Scope: entities.ScopeUser, Status: entities.SessionContextTemplateReady},
+	}}
+	snapshots := &importedWorkspaceStore{values: map[string][]byte{
+		"tpl_ready": []byte("owned"), "tpl_other": []byte("other"), "tpl_foreign": []byte("foreign"),
+	}}
+	controller := NewSessionPoolController(store, routes).
+		WithSessionStateStore(snapshots).
+		WithSessionContextTemplates(templates)
+	headers := map[string]string{"Authorization": "Bearer " + token}
+	params := func(runtimeID, snapshotID string) map[string]string {
+		return map[string]string{"id": manager.ID, "sessionId": runtimeID, "snapshotId": snapshotID}
+	}
+
+	ownedSave := callSessionPoolHandler(t, controller.SaveManagerTemplateSnapshot, http.MethodPut,
+		"/internal/session-managers/manager-a/sessions/source-runtime/template-snapshots/tpl_saving",
+		map[string]string{"snapshot": "owned"}, params("source-runtime", "tpl_saving"), headers)
+	if ownedSave.Code != http.StatusNoContent {
+		t.Fatalf("owned save status=%d body=%s", ownedSave.Code, ownedSave.Body.String())
+	}
+	if len(snapshots.values["tpl_saving"]) == 0 {
+		t.Fatal("authorized snapshot was not saved")
+	}
+	foreignSave := callSessionPoolHandler(t, controller.SaveManagerTemplateSnapshot, http.MethodPut,
+		"/internal/session-managers/manager-a/sessions/source-runtime/template-snapshots/tpl_foreign_saving",
+		map[string]string{"snapshot": "foreign"}, params("source-runtime", "tpl_foreign_saving"), headers)
+	if foreignSave.Code != http.StatusNotFound || len(snapshots.values["tpl_foreign_saving"]) != 0 {
+		t.Fatalf("foreign save status=%d snapshot=%q", foreignSave.Code, snapshots.values["tpl_foreign_saving"])
+	}
+
+	readyOverwrite := callSessionPoolHandler(t, controller.SaveManagerTemplateSnapshot, http.MethodPut,
+		"/internal/session-managers/manager-a/sessions/source-runtime/template-snapshots/tpl_ready",
+		map[string]string{"snapshot": "replacement"}, params("source-runtime", "tpl_ready"), headers)
+	if readyOverwrite.Code != http.StatusNotFound || string(snapshots.values["tpl_ready"]) != "owned" {
+		t.Fatalf("ready overwrite status=%d snapshot=%q", readyOverwrite.Code, snapshots.values["tpl_ready"])
+	}
+
+	ownedLoad := callSessionPoolHandler(t, controller.LoadManagerTemplateSnapshot, http.MethodGet,
+		"/internal/session-managers/manager-a/sessions/restore-runtime/template-snapshots/tpl_ready",
+		nil, params("restore-runtime", "tpl_ready"), headers)
+	if ownedLoad.Code != http.StatusOK || ownedLoad.Body.String() != "owned" {
+		t.Fatalf("owned load status=%d body=%q", ownedLoad.Code, ownedLoad.Body.String())
+	}
+
+	for name, ids := range map[string][2]string{
+		"known foreign snapshot": {"restore-runtime", "tpl_other"},
+		"foreign user scope":     {"foreign-runtime", "tpl_foreign"},
+		"unbound route":          {"unbound-runtime", "tpl_ready"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			runtimeID, snapshotID := ids[0], ids[1]
+			result := callSessionPoolHandler(t, controller.LoadManagerTemplateSnapshot, http.MethodGet,
+				"/internal/session-managers/manager-a/sessions/"+runtimeID+"/template-snapshots/"+snapshotID,
+				nil, params(runtimeID, snapshotID), headers)
+			if result.Code != http.StatusNotFound {
+				t.Fatalf("cross-workspace load status=%d body=%s", result.Code, result.Body.String())
+			}
+		})
+	}
+}
+
+func TestTemplateMatchesRouteScope(t *testing.T) {
+	tests := []struct {
+		name     string
+		template *entities.SessionContextTemplate
+		route    *portrepos.SessionRoute
+		want     bool
+	}{
+		{"personal owner", &entities.SessionContextTemplate{Scope: entities.ScopeUser, OwnerUserID: "alice"}, &portrepos.SessionRoute{Scope: string(entities.ScopeUser), UserID: "alice"}, true},
+		{"different personal owner", &entities.SessionContextTemplate{Scope: entities.ScopeUser, OwnerUserID: "mallory"}, &portrepos.SessionRoute{Scope: string(entities.ScopeUser), UserID: "alice"}, false},
+		{"same team different actor", &entities.SessionContextTemplate{Scope: entities.ScopeTeam, TeamID: "org/team"}, &portrepos.SessionRoute{Scope: string(entities.ScopeTeam), TeamID: "org/team", UserID: "bob"}, true},
+		{"different team", &entities.SessionContextTemplate{Scope: entities.ScopeTeam, TeamID: "org/other"}, &portrepos.SessionRoute{Scope: string(entities.ScopeTeam), TeamID: "org/team"}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := templateMatchesRouteScope(tt.template, tt.route); got != tt.want {
+				t.Fatalf("templateMatchesRouteScope()=%t, want %t", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestManagerAndRunnerLogsUseSeparateEndpoints(t *testing.T) {
 	store := infra.NewStore(kvstore.NewKubernetesStore(fake.NewSimpleClientset()), "test")
 	requestCtx := context.Background()
