@@ -1,0 +1,23 @@
+{
+  "protocolVersion": 1,
+  "clientCapabilities": {
+    "fs": {
+      "readTextFile": true,
+      "writeTextFile": true
+    },
+    "terminal": false,
+    "session": {
+      "compaction": {}
+    },
+    "_meta": {
+      "jetbrains": {
+        "air": {
+          "version": 1,
+          "capabilities": [
+            "asyncTasks"
+          ]
+        }
+      }
+    }
+  }
+}
