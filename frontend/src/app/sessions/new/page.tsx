@@ -12,6 +12,7 @@ import { OrganizationHistory } from '../../../utils/organizationHistory'
 import { addRepositoryToHistory, AgentApiType, getACPServerEnabled } from '../../../types/settings'
 import type { LogicalSessionPool } from '../../../types/session_pool'
 import type { GitHubIdentity } from '../../../types/github-connection'
+import type { SessionProfileVersion } from '../../../types/session_profile'
 import { createAgentAPIProxyClientFromStorage } from '../../../lib/agentapi-proxy-client'
 import { createACPServerClientFromStorage } from '../../../lib/acp-server-client'
 import TopBar from '../../components/TopBar'
@@ -102,6 +103,8 @@ function NewSessionPageContent() {
   const [cycleMessage, setCycleMessage] = useState('')
   const [cycleMaxCount, setCycleMaxCount] = useState(10)
   const [sessionProfileId, setSessionProfileId] = useState('')
+  const [sessionProfileVersion, setSessionProfileVersion] = useState('')
+  const [sessionProfileVersions, setSessionProfileVersions] = useState<SessionProfileVersion[]>([])
   const [dockerEnabled, setDockerEnabled] = useState(false)
   const [dockerRegistries, setDockerRegistries] = useState<Array<{ server: string; username: string; password: string; secretName: string; insecure: boolean }>>([])
   const [sessionTTL, setSessionTTL] = useState('')
@@ -127,6 +130,19 @@ function NewSessionPageContent() {
   useEffect(() => {
     loadAvailablePools(selectedTeam)
   }, [selectedTeam])
+
+  useEffect(() => {
+    setSessionProfileVersion('')
+    if (!sessionProfileId) {
+      setSessionProfileVersions([])
+      return
+    }
+    let cancelled = false
+    createAgentAPIProxyClientFromStorage().getSessionProfileVersions(sessionProfileId)
+      .then(result => { if (!cancelled) setSessionProfileVersions(result.versions) })
+      .catch(() => { if (!cancelled) setSessionProfileVersions([]) })
+    return () => { cancelled = true }
+  }, [sessionProfileId])
 
   // ESCキーで戻る
   useEffect(() => {
@@ -283,6 +299,7 @@ function NewSessionPageContent() {
         params,
         ...(sourceSessionId ? { src_session_id: sourceSessionId } : {}),
         ...(sessionProfileId ? { session_profile_id: sessionProfileId } : {}),
+        ...(sessionProfileId && sessionProfileVersion ? { session_profile_version: Number(sessionProfileVersion) } : {}),
         ...scopeParams
       })
       console.log('Session created with initial message:', session)
@@ -685,6 +702,23 @@ function NewSessionPageContent() {
                 disabled={isCreating}
                 previewTags={Object.keys(previewTags).length > 0 ? previewTags : undefined}
               />
+              {sessionProfileId && sessionProfileVersions.length > 0 && (
+                <div className="mt-3">
+                  <label htmlFor="session-profile-version" className="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-300">使用するバージョン</label>
+                  <select
+                    id="session-profile-version"
+                    value={sessionProfileVersion}
+                    onChange={event => setSessionProfileVersion(event.target.value)}
+                    disabled={isCreating}
+                    className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 focus:outline-none focus:ring-2 focus:ring-blue-500 dark:border-gray-600 dark:bg-gray-700 dark:text-white"
+                  >
+                    <option value="">最新版 (v{sessionProfileVersions[0].version})</option>
+                    {sessionProfileVersions.slice(1).map(profile => (
+                      <option key={profile.version} value={profile.version}>v{profile.version} · {new Date(profile.updated_at).toLocaleString()}</option>
+                    ))}
+                  </select>
+                </div>
+              )}
               <p className="text-sm text-gray-500 dark:text-gray-400 mt-2">
                 プロファイルを選択すると、環境変数・タグ・テンプレートなどの設定を適用します。「自動選択」の場合はリポジトリの selector_tags に一致するプロファイルが優先され、該当がなければデフォルトプロファイルが適用されます。
               </p>

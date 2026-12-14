@@ -112,6 +112,13 @@ scenarios:
     package: ./scenarios/api
     test: TestSessionDryRun
     timeout: 1m
+  - id: api.session.profile-versioning
+    category: session
+    description: Session Profileが直前3版を保持し、過去版を指定したdry-runとロールバックを新しい版として実行できる
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSessionProfileVersioning
+    timeout: 1m
   - id: api.auth.current-user
     category: auth
     description: 認証済みユーザー情報を取得できる

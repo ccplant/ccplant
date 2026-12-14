@@ -480,7 +480,17 @@ func (c *SessionController) reloadSessionSettings(ctx context.Context, cfg *core
 		if c.sessionProfileRepo == nil {
 			return nil, echo.NewHTTPError(503, "session profiles unavailable")
 		}
-		profile, err := c.sessionProfileRepo.Get(ctx, profileID)
+		var profile *entities.SessionProfile
+		var err error
+		if profileID == start.SessionProfileID && start.SessionProfileVersion > 0 {
+			versionRepo, ok := c.sessionProfileRepo.(repositories.SessionProfileVersionRepository)
+			if !ok {
+				return nil, echo.NewHTTPError(503, "session profile versions unavailable")
+			}
+			profile, err = versionRepo.GetVersion(ctx, profileID, start.SessionProfileVersion)
+		} else {
+			profile, err = c.sessionProfileRepo.Get(ctx, profileID)
+		}
 		if err != nil || profile == nil {
 			return nil, echo.NewHTTPError(422, "session profile unavailable")
 		}
