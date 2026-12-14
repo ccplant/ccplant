@@ -144,6 +144,9 @@ func teamParentSecretWrapper(teamSecretID, personalSecretID, teamName, personalN
 		"team_value=$(ccplant client get-secret " + teamID + " token 2>/dev/null) || exit 36; " +
 		"personal_value=$(ccplant client get-secret " + personalID + " token 2>/dev/null) || exit 37; " +
 		"team_file=$(cat /home/agentapi/.e2e-team-parent-secret) || exit 38; personal_file=$(cat /home/agentapi/.e2e-personal-child-secret) || exit 39; " +
+		"test -n \"$team_value\" && test \"$team_value\" = \"$personal_value\" && " +
+		"test \"$team_value\" = \"$E2E_TEAM_PARENT_SECRET\" && test \"$team_value\" = \"$E2E_PERSONAL_CHILD_SECRET\" && " +
+		"test \"$team_value\" = \"$team_file\" && test \"$team_value\" = \"$personal_file\" || exit 44; " +
 		"for attempt in $(seq 1 90); do if verification_value=$(ccplant client consume-secret 2>/dev/null); then break; fi; sleep 2; done; " +
 		"test \"$attempt\" -lt 90 || exit 40; " +
 		"test \"$team_value\" = \"$verification_value\" && test \"$personal_value\" = \"$verification_value\" || exit 41; " +
