@@ -8,10 +8,12 @@ Every addon serves its requested authority from `/.well-known/ccplant-addon.json
 
 ccplant fetches and normalizes this document during registration. The user approves its SHA-256 digest; capabilities and tag policy are never accepted as registration-form authority. The trusted shell fetches it again immediately before loading the iframe and refuses to start when the digest differs. Any capability or tag-policy change therefore requires a fresh approval.
 
-The parent shell sends this after the iframe loads:
+The parent shell sends this after the iframe loads. `appearance` is a
+non-sensitive snapshot of the ccplant design-system v1 semantic tokens; addons
+may apply the custom properties without loading CSS from the ccplant origin:
 
 ```json
-{"version":1,"type":"ccplant.addon.ready","addon":"repository-review","capabilities":["schedules.read"],"tag_policy":{"required":{"environment":"staging"},"visible_keys":["environment","repository"]},"scope":"operator"}
+{"version":1,"type":"ccplant.addon.ready","addon":"repository-review","capabilities":["schedules.read"],"tag_policy":{"required":{"environment":"staging"},"visible_keys":["environment","repository"]},"scope":"operator","appearance":{"version":1,"color_scheme":"light","tokens":{"--cc-color-surface":"#ffffff","--cc-color-text":"#102a2d","--cc-color-accent":"#176b73"}}}
 ```
 
 An addon request is:

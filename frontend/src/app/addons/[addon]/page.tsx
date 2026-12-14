@@ -9,6 +9,7 @@ import { createCurrentDeploymentAgentAPIProxyClient } from '@/lib/agentapi-proxy
 import type { AddonCatalogEntry, AddonResponseMessage } from '@/types/addon'
 import NavigationTabs from '../../components/NavigationTabs'
 import TopBar from '../../components/TopBar'
+import { getAddonAppearance } from '@/design-system'
 
 type GeneratedSecret = { type: 'webhook'; id: string; name: string; secret: string }
 
@@ -66,7 +67,7 @@ export default function AddonShellPage() {
   const notifyReady = useCallback(() => {
     setFrameLoaded(true)
     if (!addon) return
-    iframeRef.current?.contentWindow?.postMessage({ version: 1, type: 'ccplant.addon.ready', addon: addon.name, capabilities: addon.capabilities, tag_policy: addon.tag_policy, scope: addon.scope, team_id: addon.team_id }, addon.ui_origin)
+    iframeRef.current?.contentWindow?.postMessage({ version: 1, type: 'ccplant.addon.ready', addon: addon.name, capabilities: addon.capabilities, tag_policy: addon.tag_policy, scope: addon.scope, team_id: addon.team_id, appearance: getAddonAppearance() }, addon.ui_origin)
   }, [addon])
 
   return (

@@ -36,9 +36,13 @@ afterEach(() => { cleanup(); vi.clearAllMocks() })
 
 describe('WorkspacesPage tags', () => {
   it('shows workspace tags and saves arbitrary tags from the editor', async () => {
-    render(<WorkspacesPage />)
+    const { container } = render(<WorkspacesPage />)
 
     expect(await screen.findByText('purpose=slackbot')).toBeInTheDocument()
+    expect(container.querySelector('.cc-resource-list[aria-label="保存済みワークスペース"]')).toBeInTheDocument()
+    expect(container.querySelector('.cc-resource-row')).toBeInTheDocument()
+    expect(screen.getByText('利用可能')).toHaveClass('cc-status')
+    expect(screen.getByRole('button', { name: '使用する' })).toHaveClass('cc-action--primary')
     fireEvent.click(screen.getByRole('button', { name: 'Slack baseを編集' }))
     expect(screen.getByLabelText('タグ 1 のキー')).toHaveValue('purpose')
     expect(screen.getByLabelText('タグ 1 の値')).toHaveValue('slackbot')

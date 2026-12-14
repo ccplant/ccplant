@@ -1,0 +1,74 @@
+import { expect, test } from '@playwright/test'
+
+test('resource primitives and addon appearance share semantic tokens @design-system', async ({ page }, testInfo) => {
+  const frontendOrigin = new URL(String(testInfo.project.use.baseURL)).origin
+  const addonOrigin = 'https://addon.example.test'
+  const addon = {
+    name: 'design-system-fixture', display_name: 'Design system fixture',
+    description: 'Shared resource row fixture', publisher: 'E2E', ui_origin: addonOrigin,
+    entry_url: '/addons/design-system-fixture', access: 'authenticated', capabilities: ['schedules.read'],
+  }
+
+  const authCookie = { name: 'agentapi_token', value: process.env.E2E_AUTH_COOKIE || 'design-system-e2e-fixture', url: frontendOrigin }
+  await page.context().addCookies([authCookie])
+  await page.route('**/api/v1/addon-catalog', route => route.fulfill({ json: { addons: [addon] } }))
+  await page.route('**/api/v1/addon-catalog/design-system-fixture/validate-manifest', route => route.fulfill({ json: { valid: true, manifest_digest: 'approved' } }))
+  await page.route('**/api/v1/team-addons*', route => route.fulfill({ json: { addons: [] } }))
+  await page.route('**/api/user/info', route => route.fulfill({ json: { proxy: { teams: [], team_principals: [], repositories: [] } } }))
+  await page.route(`${addonOrigin}/`, route => route.fulfill({
+    contentType: 'text/html',
+    body: `<!doctype html><html><body><output id="appearance">waiting</output><script>
+      addEventListener('message', event => {
+        if (event.origin !== ${JSON.stringify(frontendOrigin)} || event.source !== parent) return;
+        const appearance = event.data && event.data.appearance;
+        if (!appearance || appearance.version !== 1) return;
+        for (const [name, value] of Object.entries(appearance.tokens)) document.documentElement.style.setProperty(name, value);
+        document.documentElement.dataset.theme = appearance.color_scheme;
+        document.querySelector('#appearance').textContent = [appearance.version, appearance.color_scheme, appearance.tokens['--cc-color-accent'] ? 'accent' : 'missing'].join(':');
+      });
+    </script></body></html>`,
+  }))
+
+  await page.goto('/addons')
+  const list = page.locator('.cc-resource-list[aria-label="利用可能なaddon"]')
+  await expect(list).toHaveClass(/cc-resource-list/)
+  await expect(list.locator('.cc-resource-row')).toHaveCount(1)
+  await expect(list.getByRole('link', { name: '開く' })).toHaveClass(/cc-action--primary/)
+  await expect(list.locator('.cc-tag')).toHaveText('schedules.read')
+
+  await expect(list.getByRole('link', { name: '開く' })).toHaveAttribute('href', addon.entry_url)
+  await page.context().addCookies([authCookie])
+  await page.goto(addon.entry_url)
+  const appearance = page.frameLocator(`iframe[title="${addon.display_name}"]`).locator('#appearance')
+  await expect(appearance).toHaveText(/^1:light:accent$/)
+})
+
+test('workspace and storage screens use the shared resource language @design-system', async ({ page }, testInfo) => {
+  const frontendOrigin = new URL(String(testInfo.project.use.baseURL)).origin
+  const authCookie = { name: 'agentapi_token', value: process.env.E2E_AUTH_COOKIE || 'design-system-e2e-fixture', url: frontendOrigin }
+  await page.context().addCookies([authCookie])
+  await page.route('**/api/user/info', route => route.fulfill({ json: { proxy: { teams: [], team_principals: [], repositories: [] } } }))
+  await page.route('**/api/v1/team-addons*', route => route.fulfill({ json: { addons: [] } }))
+  await page.route('**/api/v1/addon-catalog', route => route.fulfill({ json: { addons: [] } }))
+  await page.route('**/api/v1/workspaces*', route => route.fulfill({ json: { workspaces: [{
+    id: 'workspace-e2e', source_session_id: 'session-e2e', snapshot_id: 'snapshot-e2e', name: 'Release workspace',
+    description: 'Preview fixture', owner_user_id: 'e2e', scope: 'user', status: 'ready',
+    created_at: '2026-12-01T00:00:00Z', use_count: 2, tags: { purpose: 'release' },
+  }] } }))
+  await page.route('**/api/v1/storages*', route => route.fulfill({ json: { storages: [{
+    id: 'storage-e2e', name: 'Shared artifacts', description: 'Preview fixture', kind: 'object_snapshot',
+    state: 'ready', revision: 4, file_count: 12, updated_at: '2026-12-01T00:00:00Z', scope: 'user',
+  }] } }))
+
+  await page.goto('/workspaces')
+  const workspaces = page.locator('.cc-resource-list[aria-label="保存済みワークスペース"]')
+  await expect(workspaces.locator('.cc-resource-row')).toHaveCount(1)
+  await expect(workspaces.locator('.cc-status')).toHaveText('利用可能')
+  await expect(workspaces.getByRole('button', { name: '使用する' })).toHaveClass(/cc-action--primary/)
+
+  await page.goto('/storages')
+  const storages = page.locator('.cc-resource-list[aria-label="Storage一覧"]')
+  await expect(storages.locator('.cc-resource-row')).toHaveCount(1)
+  await expect(storages.locator('.cc-status')).toHaveText('利用可能')
+  await expect(page.getByRole('button', { name: '新しい Storage' })).toHaveClass(/cc-action--primary/)
+})

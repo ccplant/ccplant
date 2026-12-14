@@ -94,6 +94,11 @@ The `artifact` block is operator-only audit metadata and is not returned by the 
 
 ## Connect to the broker
 
+The ready message also contains `appearance`, a versioned, non-sensitive set of
+`--cc-*` semantic design tokens. Vendor `frontend/src/design-system/ccplant.css`
+into the addon artifact and apply those allowlisted values locally; do not add
+the ccplant origin to `style-src`. See [ccplant design system](design-system.md).
+
 Make the trusted ccplant origin a build/deploy setting. Never infer it from an untrusted message and never use `targetOrigin: "*"`.
 
 ```ts
