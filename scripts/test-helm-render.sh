@@ -86,7 +86,8 @@ assert_contains 'memory: 902Mi' "$TMP_DIR/session-manager-resources.yaml"
 assert_contains 'cpu: 903m' "$TMP_DIR/session-manager-resources.yaml"
 assert_contains 'memory: 904Mi' "$TMP_DIR/session-manager-resources.yaml"
 
-# Standalone Session Managers accept arbitrary sidecars and volume sources.
+# Standalone Session Managers pass arbitrary sidecars and volume sources to
+# runner Pod templates without attaching them to the manager Deployment.
 "$HELM_BIN" template session-manager-extras "$REPO_ROOT/chart/session-manager" \
   --set 'extraContainers[0].name=config-watcher' \
   --set 'extraContainers[0].image=busybox:1.37' \
@@ -97,12 +98,28 @@ assert_contains 'memory: 904Mi' "$TMP_DIR/session-manager-resources.yaml"
   --set 'extraContainers[0].volumeMounts[0].readOnly=true' \
   --set 'extraVolumes[0].name=watcher-config' \
   --set 'extraVolumes[0].configMap.name=watcher-config' \
-  >"$TMP_DIR/session-manager-extras.yaml"
-assert_contains 'name: config-watcher' "$TMP_DIR/session-manager-extras.yaml"
-assert_contains 'image: busybox:1.37' "$TMP_DIR/session-manager-extras.yaml"
-assert_contains 'mountPath: /etc/watcher' "$TMP_DIR/session-manager-extras.yaml"
-assert_contains 'configMap:' "$TMP_DIR/session-manager-extras.yaml"
-assert_contains 'name: watcher-config' "$TMP_DIR/session-manager-extras.yaml"
+  --show-only templates/deployment.yaml \
+  >"$TMP_DIR/session-manager-extras-deployment.yaml"
+"$HELM_BIN" template session-manager-extras "$REPO_ROOT/chart/session-manager" \
+  --set 'extraContainers[0].name=config-watcher' \
+  --set 'extraContainers[0].image=busybox:1.37' \
+  --set 'extraContainers[0].command[0]=sleep' \
+  --set 'extraContainers[0].command[1]=3600' \
+  --set 'extraContainers[0].volumeMounts[0].name=watcher-config' \
+  --set 'extraContainers[0].volumeMounts[0].mountPath=/etc/watcher' \
+  --set 'extraContainers[0].volumeMounts[0].readOnly=true' \
+  --set 'extraVolumes[0].name=watcher-config' \
+  --set 'extraVolumes[0].configMap.name=watcher-config' \
+  --show-only templates/session-configmap.yaml \
+  >"$TMP_DIR/session-manager-extras-configmap.yaml"
+assert_not_contains 'name: config-watcher' "$TMP_DIR/session-manager-extras-deployment.yaml"
+assert_not_contains 'name: watcher-config' "$TMP_DIR/session-manager-extras-deployment.yaml"
+assert_contains 'AGENTAPI_K8S_SESSION_POD_TEMPLATE_FILE' "$TMP_DIR/session-manager-extras-deployment.yaml"
+assert_contains 'name: config-watcher' "$TMP_DIR/session-manager-extras-configmap.yaml"
+assert_contains 'image: busybox:1.37' "$TMP_DIR/session-manager-extras-configmap.yaml"
+assert_contains 'mountPath: /etc/watcher' "$TMP_DIR/session-manager-extras-configmap.yaml"
+assert_contains 'configMap:' "$TMP_DIR/session-manager-extras-configmap.yaml"
+assert_contains 'name: watcher-config' "$TMP_DIR/session-manager-extras-configmap.yaml"
 
 assert_no_session_env_except_mcp_backfill() {
   local file="$1"

@@ -154,7 +154,7 @@ CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成�
 
 `api.session.s3-global-keyless-config` は preview の Session Manager Deployment と ServiceAccount を直接検査し、`s3` の共有 bucketを継承してWorkspaceだけが有効、session persistenceは無効、機能専用 bucketと静的AWS credentialがなく、ServiceAccount tokenと`eks.amazonaws.com/role-arn`が設定されていることを確認します。`E2E_SESSION_MANAGER_NAMESPACE`、`E2E_PARAM_S3_BUCKET`、`E2E_PARAM_S3_ROLE_ARN` が必要です。
 
-`api.session.manager-extra-containers` は preview の Session Manager Deployment と実Podを検査し、`extraContainers` で追加したsidecarがReadyであること、`extraVolumes` のConfigMap volumeをread-onlyでmountして実ファイルを読めることを確認します。`E2E_SESSION_MANAGER_NAMESPACE` と、期待する `E2E_PARAM_SIDECAR_NAME`、`E2E_PARAM_VOLUME_NAME`、`E2E_PARAM_CONFIGMAP_NAME`、`E2E_PARAM_MOUNT_PATH`、`E2E_PARAM_MOUNTED_FILE` が必要です。
+`api.session.runner-extra-containers` は preview 専用poolに実sessionを作成し、`extraContainers` のsidecarと `extraVolumes` のConfigMap volumeがSession Manager Podには付かず、生成されたrunner Podだけに付くことを検証します。sidecarがReadyで、read-only mountの実ファイルを読めるところまで確認します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_SESSION_MANAGER_NAMESPACE` と、期待する `E2E_PARAM_SIDECAR_NAME`、`E2E_PARAM_VOLUME_NAME`、`E2E_PARAM_CONFIGMAP_NAME`、`E2E_PARAM_MOUNT_PATH`、`E2E_PARAM_MOUNTED_FILE` が必要です。
 
 `api.session.manager-secrets-only-install` は現在のリポジトリからビルドした `ccplant` を使い、preview APIへの一時Session Manager登録と pool 指定なしの `--secrets-only` installを実行します。接続用・内部API用・provisioner用の3つのSecretだけが作成され、接続Secretに manager ID が保存される一方で installer 固有の pool は保存されないこと、再実行で資格情報が再利用されること、Namespace、ServiceAccount、Deployment、Service、ConfigMap、RBAC、Leaseが作成されないことを確認します。`E2E_CCPLANT_BINARY` と `E2E_SESSION_MANAGER_NAMESPACE` が必要です。一時managerとSecretは成功・失敗時とも削除します。
 

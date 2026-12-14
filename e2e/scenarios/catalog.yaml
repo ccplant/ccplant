@@ -310,15 +310,18 @@ scenarios:
     parameters:
       s3_bucket: ""
       s3_role_arn: ""
-  - id: api.session.manager-extra-containers
+  - id: api.session.runner-extra-containers
     category: session
-    description: Session Manager chartのextraContainersとConfigMap extraVolumesが実Podへ反映される
+    description: Session Manager chartのextraContainersとConfigMap extraVolumesがmanagerではなく実runner Podへ反映される
     kind: go-test
     package: ./scenarios/api
-    test: TestSessionManagerExtraContainers
-    timeout: 1m
-    capabilities: [kubernetes-session-inspection]
+    test: TestRunnerExtraContainers
+    timeout: 5m
+    capabilities: [external-session-manager, kubernetes-session-inspection]
     parameters:
+      live_session: true
+      pool: ""
+      agent_type: pi
       sidecar_name: ""
       volume_name: ""
       configmap_name: ""

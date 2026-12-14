@@ -7,12 +7,12 @@
     "resources": {"$ref": "#/$defs/resourceRequirements"},
     "extraContainers": {
       "type": "array",
-      "description": "Additional Kubernetes containers for the Session Manager Pod.",
+      "description": "Additional Kubernetes containers for every runner Pod created by the Session Manager.",
       "items": {"type": "object"}
     },
     "extraVolumes": {
       "type": "array",
-      "description": "Additional Kubernetes volumes for the Session Manager Pod.",
+      "description": "Additional Kubernetes volumes for every runner Pod created by the Session Manager.",
       "items": {"type": "object"}
     },
     "metrics": {
