@@ -144,6 +144,11 @@ checkpoint または transaction commit より前に失敗した場合は status
 - persistence 非対応、非 ACP agent、snapshot 不在は `422 template_unsupported` または
   `409 snapshot_unavailable` とする。
 
+Rolling upgrade 中に起動済みの runtime は destination `SnapshotID` を理解せず、source session ID へ
+checkpoint する場合がある。この互換 snapshot を immutable key へ昇格できるよう、親 API と Session
+Manager は通常の session persistence backend（backend、bucket、prefix）を共有し、Workspace 専用 store
+とは別に有効化しなければならない。S3 の接続先だけを設定して backend を無効のままにする構成は不可とする。
+
 長時間化に備えて `202 preparing` と `GET /workspaces/{id}` を正式な API とする。
 
 ### 5.2 workspace から新規 session を作る
