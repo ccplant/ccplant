@@ -40,6 +40,18 @@ func TestSessionStateUploadURLTargetsImmutableTemplateSnapshot(t *testing.T) {
 	}
 }
 
+func TestSessionStateHTTPClientBypassesWorkloadProxy(t *testing.T) {
+	t.Setenv("HTTP_PROXY", "http://agent-proxy.invalid")
+	t.Setenv("HTTPS_PROXY", "http://agent-proxy.invalid")
+	transport, ok := sessionStateHTTPClient().Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("transport type = %T, want *http.Transport", sessionStateHTTPClient().Transport)
+	}
+	if transport.Proxy != nil {
+		t.Fatal("session state client inherited workload proxy settings")
+	}
+}
+
 func TestSessionStateRuntimeIDPrefersAllocatedWorkload(t *testing.T) {
 	t.Setenv("AGENTAPI_SESSION_ID", "public-session")
 	t.Setenv("AGENTAPI_ALLOCATED_SESSION_ID", "allocated-workload")

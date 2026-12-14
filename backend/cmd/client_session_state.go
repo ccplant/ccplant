@@ -80,7 +80,7 @@ func runBackupSessionState(_ *cobra.Command, _ []string) error {
 		}
 		return nil
 	}
-	client := &http.Client{Timeout: 10 * time.Minute}
+	client := sessionStateHTTPClient()
 	strict := os.Getenv("AGENTAPI_REQUIRE_SESSION_STATE_BACKUP") == "1"
 	snapshotID := strings.TrimSpace(os.Getenv("AGENTAPI_SESSION_TEMPLATE_SNAPSHOT_ID"))
 	// Multipart transfer is backed by the execution plane's ordinary session
@@ -138,6 +138,13 @@ func runBackupSessionState(_ *cobra.Command, _ []string) error {
 		return fmt.Errorf("session state backup failed: HTTP %d", resp.StatusCode)
 	}
 	return nil
+}
+
+func sessionStateHTTPClient() *http.Client {
+	// Session state endpoints are exposed by the in-cluster control plane.
+	// Workload proxy variables point at the local agent and can turn an
+	// otherwise valid snapshot upload into an unrelated HTTP 404.
+	return &http.Client{Timeout: 10 * time.Minute, Transport: &http.Transport{Proxy: nil}}
 }
 
 func sessionStateUploadURL(proxy, runtimeID, snapshotID string) (string, error) {
