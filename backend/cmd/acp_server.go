@@ -129,7 +129,9 @@ func runAcpServer(cmd *cobra.Command, args []string) error {
 	}()
 
 	// Create ACP client and wire it to the subprocess pipes.
-	acpClient := acp.NewClient(agentStdout, agentStdin, acpVerbose)
+	agentProfile := acp.AgentProfileForCommand(agentArgs[0])
+	log.Printf("[acp-server] using capability profile %q", agentProfile)
+	acpClient := acp.NewClientWithAgentProfile(agentStdout, agentStdin, acpVerbose, agentProfile)
 
 	// Start the JSON-RPC read loop.
 	listenErrCh := make(chan error, 1)
@@ -148,7 +150,7 @@ func runAcpServer(cmd *cobra.Command, args []string) error {
 		sessionFile = filepath.Join(cwd, ".acp-session-id")
 	}
 
-	restored, err := loadSavedACPSession(ctx, sessionFile, cwd, acpClient.AgentCaps().SessionLoad, acpRequireResume, func(ctx context.Context, id, cwd string) error { return acpClient.LoadSession(ctx, id, cwd, nil) })
+	restored, err := loadSavedACPSession(ctx, sessionFile, cwd, acpClient.AgentCaps().LoadSession, acpRequireResume, func(ctx context.Context, id, cwd string) error { return acpClient.LoadSession(ctx, id, cwd, nil) })
 	if err != nil {
 		return err
 	}

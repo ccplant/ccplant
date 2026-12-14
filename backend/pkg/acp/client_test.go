@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"strings"
 	"testing"
 	"time"
 )
@@ -15,7 +16,7 @@ func TestInitializeAdvertisesCompactionCapability(t *testing.T) {
 
 	agentOut, toClient := io.Pipe()
 	fromClient, agentIn := io.Pipe()
-	c := NewClient(agentOut, agentIn, false)
+	c := NewClientWithAgentProfile(agentOut, agentIn, false, AgentProfileCodex)
 	go func() { _ = c.Listen(ctx) }()
 
 	agentErr := make(chan error, 1)
@@ -55,7 +56,7 @@ func TestInitializeAdvertisesCompactionCapability(t *testing.T) {
 }
 
 func TestHandleSessionUpdateRejectsForeignSessionOwner(t *testing.T) {
-	c := NewClient(nil, nil, false)
+	c := NewClient(strings.NewReader(""), io.Discard, false)
 	c.setSessionRuntimeInfo("owned", nil, nil)
 	foreign, err := json.Marshal(SessionUpdateNotification{
 		SessionId: "foreign",

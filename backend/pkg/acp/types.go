@@ -14,9 +14,9 @@ import (
 // ClientCapabilities describes what the client supports.
 type ClientCapabilities struct {
 	// Filesystem access (fs/read_text_file, fs/write_text_file)
-	Filesystem *FilesystemCapability `json:"filesystem,omitempty"`
+	Filesystem FileSystemCapabilities `json:"fs"`
 	// Terminal management
-	Terminal *TerminalCapability `json:"terminal,omitempty"`
+	Terminal bool `json:"terminal"`
 	// Session-scoped protocol features.
 	Session *ClientSessionCapabilities `json:"session,omitempty"`
 	// Meta is ACP's standard extension point. Values are namespaced by the
@@ -51,15 +51,9 @@ func ClaudeAsyncTasksMeta() map[string]interface{} {
 
 // AgentCapabilities describes what the agent supports.
 type AgentCapabilities struct {
-	// Session restore / load
-	SessionLoad bool `json:"sessionLoad,omitempty"`
 	// ACP v1 uses loadSession and nests prompt media capabilities.
 	LoadSession        bool                `json:"loadSession,omitempty"`
 	PromptCapabilities *PromptCapabilities `json:"promptCapabilities,omitempty"`
-	// Image content blocks in prompts
-	Image bool `json:"image,omitempty"`
-	// Audio content blocks in prompts
-	Audio bool `json:"audio,omitempty"`
 }
 
 type PromptCapabilities struct {
@@ -67,14 +61,11 @@ type PromptCapabilities struct {
 	Audio bool `json:"audio,omitempty"`
 }
 
-// FilesystemCapability indicates the client can handle fs requests.
-type FilesystemCapability struct {
-	Enabled bool `json:"enabled"`
-}
-
-// TerminalCapability indicates the client can handle terminal requests.
-type TerminalCapability struct {
-	Enabled bool `json:"enabled"`
+// FileSystemCapabilities describes the individual filesystem callbacks the
+// client implements. ACP v1 negotiates these operations independently.
+type FileSystemCapabilities struct {
+	ReadTextFile  bool `json:"readTextFile"`
+	WriteTextFile bool `json:"writeTextFile"`
 }
 
 // ----------------------------------------------------------------------------
@@ -183,7 +174,7 @@ type SessionListResult struct {
 }
 
 // SessionLoadParams is the params for "session/load" (client→agent).
-// Only valid when AgentCapabilities.SessionLoad is true.
+// Only valid when AgentCapabilities.LoadSession is true.
 type SessionLoadParams struct {
 	SessionId  string      `json:"sessionId"`
 	Cwd        string      `json:"cwd"`

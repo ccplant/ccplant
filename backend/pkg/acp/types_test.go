@@ -10,7 +10,7 @@ func TestClaudeAsyncTasksMetaUsesACPMetadataExtensionPoint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const want = `{"_meta":{"jetbrains":{"air":{"capabilities":["asyncTasks"],"version":1}}}}`
+	const want = `{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false,"_meta":{"jetbrains":{"air":{"capabilities":["asyncTasks"],"version":1}}}}`
 	if string(raw) != want {
 		t.Fatalf("capabilities JSON = %s, want %s", raw, want)
 	}
@@ -18,6 +18,7 @@ func TestClaudeAsyncTasksMetaUsesACPMetadataExtensionPoint(t *testing.T) {
 
 func TestCompactionCapabilitySerializesAsSupportedEmptyObject(t *testing.T) {
 	raw, err := json.Marshal(ClientCapabilities{
+		Filesystem: FileSystemCapabilities{},
 		Session: &ClientSessionCapabilities{
 			Compaction: &CompactionCapabilities{},
 		},

@@ -1,0 +1,11 @@
+{
+  "protocolVersion": 1,
+  "agentCapabilities": {
+    "loadSession": false,
+    "promptCapabilities": {
+      "image": false,
+      "audio": false
+    }
+  },
+  "authMethods": []
+}

@@ -499,6 +499,17 @@ scenarios:
       live_session: true
       pool: ""
       agent_type: codex-acp
+  - id: api.session.acp-capability-profiles
+    category: session
+    description: Codex・Claude・Piの実ACP handshakeがagent別initialize capability profileを選択して完了する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestACPCapabilityProfiles
+    timeout: 14m
+    capabilities: [external-session-manager, kubernetes-session-inspection]
+    parameters:
+      live_session: true
+      pool: ""
   - id: api.session.acp-compaction-visibility
     category: session
     description: Codex ACPのcompactionを会話本文やsynthetic tool callではなく専用イベントとして扱い、resume後もYouメッセージとして表示しない

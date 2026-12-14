@@ -28,8 +28,9 @@ type PermissionRequest struct {
 // Client is a high-level ACP client backed by a JSON-RPC 2.0 connection.
 // It manages the lifecycle of a single ACP session.
 type Client struct {
-	rpc     *jsonrpc.Client
-	verbose bool
+	rpc                *jsonrpc.Client
+	verbose            bool
+	clientCapabilities ClientCapabilities
 
 	sessionId   string
 	agentCaps   AgentCapabilities
@@ -47,11 +48,18 @@ type Client struct {
 // NewClient creates an ACP client using the given reader (agent stdout) and
 // writer (agent stdin).
 func NewClient(r io.Reader, w io.Writer, verbose bool) *Client {
+	return NewClientWithAgentProfile(r, w, verbose, AgentProfileGeneric)
+}
+
+// NewClientWithAgentProfile creates an ACP client whose initialize payload is
+// limited to capabilities supported for the selected agent integration.
+func NewClientWithAgentProfile(r io.Reader, w io.Writer, verbose bool, profile AgentProfile) *Client {
 	c := &Client{
-		rpc:      jsonrpc.New(r, w, verbose),
-		verbose:  verbose,
-		updateCh: make(chan SessionUpdate, 64),
-		permCh:   make(chan PermissionRequest, 8),
+		rpc:                jsonrpc.New(r, w, verbose),
+		verbose:            verbose,
+		clientCapabilities: ClientCapabilitiesForAgent(profile),
+		updateCh:           make(chan SessionUpdate, 64),
+		permCh:             make(chan PermissionRequest, 8),
 	}
 	c.registerHandlers()
 	return c
@@ -173,14 +181,8 @@ func (c *Client) Listen(ctx context.Context) error {
 // using an advertised env-var credential when available.
 func (c *Client) Initialize(ctx context.Context) error {
 	params := InitializeParams{
-		ProtocolVersion: ProtocolVersion,
-		ClientCapabilities: ClientCapabilities{
-			Filesystem: &FilesystemCapability{Enabled: true},
-			Session: &ClientSessionCapabilities{
-				Compaction: &CompactionCapabilities{},
-			},
-			Meta: ClaudeAsyncTasksMeta(),
-		},
+		ProtocolVersion:    ProtocolVersion,
+		ClientCapabilities: c.clientCapabilities,
 	}
 	raw, err := c.rpc.Call(ctx, "initialize", params)
 	if err != nil {
@@ -189,15 +191,6 @@ func (c *Client) Initialize(ctx context.Context) error {
 	var result InitializeResult
 	if err := json.Unmarshal(raw, &result); err != nil {
 		return fmt.Errorf("acp initialize: parse result: %w", err)
-	}
-	if result.AgentCapabilities.LoadSession {
-		result.AgentCapabilities.SessionLoad = true
-	}
-	if result.AgentCapabilities.PromptCapabilities != nil {
-		result.AgentCapabilities.Image = result.AgentCapabilities.Image ||
-			result.AgentCapabilities.PromptCapabilities.Image
-		result.AgentCapabilities.Audio = result.AgentCapabilities.Audio ||
-			result.AgentCapabilities.PromptCapabilities.Audio
 	}
 	c.agentCaps = result.AgentCapabilities
 	if c.verbose {
@@ -302,7 +295,7 @@ func (c *Client) SessionRuntimeInfo() SessionRuntimeInfo {
 }
 
 // LoadSession restores a previously created ACP session by its ID.
-// Only call this when AgentCaps().SessionLoad is true; otherwise fall back to NewSession.
+// Only call this when AgentCaps().LoadSession is true; otherwise fall back to NewSession.
 // On success the session ID is updated; on failure (session not found, etc.) the caller
 // should call NewSession to start fresh.
 func (c *Client) LoadSession(ctx context.Context, sessionId, cwd string, mcpServers []McpServer) error {
