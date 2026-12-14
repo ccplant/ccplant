@@ -4,6 +4,7 @@ package api_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/url"
 	"os"
@@ -58,6 +59,11 @@ func TestSessionContextTemplateStateMachine(t *testing.T) {
 	var lastMessageErr error
 	for time.Now().Before(messageDeadline) {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		var rpcResponse struct {
+			Error *struct {
+				Message string `json:"message"`
+			} `json:"error"`
+		}
 		lastMessageErr = c.Do(ctx, http.MethodPost, "/"+url.PathEscape(sourceID)+"/rpc", map[string]any{
 			"jsonrpc": "2.0", "id": time.Now().UnixNano(), "method": "session/prompt",
 			"params": map[string]any{
@@ -66,10 +72,13 @@ func TestSessionContextTemplateStateMachine(t *testing.T) {
 					"type": "text", "text": "Reply with exactly this token and nothing else: " + marker,
 				}},
 			},
-		}, nil, http.StatusOK, http.StatusAccepted)
+		}, &rpcResponse, http.StatusOK, http.StatusAccepted)
 		cancel()
-		if lastMessageErr == nil {
+		if lastMessageErr == nil && rpcResponse.Error == nil {
 			break
+		}
+		if lastMessageErr == nil {
+			lastMessageErr = fmt.Errorf("ACP prompt rejected: %s", rpcResponse.Error.Message)
 		}
 		time.Sleep(2 * time.Second)
 	}
