@@ -221,7 +221,7 @@ func (c *SessionController) githubRepositoriesForSession(ctx context.Context, re
 		if err != nil {
 			return nil, err
 		}
-		profileConfig, err := sessionuc.ResolveEffectiveSessionProfileConfig(ctx, c.sessionProfileRepo, profile, req.Scope, userID, req.TeamID)
+		profileConfig, err := sessionuc.ResolveEffectiveSessionProfileConfigForTeams(ctx, c.sessionProfileRepo, profile, req.Scope, userID, req.TeamID, authorizationTeamIDs(authzCtx))
 		if err != nil {
 			return nil, err
 		}
@@ -268,7 +268,7 @@ func (c *SessionController) githubRoutingDefaults(ctx context.Context, req entit
 	if err != nil {
 		return "", "", err
 	}
-	config, err := sessionuc.ResolveEffectiveSessionProfileConfig(ctx, c.sessionProfileRepo, profile, req.Scope, userID, req.TeamID)
+	config, err := sessionuc.ResolveEffectiveSessionProfileConfigForTeams(ctx, c.sessionProfileRepo, profile, req.Scope, userID, req.TeamID, authorizationTeamIDs(authzCtx))
 	if err != nil {
 		return "", "", err
 	}
@@ -741,13 +741,14 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 				profileResolution["selector_tags"] = tags
 			}
 		}
-		profileCfg, err := sessionuc.ResolveEffectiveSessionProfileConfig(
+		profileCfg, err := sessionuc.ResolveEffectiveSessionProfileConfigForTeams(
 			ctx.Request().Context(),
 			c.sessionProfileRepo,
 			profile,
 			startReq.Scope,
 			userID,
 			startReq.TeamID,
+			teams,
 		)
 		if err != nil {
 			return sessionProfileResolutionHTTPError(err)
@@ -3564,6 +3565,7 @@ func applySessionProfile(
 		startReq.ProfilePolicyYAML = cfg.PolicyYAML()
 		startReq.ProfileAuthorizedTeamIDs = cfg.AuthorizedTeamIDs()
 		startReq.ProfileSecretIDs = cfg.SecretIDs()
+		startReq.ProfileSecretReferences = cfg.ResolvedSecretReferences()
 		startReq.SettingsTeamID = cfg.SettingsTeamID()
 		if profile.Scope() == entities.ScopeTeam && startReq.Scope != entities.ScopeTeam && startReq.SettingsTeamID == "" {
 			startReq.SettingsTeamID = profile.TeamID()
@@ -3651,6 +3653,13 @@ func applySessionProfile(
 		}
 		applyProfileSessionState(startReq, cfg.SessionState())
 	}
+}
+
+func authorizationTeamIDs(authzCtx *auth.AuthorizationContext) []string {
+	if authzCtx == nil {
+		return nil
+	}
+	return authzCtx.TeamScope.Teams
 }
 
 func applyProfileSessionState(startReq *entities.StartRequest, state *entities.SessionStateConfig) {

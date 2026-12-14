@@ -630,6 +630,64 @@ func TestLaunchResolvesProfileSourceEnvironmentAndMCPServers(t *testing.T) {
 	}
 }
 
+func TestLaunchPersonalProfileInheritsTeamParentSecretsWithScopeBindings(t *testing.T) {
+	sessionManager := &recordingSessionManager{}
+	parent := entities.NewSessionProfile("team-parent", "team parent", "owner")
+	parent.SetScope(entities.ScopeTeam)
+	parent.SetTeamID("acme/platform")
+	parentCfg := entities.NewSessionProfileConfig()
+	parentCfg.SetSecretIDs([]string{"team-secret"})
+	parent.SetConfig(parentCfg)
+
+	child := entities.NewSessionProfile("personal-child", "personal child", "alice")
+	childCfg := entities.NewSessionProfileConfig()
+	childCfg.SetSourceSessionProfileID(parent.ID())
+	childCfg.SetSecretIDs([]string{"personal-secret"})
+	child.SetConfig(childCfg)
+
+	launcher := NewLaunchUseCase(sessionManager).WithSessionProfileRepository(
+		&fakeSessionProfileRepo{profiles: []*entities.SessionProfile{child, parent}},
+	)
+	_, err := launcher.Launch(context.Background(), "session-1", LaunchRequest{
+		UserID: "alice", Scope: entities.ScopeUser, Teams: []string{"acme/platform"}, SessionProfileID: child.ID(),
+	})
+	if err != nil {
+		t.Fatalf("Launch() error = %v", err)
+	}
+	want := []entities.ProfileSecretReference{
+		{SettingsName: "acme/platform", SecretID: "team-secret"},
+		{SettingsName: "alice", SecretID: "personal-secret"},
+	}
+	if !reflect.DeepEqual(sessionManager.req.ProfileSecretReferences, want) {
+		t.Fatalf("ProfileSecretReferences = %#v, want %#v", sessionManager.req.ProfileSecretReferences, want)
+	}
+}
+
+func TestLaunchPersonalProfileRejectsTeamParentWithoutCurrentMembership(t *testing.T) {
+	sessionManager := &recordingSessionManager{}
+	parent := entities.NewSessionProfile("team-parent", "team parent", "owner")
+	parent.SetScope(entities.ScopeTeam)
+	parent.SetTeamID("acme/platform")
+	child := entities.NewSessionProfile("personal-child", "personal child", "alice")
+	childCfg := entities.NewSessionProfileConfig()
+	childCfg.SetSourceSessionProfileID(parent.ID())
+	child.SetConfig(childCfg)
+
+	launcher := NewLaunchUseCase(sessionManager).WithSessionProfileRepository(
+		&fakeSessionProfileRepo{profiles: []*entities.SessionProfile{child, parent}},
+	)
+	_, err := launcher.Launch(context.Background(), "session-1", LaunchRequest{
+		UserID: "alice", Scope: entities.ScopeUser, SessionProfileID: child.ID(),
+	})
+	var denied entities.ErrSessionProfileAccessDenied
+	if !errors.As(err, &denied) {
+		t.Fatalf("Launch() error = %v, want access denied", err)
+	}
+	if sessionManager.req != nil {
+		t.Fatal("unauthorized team parent must not launch a session")
+	}
+}
+
 func TestResolveEffectiveSessionProfileConfigOverridesSourceSystemPromptByDefault(t *testing.T) {
 	source := entities.NewSessionProfile("source", "source", "user-1")
 	sourceCfg := entities.NewSessionProfileConfig()

@@ -186,7 +186,7 @@ export default function SessionProfileEditor({
       }
       try {
         const response = await client.getSessionProfiles(
-          scope ? { scope, ...(teamId ? { team_id: teamId } : {}) } : getScopeParams(),
+          scope ? { scope, ...(teamId ? { team_id: teamId } : {}), ...(scope === 'user' ? { include_available_team_profiles: true } : {}) } : getScopeParams(),
         )
         setAvailableProfiles(response.session_profiles || [])
       } catch {
@@ -824,10 +824,10 @@ export default function SessionProfileEditor({
                 {availableProfiles
                   .filter(profile => profile.id !== editingProfile?.id)
                   .map(profile => (
-                    <option key={profile.id} value={profile.id}>{profile.name}</option>
+                    <option key={profile.id} value={profile.id}>{profile.scope === 'team' ? `チーム: ${profile.team_id} / ` : ''}{profile.name}</option>
                   ))}
               </select>
-              <p className="text-xs text-gray-500 mt-2">参照先プロファイルの環境変数と MCP サーバーを取り込みます。このプロファイルの同名設定が優先されます。</p>
+              <p className="text-xs text-gray-500 mt-2">参照先プロファイルの設定と選択済み Secret を取り込みます。個人プロファイルでは、所属チームのプロファイルも親にできます。このプロファイルの同名設定が優先されます。</p>
             </div>
 
             </div>}

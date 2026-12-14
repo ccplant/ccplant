@@ -74,6 +74,12 @@ func TestBuildSessionSettings_ProjectsSelectedProfileSecrets(t *testing.T) {
 			},
 		},
 	})
+	teamSettings := entities.NewSettings("acme/platform")
+	teamSettings.SetSecretSettings([]entities.SecretSetting{{
+		ID:          "team-selected",
+		Values:      map[string]string{"token": "team-env-value"},
+		Projections: []entities.SecretProjection{{Key: "token", Type: "env", EnvName: "TEAM_PROJECTED_SECRET"}},
+	}})
 	cfg := &config.Config{KubernetesSession: config.KubernetesSessionConfig{
 		Namespace: "test-ns", Image: "test-image:latest", BasePort: 9000,
 		PVCEnabled: boolPtrForTest(false),
@@ -82,9 +88,13 @@ func TestBuildSessionSettings_ProjectsSelectedProfileSecrets(t *testing.T) {
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "test-ns"}},
 	))
 	require.NoError(t, err)
-	manager.SetSettingsRepository(&fakeSettingsRepository{settings: map[string]*entities.Settings{"user-1": settings}})
+	manager.SetSettingsRepository(&fakeSettingsRepository{settings: map[string]*entities.Settings{"user-1": settings, "acme/platform": teamSettings}})
 	req := &entities.RunServerRequest{
-		UserID: "user-1", Scope: entities.ScopeUser, ProfileSecretIDs: []string{"selected"},
+		UserID: "user-1", Scope: entities.ScopeUser, ProfileSecretIDs: []string{"selected", "team-selected"},
+		ProfileSecretReferences: []entities.ProfileSecretReference{
+			{SettingsName: "user-1", SecretID: "selected"},
+			{SettingsName: "acme/platform", SecretID: "team-selected"},
+		},
 	}
 	session := NewKubernetesSession("test-session", req, "test-deploy", "test-service", "test-pvc", "test-ns", 9000, nil, nil)
 
@@ -95,6 +105,9 @@ func TestBuildSessionSettings_ProjectsSelectedProfileSecrets(t *testing.T) {
 	}
 	if _, ok := got.Env["UNSELECTED_SECRET"]; ok {
 		t.Fatal("unselected profile secret was projected into the session environment")
+	}
+	if got.Env["TEAM_PROJECTED_SECRET"] != "team-env-value" {
+		t.Fatalf("inherited team environment projection = %q, want team-env-value", got.Env["TEAM_PROJECTED_SECRET"])
 	}
 	foundFile := false
 	for _, file := range got.Files {

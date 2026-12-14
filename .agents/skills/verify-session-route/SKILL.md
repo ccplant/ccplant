@@ -35,4 +35,4 @@ The `upsert` mutation reproduces the former bug in the persistence protocol: a r
 
 ## Synchronization
 
-Last synchronized against implementation commit `b46311e80fdfdf6e453f63594c76d72f37a5def5`. When the covered code changes, compare the new preconditions and atomic operations with the model, rerun the verifier, and update the sync commit only after confirming the model still describes the production behavior.
+Last synchronized against implementation commit `59a51f5`. When the covered code changes, compare the new preconditions and atomic operations with the model, rerun the verifier, and update the sync commit only after confirming the model still describes the production behavior.

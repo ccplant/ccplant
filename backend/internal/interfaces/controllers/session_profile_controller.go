@@ -214,7 +214,7 @@ func (c *SessionProfileController) CreateSessionProfile(ctx echo.Context) error 
 	profile.SetSelectorTags(req.SelectorTags)
 	profile.SetSelectorRepositories(req.SelectorRepositories)
 	config := c.requestToConfig(req.Config)
-	if err := c.validateSourceSessionProfile(ctx.Request().Context(), profile, config); err != nil {
+	if err := c.validateSourceSessionProfile(ctx.Request().Context(), user, profile, config); err != nil {
 		return err
 	}
 	if err := validateProfileSettingsTeam(user, profile, config); err != nil {
@@ -540,7 +540,7 @@ func (c *SessionProfileController) RollbackSessionProfile(ctx echo.Context) erro
 	}
 	target.SetOwnership(profile.Scope(), profile.UserID(), profile.TeamID())
 	targetConfig := target.Config()
-	if err := c.validateSourceSessionProfile(ctx.Request().Context(), target, targetConfig); err != nil {
+	if err := c.validateSourceSessionProfile(ctx.Request().Context(), user, target, targetConfig); err != nil {
 		return err
 	}
 	if err := validateProfileSettingsTeam(user, target, targetConfig); err != nil {
@@ -679,7 +679,7 @@ func (c *SessionProfileController) UpdateSessionProfile(ctx echo.Context) error 
 				}
 			}
 		}
-		if err := c.validateSourceSessionProfile(ctx.Request().Context(), profile, config); err != nil {
+		if err := c.validateSourceSessionProfile(ctx.Request().Context(), user, profile, config); err != nil {
 			return err
 		}
 		if err := validateProfileSettingsTeam(user, profile, config); err != nil {
@@ -1120,6 +1120,7 @@ func (c *SessionProfileController) validateProfileSecrets(ctx context.Context, p
 
 func (c *SessionProfileController) validateSourceSessionProfile(
 	ctx context.Context,
+	user *entities.User,
 	profile *entities.SessionProfile,
 	cfg entities.SessionProfileConfig,
 ) error {
@@ -1132,6 +1133,7 @@ func (c *SessionProfileController) validateSourceSessionProfile(
 	}
 
 	visited := map[string]struct{}{profile.ID(): {}}
+	child := profile
 	for sourceID != "" {
 		if _, cyclic := visited[sourceID]; cyclic {
 			return echo.NewHTTPError(http.StatusBadRequest, "session profile source contains a cyclic reference")
@@ -1145,21 +1147,25 @@ func (c *SessionProfileController) validateSourceSessionProfile(
 			}
 			return echo.NewHTTPError(http.StatusInternalServerError, "failed to validate session profile source")
 		}
-		if !sessionProfileSourceMatchesTenant(source, profile) {
+		if !sessionProfileSourceAllowed(source, child, user) {
 			return echo.NewHTTPError(http.StatusForbidden, "session profile source belongs to another tenant")
 		}
 		sourceCfg := source.Config()
 		sourceID = sourceCfg.SourceSessionProfileID()
+		child = source
 	}
 	return nil
 }
 
-func sessionProfileSourceMatchesTenant(source, profile *entities.SessionProfile) bool {
-	switch profile.Scope() {
+func sessionProfileSourceAllowed(source, child *entities.SessionProfile, user *entities.User) bool {
+	switch child.Scope() {
 	case entities.ScopeUser:
-		return source.Scope() == entities.ScopeUser && source.UserID() == profile.UserID()
+		if source.Scope() == entities.ScopeUser {
+			return source.UserID() == child.UserID()
+		}
+		return source.Scope() == entities.ScopeTeam && source.TeamID() != "" && user != nil && (user.IsAdmin() || user.IsMemberOfTeam(source.TeamID()))
 	case entities.ScopeTeam:
-		return source.Scope() == entities.ScopeTeam && source.TeamID() == profile.TeamID()
+		return source.Scope() == entities.ScopeTeam && source.TeamID() == child.TeamID()
 	default:
 		return false
 	}

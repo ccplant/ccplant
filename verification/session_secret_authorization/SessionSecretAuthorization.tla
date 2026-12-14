@@ -7,6 +7,8 @@ CONSTANTS ScopeA, ScopeB, SecretA, SecretB, ValueA, ValueB, NoValue,
 
 Secrets == {SecretA, SecretB}
 Scopes == {ScopeA, ScopeB}
+Owner(Secret) == IF Secret = SecretA THEN ScopeA ELSE ScopeB
+ValidReferences == {<<Owner(secret), secret>> : secret \in Secrets}
 Generations == {0, 1}
 Values == {ValueA, ValueB, NoValue}
 
@@ -20,14 +22,14 @@ vars == <<profileSecrets, launchSnapshot, capabilitySecrets,
 
 ValueFor(secret) == IF secret = SecretA THEN ValueA ELSE ValueB
 
-Gate(token, requestGeneration, generation, scope, secret, allowedSecrets) ==
+Gate(token, requestGeneration, generation, scope, secret, allowedReferences) ==
   /\ (~EnforceToken \/ token)
   /\ (~EnforceGeneration \/ requestGeneration = generation)
-  /\ (~EnforceScope \/ scope = SessionScope)
-  /\ (~EnforceSecret \/ secret \in allowedSecrets)
+  /\ (~EnforceScope \/ scope = Owner(secret))
+  /\ (~EnforceSecret \/ \E ref \in allowedReferences: ref[2] = secret)
 
 Init ==
-  /\ profileSecrets = {SecretA}
+  /\ profileSecrets = {<<ScopeA, SecretA>>}
   /\ launchSnapshot = profileSecrets
   /\ capabilitySecrets = launchSnapshot
   /\ currentGeneration = 0
@@ -40,7 +42,7 @@ Init ==
 \* A user may edit the profile while the session is running. This must not
 \* change the active session capability until a new generation is launched.
 UserChangesProfile ==
-  /\ profileSecrets' \in SUBSET Secrets
+  /\ profileSecrets' \in SUBSET ValidReferences
   /\ UNCHANGED <<launchSnapshot, capabilitySecrets, currentGeneration,
                   tokenOK, requestedGeneration, requestedScope,
                   requestedSecret>>
@@ -66,7 +68,7 @@ Request ==
   /\ requestedSecret' \in Secrets
   /\ capabilitySecrets' =
        IF AgentCanExpand
-       THEN capabilitySecrets \cup {requestedSecret'}
+       THEN capabilitySecrets \cup {<<requestedScope', requestedSecret'>>}
        ELSE capabilitySecrets
   /\ response' =
        IF Gate(tokenOK', requestedGeneration', currentGeneration,
@@ -79,9 +81,9 @@ Next == UserChangesProfile \/ Restart \/ Request
 Spec == Init /\ [][Next]_vars
 
 TypeOK ==
-  /\ profileSecrets \subseteq Secrets
-  /\ launchSnapshot \subseteq Secrets
-  /\ capabilitySecrets \subseteq Secrets
+  /\ profileSecrets \subseteq ValidReferences
+  /\ launchSnapshot \subseteq ValidReferences
+  /\ capabilitySecrets \subseteq (Scopes \X Secrets)
   /\ currentGeneration \in Generations
   /\ tokenOK \in BOOLEAN
   /\ requestedGeneration \in Generations
@@ -98,8 +100,8 @@ AuthorizedDisclosure ==
   response = NoValue \/
     /\ tokenOK
     /\ requestedGeneration = currentGeneration
-    /\ requestedScope = SessionScope
-    /\ requestedSecret \in launchSnapshot
+    /\ requestedScope = Owner(requestedSecret)
+    /\ <<requestedScope, requestedSecret>> \in launchSnapshot
     /\ response = ValueFor(requestedSecret)
 
 =============================================================================

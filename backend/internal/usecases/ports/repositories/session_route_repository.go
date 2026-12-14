@@ -42,8 +42,9 @@ type SessionRoute struct {
 	// SettingsName and AuthorizedSecretIDs are the server-resolved capability
 	// carried by this session. They are persisted with the route so any API
 	// replica can enforce settings-secret reads without trusting caller input.
-	SettingsName        string
-	AuthorizedSecretIDs []string
+	SettingsName               string
+	AuthorizedSecretIDs        []string
+	AuthorizedSecretReferences []entities.ProfileSecretReference
 	// Sandbox is the immutable runtime sandbox configuration resolved before
 	// allocation. Keeping it on the public route lets API replicas authorize and
 	// describe execution-plane observations without re-reading a mutable profile.

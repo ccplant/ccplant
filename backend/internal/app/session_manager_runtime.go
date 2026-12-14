@@ -976,6 +976,7 @@ func (c *localAllocationClient) Complete(ctx context.Context, sessionID string, 
 			route.InitialMessage = allocation.Request.InitialMessage
 			route.SettingsName = sessionSettingsName(allocation.Request)
 			route.AuthorizedSecretIDs = append([]string(nil), allocation.Request.ProfileSecretIDs...)
+			route.AuthorizedSecretReferences = append([]entities.ProfileSecretReference(nil), allocation.Request.ProfileSecretReferences...)
 		}
 		if err := c.routes.Save(ctx, route); err != nil {
 			return err

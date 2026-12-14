@@ -106,3 +106,23 @@ func TestLibSQLSessionProfileCASRejectsConcurrentCycle(t *testing.T) {
 	_, err = setup.Get(ctx, referencedID)
 	require.NoError(t, err, "a referenced profile must not be partially deleted")
 }
+
+func TestSessionProfileGraphAllowsPersonalProfileToInheritTeamParentOnlyAtBoundary(t *testing.T) {
+	teamParent := entities.NewSessionProfile("team-parent", "Team parent", "owner")
+	teamParent.SetScope(entities.ScopeTeam)
+	teamParent.SetTeamID("acme/platform")
+	personalChild := entities.NewSessionProfile("personal-child", "Personal child", "alice")
+	childCfg := entities.NewSessionProfileConfig()
+	childCfg.SetSourceSessionProfileID(teamParent.ID())
+	personalChild.SetConfig(childCfg)
+	require.NoError(t, validateSessionProfileGraph([]*entities.SessionProfile{teamParent}, personalChild))
+
+	otherTeam := entities.NewSessionProfile("other-team", "Other team", "owner")
+	otherTeam.SetScope(entities.ScopeTeam)
+	otherTeam.SetTeamID("other/team")
+	parentCfg := entities.NewSessionProfileConfig()
+	parentCfg.SetSourceSessionProfileID(otherTeam.ID())
+	teamParent.SetConfig(parentCfg)
+	err := validateSessionProfileGraph([]*entities.SessionProfile{teamParent, otherTeam}, personalChild)
+	require.ErrorContains(t, err, "another tenant")
+}

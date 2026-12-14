@@ -467,6 +467,7 @@ func (pc *ProvisionerController) CompleteSessionAllocation(c echo.Context) error
 			route.InitialMessage = allocation.Request.InitialMessage
 			route.SettingsName = requestSettingsName(allocation.Request)
 			route.AuthorizedSecretIDs = append([]string(nil), allocation.Request.ProfileSecretIDs...)
+			route.AuthorizedSecretReferences = append([]entities.ProfileSecretReference(nil), allocation.Request.ProfileSecretReferences...)
 		}
 		if err := pc.sessionRouteRepo.Save(c.Request().Context(), route); err != nil {
 			return c.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})
@@ -595,6 +596,7 @@ func (pc *ProvisionerController) CompleteExternalSessionAllocation(c echo.Contex
 			route.InitialMessage = allocation.Request.InitialMessage
 			route.SettingsName = requestSettingsName(allocation.Request)
 			route.AuthorizedSecretIDs = append([]string(nil), allocation.Request.ProfileSecretIDs...)
+			route.AuthorizedSecretReferences = append([]entities.ProfileSecretReference(nil), allocation.Request.ProfileSecretReferences...)
 		}
 		if err := pc.sessionRouteRepo.Save(c.Request().Context(), route); err != nil {
 			return c.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})

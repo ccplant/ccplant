@@ -30,7 +30,9 @@ An explicit `session_profile_id` must be accessible to the requester: a personal
 
 ## Profile-to-profile sources
 
-`SessionProfileConfig` accepts an optional `source_session_profile_id`. When the owner profile is selected, the referenced profile supplies base `environment` and `mcp_servers`; the owner profile's same-named entries override them. Sources may chain, and cyclic references are rejected. The source must belong to the same tenant as the owner profile.
+`SessionProfileConfig` accepts an optional `source_session_profile_id`. When the owner profile is selected, the referenced profile supplies inherited profile settings; the owner profile's same-named entries override them. Sources may chain, and cyclic references are rejected. A profile normally inherits only within its tenant, but a personal profile may use a profile owned by one of the caller's current teams as its direct parent. Team-owned chains must remain inside that team.
+
+Selected `secret_ids` are inherited as immutable launch-time capabilities. Each Secret ID remains bound to the Settings owner of the profile that selected it, so a personal child can use both its own Secrets and its team parent's Secrets without widening either Settings scope. Runtime reads and startup projections use the same scope-bound snapshot; later profile edits require a session restart.
 
 Profiles are stored in Kubernetes Secrets, like the rest of the profile configuration. Environment variables and headers may contain credentials and must not be logged.
 

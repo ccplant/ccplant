@@ -52,16 +52,20 @@ type SessionProfileConfig struct {
 	sourceProfileID string
 	// secretIDs selects settings-scoped secrets that sessions created with this
 	// profile may retrieve through the session-control secret API.
-	secretIDs          []string
-	authorizedTeamIDs  []string
-	githubRepositories []string
-	skills             []string
-	piPackages         []string
-	files              []ProfileFile
-	repositories       []ProfileRepository
-	mcpServers         *MCPServersSettings
-	sessionState       *SessionStateConfig
-	policyYAML         string
+	secretIDs []string
+	// resolvedSecretReferences binds every inherited Secret ID to the Settings
+	// owner from which it was selected. It is populated only while resolving a
+	// profile graph and is never persisted as caller-controlled profile data.
+	resolvedSecretReferences []ProfileSecretReference
+	authorizedTeamIDs        []string
+	githubRepositories       []string
+	skills                   []string
+	piPackages               []string
+	files                    []ProfileFile
+	repositories             []ProfileRepository
+	mcpServers               *MCPServersSettings
+	sessionState             *SessionStateConfig
+	policyYAML               string
 }
 
 // SessionStateConfig selects profile-owned Storage-backed state.
@@ -403,6 +407,17 @@ func (c *SessionProfileConfig) SecretIDs() []string { return copyStringSlice(c.s
 
 // SetSecretIDs sets the settings Secret references selected by this profile.
 func (c *SessionProfileConfig) SetSecretIDs(ids []string) { c.secretIDs = copyStringSlice(ids) }
+
+// ResolvedSecretReferences returns the scope-bound launch capability produced
+// while resolving this profile and its sources.
+func (c *SessionProfileConfig) ResolvedSecretReferences() []ProfileSecretReference {
+	return append([]ProfileSecretReference(nil), c.resolvedSecretReferences...)
+}
+
+// SetResolvedSecretReferences replaces the internal scope-bound capability.
+func (c *SessionProfileConfig) SetResolvedSecretReferences(refs []ProfileSecretReference) {
+	c.resolvedSecretReferences = append([]ProfileSecretReference(nil), refs...)
+}
 
 // GitHubRepositories returns additional repositories made available by this profile.
 func (c *SessionProfileConfig) GitHubRepositories() []string {

@@ -59,35 +59,37 @@ func NewSessionSecretController(client kubernetes.Interface, namespace string, m
 // by the session profile. The runtime bearer token authenticates the session;
 // the server-resolved route capability authorizes the resource.
 func (c *SessionSecretController) GetAuthorized(ctx echo.Context) error {
-	settingsName, allowedIDs, ok := c.authorizedSettingsSecrets(ctx, ctx.Param("sessionId"))
+	authorized, ok := c.authorizedSettingsSecrets(ctx, ctx.Param("sessionId"))
 	if !ok {
 		return ctx.NoContent(http.StatusUnauthorized)
 	}
-	if c.settings == nil || settingsName == "" || len(allowedIDs) == 0 {
+	if c.settings == nil || len(authorized) == 0 {
 		return ctx.NoContent(http.StatusNotFound)
 	}
 	secretID := ctx.Param("secretId")
-	if _, allowed := allowedIDs[secretID]; !allowed {
-		return ctx.NoContent(http.StatusNotFound)
-	}
 	key := ctx.QueryParam("key")
 	if key == "" {
 		return ctx.NoContent(http.StatusBadRequest)
 	}
-	settings, err := c.settings.FindByName(ctx.Request().Context(), settingsName)
-	if err != nil {
-		return ctx.NoContent(http.StatusNotFound)
-	}
-	for _, secret := range settings.SecretSettings() {
-		if secret.ID != secretID {
+	for settingsName, allowedIDs := range authorized {
+		if _, allowed := allowedIDs[secretID]; !allowed {
 			continue
 		}
-		value, exists := secret.Values[key]
-		if !exists {
-			return ctx.NoContent(http.StatusNotFound)
+		settings, err := c.settings.FindByName(ctx.Request().Context(), settingsName)
+		if err != nil || settings == nil {
+			continue
 		}
-		ctx.Response().Header().Set("Cache-Control", "no-store")
-		return ctx.JSON(http.StatusOK, map[string]string{"value": value})
+		for _, secret := range settings.SecretSettings() {
+			if secret.ID != secretID {
+				continue
+			}
+			value, exists := secret.Values[key]
+			if !exists {
+				return ctx.NoContent(http.StatusNotFound)
+			}
+			ctx.Response().Header().Set("Cache-Control", "no-store")
+			return ctx.JSON(http.StatusOK, map[string]string{"value": value})
+		}
 	}
 	return ctx.NoContent(http.StatusNotFound)
 }
@@ -95,15 +97,11 @@ func (c *SessionSecretController) GetAuthorized(ctx echo.Context) error {
 // ListAuthorized returns metadata for settings Secrets explicitly selected by
 // the session profile. Values and projections are never included.
 func (c *SessionSecretController) ListAuthorized(ctx echo.Context) error {
-	settingsName, allowedIDs, ok := c.authorizedSettingsSecrets(ctx, ctx.Param("sessionId"))
+	authorized, ok := c.authorizedSettingsSecrets(ctx, ctx.Param("sessionId"))
 	if !ok {
 		return ctx.NoContent(http.StatusUnauthorized)
 	}
-	if c.settings == nil || settingsName == "" {
-		return ctx.NoContent(http.StatusNotFound)
-	}
-	settings, err := c.settings.FindByName(ctx.Request().Context(), settingsName)
-	if err != nil {
+	if c.settings == nil || len(authorized) == 0 {
 		return ctx.NoContent(http.StatusNotFound)
 	}
 	type authorizedSecretMetadata struct {
@@ -111,27 +109,33 @@ func (c *SessionSecretController) ListAuthorized(ctx echo.Context) error {
 		Name string   `json:"name"`
 		Keys []string `json:"keys"`
 	}
-	result := make([]authorizedSecretMetadata, 0, len(allowedIDs))
-	for _, secret := range settings.SecretSettings() {
-		if _, allowed := allowedIDs[secret.ID]; !allowed {
+	result := make([]authorizedSecretMetadata, 0)
+	for settingsName, allowedIDs := range authorized {
+		settings, err := c.settings.FindByName(ctx.Request().Context(), settingsName)
+		if err != nil || settings == nil {
 			continue
 		}
-		keys := make([]string, 0, len(secret.Values))
-		for key := range secret.Values {
-			keys = append(keys, key)
+		for _, secret := range settings.SecretSettings() {
+			if _, allowed := allowedIDs[secret.ID]; !allowed {
+				continue
+			}
+			keys := make([]string, 0, len(secret.Values))
+			for key := range secret.Values {
+				keys = append(keys, key)
+			}
+			sort.Strings(keys)
+			result = append(result, authorizedSecretMetadata{ID: secret.ID, Name: secret.Name, Keys: keys})
 		}
-		sort.Strings(keys)
-		result = append(result, authorizedSecretMetadata{ID: secret.ID, Name: secret.Name, Keys: keys})
 	}
 	sort.Slice(result, func(i, j int) bool { return result[i].Name < result[j].Name })
 	ctx.Response().Header().Set("Cache-Control", "no-store")
 	return ctx.JSON(http.StatusOK, map[string]interface{}{"secrets": result})
 }
 
-func (c *SessionSecretController) authorizedSettingsSecrets(ctx echo.Context, sessionID string) (string, map[string]struct{}, bool) {
+func (c *SessionSecretController) authorizedSettingsSecrets(ctx echo.Context, sessionID string) (map[string]map[string]struct{}, bool) {
 	header := ctx.Request().Header.Get("Authorization")
 	if !strings.HasPrefix(header, "Bearer ") {
-		return "", nil, false
+		return nil, false
 	}
 	token := strings.TrimPrefix(header, "Bearer ")
 	if validator, ok := c.manager.(interface{ ValidateSessionControlToken(string, string) bool }); ok && validator.ValidateSessionControlToken(sessionID, token) {
@@ -140,7 +144,7 @@ func (c *SessionSecretController) authorizedSettingsSecrets(ctx echo.Context, se
 			Request() *entities.RunServerRequest
 		})
 		if session == nil || !sessionAllowsSecretAccess(session.Status()) || !hasRequest || withRequest.Request() == nil {
-			return "", nil, false
+			return nil, false
 		}
 		req := withRequest.Request()
 		settingsName := req.UserID
@@ -149,24 +153,44 @@ func (c *SessionSecretController) authorizedSettingsSecrets(ctx echo.Context, se
 		} else if req.Scope == entities.ScopeTeam && req.TeamID != "" {
 			settingsName = req.TeamID
 		}
-		return settingsName, stringSet(req.ProfileSecretIDs), true
+		return secretReferenceSet(req.ProfileSecretReferences, settingsName, req.ProfileSecretIDs), true
 	}
 	if c.routes == nil {
-		return "", nil, false
+		return nil, false
 	}
 	route, err := c.routes.Get(ctx.Request().Context(), sessionID)
 	if err != nil || route == nil || route.Transport != portrepos.SessionRouteTransportDirectRuntime || route.RuntimeTokenHash == "" || !sessionAllowsSecretAccess(route.Status) {
-		return "", nil, false
+		return nil, false
 	}
 	generation, err := strconv.ParseInt(ctx.QueryParam("generation"), 10, 64)
 	if err != nil || generation != route.Generation {
-		return "", nil, false
+		return nil, false
 	}
 	digest := sha256.Sum256([]byte(token))
 	if subtle.ConstantTimeCompare([]byte(hex.EncodeToString(digest[:])), []byte(route.RuntimeTokenHash)) != 1 {
-		return "", nil, false
+		return nil, false
 	}
-	return route.SettingsName, stringSet(route.AuthorizedSecretIDs), true
+	return secretReferenceSet(route.AuthorizedSecretReferences, route.SettingsName, route.AuthorizedSecretIDs), true
+}
+
+func secretReferenceSet(refs []entities.ProfileSecretReference, legacySettingsName string, legacyIDs []string) map[string]map[string]struct{} {
+	result := make(map[string]map[string]struct{})
+	if len(refs) == 0 && legacySettingsName != "" {
+		refs = make([]entities.ProfileSecretReference, 0, len(legacyIDs))
+		for _, id := range legacyIDs {
+			refs = append(refs, entities.ProfileSecretReference{SettingsName: legacySettingsName, SecretID: id})
+		}
+	}
+	for _, ref := range refs {
+		if ref.SettingsName == "" || ref.SecretID == "" {
+			continue
+		}
+		if result[ref.SettingsName] == nil {
+			result[ref.SettingsName] = make(map[string]struct{})
+		}
+		result[ref.SettingsName][ref.SecretID] = struct{}{}
+	}
+	return result
 }
 
 // sessionAllowsSecretAccess keeps launch and resume bootstrap available while
@@ -179,16 +203,6 @@ func sessionAllowsSecretAccess(status string) bool {
 	default:
 		return true
 	}
-}
-
-func stringSet(values []string) map[string]struct{} {
-	result := make(map[string]struct{}, len(values))
-	for _, value := range values {
-		if value != "" {
-			result[value] = struct{}{}
-		}
-	}
-	return result
 }
 
 // Create registers a short-lived value for a running session. The value is

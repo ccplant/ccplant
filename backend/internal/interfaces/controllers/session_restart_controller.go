@@ -497,13 +497,14 @@ func (c *SessionController) reloadSessionSettings(ctx context.Context, cfg *core
 		if !az.CanAccessResource(profile.UserID(), string(profile.Scope()), profile.TeamID()) {
 			return nil, echo.NewHTTPError(403, "session profile access denied")
 		}
-		profileCfg, err := sessionuc.ResolveEffectiveSessionProfileConfig(
+		profileCfg, err := sessionuc.ResolveEffectiveSessionProfileConfigForTeams(
 			ctx,
 			c.sessionProfileRepo,
 			profile,
 			start.Scope,
 			cfg.UserID,
 			start.TeamID,
+			authorizationTeamIDs(az),
 		)
 		if err != nil {
 			return nil, sessionProfileResolutionHTTPError(err)

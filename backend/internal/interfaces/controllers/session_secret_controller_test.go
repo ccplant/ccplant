@@ -272,6 +272,39 @@ func TestSessionSettingsSecretRequiresPersistedCapability(t *testing.T) {
 	require.NotContains(t, listRec.Body.String(), "sec_other")
 }
 
+func TestSessionSettingsSecretSupportsScopeBoundParentAndChildCapabilities(t *testing.T) {
+	tokenHash := sha256.Sum256([]byte("runtime-token"))
+	route := &portrepos.SessionRoute{
+		SessionID: "session-inherited-settings", Transport: portrepos.SessionRouteTransportDirectRuntime,
+		RuntimeTokenHash: hex.EncodeToString(tokenHash[:]), Generation: 2, Status: "active",
+		AuthorizedSecretReferences: []entities.ProfileSecretReference{
+			{SettingsName: "acme/platform", SecretID: "team-secret"},
+			{SettingsName: "alice", SecretID: "personal-secret"},
+		},
+	}
+	teamSettings := entities.NewSettings("acme/platform")
+	teamSettings.SetSecretSettings([]entities.SecretSetting{{ID: "team-secret", Name: "Team", Values: map[string]string{"TOKEN": "team-value"}}})
+	personalSettings := entities.NewSettings("alice")
+	personalSettings.SetSecretSettings([]entities.SecretSetting{{ID: "personal-secret", Name: "Personal", Values: map[string]string{"TOKEN": "personal-value"}}})
+	controller := NewSessionSecretController(fake.NewSimpleClientset(), "default", oneTimeSecretManagerStub{}, oneTimeSecretRouteRepo{route: route}, secretSettingsRepoStub{byName: map[string]*entities.Settings{
+		"acme/platform": teamSettings, "alice": personalSettings,
+	}})
+	e := echo.New()
+	request := func(secretID string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "/?generation=2&key=TOKEN", nil)
+		req.Header.Set("Authorization", "Bearer runtime-token")
+		rec := httptest.NewRecorder()
+		ctx := e.NewContext(req, rec)
+		ctx.SetParamNames("sessionId", "secretId")
+		ctx.SetParamValues(route.SessionID, secretID)
+		require.NoError(t, controller.GetAuthorized(ctx))
+		return rec
+	}
+	require.JSONEq(t, `{"value":"team-value"}`, request("team-secret").Body.String())
+	require.JSONEq(t, `{"value":"personal-value"}`, request("personal-secret").Body.String())
+	require.Equal(t, http.StatusNotFound, request("not-selected").Code)
+}
+
 func TestSessionSettingsSecretRejectsInactiveAndStaleRouteCapabilities(t *testing.T) {
 	tokenHash := sha256.Sum256([]byte("runtime-token"))
 	route := &portrepos.SessionRoute{
