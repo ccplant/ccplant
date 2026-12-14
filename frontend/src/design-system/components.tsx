@@ -8,7 +8,7 @@ function classes(...values: Array<string | false | null | undefined>) {
 }
 
 export function PageIntro({ title, description, children, className }: { title: ReactNode; description?: ReactNode; children?: ReactNode; className?: string }) {
-  return <header className={classes('cc-page-intro', className)}><div className="cc-page-intro__copy"><h1 className="cc-page-intro__title">{title}</h1>{description && <p className="cc-page-intro__description">{description}</p>}</div>{children && <div className="cc-page-intro__actions">{children}</div>}</header>
+  return <header className={classes('cc-page-intro', className)} data-has-actions={children ? 'true' : undefined}><div className="cc-page-intro__copy"><h1 className="cc-page-intro__title">{title}</h1>{description && <p className="cc-page-intro__description">{description}</p>}</div>{children && <div className="cc-page-intro__actions">{children}</div>}</header>
 }
 
 export function ResourceList({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
@@ -31,8 +31,8 @@ export function Alert({ tone = 'info', className, ...props }: HTMLAttributes<HTM
   return <div role="alert" className={classes('cc-alert', className)} data-tone={tone} {...props} />
 }
 
-export function EmptyState({ title, description, children, className }: { title: ReactNode; description?: ReactNode; children?: ReactNode; className?: string }) {
-  return <section className={classes('cc-empty', className)}><h2 className="cc-empty__title">{title}</h2>{description && <p className="cc-empty__description">{description}</p>}{children}</section>
+export function EmptyState({ title, description, icon, children, className }: { title: ReactNode; description?: ReactNode; icon?: ReactNode; children?: ReactNode; className?: string }) {
+  return <section className={classes('cc-empty', className)}>{icon && <div className="cc-empty__icon">{icon}</div>}<h2 className="cc-empty__title">{title}</h2>{description && <p className="cc-empty__description">{description}</p>}{children}</section>
 }
 
 export function actionClass(variant: ActionVariant = 'secondary', className?: string) {

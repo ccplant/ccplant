@@ -20,6 +20,10 @@ semantic tokens (--cc-color-*, radius, focus, spacing)
 - 同種リソースは `ResourceList` と `ResourceRow` で並べ、タイトル、状態、補助情報、操作の順序を固定する。
 - primary action は各 row に原則 1 個。破壊操作は常時強調しない。
 - surface の影は浮遊 UI に限定し、通常の一覧は border で階層を示す。
+- Session 一覧と同じ gray canvas / surface、blue accent、角丸の rail を使う。resource ごとに別のブランド色を持ち込まない。
+- mobile は左右 16px、row 内操作は本文の下、操作 target は 44px 以上を基準にする。
+- mobile の TopBar と resource navigation がすでに画面名を示すため、`PageIntro` の重複見出しと説明は表示せず、必要な操作だけを一覧の前に置く。
+- resource の先頭に装飾用の箱付きアイコンを並べない。Session row と同様、状態・タイトル・補助情報を最短の走査線で読める構造にする。
 - 44px の mobile target、`:focus-visible`、reduced motion、light/dark を primitive 側で保証する。
 - プロダクト固有の情報は primitive の children として構成し、resource ごとの巨大な variant は作らない。
 

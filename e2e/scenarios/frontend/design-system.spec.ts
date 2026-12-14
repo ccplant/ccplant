@@ -60,11 +60,40 @@ test('workspace and storage screens use the shared resource language @design-sys
     state: 'ready', revision: 4, file_count: 12, updated_at: '2026-12-01T00:00:00Z', scope: 'user',
   }] } }))
 
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.emulateMedia({ colorScheme: 'dark' })
   await page.goto('/workspaces')
   const workspaces = page.locator('.cc-resource-list[aria-label="保存済みワークスペース"]')
   await expect(workspaces.locator('.cc-resource-row')).toHaveCount(1)
   await expect(workspaces.locator('.cc-status')).toHaveText('利用可能')
   await expect(workspaces.getByRole('button', { name: '使用する' })).toHaveClass(/cc-action--primary/)
+  await expect(page.locator('.cc-page-intro__copy')).toBeHidden()
+
+  const mobileLanguage = await page.locator('.cc-page').evaluate((root) => {
+    const list = root.querySelector<HTMLElement>('.cc-resource-list')!
+    const row = root.querySelector<HTMLElement>('.cc-resource-row')!
+    const content = root.querySelector<HTMLElement>('.cc-resource-row__content')!
+    const actions = root.querySelector<HTMLElement>('.cc-resource-row__actions')!
+    const primary = root.querySelector<HTMLElement>('.cc-action--primary')!
+    const contentBox = content.getBoundingClientRect()
+    const actionsBox = actions.getBoundingClientRect()
+    return {
+      canvas: getComputedStyle(root).backgroundColor,
+      surface: getComputedStyle(list).backgroundColor,
+      radius: getComputedStyle(list).borderRadius,
+      rowColumns: getComputedStyle(row).gridTemplateColumns.split(' ').length,
+      actionsFollowContent: actionsBox.top >= contentBox.bottom,
+      primaryHeight: primary.getBoundingClientRect().height,
+    }
+  })
+  expect(mobileLanguage).toEqual({
+    canvas: 'rgb(17, 24, 39)',
+    surface: 'rgb(31, 41, 55)',
+    radius: '10px',
+    rowColumns: 1,
+    actionsFollowContent: true,
+    primaryHeight: 44,
+  })
 
   await page.goto('/storages')
   const storages = page.locator('.cc-resource-list[aria-label="Storage一覧"]')

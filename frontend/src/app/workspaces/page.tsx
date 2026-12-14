@@ -149,7 +149,7 @@ export default function WorkspacesPage() {
 
         <section className="min-w-0 flex-1">
           <div className="cc-page__content max-w-5xl">
-            <PageIntro title={<span className="flex items-center gap-3"><Archive className="h-7 w-7 text-teal-700 dark:text-teal-300" />ワークスペース</span>} description="保存したファイル、設定、会話コンテキストから、新しいセッションを開始します。">
+            <PageIntro title={<span className="flex items-center gap-3"><Archive className="h-6 w-6 text-[var(--cc-color-accent)]" />ワークスペース</span>} description="保存したファイル、設定、会話コンテキストから、新しいセッションを開始します。">
               <button type="button" onClick={() => void fetchWorkspaces()} disabled={loading} className={actionClass('secondary')}>
                 <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} /> 更新
               </button>
@@ -158,23 +158,22 @@ export default function WorkspacesPage() {
             {error && <Alert tone="danger" className="mb-5">{error}</Alert>}
 
             {loading ? (
-              <div className="flex justify-center py-20"><LoaderCircle className="h-7 w-7 animate-spin text-teal-700" aria-label="読み込み中" /></div>
+              <div className="flex justify-center py-20"><LoaderCircle className="h-7 w-7 animate-spin text-[var(--cc-color-accent)]" aria-label="読み込み中" /></div>
             ) : workspaces.length === 0 ? (
-              <EmptyState title="ワークスペースはまだありません" description="セッションの「…」メニューから「ワークスペースとして保存」を選ぶと、ここから再利用できます。">
-                <Archive className="mx-auto mb-4 h-8 w-8 text-slate-400" />
-                <Link href="/chats" className={actionClass('primary', 'mt-5')}>セッションを見る</Link>
+              <EmptyState title="ワークスペースはまだありません" description="セッションの「…」メニューから「ワークスペースとして保存」を選ぶと、ここから再利用できます。" icon={<Archive />}>
+                <Link href="/chats" className={actionClass('quiet', 'mt-3')}>セッションを見る</Link>
               </EmptyState>
             ) : (
               <ResourceList aria-label="保存済みワークスペース">
                 {workspaces.map(workspace => (
                     <ResourceRow key={workspace.id} actions={<>
+                      <button type="button" onClick={() => { setLaunchTarget(workspace); setLaunchInstruction('') }} className={actionClass('primary')}><Play className="h-4 w-4" />使用する</button>
                       <button type="button" onClick={() => openEditor(workspace)} className={actionClass('quiet')} aria-label={`${workspace.name}を編集`}><Pencil className="h-4 w-4" />編集</button>
                       <button type="button" onClick={() => void deleteWorkspace(workspace)} disabled={deletingId === workspace.id} className={actionClass('danger')} aria-label={`${workspace.name}を削除`}>{deletingId === workspace.id ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}削除</button>
-                      <button type="button" onClick={() => { setLaunchTarget(workspace); setLaunchInstruction('') }} className={actionClass('primary')}><Play className="h-4 w-4" />使用する</button>
                     </>}>
                       <div className="min-w-0">
                         <div className="flex items-center gap-3">
-                          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-[var(--cc-color-accent-soft)] text-[var(--cc-color-accent)]"><Archive className="h-4 w-4" /></span>
+                          <Archive className="h-4 w-4 shrink-0 text-[var(--cc-color-accent)]" />
                           <h2 className="truncate font-semibold text-[var(--cc-color-text)]">{workspace.name}</h2>
                           <StatusPill tone={workspace.status === 'ready' ? 'success' : 'info'} progress={workspace.status !== 'ready'}>{workspace.status === 'ready' ? '利用可能' : '保存中'}</StatusPill>
                         </div>
