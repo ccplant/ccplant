@@ -406,6 +406,36 @@ func TestLaunchAllowsTeamProfileForPersonalSessionWhenUserBelongsToTeam(t *testi
 	if got := sessionManager.req.ProfileSecretIDs; len(got) != 1 || got[0] != "team-secret" {
 		t.Fatalf("ProfileSecretIDs = %#v, want team Secret snapshot", got)
 	}
+	if got := sessionManager.req.CredentialSource; got != "team" {
+		t.Fatalf("CredentialSource = %q, want legacy team source", got)
+	}
+}
+
+func TestLaunchUsesPersonalCredentialPreferenceForTeamProfile(t *testing.T) {
+	sessionManager := &recordingSessionManager{}
+	profile := entities.NewSessionProfile("profile-team", "shared", "owner")
+	profile.SetScope(entities.ScopeTeam)
+	profile.SetTeamID("acme/platform")
+	profile.SetConfig(entities.NewSessionProfileConfig())
+	settings := entities.NewSettings("user-1")
+	settings.SetEnabledTeamSessionProfileIDs([]string{"profile-team"})
+	settings.SetTeamProfileCredentialSources(map[string]string{"profile-team": "session_user"})
+	launcher := NewLaunchUseCase(sessionManager).
+		WithSessionProfileRepository(&fakeSessionProfileRepo{profiles: []*entities.SessionProfile{profile}}).
+		WithSettingsRepository(&fakeLaunchSettingsRepo{settings: settings})
+
+	_, err := launcher.Launch(context.Background(), "session-1", LaunchRequest{
+		UserID: "user-1", Scope: entities.ScopeUser, Teams: []string{"acme/platform"}, SessionProfileID: "profile-team",
+	})
+	if err != nil {
+		t.Fatalf("Launch() error = %v", err)
+	}
+	if got := sessionManager.req.CredentialSource; got != "session_user" {
+		t.Fatalf("CredentialSource = %q, want session_user", got)
+	}
+	if got := sessionManager.req.SettingsTeamID; got != "acme/platform" {
+		t.Fatalf("SettingsTeamID = %q, want profile team", got)
+	}
 }
 
 func TestLaunchRejectsTeamProfileForPersonalSessionOutsideUserTeams(t *testing.T) {

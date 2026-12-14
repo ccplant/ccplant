@@ -341,6 +341,40 @@ func TestUpdateSettings_EnabledTeamSessionProfileIDsArePersonal(t *testing.T) {
 	require.Error(t, h.UpdateSettings(teamCtx))
 }
 
+func TestUpdateSettings_TeamProfileCredentialSourcesArePersonalAndEnabled(t *testing.T) {
+	repo := newMockSettingsRepository()
+	h := NewSettingsController(repo, nil)
+	ids := []string{"team-profile-1"}
+	sources := map[string]string{"team-profile-1": "session_user"}
+	body, err := json.Marshal(UpdateSettingsRequest{EnabledTeamProfileIDs: &ids, TeamProfileCredentials: &sources})
+	require.NoError(t, err)
+
+	e := echo.New()
+	req := httptest.NewRequest(http.MethodPut, "/settings/test-user", bytes.NewReader(body))
+	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+	rec := httptest.NewRecorder()
+	c := e.NewContext(req, rec)
+	c.SetParamNames("name")
+	c.SetParamValues("test-user")
+	c.Set("internal_user", createTestUser("test-user", false))
+	require.NoError(t, h.UpdateSettings(c))
+
+	saved, err := repo.FindByName(context.Background(), "test-user")
+	require.NoError(t, err)
+	require.Equal(t, sources, saved.TeamProfileCredentialSources())
+
+	invalid := map[string]string{"team-profile-1": "triggered_user"}
+	body, err = json.Marshal(UpdateSettingsRequest{EnabledTeamProfileIDs: &ids, TeamProfileCredentials: &invalid})
+	require.NoError(t, err)
+	req = httptest.NewRequest(http.MethodPut, "/settings/test-user", bytes.NewReader(body))
+	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+	c = e.NewContext(req, httptest.NewRecorder())
+	c.SetParamNames("name")
+	c.SetParamValues("test-user")
+	c.Set("internal_user", createTestUser("test-user", false))
+	require.Error(t, h.UpdateSettings(c))
+}
+
 func TestUpdateSettingsAutoSuspend(t *testing.T) {
 	repo := newMockSettingsRepository()
 	h := NewSettingsController(repo, nil)

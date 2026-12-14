@@ -277,15 +277,18 @@ func TestProfileConnectionOverridesEndpointAndKey(t *testing.T) {
 	require.Equal(t, "auth_json", req.CodexConnection.Mode)
 	require.Equal(t, "profile-account-model", req.CodexConnection.Model)
 	require.Empty(t, req.CodexConnection.APIKey)
-	// A fully specified profile can work without inherited credentials/models.
-	req = &entities.RunServerRequest{UserID: "user", CredentialSource: "none", ResolvedSessionProfileID: "profile", CodexAuthMode: "openai_compatible", ProfileEnvironment: map[string]string{"CODEX_MODEL": "profile-model"}}
+	// A personal profile may provide its complete connection while the personal
+	// session selects the session user's credential scope.
+	req = &entities.RunServerRequest{UserID: "user", CredentialSource: "session_user", ResolvedSessionProfileID: "profile", CodexAuthMode: "openai_compatible", ProfileEnvironment: map[string]string{"CODEX_MODEL": "profile-model"}}
 	require.NoError(t, manager.prepareModelConnections(context.Background(), req))
 	require.Equal(t, "profile-gateway-model", req.CodexConnection.Model)
 	require.Equal(t, "profile-key", req.CodexConnection.APIKey)
 	// An explicit model supplied for this session still overrides profile defaults.
-	req = &entities.RunServerRequest{UserID: "user", CredentialSource: "none", ResolvedSessionProfileID: "profile", CodexAuthMode: "openai_compatible", ProfileEnvironment: map[string]string{"CODEX_MODEL": "profile-model"}, Environment: map[string]string{"CODEX_MODEL": "session-model"}}
+	req = &entities.RunServerRequest{UserID: "user", CredentialSource: "session_user", ResolvedSessionProfileID: "profile", CodexAuthMode: "openai_compatible", ProfileEnvironment: map[string]string{"CODEX_MODEL": "profile-model"}, Environment: map[string]string{"CODEX_MODEL": "session-model"}}
 	require.NoError(t, manager.prepareModelConnections(context.Background(), req))
 	require.Equal(t, "session-model", req.CodexConnection.Model)
+	req = &entities.RunServerRequest{UserID: "user", CredentialSource: "none", ResolvedSessionProfileID: "profile", CodexAuthMode: "openai_compatible"}
+	require.Error(t, manager.prepareModelConnections(context.Background(), req))
 }
 
 func TestProfileTeamSettingsInheritance(t *testing.T) {
@@ -300,9 +303,12 @@ func TestProfileTeamSettingsInheritance(t *testing.T) {
 	manager := &KubernetesSessionManager{client: fake.NewSimpleClientset(), settingsRepo: &fakeSettingsRepository{settings: map[string]*entities.Settings{"user": personal, "org/team": team}}, sessionProfileRepo: profileConnectionRepository{profile: profile}}
 	req := &entities.RunServerRequest{UserID: "user", Teams: []string{"org/team"}, ResolvedSessionProfileID: "profile", CredentialSource: "session_user"}
 	require.NoError(t, manager.prepareModelConnections(context.Background(), req))
-	require.Equal(t, "team-key", req.CodexConnection.APIKey)
-	require.Equal(t, "team-model", req.CodexConnection.Model)
-	require.Equal(t, []string{"org/team"}, credentialOwnersForRequest(req))
+	require.Equal(t, "personal-key", req.CodexConnection.APIKey)
+	require.Equal(t, "personal-model", req.CodexConnection.Model)
+	require.Equal(t, []string{"user"}, credentialOwnersForRequest(req))
+	require.Equal(t, []string{"org/team"}, credentialOwnersForRequest(&entities.RunServerRequest{
+		UserID: "user", Scope: entities.ScopeUser, SettingsTeamID: "org/team",
+	}))
 	cfg.SetCodexConnection(&modelprovider.Connection{Mode: "openai_compatible", BaseURL: "https://profile.example/v1", Authentication: "api_key", APIKey: "profile-key"})
 	profile.SetConfig(cfg)
 	req = &entities.RunServerRequest{UserID: "user", Teams: []string{"org/team"}, ResolvedSessionProfileID: "profile", CodexAuthMode: "openai_compatible", ProfileEnvironment: map[string]string{"CODEX_MODEL": "override-model"}}
@@ -325,23 +331,28 @@ func TestProfileTeamSettingsInheritance(t *testing.T) {
 func TestTeamProfileUsesOwningTeamSettingsInPersonalSession(t *testing.T) {
 	team := entities.NewSettings("org/team")
 	team.SetCodexConnection(&modelprovider.Connection{Mode: "openai_compatible", BaseURL: "https://team.example/v1", Model: "team-model", Authentication: "api_key", APIKey: "team-key"})
+	personal := entities.NewSettings("user")
+	personal.SetCodexConnection(&modelprovider.Connection{Mode: "openai_compatible", BaseURL: "https://personal.example/v1", Model: "personal-model", Authentication: "api_key", APIKey: "personal-key"})
 	profile := entities.NewSessionProfile("profile", "Team Profile", "owner")
 	profile.SetScope(entities.ScopeTeam)
 	profile.SetTeamID("org/team")
-	profile.SetConfig(entities.NewSessionProfileConfig())
+	profileConfig := entities.NewSessionProfileConfig()
+	profileConfig.SetCodexConnection(&modelprovider.Connection{Mode: "openai_compatible", BaseURL: "https://profile.example/v1", Model: "profile-model", Authentication: "api_key", APIKey: "profile-key"})
+	profile.SetConfig(profileConfig)
 	manager := &KubernetesSessionManager{
 		client:             fake.NewSimpleClientset(),
-		settingsRepo:       &fakeSettingsRepository{settings: map[string]*entities.Settings{"org/team": team}},
+		settingsRepo:       &fakeSettingsRepository{settings: map[string]*entities.Settings{"org/team": team, "user": personal}},
 		sessionProfileRepo: profileConnectionRepository{profile: profile},
 	}
 
 	req := &entities.RunServerRequest{
 		UserID: "user", Scope: entities.ScopeUser, Teams: []string{"org/team"},
-		ResolvedSessionProfileID: "profile", CredentialSource: "session_user",
+		ResolvedSessionProfileID: "profile", CredentialSource: "session_user", CodexAuthMode: "openai_compatible",
 	}
 	require.NoError(t, manager.prepareModelConnections(context.Background(), req))
 	require.Equal(t, "org/team", req.SettingsTeamID)
-	require.Equal(t, "team-key", req.CodexConnection.APIKey)
+	require.Equal(t, "personal-key", req.CodexConnection.APIKey)
+	require.Equal(t, "personal-model", req.CodexConnection.Model)
 
 	req = &entities.RunServerRequest{
 		UserID: "user", Scope: entities.ScopeUser, Teams: []string{"other/team"},

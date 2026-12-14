@@ -764,6 +764,16 @@ scenarios:
     package: ./scenarios/api
     test: TestSessionProfileLifecycle
     timeout: 3m
+  - id: api.settings.team-profile-personal-credentials
+    category: settings
+    description: 個人利用を有効にしたteam profileがteam所有のまま、個人セッションではsession userのagent認証を選ぶ
+    kind: go-test
+    package: ./scenarios/api
+    test: TestTeamProfilePersonalCredentials
+    timeout: 2m
+    capabilities: [external-session-manager]
+    parameters:
+      pool: ""
   - id: api.settings.invalid-profile
     category: settings
     description: 名前のないプロファイルを拒否する

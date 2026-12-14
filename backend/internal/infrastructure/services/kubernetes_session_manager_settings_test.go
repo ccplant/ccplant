@@ -224,6 +224,52 @@ func TestBuildSessionSettings_TeamScopeUsesSessionUserCredentialsWhenSelected(t 
 	}
 }
 
+func TestBuildSessionSettings_PersonalTeamProfileKeepsTeamSettingsAndUsesPersonalAuth(t *testing.T) {
+	k8sClient := fake.NewSimpleClientset(
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "test-ns"}},
+		&corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: "agentapi-agent-files-test-user", Namespace: "test-ns"},
+			Data: sessionsettings.FilesToSecretData([]sessionsettings.ManagedFile{{
+				Path: sessionsettings.ManagedFileTypes[sessionsettings.FileTypeCodexAuth], Content: `{"owner":"personal"}`,
+			}}),
+		},
+		&corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: "agentapi-agent-files-org-team-a", Namespace: "test-ns"},
+			Data: sessionsettings.FilesToSecretData([]sessionsettings.ManagedFile{{
+				Path: sessionsettings.ManagedFileTypes[sessionsettings.FileTypeCodexAuth], Content: `{"owner":"team"}`,
+			}}),
+		},
+	)
+	cfg := &config.Config{KubernetesSession: config.KubernetesSessionConfig{
+		Namespace: "test-ns", Image: "test-image:latest", BasePort: 9000, PVCEnabled: boolPtrForTest(false),
+	}}
+	manager, err := NewKubernetesSessionManagerWithClient(cfg, false, logger.NewLogger(), k8sClient)
+	require.NoError(t, err)
+	manager.namespace = "test-ns"
+	teamSettings := entities.NewSettings("org/team-a")
+	teamSettings.SetEnvVars(map[string]string{"TEAM_ONLY": "team"})
+	teamSettings.SetAuthMode(entities.AuthModeOAuth)
+	teamSettings.SetClaudeCodeOAuthToken("team-oauth")
+	personalSettings := entities.NewSettings("test-user")
+	personalSettings.SetEnvVars(map[string]string{"PERSONAL_ONLY": "personal"})
+	personalSettings.SetAuthMode(entities.AuthModeOAuth)
+	personalSettings.SetClaudeCodeOAuthToken("personal-oauth")
+	manager.SetSettingsRepository(&fakeSettingsRepository{settings: map[string]*entities.Settings{
+		"org/team-a": teamSettings, "test-user": personalSettings,
+	}})
+
+	req := &entities.RunServerRequest{
+		UserID: "test-user", Scope: entities.ScopeUser, SettingsTeamID: "org/team-a", CredentialSource: "session_user",
+	}
+	session := NewKubernetesSession("test-session", req, "test-deploy", "test-service", "test-pvc", "test-ns", 9000, nil, nil)
+	settings := manager.buildSessionSettings(context.Background(), session, req, nil)
+	require.Len(t, settings.Files, 1)
+	require.JSONEq(t, `{"owner":"personal"}`, settings.Files[0].Content)
+	require.Equal(t, "team", settings.Env["TEAM_ONLY"])
+	require.Equal(t, "personal", settings.Env["PERSONAL_ONLY"])
+	require.Equal(t, "personal-oauth", settings.Env["CLAUDE_CODE_OAUTH_TOKEN"])
+}
+
 func TestBuildSessionSettings_EmbedsProfileFilesForTeamScope(t *testing.T) {
 	sessionClient := fake.NewSimpleClientset(
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "test-ns"}},

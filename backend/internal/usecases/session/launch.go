@@ -199,6 +199,13 @@ func (uc *LaunchUseCase) launch(ctx context.Context, sessionID string, req Launc
 				return LaunchResult{}, err
 			}
 			applyProfileToLaunchRequest(cfg, &req)
+			if profile.Scope() == entities.ScopeTeam && req.Scope != entities.ScopeTeam {
+				source, sourceErr := ResolvePersonalTeamProfileCredentialSource(ctx, uc.settingsRepo, req.UserID, profile.ID())
+				if sourceErr != nil {
+					return LaunchResult{}, sourceErr
+				}
+				req.CredentialSource = source
+			}
 			if !containsAllTeams(req.Teams, req.ProfileAuthorizedTeamIDs) {
 				return LaunchResult{}, entities.ErrSessionProfileAccessDenied{ID: profile.ID()}
 			}
@@ -321,6 +328,27 @@ func (uc *LaunchUseCase) launch(ctx context.Context, sessionID string, req Launc
 		reused = aware.SessionReused()
 	}
 	return LaunchResult{SessionID: session.ID(), SessionReused: reused, Session: session}, nil
+}
+
+// ResolvePersonalTeamProfileCredentialSource returns the server-owned
+// credential choice for a team profile opted into personal use. Profiles saved
+// before this preference existed retain the legacy shared-team behavior.
+func ResolvePersonalTeamProfileCredentialSource(
+	ctx context.Context,
+	repo repositories.SettingsRepository,
+	userID, profileID string,
+) (string, error) {
+	if repo == nil {
+		return "", fmt.Errorf("personal team profile credential preference unavailable")
+	}
+	settings, err := repo.FindByName(ctx, userID)
+	if err != nil {
+		return "", err
+	}
+	if source, ok := settings.TeamProfileCredentialSource(profileID); ok {
+		return source, nil
+	}
+	return "team", nil
 }
 
 func containsAllTeams(available, requested []string) bool {

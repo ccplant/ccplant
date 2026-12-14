@@ -753,6 +753,18 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 			return sessionProfileResolutionHTTPError(err)
 		}
 		applySessionProfile(&startReq, profile, profileCfg, explicitSandbox, explicitDocker)
+		if profile != nil && profile.Scope() == entities.ScopeTeam && startReq.Scope != entities.ScopeTeam {
+			source, sourceErr := sessionuc.ResolvePersonalTeamProfileCredentialSource(
+				ctx.Request().Context(), c.settingsRepo, userID, profile.ID(),
+			)
+			if sourceErr != nil {
+				return echo.NewHTTPError(http.StatusInternalServerError, "failed to resolve team profile credential preference")
+			}
+			if startReq.Params == nil {
+				startReq.Params = &entities.SessionParams{}
+			}
+			startReq.Params.CredentialSource = source
+		}
 		if !teamIDsSubset(startReq.ProfileAuthorizedTeamIDs, teams) {
 			return echo.NewHTTPError(http.StatusForbidden, "session profile authorizes a team the current user cannot read")
 		}

@@ -3901,9 +3901,6 @@ func supportedAgentTypeOrDefault(agentType string) string {
 }
 
 func credentialOwnersForRequest(req *entities.RunServerRequest) []string {
-	if req.SettingsTeamID != "" {
-		return []string{req.SettingsTeamID}
-	}
 	owners := make([]string, 0, 2)
 	switch req.CredentialSource {
 	case "session_user":
@@ -3916,10 +3913,16 @@ func credentialOwnersForRequest(req *entities.RunServerRequest) []string {
 			owners = append(owners, req.TeamID)
 		}
 	case "team":
-		owners = append(owners, req.TeamID)
+		teamID := req.TeamID
+		if teamID == "" {
+			teamID = req.SettingsTeamID
+		}
+		owners = append(owners, teamID)
 	case "none":
 	case "":
-		if req.Scope == entities.ScopeUser || req.Scope == "" {
+		if req.SettingsTeamID != "" {
+			owners = append(owners, req.SettingsTeamID)
+		} else if req.Scope == entities.ScopeUser || req.Scope == "" {
 			owners = append(owners, req.UserID)
 		}
 	}
@@ -8822,6 +8825,12 @@ func (m *KubernetesSessionManager) resolveSettings(
 	// 2. teams (in order)
 	if req.SettingsTeamID != "" {
 		appendSettingsIfExists(req.SettingsTeamID)
+		// A team profile used in personal scope keeps the team's profile and
+		// Secret capability scope, while personal authentication and user-level
+		// settings remain owned by the session user.
+		if req.CredentialSource == "session_user" && req.UserID != "" {
+			appendSettingsIfExists(req.UserID)
+		}
 	} else if req.Scope == entities.ScopeTeam && req.TeamID != "" {
 		// Team-scoped session: always use the specified team only (preferred_team_id is ignored)
 		appendSettingsIfExists(req.TeamID)
