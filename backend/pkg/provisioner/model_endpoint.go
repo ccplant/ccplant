@@ -57,18 +57,6 @@ func prepareModelEndpoint(settings *sessionsettings.SessionSettings, home string
 }
 
 func startModelEndpointRelay(c *modelprovider.Connection, agent string, env map[string]string) (string, func(), error) {
-	if err := c.Validate(agent); err != nil {
-		return "", nil, err
-	}
-	upstream, _ := url.Parse(c.BaseURL)
-	fixedPath := "/responses"
-	if agent == "claude" {
-		fixedPath = "/v1/messages"
-	}
-	prefix := strings.TrimRight(upstream.Path, "/")
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	// Use the same outbound proxy and CA configuration as the session process.
-	// Do not rely on ProxyFromEnvironment's globally cached parent environment.
 	lookup := func(keys ...string) string {
 		for _, key := range keys {
 			if value, ok := env[key]; ok {
@@ -82,6 +70,35 @@ func startModelEndpointRelay(c *modelprovider.Connection, agent string, env map[
 		}
 		return ""
 	}
+	// Connection.APIKey is deliberately omitted from provision JSON. The settings
+	// compiler materializes it into the process-only environment instead, so use a
+	// short-lived clone for validation without putting the secret back into the
+	// persisted connection or the relay itself.
+	validation := c.Clone()
+	if validation.Authentication != "none" && validation.APIKey == "" {
+		keys := []string{"CCPLANT_CODEX_API_KEY", "OPENAI_API_KEY"}
+		if agent == "claude" {
+			keys = []string{"ANTHROPIC_API_KEY"}
+		}
+		for _, key := range keys {
+			if value, ok := env[key]; ok {
+				validation.APIKey = value
+				break
+			}
+		}
+	}
+	if err := validation.Validate(agent); err != nil {
+		return "", nil, err
+	}
+	upstream, _ := url.Parse(c.BaseURL)
+	fixedPath := "/responses"
+	if agent == "claude" {
+		fixedPath = "/v1/messages"
+	}
+	prefix := strings.TrimRight(upstream.Path, "/")
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	// Use the same outbound proxy and CA configuration as the session process.
+	// Do not rely on ProxyFromEnvironment's globally cached parent environment.
 	proxyConfig := &httpproxy.Config{HTTPProxy: lookup("HTTP_PROXY", "http_proxy"), HTTPSProxy: lookup("HTTPS_PROXY", "https_proxy"), NoProxy: lookup("NO_PROXY", "no_proxy")}
 	proxyFunc := proxyConfig.ProxyFunc()
 	transport.Proxy = func(r *http.Request) (*url.URL, error) { return proxyFunc(r.URL) }
