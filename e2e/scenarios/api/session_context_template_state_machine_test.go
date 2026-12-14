@@ -4,7 +4,6 @@ package api_test
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/url"
 	"os"
@@ -59,11 +58,15 @@ func TestSessionContextTemplateStateMachine(t *testing.T) {
 	var lastMessageErr error
 	for time.Now().Before(messageDeadline) {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		var sent json.RawMessage
-		lastMessageErr = c.Do(ctx, http.MethodPost, "/"+url.PathEscape(sourceID)+"/message", map[string]any{
-			"content": "Reply with exactly this token and nothing else: " + marker,
-			"type":    "user",
-		}, &sent, http.StatusOK, http.StatusAccepted)
+		lastMessageErr = c.Do(ctx, http.MethodPost, "/"+url.PathEscape(sourceID)+"/rpc", map[string]any{
+			"jsonrpc": "2.0", "id": time.Now().UnixNano(), "method": "session/prompt",
+			"params": map[string]any{
+				"sessionId": sourceID,
+				"prompt": []map[string]string{{
+					"type": "text", "text": "Reply with exactly this token and nothing else: " + marker,
+				}},
+			},
+		}, nil, http.StatusOK, http.StatusAccepted)
 		cancel()
 		if lastMessageErr == nil {
 			break
