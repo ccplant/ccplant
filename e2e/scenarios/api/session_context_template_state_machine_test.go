@@ -55,15 +55,23 @@ func TestSessionContextTemplateStateMachine(t *testing.T) {
 	sourceID := start("")
 	t.Cleanup(func() { deleteSession(sourceID) })
 	waitForSessionStatus(t, c, marker, sourceID, 4*time.Minute, "active", "running")
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-	var sent json.RawMessage
-	err := c.Do(ctx, http.MethodPost, "/"+url.PathEscape(sourceID)+"/message", map[string]any{
-		"content": "Reply with exactly this token and nothing else: " + marker,
-		"type":    "user",
-	}, &sent, http.StatusOK, http.StatusAccepted)
-	cancel()
-	if err != nil {
-		t.Fatalf("send source marker after runtime became ready: %v", err)
+	messageDeadline := time.Now().Add(2 * time.Minute)
+	var lastMessageErr error
+	for time.Now().Before(messageDeadline) {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		var sent json.RawMessage
+		lastMessageErr = c.Do(ctx, http.MethodPost, "/"+url.PathEscape(sourceID)+"/message", map[string]any{
+			"content": "Reply with exactly this token and nothing else: " + marker,
+			"type":    "user",
+		}, &sent, http.StatusOK, http.StatusAccepted)
+		cancel()
+		if lastMessageErr == nil {
+			break
+		}
+		time.Sleep(2 * time.Second)
+	}
+	if lastMessageErr != nil {
+		t.Fatalf("send source marker after runtime route became ready: %v", lastMessageErr)
 	}
 	waitForConversationMarker(t, c, sourceID, marker, 4*time.Minute)
 	// Message history can expose the final ACP chunk just before the provisioner
