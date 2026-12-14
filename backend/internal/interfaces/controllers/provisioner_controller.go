@@ -330,9 +330,6 @@ func (pc *ProvisionerController) LoadSessionState(c echo.Context) error {
 	if !ok {
 		return c.NoContent(http.StatusUnauthorized)
 	}
-	if pc.stateStore == nil {
-		return c.JSON(http.StatusServiceUnavailable, map[string]string{"error": "session persistence is disabled"})
-	}
 	if snapshotID := strings.TrimSpace(c.QueryParam("snapshot_id")); snapshotID != "" {
 		if !validTemplateSnapshotID(snapshotID) {
 			return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid template snapshot ID"})
@@ -347,6 +344,9 @@ func (pc *ProvisionerController) LoadSessionState(c echo.Context) error {
 			return c.Stream(http.StatusOK, "application/zstd", body)
 		}
 		sessionID = snapshotID
+	}
+	if pc.stateStore == nil {
+		return c.JSON(http.StatusServiceUnavailable, map[string]string{"error": "session persistence is disabled"})
 	}
 	body, err := pc.stateStore.Load(c.Request().Context(), sessionID)
 	if os.IsNotExist(err) {

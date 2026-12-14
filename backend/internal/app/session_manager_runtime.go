@@ -251,17 +251,7 @@ func NewSessionManagerRuntime(parent context.Context, cfg *config.Config, verbos
 	e.POST("/internal/session-provisioners/:sessionId/claim-pool-stock", provisioner.ClaimPoolStock)
 	e.GET("/internal/session-provisioners/:sessionId/provision-requests", provisioner.GetProvisionRequest)
 	e.POST("/internal/session-provisioners/:sessionId/provision-requests/:requestId/status", provisioner.UpdateProvisionRequestStatus)
-	if stateStore != nil {
-		e.PUT("/internal/session-state/:sessionId", provisioner.SaveSessionState)
-		e.POST("/internal/session-state/:sessionId/suspend", provisioner.ScheduleSessionSuspend)
-		e.POST("/internal/session-state/:sessionId/terminate", provisioner.SuspendSessionOnTermination)
-		e.GET("/internal/session-state/:sessionId", provisioner.LoadSessionState)
-		e.POST("/internal/session-state/:sessionId/uploads", provisioner.BeginSessionStateUpload)
-		e.GET("/internal/session-state/:sessionId/uploads/:uploadId/parts/:partNumber", provisioner.PresignSessionStatePart)
-		e.POST("/internal/session-state/:sessionId/uploads/:uploadId/complete", provisioner.CompleteSessionStateUpload)
-		e.DELETE("/internal/session-state/:sessionId/uploads/:uploadId", provisioner.AbortSessionStateUpload)
-		e.GET("/internal/session-state/:sessionId/download-url", provisioner.PresignSessionStateDownload)
-	}
+	registerSessionStateRoutes(e, provisioner, stateStore != nil, remoteMode)
 	if controlStore != nil {
 		control := controllers.NewSessionControlController(controlStore, manager)
 		e.GET("/internal/session-control/:sessionId/commands", control.WaitCommands)
@@ -360,6 +350,36 @@ func NewSessionManagerRuntime(parent context.Context, cfg *config.Config, verbos
 	}
 
 	return &SessionManagerRuntime{config: cfg, echo: e, manager: manager, kvStore: applicationStore, redis: redisClient, allocator: allocator, runtimeCancel: runtimeCancel}, nil
+}
+
+func registerSessionStateRoutes(e *echo.Echo, provisioner *controllers.ProvisionerController, hasStateStore, remoteMode bool) {
+	// Echo treats a final path parameter as greedy. Register the more specific
+	// download route before the generic state route so /download-url is not
+	// interpreted as part of the runtime session ID.
+	if hasStateStore {
+		e.GET("/internal/session-state/:sessionId/download-url", provisioner.PresignSessionStateDownload)
+		e.GET("/internal/session-state/:sessionId/uploads/:uploadId/parts/:partNumber", provisioner.PresignSessionStatePart)
+	} else if remoteMode {
+		// Parent-backed Workspace snapshots are streamed through the generic GET.
+		// Tell the workload to fall back from the unsupported presigned URL path.
+		e.GET("/internal/session-state/:sessionId/download-url", func(c echo.Context) error {
+			return c.NoContent(http.StatusNotImplemented)
+		})
+	}
+
+	// Remote managers forward immutable Workspace snapshots to the parent API
+	// even when ordinary per-session persistence is disabled locally.
+	if hasStateStore || remoteMode {
+		e.PUT("/internal/session-state/:sessionId", provisioner.SaveSessionState)
+		e.GET("/internal/session-state/:sessionId", provisioner.LoadSessionState)
+	}
+	if hasStateStore {
+		e.POST("/internal/session-state/:sessionId/suspend", provisioner.ScheduleSessionSuspend)
+		e.POST("/internal/session-state/:sessionId/terminate", provisioner.SuspendSessionOnTermination)
+		e.POST("/internal/session-state/:sessionId/uploads", provisioner.BeginSessionStateUpload)
+		e.POST("/internal/session-state/:sessionId/uploads/:uploadId/complete", provisioner.CompleteSessionStateUpload)
+		e.DELETE("/internal/session-state/:sessionId/uploads/:uploadId", provisioner.AbortSessionStateUpload)
+	}
 }
 
 type upstreamTemplateSnapshotSaver struct {
