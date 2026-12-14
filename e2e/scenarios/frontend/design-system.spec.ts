@@ -61,8 +61,8 @@ test('workspace and storage screens use the shared resource language @design-sys
   }] } }))
 
   await page.setViewportSize({ width: 390, height: 844 })
+  await page.emulateMedia({ colorScheme: 'dark' })
   await page.goto('/workspaces')
-  await page.evaluate(() => document.documentElement.classList.add('dark'))
   const workspaces = page.locator('.cc-resource-list[aria-label="保存済みワークスペース"]')
   await expect(workspaces.locator('.cc-resource-row')).toHaveCount(1)
   await expect(workspaces.locator('.cc-status')).toHaveText('利用可能')

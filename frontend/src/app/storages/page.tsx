@@ -106,7 +106,7 @@ export default function StoragesPage() {
           <button className={actionClass('primary')} onClick={() => open(null)}><Plus size={18} />新しい Storage</button>
         </PageIntro>
         {error && <Alert tone="danger" className="mb-5">{error}<button className={actionClass('quiet', 'ml-2')} onClick={() => setRefresh(value => value + 1)}>再読み込み</button></Alert>}
-        {loading ? <div className="flex justify-center py-20" role="status"><LoaderCircle className="h-7 w-7 animate-spin text-[var(--cc-color-accent)]" aria-label="読み込み中" /></div> : !error && storages.length === 0 ? <EmptyState title="Storage はまだありません" description="新しいStorageを作成し、Session Profileへ追加してください。"><Database className="mx-auto mb-4 h-8 w-8 text-slate-400" /></EmptyState> :
+        {loading ? <div className="flex justify-center py-20" role="status"><LoaderCircle className="h-7 w-7 animate-spin text-[var(--cc-color-accent)]" aria-label="読み込み中" /></div> : !error && storages.length === 0 ? <EmptyState title="Storage はまだありません" description="新しいStorageを作成し、Session Profileへ追加してください。" icon={<Database />} /> :
           <ResourceList aria-label="Storage一覧">{storages.map(storage => {
             const state = storageState(storage.state)
             return <ResourceRow key={storage.id} actions={<><button onClick={() => open(storage)} className={actionClass('quiet')}><Pencil size={15} />編集</button><button disabled={deleting !== null} onClick={() => remove(storage)} className={actionClass('danger')}><Trash2 size={15} />{deleting === storage.id ? '削除中…' : '削除'}</button></>}>

@@ -18,9 +18,12 @@ const addonTokenNames = [
 /** Build a non-sensitive, allowlisted theme snapshot for a cross-origin addon. */
 export function getAddonAppearance(root: HTMLElement = document.documentElement): AddonAppearance {
   const styles = getComputedStyle(root)
+  const followsDarkPreference = !root.classList.contains('light')
+    && typeof window.matchMedia === 'function'
+    && window.matchMedia('(prefers-color-scheme: dark)').matches
   return {
     version: ADDON_DESIGN_SYSTEM_VERSION,
-    color_scheme: root.classList.contains('dark') ? 'dark' : 'light',
+    color_scheme: root.classList.contains('dark') || followsDarkPreference ? 'dark' : 'light',
     tokens: Object.fromEntries(addonTokenNames.map(name => [name, styles.getPropertyValue(name).trim()]).filter(([, value]) => value)),
   }
 }

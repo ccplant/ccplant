@@ -31,8 +31,8 @@ export function Alert({ tone = 'info', className, ...props }: HTMLAttributes<HTM
   return <div role="alert" className={classes('cc-alert', className)} data-tone={tone} {...props} />
 }
 
-export function EmptyState({ title, description, children, className }: { title: ReactNode; description?: ReactNode; children?: ReactNode; className?: string }) {
-  return <section className={classes('cc-empty', className)}><h2 className="cc-empty__title">{title}</h2>{description && <p className="cc-empty__description">{description}</p>}{children}</section>
+export function EmptyState({ title, description, icon, children, className }: { title: ReactNode; description?: ReactNode; icon?: ReactNode; children?: ReactNode; className?: string }) {
+  return <section className={classes('cc-empty', className)}>{icon && <div className="cc-empty__icon">{icon}</div>}<h2 className="cc-empty__title">{title}</h2>{description && <p className="cc-empty__description">{description}</p>}{children}</section>
 }
 
 export function actionClass(variant: ActionVariant = 'secondary', className?: string) {

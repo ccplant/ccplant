@@ -160,9 +160,8 @@ export default function WorkspacesPage() {
             {loading ? (
               <div className="flex justify-center py-20"><LoaderCircle className="h-7 w-7 animate-spin text-[var(--cc-color-accent)]" aria-label="読み込み中" /></div>
             ) : workspaces.length === 0 ? (
-              <EmptyState title="ワークスペースはまだありません" description="セッションの「…」メニューから「ワークスペースとして保存」を選ぶと、ここから再利用できます。">
-                <Archive className="mx-auto mb-4 h-8 w-8 text-slate-400" />
-                <Link href="/chats" className={actionClass('primary', 'mt-5')}>セッションを見る</Link>
+              <EmptyState title="ワークスペースはまだありません" description="セッションの「…」メニューから「ワークスペースとして保存」を選ぶと、ここから再利用できます。" icon={<Archive />}>
+                <Link href="/chats" className={actionClass('quiet', 'mt-3')}>セッションを見る</Link>
               </EmptyState>
             ) : (
               <ResourceList aria-label="保存済みワークスペース">
