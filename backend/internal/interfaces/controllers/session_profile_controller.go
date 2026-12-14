@@ -540,7 +540,7 @@ func (c *SessionProfileController) RollbackSessionProfile(ctx echo.Context) erro
 	}
 	target.SetOwnership(profile.Scope(), profile.UserID(), profile.TeamID())
 	targetConfig := target.Config()
-	if err := c.validateSourceSessionProfile(ctx.Request().Context(), target, targetConfig); err != nil {
+	if err := c.validateSourceSessionProfile(ctx.Request().Context(), user, target, targetConfig); err != nil {
 		return err
 	}
 	if err := validateProfileSettingsTeam(user, target, targetConfig); err != nil {
