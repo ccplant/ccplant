@@ -77,6 +77,7 @@ func TestResolveRouteReturnsSealedAuthorizedRoute(t *testing.T) {
 	require.Equal(t, "linux", route.PoolName())
 	require.Equal(t, "binding-alice", route.BindingID())
 	require.Equal(t, []string{"manager-a"}, []string{route.Managers()[0].ID})
+	require.Equal(t, "manager-a", route.SelectedManager().ID)
 
 	managers := route.Managers()
 	managers = append(managers, store.managers[1])
@@ -98,17 +99,18 @@ func TestResolveRouteSelectsSupplierByWeight(t *testing.T) {
 	resolver.randomFloat64 = func() float64 { return 0 }
 	route, err := resolver.ResolveRoute(context.Background(), Subject{Type: SubjectUser, ID: "alice"}, RouteRequest{RequestedPool: "linux"})
 	require.NoError(t, err)
-	require.Equal(t, "manager-a", route.Managers()[0].ID)
+	require.Equal(t, "manager-a", route.SelectedManager().ID)
+	require.Equal(t, []string{"manager-a", "manager-b"}, []string{route.Managers()[0].ID, route.Managers()[1].ID})
 
 	resolver.randomFloat64 = func() float64 { return 0.99 }
 	route, err = resolver.ResolveRoute(context.Background(), Subject{Type: SubjectUser, ID: "alice"}, RouteRequest{RequestedPool: "linux"})
 	require.NoError(t, err)
-	require.Equal(t, "manager-b", route.Managers()[0].ID)
+	require.Equal(t, "manager-b", route.SelectedManager().ID)
 
 	resolver.randomFloat64 = func() float64 { return 0.99 }
 	route, err = resolver.ResolveRoute(context.Background(), Subject{Type: SubjectUser, ID: "alice"}, RouteRequest{RequestedPool: "linux", RequiredManagerID: "manager-a"})
 	require.NoError(t, err)
-	require.Equal(t, "manager-a", route.Managers()[0].ID, "an explicit manager must bypass supplier weighting")
+	require.Equal(t, "manager-a", route.SelectedManager().ID, "an explicit manager must bypass supplier weighting")
 }
 
 func TestResolveRouteTreatsLegacySupplierWeightAsOne(t *testing.T) {
@@ -125,7 +127,7 @@ func TestResolveRouteTreatsLegacySupplierWeightAsOne(t *testing.T) {
 	resolver.randomFloat64 = func() float64 { return 0.75 }
 	route, err := resolver.ResolveRoute(context.Background(), Subject{Type: SubjectUser, ID: "alice"}, RouteRequest{RequestedPool: "linux"})
 	require.NoError(t, err)
-	require.Equal(t, "manager-b", route.Managers()[0].ID)
+	require.Equal(t, "manager-b", route.SelectedManager().ID)
 }
 
 func TestResolveRouteRejectsManagerWithoutDirectRuntimeCapabilities(t *testing.T) {

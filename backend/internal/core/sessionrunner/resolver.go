@@ -80,6 +80,7 @@ type AuthorizedRoute interface {
 	BindingID() string
 	MaxConcurrent() int
 	Managers() []*Manager
+	SelectedManager() *Manager
 	authorizedRoute()
 }
 
@@ -89,6 +90,7 @@ type authorizedRoute struct {
 	bindingID     string
 	maxConcurrent int
 	managers      []*Manager
+	selected      *Manager
 }
 
 func (r *authorizedRoute) Kind() RouteKind      { return r.kind }
@@ -96,7 +98,10 @@ func (r *authorizedRoute) PoolName() string     { return r.poolName }
 func (r *authorizedRoute) BindingID() string    { return r.bindingID }
 func (r *authorizedRoute) MaxConcurrent() int   { return r.maxConcurrent }
 func (r *authorizedRoute) Managers() []*Manager { return append([]*Manager(nil), r.managers...) }
-func (r *authorizedRoute) authorizedRoute()     {}
+func (r *authorizedRoute) SelectedManager() *Manager {
+	return r.selected
+}
+func (r *authorizedRoute) authorizedRoute() {}
 
 var _ AuthorizedRoute = (*authorizedRoute)(nil)
 
@@ -258,7 +263,10 @@ func (r *Resolver) ResolveRoute(ctx context.Context, subject Subject, request Ro
 			}
 		}
 	}
-	route.managers = []*Manager{selected.manager}
+	for _, candidate := range candidates {
+		route.managers = append(route.managers, candidate.manager)
+	}
+	route.selected = selected.manager
 	return route, nil
 }
 
