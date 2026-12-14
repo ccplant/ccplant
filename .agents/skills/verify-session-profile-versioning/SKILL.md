@@ -36,7 +36,7 @@ TLC treats each repository update or rollback as atomic and models arbitrary rep
 
 ## Keeping the model synchronized
 
-Last synchronized against the working tree for `feat/session-profile-versioning` on 2026-12-14; replace this marker with the implementation commit after it is created and only after confirming the model still describes that commit.
+Last synchronized against implementation commit `7c2ae21` on 2026-12-14 after confirming the model still describes that commit.
 
 When covered code changes, compare its atomic step, history ordering, retention count, version increment, selected rollback content, and ownership-boundary behavior with the TLA+ actions. Update the model and tests when behavior intentionally changes, rerun the verifier, and move the synchronization marker only after both TLC and the real-code tests pass.
 

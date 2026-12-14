@@ -13,6 +13,12 @@ if [[ ! -f "$jar" ]]; then
 fi
 
 cd "$repo_root/verification/session_profile_versioning"
+cleanup_traces() {
+  rm -f "$repo_root"/verification/session_profile_versioning/SessionProfileVersioning_TTrace_*.tla \
+    "$repo_root"/verification/session_profile_versioning/SessionProfileVersioning_TTrace_*.bin
+}
+trap cleanup_traces EXIT
+cleanup_traces
 for broken in broken-retention.cfg broken-rollback.cfg; do
   output="$(mktemp)"
   if mise exec java@temurin-21 -- java -XX:+UseParallelGC -cp "$jar" tlc2.TLC \
