@@ -4,6 +4,7 @@ package api_test
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"os"
@@ -33,9 +34,7 @@ func TestSessionContextTemplateStateMachine(t *testing.T) {
 			"scope": "user", "tags": map[string]string{"e2e_run": marker},
 			"params": map[string]any{"pool": pool, "agent_type": agentType, "session_ttl": "15m", "docker": map[string]any{"enabled": false}},
 		}
-		if workspaceID == "" {
-			body["params"].(map[string]any)["message"] = "Reply with exactly this token and nothing else: " + marker
-		} else {
+		if workspaceID != "" {
 			body["workspace_id"] = workspaceID
 		}
 		var created struct {
@@ -55,6 +54,17 @@ func TestSessionContextTemplateStateMachine(t *testing.T) {
 
 	sourceID := start("")
 	t.Cleanup(func() { deleteSession(sourceID) })
+	waitForSessionStatus(t, c, marker, sourceID, 4*time.Minute, "active", "running")
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	var sent json.RawMessage
+	err := c.Do(ctx, http.MethodPost, "/"+url.PathEscape(sourceID)+"/message", map[string]any{
+		"content": "Reply with exactly this token and nothing else: " + marker,
+		"type":    "user",
+	}, &sent, http.StatusOK, http.StatusAccepted)
+	cancel()
+	if err != nil {
+		t.Fatalf("send source marker after runtime became ready: %v", err)
+	}
 	waitForConversationMarker(t, c, sourceID, marker, 4*time.Minute)
 	// Message history can expose the final ACP chunk just before the provisioner
 	// clears its busy flag. Let that state settle before asking for a checkpoint.
