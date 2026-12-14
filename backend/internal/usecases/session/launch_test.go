@@ -133,12 +133,13 @@ func TestLaunchPropagatesTriggeredUserAndCredentialSource(t *testing.T) {
 	launcher := NewLaunchUseCase(sessionManager)
 
 	_, err := launcher.Launch(context.Background(), "session-1", LaunchRequest{
-		UserID:           "webhook-owner",
-		TriggeredUserID:  "github-actor",
-		Scope:            entities.ScopeTeam,
-		TeamID:           "org/team-a",
-		Teams:            []string{"org/team-a"},
-		CredentialSource: "triggered_user",
+		UserID:            "webhook-owner",
+		TriggeredUserID:   "github-actor",
+		Scope:             entities.ScopeTeam,
+		TeamID:            "org/team-a",
+		Teams:             []string{"org/team-a"},
+		CredentialSource:  "triggered_user",
+		ContextTemplateID: "tpl_owned",
 	})
 	if err != nil {
 		t.Fatalf("Launch() error = %v", err)
@@ -148,6 +149,9 @@ func TestLaunchPropagatesTriggeredUserAndCredentialSource(t *testing.T) {
 	}
 	if got := sessionManager.req.CredentialSource; got != "triggered_user" {
 		t.Fatalf("CredentialSource = %q, want triggered_user", got)
+	}
+	if got := sessionManager.req.ContextTemplateID; got != "tpl_owned" {
+		t.Fatalf("ContextTemplateID = %q, want tpl_owned", got)
 	}
 	if got := sessionManager.req.UserID; got != "webhook-owner" {
 		t.Fatalf("UserID = %q, want webhook-owner", got)

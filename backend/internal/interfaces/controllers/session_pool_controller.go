@@ -40,17 +40,23 @@ type SessionPoolController struct {
 	profile  interface {
 		ExternalRuntimeProfile() *sessionsettings.RuntimeProfile
 	}
-	now           func() time.Time
-	managerTunnel ESMControlTunnel
-	managedFiles  managedFileSnapshotStore
-	stateStore    services.SessionStateStore
-	statusEvents  routeStatusPublisher
-	managerAuthMu sync.RWMutex
-	managerAuth   map[string]cachedManagerCredential
+	now              func() time.Time
+	managerTunnel    ESMControlTunnel
+	managedFiles     managedFileSnapshotStore
+	stateStore       services.SessionStateStore
+	contextTemplates portrepos.SessionContextTemplateRepository
+	statusEvents     routeStatusPublisher
+	managerAuthMu    sync.RWMutex
+	managerAuth      map[string]cachedManagerCredential
 }
 
 func (c *SessionPoolController) WithSessionStateStore(store services.SessionStateStore) *SessionPoolController {
 	c.stateStore = store
+	return c
+}
+
+func (c *SessionPoolController) WithSessionContextTemplates(repo portrepos.SessionContextTemplateRepository) *SessionPoolController {
+	c.contextTemplates = repo
 	return c
 }
 
@@ -66,20 +72,21 @@ func (c *SessionPoolController) SaveManagerTemplateSnapshot(ctx echo.Context) er
 	if c.stateStore == nil {
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "session persistence is disabled")
 	}
-	routes, err := c.routes.List(ctx.Request().Context(), "")
-	if err != nil {
-		return sessionRunnerStoreError(err)
-	}
 	runtimeID := ctx.Param("sessionId")
-	authorized := false
-	for _, route := range routes {
-		if route != nil && route.ManagerID == manager.ID && route.RemoteSessionID == runtimeID {
-			authorized = true
-			break
-		}
+	route, err := c.managerSnapshotRoute(ctx.Request().Context(), manager.ID, runtimeID)
+	if err != nil {
+		return err
 	}
-	if !authorized {
-		return echo.NewHTTPError(http.StatusNotFound, "session route not found")
+	if c.contextTemplates == nil {
+		return echo.NewHTTPError(http.StatusServiceUnavailable, "workspace authorization is unavailable")
+	}
+	template, err := c.contextTemplates.Get(ctx.Request().Context(), snapshotID)
+	if err != nil {
+		log.Printf("[SESSION_STATE] Workspace authorization lookup failed: %v", err)
+		return echo.NewHTTPError(http.StatusServiceUnavailable, "workspace authorization is unavailable")
+	}
+	if template == nil || template.ID != snapshotID || template.SnapshotID != snapshotID || template.SourceSessionID != route.SessionID || template.Status != entities.SessionContextTemplatePreparing || !templateMatchesRouteScope(template, route) {
+		return echo.NewHTTPError(http.StatusNotFound, "workspace snapshot not found")
 	}
 	body := http.MaxBytesReader(ctx.Response(), ctx.Request().Body, maxSessionStateBytes)
 	if err := c.stateStore.Save(ctx.Request().Context(), snapshotID, io.LimitReader(body, maxSessionStateBytes)); err != nil {
@@ -94,12 +101,21 @@ func (c *SessionPoolController) LoadManagerTemplateSnapshot(ctx echo.Context) er
 	if err != nil {
 		return err
 	}
-	if err := c.authorizeManagerSnapshotRoute(ctx.Request().Context(), manager.ID, ctx.Param("sessionId")); err != nil {
+	route, err := c.managerSnapshotRoute(ctx.Request().Context(), manager.ID, ctx.Param("sessionId"))
+	if err != nil {
 		return err
 	}
 	snapshotID := strings.TrimSpace(ctx.Param("snapshotId"))
-	if !validTemplateSnapshotID(snapshotID) || c.stateStore == nil {
+	if !validTemplateSnapshotID(snapshotID) || c.stateStore == nil || c.contextTemplates == nil {
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "session persistence is unavailable")
+	}
+	template, err := c.contextTemplates.Get(ctx.Request().Context(), route.ContextTemplateID)
+	if err != nil {
+		log.Printf("[SESSION_STATE] Workspace authorization lookup failed: %v", err)
+		return echo.NewHTTPError(http.StatusServiceUnavailable, "workspace authorization is unavailable")
+	}
+	if template == nil || template.ID != route.ContextTemplateID || template.SnapshotID != snapshotID || template.Status != entities.SessionContextTemplateReady || !templateMatchesRouteScope(template, route) {
+		return echo.NewHTTPError(http.StatusNotFound, "workspace snapshot not found")
 	}
 	body, err := c.stateStore.Load(ctx.Request().Context(), snapshotID)
 	if err != nil {
@@ -109,20 +125,34 @@ func (c *SessionPoolController) LoadManagerTemplateSnapshot(ctx echo.Context) er
 	return ctx.Stream(http.StatusOK, "application/zstd", body)
 }
 
-func (c *SessionPoolController) authorizeManagerSnapshotRoute(ctx context.Context, managerID, runtimeID string) error {
+func (c *SessionPoolController) managerSnapshotRoute(ctx context.Context, managerID, runtimeID string) (*portrepos.SessionRoute, error) {
 	if c.routes == nil {
-		return echo.NewHTTPError(http.StatusNotFound, "session route not found")
+		return nil, echo.NewHTTPError(http.StatusNotFound, "session route not found")
 	}
 	routes, err := c.routes.List(ctx, "")
 	if err != nil {
-		return sessionRunnerStoreError(err)
+		return nil, sessionRunnerStoreError(err)
 	}
 	for _, route := range routes {
 		if route != nil && route.ManagerID == managerID && route.RemoteSessionID == runtimeID {
-			return nil
+			return route, nil
 		}
 	}
-	return echo.NewHTTPError(http.StatusNotFound, "session route not found")
+	return nil, echo.NewHTTPError(http.StatusNotFound, "session route not found")
+}
+
+func templateMatchesRouteScope(template *entities.SessionContextTemplate, route *portrepos.SessionRoute) bool {
+	if template == nil || route == nil || string(template.Scope) != route.Scope || template.TeamID != route.TeamID {
+		return false
+	}
+	switch template.Scope {
+	case entities.ScopeUser:
+		return template.OwnerUserID != "" && template.OwnerUserID == route.UserID
+	case entities.ScopeTeam:
+		return template.TeamID != ""
+	default:
+		return false
+	}
 }
 
 type cachedManagerCredential struct {

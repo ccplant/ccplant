@@ -289,8 +289,12 @@ type RunServerRequest struct {
 	ClaudeConnection         *modelprovider.Connection `json:"-"`
 	PiConnection             *modelprovider.Connection `json:"-"`
 	ResumeFrom               string
-	WorkspaceSelector        *WorkspaceSelector
-	UserID                   string
+	// ContextTemplateID is the authorized Workspace selected by the parent API.
+	// It is persisted on the session route so internal snapshot restores can bind
+	// the opaque snapshot ID to the session that was explicitly allowed to use it.
+	ContextTemplateID string `json:"-"`
+	WorkspaceSelector *WorkspaceSelector
+	UserID            string
 	// TriggeredUserID identifies the external actor that caused a trigger-backed session.
 	// It is distinct from UserID, which remains the trigger configuration owner.
 	TriggeredUserID string
