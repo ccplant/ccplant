@@ -2,6 +2,7 @@ package provisioner
 
 import (
 	"bufio"
+	"encoding/json"
 	"encoding/pem"
 	"io"
 	"net/http"
@@ -138,4 +139,40 @@ func TestPrepareModelEndpointPreservesUpstreamIdentity(t *testing.T) {
 	require.NoError(t, persistModelConnectionIdentity(settings, home, false))
 	c.EndpointPath = "/other"
 	require.Error(t, persistModelConnectionIdentity(settings, home, true))
+}
+
+func TestPrepareModelEndpointUsesMaterializedAPIKeyAfterProvisionJSONRoundTrip(t *testing.T) {
+	const secret = "profile-api-key"
+	settings := &sessionsettings.SessionSettings{ClaudeConnection: &modelprovider.Connection{
+		Mode:           "anthropic_compatible",
+		BaseURL:        "https://ai-gateway.lolipop.jp/anthropic",
+		EndpointPath:   "/v1/messages",
+		Model:          "anthropic/claude-sonnet-5-5",
+		Authentication: "api_key",
+		APIKey:         secret,
+	}}
+	settings.ApplyModelConnections()
+
+	raw, err := json.Marshal(settings)
+	require.NoError(t, err)
+	var encoded struct {
+		ClaudeConnection map[string]interface{} `json:"claude_connection"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &encoded))
+	require.NotContains(t, encoded.ClaudeConnection, "api_key")
+
+	var provisioned sessionsettings.SessionSettings
+	require.NoError(t, json.Unmarshal(raw, &provisioned))
+	require.Empty(t, provisioned.ClaudeConnection.APIKey)
+	require.Equal(t, secret, provisioned.Env["ANTHROPIC_API_KEY"])
+
+	stop, err := prepareModelEndpoint(&provisioned, t.TempDir(), provisioned.Env)
+	require.NoError(t, err)
+	stop()
+	require.NotEqual(t, "https://ai-gateway.lolipop.jp/anthropic", provisioned.Env["ANTHROPIC_BASE_URL"])
+	require.Empty(t, provisioned.ClaudeConnection.APIKey)
+
+	delete(provisioned.Env, "ANTHROPIC_API_KEY")
+	_, err = prepareModelEndpoint(&provisioned, t.TempDir(), provisioned.Env)
+	require.EqualError(t, err, "API key is required")
 }
