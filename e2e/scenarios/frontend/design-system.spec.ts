@@ -138,12 +138,39 @@ test('workspace and storage screens use the shared resource language @design-sys
     })
   }
 
+  await page.setViewportSize({ width: 390, height: 844 })
+  for (const resource of [
+    { path: '/storages', create: '新しい Storage' },
+    { path: '/chats', create: '新しいセッション' },
+    { path: '/schedules', create: '新しいスケジュール' },
+    { path: '/webhooks', create: '新しいWebhook' },
+    { path: '/slackbots', create: '新しいSlackbot' },
+    { path: '/session-profiles', create: '新しいプロファイル' },
+    { path: '/sandbox-policies', create: '新しいポリシー' },
+  ]) {
+    await page.goto(resource.path)
+    const actionBar = page.locator('.cc-resource-page-actions')
+    const createAction = actionBar.getByText(resource.create, { exact: true })
+    await expect(createAction).toBeVisible()
+    const placement = await actionBar.evaluate((bar) => {
+      const action = bar.querySelector<HTMLElement>('.cc-action--primary')!
+      const barBox = bar.getBoundingClientRect()
+      const actionBox = action.getBoundingClientRect()
+      return {
+        position: getComputedStyle(bar).position,
+        rightGap: Math.round(innerWidth - barBox.right),
+        bottomGap: Math.round(innerHeight - barBox.bottom),
+        actionHeight: actionBox.height,
+      }
+    })
+    expect(placement).toEqual({ position: 'fixed', rightGap: 16, bottomGap: 16, actionHeight: 48 })
+  }
+
   for (const path of ['/workspaces', '/integrations']) {
     await page.goto(path)
     await expect(page.getByRole('button', { name: '更新', exact: true })).toHaveCount(0)
   }
 
-  await page.setViewportSize({ width: 390, height: 844 })
   await page.goto('/schedules')
   await page.locator('.sticky button').first().click()
   await expect(page.locator('.cc-resource-sidebar[data-open="true"]')).toBeVisible()
