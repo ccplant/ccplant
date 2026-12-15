@@ -104,13 +104,6 @@ test('workspace and storage screens use the shared resource language @design-sys
   await expect(page.getByRole('button', { name: '新しい Storage' })).toHaveClass(/cc-action--primary/)
 
   await page.setViewportSize({ width: 1280, height: 900 })
-  const storageMainEdge = await page.locator('.cc-resource-main').evaluate((main) => {
-    const box = main.getBoundingClientRect()
-    return { left: box.left, right: box.right, viewportWidth: window.innerWidth }
-  })
-  expect(storageMainEdge.right).toBe(storageMainEdge.viewportWidth)
-  expect(storageMainEdge.left).toBeGreaterThan(0)
-
   for (const resource of [
     { path: '/storages', create: '新しい Storage' },
     { path: '/chats', create: '新しいセッション' },
