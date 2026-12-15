@@ -97,7 +97,7 @@ export default function StoragesPage() {
   return <main className="cc-page">
     <TopBar title="Storage" showSettingsButton><div className="md:hidden"><NavigationTabs /></div></TopBar>
     <ResourcePageLayout sidebar={<ResourceSidebar open={false} onClose={() => {}} navigation={<NavigationTabs />} title="Storage"><p className="text-sm leading-6 text-[var(--cc-color-text-muted)]">Session ProfileでStorageとマウント先を選ぶと、セッション間でファイルを共有できます。</p></ResourceSidebar>}>
-      <ResourcePageMain className="mx-auto max-w-5xl">
+      <ResourcePageMain>
         <ResourcePageActions>
           <button type="button" className={actionClass('primary')} onClick={() => open(null)}><Plus size={18} />新しい Storage</button>
         </ResourcePageActions>
