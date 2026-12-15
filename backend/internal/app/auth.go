@@ -148,7 +148,7 @@ func (s *Server) handleGoogleConnectionOAuthCallback(c echo.Context) error {
 		})
 	}
 	user.SetGitHubInfo(entities.NewGitHubUserInfo(0, result.UserID, result.Name, result.Email, result.AvatarURL, "", ""), entityMemberships)
-	if err := simpleAuth.ResolveTeamMemberships(user, entityMemberships); err != nil {
+	if err := simpleAuth.ResolveTeamMemberships(c.Request().Context(), user, entityMemberships); err != nil {
 		return echo.NewHTTPError(http.StatusUnauthorized, "ccplant team memberships could not be resolved").SetInternal(err)
 	}
 	simpleAuth.AddUser(user)
