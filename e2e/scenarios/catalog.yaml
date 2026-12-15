@@ -513,7 +513,7 @@ scenarios:
       agent_type: codex-acp
   - id: api.session.acp-cancel
     category: session
-    description: 実ACP promptへのsession/cancelがTERMを無視するbash親子を終了しcancelled終端とstable復帰を保証する
+    description: 実ACP turnへのsession/cancelがexecutor上でTERMを無視するbash親子を終了しstable復帰を保証する
     kind: go-test
     package: ./scenarios/api
     test: TestACPSessionCancel

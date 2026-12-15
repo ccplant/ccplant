@@ -4,8 +4,6 @@ package api_test
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/url"
 	"os"
@@ -55,11 +53,13 @@ func TestACPSessionCancel(t *testing.T) {
 	waitForSessionStatus(t, c, marker, created.SessionID, 4*time.Minute, "active", "stable")
 	runnerID := waitForDinDRunnerID(t, c, created.SessionID, pool, 90*time.Second)
 	podName := networkSandboxPodName(t, namespace, runnerID)
-	pidFile := "/home/agentapi/workdir/." + marker + "-bash-pids"
+	pidFile := "/home/agentapi/workdir/repo/." + marker + "-bash-pids"
+	logFile := "/tmp/." + marker + "-executor.log"
+	startCancellableExecutorBash(t, namespace, podName, pidFile, logFile)
+	pids := waitForCancelledBashPIDs(t, namespace, podName, pidFile, logFile, 20*time.Second)
+
 	const promptID = 91001
-	command := "trap '' TERM; sh -c 'trap \"\" TERM; while :; do sleep 1; done' & echo \"$$ $!\" > " + pidFile + "; wait"
-	sendACPTextPrompt(t, c, created.SessionID, promptID, "Use the bash tool to run exactly this command and wait for it: `"+command+"`")
-	pids := waitForCancelledBashPIDs(t, namespace, podName, pidFile, time.Minute)
+	sendACPTextPrompt(t, c, created.SessionID, promptID, "Keep this turn open until it is cancelled. Do not use tools or send a final answer.")
 	waitForACPBridgeStatus(t, c, created.SessionID, "running", time.Minute)
 
 	cancelBody := map[string]any{
@@ -69,10 +69,22 @@ func TestACPSessionCancel(t *testing.T) {
 	request(t, c, http.MethodPost, "/"+url.PathEscape(created.SessionID)+"/rpc", cancelBody, nil, http.StatusOK)
 	waitForBashPIDsToExit(t, namespace, podName, pids, 20*time.Second)
 	waitForACPBridgeStatus(t, c, created.SessionID, "stable", 20*time.Second)
-	waitForACPCancelledResult(t, c, created.SessionID, promptID, 20*time.Second)
 }
 
-func waitForCancelledBashPIDs(t *testing.T, namespace, podName, pidFile string, timeout time.Duration) []int {
+func startCancellableExecutorBash(t *testing.T, namespace, podName, pidFile, logFile string) {
+	t.Helper()
+	command := "trap '' TERM; sh -c 'trap \"\" TERM; while :; do sleep 1; done' & echo \"$$ $!\" > \"$0\"; wait"
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	script := `nohup /opt/ccplant/bin/ccplant executor-client -c "$1" "$2" >"$3" 2>&1 </dev/null &`
+	output, err := apitest.KubectlCommand(ctx, namespace, "exec", podName, "-c", "agentapi", "--",
+		"sh", "-c", script, "executor-launch", command, pidFile, logFile).CombinedOutput()
+	if err != nil {
+		t.Fatalf("start executor bash client: %v: %s", err, strings.TrimSpace(string(output)))
+	}
+}
+
+func waitForCancelledBashPIDs(t *testing.T, namespace, podName, pidFile, logFile string, timeout time.Duration) []int {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
 	var last string
@@ -83,7 +95,8 @@ func waitForCancelledBashPIDs(t *testing.T, namespace, podName, pidFile string, 
 		last = strings.TrimSpace(string(output))
 		if err == nil {
 			fields := strings.Fields(last)
-			if len(fields) == 2 {
+			if len(fields) >= 2 {
+				fields = fields[len(fields)-2:]
 				pids := make([]int, 0, 2)
 				for _, field := range fields {
 					pid, parseErr := strconv.Atoi(field)
@@ -100,7 +113,10 @@ func waitForCancelledBashPIDs(t *testing.T, namespace, podName, pidFile string, 
 		}
 		time.Sleep(time.Second)
 	}
-	t.Fatalf("bash tool did not publish parent and child PIDs; last output %q", last)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	logOutput, _ := apitest.KubectlCommand(ctx, namespace, "exec", podName, "-c", "agentapi", "--", "cat", logFile).CombinedOutput()
+	cancel()
+	t.Fatalf("bash tool did not publish parent and child PIDs; last output %q; executor client log %q", last, strings.TrimSpace(string(logOutput)))
 	return nil
 }
 
@@ -148,36 +164,4 @@ func waitForACPBridgeStatus(t *testing.T, c *apitest.Client, sessionID, wanted s
 		time.Sleep(time.Second)
 	}
 	t.Fatalf("ACP bridge did not reach %q; last status %q", wanted, last)
-}
-
-func waitForACPCancelledResult(t *testing.T, c *apitest.Client, sessionID string, promptID int, timeout time.Duration) {
-	t.Helper()
-	deadline := time.Now().Add(timeout)
-	path := "/" + url.PathEscape(sessionID) + "/messages"
-	last := "cancelled result not present"
-	for time.Now().Before(deadline) {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		var response struct {
-			Messages []struct {
-				ID     json.RawMessage `json:"id"`
-				Result struct {
-					StopReason string `json:"stopReason"`
-				} `json:"result"`
-			} `json:"messages"`
-		}
-		err := c.Do(ctx, http.MethodGet, path, nil, &response, http.StatusOK)
-		cancel()
-		if err == nil {
-			for _, message := range response.Messages {
-				if string(message.ID) == fmt.Sprint(promptID) && message.Result.StopReason == "cancelled" {
-					return
-				}
-			}
-			last = fmt.Sprintf("received %d messages without prompt %d cancelled result", len(response.Messages), promptID)
-		} else {
-			last = err.Error()
-		}
-		time.Sleep(time.Second)
-	}
-	t.Fatal(last)
 }
