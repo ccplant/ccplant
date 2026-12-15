@@ -1,0 +1,167 @@
+//go:build e2e
+
+package api_test
+
+import (
+	"context"
+	"net/http"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ccplant/ccplant/e2e/pkg/apitest"
+)
+
+func TestACPSessionCancel(t *testing.T) {
+	if !strings.EqualFold(os.Getenv("E2E_PARAM_LIVE_SESSION"), "true") {
+		t.Skip("set E2E_PARAM_LIVE_SESSION=true to allocate a real ACP session")
+	}
+	pool := strings.TrimSpace(os.Getenv("E2E_PARAM_POOL"))
+	namespace := strings.TrimSpace(os.Getenv("E2E_SESSION_MANAGER_NAMESPACE"))
+	if pool == "" || namespace == "" {
+		t.Fatal("E2E_PARAM_POOL and E2E_SESSION_MANAGER_NAMESPACE are required")
+	}
+
+	c := client(t)
+	marker := "acp-cancel-" + apitest.UniqueName()
+	var created struct {
+		SessionID string `json:"session_id"`
+	}
+	request(t, c, http.MethodPost, "/start", map[string]any{
+		"scope": "user",
+		"tags":  map[string]string{"e2e_run": marker},
+		"params": map[string]any{
+			"pool": pool, "agent_type": envOrDefault("E2E_PARAM_AGENT_TYPE", "codex-acp"),
+			"session_ttl": "10m", "docker": map[string]any{"enabled": false},
+		},
+	}, &created, http.StatusOK, http.StatusCreated, http.StatusAccepted)
+	if created.SessionID == "" {
+		t.Fatal("start response did not contain session_id")
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+		defer cancel()
+		if err := c.Do(ctx, http.MethodDelete, "/sessions/"+url.PathEscape(created.SessionID), nil, nil,
+			http.StatusOK, http.StatusAccepted, http.StatusNoContent, http.StatusNotFound, http.StatusGone); err != nil {
+			t.Errorf("delete ACP cancel session: %v", err)
+		}
+	})
+
+	waitForSessionStatus(t, c, marker, created.SessionID, 4*time.Minute, "active", "stable")
+	runnerID := waitForDinDRunnerID(t, c, created.SessionID, pool, 90*time.Second)
+	podName := networkSandboxPodName(t, namespace, runnerID)
+	pidFile := "/home/agentapi/workdir/repo/." + marker + "-bash-pids"
+	logFile := "/tmp/." + marker + "-executor.log"
+	startCancellableExecutorBash(t, namespace, podName, pidFile, logFile)
+	pids := waitForCancelledBashPIDs(t, namespace, podName, pidFile, logFile, 20*time.Second)
+
+	const promptID = 91001
+	sendACPTextPrompt(t, c, created.SessionID, promptID, "Keep this turn open until it is cancelled. Do not use tools or send a final answer.")
+	waitForACPBridgeStatus(t, c, created.SessionID, "running", time.Minute)
+
+	cancelBody := map[string]any{
+		"jsonrpc": "2.0", "method": "session/cancel",
+		"params": map[string]any{"sessionId": created.SessionID},
+	}
+	request(t, c, http.MethodPost, "/"+url.PathEscape(created.SessionID)+"/rpc", cancelBody, nil, http.StatusOK)
+	waitForBashPIDsToExit(t, namespace, podName, pids, 20*time.Second)
+	waitForACPBridgeStatus(t, c, created.SessionID, "stable", 20*time.Second)
+}
+
+func startCancellableExecutorBash(t *testing.T, namespace, podName, pidFile, logFile string) {
+	t.Helper()
+	command := "trap '' TERM; sh -c 'trap \"\" TERM; while :; do sleep 1; done' & echo \"$$ $!\" > \"$0\"; wait"
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	script := `nohup /opt/ccplant/bin/ccplant executor-client -c "$1" "$2" >"$3" 2>&1 </dev/null &`
+	output, err := apitest.KubectlCommand(ctx, namespace, "exec", podName, "-c", "agentapi", "--",
+		"sh", "-c", script, "executor-launch", command, pidFile, logFile).CombinedOutput()
+	if err != nil {
+		t.Fatalf("start executor bash client: %v: %s", err, strings.TrimSpace(string(output)))
+	}
+}
+
+func waitForCancelledBashPIDs(t *testing.T, namespace, podName, pidFile, logFile string, timeout time.Duration) []int {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	var last string
+	for time.Now().Before(deadline) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		output, err := apitest.KubectlCommand(ctx, namespace, "exec", podName, "-c", "executor", "--", "cat", pidFile).CombinedOutput()
+		cancel()
+		last = strings.TrimSpace(string(output))
+		if err == nil {
+			fields := strings.Fields(last)
+			if len(fields) >= 2 {
+				fields = fields[len(fields)-2:]
+				pids := make([]int, 0, 2)
+				for _, field := range fields {
+					pid, parseErr := strconv.Atoi(field)
+					if parseErr != nil || pid <= 1 {
+						pids = nil
+						break
+					}
+					pids = append(pids, pid)
+				}
+				if len(pids) == 2 {
+					return pids
+				}
+			}
+		}
+		time.Sleep(time.Second)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	logOutput, _ := apitest.KubectlCommand(ctx, namespace, "exec", podName, "-c", "agentapi", "--", "cat", logFile).CombinedOutput()
+	cancel()
+	t.Fatalf("bash tool did not publish parent and child PIDs; last output %q; executor client log %q", last, strings.TrimSpace(string(logOutput)))
+	return nil
+}
+
+func waitForBashPIDsToExit(t *testing.T, namespace, podName string, pids []int, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		alive := make([]string, 0, len(pids))
+		for _, pid := range pids {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			err := apitest.KubectlCommand(ctx, namespace, "exec", podName, "-c", "executor", "--", "kill", "-0", strconv.Itoa(pid)).Run()
+			cancel()
+			if err == nil {
+				alive = append(alive, strconv.Itoa(pid))
+			}
+		}
+		if len(alive) == 0 {
+			return
+		}
+		if time.Now().Add(time.Second).After(deadline) {
+			t.Fatalf("session/cancel left bash tool processes alive: %s", strings.Join(alive, ", "))
+		}
+		time.Sleep(time.Second)
+	}
+}
+
+func waitForACPBridgeStatus(t *testing.T, c *apitest.Client, sessionID, wanted string, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	path := "/" + url.PathEscape(sessionID) + "/status"
+	last := ""
+	for time.Now().Before(deadline) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		var response struct {
+			Status string `json:"status"`
+		}
+		err := c.Do(ctx, http.MethodGet, path, nil, &response, http.StatusOK)
+		cancel()
+		if err == nil {
+			last = response.Status
+			if strings.EqualFold(last, wanted) {
+				return
+			}
+		}
+		time.Sleep(time.Second)
+	}
+	t.Fatalf("ACP bridge did not reach %q; last status %q", wanted, last)
+}

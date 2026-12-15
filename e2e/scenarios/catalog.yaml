@@ -511,6 +511,18 @@ scenarios:
       live_session: true
       pool: ""
       agent_type: codex-acp
+  - id: api.session.acp-cancel
+    category: session
+    description: 実ACP turnへのsession/cancelがexecutor上でTERMを無視するbash親子を終了しstable復帰を保証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestACPSessionCancel
+    timeout: 7m
+    capabilities: [external-session-manager, kubernetes-session-inspection, billable-agent]
+    parameters:
+      live_session: true
+      pool: ""
+      agent_type: codex-acp
   - id: api.session.acp-capability-profiles
     category: session
     description: Codex・Claude・Piの実ACP handshakeがagent別profileを選択し、標準・拡張capabilityのlosslessなsession snapshotをAPIへ公開する

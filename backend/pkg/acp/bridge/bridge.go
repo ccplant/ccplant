@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/takutakahashi/agentapi-proxy/pkg/acp"
+	"github.com/takutakahashi/agentapi-proxy/pkg/executorproxy"
 )
 
 // ----------------------------------------------------------------------------
@@ -819,7 +820,22 @@ func (b *Bridge) SetSessionConfigOption(ctx context.Context, configId, value str
 
 // Cancel cancels the current agent turn.
 func (b *Bridge) Cancel(ctx context.Context) error {
-	return b.acp.Cancel(ctx)
+	var agentErr error
+	if b.acp != nil {
+		agentErr = b.acp.Cancel(ctx)
+	}
+	if strings.TrimSpace(os.Getenv("CCPLANT_EXECUTOR_REQUIRED")) != "1" {
+		return agentErr
+	}
+	socket := strings.TrimSpace(os.Getenv("CCPLANT_EXECUTOR_SOCKET"))
+	if socket == "" {
+		socket = "/run/ccplant-executor/executor.sock"
+	}
+	// Codex normally tears down the shell client after turn/interrupt. Explicitly
+	// cancel executor-owned bash groups as well so a blocked or TERM-ignoring tool
+	// cannot outlive session/cancel while the adapter is still unwinding the turn.
+	executorErr := executorproxy.CancelAll(ctx, socket)
+	return errors.Join(agentErr, executorErr)
 }
 
 // SubscribeFromCurrent is a sentinel value for SubscribeFrom that means
