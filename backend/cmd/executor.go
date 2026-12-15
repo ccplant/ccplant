@@ -74,6 +74,7 @@ func runExecutorServer(ctx context.Context, socket, shell, workspaceRoot string)
 		<-ctx.Done()
 		_ = listener.Close()
 	}()
+	registry := newExecutorProcessRegistry()
 	for {
 		conn, err := listener.Accept()
 		if err != nil {
@@ -82,15 +83,56 @@ func runExecutorServer(ctx context.Context, socket, shell, workspaceRoot string)
 			}
 			return err
 		}
-		go handleExecutorConnection(ctx, conn, shell, workspaceRoot)
+		go handleExecutorConnection(ctx, conn, shell, workspaceRoot, registry)
 	}
 }
 
-func handleExecutorConnection(parent context.Context, conn net.Conn, shell, workspaceRoot string) {
+type executorProcessRegistry struct {
+	mu        sync.Mutex
+	processes map[int]func() error
+}
+
+func newExecutorProcessRegistry() *executorProcessRegistry {
+	return &executorProcessRegistry{processes: make(map[int]func() error)}
+}
+
+func (r *executorProcessRegistry) add(pid int, cancel func() error) func() {
+	r.mu.Lock()
+	r.processes[pid] = cancel
+	r.mu.Unlock()
+	return func() {
+		r.mu.Lock()
+		delete(r.processes, pid)
+		r.mu.Unlock()
+	}
+}
+
+func (r *executorProcessRegistry) cancelAll() {
+	r.mu.Lock()
+	cancellations := make([]func() error, 0, len(r.processes))
+	for _, cancel := range r.processes {
+		cancellations = append(cancellations, cancel)
+	}
+	r.mu.Unlock()
+	for _, cancel := range cancellations {
+		_ = cancel()
+	}
+}
+
+func handleExecutorConnection(parent context.Context, conn net.Conn, shell, workspaceRoot string, registry *executorProcessRegistry) {
 	defer func() { _ = conn.Close() }()
 	var request executorproxy.Request
 	if err := executorproxy.ReadJSON(conn, &request); err != nil {
 		writeExecutorExit(conn, executorproxy.Exit{Code: 126, Error: err.Error()})
+		return
+	}
+	if request.Action == executorproxy.ActionCancelAll {
+		registry.cancelAll()
+		writeExecutorExit(conn, executorproxy.Exit{})
+		return
+	}
+	if request.Action != "" {
+		writeExecutorExit(conn, executorproxy.Exit{Code: 126, Error: "unknown executor action"})
 		return
 	}
 	if len(request.Args) == 0 {
@@ -157,6 +199,10 @@ func handleExecutorConnection(parent context.Context, conn net.Conn, shell, work
 		writeExecutorExit(conn, executorproxy.Exit{Code: 126, Error: err.Error()})
 		return
 	}
+	unregister := registry.add(process.Process.Pid, func() error {
+		return terminateProcessGroup(syscall.SIGTERM, true)
+	})
+	defer unregister()
 	var writeMu sync.Mutex
 	copyOutput := func(kind byte, reader io.Reader) {
 		buffer := make([]byte, 32*1024)

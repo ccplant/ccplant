@@ -160,6 +160,52 @@ func TestExecutorServerTerminationSignalKillsChildProcessGroup(t *testing.T) {
 	}
 }
 
+func TestExecutorSessionCancelKillsAllBashProcessGroups(t *testing.T) {
+	dir := t.TempDir()
+	socket := filepath.Join(dir, "executor.sock")
+	pidFile := filepath.Join(dir, "pids")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = runExecutorServer(ctx, socket, "/bin/bash", dir) }()
+	waitForExecutorSocket(t, socket)
+
+	conn, err := net.Dial("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	request := executorproxy.Request{
+		Args: []string{"bash", "-c", `trap '' TERM; sh -c 'trap "" TERM; while :; do sleep 1; done' & echo "$$ $!" > "$0"; wait`, pidFile},
+		Cwd:  dir,
+		Env:  os.Environ(),
+	}
+	if err := executorproxy.WriteJSON(conn, request); err != nil {
+		t.Fatal(err)
+	}
+	pids := waitForExecutorPIDs(t, pidFile)
+
+	cancelCtx, cancelRequest := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancelRequest()
+	if err := executorproxy.CancelAll(cancelCtx, socket); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		kind, _, err := executorproxy.ReadFrame(conn)
+		if err != nil {
+			t.Fatalf("executor bash command did not finish after session cancel: %v", err)
+		}
+		if kind == executorproxy.FrameExit {
+			break
+		}
+	}
+	for _, pid := range pids {
+		waitForProcessExit(t, pid)
+	}
+}
+
 func waitForExecutorSocket(t *testing.T, socket string) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
