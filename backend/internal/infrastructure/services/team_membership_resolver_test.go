@@ -17,6 +17,18 @@ type memoryTeamConfigRepository struct {
 	teams map[string]*entities.TeamConfig
 }
 
+type contextTeamConfigRepository struct {
+	*memoryTeamConfigRepository
+	contextValue any
+}
+
+type teamMembershipContextKey struct{}
+
+func (r *contextTeamConfigRepository) ListRelevant(ctx context.Context, memberships []entities.GitHubTeamMembership, principalID string) ([]*entities.TeamConfig, error) {
+	r.contextValue = ctx.Value(teamMembershipContextKey{})
+	return r.memoryTeamConfigRepository.ListRelevant(ctx, memberships, principalID)
+}
+
 func (r *memoryTeamConfigRepository) Save(_ context.Context, team *entities.TeamConfig) error {
 	if team.PrincipalID() == "" {
 		id, err := entities.NewTeamPrincipalID()
@@ -72,6 +84,17 @@ func (r *memoryTeamConfigRepository) ListRelevant(_ context.Context, memberships
 		}
 	}
 	return result, nil
+}
+
+func TestSimpleAuthServiceResolveTeamMembershipsPropagatesContext(t *testing.T) {
+	repo := &contextTeamConfigRepository{memoryTeamConfigRepository: &memoryTeamConfigRepository{teams: map[string]*entities.TeamConfig{}}}
+	service := NewSimpleAuthService()
+	service.SetTeamMembershipResolver(repo, nil)
+	user := entities.NewUser(entities.UserID("user-1"), entities.UserTypeRegular, "user-1")
+	ctx := context.WithValue(context.Background(), teamMembershipContextKey{}, "request-context")
+
+	require.NoError(t, service.ResolveTeamMemberships(ctx, user, nil))
+	require.Equal(t, "request-context", repo.contextValue)
 }
 
 func TestTeamMembershipResolverDiscoversLegacyTeamAndMapsSecondConnection(t *testing.T) {
