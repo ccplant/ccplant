@@ -59,6 +59,8 @@ type LaunchRequest struct {
 	UnsyncedFilePaths         []string
 	CodexAuthMode             string
 	ClaudeAuthMode            string
+	ProfileCodexAuthMode      bool
+	ProfileClaudeAuthMode     bool
 	CredentialSource          string
 	ProfileFiles              []sessionsettings.ManagedFile
 	ProfileRepositories       []sessionsettings.RepositoryConfig
@@ -313,6 +315,8 @@ func (uc *LaunchUseCase) launch(ctx context.Context, sessionID string, req Launc
 		CredentialSource:         req.CredentialSource,
 		CodexAuthMode:            req.CodexAuthMode,
 		ClaudeAuthMode:           req.ClaudeAuthMode,
+		ProfileCodexAuthMode:     req.ProfileCodexAuthMode,
+		ProfileClaudeAuthMode:    req.ProfileClaudeAuthMode,
 		ProfileMCPServers:        req.ProfileMCPServers,
 		ProfileSkills:            append([]string(nil), req.ProfileSkills...),
 		ProfileCommandWrapper:    req.ProfileCommandWrapper,
@@ -822,9 +826,11 @@ func applyProfileToLaunchRequest(cfg entities.SessionProfileConfig, req *LaunchR
 		}
 		if req.CodexAuthMode == "" {
 			req.CodexAuthMode = cfg.Params().CodexAuthMode
+			req.ProfileCodexAuthMode = req.CodexAuthMode != ""
 		}
 		if req.ClaudeAuthMode == "" {
 			req.ClaudeAuthMode = cfg.Params().ClaudeAuthMode
+			req.ProfileClaudeAuthMode = req.ClaudeAuthMode != ""
 		}
 		if req.CredentialSource == "" {
 			req.CredentialSource = cfg.Params().CredentialSource

@@ -789,7 +789,7 @@ scenarios:
     timeout: 3m
   - id: api.settings.team-profile-personal-credentials
     category: settings
-    description: 個人利用を有効にしたteam profileがteam所有のまま、個人セッションではsession userのagent認証を選ぶ
+    description: 互換API認証を持つteam profileがteam所有のまま、個人セッションではprofileのauth modeとendpointを継承せずsession userのagent認証を選ぶ
     kind: go-test
     package: ./scenarios/api
     test: TestTeamProfilePersonalCredentials

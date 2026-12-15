@@ -1577,6 +1577,7 @@ func (s *Server) createLocalSession(ctx context.Context, route sessionrunnercore
 	var authProxy *bool
 	var unsyncedFilePaths, modelOptions []string
 	var credentialSource, codexAuthMode, claudeAuthMode, model, resumeFrom string
+	var profileCodexAuthMode, profileClaudeAuthMode bool
 	if startReq.Params != nil {
 		initialMessage = startReq.Params.Message
 		agentType = startReq.Params.AgentType
@@ -1592,6 +1593,8 @@ func (s *Server) createLocalSession(ctx context.Context, route sessionrunnercore
 		credentialSource = startReq.Params.CredentialSource
 		codexAuthMode = startReq.Params.CodexAuthMode
 		claudeAuthMode = startReq.Params.ClaudeAuthMode
+		profileCodexAuthMode = startReq.ProfileCodexAuthMode
+		profileClaudeAuthMode = startReq.ProfileClaudeAuthMode
 		resumeFrom = startReq.Params.ResumeFrom
 		model = startReq.Params.Model
 		modelOptions = append([]string(nil), startReq.Params.ModelOptions...)
@@ -1609,7 +1612,9 @@ func (s *Server) createLocalSession(ctx context.Context, route sessionrunnercore
 		InitialMessageWaitSecond: initialMessageWaitSecond, CycleMessage: cycleMessage, CycleMaxCount: cycleMaxCount,
 		Sandbox: sandbox, Docker: docker, AuthProxy: authProxy, SessionTTL: sessionTTL,
 		UnsyncedFilePaths: unsyncedFilePaths, CredentialSource: credentialSource,
-		CodexAuthMode: codexAuthMode, ClaudeAuthMode: claudeAuthMode, ProfileFiles: startReq.ProfileFiles, ProfileRepositories: startReq.ProfileRepositories,
+		CodexAuthMode: codexAuthMode, ClaudeAuthMode: claudeAuthMode,
+		ProfileCodexAuthMode: profileCodexAuthMode, ProfileClaudeAuthMode: profileClaudeAuthMode,
+		ProfileFiles: startReq.ProfileFiles, ProfileRepositories: startReq.ProfileRepositories,
 		ProfileMCPServers: startReq.ProfileMCPServers, ResolvedSessionProfileID: startReq.ResolvedSessionProfileID,
 		ProfileSkills: startReq.ProfileSkills, ProfileCommandWrapper: startReq.ProfileCommandWrapper,
 		ProfileSystemPrompt:      startReq.ProfileSystemPrompt,
@@ -2310,6 +2315,7 @@ func (s *Server) runRequestForStart(sessionID string, startReq entities.StartReq
 		Sandbox: sandbox, Docker: docker,
 		UnsyncedFilePaths: unsyncedFilePaths, CredentialSource: credentialSource,
 		CodexAuthMode: codexAuthMode, ClaudeAuthMode: claudeAuthMode,
+		ProfileCodexAuthMode: startReq.ProfileCodexAuthMode, ProfileClaudeAuthMode: startReq.ProfileClaudeAuthMode,
 		ProfileFiles:             startReq.ProfileFiles,
 		ProfileRepositories:      startReq.ProfileRepositories,
 		ProfileMCPServers:        startReq.ProfileMCPServers,

@@ -1271,6 +1271,9 @@ func TestLaunchProfileAuthenticationMethods(t *testing.T) {
 			if manager.req.CodexAuthMode != want || manager.req.ClaudeAuthMode != "bedrock" {
 				t.Fatalf("unexpected auth methods: %q / %q", manager.req.CodexAuthMode, manager.req.ClaudeAuthMode)
 			}
+			if manager.req.ProfileCodexAuthMode != (override == "") || !manager.req.ProfileClaudeAuthMode {
+				t.Fatalf("unexpected profile auth mode provenance: %t / %t", manager.req.ProfileCodexAuthMode, manager.req.ProfileClaudeAuthMode)
+			}
 			wantModel := "profile-model"
 			if requestModel != "" {
 				wantModel = requestModel

@@ -239,6 +239,8 @@ type StartRequest struct {
 	ProfileAuthorizedTeamIDs      []string                           `json:"-"`
 	ResolvedSessionProfileID      string                             `json:"-"`
 	ResolvedSessionProfileVersion int                                `json:"-"`
+	ProfileCodexAuthMode          bool                               `json:"-"`
+	ProfileClaudeAuthMode         bool                               `json:"-"`
 	// ProfileSecretIDs and SettingsTeamID are authorized profile capabilities
 	// resolved by the parent API. They must never be accepted from request JSON.
 	ProfileSecretIDs        []string                 `json:"-"`
@@ -347,6 +349,10 @@ type RunServerRequest struct {
 	CredentialSource string
 	CodexAuthMode    string
 	ClaudeAuthMode   string
+	// ProfileAuthMode flags distinguish profile defaults from explicit session
+	// overrides after the profile and request parameters have been merged.
+	ProfileCodexAuthMode  bool
+	ProfileClaudeAuthMode bool
 	// ProfileMCPServers is applied as a settings layer above user/team settings.
 	ProfileMCPServers *MCPServersSettings
 	// ProfileSkills is applied as a settings layer above user/team settings.
