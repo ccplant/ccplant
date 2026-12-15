@@ -1,7 +1,8 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState } from 'react'
 import { FilterGroup, SessionFilter } from '../../lib/filter-utils'
+import { ResourceSidebar } from '@/design-system'
 
 interface SessionFilterSidebarProps {
   filterGroups: FilterGroup[]
@@ -19,23 +20,6 @@ export default function SessionFilterSidebar({
   onToggleVisibility
 }: SessionFilterSidebarProps) {
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(new Set())
-
-  // ESCキーでサイドバーを閉じる
-  useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && isVisible && onToggleVisibility) {
-        onToggleVisibility()
-      }
-    }
-
-    if (isVisible) {
-      document.addEventListener('keydown', handleKeyDown)
-    }
-
-    return () => {
-      document.removeEventListener('keydown', handleKeyDown)
-    }
-  }, [isVisible, onToggleVisibility])
 
   const toggleGroup = (groupKey: string) => {
     const newExpanded = new Set(expandedGroups)
@@ -139,42 +123,7 @@ export default function SessionFilterSidebar({
   ]
 
   return (
-    <>
-      {/* Sidebar */}
-      <div className={`
-        fixed inset-y-0 left-0 z-10 w-80 bg-white dark:bg-gray-800 border-r border-gray-200 dark:border-gray-700 transform transition-transform duration-300 ease-in-out overflow-y-auto
-        md:relative md:translate-x-0 md:inset-auto md:w-80 md:h-screen
-        ${isVisible ? 'translate-x-0' : '-translate-x-full'}
-      `}>
-        <div className="p-4">
-          <>
-          {/* Header */}
-          <div className="flex items-center justify-between mb-4">
-            <h2 className="text-lg font-semibold text-gray-900 dark:text-white">
-              Filters
-            </h2>
-            <div className="flex items-center gap-2">
-              {/* Close button for mobile */}
-              {onToggleVisibility && (
-                <button
-                  onClick={onToggleVisibility}
-                  className="md:hidden text-gray-400 hover:text-gray-600 dark:hover:text-gray-300"
-                >
-                  <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-                  </svg>
-                </button>
-              )}
-              {hasActiveFilters && (
-                <button
-                  onClick={clearAllFilters}
-                  className="text-xs text-blue-600 dark:text-blue-400 hover:text-blue-800 dark:hover:text-blue-300"
-                >
-                  Clear All
-                </button>
-              )}
-            </div>
-          </div>
+    <ResourceSidebar open={isVisible} onClose={onToggleVisibility ?? (() => {})} title="Filters" actions={hasActiveFilters ? <button type="button" onClick={clearAllFilters} className="text-xs font-medium text-[var(--cc-color-accent)]">Clear all</button> : undefined}>
 
           {/* Status Filter */}
           <div className="mb-6">
@@ -249,17 +198,6 @@ export default function SessionFilterSidebar({
               Start some sessions to see filter options.
             </div>
           )}
-          </>
-        </div>
-      </div>
-
-      {/* Mobile overlay */}
-      {isVisible && onToggleVisibility && (
-        <div
-          className="md:hidden fixed inset-0 bg-black bg-opacity-50 z-0"
-          onClick={onToggleVisibility}
-        />
-      )}
-    </>
+    </ResourceSidebar>
   )
 }

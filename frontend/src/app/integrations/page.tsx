@@ -8,6 +8,7 @@ import { createAgentAPIProxyClientFromStorage } from '@/lib/agentapi-proxy-clien
 import { useToast } from '@/contexts/ToastContext'
 import { useTeamScope } from '@/contexts/TeamScopeContext'
 import { IntegrationScope, SciaIntegration, SciaIntegrationsResponse } from '@/types/settings'
+import { ResourcePageActions, ResourcePageLayout, ResourcePageMain, ResourceSidebar, actionClass } from '@/design-system'
 
 type SelectedScopeGroups = Record<string, Record<string, string>>
 
@@ -157,21 +158,18 @@ export default function IntegrationsPage() {
         </div>
       </TopBar>
 
-      <div className="flex">
-        {!isTeamScope && (
+      <ResourcePageLayout sidebar={!isTeamScope ? (
           <IntegrationsSidebar
             integrations={visibleIntegrations}
             selectedIntegrationID={selectedIntegrationID}
             isVisible={sidebarVisible}
-            loading={loading}
             onSelectIntegration={handleSelectIntegration}
-            onRefresh={loadIntegrations}
             onToggleVisibility={() => setSidebarVisible(!sidebarVisible)}
           />
-        )}
-
-        <div className="flex-1 px-4 md:px-6 lg:px-8 pt-6 md:pt-8 pb-6 md:pb-8">
+        ) : null}>
+        <ResourcePageMain>
           <div className="mx-auto max-w-5xl">
+            {!isTeamScope && <ResourcePageActions><button type="button" onClick={loadIntegrations} disabled={loading} className={actionClass('secondary')}><RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />更新</button></ResourcePageActions>}
             {isTeamScopeLoading || loading ? (
               <div className="flex items-center justify-center py-12">
                 <div className="h-8 w-8 animate-spin rounded-full border-b-2 border-blue-600"></div>
@@ -275,8 +273,8 @@ export default function IntegrationsPage() {
               </section>
             ) : null}
           </div>
-        </div>
-      </div>
+        </ResourcePageMain>
+      </ResourcePageLayout>
     </main>
   )
 }
@@ -285,63 +283,18 @@ function IntegrationsSidebar({
   integrations,
   selectedIntegrationID,
   isVisible,
-  loading,
   onSelectIntegration,
-  onRefresh,
   onToggleVisibility,
 }: {
   integrations: SciaIntegration[]
   selectedIntegrationID: string | null
   isVisible: boolean
-  loading: boolean
   onSelectIntegration: (integrationID: string) => void
-  onRefresh: () => void
   onToggleVisibility: () => void
 }) {
   return (
-    <aside
-      className={`
-        fixed inset-y-0 left-0 z-30 flex w-80 flex-col border-r border-gray-200 bg-white transition-transform duration-300 ease-in-out dark:border-gray-700 dark:bg-gray-800
-        md:relative md:inset-auto md:z-0 md:h-screen md:translate-x-0
-        ${isVisible ? 'translate-x-0' : '-translate-x-full'}
-      `}
-    >
-      <div className="flex-shrink-0 px-4 pt-4 pb-0">
-        <NavigationTabs />
-      </div>
-
-      <div className="flex items-center justify-between gap-3 px-4 pb-3 pt-4">
-        <div>
-          <h2 className="text-lg font-semibold text-gray-900 dark:text-white">
-            連携先一覧
-          </h2>
-          <p className="text-xs text-gray-500 dark:text-gray-400">
-            連携先を選んでスコープを設定
-          </p>
-        </div>
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            onClick={onRefresh}
-            disabled={loading}
-            aria-label="Refresh integrations"
-            title="Refresh integrations"
-            className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-gray-200 bg-white text-gray-600 transition-colors hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-60 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-gray-700"
-          >
-            <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
-          </button>
-          <button
-            type="button"
-            onClick={onToggleVisibility}
-            className="inline-flex h-9 w-9 items-center justify-center rounded-md text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-600 md:hidden dark:hover:bg-gray-700 dark:hover:text-gray-300"
-            aria-label="Close integrations sidebar"
-          >
-            ×
-          </button>
-        </div>
-      </div>
-
-      <div className="flex-1 overflow-y-auto px-4 pb-4">
+    <ResourceSidebar open={isVisible} onClose={onToggleVisibility} navigation={<NavigationTabs />} title="連携先一覧">
+      <p className="mb-3 text-xs text-[var(--cc-color-text-muted)]">連携先を選んでスコープを設定</p>
         <div className="space-y-2">
           {integrations.map((integration) => {
             const active = integration.id === selectedIntegrationID
@@ -385,8 +338,7 @@ function IntegrationsSidebar({
             )
           })}
         </div>
-      </div>
-    </aside>
+    </ResourceSidebar>
   )
 }
 

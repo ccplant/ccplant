@@ -8,6 +8,8 @@ import { useTeamScope } from '../../contexts/TeamScopeContext'
 import SessionProfileSidebar from '../components/SessionProfileSidebar'
 import TopBar from '../components/TopBar'
 import NavigationTabs from '../components/NavigationTabs'
+import { Plus, RefreshCw } from 'lucide-react'
+import { ResourcePageActions, ResourcePageLayout, ResourcePageMain, actionClass } from '@/design-system'
 
 export default function SessionProfilesPage() {
   const [refreshKey, setRefreshKey] = useState(0)
@@ -40,27 +42,15 @@ export default function SessionProfilesPage() {
         </div>
       </TopBar>
 
-      <div className="flex">
-        {/* Sidebar */}
-        <SessionProfileSidebar
+      <ResourcePageLayout sidebar={<SessionProfileSidebar
           isVisible={sidebarVisible}
           onToggleVisibility={() => setSidebarVisible((prev) => !prev)}
-        />
-
-        {/* Main Content */}
-        <div className="flex-1 px-4 md:px-6 lg:px-8 pt-6 md:pt-8 pb-6 md:pb-8">
-          {/* New Profile Button (Desktop) */}
-          <div className="mb-6 flex justify-end hidden md:flex">
-            <button
-              onClick={handleNewProfile}
-              className="inline-flex items-center px-6 py-3 bg-blue-600 hover:bg-blue-700 text-white font-medium rounded-lg transition-colors focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2"
-            >
-              <svg className="w-5 h-5 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 6v6m0 0v6m0-6h6m-6 0H6" />
-              </svg>
-              新しいプロファイル
-            </button>
-          </div>
+        />}>
+        <ResourcePageMain>
+          <ResourcePageActions>
+            <button type="button" onClick={handleProfilesUpdate} className={actionClass('secondary')}><RefreshCw className="h-4 w-4" />更新</button>
+            <button type="button" onClick={handleNewProfile} className={actionClass('primary')}><Plus className="h-4 w-4" />新しいプロファイル</button>
+          </ResourcePageActions>
 
           {/* Session Profile List */}
           <SessionProfileListView
@@ -68,19 +58,8 @@ export default function SessionProfilesPage() {
             onProfilesUpdate={handleProfilesUpdate}
             key={refreshKey}
           />
-        </div>
-      </div>
-
-      {/* Floating New Profile Button (Mobile) */}
-      <button
-        onClick={handleNewProfile}
-        className="md:hidden fixed bottom-6 right-6 w-14 h-14 bg-blue-600 hover:bg-blue-700 text-white rounded-full shadow-lg flex items-center justify-center z-50 transition-colors"
-        aria-label="新しいプロファイル"
-      >
-        <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 6v6m0 0v6m0-6h6m-6 0H6" />
-        </svg>
-      </button>
+        </ResourcePageMain>
+      </ResourcePageLayout>
 
     </main>
   )

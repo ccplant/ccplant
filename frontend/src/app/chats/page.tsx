@@ -4,12 +4,13 @@ import { useState, useCallback, useEffect, useRef, Suspense } from 'react'
 
 const CHATS_TAG_FILTERS_KEY = 'chats_tag_filters'
 import Link from 'next/link'
+import { Plus, RefreshCw } from 'lucide-react'
 import { useSearchParams } from 'next/navigation'
 import TagFilterSidebar from '../components/TagFilterSidebar'
 import SessionListView from '../components/SessionListView'
 import TopBar from '../components/TopBar'
-import FloatingNewSessionButton from '../components/FloatingNewSessionButton'
 import NavigationTabs from '../components/NavigationTabs'
+import { ResourcePageActions, ResourcePageLayout, ResourcePageMain, actionClass } from '@/design-system'
 
 interface TagFilter {
   [key: string]: string[]
@@ -82,29 +83,17 @@ function ChatsPageInner() {
         </div>
       </TopBar>
 
-      <div className="flex min-w-0 max-w-full">
-        {/* フィルタサイドバー */}
-        <TagFilterSidebar
+      <ResourcePageLayout sidebar={<TagFilterSidebar
           onFiltersChange={setTagFilters}
           currentFilters={tagFilters}
           isVisible={sidebarVisible}
           onToggleVisibility={() => setSidebarVisible(!sidebarVisible)}
-        />
-
-        {/* メインコンテンツ */}
-        <div className="min-w-0 flex-1 px-4 md:px-6 lg:px-8 pt-2 md:pt-8 pb-6 md:pb-8">
-          {/* セッション開始ボタン（デスクトップのみ） */}
-          <div className="mb-6 flex justify-end hidden md:flex">
-            <Link
-              href="/sessions/new"
-              className="inline-flex items-center px-6 py-3 bg-blue-600 hover:bg-blue-700 text-white font-medium rounded-lg transition-colors focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2"
-            >
-              <svg className="w-5 h-5 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 6v6m0 0v6m0-6h6m-6 0H6" />
-              </svg>
-              新しいセッションを開始
-            </Link>
-          </div>
+        />}>
+        <ResourcePageMain>
+          <ResourcePageActions>
+            <button type="button" onClick={handleSessionsUpdate} className={actionClass('secondary')}><RefreshCw className="h-4 w-4" />更新</button>
+            <Link href="/sessions/new" className={actionClass('primary')}><Plus className="h-4 w-4" />新しいセッション</Link>
+          </ResourcePageActions>
 
           {/* アクティブフィルタの表示 */}
           {Object.keys(tagFilters).length > 0 && (
@@ -154,11 +143,8 @@ function ChatsPageInner() {
             onSessionsUpdate={handleSessionsUpdate}
             key={refreshKey}
           />
-        </div>
-      </div>
-
-      {/* フローティング新セッションボタン */}
-      <FloatingNewSessionButton />
+        </ResourcePageMain>
+      </ResourcePageLayout>
     </main>
   )
 }

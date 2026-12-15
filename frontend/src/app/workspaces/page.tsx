@@ -10,7 +10,7 @@ import { useTeamScope } from '../../contexts/TeamScopeContext'
 import { createAgentAPIProxyClientFromStorage } from '../../lib/agentapi-proxy-client'
 import { Workspace } from '../../types/agentapi'
 import { formatDate } from '../../utils/timeUtils'
-import { Alert, EmptyState, PageIntro, ResourceList, ResourceRow, StatusPill, Tag, actionClass } from '@/design-system'
+import { Alert, EmptyState, ResourceList, ResourcePageActions, ResourcePageLayout, ResourcePageMain, ResourceRow, ResourceSidebar, StatusPill, Tag, actionClass } from '@/design-system'
 
 type TagPair = { key: string; value: string }
 
@@ -139,21 +139,11 @@ export default function WorkspacesPage() {
         <div className="md:hidden"><NavigationTabs /></div>
       </TopBar>
 
-      <div className="flex">
-        <aside className="hidden w-64 shrink-0 border-r border-slate-200 bg-white p-4 md:block dark:border-slate-800 dark:bg-slate-900">
-          <NavigationTabs />
-          <p className="mt-4 px-1 text-xs leading-5 text-slate-500 dark:text-slate-400">
-            セッションのファイル、設定、会話コンテキストを保存し、必要なときに新しいセッションとして使用できます。
-          </p>
-        </aside>
-
-        <section className="min-w-0 flex-1">
-          <div className="cc-page__content max-w-5xl">
-            <PageIntro title={<span className="flex items-center gap-3"><Archive className="h-6 w-6 text-[var(--cc-color-accent)]" />ワークスペース</span>} description="保存したファイル、設定、会話コンテキストから、新しいセッションを開始します。">
-              <button type="button" onClick={() => void fetchWorkspaces()} disabled={loading} className={actionClass('secondary')}>
-                <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} /> 更新
-              </button>
-            </PageIntro>
+      <ResourcePageLayout sidebar={<ResourceSidebar open={false} onClose={() => {}} navigation={<NavigationTabs />} title="Workspaces"><p className="text-sm leading-6 text-[var(--cc-color-text-muted)]">セッションのファイル、設定、会話コンテキストを保存し、必要なときに新しいセッションとして使用できます。</p></ResourceSidebar>}>
+        <ResourcePageMain className="mx-auto max-w-5xl">
+            <ResourcePageActions>
+              <button type="button" onClick={() => void fetchWorkspaces()} disabled={loading} className={actionClass('secondary')}><RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />更新</button>
+            </ResourcePageActions>
 
             {error && <Alert tone="danger" className="mb-5">{error}</Alert>}
 
@@ -191,9 +181,8 @@ export default function WorkspacesPage() {
                 ))}
               </ResourceList>
             )}
-          </div>
-        </section>
-      </div>
+        </ResourcePageMain>
+      </ResourcePageLayout>
 
       {launchTarget && <div className="fixed inset-0 z-50 flex items-center justify-center bg-gray-950/50 px-4" onMouseDown={event => { if (event.target === event.currentTarget && !launching) setLaunchTarget(null) }}>
         <form onSubmit={launchWorkspace} className="w-full max-w-lg rounded-xl bg-white shadow-2xl dark:bg-gray-900" role="dialog" aria-modal="true" aria-labelledby="workspace-launch-title">
