@@ -61,3 +61,11 @@ func TestDefaultModelsCloneAndSelection(t *testing.T) {
 	require.Equal(t, "account", c.DefaultModels["auth_json"])
 	require.Error(t, (&Connection{Mode: "auth_json", DefaultModels: map[string]string{"oauth": "wrong-agent"}}).Validate("codex"))
 }
+
+func TestSelectAuthModeRequiresCompatibleBaseURL(t *testing.T) {
+	for _, mode := range []string{"openai_compatible", "anthropic_compatible"} {
+		selected, err := SelectAuthMode(&Connection{Mode: "oauth", DefaultModels: map[string]string{mode: "gateway-model"}}, mode)
+		require.Nil(t, selected)
+		require.EqualError(t, err, mode+" connection must be configured in authentication settings (base_url is empty)")
+	}
+}

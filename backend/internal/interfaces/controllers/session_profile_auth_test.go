@@ -77,6 +77,11 @@ func TestProfileAuthMethodsValidationAndMerge(t *testing.T) {
 	require.Equal(t, "auth_json", merged.CodexAuthMode)
 	require.Equal(t, "oauth", merged.ClaudeAuthMode)
 	require.Equal(t, "anthropic_compatible", cfg.Params().ClaudeAuthMode)
+	profile := entities.NewSessionProfile("profile", "Profile", "owner")
+	request := &entities.StartRequest{Params: &entities.SessionParams{ClaudeAuthMode: "oauth"}}
+	applySessionProfile(request, profile, cfg, false, false)
+	require.True(t, request.ProfileCodexAuthMode)
+	require.False(t, request.ProfileClaudeAuthMode)
 }
 
 func TestMergeSessionParamsRequestPoolOverridesProfilePool(t *testing.T) {

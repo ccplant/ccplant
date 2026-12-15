@@ -4,6 +4,9 @@ package api_test
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"os"
@@ -40,13 +43,26 @@ func TestTeamProfilePersonalCredentials(t *testing.T) {
 	settingsPath := "/settings/" + url.PathEscape(user.PrincipalID)
 	request(t, c, http.MethodGet, settingsPath, nil, &prior, http.StatusOK)
 
+	keyBytes := make([]byte, 24)
+	if _, err := rand.Read(keyBytes); err != nil {
+		t.Fatal(err)
+	}
+	apiKey := "ccplant-e2e-" + hex.EncodeToString(keyBytes)
+	const profileBaseURL = "https://team-profile-auth-mode.invalid/anthropic"
 	var profile struct {
 		ID string `json:"id"`
 	}
 	request(t, c, http.MethodPost, "/session-profiles", map[string]any{
 		"name": apitest.UniqueName(), "scope": "team", "team_id": teamID, "is_default": false,
-		"config": map[string]any{"params": map[string]any{"pool": pool, "agent_type": "pi"}},
+		"config": map[string]any{
+			"params": map[string]any{"pool": pool, "agent_type": "claude-acp", "claude_auth_mode": "anthropic_compatible"},
+			"claude_connection": map[string]any{
+				"mode": "anthropic_compatible", "base_url": profileBaseURL, "model": "e2e-profile-model",
+				"authentication": "api_key", "api_key": apiKey,
+			},
+		},
 	}, &profile, http.StatusCreated)
+	apiKey = ""
 	if profile.ID == "" {
 		t.Fatal("team profile response omitted id")
 	}
@@ -80,15 +96,23 @@ func TestTeamProfilePersonalCredentials(t *testing.T) {
 			} `json:"params"`
 		} `json:"effective_request"`
 		ResolvedProfileID string `json:"resolved_session_profile_id"`
+		Settings          any    `json:"settings"`
 	}
 	request(t, c, http.MethodPost, "/start?dry_run=true", map[string]any{
 		"scope": "user", "session_profile_id": profile.ID,
-		"params": map[string]any{"pool": pool, "agent_type": "pi"},
+		"params": map[string]any{"pool": pool, "agent_type": "claude-acp"},
 	}, &preview, http.StatusOK)
 	if preview.ResolvedProfileID != profile.ID || preview.EffectiveRequest.SessionProfileID != profile.ID {
 		t.Fatalf("resolved profile = (%q, %q), want %q", preview.ResolvedProfileID, preview.EffectiveRequest.SessionProfileID, profile.ID)
 	}
 	if preview.EffectiveRequest.Params.CredentialSource != "session_user" {
 		t.Fatalf("effective credential_source = %q, want session_user", preview.EffectiveRequest.Params.CredentialSource)
+	}
+	settingsJSON, err := json.Marshal(preview.Settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(settingsJSON), profileBaseURL) {
+		t.Fatal("personal session inherited the team profile Claude endpoint")
 	}
 }

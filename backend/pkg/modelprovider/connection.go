@@ -269,6 +269,9 @@ func SelectAuthMode(c *Connection, mode string) (*Connection, error) {
 		if c == nil {
 			return nil, fmt.Errorf("%s connection must be configured in authentication settings", mode)
 		}
+		if strings.TrimSpace(c.BaseURL) == "" {
+			return nil, fmt.Errorf("%s connection must be configured in authentication settings (base_url is empty)", mode)
+		}
 		result := c.Clone()
 		result.Mode = mode
 		result.Model = result.DefaultModel(mode)

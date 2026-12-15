@@ -3603,11 +3603,15 @@ func applySessionProfile(
 
 		// Params: profile is base, request fields override per-field
 		if cfg.Params() != nil {
+			codexAuthModeExplicit := startReq.Params != nil && startReq.Params.CodexAuthMode != ""
+			claudeAuthModeExplicit := startReq.Params != nil && startReq.Params.ClaudeAuthMode != ""
 			if startReq.Params == nil {
 				startReq.Params = cfg.Params()
 			} else {
 				startReq.Params = mergeSessionParams(cfg.Params(), startReq.Params)
 			}
+			startReq.ProfileCodexAuthMode = !codexAuthModeExplicit && cfg.Params().CodexAuthMode != ""
+			startReq.ProfileClaudeAuthMode = !claudeAuthModeExplicit && cfg.Params().ClaudeAuthMode != ""
 		}
 		if cfg.Pool() != "" {
 			if startReq.Params == nil {

@@ -361,6 +361,49 @@ func TestTeamProfileUsesOwningTeamSettingsInPersonalSession(t *testing.T) {
 	require.Error(t, manager.prepareModelConnections(context.Background(), req))
 }
 
+func TestTeamProfileAuthModeIsIgnoredWithPersonalCredentials(t *testing.T) {
+	personal := entities.NewSettings("user")
+	personal.SetClaudeConnection(&modelprovider.Connection{Mode: "oauth", Model: "personal-model"})
+	team := entities.NewSettings("org/team")
+	team.SetClaudeConnection(&modelprovider.Connection{Mode: "anthropic_compatible", BaseURL: "https://team.example/anthropic", Model: "team-model", Authentication: "api_key", APIKey: "team-key"})
+	profile := entities.NewSessionProfile("profile", "Team Profile", "owner")
+	profile.SetScope(entities.ScopeTeam)
+	profile.SetTeamID("org/team")
+	profileConfig := entities.NewSessionProfileConfig()
+	profileConfig.SetClaudeConnection(&modelprovider.Connection{Mode: "anthropic_compatible", BaseURL: "https://profile.example/anthropic", Model: "profile-model", Authentication: "api_key", APIKey: "profile-key"})
+	profileConfig.SetParams(&entities.SessionParams{ClaudeAuthMode: "anthropic_compatible"})
+	profile.SetConfig(profileConfig)
+	manager := &KubernetesSessionManager{
+		client:             fake.NewSimpleClientset(),
+		settingsRepo:       &fakeSettingsRepository{settings: map[string]*entities.Settings{"user": personal, "org/team": team}},
+		sessionProfileRepo: profileConnectionRepository{profile: profile},
+	}
+
+	personalRequest := &entities.RunServerRequest{
+		UserID: "user", Scope: entities.ScopeUser, Teams: []string{"org/team"}, AgentType: "claude-acp",
+		ResolvedSessionProfileID: "profile", CredentialSource: "session_user", ClaudeAuthMode: "anthropic_compatible",
+		ProfileClaudeAuthMode: true,
+	}
+	require.NoError(t, manager.prepareModelConnections(context.Background(), personalRequest))
+	require.Equal(t, "oauth", personalRequest.ClaudeConnection.Mode)
+	require.Equal(t, "personal-model", personalRequest.ClaudeConnection.Model)
+
+	teamRequest := &entities.RunServerRequest{
+		UserID: "user", Scope: entities.ScopeTeam, TeamID: "org/team", Teams: []string{"org/team"}, AgentType: "claude-acp",
+		ResolvedSessionProfileID: "profile", CredentialSource: "team", ClaudeAuthMode: "anthropic_compatible",
+	}
+	require.NoError(t, manager.prepareModelConnections(context.Background(), teamRequest))
+	require.Equal(t, "anthropic_compatible", teamRequest.ClaudeConnection.Mode)
+	require.Equal(t, "https://profile.example/anthropic", teamRequest.ClaudeConnection.BaseURL)
+
+	explicitRequest := &entities.RunServerRequest{
+		UserID: "user", Scope: entities.ScopeUser, Teams: []string{"org/team"}, AgentType: "claude-acp",
+		ResolvedSessionProfileID: "profile", CredentialSource: "session_user", ClaudeAuthMode: "anthropic_compatible",
+	}
+	err := manager.prepareModelConnections(context.Background(), explicitRequest)
+	require.EqualError(t, err, "anthropic_compatible connection must be configured in authentication settings (base_url is empty)")
+}
+
 func TestCodexModelOptionsEnv(t *testing.T) {
 	req := &entities.RunServerRequest{AgentType: "codex-acp", ModelOptions: []string{"glm-5.2", "glm-5.3"}}
 	settings := &sessionsettings.SessionSettings{}

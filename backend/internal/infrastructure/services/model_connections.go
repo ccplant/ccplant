@@ -94,6 +94,15 @@ func (m *KubernetesSessionManager) prepareModelConnections(ctx context.Context, 
 			req.SettingsTeamID = team
 		}
 	}
+	codexAuthMode, claudeAuthMode := req.CodexAuthMode, req.ClaudeAuthMode
+	if !useProfileConnections {
+		if req.ProfileCodexAuthMode {
+			codexAuthMode = ""
+		}
+		if req.ProfileClaudeAuthMode {
+			claudeAuthMode = ""
+		}
+	}
 	var codexConnection, claudeConnection *modelprovider.Connection
 	piConnection := profileConfig.PiConnection()
 	if !useProfileConnections {
@@ -134,15 +143,15 @@ func (m *KubernetesSessionManager) prepareModelConnections(ctx context.Context, 
 		}
 	}
 	if useProfileConnections {
-		codexConnection = selectProfileConnection(codexConnection, profileConfig.CodexConnection(), req.CodexAuthMode)
-		claudeConnection = selectProfileConnection(claudeConnection, profileConfig.ClaudeConnection(), req.ClaudeAuthMode)
+		codexConnection = selectProfileConnection(codexConnection, profileConfig.CodexConnection(), codexAuthMode)
+		claudeConnection = selectProfileConnection(claudeConnection, profileConfig.ClaudeConnection(), claudeAuthMode)
 	}
 	var err error
-	codexConnection, err = modelprovider.SelectAuthMode(codexConnection, req.CodexAuthMode)
+	codexConnection, err = modelprovider.SelectAuthMode(codexConnection, codexAuthMode)
 	if err != nil {
 		return err
 	}
-	claudeConnection, err = modelprovider.SelectAuthMode(claudeConnection, req.ClaudeAuthMode)
+	claudeConnection, err = modelprovider.SelectAuthMode(claudeConnection, claudeAuthMode)
 	if err != nil {
 		return err
 	}

@@ -76,7 +76,7 @@ APIシナリオは、認証済みユーザー・未認証拒否、セッショ�
 
 `api.settings.secret-values-patch` は一時 Settings Secret を作成し、既存値を読み返さずに未指定keyの保持、値の上書き、keyの追加・削除、削除keyのprojection除去、version conflictと全key削除の拒否を検証します。作成・更新・一覧レスポンスに値が含まれないことも確認し、作成したSecretを自身で削除します。
 
-`api.settings.team-profile-personal-credentials` は一時team Session Profileを個人設定で有効化し、team所有とprofile由来の設定scopeを維持したまま、個人セッションの実効`credential_source`が`session_user`になることをpreview dry-runで検証します。`E2E_PARAM_POOL`にpreview専用Poolが必要で、個人設定は元の値へ戻し、作成したProfileも削除します。
+`api.settings.team-profile-personal-credentials` はAnthropic互換接続と`claude_auth_mode`を持つ一時team Session Profileを個人設定で有効化し、team所有とprofile由来の設定scopeを維持したまま、個人セッションの実効`credential_source`が`session_user`になり、team profileのauth modeとendpointが個人認証へ混入しないことをpreview dry-runで検証します。`E2E_PARAM_POOL`にpreview専用Poolが必要で、個人設定は元の値へ戻し、作成したProfileも削除します。
 
 `frontend.settings.secret-values-edit` は Secrets 設定画面を実frontendで開き、保存済み値がDOMへ現れないこと、既存値の空欄保持、値の上書き、keyの追加・削除が単一の差分PATCHとして送信されることを検証します。API応答だけをブラウザ内で隔離して、画面操作とrequest payloadを決定的に確認します。
 
