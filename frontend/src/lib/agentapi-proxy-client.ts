@@ -272,6 +272,35 @@ export interface ACPSessionInfo {
   selectedModel?: unknown;
   modelInfo?: unknown;
   configOptions?: ACPConfigOption[];
+  negotiatedCapabilities?: ACPNegotiatedCapabilities;
+  _meta?: Record<string, unknown>;
+}
+
+export interface ACPNegotiatedCapabilities {
+  protocolVersion: number;
+  agentCapabilities: {
+    loadSession?: boolean;
+    promptCapabilities?: {
+      image?: boolean;
+      audio?: boolean;
+      embeddedContext?: boolean;
+      [key: string]: unknown;
+    };
+    mcpCapabilities?: {
+      http?: boolean;
+      sse?: boolean;
+      [key: string]: unknown;
+    };
+    sessionCapabilities?: Record<string, unknown>;
+    auth?: Record<string, unknown>;
+    [key: string]: unknown;
+  };
+  agentInfo?: {
+    name: string;
+    title?: string;
+    version?: string;
+    [key: string]: unknown;
+  };
   _meta?: Record<string, unknown>;
 }
 

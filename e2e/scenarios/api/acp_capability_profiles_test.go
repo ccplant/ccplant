@@ -4,6 +4,7 @@ package api_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -29,11 +30,16 @@ func TestACPCapabilityProfiles(t *testing.T) {
 	}
 
 	for _, adapter := range []struct {
-		agentType string
-		profile   string
+		agentType          string
+		profile            string
+		embeddedContext    bool
+		mcpHTTP            bool
+		providersExtension bool
+		forkExtension      bool
+		authLogout         bool
 	}{
-		{agentType: "codex-acp", profile: "codex"},
-		{agentType: "claude-acp", profile: "claude"},
+		{agentType: "codex-acp", profile: "codex", embeddedContext: true, mcpHTTP: true, providersExtension: true, forkExtension: true, authLogout: true},
+		{agentType: "claude-acp", profile: "claude", embeddedContext: true, mcpHTTP: true, providersExtension: true, forkExtension: true, authLogout: true},
 		{agentType: "pi", profile: "pi"},
 	} {
 		adapter := adapter
@@ -60,11 +66,87 @@ func TestACPCapabilityProfiles(t *testing.T) {
 			})
 
 			waitForSessionStatus(t, c, tag, created.SessionID, 4*time.Minute, "active", "running", "stable")
+			assertNegotiatedCapabilitySnapshot(t, c, created.SessionID, adapter.embeddedContext, adapter.mcpHTTP, adapter.providersExtension, adapter.forkExtension, adapter.authLogout)
 			runnerID := waitForDinDRunnerID(t, c, created.SessionID, pool, 90*time.Second)
 			podName := networkSandboxPodName(t, namespace, runnerID)
 			waitForCapabilityProfileLog(t, namespace, podName, adapter.profile, 30*time.Second)
 		})
 	}
+}
+
+func assertNegotiatedCapabilitySnapshot(t *testing.T, c *apitest.Client, sessionID string, wantEmbeddedContext, wantMCPHTTP, wantProviders, wantFork, wantAuthLogout bool) {
+	t.Helper()
+	var info struct {
+		Negotiated *struct {
+			ProtocolVersion int `json:"protocolVersion"`
+			AgentInfo       *struct {
+				Name    string `json:"name"`
+				Version string `json:"version"`
+			} `json:"agentInfo"`
+			AgentCapabilities struct {
+				LoadSession        bool `json:"loadSession"`
+				PromptCapabilities struct {
+					Image           bool `json:"image"`
+					EmbeddedContext bool `json:"embeddedContext"`
+				} `json:"promptCapabilities"`
+				MCP struct {
+					HTTP bool `json:"http"`
+				} `json:"mcpCapabilities"`
+				Session map[string]json.RawMessage `json:"sessionCapabilities"`
+				Auth    map[string]json.RawMessage `json:"auth"`
+				Extra   map[string]json.RawMessage `json:"-"`
+			} `json:"agentCapabilities"`
+		} `json:"negotiatedCapabilities"`
+	}
+
+	// This is the same routed bridge endpoint used by the UI. Its response must
+	// expose the per-session snapshot, not a process-global capability guess.
+	request(t, c, http.MethodGet, "/"+url.PathEscape(sessionID)+"/session", nil, &info, http.StatusOK)
+	if info.Negotiated == nil {
+		t.Fatal("GET /session did not expose negotiatedCapabilities")
+	}
+	if info.Negotiated.ProtocolVersion != 1 {
+		t.Fatalf("protocolVersion = %d, want 1", info.Negotiated.ProtocolVersion)
+	}
+	if info.Negotiated.AgentInfo == nil || info.Negotiated.AgentInfo.Name == "" || info.Negotiated.AgentInfo.Version == "" {
+		t.Fatalf("agentInfo was not retained: %+v", info.Negotiated.AgentInfo)
+	}
+	caps := info.Negotiated.AgentCapabilities
+	if !caps.LoadSession || !caps.PromptCapabilities.Image {
+		t.Fatalf("baseline agent capabilities were not retained: %+v", caps)
+	}
+	if caps.PromptCapabilities.EmbeddedContext != wantEmbeddedContext || caps.MCP.HTTP != wantMCPHTTP {
+		t.Fatalf("typed negotiated capabilities mismatch: embeddedContext=%v http=%v", caps.PromptCapabilities.EmbeddedContext, caps.MCP.HTTP)
+	}
+	for _, name := range []string{"list", "close", "delete"} {
+		if !capabilityMarkerPresent(caps.Session, name) {
+			t.Fatalf("session capability %q was not retained: %+v", name, caps.Session)
+		}
+	}
+	if capabilityMarkerPresent(caps.Session, "fork") != wantFork {
+		t.Fatalf("fork extension presence = %v, want %v", capabilityMarkerPresent(caps.Session, "fork"), wantFork)
+	}
+	if capabilityMarkerPresent(caps.Auth, "logout") != wantAuthLogout {
+		t.Fatalf("auth.logout presence = %v, want %v", capabilityMarkerPresent(caps.Auth, "logout"), wantAuthLogout)
+	}
+
+	// Decode the capability object once more as a raw map so extensions unknown
+	// to this E2E binary (for example providers) remain observable.
+	var rawInfo struct {
+		Negotiated struct {
+			AgentCapabilities map[string]json.RawMessage `json:"agentCapabilities"`
+		} `json:"negotiatedCapabilities"`
+	}
+	request(t, c, http.MethodGet, "/"+url.PathEscape(sessionID)+"/session", nil, &rawInfo, http.StatusOK)
+	_, hasProviders := rawInfo.Negotiated.AgentCapabilities["providers"]
+	if hasProviders != wantProviders {
+		t.Fatalf("providers extension presence = %v, want %v", hasProviders, wantProviders)
+	}
+}
+
+func capabilityMarkerPresent(capabilities map[string]json.RawMessage, name string) bool {
+	raw, ok := capabilities[name]
+	return ok && string(raw) != "null" && string(raw) != "false"
 }
 
 func waitForCapabilityProfileLog(t *testing.T, namespace, podName, profile string, timeout time.Duration) {

@@ -51,14 +51,19 @@ func TestInitializeRequestFixtures(t *testing.T) {
 
 func TestInitializeResponseFixtures(t *testing.T) {
 	tests := []struct {
-		name            string
-		wantLoadSession bool
-		wantImage       bool
-		wantAudio       bool
+		name                string
+		wantLoadSession     bool
+		wantImage           bool
+		wantAudio           bool
+		wantEmbeddedContext bool
+		wantMCPHTTP         bool
+		wantMCPSSE          bool
+		wantProviders       bool
+		wantFork            bool
 	}{
-		{name: "codex", wantLoadSession: true, wantImage: true},
-		{name: "claude", wantLoadSession: true, wantImage: true, wantAudio: true},
-		{name: "pi"},
+		{name: "codex", wantLoadSession: true, wantImage: true, wantEmbeddedContext: true, wantMCPHTTP: true, wantProviders: true, wantFork: true},
+		{name: "claude", wantLoadSession: true, wantImage: true, wantEmbeddedContext: true, wantMCPHTTP: true, wantMCPSSE: true, wantProviders: true, wantFork: true},
+		{name: "pi", wantLoadSession: true, wantImage: true},
 	}
 
 	for _, tt := range tests {
@@ -84,6 +89,38 @@ func TestInitializeResponseFixtures(t *testing.T) {
 			if prompt.Image != tt.wantImage || prompt.Audio != tt.wantAudio {
 				t.Errorf("promptCapabilities = %+v, want image=%v audio=%v", prompt, tt.wantImage, tt.wantAudio)
 			}
+			if prompt.EmbeddedContext != tt.wantEmbeddedContext {
+				t.Errorf("embeddedContext = %v, want %v", prompt.EmbeddedContext, tt.wantEmbeddedContext)
+			}
+			mcp := got.AgentCapabilities.McpCapabilities
+			if mcp == nil {
+				mcp = &McpCapabilities{}
+			}
+			if mcp.HTTP != tt.wantMCPHTTP || mcp.SSE != tt.wantMCPSSE {
+				t.Errorf("mcpCapabilities = %+v, want http=%v sse=%v", mcp, tt.wantMCPHTTP, tt.wantMCPSSE)
+			}
+			if got.AgentCapabilities.SupportsExtension("providers") != tt.wantProviders {
+				t.Errorf("providers support = %v, want %v", got.AgentCapabilities.SupportsExtension("providers"), tt.wantProviders)
+			}
+			session := got.AgentCapabilities.SessionCapabilities
+			if session == nil || !session.Supports("list") || !session.Supports("close") || !session.Supports("delete") {
+				t.Errorf("required session capabilities were lost: %+v", session)
+			}
+			if session.Supports("fork") != tt.wantFork {
+				t.Errorf("unknown fork capability = %v, want %v", session.Supports("fork"), tt.wantFork)
+			}
+			if got.AgentInfo == nil || got.AgentInfo.Name == "" || got.AgentInfo.Version == "" {
+				t.Errorf("agentInfo was not retained: %+v", got.AgentInfo)
+			}
+			if len(got.AuthMethods) == 0 || got.AuthMethods[0].Name == "" {
+				t.Errorf("authMethods were not retained: %+v", got.AuthMethods)
+			}
+
+			roundTripped, err := json.Marshal(got)
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertJSONBytesEqual(t, raw, roundTripped)
 		})
 	}
 }
@@ -94,6 +131,11 @@ func assertJSONFixture(t *testing.T, path string, got []byte) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	assertJSONBytesEqual(t, want, got)
+}
+
+func assertJSONBytesEqual(t *testing.T, want, got []byte) {
+	t.Helper()
 	var gotValue, wantValue interface{}
 	if err := json.Unmarshal(got, &gotValue); err != nil {
 		t.Fatal(err)

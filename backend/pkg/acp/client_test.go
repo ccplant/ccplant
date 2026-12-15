@@ -5,10 +5,77 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestSessionRuntimeInfoSnapshotsNegotiatedCapabilities(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	initializeResult, err := os.ReadFile(filepath.Join("testdata", "initialize-response-claude.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	agentOut, toClient := io.Pipe()
+	fromClient, agentIn := io.Pipe()
+	c := NewClient(agentOut, agentIn, false)
+	go func() { _ = c.Listen(ctx) }()
+
+	agentErr := make(chan error, 1)
+	go func() {
+		decoder := json.NewDecoder(fromClient)
+		for _, response := range []json.RawMessage{initializeResult, json.RawMessage(`{"sessionId":"session-1"}`)} {
+			var req struct {
+				ID json.RawMessage `json:"id"`
+			}
+			if err := decoder.Decode(&req); err != nil {
+				agentErr <- err
+				return
+			}
+			if _, err := fmt.Fprintf(toClient, `{"jsonrpc":"2.0","id":%s,"result":%s}`+"\n", req.ID, response); err != nil {
+				agentErr <- err
+				return
+			}
+		}
+		agentErr <- nil
+	}()
+
+	if err := c.Initialize(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.NewSession(ctx, "/tmp", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-agentErr; err != nil {
+		t.Fatal(err)
+	}
+
+	first := c.SessionRuntimeInfo()
+	if first.NegotiatedCapabilities == nil {
+		t.Fatal("negotiated capability snapshot is missing")
+	}
+	caps := first.NegotiatedCapabilities.AgentCapabilities
+	if !caps.LoadSession || caps.PromptCapabilities == nil || !caps.PromptCapabilities.EmbeddedContext {
+		t.Fatalf("standard capabilities were not snapshotted: %+v", caps)
+	}
+	if !caps.SupportsExtension("providers") || caps.SessionCapabilities == nil || !caps.SessionCapabilities.Supports("fork") {
+		t.Fatalf("extension capabilities were not snapshotted: %+v", caps)
+	}
+
+	first.NegotiatedCapabilities.AgentInfo.Name = "mutated"
+	first.NegotiatedCapabilities.AgentCapabilities.Meta["authStatus"] = json.RawMessage(`{"mutated":true}`)
+	second := c.SessionRuntimeInfo()
+	if second.NegotiatedCapabilities.AgentInfo.Name == "mutated" {
+		t.Fatal("session capability snapshot leaked a mutable AgentInfo pointer")
+	}
+	if string(second.NegotiatedCapabilities.AgentCapabilities.Meta["authStatus"]) == `{"mutated":true}` {
+		t.Fatal("session capability snapshot leaked a mutable metadata map")
+	}
+}
 
 func TestInitializeAdvertisesCompactionCapability(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

@@ -34,6 +34,7 @@ type Client struct {
 
 	sessionId   string
 	agentCaps   AgentCapabilities
+	negotiated  NegotiatedCapabilities
 	mu          sync.RWMutex
 	sessionInfo SessionRuntimeInfo
 
@@ -192,7 +193,11 @@ func (c *Client) Initialize(ctx context.Context) error {
 	if err := json.Unmarshal(raw, &result); err != nil {
 		return fmt.Errorf("acp initialize: parse result: %w", err)
 	}
-	c.agentCaps = result.AgentCapabilities
+	snapshot := result.capabilitySnapshot()
+	c.mu.Lock()
+	c.agentCaps = snapshot.AgentCapabilities
+	c.negotiated = snapshot
+	c.mu.Unlock()
 	if c.verbose {
 		log.Printf("[acp] initialized: protocol=%d agentCaps=%+v authMethods=%d", result.ProtocolVersion, result.AgentCapabilities, len(result.AuthMethods))
 	}
@@ -253,7 +258,9 @@ func (c *Client) Authenticate(ctx context.Context, methodID string) error {
 
 // AgentCaps returns the capabilities reported by the agent during Initialize.
 func (c *Client) AgentCaps() AgentCapabilities {
-	return c.agentCaps
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return cloneNegotiatedCapabilities(NegotiatedCapabilities{AgentCapabilities: c.agentCaps}).AgentCapabilities
 }
 
 // NewSession creates a new ACP session and stores the session ID.
@@ -291,7 +298,12 @@ func (c *Client) SessionID() string {
 func (c *Client) SessionRuntimeInfo() SessionRuntimeInfo {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	return c.sessionInfo
+	info := c.sessionInfo
+	if c.sessionInfo.NegotiatedCapabilities != nil {
+		cloned := cloneNegotiatedCapabilities(*c.sessionInfo.NegotiatedCapabilities)
+		info.NegotiatedCapabilities = &cloned
+	}
+	return info
 }
 
 // LoadSession restores a previously created ACP session by its ID.
@@ -327,11 +339,20 @@ func (c *Client) setSessionRuntimeInfo(sessionId string, modes *SessionModeState
 	defer c.mu.Unlock()
 	c.sessionId = sessionId
 	c.sessionInfo = SessionRuntimeInfo{
-		SessionId:     sessionId,
-		Modes:         modes,
-		ConfigOptions: configOptions,
-		Model:         ExtractModelFromConfigOptions(configOptions),
+		SessionId:              sessionId,
+		Modes:                  modes,
+		ConfigOptions:          configOptions,
+		Model:                  ExtractModelFromConfigOptions(configOptions),
+		NegotiatedCapabilities: negotiatedCapabilitiesPointer(c.negotiated),
 	}
+}
+
+func negotiatedCapabilitiesPointer(snapshot NegotiatedCapabilities) *NegotiatedCapabilities {
+	if snapshot.ProtocolVersion == 0 && len(snapshot.AgentCapabilities.state.present) == 0 && len(snapshot.AgentCapabilities.state.unknown) == 0 {
+		return nil
+	}
+	cloned := cloneNegotiatedCapabilities(snapshot)
+	return &cloned
 }
 
 func (c *Client) updateSessionConfigOptions(configOptions []ConfigOption) {

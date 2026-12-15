@@ -513,7 +513,7 @@ scenarios:
       agent_type: codex-acp
   - id: api.session.acp-capability-profiles
     category: session
-    description: Codex・Claude・Piの実ACP handshakeがagent別initialize capability profileを選択して完了する
+    description: Codex・Claude・Piの実ACP handshakeがagent別profileを選択し、標準・拡張capabilityのlosslessなsession snapshotをAPIへ公開する
     kind: go-test
     package: ./scenarios/api
     test: TestACPCapabilityProfiles

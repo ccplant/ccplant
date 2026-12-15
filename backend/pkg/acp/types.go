@@ -49,18 +49,6 @@ func ClaudeAsyncTasksMeta() map[string]interface{} {
 	}
 }
 
-// AgentCapabilities describes what the agent supports.
-type AgentCapabilities struct {
-	// ACP v1 uses loadSession and nests prompt media capabilities.
-	LoadSession        bool                `json:"loadSession,omitempty"`
-	PromptCapabilities *PromptCapabilities `json:"promptCapabilities,omitempty"`
-}
-
-type PromptCapabilities struct {
-	Image bool `json:"image,omitempty"`
-	Audio bool `json:"audio,omitempty"`
-}
-
 // FileSystemCapabilities describes the individual filesystem callbacks the
 // client implements. ACP v1 negotiates these operations independently.
 type FileSystemCapabilities struct {
@@ -76,20 +64,6 @@ type FileSystemCapabilities struct {
 type InitializeParams struct {
 	ProtocolVersion    int                `json:"protocolVersion"`
 	ClientCapabilities ClientCapabilities `json:"clientCapabilities"`
-}
-
-// AuthMethod describes an authentication method offered by the agent (ACP v1).
-type AuthMethod struct {
-	ID   string `json:"id"`
-	Type string `json:"type,omitempty"` // "env_var" for environment-variable methods
-}
-
-// InitializeResult is the response to "initialize".
-type InitializeResult struct {
-	ProtocolVersion   int               `json:"protocolVersion"`
-	AgentCapabilities AgentCapabilities `json:"agentCapabilities"`
-	// AuthMethods is populated by ACP v1 agents that require explicit authentication.
-	AuthMethods []AuthMethod `json:"authMethods,omitempty"`
 }
 
 // AuthenticateParams is the params for the "authenticate" request (client→agent, ACP v1).
@@ -147,10 +121,11 @@ type ConfigOption struct {
 
 // SessionRuntimeInfo is the session metadata reported by ACP session/new or session/load.
 type SessionRuntimeInfo struct {
-	SessionId     string            `json:"sessionId"`
-	Modes         *SessionModeState `json:"modes,omitempty"`
-	ConfigOptions []ConfigOption    `json:"configOptions,omitempty"`
-	Model         string            `json:"model,omitempty"`
+	SessionId              string                  `json:"sessionId"`
+	Modes                  *SessionModeState       `json:"modes,omitempty"`
+	ConfigOptions          []ConfigOption          `json:"configOptions,omitempty"`
+	Model                  string                  `json:"model,omitempty"`
+	NegotiatedCapabilities *NegotiatedCapabilities `json:"negotiatedCapabilities,omitempty"`
 }
 
 // SessionNewResult is the response to "session/new".
