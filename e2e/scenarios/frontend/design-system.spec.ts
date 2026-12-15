@@ -69,7 +69,7 @@ test('workspace and storage screens use the shared resource language @design-sys
   await expect(workspaces.locator('.cc-resource-row')).toHaveCount(1)
   await expect(workspaces.locator('.cc-status')).toHaveText('利用可能')
   await expect(workspaces.getByRole('button', { name: '使用する' })).toHaveClass(/cc-action--primary/)
-  await expect(page.locator('.cc-resource-page-actions').getByRole('button', { name: '更新' })).toHaveClass(/cc-action--secondary/)
+  await expect(page.getByRole('button', { name: '更新', exact: true })).toHaveCount(0)
 
   const mobileLanguage = await page.locator('.cc-page').evaluate((root) => {
     const list = root.querySelector<HTMLElement>('.cc-resource-list')!
@@ -106,15 +106,19 @@ test('workspace and storage screens use the shared resource language @design-sys
   await page.setViewportSize({ width: 1280, height: 900 })
   for (const resource of [
     { path: '/storages', create: '新しい Storage' },
+    { path: '/chats', create: '新しいセッション' },
     { path: '/schedules', create: '新しいスケジュール' },
     { path: '/webhooks', create: '新しいWebhook' },
+    { path: '/slackbots', create: '新しいSlackbot' },
+    { path: '/session-profiles', create: '新しいプロファイル' },
+    { path: '/sandbox-policies', create: '新しいポリシー' },
   ]) {
     await page.goto(resource.path)
     const sidebar = page.locator('.cc-resource-sidebar')
     const actionBar = page.locator('.cc-resource-page-actions')
     await expect(sidebar).toBeVisible()
-    await expect(actionBar.getByRole('button', { name: '更新' })).toHaveClass(/cc-action--secondary/)
-    await expect(actionBar.getByRole('button', { name: resource.create })).toHaveClass(/cc-action--primary/)
+    await expect(page.getByRole('button', { name: '更新', exact: true })).toHaveCount(0)
+    await expect(actionBar.getByText(resource.create, { exact: true })).toHaveClass(/cc-action--primary/)
     const shell = await page.locator('.cc-resource-layout').evaluate((layout) => {
       const sidebar = layout.querySelector<HTMLElement>('.cc-resource-sidebar')!
       const main = layout.querySelector<HTMLElement>('.cc-resource-main')!
@@ -130,8 +134,13 @@ test('workspace and storage screens use the shared resource language @design-sys
       sidebarWidth: 320,
       sidebarShrink: '0',
       mainStartsAfterSidebar: true,
-      actionOrder: ['更新', resource.create],
+      actionOrder: [resource.create],
     })
+  }
+
+  for (const path of ['/workspaces', '/integrations']) {
+    await page.goto(path)
+    await expect(page.getByRole('button', { name: '更新', exact: true })).toHaveCount(0)
   }
 
   await page.setViewportSize({ width: 390, height: 844 })

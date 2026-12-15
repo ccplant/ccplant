@@ -3,14 +3,14 @@
 import { FormEvent, useCallback, useEffect, useState } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
-import { Archive, Clock3, LoaderCircle, Pencil, Play, RefreshCw, Trash2, X } from 'lucide-react'
+import { Archive, Clock3, LoaderCircle, Pencil, Play, Trash2, X } from 'lucide-react'
 import TopBar from '../components/TopBar'
 import NavigationTabs from '../components/NavigationTabs'
 import { useTeamScope } from '../../contexts/TeamScopeContext'
 import { createAgentAPIProxyClientFromStorage } from '../../lib/agentapi-proxy-client'
 import { Workspace } from '../../types/agentapi'
 import { formatDate } from '../../utils/timeUtils'
-import { Alert, EmptyState, ResourceList, ResourcePageActions, ResourcePageLayout, ResourcePageMain, ResourceRow, ResourceSidebar, StatusPill, Tag, actionClass } from '@/design-system'
+import { Alert, EmptyState, ResourceList, ResourcePageLayout, ResourcePageMain, ResourceRow, ResourceSidebar, StatusPill, Tag, actionClass } from '@/design-system'
 
 type TagPair = { key: string; value: string }
 
@@ -141,10 +141,6 @@ export default function WorkspacesPage() {
 
       <ResourcePageLayout sidebar={<ResourceSidebar open={false} onClose={() => {}} navigation={<NavigationTabs />} title="Workspaces"><p className="text-sm leading-6 text-[var(--cc-color-text-muted)]">セッションのファイル、設定、会話コンテキストを保存し、必要なときに新しいセッションとして使用できます。</p></ResourceSidebar>}>
         <ResourcePageMain className="mx-auto max-w-5xl">
-            <ResourcePageActions>
-              <button type="button" onClick={() => void fetchWorkspaces()} disabled={loading} className={actionClass('secondary')}><RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />更新</button>
-            </ResourcePageActions>
-
             {error && <Alert tone="danger" className="mb-5">{error}</Alert>}
 
             {loading ? (

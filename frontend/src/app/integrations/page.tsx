@@ -1,14 +1,14 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { CheckCircle, ExternalLink, Plug, RefreshCw, Unlink } from 'lucide-react'
+import { CheckCircle, ExternalLink, Plug, Unlink } from 'lucide-react'
 import TopBar from '../components/TopBar'
 import NavigationTabs from '../components/NavigationTabs'
 import { createAgentAPIProxyClientFromStorage } from '@/lib/agentapi-proxy-client'
 import { useToast } from '@/contexts/ToastContext'
 import { useTeamScope } from '@/contexts/TeamScopeContext'
 import { IntegrationScope, SciaIntegration, SciaIntegrationsResponse } from '@/types/settings'
-import { ResourcePageActions, ResourcePageLayout, ResourcePageMain, ResourceSidebar, actionClass } from '@/design-system'
+import { ResourcePageLayout, ResourcePageMain, ResourceSidebar } from '@/design-system'
 
 type SelectedScopeGroups = Record<string, Record<string, string>>
 
@@ -169,7 +169,6 @@ export default function IntegrationsPage() {
         ) : null}>
         <ResourcePageMain>
           <div className="mx-auto max-w-5xl">
-            {!isTeamScope && <ResourcePageActions><button type="button" onClick={loadIntegrations} disabled={loading} className={actionClass('secondary')}><RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />更新</button></ResourcePageActions>}
             {isTeamScopeLoading || loading ? (
               <div className="flex items-center justify-center py-12">
                 <div className="h-8 w-8 animate-spin rounded-full border-b-2 border-blue-600"></div>

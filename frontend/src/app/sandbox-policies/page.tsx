@@ -8,7 +8,7 @@ import TopBar from '../components/TopBar'
 import NavigationTabs from '../components/NavigationTabs'
 import CopyableResourceId from '../components/CopyableResourceId'
 import { ResourcePageActions, ResourcePageLayout, ResourcePageMain, ResourceSidebar, actionClass } from '@/design-system'
-import { Plus, RefreshCw } from 'lucide-react'
+import { Plus } from 'lucide-react'
 
 // ---- Session Domain Import Page ----
 interface SessionDomainImportPanelProps {
@@ -715,7 +715,6 @@ export default function SandboxPoliciesPage() {
           ) : (
             <>
             <ResourcePageActions>
-              <button type="button" onClick={load} disabled={loading} className={actionClass('secondary')}><RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />更新</button>
               <button type="button" onClick={() => { setEditing(null); setIsFormOpen(true) }} className={actionClass('primary')}><Plus className="h-4 w-4" />新しいポリシー</button>
             </ResourcePageActions>
 

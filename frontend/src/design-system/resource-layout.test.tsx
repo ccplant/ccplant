@@ -6,12 +6,12 @@ describe('resource page layout', () => {
   it('uses one shared shell for sidebar, actions, and content', () => {
     render(
       <ResourcePageLayout sidebar={<ResourceSidebar open={false} onClose={() => {}} title="Filters"><FilterOption title="Active" selected onClick={() => {}} /></ResourceSidebar>}>
-        <ResourcePageMain><ResourcePageActions><button>更新</button><button>新規作成</button></ResourcePageActions></ResourcePageMain>
+        <ResourcePageMain><ResourcePageActions><button>新規作成</button></ResourcePageActions></ResourcePageMain>
       </ResourcePageLayout>,
     )
 
     expect(screen.getByRole('complementary', { name: 'Filters' })).toHaveClass('cc-resource-sidebar')
-    expect(screen.getByRole('group', { name: 'ページ操作' })).toHaveTextContent('更新新規作成')
+    expect(screen.getByRole('group', { name: 'ページ操作' })).toHaveTextContent('新規作成')
     expect(screen.getByRole('button', { name: 'Active' })).toHaveAttribute('data-selected', 'true')
   })
 

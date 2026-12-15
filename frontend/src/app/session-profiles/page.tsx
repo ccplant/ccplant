@@ -8,7 +8,7 @@ import { useTeamScope } from '../../contexts/TeamScopeContext'
 import SessionProfileSidebar from '../components/SessionProfileSidebar'
 import TopBar from '../components/TopBar'
 import NavigationTabs from '../components/NavigationTabs'
-import { Plus, RefreshCw } from 'lucide-react'
+import { Plus } from 'lucide-react'
 import { ResourcePageActions, ResourcePageLayout, ResourcePageMain, actionClass } from '@/design-system'
 
 export default function SessionProfilesPage() {
@@ -48,7 +48,6 @@ export default function SessionProfilesPage() {
         />}>
         <ResourcePageMain>
           <ResourcePageActions>
-            <button type="button" onClick={handleProfilesUpdate} className={actionClass('secondary')}><RefreshCw className="h-4 w-4" />更新</button>
             <button type="button" onClick={handleNewProfile} className={actionClass('primary')}><Plus className="h-4 w-4" />新しいプロファイル</button>
           </ResourcePageActions>
 

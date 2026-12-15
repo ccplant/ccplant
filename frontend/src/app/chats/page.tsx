@@ -4,7 +4,7 @@ import { useState, useCallback, useEffect, useRef, Suspense } from 'react'
 
 const CHATS_TAG_FILTERS_KEY = 'chats_tag_filters'
 import Link from 'next/link'
-import { Plus, RefreshCw } from 'lucide-react'
+import { Plus } from 'lucide-react'
 import { useSearchParams } from 'next/navigation'
 import TagFilterSidebar from '../components/TagFilterSidebar'
 import SessionListView from '../components/SessionListView'
@@ -91,7 +91,6 @@ function ChatsPageInner() {
         />}>
         <ResourcePageMain>
           <ResourcePageActions>
-            <button type="button" onClick={handleSessionsUpdate} className={actionClass('secondary')}><RefreshCw className="h-4 w-4" />更新</button>
             <Link href="/sessions/new" className={actionClass('primary')}><Plus className="h-4 w-4" />新しいセッション</Link>
           </ResourcePageActions>
 

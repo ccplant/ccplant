@@ -7,7 +7,7 @@ import SlackbotListView from '../components/SlackbotListView'
 import SlackbotFormModal from '../components/SlackbotFormModal'
 import TopBar from '../components/TopBar'
 import NavigationTabs from '../components/NavigationTabs'
-import { Plus, RefreshCw } from 'lucide-react'
+import { Plus } from 'lucide-react'
 import { ResourcePageActions, ResourcePageLayout, ResourcePageMain, actionClass } from '@/design-system'
 
 const SLACKBOTS_STATUS_FILTER_KEY = 'slackbots_status_filter'
@@ -82,7 +82,6 @@ export default function SlackbotsPage() {
         />}>
         <ResourcePageMain>
           <ResourcePageActions>
-            <button type="button" onClick={handleSlackbotsUpdate} className={actionClass('secondary')}><RefreshCw className="h-4 w-4" />更新</button>
             <button type="button" onClick={handleNewSlackbot} className={actionClass('primary')}><Plus className="h-4 w-4" />新しいSlackbot</button>
           </ResourcePageActions>
 

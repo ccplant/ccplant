@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
-import { Database, LoaderCircle, Plus, Pencil, RefreshCw, Trash2, X } from 'lucide-react'
+import { Database, LoaderCircle, Plus, Pencil, Trash2, X } from 'lucide-react'
 import TopBar from '../components/TopBar'
 import NavigationTabs from '../components/NavigationTabs'
 import { useTeamScope } from '../../contexts/TeamScopeContext'
@@ -99,7 +99,6 @@ export default function StoragesPage() {
     <ResourcePageLayout sidebar={<ResourceSidebar open={false} onClose={() => {}} navigation={<NavigationTabs />} title="Storage"><p className="text-sm leading-6 text-[var(--cc-color-text-muted)]">Session ProfileでStorageとマウント先を選ぶと、セッション間でファイルを共有できます。</p></ResourceSidebar>}>
       <ResourcePageMain className="mx-auto max-w-5xl">
         <ResourcePageActions>
-          <button type="button" onClick={() => setRefresh(value => value + 1)} disabled={loading} className={actionClass('secondary')}><RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />更新</button>
           <button type="button" className={actionClass('primary')} onClick={() => open(null)}><Plus size={18} />新しい Storage</button>
         </ResourcePageActions>
         {error && <Alert tone="danger" className="mb-5">{error}<button className={actionClass('quiet', 'ml-2')} onClick={() => setRefresh(value => value + 1)}>再読み込み</button></Alert>}

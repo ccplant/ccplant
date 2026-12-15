@@ -7,7 +7,7 @@ import WebhookListView from '../components/WebhookListView'
 import WebhookFormModal from '../components/WebhookFormModal'
 import TopBar from '../components/TopBar'
 import NavigationTabs from '../components/NavigationTabs'
-import { Plus, RefreshCw } from 'lucide-react'
+import { Plus } from 'lucide-react'
 import { ResourcePageActions, ResourcePageLayout, ResourcePageMain, actionClass } from '@/design-system'
 
 const WEBHOOKS_STATUS_FILTER_KEY = 'webhooks_status_filter'
@@ -101,7 +101,6 @@ export default function WebhooksPage() {
         />}>
         <ResourcePageMain>
           <ResourcePageActions>
-            <button type="button" onClick={handleWebhooksUpdate} className={actionClass('secondary')}><RefreshCw className="h-4 w-4" />更新</button>
             <button type="button" onClick={handleNewWebhook} className={actionClass('primary')}><Plus className="h-4 w-4" />新しいWebhook</button>
           </ResourcePageActions>
 

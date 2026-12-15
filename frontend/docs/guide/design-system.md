@@ -11,7 +11,8 @@ The layout contract is intentionally fixed:
 - the desktop sidebar is `--cc-resource-sidebar-width` wide (20rem by default) and never shrinks;
 - the mobile sidebar becomes an overlay drawer with the same content and closes from its close button, backdrop, or Escape;
 - page-level actions live in one `ResourcePageActions` row at the start of `ResourcePageMain`;
-- place refresh or other non-mutating actions before the single primary create action;
+- resource lists load automatically; do not add a manual refresh action to the page action row;
+- place the single primary create action in that row;
 - do not add a second refresh action to the list header or a floating create button on mobile.
 
 `FilterOption` is the standard selectable row inside a resource sidebar. It keeps selection, hover, focus, type scale, and descriptions consistent across resource types.
@@ -24,7 +25,6 @@ The layout contract is intentionally fixed:
 }>
   <ResourcePageMain>
     <ResourcePageActions>
-      <button className={actionClass('secondary')}>更新</button>
       <button className={actionClass('primary')}>新規作成</button>
     </ResourcePageActions>
     {/* resource list */}
