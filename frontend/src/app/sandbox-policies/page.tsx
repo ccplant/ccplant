@@ -6,8 +6,9 @@ import { createAgentAPIProxyClientFromStorage, AgentAPIProxyError } from '../../
 import { useTeamScope } from '../../contexts/TeamScopeContext'
 import TopBar from '../components/TopBar'
 import NavigationTabs from '../components/NavigationTabs'
-import TagFilterSidebar from '../components/TagFilterSidebar'
 import CopyableResourceId from '../components/CopyableResourceId'
+import { ResourcePageActions, ResourcePageLayout, ResourcePageMain, ResourceSidebar, actionClass } from '@/design-system'
+import { Plus } from 'lucide-react'
 
 // ---- Session Domain Import Page ----
 interface SessionDomainImportPanelProps {
@@ -697,15 +698,8 @@ export default function SandboxPoliciesPage() {
         </div>
       </TopBar>
 
-      <div className="flex min-w-0">
-        <TagFilterSidebar
-          onFiltersChange={() => {}}
-          currentFilters={{}}
-          isVisible={sidebarVisible}
-          onToggleVisibility={() => setSidebarVisible(!sidebarVisible)}
-        />
-
-        <div className="min-w-0 flex-1 px-4 md:px-6 lg:px-8 pt-6 md:pt-8 pb-6 md:pb-8">
+      <ResourcePageLayout sidebar={<ResourceSidebar open={sidebarVisible} onClose={() => setSidebarVisible(false)} navigation={<NavigationTabs />} title="Sandbox policies"><p className="text-sm leading-6 text-[var(--cc-color-text-muted)]">セッションのネットワークアクセスルールを定義し、プロファイルから再利用します。</p></ResourceSidebar>}>
+        <ResourcePageMain>
           {importTarget ? (
             <SessionDomainImportPanel
               onClose={() => setImportTarget(null)}
@@ -720,23 +714,9 @@ export default function SandboxPoliciesPage() {
             />
           ) : (
             <>
-            <div className="mb-6 flex items-start justify-between gap-3">
-              <div className="min-w-0">
-                <h1 className="text-xl font-bold text-gray-900 dark:text-white">サンドボックスポリシー</h1>
-                <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">
-                  名前付きのネットワークフィルタールールセットを定義し、セッションプロファイルから参照できます。
-                </p>
-              </div>
-              <button
-                onClick={() => { setEditing(null); setIsFormOpen(true) }}
-                className="hidden md:inline-flex shrink-0 items-center px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium rounded-lg transition-colors"
-              >
-                <svg className="w-4 h-4 mr-1.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 6v6m0 0v6m0-6h6m-6 0H6" />
-                </svg>
-                新しいポリシー
-              </button>
-            </div>
+            <ResourcePageActions>
+              <button type="button" onClick={() => { setEditing(null); setIsFormOpen(true) }} className={actionClass('primary')}><Plus className="h-4 w-4" />新しいポリシー</button>
+            </ResourcePageActions>
 
             {loading ? (
               <div className="text-center py-12 text-gray-400">読み込み中...</div>
@@ -770,21 +750,8 @@ export default function SandboxPoliciesPage() {
             )}
             </>
           )}
-        </div>
-      </div>
-
-      {/* Mobile FAB */}
-      {!isFormOpen && !importTarget && (
-        <button
-          onClick={() => { setEditing(null); setIsFormOpen(true) }}
-          className="md:hidden fixed bottom-6 right-6 w-14 h-14 bg-blue-600 hover:bg-blue-700 text-white rounded-full shadow-lg flex items-center justify-center z-50 transition-colors"
-          aria-label="新しいポリシー"
-        >
-          <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 6v6m0 0v6m0-6h6m-6 0H6" />
-          </svg>
-        </button>
-      )}
+        </ResourcePageMain>
+      </ResourcePageLayout>
     </main>
   )
 }

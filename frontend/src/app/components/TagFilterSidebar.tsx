@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback, useRef } from 'react'
 import { agentAPI } from '../../lib/api'
 import NavigationTabs from './NavigationTabs'
 import { useTeamScope } from '../../contexts/TeamScopeContext'
+import { ResourceSidebar } from '@/design-system'
 
 interface Tag {
   key: string
@@ -118,23 +119,6 @@ export default function TagFilterSidebar({
     fetchTags()
   }, [fetchTags])
 
-  // ESCキーでサイドバーを閉じる
-  useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && isVisible && onToggleVisibility) {
-        onToggleVisibility()
-      }
-    }
-
-    if (isVisible) {
-      document.addEventListener('keydown', handleKeyDown)
-    }
-
-    return () => {
-      document.removeEventListener('keydown', handleKeyDown)
-    }
-  }, [isVisible, onToggleVisibility])
-
   const toggleTag = (tagKey: string) => {
     const newExpanded = new Set(expandedTags)
     if (newExpanded.has(tagKey)) {
@@ -172,53 +156,16 @@ export default function TagFilterSidebar({
   const hasActiveFilters = Object.keys(currentFilters).length > 0
 
   return (
-    <>
-      {/* Sidebar */}
-      <div className={`
-        fixed inset-y-0 left-0 z-10 w-80 bg-white dark:bg-gray-800 border-r border-gray-200 dark:border-gray-700 transform transition-transform duration-300 ease-in-out flex flex-col
-        md:relative md:translate-x-0 md:inset-auto md:w-80 md:h-screen
-        ${isVisible ? 'translate-x-0' : '-translate-x-full'}
-      `}>
-        {/* Navigation Tabs - outside overflow container so dropdown isn't clipped */}
-        <div className="flex-shrink-0 px-4 pt-4 pb-0">
-          <NavigationTabs />
-        </div>
-
-        <div className="flex-1 overflow-y-auto px-4 pt-4 pb-4">
-            <>
-              {/* Filter header with close button and actions */}
-              <div className="flex items-center justify-between mb-4">
-                <h2 className="text-lg font-semibold text-gray-900 dark:text-white">
-                  Tags
-                </h2>
-                <div className="flex items-center gap-2">
-                  {onToggleVisibility && (
-                    <button
-                      onClick={onToggleVisibility}
-                      className="md:hidden text-gray-400 hover:text-gray-600 dark:hover:text-gray-300"
-                    >
-                      <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-                      </svg>
-                    </button>
-                  )}
-                  {hasActiveFilters && (
-                    <button
-                      onClick={clearAllFilters}
-                      className="text-xs text-blue-600 dark:text-blue-400 hover:text-blue-800 dark:hover:text-blue-300"
-                    >
-                      Clear All
-                    </button>
-                  )}
-                  <button
-                    onClick={fetchTags}
-                    disabled={loading}
-                    className="text-xs text-gray-600 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-300 disabled:opacity-50"
-                  >
-                    {loading ? 'Loading...' : 'Refresh'}
-                  </button>
-                </div>
-              </div>
+    <ResourceSidebar
+      open={isVisible}
+      onClose={onToggleVisibility ?? (() => {})}
+      navigation={<NavigationTabs />}
+      title="Tags"
+      actions={<>
+        {hasActiveFilters && <button type="button" onClick={clearAllFilters} className="text-xs font-medium text-[var(--cc-color-accent)]">Clear all</button>}
+        <button type="button" onClick={fetchTags} disabled={loading} className="text-xs font-medium text-[var(--cc-color-text-muted)] disabled:opacity-50">{loading ? 'Loading…' : 'Refresh'}</button>
+      </>}
+    >
 
               {loading ? (
                 <div className="flex items-center justify-center py-8">
@@ -282,17 +229,6 @@ export default function TagFilterSidebar({
               )}
               </>
               )}
-            </>
-        </div>
-      </div>
-
-      {/* Mobile overlay */}
-      {isVisible && onToggleVisibility && (
-        <div
-          className="md:hidden fixed inset-0 bg-black bg-opacity-50 z-[5]"
-          onClick={onToggleVisibility}
-        />
-      )}
-    </>
+    </ResourceSidebar>
   )
 }

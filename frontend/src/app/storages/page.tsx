@@ -7,7 +7,7 @@ import NavigationTabs from '../components/NavigationTabs'
 import { useTeamScope } from '../../contexts/TeamScopeContext'
 import { createAgentAPIProxyClientFromStorage } from '../../lib/agentapi-proxy-client'
 import type { Storage } from '../../types/storage'
-import { Alert, EmptyState, PageIntro, ResourceList, ResourceRow, StatusPill, actionClass, type StatusTone } from '@/design-system'
+import { Alert, EmptyState, ResourceList, ResourcePageActions, ResourcePageLayout, ResourcePageMain, ResourceRow, ResourceSidebar, StatusPill, actionClass, type StatusTone } from '@/design-system'
 
 const field = 'w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-white'
 
@@ -96,15 +96,11 @@ export default function StoragesPage() {
 
   return <main className="cc-page">
     <TopBar title="Storage" showSettingsButton><div className="md:hidden"><NavigationTabs /></div></TopBar>
-    <div className="flex">
-      <aside className="hidden w-64 shrink-0 border-r border-slate-200 bg-white p-4 md:block dark:border-slate-800 dark:bg-slate-900">
-        <NavigationTabs />
-        <p className="mt-4 px-1 text-xs leading-5 text-slate-500 dark:text-slate-400">Session ProfileでStorageとマウント先を選ぶと、セッション間でファイルを共有できます。</p>
-      </aside>
-      <section className="min-w-0 flex-1"><div className="cc-page__content max-w-5xl">
-        <PageIntro title={<span className="flex items-center gap-3"><Database className="h-6 w-6 text-[var(--cc-color-accent)]" />Storage</span>} description="Session Profileに接続して、複数のセッションで同じファイルを引き継ぎます。最後に保存された内容が現在のrevisionになります。">
-          <button className={actionClass('primary')} onClick={() => open(null)}><Plus size={18} />新しい Storage</button>
-        </PageIntro>
+    <ResourcePageLayout sidebar={<ResourceSidebar open={false} onClose={() => {}} navigation={<NavigationTabs />} title="Storage"><p className="text-sm leading-6 text-[var(--cc-color-text-muted)]">Session ProfileでStorageとマウント先を選ぶと、セッション間でファイルを共有できます。</p></ResourceSidebar>}>
+      <ResourcePageMain>
+        <ResourcePageActions>
+          <button type="button" className={actionClass('primary')} onClick={() => open(null)}><Plus size={18} />新しい Storage</button>
+        </ResourcePageActions>
         {error && <Alert tone="danger" className="mb-5">{error}<button className={actionClass('quiet', 'ml-2')} onClick={() => setRefresh(value => value + 1)}>再読み込み</button></Alert>}
         {loading ? <div className="flex justify-center py-20" role="status"><LoaderCircle className="h-7 w-7 animate-spin text-[var(--cc-color-accent)]" aria-label="読み込み中" /></div> : !error && storages.length === 0 ? <EmptyState title="Storage はまだありません" description="新しいStorageを作成し、Session Profileへ追加してください。" icon={<Database />} /> :
           <ResourceList aria-label="Storage一覧">{storages.map(storage => {
@@ -117,8 +113,8 @@ export default function StoragesPage() {
               </div>
             </ResourceRow>
           })}</ResourceList>}
-      </div></section>
-    </div>
+      </ResourcePageMain>
+    </ResourcePageLayout>
     {editing !== undefined && <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50">
       <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="storage-title" className="w-full max-w-lg max-h-[90dvh] overflow-y-auto rounded-xl bg-white dark:bg-gray-800 p-6 shadow-xl">
         <div className="flex justify-between items-center mb-6"><h2 id="storage-title" className="text-lg font-semibold">{editing ? 'Storage を編集' : '新しい Storage'}</h2><button aria-label="閉じる" disabled={saving} onClick={() => setEditing(undefined)}><X size={20} /></button></div>

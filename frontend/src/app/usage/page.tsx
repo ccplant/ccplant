@@ -7,6 +7,7 @@ import NavigationTabs from '../components/NavigationTabs'
 import TopBar from '../components/TopBar'
 import { useTeamScope } from '../../contexts/TeamScopeContext'
 import { formatCompactNumber, formatDuration } from './format'
+import { ResourcePageLayout, ResourcePageMain, ResourceSidebar } from '@/design-system'
 
 type View = 'model' | 'runtime'
 type Range = '7d' | '30d' | '90d'
@@ -59,7 +60,8 @@ export default function UsagePage() {
         <NavigationTabs />
       </div>
     </TopBar>
-    <div className="mx-auto max-w-6xl px-4 py-6 md:px-8 md:py-9">
+    <ResourcePageLayout sidebar={<ResourceSidebar open={false} onClose={() => {}} navigation={<NavigationTabs />} title="Usage"><p className="text-sm leading-6 text-[var(--cc-color-text-muted)]">モデル利用量とセッション稼働時間を確認します。</p></ResourceSidebar>}>
+    <ResourcePageMain className="mx-auto max-w-6xl">
       <div className="flex flex-col gap-4 border-b border-gray-200 pb-5 dark:border-gray-800 md:flex-row md:items-end md:justify-between">
         <div className="inline-flex w-fit rounded-lg bg-gray-200 p-1 dark:bg-gray-800" aria-label="利用統計の種類">
           <ViewButton active={view === 'model'} onClick={() => setView('model')}>Model usage</ViewButton><ViewButton active={view === 'runtime'} onClick={() => setView('runtime')}>Session runtime</ViewButton>
@@ -71,7 +73,8 @@ export default function UsagePage() {
       {!loading && error && <div className="mt-8"><StatusMessage error>{error}</StatusMessage></div>}
       {!loading && !error && view === 'model' && usage && (usage.events === 0 ? <div className="mt-8"><StatusMessage>この期間のモデル利用データはありません。期間を広げて確認してください。</StatusMessage></div> : <div className="mt-8 space-y-8"><section className="border-b border-gray-200 pb-8 dark:border-gray-800"><div className="flex flex-wrap items-baseline gap-x-8 gap-y-3"><Metric label="Total tokens" value={formatCompactNumber(usageTotal)} primary /><Metric label="Responses" value={usage.events.toLocaleString()} /></div><div className="mt-6 flex flex-wrap gap-x-6 gap-y-2 text-sm tabular-nums text-gray-600 dark:text-gray-300"><span>Input {formatCompactNumber(usage.input_tokens)}</span><span>Output {formatCompactNumber(usage.output_tokens)}</span><span>Cached {formatCompactNumber(usage.cached_input_tokens)}</span></div></section><div className="grid gap-8 lg:grid-cols-2"><Breakdown title="Sessions" items={usage.by_session} /><Breakdown title="Models" items={usage.by_model} /></div></div>)}
       {!loading && !error && view === 'runtime' && runtime && (runtime.summary.sessions === 0 && runtime.summary.runtime_seconds === 0 && runtime.summary.running_seconds === 0 ? <div className="mt-8"><StatusMessage>この月のセッション稼働データはありません。</StatusMessage></div> : <RuntimeView runtime={runtime} />)}
-    </div>
+    </ResourcePageMain>
+    </ResourcePageLayout>
   </main>
 }
 

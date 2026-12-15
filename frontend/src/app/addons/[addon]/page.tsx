@@ -9,7 +9,7 @@ import { createCurrentDeploymentAgentAPIProxyClient } from '@/lib/agentapi-proxy
 import type { AddonCatalogEntry, AddonResponseMessage } from '@/types/addon'
 import NavigationTabs from '../../components/NavigationTabs'
 import TopBar from '../../components/TopBar'
-import { getAddonAppearance } from '@/design-system'
+import { ResourceSidebar, getAddonAppearance } from '@/design-system'
 
 type GeneratedSecret = { type: 'webhook'; id: string; name: string; secret: string }
 
@@ -78,10 +78,7 @@ export default function AddonShellPage() {
         </TopBar>
       </div>
       <div className="flex min-h-0 min-w-0 flex-1">
-        <aside className="hidden w-64 shrink-0 overflow-y-auto border-r border-slate-200 bg-white p-4 md:block dark:border-slate-800 dark:bg-slate-900">
-          <NavigationTabs />
-          <p className="mt-4 px-1 text-xs leading-5 text-slate-500 dark:text-slate-400">Addon は ccplant から分離された画面で実行されます。</p>
-        </aside>
+        <ResourceSidebar open={false} onClose={() => {}} navigation={<NavigationTabs />} title="Addon" className="!h-full"><p className="text-sm leading-6 text-[var(--cc-color-text-muted)]">Addon は ccplant から分離された画面で実行されます。</p></ResourceSidebar>
         <section className="relative min-h-0 min-w-0 flex-1 bg-white dark:bg-slate-950" aria-label="Addon content">
           {loading ? (
             <div className="absolute inset-0 grid place-items-center"><LoaderCircle className="h-7 w-7 animate-spin text-teal-800 dark:text-teal-300" aria-label="読み込み中" /></div>

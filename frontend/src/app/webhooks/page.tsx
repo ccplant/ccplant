@@ -7,6 +7,8 @@ import WebhookListView from '../components/WebhookListView'
 import WebhookFormModal from '../components/WebhookFormModal'
 import TopBar from '../components/TopBar'
 import NavigationTabs from '../components/NavigationTabs'
+import { Plus } from 'lucide-react'
+import { ResourcePageActions, ResourcePageLayout, ResourcePageMain, actionClass } from '@/design-system'
 
 const WEBHOOKS_STATUS_FILTER_KEY = 'webhooks_status_filter'
 const WEBHOOKS_TYPE_FILTER_KEY = 'webhooks_type_filter'
@@ -89,31 +91,18 @@ export default function WebhooksPage() {
         </div>
       </TopBar>
 
-      <div className="flex">
-        {/* Filter Sidebar */}
-        <WebhookFilterSidebar
+      <ResourcePageLayout sidebar={<WebhookFilterSidebar
           statusFilter={statusFilter}
           onStatusFilterChange={setStatusFilter}
           typeFilter={typeFilter}
           onTypeFilterChange={setTypeFilter}
           isVisible={sidebarVisible}
           onToggleVisibility={() => setSidebarVisible(!sidebarVisible)}
-        />
-
-        {/* Main Content */}
-        <div className="flex-1 px-4 md:px-6 lg:px-8 pt-6 md:pt-8 pb-6 md:pb-8">
-          {/* New Webhook Button (Desktop) */}
-          <div className="mb-6 flex justify-end hidden md:flex">
-            <button
-              onClick={handleNewWebhook}
-              className="inline-flex items-center px-6 py-3 bg-blue-600 hover:bg-blue-700 text-white font-medium rounded-lg transition-colors focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2"
-            >
-              <svg className="w-5 h-5 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 6v6m0 0v6m0-6h6m-6 0H6" />
-              </svg>
-              新しいWebhook
-            </button>
-          </div>
+        />}>
+        <ResourcePageMain>
+          <ResourcePageActions>
+            <button type="button" onClick={handleNewWebhook} className={actionClass('primary')}><Plus className="h-4 w-4" />新しいWebhook</button>
+          </ResourcePageActions>
 
           {/* Active Filter Display */}
           {(statusFilter || typeFilter) && (
@@ -167,19 +156,8 @@ export default function WebhooksPage() {
             onWebhooksUpdate={handleWebhooksUpdate}
             key={refreshKey}
           />
-        </div>
-      </div>
-
-      {/* Floating New Webhook Button (Mobile) */}
-      <button
-        onClick={handleNewWebhook}
-        className="md:hidden fixed bottom-6 right-6 w-14 h-14 bg-blue-600 hover:bg-blue-700 text-white rounded-full shadow-lg flex items-center justify-center z-50 transition-colors"
-        aria-label="新しいWebhook"
-      >
-        <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 6v6m0 0v6m0-6h6m-6 0H6" />
-        </svg>
-      </button>
+        </ResourcePageMain>
+      </ResourcePageLayout>
 
       {/* Webhook Form Modal */}
       <WebhookFormModal
