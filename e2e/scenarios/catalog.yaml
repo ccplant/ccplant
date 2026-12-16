@@ -1009,6 +1009,14 @@ scenarios:
     tag: "@smoke-home"
     timeout: 1m
     capabilities: [chromium]
+  - id: frontend.integration.service-worker-routing
+    category: integration
+    description: Service WorkerがAPI・SSE・認証画面を仲介せず、旧runtime cacheを削除して静的資産とoffline fallbackだけを処理する
+    kind: playwright
+    file: service-worker-routing.spec.ts
+    tag: "@service-worker-routing"
+    timeout: 2m
+    capabilities: [chromium]
   - id: frontend.settings.secret-values-edit
     category: settings
     description: 保存済みSecret値を表示せず、画面から値の上書き、keyの追加・削除を差分更新できる

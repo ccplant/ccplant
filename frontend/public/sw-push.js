@@ -1,4 +1,19 @@
-// プッシュ通知機能のみのService Worker
+// Push handlers imported by the generated PWA service worker.
+const LEGACY_RUNTIME_CACHES = [
+  'apis',
+  'others',
+  'cross-origin',
+  'start-url',
+  'next-data',
+  'static-data-assets',
+];
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil(
+    Promise.all(LEGACY_RUNTIME_CACHES.map((cacheName) => caches.delete(cacheName)))
+  );
+});
+
 self.addEventListener('push', (event) => {
   console.log('Push event received:', event);
   

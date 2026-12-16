@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "node ./node_modules/next/dist/bin/next dev --webpack",
     "build": "BROWSERSLIST_IGNORE_OLD_DATA=1 NEXT_TELEMETRY_DISABLED=1 node ./node_modules/next/dist/bin/next build --webpack",
+    "verify:sw": "node scripts/verify-service-worker.mjs",
     "preview:cloudflare": "opennextjs-cloudflare build && opennextjs-cloudflare preview",
     "deploy:cloudflare": "opennextjs-cloudflare build && opennextjs-cloudflare deploy",
     "size:cloudflare": "opennextjs-cloudflare build && wrangler deploy --dry-run",
