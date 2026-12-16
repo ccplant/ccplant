@@ -290,6 +290,7 @@
   .cc-resource-row__actions > * { flex: 0 0 auto; }
   .cc-action { min-height: 2.75rem; }
   .cc-resource-main { padding: 1rem; }
+  .cc-resource-main--compact-top { padding-block-start: 0.5rem; }
   .cc-resource-page-actions { align-items: stretch; }
   .cc-resource-page-actions > .cc-action { flex: 1 1 0; }
 }

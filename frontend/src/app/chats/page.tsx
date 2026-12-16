@@ -89,7 +89,7 @@ function ChatsPageInner() {
           isVisible={sidebarVisible}
           onToggleVisibility={() => setSidebarVisible(!sidebarVisible)}
         />}>
-        <ResourcePageMain>
+        <ResourcePageMain className="cc-resource-main--compact-top">
           <ResourcePageActions>
             <Link href="/sessions/new" className={actionClass('primary')}><Plus className="h-4 w-4" />新しいセッション</Link>
           </ResourcePageActions>

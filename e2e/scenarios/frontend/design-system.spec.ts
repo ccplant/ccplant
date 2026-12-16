@@ -152,6 +152,8 @@ test('workspace and storage screens use the shared resource language @design-sys
     const actionBar = page.locator('.cc-resource-page-actions')
     const createAction = actionBar.getByText(resource.create, { exact: true })
     await expect(createAction).toBeVisible()
+    const mainTopPadding = await page.locator('.cc-resource-main').evaluate(main => getComputedStyle(main).paddingTop)
+    expect(mainTopPadding).toBe(resource.path === '/chats' ? '8px' : '16px')
     const placement = await actionBar.evaluate((bar) => {
       const action = bar.querySelector<HTMLElement>('.cc-action--primary')!
       const barBox = bar.getBoundingClientRect()
