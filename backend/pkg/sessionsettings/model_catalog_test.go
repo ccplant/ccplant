@@ -300,3 +300,22 @@ func TestCompileSettingsRegistersCatalogWithConnection(t *testing.T) {
 	models := readGeneratedCatalog(t, outputDir)
 	require.Contains(t, catalogSlugs(models), "glm-5.3")
 }
+
+func TestCompileSettingsRegistersCatalogForConfigModel(t *testing.T) {
+	outputDir := t.TempDir()
+	settings := &SessionSettings{
+		Session: SessionMeta{ID: "session", UserID: "user", Scope: "user", AgentType: "codex-acp"},
+		Env: map[string]string{
+			"CODEX_PATH": installStubCodex(t, stubBundledCatalog),
+		},
+		Codex: CodexConfig{ConfigTOML: "model = 'gpt-5.6-sol'\n"},
+	}
+	require.NoError(t, CompileSettings(settings, CompileOptions{OutputDir: outputDir, StartupPath: filepath.Join(outputDir, "startup.sh")}))
+
+	require.FileExists(t, filepath.Join(outputDir, ".codex", CodexModelCatalogFile))
+	encoded, err := os.ReadFile(filepath.Join(outputDir, ".codex", "config.toml"))
+	require.NoError(t, err)
+	require.Contains(t, string(encoded), "model_catalog_json")
+	model := findCatalogEntry(t, readGeneratedCatalog(t, outputDir), "gpt-5.6-sol")
+	require.Equal(t, "list", model["visibility"])
+}

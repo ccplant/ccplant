@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/pelletier/go-toml/v2"
 )
 
 const (
@@ -131,12 +133,31 @@ func codexModelCatalogEnv(settings *SessionSettings) map[string]string {
 			env[key] = value
 		}
 	}
+	// An explicit per-session model is merged into config.toml for account-backed
+	// Codex sessions instead of being exported as CODEX_MODEL. Read that value
+	// before consulting the resolved connection so the startup catalog sees the
+	// same model that codex-acp will start with.
+	if model := codexModelFromConfigTOML(settings.Codex.ConfigTOML); model != "" {
+		env["CODEX_MODEL"] = model
+	}
 	if settings.CodexConnection != nil {
 		if model := strings.TrimSpace(settings.CodexConnection.Model); model != "" {
 			env["CODEX_MODEL"] = model
 		}
 	}
 	return env
+}
+
+func codexModelFromConfigTOML(content string) string {
+	if strings.TrimSpace(content) == "" {
+		return ""
+	}
+	config := map[string]any{}
+	if err := toml.Unmarshal([]byte(content), &config); err != nil {
+		return ""
+	}
+	model, _ := config["model"].(string)
+	return strings.TrimSpace(model)
 }
 
 // codexModelOptionIDs parses CODEX_MODEL_OPTIONS. A JSON array is the canonical
