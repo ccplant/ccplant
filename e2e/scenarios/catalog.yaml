@@ -995,6 +995,17 @@ scenarios:
     parameters:
       live_session: true
       pool: ""
+  - id: api.integration.remote-mcp-service-token
+    category: integration
+    description: remote MCP が未認証リクエストを拒否し、Service Token 付き initialize と tools/list を受け付ける
+    kind: go-test
+    package: ./scenarios/api
+    test: TestRemoteMCPServiceTokenAccess
+    timeout: 1m
+    parameters:
+      remote_mcp_url: ""
+      remote_mcp_expect_tool: k8s_kubectl_get
+      remote_mcp_dial_address: ""
   - id: api.smoke.health
     category: smoke
     description: APIが正常に応答する
