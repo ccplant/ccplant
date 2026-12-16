@@ -8,6 +8,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/pkg/config"
+	"github.com/takutakahashi/agentapi-proxy/pkg/logger"
 	"github.com/takutakahashi/agentapi-proxy/pkg/modelprovider"
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
 	"k8s.io/client-go/kubernetes/fake"
@@ -363,8 +365,12 @@ func TestTeamProfileUsesOwningTeamSettingsInPersonalSession(t *testing.T) {
 
 func TestTeamProfileAuthModeIsIgnoredWithPersonalCredentials(t *testing.T) {
 	personal := entities.NewSettings("user")
+	personal.SetAuthMode(entities.AuthModeOAuth)
+	personal.SetClaudeCodeOAuthToken("personal-oauth-token")
+	personal.SetCodexConnection(&modelprovider.Connection{Mode: "auth_json", Model: "personal-codex-model"})
 	personal.SetClaudeConnection(&modelprovider.Connection{Mode: "oauth", Model: "personal-model"})
 	team := entities.NewSettings("org/team")
+	team.SetAuthMode(entities.AuthModeAnthropicCompatible)
 	team.SetClaudeConnection(&modelprovider.Connection{Mode: "anthropic_compatible", BaseURL: "https://team.example/anthropic", Model: "team-model", Authentication: "api_key", APIKey: "team-key"})
 	profile := entities.NewSessionProfile("profile", "Team Profile", "owner")
 	profile.SetScope(entities.ScopeTeam)
@@ -373,11 +379,12 @@ func TestTeamProfileAuthModeIsIgnoredWithPersonalCredentials(t *testing.T) {
 	profileConfig.SetClaudeConnection(&modelprovider.Connection{Mode: "anthropic_compatible", BaseURL: "https://profile.example/anthropic", Model: "profile-model", Authentication: "api_key", APIKey: "profile-key"})
 	profileConfig.SetParams(&entities.SessionParams{ClaudeAuthMode: "anthropic_compatible"})
 	profile.SetConfig(profileConfig)
-	manager := &KubernetesSessionManager{
-		client:             fake.NewSimpleClientset(),
-		settingsRepo:       &fakeSettingsRepository{settings: map[string]*entities.Settings{"user": personal, "org/team": team}},
-		sessionProfileRepo: profileConnectionRepository{profile: profile},
-	}
+	manager, err := NewKubernetesSessionManagerWithClient(&config.Config{KubernetesSession: config.KubernetesSessionConfig{
+		Namespace: "test", Image: "test-image", BasePort: 9000, PVCEnabled: boolPtrForTest(false),
+	}}, false, logger.NewLogger(), fake.NewSimpleClientset())
+	require.NoError(t, err)
+	manager.SetSettingsRepository(&fakeSettingsRepository{settings: map[string]*entities.Settings{"user": personal, "org/team": team}})
+	manager.SetSessionProfileRepository(profileConnectionRepository{profile: profile})
 
 	personalRequest := &entities.RunServerRequest{
 		UserID: "user", Scope: entities.ScopeUser, Teams: []string{"org/team"}, AgentType: "claude-acp",
@@ -385,23 +392,49 @@ func TestTeamProfileAuthModeIsIgnoredWithPersonalCredentials(t *testing.T) {
 		ProfileClaudeAuthMode: true,
 	}
 	require.NoError(t, manager.prepareModelConnections(context.Background(), personalRequest))
+	require.Empty(t, personalRequest.ClaudeAuthMode)
 	require.Equal(t, "oauth", personalRequest.ClaudeConnection.Mode)
 	require.Equal(t, "personal-model", personalRequest.ClaudeConnection.Model)
+	resolved := manager.resolveSettings(context.Background(), nil, personalRequest)
+	require.Equal(t, "personal-oauth-token", resolved.EnvVars["CLAUDE_CODE_OAUTH_TOKEN"])
+	require.NotContains(t, resolved.EnvVars, "ANTHROPIC_BASE_URL")
+	require.NotContains(t, resolved.EnvVars, "ANTHROPIC_API_KEY")
+
+	codexRequest := &entities.RunServerRequest{
+		UserID: "user", Scope: entities.ScopeUser, Teams: []string{"org/team"}, AgentType: "codex-acp",
+		ResolvedSessionProfileID: "profile", CredentialSource: "session_user", CodexAuthMode: "openai_compatible",
+		ProfileCodexAuthMode: true,
+	}
+	require.NoError(t, manager.prepareModelConnections(context.Background(), codexRequest))
+	require.Empty(t, codexRequest.CodexAuthMode)
+	require.Equal(t, "auth_json", codexRequest.CodexConnection.Mode)
 
 	teamRequest := &entities.RunServerRequest{
 		UserID: "user", Scope: entities.ScopeTeam, TeamID: "org/team", Teams: []string{"org/team"}, AgentType: "claude-acp",
 		ResolvedSessionProfileID: "profile", CredentialSource: "team", ClaudeAuthMode: "anthropic_compatible",
+		ProfileClaudeAuthMode: true,
 	}
 	require.NoError(t, manager.prepareModelConnections(context.Background(), teamRequest))
+	require.Equal(t, "anthropic_compatible", teamRequest.ClaudeAuthMode)
 	require.Equal(t, "anthropic_compatible", teamRequest.ClaudeConnection.Mode)
 	require.Equal(t, "https://profile.example/anthropic", teamRequest.ClaudeConnection.BaseURL)
+
+	teamCredentialRequest := &entities.RunServerRequest{
+		UserID: "user", Scope: entities.ScopeUser, Teams: []string{"org/team"}, AgentType: "claude-acp",
+		ResolvedSessionProfileID: "profile", CredentialSource: "team", ClaudeAuthMode: "anthropic_compatible",
+		ProfileClaudeAuthMode: true,
+	}
+	require.NoError(t, manager.prepareModelConnections(context.Background(), teamCredentialRequest))
+	require.Equal(t, "anthropic_compatible", teamCredentialRequest.ClaudeAuthMode)
+	require.Equal(t, "https://profile.example/anthropic", teamCredentialRequest.ClaudeConnection.BaseURL)
 
 	explicitRequest := &entities.RunServerRequest{
 		UserID: "user", Scope: entities.ScopeUser, Teams: []string{"org/team"}, AgentType: "claude-acp",
 		ResolvedSessionProfileID: "profile", CredentialSource: "session_user", ClaudeAuthMode: "anthropic_compatible",
 	}
-	err := manager.prepareModelConnections(context.Background(), explicitRequest)
+	err = manager.prepareModelConnections(context.Background(), explicitRequest)
 	require.EqualError(t, err, "anthropic_compatible connection must be configured in authentication settings (base_url is empty)")
+	require.Equal(t, "anthropic_compatible", explicitRequest.ClaudeAuthMode)
 }
 
 func TestCodexModelOptionsEnv(t *testing.T) {

@@ -238,6 +238,7 @@ API キーの実値をリポジトリの `.claude/settings.json`、引数、プ�
 
 認証方法は起動するセッションにのみ適用し、保存済み認証設定を変更しない。
 接続先と API キーは既存の `credential_source` で選択された所有者の認証設定から読み込む。
+チーム profile を個人 scope で `credential_source=session_user` として使う場合は、profile 由来の Codex / Claude auth mode と専用接続を無視し、session user の認証方法・資格情報・接続に置き換える。起動要求で明示した auth mode、team scope、`session_user` 以外の認証元にはこの置換を適用しない。
 互換 API に必要な接続設定がない場合は起動エラーとし、別の認証方法へフォールバックしない。
 OAuth / auth.json / Bedrock の資格情報の配布・取得は既存の仕組みを使用する。
 認証方法の指定だけではプロファイルへ秘密値を保存しない。専用接続も指定する場合は次節の方式で暗号化保存する。接続のデフォルトモデルとプロファイル・リクエストのモデル上書き順は維持する。
