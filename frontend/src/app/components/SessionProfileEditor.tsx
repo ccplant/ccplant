@@ -4,6 +4,8 @@ import { ArrowLeft, PanelLeft, X, Settings, KeyRound, Bot, Server, Terminal, Tag
 import { Alert, StatusPill, actionClass } from '@/design-system'
 import { SideNav } from '@/components/settings/ui/SideNav'
 import { SettingsPageHeader } from '@/components/settings/ui/SettingsPageHeader'
+import { settingsHref } from '@/app/settings/navConfig'
+import Link from 'next/link'
 import { usePathname, useSearchParams } from 'next/navigation'
 
 import { useState, useEffect, useRef } from 'react'
@@ -169,6 +171,15 @@ export default function SessionProfileEditor({
   const isEditing = !!editingProfile
   const scope = editingProfile?.scope ?? createScope?.scope
   const teamId = editingProfile?.team_id ?? createScope?.team_id
+  const selectedSandboxPolicy = sandboxPolicies.find(policy => policy.id === sandboxPolicyId)
+  const profileScope = scope ? { scope, team_id: teamId } : getScopeParams()
+  const sandboxScope = selectedSandboxPolicy ?? profileScope
+  const sandboxSettingsPath = sandboxScope.scope === 'team' && sandboxScope.team_id
+    ? settingsHref('team', 'sandbox-policies', sandboxScope.team_id)
+    : settingsHref('personal', 'sandbox-policies')
+  const sandboxSettingsHref = selectedSandboxPolicy
+    ? sandboxSettingsPath + '?' + new URLSearchParams({ edit: selectedSandboxPolicy.id })
+    : sandboxSettingsPath
 
   useEffect(() => {
     const fetchConfigOptions = async () => {
@@ -1393,6 +1404,15 @@ export default function SessionProfileEditor({
                         </option>
                       ))}
                     </select>
+                    <Link
+                      href={sandboxSettingsHref}
+                      target="_blank"
+                      rel="noopener"
+                      className="mt-2 inline-block text-sm text-blue-600 underline dark:text-blue-400"
+                    >
+                      {selectedSandboxPolicy ? '選択中のポリシーを編集' : 'Sandbox 設定を開く'}
+                      <span className="sr-only">（新しいタブ）</span>
+                    </Link>
                     {sandboxPolicies.length === 0 && (
                       <p className="mt-1 text-xs text-gray-400 dark:text-gray-500">
                         適用できる sandbox policy がありません。count mode で起動します。

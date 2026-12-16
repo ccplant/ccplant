@@ -1,11 +1,12 @@
 'use client'
 
 import { SettingsPageHeader } from '@/components/settings'
-import { useState, useCallback, useEffect } from 'react'
+import { Suspense, useState, useCallback, useEffect } from 'react'
+import { useSearchParams } from 'next/navigation'
 import { SandboxPolicy, CreateSandboxPolicyRequest, UpdateSandboxPolicyRequest } from '@/types/sandbox_policy'
 import { createAgentAPIProxyClientFromStorage, AgentAPIProxyError } from '@/lib/agentapi-proxy-client'
 import CopyableResourceId from '@/app/components/CopyableResourceId'
-import { actionClass } from '@/design-system'
+import { Alert, actionClass } from '@/design-system'
 import { useSettingsScope } from '../../SettingsScopeContext'
 import { Plus } from 'lucide-react'
 
@@ -649,10 +650,19 @@ function PolicyCard({
 
 // ---- Main Page ----
 export default function SandboxPoliciesPage() {
+  return (
+    <Suspense fallback={<p role="status">読み込み中...</p>}>
+      <SandboxPoliciesSettings />
+    </Suspense>
+  )
+}
+
+function SandboxPoliciesSettings() {
+  const editingId = useSearchParams().get('edit')
   const [policies, setPolicies] = useState<SandboxPolicy[]>([])
   const [loading, setLoading] = useState(true)
-  const [isFormOpen, setIsFormOpen] = useState(false)
-  const [editing, setEditing] = useState<SandboxPolicy | null>(null)
+  const [creating, setCreating] = useState(false)
+  const editing = policies.find(policy => policy.id === editingId)
   const [importTarget, setImportTarget] = useState<SandboxPolicy | null>(null)
   const { scopeKind, scopeId } = useSettingsScope()
 
@@ -673,6 +683,21 @@ export default function SandboxPoliciesPage() {
 
   useEffect(() => { load() }, [load])
 
+  const setEditingId = (id: string | null) => {
+    const url = new URL(window.location.href)
+    if (id) {
+      url.searchParams.set('edit', id)
+    } else {
+      url.searchParams.delete('edit')
+    }
+    window.history.replaceState(null, '', url)
+  }
+
+  const closeForm = () => {
+    setCreating(false)
+    if (editingId) setEditingId(null)
+  }
+
   const handleDelete = async (policy: SandboxPolicy) => {
     if (!confirm(`「${policy.name}」を削除しますか？`)) return
     try {
@@ -692,10 +717,11 @@ export default function SandboxPoliciesPage() {
           policy={importTarget}
           onImported={load}
         />
-      ) : isFormOpen ? (
+      ) : creating || editing ? (
         <SandboxPolicySettingsPanel
-          onClose={() => { setIsFormOpen(false); setEditing(null) }}
-          onSuccess={() => { setIsFormOpen(false); setEditing(null); load() }}
+          key={editing?.id ?? 'new'}
+          onClose={closeForm}
+          onSuccess={() => { closeForm(); load() }}
           editing={editing}
         />
       ) : (
@@ -703,8 +729,12 @@ export default function SandboxPoliciesPage() {
           <SettingsPageHeader
             title="Sandbox"
             description="セッションのネットワークアクセスルールを定義し、プロファイルから再利用します。"
-            action={<button type="button" onClick={() => { setEditing(null); setIsFormOpen(true) }} className={actionClass('primary')}><Plus className="h-4 w-4" />新しいポリシー</button>}
+            action={<button type="button" onClick={() => setCreating(true)} className={actionClass('primary')}><Plus className="h-4 w-4" />新しいポリシー</button>}
           />
+
+          {editingId && !loading && (
+            <Alert tone="warning" className="mb-4">指定したポリシーを読み込めませんでした。</Alert>
+          )}
 
           {loading ? (
             <div className="text-center py-12 text-gray-400">読み込み中...</div>
@@ -717,7 +747,7 @@ export default function SandboxPoliciesPage() {
               </div>
               <p className="text-gray-500 dark:text-gray-400 mb-4">ポリシーがまだありません</p>
               <button
-                onClick={() => { setEditing(null); setIsFormOpen(true) }}
+                onClick={() => setCreating(true)}
                 className="inline-flex items-center px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium rounded-lg transition-colors"
               >
                 最初のポリシーを作成
@@ -729,7 +759,7 @@ export default function SandboxPoliciesPage() {
                 <PolicyCard
                   key={policy.id}
                   policy={policy}
-                  onEdit={() => { setEditing(policy); setIsFormOpen(true) }}
+                  onEdit={() => setEditingId(policy.id)}
                   onDelete={() => handleDelete(policy)}
                   onImportDomains={() => setImportTarget(policy)}
                 />
