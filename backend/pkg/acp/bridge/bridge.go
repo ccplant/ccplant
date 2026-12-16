@@ -103,7 +103,7 @@ type Bridge struct {
 	statusMu      sync.RWMutex
 	currentStatus string
 	promptRunning bool
-	asyncTasks    map[string]struct{}
+	asyncTasks    map[string]string // async task ID -> owning tool call ID
 	statusSubsMu  sync.Mutex
 	statusSubs    []*statusSubscriber
 	lifecycle     *lifecycleGuard
@@ -203,7 +203,7 @@ func New(client *acp.Client, sessionId string, verbose bool, outputFile string, 
 		outputFile:         outputFile,
 		pendingReplies:     make(map[int64]chan json.RawMessage),
 		currentStatus:      "stable",
-		asyncTasks:         make(map[string]struct{}),
+		asyncTasks:         make(map[string]string),
 		lastUserMessageIdx: -1,
 		lifecycle:          newLifecycleGuard(),
 	}
@@ -458,13 +458,15 @@ func (b *Bridge) observeAsyncTask(update acp.SessionUpdate) {
 	defer b.statusMu.Unlock()
 	switch update.Kind {
 	case acp.SessionUpdateKindAsyncTaskSpawned:
-		b.asyncTasks[update.AsyncTaskId] = struct{}{}
+		b.asyncTasks[update.AsyncTaskId] = update.ToolCallId
 	case acp.SessionUpdateKindAsyncTaskStateUpdate:
 		switch update.AsyncState {
 		case "completed", "failed", "stopped", "cancelled":
 			delete(b.asyncTasks, update.AsyncTaskId)
 		case "running", "paused":
-			b.asyncTasks[update.AsyncTaskId] = struct{}{}
+			if _, exists := b.asyncTasks[update.AsyncTaskId]; !exists {
+				b.asyncTasks[update.AsyncTaskId] = update.ToolCallId
+			}
 		}
 	}
 	status := "stable"
@@ -474,6 +476,47 @@ func (b *Bridge) observeAsyncTask(update acp.SessionUpdate) {
 	prev := b.currentStatus
 	b.currentStatus = status
 	b.notifyStatusChange(prev, status)
+}
+
+// cancelOutstandingLifecycle closes bridge-side async task and tool records that
+// an ACP adapter may leave open after acknowledging session/cancel. Codex may
+// expose a terminal as an async task or only as a running tool call, depending
+// on the adapter version. Neither lifecycle may outlive the execution fence.
+func (b *Bridge) cancelOutstandingLifecycle() {
+	b.statusMu.Lock()
+	tasks := b.asyncTasks
+	b.asyncTasks = make(map[string]string)
+	status := "stable"
+	if b.promptRunning {
+		status = "running"
+	}
+	prev := b.currentStatus
+	b.currentStatus = status
+	b.notifyStatusChange(prev, status)
+	b.statusMu.Unlock()
+
+	for taskID := range tasks {
+		b.broadcast(jsonRPCMsg{
+			JSONRPC: "2.0",
+			Method:  "session/update",
+			Params: sessionUpdateParams{
+				SessionId: b.sessionId,
+				Update: acp.SessionUpdate{
+					Kind:        acp.SessionUpdateKindAsyncTaskStateUpdate,
+					AsyncTaskId: taskID,
+					AsyncState:  "cancelled",
+				},
+				Time: time.Now(),
+			},
+		})
+	}
+	for _, toolCallID := range b.lifecycle.runningToolCallIDs() {
+		b.emitUpdate(acp.SessionUpdate{
+			Kind:       acp.SessionUpdateKindToolCallUpdate,
+			ToolCallId: toolCallID,
+			Status:     acp.ToolCallStatusCancelled,
+		})
+	}
 }
 
 // notifyStatusChange is called with statusMu held so concurrent transitions
@@ -825,6 +868,7 @@ func (b *Bridge) Cancel(ctx context.Context) error {
 		agentErr = b.acp.Cancel(ctx)
 	}
 	if strings.TrimSpace(os.Getenv("CCPLANT_EXECUTOR_REQUIRED")) != "1" {
+		b.cancelOutstandingLifecycle()
 		return agentErr
 	}
 	socket := strings.TrimSpace(os.Getenv("CCPLANT_EXECUTOR_SOCKET"))
@@ -834,7 +878,14 @@ func (b *Bridge) Cancel(ctx context.Context) error {
 	// Codex normally tears down the shell client after turn/interrupt. Explicitly
 	// cancel executor-owned bash groups as well so a blocked or TERM-ignoring tool
 	// cannot outlive session/cancel while the adapter is still unwinding the turn.
-	executorErr := executorproxy.CancelAll(ctx, socket)
+	// The execution-plane fence must outlive the inbound HTTP request. A client
+	// may close the notification request as soon as ACP acknowledges cancellation,
+	// which otherwise prevents dialing the executor and leaves background tools
+	// alive.
+	executorCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	executorErr := executorproxy.CancelAll(executorCtx, socket)
+	b.cancelOutstandingLifecycle()
 	return errors.Join(agentErr, executorErr)
 }
 

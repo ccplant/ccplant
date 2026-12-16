@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/labstack/echo/v4"
 	"github.com/takutakahashi/agentapi-proxy/pkg/acp"
+	"github.com/takutakahashi/agentapi-proxy/pkg/executorproxy"
 )
 
 func TestSubscribeStatusStartsWithCurrentStatusAndDoesNotMissNextTransition(t *testing.T) {
@@ -79,6 +81,131 @@ func TestAsyncTaskTerminalDoesNotEndRunningPrompt(t *testing.T) {
 
 	if got := b.Status(); got != "running" {
 		t.Fatalf("status while prompt is still running = %q, want running", got)
+	}
+}
+
+func TestCancelClosesOutstandingAsyncTaskAndToolLifecycle(t *testing.T) {
+	t.Setenv("CCPLANT_EXECUTOR_REQUIRED", "0")
+	b := New(nil, "session", false, "", false)
+	b.emitUpdate(acp.SessionUpdate{
+		Kind:       acp.SessionUpdateKindToolCall,
+		ToolCallId: "exec-1",
+		Status:     acp.ToolCallStatusRunning,
+	})
+	b.emitUpdate(acp.SessionUpdate{
+		Kind:        acp.SessionUpdateKindAsyncTaskSpawned,
+		AsyncTaskId: "exec-1",
+		ToolCallId:  "exec-1",
+	})
+	if got := b.Status(); got != "running" {
+		t.Fatalf("status before cancel = %q, want running", got)
+	}
+
+	if err := b.Cancel(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := b.Status(); got != "stable" {
+		t.Fatalf("status after cancel = %q, want stable", got)
+	}
+
+	b.histMu.RLock()
+	history := append([]json.RawMessage(nil), b.history...)
+	b.histMu.RUnlock()
+	var asyncCancelled, toolCancelled bool
+	for _, raw := range history {
+		var envelope struct {
+			Params sessionUpdateParams `json:"params"`
+		}
+		if err := json.Unmarshal(raw, &envelope); err != nil {
+			t.Fatal(err)
+		}
+		update := envelope.Params.Update
+		if update.Kind == acp.SessionUpdateKindAsyncTaskStateUpdate && update.AsyncTaskId == "exec-1" && update.AsyncState == "cancelled" {
+			asyncCancelled = true
+		}
+		if update.Kind == acp.SessionUpdateKindToolCallUpdate && update.ToolCallId == "exec-1" && update.Status == acp.ToolCallStatusCancelled {
+			toolCancelled = true
+		}
+	}
+	if !asyncCancelled || !toolCancelled {
+		t.Fatalf("cancel lifecycle updates: async=%t tool=%t", asyncCancelled, toolCancelled)
+	}
+}
+
+func TestCancelClosesRunningToolWithoutAsyncTask(t *testing.T) {
+	t.Setenv("CCPLANT_EXECUTOR_REQUIRED", "0")
+	b := New(nil, "session", false, "", false)
+	b.emitUpdate(acp.SessionUpdate{
+		Kind:       acp.SessionUpdateKindToolCall,
+		ToolCallId: "terminal-1",
+		Status:     acp.ToolCallStatusRunning,
+	})
+
+	if err := b.Cancel(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	b.histMu.RLock()
+	history := append([]json.RawMessage(nil), b.history...)
+	b.histMu.RUnlock()
+	for _, raw := range history {
+		var envelope struct {
+			Params sessionUpdateParams `json:"params"`
+		}
+		if err := json.Unmarshal(raw, &envelope); err != nil {
+			t.Fatal(err)
+		}
+		update := envelope.Params.Update
+		if update.Kind == acp.SessionUpdateKindToolCallUpdate && update.ToolCallId == "terminal-1" && update.Status == acp.ToolCallStatusCancelled {
+			return
+		}
+	}
+	t.Fatal("cancel did not close the running non-async tool call")
+}
+
+func TestCancelExecutorFenceOutlivesRequestContext(t *testing.T) {
+	dir := t.TempDir()
+	socket := filepath.Join(dir, "executor.sock")
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = listener.Close() }()
+	received := make(chan error, 1)
+	go func() {
+		conn, acceptErr := listener.Accept()
+		if acceptErr != nil {
+			received <- acceptErr
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		var request executorproxy.Request
+		if readErr := executorproxy.ReadJSON(conn, &request); readErr != nil {
+			received <- readErr
+			return
+		}
+		if request.Action != executorproxy.ActionCancelAll {
+			received <- fmt.Errorf("action = %q, want %q", request.Action, executorproxy.ActionCancelAll)
+			return
+		}
+		data, _ := json.Marshal(executorproxy.Exit{})
+		received <- executorproxy.WriteFrame(conn, executorproxy.FrameExit, data)
+	}()
+
+	t.Setenv("CCPLANT_EXECUTOR_REQUIRED", "1")
+	t.Setenv("CCPLANT_EXECUTOR_SOCKET", socket)
+	requestCtx, cancelRequest := context.WithCancel(context.Background())
+	cancelRequest()
+	if err := New(nil, "session", false, "", false).Cancel(requestCtx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-received:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("executor did not receive cancellation after request context ended")
 	}
 }
 

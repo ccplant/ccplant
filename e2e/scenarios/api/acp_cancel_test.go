@@ -59,16 +59,116 @@ func TestACPSessionCancel(t *testing.T) {
 	pids := waitForCancelledBashPIDs(t, namespace, podName, pidFile, logFile, 20*time.Second)
 
 	const promptID = 91001
-	sendACPTextPrompt(t, c, created.SessionID, promptID, "Keep this turn open until it is cancelled. Do not use tools or send a final answer.")
+	sendACPTextPrompt(t, c, created.SessionID, promptID, "Use the terminal tool now to run exactly this command: sleep 300. Do not explain or perform any other action.")
 	waitForACPBridgeStatus(t, c, created.SessionID, "running", time.Minute)
+	asyncTaskID, toolCallID := waitForACPTerminalRunning(t, c, created.SessionID, 90*time.Second)
+	sleepPID := waitForExecutorSleepPID(t, namespace, podName, 20*time.Second)
 
 	cancelBody := map[string]any{
 		"jsonrpc": "2.0", "method": "session/cancel",
 		"params": map[string]any{"sessionId": created.SessionID},
 	}
 	request(t, c, http.MethodPost, "/"+url.PathEscape(created.SessionID)+"/rpc", cancelBody, nil, http.StatusOK)
-	waitForBashPIDsToExit(t, namespace, podName, pids, 20*time.Second)
+	waitForBashPIDsToExit(t, namespace, podName, append(pids, sleepPID), 20*time.Second)
 	waitForACPBridgeStatus(t, c, created.SessionID, "stable", 20*time.Second)
+	waitForACPAsyncTaskCancelled(t, c, created.SessionID, asyncTaskID, toolCallID, 20*time.Second)
+}
+
+type acpLifecycleUpdate struct {
+	Kind        string `json:"sessionUpdate"`
+	AsyncTaskID string `json:"asyncTaskId"`
+	AsyncState  string `json:"state"`
+	ToolCallID  string `json:"toolCallId"`
+	Status      string `json:"status"`
+}
+
+func readACPLifecycleUpdates(t *testing.T, c *apitest.Client, sessionID string) []acpLifecycleUpdate {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var response struct {
+		Messages []struct {
+			Params struct {
+				Update acpLifecycleUpdate `json:"update"`
+			} `json:"params"`
+		} `json:"messages"`
+	}
+	if err := c.Do(ctx, http.MethodGet, "/"+url.PathEscape(sessionID)+"/messages", nil, &response, http.StatusOK); err != nil {
+		return nil
+	}
+	updates := make([]acpLifecycleUpdate, 0, len(response.Messages))
+	for _, message := range response.Messages {
+		if message.Params.Update.Kind != "" {
+			updates = append(updates, message.Params.Update)
+		}
+	}
+	return updates
+}
+
+func waitForACPTerminalRunning(t *testing.T, c *apitest.Client, sessionID string, timeout time.Duration) (string, string) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	var last []acpLifecycleUpdate
+	for time.Now().Before(deadline) {
+		last = readACPLifecycleUpdates(t, c, sessionID)
+		var asyncTaskID string
+		for _, update := range last {
+			if update.Kind == "async_task_spawned" && update.AsyncTaskID != "" {
+				asyncTaskID = update.AsyncTaskID
+			}
+			if update.Kind == "tool_call" && update.ToolCallID != "" && update.Status == "in_progress" {
+				return asyncTaskID, update.ToolCallID
+			}
+		}
+		time.Sleep(time.Second)
+	}
+	t.Fatalf("ACP prompt did not start a terminal tool call; lifecycle updates: %+v", last)
+	return "", ""
+}
+
+func waitForACPAsyncTaskCancelled(t *testing.T, c *apitest.Client, sessionID, asyncTaskID, toolCallID string, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		asyncCancelled, toolCancelled := asyncTaskID == "", false
+		for _, update := range readACPLifecycleUpdates(t, c, sessionID) {
+			if update.Kind == "async_task_state_update" && update.AsyncTaskID == asyncTaskID && update.AsyncState == "cancelled" {
+				asyncCancelled = true
+			}
+			if toolCallID == "" || (update.Kind == "tool_call_update" && update.ToolCallID == toolCallID && update.Status == "cancelled") {
+				toolCancelled = true
+			}
+		}
+		if asyncCancelled && toolCancelled {
+			return
+		}
+		time.Sleep(time.Second)
+	}
+	t.Fatalf("cancel lifecycle did not converge for async task %q and tool call %q", asyncTaskID, toolCallID)
+}
+
+func waitForExecutorSleepPID(t *testing.T, namespace, podName string, timeout time.Duration) int {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	var last string
+	for time.Now().Before(deadline) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		output, err := apitest.KubectlCommand(ctx, namespace, "exec", podName, "-c", "executor", "--",
+			"pgrep", "-f", "^sleep 300$").CombinedOutput()
+		cancel()
+		last = strings.TrimSpace(string(output))
+		if err == nil {
+			for _, field := range strings.Fields(last) {
+				pid, parseErr := strconv.Atoi(field)
+				if parseErr == nil && pid > 1 {
+					return pid
+				}
+			}
+		}
+		time.Sleep(time.Second)
+	}
+	t.Fatalf("Codex terminal did not start sleep 300 in the executor; last pgrep output %q", last)
+	return 0
 }
 
 func startCancellableExecutorBash(t *testing.T, namespace, podName, pidFile, logFile string) {
