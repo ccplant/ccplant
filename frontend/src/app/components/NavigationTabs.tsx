@@ -80,33 +80,6 @@ const resourceTabs: Tab[] = [
       </svg>
     ),
   },
-  {
-    label: 'Sandbox',
-    href: '/sandbox-policies',
-    icon: (
-      <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" />
-      </svg>
-    ),
-  },
-  {
-    label: 'Usage',
-    href: '/usage',
-    icon: (
-      <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 3v12m0 0l-4-4m4 4l4-4M5 21h14" />
-      </svg>
-    ),
-  },
-  {
-    label: 'Integrations',
-    href: '/integrations',
-    icon: (
-      <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13.828 10.172a4 4 0 00-5.656 0l-2.829 2.829a4 4 0 105.657 5.657l1.414-1.414M10.172 13.828a4 4 0 005.656 0l2.829-2.829A4 4 0 1013 5.343L11.586 6.757" />
-      </svg>
-    ),
-  },
 ]
 
 const addonIcon = (

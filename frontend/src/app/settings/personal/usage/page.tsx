@@ -1,13 +1,11 @@
 'use client'
 
+import { SettingsPageHeader } from '@/components/settings'
 import { useEffect, useMemo, useState } from 'react'
 import { Download, Timer, Zap } from 'lucide-react'
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
-import NavigationTabs from '../components/NavigationTabs'
-import TopBar from '../components/TopBar'
-import { useTeamScope } from '../../contexts/TeamScopeContext'
-import { formatCompactNumber, formatDuration } from './format'
-import { ResourcePageLayout, ResourcePageMain, ResourceSidebar } from '@/design-system'
+import { formatCompactNumber, formatDuration } from '@/app/usage/format'
+import { useSettingsScope } from '../../SettingsScopeContext'
 
 type View = 'model' | 'runtime'
 type Range = '7d' | '30d' | '90d'
@@ -32,7 +30,8 @@ function StatusMessage({ children, error = false }: { children: React.ReactNode;
 }
 
 export default function UsagePage() {
-  const { selectedTeam } = useTeamScope()
+  const { scopeKind, scopeId } = useSettingsScope()
+  const selectedTeam = scopeKind === 'team' ? scopeId : undefined
   const [view, setView] = useState<View>('model'); const [range, setRange] = useState<Range>('30d'); const [month, setMonth] = useState(monthValue); const [pool, setPool] = useState('')
   const [usage, setUsage] = useState<UsageSummary | null>(null); const [runtime, setRuntime] = useState<RuntimeDashboard | null>(null); const [loading, setLoading] = useState(true); const [error, setError] = useState('')
   const usageParams = useMemo(() => { const option = ranges.find(item => item.value === range) ?? ranges[1]; const params = new URLSearchParams({ from: new Date(Date.now() - option.days * 86_400_000).toISOString() }); if (selectedTeam) params.set('team_id', selectedTeam); return params }, [range, selectedTeam])
@@ -54,14 +53,8 @@ export default function UsagePage() {
   }, [view, month, runtimeParams, usageParams])
 
   const usageTotal = usage ? totalTokens(usage) : 0
-  return <main className="min-h-dvh bg-gray-50 text-gray-900 dark:bg-gray-950 dark:text-gray-100">
-    <TopBar title="Usage" showSettingsButton>
-      <div className="md:hidden">
-        <NavigationTabs />
-      </div>
-    </TopBar>
-    <ResourcePageLayout sidebar={<ResourceSidebar open={false} onClose={() => {}} navigation={<NavigationTabs />} title="Usage"><p className="text-sm leading-6 text-[var(--cc-color-text-muted)]">モデル利用量とセッション稼働時間を確認します。</p></ResourceSidebar>}>
-    <ResourcePageMain className="mx-auto max-w-6xl">
+  return <section className="text-gray-900 dark:text-gray-100">
+      <SettingsPageHeader title="Usage" description="モデル利用量とセッション稼働時間を確認します。" />
       <div className="flex flex-col gap-4 border-b border-gray-200 pb-5 dark:border-gray-800 md:flex-row md:items-end md:justify-between">
         <div className="inline-flex w-fit rounded-lg bg-gray-200 p-1 dark:bg-gray-800" aria-label="利用統計の種類">
           <ViewButton active={view === 'model'} onClick={() => setView('model')}>Model usage</ViewButton><ViewButton active={view === 'runtime'} onClick={() => setView('runtime')}>Session runtime</ViewButton>
@@ -73,9 +66,7 @@ export default function UsagePage() {
       {!loading && error && <div className="mt-8"><StatusMessage error>{error}</StatusMessage></div>}
       {!loading && !error && view === 'model' && usage && (usage.events === 0 ? <div className="mt-8"><StatusMessage>この期間のモデル利用データはありません。期間を広げて確認してください。</StatusMessage></div> : <div className="mt-8 space-y-8"><section className="border-b border-gray-200 pb-8 dark:border-gray-800"><div className="flex flex-wrap items-baseline gap-x-8 gap-y-3"><Metric label="Total tokens" value={formatCompactNumber(usageTotal)} primary /><Metric label="Responses" value={usage.events.toLocaleString()} /></div><div className="mt-6 flex flex-wrap gap-x-6 gap-y-2 text-sm tabular-nums text-gray-600 dark:text-gray-300"><span>Input {formatCompactNumber(usage.input_tokens)}</span><span>Output {formatCompactNumber(usage.output_tokens)}</span><span>Cached {formatCompactNumber(usage.cached_input_tokens)}</span></div></section><div className="grid gap-8 lg:grid-cols-2"><Breakdown title="Sessions" items={usage.by_session} /><Breakdown title="Models" items={usage.by_model} /></div></div>)}
       {!loading && !error && view === 'runtime' && runtime && (runtime.summary.sessions === 0 && runtime.summary.runtime_seconds === 0 && runtime.summary.running_seconds === 0 ? <div className="mt-8"><StatusMessage>この月のセッション稼働データはありません。</StatusMessage></div> : <RuntimeView runtime={runtime} />)}
-    </ResourcePageMain>
-    </ResourcePageLayout>
-  </main>
+  </section>
 }
 
 function ViewButton({ active, onClick, children }: { active: boolean; onClick: () => void; children: React.ReactNode }) { return <button type="button" onClick={onClick} aria-pressed={active} className={`rounded-md px-4 py-2 text-sm font-medium ${active ? 'bg-white text-gray-950 shadow-sm dark:bg-gray-700 dark:text-white' : 'text-gray-600 dark:text-gray-300'}`}>{children}</button> }

@@ -93,6 +93,8 @@ APIシナリオは、認証済みユーザー・未認証拒否、セッショ�
 
 `frontend.settings.home-channel-link` は個人設定のSlack連携画面を実frontendで開き、member IDの入力欄がなく、空のchallenge開始リクエストから発行された `link CODE` をSlack DMへ送る導線になっていることを検証します。API応答だけをブラウザ内で隔離し、実Slack送信は行いません。
 
+`frontend.settings.resource-navigation` は PC とモバイルの設定から Usage・Sandbox・Integrations を開けること、チーム設定の対象スコープ、旧URLの転送と OAuth 完了通知を検証します。API応答をブラウザ内で固定します。
+
 `frontend.settings.pools-scope-navigation` はteam設定のサイドバーからPool操作画面へ移動し、設定シェル、選択中のteam scope、同一scopeの設定URLが維持されることを検証します。API応答だけをブラウザ内で隔離し、PoolやManagerは作成しません。
 
 `frontend.settings.team-session-profile-pool` はteam Session ProfileのPool設定画面を開き、候補取得リクエストにprofile所有teamの`team_id`が設定され、そのteamで利用可能なPoolが選択肢へ表示されることを検証します。API応答だけをブラウザ内で隔離し、ProfileやPoolは作成しません。

@@ -91,6 +91,14 @@ const nextConfig = {
       },
     ],
   },
+  async redirects() {
+    return [
+      { source: '/usage', destination: '/settings/personal/usage', permanent: false },
+      { source: '/sandbox-policies', destination: '/settings/personal/sandbox-policies', permanent: false },
+      { source: '/settings/sandbox-policies', destination: '/settings/personal/sandbox-policies', permanent: false },
+      { source: '/integrations', destination: '/settings/personal/integrations', permanent: false },
+    ]
+  },
   async headers() {
     return [
       {

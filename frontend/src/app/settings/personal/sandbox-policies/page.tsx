@@ -1,13 +1,12 @@
 'use client'
 
+import { SettingsPageHeader } from '@/components/settings'
 import { useState, useCallback, useEffect } from 'react'
-import { SandboxPolicy, CreateSandboxPolicyRequest, UpdateSandboxPolicyRequest } from '../../types/sandbox_policy'
-import { createAgentAPIProxyClientFromStorage, AgentAPIProxyError } from '../../lib/agentapi-proxy-client'
-import { useTeamScope } from '../../contexts/TeamScopeContext'
-import TopBar from '../components/TopBar'
-import NavigationTabs from '../components/NavigationTabs'
-import CopyableResourceId from '../components/CopyableResourceId'
-import { ResourcePageActions, ResourcePageLayout, ResourcePageMain, ResourceSidebar, actionClass } from '@/design-system'
+import { SandboxPolicy, CreateSandboxPolicyRequest, UpdateSandboxPolicyRequest } from '@/types/sandbox_policy'
+import { createAgentAPIProxyClientFromStorage, AgentAPIProxyError } from '@/lib/agentapi-proxy-client'
+import CopyableResourceId from '@/app/components/CopyableResourceId'
+import { actionClass } from '@/design-system'
+import { useSettingsScope } from '../../SettingsScopeContext'
 import { Plus } from 'lucide-react'
 
 // ---- Session Domain Import Page ----
@@ -330,7 +329,7 @@ interface SandboxPolicySettingsPanelProps {
 }
 
 function SandboxPolicySettingsPanel({ onClose, onSuccess, editing }: SandboxPolicySettingsPanelProps) {
-  const { getScopeParams } = useTeamScope()
+  const { scopeKind, scopeId } = useSettingsScope()
   const [activeTab, setActiveTab] = useState<'basic' | 'domains' | 'evaluation'>('basic')
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
@@ -382,14 +381,13 @@ function SandboxPolicySettingsPanel({ onClose, onSuccess, editing }: SandboxPoli
         }
         await client.updateSandboxPolicy(editing.id, data)
       } else {
-        const scopeParams = getScopeParams()
         const data: CreateSandboxPolicyRequest = {
           name: name.trim(),
           description: description.trim() || undefined,
           ...(mode === 'allowlist' ? { allowed_domains: domainList } : { denied_domains: domainList }),
           count_mode: countMode,
-          scope: (scopeParams as { scope?: 'user' | 'team' }).scope ?? 'user',
-          ...(scopeParams as { team_id?: string }).team_id ? { team_id: (scopeParams as { team_id?: string }).team_id } : {},
+          scope: scopeKind === 'team' ? 'team' : 'user',
+          ...(scopeKind === 'team' ? { team_id: scopeId } : {}),
         }
         await client.createSandboxPolicy(data)
       }
@@ -656,20 +654,22 @@ export default function SandboxPoliciesPage() {
   const [isFormOpen, setIsFormOpen] = useState(false)
   const [editing, setEditing] = useState<SandboxPolicy | null>(null)
   const [importTarget, setImportTarget] = useState<SandboxPolicy | null>(null)
-  const [sidebarVisible, setSidebarVisible] = useState(false)
+  const { scopeKind, scopeId } = useSettingsScope()
 
   const load = useCallback(async () => {
     setLoading(true)
     try {
       const client = createAgentAPIProxyClientFromStorage()
-      const res = await client.getSandboxPolicies()
+      const res = await client.getSandboxPolicies(
+        scopeKind === 'team' ? { scope: 'team', team_id: scopeId } : { scope: 'user' }
+      )
       setPolicies(res.sandbox_policies || [])
     } catch {
       setPolicies([])
     } finally {
       setLoading(false)
     }
-  }, [])
+  }, [scopeKind, scopeId])
 
   useEffect(() => { load() }, [load])
 
@@ -685,73 +685,59 @@ export default function SandboxPoliciesPage() {
   }
 
   return (
-    <main className="min-h-dvh bg-gray-50 dark:bg-gray-900">
-      <TopBar
-        title="Sandbox Policies"
-        showSettingsButton={true}
-        showFilterButton={true}
-        filterButtonText="ナビゲーション"
-        onFilterToggle={() => setSidebarVisible(!sidebarVisible)}
-      >
-        <div className="md:hidden">
-          <NavigationTabs />
-        </div>
-      </TopBar>
+    <section>
+      {importTarget ? (
+        <SessionDomainImportPanel
+          onClose={() => setImportTarget(null)}
+          policy={importTarget}
+          onImported={load}
+        />
+      ) : isFormOpen ? (
+        <SandboxPolicySettingsPanel
+          onClose={() => { setIsFormOpen(false); setEditing(null) }}
+          onSuccess={() => { setIsFormOpen(false); setEditing(null); load() }}
+          editing={editing}
+        />
+      ) : (
+        <>
+          <SettingsPageHeader
+            title="Sandbox"
+            description="セッションのネットワークアクセスルールを定義し、プロファイルから再利用します。"
+            action={<button type="button" onClick={() => { setEditing(null); setIsFormOpen(true) }} className={actionClass('primary')}><Plus className="h-4 w-4" />新しいポリシー</button>}
+          />
 
-      <ResourcePageLayout sidebar={<ResourceSidebar open={sidebarVisible} onClose={() => setSidebarVisible(false)} navigation={<NavigationTabs />} title="Sandbox policies"><p className="text-sm leading-6 text-[var(--cc-color-text-muted)]">セッションのネットワークアクセスルールを定義し、プロファイルから再利用します。</p></ResourceSidebar>}>
-        <ResourcePageMain>
-          {importTarget ? (
-            <SessionDomainImportPanel
-              onClose={() => setImportTarget(null)}
-              policy={importTarget}
-              onImported={load}
-            />
-          ) : isFormOpen ? (
-            <SandboxPolicySettingsPanel
-              onClose={() => { setIsFormOpen(false); setEditing(null) }}
-              onSuccess={() => { setIsFormOpen(false); setEditing(null); load() }}
-              editing={editing}
-            />
+          {loading ? (
+            <div className="text-center py-12 text-gray-400">読み込み中...</div>
+          ) : policies.length === 0 ? (
+            <div className="text-center py-16">
+              <div className="w-12 h-12 rounded-full bg-gray-100 dark:bg-gray-800 flex items-center justify-center mx-auto mb-4">
+                <svg className="w-6 h-6 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" />
+                </svg>
+              </div>
+              <p className="text-gray-500 dark:text-gray-400 mb-4">ポリシーがまだありません</p>
+              <button
+                onClick={() => { setEditing(null); setIsFormOpen(true) }}
+                className="inline-flex items-center px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium rounded-lg transition-colors"
+              >
+                最初のポリシーを作成
+              </button>
+            </div>
           ) : (
-            <>
-            <ResourcePageActions>
-              <button type="button" onClick={() => { setEditing(null); setIsFormOpen(true) }} className={actionClass('primary')}><Plus className="h-4 w-4" />新しいポリシー</button>
-            </ResourcePageActions>
-
-            {loading ? (
-              <div className="text-center py-12 text-gray-400">読み込み中...</div>
-            ) : policies.length === 0 ? (
-              <div className="text-center py-16">
-                <div className="w-12 h-12 rounded-full bg-gray-100 dark:bg-gray-800 flex items-center justify-center mx-auto mb-4">
-                  <svg className="w-6 h-6 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" />
-                  </svg>
-                </div>
-                <p className="text-gray-500 dark:text-gray-400 mb-4">ポリシーがまだありません</p>
-                <button
-                  onClick={() => { setEditing(null); setIsFormOpen(true) }}
-                  className="inline-flex items-center px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium rounded-lg transition-colors"
-                >
-                  最初のポリシーを作成
-                </button>
-              </div>
-            ) : (
-              <div className="grid min-w-0 gap-4 sm:grid-cols-2">
-                {policies.map((policy) => (
-                  <PolicyCard
-                    key={policy.id}
-                    policy={policy}
-                    onEdit={() => { setEditing(policy); setIsFormOpen(true) }}
-                    onDelete={() => handleDelete(policy)}
-                    onImportDomains={() => setImportTarget(policy)}
-                  />
-                ))}
-              </div>
-            )}
-            </>
+            <div className="grid min-w-0 gap-4 sm:grid-cols-2">
+              {policies.map((policy) => (
+                <PolicyCard
+                  key={policy.id}
+                  policy={policy}
+                  onEdit={() => { setEditing(policy); setIsFormOpen(true) }}
+                  onDelete={() => handleDelete(policy)}
+                  onImportDomains={() => setImportTarget(policy)}
+                />
+              ))}
+            </div>
           )}
-        </ResourcePageMain>
-      </ResourcePageLayout>
-    </main>
+        </>
+      )}
+    </section>
   )
 }
