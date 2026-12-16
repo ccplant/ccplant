@@ -98,9 +98,11 @@ func (m *KubernetesSessionManager) prepareModelConnections(ctx context.Context, 
 	if !useProfileConnections {
 		if req.ProfileCodexAuthMode {
 			codexAuthMode = ""
+			req.CodexAuthMode = ""
 		}
 		if req.ProfileClaudeAuthMode {
 			claudeAuthMode = ""
+			req.ClaudeAuthMode = ""
 		}
 	}
 	var codexConnection, claudeConnection *modelprovider.Connection
