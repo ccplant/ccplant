@@ -32,6 +32,7 @@ type ClientCapabilities struct {
 // a context summary as ordinary conversation content.
 type ClientSessionCapabilities struct {
 	Compaction *CompactionCapabilities `json:"compaction,omitempty"`
+	Notices    *NoticeCapabilities     `json:"notices,omitempty"`
 }
 
 // PlanCapabilities is the ACP v1 marker for plan operations.
@@ -40,6 +41,9 @@ type PlanCapabilities struct{}
 // CompactionCapabilities advertises support for the standard ID-addressed
 // compaction lifecycle. The ACP capability currently has no options.
 type CompactionCapabilities struct{}
+
+// NoticeCapabilities advertises support for user-facing notices.
+type NoticeCapabilities struct{}
 
 // ClaudeAsyncTasksMeta advertises the Claude ACP adapter's AIR asyncTasks
 // extension through ACP's standard _meta extension point.
@@ -264,6 +268,10 @@ const (
 	SessionUpdateKindSessionInfoUpdate       SessionUpdateKind = "session_info_update"
 	SessionUpdateKindCurrentModeUpdate       SessionUpdateKind = "current_mode_update"
 	SessionUpdateKindConfigOptionUpdate      SessionUpdateKind = "config_option_update"
+	SessionUpdateKindCompactionUpdate        SessionUpdateKind = "compaction_update"
+	SessionUpdateKindCompactionSummaryChunk  SessionUpdateKind = "compaction_summary_chunk"
+	SessionUpdateKindNotice                  SessionUpdateKind = "notice"
+
 	// Claude ACP AIR extension updates. These are carried over ACP's standard
 	// session/update notification but are not part of the core ACP union.
 	SessionUpdateKindAsyncTaskSpawned     SessionUpdateKind = "async_task_spawned"
@@ -336,11 +344,50 @@ type SessionUpdate struct {
 	AsyncTaskId string `json:"asyncTaskId,omitempty"`
 	AsyncState  string `json:"state,omitempty"`
 
+	// Keep the complete compaction or notice payload so optional fields retain
+	// their patch semantics and newer agents can send additional fields.
+	sessionEvent json.RawMessage
+	CompactionID string `json:"-"`
+
 	Replayed bool `json:"-"`
 	// SourceSessionId is the owner carried by the inbound ACP notification. It
 	// is not forwarded on the wire; the bridge uses it to reject cross-session
 	// updates even while session/new or session/load is still completing.
 	SourceSessionId string `json:"-"`
+}
+
+func (u *SessionUpdate) UnmarshalJSON(data []byte) error {
+	var discriminant struct {
+		Kind         SessionUpdateKind `json:"sessionUpdate"`
+		CompactionID json.RawMessage   `json:"compactionId"`
+	}
+	if err := json.Unmarshal(data, &discriminant); err != nil {
+		return err
+	}
+	switch discriminant.Kind {
+	case SessionUpdateKindCompactionUpdate, SessionUpdateKindCompactionSummaryChunk, SessionUpdateKindNotice:
+		*u = SessionUpdate{Kind: discriminant.Kind, sessionEvent: append(json.RawMessage(nil), data...)}
+		if u.Kind != SessionUpdateKindNotice && len(discriminant.CompactionID) > 0 {
+			_ = json.Unmarshal(discriminant.CompactionID, &u.CompactionID)
+		}
+		return nil
+	default:
+		type wireUpdate SessionUpdate
+		var update wireUpdate
+		if err := json.Unmarshal(data, &update); err != nil {
+			return err
+		}
+		*u = SessionUpdate(update)
+		return nil
+	}
+}
+
+func (u SessionUpdate) MarshalJSON() ([]byte, error) {
+	if u.sessionEvent != nil {
+		return u.sessionEvent, nil
+	}
+	type wireUpdate SessionUpdate
+	return json.Marshal(wireUpdate(u))
 }
 
 // SessionUpdateNotification is the params for the "session/update" notification

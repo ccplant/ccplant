@@ -1,6 +1,7 @@
 'use client';
 
 import { visiblePlanMessages } from '../../lib/acp-plan';
+import { sessionEventMessages } from '../../lib/acp-session-events';
 import { useState, useEffect, useRef, useCallback, useMemo, type ClipboardEvent, type ReactElement, type TouchEvent } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
@@ -2361,7 +2362,7 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
             const renderedMessages: ReactElement[] = [];
             const processedIds = new Set<number>();
 
-            visiblePlanMessages(messages).forEach((message) => {
+            sessionEventMessages(visiblePlanMessages(messages)).forEach((message) => {
               // すでに処理済みのメッセージはスキップ
               if (processedIds.has(message.id)) return;
 

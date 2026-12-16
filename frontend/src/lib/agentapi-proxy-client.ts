@@ -1,4 +1,5 @@
 import { acpPlanToMarkdown, planOperationMessage, type ACPPlanOperation } from './acp-plan';
+import { sessionEventMessage, type ACPSessionEvent } from './acp-session-events';
 import {
   Session,
   ResourceScope,
@@ -313,7 +314,7 @@ export interface ACPPromptContentBlock {
 }
 
 /** Discriminated union for ACP session/update payloads. */
-export interface ACPSessionUpdate extends ACPPlanOperation {
+export interface ACPSessionUpdate extends ACPPlanOperation, ACPSessionEvent {
   sessionUpdate: string;
   // agent_message_chunk / user_message_chunk / agent_thought_chunk:
   //   content = { type: "text", text: "..." }
@@ -674,6 +675,13 @@ function parseACPJSONRPCMessages(rawMsgs: ACPJSONRPCMessage[]): SessionMessage[]
           const images = extractACPToolImages(update.content);
           const resultContent = acpText || extractRawOutputText(update.rawOutput);
           result.push({ id: nextLocalId++, role: 'tool_result', content: resultContent, images: images.length > 0 ? images : undefined, time: now, type: 'normal', parentToolUseId: update.toolCallId, status: isError ? 'error' : 'success' });
+          break;
+        }
+        case 'notice':
+        case 'compaction_update':
+        case 'compaction_summary_chunk': {
+          const message = sessionEventMessage(update, nextLocalId++, now);
+          if (message) result.push(message);
           break;
         }
         case 'plan_update':
@@ -3335,6 +3343,13 @@ export class AgentAPIProxyClient {
               break;
             }
 
+            case 'notice':
+            case 'compaction_update':
+            case 'compaction_summary_chunk': {
+              const message = sessionEventMessage(update, nextLocalId++, now);
+              if (message) callbacks.onMessage(message);
+              break;
+            }
             case 'plan_update':
             case 'plan_removed': {
               streamingMsgId = null;

@@ -4,6 +4,7 @@ import { SessionMessage } from '../../types/agentapi';
 import React, { Children, isValidElement, memo, useEffect, useId, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { Alert, StatusPill } from '@/design-system';
 
 interface ToolUseContent {
   type: 'tool_use';
@@ -451,6 +452,49 @@ function MessageItem({
 }: MessageItemProps) {
   const [isExpanded, setIsExpanded] = useState(false);
   const [isThoughtExpanded, setIsThoughtExpanded] = useState(false);
+
+  if (message.notice) {
+    const { title, severity, action } = message.notice;
+    const severityLabel = severity === 'error' ? 'エラー' : severity === 'warning' ? '警告' :
+      severity === 'info' ? '情報' : '通知';
+    const tone = severity === 'error' ? 'danger' : severity === 'warning' ? 'warning' : 'info';
+    return (
+      <div className="px-4 py-3">
+        <Alert tone={tone}>
+          <div className="flex flex-wrap items-center gap-2">
+            <StatusPill tone={tone}>{severityLabel}</StatusPill>
+            <span className="font-semibold">{title}</span>
+          </div>
+          {message.content && <p className="whitespace-pre-wrap">{message.content}</p>}
+          {action && <a className="underline" href={action.url} target="_blank" rel="noopener noreferrer">{action.label}</a>}
+        </Alert>
+      </div>
+    );
+  }
+
+  if (message.compaction) {
+    const { status, summary, error } = message.compaction;
+    const state = status === 'completed' ? { label: '完了', tone: 'success' } as const :
+      status === 'failed' ? { label: '失敗', tone: 'danger' } as const :
+      status === 'cancelled' ? { label: 'キャンセル', tone: 'neutral' } as const :
+      status === 'in_progress' ? { label: '進行中', tone: 'info' } as const :
+      { label: status, tone: 'neutral' } as const;
+    return (
+      <section aria-label="コンテキストの圧縮" className="space-y-2 px-4 py-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="font-medium">コンテキストの圧縮</span>
+          <StatusPill tone={state.tone} progress={status === 'in_progress'}>{state.label}</StatusPill>
+        </div>
+        {error && <p className="whitespace-pre-wrap">{error}</p>}
+        {summary && summary.length > 0 && (
+          <details>
+            <summary className="cursor-pointer">圧縮の概要</summary>
+            <p className="mt-2 whitespace-pre-wrap">{summary.join('')}</p>
+          </details>
+        )}
+      </section>
+    );
+  }
 
   // ツール実行の場合（ツール結果も含めて表示）
   if (message.role === 'agent' && message.toolUseId) {

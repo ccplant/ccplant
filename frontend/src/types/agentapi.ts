@@ -290,6 +290,8 @@ export interface SessionMessage {
   metadata?: Record<string, unknown>;
   type?: 'normal' | 'error' | 'question' | 'plan';
   planOperation?: { id: string; hidden: boolean };
+  compaction?: { id: string; status?: string; summary?: string[]; chunk?: string[]; error?: string | null };
+  notice?: { title: string; severity: string; action?: { label: string; url: string } };
   toolUseId?: string;
   parentToolUseId?: string;
   status?: 'success' | 'error';

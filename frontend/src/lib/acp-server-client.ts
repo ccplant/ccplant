@@ -10,6 +10,7 @@
  */
 
 import { planOperationMessage, type ACPPlanOperation } from './acp-plan';
+import { sessionEventMessage, type ACPSessionEvent } from './acp-session-events';
 import { SessionMessage, PendingAction } from '../types/agentapi';
 import { loadFullGlobalSettings, getDefaultProxySettings } from '../types/settings';
 
@@ -76,7 +77,7 @@ export interface ACPServerListSessionsParams {
 
 // ─── SSE event types (mirrors the per-session bridge format) ─────────────────
 
-interface ACPSessionUpdate extends ACPPlanOperation {
+interface ACPSessionUpdate extends ACPPlanOperation, ACPSessionEvent {
   sessionUpdate: string;
   content?: unknown;
   messageId?: string;
@@ -536,6 +537,13 @@ export class ACPServerClient {
               break;
             }
 
+            case 'notice':
+            case 'compaction_update':
+            case 'compaction_summary_chunk': {
+              const message = sessionEventMessage(update, nextId(), now);
+              if (message) callbacks.onMessage(message);
+              break;
+            }
             case 'plan_update':
             case 'plan_removed': {
               streamingMsgId = null;
