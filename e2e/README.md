@@ -66,6 +66,8 @@ APIシナリオは`scenarios/api/*_test.go`、画面シナリオは`scenarios/fr
 
 ### API機能シナリオ
 
+`api.auth.github-app-user-connection` は管理APIでGitHub App user-to-server Connectionを作成し、従来OAuth scopeが指定されても`offline_access`へ固定されること、secretがレスポンスへ露出しないこと、ログイン開始時のGitHub認可URLも`offline_access`だけを要求することを検証します。`E2E_TARGET_FRONTEND_URL`にはpreview frontend URLが必要で、作成したConnectionは成功・失敗時とも削除します。外部GitHub認可や実token発行は行いません。
+
 `api.session.profile-versioning` は一時 Session Profile を5版まで更新し、現行＋直前3版だけが新しい順で保持されること、`session_profile_version` を指定した dry-run が過去版のタグを適用すること、過去版へのロールバックが版番号を再利用せず新しい最新版を作ることを検証します。実Sessionは起動せず、作成したProfileは成功・失敗時とも削除します。
 
 APIシナリオは、認証済みユーザー・未認証拒否、セッション検索と作成dry-run、設定マネージャー一覧、プロファイル／スケジュール／Webhook／SlackBot一覧、プロファイル／スケジュール／WebhookのCRUD、不正プロファイル／cron式の拒否、healthを検証します。`api.integration.slackbot-state-machine`は専用SlackBotをpausedで作成し、event side effectがないこと、resume後のDM `help` がmentionなしで認識され、表示されないephemeralではなく通常メッセージで返信されること、`channel_type` が欠落したD-prefixのDMでも `link` が未登録チャンネル警告へフォールスルーしないこと、未登録DMには設定警告を返信しないこと、チャンネルのmentionなし `help` はproduction ingressで拒否されること、default接続がbot自身のmessageへ警告返信して再帰しないこと、app_mentionだけをadmitすること、再pauseとdelete後に復活しないことを検証して、作成した設定を自身で削除します。

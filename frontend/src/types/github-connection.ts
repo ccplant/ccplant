@@ -1,8 +1,10 @@
 export type GitHubSecretSource = 'encrypted' | 'environment'
+export type GitHubConnectionAuthType = 'oauth_app' | 'github_app_user'
 
 export interface GitHubConnection {
   id: string
   name: string
+  auth_type: GitHubConnectionAuthType
   base_url: string
   api_url?: string
   oauth_client_id?: string
@@ -26,6 +28,7 @@ export interface GitHubConnection {
 
 export interface GitHubConnectionInput {
   name: string
+  auth_type: GitHubConnectionAuthType
   base_url: string
   api_url: string
   oauth_client_id: string

@@ -1109,7 +1109,7 @@
     },
     "/admin/github-connections": {
       "get": {
-        "summary": "List GitHub OAuth connections",
+        "summary": "List GitHub OAuth and GitHub App user connections",
         "operationId": "listGitHubConnections",
         "tags": [
           "GitHub Connections"
@@ -1121,7 +1121,7 @@
         }
       },
       "post": {
-        "summary": "Create a GitHub OAuth connection",
+        "summary": "Create a GitHub OAuth or GitHub App user connection",
         "operationId": "createGitHubConnection",
         "tags": [
           "GitHub Connections"
@@ -1156,7 +1156,7 @@
         }
       ],
       "get": {
-        "summary": "Get a GitHub OAuth connection",
+        "summary": "Get a GitHub connection",
         "operationId": "getGitHubConnection",
         "tags": [
           "GitHub Connections"
@@ -1168,7 +1168,7 @@
         }
       },
       "patch": {
-        "summary": "Update a GitHub OAuth connection",
+        "summary": "Update a GitHub connection",
         "operationId": "updateGitHubConnection",
         "tags": [
           "GitHub Connections"
@@ -8232,6 +8232,15 @@
           "name": {
             "type": "string"
           },
+          "auth_type": {
+            "type": "string",
+            "enum": [
+              "oauth_app",
+              "github_app_user"
+            ],
+            "default": "oauth_app",
+            "description": "User authorization mode. github_app_user requests offline_access and rotates expiring user access and refresh tokens."
+          },
           "github_teams": {
             "type": "array",
             "items": {
@@ -8339,7 +8348,8 @@
           },
           "oauth_scope": {
             "type": "string",
-            "default": "read:user read:org project"
+            "default": "read:user read:org project",
+            "description": "OAuth App scopes. Ignored and normalized to offline_access for github_app_user connections."
           },
           "enabled": {
             "type": "boolean",
