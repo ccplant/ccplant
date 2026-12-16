@@ -397,18 +397,22 @@ type RequestPermissionResult struct {
 
 // FsReadTextFileParams is the params for "fs/read_text_file".
 type FsReadTextFileParams struct {
-	Path string `json:"path"`
+	SessionId string  `json:"sessionId"`
+	Path      string  `json:"path"`
+	Line      *uint32 `json:"line,omitempty"`
+	Limit     *uint32 `json:"limit,omitempty"`
 }
 
 // FsReadTextFileResult is the result of "fs/read_text_file".
 type FsReadTextFileResult struct {
-	Text string `json:"text"`
+	Content string `json:"content"`
 }
 
 // FsWriteTextFileParams is the params for "fs/write_text_file".
 type FsWriteTextFileParams struct {
-	Path string `json:"path"`
-	Text string `json:"text"`
+	SessionId string `json:"sessionId"`
+	Path      string `json:"path"`
+	Content   string `json:"content"`
 }
 
 // FsWriteTextFileResult is the result of "fs/write_text_file".

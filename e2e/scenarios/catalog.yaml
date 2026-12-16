@@ -359,6 +359,14 @@ scenarios:
     test: TestExecutorCancellation
     timeout: 3m
     capabilities: [kubernetes-provisioner-server-fixture]
+  - id: api.session.acp-filesystem-callbacks
+    category: session
+    description: previewのccplant imageがACP v1 filesystem callbackのwire形式、workspace境界、session所有権、symlink escape拒否を保証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestACPFilesystemCallbacks
+    timeout: 3m
+    capabilities: [kubernetes-provisioner-server-fixture]
   - id: api.integration.postgres-encrypted-migration
     category: integration
     description: 暗号化済みlibSQLからPostgreSQLへ移行し、別鍵のlibSQLへ戻して平文一致とPostgreSQL上の暗号文を確認する

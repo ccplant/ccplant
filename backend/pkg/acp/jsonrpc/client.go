@@ -6,6 +6,7 @@ package jsonrpc
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -254,7 +255,11 @@ func (c *Client) dispatch(ctx context.Context, msg *Message) {
 		go func() {
 			result, err := h(ctx, msg.Params)
 			if err != nil {
-				_ = c.Respond(id, nil, &RPCError{Code: -32000, Message: err.Error()})
+				var rpcErr *RPCError
+				if !errors.As(err, &rpcErr) {
+					rpcErr = &RPCError{Code: -32000, Message: err.Error()}
+				}
+				_ = c.Respond(id, nil, rpcErr)
 				return
 			}
 			_ = c.Respond(id, result, nil)
