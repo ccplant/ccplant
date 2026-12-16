@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/pelletier/go-toml/v2"
 )
 
 const (
@@ -37,11 +39,16 @@ type codexModelCatalog struct {
 // referenced by `model_catalog_json`, therefore entries are cloned from the
 // bundled catalog of the installed Codex binary to stay schema compatible.
 //
-// Returns the catalog path, or "" when no catalog should be written (no
-// candidates configured, or the bundled catalog is unavailable).
+// Returns the catalog path, or "" when no catalog should be written (no model
+// candidates or known selected model require a pinned catalog, or the bundled
+// catalog is unavailable).
 func generateCodexModelCatalog(outputDir string, env map[string]string) string {
 	candidates := codexModelOptionIDs(env)
-	if len(candidates) == 0 {
+	current := strings.TrimSpace(env["CODEX_MODEL"])
+	if current == "" {
+		current = strings.TrimSpace(env["OPENAI_MODEL"])
+	}
+	if len(candidates) == 0 && current == "" {
 		return ""
 	}
 
@@ -51,10 +58,6 @@ func generateCodexModelCatalog(outputDir string, env map[string]string) string {
 		return ""
 	}
 
-	current := strings.TrimSpace(env["CODEX_MODEL"])
-	if current == "" {
-		current = strings.TrimSpace(env["OPENAI_MODEL"])
-	}
 	// The session model itself must stay selectable even when it is not one of
 	// the profile candidates.
 	wanted := append([]string{}, candidates...)
@@ -62,10 +65,10 @@ func generateCodexModelCatalog(outputDir string, env map[string]string) string {
 		wanted = append(wanted, current)
 	}
 
-	known := map[string]bool{}
+	known := map[string]map[string]any{}
 	for _, model := range catalog.Models {
 		if slug, ok := model["slug"].(string); ok {
-			known[slug] = true
+			known[slug] = model
 		}
 	}
 	reference := codexModelCatalogReference(catalog.Models, current)
@@ -74,17 +77,36 @@ func generateCodexModelCatalog(outputDir string, env map[string]string) string {
 		return ""
 	}
 
-	added := 0
+	added, promoted := 0, 0
 	for _, slug := range wanted {
-		if slug == "" || known[slug] {
+		if slug == "" {
 			continue
 		}
-		known[slug] = true
+		if entry := known[slug]; entry != nil {
+			if visibility, _ := entry["visibility"].(string); visibility != "list" {
+				entry["visibility"] = "list"
+				promoted++
+			}
+			continue
+		}
+		// A selected model alone is not enough evidence to synthesize metadata
+		// for an unknown slug. Preserve the existing behavior of registering it
+		// only when the profile explicitly configured model candidates.
+		if len(candidates) == 0 {
+			continue
+		}
 		entry := codexModelCatalogEntry(reference, slug)
 		catalog.Models = append(catalog.Models, entry)
+		known[slug] = entry
 		added++
 	}
-	if added == 0 {
+	// Pin the bundled catalog whenever the explicitly selected model is known,
+	// even if it is already visible. Codex may otherwise replace the bundled
+	// entry with provider-discovered metadata after startup. Those remote entries
+	// commonly omit supported_reasoning_levels, which makes codex-acp suppress
+	// the reasoning_effort config option.
+	pinnedCurrent := current != "" && known[current] != nil
+	if added == 0 && promoted == 0 && !pinnedCurrent {
 		return ""
 	}
 
@@ -103,7 +125,7 @@ func generateCodexModelCatalog(outputDir string, env map[string]string) string {
 		log.Printf("[COMPILE-SETTINGS] Skipping Codex model catalog: %v", err)
 		return ""
 	}
-	log.Printf("[COMPILE-SETTINGS] Registered %d model candidate(s) in %s", added, catalogPath)
+	log.Printf("[COMPILE-SETTINGS] Registered %d, promoted %d, and pinned selected=%t Codex model candidate(s) in %s", added, promoted, pinnedCurrent, catalogPath)
 	return catalogPath
 }
 
@@ -117,12 +139,50 @@ func codexModelCatalogEnv(settings *SessionSettings) map[string]string {
 			env[key] = value
 		}
 	}
+	// An explicit per-session model is merged into config.toml for account-backed
+	// Codex sessions instead of being exported as CODEX_MODEL. Read that value
+	// before consulting the resolved connection so the startup catalog sees the
+	// same model that codex-acp will start with.
+	if model := codexModelFromConfigTOML(settings.Codex.ConfigTOML); model != "" {
+		env["CODEX_MODEL"] = model
+	}
+	// codex-acp's supported startup interface carries the final per-session
+	// model in CODEX_CONFIG. model_catalog_json cannot be applied there because
+	// app-server has already loaded its catalog, but its model still tells us
+	// which bundled entry must be made visible in the on-disk startup catalog.
+	if model := codexModelFromACPConfig(settings.Env["CODEX_CONFIG"]); model != "" {
+		env["CODEX_MODEL"] = model
+	}
 	if settings.CodexConnection != nil {
 		if model := strings.TrimSpace(settings.CodexConnection.Model); model != "" {
 			env["CODEX_MODEL"] = model
 		}
 	}
 	return env
+}
+
+func codexModelFromACPConfig(content string) string {
+	if strings.TrimSpace(content) == "" {
+		return ""
+	}
+	config := map[string]any{}
+	if err := json.Unmarshal([]byte(content), &config); err != nil {
+		return ""
+	}
+	model, _ := config["model"].(string)
+	return strings.TrimSpace(model)
+}
+
+func codexModelFromConfigTOML(content string) string {
+	if strings.TrimSpace(content) == "" {
+		return ""
+	}
+	config := map[string]any{}
+	if err := toml.Unmarshal([]byte(content), &config); err != nil {
+		return ""
+	}
+	model, _ := config["model"].(string)
+	return strings.TrimSpace(model)
 }
 
 // codexModelOptionIDs parses CODEX_MODEL_OPTIONS. A JSON array is the canonical

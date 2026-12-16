@@ -542,6 +542,18 @@ scenarios:
     parameters:
       live_session: true
       pool: ""
+  - id: api.session.codex-hidden-model-effort
+    category: session
+    description: 明示したCodex hidden modelを起動時catalogへ昇格し、ACPがreasoning effort候補を公開して変更を受け付ける
+    kind: go-test
+    package: ./scenarios/api
+    test: TestCodexHiddenModelReasoningEffort
+    timeout: 7m
+    capabilities: [external-session-manager]
+    parameters:
+      live_session: true
+      pool: ""
+      model: gpt-5.6-sol
   - id: api.session.acp-compaction-visibility
     category: session
     description: Codex ACPのcompactionを会話本文やsynthetic tool callではなく専用イベントとして扱い、resume後もYouメッセージとして表示しない

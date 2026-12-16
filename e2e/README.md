@@ -182,6 +182,8 @@ CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成�
 
 `api.session.acp-capability-profiles`はPR専用poolでCodex、Claude、Piの実sessionを順に起動し、各ACP handshakeが完了してruntimeが稼働すること、Session Podがagent別のinitialize capability profileを選択したこと、`GET /{sessionId}/session` がそのsession固有のnegotiated capability snapshotを返すことを検証します。標準のprompt・MCP・session・auth capabilityに加え、`providers`、`fork`など未知の拡張も欠落しないことを実adapter応答で確認し、wire payloadの完全なJSON shapeはbackendのagent別fixture round-trip testで固定します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_SESSION_MANAGER_NAMESPACE`が必須で、作成した3 sessionは成功・失敗時とも削除します。
 
+`api.session.codex-hidden-model-effort`はPR専用poolで`gpt-5.6-sol`など明示された同梱hidden modelの実Codex ACP sessionを起動し、`GET /{sessionId}/session` が`reasoning_effort`の候補を公開することと、`session/set_config_option`で`high`へ変更できることを検証します。チャットメッセージは送信しません。`E2E_PARAM_LIVE_SESSION=true`と`E2E_PARAM_POOL`が必須で、モデルは`E2E_PARAM_MODEL`（既定`gpt-5.6-sol`）で指定でき、作成したsessionは成功・失敗時とも削除します。
+
 `api.session.acp-compaction-visibility`はPR専用の永続化pool上で実Codex ACP sessionに`/compact`を送り、標準`compaction_update`が記録される一方、compaction summaryが`user_message_chunk`（画面上のYou）や`Compact conversation` synthetic tool callへフォールバックしないことを確認します。さらにsessionをsuspend/resumeし、復元後のtranscriptにも同じ表示境界が維持されることを検証します。`E2E_PARAM_LIVE_SESSION=true`と`E2E_PARAM_POOL`が必須で、課金turnを使用し、作成したsessionは失敗時も削除します。
 
 `api.session.storage-tag-namespace`は、一時StorageとProfileを作成し、同じStorageがrepositoryタグごとに別のnamespaceへ解決されることをdry-runと実セッションのファイル同期で検証します。さらに最初のrepositoryでセッションを再作成し、以前のファイルが復元されることと、別repositoryのnamespaceが維持されることを確認します。チャットメッセージは送信しません。既定では`fly-dev` pool、`codex-acp`、公開repositoryの`ccplant/ccplant`と`ccplant/ccplant-deploy`を使います。コマンドから実行する場合は`E2E_PARAM_LIVE_SESSION=true`を指定し、必要に応じて`E2E_PARAM_POOL`、`E2E_PARAM_AGENT_TYPE`、`E2E_PARAM_REPOSITORY_A`、`E2E_PARAM_REPOSITORY_B`を上書きしてください。

@@ -16,7 +16,7 @@ import (
 const stubBundledCatalog = `{
   "models": [
     {"slug": "gpt-5.6-sol", "display_name": "GPT 5.6 Sol", "description": "sol", "visibility": "hidden", "base_instructions": "sol instructions", "priority": 1},
-    {"slug": "gpt-5.6-terra", "display_name": "GPT 5.6 Terra", "description": "terra", "visibility": "list", "base_instructions": "terra instructions", "priority": 2, "use_responses_lite": true, "tool_mode": "code_mode_only", "experimental_supported_tools": ["clock"]}
+    {"slug": "gpt-5.6-terra", "display_name": "GPT 5.6 Terra", "description": "terra", "visibility": "list", "default_reasoning_level": "low", "supported_reasoning_levels": [{"effort":"low","description":"fast"},{"effort":"high","description":"deep"}], "base_instructions": "terra instructions", "priority": 2, "use_responses_lite": true, "tool_mode": "code_mode_only", "experimental_supported_tools": ["clock"]}
   ]
 }`
 
@@ -64,6 +64,45 @@ func TestGenerateCodexModelCatalogWithoutOptions(t *testing.T) {
 	require.Empty(t, generateCodexModelCatalog(outputDir, map[string]string{"CODEX_PATH": installStubCodex(t, stubBundledCatalog)}))
 	_, err := os.Stat(filepath.Join(outputDir, ".codex", CodexModelCatalogFile))
 	require.True(t, os.IsNotExist(err))
+}
+
+func TestGenerateCodexModelCatalogPromotesHiddenCurrentWithoutOptions(t *testing.T) {
+	outputDir := t.TempDir()
+	env := map[string]string{
+		"CODEX_PATH":  installStubCodex(t, stubBundledCatalog),
+		"CODEX_MODEL": "gpt-5.6-sol",
+	}
+	require.NotEmpty(t, generateCodexModelCatalog(outputDir, env))
+
+	model := findCatalogEntry(t, readGeneratedCatalog(t, outputDir), "gpt-5.6-sol")
+	require.Equal(t, "list", model["visibility"])
+	require.Equal(t, "sol instructions", model["base_instructions"])
+	require.Equal(t, "GPT 5.6 Sol", model["display_name"])
+}
+
+func TestGenerateCodexModelCatalogPromotesHiddenKnownCandidate(t *testing.T) {
+	outputDir := t.TempDir()
+	env := map[string]string{
+		"CODEX_PATH":         installStubCodex(t, stubBundledCatalog),
+		CodexModelOptionsEnv: `["gpt-5.6-sol"]`,
+	}
+	require.NotEmpty(t, generateCodexModelCatalog(outputDir, env))
+
+	model := findCatalogEntry(t, readGeneratedCatalog(t, outputDir), "gpt-5.6-sol")
+	require.Equal(t, "list", model["visibility"])
+}
+
+func TestGenerateCodexModelCatalogPinsVisibleCurrentWithoutOptions(t *testing.T) {
+	outputDir := t.TempDir()
+	env := map[string]string{
+		"CODEX_PATH":  installStubCodex(t, stubBundledCatalog),
+		"CODEX_MODEL": "gpt-5.6-terra",
+	}
+	require.NotEmpty(t, generateCodexModelCatalog(outputDir, env))
+
+	model := findCatalogEntry(t, readGeneratedCatalog(t, outputDir), "gpt-5.6-terra")
+	require.Equal(t, "low", model["default_reasoning_level"])
+	require.Len(t, model["supported_reasoning_levels"], 2)
 }
 
 func TestGenerateCodexConfigTOMLWithoutOptions(t *testing.T) {
@@ -146,7 +185,6 @@ func TestGenerateCodexModelCatalogSkipsKnownCandidates(t *testing.T) {
 	outputDir := t.TempDir()
 	env := map[string]string{
 		"CODEX_PATH":         installStubCodex(t, stubBundledCatalog),
-		"CODEX_MODEL":        "gpt-5.6-sol",
 		CodexModelOptionsEnv: `["gpt-5.6-terra"]`,
 	}
 	// Every candidate already exists in the bundled catalog, so replacing the
@@ -265,4 +303,42 @@ func TestCompileSettingsRegistersCatalogWithConnection(t *testing.T) {
 
 	models := readGeneratedCatalog(t, outputDir)
 	require.Contains(t, catalogSlugs(models), "glm-5.3")
+}
+
+func TestCompileSettingsRegistersCatalogForConfigModel(t *testing.T) {
+	outputDir := t.TempDir()
+	settings := &SessionSettings{
+		Session: SessionMeta{ID: "session", UserID: "user", Scope: "user", AgentType: "codex-acp"},
+		Env: map[string]string{
+			"CODEX_PATH": installStubCodex(t, stubBundledCatalog),
+		},
+		Codex: CodexConfig{ConfigTOML: "model = 'gpt-5.6-sol'\n"},
+	}
+	require.NoError(t, CompileSettings(settings, CompileOptions{OutputDir: outputDir, StartupPath: filepath.Join(outputDir, "startup.sh")}))
+
+	require.FileExists(t, filepath.Join(outputDir, ".codex", CodexModelCatalogFile))
+	encoded, err := os.ReadFile(filepath.Join(outputDir, ".codex", "config.toml"))
+	require.NoError(t, err)
+	require.Contains(t, string(encoded), "model_catalog_json")
+	model := findCatalogEntry(t, readGeneratedCatalog(t, outputDir), "gpt-5.6-sol")
+	require.Equal(t, "list", model["visibility"])
+}
+
+func TestCompileSettingsRegistersCatalogForACPConfigModel(t *testing.T) {
+	outputDir := t.TempDir()
+	settings := &SessionSettings{
+		Session: SessionMeta{ID: "session", UserID: "user", Scope: "user", AgentType: "codex-acp"},
+		Env: map[string]string{
+			"CODEX_PATH":   installStubCodex(t, stubBundledCatalog),
+			"CODEX_CONFIG": `{"model":"gpt-5.6-sol","model_provider":"openai"}`,
+		},
+	}
+	require.NoError(t, CompileSettings(settings, CompileOptions{OutputDir: outputDir, StartupPath: filepath.Join(outputDir, "startup.sh")}))
+
+	require.FileExists(t, filepath.Join(outputDir, ".codex", CodexModelCatalogFile))
+	encoded, err := os.ReadFile(filepath.Join(outputDir, ".codex", "config.toml"))
+	require.NoError(t, err)
+	require.Contains(t, string(encoded), "model_catalog_json")
+	model := findCatalogEntry(t, readGeneratedCatalog(t, outputDir), "gpt-5.6-sol")
+	require.Equal(t, "list", model["visibility"])
 }
