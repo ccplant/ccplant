@@ -71,8 +71,9 @@ export class PushNotificationManager {
     }
 
     try {
-      // プッシュ通知用のService Workerを登録
-      const pushSWRegistration = await navigator.serviceWorker.register('/sw-push.js', {
+      // Push handlers are imported by the generated PWA Service Worker. Using
+      // the same script and scope avoids replacing the static/offline worker.
+      const pushSWRegistration = await navigator.serviceWorker.register('/sw.js', {
         scope: '/'
       });
       console.log('プッシュ通知用Service Worker登録成功:', pushSWRegistration);
