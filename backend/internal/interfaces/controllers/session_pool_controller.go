@@ -114,7 +114,11 @@ func (c *SessionPoolController) LoadManagerTemplateSnapshot(ctx echo.Context) er
 		log.Printf("[SESSION_STATE] Workspace authorization lookup failed: %v", err)
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "workspace authorization is unavailable")
 	}
-	if template == nil || template.ID != route.ContextTemplateID || template.SnapshotID != snapshotID || template.Status != entities.SessionContextTemplateReady || !templateMatchesRouteScope(template, route) {
+	if template == nil || template.ID != route.ContextTemplateID || template.SnapshotID != snapshotID || template.Status != entities.SessionContextTemplateReady {
+		return echo.NewHTTPError(http.StatusNotFound, "workspace snapshot not found")
+	}
+	// The server binds the authorized workspace to this route at session start.
+	if !templateMatchesRouteScope(template, route) && (route.UserID == "" || !template.AllowsPersonalRestore(entities.ResourceScope(route.Scope), route.TeamID)) {
 		return echo.NewHTTPError(http.StatusNotFound, "workspace snapshot not found")
 	}
 	body, err := c.stateStore.Load(ctx.Request().Context(), snapshotID)

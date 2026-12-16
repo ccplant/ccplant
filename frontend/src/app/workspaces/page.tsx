@@ -26,6 +26,7 @@ export default function WorkspacesPage() {
   const [launching, setLaunching] = useState(false)
   const [editTarget, setEditTarget] = useState<Workspace | null>(null)
   const [editName, setEditName] = useState('')
+  const [editAllowPersonalUse, setEditAllowPersonalUse] = useState(false)
   const [editDescription, setEditDescription] = useState('')
   const [editTags, setEditTags] = useState<TagPair[]>([{ key: '', value: '' }])
   const [saving, setSaving] = useState(false)
@@ -39,7 +40,7 @@ export default function WorkspacesPage() {
       const result = await agentAPI.listWorkspaces()
       setWorkspaces(result.workspaces.filter(workspace => selectedTeam
         ? workspace.scope === 'team' && workspace.team_id === selectedTeam
-        : workspace.scope !== 'team'))
+        : workspace.scope !== 'team' || workspace.allow_personal_use === true))
     } catch (err) {
       setError(err instanceof Error ? err.message : 'ワークスペースの取得に失敗しました')
     } finally {
@@ -52,6 +53,7 @@ export default function WorkspacesPage() {
   const openEditor = (workspace: Workspace) => {
     setEditTarget(workspace)
     setEditName(workspace.name)
+    setEditAllowPersonalUse(workspace.allow_personal_use === true)
     setEditDescription(workspace.description || '')
     setEditTags(workspace.tags && Object.keys(workspace.tags).length > 0
       ? Object.entries(workspace.tags).map(([key, value]) => ({ key, value }))
@@ -89,6 +91,9 @@ export default function WorkspacesPage() {
         name: editName.trim(),
         description: editDescription.trim(),
         tags,
+        ...(editTarget.scope === 'team' && editAllowPersonalUse !== (editTarget.allow_personal_use === true)
+          ? { allow_personal_use: editAllowPersonalUse }
+          : {}),
       })
       setWorkspaces(items => items.map(item => item.id === updated.id ? updated : item))
       setEditTarget(null)
@@ -123,8 +128,8 @@ export default function WorkspacesPage() {
       const session = await agentAPI.start({
         workspace_id: launchTarget.id,
         params: message ? { message } : undefined,
-        scope: launchTarget.scope,
-        team_id: launchTarget.team_id,
+        scope: selectedTeam ? 'team' : 'user',
+        team_id: selectedTeam || undefined,
       })
       router.push(`/sessions/${session.session_id}`)
     } catch (err) {
@@ -154,12 +159,15 @@ export default function WorkspacesPage() {
                 {workspaces.map(workspace => (
                     <ResourceRow key={workspace.id} actions={<>
                       <button type="button" onClick={() => { setLaunchTarget(workspace); setLaunchInstruction('') }} className={actionClass('primary')}><Play className="h-4 w-4" />使用する</button>
-                      <button type="button" onClick={() => openEditor(workspace)} className={actionClass('quiet')} aria-label={`${workspace.name}を編集`}><Pencil className="h-4 w-4" />編集</button>
-                      <button type="button" onClick={() => void deleteWorkspace(workspace)} disabled={deletingId === workspace.id} className={actionClass('danger')} aria-label={`${workspace.name}を削除`}>{deletingId === workspace.id ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}削除</button>
+                      {(workspace.scope !== 'team' || selectedTeam === workspace.team_id) && <>
+                        <button type="button" onClick={() => openEditor(workspace)} className={actionClass('quiet')} aria-label={`${workspace.name}を編集`}><Pencil className="h-4 w-4" />編集</button>
+                        <button type="button" onClick={() => void deleteWorkspace(workspace)} disabled={deletingId === workspace.id} className={actionClass('danger')} aria-label={`${workspace.name}を削除`}>{deletingId === workspace.id ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}削除</button>
+                      </>}
                     </>}>
                       <div className="min-w-0">
                         <div className="flex items-center gap-3">
                           <Archive className="h-4 w-4 shrink-0 text-[var(--cc-color-accent)]" />
+                          {!selectedTeam && workspace.scope === 'team' && workspace.team_id && <Tag>{workspace.team_id}</Tag>}
                           <h2 className="truncate font-semibold text-[var(--cc-color-text)]">{workspace.name}</h2>
                           <StatusPill tone={workspace.status === 'ready' ? 'success' : 'info'} progress={workspace.status !== 'ready'}>{workspace.status === 'ready' ? '利用可能' : '保存中'}</StatusPill>
                         </div>
@@ -194,6 +202,10 @@ export default function WorkspacesPage() {
           <div className="space-y-4 px-5 py-5">
             <label className="block"><span className="text-sm font-medium text-gray-800 dark:text-gray-200">名前</span><input autoFocus required maxLength={120} value={editName} onChange={event => setEditName(event.target.value)} className="mt-1.5 w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-gray-900 dark:border-gray-600 dark:bg-gray-950 dark:text-white" /></label>
             <label className="block"><span className="text-sm font-medium text-gray-800 dark:text-gray-200">説明</span><textarea rows={3} maxLength={500} value={editDescription} onChange={event => setEditDescription(event.target.value)} className="mt-1.5 w-full resize-none rounded-md border border-gray-300 bg-white px-3 py-2 text-gray-900 dark:border-gray-600 dark:bg-gray-950 dark:text-white" /></label>
+            {editTarget.scope === 'team' && <label className="flex items-start gap-2 text-sm text-gray-800 dark:text-gray-200">
+              <input type="checkbox" checked={editAllowPersonalUse} onChange={event => setEditAllowPersonalUse(event.target.checked)} />
+              チームメンバーが個人スコープで使用できるようにする
+            </label>}
             <fieldset>
               <legend className="text-sm font-medium text-gray-800 dark:text-gray-200">タグ</legend>
               <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">SlackBot の workspace selector などで、完全一致する workspace を選ぶために使えます。</p>

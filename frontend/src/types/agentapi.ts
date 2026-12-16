@@ -256,6 +256,7 @@ export interface CreateSessionRequest {
 }
 
 export interface Workspace {
+  allow_personal_use?: boolean;
   id: string;
   source_session_id: string;
   snapshot_id: string;
