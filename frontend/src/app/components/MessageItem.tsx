@@ -826,6 +826,8 @@ function areEqual(prevProps: MessageItemProps, nextProps: MessageItemProps): boo
     prevProps.message.content === nextProps.message.content &&
     prevProps.message.thought === nextProps.message.thought &&
     JSON.stringify(prevProps.message.images) === JSON.stringify(nextProps.message.images) &&
+    JSON.stringify(prevProps.message.compaction) === JSON.stringify(nextProps.message.compaction) &&
+    JSON.stringify(prevProps.message.notice) === JSON.stringify(nextProps.message.notice) &&
     prevProps.message.type === nextProps.message.type &&
     prevProps.message.toolUseId === nextProps.message.toolUseId &&
     prevProps.message.parentToolUseId === nextProps.message.parentToolUseId &&
