@@ -38,10 +38,15 @@ type codexModelCatalog struct {
 // bundled catalog of the installed Codex binary to stay schema compatible.
 //
 // Returns the catalog path, or "" when no catalog should be written (no
-// candidates configured, or the bundled catalog is unavailable).
+// candidates or hidden selected model require an override, or the bundled
+// catalog is unavailable).
 func generateCodexModelCatalog(outputDir string, env map[string]string) string {
 	candidates := codexModelOptionIDs(env)
-	if len(candidates) == 0 {
+	current := strings.TrimSpace(env["CODEX_MODEL"])
+	if current == "" {
+		current = strings.TrimSpace(env["OPENAI_MODEL"])
+	}
+	if len(candidates) == 0 && current == "" {
 		return ""
 	}
 
@@ -51,10 +56,6 @@ func generateCodexModelCatalog(outputDir string, env map[string]string) string {
 		return ""
 	}
 
-	current := strings.TrimSpace(env["CODEX_MODEL"])
-	if current == "" {
-		current = strings.TrimSpace(env["OPENAI_MODEL"])
-	}
 	// The session model itself must stay selectable even when it is not one of
 	// the profile candidates.
 	wanted := append([]string{}, candidates...)
@@ -62,10 +63,10 @@ func generateCodexModelCatalog(outputDir string, env map[string]string) string {
 		wanted = append(wanted, current)
 	}
 
-	known := map[string]bool{}
+	known := map[string]map[string]any{}
 	for _, model := range catalog.Models {
 		if slug, ok := model["slug"].(string); ok {
-			known[slug] = true
+			known[slug] = model
 		}
 	}
 	reference := codexModelCatalogReference(catalog.Models, current)
@@ -74,17 +75,30 @@ func generateCodexModelCatalog(outputDir string, env map[string]string) string {
 		return ""
 	}
 
-	added := 0
+	added, promoted := 0, 0
 	for _, slug := range wanted {
-		if slug == "" || known[slug] {
+		if slug == "" {
 			continue
 		}
-		known[slug] = true
+		if entry := known[slug]; entry != nil {
+			if visibility, _ := entry["visibility"].(string); visibility != "list" {
+				entry["visibility"] = "list"
+				promoted++
+			}
+			continue
+		}
+		// A selected model alone is not enough evidence to synthesize metadata
+		// for an unknown slug. Preserve the existing behavior of registering it
+		// only when the profile explicitly configured model candidates.
+		if len(candidates) == 0 {
+			continue
+		}
 		entry := codexModelCatalogEntry(reference, slug)
 		catalog.Models = append(catalog.Models, entry)
+		known[slug] = entry
 		added++
 	}
-	if added == 0 {
+	if added == 0 && promoted == 0 {
 		return ""
 	}
 
@@ -103,7 +117,7 @@ func generateCodexModelCatalog(outputDir string, env map[string]string) string {
 		log.Printf("[COMPILE-SETTINGS] Skipping Codex model catalog: %v", err)
 		return ""
 	}
-	log.Printf("[COMPILE-SETTINGS] Registered %d model candidate(s) in %s", added, catalogPath)
+	log.Printf("[COMPILE-SETTINGS] Registered %d and promoted %d Codex model candidate(s) in %s", added, promoted, catalogPath)
 	return catalogPath
 }
 

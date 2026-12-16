@@ -66,6 +66,41 @@ func TestGenerateCodexModelCatalogWithoutOptions(t *testing.T) {
 	require.True(t, os.IsNotExist(err))
 }
 
+func TestGenerateCodexModelCatalogPromotesHiddenCurrentWithoutOptions(t *testing.T) {
+	outputDir := t.TempDir()
+	env := map[string]string{
+		"CODEX_PATH":  installStubCodex(t, stubBundledCatalog),
+		"CODEX_MODEL": "gpt-5.6-sol",
+	}
+	require.NotEmpty(t, generateCodexModelCatalog(outputDir, env))
+
+	model := findCatalogEntry(t, readGeneratedCatalog(t, outputDir), "gpt-5.6-sol")
+	require.Equal(t, "list", model["visibility"])
+	require.Equal(t, "sol instructions", model["base_instructions"])
+	require.Equal(t, "GPT 5.6 Sol", model["display_name"])
+}
+
+func TestGenerateCodexModelCatalogPromotesHiddenKnownCandidate(t *testing.T) {
+	outputDir := t.TempDir()
+	env := map[string]string{
+		"CODEX_PATH":         installStubCodex(t, stubBundledCatalog),
+		CodexModelOptionsEnv: `["gpt-5.6-sol"]`,
+	}
+	require.NotEmpty(t, generateCodexModelCatalog(outputDir, env))
+
+	model := findCatalogEntry(t, readGeneratedCatalog(t, outputDir), "gpt-5.6-sol")
+	require.Equal(t, "list", model["visibility"])
+}
+
+func TestGenerateCodexModelCatalogSkipsVisibleCurrentWithoutOptions(t *testing.T) {
+	outputDir := t.TempDir()
+	env := map[string]string{
+		"CODEX_PATH":  installStubCodex(t, stubBundledCatalog),
+		"CODEX_MODEL": "gpt-5.6-terra",
+	}
+	require.Empty(t, generateCodexModelCatalog(outputDir, env))
+}
+
 func TestGenerateCodexConfigTOMLWithoutOptions(t *testing.T) {
 	outputDir := t.TempDir()
 	require.NoError(t, generateCodexConfigTOML(outputDir, "", map[string]string{}, nil))
@@ -146,7 +181,6 @@ func TestGenerateCodexModelCatalogSkipsKnownCandidates(t *testing.T) {
 	outputDir := t.TempDir()
 	env := map[string]string{
 		"CODEX_PATH":         installStubCodex(t, stubBundledCatalog),
-		"CODEX_MODEL":        "gpt-5.6-sol",
 		CodexModelOptionsEnv: `["gpt-5.6-terra"]`,
 	}
 	// Every candidate already exists in the bundled catalog, so replacing the
