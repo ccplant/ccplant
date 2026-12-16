@@ -9,6 +9,7 @@
  * these are proxy-wide endpoints that handle full session lifecycle via JSON-RPC 2.0.
  */
 
+import { planOperationMessage, type ACPPlanOperation } from './acp-plan';
 import { SessionMessage, PendingAction } from '../types/agentapi';
 import { loadFullGlobalSettings, getDefaultProxySettings } from '../types/settings';
 
@@ -75,7 +76,7 @@ export interface ACPServerListSessionsParams {
 
 // ─── SSE event types (mirrors the per-session bridge format) ─────────────────
 
-interface ACPSessionUpdate {
+interface ACPSessionUpdate extends ACPPlanOperation {
   sessionUpdate: string;
   content?: unknown;
   messageId?: string;
@@ -535,6 +536,14 @@ export class ACPServerClient {
               break;
             }
 
+            case 'plan_update':
+            case 'plan_removed': {
+              streamingMsgId = null;
+              streamingThoughtId = null;
+              const message = planOperationMessage(update, nextId(), now);
+              if (message) callbacks.onMessage(message);
+              break;
+            }
             case 'plan': {
               streamingMsgId = null;
               streamingThoughtId = null;

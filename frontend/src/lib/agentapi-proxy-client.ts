@@ -1,3 +1,4 @@
+import { acpPlanToMarkdown, planOperationMessage, type ACPPlanOperation } from './acp-plan';
 import {
   Session,
   ResourceScope,
@@ -312,7 +313,7 @@ export interface ACPPromptContentBlock {
 }
 
 /** Discriminated union for ACP session/update payloads. */
-export interface ACPSessionUpdate {
+export interface ACPSessionUpdate extends ACPPlanOperation {
   sessionUpdate: string;
   // agent_message_chunk / user_message_chunk / agent_thought_chunk:
   //   content = { type: "text", text: "..." }
@@ -585,22 +586,6 @@ function extractRawOutputText(rawOutput: unknown): string {
   return JSON.stringify(rawOutput);
 }
 
-/** Convert ACP plan entries to a Markdown task list. */
-function acpPlanToMarkdown(entries: NonNullable<ACPSessionUpdate['entries']>): string {
-  let md = '## Plan\n\n';
-  for (const e of entries) {
-    const marker =
-      e.status === 'completed' ? '- [x]' :
-      e.status === 'in_progress' ? '- [~]' :
-      e.status === 'cancelled' ? '- [!]' : '- [ ]';
-    const priority =
-      e.priority === 'high' ? ' 🔴' :
-      e.priority === 'low' ? ' 🔵' : '';
-    md += `${marker} ${e.content}${priority}\n`;
-  }
-  return md;
-}
-
 function parseACPJSONRPCMessages(rawMsgs: ACPJSONRPCMessage[]): SessionMessage[] {
   const result: SessionMessage[] = [];
   let nextLocalId = Date.now();
@@ -689,6 +674,13 @@ function parseACPJSONRPCMessages(rawMsgs: ACPJSONRPCMessage[]): SessionMessage[]
           const images = extractACPToolImages(update.content);
           const resultContent = acpText || extractRawOutputText(update.rawOutput);
           result.push({ id: nextLocalId++, role: 'tool_result', content: resultContent, images: images.length > 0 ? images : undefined, time: now, type: 'normal', parentToolUseId: update.toolCallId, status: isError ? 'error' : 'success' });
+          break;
+        }
+        case 'plan_update':
+        case 'plan_removed': {
+          streamingMsgId = null;
+          const message = planOperationMessage(update, nextLocalId++, now);
+          if (message) result.push(message);
           break;
         }
         case 'plan': {
@@ -3343,6 +3335,13 @@ export class AgentAPIProxyClient {
               break;
             }
 
+            case 'plan_update':
+            case 'plan_removed': {
+              streamingMsgId = null;
+              const message = planOperationMessage(update, nextLocalId++, now);
+              if (message) callbacks.onMessage(message);
+              break;
+            }
             case 'plan': {
               streamingMsgId = null;
               if (!update.entries || update.entries.length === 0) return;

@@ -6,6 +6,7 @@
       "writeTextFile": true
     },
     "terminal": false,
+    "plan": {},
     "session": {
       "compaction": {}
     },

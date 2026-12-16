@@ -165,7 +165,9 @@ func isTranscriptKind(kind acp.SessionUpdateKind) bool {
 		acp.SessionUpdateKindAgentThoughtChunk,
 		acp.SessionUpdateKindToolCall,
 		acp.SessionUpdateKindToolCallUpdate,
-		acp.SessionUpdateKindPlan:
+		acp.SessionUpdateKindPlan,
+		acp.SessionUpdateKindPlanUpdate,
+		acp.SessionUpdateKindPlanRemoved:
 		return true
 	default:
 		return false
