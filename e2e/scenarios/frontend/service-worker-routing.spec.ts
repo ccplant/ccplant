@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test'
 
 test('Service Worker は API と SSE を仲介せず静的資産と offline fallback だけを処理する @service-worker-routing', async ({ context, page }) => {
+  test.setTimeout(180_000)
   await page.goto('/favicon.ico')
   await context.addCookies([{
     name: 'agentapi_token',
@@ -40,7 +41,9 @@ test('Service Worker は API と SSE を仲介せず静的資産と offline fall
     }))
 
     const controllerChanged = new Promise<void>((resolve, reject) => {
-      const timeout = window.setTimeout(() => reject(new Error('PWA Service Worker activation timed out')), 15_000)
+      // The production worker precaches all hashed build assets during install.
+      // Preview edges can take tens of seconds to serve that first cold batch.
+      const timeout = window.setTimeout(() => reject(new Error('PWA Service Worker activation timed out')), 90_000)
       navigator.serviceWorker.addEventListener('controllerchange', () => {
         window.clearTimeout(timeout)
         resolve()
