@@ -16,7 +16,7 @@ import (
 const stubBundledCatalog = `{
   "models": [
     {"slug": "gpt-5.6-sol", "display_name": "GPT 5.6 Sol", "description": "sol", "visibility": "hidden", "base_instructions": "sol instructions", "priority": 1},
-    {"slug": "gpt-5.6-terra", "display_name": "GPT 5.6 Terra", "description": "terra", "visibility": "list", "base_instructions": "terra instructions", "priority": 2, "use_responses_lite": true, "tool_mode": "code_mode_only", "experimental_supported_tools": ["clock"]}
+    {"slug": "gpt-5.6-terra", "display_name": "GPT 5.6 Terra", "description": "terra", "visibility": "list", "default_reasoning_level": "low", "supported_reasoning_levels": [{"effort":"low","description":"fast"},{"effort":"high","description":"deep"}], "base_instructions": "terra instructions", "priority": 2, "use_responses_lite": true, "tool_mode": "code_mode_only", "experimental_supported_tools": ["clock"]}
   ]
 }`
 
@@ -92,13 +92,17 @@ func TestGenerateCodexModelCatalogPromotesHiddenKnownCandidate(t *testing.T) {
 	require.Equal(t, "list", model["visibility"])
 }
 
-func TestGenerateCodexModelCatalogSkipsVisibleCurrentWithoutOptions(t *testing.T) {
+func TestGenerateCodexModelCatalogPinsVisibleCurrentWithoutOptions(t *testing.T) {
 	outputDir := t.TempDir()
 	env := map[string]string{
 		"CODEX_PATH":  installStubCodex(t, stubBundledCatalog),
 		"CODEX_MODEL": "gpt-5.6-terra",
 	}
-	require.Empty(t, generateCodexModelCatalog(outputDir, env))
+	require.NotEmpty(t, generateCodexModelCatalog(outputDir, env))
+
+	model := findCatalogEntry(t, readGeneratedCatalog(t, outputDir), "gpt-5.6-terra")
+	require.Equal(t, "low", model["default_reasoning_level"])
+	require.Len(t, model["supported_reasoning_levels"], 2)
 }
 
 func TestGenerateCodexConfigTOMLWithoutOptions(t *testing.T) {

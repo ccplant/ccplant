@@ -39,8 +39,8 @@ type codexModelCatalog struct {
 // referenced by `model_catalog_json`, therefore entries are cloned from the
 // bundled catalog of the installed Codex binary to stay schema compatible.
 //
-// Returns the catalog path, or "" when no catalog should be written (no
-// candidates or hidden selected model require an override, or the bundled
+// Returns the catalog path, or "" when no catalog should be written (no model
+// candidates or known selected model require a pinned catalog, or the bundled
 // catalog is unavailable).
 func generateCodexModelCatalog(outputDir string, env map[string]string) string {
 	candidates := codexModelOptionIDs(env)
@@ -100,7 +100,13 @@ func generateCodexModelCatalog(outputDir string, env map[string]string) string {
 		known[slug] = entry
 		added++
 	}
-	if added == 0 && promoted == 0 {
+	// Pin the bundled catalog whenever the explicitly selected model is known,
+	// even if it is already visible. Codex may otherwise replace the bundled
+	// entry with provider-discovered metadata after startup. Those remote entries
+	// commonly omit supported_reasoning_levels, which makes codex-acp suppress
+	// the reasoning_effort config option.
+	pinnedCurrent := current != "" && known[current] != nil
+	if added == 0 && promoted == 0 && !pinnedCurrent {
 		return ""
 	}
 
@@ -119,7 +125,7 @@ func generateCodexModelCatalog(outputDir string, env map[string]string) string {
 		log.Printf("[COMPILE-SETTINGS] Skipping Codex model catalog: %v", err)
 		return ""
 	}
-	log.Printf("[COMPILE-SETTINGS] Registered %d and promoted %d Codex model candidate(s) in %s", added, promoted, catalogPath)
+	log.Printf("[COMPILE-SETTINGS] Registered %d, promoted %d, and pinned selected=%t Codex model candidate(s) in %s", added, promoted, pinnedCurrent, catalogPath)
 	return catalogPath
 }
 
