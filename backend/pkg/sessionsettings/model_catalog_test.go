@@ -319,3 +319,22 @@ func TestCompileSettingsRegistersCatalogForConfigModel(t *testing.T) {
 	model := findCatalogEntry(t, readGeneratedCatalog(t, outputDir), "gpt-5.6-sol")
 	require.Equal(t, "list", model["visibility"])
 }
+
+func TestCompileSettingsRegistersCatalogForACPConfigModel(t *testing.T) {
+	outputDir := t.TempDir()
+	settings := &SessionSettings{
+		Session: SessionMeta{ID: "session", UserID: "user", Scope: "user", AgentType: "codex-acp"},
+		Env: map[string]string{
+			"CODEX_PATH":   installStubCodex(t, stubBundledCatalog),
+			"CODEX_CONFIG": `{"model":"gpt-5.6-sol","model_provider":"openai"}`,
+		},
+	}
+	require.NoError(t, CompileSettings(settings, CompileOptions{OutputDir: outputDir, StartupPath: filepath.Join(outputDir, "startup.sh")}))
+
+	require.FileExists(t, filepath.Join(outputDir, ".codex", CodexModelCatalogFile))
+	encoded, err := os.ReadFile(filepath.Join(outputDir, ".codex", "config.toml"))
+	require.NoError(t, err)
+	require.Contains(t, string(encoded), "model_catalog_json")
+	model := findCatalogEntry(t, readGeneratedCatalog(t, outputDir), "gpt-5.6-sol")
+	require.Equal(t, "list", model["visibility"])
+}

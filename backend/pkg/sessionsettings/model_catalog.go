@@ -140,12 +140,31 @@ func codexModelCatalogEnv(settings *SessionSettings) map[string]string {
 	if model := codexModelFromConfigTOML(settings.Codex.ConfigTOML); model != "" {
 		env["CODEX_MODEL"] = model
 	}
+	// codex-acp's supported startup interface carries the final per-session
+	// model in CODEX_CONFIG. model_catalog_json cannot be applied there because
+	// app-server has already loaded its catalog, but its model still tells us
+	// which bundled entry must be made visible in the on-disk startup catalog.
+	if model := codexModelFromACPConfig(settings.Env["CODEX_CONFIG"]); model != "" {
+		env["CODEX_MODEL"] = model
+	}
 	if settings.CodexConnection != nil {
 		if model := strings.TrimSpace(settings.CodexConnection.Model); model != "" {
 			env["CODEX_MODEL"] = model
 		}
 	}
 	return env
+}
+
+func codexModelFromACPConfig(content string) string {
+	if strings.TrimSpace(content) == "" {
+		return ""
+	}
+	config := map[string]any{}
+	if err := json.Unmarshal([]byte(content), &config); err != nil {
+		return ""
+	}
+	model, _ := config["model"].(string)
+	return strings.TrimSpace(model)
 }
 
 func codexModelFromConfigTOML(content string) string {
