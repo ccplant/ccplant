@@ -160,10 +160,23 @@ test('workspace and storage screens use the shared resource language @design-sys
         position: getComputedStyle(bar).position,
         rightGap: Math.round(innerWidth - barBox.right),
         bottomGap: Math.round(innerHeight - barBox.bottom),
+        actionWidth: actionBox.width,
         actionHeight: actionBox.height,
+        actionRadius: getComputedStyle(action).borderRadius,
+        actionFontSize: getComputedStyle(action).fontSize,
+        iconVisible: action.querySelector('svg')?.getBoundingClientRect().width === 16 || action.querySelector('svg')?.getBoundingClientRect().width === 18,
       }
     })
-    expect(placement).toEqual({ position: 'fixed', rightGap: 16, bottomGap: 16, actionHeight: 48 })
+    expect(placement).toEqual({
+      position: 'fixed',
+      rightGap: 16,
+      bottomGap: 16,
+      actionWidth: 48,
+      actionHeight: 48,
+      actionRadius: '999px',
+      actionFontSize: '0px',
+      iconVisible: true,
+    })
   }
 
   for (const path of ['/workspaces', '/integrations']) {
