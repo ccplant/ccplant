@@ -30,6 +30,7 @@ import StorageAttachmentEditor, { validateStorageAttachments } from './StorageAt
 import type { StorageAttachment } from '../../types/storage'
 import type { GitHubIdentity } from '../../types/github-connection'
 import SessionStateStorageEditor from './SessionStateStorageEditor'
+import SandboxPolicySettingsPanel from './SandboxPolicySettingsPanel'
 
 interface SessionProfileEditorProps {
   onClose: () => void
@@ -141,6 +142,8 @@ export default function SessionProfileEditor({
   // policy means count mode so traffic is recorded but not blocked.
   const [sandboxPolicyId, setSandboxPolicyId] = useState('')
   const [sandboxPolicies, setSandboxPolicies] = useState<SandboxPolicy[]>([])
+  const [sandboxEditor, setSandboxEditor] = useState<{ policy?: SandboxPolicy } | null>(null)
+  const sandboxDialogRef = useRef<HTMLDialogElement>(null)
 
   // Session TTL
   const [sessionTTL, setSessionTTL] = useState('')
@@ -169,6 +172,11 @@ export default function SessionProfileEditor({
   const isEditing = !!editingProfile
   const scope = editingProfile?.scope ?? createScope?.scope
   const teamId = editingProfile?.team_id ?? createScope?.team_id
+  const selectedSandboxPolicy = sandboxPolicies.find(policy => policy.id === sandboxPolicyId)
+
+  useEffect(() => {
+    if (sandboxEditor) sandboxDialogRef.current?.showModal()
+  }, [sandboxEditor])
 
   useEffect(() => {
     const fetchConfigOptions = async () => {
@@ -1393,6 +1401,13 @@ export default function SessionProfileEditor({
                         </option>
                       ))}
                     </select>
+                    <button
+                      type="button"
+                      onClick={() => setSandboxEditor({ policy: selectedSandboxPolicy })}
+                      className="mt-2 text-sm text-blue-600 underline dark:text-blue-400"
+                    >
+                      {selectedSandboxPolicy ? '選択中のポリシーを編集' : '新しいポリシーを作成'}
+                    </button>
                     {sandboxPolicies.length === 0 && (
                       <p className="mt-1 text-xs text-gray-400 dark:text-gray-500">
                         適用できる sandbox policy がありません。count mode で起動します。
@@ -1544,6 +1559,35 @@ export default function SessionProfileEditor({
           </form>
         </div>
       </div>
+      {sandboxEditor && (
+        <dialog
+          ref={sandboxDialogRef}
+          aria-label="サンドボックスポリシー"
+          onClose={() => setSandboxEditor(null)}
+          className="m-auto max-h-[90dvh] w-[calc(100%_-_2rem)] max-w-4xl overflow-y-auto rounded-xl bg-gray-50 p-4 text-gray-900 backdrop:bg-black/50 sm:p-6 dark:bg-gray-900 dark:text-white"
+        >
+          {sandboxEditor.policy && (
+            <p className="mb-4 text-sm text-gray-500 dark:text-gray-400">
+              変更はこのポリシーを利用するすべてのプロファイルに反映されます。
+            </p>
+          )}
+          <SandboxPolicySettingsPanel
+            editing={sandboxEditor.policy}
+            scope={scope ? { scope, team_id: teamId } : getScopeParams()}
+            onClose={() => sandboxDialogRef.current?.close()}
+            onSuccess={policy => {
+              setSandboxPolicies(current => current.some(item => item.id === policy.id)
+                ? current.map(item => item.id === policy.id ? policy : item)
+                : [...current, policy])
+              if (!sandboxEditor.policy) {
+                setSandboxPolicyId(policy.id)
+                setDirty(true)
+              }
+              setSandboxEditor(current => current === sandboxEditor ? null : current)
+            }}
+          />
+        </dialog>
+      )}
       {drawerOpen && <div className="fixed inset-0 z-50 md:hidden" role="dialog" aria-modal="true" aria-label="設定項目">
         <button type="button" className="absolute inset-0 bg-black/40" aria-label="設定項目を閉じる" onClick={() => setDrawerOpen(false)} />
         <div className="absolute inset-y-0 left-0 w-72 overflow-y-auto bg-white p-4 dark:bg-gray-900">

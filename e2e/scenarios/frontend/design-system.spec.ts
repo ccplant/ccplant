@@ -111,7 +111,6 @@ test('workspace and storage screens use the shared resource language @design-sys
     { path: '/webhooks', create: '新しいWebhook' },
     { path: '/slackbots', create: '新しいSlackbot' },
     { path: '/session-profiles', create: '新しいプロファイル' },
-    { path: '/sandbox-policies', create: '新しいポリシー' },
   ]) {
     await page.goto(resource.path)
     const sidebar = page.locator('.cc-resource-sidebar')
@@ -146,7 +145,6 @@ test('workspace and storage screens use the shared resource language @design-sys
     { path: '/webhooks', create: '新しいWebhook' },
     { path: '/slackbots', create: '新しいSlackbot' },
     { path: '/session-profiles', create: '新しいプロファイル' },
-    { path: '/sandbox-policies', create: '新しいポリシー' },
   ]) {
     await page.goto(resource.path)
     const actionBar = page.locator('.cc-resource-page-actions')
@@ -181,10 +179,8 @@ test('workspace and storage screens use the shared resource language @design-sys
     })
   }
 
-  for (const path of ['/workspaces', '/integrations']) {
-    await page.goto(path)
-    await expect(page.getByRole('button', { name: '更新', exact: true })).toHaveCount(0)
-  }
+  await page.goto('/workspaces')
+  await expect(page.getByRole('button', { name: '更新', exact: true })).toHaveCount(0)
 
   await page.goto('/schedules')
   await page.locator('.sticky button').first().click()

@@ -1079,6 +1079,13 @@ scenarios:
     tag: "@settings-home-channel"
     timeout: 2m
     capabilities: [chromium]
+  - id: frontend.settings.resource-navigation
+    category: settings
+    description: Usage・Sandbox・Integrations の設定への移動、チーム設定の対象スコープ、旧URLとOAuth完了通知を検証する
+    kind: playwright
+    tag: "@settings-resource-navigation"
+    timeout: 2m
+    capabilities: [chromium]
   - id: frontend.settings.pools-scope-navigation
     category: settings
     description: team設定からPool操作へ移動しても設定サイドバーと選択中のteam scopeを維持する

@@ -1,14 +1,11 @@
 'use client'
 
+import { SettingsPageHeader } from '@/components/settings'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { CheckCircle, ExternalLink, Plug, Unlink } from 'lucide-react'
-import TopBar from '../components/TopBar'
-import NavigationTabs from '../components/NavigationTabs'
 import { createAgentAPIProxyClientFromStorage } from '@/lib/agentapi-proxy-client'
 import { useToast } from '@/contexts/ToastContext'
-import { useTeamScope } from '@/contexts/TeamScopeContext'
 import { IntegrationScope, SciaIntegration, SciaIntegrationsResponse } from '@/types/settings'
-import { ResourcePageLayout, ResourcePageMain, ResourceSidebar } from '@/design-system'
 
 type SelectedScopeGroups = Record<string, Record<string, string>>
 
@@ -18,13 +15,11 @@ export default function IntegrationsPage() {
   const [integrations, setIntegrations] = useState<SciaIntegrationsResponse | null>(null)
   const [selectedScopeGroups, setSelectedScopeGroups] = useState<SelectedScopeGroups>({})
   const [selectedIntegrationID, setSelectedIntegrationID] = useState<string | null>(null)
-  const [sidebarVisible, setSidebarVisible] = useState(false)
   const [loading, setLoading] = useState(true)
   const [connectingIntegrationID, setConnectingIntegrationID] = useState<string | null>(null)
   const [revokingIntegrationID, setRevokingIntegrationID] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const { showToast } = useToast()
-  const { isTeamScope, isLoading: isTeamScopeLoading } = useTeamScope()
 
   const loadIntegrations = useCallback(async () => {
     setLoading(true)
@@ -55,21 +50,16 @@ export default function IntegrationsPage() {
     const connectedProvider = params.get('integration_connected')
     if (connectedProvider) {
       showToast(`${connectedProvider} 連携が完了しました`, 'success')
-      window.history.replaceState(null, '', '/integrations')
+      params.delete('integration_connected')
+      const query = params.toString()
+      const { pathname, hash } = window.location
+      window.history.replaceState(null, '', pathname + (query ? '?' + query : '') + hash)
     }
   }, [showToast])
 
   useEffect(() => {
-    if (isTeamScopeLoading) return
-
-    if (isTeamScope) {
-      setLoading(false)
-      setError(null)
-      return
-    }
-
     loadIntegrations()
-  }, [isTeamScope, isTeamScopeLoading, loadIntegrations])
+  }, [loadIntegrations])
 
   const visibleIntegrations = useMemo(() => {
     return (integrations?.integrations || []).filter((integration) => integration.released)
@@ -92,7 +82,6 @@ export default function IntegrationsPage() {
 
   const handleSelectIntegration = (integrationID: string) => {
     setSelectedIntegrationID(integrationID)
-    setSidebarVisible(false)
   }
 
   const setScopeGroup = (integration: SciaIntegration, groupID: string, scopeID: string) => {
@@ -145,199 +134,170 @@ export default function IntegrationsPage() {
   }
 
   return (
-    <main className="min-h-dvh bg-gray-50 dark:bg-gray-900">
-      <TopBar
-        title="Integrations"
-        showFilterButton={!isTeamScope}
-        filterButtonText="連携先"
-        onFilterToggle={() => setSidebarVisible(!sidebarVisible)}
-        showSettingsButton={true}
-      >
-        <div className="md:hidden">
-          <NavigationTabs />
+    <section>
+      <SettingsPageHeader title="Integrations" />
+      {loading ? (
+        <div className="flex items-center justify-center py-12">
+          <div className="h-8 w-8 animate-spin rounded-full border-b-2 border-blue-600"></div>
         </div>
-      </TopBar>
-
-      <ResourcePageLayout sidebar={!isTeamScope ? (
-          <IntegrationsSidebar
-            integrations={visibleIntegrations}
-            selectedIntegrationID={selectedIntegrationID}
-            isVisible={sidebarVisible}
-            onSelectIntegration={handleSelectIntegration}
-            onToggleVisibility={() => setSidebarVisible(!sidebarVisible)}
-          />
-        ) : null}>
-        <ResourcePageMain>
-          <div className="mx-auto max-w-5xl">
-            {isTeamScopeLoading || loading ? (
-              <div className="flex items-center justify-center py-12">
-                <div className="h-8 w-8 animate-spin rounded-full border-b-2 border-blue-600"></div>
-              </div>
-            ) : isTeamScope ? (
-              <div className="rounded-lg border border-gray-200 bg-white p-6 text-sm text-gray-600 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300">
-                チームでは利用できません。
-              </div>
-            ) : error ? (
-              <div className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700 dark:border-red-800 dark:bg-red-900/20 dark:text-red-300">
-                {error}
-              </div>
-            ) : !integrations?.enabled || visibleIntegrations.length === 0 ? (
-              <div className="rounded-lg border border-gray-200 bg-white p-6 text-sm text-gray-600 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300">
-                No SaaS integrations are available.
-              </div>
-            ) : selectedIntegration ? (
-              <section className="space-y-6">
-                <div className="rounded-lg border border-gray-200 bg-white p-5 shadow-sm dark:border-gray-700 dark:bg-gray-800">
-                  <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+      ) : error ? (
+        <div className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700 dark:border-red-800 dark:bg-red-900/20 dark:text-red-300">
+          {error}
+        </div>
+      ) : !integrations?.enabled || visibleIntegrations.length === 0 ? (
+        <div className="rounded-lg border border-gray-200 bg-white p-6 text-sm text-gray-600 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300">
+          No SaaS integrations are available.
+        </div>
+      ) : selectedIntegration ? (
+        <div className="grid min-w-0 gap-4 lg:grid-cols-[minmax(0,14rem)_minmax(0,1fr)]">
+          <IntegrationsList integrations={visibleIntegrations} selectedIntegrationID={selectedIntegrationID} onSelectIntegration={handleSelectIntegration} />
+          <section className="space-y-6">
+            <div className="rounded-lg border border-gray-200 bg-white p-5 shadow-sm dark:border-gray-700 dark:bg-gray-800">
+              <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-3">
+                    {selectedIntegration.icon_url ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img src={selectedIntegration.icon_url} alt="" className="h-8 w-8 shrink-0" />
+                    ) : (
+                      <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-gray-100 text-gray-500 dark:bg-gray-700 dark:text-gray-300">
+                        <Plug className="h-4 w-4" />
+                      </span>
+                    )}
                     <div className="min-w-0">
-                      <div className="flex items-center gap-3">
-                        {selectedIntegration.icon_url ? (
-                          // eslint-disable-next-line @next/next/no-img-element
-                          <img src={selectedIntegration.icon_url} alt="" className="h-8 w-8 shrink-0" />
-                        ) : (
-                          <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-gray-100 text-gray-500 dark:bg-gray-700 dark:text-gray-300">
-                            <Plug className="h-4 w-4" />
-                          </span>
-                        )}
-                        <div className="min-w-0">
-                          <h2 className="truncate text-xl font-semibold text-gray-900 dark:text-white">
-                            {selectedIntegration.name}
-                          </h2>
-                          {selectedIntegration.connected && (
-                            <span className="mt-1 inline-flex items-center gap-1 rounded-full bg-green-50 px-2 py-0.5 text-xs font-medium text-green-700 dark:bg-green-900/30 dark:text-green-300">
-                              <CheckCircle className="h-3.5 w-3.5" />
-                              Connected
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                      {selectedIntegration.description && (
-                        <p className="mt-3 max-w-3xl text-sm text-gray-600 dark:text-gray-300">
-                          {selectedIntegration.description}
-                        </p>
-                      )}
-                    </div>
-
-                    <div className="flex shrink-0 gap-2">
-                      <button
-                        type="button"
-                        onClick={() => startOAuth(selectedIntegration)}
-                        disabled={connectingIntegrationID === selectedIntegration.id || revokingIntegrationID === selectedIntegration.id}
-                        className="inline-flex min-w-0 items-center justify-center gap-1.5 rounded-md bg-blue-600 px-3 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 dark:focus:ring-offset-gray-800"
-                      >
-                        <ExternalLink className="h-4 w-4 shrink-0" />
-                        <span className="truncate">
-                          {connectingIntegrationID === selectedIntegration.id ? 'Connecting...' : selectedIntegration.connected ? 'Reconnect' : `Connect ${selectedIntegration.name}`}
-                        </span>
-                      </button>
+                      <h2 className="truncate text-xl font-semibold text-gray-900 dark:text-white">
+                        {selectedIntegration.name}
+                      </h2>
                       {selectedIntegration.connected && (
-                        <button
-                          type="button"
-                          onClick={() => revokeIntegration(selectedIntegration)}
-                          disabled={revokingIntegrationID === selectedIntegration.id || connectingIntegrationID === selectedIntegration.id}
-                          aria-label={`Revoke ${selectedIntegration.name}`}
-                          title={`Revoke ${selectedIntegration.name}`}
-                          className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-md border border-red-200 bg-white px-3 py-2 text-sm font-medium text-red-600 transition-colors hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-60 focus:outline-none focus:ring-2 focus:ring-red-500 focus:ring-offset-2 dark:border-red-900/70 dark:bg-gray-800 dark:text-red-300 dark:hover:bg-red-900/20 dark:focus:ring-offset-gray-800"
-                        >
-                          <Unlink className={`h-4 w-4 ${revokingIntegrationID === selectedIntegration.id ? 'animate-pulse' : ''}`} />
-                          <span>{revokingIntegrationID === selectedIntegration.id ? 'Revoking...' : 'Revoke'}</span>
-                        </button>
+                        <span className="mt-1 inline-flex items-center gap-1 rounded-full bg-green-50 px-2 py-0.5 text-xs font-medium text-green-700 dark:bg-green-900/30 dark:text-green-300">
+                          <CheckCircle className="h-3.5 w-3.5" />
+                          Connected
+                        </span>
                       )}
                     </div>
                   </div>
+                  {selectedIntegration.description && (
+                    <p className="mt-3 max-w-3xl text-sm text-gray-600 dark:text-gray-300">
+                      {selectedIntegration.description}
+                    </p>
+                  )}
                 </div>
 
-                <div>
-                  <h3 className="text-base font-semibold text-gray-900 dark:text-white">
-                    アクセスを許可するスコープ
-                  </h3>
-                  <div className="mt-4 grid gap-4 lg:grid-cols-2">
-                    {scopeGroups(selectedIntegration).map((group) => {
-                      const selectedScopeID = selectedScopeGroups[selectedIntegration.id]?.[group.id] ?? defaultScopeForGroup(group)
-                      const allowed = selectedScopeID !== denyScopeValue
-                      return (
-                        <ScopeGroupCard
-                          key={group.id}
-                          integration={selectedIntegration}
-                          group={group}
-                          selectedScopeID={selectedScopeID}
-                          allowed={allowed}
-                          onAllowedChange={(nextAllowed) => setScopeGroupAllowed(selectedIntegration, group, nextAllowed)}
-                          onScopeChange={(scopeID) => setScopeGroup(selectedIntegration, group.id, scopeID)}
-                        />
-                      )
-                    })}
-                  </div>
+                <div className="flex shrink-0 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => startOAuth(selectedIntegration)}
+                    disabled={connectingIntegrationID === selectedIntegration.id || revokingIntegrationID === selectedIntegration.id}
+                    className="inline-flex min-w-0 items-center justify-center gap-1.5 rounded-md bg-blue-600 px-3 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 dark:focus:ring-offset-gray-800"
+                  >
+                    <ExternalLink className="h-4 w-4 shrink-0" />
+                    <span className="truncate">
+                      {connectingIntegrationID === selectedIntegration.id ? 'Connecting...' : selectedIntegration.connected ? 'Reconnect' : `Connect ${selectedIntegration.name}`}
+                    </span>
+                  </button>
+                  {selectedIntegration.connected && (
+                    <button
+                      type="button"
+                      onClick={() => revokeIntegration(selectedIntegration)}
+                      disabled={revokingIntegrationID === selectedIntegration.id || connectingIntegrationID === selectedIntegration.id}
+                      aria-label={`Revoke ${selectedIntegration.name}`}
+                      title={`Revoke ${selectedIntegration.name}`}
+                      className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-md border border-red-200 bg-white px-3 py-2 text-sm font-medium text-red-600 transition-colors hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-60 focus:outline-none focus:ring-2 focus:ring-red-500 focus:ring-offset-2 dark:border-red-900/70 dark:bg-gray-800 dark:text-red-300 dark:hover:bg-red-900/20 dark:focus:ring-offset-gray-800"
+                    >
+                      <Unlink className={`h-4 w-4 ${revokingIntegrationID === selectedIntegration.id ? 'animate-pulse' : ''}`} />
+                      <span>{revokingIntegrationID === selectedIntegration.id ? 'Revoking...' : 'Revoke'}</span>
+                    </button>
+                  )}
                 </div>
-              </section>
-            ) : null}
-          </div>
-        </ResourcePageMain>
-      </ResourcePageLayout>
-    </main>
+              </div>
+            </div>
+
+            <div>
+              <h3 className="text-base font-semibold text-gray-900 dark:text-white">
+                アクセスを許可するスコープ
+              </h3>
+              <div className="mt-4 grid gap-4 lg:grid-cols-2">
+                {scopeGroups(selectedIntegration).map((group) => {
+                  const selectedScopeID = selectedScopeGroups[selectedIntegration.id]?.[group.id] ?? defaultScopeForGroup(group)
+                  const allowed = selectedScopeID !== denyScopeValue
+                  return (
+                    <ScopeGroupCard
+                      key={group.id}
+                      integration={selectedIntegration}
+                      group={group}
+                      selectedScopeID={selectedScopeID}
+                      allowed={allowed}
+                      onAllowedChange={(nextAllowed) => setScopeGroupAllowed(selectedIntegration, group, nextAllowed)}
+                      onScopeChange={(scopeID) => setScopeGroup(selectedIntegration, group.id, scopeID)}
+                    />
+                  )
+                })}
+              </div>
+            </div>
+          </section>
+        </div>
+      ) : null}
+    </section>
   )
 }
 
-function IntegrationsSidebar({
+function IntegrationsList({
   integrations,
   selectedIntegrationID,
-  isVisible,
   onSelectIntegration,
-  onToggleVisibility,
 }: {
   integrations: SciaIntegration[]
   selectedIntegrationID: string | null
-  isVisible: boolean
   onSelectIntegration: (integrationID: string) => void
-  onToggleVisibility: () => void
 }) {
   return (
-    <ResourceSidebar open={isVisible} onClose={onToggleVisibility} navigation={<NavigationTabs />} title="連携先一覧">
+    <div>
+      <h2 className="mb-1 text-sm font-semibold">連携先一覧</h2>
       <p className="mb-3 text-xs text-[var(--cc-color-text-muted)]">連携先を選んでスコープを設定</p>
-        <div className="space-y-2">
-          {integrations.map((integration) => {
-            const active = integration.id === selectedIntegrationID
-            return (
-              <button
-                key={integration.id}
-                type="button"
-                onClick={() => onSelectIntegration(integration.id)}
-                className={`w-full rounded-md border px-3 py-3 text-left transition-colors ${
-                  active
-                    ? 'border-blue-200 bg-blue-50 text-blue-800 dark:border-blue-800 dark:bg-blue-900/30 dark:text-blue-200'
-                    : 'border-transparent text-gray-700 hover:border-gray-200 hover:bg-gray-50 dark:text-gray-300 dark:hover:border-gray-700 dark:hover:bg-gray-700/60'
-                }`}
-              >
-                <div className="flex items-start gap-3">
-                  {integration.icon_url ? (
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img src={integration.icon_url} alt="" className="mt-0.5 h-6 w-6 shrink-0" />
-                  ) : (
-                    <span className="mt-0.5 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded bg-gray-100 text-gray-500 dark:bg-gray-700 dark:text-gray-300">
-                      <Plug className="h-3.5 w-3.5" />
+      <div className="space-y-2">
+        {integrations.map((integration) => {
+          const active = integration.id === selectedIntegrationID
+          return (
+            <button
+              key={integration.id}
+              type="button"
+              onClick={() => onSelectIntegration(integration.id)}
+              className={`w-full rounded-md border px-3 py-3 text-left transition-colors ${
+                active
+                  ? 'border-blue-200 bg-blue-50 text-blue-800 dark:border-blue-800 dark:bg-blue-900/30 dark:text-blue-200'
+                  : 'border-transparent text-gray-700 hover:border-gray-200 hover:bg-gray-50 dark:text-gray-300 dark:hover:border-gray-700 dark:hover:bg-gray-700/60'
+              }`}
+            >
+              <div className="flex items-start gap-3">
+                {integration.icon_url ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={integration.icon_url} alt="" className="mt-0.5 h-6 w-6 shrink-0" />
+                ) : (
+                  <span className="mt-0.5 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded bg-gray-100 text-gray-500 dark:bg-gray-700 dark:text-gray-300">
+                    <Plug className="h-3.5 w-3.5" />
+                  </span>
+                )}
+                <span className="min-w-0 flex-1">
+                  <span className="flex items-center gap-2">
+                    <span className="truncate text-sm font-medium">
+                      {integration.name}
                     </span>
-                  )}
-                  <span className="min-w-0 flex-1">
-                    <span className="flex items-center gap-2">
-                      <span className="truncate text-sm font-medium">
-                        {integration.name}
-                      </span>
-                      {integration.connected && (
-                        <CheckCircle className="h-3.5 w-3.5 shrink-0 text-green-600 dark:text-green-400" />
-                      )}
-                    </span>
-                    {integration.description && (
-                      <span className={`mt-1 line-clamp-2 block text-xs ${active ? 'text-blue-700 dark:text-blue-300' : 'text-gray-500 dark:text-gray-400'}`}>
-                        {integration.description}
-                      </span>
+                    {integration.connected && (
+                      <CheckCircle className="h-3.5 w-3.5 shrink-0 text-green-600 dark:text-green-400" />
                     )}
                   </span>
-                </div>
-              </button>
-            )
-          })}
-        </div>
-    </ResourceSidebar>
+                  {integration.description && (
+                    <span className={`mt-1 line-clamp-2 block text-xs ${active ? 'text-blue-700 dark:text-blue-300' : 'text-gray-500 dark:text-gray-400'}`}>
+                      {integration.description}
+                    </span>
+                  )}
+                </span>
+              </div>
+            </button>
+          )
+        })}
+      </div>
+    </div>
   )
 }
 

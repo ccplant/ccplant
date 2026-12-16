@@ -257,7 +257,7 @@ export default function SandboxDomainsButton({ sessionId, agentAPI }: SandboxDom
                   {selectedDomains.size > 0 && policies.length === 0 && (
                     <div className="border-t border-gray-200 dark:border-gray-700 pt-4">
                       <p className="text-sm text-gray-500 dark:text-gray-400">
-                        ドメインを追加するには、まず<a href="/sandbox-policies" className="text-blue-600 hover:underline ml-1">サンドボックスポリシー</a>を作成してください。
+                        ドメインを追加するには、まず<a href="/settings/personal/sandbox-policies" className="text-blue-600 hover:underline ml-1">サンドボックスポリシー</a>を作成してください。
                       </p>
                     </div>
                   )}
