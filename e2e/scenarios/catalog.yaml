@@ -531,6 +531,17 @@ scenarios:
       live_session: true
       pool: ""
       agent_type: codex-acp
+  - id: api.session.acp-plan-operations
+    category: session
+    description: Codex と Claude の実 ACP plan_update と Pi の従来の応答を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestACPPlanOperations
+    timeout: 20m
+    capabilities: [external-session-manager, billable-agent]
+    parameters:
+      live_session: true
+      pool: ""
   - id: api.session.acp-capability-profiles
     category: session
     description: Codex・Claude・Piの実ACP handshakeがagent別profileを選択し、標準・拡張capabilityのlosslessなsession snapshotをAPIへ公開する
@@ -1061,6 +1072,13 @@ scenarios:
     description: team Session ProfileのPool候補取得がteam_idを送り、そのチームで利用可能なPoolを選択肢に表示する
     kind: playwright
     tag: "@team-session-profile-pool"
+    timeout: 2m
+    capabilities: [chromium]
+  - id: frontend.session.acp-plan-operations
+    category: session
+    description: ACP plan の ID ごとの置換・削除、履歴再読み込み、従来のチェックリスト表示を検証する
+    kind: playwright
+    tag: "@acp-plan-operations"
     timeout: 2m
     capabilities: [chromium]
   - id: frontend.session.progress-state-machine

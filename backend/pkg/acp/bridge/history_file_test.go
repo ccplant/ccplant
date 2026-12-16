@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -196,5 +197,40 @@ func TestEmitUpdateRecordsReplayWithoutRestoredHistory(t *testing.T) {
 
 	if got := strings.Join(historyKinds(t, b), "\n"); got != "user_message_chunk:今日の社会情勢を教えてください。\nagent_message_chunk:最新の情報を確認するため、Web検索ツールを読み込みます。" {
 		t.Fatalf("history=%s, want replay recorded", got)
+	}
+}
+
+func TestEmitUpdateRestoresIdentifiedPlanOperations(t *testing.T) {
+	const initial = `{"sessionUpdate":"plan_update","plan":{"type":"items","planId":"checklist","entries":[]}}`
+	const revision = `{"sessionUpdate":"plan_update","plan":{"type":"markdown","planId":"checklist","content":"## Revised","path":"/workspace/PLAN.md"}}`
+	const removal = `{"sessionUpdate":"plan_removed","planId":"checklist"}`
+	b := restoredBridge(t, initial, revision, removal)
+
+	emitAll(t, b, true, initial, revision)
+	emitAll(t, b, false, revision, removal)
+
+	want := []string{initial, revision, removal, revision, removal}
+	if len(b.history) != len(want) {
+		t.Fatalf("history length = %d, want %d", len(b.history), len(want))
+	}
+	for index, raw := range b.history {
+		var notification struct {
+			Params struct {
+				Update json.RawMessage `json:"update"`
+			} `json:"params"`
+		}
+		if err := json.Unmarshal(raw, &notification); err != nil {
+			t.Fatal(err)
+		}
+		var got, expected acp.SessionUpdate
+		if err := json.Unmarshal(notification.Params.Update, &got); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal([]byte(want[index]), &expected); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(got, expected) {
+			t.Fatalf("history update %d = %s, want %s", index, notification.Params.Update, want[index])
+		}
 	}
 }

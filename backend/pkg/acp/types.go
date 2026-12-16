@@ -17,6 +17,8 @@ type ClientCapabilities struct {
 	Filesystem FileSystemCapabilities `json:"fs"`
 	// Terminal management
 	Terminal bool `json:"terminal"`
+	// Plan advertises support for identified plan updates and removals.
+	Plan *PlanCapabilities `json:"plan,omitempty"`
 	// Session-scoped protocol features.
 	Session *ClientSessionCapabilities `json:"session,omitempty"`
 	// Meta is ACP's standard extension point. Values are namespaced by the
@@ -31,6 +33,9 @@ type ClientCapabilities struct {
 type ClientSessionCapabilities struct {
 	Compaction *CompactionCapabilities `json:"compaction,omitempty"`
 }
+
+// PlanCapabilities is the ACP v1 marker for plan operations.
+type PlanCapabilities struct{}
 
 // CompactionCapabilities advertises support for the standard ID-addressed
 // compaction lifecycle. The ACP capability currently has no options.
@@ -253,6 +258,8 @@ const (
 	SessionUpdateKindToolCall                SessionUpdateKind = "tool_call"
 	SessionUpdateKindToolCallUpdate          SessionUpdateKind = "tool_call_update"
 	SessionUpdateKindPlan                    SessionUpdateKind = "plan"
+	SessionUpdateKindPlanUpdate              SessionUpdateKind = "plan_update"
+	SessionUpdateKindPlanRemoved             SessionUpdateKind = "plan_removed"
 	SessionUpdateKindAvailableCommandsUpdate SessionUpdateKind = "available_commands_update"
 	SessionUpdateKindSessionInfoUpdate       SessionUpdateKind = "session_info_update"
 	SessionUpdateKindCurrentModeUpdate       SessionUpdateKind = "current_mode_update"
@@ -282,6 +289,15 @@ type PlanEntry struct {
 	Priority string `json:"priority"` // "high", "medium", "low"
 }
 
+// Plan is a complete, identified list of items or Markdown document.
+type Plan struct {
+	Type    string       `json:"type"`
+	ID      string       `json:"planId"`
+	Entries *[]PlanEntry `json:"entries,omitempty"`
+	Content *string      `json:"content,omitempty"`
+	Path    string       `json:"path,omitempty"`
+}
+
 // SessionUpdate is a discriminated union; Kind determines which fields apply.
 type SessionUpdate struct {
 	// Discriminant field
@@ -302,6 +318,10 @@ type SessionUpdate struct {
 
 	// plan – ACP sends entries (structured list), not a plain string.
 	Entries []PlanEntry `json:"entries,omitempty"`
+
+	// plan_update / plan_removed
+	Plan   *Plan  `json:"plan,omitempty"`
+	PlanID string `json:"planId,omitempty"`
 
 	// session_info_update
 	Title string `json:"title,omitempty"`

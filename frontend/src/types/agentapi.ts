@@ -288,6 +288,7 @@ export interface SessionMessage {
   session_id?: string; // Made optional (not in API spec)
   metadata?: Record<string, unknown>;
   type?: 'normal' | 'error' | 'question' | 'plan';
+  planOperation?: { id: string; hidden: boolean };
   toolUseId?: string;
   parentToolUseId?: string;
   status?: 'success' | 'error';
