@@ -152,6 +152,8 @@ test('workspace and storage screens use the shared resource language @design-sys
     const actionBar = page.locator('.cc-resource-page-actions')
     const createAction = actionBar.getByText(resource.create, { exact: true })
     await expect(createAction).toBeVisible()
+    const mainTopPadding = await page.locator('.cc-resource-main').evaluate(main => getComputedStyle(main).paddingTop)
+    expect(mainTopPadding).toBe(resource.path === '/chats' ? '8px' : '16px')
     const placement = await actionBar.evaluate((bar) => {
       const action = bar.querySelector<HTMLElement>('.cc-action--primary')!
       const barBox = bar.getBoundingClientRect()
@@ -160,10 +162,23 @@ test('workspace and storage screens use the shared resource language @design-sys
         position: getComputedStyle(bar).position,
         rightGap: Math.round(innerWidth - barBox.right),
         bottomGap: Math.round(innerHeight - barBox.bottom),
+        actionWidth: actionBox.width,
         actionHeight: actionBox.height,
+        actionRadius: getComputedStyle(action).borderRadius,
+        actionFontSize: getComputedStyle(action).fontSize,
+        iconVisible: action.querySelector('svg')?.getBoundingClientRect().width === 16 || action.querySelector('svg')?.getBoundingClientRect().width === 18,
       }
     })
-    expect(placement).toEqual({ position: 'fixed', rightGap: 16, bottomGap: 16, actionHeight: 48 })
+    expect(placement).toEqual({
+      position: 'fixed',
+      rightGap: 16,
+      bottomGap: 16,
+      actionWidth: 48,
+      actionHeight: 48,
+      actionRadius: '999px',
+      actionFontSize: '0px',
+      iconVisible: true,
+    })
   }
 
   for (const path of ['/workspaces', '/integrations']) {

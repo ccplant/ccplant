@@ -13,7 +13,7 @@ categories:
 scenarios:
   - id: frontend.integration.design-system
     category: integration
-    description: Resource画面の固定幅sidebar・desktop上部/mobile右下の新規作成操作・更新ボタン非表示・mobile drawer、Workspace・Storage・Addonのprimitive、addon iframeのsemantic tokenが同じdesign-system契約を使う
+    description: Resource画面の固定幅sidebar・desktop上部/mobile右下の丸い「＋」新規作成操作・更新ボタン非表示・mobile drawer、Workspace・Storage・Addonのprimitive、addon iframeのsemantic tokenが同じdesign-system契約を使う
     kind: playwright
     file: design-system.spec.ts
     tag: "@design-system"
