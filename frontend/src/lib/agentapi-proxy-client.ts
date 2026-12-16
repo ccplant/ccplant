@@ -1402,7 +1402,7 @@ export class AgentAPIProxyClient {
     return this.makeRequest(`/workspaces/${encodeURIComponent(workspaceId)}`);
   }
 
-  async updateWorkspace(workspaceId: string, input: { name?: string; description?: string; tags?: Record<string, string> }): Promise<Workspace> {
+  async updateWorkspace(workspaceId: string, input: { name?: string; description?: string; tags?: Record<string, string>; allow_personal_use?: boolean }): Promise<Workspace> {
     return this.makeRequest(`/workspaces/${encodeURIComponent(workspaceId)}`, {
       method: 'PATCH',
       body: JSON.stringify(input),

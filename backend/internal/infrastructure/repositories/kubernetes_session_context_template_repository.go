@@ -3,10 +3,12 @@ package repositories
 import (
 	"context"
 	"encoding/json"
+	"errors"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
@@ -34,7 +36,10 @@ func (r *KubernetesSessionContextTemplateRepository) Create(ctx context.Context,
 	if err != nil {
 		return err
 	}
-	_, err = r.client.CoreV1().Secrets(r.namespace).Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: contextTemplatePrefix + template.ID, Labels: map[string]string{contextTemplateLabel: "true", contextTemplateUserLabel: sanitizeLabelValue(template.OwnerUserID)}}, Data: map[string][]byte{contextTemplateKey: raw}}, metav1.CreateOptions{})
+	created, err := r.client.CoreV1().Secrets(r.namespace).Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: contextTemplatePrefix + template.ID, Labels: map[string]string{contextTemplateLabel: "true", contextTemplateUserLabel: sanitizeLabelValue(template.OwnerUserID)}}, Data: map[string][]byte{contextTemplateKey: raw}}, metav1.CreateOptions{})
+	if err == nil {
+		template.ResourceVersion = created.ResourceVersion
+	}
 	return err
 }
 
@@ -50,6 +55,7 @@ func (r *KubernetesSessionContextTemplateRepository) Get(ctx context.Context, id
 	if err := json.Unmarshal(s.Data[contextTemplateKey], &template); err != nil {
 		return nil, err
 	}
+	template.ResourceVersion = s.ResourceVersion
 	return &template, nil
 }
 
@@ -74,6 +80,7 @@ func (r *KubernetesSessionContextTemplateRepository) List(ctx context.Context, f
 			}
 		}
 		if allowed {
+			template.ResourceVersion = item.ResourceVersion
 			copy := template
 			result = append(result, &copy)
 		}
@@ -90,8 +97,14 @@ func (r *KubernetesSessionContextTemplateRepository) Update(ctx context.Context,
 	if err != nil {
 		return err
 	}
+	if template.ResourceVersion != s.ResourceVersion {
+		return apierrors.NewConflict(schema.GroupResource{Resource: "secrets"}, s.Name, errors.New("workspace changed since it was read"))
+	}
 	s.Data[contextTemplateKey] = raw
-	_, err = r.client.CoreV1().Secrets(r.namespace).Update(ctx, s, metav1.UpdateOptions{})
+	updated, err := r.client.CoreV1().Secrets(r.namespace).Update(ctx, s, metav1.UpdateOptions{})
+	if err == nil {
+		template.ResourceVersion = updated.ResourceVersion
+	}
 	return err
 }
 

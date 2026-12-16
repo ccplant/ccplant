@@ -270,3 +270,41 @@ func TestResolveStartWorkspaceSelectorRejectsAmbiguousMatch(t *testing.T) {
 		t.Fatalf("error=%v, want HTTP 409", err)
 	}
 }
+
+func TestResolveTeamWorkspaceForPersonalSession(t *testing.T) {
+	template := &entities.SessionContextTemplate{
+		ID: "workspace-team", SnapshotID: "tpl_team", SessionProfileID: "team-profile",
+		Scope: entities.ScopeTeam, TeamID: "org/team", Status: entities.SessionContextTemplateReady,
+	}
+	controller := &SessionController{contextTemplateRepo: &contextTemplateStateRepo{templates: []*entities.SessionContextTemplate{template}}}
+	for _, tt := range []struct {
+		name       string
+		teams      []string
+		allow      bool
+		wantStatus int
+	}{
+		{name: "disabled", teams: []string{"org/team"}, wantStatus: http.StatusBadRequest},
+		{name: "non-member", allow: true, wantStatus: http.StatusForbidden},
+		{name: "member", teams: []string{"org/team"}, allow: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			template.AllowPersonalUse = tt.allow
+			ctx := echo.New().NewContext(httptest.NewRequest(http.MethodPost, "/start", nil), httptest.NewRecorder())
+			ctx.Set("authz_context", &auth.AuthorizationContext{
+				PersonalScope: auth.PersonalScopeAuth{UserID: "alice", CanCreate: true},
+				TeamScope:     auth.TeamScopeAuth{Teams: tt.teams},
+			})
+			req := entities.StartRequest{Scope: entities.ScopeUser, WorkspaceID: template.ID}
+			_, err := controller.resolveStartWorkspace(ctx, &req, false)
+			if tt.wantStatus != 0 {
+				if httpErr, ok := err.(*echo.HTTPError); !ok || httpErr.Code != tt.wantStatus {
+					t.Fatalf("error=%v, want HTTP %d", err, tt.wantStatus)
+				}
+				return
+			}
+			if err != nil || req.Params == nil || req.Params.ResumeFrom != template.SnapshotID || req.SessionProfileID != "" {
+				t.Fatalf("personal launch: request=%+v err=%v", req, err)
+			}
+		})
+	}
+}

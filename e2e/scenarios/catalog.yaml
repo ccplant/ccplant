@@ -743,6 +743,17 @@ scenarios:
     package: ./scenarios/api
     test: TestClaudeWorkspaceImportInfersSessionIDFromFilename
     timeout: 1m
+  - id: api.session.team-workspace-personal-use
+    category: session
+    description: チームWorkspaceの個人スコープでの起動を初期状態で拒否し、許可・取り消しを反映する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestTeamWorkspacePersonalUse
+    timeout: 2m
+    capabilities: [external-session-manager]
+    parameters:
+      pool: ""
+      team_id: ""
   - id: api.session.storage-tag-namespace
     category: session
     description: 共有Storageをrepositoryタグごとに分離し同じタグで再起動すると内容を復元できる

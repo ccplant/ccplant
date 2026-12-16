@@ -23,6 +23,7 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionstate"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 )
 
 const maxClaudeTranscriptImportBytes = 64 << 20
@@ -474,9 +475,10 @@ func (c *SessionController) UpdateSessionContextTemplate(ctx echo.Context) error
 		return err
 	}
 	var input struct {
-		Name        *string            `json:"name"`
-		Description *string            `json:"description"`
-		Tags        *map[string]string `json:"tags"`
+		Name             *string            `json:"name"`
+		Description      *string            `json:"description"`
+		Tags             *map[string]string `json:"tags"`
+		AllowPersonalUse *bool              `json:"allow_personal_use"`
 	}
 	if err := ctx.Bind(&input); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "invalid request")
@@ -486,6 +488,12 @@ func (c *SessionController) UpdateSessionContextTemplate(ctx echo.Context) error
 		if template.Name == "" {
 			return echo.NewHTTPError(http.StatusBadRequest, "name is required")
 		}
+	}
+	if input.AllowPersonalUse != nil {
+		if template.Scope != entities.ScopeTeam {
+			return echo.NewHTTPError(http.StatusBadRequest, "allow_personal_use is only supported for team workspaces")
+		}
+		template.AllowPersonalUse = *input.AllowPersonalUse
 	}
 	if input.Description != nil {
 		template.Description = strings.TrimSpace(*input.Description)
@@ -498,6 +506,9 @@ func (c *SessionController) UpdateSessionContextTemplate(ctx echo.Context) error
 		template.Tags = tags
 	}
 	if err := c.contextTemplateRepo.Update(ctx.Request().Context(), template); err != nil {
+		if apierrors.IsConflict(err) {
+			return echo.NewHTTPError(http.StatusConflict, "workspace changed while saving; reload and try again")
+		}
 		return err
 	}
 	return ctx.JSON(http.StatusOK, template)
@@ -618,7 +629,7 @@ func (c *SessionController) resolveContextTemplate(ctx echo.Context, req *entiti
 	if authz == nil || !authz.CanAccessResource(template.OwnerUserID, string(template.Scope), template.TeamID) {
 		return nil, echo.NewHTTPError(http.StatusForbidden, "context template access denied")
 	}
-	if req.Scope != template.Scope || req.TeamID != template.TeamID {
+	if !template.AllowsPersonalRestore(req.Scope, req.TeamID) && (req.Scope != template.Scope || req.TeamID != template.TeamID) {
 		return nil, echo.NewHTTPError(http.StatusBadRequest, "session scope must match context template scope")
 	}
 	if req.Params == nil {
@@ -870,7 +881,7 @@ func applyContextTemplateLaunch(req *entities.StartRequest, template *entities.S
 	for key, value := range template.Tags {
 		req.Tags[key] = value
 	}
-	if req.SessionProfileID == "" {
+	if req.SessionProfileID == "" && !template.AllowsPersonalRestore(req.Scope, req.TeamID) {
 		req.SessionProfileID = template.SessionProfileID
 	}
 	if req.Params == nil {

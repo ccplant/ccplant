@@ -148,11 +148,14 @@ func TestManagerTemplateSnapshotBindsWorkspaceToSessionRoute(t *testing.T) {
 		{SessionID: "source-session", RemoteSessionID: "source-runtime", ManagerID: manager.ID, UserID: "alice", Scope: string(entities.ScopeUser)},
 		{SessionID: "restore-session", RemoteSessionID: "restore-runtime", ManagerID: manager.ID, UserID: "alice", Scope: string(entities.ScopeUser), ContextTemplateID: "tpl_ready"},
 		{SessionID: "foreign-session", RemoteSessionID: "foreign-runtime", ManagerID: manager.ID, UserID: "alice", Scope: string(entities.ScopeUser), ContextTemplateID: "tpl_foreign"},
+		{SessionID: "personal-session", RemoteSessionID: "personal-runtime", ManagerID: manager.ID, UserID: "alice", Scope: string(entities.ScopeUser), ContextTemplateID: "tpl_team"},
 		{SessionID: "unbound-session", RemoteSessionID: "unbound-runtime", ManagerID: manager.ID, UserID: "alice", Scope: string(entities.ScopeUser)},
 	} {
 		requireNoError(t, routes.Save(ctx, route))
 	}
+	teamWorkspace := &entities.SessionContextTemplate{ID: "tpl_team", SnapshotID: "tpl_team", Scope: entities.ScopeTeam, TeamID: "org/team", Status: entities.SessionContextTemplateReady}
 	templates := &contextTemplateStateRepo{templates: []*entities.SessionContextTemplate{
+		teamWorkspace,
 		{ID: "tpl_saving", SnapshotID: "tpl_saving", SourceSessionID: "source-session", OwnerUserID: "alice", Scope: entities.ScopeUser, Status: entities.SessionContextTemplatePreparing},
 		{ID: "tpl_foreign_saving", SnapshotID: "tpl_foreign_saving", SourceSessionID: "other-session", OwnerUserID: "mallory", Scope: entities.ScopeUser, Status: entities.SessionContextTemplatePreparing},
 		{ID: "tpl_ready", SnapshotID: "tpl_ready", SourceSessionID: "source-session", OwnerUserID: "alice", Scope: entities.ScopeUser, Status: entities.SessionContextTemplateReady},
@@ -160,7 +163,7 @@ func TestManagerTemplateSnapshotBindsWorkspaceToSessionRoute(t *testing.T) {
 		{ID: "tpl_foreign", SnapshotID: "tpl_foreign", SourceSessionID: "foreign-source", OwnerUserID: "mallory", Scope: entities.ScopeUser, Status: entities.SessionContextTemplateReady},
 	}}
 	snapshots := &importedWorkspaceStore{values: map[string][]byte{
-		"tpl_ready": []byte("owned"), "tpl_other": []byte("other"), "tpl_foreign": []byte("foreign"),
+		"tpl_team": []byte("shared"), "tpl_ready": []byte("owned"), "tpl_other": []byte("other"), "tpl_foreign": []byte("foreign"),
 	}}
 	controller := NewSessionPoolController(store, routes).
 		WithSessionStateStore(snapshots).
@@ -198,6 +201,23 @@ func TestManagerTemplateSnapshotBindsWorkspaceToSessionRoute(t *testing.T) {
 		nil, params("restore-runtime", "tpl_ready"), headers)
 	if ownedLoad.Code != http.StatusOK || ownedLoad.Body.String() != "owned" {
 		t.Fatalf("owned load status=%d body=%q", ownedLoad.Code, ownedLoad.Body.String())
+	}
+
+	for _, tc := range []struct {
+		allow  bool
+		status int
+	}{
+		{false, http.StatusNotFound},
+		{true, http.StatusOK},
+		{false, http.StatusNotFound},
+	} {
+		teamWorkspace.AllowPersonalUse = tc.allow
+		result := callSessionPoolHandler(t, controller.LoadManagerTemplateSnapshot, http.MethodGet,
+			"/internal/session-managers/manager-a/sessions/personal-runtime/template-snapshots/tpl_team",
+			nil, params("personal-runtime", "tpl_team"), headers)
+		if result.Code != tc.status {
+			t.Fatalf("opt-in=%v: status=%d, want %d", tc.allow, result.Code, tc.status)
+		}
 	}
 
 	for name, ids := range map[string][2]string{
