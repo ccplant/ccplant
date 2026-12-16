@@ -3,10 +3,12 @@ package acp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -32,11 +34,12 @@ type Client struct {
 	verbose            bool
 	clientCapabilities ClientCapabilities
 
-	sessionId   string
-	agentCaps   AgentCapabilities
-	negotiated  NegotiatedCapabilities
-	mu          sync.RWMutex
-	sessionInfo SessionRuntimeInfo
+	sessionId     string
+	workspaceRoot string
+	agentCaps     AgentCapabilities
+	negotiated    NegotiatedCapabilities
+	mu            sync.RWMutex
+	sessionInfo   SessionRuntimeInfo
 
 	loadingSession atomic.Bool
 
@@ -125,26 +128,100 @@ func (c *Client) registerHandlers() {
 	c.rpc.RegisterRequestHandler("fs/read_text_file", func(_ context.Context, raw json.RawMessage) (interface{}, error) {
 		var p FsReadTextFileParams
 		if err := json.Unmarshal(raw, &p); err != nil {
-			return nil, fmt.Errorf("parse fs/read_text_file: %w", err)
+			return nil, invalidParamsError("invalid fs/read_text_file parameters")
 		}
-		data, err := os.ReadFile(p.Path)
+		if p.Line != nil && *p.Line == 0 {
+			return nil, invalidParamsError("fs/read_text_file line must be 1-based")
+		}
+		root, relativePath, err := c.filesystemTarget(p.SessionId, p.Path)
 		if err != nil {
-			return nil, fmt.Errorf("read file %s: %w", p.Path, err)
+			return nil, err
 		}
-		return FsReadTextFileResult{Text: string(data)}, nil
+		defer func() { _ = root.Close() }()
+		data, err := root.ReadFile(relativePath)
+		if err != nil {
+			return nil, filesystemOperationError("read", err)
+		}
+		return FsReadTextFileResult{Content: selectLineRange(string(data), p.Line, p.Limit)}, nil
 	})
 
 	// fs/write_text_file (agent→client, bidirectional RPC)
 	c.rpc.RegisterRequestHandler("fs/write_text_file", func(_ context.Context, raw json.RawMessage) (interface{}, error) {
 		var p FsWriteTextFileParams
 		if err := json.Unmarshal(raw, &p); err != nil {
-			return nil, fmt.Errorf("parse fs/write_text_file: %w", err)
+			return nil, invalidParamsError("invalid fs/write_text_file parameters")
 		}
-		if err := os.WriteFile(p.Path, []byte(p.Text), 0644); err != nil {
-			return nil, fmt.Errorf("write file %s: %w", p.Path, err)
+		root, relativePath, err := c.filesystemTarget(p.SessionId, p.Path)
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = root.Close() }()
+		if err := root.WriteFile(relativePath, []byte(p.Content), 0644); err != nil {
+			return nil, filesystemOperationError("write", err)
 		}
 		return FsWriteTextFileResult{}, nil
 	})
+}
+
+func invalidParamsError(message string) error {
+	return &jsonrpc.RPCError{Code: -32602, Message: message}
+}
+
+func filesystemOperationError(operation string, err error) error {
+	if errors.Is(err, os.ErrPermission) {
+		return &jsonrpc.RPCError{Code: -32000, Message: "filesystem " + operation + " denied"}
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		return &jsonrpc.RPCError{Code: -32000, Message: "filesystem path not found"}
+	}
+	return &jsonrpc.RPCError{Code: -32000, Message: "filesystem " + operation + " failed"}
+}
+
+func (c *Client) filesystemTarget(sessionId, path string) (*os.Root, string, error) {
+	c.mu.RLock()
+	activeSessionId, workspaceRoot := c.sessionId, c.workspaceRoot
+	c.mu.RUnlock()
+	if activeSessionId == "" || workspaceRoot == "" || sessionId != activeSessionId {
+		return nil, "", invalidParamsError("filesystem request does not belong to the active session")
+	}
+	if path == "" || !filepath.IsAbs(path) {
+		return nil, "", invalidParamsError("filesystem path must be absolute")
+	}
+	relativePath, err := filepath.Rel(workspaceRoot, filepath.Clean(path))
+	if err != nil || relativePath == ".." || strings.HasPrefix(relativePath, ".."+string(filepath.Separator)) || filepath.IsAbs(relativePath) {
+		return nil, "", invalidParamsError("filesystem path is outside the session workspace")
+	}
+	root, err := os.OpenRoot(workspaceRoot)
+	if err != nil {
+		return nil, "", filesystemOperationError("access", err)
+	}
+	return root, relativePath, nil
+}
+
+func selectLineRange(content string, line, limit *uint32) string {
+	start := 0
+	if line != nil {
+		for current := uint32(1); current < *line; current++ {
+			next := strings.IndexByte(content[start:], '\n')
+			if next < 0 {
+				return ""
+			}
+			start += next + 1
+		}
+	}
+	if limit == nil {
+		return content[start:]
+	}
+	end := start
+	for current := uint32(0); current < *limit && end < len(content); current++ {
+		next := strings.IndexByte(content[end:], '\n')
+		if next < 0 {
+			end = len(content)
+			break
+		}
+		end += next + 1
+	}
+	return content[start:end]
 }
 
 func (c *Client) handleSessionUpdate(raw json.RawMessage) {
@@ -265,6 +342,9 @@ func (c *Client) AgentCaps() AgentCapabilities {
 
 // NewSession creates a new ACP session and stores the session ID.
 func (c *Client) NewSession(ctx context.Context, cwd string, mcpServers []McpServer) error {
+	if !filepath.IsAbs(cwd) {
+		return fmt.Errorf("acp session/new: cwd must be absolute")
+	}
 	if mcpServers == nil {
 		mcpServers = []McpServer{}
 	}
@@ -280,7 +360,7 @@ func (c *Client) NewSession(ctx context.Context, cwd string, mcpServers []McpSer
 	if err := json.Unmarshal(raw, &result); err != nil {
 		return fmt.Errorf("acp session/new: parse result: %w", err)
 	}
-	c.setSessionRuntimeInfo(result.SessionId, result.Modes, result.ConfigOptions)
+	c.setSessionRuntimeInfo(result.SessionId, cwd, result.Modes, result.ConfigOptions)
 	if c.verbose {
 		log.Printf("[acp] session created: id=%s modes=%v configOptions=%d", result.SessionId, result.Modes, len(result.ConfigOptions))
 	}
@@ -311,6 +391,9 @@ func (c *Client) SessionRuntimeInfo() SessionRuntimeInfo {
 // On success the session ID is updated; on failure (session not found, etc.) the caller
 // should call NewSession to start fresh.
 func (c *Client) LoadSession(ctx context.Context, sessionId, cwd string, mcpServers []McpServer) error {
+	if !filepath.IsAbs(cwd) {
+		return fmt.Errorf("acp session/load: cwd must be absolute")
+	}
 	if mcpServers == nil {
 		mcpServers = []McpServer{}
 	}
@@ -327,17 +410,18 @@ func (c *Client) LoadSession(ctx context.Context, sessionId, cwd string, mcpServ
 	}
 	// session/load responses do not echo sessionId; the loaded ID is the one
 	// supplied by the client in the request.
-	c.setSessionRuntimeInfo(sessionId, result.Modes, result.ConfigOptions)
+	c.setSessionRuntimeInfo(sessionId, cwd, result.Modes, result.ConfigOptions)
 	if c.verbose {
 		log.Printf("[acp] session loaded: id=%s configOptions=%d", sessionId, len(result.ConfigOptions))
 	}
 	return nil
 }
 
-func (c *Client) setSessionRuntimeInfo(sessionId string, modes *SessionModeState, configOptions []ConfigOption) {
+func (c *Client) setSessionRuntimeInfo(sessionId, workspaceRoot string, modes *SessionModeState, configOptions []ConfigOption) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.sessionId = sessionId
+	c.workspaceRoot = filepath.Clean(workspaceRoot)
 	c.sessionInfo = SessionRuntimeInfo{
 		SessionId:              sessionId,
 		Modes:                  modes,
