@@ -285,7 +285,9 @@ func (s *Server) handleRPC(c echo.Context) error {
 		return c.JSON(http.StatusAccepted, map[string]bool{"ok": true})
 
 	case "session/cancel":
-		_ = s.bridge.Cancel(c.Request().Context())
+		if err := s.bridge.Cancel(c.Request().Context()); err != nil {
+			log.Printf("[acp-server] session/cancel cleanup failed: %v", err)
+		}
 		// Notifications don't require a response; requests get a simple ack.
 		return c.JSON(http.StatusOK, map[string]bool{"ok": true})
 
