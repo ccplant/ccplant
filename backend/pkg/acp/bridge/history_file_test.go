@@ -234,3 +234,49 @@ func TestEmitUpdateRestoresIdentifiedPlanOperations(t *testing.T) {
 		}
 	}
 }
+
+func TestSessionEventsSurviveBroadcastAndHistoryRestore(t *testing.T) {
+	updates := []string{
+		`{"sessionUpdate":"compaction_update","compactionId":"context","status":"in_progress","summary":[{"type":"text","text":"Retained"}],"_meta":{"adapter":true}}`,
+		`{"sessionUpdate":"compaction_summary_chunk","compactionId":"context","content":{"type":"text","text":" context"}}`,
+		`{"sessionUpdate":"compaction_update","compactionId":"context","status":"completed","error":null}`,
+		`{"sessionUpdate":"notice","severity":"warning","title":"Quota warning","description":"Running low","action":{"label":"Usage","url":"https://example.org"},"futureField":{"value":9007199254740993}}`,
+	}
+	path := filepath.Join(t.TempDir(), "history.jsonl")
+	live := New(nil, "session", false, "", false)
+	if err := live.SetHistoryFile(path); err != nil {
+		t.Fatal(err)
+	}
+	emitAll(t, live, false, updates...)
+
+	restored := New(nil, "session", false, "", false)
+	if err := restored.SetHistoryFile(path); err != nil {
+		t.Fatal(err)
+	}
+	emitAll(t, restored, true, updates...)
+	if !reflect.DeepEqual(live.history, restored.history) || len(restored.history) != len(updates) {
+		t.Fatalf("unexpected restored history: %q", restored.history)
+	}
+	for i, raw := range restored.history {
+		var msg struct {
+			Params struct {
+				Update json.RawMessage `json:"update"`
+			} `json:"params"`
+		}
+		if err := json.Unmarshal(raw, &msg); err != nil {
+			t.Fatal(err)
+		}
+		if string(msg.Params.Update) != updates[i] {
+			t.Fatalf("update %d = %s, want %s", i, msg.Params.Update, updates[i])
+		}
+	}
+}
+
+func TestReplayRecoversLegacyCompactionWithoutID(t *testing.T) {
+	b := restoredBridge(t, `{"sessionUpdate":"compaction_update","status":"completed"}`)
+
+	emitAll(t, b, true, `{"sessionUpdate":"compaction_update","compactionId":"recovered","status":"completed"}`)
+	if len(b.history) != 2 || !strings.Contains(string(b.history[1]), `"compactionId":"recovered"`) {
+		t.Fatalf("replayed compaction was not restored: %q", b.history)
+	}
+}

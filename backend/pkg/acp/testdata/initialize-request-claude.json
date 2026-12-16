@@ -8,7 +8,8 @@
     "terminal": false,
     "plan": {},
     "session": {
-      "compaction": {}
+      "compaction": {},
+      "notices": {}
     },
     "_meta": {
       "jetbrains": {

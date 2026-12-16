@@ -575,7 +575,7 @@ scenarios:
       model: gpt-5.6-sol
   - id: api.session.acp-compaction-visibility
     category: session
-    description: Codex ACPのcompactionを会話本文やsynthetic tool callではなく専用イベントとして扱い、resume後もYouメッセージとして表示しない
+    description: Codex ACP の compaction が専用イベントになり、resume 後も ID・状態・イベント内容を保持する
     kind: go-test
     package: ./scenarios/api
     test: TestACPCompactionIsNotUserMessage
@@ -1098,6 +1098,13 @@ scenarios:
     description: ACP plan の ID ごとの置換・削除、履歴再読み込み、従来のチェックリスト表示を検証する
     kind: playwright
     tag: "@acp-plan-operations"
+    timeout: 2m
+    capabilities: [chromium]
+  - id: frontend.session.acp-session-events
+    category: session
+    description: ACP compaction の進行・完了・失敗と notice の severity・action をライブ配信と履歴再読み込みで検証する
+    kind: playwright
+    tag: "@acp-session-events"
     timeout: 2m
     capabilities: [chromium]
   - id: frontend.session.progress-state-machine

@@ -82,6 +82,7 @@ type Bridge struct {
 	userMessageIndices      []int // history indices of each user_message_chunk
 	lastHistoryWasUserChunk bool
 	restoredHistory         bool
+	restoredCompactions     map[string]struct{}
 
 	// Agent-initiated RPCs (e.g. session/request_permission):
 	// We assign local sequential ids, emit them via SSE, and await replies on POST /rpc.
@@ -143,6 +144,12 @@ func (b *Bridge) SetHistoryFile(path string) error {
 		}
 		if json.Unmarshal(raw, &envelope) == nil && envelope.Params.Update.Kind != "" {
 			b.lifecycle.accept(envelope.Params.Update)
+			if id := envelope.Params.Update.CompactionID; id != "" {
+				if b.restoredCompactions == nil {
+					b.restoredCompactions = make(map[string]struct{})
+				}
+				b.restoredCompactions[id] = struct{}{}
+			}
 		}
 		b.history = append(b.history, raw)
 	}
@@ -167,7 +174,8 @@ func isTranscriptKind(kind acp.SessionUpdateKind) bool {
 		acp.SessionUpdateKindToolCallUpdate,
 		acp.SessionUpdateKindPlan,
 		acp.SessionUpdateKindPlanUpdate,
-		acp.SessionUpdateKindPlanRemoved:
+		acp.SessionUpdateKindPlanRemoved,
+		acp.SessionUpdateKindNotice:
 		return true
 	default:
 		return false
@@ -589,8 +597,13 @@ func (b *Bridge) emitUpdate(update acp.SessionUpdate) {
 		}
 		return
 	}
-	if update.Replayed && b.restoredHistory && isTranscriptKind(update.Kind) {
-		return
+	if update.Replayed && b.restoredHistory {
+		// Older history files stored compaction updates without IDs. Accept
+		// agent replay for those compactions so their state can be recovered.
+		_, restoredCompaction := b.restoredCompactions[update.CompactionID]
+		if restoredCompaction || isTranscriptKind(update.Kind) {
+			return
+		}
 	}
 	if !b.lifecycle.accept(update) {
 		if b.verbose {
