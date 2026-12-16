@@ -533,7 +533,7 @@ scenarios:
       agent_type: codex-acp
   - id: api.session.acp-plan-operations
     category: session
-    description: Codex と Claude の実 ACP plan_update と Pi の従来の応答を検証する
+    description: Codex の Plan モード、Claude のチェックリスト、Pi の従来の応答を実 ACP セッションで検証する
     kind: go-test
     package: ./scenarios/api
     test: TestACPPlanOperations
@@ -542,6 +542,7 @@ scenarios:
     parameters:
       live_session: true
       pool: ""
+      claude_session_profile_id: ""
   - id: api.session.acp-capability-profiles
     category: session
     description: Codex・Claude・Piの実ACP handshakeがagent別profileを選択し、標準・拡張capabilityのlosslessなsession snapshotをAPIへ公開する

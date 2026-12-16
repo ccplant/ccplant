@@ -30,22 +30,40 @@ func TestACPPlanOperations(t *testing.T) {
 			c := client(t)
 			tag := "acp-plan-" + apitest.UniqueName()
 			const reply = "ACP PLAN QA DONE"
-			prompt := "Use your native checklist planning tool to create two steps named " +
-				"Review checklist and Finish checklist. Mark both completed, then reply exactly " + reply + "."
-			if agent == "pi" {
-				prompt = "Reply exactly " + reply + " without using tools."
+			var prompt string
+			switch agent {
+			case "codex-acp":
+				prompt = "Produce a short Markdown plan for a fictional documentation cleanup. " +
+					"Include steps named Review checklist and Finish checklist. The task is planning only."
+			case "claude-acp":
+				prompt = "Invoke only built-in checklist tools (TodoWrite, or TaskCreate and TaskUpdate). " +
+					"Create two items named Review checklist and Finish checklist, then mark both items " +
+					"completed using the checklist tool. Reply exactly " + reply + "."
+			case "pi":
+				// The preview's mock model supports echo; real models can echo the same marker.
+				prompt = "echo(" + reply + ")"
 			}
 			var created struct {
 				SessionID string `json:"session_id"`
 			}
-			request(t, c, http.MethodPost, "/start", map[string]any{
-				"scope": "user",
-				"tags":  map[string]string{"e2e_run": tag},
-				"params": map[string]any{
-					"pool": pool, "agent_type": agent, "session_ttl": "10m",
-					"message": prompt, "docker": map[string]any{"enabled": false},
-				},
-			}, &created, http.StatusOK, http.StatusCreated, http.StatusAccepted)
+			params := map[string]any{
+				"pool": pool, "agent_type": agent, "session_ttl": "10m",
+				"docker": map[string]any{"enabled": false},
+			}
+			if agent != "codex-acp" {
+				params["message"] = prompt
+			}
+			start := map[string]any{
+				"scope":  "user",
+				"tags":   map[string]string{"e2e_run": tag},
+				"params": params,
+			}
+			if agent == "claude-acp" {
+				if profile := strings.TrimSpace(os.Getenv("E2E_PARAM_CLAUDE_SESSION_PROFILE_ID")); profile != "" {
+					start["session_profile_id"] = profile
+				}
+			}
+			request(t, c, http.MethodPost, "/start", start, &created, http.StatusOK, http.StatusCreated, http.StatusAccepted)
 			if created.SessionID == "" {
 				t.Fatal("start response did not contain session_id")
 			}
@@ -53,18 +71,65 @@ func TestACPPlanOperations(t *testing.T) {
 			t.Cleanup(func() {
 				deleteAndWaitForNoRunnerOwner(t, c, "/sessions/"+sessionID, created.SessionID, 2*time.Minute)
 			})
-			waitForACPPlanTranscript(t, c, sessionID, reply, agent != "pi")
+			if agent == "codex-acp" {
+				waitForSessionStatus(t, c, tag, created.SessionID, 4*time.Minute, "active", "stable", "running")
+				promptCodexInPlanMode(t, c, sessionID, prompt)
+			}
+			waitForACPPlanTranscript(t, c, sessionID, reply, agent)
 		})
 	}
 }
 
-func waitForACPPlanTranscript(t *testing.T, c *apitest.Client, sessionID, reply string, wantPlan bool) {
+func promptCodexInPlanMode(t *testing.T, c *apitest.Client, sessionID, prompt string) {
+	t.Helper()
+	path := "/" + sessionID
+	var session struct {
+		ID string `json:"sessionId"`
+	}
+	request(t, c, http.MethodGet, path+"/session", nil, &session, http.StatusOK)
+	if session.ID == "" {
+		t.Fatal("Codex ACP bridge did not expose a sessionId")
+	}
+	var mode struct {
+		Result struct {
+			ConfigOptions []struct {
+				ID           string `json:"id"`
+				CurrentValue string `json:"currentValue"`
+			} `json:"configOptions"`
+		} `json:"result"`
+	}
+	request(t, c, http.MethodPost, path+"/rpc", map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": "session/set_config_option",
+		"params": map[string]any{"sessionId": session.ID, "configId": "collaboration_mode", "value": "plan"},
+	}, &mode, http.StatusOK)
+	for _, option := range mode.Result.ConfigOptions {
+		if option.ID == "collaboration_mode" && option.CurrentValue == "plan" {
+			request(t, c, http.MethodPost, path+"/rpc", map[string]any{
+				"jsonrpc": "2.0", "id": 2, "method": "session/prompt",
+				"params": map[string]any{
+					"sessionId": session.ID,
+					"prompt":    []map[string]string{{"type": "text", "text": prompt}},
+				},
+			}, nil, http.StatusAccepted)
+			return
+		}
+	}
+	t.Fatal("Codex did not enter plan collaboration mode")
+}
+
+func waitForACPPlanTranscript(t *testing.T, c *apitest.Client, sessionID, reply, agent string) {
 	t.Helper()
 	deadline := time.Now().Add(4 * time.Minute)
 	var lastErr error
 	for time.Now().Before(deadline) {
 		var history struct {
 			Messages []struct {
+				Error *struct {
+					Message string `json:"message"`
+				} `json:"error"`
+				Result struct {
+					StopReason string `json:"stopReason"`
+				} `json:"result"`
 				Params struct {
 					Update struct {
 						Kind    string          `json:"sessionUpdate"`
@@ -72,6 +137,7 @@ func waitForACPPlanTranscript(t *testing.T, c *apitest.Client, sessionID, reply 
 						Plan    struct {
 							ID      string `json:"planId"`
 							Type    string `json:"type"`
+							Content string `json:"content"`
 							Entries []struct {
 								Content string `json:"content"`
 								Status  string `json:"status"`
@@ -86,8 +152,12 @@ func waitForACPPlanTranscript(t *testing.T, c *apitest.Client, sessionID, reply 
 		cancel()
 		if lastErr == nil {
 			var answer strings.Builder
-			var hasPlan, hasCompletedChecklist bool
+			var hasPlan, hasCompletedChecklist, hasMarkdown, turnEnded bool
 			for _, message := range history.Messages {
+				if message.Error != nil && strings.Contains(message.Error.Message, "Authentication required") {
+					t.Fatalf("%s requires model authentication in the selected Session Profile", agent)
+				}
+				turnEnded = turnEnded || message.Result.StopReason == "end_turn"
 				update := message.Params.Update
 				switch update.Kind {
 				case "agent_message_chunk":
@@ -101,6 +171,11 @@ func waitForACPPlanTranscript(t *testing.T, c *apitest.Client, sessionID, reply 
 					hasPlan = true
 				case "plan_update":
 					hasPlan = true
+					if update.Plan.ID != "" && update.Plan.Type == "markdown" {
+						content := strings.ToLower(update.Plan.Content)
+						hasMarkdown = hasMarkdown ||
+							(strings.Contains(content, "review checklist") && strings.Contains(content, "finish checklist"))
+					}
 					completed := 0
 					for _, entry := range update.Plan.Entries {
 						if entry.Status == "completed" && entry.Content != "" {
@@ -111,11 +186,14 @@ func waitForACPPlanTranscript(t *testing.T, c *apitest.Client, sessionID, reply 
 						(update.Plan.ID != "" && update.Plan.Type == "items" && completed >= 2)
 				}
 			}
-			if strings.Contains(answer.String(), reply) && hasPlan == wantPlan && hasCompletedChecklist == wantPlan {
+			replied := strings.Contains(answer.String(), reply)
+			if (agent == "codex-acp" && turnEnded && hasMarkdown) ||
+				(agent == "claude-acp" && replied && hasCompletedChecklist) ||
+				(agent == "pi" && replied && !hasPlan) {
 				return
 			}
-			lastErr = fmt.Errorf("response received=%t, identified plan=%t, completed checklist=%t (want plan=%t)",
-				strings.Contains(answer.String(), reply), hasPlan, hasCompletedChecklist, wantPlan)
+			lastErr = fmt.Errorf("%s: response received=%t, identified plan=%t, Markdown plan=%t, completed checklist=%t, turn ended=%t",
+				agent, replied, hasPlan, hasMarkdown, hasCompletedChecklist, turnEnded)
 		}
 		time.Sleep(time.Second)
 	}
