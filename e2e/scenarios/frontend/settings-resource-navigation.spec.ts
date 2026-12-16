@@ -26,10 +26,13 @@ test('moved pages open from desktop and mobile settings @settings-resource-navig
     const mobile = viewport.width < 768
     await page.setViewportSize(viewport)
     await page.goto('/storages')
-    await page.getByRole('button', { name: 'Storage', exact: true }).click()
-    await expect(page.getByRole('link', { name: 'Sessions', exact: true })).toBeVisible()
+    const resourceNavigation = mobile
+      ? page.locator('.sticky')
+      : page.getByRole('complementary', { name: 'Storage' })
+    await resourceNavigation.getByRole('button', { name: 'Storage', exact: true }).click()
+    await expect(resourceNavigation.getByRole('link', { name: 'Sessions', exact: true })).toBeVisible()
     for (const { label } of settingsPages) {
-      await expect(page.getByRole('link', { name: label, exact: true })).toHaveCount(0)
+      await expect(resourceNavigation.getByRole('link', { name: label, exact: true })).toHaveCount(0)
     }
     await page.getByRole('button', { name: 'メニュー', exact: true }).click()
     await page.getByRole('menuitem', { name: /アカウント設定/ }).click()
