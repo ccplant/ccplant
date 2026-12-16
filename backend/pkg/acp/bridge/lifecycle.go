@@ -31,6 +31,18 @@ func newLifecycleGuard() *lifecycleGuard {
 	}
 }
 
+func (g *lifecycleGuard) runningToolCallIDs() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	ids := make([]string, 0, len(g.tools))
+	for id, record := range g.tools {
+		if record.status == "running" {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
 func (g *lifecycleGuard) accept(update acp.SessionUpdate) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()

@@ -132,6 +132,37 @@ func TestCancelClosesOutstandingAsyncTaskAndToolLifecycle(t *testing.T) {
 	}
 }
 
+func TestCancelClosesRunningToolWithoutAsyncTask(t *testing.T) {
+	t.Setenv("CCPLANT_EXECUTOR_REQUIRED", "0")
+	b := New(nil, "session", false, "", false)
+	b.emitUpdate(acp.SessionUpdate{
+		Kind:       acp.SessionUpdateKindToolCall,
+		ToolCallId: "terminal-1",
+		Status:     acp.ToolCallStatusRunning,
+	})
+
+	if err := b.Cancel(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	b.histMu.RLock()
+	history := append([]json.RawMessage(nil), b.history...)
+	b.histMu.RUnlock()
+	for _, raw := range history {
+		var envelope struct {
+			Params sessionUpdateParams `json:"params"`
+		}
+		if err := json.Unmarshal(raw, &envelope); err != nil {
+			t.Fatal(err)
+		}
+		update := envelope.Params.Update
+		if update.Kind == acp.SessionUpdateKindToolCallUpdate && update.ToolCallId == "terminal-1" && update.Status == acp.ToolCallStatusCancelled {
+			return
+		}
+	}
+	t.Fatal("cancel did not close the running non-async tool call")
+}
+
 func TestCancelExecutorFenceOutlivesRequestContext(t *testing.T) {
 	dir := t.TempDir()
 	socket := filepath.Join(dir, "executor.sock")

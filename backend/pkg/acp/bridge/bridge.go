@@ -478,12 +478,11 @@ func (b *Bridge) observeAsyncTask(update acp.SessionUpdate) {
 	b.notifyStatusChange(prev, status)
 }
 
-// cancelAsyncTasks closes bridge-side async task lifecycle records that an ACP
-// adapter may leave open after acknowledging session/cancel. Codex background
-// terminal commands are one example: the parent prompt returns "cancelled",
-// but no terminal async-task update is guaranteed after the executor kills the
-// command. Without this fence GET /status remains "running" indefinitely.
-func (b *Bridge) cancelAsyncTasks() {
+// cancelOutstandingLifecycle closes bridge-side async task and tool records that
+// an ACP adapter may leave open after acknowledging session/cancel. Codex may
+// expose a terminal as an async task or only as a running tool call, depending
+// on the adapter version. Neither lifecycle may outlive the execution fence.
+func (b *Bridge) cancelOutstandingLifecycle() {
 	b.statusMu.Lock()
 	tasks := b.asyncTasks
 	b.asyncTasks = make(map[string]string)
@@ -496,7 +495,7 @@ func (b *Bridge) cancelAsyncTasks() {
 	b.notifyStatusChange(prev, status)
 	b.statusMu.Unlock()
 
-	for taskID, toolCallID := range tasks {
+	for taskID := range tasks {
 		b.broadcast(jsonRPCMsg{
 			JSONRPC: "2.0",
 			Method:  "session/update",
@@ -510,13 +509,13 @@ func (b *Bridge) cancelAsyncTasks() {
 				Time: time.Now(),
 			},
 		})
-		if toolCallID != "" {
-			b.emitUpdate(acp.SessionUpdate{
-				Kind:       acp.SessionUpdateKindToolCallUpdate,
-				ToolCallId: toolCallID,
-				Status:     acp.ToolCallStatusCancelled,
-			})
-		}
+	}
+	for _, toolCallID := range b.lifecycle.runningToolCallIDs() {
+		b.emitUpdate(acp.SessionUpdate{
+			Kind:       acp.SessionUpdateKindToolCallUpdate,
+			ToolCallId: toolCallID,
+			Status:     acp.ToolCallStatusCancelled,
+		})
 	}
 }
 
@@ -869,7 +868,7 @@ func (b *Bridge) Cancel(ctx context.Context) error {
 		agentErr = b.acp.Cancel(ctx)
 	}
 	if strings.TrimSpace(os.Getenv("CCPLANT_EXECUTOR_REQUIRED")) != "1" {
-		b.cancelAsyncTasks()
+		b.cancelOutstandingLifecycle()
 		return agentErr
 	}
 	socket := strings.TrimSpace(os.Getenv("CCPLANT_EXECUTOR_SOCKET"))
@@ -886,7 +885,7 @@ func (b *Bridge) Cancel(ctx context.Context) error {
 	executorCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	executorErr := executorproxy.CancelAll(executorCtx, socket)
-	b.cancelAsyncTasks()
+	b.cancelOutstandingLifecycle()
 	return errors.Join(agentErr, executorErr)
 }
 
