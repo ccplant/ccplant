@@ -41,6 +41,7 @@ export default defineConfig({
       {
         text: 'ユーザーガイド',
         items: [
+          { text: 'エージェント向け操作ガイド', link: '/guide/agent-operations' },
           { text: 'セッションを操作する', link: '/guide/user-sessions' },
           { text: '設定・プロファイル・保存先', link: '/guide/user-settings' },
           { text: 'スケジュール・Webhook・Slack・Addon', link: '/guide/user-automation' },
