@@ -521,16 +521,12 @@ func (c *Client) PromptBlocks(ctx context.Context, prompt []ContentBlock) (StopR
 }
 
 // SetSessionConfigOption changes a runtime session configuration option.
-func (c *Client) SetSessionConfigOption(ctx context.Context, configId, value string) (SessionSetConfigOptionResult, error) {
+func (c *Client) SetSessionConfigOption(ctx context.Context, params SessionSetConfigOptionParams) (SessionSetConfigOptionResult, error) {
 	sessionId := c.SessionID()
 	if sessionId == "" {
 		return SessionSetConfigOptionResult{}, fmt.Errorf("acp: no active session; call NewSession first")
 	}
-	params := SessionSetConfigOptionParams{
-		SessionId: sessionId,
-		ConfigId:  configId,
-		Value:     value,
-	}
+	params.SessionId = sessionId
 	raw, err := c.rpc.Call(ctx, "session/set_config_option", params)
 	if err != nil {
 		return SessionSetConfigOptionResult{}, fmt.Errorf("acp session/set_config_option: %w", err)

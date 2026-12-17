@@ -31,8 +31,13 @@ type ClientCapabilities struct {
 // client. Compaction is capability-negotiated so agents can avoid representing
 // a context summary as ordinary conversation content.
 type ClientSessionCapabilities struct {
-	Compaction *CompactionCapabilities `json:"compaction,omitempty"`
-	Notices    *NoticeCapabilities     `json:"notices,omitempty"`
+	Compaction    *CompactionCapabilities    `json:"compaction,omitempty"`
+	Notices       *NoticeCapabilities        `json:"notices,omitempty"`
+	ConfigOptions *ConfigOptionsCapabilities `json:"configOptions,omitempty"`
+}
+
+type ConfigOptionsCapabilities struct {
+	Boolean *struct{} `json:"boolean,omitempty"`
 }
 
 // PlanCapabilities is the ACP v1 marker for plan operations.
@@ -45,14 +50,13 @@ type CompactionCapabilities struct{}
 // NoticeCapabilities advertises support for user-facing notices.
 type NoticeCapabilities struct{}
 
-// ClaudeAsyncTasksMeta advertises the Claude ACP adapter's AIR asyncTasks
-// extension through ACP's standard _meta extension point.
-func ClaudeAsyncTasksMeta() map[string]interface{} {
+// AIRCapabilitiesMeta advertises the supported JetBrains AIR extensions.
+func AIRCapabilitiesMeta() map[string]interface{} {
 	return map[string]interface{}{
 		"jetbrains": map[string]interface{}{
 			"air": map[string]interface{}{
 				"version":      1,
-				"capabilities": []string{"asyncTasks"},
+				"capabilities": []string{"asyncTasks", "recommendedValue"},
 			},
 		},
 	}
@@ -116,16 +120,18 @@ type SessionModeState struct {
 
 // ConfigOption is a runtime config option offered by the agent.
 type ConfigOption struct {
-	ID           string      `json:"id,omitempty"`
-	Key          string      `json:"key,omitempty"`
-	Name         string      `json:"name,omitempty"`
-	Description  string      `json:"description,omitempty"`
-	Category     string      `json:"category,omitempty"`
-	Type         string      `json:"type,omitempty"`
-	Value        interface{} `json:"value,omitempty"`
-	CurrentValue interface{} `json:"currentValue,omitempty"`
-	Default      interface{} `json:"default,omitempty"`
-	Options      interface{} `json:"options,omitempty"`
+	ID               string          `json:"id,omitempty"`
+	Key              string          `json:"key,omitempty"`
+	Name             string          `json:"name,omitempty"`
+	Description      string          `json:"description,omitempty"`
+	Category         string          `json:"category,omitempty"`
+	Type             string          `json:"type,omitempty"`
+	Value            interface{}     `json:"value,omitempty"`
+	CurrentValue     interface{}     `json:"currentValue,omitempty"`
+	Default          interface{}     `json:"default,omitempty"`
+	Options          interface{}     `json:"options,omitempty"`
+	Meta             json.RawMessage `json:"_meta,omitempty"`
+	RecommendedValue json.RawMessage `json:"recommendedValue,omitempty"`
 }
 
 // SessionRuntimeInfo is the session metadata reported by ACP session/new or session/load.
@@ -182,7 +188,18 @@ type SessionSetModeParams struct {
 type SessionSetConfigOptionParams struct {
 	SessionId string `json:"sessionId"`
 	ConfigId  string `json:"configId"`
-	Value     string `json:"value"`
+	Type      string `json:"type,omitempty"`
+	Value     any    `json:"value"`
+}
+
+// HasValidValue validates the tagged boolean or legacy selector value.
+func (p SessionSetConfigOptionParams) HasValidValue() bool {
+	if p.Type == "boolean" {
+		_, ok := p.Value.(bool)
+		return ok
+	}
+	value, ok := p.Value.(string)
+	return ok && value != ""
 }
 
 // SessionSetConfigOptionResult is the response to "session/set_config_option".

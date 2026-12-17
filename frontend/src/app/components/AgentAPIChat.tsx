@@ -176,10 +176,11 @@ function formatACPModelUpdateError(
 function getACPModelConfigOption(info: ACPSessionInfo | null): ACPConfigOption | null {
   if (!info?.configOptions?.length) return null;
 
-  const byCategory = info.configOptions.find(option => option.category === 'model');
+  const selectors = info.configOptions.filter(option => option.type !== 'boolean');
+  const byCategory = selectors.find(option => option.category === 'model');
   if (byCategory) return byCategory;
 
-  return info.configOptions.find(option => {
+  return selectors.find(option => {
     const haystack = [option.id, option.key, option.name, option.description]
       .filter((value): value is string => typeof value === 'string')
       .join(' ')
@@ -191,10 +192,11 @@ function getACPModelConfigOption(info: ACPSessionInfo | null): ACPConfigOption |
 function getACPEffortConfigOption(info: ACPSessionInfo | null): ACPConfigOption | null {
   if (!info?.configOptions?.length) return null;
 
-  const byCategory = info.configOptions.find(option => option.category?.toLowerCase() === 'effort');
+  const selectors = info.configOptions.filter(option => option.type !== 'boolean');
+  const byCategory = selectors.find(option => option.category?.toLowerCase() === 'effort');
   if (byCategory) return byCategory;
 
-  return info.configOptions.find(option => {
+  return selectors.find(option => {
     const haystack = [option.id, option.key, option.name, option.description]
       .filter((value): value is string => typeof value === 'string')
       .join(' ')
@@ -235,6 +237,16 @@ function flattenACPModelOptions(options: unknown): ACPModelOption[] {
   }
 
   return flattened;
+}
+
+function getACPRecommendedValue(option: ACPConfigOption | null) {
+  return option?._meta?.jetbrains?.air?.recommendedValue ?? option?.recommendedValue;
+}
+
+function configChoiceLabel(label: string, value: string | boolean, option: ACPConfigOption | null) {
+  const recommended = value === getACPRecommendedValue(option) ? ' · 推奨' : '';
+  const defaultLabel = value === option?.default ? ' · 既定' : '';
+  return label + recommended + defaultLabel;
 }
 
 export function getACPModelDisplay(info: ACPSessionInfo | null): string | null {
@@ -940,6 +952,8 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
   const [selectedACPEffort, setSelectedACPEffort] = useState('');
   const [isSettingACPEffort, setIsSettingACPEffort] = useState(false);
   const [acpEffortMessage, setACPEffortMessage] = useState<string | null>(null);
+  const [pendingACPBooleanId, setPendingACPBooleanId] = useState<string | null>(null);
+  const [acpBooleanError, setACPBooleanError] = useState<string | null>(null);
   const isACPSession = !!acpInfo || isACPAgentType(agentType) || acpServerEnabled;
   const isMessageSSEConnected = !isACPSession || messageSSEConnectionStatus === 'connected';
   const isConnectionStatusConnected = isConnected && isMessageSSEConnected;
@@ -1096,6 +1110,28 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
     }
   }, [loadPreviousACPTurn]);
 
+  const setACPConfigOption = useCallback(async (configId: string, value: string | boolean) => {
+    if (!sessionId) throw new Error('Session unavailable');
+    if (acpServerEnabled && acpServerClientRef.current) {
+      return acpServerClientRef.current.setSessionConfigOption(sessionId, configId, value);
+    }
+    if (!acpInfo?.sessionId || !agentAPIRef.current) throw new Error('ACP session unavailable');
+    return agentAPIRef.current.setACPSessionConfigOption(sessionId, acpInfo.sessionId, configId, value);
+  }, [sessionId, acpServerEnabled, acpInfo?.sessionId]);
+
+  const handleSetACPBoolean = async (configId: string, value: boolean) => {
+    setPendingACPBooleanId(configId);
+    setACPBooleanError(null);
+    try {
+      const result = await setACPConfigOption(configId, value);
+      applyACPConfigOptions(result.configOptions);
+    } catch (err) {
+      setACPBooleanError(err instanceof Error ? err.message : '設定を更新できませんでした');
+    } finally {
+      setPendingACPBooleanId(null);
+    }
+  };
+
   const handleSetACPModel = useCallback(async () => {
     if (!sessionId || !acpModelConfigIdForUpdate || !selectedACPModel) return;
     if (selectedACPModel === acpCurrentModelValue) return;
@@ -1104,22 +1140,7 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
     setACPModelMessage(null);
 
     try {
-      let result: { configOptions?: ACPConfigOption[] } | undefined;
-      if (acpServerEnabled && acpServerClientRef.current) {
-        result = await acpServerClientRef.current.setSessionConfigOption(
-          sessionId,
-          acpModelConfigIdForUpdate,
-          selectedACPModel
-        );
-      } else {
-        if (!acpInfo || !agentAPIRef.current) return;
-        result = await agentAPIRef.current.setACPSessionConfigOption(
-          sessionId,
-          acpInfo.sessionId,
-          acpModelConfigIdForUpdate,
-          selectedACPModel
-        );
-      }
+      const result = await setACPConfigOption(acpModelConfigIdForUpdate, selectedACPModel);
 
       if (result?.configOptions) {
         applyACPConfigOptions(result.configOptions);
@@ -1137,8 +1158,7 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
     }
   }, [
     sessionId,
-    acpInfo,
-    acpServerEnabled,
+    setACPConfigOption,
     acpModelConfigIdForUpdate,
     selectedACPModel,
     acpCurrentModelValue,
@@ -1153,22 +1173,8 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
     setIsSettingACPEffort(true);
     setACPEffortMessage(null);
     try {
-      let result: { configOptions?: ACPConfigOption[] } | undefined;
-      if (acpServerEnabled && acpServerClientRef.current) {
-        result = await acpServerClientRef.current.setSessionConfigOption(
-          sessionId,
-          acpEffortConfigId,
-          selectedACPEffort
-        );
-      } else {
-        if (!acpInfo || !agentAPIRef.current) return;
-        result = await agentAPIRef.current.setACPSessionConfigOption(
-          sessionId,
-          acpInfo.sessionId,
-          acpEffortConfigId,
-          selectedACPEffort
-        );
-      }
+      const result = await setACPConfigOption(acpEffortConfigId, selectedACPEffort);
+
       if (result?.configOptions) applyACPConfigOptions(result.configOptions);
       setACPEffortMessage('Effort updated');
     } catch (err) {
@@ -1179,8 +1185,7 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
     }
   }, [
     sessionId,
-    acpInfo,
-    acpServerEnabled,
+    setACPConfigOption,
     acpEffortConfigId,
     selectedACPEffort,
     acpCurrentEffortValue,
@@ -2593,7 +2598,7 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
                             setSelectedACPModel(event.target.value);
                             setACPModelMessage(null);
                           }}
-                          disabled={isSettingACPModel || acpModelOptions.length === 0}
+                          disabled={isSettingACPModel || pendingACPBooleanId !== null || acpModelOptions.length === 0}
                           className="min-w-0 flex-1 rounded-md border border-gray-300 bg-white px-2 py-1.5 text-xs text-gray-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:cursor-not-allowed disabled:bg-gray-100 dark:border-gray-600 dark:bg-gray-900 dark:text-gray-100 dark:disabled:bg-gray-700"
                         >
                           {!selectedACPModel && <option value="">モデルを選択</option>}
@@ -2605,14 +2610,14 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
                               <optgroup key={`group:${group.name}:${groupIndex}`} label={group.name}>
                                 {group.options.map(option => (
                                   <option key={`model:${option.value}`} value={option.value}>
-                                    {option.label}
+                                    {configChoiceLabel(option.label, option.value, acpAgentModelOptions.includes(option) ? acpModelConfigOption : null)}
                                   </option>
                                 ))}
                               </optgroup>
                             ) : (
                               group.options.map(option => (
                                 <option key={`model:${option.value}`} value={option.value}>
-                                  {option.label}
+                                  {configChoiceLabel(option.label, option.value, acpAgentModelOptions.includes(option) ? acpModelConfigOption : null)}
                                 </option>
                               ))
                             )
@@ -2623,6 +2628,7 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
                           onClick={handleSetACPModel}
                           disabled={
                             isSettingACPModel ||
+                            pendingACPBooleanId !== null ||
                             !selectedACPModel ||
                             selectedACPModel === acpCurrentModelValue
                           }
@@ -2670,7 +2676,7 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
                         >
                           {acpEffortOptions.map(option => (
                             <option key={`effort:${option.value}`} value={option.value}>
-                              {option.label}
+                              {configChoiceLabel(option.label, option.value, acpEffortConfigOption)}
                             </option>
                           ))}
                         </select>
@@ -2679,6 +2685,7 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
                           onClick={handleSetACPEffort}
                           disabled={
                             isSettingACPEffort ||
+                            pendingACPBooleanId !== null ||
                             agentStatus?.status === 'running' ||
                             !selectedACPEffort ||
                             selectedACPEffort === acpCurrentEffortValue
@@ -2696,6 +2703,27 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
                     </div>
                   </div>
                 )}
+                {acpInfo.configOptions?.filter(option => option.type === 'boolean').map(option => {
+                  const id = getACPConfigOptionId(option);
+                  if (!id) return null;
+                  const current = option.currentValue ?? option.value;
+                  return (
+                    <label key={id} className="grid grid-cols-[7.5rem_minmax(0,1fr)] items-center gap-2">
+                      <span className="text-gray-500 dark:text-gray-400">{option.name || id}</span>
+                      <select
+                        value={typeof current === 'boolean' ? String(current) : ''}
+                        onChange={event => void handleSetACPBoolean(id, event.target.value === 'true')}
+                        disabled={pendingACPBooleanId !== null || isSettingACPModel || isSettingACPEffort}
+                        className="min-w-0 rounded-md border border-gray-300 bg-white px-2 py-1.5 text-xs text-gray-900 dark:border-gray-600 dark:bg-gray-900 dark:text-gray-100"
+                      >
+                        {typeof current !== 'boolean' && <option value="" disabled>未設定</option>}
+                        <option value="true">{configChoiceLabel('オン', true, option)}</option>
+                        <option value="false">{configChoiceLabel('オフ', false, option)}</option>
+                      </select>
+                    </label>
+                  );
+                })}
+                {acpBooleanError && <p role="alert" className="text-red-600 dark:text-red-400">{acpBooleanError}</p>}
                 <div className="grid grid-cols-[7.5rem_minmax(0,1fr)] gap-2">
                   <span className="text-gray-500 dark:text-gray-400">ACP Status</span>
                   <span className="break-all text-gray-900 dark:text-gray-100">{acpInfo.status || '-'}</span>

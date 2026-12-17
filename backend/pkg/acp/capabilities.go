@@ -46,10 +46,11 @@ func ClientCapabilitiesForAgent(profile AgentProfile) ClientCapabilities {
 	case AgentProfileCodex, AgentProfileClaude:
 		capabilities.Plan = &PlanCapabilities{}
 		capabilities.Session = &ClientSessionCapabilities{
-			Compaction: &CompactionCapabilities{},
-			Notices:    &NoticeCapabilities{},
+			Compaction:    &CompactionCapabilities{},
+			Notices:       &NoticeCapabilities{},
+			ConfigOptions: &ConfigOptionsCapabilities{Boolean: &struct{}{}},
 		}
-		capabilities.Meta = ClaudeAsyncTasksMeta()
+		capabilities.Meta = AIRCapabilitiesMeta()
 	}
 
 	return capabilities

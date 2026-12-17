@@ -9,14 +9,15 @@
     "plan": {},
     "session": {
       "compaction": {},
-      "notices": {}
+      "notices": {},
+      "configOptions": {"boolean": {}}
     },
     "_meta": {
       "jetbrains": {
         "air": {
           "version": 1,
           "capabilities": [
-            "asyncTasks"
+            "asyncTasks", "recommendedValue"
           ]
         }
       }

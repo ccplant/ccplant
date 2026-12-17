@@ -263,6 +263,8 @@ export interface ACPConfigOption {
   currentValue?: unknown;
   default?: unknown;
   options?: unknown;
+  recommendedValue?: unknown;
+  _meta?: { jetbrains?: { air?: { recommendedValue?: unknown } } };
 }
 
 export interface ACPSessionInfo {
@@ -3584,11 +3586,12 @@ export class AgentAPIProxyClient {
     sessionId: string,
     acpSessionId: string,
     configId: string,
-    value: string
+    value: string | boolean
   ): Promise<{ configOptions: ACPConfigOption[] }> {
     const response = await this.makeRequest<{
       configOptions?: ACPConfigOption[];
       result?: { configOptions?: ACPConfigOption[] };
+      error?: { message: string };
     }>(`/${sessionId}/rpc`, {
       method: 'POST',
       body: JSON.stringify({
@@ -3598,11 +3601,13 @@ export class AgentAPIProxyClient {
         params: {
           sessionId: acpSessionId,
           configId,
+          ...(typeof value === 'boolean' ? { type: 'boolean' } : {}),
           value,
         },
       }),
     });
 
+    if (response.error) throw new Error(response.error.message);
     return { configOptions: response.result?.configOptions ?? response.configOptions ?? [] };
   }
 
