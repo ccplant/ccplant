@@ -97,6 +97,8 @@ APIシナリオは、認証済みユーザー・未認証拒否、セッショ�
 
 `frontend.settings.pools-scope-navigation` はteam設定のサイドバーからPool操作画面へ移動し、設定シェル、選択中のteam scope、同一scopeの設定URLが維持されることを検証します。API応答だけをブラウザ内で隔離し、PoolやManagerは作成しません。
 
+`frontend.settings.storage-edit` は個人・チーム設定のStorage一覧と名前の更新、チームプロファイルからのStorage作成・更新、マウントとセッション情報の保存先の保存を検証します。API応答をブラウザ内で固定し、実StorageやProfileは作成しません。
+
 `frontend.settings.team-session-profile-pool` はteam Session ProfileのPool設定画面を開き、候補取得リクエストにprofile所有teamの`team_id`が設定され、そのteamで利用可能なPoolが選択肢へ表示されることを検証します。API応答だけをブラウザ内で隔離し、ProfileやPoolは作成しません。
 
 `api.integration.slackbot-shared-routing-validation`はdefault Slack credentialを共有する複数Botについて、同一channelでもuser allowlistが非重複なら同時にactive化できることと、create・update・resumeで複数Botが同時一致する設定を`409 Conflict`で拒否することを検証します。実Slack eventの配送は行わず、作成した設定を自身で削除します。

@@ -26,10 +26,10 @@ import type { ModelConnection, SettingsSecret } from '../../types/settings'
 import type { APIMCPServerConfig } from '../../types/settings'
 import { MCPServerSettings } from '../../components/settings/MCPServerSettings'
 import { SkillSettings } from '../../components/settings/SkillSettings'
-import StorageAttachmentEditor, { validateStorageAttachments } from './StorageAttachmentEditor'
+import { validateStorageAttachments } from './StorageAttachmentEditor'
 import type { StorageAttachment } from '../../types/storage'
 import type { GitHubIdentity } from '../../types/github-connection'
-import SessionStateStorageEditor from './SessionStateStorageEditor'
+import ProfileStorageSettings from './ProfileStorageSettings'
 import SandboxPolicySettingsPanel from './SandboxPolicySettingsPanel'
 
 interface SessionProfileEditorProps {
@@ -172,6 +172,7 @@ export default function SessionProfileEditor({
   const isEditing = !!editingProfile
   const scope = editingProfile?.scope ?? createScope?.scope
   const teamId = editingProfile?.team_id ?? createScope?.team_id
+  const storageScope = scope ? { scope, team_id: teamId } : getScopeParams()
   const selectedSandboxPolicy = sandboxPolicies.find(policy => policy.id === sandboxPolicyId)
 
   useEffect(() => {
@@ -788,25 +789,16 @@ export default function SessionProfileEditor({
 
             
             </div>}
-            {active.slug === 'storages' && <div className="space-y-6">
-              <SessionStateStorageEditor
-                value={sessionState}
-                onChange={value => { setSessionState(value); setDirty(true) }}
-                scope={(editingProfile ?? createScope ?? getScopeParams()).scope ?? 'user'}
-                teamId={(editingProfile ?? createScope ?? getScopeParams()).team_id}
-                agentType={agentType}
-              />
-              <div>
-                <h3 className="mb-1 font-medium">追加のStorageマウント</h3>
-                <p className="mb-4 text-sm text-gray-500 dark:text-gray-400">データセットや共有ファイルを任意のパスへ配置します。</p>
-                <StorageAttachmentEditor
-                  value={storages}
-                  onChange={value => { setStorages(value); setDirty(true) }}
-                  scope={(editingProfile ?? createScope ?? getScopeParams()).scope ?? 'user'}
-                  teamId={(editingProfile ?? createScope ?? getScopeParams()).team_id}
-                />
-              </div>
-            </div>}
+            {active.slug === 'storages' && <ProfileStorageSettings
+              key={`${storageScope.scope}:${storageScope.team_id ?? ''}`}
+              scope={storageScope.scope}
+              teamId={storageScope.team_id}
+              agentType={agentType}
+              sessionState={sessionState}
+              onSessionStateChange={value => { setSessionState(value); setDirty(true) }}
+              attachments={storages}
+              onAttachmentsChange={value => { setStorages(value); setDirty(true) }}
+            />}
             {active.slug === 'inheritance' && <div className="space-y-5">
             <div>
               <label htmlFor="profile-settings-team" className="block text-sm font-medium mb-1">ベースにする設定</label>

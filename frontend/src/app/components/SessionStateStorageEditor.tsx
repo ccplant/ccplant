@@ -1,30 +1,20 @@
 'use client'
 
-import { useEffect, useState } from 'react'
-import Link from 'next/link'
+import { actionClass } from '@/design-system'
 import { Bot, FolderGit2 } from 'lucide-react'
-import { createAgentAPIProxyClientFromStorage } from '../../lib/agentapi-proxy-client'
 import type { SessionStateAgent, SessionStateComponent, SessionStateConfig } from '../../types/session_profile'
 import type { Storage } from '../../types/storage'
 
 const optionClass = 'flex gap-3 rounded-lg border border-gray-200 p-3 dark:border-gray-700'
 
-export default function SessionStateStorageEditor({ value, onChange, scope, teamId, agentType }: {
+export default function SessionStateStorageEditor({ value, onChange, storages, onEditStorage, agentType }: {
   value: SessionStateConfig
   onChange: (value: SessionStateConfig) => void
-  scope: 'user' | 'team'
-  teamId?: string
+  storages: Storage[]
+  onEditStorage: (storage?: Storage) => void
   agentType?: string
 }) {
-  const [storages, setStorages] = useState<Storage[]>([])
-  const [error, setError] = useState('')
-  useEffect(() => {
-    let current = true
-    createAgentAPIProxyClientFromStorage().getStorages({ scope, team_id: teamId })
-      .then(result => { if (current) { setStorages(result.storages); setError('') } })
-      .catch(err => { if (current) setError(err instanceof Error ? err.message : 'Storage の取得に失敗しました') })
-    return () => { current = false }
-  }, [scope, teamId])
+  const selected = storages.find(storage => storage.id === value.storage_id)
 
   const components = value.components ?? ['agent_state']
   const agents = value.agents ?? ['claude']
@@ -59,8 +49,9 @@ export default function SessionStateStorageEditor({ value, onChange, scope, team
           {storages.map(storage => <option key={storage.id} value={storage.id}>{storage.name}</option>)}
         </select>
       </label>
-      {error && <p className="text-sm text-red-600 dark:text-red-400">{error}</p>}
-      <Link href="/storages" className="inline-block text-sm text-blue-600 dark:text-blue-400">Storageを管理</Link>
+      {value.enabled && <button type="button" className={actionClass('quiet')} onClick={() => onEditStorage(selected)}>
+        {selected ? '保存先 Storage を編集' : '保存先 Storage を作成'}
+      </button>}
 
       <fieldset className="space-y-2">
         <legend className="mb-2 text-sm font-medium">保持する情報</legend>
