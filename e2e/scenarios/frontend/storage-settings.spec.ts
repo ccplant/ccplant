@@ -76,7 +76,7 @@ test('settings and profiles can manage scoped Storage @storage-settings', async 
   await expect(page.getByRole('heading', { name: 'Shared dataset' })).toBeVisible()
 
   await page.goto(`/session-profiles/${profileId}?section=storages`)
-  const stateStorage = page.getByLabel('保存先Storage', { exact: true })
+  const stateStorage = page.getByRole('combobox', { name: '保存先Storage', exact: true })
   const firstMount = page.getByRole('group', { name: 'Storage 1' })
   await expect(stateStorage).toContainText('Shared dataset')
   await expect(stateStorage).not.toContainText('Personal data')
