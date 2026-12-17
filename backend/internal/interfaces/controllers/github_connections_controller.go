@@ -620,8 +620,8 @@ func (c *GitHubConnectionsController) ListLoginOptions(ctx echo.Context) error {
 	}
 	result := make([]map[string]any, 0, len(connections))
 	for _, connection := range connections {
-		if connection.Enabled && !connection.TestMode && showConnectionOnLogin(connection) && c.secretConfigured(ctx.Request().Context(), connection) {
-			result = append(result, map[string]any{"id": connection.ID, "name": connection.Name, "base_url": connection.BaseURL})
+		if connection.Enabled && showConnectionOnLogin(connection) && (connection.TestMode || c.secretConfigured(ctx.Request().Context(), connection)) {
+			result = append(result, map[string]any{"id": connection.ID, "name": connection.Name, "base_url": connection.BaseURL, "test_mode": connection.TestMode})
 		}
 	}
 	return ctx.JSON(http.StatusOK, map[string]any{"connections": result})
@@ -639,7 +639,13 @@ func (c *GitHubConnectionsController) StartLogin(ctx echo.Context) error {
 		return echo.NewHTTPError(http.StatusBadRequest, "connection_id is required")
 	}
 	connection, _, _, err := c.loadConnection(ctx.Request().Context(), request.ConnectionID)
-	if err != nil || !connection.Enabled || connection.TestMode || !c.secretConfigured(ctx.Request().Context(), connection) {
+	if err != nil || !connection.Enabled {
+		return echo.NewHTTPError(http.StatusBadRequest, "GitHub connection is unavailable")
+	}
+	if connection.TestMode && showConnectionOnLogin(connection) {
+		return connection.simulateAuthentication(ctx)
+	}
+	if connection.TestMode || !c.secretConfigured(ctx.Request().Context(), connection) {
 		return echo.NewHTTPError(http.StatusBadRequest, "GitHub connection is unavailable")
 	}
 	callbackURL, err := c.resolveLoginCallbackURL(ctx, request.CallbackURL)
@@ -837,8 +843,7 @@ func (c *GitHubConnectionsController) StartLink(ctx echo.Context) error {
 		return echo.NewHTTPError(http.StatusBadRequest, "GitHub connection is unavailable")
 	}
 	if connection.TestMode {
-		log.Printf("[GITHUB_CONNECTION_TEST] Simulated GitHub authentication succeeded connection_id=%q host=%q", connection.ID, connection.BaseURL)
-		return ctx.JSON(http.StatusOK, map[string]bool{"test_mode": true})
+		return connection.simulateAuthentication(ctx)
 	}
 	if !c.encryptedStorage {
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "account linking requires the libsql-encrypted or kubernetes KV backend")
@@ -1189,6 +1194,11 @@ func (connection githubConnection) repositoryToken(token string) string {
 		return githubConnectionTestToken
 	}
 	return token
+}
+
+func (connection githubConnection) simulateAuthentication(ctx echo.Context) error {
+	log.Printf("[GITHUB_CONNECTION_TEST] Simulated GitHub authentication succeeded connection_id=%q host=%q", connection.ID, connection.BaseURL)
+	return ctx.JSON(http.StatusOK, map[string]bool{"test_mode": true})
 }
 
 func (c *GitHubConnectionsController) resolveAccessTokenForPrincipal(ctx context.Context, principalID, connectionID string) (string, error) {

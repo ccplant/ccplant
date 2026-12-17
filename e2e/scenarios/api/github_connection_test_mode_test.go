@@ -52,6 +52,17 @@ func TestGitHubConnectionTestMode(t *testing.T) {
 				TestMode         bool   `json:"test_mode"`
 				AuthorizationURL string `json:"authorization_url"`
 			}
+			var login struct {
+				TestMode bool   `json:"test_mode"`
+				AuthURL  string `json:"auth_url"`
+				State    string `json:"state"`
+			}
+			request(t, c, http.MethodPost, "/github-connections/login", map[string]string{
+				"connection_id": connection.ID,
+			}, &login, http.StatusOK)
+			if !login.TestMode || login.AuthURL != "" || login.State != "" {
+				t.Fatalf("test login initiated an OAuth flow: %+v", login)
+			}
 			request(t, c, http.MethodPost, "/users/me/github-identities/link", map[string]string{
 				"connection_id": connection.ID,
 			}, &link, http.StatusOK)

@@ -1693,6 +1693,41 @@
         }
       }
     },
+    "/github-connections/login-options": {
+      "get": {
+        "summary": "List GitHub connections shown on the login page",
+        "operationId": "listGitHubConnectionLoginOptions",
+        "tags": ["GitHub Connections"],
+        "responses": {
+          "200": {"description": "List of visible connections, including their test_mode flag"}
+        }
+      }
+    },
+    "/github-connections/login": {
+      "post": {
+        "summary": "Start GitHub login or simulate it for a visible test connection",
+        "operationId": "startGitHubConnectionLogin",
+        "tags": ["GitHub Connections"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["connection_id"],
+                "properties": {
+                  "connection_id": {"type": "string"},
+                  "callback_url": {"type": "string", "format": "uri"}
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {"description": "OAuth authorization URL and state, or test_mode: true without a login session"}
+        }
+      }
+    },
     "/github-connections": {
       "get": {
         "summary": "List enabled GitHub connections",

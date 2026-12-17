@@ -39,10 +39,26 @@ test('admin saves a pending organization on a GitHub App user connection @github
   await save.evaluate((button: HTMLButtonElement) => button.click())
   await expect(page.getByText(conflict, { exact: true })).toBeVisible()
 
-  await page.getByLabel('接続のテストモード').check()
   await organization.fill('second-org')
+  await page.getByLabel('接続のテストモード').check()
   await save.evaluate((button: HTMLButtonElement) => button.click())
   await expect(page.getByRole('heading', { name: 'Connectionを編集' })).toBeHidden()
   expect(connection).toMatchObject({ organizations: ['first-org', 'second-org'], test_mode: true })
   await expect(page.getByText('second-org', { exact: true })).toBeVisible()
+})
+
+test('test login stays on the login page @github-app-user-organizations', async ({ page }) => {
+  await page.route('**/api/auth/status', route => route.fulfill({ json: { authenticated: false } }))
+  await page.route('**/api/auth/github/connections', route => route.fulfill({
+    json: { connections: [{ id: 'fixture', name: 'GHES fixture', test_mode: true }] },
+  }))
+  await page.route('**/api/auth/github/authorize', route => {
+    expect(route.request().postDataJSON()).toMatchObject({ connection_id: 'fixture' })
+    return route.fulfill({ json: { test_mode: true } })
+  })
+  await page.goto('/login')
+  await page.getByRole('button', { name: 'GHES fixture でテストログイン' }).click()
+  await expect(page.getByRole('status').filter({ hasText: 'GitHubのテストログインを完了しました' })).toBeVisible()
+  await expect(page).toHaveURL(/\/login$/)
+  expect(await page.context().cookies()).not.toEqual(expect.arrayContaining([expect.objectContaining({ name: 'agentapi_token' })]))
 })

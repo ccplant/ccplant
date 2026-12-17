@@ -152,6 +152,12 @@ func TestGitHubConnectionTestMode(t *testing.T) {
 			ctx.Set("internal_user", user)
 			require.NoError(t, controller.StartLink(ctx))
 			require.JSONEq(t, `{"test_mode":true}`, recorder.Body.String())
+			loginReq := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"connection_id":"fixture"}`))
+			loginReq.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+			loginResponse := httptest.NewRecorder()
+			require.NoError(t, controller.StartLogin(e.NewContext(loginReq, loginResponse)))
+			require.JSONEq(t, `{"test_mode":true}`, loginResponse.Body.String())
+			require.Empty(t, loginResponse.Header().Values(echo.HeaderSetCookie))
 
 			token, err := controller.ResolveAccessToken(context.Background(), user, connection.ID)
 			require.NoError(t, err)
@@ -174,9 +180,13 @@ func TestGitHubConnectionTestMode(t *testing.T) {
 			require.JSONEq(t, `{"username":"x-access-token","token":"ccplant-e2e-dummy-token"}`, credentialResponse.Body.String())
 
 			connection.TestMode = false
-			_, _, version, err := controller.loadConnection(context.Background(), connection.ID)
+			secrets := controller.client.CoreV1().Secrets(controller.namespace)
+			stored, err := secrets.Get(context.Background(), connectionSecretName(connection.ID), metav1.GetOptions{})
 			require.NoError(t, err)
-			require.NoError(t, controller.saveConnection(context.Background(), connection, "", version))
+			stored.ResourceVersion = "1"
+			_, err = secrets.Update(context.Background(), stored, metav1.UpdateOptions{})
+			require.NoError(t, err)
+			require.NoError(t, controller.saveConnection(context.Background(), connection, "", stored.ResourceVersion))
 			var brokerError *echo.HTTPError
 			require.ErrorAs(t, controller.BrokerCredentials(broker), &brokerError)
 			require.Equal(t, http.StatusForbidden, brokerError.Code)
@@ -184,11 +194,6 @@ func TestGitHubConnectionTestMode(t *testing.T) {
 			require.Contains(t, logs.String(), "[GITHUB_CONNECTION_TEST] Dummy repository token selected")
 			require.NotContains(t, logs.String(), githubConnectionTestToken)
 
-			loginReq := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"connection_id":"fixture"}`))
-			loginReq.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
-			var loginError *echo.HTTPError
-			require.ErrorAs(t, controller.StartLogin(e.NewContext(loginReq, httptest.NewRecorder())), &loginError)
-			require.Equal(t, http.StatusBadRequest, loginError.Code)
 		})
 	}
 }
