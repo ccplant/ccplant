@@ -98,6 +98,11 @@ API keyやAWSの認証情報を初期メッセージ、チャット、リポジ�
 
 ## 次に読む
 
+- 会話を続ける、サスペンドする、作業を複製する → [セッションを操作する](./user-sessions)
+- 実行設定を再利用する、シークレットやファイルを管理する → [設定・プロファイル・保存先](./user-settings)
+- 時刻や外部イベントから起動する → [スケジュール・Webhook・Slack・Addon](./user-automation)
+- チームやインスタンス間で設定を引き継ぐ → [リソースを移行する](./user-transfer)
+
 - 実行基盤の構成を理解する: [アーキテクチャ](./architecture)
 - 自前の実行先を追加・運用する: [Session Manager](./session-manager)
 - ccplant自体を手元で動かす: [ローカルで起動・開発する](./local-development)
