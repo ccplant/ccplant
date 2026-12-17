@@ -149,13 +149,14 @@ scenarios:
     timeout: 1m
   - id: api.auth.github-connection-test-mode
     category: auth
-    description: github.comとGHESのテストConnectionでGitHubを呼び出さず認証を模擬しセッションの資格情報を選択する
+    description: github.comとGHESのテストConnectionで認証を模擬し、資格情報の選択と任意の実セッション起動を検証する
     kind: go-test
     package: ./scenarios/api
     test: TestGitHubConnectionTestMode
-    timeout: 2m
+    timeout: 10m
     parameters:
       pool: ""
+      live_session: false
   - id: api.auth.attempt-state-machine
     category: auth
     description: CodexとAntigravityの実workerによるchallenge、競合開始の拒否、キャンセル後の再試行を検証する
