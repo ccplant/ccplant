@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -123,6 +124,78 @@ func TestGitHubAppUserLoginAuthorizationRequestsOfflineAccess(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "offline_access", authorizationURL.Query().Get("scope"))
 	require.NotContains(t, authorizationURL.Query().Get("scope"), "repo")
+}
+
+func TestGitHubConnectionTestMode(t *testing.T) {
+	var logs bytes.Buffer
+	output := log.Writer()
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(output) })
+	for _, baseURL := range []string{"https://github.com", "https://ghes.example.com"} {
+		t.Run(baseURL, func(t *testing.T) {
+			logs.Reset()
+			controller := NewGitHubConnectionsController(fake.NewSimpleClientset(), "test", "")
+			apiURL := baseURL + "/api/v3"
+			if baseURL == "https://github.com" {
+				apiURL = "https://api.github.com"
+			}
+			connection := githubConnection{ID: "fixture", BaseURL: baseURL, APIURL: apiURL, Enabled: true, TestMode: true, Organizations: []string{"example-org"}}
+			require.NoError(t, controller.saveConnection(context.Background(), connection, "", ""))
+
+			e := echo.New()
+			req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"connection_id":"fixture"}`))
+			req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+			recorder := httptest.NewRecorder()
+			ctx := e.NewContext(req, recorder)
+			require.ErrorContains(t, controller.StartLink(ctx), "authentication required")
+			user := entities.NewUser(entities.UserID("alice"), entities.UserTypeRegular, "alice")
+			ctx.Set("internal_user", user)
+			require.NoError(t, controller.StartLink(ctx))
+			require.JSONEq(t, `{"test_mode":true}`, recorder.Body.String())
+			loginReq := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"connection_id":"fixture"}`))
+			loginReq.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+			loginResponse := httptest.NewRecorder()
+			require.NoError(t, controller.StartLogin(e.NewContext(loginReq, loginResponse)))
+			require.JSONEq(t, `{"test_mode":true}`, loginResponse.Body.String())
+			require.Empty(t, loginResponse.Header().Values(echo.HeaderSetCookie))
+
+			token, err := controller.ResolveAccessToken(context.Background(), user, connection.ID)
+			require.NoError(t, err)
+			base, api, sessionToken, err := controller.ResolveSessionConnection(context.Background(), connection.ID, token)
+			require.NoError(t, err)
+			require.Equal(t, baseURL, base)
+			require.Equal(t, apiURL, api)
+			require.Equal(t, githubConnectionTestToken, sessionToken)
+
+			lease, _, matched, err := controller.IssueBrokerLeaseForRepositories(context.Background(), "fixture-session", connection.ID, "example-org", "example-org/repo", nil, user)
+			require.NoError(t, err)
+			require.True(t, matched)
+			credentialRequest := httptest.NewRequest(http.MethodGet, "/", nil)
+			credentialRequest.Header.Set(echo.HeaderAuthorization, "Bearer "+lease)
+			credentialResponse := httptest.NewRecorder()
+			broker := e.NewContext(credentialRequest, credentialResponse)
+			broker.SetParamNames("sessionId")
+			broker.SetParamValues("fixture-session")
+			require.NoError(t, controller.BrokerCredentials(broker))
+			require.JSONEq(t, `{"username":"x-access-token","token":"ccplant-e2e-dummy-token"}`, credentialResponse.Body.String())
+
+			connection.TestMode = false
+			secrets := controller.client.CoreV1().Secrets(controller.namespace)
+			stored, err := secrets.Get(context.Background(), connectionSecretName(connection.ID), metav1.GetOptions{})
+			require.NoError(t, err)
+			stored.ResourceVersion = "1"
+			_, err = secrets.Update(context.Background(), stored, metav1.UpdateOptions{})
+			require.NoError(t, err)
+			require.NoError(t, controller.saveConnection(context.Background(), connection, "", stored.ResourceVersion))
+			var brokerError *echo.HTTPError
+			require.ErrorAs(t, controller.BrokerCredentials(broker), &brokerError)
+			require.Equal(t, http.StatusForbidden, brokerError.Code)
+			require.Contains(t, logs.String(), "[GITHUB_CONNECTION_TEST] Simulated GitHub authentication succeeded")
+			require.Contains(t, logs.String(), "[GITHUB_CONNECTION_TEST] Dummy repository token selected")
+			require.NotContains(t, logs.String(), githubConnectionTestToken)
+
+		})
+	}
 }
 
 func TestNormalizeGitHubURL(t *testing.T) {
@@ -1016,7 +1089,7 @@ func TestResolveAccessTokenForOrganization(t *testing.T) {
 	require.True(t, matched)
 	require.Equal(t, "corp-token", token)
 	require.Equal(t, "corp", connectionID)
-	baseURL, apiURL, err := controller.ResolveConnectionURLs(context.Background(), connectionID)
+	baseURL, apiURL, _, err := controller.ResolveSessionConnection(context.Background(), connectionID, token)
 	require.NoError(t, err)
 	require.Equal(t, "https://github.corp.example", baseURL)
 	require.Equal(t, "https://github.corp.example/api/v3", apiURL)

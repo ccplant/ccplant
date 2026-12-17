@@ -15,6 +15,7 @@ export default function LoginPage() {
   const [apiKey, setApiKey] = useState('')
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
+  const [loginStatus, setLoginStatus] = useState('')
   const [isGitHubLoading, setIsGitHubLoading] = useState(false)
   const [loadingConnectionId, setLoadingConnectionId] = useState<string | null>(null)
   const [loginConnections, setLoginConnections] = useState<GitHubConnection[]>([])
@@ -95,6 +96,7 @@ export default function LoginPage() {
     if (connectionId) setLoadingConnectionId(connectionId)
     else setIsGitHubLoading(true)
     setError('')
+    setLoginStatus('')
 
     try {
       const response = await fetch('/api/auth/github/authorize', {
@@ -114,6 +116,11 @@ export default function LoginPage() {
       }
 
       const data = await response.json()
+      if (data.test_mode === true) {
+        setLoginStatus('GitHubのテストログインを完了しました')
+        setLoadingConnectionId(null)
+        return
+      }
       
       // GitHubの認証ページにリダイレクト
       window.location.href = data.auth_url
@@ -191,7 +198,7 @@ export default function LoginPage() {
             className="mt-3 w-full flex justify-center items-center px-4 py-2 border border-gray-300 dark:border-gray-600 rounded-md shadow-sm text-sm font-medium text-gray-700 dark:text-gray-200 bg-white dark:bg-gray-800 hover:bg-gray-50 dark:hover:bg-gray-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500 disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <Github className="w-5 h-5 mr-2" />
-            {loadingConnectionId === connection.id ? 'Redirecting...' : `Continue with ${connection.name}`}
+            {loadingConnectionId === connection.id ? 'Connecting...' : connection.test_mode ? `${connection.name} でテストログイン` : `Continue with ${connection.name}`}
           </button>)}
           {googleConnections.map(connection => <button
             key={`google-${connection.id}`}
@@ -250,6 +257,7 @@ export default function LoginPage() {
             <p className="text-sm text-red-800 dark:text-red-200">{error}</p>
           </div>
         )}
+        {loginStatus && <p role="status" className="text-sm text-gray-700 dark:text-gray-200">{loginStatus}</p>}
       </div>
     </div>
   )
