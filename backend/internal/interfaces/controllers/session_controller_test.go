@@ -19,6 +19,7 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
+	"k8s.io/client-go/kubernetes/fake"
 )
 
 type githubConnectionURLResolverStub struct {
@@ -158,11 +159,16 @@ func (quotaErrorSessionCreator) DeleteSessionByID(string) error { return nil }
 
 type previewSessionCreator struct {
 	createCalled bool
+	allowCreate  bool
 	request      entities.StartRequest
 }
 
-func (p *previewSessionCreator) CreateSession(context.Context, string, entities.StartRequest, string, string, []string) (entities.Session, error) {
+func (p *previewSessionCreator) CreateSession(_ context.Context, sessionID string, req entities.StartRequest, _ string, _ string, _ []string) (entities.Session, error) {
 	p.createCalled = true
+	if p.allowCreate {
+		p.request = req
+		return &sessionListTestSession{id: sessionID}, nil
+	}
 	return nil, errors.New("CreateSession must not be called by dry-run")
 }
 
@@ -254,33 +260,61 @@ func TestStartPersonalSessionWithoutRepositoryUsesBuiltInGitHubToken(t *testing.
 	require.NotContains(t, creator.request.Environment, "AGENTAPI_GITHUB_BROKER_TOKEN")
 }
 
-func TestStartPersonalSessionUsesAuthenticatedConnectionBeforeOrganizationBroker(t *testing.T) {
-	e := echo.New()
-	req := httptest.NewRequest(http.MethodPost, "/start?dry_run=true", strings.NewReader(`{"scope":"user","tags":{"repository":"acme/repo"}}`))
-	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
-	rec := httptest.NewRecorder()
-	ctx := e.NewContext(req, rec)
-	ctx.Set("authz_context", &auth.AuthorizationContext{
-		User:          entities.NewUser(entities.UserID("alice"), entities.UserTypeRegular, "alice"),
-		PersonalScope: auth.PersonalScopeAuth{UserID: "alice", CanCreate: true, CanRead: true},
-	})
-	auth.SetCredentialContext(ctx, &auth.CredentialContext{Kind: auth.CredentialKindGitHub, Token: "personal-token", ConnectionID: "personal-connection"})
-
-	creator := &previewSessionCreator{}
-	resolver := githubRoutingResolver{
-		githubConnectionURLResolverStub: githubConnectionURLResolverStub{baseURL: "https://github.com", apiURL: "https://api.github.com"},
-		token:                           "connection-token", connectionID: "organization-connection", matched: true,
+func TestStartPersonalSessionUsesOrganizationBrokerBeforeAuthenticatedConnection(t *testing.T) {
+	resolver := NewGitHubConnectionsController(fake.NewSimpleClientset(), "test", "", true)
+	for _, connection := range []githubConnection{
+		{ID: "personal-connection", Name: "Enterprise login", Enabled: true, BaseURL: "https://ghe.example.com", APIURL: "https://ghe.example.com/api/v3", Organizations: []string{"enterprise-org"}},
+		{ID: "organization-connection", Name: "GitHub.com", Enabled: true, BaseURL: "https://github.com", APIURL: "https://api.github.com", Organizations: []string{"acme"}},
+	} {
+		require.NoError(t, resolver.saveConnection(context.Background(), connection, "", ""))
 	}
-	controller := NewSessionController(nil, creator, WithGitHubTokenResolver(resolver))
+	principal, err := resolver.getOrCreatePrincipal(context.Background(), "internal:alice")
+	require.NoError(t, err)
+	_, err = resolver.linkIdentity(context.Background(), githubIdentity{
+		ID: "enterprise-identity", PrincipalID: principal.ID, ConnectionID: "personal-connection", GitHubUserID: 73, Login: "alice",
+	}, "personal-token", nil)
+	require.NoError(t, err)
+	_, err = resolver.linkIdentity(context.Background(), githubIdentity{
+		ID: "identity", PrincipalID: principal.ID, ConnectionID: "organization-connection", GitHubUserID: 42, Login: "alice",
+	}, "organization-token", nil)
+	require.NoError(t, err)
 
-	require.NoError(t, controller.StartSession(ctx))
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	require.Nil(t, creator.request.Params)
-	require.Equal(t, "<generated-at-apply>", creator.request.Environment["AGENTAPI_GITHUB_BROKER_TOKEN"])
-	require.Equal(t, "personal-connection", creator.request.Environment["AGENTAPI_GITHUB_CONNECTION_ID"])
-	require.Equal(t, "https://github.com", creator.request.Environment["GITHUB_URL"])
-	require.Equal(t, "https://api.github.com", creator.request.Environment["GITHUB_API"])
-	require.Equal(t, "github.com", creator.request.Environment["GH_HOST"])
+	for _, tc := range []struct {
+		name, path, repository string
+		dryRun                 bool
+	}{
+		{name: "dry run with URL", path: "/start?dry_run=true", repository: "https://github.com/acme/repo.git", dryRun: true},
+		{name: "start with owner and name", path: "/start", repository: "acme/repo"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := echo.New()
+			req := httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(`{"scope":"user","tags":{"repository":"`+tc.repository+`"}}`))
+			req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+			rec := httptest.NewRecorder()
+			ctx := e.NewContext(req, rec)
+			ctx.Set("authz_context", &auth.AuthorizationContext{
+				User:          entities.NewUser(entities.UserID("alice"), entities.UserTypeRegular, "alice"),
+				PersonalScope: auth.PersonalScopeAuth{UserID: "alice", CanCreate: true, CanRead: true},
+			})
+			auth.SetCredentialContext(ctx, &auth.CredentialContext{Kind: auth.CredentialKindGitHub, Token: "personal-token", ConnectionID: "personal-connection"})
+
+			creator := &previewSessionCreator{allowCreate: !tc.dryRun}
+			controller := NewSessionController(nil, creator, WithGitHubTokenResolver(resolver))
+			require.NoError(t, controller.StartSession(ctx))
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			require.Nil(t, creator.request.Params)
+			env := creator.request.Environment
+			if tc.dryRun {
+				require.Equal(t, "<generated-at-apply>", env["AGENTAPI_GITHUB_BROKER_TOKEN"])
+			} else {
+				require.NotEmpty(t, env["AGENTAPI_GITHUB_BROKER_TOKEN"])
+			}
+			require.Equal(t, "organization-connection", env["AGENTAPI_GITHUB_CONNECTION_ID"])
+			require.Equal(t, "https://github.com", env["GITHUB_URL"])
+			require.Equal(t, "https://api.github.com", env["GITHUB_API"])
+			require.Equal(t, "github.com", env["GH_HOST"])
+		})
+	}
 }
 
 func TestStartSessionUsesProfileConnectionBeforeBuiltInGitHubToken(t *testing.T) {
