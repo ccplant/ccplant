@@ -755,6 +755,21 @@ scenarios:
     package: ./scenarios/api
     test: TestClaudeWorkspaceImportInfersSessionIDFromFilename
     timeout: 1m
+  - id: api.session.personal-github-repository-routing
+    category: session
+    description: 個人・チームWorkspaceから個人スコープで起動し、組織に紐づくgithub.com接続とclone先を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestPersonalSessionGitHubRepositoryRouting
+    timeout: 15m
+    capabilities: [external-session-manager, kubernetes-session-inspection]
+    parameters:
+      live_session: true
+      pool: ""
+      manager_namespace: ""
+      repository: ""
+      connection_id: ""
+      team_id: ""
   - id: api.session.team-workspace-personal-use
     category: session
     description: チームWorkspaceの個人スコープでの起動を初期状態で拒否し、許可・取り消しを反映する

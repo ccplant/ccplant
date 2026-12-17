@@ -14,6 +14,8 @@ Addon は `api.integration.addon-security-boundary` でcatalog認証とresource 
 
 `api.session.acp-plan-operations` は専用 Pool で Codex、Claude、Pi の実セッションを起動し、Codex の Plan モードから識別子付き Markdown、Claude から識別子付きチェックリスト、Pi から通常応答が得られることを履歴 API で検証します。Claude の既定 Profile にモデル認証がない環境では、認証済みの Claude Session Profile を `E2E_PARAM_CLAUDE_SESSION_PROFILE_ID` に指定できます。`E2E_PARAM_LIVE_SESSION=true` と `E2E_PARAM_POOL` が必要です。シナリオが作成したセッションは終了時に削除します。
 
+`api.session.personal-github-repository-routing` は一時的な個人・チームWorkspaceから個人スコープの実セッションを起動し、組織に紐づくgithub.com接続を利用してcloneできることを確認します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_PARAM_MANAGER_NAMESPACE`、`E2E_PARAM_REPOSITORY`（`owner/name`）、`E2E_PARAM_CONNECTION_ID`（その組織に紐づくgithub.com接続）、`E2E_PARAM_TEAM_ID` が必要です。指定接続では、実行者の連携済み認証情報または対象リポジトリのGitHub App installationを利用できるようにしてください。previewのnamespace内でPodのログとgitのoriginを読み取り、作成したセッションとWorkspaceを削除します。
+
 ## ローカル起動
 
 ```bash

@@ -22,6 +22,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
+	corerepo "github.com/takutakahashi/agentapi-proxy/internal/core/repository"
 	sessionrunnercore "github.com/takutakahashi/agentapi-proxy/internal/core/sessionrunner"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/services"
@@ -514,6 +515,9 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 	if err != nil {
 		return sessionProfileResolutionHTTPError(err)
 	}
+	if fullName, parseErr := corerepo.FullNameFromURL(strings.TrimSpace(repository)); parseErr == nil {
+		repository = fullName
+	}
 	if profileConnectionID != "" {
 		if startReq.Params == nil {
 			startReq.Params = &entities.SessionParams{}
@@ -543,16 +547,13 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 		var err error
 		preferredConnectionID := ""
 		if startReq.Params != nil {
+			// A request or profile can select a connection explicitly. Otherwise
+			// the broker selects by repository organization.
 			preferredConnectionID = startReq.Params.ConnectionID
 		}
 		var brokerUser *entities.User
 		if startReq.Scope == entities.ScopeUser {
 			brokerUser = user
-			if preferredConnectionID == "" {
-				if credential, ok := auth.GetGitHubCredentialFromContext(ctx); ok {
-					preferredConnectionID = credential.ConnectionID
-				}
-			}
 		}
 		if dryRun {
 			if repository == "" {
