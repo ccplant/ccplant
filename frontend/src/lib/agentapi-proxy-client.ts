@@ -69,11 +69,7 @@ import {
   CreateSandboxPolicyRequest,
   UpdateSandboxPolicyRequest
 } from '../types/sandbox_policy';
-import {
-  CreateShareResponse,
-  ShareStatus,
-  RevokeShareResponse
-} from '../types/share';
+import { SessionAccess, SessionShareSettings, ShareStatus } from '../types/share';
 import { loadFullGlobalSettings, getDefaultProxySettings, addRepositoryToHistory, SettingsData, GoogleOAuthStatus, SciaAuthorizationURLResponse, SciaIntegrationsResponse, SciaRevokeResponse, AvailableManager, ExternalSessionManagerConfig, ExternalSessionManagerRegistrationToken, ExternalSessionManagerOperationalStatus, ExternalSessionManagerLogs } from '../types/settings';
 import { ProxyUserInfo } from '../types/user';
 import { TeamConfig, TeamMembershipState, TeamMembershipSyncResult } from '../types/team-config';
@@ -2411,59 +2407,26 @@ export class AgentAPIProxyClient {
 
   // Session sharing operations
 
-  /**
-   * Create a share URL for a session
-   * POST /sessions/{sessionId}/share
-   */
-  async createShare(sessionId: string): Promise<CreateShareResponse> {
-    if (this.debug) {
-      console.log(`[AgentAPIProxy] Creating share for session: ${sessionId}`);
-    }
-
-    const result = await this.makeRequest<CreateShareResponse>(`/sessions/${sessionId}/share`, {
-      method: 'POST',
-    });
-
-    if (this.debug) {
-      console.log(`[AgentAPIProxy] Created share for session ${sessionId}`);
-    }
-
-    return result;
+  async getSessionAccess(sessionId: string): Promise<{ mode: SessionAccess }> {
+    return this.makeRequest(`/sessions/${encodeURIComponent(sessionId)}/access`, { cache: 'no-store' });
   }
 
-  /**
-   * Get share status for a session
-   * GET /sessions/{sessionId}/share
-   */
+  async createShare(sessionId: string, settings: SessionShareSettings): Promise<ShareStatus> {
+    return this.makeRequest(`/sessions/${encodeURIComponent(sessionId)}/share`, {
+      method: 'POST',
+      body: JSON.stringify(settings),
+    });
+  }
+
   async getShareStatus(sessionId: string): Promise<ShareStatus | null> {
-    if (this.debug) {
-      console.log(`[AgentAPIProxy] Getting share status for session: ${sessionId}`);
-    }
-
     try {
-      const result = await this.makeRequest<ShareStatus>(`/sessions/${sessionId}/share`);
-
-      if (this.debug) {
-        console.log(`[AgentAPIProxy] Share status loaded for session ${sessionId}`);
-      }
-
-      return result;
+      return await this.makeRequest(`/sessions/${encodeURIComponent(sessionId)}/share`);
     } catch (error) {
-      // If share doesn't exist (404), return null
-      if (error instanceof AgentAPIProxyError && error.status === 404) {
-        if (this.debug) {
-          console.log(`[AgentAPIProxy] No share found for session ${sessionId}`);
-        }
-        return null;
-      }
+      if (error instanceof AgentAPIProxyError && error.status === 404) return null;
       throw error;
     }
   }
 
-  /**
-   * Revoke share for a session
-   * DELETE /sessions/{sessionId}/share
-   */
   async getSandboxPolicyDomains(policyId: string): Promise<{ allowed: string[]; denied: string[]; ignored: string[]; updated_at?: string }> {
     return this.makeRequest<{ allowed: string[]; denied: string[]; ignored: string[]; updated_at?: string }>(`/sandbox-policies/${policyId}/domains`);
   }
@@ -2482,20 +2445,8 @@ export class AgentAPIProxyClient {
     return this.makeRequest<{ allowed: string[]; denied: string[]; sandbox?: { enabled: boolean; count_mode: boolean; policy_id?: string } }>(`/sessions/${sessionId}/sandbox-domains`);
   }
 
-  async revokeShare(sessionId: string): Promise<RevokeShareResponse> {
-    if (this.debug) {
-      console.log(`[AgentAPIProxy] Revoking share for session: ${sessionId}`);
-    }
-
-    const result = await this.makeRequest<RevokeShareResponse>(`/sessions/${sessionId}/share`, {
-      method: 'DELETE',
-    });
-
-    if (this.debug) {
-      console.log(`[AgentAPIProxy] Revoked share for session ${sessionId}`);
-    }
-
-    return result;
+  async revokeShare(sessionId: string): Promise<void> {
+    await this.makeRequest(`/sessions/${encodeURIComponent(sessionId)}/share`, { method: 'DELETE' });
   }
 
   // Webhook operations

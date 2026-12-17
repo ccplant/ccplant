@@ -114,6 +114,7 @@ type sessionConfigurationOwnerProvider interface {
 
 // SessionController handles session management endpoints
 type SessionController struct {
+	shareController        *ShareController
 	scheduleManager        schedule.Manager
 	sessionManagerProvider SessionManagerProvider
 	sessionCreator         SessionCreator
@@ -2281,9 +2282,37 @@ func (c *SessionController) recordRemoteLifecycleStatus(ctx context.Context, rou
 	return nil
 }
 
-// RouteToSession routes requests to the appropriate agentapi server instance
+func (c *SessionController) SetShareController(shares *ShareController) {
+	c.shareController = shares
+}
+
+func (c *SessionController) canAccessRuntime(ctx echo.Context, owner, scope, team string) bool {
+	authz := auth.GetAuthorizationContext(ctx)
+	if authz != nil && authz.CanAccessResource(owner, scope, team) {
+		return true
+	}
+	if c.shareController == nil || !c.shareController.allowsRuntime(ctx, ctx.Param("sessionId")) {
+		return false
+	}
+	ctx.Response().Before(func() {
+		ctx.Response().Header().Set("Cache-Control", "private, no-store")
+	})
+	return true
+}
+
+func (c *SessionController) runtimeSessionRoute(ctx echo.Context, lookup func(context.Context, string) (*repositories.SessionRoute, error)) (*repositories.SessionRoute, error) {
+	sessionID := ctx.Param("sessionId")
+	requestCtx := ctx.Request().Context()
+	route, err := lookup(requestCtx, sessionID)
+	if route == nil && err == nil && c.shareController != nil && c.shareController.allowsRuntime(ctx, sessionID) {
+		return getSharedSessionRoute(requestCtx, c.sessionRouteRepo, sessionID)
+	}
+	return route, err
+}
+
+// RouteToSession routes requests to the appropriate agentapi server instance.
 func (c *SessionController) RouteToSession(ctx echo.Context) error {
-	if err := c.checkRestartHold(ctx); err != nil {
+	if err := c.checkRestartHoldFor(ctx, c.canAccessRuntime); err != nil {
 		return err
 	}
 	return telemetry.OperationErr(ctx.Request().Context(), "controllers.SessionController.RouteToSession", func(requestCtx context.Context) error {
@@ -2305,7 +2334,7 @@ func (c *SessionController) routeToSession(ctx echo.Context) error {
 			}); ok {
 				getRoute = reader.GetFresh
 			}
-			route, err := getRoute(ctx.Request().Context(), sessionID)
+			route, err := c.runtimeSessionRoute(ctx, getRoute)
 			if err != nil {
 				log.Printf("[ROUTE] Failed to look up session route for %s: %v", sessionID, err)
 			} else if route != nil {
@@ -2349,9 +2378,7 @@ func (c *SessionController) routeToSession(ctx echo.Context) error {
 
 	// Skip auth check for OPTIONS requests
 	if ctx.Request().Method != "OPTIONS" {
-		// Check authorization using pre-resolved context (guaranteed to be non-nil by AuthMiddleware)
-		authzCtx := auth.GetAuthorizationContext(ctx)
-		if !authzCtx.CanAccessResource(session.UserID(), string(session.Scope()), session.TeamID()) {
+		if !c.canAccessRuntime(ctx, session.UserID(), string(session.Scope()), session.TeamID()) {
 			log.Printf("User does not have access to session %s", sessionID)
 			return echo.NewHTTPError(http.StatusForbidden, "You don't have permission to access this session")
 		}
@@ -2385,7 +2412,7 @@ func (c *SessionController) routeToSession(ctx echo.Context) error {
 	// as externally allocated sessions. The local Session object remains the
 	// workload owner, but runtime HTTP traffic must never dial its Pod Service.
 	if c.sessionRouteRepo != nil {
-		route, routeErr := c.sessionRouteRepo.Get(ctx.Request().Context(), sessionID)
+		route, routeErr := c.runtimeSessionRoute(ctx, c.sessionRouteRepo.Get)
 		if routeErr != nil {
 			return echo.NewHTTPError(http.StatusServiceUnavailable, "Failed to resolve session runtime route").SetInternal(routeErr)
 		}
@@ -2553,7 +2580,7 @@ func (c *SessionController) routeToRemoteSessionRequest(ctx echo.Context, route 
 		if authzCtx == nil {
 			return echo.NewHTTPError(http.StatusUnauthorized, "Authentication required")
 		}
-		if route.UserID != "" && !authzCtx.CanAccessResource(route.UserID, route.Scope, route.TeamID) {
+		if route.UserID != "" && !c.canAccessRuntime(ctx, route.UserID, route.Scope, route.TeamID) {
 			return echo.NewHTTPError(http.StatusForbidden, "You don't have permission to access this session")
 		}
 	}

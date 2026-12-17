@@ -6,6 +6,12 @@ import "context"
 
 type contextKey struct{}
 type ownershipTransferKey struct{}
+type sessionRouteReadKey struct{}
+
+type sessionRouteRead struct {
+	namespace string
+	key       string
+}
 
 // Principal is the identity allowed to open user- or team-owned KV records.
 // An absent Principal denotes an internal/system operation for backwards
@@ -39,4 +45,14 @@ func WithOwnershipTransfer(ctx context.Context) context.Context {
 func IsOwnershipTransfer(ctx context.Context) bool {
 	allowed, _ := ctx.Value(ownershipTransferKey{}).(bool)
 	return allowed
+}
+
+// WithSessionRouteRead permits a point read of one route after a share grant is checked.
+func WithSessionRouteRead(ctx context.Context, namespace, key string) context.Context {
+	return context.WithValue(ctx, sessionRouteReadKey{}, sessionRouteRead{namespace: namespace, key: key})
+}
+
+func CanReadSessionRoute(ctx context.Context, namespace, key string) bool {
+	route, ok := ctx.Value(sessionRouteReadKey{}).(sessionRouteRead)
+	return ok && route.namespace == namespace && route.key == key
 }

@@ -6,6 +6,17 @@ import (
 	"time"
 )
 
+type SessionShareMode string
+
+const (
+	ShareReadOnly  SessionShareMode = "read_only"
+	ShareReadWrite SessionShareMode = "read_write"
+)
+
+func (m SessionShareMode) Valid() bool {
+	return m == ShareReadOnly || m == ShareReadWrite
+}
+
 // SessionShare represents a shared session link
 type SessionShare struct {
 	token     string
@@ -13,6 +24,8 @@ type SessionShare struct {
 	createdBy string
 	createdAt time.Time
 	expiresAt *time.Time
+	Mode      SessionShareMode
+	TeamID    string
 }
 
 // NewSessionShare creates a new SessionShare

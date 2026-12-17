@@ -52,6 +52,11 @@ func authorizeRecord(ctx context.Context, record Record, operation string) bool 
 	if !restricted {
 		return true
 	}
+	if operation == "decrypt" && record.Kind == KindSecret && record.Labels["agentapi.proxy/session-route"] == "true" &&
+		authzscope.CanReadSessionRoute(ctx, record.Namespace, record.Key) {
+		auditStorageAccess(principal.ActorID, ownerScopeForRecord(record), record, operation, true)
+		return true
+	}
 	// Base settings are system-wide inputs used to assemble every session. They
 	// must be readable even when startup runs as a non-admin principal. Keep all
 	// mutations behind the normal owner check; the settings controller separately

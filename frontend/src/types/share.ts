@@ -1,44 +1,18 @@
-// 共有セッション関連の型定義
+export type SessionShareMode = 'read_only' | 'read_write';
 
-/**
- * 共有URL作成レスポンス
- * POST /sessions/{sessionId}/share
- */
-export interface CreateShareResponse {
-  token: string;
-  session_id: string;
-  share_url: string;
-  created_at: string;
-  expires_at: string | null;
+export interface SessionShareSettings {
+  mode: SessionShareMode;
+  team_id: string;
 }
 
-/**
- * 共有状態取得レスポンス
- * GET /sessions/{sessionId}/share
- */
-export interface ShareStatus {
-  token: string;
+export interface ShareStatus extends Omit<SessionShareSettings, 'mode'> {
+  // An empty mode identifies a previously issued token-based link.
+  mode: SessionShareMode | '';
   session_id: string;
   share_url: string;
-  created_by: string;
   created_at: string;
   expires_at: string | null;
   is_expired: boolean;
 }
 
-/**
- * 共有取り消しレスポンス
- * DELETE /sessions/{sessionId}/share
- */
-export interface RevokeShareResponse {
-  message: string;
-  session_id: string;
-}
-
-/**
- * 共有セッションエラー
- */
-export interface ShareError {
-  code: 'SHARE_NOT_FOUND' | 'SHARE_EXPIRED' | 'SHARE_FORBIDDEN' | 'SHARE_ERROR';
-  message: string;
-}
+export type SessionAccess = 'direct' | SessionShareMode;

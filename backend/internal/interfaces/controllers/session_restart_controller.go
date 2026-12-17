@@ -437,6 +437,13 @@ func (c *SessionController) waitRestartIdle(ctx context.Context, id string, rout
 
 // Blocks runtime access while settings are changing, including automatic resume.
 func (c *SessionController) checkRestartHold(ctx echo.Context) error {
+	return c.checkRestartHoldFor(ctx, func(ctx echo.Context, owner, scope, team string) bool {
+		az := auth.GetAuthorizationContext(ctx)
+		return az != nil && az.CanAccessResource(owner, scope, team)
+	})
+}
+
+func (c *SessionController) checkRestartHoldFor(ctx echo.Context, canAccess func(echo.Context, string, string, string) bool) error {
 	if authorized, _ := ctx.Get(workerAuthorizedDeleteContextKey).(bool); authorized {
 		return nil
 	}
@@ -451,8 +458,7 @@ func (c *SessionController) checkRestartHold(ctx echo.Context) error {
 	if err != nil {
 		return echo.NewHTTPError(503, "session lifecycle state unavailable")
 	}
-	az := auth.GetAuthorizationContext(ctx)
-	if az == nil || !az.CanAccessResource(cfg.UserID, cfg.Scope, cfg.TeamID) {
+	if !canAccess(ctx, cfg.UserID, cfg.Scope, cfg.TeamID) {
 		return echo.NewHTTPError(403, "session access denied")
 	}
 	if ctx.Request().Method == http.MethodDelete && (cfg.Phase == "failed" || cfg.Phase == "paused") {

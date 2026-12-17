@@ -2,11 +2,14 @@ package controllers_test
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync/atomic"
@@ -17,10 +20,15 @@ import (
 	"github.com/stretchr/testify/require"
 	sessionrunnercore "github.com/takutakahashi/agentapi-proxy/internal/core/sessionrunner"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/kvstore"
+	infrarepos "github.com/takutakahashi/agentapi-proxy/internal/infrastructure/repositories"
+	runnerstore "github.com/takutakahashi/agentapi-proxy/internal/infrastructure/sessionrunner"
 	"github.com/takutakahashi/agentapi-proxy/internal/interfaces/controllers"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
+	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
+	"k8s.io/client-go/kubernetes/fake"
 )
 
 type ensuringSessionManager struct {
@@ -1326,6 +1334,89 @@ func TestRouteToSessionUsesDirectSessionRuntime(t *testing.T) {
 	if routeRepo.route.Status != "active" || routeRepo.route.StatusUpdatedAt.IsZero() {
 		t.Fatalf("persisted route status=%q updated_at=%v, want active with timestamp", routeRepo.route.Status, routeRepo.route.StatusUpdatedAt)
 	}
+}
+
+func TestSharedSessionUsesEncryptedDirectRuntimeRoute(t *testing.T) {
+	ctx := context.Background()
+	backend, err := kvstore.NewLibSQLStore(ctx, "file://"+filepath.Join(t.TempDir(), "shared-session.db"), "")
+	require.NoError(t, err)
+	key := make([]byte, 32)
+	_, err = rand.Read(key)
+	require.NoError(t, err)
+	keyring, err := kvstore.NewLocalKeyring("current", map[string]string{"current": base64.StdEncoding.EncodeToString(key)})
+	require.NoError(t, err)
+	store, err := kvstore.NewEncryptedStore(backend, keyring)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, store.Close()) })
+
+	const namespace, sessionID, teamID = "test", "public-id", "team-a"
+	client := kvstore.NewKubernetesAdapter(fake.NewSimpleClientset(), store)
+	routes := infrarepos.NewKubernetesSessionRouteRepository(client, namespace)
+	shares := infrarepos.NewKubernetesShareRepository(client, namespace)
+	configurations := runnerstore.NewStore(store, namespace)
+	require.NoError(t, routes.Save(ctx, &repositories.SessionRoute{
+		SessionID: sessionID, RemoteSessionID: "remote-id", UserID: "owner",
+		Scope: string(entities.ScopeUser), Transport: repositories.SessionRouteTransportDirectRuntime, Status: "active",
+	}))
+	require.NoError(t, configurations.CreateConfiguration(ctx, &sessionrunnercore.Configuration{
+		SessionID: sessionID, UserID: "owner", Scope: "user", Phase: "ready",
+	}))
+	share := entities.NewSessionShare(sessionID, "owner")
+	share.TeamID, share.Mode = teamID, entities.ShareReadWrite
+	require.NoError(t, shares.Save(share))
+
+	// Use a cold route cache, as when a recipient reaches a different API replica.
+	routes = infrarepos.NewKubernetesSessionRouteRepository(client, namespace)
+	provider := &routeSessionManagerProvider{manager: &fakeSessionManager{sessions: map[string]*fakeSession{}}}
+	tunnel := &directRuntimeTunnel{}
+	controller := controllers.NewSessionController(provider, nil, controllers.WithSessionRouteRepository(routes),
+		controllers.WithSessionRunnerStore(configurations), controllers.WithESMControlTunnel(tunnel))
+	shareController := controllers.NewShareController(provider, shares)
+	shareController.SetSessionRuntimeRouting(routes, tunnel)
+	controller.SetShareController(shareController)
+	member := entities.NewServiceAccountUser("recipient", teamID, []entities.Permission{
+		entities.PermissionSessionRead, entities.PermissionSessionUpdate,
+	})
+	memberCtx := authzscope.WithPrincipal(ctx, authzscope.Principal{
+		ActorID: string(member.ID()), UserID: string(member.ID()), TeamIDs: []string{teamID},
+	})
+	route, err := routes.GetFresh(memberCtx, sessionID)
+	require.NoError(t, err)
+	require.Nil(t, route, "the recipient has no ordinary storage access to the route")
+
+	request := func(method, path, body string) (echo.Context, *httptest.ResponseRecorder) {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(method, path, strings.NewReader(body)).WithContext(memberCtx)
+		reqCtx := echo.New().NewContext(req, rec)
+		reqCtx.SetParamNames("sessionId")
+		reqCtx.SetParamValues(sessionID)
+		reqCtx.Set("internal_user", member)
+		reqCtx.Set("authz_context", &auth.AuthorizationContext{
+			User: member, PersonalScope: auth.PersonalScopeAuth{UserID: string(member.ID())},
+		})
+		return reqCtx, rec
+	}
+	access, response := request(http.MethodGet, "/sessions/"+sessionID+"/access", "")
+	require.NoError(t, shareController.Access(access))
+	require.JSONEq(t, `{"mode":"read_write"}`, response.Body.String())
+
+	read, response := request(http.MethodGet, "/"+sessionID+"/messages", "")
+	require.NoError(t, controller.RouteToSession(read))
+	require.Equal(t, http.StatusOK, response.Code)
+	require.Equal(t, "/messages", tunnel.path)
+	require.Equal(t, "private, no-store", response.Header().Get("Cache-Control"))
+
+	prompt, response := request(http.MethodPost, "/"+sessionID+"/rpc",
+		`{"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"agent","prompt":[{"type":"text","text":"hello"}]}}`)
+	require.NoError(t, controller.RouteToSession(prompt))
+	require.Equal(t, http.StatusOK, response.Code)
+	require.Equal(t, "/rpc", tunnel.path)
+
+	require.NoError(t, shares.Delete(sessionID))
+	revoked, _ := request(http.MethodGet, "/"+sessionID+"/messages", "")
+	httpError := new(echo.HTTPError)
+	require.ErrorAs(t, controller.RouteToSession(revoked), &httpError)
+	require.Equal(t, http.StatusForbidden, httpError.Code)
 }
 
 func TestRouteToBuiltInSessionUsesOutboundDirectRuntime(t *testing.T) {

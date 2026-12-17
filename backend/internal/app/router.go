@@ -249,6 +249,7 @@ func NewRouter(e *echo.Echo, server *Server) *Router {
 			server.shareRepo,
 		)
 		shareController.SetSessionRuntimeRouting(server.sessionRouteRepo, server.esmControlTunnel)
+		sessionController.SetShareController(shareController)
 		log.Printf("[ROUTER] Share controller initialized")
 	}
 
@@ -720,9 +721,12 @@ func (r *Router) registerCoreRoutes() error {
 	// Session sharing routes
 	if r.handlers.shareController != nil {
 		log.Printf("[ROUTES] Registering session sharing endpoints...")
-		r.echo.POST("/sessions/:sessionId/share", r.handlers.shareController.CreateShare)
+		r.echo.POST("/sessions/:sessionId/share", r.handlers.shareController.CreateShare,
+			auth.RequirePermission(entities.PermissionSessionUpdate, r.server.container.AuthService))
+		r.echo.GET("/sessions/:sessionId/access", r.handlers.shareController.Access)
 		r.echo.GET("/sessions/:sessionId/share", r.handlers.shareController.GetShare)
-		r.echo.DELETE("/sessions/:sessionId/share", r.handlers.shareController.DeleteShare)
+		r.echo.DELETE("/sessions/:sessionId/share", r.handlers.shareController.DeleteShare,
+			auth.RequirePermission(entities.PermissionSessionUpdate, r.server.container.AuthService))
 		// Add OPTIONS handler for session share endpoints (CORS preflight)
 		r.echo.OPTIONS("/sessions/:sessionId/share", func(c echo.Context) error {
 			c.Response().Header().Set("Access-Control-Allow-Origin", "*")

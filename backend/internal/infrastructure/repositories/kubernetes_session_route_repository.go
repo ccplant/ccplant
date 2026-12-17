@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
 	"golang.org/x/sync/singleflight"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
@@ -204,6 +205,12 @@ func (r *KubernetesSessionRouteRepository) Get(ctx context.Context, sessionID st
 		return nil, err
 	}
 	return cloneSessionRoute(value.(*portrepos.SessionRoute)), nil
+}
+
+// GetSharedRoute reads the exact route for a session with a verified share grant.
+func (r *KubernetesSessionRouteRepository) GetSharedRoute(ctx context.Context, sessionID string) (*portrepos.SessionRoute, error) {
+	ctx = authzscope.WithSessionRouteRead(ctx, r.namespace, r.secretName(sessionID))
+	return r.GetFresh(ctx, sessionID)
 }
 
 // GetFresh reads the authoritative routing state for a forwarding decision.
