@@ -87,13 +87,11 @@ func TestGitHubConnectionTestMode(t *testing.T) {
 			if params := preview.EffectiveRequest.Params; params.ConnectionID != connection.ID || params.GitHubToken != "<redacted>" {
 				t.Fatal("session dry-run did not select and redact the test connection credential")
 			}
-			hostURL, err := url.Parse(host.baseURL)
-			if err != nil {
-				t.Fatal(err)
-			}
 			env := preview.EffectiveRequest.Environment
-			if env["GITHUB_URL"] != host.baseURL || env["GITHUB_API"] != host.apiURL || env["GH_HOST"] != hostURL.Host {
-				t.Fatal("session dry-run did not route to the selected GitHub host and API")
+			for _, key := range []string{"GITHUB_URL", "GITHUB_API", "GH_HOST"} {
+				if env[key] != "<redacted>" {
+					t.Fatalf("session dry-run did not set and redact %s", key)
+				}
 			}
 			t.Logf("simulated GitHub authentication and selected a session credential: host=%s connection_id=%s", host.baseURL, connection.ID)
 			if live {
