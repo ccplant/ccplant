@@ -59,6 +59,40 @@ func TestLibSQLStoreRoutesResourcesToDedicatedTables(t *testing.T) {
 	}
 }
 
+func TestLibSQLStoreKeepsShareSecretsSeparateFromLegacyConfigMaps(t *testing.T) {
+	ctx := context.Background()
+	store, err := NewLibSQLStore(ctx, "file://"+filepath.Join(t.TempDir(), "shares.db"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+
+	const namespace, key = "ns", "agentapi-session-shares"
+	records := []Record{
+		{Kind: KindConfigMap, Namespace: namespace, Key: key,
+			Labels: map[string]string{"agentapi.proxy/shares": "true"}, Value: []byte(`{"legacy":true}`)},
+		{Kind: KindSecret, Namespace: namespace, Key: key,
+			Labels: map[string]string{"agentapi.proxy/share-secret": "true"}, Value: []byte(`{"legacy":false}`)},
+	}
+	for _, record := range records {
+		if _, err := store.Create(ctx, record); err != nil {
+			t.Fatalf("create %s: %v", record.Kind, err)
+		}
+	}
+	for _, want := range records {
+		// Point reads must work on an API replica which has not written either share record.
+		store.tableLocations.Delete(libSQLLocationKey(want.Kind, namespace, key))
+		got, err := store.Get(ctx, want.Kind, namespace, key)
+		if err != nil || string(got.Value) != string(want.Value) {
+			t.Fatalf("read %s: got %s, err=%v", want.Kind, got.Value, err)
+		}
+	}
+	var dedicated int
+	if err := store.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM agentapi_share_secrets`).Scan(&dedicated); err != nil || dedicated != 1 {
+		t.Fatalf("dedicated share secrets = %d, err=%v", dedicated, err)
+	}
+}
+
 func TestLibSQLStoreRemovesKindFromExistingDedicatedTable(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "legacy-kind.db")

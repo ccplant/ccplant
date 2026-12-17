@@ -22,8 +22,8 @@ const (
 	ShareConfigMapDataKey = "shares.json"
 	// ShareSecretName is the Secret used for bearer share metadata.
 	ShareSecretName = "agentapi-session-shares"
-	// LabelShare is the label key for share resources
-	LabelShare = "agentapi.proxy/shares"
+	// LabelShareSecret identifies a Secret containing session shares.
+	LabelShareSecret = "agentapi.proxy/share-secret"
 )
 
 // shareDataJSON is the JSON structure stored in ConfigMap
@@ -277,7 +277,7 @@ func (r *KubernetesShareRepository) saveData(ctx context.Context, data *shareDat
 			Name:      ShareSecretName,
 			Namespace: r.namespace,
 			Labels: map[string]string{
-				LabelShare: "true",
+				LabelShareSecret: "true",
 			},
 		},
 		Type: corev1.SecretTypeOpaque,

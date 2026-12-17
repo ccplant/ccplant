@@ -61,6 +61,7 @@ var libSQLResourceTables = []libSQLResourceTable{
 	{name: "agentapi_settings", kind: KindSecret, labelKey: "agentapi.proxy/settings", labelValue: "true"},
 	{name: "agentapi_credentials", kind: KindSecret, labelKey: "agentapi.proxy/credentials", labelValue: "true"},
 	{name: "agentapi_shares", kind: KindConfigMap, labelKey: "agentapi.proxy/shares", labelValue: "true"},
+	{name: "agentapi_share_secrets", kind: KindSecret, labelKey: "agentapi.proxy/share-secret", labelValue: "true"},
 	{name: "agentapi_team_configs", kind: KindSecret, labelKey: "agentapi.proxy/team-config", labelValue: "true", indexColumns: []string{"principal_id"}},
 	{name: "agentapi_team_memberships", kind: KindSecret, labelKey: "agentapi.proxy/team-membership", labelValue: "true", indexColumns: []string{"principal_id"}},
 	{name: "agentapi_personal_api_keys", kind: KindSecret, labelKey: "agentapi.proxy/personal-api-key", labelValue: "true", indexColumns: []string{"principal_id"}},
@@ -157,6 +158,9 @@ func libSQLTablesForSelector(selector labels.Selector) []string {
 
 func libSQLTableForRecord(record Record) string {
 	for _, resource := range libSQLResourceTables {
+		if resource.kind != record.Kind {
+			continue
+		}
 		if resource.labelKey != "" && record.Labels[resource.labelKey] == resource.labelValue {
 			return resource.name
 		}
