@@ -2,6 +2,7 @@ package controllers
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -54,13 +55,16 @@ func (c *ShareController) GetName() string {
 }
 
 // sessionIdentity also resolves sessions allocated to an external manager.
-func (c *ShareController) sessionIdentity(ctx echo.Context) (owner, scope, team string, err error) {
+func (c *ShareController) sessionIdentity(ctx echo.Context, allowSharedRoute bool) (owner, scope, team string, err error) {
 	id := ctx.Param("sessionId")
 	if session := c.getSessionManager().GetSession(id); session != nil {
 		return session.UserID(), string(session.Scope()), session.TeamID(), nil
 	}
 	if c.sessionRouteRepo != nil {
 		route, routeErr := c.sessionRouteRepo.Get(ctx.Request().Context(), id)
+		if route == nil && routeErr == nil && allowSharedRoute {
+			route, routeErr = getSharedSessionRoute(ctx.Request().Context(), c.sessionRouteRepo, id)
+		}
 		if routeErr != nil {
 			return "", "", "", echo.NewHTTPError(http.StatusServiceUnavailable, "Failed to resolve session").SetInternal(routeErr)
 		}
@@ -72,7 +76,7 @@ func (c *ShareController) sessionIdentity(ctx echo.Context) (owner, scope, team 
 }
 
 func (c *ShareController) canManage(ctx echo.Context) error {
-	owner, _, _, err := c.sessionIdentity(ctx)
+	owner, _, _, err := c.sessionIdentity(ctx, false)
 	if err != nil {
 		return err
 	}
@@ -157,18 +161,28 @@ func (c *ShareController) DeleteShare(ctx echo.Context) error {
 func (c *ShareController) Access(ctx echo.Context) error {
 	c.setCORSHeaders(ctx)
 	ctx.Response().Header().Set("Cache-Control", "private, no-store")
-	owner, scope, team, err := c.sessionIdentity(ctx)
+	mode := c.sharedMode(ctx, ctx.Param("sessionId"))
+	owner, scope, team, err := c.sessionIdentity(ctx, mode.Valid())
 	if err != nil {
 		return err
 	}
 	if authz := auth.GetAuthorizationContext(ctx); authz != nil && authz.CanAccessResource(owner, scope, team) {
 		return ctx.JSON(http.StatusOK, map[string]string{"mode": "direct"})
 	}
-	mode := c.sharedMode(ctx, ctx.Param("sessionId"))
 	if !mode.Valid() {
 		return echo.NewHTTPError(http.StatusForbidden, "Session access denied")
 	}
 	return ctx.JSON(http.StatusOK, map[string]entities.SessionShareMode{"mode": mode})
+}
+
+func getSharedSessionRoute(ctx context.Context, repo repositories.SessionRouteRepository, sessionID string) (*repositories.SessionRoute, error) {
+	reader, ok := repo.(interface {
+		GetSharedRoute(context.Context, string) (*repositories.SessionRoute, error)
+	})
+	if !ok {
+		return nil, nil
+	}
+	return reader.GetSharedRoute(ctx, sessionID)
 }
 
 func (c *ShareController) sharedMode(ctx echo.Context, sessionID string) entities.SessionShareMode {

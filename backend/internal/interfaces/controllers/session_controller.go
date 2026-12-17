@@ -2300,6 +2300,16 @@ func (c *SessionController) canAccessRuntime(ctx echo.Context, owner, scope, tea
 	return true
 }
 
+func (c *SessionController) runtimeSessionRoute(ctx echo.Context, lookup func(context.Context, string) (*repositories.SessionRoute, error)) (*repositories.SessionRoute, error) {
+	sessionID := ctx.Param("sessionId")
+	requestCtx := ctx.Request().Context()
+	route, err := lookup(requestCtx, sessionID)
+	if route == nil && err == nil && c.shareController != nil && c.shareController.allowsRuntime(ctx, sessionID) {
+		return getSharedSessionRoute(requestCtx, c.sessionRouteRepo, sessionID)
+	}
+	return route, err
+}
+
 // RouteToSession routes requests to the appropriate agentapi server instance.
 func (c *SessionController) RouteToSession(ctx echo.Context) error {
 	if err := c.checkRestartHoldFor(ctx, c.canAccessRuntime); err != nil {
@@ -2324,7 +2334,7 @@ func (c *SessionController) routeToSession(ctx echo.Context) error {
 			}); ok {
 				getRoute = reader.GetFresh
 			}
-			route, err := getRoute(ctx.Request().Context(), sessionID)
+			route, err := c.runtimeSessionRoute(ctx, getRoute)
 			if err != nil {
 				log.Printf("[ROUTE] Failed to look up session route for %s: %v", sessionID, err)
 			} else if route != nil {
@@ -2402,7 +2412,7 @@ func (c *SessionController) routeToSession(ctx echo.Context) error {
 	// as externally allocated sessions. The local Session object remains the
 	// workload owner, but runtime HTTP traffic must never dial its Pod Service.
 	if c.sessionRouteRepo != nil {
-		route, routeErr := c.sessionRouteRepo.Get(ctx.Request().Context(), sessionID)
+		route, routeErr := c.runtimeSessionRoute(ctx, c.sessionRouteRepo.Get)
 		if routeErr != nil {
 			return echo.NewHTTPError(http.StatusServiceUnavailable, "Failed to resolve session runtime route").SetInternal(routeErr)
 		}

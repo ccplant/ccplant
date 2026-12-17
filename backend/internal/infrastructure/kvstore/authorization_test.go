@@ -177,3 +177,44 @@ func hashIdentity(value string) string {
 	digest := sha256.Sum256([]byte(value))
 	return hex.EncodeToString(digest[:])
 }
+
+func TestEncryptedStoreSharedRouteGrantCanReadOnlyTheGrantedRoute(t *testing.T) {
+	ctx := context.Background()
+	store := encryptedTestStore(t, newMemoryStore(), "current", map[string]string{"current": randomEncodedKey(t)})
+	labels := map[string]string{
+		"agentapi.proxy/session-route":         "true",
+		"agentapi.proxy/session-route-user-id": "alice",
+	}
+	const key = "agentapi-session-route-shared"
+	for _, identity := range []struct{ namespace, key string }{
+		{"ns", key}, {"ns", "agentapi-session-route-private"}, {"other", key},
+	} {
+		value := secretDocument(t, identity.key, labels, "routing-metadata")
+		if _, err := store.Create(ctx, Record{
+			Kind: KindSecret, Namespace: identity.namespace, Key: identity.key, Labels: labels, Value: value,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	member := authzscope.WithPrincipal(ctx, authzscope.Principal{ActorID: "member", UserID: "member"})
+	if _, err := store.Get(member, KindSecret, "ns", key); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("read without grant: %v", err)
+	}
+	shared := authzscope.WithSessionRouteRead(member, "ns", key)
+	route, err := store.Get(shared, KindSecret, "ns", key)
+	if err != nil {
+		t.Fatalf("read granted route: %v", err)
+	}
+	if _, err := store.Get(shared, KindSecret, "ns", "agentapi-session-route-private"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("grant permits a different route: %v", err)
+	}
+	if _, err := store.Get(shared, KindSecret, "other", key); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("grant permits a different namespace: %v", err)
+	}
+	if _, err := store.Update(shared, route); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("grant permits an update: %v", err)
+	}
+	if err := store.Delete(shared, KindSecret, "ns", key, route.Version); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("grant permits deletion: %v", err)
+	}
+}
