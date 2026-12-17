@@ -6823,6 +6823,15 @@
         ],
         "parameters": [
           {
+            "name": "X-Heartbeat-Request-ID",
+            "in": "header",
+            "description": "Optional correlation UUID. The runtime endpoint echoes a valid UUID in the response header of the same name.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
             "name": "sessionId",
             "in": "path",
             "required": true,

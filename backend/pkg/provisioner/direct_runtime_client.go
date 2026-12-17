@@ -22,11 +22,13 @@ import (
 
 	"github.com/google/uuid"
 	core "github.com/takutakahashi/agentapi-proxy/internal/core/esmcontrol"
+	"github.com/takutakahashi/agentapi-proxy/pkg/heartbeat"
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
 	"github.com/takutakahashi/agentapi-proxy/pkg/telemetry"
 )
 
 type directRuntimeWorker struct {
+	heartbeat      heartbeat.Observer
 	cfg            *sessionsettings.ParentRuntimeConfig
 	client         *http.Client
 	agentURL       string
@@ -292,7 +294,6 @@ func (w *directRuntimeWorker) run(ctx context.Context) {
 			// token is still fenced by generation, so retrying a rejected credential
 			// is safe; a genuinely stale runtime will eventually receive Conflict
 			// once the authoritative route is available.
-			log.Printf("[DIRECT_RUNTIME] request poll failed: %v", err)
 			w.sleepWithJitter(ctx, backoff)
 			backoff = minDuration(backoff*2, 30*time.Second)
 			continue
@@ -321,48 +322,38 @@ func (w *directRuntimeWorker) run(ctx context.Context) {
 }
 
 func (w *directRuntimeWorker) poll(ctx context.Context, cursor string) ([]core.Command, string, error) {
+	started := time.Now()
 	pollCtx, cancel := context.WithTimeout(ctx, 35*time.Second)
 	defer cancel()
-	u, err := url.Parse(strings.TrimRight(w.cfg.Endpoint, "/") + "/internal/session-runtime/" + url.PathEscape(w.cfg.SessionID) + "/requests")
-	if err != nil {
-		return nil, cursor, err
+	query := url.Values{
+		"after":       {cursor},
+		"wait":        {"30s"},
+		"count":       {"100"},
+		"generation":  {strconv.FormatInt(w.cfg.Generation, 10)},
+		"instance_id": {w.instanceID},
 	}
-	q := u.Query()
-	q.Set("after", cursor)
-	q.Set("wait", "30s")
-	q.Set("count", "100")
-	q.Set("generation", fmt.Sprintf("%d", w.cfg.Generation))
-	q.Set("instance_id", w.instanceID)
-	u.RawQuery = q.Encode()
-	req, err := http.NewRequestWithContext(pollCtx, http.MethodGet, u.String(), nil)
-	if err != nil {
-		return nil, cursor, err
-	}
-	w.authorize(req)
-	resp, err := w.client.Do(req)
-	if err != nil {
-		return nil, cursor, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode == http.StatusNoContent {
-		return nil, cursor, nil
-	}
-	if resp.StatusCode == http.StatusConflict {
-		return nil, cursor, errDirectRuntimeFenced
-	}
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return nil, cursor, errDirectRuntimeUnauthorized
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, cursor, fmt.Errorf("request poll returned HTTP %d", resp.StatusCode)
+	endpoint := strings.TrimRight(w.cfg.Endpoint, "/") + "/internal/session-runtime/" + url.PathEscape(w.cfg.SessionID) + "/requests?" + query.Encode()
+	req, err := http.NewRequestWithContext(pollCtx, http.MethodGet, endpoint, nil)
+	if err == nil {
+		w.authorize(req)
 	}
 	var result struct {
 		Requests   []core.Command `json:"requests"`
 		NextCursor string         `json:"next_cursor"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+	status, err := w.heartbeat.Send(ctx, w.client, req, err, heartbeat.RuntimePoll, w.cfg.SessionID, started, &result)
+	switch status {
+	case http.StatusNoContent:
+		return nil, cursor, err
+	case http.StatusConflict:
+		return nil, cursor, errDirectRuntimeFenced
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return nil, cursor, errDirectRuntimeUnauthorized
+	}
+	if err != nil {
 		return nil, cursor, err
 	}
+
 	return result.Requests, result.NextCursor, nil
 }
 

@@ -11,6 +11,13 @@ categories:
     description: 外部連携
 
 scenarios:
+  - id: api.integration.heartbeat-observability
+    category: integration
+    description: Manager と runner の heartbeat が認証で拒否された際に相関 UUID が応答に残ることを検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestHeartbeatObservability
+    timeout: 2m
   - id: frontend.integration.design-system
     category: integration
     description: Resource画面の固定幅sidebar・desktop上部/mobile右下の丸い「＋」新規作成操作・更新ボタン非表示・mobile drawer、Workspace・Storage・Addonのprimitive、addon iframeのsemantic tokenが同じdesign-system契約を使う
