@@ -94,6 +94,8 @@ APIシナリオは、認証済みユーザー・未認証拒否、セッショ�
 
 `api.settings.team-profile-personal-credentials` はAnthropic互換接続と`claude_auth_mode`を持つ一時team Session Profileを個人設定で有効化し、team所有とprofile由来の設定scopeを維持したまま、個人セッションの実効`credential_source`が`session_user`になり、team profileのauth modeとendpointが個人認証へ混入しないことをpreview dry-runで検証します。`E2E_PARAM_POOL`にpreview専用Poolが必要で、個人設定は元の値へ戻し、作成したProfileも削除します。
 
+`frontend.settings.mcp-server-delete` は個人設定で最後の MCP サーバーを削除し、空の一覧が送信され、再読み込み後も削除済みであることを検証します。API 応答はブラウザ内で差し替えます。
+
 `frontend.settings.secret-values-edit` は Secrets 設定画面を実frontendで開き、保存済み値がDOMへ現れないこと、既存値の空欄保持、値の上書き、keyの追加・削除が単一の差分PATCHとして送信されることを検証します。API応答だけをブラウザ内で隔離して、画面操作とrequest payloadを決定的に確認します。
 
 `api.settings.admin-usage-privacy` は管理者用 Usage API が全 principal の session runtime を合算し、レスポンスを総量と日別集計だけに制限して team、user、pool、session の次元を公開しないことを確認します。さらに `session:read` だけの一時 personal API token ではこの API を利用できないことを検証し、token は成功・失敗時とも削除します。`frontend.settings.admin-usage` は実 frontend 上で同じ管理画面を開き、team/session filter を送信せず全体集計だけを表示することをブラウザ内の固定 API 応答で確認します。
