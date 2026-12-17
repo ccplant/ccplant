@@ -1730,7 +1730,7 @@
         ],
         "responses": {
           "200": {
-            "description": "GitHub authorization URL"
+            "description": "GitHub authorization URL or simulated authentication result for a test-mode connection"
           }
         }
       }
@@ -8366,6 +8366,11 @@
               "type": "string"
             },
             "uniqueItems": true
+          },
+          "test_mode": {
+            "type": "boolean",
+            "default": false,
+            "description": "Simulate GitHub linking for authenticated ccplant users and substitute an inert session repository token."
           },
           "github_app": {
             "type": "object",

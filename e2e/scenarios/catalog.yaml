@@ -98,6 +98,13 @@ scenarios:
     file: system-addon-management.spec.ts
     tag: "@system-addon-management"
     timeout: 2m
+  - id: frontend.auth.github-app-user-organizations
+    category: auth
+    description: GitHub App user Connectionの作成・編集時に入力中のorgを保存し、既存割り当てとの競合を表示する
+    kind: playwright
+    file: github-app-user-organizations.spec.ts
+    tag: "@github-app-user-organizations"
+    timeout: 2m
   - id: api.integration.preview-lifecycle-workflow
     category: integration
     description: PR previewのCI・label・unlabel・close通知が信頼済みworkflowでdeployまたはdestroyへ収束する
@@ -140,6 +147,15 @@ scenarios:
     package: ./scenarios/api
     test: TestGitHubAppUserConnection
     timeout: 1m
+  - id: api.auth.github-connection-test-mode
+    category: auth
+    description: github.comとGHESのテストConnectionでGitHubを呼び出さず認証を模擬しセッションの資格情報を選択する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestGitHubConnectionTestMode
+    timeout: 2m
+    parameters:
+      pool: ""
   - id: api.auth.attempt-state-machine
     category: auth
     description: CodexとAntigravityの実workerによるchallenge、競合開始の拒否、キャンセル後の再試行を検証する

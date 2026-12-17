@@ -142,7 +142,7 @@ type SessionController struct {
 		ResolveAccessTokenForOrganization(context.Context, *entities.User, string) (string, string, bool, error)
 		IssueBrokerLeaseForOrganization(context.Context, string, string, string) (string, string, bool, error)
 		IssueBrokerLeaseForRepositories(context.Context, string, string, string, string, []string, *entities.User) (string, string, bool, error)
-		ResolveConnectionURLs(context.Context, string) (string, string, error)
+		ResolveSessionConnection(context.Context, string, string) (string, string, string, error)
 		RevokeBrokerLeases(context.Context, string) error
 	}
 	sessionTokenDebug     bool
@@ -159,7 +159,7 @@ func WithGitHubTokenResolver(resolver interface {
 	ResolveAccessTokenForOrganization(context.Context, *entities.User, string) (string, string, bool, error)
 	IssueBrokerLeaseForOrganization(context.Context, string, string, string) (string, string, bool, error)
 	IssueBrokerLeaseForRepositories(context.Context, string, string, string, string, []string, *entities.User) (string, string, bool, error)
-	ResolveConnectionURLs(context.Context, string) (string, string, error)
+	ResolveSessionConnection(context.Context, string, string) (string, string, string, error)
 	RevokeBrokerLeases(context.Context, string) error
 }) SessionControllerOption {
 	return func(c *SessionController) { c.githubTokenResolver = resolver }
@@ -581,6 +581,9 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 		}
 		if matched {
 			brokerConfigured = true
+			if startReq.Params != nil {
+				startReq.Params.GithubToken = ""
+			}
 			if startReq.Environment == nil {
 				startReq.Environment = make(map[string]string)
 			}
@@ -602,9 +605,6 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 			startReq.Environment["AGENTAPI_GITHUB_BROKER_URL"] = brokerURL
 			startReq.Environment["AGENTAPI_GITHUB_BROKER_TOKEN"] = lease
 			startReq.Environment["AGENTAPI_GITHUB_CONNECTION_ID"] = connectionID
-			if startReq.Params != nil {
-				startReq.Params.GithubToken = ""
-			}
 			c.logSessionTokenRouting(sessionID, "team-broker", connectionID, "")
 			log.Printf("[GITHUB_BROKER] Issued lease for session %s repository=%q connection_id=%q", sessionID, repository, connectionID)
 		} else {
@@ -623,7 +623,7 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 		if err := c.applyGitHubConnectionURLs(ctx.Request().Context(), &startReq, startReq.Params.ConnectionID); err != nil {
 			return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 		}
-		c.logSessionTokenRouting(sessionID, "explicit", startReq.Params.ConnectionID, token)
+		c.logSessionTokenRouting(sessionID, "explicit", startReq.Params.ConnectionID, startReq.Params.GithubToken)
 	} else if !brokerConfigured && (startReq.Params == nil || startReq.Params.GithubToken == "") && repositoryOwner(repository) != "" && c.githubTokenResolver != nil {
 		token, connectionID, matched, err := c.githubTokenResolver.ResolveAccessTokenForOrganization(ctx.Request().Context(), user, repositoryOwner(repository))
 		if err != nil {
@@ -638,7 +638,7 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 			if err := c.applyGitHubConnectionURLs(ctx.Request().Context(), &startReq, connectionID); err != nil {
 				return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 			}
-			c.logSessionTokenRouting(sessionID, "organization", connectionID, token)
+			c.logSessionTokenRouting(sessionID, "organization", connectionID, startReq.Params.GithubToken)
 		} else {
 			populateGitHubTokenFromAuthHeader(ctx, &startReq)
 			if startReq.Params != nil && startReq.Params.ConnectionID != "" {
@@ -1186,7 +1186,11 @@ func (c *SessionController) logSessionTokenRouting(sessionID, source, connection
 }
 
 func (c *SessionController) applyGitHubConnectionURLs(ctx context.Context, startReq *entities.StartRequest, connectionID string) error {
-	baseURL, apiURL, err := c.githubTokenResolver.ResolveConnectionURLs(ctx, connectionID)
+	var token string
+	if startReq.Params != nil {
+		token = startReq.Params.GithubToken
+	}
+	baseURL, apiURL, token, err := c.githubTokenResolver.ResolveSessionConnection(ctx, connectionID, token)
 	if err != nil {
 		return err
 	}
@@ -1196,6 +1200,9 @@ func (c *SessionController) applyGitHubConnectionURLs(ctx context.Context, start
 	}
 	if startReq.Environment == nil {
 		startReq.Environment = make(map[string]string)
+	}
+	if startReq.Params != nil {
+		startReq.Params.GithubToken = token
 	}
 	// These are part of the selected credential's routing context. Overwrite
 	// request-provided values so a token is never sent to a different GitHub host.

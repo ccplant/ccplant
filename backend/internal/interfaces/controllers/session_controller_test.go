@@ -111,8 +111,8 @@ func (s githubConnectionURLResolverStub) IssueBrokerLeaseForRepositories(context
 	return "", "", false, nil
 }
 
-func (s githubConnectionURLResolverStub) ResolveConnectionURLs(context.Context, string) (string, string, error) {
-	return s.baseURL, s.apiURL, nil
+func (s githubConnectionURLResolverStub) ResolveSessionConnection(_ context.Context, _, token string) (string, string, string, error) {
+	return s.baseURL, s.apiURL, token, nil
 }
 
 func (s githubConnectionURLResolverStub) RevokeBrokerLeases(context.Context, string) error {

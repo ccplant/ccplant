@@ -54,8 +54,13 @@ export function AccountConnectionsSection() {
         window.location.pathname,
         `${window.location.origin}/api/v1/auth/github-connections/callback`,
       )
-      window.location.assign(response.authorization_url)
-    } catch { showToast('OAuth連携を開始できませんでした', 'error'); setBusy(null) }
+      if (response.test_mode) {
+        showToast('GitHubのテスト認証を完了しました', 'success')
+      } else {
+        window.location.assign(response.authorization_url)
+      }
+    } catch { showToast('OAuth連携を開始できませんでした', 'error') }
+    finally { setBusy(null) }
   }
   const unlink = async (identity: GitHubIdentity) => {
     if (!confirm(`${identity.login}の連携を解除しますか？`)) return
@@ -88,7 +93,7 @@ export function AccountConnectionsSection() {
         const identity = byConnection.get(connection.id)
         return <div key={connection.id} className="flex flex-col gap-4 rounded-lg border border-gray-200 bg-white p-5 dark:border-gray-700 dark:bg-gray-800 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex min-w-0 gap-3"><Github className="mt-0.5 h-5 w-5 shrink-0 dark:text-white" /><div className="min-w-0"><h2 className="font-semibold dark:text-white">{connection.name}</h2><p className="truncate text-sm text-gray-500">{connection.base_url}</p>{identity && <p className="mt-2 flex items-center gap-1 text-sm text-green-700 dark:text-green-400"><CheckCircle className="h-4 w-4" />認証済み: {identity.login}</p>}</div></div>
-          {identity ? <div className="text-right"><button disabled={busy === connection.id || identity.current} onClick={() => void unlink(identity)} className="inline-flex items-center justify-center gap-2 rounded-md border border-red-200 px-3 py-2 text-sm text-red-600 disabled:cursor-not-allowed disabled:opacity-50 dark:border-red-800"><Unlink className="h-4 w-4" />連携解除</button>{identity.current && <p className="mt-1 text-xs text-gray-500">ログインに使用中のため解除できません</p>}</div> : <button disabled={busy === connection.id} onClick={() => void link(connection)} className="inline-flex items-center justify-center gap-2 rounded-md bg-blue-600 px-3 py-2 text-sm font-medium text-white disabled:opacity-50"><Link2 className="h-4 w-4" />GitHubと連携</button>}
+          {identity && !connection.test_mode ? <div className="text-right"><button disabled={busy === connection.id || identity.current} onClick={() => void unlink(identity)} className="inline-flex items-center justify-center gap-2 rounded-md border border-red-200 px-3 py-2 text-sm text-red-600 disabled:cursor-not-allowed disabled:opacity-50 dark:border-red-800"><Unlink className="h-4 w-4" />連携解除</button>{identity.current && <p className="mt-1 text-xs text-gray-500">ログインに使用中のため解除できません</p>}</div> : <button disabled={busy === connection.id} onClick={() => void link(connection)} className="inline-flex items-center justify-center gap-2 rounded-md bg-blue-600 px-3 py-2 text-sm font-medium text-white disabled:opacity-50"><Link2 className="h-4 w-4" />{connection.test_mode ? 'GitHubテストログイン' : 'GitHubと連携'}</button>}
         </div>
       })}
       {googleConnections.map(connection => {

@@ -51,6 +51,7 @@ export function GitHubOrganizationsInput({ value, onChange }: GitHubOrganization
       </span>)}
       <input
         id="github-organizations-input"
+        name="organizationDraft"
         aria-label="対象organizationを追加"
         className="min-w-36 flex-1 border-0 bg-transparent px-1 py-0.5 text-sm outline-none dark:text-white"
         placeholder={value.length ? '' : 'example-org'}

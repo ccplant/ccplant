@@ -18,6 +18,7 @@ export interface GitHubConnection {
   show_on_login?: boolean
   allow_user_creation?: boolean
   organizations?: string[]
+  test_mode?: boolean
   github_app?: {
     app_id: number
   }
@@ -37,6 +38,7 @@ export interface GitHubConnectionInput {
   show_on_login?: boolean
   allow_user_creation?: boolean
   organizations?: string[]
+  test_mode?: boolean
   github_app?: {
     app_id: number
     private_key?: string

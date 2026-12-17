@@ -3664,8 +3664,8 @@ export class AgentAPIProxyClient {
     return this.makeRequest<GitHubIdentitiesResponse>('/users/me/github-identities');
   }
 
-  async startGitHubIdentityLink(connectionId: string, returnTo: string, callbackUrl?: string): Promise<{ authorization_url: string }> {
-    return this.makeRequest<{ authorization_url: string }>('/users/me/github-identities/link', {
+  async startGitHubIdentityLink(connectionId: string, returnTo: string, callbackUrl?: string): Promise<{ authorization_url: string; test_mode?: false } | { test_mode: true }> {
+    return this.makeRequest('/users/me/github-identities/link', {
       method: 'POST', body: JSON.stringify({ connection_id: connectionId, return_to: returnTo, callback_url: callbackUrl }),
     });
   }

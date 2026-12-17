@@ -2,6 +2,10 @@
 
 実backendを検証するGo APIシナリオと、実frontendを検証するPlaywrightシナリオを、共通のAPI・worker・操作画面で実行します。
 
+`frontend.auth.github-app-user-organizations` は GitHub App user Connection の作成・編集画面で、入力欄に残った org が保存リクエストに含まれ、既存割り当てとの競合時に API のメッセージが表示されることを確認します。管理 API の応答はブラウザー内で差し替えます。
+
+`api.auth.github-connection-test-mode` は github.com と GHES のテスト用 Connection を OAuth 設定なしで作成します。ccplant に認証済みの状態でテストログインを実行し、GitHub 認可 URL が返らず、セッション dry-run が Connection のダミー資格情報を選択して値をマスクすることを確認します。`E2E_PARAM_POOL` に preview 専用 Pool を指定します。セッションは起動せず、作成した Connection を削除します。
+
 `frontend.integration.design-system` はResource画面が縮まない共通20rem sidebar、更新ボタンを置かない新規作成操作、mobile drawerを検証します。新規作成操作はdesktopでは通常フローの右上、mobileではラベルを表示しない丸い「＋」としてdevice safe areaを避けた右下の固定ボタンになり、各Resource画面で同じ配置と48px操作targetを使います。加えてWorkspace・Storage・Addonが共通resource primitiveを使い、mobileでSession一覧と同じcanvas・surface・角丸・44px以上の操作target・本文後のrow操作配置になること、trusted shellから分離iframeへ渡すallowlist済みsemantic appearance tokenも同じv1契約で描画されることを検証します。
 
 `frontend.integration.service-worker-routing` は旧push専用Service Workerから生成PWA Service Workerへの更新、旧`apis`・`others`・`cross-origin` cacheの削除、APIとSSEとlogin navigationのService Worker bypass、静的資産cache、offline document fallbackを実frontendで検証します。
