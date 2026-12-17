@@ -10,6 +10,7 @@ Addon は `api.integration.addon-security-boundary` でcatalog認証とresource 
 
 `frontend.session.acp-plan-operations` は preview の実チャット画面で、固定 ACP SSE と履歴応答を使い、plan の ID ごとの置換・削除と従来のチェックリスト表示を検証します。実セッションは作成しません。
 `frontend.session.acp-session-events` は preview の実チャット画面で、固定 ACP SSE と履歴応答を使い、compaction の ID ごとの状態・概要、notice の severity・詳細・安全な action を検証します。実セッションは作成しません。
+`frontend.session.acp-config-options` は実チャット画面で真偽値の型タグ、文字列選択との互換性、現在値・推奨値・既定値の区別、再読み込みと更新拒否を検証します。API 応答はブラウザ内で固定し、実セッションは作成しません。
 
 `api.session.acp-plan-operations` は専用 Pool で Codex、Claude、Pi の実セッションを起動し、Codex の Plan モードから識別子付き Markdown、Claude から識別子付きチェックリスト、Pi から通常応答が得られることを履歴 API で検証します。Claude の既定 Profile にモデル認証がない環境では、認証済みの Claude Session Profile を `E2E_PARAM_CLAUDE_SESSION_PROFILE_ID` に指定できます。`E2E_PARAM_LIVE_SESSION=true` と `E2E_PARAM_POOL` が必要です。シナリオが作成したセッションは終了時に削除します。
 

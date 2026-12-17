@@ -9,6 +9,7 @@
  * these are proxy-wide endpoints that handle full session lifecycle via JSON-RPC 2.0.
  */
 
+import type { ACPConfigOption } from './agentapi-proxy-client';
 import { planOperationMessage, type ACPPlanOperation } from './acp-plan';
 import { sessionEventMessage, type ACPSessionEvent } from './acp-session-events';
 import { SessionMessage, PendingAction } from '../types/agentapi';
@@ -91,19 +92,6 @@ interface ACPSessionUpdate extends ACPPlanOperation, ACPSessionEvent {
   entries?: Array<{ content: string; status?: string; priority?: number }>;
   mode?: string;
   configOptions?: ACPConfigOption[];
-}
-
-export interface ACPConfigOption {
-  id?: string;
-  key?: string;
-  name?: string;
-  description?: string;
-  category?: string;
-  type?: string;
-  value?: unknown;
-  currentValue?: unknown;
-  default?: unknown;
-  options?: unknown;
 }
 
 export interface ACPPromptContentBlock {
@@ -393,11 +381,12 @@ export class ACPServerClient {
   async setSessionConfigOption(
     sessionId: string,
     configId: string,
-    value: string
+    value: string | boolean
   ): Promise<{ configOptions: ACPConfigOption[] }> {
     return this.rpc<{ configOptions: ACPConfigOption[] }>('session/set_config_option', {
       sessionId,
       configId,
+      ...(typeof value === 'boolean' ? { type: 'boolean' } : {}),
       value,
     });
   }

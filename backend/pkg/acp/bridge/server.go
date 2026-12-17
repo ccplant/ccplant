@@ -309,11 +309,11 @@ func (s *Server) handleRPC(c echo.Context) error {
 			return c.JSON(http.StatusBadRequest,
 				rpcErrorResp(env.ID, -32602, "sessionId does not match active ACP session"))
 		}
-		if params.Value == "" {
+		if !params.HasValidValue() {
 			return c.JSON(http.StatusBadRequest,
-				rpcErrorResp(env.ID, -32602, "value is required"))
+				rpcErrorResp(env.ID, -32602, "value must be a non-empty string or a boolean with type boolean"))
 		}
-		result, err := s.bridge.SetSessionConfigOption(c.Request().Context(), params.ConfigId, params.Value)
+		result, err := s.bridge.SetSessionConfigOption(c.Request().Context(), params)
 		if err != nil {
 			return c.JSON(http.StatusInternalServerError,
 				rpcErrorResp(env.ID, -32000, err.Error()))

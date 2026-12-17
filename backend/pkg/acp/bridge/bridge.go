@@ -854,8 +854,8 @@ func (b *Bridge) HandleReply(id int64, result json.RawMessage) error {
 // SetSessionConfigOption forwards a session/set_config_option request to the ACP agent.
 // The result is also emitted as a config_option_update notification so live UI clients
 // observe the same configuration state that the HTTP caller receives.
-func (b *Bridge) SetSessionConfigOption(ctx context.Context, configId, value string) (acp.SessionSetConfigOptionResult, error) {
-	result, err := b.acp.SetSessionConfigOption(ctx, configId, value)
+func (b *Bridge) SetSessionConfigOption(ctx context.Context, params acp.SessionSetConfigOptionParams) (acp.SessionSetConfigOptionResult, error) {
+	result, err := b.acp.SetSessionConfigOption(ctx, params)
 	if err != nil {
 		return acp.SessionSetConfigOptionResult{}, err
 	}

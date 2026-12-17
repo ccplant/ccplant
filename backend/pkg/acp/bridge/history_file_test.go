@@ -280,3 +280,38 @@ func TestReplayRecoversLegacyCompactionWithoutID(t *testing.T) {
 		t.Fatalf("replayed compaction was not restored: %q", b.history)
 	}
 }
+
+func TestConfigOptionsRetainBooleanAndRecommendationInHistory(t *testing.T) {
+	const update = `{"sessionUpdate":"config_option_update","configOptions":[{"id":"feature","type":"boolean","currentValue":false,"default":true,"_meta":{"jetbrains":{"air":{"recommendedValue":false}},"unknown":{"version":2}}},{"id":"model","type":"select","currentValue":"default","recommendedValue":"fast"}]}`
+	path := filepath.Join(t.TempDir(), "history.jsonl")
+	live := New(nil, "session", false, "", false)
+	if err := live.SetHistoryFile(path); err != nil {
+		t.Fatal(err)
+	}
+	emitAll(t, live, false, update)
+	restored := New(nil, "session", false, "", false)
+	if err := restored.SetHistoryFile(path); err != nil {
+		t.Fatal(err)
+	}
+	if len(restored.history) != 1 {
+		t.Fatalf("expected one restored config update, got %d", len(restored.history))
+	}
+	var event struct {
+		Params struct {
+			Update json.RawMessage `json:"update"`
+		} `json:"params"`
+	}
+	if err := json.Unmarshal(restored.history[0], &event); err != nil {
+		t.Fatal(err)
+	}
+	var got, want any
+	if err := json.Unmarshal(event.Params.Update, &got); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(update), &want); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("restored config update = %s, want %s", event.Params.Update, update)
+	}
+}

@@ -1107,6 +1107,13 @@ scenarios:
     tag: "@acp-plan-operations"
     timeout: 2m
     capabilities: [chromium]
+  - id: frontend.session.acp-config-options
+    category: session
+    description: ACP の真偽値の型タグ、推奨値と既定値の表示、文字列互換、更新と再読み込みを検証する
+    kind: playwright
+    tag: "@acp-config-options"
+    timeout: 2m
+    capabilities: [chromium]
   - id: frontend.session.acp-session-events
     category: session
     description: ACP compaction の進行・完了・失敗と notice の severity・action をライブ配信と履歴再読み込みで検証する
