@@ -2302,7 +2302,7 @@ func (c *SessionController) canAccessRuntime(ctx echo.Context, owner, scope, tea
 
 // RouteToSession routes requests to the appropriate agentapi server instance.
 func (c *SessionController) RouteToSession(ctx echo.Context) error {
-	if err := c.checkRestartHold(ctx); err != nil {
+	if err := c.checkRestartHoldFor(ctx, c.canAccessRuntime); err != nil {
 		return err
 	}
 	return telemetry.OperationErr(ctx.Request().Context(), "controllers.SessionController.RouteToSession", func(requestCtx context.Context) error {

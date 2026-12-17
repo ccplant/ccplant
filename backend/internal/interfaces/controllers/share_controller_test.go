@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/labstack/echo/v4"
+	core "github.com/takutakahashi/agentapi-proxy/internal/core/sessionrunner"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 )
@@ -75,5 +76,36 @@ func TestSessionShareRuntimePermissions(t *testing.T) {
 				t.Fatal("expired grant still provides access")
 			}
 		})
+	}
+}
+
+func TestSharedRuntimeHonorsSessionRestartHold(t *testing.T) {
+	store := &restartStoreStub{cfg: core.Configuration{
+		SessionID: "shared", UserID: "owner", Scope: "user", Phase: "paused",
+	}}
+	controller := NewSessionController(nil, nil, WithSessionRunnerStore(store))
+	share := entities.NewSessionShare("shared", "owner")
+	share.TeamID, share.Mode = "team-a", entities.ShareReadOnly
+	controller.SetShareController(NewShareController(nil, sessionShareLookup{share: share}))
+
+	e := echo.New()
+	ctx := e.NewContext(httptest.NewRequest(http.MethodGet, "/shared/messages", nil), httptest.NewRecorder())
+	ctx.SetParamNames("sessionId")
+	ctx.SetParamValues("shared")
+	ctx.Set("internal_user", entities.NewServiceAccountUser("member", "team-a", []entities.Permission{
+		entities.PermissionSessionRead,
+	}))
+	if err := controller.RouteToSession(ctx); err == nil || err.(*echo.HTTPError).Code != http.StatusLocked {
+		t.Fatalf("runtime should reach the paused state check, got %v", err)
+	}
+
+	ctx.SetRequest(httptest.NewRequest(http.MethodPost, "/shared/rpc", nil))
+	if err := controller.RouteToSession(ctx); err == nil || err.(*echo.HTTPError).Code != http.StatusForbidden {
+		t.Fatalf("read-only grant must not reach the runtime write path, got %v", err)
+	}
+
+	ctx.SetRequest(httptest.NewRequest(http.MethodDelete, "/sessions/shared", nil))
+	if err := controller.DeleteSession(ctx); err == nil || err.(*echo.HTTPError).Code != http.StatusForbidden {
+		t.Fatalf("shared grant must not authorize lifecycle operations, got %v", err)
 	}
 }
