@@ -1,6 +1,7 @@
 import {
   Bell,
   Blocks,
+  Database,
   ChartNoAxesCombined,
   Link2,
   ShieldCheck,
@@ -163,6 +164,14 @@ export const settingsNavItems: SettingsNavItem[] = [
     slug: 'sandbox-policies',
     label: 'Sandbox',
     icon: ShieldCheck,
+    group: 'セッション環境',
+    scopes: ['personal', 'team'],
+    fields: [],
+  },
+  {
+    slug: 'storages',
+    label: 'Storage',
+    icon: Database,
     group: 'セッション環境',
     scopes: ['personal', 'team'],
     fields: [],

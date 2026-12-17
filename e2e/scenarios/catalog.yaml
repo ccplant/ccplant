@@ -1108,6 +1108,13 @@ scenarios:
     tag: "@settings-pools-scope"
     timeout: 2m
     capabilities: [chromium]
+  - id: frontend.settings.storage-edit
+    category: settings
+    description: 個人・チーム設定とプロファイルからStorageを管理し、プロファイルでマウントとセッション情報の保存先を設定する
+    kind: playwright
+    tag: "@storage-settings"
+    timeout: 2m
+    capabilities: [chromium]
   - id: frontend.settings.team-session-profile-pool
     category: settings
     description: team Session ProfileのPool候補取得がteam_idを送り、そのチームで利用可能なPoolを選択肢に表示する
