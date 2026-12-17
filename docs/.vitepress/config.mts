@@ -35,7 +35,23 @@ export default defineConfig({
         text: 'はじめる',
         items: [
           { text: 'ccplantとは', link: '/guide/what-is-ccplant' },
-          { text: 'クイックスタート', link: '/guide/getting-started' },
+          { text: 'クイックスタート', link: '/guide/getting-started' }
+        ]
+      },
+      {
+        text: 'ユーザーガイド',
+        items: [
+          { text: 'エージェント向け操作ガイド', link: '/guide/agent-operations' },
+          { text: 'セッションを操作する', link: '/guide/user-sessions' },
+          { text: '設定・プロファイル・保存先', link: '/guide/user-settings' },
+          { text: 'スケジュール・Webhook・Slack・Addon', link: '/guide/user-automation' },
+          { text: 'リソースを移行する', link: '/guide/user-transfer' },
+          { text: 'CLI の接続設定', link: '/guide/cli-config' }
+        ]
+      },
+      {
+        text: '開発・運用',
+        items: [
           { text: 'ローカルで起動・開発', link: '/guide/local-development' },
           { text: 'アーキテクチャ', link: '/guide/architecture' },
           { text: 'デプロイ', link: '/guide/deployment' },
