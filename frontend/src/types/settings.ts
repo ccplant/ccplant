@@ -350,9 +350,8 @@ export const prepareSettingsForSave = (data: SettingsData): SettingsData => {
         mcpServers[name.trim()] = cleanServer
       }
     }
-    if (Object.keys(mcpServers).length > 0) {
-      prepared.mcp_servers = mcpServers
-    }
+    // 空の一覧も送信して、最後のサーバーの削除を反映する。
+    prepared.mcp_servers = mcpServers
   }
 
   // Marketplaces 設定の処理
