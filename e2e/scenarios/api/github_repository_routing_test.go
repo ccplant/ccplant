@@ -15,6 +15,10 @@ import (
 	"github.com/ccplant/ccplant/e2e/pkg/apitest"
 )
 
+const githubRoutingClaudeTranscript = `{"type":"user","uuid":"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb","parentUuid":null,"sessionId":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","cwd":"/home/agentapi/workdir/repo","timestamp":"2026-01-01T00:00:00.000Z","version":"2.1.1","isSidechain":false,"message":{"role":"user","content":"Hello"}}
+{"type":"assistant","uuid":"cccccccc-cccc-4ccc-8ccc-cccccccccccc","parentUuid":"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb","sessionId":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","cwd":"/home/agentapi/workdir/repo","timestamp":"2026-01-01T00:00:01.000Z","version":"2.1.1","isSidechain":false,"message":{"id":"msg_fixture","type":"message","role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"text","text":"Hello"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":1,"output_tokens":1}}}
+`
+
 func TestPersonalSessionGitHubRepositoryRouting(t *testing.T) {
 	c := client(t)
 	if os.Getenv("E2E_PARAM_LIVE_SESSION") != "true" {
@@ -34,13 +38,13 @@ func TestPersonalSessionGitHubRepositoryRouting(t *testing.T) {
 			var workspace struct {
 				ID string `json:"id"`
 			}
-			fields := map[string]string{"scope": scope}
+			fields := map[string]string{"scope": scope, "name": apitest.UniqueName()}
 			if scope == "team" {
 				fields["team_id"] = teamID
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			err := c.DoMultipartFile(ctx, "/workspaces/imports/claude", fields, "transcript",
-				apitest.UniqueName()+".jsonl", strings.NewReader("{\"type\":\"summary\"}\n"), &workspace, http.StatusCreated)
+				"transcript.jsonl", strings.NewReader(githubRoutingClaudeTranscript), &workspace, http.StatusCreated)
 			cancel()
 			if err != nil || workspace.ID == "" {
 				t.Fatalf("import workspace: id=%q err=%v", workspace.ID, err)
@@ -60,7 +64,7 @@ func TestPersonalSessionGitHubRepositoryRouting(t *testing.T) {
 			request(t, c, http.MethodPost, "/start", map[string]any{
 				"scope": "user", "workspace_id": workspace.ID,
 				"tags":   map[string]string{"repository": repository, "e2e_run": tag},
-				"params": map[string]any{"pool": pool, "agent_type": "pi", "session_ttl": "10m"},
+				"params": map[string]any{"pool": pool, "agent_type": "claude-acp", "session_ttl": "10m"},
 			}, &created, http.StatusOK, http.StatusCreated, http.StatusAccepted)
 			if created.SessionID == "" {
 				t.Fatal("start response omitted session_id")
@@ -69,7 +73,10 @@ func TestPersonalSessionGitHubRepositoryRouting(t *testing.T) {
 				deleteAndWaitForNoRunnerOwner(t, c, "/sessions/"+url.PathEscape(created.SessionID), created.SessionID, 2*time.Minute)
 			})
 
-			waitForSessionStatus(t, c, tag, created.SessionID, 3*time.Minute, "active", "stable", "running")
+			status := waitForSessionStatus(t, c, tag, created.SessionID, 3*time.Minute, "active", "stable", "running", "error", "failed")
+			if status == "error" || status == "failed" {
+				t.Fatalf("session %s reached status %q before becoming ready", created.SessionID, status)
+			}
 			runnerID := waitForDinDRunnerID(t, c, created.SessionID, pool, 30*time.Second)
 			pod := networkSandboxPodName(t, namespace, runnerID)
 			ctx, cancel = context.WithTimeout(context.Background(), 30*time.Second)
