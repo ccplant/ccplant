@@ -601,6 +601,16 @@ scenarios:
       live_session: true
       pool: ""
       agent_type: codex-acp
+  - id: api.session.sharing
+    category: session
+    description: 通常のセッション URL に対するチーム限定共有、読み取りと書き込み、全ログインユーザーへの公開、取り消しを検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSessionSharing
+    timeout: 8m
+    capabilities: [external-session-manager, billable-agent]
+    parameters:
+      live_session: true
   - id: api.session.lifecycle-state-machine
     category: session
     description: Kubernetesセッションが稼働、停止、同一IDでの再開、終了を経て、終了後の再開を拒否する
@@ -1143,6 +1153,13 @@ scenarios:
     description: ACP plan の ID ごとの置換・削除、履歴再読み込み、従来のチェックリスト表示を検証する
     kind: playwright
     tag: "@acp-plan-operations"
+    timeout: 2m
+    capabilities: [chromium]
+  - id: frontend.session.sharing
+    category: session
+    description: セッション共有設定と通常 URL の表示、共有相手の権限に応じた履歴閲覧とメッセージ送信を検証する
+    kind: playwright
+    tag: "@session-sharing"
     timeout: 2m
     capabilities: [chromium]
   - id: frontend.session.acp-config-options

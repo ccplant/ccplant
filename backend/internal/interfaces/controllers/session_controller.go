@@ -114,6 +114,7 @@ type sessionConfigurationOwnerProvider interface {
 
 // SessionController handles session management endpoints
 type SessionController struct {
+	shareController        *ShareController
 	scheduleManager        schedule.Manager
 	sessionManagerProvider SessionManagerProvider
 	sessionCreator         SessionCreator
@@ -2281,7 +2282,25 @@ func (c *SessionController) recordRemoteLifecycleStatus(ctx context.Context, rou
 	return nil
 }
 
-// RouteToSession routes requests to the appropriate agentapi server instance
+func (c *SessionController) SetShareController(shares *ShareController) {
+	c.shareController = shares
+}
+
+func (c *SessionController) canAccessRuntime(ctx echo.Context, owner, scope, team string) bool {
+	authz := auth.GetAuthorizationContext(ctx)
+	if authz != nil && authz.CanAccessResource(owner, scope, team) {
+		return true
+	}
+	if c.shareController == nil || !c.shareController.allowsRuntime(ctx, ctx.Param("sessionId")) {
+		return false
+	}
+	ctx.Response().Before(func() {
+		ctx.Response().Header().Set("Cache-Control", "private, no-store")
+	})
+	return true
+}
+
+// RouteToSession routes requests to the appropriate agentapi server instance.
 func (c *SessionController) RouteToSession(ctx echo.Context) error {
 	if err := c.checkRestartHold(ctx); err != nil {
 		return err
@@ -2349,9 +2368,7 @@ func (c *SessionController) routeToSession(ctx echo.Context) error {
 
 	// Skip auth check for OPTIONS requests
 	if ctx.Request().Method != "OPTIONS" {
-		// Check authorization using pre-resolved context (guaranteed to be non-nil by AuthMiddleware)
-		authzCtx := auth.GetAuthorizationContext(ctx)
-		if !authzCtx.CanAccessResource(session.UserID(), string(session.Scope()), session.TeamID()) {
+		if !c.canAccessRuntime(ctx, session.UserID(), string(session.Scope()), session.TeamID()) {
 			log.Printf("User does not have access to session %s", sessionID)
 			return echo.NewHTTPError(http.StatusForbidden, "You don't have permission to access this session")
 		}
@@ -2553,7 +2570,7 @@ func (c *SessionController) routeToRemoteSessionRequest(ctx echo.Context, route 
 		if authzCtx == nil {
 			return echo.NewHTTPError(http.StatusUnauthorized, "Authentication required")
 		}
-		if route.UserID != "" && !authzCtx.CanAccessResource(route.UserID, route.Scope, route.TeamID) {
+		if route.UserID != "" && !c.canAccessRuntime(ctx, route.UserID, route.Scope, route.TeamID) {
 			return echo.NewHTTPError(http.StatusForbidden, "You don't have permission to access this session")
 		}
 	}

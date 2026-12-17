@@ -2677,8 +2677,8 @@
     },
     "/sessions/{sessionId}/share": {
       "post": {
-        "summary": "Create a share URL",
-        "description": "Creates a shareable URL for the session. Only the session owner can create a share URL.",
+        "summary": "Save sharing settings",
+        "description": "Creates or replaces a seven-day grant on the normal session URL. The owner or an administrator may save settings. A team grant requires membership in that team.",
         "operationId": "createSessionShare",
         "tags": [
           "Session Sharing"
@@ -2696,36 +2696,52 @@
         ],
         "responses": {
           "200": {
-            "description": "Share already exists",
+            "description": "Sharing settings saved",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/SessionShareResponse"
-                }
-              }
-            }
-          },
-          "201": {
-            "description": "Share created successfully",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SessionShareResponse"
+                  "$ref": "#/components/schemas/SessionShareStatusResponse"
                 }
               }
             }
           },
           "400": {
-            "description": "Session ID is required"
+            "description": "Invalid sharing mode"
           },
           "403": {
-            "description": "Forbidden - only session owner can create share URL"
+            "description": "Insufficient permissions or team membership"
           },
           "404": {
             "description": "Session not found"
           },
           "500": {
             "description": "Failed to create share"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "mode"
+                ],
+                "properties": {
+                  "mode": {
+                    "type": "string",
+                    "enum": [
+                      "read_only",
+                      "read_write"
+                    ]
+                  },
+                  "team_id": {
+                    "type": "string",
+                    "description": "Team ID. Empty or omitted grants access to authenticated users with session:read."
+                  }
+                }
+              }
+            }
           }
         }
       },
@@ -2788,25 +2804,6 @@
           }
         ],
         "responses": {
-          "200": {
-            "description": "Share revoked successfully",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "message": {
-                      "type": "string",
-                      "example": "Share revoked successfully"
-                    },
-                    "session_id": {
-                      "type": "string"
-                    }
-                  }
-                }
-              }
-            }
-          },
           "400": {
             "description": "Session ID is required"
           },
@@ -2815,12 +2812,69 @@
           },
           "404": {
             "description": "Session or share not found"
+          },
+          "204": {
+            "description": "Sharing revoked"
+          }
+        }
+      }
+    },
+    "/sessions/{sessionId}/access": {
+      "get": {
+        "summary": "Get the caller’s session access",
+        "operationId": "getSessionAccess",
+        "tags": [
+          "Session Sharing"
+        ],
+        "parameters": [
+          {
+            "name": "sessionId",
+            "in": "path",
+            "required": true,
+            "description": "Session ID",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Effective access for the caller",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "mode"
+                  ],
+                  "properties": {
+                    "mode": {
+                      "type": "string",
+                      "enum": [
+                        "direct",
+                        "read_only",
+                        "read_write"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Session access denied"
+          },
+          "404": {
+            "description": "Session not found"
           }
         }
       }
     },
     "/s/{shareToken}/{path}": {
-      "summary": "Access shared session (read-only)",
+      "summary": "Access a legacy shared session (read-only)",
       "description": "All GET/HEAD requests to /s/{shareToken}/* are proxied to the corresponding agentapi server instance in read-only mode.",
       "get": {
         "summary": "Access shared session",
@@ -11483,67 +11537,42 @@
           }
         }
       },
-      "SessionShareResponse": {
-        "type": "object",
-        "properties": {
-          "token": {
-            "type": "string",
-            "description": "Share token (32-character hex string)"
-          },
-          "session_id": {
-            "type": "string",
-            "description": "Session ID"
-          },
-          "share_url": {
-            "type": "string",
-            "description": "Relative URL for accessing the shared session (e.g., /s/{token}/)"
-          },
-          "created_at": {
-            "type": "string",
-            "format": "date-time",
-            "description": "When the share was created"
-          },
-          "expires_at": {
-            "type": "string",
-            "format": "date-time",
-            "nullable": true,
-            "description": "When the share expires (null if no expiration)"
-          }
-        }
-      },
       "SessionShareStatusResponse": {
         "type": "object",
         "properties": {
-          "token": {
-            "type": "string",
-            "description": "Share token"
-          },
           "session_id": {
-            "type": "string",
-            "description": "Session ID"
+            "type": "string"
           },
           "share_url": {
             "type": "string",
-            "description": "Relative URL for accessing the shared session"
+            "description": "Normal session page path, for example /sessions/{sessionId}"
           },
-          "created_by": {
+          "mode": {
             "type": "string",
-            "description": "User ID who created the share"
+            "enum": [
+              "read_only",
+              "read_write",
+              ""
+            ],
+            "description": "An empty mode identifies a legacy token-based share."
+          },
+          "team_id": {
+            "type": "string"
           },
           "created_at": {
             "type": "string",
-            "format": "date-time",
-            "description": "When the share was created"
+            "format": "date-time"
           },
           "expires_at": {
             "type": "string",
             "format": "date-time",
-            "nullable": true,
-            "description": "When the share expires (null if no expiration)"
+            "nullable": true
           },
           "is_expired": {
-            "type": "boolean",
-            "description": "Whether the share has expired"
+            "type": "boolean"
+          },
+          "has_share": {
+            "type": "boolean"
           }
         }
       },

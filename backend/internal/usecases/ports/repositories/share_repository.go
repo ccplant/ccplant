@@ -1,8 +1,12 @@
 package repositories
 
 import (
+	"errors"
+
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 )
+
+var ErrShareNotFound = errors.New("session share not found")
 
 // ShareRepository defines the interface for share storage
 type ShareRepository interface {
