@@ -1,6 +1,7 @@
 # ccplant E2E
 
 実backendを検証するGo APIシナリオと、実frontendを検証するPlaywrightシナリオを、共通のAPI・worker・操作画面で実行します。
+`api.integration.heartbeat-observability` は preview の API に直接接続し、Manager heartbeat、待機 runner の割り当てポーリング、実行中 runtime のポーリングが認証を拒否した際に相関 UUID を返すことを確認します。不正な形式の相関 ID は返しません。テストは認証情報を送信せず、リソースは作成しません。
 
 `frontend.auth.github-app-user-organizations` は GitHub App user Connection の作成・編集画面で、入力欄に残った org が保存リクエストに含まれ、既存割り当てとの競合時に API のメッセージが表示されることを確認します。テストログインの完了がログイン画面に表示され、ログイン Cookie が作成されないことも検証します。API の応答はブラウザー内で差し替えます。
 

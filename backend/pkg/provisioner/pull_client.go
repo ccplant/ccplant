@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/takutakahashi/agentapi-proxy/pkg/heartbeat"
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
 )
 
@@ -191,10 +192,10 @@ func runRunnerClaimClient(ctx context.Context, srv *Server, client *http.Client,
 	if cfg.RunnerID == "" || cfg.RunnerToken == "" {
 		return fmt.Errorf("runner claim requires runner ID and token")
 	}
-	for {
-		claim, ok, err := pollRunnerClaim(ctx, client, cfg)
+	var observer heartbeat.Observer
+	for ctx.Err() == nil {
+		claim, ok, err := pollRunnerClaim(ctx, client, cfg, &observer)
 		if err != nil {
-			log.Printf("[SESSION_RUNNER] Failed to claim allocation from pool %s: %v", cfg.RunnerPool, err)
 			sleepOrDone(ctx, 5*time.Second)
 			continue
 		}
@@ -220,6 +221,7 @@ func runRunnerClaimClient(ctx context.Context, srv *Server, client *http.Client,
 		<-ctx.Done()
 		return ctx.Err()
 	}
+	return ctx.Err()
 }
 
 func markPoolStockClaimedWithRetry(ctx context.Context, client *http.Client, cfg PullClientConfig, settings *sessionsettings.SessionSettings) error {
@@ -243,36 +245,16 @@ func markPoolStockClaimedWithRetry(ctx context.Context, client *http.Client, cfg
 	}
 }
 
-func pollRunnerClaim(ctx context.Context, client *http.Client, cfg PullClientConfig) (*runnerClaimResponse, bool, error) {
-	u, err := url.Parse(cfg.ProxyURL + "/internal/session-runners/allocations/next")
-	if err != nil {
-		return nil, false, err
-	}
-	q := u.Query()
-	q.Set("pool", cfg.RunnerPool)
-	q.Set("wait", "30s")
-	u.RawQuery = q.Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
-	if err != nil {
-		return nil, false, err
-	}
-	authorizeRunnerRequest(req, cfg)
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, false, err
-	}
-	defer resp.Body.Close() //nolint:errcheck
-	if resp.StatusCode == http.StatusNoContent {
-		return nil, false, nil
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, false, fmt.Errorf("runner claim returned HTTP %d", resp.StatusCode)
+func pollRunnerClaim(ctx context.Context, client *http.Client, cfg PullClientConfig, observer *heartbeat.Observer) (*runnerClaimResponse, bool, error) {
+	started := time.Now()
+	u := cfg.ProxyURL + "/internal/session-runners/allocations/next?wait=30s&pool=" + url.QueryEscape(cfg.RunnerPool)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err == nil {
+		authorizeRunnerRequest(req, cfg)
 	}
 	var result runnerClaimResponse
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return nil, false, err
-	}
-	return &result, true, nil
+	status, err := observer.Send(ctx, client, req, err, heartbeat.RunnerPoll, cfg.RunnerID, started, &result)
+	return &result, status == http.StatusOK && err == nil, err
 }
 
 func ackRunnerClaim(ctx context.Context, client *http.Client, cfg PullClientConfig, sessionID, leaseID string) error {

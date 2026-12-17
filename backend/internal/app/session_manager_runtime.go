@@ -38,9 +38,11 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/runtimeconfig"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/pkg/config"
+	"github.com/takutakahashi/agentapi-proxy/pkg/heartbeat"
 	"github.com/takutakahashi/agentapi-proxy/pkg/logger"
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
 	"github.com/takutakahashi/agentapi-proxy/pkg/telemetry"
+	"github.com/takutakahashi/agentapi-proxy/pkg/utils"
 	"go.opentelemetry.io/contrib/instrumentation/github.com/labstack/echo/otelecho"
 	"golang.org/x/sync/errgroup"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -554,13 +556,15 @@ func fetchSessionManagerDesiredVersion(ctx context.Context, client *http.Client,
 }
 
 func runSessionRunnerManagerHeartbeat(ctx context.Context, upstream, managerID, token string, cfg *config.Config, manager *services.KubernetesSessionManager) {
-	client := &http.Client{Timeout: 10 * time.Second}
+	client := utils.NewHTTPClient(utils.HTTPClientConfig{Timeout: 10 * time.Second})
 	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
+	var observer heartbeat.Observer
 	for {
-		localRunnerIDs, inventoryErr := manager.ListRunnerSessionIDs(ctx)
+		started := time.Now()
+		localRunnerIDs, inventoryErr := telemetry.LoggedOperation(ctx, "heartbeat.manager_inventory", manager.ListRunnerSessionIDs, telemetry.String("session_manager.id", managerID))
 		if inventoryErr != nil {
-			log.Printf("[SESSION_MANAGER] List local runner inventory: %v", inventoryErr)
+			log.Printf("[SESSION_MANAGER] List local runner inventory for manager %s: %v", managerID, inventoryErr)
 		}
 		var heartbeatBody io.Reader
 		if inventoryErr == nil {
@@ -589,39 +593,28 @@ func runSessionRunnerManagerHeartbeat(ctx context.Context, upstream, managerID, 
 			if heartbeatBody != nil {
 				req.Header.Set("Content-Type", "application/json")
 			}
-			if resp, doErr := client.Do(req); doErr != nil {
-				log.Printf("[SESSION_MANAGER] Runner pool heartbeat failed: %v", doErr)
-			} else {
-				if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-					log.Printf("[SESSION_MANAGER] Runner pool heartbeat returned HTTP %d", resp.StatusCode)
-					_ = resp.Body.Close()
-				} else {
-					var result struct {
-						ManagerID               string                                 `json:"manager_id"`
-						Pools                   []*sessionrunnercore.PoolSupplier      `json:"pools"`
-						RegisteredRunnerIDs     *[]string                              `json:"registered_runner_ids"`
-						UpstreamVersion         string                                 `json:"upstream_version"`
-						AllocatedRunnerPolicies map[string]sessionsettings.SessionMeta `json:"allocated_runner_policies"`
-					}
-					if decodeErr := json.NewDecoder(resp.Body).Decode(&result); decodeErr != nil {
-						log.Printf("[SESSION_MANAGER] Decode runner pool heartbeat: %v", decodeErr)
-					}
-					_ = resp.Body.Close()
-					if result.ManagerID != "" && result.ManagerID != managerID {
-						log.Printf("[SESSION_MANAGER] Resolved registered manager ID %s (configured as %s)", result.ManagerID, managerID)
-						managerID = result.ManagerID
-						manager.ConfigureSessionRunnerPool(upstream, managerID, token, cfg.SessionManager.RunnerPool)
-					}
-					reconcileSessionRunnerHeartbeat(ctx, manager, result.Pools, result.RegisteredRunnerIDs)
-					for runnerID, metadata := range result.AllocatedRunnerPolicies {
-						if err := manager.ApplyRunnerAllocationMetadata(ctx, runnerID, metadata); err != nil {
-							log.Printf("[SESSION_MANAGER] Apply runner %s allocation metadata: %v", runnerID, err)
-						}
-					}
-					if err := reconcileSessionManagerVersion(ctx, cfg, manager.GetClient(), manager.GetNamespace(), result.UpstreamVersion); err != nil {
-						log.Printf("[SESSION_MANAGER] Auto-upgrade reconcile failed: %v", err)
-					}
+		}
+		var result struct {
+			ManagerID               string                                 `json:"manager_id"`
+			Pools                   []*sessionrunnercore.PoolSupplier      `json:"pools"`
+			RegisteredRunnerIDs     *[]string                              `json:"registered_runner_ids"`
+			UpstreamVersion         string                                 `json:"upstream_version"`
+			AllocatedRunnerPolicies map[string]sessionsettings.SessionMeta `json:"allocated_runner_policies"`
+		}
+		if _, err := observer.Send(ctx, client, req, err, heartbeat.Manager, managerID, started, &result); err == nil {
+			if result.ManagerID != "" && result.ManagerID != managerID {
+				log.Printf("[SESSION_MANAGER] Resolved registered manager ID %s (configured as %s)", result.ManagerID, managerID)
+				managerID = result.ManagerID
+				manager.ConfigureSessionRunnerPool(upstream, managerID, token, cfg.SessionManager.RunnerPool)
+			}
+			reconcileSessionRunnerHeartbeat(ctx, manager, result.Pools, result.RegisteredRunnerIDs)
+			for runnerID, metadata := range result.AllocatedRunnerPolicies {
+				if err := manager.ApplyRunnerAllocationMetadata(ctx, runnerID, metadata); err != nil {
+					log.Printf("[SESSION_MANAGER] Apply runner %s allocation metadata: %v", runnerID, err)
 				}
+			}
+			if err := reconcileSessionManagerVersion(ctx, cfg, manager.GetClient(), manager.GetNamespace(), result.UpstreamVersion); err != nil {
+				log.Printf("[SESSION_MANAGER] Auto-upgrade reconcile failed: %v", err)
 			}
 		}
 		select {

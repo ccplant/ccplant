@@ -20,6 +20,7 @@ import (
 	core "github.com/takutakahashi/agentapi-proxy/internal/core/esmcontrol"
 	infraesmcontrol "github.com/takutakahashi/agentapi-proxy/internal/infrastructure/esmcontrol"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/pkg/heartbeat"
 	"github.com/takutakahashi/agentapi-proxy/pkg/telemetry"
 )
 
@@ -144,13 +145,22 @@ func (c *SessionRuntimeController) authorize(ctx echo.Context) (*repositories.Se
 }
 
 func (c *SessionRuntimeController) WaitRequests(ctx echo.Context) error {
+	return observeHeartbeat(ctx, "controllers.SessionRuntimeController.WaitRequests", heartbeat.RuntimePoll, ctx.Param("sessionId"), func(stage *string) error {
+		return c.waitRequests(ctx, stage)
+	})
+}
+
+func (c *SessionRuntimeController) waitRequests(ctx echo.Context, stage *string) error {
+	*stage = "authorize_runtime"
 	route, status := c.authorize(ctx)
 	if status != http.StatusOK {
 		return ctx.NoContent(status)
 	}
+	*stage = "persist_runtime_liveness"
 	if err := c.store.TouchManager(ctx.Request().Context(), route.SessionID, ctx.QueryParam("instance_id")); err != nil {
 		return c.unavailableJSON(ctx, route, "touch manager", err)
 	}
+	*stage = "read_runtime_commands"
 	requests, err := c.store.ReadCommands(ctx.Request().Context(), route.SessionID, ctx.QueryParam("after"), parseWait(ctx.QueryParam("wait")), parseControlCount(ctx.QueryParam("count")))
 	if err != nil {
 		return c.unavailableJSON(ctx, route, "read commands", err)
