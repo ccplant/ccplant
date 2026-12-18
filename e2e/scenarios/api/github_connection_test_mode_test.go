@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,6 +20,7 @@ func TestGitHubConnectionTestMode(t *testing.T) {
 	if pool == "" {
 		t.Fatal("E2E_PARAM_POOL is required")
 	}
+	live := strings.EqualFold(os.Getenv("E2E_PARAM_LIVE_SESSION"), "true")
 	for _, host := range []struct{ name, baseURL, apiURL string }{
 		{"github.com", "https://github.com", "https://api.github.com"},
 		{"GHES", "https://ghes.example.com", "https://ghes.example.com/api/v3"},
@@ -72,7 +74,8 @@ func TestGitHubConnectionTestMode(t *testing.T) {
 
 			var preview struct {
 				EffectiveRequest struct {
-					Params struct {
+					Environment map[string]string `json:"environment"`
+					Params      struct {
 						ConnectionID string `json:"connection_id"`
 						GitHubToken  string `json:"github_token"`
 					} `json:"params"`
@@ -84,7 +87,48 @@ func TestGitHubConnectionTestMode(t *testing.T) {
 			if params := preview.EffectiveRequest.Params; params.ConnectionID != connection.ID || params.GitHubToken != "<redacted>" {
 				t.Fatal("session dry-run did not select and redact the test connection credential")
 			}
+			env := preview.EffectiveRequest.Environment
+			for _, key := range []string{"GITHUB_URL", "GITHUB_API", "GH_HOST"} {
+				if env[key] != "<redacted>" {
+					t.Fatalf("session dry-run did not set and redact %s", key)
+				}
+			}
 			t.Logf("simulated GitHub authentication and selected a session credential: host=%s connection_id=%s", host.baseURL, connection.ID)
+			if live {
+				startGitHubTestSession(t, c, pool, connection.ID)
+			}
 		})
 	}
+}
+
+func startGitHubTestSession(t *testing.T, c *apitest.Client, pool, connectionID string) {
+	t.Helper()
+	tag := apitest.UniqueName()
+	var started struct {
+		SessionID string `json:"session_id"`
+	}
+	request(t, c, http.MethodPost, "/start", map[string]any{
+		"scope": "user",
+		"tags":  map[string]string{"e2e_run": tag},
+		"params": map[string]any{
+			"pool": pool, "connection_id": connectionID, "agent_type": "claude-acp",
+			"docker": map[string]any{"enabled": false},
+		},
+	}, &started, http.StatusOK, http.StatusCreated, http.StatusAccepted)
+	if started.SessionID == "" {
+		t.Fatal("session start response omitted session_id")
+	}
+	path := "/sessions/" + url.PathEscape(started.SessionID)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		if err := c.Do(ctx, http.MethodDelete, path, nil, nil,
+			http.StatusOK, http.StatusAccepted, http.StatusNoContent, http.StatusNotFound); err != nil {
+			t.Errorf("delete test session %s: %v", started.SessionID, err)
+			return
+		}
+		waitForSessionDeletion(t, c, tag, started.SessionID, 30*time.Second)
+	})
+	t.Logf("waiting for agent session: session_id=%s connection_id=%s", started.SessionID, connectionID)
+	waitForSessionStatus(t, c, tag, started.SessionID, 3*time.Minute, "active", "running")
 }
