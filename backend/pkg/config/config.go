@@ -339,6 +339,8 @@ type KubernetesSessionConfig struct {
 	ServiceAccount string `json:"service_account" mapstructure:"service_account"`
 	// DisableServiceLinks prevents Kubernetes Service environment variables from being injected into session pods.
 	DisableServiceLinks bool `json:"disable_service_links" mapstructure:"disable_service_links"`
+	// UseLocalServiceAccount keeps the configured Session Pod account when a parent profile is applied.
+	UseLocalServiceAccount bool `json:"use_local_service_account" mapstructure:"use_local_service_account"`
 	// DisableServiceAccountToken prevents Kubernetes service account credentials from being mounted into session pods.
 	DisableServiceAccountToken bool `json:"disable_service_account_token" mapstructure:"disable_service_account_token"`
 	// BasePort is the pod-local loopback port that agentapi listens on. It is not
@@ -1599,6 +1601,7 @@ func bindEnvVars(v *viper.Viper) {
 	_ = v.BindEnv("kubernetes_session.cli_image", "AGENTAPI_K8S_SESSION_CLI_IMAGE")
 	_ = v.BindEnv("kubernetes_session.image_pull_policy", "AGENTAPI_K8S_SESSION_IMAGE_PULL_POLICY")
 	_ = v.BindEnv("kubernetes_session.service_account", "AGENTAPI_K8S_SESSION_SERVICE_ACCOUNT")
+	_ = v.BindEnv("kubernetes_session.use_local_service_account", "AGENTAPI_K8S_SESSION_USE_LOCAL_SERVICE_ACCOUNT")
 	_ = v.BindEnv("kubernetes_session.disable_service_links", "AGENTAPI_K8S_SESSION_DISABLE_SERVICE_LINKS")
 	_ = v.BindEnv("kubernetes_session.disable_service_account_token", "AGENTAPI_K8S_SESSION_DISABLE_SERVICE_ACCOUNT_TOKEN")
 	_ = v.BindEnv("kubernetes_session.base_port", "AGENTAPI_K8S_SESSION_BASE_PORT")
