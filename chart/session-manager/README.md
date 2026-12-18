@@ -78,6 +78,27 @@ On EKS, annotate `serviceAccount.annotations` with
 The manager uses the AWS SDK default credential chain, including IRSA. Static
 credentials remain available for S3-compatible services outside AWS.
 
+For AWS workload identity federation without an EKS admission webhook,
+project an OIDC token for the manager's ServiceAccount into its Pod:
+
+```yaml
+serviceAccount:
+  create: true
+  name: session-manager
+awsWebIdentity:
+  roleArn: arn:aws:iam::123456789012:role/ccplant-session-manager
+  audience: sts.amazonaws.com
+  expirationSeconds: 3600
+```
+
+Register the cluster's ServiceAccount issuer as an IAM OIDC provider. Scope
+the role's trust policy to the configured audience and
+`system:serviceaccount:<namespace>:session-manager` subject. Use this mode
+without the EKS role annotation or static AWS credentials (including S3
+credential Secret references). The manager sets `AWS_ROLE_ARN` and
+`AWS_WEB_IDENTITY_TOKEN_FILE` for the AWS SDK. Kubernetes rotates the mounted
+token, and the mount is scoped to the manager container.
+
 The default manager image is the pure-Go `ccplant` image. Session Pods use `ccplant-agent`
 with an independent content-based tag and `IfNotPresent`. An initContainer
 copies ccplant into an `emptyDir` mounted read-only at `/opt/ccplant/bin`.

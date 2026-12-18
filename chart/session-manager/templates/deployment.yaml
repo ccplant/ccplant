@@ -4,6 +4,9 @@
 {{- $managerS3 := .Values.s3 | default dict -}}
 {{- $workspace := .Values.workspace | default dict -}}
 {{- $workspaceS3 := $workspace.s3 | default dict -}}
+{{- $awsWebIdentity := .Values.awsWebIdentity | default dict -}}
+{{- $awsRoleArn := $awsWebIdentity.roleArn -}}
+{{- $awsTokenDir := "/var/run/secrets/ccplant/aws-web-identity" -}}
 {{- $hasSessionConfig := or .Values.session.nodeSelector .Values.session.affinity .Values.session.tolerations .Values.session.podTemplate .Values.extraContainers .Values.extraVolumes -}}
 {{- $podAnnotations := deepCopy (.Values.podAnnotations | default dict) -}}
 {{- if .Values.metrics.enabled -}}
@@ -94,6 +97,10 @@ spec:
             - {name: AGENTAPI_SESSION_PERSISTENCE_BACKEND, value: {{ $sessionPersistenceBackend | quote }}}
             - {name: AGENTAPI_SESSION_PERSISTENCE_SUSPEND_AFTER, value: {{ $sessionPersistence.suspendAfter | default "1h" | quote }}}
             {{- include "session-manager.s3ConfigEnv" (dict "s3" $sessionPersistenceS3 "prefix" "AGENTAPI_SESSION_PERSISTENCE_S3") | nindent 12 }}
+            {{- if $awsRoleArn }}
+            - {name: AWS_ROLE_ARN, value: {{ $awsRoleArn | quote }}}
+            - {name: AWS_WEB_IDENTITY_TOKEN_FILE, value: {{ printf "%s/token" $awsTokenDir | quote }}}
+            {{- end }}
             - {name: AGENTAPI_K8S_SESSION_NAMESPACE, value: {{ .Release.Namespace | quote }}}
             - {name: AGENTAPI_K8S_SESSION_IMAGE, value: {{ .Values.session.image | default (include "session-manager.image" .) | quote }}}
             - {name: AGENTAPI_K8S_SESSION_NETWORK_FILTER_IMAGE, value: {{ .Values.session.networkFilterImage | quote }}}
@@ -156,17 +163,35 @@ spec:
           {{- with .Values.resources }}
           resources: {{ toYaml . | nindent 12 }}
           {{- end }}
-          {{- if $hasSessionConfig }}
+          {{- if or $hasSessionConfig $awsRoleArn }}
           volumeMounts:
+            {{- if $hasSessionConfig }}
             - name: session-config
               mountPath: /etc/k8s-session-config
               readOnly: true
+            {{- end }}
+            {{- if $awsRoleArn }}
+            - name: aws-web-identity
+              mountPath: {{ $awsTokenDir }}
+              readOnly: true
+            {{- end }}
           {{- end }}
-      {{- if $hasSessionConfig }}
+      {{- if or $hasSessionConfig $awsRoleArn }}
       volumes:
+        {{- if $hasSessionConfig }}
         - name: session-config
           configMap:
             name: {{ include "session-manager.fullname" . }}-session-config
+        {{- end }}
+        {{- if $awsRoleArn }}
+        - name: aws-web-identity
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: {{ required "awsWebIdentity.audience is required" $awsWebIdentity.audience | quote }}
+                  expirationSeconds: {{ required "awsWebIdentity.expirationSeconds is required" $awsWebIdentity.expirationSeconds }}
+                  path: token
+        {{- end }}
       {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector: {{ toYaml . | nindent 8 }}

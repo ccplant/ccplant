@@ -5,6 +5,15 @@
   "properties": {
     "replicaCount": {"type": "integer", "minimum": 1},
     "resources": {"$ref": "#/$defs/resourceRequirements"},
+    "awsWebIdentity": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "roleArn": {"type": "string"},
+        "audience": {"type": "string", "minLength": 1},
+        "expirationSeconds": {"type": "integer", "minimum": 600, "maximum": 4294967296}
+      }
+    },
     "extraContainers": {
       "type": "array",
       "description": "Additional Kubernetes containers for every runner Pod created by the Session Manager.",

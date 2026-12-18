@@ -17,6 +17,12 @@ serviceAccount:
   name: ""
   annotations: {}
 
+# AWS web identity federation for the Session Manager's S3 clients.
+awsWebIdentity:
+  roleArn: ""
+  audience: sts.amazonaws.com
+  expirationSeconds: 3600
+
 service:
   type: ClusterIP
   port: 8080
