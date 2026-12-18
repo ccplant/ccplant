@@ -12,6 +12,7 @@ export interface ACPSessionEvent {
   description?: unknown;
   message?: unknown;
   action?: unknown;
+  _meta?: { jetbrains?: { air?: { version?: unknown; sessionFailure?: unknown } } };
 }
 
 function summaryText(block: unknown): string[] {
@@ -36,8 +37,34 @@ function noticeAction(action: unknown): { label: string; url: string } | undefin
   }
 }
 
+export function hasSessionFailureError(data: unknown): boolean {
+  if (!data || typeof data !== 'object') return false;
+  const payload = data as Pick<ACPSessionEvent, '_meta'>;
+  return sessionEventMessage({ sessionUpdate: 'session_info_update', _meta: payload._meta }, 0, '')
+    ?.sessionFailure?.severity === 'error';
+}
+
 export function sessionEventMessage(update: ACPSessionEvent, id: number, time: string): SessionMessage | undefined {
   const base = { id, time, role: 'agent' as const, content: '' };
+  if (update.sessionUpdate === 'session_info_update') {
+    const air = update._meta?.jetbrains?.air;
+    if (air?.version !== 1 || !air.sessionFailure || typeof air.sessionFailure !== 'object') return;
+    const record = air.sessionFailure as Record<string, unknown>;
+    if (typeof record.id !== 'string' || !record.id || typeof record.revision !== 'number' ||
+        !Number.isSafeInteger(record.revision) || record.revision < 1 ||
+        typeof record.title !== 'string' || !record.title ||
+        (record.severity !== 'warning' && record.severity !== 'error')) return;
+    return {
+      ...base,
+      content: typeof record.details === 'string' ? record.details : '',
+      sessionFailure: {
+        id: record.id, revision: record.revision, title: record.title, severity: record.severity,
+        code: typeof record.reason === 'string' ? record.reason :
+          typeof record.category === 'string' ? record.category : 'unknown',
+        retryable: Array.isArray(record.actions) && record.actions.includes('retry'),
+      },
+    };
+  }
   if (update.sessionUpdate === 'notice') {
     if (typeof update.title !== 'string' || !update.title.trim()) return;
     return {
@@ -71,8 +98,30 @@ export function sessionEventMessage(update: ACPSessionEvent, id: number, time: s
 /** Reconstruct the compaction at its first timeline position across history pages and live events. */
 export function sessionEventMessages(messages: SessionMessage[]): SessionMessage[] {
   const compactions = new Map<string, number>();
+  const failures = new Map<string, number>();
+  const diffs = new Map<string, NonNullable<SessionMessage['diffs']>>();
+  for (const message of messages) {
+    const update = message.toolDiffUpdate;
+    if (update) diffs.set(update.toolCallId, update.diffs);
+  }
   const result: SessionMessage[] = [];
   for (const message of messages) {
+    if (message.toolDiffUpdate) continue;
+    const failure = message.sessionFailure;
+    if (failure) {
+      const position = failures.get(failure.id) ?? result.length;
+      const previous = result[position];
+      if (!previous || failure.revision > previous.sessionFailure!.revision) {
+        failures.set(failure.id, position);
+        result[position] = { ...message, id: previous?.id ?? message.id, time: previous?.time ?? message.time };
+      }
+      continue;
+    }
+    const toolDiffs = message.toolUseId && diffs.get(message.toolUseId);
+    if (toolDiffs) {
+      result.push({ ...message, diffs: toolDiffs });
+      continue;
+    }
     const update = message.compaction;
     if (!update) {
       result.push(message);

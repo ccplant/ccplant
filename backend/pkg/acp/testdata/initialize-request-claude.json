@@ -17,7 +17,7 @@
         "air": {
           "version": 1,
           "capabilities": [
-            "asyncTasks", "recommendedValue"
+            "asyncTasks", "recommendedValue", "sessionFailure", "diffPatch"
           ]
         }
       }

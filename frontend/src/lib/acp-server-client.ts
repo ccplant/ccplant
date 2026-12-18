@@ -1,3 +1,4 @@
+import { acpToolDiffs } from './acp-diff';
 /**
  * ACP (Agent Client Protocol) Server Client
  *
@@ -11,7 +12,7 @@
 
 import type { ACPConfigOption } from './agentapi-proxy-client';
 import { planOperationMessage, type ACPPlanOperation } from './acp-plan';
-import { sessionEventMessage, type ACPSessionEvent } from './acp-session-events';
+import { hasSessionFailureError, sessionEventMessage, type ACPSessionEvent } from './acp-session-events';
 import { SessionMessage, PendingAction } from '../types/agentapi';
 import { loadFullGlobalSettings, getDefaultProxySettings } from '../types/settings';
 
@@ -440,6 +441,16 @@ export class ACPServerClient {
           if (!update) return;
           const now = acpParams?.time || new Date().toISOString();
 
+          if (update.toolCallId && (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update')) {
+            const diffs = acpToolDiffs(update.content);
+            if (diffs) {
+              callbacks.onMessage({
+                id: nextId(), time: now, role: 'agent', content: '',
+                toolDiffUpdate: { toolCallId: update.toolCallId, diffs },
+              });
+            }
+          }
+
           switch (update.sessionUpdate) {
             case 'agent_message_chunk': {
               const text = acpExtractText(update.content);
@@ -576,6 +587,12 @@ export class ACPServerClient {
             }
 
             case 'session_info_update': {
+              const message = sessionEventMessage(update, nextId(), now);
+              if (message) {
+                streamingMsgId = null;
+                streamingThoughtId = null;
+                callbacks.onMessage(message);
+              }
               if (update.title) callbacks.onTitleUpdate?.(update.title);
               break;
             }
@@ -645,7 +662,9 @@ export class ACPServerClient {
         if (msg.error && msg.id != null) {
           streamingMsgId = null;
           streamingThoughtId = null;
-          callbacks.onError?.(new Error(msg.error.message));
+          if (!hasSessionFailureError(msg.error.data)) {
+            callbacks.onError?.(new Error(msg.error.message));
+          }
           return;
         }
       } catch (err) {

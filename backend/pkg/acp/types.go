@@ -56,7 +56,7 @@ func AIRCapabilitiesMeta() map[string]interface{} {
 		"jetbrains": map[string]interface{}{
 			"air": map[string]interface{}{
 				"version":      1,
-				"capabilities": []string{"asyncTasks", "recommendedValue"},
+				"capabilities": []string{"asyncTasks", "recommendedValue", "sessionFailure", "diffPatch"},
 			},
 		},
 	}
@@ -257,7 +257,8 @@ const (
 
 // PromptResult is the response to "session/prompt".
 type PromptResult struct {
-	StopReason StopReason `json:"stopReason"`
+	StopReason StopReason      `json:"stopReason"`
+	Meta       json.RawMessage `json:"_meta,omitempty"`
 }
 
 // SessionCancelParams is the params for "session/cancel" notification.
@@ -349,7 +350,8 @@ type SessionUpdate struct {
 	PlanID string `json:"planId,omitempty"`
 
 	// session_info_update
-	Title string `json:"title,omitempty"`
+	Meta  json.RawMessage `json:"_meta,omitempty"`
+	Title string          `json:"title,omitempty"`
 
 	// current_mode_update
 	Mode string `json:"mode,omitempty"`

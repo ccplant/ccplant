@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/takutakahashi/agentapi-proxy/pkg/acp"
+	"github.com/takutakahashi/agentapi-proxy/pkg/acp/jsonrpc"
 	"github.com/takutakahashi/agentapi-proxy/pkg/executorproxy"
 )
 
@@ -36,8 +37,9 @@ type jsonRPCMsg struct {
 }
 
 type rpcError struct {
-	Code    int    `json:"code"`
-	Message string `json:"message"`
+	Code    int             `json:"code"`
+	Message string          `json:"message"`
+	Data    json.RawMessage `json:"data,omitempty"`
 }
 
 // sessionUpdateParams is the params envelope for a session/update notification.
@@ -59,17 +61,25 @@ type subscriber struct {
 // Bridge
 // ----------------------------------------------------------------------------
 
+type promptCompletion struct {
+	clientID json.RawMessage
+	result   acp.PromptResult
+	err      error
+}
+
 // Bridge connects an ACP client to HTTP SSE subscribers via raw JSON-RPC 2.0 messages.
 // It does not translate ACP semantics – it reconstructs JSON-RPC envelopes from
 // the parsed events that acp.Client exposes and broadcasts them to subscribers.
 type Bridge struct {
-	acp         *acp.Client
-	sessionId   string
-	verbose     bool
-	autoApprove bool // when true, permission requests are auto-approved without broadcasting to the UI
-	serverCtx   context.Context
-	outputFile  string // path to append conversation history in acp-posts format
-	historyFile string // raw JSON-RPC JSONL used to restore GET /messages
+	acp               *acp.Client
+	sessionId         string
+	verbose           bool
+	autoApprove       bool // when true, permission requests are auto-approved without broadcasting to the UI
+	serverCtx         context.Context
+	promptCompletions chan promptCompletion
+	runDone           chan struct{}
+	outputFile        string // path to append conversation history in acp-posts format
+	historyFile       string // raw JSON-RPC JSONL used to restore GET /messages
 
 	subsMu sync.Mutex
 	subs   []*subscriber
@@ -104,6 +114,7 @@ type Bridge struct {
 	statusMu      sync.RWMutex
 	currentStatus string
 	promptRunning bool
+	promptFailed  bool
 	asyncTasks    map[string]string // async task ID -> owning tool call ID
 	statusSubsMu  sync.Mutex
 	statusSubs    []*statusSubscriber
@@ -136,13 +147,23 @@ func (b *Bridge) SetHistoryFile(path string) error {
 			continue
 		}
 		if isUserMessageRaw(raw) {
+			b.promptFailed = false
 			b.lastUserMessageIdx = len(b.history)
 			b.userMessageIndices = append(b.userMessageIndices, len(b.history))
 		}
 		var envelope struct {
 			Params sessionUpdateParams `json:"params"`
+			Result json.RawMessage     `json:"result"`
+			Error  *rpcError           `json:"error"`
 		}
-		if json.Unmarshal(raw, &envelope) == nil && envelope.Params.Update.Kind != "" {
+		_ = json.Unmarshal(raw, &envelope)
+		var result acp.PromptResult
+		if json.Unmarshal(envelope.Result, &result) == nil && result.StopReason != "" {
+			b.promptFailed = acp.SessionFailureSeverity(result.Meta) == "error"
+		} else if envelope.Error != nil {
+			b.promptFailed = acp.SessionFailureSeverity(rpcErrorMeta(envelope.Error.Data)) == "error"
+		}
+		if envelope.Params.Update.Kind != "" {
 			b.lifecycle.accept(envelope.Params.Update)
 			if id := envelope.Params.Update.CompactionID; id != "" {
 				if b.restoredCompactions == nil {
@@ -154,6 +175,9 @@ func (b *Bridge) SetHistoryFile(path string) error {
 		b.history = append(b.history, raw)
 	}
 	b.restoredHistory = len(b.history) > 0
+	if b.promptFailed {
+		b.currentStatus = "error"
+	}
 	return nil
 }
 
@@ -213,6 +237,8 @@ func New(client *acp.Client, sessionId string, verbose bool, outputFile string, 
 		outputFile:         outputFile,
 		pendingReplies:     make(map[int64]chan json.RawMessage),
 		currentStatus:      "stable",
+		promptCompletions:  make(chan promptCompletion),
+		runDone:            make(chan struct{}),
 		asyncTasks:         make(map[string]string),
 		lastUserMessageIdx: -1,
 		lifecycle:          newLifecycleGuard(),
@@ -446,12 +472,23 @@ func (b *Bridge) setStatus(status string) {
 // A completed parent prompt must not make the session stable while a
 // ScheduleWorker/local workflow announced through asyncTasks is still live.
 func (b *Bridge) setPromptRunning(running bool) {
+	b.setPromptActivity(running, false)
+}
+
+func (b *Bridge) setPromptActivity(running, failed bool) {
 	b.statusMu.Lock()
 	defer b.statusMu.Unlock()
 	b.promptRunning = running
+	b.promptFailed = failed
+	b.updateActivityStatusLocked()
+}
+
+func (b *Bridge) updateActivityStatusLocked() {
 	status := "stable"
 	if b.promptRunning || len(b.asyncTasks) > 0 {
 		status = "running"
+	} else if b.promptFailed {
+		status = "error"
 	}
 	prev := b.currentStatus
 	b.currentStatus = status
@@ -479,13 +516,7 @@ func (b *Bridge) observeAsyncTask(update acp.SessionUpdate) {
 			}
 		}
 	}
-	status := "stable"
-	if b.promptRunning || len(b.asyncTasks) > 0 {
-		status = "running"
-	}
-	prev := b.currentStatus
-	b.currentStatus = status
-	b.notifyStatusChange(prev, status)
+	b.updateActivityStatusLocked()
 }
 
 // cancelOutstandingLifecycle closes bridge-side async task and tool records that
@@ -496,13 +527,7 @@ func (b *Bridge) cancelOutstandingLifecycle() {
 	b.statusMu.Lock()
 	tasks := b.asyncTasks
 	b.asyncTasks = make(map[string]string)
-	status := "stable"
-	if b.promptRunning {
-		status = "running"
-	}
-	prev := b.currentStatus
-	b.currentStatus = status
-	b.notifyStatusChange(prev, status)
+	b.updateActivityStatusLocked()
 	b.statusMu.Unlock()
 
 	for taskID := range tasks {
@@ -556,6 +581,7 @@ func (b *Bridge) notifyStatusChange(prev, status string) {
 // Call this in a goroutine before starting the HTTP server.
 func (b *Bridge) Run(ctx context.Context) {
 	b.serverCtx = ctx
+	defer close(b.runDone)
 	updates := b.acp.Updates()
 	perms := b.acp.PermissionRequests()
 
@@ -569,6 +595,14 @@ func (b *Bridge) Run(ctx context.Context) {
 				return
 			}
 			b.emitUpdate(update)
+
+		case completion := <-b.promptCompletions:
+			// The RPC reader queues notifications before handing back the
+			// prompt response. Publish those updates in transcript order.
+			for range len(updates) {
+				b.emitUpdate(<-updates)
+			}
+			b.finishPrompt(completion.clientID, completion.result, completion.err)
 
 		case req, ok := <-perms:
 			if !ok {
@@ -764,7 +798,8 @@ func (b *Bridge) handlePermissionRequest(req acp.PermissionRequest) {
 // is emitted via SSE with that same id so the client can correlate the response.
 func (b *Bridge) SendPrompt(clientID json.RawMessage, prompt []acp.ContentBlock) error {
 	promptCtx := b.serverCtx
-	if promptCtx == nil {
+	bridgeRunning := promptCtx != nil
+	if !bridgeRunning {
 		promptCtx = context.Background()
 	}
 
@@ -794,17 +829,35 @@ func (b *Bridge) SendPrompt(clientID json.RawMessage, prompt []acp.ContentBlock)
 	b.setPromptRunning(true)
 
 	go func() {
-		stopReason, err := b.acp.PromptBlocks(promptCtx, prompt)
-		b.finishPrompt(clientID, stopReason, err)
+		result, err := b.acp.PromptWithResult(promptCtx, prompt)
+		if !bridgeRunning {
+			b.finishPrompt(clientID, result, err)
+			return
+		}
+		select {
+		case b.promptCompletions <- promptCompletion{clientID, result, err}:
+		case <-b.runDone:
+			b.finishPrompt(clientID, result, err)
+		case <-promptCtx.Done():
+			b.finishPrompt(clientID, result, err)
+		}
 	}()
 
 	return nil
 }
 
-func (b *Bridge) finishPrompt(clientID json.RawMessage, stopReason acp.StopReason, err error) {
+func (b *Bridge) finishPrompt(clientID json.RawMessage, result acp.PromptResult, err error) {
 	// Flush any chunk that was still buffered when the agent turn ended.
 	b.flushChunkBuffer()
-	b.setPromptRunning(false)
+	var rpcErr *jsonrpc.RPCError
+	if errors.As(err, &rpcErr) {
+		result.Meta = rpcErrorMeta(rpcErr.Data)
+	}
+	severity := acp.SessionFailureSeverity(result.Meta)
+	if severity != "" {
+		b.emitUpdate(acp.SessionUpdate{Kind: acp.SessionUpdateKindSessionInfoUpdate, Meta: result.Meta})
+	}
+	defer b.setPromptActivity(false, severity == "error")
 
 	if err != nil {
 		// A client cancellation or server shutdown interrupts the in-flight ACP
@@ -812,9 +865,17 @@ func (b *Bridge) finishPrompt(clientID json.RawMessage, stopReason acp.StopReaso
 		// agent failure. Persisting it as a JSON-RPC error makes a suspended
 		// session reopen in an error state after its history is restored.
 		if errors.Is(err, context.Canceled) {
-			stopReason = acp.StopReasonCancelled
+			result.StopReason = acp.StopReasonCancelled
 			log.Printf("[bridge] Prompt cancelled (session=%s)", b.sessionId)
 		} else {
+			if severity == "error" && rpcErr != nil {
+				b.broadcast(jsonRPCMsg{
+					JSONRPC: "2.0",
+					ID:      &clientID,
+					Error:   &rpcError{Code: rpcErr.Code, Message: rpcErr.Message, Data: rpcErr.Data},
+				})
+				return
+			}
 			log.Printf("[bridge] Prompt error (session=%s): %v", b.sessionId, err)
 			b.broadcast(jsonRPCMsg{
 				JSONRPC: "2.0",
@@ -825,12 +886,20 @@ func (b *Bridge) finishPrompt(clientID json.RawMessage, stopReason acp.StopReaso
 		}
 	}
 
-	log.Printf("[bridge] Prompt done (session=%s, stopReason=%s)", b.sessionId, stopReason)
+	log.Printf("[bridge] Prompt done (session=%s, stopReason=%s)", b.sessionId, result.StopReason)
 	b.broadcast(jsonRPCMsg{
 		JSONRPC: "2.0",
 		ID:      &clientID,
-		Result:  acp.PromptResult{StopReason: stopReason},
+		Result:  result,
 	})
+}
+
+func rpcErrorMeta(data json.RawMessage) json.RawMessage {
+	var wire struct {
+		Meta json.RawMessage `json:"_meta"`
+	}
+	_ = json.Unmarshal(data, &wire)
+	return wire.Meta
 }
 
 // HandleReply routes a JSON-RPC result from the HTTP client to a pending

@@ -1203,6 +1203,20 @@ scenarios:
     tag: "@acp-session-events"
     timeout: 2m
     capabilities: [chromium]
+  - id: frontend.session.acp-air-failures
+    category: session
+    description: AIR 障害の重大度、未知のコード、再試行可否と revision のライブ配信・履歴再読み込みを検証する
+    kind: playwright
+    tag: "@acp-air-failures"
+    timeout: 2m
+    capabilities: [chromium]
+  - id: frontend.session.acp-air-diff
+    category: session
+    description: AIR 差分のファイル・ハンク・追加削除行とフォールバックのライブ配信・履歴再読み込みを検証する
+    kind: playwright
+    tag: "@acp-air-diff"
+    timeout: 2m
+    capabilities: [chromium]
   - id: frontend.session.progress-state-machine
     category: session
     description: 作成progress、SSE再接続、古いstatus event拒否をブラウザUIで直接検証する

@@ -107,3 +107,76 @@ test('ACP notices render separately with severity and a safe action across repla
   await run.reloadHistory()
   await assertNotices()
 })
+
+test('AIR session failures retain identity, revisions and unknown codes @acp-air-failures', async ({ page }, testInfo) => {
+  const failure = (revision: number, fields: object) => ({
+    sessionUpdate: 'session_info_update',
+    _meta: { jetbrains: { air: { version: 1, sessionFailure: { id: 'turn:error', revision, ...fields } } } },
+  })
+  const run = await openChat(page, new URL(String(testInfo.project.use.baseURL)).origin, [
+    failure(1, { title: 'Retrying connection', severity: 'warning', category: 'connection', actions: [] }),
+    { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Partial output' } },
+  ], [
+    failure(2, { title: 'Turn failed', severity: 'error', reason: 'future_error_code', details: 'Provider detail', actions: ['retry'] }),
+    failure(1, { title: 'Stale replay', severity: 'warning' }),
+  ])
+  await expect(page.getByRole('alert').filter({ hasText: 'Retrying connection' })).toHaveAttribute('data-tone', 'warning')
+  run.releaseEvents()
+
+  const assertFailure = async () => {
+    const card = page.getByRole('alert').filter({ hasText: 'Turn failed' })
+    await expect(card).toHaveCount(1)
+    await expect(card).toHaveAttribute('data-tone', 'danger')
+    await expect(card.getByText('future_error_code')).toBeVisible()
+    await expect(card.getByText('Provider detail')).toBeVisible()
+    await expect(card.getByText('再試行できます')).toBeVisible()
+    await expect(page.getByText('Stale replay')).toHaveCount(0)
+    await expect(page.getByText('Retrying connection')).toHaveCount(0)
+    await expect(page.getByText('Partial output')).toBeVisible()
+  }
+  await assertFailure()
+  await run.reloadHistory()
+  await assertFailure()
+})
+
+test('AIR file patches render hunks and bounded fallbacks across replay @acp-air-diff', async ({ page }, testInfo) => {
+  const diff = (path: string, text: string, oldText: string | null = null, newText = '') => ({
+    type: 'diff', path, oldText, newText,
+    _meta: { jetbrains: { air: { version: 1, diffPatch: { version: 1, format: 'git_patch', text } } } },
+  })
+  const path = 'src/A "<escaped>".ts'
+  const patch = [
+    'diff --git "a/src/A \\"<escaped>\\".ts" "b/src/A \\"<escaped>\\".ts"',
+    '--- "a/src/A \\"<escaped>\\".ts"', '+++ "b/src/A \\"<escaped>\\".ts"',
+    '@@ -1 +1 @@', '-old value', '+new value', '',
+  ].join('\n')
+  const run = await openChat(page, new URL(String(testInfo.project.use.baseURL)).origin, [
+    { sessionUpdate: 'tool_call', toolCallId: 'edit', kind: 'edit', title: 'Editing files', status: 'pending' },
+  ], [
+    { sessionUpdate: 'tool_call_update', toolCallId: 'edit', status: 'in_progress', content: [
+      diff(path, patch),
+      diff('fallback.txt', 'malformed patch', 'old snapshot', 'new snapshot'),
+      diff('large.txt', 'x'.repeat(70_000) + 'oversized tail'),
+      diff('image.png', 'GIT binary patch'),
+    ] },
+    { sessionUpdate: 'tool_call_update', toolCallId: 'edit', status: 'completed' },
+  ])
+  await expect(page.getByText('Editing files')).toBeVisible()
+  run.releaseEvents()
+
+  const assertDiff = async () => {
+    await page.getByText('ファイルの変更', { exact: true }).click()
+    const file = page.getByRole('region', { name: path })
+    await expect(file.getByText('@@ -1 +1 @@')).toBeVisible()
+    await expect(file.locator('[data-change="removed"]')).toHaveText('-old value')
+    await expect(file.locator('[data-change="added"]')).toHaveText('+new value')
+    await expect(page.getByRole('region', { name: 'fallback.txt' })).toContainText('new snapshot')
+    const large = page.getByRole('region', { name: 'large.txt' })
+    await expect(large).toContainText('差分の一部を表示しています')
+    await expect(large).not.toContainText('oversized tail')
+    await expect(page.getByRole('region', { name: 'image.png' })).toContainText('バイナリファイル')
+  }
+  await assertDiff()
+  await run.reloadHistory()
+  await assertDiff()
+})

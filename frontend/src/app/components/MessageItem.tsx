@@ -453,6 +453,26 @@ function MessageItem({
   const [isExpanded, setIsExpanded] = useState(false);
   const [isThoughtExpanded, setIsThoughtExpanded] = useState(false);
 
+  if (message.sessionFailure) {
+    const { severity, title, code, retryable } = message.sessionFailure;
+    const tone = severity === 'error' ? 'danger' : 'warning';
+    return (
+      <div className="px-4 py-3">
+        <Alert tone={tone}>
+          <div className="flex flex-wrap items-center gap-2">
+            <StatusPill tone={tone}>{severity === 'error' ? 'エラー' : '警告'}</StatusPill>
+            <span className="font-semibold">{title}</span>
+          </div>
+          {message.content && <p className="whitespace-pre-wrap break-words">{message.content}</p>}
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <code className="break-all">{code}</code>
+            {retryable && <span>再試行できます</span>}
+          </div>
+        </Alert>
+      </div>
+    );
+  }
+
   if (message.notice) {
     const { title, severity, action } = message.notice;
     const severityLabel = severity === 'error' ? 'エラー' : severity === 'warning' ? '警告' :
@@ -633,6 +653,34 @@ function MessageItem({
                 </div>
               )}
             </div>
+          )}
+          {message.diffs && (
+            <details className="ml-3 mb-2 text-xs">
+              <summary className="cursor-pointer py-1">ファイルの変更</summary>
+              {message.diffs.map((diff, fileIndex) => (
+                <section key={fileIndex} aria-label={diff.path} className="my-2 rounded border border-gray-200 dark:border-gray-700">
+                  <div className="break-all px-2 py-1 font-mono">{diff.path}</div>
+                  {diff.binary && <p className="px-2 py-1">バイナリファイル</p>}
+                  {diff.raw && <pre className="max-h-80 overflow-auto px-2 py-1">{diff.raw}</pre>}
+                  {diff.truncated && <p className="px-2 py-1">差分の一部を表示しています</p>}
+                  {diff.hunks && (
+                    <div className="max-h-80 overflow-auto font-mono">
+                      {diff.hunks.map((hunk, hunkIndex) => (
+                        <div key={hunkIndex}>
+                          <div className="whitespace-pre bg-gray-100 px-2 py-1 dark:bg-gray-800">{hunk.header}</div>
+                          {hunk.lines.map((line, lineIndex) => (
+                            <div key={lineIndex} data-change={line.kind} className={`min-w-max whitespace-pre px-2 ${
+                              line.kind === 'added' ? 'bg-green-50 dark:bg-green-950' :
+                              line.kind === 'removed' ? 'bg-red-50 dark:bg-red-950' : ''
+                            }`}>{line.text}</div>
+                          ))}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </section>
+              ))}
+            </details>
           )}
           {toolResult?.images && toolResult.images.length > 0 && (
             <div className="ml-3 mt-2 mb-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -827,6 +875,8 @@ function areEqual(prevProps: MessageItemProps, nextProps: MessageItemProps): boo
     prevProps.message.thought === nextProps.message.thought &&
     JSON.stringify(prevProps.message.images) === JSON.stringify(nextProps.message.images) &&
     JSON.stringify(prevProps.message.compaction) === JSON.stringify(nextProps.message.compaction) &&
+    JSON.stringify(prevProps.message.sessionFailure) === JSON.stringify(nextProps.message.sessionFailure) &&
+    prevProps.message.diffs === nextProps.message.diffs &&
     JSON.stringify(prevProps.message.notice) === JSON.stringify(nextProps.message.notice) &&
     prevProps.message.type === nextProps.message.type &&
     prevProps.message.toolUseId === nextProps.message.toolUseId &&
