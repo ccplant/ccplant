@@ -79,6 +79,7 @@ The manager uses the AWS SDK default credential chain, including IRSA. Static
 credentials remain available for S3-compatible services outside AWS.
 
 ### Workload identity for Manager and Session Pods
+See the [Workload Identity setup guide](../../docs/guide/session-manager-workload-identity.md) for AWS, Google Cloud, and combined deployments.
 
 Top-level `awsWebIdentity` and `googleWorkloadIdentity` configure the
 Session Manager container. The corresponding settings under `session` configure
