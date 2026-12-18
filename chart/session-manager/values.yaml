@@ -17,6 +17,18 @@ serviceAccount:
   name: ""
   annotations: {}
 
+# AWS web identity federation for the Session Manager's S3 clients.
+awsWebIdentity:
+  roleArn: ""
+  audience: sts.amazonaws.com
+  expirationSeconds: 3600
+
+# External account credentials for Google Cloud.
+googleWorkloadIdentity:
+  credentialConfigMap: ""
+  audience: ""
+  expirationSeconds: 3600
+
 service:
   type: ClusterIP
   port: 8080
@@ -104,6 +116,14 @@ s3:
     key: secret-access-key
 
 session:
+  awsWebIdentity:
+    roleArn: ""
+    audience: sts.amazonaws.com
+    expirationSeconds: 3600
+  googleWorkloadIdentity:
+    credentialConfigMap: ""
+    audience: ""
+    expirationSeconds: 3600
   image: "ghcr.io/ccplant/ccplant-agent:assets-41fa05ca721bb28d5adc05ee201f7d9f"
   # Source image for the ccplant binary injected into session Pods.
   # Empty follows the session-manager image.

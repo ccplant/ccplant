@@ -353,6 +353,25 @@ scenarios:
     parameters:
       s3_bucket: ""
       s3_role_arn: ""
+  - id: api.session.workload-identity-chart
+    category: session
+    description: Session ManagerとSession PodのAWSとGoogle CloudのWIF設定が独立してレンダリングされる
+    kind: go-test
+    package: ./scenarios/api
+    test: TestWorkloadIdentityChart
+    timeout: 1m
+  - id: api.session.s3-projected-web-identity
+    category: session
+    description: Session Managerの実PodでS3向けOIDCトークンの投影を検証し、IAMで信頼済みの場合はAWS STSでの交換も検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestS3ProjectedWebIdentity
+    timeout: 1m
+    capabilities: [kubernetes-session-inspection]
+    parameters:
+      s3_role_arn: ""
+      token_audience: sts.amazonaws.com
+      verify_sts: false
   - id: api.session.runner-extra-containers
     category: session
     description: Session Manager chartのextraContainersとConfigMap extraVolumesがmanagerではなく実runner Podへ反映される

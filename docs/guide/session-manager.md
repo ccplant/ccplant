@@ -9,6 +9,8 @@ ccplant APIとは別のKubernetesクラスタ、またはLinux/macOSホストに
 3. Helm Chartまたはネイティブの常駐サービスをインストールする
 4. デプロイ後の資格情報を親APIに対して検証する
 
+AWSやGoogle Cloudへの認証をPodに付与する場合は、[Workload Identityのセットアップ](session-manager-workload-identity.md)を参照してください。
+
 ## 必要なもの
 
 - `ccplant` CLI
