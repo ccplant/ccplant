@@ -1213,6 +1213,13 @@ scenarios:
     tag: "@acp-plan-operations"
     timeout: 2m
     capabilities: [chromium]
+  - id: frontend.session.opening
+    category: session
+    description: 一覧からセッションを開き、アクセス権の確認中もチャット画面が表示されることを検証する
+    kind: playwright
+    tag: "@session-opening"
+    timeout: 2m
+    capabilities: [chromium]
   - id: frontend.session.sharing
     category: session
     description: セッション共有設定と通常 URL の表示、共有相手の権限に応じた履歴閲覧とメッセージ送信を検証する
