@@ -13,6 +13,7 @@ test('opens the chat screen while session access is still loading @session-openi
       await accessPending
       return route.fulfill({ json: { mode: 'direct' } })
     }
+    if (endpoint === '/addon-catalog') return route.fulfill({ json: { addons: [] } })
     if (endpoint === '/search') return route.fulfill({ json: { sessions: [{
       session_id: id,
       status: 'active',
@@ -28,7 +29,7 @@ test('opens the chat screen while session access is still loading @session-openi
     await page.goto('/chats')
     await page.getByTestId(`session-row-${id}`).getByRole('button', { name: 'チャット' }).click()
     await expect(page).toHaveURL(new URL(path, baseURL).href)
-    await expect(page.getByRole('heading', { name: 'Chat #sessio' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: /Chat\s*#sessio/ })).toBeVisible()
     await expect(page.getByRole('link', { name: 'Conversations' })).toBeVisible()
     await expect(page.getByText('セッションを読み込み中…')).toBeVisible()
   } finally {
