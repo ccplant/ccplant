@@ -3,6 +3,7 @@
 import { use, useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
 import AgentAPIChat from '../../components/AgentAPIChat'
+import SessionChatHeading from '../../components/SessionChatHeading'
 import SessionShareChat from '../../components/SessionShareChat'
 import { AgentAPIProxyError, createAgentAPIProxyClientFromStorage } from '../../../lib/agentapi-proxy-client'
 import type { SessionAccess } from '../../../types/share'
@@ -39,8 +40,16 @@ function OpenedSession({ sessionId }: { sessionId: string }) {
 
   return (
     <ChatShell>
-      {error && <p className="p-4" role="alert">{error}</p>}
-      {!mode && !error && <p className="p-4" role="status">セッションを読み込み中…</p>}
+      {!mode && (
+        <div className="flex h-full flex-col bg-white dark:bg-gray-900">
+          <div className="flex shrink-0 items-center space-x-1 border-b border-gray-200 px-3 py-1.5 sm:space-x-2 sm:px-4 sm:py-2 dark:border-gray-700">
+            <SessionChatHeading sessionId={sessionId} />
+          </div>
+          <div className="flex flex-1 items-center justify-center p-4 text-sm text-gray-600 dark:text-gray-400">
+            {error ? <p role="alert">{error}</p> : <p role="status">セッションを読み込み中…</p>}
+          </div>
+        </div>
+      )}
       {mode === 'direct' && <AgentAPIChat sessionId={sessionId} />}
       {(mode === 'read_only' || mode === 'read_write') && (
         <SessionShareChat sessionId={sessionId} agentAPI={agentAPI} initialMode={mode} />
