@@ -16,12 +16,12 @@ func TestSessionProcessEnvironmentExcludesProvisionerAPIKey(t *testing.T) {
 			"SESSION_CONTROL_TOKEN":         "overlay-session-secret",
 			"NETWORK_FILTER_CONTROL_TOKEN":  "overlay-filter-secret",
 			"NETWORK_FILTER_CONTROL_SOCKET": "/run/nfa/control.sock",
-			"AGENTAPI_PROXY_ENDPOINT":       "http+unix://%2Ftmp%2Fccplant%2Fprovisioner.sock",
+			"AGENTAPI_PROXY_ENDPOINT":       "unix:///tmp/ccplant/provisioner.sock",
 		},
 	)
 
 	require.Contains(t, env, "PATH=/bin")
-	require.Contains(t, env, "AGENTAPI_PROXY_ENDPOINT=http+unix://%2Ftmp%2Fccplant%2Fprovisioner.sock")
+	require.Contains(t, env, "AGENTAPI_PROXY_ENDPOINT=unix:///tmp/ccplant/provisioner.sock")
 	require.NotContains(t, env, "AGENTAPI_KEY=parent-secret")
 	require.NotContains(t, env, "AGENTAPI_KEY=overlay-secret")
 	require.NotContains(t, env, "PROVISIONER_TOKEN=provisioner-secret")

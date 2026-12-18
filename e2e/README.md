@@ -29,6 +29,8 @@ Addon は `api.integration.addon-security-boundary` でcatalog認証とresource 
 
 `api.session.service-account` は Helm 管理の専用 ServiceAccount、実 Session Pod の割り当て、メインコンテナ内のトークンマウントを検証します。preview Manager で `session.serviceAccount.create=true` と `session.serviceAccount.automount=true` を設定し、`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_PARAM_MANAGER_NAMESPACE`、`E2E_PARAM_SERVICE_ACCOUNT_NAME` を指定します。`E2E_KUBECTL` には対象 Namespace の ServiceAccount と Pod の読み取り、および pods/exec が可能なコマンドを指定できます。トークンの内容は読み取らず、作成したセッションは終了時に削除します。
 
+`api.session.admin-runners-unix-endpoint` は実 Session Pod のプロセスに渡された `AGENTAPI_PROXY_ENDPOINT` と、その値で実行した `ccplant admin runners` が Unix ソケット経由で HTTP 403 を受け取ることを確認します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_PARAM_MANAGER_NAMESPACE` が必要です。Pod の読み取りと pods/exec が可能な `E2E_KUBECTL` を指定でき、作成したセッションは終了時に削除します。
+
 ## ローカル起動
 
 ```bash

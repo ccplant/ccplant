@@ -70,14 +70,9 @@ type ClientOption func(*Client)
 // NewClient creates a new ccplant client with options
 func NewClient(baseURL string, opts ...ClientOption) *Client {
 	httpClient := utils.NewDefaultHTTPClient()
-	if socketPath, ok := unixSocketPath(baseURL); ok {
-		transport := http.DefaultTransport.(*http.Transport).Clone()
-		transport.Proxy = nil
-		transport.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, "unix", socketPath)
-		}
-		httpClient = &http.Client{Timeout: 30 * time.Second, Transport: transport}
-		baseURL = "http://localhost"
+	if socketClient, socketURL := UnixSocketHTTPClient(baseURL); socketClient != nil {
+		httpClient = socketClient
+		baseURL = socketURL
 	}
 	c := &Client{
 		baseURL:     baseURL,
@@ -90,6 +85,21 @@ func NewClient(baseURL string, opts ...ClientOption) *Client {
 	}
 
 	return c
+}
+
+// UnixSocketHTTPClient returns an HTTP client and request base URL for a local
+// socket endpoint. For other endpoints it returns nil and an empty URL.
+func UnixSocketHTTPClient(endpoint string) (*http.Client, string) {
+	socketPath, ok := unixSocketPath(endpoint)
+	if !ok {
+		return nil, ""
+	}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
+	transport.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "unix", socketPath)
+	}
+	return &http.Client{Timeout: 30 * time.Second, Transport: transport}, "http://localhost"
 }
 
 // unixSocketPath resolves the local endpoint forms accepted by the CLI.

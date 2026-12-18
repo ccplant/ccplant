@@ -293,7 +293,7 @@ func (s *Server) runProvision(parent context.Context, settings *sessionsettings.
 	}
 	githubCredentialsConfigured := s.configureCLIBrokerForSession(settings)
 	delete(settings.Env, "AGENTAPI_KEY")
-	settings.Env["AGENTAPI_PROXY_ENDPOINT"] = "http+unix://%2Ftmp%2Fccplant%2Fprovisioner.sock"
+	settings.Env["AGENTAPI_PROXY_ENDPOINT"] = "unix:///tmp/ccplant/provisioner.sock"
 	configureAgentGitHubBrokerEnv(settings.Env, githubCredentialsConfigured, os.Getenv("AGENTAPI_NATIVE_SESSION_ROOT"))
 	for _, path := range []string{markerPath, abortedMarkerPath} {
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {

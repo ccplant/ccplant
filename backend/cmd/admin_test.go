@@ -1,11 +1,50 @@
 package cmd
 
 import (
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func TestAdminRunnersUnixEndpointFromEnv(t *testing.T) {
+	socket := filepath.Join(t.TempDir(), "admin.sock")
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.RequestURI() != "/admin/session-runners?scope=system" {
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.RequestURI())
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		_, _ = w.Write([]byte(`{"session_runners":[{"id":"socket-runner"}]}`))
+	}))
+	_ = server.Listener.Close()
+	server.Listener = listener
+	server.Start()
+	t.Cleanup(server.Close)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("AGENTAPI_KEY", "")
+
+	for _, endpoint := range []string{"unix://" + socket, "http+unix://" + url.PathEscape(socket)} {
+		t.Setenv("AGENTAPI_PROXY_ENDPOINT", endpoint)
+		cmd := newAdminCommand()
+		var output strings.Builder
+		cmd.SetOut(&output)
+		cmd.SetArgs([]string{"runners", "--json"})
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("endpoint %q: %v", endpoint, err)
+		}
+		if !strings.Contains(output.String(), "socket-runner") {
+			t.Fatalf("endpoint %q: unexpected output %q", endpoint, output.String())
+		}
+	}
+}
 
 func executeAdmin(t *testing.T, server *httptest.Server, args ...string) (string, error) {
 	t.Helper()

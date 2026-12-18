@@ -367,7 +367,12 @@ func (opts *adminOptions) api() (*adminAPI, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &adminAPI{baseURL: strings.TrimRight(endpoint, "/"), apiKey: apiKey, client: http.DefaultClient}, nil
+	httpClient := http.DefaultClient
+	if socketClient, socketURL := client.UnixSocketHTTPClient(endpoint); socketClient != nil {
+		httpClient = socketClient
+		endpoint = socketURL
+	}
+	return &adminAPI{baseURL: strings.TrimRight(endpoint, "/"), apiKey: apiKey, client: httpClient}, nil
 }
 
 func (a *adminAPI) get(ctx context.Context, path string, query url.Values, out any) error {
