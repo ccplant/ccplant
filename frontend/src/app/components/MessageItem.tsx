@@ -432,6 +432,80 @@ function CopyableMessageImage({ mimeType, data, alt }: CopyableMessageImageProps
   );
 }
 
+function ActivityHeader({ title, timestamp, isExpanded, onToggle, hasResult, isSuccess, briefInfo, statusIndicator }: {
+  title: string;
+  timestamp: string;
+  isExpanded: boolean;
+  onToggle?: () => void;
+  hasResult: boolean;
+  isSuccess: boolean;
+  briefInfo?: string | null;
+  statusIndicator?: React.ReactNode;
+}) {
+  const Header = onToggle ? 'button' : 'div';
+  return (
+    <Header
+      type={onToggle ? "button" : undefined}
+      onClick={onToggle}
+      aria-expanded={onToggle ? isExpanded : undefined}
+      className="w-full flex items-center py-1 hover:opacity-80 transition-opacity group text-left"
+    >
+      {/* 細い縦線 */}
+      <div className={`w-px h-4 mr-2 flex-shrink-0 ${
+        hasResult
+          ? isSuccess
+            ? 'bg-green-400 dark:bg-green-500'
+            : 'bg-red-400 dark:bg-red-500'
+          : 'bg-gray-300 dark:bg-gray-600'
+      }`}></div>
+
+      {/* ツール名 */}
+      <span
+        className={`text-xs flex-shrink-0 max-w-[160px] truncate ${
+          hasResult
+            ? isSuccess
+              ? 'text-green-600 dark:text-green-400'
+              : 'text-red-600 dark:text-red-400'
+            : 'text-gray-500 dark:text-gray-400'
+        }`}
+        title={title}
+      >
+        {title}
+      </span>
+
+      {/* 結果インジケーター */}
+      {statusIndicator ?? (hasResult && (
+        <span className={`ml-1 text-xs flex-shrink-0 ${
+          isSuccess
+            ? 'text-green-600 dark:text-green-400'
+            : 'text-red-600 dark:text-red-400'
+        }`}>
+          {isSuccess ? '✓' : '✗'}
+        </span>
+      ))}
+
+      {/* 簡易情報 */}
+      {briefInfo && (
+        <span className="ml-2 text-xs text-gray-400 dark:text-gray-500 truncate">
+          {briefInfo}
+        </span>
+      )}
+
+      {/* タイムスタンプ */}
+      <span className="ml-auto text-xs text-gray-400 dark:text-gray-500 flex-shrink-0">
+        {timestamp}
+      </span>
+
+      {/* 展開アイコン */}
+      {onToggle && (
+        <span aria-hidden="true" className="ml-2 text-xs text-gray-400 flex-shrink-0">
+          {isExpanded ? '−' : '+'}
+        </span>
+      )}
+    </Header>
+  );
+}
+
 interface MessageItemProps {
   message: SessionMessage;
   toolResult?: SessionMessage; // 対応するツール結果（オプショナル）
@@ -500,18 +574,26 @@ function MessageItem({
       status === 'in_progress' ? { label: '進行中', tone: 'info' } as const :
       { label: status, tone: 'neutral' } as const;
     return (
-      <section aria-label="コンテキストの圧縮" className="space-y-2 px-4 py-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="font-medium">コンテキストの圧縮</span>
-          <StatusPill tone={state.tone} progress={status === 'in_progress'}>{state.label}</StatusPill>
-        </div>
-        {error && <p className="whitespace-pre-wrap">{error}</p>}
-        {summary && summary.length > 0 && (
-          <details>
-            <summary className="cursor-pointer">圧縮の概要</summary>
-            <p className="mt-2 whitespace-pre-wrap">{summary.join('')}</p>
-          </details>
-        )}
+      <section aria-label="コンテキストの圧縮" className="px-4 py-0.5 sm:px-6">
+        <ActivityHeader
+          title="コンテキストの圧縮"
+          timestamp={formatTimestamp(message.timestamp || message.time || '')}
+          isExpanded={isExpanded}
+          onToggle={error || summary?.length ? () => setIsExpanded(value => !value) : undefined}
+          hasResult={status === 'completed' || status === 'failed'}
+          isSuccess={status === 'completed'}
+          statusIndicator={
+            <span className="ml-2 shrink-0">
+              <StatusPill tone={state.tone} progress={status === 'in_progress'}>{state.label}</StatusPill>
+            </span>
+          }
+        />
+        {isExpanded && (error || summary?.length) ? (
+          <div className="ml-3 mt-1 mb-2 space-y-2 break-words text-xs">
+            {error && <p className="whitespace-pre-wrap">{error}</p>}
+            {!!summary?.length && <p className="whitespace-pre-wrap">{summary.join('')}</p>}
+          </div>
+        ) : null}
       </section>
     );
   }
@@ -564,61 +646,15 @@ function MessageItem({
 
       return (
         <div className="px-4 sm:px-6 py-0.5">
-          <button
-            onClick={() => setIsExpanded(!isExpanded)}
-            className="w-full flex items-center py-1 hover:opacity-80 transition-opacity group text-left"
-          >
-            {/* 細い縦線 */}
-            <div className={`w-px h-4 mr-2 flex-shrink-0 ${
-              hasResult
-                ? isSuccess
-                  ? 'bg-green-400 dark:bg-green-500'
-                  : 'bg-red-400 dark:bg-red-500'
-                : 'bg-gray-300 dark:bg-gray-600'
-            }`}></div>
-
-            {/* ツール名 */}
-            <span
-              className={`text-xs flex-shrink-0 max-w-[160px] truncate ${
-                hasResult
-                  ? isSuccess
-                    ? 'text-green-600 dark:text-green-400'
-                    : 'text-red-600 dark:text-red-400'
-                  : 'text-gray-500 dark:text-gray-400'
-              }`}
-              title={toolUse.name}
-            >
-              {toolUse.name}
-            </span>
-
-            {/* 結果インジケーター */}
-            {hasResult && (
-              <span className={`ml-1 text-xs flex-shrink-0 ${
-                isSuccess
-                  ? 'text-green-600 dark:text-green-400'
-                  : 'text-red-600 dark:text-red-400'
-              }`}>
-                {isSuccess ? '✓' : '✗'}
-              </span>
-            )}
-
-            {/* 簡易情報 */}
-            {briefInfo && (
-              <span className="ml-2 text-xs text-gray-400 dark:text-gray-500 truncate">
-                {briefInfo}
-              </span>
-            )}
-
-            {/* タイムスタンプ */}
-            <span className="ml-auto text-xs text-gray-400 dark:text-gray-500 flex-shrink-0">
-              {formatTimestamp(message.timestamp || message.time || '')}
-            </span>
-
-            {/* 展開アイコン */}
-            <span className="ml-2 text-xs text-gray-400 flex-shrink-0">
-              {isExpanded ? '−' : '+'}
-            </span>
-          </button>
+          <ActivityHeader
+            title={toolUse.name}
+            timestamp={formatTimestamp(message.timestamp || message.time || '')}
+            isExpanded={isExpanded}
+            onToggle={() => setIsExpanded(value => !value)}
+            hasResult={hasResult}
+            isSuccess={isSuccess}
+            briefInfo={briefInfo}
+          />
 
           {/* 展開された詳細 */}
           {isExpanded && (
@@ -652,12 +688,7 @@ function MessageItem({
                   </pre>
                 </div>
               )}
-            </div>
-          )}
-          {message.diffs && (
-            <details className="ml-3 mb-2 text-xs">
-              <summary className="cursor-pointer py-1">ファイルの変更</summary>
-              {message.diffs.map((diff, fileIndex) => (
+              {message.diffs?.map((diff, fileIndex) => (
                 <section key={fileIndex} aria-label={diff.path} className="my-2 rounded border border-gray-200 dark:border-gray-700">
                   <div className="break-all px-2 py-1 font-mono">{diff.path}</div>
                   {diff.binary && <p className="px-2 py-1">バイナリファイル</p>}
@@ -680,7 +711,7 @@ function MessageItem({
                   )}
                 </section>
               ))}
-            </details>
+            </div>
           )}
           {toolResult?.images && toolResult.images.length > 0 && (
             <div className="ml-3 mt-2 mb-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
