@@ -65,9 +65,17 @@ test('ACP compactions retain individual lifecycle state across live updates and 
   const assertTerminalStates = async () => {
     await expect(cards).toHaveCount(2)
     await expect(cards.nth(0).getByText('完了', { exact: true })).toBeVisible()
-    await cards.nth(0).getByText('圧縮の概要', { exact: true }).click()
+    const completed = cards.nth(0).getByRole('button', { name: /コンテキストの圧縮.*完了/ })
+    await expect(completed).toHaveAttribute('aria-expanded', 'false')
+    await expect(cards.nth(0).getByText('Retained context')).toBeHidden()
+    await completed.click()
+    await expect(completed).toHaveAttribute('aria-expanded', 'true')
     await expect(cards.nth(0).getByText('Retained context', { exact: true })).toBeVisible()
     await expect(cards.nth(1).getByText('失敗', { exact: true })).toBeVisible()
+    await completed.click()
+    await expect(cards.nth(0).getByText('Retained context')).toBeHidden()
+    await expect(cards.nth(1).getByText('Context limit reached')).toBeHidden()
+    await cards.nth(1).getByRole('button', { name: /コンテキストの圧縮.*失敗/ }).click()
     await expect(cards.nth(1).getByText('Context limit reached')).toBeVisible()
     await expect(cards.nth(1).getByText('Temporary context')).toHaveCount(0)
   }
@@ -165,8 +173,12 @@ test('AIR file patches render hunks and bounded fallbacks across replay @acp-air
   run.releaseEvents()
 
   const assertDiff = async () => {
-    await page.getByText('ファイルの変更', { exact: true }).click()
+    const tool = page.getByRole('button', { name: /Editing files/ })
     const file = page.getByRole('region', { name: path })
+    await expect(tool).toHaveAttribute('aria-expanded', 'false')
+    await expect(file).toBeHidden()
+    await tool.click()
+    await expect(tool).toHaveAttribute('aria-expanded', 'true')
     await expect(file.getByText('@@ -1 +1 @@')).toBeVisible()
     await expect(file.locator('[data-change="removed"]')).toHaveText('-old value')
     await expect(file.locator('[data-change="added"]')).toHaveText('+new value')
@@ -175,6 +187,8 @@ test('AIR file patches render hunks and bounded fallbacks across replay @acp-air
     await expect(large).toContainText('差分の一部を表示しています')
     await expect(large).not.toContainText('oversized tail')
     await expect(page.getByRole('region', { name: 'image.png' })).toContainText('バイナリファイル')
+    await tool.click()
+    await expect(file).toBeHidden()
   }
   await assertDiff()
   await run.reloadHistory()

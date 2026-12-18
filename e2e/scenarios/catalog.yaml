@@ -1210,7 +1210,7 @@ scenarios:
     capabilities: [chromium]
   - id: frontend.session.acp-session-events
     category: session
-    description: ACP compaction の進行・完了・失敗と notice の severity・action をライブ配信と履歴再読み込みで検証する
+    description: ACP compaction の進行・完了・失敗と詳細の開閉、notice の severity・action をライブ配信と履歴再読み込みで検証する
     kind: playwright
     tag: "@acp-session-events"
     timeout: 2m
@@ -1224,7 +1224,7 @@ scenarios:
     capabilities: [chromium]
   - id: frontend.session.acp-air-diff
     category: session
-    description: AIR 差分のファイル・ハンク・追加削除行とフォールバックのライブ配信・履歴再読み込みを検証する
+    description: ツール実行行から AIR 差分を開閉し、ハンク・追加削除行とフォールバックをライブ配信・履歴再読み込みで検証する
     kind: playwright
     tag: "@acp-air-diff"
     timeout: 2m
