@@ -1,5 +1,6 @@
+import { acpToolDiffs } from './acp-diff';
 import { acpPlanToMarkdown, planOperationMessage, type ACPPlanOperation } from './acp-plan';
-import { sessionEventMessage, type ACPSessionEvent } from './acp-session-events';
+import { hasSessionFailureError, sessionEventMessage, type ACPSessionEvent } from './acp-session-events';
 import {
   Session,
   ResourceScope,
@@ -406,7 +407,7 @@ export interface ACPJSONRPCMessage {
   method?: string;
   params?: unknown;
   result?: unknown;
-  error?: { code: number; message: string };
+  error?: { code: number; message: string; data?: unknown };
 }
 
 export interface ACPUserPromptInfo {
@@ -597,6 +598,16 @@ function parseACPJSONRPCMessages(rawMsgs: ACPJSONRPCMessage[]): SessionMessage[]
       if (!update) continue;
       const now = acpParams?.time || new Date().toISOString();
 
+      if (update.toolCallId && (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update')) {
+        const diffs = acpToolDiffs(update.content);
+        if (diffs) {
+          result.push({
+            id: nextLocalId++, time: now, role: 'agent', content: '',
+            toolDiffUpdate: { toolCallId: update.toolCallId, diffs },
+          });
+        }
+      }
+
       switch (update.sessionUpdate) {
         case 'agent_message_chunk': {
           const text = acpExtractText(update.content);
@@ -675,11 +686,15 @@ function parseACPJSONRPCMessages(rawMsgs: ACPJSONRPCMessage[]): SessionMessage[]
           result.push({ id: nextLocalId++, role: 'tool_result', content: resultContent, images: images.length > 0 ? images : undefined, time: now, type: 'normal', parentToolUseId: update.toolCallId, status: isError ? 'error' : 'success' });
           break;
         }
+        case 'session_info_update':
         case 'notice':
         case 'compaction_update':
         case 'compaction_summary_chunk': {
           const message = sessionEventMessage(update, nextLocalId++, now);
-          if (message) result.push(message);
+          if (message) {
+            streamingMsgId = null;
+            result.push(message);
+          }
           break;
         }
         case 'plan_update':
@@ -1619,7 +1634,7 @@ export class AgentAPIProxyClient {
 
   /**
    * Subscribe to the ACP bridge's authoritative turn status.
-   * The bridge emits the current value immediately and every running/stable
+   * The bridge emits the current value immediately and every turn status
    * transition as a named `status_change` SSE event.
    */
   subscribeToACPStatus(
@@ -3177,6 +3192,16 @@ export class AgentAPIProxyClient {
 
           const now = acpParams?.time || new Date().toISOString();
 
+          if (update.toolCallId && (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update')) {
+            const diffs = acpToolDiffs(update.content);
+            if (diffs) {
+              callbacks.onMessage({
+                id: nextLocalId++, time: now, role: 'agent', content: '',
+                toolDiffUpdate: { toolCallId: update.toolCallId, diffs },
+              });
+            }
+          }
+
           switch (update.sessionUpdate) {
             case 'agent_message_chunk': {
               const text = acpExtractText(update.content);
@@ -3296,11 +3321,15 @@ export class AgentAPIProxyClient {
               break;
             }
 
+            case 'session_info_update':
             case 'notice':
             case 'compaction_update':
             case 'compaction_summary_chunk': {
               const message = sessionEventMessage(update, nextLocalId++, now);
-              if (message) callbacks.onMessage(message);
+              if (message) {
+                streamingMsgId = null;
+                callbacks.onMessage(message);
+              }
               break;
             }
             case 'plan_update':
@@ -3419,7 +3448,9 @@ export class AgentAPIProxyClient {
         if (msg.error && msg.id != null) {
           streamingMsgId = null;
           streamingUserMsgId = null;
-          callbacks.onError(new Error(msg.error.message));
+          if (!hasSessionFailureError(msg.error.data)) {
+            callbacks.onError(new Error(msg.error.message));
+          }
           return;
         }
 

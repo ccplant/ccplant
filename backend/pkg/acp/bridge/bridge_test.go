@@ -16,6 +16,7 @@ import (
 
 	"github.com/labstack/echo/v4"
 	"github.com/takutakahashi/agentapi-proxy/pkg/acp"
+	"github.com/takutakahashi/agentapi-proxy/pkg/acp/jsonrpc"
 	"github.com/takutakahashi/agentapi-proxy/pkg/executorproxy"
 )
 
@@ -217,7 +218,7 @@ func TestFinishPromptPersistsContextCancellationAsCancelledResult(t *testing.T) 
 	}
 
 	clientID := json.RawMessage(`7`)
-	b.finishPrompt(clientID, "", fmt.Errorf("acp session/prompt: %w", context.Canceled))
+	b.finishPrompt(clientID, acp.PromptResult{}, fmt.Errorf("acp session/prompt: %w", context.Canceled))
 
 	data, err := os.ReadFile(historyFile)
 	if err != nil {
@@ -573,4 +574,46 @@ func mustMarshalUserPrompt(t *testing.T, text string) json.RawMessage {
 		t.Fatalf("failed to marshal user prompt: %v", err)
 	}
 	return raw
+}
+
+func TestTypedPromptFailurePersistsAndRestoresStatus(t *testing.T) {
+	const meta = `{"jetbrains":{"air":{"version":1,"sessionFailure":{"id":"turn:error","revision":2,"severity":"error","title":"Turn failed","category":"future","details":"details","actions":["retry"]}}}}`
+	for _, transport := range []string{"result", "rpc error"} {
+		t.Run(transport, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "history.jsonl")
+			b := New(nil, "session-1", false, "", false)
+			if err := b.SetHistoryFile(path); err != nil {
+				t.Fatal(err)
+			}
+			b.setPromptRunning(true)
+			result := acp.PromptResult{StopReason: acp.StopReasonEndTurn}
+			var promptErr error
+			if transport == "result" {
+				result.Meta = json.RawMessage(meta)
+			} else {
+				promptErr = &jsonrpc.RPCError{Code: -32003, Message: "Quota exceeded", Data: json.RawMessage(`{"_meta":` + meta + `}`)}
+			}
+			b.finishPrompt(json.RawMessage(`1`), result, promptErr)
+			if got := b.Status(); got != "error" {
+				t.Fatalf("terminal status = %q", got)
+			}
+			restored := New(nil, "session-1", false, "", false)
+			if err := restored.SetHistoryFile(path); err != nil {
+				t.Fatal(err)
+			}
+			if got := restored.Status(); got != "error" {
+				t.Fatalf("restored status = %q", got)
+			}
+			messages := restored.Messages()
+			if len(messages) != 2 || !bytes.Contains(messages[0], []byte(`"sessionUpdate":"session_info_update"`)) ||
+				!bytes.Contains(messages[0], []byte(meta)) {
+				t.Fatalf("unexpected history: %s", messages)
+			}
+			restored.setPromptRunning(true)
+			restored.finishPrompt(json.RawMessage(`2`), acp.PromptResult{StopReason: acp.StopReasonEndTurn}, nil)
+			if got := restored.Status(); got != "stable" {
+				t.Fatalf("successful retry status = %q", got)
+			}
+		})
+	}
 }

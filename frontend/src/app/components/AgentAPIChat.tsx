@@ -528,7 +528,7 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
                   sessionId,
                   status => {
                     setAgentStatus(status);
-                    if (status.status === 'stable') {
+                    if (status.status !== 'running') {
                       void agentAPIRef.current?.getACPMessageHistory(sessionId, '').then(result => {
                         setACPUserPrompts(result.userPrompts);
                         setLoadedACPStartPromptIndex(prev => prev ?? result.userPromptIndex ?? getLatestACPUserPromptIndex(result.userPrompts));
@@ -2305,7 +2305,7 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
           </div>
         )}
 
-        {agentStatus?.status === 'error' && (
+        {agentStatus?.status === 'error' && !acpInfo?.sessionId && (
           <div className="flex flex-col items-center justify-center py-12 px-6">
             <div className="mb-4 text-red-500 dark:text-red-400">
               <svg className="w-14 h-14 mx-auto" fill="none" stroke="currentColor" viewBox="0 0 24 24">
