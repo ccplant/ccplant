@@ -677,13 +677,21 @@ func (c *SessionPoolController) DeleteManager(ctx echo.Context) error {
 	return ctx.NoContent(http.StatusNoContent)
 }
 
-func (c *SessionPoolController) CreatePoolSupplier(ctx echo.Context) error {
+func (c *SessionPoolController) supplierManager(ctx echo.Context) (*core.Manager, error) {
 	manager, err := c.store.GetManager(ctx.Request().Context(), ctx.Param("id"))
 	if err != nil {
-		return sessionRunnerStoreError(err)
+		return nil, sessionRunnerStoreError(err)
 	}
 	if user := auth.GetUserFromContext(ctx); user != nil && !c.managerAuthorized(user, manager) {
-		return echo.NewHTTPError(http.StatusNotFound, "session manager not found")
+		return nil, echo.NewHTTPError(http.StatusNotFound, "session manager not found")
+	}
+	return manager, nil
+}
+
+func (c *SessionPoolController) CreatePoolSupplier(ctx echo.Context) error {
+	manager, err := c.supplierManager(ctx)
+	if err != nil {
+		return err
 	}
 	var supplier core.PoolSupplier
 	supplier.Enabled = true
@@ -891,6 +899,9 @@ func (c *SessionPoolController) DeleteLogicalPool(ctx echo.Context) error {
 }
 
 func (c *SessionPoolController) PatchPoolSupplier(ctx echo.Context) error {
+	if _, err := c.supplierManager(ctx); err != nil {
+		return err
+	}
 	pool, err := c.store.GetPoolSupplier(ctx.Request().Context(), ctx.Param("id"), ctx.Param("pool"))
 	if err != nil {
 		return sessionRunnerStoreError(err)
@@ -940,6 +951,9 @@ func (c *SessionPoolController) PatchPoolSupplier(ctx echo.Context) error {
 }
 
 func (c *SessionPoolController) DeletePoolSupplier(ctx echo.Context) error {
+	if _, err := c.supplierManager(ctx); err != nil {
+		return err
+	}
 	requestCtx := ctx.Request().Context()
 	managerID, poolName := ctx.Param("id"), ctx.Param("pool")
 	if _, err := c.store.GetPoolSupplier(requestCtx, managerID, poolName); err != nil {

@@ -2,6 +2,8 @@ package repositories
 
 import (
 	"context"
+	"encoding/json"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -68,4 +70,16 @@ func slackBotIDs(bots []*entities.SlackBot) []string {
 		ids = append(ids, bot.ID())
 	}
 	return ids
+}
+
+func TestSlackBotLegacyTeamsAreIgnored(t *testing.T) {
+	repo := NewKubernetesSlackBotRepository(fake.NewSimpleClientset(), "test-ns")
+	var record slackBotJSON
+	if err := json.Unmarshal([]byte(`{"id":"bot","name":"bot","user_id":"owner","teams":["org/legacy"],"authorized_teams":["org/member"]}`), &record); err != nil {
+		t.Fatal(err)
+	}
+	bot := repo.jsonToEntity(&record)
+	if got := bot.Teams(); !slices.Equal(got, []string{"org/member"}) {
+		t.Fatalf("loaded teams = %v", got)
+	}
 }

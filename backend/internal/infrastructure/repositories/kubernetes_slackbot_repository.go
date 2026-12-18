@@ -37,14 +37,15 @@ const (
 	SlackBotSecretPrefix = "agentapi-slackbot-"
 )
 
-// slackBotJSON is the JSON representation for storage
+// slackBotJSON is the storage representation. Older records stored unchecked
+// team IDs under "teams". Only authorized_teams is used at launch.
 type slackBotJSON struct {
 	ID                      string                    `json:"id"`
 	Name                    string                    `json:"name"`
 	UserID                  string                    `json:"user_id"`
 	Scope                   entities.ResourceScope    `json:"scope,omitempty"`
 	TeamID                  string                    `json:"team_id,omitempty"`
-	Teams                   []string                  `json:"teams,omitempty"`
+	AuthorizedTeams         []string                  `json:"authorized_teams,omitempty"`
 	Status                  entities.SlackBotStatus   `json:"status"`
 	BotTokenSecretName      string                    `json:"bot_token_secret_name,omitempty"`
 	BotTokenSecretKey       string                    `json:"bot_token_secret_key,omitempty"`
@@ -234,6 +235,7 @@ func (r *KubernetesSlackBotRepository) TransferOwnership(ctx context.Context, id
 		return repoports.ErrResourceOwnershipConflict
 	}
 	stored.Scope, stored.UserID, stored.TeamID, stored.UpdatedAt = target.Scope, target.OwnerID, target.TeamID, time.Now()
+	stored.AuthorizedTeams = nil
 	if target.Scope != entities.ScopeTeam {
 		stored.TeamID = ""
 	}
@@ -401,6 +403,17 @@ func (r *KubernetesSlackBotRepository) saveSlackBot(ctx context.Context, slackBo
 				return fmt.Errorf("failed to get existing secret: %w", getErr)
 			}
 
+			var stored slackBotJSON
+			if err := json.Unmarshal(existing.Data[SecretKeySlackBot], &stored); err != nil {
+				return fmt.Errorf("failed to decode existing slackbot: %w", err)
+			}
+			if stored.Scope == "" {
+				stored.Scope = entities.ScopeUser
+			}
+			if stored.Scope != sbj.Scope || stored.UserID != sbj.UserID || stored.TeamID != sbj.TeamID {
+				return repoports.ErrResourceOwnershipConflict
+			}
+
 			// Update JSON
 			existing.Data[SecretKeySlackBot] = data
 			// Only overwrite token keys if new values are provided
@@ -437,8 +450,8 @@ func (r *KubernetesSlackBotRepository) jsonToEntity(sbj *slackBotJSON) *entities
 	slackBot := entities.NewSlackBot(sbj.ID, sbj.Name, sbj.UserID)
 	slackBot.SetScope(sbj.Scope)
 	slackBot.SetTeamID(sbj.TeamID)
-	if len(sbj.Teams) > 0 {
-		slackBot.SetTeams(sbj.Teams)
+	if len(sbj.AuthorizedTeams) > 0 {
+		slackBot.SetTeams(sbj.AuthorizedTeams)
 	}
 	slackBot.SetStatus(sbj.Status)
 	if sbj.BotTokenSecretName != "" {
@@ -484,7 +497,7 @@ func (r *KubernetesSlackBotRepository) entityToJSON(sb *entities.SlackBot) *slac
 		UserID:                  sb.UserID(),
 		Scope:                   sb.Scope(),
 		TeamID:                  sb.TeamID(),
-		Teams:                   sb.Teams(),
+		AuthorizedTeams:         sb.Teams(),
 		Status:                  sb.Status(),
 		BotTokenSecretName:      sb.BotTokenSecretName(),
 		BotTokenSecretKey:       sb.BotTokenSecretKey(),

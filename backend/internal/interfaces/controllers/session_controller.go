@@ -914,6 +914,9 @@ func (c *SessionController) authorizeSlackTrigger(ctx context.Context, claims ex
 	if claims.UserID != bot.UserID() || claims.Scope != bot.Scope() || claims.TeamID != bot.TeamID() {
 		return echo.NewHTTPError(http.StatusForbidden, "Slack assignment ownership mismatch")
 	}
+	if !teamIDsSubset(claims.Teams, sessionuc.ResolveTeams(bot.Scope(), bot.TeamID(), bot.Teams())) {
+		return echo.NewHTTPError(http.StatusForbidden, "Slack assignment teams are not authorized")
+	}
 	if !slackIdentityAllowed(ctx, c.settingsRepo, bot, tags["slack_workspace_id"], tags["slack_member_id"]) {
 		return echo.NewHTTPError(http.StatusForbidden, "Slack member identity is not authorized")
 	}
