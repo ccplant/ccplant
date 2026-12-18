@@ -153,3 +153,23 @@ Deployment `Recreate` strategy so no old Pod using the shared Lease overlaps a
 new Pod using the release-specific Lease. Helm `--atomic` rollback is enabled for
 the migration; later upgrades detect the new setting and return to the normal
 rolling strategy.
+
+### Session Pod ServiceAccount
+
+To create a dedicated ServiceAccount for Session Pods in the release namespace
+and mount its Kubernetes credentials, set the following values:
+
+```yaml
+session:
+  serviceAccount:
+    create: true
+    name: my-release-session
+    automount: true
+    annotations: {}
+```
+
+Omit `name` to use the release-qualified chart name with a `-session` suffix.
+With creation enabled,
+the manager uses this account even when it receives a parent runtime profile.
+The chart grants the account no RBAC permissions. If sessions only need the
+account's identity or annotations, leave `automount: false`.

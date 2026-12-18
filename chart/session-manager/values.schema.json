@@ -93,6 +93,15 @@
         "image": {"type": "string"},
         "cliImage": {"type": "string", "description": "Source image for the ccplant binary injected into session Pods; empty follows the session-manager image."},
         "serviceAccountName": {"type": "string"},
+        "serviceAccount": {
+          "type": "object",
+          "properties": {
+            "create": {"type": "boolean"},
+            "name": {"type": "string"},
+            "automount": {"type": "boolean"},
+            "annotations": {"type": "object", "additionalProperties": {"type": "string"}}
+          }
+        },
         "resources": {"$ref": "#/$defs/resourceRequirements"},
         "executor": {
           "type": "object",

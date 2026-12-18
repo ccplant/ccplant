@@ -106,3 +106,30 @@ func TestApplyRuntimeProfileRejectsUnknownVersion(t *testing.T) {
 		t.Fatal("ApplyRuntimeProfile() error = nil, want unsupported version error")
 	}
 }
+
+func TestApplyRuntimeProfileKeepsLocalSessionServiceAccount(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.KubernetesSession.ServiceAccount = "chart-session"
+	cfg.KubernetesSession.UseLocalServiceAccount = true
+	manager, err := NewKubernetesSessionManagerWithClient(cfg, false, logger.NewLogger(), fake.NewSimpleClientset())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	profile := &sessionsettings.RuntimeProfile{
+		Version: runtimeProfileVersion,
+		Kubernetes: sessionsettings.KubernetesRuntimeProfile{
+			ServiceAccount:     "parent-session",
+			NetworkFilterImage: "nfa:parent",
+		},
+	}
+	if err := manager.ApplyRuntimeProfile(t.Context(), profile); err != nil {
+		t.Fatal(err)
+	}
+	if got := manager.k8sConfig.ServiceAccount; got != "chart-session" {
+		t.Fatalf("ServiceAccount = %q, want chart-session", got)
+	}
+	if got := manager.k8sConfig.NetworkFilterImage; got != "nfa:parent" {
+		t.Fatalf("NetworkFilterImage = %q, want nfa:parent", got)
+	}
+}

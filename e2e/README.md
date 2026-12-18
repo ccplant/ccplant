@@ -25,6 +25,8 @@ Addon は `api.integration.addon-security-boundary` でcatalog認証とresource 
 
 `api.session.personal-github-repository-routing` はテスト用のClaude履歴を個人・チームWorkspaceにインポートし、それぞれから個人スコープのClaude ACPセッションを起動します。組織に紐づくgithub.com接続を利用してcloneできることを確認します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_PARAM_MANAGER_NAMESPACE`、`E2E_PARAM_REPOSITORY`（`owner/name`）、`E2E_PARAM_CONNECTION_ID`（その組織に紐づくgithub.com接続）、`E2E_PARAM_TEAM_ID` が必要です。指定接続では、実行者の連携済み認証情報または対象リポジトリのGitHub App installationを利用できるようにしてください。previewのnamespace内でPodのログとgitのoriginを読み取り、作成したセッションとWorkspaceを削除します。
 
+`api.session.service-account` は Helm 管理の専用 ServiceAccount、実 Session Pod の割り当て、メインコンテナ内のトークンマウントを検証します。preview Manager で `session.serviceAccount.create=true` と `session.serviceAccount.automount=true` を設定し、`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_PARAM_MANAGER_NAMESPACE`、`E2E_PARAM_SERVICE_ACCOUNT_NAME` を指定します。`E2E_KUBECTL` には対象 Namespace の ServiceAccount と Pod の読み取り、および pods/exec が可能なコマンドを指定できます。トークンの内容は読み取らず、作成したセッションは終了時に削除します。
+
 ## ローカル起動
 
 ```bash

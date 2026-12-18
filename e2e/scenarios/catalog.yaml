@@ -278,6 +278,19 @@ scenarios:
       dind_cpu_limit: ""
       dind_memory_request: ""
       dind_memory_limit: ""
+  - id: api.session.service-account
+    category: session
+    description: Helm が作成した専用 ServiceAccount が実 Session Pod に割り当てられ、トークンがマウントされる
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSessionPodServiceAccount
+    timeout: 8m
+    capabilities: [external-session-manager, kubernetes-session-inspection]
+    parameters:
+      live_session: true
+      pool: ""
+      manager_namespace: ""
+      service_account_name: ""
   - id: api.session.agent-cli-versions
     category: session
     description: preview の実 Session Pod に Codex、Claude、両 ACP adapter の指定バージョンが導入されている
