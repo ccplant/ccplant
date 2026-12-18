@@ -5,15 +5,8 @@
   "properties": {
     "replicaCount": {"type": "integer", "minimum": 1},
     "resources": {"$ref": "#/$defs/resourceRequirements"},
-    "awsWebIdentity": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "roleArn": {"type": "string"},
-        "audience": {"type": "string", "minLength": 1},
-        "expirationSeconds": {"type": "integer", "minimum": 600, "maximum": 4294967296}
-      }
-    },
+    "awsWebIdentity": {"$ref": "#/$defs/awsWebIdentity"},
+    "googleWorkloadIdentity": {"$ref": "#/$defs/googleWorkloadIdentity"},
     "extraContainers": {
       "type": "array",
       "description": "Additional Kubernetes containers for every runner Pod created by the Session Manager.",
@@ -99,6 +92,8 @@
       "type": "object",
       "required": ["provisioner"],
       "properties": {
+        "awsWebIdentity": {"$ref": "#/$defs/awsWebIdentity"},
+        "googleWorkloadIdentity": {"$ref": "#/$defs/googleWorkloadIdentity"},
         "image": {"type": "string"},
         "cliImage": {"type": "string", "description": "Source image for the ccplant binary injected into session Pods; empty follows the session-manager image."},
         "serviceAccountName": {"type": "string"},
@@ -149,6 +144,24 @@
     }
   },
   "$defs": {
+    "awsWebIdentity": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "roleArn": {"type": "string"},
+        "audience": {"type": "string", "minLength": 1},
+        "expirationSeconds": {"type": "integer", "minimum": 600, "maximum": 4294967296}
+      }
+    },
+    "googleWorkloadIdentity": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "credentialConfigMap": {"type": "string"},
+        "audience": {"type": "string"},
+        "expirationSeconds": {"type": "integer", "minimum": 600, "maximum": 4294967296}
+      }
+    },
     "resourceQuantity": {
       "anyOf": [
         {"type": "string", "minLength": 0},

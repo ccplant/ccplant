@@ -78,8 +78,13 @@ On EKS, annotate `serviceAccount.annotations` with
 The manager uses the AWS SDK default credential chain, including IRSA. Static
 credentials remain available for S3-compatible services outside AWS.
 
-For AWS workload identity federation without an EKS admission webhook,
-project an OIDC token for the manager's ServiceAccount into its Pod:
+### Workload identity for Manager and Session Pods
+
+Top-level `awsWebIdentity` and `googleWorkloadIdentity` configure the
+Session Manager container. The corresponding settings under `session` configure
+only the `agentapi` container in Session Pods. AWS and Google Cloud can be used
+together. Session WIF requires `session.serviceAccount.create: true` and a
+different Kubernetes ServiceAccount from the manager.
 
 ```yaml
 serviceAccount:
@@ -87,17 +92,53 @@ serviceAccount:
   name: session-manager
 awsWebIdentity:
   roleArn: arn:aws:iam::123456789012:role/ccplant-session-manager
-  audience: sts.amazonaws.com
-  expirationSeconds: 3600
+googleWorkloadIdentity:
+  credentialConfigMap: manager-google-adc
+  audience: https://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/kubernetes/providers/cluster
+session:
+  serviceAccount:
+    create: true
+    name: session-runner
+    automount: false
+  awsWebIdentity:
+    roleArn: arn:aws:iam::123456789012:role/ccplant-session-runner
+  googleWorkloadIdentity:
+    credentialConfigMap: runner-google-adc
+    audience: https://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/kubernetes/providers/cluster
 ```
 
-Register the cluster's ServiceAccount issuer as an IAM OIDC provider. Scope
-the role's trust policy to the configured audience and
-`system:serviceaccount:<namespace>:session-manager` subject. Use this mode
-without the EKS role annotation or static AWS credentials (including S3
-credential Secret references). The manager sets `AWS_ROLE_ARN` and
-`AWS_WEB_IDENTITY_TOKEN_FILE` for the AWS SDK. Kubernetes rotates the mounted
-token, and the mount is scoped to the manager container.
+For AWS, register the cluster issuer as an IAM OIDC provider and scope each
+role's trust policy to its own ServiceAccount subject and the configured
+audience (default `sts.amazonaws.com`). Use this mode without the EKS role
+annotation or static AWS credentials. For the manager's S3 clients, leave the
+S3 credential Secret references empty.
+
+For Google Cloud, prepare each external-account configuration using
+[gcloud create-cred-config](https://docs.cloud.google.com/iam/docs/workload-identity-federation-with-kubernetes#deploy_the_kubernetes_workload)
+with these options:
+
+```sh
+gcloud iam workload-identity-pools create-cred-config "$PROVIDER_RESOURCE_NAME" \
+  --credential-source-file=/var/run/secrets/ccplant/google-workload-identity/token \
+  --credential-source-type=text \
+  --output-file=credential-configuration.json
+```
+
+Create the referenced ConfigMaps in the release namespace with the
+`credential-configuration.json` key. The chart sets
+`GOOGLE_APPLICATION_CREDENTIALS` to the mounted configuration. Grant each
+Kubernetes ServiceAccount subject its own IAM permissions. For impersonation,
+generate each configuration with the corresponding Google service account
+using `--service-account` and grant impersonation to its matching Kubernetes
+subject. For direct resource access, IAM distinguishes the subjects even when
+they use the same workload identity pool and provider. The Google setting
+provides ADC to workloads that use Google client libraries.
+
+Each mounted token uses its configured audience and rotates automatically.
+Session WIF does not require automatic mounting of the Kubernetes API token.
+All Session Pods in a release share the Session ServiceAccount and its cloud
+permissions. Enable these settings only for a pool whose sessions should all
+receive those permissions.
 
 The default manager image is the pure-Go `ccplant` image. Session Pods use `ccplant-agent`
 with an independent content-based tag and `IfNotPresent`. An initContainer

@@ -74,3 +74,52 @@ app.kubernetes.io/component: session-manager
 {{- .Values.session.isolation.disableServiceAccountToken -}}
 {{- end -}}
 {{- end -}}
+
+{{- define "session-manager.workloadIdentity" -}}
+{{- $aws := .awsWebIdentity | default dict -}}
+{{- $google := .googleWorkloadIdentity | default dict -}}
+{{- $awsDir := "/var/run/secrets/ccplant/aws-web-identity" -}}
+{{- $googleDir := "/var/run/secrets/ccplant/google-workload-identity" -}}
+{{- $configDir := "/etc/ccplant/google-workload-identity" -}}
+env:
+  {{- if $aws.roleArn }}
+  - {name: AWS_ROLE_ARN, value: {{ $aws.roleArn | quote }}}
+  - {name: AWS_WEB_IDENTITY_TOKEN_FILE, value: {{ printf "%s/token" $awsDir | quote }}}
+  {{- end }}
+  {{- if $google.credentialConfigMap }}
+  - {name: GOOGLE_APPLICATION_CREDENTIALS, value: {{ printf "%s/credential-configuration.json" $configDir | quote }}}
+  {{- end }}
+volumeMounts:
+  {{- if $aws.roleArn }}
+  - {name: aws-web-identity, mountPath: {{ $awsDir }}, readOnly: true}
+  {{- end }}
+  {{- if $google.credentialConfigMap }}
+  - {name: google-workload-identity, mountPath: {{ $googleDir }}, readOnly: true}
+  - {name: google-workload-identity-config, mountPath: {{ $configDir }}, readOnly: true}
+  {{- end }}
+volumes:
+  {{- if $aws.roleArn }}
+  - name: aws-web-identity
+    projected:
+      sources:
+        - serviceAccountToken:
+            audience: {{ required "awsWebIdentity.audience is required" $aws.audience | quote }}
+            expirationSeconds: {{ required "awsWebIdentity.expirationSeconds is required" $aws.expirationSeconds }}
+            path: token
+  {{- end }}
+  {{- if $google.credentialConfigMap }}
+  - name: google-workload-identity
+    projected:
+      sources:
+        - serviceAccountToken:
+            audience: {{ required "googleWorkloadIdentity.audience is required with credentialConfigMap" $google.audience | quote }}
+            expirationSeconds: {{ required "googleWorkloadIdentity.expirationSeconds is required" $google.expirationSeconds }}
+            path: token
+  - name: google-workload-identity-config
+    configMap:
+      name: {{ $google.credentialConfigMap | quote }}
+      items:
+        - key: credential-configuration.json
+          path: credential-configuration.json
+  {{- end }}
+{{- end -}}

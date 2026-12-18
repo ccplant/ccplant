@@ -188,6 +188,8 @@ CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成�
 `api.session.dind-unprivileged` は `session.dind.mode=pod-userns` の Session Manager で、Docker を有効にした実 session が Kubernetes の Pod user namespace (`hostUsers: false`) で隔離され、`docker-dind` container に `privileged: true` がないことを確認します。その Pod の共有 workdir に fixture を作り、実際に Docker image を build し、通常の bridge network 上で nested container 間通信を行うため、非 privileged 化後も Docker が機能するところまで検証します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_SESSION_MANAGER_NAMESPACE` が必須です。kubectl は `E2E_KUBECTL` で差し替えられ、作成した session は成功・失敗を問わず削除します。
 
 `api.session.s3-global-keyless-config` は preview の Session Manager Deployment と ServiceAccount を直接検査し、`s3` の共有 bucketを継承してWorkspaceだけが有効、session persistenceは無効、機能専用 bucketと静的AWS credentialがなく、ServiceAccount tokenと`eks.amazonaws.com/role-arn`が設定されていることを確認します。`E2E_SESSION_MANAGER_NAMESPACE`、`E2E_PARAM_S3_BUCKET`、`E2E_PARAM_S3_ROLE_ARN` が必要です。
+`api.session.workload-identity-chart` はローカルで Helm を実行し、Manager と Session Pod の AWS ロール、Google Cloud 認証設定、トークンの audience が独立してレンダリングされることを検証します。Session Pod 専用 ServiceAccount の必須条件と既存 Pod テンプレートとの併用も検証します。`E2E_HELM` で Helm 実行ファイルを指定できます。クラスタやクラウド認証情報は不要です。
+
 `api.session.s3-projected-web-identity` は `awsWebIdentity.roleArn` を設定した preview Manager の実 Pod で、SDK の環境変数と投影トークンの audience・ServiceAccount subject を照合します。`E2E_SESSION_MANAGER_NAMESPACE`、`E2E_PARAM_S3_ROLE_ARN`、必要に応じて `E2E_PARAM_TOKEN_AUDIENCE`（既定 `sts.amazonaws.com`）を指定します。IAM がその ServiceAccount を信頼している場合は `E2E_PARAM_VERIFY_STS=true` で実際の AWS STS 交換も検証します。kubectl には Pod の読み取りと pods/exec が必要です。JWT 全体と STS の応答はログに出力しません。Kubernetes リソースは作成しません。
 
 
