@@ -58,3 +58,19 @@ app.kubernetes.io/component: session-manager
 {{- define "session-manager.image" -}}
 {{- printf "%s:%s" .Values.image.repository (.Values.image.tag | default .Chart.AppVersion) }}
 {{- end }}
+
+{{- define "session-manager.sessionServiceAccountName" -}}
+{{- if .Values.session.serviceAccount.create -}}
+{{- default (printf "%s-session" (include "session-manager.fullname" .)) .Values.session.serviceAccount.name -}}
+{{- else -}}
+{{- .Values.session.serviceAccountName -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "session-manager.disableSessionServiceAccountToken" -}}
+{{- if .Values.session.serviceAccount.create -}}
+{{- not .Values.session.serviceAccount.automount -}}
+{{- else -}}
+{{- .Values.session.isolation.disableServiceAccountToken -}}
+{{- end -}}
+{{- end -}}

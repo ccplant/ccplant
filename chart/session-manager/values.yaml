@@ -112,6 +112,9 @@ session:
   serviceAccount:
     # Create a dedicated account for Session Pods in this release namespace.
     create: false
+    # Empty uses the release-qualified chart name with a -session suffix.
+    name: ""
+    automount: false
     annotations: {}
   isolation:
     # Hide Service-derived environment variables from session containers.

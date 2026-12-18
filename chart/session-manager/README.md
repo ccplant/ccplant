@@ -161,15 +161,15 @@ and mount its Kubernetes credentials, set the following values:
 
 ```yaml
 session:
-  serviceAccountName: my-release-session
   serviceAccount:
     create: true
+    name: my-release-session
+    automount: true
     annotations: {}
-  isolation:
-    disableServiceAccountToken: false
 ```
 
-Choose a name unique to the release within the namespace. With creation enabled,
+Omit `name` to use the release-qualified chart name with a `-session` suffix.
+With creation enabled,
 the manager uses this account even when it receives a parent runtime profile.
 The chart grants the account no RBAC permissions. If sessions only need the
-account's identity or annotations, leave `disableServiceAccountToken: true`.
+account's identity or annotations, leave `automount: false`.
