@@ -758,3 +758,25 @@ func TestUpdateSlackBot_NilBotTokenSecretNameDoesNotClear(t *testing.T) {
 	assert.Equal(t, "my-custom-secret", resp.BotTokenSecretName, "bot_token_secret_name should be preserved when not provided")
 	assert.Equal(t, "Updated Name", resp.Name)
 }
+
+func TestSlackBotTeamsUsesAuthorizedMemberships(t *testing.T) {
+	c := echo.New().NewContext(httptest.NewRequest(http.MethodPost, "/slackbots", nil), httptest.NewRecorder())
+	c.Set("authz_context", &auth.AuthorizationContext{
+		TeamScope: auth.TeamScopeAuth{Teams: []string{"org/one", "org/two"}, IsAdmin: true},
+	})
+
+	teams, err := slackBotTeams(c, entities.ScopeUser, nil)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"org/one", "org/two"}, teams)
+
+	teams, err = slackBotTeams(c, entities.ScopeUser, []string{"org/two"})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"org/two"}, teams)
+
+	teams, err = slackBotTeams(c, entities.ScopeUser, []string{})
+	require.NoError(t, err)
+	assert.Empty(t, teams)
+
+	_, err = slackBotTeams(c, entities.ScopeUser, []string{"org/one", "org/other"})
+	assertHTTPError(t, err, http.StatusForbidden)
+}

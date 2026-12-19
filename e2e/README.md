@@ -33,6 +33,8 @@ Addon は `api.integration.addon-security-boundary` でcatalog認証とresource 
 
 `api.session.admin-runners-unix-endpoint` は実 Session Pod のプロセスに渡された `AGENTAPI_PROXY_ENDPOINT` と、その値で実行した `ccplant admin runners` が Unix ソケット経由で HTTP 403 を受け取ることを確認します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_PARAM_MANAGER_NAMESPACE` が必要です。Pod の読み取りと pods/exec が可能な `E2E_KUBECTL` を指定でき、作成したセッションは終了時に削除します。
 
+`api.integration.slackbot-team-settings-authorization` は個人 SlackBot の作成・更新時に未所属チームが拒否されることを検証し、一時 Bot を削除します。`api.integration.pool-supplier-authorized-lifecycle` は管理者認証で一時 Pool と登録待ち Manager を作成し、Supplier の作成・更新・削除を確認します。Manager の登録や Session の起動は行わず、作成したリソースを削除します。
+
 ## ローカル起動
 
 ```bash

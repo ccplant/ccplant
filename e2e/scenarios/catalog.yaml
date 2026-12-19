@@ -1039,6 +1039,20 @@ scenarios:
       live_session: true
       pool: ""
       agent_type: pi
+  - id: api.integration.slackbot-team-settings-authorization
+    category: integration
+    description: 個人SlackBotへの未所属チーム設定の保存を拒否し、既存設定を維持する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSlackBotTeamSettingsAuthorization
+    timeout: 1m
+  - id: api.integration.pool-supplier-authorized-lifecycle
+    category: integration
+    description: Manager所有者かつPool管理者がSupplierを作成・更新・削除できる
+    kind: go-test
+    package: ./scenarios/api
+    test: TestPoolSupplierAuthorizedLifecycle
+    timeout: 1m
   - id: api.integration.slackbots-list
     category: integration
     description: SlackBotを一覧表示できる

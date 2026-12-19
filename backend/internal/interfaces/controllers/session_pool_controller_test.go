@@ -939,6 +939,38 @@ func TestCreatePoolSupplierRequiresManagerAuthorization(t *testing.T) {
 	}
 }
 
+func TestPoolSupplierMutationRequiresManagerAuthorization(t *testing.T) {
+	ctx := context.Background()
+	store := infra.NewStore(kvstore.NewKubernetesStore(fake.NewSimpleClientset()), "test")
+	controller := NewSessionPoolController(store, nil)
+	requireNoError(t, store.CreateManager(ctx, &core.Manager{
+		ID: "manager-a", Name: "Manager A", Scope: core.ManagerScopeTeam, OwnerID: "org/team", Enabled: true,
+	}))
+	requireNoError(t, store.CreateLogicalPool(ctx, &core.LogicalPool{Name: "linux", Enabled: true}))
+	requireNoError(t, store.CreateBinding(ctx, &core.Binding{
+		Pool: "linux", SubjectType: core.SubjectUser, SubjectID: "bob", Role: core.BindingRoleManage, Enabled: true,
+	}))
+	requireNoError(t, store.CreatePoolSupplier(ctx, &core.PoolSupplier{
+		Pool: "linux", ManagerID: "manager-a", Weight: 1, Enabled: true,
+	}))
+	bob := entities.NewUser("bob", entities.UserTypeAPIKey, "bob")
+	path := "/session-pools/linux/suppliers/manager-a"
+	params := map[string]string{"pool": "linux", "id": "manager-a"}
+
+	patched := callSessionPoolHandlerAs(t, controller.PatchPoolSupplier, http.MethodPatch, path,
+		map[string]any{"weight": 7}, params, nil, bob)
+	deleted := callSessionPoolHandlerAs(t, controller.DeletePoolSupplier, http.MethodDelete, path,
+		nil, params, nil, bob)
+	if patched.Code != http.StatusNotFound || deleted.Code != http.StatusNotFound {
+		t.Fatalf("unauthorized supplier patch=%d delete=%d", patched.Code, deleted.Code)
+	}
+	supplier, err := store.GetPoolSupplier(ctx, "manager-a", "linux")
+	requireNoError(t, err)
+	if supplier.Weight != 1 || !supplier.Enabled {
+		t.Fatalf("supplier changed: %+v", supplier)
+	}
+}
+
 func TestPoolSupplierWeightCreatePatchAndValidation(t *testing.T) {
 	ctx := context.Background()
 	store := infra.NewStore(kvstore.NewKubernetesStore(fake.NewSimpleClientset()), "test")
