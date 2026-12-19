@@ -35,7 +35,7 @@ func TestNetworkSandboxEnforcement(t *testing.T) {
 	}
 	request(t, c, http.MethodPost, "/sandbox-policies", map[string]any{
 		"name": name + "-policy", "scope": "user",
-		"allowed_domains": []string{"example.com"}, "count_mode": false,
+		"allowed_domains": []string{"example.com", "network-sandbox-canary.invalid/API"}, "count_mode": false,
 	}, &policy, http.StatusCreated)
 	if policy.ID == "" {
 		t.Fatal("sandbox policy response omitted id")
@@ -90,8 +90,14 @@ func TestNetworkSandboxEnforcement(t *testing.T) {
 	probe := `set -eu
 curl --noproxy '*' -fsS --max-time 20 https://example.com >/dev/null
 if curl --noproxy '*' -fsS --max-time 8 https://www.iana.org >/dev/null 2>&1; then exit 41; fi
-canary_status=$(curl -x http://127.0.0.1:3128 -sS -o /tmp/e2e-nfa-canary -w '%{http_code}' --max-time 5 http://network-sandbox-canary.invalid/)
-test "$canary_status" = 403
+canary_status() {
+  curl --noproxy '' -x http://127.0.0.1:3128 -sS -o /dev/null -w '%{http_code}' --max-time 5 "http://network-sandbox-canary.invalid$1"
+}
+test "$(canary_status /API)" = 204
+test "$(canary_status /API/items)" = 204
+test "$(canary_status /)" = 403
+test "$(canary_status /API-other)" = 403
+test "$(canary_status /api/items)" = 403
 status=$(curl --noproxy '*' -sS -o /tmp/e2e-nfa-domains -w '%{http_code}' --max-time 5 http://127.0.0.1:3129/domains)
 test "$status" = 401
 status=$(curl --noproxy '*' -sS -o /tmp/e2e-nfa-policy -w '%{http_code}' --max-time 5 -H 'Content-Type: application/json' -d '{"count_mode":true}' http://127.0.0.1:3129/policy)
