@@ -1,3 +1,4 @@
+{{- $internalAPIProxy := or .Values.internalIngress.enabled (dig "global" "manageFrontendIngress" false (.Values | toJson | fromJson)) -}}
 {{- $valuesMap := .Values | toJson | fromJson }}
 {{- $openTelemetry := dig "observability" "openTelemetry" (dict) $valuesMap }}
 {{- $openTelemetrySecret := dig "secretRef" (dict) $openTelemetry }}
@@ -98,12 +99,12 @@ spec:
       {{- include "agentapi-proxy.selectorLabels" . | nindent 6 }}
   template:
     metadata:
-      {{- if or $apiPodAnnotations .Values.internalIngress.enabled }}
+      {{- if or $apiPodAnnotations $internalAPIProxy }}
       annotations:
         {{- with $apiPodAnnotations }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
-        {{- if .Values.internalIngress.enabled }}
+        {{- if $internalAPIProxy }}
         checksum/internal-proxy: {{ .Files.Get "files/internal-proxy.conf" | sha256sum }}
         {{- end }}
       {{- end }}
@@ -918,7 +919,7 @@ spec:
           {{- end }}
           resources:
             {{- toYaml $apiResources | nindent 12 }}
-        {{- if .Values.internalIngress.enabled }}
+        {{- if $internalAPIProxy }}
         - name: internal-proxy
           securityContext:
             allowPrivilegeEscalation: false
@@ -938,7 +939,7 @@ spec:
               readOnly: true
         {{- end }}
       volumes:
-        {{- if .Values.internalIngress.enabled }}
+        {{- if $internalAPIProxy }}
         - name: internal-proxy
           configMap:
             name: {{ include "agentapi-proxy.fullname" . }}-internal-proxy

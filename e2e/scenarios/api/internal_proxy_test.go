@@ -18,6 +18,7 @@ func TestInternalProxyAliases(t *testing.T) {
 	if frontend == "" {
 		t.Fatal("E2E_TARGET_FRONTEND_URL must select the preview frontend")
 	}
+	frontendHost := os.Getenv("E2E_PARAM_FRONTEND_HOST")
 	client := &http.Client{Timeout: 15 * time.Second}
 	for _, prefix := range []string{"/api/v1", "/api/proxy"} {
 		t.Run(prefix, func(t *testing.T) {
@@ -26,6 +27,9 @@ func TestInternalProxyAliases(t *testing.T) {
 			req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, url, nil)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if frontendHost != "" {
+				req.Host = frontendHost
 			}
 			req.Header.Set("X-Heartbeat-Request-ID", id)
 

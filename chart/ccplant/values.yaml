@@ -1,4 +1,6 @@
 global:
+  # Render the frontend Ingress with access to both subcharts.
+  manageFrontendIngress: true
   hostname: agentapi.local
   apiHostname: api.agentapi.local
   ingress:

@@ -493,7 +493,15 @@ helm install agentapi-proxy oci://ghcr.io/takutakahashi/charts/agentapi-proxy --
 
 ### Restricting `/internal` by source IP
 
-For ingress-nginx, enable a dedicated, more-specific Ingress for `/internal`.
+With the combined ccplant chart and `frontend.ingress.enabled=true`, the
+frontend Ingress routes `/api/v1/internal/*` and `/api/proxy/internal/*` to the
+nginx sidecar with standard ingress settings. Go authenticates the forwarded
+credentials. If you manage the frontend Ingress or HTTPRoute separately,
+point those two path prefixes to the backend release's `-internal-proxy`
+Service on the backend Service port.
+
+For ingress-nginx, enable a dedicated, more-specific Ingress for `/internal`
+and the two frontend aliases to restrict their source CIDRs.
 Only requests whose source address matches `allowedCIDRs` are forwarded. Keep
 application-level tokens enabled: the allowlist is an additional network
 boundary, not a replacement for authentication.

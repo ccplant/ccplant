@@ -1,4 +1,4 @@
-{{- if .Values.internalIngress.enabled }}
+{{- if or .Values.internalIngress.enabled (dig "global" "manageFrontendIngress" false (.Values | toJson | fromJson)) }}
 {{- $name := include "agentapi-proxy.fullname" . }}
 apiVersion: v1
 kind: ConfigMap
