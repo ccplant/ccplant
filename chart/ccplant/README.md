@@ -158,3 +158,10 @@ to the addresses of proxies that sanitize or append to `X-Forwarded-For`.
 Keep those proxy ranges separate from the allowed client ranges. If a Service
 or load balancer translates the source address without forwarding the original
 client IP, nginx can only check the address it sees.
+
+To restrict all routes through the frontend Service, set
+`frontend.ipAccess.allowedCIDRs`. For traffic through trusted ingress proxies,
+set `frontend.ipAccess.trustedProxyCIDRs`. While the frontend-wide list is
+enabled, both checks use the client address determined by this trusted proxy
+configuration. An internal API request must pass both CIDR checks when both
+lists are enabled, then pass Go authentication.

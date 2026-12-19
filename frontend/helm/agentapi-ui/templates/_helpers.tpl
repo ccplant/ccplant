@@ -78,3 +78,16 @@ Create the name of the service account to use
 {{- end -}}
 {{- $endpoint -}}
 {{- end -}}
+
+{{- define "agentapi-ui.realIP" -}}
+{{- with .cidrs -}}
+{{- range . }}
+  {{- if not (regexMatch "^[0-9A-Fa-f:.]+/[0-9]{1,3}$" .) }}
+    {{- fail (printf "%s must contain IPv4 or IPv6 CIDRs" $.field) }}
+  {{- end }}
+set_real_ip_from {{ . }};
+{{- end }}
+real_ip_header X-Forwarded-For;
+real_ip_recursive on;
+{{- end -}}
+{{- end -}}

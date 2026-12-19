@@ -21,6 +21,7 @@ scenarios:
     parameters:
       frontend_host: ""
       expect_ip_denied: "false"
+      expect_frontend_ip_denied: "false"
       forwarded_for: ""
   - id: api.integration.heartbeat-observability
     category: integration

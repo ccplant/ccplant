@@ -1,3 +1,6 @@
+{{- if and .Values.ipAccess.allowedCIDRs (not .Values.internalApiProxy.enabled) }}
+  {{- fail "ipAccess.allowedCIDRs requires the frontend nginx sidecar (internalApiProxy.enabled=true)" }}
+{{- end }}
 {{- if .Values.internalApiProxy.enabled }}
 {{- if eq (int .Values.internalApiProxy.nextPort) (int .Values.service.targetPort) }}
   {{- fail "internalApiProxy.nextPort must differ from service.targetPort" }}

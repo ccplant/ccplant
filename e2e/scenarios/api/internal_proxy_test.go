@@ -20,7 +20,8 @@ func TestInternalProxyAliases(t *testing.T) {
 		t.Fatal("E2E_TARGET_FRONTEND_URL must select the preview frontend")
 	}
 	frontendHost := os.Getenv("E2E_PARAM_FRONTEND_HOST")
-	ipDenied := os.Getenv("E2E_PARAM_EXPECT_IP_DENIED") == "true"
+	frontendDenied := os.Getenv("E2E_PARAM_EXPECT_FRONTEND_IP_DENIED") == "true"
+	ipDenied := frontendDenied || os.Getenv("E2E_PARAM_EXPECT_IP_DENIED") == "true"
 	forwardedFor := os.Getenv("E2E_PARAM_FORWARDED_FOR")
 	client := &http.Client{Timeout: 15 * time.Second}
 	t.Run("frontend configuration", func(t *testing.T) {
@@ -31,11 +32,20 @@ func TestInternalProxyAliases(t *testing.T) {
 		if frontendHost != "" {
 			req.Host = frontendHost
 		}
+		if forwardedFor != "" {
+			req.Header.Set("X-Forwarded-For", forwardedFor)
+		}
 		resp, err := client.Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer resp.Body.Close()
+		if frontendDenied {
+			if resp.StatusCode != http.StatusForbidden {
+				t.Fatalf("frontend configuration status = %d, want 403", resp.StatusCode)
+			}
+			return
+		}
 		var config struct {
 			LoginTitle string `json:"loginTitle"`
 		}

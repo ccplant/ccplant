@@ -78,6 +78,12 @@ internalApiProxy:
   # Ingress or proxy addresses allowed to supply X-Forwarded-For for this check.
   trustedProxyCIDRs: []
 
+ipAccess:
+  # Restrict every request to the frontend Service. An empty list disables this check.
+  allowedCIDRs: []
+  # Proxies trusted to supply X-Forwarded-For when the frontend-wide check is enabled.
+  trustedProxyCIDRs: []
+
 ingress:
   enabled: false
   className: ""
