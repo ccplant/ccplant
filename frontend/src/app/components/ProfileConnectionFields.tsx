@@ -49,6 +49,14 @@ export default function ProfileConnectionFields({ agent, value, onChange }: {
         </select>
         <span className="text-xs text-gray-500">接続先が Web search に対応していない場合は無効にしてください。</span>
       </label>}
+      {agent === 'pi' && <>
+        <label className="block text-sm">Pi コンテキスト長
+          <input type="number" min="1" max="1000000000" value={value.context_window ?? ''} onChange={e => onChange({ ...value, context_window: e.target.value === '' ? null : e.target.valueAsNumber })} placeholder="128000" className={fieldClass} />
+        </label>
+        <label className="block text-sm">Pi 最大出力トークン
+          <input type="number" min="1" max={value.context_window ?? 128000} value={value.max_output_tokens ?? ''} onChange={e => onChange({ ...value, max_output_tokens: e.target.value === '' ? null : e.target.valueAsNumber })} placeholder="16384" className={fieldClass} />
+        </label>
+      </>}
       {agent === 'codex' && <details>
         <summary className="cursor-pointer text-sm">モデルメタデータ</summary>
         <div className="pt-3">

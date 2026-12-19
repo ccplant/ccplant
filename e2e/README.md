@@ -312,3 +312,5 @@ go test -tags=e2e -v ./scenarios/api -run '^TestSessionPersistenceSuspendResume$
 確認します。配備と削除を dispatch できる GitHub CLI 認証が必要です。両リポジトリの
 `main` に手動入力が存在することを確認してから環境を作り、途中で失敗した場合も
 同じ ID の削除を試みます。
+
+`api.settings.pi-profile-output-limit` は個人用の一時 Session Profile に Pi のコンテキスト長と出力上限を保存し、コンテキスト長を超える値の拒否と、null による上限の解除を確認します。外部モデルには接続せず、作成した Profile は終了時に削除します。

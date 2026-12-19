@@ -8462,6 +8462,11 @@ func buildPiConfig(connection *modelprovider.Connection) sessionsettings.PiConfi
 		"contextWindow": contextWindow,
 		"maxTokens":     16384,
 	}
+	if connection.MaxOutputTokens != nil {
+		model["maxTokens"] = *connection.MaxOutputTokens
+		model["compat"] = map[string]interface{}{"maxTokensField": "max_tokens"}
+		model["samplingParams"] = map[string]interface{}{"max_tokens": *connection.MaxOutputTokens}
+	}
 	providerConfig := map[string]interface{}{
 		"baseUrl": connection.BaseURL,
 		"api":     "openai-completions",

@@ -206,3 +206,58 @@ func TestInvalidProfileRejected(t *testing.T) {
 func TestInvalidScheduleRejected(t *testing.T) {
 	request(t, client(t), "POST", "/schedules", map[string]any{"name": apitest.UniqueName(), "status": "paused", "cron_expr": "not-a-cron"}, nil, 400)
 }
+
+func TestPiProfileOutputLimit(t *testing.T) {
+	c := client(t)
+	connection := map[string]any{
+		"mode": "openai_compatible", "base_url": "https://example.invalid/v1",
+		"model": "e2e-pi", "authentication": "none",
+		"context_window": 1048576, "max_output_tokens": 393216,
+	}
+	config := map[string]any{"pi_connection": connection}
+	var created resource
+	request(t, c, "POST", "/session-profiles", map[string]any{
+		"name": apitest.UniqueName(), "scope": "user", "config": config,
+	}, &created, 201)
+	if created.ID == "" {
+		t.Fatal("create response must contain id")
+	}
+	item := "/session-profiles/" + url.PathEscape(created.ID)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		if err := c.Do(ctx, "DELETE", item, nil, nil, 204, 404); err != nil {
+			t.Errorf("profile cleanup: %v", err)
+		}
+	})
+	assertLimit := func(want *int) {
+		t.Helper()
+		var profile struct {
+			Config struct {
+				PiConnection struct {
+					ContextWindow   int  `json:"context_window"`
+					MaxOutputTokens *int `json:"max_output_tokens"`
+				} `json:"pi_connection"`
+			} `json:"config"`
+		}
+		request(t, c, "GET", item, nil, &profile, 200)
+		got := profile.Config.PiConnection
+		if got.ContextWindow != 1048576 {
+			t.Fatalf("context_window = %d, want 1048576", got.ContextWindow)
+		}
+		if want == nil && got.MaxOutputTokens != nil {
+			t.Fatalf("max_output_tokens = %d after reset", *got.MaxOutputTokens)
+		}
+		if want != nil && (got.MaxOutputTokens == nil || *got.MaxOutputTokens != *want) {
+			t.Fatalf("max_output_tokens did not persist as %d", *want)
+		}
+	}
+	limit := 393216
+	assertLimit(&limit)
+	connection["max_output_tokens"] = 1048577
+	request(t, c, "PUT", item, map[string]any{"config": config}, nil, 400)
+	assertLimit(&limit)
+	connection["max_output_tokens"] = nil
+	request(t, c, "PUT", item, map[string]any{"config": config}, nil, 200)
+	assertLimit(nil)
+}
