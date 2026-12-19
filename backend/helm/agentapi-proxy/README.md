@@ -493,15 +493,7 @@ helm install agentapi-proxy oci://ghcr.io/takutakahashi/charts/agentapi-proxy --
 
 ### Restricting `/internal` by source IP
 
-With the combined ccplant chart and `frontend.ingress.enabled=true`, the
-frontend Ingress routes `/api/v1/internal/*` and `/api/proxy/internal/*` to the
-nginx sidecar with standard ingress settings. Go authenticates the forwarded
-credentials. If you manage the frontend Ingress or HTTPRoute separately,
-point those two path prefixes to the backend release's `-internal-proxy`
-Service on the backend Service port.
-
-For ingress-nginx, enable a dedicated, more-specific Ingress for `/internal`
-and the two frontend aliases to restrict their source CIDRs.
+For ingress-nginx, enable a dedicated, more-specific Ingress for `/internal`.
 Only requests whose source address matches `allowedCIDRs` are forwarded. Keep
 application-level tokens enabled: the allowlist is an additional network
 boundary, not a replacement for authentication.
@@ -542,10 +534,7 @@ internalIngress:
 When `hosts` is omitted, the chart exposes `/internal` on the API host
 (`global.apiHostname`) and the two frontend proxy paths `/api/v1/internal` and
 `/api/proxy/internal` on the frontend host (`global.hostname`). Use `hosts` only
-when these defaults need to be overridden. The internal Ingress targets an nginx
-sidecar in the API Pod. It strips the frontend API prefix from the two aliases
-and streams the request to Go on loopback. Provisioner and manager credentials
-are forwarded to Go for authentication.
+when these defaults need to be overridden.
 
 Rendering fails when `internalIngress.enabled=true` and `allowedCIDRs` is
 empty, preventing an accidentally unrestricted internal Ingress. Ensure the

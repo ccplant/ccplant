@@ -1,4 +1,3 @@
-{{- $internalAPIProxy := or .Values.internalIngress.enabled (dig "global" "manageFrontendIngress" false (.Values | toJson | fromJson)) -}}
 {{- $valuesMap := .Values | toJson | fromJson }}
 {{- $openTelemetry := dig "observability" "openTelemetry" (dict) $valuesMap }}
 {{- $openTelemetrySecret := dig "secretRef" (dict) $openTelemetry }}
@@ -99,14 +98,9 @@ spec:
       {{- include "agentapi-proxy.selectorLabels" . | nindent 6 }}
   template:
     metadata:
-      {{- if or $apiPodAnnotations $internalAPIProxy }}
+      {{- with $apiPodAnnotations }}
       annotations:
-        {{- with $apiPodAnnotations }}
         {{- toYaml . | nindent 8 }}
-        {{- end }}
-        {{- if $internalAPIProxy }}
-        checksum/internal-proxy: {{ .Files.Get "files/internal-proxy.conf" | sha256sum }}
-        {{- end }}
       {{- end }}
       labels:
         {{- include "agentapi-proxy.labels" . | nindent 8 }}
@@ -919,31 +913,7 @@ spec:
           {{- end }}
           resources:
             {{- toYaml $apiResources | nindent 12 }}
-        {{- if $internalAPIProxy }}
-        - name: internal-proxy
-          securityContext:
-            allowPrivilegeEscalation: false
-            capabilities:
-              drop: ["ALL"]
-          image: {{ .Values.internalIngress.proxyImage | quote }}
-          command: ["nginx", "-g", "daemon off;", "-c", "/etc/nginx/internal/nginx.conf"]
-          ports:
-            - name: internal-http
-              containerPort: 8081
-          readinessProbe:
-            tcpSocket:
-              port: internal-http
-          volumeMounts:
-            - name: internal-proxy
-              mountPath: /etc/nginx/internal
-              readOnly: true
-        {{- end }}
       volumes:
-        {{- if $internalAPIProxy }}
-        - name: internal-proxy
-          configMap:
-            name: {{ include "agentapi-proxy.fullname" . }}-internal-proxy
-        {{- end }}
         {{- with .Values.kubernetesSession.mcpServersBaseSecret }}
         - name: legacy-mcp-base
           secret:

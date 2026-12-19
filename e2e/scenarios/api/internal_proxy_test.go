@@ -4,6 +4,7 @@ package api_test
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"os"
 	"strings"
@@ -20,6 +21,29 @@ func TestInternalProxyAliases(t *testing.T) {
 	}
 	frontendHost := os.Getenv("E2E_PARAM_FRONTEND_HOST")
 	client := &http.Client{Timeout: 15 * time.Second}
+	t.Run("frontend configuration", func(t *testing.T) {
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, frontend+"/api/config", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if frontendHost != "" {
+			req.Host = frontendHost
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var config struct {
+			LoginTitle string `json:"loginTitle"`
+		}
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("frontend configuration status = %d, want 200", resp.StatusCode)
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&config); err != nil || config.LoginTitle == "" {
+			t.Fatalf("expected frontend login configuration, got %+v (decode error: %v)", config, err)
+		}
+	})
 	for _, prefix := range []string{"/api/v1", "/api/proxy"} {
 		t.Run(prefix, func(t *testing.T) {
 			id := uuid.NewString()

@@ -1,8 +1,3 @@
-{{- if not (dig "global" "manageFrontendIngress" false (.Values | toJson | fromJson)) -}}
-{{- include "agentapi-ui.ingress" . -}}
-{{- end -}}
-
-{{- define "agentapi-ui.ingress" -}}
 {{- if .Values.ingress.enabled -}}
 {{- $ingressClassName := .Values.ingress.className }}
 {{- if .Values.global }}
@@ -59,17 +54,6 @@ spec:
     - host: {{ $hostname }}
       http:
         paths:
-          {{- with .internalAPIService }}
-          {{- range list "/api/v1/internal" "/api/proxy/internal" }}
-          - path: {{ . }}
-            pathType: Prefix
-            backend:
-              service:
-                name: {{ $.internalAPIService.name }}
-                port:
-                  number: {{ $.internalAPIService.port }}
-          {{- end }}
-          {{- end }}
           - path: /
             {{- if semverCompare ">=1.18-0" .Capabilities.KubeVersion.GitVersion }}
             pathType: Prefix
@@ -84,4 +68,4 @@ spec:
               serviceName: {{ include "agentapi-ui.fullname" . }}
               servicePort: {{ .Values.service.port }}
               {{- end }}
-{{- end }}{{- end -}}
+{{- end }}

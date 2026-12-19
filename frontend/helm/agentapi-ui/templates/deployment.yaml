@@ -13,9 +13,14 @@ spec:
       {{- include "agentapi-ui.selectorLabels" . | nindent 6 }}
   template:
     metadata:
-      {{- with .Values.podAnnotations }}
+      {{- if or .Values.podAnnotations .Values.internalApiProxy.enabled }}
       annotations:
+        {{- with .Values.podAnnotations }}
         {{- toYaml . | nindent 8 }}
+        {{- end }}
+        {{- if .Values.internalApiProxy.enabled }}
+        checksum/frontend-proxy: {{ .Files.Get "files/frontend-proxy.conf" | sha256sum }}
+        {{- end }}
       {{- end }}
       labels:
         {{- include "agentapi-ui.labels" . | nindent 8 }}
@@ -61,17 +66,8 @@ spec:
                   name: {{ .Values.cookieEncryptionSecret.secretName }}
                   key: {{ .Values.cookieEncryptionSecret.secretKey }}
           {{- end }}
-          {{- $proxyUrl := "" }}
-          {{- $values := .Values | toJson | fromJson }}
-		  {{- if .Values.config.proxyUrl }}
-		    {{- $proxyUrl = .Values.config.proxyUrl }}
-		  {{- else }}
-            {{- $proxyUrl = printf "http://%s-backend:8080" .Release.Name }}
-          {{- end }}
-          {{- if $proxyUrl }}
             - name: AGENTAPI_PROXY_URL
-              value: {{ $proxyUrl | quote }}
-          {{- end }}
+              value: {{ include "agentapi-ui.backendURL" . | quote }}
             {{- $hostname := "" }}
             {{- if .Values.global }}
               {{- $hostname = .Values.global.hostname | default .Values.hostname }}
@@ -127,9 +123,67 @@ spec:
           volumeMounts:
             {{- toYaml . | nindent 12 }}
           {{- end }}
-      {{- with .Values.volumes }}
+        {{- if .Values.internalApiProxy.enabled }}
+        - name: frontend-proxy
+          image: {{ .Values.internalApiProxy.image | quote }}
+          securityContext:
+            runAsUser: 101
+            runAsGroup: 101
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              export FRONTEND_PROXY_RESOLVERS="$(awk '/^nameserver / { if ($2 ~ /:/) printf "[%s] ", $2; else printf "%s ", $2 }' /etc/resolv.conf)"
+              backend_address="${FRONTEND_PROXY_BACKEND#*://}"
+              backend_host="${backend_address%%/*}"
+              case "$backend_host" in
+                *.*|*\[*|*\]*) ;;
+                *)
+                  backend_name="${backend_host%%:*}"
+                  if [ "$backend_name" = localhost ]; then
+                    resolved_name=127.0.0.1
+                  else
+                    search_suffix="$(awk '$1 == "search" { for (i = 2; i <= NF; i++) if ($i ~ /\.svc\./) { print $i; exit } }' /etc/resolv.conf)"
+                    resolved_name="$backend_name${search_suffix:+.$search_suffix}"
+                  fi
+                  export FRONTEND_PROXY_BACKEND="${FRONTEND_PROXY_BACKEND%%://*}://$resolved_name${backend_address#"$backend_name"}"
+                  ;;
+              esac
+              envsubst '$FRONTEND_PROXY_RESOLVERS $FRONTEND_PROXY_PORT $FRONTEND_PROXY_BACKEND $FRONTEND_PROXY_BACKEND_HOST $FRONTEND_PROXY_NEXT_PORT' < /etc/nginx/frontend/nginx.conf.template > /tmp/frontend-nginx.conf
+              exec nginx -g 'daemon off;' -c /tmp/frontend-nginx.conf
+          ports:
+            - name: frontend-proxy
+              containerPort: {{ .Values.internalApiProxy.port }}
+          env:
+            - name: FRONTEND_PROXY_PORT
+              value: {{ .Values.internalApiProxy.port | quote }}
+            - name: FRONTEND_PROXY_BACKEND
+              value: {{ include "agentapi-ui.frontendProxyBackend" . | quote }}
+            - name: FRONTEND_PROXY_BACKEND_HOST
+              value: {{ get (urlParse (trim (include "agentapi-ui.backendURL" .))) "host" | quote }}
+            - name: FRONTEND_PROXY_NEXT_PORT
+              value: {{ .Values.service.targetPort | quote }}
+          readinessProbe:
+            tcpSocket:
+              port: frontend-proxy
+          volumeMounts:
+            - name: frontend-proxy
+              mountPath: /etc/nginx/frontend
+              readOnly: true
+        {{- end }}
+      {{- if or .Values.volumes .Values.internalApiProxy.enabled }}
       volumes:
+        {{- if .Values.internalApiProxy.enabled }}
+        - name: frontend-proxy
+          configMap:
+            name: {{ include "agentapi-ui.fullname" . }}-proxy
+        {{- end }}
+        {{- with .Values.volumes }}
         {{- toYaml . | nindent 8 }}
+        {{- end }}
       {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:

@@ -132,3 +132,17 @@ helm install ccplant oci://ghcr.io/ccplant/charts/ccplant \
 - proxyを複数replicaにする場合は、`backend.redis.enabled=true`または
   `backend.externalRedis.addr`を設定する必要があります。
 - SCIA、schedule、SlackBot cleanup、stock inventoryは必要な場合だけ有効化してください。
+
+## Frontend Service routing
+
+The frontend Service sends requests to the nginx sidecar in the frontend Pod.
+nginx forwards `/api/v1/internal/*` and `/api/proxy/internal/*` directly to the Go
+backend at `frontend.config.proxyUrl` (or the release's backend Service), with
+the original authentication headers. Other paths go to Next.js in the same Pod.
+The same Service handles requests from a Kubernetes Ingress, an external
+Gateway, or a client connecting to the Service directly.
+
+When `backend.internalIngress.enabled=true`, the combined chart sends the two
+prefixed paths in the CIDR-restricted Ingress to the same frontend Service.
+The API host's unprefixed `/internal` path goes to the backend Service. The
+CIDR allowlist applies to requests that enter through the dedicated Ingress.

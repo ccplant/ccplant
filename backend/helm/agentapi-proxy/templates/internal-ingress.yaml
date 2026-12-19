@@ -1,3 +1,8 @@
+{{- if not (dig "global" "manageInternalIngress" false (.Values | toJson | fromJson)) -}}
+{{- include "agentapi-proxy.internalIngress" . -}}
+{{- end -}}
+
+{{- define "agentapi-proxy.internalIngress" -}}
 {{- if .Values.internalIngress.enabled -}}
 {{- $cfg := .Values.internalIngress -}}
 {{- if not $cfg.allowedCIDRs -}}
@@ -14,6 +19,9 @@
 {{- if .Values.global -}}
   {{- $defaultHostname = .Values.global.apiHostname | default .Values.config.hostname -}}
   {{- $frontendHostname = .Values.global.hostname | default "" -}}
+{{- end -}}
+{{- if .frontendService -}}
+  {{- $frontendHostname = .frontendService.host -}}
 {{- end -}}
 {{- $hosts := $cfg.hosts -}}
 {{- if not $hosts -}}
@@ -54,13 +62,20 @@ spec:
       http:
         paths:
           {{- range $pathConfig := $paths }}
+          {{- $serviceName := include "agentapi-proxy.fullname" $ }}
+          {{- $servicePort := $.Values.service.port }}
+          {{- if and $.frontendService (regexMatch "^/api/(v1|proxy)/internal(/|$)" $pathConfig.path) }}
+            {{- $serviceName = $.frontendService.name }}
+            {{- $servicePort = $.frontendService.port }}
+          {{- end }}
           - path: {{ $pathConfig.path }}
             pathType: {{ $pathConfig.pathType | default $cfg.pathType }}
             backend:
               service:
-                name: {{ include "agentapi-proxy.fullname" $ }}-internal-proxy
+                name: {{ $serviceName }}
                 port:
-                  number: {{ $.Values.service.port }}
+                  number: {{ $servicePort }}
           {{- end }}
     {{- end }}
 {{- end }}
+{{- end -}}

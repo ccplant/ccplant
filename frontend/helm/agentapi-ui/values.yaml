@@ -68,6 +68,11 @@ service:
   port: 3000
   targetPort: 3000
 
+internalApiProxy:
+  enabled: true
+  image: nginx:1.28-alpine
+  port: 8081
+
 ingress:
   enabled: false
   className: ""

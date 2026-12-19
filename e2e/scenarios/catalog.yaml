@@ -13,7 +13,7 @@ categories:
 scenarios:
   - id: api.integration.internal-proxy-aliases
     category: integration
-    description: フロントの両方の内部 API 経路が Go の認証と heartbeat ハンドラーに到達することを検証する
+    description: フロントの内部 API 経路が Go の heartbeat に到達し、通常経路が Next.js に到達することを検証する
     kind: go-test
     package: ./scenarios/api
     test: TestInternalProxyAliases
