@@ -131,6 +131,10 @@ spec:
       containers:
         {{- if .Values.internalIngress.enabled }}
         - name: internal-proxy
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
           image: {{ .Values.internalIngress.proxyImage | quote }}
           command: ["nginx", "-g", "daemon off;", "-c", "/etc/nginx/internal/nginx.conf"]
           ports:
