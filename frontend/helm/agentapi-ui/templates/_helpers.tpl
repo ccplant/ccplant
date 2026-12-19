@@ -60,3 +60,34 @@ Create the name of the service account to use
 {{- default "default" .Values.serviceAccount.name }}
 {{- end }}
 {{- end }}
+{{- define "agentapi-ui.backendURL" -}}
+{{- .Values.config.proxyUrl | default (printf "http://%s-backend:8080" .Release.Name) -}}
+{{- end -}}
+
+{{- define "agentapi-ui.frontendProxyBackend" -}}
+{{- $url := urlParse (trim (include "agentapi-ui.backendURL" .)) -}}
+{{- $scheme := get $url "scheme" -}}
+{{- $host := get $url "host" -}}
+{{- if or (not (has $scheme (list "http" "https"))) (not $host) (get $url "userinfo") -}}
+  {{- fail "config.proxyUrl must be an HTTP(S) backend URL without user information" -}}
+{{- end -}}
+{{- $path := regexReplaceAll "/api/proxy/?$" (get $url "path") "" | trimAll "/" -}}
+{{- $endpoint := printf "%s://%s%s" $scheme $host (ternary (printf "/%s" $path) "" (ne $path "")) -}}
+{{- if regexMatch "[\"\\\\$[:cntrl:]]" $endpoint -}}
+  {{- fail "config.proxyUrl contains characters unsupported by the frontend proxy" -}}
+{{- end -}}
+{{- $endpoint -}}
+{{- end -}}
+
+{{- define "agentapi-ui.realIP" -}}
+{{- with .cidrs -}}
+{{- range . }}
+  {{- if not (regexMatch "^[0-9A-Fa-f:.]+/[0-9]{1,3}$" .) }}
+    {{- fail (printf "%s must contain IPv4 or IPv6 CIDRs" $.field) }}
+  {{- end }}
+set_real_ip_from {{ . }};
+{{- end }}
+real_ip_header X-Forwarded-For;
+real_ip_recursive on;
+{{- end -}}
+{{- end -}}

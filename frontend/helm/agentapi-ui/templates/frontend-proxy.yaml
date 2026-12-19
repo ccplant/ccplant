@@ -1,0 +1,15 @@
+{{- if and .Values.ipAccess.allowedCIDRs (not .Values.internalApiProxy.enabled) }}
+  {{- fail "ipAccess.allowedCIDRs requires the frontend nginx sidecar (internalApiProxy.enabled=true)" }}
+{{- end }}
+{{- if .Values.internalApiProxy.enabled }}
+{{- if eq (int .Values.internalApiProxy.nextPort) (int .Values.service.targetPort) }}
+  {{- fail "internalApiProxy.nextPort must differ from service.targetPort" }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "agentapi-ui.fullname" . }}-proxy
+data:
+  nginx.conf.template: |
+    {{- tpl (.Files.Get "files/frontend-proxy.conf") . | nindent 4 }}
+{{- end }}

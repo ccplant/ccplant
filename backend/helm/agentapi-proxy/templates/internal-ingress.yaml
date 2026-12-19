@@ -1,3 +1,8 @@
+{{- if not (dig "global" "manageInternalIngress" false (.Values | toJson | fromJson)) -}}
+{{- include "agentapi-proxy.internalIngress" . -}}
+{{- end -}}
+
+{{- define "agentapi-proxy.internalIngress" -}}
 {{- if .Values.internalIngress.enabled -}}
 {{- $cfg := .Values.internalIngress -}}
 {{- if not $cfg.allowedCIDRs -}}
@@ -15,10 +20,15 @@
   {{- $defaultHostname = .Values.global.apiHostname | default .Values.config.hostname -}}
   {{- $frontendHostname = .Values.global.hostname | default "" -}}
 {{- end -}}
+{{- if .frontendService -}}
+  {{- $frontendHostname = .frontendService.host -}}
+{{- end -}}
 {{- $hosts := $cfg.hosts -}}
 {{- if not $hosts -}}
   {{- $hosts = list (dict "host" $defaultHostname "paths" (list (dict "path" $cfg.path "pathType" $cfg.pathType))) -}}
-  {{- if and $frontendHostname (ne $frontendHostname $defaultHostname) -}}
+  {{- if and $frontendHostname (eq $frontendHostname $defaultHostname) -}}
+    {{- $hosts = list (dict "host" $defaultHostname "paths" (list (dict "path" $cfg.path "pathType" $cfg.pathType) (dict "path" "/api/v1/internal" "pathType" "Prefix") (dict "path" "/api/proxy/internal" "pathType" "Prefix"))) -}}
+  {{- else if $frontendHostname -}}
     {{- $hosts = append $hosts (dict "host" $frontendHostname "paths" (list (dict "path" "/api/v1/internal" "pathType" "Prefix") (dict "path" "/api/proxy/internal" "pathType" "Prefix"))) -}}
   {{- end -}}
 {{- end -}}
@@ -52,13 +62,20 @@ spec:
       http:
         paths:
           {{- range $pathConfig := $paths }}
+          {{- $serviceName := include "agentapi-proxy.fullname" $ }}
+          {{- $servicePort := $.Values.service.port }}
+          {{- if and $.frontendService (regexMatch "^/api/(v1|proxy)/internal(/|$)" $pathConfig.path) }}
+            {{- $serviceName = $.frontendService.name }}
+            {{- $servicePort = $.frontendService.port }}
+          {{- end }}
           - path: {{ $pathConfig.path }}
             pathType: {{ $pathConfig.pathType | default $cfg.pathType }}
             backend:
               service:
-                name: {{ include "agentapi-proxy.fullname" $ }}
+                name: {{ $serviceName }}
                 port:
-                  number: {{ $.Values.service.port }}
+                  number: {{ $servicePort }}
           {{- end }}
     {{- end }}
 {{- end }}
+{{- end -}}
