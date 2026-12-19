@@ -1,6 +1,16 @@
 name: PR preview lifecycle
 
 on:
+  workflow_dispatch:
+    inputs:
+      preview_id:
+        description: Manual preview ID (lowercase slug, up to 14 characters)
+        required: true
+        type: string
+      source_sha:
+        description: Full commit SHA in the main branch history
+        required: true
+        type: string
   workflow_run:
     workflows: [CI, PR preview lifecycle signal]
     types: [completed]
@@ -14,6 +24,7 @@ permissions:
 concurrency:
   group: >-
     preview-source-${{
+      (github.event_name == 'workflow_dispatch' && format('manual-{0}', inputs.preview_id)) ||
       github.event.workflow_run.head_sha ||
       github.run_id
     }}
@@ -23,9 +34,11 @@ jobs:
   prepare:
     runs-on: ubuntu-latest
     outputs:
-      action: ${{ steps.preview.outputs.action }}
+      action: ${{ steps.manual.outputs.action || steps.preview.outputs.action }}
+      preview_id: ${{ steps.manual.outputs.preview_id }}
+      release_key: ${{ steps.manual.outputs.release_key || format('pr-{0}', steps.preview.outputs.pr_number) }}
       pr_number: ${{ steps.preview.outputs.pr_number }}
-      source_sha: ${{ steps.preview.outputs.source_sha }}
+      source_sha: ${{ steps.manual.outputs.source_sha || steps.preview.outputs.source_sha }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -33,6 +46,7 @@ jobs:
           persist-credentials: false
 
       - id: preview
+        if: github.event_name == 'workflow_run'
         name: Resolve trusted lifecycle request
         env:
           GH_TOKEN: ${{ github.token }}
@@ -43,6 +57,27 @@ jobs:
           WORKFLOW_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
         run: .github/scripts/resolve-preview-lifecycle.sh
 
+      - id: manual
+        if: github.event_name == 'workflow_dispatch'
+        name: Resolve manual preview request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIEW_ID: ${{ inputs.preview_id }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/main
+          [[ "$PREVIEW_ID" =~ ^[a-z]([a-z0-9-]{0,12}[a-z0-9])?$ ]]
+          [[ "$SOURCE_SHA" =~ ^[a-f0-9]{40}$ ]]
+          comparison=$(gh api "repos/$GITHUB_REPOSITORY/compare/$SOURCE_SHA...main" --jq '.status')
+          [[ "$comparison" == ahead || "$comparison" == identical ]]
+          {
+            echo "action=deploy"
+            echo "preview_id=$PREVIEW_ID"
+            echo "release_key=manual-$PREVIEW_ID"
+            echo "source_sha=$SOURCE_SHA"
+          } >> "$GITHUB_OUTPUT"
+
   build-preview-image:
     needs: prepare
     if: needs.prepare.outputs.action == 'deploy'
@@ -51,7 +86,7 @@ jobs:
       api_image: ${{ steps.reference.outputs.api_image }}
       ccplant_image: ${{ steps.reference.outputs.ccplant_image }}
     env:
-      PR_NUMBER: ${{ needs.prepare.outputs.pr_number }}
+      RELEASE_KEY: ${{ needs.prepare.outputs.release_key }}
       SOURCE_SHA: ${{ needs.prepare.outputs.source_sha }}
     steps:
       - uses: actions/checkout@v4
@@ -73,9 +108,9 @@ jobs:
         with:
           context: ./backend
           target: api
-          build-args: RELEASE_VERSION=preview.pr-${{ env.PR_NUMBER }}.${{ env.SOURCE_SHA }}
+          build-args: RELEASE_VERSION=preview.${{ env.RELEASE_KEY }}.${{ env.SOURCE_SHA }}
           push: true
-          tags: ghcr.io/ccplant/ccplant-api:preview.pr-${{ env.PR_NUMBER }}.${{ env.SOURCE_SHA }}
+          tags: ghcr.io/ccplant/ccplant-api:preview.${{ env.RELEASE_KEY }}.${{ env.SOURCE_SHA }}
           cache-from: type=gha,scope=preview-api
           cache-to: type=gha,mode=max,scope=preview-api,ignore-error=true
 
@@ -85,9 +120,9 @@ jobs:
         with:
           context: ./backend
           target: ccplant
-          build-args: RELEASE_VERSION=preview.pr-${{ env.PR_NUMBER }}.${{ env.SOURCE_SHA }}
+          build-args: RELEASE_VERSION=preview.${{ env.RELEASE_KEY }}.${{ env.SOURCE_SHA }}
           push: true
-          tags: ghcr.io/ccplant/ccplant:preview.pr-${{ env.PR_NUMBER }}.${{ env.SOURCE_SHA }}
+          tags: ghcr.io/ccplant/ccplant:preview.${{ env.RELEASE_KEY }}.${{ env.SOURCE_SHA }}
           cache-from: type=gha,scope=preview-ccplant
           cache-to: type=gha,mode=max,scope=preview-ccplant,ignore-error=true
 
@@ -110,15 +145,21 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.CCPLANT_DEPLOY_TOKEN }}
           PR_NUMBER: ${{ needs.prepare.outputs.pr_number }}
+          PREVIEW_ID: ${{ needs.prepare.outputs.preview_id }}
           SOURCE_SHA: ${{ needs.prepare.outputs.source_sha }}
           API_IMAGE: ${{ needs.build-preview-image.outputs.api_image }}
           CCPLANT_IMAGE: ${{ needs.build-preview-image.outputs.ccplant_image }}
         run: |
           set -euo pipefail
+          if [[ -n "$PREVIEW_ID" ]]; then
+            target=(-f preview_id="$PREVIEW_ID")
+          else
+            target=(-f pr_number="$PR_NUMBER")
+          fi
           gh workflow run preview-deploy.yml \
             --repo ccplant/ccplant-deploy \
             --ref main \
-            -f pr_number="$PR_NUMBER" \
+            "${target[@]}" \
             -f source_sha="$SOURCE_SHA" \
             -f api_image="$API_IMAGE" \
             -f ccplant_image="$CCPLANT_IMAGE"
