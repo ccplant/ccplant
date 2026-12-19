@@ -304,3 +304,11 @@ go test -tags=e2e -v ./scenarios/api -run '^TestSessionPersistenceSuspendResume$
 `api.integration.postgres-encrypted-session` は Fly preview API が `postgres-encrypted` を primary、`libsql-encrypted` を rollback secondary として稼働する環境を対象にします。API経由で作成した一時Settings Secretの raw PostgreSQL行が指定key IDの暗号化envelopeで平文を含まないことを確認し、そのSecretを選択したprofileからPR専用poolへ実Sessionを起動して、env、相対pathのfile、`ccplant client get-secret` の3経路で同じ値を利用できることを検証します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_PARAM_POSTGRES_NAMESPACE`、`E2E_PARAM_POSTGRES_KEY_ID` と、Fly private networkへproxyされた接続URLをsecret環境変数 `E2E_POSTGRES_DATABASE_URL` で指定します。Session、profile、Secretは成功・失敗時とも削除します。
 
 `api.session.provisioning-lifecycle-coordination` は XSM-04 専用シナリオです。同じ PR preview と同じ digest の Kubernetes Session Manager / provisioner image に対し、session の suspend/resume/delete、provision request の競合 claim・owner/generation・replacement・stale completion、provisioner の restart ID・AgentAPI probe・process exit/retryを一つの catalog run で検証します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、private manager API/token、namespace、provisioner master token、digest 付き `E2E_PROVISIONER_IMAGE` が必要です。外部agent認証と会話応答を検証対象から分離するため既定agentは`pi`で、各 subtest は固有 fixture を作り、成功・失敗時とも独立して cleanup します。
+
+## 手動プレビューのライフサイクル
+
+`bash e2e/scenarios/preview/manual-lifecycle.sh <full-commit-sha>` は PR を
+作らずに一意の ID で環境を配備し、API のバージョンと削除ワークフローの完了を
+確認します。配備と削除を dispatch できる GitHub CLI 認証が必要です。両リポジトリの
+`main` に手動入力が存在することを確認してから環境を作り、途中で失敗した場合も
+同じ ID の削除を試みます。
