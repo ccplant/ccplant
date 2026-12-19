@@ -12,6 +12,7 @@ export interface ACPSessionEvent {
   description?: unknown;
   message?: unknown;
   action?: unknown;
+  fileChanges?: unknown;
   _meta?: { jetbrains?: { air?: { version?: unknown; sessionFailure?: unknown } } };
 }
 
@@ -47,6 +48,19 @@ export function hasSessionFailureError(data: unknown): boolean {
 export function sessionEventMessage(update: ACPSessionEvent, id: number, time: string): SessionMessage | undefined {
   const base = { id, time, role: 'agent' as const, content: '' };
   if (update.sessionUpdate === 'session_info_update') {
+    const report = update.fileChanges;
+    if (report && typeof report === 'object') {
+      const { requestId, paths, declaredComplete, truncated, status } = report as Record<string, unknown>;
+      if (typeof requestId === 'string' && Array.isArray(paths) &&
+          (status === 'reported' || status === 'unavailable')) {
+        return { ...base, fileChanges: {
+          id: requestId,
+          paths: paths.filter((path): path is string => typeof path === 'string'),
+          partial: declaredComplete !== true || truncated === true,
+          unavailable: status === 'unavailable',
+        } };
+      }
+    }
     const air = update._meta?.jetbrains?.air;
     if (air?.version !== 1 || !air.sessionFailure || typeof air.sessionFailure !== 'object') return;
     const record = air.sessionFailure as Record<string, unknown>;

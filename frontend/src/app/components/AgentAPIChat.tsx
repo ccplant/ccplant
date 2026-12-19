@@ -125,6 +125,7 @@ interface ACPModelOption {
   value: string;
   label: string;
   description?: string;
+  reasoningEfforts?: string[];
   group?: string;
 }
 
@@ -205,13 +206,14 @@ function getACPEffortConfigOption(info: ACPSessionInfo | null): ACPConfigOption 
   }) ?? null;
 }
 
-function flattenACPModelOptions(options: unknown): ACPModelOption[] {
+function flattenACPModelOptions(options: unknown, knownModels?: ACPSessionInfo['knownModels']): ACPModelOption[] {
   if (!Array.isArray(options)) return [];
 
   const flattened: ACPModelOption[] = [];
+  const knownName = (id: string) => knownModels?.find(model => model.id === id)?.name;
   for (const item of options) {
     if (typeof item === 'string') {
-      flattened.push({ value: item, label: item });
+      flattened.push({ value: item, label: knownName(item) || item });
       continue;
     }
 
@@ -220,7 +222,7 @@ function flattenACPModelOptions(options: unknown): ACPModelOption[] {
 
     if (Array.isArray(record.options)) {
       const groupName = formatACPModelValue(record.name) || formatACPModelValue(record.group) || undefined;
-      flattened.push(...flattenACPModelOptions(record.options).map(option => ({
+      flattened.push(...flattenACPModelOptions(record.options, knownModels).map(option => ({
         ...option,
         group: option.group ?? groupName,
       })));
@@ -231,12 +233,22 @@ function flattenACPModelOptions(options: unknown): ACPModelOption[] {
     if (!value) continue;
     flattened.push({
       value,
-      label: formatACPModelValue(record.name) || value,
+      label: formatACPModelValue(record.name) || knownName(value) || value,
       description: formatACPModelValue(record.description) || undefined,
+      reasoningEfforts: modelReasoningEfforts(record._meta),
     });
   }
 
   return flattened;
+}
+
+function modelReasoningEfforts(meta: unknown): string[] | undefined {
+  const payload = meta as { jetbrains?: { air?: { version?: unknown; reasoningEfforts?: { values?: unknown } } } } | undefined;
+  const air = payload?.jetbrains?.air;
+  const values = air?.reasoningEfforts?.values;
+  if (air?.version === 1 && Array.isArray(values)) {
+    return values.filter((value): value is string => typeof value === 'string');
+  }
 }
 
 function getACPRecommendedValue(option: ACPConfigOption | null) {
@@ -259,7 +271,7 @@ export function getACPModelDisplay(info: ACPSessionInfo | null): string | null {
     formatACPModelValue(info.selectedModel) ||
     formatACPModelValue(info.modelInfo);
 
-  if (direct) return direct;
+  if (direct) return info.knownModels?.find(model => model.id === direct)?.name || direct;
 
   const meta = info._meta;
   const metaModel =
@@ -276,7 +288,7 @@ export function getACPModelDisplay(info: ACPSessionInfo | null): string | null {
 
   if (!modelOption) return null;
   const currentValue = getACPConfigOptionCurrentValue(modelOption);
-  const selected = flattenACPModelOptions(modelOption.options).find(option => option.value === currentValue);
+  const selected = flattenACPModelOptions(modelOption.options, info.knownModels).find(option => option.value === currentValue);
   return selected ? `${selected.label} (${selected.value})` : currentValue;
 }
 
@@ -898,7 +910,11 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
   // Fall back to the conventional config id so sessions whose agent does not
   // advertise a model option can still switch to an advertised/configured model.
   const acpModelConfigIdForUpdate = acpModelConfigId ?? (acpInfo ? ACP_MODEL_CONFIG_ID_FALLBACK : null);
-  const acpAgentModelOptions = useMemo(() => flattenACPModelOptions(acpModelConfigOption?.options), [acpModelConfigOption]);
+  const acpKnownModels = acpInfo?.knownModels;
+  const acpAgentModelOptions = useMemo(
+    () => flattenACPModelOptions(acpModelConfigOption?.options, acpKnownModels),
+    [acpModelConfigOption, acpKnownModels],
+  );
   // Only these values are guaranteed to be accepted by the agent. ACP agents
   // validate the model against their own option list, so values that come from
   // the session profile alone may be rejected with -32602.
@@ -929,7 +945,7 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
   );
   const acpModelDisplay = useMemo(() => getACPModelDisplay(acpInfo), [acpInfo]);
   const [selectedACPModel, setSelectedACPModel] = useState('');
-  const acpSelectedModelIsKnown = acpModelOptions.some(option => option.value === selectedACPModel);
+  const acpSelectedModel = acpModelOptions.find(option => option.value === selectedACPModel);
   const acpModelSelectGroups = useMemo(() => {
     const groups: { name: string; options: ACPModelOption[] }[] = [];
     for (const option of acpModelOptions) {
@@ -2583,7 +2599,7 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
                           className="min-w-0 flex-1 rounded-md border border-gray-300 bg-white px-2 py-1.5 text-xs text-gray-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:cursor-not-allowed disabled:bg-gray-100 dark:border-gray-600 dark:bg-gray-900 dark:text-gray-100 dark:disabled:bg-gray-700"
                         >
                           {!selectedACPModel && <option value="">モデルを選択</option>}
-                          {selectedACPModel && !acpSelectedModelIsKnown && (
+                          {selectedACPModel && !acpSelectedModel && (
                             <option value={selectedACPModel}>{selectedACPModel}</option>
                           )}
                           {acpModelSelectGroups.map((group, groupIndex) =>
@@ -2628,9 +2644,14 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
                           プロファイルのモデル候補 {acpProfileModelOptions.length} 件はエージェントが提示していないため、切り替えできない場合があります。
                         </p>
                       )}
-                      {acpModelOptions.find(option => option.value === selectedACPModel)?.description && (
+                      {acpSelectedModel?.description && (
                         <p className="mt-1 text-[11px] text-gray-500 dark:text-gray-400">
                           {acpModelOptions.find(option => option.value === selectedACPModel)?.description}
+                        </p>
+                      )}
+                      {acpSelectedModel?.reasoningEfforts && acpSelectedModel.reasoningEfforts.length > 0 && (
+                        <p className="mt-1 text-[11px] text-gray-500 dark:text-gray-400">
+                          推論レベル: {acpSelectedModel.reasoningEfforts.join(', ')}
                         </p>
                       )}
                       {acpModelMessage && (

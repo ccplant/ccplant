@@ -272,6 +272,7 @@ export interface ACPSessionInfo {
   currentModel?: unknown;
   selectedModel?: unknown;
   modelInfo?: unknown;
+  knownModels?: { id: string; name: string }[];
   configOptions?: ACPConfigOption[];
   negotiatedCapabilities?: ACPNegotiatedCapabilities;
   _meta?: Record<string, unknown>;

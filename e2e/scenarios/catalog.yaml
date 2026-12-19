@@ -1269,6 +1269,20 @@ scenarios:
     tag: "@acp-air-diff"
     timeout: 2m
     capabilities: [chromium]
+  - id: frontend.session.acp-air-file-changes
+    category: session
+    description: AIR ファイル変更レポートのパスと取得不能の表示を履歴再読み込みで検証する
+    kind: playwright
+    tag: "@acp-air-file-changes"
+    timeout: 2m
+    capabilities: [chromium]
+  - id: frontend.session.acp-air-model-catalog
+    category: session
+    description: AIR 既知モデルの表示名、利用可能な選択肢、未知モデル、再読み込み時の更新を検証する
+    kind: playwright
+    tag: "@acp-air-model-catalog"
+    timeout: 2m
+    capabilities: [chromium]
   - id: frontend.session.progress-state-machine
     category: session
     description: 作成progress、SSE再接続、古いstatus event拒否をブラウザUIで直接検証する

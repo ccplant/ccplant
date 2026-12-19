@@ -527,6 +527,23 @@ function MessageItem({
   const [isExpanded, setIsExpanded] = useState(false);
   const [isThoughtExpanded, setIsThoughtExpanded] = useState(false);
 
+  if (message.fileChanges) {
+    const { paths, partial, unavailable } = message.fileChanges;
+    return (
+      <details className="my-2 rounded border border-gray-200 px-3 py-2 text-sm dark:border-gray-700">
+        <summary className="cursor-pointer">ファイル変更レポート ({paths.length})</summary>
+        {unavailable ? <p>変更レポートを取得できませんでした</p> : (
+          <>
+            {partial && <p>一部の変更が含まれていない場合があります</p>}
+            <ul className="list-inside list-disc font-mono">
+              {paths.map(path => <li key={path} className="break-all">{path}</li>)}
+            </ul>
+          </>
+        )}
+      </details>
+    );
+  }
+
   if (message.sessionFailure) {
     const { severity, title, code, retryable } = message.sessionFailure;
     const tone = severity === 'error' ? 'danger' : 'warning';
@@ -690,7 +707,12 @@ function MessageItem({
               )}
               {message.diffs?.map((diff, fileIndex) => (
                 <section key={fileIndex} aria-label={diff.path} className="my-2 rounded border border-gray-200 dark:border-gray-700">
-                  <div className="break-all px-2 py-1 font-mono">{diff.path}</div>
+                  <div className="break-all px-2 py-1 font-mono">
+                    {diff.renamedFrom && <>{diff.renamedFrom} → </>}{diff.path}
+                    {diff.change && <span className="ml-2 font-sans">
+                      {{ added: '追加', deleted: '削除', renamed: '名前変更', modified: '変更' }[diff.change]}
+                    </span>}
+                  </div>
                   {diff.binary && <p className="px-2 py-1">バイナリファイル</p>}
                   {diff.raw && <pre className="max-h-80 overflow-auto px-2 py-1">{diff.raw}</pre>}
                   {diff.truncated && <p className="px-2 py-1">差分の一部を表示しています</p>}
@@ -906,6 +928,7 @@ function areEqual(prevProps: MessageItemProps, nextProps: MessageItemProps): boo
     prevProps.message.thought === nextProps.message.thought &&
     JSON.stringify(prevProps.message.images) === JSON.stringify(nextProps.message.images) &&
     JSON.stringify(prevProps.message.compaction) === JSON.stringify(nextProps.message.compaction) &&
+    JSON.stringify(prevProps.message.fileChanges) === JSON.stringify(nextProps.message.fileChanges) &&
     JSON.stringify(prevProps.message.sessionFailure) === JSON.stringify(nextProps.message.sessionFailure) &&
     prevProps.message.diffs === nextProps.message.diffs &&
     JSON.stringify(prevProps.message.notice) === JSON.stringify(nextProps.message.notice) &&

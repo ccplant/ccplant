@@ -34,12 +34,13 @@ type Client struct {
 	verbose            bool
 	clientCapabilities ClientCapabilities
 
-	sessionId     string
-	workspaceRoot string
-	agentCaps     AgentCapabilities
-	negotiated    NegotiatedCapabilities
-	mu            sync.RWMutex
-	sessionInfo   SessionRuntimeInfo
+	sessionId          string
+	workspaceRoot      string
+	agentCaps          AgentCapabilities
+	negotiated         NegotiatedCapabilities
+	mu                 sync.RWMutex
+	sessionInfo        SessionRuntimeInfo
+	fileChangeRequests map[string]struct{}
 
 	loadingSession atomic.Bool
 
@@ -235,6 +236,7 @@ func (c *Client) handleSessionUpdate(raw json.RawMessage) {
 		return
 	}
 	n.Update.SourceSessionId = n.SessionId
+	c.consumeFileChangeReport(&n.Update)
 	n.Update.Replayed = c.loadingSession.Load()
 	if n.Update.Kind == SessionUpdateKindConfigOptionUpdate {
 		c.updateSessionConfigOptions(n.Update.ConfigOptions)
@@ -361,6 +363,7 @@ func (c *Client) NewSession(ctx context.Context, cwd string, mcpServers []McpSer
 		return fmt.Errorf("acp session/new: parse result: %w", err)
 	}
 	c.setSessionRuntimeInfo(result.SessionId, cwd, result.Modes, result.ConfigOptions)
+	c.refreshKnownModels(ctx, result.SessionId)
 	if c.verbose {
 		log.Printf("[acp] session created: id=%s modes=%v configOptions=%d", result.SessionId, result.Modes, len(result.ConfigOptions))
 	}
@@ -379,6 +382,7 @@ func (c *Client) SessionRuntimeInfo() SessionRuntimeInfo {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	info := c.sessionInfo
+	info.KnownModels = append([]KnownModel(nil), info.KnownModels...)
 	if c.sessionInfo.NegotiatedCapabilities != nil {
 		cloned := cloneNegotiatedCapabilities(*c.sessionInfo.NegotiatedCapabilities)
 		info.NegotiatedCapabilities = &cloned
@@ -411,6 +415,7 @@ func (c *Client) LoadSession(ctx context.Context, sessionId, cwd string, mcpServ
 	// session/load responses do not echo sessionId; the loaded ID is the one
 	// supplied by the client in the request.
 	c.setSessionRuntimeInfo(sessionId, cwd, result.Modes, result.ConfigOptions)
+	c.refreshKnownModels(ctx, sessionId)
 	if c.verbose {
 		log.Printf("[acp] session loaded: id=%s configOptions=%d", sessionId, len(result.ConfigOptions))
 	}
@@ -421,6 +426,7 @@ func (c *Client) setSessionRuntimeInfo(sessionId, workspaceRoot string, modes *S
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.sessionId = sessionId
+	c.fileChangeRequests = nil
 	c.workspaceRoot = filepath.Clean(workspaceRoot)
 	c.sessionInfo = SessionRuntimeInfo{
 		SessionId:              sessionId,
@@ -515,6 +521,7 @@ func (c *Client) PromptWithResult(ctx context.Context, prompt []ContentBlock) (P
 		SessionId: sessionId,
 		Prompt:    prompt,
 	}
+	defer c.requestFileChanges(&params)()
 	raw, err := c.rpc.Call(ctx, "session/prompt", params)
 	if err != nil {
 		return PromptResult{StopReason: StopReasonCancelled}, fmt.Errorf("acp session/prompt: %w", err)

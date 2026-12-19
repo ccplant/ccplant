@@ -166,6 +166,8 @@ test('AIR file patches render hunks and bounded fallbacks across replay @acp-air
       diff('fallback.txt', 'malformed patch', 'old snapshot', 'new snapshot'),
       diff('large.txt', 'x'.repeat(70_000) + 'oversized tail'),
       diff('image.png', 'GIT binary patch'),
+      diff('new.ts', 'diff --git a/old.ts b/new.ts\nsimilarity index 100%\nrename from old.ts\nrename to new.ts\n'),
+      diff('removed.ts', 'diff --git a/removed.ts b/removed.ts\ndeleted file mode 100644\n'),
     ] },
     { sessionUpdate: 'tool_call_update', toolCallId: 'edit', status: 'completed' },
   ])
@@ -187,6 +189,9 @@ test('AIR file patches render hunks and bounded fallbacks across replay @acp-air
     await expect(large).toContainText('差分の一部を表示しています')
     await expect(large).not.toContainText('oversized tail')
     await expect(page.getByRole('region', { name: 'image.png' })).toContainText('バイナリファイル')
+    await expect(page.getByRole('region', { name: 'new.ts' })).toContainText('old.ts → new.ts')
+    await expect(page.getByRole('region', { name: 'new.ts' })).toContainText('名前変更')
+    await expect(page.getByRole('region', { name: 'removed.ts' })).toContainText('削除')
     await tool.click()
     await expect(file).toBeHidden()
   }
