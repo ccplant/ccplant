@@ -1283,7 +1283,7 @@ scenarios:
     capabilities: [chromium]
   - id: frontend.session.acp-air-file-changes
     category: session
-    description: AIR ファイル変更レポートのパスと取得不能の表示を履歴再読み込みで検証する
+    description: AIR ファイル変更レポートが履歴表示と再読み込みで非表示であることを検証する
     kind: playwright
     tag: "@acp-air-file-changes"
     timeout: 2m

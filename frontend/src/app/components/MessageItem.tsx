@@ -528,20 +528,7 @@ function MessageItem({
   const [isThoughtExpanded, setIsThoughtExpanded] = useState(false);
 
   if (message.fileChanges) {
-    const { paths, partial, unavailable } = message.fileChanges;
-    return (
-      <details className="my-2 rounded border border-gray-200 px-3 py-2 text-sm dark:border-gray-700">
-        <summary className="cursor-pointer">ファイル変更レポート ({paths.length})</summary>
-        {unavailable ? <p>変更レポートを取得できませんでした</p> : (
-          <>
-            {partial && <p>一部の変更が含まれていない場合があります</p>}
-            <ul className="list-inside list-disc font-mono">
-              {paths.map(path => <li key={path} className="break-all">{path}</li>)}
-            </ul>
-          </>
-        )}
-      </details>
-    );
+    return null;
   }
 
   if (message.sessionFailure) {
