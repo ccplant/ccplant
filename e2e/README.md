@@ -37,7 +37,7 @@ Addon は `api.integration.addon-security-boundary` でcatalog認証とresource 
 
 `api.integration.slackbot-team-settings-authorization` は個人 SlackBot の作成・更新時に未所属チームが拒否されることを検証し、一時 Bot を削除します。`api.integration.pool-supplier-authorized-lifecycle` は管理者認証で一時 Pool と登録待ち Manager を作成し、Supplier の作成・更新・削除を確認します。Manager の登録や Session の起動は行わず、作成したリソースを削除します。
 
-`api.integration.internal-proxy-aliases` は、Kubernetes preview で、フロントの `/api/v1/internal` と `/api/proxy/internal` がフロント Pod の nginx から Go の heartbeat ハンドラーに到達し、認証なしのリクエストを拒否することを確認します。通常の `/api/config` は Next.js から応答を受けます。`E2E_TARGET_FRONTEND_URL` を指定します。Ingress をポートフォワードする場合は `E2E_PARAM_FRONTEND_HOST` に Ingress のホスト名を指定します。専用の internalIngress を有効にした場合はテストの実行元を許可 CIDR に含めます。リソースは作成しません。
+`api.integration.internal-proxy-aliases` は、Kubernetes preview で、フロントの `/api/v1/internal` と `/api/proxy/internal` がフロント Pod の nginx から Go の heartbeat ハンドラーに到達し、認証なしのリクエストを拒否することを確認します。通常の `/api/config` は Next.js から応答を受けます。`E2E_TARGET_FRONTEND_URL` を指定します。Ingress をポートフォワードする場合は `E2E_PARAM_FRONTEND_HOST` に Ingress のホスト名を指定します。専用の internalIngress を有効にした場合はテストの実行元を許可 CIDR に含めます。フロント nginx の CIDR 拒否を確認する場合は `E2E_PARAM_EXPECT_IP_DENIED=true` を指定します。`E2E_PARAM_FORWARDED_FOR` でテスト用の転送ヘッダーを指定できます。リソースは作成しません。
 
 ## ローカル起動
 

@@ -8,5 +8,5 @@ metadata:
   name: {{ include "agentapi-ui.fullname" . }}-proxy
 data:
   nginx.conf.template: |
-    {{- .Files.Get "files/frontend-proxy.conf" | nindent 4 }}
+    {{- tpl (.Files.Get "files/frontend-proxy.conf") . | nindent 4 }}
 {{- end }}

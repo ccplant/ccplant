@@ -19,7 +19,7 @@ spec:
         {{- toYaml . | nindent 8 }}
         {{- end }}
         {{- if .Values.internalApiProxy.enabled }}
-        checksum/frontend-proxy: {{ .Files.Get "files/frontend-proxy.conf" | sha256sum }}
+        checksum/frontend-proxy: {{ tpl (.Files.Get "files/frontend-proxy.conf") . | sha256sum }}
         {{- end }}
       {{- end }}
       labels:

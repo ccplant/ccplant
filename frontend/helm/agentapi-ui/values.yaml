@@ -73,6 +73,10 @@ internalApiProxy:
   image: nginx:1.28-alpine
   # Next.js listens here while nginx uses service.targetPort.
   nextPort: 8081
+  # Restrict the two internal API prefixes. Empty keeps header authentication only.
+  allowedCIDRs: []
+  # Ingress or proxy addresses allowed to supply X-Forwarded-For for this check.
+  trustedProxyCIDRs: []
 
 ingress:
   enabled: false

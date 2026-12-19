@@ -148,3 +148,13 @@ When `backend.internalIngress.enabled=true`, the combined chart sends the two
 prefixed paths in the CIDR-restricted Ingress to the same frontend Service.
 The API host's unprefixed `/internal` path goes to the backend Service. The
 CIDR allowlist applies to requests that enter through the dedicated Ingress.
+
+Set `frontend.internalApiProxy.allowedCIDRs` to enforce an allowlist in the
+frontend Pod for both prefixed internal API paths, including traffic reaching
+the Service directly. Leave the list empty to use Go's header authentication
+alone. Direct requests are checked against the source IP seen by nginx. For
+Ingress or other proxies, set `frontend.internalApiProxy.trustedProxyCIDRs`
+to the addresses of proxies that sanitize or append to `X-Forwarded-For`.
+Keep those proxy ranges separate from the allowed client ranges. If a Service
+or load balancer translates the source address without forwarding the original
+client IP, nginx can only check the address it sees.

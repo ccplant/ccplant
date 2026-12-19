@@ -20,6 +20,8 @@ scenarios:
     timeout: 2m
     parameters:
       frontend_host: ""
+      expect_ip_denied: "false"
+      forwarded_for: ""
   - id: api.integration.heartbeat-observability
     category: integration
     description: Manager と runner の heartbeat が認証で拒否された際に相関 UUID が応答に残ることを検証する

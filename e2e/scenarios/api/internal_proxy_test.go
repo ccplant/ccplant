@@ -20,6 +20,8 @@ func TestInternalProxyAliases(t *testing.T) {
 		t.Fatal("E2E_TARGET_FRONTEND_URL must select the preview frontend")
 	}
 	frontendHost := os.Getenv("E2E_PARAM_FRONTEND_HOST")
+	ipDenied := os.Getenv("E2E_PARAM_EXPECT_IP_DENIED") == "true"
+	forwardedFor := os.Getenv("E2E_PARAM_FORWARDED_FOR")
 	client := &http.Client{Timeout: 15 * time.Second}
 	t.Run("frontend configuration", func(t *testing.T) {
 		req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, frontend+"/api/config", nil)
@@ -56,12 +58,21 @@ func TestInternalProxyAliases(t *testing.T) {
 				req.Host = frontendHost
 			}
 			req.Header.Set("X-Heartbeat-Request-ID", id)
+			if forwardedFor != "" {
+				req.Header.Set("X-Forwarded-For", forwardedFor)
+			}
 
 			resp, err := client.Do(req)
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer resp.Body.Close()
+			if ipDenied {
+				if resp.StatusCode != http.StatusForbidden || resp.Header.Get("X-Heartbeat-Request-ID") != "" {
+					t.Fatalf("expected nginx to reject the source IP before it reaches Go, got HTTP %d", resp.StatusCode)
+				}
+				return
+			}
 			if resp.StatusCode != http.StatusUnauthorized {
 				t.Fatalf("unauthenticated heartbeat status = %d, want 401", resp.StatusCode)
 			}
