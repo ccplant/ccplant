@@ -11,6 +11,13 @@ categories:
     description: 外部連携
 
 scenarios:
+  - id: api.integration.internal-proxy-aliases
+    category: integration
+    description: フロントの両方の内部 API 経路が Go の認証と heartbeat ハンドラーに到達することを検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestInternalProxyAliases
+    timeout: 2m
   - id: api.integration.heartbeat-observability
     category: integration
     description: Manager と runner の heartbeat が認証で拒否された際に相関 UUID が応答に残ることを検証する

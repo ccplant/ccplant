@@ -534,7 +534,10 @@ internalIngress:
 When `hosts` is omitted, the chart exposes `/internal` on the API host
 (`global.apiHostname`) and the two frontend proxy paths `/api/v1/internal` and
 `/api/proxy/internal` on the frontend host (`global.hostname`). Use `hosts` only
-when these defaults need to be overridden.
+when these defaults need to be overridden. The internal Ingress targets an nginx
+sidecar in the API Pod. It strips the frontend API prefix from the two aliases
+and streams the request to Go on loopback. Provisioner and manager credentials
+are forwarded to Go for authentication.
 
 Rendering fails when `internalIngress.enabled=true` and `allowedCIDRs` is
 empty, preventing an accidentally unrestricted internal Ingress. Ensure the

@@ -98,9 +98,14 @@ spec:
       {{- include "agentapi-proxy.selectorLabels" . | nindent 6 }}
   template:
     metadata:
-      {{- with $apiPodAnnotations }}
+      {{- if or $apiPodAnnotations .Values.internalIngress.enabled }}
       annotations:
+        {{- with $apiPodAnnotations }}
         {{- toYaml . | nindent 8 }}
+        {{- end }}
+        {{- if .Values.internalIngress.enabled }}
+        checksum/internal-proxy: {{ .Files.Get "files/internal-proxy.conf" | sha256sum }}
+        {{- end }}
       {{- end }}
       labels:
         {{- include "agentapi-proxy.labels" . | nindent 8 }}
@@ -124,6 +129,21 @@ spec:
         runAsGroup: 999
         {{- end }}
       containers:
+        {{- if .Values.internalIngress.enabled }}
+        - name: internal-proxy
+          image: {{ .Values.internalIngress.proxyImage | quote }}
+          command: ["nginx", "-g", "daemon off;", "-c", "/etc/nginx/internal/nginx.conf"]
+          ports:
+            - name: internal-http
+              containerPort: 8081
+          readinessProbe:
+            tcpSocket:
+              port: internal-http
+          volumeMounts:
+            - name: internal-proxy
+              mountPath: /etc/nginx/internal
+              readOnly: true
+        {{- end }}
         - name: {{ .Chart.Name }}
           securityContext:
             {{- toYaml $apiSecurityContext | nindent 12 }}
@@ -914,6 +934,11 @@ spec:
           resources:
             {{- toYaml $apiResources | nindent 12 }}
       volumes:
+        {{- if .Values.internalIngress.enabled }}
+        - name: internal-proxy
+          configMap:
+            name: {{ include "agentapi-proxy.fullname" . }}-internal-proxy
+        {{- end }}
         {{- with .Values.kubernetesSession.mcpServersBaseSecret }}
         - name: legacy-mcp-base
           secret:

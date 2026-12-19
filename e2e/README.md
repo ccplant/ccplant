@@ -37,6 +37,8 @@ Addon は `api.integration.addon-security-boundary` でcatalog認証とresource 
 
 `api.integration.slackbot-team-settings-authorization` は個人 SlackBot の作成・更新時に未所属チームが拒否されることを検証し、一時 Bot を削除します。`api.integration.pool-supplier-authorized-lifecycle` は管理者認証で一時 Pool と登録待ち Manager を作成し、Supplier の作成・更新・削除を確認します。Manager の登録や Session の起動は行わず、作成したリソースを削除します。
 
+`api.integration.internal-proxy-aliases` は、internalIngress を有効にした preview で、フロントの `/api/v1/internal` と `/api/proxy/internal` が Go の heartbeat ハンドラーに到達し、認証なしのリクエストを拒否することを確認します。`E2E_TARGET_FRONTEND_URL` を指定し、テストの実行元は Ingress の許可 CIDR に含めます。リソースは作成しません。
+
 ## ローカル起動
 
 ```bash

@@ -882,6 +882,7 @@ ingress:
 # additional network boundary; internal endpoint authentication still applies.
 internalIngress:
   enabled: false
+  proxyImage: nginx:1.28-alpine
   # Empty inherits ingress.className (or global.ingress.className).
   className: ""
   path: /internal
