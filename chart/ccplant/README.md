@@ -140,7 +140,9 @@ nginx forwards `/api/v1/internal/*` and `/api/proxy/internal/*` directly to the 
 backend at `frontend.config.proxyUrl` (or the release's backend Service), with
 the original authentication headers. Other paths go to Next.js in the same Pod.
 The same Service handles requests from a Kubernetes Ingress, an external
-Gateway, or a client connecting to the Service directly.
+Gateway, or a client connecting to the Service directly. nginx listens on the
+existing Service target port, and Next.js listens on `frontend.internalApiProxy.nextPort`
+inside the Pod.
 
 When `backend.internalIngress.enabled=true`, the combined chart sends the two
 prefixed paths in the CIDR-restricted Ingress to the same frontend Service.

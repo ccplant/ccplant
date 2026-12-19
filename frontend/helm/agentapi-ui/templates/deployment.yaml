@@ -43,7 +43,7 @@ spec:
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           ports:
             - name: http
-              containerPort: {{ .Values.service.targetPort }}
+              containerPort: {{ ternary .Values.internalApiProxy.nextPort .Values.service.targetPort .Values.internalApiProxy.enabled }}
               protocol: TCP
           {{- if .Values.livenessProbe }}
           livenessProbe:
@@ -54,6 +54,10 @@ spec:
             {{- toYaml .Values.readinessProbe | nindent 12 }}
           {{- end }}
           env:
+          {{- if .Values.internalApiProxy.enabled }}
+            - name: PORT
+              value: {{ .Values.internalApiProxy.nextPort | quote }}
+          {{- end }}
           {{- if .Values.cookieEncryptionSecret.enabled }}
             - name: COOKIE_ENCRYPTION_SECRET
               valueFrom:
@@ -110,8 +114,10 @@ spec:
               value: {{ .Values.pwa.iconUrl | quote }}
             {{- end }}
             {{- end }}
-          {{- if .Values.env }}
-            {{- toYaml .Values.env | nindent 12 }}
+          {{- range .Values.env }}
+            {{- if or (not $.Values.internalApiProxy.enabled) (ne .name "PORT") }}
+            {{- toYaml (list .) | nindent 12 }}
+            {{- end }}
           {{- end }}
           {{- with .Values.envFrom }}
           envFrom:
@@ -156,16 +162,16 @@ spec:
               exec nginx -g 'daemon off;' -c /tmp/frontend-nginx.conf
           ports:
             - name: frontend-proxy
-              containerPort: {{ .Values.internalApiProxy.port }}
+              containerPort: {{ .Values.service.targetPort }}
           env:
             - name: FRONTEND_PROXY_PORT
-              value: {{ .Values.internalApiProxy.port | quote }}
+              value: {{ .Values.service.targetPort | quote }}
             - name: FRONTEND_PROXY_BACKEND
               value: {{ include "agentapi-ui.frontendProxyBackend" . | quote }}
             - name: FRONTEND_PROXY_BACKEND_HOST
               value: {{ get (urlParse (trim (include "agentapi-ui.backendURL" .))) "host" | quote }}
             - name: FRONTEND_PROXY_NEXT_PORT
-              value: {{ .Values.service.targetPort | quote }}
+              value: {{ .Values.internalApiProxy.nextPort | quote }}
           readinessProbe:
             tcpSocket:
               port: frontend-proxy

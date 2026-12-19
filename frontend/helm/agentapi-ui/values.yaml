@@ -71,7 +71,8 @@ service:
 internalApiProxy:
   enabled: true
   image: nginx:1.28-alpine
-  port: 8081
+  # Next.js listens here while nginx uses service.targetPort.
+  nextPort: 8081
 
 ingress:
   enabled: false
