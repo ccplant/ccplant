@@ -129,25 +129,6 @@ spec:
         runAsGroup: 999
         {{- end }}
       containers:
-        {{- if .Values.internalIngress.enabled }}
-        - name: internal-proxy
-          securityContext:
-            allowPrivilegeEscalation: false
-            capabilities:
-              drop: ["ALL"]
-          image: {{ .Values.internalIngress.proxyImage | quote }}
-          command: ["nginx", "-g", "daemon off;", "-c", "/etc/nginx/internal/nginx.conf"]
-          ports:
-            - name: internal-http
-              containerPort: 8081
-          readinessProbe:
-            tcpSocket:
-              port: internal-http
-          volumeMounts:
-            - name: internal-proxy
-              mountPath: /etc/nginx/internal
-              readOnly: true
-        {{- end }}
         - name: {{ .Chart.Name }}
           securityContext:
             {{- toYaml $apiSecurityContext | nindent 12 }}
@@ -937,6 +918,25 @@ spec:
           {{- end }}
           resources:
             {{- toYaml $apiResources | nindent 12 }}
+        {{- if .Values.internalIngress.enabled }}
+        - name: internal-proxy
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          image: {{ .Values.internalIngress.proxyImage | quote }}
+          command: ["nginx", "-g", "daemon off;", "-c", "/etc/nginx/internal/nginx.conf"]
+          ports:
+            - name: internal-http
+              containerPort: 8081
+          readinessProbe:
+            tcpSocket:
+              port: internal-http
+          volumeMounts:
+            - name: internal-proxy
+              mountPath: /etc/nginx/internal
+              readOnly: true
+        {{- end }}
       volumes:
         {{- if .Values.internalIngress.enabled }}
         - name: internal-proxy
