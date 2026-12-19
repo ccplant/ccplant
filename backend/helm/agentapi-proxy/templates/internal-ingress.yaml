@@ -18,7 +18,7 @@
 {{- $hosts := $cfg.hosts -}}
 {{- if not $hosts -}}
   {{- $hosts = list (dict "host" $defaultHostname "paths" (list (dict "path" $cfg.path "pathType" $cfg.pathType))) -}}
-  {{- if eq $frontendHostname $defaultHostname -}}
+  {{- if and $frontendHostname (eq $frontendHostname $defaultHostname) -}}
     {{- $hosts = list (dict "host" $defaultHostname "paths" (list (dict "path" $cfg.path "pathType" $cfg.pathType) (dict "path" "/api/v1/internal" "pathType" "Prefix") (dict "path" "/api/proxy/internal" "pathType" "Prefix"))) -}}
   {{- else if $frontendHostname -}}
     {{- $hosts = append $hosts (dict "host" $frontendHostname "paths" (list (dict "path" "/api/v1/internal" "pathType" "Prefix") (dict "path" "/api/proxy/internal" "pathType" "Prefix"))) -}}
