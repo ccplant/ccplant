@@ -8,7 +8,7 @@ async function mockSession(page: Page, baseURL: string, id: string) {
   }))
 }
 
-test('AIR file report remains associated with the conversation after reload @acp-air-file-changes', async ({ page, baseURL }) => {
+test('AIR file reports stay hidden when conversation history loads @acp-air-file-changes', async ({ page, baseURL }) => {
   const id = 'air-file-changes-fixture'
   await mockSession(page, baseURL!, id)
   const sessionId = 'agent-session'
@@ -32,13 +32,9 @@ test('AIR file report remains associated with the conversation after reload @acp
     json: { messages, lastEventId: messages.length },
   }))
   const verify = async () => {
-    const report = page.locator('details').filter({ hasText: 'ファイル変更レポート (2)' })
-    await report.locator('summary').click()
-    await expect(report.getByRole('listitem')).toHaveText(['src/one.go', 'src/two.go'])
-    await expect(report).toContainText('一部の変更が含まれていない場合があります')
-    const unavailable = page.locator('details').filter({ hasText: 'ファイル変更レポート (0)' })
-    await unavailable.locator('summary').click()
-    await expect(unavailable).toContainText('変更レポートを取得できませんでした')
+    await expect(page.getByText('Update source files', { exact: true })).toBeVisible()
+    await expect(page.getByText('Check the changes', { exact: true })).toBeVisible()
+    await expect(page.getByText('ファイル変更レポート')).toHaveCount(0)
   }
 
   await page.goto(`/sessions/${id}`)
