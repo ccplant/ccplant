@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"net"
 	"strings"
 )
 
@@ -55,18 +56,31 @@ func (p SandboxPolicyPayload) CanaryShouldBlock(domain string) bool {
 		return false
 	}
 	if len(p.Allowed) > 0 {
-		return !sandboxDomainListMatches(domain, p.Allowed)
+		return !sandboxDomainListMatches(domain, p.Allowed, true)
 	}
 	if len(p.Denied) > 0 {
-		return sandboxDomainListMatches(domain, p.Denied)
+		return sandboxDomainListMatches(domain, p.Denied, false)
 	}
 	return true
 }
 
-func sandboxDomainListMatches(domain string, patterns []string) bool {
+func sandboxDomainListMatches(domain string, patterns []string, allowlist bool) bool {
 	host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(domain), "."))
 	for _, rawPattern := range patterns {
-		pattern := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(rawPattern), "."))
+		pattern := strings.TrimSpace(rawPattern)
+		if allowlist {
+			// The canary probes /. Only an unscoped host or a root path rule can match it.
+			if hostPattern, suffix, scoped := strings.Cut(pattern, "/"); scoped {
+				if suffix != "" {
+					continue
+				}
+				pattern = hostPattern
+			}
+			if hostPattern, _, err := net.SplitHostPort(pattern); err == nil {
+				pattern = hostPattern
+			}
+		}
+		pattern = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(pattern), "."))
 		if strings.HasPrefix(pattern, "*.") {
 			suffix := pattern[1:]
 			if host == pattern[2:] || strings.HasSuffix(host, suffix) {

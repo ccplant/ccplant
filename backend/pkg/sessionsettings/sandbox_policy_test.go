@@ -37,6 +37,8 @@ func TestSandboxPolicyCanaryExpectedOutcome(t *testing.T) {
 		{name: "empty policy denies all", payload: SandboxPolicyPayload{}, blocked: true},
 		{name: "allowlist misses canary", payload: SandboxPolicyPayload{Allowed: []string{"example.com"}}, blocked: true},
 		{name: "allowlist wildcard includes canary", payload: SandboxPolicyPayload{Allowed: []string{"*.invalid"}}, blocked: false},
+		{name: "path rule excludes canary root", payload: SandboxPolicyPayload{Allowed: []string{canary + "/API"}}, blocked: true},
+		{name: "root path rule includes canary root", payload: SandboxPolicyPayload{Allowed: []string{"*.invalid.:80/"}}, blocked: false},
 		{name: "denylist misses canary", payload: SandboxPolicyPayload{Denied: []string{"bad.example"}}, blocked: false},
 		{name: "denylist includes canary", payload: SandboxPolicyPayload{Denied: []string{canary}}, blocked: true},
 		{name: "count mode passes blocked canary", payload: SandboxPolicyPayload{Allowed: []string{"example.com"}, CountMode: true}, blocked: false},

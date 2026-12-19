@@ -216,7 +216,7 @@ export default function SandboxPolicySettingsPanel({ onClose, onSuccess, editing
                           {m === 'allowlist' ? '許可リスト' : '拒否リスト'}
                         </span>
                         <span className="mt-0.5 block text-xs text-gray-500 dark:text-gray-400">
-                          {m === 'allowlist' ? '指定したドメインのみ許可します' : '指定したドメインをブロックします'}
+                          {m === 'allowlist' ? '指定したドメインまたは HTTP パスのみ許可します' : '指定したドメインをブロックします'}
                         </span>
                       </span>
                     </label>
@@ -230,10 +230,15 @@ export default function SandboxPolicySettingsPanel({ onClose, onSuccess, editing
                 <textarea
                   value={domains}
                   onChange={(e) => setDomains(e.target.value)}
-                  placeholder={mode === 'allowlist' ? 'github.com\n*.github.com\nregistry.npmjs.org' : 'example.com\nbad-domain.com'}
+                  placeholder={mode === 'allowlist' ? 'github.com\n*.github.com\nexample.com/api' : 'example.com\nbad-domain.com'}
                   rows={12}
                   className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-sm bg-white dark:bg-gray-700 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500 font-mono resize-y"
                 />
+                {mode === 'allowlist' && (
+                  <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                    example.com/api は HTTP の /api とその配下を許可します。HTTPS の接続を許可するにはホスト名だけを指定してください。
+                  </p>
+                )}
               </div>
             </section>
           )}
