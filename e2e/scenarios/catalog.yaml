@@ -953,6 +953,13 @@ scenarios:
     package: ./scenarios/api
     test: TestSessionProfileLifecycle
     timeout: 3m
+  - id: api.settings.pi-profile-output-limit
+    category: settings
+    description: Pi の出力上限をプロファイルに保存し、上限の検証と解除を確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestPiProfileOutputLimit
+    timeout: 3m
   - id: api.settings.team-profile-personal-credentials
     category: settings
     description: 互換API認証を持つteam profileがteam所有のまま、個人セッションではprofileのauth modeとendpointを継承せずsession userのagent認証を選ぶ

@@ -1014,11 +1014,15 @@ func TestBuildSessionSettings_PiConfiguresCloudProvider(t *testing.T) {
 
 func TestBuildPiConfigUsesStructuredConnection(t *testing.T) {
 	window := int64(999424)
-	got := buildPiConfig(&modelprovider.Connection{Mode: "openai_compatible", BaseURL: "https://ollama.com/v1", Model: "glm-5.2:cloud", Authentication: "api_key", APIKey: "secret", ContextWindow: &window})
+	outputLimit := int64(393216)
+	got := buildPiConfig(&modelprovider.Connection{Mode: "openai_compatible", BaseURL: "https://ollama.com/v1", Model: "glm-5.2:cloud", Authentication: "api_key", APIKey: "secret", ContextWindow: &window, MaxOutputTokens: &outputLimit})
 	provider := got.ModelsJSON["providers"].(map[string]interface{})["ccplant"].(map[string]interface{})
 	model := provider["models"].([]interface{})[0].(map[string]interface{})
 	require.Equal(t, "secret", provider["apiKey"])
 	require.Equal(t, int64(999424), model["contextWindow"])
+	require.Equal(t, outputLimit, model["maxTokens"])
+	require.Equal(t, map[string]interface{}{"maxTokensField": "max_tokens"}, model["compat"])
+	require.Equal(t, map[string]interface{}{"max_tokens": outputLimit}, model["samplingParams"])
 	require.Equal(t, "ccplant", got.SettingsJSON["defaultProvider"])
 	require.Equal(t, "glm-5.2:cloud", got.SettingsJSON["defaultModel"])
 }

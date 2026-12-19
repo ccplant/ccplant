@@ -41,7 +41,7 @@ func mergeModelConnection(existing *modelprovider.Connection, patch map[string]j
 				return nil, fmt.Errorf("invalid clear_api_key")
 			}
 		case "has_api_key": // read-only metadata may be round-tripped by clients
-		case "mode", "base_url", "model", "default_models", "authentication", "context_window", "auto_compact_token_limit", "supports_reasoning_summaries", "model_aliases", "web_search_enabled", "endpoint_path":
+		case "mode", "base_url", "model", "default_models", "authentication", "context_window", "max_output_tokens", "auto_compact_token_limit", "supports_reasoning_summaries", "model_aliases", "web_search_enabled", "endpoint_path":
 			if (k == "mode" || k == "base_url" || k == "model" || k == "authentication" || k == "endpoint_path") && string(v) == "null" {
 				return nil, fmt.Errorf("%s cannot be null", k)
 			}
