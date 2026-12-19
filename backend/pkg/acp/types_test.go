@@ -10,7 +10,7 @@ func TestAIRCapabilitiesMetaUsesACPMetadataExtensionPoint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const want = `{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false,"_meta":{"jetbrains":{"air":{"capabilities":["asyncTasks","recommendedValue","sessionFailure","diffPatch"],"version":1}}}}`
+	const want = `{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false,"_meta":{"jetbrains":{"air":{"capabilities":["asyncTasks","recommendedValue","sessionFailure","diffPatch","agentFileChangeReport"],"version":1}}}}`
 	if string(raw) != want {
 		t.Fatalf("capabilities JSON = %s, want %s", raw, want)
 	}

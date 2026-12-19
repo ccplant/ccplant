@@ -56,7 +56,7 @@ func AIRCapabilitiesMeta() map[string]interface{} {
 		"jetbrains": map[string]interface{}{
 			"air": map[string]interface{}{
 				"version":      1,
-				"capabilities": []string{"asyncTasks", "recommendedValue", "sessionFailure", "diffPatch"},
+				"capabilities": []string{"asyncTasks", "recommendedValue", "sessionFailure", "diffPatch", fileChangeReportCapability},
 			},
 		},
 	}
@@ -139,6 +139,7 @@ type SessionRuntimeInfo struct {
 	SessionId              string                  `json:"sessionId"`
 	Modes                  *SessionModeState       `json:"modes,omitempty"`
 	ConfigOptions          []ConfigOption          `json:"configOptions,omitempty"`
+	KnownModels            []KnownModel            `json:"knownModels,omitempty"`
 	Model                  string                  `json:"model,omitempty"`
 	NegotiatedCapabilities *NegotiatedCapabilities `json:"negotiatedCapabilities,omitempty"`
 }
@@ -242,6 +243,7 @@ type ContentBlock struct {
 type PromptParams struct {
 	SessionId string         `json:"sessionId"`
 	Prompt    []ContentBlock `json:"prompt"`
+	Meta      map[string]any `json:"_meta,omitempty"`
 }
 
 // StopReason describes why an agent turn ended.
@@ -350,8 +352,9 @@ type SessionUpdate struct {
 	PlanID string `json:"planId,omitempty"`
 
 	// session_info_update
-	Meta  json.RawMessage `json:"_meta,omitempty"`
-	Title string          `json:"title,omitempty"`
+	Meta        json.RawMessage   `json:"_meta,omitempty"`
+	Title       string            `json:"title,omitempty"`
+	FileChanges *FileChangeReport `json:"fileChanges,omitempty"`
 
 	// current_mode_update
 	Mode string `json:"mode,omitempty"`

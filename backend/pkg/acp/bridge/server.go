@@ -192,6 +192,7 @@ func (s *Server) handleGetSession(c echo.Context) error {
 		SessionId:              sessionId,
 		Status:                 "ready",
 		Model:                  info.Model,
+		KnownModels:            info.KnownModels,
 		Modes:                  info.Modes,
 		ConfigOptions:          info.ConfigOptions,
 		NegotiatedCapabilities: info.NegotiatedCapabilities,
@@ -199,6 +200,7 @@ func (s *Server) handleGetSession(c echo.Context) error {
 }
 
 type acpSessionResponse struct {
+	KnownModels            []acp.KnownModel            `json:"knownModels,omitempty"`
 	SessionId              string                      `json:"sessionId"`
 	Status                 string                      `json:"status"`
 	Model                  string                      `json:"model,omitempty"`
