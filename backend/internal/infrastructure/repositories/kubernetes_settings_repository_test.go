@@ -627,3 +627,28 @@ func TestSanitizeLabelValue(t *testing.T) {
 		})
 	}
 }
+
+func TestAppendSettingsSecretsKeepsExistingValuesOnRetry(t *testing.T) {
+	ctx := context.Background()
+	repo := NewKubernetesSettingsRepository(fake.NewSimpleClientset(), "default")
+	initial := entities.SecretSetting{ID: "existing", Name: "Existing", Values: map[string]string{"token": "initial"}, Version: 1}
+	migrated := entities.SecretSetting{ID: "migrated", Name: "Migrated", Values: map[string]string{"api_key": "fixture"}, Version: 1}
+
+	require.NoError(t, repo.AppendSettingsSecrets(ctx, "owner", []entities.SecretSetting{initial}))
+	require.NoError(t, repo.AppendSettingsSecrets(ctx, "owner", []entities.SecretSetting{migrated}))
+	migrated.Name = "Migrated gateway"
+	require.NoError(t, repo.AppendSettingsSecrets(ctx, "owner", []entities.SecretSetting{migrated}))
+
+	settings, err := repo.FindByName(ctx, "owner")
+	require.NoError(t, err)
+	require.Len(t, settings.SecretSettings(), 2)
+	require.Equal(t, initial.Values, settings.SecretSettings()[0].Values)
+	require.Equal(t, migrated.Values, settings.SecretSettings()[1].Values)
+	require.Equal(t, migrated.Name, settings.SecretSettings()[1].Name)
+
+	migrated.Values = map[string]string{"api_key": "replacement"}
+	require.Error(t, repo.AppendSettingsSecrets(ctx, "owner", []entities.SecretSetting{migrated}))
+	settings, err = repo.FindByName(ctx, "owner")
+	require.NoError(t, err)
+	require.Equal(t, "fixture", settings.SecretSettings()[1].Values["api_key"])
+}

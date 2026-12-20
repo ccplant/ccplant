@@ -122,11 +122,16 @@ describe('SessionProfileEditor legacy pool settings', () => {
 
 describe('SessionProfileEditor authentication', () => {
   it('loads selections, saves changes, and restores inheritance', async () => {
+    mocks.client.listSettingsSecrets.mockResolvedValueOnce([
+      { id: 'claude-gateway', name: 'Claude gateway', keys: ['claude_base_url', 'claude_api_key'], tags: ['compatible-api-settings'], version: 1 },
+    ])
     render(<SessionProfileEditor section="authentication" onClose={vi.fn()} onSuccess={vi.fn()} editingProfile={{ id: 'profile', name: 'Test', created_at: '', updated_at: '', config: { params: { codex_auth_mode: 'openai_compatible', claude_auth_mode: 'bedrock' } } }} />)
     expect(screen.getByLabelText('Codex の認証方法')).toHaveValue('openai_compatible')
     expect(screen.getByLabelText('Claude Code の認証方法')).toHaveValue('bedrock')
     fireEvent.change(screen.getByLabelText('Codex の認証方法'), { target: { value: 'auth_json' } })
     fireEvent.change(screen.getByLabelText('Claude Code の認証方法'), { target: { value: 'anthropic_compatible' } })
+    await screen.findByRole('option', { name: 'Claude gateway' })
+    fireEvent.change(screen.getByLabelText('Claude Code の互換 API シークレット'), { target: { value: 'claude-gateway' } })
     fireEvent.submit(screen.getByLabelText('Codex の認証方法').closest('form')!)
     await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(1))
     expect(mocks.update.mock.calls[0][1].config.params).toMatchObject({ codex_auth_mode: 'auth_json', claude_auth_mode: 'anthropic_compatible' })
@@ -275,24 +280,17 @@ describe('SessionProfileEditor repository selector', () => {
   })
 })
 
-it('preserves a stored profile key on edit and explicitly removes the override', async () => {
-  render(<SessionProfileEditor section="authentication" onClose={vi.fn()} onSuccess={vi.fn()} editingProfile={{ id: 'profile', name: 'Test', created_at: '', updated_at: '', config: { params: { codex_auth_mode: 'openai_compatible' }, codex_connection: { mode: 'openai_compatible', base_url: 'https://old.example/v1', authentication: 'api_key', has_api_key: true } } }} />)
-  expect(screen.getByLabelText('Codex API キー')).toHaveValue('')
-  fireEvent.change(screen.getByLabelText('Codex Base URL'), { target: { value: 'https://new.example/v1' } })
-  fireEvent.submit(screen.getByLabelText('Codex Base URL').closest('form')!)
-  await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(1))
-  expect(mocks.update.mock.calls[0][1].config.codex_connection).toMatchObject({ base_url: 'https://new.example/v1' })
-  expect(mocks.update.mock.calls[0][1].config.codex_connection).not.toHaveProperty('api_key')
-  fireEvent.change(screen.getByLabelText('Codex API キー'), { target: { value: 'replacement-key' } })
-  fireEvent.submit(screen.getByLabelText('Codex Base URL').closest('form')!)
-  await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(2))
-  expect(mocks.update.mock.calls[1][1].config.codex_connection.api_key).toBe('replacement-key')
-  fireEvent.click(screen.getByLabelText('このプロファイル専用の接続先・API キーを使う'))
-  fireEvent.submit(screen.getByLabelText('Codex の認証方法').closest('form')!)
-  await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(3))
-  expect(mocks.update.mock.calls[2][1].config.codex_connection).toBeNull()
+it('requires a secret for an explicitly selected compatible API', async () => {
+  render(<SessionProfileEditor section="authentication" onClose={vi.fn()} onSuccess={vi.fn()} editingProfile={{ id: 'profile', name: 'Test', created_at: '', updated_at: '', config: {} }} />)
+  fireEvent.change(screen.getByLabelText('Codex の認証方法'), { target: { value: 'openai_compatible' } })
+  const select = screen.getByLabelText('Codex の互換 API シークレット')
+  expect(select).toBeRequired()
+  expect(screen.getByRole('option', { name: 'シークレットを選択' })).toBeDisabled()
+  expect(screen.getByRole('button', { name: '互換 API シークレットを新規作成' })).toBeEnabled()
+  fireEvent.submit(select.closest('form')!)
+  expect(screen.getByText('Codex の互換 API シークレットを選択してください')).toBeVisible()
+  expect(mocks.update).not.toHaveBeenCalled()
 })
-
 
 it('saves and restores team settings inheritance', async () => {
   render(<SessionProfileEditor section="inheritance" onClose={vi.fn()} onSuccess={vi.fn()} editingProfile={{ id: 'profile', name: 'Test', created_at: '', updated_at: '', config: { settings_team_id: 'org/team' } }} />)
@@ -449,11 +447,33 @@ it('offers only compatible API tagged secrets and saves one reference', async ()
     { id: 'gateway', name: 'Model gateway', keys: ['base_url', 'api_key'], tags: ['compatible-api-settings'], version: 1 },
   ])
   render(<SessionProfileEditor section="authentication" onClose={vi.fn()} onSuccess={vi.fn()} editingProfile={{ id: 'profile', name: 'Gateway', scope: 'user', created_at: '', updated_at: '', config: {} }} />)
+  fireEvent.click(screen.getByLabelText('Pi で互換 API を使う'))
   await screen.findByRole('option', { name: 'Model gateway' })
   expect(screen.queryByRole('option', { name: 'Unrelated token' })).not.toBeInTheDocument()
-  fireEvent.change(screen.getByLabelText('互換 API 設定のシークレット'), { target: { value: 'gateway' } })
+  fireEvent.change(screen.getByLabelText('Pi の互換 API シークレット'), { target: { value: 'gateway' } })
   fireEvent.click(screen.getByRole('button', { name: '保存' }))
   await waitFor(() => expect(mocks.update).toHaveBeenCalledWith('profile', expect.objectContaining({
-    config: expect.objectContaining({ compatible_api_secret_id: 'gateway' }),
+    config: expect.objectContaining({ compatible_api_secret_ids: { pi: 'gateway' } }),
   })))
+})
+
+it('keeps a legacy profile connection until migration is selected', async () => {
+  render(<SessionProfileEditor section="authentication" onClose={vi.fn()} onSuccess={vi.fn()} editingProfile={{
+    id: 'profile', name: 'Legacy', version: 3, scope: 'user', created_at: '', updated_at: '',
+    config: {
+      params: { codex_auth_mode: 'openai_compatible' },
+      codex_connection: { mode: 'openai_compatible', authentication: 'api_key', has_api_key: true, base_url: 'https://gateway.example' },
+    },
+  }} />)
+  const select = screen.getByLabelText('Codex の互換 API シークレット')
+  expect(screen.getByRole('option', { name: '現在の接続を維持' })).toBeEnabled()
+  fireEvent.submit(select.closest('form')!)
+  await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(1))
+  expect(mocks.update.mock.calls[0][1]).not.toHaveProperty('migrate_compatible_api')
+  expect(mocks.update.mock.calls[0][1].config).not.toHaveProperty('codex_connection')
+  fireEvent.change(select, { target: { value: 'migrate-saved-connection' } })
+  fireEvent.submit(select.closest('form')!)
+  await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(2))
+  expect(mocks.update.mock.calls[1][1]).toMatchObject({ migrate_compatible_api: ['codex'], migration_base_version: 3 })
+  expect(mocks.update.mock.calls[1][1].config).not.toHaveProperty('codex_connection')
 })

@@ -24,6 +24,7 @@ export interface SessionProfileParams {
   claude_auth_mode?: 'oauth' | 'bedrock' | 'anthropic_compatible';
   codex_default_models?: Partial<Record<'auth_json' | 'openai_compatible', string>>;
   claude_default_models?: Partial<Record<'oauth' | 'bedrock' | 'anthropic_compatible', string>>;
+  pi_default_model?: string;
 }
 
 export type CredentialSource = 'session_user' | 'team' | 'none';
@@ -67,6 +68,7 @@ export interface SessionProfileConfig {
   source_session_profile_id?: string;
   secret_ids?: string[];
   compatible_api_secret_id?: string;
+  compatible_api_secret_ids?: Partial<Record<"codex" | "claude" | "pi", string>>;
   /** Teams whose resources a personal-profile session may access through ccplant. */
   authorized_team_ids?: string[];
   github_repositories?: string[]; // clone を許可する owner/repository 全体に適用する RE2 正規表現
@@ -122,6 +124,9 @@ export interface CreateSessionProfileRequest {
 
 // Update SessionProfile request
 export interface UpdateSessionProfileRequest {
+  migrate_compatible_api?: Array<"codex" | "claude" | "pi">;
+  migration_base_version?: number;
+  migration_secret_names?: Partial<Record<"codex" | "claude" | "pi", string>>;
   name?: string;
   description?: string;
   is_default?: boolean;

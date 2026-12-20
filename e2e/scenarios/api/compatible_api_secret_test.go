@@ -63,50 +63,52 @@ func TestCompatibleAPISettingsSecret(t *testing.T) {
 	const (
 		gateway = "http://127.0.0.1:19677/gateway"
 		key     = "ccplant-e2e-compatible-api-fixture"
-		piKey   = "ccplant-e2e-pi-compatible-api-fixture"
 	)
 	ordinaryID := createSecret("-ordinary", map[string]string{"type": "compatible_api_settings"}, "unrelated")
-	mountID := createSecret("-compatible", map[string]string{
+	sharedID := createSecret("-shared", map[string]string{
 		"base_url": gateway, "api_key": key,
-		"claude_endpoint_path": "/claude-messages", "codex_endpoint_path": "/codex-responses",
-		"pi_base_url": "http://127.0.0.1:19677/pi-gateway", "pi_api_key": piKey,
-		"pi_endpoint_path": "/pi-completions",
+		"claude_endpoint_path": "/claude-messages", "codex_endpoint_path": "/codex-responses", "pi_endpoint_path": "/pi-completions",
 	}, "compatible-api-settings")
 	var listed json.RawMessage
 	request(t, c, http.MethodGet, secretsPath+"?tag=compatible-api-settings", nil, &listed, http.StatusOK)
 	list := string(listed)
-	if !strings.Contains(list, mountID) || strings.Contains(list, ordinaryID) {
+	if !strings.Contains(list, sharedID) || strings.Contains(list, ordinaryID) {
 		t.Fatal("compatible API secret filter did not select exactly the relevant fixtures")
 	}
-	for _, value := range []string{gateway, key, piKey, "/claude-messages"} {
+	for _, value := range []string{gateway, key, "/claude-messages"} {
 		if strings.Contains(list, value) {
 			t.Fatal("the filtered list exposed a secret value")
 		}
 	}
 
-	profilePayload := func(secretID string) map[string]any {
+	profilePayload := func(secretIDs map[string]string) map[string]any {
 		return map[string]any{
 			"name": name, "scope": "user", "is_default": false,
 			"config": map[string]any{
-				"pool": pool, "compatible_api_secret_id": secretID,
-				"params":                   map[string]any{"model": "e2e-fixture-model", "session_ttl": "10m"},
+				"pool": pool, "compatible_api_secret_ids": secretIDs,
+				"params": map[string]any{
+					"session_ttl": "10m", "codex_auth_mode": "openai_compatible", "claude_auth_mode": "anthropic_compatible",
+					"codex_default_models":  map[string]string{"openai_compatible": "codex-fixture-model"},
+					"claude_default_models": map[string]string{"anthropic_compatible": "claude-fixture-model"},
+					"pi_default_model":      "pi-fixture-model",
+				},
 				"command_wrapper_template": compatibleAPISecretProbeWrapper,
 			},
 		}
 	}
-	request(t, c, http.MethodPost, "/session-profiles", profilePayload(ordinaryID), nil, http.StatusBadRequest)
+	request(t, c, http.MethodPost, "/session-profiles", profilePayload(map[string]string{"claude": ordinaryID}), nil, http.StatusBadRequest)
 	var profile struct {
 		ID     string `json:"id"`
 		Config struct {
-			SecretID string `json:"compatible_api_secret_id"`
+			SecretIDs map[string]string `json:"compatible_api_secret_ids"`
 		} `json:"config"`
 	}
-	request(t, c, http.MethodPost, "/session-profiles", profilePayload(mountID), &profile, http.StatusCreated)
+	request(t, c, http.MethodPost, "/session-profiles", profilePayload(map[string]string{"claude": sharedID, "codex": sharedID, "pi": sharedID}), &profile, http.StatusCreated)
 	if profile.ID == "" {
 		t.Fatal("create profile did not return an ID")
 	}
 	cleanup("/session-profiles/" + url.PathEscape(profile.ID))
-	if profile.Config.SecretID != mountID {
+	if profile.Config.SecretIDs["claude"] != sharedID || profile.Config.SecretIDs["codex"] != sharedID || profile.Config.SecretIDs["pi"] != sharedID {
 		t.Fatal("profile did not return its compatible API secret reference")
 	}
 
@@ -132,7 +134,7 @@ func TestCompatibleAPISettingsSecret(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, value := range []string{gateway, key, piKey, "pi-gateway", "/claude-messages", "/codex-responses", "/pi-completions"} {
+			for _, value := range []string{gateway, key, "/claude-messages", "/codex-responses", "/pi-completions"} {
 				if strings.Contains(string(materialized), value) {
 					t.Fatal("session preview exposed mounted secret values")
 				}
@@ -171,9 +173,10 @@ const fs = require('node:fs');
 const http = require('node:http');
 const env = process.env;
 let base, apiKey, defaultPath, upstreamPath;
-let expectedKey = 'ccplant-e2e-compatible-api-fixture';
+const expectedKey = 'ccplant-e2e-compatible-api-fixture';
 switch (env.AGENTAPI_AGENT_TYPE) {
   case 'claude-acp':
+    if (env.ANTHROPIC_MODEL !== 'claude-fixture-model') process.exit(49);
     base = env.ANTHROPIC_BASE_URL;
     apiKey = env.ANTHROPIC_API_KEY;
     defaultPath = '/v1/messages';
@@ -181,6 +184,7 @@ switch (env.AGENTAPI_AGENT_TYPE) {
     break;
   case 'codex-acp': {
     const config = JSON.parse(env.CODEX_CONFIG);
+    if (config.model !== 'codex-fixture-model') process.exit(49);
     base = config.model_providers[config.model_provider].base_url;
     apiKey = env.CCPLANT_CODEX_API_KEY;
     defaultPath = '/responses';
@@ -190,11 +194,11 @@ switch (env.AGENTAPI_AGENT_TYPE) {
   case 'pi': {
     const provider = JSON.parse(fs.readFileSync(env.HOME + '/.pi/agent/models.json')).providers.ccplant;
     if (provider.apiKey !== '$OPENAI_API_KEY') process.exit(43);
+    if (provider.models[0].id !== 'pi-fixture-model') process.exit(49);
     base = provider.baseUrl;
     apiKey = env.OPENAI_API_KEY;
-    expectedKey = 'ccplant-e2e-pi-compatible-api-fixture';
     defaultPath = '/chat/completions';
-    upstreamPath = '/pi-gateway/pi-completions';
+    upstreamPath = '/gateway/pi-completions';
     break;
   }
   default: process.exit(44);

@@ -24,6 +24,11 @@ type SettingsRepository interface {
 	List(ctx context.Context) ([]*entities.Settings, error)
 }
 
+// SettingsSecretAppender adds secrets idempotently without replacing other settings.
+type SettingsSecretAppender interface {
+	AppendSettingsSecrets(ctx context.Context, owner string, secrets []entities.SecretSetting) error
+}
+
 // SlackIdentityBindingRepository is implemented by settings stores that can
 // atomically claim the globally unique external Slack principal. The binding,
 // rather than a DM channel ID, is the authority used by home-channel routing.

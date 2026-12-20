@@ -533,9 +533,16 @@ scenarios:
       model_base_url: https://ai-gateway.lolipop.jp/anthropic
       model_endpoint_path: /v1/messages
       model: anthropic/claude-sonnet-5-5
+  - id: api.session.profile-compatible-api-migration
+    category: session
+    description: 既存の互換 API 接続を編集時にシークレットへ移行し、鍵をレスポンスに公開しない
+    kind: go-test
+    package: ./scenarios/api
+    test: TestProfileCompatibleAPIMigration
+    timeout: 2m
   - id: api.session.compatible-api-settings-secret
     category: session
-    description: 1件の互換APIシークレットをClaude・Codex・Piにマウントし、認証とパスを確認する
+    description: Claude・Codex・Pi が共通シークレットの認証情報とエージェント別のパスで起動する
     kind: go-test
     package: ./scenarios/api
     test: TestCompatibleAPISettingsSecret
@@ -1202,11 +1209,18 @@ scenarios:
     tag: "@settings-mcp-server-delete"
     timeout: 2m
     capabilities: [chromium]
-  - id: frontend.settings.profile-compatible-api-secret-create
+  - id: frontend.settings.profile-compatible-api-secret-migration
     category: settings
-    description: 認証画面で互換APIシークレットを新規登録し、保存再試行時に同じ参照を使う
+    description: 保存済み接続の表示、指定名でのシークレット移行、移行後の参照を検証する
     kind: playwright
-    tag: "@profile-compatible-api-secret-create"
+    tag: "@profile-compatible-api-secret-migration"
+    timeout: 2m
+    capabilities: [chromium]
+  - id: frontend.settings.profile-compatible-api-secret-selection
+    category: settings
+    description: 同じシークレットを使い回し、Codex・Claude Code・Pi のデフォルトモデルを個別に保存できる
+    kind: playwright
+    tag: "@profile-compatible-api-secret-selection"
     timeout: 2m
     capabilities: [chromium]
   - id: frontend.settings.secret-values-edit

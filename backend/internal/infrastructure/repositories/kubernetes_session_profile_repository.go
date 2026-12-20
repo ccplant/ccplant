@@ -80,6 +80,7 @@ type sessionProfileConfigJSON struct {
 	UnsyncedFilePaths      []string                     `json:"unsynced_file_paths,omitempty"`
 	SourceSessionProfileID string                       `json:"source_session_profile_id,omitempty"`
 	CompatibleAPISecretID  string                       `json:"compatible_api_secret_id,omitempty"`
+	CompatibleAPISecretIDs map[string]string            `json:"compatible_api_secret_ids,omitempty"`
 	SecretIDs              []string                     `json:"secret_ids,omitempty"`
 	AuthorizedTeamIDs      []string                     `json:"authorized_team_ids,omitempty"`
 	GitHubRepositories     []string                     `json:"github_repositories,omitempty"`
@@ -369,6 +370,7 @@ func (r *KubernetesSessionProfileRepository) TransferOwnership(ctx context.Conte
 	if expected.Scope == entities.ScopeUser && target.Scope == entities.ScopeTeam {
 		stored.Config.SecretIDs = nil
 		stored.Config.CompatibleAPISecretID = ""
+		stored.Config.CompatibleAPISecretIDs = nil
 	}
 	// Revisions from the previous ownership boundary may contain write-only
 	// credentials and personal Secret references. They must not become
@@ -919,6 +921,7 @@ func (r *KubernetesSessionProfileRepository) jsonToEntity(pj *sessionProfileJSON
 	cfg.SetSourceSessionProfileID(pj.Config.SourceSessionProfileID)
 	cfg.SetSecretIDs(pj.Config.SecretIDs)
 	cfg.SetCompatibleAPISecretID(pj.Config.CompatibleAPISecretID)
+	cfg.SetCompatibleAPISecretIDs(pj.Config.CompatibleAPISecretIDs)
 	cfg.SetGitHubRepositories(pj.Config.GitHubRepositories)
 	cfg.SetSkills(pj.Config.Skills)
 	cfg.SetPiPackages(pj.Config.PiPackages)
@@ -985,6 +988,7 @@ func (r *KubernetesSessionProfileRepository) entityToJSON(profile *entities.Sess
 			SourceSessionProfileID: cfg.SourceSessionProfileID(),
 			SecretIDs:              cfg.SecretIDs(),
 			CompatibleAPISecretID:  cfg.CompatibleAPISecretID(),
+			CompatibleAPISecretIDs: cfg.CompatibleAPISecretIDs(),
 			GitHubRepositories:     cfg.GitHubRepositories(),
 			Skills:                 cfg.Skills(),
 			PiPackages:             cfg.PiPackages(),
