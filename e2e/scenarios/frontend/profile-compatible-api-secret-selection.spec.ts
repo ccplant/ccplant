@@ -1,13 +1,13 @@
 import { expect, test } from '@playwright/test'
 
-test('creates a secret before selecting an agent and saves a single compatible provider @profile-compatible-api-secret-selection', async ({ page }, testInfo) => {
+test('reuses one compatible API secret while selecting providers independently @profile-compatible-api-secret-selection', async ({ page }, testInfo) => {
   const owner = 'gateway-ui-e2e'
   const profileID = 'gateway-profile'
   const tagged = (id: string, name: string) => ({ id, name, tags: ['compatible-api-settings'], keys: ['base_url', 'api_key'], version: 1 })
   let config: Record<string, unknown> = {}
   const secretRequests: unknown[] = []
   const profileRequests: string[] = []
-  const newSecret = { ...tagged('new-claude', 'Claude fixture'), keys: ['claude_base_url', 'claude_api_key'] }
+  const newSecret = tagged('shared', 'Shared gateway')
   const profile = { id: profileID, name: 'Gateway profile', scope: 'user', created_at: '', updated_at: '' }
 
   await page.context().addCookies([{ name: 'agentapi_token', value: 'gateway-ui-fixture', url: new URL(String(testInfo.project.use.baseURL)).origin }])
@@ -23,7 +23,7 @@ test('creates a secret before selecting an agent and saves a single compatible p
         return
       }
       await route.fulfill({ json: { secrets: [
-        tagged('codex', 'Codex gateway'),
+        { ...tagged('legacy-codex', 'Legacy Codex gateway'), keys: ['codex_base_url', 'codex_api_key'] },
         ...(secretRequests.length ? [newSecret] : []),
         { id: 'unrelated', name: 'Unrelated token', tags: [], keys: ['token'], version: 1 },
       ] } })
@@ -57,43 +57,47 @@ test('creates a secret before selecting an agent and saves a single compatible p
 
   await page.getByRole('button', { name: '互換 API シークレットを新規作成' }).click()
   const dialog = page.getByRole('dialog', { name: '互換 API シークレットを新規作成' })
-  await dialog.getByLabel('対象エージェント').selectOption('claude')
+  await expect(dialog.getByLabel('対象エージェント')).toHaveCount(0)
   await dialog.getByLabel('シークレット名（任意）').fill(newSecret.name)
-  await dialog.getByLabel('Base URL', { exact: true }).fill('https://claude.example/gateway/v1')
-  await dialog.getByLabel('API キー', { exact: true }).fill('e2e-claude-fixture-key')
+  await dialog.getByLabel('Base URL', { exact: true }).fill('https://gateway.example/v1')
+  await dialog.getByLabel('API キー', { exact: true }).fill('e2e-shared-fixture-key')
   await dialog.getByRole('button', { name: 'シークレットを作成' }).click()
   await expect(dialog).toHaveCount(0)
-  await expect(page.getByRole('status')).toContainText('「Claude fixture」を作成しました。')
+  await expect(page.getByRole('status')).toContainText('「Shared gateway」を作成しました。')
   expect(profileRequests).toHaveLength(0)
   expect(secretRequests).toEqual([{
     name: newSecret.name,
     tags: newSecret.tags,
-    values: { claude_base_url: 'https://claude.example/gateway', claude_api_key: 'e2e-claude-fixture-key' },
+    values: { base_url: 'https://gateway.example/v1', api_key: 'e2e-shared-fixture-key' },
   }])
 
   await codexMode.selectOption('openai_compatible')
   await expect(codexSecret.locator('option', { hasText: 'Unrelated token' })).toHaveCount(0)
-  await expect(codexSecret.locator('option', { hasText: newSecret.name })).toHaveCount(0)
+  await expect(codexSecret.locator('option', { hasText: newSecret.name })).toHaveCount(1)
   await expect(codexSecret.locator('option[value=""]')).toBeDisabled()
-  await codexSecret.selectOption('codex')
+  await codexSecret.selectOption('shared')
   await save.click()
   await expect.poll(() => profileRequests.length).toBe(1)
   await expect(save).toBeEnabled()
   await save.click()
-  await expect.poll(() => config.compatible_api_secret_ids).toEqual({ codex: 'codex' })
+  await expect.poll(() => config.compatible_api_secret_ids).toEqual({ codex: 'shared' })
 
-  await codexMode.selectOption('auth_json')
   await claudeMode.selectOption('anthropic_compatible')
   await expect(claudeSecret).toHaveValue('')
-  await claudeSecret.selectOption('new-claude')
+  await expect(claudeSecret.locator('option[value="legacy-codex"]')).toHaveText('Legacy Codex gateway')
+  await claudeSecret.selectOption('shared')
   await save.click()
-  await expect.poll(() => config.compatible_api_secret_ids).toEqual({ claude: 'new-claude' })
+  await expect.poll(() => config.compatible_api_secret_ids).toEqual({ codex: 'shared', claude: 'shared' })
+
+  await codexMode.selectOption('auth_json')
+  await save.click()
+  await expect.poll(() => config.compatible_api_secret_ids).toEqual({ claude: 'shared' })
   expect(config.params).toMatchObject({ codex_auth_mode: 'auth_json', claude_auth_mode: 'anthropic_compatible' })
   expect(secretRequests).toHaveLength(1)
-  for (const request of profileRequests) expect(request).not.toContain('e2e-claude-fixture-key')
+  for (const request of profileRequests) expect(request).not.toContain('e2e-shared-fixture-key')
 
   await page.goto(url)
   await expect(codexMode).toHaveValue('auth_json')
-  await expect(claudeSecret).toHaveValue('new-claude')
+  await expect(claudeSecret).toHaveValue('shared')
   await expect(piSecret).toHaveCount(0)
 })

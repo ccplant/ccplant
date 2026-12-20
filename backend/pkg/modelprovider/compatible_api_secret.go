@@ -2,6 +2,7 @@ package modelprovider
 
 import (
 	"fmt"
+	"net/url"
 	"strings"
 )
 
@@ -20,16 +21,26 @@ func ApplyCompatibleAPISecret(values map[string]string, agent string, existing *
 		c.Mode = "anthropic_compatible"
 	}
 	c.Authentication = "api_key"
-	c.BaseURL = strings.TrimSpace(values["base_url"])
-	c.APIKey = values["api_key"]
+	base, sharedURL := values["base_url"]
+	apiKey, sharedKey := values["api_key"]
 	// Use the agent-specific pair whenever either of its keys is present.
 	// A partial override must never send the shared credential to another URL.
-	url, overrideURL := values[agent+"_base_url"]
+	override, overrideURL := values[agent+"_base_url"]
 	key, overrideKey := values[agent+"_api_key"]
 	if overrideURL || overrideKey {
-		c.BaseURL, c.APIKey = strings.TrimSpace(url), key
+		base, apiKey = override, key
+	} else if !sharedURL && !sharedKey {
+		base, apiKey = soleCompatibleAPISecretPair(values)
 	}
+	c.BaseURL, c.APIKey = strings.TrimSpace(base), apiKey
 	c.EndpointPath = strings.TrimSpace(values[agent+"_endpoint_path"])
+	if agent == "claude" && !overrideURL && !overrideKey && c.EndpointPath == "" {
+		// Claude's default endpoint already includes /v1. Keep the common
+		// base intact for clients that append an endpoint without /v1.
+		if u, err := url.Parse(c.BaseURL); err == nil && strings.HasSuffix(strings.TrimRight(u.EscapedPath(), "/"), "/v1") {
+			c.BaseURL = strings.TrimSuffix(strings.TrimRight(c.BaseURL, "/"), "/v1")
+		}
+	}
 	c.HasAPIKey = c.APIKey != ""
 
 	validation := c.Clone()
@@ -40,4 +51,23 @@ func ApplyCompatibleAPISecret(values map[string]string, agent string, existing *
 		return nil, fmt.Errorf("invalid %s compatible API secret: %w", agent, err)
 	}
 	return c, nil
+}
+
+// Earlier versions stored a single provider's URL and key under its prefix.
+// Reuse that pair only when the secret supplies no other routing credentials.
+func soleCompatibleAPISecretPair(values map[string]string) (string, string) {
+	var baseURL, apiKey string
+	found := false
+	for _, agent := range []string{"codex", "claude", "pi"} {
+		base, hasURL := values[agent+"_base_url"]
+		key, hasKey := values[agent+"_api_key"]
+		if !hasURL && !hasKey {
+			continue
+		}
+		if found || !hasURL || !hasKey {
+			return "", ""
+		}
+		baseURL, apiKey, found = base, key, true
+	}
+	return baseURL, apiKey
 }

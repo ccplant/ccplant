@@ -39,9 +39,9 @@ Addon は `api.integration.addon-security-boundary` でcatalog認証とresource 
 
 `api.integration.internal-proxy-aliases` は、Kubernetes preview で、フロントの `/api/v1/internal` と `/api/proxy/internal` がフロント Pod の nginx から Go の heartbeat ハンドラーに到達し、認証なしのリクエストを拒否することを確認します。通常の `/api/config` は Next.js から応答を受けます。`E2E_TARGET_FRONTEND_URL` を指定します。Ingress をポートフォワードする場合は `E2E_PARAM_FRONTEND_HOST` に Ingress のホスト名を指定します。専用の internalIngress を有効にした場合はテストの実行元を許可 CIDR に含めます。フロント nginx の CIDR 拒否を確認する場合は `E2E_PARAM_EXPECT_IP_DENIED=true` を指定します。フロント全体の CIDR 拒否を確認する場合は `E2E_PARAM_EXPECT_FRONTEND_IP_DENIED=true` を指定します。`E2E_PARAM_FORWARDED_FOR` でテスト用の転送ヘッダーを指定できます。リソースは作成しません。
 
-`api.session.compatible-api-settings-secret` は `compatible-api-settings` タグ付きの Secret だけを取得し、プロバイダ別に選んだプロファイルで Claude・Codex・Pi の実 Session を起動します。Pod 内のループバック HTTP fixture で各エージェントの設定に入った認証情報とカスタムパスを検証します。`E2E_PARAM_LIVE_SESSION=true` と preview 専用の `E2E_PARAM_POOL` が必要です。外部のモデル API は呼び出さず、テストが作成した Session、プロファイル、Secret を削除します。
+`api.session.compatible-api-settings-secret` は `compatible-api-settings` タグ付きの Secret だけを取得し、同じ Secret を各プロバイダに指定したプロファイルで Claude・Codex・Pi の実 Session を起動します。Pod 内のループバック HTTP fixture で各エージェントの設定に入った認証情報とカスタムパスを検証します。`E2E_PARAM_LIVE_SESSION=true` と preview 専用の `E2E_PARAM_POOL` が必要です。外部のモデル API は呼び出さず、テストが作成した Session、プロファイル、Secret を削除します。
 
-`frontend.settings.profile-compatible-api-secret-selection` は preview のプロファイル認証画面でシークレットを先に作成し、Codex または Claude Code だけを選んで保存・再表示できることを検証します。API 応答をブラウザーで差し替えます。
+`frontend.settings.profile-compatible-api-secret-selection` は preview のプロファイル認証画面で同じシークレットを使い回し、Codex と Claude Code で個別に有効化できることを検証します。API 応答をブラウザーで差し替えます。
 
 ## ローカル起動
 
