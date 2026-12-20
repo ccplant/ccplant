@@ -168,9 +168,10 @@ func localPullProxyAddress(client *http.Client, target string) (string, bool, er
 
 type runnerClaimResponse struct {
 	Allocation struct {
-		SessionID  string `json:"session_id"`
-		ManagerID  string `json:"manager_id"`
-		Generation int64  `json:"generation"`
+		SessionID        string          `json:"session_id"`
+		ManagerID        string          `json:"manager_id"`
+		Generation       int64           `json:"generation"`
+		WorkloadIdentity json.RawMessage `json:"workload_identity"`
 	} `json:"allocation"`
 	LeaseID      string                           `json:"lease_id"`
 	RuntimeToken string                           `json:"runtime_token"`
@@ -207,12 +208,24 @@ func runRunnerClaimClient(ctx context.Context, srv *Server, client *http.Client,
 			continue
 		}
 		applyRunnerClaimParent(claim, cfg.ProxyURL)
+		boundIdentity := len(claim.Allocation.WorkloadIdentity) > 0
+		if boundIdentity {
+			adoptCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			err := markPoolStockClaimedWithRetry(adoptCtx, client, cfg, claim.Settings)
+			cancel()
+			if err != nil {
+				_ = failRunnerClaim(ctx, client, cfg, claim.Allocation.SessionID, claim.LeaseID)
+				return fmt.Errorf("adopt workload identity runner: %w", err)
+			}
+		}
 		go runDirectRuntimeClient(ctx, client.Transport, claim.Settings.ParentRuntime, cfg.RunnerID, srv.port)
 		if err := ackRunnerClaim(ctx, client, cfg, claim.Allocation.SessionID, claim.LeaseID); err != nil {
 			return fmt.Errorf("ack runner claim: %w", err)
 		}
-		if err := markPoolStockClaimedWithRetry(ctx, client, cfg, claim.Settings); err != nil {
-			return fmt.Errorf("mark pool stock claimed: %w", err)
+		if !boundIdentity {
+			if err := markPoolStockClaimedWithRetry(ctx, client, cfg, claim.Settings); err != nil {
+				return fmt.Errorf("mark pool stock claimed: %w", err)
+			}
 		}
 		if !srv.claimProvisioning() {
 			return fmt.Errorf("runner provisioning is already %s", srv.GetStatus())

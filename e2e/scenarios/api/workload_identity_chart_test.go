@@ -111,3 +111,43 @@ func TestWorkloadIdentityChart(t *testing.T) {
 		t.Fatal("rendered Session Pod configuration omitted the runner wiring or existing container settings")
 	}
 }
+
+func TestWorkloadIdentityProfilesChart(t *testing.T) {
+	helm := envOrDefault("E2E_HELM", "helm")
+	render := func(extra ...string) (string, error) {
+		args := []string{"template", "wif", "../../../chart/session-manager"}
+		for _, value := range append([]string{
+			"session.workloadIdentityProfiles.artifacts.allowedUsers[0]=alice",
+			"session.workloadIdentityProfiles.artifacts.serviceAccountName=wif-artifacts",
+			"session.workloadIdentityProfiles.artifacts.awsWebIdentity.roleArn=arn:aws:iam::123456789012:role/artifacts",
+			"session.workloadIdentityProfiles.artifacts.stock=2",
+			"session.workloadIdentityProfiles.analytics.allowedTeams[0]=example/data",
+			"session.workloadIdentityProfiles.analytics.serviceAccountName=wif-analytics",
+			"session.workloadIdentityProfiles.analytics.googleWorkloadIdentity.credentialConfigMap=analytics-adc",
+			"session.workloadIdentityProfiles.analytics.googleWorkloadIdentity.audience=analytics-oidc",
+		}, extra...) {
+			args = append(args, "--set", value)
+		}
+		output, err := exec.CommandContext(t.Context(), helm, args...).CombinedOutput()
+		return string(output), err
+	}
+
+	output, err := render()
+	if err != nil {
+		t.Fatalf("render workload identity profiles: %v\n%s", err, output)
+	}
+	for _, expected := range []string{"name: AGENTAPI_K8S_WORKLOAD_IDENTITY_PROFILES", "name: \"wif-artifacts\"", "name: \"wif-analytics\"", "analytics-oidc", "sts.amazonaws.com"} {
+		if !strings.Contains(output, expected) {
+			t.Errorf("chart did not render %q", expected)
+		}
+	}
+	for _, invalid := range []string{
+		"session.awsWebIdentity.roleArn=arn:aws:iam::123456789012:role/shared",
+		"session.workloadIdentityProfiles.analytics.serviceAccountName=wif-artifacts",
+		"session.workloadIdentityProfiles.analytics.serviceAccountName=default",
+	} {
+		if output, err := render(invalid); err == nil {
+			t.Errorf("chart accepted %q\n%s", invalid, output)
+		}
+	}
+}

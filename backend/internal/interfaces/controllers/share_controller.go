@@ -110,6 +110,15 @@ func (c *ShareController) CreateShare(ctx echo.Context) error {
 	if err := c.canManage(ctx); err != nil {
 		return err
 	}
+	if c.sessionRouteRepo != nil {
+		route, err := c.sessionRouteRepo.Get(ctx.Request().Context(), ctx.Param("sessionId"))
+		if err != nil {
+			return echo.NewHTTPError(http.StatusServiceUnavailable, "Failed to verify session sharing policy").SetInternal(err)
+		}
+		if route != nil && route.WorkloadIdentityProfile != "" {
+			return echo.NewHTTPError(http.StatusForbidden, "Workload identity sessions cannot be shared")
+		}
+	}
 	var settings sessionShareSettings
 	if err := ctx.Bind(&settings); err != nil || !settings.Mode.Valid() {
 		return echo.NewHTTPError(http.StatusBadRequest, "Choose read_only or read_write")
@@ -182,7 +191,11 @@ func getSharedSessionRoute(ctx context.Context, repo repositories.SessionRouteRe
 	if !ok {
 		return nil, nil
 	}
-	return reader.GetSharedRoute(ctx, sessionID)
+	route, err := reader.GetSharedRoute(ctx, sessionID)
+	if route != nil && route.WorkloadIdentityProfile != "" {
+		return nil, nil
+	}
+	return route, err
 }
 
 func (c *ShareController) sharedMode(ctx echo.Context, sessionID string) entities.SessionShareMode {

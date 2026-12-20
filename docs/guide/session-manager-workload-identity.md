@@ -163,3 +163,38 @@ ccplant session-manager install \
 2. AWS CLIが入った対象コンテナでは、`aws sts get-caller-identity` でロールを確認します。ManagerのS3接続は実際のWorkspace保存やチェックポイント保存でも確認できます。
 3. Google Cloudは、対象コンテナでADCを使って権限を付与したAPIを呼び出します。gcloud CLIが入っている場合は `gcloud auth application-default print-access-token >/dev/null` で交換だけを先に確認できます。トークンの内容は表示しません。
 4. トークン交換エラーでは、issuer、audience、namespaceを含むKSAのsubjectを確認します。交換は成功して対象APIが拒否する場合は、AWSロール、Googleサービスアカウント、または直接権限を付けたprincipalのリソース権限を確認します。
+
+## 1 台の Manager でセッションごとに WIF を選ぶ
+
+Kubernetes Session Manager の Helm values に `session.workloadIdentityProfiles` を設定します。親 API と Session Manager を、この設定をサポートする同じバージョンで配備します。各プロファイルの ServiceAccount はチャートが作成します。クラウド側の信頼条件には該当 ServiceAccount の subject を設定してください。
+
+```yaml
+session:
+  workloadIdentityProfiles:
+    artifacts:
+      serviceAccountName: wif-artifacts
+      allowedUsers: ["<ccplant-user-id>"]
+      stock: 2
+      awsWebIdentity:
+        roleArn: arn:aws:iam::123456789012:role/ccplant-artifacts
+    analytics:
+      serviceAccountName: wif-analytics
+      allowedTeams: ["example/data-platform"]
+      googleWorkloadIdentity:
+        credentialConfigMap: analytics-google-adc
+        audience: https://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/ccplant/providers/cluster
+```
+
+たとえば個人セッションで `artifacts` を指定するには、`/start` に次の JSON を渡します。
+
+```json
+{"scope":"user","tags":{"wif":"artifacts"},"params":{"pool":"build"}}
+```
+
+チーム向けには `scope: team`、チームの `team_id`、`wif: analytics` を指定します。親 API がそのスコープでのセッション作成を認可し、選択した Manager が明示的な `wif` タグと所有者を照合します。チームセッションを操作できるメンバーは、そのセッションのクラウド権限を利用できるものとして扱います。WIF 付きセッションでは共有とタグによる自動再利用が無効になります。
+
+プロファイルの有効化後、タグなしのセッションには共通の Session Pod 設定が適用されます。プロファイルと共通の `session.awsWebIdentity`・`session.googleWorkloadIdentity` は併用できません。既存の ServiceAccount を参照する場合は、共通 Session Pod 用のアカウントにクラウド権限が付いていないことを確認してください。Manager のストレージ接続用 WIF はトップレベルで設定します。
+
+`stock` は Manager のインストール先 pool に確保する、DinD なしの待機 Pod 数です。省略または 0 の場合も、対象プロファイルの割り当てがあれば必要な Pod を作ります。pool の `max_runners` は共通 Pod と WIF 付き Pod の合計に適用されます。在庫の Pod にも短命トークンが投影されます。
+
+許可リストや WIF の設定変更は、更新後の Manager による新規割り当てとワークロード再作成に反映されます。稼働中のセッションからすでに付与したアクセスを取り消す場合は、対象セッションを停止し、必要に応じてクラウド側の IAM 設定を更新してください。

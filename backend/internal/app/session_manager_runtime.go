@@ -805,6 +805,16 @@ func reconcileSessionRunnerPool(ctx context.Context, manager sessionRunnerInfras
 	// The three counts above describe one pre-reconciliation snapshot. Creation
 	// remains serialized per pool so MaxRunners is enforced across both variants.
 	total := max(localTotal, pool.TotalRunners)
+	if identityInventory, ok := manager.(interface {
+		ReconcileWorkloadIdentityStock(context.Context, *sessionrunnercore.PoolSupplier, int) (int, error)
+	}); ok {
+		var err error
+		total, err = identityInventory.ReconcileWorkloadIdentityStock(ctx, pool, total)
+		if err != nil {
+			log.Printf("[SESSION_MANAGER] Reconcile workload identity stock in pool %s: %v", pool.Pool, err)
+			return
+		}
+	}
 	for _, dind := range []bool{false, true} {
 		if err := idleErr[boolIndex(dind)]; err != nil {
 			log.Printf("[SESSION_MANAGER] Count pool %s idle runners (dind=%t): %v", pool.Pool, dind, err)

@@ -372,6 +372,26 @@ scenarios:
     package: ./scenarios/api
     test: TestWorkloadIdentityChart
     timeout: 1m
+  - id: api.session.workload-identity-profiles-chart
+    category: session
+    description: WIF プロファイルの分離と共通 WIF 併用時の Helm レンダリング拒否を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestWorkloadIdentityProfilesChart
+    timeout: 1m
+  - id: api.session.workload-identity-profiles
+    category: session
+    description: 同一 Manager の個人・チーム向け WIF、タグなしの ServiceAccount、認可と共有の拒否を確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestWorkloadIdentityProfiles
+    timeout: 15m
+    capabilities: [external-session-manager, kubernetes-session-inspection]
+    parameters:
+      live_session: true
+      pool: ""
+      manager_namespace: ""
+      team_id: ""
   - id: api.session.s3-projected-web-identity
     category: session
     description: Session Managerの実PodでS3向けOIDCトークンの投影を検証し、IAMで信頼済みの場合はAWS STSでの交換も検証する

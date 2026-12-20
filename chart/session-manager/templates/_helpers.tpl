@@ -123,3 +123,32 @@ volumes:
           path: credential-configuration.json
   {{- end }}
 {{- end -}}
+
+{{- define "session-manager.workloadIdentityProfiles" -}}
+{{- $profiles := dict -}}
+{{- $accounts := dict -}}
+{{- $managerAccount := include "session-manager.serviceAccountName" . -}}
+{{- $sessionAccount := include "session-manager.sessionServiceAccountName" . -}}
+{{- range $name, $profile := .Values.session.workloadIdentityProfiles }}
+{{- if or $.Values.session.awsWebIdentity.roleArn $.Values.session.googleWorkloadIdentity.credentialConfigMap }}
+{{- fail "session.workloadIdentityProfiles cannot be combined with a shared Session Pod workload identity" }}
+{{- end }}
+{{- $sharedAnnotations := $.Values.session.serviceAccount.annotations | default dict -}}
+{{- if or (hasKey $sharedAnnotations "eks.amazonaws.com/role-arn") (hasKey $sharedAnnotations "iam.gke.io/gcp-service-account") }}
+{{- fail "session.workloadIdentityProfiles cannot be combined with a shared Session Pod ServiceAccount cloud identity" }}
+{{- end }}
+{{- $account := required "a workload identity profile requires serviceAccountName" $profile.serviceAccountName -}}
+{{- if or (eq $account "default") (eq $account $managerAccount) (eq $account $sessionAccount) (hasKey $accounts $account) }}
+{{- fail (printf "workload identity profile %q must use a distinct ServiceAccount" $name) }}
+{{- end }}
+{{- $_ := set $accounts $account true -}}
+{{- $aws := merge (deepCopy ($profile.awsWebIdentity | default dict)) (dict "audience" "sts.amazonaws.com" "expirationSeconds" 3600) -}}
+{{- $google := merge (deepCopy ($profile.googleWorkloadIdentity | default dict)) (dict "expirationSeconds" 3600) -}}
+{{- $rendered := include "session-manager.workloadIdentity" (dict "awsWebIdentity" $aws "googleWorkloadIdentity" $google) | fromYaml -}}
+{{- if or (not $rendered.env) (not (or $profile.allowedUsers $profile.allowedTeams)) }}
+{{- fail (printf "workload identity profile %q requires a provider and at least one allowed subject" $name) }}
+{{- end }}
+{{- $_ := set $profiles $name (merge $rendered (dict "serviceAccountName" $account "stock" ($profile.stock | default 0) "allowedUsers" $profile.allowedUsers "allowedTeams" $profile.allowedTeams)) -}}
+{{- end -}}
+{{- toJson $profiles -}}
+{{- end -}}

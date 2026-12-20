@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"fmt"
+	coreRunner "github.com/takutakahashi/agentapi-proxy/internal/core/sessionrunner"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -14,6 +15,7 @@ import (
 
 // KubernetesSession represents a session running in a Kubernetes Deployment
 type KubernetesSession struct {
+	workloadIdentity  *coreRunner.WorkloadIdentityRunner
 	id                string
 	request           *entities.RunServerRequest
 	deploymentName    string

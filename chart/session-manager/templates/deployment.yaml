@@ -151,6 +151,10 @@ spec:
             - {name: AGENTAPI_K8S_SESSION_PROVISIONER_PROXY_URL, value: {{ printf "http://%s.%s.svc.cluster.local:%v" (include "session-manager.fullname" .) .Release.Namespace .Values.service.port | quote }}}
             - name: AGENTAPI_K8S_SESSION_PROVISIONER_TOKEN
               valueFrom: {secretKeyRef: {name: {{ required "session.provisioner.tokenSecretRef.name is required" .Values.session.provisioner.tokenSecretRef.name | quote }}, key: {{ .Values.session.provisioner.tokenSecretRef.key | quote }}}}
+            {{- with .Values.session.workloadIdentityProfiles }}
+            - name: AGENTAPI_K8S_WORKLOAD_IDENTITY_PROFILES
+              value: {{ include "session-manager.workloadIdentityProfiles" $ | quote }}
+            {{- end }}
             {{- with .Values.extraEnv }}{{ toYaml . | nindent 12 }}{{- end }}
           {{- with .Values.extraEnvFrom }}
           envFrom: {{ toYaml . | nindent 12 }}

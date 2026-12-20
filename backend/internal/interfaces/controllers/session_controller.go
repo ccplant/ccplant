@@ -797,6 +797,9 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 		}
 		preview, err := previewer.PreviewSession(ctx.Request().Context(), sessionID, startReq, userID, userRole, teams)
 		if err != nil {
+			if errors.Is(err, sessionrunnercore.ErrUnauthorized) {
+				return echo.NewHTTPError(http.StatusForbidden, "session workload identity is not allowed")
+			}
 			var quotaErr *sessionrunnercore.QuotaExceededError
 			if errors.As(err, &quotaErr) {
 				return ctx.JSON(http.StatusTooManyRequests, map[string]any{
@@ -954,6 +957,9 @@ func withTriggerCredentialPrincipal(ctx context.Context, claims executiontoken.E
 }
 
 func (c *SessionController) previewReuseStartSession(ctx echo.Context, startReq entities.StartRequest, ownerUserID string) (string, bool, string, error) {
+	if _, requested := startReq.Tags[sessionrunnercore.WorkloadIdentityTag]; requested {
+		return "", false, "", nil
+	}
 	if len(startReq.ReuseMatchTags) == 0 || startReq.ReuseMessage == "" {
 		return "", false, "", nil
 	}
@@ -972,6 +978,9 @@ func (c *SessionController) previewReuseStartSession(ctx echo.Context, startReq 
 		}
 		sort.SliceStable(routes, func(i, j int) bool { return routes[i].StartedAt.After(routes[j].StartedAt) })
 		for _, route := range routes {
+			if route.WorkloadIdentityProfile != "" {
+				continue
+			}
 			if route.Transport == repositories.SessionRouteTransportDirectRuntime && route.Scope == string(startReq.Scope) &&
 				route.TeamID == startReq.TeamID && (startReq.Scope == entities.ScopeTeam || route.UserID == ownerUserID) &&
 				tagsContain(route.Tags, startReq.ReuseMatchTags) && !terminalReuseStatus(route.Status) {
@@ -993,6 +1002,9 @@ func (c *SessionController) previewReuseStartSession(ctx echo.Context, startReq 
 // Direct-runtime prompts are appended to the durable reverse-RPC queue, so the
 // request is not lost while a matching session is still connecting.
 func (c *SessionController) reuseStartSession(ctx echo.Context, startReq entities.StartRequest, ownerUserID string) (string, bool, error) {
+	if _, requested := startReq.Tags[sessionrunnercore.WorkloadIdentityTag]; requested {
+		return "", false, nil
+	}
 	if len(startReq.ReuseMatchTags) == 0 || startReq.ReuseMessage == "" {
 		return "", false, nil
 	}
@@ -1014,6 +1026,9 @@ func (c *SessionController) reuseStartSession(ctx echo.Context, startReq entitie
 		}
 		sort.SliceStable(routes, func(i, j int) bool { return routes[i].StartedAt.After(routes[j].StartedAt) })
 		for _, route := range routes {
+			if route.WorkloadIdentityProfile != "" {
+				continue
+			}
 			if route.Transport != repositories.SessionRouteTransportDirectRuntime ||
 				route.Scope != string(startReq.Scope) || route.TeamID != startReq.TeamID ||
 				(startReq.Scope != entities.ScopeTeam && route.UserID != ownerUserID) ||
@@ -3631,6 +3646,9 @@ func applySessionProfile(
 		if len(cfg.Tags()) > 0 {
 			merged := make(map[string]string, len(cfg.Tags()))
 			for k, v := range cfg.Tags() {
+				if k == sessionrunnercore.WorkloadIdentityTag {
+					continue
+				}
 				merged[k] = v
 			}
 			for k, v := range startReq.Tags {

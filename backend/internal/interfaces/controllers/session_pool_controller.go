@@ -23,6 +23,7 @@ import (
 	sessionallocation "github.com/takutakahashi/agentapi-proxy/internal/core/sessionallocation"
 	core "github.com/takutakahashi/agentapi-proxy/internal/core/sessionrunner"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/esmcontrol"
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/services"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
@@ -1229,11 +1230,12 @@ func (c *SessionPoolController) ListAvailablePools(ctx echo.Context) error {
 }
 
 type runnerRegisterRequest struct {
-	RunnerID     string            `json:"runner_id"`
-	Pool         string            `json:"pool"`
-	PodName      string            `json:"pod_name,omitempty"`
-	Namespace    string            `json:"namespace,omitempty"`
-	Capabilities map[string]string `json:"capabilities,omitempty"`
+	RunnerID         string                       `json:"runner_id"`
+	Pool             string                       `json:"pool"`
+	PodName          string                       `json:"pod_name,omitempty"`
+	Namespace        string                       `json:"namespace,omitempty"`
+	Capabilities     map[string]string            `json:"capabilities,omitempty"`
+	WorkloadIdentity *core.WorkloadIdentityRunner `json:"workload_identity,omitempty"`
 }
 
 func (c *SessionPoolController) RegisterRunner(ctx echo.Context) error {
@@ -1257,7 +1259,7 @@ func (c *SessionPoolController) RegisterRunner(ctx echo.Context) error {
 	if err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to create runner token")
 	}
-	runner := &core.Runner{ID: input.RunnerID, ManagerID: manager.ID, Pool: pool.Pool, Capabilities: input.Capabilities, TokenHash: tokenHash, Status: core.RunnerIdle, PodName: input.PodName, Namespace: input.Namespace}
+	runner := &core.Runner{ID: input.RunnerID, ManagerID: manager.ID, Pool: pool.Pool, Capabilities: input.Capabilities, WorkloadIdentity: input.WorkloadIdentity, TokenHash: tokenHash, Status: core.RunnerIdle, PodName: input.PodName, Namespace: input.Namespace}
 	if err := c.store.CreateRunner(ctx.Request().Context(), runner); err != nil {
 		return sessionRunnerStoreError(err)
 	}
@@ -1310,8 +1312,22 @@ func (c *SessionPoolController) claimRunnerAllocation(ctx echo.Context, stage *s
 		}
 		defer cancelSubscription()
 	}
+	claim := c.store.ClaimNext
+	if runner.WorkloadIdentity != nil {
+		authorizedStore, ok := c.store.(interface {
+			ClaimNextAuthorized(context.Context, string, string, time.Duration, func(context.Context, core.WorkloadIdentityGrant) (bool, error)) (*core.Allocation, bool, error)
+		})
+		if !ok || c.managerTunnel == nil {
+			return echo.NewHTTPError(http.StatusServiceUnavailable, "workload identity authorization is unavailable")
+		}
+		claim = func(requestCtx context.Context, pool, runnerID string, lease time.Duration) (*core.Allocation, bool, error) {
+			return authorizedStore.ClaimNextAuthorized(requestCtx, pool, runnerID, lease, func(checkCtx context.Context, grant core.WorkloadIdentityGrant) (bool, error) {
+				return c.authorizeWorkloadIdentityGrant(checkCtx, grant)
+			})
+		}
+	}
 	for {
-		allocation, found, claimErr := c.store.ClaimNext(ctx.Request().Context(), runner.Pool, runner.ID, 45*time.Second)
+		allocation, found, claimErr := claim(ctx.Request().Context(), runner.Pool, runner.ID, 45*time.Second)
 		if claimErr != nil {
 			return sessionRunnerStoreError(claimErr)
 		}
@@ -1560,11 +1576,22 @@ func (c *SessionPoolController) heartbeatManager(ctx echo.Context, stage *string
 		if pool.ManagerID == manager.ID {
 			copy := *pool
 			copy.PendingRunners = make(map[string]int)
+			copy.PendingIdentityRunners = make(map[string]map[string]int)
 			for _, allocation := range pendingAllocations {
 				if allocation.Pool != pool.Pool || (len(allocation.AuthorizedManagerIDs) > 0 && !containsString(allocation.AuthorizedManagerIDs, manager.ID)) {
 					continue
 				}
-				copy.PendingRunners[strconv.FormatBool(strings.EqualFold(allocation.Requirements["dind"], "true"))]++
+				capability := strconv.FormatBool(strings.EqualFold(allocation.Requirements["dind"], "true"))
+				if grant := allocation.WorkloadIdentity; grant != nil {
+					if grant.ManagerID == manager.ID {
+						if copy.PendingIdentityRunners[grant.Revision] == nil {
+							copy.PendingIdentityRunners[grant.Revision] = make(map[string]int)
+						}
+						copy.PendingIdentityRunners[grant.Revision][capability]++
+					}
+					continue
+				}
+				copy.PendingRunners[capability]++
 			}
 			for _, allocation := range allocationsByPool[pool.Pool] {
 				if allocation.RunnerID == "" {
@@ -2022,17 +2049,47 @@ func (c *SessionPoolController) ensureLogicalPoolExists(ctx context.Context, nam
 	return err
 }
 
+func (c *SessionPoolController) authorizeWorkloadIdentityGrant(ctx context.Context, grant core.WorkloadIdentityGrant) (bool, error) {
+	checkCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	revision, err := esmcontrol.AuthorizeWorkloadIdentity(checkCtx, c.managerTunnel, grant.ManagerID, grant.Subject)
+	if errors.Is(err, core.ErrUnauthorized) {
+		return false, nil
+	}
+	return err == nil && revision == grant.Revision, err
+}
+
 func (c *SessionPoolController) prepareClaimRoute(ctx context.Context, allocation *core.Allocation, runner *core.Runner) error {
 	if allocation == nil || runner == nil ||
 		(len(allocation.AuthorizedManagerIDs) > 0 && !containsString(allocation.AuthorizedManagerIDs, runner.ManagerID)) {
 		return core.ErrUnauthorized
 	}
 	if c.routes == nil {
+		if allocation.WorkloadIdentity != nil {
+			return core.ErrUnauthorized
+		}
 		return nil
 	}
 	route, err := c.routes.Get(ctx, allocation.SessionID)
 	if err != nil || route == nil {
+		if err == nil && allocation.WorkloadIdentity != nil {
+			return core.ErrConflict
+		}
 		return err
+	}
+	if grant := allocation.WorkloadIdentity; grant != nil {
+		if route.WorkloadIdentityProfile != grant.Subject.Profile || route.UserID != grant.Subject.UserID ||
+			route.Scope != string(grant.Subject.Scope) || route.TeamID != grant.Subject.TeamID ||
+			!grant.Matches(runner.ManagerID, runner.WorkloadIdentity) {
+			return core.ErrUnauthorized
+		}
+		allowed, err := c.authorizeWorkloadIdentityGrant(ctx, *grant)
+		if err != nil {
+			return err
+		}
+		if !allowed {
+			return core.ErrUnauthorized
+		}
 	}
 	if route.Generation != allocation.Generation {
 		// A replacement must not inherit the previous runtime's completion TTL.
@@ -2051,6 +2108,10 @@ func (c *SessionPoolController) repairManagerRoutes(ctx context.Context, manager
 		return nil
 	}
 	for _, allocation := range allocations {
+		// WIF routes are published only by the authenticated claim path.
+		if allocation.WorkloadIdentity != nil {
+			continue
+		}
 		if allocation.ManagerID != managerID || allocation.RunnerID == "" ||
 			(allocation.Status != core.AllocationLeased && allocation.Status != core.AllocationClaimed && allocation.Status != core.AllocationRunning) {
 			continue
