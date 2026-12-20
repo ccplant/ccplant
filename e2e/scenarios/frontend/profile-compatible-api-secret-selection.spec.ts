@@ -1,13 +1,13 @@
 import { expect, test } from '@playwright/test'
 
-test('selects compatible API secrets independently for each provider @profile-compatible-api-secret-selection', async ({ page }, testInfo) => {
+test('creates a secret before selecting an agent and saves a single compatible provider @profile-compatible-api-secret-selection', async ({ page }, testInfo) => {
   const owner = 'gateway-ui-e2e'
   const profileID = 'gateway-profile'
   const tagged = (id: string, name: string) => ({ id, name, tags: ['compatible-api-settings'], keys: ['base_url', 'api_key'], version: 1 })
   let config: Record<string, unknown> = {}
   const secretRequests: unknown[] = []
   const profileRequests: string[] = []
-  const newSecret = { ...tagged('new-pi', 'Gateway profile Pi 互換 API'), keys: ['pi_base_url', 'pi_api_key', 'pi_endpoint_path'] }
+  const newSecret = { ...tagged('new-claude', 'Claude fixture'), keys: ['claude_base_url', 'claude_api_key'] }
   const profile = { id: profileID, name: 'Gateway profile', scope: 'user', created_at: '', updated_at: '' }
 
   await page.context().addCookies([{ name: 'agentapi_token', value: 'gateway-ui-fixture', url: new URL(String(testInfo.project.use.baseURL)).origin }])
@@ -52,41 +52,48 @@ test('selects compatible API secrets independently for each provider @profile-co
   const save = page.getByRole('button', { name: '保存', exact: true })
 
   await expect(codexSecret).toHaveCount(0)
-  await codexMode.selectOption('openai_compatible')
-  await claudeMode.selectOption('bedrock')
-  await expect(codexSecret.locator('option', { hasText: 'Unrelated token' })).toHaveCount(0)
-  await expect(codexSecret.locator('option[value=""]')).toBeDisabled()
-  await expect(codexSecret.locator('option', { hasText: 'シークレットを使わない' })).toHaveCount(0)
-  await codexSecret.selectOption('codex')
-  await expect(piSecret).toHaveCount(0)
-  await page.getByLabel('Pi で互換 API を使う').check()
-  await piSecret.selectOption({ label: 'シークレットを新規作成' })
-  await page.getByLabel('Pi Base URL').fill('https://pi.example')
-  await page.getByLabel('Pi API キー').fill('e2e-pi-fixture-key')
-  await page.getByLabel('Pi API パス').fill('/v1/chat/completions')
   await expect(claudeSecret).toHaveCount(0)
-  await save.click()
-  await expect(piSecret).toHaveValue('new-pi')
-  await expect(save).toBeEnabled()
-  await save.click()
-  await expect.poll(() => config.compatible_api_secret_ids).toEqual({ codex: 'codex', pi: 'new-pi' })
+  await expect(piSecret).toHaveCount(0)
+
+  await page.getByRole('button', { name: '互換 API シークレットを新規作成' }).click()
+  const dialog = page.getByRole('dialog', { name: '互換 API シークレットを新規作成' })
+  await dialog.getByLabel('対象エージェント').selectOption('claude')
+  await dialog.getByLabel('シークレット名（任意）').fill(newSecret.name)
+  await dialog.getByLabel('Base URL', { exact: true }).fill('https://claude.example/gateway/v1')
+  await dialog.getByLabel('API キー', { exact: true }).fill('e2e-claude-fixture-key')
+  await dialog.getByRole('button', { name: 'シークレットを作成' }).click()
+  await expect(dialog).toHaveCount(0)
+  await expect(page.getByRole('status')).toContainText('「Claude fixture」を作成しました。')
+  expect(profileRequests).toHaveLength(0)
   expect(secretRequests).toEqual([{
     name: newSecret.name,
     tags: newSecret.tags,
-    values: {
-      pi_base_url: 'https://pi.example', pi_api_key: 'e2e-pi-fixture-key', pi_endpoint_path: '/v1/chat/completions',
-    },
+    values: { claude_base_url: 'https://claude.example/gateway', claude_api_key: 'e2e-claude-fixture-key' },
   }])
-  for (const request of profileRequests) expect(request).not.toContain('e2e-pi-fixture-key')
-  expect(config.params).toMatchObject({ codex_auth_mode: 'openai_compatible', claude_auth_mode: 'bedrock' })
+
+  await codexMode.selectOption('openai_compatible')
+  await expect(codexSecret.locator('option', { hasText: 'Unrelated token' })).toHaveCount(0)
+  await expect(codexSecret.locator('option', { hasText: newSecret.name })).toHaveCount(0)
+  await expect(codexSecret.locator('option[value=""]')).toBeDisabled()
+  await codexSecret.selectOption('codex')
+  await save.click()
+  await expect.poll(() => profileRequests.length).toBe(1)
+  await expect(save).toBeEnabled()
+  await save.click()
+  await expect.poll(() => config.compatible_api_secret_ids).toEqual({ codex: 'codex' })
+
+  await codexMode.selectOption('auth_json')
+  await claudeMode.selectOption('anthropic_compatible')
+  await expect(claudeSecret).toHaveValue('')
+  await claudeSecret.selectOption('new-claude')
+  await save.click()
+  await expect.poll(() => config.compatible_api_secret_ids).toEqual({ claude: 'new-claude' })
+  expect(config.params).toMatchObject({ codex_auth_mode: 'auth_json', claude_auth_mode: 'anthropic_compatible' })
+  expect(secretRequests).toHaveLength(1)
+  for (const request of profileRequests) expect(request).not.toContain('e2e-claude-fixture-key')
 
   await page.goto(url)
-  await expect(codexSecret).toHaveValue('codex')
-  await expect(piSecret).toHaveValue('new-pi')
-  await expect(claudeMode).toHaveValue('bedrock')
-  await codexMode.selectOption('auth_json')
-  await expect(codexSecret).toHaveCount(0)
-  await save.click()
-  await expect.poll(() => config.compatible_api_secret_ids).toEqual({ pi: 'new-pi' })
-  expect(config.params).toMatchObject({ codex_auth_mode: 'auth_json', claude_auth_mode: 'bedrock' })
+  await expect(codexMode).toHaveValue('auth_json')
+  await expect(claudeSecret).toHaveValue('new-claude')
+  await expect(piSecret).toHaveCount(0)
 })

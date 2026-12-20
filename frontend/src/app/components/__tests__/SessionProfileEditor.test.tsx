@@ -285,7 +285,7 @@ it('requires a secret for an explicitly selected compatible API', async () => {
   const select = screen.getByLabelText('Codex の互換 API シークレット')
   expect(select).toBeRequired()
   expect(screen.getByRole('option', { name: 'シークレットを選択' })).toBeDisabled()
-  expect(screen.getByRole('option', { name: 'シークレットを新規作成' })).toBeEnabled()
+  expect(screen.getByRole('button', { name: '互換 API シークレットを新規作成' })).toBeEnabled()
   fireEvent.submit(select.closest('form')!)
   expect(screen.getByText('Codex の互換 API シークレットを選択してください')).toBeVisible()
   expect(mocks.update).not.toHaveBeenCalled()

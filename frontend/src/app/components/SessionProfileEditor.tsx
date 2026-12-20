@@ -61,7 +61,6 @@ const profileSections = [
   { slug: 'history', label: 'バージョン履歴', icon: History, group: '管理' },
 ]
 
-const CREATE_COMPATIBLE_API_SECRET = 'create'
 const COMPATIBLE_API_SECRET_TAG = 'compatible-api-settings'
 const compatibleAPILabels = { codex: 'Codex', claude: 'Claude Code', pi: 'Pi' }
 type CompatibleAPIProvider = keyof typeof compatibleAPILabels
@@ -123,7 +122,12 @@ export default function SessionProfileEditor({
   const [sourceProfileId, setSourceProfileId] = useState('')
   const [availableProfiles, setAvailableProfiles] = useState<SessionProfile[]>([])
   const [availableSecrets, setAvailableSecrets] = useState<SettingsSecret[]>([])
-  const [compatibleAPIDrafts, setCompatibleAPIDrafts] = useState<Partial<Record<CompatibleAPIProvider, Record<string, string>>>>({})
+  const compatibleAPISecretDialog = useRef<HTMLDialogElement>(null)
+  const [secretProvider, setSecretProvider] = useState<CompatibleAPIProvider>('codex')
+  const [secretDraft, setSecretDraft] = useState<Record<string, string>>({})
+  const [secretError, setSecretError] = useState('')
+  const [creatingSecret, setCreatingSecret] = useState(false)
+  const [createdSecretName, setCreatedSecretName] = useState('')
   const [piCompatibleAPI, setPiCompatibleAPI] = useState(false)
   const [compatibleAPISecretIds, setCompatibleAPISecretIds] = useState<Partial<Record<CompatibleAPIProvider, string>>>({})
   const [selectedSecretIds, setSelectedSecretIds] = useState<string[]>([])
@@ -248,7 +252,10 @@ export default function SessionProfileEditor({
         const owner = settingsTeamId || (scope === 'team' ? teamId : (await client.getUserInfo()).principal_id)
         if (!owner || !active) return
         const secrets = await client.listSettingsSecrets(owner)
-        if (active) setAvailableSecrets(secrets)
+        if (active) setAvailableSecrets(current => [
+          ...secrets,
+          ...current.filter(secret => !secrets.some(listed => listed.id === secret.id)),
+        ])
       } catch { /* Settings owner is unavailable. */ }
     }
     void loadSecrets()
@@ -291,7 +298,7 @@ export default function SessionProfileEditor({
       setCompatibleAPISecretIds(sharedSecret
         ? { codex: sharedSecret, claude: sharedSecret, pi: sharedSecret }
         : cfg?.compatible_api_secret_ids ?? {})
-      setCompatibleAPIDrafts({})
+      setCreatedSecretName('')
       setPiCompatibleAPI(Boolean(sharedSecret || cfg?.compatible_api_secret_ids?.pi || cfg?.pi_connection))
       setSkills(cfg?.skills ?? [])
       setPiPackages((cfg?.pi_packages ?? []).join('\n'))
@@ -379,7 +386,7 @@ export default function SessionProfileEditor({
       setSourceProfileId('')
       setSelectedSecretIds([])
       setCompatibleAPISecretIds({})
-      setCompatibleAPIDrafts({})
+      setCreatedSecretName('')
       setPiCompatibleAPI(false)
       setSkills([])
       setPiPackages('')
@@ -493,6 +500,31 @@ export default function SessionProfileEditor({
     setProfileRepositories(current => current.filter((_, i) => i !== index))
   }
 
+  const createCompatibleAPISecret = async (event: React.FormEvent) => {
+    event.preventDefault()
+    if (creatingSecret) return
+    setCreatingSecret(true)
+    setSecretError('')
+    try {
+      const values = compatibleAPISecretValues(secretProvider, secretDraft)
+      const client = createAgentAPIProxyClientFromStorage()
+      const owner = settingsTeamId || (scope === 'team' ? teamId : (await client.getUserInfo()).principal_id)
+      if (!owner) throw new Error('シークレットの保存先を確認できませんでした')
+      const secret = await client.createSettingsSecret(owner, {
+        name: secretDraft.name?.trim() || compatibleAPILabels[secretProvider] + ' 互換 API',
+        tags: [COMPATIBLE_API_SECRET_TAG],
+        values,
+      })
+      setAvailableSecrets(secrets => [...secrets.filter(item => item.id !== secret.id), secret])
+      setCreatedSecretName(secret.name)
+      compatibleAPISecretDialog.current?.close()
+    } catch (error) {
+      setSecretError(error instanceof Error ? error.message : 'シークレットの作成に失敗しました')
+    } finally {
+      setCreatingSecret(false)
+    }
+  }
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     setError(null)
@@ -603,7 +635,6 @@ export default function SessionProfileEditor({
       const parsedGitHubRepositories = githubRepositories.split('\n').map(value => value.trim()).filter(Boolean)
       const parsedAuthorizedTeamIds = authorizedTeamIds.split('\n').map(value => value.trim()).filter(Boolean)
       const compatibleSecrets: Partial<Record<CompatibleAPIProvider, string>> = {}
-      const drafts: Array<{ agent: CompatibleAPIProvider; values: Record<string, string> }> = []
       const enabledProviders = {
         codex: codexAuthMode === 'openai_compatible',
         claude: claudeAuthMode === 'anthropic_compatible',
@@ -613,26 +644,7 @@ export default function SessionProfileEditor({
         if (!enabledProviders[agent]) continue
         const id = compatibleAPISecretIds[agent]
         if (!id) throw new Error(compatibleAPILabels[agent] + ' の互換 API シークレットを選択してください')
-        if (id === CREATE_COMPATIBLE_API_SECRET) {
-          drafts.push({ agent, values: compatibleAPISecretValues(agent, compatibleAPIDrafts[agent] ?? {}) })
-        } else {
-          compatibleSecrets[agent] = id
-        }
-      }
-      if (drafts.length > 0) {
-        const owner = settingsTeamId || (scope === 'team' ? teamId : (await client.getUserInfo()).principal_id)
-        if (!owner) throw new Error('シークレットの保存先を確認できませんでした')
-        for (const { agent, values } of drafts) {
-          const secret = await client.createSettingsSecret(owner, {
-            name: name.trim() + ' ' + compatibleAPILabels[agent] + ' 互換 API',
-            tags: [COMPATIBLE_API_SECRET_TAG],
-            values,
-          })
-          compatibleSecrets[agent] = secret.id
-          setAvailableSecrets(secrets => [...secrets, secret])
-          setCompatibleAPISecretIds(ids => ({ ...ids, [agent]: secret.id }))
-          setCompatibleAPIDrafts(draft => ({ ...draft, [agent]: undefined }))
-        }
+        compatibleSecrets[agent] = id
       }
       const config = {
         ...extraConfig,
@@ -722,11 +734,6 @@ export default function SessionProfileEditor({
         ? keys.includes(agent + '_base_url') && keys.includes(agent + '_api_key')
         : keys.includes('base_url') && keys.includes('api_key')
     })
-    const draft = compatibleAPIDrafts[agent] ?? {}
-    const updateDraft = (values: Record<string, string>) => {
-      setCompatibleAPIDrafts(drafts => ({ ...drafts, [agent]: values }))
-      setDirty(true)
-    }
     return <div className="space-y-3">
       <label htmlFor={fieldID} className="block text-sm font-medium">{label} の互換 API シークレット</label>
       <select id={fieldID} value={id} disabled={isSubmitting} required onChange={e => {
@@ -735,15 +742,8 @@ export default function SessionProfileEditor({
       }} className="w-full px-3 py-2 text-sm border rounded-lg dark:bg-gray-700 dark:text-white">
         <option value="" disabled>シークレットを選択</option>
         {secrets.map(secret => <option key={secret.id} value={secret.id}>{secret.name}</option>)}
-        <option value={CREATE_COMPATIBLE_API_SECRET}>シークレットを新規作成</option>
-        {id && id !== CREATE_COMPATIBLE_API_SECRET && !secrets.some(secret => secret.id === id) && <option value={id} disabled>保存済みのシークレット</option>}
+        {id && !secrets.some(secret => secret.id === id) && <option value={id} disabled>保存済みのシークレット</option>}
       </select>
-      {id === CREATE_COMPATIBLE_API_SECRET && <fieldset className="space-y-3 rounded-lg border p-3" disabled={isSubmitting}>
-        <legend className="text-sm font-medium">{label} の新規シークレット</legend>
-        <CompatibleAPISecretField label={label + ' Base URL'} field="base_url" type="url" required values={draft} onChange={updateDraft} />
-        <CompatibleAPISecretField label={label + ' API キー'} field="api_key" type="password" required values={draft} onChange={updateDraft} />
-        <CompatibleAPISecretField label={label + ' API パス'} field="endpoint_path" values={draft} onChange={updateDraft} />
-      </fieldset>}
     </div>
   }
 
@@ -876,7 +876,7 @@ export default function SessionProfileEditor({
             {active.slug === 'inheritance' && <div className="space-y-5">
             <div>
               <label htmlFor="profile-settings-team" className="block text-sm font-medium mb-1">ベースにする設定</label>
-              <select id="profile-settings-team" value={settingsTeamId} onChange={e => { setSettingsTeamId(e.target.value); setCompatibleAPISecretIds({}); setCompatibleAPIDrafts({}); setDirty(true) }} className="w-full px-3 py-2 text-sm border rounded-lg dark:bg-gray-700 dark:text-white">
+              <select id="profile-settings-team" value={settingsTeamId} onChange={e => { setSettingsTeamId(e.target.value); setCompatibleAPISecretIds({}); setCreatedSecretName(''); setDirty(true) }} className="w-full px-3 py-2 text-sm border rounded-lg dark:bg-gray-700 dark:text-white">
                 <option value="">既定の個人・チーム設定</option>
                 {[...new Set([...availableTeams, ...(settingsTeamId ? [settingsTeamId] : [])])].filter(team => {
                   const scope = editingProfile ?? createScope ?? getScopeParams()
@@ -906,6 +906,14 @@ export default function SessionProfileEditor({
 
             </div>}
             {active.slug === 'authentication' && <div className="space-y-5">
+            <div className="space-y-2 rounded-lg border p-4">
+              <button type="button" onClick={() => compatibleAPISecretDialog.current?.showModal()}
+                className="rounded-md border px-3 py-2 text-sm font-medium hover:bg-gray-50 dark:hover:bg-gray-800">
+                互換 API シークレットを新規作成
+              </button>
+              <p className="text-xs text-gray-500">作成したシークレットは、下のエージェント別の一覧から選択できます。</p>
+              {createdSecretName && <p role="status" className="text-sm">「{createdSecretName}」を作成しました。</p>}
+            </div>
             <div>
               <label htmlFor="profile-codex-auth" className="block text-sm font-medium mb-1">Codex の認証方法</label>
               <select id="profile-codex-auth" disabled={isSubmitting} value={codexAuthMode} onChange={e => { setCodexAuthMode(e.target.value as typeof codexAuthMode); setDirty(true) }} className="w-full px-3 py-2 text-sm border rounded-lg dark:bg-gray-700 dark:text-white">
@@ -1629,6 +1637,33 @@ export default function SessionProfileEditor({
           </form>
         </div>
       </div>
+      <dialog ref={compatibleAPISecretDialog} aria-labelledby="compatible-api-secret-dialog-title"
+        onCancel={event => { if (creatingSecret) event.preventDefault() }}
+        onClose={() => { setSecretDraft({}); setSecretError('') }}
+        className="m-auto max-h-[90dvh] w-[calc(100%-2rem)] max-w-lg overflow-y-auto rounded-xl bg-white p-6 text-gray-900 backdrop:bg-black/50 dark:bg-gray-900 dark:text-white">
+        <h2 id="compatible-api-secret-dialog-title" className="mb-4 text-lg font-semibold">互換 API シークレットを新規作成</h2>
+        <form onSubmit={createCompatibleAPISecret}>
+          <fieldset disabled={creatingSecret} className="space-y-3">
+            <label className="block text-sm">対象エージェント
+              <select value={secretProvider} onChange={event => setSecretProvider(event.target.value as CompatibleAPIProvider)}
+                className="w-full rounded-lg border px-3 py-2 text-sm dark:bg-gray-700 dark:text-white">
+                <option value="codex">Codex</option>
+                <option value="claude">Claude Code</option>
+                <option value="pi">Pi</option>
+              </select>
+            </label>
+            <CompatibleAPISecretField label="シークレット名（任意）" field="name" values={secretDraft} onChange={setSecretDraft} />
+            <CompatibleAPISecretField label="Base URL" field="base_url" type="url" required values={secretDraft} onChange={setSecretDraft} />
+            <CompatibleAPISecretField label="API キー" field="api_key" type="password" required values={secretDraft} onChange={setSecretDraft} />
+            <CompatibleAPISecretField label="API パス（任意）" field="endpoint_path" values={secretDraft} onChange={setSecretDraft} />
+            {secretError && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{secretError}</p>}
+            <div className="flex justify-end gap-3">
+              <button type="button" onClick={() => compatibleAPISecretDialog.current?.close()} className="rounded-md border px-3 py-2 text-sm">キャンセル</button>
+              <button type="submit" className="rounded-md bg-blue-600 px-4 py-2 text-sm font-medium text-white">シークレットを作成</button>
+            </div>
+          </fieldset>
+        </form>
+      </dialog>
       {sandboxEditor && (
         <dialog
           ref={sandboxDialogRef}
@@ -1670,17 +1705,30 @@ export default function SessionProfileEditor({
 
 function compatibleAPISecretValues(agent: CompatibleAPIProvider, draft: Record<string, string>) {
   const label = compatibleAPILabels[agent]
-  const baseURL = draft.base_url?.trim() ?? ''
+  let baseURL = draft.base_url?.trim() ?? ''
   const apiKey = draft.api_key ?? ''
-  const path = draft.endpoint_path?.trim() ?? ''
+  let path = draft.endpoint_path?.trim() ?? ''
   if (!baseURL || !apiKey.trim()) {
     throw new Error(label + ' のベース URL と API キーを入力してください')
   }
   const parsed = URL.canParse(baseURL) ? new URL(baseURL) : null
-  if (!parsed || !['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password || /[?#]/.test(baseURL) ||
-    /\/(responses|chat\/completions|messages(\/count_tokens)?)\/*$/.test(parsed.pathname) ||
-    (agent === 'claude' && !path && /\/v1\/*$/.test(parsed.pathname))) {
-    throw new Error(label + ' のベース URL を確認してください')
+  if (!parsed || !['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password || /[?#]/.test(baseURL)) {
+    throw new Error('ベース URL には認証情報・クエリ・フラグメントを含まない HTTP(S) URL を入力してください')
+  }
+  if (!path) {
+    const pathname = parsed.pathname.replace(/\/+$/, '')
+    const endpoint = { codex: '/responses', claude: '/v1/messages', pi: '/chat/completions' }[agent]
+    if (pathname.endsWith(endpoint)) {
+      path = endpoint
+      parsed.pathname = pathname.slice(0, -endpoint.length)
+      baseURL = parsed.toString().replace(/\/+$/, '')
+    } else if (agent === 'claude' && pathname.endsWith('/v1')) {
+      parsed.pathname = pathname.slice(0, -'/v1'.length)
+      baseURL = parsed.toString().replace(/\/+$/, '')
+    }
+  }
+  if (/\/(responses|chat\/completions|messages(\/count_tokens)?)\/*$/.test(parsed.pathname)) {
+    throw new Error('ベース URL に API パスが含まれています。API パス欄と分けて入力してください')
   }
   if (path && (!path.startsWith('/') || path.includes('//') || /[\\%?#\s]/.test(path) || path.split('/').some(segment => segment === '.' || segment === '..'))) {
     throw new Error(label + ' の API パスは / から始まるパスを指定してください')

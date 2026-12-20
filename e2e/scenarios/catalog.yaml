@@ -1204,7 +1204,7 @@ scenarios:
     capabilities: [chromium]
   - id: frontend.settings.profile-compatible-api-secret-selection
     category: settings
-    description: プロバイダ別に既存シークレットを選択・新規作成し、保存を再試行できる
+    description: 認証画面でシークレットを先に作成し、Codex または Claude Code だけを選んで保存できる
     kind: playwright
     tag: "@profile-compatible-api-secret-selection"
     timeout: 2m
