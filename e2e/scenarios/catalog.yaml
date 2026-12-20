@@ -1202,6 +1202,13 @@ scenarios:
     tag: "@settings-mcp-server-delete"
     timeout: 2m
     capabilities: [chromium]
+  - id: frontend.settings.profile-compatible-api-secret-create
+    category: settings
+    description: 認証画面で互換APIシークレットを新規登録し、保存再試行時に同じ参照を使う
+    kind: playwright
+    tag: "@profile-compatible-api-secret-create"
+    timeout: 2m
+    capabilities: [chromium]
   - id: frontend.settings.secret-values-edit
     category: settings
     description: 保存済みSecret値を表示せず、画面から値の上書き、keyの追加・削除を差分更新できる

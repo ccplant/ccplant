@@ -408,6 +408,8 @@ feature flag で Secrets UI/API、session injection、SlackBot integration を�
 
 ## 互換 API 接続の設定
 
+「認証・API 接続」で「シークレットを新規登録」を選ぶと、保存時にプロファイル名を使ったタグ付きシークレットを作成し、その参照をプロファイルに保存する。
+
 既存の Secret に次の KV を登録し、セッションプロファイルの「認証」から「互換 API 設定のシークレット」を選択する。候補には `compatible-api-settings` タグを付けた同じ Settings スコープの Secret が表示される。
 
 | キー | 内容 |
