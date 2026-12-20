@@ -115,10 +115,29 @@ func TestCompatibleAPISettingsSecret(t *testing.T) {
 			var session struct {
 				ID string `json:"session_id"`
 			}
-			request(t, c, http.MethodPost, "/start", map[string]any{
+			start := map[string]any{
 				"scope": "user", "session_profile_id": profile.ID,
 				"params": map[string]any{"agent_type": agent},
-			}, &session, http.StatusOK, http.StatusCreated, http.StatusAccepted)
+			}
+			var preview struct {
+				Settings map[string]json.RawMessage `json:"settings"`
+			}
+			request(t, c, http.MethodPost, "/start?dry_run=true", start, &preview, http.StatusOK)
+			if len(preview.Settings) == 0 {
+				t.Fatal("session preview did not include settings")
+			}
+			// The caller-supplied probe contains the test fixture values.
+			delete(preview.Settings, "startup")
+			materialized, err := json.Marshal(preview.Settings)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, value := range []string{gateway, key, piKey, "pi-gateway", "/claude-messages", "/codex-responses", "/pi-completions"} {
+				if strings.Contains(string(materialized), value) {
+					t.Fatal("session preview exposed mounted secret values")
+				}
+			}
+			request(t, c, http.MethodPost, "/start", start, &session, http.StatusOK, http.StatusCreated, http.StatusAccepted)
 			if session.ID == "" {
 				t.Fatal("start did not return a session ID")
 			}

@@ -7837,6 +7837,7 @@ func (m *KubernetesSessionManager) buildSessionSettings(
 	settings.Repositories = append([]sessionsettings.RepositoryConfig(nil), req.ProfileRepositories...)
 	settings.UsageReportingEnabled = m.config.Usage.Enabled
 
+	settings.CompatibleAPISecretMounted = req.CompatibleAPISecretMounted
 	if !req.CompatibleAPISecretMounted {
 		settings.Pi = buildPiConfig(req.PiConnection)
 	} else if req.AgentType == "pi" {

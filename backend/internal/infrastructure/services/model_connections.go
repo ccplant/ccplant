@@ -233,7 +233,7 @@ func (m *KubernetesSessionManager) prepareModelConnections(ctx context.Context, 
 		if req.AgentType == "pi" && req.Model != "" {
 			piConnection.Model = req.Model
 		}
-		if !req.CompatibleAPISecretMounted || piConnection.Model != "" {
+		if !mounted || piConnection.Model != "" {
 			if err := piConnection.Validate("pi"); err != nil {
 				return fmt.Errorf("invalid pi connection: %w", err)
 			}

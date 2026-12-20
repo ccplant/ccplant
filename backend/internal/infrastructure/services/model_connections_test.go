@@ -455,3 +455,31 @@ func TestCodexModelOptionsEnv(t *testing.T) {
 	applyModelConnections(pi, &entities.RunServerRequest{AgentType: "pi", ModelOptions: []string{"ollama/model"}})
 	require.NotContains(t, pi.Env, sessionsettings.CodexModelOptionsEnv)
 }
+
+func TestMountCompatibleAPISecretWithOnlySelectedAgentModel(t *testing.T) {
+	personal := entities.NewSettings("user")
+	personal.SetSecretSettings([]entities.SecretSetting{{
+		ID: "gateway", Tags: []string{modelprovider.CompatibleAPISecretTag},
+		Values: map[string]string{"base_url": "https://gateway.example", "api_key": "test-key"},
+	}})
+	profile := entities.NewSessionProfile("profile", "gateway", "user")
+	cfg := profile.Config()
+	cfg.SetCompatibleAPISecretID("gateway")
+	profile.SetConfig(cfg)
+	manager := &KubernetesSessionManager{
+		client:             fake.NewSimpleClientset(),
+		settingsRepo:       &fakeSettingsRepository{settings: map[string]*entities.Settings{"user": personal}},
+		sessionProfileRepo: profileConnectionRepository{profile: profile},
+	}
+	for _, agent := range []string{"claude-acp", "codex-acp", "pi"} {
+		t.Run(agent, func(t *testing.T) {
+			req := &entities.RunServerRequest{
+				UserID: "user", Scope: entities.ScopeUser, ResolvedSessionProfileID: "profile",
+				AgentType: agent, Model: "test-model",
+			}
+			require.NoError(t, manager.prepareModelConnections(context.Background(), req))
+			require.True(t, req.CompatibleAPISecretMounted)
+			require.NoError(t, validateMountedCompatibleAPIModel(req))
+		})
+	}
+}
