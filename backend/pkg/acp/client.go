@@ -47,7 +47,9 @@ type Client struct {
 	// updateCh is closed when the client is stopped.
 	updateCh chan SessionUpdate
 	// permCh receives inbound permission requests from the agent.
-	permCh chan PermissionRequest
+	permCh               chan PermissionRequest
+	elicitations         chan ElicitationRequest
+	elicitationCompleted chan string
 }
 
 // NewClient creates an ACP client using the given reader (agent stdout) and
@@ -60,11 +62,13 @@ func NewClient(r io.Reader, w io.Writer, verbose bool) *Client {
 // limited to capabilities supported for the selected agent integration.
 func NewClientWithAgentProfile(r io.Reader, w io.Writer, verbose bool, profile AgentProfile) *Client {
 	c := &Client{
-		rpc:                jsonrpc.New(r, w, verbose),
-		verbose:            verbose,
-		clientCapabilities: ClientCapabilitiesForAgent(profile),
-		updateCh:           make(chan SessionUpdate, 64),
-		permCh:             make(chan PermissionRequest, 8),
+		rpc:                  jsonrpc.New(r, w, verbose),
+		verbose:              verbose,
+		clientCapabilities:   ClientCapabilitiesForAgent(profile),
+		updateCh:             make(chan SessionUpdate, 64),
+		permCh:               make(chan PermissionRequest, 8),
+		elicitations:         make(chan ElicitationRequest, 8),
+		elicitationCompleted: make(chan string, 16),
 	}
 	c.registerHandlers()
 	return c
@@ -72,6 +76,19 @@ func NewClientWithAgentProfile(r io.Reader, w io.Writer, verbose bool, profile A
 
 // registerHandlers wires up the inbound handlers before Listen is called.
 func (c *Client) registerHandlers() {
+	c.rpc.RegisterRequestHandler("elicitation/create", c.elicit)
+	c.rpc.RegisterNotificationHandler("elicitation/complete", func(raw json.RawMessage) {
+		var params struct {
+			ID string `json:"elicitationId"`
+		}
+		if json.Unmarshal(raw, &params) == nil && params.ID != "" {
+			select {
+			case c.elicitationCompleted <- params.ID:
+			default:
+			}
+		}
+	})
+
 	// session/update notifications (agent→client)
 	c.rpc.RegisterNotificationHandler("session/update", func(raw json.RawMessage) {
 		c.handleSessionUpdate(raw)

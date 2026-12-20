@@ -31,8 +31,8 @@ func AgentProfileForCommand(command string) AgentProfile {
 
 // ClientCapabilitiesForAgent returns a fresh ACP v1 capability payload.
 // Filesystem callbacks are implemented by ccplant for every adapter. Codex
-// and Claude additionally consume identified plans, compaction, notices and AIR async-task updates
-// already handled by the bridge; Pi intentionally receives the v1 baseline.
+// and Claude additionally consume identified plans, compaction, notices,
+// elicitation and AIR updates. Pi receives the v1 baseline.
 func ClientCapabilitiesForAgent(profile AgentProfile) ClientCapabilities {
 	capabilities := ClientCapabilities{
 		Filesystem: FileSystemCapabilities{
@@ -44,6 +44,7 @@ func ClientCapabilitiesForAgent(profile AgentProfile) ClientCapabilities {
 
 	switch profile {
 	case AgentProfileCodex, AgentProfileClaude:
+		capabilities.Elicitation = &ElicitationCapabilities{Form: &struct{}{}, URL: &struct{}{}}
 		capabilities.Plan = &PlanCapabilities{}
 		capabilities.Session = &ClientSessionCapabilities{
 			Compaction:    &CompactionCapabilities{},

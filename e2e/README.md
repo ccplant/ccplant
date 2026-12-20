@@ -23,6 +23,8 @@ Addon は `api.integration.addon-security-boundary` でcatalog認証とresource 
 `frontend.session.acp-session-events` は preview の実チャット画面で、固定 ACP SSE と履歴応答を使い、compaction の ID ごとの状態と概要・エラーの開閉、notice の severity・詳細・安全な action を検証します。実セッションは作成しません。
 `frontend.session.acp-config-options` は実チャット画面で真偽値の型タグ、文字列選択との互換性、現在値・推奨値・既定値の区別、再読み込みと更新拒否を検証します。API 応答はブラウザ内で固定し、実セッションは作成しません。
 
+`frontend.session.acp-elicitation-form` と `frontend.session.acp-elicitation-url` は、チャット画面でフォームの複数選択・自由入力・取消・期限切れと、外部 URL の明示承認・完了通知・危険な URL の拒否を検証します。ブラウザー内で SSE、回答 API、外部サイトを固定します。実セッションや外部サービスへの接続は発生しません。
+
 `frontend.session.acp-air-failures` と `frontend.session.acp-air-diff` は、実チャット画面で AIR の障害をライブ表示し、ツール実行行でファイル差分を開閉できることと、履歴から同じ内容を復元できることことを検証します。API 応答はブラウザー内で固定し、実セッションは作成しません。
 
 `frontend.session.acp-air-file-changes` と `frontend.session.acp-air-model-catalog` は、実チャット画面で変更レポートのパスと取得不能の表示、モデルの表示名と選択肢、再読み込み後の状態を検証します。API 応答はブラウザー内で固定し、実セッションは作成しません。

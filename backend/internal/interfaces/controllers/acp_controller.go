@@ -70,6 +70,7 @@ type acpRequest struct {
 	ID      *json.RawMessage `json:"id,omitempty"`
 	Method  string           `json:"method"`
 	Params  json.RawMessage  `json:"params,omitempty"`
+	Result  json.RawMessage  `json:"result,omitempty"`
 }
 
 type acpResponse struct {
@@ -597,6 +598,9 @@ func (c *ACPController) proxyResultToBridge(ctx echo.Context, req acpRequest) er
 		return ctx.JSON(http.StatusBadGateway, map[string]string{"message": "bridge unreachable: " + err.Error()})
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if len(req.Result) > 0 && resp.StatusCode >= 400 {
+		return ctx.JSON(resp.StatusCode, map[string]string{"message": "bridge rejected the response"})
+	}
 
 	return ctx.JSON(http.StatusOK, map[string]interface{}{})
 }
@@ -812,9 +816,10 @@ func (c *ACPController) handleRemoteSessionSSE(ctx echo.Context, route *portrepo
 
 // sseEvent holds the fields of a parsed SSE event.
 type sseEvent struct {
-	id   string
-	data string
-	err  error
+	id          string
+	data        string
+	elicitation bool
+	err         error
 }
 
 // streamBridgeSSE proxies the ACP bridge's /sse stream to the current response writer.
@@ -902,7 +907,9 @@ func (c *ACPController) streamSSE(
 					break drainLoop
 				}
 				gotEvent = true
-				if ev.id != "" {
+				if ev.elicitation {
+					_, _ = fmt.Fprintf(w, "event: acp_elicitation\ndata: %s\n\n", ev.data)
+				} else if ev.id != "" {
 					lastEventID = ev.id
 					_, _ = fmt.Fprintf(w, "id: %s\nevent: message\ndata: %s\n\n", ev.id, ev.data)
 				} else {
@@ -974,35 +981,7 @@ func (c *ACPController) dialBridgeSSE(
 	// cleanup closes the response body, which unblocks the scanner goroutine.
 	cleanup := func() { _ = resp.Body.Close() }
 
-	go func() {
-		defer close(eventCh)
-		scanner := bufio.NewScanner(resp.Body)
-		var cur sseEvent
-		for scanner.Scan() {
-			line := scanner.Text()
-			switch {
-			case strings.HasPrefix(line, "id: "):
-				cur.id = strings.TrimPrefix(line, "id: ")
-			case strings.HasPrefix(line, "data: "):
-				cur.data = strings.TrimPrefix(line, "data: ")
-			case line == "": // blank line = event boundary
-				if cur.data != "" {
-					select {
-					case eventCh <- cur:
-					case <-ctx.Done():
-						return
-					}
-				}
-				cur = sseEvent{}
-			}
-		}
-		if scanErr := scanner.Err(); scanErr != nil {
-			select {
-			case eventCh <- sseEvent{err: scanErr}:
-			case <-ctx.Done():
-			}
-		}
-	}()
+	go scanSSE(ctx, resp.Body, eventCh)
 
 	return eventCh, cleanup
 }
@@ -1061,10 +1040,14 @@ func (c *ACPController) dialRemoteBridgeSSE(
 func scanSSE(ctx context.Context, body io.Reader, eventCh chan<- sseEvent) {
 	defer close(eventCh)
 	scanner := bufio.NewScanner(body)
+	// A single snapshot can contain several pending form schemas.
+	scanner.Buffer(nil, 2<<20)
 	var cur sseEvent
 	for scanner.Scan() {
 		line := scanner.Text()
 		switch {
+		case line == "event: acp_elicitation":
+			cur.elicitation = true
 		case strings.HasPrefix(line, "id: "):
 			cur.id = strings.TrimPrefix(line, "id: ")
 		case strings.HasPrefix(line, "data: "):
