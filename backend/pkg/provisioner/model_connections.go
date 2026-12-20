@@ -106,6 +106,9 @@ func persistModelConnectionIdentity(settings *sessionsettings.SessionSettings, h
 	if c == nil {
 		c, agent = settings.ClaudeConnection, "claude"
 	}
+	if settings.Session.AgentType == "pi" {
+		c, agent = settings.Pi.Connection, "pi"
+	}
 	if c != nil {
 		current = &identity{Agent: agent, Mode: c.Mode}
 		if c.Compatible() {

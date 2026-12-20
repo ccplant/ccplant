@@ -66,6 +66,7 @@ export interface SessionProfileConfig {
   unsynced_file_paths?: string[];
   source_session_profile_id?: string;
   secret_ids?: string[];
+  compatible_api_secret_id?: string;
   /** Teams whose resources a personal-profile session may access through ccplant. */
   authorized_team_ids?: string[];
   github_repositories?: string[]; // clone を許可する owner/repository 全体に適用する RE2 正規表現

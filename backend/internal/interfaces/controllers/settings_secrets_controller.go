@@ -5,9 +5,11 @@ import (
 	"net/http"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
@@ -19,6 +21,7 @@ import (
 var secretEnvNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 type secretSettingRequest struct {
+	Tags        []string                    `json:"tags,omitempty"`
 	Name        string                      `json:"name"`
 	Values      map[string]string           `json:"values"`
 	Projections []entities.SecretProjection `json:"projections,omitempty"`
@@ -26,6 +29,7 @@ type secretSettingRequest struct {
 }
 
 type secretSettingPatchRequest struct {
+	Tags        *[]string                    `json:"tags,omitempty"`
 	Name        *string                      `json:"name,omitempty"`
 	Projections *[]entities.SecretProjection `json:"projections,omitempty"`
 	BaseVersion int64                        `json:"base_version"`
@@ -37,11 +41,13 @@ type secretValuesRequest struct {
 }
 
 type secretValuesPatchRequest struct {
+	Tags        *[]string          `json:"tags,omitempty"`
 	Values      map[string]*string `json:"values"`
 	BaseVersion int64              `json:"base_version"`
 }
 
 type secretSettingResponse struct {
+	Tags        []string                    `json:"tags,omitempty"`
 	ID          string                      `json:"id"`
 	Name        string                      `json:"name"`
 	Keys        []string                    `json:"keys"`
@@ -60,8 +66,12 @@ func (c *SettingsController) ListSecrets(ctx echo.Context) error {
 	if err != nil {
 		return err
 	}
+	tag := ctx.QueryParam("tag")
 	result := make([]secretSettingResponse, 0, len(settings.SecretSettings()))
 	for _, secret := range settings.SecretSettings() {
+		if tag != "" && !slices.Contains(secret.Tags, tag) {
+			continue
+		}
 		result = append(result, toSecretSettingResponse(secret))
 	}
 	sort.Slice(result, func(i, j int) bool { return result[i].Name < result[j].Name })
@@ -84,8 +94,12 @@ func (c *SettingsController) CreateSecret(ctx echo.Context) error {
 	if err := validateSecretSetting(req.Values, req.Projections); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 	}
+	tags, err := normalizeSecretTags(req.Tags)
+	if err != nil {
+		return err
+	}
 	now := time.Now().UTC()
-	secret := entities.SecretSetting{ID: "sec_" + strings.ReplaceAll(uuid.NewString(), "-", ""), Name: strings.TrimSpace(req.Name), Values: req.Values, Projections: req.Projections, Version: 1, CreatedAt: now, UpdatedAt: now}
+	secret := entities.SecretSetting{ID: "sec_" + strings.ReplaceAll(uuid.NewString(), "-", ""), Name: strings.TrimSpace(req.Name), Tags: tags, Values: req.Values, Projections: req.Projections, Version: 1, CreatedAt: now, UpdatedAt: now}
 	values := append(settings.SecretSettings(), secret)
 	settings.SetSecretSettings(values)
 	if err := c.repo.Save(ctx.Request().Context(), settings); err != nil {
@@ -118,6 +132,12 @@ func (c *SettingsController) UpdateSecret(ctx echo.Context) error {
 			return echo.NewHTTPError(http.StatusBadRequest, "name must not be empty")
 		}
 		secret.Name = strings.TrimSpace(*req.Name)
+	}
+	if req.Tags != nil {
+		secret.Tags, err = normalizeSecretTags(*req.Tags)
+		if err != nil {
+			return err
+		}
 	}
 	if req.Projections != nil {
 		if err := validateSecretSetting(secret.Values, *req.Projections); err != nil {
@@ -184,7 +204,7 @@ func (c *SettingsController) PatchSecretValues(ctx echo.Context) error {
 	if err := ctx.Bind(&req); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "invalid request body")
 	}
-	if len(req.Values) == 0 {
+	if len(req.Values) == 0 && req.Tags == nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "at least one value change is required")
 	}
 	values := settings.SecretSettings()
@@ -220,6 +240,12 @@ func (c *SettingsController) PatchSecretValues(ctx echo.Context) error {
 	}
 	if err := validateSecretSetting(merged, projections); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
+	}
+	if req.Tags != nil {
+		secret.Tags, err = normalizeSecretTags(*req.Tags)
+		if err != nil {
+			return err
+		}
 	}
 	secret.Values = merged
 	secret.Projections = projections
@@ -290,7 +316,24 @@ func toSecretSettingResponse(secret entities.SecretSetting) secretSettingRespons
 		keys = append(keys, key)
 	}
 	sort.Strings(keys)
-	return secretSettingResponse{ID: secret.ID, Name: secret.Name, Keys: keys, Projections: secret.Projections, Version: secret.Version, CreatedAt: secret.CreatedAt, UpdatedAt: secret.UpdatedAt}
+	return secretSettingResponse{ID: secret.ID, Name: secret.Name, Tags: secret.Tags, Keys: keys, Projections: secret.Projections, Version: secret.Version, CreatedAt: secret.CreatedAt, UpdatedAt: secret.UpdatedAt}
+}
+
+func normalizeSecretTags(tags []string) ([]string, error) {
+	if len(tags) > 32 {
+		return nil, echo.NewHTTPError(http.StatusBadRequest, "at most 32 secret tags are allowed")
+	}
+	result := make([]string, 0, len(tags))
+	for _, tag := range tags {
+		tag = strings.TrimSpace(tag)
+		if tag == "" || len(tag) > 64 || strings.Contains(tag, ",") || strings.IndexFunc(tag, unicode.IsControl) >= 0 {
+			return nil, echo.NewHTTPError(http.StatusBadRequest, "invalid secret tag")
+		}
+		if !slices.Contains(result, tag) {
+			result = append(result, tag)
+		}
+	}
+	return result, nil
 }
 
 func validateSecretSetting(values map[string]string, projections []entities.SecretProjection) error {

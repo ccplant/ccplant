@@ -2133,7 +2133,7 @@ export class AgentAPIProxyClient {
 
   async createSettingsSecret(
     name: string,
-    data: { name: string; values: Record<string, string>; projections?: import('../types/settings').SecretProjection[] },
+    data: { name: string; values: Record<string, string>; tags?: string[]; projections?: import('../types/settings').SecretProjection[] },
   ): Promise<import('../types/settings').SettingsSecret> {
     return this.makeRequest(`/settings/${encodeURIComponent(name)}/secrets`, {
       method: 'POST', body: JSON.stringify(data),
@@ -2147,10 +2147,10 @@ export class AgentAPIProxyClient {
     );
   }
 
-  async patchSettingsSecretValues(name: string, secretId: string, values: Record<string, string | null>, baseVersion: number) {
+  async patchSettingsSecretValues(name: string, secretId: string, values: Record<string, string | null>, baseVersion: number, tags?: string[]) {
     return this.makeRequest<import('../types/settings').SettingsSecret>(
       `/settings/${encodeURIComponent(name)}/secrets/${encodeURIComponent(secretId)}/values`,
-      { method: 'PATCH', body: JSON.stringify({ values, base_version: baseVersion }) },
+      { method: 'PATCH', body: JSON.stringify({ values, tags, base_version: baseVersion }) },
     );
   }
 

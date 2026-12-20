@@ -880,6 +880,7 @@ export interface SecretProjection {
 export interface SettingsSecret {
   id: string
   name: string
+  tags?: string[]
   keys: string[]
   projections?: SecretProjection[]
   version: number

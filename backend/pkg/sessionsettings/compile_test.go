@@ -1228,7 +1228,7 @@ func TestGeneratePiModelsJSON(t *testing.T) {
 		}
 	}`), 0644))
 
-	err := generatePiModelsJSON(outputDir, map[string]interface{}{
+	err := WritePiModelsJSON(outputDir, map[string]interface{}{
 		"providers": map[string]interface{}{
 			"ollama-cloud": map[string]interface{}{
 				"baseUrl": "https://ollama.com/v1",
@@ -1263,7 +1263,7 @@ func TestGeneratePiModelsJSON(t *testing.T) {
 
 func TestGeneratePiModelsJSONSkipsEmptyConfig(t *testing.T) {
 	outputDir := t.TempDir()
-	require.NoError(t, generatePiModelsJSON(outputDir, nil))
+	require.NoError(t, WritePiModelsJSON(outputDir, nil))
 	assert.NoFileExists(t, filepath.Join(outputDir, ".pi", "agent", "models.json"))
 }
 

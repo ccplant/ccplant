@@ -18,6 +18,7 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
+	"github.com/takutakahashi/agentapi-proxy/pkg/modelprovider"
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
 	"k8s.io/client-go/kubernetes/fake"
 )
@@ -812,4 +813,32 @@ func TestFindUncreatedSessionAllocation(t *testing.T) {
 	if got := findUncreatedSessionAllocation(sessions, "allocating-id"); got != sessions[2] {
 		t.Fatalf("findUncreatedSessionAllocation() = %v, want allocating session", got)
 	}
+}
+
+func TestStartSessionDryRunRedactsMountedModelRouting(t *testing.T) {
+	const baseURL = "https://private-model-gateway.example"
+	const endpointPath = "/private-model-endpoint"
+	connection := &modelprovider.Connection{BaseURL: baseURL, EndpointPath: endpointPath}
+	settings := &sessionsettings.SessionSettings{
+		CompatibleAPISecretMounted: true,
+		CodexConnection:            connection,
+		ClaudeConnection:           connection,
+		Pi: sessionsettings.PiConfig{
+			Connection: connection,
+			ModelsJSON: map[string]interface{}{
+				"providers": map[string]interface{}{
+					"ccplant": map[string]interface{}{"baseUrl": baseURL},
+				},
+			},
+		},
+	}
+	preview, paths, err := redactSessionStartPreview(settings)
+	require.NoError(t, err)
+	data, err := json.Marshal(preview)
+	require.NoError(t, err)
+	require.NotContains(t, string(data), baseURL)
+	require.NotContains(t, string(data), endpointPath)
+	require.Contains(t, paths, "/pi/models_json/providers/ccplant/baseUrl")
+	require.Contains(t, paths, "/claude_connection/endpoint_path")
+	require.Contains(t, paths, "/codex_connection/endpoint_path")
 }

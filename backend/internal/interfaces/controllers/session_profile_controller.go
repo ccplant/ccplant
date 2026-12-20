@@ -61,6 +61,7 @@ type SessionProfileConfigRequest struct {
 	SessionTTL             string                       `json:"session_ttl,omitempty"`
 	UnsyncedFilePaths      []string                     `json:"unsynced_file_paths,omitempty"`
 	SourceSessionProfileID string                       `json:"source_session_profile_id,omitempty"`
+	CompatibleAPISecretID  *string                      `json:"compatible_api_secret_id,omitempty"`
 	SecretIDs              []string                     `json:"secret_ids,omitempty"`
 	AuthorizedTeamIDs      []string                     `json:"authorized_team_ids,omitempty"`
 	GitHubRepositories     []string                     `json:"github_repositories,omitempty"`
@@ -138,6 +139,7 @@ type SessionProfileConfigResponse struct {
 	SessionTTL             string                               `json:"session_ttl,omitempty"`
 	UnsyncedFilePaths      []string                             `json:"unsynced_file_paths,omitempty"`
 	SourceSessionProfileID string                               `json:"source_session_profile_id,omitempty"`
+	CompatibleAPISecretID  string                               `json:"compatible_api_secret_id,omitempty"`
 	SecretIDs              []string                             `json:"secret_ids,omitempty"`
 	AuthorizedTeamIDs      []string                             `json:"authorized_team_ids,omitempty"`
 	GitHubRepositories     []string                             `json:"github_repositories,omitempty"`
@@ -637,6 +639,9 @@ func (c *SessionProfileController) UpdateSessionProfile(ctx echo.Context) error 
 	if req.Config != nil {
 		config := c.requestToConfig(*req.Config)
 		previous := profile.Config()
+		if req.Config.CompatibleAPISecretID == nil {
+			config.SetCompatibleAPISecretID(previous.CompatibleAPISecretID())
+		}
 		if req.Config.Environment == nil {
 			config.SetEnvironment(previous.Environment())
 		} else {
@@ -954,6 +959,9 @@ func (c *SessionProfileController) requestToConfig(req SessionProfileConfigReque
 	cfg.SetUnsyncedFilePaths(req.UnsyncedFilePaths)
 	cfg.SetSourceSessionProfileID(req.SourceSessionProfileID)
 	cfg.SetSecretIDs(req.SecretIDs)
+	if req.CompatibleAPISecretID != nil {
+		cfg.SetCompatibleAPISecretID(*req.CompatibleAPISecretID)
+	}
 	if repositories, err := normalizeRepositoryPatterns(req.GitHubRepositories); err == nil {
 		cfg.SetGitHubRepositories(repositories)
 	} else {
@@ -1032,6 +1040,7 @@ func (c *SessionProfileController) toResponse(p *entities.SessionProfile) Sessio
 			UnsyncedFilePaths:      cfg.UnsyncedFilePaths(),
 			SourceSessionProfileID: cfg.SourceSessionProfileID(),
 			SecretIDs:              cfg.SecretIDs(),
+			CompatibleAPISecretID:  cfg.CompatibleAPISecretID(),
 			GitHubRepositories:     cfg.GitHubRepositories(),
 			Skills:                 cfg.Skills(),
 			PiPackages:             cfg.PiPackages(),
@@ -1083,7 +1092,8 @@ func validateProfileSettingsTeam(user *entities.User, profile *entities.SessionP
 
 func (c *SessionProfileController) validateProfileSecrets(ctx context.Context, profile *entities.SessionProfile, cfg entities.SessionProfileConfig) error {
 	ids := cfg.SecretIDs()
-	if len(ids) == 0 {
+	compatibleID := cfg.CompatibleAPISecretID()
+	if len(ids) == 0 && compatibleID == "" {
 		return nil
 	}
 	settingsName := cfg.SettingsTeamID()
@@ -1101,6 +1111,17 @@ func (c *SessionProfileController) validateProfileSecrets(ctx context.Context, p
 	available := make(map[string]struct{})
 	for _, secret := range settings.SecretSettings() {
 		available[secret.ID] = struct{}{}
+	}
+	if compatibleID != "" {
+		values, err := settings.CompatibleAPISecret(compatibleID)
+		if err != nil {
+			return echo.NewHTTPError(http.StatusBadRequest, err.Error())
+		}
+		for _, agent := range []string{"claude", "codex", "pi"} {
+			if _, err := modelprovider.ApplyCompatibleAPISecret(values, agent, nil); err != nil {
+				return echo.NewHTTPError(http.StatusBadRequest, err.Error())
+			}
+		}
 	}
 	seen := make(map[string]struct{}, len(ids))
 	for _, id := range ids {
