@@ -248,6 +248,11 @@ func (m *KubernetesSessionManager) prepareModelConnections(ctx context.Context, 
 		}
 	}
 	if piConnection != nil {
+		if params := profileConfig.Params(); params != nil {
+			if model := strings.TrimSpace(params.PiDefaultModel); model != "" {
+				piConnection.Model = model
+			}
+		}
 		if req.AgentType == "pi" && req.Model != "" {
 			piConnection.Model = req.Model
 		}

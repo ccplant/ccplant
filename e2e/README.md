@@ -45,7 +45,7 @@ Addon は `api.integration.addon-security-boundary` でcatalog認証とresource 
 
 `frontend.settings.profile-compatible-api-secret-migration` は、保存済み接続の表示、移行先シークレット名の指定、保存および再表示を検証します。ブラウザーで API 応答を差し替えます。
 
-`frontend.settings.profile-compatible-api-secret-selection` は preview のプロファイル認証画面で同じシークレットを使い回し、Codex と Claude Code で個別に有効化できることを検証します。API 応答をブラウザーで差し替えます。
+`frontend.settings.profile-compatible-api-secret-selection` は preview のプロファイル認証画面で同じシークレットを使い回し、Codex・Claude Code・Pi のデフォルトモデルを個別に保存・再表示できることを検証します。API 応答をブラウザーで差し替えます。
 
 ## ローカル起動
 

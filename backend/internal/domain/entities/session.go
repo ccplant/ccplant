@@ -172,6 +172,8 @@ type SessionParams struct {
 	// and profile-wide model fallbacks by authentication mode.
 	CodexDefaultModels  map[string]string `json:"codex_default_models,omitempty"`
 	ClaudeDefaultModels map[string]string `json:"claude_default_models,omitempty"`
+	// PiDefaultModel overrides the profile connection's Pi model.
+	PiDefaultModel string `json:"pi_default_model,omitempty"`
 	// Storages mounts scope-owned persistent Storage resources into the session.
 	Storages []StorageAttachment `json:"storages,omitempty"`
 }

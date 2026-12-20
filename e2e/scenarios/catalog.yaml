@@ -1218,7 +1218,7 @@ scenarios:
     capabilities: [chromium]
   - id: frontend.settings.profile-compatible-api-secret-selection
     category: settings
-    description: 同じシークレットを使い回し、Codex と Claude Code で個別に有効化できる
+    description: 同じシークレットを使い回し、Codex・Claude Code・Pi のデフォルトモデルを個別に保存できる
     kind: playwright
     tag: "@profile-compatible-api-secret-selection"
     timeout: 2m

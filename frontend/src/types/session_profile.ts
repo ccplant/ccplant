@@ -24,6 +24,7 @@ export interface SessionProfileParams {
   claude_auth_mode?: 'oauth' | 'bedrock' | 'anthropic_compatible';
   codex_default_models?: Partial<Record<'auth_json' | 'openai_compatible', string>>;
   claude_default_models?: Partial<Record<'oauth' | 'bedrock' | 'anthropic_compatible', string>>;
+  pi_default_model?: string;
 }
 
 export type CredentialSource = 'session_user' | 'team' | 'none';

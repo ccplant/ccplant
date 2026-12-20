@@ -114,6 +114,7 @@ export default function SessionProfileEditor({
   const [claudeModel, setClaudeModel] = useState('')
   const [codexDefaultModels, setCodexDefaultModels] = useState<NonNullable<SessionProfileParams['codex_default_models']>>({})
   const [claudeDefaultModels, setClaudeDefaultModels] = useState<NonNullable<SessionProfileParams['claude_default_models']>>({})
+  const [piDefaultModel, setPiDefaultModel] = useState('')
   const [defaultModelTarget, setDefaultModelTarget] = useState<DefaultModelTarget>('codex:all')
   const [modelOptions, setModelOptions] = useState('')
   const [profileFiles, setProfileFiles] = useState<ProfileFile[]>([])
@@ -284,6 +285,7 @@ export default function SessionProfileEditor({
       setClaudeModel(cfg?.environment?.ANTHROPIC_MODEL ?? '')
       setCodexDefaultModels(cfg?.params?.codex_default_models ?? {})
       setClaudeDefaultModels(cfg?.params?.claude_default_models ?? {})
+      setPiDefaultModel(cfg?.params?.pi_default_model ?? '')
       const configuredTarget = DEFAULT_MODEL_TARGETS.find(({ value }) => {
         const [agent, mode] = value.split(':')
         if (mode === 'all') return agent === 'codex' ? Boolean(cfg?.environment?.CODEX_MODEL) : Boolean(cfg?.environment?.ANTHROPIC_MODEL)
@@ -383,6 +385,7 @@ export default function SessionProfileEditor({
       setClaudeModel('')
       setCodexDefaultModels({})
       setClaudeDefaultModels({})
+      setPiDefaultModel('')
       setDefaultModelTarget('codex:all')
       setModelOptions('')
       setMcpServers({})
@@ -629,7 +632,7 @@ export default function SessionProfileEditor({
         if (sessionState.components.includes('agent_state') && sessionState.agents?.includes('codex')) throw new Error('Codexのセッション情報はStorageへ保存できません')
         if (fixedAgent === 'claude' && sessionState.components.includes('agent_state') && !sessionState.agents?.includes('claude')) throw new Error('Profileのエージェントを保持対象に選択してください')
       }
-      for (const key of ['pool', 'agent_type', 'model', 'model_options', 'sandbox', 'docker', 'connection_id', 'codex_auth_mode', 'claude_auth_mode', 'codex_default_models', 'claude_default_models', 'session_ttl', 'unsynced_file_paths'] as const) delete extraParams[key]
+      for (const key of ['pool', 'agent_type', 'model', 'model_options', 'sandbox', 'docker', 'connection_id', 'codex_auth_mode', 'claude_auth_mode', 'codex_default_models', 'claude_default_models', 'pi_default_model', 'session_ttl', 'unsynced_file_paths'] as const) delete extraParams[key]
       const parsedModelOptions = modelOptions.split('\n').map(line => line.trim()).filter(Boolean)
       const trimmedModels = <T extends Record<string, string | undefined>>(models: T) => Object.fromEntries(
         Object.entries(models).map(([mode, model]) => [mode, model?.trim()]).filter((entry): entry is [string, string] => Boolean(entry[1])),
@@ -648,6 +651,7 @@ export default function SessionProfileEditor({
         ...(claudeAuthMode ? { claude_auth_mode: claudeAuthMode } : {}),
         ...(Object.keys(parsedCodexDefaultModels).length > 0 ? { codex_default_models: parsedCodexDefaultModels } : {}),
         ...(Object.keys(parsedClaudeDefaultModels).length > 0 ? { claude_default_models: parsedClaudeDefaultModels } : {}),
+        ...(piDefaultModel.trim() ? { pi_default_model: piDefaultModel.trim() } : {}),
       }
 
       const extraConfig = { ...editingProfile?.config }
@@ -765,6 +769,25 @@ export default function SessionProfileEditor({
     const migrateLegacy = canMigrateLegacyConnection(agent)
     const migrating = id === MIGRATE_COMPATIBLE_API_SECRET
     const savedConnection = !hasSecretReference(agent) ? legacyConfig?.[`${agent}_connection`] : undefined
+    const defaultModel = {
+      codex: codexDefaultModels.openai_compatible ?? '',
+      claude: claudeDefaultModels.anthropic_compatible ?? '',
+      pi: piDefaultModel,
+    }[agent]
+    const updateDefaultModel = (model: string) => {
+      switch (agent) {
+        case 'codex':
+          setCodexDefaultModels(current => ({ ...current, openai_compatible: model }))
+          break
+        case 'claude':
+          setClaudeDefaultModels(current => ({ ...current, anthropic_compatible: model }))
+          break
+        case 'pi':
+          setPiDefaultModel(model)
+          break
+      }
+      setDirty(true)
+    }
     const fieldID = 'profile-' + agent + '-compatible-api-secret'
     const secrets = availableSecrets.filter(secret => {
       if (!secret.tags?.includes(COMPATIBLE_API_SECRET_TAG)) return false
@@ -792,6 +815,12 @@ export default function SessionProfileEditor({
         {secrets.map(secret => <option key={secret.id} value={secret.id}>{secret.name}</option>)}
         {id && id !== MIGRATE_COMPATIBLE_API_SECRET && !secrets.some(secret => secret.id === id) && <option value={id} disabled>保存済みのシークレット</option>}
       </select>
+      <label className="block space-y-1 text-sm">
+        <span>{label} のデフォルトモデル</span>
+        <input value={defaultModel} onChange={event => updateDefaultModel(event.target.value)}
+          placeholder="モデル ID を入力"
+          className="w-full rounded-lg border px-3 py-2 dark:bg-gray-700 dark:text-white" />
+      </label>
       {savedConnection?.base_url && (!id || migrating) && <div className="space-y-2 rounded-lg border p-3 text-sm">
         <p className="font-medium">{label} の現在の接続</p>
         <dl className="grid gap-x-3 gap-y-1 sm:grid-cols-[max-content_minmax(0,1fr)]">

@@ -86,10 +86,26 @@ test('reuses one compatible API secret while selecting providers independently @
   await expect(claudeSecret).toHaveValue('')
   await expect(claudeSecret.locator('option[value="legacy-codex"]')).toHaveText('Legacy Codex gateway')
   await claudeSecret.selectOption('shared')
+  await page.getByLabel('Codex のデフォルトモデル').fill('codex-fixture-model')
+  await page.getByLabel('Claude Code のデフォルトモデル').fill('claude-fixture-model')
+  await page.getByLabel('Pi で互換 API を使う').check()
+  await piSecret.selectOption('shared')
+  await page.getByLabel('Pi のデフォルトモデル').fill('pi-fixture-model')
   await save.click()
-  await expect.poll(() => config.compatible_api_secret_ids).toEqual({ codex: 'shared', claude: 'shared' })
+  await expect.poll(() => config.compatible_api_secret_ids).toEqual({ codex: 'shared', claude: 'shared', pi: 'shared' })
+  expect(config.params).toMatchObject({
+    codex_default_models: { openai_compatible: 'codex-fixture-model' },
+    claude_default_models: { anthropic_compatible: 'claude-fixture-model' },
+    pi_default_model: 'pi-fixture-model',
+  })
+
+  await page.goto(url)
+  await expect(page.getByLabel('Codex のデフォルトモデル')).toHaveValue('codex-fixture-model')
+  await expect(page.getByLabel('Claude Code のデフォルトモデル')).toHaveValue('claude-fixture-model')
+  await expect(page.getByLabel('Pi のデフォルトモデル')).toHaveValue('pi-fixture-model')
 
   await codexMode.selectOption('auth_json')
+  await page.getByLabel('Pi で互換 API を使う').uncheck()
   await save.click()
   await expect.poll(() => config.compatible_api_secret_ids).toEqual({ claude: 'shared' })
   expect(config.params).toMatchObject({ codex_auth_mode: 'auth_json', claude_auth_mode: 'anthropic_compatible' })

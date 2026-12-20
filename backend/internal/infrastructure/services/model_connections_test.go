@@ -513,3 +513,34 @@ func TestCompatibleAPISecretPreservesOtherProviderAuth(t *testing.T) {
 	req.Model = "fixture-model"
 	require.NoError(t, validateMountedCompatibleAPIModel(req))
 }
+
+func TestCompatibleAPIPiDefaultModel(t *testing.T) {
+	personal := entities.NewSettings("user")
+	personal.SetSecretSettings([]entities.SecretSetting{{
+		ID: "gateway", Tags: []string{modelprovider.CompatibleAPISecretTag},
+		Values: map[string]string{"base_url": "https://gateway.example/v1", "api_key": "fixture"},
+	}})
+	profile := entities.NewSessionProfile("profile", "gateway", "user")
+	cfg := profile.Config()
+	cfg.SetCompatibleAPISecretIDs(map[string]string{"pi": "gateway"})
+	cfg.SetParams(&entities.SessionParams{PiDefaultModel: "profile-pi-model"})
+	profile.SetConfig(cfg)
+	manager := &KubernetesSessionManager{
+		client:             fake.NewSimpleClientset(),
+		settingsRepo:       &fakeSettingsRepository{settings: map[string]*entities.Settings{"user": personal}},
+		sessionProfileRepo: profileConnectionRepository{profile: profile},
+	}
+	for _, explicit := range []string{"", "session-pi-model"} {
+		req := &entities.RunServerRequest{
+			UserID: "user", Scope: entities.ScopeUser, ResolvedSessionProfileID: "profile",
+			AgentType: "pi", Model: explicit,
+		}
+		require.NoError(t, manager.prepareModelConnections(context.Background(), req))
+		require.NoError(t, validateMountedCompatibleAPIModel(req))
+		want := "profile-pi-model"
+		if explicit != "" {
+			want = explicit
+		}
+		require.Equal(t, want, buildPiConfig(req.PiConnection).SettingsJSON["defaultModel"])
+	}
+}

@@ -758,6 +758,11 @@ func validateSessionProfileConfig(config entities.SessionProfileConfig) error {
 		if err := modelprovider.ValidateDefaultModels("claude", params.ClaudeDefaultModels); err != nil {
 			return err
 		}
+		if params.PiDefaultModel != "" {
+			if err := modelprovider.ValidateModel(params.PiDefaultModel); err != nil {
+				return fmt.Errorf("invalid Pi default model: %w", err)
+			}
+		}
 		if params.Model != "" {
 			if err := modelprovider.ValidateModel(params.Model); err != nil {
 				return err

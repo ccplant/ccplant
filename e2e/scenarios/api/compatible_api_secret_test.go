@@ -86,7 +86,12 @@ func TestCompatibleAPISettingsSecret(t *testing.T) {
 			"name": name, "scope": "user", "is_default": false,
 			"config": map[string]any{
 				"pool": pool, "compatible_api_secret_ids": secretIDs,
-				"params":                   map[string]any{"model": "e2e-fixture-model", "session_ttl": "10m", "codex_auth_mode": "openai_compatible", "claude_auth_mode": "anthropic_compatible"},
+				"params": map[string]any{
+					"session_ttl": "10m", "codex_auth_mode": "openai_compatible", "claude_auth_mode": "anthropic_compatible",
+					"codex_default_models":  map[string]string{"openai_compatible": "codex-fixture-model"},
+					"claude_default_models": map[string]string{"anthropic_compatible": "claude-fixture-model"},
+					"pi_default_model":      "pi-fixture-model",
+				},
 				"command_wrapper_template": compatibleAPISecretProbeWrapper,
 			},
 		}
@@ -171,6 +176,7 @@ let base, apiKey, defaultPath, upstreamPath;
 const expectedKey = 'ccplant-e2e-compatible-api-fixture';
 switch (env.AGENTAPI_AGENT_TYPE) {
   case 'claude-acp':
+    if (env.ANTHROPIC_MODEL !== 'claude-fixture-model') process.exit(49);
     base = env.ANTHROPIC_BASE_URL;
     apiKey = env.ANTHROPIC_API_KEY;
     defaultPath = '/v1/messages';
@@ -178,6 +184,7 @@ switch (env.AGENTAPI_AGENT_TYPE) {
     break;
   case 'codex-acp': {
     const config = JSON.parse(env.CODEX_CONFIG);
+    if (config.model !== 'codex-fixture-model') process.exit(49);
     base = config.model_providers[config.model_provider].base_url;
     apiKey = env.CCPLANT_CODEX_API_KEY;
     defaultPath = '/responses';
@@ -187,6 +194,7 @@ switch (env.AGENTAPI_AGENT_TYPE) {
   case 'pi': {
     const provider = JSON.parse(fs.readFileSync(env.HOME + '/.pi/agent/models.json')).providers.ccplant;
     if (provider.apiKey !== '$OPENAI_API_KEY') process.exit(43);
+    if (provider.models[0].id !== 'pi-fixture-model') process.exit(49);
     base = provider.baseUrl;
     apiKey = env.OPENAI_API_KEY;
     defaultPath = '/chat/completions';
