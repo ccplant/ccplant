@@ -1,6 +1,7 @@
 package entities
 
 import (
+	"maps"
 	"time"
 
 	"github.com/takutakahashi/agentapi-proxy/pkg/modelprovider"
@@ -52,8 +53,9 @@ type SessionProfileConfig struct {
 	sourceProfileID string
 	// secretIDs selects settings-scoped secrets that sessions created with this
 	// profile may retrieve through the session-control secret API.
-	secretIDs             []string
-	compatibleAPISecretID string
+	secretIDs              []string
+	compatibleAPISecretID  string
+	compatibleAPISecretIDs map[string]string
 	// resolvedSecretReferences binds every inherited Secret ID to the Settings
 	// owner from which it was selected. It is populated only while resolving a
 	// profile graph and is never persisted as caller-controlled profile data.
@@ -406,6 +408,24 @@ func (c *SessionProfileConfig) SetSourceSessionProfileID(id string) { c.sourcePr
 func (c *SessionProfileConfig) CompatibleAPISecretID() string { return c.compatibleAPISecretID }
 
 func (c *SessionProfileConfig) SetCompatibleAPISecretID(id string) { c.compatibleAPISecretID = id }
+
+func (c *SessionProfileConfig) CompatibleAPISecretIDs() map[string]string {
+	return maps.Clone(c.compatibleAPISecretIDs)
+}
+
+func (c *SessionProfileConfig) SetCompatibleAPISecretIDs(ids map[string]string) {
+	c.compatibleAPISecretIDs = maps.Clone(ids)
+	if ids != nil {
+		c.compatibleAPISecretID = ""
+	}
+}
+
+func (c *SessionProfileConfig) EffectiveCompatibleAPISecretIDs() map[string]string {
+	if c.compatibleAPISecretID != "" {
+		return map[string]string{"codex": c.compatibleAPISecretID, "claude": c.compatibleAPISecretID, "pi": c.compatibleAPISecretID}
+	}
+	return c.CompatibleAPISecretIDs()
+}
 
 // SecretIDs returns the settings Secret references selected by this profile.
 func (c *SessionProfileConfig) SecretIDs() []string { return copyStringSlice(c.secretIDs) }

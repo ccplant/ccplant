@@ -408,9 +408,8 @@ feature flag で Secrets UI/API、session injection、SlackBot integration を�
 
 ## 互換 API 接続の設定
 
-「認証・API 接続」で「シークレットを新規登録」を選ぶと、保存時にプロファイル名を使ったタグ付きシークレットを作成し、その参照をプロファイルに保存する。
 
-既存の Secret に次の KV を登録し、セッションプロファイルの「認証」から「互換 API 設定のシークレット」を選択する。候補には `compatible-api-settings` タグを付けた同じ Settings スコープの Secret が表示される。
+Secret に次の KV を登録する。セッションプロファイルの「認証・API 接続」で Codex・Claude Code の認証方法を互換 API にすると、それぞれの Secret を一覧から選べる。Pi は専用の一覧から選ぶ。候補には `compatible-api-settings` タグを付けた同じ Settings スコープの Secret が表示される。
 
 | キー | 内容 |
 | --- | --- |
@@ -422,4 +421,4 @@ feature flag で Secrets UI/API、session injection、SlackBot integration を�
 
 同じ Secret に `claude_base_url` と `claude_api_key` のようなペアを登録すると、そのエージェントだけ別の接続先を使う。`codex_` と `pi_` にも同じ規則を適用する。個別設定には URL とキーの両方が必要で、両方が省略されたエージェントは共通のペアを使う。API パスはスラッシュで始まり、ベース URL のパスの後ろに追加される。モデルはプロファイルまたはセッションで指定する。
 
-エージェント別の環境変数やファイルへの投影は起動時に行う。API でプロファイルを作成・更新する場合は `config.compatible_api_secret_id` に Secret ID を指定する。Secret 一覧の `?tag=compatible-api-settings` は候補を絞り込み、応答にはメタデータを含める。
+エージェント別の環境変数やファイルへの投影は起動時に行う。API でプロファイルを作成・更新する場合は `config.compatible_api_secret_ids` に `codex`、`claude`、`pi` ごとの Secret ID を指定する。Secret 一覧の `?tag=compatible-api-settings` は候補を絞り込み、応答にはメタデータを含める。

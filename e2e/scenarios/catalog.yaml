@@ -535,7 +535,7 @@ scenarios:
       model: anthropic/claude-sonnet-5-5
   - id: api.session.compatible-api-settings-secret
     category: session
-    description: 1件の互換APIシークレットをClaude・Codex・Piにマウントし、認証とパスを確認する
+    description: Claude・Codex・Pi が個別の互換 API シークレットの認証情報とパスで起動する
     kind: go-test
     package: ./scenarios/api
     test: TestCompatibleAPISettingsSecret
@@ -1202,11 +1202,11 @@ scenarios:
     tag: "@settings-mcp-server-delete"
     timeout: 2m
     capabilities: [chromium]
-  - id: frontend.settings.profile-compatible-api-secret-create
+  - id: frontend.settings.profile-compatible-api-secret-selection
     category: settings
-    description: 認証画面で互換APIシークレットを新規登録し、保存再試行時に同じ参照を使う
+    description: 互換 API シークレットをプロバイダ別に選択・解除できる
     kind: playwright
-    tag: "@profile-compatible-api-secret-create"
+    tag: "@profile-compatible-api-secret-selection"
     timeout: 2m
     capabilities: [chromium]
   - id: frontend.settings.secret-values-edit

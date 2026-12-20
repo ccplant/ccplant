@@ -62,6 +62,7 @@ type SessionProfileConfigRequest struct {
 	UnsyncedFilePaths      []string                     `json:"unsynced_file_paths,omitempty"`
 	SourceSessionProfileID string                       `json:"source_session_profile_id,omitempty"`
 	CompatibleAPISecretID  *string                      `json:"compatible_api_secret_id,omitempty"`
+	CompatibleAPISecretIDs map[string]string            `json:"compatible_api_secret_ids,omitempty"`
 	SecretIDs              []string                     `json:"secret_ids,omitempty"`
 	AuthorizedTeamIDs      []string                     `json:"authorized_team_ids,omitempty"`
 	GitHubRepositories     []string                     `json:"github_repositories,omitempty"`
@@ -140,6 +141,7 @@ type SessionProfileConfigResponse struct {
 	UnsyncedFilePaths      []string                             `json:"unsynced_file_paths,omitempty"`
 	SourceSessionProfileID string                               `json:"source_session_profile_id,omitempty"`
 	CompatibleAPISecretID  string                               `json:"compatible_api_secret_id,omitempty"`
+	CompatibleAPISecretIDs map[string]string                    `json:"compatible_api_secret_ids,omitempty"`
 	SecretIDs              []string                             `json:"secret_ids,omitempty"`
 	AuthorizedTeamIDs      []string                             `json:"authorized_team_ids,omitempty"`
 	GitHubRepositories     []string                             `json:"github_repositories,omitempty"`
@@ -639,8 +641,9 @@ func (c *SessionProfileController) UpdateSessionProfile(ctx echo.Context) error 
 	if req.Config != nil {
 		config := c.requestToConfig(*req.Config)
 		previous := profile.Config()
-		if req.Config.CompatibleAPISecretID == nil {
+		if req.Config.CompatibleAPISecretID == nil && req.Config.CompatibleAPISecretIDs == nil {
 			config.SetCompatibleAPISecretID(previous.CompatibleAPISecretID())
+			config.SetCompatibleAPISecretIDs(previous.CompatibleAPISecretIDs())
 		}
 		if req.Config.Environment == nil {
 			config.SetEnvironment(previous.Environment())
@@ -962,6 +965,7 @@ func (c *SessionProfileController) requestToConfig(req SessionProfileConfigReque
 	if req.CompatibleAPISecretID != nil {
 		cfg.SetCompatibleAPISecretID(*req.CompatibleAPISecretID)
 	}
+	cfg.SetCompatibleAPISecretIDs(req.CompatibleAPISecretIDs)
 	if repositories, err := normalizeRepositoryPatterns(req.GitHubRepositories); err == nil {
 		cfg.SetGitHubRepositories(repositories)
 	} else {
@@ -1041,6 +1045,7 @@ func (c *SessionProfileController) toResponse(p *entities.SessionProfile) Sessio
 			SourceSessionProfileID: cfg.SourceSessionProfileID(),
 			SecretIDs:              cfg.SecretIDs(),
 			CompatibleAPISecretID:  cfg.CompatibleAPISecretID(),
+			CompatibleAPISecretIDs: cfg.CompatibleAPISecretIDs(),
 			GitHubRepositories:     cfg.GitHubRepositories(),
 			Skills:                 cfg.Skills(),
 			PiPackages:             cfg.PiPackages(),
@@ -1092,8 +1097,8 @@ func validateProfileSettingsTeam(user *entities.User, profile *entities.SessionP
 
 func (c *SessionProfileController) validateProfileSecrets(ctx context.Context, profile *entities.SessionProfile, cfg entities.SessionProfileConfig) error {
 	ids := cfg.SecretIDs()
-	compatibleID := cfg.CompatibleAPISecretID()
-	if len(ids) == 0 && compatibleID == "" {
+	compatibleIDs := cfg.EffectiveCompatibleAPISecretIDs()
+	if len(ids) == 0 && len(compatibleIDs) == 0 {
 		return nil
 	}
 	settingsName := cfg.SettingsTeamID()
@@ -1112,15 +1117,16 @@ func (c *SessionProfileController) validateProfileSecrets(ctx context.Context, p
 	for _, secret := range settings.SecretSettings() {
 		available[secret.ID] = struct{}{}
 	}
-	if compatibleID != "" {
+	for agent, compatibleID := range compatibleIDs {
+		if (agent != "codex" && agent != "claude" && agent != "pi") || compatibleID == "" {
+			return echo.NewHTTPError(http.StatusBadRequest, "invalid compatible API secret reference")
+		}
 		values, err := settings.CompatibleAPISecret(compatibleID)
 		if err != nil {
 			return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 		}
-		for _, agent := range []string{"claude", "codex", "pi"} {
-			if _, err := modelprovider.ApplyCompatibleAPISecret(values, agent, nil); err != nil {
-				return echo.NewHTTPError(http.StatusBadRequest, err.Error())
-			}
+		if _, err := modelprovider.ApplyCompatibleAPISecret(values, agent, nil); err != nil {
+			return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 		}
 	}
 	seen := make(map[string]struct{}, len(ids))

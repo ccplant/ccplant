@@ -283,15 +283,15 @@ type RunServerRequest struct {
 	TriggerExecutionID string `json:"-"`
 	// TriggerExpiresAt carries the persisted admission lease deadline.
 	// Schedule /start admission fences on this exact value as well as both IDs.
-	TriggerExpiresAt           int64 `json:"-"`
-	Pool                       string
-	ManagerID                  string
-	ModelConnectionsResolved   bool                      `json:"-"`
-	CodexConnection            *modelprovider.Connection `json:"-"`
-	ClaudeConnection           *modelprovider.Connection `json:"-"`
-	PiConnection               *modelprovider.Connection `json:"-"`
-	CompatibleAPISecretMounted bool                      `json:"-"`
-	ResumeFrom                 string
+	TriggerExpiresAt             int64 `json:"-"`
+	Pool                         string
+	ManagerID                    string
+	ModelConnectionsResolved     bool                      `json:"-"`
+	CodexConnection              *modelprovider.Connection `json:"-"`
+	ClaudeConnection             *modelprovider.Connection `json:"-"`
+	PiConnection                 *modelprovider.Connection `json:"-"`
+	CompatibleAPISecretProviders map[string]bool           `json:"-"`
+	ResumeFrom                   string
 	// ContextTemplateID is the authorized Workspace selected by the parent API.
 	// It is persisted on the session route so internal snapshot restores can bind
 	// the opaque snapshot ID to the session that was explicitly allowed to use it.

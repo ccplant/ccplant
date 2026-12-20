@@ -451,9 +451,9 @@ it('offers only compatible API tagged secrets and saves one reference', async ()
   render(<SessionProfileEditor section="authentication" onClose={vi.fn()} onSuccess={vi.fn()} editingProfile={{ id: 'profile', name: 'Gateway', scope: 'user', created_at: '', updated_at: '', config: {} }} />)
   await screen.findByRole('option', { name: 'Model gateway' })
   expect(screen.queryByRole('option', { name: 'Unrelated token' })).not.toBeInTheDocument()
-  fireEvent.change(screen.getByLabelText('互換 API 設定のシークレット'), { target: { value: 'gateway' } })
+  fireEvent.change(screen.getByLabelText('Pi の互換 API シークレット'), { target: { value: 'gateway' } })
   fireEvent.click(screen.getByRole('button', { name: '保存' }))
   await waitFor(() => expect(mocks.update).toHaveBeenCalledWith('profile', expect.objectContaining({
-    config: expect.objectContaining({ compatible_api_secret_id: 'gateway' }),
+    config: expect.objectContaining({ compatible_api_secret_ids: { pi: 'gateway' } }),
   })))
 })

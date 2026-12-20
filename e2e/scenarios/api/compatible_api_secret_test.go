@@ -66,16 +66,20 @@ func TestCompatibleAPISettingsSecret(t *testing.T) {
 		piKey   = "ccplant-e2e-pi-compatible-api-fixture"
 	)
 	ordinaryID := createSecret("-ordinary", map[string]string{"type": "compatible_api_settings"}, "unrelated")
-	mountID := createSecret("-compatible", map[string]string{
-		"base_url": gateway, "api_key": key,
-		"claude_endpoint_path": "/claude-messages", "codex_endpoint_path": "/codex-responses",
+	claudeID := createSecret("-claude", map[string]string{
+		"claude_base_url": gateway, "claude_api_key": key, "claude_endpoint_path": "/claude-messages",
+	}, "compatible-api-settings")
+	codexID := createSecret("-codex", map[string]string{
+		"codex_base_url": gateway, "codex_api_key": key, "codex_endpoint_path": "/codex-responses",
+	}, "compatible-api-settings")
+	piID := createSecret("-pi", map[string]string{
 		"pi_base_url": "http://127.0.0.1:19677/pi-gateway", "pi_api_key": piKey,
 		"pi_endpoint_path": "/pi-completions",
 	}, "compatible-api-settings")
 	var listed json.RawMessage
 	request(t, c, http.MethodGet, secretsPath+"?tag=compatible-api-settings", nil, &listed, http.StatusOK)
 	list := string(listed)
-	if !strings.Contains(list, mountID) || strings.Contains(list, ordinaryID) {
+	if !strings.Contains(list, claudeID) || !strings.Contains(list, codexID) || !strings.Contains(list, piID) || strings.Contains(list, ordinaryID) {
 		t.Fatal("compatible API secret filter did not select exactly the relevant fixtures")
 	}
 	for _, value := range []string{gateway, key, piKey, "/claude-messages"} {
@@ -84,29 +88,29 @@ func TestCompatibleAPISettingsSecret(t *testing.T) {
 		}
 	}
 
-	profilePayload := func(secretID string) map[string]any {
+	profilePayload := func(secretIDs map[string]string) map[string]any {
 		return map[string]any{
 			"name": name, "scope": "user", "is_default": false,
 			"config": map[string]any{
-				"pool": pool, "compatible_api_secret_id": secretID,
-				"params":                   map[string]any{"model": "e2e-fixture-model", "session_ttl": "10m"},
+				"pool": pool, "compatible_api_secret_ids": secretIDs,
+				"params":                   map[string]any{"model": "e2e-fixture-model", "session_ttl": "10m", "codex_auth_mode": "openai_compatible", "claude_auth_mode": "anthropic_compatible"},
 				"command_wrapper_template": compatibleAPISecretProbeWrapper,
 			},
 		}
 	}
-	request(t, c, http.MethodPost, "/session-profiles", profilePayload(ordinaryID), nil, http.StatusBadRequest)
+	request(t, c, http.MethodPost, "/session-profiles", profilePayload(map[string]string{"claude": ordinaryID}), nil, http.StatusBadRequest)
 	var profile struct {
 		ID     string `json:"id"`
 		Config struct {
-			SecretID string `json:"compatible_api_secret_id"`
+			SecretIDs map[string]string `json:"compatible_api_secret_ids"`
 		} `json:"config"`
 	}
-	request(t, c, http.MethodPost, "/session-profiles", profilePayload(mountID), &profile, http.StatusCreated)
+	request(t, c, http.MethodPost, "/session-profiles", profilePayload(map[string]string{"claude": claudeID, "codex": codexID, "pi": piID}), &profile, http.StatusCreated)
 	if profile.ID == "" {
 		t.Fatal("create profile did not return an ID")
 	}
 	cleanup("/session-profiles/" + url.PathEscape(profile.ID))
-	if profile.Config.SecretID != mountID {
+	if profile.Config.SecretIDs["claude"] != claudeID || profile.Config.SecretIDs["codex"] != codexID || profile.Config.SecretIDs["pi"] != piID {
 		t.Fatal("profile did not return its compatible API secret reference")
 	}
 
