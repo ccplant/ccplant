@@ -123,6 +123,8 @@ export interface CreateSessionProfileRequest {
 
 // Update SessionProfile request
 export interface UpdateSessionProfileRequest {
+  migrate_compatible_api?: Array<"codex" | "claude" | "pi">;
+  migration_base_version?: number;
   name?: string;
   description?: string;
   is_default?: boolean;

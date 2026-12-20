@@ -95,6 +95,8 @@ type UpdateSessionProfileRequest struct {
 	SelectorTags         map[string]string            `json:"selector_tags,omitempty"`
 	SelectorRepositories *[]string                    `json:"selector_repositories,omitempty"`
 	Config               *SessionProfileConfigRequest `json:"config,omitempty"`
+	MigrateCompatibleAPI []string                     `json:"migrate_compatible_api,omitempty"`
+	MigrationBaseVersion int                          `json:"migration_base_version,omitempty"`
 }
 
 // SessionProfileResponse is the response for a session profile
@@ -622,6 +624,14 @@ func (c *SessionProfileController) UpdateSessionProfile(ctx echo.Context) error 
 	if err := ctx.Bind(&req); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "invalid request body")
 	}
+	if len(req.MigrateCompatibleAPI) > 0 {
+		if req.Config == nil {
+			return echo.NewHTTPError(http.StatusBadRequest, "config is required for compatible API migration")
+		}
+		if req.MigrationBaseVersion != profile.Version() {
+			return echo.NewHTTPError(http.StatusConflict, "session profile changed; reload before migrating")
+		}
+	}
 
 	if req.Name != nil {
 		profile.SetName(*req.Name)
@@ -704,6 +714,14 @@ func (c *SessionProfileController) UpdateSessionProfile(ctx echo.Context) error 
 		}
 		if err := validateSessionProfileConfig(config); err != nil {
 			return echo.NewHTTPError(http.StatusBadRequest, err.Error())
+		}
+		if len(req.MigrateCompatibleAPI) > 0 {
+			if err := profile.Validate(); err != nil {
+				return echo.NewHTTPError(http.StatusBadRequest, err.Error())
+			}
+			if err := c.migrateProfileCompatibleAPI(ctx.Request().Context(), user, profile, &config, req); err != nil {
+				return err
+			}
 		}
 		profile.SetConfig(config)
 	}

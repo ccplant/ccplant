@@ -281,7 +281,8 @@ describe('SessionProfileEditor repository selector', () => {
 })
 
 it('requires a secret for an explicitly selected compatible API', async () => {
-  render(<SessionProfileEditor section="authentication" onClose={vi.fn()} onSuccess={vi.fn()} editingProfile={{ id: 'profile', name: 'Test', created_at: '', updated_at: '', config: { params: { codex_auth_mode: 'openai_compatible' } } }} />)
+  render(<SessionProfileEditor section="authentication" onClose={vi.fn()} onSuccess={vi.fn()} editingProfile={{ id: 'profile', name: 'Test', created_at: '', updated_at: '', config: {} }} />)
+  fireEvent.change(screen.getByLabelText('Codex の認証方法'), { target: { value: 'openai_compatible' } })
   const select = screen.getByLabelText('Codex の互換 API シークレット')
   expect(select).toBeRequired()
   expect(screen.getByRole('option', { name: 'シークレットを選択' })).toBeDisabled()
@@ -454,4 +455,25 @@ it('offers only compatible API tagged secrets and saves one reference', async ()
   await waitFor(() => expect(mocks.update).toHaveBeenCalledWith('profile', expect.objectContaining({
     config: expect.objectContaining({ compatible_api_secret_ids: { pi: 'gateway' } }),
   })))
+})
+
+it('keeps a legacy profile connection until migration is selected', async () => {
+  render(<SessionProfileEditor section="authentication" onClose={vi.fn()} onSuccess={vi.fn()} editingProfile={{
+    id: 'profile', name: 'Legacy', version: 3, scope: 'user', created_at: '', updated_at: '',
+    config: {
+      params: { codex_auth_mode: 'openai_compatible' },
+      codex_connection: { mode: 'openai_compatible', authentication: 'api_key', has_api_key: true, base_url: 'https://gateway.example' },
+    },
+  }} />)
+  const select = screen.getByLabelText('Codex の互換 API シークレット')
+  expect(screen.getByRole('option', { name: '現在の接続を維持' })).toBeEnabled()
+  fireEvent.submit(select.closest('form')!)
+  await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(1))
+  expect(mocks.update.mock.calls[0][1]).not.toHaveProperty('migrate_compatible_api')
+  expect(mocks.update.mock.calls[0][1].config).not.toHaveProperty('codex_connection')
+  fireEvent.change(select, { target: { value: 'migrate-saved-connection' } })
+  fireEvent.submit(select.closest('form')!)
+  await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(2))
+  expect(mocks.update.mock.calls[1][1]).toMatchObject({ migrate_compatible_api: ['codex'], migration_base_version: 3 })
+  expect(mocks.update.mock.calls[1][1].config).not.toHaveProperty('codex_connection')
 })

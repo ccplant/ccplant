@@ -533,6 +533,13 @@ scenarios:
       model_base_url: https://ai-gateway.lolipop.jp/anthropic
       model_endpoint_path: /v1/messages
       model: anthropic/claude-sonnet-5-5
+  - id: api.session.profile-compatible-api-migration
+    category: session
+    description: 既存の互換 API 接続を編集時にシークレットへ移行し、鍵をレスポンスに公開しない
+    kind: go-test
+    package: ./scenarios/api
+    test: TestProfileCompatibleAPIMigration
+    timeout: 2m
   - id: api.session.compatible-api-settings-secret
     category: session
     description: Claude・Codex・Pi が共通シークレットの認証情報とエージェント別のパスで起動する
@@ -1200,6 +1207,13 @@ scenarios:
     description: 最後のMCPサーバーを設定画面から削除し、保存後に再読み込みしても復活しない
     kind: playwright
     tag: "@settings-mcp-server-delete"
+    timeout: 2m
+    capabilities: [chromium]
+  - id: frontend.settings.profile-compatible-api-secret-migration
+    category: settings
+    description: 保存済み接続を維持した編集と、明示的なシークレット移行を検証する
+    kind: playwright
+    tag: "@profile-compatible-api-secret-migration"
     timeout: 2m
     capabilities: [chromium]
   - id: frontend.settings.profile-compatible-api-secret-selection

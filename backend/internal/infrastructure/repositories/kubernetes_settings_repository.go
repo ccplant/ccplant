@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"maps"
 	"regexp"
 	"strings"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/util/retry"
 )
 
 const (
@@ -283,6 +285,69 @@ func (r *KubernetesSettingsRepository) Save(ctx context.Context, settings *entit
 	}
 
 	return nil
+}
+
+func (r *KubernetesSettingsRepository) AppendSettingsSecrets(ctx context.Context, owner string, additions []entities.SecretSetting) error {
+	secrets := r.client.CoreV1().Secrets(r.namespace)
+	name := r.secretName(owner)
+	return retry.OnError(retry.DefaultRetry, func(err error) bool {
+		return errors.IsConflict(err) || errors.IsAlreadyExists(err)
+	}, func() error {
+		stored, err := secrets.Get(ctx, name, metav1.GetOptions{})
+		create := errors.IsNotFound(err)
+		var settings *entities.Settings
+		switch {
+		case create:
+			settings = entities.NewSettings(owner)
+			stored = &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: r.namespace, Labels: map[string]string{
+					LabelSettings: "true", LabelSettingsName: sanitizeLabelValue(owner),
+				}},
+				Type: corev1.SecretTypeOpaque,
+			}
+		case err != nil:
+			return err
+		default:
+			settings, err = r.fromSecret(ctx, stored)
+			if err != nil {
+				return err
+			}
+		}
+		all := settings.SecretSettings()
+		byID := make(map[string]entities.SecretSetting, len(all))
+		for _, secret := range all {
+			byID[secret.ID] = secret
+		}
+		before := len(all)
+		for _, secret := range additions {
+			if existing, ok := byID[secret.ID]; ok {
+				if existing.Version != 1 || !maps.Equal(existing.Values, secret.Values) {
+					return fmt.Errorf("previously migrated settings secret was changed")
+				}
+				continue
+			}
+			byID[secret.ID] = secret
+			all = append(all, secret)
+		}
+		if len(all) == before {
+			return nil
+		}
+		settings.SetSecretSettings(all)
+		data, err := r.toJSON(ctx, settings)
+		if err != nil {
+			return err
+		}
+		if stored.Data == nil {
+			stored.Data = make(map[string][]byte)
+		}
+		stored.Data[SecretKeySettings] = data
+		if create {
+			_, err = secrets.Create(ctx, stored, metav1.CreateOptions{})
+		} else {
+			_, err = secrets.Update(ctx, stored, metav1.UpdateOptions{})
+		}
+		return err
+	})
 }
 
 // FindByName retrieves settings by name

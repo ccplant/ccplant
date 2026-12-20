@@ -61,6 +61,7 @@ const profileSections = [
   { slug: 'history', label: 'バージョン履歴', icon: History, group: '管理' },
 ]
 
+const MIGRATE_COMPATIBLE_API_SECRET = 'migrate-saved-connection'
 const COMPATIBLE_API_SECRET_TAG = 'compatible-api-settings'
 const compatibleAPILabels = { codex: 'Codex', claude: 'Claude Code', pi: 'Pi' }
 type CompatibleAPIProvider = keyof typeof compatibleAPILabels
@@ -259,7 +260,7 @@ export default function SessionProfileEditor({
     }
     void loadSecrets()
     return () => { active = false }
-  }, [scope, teamId, settingsTeamId])
+  }, [scope, teamId, settingsTeamId, editingProfile?.version])
 
   // Initialize form when editing
   useEffect(() => {
@@ -524,6 +525,23 @@ export default function SessionProfileEditor({
     }
   }
 
+  const legacyConfig = editingProfile?.config
+  const hasSecretReference = (agent: CompatibleAPIProvider) =>
+    Boolean(legacyConfig?.compatible_api_secret_id || legacyConfig?.compatible_api_secret_ids?.[agent])
+  const canKeepLegacyConnection = (agent: CompatibleAPIProvider) => {
+    if (hasSecretReference(agent)) return false
+    switch (agent) {
+      case 'codex': return legacyConfig?.params?.codex_auth_mode === 'openai_compatible'
+      case 'claude': return legacyConfig?.params?.claude_auth_mode === 'anthropic_compatible'
+      case 'pi': return Boolean(legacyConfig?.pi_connection)
+    }
+  }
+  const canMigrateLegacyConnection = (agent: CompatibleAPIProvider) => {
+    if (!legacyConfig || hasSecretReference(agent) || (settingsTeamId && settingsTeamId !== teamId)) return false
+    const connection = legacyConfig[`${agent}_connection`]
+    return Boolean(connection?.has_api_key && connection.authentication === 'api_key')
+  }
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     setError(null)
@@ -634,6 +652,7 @@ export default function SessionProfileEditor({
       const parsedGitHubRepositories = githubRepositories.split('\n').map(value => value.trim()).filter(Boolean)
       const parsedAuthorizedTeamIds = authorizedTeamIds.split('\n').map(value => value.trim()).filter(Boolean)
       const compatibleSecrets: Partial<Record<CompatibleAPIProvider, string>> = {}
+      const migrateCompatibleAPI: CompatibleAPIProvider[] = []
       const enabledProviders = {
         codex: codexAuthMode === 'openai_compatible',
         claude: claudeAuthMode === 'anthropic_compatible',
@@ -642,8 +661,14 @@ export default function SessionProfileEditor({
       for (const agent of Object.keys(enabledProviders) as CompatibleAPIProvider[]) {
         if (!enabledProviders[agent]) continue
         const id = compatibleAPISecretIds[agent]
-        if (!id) throw new Error(compatibleAPILabels[agent] + ' の互換 API シークレットを選択してください')
-        compatibleSecrets[agent] = id
+        if (id === MIGRATE_COMPATIBLE_API_SECRET) {
+          if (!canMigrateLegacyConnection(agent)) throw new Error('この接続は現在の設定スコープに移行できません')
+          migrateCompatibleAPI.push(agent)
+        } else if (id) {
+          compatibleSecrets[agent] = id
+        } else if (!canKeepLegacyConnection(agent)) {
+          throw new Error(compatibleAPILabels[agent] + ' の互換 API シークレットを選択してください')
+        }
       }
       const config = {
         ...extraConfig,
@@ -681,6 +706,10 @@ export default function SessionProfileEditor({
           selector_tags: selectorTags,
           selector_repositories: selectorRepositories,
           config: Object.keys(config).length > 0 ? config : undefined,
+          ...(migrateCompatibleAPI.length > 0 ? {
+            migrate_compatible_api: migrateCompatibleAPI,
+            migration_base_version: editingProfile.version ?? 1,
+          } : {}),
         }
         savedProfile = await client.updateSessionProfile(editingProfile.id, updateData)
       } else {
@@ -724,6 +753,8 @@ export default function SessionProfileEditor({
   const renderCompatibleAPISecret = (agent: CompatibleAPIProvider) => {
     const id = compatibleAPISecretIds[agent] ?? ''
     const label = compatibleAPILabels[agent]
+    const keepLegacy = canKeepLegacyConnection(agent)
+    const migrateLegacy = canMigrateLegacyConnection(agent)
     const fieldID = 'profile-' + agent + '-compatible-api-secret'
     const secrets = availableSecrets.filter(secret => {
       if (!secret.tags?.includes(COMPATIBLE_API_SECRET_TAG)) return false
@@ -742,14 +773,16 @@ export default function SessionProfileEditor({
     })
     return <div className="space-y-3">
       <label htmlFor={fieldID} className="block text-sm font-medium">{label} の互換 API シークレット</label>
-      <select id={fieldID} value={id} disabled={isSubmitting} required onChange={e => {
+      <select id={fieldID} value={id} disabled={isSubmitting} required={!keepLegacy} onChange={e => {
         setCompatibleAPISecretIds(ids => ({ ...ids, [agent]: e.target.value }))
         setDirty(true)
       }} className="w-full px-3 py-2 text-sm border rounded-lg dark:bg-gray-700 dark:text-white">
-        <option value="" disabled>シークレットを選択</option>
+        <option value="" disabled={!keepLegacy}>{keepLegacy ? '現在の接続を維持' : 'シークレットを選択'}</option>
+        {migrateLegacy && <option value={MIGRATE_COMPATIBLE_API_SECRET}>保存済みの接続をシークレットに移行</option>}
         {secrets.map(secret => <option key={secret.id} value={secret.id}>{secret.name}</option>)}
-        {id && !secrets.some(secret => secret.id === id) && <option value={id} disabled>保存済みのシークレット</option>}
+        {id && id !== MIGRATE_COMPATIBLE_API_SECRET && !secrets.some(secret => secret.id === id) && <option value={id} disabled>保存済みのシークレット</option>}
       </select>
+      {id === MIGRATE_COMPATIBLE_API_SECRET && <p className="text-xs text-gray-500">保存時に現在の URL と API キーをシークレットに移します。</p>}
     </div>
   }
 
