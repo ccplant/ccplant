@@ -97,6 +97,7 @@ type UpdateSessionProfileRequest struct {
 	Config               *SessionProfileConfigRequest `json:"config,omitempty"`
 	MigrateCompatibleAPI []string                     `json:"migrate_compatible_api,omitempty"`
 	MigrationBaseVersion int                          `json:"migration_base_version,omitempty"`
+	MigrationSecretNames map[string]string            `json:"migration_secret_names,omitempty"`
 }
 
 // SessionProfileResponse is the response for a session profile

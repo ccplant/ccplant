@@ -636,6 +636,7 @@ func TestAppendSettingsSecretsKeepsExistingValuesOnRetry(t *testing.T) {
 
 	require.NoError(t, repo.AppendSettingsSecrets(ctx, "owner", []entities.SecretSetting{initial}))
 	require.NoError(t, repo.AppendSettingsSecrets(ctx, "owner", []entities.SecretSetting{migrated}))
+	migrated.Name = "Migrated gateway"
 	require.NoError(t, repo.AppendSettingsSecrets(ctx, "owner", []entities.SecretSetting{migrated}))
 
 	settings, err := repo.FindByName(ctx, "owner")
@@ -643,6 +644,7 @@ func TestAppendSettingsSecretsKeepsExistingValuesOnRetry(t *testing.T) {
 	require.Len(t, settings.SecretSettings(), 2)
 	require.Equal(t, initial.Values, settings.SecretSettings()[0].Values)
 	require.Equal(t, migrated.Values, settings.SecretSettings()[1].Values)
+	require.Equal(t, migrated.Name, settings.SecretSettings()[1].Name)
 
 	migrated.Values = map[string]string{"api_key": "replacement"}
 	require.Error(t, repo.AppendSettingsSecrets(ctx, "owner", []entities.SecretSetting{migrated}))

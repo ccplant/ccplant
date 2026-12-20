@@ -1211,7 +1211,7 @@ scenarios:
     capabilities: [chromium]
   - id: frontend.settings.profile-compatible-api-secret-migration
     category: settings
-    description: 保存済み接続を維持した編集と、明示的なシークレット移行を検証する
+    description: 保存済み接続の表示、指定名でのシークレット移行、移行後の参照を検証する
     kind: playwright
     tag: "@profile-compatible-api-secret-migration"
     timeout: 2m

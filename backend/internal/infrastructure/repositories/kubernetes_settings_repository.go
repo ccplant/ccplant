@@ -314,22 +314,29 @@ func (r *KubernetesSettingsRepository) AppendSettingsSecrets(ctx context.Context
 			}
 		}
 		all := settings.SecretSettings()
-		byID := make(map[string]entities.SecretSetting, len(all))
-		for _, secret := range all {
-			byID[secret.ID] = secret
+		byID := make(map[string]int, len(all))
+		for index, secret := range all {
+			byID[secret.ID] = index
 		}
-		before := len(all)
+		changed := false
 		for _, secret := range additions {
-			if existing, ok := byID[secret.ID]; ok {
+			if index, ok := byID[secret.ID]; ok {
+				existing := &all[index]
 				if existing.Version != 1 || !maps.Equal(existing.Values, secret.Values) {
 					return fmt.Errorf("previously migrated settings secret was changed")
 				}
+				if existing.Name != secret.Name {
+					existing.Name = secret.Name
+					existing.UpdatedAt = secret.UpdatedAt
+					changed = true
+				}
 				continue
 			}
-			byID[secret.ID] = secret
+			byID[secret.ID] = len(all)
 			all = append(all, secret)
+			changed = true
 		}
-		if len(all) == before {
+		if !changed {
 			return nil
 		}
 		settings.SetSecretSettings(all)

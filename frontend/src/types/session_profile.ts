@@ -125,6 +125,7 @@ export interface CreateSessionProfileRequest {
 export interface UpdateSessionProfileRequest {
   migrate_compatible_api?: Array<"codex" | "claude" | "pi">;
   migration_base_version?: number;
+  migration_secret_names?: Partial<Record<"codex" | "claude" | "pi", string>>;
   name?: string;
   description?: string;
   is_default?: boolean;

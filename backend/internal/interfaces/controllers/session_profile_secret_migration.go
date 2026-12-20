@@ -75,8 +75,12 @@ func (c *SessionProfileController) migrateProfileCompatibleAPI(ctx context.Conte
 		id := uuid.NewSHA1(uuid.NameSpaceURL, []byte(fmt.Sprintf("ccplant:profile:%s:%d:%s", profile.ID(), profile.Version(), agent)))
 		now := time.Now().UTC()
 		secretID := "sec_" + strings.ReplaceAll(id.String(), "-", "")
+		secretName := strings.TrimSpace(req.MigrationSecretNames[agent])
+		if secretName == "" {
+			secretName = profile.Name() + " · " + agent + " 互換 API"
+		}
 		additions = append(additions, entities.SecretSetting{
-			ID: secretID, Name: profile.Name() + " · " + agent + " 互換 API",
+			ID: secretID, Name: secretName,
 			Tags: []string{modelprovider.CompatibleAPISecretTag}, Values: values, Version: 1, CreatedAt: now, UpdatedAt: now,
 		})
 		references[agent] = secretID

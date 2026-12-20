@@ -64,6 +64,7 @@ const profileSections = [
 const MIGRATE_COMPATIBLE_API_SECRET = 'migrate-saved-connection'
 const COMPATIBLE_API_SECRET_TAG = 'compatible-api-settings'
 const compatibleAPILabels = { codex: 'Codex', claude: 'Claude Code', pi: 'Pi' }
+const compatibleAPIDefaultPaths = { codex: '/responses', claude: '/v1/messages', pi: '/chat/completions' }
 type CompatibleAPIProvider = keyof typeof compatibleAPILabels
 
 type KeyValuePair = { key: string; value: string }
@@ -130,6 +131,7 @@ export default function SessionProfileEditor({
   const [createdSecretName, setCreatedSecretName] = useState('')
   const [piCompatibleAPI, setPiCompatibleAPI] = useState(false)
   const [compatibleAPISecretIds, setCompatibleAPISecretIds] = useState<Partial<Record<CompatibleAPIProvider, string>>>({})
+  const [migrationSecretNames, setMigrationSecretNames] = useState<Partial<Record<CompatibleAPIProvider, string>>>({})
   const [selectedSecretIds, setSelectedSecretIds] = useState<string[]>([])
   const [skills, setSkills] = useState<string[]>([])
   const [piPackages, setPiPackages] = useState('')
@@ -299,6 +301,7 @@ export default function SessionProfileEditor({
         ? { codex: sharedSecret, claude: sharedSecret, pi: sharedSecret }
         : cfg?.compatible_api_secret_ids ?? {})
       setCreatedSecretName('')
+      setMigrationSecretNames({})
       setPiCompatibleAPI(Boolean(sharedSecret || cfg?.compatible_api_secret_ids?.pi || cfg?.pi_connection))
       setSkills(cfg?.skills ?? [])
       setPiPackages((cfg?.pi_packages ?? []).join('\n'))
@@ -386,6 +389,7 @@ export default function SessionProfileEditor({
       setSourceProfileId('')
       setSelectedSecretIds([])
       setCompatibleAPISecretIds({})
+      setMigrationSecretNames({})
       setCreatedSecretName('')
       setPiCompatibleAPI(false)
       setSkills([])
@@ -653,6 +657,7 @@ export default function SessionProfileEditor({
       const parsedAuthorizedTeamIds = authorizedTeamIds.split('\n').map(value => value.trim()).filter(Boolean)
       const compatibleSecrets: Partial<Record<CompatibleAPIProvider, string>> = {}
       const migrateCompatibleAPI: CompatibleAPIProvider[] = []
+      const namedMigrations: Partial<Record<CompatibleAPIProvider, string>> = {}
       const enabledProviders = {
         codex: codexAuthMode === 'openai_compatible',
         claude: claudeAuthMode === 'anthropic_compatible',
@@ -664,6 +669,8 @@ export default function SessionProfileEditor({
         if (id === MIGRATE_COMPATIBLE_API_SECRET) {
           if (!canMigrateLegacyConnection(agent)) throw new Error('この接続は現在の設定スコープに移行できません')
           migrateCompatibleAPI.push(agent)
+          const secretName = migrationSecretNames[agent]?.trim()
+          if (secretName) namedMigrations[agent] = secretName
         } else if (id) {
           compatibleSecrets[agent] = id
         } else if (!canKeepLegacyConnection(agent)) {
@@ -709,6 +716,7 @@ export default function SessionProfileEditor({
           ...(migrateCompatibleAPI.length > 0 ? {
             migrate_compatible_api: migrateCompatibleAPI,
             migration_base_version: editingProfile.version ?? 1,
+            ...(Object.keys(namedMigrations).length > 0 ? { migration_secret_names: namedMigrations } : {}),
           } : {}),
         }
         savedProfile = await client.updateSessionProfile(editingProfile.id, updateData)
@@ -755,6 +763,8 @@ export default function SessionProfileEditor({
     const label = compatibleAPILabels[agent]
     const keepLegacy = canKeepLegacyConnection(agent)
     const migrateLegacy = canMigrateLegacyConnection(agent)
+    const migrating = id === MIGRATE_COMPATIBLE_API_SECRET
+    const savedConnection = !hasSecretReference(agent) ? legacyConfig?.[`${agent}_connection`] : undefined
     const fieldID = 'profile-' + agent + '-compatible-api-secret'
     const secrets = availableSecrets.filter(secret => {
       if (!secret.tags?.includes(COMPATIBLE_API_SECRET_TAG)) return false
@@ -782,7 +792,27 @@ export default function SessionProfileEditor({
         {secrets.map(secret => <option key={secret.id} value={secret.id}>{secret.name}</option>)}
         {id && id !== MIGRATE_COMPATIBLE_API_SECRET && !secrets.some(secret => secret.id === id) && <option value={id} disabled>保存済みのシークレット</option>}
       </select>
-      {id === MIGRATE_COMPATIBLE_API_SECRET && <p className="text-xs text-gray-500">保存時に現在の URL と API キーをシークレットに移します。</p>}
+      {savedConnection?.base_url && (!id || migrating) && <div className="space-y-2 rounded-lg border p-3 text-sm">
+        <p className="font-medium">{label} の現在の接続</p>
+        <dl className="grid gap-x-3 gap-y-1 sm:grid-cols-[max-content_minmax(0,1fr)]">
+          <dt className="text-gray-500">Base URL</dt>
+          <dd className="break-all font-mono">{savedConnection.base_url}</dd>
+          <dt className="text-gray-500">API パス</dt>
+          <dd className="break-all font-mono">{savedConnection.endpoint_path || compatibleAPIDefaultPaths[agent]}{!savedConnection.endpoint_path && '（既定）'}</dd>
+          <dt className="text-gray-500">API キー</dt>
+          <dd>{savedConnection.has_api_key ? '••••••••（登録済み）' : '未登録'}</dd>
+          {savedConnection.model && <>
+            <dt className="text-gray-500">モデル</dt>
+            <dd className="break-all font-mono">{savedConnection.model}</dd>
+          </>}
+        </dl>
+      </div>}
+      {migrating && <label className="block space-y-1 text-sm">
+        <span>{label} の移行先シークレット名</span>
+        <input value={migrationSecretNames[agent] ?? ''} placeholder={name.trim() + ' · ' + agent + ' 互換 API'}
+          onChange={event => setMigrationSecretNames(names => ({ ...names, [agent]: event.target.value }))}
+          className="w-full rounded-lg border px-3 py-2 dark:bg-gray-700 dark:text-white" />
+      </label>}
     </div>
   }
 

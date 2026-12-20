@@ -43,7 +43,7 @@ Addon は `api.integration.addon-security-boundary` でcatalog認証とresource 
 
 `api.session.compatible-api-settings-secret` は `compatible-api-settings` タグ付きの Secret だけを取得し、同じ Secret を各プロバイダに指定したプロファイルで Claude・Codex・Pi の実 Session を起動します。Pod 内のループバック HTTP fixture で各エージェントの設定に入った認証情報とカスタムパスを検証します。`E2E_PARAM_LIVE_SESSION=true` と preview 専用の `E2E_PARAM_POOL` が必要です。外部のモデル API は呼び出さず、テストが作成した Session、プロファイル、Secret を削除します。
 
-`frontend.settings.profile-compatible-api-secret-migration` は、保存済み接続を維持した編集と、認証画面で移行を選んだときの保存および再表示を検証します。ブラウザーで API 応答を差し替えます。
+`frontend.settings.profile-compatible-api-secret-migration` は、保存済み接続の表示、移行先シークレット名の指定、保存および再表示を検証します。ブラウザーで API 応答を差し替えます。
 
 `frontend.settings.profile-compatible-api-secret-selection` は preview のプロファイル認証画面で同じシークレットを使い回し、Codex と Claude Code で個別に有効化できることを検証します。API 応答をブラウザーで差し替えます。
 

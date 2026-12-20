@@ -72,6 +72,7 @@ func TestProfileCompatibleAPIMigration(t *testing.T) {
 	payload := map[string]any{
 		"config": map[string]any{"params": params}, "migrate_compatible_api": []string{"codex"},
 		"migration_base_version": profile.Version,
+		"migration_secret_names": map[string]string{"codex": "  " + name + "-migrated  "},
 	}
 	request(t, c, http.MethodPut, profilePath, payload, nil, http.StatusConflict)
 	payload["migration_base_version"] = kept.Version
@@ -89,6 +90,7 @@ func TestProfileCompatibleAPIMigration(t *testing.T) {
 	}
 	var stored struct {
 		ID   string   `json:"id"`
+		Name string   `json:"name"`
 		Keys []string `json:"keys"`
 	}
 	request(t, c, http.MethodGet, secretsPath+"?tag=compatible-api-settings", nil, &raw, http.StatusOK)
@@ -103,6 +105,9 @@ func TestProfileCompatibleAPIMigration(t *testing.T) {
 	}
 	for _, item := range listed.Secrets {
 		if err := json.Unmarshal(item, &stored); err == nil && stored.ID == migratedID {
+			if stored.Name != name+"-migrated" {
+				t.Fatal("migrated secret did not use the requested name")
+			}
 			if !slices.Equal(stored.Keys, []string{"api_key", "base_url", "codex_endpoint_path"}) {
 				t.Fatal("migrated secret is missing connection keys")
 			}
