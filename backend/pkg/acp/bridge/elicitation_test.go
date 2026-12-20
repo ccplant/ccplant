@@ -17,8 +17,8 @@ func TestElicitationRoundTrip(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	clientPipe, agentPipe := net.Pipe()
-	defer clientPipe.Close()
-	defer agentPipe.Close()
+	defer func() { _ = clientPipe.Close() }()
+	defer func() { _ = agentPipe.Close() }()
 	if err := agentPipe.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
