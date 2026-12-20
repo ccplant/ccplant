@@ -1204,7 +1204,7 @@ scenarios:
     capabilities: [chromium]
   - id: frontend.settings.profile-compatible-api-secret-selection
     category: settings
-    description: 互換 API シークレットをプロバイダ別に選択・解除できる
+    description: プロバイダ別に既存シークレットを選択・新規作成し、保存を再試行できる
     kind: playwright
     tag: "@profile-compatible-api-secret-selection"
     timeout: 2m

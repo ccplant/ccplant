@@ -21,8 +21,7 @@ import { SandboxPolicy } from '../../types/sandbox_policy'
 import { LogicalSessionPool } from '../../types/session_pool'
 import { createAgentAPIProxyClientFromStorage } from '../../lib/agentapi-proxy-client'
 import { useTeamScope } from '../../contexts/TeamScopeContext'
-import ProfileConnectionFields from './ProfileConnectionFields'
-import type { ModelConnection, SettingsSecret } from '../../types/settings'
+import type { SettingsSecret } from '../../types/settings'
 import type { APIMCPServerConfig } from '../../types/settings'
 import { MCPServerSettings } from '../../components/settings/MCPServerSettings'
 import { SkillSettings } from '../../components/settings/SkillSettings'
@@ -62,6 +61,7 @@ const profileSections = [
   { slug: 'history', label: 'バージョン履歴', icon: History, group: '管理' },
 ]
 
+const CREATE_COMPATIBLE_API_SECRET = 'create'
 const COMPATIBLE_API_SECRET_TAG = 'compatible-api-settings'
 const compatibleAPILabels = { codex: 'Codex', claude: 'Claude Code', pi: 'Pi' }
 type CompatibleAPIProvider = keyof typeof compatibleAPILabels
@@ -123,7 +123,8 @@ export default function SessionProfileEditor({
   const [sourceProfileId, setSourceProfileId] = useState('')
   const [availableProfiles, setAvailableProfiles] = useState<SessionProfile[]>([])
   const [availableSecrets, setAvailableSecrets] = useState<SettingsSecret[]>([])
-  const compatibleAPISecrets = availableSecrets.filter(secret => secret.tags?.includes(COMPATIBLE_API_SECRET_TAG))
+  const [compatibleAPIDrafts, setCompatibleAPIDrafts] = useState<Partial<Record<CompatibleAPIProvider, Record<string, string>>>>({})
+  const [piCompatibleAPI, setPiCompatibleAPI] = useState(false)
   const [compatibleAPISecretIds, setCompatibleAPISecretIds] = useState<Partial<Record<CompatibleAPIProvider, string>>>({})
   const [selectedSecretIds, setSelectedSecretIds] = useState<string[]>([])
   const [skills, setSkills] = useState<string[]>([])
@@ -155,9 +156,6 @@ export default function SessionProfileEditor({
   const [sessionTTL, setSessionTTL] = useState('')
   const [unsyncedFilePaths, setUnsyncedFilePaths] = useState('')
   const [settingsTeamId, setSettingsTeamId] = useState('')
-  const [codexConnection, setCodexConnection] = useState<ModelConnection | null>(null)
-  const [claudeConnection, setClaudeConnection] = useState<ModelConnection | null>(null)
-  const [piConnection, setPiConnection] = useState<ModelConnection | null>(null)
   const [codexAuthMode, setCodexAuthMode] = useState<SessionProfileParams['codex_auth_mode'] | ''>('')
   const [claudeAuthMode, setClaudeAuthMode] = useState<SessionProfileParams['claude_auth_mode'] | ''>('')
 
@@ -293,6 +291,8 @@ export default function SessionProfileEditor({
       setCompatibleAPISecretIds(sharedSecret
         ? { codex: sharedSecret, claude: sharedSecret, pi: sharedSecret }
         : cfg?.compatible_api_secret_ids ?? {})
+      setCompatibleAPIDrafts({})
+      setPiCompatibleAPI(Boolean(sharedSecret || cfg?.compatible_api_secret_ids?.pi || cfg?.pi_connection))
       setSkills(cfg?.skills ?? [])
       setPiPackages((cfg?.pi_packages ?? []).join('\n'))
       setCommandWrapperTemplate(cfg?.command_wrapper_template ?? '')
@@ -356,9 +356,6 @@ export default function SessionProfileEditor({
       setSessionState(cfg?.session_state ?? { enabled: false, components: ['agent_state'], agents: ['claude'] })
 
       setSettingsTeamId(cfg?.settings_team_id ?? '')
-      setCodexConnection(cfg?.codex_connection ?? null)
-      setClaudeConnection(cfg?.claude_connection ?? null)
-      setPiConnection(cfg?.pi_connection ?? null)
       setCodexAuthMode(sharedSecret || cfg?.compatible_api_secret_ids?.codex ? 'openai_compatible' : cfg?.params?.codex_auth_mode ?? '')
       setClaudeAuthMode(sharedSecret || cfg?.compatible_api_secret_ids?.claude ? 'anthropic_compatible' : cfg?.params?.claude_auth_mode ?? '')
     } else {
@@ -382,6 +379,8 @@ export default function SessionProfileEditor({
       setSourceProfileId('')
       setSelectedSecretIds([])
       setCompatibleAPISecretIds({})
+      setCompatibleAPIDrafts({})
+      setPiCompatibleAPI(false)
       setSkills([])
       setPiPackages('')
       setCommandWrapperTemplate('')
@@ -400,9 +399,6 @@ export default function SessionProfileEditor({
       setStorages([])
       setSessionState({ enabled: false, components: ['agent_state'], agents: ['claude'] })
       setSettingsTeamId(createScope?.scope === 'team' ? createScope.team_id ?? '' : '')
-      setCodexConnection(null)
-      setClaudeConnection(null)
-      setPiConnection(null)
       setCodexAuthMode('')
       setClaudeAuthMode('')
       setConnectionId('')
@@ -601,30 +597,48 @@ export default function SessionProfileEditor({
         ...(Object.keys(parsedClaudeDefaultModels).length > 0 ? { claude_default_models: parsedClaudeDefaultModels } : {}),
       }
 
-      const connectionPayload = (connection: ModelConnection | null) => {
-        if (!connection) return null
-        const payload = { ...connection }
-        delete payload.has_api_key
-        if (!payload.api_key) delete payload.api_key
-        return payload
-      }
       const extraConfig = { ...editingProfile?.config }
       const parsedPiPackages = piPackages.split('\n').map(value => value.trim()).filter(Boolean)
       for (const key of ['settings_team_id', 'compatible_api_secret_id', 'compatible_api_secret_ids', 'codex_connection', 'claude_connection', 'pi_connection', 'environment', 'tags', 'pool', 'mcp_servers', 'params', 'sandbox_policy_id', 'session_ttl', 'unsynced_file_paths', 'source_session_profile_id', 'secret_ids', 'authorized_team_ids', 'github_repositories', 'skills', 'pi_packages', 'files', 'repositories', 'command_wrapper_template', 'system_prompt', 'system_prompt_mode', 'session_state', 'policy_yaml'] as const) delete extraConfig[key]
       const parsedGitHubRepositories = githubRepositories.split('\n').map(value => value.trim()).filter(Boolean)
       const parsedAuthorizedTeamIds = authorizedTeamIds.split('\n').map(value => value.trim()).filter(Boolean)
-      const compatibleSecrets = {
-        ...(codexAuthMode === 'openai_compatible' && compatibleAPISecretIds.codex ? { codex: compatibleAPISecretIds.codex } : {}),
-        ...(claudeAuthMode === 'anthropic_compatible' && compatibleAPISecretIds.claude ? { claude: compatibleAPISecretIds.claude } : {}),
-        ...(compatibleAPISecretIds.pi ? { pi: compatibleAPISecretIds.pi } : {}),
+      const compatibleSecrets: Partial<Record<CompatibleAPIProvider, string>> = {}
+      const drafts: Array<{ agent: CompatibleAPIProvider; values: Record<string, string> }> = []
+      const enabledProviders = {
+        codex: codexAuthMode === 'openai_compatible',
+        claude: claudeAuthMode === 'anthropic_compatible',
+        pi: piCompatibleAPI,
+      } satisfies Record<CompatibleAPIProvider, boolean>
+      for (const agent of Object.keys(enabledProviders) as CompatibleAPIProvider[]) {
+        if (!enabledProviders[agent]) continue
+        const id = compatibleAPISecretIds[agent]
+        if (!id) throw new Error(compatibleAPILabels[agent] + ' の互換 API シークレットを選択してください')
+        if (id === CREATE_COMPATIBLE_API_SECRET) {
+          drafts.push({ agent, values: compatibleAPISecretValues(agent, compatibleAPIDrafts[agent] ?? {}) })
+        } else {
+          compatibleSecrets[agent] = id
+        }
+      }
+      if (drafts.length > 0) {
+        const owner = settingsTeamId || (scope === 'team' ? teamId : (await client.getUserInfo()).principal_id)
+        if (!owner) throw new Error('シークレットの保存先を確認できませんでした')
+        for (const { agent, values } of drafts) {
+          const secret = await client.createSettingsSecret(owner, {
+            name: name.trim() + ' ' + compatibleAPILabels[agent] + ' 互換 API',
+            tags: [COMPATIBLE_API_SECRET_TAG],
+            values,
+          })
+          compatibleSecrets[agent] = secret.id
+          setAvailableSecrets(secrets => [...secrets, secret])
+          setCompatibleAPISecretIds(ids => ({ ...ids, [agent]: secret.id }))
+          setCompatibleAPIDrafts(draft => ({ ...draft, [agent]: undefined }))
+        }
       }
       const config = {
         ...extraConfig,
         ...(settingsTeamId ? { settings_team_id: settingsTeamId } : {}),
         compatible_api_secret_ids: compatibleSecrets,
-        ...(!compatibleSecrets.codex ? { codex_connection: connectionPayload(codexConnection) } : {}),
-        ...(!compatibleSecrets.claude ? { claude_connection: connectionPayload(claudeConnection) } : {}),
-        ...(!compatibleSecrets.pi ? { pi_connection: connectionPayload(piConnection) } : {}),
+        ...(!piCompatibleAPI && editingProfile?.config?.pi_connection ? { pi_connection: null } : {}),
         ...(Object.keys(environment).length > 0 ? { environment } : {}),
         ...(Object.keys(tags).length > 0 ? { tags } : {}),
         ...(pool.trim() ? { pool: pool.trim() } : {}),
@@ -696,20 +710,40 @@ export default function SessionProfileEditor({
     if (!dirty || window.confirm('未保存の変更があります。破棄して移動しますか？')) onClose()
   }
   const nav = <SideNav groups={groups} activeHref={hrefFor(active.slug)} ariaLabel="セッションプロファイルの設定" header={<div className="px-3 py-2"><p className="text-xs text-gray-500">{isEditing ? 'セッションプロファイル' : '新しいプロファイル'} · {scope === 'team' ? teamId : '個人'}</p><p className="truncate font-semibold">{name || '名前未設定'}</p></div>} />
-  const renderProfileConnection = (agent: CompatibleAPIProvider, connection: ModelConnection | null, setConnection: (value: ModelConnection | null) => void) => {
+  const renderCompatibleAPISecret = (agent: CompatibleAPIProvider) => {
     const id = compatibleAPISecretIds[agent] ?? ''
+    const label = compatibleAPILabels[agent]
     const fieldID = 'profile-' + agent + '-compatible-api-secret'
+    const secrets = availableSecrets.filter(secret => {
+      if (!secret.tags?.includes(COMPATIBLE_API_SECRET_TAG)) return false
+      const keys = secret.keys ?? []
+      const hasOverride = keys.includes(agent + '_base_url') || keys.includes(agent + '_api_key')
+      return hasOverride
+        ? keys.includes(agent + '_base_url') && keys.includes(agent + '_api_key')
+        : keys.includes('base_url') && keys.includes('api_key')
+    })
+    const draft = compatibleAPIDrafts[agent] ?? {}
+    const updateDraft = (values: Record<string, string>) => {
+      setCompatibleAPIDrafts(drafts => ({ ...drafts, [agent]: values }))
+      setDirty(true)
+    }
     return <div className="space-y-3">
-      <label htmlFor={fieldID} className="block text-sm font-medium">{compatibleAPILabels[agent]} の互換 API シークレット</label>
-      <select id={fieldID} value={id} disabled={isSubmitting} onChange={e => {
+      <label htmlFor={fieldID} className="block text-sm font-medium">{label} の互換 API シークレット</label>
+      <select id={fieldID} value={id} disabled={isSubmitting} required onChange={e => {
         setCompatibleAPISecretIds(ids => ({ ...ids, [agent]: e.target.value }))
         setDirty(true)
       }} className="w-full px-3 py-2 text-sm border rounded-lg dark:bg-gray-700 dark:text-white">
-        <option value="">シークレットを使わない</option>
-        {id && !compatibleAPISecrets.some(secret => secret.id === id) && <option value={id} disabled>保存済みのシークレット</option>}
-        {compatibleAPISecrets.map(secret => <option key={secret.id} value={secret.id}>{secret.name}</option>)}
+        <option value="" disabled>シークレットを選択</option>
+        {secrets.map(secret => <option key={secret.id} value={secret.id}>{secret.name}</option>)}
+        <option value={CREATE_COMPATIBLE_API_SECRET}>シークレットを新規作成</option>
+        {id && id !== CREATE_COMPATIBLE_API_SECRET && !secrets.some(secret => secret.id === id) && <option value={id} disabled>保存済みのシークレット</option>}
       </select>
-      {!id && <ProfileConnectionFields agent={agent} value={connection} onChange={value => { setConnection(value); setDirty(true) }} />}
+      {id === CREATE_COMPATIBLE_API_SECRET && <fieldset className="space-y-3 rounded-lg border p-3" disabled={isSubmitting}>
+        <legend className="text-sm font-medium">{label} の新規シークレット</legend>
+        <CompatibleAPISecretField label={label + ' Base URL'} field="base_url" type="url" required values={draft} onChange={updateDraft} />
+        <CompatibleAPISecretField label={label + ' API キー'} field="api_key" type="password" required values={draft} onChange={updateDraft} />
+        <CompatibleAPISecretField label={label + ' API パス'} field="endpoint_path" values={draft} onChange={updateDraft} />
+      </fieldset>}
     </div>
   }
 
@@ -842,7 +876,7 @@ export default function SessionProfileEditor({
             {active.slug === 'inheritance' && <div className="space-y-5">
             <div>
               <label htmlFor="profile-settings-team" className="block text-sm font-medium mb-1">ベースにする設定</label>
-              <select id="profile-settings-team" value={settingsTeamId} onChange={e => { setSettingsTeamId(e.target.value); setCompatibleAPISecretIds({}); setDirty(true) }} className="w-full px-3 py-2 text-sm border rounded-lg dark:bg-gray-700 dark:text-white">
+              <select id="profile-settings-team" value={settingsTeamId} onChange={e => { setSettingsTeamId(e.target.value); setCompatibleAPISecretIds({}); setCompatibleAPIDrafts({}); setDirty(true) }} className="w-full px-3 py-2 text-sm border rounded-lg dark:bg-gray-700 dark:text-white">
                 <option value="">既定の個人・チーム設定</option>
                 {[...new Set([...availableTeams, ...(settingsTeamId ? [settingsTeamId] : [])])].filter(team => {
                   const scope = editingProfile ?? createScope ?? getScopeParams()
@@ -874,27 +908,31 @@ export default function SessionProfileEditor({
             {active.slug === 'authentication' && <div className="space-y-5">
             <div>
               <label htmlFor="profile-codex-auth" className="block text-sm font-medium mb-1">Codex の認証方法</label>
-              <select id="profile-codex-auth" value={codexAuthMode} onChange={e => { setCodexAuthMode(e.target.value as typeof codexAuthMode); setDirty(true) }} className="w-full px-3 py-2 text-sm border rounded-lg dark:bg-gray-700 dark:text-white">
+              <select id="profile-codex-auth" disabled={isSubmitting} value={codexAuthMode} onChange={e => { setCodexAuthMode(e.target.value as typeof codexAuthMode); setDirty(true) }} className="w-full px-3 py-2 text-sm border rounded-lg dark:bg-gray-700 dark:text-white">
                 <option value="">ベースの認証方法を使う</option>
                 <option value="auth_json">ChatGPT / auth.json</option>
                 <option value="openai_compatible">OpenAI 互換 API</option>
               </select>
             </div>
-            {codexAuthMode === 'openai_compatible' && renderProfileConnection('codex', codexConnection, setCodexConnection)}
+            {codexAuthMode === 'openai_compatible' && renderCompatibleAPISecret('codex')}
             <div>
               <label htmlFor="profile-claude-auth" className="block text-sm font-medium mb-1">Claude Code の認証方法</label>
-              <select id="profile-claude-auth" value={claudeAuthMode} onChange={e => { setClaudeAuthMode(e.target.value as typeof claudeAuthMode); setDirty(true) }} className="w-full px-3 py-2 text-sm border rounded-lg dark:bg-gray-700 dark:text-white">
+              <select id="profile-claude-auth" disabled={isSubmitting} value={claudeAuthMode} onChange={e => { setClaudeAuthMode(e.target.value as typeof claudeAuthMode); setDirty(true) }} className="w-full px-3 py-2 text-sm border rounded-lg dark:bg-gray-700 dark:text-white">
                 <option value="">ベースの認証方法を使う</option>
                 <option value="oauth">Claude OAuth</option>
                 <option value="bedrock">AWS Bedrock</option>
                 <option value="anthropic_compatible">Anthropic 互換 API</option>
               </select>
-              <p className="text-xs text-gray-500 mt-2">認証方法を選ぶと、このプロファイルで使う方法を上書きします。互換 API の接続先・API キーも必要に応じて上書きできます。</p>
+              <p className="text-xs text-gray-500 mt-2">認証方法を選ぶと、このプロファイルで使う方法を上書きします。</p>
             </div>
 
-            {claudeAuthMode === 'anthropic_compatible' && renderProfileConnection('claude', claudeConnection, setClaudeConnection)}
+            {claudeAuthMode === 'anthropic_compatible' && renderCompatibleAPISecret('claude')}
 
-            {renderProfileConnection('pi', piConnection, setPiConnection)}
+            <label className="flex items-center gap-2 text-sm">
+              <input type="checkbox" disabled={isSubmitting} checked={piCompatibleAPI} onChange={e => { setPiCompatibleAPI(e.target.checked); setDirty(true) }} />
+              Pi で互換 API を使う
+            </label>
+            {piCompatibleAPI && renderCompatibleAPISecret('pi')}
 
             <div>
               <label htmlFor="profile-github-repositories" className="block text-sm font-medium mb-1">クローン可能な追加リポジトリ</label>
@@ -1628,4 +1666,41 @@ export default function SessionProfileEditor({
       </div>}
     </main>
   )
+}
+
+function compatibleAPISecretValues(agent: CompatibleAPIProvider, draft: Record<string, string>) {
+  const label = compatibleAPILabels[agent]
+  const baseURL = draft.base_url?.trim() ?? ''
+  const apiKey = draft.api_key ?? ''
+  const path = draft.endpoint_path?.trim() ?? ''
+  if (!baseURL || !apiKey.trim()) {
+    throw new Error(label + ' のベース URL と API キーを入力してください')
+  }
+  const parsed = URL.canParse(baseURL) ? new URL(baseURL) : null
+  if (!parsed || !['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password || /[?#]/.test(baseURL) ||
+    /\/(responses|chat\/completions|messages(\/count_tokens)?)\/*$/.test(parsed.pathname) ||
+    (agent === 'claude' && !path && /\/v1\/*$/.test(parsed.pathname))) {
+    throw new Error(label + ' のベース URL を確認してください')
+  }
+  if (path && (!path.startsWith('/') || path.includes('//') || /[\\%?#\s]/.test(path) || path.split('/').some(segment => segment === '.' || segment === '..'))) {
+    throw new Error(label + ' の API パスは / から始まるパスを指定してください')
+  }
+  const values: Record<string, string> = { [agent + '_base_url']: baseURL, [agent + '_api_key']: apiKey }
+  if (path) values[agent + '_endpoint_path'] = path
+  return values
+}
+
+function CompatibleAPISecretField({ label, field, type = 'text', required, values, onChange }: {
+  label: string
+  field: string
+  type?: 'text' | 'password' | 'url'
+  required?: boolean
+  values: Record<string, string>
+  onChange: (values: Record<string, string>) => void
+}) {
+  return <label className="block text-sm">{label}
+    <input type={type} required={required} autoComplete={type === 'password' ? 'new-password' : undefined} value={values[field] ?? ''}
+      onChange={e => onChange({ ...values, [field]: e.target.value })}
+      className="w-full rounded-lg border px-3 py-2 text-sm dark:bg-gray-700 dark:text-white" />
+  </label>
 }

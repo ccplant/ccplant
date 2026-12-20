@@ -409,7 +409,7 @@ feature flag で Secrets UI/API、session injection、SlackBot integration を�
 ## 互換 API 接続の設定
 
 
-Secret に次の KV を登録する。セッションプロファイルの「認証・API 接続」で Codex・Claude Code の認証方法を互換 API にすると、それぞれの Secret を一覧から選べる。Pi は専用の一覧から選ぶ。候補には `compatible-api-settings` タグを付けた同じ Settings スコープの Secret が表示される。
+Secret に次の KV を登録する。セッションプロファイルの「認証・API 接続」で Codex・Claude Code の認証方法を互換 API にすると、それぞれ既存の Secret を一覧から選ぶか新規作成する。Pi も互換 API を有効にすると同じ方法で選べる。候補には `compatible-api-settings` タグを付けた同じ Settings スコープの Secret が表示される。
 
 | キー | 内容 |
 | --- | --- |
