@@ -52,7 +52,8 @@ type SessionProfileConfig struct {
 	sourceProfileID string
 	// secretIDs selects settings-scoped secrets that sessions created with this
 	// profile may retrieve through the session-control secret API.
-	secretIDs []string
+	secretIDs             []string
+	compatibleAPISecretID string
 	// resolvedSecretReferences binds every inherited Secret ID to the Settings
 	// owner from which it was selected. It is populated only while resolving a
 	// profile graph and is never persisted as caller-controlled profile data.
@@ -401,6 +402,10 @@ func (c *SessionProfileConfig) SourceSessionProfileID() string { return c.source
 
 // SetSourceSessionProfileID sets the profile referenced for environment and MCP settings.
 func (c *SessionProfileConfig) SetSourceSessionProfileID(id string) { c.sourceProfileID = id }
+
+func (c *SessionProfileConfig) CompatibleAPISecretID() string { return c.compatibleAPISecretID }
+
+func (c *SessionProfileConfig) SetCompatibleAPISecretID(id string) { c.compatibleAPISecretID = id }
 
 // SecretIDs returns the settings Secret references selected by this profile.
 func (c *SessionProfileConfig) SecretIDs() []string { return copyStringSlice(c.secretIDs) }

@@ -3,6 +3,7 @@ package provisioner
 import (
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
@@ -27,6 +28,9 @@ func prepareModelEndpoint(settings *sessionsettings.SessionSettings, home string
 	if c == nil {
 		c, agent = settings.ClaudeConnection, "claude"
 	}
+	if settings.Session.AgentType == "pi" {
+		c, agent = settings.Pi.Connection, "pi"
+	}
 	if !c.Compatible() || c.EndpointPath == "" {
 		return func() {}, nil
 	}
@@ -36,6 +40,21 @@ func prepareModelEndpoint(settings *sessionsettings.SessionSettings, home string
 	}
 	if agent == "claude" {
 		env["ANTHROPIC_BASE_URL"] = localURL
+		return stop, nil
+	}
+	if agent == "pi" {
+		providers, _ := settings.Pi.ModelsJSON["providers"].(map[string]interface{})
+		providerID, _ := settings.Pi.SettingsJSON["defaultProvider"].(string)
+		provider, _ := providers[providerID].(map[string]interface{})
+		if provider == nil {
+			stop()
+			return nil, fmt.Errorf("missing Pi compatible API provider")
+		}
+		provider["baseUrl"] = localURL
+		if err := sessionsettings.WritePiModelsJSON(home, settings.Pi.ModelsJSON); err != nil {
+			stop()
+			return nil, fmt.Errorf("failed to configure Pi model endpoint relay")
+		}
 		return stop, nil
 	}
 	path := filepath.Join(home, ".codex", "config.toml")
@@ -52,6 +71,28 @@ func prepareModelEndpoint(settings *sessionsettings.SessionSettings, home string
 	if err != nil {
 		stop()
 		return nil, fmt.Errorf("failed to configure model endpoint relay")
+	}
+	if raw := env["CODEX_CONFIG"]; raw != "" {
+		// The adapter can load its provider from CODEX_CONFIG instead of the file.
+		var config map[string]interface{}
+		if err := json.Unmarshal([]byte(raw), &config); err != nil {
+			stop()
+			return nil, fmt.Errorf("invalid Codex adapter configuration")
+		}
+		providers, _ := config["model_providers"].(map[string]interface{})
+		providerID, _ := config["model_provider"].(string)
+		provider, _ := providers[providerID].(map[string]interface{})
+		if provider == nil {
+			stop()
+			return nil, fmt.Errorf("missing Codex compatible API provider")
+		}
+		provider["base_url"] = localURL
+		encoded, err := json.Marshal(config)
+		if err != nil {
+			stop()
+			return nil, fmt.Errorf("failed to encode Codex adapter configuration")
+		}
+		env["CODEX_CONFIG"] = string(encoded)
 	}
 	return stop, nil
 }
@@ -76,9 +117,12 @@ func startModelEndpointRelay(c *modelprovider.Connection, agent string, env map[
 	// persisted connection or the relay itself.
 	validation := c.Clone()
 	if validation.Authentication != "none" && validation.APIKey == "" {
-		keys := []string{"CCPLANT_CODEX_API_KEY", "OPENAI_API_KEY"}
-		if agent == "claude" {
+		keys := []string{"OPENAI_API_KEY"}
+		switch agent {
+		case "claude":
 			keys = []string{"ANTHROPIC_API_KEY"}
+		case "codex":
+			keys = []string{"CCPLANT_CODEX_API_KEY", "OPENAI_API_KEY"}
 		}
 		for _, key := range keys {
 			if value, ok := env[key]; ok {
@@ -92,8 +136,11 @@ func startModelEndpointRelay(c *modelprovider.Connection, agent string, env map[
 	}
 	upstream, _ := url.Parse(c.BaseURL)
 	fixedPath := "/responses"
-	if agent == "claude" {
+	switch agent {
+	case "claude":
 		fixedPath = "/v1/messages"
+	case "pi":
+		fixedPath = "/chat/completions"
 	}
 	prefix := strings.TrimRight(upstream.Path, "/")
 	transport := http.DefaultTransport.(*http.Transport).Clone()

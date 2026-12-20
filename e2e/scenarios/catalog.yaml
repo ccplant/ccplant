@@ -533,6 +533,17 @@ scenarios:
       model_base_url: https://ai-gateway.lolipop.jp/anthropic
       model_endpoint_path: /v1/messages
       model: anthropic/claude-sonnet-5-5
+  - id: api.session.compatible-api-settings-secret
+    category: session
+    description: 1件の互換APIシークレットをClaude・Codex・Piにマウントし、認証とパスを確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestCompatibleAPISettingsSecret
+    timeout: 15m
+    capabilities: [external-session-manager]
+    parameters:
+      live_session: true
+      pool: ""
   - id: api.session.profile-team-parent-secret
     category: session
     description: 個人profileが所属teamのprofileを親にし、親teamと子個人の選択済みSecretをscopeを混同せず取得・投影できる

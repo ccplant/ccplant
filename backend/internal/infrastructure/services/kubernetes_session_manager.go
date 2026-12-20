@@ -1303,6 +1303,9 @@ func (m *KubernetesSessionManager) allocateSessionResources(ctx context.Context,
 	req.AgentType = supportedAgentTypeOrDefault(req.AgentType)
 	req.Storages = filterManagedStoragesForAgent(req.Storages, req.AgentType)
 	applySelectedAgentDefaultModel(req)
+	if err := validateMountedCompatibleAPIModel(req); err != nil {
+		return nil, err
+	}
 	applySandboxDefaults(req)
 
 	// Storage volumes cannot be added to an already-running stock Pod. Only
@@ -7834,7 +7837,16 @@ func (m *KubernetesSessionManager) buildSessionSettings(
 	settings.Repositories = append([]sessionsettings.RepositoryConfig(nil), req.ProfileRepositories...)
 	settings.UsageReportingEnabled = m.config.Usage.Enabled
 
-	settings.Pi = buildPiConfig(req.PiConnection)
+	if !req.CompatibleAPISecretMounted {
+		settings.Pi = buildPiConfig(req.PiConnection)
+	} else if req.AgentType == "pi" {
+		connection := req.PiConnection.Clone()
+		settings.Env["OPENAI_API_KEY"] = connection.APIKey
+		connection.APIKey = "$OPENAI_API_KEY"
+		settings.Pi = buildPiConfig(connection)
+		connection.APIKey = ""
+		settings.Pi.Connection = connection
+	}
 
 	// Claude config
 	settingsJSON := materialized.SettingsJSON
@@ -8958,6 +8970,9 @@ func (m *KubernetesSessionManager) BuildRemoteProvisionSettings(
 	req.AgentType = m.resolveAutoAgentType(ctx, req)
 	req.AgentType = supportedAgentTypeOrDefault(req.AgentType)
 	applySelectedAgentDefaultModel(req)
+	if err := validateMountedCompatibleAPIModel(req); err != nil {
+		return nil, err
+	}
 	// Create a temporary session with the provided ID to satisfy buildSessionSettings
 	tempSession := &KubernetesSession{
 		id:          sessionID,

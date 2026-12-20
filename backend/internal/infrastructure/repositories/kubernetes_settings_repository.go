@@ -131,6 +131,7 @@ type encryptedEnvVarJSON struct {
 }
 
 type secretSettingJSON struct {
+	Tags            []string                       `json:"tags,omitempty"`
 	ID              string                         `json:"id"`
 	Name            string                         `json:"name"`
 	Values          map[string]string              `json:"values,omitempty"`
@@ -540,7 +541,7 @@ func (r *KubernetesSettingsRepository) toJSON(ctx context.Context, settings *ent
 	sj.AutoSuspend = settings.AutoSuspend()
 	for _, secretSetting := range settings.SecretSettings() {
 		stored := secretSettingJSON{
-			ID: secretSetting.ID, Name: secretSetting.Name,
+			ID: secretSetting.ID, Name: secretSetting.Name, Tags: secretSetting.Tags,
 			Projections: secretSetting.Projections, Version: secretSetting.Version,
 			CreatedAt: secretSetting.CreatedAt, UpdatedAt: secretSetting.UpdatedAt,
 		}
@@ -615,7 +616,7 @@ func (r *KubernetesSettingsRepository) fromSecret(ctx context.Context, secret *c
 				values[key] = plaintext
 			}
 			secretSettings = append(secretSettings, entities.SecretSetting{
-				ID: stored.ID, Name: stored.Name, Values: values, Projections: stored.Projections,
+				ID: stored.ID, Name: stored.Name, Tags: stored.Tags, Values: values, Projections: stored.Projections,
 				Version: stored.Version, CreatedAt: stored.CreatedAt, UpdatedAt: stored.UpdatedAt,
 			})
 		}

@@ -390,6 +390,7 @@ type CodexConfig struct {
 
 // PiConfig holds Pi coding agent-specific configuration data.
 type PiConfig struct {
+	Connection *modelprovider.Connection `yaml:"connection,omitempty" json:"connection,omitempty"`
 	// SettingsJSON is merged into ~/.pi/agent/settings.json.
 	SettingsJSON map[string]interface{} `yaml:"settings_json,omitempty" json:"settings_json,omitempty"`
 	// ModelsJSON is merged into ~/.pi/agent/models.json.

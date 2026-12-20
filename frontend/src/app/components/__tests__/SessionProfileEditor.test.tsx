@@ -442,3 +442,18 @@ it('creates in the scope from the URL and retains the draft after a save failure
   await waitFor(() => expect(success).toHaveBeenCalledOnce())
   expect(mocks.create.mock.calls[1][0]).toMatchObject({ name: 'Team draft', scope: 'team', team_id: 'org/team', config: { settings_team_id: 'org/team' } })
 })
+
+it('offers only compatible API tagged secrets and saves one reference', async () => {
+  mocks.client.listSettingsSecrets.mockResolvedValueOnce([
+    { id: 'untagged', name: 'Unrelated token', keys: ['type', 'api_key'], version: 1 },
+    { id: 'gateway', name: 'Model gateway', keys: ['base_url', 'api_key'], tags: ['compatible-api-settings'], version: 1 },
+  ])
+  render(<SessionProfileEditor section="authentication" onClose={vi.fn()} onSuccess={vi.fn()} editingProfile={{ id: 'profile', name: 'Gateway', scope: 'user', created_at: '', updated_at: '', config: {} }} />)
+  await screen.findByRole('option', { name: 'Model gateway' })
+  expect(screen.queryByRole('option', { name: 'Unrelated token' })).not.toBeInTheDocument()
+  fireEvent.change(screen.getByLabelText('互換 API 設定のシークレット'), { target: { value: 'gateway' } })
+  fireEvent.click(screen.getByRole('button', { name: '保存' }))
+  await waitFor(() => expect(mocks.update).toHaveBeenCalledWith('profile', expect.objectContaining({
+    config: expect.objectContaining({ compatible_api_secret_id: 'gateway' }),
+  })))
+})

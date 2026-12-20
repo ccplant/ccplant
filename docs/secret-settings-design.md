@@ -405,3 +405,19 @@ feature flag で Secrets UI/API、session injection、SlackBot integration を�
 - `SlackCredential` のような別 entity/repository/API は追加しない。
 - 共有 Slack Secret ごとに Socket Mode connection を一つだけ持ち、event を参照 bot 全体へ dispatch する。
 - 実行中 session は Secret を hot reload せず、SlackBot worker だけ Slack Secret rotation 時に reconnect する。
+
+## 互換 API 接続の設定
+
+既存の Secret に次の KV を登録し、セッションプロファイルの「認証」から「互換 API 設定のシークレット」を選択する。候補には `compatible-api-settings` タグを付けた同じ Settings スコープの Secret が表示される。
+
+| キー | 内容 |
+| --- | --- |
+| `base_url` | 共通ベース URL |
+| `api_key` | 共通 API キー |
+| `claude_endpoint_path` | Claude の任意の API パス。既定値は `/v1/messages` |
+| `codex_endpoint_path` | Codex の任意の API パス。既定値は `/responses` |
+| `pi_endpoint_path` | Pi の任意の API パス。既定値は `/chat/completions` |
+
+同じ Secret に `claude_base_url` と `claude_api_key` のようなペアを登録すると、そのエージェントだけ別の接続先を使う。`codex_` と `pi_` にも同じ規則を適用する。個別設定には URL とキーの両方が必要で、両方が省略されたエージェントは共通のペアを使う。API パスはスラッシュで始まり、ベース URL のパスの後ろに追加される。モデルはプロファイルまたはセッションで指定する。
+
+エージェント別の環境変数やファイルへの投影は起動時に行う。API でプロファイルを作成・更新する場合は `config.compatible_api_secret_id` に Secret ID を指定する。Secret 一覧の `?tag=compatible-api-settings` は候補を絞り込み、応答にはメタデータを含める。

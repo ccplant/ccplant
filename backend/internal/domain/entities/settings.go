@@ -2,6 +2,7 @@ package entities
 
 import (
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/takutakahashi/agentapi-proxy/pkg/modelprovider"
@@ -217,6 +218,7 @@ type SecretProjection struct {
 type SecretSetting struct {
 	ID          string
 	Name        string
+	Tags        []string
 	Values      map[string]string
 	Projections []SecretProjection
 	Version     int64
@@ -248,6 +250,7 @@ func cloneSecretSetting(value SecretSetting) SecretSetting {
 	for key, item := range value.Values {
 		result.Values[key] = item
 	}
+	result.Tags = slices.Clone(value.Tags)
 	result.Projections = append([]SecretProjection(nil), value.Projections...)
 	return result
 }
@@ -658,4 +661,14 @@ func (s *Settings) SetClaudeConnection(c *modelprovider.Connection) {
 		s.authMode = AuthMode(c.Mode)
 	}
 	s.updatedAt = time.Now()
+}
+
+// CompatibleAPISecret resolves a mount only within this Settings scope.
+func (s *Settings) CompatibleAPISecret(id string) (map[string]string, error) {
+	for _, secret := range s.secretSettings {
+		if secret.ID == id && slices.Contains(secret.Tags, modelprovider.CompatibleAPISecretTag) {
+			return cloneSecretSetting(secret).Values, nil
+		}
+	}
+	return nil, fmt.Errorf("compatible API settings secret was not found")
 }

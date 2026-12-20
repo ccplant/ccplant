@@ -119,6 +119,8 @@ export default function SessionProfileEditor({
   const [sourceProfileId, setSourceProfileId] = useState('')
   const [availableProfiles, setAvailableProfiles] = useState<SessionProfile[]>([])
   const [availableSecrets, setAvailableSecrets] = useState<SettingsSecret[]>([])
+  const compatibleAPISecrets = availableSecrets.filter(secret => secret.tags?.includes('compatible-api-settings'))
+  const [compatibleAPISecretId, setCompatibleAPISecretId] = useState('')
   const [selectedSecretIds, setSelectedSecretIds] = useState<string[]>([])
   const [skills, setSkills] = useState<string[]>([])
   const [piPackages, setPiPackages] = useState('')
@@ -235,14 +237,19 @@ export default function SessionProfileEditor({
   }
 
   useEffect(() => {
+    let active = true
+    setAvailableSecrets([])
     const loadSecrets = async () => {
       try {
         const client = createAgentAPIProxyClientFromStorage()
         const owner = settingsTeamId || (scope === 'team' ? teamId : (await client.getUserInfo()).principal_id)
-        setAvailableSecrets(owner ? await client.listSettingsSecrets(owner) : [])
-      } catch { setAvailableSecrets([]) }
+        if (!owner || !active) return
+        const secrets = await client.listSettingsSecrets(owner)
+        if (active) setAvailableSecrets(secrets)
+      } catch { /* Settings owner is unavailable. */ }
     }
     void loadSecrets()
+    return () => { active = false }
   }, [scope, teamId, settingsTeamId])
 
   // Initialize form when editing
@@ -277,6 +284,7 @@ export default function SessionProfileEditor({
       setMcpServers(cfg?.mcp_servers ?? {})
       setSourceProfileId(cfg?.source_session_profile_id ?? '')
       setSelectedSecretIds(cfg?.secret_ids ?? [])
+      setCompatibleAPISecretId(cfg?.compatible_api_secret_id ?? '')
       setSkills(cfg?.skills ?? [])
       setPiPackages((cfg?.pi_packages ?? []).join('\n'))
       setCommandWrapperTemplate(cfg?.command_wrapper_template ?? '')
@@ -365,6 +373,7 @@ export default function SessionProfileEditor({
       setMcpServers({})
       setSourceProfileId('')
       setSelectedSecretIds([])
+      setCompatibleAPISecretId('')
       setSkills([])
       setPiPackages('')
       setCommandWrapperTemplate('')
@@ -593,12 +602,13 @@ export default function SessionProfileEditor({
       }
       const extraConfig = { ...editingProfile?.config }
       const parsedPiPackages = piPackages.split('\n').map(value => value.trim()).filter(Boolean)
-      for (const key of ['settings_team_id', 'codex_connection', 'claude_connection', 'pi_connection', 'environment', 'tags', 'pool', 'mcp_servers', 'params', 'sandbox_policy_id', 'session_ttl', 'unsynced_file_paths', 'source_session_profile_id', 'secret_ids', 'authorized_team_ids', 'github_repositories', 'skills', 'pi_packages', 'files', 'repositories', 'command_wrapper_template', 'system_prompt', 'system_prompt_mode', 'session_state', 'policy_yaml'] as const) delete extraConfig[key]
+      for (const key of ['settings_team_id', 'compatible_api_secret_id', 'codex_connection', 'claude_connection', 'pi_connection', 'environment', 'tags', 'pool', 'mcp_servers', 'params', 'sandbox_policy_id', 'session_ttl', 'unsynced_file_paths', 'source_session_profile_id', 'secret_ids', 'authorized_team_ids', 'github_repositories', 'skills', 'pi_packages', 'files', 'repositories', 'command_wrapper_template', 'system_prompt', 'system_prompt_mode', 'session_state', 'policy_yaml'] as const) delete extraConfig[key]
       const parsedGitHubRepositories = githubRepositories.split('\n').map(value => value.trim()).filter(Boolean)
       const parsedAuthorizedTeamIds = authorizedTeamIds.split('\n').map(value => value.trim()).filter(Boolean)
       const config = {
         ...extraConfig,
         ...(settingsTeamId ? { settings_team_id: settingsTeamId } : {}),
+        compatible_api_secret_id: compatibleAPISecretId,
         codex_connection: connectionPayload(codexConnection),
         claude_connection: connectionPayload(claudeConnection),
         pi_connection: connectionPayload(piConnection),
@@ -802,7 +812,7 @@ export default function SessionProfileEditor({
             {active.slug === 'inheritance' && <div className="space-y-5">
             <div>
               <label htmlFor="profile-settings-team" className="block text-sm font-medium mb-1">ベースにする設定</label>
-              <select id="profile-settings-team" value={settingsTeamId} onChange={e => setSettingsTeamId(e.target.value)} className="w-full px-3 py-2 text-sm border rounded-lg dark:bg-gray-700 dark:text-white">
+              <select id="profile-settings-team" value={settingsTeamId} onChange={e => { setSettingsTeamId(e.target.value); setCompatibleAPISecretId(''); setDirty(true) }} className="w-full px-3 py-2 text-sm border rounded-lg dark:bg-gray-700 dark:text-white">
                 <option value="">既定の個人・チーム設定</option>
                 {[...new Set([...availableTeams, ...(settingsTeamId ? [settingsTeamId] : [])])].filter(team => {
                   const scope = editingProfile ?? createScope ?? getScopeParams()
@@ -833,6 +843,16 @@ export default function SessionProfileEditor({
             </div>}
             {active.slug === 'authentication' && <div className="space-y-5">
             <div>
+              <label htmlFor="profile-compatible-api-secret" className="block text-sm font-medium mb-1">互換 API 設定のシークレット</label>
+              <select id="profile-compatible-api-secret" value={compatibleAPISecretId} onChange={e => { setCompatibleAPISecretId(e.target.value); setDirty(true) }} className="w-full px-3 py-2 text-sm border rounded-lg dark:bg-gray-700 dark:text-white">
+                <option value="">シークレットを使わない</option>
+                {compatibleAPISecretId && !compatibleAPISecrets.some(secret => secret.id === compatibleAPISecretId) && <option value={compatibleAPISecretId} disabled>保存済みのシークレット</option>}
+                {compatibleAPISecrets.map(secret => <option key={secret.id} value={secret.id}>{secret.name}</option>)}
+              </select>
+              <p className="text-xs text-gray-500 mt-2"><code>compatible-api-settings</code> タグが付いたシークレットを選ぶと、Claude・Codex・Pi の URL、キー、パスに使用します。</p>
+            </div>
+            {!compatibleAPISecretId && <>
+            <div>
               <label htmlFor="profile-codex-auth" className="block text-sm font-medium mb-1">Codex の認証方法</label>
               <select id="profile-codex-auth" value={codexAuthMode} onChange={e => setCodexAuthMode(e.target.value as typeof codexAuthMode)} className="w-full px-3 py-2 text-sm border rounded-lg dark:bg-gray-700 dark:text-white">
                 <option value="">ベースの認証方法を使う</option>
@@ -855,6 +875,7 @@ export default function SessionProfileEditor({
             {claudeAuthMode === 'anthropic_compatible' && <ProfileConnectionFields agent="claude" value={claudeConnection} onChange={value => { setClaudeConnection(value); setDirty(true) }} />}
 
             <ProfileConnectionFields agent="pi" value={piConnection} onChange={value => { setPiConnection(value); setDirty(true) }} />
+            </>}
 
             <div>
               <label htmlFor="profile-github-repositories" className="block text-sm font-medium mb-1">クローン可能な追加リポジトリ</label>
