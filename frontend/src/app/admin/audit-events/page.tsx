@@ -36,6 +36,9 @@ export default function AuditEventsPage() {
     const query = new URLSearchParams({ limit: '25' })
     if (cursor) query.set('cursor', cursor)
     void (async () => {
+      // Strict Mode can discard a just-mounted effect before the request is needed.
+      await Promise.resolve()
+      if (controller.signal.aborted) return
       try {
         const response = await fetch(`${endpoint}?${query}`, { cache: 'no-store', signal: controller.signal })
         if (!response.ok) {
@@ -116,6 +119,9 @@ function ExecutorDetails({ sessionID, eventID }: { sessionID: string; eventID: s
   useEffect(() => {
     const controller = new AbortController()
     void (async () => {
+      // Strict Mode can discard a just-mounted effect before the request is needed.
+      await Promise.resolve()
+      if (controller.signal.aborted) return
       try {
         const response = await fetch(`${endpoint}/executor/${encodeURIComponent(sessionID)}/${encodeURIComponent(eventID)}`, {
           cache: 'no-store', signal: controller.signal,
