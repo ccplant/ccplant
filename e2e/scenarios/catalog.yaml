@@ -11,6 +11,15 @@ categories:
     description: 外部連携
 
 scenarios:
+  - id: api.integration.frontend-proxy-stdout
+    category: integration
+    description: Helm で構成した nginx のアクセスログとエラーログが stdout に出ることを検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestFrontendProxyStdout
+    timeout: 2m
+    parameters:
+      local_nginx: "false"
   - id: api.integration.internal-proxy-aliases
     category: integration
     description: フロントの内部 API 経路が Go の heartbeat に到達し、通常経路が Next.js に到達することを検証する
