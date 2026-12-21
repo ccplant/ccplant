@@ -295,23 +295,27 @@ func TestBuildDeploymentMountsGitHubConfigSecretWithoutAuthentication(t *testing
 	}
 }
 
-func TestBuildDeploymentAllowsEmptyMainContainerResources(t *testing.T) {
+func TestBuildDeploymentAllowsEmptySessionContainerResources(t *testing.T) {
 	manager := newWorkloadTestManager(t, false)
 	manager.k8sConfig.CPURequest = ""
 	manager.k8sConfig.CPULimit = ""
 	manager.k8sConfig.MemoryRequest = ""
 	manager.k8sConfig.MemoryLimit = ""
+	session := newWorkloadTestSession()
+	session.request.Docker = &entities.DockerParams{Enabled: true}
 
-	deployment, err := manager.buildDeployment(context.Background(), newWorkloadTestSession(), newWorkloadTestSession().Request())
+	deployment, err := manager.buildDeployment(context.Background(), session, session.Request())
 	if err != nil {
 		t.Fatal(err)
 	}
-	main := findContainerByName(deployment.Spec.Template.Spec.Containers, "agentapi")
-	if main == nil {
-		t.Fatal("agentapi container not found")
-	}
-	if len(main.Resources.Requests) != 0 || len(main.Resources.Limits) != 0 {
-		t.Fatalf("resources = %#v, want no requests or limits", main.Resources)
+	for _, name := range []string{"agentapi", "docker-dind"} {
+		container := findContainerByName(deployment.Spec.Template.Spec.Containers, name)
+		if container == nil {
+			t.Fatalf("%s container not found", name)
+		}
+		if len(container.Resources.Requests) != 0 || len(container.Resources.Limits) != 0 {
+			t.Errorf("%s resources = %#v, want no requests or limits", name, container.Resources)
+		}
 	}
 }
 

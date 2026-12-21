@@ -5632,10 +5632,10 @@ exec "$@"`,
 		Args:            dindArgs,
 		SecurityContext: securityContext,
 		Resources: buildResourceRequirements(
-			defaultIfEmpty(m.k8sConfig.DinDCPURequest, "2"),
-			defaultIfEmpty(m.k8sConfig.DinDCPULimit, "2"),
-			defaultIfEmpty(m.k8sConfig.DinDMemoryRequest, "2Gi"),
-			defaultIfEmpty(m.k8sConfig.DinDMemoryLimit, "2Gi"),
+			m.k8sConfig.DinDCPURequest,
+			m.k8sConfig.DinDCPULimit,
+			m.k8sConfig.DinDMemoryRequest,
+			m.k8sConfig.DinDMemoryLimit,
 		),
 		VolumeMounts: []corev1.VolumeMount{
 			{
