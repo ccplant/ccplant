@@ -4435,6 +4435,7 @@ func (m *KubernetesSessionManager) buildDeployment(ctx context.Context, session 
 			Env: []corev1.EnvVar{
 				{Name: "XDG_RUNTIME_DIR", Value: defaultHerdrRuntimePath},
 				{Name: "AGENTAPI_LOCAL_SOCKET", Value: agentSocketPath},
+				{Name: "CCPLANT_EXECUTOR_AUDIT_SOCKET", Value: provisionerSocketPath},
 			},
 			VolumeMounts:  executorMounts,
 			RestartPolicy: &restartAlways,

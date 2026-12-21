@@ -430,3 +430,27 @@ Sessions can receive custom environment variables:
 ## License
 
 See LICENSE file for details.
+
+### Audit logs
+
+The API stores audit events as individual records in the application KV store.
+Records include the HTTP method, matched route, response status, authenticated
+actor when available, and source IP. The response header `X-Audit-Event-ID`
+identifies the corresponding record. Set `AGENTAPI_AUDIT_TRUSTED_PROXY_CIDRS`
+to a comma-separated list of the CIDRs of your HTTP proxies to resolve the
+source through `X-Forwarded-For`. With no trusted proxy CIDRs, the direct peer
+address is used.
+
+In Kubernetes sessions with the executor enabled, the executor sends the
+arguments and working directory to the parent API via the provisioner's Unix
+socket before starting Bash. The parent validates the session credential and
+records the invocation under that session. The executor returns exit code 126
+if the parent does not acknowledge the event. API requests still complete if
+their audit write fails, and the API logs the storage error with the event ID.
+Bash invocations are recorded at submission, including those that later fail
+to start. Command arguments can contain sensitive data. The API does not
+collect request bodies, environment variables, or command stdin/stdout.
+
+Administrators can read a request via `GET /admin/audit-events/{id}` or list a
+session's invocations via `GET /admin/audit-events/executor/{sessionId}`. The
+records are stored as KV Secret documents and are retained after session deletion.
