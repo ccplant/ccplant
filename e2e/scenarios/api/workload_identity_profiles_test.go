@@ -192,7 +192,7 @@ func createWorkloadIdentityResources(t *testing.T, c *apitest.Client, team strin
 		t.Fatal("team WIF session profile has no ID")
 	}
 	cleanup(http.MethodDelete, "/session-profiles/"+url.PathEscape(profile.ID), nil, http.StatusNoContent, http.StatusNotFound)
-	cleanup(http.MethodPut, settingsPath, map[string]any{"enabled_team_session_profile_ids": settings.Enabled}, http.StatusOK)
+	cleanup(http.MethodPut, settingsPath, map[string]any{"enabled_team_session_profile_ids": append([]string{}, settings.Enabled...)}, http.StatusOK)
 	request(t, c, http.MethodPut, settingsPath, map[string]any{
 		"enabled_team_session_profile_ids": append(slices.Clone(settings.Enabled), profile.ID),
 	}, nil, http.StatusOK)
