@@ -37,6 +37,8 @@ AWS_OIDC_HOSTPATH=${AWS_ISSUER#https://}
 AWS_ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
 ```
 
+AWS CLIとeksctlに対象のアカウントとリージョンを設定します。EKSクラスタとIAMロールが同じAWSアカウントにあり、OIDCプロバイダが未登録の場合は、`eksctl utils associate-iam-oidc-provider --cluster "$EKS_CLUSTER" --approve` で登録できます。[AWSのOIDCプロバイダ登録手順](https://docs.aws.amazon.com/eks/latest/userguide/enable-iam-roles-for-service-accounts.html)
+
 Manager用とSession Pod用のIAMロールを用意します。それぞれの信頼ポリシーで、発行元に加えて `aud` と `sub` を一致させます。以下はManager用です。Session Pod用のロールには `KSA=session-runner` で生成したポリシーを使います。各ロールには、そのPodから使うリソースへのIAM権限を個別に付けます。[AWSのロール信頼ポリシー設定](https://docs.aws.amazon.com/eks/latest/userguide/associate-service-account-role.html)
 
 ```bash
@@ -59,6 +61,17 @@ jq -n \
   }' > "$KSA-aws-trust.json"
 ```
 
+生成した信頼ポリシーでロールを作成し、対象リソースへの権限を定義したIAMポリシーを関連付けます。`AWS_PERMISSIONS_POLICY_ARN` にそのポリシーのARNを設定してください。Session Pod用も、KSA、ロール名、ポリシーを対応する値に変えて実行します。
+
+```bash
+AWS_ROLE_NAME=ccplant-manager
+aws iam create-role --role-name "$AWS_ROLE_NAME" \
+  --assume-role-policy-document "file://$KSA-aws-trust.json" \
+  --query Role.Arn --output text
+aws iam attach-role-policy --role-name "$AWS_ROLE_NAME" \
+  --policy-arn "$AWS_PERMISSIONS_POLICY_ARN"
+```
+
 次の `identity-aws.yaml` のARNを作成したロールに置き換えます。片方だけに権限を付ける場合は、そのPodに対応するブロックだけを入れます。
 
 ```yaml
@@ -75,7 +88,16 @@ session:
 
 Google CloudのWorkload Identity Poolに、EKSクラスタをOIDC Providerとして登録します。前節のEKS issuerを `--issuer-uri` に使い、属性マッピングを `google.subject=assertion.sub` に設定します。AWSのIAMロールはこのGoogle認証に不要です。[Google CloudのEKS向け手順](https://docs.cloud.google.com/iam/docs/workload-identity-federation-with-kubernetes#eks)
 
-以下では、PoolがあるGoogle CloudプロジェクトのIDを `GCP_PROJECT_ID`、プロジェクト番号を `GCP_PROJECT_NUMBER` とします。Google Cloudの手順に従ってIAMなどの必要なAPIを有効にしてから実行します。
+以下では、PoolがあるGoogle CloudプロジェクトのIDを `GCP_PROJECT_ID` とします。そのプロジェクトで課金を有効にし、プロジェクト番号を取得して必要なAPIを有効にします。[Google Cloudの事前設定](https://docs.cloud.google.com/iam/docs/workload-identity-federation-with-kubernetes#configure_workload_identity_federation)
+
+```bash
+GCP_PROJECT_NUMBER=$(gcloud projects describe "$GCP_PROJECT_ID" \
+  --format='value(projectNumber)')
+gcloud services enable iam.googleapis.com cloudresourcemanager.googleapis.com \
+  iamcredentials.googleapis.com sts.googleapis.com --project="$GCP_PROJECT_ID"
+```
+
+別クラスタで同じnamespaceとKSA名を使う場合は、クラスタごとにPoolを分けます。この例では同じPool内で `google.subject` が同じトークンは同一のIAM principalになります。
 
 ```bash
 POOL_ID=ccplant-eks
@@ -104,6 +126,9 @@ KSA=session-manager
 CONFIG_MAP=manager-google-adc
 GSA="ccplant-manager@$GCP_PROJECT_ID.iam.gserviceaccount.com"
 PRINCIPAL="principal://iam.googleapis.com/$POOL/subject/system:serviceaccount:ccplant-session:$KSA"
+
+# Manager用サービスアカウントが未作成の場合
+gcloud iam service-accounts create "${GSA%%@*}" --project="$GCP_PROJECT_ID"
 
 gcloud iam service-accounts add-iam-policy-binding "$GSA" \
   --project="$GCP_PROJECT_ID" --member="$PRINCIPAL" \
@@ -165,6 +190,8 @@ ccplant session-manager install \
 4. トークン交換エラーでは、issuer、audience、namespaceを含むKSAのsubjectを確認します。交換は成功して対象APIが拒否する場合は、AWSロール、Googleサービスアカウント、または直接権限を付けたprincipalのリソース権限を確認します。
 
 ## 1 台の Manager でセッションごとに WIF を選ぶ
+
+クラウド側の信頼設定には各プロファイルの `serviceAccountName` を使います。以下の例では、AWSロールの信頼ポリシーの `sub` に `system:serviceaccount:ccplant-session:wif-artifacts` を指定します。Google Cloudでは `system:serviceaccount:ccplant-session:wif-analytics` をProviderの属性条件で許可し、同じsubjectを使ってIAMバインディングとADC用ConfigMapを作成します。
 
 Kubernetes Session Manager の Helm values に `session.workloadIdentityProfiles` を設定します。親 API と Session Manager を、この設定をサポートする同じバージョンで配備します。各プロファイルの Kubernetes ServiceAccount は、`serviceAccount.create: true` または省略時にチャートが作成します。`false` を指定する場合は、同じ namespace にある外部管理の ServiceAccount を `serviceAccountName` に指定してください。クラウド側の信頼条件には該当 ServiceAccount の subject を設定してください。
 
