@@ -155,9 +155,10 @@ session:
   basePort: 9000
   podStartTimeout: 120
   podStopTimeout: 30
+  # Set CPU or memory requests and limits for the agentapi container to opt in.
   resources:
-    requests: {cpu: 100m, memory: 256Mi}
-    limits: {cpu: "2", memory: 4Gi}
+    requests: {}
+    limits: {}
   executor:
     # Opt in to isolating model-generated shell commands in a sidecar.
     enabled: false
@@ -176,9 +177,10 @@ session:
     # privileged runs legacy privileged DinD. pod-userns runs a rootful Docker
     # daemon without privileged=true, isolated by a Kubernetes Pod user namespace.
     mode: privileged
+    # Set CPU or memory requests and limits explicitly to opt in.
     resources:
-      requests: {cpu: "2", memory: 2Gi}
-      limits: {cpu: "2", memory: 2Gi}
+      requests: {}
+      limits: {}
   # Scheduling rules for the session Pods created by this manager.
   nodeSelector: {}
   affinity: {}

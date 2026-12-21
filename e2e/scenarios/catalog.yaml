@@ -294,7 +294,7 @@ scenarios:
       manager_id: ""
   - id: api.session.dind-resources
     category: session
-    description: Session Manager の DinD resource 設定が実 session の docker-dind container に反映される
+    description: Session Manager の resource 設定が実 session の agentapi と docker-dind container に反映される
     kind: go-test
     package: ./scenarios/api
     test: TestDinDSidecarResources
@@ -308,6 +308,10 @@ scenarios:
       dind_cpu_limit: ""
       dind_memory_request: ""
       dind_memory_limit: ""
+      agentapi_cpu_request: ""
+      agentapi_cpu_limit: ""
+      agentapi_memory_request: ""
+      agentapi_memory_limit: ""
   - id: api.session.service-account
     category: session
     description: Helm が作成した専用 ServiceAccount が実 Session Pod に割り当てられ、トークンがマウントされる

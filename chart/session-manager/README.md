@@ -236,3 +236,24 @@ With creation enabled,
 the manager uses this account even when it receives a parent runtime profile.
 The chart grants the account no RBAC permissions. If sessions only need the
 account's identity or annotations, leave `automount: false`.
+
+### Session container resources
+
+The chart leaves CPU and memory requests and limits unset for the main
+`agentapi` container and the `docker-dind` sidecar by default. Set
+`session.resources` for the main container and `session.dind.resources` for DinD
+in new session Pods.
+
+```yaml
+session:
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {cpu: "2", memory: 4Gi}
+  dind:
+    resources:
+      requests: {cpu: 250m, memory: 512Mi}
+      limits: {cpu: "2", memory: 2Gi}
+```
+
+Kubernetes may default a missing request from its corresponding limit or apply
+namespace LimitRange defaults.

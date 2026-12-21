@@ -264,16 +264,24 @@ func TestLoadConfigPrefersKubernetesSessionDinDModeOverDeprecatedEnv(t *testing.
 func TestLoadConfigKubernetesSessionResourcesAllowExplicitEmptyEnv(t *testing.T) {
 	clearAGENTAPIEnvVars(t)
 	t.Setenv("AGENTAPI_K8S_SESSION_CPU_REQUEST", "")
+	t.Setenv("AGENTAPI_K8S_SESSION_DIND_CPU_REQUEST", "")
 	t.Setenv("AGENTAPI_K8S_SESSION_CPU_LIMIT", "")
+	t.Setenv("AGENTAPI_K8S_SESSION_DIND_CPU_LIMIT", "")
 	t.Setenv("AGENTAPI_K8S_SESSION_MEMORY_REQUEST", "")
+	t.Setenv("AGENTAPI_K8S_SESSION_DIND_MEMORY_REQUEST", "")
 	t.Setenv("AGENTAPI_K8S_SESSION_MEMORY_LIMIT", "")
+	t.Setenv("AGENTAPI_K8S_SESSION_DIND_MEMORY_LIMIT", "")
 
 	loadedConfig, err := LoadConfig("")
 	assert.NoError(t, err)
 	assert.Empty(t, loadedConfig.KubernetesSession.CPURequest)
+	assert.Empty(t, loadedConfig.KubernetesSession.DinDCPURequest)
 	assert.Empty(t, loadedConfig.KubernetesSession.CPULimit)
+	assert.Empty(t, loadedConfig.KubernetesSession.DinDCPULimit)
 	assert.Empty(t, loadedConfig.KubernetesSession.MemoryRequest)
+	assert.Empty(t, loadedConfig.KubernetesSession.DinDMemoryRequest)
 	assert.Empty(t, loadedConfig.KubernetesSession.MemoryLimit)
+	assert.Empty(t, loadedConfig.KubernetesSession.DinDMemoryLimit)
 }
 
 func TestLoadK8sSessionConfigFromYAMLUsesStringKeyedAffinityMaps(t *testing.T) {

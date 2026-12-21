@@ -1096,14 +1096,17 @@ func LoadConfig(filename string) (*Config, error) {
 
 // applyExplicitSessionResourceEnv preserves intentionally empty resource
 // values. Viper otherwise treats an empty bound environment variable as
-// unset and falls back to its default, which prevents preview deployments
-// from disabling requests and limits for session Pods.
+// unset and falls back to its default.
 func applyExplicitSessionResourceEnv(config *Config) {
 	for name, target := range map[string]*string{
-		"AGENTAPI_K8S_SESSION_CPU_REQUEST":    &config.KubernetesSession.CPURequest,
-		"AGENTAPI_K8S_SESSION_CPU_LIMIT":      &config.KubernetesSession.CPULimit,
-		"AGENTAPI_K8S_SESSION_MEMORY_REQUEST": &config.KubernetesSession.MemoryRequest,
-		"AGENTAPI_K8S_SESSION_MEMORY_LIMIT":   &config.KubernetesSession.MemoryLimit,
+		"AGENTAPI_K8S_SESSION_CPU_REQUEST":         &config.KubernetesSession.CPURequest,
+		"AGENTAPI_K8S_SESSION_DIND_CPU_REQUEST":    &config.KubernetesSession.DinDCPURequest,
+		"AGENTAPI_K8S_SESSION_CPU_LIMIT":           &config.KubernetesSession.CPULimit,
+		"AGENTAPI_K8S_SESSION_DIND_CPU_LIMIT":      &config.KubernetesSession.DinDCPULimit,
+		"AGENTAPI_K8S_SESSION_MEMORY_REQUEST":      &config.KubernetesSession.MemoryRequest,
+		"AGENTAPI_K8S_SESSION_DIND_MEMORY_REQUEST": &config.KubernetesSession.DinDMemoryRequest,
+		"AGENTAPI_K8S_SESSION_MEMORY_LIMIT":        &config.KubernetesSession.MemoryLimit,
+		"AGENTAPI_K8S_SESSION_DIND_MEMORY_LIMIT":   &config.KubernetesSession.DinDMemoryLimit,
 	} {
 		if value, ok := os.LookupEnv(name); ok {
 			*target = value
