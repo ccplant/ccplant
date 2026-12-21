@@ -42,6 +42,12 @@ func FromEnv() (*Client, error) {
 	return &Client{BaseURL: strings.TrimRight(base, "/"), authType: kind, authValue: value, HTTP: &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
 }
 
+// WithBearer returns a client for privileged verification against the same target.
+func (c Client) WithBearer(token string) *Client {
+	c.authType, c.authValue = "bearer", token
+	return &c
+}
+
 // Do never includes response bodies, URLs or credential values in errors.
 func (c *Client) Do(ctx context.Context, method, path string, input, output any, want ...int) error {
 	return c.do(ctx, method, path, "", input, output, nil, want...)

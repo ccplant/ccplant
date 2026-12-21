@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/takutakahashi/agentapi-proxy/pkg/agentpolicy"
+	"github.com/takutakahashi/agentapi-proxy/pkg/executorproxy"
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
 )
 
@@ -273,6 +274,7 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.HandleFunc("/herdr/events", s.handleHerdrEvents)
 	mux.HandleFunc("/notifications/send", s.handleCLIBroker)
 	mux.HandleFunc("/internal/usage-events", s.handleCLIBroker)
+	mux.HandleFunc(executorproxy.AuditPath, s.handleExecutorAudit)
 	mux.HandleFunc("/sessions/", s.handleCLIBroker)
 	mux.HandleFunc("/", s.handleCLIBroker)
 
@@ -464,6 +466,58 @@ func (s *Server) handleCLIBroker(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(resp.StatusCode)
 	_, _ = io.Copy(w, resp.Body)
+}
+
+func (s *Server) handleExecutorAudit(w http.ResponseWriter, r *http.Request) {
+	if s.socketPath == "" {
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	s.mu.RLock()
+	parentURL, id := s.brokerURL, s.brokerSessionID
+	var runtime *sessionsettings.ParentRuntimeConfig
+	if s.activeSettings != nil && s.activeSettings.ParentRuntime != nil {
+		copy := *s.activeSettings.ParentRuntime
+		runtime = &copy
+	}
+	s.mu.RUnlock()
+	token := os.Getenv("SESSION_CONTROL_TOKEN")
+	query := ""
+	if runtime != nil && runtime.Enabled {
+		parentURL, id, token = runtime.Endpoint, runtime.SessionID, runtime.Token
+		query = "?generation=" + strconv.FormatInt(runtime.Generation, 10)
+	}
+	if parentURL == "" || id == "" || token == "" {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, executorproxy.MaxAuditPayload))
+	if err != nil {
+		w.WriteHeader(http.StatusRequestEntityTooLarge)
+		return
+	}
+	endpoint := strings.TrimRight(parentURL, "/") + "/internal/session-runtime/" + url.PathEscape(id) + "/executor-audit-events" + query
+	upstream, err := http.NewRequestWithContext(r.Context(), http.MethodPost, endpoint, bytes.NewReader(body))
+	if err != nil {
+		w.WriteHeader(http.StatusBadGateway)
+		return
+	}
+	upstream.Header.Set("Authorization", "Bearer "+token)
+	upstream.Header.Set("Content-Type", "application/json")
+	httpClient := *s.client()
+	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := httpClient.Do(upstream)
+	if err != nil {
+		w.WriteHeader(http.StatusBadGateway)
+		return
+	}
+	defer resp.Body.Close() //nolint:errcheck
+	w.WriteHeader(resp.StatusCode)
 }
 
 func allowedCLIBrokerRequest(r *http.Request, sessionID string, policy *agentpolicy.ValidatedPolicy) bool {

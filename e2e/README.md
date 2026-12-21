@@ -3,6 +3,8 @@
 実backendを検証するGo APIシナリオと、実frontendを検証するPlaywrightシナリオを、共通のAPI・worker・操作画面で実行します。
 `api.integration.heartbeat-observability` は preview の API に直接接続し、Manager heartbeat、待機 runner の割り当てポーリング、実行中 runtime のポーリングが認証を拒否した際に相関 UUID を返すことを確認します。不正な形式の相関 ID は返しません。テストは認証情報を送信せず、リソースは作成しません。
 
+`api.session.audit-events` は管理者認証で API の監査イベント ID から KV 上のメソッド・ルート・ステータス・IP を確認し、実 Session Pod の Bash を executor 経由で起動してセッション ID・引数・作業ディレクトリの保存を確認します。`E2E_PARAM_LIVE_SESSION=true`、executor を有効にした `E2E_PARAM_POOL`、`E2E_PARAM_MANAGER_NAMESPACE` が必要です。`E2E_KUBECTL` には Pod の読み取りと pods/exec ができるコマンドを指定できます。実行ユーザーに管理権限がない場合、preview 専用管理者の Bearer トークンを `E2E_AUDIT_ADMIN_BEARER` として実行プロセスに渡します。作成したセッションは削除し、監査イベントは KV に残ります。
+
 `frontend.auth.github-app-user-organizations` は GitHub App user Connection の作成・編集画面で、入力欄に残った org が保存リクエストに含まれ、既存割り当てとの競合時に API のメッセージが表示されることを確認します。テストログインの完了がログイン画面に表示され、ログイン Cookie が作成されないことも検証します。API の応答はブラウザー内で差し替えます。
 
 `api.auth.github-connection-test-mode` は github.com と GHES のテスト用 Connection を OAuth 設定なしで作成します。公開ログイン API と認証済みアカウント連携 API が GitHub 認可 URL を発行せず、認証済みセッションの dry-run が Connection のダミー資格情報を選択して値をマスクすることを確認します。`E2E_PARAM_POOL` に preview 専用 Pool を指定します。セッションは起動せず、作成した Connection を削除します。
@@ -315,7 +317,7 @@ go test -tags=e2e -v ./scenarios/api -run '^TestSessionPersistenceSuspendResume$
 
 `api.session.server-binary-split` は preview の2つの digest 付き image を一時 Pod で検証します。`ccplant-api` には CGO 動的リンクされた `ccplant-server` だけが存在して `kv-store` を公開し、`ccplant` image には静的 `ccplant` だけが存在して worker / Session Manager を公開します。`E2E_SESSION_MANAGER_NAMESPACE`、`E2E_API_IMAGE`、`E2E_CCPLANT_IMAGE` が必要です。
 
-`api.session.executor-cancellation` は preview の digest 付き ccplant image を一時 Pod で起動し、executor 経由で TERM を無視する親子プロセスを実行します。executor client へ SIGTERM を送った後に client と process group 内の全 PID が停止することを確認します。`E2E_SESSION_MANAGER_NAMESPACE` と `E2E_CCPLANT_IMAGE` が必要です。
+`api.session.executor-cancellation` は preview の digest 付き ccplant image を一時 Pod で起動し、監査ソケット未設定のコマンドは拒否され、監査を明示的に無効化すると executor 経由で実行できることを確認します。テスト用の Unix HTTP 監査先から保存応答を返すと、executor 経由で TERM を無視する親子プロセスを実行します。executor client へ SIGTERM を送った後に client と process group 内の全 PID が停止することを確認します。`E2E_SESSION_MANAGER_NAMESPACE` と `E2E_CCPLANT_IMAGE` が必要です。
 
 `api.session.acp-filesystem-callbacks` は preview の digest 付き ccplant image と決定論的な ACP v1 fixture agent を一時 Pod で起動し、`fs/read_text_file` / `fs/write_text_file` の `sessionId`・`content`・行範囲 wire 形式、active session 所有権、絶対 path、workspace 外 path と symlink escape の拒否を検証します。`E2E_SESSION_MANAGER_NAMESPACE` と `E2E_CCPLANT_IMAGE` が必要で、fixture の Pod と ConfigMap は成功・失敗時とも削除します。
 

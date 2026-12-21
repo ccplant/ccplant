@@ -4494,6 +4494,10 @@ func (m *KubernetesSessionManager) buildDeployment(ctx context.Context, session 
 			corev1.VolumeMount{Name: "agent-local-sockets", MountPath: filepath.Dir(agentSocketPath)},
 			corev1.VolumeMount{Name: "ccplant-cli", MountPath: "/opt/ccplant/bin", ReadOnly: true},
 		)
+		executorAuditEnv := corev1.EnvVar{Name: "CCPLANT_EXECUTOR_AUDIT_SOCKET", Value: provisionerSocketPath}
+		if m.k8sConfig.ExecutorAuditDisabled {
+			executorAuditEnv = corev1.EnvVar{Name: "CCPLANT_EXECUTOR_AUDIT_DISABLED", Value: "1"}
+		}
 		restartAlways := corev1.ContainerRestartPolicyAlways
 		initContainers = append(initContainers, corev1.Container{
 			Name: "executor", Image: m.k8sConfig.Image,
@@ -4504,6 +4508,7 @@ func (m *KubernetesSessionManager) buildDeployment(ctx context.Context, session 
 			Env: []corev1.EnvVar{
 				{Name: "XDG_RUNTIME_DIR", Value: defaultHerdrRuntimePath},
 				{Name: "AGENTAPI_LOCAL_SOCKET", Value: agentSocketPath},
+				executorAuditEnv,
 			},
 			VolumeMounts:  executorMounts,
 			RestartPolicy: &restartAlways,

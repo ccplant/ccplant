@@ -1,12 +1,14 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -17,7 +19,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/spf13/cobra"
+	"github.com/takutakahashi/agentapi-proxy/pkg/client"
 	"github.com/takutakahashi/agentapi-proxy/pkg/executorproxy"
 )
 
@@ -75,6 +79,19 @@ func runExecutorServer(ctx context.Context, socket, shell, workspaceRoot string)
 		_ = listener.Close()
 	}()
 	registry := newExecutorProcessRegistry()
+	if os.Getenv("CCPLANT_EXECUTOR_AUDIT_DISABLED") == "1" {
+		registry.audit = func(context.Context, executorproxy.Request) error { return nil }
+	} else if path := os.Getenv("CCPLANT_EXECUTOR_AUDIT_SOCKET"); path != "" {
+		httpClient, endpoint := client.UnixSocketHTTPClient("unix://" + path)
+		if httpClient == nil {
+			return errors.New("invalid executor audit socket")
+		}
+		defer httpClient.CloseIdleConnections()
+		httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		registry.audit = func(ctx context.Context, request executorproxy.Request) error {
+			return sendExecutorAudit(ctx, httpClient, endpoint, request)
+		}
+	}
 	for {
 		conn, err := listener.Accept()
 		if err != nil {
@@ -89,33 +106,30 @@ func runExecutorServer(ctx context.Context, socket, shell, workspaceRoot string)
 
 type executorProcessRegistry struct {
 	mu        sync.Mutex
-	processes map[int]func() error
+	processes map[*exec.Cmd]context.CancelFunc
+	audit     func(context.Context, executorproxy.Request) error
 }
 
 func newExecutorProcessRegistry() *executorProcessRegistry {
-	return &executorProcessRegistry{processes: make(map[int]func() error)}
+	return &executorProcessRegistry{processes: make(map[*exec.Cmd]context.CancelFunc)}
 }
 
-func (r *executorProcessRegistry) add(pid int, cancel func() error) func() {
+func (r *executorProcessRegistry) add(process *exec.Cmd, cancel context.CancelFunc) func() {
 	r.mu.Lock()
-	r.processes[pid] = cancel
+	r.processes[process] = cancel
 	r.mu.Unlock()
 	return func() {
 		r.mu.Lock()
-		delete(r.processes, pid)
+		delete(r.processes, process)
 		r.mu.Unlock()
 	}
 }
 
 func (r *executorProcessRegistry) cancelAll() {
 	r.mu.Lock()
-	cancellations := make([]func() error, 0, len(r.processes))
+	defer r.mu.Unlock()
 	for _, cancel := range r.processes {
-		cancellations = append(cancellations, cancel)
-	}
-	r.mu.Unlock()
-	for _, cancel := range cancellations {
-		_ = cancel()
+		cancel()
 	}
 }
 
@@ -142,6 +156,10 @@ func handleExecutorConnection(parent context.Context, conn net.Conn, shell, work
 		writeExecutorExit(conn, executorproxy.Exit{Code: 126, Error: "working directory is outside executor workspace"})
 		return
 	}
+	if registry.audit == nil {
+		writeExecutorExit(conn, executorproxy.Exit{Code: 126, Error: "executor audit socket is not configured"})
+		return
+	}
 	if err := hydrateExecutorManagedFiles(request.Files); err != nil {
 		writeExecutorExit(conn, executorproxy.Exit{Code: 126, Error: err.Error()})
 		return
@@ -149,6 +167,9 @@ func handleExecutorConnection(parent context.Context, conn net.Conn, shell, work
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	process := exec.CommandContext(ctx, shell, request.Args[1:]...)
+	// Cancellation also fences invocations waiting for the audit write.
+	unregister := registry.add(process, cancel)
+	defer unregister()
 	process.Dir = request.Cwd
 	process.Env = request.Env
 	process.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -195,14 +216,14 @@ func handleExecutorConnection(parent context.Context, conn net.Conn, shell, work
 	}
 	stdout, _ := process.StdoutPipe()
 	stderr, _ := process.StderrPipe()
+	if err := registry.audit(ctx, request); err != nil {
+		writeExecutorExit(conn, executorproxy.Exit{Code: 126, Error: err.Error()})
+		return
+	}
 	if err := process.Start(); err != nil {
 		writeExecutorExit(conn, executorproxy.Exit{Code: 126, Error: err.Error()})
 		return
 	}
-	unregister := registry.add(process.Process.Pid, func() error {
-		return terminateProcessGroup(syscall.SIGTERM, true)
-	})
-	defer unregister()
 	var writeMu sync.Mutex
 	copyOutput := func(kind byte, reader io.Reader) {
 		buffer := make([]byte, 32*1024)
@@ -270,6 +291,32 @@ func handleExecutorConnection(parent context.Context, conn net.Conn, shell, work
 	writeMu.Unlock()
 }
 
+func sendExecutorAudit(parent context.Context, httpClient *http.Client, endpoint string, request executorproxy.Request) error {
+	event := executorproxy.AuditEvent{
+		ID: uuid.NewString(), StartedAt: time.Now().UTC(), Directory: request.Cwd, Args: request.Args,
+	}
+	body, err := json.Marshal(event)
+	if err != nil {
+		return fmt.Errorf("encode executor audit event: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint+executorproxy.AuditPath, bytes.NewReader(body))
+	if err != nil {
+		return fmt.Errorf("create executor audit request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("send executor audit event: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusNoContent {
+		return fmt.Errorf("executor audit event rejected: HTTP %d", resp.StatusCode)
+	}
+	return nil
+}
+
 func withinWorkspace(path, root string) bool {
 	clean, err := filepath.Abs(path)
 	if err != nil {
@@ -300,10 +347,6 @@ func runExecutorClient(args []string) error {
 		time.Sleep(200 * time.Millisecond)
 	}
 	if err != nil {
-		if os.Getenv("CCPLANT_EXECUTOR_REQUIRED") != "1" {
-			realShell := getenvDefault("CCPLANT_EXECUTOR_REAL_SHELL", "/bin/bash")
-			return syscall.Exec(realShell, append([]string{"bash"}, args...), os.Environ())
-		}
 		return fmt.Errorf("executor socket unavailable: %w", err)
 	}
 	defer func() { _ = conn.Close() }()
