@@ -1723,17 +1723,18 @@ func (c *GitHubConnectionsController) ResolveAccessTokenForOrganization(ctx cont
 	if err != nil {
 		return "", "", false, err
 	}
-	for _, connection := range connections {
-		if !containsOrganization(connection.Organizations, organization) {
-			continue
-		}
-		if !connection.Enabled {
-			return "", connection.ID, true, fmt.Errorf("GitHub connection %q mapped to organization %q is disabled", connection.Name, organization)
-		}
-		token, err := c.ResolveAccessToken(ctx, user, connection.ID)
-		return token, connection.ID, true, err
+	connection, err := selectGitHubConnection(connections, organization)
+	if err != nil {
+		return "", "", false, err
 	}
-	return "", "", false, nil
+	if connection == nil {
+		return "", "", false, nil
+	}
+	if !connection.Enabled {
+		return "", connection.ID, true, fmt.Errorf("GitHub connection %q mapped to organization %q is disabled", connection.Name, organization)
+	}
+	token, err := c.ResolveAccessToken(ctx, user, connection.ID)
+	return token, connection.ID, true, err
 }
 
 func (c *GitHubConnectionsController) getOrCreatePrincipal(ctx context.Context, internalUserID string) (githubPrincipal, error) {
@@ -2033,6 +2034,36 @@ func containsOrganization(organizations []string, target string) bool {
 	return false
 }
 
+const githubOrganizationCatchAll = "*"
+
+func matchesOrganization(organizations []string, target string) bool {
+	return strings.TrimSpace(target) != "" &&
+		(containsOrganization(organizations, target) || containsOrganization(organizations, githubOrganizationCatchAll))
+}
+
+// Select the most specific assignment before checking whether it is usable.
+func selectGitHubConnection(connections []githubConnection, organization string) (*githubConnection, error) {
+	if strings.TrimSpace(organization) == "" {
+		return nil, nil
+	}
+	for _, assignment := range []string{organization, githubOrganizationCatchAll} {
+		var selected *githubConnection
+		for i := range connections {
+			if !containsOrganization(connections[i].Organizations, assignment) {
+				continue
+			}
+			if selected != nil {
+				return nil, errors.New("multiple GitHub connections match the repository organization")
+			}
+			selected = &connections[i]
+		}
+		if selected != nil {
+			return selected, nil
+		}
+	}
+	return nil, nil
+}
+
 func (c *GitHubConnectionsController) validateOrganizationAssignments(ctx context.Context, connectionID string, organizations []string) error {
 	connections, err := c.listConnections(ctx)
 	if err != nil {
@@ -2277,17 +2308,12 @@ func (c *GitHubConnectionsController) IssueBrokerLeaseForRepositories(ctx contex
 		if listErr != nil {
 			return "", "", false, listErr
 		}
-		for i := range connections {
-			if connections[i].Enabled && containsOrganization(connections[i].Organizations, organization) {
-				if selected != nil {
-					return "", "", false, errors.New("multiple GitHub connections match the repository organization")
-				}
-				copy := connections[i]
-				selected = &copy
-			}
+		selected, err = selectGitHubConnection(connections, organization)
+		if err != nil {
+			return "", "", false, err
 		}
 	}
-	if selected == nil {
+	if selected == nil || !selected.Enabled {
 		return "", "", false, nil
 	}
 	principalID := ""
@@ -2316,7 +2342,7 @@ func (c *GitHubConnectionsController) IssueBrokerLeaseForRepositories(ctx contex
 		return "", "", true, err
 	}
 	primaryRepository := primaryRepositories[0]
-	if !containsOrganization(selected.Organizations, repositoryOwner(primaryRepository)) {
+	if !matchesOrganization(selected.Organizations, repositoryOwner(primaryRepository)) {
 		return "", "", true, fmt.Errorf("repository %s does not use the selected GitHub connection", primaryRepository)
 	}
 	if principalID == "" && !selected.TestMode {
@@ -2374,7 +2400,7 @@ func (c *GitHubConnectionsController) BrokerCredentials(ctx echo.Context) error 
 	if err != nil {
 		return err
 	}
-	if !containsOrganization(connection.Organizations, repositoryOwner(normalized[0])) {
+	if !matchesOrganization(connection.Organizations, repositoryOwner(normalized[0])) {
 		return echo.NewHTTPError(http.StatusForbidden, "repository does not use the broker credential's GitHub connection")
 	}
 	if connection.TestMode {
@@ -2410,19 +2436,11 @@ func (c *GitHubConnectionsController) connectionForBrokerRepository(ctx context.
 	if err != nil {
 		return githubConnection{}, echo.NewHTTPError(http.StatusServiceUnavailable, "GitHub connections are unavailable").SetInternal(err)
 	}
-	owner := repositoryOwner(repository)
-	var selected *githubConnection
-	for i := range connections {
-		if !connections[i].Enabled || !containsOrganization(connections[i].Organizations, owner) {
-			continue
-		}
-		if selected != nil {
-			return githubConnection{}, echo.NewHTTPError(http.StatusServiceUnavailable, "multiple GitHub connections match the repository organization")
-		}
-		candidate := connections[i]
-		selected = &candidate
+	selected, err := selectGitHubConnection(connections, repositoryOwner(repository))
+	if err != nil {
+		return githubConnection{}, echo.NewHTTPError(http.StatusServiceUnavailable, err.Error())
 	}
-	if selected == nil || selected.GitHubApp == nil || selected.GitHubApp.AppID <= 0 || !c.githubAppPrivateKeyConfigured(ctx, selected.ID) {
+	if selected == nil || !selected.Enabled || selected.GitHubApp == nil || selected.GitHubApp.AppID <= 0 || !c.githubAppPrivateKeyConfigured(ctx, selected.ID) {
 		return githubConnection{}, echo.NewHTTPError(http.StatusServiceUnavailable, "GitHub connection is unavailable")
 	}
 	return *selected, nil
