@@ -76,6 +76,7 @@ func PrepareRestart(old, next *SessionSettings) {
 	}
 	next.Session.ID = old.Session.ID
 	next.Session.PersistenceEnabled = old.Session.PersistenceEnabled
+	next.Session.WorkloadIdentityTeamID = old.Session.WorkloadIdentityTeamID
 	next.ParentRuntime = old.ParentRuntime
 	next.Restart = true
 	next.Paused = false

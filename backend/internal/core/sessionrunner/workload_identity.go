@@ -12,10 +12,11 @@ const WorkloadIdentityTag = "wif"
 // WorkloadIdentitySubject is populated from the parent API's authorized start
 // context. The profile name is the only part selected by a session tag.
 type WorkloadIdentitySubject struct {
-	Profile string      `json:"profile"`
-	Scope   SubjectType `json:"scope"`
-	UserID  string      `json:"user_id"`
-	TeamID  string      `json:"team_id,omitempty"`
+	Profile        string      `json:"profile"`
+	Scope          SubjectType `json:"scope"`
+	UserID         string      `json:"user_id"`
+	TeamID         string      `json:"team_id,omitempty"`
+	ResourceTeamID string      `json:"resource_team_id,omitempty"`
 }
 
 type WorkloadIdentityPolicy struct {
@@ -29,12 +30,24 @@ func (p WorkloadIdentityPolicy) Allows(subject WorkloadIdentitySubject) bool {
 	}
 	switch subject.Scope {
 	case SubjectUser:
-		return subject.TeamID == "" && slices.Contains(p.AllowedUsers, subject.UserID)
+		if subject.TeamID != "" {
+			return false
+		}
 	case SubjectTeam:
-		return subject.TeamID != "" && slices.Contains(p.AllowedTeams, subject.TeamID)
+		if subject.TeamID == "" {
+			return false
+		}
 	default:
 		return false
 	}
+	teamID := subject.ResourceTeamID
+	if teamID == "" {
+		teamID = subject.TeamID
+	}
+	if teamID != "" {
+		return slices.Contains(p.AllowedTeams, teamID)
+	}
+	return slices.Contains(p.AllowedUsers, subject.UserID)
 }
 
 // WorkloadIdentityGrant binds an authorization decision to the Manager and the

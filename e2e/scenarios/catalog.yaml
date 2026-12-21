@@ -414,7 +414,7 @@ scenarios:
     timeout: 1m
   - id: api.session.workload-identity-profiles
     category: session
-    description: 同一 Manager の個人・チーム向け WIF、タグなしの ServiceAccount、認可と共有の拒否を確認する
+    description: 同一 Manager の個人・チーム向け WIF、チームのプロファイルとワークスペースから個人セッションへの継承、認可と共有の拒否を確認する
     kind: go-test
     package: ./scenarios/api
     test: TestWorkloadIdentityProfiles

@@ -1689,6 +1689,7 @@ func (s *Server) createPoolSession(ctx context.Context, route sessionrunnercore.
 		}
 		subject := sessionrunnercore.WorkloadIdentitySubject{
 			Profile: profile, Scope: sessionrunnercore.SubjectType(runReq.Scope), UserID: runReq.UserID, TeamID: runReq.TeamID,
+			ResourceTeamID: startReq.WorkloadIdentityTeamID,
 		}
 		checkCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
@@ -1725,6 +1726,7 @@ func (s *Server) createPoolSession(ctx context.Context, route sessionrunnercore.
 		}
 	}
 	if workloadIdentity != nil {
+		settings.Session.WorkloadIdentityTeamID = workloadIdentity.Subject.ResourceTeamID
 		// Preserve the WIF environment established by the Manager's Pod template.
 		reserved := []string{"AWS_ROLE_ARN", "AWS_WEB_IDENTITY_TOKEN_FILE", "GOOGLE_APPLICATION_CREDENTIALS"}
 		settings.Env = maps.Clone(settings.Env)
@@ -1774,6 +1776,7 @@ func (s *Server) createPoolSession(ctx context.Context, route sessionrunnercore.
 		RuntimeTokenHash: tokenHash, Generation: 1, UserID: userID, Scope: string(startReq.Scope),
 		TeamID: startReq.TeamID, Pool: pool, Tags: routeTags, StartedAt: startedAt, InitialMessage: initialMessage,
 		WorkloadIdentityProfile: startReq.Tags[sessionrunnercore.WorkloadIdentityTag],
+		WorkloadIdentityTeamID:  startReq.WorkloadIdentityTeamID,
 		Status:                  "creating", StatusUpdatedAt: startedAt,
 		ContextTemplateID: runReq.ContextTemplateID,
 		SettingsName:      sessionSettingsName(runReq), AuthorizedSecretIDs: append([]string(nil), runReq.ProfileSecretIDs...), AuthorizedSecretReferences: append([]entities.ProfileSecretReference(nil), runReq.ProfileSecretReferences...),

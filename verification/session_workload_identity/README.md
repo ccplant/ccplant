@@ -2,7 +2,7 @@
 
 Run `python3 verification/session_workload_identity/verify.py` with Python 3.10 or newer.
 
-The finite model explores two policy revisions, one stock Pod, two competing users, a team, and mismatched profile names and owner scopes. It checks the authorization and revision guards at claim and publication, plus exclusive ownership and the prohibition on recycling a used runner. The normal model reaches 18 states. Each of the five independent mutations is required to produce a counterexample.
+The finite model explores two policy revisions, one stock Pod, two competing users, a team, inherited resource-team grants, and mismatched profile names and owner scopes. It checks the authorization and revision guards at claim and publication, plus exclusive ownership and the prohibition on recycling a used runner. The normal model reaches 36 states. Each of the six independent mutations is required to produce a counterexample.
 
 | Model transition | Production boundary |
 | --- | --- |

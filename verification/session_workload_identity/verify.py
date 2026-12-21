@@ -16,12 +16,20 @@ class State:
 
 
 # Request scope and principal are authenticated independently of the tag.
-REQUESTS = tuple(product(("user", "team"), ("alice", "bob", "data"), ("a", "b", "")))
+REQUESTS = tuple(product(
+    ("user", "team"), ("alice", "bob", "data"), ("a", "b", ""), ("", "data", "other")
+))
 
 
-def allowed(request, revision):
-    scope, principal, tag = REQUESTS[request]
-    return tag == "a" and ((scope == "user" and principal in ("alice", "bob")) if revision == 0 else (scope, principal) == ("team", "data"))
+def allowed(request, revision, ignore_resource_team=False):
+    scope, principal, tag, resource_team = REQUESTS[request]
+    if tag != "a":
+        return False
+    if resource_team and not ignore_resource_team:
+        scope, principal = "team", resource_team
+    if revision == 0:
+        return scope == "user" and principal in ("alice", "bob")
+    return (scope, principal) == ("team", "data")
 
 
 def transitions(state, mutation):
@@ -37,7 +45,7 @@ def transitions(state, mutation):
                 continue
             if state.stock_revision != state.revision and mutation != "accept stale stock":
                 continue
-            if allowed(request, state.revision) or mutation == "skip authorization":
+            if allowed(request, state.revision, mutation == "ignore resource team") or mutation == "skip authorization":
                 yield f"claim {REQUESTS[request]}", replace(
                     state, owner=request, claim_revision=state.revision
                 )
@@ -88,6 +96,7 @@ if __name__ == "__main__":
     print(f"Normal model: {count} reachable states")
     for mutation in (
         "skip authorization",
+        "ignore resource team",
         "accept stale stock",
         "overwrite claim",
         "publish stale claim",

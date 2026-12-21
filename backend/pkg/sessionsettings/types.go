@@ -361,6 +361,8 @@ type SessionMeta struct {
 	PersistenceEnabled bool     `yaml:"persistence_enabled,omitempty" json:"persistence_enabled,omitempty"`
 	AutoSuspendEnabled *bool    `yaml:"auto_suspend_enabled,omitempty" json:"auto_suspend_enabled,omitempty"`
 	AutoSuspendMinutes int      `yaml:"auto_suspend_minutes,omitempty" json:"auto_suspend_minutes,omitempty"`
+
+	WorkloadIdentityTeamID string `yaml:"workload_identity_team_id,omitempty" json:"workload_identity_team_id,omitempty"`
 }
 
 // ClaudeConfig holds Claude-related configuration data.
