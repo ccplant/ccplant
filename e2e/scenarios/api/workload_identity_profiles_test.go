@@ -53,7 +53,7 @@ func TestWorkloadIdentityProfiles(t *testing.T) {
 	}
 	stockCtx, cancelStock := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancelStock()
-	workloadServices := func(ctx context.Context, selector string) []string {
+	workloadServices := func(t *testing.T, ctx context.Context, selector string) []string {
 		t.Helper()
 		ids, err := apitest.KubectlCommand(ctx, namespace, "get", "service", "-l",
 			"agentapi.proxy/session-pool="+pool+","+selector,
@@ -65,7 +65,7 @@ func TestWorkloadIdentityProfiles(t *testing.T) {
 	}
 	var prewarmed []string
 	for len(prewarmed) == 0 {
-		prewarmed = workloadServices(stockCtx, "agentapi.proxy/stock=true,agentapi.proxy/wif-profile=artifacts")
+		prewarmed = workloadServices(t, stockCtx, "agentapi.proxy/stock=true,agentapi.proxy/wif-profile=artifacts")
 		if len(prewarmed) == 0 {
 			select {
 			case <-stockCtx.Done():
@@ -74,91 +74,96 @@ func TestWorkloadIdentityProfiles(t *testing.T) {
 			}
 		}
 	}
-	for _, allowed := range []struct{ scope, teamID, profile, account, profileID, workspaceID string }{
-		{"user", "", "artifacts", "wif-artifacts", "", ""},
-		{"team", team, "analytics", "wif-analytics", "", ""},
-		{"user", "", "analytics", "wif-analytics", teamProfileID, ""},
-		{"user", "", "analytics", "wif-analytics", "", teamWorkspaceID},
-		{"user", "", "", "agentapi-proxy-session", "", ""},
+	for _, allowed := range []struct{ name, scope, teamID, profile, account, profileID, workspaceID string }{
+		{"personal_tag", "user", "", "artifacts", "wif-artifacts", "", ""},
+		{"team_tag", "team", team, "analytics", "wif-analytics", "", ""},
+		{"team_profile_personal_session", "user", "", "analytics", "wif-analytics", teamProfileID, ""},
+		{"team_workspace_personal_session", "user", "", "analytics", "wif-analytics", "", teamWorkspaceID},
+		{"without_wif", "user", "", "", "agentapi-proxy-session", "", ""},
 	} {
-		previous := workloadServices(t.Context(), "!agentapi.proxy/stock")
-		tag := apitest.UniqueName()
-		var result struct {
-			SessionID string `json:"session_id"`
-		}
-		body := start(allowed.scope, allowed.teamID, tag, allowed.profile)
-		if allowed.profileID != "" || allowed.workspaceID != "" {
-			delete(body["tags"].(map[string]string), "wif")
-			body["session_profile_id"] = allowed.profileID
-			body["workspace_id"] = allowed.workspaceID
-		}
-		if allowed.workspaceID != "" {
-			body["params"].(map[string]any)["agent_type"] = "claude-acp"
-		}
-		request(t, c, http.MethodPost, "/start", body, &result,
-			http.StatusOK, http.StatusCreated, http.StatusAccepted)
-		if result.SessionID == "" {
-			t.Fatal("start response did not contain session_id")
-		}
-		var runnerID string
-		t.Cleanup(func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-			defer cancel()
-			path := "/sessions/" + url.PathEscape(result.SessionID)
-			if err := c.Do(ctx, http.MethodDelete, path, nil, nil, http.StatusOK, http.StatusAccepted, http.StatusNoContent, http.StatusNotFound); err != nil {
-				t.Errorf("delete workload identity session %s: %v", result.SessionID, err)
-				return
+		t.Run(allowed.name, func(t *testing.T) {
+			previous := workloadServices(t, t.Context(), "!agentapi.proxy/stock")
+			tag := apitest.UniqueName()
+			var result struct {
+				SessionID string `json:"session_id"`
 			}
-			if runnerID != "" {
-				service := "service/agentapi-session-" + runnerID + "-svc"
-				if out, err := apitest.KubectlCommand(ctx, namespace, "wait", "--for=delete", service, "--timeout=90s").CombinedOutput(); err != nil {
-					t.Errorf("wait for session runner %s deletion: %v: %s", runnerID, err, out)
+			body := start(allowed.scope, allowed.teamID, tag, allowed.profile)
+			if allowed.profileID != "" || allowed.workspaceID != "" {
+				delete(body["tags"].(map[string]string), "wif")
+				body["session_profile_id"] = allowed.profileID
+				body["workspace_id"] = allowed.workspaceID
+			}
+			if allowed.workspaceID != "" {
+				body["params"].(map[string]any)["agent_type"] = "claude-acp"
+			}
+			request(t, c, http.MethodPost, "/start", body, &result,
+				http.StatusOK, http.StatusCreated, http.StatusAccepted)
+			if result.SessionID == "" {
+				t.Fatal("start response did not contain session_id")
+			}
+			var runnerID string
+			t.Cleanup(func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+				defer cancel()
+				path := "/sessions/" + url.PathEscape(result.SessionID)
+				if err := c.Do(ctx, http.MethodDelete, path, nil, nil, http.StatusOK, http.StatusAccepted, http.StatusNoContent, http.StatusNotFound); err != nil {
+					t.Errorf("delete workload identity session %s: %v", result.SessionID, err)
+					return
 				}
+				if runnerID != "" {
+					service := "service/agentapi-session-" + runnerID + "-svc"
+					if out, err := apitest.KubectlCommand(ctx, namespace, "wait", "--for=delete", service, "--timeout=90s").CombinedOutput(); err != nil {
+						t.Errorf("wait for session runner %s deletion: %v: %s", runnerID, err, out)
+					}
+				}
+			})
+			if allowed.scope == "team" {
+				waitForTeamSessionStatus(t, c, team, tag, result.SessionID, 3*time.Minute, "active", "running", "stable")
+			} else {
+				status := waitForSessionStatus(t, c, tag, result.SessionID, 3*time.Minute, "active", "running", "stable", "error", "failed")
+				if status == "error" || status == "failed" {
+					t.Fatalf("session %s reached status %q before becoming ready", result.SessionID, status)
+				}
+			}
+			claimCtx, cancelClaim := context.WithTimeout(t.Context(), 30*time.Second)
+			for runnerID == "" {
+				var claimed []string
+				for _, id := range workloadServices(t, claimCtx, "!agentapi.proxy/stock") {
+					if !slices.Contains(previous, id) {
+						claimed = append(claimed, id)
+					}
+				}
+				switch len(claimed) {
+				case 0:
+					select {
+					case <-claimCtx.Done():
+						cancelClaim()
+						t.Fatalf("session %s did not acquire a runner in the dedicated pool", result.SessionID)
+					case <-time.After(2 * time.Second):
+					}
+				case 1:
+					runnerID = claimed[0]
+				default:
+					cancelClaim()
+					t.Fatalf("session %s acquired ambiguous runner candidates %v", result.SessionID, claimed)
+				}
+			}
+			cancelClaim()
+			if allowed.profile == "artifacts" && !slices.Contains(prewarmed, runnerID) {
+				t.Fatalf("session used runner %q outside the prewarmed artifacts inventory %v", runnerID, prewarmed)
+			}
+			pod := networkSandboxPodName(t, namespace, runnerID)
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			actual, err := apitest.KubectlCommand(ctx, namespace, "get", "pod", pod, "-o", "jsonpath={.spec.serviceAccountName}").Output()
+			cancel()
+			if err != nil || strings.TrimSpace(string(actual)) != allowed.account {
+				t.Fatalf("profile %q Pod ServiceAccount = %q, want %q: %v", allowed.profile, actual, allowed.account, err)
+			}
+			if allowed.profile != "" {
+				request(t, c, http.MethodPost, "/sessions/"+url.PathEscape(result.SessionID)+"/share",
+					map[string]string{"mode": "read_write"}, nil, http.StatusForbidden)
 			}
 		})
-		if allowed.scope == "team" {
-			waitForTeamSessionStatus(t, c, team, tag, result.SessionID, 3*time.Minute, "active", "running", "stable")
-		} else {
-			waitForSessionStatus(t, c, tag, result.SessionID, 3*time.Minute, "active", "running", "stable")
-		}
-		claimCtx, cancelClaim := context.WithTimeout(t.Context(), 30*time.Second)
-		for runnerID == "" {
-			var claimed []string
-			for _, id := range workloadServices(claimCtx, "!agentapi.proxy/stock") {
-				if !slices.Contains(previous, id) {
-					claimed = append(claimed, id)
-				}
-			}
-			switch len(claimed) {
-			case 0:
-				select {
-				case <-claimCtx.Done():
-					cancelClaim()
-					t.Fatalf("session %s did not acquire a runner in the dedicated pool", result.SessionID)
-				case <-time.After(2 * time.Second):
-				}
-			case 1:
-				runnerID = claimed[0]
-			default:
-				cancelClaim()
-				t.Fatalf("session %s acquired ambiguous runner candidates %v", result.SessionID, claimed)
-			}
-		}
-		cancelClaim()
-		if allowed.profile == "artifacts" && !slices.Contains(prewarmed, runnerID) {
-			t.Fatalf("session used runner %q outside the prewarmed artifacts inventory %v", runnerID, prewarmed)
-		}
-		pod := networkSandboxPodName(t, namespace, runnerID)
-		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-		actual, err := apitest.KubectlCommand(ctx, namespace, "get", "pod", pod, "-o", "jsonpath={.spec.serviceAccountName}").Output()
-		cancel()
-		if err != nil || strings.TrimSpace(string(actual)) != allowed.account {
-			t.Fatalf("profile %q Pod ServiceAccount = %q, want %q: %v", allowed.profile, actual, allowed.account, err)
-		}
-		if allowed.profile != "" {
-			request(t, c, http.MethodPost, "/sessions/"+url.PathEscape(result.SessionID)+"/share",
-				map[string]string{"mode": "read_write"}, nil, http.StatusForbidden)
-		}
 	}
 }
 
@@ -202,7 +207,7 @@ func createWorkloadIdentityResources(t *testing.T, c *apitest.Client, team strin
 	defer cancel()
 	err := c.DoMultipartFile(ctx, "/workspaces/imports/claude", map[string]string{
 		"scope": "team", "team_id": team,
-	}, "transcript", apitest.UniqueName()+".jsonl", strings.NewReader("{\"type\":\"summary\"}\n"), &workspace, http.StatusCreated)
+	}, "transcript", "transcript.jsonl", strings.NewReader(claudeWorkspaceTranscript), &workspace, http.StatusCreated)
 	if err != nil || workspace.ID == "" {
 		t.Fatalf("import team WIF workspace: id=%q err=%v", workspace.ID, err)
 	}

@@ -15,7 +15,7 @@ import (
 	"github.com/ccplant/ccplant/e2e/pkg/apitest"
 )
 
-const githubRoutingClaudeTranscript = `{"type":"user","uuid":"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb","parentUuid":null,"sessionId":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","cwd":"/home/agentapi/workdir/repo","timestamp":"2026-01-01T00:00:00.000Z","version":"2.1.1","isSidechain":false,"message":{"role":"user","content":"Hello"}}
+const claudeWorkspaceTranscript = `{"type":"user","uuid":"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb","parentUuid":null,"sessionId":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","cwd":"/home/agentapi/workdir/repo","timestamp":"2026-01-01T00:00:00.000Z","version":"2.1.1","isSidechain":false,"message":{"role":"user","content":"Hello"}}
 {"type":"assistant","uuid":"cccccccc-cccc-4ccc-8ccc-cccccccccccc","parentUuid":"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb","sessionId":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","cwd":"/home/agentapi/workdir/repo","timestamp":"2026-01-01T00:00:01.000Z","version":"2.1.1","isSidechain":false,"message":{"id":"msg_fixture","type":"message","role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"text","text":"Hello"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":1,"output_tokens":1}}}
 `
 
@@ -44,7 +44,7 @@ func TestPersonalSessionGitHubRepositoryRouting(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			err := c.DoMultipartFile(ctx, "/workspaces/imports/claude", fields, "transcript",
-				"transcript.jsonl", strings.NewReader(githubRoutingClaudeTranscript), &workspace, http.StatusCreated)
+				"transcript.jsonl", strings.NewReader(claudeWorkspaceTranscript), &workspace, http.StatusCreated)
 			cancel()
 			if err != nil || workspace.ID == "" {
 				t.Fatalf("import workspace: id=%q err=%v", workspace.ID, err)
