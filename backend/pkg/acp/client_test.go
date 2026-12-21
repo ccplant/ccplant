@@ -263,10 +263,8 @@ func TestHandleSessionUpdateRejectsForeignSessionOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.handleSessionUpdate(foreign)
-	select {
-	case update := <-c.Updates():
-		t.Fatalf("received foreign update: %+v", update)
-	default:
+	if updates := c.TakeUpdates(); len(updates) != 0 {
+		t.Fatalf("received foreign updates: %+v", updates)
 	}
 
 	owned, err := json.Marshal(SessionUpdateNotification{
@@ -277,13 +275,8 @@ func TestHandleSessionUpdateRejectsForeignSessionOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.handleSessionUpdate(owned)
-	select {
-	case update := <-c.Updates():
-		if update.ToolCallId != "call" {
-			t.Fatalf("tool call id=%q, want call", update.ToolCallId)
-		}
-	default:
-		t.Fatal("owned update was not delivered")
+	if updates := c.TakeUpdates(); len(updates) != 1 || updates[0].ToolCallId != "call" {
+		t.Fatalf("owned update was not delivered: %+v", updates)
 	}
 }
 
