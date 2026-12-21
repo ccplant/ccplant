@@ -80,6 +80,7 @@ func ensureLibSQLLookupIndexes(ctx context.Context, db *sql.DB) error {
 	// them also avoids maintaining two indexes for the same lookup on fallback
 	// rows left behind by older or third-party resources.
 	statements := []string{
+		libSQLAuditIndex,
 		`DROP INDEX IF EXISTS agentapi_kv_session_profile_lookup`,
 		`DROP INDEX IF EXISTS agentapi_kv_session_route_reuse_lookup`,
 		`DROP INDEX IF EXISTS agentapi_kv_user_session_route_reuse_lookup`,

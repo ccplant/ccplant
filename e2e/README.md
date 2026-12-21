@@ -3,6 +3,8 @@
 実backendを検証するGo APIシナリオと、実frontendを検証するPlaywrightシナリオを、共通のAPI・worker・操作画面で実行します。
 `api.integration.heartbeat-observability` は preview の API に直接接続し、Manager heartbeat、待機 runner の割り当てポーリング、実行中 runtime のポーリングが認証を拒否した際に相関 UUID を返すことを確認します。不正な形式の相関 ID は返しません。テストは認証情報を送信せず、リソースは作成しません。
 
+`frontend.settings.admin-audit-events` は管理画面の監査ログ一覧でカーソル付きの次ページ、前ページへの復帰、Bash 引数の遅延取得を検証します。API の応答はブラウザー内で固定し、実環境の監査ログにはアクセスしません。
+
 `api.session.audit-events` は管理者認証で API の監査イベント ID から KV 上のメソッド・ルート・ステータス・IP を確認し、実 Session Pod の Bash を executor 経由で起動してセッション ID・引数・作業ディレクトリの保存を確認します。`E2E_PARAM_LIVE_SESSION=true`、executor を有効にした `E2E_PARAM_POOL`、`E2E_PARAM_MANAGER_NAMESPACE` が必要です。`E2E_KUBECTL` には Pod の読み取りと pods/exec ができるコマンドを指定できます。実行ユーザーに管理権限がない場合、preview 専用管理者の Bearer トークンを `E2E_AUDIT_ADMIN_BEARER` として実行プロセスに渡します。作成したセッションは削除し、監査イベントは KV に残ります。
 
 `frontend.auth.github-app-user-organizations` は GitHub App user Connection の作成・編集画面で、入力欄に残った org が保存リクエストに含まれ、既存割り当てとの競合時に API のメッセージが表示されることを確認します。テストログインの完了がログイン画面に表示され、ログイン Cookie が作成されないことも検証します。API の応答はブラウザー内で差し替えます。

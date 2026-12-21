@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -50,6 +51,43 @@ func (s *Server) setupAudit() {
 	s.echo.Pre(auditAPIRequests(store, auditIPExtractor(os.Getenv("AGENTAPI_AUDIT_TRUSTED_PROXY_CIDRS"))))
 	s.echo.POST("/internal/session-runtime/:sessionId/executor-audit-events", s.receiveExecutorAudit(store))
 	admin := auth.RequirePermission(entities.PermissionAdmin, s.container.AuthService)
+	s.echo.GET("/admin/audit-events", func(c echo.Context) error {
+		limit := 25
+		if raw := c.QueryParam("limit"); raw != "" {
+			parsed, err := strconv.Atoi(raw)
+			if err != nil || parsed < 1 || parsed > 50 {
+				return echo.NewHTTPError(http.StatusBadRequest, "limit must be between 1 and 50")
+			}
+			limit = parsed
+		}
+		cursor := c.QueryParam("cursor")
+		if len(cursor) > 2048 {
+			return echo.ErrBadRequest
+		}
+		events, next, err := store.ListPage(c.Request().Context(), cursor, limit)
+		if errors.Is(err, kvstore.ErrInvalidAuditCursor) {
+			return echo.NewHTTPError(http.StatusBadRequest, "invalid or expired cursor")
+		}
+		if err != nil {
+			return echo.ErrInternalServerError.WithInternal(err)
+		}
+		c.Response().Header().Set("Cache-Control", "no-store")
+		return c.JSON(http.StatusOK, struct {
+			Events     []auditlog.Event `json:"events"`
+			NextCursor string           `json:"next_cursor,omitempty"`
+		}{Events: events, NextCursor: next})
+	}, admin)
+	s.echo.GET("/admin/audit-events/executor/:sessionId/:id", func(c echo.Context) error {
+		event, err := store.GetExecutor(c.Request().Context(), c.Param("sessionId"), c.Param("id"))
+		if errors.Is(err, kvstore.ErrNotFound) {
+			return echo.ErrNotFound
+		}
+		if err != nil {
+			return echo.ErrInternalServerError.WithInternal(err)
+		}
+		c.Response().Header().Set("Cache-Control", "no-store")
+		return c.JSON(http.StatusOK, event)
+	}, admin)
 	s.echo.GET("/admin/audit-events/:id", func(c echo.Context) error {
 		event, err := store.Get(c.Request().Context(), c.Param("id"))
 		if errors.Is(err, kvstore.ErrNotFound) {

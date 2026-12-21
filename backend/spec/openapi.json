@@ -15,6 +15,113 @@
     }
   ],
   "paths": {
+    "/admin/audit-events": {
+      "get": {
+        "tags": [
+          "Audit"
+        ],
+        "summary": "Read a bounded page of audit events (administrator only)",
+        "description": "Send next_cursor as cursor to fetch the following page. SQL-backed stores return newest persisted records first. Kubernetes uses its native page order. Load a Bash event by session ID and event ID to see the invocation arguments.",
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 2048
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50,
+              "default": 25
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Audit event page",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "events"
+                  ],
+                  "properties": {
+                    "events": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/AuditEventSummary"
+                      }
+                    },
+                    "next_cursor": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid limit or invalid or expired cursor"
+          },
+          "403": {
+            "description": "Administrator permission required"
+          }
+        }
+      }
+    },
+    "/admin/audit-events/executor/{sessionId}/{id}": {
+      "get": {
+        "tags": [
+          "Audit"
+        ],
+        "summary": "Read a persisted Bash invocation (administrator only)",
+        "parameters": [
+          {
+            "name": "sessionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Audit event",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditEvent"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrator permission required"
+          },
+          "404": {
+            "description": "Event not found"
+          }
+        }
+      }
+    },
     "/admin/audit-events/{id}": {
       "get": {
         "tags": [
@@ -8393,6 +8500,82 @@
   },
   "components": {
     "schemas": {
+      "AuditEventSummary": {
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "recorded_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "api",
+              "executor"
+            ]
+          },
+          "recorded_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "actor_id": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "executor": {
+            "type": "object",
+            "required": [
+              "id",
+              "started_at",
+              "directory"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "started_at": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "directory": {
+                "type": "string"
+              }
+            }
+          },
+          "api": {
+            "type": "object",
+            "required": [
+              "method",
+              "route",
+              "ip",
+              "status"
+            ],
+            "properties": {
+              "method": {
+                "type": "string"
+              },
+              "route": {
+                "type": "string"
+              },
+              "ip": {
+                "type": "string"
+              },
+              "status": {
+                "type": "integer"
+              }
+            }
+          }
+        }
+      },
       "AuditEvent": {
         "type": "object",
         "required": [

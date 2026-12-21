@@ -10,5 +10,5 @@ type AuditEvent struct {
 	ID        string    `json:"id"`
 	StartedAt time.Time `json:"started_at"`
 	Directory string    `json:"directory"`
-	Args      []string  `json:"args"`
+	Args      []string  `json:"args,omitempty"`
 }

@@ -353,6 +353,10 @@ func (s *encryptedStore) List(ctx context.Context, query Query) ([]Record, error
 	if err != nil {
 		return nil, err
 	}
+	return s.openList(ctx, records)
+}
+
+func (s *encryptedStore) openList(ctx context.Context, records []Record) ([]Record, error) {
 	allowed := make([]bool, len(records))
 	group, groupCtx := errgroup.WithContext(ctx)
 	group.SetLimit(8)
