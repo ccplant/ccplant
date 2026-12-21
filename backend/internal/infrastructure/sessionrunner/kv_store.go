@@ -719,6 +719,10 @@ func (s *Store) DeletePendingAllocation(ctx context.Context, sessionID string, g
 }
 
 func (s *Store) ClaimNext(ctx context.Context, pool, runnerID string, lease time.Duration) (*core.Allocation, bool, error) {
+	return s.ClaimNextAuthorized(ctx, pool, runnerID, lease, nil)
+}
+
+func (s *Store) ClaimNextAuthorized(ctx context.Context, pool, runnerID string, lease time.Duration, authorize func(context.Context, core.WorkloadIdentityGrant) (bool, error)) (*core.Allocation, bool, error) {
 	runner, err := s.GetRunner(ctx, runnerID)
 	if err != nil {
 		return nil, false, err
@@ -761,16 +765,28 @@ func (s *Store) ClaimNext(ctx context.Context, pool, runnerID string, lease time
 	sort.Slice(candidates, func(i, j int) bool {
 		return candidates[i].allocation.CreatedAt.Before(candidates[j].allocation.CreatedAt)
 	})
-	now := s.now()
 	for i := range candidates {
 		item := &candidates[i]
 		allocation := item.allocation
 		if !runnerMatchesAllocation(runner, &allocation) {
 			continue
 		}
+		now := s.now()
 		claimable := allocation.Status == core.AllocationPending || (allocation.Status == core.AllocationLeased && now.After(allocation.LeaseExpiresAt))
 		if !claimable {
 			continue
+		}
+		if grant := allocation.WorkloadIdentity; grant != nil {
+			if authorize == nil {
+				continue
+			}
+			allowed, err := authorize(ctx, *grant)
+			if err != nil {
+				return nil, false, err
+			}
+			if !allowed {
+				continue
+			}
 		}
 		if err := s.changeRunnerStatus(ctx, runnerID, core.RunnerIdle, core.RunnerClaiming); err != nil {
 			if errors.Is(err, core.ErrConflict) {
@@ -802,6 +818,7 @@ func (s *Store) ClaimNext(ctx context.Context, pool, runnerID string, lease time
 		allocation.ManagerID = runner.ManagerID
 		allocation.RunnerID = runnerID
 		allocation.LeaseID = leaseID
+		now = s.now()
 		allocation.LeaseExpiresAt = now.Add(lease)
 		allocation.Attempts++
 		allocation.UpdatedAt = now
@@ -835,6 +852,9 @@ func runnerMatchesAllocation(runner *core.Runner, allocation *core.Allocation) b
 		return false
 	}
 	if len(allocation.AuthorizedManagerIDs) > 0 && !managerIDAllowed(runner.ManagerID, allocation.AuthorizedManagerIDs) {
+		return false
+	}
+	if !allocation.WorkloadIdentity.Matches(runner.ManagerID, runner.WorkloadIdentity) {
 		return false
 	}
 	// DinD changes the Pod shape and cannot be enabled after a stock runner has
@@ -914,6 +934,9 @@ func (s *Store) transitionLease(ctx context.Context, sessionID, runnerID, leaseI
 		target := core.RunnerRunning
 		if status == core.AllocationPending {
 			target = core.RunnerIdle
+			if allocation.WorkloadIdentity != nil {
+				target = core.RunnerDraining
+			}
 		}
 		if err := s.changeRunnerStatusOrAlready(ctx, runnerID, core.RunnerClaiming, target); err != nil {
 			return nil, err

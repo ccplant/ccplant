@@ -12,9 +12,11 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -1544,6 +1546,9 @@ func (s *Server) createSession(ctx context.Context, sessionID string, startReq e
 		return nil, err
 	}
 	startReq.ResolvedStorages = resolvedStorages
+	if _, requested := startReq.Tags[sessionrunnercore.WorkloadIdentityTag]; requested && route.Kind() != sessionrunnercore.RouteKindPool {
+		return nil, sessionrunnercore.ErrUnauthorized
+	}
 	switch route.Kind() {
 	case sessionrunnercore.RouteKindPool:
 		return s.createPoolSession(ctx, route, sessionID, startReq, userID, teams)
@@ -1676,6 +1681,23 @@ func (s *Server) createPoolSession(ctx context.Context, route sessionrunnercore.
 	pool := route.PoolName()
 	runReq := s.runRequestForStart(sessionID, startReq, userID, teams)
 	runReq.Pool = pool
+	var workloadIdentity *sessionrunnercore.WorkloadIdentityGrant
+	if profile, requested := startReq.Tags[sessionrunnercore.WorkloadIdentityTag]; requested {
+		manager := route.SelectedManager()
+		if profile == "" || manager == nil || s.esmControlTunnel == nil {
+			return nil, sessionrunnercore.ErrUnauthorized
+		}
+		subject := sessionrunnercore.WorkloadIdentitySubject{
+			Profile: profile, Scope: sessionrunnercore.SubjectType(runReq.Scope), UserID: runReq.UserID, TeamID: runReq.TeamID,
+		}
+		checkCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		revision, err := infraesmcontrol.AuthorizeWorkloadIdentity(checkCtx, s.esmControlTunnel, manager.ID, subject)
+		if err != nil {
+			return nil, err
+		}
+		workloadIdentity = &sessionrunnercore.WorkloadIdentityGrant{Subject: subject, ManagerID: manager.ID, Revision: revision}
+	}
 	initialMessage, agentType, sessionTTL, docker := runReq.InitialMessage, runReq.AgentType, runReq.SessionTTL, runReq.Docker
 	var settings *sessionsettings.SessionSettings
 	preflight, preflightCtx := errgroup.WithContext(ctx)
@@ -1702,6 +1724,17 @@ func (s *Server) createPoolSession(ctx context.Context, route sessionrunnercore.
 			Env:     startReq.Environment, InitialMessage: initialMessage, UnsyncedFilePaths: runReq.UnsyncedFilePaths,
 		}
 	}
+	if workloadIdentity != nil {
+		// Preserve the WIF environment established by the Manager's Pod template.
+		reserved := []string{"AWS_ROLE_ARN", "AWS_WEB_IDENTITY_TOKEN_FILE", "GOOGLE_APPLICATION_CREDENTIALS"}
+		settings.Env = maps.Clone(settings.Env)
+		for _, name := range reserved {
+			delete(settings.Env, name)
+		}
+		settings.UnsetEnv = slices.DeleteFunc(slices.Clone(settings.UnsetEnv), func(name string) bool {
+			return slices.Contains(reserved, name)
+		})
+	}
 	settings.WebhookPayload = string(startReq.WebhookPayload)
 	s.applyPoolAutoSuspendPolicy(ctx, settings, startReq.Scope, userID, startReq.TeamID)
 	settingsRaw, err := json.Marshal(settings)
@@ -1718,7 +1751,7 @@ func (s *Server) createPoolSession(ctx context.Context, route sessionrunnercore.
 	}
 	allocation := &sessionrunnercore.Allocation{
 		SessionID: sessionID, Pool: pool, BindingID: route.BindingID(), Generation: 1,
-		AuthorizedManagerIDs: authorizedManagerIDs,
+		AuthorizedManagerIDs: authorizedManagerIDs, WorkloadIdentity: workloadIdentity,
 		Requirements: map[string]string{
 			"agent_type": agentType,
 			"dind":       fmt.Sprintf("%t", docker != nil && docker.Enabled),
@@ -1740,7 +1773,8 @@ func (s *Server) createPoolSession(ctx context.Context, route sessionrunnercore.
 		SessionID: sessionID, Transport: portrepos.SessionRouteTransportDirectRuntime,
 		RuntimeTokenHash: tokenHash, Generation: 1, UserID: userID, Scope: string(startReq.Scope),
 		TeamID: startReq.TeamID, Pool: pool, Tags: routeTags, StartedAt: startedAt, InitialMessage: initialMessage,
-		Status: "creating", StatusUpdatedAt: startedAt,
+		WorkloadIdentityProfile: startReq.Tags[sessionrunnercore.WorkloadIdentityTag],
+		Status:                  "creating", StatusUpdatedAt: startedAt,
 		ContextTemplateID: runReq.ContextTemplateID,
 		SettingsName:      sessionSettingsName(runReq), AuthorizedSecretIDs: append([]string(nil), runReq.ProfileSecretIDs...), AuthorizedSecretReferences: append([]entities.ProfileSecretReference(nil), runReq.ProfileSecretReferences...),
 		Sandbox: sessionRouteSandbox(settings.Sandbox),

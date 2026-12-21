@@ -116,6 +116,7 @@ s3:
     key: secret-access-key
 
 session:
+  workloadIdentityProfiles: {}
   awsWebIdentity:
     roleArn: ""
     audience: sts.amazonaws.com

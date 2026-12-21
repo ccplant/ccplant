@@ -2724,7 +2724,7 @@ func cloneEnvironment(source map[string]string) map[string]string {
 // execute session-controlled code. The API key is a provisioner bootstrap
 // credential and must remain available only to the in-process CLI broker.
 func sessionProcessEnvironment(base []string, unset []string, overlay map[string]string) []string {
-	sensitive := []string{"AGENTAPI_KEY", "PROVISIONER_TOKEN", "SESSION_CONTROL_TOKEN", "NETWORK_FILTER_CONTROL_TOKEN", "NETWORK_FILTER_CONTROL_SOCKET"}
+	sensitive := []string{"AGENTAPI_KEY", "PROVISIONER_TOKEN", "AGENTAPI_SESSION_RUNNER_TOKEN", "SESSION_CONTROL_TOKEN", "NETWORK_FILTER_CONTROL_TOKEN", "NETWORK_FILTER_CONTROL_SOCKET"}
 	blocked := append([]string(nil), unset...)
 	blocked = append(blocked, sensitive...)
 

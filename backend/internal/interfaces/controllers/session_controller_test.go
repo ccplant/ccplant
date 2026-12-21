@@ -361,6 +361,34 @@ func TestStartSessionRejectsInvalidDryRun(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, httpErr.Code)
 }
 
+type unauthorizedWorkloadIdentityCreator struct{}
+
+func (unauthorizedWorkloadIdentityCreator) CreateSession(context.Context, string, entities.StartRequest, string, string, []string) (entities.Session, error) {
+	return nil, sessionrunnercore.ErrUnauthorized
+}
+
+func (unauthorizedWorkloadIdentityCreator) DeleteSessionByID(string) error { return nil }
+
+func TestStartSessionRejectsUnauthorizedWorkloadIdentity(t *testing.T) {
+	e := echo.New()
+	req := httptest.NewRequest(http.MethodPost, "/start", strings.NewReader(`{"scope":"user","tags":{"wif":"analytics"}}`))
+	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+	rec := httptest.NewRecorder()
+	ctx := e.NewContext(req, rec)
+	user := entities.NewUser(entities.UserID("alice"), entities.UserTypeAPIKey, "alice")
+	ctx.Set("authz_context", &auth.AuthorizationContext{
+		User: user,
+		PersonalScope: auth.PersonalScopeAuth{
+			UserID: "alice", CanCreate: true, CanRead: true,
+		},
+	})
+
+	controller := NewSessionController(nil, unauthorizedWorkloadIdentityCreator{})
+	var httpErr *echo.HTTPError
+	require.ErrorAs(t, controller.StartSession(ctx), &httpErr)
+	require.Equal(t, http.StatusForbidden, httpErr.Code)
+}
+
 func TestStartSessionReturnsQuotaExceeded(t *testing.T) {
 	e := echo.New()
 	req := httptest.NewRequest(http.MethodPost, "/start", strings.NewReader(`{"scope":"user"}`))

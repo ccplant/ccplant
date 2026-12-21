@@ -207,6 +207,9 @@ CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成�
 `api.session.s3-global-keyless-config` は preview の Session Manager Deployment と ServiceAccount を直接検査し、`s3` の共有 bucketを継承してWorkspaceだけが有効、session persistenceは無効、機能専用 bucketと静的AWS credentialがなく、ServiceAccount tokenと`eks.amazonaws.com/role-arn`が設定されていることを確認します。`E2E_SESSION_MANAGER_NAMESPACE`、`E2E_PARAM_S3_BUCKET`、`E2E_PARAM_S3_ROLE_ARN` が必要です。
 `api.session.workload-identity-chart` はローカルで Helm を実行し、Manager と Session Pod の AWS ロール、Google Cloud 認証設定、トークンの audience が独立してレンダリングされることを検証します。Session Pod 専用 ServiceAccount の必須条件と既存 Pod テンプレートとの併用も検証します。`E2E_HELM` で Helm 実行ファイルを指定できます。クラスタやクラウド認証情報は不要です。
 
+`api.session.workload-identity-profiles-chart` はローカル Helm で複数のプロファイルと専用 ServiceAccount を検証します。`api.session.workload-identity-profiles` は同じ preview Manager の `artifacts`（実行者の個人 ID、ServiceAccount `wif-artifacts`、`stock: 2`）と `analytics`（テストのチーム ID、ServiceAccount `wif-analytics`）を使用します。両スコープで使える専用 pool を用意し、Manager の AGENTAPI_SESSION_MANAGER_RUNNER_POOL にその pool を設定してください。検証中はこの pool を他のセッションで使用しないでください。セッション・待機 Pod を同時に起動できる容量、Pod を参照できる `E2E_KUBECTL` を用意してください。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_PARAM_MANAGER_NAMESPACE`、`E2E_PARAM_TEAM_ID` を指定します。テストは起動したセッションを削除します。
+
+
 `api.session.s3-projected-web-identity` は `awsWebIdentity.roleArn` を設定した preview Manager の実 Pod で、SDK の環境変数と投影トークンの audience・ServiceAccount subject を照合します。`E2E_SESSION_MANAGER_NAMESPACE`、`E2E_PARAM_S3_ROLE_ARN`、必要に応じて `E2E_PARAM_TOKEN_AUDIENCE`（既定 `sts.amazonaws.com`）を指定します。IAM がその ServiceAccount を信頼している場合は `E2E_PARAM_VERIFY_STS=true` で実際の AWS STS 交換も検証します。kubectl には Pod の読み取りと pods/exec が必要です。JWT 全体と STS の応答はログに出力しません。Kubernetes リソースは作成しません。
 
 
