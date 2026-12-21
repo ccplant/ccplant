@@ -45,8 +45,39 @@ metadata:
 spec:
   restartPolicy: Never
   automountServiceAccountToken: false
+  volumes:
+    - name: audit-socket
+      emptyDir: {}
+  initContainers:
+    - name: audit-fixture
+      image: python:3.13-alpine
+      restartPolicy: Always
+      volumeMounts:
+        - {name: audit-socket, mountPath: /audit}
+      command: ["python3", "-c"]
+      args:
+        - |
+          import http.server, json, os, socketserver
+
+          class Handler(http.server.BaseHTTPRequestHandler):
+              def log_message(self, *args):
+                  pass
+
+              def do_POST(self):
+                  event = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                  self.send_response(204 if self.path == "/internal/executor-audit-events" and event.get("id") else 400)
+                  self.end_headers()
+
+          path = "/audit/audit.sock"
+          if os.path.exists(path):
+              os.unlink(path)
+          with socketserver.UnixStreamServer(path, Handler) as server:
+              os.chmod(path, 0o666)
+              server.serve_forever()
   containers:
     - name: verify
+      volumeMounts:
+        - {name: audit-socket, mountPath: /audit}
       image: %[2]q
       command: ["/bin/sh", "-ec"]
       args:
@@ -54,7 +85,32 @@ spec:
           socket=/tmp/executor.sock
           workspace=/tmp/workspace
           mkdir -p "$workspace"
-          /usr/local/bin/ccplant executor-server --socket "$socket" --workspace-root "$workspace" --shell /bin/sh >/tmp/executor.log 2>&1 &
+          cd "$workspace"
+          CCPLANT_EXECUTOR_AUDIT_SOCKET= /usr/local/bin/ccplant executor-server --socket "$socket" --workspace-root "$workspace" --shell /bin/sh >/tmp/executor.log 2>&1 &
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
+          attempts=0
+          while [ ! -S "$socket" ]; do
+            attempts=$((attempts + 1))
+            [ "$attempts" -lt 100 ] || { cat /tmp/executor.log >&2; exit 1; }
+            sleep 0.1
+          done
+          if CCPLANT_EXECUTOR_SOCKET="$socket" /usr/local/bin/ccplant executor-client -c 'touch must-not-run' >/tmp/rejection.log 2>&1; then
+            echo 'executor accepted a command without audit' >&2
+            exit 1
+          fi
+          grep -F 'executor audit socket is not configured' /tmp/rejection.log
+          test ! -e must-not-run
+          kill "$server_pid"
+          wait "$server_pid" || true
+          socket=/tmp/audited-executor.sock
+          attempts=0
+          while [ ! -S /audit/audit.sock ]; do
+            attempts=$((attempts + 1))
+            [ "$attempts" -lt 100 ] || exit 1
+            sleep 0.1
+          done
+          CCPLANT_EXECUTOR_AUDIT_SOCKET=/audit/audit.sock /usr/local/bin/ccplant executor-server --socket "$socket" --workspace-root "$workspace" --shell /bin/sh >/tmp/executor.log 2>&1 &
           server_pid=$!
           trap 'kill "$server_pid" 2>/dev/null || true' EXIT
           attempts=0

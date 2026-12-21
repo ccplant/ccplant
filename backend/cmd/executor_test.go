@@ -20,6 +20,7 @@ import (
 
 func TestExecutorServerStreamsOutputAndExit(t *testing.T) {
 	dir := t.TempDir()
+	configureExecutorAuditFixture(t, dir)
 	socket := filepath.Join(dir, "executor.sock")
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -82,6 +83,7 @@ func TestExecutorServerStreamsOutputAndExit(t *testing.T) {
 
 func TestExecutorServerCancellationKillsChildProcessGroup(t *testing.T) {
 	dir := t.TempDir()
+	configureExecutorAuditFixture(t, dir)
 	socket := filepath.Join(dir, "executor.sock")
 	pidFile := filepath.Join(dir, "pids")
 	ctx, cancel := context.WithCancel(context.Background())
@@ -120,6 +122,7 @@ func TestExecutorServerCancellationKillsChildProcessGroup(t *testing.T) {
 
 func TestExecutorServerTerminationSignalKillsChildProcessGroup(t *testing.T) {
 	dir := t.TempDir()
+	configureExecutorAuditFixture(t, dir)
 	socket := filepath.Join(dir, "executor.sock")
 	pidFile := filepath.Join(dir, "pids")
 	ctx, cancel := context.WithCancel(context.Background())
@@ -163,6 +166,7 @@ func TestExecutorServerTerminationSignalKillsChildProcessGroup(t *testing.T) {
 
 func TestExecutorSessionCancelKillsAllBashProcessGroups(t *testing.T) {
 	dir := t.TempDir()
+	configureExecutorAuditFixture(t, dir)
 	socket := filepath.Join(dir, "executor.sock")
 	pidFile := filepath.Join(dir, "pids")
 	ctx, cancel := context.WithCancel(context.Background())
@@ -484,5 +488,65 @@ func TestExecutorCancelFencesPendingAudit(t *testing.T) {
 	}
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatalf("cancelled shell ran after the audit call: %v", err)
+	}
+}
+
+func configureExecutorAuditFixture(t *testing.T, dir string) {
+	t.Helper()
+	socket := filepath.Join(dir, "audit.sock")
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var event executorproxy.AuditEvent
+		if r.URL.Path != executorproxy.AuditPath || r.Method != http.MethodPost ||
+			json.NewDecoder(r.Body).Decode(&event) != nil || event.ID == "" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})}
+	t.Cleanup(func() { _ = server.Close() })
+	go func() { _ = server.Serve(listener) }()
+	t.Setenv("CCPLANT_EXECUTOR_AUDIT_SOCKET", socket)
+}
+
+func TestExecutorRejectsMissingAuditSocket(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CCPLANT_EXECUTOR_AUDIT_SOCKET", "")
+	socket := filepath.Join(dir, "executor.sock")
+	go func() { _ = runExecutorServer(t.Context(), socket, "/bin/bash", dir) }()
+	waitForExecutorSocket(t, socket)
+	conn, err := net.Dial("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	marker := filepath.Join(dir, "executed")
+	if err := executorproxy.WriteJSON(conn, executorproxy.Request{
+		Args: []string{"bash", "-c", `touch "$1"`, "audit-test", marker},
+		Cwd:  dir,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	kind, data, err := executorproxy.ReadFrame(conn)
+	var result executorproxy.Exit
+	if err != nil || kind != executorproxy.FrameExit || json.Unmarshal(data, &result) != nil ||
+		result.Code != 126 || !strings.Contains(result.Error, "audit socket is not configured") {
+		t.Fatalf("expected audit rejection, got %+v, %v", result, err)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("shell ran without a configured audit socket: %v", err)
+	}
+}
+
+func TestExecutorClientRejectsUnavailableExecutor(t *testing.T) {
+	t.Setenv("CCPLANT_EXECUTOR_SOCKET", filepath.Join(t.TempDir(), "missing.sock"))
+	t.Setenv("CCPLANT_EXECUTOR_REQUIRED", "")
+	t.Setenv("CCPLANT_EXECUTOR_REAL_SHELL", filepath.Join(t.TempDir(), "unexpected-shell"))
+	if err := runExecutorClient([]string{"-c", "exit 0"}); err == nil ||
+		!strings.Contains(err.Error(), "executor socket unavailable") {
+		t.Fatalf("expected unavailable executor error, got %v", err)
 	}
 }

@@ -85,6 +85,7 @@ func runExecutorServer(ctx context.Context, socket, shell, workspaceRoot string)
 			return errors.New("invalid executor audit socket")
 		}
 		defer httpClient.CloseIdleConnections()
+		httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 		registry.audit = func(ctx context.Context, request executorproxy.Request) error {
 			return sendExecutorAudit(ctx, httpClient, endpoint, request)
 		}
@@ -153,6 +154,10 @@ func handleExecutorConnection(parent context.Context, conn net.Conn, shell, work
 		writeExecutorExit(conn, executorproxy.Exit{Code: 126, Error: "working directory is outside executor workspace"})
 		return
 	}
+	if registry.audit == nil {
+		writeExecutorExit(conn, executorproxy.Exit{Code: 126, Error: "executor audit socket is not configured"})
+		return
+	}
 	if err := hydrateExecutorManagedFiles(request.Files); err != nil {
 		writeExecutorExit(conn, executorproxy.Exit{Code: 126, Error: err.Error()})
 		return
@@ -209,11 +214,9 @@ func handleExecutorConnection(parent context.Context, conn net.Conn, shell, work
 	}
 	stdout, _ := process.StdoutPipe()
 	stderr, _ := process.StderrPipe()
-	if registry.audit != nil {
-		if err := registry.audit(ctx, request); err != nil {
-			writeExecutorExit(conn, executorproxy.Exit{Code: 126, Error: err.Error()})
-			return
-		}
+	if err := registry.audit(ctx, request); err != nil {
+		writeExecutorExit(conn, executorproxy.Exit{Code: 126, Error: err.Error()})
+		return
 	}
 	if err := process.Start(); err != nil {
 		writeExecutorExit(conn, executorproxy.Exit{Code: 126, Error: err.Error()})
@@ -342,10 +345,6 @@ func runExecutorClient(args []string) error {
 		time.Sleep(200 * time.Millisecond)
 	}
 	if err != nil {
-		if os.Getenv("CCPLANT_EXECUTOR_REQUIRED") != "1" {
-			realShell := getenvDefault("CCPLANT_EXECUTOR_REAL_SHELL", "/bin/bash")
-			return syscall.Exec(realShell, append([]string{"bash"}, args...), os.Environ())
-		}
 		return fmt.Errorf("executor socket unavailable: %w", err)
 	}
 	defer func() { _ = conn.Close() }()

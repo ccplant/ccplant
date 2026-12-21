@@ -3,7 +3,6 @@ package auditlog
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"time"
 
 	"github.com/google/uuid"
@@ -69,9 +68,6 @@ func (s *Store) Append(ctx context.Context, event Event) error {
 	_, err = s.kv.Create(ctx, kvstore.Record{
 		Kind: kvstore.KindSecret, Namespace: s.namespace, Key: key, Labels: eventLabels, Value: data,
 	})
-	if errors.Is(err, kvstore.ErrConflict) {
-		return nil
-	}
 	return err
 }
 

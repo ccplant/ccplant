@@ -445,7 +445,7 @@ In Kubernetes sessions with the executor enabled, the executor sends the
 arguments and working directory to the parent API via the provisioner's Unix
 socket before starting Bash. The parent validates the session credential and
 records the invocation under that session. The executor returns exit code 126
-if the parent does not acknowledge the event. API requests still complete if
+if the audit socket is unset or the parent does not acknowledge the event. API requests still complete if
 their audit write fails, and the API logs the storage error with the event ID.
 Bash invocations are recorded at submission, including those that later fail
 to start. Command arguments can contain sensitive data. The API does not
