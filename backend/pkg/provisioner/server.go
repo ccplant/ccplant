@@ -509,7 +509,9 @@ func (s *Server) handleExecutorAudit(w http.ResponseWriter, r *http.Request) {
 	}
 	upstream.Header.Set("Authorization", "Bearer "+token)
 	upstream.Header.Set("Content-Type", "application/json")
-	resp, err := s.client().Do(upstream)
+	httpClient := *s.client()
+	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := httpClient.Do(upstream)
 	if err != nil {
 		w.WriteHeader(http.StatusBadGateway)
 		return

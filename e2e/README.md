@@ -315,7 +315,7 @@ go test -tags=e2e -v ./scenarios/api -run '^TestSessionPersistenceSuspendResume$
 
 `api.session.server-binary-split` は preview の2つの digest 付き image を一時 Pod で検証します。`ccplant-api` には CGO 動的リンクされた `ccplant-server` だけが存在して `kv-store` を公開し、`ccplant` image には静的 `ccplant` だけが存在して worker / Session Manager を公開します。`E2E_SESSION_MANAGER_NAMESPACE`、`E2E_API_IMAGE`、`E2E_CCPLANT_IMAGE` が必要です。
 
-`api.session.executor-cancellation` は preview の digest 付き ccplant image を一時 Pod で起動し、executor 経由で TERM を無視する親子プロセスを実行します。executor client へ SIGTERM を送った後に client と process group 内の全 PID が停止することを確認します。`E2E_SESSION_MANAGER_NAMESPACE` と `E2E_CCPLANT_IMAGE` が必要です。
+`api.session.executor-cancellation` は preview の digest 付き ccplant image を一時 Pod で起動し、監査ソケット未設定のコマンドが拒否されることを確認します。テスト用の Unix HTTP 監査先から保存応答を返すと、executor 経由で TERM を無視する親子プロセスを実行します。executor client へ SIGTERM を送った後に client と process group 内の全 PID が停止することを確認します。`E2E_SESSION_MANAGER_NAMESPACE` と `E2E_CCPLANT_IMAGE` が必要です。
 
 `api.session.acp-filesystem-callbacks` は preview の digest 付き ccplant image と決定論的な ACP v1 fixture agent を一時 Pod で起動し、`fs/read_text_file` / `fs/write_text_file` の `sessionId`・`content`・行範囲 wire 形式、active session 所有権、絶対 path、workspace 外 path と symlink escape の拒否を検証します。`E2E_SESSION_MANAGER_NAMESPACE` と `E2E_CCPLANT_IMAGE` が必要で、fixture の Pod と ConfigMap は成功・失敗時とも削除します。
 

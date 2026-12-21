@@ -504,7 +504,7 @@ scenarios:
       manager_namespace: ""
   - id: api.session.executor-cancellation
     category: session
-    description: executorの終了シグナルがTERMを無視する子を含むprocess group全体を停止する
+    description: executorが監査先未設定の実行を拒否し、監査確認後の停止シグナルがprocess group全体を停止する
     kind: go-test
     package: ./scenarios/api
     test: TestExecutorCancellation
