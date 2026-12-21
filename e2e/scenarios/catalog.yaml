@@ -403,7 +403,7 @@ scenarios:
     timeout: 1m
   - id: api.session.workload-identity-profiles-chart
     category: session
-    description: WIF プロファイルの分離と共通 WIF 併用時の Helm レンダリング拒否を検証する
+    description: WIF プロファイル別の ServiceAccount 作成・既存参照と共通 WIF 併用時の Helm レンダリング拒否を検証する
     kind: go-test
     package: ./scenarios/api
     test: TestWorkloadIdentityProfilesChart
