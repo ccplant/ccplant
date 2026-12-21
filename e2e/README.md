@@ -50,6 +50,8 @@ Addon は `api.integration.addon-security-boundary` でcatalog認証とresource 
 
 ## ローカル起動
 
+`api.integration.frontend-proxy-stdout` は、Helm でレンダリングしたサイドカー設定をローカルの nginx で起動し、アクセスログと上流エラーが stdout に出ること、正常なリクエストのクエリ文字列がアクセスログに含まれないことを確認します。Linux 上の PATH に Helm と nginx が必要です。`E2E_PARAM_LOCAL_NGINX=true` を指定してください。一時 Unix ソケットとループバックの上流サーバーはテスト終了時に破棄します。
+
 ```bash
 docker compose -f compose.yaml -f e2e/compose.yaml up --build
 ```
