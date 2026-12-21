@@ -1098,3 +1098,43 @@ func TestResolveAccessTokenForOrganization(t *testing.T) {
 	require.False(t, matched)
 	require.Empty(t, connectionID)
 }
+
+func TestGitHubConnectionOrganizationCatchAll(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	controller := NewGitHubConnectionsController(fake.NewSimpleClientset(), "test", "", true)
+	user := entities.NewUser(entities.UserID("alice"), entities.UserTypeRegular, "alice")
+	for _, connection := range []githubConnection{
+		{ID: "catch-all", Enabled: true, TestMode: true, Organizations: []string{"*"}},
+		{ID: "exact", Enabled: true, TestMode: true, Organizations: []string{"acme"}},
+	} {
+		require.NoError(t, controller.saveConnection(ctx, connection, "", ""))
+	}
+
+	for _, tc := range []struct{ owner, connectionID string }{
+		{"Acme", "exact"},
+		{"unassigned", "catch-all"},
+	} {
+		t.Run(tc.owner, func(t *testing.T) {
+			token, connectionID, matched, err := controller.ResolveAccessTokenForOrganization(ctx, user, tc.owner)
+			require.NoError(t, err)
+			require.True(t, matched)
+			require.Equal(t, tc.connectionID, connectionID)
+			require.Equal(t, githubConnectionTestToken, token)
+
+			lease, connectionID, matched, err := controller.IssueBrokerLeaseForOrganization(ctx, "session", tc.owner, tc.owner+"/repo")
+			require.NoError(t, err)
+			require.True(t, matched)
+			require.Equal(t, tc.connectionID, connectionID)
+
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			req.Header.Set(echo.HeaderAuthorization, "Bearer "+lease)
+			response := httptest.NewRecorder()
+			broker := echo.New().NewContext(req, response)
+			broker.SetParamNames("sessionId")
+			broker.SetParamValues("session")
+			require.NoError(t, controller.BrokerCredentials(broker))
+			require.Equal(t, http.StatusOK, response.Code)
+		})
+	}
+}
