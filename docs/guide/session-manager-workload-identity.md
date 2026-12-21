@@ -166,13 +166,15 @@ ccplant session-manager install \
 
 ## 1 台の Manager でセッションごとに WIF を選ぶ
 
-Kubernetes Session Manager の Helm values に `session.workloadIdentityProfiles` を設定します。親 API と Session Manager を、この設定をサポートする同じバージョンで配備します。各プロファイルの ServiceAccount はチャートが作成します。クラウド側の信頼条件には該当 ServiceAccount の subject を設定してください。
+Kubernetes Session Manager の Helm values に `session.workloadIdentityProfiles` を設定します。親 API と Session Manager を、この設定をサポートする同じバージョンで配備します。各プロファイルの Kubernetes ServiceAccount は、`serviceAccount.create: true` または省略時にチャートが作成します。`false` を指定する場合は、同じ namespace にある外部管理の ServiceAccount を `serviceAccountName` に指定してください。クラウド側の信頼条件には該当 ServiceAccount の subject を設定してください。
 
 ```yaml
 session:
   workloadIdentityProfiles:
     artifacts:
       serviceAccountName: wif-artifacts
+      serviceAccount:
+        create: true
       allowedUsers: ["<ccplant-user-id>"]
       stock: 2
       awsWebIdentity:

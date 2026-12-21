@@ -141,6 +141,21 @@ func TestWorkloadIdentityProfilesChart(t *testing.T) {
 			t.Errorf("chart did not render %q", expected)
 		}
 	}
+	t.Run("explicit and externally managed service accounts", func(t *testing.T) {
+		output, err := render(
+			"session.workloadIdentityProfiles.artifacts.serviceAccount.create=true",
+			"session.workloadIdentityProfiles.analytics.serviceAccount.create=false",
+		)
+		if err != nil {
+			t.Fatalf("render workload identity profiles: %v\n%s", err, output)
+		}
+		if !strings.Contains(output, `name: "wif-artifacts"`) || strings.Contains(output, `name: "wif-analytics"`) {
+			t.Fatal("expected only the artifacts profile ServiceAccount to be created")
+		}
+		if !strings.Contains(output, `"serviceAccountName\":\"wif-analytics`) {
+			t.Fatal("externally managed ServiceAccount was not passed to the manager")
+		}
+	})
 	for _, invalid := range []string{
 		"session.awsWebIdentity.roleArn=arn:aws:iam::123456789012:role/shared",
 		"session.workloadIdentityProfiles.analytics.serviceAccountName=wif-artifacts",
