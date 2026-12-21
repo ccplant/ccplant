@@ -855,6 +855,9 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 	session, err := c.sessionCreator.CreateSession(ctx.Request().Context(), sessionID, startReq, userID, userRole, teams)
 	if err != nil {
 		c.revokeGitHubBrokerLeases(ctx.Request().Context(), sessionID)
+		if errors.Is(err, sessionrunnercore.ErrUnauthorized) {
+			return echo.NewHTTPError(http.StatusForbidden, "session workload identity is not allowed")
+		}
 		var quotaErr *sessionrunnercore.QuotaExceededError
 		if errors.As(err, &quotaErr) {
 			return ctx.JSON(http.StatusTooManyRequests, map[string]any{

@@ -52,15 +52,19 @@ func TestWorkloadIdentityProfiles(t *testing.T) {
 	}
 	stockCtx, cancelStock := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancelStock()
+	workloadServices := func(ctx context.Context, selector string) []string {
+		t.Helper()
+		ids, err := apitest.KubectlCommand(ctx, namespace, "get", "service", "-l",
+			"agentapi.proxy/session-pool="+pool+","+selector,
+			"-o", `jsonpath={range .items[*]}{.metadata.labels.agentapi\.proxy/session-id}{" "}{end}`).Output()
+		if err != nil {
+			t.Fatalf("inspect workload identity runners: %v", err)
+		}
+		return strings.Fields(string(ids))
+	}
 	var prewarmed []string
 	for len(prewarmed) == 0 {
-		ids, err := apitest.KubectlCommand(stockCtx, namespace, "get", "service", "-l",
-			"agentapi.proxy/stock=true,agentapi.proxy/wif-profile=artifacts,agentapi.proxy/session-pool="+pool,
-			"-o", "jsonpath={range .items[*]}{.metadata.labels.agentapi\\.proxy/session-id}{\" \"}{end}").Output()
-		if err != nil {
-			t.Fatalf("inspect prewarmed workload identity runners: %v", err)
-		}
-		prewarmed = strings.Fields(string(ids))
+		prewarmed = workloadServices(stockCtx, "agentapi.proxy/stock=true,agentapi.proxy/wif-profile=artifacts")
 		if len(prewarmed) == 0 {
 			select {
 			case <-stockCtx.Done():
@@ -74,6 +78,7 @@ func TestWorkloadIdentityProfiles(t *testing.T) {
 		{"team", team, "analytics", "wif-analytics"},
 		{"user", "", "", "agentapi-proxy-session"},
 	} {
+		previous := workloadServices(t.Context(), "!agentapi.proxy/stock")
 		tag := apitest.UniqueName()
 		var result struct {
 			SessionID string `json:"session_id"`
@@ -83,14 +88,51 @@ func TestWorkloadIdentityProfiles(t *testing.T) {
 		if result.SessionID == "" {
 			t.Fatal("start response did not contain session_id")
 		}
+		var runnerID string
 		t.Cleanup(func() {
-			deleteAndWaitForNoRunnerOwner(t, c, "/sessions/"+url.PathEscape(result.SessionID), result.SessionID, 2*time.Minute)
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			defer cancel()
+			path := "/sessions/" + url.PathEscape(result.SessionID)
+			if err := c.Do(ctx, http.MethodDelete, path, nil, nil, http.StatusOK, http.StatusAccepted, http.StatusNoContent, http.StatusNotFound); err != nil {
+				t.Errorf("delete workload identity session %s: %v", result.SessionID, err)
+				return
+			}
+			if runnerID != "" {
+				service := "service/agentapi-session-" + runnerID + "-svc"
+				if out, err := apitest.KubectlCommand(ctx, namespace, "wait", "--for=delete", service, "--timeout=90s").CombinedOutput(); err != nil {
+					t.Errorf("wait for session runner %s deletion: %v: %s", runnerID, err, out)
+				}
+			}
 		})
-		status := waitForSessionStatus(t, c, tag, result.SessionID, 3*time.Minute, "active", "running", "stable", "error", "failed")
-		if status == "error" || status == "failed" {
-			t.Fatalf("session for profile %q reached %s", allowed.profile, status)
+		if allowed.scope == "team" {
+			waitForTeamSessionStatus(t, c, team, tag, result.SessionID, 3*time.Minute, "active", "running", "stable")
+		} else {
+			waitForSessionStatus(t, c, tag, result.SessionID, 3*time.Minute, "active", "running", "stable")
 		}
-		runnerID := waitForDinDRunnerID(t, c, result.SessionID, pool, 30*time.Second)
+		claimCtx, cancelClaim := context.WithTimeout(t.Context(), 30*time.Second)
+		for runnerID == "" {
+			var claimed []string
+			for _, id := range workloadServices(claimCtx, "!agentapi.proxy/stock") {
+				if !slices.Contains(previous, id) {
+					claimed = append(claimed, id)
+				}
+			}
+			switch len(claimed) {
+			case 0:
+				select {
+				case <-claimCtx.Done():
+					cancelClaim()
+					t.Fatalf("session %s did not acquire a runner in the dedicated pool", result.SessionID)
+				case <-time.After(2 * time.Second):
+				}
+			case 1:
+				runnerID = claimed[0]
+			default:
+				cancelClaim()
+				t.Fatalf("session %s acquired ambiguous runner candidates %v", result.SessionID, claimed)
+			}
+		}
+		cancelClaim()
 		if allowed.profile == "artifacts" && !slices.Contains(prewarmed, runnerID) {
 			t.Fatalf("session used runner %q outside the prewarmed artifacts inventory %v", runnerID, prewarmed)
 		}
