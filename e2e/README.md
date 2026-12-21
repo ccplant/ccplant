@@ -5,6 +5,8 @@
 
 `frontend.settings.admin-audit-events` は管理画面の監査ログ一覧でカーソル付きの次ページ、前ページへの復帰、Bash 引数の遅延取得を検証します。API の応答はブラウザー内で固定し、実環境の監査ログにはアクセスしません。
 
+`api.session.internal-poll-audit` は一時 Session Manager の内部コマンド待機で、空応答に監査イベント ID が付かず、認証なしの応答は管理 API から監査イベントを取得できることを確認します。管理者認証には既定の認証または `E2E_AUDIT_ADMIN_BEARER` を使います。一時登録は終了時に削除し、セッションや Pod は起動しません。
+
 `api.session.audit-events` は管理者認証で API の監査イベント ID から KV 上のメソッド・ルート・ステータス・IP を確認し、実 Session Pod の Bash を executor 経由で起動してセッション ID・引数・作業ディレクトリの保存を確認します。`E2E_PARAM_LIVE_SESSION=true`、executor を有効にした `E2E_PARAM_POOL`、`E2E_PARAM_MANAGER_NAMESPACE` が必要です。`E2E_KUBECTL` には Pod の読み取りと pods/exec ができるコマンドを指定できます。実行ユーザーに管理権限がない場合、preview 専用管理者の Bearer トークンを `E2E_AUDIT_ADMIN_BEARER` として実行プロセスに渡します。作成したセッションは削除し、監査イベントは KV に残ります。
 
 `frontend.auth.github-app-user-organizations` は GitHub App user Connection の作成・編集画面で、入力欄に残った org が保存リクエストに含まれ、既存割り当てとの競合時に API のメッセージが表示されることを確認します。テストログインの完了がログイン画面に表示され、ログイン Cookie が作成されないことも検証します。API の応答はブラウザー内で差し替えます。
