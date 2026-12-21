@@ -336,6 +336,17 @@ scenarios:
       claude_version: ""
       codex_acp_version: ""
       claude_acp_version: ""
+  - id: api.session.claude-idle-compaction
+    category: session
+    description: 実 Claude ACP Session Pod で共通設定により idle-compaction が無効になる
+    kind: go-test
+    package: ./scenarios/api
+    test: TestClaudeIdleCompactionDisabled
+    timeout: 9m
+    capabilities: [external-session-manager, kubernetes-session-inspection]
+    parameters:
+      live_session: true
+      pool: ""
   - id: api.session.network-sandbox-enforcement
     category: session
     description: 実Podでホスト・HTTPパスのallowlist、直接通信遮断、適用fingerprint、実proxyカナリア、認証済みcontrol APIを検証する

@@ -351,8 +351,8 @@ func TestCompile_MCPServersInClaudeJSON(t *testing.T) {
 	assert.Equal(t, true, claudeJSON["bypassPermissionsModeAccepted"])
 }
 
-func TestCompile_AutoUpdatesChannelStable(t *testing.T) {
-	t.Run("default settings has autoUpdatesChannel stable", func(t *testing.T) {
+func TestCompile_ClaudeCommonSettings(t *testing.T) {
+	t.Run("default settings", func(t *testing.T) {
 		tmpDir, err := os.MkdirTemp("", "compile-autoupdates-*")
 		require.NoError(t, err)
 		defer func() { _ = os.RemoveAll(tmpDir) }()
@@ -393,9 +393,10 @@ func TestCompile_AutoUpdatesChannelStable(t *testing.T) {
 		require.NoError(t, err)
 
 		assert.Equal(t, "stable", settingsJSON["autoUpdatesChannel"])
+		assert.Equal(t, false, settingsJSON["idleCompaction"])
 	})
 
-	t.Run("custom settingsJSON also has autoUpdatesChannel stable", func(t *testing.T) {
+	t.Run("custom settings", func(t *testing.T) {
 		tmpDir, err := os.MkdirTemp("", "compile-autoupdates-custom-*")
 		require.NoError(t, err)
 		defer func() { _ = os.RemoveAll(tmpDir) }()
@@ -412,7 +413,8 @@ func TestCompile_AutoUpdatesChannelStable(t *testing.T) {
 					"settings": map[string]interface{}{
 						"mcp.enabled": true,
 					},
-					"customKey": "customValue",
+					"customKey":      "customValue",
+					"idleCompaction": true,
 				},
 			},
 		}
@@ -445,6 +447,7 @@ func TestCompile_AutoUpdatesChannelStable(t *testing.T) {
 
 		// autoUpdatesChannel should always be "stable"
 		assert.Equal(t, "stable", settingsJSON["autoUpdatesChannel"])
+		assert.Equal(t, false, settingsJSON["idleCompaction"])
 		// Custom key should be preserved
 		assert.Equal(t, "customValue", settingsJSON["customKey"])
 	})

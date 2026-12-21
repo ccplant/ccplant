@@ -172,6 +172,8 @@ CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成�
 
 `api.session.agent-cli-versions` は、preview 専用 pool で実 Session を起動し、Session Pod の `agentapi` container 内で Codex、Claude、`codex-acp`、`claude-agent-acp` の `--version` を実行して、image build 時に選択した4つのバージョンと一致することを確認します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_SESSION_MANAGER_NAMESPACE` と、期待値の `E2E_PARAM_CODEX_VERSION`、`E2E_PARAM_CLAUDE_VERSION`、`E2E_PARAM_CODEX_ACP_VERSION`、`E2E_PARAM_CLAUDE_ACP_VERSION` が必要です。作成した Session は成功・失敗時とも削除します。
 
+`api.session.claude-idle-compaction` は preview 専用 pool に実 Claude ACP Session を起動し、Pod に導入された adapter が共通設定を読み込み、idle-compaction を無効と判定することを確認します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_SESSION_MANAGER_NAMESPACE` が必要です。Pod を特定できるよう、同じ pool で別の Session を並行起動しないでください。モデルへのリクエストは送信せず、作成した Session は成功・失敗時とも削除します。
+
 `api.session.claude-workspace-import-resume`は、手元のClaude Codeが生成したJSONLを公開import APIへ送り、所有権付きWorkspaceから`claude-acp` sessionを開始して以前の会話markerを回答できることを検証します。`E2E_PARAM_LIVE_SESSION=true`、preview専用の`E2E_PARAM_POOL`、ローカルJSONLを指す`E2E_PARAM_CLAUDE_TRANSCRIPT_PATH`、その会話だけが知る非秘匿markerを`E2E_PARAM_CLAUDE_RESUME_MARKER`へ指定してください。必要ならClaude credentialを投影する一時profileを`E2E_PARAM_SESSION_PROFILE_ID`、既存connectionを`E2E_PARAM_CONNECTION_ID`で選べます。JSONL本文はログへ出力しません。作成したsessionとWorkspaceは成功・失敗にかかわらず削除します。
 
 `api.session.claude-workspace-import-infers-id`は、`sessionId`を含まないJSONLを`<claude-session-id>.jsonl`という名前で公開import APIへ送り、別の`session_id`指定なしでWorkspace名と復元用snapshotへIDが反映される経路を検証します。作成したWorkspaceは成功・失敗にかかわらず削除します。

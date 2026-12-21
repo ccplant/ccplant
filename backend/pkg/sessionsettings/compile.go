@@ -391,6 +391,8 @@ func generateSettingsJSON(outputDir string, settingsJSON map[string]interface{})
 	// Always set autoUpdatesChannel to "stable" to prevent automatic updates
 	// to non-stable channels in session containers.
 	settingsJSON["autoUpdatesChannel"] = "stable"
+	// Disable Claude's idle-triggered compaction for every ccplant session.
+	settingsJSON["idleCompaction"] = false
 
 	data, err := json.MarshalIndent(settingsJSON, "", "  ")
 	if err != nil {
