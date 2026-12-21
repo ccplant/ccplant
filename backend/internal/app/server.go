@@ -1201,6 +1201,7 @@ func (s *Server) loggingMiddleware() echo.MiddlewareFunc {
 
 // setupRoutes configures the router with all defined routes
 func (s *Server) setupRoutes() {
+	s.setupAudit()
 	// Register non-auth routes using Router
 	s.router = NewRouter(s.echo, s)
 	if err := s.router.RegisterRoutes(); err != nil {

@@ -160,8 +160,8 @@ session:
     requests: {}
     limits: {}
   executor:
-    # Opt in to isolating model-generated shell commands in a sidecar.
-    enabled: false
+    # Route Bash through the audited executor sidecar.
+    enabled: true
     resources:
       requests: {cpu: "10m", memory: "512Mi"}
       limits: {cpu: "2", memory: "4Gi"}

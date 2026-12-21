@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -371,5 +372,117 @@ func TestExecutorMissingManagedFileIsRemovedAtOriginalPath(t *testing.T) {
 	}
 	if _, err := os.Stat(target); !os.IsNotExist(err) {
 		t.Fatalf("stat removed managed file: %v, want not exist", err)
+	}
+}
+
+func TestExecutorWaitsForAuditBeforeStartingShell(t *testing.T) {
+	dir := t.TempDir()
+	auditSocket := filepath.Join(dir, "audit.sock")
+	listener, err := net.Listen("unix", auditSocket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(dir, "executed")
+	event := make(chan executorproxy.AuditEvent, 1)
+	audit := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != executorproxy.AuditPath || r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		var body executorproxy.AuditEvent
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		event <- body
+		w.WriteHeader(http.StatusServiceUnavailable)
+	})}
+	t.Cleanup(func() { _ = audit.Close() })
+	go func() { _ = audit.Serve(listener) }()
+	t.Setenv("CCPLANT_EXECUTOR_AUDIT_SOCKET", auditSocket)
+
+	socket := filepath.Join(dir, "executor.sock")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go func() { _ = runExecutorServer(ctx, socket, "/bin/bash", dir) }()
+	waitForExecutorSocket(t, socket)
+	conn, err := net.Dial("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	if err := conn.SetDeadline(time.Now().Add(8 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"bash", "-c", `touch "$1"`, "audit-test", marker}
+	if err := executorproxy.WriteJSON(conn, executorproxy.Request{Args: args, Cwd: dir}); err != nil {
+		t.Fatal(err)
+	}
+	kind, data, err := executorproxy.ReadFrame(conn)
+	if err != nil || kind != executorproxy.FrameExit {
+		t.Fatalf("read executor exit frame: kind=%d err=%v", kind, err)
+	}
+	var exit executorproxy.Exit
+	if err := json.Unmarshal(data, &exit); err != nil {
+		t.Fatal(err)
+	}
+	if exit.Code != 126 || !strings.Contains(exit.Error, "HTTP 503") {
+		t.Fatalf("unexpected executor result: %+v", exit)
+	}
+	select {
+	case recorded := <-event:
+		if recorded.Directory != dir || !reflect.DeepEqual(recorded.Args, args) || recorded.ID == "" {
+			t.Fatal("unexpected audit event")
+		}
+	default:
+		t.Fatal("executor did not send an audit event")
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("shell ran without an audit acknowledgement: %v", err)
+	}
+}
+
+func TestExecutorCancelFencesPendingAudit(t *testing.T) {
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "executed")
+	auditing := make(chan struct{})
+	registry := newExecutorProcessRegistry()
+	registry.audit = func(ctx context.Context, _ executorproxy.Request) error {
+		close(auditing)
+		<-ctx.Done()
+		return nil
+	}
+	server, peer := net.Pipe()
+	defer func() { _ = peer.Close() }()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	go handleExecutorConnection(ctx, server, "/bin/bash", dir, registry)
+	deadline, _ := ctx.Deadline()
+	if err := peer.SetDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
+	request := executorproxy.Request{
+		Args: []string{"bash", "-c", `touch "$1"`, "audit-test", marker},
+		Cwd:  dir,
+	}
+	if err := executorproxy.WriteJSON(peer, request); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-auditing:
+	case <-ctx.Done():
+		t.Fatal("executor did not reach the audit write")
+	}
+	registry.cancelAll()
+	kind, data, err := executorproxy.ReadFrame(peer)
+	if err != nil || kind != executorproxy.FrameExit {
+		t.Fatalf("read executor exit frame: kind=%d err=%v", kind, err)
+	}
+	var exit executorproxy.Exit
+	if err := json.Unmarshal(data, &exit); err != nil || exit.Code != 126 {
+		t.Fatalf("unexpected result after cancellation: %+v, %v", exit, err)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("cancelled shell ran after the audit call: %v", err)
 	}
 }

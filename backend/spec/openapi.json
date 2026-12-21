@@ -15,6 +15,140 @@
     }
   ],
   "paths": {
+    "/admin/audit-events/{id}": {
+      "get": {
+        "tags": [
+          "Audit"
+        ],
+        "summary": "Read a persisted API audit event (administrator only)",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Audit event",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditEvent"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrator permission required"
+          },
+          "404": {
+            "description": "Event not found"
+          }
+        }
+      }
+    },
+    "/admin/audit-events/executor/{sessionId}": {
+      "get": {
+        "tags": [
+          "Audit"
+        ],
+        "summary": "Read executor audit events for a session (administrator only)",
+        "parameters": [
+          {
+            "name": "sessionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Executor audit events",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AuditEvent"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrator permission required"
+          }
+        }
+      }
+    },
+    "/internal/session-runtime/{sessionId}/executor-audit-events": {
+      "post": {
+        "tags": [
+          "Audit"
+        ],
+        "summary": "Persist a shell invocation from the session executor",
+        "description": "Authenticated with the session runtime bearer token and generation, or a legacy session control bearer token.",
+        "security": [
+          {
+            "sessionAuditToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "sessionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "generation",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExecutorAuditInvocation"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Invocation persisted"
+          },
+          "400": {
+            "description": "Invalid event"
+          },
+          "401": {
+            "description": "Session credential rejected"
+          },
+          "409": {
+            "description": "Runtime generation no longer current"
+          },
+          "503": {
+            "description": "KV unavailable"
+          }
+        }
+      }
+    },
     "/teams": {
       "get": {
         "summary": "List accessible ccplant teams",
@@ -8259,6 +8393,93 @@
   },
   "components": {
     "schemas": {
+      "AuditEvent": {
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "recorded_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "api",
+              "executor"
+            ]
+          },
+          "recorded_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "actor_id": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "executor": {
+            "$ref": "#/components/schemas/ExecutorAuditInvocation"
+          },
+          "api": {
+            "type": "object",
+            "required": [
+              "method",
+              "route",
+              "ip",
+              "status"
+            ],
+            "properties": {
+              "method": {
+                "type": "string"
+              },
+              "route": {
+                "type": "string"
+              },
+              "ip": {
+                "type": "string"
+              },
+              "status": {
+                "type": "integer"
+              }
+            }
+          }
+        }
+      },
+      "ExecutorAuditInvocation": {
+        "type": "object",
+        "required": [
+          "id",
+          "started_at",
+          "directory",
+          "args"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "directory": {
+            "type": "string"
+          },
+          "args": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
+          }
+        }
+      },
       "AntigravityAuthAttempt": {
         "type": "object",
         "required": ["attempt_id", "status", "expires_at", "poll_after_ms"],
@@ -13063,6 +13284,11 @@
         }
       },
       "securitySchemes": {
+        "sessionAuditToken": {
+          "type": "http",
+          "scheme": "bearer",
+          "description": "Session runtime or legacy session control token"
+        },
         "bearerAuth": {
           "type": "http",
           "scheme": "bearer",
@@ -13086,6 +13312,10 @@
     }
   ],
   "tags": [
+    {
+      "name": "Audit",
+      "description": "KV-backed audit events"
+    },
     {
       "name": "Worker Control",
       "description": "Internal authenticated control plane for background workers"

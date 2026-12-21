@@ -490,6 +490,18 @@ scenarios:
     test: TestServerBinarySplit
     timeout: 3m
     capabilities: [kubernetes-provisioner-server-fixture]
+  - id: api.session.audit-events
+    category: session
+    description: API の応答と IP、および実 Session の executor 経由の Bash が KV に記録されることを確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestAuditEvents
+    timeout: 7m
+    capabilities: [external-session-manager, kubernetes-session-inspection]
+    parameters:
+      live_session: true
+      pool: ""
+      manager_namespace: ""
   - id: api.session.executor-cancellation
     category: session
     description: executorの終了シグナルがTERMを無視する子を含むprocess group全体を停止する
