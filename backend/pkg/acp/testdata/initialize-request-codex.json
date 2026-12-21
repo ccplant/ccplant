@@ -1,6 +1,7 @@
 {
   "protocolVersion": 1,
   "clientCapabilities": {
+    "elicitation": {"form": {}, "url": {}},
     "fs": {
       "readTextFile": true,
       "writeTextFile": true

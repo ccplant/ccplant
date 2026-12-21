@@ -167,6 +167,10 @@ func (c *Client) Notify(method string, params interface{}) error {
 
 // Respond sends a JSON-RPC response to a remote request.
 func (c *Client) Respond(id json.RawMessage, result interface{}, rpcErr *RPCError) error {
+	return c.respond(id, result, rpcErr, false)
+}
+
+func (c *Client) respond(id json.RawMessage, result interface{}, rpcErr *RPCError, private bool) error {
 	msg := Message{
 		JSONRPC: "2.0",
 		ID:      (*json.RawMessage)(&id),
@@ -180,13 +184,17 @@ func (c *Client) Respond(id json.RawMessage, result interface{}, rpcErr *RPCErro
 		}
 		msg.Result = b
 	}
-	return c.send(msg)
+	return c.sendMessage(msg, private)
 }
 
 func (c *Client) send(msg Message) error {
+	return c.sendMessage(msg, false)
+}
+
+func (c *Client) sendMessage(msg Message, private bool) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.rawLog {
+	if c.rawLog && !private {
 		raw, _ := json.Marshal(msg)
 		log.Printf("[acp-raw-json] --> %s", raw)
 	}
@@ -212,15 +220,14 @@ func (c *Client) Listen(ctx context.Context) error {
 			return fmt.Errorf("jsonrpc: decode: %w", err)
 		}
 
-		if c.rawLog {
-			log.Printf("[acp-raw-json] <-- %s", raw)
-		}
-
 		var msg Message
 		if err := json.Unmarshal(raw, &msg); err != nil {
 			return fmt.Errorf("jsonrpc: unmarshal: %w", err)
 		}
 
+		if c.rawLog && msg.Method != "elicitation/create" {
+			log.Printf("[acp-raw-json] <-- %s", raw)
+		}
 		c.dispatch(ctx, &msg)
 	}
 }
@@ -262,7 +269,7 @@ func (c *Client) dispatch(ctx context.Context, msg *Message) {
 				_ = c.Respond(id, nil, rpcErr)
 				return
 			}
-			_ = c.Respond(id, result, nil)
+			_ = c.respond(id, result, nil, msg.Method == "elicitation/create")
 		}()
 
 	// Notification (no id)

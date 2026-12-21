@@ -54,7 +54,8 @@ type sessionUpdateParams struct {
 // ----------------------------------------------------------------------------
 
 type subscriber struct {
-	ch chan json.RawMessage
+	ch           chan json.RawMessage
+	elicitations chan []elicitationView
 }
 
 // ----------------------------------------------------------------------------
@@ -81,8 +82,9 @@ type Bridge struct {
 	outputFile        string // path to append conversation history in acp-posts format
 	historyFile       string // raw JSON-RPC JSONL used to restore GET /messages
 
-	subsMu sync.Mutex
-	subs   []*subscriber
+	subsMu       sync.Mutex
+	subs         []*subscriber
+	elicitations map[string]*pendingElicitation // guarded by subsMu
 
 	// Message history: every broadcast message is appended so that reconnecting
 	// SSE clients can replay missed events via GET /messages.
@@ -236,6 +238,7 @@ func New(client *acp.Client, sessionId string, verbose bool, outputFile string, 
 		autoApprove:        autoApprove,
 		outputFile:         outputFile,
 		pendingReplies:     make(map[int64]chan json.RawMessage),
+		elicitations:       make(map[string]*pendingElicitation),
 		currentStatus:      "stable",
 		promptCompletions:  make(chan promptCompletion),
 		runDone:            make(chan struct{}),
@@ -582,6 +585,7 @@ func (b *Bridge) notifyStatusChange(prev, status string) {
 func (b *Bridge) Run(ctx context.Context) {
 	b.serverCtx = ctx
 	defer close(b.runDone)
+	defer b.cancelElicitations()
 	updates := b.acp.Updates()
 	perms := b.acp.PermissionRequests()
 
@@ -604,6 +608,10 @@ func (b *Bridge) Run(ctx context.Context) {
 			}
 			b.finishPrompt(completion.clientID, completion.result, completion.err)
 
+		case req := <-b.acp.ElicitationRequests():
+			b.addElicitation(req)
+		case id := <-b.acp.ElicitationCompletions():
+			b.completeElicitation(id)
 		case req, ok := <-perms:
 			if !ok {
 				return
@@ -947,6 +955,7 @@ func (b *Bridge) SetSessionConfigOption(ctx context.Context, params acp.SessionS
 
 // Cancel cancels the current agent turn.
 func (b *Bridge) Cancel(ctx context.Context) error {
+	b.cancelElicitations()
 	var agentErr error
 	if b.acp != nil {
 		agentErr = b.acp.Cancel(ctx)
@@ -987,7 +996,7 @@ const SubscribeFromCurrent = -2
 //
 // Callers must invoke the returned cancel function when done.
 // The returned nextIdx is the history index that the first channel message will have.
-func (b *Bridge) SubscribeFrom(lastEventID int) (<-chan json.RawMessage, []json.RawMessage, int, func()) {
+func (b *Bridge) SubscribeFrom(lastEventID int) (<-chan json.RawMessage, <-chan []elicitationView, []json.RawMessage, int, func()) {
 	// Hold subsMu first to block concurrent broadcasts while we snapshot history
 	// and add the subscriber atomically. broadcast() must also acquire subsMu first.
 	b.subsMu.Lock()
@@ -1010,7 +1019,8 @@ func (b *Bridge) SubscribeFrom(lastEventID int) (<-chan json.RawMessage, []json.
 	copy(history, b.history[start:])
 	b.histMu.RUnlock()
 
-	sub := &subscriber{ch: make(chan json.RawMessage, 128)}
+	sub := &subscriber{ch: make(chan json.RawMessage, 128), elicitations: make(chan []elicitationView, 1)}
+	sub.elicitations <- b.elicitationViewsLocked()
 	b.subs = append(b.subs, sub)
 	count := len(b.subs)
 	b.subsMu.Unlock()
@@ -1030,7 +1040,7 @@ func (b *Bridge) SubscribeFrom(lastEventID int) (<-chan json.RawMessage, []json.
 		close(sub.ch)
 		log.Printf("[bridge] SSE subscriber disconnected (session=%s, remaining=%d)", b.sessionId, remaining)
 	}
-	return sub.ch, history, histLen, cancel
+	return sub.ch, sub.elicitations, history, histLen, cancel
 }
 
 // ----------------------------------------------------------------------------

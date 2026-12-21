@@ -8,6 +8,8 @@ import SessionChatHeading from './SessionChatHeading';
 import { createAgentAPIProxyClientFromStorage, ACPSessionInfo, ACPConfigOption, ACPUserPromptInfo, SessionSecretMetadata } from '../../lib/agentapi-proxy-client';
 import { AgentAPIProxyError } from '../../lib/agentapi-proxy-client';
 import { createACPServerClientFromStorage, ACPServerClient } from '../../lib/acp-server-client';
+import { ACPElicitationCard } from './ACPElicitationCard';
+import type { ACPElicitation, ACPElicitationResult } from '@/lib/acp-elicitation';
 import { getACPServerEnabled } from '../../types/settings';
 import { Session, SessionAnnotations, SessionMessage, SessionMessageListResponse, PendingAction } from '../../types/agentapi';
 import { useBackgroundAwareInterval, usePageVisibility } from '../hooks/usePageVisibility';
@@ -421,6 +423,7 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
   }, [agentAPI]);
 
   // Global ACP server mode (POST /acp + GET /acp/sse)
+  const [elicitationState, setElicitationState] = useState<{ sessionId: string; requests: ACPElicitation[] } | null>(null);
   const [acpServerEnabled] = useState(() => typeof window !== 'undefined' ? getACPServerEnabled() : false);
   const acpServerClientRef = useRef<ACPServerClient | null>(null);
   useEffect(() => {
@@ -515,6 +518,7 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
                   onConfigOptionsUpdate: (configOptions: ACPConfigOption[]) => {
                     applyACPConfigOptions(configOptions);
                   },
+                  onElicitationState: (requests: ACPElicitation[]) => setElicitationState({ sessionId, requests }),
                   onPermission: (action: PendingAction, rpcId: number) => {
                     setACPPendingPermission({ action, rpcId });
                     setPendingAction(action);
@@ -1743,6 +1747,7 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
           onConfigOptionsUpdate: (configOptions: ACPConfigOption[]) => {
             applyACPConfigOptions(configOptions);
           },
+          onElicitationState: (requests: ACPElicitation[]) => setElicitationState({ sessionId, requests }),
           onPermission: (action: PendingAction, rpcId: number) => {
             setACPPendingPermission({ action, rpcId });
             setPendingAction(action);
@@ -3344,6 +3349,27 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
               </div>
             </div>
           </div>
+        </div>
+      )}
+
+      {sessionId && elicitationState?.sessionId === sessionId && elicitationState.requests.length > 0 && (
+        <div className="fixed bottom-24 right-4 z-30 max-h-[60vh] w-[min(28rem,calc(100vw-2rem))] space-y-2 overflow-y-auto">
+          {elicitationState.requests.map(request => (
+            <ACPElicitationCard
+              key={request.id}
+              request={request}
+              onReply={async (result: ACPElicitationResult) => {
+                const acpServer = acpServerClientRef.current;
+                if (acpServerEnabled && acpServer) {
+                  await acpServer.replyToElicitation(sessionId, request.id, result);
+                } else if (agentAPIRef.current) {
+                  await agentAPIRef.current.replyToACPElicitation(sessionId, request.id, result);
+                } else {
+                  throw new Error('ACP connection unavailable');
+                }
+              }}
+            />
+          ))}
         </div>
       )}
 

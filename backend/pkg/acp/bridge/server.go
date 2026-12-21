@@ -233,7 +233,7 @@ type rpcEnvelope struct {
 //     - "session/cancel"  → same as above, no response expected
 //
 //  3. Client responses to agent-initiated requests (id set, no method):
-//     - Response to "session/request_permission" emitted via SSE
+//     - Response to a permission request or elicitation emitted via SSE
 func (s *Server) handleRPC(c echo.Context) error {
 	var env rpcEnvelope
 	if err := c.Bind(&env); err != nil {
@@ -248,6 +248,14 @@ func (s *Server) handleRPC(c echo.Context) error {
 		if env.Result == nil {
 			return c.JSON(http.StatusBadRequest,
 				rpcErrorResp(env.ID, -32600, "result is required for response messages"))
+		}
+		if len(*env.ID) > 0 && (*env.ID)[0] == '"' {
+			var id string
+			var result acp.ElicitationResult
+			if json.Unmarshal(*env.ID, &id) != nil || json.Unmarshal(env.Result, &result) != nil || !s.bridge.replyElicitation(id, result) {
+				return c.JSON(http.StatusBadRequest, rpcErrorResp(env.ID, -32602, "invalid or expired elicitation response"))
+			}
+			return c.JSON(http.StatusOK, map[string]bool{"ok": true})
 		}
 		var id int64
 		if err := json.Unmarshal(*env.ID, &id); err != nil {
@@ -390,7 +398,7 @@ func (s *Server) handleSSE(c echo.Context) error {
 	}
 	log.Printf("[acp-server] GET /sse connected (remoteAddr=%s, lastEventID=%d)", c.RealIP(), lastEventID)
 
-	ch, history, nextIdx, cancel := s.bridge.SubscribeFrom(lastEventID)
+	ch, elicitations, history, nextIdx, cancel := s.bridge.SubscribeFrom(lastEventID)
 	defer func() {
 		cancel()
 		log.Printf("[acp-server] GET /sse disconnected (remoteAddr=%s)", c.RealIP())
@@ -415,6 +423,15 @@ func (s *Server) handleSSE(c echo.Context) error {
 		select {
 		case <-ctx.Done():
 			return nil
+		case pending := <-elicitations:
+			raw, err := json.Marshal(jsonRPCMsg{JSONRPC: "2.0", Method: "_ccplant/elicitation_state", Params: pending})
+			if err != nil {
+				return err
+			}
+			_, _ = fmt.Fprintf(w, "event: acp_elicitation\ndata: %s\n\n", raw)
+			if hasFlusher {
+				flusher.Flush()
+			}
 		case raw, open := <-ch:
 			if !open {
 				return nil

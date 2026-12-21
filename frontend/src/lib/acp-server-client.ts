@@ -114,6 +114,8 @@ interface ACPPermissionParams {
   options: ACPPermissionOption[];
 }
 
+import type { ACPElicitation, ACPElicitationResult } from './acp-elicitation';
+
 // ─── Callback types ───────────────────────────────────────────────────────────
 
 export interface ACPServerEventCallbacks {
@@ -124,6 +126,7 @@ export interface ACPServerEventCallbacks {
   onToolUpdate?: (toolCallId: string, status: string) => void;
   onToolInputUpdate?: (toolCallId: string, input: unknown, title?: string, locations?: Array<{ path: string; line?: number }>) => void;
   onPermission?: (action: PendingAction, rpcId: number) => void;
+  onElicitationState?: (requests: ACPElicitation[]) => void;
   onTitleUpdate?: (title: string) => void;
   onModeUpdate?: (mode: string) => void;
   onConfigOptionsUpdate?: (configOptions: ACPConfigOption[]) => void;
@@ -411,6 +414,15 @@ export class ACPServerClient {
     });
   }
 
+  async replyToElicitation(sessionId: string, id: string, result: ACPElicitationResult): Promise<void> {
+    const response = await fetch(this.acpUrl, {
+      method: 'POST',
+      headers: { ...this.getHeaders(), 'Acp-Session-Id': sessionId },
+      body: JSON.stringify({ jsonrpc: '2.0', id, result }),
+    });
+    if (!response.ok) throw new Error(`ACP elicitation response rejected (HTTP ${response.status})`);
+  }
+
   /**
    * Subscribe to session/update events via GET /acp with Acp-Session-Id header.
    * Uses fetch() + ReadableStream to allow custom headers (EventSource cannot).
@@ -435,6 +447,10 @@ export class ACPServerClient {
       try {
         const msg: JSONRPCResponse = JSON.parse(data);
 
+        if (msg.method === '_ccplant/elicitation_state' && Array.isArray(msg.params)) {
+          callbacks.onElicitationState?.(msg.params);
+          return;
+        }
         if (msg.method === 'session/update') {
           const acpParams = msg.params as { sessionId: string; update: ACPSessionUpdate; time?: string };
           const update = acpParams?.update;

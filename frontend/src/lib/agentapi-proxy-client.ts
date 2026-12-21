@@ -387,6 +387,8 @@ function acpToolNameFromRawInput(rawInput: unknown): string | undefined {
   return ACP_KIND_TO_NAME[toolName] || titleToToolName(toolName) || toolName;
 }
 
+import type { ACPElicitation, ACPElicitationResult } from './acp-elicitation';
+
 /** A permission option offered by the ACP agent. */
 export interface ACPPermissionOption {
   optionId: string;
@@ -477,6 +479,7 @@ export interface ACPSessionCallbacks {
   onConfigOptionsUpdate?: (configOptions: ACPConfigOption[]) => void;
   /** Called when a permission request arrives from the agent. */
   onPermission: (action: PendingAction, rpcId: number) => void;
+  onElicitationState?: (requests: ACPElicitation[]) => void;
   /** Called when the message SSE stream opens. */
   onConnectionOpen?: () => void;
   /** Called when the message SSE stream is connecting or retrying. */
@@ -797,6 +800,7 @@ export class AgentAPIProxyClient {
     handlers: {
       onOpen?: () => void;
       onMessage: (event: MessageEvent) => void;
+      onElicitationState?: (event: MessageEvent) => void;
       onTransientError?: (event: Event, state: number) => void;
       onReconnect?: (attempt: number, delayMs: number) => void;
       onClosed?: (event: Event, state: number) => void;
@@ -925,6 +929,11 @@ export class AgentAPIProxyClient {
         scheduleReconnect(event, EventSource.CLOSED);
       });
 
+      if (handlers.onElicitationState) {
+        source.addEventListener('acp_elicitation', (event: MessageEvent) => {
+          if (source === eventSource && !closed) handlers.onElicitationState?.(event);
+        });
+      }
       source.onmessage = (event) => {
         if (source !== eventSource || closed) return;
         if (event.lastEventId !== '') {
@@ -3171,6 +3180,16 @@ export class AgentAPIProxyClient {
     return this.subscribeWithEventSource(
       sseUrl,
       {
+        onElicitationState: event => {
+          try {
+            const message = JSON.parse(event.data);
+            if (message.method === '_ccplant/elicitation_state' && Array.isArray(message.params)) {
+              callbacks.onElicitationState?.(message.params);
+            }
+          } catch {
+            callbacks.onError(new Error('Invalid ACP elicitation state'));
+          }
+        },
         onOpen: () => {
           if (this.debug) {
             console.log(`[ACP] SSE connection opened (url=${sseUrl}, acpSessionId=${acpSessionId})`);
@@ -3544,6 +3563,13 @@ export class AgentAPIProxyClient {
           outcome: { outcome: 'selected', optionId },
         },
       }),
+    });
+  }
+
+  async replyToACPElicitation(sessionId: string, id: string, result: ACPElicitationResult): Promise<void> {
+    await this.makeRequest<unknown>(`/${sessionId}/rpc`, {
+      method: 'POST',
+      body: JSON.stringify({ jsonrpc: '2.0', id, result }),
     });
   }
 
