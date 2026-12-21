@@ -257,3 +257,21 @@ session:
 
 Kubernetes may default a missing request from its corresponding limit or apply
 namespace LimitRange defaults.
+
+### Bash audit logging
+
+Bash audit logging is enabled by default for sessions using the executor.
+Configure each Session Manager release through its Helm values:
+
+```yaml
+session:
+  executor:
+    enabled: true
+    auditEnabled: false
+```
+
+With `auditEnabled: true`, the executor requires confirmation that the audit
+event was saved before starting Bash. With `auditEnabled: false`, the executor
+still runs Bash in its sidecar and skips the audit submission. The setting
+applies to session Pods created with the new Session Manager configuration.
+Existing running session Pods keep their original setting until replaced.

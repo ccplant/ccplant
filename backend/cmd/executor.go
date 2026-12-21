@@ -79,7 +79,9 @@ func runExecutorServer(ctx context.Context, socket, shell, workspaceRoot string)
 		_ = listener.Close()
 	}()
 	registry := newExecutorProcessRegistry()
-	if path := os.Getenv("CCPLANT_EXECUTOR_AUDIT_SOCKET"); path != "" {
+	if os.Getenv("CCPLANT_EXECUTOR_AUDIT_DISABLED") == "1" {
+		registry.audit = func(context.Context, executorproxy.Request) error { return nil }
+	} else if path := os.Getenv("CCPLANT_EXECUTOR_AUDIT_SOCKET"); path != "" {
 		httpClient, endpoint := client.UnixSocketHTTPClient("unix://" + path)
 		if httpClient == nil {
 			return errors.New("invalid executor audit socket")

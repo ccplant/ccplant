@@ -609,6 +609,7 @@ sessionManager:
     executor:
       # Route Bash through the audited executor sidecar.
       enabled: true
+      auditEnabled: true
       resources:
         requests: {cpu: "10m", memory: "512Mi"}
         limits: {cpu: "2", memory: "4Gi"}
@@ -1275,6 +1276,7 @@ kubernetesSession:
   executor:
     # Route Bash through the audited executor sidecar.
     enabled: true
+    auditEnabled: true
     resources:
       requests:
         cpu: "10m"

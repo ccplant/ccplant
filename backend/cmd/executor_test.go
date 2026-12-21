@@ -527,6 +527,7 @@ func TestExecutorRejectsMissingAuditSocket(t *testing.T) {
 	if err := executorproxy.WriteJSON(conn, executorproxy.Request{
 		Args: []string{"bash", "-c", `touch "$1"`, "audit-test", marker},
 		Cwd:  dir,
+		Env:  []string{"CCPLANT_EXECUTOR_AUDIT_DISABLED=1"},
 	}); err != nil {
 		t.Fatal(err)
 	}

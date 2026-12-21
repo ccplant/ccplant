@@ -103,6 +103,20 @@ spec:
           test ! -e must-not-run
           kill "$server_pid"
           wait "$server_pid" || true
+          socket=/tmp/audit-disabled-executor.sock
+          CCPLANT_EXECUTOR_AUDIT_DISABLED=1 CCPLANT_EXECUTOR_AUDIT_SOCKET=/tmp/unreachable-audit.sock \
+            /usr/local/bin/ccplant executor-server --socket "$socket" --workspace-root "$workspace" --shell /bin/sh >/tmp/executor.log 2>&1 &
+          server_pid=$!
+          attempts=0
+          while [ ! -S "$socket" ]; do
+            attempts=$((attempts + 1))
+            [ "$attempts" -lt 100 ] || { cat /tmp/executor.log >&2; exit 1; }
+            sleep 0.1
+          done
+          CCPLANT_EXECUTOR_SOCKET="$socket" /usr/local/bin/ccplant executor-client -c 'touch audit-disabled-ran'
+          test -f audit-disabled-ran
+          kill "$server_pid"
+          wait "$server_pid" || true
           socket=/tmp/audited-executor.sock
           attempts=0
           while [ ! -S /audit/audit.sock ]; do
