@@ -3,6 +3,7 @@ package auditlog
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/google/uuid"
@@ -14,7 +15,7 @@ import (
 )
 
 const (
-	keyPrefix    = "ccplant-audit-"
+	keyPrefix    = kvstore.AuditKeyPrefix
 	kindLabel    = "ccplant.io/audit-kind"
 	sessionLabel = "ccplant.io/audit-session"
 )
@@ -76,6 +77,40 @@ func (s *Store) Get(ctx context.Context, id string) (Event, error) {
 		return Event{}, kvstore.ErrNotFound
 	}
 	record, err := s.kv.Get(ctx, kvstore.KindSecret, s.namespace, keyPrefix+id)
+	if err != nil {
+		return Event{}, err
+	}
+	return decode(record)
+}
+
+func (s *Store) ListPage(ctx context.Context, cursor string, limit int) ([]Event, string, error) {
+	pager, ok := s.kv.(kvstore.AuditPager)
+	if !ok {
+		return nil, "", errors.New("KV store does not support audit pagination")
+	}
+	records, next, err := pager.ListAuditPage(ctx, s.namespace, cursor, limit)
+	if err != nil {
+		return nil, "", err
+	}
+	events := make([]Event, 0, len(records))
+	for _, record := range records {
+		event, err := decode(record)
+		if err != nil {
+			return nil, "", err
+		}
+		if event.Executor != nil {
+			event.Executor.Args = nil
+		}
+		events = append(events, event)
+	}
+	return events, next, nil
+}
+
+func (s *Store) GetExecutor(ctx context.Context, sessionID, id string) (Event, error) {
+	if !ValidID(sessionID) || !ValidID(id) {
+		return Event{}, kvstore.ErrNotFound
+	}
+	record, err := s.kv.Get(ctx, kvstore.KindSecret, s.namespace, keyPrefix+sessionID+"-"+id)
 	if err != nil {
 		return Event{}, err
 	}

@@ -1307,6 +1307,13 @@ scenarios:
     kind: playwright
     tag: "@settings-secret-values-edit"
     timeout: 2m
+  - id: frontend.settings.admin-audit-events
+    category: settings
+    description: 管理画面の監査ログ一覧をカーソルでページ移動し、Bash の引数を詳細を開いたときだけ取得する
+    kind: playwright
+    tag: "@admin-audit-events"
+    timeout: 2m
+    capabilities: [chromium]
   - id: frontend.settings.admin-usage
     category: settings
     description: 管理者Usage画面がplatform集計だけを表示しteam・session filterを送信しない

@@ -454,3 +454,10 @@ collect request bodies, environment variables, or command stdin/stdout.
 Administrators can read a request via `GET /admin/audit-events/{id}` or list a
 session's invocations via `GET /admin/audit-events/executor/{sessionId}`. The
 records are stored as KV Secret documents and are retained after session deletion.
+
+The admin **Audit logs** page uses `GET /admin/audit-events` with an opaque
+`next_cursor` supplied by the API. Each request reads up to 25 records by
+default, with a maximum of 50. SQL backends page over an index of persisted
+audit events. The Kubernetes backend uses the API server's continuation
+token. The list omits Bash arguments and the UI fetches them only when an
+administrator opens the event details.
