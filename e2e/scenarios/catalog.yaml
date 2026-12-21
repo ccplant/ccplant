@@ -351,6 +351,19 @@ scenarios:
     parameters:
       live_session: true
       pool: ""
+  - id: api.session.claude-async-task-status-under-burst
+    category: session
+    description: Claude ACP の更新キュー飽和時も非同期タスクの終了通知が届き、ターン完了後に stable に戻る
+    kind: go-test
+    package: ./scenarios/api
+    test: TestClaudeAsyncTaskStatusUnderBurst
+    timeout: 7m
+    capabilities: [external-session-manager, kubernetes-session-inspection]
+    parameters:
+      live_session: true
+      pool: ""
+      manager_namespace: ""
+      local_ccplant_binary: ""
   - id: api.session.network-sandbox-enforcement
     category: session
     description: 実Podでホスト・HTTPパスのallowlist、直接通信遮断、適用fingerprint、実proxyカナリア、認証済みcontrol APIを検証する

@@ -44,8 +44,10 @@ type Client struct {
 
 	loadingSession atomic.Bool
 
-	// updateCh is closed when the client is stopped.
-	updateCh chan SessionUpdate
+	updateMu       sync.Mutex
+	pendingUpdates []SessionUpdate
+	// updatesReady signals pending updates and closes when the reader stops.
+	updatesReady chan struct{}
 	// permCh receives inbound permission requests from the agent.
 	permCh               chan PermissionRequest
 	elicitations         chan ElicitationRequest
@@ -65,7 +67,7 @@ func NewClientWithAgentProfile(r io.Reader, w io.Writer, verbose bool, profile A
 		rpc:                  jsonrpc.New(r, w, verbose),
 		verbose:              verbose,
 		clientCapabilities:   ClientCapabilitiesForAgent(profile),
-		updateCh:             make(chan SessionUpdate, 64),
+		updatesReady:         make(chan struct{}, 1),
 		permCh:               make(chan PermissionRequest, 8),
 		elicitations:         make(chan ElicitationRequest, 8),
 		elicitationCompleted: make(chan string, 16),
@@ -258,18 +260,31 @@ func (c *Client) handleSessionUpdate(raw json.RawMessage) {
 	if n.Update.Kind == SessionUpdateKindConfigOptionUpdate {
 		c.updateSessionConfigOptions(n.Update.ConfigOptions)
 	}
-	select {
-	case c.updateCh <- n.Update:
+	c.updateMu.Lock()
+	// Keep task lifecycle events in the same FIFO as transcript updates. A
+	// dropped completion can leave a finished turn running indefinitely.
+	switch n.Update.Kind {
+	case SessionUpdateKindAsyncTaskSpawned, SessionUpdateKindAsyncTaskStateUpdate:
 	default:
-		log.Printf("[acp] updateCh full, dropping update kind=%s", n.Update.Kind)
+		if len(c.pendingUpdates) >= 64 {
+			c.updateMu.Unlock()
+			log.Printf("[acp] update queue full, dropping update kind=%s", n.Update.Kind)
+			return
+		}
 	}
+	c.pendingUpdates = append(c.pendingUpdates, n.Update)
+	select {
+	case c.updatesReady <- struct{}{}:
+	default:
+	}
+	c.updateMu.Unlock()
 }
 
 // Listen starts the read loop. It blocks until the context is cancelled or
 // the underlying connection closes. Call this in a goroutine.
 func (c *Client) Listen(ctx context.Context) error {
 	err := c.rpc.Listen(ctx)
-	close(c.updateCh)
+	close(c.updatesReady)
 	return err
 }
 
@@ -512,8 +527,7 @@ func modelValueToString(value interface{}) string {
 }
 
 // Prompt sends a text user message and returns when the agent has finished the turn.
-// While the agent is working, session/update notifications are dispatched to
-// the channel returned by Updates().
+// While the agent is working, session/update notifications are queued.
 func (c *Client) Prompt(ctx context.Context, text string) (StopReason, error) {
 	return c.PromptBlocks(ctx, []ContentBlock{{Type: ContentBlockTypeText, Text: text}})
 }
@@ -578,10 +592,24 @@ func (c *Client) Cancel(ctx context.Context) error {
 	return c.rpc.Notify("session/cancel", SessionCancelParams{SessionId: sessionId})
 }
 
-// Updates returns a channel that receives session/update notifications from
-// the agent. The channel is closed when the client stops.
-func (c *Client) Updates() <-chan SessionUpdate {
-	return c.updateCh
+// UpdatesReady signals that TakeUpdates can drain the queue. On close the
+// consumer should take the final batch before exiting.
+func (c *Client) UpdatesReady() <-chan struct{} {
+	return c.updatesReady
+}
+
+// TakeUpdates removes the current batch of notifications in wire order.
+// The bridge is the sole consumer.
+func (c *Client) TakeUpdates() []SessionUpdate {
+	c.updateMu.Lock()
+	defer c.updateMu.Unlock()
+	select {
+	case <-c.updatesReady:
+	default:
+	}
+	updates := c.pendingUpdates
+	c.pendingUpdates = nil
+	return updates
 }
 
 // PermissionRequests returns a channel that receives inbound permission

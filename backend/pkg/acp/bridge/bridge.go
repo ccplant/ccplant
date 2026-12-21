@@ -586,7 +586,6 @@ func (b *Bridge) Run(ctx context.Context) {
 	b.serverCtx = ctx
 	defer close(b.runDone)
 	defer b.cancelElicitations()
-	updates := b.acp.Updates()
 	perms := b.acp.PermissionRequests()
 
 	for {
@@ -594,17 +593,19 @@ func (b *Bridge) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 
-		case update, ok := <-updates:
+		case _, ok := <-b.acp.UpdatesReady():
+			for _, update := range b.acp.TakeUpdates() {
+				b.emitUpdate(update)
+			}
 			if !ok {
 				return
 			}
-			b.emitUpdate(update)
 
 		case completion := <-b.promptCompletions:
 			// The RPC reader queues notifications before handing back the
 			// prompt response. Publish those updates in transcript order.
-			for range len(updates) {
-				b.emitUpdate(<-updates)
+			for _, update := range b.acp.TakeUpdates() {
+				b.emitUpdate(update)
 			}
 			b.finishPrompt(completion.clientID, completion.result, completion.err)
 
