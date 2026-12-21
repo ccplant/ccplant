@@ -129,6 +129,10 @@ func auditAPIRequests(store *auditlog.Store, clientIP echo.IPExtractor) echo.Mid
 					return
 				}
 				recorded = true
+				if response.Status == http.StatusNoContent && isInternalAuditPoll(request.Method, c.Path()) {
+					response.Header().Del("X-Audit-Event-ID")
+					return
+				}
 				event.API.Route = c.Path()
 				event.API.Status = response.Status
 				if user := auth.GetUserFromContext(c); user != nil {
@@ -148,6 +152,23 @@ func auditAPIRequests(store *auditlog.Store, clientIP echo.IPExtractor) echo.Mid
 			record()
 			return nil
 		}
+	}
+}
+
+func isInternalAuditPoll(method, route string) bool {
+	switch route {
+	case "/internal/session-control/:sessionId/commands",
+		"/internal/external-session-manager/control/commands",
+		"/internal/external-session-managers/:managerId/control/commands",
+		"/internal/session-runtime/:sessionId/requests",
+		"/internal/session-runners/allocations/next",
+		"/internal/session-provisioners/:sessionId/provision-requests",
+		"/internal/session-allocations/next":
+		return method == http.MethodGet
+	case "/internal/slack-worker/deliveries/claim":
+		return method == http.MethodPost
+	default:
+		return false
 	}
 }
 
