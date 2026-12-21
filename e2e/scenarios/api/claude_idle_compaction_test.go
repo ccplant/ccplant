@@ -42,12 +42,28 @@ func TestClaudeIdleCompactionDisabled(t *testing.T) {
 	}
 	sessionPath := "/sessions/" + url.PathEscape(created.SessionID)
 	t.Cleanup(func() {
-		deleteAndWaitForNoRunnerOwner(t, c, sessionPath, created.SessionID, 2*time.Minute)
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := c.Do(ctx, http.MethodDelete, sessionPath, nil, nil, http.StatusOK, http.StatusAccepted, http.StatusNotFound); err != nil {
+			t.Errorf("delete Claude ACP test session: %v", err)
+		}
 	})
 
 	waitForSessionStatus(t, c, tag, created.SessionID, 4*time.Minute, "active", "running", "stable")
-	runnerID := waitForDinDRunnerID(t, c, created.SessionID, pool, 90*time.Second)
-	podName := networkSandboxPodName(t, namespace, runnerID)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	// Use the dedicated test pool's claimed runner. A stock runner's Pod can
+	// keep the labels it had before allocation.
+	selector := "agentapi.proxy/session-pool=" + pool + ",!agentapi.proxy/stock"
+	runners, err := apitest.KubectlCommand(ctx, namespace, "get", "services", "-l", selector, "-o", "jsonpath={.items[*].metadata.labels.agentapi\\.proxy/session-id}").Output()
+	if err != nil {
+		t.Fatalf("find the Claude ACP session runner: %v", err)
+	}
+	runnerIDs := strings.Fields(string(runners))
+	if len(runnerIDs) != 1 {
+		t.Fatalf("expected one runner Service for session %s, found %v", created.SessionID, runnerIDs)
+	}
+	podName := networkSandboxPodName(t, namespace, runnerIDs[0])
 
 	// Use the installed adapter's settings resolver and compaction gate without
 	// sending a model request or waiting for a cache to expire.
@@ -72,9 +88,9 @@ const compaction = new IdleCompaction({ settings: () => settings });
 assert.equal(compaction.skipReason(), 'disabled by idleCompaction setting');
 JS
 `
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	output, err := apitest.KubectlCommand(ctx, namespace, "exec", podName, "-c", "agentapi", "--", "/bin/sh", "-ec", check).CombinedOutput()
+	execCtx, execCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer execCancel()
+	output, err := apitest.KubectlCommand(execCtx, namespace, "exec", podName, "-c", "agentapi", "--", "/bin/sh", "-ec", check).CombinedOutput()
 	if err != nil {
 		t.Fatalf("verify Claude ACP idle compaction in session Pod: %v: %s", err, strings.TrimSpace(string(output)))
 	}
