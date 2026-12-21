@@ -1051,6 +1051,12 @@ func configuredKVBackend(cfg config.KVStoreConfig) string {
 	return backend
 }
 
+// libSQL schema setup performs a series of remote DDL statements and an
+// idempotent migration from the legacy catch-all table. A short request-style
+// timeout can cancel the transaction midway through startup, especially when a
+// release adds several resource tables at once.
+const libSQLInitializationTimeout = 5 * time.Minute
+
 func buildKVBackend(cfg config.KVStoreBackendConfig, kubeClient kubernetes.Interface) (kvstore.Store, error) {
 	switch cfg.Backend {
 	case "", "kubernetes":
@@ -1059,7 +1065,7 @@ func buildKVBackend(cfg config.KVStoreBackendConfig, kubeClient kubernetes.Inter
 		if strings.TrimSpace(cfg.DatabaseURL) == "" {
 			return nil, errors.New("database_url is required for libSQL")
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), libSQLInitializationTimeout)
 		defer cancel()
 		store, err := kvstore.NewLibSQLStore(ctx, cfg.DatabaseURL, cfg.AuthToken)
 		if err != nil {
