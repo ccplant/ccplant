@@ -20,6 +20,12 @@ func AuthorizeWorkloadIdentity(ctx context.Context, tunnel workloadIdentityTunne
 	if tunnel == nil || managerID == "" {
 		return "", fmt.Errorf("workload identity requires a connected session manager")
 	}
+	// Send the effective policy subject to Managers, including those that
+	// only understand the original user and team scopes.
+	if subject.ResourceTeamID != "" {
+		subject.Scope, subject.TeamID = core.SubjectTeam, subject.ResourceTeamID
+		subject.ResourceTeamID = ""
+	}
 	body, err := json.Marshal(subject)
 	if err != nil {
 		return "", err

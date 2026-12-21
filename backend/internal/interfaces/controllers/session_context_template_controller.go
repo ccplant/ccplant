@@ -18,6 +18,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
+	sessionrunnercore "github.com/takutakahashi/agentapi-proxy/internal/core/sessionrunner"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/services"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
@@ -880,6 +881,9 @@ func applyContextTemplateLaunch(req *entities.StartRequest, template *entities.S
 	// make the restored workspace or conversation incompatible with its snapshot.
 	for key, value := range template.Tags {
 		req.Tags[key] = value
+		if key == sessionrunnercore.WorkloadIdentityTag && template.Scope == entities.ScopeTeam {
+			req.WorkloadIdentityTeamID = template.TeamID
+		}
 	}
 	if req.SessionProfileID == "" && !template.AllowsPersonalRestore(req.Scope, req.TeamID) {
 		req.SessionProfileID = template.SessionProfileID

@@ -26,6 +26,7 @@ func TestWorkloadIdentityProfiles(t *testing.T) {
 		t.Fatal("pool, manager_namespace and team_id are required")
 	}
 	c := client(t)
+	teamProfileID, teamWorkspaceID := createWorkloadIdentityResources(t, c, team)
 	start := func(scope, teamID, tag, profile string) map[string]any {
 		tags := map[string]string{"e2e_run": tag}
 		if profile != "" {
@@ -73,17 +74,28 @@ func TestWorkloadIdentityProfiles(t *testing.T) {
 			}
 		}
 	}
-	for _, allowed := range []struct{ scope, teamID, profile, account string }{
-		{"user", "", "artifacts", "wif-artifacts"},
-		{"team", team, "analytics", "wif-analytics"},
-		{"user", "", "", "agentapi-proxy-session"},
+	for _, allowed := range []struct{ scope, teamID, profile, account, profileID, workspaceID string }{
+		{"user", "", "artifacts", "wif-artifacts", "", ""},
+		{"team", team, "analytics", "wif-analytics", "", ""},
+		{"user", "", "analytics", "wif-analytics", teamProfileID, ""},
+		{"user", "", "analytics", "wif-analytics", "", teamWorkspaceID},
+		{"user", "", "", "agentapi-proxy-session", "", ""},
 	} {
 		previous := workloadServices(t.Context(), "!agentapi.proxy/stock")
 		tag := apitest.UniqueName()
 		var result struct {
 			SessionID string `json:"session_id"`
 		}
-		request(t, c, http.MethodPost, "/start", start(allowed.scope, allowed.teamID, tag, allowed.profile), &result,
+		body := start(allowed.scope, allowed.teamID, tag, allowed.profile)
+		if allowed.profileID != "" || allowed.workspaceID != "" {
+			delete(body["tags"].(map[string]string), "wif")
+			body["session_profile_id"] = allowed.profileID
+			body["workspace_id"] = allowed.workspaceID
+		}
+		if allowed.workspaceID != "" {
+			body["params"].(map[string]any)["agent_type"] = "claude-acp"
+		}
+		request(t, c, http.MethodPost, "/start", body, &result,
 			http.StatusOK, http.StatusCreated, http.StatusAccepted)
 		if result.SessionID == "" {
 			t.Fatal("start response did not contain session_id")
@@ -148,4 +160,56 @@ func TestWorkloadIdentityProfiles(t *testing.T) {
 				map[string]string{"mode": "read_write"}, nil, http.StatusForbidden)
 		}
 	}
+}
+
+func createWorkloadIdentityResources(t *testing.T, c *apitest.Client, team string) (string, string) {
+	t.Helper()
+	var user struct {
+		PrincipalID string `json:"principal_id"`
+	}
+	request(t, c, http.MethodGet, "/user/info", nil, &user, http.StatusOK)
+	settingsPath := "/settings/" + url.PathEscape(user.PrincipalID)
+	var settings struct {
+		Enabled []string `json:"enabled_team_session_profile_ids"`
+	}
+	request(t, c, http.MethodGet, settingsPath, nil, &settings, http.StatusOK)
+
+	cleanup := func(method, path string, body any, statuses ...int) {
+		t.Cleanup(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			if err := c.Do(ctx, method, path, body, nil, statuses...); err != nil {
+				t.Errorf("clean up %s: %v", path, err)
+			}
+		})
+	}
+	var profile struct{ ID string }
+	request(t, c, http.MethodPost, "/session-profiles", map[string]any{
+		"name": apitest.UniqueName(), "scope": "team", "team_id": team,
+		"config": map[string]any{"tags": map[string]string{"wif": "analytics"}},
+	}, &profile, http.StatusCreated)
+	if profile.ID == "" {
+		t.Fatal("team WIF session profile has no ID")
+	}
+	cleanup(http.MethodDelete, "/session-profiles/"+url.PathEscape(profile.ID), nil, http.StatusNoContent, http.StatusNotFound)
+	cleanup(http.MethodPut, settingsPath, map[string]any{"enabled_team_session_profile_ids": settings.Enabled}, http.StatusOK)
+	request(t, c, http.MethodPut, settingsPath, map[string]any{
+		"enabled_team_session_profile_ids": append(slices.Clone(settings.Enabled), profile.ID),
+	}, nil, http.StatusOK)
+
+	var workspace struct{ ID string }
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	err := c.DoMultipartFile(ctx, "/workspaces/imports/claude", map[string]string{
+		"scope": "team", "team_id": team,
+	}, "transcript", apitest.UniqueName()+".jsonl", strings.NewReader("{\"type\":\"summary\"}\n"), &workspace, http.StatusCreated)
+	if err != nil || workspace.ID == "" {
+		t.Fatalf("import team WIF workspace: id=%q err=%v", workspace.ID, err)
+	}
+	workspacePath := "/workspaces/" + url.PathEscape(workspace.ID)
+	cleanup(http.MethodDelete, workspacePath, nil, http.StatusNoContent, http.StatusNotFound)
+	request(t, c, http.MethodPatch, workspacePath, map[string]any{
+		"allow_personal_use": true, "tags": map[string]string{"wif": "analytics"},
+	}, nil, http.StatusOK)
+	return profile.ID, workspace.ID
 }

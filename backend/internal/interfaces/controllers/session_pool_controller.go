@@ -2080,6 +2080,7 @@ func (c *SessionPoolController) prepareClaimRoute(ctx context.Context, allocatio
 	if grant := allocation.WorkloadIdentity; grant != nil {
 		if route.WorkloadIdentityProfile != grant.Subject.Profile || route.UserID != grant.Subject.UserID ||
 			route.Scope != string(grant.Subject.Scope) || route.TeamID != grant.Subject.TeamID ||
+			route.WorkloadIdentityTeamID != grant.Subject.ResourceTeamID ||
 			!grant.Matches(runner.ManagerID, runner.WorkloadIdentity) {
 			return core.ErrUnauthorized
 		}

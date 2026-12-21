@@ -30,6 +30,7 @@ type SessionRoute struct {
 	TeamID                  string
 	Pool                    string // Stable pool dimension retained after allocation cleanup.
 	WorkloadIdentityProfile string
+	WorkloadIdentityTeamID  string
 	Tags                    map[string]string
 	StartedAt               time.Time
 	InitialMessage          string // The initial message/prompt for the session (shown as description)

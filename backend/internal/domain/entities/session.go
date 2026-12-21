@@ -216,7 +216,9 @@ type StartRequest struct {
 	Environment     map[string]string `json:"environment,omitempty"`
 	// ProfileEnvironment is resolved from SessionProfileID and is never accepted from the API.
 	ProfileEnvironment map[string]string `json:"-"`
-	Tags               map[string]string `json:"tags,omitempty"`
+	// WorkloadIdentityTeamID is resolved from the authorized source of an inherited WIF tag.
+	WorkloadIdentityTeamID string            `json:"-"`
+	Tags                   map[string]string `json:"tags,omitempty"`
 	// Params contains session parameters
 	Params *SessionParams `json:"params,omitempty"`
 	// Scope defines the ownership scope ("user" or "team"). Defaults to "user".

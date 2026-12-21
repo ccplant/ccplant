@@ -683,39 +683,16 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 		return err
 	}
 
-	reuseResolution := map[string]interface{}{"reason": "reuse_not_requested", "requested": false}
-	if dryRun {
-		if existingID, reused, status, err := c.previewReuseStartSession(ctx, startReq, userID); err != nil {
-			return err
-		} else if reused {
-			return ctx.JSON(http.StatusOK, map[string]interface{}{
-				"dry_run": true, "session_id": existingID, "decision": "reuse",
-				"reuse":      map[string]interface{}{"session_id": existingID, "status": status, "stop_before_reuse": startReq.StopBeforeReuse},
-				"resolution": map[string]interface{}{"reuse": map[string]interface{}{"requested": true, "reason": "matching_live_session_selected", "session_id": existingID, "status": status}},
-			})
-		} else if len(startReq.ReuseMatchTags) > 0 && startReq.ReuseMessage != "" {
-			reuseResolution = map[string]interface{}{"reason": "no_matching_live_session", "requested": true}
-		}
-	} else if existingID, reused, err := c.reuseStartSession(ctx, startReq, userID); err != nil {
-		return err
-	} else if reused {
-		return ctx.JSON(http.StatusOK, map[string]interface{}{"session_id": existingID, "session_reused": true})
-	}
-	if startReq.MaxSessions > 0 && len(c.getSessionManager().ListSessions(entities.SessionFilter{Tags: startReq.LimitMatchTags})) >= startReq.MaxSessions {
-		return echo.NewHTTPError(http.StatusTooManyRequests, fmt.Sprintf("session limit reached: maximum %d sessions", startReq.MaxSessions))
-	}
-	reuseSession := startReq.ReuseSession
-	// Reuse and limit controls belong to this /start invocation and must not be
-	// persisted as part of the session's restart configuration.
-	startReq.ReuseMatchTags, startReq.ReuseMessage, startReq.StopBeforeReuse = nil, "", false
-	startReq.ReuseSession = false
-	startReq.LimitMatchTags, startReq.MaxSessions = nil, 0
 	if startReq.SessionProfileVersion < 0 || (startReq.SessionProfileVersion > 0 && startReq.SessionProfileID == "") {
 		return echo.NewHTTPError(http.StatusBadRequest, "session_profile_version requires an explicit session_profile_id")
 	}
 
 	// Persist the explicit input before profile defaults are merged.
-	startInput, err := json.Marshal(startReq)
+	input := startReq
+	input.ReuseMatchTags, input.ReuseMessage, input.StopBeforeReuse = nil, "", false
+	input.ReuseSession = false
+	input.LimitMatchTags, input.MaxSessions = nil, 0
+	startInput, err := json.Marshal(input)
 	if err != nil {
 		return echo.NewHTTPError(500, "failed to preserve session input")
 	}
@@ -772,6 +749,31 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 			return echo.NewHTTPError(http.StatusForbidden, "session profile authorizes a team the current user cannot read")
 		}
 	}
+	reuseResolution := map[string]interface{}{"reason": "reuse_not_requested", "requested": false}
+	if dryRun {
+		if existingID, reused, status, err := c.previewReuseStartSession(ctx, startReq, userID); err != nil {
+			return err
+		} else if reused {
+			return ctx.JSON(http.StatusOK, map[string]interface{}{
+				"dry_run": true, "session_id": existingID, "decision": "reuse",
+				"reuse":      map[string]interface{}{"session_id": existingID, "status": status, "stop_before_reuse": startReq.StopBeforeReuse},
+				"resolution": map[string]interface{}{"reuse": map[string]interface{}{"requested": true, "reason": "matching_live_session_selected", "session_id": existingID, "status": status}},
+			})
+		} else if len(startReq.ReuseMatchTags) > 0 && startReq.ReuseMessage != "" {
+			reuseResolution = map[string]interface{}{"reason": "no_matching_live_session", "requested": true}
+		}
+	} else if existingID, reused, err := c.reuseStartSession(ctx, startReq, userID); err != nil {
+		return err
+	} else if reused {
+		return ctx.JSON(http.StatusOK, map[string]interface{}{"session_id": existingID, "session_reused": true})
+	}
+	if startReq.MaxSessions > 0 && len(c.getSessionManager().ListSessions(entities.SessionFilter{Tags: startReq.LimitMatchTags})) >= startReq.MaxSessions {
+		return echo.NewHTTPError(http.StatusTooManyRequests, fmt.Sprintf("session limit reached: maximum %d sessions", startReq.MaxSessions))
+	}
+	reuseSession := startReq.ReuseSession
+	startReq.ReuseMatchTags, startReq.ReuseMessage, startReq.StopBeforeReuse = nil, "", false
+	startReq.ReuseSession = false
+	startReq.LimitMatchTags, startReq.MaxSessions = nil, 0
 	applySessionTTLDefault(&startReq, sessionTTLDefault, reuseSession)
 	var sessionTTLDuration time.Duration
 	if ttlValue := sessionuc.ResolveSessionTTL(startReq.Params); ttlValue != "" {
@@ -2824,6 +2826,7 @@ func (c *SessionController) remoteResumeSettings(ctx echo.Context, route *reposi
 			settings.Session.AutoSuspendMinutes = policy.IdleTimeoutMinutes
 		}
 	}
+	settings.Session.WorkloadIdentityTeamID = route.WorkloadIdentityTeamID
 	settings.ParentRuntime = refreshedParentRuntime(ctx, persistedParentRuntime, route, allocation)
 	body, err := json.Marshal(&settings)
 	if err != nil {
@@ -3647,11 +3650,13 @@ func applySessionProfile(
 		}
 		// Tags: profile is base, request keys override
 		if len(cfg.Tags()) > 0 {
+			if _, supplied := startReq.Tags[sessionrunnercore.WorkloadIdentityTag]; !supplied && profile.Scope() == entities.ScopeTeam {
+				if _, inherited := cfg.Tags()[sessionrunnercore.WorkloadIdentityTag]; inherited {
+					startReq.WorkloadIdentityTeamID = profile.TeamID()
+				}
+			}
 			merged := make(map[string]string, len(cfg.Tags()))
 			for k, v := range cfg.Tags() {
-				if k == sessionrunnercore.WorkloadIdentityTag {
-					continue
-				}
 				merged[k] = v
 			}
 			for k, v := range startReq.Tags {

@@ -1807,6 +1807,7 @@ func (m *KubernetesSessionManager) ClaimPoolStockSession(ctx context.Context, se
 		current, err := m.AuthorizeWorkloadIdentity(coreRunner.WorkloadIdentitySubject{
 			Profile: service.Labels[workloadIdentityProfileLabel],
 			Scope:   coreRunner.SubjectType(settings.Session.Scope), UserID: settings.Session.UserID, TeamID: settings.Session.TeamID,
+			ResourceTeamID: settings.Session.WorkloadIdentityTeamID,
 		})
 		if err != nil || current != revision {
 			return coreRunner.ErrUnauthorized
@@ -1822,7 +1823,8 @@ func (m *KubernetesSessionManager) ClaimPoolStockSession(ctx context.Context, se
 				stored.ParentRuntime.Generation != parentRuntime.Generation ||
 				subtle.ConstantTimeCompare([]byte(stored.ParentRuntime.Token), []byte(parentRuntime.Token)) != 1 ||
 				stored.Session.UserID != settings.Session.UserID || stored.Session.Scope != settings.Session.Scope ||
-				stored.Session.TeamID != settings.Session.TeamID {
+				stored.Session.TeamID != settings.Session.TeamID ||
+				stored.Session.WorkloadIdentityTeamID != settings.Session.WorkloadIdentityTeamID {
 				return coreRunner.ErrUnauthorized
 			}
 			return nil
@@ -2794,6 +2796,7 @@ func (m *KubernetesSessionManager) EnsureSessionWorkload(ctx context.Context, id
 		}
 		revision, err := m.AuthorizeWorkloadIdentity(coreRunner.WorkloadIdentitySubject{
 			Profile: identity.Profile, Scope: coreRunner.SubjectType(meta.Scope), UserID: meta.UserID, TeamID: meta.TeamID,
+			ResourceTeamID: meta.WorkloadIdentityTeamID,
 		})
 		if err != nil || revision != identity.Revision {
 			return session, false, coreRunner.ErrUnauthorized

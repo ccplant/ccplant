@@ -44,6 +44,7 @@ type routeJSON struct {
 	TeamID                     string                            `json:"team_id,omitempty"`
 	Pool                       string                            `json:"pool,omitempty"`
 	WorkloadIdentityProfile    string                            `json:"workload_identity_profile,omitempty"`
+	WorkloadIdentityTeamID     string                            `json:"workload_identity_team_id,omitempty"`
 	Tags                       map[string]string                 `json:"tags,omitempty"`
 	StartedAt                  time.Time                         `json:"started_at,omitempty"`
 	InitialMessage             string                            `json:"initial_message,omitempty"`
@@ -103,6 +104,7 @@ func (r *KubernetesSessionRouteRepository) Save(ctx context.Context, route *port
 		TeamID:                     route.TeamID,
 		Pool:                       route.Pool,
 		WorkloadIdentityProfile:    route.WorkloadIdentityProfile,
+		WorkloadIdentityTeamID:     route.WorkloadIdentityTeamID,
 		Tags:                       route.Tags,
 		StartedAt:                  route.StartedAt,
 		InitialMessage:             route.InitialMessage,
@@ -254,6 +256,7 @@ func (r *KubernetesSessionRouteRepository) GetFresh(ctx context.Context, session
 		TeamID:                     rj.TeamID,
 		Pool:                       rj.Pool,
 		WorkloadIdentityProfile:    rj.WorkloadIdentityProfile,
+		WorkloadIdentityTeamID:     rj.WorkloadIdentityTeamID,
 		Tags:                       rj.Tags,
 		StartedAt:                  rj.StartedAt,
 		InitialMessage:             rj.InitialMessage,
@@ -443,6 +446,7 @@ func decodeSessionRoutes(secrets []corev1.Secret) []*portrepos.SessionRoute {
 			TeamID:                     rj.TeamID,
 			Pool:                       rj.Pool,
 			WorkloadIdentityProfile:    rj.WorkloadIdentityProfile,
+			WorkloadIdentityTeamID:     rj.WorkloadIdentityTeamID,
 			Tags:                       rj.Tags,
 			StartedAt:                  rj.StartedAt,
 			InitialMessage:             rj.InitialMessage,

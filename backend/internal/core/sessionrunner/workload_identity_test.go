@@ -9,13 +9,15 @@ func TestWorkloadIdentityPolicyUsesOnlyAuthorizedScope(t *testing.T) {
 		subject WorkloadIdentitySubject
 		allowed bool
 	}{
-		{"allowed user", WorkloadIdentitySubject{"data", SubjectUser, "alice", ""}, true},
-		{"allowed team", WorkloadIdentitySubject{"data", SubjectTeam, "bob", "analytics"}, true},
-		{"user cannot use team allowance", WorkloadIdentitySubject{"data", SubjectUser, "bob", "analytics"}, false},
-		{"team cannot use user allowance", WorkloadIdentitySubject{"data", SubjectTeam, "alice", "other"}, false},
-		{"team requires authenticated user", WorkloadIdentitySubject{"data", SubjectTeam, "", "analytics"}, false},
-		{"scope required", WorkloadIdentitySubject{"data", "", "alice", ""}, false},
-		{"profile required", WorkloadIdentitySubject{"", SubjectUser, "alice", ""}, false},
+		{"allowed user", WorkloadIdentitySubject{"data", SubjectUser, "alice", "", ""}, true},
+		{"team profile for personal session", WorkloadIdentitySubject{"data", SubjectUser, "bob", "", "analytics"}, true},
+		{"resource team must be allowed", WorkloadIdentitySubject{"data", SubjectUser, "alice", "", "other"}, false},
+		{"allowed team", WorkloadIdentitySubject{"data", SubjectTeam, "bob", "analytics", ""}, true},
+		{"user cannot use team allowance", WorkloadIdentitySubject{"data", SubjectUser, "bob", "analytics", ""}, false},
+		{"team cannot use user allowance", WorkloadIdentitySubject{"data", SubjectTeam, "alice", "other", ""}, false},
+		{"team requires authenticated user", WorkloadIdentitySubject{"data", SubjectTeam, "", "analytics", ""}, false},
+		{"scope required", WorkloadIdentitySubject{"data", "", "alice", "", ""}, false},
+		{"profile required", WorkloadIdentitySubject{"", SubjectUser, "alice", "", ""}, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
