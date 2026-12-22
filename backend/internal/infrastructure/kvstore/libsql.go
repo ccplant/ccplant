@@ -836,7 +836,11 @@ func unmarshalRecordMetadata(data []byte) (map[string]string, error) {
 
 // go-libsql formats native Hrana failures as plain strings. Match the
 // diagnostic prefix and status, so a response body cannot trigger a retry.
-var transientLibSQLRead = regexp.MustCompile("^[0-9]+: Error (?:preparing|executing) statement: Hrana: `(?:api error: `status=(?:408|429|502|503|504) [^\n]*, body=|http error: `(?:connection closed before message completed|connection reset by peer|operation timed out)``)")
+var transientLibSQLRead = regexp.MustCompile(
+	"^[0-9]+: Error (?:preparing|executing) statement: Hrana: `(?:" +
+		"api error: `status=(?:408|429|502|503|504) [^\n]*, body=|" +
+		"http error: `(?:connection closed before message completed|connection reset by peer|" +
+		"connection error: Connection reset by peer \\(os error [0-9]+\\)|operation timed out)``)")
 
 func (s *LibSQLStore) markTransientRead(err error) error {
 	_, diagnostic, found := strings.Cut(err.Error(), "\nerror code = ")
