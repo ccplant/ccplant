@@ -14,7 +14,9 @@ The resource tables are:
 - `agentapi_personal_api_keys`, `agentapi_api_tokens`, and `agentapi_local_users`
 - `agentapi_sandbox_policies` and `agentapi_sandbox_domains`
 - `agentapi_session_routes` and `agentapi_session_profiles`
-- `agentapi_webhooks`, `agentapi_slackbots`, and `agentapi_schedules`
+- `agentapi_webhooks`, `agentapi_webhook_deliveries`, `agentapi_slackbots`, and `agentapi_schedules`
+- `agentapi_audit_events` and `agentapi_session_ttl_deletions` (both legacy and v2 TTL records)
+- `agentapi_esm_frames`, `agentapi_esm_request_owners`, `agentapi_esm_commands`, `agentapi_esm_connections`, and `agentapi_esm_command_acks`
 - `agentapi_codex_auth_attempts` and `agentapi_codex_auth_locks`
 - `agentapi_system_settings`
 
@@ -23,7 +25,7 @@ kept in the Kubernetes-compatible representation so the repository behavior,
 envelope encryption, and Kubernetes/libSQL replication remain identical.
 Version columns retain optimistic concurrency semantics.
 
-Dedicated resource tables have a fixed Kubernetes object kind, so they do not
+Dedicated libSQL resource tables have a fixed Kubernetes object kind, so they do not
 store a redundant `kind` column and use `(namespace, key)` as their primary
 key. The `agentapi_kv` fallback can contain both Secrets and ConfigMaps and
 therefore retains `kind` and the `(kind, namespace, key)` primary key. Startup
@@ -61,6 +63,21 @@ during this schema transition; an older process only knows `agentapi_kv` and
 must not write concurrently with the resource-table migration.
 
 ## PostgreSQL and encrypted SQL-to-SQL migration
+
+PostgreSQL stores classified documents in physical partitions using the same
+resource names and classification as libSQL. Queries continue through the
+`agentapi_kv` partitioned parent. Unclassified documents are stored in
+`agentapi_kv_unclassified`. When new partitions are added on startup, matching
+documents are moved from the fallback partition in the same transaction.
+
+The first startup against the old PostgreSQL schema replaces the heap table
+with the partitioned parent and copies the rows inside one transaction.
+The copy preserves versions, timestamps, ownership scopes, metadata, and
+encrypted values. The migration takes an exclusive table lock and requires
+space for both copies during the transaction. Stop all old PostgreSQL writers
+before the first upgraded process connects, then start the remaining writers
+on the upgraded release. Older binaries cannot insert into the partitioned
+schema because they do not supply the partition key.
 
 PostgreSQL is available only as `postgres-encrypted`; there is deliberately no
 plaintext `postgres` mode. Values use the same envelope format and key

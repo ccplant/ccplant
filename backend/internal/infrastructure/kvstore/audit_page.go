@@ -14,7 +14,7 @@ import (
 )
 
 const AuditKeyPrefix = "ccplant-audit-"
-const auditKeyRange = "kind = 'secret' AND key >= 'ccplant-audit-' AND key < 'ccplant-audit.'"
+const auditTable = "agentapi_audit_events"
 const auditPageColumns = "key, version, metadata, owner_scope, value"
 
 var ErrInvalidAuditCursor = errors.New("invalid audit cursor")
@@ -47,16 +47,15 @@ func parseAuditPosition(cursor string) (auditPosition, error) {
 }
 
 const libSQLAuditTime = "rtrim(updated_at, 'Z')"
-const libSQLAuditIndex = "CREATE INDEX IF NOT EXISTS agentapi_kv_audit_order ON agentapi_kv (namespace, " + libSQLAuditTime + " DESC, key DESC) WHERE " + auditKeyRange
-const postgresAuditKeyRange = `kind = 'secret' AND key COLLATE "C" >= 'ccplant-audit-' AND key COLLATE "C" < 'ccplant-audit.'`
-const postgresAuditIndex = `CREATE INDEX IF NOT EXISTS agentapi_kv_audit_order ON agentapi_kv (namespace, updated_at DESC, key COLLATE "C" DESC) WHERE ` + postgresAuditKeyRange
+const libSQLAuditIndex = "CREATE INDEX IF NOT EXISTS agentapi_audit_events_order ON " + auditTable + " (namespace, " + libSQLAuditTime + " DESC, key DESC)"
+const postgresAuditIndex = `CREATE INDEX IF NOT EXISTS agentapi_audit_events_order ON ` + auditTable + ` (namespace, updated_at DESC, key COLLATE "C" DESC)`
 
 func (s *LibSQLStore) ListAuditPage(ctx context.Context, namespace, cursor string, limit int) ([]Record, string, error) {
 	p, err := parseAuditPosition(cursor)
 	if err != nil {
 		return nil, "", err
 	}
-	statement := "SELECT " + auditPageColumns + ", " + libSQLAuditTime + " FROM agentapi_kv WHERE namespace = ? AND " + auditKeyRange
+	statement := "SELECT " + auditPageColumns + ", " + libSQLAuditTime + " FROM " + auditTable + " WHERE namespace = ?"
 	args := []any{namespace}
 	if cursor != "" {
 		statement += " AND " + libSQLAuditTime + " <= ? AND (" + libSQLAuditTime + ", key) < (?, ?)"
@@ -74,7 +73,7 @@ func (s *PostgreSQLStore) ListAuditPage(ctx context.Context, namespace, cursor s
 	if err != nil {
 		return nil, "", err
 	}
-	statement := "SELECT " + auditPageColumns + ", updated_at FROM agentapi_kv WHERE namespace = $1 AND " + postgresAuditKeyRange
+	statement := "SELECT " + auditPageColumns + ", updated_at FROM " + auditTable + " WHERE namespace = $1"
 	args := []any{namespace}
 	pageLimit := "$2"
 	if cursor != "" {

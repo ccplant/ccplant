@@ -16,6 +16,7 @@ import (
 // resource independently instead of mixing every document in agentapi_kv.
 type libSQLResourceTable struct {
 	name, labelKey, labelValue, keyPrefix string
+	alternateLabelValue                   string
 	kind                                  Kind
 	indexColumns                          []string
 }
@@ -58,6 +59,7 @@ var libSQLLabelColumns = map[string]string{
 }
 
 var libSQLResourceTables = []libSQLResourceTable{
+	{name: auditTable, kind: KindSecret, keyPrefix: AuditKeyPrefix},
 	{name: "agentapi_settings", kind: KindSecret, labelKey: "agentapi.proxy/settings", labelValue: "true"},
 	{name: "agentapi_credentials", kind: KindSecret, labelKey: "agentapi.proxy/credentials", labelValue: "true"},
 	{name: "agentapi_shares", kind: KindConfigMap, labelKey: "agentapi.proxy/shares", labelValue: "true"},
@@ -75,6 +77,7 @@ var libSQLResourceTables = []libSQLResourceTable{
 	{name: "agentapi_session_profiles", kind: KindSecret, labelKey: "agentapi.proxy/session-profile", labelValue: "true", indexColumns: []string{"principal_id", "creator_id", "resource_scope"}},
 	{name: "agentapi_slackbots", kind: KindSecret, labelKey: "agentapi.proxy/slackbot", labelValue: "true", indexColumns: []string{"principal_id", "creator_id", "resource_scope"}},
 	{name: "agentapi_webhooks", kind: KindSecret, labelKey: "agentapi.proxy/webhook", labelValue: "true", indexColumns: []string{"principal_id", "creator_id", "resource_scope"}},
+	{name: "agentapi_webhook_deliveries", kind: KindSecret, labelKey: "agentapi.proxy/webhook-delivery", labelValue: "true"},
 	{name: "agentapi_user_team_mappings", kind: KindConfigMap, labelKey: "agentapi.proxy/type", labelValue: "user-team-mapping"},
 	{name: "agentapi_codex_auth_attempts", kind: KindSecret, labelKey: "agentapi.proxy/codex-device-auth-attempt", labelValue: "true"},
 	{name: "agentapi_codex_auth_locks", kind: KindSecret, labelKey: "agentapi.proxy/codex-device-auth-attempt", labelValue: "lock"},
@@ -88,7 +91,12 @@ var libSQLResourceTables = []libSQLResourceTable{
 	{name: "agentapi_session_allocations", kind: KindSecret, labelKey: "agentapi.proxy/session-runner-resource", labelValue: "allocation", indexColumns: []string{"runner_pool", "runner_manager", "runner_status", "runner_dind"}},
 	{name: "agentapi_session_configurations", kind: KindSecret, labelKey: "agentapi.proxy/session-runner-resource", labelValue: "configuration"},
 	{name: "agentapi_session_allocation_settings", kind: KindSecret, labelKey: "agentapi.proxy/session-runner-resource", labelValue: "allocation-settings"},
-	{name: "agentapi_session_ttl_deletions", kind: KindConfigMap, labelKey: "agentapi.proxy/session-ttl-deletion", labelValue: "true"},
+	{name: "agentapi_session_ttl_deletions", kind: KindConfigMap, labelKey: "agentapi.proxy/session-ttl-deletion", labelValue: "true", alternateLabelValue: "v2"},
+	{name: "agentapi_esm_frames", kind: KindConfigMap, labelKey: "agentapi.proxy/type", labelValue: "esm-frame"},
+	{name: "agentapi_esm_request_owners", kind: KindConfigMap, labelKey: "agentapi.proxy/type", labelValue: "esm-request-owner"},
+	{name: "agentapi_esm_commands", kind: KindConfigMap, labelKey: "agentapi.proxy/type", labelValue: "esm-command"},
+	{name: "agentapi_esm_connections", kind: KindConfigMap, labelKey: "agentapi.proxy/type", labelValue: "esm-connection"},
+	{name: "agentapi_esm_command_acks", kind: KindConfigMap, labelKey: "agentapi.proxy/type", labelValue: "esm-command-ack"},
 	{name: "agentapi_deliveries", kind: KindConfigMap, labelKey: "agentapi.proxy/delivery", labelValue: "true"},
 	{name: "agentapi_delivery_events", kind: KindConfigMap, labelKey: "agentapi.proxy/delivery-event", labelValue: "true"},
 }
@@ -148,7 +156,14 @@ func libSQLTablesForSelector(selector labels.Selector) []string {
 		}
 		values := requirement.Values()
 		for _, resource := range libSQLResourceTables {
-			if resource.labelKey == requirement.Key() && values.Has(resource.labelValue) {
+			if resource.labelKey != requirement.Key() {
+				continue
+			}
+			allowed := []string{resource.labelValue}
+			if resource.alternateLabelValue != "" {
+				allowed = append(allowed, resource.alternateLabelValue)
+			}
+			if len(values) > 0 && len(values.Clone().Delete(allowed...)) == 0 {
 				return []string{resource.name}
 			}
 		}
@@ -161,7 +176,9 @@ func libSQLTableForRecord(record Record) string {
 		if resource.kind != record.Kind {
 			continue
 		}
-		if resource.labelKey != "" && record.Labels[resource.labelKey] == resource.labelValue {
+		value := record.Labels[resource.labelKey]
+		if resource.labelKey != "" && (value == resource.labelValue ||
+			resource.alternateLabelValue != "" && value == resource.alternateLabelValue) {
 			return resource.name
 		}
 		if resource.keyPrefix != "" && strings.HasPrefix(record.Key, resource.keyPrefix) {
@@ -466,15 +483,20 @@ runner_dind = COALESCE(json_extract(metadata, '$.labels."agentapi.proxy/session-
 }
 
 // migrateLibSQLResourceTables moves records created by older releases out of
-// the catch-all table. INSERT OR IGNORE plus the correlated DELETE makes the
-// migration restart-safe if a process is interrupted between resource groups.
+// the catch-all table. Each resource moves in one transaction. Identical
+// copies can be reconciled, while conflicting rows abort without data loss.
 func migrateLibSQLResourceTables(ctx context.Context, db *sql.DB) error {
 	for _, resource := range libSQLResourceTables {
 		var predicate string
 		var args []any
 		if resource.labelKey != "" {
-			predicate = `json_extract(metadata, '$.labels."' || ? || '"') = ?`
+			predicate = `json_extract(metadata, '$.labels."' || ? || '"') IN (?, ?)`
 			args = []any{resource.labelKey, resource.labelValue}
+			alternate := resource.labelValue
+			if resource.alternateLabelValue != "" {
+				alternate = resource.alternateLabelValue
+			}
+			args = append(args, alternate)
 		} else {
 			predicate = `substr(key, 1, length(?)) = ?`
 			args = []any{resource.keyPrefix, resource.keyPrefix}
@@ -491,8 +513,17 @@ FROM agentapi_kv WHERE kind = ? AND %s`, resource.name, predicate)
 		if _, err = tx.ExecContext(ctx, insert, migrationArgs...); err == nil {
 			remove := fmt.Sprintf(`DELETE FROM agentapi_kv WHERE kind = ? AND %s AND EXISTS (
 SELECT 1 FROM %s target WHERE target.namespace = agentapi_kv.namespace
-AND target.key = agentapi_kv.key)`, predicate, resource.name)
+AND target.key = agentapi_kv.key AND target.version = agentapi_kv.version
+AND target.value = agentapi_kv.value AND target.updated_at = agentapi_kv.updated_at
+AND target.owner_scope = agentapi_kv.owner_scope AND target.metadata = agentapi_kv.metadata)`, predicate, resource.name)
 			_, err = tx.ExecContext(ctx, remove, migrationArgs...)
+		}
+		if err == nil {
+			var conflicting bool
+			err = tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM agentapi_kv WHERE kind = ? AND "+predicate+")", migrationArgs...).Scan(&conflicting)
+			if err == nil && conflicting {
+				err = ErrConflict
+			}
 		}
 		if err != nil {
 			_ = tx.Rollback()
