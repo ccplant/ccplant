@@ -64,20 +64,19 @@ must not write concurrently with the resource-table migration.
 
 ## PostgreSQL and encrypted SQL-to-SQL migration
 
-PostgreSQL stores classified documents in physical partitions using the same
-resource names and classification as libSQL. Queries continue through the
-`agentapi_kv` partitioned parent. Unclassified documents are stored in
-`agentapi_kv_unclassified`. When new partitions are added on startup, matching
-documents are moved from the fallback partition in the same transaction.
+PostgreSQL uses the libSQL resource registry to route documents into independent
+tables. Each dedicated table has a fixed Kubernetes kind and a primary key of
+`(namespace, key)`. Generic Kubernetes compatibility objects are stored by
+kind in `agentapi_secrets` and `agentapi_config_maps`.
 
-The first startup against the old PostgreSQL schema replaces the heap table
-with the partitioned parent and copies the rows inside one transaction.
-The copy preserves versions, timestamps, ownership scopes, metadata, and
-encrypted values. The migration takes an exclusive table lock and requires
-space for both copies during the transaction. Stop all old PostgreSQL writers
-before the first upgraded process connects, then start the remaining writers
-on the upgraded release. Older binaries cannot insert into the partitioned
-schema because they do not supply the partition key.
+The first upgraded process copies rows from either legacy layout (a single
+table or a partitioned parent) into the resource tables and drops
+`agentapi_kv` in the same transaction. It preserves versions, timestamps,
+ownership scopes, metadata, and encrypted values. The migration takes an
+exclusive lock on the old table and needs space for the staged rows and new
+tables. Stop old PostgreSQL writers before the first upgraded process
+connects, then start the remaining writers on the upgraded release. The old
+PostgreSQL backend requires the retired table and cannot use the new schema.
 
 PostgreSQL is available only as `postgres-encrypted`; there is deliberately no
 plaintext `postgres` mode. Values use the same envelope format and key

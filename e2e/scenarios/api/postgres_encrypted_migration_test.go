@@ -31,6 +31,16 @@ func TestPostgreSQLEncryptedMigration(t *testing.T) {
 	if !strings.Contains(apiImage, "@sha256:") {
 		t.Fatal("E2E_API_IMAGE must use an immutable sha256 digest")
 	}
+	for _, schema := range []string{"plain", "partitioned"} {
+		t.Run(schema, func(t *testing.T) {
+			t.Parallel()
+			testPostgreSQLEncryptedMigration(t, namespace, apiImage, schema == "partitioned")
+		})
+	}
+}
+
+func testPostgreSQLEncryptedMigration(t *testing.T, namespace, apiImage string, partitioned bool) {
+	t.Helper()
 	name := apitest.UniqueName()
 	sourceDB := filepath.Join(t.TempDir(), "source.db")
 	createEncryptedLibSQLFixture(t, sourceDB)
@@ -101,14 +111,23 @@ spec:
 	if _, err := kube(t.Context(), "", "wait", "--for=condition=Ready", "pod/"+name+"-postgres", "--timeout=2m"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := kube(t.Context(), "", "exec", name+"-postgres", "--", "psql", "-U", "ccplant", "-d", "ccplant", "-v", "ON_ERROR_STOP=1", "-c", `
+	legacySchema := `
 CREATE TABLE agentapi_kv (
   kind TEXT NOT NULL, namespace TEXT NOT NULL, key TEXT NOT NULL,
   version BIGINT NOT NULL, value BYTEA NOT NULL, updated_at TIMESTAMPTZ NOT NULL,
   owner_scope TEXT NOT NULL, metadata JSONB NOT NULL,
   PRIMARY KEY (kind, namespace, key)
-);
-INSERT INTO agentapi_kv VALUES
+);`
+	if partitioned {
+		legacySchema = strings.Replace(legacySchema, "kind TEXT NOT NULL", "resource_table TEXT NOT NULL DEFAULT 'agentapi_kv_unclassified', kind TEXT NOT NULL", 1)
+		legacySchema = strings.Replace(legacySchema, "PRIMARY KEY (kind, namespace, key)\n);", "PRIMARY KEY (kind, namespace, key, resource_table)\n) PARTITION BY LIST (resource_table);", 1)
+		legacySchema += `
+CREATE TABLE agentapi_kv_unclassified PARTITION OF agentapi_kv FOR VALUES IN ('agentapi_kv_unclassified');
+CREATE TABLE agentapi_settings PARTITION OF agentapi_kv FOR VALUES IN ('agentapi_settings');
+`
+	}
+	legacySchema += `
+INSERT INTO agentapi_kv (kind, namespace, key, version, value, updated_at, owner_scope, metadata) VALUES
   ('secret', 'legacy', 'settings', 7, decode('deadbeef', 'hex'), '2026-01-01T00:00:00Z', 'legacy-owner',
    '{"format":"agentapi-kv-metadata/v1","labels":{"agentapi.proxy/settings":"true"}}'),
   ('secret', 'legacy', 'ccplant-audit-event', 3, decode('aa', 'hex'), '2026-01-01T00:00:00Z', '', '{"labels":{}}'),
@@ -116,7 +135,11 @@ INSERT INTO agentapi_kv VALUES
   ('configmap', 'legacy', 'esm-command', 5, decode('cc', 'hex'), '2026-01-01T00:00:00Z', '', '{"labels":{"agentapi.proxy/type":"esm-command"}}'),
   ('configmap', 'legacy', 'ttl-v2', 6, decode('dd', 'hex'), '2026-01-01T00:00:00Z', '', '{"labels":{"agentapi.proxy/session-ttl-deletion":"v2"}}'),
   ('configmap', 'legacy', 'unclassified', 2, decode('beef', 'hex'), '2026-01-01T00:00:00Z', '', '{"labels":{}}');
-`); err != nil {
+`
+	if partitioned {
+		legacySchema += "UPDATE agentapi_kv SET resource_table = 'agentapi_settings' WHERE key = 'settings';"
+	}
+	if _, err := kube(t.Context(), "", "exec", name+"-postgres", "--", "psql", "-U", "ccplant", "-d", "ccplant", "-v", "ON_ERROR_STOP=1", "-c", legacySchema); err != nil {
 		t.Fatal(err)
 	}
 	postgresURL := fmt.Sprintf("postgres://ccplant:e2e-password@%s-postgres:5432/ccplant?sslmode=disable", name)
@@ -198,16 +221,33 @@ spec:
 		t.Fatalf("roundtrip marker missing: %s", logs)
 	}
 	raw, err := kube(t.Context(), "", "exec", name+"-postgres", "--", "psql", "-U", "ccplant", "-d", "ccplant", "-Atc",
-		`SELECT tableoid::regclass || ':' || (convert_from(value, 'UTF8')::jsonb->>'format') || ':' || (convert_from(value, 'UTF8')::jsonb->>'key_id') FROM agentapi_kv WHERE namespace='e2e' AND key='e2e-settings'`)
+		`SELECT tableoid::regclass || ':' || (convert_from(value, 'UTF8')::jsonb->>'format') || ':' || (convert_from(value, 'UTF8')::jsonb->>'key_id') FROM agentapi_settings WHERE namespace='e2e' AND key='e2e-settings'`)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if raw != "agentapi_settings:agentapi-kv-envelope/v1:postgres" {
-		t.Fatalf("expected the PostgreSQL settings partition and encrypted envelope, got %q", raw)
+		t.Fatalf("expected the PostgreSQL settings table and encrypted envelope, got %q", raw)
+	}
+	schema, err := kube(t.Context(), "", "exec", name+"-postgres", "--", "psql", "-U", "ccplant", "-d", "ccplant", "-Atc", `
+SELECT to_regclass('agentapi_kv') IS NULL AND to_regclass('agentapi_kv_unclassified') IS NULL
+AND NOT EXISTS (
+  SELECT FROM pg_class WHERE relnamespace = 'public'::regnamespace
+  AND relname LIKE 'agentapi_%' AND (relispartition OR relkind = 'p')
+)`)
+	if err != nil || schema != "t" {
+		t.Fatalf("expected standalone resource tables and removal of the legacy parent: %q, %v", schema, err)
 	}
 	legacy, err := kube(t.Context(), "", "exec", name+"-postgres", "--", "psql", "-U", "ccplant", "-d", "ccplant", "-Atc", `
-SELECT tableoid::regclass || ':' || version || ':' || owner_scope || ':' || encode(value, 'hex')
-FROM agentapi_kv WHERE namespace = 'legacy' AND updated_at = '2026-01-01T00:00:00Z' ORDER BY key`)
+SELECT resource || ':' || version || ':' || owner_scope || ':' || encode(value, 'hex')
+FROM (
+  SELECT tableoid::regclass AS resource, key, version, owner_scope, value, updated_at, namespace FROM agentapi_audit_events
+  UNION ALL SELECT tableoid::regclass, key, version, owner_scope, value, updated_at, namespace FROM agentapi_webhook_deliveries
+  UNION ALL SELECT tableoid::regclass, key, version, owner_scope, value, updated_at, namespace FROM agentapi_esm_commands
+  UNION ALL SELECT tableoid::regclass, key, version, owner_scope, value, updated_at, namespace FROM agentapi_settings
+  UNION ALL SELECT tableoid::regclass, key, version, owner_scope, value, updated_at, namespace FROM agentapi_session_ttl_deletions
+  UNION ALL SELECT tableoid::regclass, key, version, owner_scope, value, updated_at, namespace FROM agentapi_config_maps
+) AS resources
+WHERE namespace = 'legacy' AND updated_at = '2026-01-01T00:00:00Z' ORDER BY key`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,7 +257,7 @@ FROM agentapi_kv WHERE namespace = 'legacy' AND updated_at = '2026-01-01T00:00:0
 		"agentapi_esm_commands:5::cc",
 		"agentapi_settings:7:legacy-owner:deadbeef",
 		"agentapi_session_ttl_deletions:6::dd",
-		"agentapi_kv_unclassified:2::beef",
+		"agentapi_config_maps:2::beef",
 	}, "\n")
 	if legacy != wantLegacy {
 		t.Fatalf("unexpected legacy rows after migration: %q", legacy)
