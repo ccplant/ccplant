@@ -45,7 +45,26 @@ func NewLibSQLStore(ctx context.Context, databaseURL, authToken string) (*LibSQL
 		return nil, fmt.Errorf("open libSQL database: %w", err)
 	}
 	s := &LibSQLStore{db: db, remote: libsqlpool.IsRemote(databaseURL)}
-	if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS agentapi_kv (
+	var legacy bool
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS (
+SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'agentapi_kv')`).Scan(&legacy); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("inspect legacy libSQL schema: %w", err)
+	}
+	if legacy {
+		if _, err := db.ExecContext(ctx, `ALTER TABLE agentapi_kv RENAME TO agentapi_extension_records`); err != nil {
+			// Another process may have renamed the table after the catalog read.
+			var renamed bool
+			checkErr := db.QueryRowContext(ctx, `SELECT
+EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'agentapi_extension_records')
+AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'agentapi_kv')`).Scan(&renamed)
+			if checkErr != nil || !renamed {
+				_ = db.Close()
+				return nil, fmt.Errorf("rename legacy libSQL table: %w", err)
+			}
+		}
+	}
+	if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS agentapi_extension_records (
 kind TEXT NOT NULL, namespace TEXT NOT NULL, key TEXT NOT NULL,
 version INTEGER NOT NULL, value BLOB NOT NULL, updated_at TEXT NOT NULL,
 	owner_scope TEXT NOT NULL DEFAULT '',
@@ -97,7 +116,7 @@ func ensureLibSQLLookupIndexes(ctx context.Context, db *sql.DB) error {
 }
 
 func ensureLibSQLOwnerScope(ctx context.Context, db *sql.DB) error {
-	rows, err := db.QueryContext(ctx, `PRAGMA table_info(agentapi_kv)`)
+	rows, err := db.QueryContext(ctx, `PRAGMA table_info(agentapi_extension_records)`)
 	if err != nil {
 		return fmt.Errorf("inspect libSQL owner scope schema: %w", err)
 	}
@@ -117,11 +136,11 @@ func ensureLibSQLOwnerScope(ctx context.Context, db *sql.DB) error {
 		return err
 	}
 	if !hasColumn {
-		if _, err := db.ExecContext(ctx, `ALTER TABLE agentapi_kv ADD COLUMN owner_scope TEXT NOT NULL DEFAULT ''`); err != nil {
+		if _, err := db.ExecContext(ctx, `ALTER TABLE agentapi_extension_records ADD COLUMN owner_scope TEXT NOT NULL DEFAULT ''`); err != nil {
 			return fmt.Errorf("add libSQL owner scope: %w", err)
 		}
 	}
-	backfill, err := db.QueryContext(ctx, `SELECT kind, namespace, key, metadata FROM agentapi_kv WHERE owner_scope = ''`)
+	backfill, err := db.QueryContext(ctx, `SELECT kind, namespace, key, metadata FROM agentapi_extension_records WHERE owner_scope = ''`)
 	if err != nil {
 		return fmt.Errorf("list libSQL owner scope backfill: %w", err)
 	}
@@ -149,7 +168,7 @@ func ensureLibSQLOwnerScope(ctx context.Context, db *sql.DB) error {
 		return err
 	}
 	for _, item := range pending {
-		if _, err := db.ExecContext(ctx, `UPDATE agentapi_kv SET owner_scope = ? WHERE kind = ? AND namespace = ? AND key = ? AND owner_scope = ''`, item.scope, item.kind, item.namespace, item.key); err != nil {
+		if _, err := db.ExecContext(ctx, `UPDATE agentapi_extension_records SET owner_scope = ? WHERE kind = ? AND namespace = ? AND key = ? AND owner_scope = ''`, item.scope, item.kind, item.namespace, item.key); err != nil {
 			return fmt.Errorf("backfill owner scope for %s: %w", item.key, err)
 		}
 	}
@@ -228,7 +247,7 @@ FROM agentapi_kv_branch_keys_legacy`,
 }
 
 func ensureLibSQLMetadataColumn(ctx context.Context, db *sql.DB) error {
-	rows, err := db.QueryContext(ctx, `PRAGMA table_info(agentapi_kv)`)
+	rows, err := db.QueryContext(ctx, `PRAGMA table_info(agentapi_extension_records)`)
 	if err != nil {
 		return fmt.Errorf("inspect libSQL schema: %w", err)
 	}
@@ -254,14 +273,14 @@ func ensureLibSQLMetadataColumn(ctx context.Context, db *sql.DB) error {
 	if found {
 		return backfillLegacyLibSQLMetadata(ctx, db)
 	}
-	if _, err := db.ExecContext(ctx, `ALTER TABLE agentapi_kv ADD COLUMN metadata TEXT NOT NULL DEFAULT '{"format":"agentapi-kv-metadata/legacy","labels":{}}' CHECK (json_valid(metadata))`); err != nil {
+	if _, err := db.ExecContext(ctx, `ALTER TABLE agentapi_extension_records ADD COLUMN metadata TEXT NOT NULL DEFAULT '{"format":"agentapi-kv-metadata/legacy","labels":{}}' CHECK (json_valid(metadata))`); err != nil {
 		return fmt.Errorf("add libSQL metadata column: %w", err)
 	}
 	return backfillLegacyLibSQLMetadata(ctx, db)
 }
 
 func backfillLegacyLibSQLMetadata(ctx context.Context, db *sql.DB) error {
-	rows, err := db.QueryContext(ctx, `SELECT kind, namespace, key, value FROM agentapi_kv
+	rows, err := db.QueryContext(ctx, `SELECT kind, namespace, key, value FROM agentapi_extension_records
 WHERE json_extract(metadata, '$.format') = 'agentapi-kv-metadata/legacy'`)
 	if err != nil {
 		return fmt.Errorf("list legacy libSQL metadata: %w", err)
@@ -292,7 +311,7 @@ WHERE json_extract(metadata, '$.format') = 'agentapi-kv-metadata/legacy'`)
 		if err != nil {
 			return err
 		}
-		if _, err := db.ExecContext(ctx, `UPDATE agentapi_kv SET metadata = ? WHERE kind = ? AND namespace = ? AND key = ?`, metadata, record.kind, record.namespace, record.key); err != nil {
+		if _, err := db.ExecContext(ctx, `UPDATE agentapi_extension_records SET metadata = ? WHERE kind = ? AND namespace = ? AND key = ?`, metadata, record.kind, record.namespace, record.key); err != nil {
 			return fmt.Errorf("backfill metadata for legacy %s/%s: %w", record.kind, record.key, err)
 		}
 	}
