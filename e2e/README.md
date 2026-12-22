@@ -4,7 +4,7 @@
 `api.integration.heartbeat-observability` は preview の API に直接接続し、Manager heartbeat、待機 runner の割り当てポーリング、実行中 runtime のポーリングが認証を拒否した際に相関 UUID を返すことを確認します。不正な形式の相関 ID は返しません。テストは認証情報を送信せず、リソースは作成しません。
 `api.auth.github-broker-lease-preview` は `E2E_TARGET_API_URL` の preview API に対して、broker credential の省略と一意なテスト用 credential が 401 を返すことを確認します。GitHub 認証や実セッションは不要です。
 
-`api.integration.github-broker-libsql-faults` は preview image から取り出した `ccplant-server` の絶対パスを `E2E_BROKER_SERVER_BINARY` に、実 libSQL サーバーの `sqld` の絶対パスを `E2E_BROKER_LIBSQL_BINARY` に指定します。一時ディレクトリの空の DB とローカル HTTP プロキシを使い、一時 503、持続 503、応答停止をテスト用 lease の読み取りにだけ注入します。応答コード・再試行回数・5 秒の応答期限を確認し、API と DB のプロセスは終了時に停止します。
+`api.integration.github-broker-libsql-faults` は preview image から取り出した `ccplant-server` の絶対パスを `E2E_BROKER_SERVER_BINARY` に、実 libSQL サーバーの `sqld` の絶対パスを `E2E_BROKER_LIBSQL_BINARY` に指定します。一時ディレクトリの空の DB とローカル HTTP プロキシを使い、一時 503、持続 503、応答停止をテスト用 lease の読み取りにだけ注入します。応答コード・再試行回数・5 秒の応答期限を確認し、API・DB・Redis のプロセスは終了時に停止します。実行環境の PATH に `redis-server` が必要です。
 
 `frontend.settings.admin-audit-events` は管理画面の監査ログ一覧でカーソル付きの次ページ、前ページへの復帰、Bash 引数の遅延取得を検証します。API の応答はブラウザー内で固定し、実環境の監査ログにはアクセスしません。
 

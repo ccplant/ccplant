@@ -45,6 +45,17 @@ func TestGitHubBrokerLibSQLFaults(t *testing.T) {
 		t.Fatal("set E2E_BROKER_SERVER_BINARY and E2E_BROKER_LIBSQL_BINARY to absolute executable paths")
 	}
 	dir := t.TempDir()
+	redisBinary, err := exec.LookPath("redis-server")
+	if err != nil {
+		t.Fatal(err)
+	}
+	redisAddr := brokerFixtureAddress(t)
+	redisHost, redisPort, err := net.SplitHostPort(redisAddr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	startBrokerFixture(t, dir, redisBinary, nil, "--bind", redisHost, "--port", redisPort, "--save", "", "--appendonly", "no")
+	waitForBrokerRedis(t, redisAddr)
 	sqlAddr := brokerFixtureAddress(t)
 	startBrokerFixture(t, dir, sqlBinary, nil, "--http-listen-addr", sqlAddr, "--db-path", filepath.Join(dir, "libsql"))
 	sqlURL, err := url.Parse("http://" + sqlAddr)
@@ -88,6 +99,7 @@ func TestGitHubBrokerLibSQLFaults(t *testing.T) {
 	}
 	startBrokerFixture(t, dir, apiBinary, []string{
 		"AGENTAPI_KV_STORE_BACKEND=libsql",
+		"AGENTAPI_REDIS_ADDR=" + redisAddr,
 		"AGENTAPI_KV_STORE_DATABASE_URL=" + proxy.URL,
 		"AGENTAPI_SCHEDULE_WORKER_ENABLED=false",
 	}, "--port", port)
@@ -205,4 +217,18 @@ func waitForBrokerFixture(t *testing.T, healthURL string) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	t.Fatalf("fixture did not become healthy at %s", healthURL)
+}
+
+func waitForBrokerRedis(t *testing.T, addr string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		conn, err := net.DialTimeout("tcp", addr, time.Second)
+		if err == nil {
+			_ = conn.Close()
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatalf("Redis fixture did not start at %s", addr)
 }
