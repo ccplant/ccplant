@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/oklog/ulid/v2"
 	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
 )
 
@@ -88,7 +89,11 @@ func principalCanAccess(principal authzscope.Principal, labels map[string]string
 			if principal.Admin {
 				return true
 			}
-			return anyIdentityMatches(owner, principal.TeamIDs)
+			if anyIdentityMatches(owner, principal.TeamIDs) {
+				return true
+			}
+			return key == "agentapi.proxy/team-id" && labels["agentapi.proxy/team-config"] == "true" &&
+				matchesTeamConfigPrincipalLabel(owner, principal.TeamIDs)
 		}
 	}
 	for _, key := range userOwnerLabels {
@@ -111,6 +116,21 @@ func principalCanAccess(principal authzscope.Principal, labels map[string]string
 		}
 	}
 	return true
+}
+
+func matchesTeamConfigPrincipalLabel(owner string, teamIDs []string) bool {
+	// TeamConfig labels lowercase ULIDs, while authenticated team IDs keep
+	// the canonical uppercase ULID. Other resources use different labels.
+	for _, teamID := range teamIDs {
+		suffix, ok := strings.CutPrefix(teamID, "team-")
+		if !ok || strings.ToLower(teamID) != owner {
+			continue
+		}
+		if id, err := ulid.ParseStrict(suffix); err == nil && id.String() == suffix {
+			return true
+		}
+	}
+	return false
 }
 
 func anyIdentityMatches(stored string, identities []string) bool {

@@ -9,6 +9,7 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
+	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
 )
 
 type TeamConfigController struct {
@@ -117,7 +118,13 @@ func (c *TeamConfigController) Create(ctx echo.Context) error {
 	team.SetPrincipalID(teamID)
 	team.SetName(name)
 	team.SetOwnerIDs([]string{string(authz.User.ID())})
-	if err := c.repo.Save(ctx.Request().Context(), team); err != nil {
+	saveCtx := ctx.Request().Context()
+	if principal, ok := authzscope.FromContext(saveCtx); ok {
+		// The new team cannot be in the request's memberships until it is saved.
+		principal.TeamIDs = append([]string{teamID}, principal.TeamIDs...)
+		saveCtx = authzscope.WithPrincipal(saveCtx, principal)
+	}
+	if err := c.repo.Save(saveCtx, team); err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to create team").SetInternal(err)
 	}
 	return ctx.JSON(http.StatusCreated, teamConfigResponse(team))

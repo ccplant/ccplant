@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
@@ -88,6 +89,25 @@ func TestEncryptedStoreRejectsTeamSwap(t *testing.T) {
 	blue := authzscope.WithPrincipal(context.Background(), authzscope.Principal{ActorID: "member", UserID: "creator", TeamIDs: []string{"org/blue"}})
 	if _, err := store.Get(blue, KindSecret, "ns", "profile"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("other-team Get error = %v, want not found", err)
+	}
+}
+
+func TestTeamConfigStorageAcceptsCanonicalTeamPrincipal(t *testing.T) {
+	teamID := "team-01ARZ3NDEKTSV4RRFFQ69G5FAV"
+	principal := authzscope.Principal{TeamIDs: []string{teamID}}
+	labels := map[string]string{
+		"agentapi.proxy/team-id":     strings.ToLower(teamID),
+		"agentapi.proxy/team-config": "true",
+	}
+	if !principalCanAccess(principal, labels) {
+		t.Fatal("member could not access its TeamConfig")
+	}
+	if principalCanAccess(authzscope.Principal{TeamIDs: []string{"team-01ARZ3NDEKTSV4RRFFQ69G5FAW"}}, labels) {
+		t.Fatal("a different team could access the TeamConfig")
+	}
+	delete(labels, "agentapi.proxy/team-config")
+	if principalCanAccess(principal, labels) {
+		t.Fatal("TeamConfig label matching applied to another resource")
 	}
 }
 
