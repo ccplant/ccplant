@@ -118,7 +118,8 @@ CREATE TABLE agentapi_kv (
   owner_scope TEXT NOT NULL, metadata JSONB NOT NULL,
   PRIMARY KEY (kind, namespace, key)
 );`
-	if schema != "plain" {
+	partitioned := schema != "plain"
+	if partitioned {
 		legacySchema = strings.Replace(legacySchema, "kind TEXT NOT NULL", "resource_table TEXT NOT NULL DEFAULT 'agentapi_kv_unclassified', kind TEXT NOT NULL", 1)
 		legacySchema = strings.Replace(legacySchema, "PRIMARY KEY (kind, namespace, key)\n);", "PRIMARY KEY (kind, namespace, key, resource_table)\n) PARTITION BY LIST (resource_table);", 1)
 		legacySchema += `
