@@ -114,6 +114,8 @@ INSERT INTO agentapi_kv VALUES
   ('secret', 'legacy', 'ccplant-audit-event', 3, decode('aa', 'hex'), '2026-01-01T00:00:00Z', '', '{"labels":{}}'),
   ('secret', 'legacy', 'delivery', 4, decode('bb', 'hex'), '2026-01-01T00:00:00Z', '', '{"labels":{"agentapi.proxy/webhook-delivery":"true"}}'),
   ('configmap', 'legacy', 'esm-command', 5, decode('cc', 'hex'), '2026-01-01T00:00:00Z', '', '{"labels":{"agentapi.proxy/type":"esm-command"}}'),
+  ('secret', 'legacy', 'github-broker-record', 8, decode('ee', 'hex'), '2026-01-01T00:00:00Z', '', '{"labels":{}}'),
+  ('configmap', 'legacy', 'memory-record', 9, decode('ff', 'hex'), '2026-01-01T00:00:00Z', '', '{"labels":{"agentapi.proxy/type":"memory"}}'),
   ('configmap', 'legacy', 'ttl-v2', 6, decode('dd', 'hex'), '2026-01-01T00:00:00Z', '', '{"labels":{"agentapi.proxy/session-ttl-deletion":"v2"}}'),
   ('configmap', 'legacy', 'unclassified', 2, decode('beef', 'hex'), '2026-01-01T00:00:00Z', '', '{"labels":{}}');
 `); err != nil {
@@ -198,7 +200,7 @@ spec:
 		t.Fatalf("roundtrip marker missing: %s", logs)
 	}
 	raw, err := kube(t.Context(), "", "exec", name+"-postgres", "--", "psql", "-U", "ccplant", "-d", "ccplant", "-Atc",
-		`SELECT tableoid::regclass || ':' || (convert_from(value, 'UTF8')::jsonb->>'format') || ':' || (convert_from(value, 'UTF8')::jsonb->>'key_id') FROM agentapi_kv WHERE namespace='e2e' AND key='e2e-settings'`)
+		`SELECT tableoid::regclass || ':' || (convert_from(value, 'UTF8')::jsonb->>'format') || ':' || (convert_from(value, 'UTF8')::jsonb->>'key_id') FROM agentapi_records WHERE namespace='e2e' AND key='e2e-settings'`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,7 +209,7 @@ spec:
 	}
 	legacy, err := kube(t.Context(), "", "exec", name+"-postgres", "--", "psql", "-U", "ccplant", "-d", "ccplant", "-Atc", `
 SELECT tableoid::regclass || ':' || version || ':' || owner_scope || ':' || encode(value, 'hex')
-FROM agentapi_kv WHERE namespace = 'legacy' AND updated_at = '2026-01-01T00:00:00Z' ORDER BY key`)
+FROM agentapi_records WHERE namespace = 'legacy' AND updated_at = '2026-01-01T00:00:00Z' ORDER BY key`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,12 +217,19 @@ FROM agentapi_kv WHERE namespace = 'legacy' AND updated_at = '2026-01-01T00:00:0
 		"agentapi_audit_events:3::aa",
 		"agentapi_webhook_deliveries:4::bb",
 		"agentapi_esm_commands:5::cc",
+		"agentapi_github_broker_leases:8::ee",
+		"agentapi_memories:9::ff",
 		"agentapi_settings:7:legacy-owner:deadbeef",
 		"agentapi_session_ttl_deletions:6::dd",
 		"agentapi_kv_unclassified:2::beef",
 	}, "\n")
 	if legacy != wantLegacy {
 		t.Fatalf("unexpected legacy rows after migration: %q", legacy)
+	}
+	oldTable, err := kube(t.Context(), "", "exec", name+"-postgres", "--", "psql", "-U", "ccplant", "-d", "ccplant", "-Atc",
+		`SELECT to_regclass('agentapi_kv') IS NULL`)
+	if err != nil || oldTable != "t" {
+		t.Fatalf("legacy PostgreSQL table should be absent, got %q: %v", oldTable, err)
 	}
 }
 

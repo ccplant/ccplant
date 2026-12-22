@@ -19,6 +19,11 @@ The resource tables are:
 - `agentapi_esm_frames`, `agentapi_esm_request_owners`, `agentapi_esm_commands`, `agentapi_esm_connections`, and `agentapi_esm_command_acks`
 - `agentapi_codex_auth_attempts` and `agentapi_codex_auth_locks`
 - `agentapi_system_settings`
+- GitHub connection, identity, principal, OAuth state, and broker lease tables
+- Google connection, identity, and OAuth state tables
+- One-time Secrets, tasks, memories, Antigravity auth attempts, Slack
+  identities and channel caches, managed Slack workspaces, worker settings,
+  system add-ons, profile graph revisions, and notification subscriptions
 
 Each table has its own primary key and ownership index. The stored document is
 kept in the Kubernetes-compatible representation so the repository behavior,
@@ -27,7 +32,7 @@ Version columns retain optimistic concurrency semantics.
 
 Dedicated libSQL resource tables have a fixed Kubernetes object kind, so they do not
 store a redundant `kind` column and use `(namespace, key)` as their primary
-key. The `agentapi_kv` fallback can contain both Secrets and ConfigMaps and
+key. The `agentapi_extension_records` table can contain both Secrets and ConfigMaps and
 therefore retains `kind` and the `(kind, namespace, key)` primary key. Startup
 migration rebuilds older dedicated tables without `kind` while preserving all
 rows and versions.
@@ -50,28 +55,28 @@ the document metadata and materialized columns together.
 
 ## Compatibility and migration
 
-On startup, classified rows from the legacy `agentapi_kv` table are moved to
-their resource table transactionally. The migration is idempotent and keeps
-the version, ownership scope, metadata, encrypted or plaintext value, and
-update timestamp unchanged. Unknown extension records remain in
-`agentapi_kv`; this fallback prevents a new or third-party resource from being
-lost before it receives an explicit table mapping.
+On first startup, libSQL renames an existing `agentapi_kv` table to
+`agentapi_extension_records` before accessing its rows. Classified rows then
+move to their resource tables in transactions that preserve version, ownership
+scope, metadata, stored value, and update timestamp. Extension records without
+a registered resource mapping stay in `agentapi_extension_records`.
 
 Reads and bounded list operations cover both the resource tables and the
-fallback table. Deploy the database-writing processes from the same release
-during this schema transition; an older process only knows `agentapi_kv` and
-must not write concurrently with the resource-table migration.
+extension table. Stop all old writers before the first upgraded process
+connects, then start all writers on the upgraded release. Older processes
+still expect the legacy table name.
 
 ## PostgreSQL and encrypted SQL-to-SQL migration
 
 PostgreSQL stores classified documents in physical partitions using the same
 resource names and classification as libSQL. Queries continue through the
-`agentapi_kv` partitioned parent. Unclassified documents are stored in
+`agentapi_records` partitioned parent. Unclassified documents are stored in
 `agentapi_kv_unclassified`. When new partitions are added on startup, matching
 documents are moved from the fallback partition in the same transaction.
 
-The first startup against the old PostgreSQL schema replaces the heap table
-with the partitioned parent and copies the rows inside one transaction.
+The first startup renames the existing PostgreSQL parent. For an older heap
+schema it replaces the heap with the partitioned parent and copies the rows,
+all in one transaction.
 The copy preserves versions, timestamps, ownership scopes, metadata, and
 encrypted values. The migration takes an exclusive table lock and requires
 space for both copies during the transaction. Stop all old PostgreSQL writers

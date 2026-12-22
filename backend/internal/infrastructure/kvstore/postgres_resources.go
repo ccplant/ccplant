@@ -18,21 +18,29 @@ func postgresPartitionForRecord(record Record) string {
 }
 
 func initializePostgreSQLResourceTables(ctx context.Context, tx *sql.Tx) error {
-	var exists, partitioned bool
-	err := tx.QueryRowContext(ctx, `SELECT to_regclass('agentapi_kv') IS NOT NULL,
-EXISTS (SELECT FROM pg_partitioned_table WHERE partrelid = to_regclass('agentapi_kv'))`).Scan(&exists, &partitioned)
+	var exists, legacy, partitioned bool
+	err := tx.QueryRowContext(ctx, `SELECT to_regclass('agentapi_records') IS NOT NULL,
+to_regclass('agentapi_kv') IS NOT NULL,
+EXISTS (SELECT FROM pg_partitioned_table
+WHERE partrelid = COALESCE(to_regclass('agentapi_records'), to_regclass('agentapi_kv')))`).Scan(&exists, &legacy, &partitioned)
 	if err != nil {
 		return err
+	}
+	if legacy {
+		if _, err := tx.ExecContext(ctx, `ALTER TABLE agentapi_kv RENAME TO agentapi_records`); err != nil {
+			return err
+		}
+		exists = true
 	}
 	if partitioned {
 		return extendPostgreSQLResourceTables(ctx, tx)
 	}
 	if exists {
-		if _, err := tx.ExecContext(ctx, `ALTER TABLE agentapi_kv RENAME TO agentapi_kv_before_partitioning`); err != nil {
+		if _, err := tx.ExecContext(ctx, `ALTER TABLE agentapi_records RENAME TO agentapi_kv_before_partitioning`); err != nil {
 			return err
 		}
 	}
-	if _, err := tx.ExecContext(ctx, `CREATE TABLE agentapi_kv (
+	if _, err := tx.ExecContext(ctx, `CREATE TABLE agentapi_records (
 resource_table TEXT NOT NULL,
 kind TEXT NOT NULL, namespace TEXT NOT NULL, key TEXT NOT NULL,
 version BIGINT NOT NULL, value BYTEA NOT NULL, updated_at TIMESTAMPTZ NOT NULL,
@@ -56,7 +64,7 @@ CONSTRAINT agentapi_kv_resource_pkey PRIMARY KEY (kind, namespace, key, resource
 
 	route, args := postgresResourceRoutingSQL()
 	const columns = "kind, namespace, key, version, value, updated_at, owner_scope, metadata"
-	if _, err := tx.ExecContext(ctx, "INSERT INTO agentapi_kv (resource_table, "+columns+") SELECT "+
+	if _, err := tx.ExecContext(ctx, "INSERT INTO agentapi_records (resource_table, "+columns+") SELECT "+
 		route+", "+columns+" FROM agentapi_kv_before_partitioning", args...); err != nil {
 		return err
 	}
@@ -69,7 +77,7 @@ func extendPostgreSQLResourceTables(ctx context.Context, tx *sql.Tx) error {
 	for _, resource := range libSQLResourceTables {
 		var exists bool
 		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (
-SELECT FROM pg_inherits WHERE inhparent = to_regclass('agentapi_kv') AND inhrelid = to_regclass($1))`,
+SELECT FROM pg_inherits WHERE inhparent = to_regclass('agentapi_records') AND inhrelid = to_regclass($1))`,
 			resource.name).Scan(&exists); err != nil {
 			return err
 		}
@@ -87,7 +95,7 @@ SELECT FROM pg_inherits WHERE inhparent = to_regclass('agentapi_kv') AND inhreli
 	_, err := tx.ExecContext(ctx, `WITH classified AS (
 SELECT kind, namespace, key, `+route+` AS destination FROM `+postgresFallbackPartition+`
 )
-UPDATE agentapi_kv AS kv SET resource_table = classified.destination
+UPDATE agentapi_records AS kv SET resource_table = classified.destination
 FROM classified
 WHERE kv.resource_table = '`+postgresFallbackPartition+`'
 AND classified.destination <> kv.resource_table
@@ -105,10 +113,15 @@ func postgresResourceRoutingSQL() (string, []any) {
 		fmt.Fprintf(&route, " WHEN kind = $%d", len(args))
 		if resource.labelKey != "" {
 			args = append(args, resource.labelKey, resource.labelValue)
-			fmt.Fprintf(&route, " AND metadata -> 'labels' ->> $%d::text IN ($%d", len(args)-1, len(args))
+			fmt.Fprintf(&route, " AND (metadata -> 'labels' ->> $%d::text IN ($%d", len(args)-1, len(args))
 			if resource.alternateLabelValue != "" {
 				args = append(args, resource.alternateLabelValue)
 				fmt.Fprintf(&route, ", $%d", len(args))
+			}
+			route.WriteByte(')')
+			if resource.keyPrefix != "" {
+				args = append(args, resource.keyPrefix)
+				fmt.Fprintf(&route, " OR starts_with(key, $%d)", len(args))
 			}
 			route.WriteByte(')')
 		} else {
@@ -125,6 +138,6 @@ func postgresResourceRoutingSQL() (string, []any) {
 
 func createPostgreSQLResourcePartition(ctx context.Context, tx *sql.Tx, table string) error {
 	// The name and bound are from the static resource table registry.
-	_, err := tx.ExecContext(ctx, fmt.Sprintf("CREATE TABLE %s PARTITION OF agentapi_kv FOR VALUES IN ('%s')", table, table))
+	_, err := tx.ExecContext(ctx, fmt.Sprintf("CREATE TABLE %s PARTITION OF agentapi_records FOR VALUES IN ('%s')", table, table))
 	return err
 }

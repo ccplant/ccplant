@@ -13,7 +13,7 @@ func TestLibSQLAuditPageUsesStableIndexedCursor(t *testing.T) {
 	url := "file://" + filepath.Join(t.TempDir(), "audit.db")
 	store, err := NewLibSQLStore(ctx, url, "")
 	require.NoError(t, err)
-	_, err = store.db.ExecContext(ctx, `INSERT INTO agentapi_kv(kind, namespace, key, version, value, updated_at)
+	_, err = store.db.ExecContext(ctx, `INSERT INTO agentapi_extension_records(kind, namespace, key, version, value, updated_at)
 		VALUES('secret', 'app', ?, 1, '{}', '2026-12-21T00:00:00Z')`, AuditKeyPrefix+"a")
 	require.NoError(t, err)
 	require.NoError(t, store.Close())

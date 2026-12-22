@@ -304,7 +304,7 @@ func TestMigrateKubernetesKVEncryptsEveryDedicatedResourceTable(t *testing.T) {
 		}
 	}
 	var fallbackCount int
-	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM agentapi_kv WHERE namespace = ?", "destination").Scan(&fallbackCount); err != nil {
+	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM agentapi_extension_records WHERE namespace = ?", "destination").Scan(&fallbackCount); err != nil {
 		t.Fatal(err)
 	}
 	if fallbackCount != 0 {

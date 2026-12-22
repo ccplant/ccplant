@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	fallbackTable = "agentapi_kv"
+	fallbackTable = "agentapi_extension_records"
 	markerValue   = "ccplant-libsql-resource-migration-check/v1"
 )
 
@@ -232,8 +232,8 @@ func verify(ctx context.Context, db *sql.DB, namespace string) error {
 		var version int
 		var value []byte
 		var ownerScope string
-		query := `SELECT version, value, owner_scope FROM "` + resource.table + `" WHERE kind = ? AND namespace = ? AND key = ?`
-		if err := db.QueryRowContext(ctx, query, resource.kind, namespace, resource.key).Scan(&version, &value, &ownerScope); err != nil {
+		query := `SELECT version, value, owner_scope FROM "` + resource.table + `" WHERE namespace = ? AND key = ?`
+		if err := db.QueryRowContext(ctx, query, namespace, resource.key).Scan(&version, &value, &ownerScope); err != nil {
 			return fmt.Errorf("verify %s: %w", resource.table, err)
 		}
 		wantValue := fmt.Sprintf("%s:%s", markerValue, resource.table)
@@ -241,7 +241,7 @@ func verify(ctx context.Context, db *sql.DB, namespace string) error {
 			return fmt.Errorf("verify %s: data changed during migration", resource.table)
 		}
 		var fallback int
-		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM agentapi_kv WHERE kind = ? AND namespace = ? AND key = ?`, resource.kind, namespace, resource.key).Scan(&fallback); err != nil {
+		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM agentapi_extension_records WHERE kind = ? AND namespace = ? AND key = ?`, resource.kind, namespace, resource.key).Scan(&fallback); err != nil {
 			return err
 		}
 		if fallback != 0 {
