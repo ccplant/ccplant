@@ -3,6 +3,8 @@
 実backendを検証するGo APIシナリオと、実frontendを検証するPlaywrightシナリオを、共通のAPI・worker・操作画面で実行します。
 
 `api.settings.team-creator-access` は実行ユーザーの権限を `session:read`、`session:create`、`session:delete` に絞った一時個人トークンを発行し、同じ非管理者トークンでチーム作成直後の所属、チームの Session Profile の作成・削除、チーム削除後の所属を確認します。検証用のリソースは終了時に削除します。
+`api.integration.heartbeat-admission` は、認証済みの Manager heartbeat が本文を待つ間、同じ Manager の重複要求が 503 になり、切断後に再送できることを確認します。`E2E_TARGET_API_URL` には、ロードバランサや本文をバッファするプロキシを経由せず、単一の preview API インスタンス へ直接接続できる URL を指定します。GitHub Bearer 認証で一時 Manager を作成し、終了時に削除します。
+
 `api.integration.heartbeat-observability` は preview の API に直接接続し、Manager heartbeat、待機 runner の割り当てポーリング、実行中 runtime のポーリングが認証を拒否した際に相関 UUID を返すことを確認します。不正な形式の相関 ID は返しません。テストは認証情報を送信せず、リソースは作成しません。
 `api.auth.github-broker-lease-preview` は `E2E_TARGET_API_URL` の preview API に対して、broker credential の省略と一意なテスト用 credential が 401 を返すことを確認します。GitHub 認証や実セッションは不要です。
 
