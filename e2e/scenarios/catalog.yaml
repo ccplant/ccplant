@@ -11,6 +11,15 @@ categories:
     description: 外部連携
 
 scenarios:
+  - id: api.auth.request-tracing
+    category: auth
+    description: herdr RPC の GitHub 認証、API トークン参照、401 時の認証スパンを Tempo で確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestAuthTracing
+    timeout: 2m
+    parameters:
+      tempo_url: ""
   - id: api.settings.team-creator-access
     category: settings
     description: 非管理者が作成したチームを同じ認証情報で直ちに操作でき、削除後に所属から消えることを検証する

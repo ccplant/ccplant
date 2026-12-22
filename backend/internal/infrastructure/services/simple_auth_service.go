@@ -16,6 +16,7 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/services"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/config"
+	"github.com/takutakahashi/agentapi-proxy/pkg/telemetry"
 )
 
 // apiTokenRecord is the in-memory representation of a named API token used
@@ -392,7 +393,19 @@ func (s *SimpleAuthService) authenticateAPITokenRepositoryMiss(ctx context.Conte
 	if repo == nil {
 		return nil, errors.New("invalid API key")
 	}
-	token, err := repo.GetBySecret(ctx, secret)
+	var token *entities.APIToken
+	var err error
+	telemetry.OperationVoid(ctx, "auth.APITokenRepository.GetBySecret", func(ctx context.Context) {
+		token, err = repo.GetBySecret(ctx, secret)
+		outcome := "found"
+		switch {
+		case errors.Is(err, entities.ErrAPITokenNotFound):
+			outcome = "not_found"
+		case err != nil:
+			outcome = "error"
+		}
+		telemetry.SetAttributes(ctx, telemetry.String("auth.outcome", outcome))
+	})
 	if errors.Is(err, entities.ErrAPITokenNotFound) {
 		return nil, errors.New("invalid API key")
 	}
