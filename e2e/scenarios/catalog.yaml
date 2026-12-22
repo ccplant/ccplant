@@ -13,7 +13,7 @@ categories:
 scenarios:
   - id: api.integration.pprof-internal-only
     category: integration
-    description: pprof の取得をループバックに限定し、公開 API とバックエンドの非ループバック IP からのアクセスを拒否する
+    description: pprof を公開 API から分離し、直接 Pod IP へのアクセスが有効な場合だけ非ループバックから取得できることを検証する
     kind: go-test
     package: ./scenarios/api
     test: TestPprofInternalOnly
@@ -21,6 +21,7 @@ scenarios:
     parameters:
       pprof_url: ""
       backend_ip: ""
+      expect_pod_pprof: "false"
   - id: api.settings.team-creator-access
     category: settings
     description: 非管理者が作成したチームを同じ認証情報で直ちに操作でき、削除後に所属から消えることを検証する

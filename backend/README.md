@@ -124,9 +124,11 @@ They are intentionally absent from the pure-Go `ccplant` CLI.
 ### Collecting backend profiles
 
 The API process serves Go pprof at `http://127.0.0.1:6060/debug/pprof/` in
-its own network namespace. The API Service and Ingress do not route to this
-listener. In Kubernetes, operators authorized for `pods/portforward` can
-select the API Pod to profile:
+its own network namespace. In Kubernetes, the Helm deployment also binds
+the private Pod IP. From a client that can reach the Pod network, use
+`http://<api-pod-ip>:6060/debug/pprof/`. The API Service and Ingress have no
+pprof route. Operators with `pods/portforward` access can also select the API
+Pod from outside the Pod network:
 
 ```bash
 kubectl -n <namespace> port-forward --address 127.0.0.1 pod/<api-pod> 6060:6060

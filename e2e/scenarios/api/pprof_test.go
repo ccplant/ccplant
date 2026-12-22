@@ -84,10 +84,16 @@ func TestPprofInternalOnly(t *testing.T) {
 		}
 	}
 
+	address := net.JoinHostPort(backendIP.String(), "6060")
+	if os.Getenv("E2E_PARAM_EXPECT_POD_PPROF") == "true" {
+		check("http://"+address+heapPath, "", true)
+		check("http://"+address+heapPath, "external.example", false)
+		return
+	}
+
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	var dialer net.Dialer
-	address := net.JoinHostPort(backendIP.String(), "6060")
 	conn, err := dialer.DialContext(ctx, "tcp", address)
 	if err == nil {
 		conn.Close()
