@@ -188,6 +188,8 @@ func runProxy(cmd *cobra.Command, args []string) {
 	// Register MCP handler
 	registerMCPHandler(proxyServer, port)
 
+	startPprofServer(serverCtx, port, metricsPort)
+
 	// Start server in a goroutine
 	go func() {
 		log.Printf("Starting agentapi-proxy on port %s", port)

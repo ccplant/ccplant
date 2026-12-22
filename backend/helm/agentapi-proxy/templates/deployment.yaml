@@ -55,6 +55,7 @@
 {{- $apiEnv = $unexcludedApiEnv }}
 {{- /* Prefer canonical structured values over their legacy env entries. */}}
 {{- $canonicalApiEnv := dict }}
+{{- $_ := set $canonicalApiEnv "AGENTAPI_PPROF_POD_IP" true }}
 {{- if $githubBroker.inCluster }}{{- $_ := set $canonicalApiEnv "AGENTAPI_GITHUB_BROKER_BASE_URL" true }}{{- end }}
 {{- with .Values.config.claude.args }}{{- $_ := set $canonicalApiEnv "CLAUDE_ARGS" true }}{{- end }}
 {{- with .Values.config.auth.github.oauth.allowedRedirectUris }}{{- $_ := set $canonicalApiEnv "OAUTH_ALLOWED_REDIRECT_URIS" true }}{{- end }}
@@ -147,6 +148,10 @@ spec:
               protocol: TCP
             {{- end }}
           env:
+            - name: AGENTAPI_PPROF_POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
             - {name: AGENTAPI_VERSION, value: {{ .Chart.AppVersion | quote }}}
             - {name: AGENTAPI_ADDONS, value: {{ dig "addons" (dict) .Values.config | toJson | quote }}}
             - {name: AGENTAPI_SESSION_TTL_WORKER_SLACKBOT_SESSION_TTL, value: {{ $sessionTTLWorker.slackbotSessionTTL | quote }}}
