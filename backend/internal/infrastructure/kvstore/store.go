@@ -10,6 +10,7 @@ import (
 )
 
 var ErrNotFound = errors.New("kv record not found")
+var ErrTransientRead = errors.New("temporary KV read failure")
 var ErrConflict = errors.New("kv record version conflict")
 var ErrInDoubt = errors.New("kv replication state is in doubt")
 var ErrUnboundedQuery = errors.New("kv list query requires a label selector")

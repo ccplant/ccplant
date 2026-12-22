@@ -46,6 +46,20 @@ scenarios:
     package: ./scenarios/api
     test: TestHeartbeatObservability
     timeout: 2m
+  - id: api.auth.github-broker-lease-preview
+    category: auth
+    description: preview API が broker credential の省略と存在しない lease を HTTP 401 で拒否する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestGitHubBrokerLeasePreview
+    timeout: 2m
+  - id: api.integration.github-broker-libsql-faults
+    category: integration
+    description: 隔離した実 libSQL への一時障害、持続障害、応答停止で broker API の応答と再試行回数を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestGitHubBrokerLibSQLFaults
+    timeout: 2m
   - id: frontend.integration.design-system
     category: integration
     description: Resource画面の固定幅sidebar・desktop上部/mobile右下の丸い「＋」新規作成操作・更新ボタン非表示・mobile drawer、Workspace・Storage・Addonのprimitive、addon iframeのsemantic tokenが同じdesign-system契約を使う
