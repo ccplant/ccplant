@@ -541,7 +541,7 @@ scenarios:
     capabilities: [kubernetes-provisioner-server-fixture]
   - id: api.integration.postgres-encrypted-migration
     category: integration
-    description: 旧PostgreSQLテーブルを分割し、暗号化済みlibSQLからの往復移行で平文一致とPostgreSQLの専用パーティション上の暗号文を確認する
+    description: 旧PostgreSQLテーブルを新スキーマへ移行し、旧テーブル名の消滅、専用パーティションへの格納、暗号化SQL間の往復移行を確認する
     kind: go-test
     package: ./scenarios/api
     test: TestPostgreSQLEncryptedMigration

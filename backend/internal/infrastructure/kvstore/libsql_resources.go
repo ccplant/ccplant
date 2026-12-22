@@ -492,6 +492,7 @@ runner_dind = COALESCE(json_extract(metadata, '$.labels."agentapi.proxy/session-
 // the catch-all table. Each resource moves in one transaction. Identical
 // copies can be reconciled, while conflicting rows abort without data loss.
 func migrateLibSQLResourceTables(ctx context.Context, db *sql.DB) error {
+	columns := "namespace, key, version, value, updated_at, owner_scope, metadata, " + strings.Join(libSQLQueryColumns, ", ")
 	for _, resource := range libSQLResourceTables {
 		var predicate string
 		var args []any
@@ -517,10 +518,8 @@ func migrateLibSQLResourceTables(ctx context.Context, db *sql.DB) error {
 		if err != nil {
 			return fmt.Errorf("begin libSQL resource migration: %w", err)
 		}
-		insert := fmt.Sprintf(`INSERT OR IGNORE INTO %s
-(namespace, key, version, value, updated_at, owner_scope, metadata)
-SELECT namespace, key, version, value, updated_at, owner_scope, metadata
-FROM agentapi_extension_records WHERE kind = ? AND %s`, resource.name, predicate)
+		insert := fmt.Sprintf(`INSERT OR IGNORE INTO %s (%s)
+SELECT %s FROM agentapi_extension_records WHERE kind = ? AND %s`, resource.name, columns, columns, predicate)
 		migrationArgs := append([]any{resource.kind}, args...)
 		if _, err = tx.ExecContext(ctx, insert, migrationArgs...); err == nil {
 			remove := fmt.Sprintf(`DELETE FROM agentapi_extension_records WHERE kind = ? AND %s AND EXISTS (

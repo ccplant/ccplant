@@ -497,13 +497,13 @@ func TestLibSQLStoreMigratesClassifiedFallbackRows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	metadata, err := marshalRecordMetadata(map[string]string{"agentapi.proxy/webhook": "true"})
+	metadata, err := marshalRecordMetadata(map[string]string{"agentapi.proxy/webhook": "true", "agentapi.proxy/webhook-user-id": "legacy-user"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.db.ExecContext(ctx, `INSERT INTO agentapi_extension_records
-(kind, namespace, key, version, value, updated_at, owner_scope, metadata)
-VALUES (?, ?, ?, 3, ?, '', '', ?)`, KindSecret, "ns", "legacy-webhook", []byte(`{"legacy":true}`), metadata); err != nil {
+(kind, namespace, key, version, value, updated_at, owner_scope, metadata, creator_id)
+VALUES (?, ?, ?, 3, ?, '', '', ?, 'legacy-user')`, KindSecret, "ns", "legacy-webhook", []byte(`{"legacy":true}`), metadata); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.Close(); err != nil {
@@ -531,5 +531,12 @@ VALUES (?, ?, ?, 3, ?, '', '', ?)`, KindSecret, "ns", "legacy-webhook", []byte(`
 	}
 	if got.Version != 3 {
 		t.Fatalf("Version = %d, want 3", got.Version)
+	}
+	gotList, err := store.List(ctx, Query{
+		Kind: KindSecret, Namespace: "ns",
+		LabelSelector: "agentapi.proxy/webhook=true,agentapi.proxy/webhook-user-id=legacy-user",
+	})
+	if err != nil || len(gotList) != 1 || gotList[0].Key != got.Key {
+		t.Fatalf("List with migrated query column = %#v, %v", gotList, err)
 	}
 }
