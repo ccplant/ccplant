@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/takutakahashi/agentapi-proxy/pkg/config"
+	"github.com/takutakahashi/agentapi-proxy/pkg/telemetry"
 	"github.com/takutakahashi/agentapi-proxy/pkg/utils"
 	"golang.org/x/sync/singleflight"
 )
@@ -130,6 +131,16 @@ func isTestEnvironment() bool {
 
 // Authenticate authenticates a user using GitHub OAuth token
 func (p *GitHubAuthProvider) Authenticate(ctx context.Context, token string) (*UserContext, error) {
+	var user *UserContext
+	var err error
+	telemetry.OperationVoid(ctx, "auth.GitHubAuthProvider.Authenticate", func(ctx context.Context) {
+		user, err = p.authenticate(ctx, token)
+		telemetry.SetAttributes(ctx, telemetry.Bool("auth.success", err == nil))
+	})
+	return user, err
+}
+
+func (p *GitHubAuthProvider) authenticate(ctx context.Context, token string) (*UserContext, error) {
 	// Check if user information is cached (disabled in test environment)
 	var cachedUser *UserCache
 	if !isTestEnvironment() {
@@ -149,6 +160,7 @@ func (p *GitHubAuthProvider) Authenticate(ctx context.Context, token string) (*U
 				}
 			}
 
+			telemetry.SetAttributes(ctx, telemetry.Bool("auth.cache_hit", true))
 			return &UserContext{
 				UserID:      cachedUser.User.Login,
 				Role:        cachedUser.Role,
@@ -164,9 +176,11 @@ func (p *GitHubAuthProvider) Authenticate(ctx context.Context, token string) (*U
 	// cold cache they would all perform the same GitHub user and team lookups,
 	// multiplying both latency and rate-limit usage. Let one request populate
 	// the caches while the others wait for its result.
-	result, err, _ := p.authGroup.Do(hashToken(token), func() (interface{}, error) {
+	telemetry.SetAttributes(ctx, telemetry.Bool("auth.cache_hit", false))
+	result, err, shared := p.authGroup.Do(hashToken(token), func() (interface{}, error) {
 		return p.authenticateUncached(ctx, token)
 	})
+	telemetry.SetAttributes(ctx, telemetry.Bool("auth.singleflight_shared", shared))
 	if err != nil {
 		return nil, err
 	}
@@ -320,7 +334,7 @@ func (p *GitHubAuthProvider) getUser(ctx context.Context, token string) (*GitHub
 	req.Header.Set("Accept", "application/vnd.github.v3+json")
 
 	logVerbose("Making GitHub API request: GET %s", url)
-	resp, err := p.client.Do(req)
+	resp, err := p.doGitHubRequest(req)
 	if err != nil {
 		logVerbose("GitHub API request failed: %v", err)
 		return nil, err
@@ -533,7 +547,7 @@ func (p *GitHubAuthProvider) checkTeamMembership(ctx context.Context, token, org
 	req.Header.Set("Authorization", fmt.Sprintf("token %s", token))
 	req.Header.Set("Accept", "application/vnd.github.v3+json")
 
-	resp, err := p.client.Do(req)
+	resp, err := p.doGitHubRequest(req)
 	if err != nil {
 		log.Printf("[AUTH_DEBUG] GitHub API request failed: %v", err)
 		return false, ""
@@ -577,7 +591,7 @@ func (p *GitHubAuthProvider) getUserOrganizations(ctx context.Context, token str
 	req.Header.Set("Accept", "application/vnd.github.v3+json")
 
 	logVerbose("Making GitHub API request: GET %s", url)
-	resp, err := p.client.Do(req)
+	resp, err := p.doGitHubRequest(req)
 	if err != nil {
 		logVerbose("GitHub API request failed: %v", err)
 		return nil, err
@@ -811,7 +825,7 @@ func (p *GitHubAuthProvider) getAllUserTeams(ctx context.Context, token string) 
 		req.Header.Set("Accept", "application/vnd.github.v3+json")
 
 		logVerbose("Making GitHub API request: GET %s", url)
-		resp, err := p.client.Do(req)
+		resp, err := p.doGitHubRequest(req)
 		if err != nil {
 			logVerbose("GitHub API request failed: %v", err)
 			return nil, err
@@ -859,4 +873,18 @@ func (p *GitHubAuthProvider) getAllUserTeams(ctx context.Context, token string) 
 
 	log.Printf("[AUTH_DEBUG] Retrieved %d total teams for user via /user/teams", len(allTeams))
 	return allTeams, nil
+}
+
+// doGitHubRequest measures the GitHub request through receipt of response headers.
+func (p *GitHubAuthProvider) doGitHubRequest(req *http.Request) (*http.Response, error) {
+	var resp *http.Response
+	var err error
+	telemetry.OperationVoid(req.Context(), "auth.GitHubAuthProvider.HTTPRequest", func(ctx context.Context) {
+		resp, err = p.client.Do(req.WithContext(ctx))
+		telemetry.SetAttributes(ctx, telemetry.Bool("auth.transport_error", err != nil))
+		if resp != nil {
+			telemetry.SetAttributes(ctx, telemetry.Int64("http.response.status_code", int64(resp.StatusCode)))
+		}
+	})
+	return resp, err
 }

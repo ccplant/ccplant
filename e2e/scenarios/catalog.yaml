@@ -22,6 +22,15 @@ scenarios:
       pprof_url: ""
       backend_ip: ""
       expect_pod_pprof: "false"
+  - id: api.auth.request-tracing
+    category: auth
+    description: herdr RPC の GitHub 認証、API トークン参照、401 時の認証スパンを Tempo で確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestAuthTracing
+    timeout: 2m
+    parameters:
+      tempo_url: ""
   - id: api.settings.team-creator-access
     category: settings
     description: 非管理者が作成したチームを同じ認証情報で直ちに操作でき、削除後に所属から消えることを検証する
@@ -50,6 +59,13 @@ scenarios:
       expect_ip_denied: "false"
       expect_frontend_ip_denied: "false"
       forwarded_for: ""
+  - id: api.integration.heartbeat-admission
+    category: integration
+    description: 処理中の Manager heartbeat への重複要求が 503 になり、切断後の再送が成功することを検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestHeartbeatAdmission
+    timeout: 2m
   - id: api.integration.heartbeat-observability
     category: integration
     description: Manager と runner の heartbeat が認証で拒否された際に相関 UUID が応答に残ることを検証する
