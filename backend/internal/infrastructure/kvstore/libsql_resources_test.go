@@ -30,7 +30,7 @@ func TestLibSQLStoreRoutesResourcesToDedicatedTables(t *testing.T) {
 	if err := store.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM agentapi_settings`).Scan(&dedicated); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM agentapi_kv`).Scan(&fallback); err != nil {
+	if err := store.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM agentapi_extension_records`).Scan(&fallback); err != nil {
 		t.Fatal(err)
 	}
 	if dedicated != 1 || fallback != 0 {
@@ -139,6 +139,11 @@ VALUES ('secret', 'ns', 'webhook', 4, '{}', '', ?)`, metadata); err != nil {
 	}
 	if columns["kind"] {
 		t.Fatal("kind column was not removed")
+	}
+	var legacyExists bool
+	if err := store.db.QueryRowContext(ctx, `SELECT EXISTS (
+SELECT 1 FROM sqlite_master WHERE name = 'agentapi_kv' AND type = 'table')`).Scan(&legacyExists); err != nil || legacyExists {
+		t.Fatalf("legacy table exists = %v, error = %v", legacyExists, err)
 	}
 	got, err := store.Get(ctx, KindSecret, "ns", "webhook")
 	if err != nil {
@@ -492,13 +497,13 @@ func TestLibSQLStoreMigratesClassifiedFallbackRows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	metadata, err := marshalRecordMetadata(map[string]string{"agentapi.proxy/webhook": "true"})
+	metadata, err := marshalRecordMetadata(map[string]string{"agentapi.proxy/webhook": "true", "agentapi.proxy/webhook-user-id": "legacy-user"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.db.ExecContext(ctx, `INSERT INTO agentapi_kv
-(kind, namespace, key, version, value, updated_at, owner_scope, metadata)
-VALUES (?, ?, ?, 3, ?, '', '', ?)`, KindSecret, "ns", "legacy-webhook", []byte(`{"legacy":true}`), metadata); err != nil {
+	if _, err := store.db.ExecContext(ctx, `INSERT INTO agentapi_extension_records
+(kind, namespace, key, version, value, updated_at, owner_scope, metadata, creator_id)
+VALUES (?, ?, ?, 3, ?, '', '', ?, 'legacy-user')`, KindSecret, "ns", "legacy-webhook", []byte(`{"legacy":true}`), metadata); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.Close(); err != nil {
@@ -514,7 +519,7 @@ VALUES (?, ?, ?, 3, ?, '', '', ?)`, KindSecret, "ns", "legacy-webhook", []byte(`
 	if err := store.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM agentapi_webhooks`).Scan(&dedicated); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM agentapi_kv`).Scan(&fallback); err != nil {
+	if err := store.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM agentapi_extension_records`).Scan(&fallback); err != nil {
 		t.Fatal(err)
 	}
 	if dedicated != 1 || fallback != 0 {
@@ -526,5 +531,12 @@ VALUES (?, ?, ?, 3, ?, '', '', ?)`, KindSecret, "ns", "legacy-webhook", []byte(`
 	}
 	if got.Version != 3 {
 		t.Fatalf("Version = %d, want 3", got.Version)
+	}
+	gotList, err := store.List(ctx, Query{
+		Kind: KindSecret, Namespace: "ns",
+		LabelSelector: "agentapi.proxy/webhook=true,agentapi.proxy/webhook-user-id=legacy-user",
+	})
+	if err != nil || len(gotList) != 1 || gotList[0].Key != got.Key {
+		t.Fatalf("List with migrated query column = %#v, %v", gotList, err)
 	}
 }

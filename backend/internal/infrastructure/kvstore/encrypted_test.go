@@ -46,7 +46,7 @@ func TestEncryptedStoreRoundTripAndMetadataFilter(t *testing.T) {
 	// A non-matching value must be excluded by SQL before it is downloaded and
 	// validated. This deliberately invalid encrypted value would fail List if
 	// label filtering happened only after rows.Scan.
-	if _, err := backend.db.ExecContext(ctx, `UPDATE agentapi_kv SET value = 'not-encrypted' WHERE key = 'team'`); err != nil {
+	if _, err := backend.db.ExecContext(ctx, `UPDATE agentapi_extension_records SET value = 'not-encrypted' WHERE key = 'team'`); err != nil {
 		t.Fatal(err)
 	}
 

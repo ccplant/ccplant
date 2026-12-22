@@ -47,19 +47,29 @@ func postgresTablesForKind(kind Kind) []string {
 }
 
 func initializePostgreSQLResourceTables(ctx context.Context, tx *sql.Tx) error {
-	var legacy bool
-	if err := tx.QueryRowContext(ctx, `SELECT to_regclass('agentapi_kv') IS NOT NULL`).Scan(&legacy); err != nil {
+	var oldKV, oldRecords bool
+	if err := tx.QueryRowContext(ctx, `SELECT to_regclass('agentapi_kv') IS NOT NULL,
+to_regclass('agentapi_records') IS NOT NULL`).Scan(&oldKV, &oldRecords); err != nil {
 		return err
 	}
-	if legacy {
+	var legacyTable string
+	switch {
+	case oldKV && oldRecords:
+		return fmt.Errorf("multiple legacy PostgreSQL resource tables exist")
+	case oldKV:
+		legacyTable = "agentapi_kv"
+	case oldRecords:
+		legacyTable = "agentapi_records"
+	}
+	if legacyTable != "" {
 		// Block legacy writers until the migration commits. The staging table
 		// also lets us reuse the names of the old partitions in the same transaction.
-		if _, err := tx.ExecContext(ctx, `LOCK TABLE agentapi_kv IN ACCESS EXCLUSIVE MODE`); err != nil {
+		if _, err := tx.ExecContext(ctx, "LOCK TABLE "+legacyTable+" IN ACCESS EXCLUSIVE MODE"); err != nil {
 			return err
 		}
 		route, args := postgresResourceRoutingSQL()
 		if _, err := tx.ExecContext(ctx, `CREATE TEMP TABLE postgres_legacy_resources ON COMMIT DROP AS
-SELECT `+route+` AS destination, kind, `+postgresRecordColumns+` FROM agentapi_kv`, args...); err != nil {
+SELECT `+route+` AS destination, kind, `+postgresRecordColumns+" FROM "+legacyTable, args...); err != nil {
 			return err
 		}
 		var unsupported bool
@@ -80,7 +90,7 @@ SELECT `+route+` AS destination, kind, `+postgresRecordColumns+` FROM agentapi_k
 		if _, err := tx.ExecContext(ctx, `ANALYZE postgres_legacy_resources`); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `DROP TABLE agentapi_kv`); err != nil {
+		if _, err := tx.ExecContext(ctx, "DROP TABLE "+legacyTable); err != nil {
 			return err
 		}
 	}
@@ -89,7 +99,7 @@ SELECT `+route+` AS destination, kind, `+postgresRecordColumns+` FROM agentapi_k
 			if err := createPostgreSQLResourceTable(ctx, tx, table); err != nil {
 				return err
 			}
-			if legacy {
+			if legacyTable != "" {
 				if _, err := tx.ExecContext(ctx, "INSERT INTO "+table+" ("+postgresRecordColumns+") SELECT "+
 					postgresRecordColumns+" FROM postgres_legacy_resources WHERE destination = $1", table); err != nil {
 					return fmt.Errorf("migrate %s: %w", table, err)
@@ -111,10 +121,15 @@ func postgresResourceRoutingSQL() (string, []any) {
 		fmt.Fprintf(&route, " WHEN kind = $%d", len(args))
 		if resource.labelKey != "" {
 			args = append(args, resource.labelKey, resource.labelValue)
-			fmt.Fprintf(&route, " AND metadata -> 'labels' ->> $%d::text IN ($%d", len(args)-1, len(args))
+			fmt.Fprintf(&route, " AND (metadata -> 'labels' ->> $%d::text IN ($%d", len(args)-1, len(args))
 			if resource.alternateLabelValue != "" {
 				args = append(args, resource.alternateLabelValue)
 				fmt.Fprintf(&route, ", $%d", len(args))
+			}
+			route.WriteByte(')')
+			if resource.keyPrefix != "" {
+				args = append(args, resource.keyPrefix)
+				fmt.Fprintf(&route, " OR starts_with(key, $%d)", len(args))
 			}
 			route.WriteByte(')')
 		} else {

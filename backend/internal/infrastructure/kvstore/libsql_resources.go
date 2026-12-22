@@ -13,7 +13,7 @@ import (
 
 // libSQLResourceTable is a physical persistence boundary. Repositories keep
 // using the Kubernetes compatibility API, while libSQL stores each application
-// resource independently instead of mixing every document in agentapi_kv.
+// resource independently instead of mixing every document in agentapi_extension_records.
 type libSQLResourceTable struct {
 	name, labelKey, labelValue, keyPrefix string
 	alternateLabelValue                   string
@@ -59,6 +59,25 @@ var libSQLLabelColumns = map[string]string{
 }
 
 var libSQLResourceTables = []libSQLResourceTable{
+	{name: "agentapi_github_broker_leases", kind: KindSecret, labelKey: "agentapi.ccplant.io/github-broker-lease", labelValue: "true", keyPrefix: "github-broker-"},
+	{name: "agentapi_github_connections", kind: KindSecret, labelKey: "agentapi.ccplant.io/github-connection", labelValue: "true", keyPrefix: "github-connection-"},
+	{name: "agentapi_github_identities", kind: KindSecret, labelKey: "agentapi.ccplant.io/github-identity", labelValue: "true", keyPrefix: "github-identity-"},
+	{name: "agentapi_github_principals", kind: KindSecret, labelKey: "agentapi.ccplant.io/github-principal", labelValue: "true", keyPrefix: "github-principal-"},
+	{name: "agentapi_github_oauth_states", kind: KindSecret, labelKey: "agentapi.ccplant.io/github-oauth-state", labelValue: "true", keyPrefix: "github-oauth-state-"},
+	{name: "agentapi_google_connections", kind: KindSecret, labelKey: "agentapi.ccplant.io/google-connection", labelValue: "true", keyPrefix: "agentapi-google-connection-"},
+	{name: "agentapi_google_identities", kind: KindSecret, labelKey: "agentapi.ccplant.io/google-identity", labelValue: "true", keyPrefix: "agentapi-google-identity-"},
+	{name: "agentapi_google_oauth_states", kind: KindSecret, labelKey: "agentapi.ccplant.io/google-oauth-state", labelValue: "true", keyPrefix: "agentapi-google-oauth-state-"},
+	{name: "agentapi_one_time_secrets", kind: KindSecret, labelKey: "agentapi.proxy/one-time-secret", labelValue: "true", keyPrefix: "agentapi-ots-"},
+	{name: "agentapi_tasks", kind: KindConfigMap, labelKey: "agentapi.proxy/type", labelValue: "task", keyPrefix: "agentapi-task-"},
+	{name: "agentapi_memories", kind: KindConfigMap, labelKey: "agentapi.proxy/type", labelValue: "memory", keyPrefix: "agentapi-memory-"},
+	{name: "agentapi_antigravity_auth_attempts", kind: KindSecret, labelKey: "agentapi.proxy/antigravity-auth-attempt", labelValue: "true", keyPrefix: "agentapi-antigravity-auth-"},
+	{name: "agentapi_slack_channel_caches", kind: KindConfigMap, labelKey: "agentapi.proxy/type", labelValue: "slack-channel-cache", keyPrefix: "agentapi-slack-channel-cache"},
+	{name: "agentapi_slack_identities", kind: KindSecret, keyPrefix: "agentapi-slack-identity-"},
+	{name: "agentapi_managed_slack_workspaces", kind: KindConfigMap, labelKey: "agentapi.proxy/managed-slack-workspace", labelValue: "true", keyPrefix: "agentapi-managed-slack-workspace"},
+	{name: "agentapi_worker_settings", kind: KindSecret, keyPrefix: "agentapi-worker-"},
+	{name: "agentapi_system_addons", kind: KindConfigMap, labelKey: "agentapi.proxy/system-addon", labelValue: "true", keyPrefix: "agentapi-system-addon-"},
+	{name: "agentapi_session_profile_graph_revisions", kind: KindConfigMap, labelKey: "agentapi.proxy/session-profile-graph-revision", labelValue: "true", keyPrefix: "agentapi-session-profile-graph-revision"},
+	{name: "agentapi_notification_subscriptions", kind: KindSecret, keyPrefix: "notification-subscriptions-"},
 	{name: auditTable, kind: KindSecret, keyPrefix: AuditKeyPrefix},
 	{name: "agentapi_settings", kind: KindSecret, labelKey: "agentapi.proxy/settings", labelValue: "true"},
 	{name: "agentapi_credentials", kind: KindSecret, labelKey: "agentapi.proxy/credentials", labelValue: "true"},
@@ -83,14 +102,14 @@ var libSQLResourceTables = []libSQLResourceTable{
 	{name: "agentapi_codex_auth_locks", kind: KindSecret, labelKey: "agentapi.proxy/codex-device-auth-attempt", labelValue: "lock"},
 	{name: "agentapi_schedules", kind: KindSecret, labelKey: "agentapi.proxy/schedule", labelValue: "true", indexColumns: []string{"principal_id", "creator_id", "resource_scope"}},
 	{name: "agentapi_system_settings", kind: KindSecret, keyPrefix: "agentapi-admin-system-settings-"},
-	{name: "agentapi_session_managers", kind: KindSecret, labelKey: "agentapi.proxy/session-runner-resource", labelValue: "manager"},
-	{name: "agentapi_session_logical_pools", kind: KindSecret, labelKey: "agentapi.proxy/session-runner-resource", labelValue: "logical-pool", indexColumns: []string{"runner_pool"}},
-	{name: "agentapi_session_pool_suppliers", kind: KindSecret, labelKey: "agentapi.proxy/session-runner-resource", labelValue: "pool-supplier", indexColumns: []string{"runner_pool"}},
-	{name: "agentapi_session_pool_bindings", kind: KindSecret, labelKey: "agentapi.proxy/session-runner-resource", labelValue: "binding", indexColumns: []string{"runner_pool"}},
-	{name: "agentapi_session_runners", kind: KindSecret, labelKey: "agentapi.proxy/session-runner-resource", labelValue: "runner", indexColumns: []string{"runner_pool", "runner_manager", "runner_status", "runner_dind"}},
-	{name: "agentapi_session_allocations", kind: KindSecret, labelKey: "agentapi.proxy/session-runner-resource", labelValue: "allocation", indexColumns: []string{"runner_pool", "runner_manager", "runner_status", "runner_dind"}},
-	{name: "agentapi_session_configurations", kind: KindSecret, labelKey: "agentapi.proxy/session-runner-resource", labelValue: "configuration"},
-	{name: "agentapi_session_allocation_settings", kind: KindSecret, labelKey: "agentapi.proxy/session-runner-resource", labelValue: "allocation-settings"},
+	{name: "agentapi_session_managers", kind: KindSecret, labelKey: "agentapi.proxy/session-runner-resource", labelValue: "manager", keyPrefix: "agentapi-session-manager-"},
+	{name: "agentapi_session_logical_pools", kind: KindSecret, labelKey: "agentapi.proxy/session-runner-resource", labelValue: "logical-pool", keyPrefix: "agentapi-session-logical-pool-", indexColumns: []string{"runner_pool"}},
+	{name: "agentapi_session_pool_suppliers", kind: KindSecret, labelKey: "agentapi.proxy/session-runner-resource", labelValue: "pool-supplier", keyPrefix: "agentapi-session-pool-supplier-", indexColumns: []string{"runner_pool"}},
+	{name: "agentapi_session_pool_bindings", kind: KindSecret, labelKey: "agentapi.proxy/session-runner-resource", labelValue: "binding", keyPrefix: "agentapi-session-pool-binding-", indexColumns: []string{"runner_pool"}},
+	{name: "agentapi_session_runners", kind: KindSecret, labelKey: "agentapi.proxy/session-runner-resource", labelValue: "runner", keyPrefix: "agentapi-session-runner-", indexColumns: []string{"runner_pool", "runner_manager", "runner_status", "runner_dind"}},
+	{name: "agentapi_session_allocations", kind: KindSecret, labelKey: "agentapi.proxy/session-runner-resource", labelValue: "allocation", keyPrefix: "agentapi-session-allocation-pool-", indexColumns: []string{"runner_pool", "runner_manager", "runner_status", "runner_dind"}},
+	{name: "agentapi_session_configurations", kind: KindSecret, labelKey: "agentapi.proxy/session-runner-resource", labelValue: "configuration", keyPrefix: "agentapi-session-configuration-"},
+	{name: "agentapi_session_allocation_settings", kind: KindSecret, labelKey: "agentapi.proxy/session-runner-resource", labelValue: "allocation-settings", keyPrefix: "agentapi-session-allocation-settings-"},
 	{name: "agentapi_session_ttl_deletions", kind: KindConfigMap, labelKey: "agentapi.proxy/session-ttl-deletion", labelValue: "true", alternateLabelValue: "v2"},
 	{name: "agentapi_esm_frames", kind: KindConfigMap, labelKey: "agentapi.proxy/type", labelValue: "esm-frame"},
 	{name: "agentapi_esm_request_owners", kind: KindConfigMap, labelKey: "agentapi.proxy/type", labelValue: "esm-request-owner"},
@@ -101,7 +120,7 @@ var libSQLResourceTables = []libSQLResourceTable{
 	{name: "agentapi_delivery_events", kind: KindConfigMap, labelKey: "agentapi.proxy/delivery-event", labelValue: "true"},
 }
 
-const libSQLFallbackTable = "agentapi_kv"
+const libSQLFallbackTable = "agentapi_extension_records"
 
 func libSQLResourceTableNamed(name string) (libSQLResourceTable, bool) {
 	for _, resource := range libSQLResourceTables {
@@ -116,22 +135,9 @@ func libSQLSessionRunnerTableForKey(kind Kind, key string) (string, bool) {
 	if kind != KindSecret {
 		return "", false
 	}
-	prefixes := []struct {
-		prefix string
-		table  string
-	}{
-		{"agentapi-session-manager-", "agentapi_session_managers"},
-		{"agentapi-session-logical-pool-", "agentapi_session_logical_pools"},
-		{"agentapi-session-pool-supplier-", "agentapi_session_pool_suppliers"},
-		{"agentapi-session-pool-binding-", "agentapi_session_pool_bindings"},
-		{"agentapi-session-runner-", "agentapi_session_runners"},
-		{"agentapi-session-allocation-pool-", "agentapi_session_allocations"},
-		{"agentapi-session-allocation-settings-", "agentapi_session_allocation_settings"},
-		{"agentapi-session-configuration-", "agentapi_session_configurations"},
-	}
-	for _, candidate := range prefixes {
-		if strings.HasPrefix(key, candidate.prefix) {
-			return candidate.table, true
+	for _, resource := range libSQLResourceTables {
+		if resource.labelKey == "agentapi.proxy/session-runner-resource" && resource.keyPrefix != "" && strings.HasPrefix(key, resource.keyPrefix) {
+			return resource.name, true
 		}
 	}
 	return "", false
@@ -486,6 +492,7 @@ runner_dind = COALESCE(json_extract(metadata, '$.labels."agentapi.proxy/session-
 // the catch-all table. Each resource moves in one transaction. Identical
 // copies can be reconciled, while conflicting rows abort without data loss.
 func migrateLibSQLResourceTables(ctx context.Context, db *sql.DB) error {
+	columns := "namespace, key, version, value, updated_at, owner_scope, metadata, " + strings.Join(libSQLQueryColumns, ", ")
 	for _, resource := range libSQLResourceTables {
 		var predicate string
 		var args []any
@@ -497,30 +504,34 @@ func migrateLibSQLResourceTables(ctx context.Context, db *sql.DB) error {
 				alternate = resource.alternateLabelValue
 			}
 			args = append(args, alternate)
-		} else {
-			predicate = `substr(key, 1, length(?)) = ?`
-			args = []any{resource.keyPrefix, resource.keyPrefix}
+		}
+		if resource.keyPrefix != "" {
+			prefix := `substr(key, 1, length(?)) = ?`
+			if predicate == "" {
+				predicate = prefix
+			} else {
+				predicate = "(" + predicate + " OR " + prefix + ")"
+			}
+			args = append(args, resource.keyPrefix, resource.keyPrefix)
 		}
 		tx, err := db.BeginTx(ctx, nil)
 		if err != nil {
 			return fmt.Errorf("begin libSQL resource migration: %w", err)
 		}
-		insert := fmt.Sprintf(`INSERT OR IGNORE INTO %s
-(namespace, key, version, value, updated_at, owner_scope, metadata)
-SELECT namespace, key, version, value, updated_at, owner_scope, metadata
-FROM agentapi_kv WHERE kind = ? AND %s`, resource.name, predicate)
+		insert := fmt.Sprintf(`INSERT OR IGNORE INTO %s (%s)
+SELECT %s FROM agentapi_extension_records WHERE kind = ? AND %s`, resource.name, columns, columns, predicate)
 		migrationArgs := append([]any{resource.kind}, args...)
 		if _, err = tx.ExecContext(ctx, insert, migrationArgs...); err == nil {
-			remove := fmt.Sprintf(`DELETE FROM agentapi_kv WHERE kind = ? AND %s AND EXISTS (
-SELECT 1 FROM %s target WHERE target.namespace = agentapi_kv.namespace
-AND target.key = agentapi_kv.key AND target.version = agentapi_kv.version
-AND target.value = agentapi_kv.value AND target.updated_at = agentapi_kv.updated_at
-AND target.owner_scope = agentapi_kv.owner_scope AND target.metadata = agentapi_kv.metadata)`, predicate, resource.name)
+			remove := fmt.Sprintf(`DELETE FROM agentapi_extension_records WHERE kind = ? AND %s AND EXISTS (
+SELECT 1 FROM %s target WHERE target.namespace = agentapi_extension_records.namespace
+AND target.key = agentapi_extension_records.key AND target.version = agentapi_extension_records.version
+AND target.value = agentapi_extension_records.value AND target.updated_at = agentapi_extension_records.updated_at
+AND target.owner_scope = agentapi_extension_records.owner_scope AND target.metadata = agentapi_extension_records.metadata)`, predicate, resource.name)
 			_, err = tx.ExecContext(ctx, remove, migrationArgs...)
 		}
 		if err == nil {
 			var conflicting bool
-			err = tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM agentapi_kv WHERE kind = ? AND "+predicate+")", migrationArgs...).Scan(&conflicting)
+			err = tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM agentapi_extension_records WHERE kind = ? AND "+predicate+")", migrationArgs...).Scan(&conflicting)
 			if err == nil && conflicting {
 				err = ErrConflict
 			}

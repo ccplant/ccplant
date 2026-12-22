@@ -38,18 +38,22 @@ func TestPostgreSQLResourceTableMigration(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { require.NoError(t, legacy.Close()) }()
 	_, err = legacy.ExecContext(ctx, `
-CREATE TABLE agentapi_kv (
+CREATE TABLE agentapi_records (
   resource_table TEXT NOT NULL,
   kind TEXT NOT NULL, namespace TEXT NOT NULL, key TEXT NOT NULL,
   version BIGINT NOT NULL, value BYTEA NOT NULL, updated_at TIMESTAMPTZ NOT NULL,
   owner_scope TEXT NOT NULL, metadata JSONB NOT NULL,
   PRIMARY KEY (kind, namespace, key, resource_table)
 ) PARTITION BY LIST (resource_table);
-CREATE TABLE agentapi_settings PARTITION OF agentapi_kv FOR VALUES IN ('agentapi_settings');
-INSERT INTO agentapi_kv VALUES
+CREATE TABLE agentapi_settings PARTITION OF agentapi_records FOR VALUES IN ('agentapi_settings');
+CREATE TABLE agentapi_kv_unclassified PARTITION OF agentapi_records FOR VALUES IN ('agentapi_kv_unclassified');
+INSERT INTO agentapi_records VALUES
   ('agentapi_settings', 'secret', 'app', 'example', 7,
    convert_to('{"format":"agentapi-kv-envelope/v1"}', 'UTF8'), '2026-01-01T00:00:00Z', 'owner',
-   '{"format":"agentapi-kv-metadata/v1","labels":{"agentapi.proxy/settings":"true"}}');
+   '{"format":"agentapi-kv-metadata/v1","labels":{"agentapi.proxy/settings":"true"}}'),
+  ('agentapi_kv_unclassified', 'secret', 'app', 'github-broker-example', 2,
+   convert_to('{"format":"agentapi-kv-envelope/v1"}', 'UTF8'), '2026-01-01T00:00:00Z', '',
+   '{"format":"agentapi-kv-metadata/v1","labels":{}}');
 `)
 	require.NoError(t, err)
 
@@ -58,9 +62,12 @@ INSERT INTO agentapi_kv VALUES
 	defer func() { require.NoError(t, store.Close()) }()
 
 	var independent bool
-	require.NoError(t, legacy.QueryRowContext(ctx, `SELECT to_regclass('agentapi_kv') IS NULL
+	require.NoError(t, legacy.QueryRowContext(ctx, `SELECT to_regclass('agentapi_records') IS NULL
 AND EXISTS (SELECT FROM pg_class WHERE oid = to_regclass('agentapi_settings') AND relkind = 'r' AND NOT relispartition)`).Scan(&independent))
 	require.True(t, independent)
+	var leaseVersion int64
+	require.NoError(t, legacy.QueryRowContext(ctx, `SELECT version FROM agentapi_github_broker_leases WHERE namespace = 'app' AND key = 'github-broker-example'`).Scan(&leaseVersion))
+	require.Equal(t, int64(2), leaseVersion)
 
 	record, err := store.Get(ctx, KindSecret, "app", "example")
 	require.NoError(t, err)
