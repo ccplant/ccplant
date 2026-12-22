@@ -173,7 +173,7 @@ Use `session.podResources` to set `spec.resources` on newly created runner Pods:
 session:
   podResources:
     requests:
-      cpu: 250m
+      cpu: 500m
       memory: 1Gi
     limits:
       cpu: "2"

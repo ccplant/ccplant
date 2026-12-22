@@ -372,6 +372,7 @@ scenarios:
       live_session: true
       pool: ""
       manager_namespace: ""
+      team_id: ""
   - id: api.session.service-account
     category: session
     description: Helm が作成した専用 ServiceAccount が実 Session Pod に割り当てられ、トークンがマウントされる
