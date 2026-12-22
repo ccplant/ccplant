@@ -39,6 +39,11 @@ func TestAuditAPIRequestsRecordsErrorAndTrustedClientIP(t *testing.T) {
 	}
 }
 
+func TestAPIRequestAuditCanBeDisabled(t *testing.T) {
+	t.Setenv("AGENTAPI_API_AUDIT_DISABLED", "1")
+	require.False(t, apiRequestAuditEnabled())
+}
+
 func TestAuditAPIRequestsSkipsOnlyEmptyInternalPolls(t *testing.T) {
 	const pollRoute = "/internal/session-control/:sessionId/commands"
 	const pollPath = "/internal/session-control/test/commands"

@@ -439,7 +439,9 @@ actor when available, and source IP. The response header `X-Audit-Event-ID`
 identifies the corresponding record. Set `AGENTAPI_AUDIT_TRUSTED_PROXY_CIDRS`
 to a comma-separated list of the CIDRs of your HTTP proxies to resolve the
 source through `X-Forwarded-For`. With no trusted proxy CIDRs, the direct peer
-address is used.
+address is used. Set `AGENTAPI_API_AUDIT_DISABLED=1` to disable API request
+audit writes while leaving executor audit ingestion and audit read APIs
+available.
 
 In Kubernetes sessions with the executor enabled, the executor sends the
 arguments and working directory to the parent API via the provisioner's Unix
