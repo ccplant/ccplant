@@ -128,7 +128,7 @@ func TestBackfillSecretEncryptsOperationalSecretInLibSQLFallback(t *testing.T) {
 	}
 	defer func() { _ = db.Close() }()
 	var raw []byte
-	if err := db.QueryRowContext(ctx, `SELECT value FROM agentapi_kv WHERE kind = 'secret' AND namespace = ? AND key = ?`, "application", "agentapi-worker-slack-default").Scan(&raw); err != nil {
+	if err := db.QueryRowContext(ctx, `SELECT value FROM agentapi_worker_settings WHERE namespace = ? AND key = ?`, "application", "agentapi-worker-slack-default").Scan(&raw); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(string(raw), "xoxb-test") {

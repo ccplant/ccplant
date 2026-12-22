@@ -61,10 +61,10 @@ func (s *PostgreSQLStore) initialize(ctx context.Context) error {
 		return fmt.Errorf("initialize PostgreSQL resource tables: %w", err)
 	}
 	statements := []string{
-		`CREATE INDEX IF NOT EXISTS agentapi_kv_owner_scope_lookup ON agentapi_kv (owner_scope, kind, namespace)`,
+		`CREATE INDEX IF NOT EXISTS agentapi_kv_owner_scope_lookup ON agentapi_records (owner_scope, kind, namespace)`,
 		postgresAuditIndex,
 		`DROP INDEX IF EXISTS agentapi_kv_audit_order`,
-		`CREATE INDEX IF NOT EXISTS agentapi_kv_metadata_lookup ON agentapi_kv USING GIN (metadata jsonb_path_ops)`,
+		`CREATE INDEX IF NOT EXISTS agentapi_kv_metadata_lookup ON agentapi_records USING GIN (metadata jsonb_path_ops)`,
 		`CREATE TABLE IF NOT EXISTS agentapi_kv_branch_keys (
 provider TEXT NOT NULL, key_id TEXT NOT NULL, generation BIGINT NOT NULL,
 kms_key_ref TEXT NOT NULL, wrapped_key BYTEA NOT NULL, status TEXT NOT NULL,
@@ -109,7 +109,7 @@ func (s *PostgreSQLStore) Update(ctx context.Context, record Record) (Record, er
 		return Record{}, err
 	}
 	record.OwnerScope = ownerScopeForRecord(record)
-	result, err := s.db.ExecContext(ctx, `UPDATE agentapi_kv SET version = version + 1,
+	result, err := s.db.ExecContext(ctx, `UPDATE agentapi_records SET version = version + 1,
 metadata = $1, owner_scope = $2, value = $3, updated_at = $4
 WHERE kind = $5 AND namespace = $6 AND key = $7 AND version = $8`, string(metadata), record.OwnerScope,
 		record.Value, time.Now().UTC(), record.Kind, record.Namespace, record.Key, record.Version)
@@ -130,7 +130,7 @@ WHERE kind = $5 AND namespace = $6 AND key = $7 AND version = $8`, string(metada
 func (s *PostgreSQLStore) Get(ctx context.Context, kind Kind, namespace, key string) (Record, error) {
 	record := Record{Kind: kind, Namespace: namespace, Key: key}
 	var metadata []byte
-	err := s.db.QueryRowContext(ctx, `SELECT version, metadata, owner_scope, value FROM agentapi_kv
+	err := s.db.QueryRowContext(ctx, `SELECT version, metadata, owner_scope, value FROM agentapi_records
 WHERE kind = $1 AND namespace = $2 AND key = $3`, kind, namespace, key).
 		Scan(&record.Version, &metadata, &record.OwnerScope, &record.Value)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -143,7 +143,7 @@ WHERE kind = $1 AND namespace = $2 AND key = $3`, kind, namespace, key).
 }
 
 func (s *PostgreSQLStore) Delete(ctx context.Context, kind Kind, namespace, key string, version int64) error {
-	result, err := s.db.ExecContext(ctx, `DELETE FROM agentapi_kv
+	result, err := s.db.ExecContext(ctx, `DELETE FROM agentapi_records
 WHERE kind = $1 AND namespace = $2 AND key = $3 AND version = $4`, kind, namespace, key, version)
 	if err != nil {
 		return fmt.Errorf("delete PostgreSQL KV record: %w", err)
@@ -177,7 +177,7 @@ func (s *PostgreSQLStore) list(ctx context.Context, kind Kind, namespace, keyPre
 	if err != nil {
 		return nil, fmt.Errorf("parse label selector: %w", err)
 	}
-	statement := `SELECT key, version, metadata, owner_scope, value FROM agentapi_kv WHERE kind = $1 AND namespace = $2`
+	statement := `SELECT key, version, metadata, owner_scope, value FROM agentapi_records WHERE kind = $1 AND namespace = $2`
 	args := []any{kind, namespace}
 	if keyPrefix != "" {
 		if upper, ok := stringPrefixUpperBound(keyPrefix); ok {
@@ -278,10 +278,10 @@ hashtextextended(jsonb_build_array($1::text, $2::text, $3::text)::text, 0))`,
 		record.Kind, record.Namespace, record.Key); err != nil {
 		return Record{}, err
 	}
-	result, err := tx.ExecContext(ctx, `INSERT INTO agentapi_kv
+	result, err := tx.ExecContext(ctx, `INSERT INTO agentapi_records
 (kind, namespace, key, version, metadata, owner_scope, value, updated_at, resource_table)
 SELECT $1, $2, $3, 1, $4, $5, $6, $7, $8
-WHERE NOT EXISTS (SELECT FROM agentapi_kv WHERE kind = $1 AND namespace = $2 AND key = $3)`,
+WHERE NOT EXISTS (SELECT FROM agentapi_records WHERE kind = $1 AND namespace = $2 AND key = $3)`,
 		record.Kind, record.Namespace, record.Key, string(metadata), record.OwnerScope,
 		record.Value, time.Now().UTC(), postgresPartitionForRecord(record))
 	if isPostgreSQLUniqueViolation(err) {
@@ -306,7 +306,7 @@ func (s *PostgreSQLStore) updateTx(ctx context.Context, tx *sql.Tx, record Recor
 		return Record{}, err
 	}
 	record.OwnerScope = ownerScopeForRecord(record)
-	result, err := tx.ExecContext(ctx, `UPDATE agentapi_kv SET version = version + 1,
+	result, err := tx.ExecContext(ctx, `UPDATE agentapi_records SET version = version + 1,
 metadata = $1, owner_scope = $2, value = $3, updated_at = $4
 WHERE kind = $5 AND namespace = $6 AND key = $7 AND version = $8`, string(metadata), record.OwnerScope,
 		record.Value, time.Now().UTC(), record.Kind, record.Namespace, record.Key, record.Version)
@@ -325,7 +325,7 @@ WHERE kind = $5 AND namespace = $6 AND key = $7 AND version = $8`, string(metada
 }
 
 func (s *PostgreSQLStore) deleteTx(ctx context.Context, tx *sql.Tx, record Record) (Record, error) {
-	result, err := tx.ExecContext(ctx, `DELETE FROM agentapi_kv
+	result, err := tx.ExecContext(ctx, `DELETE FROM agentapi_records
 WHERE kind = $1 AND namespace = $2 AND key = $3 AND version = $4`, record.Kind, record.Namespace, record.Key, record.Version)
 	if err != nil {
 		return Record{}, err
