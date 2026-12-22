@@ -14,7 +14,9 @@ The resource tables are:
 - `agentapi_personal_api_keys`, `agentapi_api_tokens`, and `agentapi_local_users`
 - `agentapi_sandbox_policies` and `agentapi_sandbox_domains`
 - `agentapi_session_routes` and `agentapi_session_profiles`
-- `agentapi_webhooks`, `agentapi_slackbots`, and `agentapi_schedules`
+- `agentapi_webhooks`, `agentapi_webhook_deliveries`, `agentapi_slackbots`, and `agentapi_schedules`
+- `agentapi_audit_events` and `agentapi_session_ttl_deletions` (both legacy and v2 TTL records)
+- `agentapi_esm_frames`, `agentapi_esm_request_owners`, `agentapi_esm_commands`, `agentapi_esm_connections`, and `agentapi_esm_command_acks`
 - `agentapi_codex_auth_attempts` and `agentapi_codex_auth_locks`
 - `agentapi_system_settings`
 
@@ -64,8 +66,9 @@ must not write concurrently with the resource-table migration.
 
 PostgreSQL stores classified documents in physical partitions using the same
 resource names and classification as libSQL. Queries continue through the
-`agentapi_kv` partitioned parent. Unclassified documents, including audit
-events, are stored in `agentapi_kv_unclassified`.
+`agentapi_kv` partitioned parent. Unclassified documents are stored in
+`agentapi_kv_unclassified`. When new partitions are added on startup, matching
+documents are moved from the fallback partition in the same transaction.
 
 The first startup against the old PostgreSQL schema replaces the heap table
 with the partitioned parent and copies the rows inside one transaction.

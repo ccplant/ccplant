@@ -63,6 +63,7 @@ func (s *PostgreSQLStore) initialize(ctx context.Context) error {
 	statements := []string{
 		`CREATE INDEX IF NOT EXISTS agentapi_kv_owner_scope_lookup ON agentapi_kv (owner_scope, kind, namespace)`,
 		postgresAuditIndex,
+		`DROP INDEX IF EXISTS agentapi_kv_audit_order`,
 		`CREATE INDEX IF NOT EXISTS agentapi_kv_metadata_lookup ON agentapi_kv USING GIN (metadata jsonb_path_ops)`,
 		`CREATE TABLE IF NOT EXISTS agentapi_kv_branch_keys (
 provider TEXT NOT NULL, key_id TEXT NOT NULL, generation BIGINT NOT NULL,
