@@ -48,7 +48,9 @@ func (s *Server) setupAudit() {
 		return
 	}
 	store := auditlog.NewStore(s.GetApplicationKVStore(), s.namespace)
-	s.echo.Pre(auditAPIRequests(store, auditIPExtractor(os.Getenv("AGENTAPI_AUDIT_TRUSTED_PROXY_CIDRS"))))
+	if apiRequestAuditEnabled() {
+		s.echo.Pre(auditAPIRequests(store, auditIPExtractor(os.Getenv("AGENTAPI_AUDIT_TRUSTED_PROXY_CIDRS"))))
+	}
 	s.echo.POST("/internal/session-runtime/:sessionId/executor-audit-events", s.receiveExecutorAudit(store))
 	admin := auth.RequirePermission(entities.PermissionAdmin, s.container.AuthService)
 	s.echo.GET("/admin/audit-events", func(c echo.Context) error {
@@ -111,6 +113,10 @@ func (s *Server) setupAudit() {
 		c.Response().Header().Set("Cache-Control", "no-store")
 		return c.JSON(http.StatusOK, events)
 	}, admin)
+}
+
+func apiRequestAuditEnabled() bool {
+	return os.Getenv("AGENTAPI_API_AUDIT_DISABLED") != "1"
 }
 
 func auditAPIRequests(store *auditlog.Store, clientIP echo.IPExtractor) echo.MiddlewareFunc {
