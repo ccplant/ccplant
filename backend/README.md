@@ -121,6 +121,30 @@ Remote libSQL maintenance commands use the same CGO-backed binary:
 
 They are intentionally absent from the pure-Go `ccplant` CLI.
 
+### Collecting backend profiles
+
+The API process serves Go pprof at `http://127.0.0.1:6060/debug/pprof/` in
+its own network namespace. The API Service and Ingress do not route to this
+listener. In Kubernetes, operators authorized for `pods/portforward` can
+select the API Pod to profile:
+
+```bash
+kubectl -n <namespace> port-forward --address 127.0.0.1 pod/<api-pod> 6060:6060
+```
+
+From another terminal, collect a heap profile:
+
+```bash
+go tool pprof http://127.0.0.1:6060/debug/pprof/heap
+```
+
+On Fly.io, authorized operators can run the request inside the API Machine:
+
+```bash
+fly ssh console --app <api-app> --quiet --command 'curl -fsS http://127.0.0.1:6060/debug/pprof/heap' > heap.pb.gz
+go tool pprof heap.pb.gz
+```
+
 ### Checking a Helm Installation
 
 Use `doctor` to inspect the latest Helm release revision and verify every

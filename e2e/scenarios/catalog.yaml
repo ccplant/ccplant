@@ -11,6 +11,16 @@ categories:
     description: 外部連携
 
 scenarios:
+  - id: api.integration.pprof-internal-only
+    category: integration
+    description: pprof の取得をループバックに限定し、公開 API とバックエンドの非ループバック IP からのアクセスを拒否する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestPprofInternalOnly
+    timeout: 2m
+    parameters:
+      pprof_url: ""
+      backend_ip: ""
   - id: api.settings.team-creator-access
     category: settings
     description: 非管理者が作成したチームを同じ認証情報で直ちに操作でき、削除後に所属から消えることを検証する
