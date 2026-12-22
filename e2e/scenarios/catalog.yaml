@@ -48,6 +48,13 @@ scenarios:
       expect_ip_denied: "false"
       expect_frontend_ip_denied: "false"
       forwarded_for: ""
+  - id: api.integration.heartbeat-admission
+    category: integration
+    description: 処理中の Manager heartbeat への重複要求が 503 になり、切断後の再送が成功することを検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestHeartbeatAdmission
+    timeout: 2m
   - id: api.integration.heartbeat-observability
     category: integration
     description: Manager と runner の heartbeat が認証で拒否された際に相関 UUID が応答に残ることを検証する

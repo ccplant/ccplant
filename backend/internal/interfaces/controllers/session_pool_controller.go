@@ -52,6 +52,8 @@ type SessionPoolController struct {
 	statusEvents     routeStatusPublisher
 	managerAuthMu    sync.RWMutex
 	managerAuth      map[string]cachedManagerCredential
+	heartbeatMu      sync.Mutex
+	activeHeartbeats map[string]struct{}
 }
 
 func (c *SessionPoolController) WithSessionStateStore(store services.SessionStateStore) *SessionPoolController {
@@ -1406,10 +1408,47 @@ func (c *SessionPoolController) FailRunnerAllocation(ctx echo.Context) error {
 	return ctx.JSON(http.StatusOK, allocation)
 }
 
+const (
+	managerHeartbeatTimeout        = 8 * time.Second
+	maxConcurrentManagerHeartbeats = 32
+)
+
 func (c *SessionPoolController) HeartbeatManager(ctx echo.Context) error {
-	return observeHeartbeat(ctx, "controllers.SessionPoolController.HeartbeatManager", heartbeat.Manager, ctx.Param("id"), func(stage *string) error {
-		return c.heartbeatManager(ctx, stage)
+	id := ctx.Param("id")
+	requestCtx, cancel := context.WithTimeout(ctx.Request().Context(), managerHeartbeatTimeout)
+	defer cancel()
+	ctx.SetRequest(ctx.Request().WithContext(requestCtx))
+	return observeHeartbeat(ctx, "controllers.SessionPoolController.HeartbeatManager", heartbeat.Manager, id, func(stage *string) error {
+		*stage = "admit_heartbeat"
+		if !c.admitManagerHeartbeat(id) {
+			return echo.NewHTTPError(http.StatusServiceUnavailable, "session manager heartbeat is busy")
+		}
+		// A store operation can outlive cancellation. Keep the slot until all
+		// work has returned so retries cannot accumulate behind that operation.
+		defer func() {
+			c.heartbeatMu.Lock()
+			delete(c.activeHeartbeats, id)
+			c.heartbeatMu.Unlock()
+		}()
+		err := c.heartbeatManager(ctx, stage)
+		if errors.Is(requestCtx.Err(), context.DeadlineExceeded) && !ctx.Response().Committed {
+			return echo.NewHTTPError(http.StatusGatewayTimeout, "session manager heartbeat timed out").SetInternal(requestCtx.Err())
+		}
+		return err
 	})
+}
+
+func (c *SessionPoolController) admitManagerHeartbeat(id string) bool {
+	c.heartbeatMu.Lock()
+	defer c.heartbeatMu.Unlock()
+	if _, active := c.activeHeartbeats[id]; active || len(c.activeHeartbeats) >= maxConcurrentManagerHeartbeats {
+		return false
+	}
+	if c.activeHeartbeats == nil {
+		c.activeHeartbeats = make(map[string]struct{})
+	}
+	c.activeHeartbeats[id] = struct{}{}
+	return true
 }
 
 func observeHeartbeat(ctx echo.Context, operation, kind, id string, run func(*string) error) error {
@@ -1448,6 +1487,9 @@ func (c *SessionPoolController) heartbeatManager(ctx echo.Context, stage *string
 	}
 	requestCtx := ctx.Request().Context()
 	telemetry.SetAttributes(requestCtx, telemetry.String("session_manager.id", manager.ID))
+	if err := requestCtx.Err(); err != nil {
+		return err
+	}
 	*stage = "decode_inventory"
 	var inventory struct {
 		LocalRunnerIDs  *[]string         `json:"local_runner_ids"`
@@ -1474,6 +1516,9 @@ func (c *SessionPoolController) heartbeatManager(ctx echo.Context, stage *string
 		logicalPools       []*core.LogicalPool
 	)
 	*stage = "load_inventory"
+	if err := requestCtx.Err(); err != nil {
+		return err
+	}
 	loads, loadCtx := errgroup.WithContext(requestCtx)
 	loads.Go(func() error {
 		var loadErr error
@@ -1525,6 +1570,9 @@ func (c *SessionPoolController) heartbeatManager(ctx echo.Context, stage *string
 	})
 	if err := loads.Wait(); err != nil {
 		return sessionRunnerStoreError(err)
+	}
+	if err := requestCtx.Err(); err != nil {
+		return err
 	}
 	*stage = "reconcile_runner_inventory"
 	if inventory.LocalRunnerIDs != nil {
@@ -1661,7 +1709,13 @@ func (c *SessionPoolController) heartbeatManager(ctx echo.Context, stage *string
 		telemetry.Int64("session_pool.heartbeat.orphaned_session_count", int64(len(orphanedSessionIDs))),
 	)
 	*stage = "persist_manager_liveness"
+	if err := requestCtx.Err(); err != nil {
+		return err
+	}
 	if err := c.recordManagerHeartbeat(requestCtx, manager); err != nil {
+		return err
+	}
+	if err := requestCtx.Err(); err != nil {
 		return err
 	}
 	*stage = "write_response"

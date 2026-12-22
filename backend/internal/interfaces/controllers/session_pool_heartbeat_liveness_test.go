@@ -6,6 +6,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -152,4 +154,48 @@ func TestManagerControlPollingDoesNotMarkManagerAlive(t *testing.T) {
 		require.Less(t, rec.Code, 300, "%s %s: %s", call.method, call.path, rec.Body.String())
 		require.Empty(t, control.touched, "%s must not mark the manager alive; only a completed heartbeat does", call.path)
 	}
+}
+
+func TestManagerHeartbeatRejectsRetryUntilCanceledStoreOperationReturns(t *testing.T) {
+	store, manager, token := newHeartbeatLivenessFixture(t)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	var blocked atomic.Bool
+	store.duringPoolSuppliers = func() {
+		if blocked.CompareAndSwap(false, true) {
+			close(started)
+			<-release
+		}
+	}
+	controller := NewSessionPoolController(store, nil)
+	e := echo.New()
+	e.POST("/internal/session-managers/:id/heartbeat", controller.HeartbeatManager)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req := httptest.NewRequest(http.MethodPost, "/internal/session-managers/"+manager.ID+"/heartbeat", nil).WithContext(ctx)
+	req.Header.Set("Authorization", "Bearer "+token)
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		e.ServeHTTP(httptest.NewRecorder(), req)
+	}()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("heartbeat did not start the store operation")
+	}
+	cancel()
+	require.Equal(t, http.StatusServiceUnavailable, callHeartbeat(t, controller, manager.ID, token))
+	unblock()
+	select {
+	case <-finished:
+	case <-time.After(5 * time.Second):
+		t.Fatal("heartbeat did not finish after the store operation returned")
+	}
+	persisted, err := store.GetManager(context.Background(), manager.ID)
+	require.NoError(t, err)
+	require.True(t, persisted.LastHeartbeatAt.IsZero())
+	require.Equal(t, http.StatusOK, callHeartbeat(t, controller, manager.ID, token))
 }
