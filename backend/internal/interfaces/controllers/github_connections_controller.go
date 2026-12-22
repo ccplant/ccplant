@@ -28,6 +28,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/kvstore"
 	ports "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/utils"
@@ -39,12 +40,13 @@ import (
 )
 
 const (
-	githubConnectionLabel  = "agentapi.ccplant.io/github-connection"
-	githubIdentityLabel    = "agentapi.ccplant.io/github-identity"
-	githubPrincipalLabel   = "agentapi.ccplant.io/github-principal"
-	githubOAuthStateLabel  = "agentapi.ccplant.io/github-oauth-state"
-	githubBrokerLeaseLabel = "agentapi.ccplant.io/github-broker-lease"
-	githubOAuthStateTTL    = 10 * time.Minute
+	githubConnectionLabel      = "agentapi.ccplant.io/github-connection"
+	githubIdentityLabel        = "agentapi.ccplant.io/github-identity"
+	githubPrincipalLabel       = "agentapi.ccplant.io/github-principal"
+	githubOAuthStateLabel      = "agentapi.ccplant.io/github-oauth-state"
+	githubBrokerLeaseLabel     = "agentapi.ccplant.io/github-broker-lease"
+	githubOAuthStateTTL        = 10 * time.Minute
+	githubBrokerLeaseReadLimit = 8
 )
 
 var githubSecretEnvPattern = regexp.MustCompile(`^GITHUB_OAUTH_[A-Z0-9_]+_CLIENT_SECRET$`)
@@ -228,6 +230,7 @@ type GitHubConnectionsController struct {
 	builtInAPIURL    string
 	encryptedStorage bool
 	brokerMu         sync.Mutex
+	brokerLeaseReads chan struct{}
 	identityTokenMu  sync.Mutex
 	tokenCache       map[string]githubCachedToken
 	membershipRepo   ports.TeamMembershipRepository
@@ -238,11 +241,12 @@ type GitHubConnectionsController struct {
 
 func NewGitHubConnectionsController(client kubernetes.Interface, namespace, publicBaseURL string, encryptedStorage ...bool) *GitHubConnectionsController {
 	controller := &GitHubConnectionsController{
-		client:        client,
-		namespace:     namespace,
-		httpClient:    utils.NewPublicHTTPClient(),
-		builtInAPIURL: "https://api.github.com",
-		tokenCache:    make(map[string]githubCachedToken),
+		client:           client,
+		namespace:        namespace,
+		httpClient:       utils.NewPublicHTTPClient(),
+		builtInAPIURL:    "https://api.github.com",
+		tokenCache:       make(map[string]githubCachedToken),
+		brokerLeaseReads: make(chan struct{}, githubBrokerLeaseReadLimit),
 	}
 	if publicBaseURL != "" {
 		controller.callbackURL = strings.TrimSuffix(publicBaseURL, "/") + "/auth/github-connections/callback"
@@ -2367,14 +2371,48 @@ func (c *GitHubConnectionsController) IssueBrokerLeaseForRepositories(ctx contex
 func (c *GitHubConnectionsController) readBrokerLease(ctx context.Context, name string) (*corev1.Secret, githubBrokerLease, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
+	select {
+	case c.brokerLeaseReads <- struct{}{}:
+	case <-ctx.Done():
+		return nil, githubBrokerLease{}, ctx.Err()
+	}
+
+	// The remote libSQL driver can remain inside a native query after the
+	// context expires. Keep its slot until it returns, even if the caller
+	// has already received a response.
+	type result struct {
+		secret *corev1.Secret
+		lease  githubBrokerLease
+		err    error
+	}
+	done := make(chan result, 1)
+	go func() {
+		defer func() { <-c.brokerLeaseReads }()
+		secret, lease, err := c.readBrokerLeaseWithRetry(ctx, name)
+		done <- result{secret: secret, lease: lease, err: err}
+	}()
+	select {
+	case read := <-done:
+		if ctx.Err() == nil {
+			return read.secret, read.lease, read.err
+		}
+	case <-ctx.Done():
+	}
+	return nil, githubBrokerLease{}, ctx.Err()
+}
+
+func (c *GitHubConnectionsController) readBrokerLeaseWithRetry(ctx context.Context, name string) (*corev1.Secret, githubBrokerLease, error) {
 	for attempt := 1; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return nil, githubBrokerLease{}, err
+		}
 		var lease githubBrokerLease
 		secret, err := c.loadObject(ctx, name, &lease)
 		if err == nil || apierrors.IsNotFound(err) {
 			return secret, lease, err
 		}
 		var netErr net.Error
-		transient := apierrors.IsTimeout(err) || apierrors.IsServerTimeout(err) || apierrors.IsServiceUnavailable(err) ||
+		transient := errors.Is(err, kvstore.ErrTransientRead) || apierrors.IsTimeout(err) || apierrors.IsServerTimeout(err) || apierrors.IsServiceUnavailable(err) ||
 			errors.Is(err, driver.ErrBadConn) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) ||
 			(errors.As(err, &netErr) && netErr.Timeout())
 		retry := transient && attempt == 1 && ctx.Err() == nil

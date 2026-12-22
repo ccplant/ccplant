@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -19,6 +20,7 @@ import (
 
 type LibSQLStore struct {
 	db              *sql.DB
+	remote          bool
 	encryptedValues bool
 	listGroup       singleflight.Group
 	tableLocations  sync.Map
@@ -42,7 +44,7 @@ func NewLibSQLStore(ctx context.Context, databaseURL, authToken string) (*LibSQL
 	if err != nil {
 		return nil, fmt.Errorf("open libSQL database: %w", err)
 	}
-	s := &LibSQLStore{db: db}
+	s := &LibSQLStore{db: db, remote: libsqlpool.IsRemote(databaseURL)}
 	if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS agentapi_kv (
 kind TEXT NOT NULL, namespace TEXT NOT NULL, key TEXT NOT NULL,
 version INTEGER NOT NULL, value BLOB NOT NULL, updated_at TEXT NOT NULL,
@@ -473,7 +475,7 @@ SELECT '%s' AS table_name, version, metadata, owner_scope, value FROM %s WHERE k
 				return Record{}, ErrNotFound
 			}
 			if err != nil {
-				return Record{}, fmt.Errorf("get libSQL session-runner record: %w", err)
+				return Record{}, fmt.Errorf("get libSQL session-runner record: %w", s.markTransientRead(err))
 			}
 			s.tableLocations.Store(locationKey, table)
 			return s.decodeLibSQLRecord(record, metadata)
@@ -481,7 +483,7 @@ SELECT '%s' AS table_name, version, metadata, owner_scope, value FROM %s WHERE k
 	}
 	table, err := s.tableContaining(ctx, kind, namespace, key)
 	if err != nil {
-		return Record{}, err
+		return Record{}, s.markTransientRead(err)
 	}
 	where := "namespace = ? AND key = ?"
 	args := []any{namespace, key}
@@ -495,7 +497,7 @@ SELECT '%s' AS table_name, version, metadata, owner_scope, value FROM %s WHERE k
 		return Record{}, ErrNotFound
 	}
 	if err != nil {
-		return Record{}, fmt.Errorf("get libSQL record: %w", err)
+		return Record{}, fmt.Errorf("get libSQL record: %w", s.markTransientRead(err))
 	}
 	return s.decodeLibSQLRecord(record, metadata)
 }
@@ -811,4 +813,16 @@ func unmarshalRecordMetadata(data []byte) (map[string]string, error) {
 		metadata.Labels = map[string]string{}
 	}
 	return metadata.Labels, nil
+}
+
+// go-libsql formats native Hrana failures as plain strings. Match the
+// diagnostic prefix and status, so a response body cannot trigger a retry.
+var transientLibSQLRead = regexp.MustCompile("^[0-9]+: Error (?:preparing|executing) statement: Hrana: `(?:api error: `status=(?:408|429|502|503|504) [^\n]*, body=|http error: `(?:connection closed before message completed|connection reset by peer|operation timed out)``)")
+
+func (s *LibSQLStore) markTransientRead(err error) error {
+	_, diagnostic, found := strings.Cut(err.Error(), "\nerror code = ")
+	if s.remote && found && transientLibSQLRead.MatchString(diagnostic) {
+		return fmt.Errorf("%w: %w", ErrTransientRead, err)
+	}
+	return err
 }
