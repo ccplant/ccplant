@@ -520,7 +520,7 @@ AND target.owner_scope = agentapi_kv.owner_scope AND target.metadata = agentapi_
 		}
 		if err == nil {
 			var conflicting bool
-			err = tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT FROM agentapi_kv WHERE kind = ? AND "+predicate+")", migrationArgs...).Scan(&conflicting)
+			err = tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM agentapi_kv WHERE kind = ? AND "+predicate+")", migrationArgs...).Scan(&conflicting)
 			if err == nil && conflicting {
 				err = ErrConflict
 			}
