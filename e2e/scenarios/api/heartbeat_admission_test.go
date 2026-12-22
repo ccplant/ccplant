@@ -4,9 +4,9 @@ package api_test
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
-	"net/http/httptrace"
 	"net/url"
 	"os"
 	"strings"
@@ -51,59 +51,72 @@ func TestHeartbeatAdmission(t *testing.T) {
 	}
 
 	endpoint := strings.TrimRight(os.Getenv("E2E_TARGET_API_URL"), "/") + "/internal/session-managers/" + id + "/heartbeat"
-	transport := &http.Transport{ExpectContinueTimeout: 5 * time.Second}
-	defer transport.CloseIdleConnections()
-	httpClient := &http.Client{Transport: transport, Timeout: 15 * time.Second}
-	send := func(ctx context.Context, body io.Reader, expectContinue bool) (int, error) {
+	httpClient := &http.Client{Timeout: 12 * time.Second}
+	send := func(ctx context.Context, body io.Reader) (int, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, body)
 		if err != nil {
 			return 0, err
 		}
 		req.Header.Set("Authorization", "Bearer "+enrolled.ConnectionToken)
-		if expectContinue {
+		if body != nil {
 			req.Header.Set("Content-Type", "application/json")
-			req.Header.Set("Expect", "100-continue")
 		}
 		resp, err := httpClient.Do(req)
 		if err != nil {
 			return 0, err
 		}
 		defer resp.Body.Close()
-		_, err = io.Copy(io.Discard, resp.Body)
+		response, err := io.ReadAll(resp.Body)
+		if err == nil && resp.StatusCode == http.StatusServiceUnavailable &&
+			!strings.Contains(string(response), "session manager heartbeat is busy") {
+			err = errors.New("503 did not come from heartbeat admission")
+		}
 		return resp.StatusCode, err
 	}
-
+	type result struct {
+		status int
+		err    error
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	firstCtx, cancelFirst := context.WithCancel(ctx)
 	defer cancelFirst()
 	body, writer := io.Pipe()
 	defer writer.Close()
-	admitted := make(chan struct{}, 1)
-	firstCtx = httptrace.WithClientTrace(firstCtx, &httptrace.ClientTrace{
-		Got100Continue: func() { admitted <- struct{}{} },
-	})
-	firstDone := make(chan struct{})
+	firstDone := make(chan result, 1)
 	go func() {
-		defer close(firstDone)
-		_, _ = send(firstCtx, body, true)
+		status, err := send(firstCtx, body)
+		firstDone <- result{status, err}
 	}()
-	select {
-	case <-admitted:
-	case <-firstDone:
-		t.Fatal("first heartbeat returned before the API began reading its body")
-	case <-ctx.Done():
-		t.Fatal("API did not return 100 Continue")
-	}
-
-	status, err := send(ctx, nil, false)
-	if err != nil || status != http.StatusServiceUnavailable {
-		t.Fatalf("overlapping heartbeat = HTTP %d, %v, want 503", status, err)
+	go func() {
+		// Keep the first request's JSON incomplete so its handler stays active.
+		_, _ = io.WriteString(writer, `{"local_runner_ids":[`)
+	}()
+	admissionTimer := time.NewTimer(6 * time.Second)
+	defer admissionTimer.Stop()
+	probe := time.NewTicker(100 * time.Millisecond)
+	defer probe.Stop()
+overlap:
+	for {
+		select {
+		case first := <-firstDone:
+			t.Fatalf("first heartbeat ended early: HTTP %d, %v", first.status, first.err)
+		case <-admissionTimer.C:
+			t.Fatal("no overlapping heartbeat returned 503")
+		case <-probe.C:
+			status, err := send(ctx, nil)
+			if err != nil || (status != http.StatusOK && status != http.StatusServiceUnavailable) {
+				t.Fatalf("overlapping heartbeat = HTTP %d, %v", status, err)
+			}
+			if status == http.StatusServiceUnavailable {
+				break overlap
+			}
+		}
 	}
 	cancelFirst()
 	_ = writer.Close()
 	for {
-		status, err = send(ctx, nil, false)
+		status, err := send(ctx, nil)
 		if err != nil || status != http.StatusServiceUnavailable {
 			if err != nil || status != http.StatusOK {
 				t.Fatalf("heartbeat after disconnect = HTTP %d, %v, want 200", status, err)
