@@ -7,99 +7,107 @@ import (
 	"strings"
 )
 
-const postgresFallbackPartition = "agentapi_kv_unclassified"
+const (
+	postgresSecretTable    = "agentapi_secrets"
+	postgresConfigMapTable = "agentapi_config_maps"
+	postgresRecordColumns  = "namespace, key, version, value, updated_at, owner_scope, metadata"
+)
 
-func postgresPartitionForRecord(record Record) string {
+func postgresDefaultTable(kind Kind) string {
+	switch kind {
+	case KindSecret:
+		return postgresSecretTable
+	case KindConfigMap:
+		return postgresConfigMapTable
+	default:
+		return ""
+	}
+}
+
+func postgresTableForRecord(record Record) string {
 	table := libSQLTableForRecord(record)
 	if table == libSQLFallbackTable {
-		return postgresFallbackPartition
+		return postgresDefaultTable(record.Kind)
 	}
 	return table
 }
 
-func initializePostgreSQLResourceTables(ctx context.Context, tx *sql.Tx) error {
-	var exists, legacy, partitioned bool
-	err := tx.QueryRowContext(ctx, `SELECT to_regclass('agentapi_records') IS NOT NULL,
-to_regclass('agentapi_kv') IS NOT NULL,
-EXISTS (SELECT FROM pg_partitioned_table
-WHERE partrelid = COALESCE(to_regclass('agentapi_records'), to_regclass('agentapi_kv')))`).Scan(&exists, &legacy, &partitioned)
-	if err != nil {
-		return err
-	}
-	if legacy {
-		if _, err := tx.ExecContext(ctx, `ALTER TABLE agentapi_kv RENAME TO agentapi_records`); err != nil {
-			return err
-		}
-		exists = true
-	}
-	if partitioned {
-		return extendPostgreSQLResourceTables(ctx, tx)
-	}
-	if exists {
-		if _, err := tx.ExecContext(ctx, `ALTER TABLE agentapi_records RENAME TO agentapi_kv_before_partitioning`); err != nil {
-			return err
-		}
-	}
-	if _, err := tx.ExecContext(ctx, `CREATE TABLE agentapi_records (
-resource_table TEXT NOT NULL,
-kind TEXT NOT NULL, namespace TEXT NOT NULL, key TEXT NOT NULL,
-version BIGINT NOT NULL, value BYTEA NOT NULL, updated_at TIMESTAMPTZ NOT NULL,
-owner_scope TEXT NOT NULL DEFAULT '',
-metadata JSONB NOT NULL DEFAULT '{"format":"agentapi-kv-metadata/v1","labels":{}}'::jsonb,
-CONSTRAINT agentapi_kv_resource_pkey PRIMARY KEY (kind, namespace, key, resource_table)
-) PARTITION BY LIST (resource_table)`); err != nil {
-		return err
-	}
-	for _, resource := range libSQLResourceTables {
-		if err := createPostgreSQLResourcePartition(ctx, tx, resource.name); err != nil {
-			return err
-		}
-	}
-	if err := createPostgreSQLResourcePartition(ctx, tx, postgresFallbackPartition); err != nil {
-		return err
-	}
-	if !exists {
+func postgresTablesForKind(kind Kind) []string {
+	fallback := postgresDefaultTable(kind)
+	if fallback == "" {
 		return nil
 	}
-
-	route, args := postgresResourceRoutingSQL()
-	const columns = "kind, namespace, key, version, value, updated_at, owner_scope, metadata"
-	if _, err := tx.ExecContext(ctx, "INSERT INTO agentapi_records (resource_table, "+columns+") SELECT "+
-		route+", "+columns+" FROM agentapi_kv_before_partitioning", args...); err != nil {
-		return err
+	tables := []string{fallback}
+	for _, resource := range libSQLResourceTables {
+		if resource.kind == kind {
+			tables = append(tables, resource.name)
+		}
 	}
-	_, err = tx.ExecContext(ctx, "DROP TABLE agentapi_kv_before_partitioning")
-	return err
+	return tables
 }
 
-func extendPostgreSQLResourceTables(ctx context.Context, tx *sql.Tx) error {
-	addedPartition := false
-	for _, resource := range libSQLResourceTables {
-		var exists bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (
-SELECT FROM pg_inherits WHERE inhparent = to_regclass('agentapi_records') AND inhrelid = to_regclass($1))`,
-			resource.name).Scan(&exists); err != nil {
+func initializePostgreSQLResourceTables(ctx context.Context, tx *sql.Tx) error {
+	var oldKV, oldRecords bool
+	if err := tx.QueryRowContext(ctx, `SELECT to_regclass('agentapi_kv') IS NOT NULL,
+to_regclass('agentapi_records') IS NOT NULL`).Scan(&oldKV, &oldRecords); err != nil {
+		return err
+	}
+	var legacyTable string
+	switch {
+	case oldKV && oldRecords:
+		return fmt.Errorf("multiple legacy PostgreSQL resource tables exist")
+	case oldKV:
+		legacyTable = "agentapi_kv"
+	case oldRecords:
+		legacyTable = "agentapi_records"
+	}
+	if legacyTable != "" {
+		// Block legacy writers until the migration commits. The staging table
+		// also lets us reuse the names of the old partitions in the same transaction.
+		if _, err := tx.ExecContext(ctx, "LOCK TABLE "+legacyTable+" IN ACCESS EXCLUSIVE MODE"); err != nil {
 			return err
 		}
-		if !exists {
-			if err := createPostgreSQLResourcePartition(ctx, tx, resource.name); err != nil {
-				return err
-			}
-			addedPartition = true
+		route, args := postgresResourceRoutingSQL()
+		if _, err := tx.ExecContext(ctx, `CREATE TEMP TABLE postgres_legacy_resources ON COMMIT DROP AS
+SELECT `+route+` AS destination, kind, `+postgresRecordColumns+" FROM "+legacyTable, args...); err != nil {
+			return err
+		}
+		var unsupported bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT FROM postgres_legacy_resources WHERE destination IS NULL)`).Scan(&unsupported); err != nil {
+			return err
+		}
+		if unsupported {
+			return fmt.Errorf("legacy PostgreSQL storage contains unsupported resource kinds")
+		}
+		// Ensure a legacy partitioned database has at most one row for
+		// each identity across all its partitions.
+		if _, err := tx.ExecContext(ctx, `CREATE UNIQUE INDEX ON postgres_legacy_resources (kind, namespace, key)`); err != nil {
+			return fmt.Errorf("validate legacy PostgreSQL identities: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `CREATE INDEX ON postgres_legacy_resources (destination)`); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `ANALYZE postgres_legacy_resources`); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "DROP TABLE "+legacyTable); err != nil {
+			return err
 		}
 	}
-	if !addedPartition {
-		return nil
+	for _, kind := range []Kind{KindSecret, KindConfigMap} {
+		for _, table := range postgresTablesForKind(kind) {
+			if err := createPostgreSQLResourceTable(ctx, tx, table); err != nil {
+				return err
+			}
+			if legacyTable != "" {
+				if _, err := tx.ExecContext(ctx, "INSERT INTO "+table+" ("+postgresRecordColumns+") SELECT "+
+					postgresRecordColumns+" FROM postgres_legacy_resources WHERE destination = $1", table); err != nil {
+					return fmt.Errorf("migrate %s: %w", table, err)
+				}
+			}
+		}
 	}
-	route, args := postgresResourceRoutingSQL()
-	_, err := tx.ExecContext(ctx, `WITH classified AS (
-SELECT kind, namespace, key, `+route+` AS destination FROM `+postgresFallbackPartition+`
-)
-UPDATE agentapi_records AS kv SET resource_table = classified.destination
-FROM classified
-WHERE kv.resource_table = '`+postgresFallbackPartition+`'
-AND classified.destination <> kv.resource_table
-AND kv.kind = classified.kind AND kv.namespace = classified.namespace AND kv.key = classified.key`, args...)
+	_, err := tx.ExecContext(ctx, postgresAuditIndex)
 	return err
 }
 
@@ -129,15 +137,43 @@ func postgresResourceRoutingSQL() (string, []any) {
 			fmt.Fprintf(&route, " AND starts_with(key, $%d)", len(args))
 		}
 		args = append(args, resource.name)
-		fmt.Fprintf(&route, " THEN $%d", len(args))
+		fmt.Fprintf(&route, " THEN $%d::text", len(args))
 	}
-	args = append(args, postgresFallbackPartition)
-	fmt.Fprintf(&route, " ELSE $%d END", len(args))
+	fmt.Fprintf(&route, " WHEN kind = 'secret' THEN '%s' WHEN kind = 'configmap' THEN '%s' END",
+		postgresSecretTable, postgresConfigMapTable)
 	return route.String(), args
 }
 
-func createPostgreSQLResourcePartition(ctx context.Context, tx *sql.Tx, table string) error {
-	// The name and bound are from the static resource table registry.
-	_, err := tx.ExecContext(ctx, fmt.Sprintf("CREATE TABLE %s PARTITION OF agentapi_records FOR VALUES IN ('%s')", table, table))
-	return err
+func createPostgreSQLResourceTable(ctx context.Context, tx *sql.Tx, table string) error {
+	// Identifiers come from the resource registry or the two compatibility tables.
+	statements := []string{
+		"CREATE TABLE IF NOT EXISTS " + table + ` (
+namespace TEXT NOT NULL, key TEXT COLLATE "C" NOT NULL,
+version BIGINT NOT NULL, value BYTEA NOT NULL, updated_at TIMESTAMPTZ NOT NULL,
+owner_scope TEXT NOT NULL DEFAULT '',
+metadata JSONB NOT NULL DEFAULT '{"format":"agentapi-kv-metadata/v1","labels":{}}'::jsonb,
+PRIMARY KEY (namespace, key))`,
+		"CREATE INDEX IF NOT EXISTS " + table + "_owner_scope_idx ON " + table + " (owner_scope, namespace)",
+		"CREATE INDEX IF NOT EXISTS " + table + "_metadata_idx ON " + table + " USING GIN (metadata jsonb_path_ops)",
+	}
+	for _, statement := range statements {
+		if _, err := tx.ExecContext(ctx, statement); err != nil {
+			return fmt.Errorf("initialize %s: %w", table, err)
+		}
+	}
+	return nil
+}
+
+// Read all candidate tables in one statement so a concurrent move between
+// tables cannot make a record disappear or appear twice.
+func postgresResourceSelect(kind Kind, columns, predicate string) string {
+	var queries []string
+	for _, table := range postgresTablesForKind(kind) {
+		projection := columns
+		if projection == "" {
+			projection = "'" + table + "'"
+		}
+		queries = append(queries, "SELECT "+projection+" FROM "+table+" WHERE "+predicate)
+	}
+	return strings.Join(queries, " UNION ALL ")
 }
