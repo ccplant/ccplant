@@ -278,6 +278,8 @@ func (s *SimpleAuthService) resolveTeamMemberships(ctx context.Context, user *en
 	}
 	if resolved {
 		user.SetResolvedTeamIDs(teamIDs)
+	} else {
+		user.ClearResolvedTeamIDs()
 	}
 	return nil
 }
@@ -308,6 +310,25 @@ func (s *SimpleAuthService) AuthenticateUser(ctx context.Context, credentials *s
 
 // ValidateAPIKey validates an API key and returns the associated user
 func (s *SimpleAuthService) ValidateAPIKey(ctx context.Context, apiKey string) (*entities.User, error) {
+	user, err := s.validateAPIKey(ctx, apiKey)
+	if err != nil || user.UserType() == entities.UserTypeServiceAccount {
+		return user, err
+	}
+
+	// Application sessions can reuse the same API key across team changes.
+	// Resolve ownership from storage on a request-local user.
+	user = user.Clone()
+	var memberships []entities.GitHubTeamMembership
+	if githubInfo := user.GitHubInfo(); githubInfo != nil {
+		memberships = githubInfo.Teams()
+	}
+	if err := s.resolveTeamMemberships(ctx, user, memberships); err != nil {
+		return nil, fmt.Errorf("resolve ccplant team memberships: %w", err)
+	}
+	return user, nil
+}
+
+func (s *SimpleAuthService) validateAPIKey(ctx context.Context, apiKey string) (*entities.User, error) {
 	s.apiTokenLifecycleMu.RLock()
 	defer s.apiTokenLifecycleMu.RUnlock()
 	s.mu.RLock()

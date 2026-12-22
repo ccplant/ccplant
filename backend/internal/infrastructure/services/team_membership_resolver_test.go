@@ -97,6 +97,32 @@ func TestSimpleAuthServiceResolveTeamMembershipsPropagatesContext(t *testing.T) 
 	require.Equal(t, "request-context", repo.contextValue)
 }
 
+func TestSimpleAuthServiceAPIKeyRefreshesTeamOwnership(t *testing.T) {
+	ctx := context.Background()
+	repo := &memoryTeamConfigRepository{teams: map[string]*entities.TeamConfig{}}
+	service := NewSimpleAuthService()
+	service.SetTeamMembershipResolver(repo, nil)
+	user := entities.NewUser("owner", entities.UserTypeRegular, "owner")
+	service.AddUser(user)
+	key, err := service.GenerateAPIKey(ctx, user.ID(), user.Permissions())
+	require.NoError(t, err)
+
+	team := entities.NewTeamConfig("created-team", nil, nil)
+	team.SetOwnerIDs([]string{string(user.ID())})
+	require.NoError(t, repo.Save(ctx, team))
+	authenticated, err := service.ValidateAPIKey(ctx, key.Key)
+	require.NoError(t, err)
+	require.True(t, authenticated.IsMemberOfTeam(team.TeamID()))
+	require.False(t, user.IsMemberOfTeam(team.TeamID()))
+
+	// Simulate a login that had cached the team before it was deleted.
+	user.SetResolvedTeamIDs([]string{team.TeamID()})
+	require.NoError(t, repo.Delete(ctx, team.TeamID()))
+	authenticated, err = service.ValidateAPIKey(ctx, key.Key)
+	require.NoError(t, err)
+	require.False(t, authenticated.IsMemberOfTeam(team.TeamID()))
+}
+
 func TestTeamMembershipResolverDiscoversLegacyTeamAndMapsSecondConnection(t *testing.T) {
 	legacy := entities.NewTeamConfig("test/cc-users", nil, map[string]string{"KEEP_ME": "yes"})
 	repo := &memoryTeamConfigRepository{teams: map[string]*entities.TeamConfig{"test/cc-users": legacy}}

@@ -11,6 +11,13 @@ categories:
     description: 外部連携
 
 scenarios:
+  - id: api.settings.team-creator-access
+    category: settings
+    description: 非管理者が作成したチームを同じ認証情報で直ちに操作でき、削除後に所属から消えることを検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestTeamCreatorAccess
+    timeout: 2m
   - id: api.integration.frontend-proxy-stdout
     category: integration
     description: Helm で構成した nginx のアクセスログとエラーログが stdout に出ることを検証する
