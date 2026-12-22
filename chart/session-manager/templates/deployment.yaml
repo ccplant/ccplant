@@ -6,7 +6,8 @@
 {{- $workspaceS3 := $workspace.s3 | default dict -}}
 {{- $managerIdentity := include "session-manager.workloadIdentity" .Values | fromYaml -}}
 {{- $sessionIdentity := include "session-manager.workloadIdentity" .Values.session | fromYaml -}}
-{{- $hasSessionPodTemplate := or .Values.session.podTemplate .Values.extraContainers .Values.extraVolumes $sessionIdentity.env -}}
+{{- $podResources := .Values.session.podResources | default dict -}}
+{{- $hasSessionPodTemplate := or $podResources.requests $podResources.limits .Values.session.podTemplate .Values.extraContainers .Values.extraVolumes $sessionIdentity.env -}}
 {{- $hasSessionConfig := or .Values.session.nodeSelector .Values.session.affinity .Values.session.tolerations $hasSessionPodTemplate -}}
 {{- $podAnnotations := deepCopy (.Values.podAnnotations | default dict) -}}
 {{- if .Values.metrics.enabled -}}

@@ -1,8 +1,12 @@
 {{- $session := .Values.session | default dict -}}
 {{- $podTemplate := deepCopy ($session.podTemplate | default dict) -}}
 {{- $identity := include "session-manager.workloadIdentity" $session | fromYaml -}}
-{{- if or .Values.extraContainers .Values.extraVolumes $identity.env -}}
+{{- $podResources := $session.podResources | default dict -}}
+{{- if or $podResources.requests $podResources.limits .Values.extraContainers .Values.extraVolumes $identity.env -}}
 {{- $podSpec := deepCopy (get $podTemplate "spec" | default dict) -}}
+{{- if or $podResources.requests $podResources.limits -}}
+{{- $_ := set $podSpec "resources" $podResources -}}
+{{- end -}}
 {{- with .Values.extraContainers -}}
 {{- $_ := set $podSpec "containers" (concat (get $podSpec "containers" | default list) .) -}}
 {{- end -}}

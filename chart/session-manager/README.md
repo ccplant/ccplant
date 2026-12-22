@@ -168,6 +168,25 @@ mounts these settings into the manager and applies them to newly created session
 Pods; the top-level `nodeSelector`, `affinity`, and `tolerations` continue to
 configure the session-manager Pods themselves.
 
+Use `session.podResources` to set `spec.resources` on newly created runner Pods:
+
+```yaml
+session:
+  podResources:
+    requests:
+      cpu: 250m
+      memory: 1Gi
+    limits:
+      cpu: "2"
+      memory: 4Gi
+```
+
+This requires Kubernetes with `PodLevelResources` enabled (enabled by default
+in v1.34). Size the Pod requests and limits to accommodate the configured
+containers, including the executor sidecar. When configured, this option takes
+precedence over `session.podTemplate.spec.resources`. Container-level settings,
+including `session.resources` for the agentapi container, still apply.
+
 Add sidecars to every runner Pod created by the Session Manager with top-level
 `extraContainers`, and declare their volumes with `extraVolumes`. Both values
 accept native Kubernetes Container and Volume objects and are merged with

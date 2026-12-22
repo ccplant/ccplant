@@ -182,6 +182,10 @@ session:
     resources:
       requests: {}
       limits: {}
+  # Optional Kubernetes Pod-level requests and limits for runner Pods.
+  podResources:
+    requests: {}
+    limits: {}
   # Scheduling rules for the session Pods created by this manager.
   nodeSelector: {}
   affinity: {}

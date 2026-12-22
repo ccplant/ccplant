@@ -360,6 +360,18 @@ scenarios:
       agentapi_cpu_limit: ""
       agentapi_memory_request: ""
       agentapi_memory_limit: ""
+  - id: api.session.runner-pod-resources
+    category: session
+    description: Helm の session.podResources が実 runner Pod の spec.resources に反映される
+    kind: go-test
+    package: ./scenarios/api
+    test: TestRunnerPodResources
+    timeout: 8m
+    capabilities: [external-session-manager, kubernetes-session-inspection]
+    parameters:
+      live_session: true
+      pool: ""
+      manager_namespace: ""
   - id: api.session.service-account
     category: session
     description: Helm が作成した専用 ServiceAccount が実 Session Pod に割り当てられ、トークンがマウントされる
