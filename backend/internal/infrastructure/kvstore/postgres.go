@@ -49,13 +49,18 @@ func NewPostgreSQLStore(ctx context.Context, databaseURL string) (*PostgreSQLSto
 }
 
 func (s *PostgreSQLStore) initialize(ctx context.Context) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(694518391, 1)`); err != nil {
+		return err
+	}
+	if err := initializePostgreSQLResourceTables(ctx, tx); err != nil {
+		return fmt.Errorf("initialize PostgreSQL resource tables: %w", err)
+	}
 	statements := []string{
-		`CREATE TABLE IF NOT EXISTS agentapi_kv (
-kind TEXT NOT NULL, namespace TEXT NOT NULL, key TEXT NOT NULL,
-version BIGINT NOT NULL, value BYTEA NOT NULL, updated_at TIMESTAMPTZ NOT NULL,
-owner_scope TEXT NOT NULL DEFAULT '',
-metadata JSONB NOT NULL DEFAULT '{"format":"agentapi-kv-metadata/v1","labels":{}}'::jsonb,
-PRIMARY KEY (kind, namespace, key))`,
 		`CREATE INDEX IF NOT EXISTS agentapi_kv_owner_scope_lookup ON agentapi_kv (owner_scope, kind, namespace)`,
 		postgresAuditIndex,
 		`CREATE INDEX IF NOT EXISTS agentapi_kv_metadata_lookup ON agentapi_kv USING GIN (metadata jsonb_path_ops)`,
@@ -68,11 +73,11 @@ PRIMARY KEY (provider, key_id, scope, generation))`,
 ON agentapi_kv_branch_keys(provider, key_id, scope) WHERE status = 'active'`,
 	}
 	for _, statement := range statements {
-		if _, err := s.db.ExecContext(ctx, statement); err != nil {
+		if _, err := tx.ExecContext(ctx, statement); err != nil {
 			return fmt.Errorf("initialize PostgreSQL KV schema: %w", err)
 		}
 	}
-	return nil
+	return tx.Commit()
 }
 
 func (s *PostgreSQLStore) expectEncryptedValues() { s.encryptedValues = true }
@@ -87,26 +92,11 @@ func (s *PostgreSQLStore) validateValueMode(value []byte) error {
 func (s *PostgreSQLStore) Close() error { return s.db.Close() }
 
 func (s *PostgreSQLStore) Create(ctx context.Context, record Record) (Record, error) {
-	if err := s.validateValueMode(record.Value); err != nil {
-		return Record{}, err
-	}
-	metadata, err := marshalRecordMetadata(record.Labels)
+	updated, err := s.ApplyAtomically(ctx, []Mutation{{Type: MutationCreate, Record: record}})
 	if err != nil {
 		return Record{}, err
 	}
-	record.OwnerScope = ownerScopeForRecord(record)
-	record.Version = 1
-	_, err = s.db.ExecContext(ctx, `INSERT INTO agentapi_kv
-(kind, namespace, key, version, metadata, owner_scope, value, updated_at)
-VALUES ($1, $2, $3, 1, $4, $5, $6, $7)`, record.Kind, record.Namespace, record.Key,
-		string(metadata), record.OwnerScope, record.Value, time.Now().UTC())
-	if isPostgreSQLUniqueViolation(err) {
-		return Record{}, ErrConflict
-	}
-	if err != nil {
-		return Record{}, fmt.Errorf("create PostgreSQL KV record: %w", err)
-	}
-	return record, nil
+	return updated[0], nil
 }
 
 func (s *PostgreSQLStore) Update(ctx context.Context, record Record) (Record, error) {
@@ -240,7 +230,7 @@ func (s *PostgreSQLStore) ApplyAtomically(ctx context.Context, mutations []Mutat
 	if len(mutations) == 0 {
 		return nil, nil
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return nil, fmt.Errorf("begin atomic PostgreSQL KV update: %w", err)
 	}
@@ -280,15 +270,31 @@ func (s *PostgreSQLStore) createTx(ctx context.Context, tx *sql.Tx, record Recor
 	}
 	record.OwnerScope = ownerScopeForRecord(record)
 	record.Version = 1
-	_, err = tx.ExecContext(ctx, `INSERT INTO agentapi_kv
-(kind, namespace, key, version, metadata, owner_scope, value, updated_at)
-VALUES ($1, $2, $3, 1, $4, $5, $6, $7)`, record.Kind, record.Namespace, record.Key,
-		string(metadata), record.OwnerScope, record.Value, time.Now().UTC())
+	// Partition-local uniqueness cannot reject the same identity in another
+	// partition. Serialize creates for this identity before checking the parent.
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(
+hashtextextended(jsonb_build_array($1::text, $2::text, $3::text)::text, 0))`,
+		record.Kind, record.Namespace, record.Key); err != nil {
+		return Record{}, err
+	}
+	result, err := tx.ExecContext(ctx, `INSERT INTO agentapi_kv
+(kind, namespace, key, version, metadata, owner_scope, value, updated_at, resource_table)
+SELECT $1, $2, $3, 1, $4, $5, $6, $7, $8
+WHERE NOT EXISTS (SELECT FROM agentapi_kv WHERE kind = $1 AND namespace = $2 AND key = $3)`,
+		record.Kind, record.Namespace, record.Key, string(metadata), record.OwnerScope,
+		record.Value, time.Now().UTC(), postgresPartitionForRecord(record))
 	if isPostgreSQLUniqueViolation(err) {
 		return Record{}, ErrConflict
 	}
 	if err != nil {
 		return Record{}, fmt.Errorf("atomic PostgreSQL KV create: %w", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return Record{}, err
+	}
+	if affected != 1 {
+		return Record{}, ErrConflict
 	}
 	return record, nil
 }

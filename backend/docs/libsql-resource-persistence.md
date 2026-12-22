@@ -23,7 +23,7 @@ kept in the Kubernetes-compatible representation so the repository behavior,
 envelope encryption, and Kubernetes/libSQL replication remain identical.
 Version columns retain optimistic concurrency semantics.
 
-Dedicated resource tables have a fixed Kubernetes object kind, so they do not
+Dedicated libSQL resource tables have a fixed Kubernetes object kind, so they do not
 store a redundant `kind` column and use `(namespace, key)` as their primary
 key. The `agentapi_kv` fallback can contain both Secrets and ConfigMaps and
 therefore retains `kind` and the `(kind, namespace, key)` primary key. Startup
@@ -61,6 +61,20 @@ during this schema transition; an older process only knows `agentapi_kv` and
 must not write concurrently with the resource-table migration.
 
 ## PostgreSQL and encrypted SQL-to-SQL migration
+
+PostgreSQL stores classified documents in physical partitions using the same
+resource names and classification as libSQL. Queries continue through the
+`agentapi_kv` partitioned parent. Unclassified documents, including audit
+events, are stored in `agentapi_kv_unclassified`.
+
+The first startup against the old PostgreSQL schema replaces the heap table
+with the partitioned parent and copies the rows inside one transaction.
+The copy preserves versions, timestamps, ownership scopes, metadata, and
+encrypted values. The migration takes an exclusive table lock and requires
+space for both copies during the transaction. Stop all old PostgreSQL writers
+before the first upgraded process connects, then start the remaining writers
+on the upgraded release. Older binaries cannot insert into the partitioned
+schema because they do not supply the partition key.
 
 PostgreSQL is available only as `postgres-encrypted`; there is deliberately no
 plaintext `postgres` mode. Values use the same envelope format and key

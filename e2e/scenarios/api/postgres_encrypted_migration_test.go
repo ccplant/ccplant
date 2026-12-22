@@ -101,6 +101,20 @@ spec:
 	if _, err := kube(t.Context(), "", "wait", "--for=condition=Ready", "pod/"+name+"-postgres", "--timeout=2m"); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := kube(t.Context(), "", "exec", name+"-postgres", "--", "psql", "-U", "ccplant", "-d", "ccplant", "-v", "ON_ERROR_STOP=1", "-c", `
+CREATE TABLE agentapi_kv (
+  kind TEXT NOT NULL, namespace TEXT NOT NULL, key TEXT NOT NULL,
+  version BIGINT NOT NULL, value BYTEA NOT NULL, updated_at TIMESTAMPTZ NOT NULL,
+  owner_scope TEXT NOT NULL, metadata JSONB NOT NULL,
+  PRIMARY KEY (kind, namespace, key)
+);
+INSERT INTO agentapi_kv VALUES
+  ('secret', 'legacy', 'settings', 7, decode('deadbeef', 'hex'), '2026-01-01T00:00:00Z', 'legacy-owner',
+   '{"format":"agentapi-kv-metadata/v1","labels":{"agentapi.proxy/settings":"true"}}'),
+  ('configmap', 'legacy', 'unclassified', 2, decode('beef', 'hex'), '2026-01-01T00:00:00Z', '', '{"labels":{}}');
+`); err != nil {
+		t.Fatal(err)
+	}
 	postgresURL := fmt.Sprintf("postgres://ccplant:e2e-password@%s-postgres:5432/ccplant?sslmode=disable", name)
 	verifyManifest := fmt.Sprintf(`
 apiVersion: v1
@@ -180,12 +194,21 @@ spec:
 		t.Fatalf("roundtrip marker missing: %s", logs)
 	}
 	raw, err := kube(t.Context(), "", "exec", name+"-postgres", "--", "psql", "-U", "ccplant", "-d", "ccplant", "-Atc",
-		`SELECT (convert_from(value, 'UTF8')::jsonb->>'format') || ':' || (convert_from(value, 'UTF8')::jsonb->>'key_id') FROM agentapi_kv WHERE namespace='e2e' AND key='e2e-settings'`)
+		`SELECT tableoid::regclass || ':' || (convert_from(value, 'UTF8')::jsonb->>'format') || ':' || (convert_from(value, 'UTF8')::jsonb->>'key_id') FROM agentapi_kv WHERE namespace='e2e' AND key='e2e-settings'`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if raw != "agentapi-kv-envelope/v1:postgres" {
-		t.Fatalf("PostgreSQL stored value is not the expected envelope: %q", raw)
+	if raw != "agentapi_settings:agentapi-kv-envelope/v1:postgres" {
+		t.Fatalf("expected the PostgreSQL settings partition and encrypted envelope, got %q", raw)
+	}
+	legacy, err := kube(t.Context(), "", "exec", name+"-postgres", "--", "psql", "-U", "ccplant", "-d", "ccplant", "-Atc", `
+SELECT tableoid::regclass || ':' || version || ':' || owner_scope || ':' || encode(value, 'hex')
+FROM agentapi_kv WHERE namespace = 'legacy' AND updated_at = '2026-01-01T00:00:00Z' ORDER BY key`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if legacy != "agentapi_settings:7:legacy-owner:deadbeef\nagentapi_kv_unclassified:2::beef" {
+		t.Fatalf("unexpected legacy rows after migration: %q", legacy)
 	}
 }
 
