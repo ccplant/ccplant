@@ -50,6 +50,7 @@ import (
 	"github.com/mitchellh/mapstructure"
 	"github.com/spf13/viper"
 	"gopkg.in/yaml.v2"
+	corev1 "k8s.io/api/core/v1"
 	sigsyaml "sigs.k8s.io/yaml"
 )
 
@@ -399,6 +400,8 @@ type KubernetesSessionConfig struct {
 	// ConfigFile is the path to an external configuration file for kubernetes session settings
 	// This file can contain node_selector and tolerations settings
 	ConfigFile string `json:"config_file,omitempty" mapstructure:"config_file"`
+	// PodResources specifies requests and limits for the entire runner Pod.
+	PodResources *corev1.ResourceRequirements `json:"pod_resources,omitempty" mapstructure:"pod_resources"`
 	// SessionPodTemplateFile is the path to a PodTemplateSpec YAML file merged into every session Pod.
 	SessionPodTemplateFile string `json:"session_pod_template_file,omitempty" mapstructure:"session_pod_template_file"`
 	// NodeSelector is a selector which must be true for the pod to fit on a node
@@ -2288,9 +2291,10 @@ func warnUnknownAuthConfigSections(filename string) {
 // K8sSessionConfigOverride represents kubernetes session configuration overrides from external file
 type K8sSessionConfigOverride struct {
 	KubernetesSession *struct {
-		NodeSelector map[string]string      `json:"node_selector,omitempty" yaml:"node_selector"`
-		Affinity     map[string]interface{} `json:"affinity,omitempty" yaml:"affinity"`
-		Tolerations  []Toleration           `json:"tolerations,omitempty" yaml:"tolerations"`
+		PodResources *corev1.ResourceRequirements `json:"pod_resources,omitempty"`
+		NodeSelector map[string]string            `json:"node_selector,omitempty" yaml:"node_selector"`
+		Affinity     map[string]interface{}       `json:"affinity,omitempty" yaml:"affinity"`
+		Tolerations  []Toleration                 `json:"tolerations,omitempty" yaml:"tolerations"`
 	} `json:"kubernetes_session,omitempty" yaml:"kubernetes_session"`
 }
 
@@ -2329,6 +2333,9 @@ func loadK8sSessionConfigFromFile(config *Config, filename string) error {
 
 	// Apply overrides to the main config
 	if k8sOverride.KubernetesSession != nil {
+		if k8sOverride.KubernetesSession.PodResources != nil {
+			config.KubernetesSession.PodResources = k8sOverride.KubernetesSession.PodResources
+		}
 		if k8sOverride.KubernetesSession.NodeSelector != nil {
 			config.KubernetesSession.NodeSelector = k8sOverride.KubernetesSession.NodeSelector
 			log.Printf("[CONFIG] Applied kubernetes session node_selector: %v", config.KubernetesSession.NodeSelector)

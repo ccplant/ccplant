@@ -190,8 +190,6 @@ session:
   nodeSelector: {}
   affinity: {}
   tolerations: []
-  # Additional PodTemplateSpec fields merged into every generated session Pod.
-  podTemplate: {}
   pvc:
     # Automatically enabled when sessionPersistence.backend=volume.
     enabled: false

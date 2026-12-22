@@ -4638,6 +4638,9 @@ func (m *KubernetesSessionManager) buildDeployment(ctx context.Context, session 
 	if err := m.applySessionPodTemplateFile(&deployment.Spec.Template); err != nil {
 		return nil, err
 	}
+	if m.k8sConfig.PodResources != nil {
+		deployment.Spec.Template.Spec.Resources = m.k8sConfig.PodResources.DeepCopy()
+	}
 	if identity := session.workloadIdentity; identity != nil {
 		profiles, err := loadWorkloadIdentityProfiles()
 		if err != nil {

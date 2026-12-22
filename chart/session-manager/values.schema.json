@@ -131,7 +131,6 @@
         "affinity": {"type": "object"},
         "tolerations": {"type": "array", "items": {"type": "object"}},
         "podResources": {"$ref": "#/$defs/resourceRequirements"},
-        "podTemplate": {"type": "object"},
         "isolation": {
           "type": "object",
           "required": ["disableServiceLinks", "disableServiceAccountToken", "blockKubernetesAPI", "egressMode"],

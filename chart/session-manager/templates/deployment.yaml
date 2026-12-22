@@ -7,9 +7,13 @@
 {{- $managerIdentity := include "session-manager.workloadIdentity" .Values | fromYaml -}}
 {{- $sessionIdentity := include "session-manager.workloadIdentity" .Values.session | fromYaml -}}
 {{- $podResources := .Values.session.podResources | default dict -}}
-{{- $hasSessionPodTemplate := or $podResources.requests $podResources.limits .Values.session.podTemplate .Values.extraContainers .Values.extraVolumes $sessionIdentity.env -}}
-{{- $hasSessionConfig := or .Values.session.nodeSelector .Values.session.affinity .Values.session.tolerations $hasSessionPodTemplate -}}
+{{- $hasSessionPodTemplate := or .Values.extraContainers .Values.extraVolumes $sessionIdentity.env -}}
+{{- $hasSessionSettings := or .Values.session.nodeSelector .Values.session.affinity .Values.session.tolerations $podResources.requests $podResources.limits -}}
+{{- $hasSessionConfig := or $hasSessionSettings $hasSessionPodTemplate -}}
 {{- $podAnnotations := deepCopy (.Values.podAnnotations | default dict) -}}
+{{- if or $podResources.requests $podResources.limits -}}
+{{- $_ := set $podAnnotations "checksum/session-pod-resources" ($podResources | toJson | sha256sum) -}}
+{{- end -}}
 {{- if .Values.metrics.enabled -}}
 {{- $_ := set $podAnnotations "prometheus.io/scrape" "true" -}}
 {{- $_ := set $podAnnotations "prometheus.io/port" (.Values.metrics.port | toString) -}}
@@ -144,7 +148,7 @@ spec:
             - {name: AGENTAPI_K8S_SESSION_PVC_STORAGE_SIZE, value: {{ .Values.session.pvc.storageSize | quote }}}
             - {name: AGENTAPI_K8S_SESSION_POD_START_TIMEOUT, value: {{ .Values.session.podStartTimeout | quote }}}
             - {name: AGENTAPI_K8S_SESSION_POD_STOP_TIMEOUT, value: {{ .Values.session.podStopTimeout | quote }}}
-            {{- if or .Values.session.nodeSelector .Values.session.affinity .Values.session.tolerations }}
+            {{- if $hasSessionSettings }}
             - {name: AGENTAPI_K8S_SESSION_CONFIG_FILE, value: "/etc/k8s-session-config/k8s-session-config.yaml"}
             {{- end }}
             {{- if $hasSessionPodTemplate }}

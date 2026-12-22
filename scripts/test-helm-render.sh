@@ -803,13 +803,20 @@ assert_not_contains 'name: AGENTAPI_K8S_SESSION_CLI_IMAGE' "$TMP_DIR/manager-leg
   --set session.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms[0].matchExpressions[0].key=workload \
   --set session.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms[0].matchExpressions[0].operator=In \
   --set session.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms[0].matchExpressions[0].values[0]=agent-session \
-  --set session.podTemplate.spec.priorityClassName=agent-session \
+  --set-string session.podResources.requests.cpu=250m \
   >"$TMP_DIR/manager-session-scheduling.yaml"
 assert_contains 'name: AGENTAPI_K8S_SESSION_CONFIG_FILE' "$TMP_DIR/manager-session-scheduling.yaml"
-assert_contains 'name: AGENTAPI_K8S_SESSION_POD_TEMPLATE_FILE' "$TMP_DIR/manager-session-scheduling.yaml"
+assert_not_contains 'name: AGENTAPI_K8S_SESSION_POD_TEMPLATE_FILE' "$TMP_DIR/manager-session-scheduling.yaml"
 assert_contains 'workload: agent-session' "$TMP_DIR/manager-session-scheduling.yaml"
 assert_contains 'effect: NoSchedule' "$TMP_DIR/manager-session-scheduling.yaml"
-assert_contains 'priorityClassName: agent-session' "$TMP_DIR/manager-session-scheduling.yaml"
+assert_contains 'pod_resources:' "$TMP_DIR/manager-session-scheduling.yaml"
+assert_contains 'cpu: 250m' "$TMP_DIR/manager-session-scheduling.yaml"
+if "$HELM_BIN" template manager "$REPO_ROOT/chart/session-manager" \
+  --set session.podTemplate.spec.priorityClassName=legacy >"$TMP_DIR/removed-pod-template.log" 2>&1; then
+  echo "expected session.podTemplate to be rejected" >&2
+  exit 1
+fi
+assert_contains 'session.podTemplate was removed' "$TMP_DIR/removed-pod-template.log"
 assert_contains 'mountPath: /etc/k8s-session-config' "$TMP_DIR/manager-session-scheduling.yaml"
 "$HELM_BIN" template backend "$REPO_ROOT/backend/helm/agentapi-proxy" \
   "${all_role_args[@]}" \
