@@ -5,12 +5,15 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
+	"database/sql/driver"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -2359,6 +2362,34 @@ func (c *GitHubConnectionsController) IssueBrokerLeaseForRepositories(ctx contex
 	return leaseToken, selected.ID, true, nil
 }
 
+// Only retry the lease read, never a credential refresh or a token grant.
+// Storage errors may include the lease key. Log categories, not raw errors.
+func (c *GitHubConnectionsController) readBrokerLease(ctx context.Context, name string) (*corev1.Secret, githubBrokerLease, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	for attempt := 1; ; attempt++ {
+		var lease githubBrokerLease
+		secret, err := c.loadObject(ctx, name, &lease)
+		if err == nil || apierrors.IsNotFound(err) {
+			return secret, lease, err
+		}
+		var netErr net.Error
+		transient := apierrors.IsTimeout(err) || apierrors.IsServerTimeout(err) || apierrors.IsServiceUnavailable(err) ||
+			errors.Is(err, driver.ErrBadConn) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) ||
+			(errors.As(err, &netErr) && netErr.Timeout())
+		retry := transient && attempt == 1 && ctx.Err() == nil
+		log.Printf("[GITHUB_BROKER] lease read failed: type=%T attempt=%d retry=%t", err, attempt, retry)
+		if !retry {
+			return nil, githubBrokerLease{}, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, githubBrokerLease{}, ctx.Err()
+		case <-time.After(150 * time.Millisecond):
+		}
+	}
+}
+
 // BrokerCredentials returns a current token for the repository fixed in the
 // session lease. This route performs its own bearer authentication.
 func (c *GitHubConnectionsController) BrokerCredentials(ctx echo.Context) error {
@@ -2372,8 +2403,10 @@ func (c *GitHubConnectionsController) BrokerCredentials(ctx echo.Context) error 
 	if token == "" {
 		return echo.NewHTTPError(http.StatusUnauthorized, "broker credential is required")
 	}
-	var lease githubBrokerLease
-	leaseSecret, err := c.loadObject(ctx.Request().Context(), brokerLeaseSecretName(token), &lease)
+	leaseSecret, lease, err := c.readBrokerLease(ctx.Request().Context(), brokerLeaseSecretName(token))
+	if err != nil && !apierrors.IsNotFound(err) {
+		return echo.NewHTTPError(http.StatusServiceUnavailable, "broker credential store unavailable")
+	}
 	if err != nil || lease.TokenHash != brokerLeaseTokenHash(token) || !lease.ExpiresAt.After(time.Now().UTC()) || lease.SessionID != ctx.Param("sessionId") {
 		return echo.NewHTTPError(http.StatusUnauthorized, "invalid or expired broker credential")
 	}

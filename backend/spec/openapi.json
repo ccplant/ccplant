@@ -1930,6 +1930,12 @@
           },
           "401": {
             "description": "Invalid or expired broker credential"
+          },
+          "403": {
+            "description": "Repository or connection not permitted by the session lease"
+          },
+          "503": {
+            "description": "Broker credential store, GitHub connection or token refresh unavailable"
           }
         }
       }
