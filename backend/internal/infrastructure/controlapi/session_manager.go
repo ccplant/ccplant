@@ -305,6 +305,9 @@ func (m *SessionManager) listSessionsContext(ctx context.Context, filter entitie
 	for _, key := range keys {
 		query.Set("tag."+key, filter.Tags[key])
 	}
+	if filter.SlackReplyMemberID != "" {
+		query.Set("reply_member_id", filter.SlackReplyMemberID)
+	}
 	path := m.controlPath + "/sessions"
 	if encoded := query.Encode(); encoded != "" {
 		path += "?" + encoded
@@ -354,6 +357,9 @@ func deliveryAssignmentBody(assignment slackbot.RelayAssignment) map[string]any 
 
 func (m *SessionManager) EnqueueAgentDelivery(ctx context.Context, assignment slackbot.RelayAssignment, message, idempotencyKey string) (string, error) {
 	body := deliveryAssignmentBody(assignment)
+	if assignment.ReplyMemberID != "" {
+		body["reply_member_id"] = assignment.ReplyMemberID
+	}
 	body["message"], body["idempotency_key"], body["trace_id"], body["stop_first"] = message, idempotencyKey, idempotencyKey, true
 	var delivery entities.Delivery
 	err := m.do(ctx, http.MethodPost, "/internal/slack-worker/sessions/"+url.PathEscape(assignment.SessionID)+"/deliveries/agent", body, &delivery)

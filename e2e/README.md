@@ -165,6 +165,8 @@ APIシナリオは、認証済みユーザー・未認証拒否、セッショ�
 
 `api.integration.slackbot-offline-delivery`はpausedのSlackBotへ`assume_active`付きsynthetic eventを注入し、Socket Mode workerを起動せずにproductionのSlackBot event handlerからSession Profileだけで指定したPR専用poolへ実sessionを作成します。runner inventoryでも同じpoolへの配置を確認し、同じSlack threadへの2件目が同じsessionを再利用すること、route経由の会話履歴にagent返信が現れることまで検証します。Slack workspace、Slack API、実tokenは使用しません。内部Slack worker relayのroute-only認可境界はcontroller回帰テストで検証します。`E2E_PARAM_LIVE_SESSION=true`と`E2E_PARAM_POOL`が必要で、`E2E_PARAM_AGENT_TYPE`の既定値は`pi`です。作成したSession Profile、SlackBot、sessionは成功・失敗にかかわらず削除します。手動確認ではpaused Botに対して`ccplant client slackbot simulate <id> --assume-active`でdry-runし、さらに`--execute`を付けると同じSlack非依存経路で実sessionを作成できます。
 
+`api.integration.slackbot-shared-credential-thread-reuse` は、Settings Secret を参照する paused SlackBot に synthetic event を送り、起動中を含め、起動者とは別の利用許可済みメンバーによる同じスレッドのメンションなし返信が既存セッションにルーティングされ、セッションが1件のままであることを確認します。実セッションを作成するため `E2E_PARAM_LIVE_SESSION=true` と PR 専用の `E2E_PARAM_POOL` が必要です。Slack API、管理者向けランナー一覧、モデルへのメッセージ送信は使用しません。一時的な Settings Secret、SlackBot、Session Profile、セッションはシナリオが削除します。
+
 `api.integration.slackbot-initial-reply-replay` は同じ offline fixture を使い、初回返信が履歴に現れた後に内部 Slack worker SSE を購読します。synthetic event の relay cursor で初回返信を取得し、同じスレッドの再利用時には履歴を要求しないことを確認します。既存の offline delivery のパラメータに加え、対象環境の `E2E_SLACK_WORKER_TOKEN` を実行プロセスの環境変数に渡してください。実 Slack 投稿は行わず、一時リソースはシナリオが削除します。
 両シナリオで、対象環境の既定設定にモデル認証がない場合は、認証設定済みの参照元 Session Profile の ID を `E2E_PARAM_SOURCE_SESSION_PROFILE_ID` に指定してください。シナリオは参照元を継承した一時プロファイルを作成して削除します。
 

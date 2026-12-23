@@ -439,10 +439,11 @@ type Session interface {
 
 // SessionFilter defines filter criteria for listing sessions
 type SessionFilter struct {
-	UserID  string
-	Status  string
-	Tags    map[string]string
-	Scope   ResourceScope // Filter by scope ("user" or "team")
-	TeamID  string        // Filter by specific team ID
-	TeamIDs []string      // Filter by multiple team IDs (user's teams)
+	UserID             string
+	Status             string
+	Tags               map[string]string
+	Scope              ResourceScope // Filter by scope ("user" or "team")
+	TeamID             string        // Filter by specific team ID
+	TeamIDs            []string      // Filter by multiple team IDs (user's teams)
+	SlackReplyMemberID string        // Authenticated sender of a reply in a shared Slack thread
 }

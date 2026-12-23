@@ -366,6 +366,11 @@ func normalizeSlackChannelPattern(value string) string {
 	return strings.ToLower(value)
 }
 
+// IsSharedSlackThread reports whether the reply identifies a group conversation thread.
+func IsSharedSlackThread(channel, thread string) bool {
+	return thread != "" && (strings.HasPrefix(channel, "C") || strings.HasPrefix(channel, "G"))
+}
+
 // IsUserIDAllowed returns true if the given Slack user ID is allowed.
 // Matching is exact. If no user IDs are configured, all users are allowed.
 func (s *SlackBot) IsUserIDAllowed(userID string) bool {

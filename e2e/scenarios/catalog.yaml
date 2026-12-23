@@ -1366,6 +1366,19 @@ scenarios:
       pool: ""
       agent_type: pi
       source_session_profile_id: ""
+  - id: api.integration.slackbot-shared-credential-thread-reuse
+    category: integration
+    description: Settings Secretを使うSlackBotで実sessionを作成し、別の利用許可済みメンバーからの同一threadのmentionなし返信が既存sessionへルーティングされることを検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSlackBotSharedCredentialThreadReuse
+    timeout: 6m
+    capabilities: [external-session-manager]
+    parameters:
+      live_session: true
+      pool: ""
+      agent_type: pi
+      source_session_profile_id: ""
   - id: api.integration.slackbot-initial-reply-replay
     category: integration
     description: 初回返信が生成された後にSlack worker SSEを購読して返信を取得し、同一threadの再利用時には履歴の先頭を要求しないことを検証する

@@ -52,14 +52,18 @@ func (f slackBotRelayFrame) agentText() string {
 // a Slack workspace. The simulation endpoint replaces only Socket Mode and the
 // Slack Web API boundary; session creation and reuse remain real.
 func TestSlackBotOfflineDelivery(t *testing.T) {
-	testSlackBotOfflineDelivery(t, false)
+	testSlackBotOfflineDelivery(t, false, false)
 }
 
 func TestSlackBotInitialReplyReplay(t *testing.T) {
-	testSlackBotOfflineDelivery(t, true)
+	testSlackBotOfflineDelivery(t, true, false)
 }
 
-func testSlackBotOfflineDelivery(t *testing.T, verifyReplay bool) {
+func TestSlackBotSharedCredentialThreadReuse(t *testing.T) {
+	testSlackBotOfflineDelivery(t, false, true)
+}
+
+func testSlackBotOfflineDelivery(t *testing.T, verifyReplay, verifySharedCredential bool) {
 	t.Helper()
 	if !strings.EqualFold(os.Getenv("E2E_PARAM_LIVE_SESSION"), "true") {
 		t.Skip("set E2E_PARAM_LIVE_SESSION=true to allocate the SlackBot session")
@@ -83,6 +87,7 @@ func testSlackBotOfflineDelivery(t *testing.T, verifyReplay bool) {
 	searchPath := "/search?scope=user&tag.e2e_run=" + url.QueryEscape(name)
 	var botPath string
 	var profilePath string
+	var secretPath string
 	t.Cleanup(func() {
 		if botPath != "" {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -90,6 +95,14 @@ func testSlackBotOfflineDelivery(t *testing.T, verifyReplay bool) {
 			cancel()
 			if err != nil {
 				t.Errorf("delete SlackBot: %v", err)
+			}
+		}
+		if secretPath != "" {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			err := c.Do(ctx, http.MethodDelete, secretPath, nil, nil, http.StatusNoContent, http.StatusNotFound)
+			cancel()
+			if err != nil {
+				t.Errorf("delete SlackBot Settings Secret: %v", err)
 			}
 		}
 		cleanupSlackBotDeliverySessions(t, c, searchPath)
@@ -126,8 +139,11 @@ func testSlackBotOfflineDelivery(t *testing.T, verifyReplay bool) {
 	}
 	profilePath = "/session-profiles/" + url.PathEscape(profile.ID)
 
-	var created slackBotState
-	request(t, c, http.MethodPost, "/slackbots", map[string]any{
+	initialTemplate := "Reply with exactly this marker and no other text: {{.event.text}}"
+	if verifySharedCredential {
+		initialTemplate = `{{""}}`
+	}
+	botConfig := map[string]any{
 		// Keep the bot paused so no Socket Mode worker can contact Slack. Each
 		// synthetic request opts into active event evaluation locally.
 		"name": name, "scope": "user", "status": "paused",
@@ -138,13 +154,38 @@ func testSlackBotOfflineDelivery(t *testing.T, verifyReplay bool) {
 		"app_token": "xapp-" + name,
 		"session_config": map[string]any{
 			"session_profile_id":       profile.ID,
-			"initial_message_template": "Reply with exactly this marker and no other text: {{.event.text}}",
+			"initial_message_template": initialTemplate,
 			"reuse_message_template":   "Reply with exactly this marker and no other text: {{.event.text}}",
 			"tags":                     map[string]string{"e2e_run": name},
 			// agent_type intentionally exists only in the profile. This catches a
 			// SlackBot fallback overriding the authoritative profile resolution.
 		},
-	}, &created, http.StatusCreated)
+	}
+	if verifySharedCredential {
+		var user struct {
+			PrincipalID string `json:"principal_id"`
+		}
+		request(t, c, http.MethodGet, "/user/info", nil, &user, http.StatusOK)
+		if user.PrincipalID == "" {
+			t.Fatal("authenticated user has no principal ID")
+		}
+		collection := "/settings/" + url.PathEscape(user.PrincipalID) + "/secrets"
+		var secret struct {
+			ID string `json:"id"`
+		}
+		request(t, c, http.MethodPost, collection, map[string]any{
+			"name":   name + "-slack",
+			"values": map[string]string{"bot-token": "xoxb-" + name, "app-token": "xapp-" + name},
+		}, &secret, http.StatusCreated)
+		if secret.ID == "" {
+			t.Fatal("created Settings Secret has no ID")
+		}
+		secretPath = collection + "/" + url.PathEscape(secret.ID)
+		botConfig["secret"] = map[string]string{"secret_id": secret.ID}
+		botConfig["allowed_user_ids"] = []string{"U-E2E", "U-E2E-REPLY"}
+	}
+	var created slackBotState
+	request(t, c, http.MethodPost, "/slackbots", botConfig, &created, http.StatusCreated)
 	if created.ID == "" || created.Status != "paused" {
 		t.Fatalf("unexpected created SlackBot: %+v", created)
 	}
@@ -155,6 +196,32 @@ func testSlackBotOfflineDelivery(t *testing.T, verifyReplay bool) {
 		t.Fatalf("initial offline delivery did not create a session: %+v", first)
 	}
 	sessionID := first.Session.ID
+	if verifySharedCredential {
+		// Slack can route a reply as soon as the session assignment is visible,
+		// including while the runner is still being provisioned.
+		waitForSessionStatus(t, c, name, sessionID, 90*time.Second, "creating", "starting", "active", "running", "stable")
+		// The simulated worker receives the event under the credential group
+		// key. The existing session stores the registered SlackBot ID.
+		var followUp slackBotDeliverySimulation
+		request(t, c, http.MethodPost, botPath+"/simulate", map[string]any{
+			"dry_run": false, "assume_active": true, "bot_user_id": "U-BOT",
+			"team_id": "T-E2E", "channel_name": channelName,
+			"event": map[string]string{
+				"type": "message", "channel": "C-E2E", "user": "U-E2E-REPLY",
+				"text": "continue in this thread", "ts": fmt.Sprintf("%d.000003", time.Now().Unix()), "thread_ts": rootTS,
+			},
+		}, &followUp, http.StatusOK)
+		if len(followUp.Errors) != 0 || followUp.Decision != "create_or_reuse" ||
+			!slices.Contains(followUp.SideEffects, "send_message_to_session") ||
+			slices.Contains(followUp.SideEffects, "create_or_reuse_session") {
+			t.Fatalf("credential group did not route the unmentioned reply to the existing session: %+v", followUp)
+		}
+		sessions := webhookSessions(t, c, searchPath)
+		if len(sessions) != 1 || sessions[0].SessionID != sessionID {
+			t.Fatalf("thread reply did not preserve exactly one session: %+v", sessions)
+		}
+		return
+	}
 	waitForSessionStatus(t, c, name, sessionID, 4*time.Minute, "active", "running", "stable")
 	waitForSingleRunningOwner(t, c, sessionID, pool, 90*time.Second)
 	if verifyReplay {
