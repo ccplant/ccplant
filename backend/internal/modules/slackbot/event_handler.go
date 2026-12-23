@@ -433,8 +433,16 @@ func (h *SlackBotEventHandler) processAttachedThreadEvent(ctx context.Context, i
 	if incomingBotID != "" && incomingBotID != slackBotDefaultID {
 		matching := sessions[:0]
 		for _, session := range sessions {
-			if session.Tags()["slackbot_id"] == incomingBotID {
+			storedBotID := session.Tags()["slackbot_id"]
+			if storedBotID == incomingBotID {
 				matching = append(matching, session)
+			} else if storedBotID != "" && strings.HasPrefix(incomingBotID, settingsSecretBotKeyPrefix) {
+				// Socket Mode uses the credential group key, while sessions store
+				// the ID of the registered bot that handled the original message.
+				bot, err := h.repo.Get(ctx, storedBotID)
+				if err == nil && bot != nil && slackBotCredentialGroupKey(bot) == incomingBotID {
+					matching = append(matching, session)
+				}
 			}
 		}
 		sessions = matching

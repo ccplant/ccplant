@@ -83,6 +83,7 @@ func testSlackBotOfflineDelivery(t *testing.T, verifyReplay bool) {
 	searchPath := "/search?scope=user&tag.e2e_run=" + url.QueryEscape(name)
 	var botPath string
 	var profilePath string
+	var secretPath string
 	t.Cleanup(func() {
 		if botPath != "" {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -90,6 +91,14 @@ func testSlackBotOfflineDelivery(t *testing.T, verifyReplay bool) {
 			cancel()
 			if err != nil {
 				t.Errorf("delete SlackBot: %v", err)
+			}
+		}
+		if secretPath != "" {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			err := c.Do(ctx, http.MethodDelete, secretPath, nil, nil, http.StatusNoContent, http.StatusNotFound)
+			cancel()
+			if err != nil {
+				t.Errorf("delete SlackBot Settings Secret: %v", err)
 			}
 		}
 		cleanupSlackBotDeliverySessions(t, c, searchPath)
@@ -157,11 +166,11 @@ func testSlackBotOfflineDelivery(t *testing.T, verifyReplay bool) {
 	sessionID := first.Session.ID
 	waitForSessionStatus(t, c, name, sessionID, 4*time.Minute, "active", "running", "stable")
 	waitForSingleRunningOwner(t, c, sessionID, pool, 90*time.Second)
+	waitForSlackBotRouteReply(t, c, sessionID, firstReplyMarker, 3*time.Minute)
 	if verifyReplay {
 		if first.RelayCursor == nil || *first.RelayCursor != "-1" {
 			t.Fatal("new SlackBot session did not request replay from the beginning")
 		}
-		waitForSlackBotRouteReply(t, c, sessionID, firstReplyMarker, 3*time.Minute)
 		query := url.Values{
 			"slackbot_id": {created.ID}, "channel": {"C-E2E"}, "thread_ts": {rootTS},
 			"workspace_id": {"T-E2E"}, "member_id": {"U-E2E"},
@@ -174,7 +183,7 @@ func testSlackBotOfflineDelivery(t *testing.T, verifyReplay bool) {
 	if second.DryRun || second.Decision != "create_or_reuse" {
 		t.Fatalf("reused offline delivery was not admitted: %+v", second)
 	}
-	if verifyReplay && second.Session == nil {
+	if second.Session == nil {
 		// When ingress finds the thread assignment, it sends directly to that
 		// session. The simulator records the send without invoking /start.
 		if !slices.Contains(second.SideEffects, "send_message_to_session") {
@@ -188,6 +197,48 @@ func testSlackBotOfflineDelivery(t *testing.T, verifyReplay bool) {
 	}
 	if verifyReplay && (second.RelayCursor == nil || *second.RelayCursor != "") {
 		t.Fatal("reused SlackBot session should subscribe without replaying its history")
+	}
+
+	if !verifyReplay {
+		var user struct {
+			PrincipalID string `json:"principal_id"`
+		}
+		request(t, c, http.MethodGet, "/user/info", nil, &user, http.StatusOK)
+		if user.PrincipalID == "" {
+			t.Fatal("authenticated user has no principal ID")
+		}
+		collection := "/settings/" + url.PathEscape(user.PrincipalID) + "/secrets"
+		var secret struct {
+			ID string `json:"id"`
+		}
+		request(t, c, http.MethodPost, collection, map[string]any{
+			"name":   name + "-slack",
+			"values": map[string]string{"bot-token": "xoxb-" + name, "app-token": "xapp-" + name},
+		}, &secret, http.StatusCreated)
+		if secret.ID == "" {
+			t.Fatal("created Settings Secret has no ID")
+		}
+		secretPath = collection + "/" + url.PathEscape(secret.ID)
+		request(t, c, http.MethodPut, botPath, map[string]any{
+			"secret": map[string]string{"secret_id": secret.ID},
+		}, nil, http.StatusOK)
+
+		// The simulated worker now receives the event under the credential group
+		// key. The existing session still stores the registered SlackBot ID.
+		var followUp slackBotDeliverySimulation
+		request(t, c, http.MethodPost, botPath+"/simulate", map[string]any{
+			"dry_run": false, "assume_active": true, "bot_user_id": "U-BOT",
+			"team_id": "T-E2E", "channel_name": channelName,
+			"event": map[string]string{
+				"type": "message", "channel": "C-E2E", "user": "U-E2E",
+				"text": "continue in this thread", "ts": fmt.Sprintf("%d.000003", time.Now().Unix()), "thread_ts": rootTS,
+			},
+		}, &followUp, http.StatusOK)
+		if len(followUp.Errors) != 0 || followUp.Decision != "create_or_reuse" ||
+			!slices.Contains(followUp.SideEffects, "send_message_to_session") ||
+			slices.Contains(followUp.SideEffects, "create_or_reuse_session") {
+			t.Fatalf("credential group did not route the unmentioned reply to the existing session: %+v", followUp)
+		}
 	}
 
 	sessions := webhookSessions(t, c, searchPath)

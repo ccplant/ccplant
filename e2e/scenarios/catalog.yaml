@@ -1326,7 +1326,7 @@ scenarios:
     timeout: 2m
   - id: api.integration.slackbot-offline-delivery
     category: integration
-    description: Slackを使わないsynthetic eventでprofileだけに指定したagentとpoolから実sessionを作成し、同一threadの再利用とroute経由のagent返信取得を検証する
+    description: Slackを使わないsynthetic eventでprofileだけに指定したagentとpoolから実sessionを作成し、同一threadの再利用、route経由のagent返信取得、Settings Secretを使う接続でのmentionなし返信のルーティングを検証する
     kind: go-test
     package: ./scenarios/api
     test: TestSlackBotOfflineDelivery
