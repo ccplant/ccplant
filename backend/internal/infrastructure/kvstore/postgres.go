@@ -109,7 +109,14 @@ func (s *PostgreSQLStore) Update(ctx context.Context, record Record) (Record, er
 func (s *PostgreSQLStore) Get(ctx context.Context, kind Kind, namespace, key string) (Record, error) {
 	record := Record{Kind: kind, Namespace: namespace, Key: key}
 	var metadata []byte
-	statement := postgresResourceSelect(kind, "version, metadata, owner_scope, value", "namespace = $1 AND key = $2")
+	const columns = "version, metadata, owner_scope, value"
+	const predicate = "namespace = $1 AND key = $2"
+	var statement string
+	if table := resourceTableForKey(kind, key); table != "" {
+		statement = "SELECT " + columns + " FROM " + table + " WHERE " + predicate
+	} else {
+		statement = postgresResourceSelect(kind, columns, predicate)
+	}
 	if statement == "" {
 		return Record{}, ErrNotFound
 	}
@@ -144,15 +151,16 @@ func (s *PostgreSQLStore) List(ctx context.Context, query Query) ([]Record, erro
 	if err := ValidateListQuery(query); err != nil {
 		return nil, err
 	}
-	return s.list(ctx, query.Kind, query.Namespace, query.KeyPrefix, query.LabelSelector)
+	return s.list(ctx, query, false)
 }
 
 func (s *PostgreSQLStore) Scan(ctx context.Context, query ScanQuery) ([]Record, error) {
-	return s.list(ctx, query.Kind, query.Namespace, "", "")
+	return s.list(ctx, Query{Kind: query.Kind, Namespace: query.Namespace}, true)
 }
 
-func (s *PostgreSQLStore) list(ctx context.Context, kind Kind, namespace, keyPrefix, labelSelector string) ([]Record, error) {
-	selector, err := labels.Parse(labelSelector)
+func (s *PostgreSQLStore) list(ctx context.Context, query Query, scan bool) ([]Record, error) {
+	kind, namespace, keyPrefix := query.Kind, query.Namespace, query.KeyPrefix
+	selector, err := labels.Parse(query.LabelSelector)
 	if err != nil {
 		return nil, fmt.Errorf("parse label selector: %w", err)
 	}
@@ -191,7 +199,19 @@ labelFilter:
 			}
 		}
 	}
-	statement := postgresResourceSelect(kind, "key, version, metadata, owner_scope, value", predicate)
+	const columns = "key, version, metadata, owner_scope, value"
+	var statement string
+	if scan {
+		statement = postgresResourceSelect(kind, columns, predicate)
+	} else {
+		table := resourceTableForList(query, selector)
+		if table == "" {
+			table = postgresDefaultTable(kind)
+		}
+		if table != "" {
+			statement = "SELECT " + columns + " FROM " + table + " WHERE " + predicate
+		}
+	}
 	if statement == "" {
 		return nil, nil
 	}
