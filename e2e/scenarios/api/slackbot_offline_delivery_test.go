@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -170,16 +171,24 @@ func testSlackBotOfflineDelivery(t *testing.T, verifyReplay bool) {
 
 	secondTS := fmt.Sprintf("%d.000002", time.Now().Unix())
 	second := simulateSlackBotDelivery(t, c, botPath, channelName, secondTS, rootTS, replyMarker)
-	if second.DryRun || second.Decision != "create_or_reuse" || second.Session == nil {
+	if second.DryRun || second.Decision != "create_or_reuse" {
 		t.Fatalf("reused offline delivery was not admitted: %+v", second)
 	}
-	if second.Session.ID != sessionID || !second.Session.Reused {
-		t.Fatalf("offline delivery created another session: first=%q second=%+v", sessionID, second.Session)
+	if verifyReplay && second.Session == nil {
+		// When ingress finds the thread assignment, it sends directly to that
+		// session. The simulator records the send without invoking /start.
+		if !slices.Contains(second.SideEffects, "send_message_to_session") {
+			t.Fatalf("offline delivery did not route to the assigned thread: %+v", second)
+		}
+	} else {
+		if second.Session == nil || second.Session.ID != sessionID || !second.Session.Reused {
+			t.Fatalf("offline delivery did not reuse session %q: %+v", sessionID, second.Session)
+		}
+		waitForSlackBotRouteReply(t, c, sessionID, replyMarker, 3*time.Minute)
 	}
 	if verifyReplay && (second.RelayCursor == nil || *second.RelayCursor != "") {
 		t.Fatal("reused SlackBot session should subscribe without replaying its history")
 	}
-	waitForSlackBotRouteReply(t, c, sessionID, replyMarker, 3*time.Minute)
 
 	sessions := webhookSessions(t, c, searchPath)
 	if len(sessions) != 1 || sessions[0].SessionID != sessionID {
