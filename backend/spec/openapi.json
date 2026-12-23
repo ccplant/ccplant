@@ -8760,10 +8760,11 @@
       },
       "TeamMember": {
         "type": "object",
-        "required": ["principal_id", "login", "sources"],
+        "required": ["principal_id", "login", "sources", "role"],
         "properties": {
           "principal_id": { "type": "string" },
           "login": { "type": "string" },
+          "role": { "type": "string", "enum": ["admin", "member"] },
           "sources": {
             "type": "array",
             "items": {

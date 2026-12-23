@@ -185,3 +185,38 @@ func TestTeamConfigControllerUpdateRequiresExternalTeamMembership(t *testing.T) 
 	require.NoError(t, controller.Update(ctx))
 	require.Equal(t, http.StatusOK, recorder.Code)
 }
+
+func TestOwnedTeamAccess(t *testing.T) {
+	team := entities.NewTeamConfig("team-test", nil, nil)
+	team.SetOwnerIDs([]string{"creator"})
+	creator := &auth.AuthorizationContext{User: entities.NewUser("creator", entities.UserTypeRegular, "creator")}
+	member := &auth.AuthorizationContext{
+		User:      entities.NewUser("member", entities.UserTypeRegular, "member"),
+		TeamScope: auth.TeamScopeAuth{Teams: []string{team.TeamID()}},
+	}
+	require.True(t, canManageTeam(creator, team))
+	require.True(t, canAccessTeamConfig(member, team))
+	require.False(t, canManageTeam(member, team))
+	require.False(t, canManageTeam(creator, entities.NewTeamConfig("other-team", nil, nil)))
+}
+
+func TestTeamMembershipResponseIncludesOwnersAcrossSyncs(t *testing.T) {
+	team := entities.NewTeamConfig("team-test", nil, nil)
+	team.SetOwnerIDs([]string{"creator"})
+	snapshot := &entities.TeamMembershipSnapshot{}
+	initial := membershipResponse(team, snapshot)
+	require.Len(t, initial.Members, 1)
+	require.Equal(t, "creator", initial.Members[0].PrincipalID)
+	require.Equal(t, "admin", initial.Members[0].Role)
+	require.Equal(t, "never", initial.Sync.Status)
+
+	snapshot.Members = []entities.TeamMember{
+		{PrincipalID: "creator", Login: "octocat"},
+		{PrincipalID: "member", Login: "member"},
+	}
+	synced := membershipResponse(team, snapshot)
+	require.Len(t, synced.Members, 2)
+	require.Equal(t, "octocat", synced.Members[0].Login)
+	require.Equal(t, "admin", synced.Members[0].Role)
+	require.Equal(t, "member", synced.Members[1].Role)
+}

@@ -8,6 +8,7 @@ export interface TeamConfig {
 export interface TeamMember {
   principal_id: string
   login: string
+  role: 'admin' | 'member'
   sources: Array<{ connection_id: string; github_user_id: number }>
 }
 

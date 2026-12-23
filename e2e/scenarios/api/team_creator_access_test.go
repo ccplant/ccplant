@@ -26,16 +26,19 @@ func TestTeamCreatorAccess(t *testing.T) {
 		request(t, caller, http.MethodDelete, "/api-tokens/"+url.PathEscape(issued.Token.ID), nil, nil, http.StatusNoContent)
 	})
 	creator := caller.WithBearer(issued.PlaintextToken)
+	var creatorID string
 	getTeams := func() []string {
 		t.Helper()
 		var info struct {
-			IsAdmin bool     `json:"is_admin"`
-			Teams   []string `json:"teams"`
+			PrincipalID string   `json:"principal_id"`
+			IsAdmin     bool     `json:"is_admin"`
+			Teams       []string `json:"teams"`
 		}
 		request(t, creator, http.MethodGet, "/user/info", nil, &info, http.StatusOK)
 		if info.IsAdmin {
 			t.Fatal("expected a non-admin creator")
 		}
+		creatorID = info.PrincipalID
 		return info.Teams
 	}
 	initialTeams := getTeams()
@@ -54,6 +57,19 @@ func TestTeamCreatorAccess(t *testing.T) {
 	if !slices.Contains(getTeams(), team.ID) {
 		t.Fatal("created team missing from the creator's team scopes")
 	}
+
+	var membership struct {
+		Members []struct {
+			PrincipalID string `json:"principal_id"`
+			Role        string `json:"role"`
+		} `json:"members"`
+	}
+	request(t, creator, http.MethodGet, teamPath+"/members", nil, &membership, http.StatusOK)
+	if creatorID == "" || len(membership.Members) != 1 ||
+		membership.Members[0].PrincipalID != creatorID || membership.Members[0].Role != "admin" {
+		t.Fatalf("expected the creator to be the sole initial member with role admin, got %+v", membership.Members)
+	}
+	request(t, creator, http.MethodPatch, teamPath, map[string]string{"name": name + "-renamed"}, nil, http.StatusOK)
 
 	var profile struct {
 		ID string `json:"id"`

@@ -102,7 +102,7 @@ export default function GitHubTeamsPage() {
             <p className="mt-1 text-sm text-gray-500">
               {members?.sync.status === 'never'
                 ? 'まだ同期されていません。'
-                : `同期済み ${members?.members.length ?? 0}人・未連携 ${members?.unlinked_external_member_count ?? 0}人`}
+                : `メンバー ${members?.members.length ?? 0}人・未連携 ${members?.unlinked_external_member_count ?? 0}人`}
             </p>
             {members?.sync.synced_at && <p className="mt-1 text-xs text-gray-500">最終同期: {new Date(members.sync.synced_at).toLocaleString()}</p>}
           </div>
@@ -114,7 +114,7 @@ export default function GitHubTeamsPage() {
         {syncResult && <p className="mt-3 rounded-md bg-green-50 p-3 text-sm text-green-700">同期しました（追加 {syncResult.added_count}人・削除 {syncResult.removed_count}人）</p>}
         {members && members.members.length > 0 && (
           <ul className="mt-4 divide-y">
-            {members.members.map((member) => <li key={member.principal_id} className="flex justify-between py-2 text-sm"><span>{member.login || member.principal_id}</span><span className="font-mono text-xs text-gray-500">{member.principal_id}</span></li>)}
+            {members.members.map((member) => <li key={member.principal_id} className="flex justify-between py-2 text-sm"><span>{member.login || member.principal_id}</span><span className="font-mono text-xs text-gray-500">{member.role === 'admin' ? 'Admin · ' : ''}{member.principal_id}</span></li>)}
           </ul>
         )}
       </section>

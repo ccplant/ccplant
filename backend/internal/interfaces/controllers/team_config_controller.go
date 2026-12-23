@@ -56,7 +56,7 @@ func (c *TeamConfigController) List(ctx echo.Context) error {
 	}
 	responses := make([]TeamConfigResponse, 0, len(teams))
 	for _, team := range teams {
-		if canManageTeam(authz, team) {
+		if canAccessTeamConfig(authz, team) {
 			responses = append(responses, teamConfigResponse(team))
 		}
 	}
@@ -136,7 +136,7 @@ func (c *TeamConfigController) Get(ctx echo.Context) error {
 	if err != nil {
 		return echo.NewHTTPError(http.StatusNotFound, "team config not found")
 	}
-	if !canManageTeam(auth.GetAuthorizationContext(ctx), team) {
+	if !canAccessTeamConfig(auth.GetAuthorizationContext(ctx), team) {
 		return echo.NewHTTPError(http.StatusForbidden, "team access denied")
 	}
 	return ctx.JSON(http.StatusOK, teamConfigResponse(team))
@@ -265,6 +265,14 @@ func canBindExternalGitHubTeam(authz *auth.AuthorizationContext, binding entitie
 }
 
 func canManageTeam(authz *auth.AuthorizationContext, team *entities.TeamConfig) bool {
+	if len(team.OwnerIDs()) == 0 {
+		return canAccessTeamConfig(authz, team)
+	}
+	return authz != nil && (authz.TeamScope.IsAdmin ||
+		(authz.User != nil && team.IsOwner(string(authz.User.ID()))))
+}
+
+func canAccessTeamConfig(authz *auth.AuthorizationContext, team *entities.TeamConfig) bool {
 	if authz == nil {
 		return false
 	}
