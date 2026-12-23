@@ -995,16 +995,20 @@ func buildApplicationKVStore(cfg config.KVStoreConfig, kubeClient kubernetes.Int
 		}
 		return primary, true, nil
 	}
+	mode := kvstore.ReplicationMode(cfg.Replication.Mode)
+	if mode == "" {
+		mode = kvstore.ReplicationModeRollback
+	}
 	secondary, err := buildKVBackend(*cfg.Secondary, kubeClient)
 	if err != nil {
+		if mode == kvstore.ReplicationModeBestEffort {
+			log.Printf("[KV_REPLICATION] Secondary initialization failed (backend=%s); continuing with primary only until restart", cfg.Secondary.Backend)
+			return primary, true, nil
+		}
 		_ = primary.Close()
 		return nil, false, fmt.Errorf("secondary: %w", err)
 	}
-	mode := cfg.Replication.Mode
-	if mode == "" {
-		mode = string(kvstore.ReplicationModeRollback)
-	}
-	replicated, err := kvstore.NewReplicatedStore(primary, secondary, kvstore.ReplicationMode(mode))
+	replicated, err := kvstore.NewReplicatedStore(primary, secondary, mode)
 	if err != nil {
 		_ = errors.Join(primary.Close(), secondary.Close())
 		return nil, false, err

@@ -11,6 +11,13 @@ categories:
     description: 外部連携
 
 scenarios:
+  - id: api.integration.kv-secondary-best-effort-startup
+    category: integration
+    description: secondary の libSQL が 503 を返しても best_effort で API が起動することを検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestKVSecondaryBestEffortStartup
+    timeout: 1m
   - id: api.integration.pprof-internal-only
     category: integration
     description: pprof を公開 API から分離し、直接 Pod IP へのアクセスが有効な場合だけ非ループバックから取得できることを検証する

@@ -75,6 +75,8 @@ Addon は `api.integration.addon-security-boundary` でcatalog認証とresource 
 
 `api.session.acp-air-instructions-terminal` は ACP 模擬アダプターで、Codex・Claude のカスタム指示と Pi のフォールバック、デバッグログへの非出力、ターミナル出力の順序・上限・履歴復元を確認します。モデル API は使いません。preview では `E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_PARAM_MANAGER_NAMESPACE` と、必要に応じて `E2E_KUBECTL` を指定します。作成したセッションは終了時に削除します。ローカルでは Node.js と `E2E_PARAM_LOCAL_CCPLANT_BINARY` に指定した ccplant バイナリを使います。
 
+`api.integration.kv-secondary-best-effort-startup` は `E2E_KV_SERVER_BINARY` に指定した `ccplant-server`（preview 検証では preview image から取り出したバイナリ）を起動し、secondary の libSQL が 503 を返すときも `best_effort` で API の `/health` が 200 になることを確認します。primary は一時ディレクトリの libSQL DB を使い、API、Redis、障害注入用 HTTP サーバーは終了時に停止します。PATH に `redis-server` が必要です。
+
 ## ローカル起動
 
 `api.session.claude-async-task-status-under-burst` は preview 専用 Pool の Session Pod 内で、そのイメージの `ccplant acp-server` と模擬 ACP エージェントを起動します。更新を集中させ、タスク完了と `end_turn` の後に `/status` が `stable` を返すことを検証します。モデル API は呼び出さず、Session と一時ファイルはテストが削除します。preview では `E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_PARAM_MANAGER_NAMESPACE` と、必要に応じて `E2E_KUBECTL` を指定します。ローカルでは `E2E_PARAM_LOCAL_CCPLANT_BINARY` に検証対象バイナリの絶対パスを指定します。Node.js と `mkfifo` が必要です。
