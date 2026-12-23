@@ -667,6 +667,13 @@ scenarios:
     test: TestPostgresEncryptedSecondaryChart
     timeout: 2m
     capabilities: [helm]
+  - id: api.integration.kv-store-migrate-kms-cache
+    category: integration
+    description: KV 移行 CLI の KMS キャッシュ既定値と上書きによる復号リクエスト数の違いを検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestKVStoreMigrateKMSCache
+    timeout: 4m
   - id: api.integration.kv-store-migrate-progress
     category: integration
     description: KV 移行 CLI の読み取りタイムアウト、進捗表示、JSON 出力を隔離した Kubernetes API で検証する

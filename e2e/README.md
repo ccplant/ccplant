@@ -81,6 +81,8 @@ Addon は `api.integration.addon-security-boundary` でcatalog認証とresource 
 
 `api.session.acp-air-instructions-terminal` は ACP 模擬アダプターで、Codex・Claude のカスタム指示と Pi のフォールバック、デバッグログへの非出力、ターミナル出力の順序・上限・履歴復元を確認します。モデル API は使いません。preview では `E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_PARAM_MANAGER_NAMESPACE` と、必要に応じて `E2E_KUBECTL` を指定します。作成したセッションは終了時に削除します。ローカルでは Node.js と `E2E_PARAM_LOCAL_CCPLANT_BINARY` に指定した ccplant バイナリを使います。
 
+`api.integration.kv-store-migrate-kms-cache` は `E2E_KV_SERVER_BINARY` に指定した `ccplant-server`（preview 検証では対象 API image のバイナリ）を実行します。一時 libSQL DB とループバック上の AWS KMS fixture を使い、129 スコープの移行で既定のキャッシュが鍵を再利用すること、`--branch-cache-max-entries=1` で再取得が起きること、0 が拒否されることを確認します。外部リソースは作成しません。
+
 `api.integration.kv-store-migrate-progress` は `E2E_KV_SERVER_BINARY` に指定した `ccplant-server`（preview 検証では preview API image のバイナリ）で `kv-store migrate --dry-run` を実行します。リモート libSQL の初期化を停止させるほか、ループバック上の Kubernetes API が一覧取得、移行元の再読み取り、移行先の読み取りを個別に停止させ、タイムアウト、待機中の進捗、標準出力の JSON を確認します。外部リソースは作成しません。
 
 `api.integration.kv-best-effort-writes` は `E2E_KV_SERVER_BINARY` に指定した `ccplant-server` を、preview 検証では対象 API image から取り出して起動します。一時ディレクトリの encrypted libSQL、encrypted PostgreSQL、Redis を使います。secondary のロックテーブルを SQL トランザクションで待たせた状態で、Session Manager の作成・更新・削除が 1.5 秒以内に応答することを確認します。worker の失敗をメトリクスで確認してからロックを解放し、キューが空になった後の差分を dry-run で照合します。PATH に `initdb`、`postgres`、`pg_ctl`、`redis-server` が必要です。DB と API は隔離したローカルプロセスとして起動し、外部のサービスには接続しません。
