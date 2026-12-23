@@ -92,7 +92,7 @@ func TestBackfillSecretEncryptsOperationalSecretInLibSQLFallback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	destination, err := encryptedMigrationDestination(ctx, backend, true, "local", "active", "", `{"active":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}`)
+	destination, err := encryptedMigrationDestination(ctx, backend, true, "local", "active", "", `{"active":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}`, defaultMigrationBranchCacheMaxEntries)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +148,7 @@ func TestBackfillSecretEncryptsOperationalSecretInLibSQLFallback(t *testing.T) {
 
 func TestBackfillSecretRequiresEncryptionConfiguration(t *testing.T) {
 	store := newMemoryKVStore()
-	_, err := encryptedMigrationDestination(context.Background(), store, true, "", "", "", "")
+	_, err := encryptedMigrationDestination(context.Background(), store, true, "", "", "", "", defaultMigrationBranchCacheMaxEntries)
 	if err == nil || !strings.Contains(err.Error(), "encrypted backend requires") {
 		t.Fatalf("error = %v", err)
 	}

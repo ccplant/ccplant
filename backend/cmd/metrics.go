@@ -12,12 +12,12 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/kvstore"
 )
 
-func startMetricsServer(ctx context.Context, port int, collector prometheus.Collector) *http.Server {
+func startMetricsServer(ctx context.Context, port int, collectors ...prometheus.Collector) *http.Server {
 	if port == 0 {
 		return nil
 	}
 	registry := prometheus.NewRegistry()
-	registry.MustRegister(collector)
+	registry.MustRegister(collectors...)
 	kvstore.RegisterReplicationMetrics(registry)
 	mux := http.NewServeMux()
 	mux.Handle("/metrics", promhttp.HandlerFor(registry, promhttp.HandlerOpts{}))

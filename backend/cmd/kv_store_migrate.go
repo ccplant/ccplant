@@ -21,11 +21,13 @@ import (
 )
 
 const (
-	defaultMigrationReadTimeout = 30 * time.Second
-	migrationProgressInterval   = 5 * time.Second
+	defaultMigrationBranchCacheMaxEntries = 4096
+	defaultMigrationReadTimeout           = 30 * time.Second
+	migrationProgressInterval             = 5 * time.Second
 )
 
 type kvStoreMigrateOptions struct {
+	branchCacheMaxEntries                          int
 	mode                                           string
 	writersStopped                                 bool
 	replaceDestination                             bool
@@ -111,6 +113,9 @@ Progress goes to stderr. Use --read-timeout to adjust the deadline for
 store initialization and individual reads.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if o.branchCacheMaxEntries <= 0 {
+				return errors.New("--branch-cache-max-entries must be positive")
+			}
 			if o.output != "text" && o.output != "json" {
 				return fmt.Errorf("unsupported output %q (must be text or json)", o.output)
 			}
@@ -161,6 +166,7 @@ store initialization and individual reads.`,
 	}
 	flags := command.Flags()
 	o.databaseFlags(command)
+	flags.IntVar(&o.branchCacheMaxEntries, "branch-cache-max-entries", defaultMigrationBranchCacheMaxEntries, "maximum entries in each branch KMS cache on the source and destination")
 	flags.StringVarP(&o.namespace, "namespace", "n", resolveKubernetesNamespace(), "Kubernetes namespace containing application KV data")
 	flags.StringVar(&o.destinationNamespace, "destination-namespace", "", "rewrite copied records into this destination namespace")
 	flags.StringVar(&o.primaryBackend, "primary-backend", os.Getenv("AGENTAPI_KV_STORE_PRIMARY_BACKEND"), "primary backend (kubernetes, libsql, libsql-encrypted, or postgres-encrypted)")
@@ -188,7 +194,7 @@ store initialization and individual reads.`,
 	return command
 }
 
-func encryptedMigrationDestination(ctx context.Context, store kvstore.Store, encryptionRequired bool, provider, activeKeyID, kmsRegion, keysJSON string) (kvstore.Store, error) {
+func encryptedMigrationDestination(ctx context.Context, store kvstore.Store, encryptionRequired bool, provider, activeKeyID, kmsRegion, keysJSON string, branchCacheMaxEntries int) (kvstore.Store, error) {
 	if activeKeyID == "" && strings.TrimSpace(keysJSON) == "" {
 		if encryptionRequired {
 			return nil, errors.New("encrypted backend requires an encryption active key ID and encryption keys JSON")
@@ -216,13 +222,13 @@ func encryptedMigrationDestination(ctx context.Context, store kvstore.Store, enc
 		}
 		switch provider {
 		case "aws-kms-branch":
-			keyring, err = kvstore.NewBranchKMSKeyring(ctx, activeKeyID, kmsRegion, keys, registry, 15*time.Minute, 128)
+			keyring, err = kvstore.NewBranchKMSKeyring(ctx, activeKeyID, kmsRegion, keys, registry, 0, branchCacheMaxEntries)
 		case "aws-kms-branch-scoped":
-			keyring, err = kvstore.NewScopedBranchKMSKeyring(ctx, activeKeyID, kmsRegion, keys, registry, 15*time.Minute, 128)
+			keyring, err = kvstore.NewScopedBranchKMSKeyring(ctx, activeKeyID, kmsRegion, keys, registry, 0, branchCacheMaxEntries)
 		case "cloud-kms-branch":
-			keyring, err = kvstore.NewCloudBranchKMSKeyring(ctx, activeKeyID, keys, registry, 15*time.Minute, 128)
+			keyring, err = kvstore.NewCloudBranchKMSKeyring(ctx, activeKeyID, keys, registry, 0, branchCacheMaxEntries)
 		case "cloud-kms-branch-scoped":
-			keyring, err = kvstore.NewScopedCloudBranchKMSKeyring(ctx, activeKeyID, keys, registry, 15*time.Minute, 128)
+			keyring, err = kvstore.NewScopedCloudBranchKMSKeyring(ctx, activeKeyID, keys, registry, 0, branchCacheMaxEntries)
 		}
 	default:
 		return nil, fmt.Errorf("unsupported KV encryption provider %q", provider)
@@ -259,13 +265,13 @@ func (o kvStoreMigrateOptions) openStores(ctx context.Context, primaryConfig, se
 		return migrationStores{}, err
 	}
 	stores := migrationStores{primary, secondary}
-	wrappedPrimary, err := encryptedMigrationDestination(ctx, primary, backendRequiresEncryption(primaryConfig.backend), o.primaryEncryptionProvider, o.primaryEncryptionActiveKeyID, o.primaryEncryptionKMSRegion, o.primaryEncryptionKeysJSON)
+	wrappedPrimary, err := encryptedMigrationDestination(ctx, primary, backendRequiresEncryption(primaryConfig.backend), o.primaryEncryptionProvider, o.primaryEncryptionActiveKeyID, o.primaryEncryptionKMSRegion, o.primaryEncryptionKeysJSON, o.branchCacheMaxEntries)
 	if err != nil {
 		stores.close()
 		return migrationStores{}, fmt.Errorf("configure primary encryption: %w", err)
 	}
 	stores.primary = wrappedPrimary
-	wrappedSecondary, err := encryptedMigrationDestination(ctx, secondary, backendRequiresEncryption(secondaryConfig.backend), o.encryptionProvider, o.encryptionActiveKeyID, o.encryptionKMSRegion, o.encryptionKeysJSON)
+	wrappedSecondary, err := encryptedMigrationDestination(ctx, secondary, backendRequiresEncryption(secondaryConfig.backend), o.encryptionProvider, o.encryptionActiveKeyID, o.encryptionKMSRegion, o.encryptionKeysJSON, o.branchCacheMaxEntries)
 	if err != nil {
 		stores.close()
 		return migrationStores{}, fmt.Errorf("configure secondary encryption: %w", err)

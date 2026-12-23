@@ -18,6 +18,13 @@ scenarios:
     package: ./scenarios/api
     test: TestKVBackfillSecret
     timeout: 1m
+  - id: api.integration.session-manager-heartbeat-recovery
+    category: integration
+    description: Session Manager が起動時の 503、無応答、継続する heartbeat エラーから同一プロセスで復旧することを確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSessionManagerHeartbeatRecovery
+    timeout: 3m
   - id: api.integration.worker-control-startup-backoff
     category: integration
     description: control API の障害中に worker が再起動せず間隔を広げて再試行し、復旧後に lease 取得を再開することを検証する
@@ -61,7 +68,7 @@ scenarios:
       tempo_url: ""
   - id: api.settings.team-creator-access
     category: settings
-    description: 非管理者が作成直後にチームの admin メンバーとして登録され、チームを操作できることと、削除後に所属から消えることを検証する
+    description: 非管理者が作成直後にチームの admin メンバーとして登録され、チームとその Settings・Credentials を操作でき、チーム削除後は所属が解除され読み書きが拒否されることを検証する
     kind: go-test
     package: ./scenarios/api
     test: TestTeamCreatorAccess
@@ -115,6 +122,13 @@ scenarios:
     package: ./scenarios/api
     test: TestGitHubBrokerLeasePreview
     timeout: 2m
+  - id: api.integration.github-broker-cleanup
+    category: integration
+    description: 実 worker が cleanup API を呼び、期限切れの GitHub broker lease だけを削除する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestGitHubBrokerCleanup
+    timeout: 1m
   - id: api.integration.github-broker-libsql-faults
     category: integration
     description: 隔離した実 libSQL への一時障害、持続障害、応答停止で broker API の応答と再試行回数を検証する
@@ -653,6 +667,13 @@ scenarios:
     test: TestPostgresEncryptedSecondaryChart
     timeout: 2m
     capabilities: [helm]
+  - id: api.integration.kv-store-migrate-kms-cache
+    category: integration
+    description: KV 移行 CLI の KMS キャッシュ既定値と上書きによる復号リクエスト数の違いを検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestKVStoreMigrateKMSCache
+    timeout: 4m
   - id: api.integration.kv-store-migrate-progress
     category: integration
     description: KV 移行 CLI の読み取りタイムアウト、進捗表示、JSON 出力を隔離した Kubernetes API で検証する
@@ -1442,6 +1463,14 @@ scenarios:
     kind: playwright
     file: service-worker-routing.spec.ts
     tag: "@service-worker-routing"
+    timeout: 2m
+    capabilities: [chromium]
+  - id: frontend.integration.custom-webhook-repository
+    category: integration
+    description: Custom webhook のトリガーでクローン先の再表示、更新、削除を確認する
+    kind: playwright
+    file: custom-webhook-repository.spec.ts
+    tag: "@custom-webhook-repository"
     timeout: 2m
     capabilities: [chromium]
   - id: frontend.settings.mcp-server-delete

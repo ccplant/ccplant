@@ -74,6 +74,8 @@ const (
 
 const stockPodTemplateHashLabel = "agentapi.proxy/pod-template-hash"
 
+const runnerParentRequestTimeout = 10 * time.Second
+
 var instrumentedHTTPClient = &http.Client{Transport: otelhttp.NewTransport(http.DefaultTransport)}
 
 const sessionControlConnectionTimeout = time.Second
@@ -504,7 +506,7 @@ func (m *KubernetesSessionManager) ApplyRunnerAutoSuspendPolicy(ctx context.Cont
 	if enabled == nil {
 		return nil
 	}
-	session, ok := m.GetSession(sessionID).(*KubernetesSession)
+	session, ok := m.GetSessionWithContext(ctx, sessionID).(*KubernetesSession)
 	if !ok || session == nil {
 		return fmt.Errorf("session not found: %s", sessionID)
 	}
@@ -547,7 +549,7 @@ func (m *KubernetesSessionManager) ApplyRunnerAutoSuspendPolicy(ctx context.Cont
 // ApplyRunnerAllocationMetadata persists allocation-specific metadata onto a
 // pre-warmed runner so every manager replica can reconstruct the claimed session.
 func (m *KubernetesSessionManager) ApplyRunnerAllocationMetadata(ctx context.Context, sessionID string, meta sessionsettings.SessionMeta) error {
-	session, ok := m.GetSession(sessionID).(*KubernetesSession)
+	session, ok := m.GetSessionWithContext(ctx, sessionID).(*KubernetesSession)
 	if !ok || session == nil {
 		return fmt.Errorf("session not found: %s", sessionID)
 	}
@@ -569,7 +571,7 @@ func (m *KubernetesSessionManager) ApplyRunnerAllocationMetadata(ctx context.Con
 // RefreshRunnerSessionStatus reconciles a leader's in-memory runner status
 // with the Service and the workload that may have been changed by another replica.
 func (m *KubernetesSessionManager) RefreshRunnerSessionStatus(ctx context.Context, sessionID string) error {
-	session, ok := m.GetSession(sessionID).(*KubernetesSession)
+	session, ok := m.GetSessionWithContext(ctx, sessionID).(*KubernetesSession)
 	if !ok || session == nil {
 		return fmt.Errorf("session not found: %s", sessionID)
 	}
@@ -1491,7 +1493,10 @@ func (m *KubernetesSessionManager) createStockSessionForPool(ctx context.Context
 	minimalReq := &entities.RunServerRequest{
 		Sandbox: stockSandboxParams(),
 	}
-	if pool != "" && m.runnerParentURL != "" {
+	m.mutex.RLock()
+	parentURL := m.runnerParentURL
+	m.mutex.RUnlock()
+	if pool != "" && parentURL != "" {
 		runnerToken, registerErr := m.registerSessionRunner(ctx, id, pool, dind, identity)
 		if registerErr != nil {
 			cancel()
@@ -1501,7 +1506,7 @@ func (m *KubernetesSessionManager) createStockSessionForPool(ctx context.Context
 			"AGENTAPI_SESSION_RUNNER_POOL":  pool,
 			"AGENTAPI_SESSION_RUNNER_ID":    id,
 			"AGENTAPI_SESSION_RUNNER_TOKEN": runnerToken,
-			"PROVISIONER_PROXY_URL":         m.runnerParentURL,
+			"PROVISIONER_PROXY_URL":         parentURL,
 		}
 	}
 	if dind {
@@ -1532,7 +1537,7 @@ func (m *KubernetesSessionManager) createStockSessionForPool(ctx context.Context
 			StringData: map[string]string{"runner-token": minimalReq.Environment["AGENTAPI_SESSION_RUNNER_TOKEN"]},
 		}
 		if _, err := m.client.CoreV1().Secrets(m.namespace).Create(ctx, secret, metav1.CreateOptions{}); err != nil {
-			_ = m.cleanupStockSessionResources(session)
+			_ = m.cleanupFailedStockCreation(ctx, session)
 			cancel()
 			return fmt.Errorf("create runner credential Secret: %w", err)
 		}
@@ -1541,7 +1546,7 @@ func (m *KubernetesSessionManager) createStockSessionForPool(ctx context.Context
 	// Create PVC if enabled (required for Deployment volume mounts).
 	if m.isPVCEnabled() {
 		if err := m.createPVC(ctx, session); err != nil {
-			if delErr := m.cleanupStockSessionResources(session); delErr != nil {
+			if delErr := m.cleanupFailedStockCreation(ctx, session); delErr != nil {
 				log.Printf("[K8S_SESSION] Failed to cleanup resources after stock PVC creation failure: %v", delErr)
 			}
 			cancel()
@@ -1550,7 +1555,7 @@ func (m *KubernetesSessionManager) createStockSessionForPool(ctx context.Context
 	}
 
 	if err := m.createSessionWorkload(ctx, session, minimalReq); err != nil {
-		if delErr := m.cleanupStockSessionResources(session); delErr != nil {
+		if delErr := m.cleanupFailedStockCreation(ctx, session); delErr != nil {
 			log.Printf("[K8S_SESSION] Failed to cleanup resources after stock workload creation failure: %v", delErr)
 		}
 		cancel()
@@ -1621,6 +1626,11 @@ func (m *KubernetesSessionManager) markStockServiceReady(ctx context.Context, se
 }
 
 func (m *KubernetesSessionManager) registerSessionRunner(ctx context.Context, runnerID, pool string, dind bool, identity *coreRunner.WorkloadIdentityRunner) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, runnerParentRequestTimeout)
+	defer cancel()
+	m.mutex.RLock()
+	parent, managerID, token := m.runnerParentURL, m.runnerManagerID, m.runnerManagerToken
+	m.mutex.RUnlock()
 	body, err := json.Marshal(map[string]any{
 		"runner_id":         runnerID,
 		"workload_identity": identity,
@@ -1633,14 +1643,14 @@ func (m *KubernetesSessionManager) registerSessionRunner(ctx context.Context, ru
 	if err != nil {
 		return "", err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, m.runnerParentURL+"/internal/session-runners/register", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, parent+"/internal/session-runners/register", bytes.NewReader(body))
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("Authorization", "Bearer "+m.runnerManagerToken)
-	req.Header.Set("X-Session-Manager-ID", m.runnerManagerID)
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("X-Session-Manager-ID", managerID)
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := instrumentedHTTPClient.Do(req)
 	if err != nil {
 		return "", err
 	}
@@ -1960,7 +1970,7 @@ func (m *KubernetesSessionManager) countStockSessionsForPool(ctx context.Context
 	if err != nil {
 		return 0, fmt.Errorf("failed to list stock services: %w", err)
 	}
-	allocatedRunnerIDs, err := m.fetchAllocatedRunnerIDs(ctx)
+	allocatedRunnerIDs, err := m.allocatedRunnerIDs(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("failed to resolve allocated runners while counting stock: %w", err)
 	}
@@ -2087,7 +2097,7 @@ func (m *KubernetesSessionManager) DeleteRunnerSessionsNotRegistered(ctx context
 		if !retired {
 			continue
 		}
-		if err := m.DeleteSession(id); err != nil {
+		if err := m.deleteSession(ctx, id); err != nil {
 			// An adopted runner can be left with only part of its Kubernetes
 			// resources (for example, a Service after its Pod disappeared). Such a
 			// workload is intentionally no longer registered by the parent, but it
@@ -2133,7 +2143,7 @@ func (m *KubernetesSessionManager) PurgeStockSessionsForPool(ctx context.Context
 }
 
 func (m *KubernetesSessionManager) purgeStockSessions(ctx context.Context, pool string) error {
-	allocatedRunnerIDs, err := m.fetchAllocatedRunnerIDs(ctx)
+	allocatedRunnerIDs, err := m.allocatedRunnerIDs(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to resolve allocated runners for purge protection: %w", err)
 	}
@@ -2308,6 +2318,24 @@ func (m *KubernetesSessionManager) purgeStockSessions(ctx context.Context, pool 
 	return nil
 }
 
+type allocatedRunnerIDsKey struct{}
+
+// WithAllocatedRunnerIDs shares the parent's allocation snapshot across one
+// heartbeat reconciliation. An empty list is a valid snapshot.
+func WithAllocatedRunnerIDs(ctx context.Context, ids []string) context.Context {
+	return context.WithValue(ctx, allocatedRunnerIDsKey{}, ids)
+}
+
+func (m *KubernetesSessionManager) allocatedRunnerIDs(ctx context.Context) ([]string, error) {
+	if ids, ok := ctx.Value(allocatedRunnerIDsKey{}).([]string); ok {
+		return ids, nil
+	}
+	return m.fetchAllocatedRunnerIDs(ctx)
+}
+
+// ErrParentHeartbeatUnavailable indicates the parent returned HTTP 503.
+var ErrParentHeartbeatUnavailable = fmt.Errorf("parent heartbeat returned HTTP 503")
+
 // fetchAllocatedRunnerIDs asks the parent control plane which local runners
 // have already accepted an allocation. Direct-runtime runners keep their local
 // Kubernetes resources labeled as stock while serving a session, so the parent
@@ -2322,6 +2350,8 @@ func (m *KubernetesSessionManager) fetchAllocatedRunnerIDs(ctx context.Context) 
 		return nil, nil
 	}
 
+	ctx, cancel := context.WithTimeout(ctx, runnerParentRequestTimeout)
+	defer cancel()
 	endpoint := parentURL + "/internal/session-managers/" + url.PathEscape(managerID) + "/heartbeat"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, nil)
 	if err != nil {
@@ -2333,6 +2363,9 @@ func (m *KubernetesSessionManager) fetchAllocatedRunnerIDs(ctx context.Context) 
 		return nil, err
 	}
 	defer resp.Body.Close() //nolint:errcheck
+	if resp.StatusCode == http.StatusServiceUnavailable {
+		return nil, ErrParentHeartbeatUnavailable
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("parent heartbeat returned HTTP %d", resp.StatusCode)
 	}
@@ -2341,6 +2374,9 @@ func (m *KubernetesSessionManager) fetchAllocatedRunnerIDs(ctx context.Context) 
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		return nil, fmt.Errorf("decode parent heartbeat: %w", err)
+	}
+	if result.AllocatedRunnerIDs == nil {
+		return nil, fmt.Errorf("parent heartbeat omitted allocated runner IDs")
 	}
 	return result.AllocatedRunnerIDs, nil
 }
@@ -2648,6 +2684,11 @@ func (m *KubernetesSessionManager) watchStockSession(ctx context.Context, sessio
 // GetSession returns a session by ID
 // If the session is not in memory, it attempts to restore from Kubernetes Service
 func (m *KubernetesSessionManager) GetSession(id string) entities.Session {
+	return m.GetSessionWithContext(context.Background(), id)
+}
+
+// GetSessionWithContext bounds session restoration by the caller's deadline.
+func (m *KubernetesSessionManager) GetSessionWithContext(ctx context.Context, id string) entities.Session {
 	// First, check memory
 	m.mutex.RLock()
 	session, exists := m.sessions[id]
@@ -2659,14 +2700,14 @@ func (m *KubernetesSessionManager) GetSession(id string) entities.Session {
 	// particular, suspension uses the agent type to decide whether an ACP checkpoint
 	// must be written before deleting the workload.
 	if exists && session.UserID() != "" && session.Request() != nil && session.Request().AgentType != "" {
-		m.reconcileProvisionRequestStatus(session)
+		m.reconcileProvisionRequestStatus(ctx, session)
 		return session
 	}
 
 	// Try to restore from Kubernetes Service
 	serviceName := fmt.Sprintf("agentapi-session-%s-svc", id)
 	svc, err := m.client.CoreV1().Services(m.namespace).Get(
-		context.Background(), serviceName, metav1.GetOptions{})
+		ctx, serviceName, metav1.GetOptions{})
 	if err != nil {
 		if !errors.IsNotFound(err) {
 			log.Printf("[K8S_SESSION] Failed to get service %s: %v", serviceName, err)
@@ -2704,22 +2745,22 @@ func (m *KubernetesSessionManager) GetSession(id string) entities.Session {
 				session.Request().AgentType = agentType
 			}
 		}
-		m.reconcileProvisionRequestStatus(session)
+		m.reconcileProvisionRequestStatus(ctx, session)
 		return session
 	}
 
 	// Restore session from Service
-	restored := m.restoreSessionFromService(svc)
+	restored := m.restoreSessionFromService(ctx, svc)
 	if restored == nil {
 		return nil
 	}
-	m.reconcileProvisionRequestStatus(restored)
+	m.reconcileProvisionRequestStatus(ctx, restored)
 
 	// Phase 2: overlay agentapi runtime status from Redis if available.
 	// The Kubernetes Deployment can only tell us "active" or "unhealthy".
 	// Redis may have a more precise runtime status (running/error/timeout).
 	if m.statusEventRepo != nil {
-		runtimeStatusOverrideFromRedis(m.statusEventRepo, restored)
+		runtimeStatusOverrideFromRedisWithContext(ctx, m.statusEventRepo, restored)
 	}
 
 	return restored
@@ -2760,8 +2801,8 @@ func (m *KubernetesSessionManager) UpdateSessionTags(ctx context.Context, id str
 // this replica's in-memory session. External Session Managers do not share the
 // Redis status repository, so another replica may have accepted the report.
 // The provision request Secret is the durable cross-replica source of truth.
-func (m *KubernetesSessionManager) reconcileProvisionRequestStatus(session *KubernetesSession) {
-	request, err := m.getProvisionRequest(context.Background(), session.ID())
+func (m *KubernetesSessionManager) reconcileProvisionRequestStatus(ctx context.Context, session *KubernetesSession) {
+	request, err := m.getProvisionRequest(ctx, session.ID())
 	if err != nil {
 		return
 	}
@@ -3120,6 +3161,10 @@ func (m *KubernetesSessionManager) sessionHasReadyEndpoint(ctx context.Context, 
 // "starting" status may, however, come from a lagging workload snapshot. In
 // that case a newer runtime event is the better source of truth.
 func runtimeStatusOverrideFromRedis(repo portrepos.StatusEventRepository, session entities.Session) {
+	runtimeStatusOverrideFromRedisWithContext(context.Background(), repo, session)
+}
+
+func runtimeStatusOverrideFromRedisWithContext(ctx context.Context, repo portrepos.StatusEventRepository, session entities.Session) {
 	ks, ok := session.(*KubernetesSession)
 	if !ok {
 		return
@@ -3129,7 +3174,7 @@ func runtimeStatusOverrideFromRedis(repo portrepos.StatusEventRepository, sessio
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	redisStatus, updatedAt, err := repo.GetStatus(ctx, ks.ID())
 	if err != nil {
@@ -3752,6 +3797,10 @@ func (m *KubernetesSessionManager) getOrRestoreSessionWithWorkload(svc *corev1.S
 // DeleteSession stops and removes a session
 // If the session is not in memory, it attempts to restore from Kubernetes Service first
 func (m *KubernetesSessionManager) DeleteSession(id string) error {
+	return m.deleteSession(context.Background(), id)
+}
+
+func (m *KubernetesSessionManager) deleteSession(ctx context.Context, id string) error {
 	// First, check memory
 	m.mutex.RLock()
 	session, exists := m.sessions[id]
@@ -3759,7 +3808,7 @@ func (m *KubernetesSessionManager) DeleteSession(id string) error {
 
 	// If not in memory, try to get from GetSession (which will restore from Service)
 	if !exists {
-		if restored := m.GetSession(id); restored != nil {
+		if restored := m.GetSessionWithContext(ctx, id); restored != nil {
 			m.mutex.RLock()
 			session, exists = m.sessions[id]
 			m.mutex.RUnlock()
@@ -3770,6 +3819,9 @@ func (m *KubernetesSessionManager) DeleteSession(id string) error {
 		return fmt.Errorf("session not found: %s", id)
 	}
 
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	log.Printf("[K8S_SESSION] Deleting session %s", id)
 	session.SetStatus(entities.SessionStatusTerminating)
 
@@ -3781,7 +3833,7 @@ func (m *KubernetesSessionManager) DeleteSession(id string) error {
 	m.handlersMutex.RUnlock()
 
 	if len(handlers) > 0 {
-		handlerCtx, handlerCancel := context.WithTimeout(context.Background(), 60*time.Second)
+		handlerCtx, handlerCancel := context.WithTimeout(ctx, 60*time.Second)
 		defer handlerCancel()
 		for _, h := range handlers {
 			h(handlerCtx, session)
@@ -3794,11 +3846,15 @@ func (m *KubernetesSessionManager) DeleteSession(id string) error {
 	}
 
 	// Delete Kubernetes resources
-	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(m.k8sConfig.PodStopTimeout)*time.Second)
+	deleteCtx, cancel := context.WithTimeout(ctx, time.Duration(m.k8sConfig.PodStopTimeout)*time.Second)
 	defer cancel()
 
-	if err := m.deleteSessionResources(ctx, session); err != nil {
+	if err := m.deleteSessionResources(deleteCtx, session); err != nil {
 		log.Printf("[K8S_SESSION] Warning: failed to delete session resources: %v", err)
+	}
+
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 
 	// Publish the successful terminal state before removing the session and its
@@ -3811,7 +3867,7 @@ func (m *KubernetesSessionManager) DeleteSession(id string) error {
 
 	// Clean up Redis status key.
 	if m.statusEventRepo != nil {
-		delCtx, delCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		delCtx, delCancel := context.WithTimeout(ctx, 3*time.Second)
 		defer delCancel()
 		if err := m.statusEventRepo.DeleteStatus(delCtx, id); err != nil {
 			log.Printf("[K8S_SESSION] Warning: failed to delete Redis status for session=%s: %v", id, err)
@@ -3821,7 +3877,7 @@ func (m *KubernetesSessionManager) DeleteSession(id string) error {
 	// Remove the deleted session from cache instead of invalidating all entries.
 	// This is more efficient and preserves cache hits for other sessions.
 	if m.sessionListCacheRepo != nil {
-		invCtx, invCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		invCtx, invCancel := context.WithTimeout(ctx, 3*time.Second)
 		defer invCancel()
 		if err := m.sessionListCacheRepo.DeleteSessionFromCache(invCtx, m.namespace, id, redisSessionListCacheTTL); err != nil {
 			log.Printf("[K8S_SESSION] Warning: failed to delete session from cache: %v", err)
@@ -6028,6 +6084,13 @@ func statusCanRecoverFromWorkloadReadiness(status string) bool {
 	return status == "unhealthy" || status == "stopped"
 }
 
+func (m *KubernetesSessionManager) cleanupFailedStockCreation(ctx context.Context, session *KubernetesSession) error {
+	if _, fromHeartbeat := ctx.Value(allocatedRunnerIDsKey{}).([]string); fromHeartbeat {
+		return m.deleteSessionResources(ctx, session)
+	}
+	return m.cleanupStockSessionResources(session)
+}
+
 // cleanupStockSessionResources deliberately does not inherit the request
 // context. Stock creation failures commonly happen because that context has
 // expired; reusing it would make every cleanup call fail immediately and leak
@@ -6938,11 +7001,11 @@ func (m *KubernetesSessionManager) GetPersonalAPIKeyRepository() portrepos.Perso
 }
 
 // getSessionStatusFromDeployment determines session status from Deployment state
-func (m *KubernetesSessionManager) getSessionStatusFromDeployment(sessionID string) string {
+func (m *KubernetesSessionManager) getSessionStatusFromDeployment(ctx context.Context, sessionID string) string {
 	deploymentName := fmt.Sprintf("agentapi-session-%s", sessionID)
 	if !m.isPVCEnabled() {
 		pod, err := m.client.CoreV1().Pods(m.namespace).Get(
-			context.Background(), deploymentName, metav1.GetOptions{})
+			ctx, deploymentName, metav1.GetOptions{})
 		if err != nil {
 			if errors.IsNotFound(err) {
 				return "stopped"
@@ -6959,7 +7022,7 @@ func (m *KubernetesSessionManager) getSessionStatusFromDeployment(sessionID stri
 	}
 
 	deployment, err := m.client.AppsV1().Deployments(m.namespace).Get(
-		context.Background(), deploymentName, metav1.GetOptions{})
+		ctx, deploymentName, metav1.GetOptions{})
 
 	if err != nil {
 		if errors.IsNotFound(err) {
@@ -7120,7 +7183,7 @@ func storageVolumeName(index int) string { return fmt.Sprintf("shared-storage-%d
 
 // restoreSessionFromService restores a session from Kubernetes Service
 // This is used to recover sessions after agentapi-proxy restart
-func (m *KubernetesSessionManager) restoreSessionFromService(svc *corev1.Service) *KubernetesSession {
+func (m *KubernetesSessionManager) restoreSessionFromService(restoreCtx context.Context, svc *corev1.Service) *KubernetesSession {
 	sessionID := svc.Labels["agentapi.proxy/session-id"]
 	userID := svc.Labels["agentapi.proxy/user-id"]
 
@@ -7145,7 +7208,6 @@ func (m *KubernetesSessionManager) restoreSessionFromService(svc *corev1.Service
 	// Restore initial message: prefer Service annotation (written at creation, immediately
 	// available across all proxy replicas) and fall back to the settings Secret (written
 	// asynchronously after provisioning completes).
-	restoreCtx := context.Background()
 	initialMessage := svc.Annotations["agentapi.proxy/initial-message"]
 	if initialMessage == "" {
 		initialMessage = m.getInitialMessageFromSecret(restoreCtx, svc.Name)
@@ -7227,7 +7289,11 @@ func (m *KubernetesSessionManager) restoreSessionFromService(svc *corev1.Service
 	session.SetStartedAt(createdAt)
 	session.SetUpdatedAt(updatedAt)
 	session.SetLastMessageAt(lastMessageAt)
-	status := m.getSessionStatusFromDeployment(sessionID)
+	status := m.getSessionStatusFromDeployment(restoreCtx, sessionID)
+	if restoreCtx.Err() != nil {
+		cancel()
+		return nil
+	}
 	if svc.Annotations[sessionSuspendedAtAnnotation] != "" {
 		status = "suspended"
 	}

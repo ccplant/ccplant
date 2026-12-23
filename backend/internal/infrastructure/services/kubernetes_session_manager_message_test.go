@@ -182,7 +182,7 @@ func TestRestoreSessionFromServiceRestoresAgentType(t *testing.T) {
 		},
 	}
 
-	session := m.restoreSessionFromService(svc)
+	session := m.restoreSessionFromService(context.Background(), svc)
 	if session == nil || session.Request() == nil {
 		t.Fatalf("expected restored session, got %#v", session)
 	}

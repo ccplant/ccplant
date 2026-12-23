@@ -13,14 +13,15 @@ import (
 )
 
 type kvStoreBackfillSecretOptions struct {
-	from                 string
-	to                   string
-	namespace            string
-	destinationNamespace string
-	destination          backfillSecretStoreConfig
-	dryRun               bool
-	overwrite            bool
-	output               string
+	branchCacheMaxEntries int
+	from                  string
+	to                    string
+	namespace             string
+	destinationNamespace  string
+	destination           backfillSecretStoreConfig
+	dryRun                bool
+	overwrite             bool
+	output                string
 }
 
 func newKVStoreBackfillSecretCommand() *cobra.Command {
@@ -45,6 +46,9 @@ Existing identical records are skipped. Different records are conflicts unless
 --overwrite is specified. Use --dry-run first to preview the copy.`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, names []string) error {
+			if o.branchCacheMaxEntries <= 0 {
+				return errors.New("--branch-cache-max-entries must be positive")
+			}
 			if o.output != "text" && o.output != "json" {
 				return fmt.Errorf("unsupported output %q (must be text or json)", o.output)
 			}
@@ -52,6 +56,7 @@ Existing identical records are skipped. Different records are conflicts unless
 		},
 	}
 	flags := command.Flags()
+	flags.IntVar(&o.branchCacheMaxEntries, "branch-cache-max-entries", defaultMigrationBranchCacheMaxEntries, "maximum entries in each branch KMS cache on the source and destination")
 	flags.StringVar(&o.from, "from", "", "configured source store (primary or secondary)")
 	flags.StringVar(&o.to, "to", "", "configured destination store (primary or secondary)")
 	command.MarkFlagsRequiredTogether("from", "to")
@@ -108,8 +113,8 @@ func configuredBackfillSecretStore(role string) (backfillSecretStoreConfig, erro
 	}, nil
 }
 
-func (c backfillSecretStoreConfig) wrap(ctx context.Context, store kvstore.Store) (kvstore.Store, error) {
-	return encryptedMigrationDestination(ctx, store, backendRequiresEncryption(c.backend), c.provider, c.activeKeyID, c.kmsRegion, c.keysJSON)
+func (c backfillSecretStoreConfig) wrap(ctx context.Context, store kvstore.Store, branchCacheMaxEntries int) (kvstore.Store, error) {
+	return encryptedMigrationDestination(ctx, store, backendRequiresEncryption(c.backend), c.provider, c.activeKeyID, c.kmsRegion, c.keysJSON, branchCacheMaxEntries)
 }
 
 func defaultBackfillSecretDestination() backfillSecretStoreConfig {
@@ -165,12 +170,12 @@ func runKVStoreBackfillSecret(ctx context.Context, command *cobra.Command, names
 		return err
 	}
 	defer func() { _ = errors.Join(source.Close(), destination.Close()) }()
-	wrappedSource, err := sourceConfig.wrap(ctx, source)
+	wrappedSource, err := sourceConfig.wrap(ctx, source, o.branchCacheMaxEntries)
 	if err != nil {
 		return fmt.Errorf("configure source encryption: %w", err)
 	}
 	source = wrappedSource
-	wrappedDestination, err := destinationConfig.wrap(ctx, destination)
+	wrappedDestination, err := destinationConfig.wrap(ctx, destination, o.branchCacheMaxEntries)
 	if err != nil {
 		return fmt.Errorf("configure destination encryption: %w", err)
 	}

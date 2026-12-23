@@ -68,3 +68,9 @@ and the actual migration.
 When migrating from `cloud-kms-branch`, use that value for
 `--source-provider`, pass its active key ID and key map through the source
 flags, and keep valid Google application credentials available to the command.
+
+## KV migration cache
+
+`kv-store migrate`, `kv-store verify`, and `kv-store backfill-secret` default to
+4,096 entries per branch KMS cache on each store. Pass
+`--branch-cache-max-entries=8192` to raise the limit for both stores in that run.

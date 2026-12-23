@@ -82,8 +82,24 @@ func TestTeamCreatorAccess(t *testing.T) {
 		request(t, creator, http.MethodDelete, profilePath, nil, nil, http.StatusNoContent, http.StatusNotFound)
 	})
 	request(t, creator, http.MethodDelete, profilePath, nil, nil, http.StatusNoContent)
+
+	settingsPath := "/settings/" + url.PathEscape(team.ID)
+	credentialsPath := "/credentials/" + url.PathEscape(team.ID)
+	for _, path := range []string{settingsPath, credentialsPath} {
+		t.Run(path, func(t *testing.T) {
+			request(t, creator, http.MethodPut, path, map[string]any{}, nil, http.StatusOK)
+			t.Cleanup(func() {
+				request(t, creator, http.MethodDelete, path, nil, nil, http.StatusOK)
+			})
+			request(t, creator, http.MethodGet, path, nil, nil, http.StatusOK)
+		})
+	}
 	request(t, creator, http.MethodDelete, teamPath, nil, nil, http.StatusNoContent)
 	if slices.Contains(getTeams(), team.ID) {
 		t.Fatal("deleted team remains in the creator's team scopes")
+	}
+	for _, path := range []string{settingsPath, credentialsPath} {
+		request(t, creator, http.MethodGet, path, nil, nil, http.StatusForbidden)
+		request(t, creator, http.MethodPut, path, map[string]any{}, nil, http.StatusForbidden)
 	}
 }

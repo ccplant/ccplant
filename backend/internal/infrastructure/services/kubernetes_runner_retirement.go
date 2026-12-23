@@ -14,6 +14,8 @@ func (m *KubernetesSessionManager) retireStockRunner(ctx context.Context, id str
 	if parent == "" {
 		return true, nil
 	}
+	ctx, cancel := context.WithTimeout(ctx, runnerParentRequestTimeout)
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, parent+"/internal/session-managers/"+url.PathEscape(manager)+"/runners/"+url.PathEscape(id)+"/retire", nil)
 	if err != nil {
 		return false, err

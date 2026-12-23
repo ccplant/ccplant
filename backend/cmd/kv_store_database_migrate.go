@@ -115,7 +115,7 @@ func (o kvStoreMigrateOptions) migrateDatabase(cmd *cobra.Command, primary, seco
 	if o.dryRun {
 		return nil
 	}
-	source, err = encryptedMigrationDestination(ctx, source, backendRequiresEncryption(primary.backend), o.primaryEncryptionProvider, o.primaryEncryptionActiveKeyID, o.primaryEncryptionKMSRegion, o.primaryEncryptionKeysJSON)
+	source, err = encryptedMigrationDestination(ctx, source, backendRequiresEncryption(primary.backend), o.primaryEncryptionProvider, o.primaryEncryptionActiveKeyID, o.primaryEncryptionKMSRegion, o.primaryEncryptionKeysJSON, o.branchCacheMaxEntries)
 	if err != nil {
 		return fmt.Errorf("configure source encryption: %w", err)
 	}
@@ -136,7 +136,7 @@ func (o kvStoreMigrateOptions) migrateDatabase(cmd *cobra.Command, primary, seco
 		return err
 	}
 	defer func() { _ = destination.Close() }()
-	encrypted, err := encryptedMigrationDestination(ctx, destination, true, o.encryptionProvider, o.encryptionActiveKeyID, o.encryptionKMSRegion, o.encryptionKeysJSON)
+	encrypted, err := encryptedMigrationDestination(ctx, destination, true, o.encryptionProvider, o.encryptionActiveKeyID, o.encryptionKMSRegion, o.encryptionKeysJSON, o.branchCacheMaxEntries)
 	if err != nil {
 		return fmt.Errorf("configure destination encryption: %w", err)
 	}

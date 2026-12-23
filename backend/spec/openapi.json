@@ -809,6 +809,19 @@
         }
       }
     },
+    "/internal/worker/github-broker/cleanup": {
+      "post": {
+        "summary": "Delete expired GitHub broker leases",
+        "description": "Uses the dedicated worker control bearer token. Deletes expired leases whose resource version still matches the scan.",
+        "operationId": "cleanupGitHubBrokerLeases",
+        "tags": ["Worker Control"],
+        "responses": {
+          "204": { "description": "Cleanup completed" },
+          "401": { "description": "Invalid worker control token" },
+          "503": { "description": "Lease storage unavailable or one or more deletions failed" }
+        }
+      }
+    },
     "/internal/worker/schedules/claim-due": {
       "post": {
         "summary": "Claim due schedule jobs",
