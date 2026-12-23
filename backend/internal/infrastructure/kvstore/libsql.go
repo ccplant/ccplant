@@ -480,29 +480,16 @@ func (s *LibSQLStore) Get(ctx context.Context, kind Kind, namespace, key string)
 	record := Record{Kind: kind, Namespace: namespace, Key: key}
 	var metadata []byte
 	locationKey := libSQLLocationKey(kind, namespace, key)
-	if _, cached := s.tableLocations.Load(locationKey); !cached {
-		if dedicated, ok := libSQLSessionRunnerTableForKey(kind, key); ok {
-			statement := fmt.Sprintf(`SELECT table_name, version, metadata, owner_scope, value FROM (
-SELECT '%s' AS table_name, version, metadata, owner_scope, value FROM %s WHERE namespace = ? AND key = ?
-UNION ALL
-SELECT '%s' AS table_name, version, metadata, owner_scope, value FROM %s WHERE kind = ? AND namespace = ? AND key = ?
-) LIMIT 1`, dedicated, dedicated, libSQLFallbackTable, libSQLFallbackTable)
-			var table string
-			err := s.db.QueryRowContext(ctx, statement, namespace, key, kind, namespace, key).
-				Scan(&table, &record.Version, &metadata, &record.OwnerScope, &record.Value)
-			if errors.Is(err, sql.ErrNoRows) {
-				return Record{}, ErrNotFound
-			}
-			if err != nil {
-				return Record{}, fmt.Errorf("get libSQL session-runner record: %w", s.markTransientRead(err))
-			}
-			s.tableLocations.Store(locationKey, table)
-			return s.decodeLibSQLRecord(record, metadata)
-		}
+	table := resourceTableForKey(kind, key)
+	if cached, ok := s.tableLocations.Load(locationKey); ok {
+		table = cached.(string)
 	}
-	table, err := s.tableContaining(ctx, kind, namespace, key)
-	if err != nil {
-		return Record{}, s.markTransientRead(err)
+	if table == "" {
+		var err error
+		table, err = s.tableContaining(ctx, kind, namespace, key)
+		if err != nil {
+			return Record{}, s.markTransientRead(err)
+		}
 	}
 	where := "namespace = ? AND key = ?"
 	args := []any{namespace, key}
@@ -511,13 +498,14 @@ SELECT '%s' AS table_name, version, metadata, owner_scope, value FROM %s WHERE k
 		args = append([]any{kind}, args...)
 	}
 	statement := fmt.Sprintf(`SELECT version, metadata, owner_scope, value FROM %s WHERE %s`, table, where)
-	err = s.db.QueryRowContext(ctx, statement, args...).Scan(&record.Version, &metadata, &record.OwnerScope, &record.Value)
+	err := s.db.QueryRowContext(ctx, statement, args...).Scan(&record.Version, &metadata, &record.OwnerScope, &record.Value)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Record{}, ErrNotFound
 	}
 	if err != nil {
 		return Record{}, fmt.Errorf("get libSQL record: %w", s.markTransientRead(err))
 	}
+	s.tableLocations.Store(locationKey, table)
 	return s.decodeLibSQLRecord(record, metadata)
 }
 
@@ -589,13 +577,13 @@ func (s *LibSQLStore) List(ctx context.Context, query Query) ([]Record, error) {
 }
 
 func (s *LibSQLStore) Scan(ctx context.Context, query ScanQuery) ([]Record, error) {
-	return s.list(ctx, Query{Kind: query.Kind, Namespace: query.Namespace})
+	return s.listOnce(ctx, Query{Kind: query.Kind, Namespace: query.Namespace}, true)
 }
 
 func (s *LibSQLStore) list(ctx context.Context, query Query) ([]Record, error) {
 	key := string(query.Kind) + "\x00" + query.Namespace + "\x00" + query.KeyPrefix + "\x00" + query.LabelSelector
 	value, err, _ := s.listGroup.Do(key, func() (any, error) {
-		return s.listOnce(ctx, query)
+		return s.listOnce(ctx, query, false)
 	})
 	if err != nil {
 		return nil, err
@@ -603,7 +591,7 @@ func (s *LibSQLStore) list(ctx context.Context, query Query) ([]Record, error) {
 	return cloneRecords(value.([]Record)), nil
 }
 
-func (s *LibSQLStore) listOnce(ctx context.Context, query Query) ([]Record, error) {
+func (s *LibSQLStore) listOnce(ctx context.Context, query Query, scan bool) ([]Record, error) {
 	selector, err := labels.Parse(query.LabelSelector)
 	if err != nil {
 		return nil, fmt.Errorf("parse label selector: %w", err)
@@ -611,7 +599,14 @@ func (s *LibSQLStore) listOnce(ctx context.Context, query Query) ([]Record, erro
 	var records []Record
 	statements := make([]string, 0, len(libSQLResourceTables)+1)
 	var args []any
-	tables := libSQLTablesForSelector(selector)
+	table := resourceTableForList(query, selector)
+	if table == "" {
+		table = libSQLFallbackTable
+	}
+	tables := []string{table}
+	if scan {
+		tables = allLibSQLDataTables()
+	}
 	for _, table := range tables {
 		if resource, dedicated := libSQLResourceTableNamed(table); dedicated && resource.kind != query.Kind {
 			continue
@@ -623,11 +618,7 @@ func (s *LibSQLStore) listOnce(ctx context.Context, query Query) ([]Record, erro
 	if len(statements) == 0 {
 		return records, nil
 	}
-	// A selector that cannot identify a dedicated resource may span every
-	// physical table. UNION ALL keeps that operation to one remote round trip.
-	// The compatibility contract is enforced by the Go sort below. Avoid a
-	// second remote sort, especially the temporary merge sort required for a
-	// UNION spanning several physical tables.
+	// Administrative scans combine tables. Application lists execute one SELECT.
 	rows, err := s.db.QueryContext(ctx, strings.Join(statements, " UNION ALL "), args...)
 	if err != nil {
 		return nil, fmt.Errorf("list libSQL records: %w", err)
