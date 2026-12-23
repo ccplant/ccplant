@@ -50,6 +50,34 @@ func TestClaimAndRetirementAreMutuallyExclusive(t *testing.T) {
 	}
 }
 
+func TestConcurrentRunnerTouchesPersistOncePerInterval(t *testing.T) {
+	s := newVersionedTestStore(t)
+	ctx := context.Background()
+	require.NoError(t, s.CreateRunner(ctx, &core.Runner{ID: "runner", ManagerID: "manager", Pool: "pool"}))
+	var runner core.Runner
+	initial, err := s.get(ctx, runnerName("runner"), &runner)
+	require.NoError(t, err)
+	next := runner.LastSeen.Add(core.RunnerLivenessWriteInterval)
+
+	require.NoError(t, s.TouchRunner(ctx, runner.ID, next.Add(-time.Nanosecond)))
+	unchanged, err := s.get(ctx, runnerName("runner"), &runner)
+	require.NoError(t, err)
+	require.Equal(t, initial.Version, unchanged.Version)
+
+	results := make(chan error, 2)
+	runnerID := runner.ID
+	for range cap(results) {
+		go func() { results <- s.TouchRunner(ctx, runnerID, next) }()
+	}
+	for range cap(results) {
+		require.NoError(t, <-results)
+	}
+	refreshed, err := s.get(ctx, runnerName("runner"), &runner)
+	require.NoError(t, err)
+	require.Equal(t, initial.Version+1, refreshed.Version)
+	require.True(t, next.Equal(runner.LastSeen))
+}
+
 func TestRetirementFencesDelayedRegistration(t *testing.T) {
 	s := newVersionedTestStore(t)
 	ctx := context.Background()

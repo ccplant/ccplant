@@ -529,12 +529,20 @@ func (s *Store) GetRunner(ctx context.Context, id string) (*core.Runner, error) 
 
 // TouchRunner updates liveness without overwriting a concurrent claim or retirement.
 func (s *Store) TouchRunner(ctx context.Context, id string, seen time.Time) error {
+	unchanged := errors.New("runner liveness was refreshed recently")
 	var current core.Runner
-	return s.mutate(ctx, runnerName(id), &current, func() error {
+	err := s.mutate(ctx, runnerName(id), &current, func() error {
+		if seen.Sub(current.LastSeen) < core.RunnerLivenessWriteInterval {
+			return unchanged
+		}
 		current.LastSeen = seen
 		current.UpdatedAt = s.now()
 		return nil
 	})
+	if errors.Is(err, unchanged) {
+		return nil
+	}
+	return err
 }
 
 func (s *Store) ListRunners(ctx context.Context, pool string) ([]*core.Runner, error) {
