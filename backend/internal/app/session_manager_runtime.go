@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -88,9 +89,7 @@ func NewSessionManagerRuntime(parent context.Context, cfg *config.Config, verbos
 		manager.ConfigureSessionRunnerPool(cfg.SessionManager.UpstreamURL, cfg.SessionManager.ID, cfg.SessionManager.ConnectionToken, cfg.SessionManager.RunnerPool)
 	}
 	if remoteMode {
-		profileCtx, profileCancel := context.WithTimeout(parent, 15*time.Second)
-		profile, profileErr := fetchParentRuntimeProfile(profileCtx, cfg.SessionManager.UpstreamURL, cfg.SessionManager.ID, cfg.SessionManager.ConnectionToken)
-		profileCancel()
+		profile, profileErr := fetchParentRuntimeProfile(parent, cfg.SessionManager.UpstreamURL, cfg.SessionManager.ID, cfg.SessionManager.ConnectionToken)
 		if profileErr != nil {
 			_ = manager.Shutdown(5 * time.Second)
 			return nil, fmt.Errorf("load parent runtime profile: %w", profileErr)
@@ -136,7 +135,9 @@ func NewSessionManagerRuntime(parent context.Context, cfg *config.Config, verbos
 	} else if runtimeProvider.Version() > 0 {
 		cfg = runtimeProvider.Current()
 	}
-	manager.SetConfigProvider(runtimeProvider)
+	if !remoteMode {
+		manager.SetConfigProvider(runtimeProvider)
+	}
 	runtimeCtx, runtimeCancel := context.WithCancel(parent)
 	runtimeProvider.Start(runtimeCtx, 30*time.Second, func(err error) {
 		log.Printf("[SESSION_MANAGER] Runtime settings reload failed: %v", err)
@@ -384,11 +385,25 @@ func registerSessionStateRoutes(e *echo.Echo, provisioner *controllers.Provision
 	}
 }
 
+const parentSnapshotTransferTimeout = 30 * time.Minute
+
+type snapshotResponseBody struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (b snapshotResponseBody) Close() error {
+	defer b.cancel()
+	return b.ReadCloser.Close()
+}
+
 type upstreamTemplateSnapshotSaver struct {
 	baseURL, managerID, token string
 }
 
 func (s *upstreamTemplateSnapshotSaver) SaveTemplateSnapshot(ctx context.Context, runtimeID, snapshotID string, headers http.Header, body io.Reader) error {
+	ctx, cancel := context.WithTimeout(ctx, parentSnapshotTransferTimeout)
+	defer cancel()
 	endpoint := strings.TrimRight(s.baseURL, "/") + "/internal/session-managers/" + url.PathEscape(s.managerID) + "/sessions/" + url.PathEscape(runtimeID) + "/template-snapshots/" + url.PathEscape(snapshotID)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut, endpoint, body)
 	if err != nil {
@@ -409,25 +424,31 @@ func (s *upstreamTemplateSnapshotSaver) SaveTemplateSnapshot(ctx context.Context
 }
 
 func (s *upstreamTemplateSnapshotSaver) LoadTemplateSnapshot(ctx context.Context, runtimeID, snapshotID string) (io.ReadCloser, error) {
+	ctx, cancel := context.WithTimeout(ctx, parentSnapshotTransferTimeout)
 	endpoint := strings.TrimRight(s.baseURL, "/") + "/internal/session-managers/" + url.PathEscape(s.managerID) + "/sessions/" + url.PathEscape(runtimeID) + "/template-snapshots/" + url.PathEscape(snapshotID)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
+		cancel()
 		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+s.token)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
+		cancel()
 		return nil, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		detail, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		_ = resp.Body.Close()
+		cancel()
 		return nil, fmt.Errorf("parent template snapshot download returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(detail)))
 	}
-	return resp.Body, nil
+	return snapshotResponseBody{ReadCloser: resp.Body, cancel: cancel}, nil
 }
 
 func fetchParentRuntimeProfile(ctx context.Context, upstream, managerID, token string) (*sessionsettings.RuntimeProfile, error) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
 	endpoint := strings.TrimRight(upstream, "/") + "/internal/session-managers/" + url.PathEscape(managerID) + "/runtime-profile"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
@@ -490,7 +511,20 @@ type sessionManagerStockPurger interface {
 }
 
 func purgeSessionManagerStock(ctx context.Context, purger sessionManagerStockPurger) error {
-	return purger.PurgeStockSessions(ctx)
+	for {
+		err := purger.PurgeStockSessions(ctx)
+		if !errors.Is(err, services.ErrParentHeartbeatUnavailable) && !errors.Is(err, context.DeadlineExceeded) {
+			return err
+		}
+		log.Print("[SESSION_MANAGER] Parent allocation snapshot unavailable during startup purge; retrying")
+		timer := time.NewTimer(time.Second)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return fmt.Errorf("startup stock purge retries exhausted: %w", ctx.Err())
+		case <-timer.C:
+		}
+	}
 }
 
 func buildSessionManagerStatusEventRepository(cfg *config.Config, remoteMode bool) portrepos.StatusEventRepository {
@@ -555,12 +589,19 @@ func fetchSessionManagerDesiredVersion(ctx context.Context, client *http.Client,
 	return result.Version, nil
 }
 
+const (
+	managerHeartbeatInterval = 30 * time.Second
+	managerHeartbeatTimeout  = 25 * time.Second
+)
+
 func runSessionRunnerManagerHeartbeat(ctx context.Context, upstream, managerID, token string, cfg *config.Config, manager *services.KubernetesSessionManager) {
+	runManagerHeartbeatLoop(ctx, managerHeartbeatInterval, managerHeartbeatTimeout, managerHeartbeatAttempt(upstream, managerID, token, cfg, manager))
+}
+
+func managerHeartbeatAttempt(upstream, managerID, token string, cfg *config.Config, manager *services.KubernetesSessionManager) func(context.Context) {
 	client := utils.NewHTTPClient(utils.HTTPClientConfig{Timeout: 10 * time.Second})
-	ticker := time.NewTicker(30 * time.Second)
-	defer ticker.Stop()
 	var observer heartbeat.Observer
-	for {
+	return func(ctx context.Context) {
 		started := time.Now()
 		localRunnerIDs, inventoryErr := telemetry.LoggedOperation(ctx, "heartbeat.manager_inventory", manager.ListRunnerSessionIDs, telemetry.String("session_manager.id", managerID))
 		if inventoryErr != nil {
@@ -570,10 +611,13 @@ func runSessionRunnerManagerHeartbeat(ctx context.Context, upstream, managerID, 
 		if inventoryErr == nil {
 			sessionStatuses := make(map[string]string)
 			for _, runnerID := range localRunnerIDs {
+				if ctx.Err() != nil {
+					return
+				}
 				if err := manager.RefreshRunnerSessionStatus(ctx, runnerID); err != nil {
 					log.Printf("[SESSION_MANAGER] Refresh runner %s status: %v", runnerID, err)
 				}
-				if session := manager.GetSession(runnerID); session != nil {
+				if session := manager.GetSessionWithContext(ctx, runnerID); session != nil {
 					sessionStatuses[session.ID()] = session.Status()
 				}
 			}
@@ -597,6 +641,7 @@ func runSessionRunnerManagerHeartbeat(ctx context.Context, upstream, managerID, 
 		var result struct {
 			ManagerID               string                                 `json:"manager_id"`
 			Pools                   []*sessionrunnercore.PoolSupplier      `json:"pools"`
+			AllocatedRunnerIDs      []string                               `json:"allocated_runner_ids"`
 			RegisteredRunnerIDs     *[]string                              `json:"registered_runner_ids"`
 			UpstreamVersion         string                                 `json:"upstream_version"`
 			AllocatedRunnerPolicies map[string]sessionsettings.SessionMeta `json:"allocated_runner_policies"`
@@ -607,8 +652,22 @@ func runSessionRunnerManagerHeartbeat(ctx context.Context, upstream, managerID, 
 				managerID = result.ManagerID
 				manager.ConfigureSessionRunnerPool(upstream, managerID, token, cfg.SessionManager.RunnerPool)
 			}
-			reconcileSessionRunnerHeartbeat(ctx, manager, result.Pools, result.RegisteredRunnerIDs)
+			if result.AllocatedRunnerIDs == nil {
+				log.Printf("[SESSION_MANAGER] Heartbeat omitted allocated runner IDs; skipping stock reconciliation")
+			} else {
+				// Use the same snapshot for every pool, including draining and
+				// workload identity pools. Retirement still checks current state.
+				reconcileCtx := services.WithAllocatedRunnerIDs(ctx, result.AllocatedRunnerIDs)
+				if result.RegisteredRunnerIDs != nil {
+					ids := slices.Concat(result.AllocatedRunnerIDs, *result.RegisteredRunnerIDs)
+					result.RegisteredRunnerIDs = &ids
+				}
+				reconcileSessionRunnerHeartbeat(reconcileCtx, manager, result.Pools, result.RegisteredRunnerIDs)
+			}
 			for runnerID, metadata := range result.AllocatedRunnerPolicies {
+				if ctx.Err() != nil {
+					return
+				}
 				if err := manager.ApplyRunnerAllocationMetadata(ctx, runnerID, metadata); err != nil {
 					log.Printf("[SESSION_MANAGER] Apply runner %s allocation metadata: %v", runnerID, err)
 				}
@@ -617,6 +676,19 @@ func runSessionRunnerManagerHeartbeat(ctx context.Context, upstream, managerID, 
 				log.Printf("[SESSION_MANAGER] Auto-upgrade reconcile failed: %v", err)
 			}
 		}
+	}
+}
+
+func runManagerHeartbeatLoop(ctx context.Context, interval, timeout time.Duration, attempt func(context.Context)) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for ctx.Err() == nil {
+		attemptCtx, cancel := context.WithTimeout(ctx, timeout)
+		attempt(attemptCtx)
+		if errors.Is(attemptCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
+			log.Printf("[SESSION_MANAGER] Heartbeat iteration exceeded its deadline of %s", timeout)
+		}
+		cancel()
 		select {
 		case <-ctx.Done():
 			return
@@ -753,7 +825,7 @@ func reconcileSessionRunnerPools(ctx context.Context, manager sessionRunnerInfra
 		group, groupCtx := errgroup.WithContext(ctx)
 		group.SetLimit(4)
 		for _, pool := range pools {
-			if pool == nil {
+			if pool == nil || groupCtx.Err() != nil {
 				continue
 			}
 			pool := pool
@@ -767,6 +839,9 @@ func reconcileSessionRunnerPools(ctx context.Context, manager sessionRunnerInfra
 }
 
 func reconcileSessionRunnerPool(ctx context.Context, manager sessionRunnerInfrastructure, pool *sessionrunnercore.PoolSupplier) {
+	if ctx.Err() != nil {
+		return
+	}
 	if !pool.Enabled || pool.Draining {
 		if err := manager.PurgeStockSessionsForPool(ctx, pool.Pool); err != nil {
 			log.Printf("[SESSION_MANAGER] Purge disabled or draining pool %s stock: %v", pool.Pool, err)
@@ -797,6 +872,9 @@ func reconcileSessionRunnerPool(ctx context.Context, manager sessionRunnerInfras
 		}()
 	}
 	counts.Wait()
+	if ctx.Err() != nil {
+		return
+	}
 	if totalErr != nil {
 		log.Printf("[SESSION_MANAGER] Count pool %s runners: %v", pool.Pool, totalErr)
 		return
@@ -822,7 +900,7 @@ func reconcileSessionRunnerPool(ctx context.Context, manager sessionRunnerInfras
 		}
 		idle := localIdle[boolIndex(dind)]
 		desired := max(pool.MinIdle, pool.PendingRunners[strconv.FormatBool(dind)])
-		for idle < desired && (pool.MaxRunners <= 0 || total < pool.MaxRunners) {
+		for ctx.Err() == nil && idle < desired && (pool.MaxRunners <= 0 || total < pool.MaxRunners) {
 			if err := manager.CreateStockSessionForPool(ctx, pool.Pool, dind); err != nil {
 				log.Printf("[SESSION_MANAGER] Create pool %s runner (dind=%t): %v", pool.Pool, dind, err)
 				break
