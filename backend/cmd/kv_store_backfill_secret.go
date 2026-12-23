@@ -25,7 +25,7 @@ type kvStoreBackfillSecretOptions struct {
 }
 
 func newKVStoreBackfillSecretCommand() *cobra.Command {
-	o := &kvStoreBackfillSecretOptions{destination: defaultBackfillSecretDestination()}
+	o := &kvStoreBackfillSecretOptions{}
 	command := &cobra.Command{
 		Use:   "backfill-secret SECRET_NAME [SECRET_NAME...]",
 		Short: "Copy named Secrets between application KV stores",
@@ -52,7 +52,9 @@ Existing identical records are skipped. Different records are conflicts unless
 			if o.output != "text" && o.output != "json" {
 				return fmt.Errorf("unsupported output %q (must be text or json)", o.output)
 			}
-			return runKVStoreBackfillSecret(cmd.Context(), cmd, names, *o)
+			options := *o
+			options.destination = resolveBackfillSecretDestination(cmd, options.destination)
+			return runKVStoreBackfillSecret(cmd.Context(), cmd, names, options)
 		},
 	}
 	flags := command.Flags()
@@ -62,19 +64,19 @@ Existing identical records are skipped. Different records are conflicts unless
 	command.MarkFlagsRequiredTogether("from", "to")
 	flags.StringVarP(&o.namespace, "namespace", "n", resolveKubernetesNamespace(), "namespace containing the source Secrets")
 	flags.StringVar(&o.destinationNamespace, "destination-namespace", "", "rewrite copied Secrets into this destination namespace")
-	flags.StringVar(&o.destination.databaseURL, "database-url", o.destination.databaseURL, "destination database URL")
-	flags.StringVar(&o.destination.authToken, "auth-token", o.destination.authToken, "destination libSQL authentication token")
-	flags.StringVar(&o.destination.activeKeyID, "encryption-active-key-id", o.destination.activeKeyID, "active encryption key ID")
-	flags.StringVar(&o.destination.keysJSON, "encryption-keys-json", o.destination.keysJSON, "JSON object mapping key IDs to local keys or KMS key references")
-	flags.StringVar(&o.destination.provider, "encryption-provider", o.destination.provider, "encryption provider")
-	flags.StringVar(&o.destination.kmsRegion, "encryption-kms-region", o.destination.kmsRegion, "AWS KMS region")
+	flags.StringVar(&o.destination.databaseURL, "database-url", "", "destination database URL")
+	flags.StringVar(&o.destination.authToken, "auth-token", "", "destination libSQL authentication token")
+	flags.StringVar(&o.destination.activeKeyID, "encryption-active-key-id", "", "active encryption key ID")
+	flags.StringVar(&o.destination.keysJSON, "encryption-keys-json", "", "JSON object mapping key IDs to local keys or KMS key references")
+	flags.StringVar(&o.destination.provider, "encryption-provider", "", "encryption provider")
+	flags.StringVar(&o.destination.kmsRegion, "encryption-kms-region", "", "AWS KMS region")
 	flags.BoolVar(&o.dryRun, "dry-run", false, "inspect Secrets and conflicts without copying")
 	flags.BoolVar(&o.overwrite, "overwrite", false, "replace different Secrets that already exist in the destination")
 	flags.StringVarP(&o.output, "output", "o", "text", "output format: text or json")
 	for _, flag := range []string{"database-url", "auth-token", "encryption-active-key-id", "encryption-keys-json", "encryption-provider", "encryption-kms-region"} {
 		command.MarkFlagsMutuallyExclusive("from", flag)
 	}
-	return command
+	return protectKVStoreCommand(command)
 }
 
 func firstConfiguredValue(values ...string) string {
@@ -140,6 +142,27 @@ func defaultBackfillSecretDestination() backfillSecretStoreConfig {
 		provider:    firstConfiguredValue(os.Getenv("AGENTAPI_KV_STORE_SECONDARY_ENCRYPTION_PROVIDER"), os.Getenv("AGENTAPI_KV_STORE_PRIMARY_ENCRYPTION_PROVIDER"), os.Getenv("AGENTAPI_KV_ENCRYPTION_PROVIDER")),
 		kmsRegion:   firstConfiguredValue(os.Getenv("AGENTAPI_KV_STORE_SECONDARY_ENCRYPTION_KMS_REGION"), os.Getenv("AGENTAPI_KV_STORE_PRIMARY_ENCRYPTION_KMS_REGION"), os.Getenv("AGENTAPI_KV_ENCRYPTION_KMS_REGION")),
 	}
+}
+
+func resolveBackfillSecretDestination(cmd *cobra.Command, options backfillSecretStoreConfig) backfillSecretStoreConfig {
+	config := defaultBackfillSecretDestination()
+	for _, flag := range []struct {
+		name   string
+		target *string
+		value  string
+	}{
+		{"database-url", &config.databaseURL, options.databaseURL},
+		{"auth-token", &config.authToken, options.authToken},
+		{"encryption-active-key-id", &config.activeKeyID, options.activeKeyID},
+		{"encryption-keys-json", &config.keysJSON, options.keysJSON},
+		{"encryption-provider", &config.provider, options.provider},
+		{"encryption-kms-region", &config.kmsRegion, options.kmsRegion},
+	} {
+		if cmd.Flags().Changed(flag.name) {
+			*flag.target = flag.value
+		}
+	}
+	return config
 }
 
 func runKVStoreBackfillSecret(ctx context.Context, command *cobra.Command, names []string, o kvStoreBackfillSecretOptions) error {

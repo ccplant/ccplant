@@ -11,7 +11,14 @@ import (
 // Remote migration callers issue read statements using their supplied token.
 func OpenReadOnly(databaseURL, authToken string) (*sql.DB, error) {
 	if IsRemote(databaseURL) {
-		return Open(databaseURL, authToken)
+		db, err := Open(databaseURL, authToken)
+		if err != nil {
+			return nil, err
+		}
+		// A checked-out Hrana stream can expire while its consumer is busy.
+		// Close it when the read ends instead of returning it to the pool.
+		db.SetMaxIdleConns(0)
+		return db, nil
 	}
 	filename := databaseURL
 	if !strings.HasPrefix(filename, "file:") {

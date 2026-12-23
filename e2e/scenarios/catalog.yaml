@@ -697,6 +697,22 @@ scenarios:
     test: TestPostgreSQLDatabaseMigration
     timeout: 6m
     capabilities: [kubernetes-provisioner-server-fixture]
+  - id: api.integration.postgres-encrypted-primary-chart
+    category: integration
+    description: PostgreSQL primary の Helm 設定と、PostgreSQL セッション集計の環境変数を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestPostgresEncryptedPrimaryChart
+    timeout: 2m
+    capabilities: [helm]
+  - id: api.integration.postgres-remote-cutover
+    category: integration
+    description: HTTP libSQL からの一括移行、COPY 失敗時のロールバックと秘密の非表示、PostgreSQL primary での API 読み書きを検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestPostgresRemoteCutover
+    timeout: 3m
+    capabilities: [local-postgres, local-libsql, local-redis]
   - id: api.integration.postgres-encrypted-session
     category: integration
     description: Fly Managed Postgresをprimaryにしたpreview APIで暗号化Secretを保存し、実Sessionへenv/file/API経由で投影する

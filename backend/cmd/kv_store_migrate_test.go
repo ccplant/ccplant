@@ -18,13 +18,14 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 )
 
-func TestKVStoreMigrateEncryptionFlagDefaultsFromSecondaryEnvironment(t *testing.T) {
+func TestKVStoreMigrateResolvesSecondaryEnvironmentAtRuntime(t *testing.T) {
 	t.Setenv("AGENTAPI_KV_STORE_SECONDARY_ENCRYPTION_ACTIVE_KEY_ID", "primary")
 	t.Setenv("AGENTAPI_KV_STORE_SECONDARY_ENCRYPTION_KEYS", `{"primary":"alias/ccplant-encryption-dev"}`)
 	t.Setenv("AGENTAPI_KV_STORE_SECONDARY_ENCRYPTION_PROVIDER", "aws-kms-branch-scoped")
 	t.Setenv("AGENTAPI_KV_STORE_SECONDARY_ENCRYPTION_KMS_REGION", "ap-northeast-1")
 
 	command := newKVStoreMigrateCommand()
+	resolveKVStoreEnvironment(command)
 	tests := map[string]string{
 		"encryption-active-key-id": "primary",
 		"encryption-keys-json":     `{"primary":"alias/ccplant-encryption-dev"}`,

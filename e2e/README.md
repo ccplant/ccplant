@@ -388,3 +388,7 @@ go test -tags=e2e -v ./scenarios/api -run '^TestSessionPersistenceSuspendResume$
 同じ ID の削除を試みます。
 
 `api.settings.pi-profile-output-limit` は個人用の一時 Session Profile に Pi のコンテキスト長と出力上限を保存し、コンテキスト長を超える値の拒否と、null による上限の解除を確認します。外部モデルには接続せず、作成した Profile は終了時に削除します。
+
+`api.integration.postgres-encrypted-primary-chart` は PostgreSQL primary の単独構成、libSQL secondary を使う切り戻し構成、旧形式をレンダリングします。PostgreSQL セッション集計では認証トークンを省略し、接続先のない KV 構成ではスキーマ検証が失敗することを確認します。PATH 上の Helm または `E2E_HELM` を使います。
+
+`api.integration.postgres-remote-cutover` は `E2E_KV_SERVER_BINARY` の `ccplant-server` と `E2E_BROKER_LIBSQL_BINARY` の `sqld` を使います。preview では対象 API image からバイナリを取り出して指定します。KV と統計を別々の HTTP libSQL から PostgreSQL へコピーし、11 秒待つ統計 COPY、ロールバック、CLI 出力の秘密情報の非表示を検証します。同じ PostgreSQL を primary とした API を起動し、Session Manager の作成と取得を確認します。PATH に `initdb`、`postgres`、`pg_ctl`、`redis-server` が必要です。テスト専用プロセスと一時データを使います。
