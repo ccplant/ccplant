@@ -19,6 +19,11 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 )
 
+const (
+	defaultMigrationReadTimeout = 30 * time.Second
+	migrationProgressInterval   = 5 * time.Second
+)
+
 type kvStoreMigrateOptions struct {
 	namespace                    string
 	destinationNamespace         string
@@ -41,6 +46,8 @@ type kvStoreMigrateOptions struct {
 	dryRun                       bool
 	overwrite                    bool
 	output                       string
+	readTimeout                  time.Duration
+	progress                     io.Writer
 }
 
 type kvStoreMigrationEntry struct {
@@ -77,35 +84,40 @@ per-record destination locks, and the source is re-read while each lock is held.
 Re-running is safe: identical destination records are skipped. A different
 existing destination record is reported as a conflict unless --overwrite is
 specified. Use --dry-run to inspect destination conflicts without writing
-anything.`,
+anything.
+
+Progress goes to stderr. Use --read-timeout to adjust the deadline for
+store initialization and individual reads.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if o.output != "text" && o.output != "json" {
 				return fmt.Errorf("unsupported output %q (must be text or json)", o.output)
 			}
-			primaryConfig, secondaryConfig, err := o.storeConfigs()
+			if o.readTimeout <= 0 {
+				return errors.New("--read-timeout must be positive")
+			}
+			options := *o
+			options.progress = cmd.ErrOrStderr()
+			primaryConfig, secondaryConfig, err := options.storeConfigs()
 			if err != nil {
 				return err
 			}
-			primary, secondary, err := buildMigrationStores(cmd.Context(), primaryConfig, secondaryConfig)
+			stop := options.reportWait("Initializing migration stores", true)
+			stores, err := migrationRead(cmd.Context(), options.readTimeout, func(ctx context.Context) (migrationStores, error) {
+				return options.openStores(ctx, primaryConfig, secondaryConfig)
+			}, migrationStores.close)
+			stop()
 			if err != nil {
-				return err
+				return fmt.Errorf("initialize migration stores: %w", err)
 			}
-			wrappedPrimary, err := encryptedMigrationDestination(cmd.Context(), primary, backendRequiresEncryption(primaryConfig.backend), o.primaryEncryptionProvider, o.primaryEncryptionActiveKeyID, o.primaryEncryptionKMSRegion, o.primaryEncryptionKeysJSON)
-			if err != nil {
-				_ = errors.Join(primary.Close(), secondary.Close())
-				return fmt.Errorf("configure primary encryption: %w", err)
-			}
-			primary = wrappedPrimary
-			wrappedSecondary, err := encryptedMigrationDestination(cmd.Context(), secondary, backendRequiresEncryption(secondaryConfig.backend), o.encryptionProvider, o.encryptionActiveKeyID, o.encryptionKMSRegion, o.encryptionKeysJSON)
-			if err != nil {
-				_ = errors.Join(primary.Close(), secondary.Close())
-				return fmt.Errorf("configure secondary encryption: %w", err)
-			}
-			secondary = wrappedSecondary
-			defer func() { _ = errors.Join(primary.Close(), secondary.Close()) }()
 
-			result, migrateErr := migrateKVStores(cmd.Context(), primary, secondary, *o)
+			result, migrateErr := migrateKVStores(cmd.Context(), stores.primary, stores.secondary, options)
+			if errors.Is(migrateErr, context.DeadlineExceeded) || errors.Is(migrateErr, context.Canceled) {
+				// Do not wait for a stalled native query when closing the stores.
+				go stores.close()
+			} else {
+				defer stores.close()
+			}
 			if err := writeKVStoreMigrationResult(cmd.OutOrStdout(), result, o.output); err != nil {
 				return err
 			}
@@ -133,6 +145,7 @@ anything.`,
 	flags.StringVar(&o.encryptionKMSRegion, "encryption-kms-region", os.Getenv("AGENTAPI_KV_STORE_SECONDARY_ENCRYPTION_KMS_REGION"), "AWS region for a destination AWS KMS provider")
 	flags.BoolVar(&o.dryRun, "dry-run", false, "inspect records and conflicts without writing to the secondary store")
 	flags.BoolVar(&o.overwrite, "overwrite", false, "replace different records that already exist in the secondary store")
+	flags.DurationVar(&o.readTimeout, "read-timeout", defaultMigrationReadTimeout, "maximum time for store initialization and each source or destination read")
 	flags.StringVarP(&o.output, "output", "o", "text", "output format: text or json")
 	return command
 }
@@ -190,6 +203,39 @@ type migrationStoreConfig struct {
 	backend, databaseURL, authToken string
 }
 
+type migrationStores struct {
+	primary, secondary kvstore.Store
+}
+
+func (s migrationStores) close() {
+	// An initialization failure returns an empty pair.
+	if s.primary != nil {
+		_ = s.primary.Close()
+		_ = s.secondary.Close()
+	}
+}
+
+func (o kvStoreMigrateOptions) openStores(ctx context.Context, primaryConfig, secondaryConfig migrationStoreConfig) (migrationStores, error) {
+	primary, secondary, err := buildMigrationStores(ctx, primaryConfig, secondaryConfig)
+	if err != nil {
+		return migrationStores{}, err
+	}
+	stores := migrationStores{primary, secondary}
+	wrappedPrimary, err := encryptedMigrationDestination(ctx, primary, backendRequiresEncryption(primaryConfig.backend), o.primaryEncryptionProvider, o.primaryEncryptionActiveKeyID, o.primaryEncryptionKMSRegion, o.primaryEncryptionKeysJSON)
+	if err != nil {
+		stores.close()
+		return migrationStores{}, fmt.Errorf("configure primary encryption: %w", err)
+	}
+	stores.primary = wrappedPrimary
+	wrappedSecondary, err := encryptedMigrationDestination(ctx, secondary, backendRequiresEncryption(secondaryConfig.backend), o.encryptionProvider, o.encryptionActiveKeyID, o.encryptionKMSRegion, o.encryptionKeysJSON)
+	if err != nil {
+		stores.close()
+		return migrationStores{}, fmt.Errorf("configure secondary encryption: %w", err)
+	}
+	stores.secondary = wrappedSecondary
+	return stores, nil
+}
+
 func (o kvStoreMigrateOptions) storeConfigs() (migrationStoreConfig, migrationStoreConfig, error) {
 	if o.primaryBackend == "" && o.secondaryBackend == "" && o.legacyDatabaseURL != "" {
 		return migrationStoreConfig{backend: "kubernetes"}, migrationStoreConfig{backend: "libsql", databaseURL: o.legacyDatabaseURL, authToken: o.legacyAuthToken}, nil
@@ -216,6 +262,10 @@ func buildMigrationStores(ctx context.Context, primaryConfig, secondaryConfig mi
 	if err != nil {
 		return nil, nil, fmt.Errorf("initialize primary store: %w", err)
 	}
+	if err := ctx.Err(); err != nil {
+		_ = primary.Close()
+		return nil, nil, err
+	}
 	secondary, err := buildMigrationStore(ctx, secondaryConfig, client)
 	if err != nil {
 		_ = primary.Close()
@@ -240,8 +290,87 @@ func buildMigrationStore(ctx context.Context, config migrationStoreConfig, clien
 	}
 }
 
+func (o kvStoreMigrateOptions) reportWait(stage string, announce bool) func() {
+	if o.progress == nil {
+		return func() {}
+	}
+	if announce {
+		_, _ = fmt.Fprintln(o.progress, stage)
+	}
+	start := time.Now()
+	done := make(chan struct{})
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		ticker := time.NewTicker(migrationProgressInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ticker.C:
+				_, _ = fmt.Fprintf(o.progress, "%s (elapsed %s)\n", stage, time.Since(start).Round(time.Second))
+			}
+		}
+	}()
+	return func() {
+		close(done)
+		<-stopped
+	}
+}
+
+func migrationRead[T any](ctx context.Context, timeout time.Duration, read func(context.Context) (T, error), discard func(T)) (T, error) {
+	if timeout == 0 {
+		return read(ctx)
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	var zero T
+	if ctx.Err() != nil {
+		return zero, ctx.Err()
+	}
+	type response struct {
+		value T
+		err   error
+	}
+	responses := make(chan response)
+	// Native libSQL queries do not observe the Go context during execution.
+	go func() {
+		value, err := read(ctx)
+		select {
+		case responses <- response{value, err}:
+		case <-ctx.Done():
+			if discard != nil {
+				discard(value)
+			}
+		}
+	}()
+	select {
+	case result := <-responses:
+		if ctx.Err() == nil {
+			return result.value, result.err
+		}
+		if discard != nil {
+			go discard(result.value)
+		}
+	case <-ctx.Done():
+	}
+	return zero, ctx.Err()
+}
+
+type migrationLockStore struct {
+	kvstore.Store
+	readTimeout time.Duration
+}
+
+func (s migrationLockStore) Get(ctx context.Context, kind kvstore.Kind, namespace, key string) (kvstore.Record, error) {
+	return migrationRead(ctx, s.readTimeout, func(ctx context.Context) (kvstore.Record, error) {
+		return s.Store.Get(ctx, kind, namespace, key)
+	}, nil)
+}
+
 func migrateKVStores(ctx context.Context, source, destination kvstore.Store, options kvStoreMigrateOptions) (kvStoreMigrationResult, error) {
-	records, err := collectApplicationKVStoreRecords(ctx, source, options.namespace)
+	records, err := options.collectRecords(ctx, source)
 	if err != nil {
 		return kvStoreMigrationResult{DryRun: options.dryRun, Entries: []kvStoreMigrationEntry{}}, err
 	}
@@ -252,7 +381,12 @@ func migrateSelectedKVStoreRecords(ctx context.Context, source, destination kvst
 	result := kvStoreMigrationResult{DryRun: options.dryRun, Entries: []kvStoreMigrationEntry{}}
 	result.Selected = len(records)
 
-	for _, selected := range records {
+	if options.progress != nil {
+		_, _ = fmt.Fprintf(options.progress, "Selected %d record(s) for migration\n", result.Selected)
+	}
+	lastProgress := time.Now()
+	lockStore := migrationLockStore{Store: destination, readTimeout: options.readTimeout}
+	for i, selected := range records {
 		destinationNamespace := selected.Namespace
 		if options.destinationNamespace != "" {
 			destinationNamespace = options.destinationNamespace
@@ -262,7 +396,9 @@ func migrateSelectedKVStoreRecords(ctx context.Context, source, destination kvst
 			// The initial scan only selects work. Re-read the source while holding
 			// the same destination lock used by replicated request writes so a
 			// concurrent delete cannot be undone by a stale backfill.
-			source, sourceErr := source.Get(lockCtx, selected.Kind, selected.Namespace, selected.Key)
+			source, sourceErr := migrationRead(lockCtx, options.readTimeout, func(readCtx context.Context) (kvstore.Record, error) {
+				return source.Get(readCtx, selected.Kind, selected.Namespace, selected.Key)
+			}, nil)
 			if errors.Is(sourceErr, kvstore.ErrNotFound) {
 				entry.Status = "source-deleted"
 				result.Skipped++
@@ -275,7 +411,9 @@ func migrateSelectedKVStoreRecords(ctx context.Context, source, destination kvst
 			// Labels are denormalized metadata and older stores can contain stale
 			// values. Destinations derive the canonical labels from the document.
 			source.Labels = nil
-			existing, getErr := destination.Get(lockCtx, source.Kind, source.Namespace, source.Key)
+			existing, getErr := migrationRead(lockCtx, options.readTimeout, func(readCtx context.Context) (kvstore.Record, error) {
+				return destination.Get(readCtx, source.Kind, source.Namespace, source.Key)
+			}, nil)
 			switch {
 			case errors.Is(getErr, kvstore.ErrNotFound):
 				if options.dryRun {
@@ -311,17 +449,23 @@ func migrateSelectedKVStoreRecords(ctx context.Context, source, destination kvst
 			}
 			return nil
 		}
+		stop := options.reportWait(fmt.Sprintf("Processing record %d/%d", i+1, result.Selected), i == 0)
 		var err error
 		if options.dryRun {
 			err = migrate(ctx)
 		} else {
 			target := kvstore.Record{Kind: selected.Kind, Namespace: destinationNamespace, Key: selected.Key}
-			err = kvstore.WithRecordLock(ctx, destination, target, migrate)
+			err = kvstore.WithRecordLock(ctx, lockStore, target, migrate)
 		}
+		stop()
 		if err != nil {
 			return result, err
 		}
 		result.Entries = append(result.Entries, entry)
+		if options.progress != nil && (time.Since(lastProgress) >= migrationProgressInterval || i+1 == result.Selected) {
+			_, _ = fmt.Fprintf(options.progress, "Processed %d/%d record(s)\n", i+1, result.Selected)
+			lastProgress = time.Now()
+		}
 	}
 	if result.Conflicts > 0 {
 		return result, fmt.Errorf("migration found %d conflicting destination record(s); rerun with --overwrite after review", result.Conflicts)
@@ -338,15 +482,27 @@ func collectApplicationKVRecords(ctx context.Context, client kubernetes.Interfac
 }
 
 func collectApplicationKVStoreRecords(ctx context.Context, source kvstore.Store, namespace string) ([]kvstore.Record, error) {
+	return (kvStoreMigrateOptions{namespace: namespace}).collectRecords(ctx, source)
+}
+
+func (o kvStoreMigrateOptions) collectRecords(ctx context.Context, source kvstore.Store) ([]kvstore.Record, error) {
 	scanner, ok := source.(kvstore.Scanner)
 	if !ok {
 		return nil, errors.New("source KV store does not support administrative scanning")
 	}
-	secrets, err := scanner.Scan(ctx, kvstore.ScanQuery{Kind: kvstore.KindSecret, Namespace: namespace})
+	scan := func(kind kvstore.Kind, description string) ([]kvstore.Record, error) {
+		stop := o.reportWait("Listing source "+description, true)
+		defer stop()
+		query := kvstore.ScanQuery{Kind: kind, Namespace: o.namespace}
+		return migrationRead(ctx, o.readTimeout, func(readCtx context.Context) ([]kvstore.Record, error) {
+			return scanner.Scan(readCtx, query)
+		}, nil)
+	}
+	secrets, err := scan(kvstore.KindSecret, "Secrets")
 	if err != nil {
 		return nil, fmt.Errorf("list source Secrets: %w", err)
 	}
-	configMaps, err := scanner.Scan(ctx, kvstore.ScanQuery{Kind: kvstore.KindConfigMap, Namespace: namespace})
+	configMaps, err := scan(kvstore.KindConfigMap, "ConfigMaps")
 	if err != nil {
 		return nil, fmt.Errorf("list source ConfigMaps: %w", err)
 	}
