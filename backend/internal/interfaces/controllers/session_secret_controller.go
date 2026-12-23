@@ -22,6 +22,7 @@ import (
 )
 
 const (
+	oneTimeSecretResourceLabel   = "agentapi.proxy/one-time-secret"
 	oneTimeSecretPrefix          = "agentapi-ots-"
 	oneTimeSecretValueKey        = "value"
 	oneTimeSecretSessionID       = "agentapi.proxy/session-id"
@@ -246,8 +247,8 @@ func (c *SessionSecretController) Create(ctx echo.Context) error {
 			Name:      oneTimeSecretName(sessionID, id),
 			Namespace: c.namespace,
 			Labels: map[string]string{
-				"agentapi.proxy/one-time-secret": "true",
-				oneTimeSecretSessionHash:         oneTimeSecretSessionLabel(sessionID),
+				oneTimeSecretResourceLabel: "true",
+				oneTimeSecretSessionHash:   oneTimeSecretSessionLabel(sessionID),
 			},
 			Annotations: map[string]string{
 				oneTimeSecretSessionID: sessionID,
@@ -286,7 +287,7 @@ func (c *SessionSecretController) List(ctx echo.Context) error {
 	}
 
 	items, err := c.client.CoreV1().Secrets(c.namespace).List(ctx.Request().Context(), metav1.ListOptions{
-		LabelSelector: oneTimeSecretSessionHash + "=" + oneTimeSecretSessionLabel(sessionID),
+		LabelSelector: oneTimeSecretResourceLabel + "=true," + oneTimeSecretSessionHash + "=" + oneTimeSecretSessionLabel(sessionID),
 	})
 	if err != nil {
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "failed to list secrets")
@@ -437,7 +438,7 @@ func (c *SessionSecretController) ConsumeNext(ctx echo.Context) error {
 	}
 	secrets := c.client.CoreV1().Secrets(c.namespace)
 	for attempts := 0; attempts < 5; attempts++ {
-		items, err := secrets.List(ctx.Request().Context(), metav1.ListOptions{LabelSelector: oneTimeSecretSessionHash + "=" + oneTimeSecretSessionLabel(sessionID)})
+		items, err := secrets.List(ctx.Request().Context(), metav1.ListOptions{LabelSelector: oneTimeSecretResourceLabel + "=true," + oneTimeSecretSessionHash + "=" + oneTimeSecretSessionLabel(sessionID)})
 		if err != nil {
 			return ctx.NoContent(http.StatusServiceUnavailable)
 		}

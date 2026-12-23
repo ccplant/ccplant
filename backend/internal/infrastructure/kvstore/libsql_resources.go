@@ -151,30 +151,45 @@ func allLibSQLDataTables() []string {
 	return append(tables, libSQLFallbackTable)
 }
 
-func libSQLTablesForSelector(selector labels.Selector) []string {
-	requirements, selectable := selector.Requirements()
-	if !selectable {
-		return allLibSQLDataTables()
+// resourceTableForList selects the physical table from a resource label or
+// the resource's registered key prefix. Unclassified records use the extension
+// table, where they are written.
+func resourceTableForList(query Query, selector labels.Selector) string {
+	if table := resourceTableForKey(query.Kind, query.KeyPrefix); table != "" {
+		return table
 	}
-	for _, requirement := range requirements {
-		if requirement.Operator() != selection.Equals && requirement.Operator() != selection.DoubleEquals && requirement.Operator() != selection.In {
+	requirements, _ := selector.Requirements()
+	for _, resource := range libSQLResourceTables {
+		if resource.kind != query.Kind || resource.labelKey == "" {
 			continue
 		}
-		values := requirement.Values()
-		for _, resource := range libSQLResourceTables {
-			if resource.labelKey != requirement.Key() {
+		for _, requirement := range requirements {
+			if requirement.Key() != resource.labelKey {
 				continue
 			}
-			allowed := []string{resource.labelValue}
-			if resource.alternateLabelValue != "" {
-				allowed = append(allowed, resource.alternateLabelValue)
-			}
-			if len(values) > 0 && len(values.Clone().Delete(allowed...)) == 0 {
-				return []string{resource.name}
+			switch requirement.Operator() {
+			case selection.Equals, selection.DoubleEquals, selection.In:
+				values := requirement.Values().Clone()
+				values.Delete(resource.labelValue)
+				if resource.alternateLabelValue != "" {
+					values.Delete(resource.alternateLabelValue)
+				}
+				if len(values) == 0 {
+					return resource.name
+				}
 			}
 		}
 	}
-	return allLibSQLDataTables()
+	return ""
+}
+
+func resourceTableForKey(kind Kind, key string) string {
+	for _, resource := range libSQLResourceTables {
+		if resource.kind == kind && resource.keyPrefix != "" && strings.HasPrefix(key, resource.keyPrefix) {
+			return resource.name
+		}
+	}
+	return ""
 }
 
 func libSQLTableForRecord(record Record) string {

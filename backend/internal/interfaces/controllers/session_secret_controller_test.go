@@ -19,6 +19,7 @@ import (
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 type oneTimeSecretManagerStub struct {
@@ -121,6 +122,9 @@ func TestSessionSecretCreateAndConsumeOnce(t *testing.T) {
 		PersonalScope: auth.PersonalScopeAuth{UserID: "user-1", CanRead: true, CanCreate: true},
 	})
 	require.NoError(t, controller.List(listCtx))
+	query, ok := client.Actions()[len(client.Actions())-1].(k8stesting.ListAction)
+	require.True(t, ok)
+	require.Equal(t, "agentapi.proxy/one-time-secret=true,agentapi.proxy/session-hash="+oneTimeSecretSessionLabel("session-1"), query.GetListRestrictions().Labels.String())
 	require.Equal(t, http.StatusOK, listRec.Code)
 	require.Equal(t, "no-store", listRec.Header().Get("Cache-Control"))
 	require.NotContains(t, listRec.Body.String(), "very-secret")
@@ -216,7 +220,12 @@ func TestSessionSecretConsumeNextWithoutID(t *testing.T) {
 		require.NoError(t, controller.ConsumeNext(ctx))
 		return rec
 	}
+	client.ClearActions()
 	first := consume()
+	require.NotEmpty(t, client.Actions())
+	query, ok := client.Actions()[0].(k8stesting.ListAction)
+	require.True(t, ok)
+	require.Equal(t, "agentapi.proxy/one-time-secret=true,agentapi.proxy/session-hash="+oneTimeSecretSessionLabel("session-next"), query.GetListRestrictions().Labels.String())
 	require.Equal(t, http.StatusOK, first.Code)
 	require.JSONEq(t, `{"value":"next-secret"}`, first.Body.String())
 	require.Equal(t, "no-store", first.Header().Get("Cache-Control"))

@@ -2619,7 +2619,7 @@ func shortHash(value string) string {
 }
 
 func (c *GitHubConnectionsController) RevokeBrokerLeases(ctx context.Context, sessionID string) error {
-	secrets, err := c.client.CoreV1().Secrets(c.namespace).List(ctx, metav1.ListOptions{LabelSelector: "agentapi.ccplant.io/session-id-hash=" + shortHash(sessionID)})
+	secrets, err := c.client.CoreV1().Secrets(c.namespace).List(ctx, metav1.ListOptions{LabelSelector: githubBrokerLeaseLabel + "=true,agentapi.ccplant.io/session-id-hash=" + shortHash(sessionID)})
 	if err != nil {
 		return err
 	}

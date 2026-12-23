@@ -119,7 +119,7 @@ func (s *Store) GetExecutor(ctx context.Context, sessionID, id string) (Event, e
 
 func (s *Store) ListExecutor(ctx context.Context, sessionID string) ([]Event, error) {
 	selector := labels.Set{kindLabel: "executor", sessionLabel: sessionID}.AsSelector().String()
-	records, err := s.kv.List(ctx, kvstore.Query{Kind: kvstore.KindSecret, Namespace: s.namespace, LabelSelector: selector})
+	records, err := s.kv.List(ctx, kvstore.Query{Kind: kvstore.KindSecret, Namespace: s.namespace, KeyPrefix: keyPrefix + sessionID + "-", LabelSelector: selector})
 	if err != nil {
 		return nil, err
 	}

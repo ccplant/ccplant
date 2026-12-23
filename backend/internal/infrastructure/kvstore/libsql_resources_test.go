@@ -264,9 +264,25 @@ func TestLibSQLTablesForSessionRunnerSelectorUsesDedicatedTable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tables := libSQLTablesForSelector(selector)
-	if len(tables) != 1 || tables[0] != "agentapi_session_allocations" {
-		t.Fatalf("tables = %v, want [agentapi_session_allocations]", tables)
+	table := resourceTableForList(Query{Kind: KindSecret}, selector)
+	if table != "agentapi_session_allocations" {
+		t.Fatalf("table = %q, want agentapi_session_allocations", table)
+	}
+}
+
+func TestLibSQLTablesForSessionScopedSecretSelectors(t *testing.T) {
+	for selectorText, want := range map[string]string{
+		"agentapi.ccplant.io/github-broker-lease=true,agentapi.ccplant.io/session-id-hash=fixture": "agentapi_github_broker_leases",
+		"agentapi.proxy/one-time-secret=true,agentapi.proxy/session-hash=fixture":                  "agentapi_one_time_secrets",
+	} {
+		selector, err := labels.Parse(selectorText)
+		if err != nil {
+			t.Fatal(err)
+		}
+		table := resourceTableForList(Query{Kind: KindSecret}, selector)
+		if table != want {
+			t.Errorf("table for %q = %q, want %q", selectorText, table, want)
+		}
 	}
 }
 
@@ -538,5 +554,36 @@ VALUES (?, ?, ?, 3, ?, '', '', ?, 'legacy-user')`, KindSecret, "ns", "legacy-web
 	})
 	if err != nil || len(gotList) != 1 || gotList[0].Key != got.Key {
 		t.Fatalf("List with migrated query column = %#v, %v", gotList, err)
+	}
+}
+
+func TestLibSQLBrokerLeaseReadsOnlyItsTable(t *testing.T) {
+	ctx := context.Background()
+	store, err := NewLibSQLStore(ctx, "file://"+filepath.Join(t.TempDir(), "broker.db"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+
+	lease := Record{Kind: KindSecret, Namespace: "ns", Key: "github-broker-test",
+		Labels: map[string]string{
+			"agentapi.ccplant.io/github-broker-lease": "true",
+			"agentapi.ccplant.io/session-id-hash":     "fixture",
+		}, Value: []byte("fixture")}
+	if _, err := store.Create(ctx, lease); err != nil {
+		t.Fatal(err)
+	}
+	store.tableLocations.Delete(libSQLLocationKey(lease.Kind, lease.Namespace, lease.Key))
+	if _, err := store.db.ExecContext(ctx, "DROP TABLE "+auditTable); err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.Get(ctx, lease.Kind, lease.Namespace, lease.Key)
+	if err != nil || got.Key != lease.Key {
+		t.Fatalf("Get() = %q, %v", got.Key, err)
+	}
+	records, err := store.List(ctx, Query{Kind: lease.Kind, Namespace: lease.Namespace,
+		LabelSelector: "agentapi.ccplant.io/github-broker-lease=true,agentapi.ccplant.io/session-id-hash=fixture"})
+	if err != nil || len(records) != 1 || records[0].Key != lease.Key {
+		t.Fatalf("List() = %#v, %v", records, err)
 	}
 }

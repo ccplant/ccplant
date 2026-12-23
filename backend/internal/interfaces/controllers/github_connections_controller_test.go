@@ -26,6 +26,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 func TestCreateConnectionRequiresEncryptedKVForStoredSecret(t *testing.T) {
@@ -368,7 +369,12 @@ func TestGitHubAppPrivateKeyAndBrokerRefresh(t *testing.T) {
 	require.ErrorAs(t, err, &deniedHTTPError)
 	require.Equal(t, http.StatusForbidden, deniedHTTPError.Code)
 
+	client.ClearActions()
 	require.NoError(t, controller.RevokeBrokerLeases(context.Background(), "session-1"))
+	require.NotEmpty(t, client.Actions())
+	query, ok := client.Actions()[0].(k8stesting.ListAction)
+	require.True(t, ok)
+	require.Equal(t, "agentapi.ccplant.io/github-broker-lease=true,agentapi.ccplant.io/session-id-hash="+shortHash("session-1"), query.GetListRestrictions().Labels.String())
 	recorder = httptest.NewRecorder()
 	ctx = e.NewContext(req, recorder)
 	ctx.SetPath("/internal/sessions/:sessionId/github-credentials")
