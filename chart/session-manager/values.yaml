@@ -116,6 +116,8 @@ s3:
     key: secret-access-key
 
 session:
+  # Annotations for newly created session runner Pods. Values must be strings.
+  podAnnotations: {}
   workloadIdentityProfiles: {}
   awsWebIdentity:
     roleArn: ""

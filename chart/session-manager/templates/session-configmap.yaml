@@ -3,6 +3,9 @@
 {{- fail "session.podTemplate was removed; use the dedicated runner Pod settings" -}}
 {{- end -}}
 {{- $podTemplate := dict -}}
+{{- with $session.podAnnotations -}}
+{{- $_ := set $podTemplate "metadata" (dict "annotations" .) -}}
+{{- end -}}
 {{- $identity := include "session-manager.workloadIdentity" $session | fromYaml -}}
 {{- $podResources := $session.podResources | default dict -}}
 {{- $hasSessionSettings := or $session.nodeSelector $session.affinity $session.tolerations $podResources.requests $podResources.limits -}}

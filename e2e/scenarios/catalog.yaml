@@ -373,6 +373,19 @@ scenarios:
       pool: ""
       manager_namespace: ""
       team_id: ""
+  - id: api.session.runner-pod-annotations
+    category: session
+    description: Helm の session.podAnnotations が実 runner Pod の metadata.annotations に反映される
+    kind: go-test
+    package: ./scenarios/api
+    test: TestRunnerPodAnnotations
+    timeout: 8m
+    capabilities: [external-session-manager, kubernetes-session-inspection]
+    parameters:
+      live_session: true
+      pool: ""
+      manager_namespace: ""
+      team_id: ""
   - id: api.session.service-account
     category: session
     description: Helm が作成した専用 ServiceAccount が実 Session Pod に割り当てられ、トークンがマウントされる

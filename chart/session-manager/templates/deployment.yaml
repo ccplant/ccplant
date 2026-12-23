@@ -7,12 +7,15 @@
 {{- $managerIdentity := include "session-manager.workloadIdentity" .Values | fromYaml -}}
 {{- $sessionIdentity := include "session-manager.workloadIdentity" .Values.session | fromYaml -}}
 {{- $podResources := .Values.session.podResources | default dict -}}
-{{- $hasSessionPodTemplate := or .Values.extraContainers .Values.extraVolumes $sessionIdentity.env -}}
+{{- $hasSessionPodTemplate := or .Values.session.podAnnotations .Values.extraContainers .Values.extraVolumes $sessionIdentity.env -}}
 {{- $hasSessionSettings := or .Values.session.nodeSelector .Values.session.affinity .Values.session.tolerations $podResources.requests $podResources.limits -}}
 {{- $hasSessionConfig := or $hasSessionSettings $hasSessionPodTemplate -}}
 {{- $podAnnotations := deepCopy (.Values.podAnnotations | default dict) -}}
 {{- if or $podResources.requests $podResources.limits -}}
 {{- $_ := set $podAnnotations "checksum/session-pod-resources" ($podResources | toJson | sha256sum) -}}
+{{- end -}}
+{{- with .Values.session.podAnnotations -}}
+{{- $_ := set $podAnnotations "checksum/session-pod-annotations" (. | toJson | sha256sum) -}}
 {{- end -}}
 {{- if .Values.metrics.enabled -}}
 {{- $_ := set $podAnnotations "prometheus.io/scrape" "true" -}}
