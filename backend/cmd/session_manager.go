@@ -9,6 +9,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/spf13/cobra"
 	"github.com/takutakahashi/agentapi-proxy/internal/app"
 	"github.com/takutakahashi/agentapi-proxy/internal/buildinfo"
@@ -68,7 +69,10 @@ func runSessionManager(_ *cobra.Command, _ []string) error {
 		"Current number of session-manager runners by status.",
 		[]string{"idle", "running", "offline"},
 		runtime.Manager().RunnerStatusCounts,
-	))
+	), prometheus.NewGaugeFunc(prometheus.GaugeOpts{
+		Name: "agentapi_session_manager_heartbeat_last_progress_timestamp_seconds",
+		Help: "Unix timestamp of the last heartbeat loop progress on this replica, or zero before leadership.",
+	}, runtime.HeartbeatLastProgressTimestamp))
 	go func() {
 		if err := runtime.Echo().Start(":" + sessionManagerPort); err != nil && err != http.ErrServerClosed {
 			log.Printf("Session manager failed: %v", err)

@@ -58,13 +58,14 @@ import (
 // construct the public API router, OAuth/auth services, webhooks, schedules or
 // Slack workers. Kubernetes workload credentials terminate here.
 type SessionManagerRuntime struct {
-	config        *config.Config
-	echo          *echo.Echo
-	manager       *services.KubernetesSessionManager
-	kvStore       kvstore.Store
-	redis         *redis.Client
-	allocator     *allocationworker.Worker
-	runtimeCancel context.CancelFunc
+	config            *config.Config
+	echo              *echo.Echo
+	manager           *services.KubernetesSessionManager
+	kvStore           kvstore.Store
+	redis             *redis.Client
+	allocator         *allocationworker.Worker
+	runtimeCancel     context.CancelFunc
+	heartbeatWatchdog *managerHeartbeatWatchdog
 }
 
 func NewSessionManagerRuntime(parent context.Context, cfg *config.Config, verbose bool) (*SessionManagerRuntime, error) {
@@ -210,13 +211,19 @@ func NewSessionManagerRuntime(parent context.Context, cfg *config.Config, verbos
 		manager.SetSessionAllocatorEnabled(true)
 	}
 
+	watchdog := &managerHeartbeatWatchdog{}
 	e := echo.New()
 	e.HideBanner = true
 	e.Use(otelecho.Middleware("agentapi-session-manager", otelecho.WithSkipper(func(c echo.Context) bool {
 		return c.Path() == "/livez" || c.Path() == "/healthz" || c.Path() == "/readyz"
 	})))
 	e.Use(middleware.Recover())
-	e.GET("/livez", func(c echo.Context) error { return c.JSON(http.StatusOK, map[string]string{"status": "ok"}) })
+	e.GET("/livez", func(c echo.Context) error {
+		if !watchdog.healthy(time.Now(), managerHeartbeatStallTimeout) {
+			return c.JSON(http.StatusServiceUnavailable, map[string]string{"status": "heartbeat stalled"})
+		}
+		return c.JSON(http.StatusOK, map[string]string{"status": "ok"})
+	})
 	e.GET("/healthz", func(c echo.Context) error { return c.JSON(http.StatusOK, map[string]string{"status": "ok"}) })
 	e.GET("/readyz", func(c echo.Context) error {
 		ctx, cancel := context.WithTimeout(c.Request().Context(), 3*time.Second)
@@ -330,21 +337,28 @@ func NewSessionManagerRuntime(parent context.Context, cfg *config.Config, verbos
 			return nil, fmt.Errorf("create Kubernetes session-manager lease: %w", lockErr)
 		}
 		leaderElectionConfig := leaderelection.LeaderElectionConfig{
-			Lock: lock, LeaseDuration: lease, RenewDeadline: renew, RetryPeriod: retry, ReleaseOnCancel: true,
+			// Leave the lease in place on cancellation. Client-go does not
+			// wait for the leader's callback before releasing it.
+			Lock: lock, LeaseDuration: lease, RenewDeadline: renew, RetryPeriod: retry,
 			Callbacks: leaderelection.LeaderCallbacks{
 				OnStartedLeading: func(leaderCtx context.Context) {
-					log.Printf("[SESSION_MANAGER] Became remote execution leader")
-					// Session traffic for runner-pool workloads uses the per-session direct
-					// runtime channel, but manager-level lifecycle operations (notably
-					// deletion) still use outbound control during the migration to typed
-					// manager operations. Keep this reconnecting worker alive for every
-					// remote manager so a proxy rollout cannot permanently strand sessions.
-					control := externalmanager.NewControlWorker(cfg.SessionManager.UpstreamURL, cfg.SessionManager.ConnectionToken, "", cfg.SessionManager.APIURL, instanceID, cfg.SessionManager.HMACSecret)
-					go control.Start(leaderCtx)
-					runSessionRunnerManagerHeartbeat(leaderCtx, cfg.SessionManager.UpstreamURL, cfg.SessionManager.ID, cfg.SessionManager.ConnectionToken, cfg, manager)
+					watchdog.run(leaderCtx, func(workCtx context.Context) {
+						log.Printf("[SESSION_MANAGER] Became remote execution leader")
+						// Session traffic for runner-pool workloads uses the per-session direct
+						// runtime channel, but manager-level lifecycle operations (notably
+						// deletion) still use outbound control during the migration to typed
+						// manager operations. Keep this reconnecting worker alive for every
+						// remote manager so a proxy rollout cannot permanently strand sessions.
+						control := externalmanager.NewControlWorker(cfg.SessionManager.UpstreamURL, cfg.SessionManager.ConnectionToken, "", cfg.SessionManager.APIURL, instanceID, cfg.SessionManager.HMACSecret)
+						go control.Start(workCtx)
+						runSessionRunnerManagerHeartbeat(workCtx, cfg.SessionManager.UpstreamURL, cfg.SessionManager.ID, cfg.SessionManager.ConnectionToken, cfg, manager, watchdog.progress)
+					})
 				},
-				OnStoppedLeading: func() { log.Printf("[SESSION_MANAGER] Lost remote execution leadership") },
-				OnNewLeader:      func(identity string) { log.Printf("[SESSION_MANAGER] Remote execution leader is %s", identity) },
+				OnStoppedLeading: func() {
+					log.Printf("[SESSION_MANAGER] Lost remote execution leadership")
+					watchdog.waitForWork()
+				},
+				OnNewLeader: func(identity string) { log.Printf("[SESSION_MANAGER] Remote execution leader is %s", identity) },
 			},
 		}
 		go runRecoveringLeaderElection(runtimeCtx, retry, func() (leaderElectionRunner, error) {
@@ -352,7 +366,7 @@ func NewSessionManagerRuntime(parent context.Context, cfg *config.Config, verbos
 		})
 	}
 
-	return &SessionManagerRuntime{config: cfg, echo: e, manager: manager, kvStore: applicationStore, redis: redisClient, allocator: allocator, runtimeCancel: runtimeCancel}, nil
+	return &SessionManagerRuntime{config: cfg, echo: e, manager: manager, kvStore: applicationStore, redis: redisClient, allocator: allocator, runtimeCancel: runtimeCancel, heartbeatWatchdog: watchdog}, nil
 }
 
 func registerSessionStateRoutes(e *echo.Echo, provisioner *controllers.ProvisionerController, hasStateStore, remoteMode bool) {
@@ -594,21 +608,27 @@ const (
 	managerHeartbeatTimeout  = 25 * time.Second
 )
 
-func runSessionRunnerManagerHeartbeat(ctx context.Context, upstream, managerID, token string, cfg *config.Config, manager *services.KubernetesSessionManager) {
-	runManagerHeartbeatLoop(ctx, managerHeartbeatInterval, managerHeartbeatTimeout, managerHeartbeatAttempt(upstream, managerID, token, cfg, manager))
+func runSessionRunnerManagerHeartbeat(ctx context.Context, upstream, managerID, token string, cfg *config.Config, manager *services.KubernetesSessionManager, progress func(string)) {
+	attempt := managerHeartbeatAttempt(upstream, managerID, token, cfg, manager, progress)
+	runManagerHeartbeatLoop(ctx, managerHeartbeatInterval, managerHeartbeatTimeout, func(ctx context.Context) {
+		attempt(ctx)
+		progress("waiting for next iteration")
+	})
 }
 
-func managerHeartbeatAttempt(upstream, managerID, token string, cfg *config.Config, manager *services.KubernetesSessionManager) func(context.Context) {
+func managerHeartbeatAttempt(upstream, managerID, token string, cfg *config.Config, manager *services.KubernetesSessionManager, progress func(string)) func(context.Context) {
 	client := utils.NewHTTPClient(utils.HTTPClientConfig{Timeout: 10 * time.Second})
 	var observer heartbeat.Observer
 	return func(ctx context.Context) {
 		started := time.Now()
+		progress("list local runner inventory")
 		localRunnerIDs, inventoryErr := telemetry.LoggedOperation(ctx, "heartbeat.manager_inventory", manager.ListRunnerSessionIDs, telemetry.String("session_manager.id", managerID))
 		if inventoryErr != nil {
 			log.Printf("[SESSION_MANAGER] List local runner inventory for manager %s: %v", managerID, inventoryErr)
 		}
 		var heartbeatBody io.Reader
 		if inventoryErr == nil {
+			progress("refresh runner statuses")
 			sessionStatuses := make(map[string]string)
 			for _, runnerID := range localRunnerIDs {
 				if ctx.Err() != nil {
@@ -646,6 +666,7 @@ func managerHeartbeatAttempt(upstream, managerID, token string, cfg *config.Conf
 			UpstreamVersion         string                                 `json:"upstream_version"`
 			AllocatedRunnerPolicies map[string]sessionsettings.SessionMeta `json:"allocated_runner_policies"`
 		}
+		progress("send parent heartbeat")
 		if _, err := observer.Send(ctx, client, req, err, heartbeat.Manager, managerID, started, &result); err == nil {
 			if result.ManagerID != "" && result.ManagerID != managerID {
 				log.Printf("[SESSION_MANAGER] Resolved registered manager ID %s (configured as %s)", result.ManagerID, managerID)
@@ -662,8 +683,10 @@ func managerHeartbeatAttempt(upstream, managerID, token string, cfg *config.Conf
 					ids := slices.Concat(result.AllocatedRunnerIDs, *result.RegisteredRunnerIDs)
 					result.RegisteredRunnerIDs = &ids
 				}
+				progress("reconcile runner inventory and pools")
 				reconcileSessionRunnerHeartbeat(reconcileCtx, manager, result.Pools, result.RegisteredRunnerIDs)
 			}
+			progress("apply runner allocation metadata")
 			for runnerID, metadata := range result.AllocatedRunnerPolicies {
 				if ctx.Err() != nil {
 					return
@@ -672,6 +695,7 @@ func managerHeartbeatAttempt(upstream, managerID, token string, cfg *config.Conf
 					log.Printf("[SESSION_MANAGER] Apply runner %s allocation metadata: %v", runnerID, err)
 				}
 			}
+			progress("reconcile manager version")
 			if err := reconcileSessionManagerVersion(ctx, cfg, manager.GetClient(), manager.GetNamespace(), result.UpstreamVersion); err != nil {
 				log.Printf("[SESSION_MANAGER] Auto-upgrade reconcile failed: %v", err)
 			}
@@ -1072,6 +1096,10 @@ func (c *localAllocationClient) Complete(ctx context.Context, sessionID string, 
 func (r *SessionManagerRuntime) Echo() *echo.Echo { return r.echo }
 
 func (r *SessionManagerRuntime) Manager() *services.KubernetesSessionManager { return r.manager }
+
+func (r *SessionManagerRuntime) HeartbeatLastProgressTimestamp() float64 {
+	return r.heartbeatWatchdog.lastProgressTimestamp()
+}
 
 func (r *SessionManagerRuntime) Config() *config.Config { return r.config }
 
