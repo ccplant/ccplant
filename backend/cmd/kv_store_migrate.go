@@ -28,6 +28,7 @@ const (
 type kvStoreMigrateOptions struct {
 	mode                                           string
 	writersStopped                                 bool
+	replaceDestination                             bool
 	usageSourceURL, usageSourceToken               string
 	sessionCountSourceURL, sessionCountSourceToken string
 	namespace                                      string
@@ -129,6 +130,9 @@ store initialization and individual reads.`,
 			case "database":
 				return options.migrateDatabase(cmd, primaryConfig, secondaryConfig)
 			case "records":
+				if options.replaceDestination {
+					return errors.New("--replace-destination requires --mode=database")
+				}
 			default:
 				return fmt.Errorf("unsupported migration mode %q", options.mode)
 			}

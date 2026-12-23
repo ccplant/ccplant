@@ -45,11 +45,11 @@ func InitializeStatisticsMigration(ctx context.Context, url string, tables []str
 	return nil
 }
 
-func CopyStatisticsTable(ctx context.Context, tx pgx.Tx, source *sql.DB, table string) (int64, error) {
+func CopyStatisticsTable(ctx context.Context, tx pgx.Tx, source *sql.DB, table string, replace bool) (int64, error) {
 	if err := ValidateStatisticsMigrationTable(ctx, source, table); err != nil {
 		return 0, err
 	}
-	if err := kvstore.RequireEmptyMigrationTable(ctx, tx, table); err != nil {
+	if err := kvstore.PrepareMigrationTable(ctx, tx, table, replace); err != nil {
 		return 0, err
 	}
 	rows, err := source.QueryContext(ctx, "SELECT * FROM "+table)

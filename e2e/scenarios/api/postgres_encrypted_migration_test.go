@@ -190,13 +190,19 @@ spec:
         - |
           set -eu
           bin=/usr/local/bin/ccplant-server
-          "$bin" kv-store migrate %[4]s \
-            --primary-backend libsql-encrypted --primary-database-url file:///work/source.db \
-            --primary-encryption-provider local --primary-encryption-active-key-id source \
-            --primary-encryption-keys-json '{"source":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}' \
-            --secondary-backend postgres-encrypted --secondary-database-url "$POSTGRES_URL" \
-            --encryption-provider local --encryption-active-key-id postgres \
-            --encryption-keys-json '{"postgres":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="}'
+          migrate_to_postgres() {
+            "$bin" kv-store migrate "$@" \
+              --primary-backend libsql-encrypted --primary-database-url file:///work/source.db \
+              --primary-encryption-provider local --primary-encryption-active-key-id source \
+              --primary-encryption-keys-json '{"source":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}' \
+              --secondary-backend postgres-encrypted --secondary-database-url "$POSTGRES_URL" \
+              --encryption-provider local --encryption-active-key-id postgres \
+              --encryption-keys-json '{"postgres":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="}'
+          }
+          migrate_to_postgres %[4]s
+          if [ "%[4]s" = "--mode=database --writers-stopped" ]; then
+            migrate_to_postgres %[4]s --replace-destination
+          fi
           "$bin" kv-store verify -n e2e \
             --primary-backend libsql-encrypted --primary-database-url file:///work/source.db \
             --primary-encryption-provider local --primary-encryption-active-key-id source \

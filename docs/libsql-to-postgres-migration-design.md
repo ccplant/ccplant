@@ -2,7 +2,7 @@
 
 ## 範囲と CLI
 
-`libsql` / `libsql-encrypted` から `postgres-encrypted` へのデータベース移行では、全 namespace のアプリケーション永続データを対象にする。既存のオンライン KV 移行との互換性のため、専用の `agentapi-proxy kv-store migrate --mode=database` を追加する案とする。このモードでは namespace の絞り込み・書き換え、既存先への上書き、移行先の余剰行削除を受け付けない。
+`libsql` / `libsql-encrypted` から `postgres-encrypted` へのデータベース移行では、全 namespace のアプリケーション永続データを対象にする。既存のオンライン KV 移行との互換性のため、専用の `agentapi-proxy kv-store migrate --mode=database` を追加する案とする。このモードでは namespace の絞り込み・書き換え、レコード単位の `--overwrite` と `--delete-extraneous` を受け付けない。
 
 現行の `kv-store migrate` は Secret / ConfigMap を一度一覧取得し、レコードごとに移行先ロックを取得して移行元の再読込、移行先の比較、必要なら書込を行う。DB 間で `--reconcile` を指定しても走査範囲は KV のままで、ロックも除外される。専用モードでは、このレコード単位の往復をテーブルの連続読込とバッチ書込に置き換える。
 
@@ -41,6 +41,8 @@
 
 `ccplant-server kv-store migrate --mode=database --dry-run` で移行元のテーブルと列を検査する。通常の KV 移行と同じ接続先・暗号化設定を使う。統計 DB が別の場合は `AGENTAPI_USAGE_DATABASE_URL` と `AGENTAPI_SESSION_COUNT_DATABASE_URL` を移行元の値に設定する。認証トークンは対応する `*_AUTH_TOKEN` 環境変数で渡す。
 
-転送は空の移行先を用意し、書き込み停止後に `--dry-run` を `--writers-stopped` に置き換えて実行する。初回実装は行をストリーミングし、KV は一時テーブルに COPY して照合、統計は本テーブルに COPY する。全テーブルのデータを単一 PostgreSQL トランザクションで確定する。中断時はデータ転送全体を再実行する。スキーマ初期化と移行先の枝鍵生成は転送トランザクションとは別に確定する。
+通常は空の移行先を用意し、書き込み停止後に `--dry-run` を `--writers-stopped` に置き換えて実行する。初回実装は行をストリーミングし、KV は一時テーブルに COPY して照合、統計は本テーブルに COPY する。全テーブルのデータを単一 PostgreSQL トランザクションで確定する。中断時はデータ転送全体を再実行する。スキーマ初期化と移行先の枝鍵生成は転送トランザクションとは別に確定する。
 
 転送後、KV と両統計の接続先を PostgreSQL へ移し、セッション集計は `AGENTAPI_SESSION_COUNT_BACKEND=postgres` を設定する。利用量は PostgreSQL URL によりバックエンドを選ぶ。切替前に利用量とセッション集計の代表的な API クエリを照合する。差分転送とバッチ単位の再開は今後の実装対象とする。
+
+既存の PostgreSQL レプリカを使う場合は、両側の書き込みとレプリケーションを止め、`--mode=database --writers-stopped --replace-destination` を指定する。このオプションは全 namespace の移行対象 KV テーブルと、移行元が見つかった統計テーブルの行を削除してから再投入する。削除と投入は同じトランザクションで確定し、失敗時は既存行も復元される。移行元が見つからない統計テーブルと、移行先の暗号化に必要な枝鍵テーブルはそのまま使う。

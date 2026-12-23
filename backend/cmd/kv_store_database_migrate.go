@@ -25,7 +25,7 @@ func (o kvStoreMigrateOptions) migrateDatabase(cmd *cobra.Command, primary, seco
 		return errors.New("database mode requires libSQL to postgres-encrypted")
 	}
 	if o.overwrite || o.reconcile || o.deleteExtraneous || cmd.Flags().Changed("namespace") || o.destinationNamespace != "" || o.output != "text" {
-		return errors.New("database mode uses all namespaces and requires an empty destination with text output")
+		return errors.New("database mode uses all namespaces and requires text output")
 	}
 	if !o.dryRun && !o.writersStopped {
 		return errors.New("stop writers to all source and destination databases, then pass --writers-stopped")
@@ -109,6 +109,9 @@ func (o kvStoreMigrateOptions) migrateDatabase(cmd *cobra.Command, primary, seco
 			return fmt.Errorf("inspect %s: %w", table, err)
 		}
 	}
+	if o.replaceDestination {
+		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Destination mode: replace all KV rows and selected statistics rows")
+	}
 	if o.dryRun {
 		return nil
 	}
@@ -151,11 +154,11 @@ func (o kvStoreMigrateOptions) migrateDatabase(cmd *cobra.Command, primary, seco
 	progress := func(table string, count int64) {
 		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Transferred %d row(s) from %s\n", count, table)
 	}
-	if err := kvstore.CopyDatabaseResources(ctx, tx, source, encrypted, inventory, progress); err != nil {
+	if err := kvstore.CopyDatabaseResources(ctx, tx, source, encrypted, inventory, o.replaceDestination, progress); err != nil {
 		return err
 	}
 	for _, table := range selectedStats {
-		count, err := repositories.CopyStatisticsTable(ctx, tx, copySources[table], table)
+		count, err := repositories.CopyStatisticsTable(ctx, tx, copySources[table], table, o.replaceDestination)
 		if err != nil {
 			return fmt.Errorf("copy %s: %w", table, err)
 		}
@@ -171,6 +174,7 @@ func (o kvStoreMigrateOptions) migrateDatabase(cmd *cobra.Command, primary, seco
 func (o *kvStoreMigrateOptions) databaseFlags(command *cobra.Command) {
 	flags := command.Flags()
 	flags.StringVar(&o.mode, "mode", "records", "migration mode (records or database)")
+	flags.BoolVar(&o.replaceDestination, "replace-destination", false, "replace all destination KV rows and selected statistics rows in database mode")
 	flags.BoolVar(&o.writersStopped, "writers-stopped", false, "confirm that database mode has exclusive access to source and destination data")
 	flags.StringVar(&o.usageSourceURL, "usage-source-url", os.Getenv("AGENTAPI_USAGE_DATABASE_URL"), "optional separate libSQL usage source")
 	flags.StringVar(&o.usageSourceToken, "usage-source-token", os.Getenv("AGENTAPI_USAGE_AUTH_TOKEN"), "authentication token for the libSQL usage source")

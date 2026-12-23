@@ -82,7 +82,7 @@ func InventoryDatabaseMigration(ctx context.Context, store Store, statistics []s
 
 // CopyDatabaseResources stages encrypted records and loads the destination in
 // the caller's transaction. Both applications must have their writers stopped.
-func CopyDatabaseResources(ctx context.Context, tx pgx.Tx, sourceStore, destination Store, inventory []string, progress func(string, int64)) error {
+func CopyDatabaseResources(ctx context.Context, tx pgx.Tx, sourceStore, destination Store, inventory []string, replace bool, progress func(string, int64)) error {
 	source, decoder, err := migrationSource(sourceStore)
 	if err != nil {
 		return err
@@ -96,7 +96,7 @@ func CopyDatabaseResources(ctx context.Context, tx pgx.Tx, sourceStore, destinat
 	}
 	destinations := append(postgresTablesForKind(KindSecret), postgresTablesForKind(KindConfigMap)...)
 	for _, table := range destinations {
-		if err := RequireEmptyMigrationTable(ctx, tx, table); err != nil {
+		if err := PrepareMigrationTable(ctx, tx, table, replace); err != nil {
 			return err
 		}
 	}
@@ -138,10 +138,16 @@ owner_scope TEXT NOT NULL, metadata JSONB NOT NULL, PRIMARY KEY (kind, namespace
 	return nil
 }
 
-func RequireEmptyMigrationTable(ctx context.Context, tx pgx.Tx, table string) error {
+func PrepareMigrationTable(ctx context.Context, tx pgx.Tx, table string, replace bool) error {
 	name := pgx.Identifier{table}.Sanitize()
 	if _, err := tx.Exec(ctx, "LOCK TABLE "+name+" IN SHARE ROW EXCLUSIVE MODE"); err != nil {
 		return err
+	}
+	if replace {
+		if _, err := tx.Exec(ctx, "DELETE FROM "+name); err != nil {
+			return fmt.Errorf("clear migration destination table %s: %w", table, err)
+		}
+		return nil
 	}
 	var exists bool
 	if err := tx.QueryRow(ctx, "SELECT EXISTS (SELECT FROM "+name+")").Scan(&exists); err != nil {

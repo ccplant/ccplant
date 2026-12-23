@@ -79,9 +79,9 @@ func TestKVStoreDatabaseMigration(t *testing.T) {
 		`--encryption-keys-json={"test":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}`,
 		"--usage-source-url=" + usagePath, "--session-count-source-url=" + sourcePath,
 	}
-	run := func(flag string) error {
+	run := func(flags ...string) error {
 		command := newKVStoreMigrateCommand()
-		command.SetArgs(append(args, flag))
+		command.SetArgs(append(args, flags...))
 		return command.ExecuteContext(ctx)
 	}
 	require.NoError(t, run("--dry-run"))
@@ -103,10 +103,25 @@ func TestKVStoreDatabaseMigration(t *testing.T) {
 	var rolledBack int
 	require.NoError(t, target.QueryRowContext(ctx, "SELECT count(*) FROM agentapi_config_maps").Scan(&rolledBack))
 	require.Zero(t, rolledBack)
-	_, err = target.ExecContext(ctx, "DELETE FROM agentapi_usage_events WHERE event_id = 'existing'")
+	_, err = target.ExecContext(ctx, `INSERT INTO agentapi_config_maps (namespace, key, version, value, updated_at)
+VALUES ('first', 'stale', 1, decode('aa', 'hex'), now())`)
 	require.NoError(t, err)
-	require.NoError(t, run("--writers-stopped"))
+	_, err = target.ExecContext(ctx, "ALTER TABLE agentapi_usage_events ADD CONSTRAINT migration_reject_usage CHECK (event_id <> 'usage')")
+	require.NoError(t, err)
+	require.NoError(t, run("--dry-run", "--replace-destination"))
+	require.ErrorContains(t, run("--writers-stopped", "--replace-destination"), "check constraint")
+	require.NoError(t, target.QueryRowContext(ctx, "SELECT count(*) FROM agentapi_config_maps WHERE key='stale'").Scan(&rolledBack))
+	require.Equal(t, 1, rolledBack)
+	require.NoError(t, target.QueryRowContext(ctx, "SELECT count(*) FROM agentapi_usage_events WHERE event_id='existing'").Scan(&rolledBack))
+	require.Equal(t, 1, rolledBack)
+	_, err = target.ExecContext(ctx, "ALTER TABLE agentapi_usage_events DROP CONSTRAINT migration_reject_usage")
+	require.NoError(t, err)
+	require.NoError(t, run("--writers-stopped", "--replace-destination"))
 	require.ErrorContains(t, run("--writers-stopped"), "not empty")
+	require.NoError(t, target.QueryRowContext(ctx, "SELECT count(*) FROM agentapi_config_maps WHERE key='stale'").Scan(&rolledBack))
+	require.Zero(t, rolledBack)
+	require.NoError(t, target.QueryRowContext(ctx, "SELECT count(*) FROM agentapi_usage_events WHERE event_id='existing'").Scan(&rolledBack))
+	require.Zero(t, rolledBack)
 
 	var resources int
 	require.NoError(t, target.QueryRowContext(ctx, "SELECT count(*) FROM agentapi_config_maps WHERE key='extension' AND namespace IN ('first', 'second')").Scan(&resources))
