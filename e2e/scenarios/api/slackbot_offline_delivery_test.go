@@ -105,17 +105,20 @@ func testSlackBotOfflineDelivery(t *testing.T, verifyReplay bool) {
 	var profile struct {
 		ID string `json:"id"`
 	}
-	request(t, c, http.MethodPost, "/session-profiles", map[string]any{
-		"name": name + "-profile", "scope": "user", "is_default": false,
-		"config": map[string]any{
-			// The pool exists only in the profile. This catches remote workers
-			// dropping session_profile_id before the authoritative /start call.
-			"pool": pool,
-			"params": map[string]any{
-				"agent_type":  agentType,
-				"session_ttl": "15m", "docker": map[string]any{"enabled": false},
-			},
+	profileConfig := map[string]any{
+		// The pool exists only in the profile. This catches remote workers
+		// dropping session_profile_id before the authoritative /start call.
+		"pool": pool,
+		"params": map[string]any{
+			"agent_type":  agentType,
+			"session_ttl": "15m", "docker": map[string]any{"enabled": false},
 		},
+	}
+	if sourceProfile := strings.TrimSpace(os.Getenv("E2E_PARAM_SOURCE_SESSION_PROFILE_ID")); sourceProfile != "" {
+		profileConfig["source_session_profile_id"] = sourceProfile
+	}
+	request(t, c, http.MethodPost, "/session-profiles", map[string]any{
+		"name": name + "-profile", "scope": "user", "is_default": false, "config": profileConfig,
 	}, &profile, http.StatusCreated)
 	if profile.ID == "" {
 		t.Fatal("created Session Profile has no ID")
