@@ -11,6 +11,13 @@ categories:
     description: 外部連携
 
 scenarios:
+  - id: api.integration.kv-backfill-secret
+    category: integration
+    description: 暗号化 libSQL と PostgreSQL 間で、名前を指定した Secret を両方向にコピーする
+    kind: go-test
+    package: ./scenarios/api
+    test: TestKVBackfillSecret
+    timeout: 1m
   - id: api.integration.worker-control-startup-backoff
     category: integration
     description: control API の障害中に worker が再起動せず間隔を広げて再試行し、復旧後に lease 取得を再開することを検証する

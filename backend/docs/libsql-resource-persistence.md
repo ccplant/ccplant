@@ -159,14 +159,27 @@ classified row in the fallback table.
 
 Operational Secrets that are intentionally read through the application KV
 client but do not carry an application-resource label can be copied explicitly.
-The destination is always treated as `libsql-encrypted`; the command refuses to
-run without complete encryption configuration and never falls back to
-plaintext storage.
+To copy between the configured stores, pass `--from` and `--to` together.
+Each store uses its own `AGENTAPI_KV_STORE_PRIMARY_*` or
+`AGENTAPI_KV_STORE_SECONDARY_*` environment settings, including encryption.
+The destination must be Kubernetes or an encrypted database.
+
+```sh
+ccplant-server kv-store backfill-secret SECRET_NAME \
+  --namespace APPLICATION_NAMESPACE \
+  --from secondary --to primary --dry-run
+```
+
+Swap `primary` and `secondary` to copy in the other direction.
+Without these selectors, the command copies from Kubernetes. When the
+destination URL comes from the primary or secondary environment settings,
+the command uses that store's backend. An explicit `--database-url` or
+a URL with no backend configured uses encrypted libSQL.
 
 Run a dry run first:
 
 ```sh
-agentapi-proxy kv-store backfill-secret agentapi-worker-slack-default \
+ccplant-server kv-store backfill-secret agentapi-worker-slack-default \
   --namespace agentapi-ui-dev \
   --database-url "$DESTINATION_DATABASE_URL" \
   --auth-token "$DESTINATION_AUTH_TOKEN" \
@@ -178,5 +191,4 @@ agentapi-proxy kv-store backfill-secret agentapi-worker-slack-default \
 
 Remove `--dry-run` to copy the Secret. Identical destination values are
 skipped. A different existing value is reported as a conflict unless
-`--overwrite` is supplied. The source Kubernetes Secret is never modified or
-deleted.
+`--overwrite` is supplied. The source Secret is never modified or deleted.
