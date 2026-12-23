@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"sort"
 
 	"github.com/spf13/cobra"
@@ -98,22 +97,22 @@ func newKVStoreVerifyCommand() *cobra.Command {
 	flags := command.Flags()
 	flags.IntVar(&o.branchCacheMaxEntries, "branch-cache-max-entries", defaultMigrationBranchCacheMaxEntries, "maximum entries in each branch KMS cache on the source and destination")
 	flags.StringVarP(&o.namespace, "namespace", "n", resolveKubernetesNamespace(), "namespace containing application KV data")
-	flags.StringVar(&o.primaryBackend, "primary-backend", os.Getenv("AGENTAPI_KV_STORE_PRIMARY_BACKEND"), "primary backend (kubernetes, libsql, libsql-encrypted, or postgres-encrypted)")
-	flags.StringVar(&o.primaryDatabaseURL, "primary-database-url", os.Getenv("AGENTAPI_KV_STORE_PRIMARY_DATABASE_URL"), "primary database URL")
-	flags.StringVar(&o.primaryAuthToken, "primary-auth-token", os.Getenv("AGENTAPI_KV_STORE_PRIMARY_AUTH_TOKEN"), "primary libSQL authentication token")
-	flags.StringVar(&o.primaryEncryptionActiveKeyID, "primary-encryption-active-key-id", os.Getenv("AGENTAPI_KV_STORE_PRIMARY_ENCRYPTION_ACTIVE_KEY_ID"), "active key ID used to decrypt primary values")
-	flags.StringVar(&o.primaryEncryptionKeysJSON, "primary-encryption-keys-json", os.Getenv("AGENTAPI_KV_STORE_PRIMARY_ENCRYPTION_KEYS"), "JSON object mapping primary key IDs to base64-encoded 32-byte keys")
-	flags.StringVar(&o.primaryEncryptionProvider, "primary-encryption-provider", os.Getenv("AGENTAPI_KV_STORE_PRIMARY_ENCRYPTION_PROVIDER"), "primary encryption provider")
-	flags.StringVar(&o.primaryEncryptionKMSRegion, "primary-encryption-kms-region", os.Getenv("AGENTAPI_KV_STORE_PRIMARY_ENCRYPTION_KMS_REGION"), "AWS region for a primary AWS KMS provider")
-	flags.StringVar(&o.secondaryBackend, "secondary-backend", os.Getenv("AGENTAPI_KV_STORE_SECONDARY_BACKEND"), "secondary backend (kubernetes, libsql, libsql-encrypted, or postgres-encrypted)")
-	flags.StringVar(&o.secondaryDatabaseURL, "secondary-database-url", os.Getenv("AGENTAPI_KV_STORE_SECONDARY_DATABASE_URL"), "secondary database URL")
-	flags.StringVar(&o.secondaryAuthToken, "secondary-auth-token", os.Getenv("AGENTAPI_KV_STORE_SECONDARY_AUTH_TOKEN"), "secondary libSQL authentication token")
-	flags.StringVar(&o.secondaryEncryptionActiveKeyID, "secondary-encryption-active-key-id", os.Getenv("AGENTAPI_KV_STORE_SECONDARY_ENCRYPTION_ACTIVE_KEY_ID"), "active key ID used to decrypt secondary values")
-	flags.StringVar(&o.secondaryEncryptionKeysJSON, "secondary-encryption-keys-json", os.Getenv("AGENTAPI_KV_STORE_SECONDARY_ENCRYPTION_KEYS"), "JSON object mapping secondary key IDs to base64-encoded 32-byte keys")
-	flags.StringVar(&o.secondaryEncryptionProvider, "secondary-encryption-provider", os.Getenv("AGENTAPI_KV_STORE_SECONDARY_ENCRYPTION_PROVIDER"), "secondary encryption provider")
-	flags.StringVar(&o.secondaryEncryptionKMSRegion, "secondary-encryption-kms-region", os.Getenv("AGENTAPI_KV_STORE_SECONDARY_ENCRYPTION_KMS_REGION"), "AWS region for a secondary AWS KMS provider")
+	kvStoreEnvString(command, &o.primaryBackend, "primary-backend", "AGENTAPI_KV_STORE_PRIMARY_BACKEND", "primary backend (kubernetes, libsql, libsql-encrypted, or postgres-encrypted)")
+	kvStoreEnvString(command, &o.primaryDatabaseURL, "primary-database-url", "AGENTAPI_KV_STORE_PRIMARY_DATABASE_URL", "primary database URL")
+	kvStoreEnvString(command, &o.primaryAuthToken, "primary-auth-token", "AGENTAPI_KV_STORE_PRIMARY_AUTH_TOKEN", "primary libSQL authentication token")
+	kvStoreEnvString(command, &o.primaryEncryptionActiveKeyID, "primary-encryption-active-key-id", "AGENTAPI_KV_STORE_PRIMARY_ENCRYPTION_ACTIVE_KEY_ID", "active key ID used to decrypt primary values")
+	kvStoreEnvString(command, &o.primaryEncryptionKeysJSON, "primary-encryption-keys-json", "AGENTAPI_KV_STORE_PRIMARY_ENCRYPTION_KEYS", "JSON object mapping primary key IDs to base64-encoded 32-byte keys")
+	kvStoreEnvString(command, &o.primaryEncryptionProvider, "primary-encryption-provider", "AGENTAPI_KV_STORE_PRIMARY_ENCRYPTION_PROVIDER", "primary encryption provider")
+	kvStoreEnvString(command, &o.primaryEncryptionKMSRegion, "primary-encryption-kms-region", "AGENTAPI_KV_STORE_PRIMARY_ENCRYPTION_KMS_REGION", "AWS region for a primary AWS KMS provider")
+	kvStoreEnvString(command, &o.secondaryBackend, "secondary-backend", "AGENTAPI_KV_STORE_SECONDARY_BACKEND", "secondary backend (kubernetes, libsql, libsql-encrypted, or postgres-encrypted)")
+	kvStoreEnvString(command, &o.secondaryDatabaseURL, "secondary-database-url", "AGENTAPI_KV_STORE_SECONDARY_DATABASE_URL", "secondary database URL")
+	kvStoreEnvString(command, &o.secondaryAuthToken, "secondary-auth-token", "AGENTAPI_KV_STORE_SECONDARY_AUTH_TOKEN", "secondary libSQL authentication token")
+	kvStoreEnvString(command, &o.secondaryEncryptionActiveKeyID, "secondary-encryption-active-key-id", "AGENTAPI_KV_STORE_SECONDARY_ENCRYPTION_ACTIVE_KEY_ID", "active key ID used to decrypt secondary values")
+	kvStoreEnvString(command, &o.secondaryEncryptionKeysJSON, "secondary-encryption-keys-json", "AGENTAPI_KV_STORE_SECONDARY_ENCRYPTION_KEYS", "JSON object mapping secondary key IDs to base64-encoded 32-byte keys")
+	kvStoreEnvString(command, &o.secondaryEncryptionProvider, "secondary-encryption-provider", "AGENTAPI_KV_STORE_SECONDARY_ENCRYPTION_PROVIDER", "secondary encryption provider")
+	kvStoreEnvString(command, &o.secondaryEncryptionKMSRegion, "secondary-encryption-kms-region", "AGENTAPI_KV_STORE_SECONDARY_ENCRYPTION_KMS_REGION", "AWS region for a secondary AWS KMS provider")
 	flags.StringVarP(&o.output, "output", "o", "text", "output format: text or json")
-	return command
+	return protectKVStoreCommand(command)
 }
 
 func (o kvStoreVerifyOptions) storeConfigs() (migrationStoreConfig, migrationStoreConfig, error) {

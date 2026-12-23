@@ -175,20 +175,31 @@ func copyLibSQLResourceTable(ctx context.Context, tx pgx.Tx, source *sql.DB, dec
 	if !columns["owner_scope"] {
 		scope = "''"
 	}
-	rows, err := source.QueryContext(ctx, "SELECT "+kind+", namespace, key, version, value, updated_at, "+scope+", "+metadata+
-		" FROM "+table)
-	if err != nil {
-		return 0, err
+	keys := []string{"namespace", "key"}
+	if columns["kind"] {
+		keys = append([]string{"kind"}, keys...)
 	}
-	defer func() { _ = rows.Close() }()
+	type resourceRow struct {
+		record    Record
+		timestamp string
+		metadata  []byte
+	}
+	next := libsqlpool.MigrationRows(ctx, source, table,
+		kind+", CAST(namespace AS BLOB), CAST(key AS BLOB), version, value, CAST(updated_at AS BLOB), CAST("+scope+" AS BLOB), "+metadata, keys,
+		func(rows *sql.Rows, cursor []any) (resourceRow, error) {
+			var row resourceRow
+			record := &row.record
+			dest := []any{&record.Kind, &record.Namespace, &record.Key, &record.Version, &record.Value, &row.timestamp, &record.OwnerScope, &row.metadata}
+			err := rows.Scan(append(dest, cursor...)...)
+			return row, err
+		})
 	stream := pgx.CopyFromFunc(func() ([]any, error) {
-		for rows.Next() {
-			var record Record
-			var timestamp string
-			var metadata []byte
-			if err := rows.Scan(&record.Kind, &record.Namespace, &record.Key, &record.Version, &record.Value, &timestamp, &record.OwnerScope, &metadata); err != nil {
+		for {
+			row, ok, err := next()
+			if err != nil || !ok {
 				return nil, err
 			}
+			record, timestamp, metadata := row.record, row.timestamp, row.metadata
 			if record.Kind != KindSecret && record.Kind != KindConfigMap {
 				return nil, errors.New("unsupported resource kind")
 			}
@@ -227,7 +238,6 @@ func copyLibSQLResourceTable(ctx context.Context, tx pgx.Tx, source *sql.DB, dec
 			return []any{postgresTableForRecord(record), string(record.Kind), record.Namespace, record.Key, record.Version,
 				value, updated, record.OwnerScope, metadata}, nil
 		}
-		return nil, rows.Err()
 	})
 	return tx.CopyFrom(ctx, pgx.Identifier{"database_migration_resources"},
 		[]string{"destination", "kind", "namespace", "key", "version", "value", "updated_at", "owner_scope", "metadata"}, stream)

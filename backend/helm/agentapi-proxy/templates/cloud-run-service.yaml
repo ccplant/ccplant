@@ -41,6 +41,11 @@ spec:
           env:
             - {name: AGENTAPI_VERSION, value: {{ .Chart.AppVersion | quote }}}
             - {name: AGENTAPI_KV_STORE_NAMESPACE, value: {{ $kv.namespace | quote }}}
+            {{- if $kv.primary.backend }}
+            {{- include "agentapi-proxy.kvStructuredConnectionEnv" $kv | nindent 12 }}
+            {{- include "agentapi-proxy.kvEncryptionEnv" (dict "encryption" $kv.primary.encryption "prefix" "AGENTAPI_KV_STORE_PRIMARY_ENCRYPTION") | nindent 12 }}
+            {{- include "agentapi-proxy.kvEncryptionEnv" (dict "encryption" $kv.secondary.encryption "prefix" "AGENTAPI_KV_STORE_SECONDARY_ENCRYPTION") | nindent 12 }}
+            {{- else }}
             - {name: AGENTAPI_KV_STORE_BACKEND, value: {{ $kv.backend | quote }}}
             {{- with $kv.databaseUrlSecretRef.name }}
             - name: AGENTAPI_KV_STORE_DATABASE_URL
@@ -54,6 +59,10 @@ spec:
             {{- else }}
             {{- if $kv.authToken }}
             - {name: AGENTAPI_KV_STORE_AUTH_TOKEN, value: {{ $kv.authToken | quote }}}
+            {{- end }}
+            {{- end }}
+            {{- if eq (dig "backend" "" $kv) "postgres-encrypted" }}
+            {{- include "agentapi-proxy.kvEncryptionEnv" (dict "encryption" (dig "encryption" (dict) $kv)) | nindent 12 }}
             {{- end }}
             {{- end }}
             {{- with $redis.addr }}
@@ -77,8 +86,10 @@ spec:
             - {name: AGENTAPI_SESSION_COUNT_BACKEND, value: {{ dig "sessionCount" "backend" "libsql" .Values.config | quote }}}
             - name: AGENTAPI_SESSION_COUNT_DATABASE_URL
               valueFrom: {secretKeyRef: {name: {{ required "config.sessionCount.databaseUrlSecretRef.name is required when session counting is enabled" (dig "sessionCount" "databaseUrlSecretRef" "name" "" .Values.config) | quote }}, key: {{ dig "sessionCount" "databaseUrlSecretRef" "key" "latest" .Values.config | quote }}}}
+            {{- if ne (dig "sessionCount" "backend" "libsql" .Values.config) "postgres" }}
             - name: AGENTAPI_SESSION_COUNT_AUTH_TOKEN
               valueFrom: {secretKeyRef: {name: {{ required "config.sessionCount.authTokenSecretRef.name is required when session counting is enabled" (dig "sessionCount" "authTokenSecretRef" "name" "" .Values.config) | quote }}, key: {{ dig "sessionCount" "authTokenSecretRef" "key" "latest" .Values.config | quote }}}}
+            {{- end }}
             {{- end }}
             - {name: AGENTAPI_AUTH_BOOTSTRAP_ADMIN_ENABLED, value: {{ .Values.config.auth.bootstrapAdmin.enabled | quote }}}
             {{- if or .Values.config.auth.adminKey (dig "adminKeySecretRef" "name" "" .Values.config.auth) }}

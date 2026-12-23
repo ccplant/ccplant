@@ -255,3 +255,69 @@ scia-oauth
 {{- $secret := $todoist.secret | default dict }}
 {{- default (printf "%s-todoist" (include "agentapi-proxy.sciaName" .) | trunc 63 | trimSuffix "-") $secret.existingSecret }}
 {{- end }}
+
+{{/* Connection settings for a configured primary and optional secondary. */}}
+{{- define "agentapi-proxy.kvStructuredConnectionEnv" -}}
+{{- $apiKV := . -}}
+- name: AGENTAPI_KV_STORE_PRIMARY_BACKEND
+  value: {{ (dig "primary" "backend" "" $apiKV) | quote }}
+{{- $kvPrimaryDatabaseURLSecretRefName := dig "primary" "databaseUrlSecretRef" "name" "" $apiKV }}
+{{- if $kvPrimaryDatabaseURLSecretRefName }}
+- name: AGENTAPI_KV_STORE_PRIMARY_DATABASE_URL
+  valueFrom:
+    secretKeyRef:
+      name: {{ $kvPrimaryDatabaseURLSecretRefName | quote }}
+      key: {{ dig "primary" "databaseUrlSecretRef" "key" "database-url" $apiKV | quote }}
+{{- else }}
+{{- with (dig "primary" "databaseUrl" "" $apiKV) }}
+- name: AGENTAPI_KV_STORE_PRIMARY_DATABASE_URL
+  value: {{ . | quote }}
+{{- end }}
+{{- end }}
+{{- $kvPrimaryAuthTokenSecretRefName := dig "primary" "authTokenSecretRef" "name" "" $apiKV }}
+{{- if $kvPrimaryAuthTokenSecretRefName }}
+- name: AGENTAPI_KV_STORE_PRIMARY_AUTH_TOKEN
+  valueFrom:
+    secretKeyRef:
+      name: {{ $kvPrimaryAuthTokenSecretRefName | quote }}
+      key: {{ dig "primary" "authTokenSecretRef" "key" "auth-token" $apiKV | quote }}
+{{- else }}
+{{- with (dig "primary" "authToken" "" $apiKV) }}
+- name: AGENTAPI_KV_STORE_PRIMARY_AUTH_TOKEN
+  value: {{ . | quote }}
+{{- end }}
+{{- end }}
+{{- $kvSecondaryBackend := dig "secondary" "backend" "" $apiKV }}
+{{- if $kvSecondaryBackend }}
+- name: AGENTAPI_KV_STORE_SECONDARY_BACKEND
+  value: {{ $kvSecondaryBackend | quote }}
+{{- $kvSecondaryDatabaseURLSecretRefName := dig "secondary" "databaseUrlSecretRef" "name" "" $apiKV }}
+{{- if $kvSecondaryDatabaseURLSecretRefName }}
+- name: AGENTAPI_KV_STORE_SECONDARY_DATABASE_URL
+  valueFrom:
+    secretKeyRef:
+      name: {{ $kvSecondaryDatabaseURLSecretRefName | quote }}
+      key: {{ dig "secondary" "databaseUrlSecretRef" "key" "database-url" $apiKV | quote }}
+{{- else }}
+{{- with (dig "secondary" "databaseUrl" "" $apiKV) }}
+- name: AGENTAPI_KV_STORE_SECONDARY_DATABASE_URL
+  value: {{ . | quote }}
+{{- end }}
+{{- end }}
+{{- $kvSecondaryAuthTokenSecretRefName := dig "secondary" "authTokenSecretRef" "name" "" $apiKV }}
+{{- if $kvSecondaryAuthTokenSecretRefName }}
+- name: AGENTAPI_KV_STORE_SECONDARY_AUTH_TOKEN
+  valueFrom:
+    secretKeyRef:
+      name: {{ $kvSecondaryAuthTokenSecretRefName | quote }}
+      key: {{ dig "secondary" "authTokenSecretRef" "key" "auth-token" $apiKV | quote }}
+{{- else }}
+{{- with (dig "secondary" "authToken" "" $apiKV) }}
+- name: AGENTAPI_KV_STORE_SECONDARY_AUTH_TOKEN
+  value: {{ . | quote }}
+{{- end }}
+{{- end }}
+- name: AGENTAPI_KV_STORE_REPLICATION_MODE
+  value: {{ dig "replication" "mode" "rollback" $apiKV | default "rollback" | quote }}
+{{- end }}
+{{- end }}

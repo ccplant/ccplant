@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"os"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
@@ -176,8 +175,8 @@ func (o *kvStoreMigrateOptions) databaseFlags(command *cobra.Command) {
 	flags.StringVar(&o.mode, "mode", "records", "migration mode (records or database)")
 	flags.BoolVar(&o.replaceDestination, "replace-destination", false, "replace all destination KV rows and selected statistics rows in database mode")
 	flags.BoolVar(&o.writersStopped, "writers-stopped", false, "confirm that database mode has exclusive access to source and destination data")
-	flags.StringVar(&o.usageSourceURL, "usage-source-url", os.Getenv("AGENTAPI_USAGE_DATABASE_URL"), "optional separate libSQL usage source")
-	flags.StringVar(&o.usageSourceToken, "usage-source-token", os.Getenv("AGENTAPI_USAGE_AUTH_TOKEN"), "authentication token for the libSQL usage source")
-	flags.StringVar(&o.sessionCountSourceURL, "session-count-source-url", os.Getenv("AGENTAPI_SESSION_COUNT_DATABASE_URL"), "optional separate libSQL session count source")
-	flags.StringVar(&o.sessionCountSourceToken, "session-count-source-token", os.Getenv("AGENTAPI_SESSION_COUNT_AUTH_TOKEN"), "authentication token for the libSQL session count source")
+	kvStoreEnvString(command, &o.usageSourceURL, "usage-source-url", "AGENTAPI_USAGE_DATABASE_URL", "optional separate libSQL usage source")
+	kvStoreEnvString(command, &o.usageSourceToken, "usage-source-token", "AGENTAPI_USAGE_AUTH_TOKEN", "authentication token for the libSQL usage source")
+	kvStoreEnvString(command, &o.sessionCountSourceURL, "session-count-source-url", "AGENTAPI_SESSION_COUNT_DATABASE_URL", "optional separate libSQL session count source")
+	kvStoreEnvString(command, &o.sessionCountSourceToken, "session-count-source-token", "AGENTAPI_SESSION_COUNT_AUTH_TOKEN", "authentication token for the libSQL session count source")
 }
