@@ -188,6 +188,13 @@ scenarios:
     package: ./scenarios/api
     test: TestPreviewLifecycleWorkflow
     timeout: 30s
+  - id: api.integration.preview-parallel-build
+    category: integration
+    description: preview の API と CLI のビルドが独立して開始し、両方の image 出力を待って deploy を開始する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestPreviewParallelBuild
+    timeout: 30s
   - id: api.session.dry-run
     category: session
     description: セッション作成を実行せずにプレビューできる
