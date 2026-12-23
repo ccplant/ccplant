@@ -848,19 +848,9 @@ func (c *SettingsController) canAccess(user *entities.User, name string) bool {
 	}
 
 	// Check if user belongs to the team
-	if user.GitHubInfo() != nil {
-		teams := user.GitHubInfo().Teams()
-		log.Printf("[SETTINGS_ACCESS] User has %d teams", len(teams))
-		for _, team := range teams {
-			teamName := team.Organization + "/" + team.TeamSlug
-			log.Printf("[SETTINGS_ACCESS] Checking team: name=%q, role=%s", teamName, team.Role)
-			if teamName == name {
-				log.Printf("[SETTINGS_ACCESS] GRANTED: user=%s is member of team %s", user.ID(), teamName)
-				return true
-			}
-		}
-	} else {
-		log.Printf("[SETTINGS_ACCESS] User has no GitHubInfo")
+	if user.IsMemberOfTeam(name) {
+		log.Printf("[SETTINGS_ACCESS] GRANTED: user=%s is member of team %s", user.ID(), name)
+		return true
 	}
 
 	log.Printf("[SETTINGS_ACCESS] DENIED: user=%s has no access to settings %q", user.ID(), name)
@@ -891,19 +881,9 @@ func (c *SettingsController) canModify(user *entities.User, name string) bool {
 	}
 
 	// Check if user belongs to the team (any team member can modify)
-	if user.GitHubInfo() != nil {
-		teams := user.GitHubInfo().Teams()
-		log.Printf("[SETTINGS_MODIFY] User has %d teams", len(teams))
-		for _, team := range teams {
-			teamName := team.Organization + "/" + team.TeamSlug
-			log.Printf("[SETTINGS_MODIFY] Checking team: name=%q, role=%s", teamName, team.Role)
-			if teamName == name {
-				log.Printf("[SETTINGS_MODIFY] GRANTED: user=%s is member of team %s", user.ID(), teamName)
-				return true
-			}
-		}
-	} else {
-		log.Printf("[SETTINGS_MODIFY] User has no GitHubInfo")
+	if user.IsMemberOfTeam(name) {
+		log.Printf("[SETTINGS_MODIFY] GRANTED: user=%s is member of team %s", user.ID(), name)
+		return true
 	}
 
 	log.Printf("[SETTINGS_MODIFY] DENIED: user=%s has no modify permission for settings %q", user.ID(), name)

@@ -208,14 +208,9 @@ func (c *CredentialsController) canAccess(user *entities.User, name string) bool
 	}
 
 	// Check if user belongs to the team
-	if user.GitHubInfo() != nil {
-		for _, team := range user.GitHubInfo().Teams() {
-			teamName := team.Organization + "/" + team.TeamSlug
-			if teamName == name {
-				log.Printf("[CREDENTIALS_ACCESS] GRANTED: user=%s is member of team %s", user.ID(), teamName)
-				return true
-			}
-		}
+	if user.IsMemberOfTeam(name) {
+		log.Printf("[CREDENTIALS_ACCESS] GRANTED: user=%s is member of team %s", user.ID(), name)
+		return true
 	}
 
 	log.Printf("[CREDENTIALS_ACCESS] DENIED: user=%s has no access to credentials %q", user.ID(), name)
@@ -239,14 +234,9 @@ func (c *CredentialsController) canModify(user *entities.User, name string) bool
 	}
 
 	// Check if user belongs to the team
-	if user.GitHubInfo() != nil {
-		for _, team := range user.GitHubInfo().Teams() {
-			teamName := team.Organization + "/" + team.TeamSlug
-			if teamName == name {
-				log.Printf("[CREDENTIALS_MODIFY] GRANTED: user=%s is member of team %s", user.ID(), teamName)
-				return true
-			}
-		}
+	if user.IsMemberOfTeam(name) {
+		log.Printf("[CREDENTIALS_MODIFY] GRANTED: user=%s is member of team %s", user.ID(), name)
+		return true
 	}
 
 	log.Printf("[CREDENTIALS_MODIFY] DENIED: user=%s has no modify permission for credentials %q", user.ID(), name)

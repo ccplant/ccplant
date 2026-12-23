@@ -68,7 +68,7 @@ scenarios:
       tempo_url: ""
   - id: api.settings.team-creator-access
     category: settings
-    description: 非管理者が作成直後にチームの admin メンバーとして登録され、チームを操作できることと、削除後に所属から消えることを検証する
+    description: 非管理者が作成直後にチームの admin メンバーとして登録され、チームとその Settings・Credentials を操作でき、チーム削除後は所属が解除され読み書きが拒否されることを検証する
     kind: go-test
     package: ./scenarios/api
     test: TestTeamCreatorAccess
