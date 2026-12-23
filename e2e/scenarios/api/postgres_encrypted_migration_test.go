@@ -134,7 +134,8 @@ INSERT INTO agentapi_kv (kind, namespace, key, version, value, updated_at, owner
   ('secret', 'legacy', 'ccplant-audit-event', 3, decode('aa', 'hex'), '2026-01-01T00:00:00Z', '', '{"labels":{}}'),
   ('secret', 'legacy', 'delivery', 4, decode('bb', 'hex'), '2026-01-01T00:00:00Z', '', '{"labels":{"agentapi.proxy/webhook-delivery":"true"}}'),
   ('configmap', 'legacy', 'esm-command', 5, decode('cc', 'hex'), '2026-01-01T00:00:00Z', '', '{"labels":{"agentapi.proxy/type":"esm-command"}}'),
-  ('secret', 'legacy', 'github-broker-record', 8, decode('ee', 'hex'), '2026-01-01T00:00:00Z', '', '{"labels":{}}'),
+  ('secret', 'legacy', 'github-broker-record', 8, decode('ee', 'hex'), '2026-01-01T00:00:00Z', '',
+   '{"format":"agentapi-kv-metadata/v1","labels":{"agentapi.ccplant.io/github-broker-lease":"true","agentapi.ccplant.io/session-id-hash":"abcd"}}'),
   ('configmap', 'legacy', 'memory-record', 9, decode('ff', 'hex'), '2026-01-01T00:00:00Z', '', '{"labels":{"agentapi.proxy/type":"memory"}}'),
   ('configmap', 'legacy', 'ttl-v2', 6, decode('dd', 'hex'), '2026-01-01T00:00:00Z', '', '{"labels":{"agentapi.proxy/session-ttl-deletion":"v2"}}'),
   ('configmap', 'legacy', 'unclassified', 2, decode('beef', 'hex'), '2026-01-01T00:00:00Z', '', '{"labels":{}}');
@@ -272,6 +273,18 @@ WHERE namespace = 'legacy' AND updated_at = '2026-01-01T00:00:00Z' ORDER BY key`
 	}, "\n")
 	if legacy != wantLegacy {
 		t.Fatalf("unexpected legacy rows after migration: %q", legacy)
+	}
+
+	// The fixture is tiny. Disable sequential scans to verify that both
+	// predicates are eligible as index conditions regardless of table size.
+	plan, err := kube(t.Context(), "", "exec", name+"-postgres", "--", "psql", "-U", "ccplant", "-d", "ccplant", "-Atc", `
+SET enable_seqscan = off;
+EXPLAIN (COSTS OFF) SELECT key, version, metadata, owner_scope, value
+FROM agentapi_github_broker_leases
+WHERE namespace = 'legacy' AND (metadata -> 'labels' ->> 'agentapi.ccplant.io/session-id-hash') = 'abcd'`)
+	if err != nil || !strings.Contains(plan, "agentapi_github_broker_leases_session_hash_idx") ||
+		!strings.Contains(plan, "Index Cond:") || strings.Contains(plan, "Filter:") {
+		t.Fatalf("expected the session hash index to cover both predicates: %q, %v", plan, err)
 	}
 }
 

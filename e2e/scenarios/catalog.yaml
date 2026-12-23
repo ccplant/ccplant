@@ -641,7 +641,7 @@ scenarios:
     capabilities: [helm]
   - id: api.integration.postgres-encrypted-migration
     category: integration
-    description: 旧PostgreSQLの通常テーブルと改名前後のパーティションを独立したリソーステーブルへ移行し、旧親テーブルの削除と暗号化済みlibSQLとの往復移行を検証する
+    description: 旧PostgreSQLの通常テーブルと改名前後のパーティションを独立したリソーステーブルへ移行し、旧親テーブルの削除、既存の GitHub lease のセッションハッシュ検索計画、暗号化済みlibSQLとの往復移行を検証する
     kind: go-test
     package: ./scenarios/api
     test: TestPostgreSQLEncryptedMigration

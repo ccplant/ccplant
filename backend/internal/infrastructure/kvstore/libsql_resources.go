@@ -58,8 +58,16 @@ var libSQLLabelColumns = map[string]string{
 	"agentapi.proxy/session-runner-dind":               "runner_dind",
 }
 
+const (
+	githubBrokerLeaseTable  = "agentapi_github_broker_leases"
+	githubBrokerLeaseLabel  = "agentapi.ccplant.io/github-broker-lease"
+	sessionIDHashLabel      = "agentapi.ccplant.io/session-id-hash"
+	brokerLeaseSessionIndex = githubBrokerLeaseTable + "_session_hash_idx"
+	libSQLSessionIDHash     = `json_extract(metadata, '$.labels."` + sessionIDHashLabel + `"')`
+)
+
 var libSQLResourceTables = []libSQLResourceTable{
-	{name: "agentapi_github_broker_leases", kind: KindSecret, labelKey: "agentapi.ccplant.io/github-broker-lease", labelValue: "true", keyPrefix: "github-broker-"},
+	{name: githubBrokerLeaseTable, kind: KindSecret, labelKey: githubBrokerLeaseLabel, labelValue: "true", keyPrefix: "github-broker-"},
 	{name: "agentapi_github_connections", kind: KindSecret, labelKey: "agentapi.ccplant.io/github-connection", labelValue: "true", keyPrefix: "github-connection-"},
 	{name: "agentapi_github_identities", kind: KindSecret, labelKey: "agentapi.ccplant.io/github-identity", labelValue: "true", keyPrefix: "github-identity-"},
 	{name: "agentapi_github_principals", kind: KindSecret, labelKey: "agentapi.ccplant.io/github-principal", labelValue: "true", keyPrefix: "github-principal-"},
@@ -222,6 +230,11 @@ func ensureLibSQLResourceTables(ctx context.Context, db *sql.DB) error {
 		}
 		if err := ensureLibSQLQueryColumns(ctx, db, table); err != nil {
 			return err
+		}
+		if table == githubBrokerLeaseTable {
+			if _, err := db.ExecContext(ctx, "CREATE INDEX IF NOT EXISTS "+brokerLeaseSessionIndex+" ON "+table+" (namespace, "+libSQLSessionIDHash+")"); err != nil {
+				return fmt.Errorf("initialize libSQL broker lease session index: %w", err)
+			}
 		}
 		columns := []string{"owner_scope"}
 		for _, resource := range libSQLResourceTables {

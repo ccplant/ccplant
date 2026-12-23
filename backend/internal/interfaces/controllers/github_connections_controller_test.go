@@ -23,6 +23,7 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/kvstore"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
@@ -369,12 +370,27 @@ func TestGitHubAppPrivateKeyAndBrokerRefresh(t *testing.T) {
 	require.ErrorAs(t, err, &deniedHTTPError)
 	require.Equal(t, http.StatusForbidden, deniedHTTPError.Code)
 
+	leaseSecret, err := client.CoreV1().Secrets("test").Get(context.Background(), brokerLeaseSecretName(lease), metav1.GetOptions{})
+	require.NoError(t, err)
+	_, err = client.CoreV1().Secrets("test").Create(context.Background(), &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "delivery-record", Labels: map[string]string{
+			"agentapi.proxy/webhook-delivery":     "true",
+			"agentapi.ccplant.io/session-id-hash": shortHash("session-1"),
+		}},
+		Data: leaseSecret.Data,
+	}, metav1.CreateOptions{})
+	require.NoError(t, err)
+
 	client.ClearActions()
 	require.NoError(t, controller.RevokeBrokerLeases(context.Background(), "session-1"))
 	require.NotEmpty(t, client.Actions())
 	query, ok := client.Actions()[0].(k8stesting.ListAction)
 	require.True(t, ok)
 	require.Equal(t, "agentapi.ccplant.io/github-broker-lease=true,agentapi.ccplant.io/session-id-hash="+shortHash("session-1"), query.GetListRestrictions().Labels.String())
+	_, err = client.CoreV1().Secrets("test").Get(context.Background(), "delivery-record", metav1.GetOptions{})
+	require.NoError(t, err)
+	_, err = client.CoreV1().Secrets("test").Get(context.Background(), brokerLeaseSecretName(broadLease), metav1.GetOptions{})
+	require.NoError(t, err)
 	recorder = httptest.NewRecorder()
 	ctx = e.NewContext(req, recorder)
 	ctx.SetPath("/internal/sessions/:sessionId/github-credentials")
