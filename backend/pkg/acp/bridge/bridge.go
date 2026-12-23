@@ -648,7 +648,7 @@ func (b *Bridge) emitUpdate(update acp.SessionUpdate) {
 			return
 		}
 	}
-	if !b.lifecycle.accept(update) {
+	if !b.lifecycle.acceptUpdate(&update) {
 		if b.verbose {
 			log.Printf("[bridge] rejected non-monotonic or unowned update kind=%s toolCallId=%s", update.Kind, update.ToolCallId)
 		}

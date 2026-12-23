@@ -54,10 +54,11 @@ type NoticeCapabilities struct{}
 // AIRCapabilitiesMeta advertises the supported JetBrains AIR extensions.
 func AIRCapabilitiesMeta() map[string]interface{} {
 	return map[string]interface{}{
+		"terminal_output_delta": true,
 		"jetbrains": map[string]interface{}{
 			"air": map[string]interface{}{
 				"version":      1,
-				"capabilities": []string{"asyncTasks", "recommendedValue", "sessionFailure", "diffPatch", fileChangeReportCapability},
+				"capabilities": []string{"asyncTasks", "recommendedValue", "sessionFailure", "diffPatch", fileChangeReportCapability, customInstructionsCapability},
 			},
 		},
 	}
@@ -101,8 +102,9 @@ type McpServer struct {
 
 // SessionNewParams is the params for "session/new" (client→agent).
 type SessionNewParams struct {
-	Cwd        string      `json:"cwd"`
-	McpServers []McpServer `json:"mcpServers"`
+	Meta       map[string]any `json:"_meta,omitempty"`
+	Cwd        string         `json:"cwd"`
+	McpServers []McpServer    `json:"mcpServers"`
 }
 
 // SessionMode is a single mode available in a session.
@@ -168,9 +170,10 @@ type SessionListResult struct {
 // SessionLoadParams is the params for "session/load" (client→agent).
 // Only valid when AgentCapabilities.LoadSession is true.
 type SessionLoadParams struct {
-	SessionId  string      `json:"sessionId"`
-	Cwd        string      `json:"cwd"`
-	McpServers []McpServer `json:"mcpServers"`
+	Meta       map[string]any `json:"_meta,omitempty"`
+	SessionId  string         `json:"sessionId"`
+	Cwd        string         `json:"cwd"`
+	McpServers []McpServer    `json:"mcpServers"`
 }
 
 // SessionLoadResult is the response to "session/load".
@@ -342,8 +345,9 @@ type SessionUpdate struct {
 	RawInput   interface{} `json:"rawInput,omitempty"`
 
 	// tool_call_update
-	Status    ToolCallStatus `json:"status,omitempty"`
-	RawOutput interface{}    `json:"rawOutput,omitempty"`
+	Status    ToolCallStatus  `json:"status,omitempty"`
+	RawOutput interface{}     `json:"rawOutput,omitempty"`
+	Terminal  *TerminalOutput `json:"terminalOutput,omitempty"`
 
 	// plan – ACP sends entries (structured list), not a plain string.
 	Entries []PlanEntry `json:"entries,omitempty"`

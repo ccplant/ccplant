@@ -31,6 +31,7 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	infrasessionallocation "github.com/takutakahashi/agentapi-proxy/internal/infrastructure/sessionallocation"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/pkg/acp"
 	"github.com/takutakahashi/agentapi-proxy/pkg/config"
 	"github.com/takutakahashi/agentapi-proxy/pkg/logger"
 	"github.com/takutakahashi/agentapi-proxy/pkg/modelprovider"
@@ -8470,10 +8471,18 @@ func profileSystemPromptFile(agentType, content string) *sessionsettings.Managed
 
 	var path string
 	switch agentType {
-	case "claude-acp", "claude-legacy":
+	case "claude-acp", "codex-acp":
+		// Preserve existing profiles that exceed the AIR payload limit.
+		if len(content) <= acp.MaxCustomInstructionsBytes {
+			return &sessionsettings.ManagedFile{Path: acp.ProfileInstructionsPath, Content: content, Permissions: "0600"}
+		}
+		if agentType == "codex-acp" {
+			path = "/home/agentapi/.codex/AGENTS.md"
+		} else {
+			path = "/home/agentapi/.claude/CLAUDE.md"
+		}
+	case "claude-legacy":
 		path = "/home/agentapi/.claude/CLAUDE.md"
-	case "codex-acp":
-		path = "/home/agentapi/.codex/AGENTS.md"
 	case "pi":
 		path = "/home/agentapi/.pi/agent/AGENTS.md"
 	case "cursor", "antigravity":

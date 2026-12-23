@@ -804,6 +804,19 @@ scenarios:
       live_session: true
       pool: ""
       model: gpt-5.6-sol
+  - id: api.session.acp-air-instructions-terminal
+    category: session
+    description: ACP のカスタム指示の negotiation・非公開ログと、ターミナル出力の順序・上限・サニタイズ・履歴復元を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestACPAIRInstructionsTerminal
+    timeout: 6m
+    capabilities: [external-session-manager, kubernetes-session-inspection]
+    parameters:
+      live_session: true
+      pool: ""
+      manager_namespace: ""
+      local_ccplant_binary: ""
   - id: api.session.acp-compaction-visibility
     category: session
     description: Codex ACP の compaction が専用イベントになり、resume 後も ID・状態・イベント内容を保持する
@@ -1481,6 +1494,13 @@ scenarios:
     kind: playwright
     tag: "@acp-air-file-changes"
     timeout: 2m
+    capabilities: [chromium]
+  - id: frontend.session.acp-air-terminal
+    category: session
+    description: AIR ターミナルの出力と終了コードをツール結果としてライブ配信と履歴復元で表示する
+    kind: playwright
+    tag: "@acp-air-terminal"
+    timeout: 60s
     capabilities: [chromium]
   - id: frontend.session.acp-air-model-catalog
     category: session

@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"fmt"
+	"github.com/takutakahashi/agentapi-proxy/pkg/acp"
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
 	"io"
 	"net/http"
@@ -41,6 +42,11 @@ func cleanRestartFiles(settings *sessionsettings.SessionSettings, home string) e
 	active := map[string]bool{}
 	for _, f := range settings.Files {
 		active[f.Path] = true
+	}
+	if !active[acp.ProfileInstructionsPath] {
+		if err := os.Remove(acp.ProfileInstructionsPath); err != nil && !os.IsNotExist(err) {
+			return err
+		}
 	}
 	for _, path := range sessionsettings.ManagedFileTypes {
 		if !active[path] {

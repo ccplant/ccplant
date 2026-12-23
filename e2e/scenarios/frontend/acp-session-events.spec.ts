@@ -40,7 +40,7 @@ async function openChat(page: Page, origin: string, initial: object[], live: obj
     releaseEvents,
     async reloadHistory() {
       replay = true
-      await page.reload()
+      await page.reload({ waitUntil: 'domcontentloaded' })
     },
   }
 }
@@ -198,4 +198,35 @@ test('AIR file patches render hunks and bounded fallbacks across replay @acp-air
   await assertDiff()
   await run.reloadHistory()
   await assertDiff()
+})
+
+test('AIR terminal tool result appears live and survives history reload @acp-air-terminal', async ({ page }, testInfo) => {
+  const toolCallId = 'terminal-tool'
+  const run = await openChat(page, new URL(String(testInfo.project.use.baseURL)).origin, [
+    {
+      sessionUpdate: 'tool_call', toolCallId, title: 'Print terminal fixture', kind: 'execute',
+      rawInput: { command: 'printf fixture' },
+    },
+  ], [
+    { sessionUpdate: 'tool_call_update', toolCallId, terminalOutput: { id: 'fixture-terminal', data: 'fixture output' } },
+    {
+      sessionUpdate: 'tool_call_update', toolCallId, status: 'failed',
+      terminalOutput: {
+        id: 'fixture-terminal', command: 'printf fixture', cwd: '/work',
+        output: 'fixture output', exitCode: 7,
+      },
+    },
+  ])
+  const tool = page.getByRole('button', { name: /printf fixture/ })
+  await expect(tool).toBeVisible()
+  run.releaseEvents()
+
+  const verify = async () => {
+    await tool.click()
+    await expect(page.locator('pre').filter({ hasText: 'fixture output' })).toContainText('Exit code: 7')
+    await expect(page.locator('pre').filter({ hasText: 'fixture output' })).toContainText('Working directory: /work')
+  }
+  await verify()
+  await run.reloadHistory()
+  await verify()
 })

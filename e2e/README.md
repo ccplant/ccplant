@@ -45,6 +45,8 @@ Addon は `api.integration.addon-security-boundary` でcatalog認証とresource 
 
 `frontend.session.acp-air-failures` と `frontend.session.acp-air-diff` は、実チャット画面で AIR の障害をライブ表示し、ツール実行行でファイル差分を開閉できることと、履歴から同じ内容を復元できることことを検証します。API 応答はブラウザー内で固定し、実セッションは作成しません。
 
+`frontend.session.acp-air-terminal` は実チャット画面でツール結果にコマンド、作業ディレクトリ、出力、終了コードがライブ配信と履歴復元の両方で表示されることを検証します。API 応答はブラウザー内で固定し、実セッションは作成しません。
+
 `frontend.session.acp-air-file-changes` と `frontend.session.acp-air-model-catalog` は、実チャット画面で変更レポートのパスと取得不能の表示、モデルの表示名と選択肢、再読み込み後の状態を検証します。API 応答はブラウザー内で固定し、実セッションは作成しません。
 
 `api.session.acp-plan-operations` は専用 Pool で Codex、Claude、Pi の実セッションを起動し、Codex の Plan モードから識別子付き Markdown、Claude から識別子付きチェックリスト、Pi から通常応答が得られることを履歴 API で検証します。Claude の既定 Profile にモデル認証がない環境では、認証済みの Claude Session Profile を `E2E_PARAM_CLAUDE_SESSION_PROFILE_ID` に指定できます。`E2E_PARAM_LIVE_SESSION=true` と `E2E_PARAM_POOL` が必要です。シナリオが作成したセッションは終了時に削除します。
@@ -66,6 +68,8 @@ Addon は `api.integration.addon-security-boundary` でcatalog認証とresource 
 `frontend.settings.profile-compatible-api-secret-migration` は、保存済み接続の表示、移行先シークレット名の指定、保存および再表示を検証します。ブラウザーで API 応答を差し替えます。
 
 `frontend.settings.profile-compatible-api-secret-selection` は preview のプロファイル認証画面で同じシークレットを使い回し、Codex・Claude Code・Pi のデフォルトモデルを個別に保存・再表示できることを検証します。API 応答をブラウザーで差し替えます。
+
+`api.session.acp-air-instructions-terminal` は ACP 模擬アダプターで、Codex・Claude のカスタム指示と Pi のフォールバック、デバッグログへの非出力、ターミナル出力の順序・上限・履歴復元を確認します。モデル API は使いません。preview では `E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_PARAM_MANAGER_NAMESPACE` と、必要に応じて `E2E_KUBECTL` を指定します。作成したセッションは終了時に削除します。ローカルでは Node.js と `E2E_PARAM_LOCAL_CCPLANT_BINARY` に指定した ccplant バイナリを使います。
 
 ## ローカル起動
 

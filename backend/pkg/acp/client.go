@@ -255,6 +255,8 @@ func (c *Client) handleSessionUpdate(raw json.RawMessage) {
 		return
 	}
 	n.Update.SourceSessionId = n.SessionId
+	// Only the bridge may populate the normalized terminal transcript.
+	n.Update.Terminal = nil
 	c.consumeFileChangeReport(&n.Update)
 	n.Update.Replayed = c.loadingSession.Load()
 	if n.Update.Kind == SessionUpdateKindConfigOptionUpdate {
@@ -263,14 +265,10 @@ func (c *Client) handleSessionUpdate(raw json.RawMessage) {
 	c.updateMu.Lock()
 	// Keep task lifecycle events in the same FIFO as transcript updates. A
 	// dropped completion can leave a finished turn running indefinitely.
-	switch n.Update.Kind {
-	case SessionUpdateKindAsyncTaskSpawned, SessionUpdateKindAsyncTaskStateUpdate:
-	default:
-		if len(c.pendingUpdates) >= 64 {
-			c.updateMu.Unlock()
-			log.Printf("[acp] update queue full, dropping update kind=%s", n.Update.Kind)
-			return
-		}
+	if len(c.pendingUpdates) >= 64 && !c.keepQueuedUpdate(n.Update.Kind) {
+		c.updateMu.Unlock()
+		log.Printf("[acp] update queue full, dropping update kind=%s", n.Update.Kind)
+		return
 	}
 	c.pendingUpdates = append(c.pendingUpdates, n.Update)
 	select {
@@ -278,6 +276,18 @@ func (c *Client) handleSessionUpdate(raw json.RawMessage) {
 	default:
 	}
 	c.updateMu.Unlock()
+}
+
+func (c *Client) keepQueuedUpdate(kind SessionUpdateKind) bool {
+	switch kind {
+	case SessionUpdateKindAsyncTaskSpawned, SessionUpdateKindAsyncTaskStateUpdate:
+		return true
+	case SessionUpdateKindToolCall, SessionUpdateKindToolCallUpdate:
+		// Preserve the start, ordered chunks, and completion of adapter terminals.
+		return c.clientCapabilities.Meta["terminal_output_delta"] == true
+	default:
+		return false
+	}
 }
 
 // Listen starts the read loop. It blocks until the context is cancelled or
@@ -376,17 +386,25 @@ func (c *Client) AgentCaps() AgentCapabilities {
 
 // NewSession creates a new ACP session and stores the session ID.
 func (c *Client) NewSession(ctx context.Context, cwd string, mcpServers []McpServer) error {
+	return c.NewSessionWithInstructions(ctx, cwd, mcpServers, "")
+}
+
+func (c *Client) NewSessionWithInstructions(ctx context.Context, cwd string, mcpServers []McpServer, instructions string) error {
+	meta, err := c.customInstructionsMeta(instructions)
+	if err != nil {
+		return err
+	}
 	if !filepath.IsAbs(cwd) {
 		return fmt.Errorf("acp session/new: cwd must be absolute")
 	}
 	if mcpServers == nil {
 		mcpServers = []McpServer{}
 	}
-	params := SessionNewParams{
+	params := SessionNewParams{Meta: meta,
 		Cwd:        cwd,
 		McpServers: mcpServers,
 	}
-	raw, err := c.rpc.Call(ctx, "session/new", params)
+	raw, err := c.callSessionSetup(ctx, "session/new", params, meta != nil)
 	if err != nil {
 		return fmt.Errorf("acp session/new: %w", err)
 	}
@@ -427,15 +445,23 @@ func (c *Client) SessionRuntimeInfo() SessionRuntimeInfo {
 // On success the session ID is updated; on failure (session not found, etc.) the caller
 // should call NewSession to start fresh.
 func (c *Client) LoadSession(ctx context.Context, sessionId, cwd string, mcpServers []McpServer) error {
+	return c.LoadSessionWithInstructions(ctx, sessionId, cwd, mcpServers, "")
+}
+
+func (c *Client) LoadSessionWithInstructions(ctx context.Context, sessionId, cwd string, mcpServers []McpServer, instructions string) error {
+	meta, err := c.customInstructionsMeta(instructions)
+	if err != nil {
+		return err
+	}
 	if !filepath.IsAbs(cwd) {
 		return fmt.Errorf("acp session/load: cwd must be absolute")
 	}
 	if mcpServers == nil {
 		mcpServers = []McpServer{}
 	}
-	params := SessionLoadParams{SessionId: sessionId, Cwd: cwd, McpServers: mcpServers}
+	params := SessionLoadParams{Meta: meta, SessionId: sessionId, Cwd: cwd, McpServers: mcpServers}
 	c.loadingSession.Store(true)
-	raw, err := c.rpc.Call(ctx, "session/load", params)
+	raw, err := c.callSessionSetup(ctx, "session/load", params, meta != nil)
 	c.loadingSession.Store(false)
 	if err != nil {
 		return fmt.Errorf("acp session/load: %w", err)

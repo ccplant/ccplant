@@ -4,11 +4,12 @@ import "testing"
 
 func TestProfileSystemPromptFile(t *testing.T) {
 	tests := []struct {
-		agentType string
-		wantPath  string
+		agentType       string
+		wantPath        string
+		wantPermissions string
 	}{
-		{agentType: "claude-acp", wantPath: "/home/agentapi/.claude/CLAUDE.md"},
-		{agentType: "codex-acp", wantPath: "/home/agentapi/.codex/AGENTS.md"},
+		{agentType: "claude-acp", wantPath: "/tmp/check/acp-profile-instructions", wantPermissions: "0600"},
+		{agentType: "codex-acp", wantPath: "/tmp/check/acp-profile-instructions", wantPermissions: "0600"},
 		{agentType: "pi", wantPath: "/home/agentapi/.pi/agent/AGENTS.md"},
 		{agentType: "cursor", wantPath: "/home/agentapi/workdir/repo/AGENTS.md"},
 		{agentType: "antigravity", wantPath: "/home/agentapi/workdir/repo/AGENTS.md"},
@@ -22,7 +23,11 @@ func TestProfileSystemPromptFile(t *testing.T) {
 			if file.Path != tt.wantPath {
 				t.Fatalf("Path = %q, want %q", file.Path, tt.wantPath)
 			}
-			if file.Content != "follow profile instructions" || file.Permissions != "0644" {
+			wantPermissions := tt.wantPermissions
+			if wantPermissions == "" {
+				wantPermissions = "0644"
+			}
+			if file.Content != "follow profile instructions" || file.Permissions != wantPermissions {
 				t.Fatalf("file = %#v", file)
 			}
 		})

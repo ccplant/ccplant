@@ -64,8 +64,9 @@ type Client struct {
 	mu     sync.Mutex // guards encoder
 	nextID atomic.Int64
 
-	pendingMu sync.Mutex
-	pending   map[string]chan *Message // id → response channel
+	pendingMu    sync.Mutex
+	pending      map[string]chan *Message // id → response channel
+	privateCalls map[string]bool
 
 	reqHandlers   map[string]RequestHandler
 	notifHandlers map[string]NotificationHandler
@@ -80,6 +81,7 @@ func New(r io.Reader, w io.Writer, verbose bool) *Client {
 		encoder:       json.NewEncoder(w),
 		decoder:       json.NewDecoder(r),
 		pending:       make(map[string]chan *Message),
+		privateCalls:  make(map[string]bool),
 		reqHandlers:   make(map[string]RequestHandler),
 		notifHandlers: make(map[string]NotificationHandler),
 		verbose:       verbose,
@@ -109,6 +111,14 @@ func (c *Client) RegisterNotificationHandler(method string, h NotificationHandle
 
 // Call sends a JSON-RPC request and waits for the response.
 func (c *Client) Call(ctx context.Context, method string, params interface{}) (json.RawMessage, error) {
+	return c.call(ctx, method, params, false)
+}
+
+func (c *Client) CallPrivate(ctx context.Context, method string, params interface{}) (json.RawMessage, error) {
+	return c.call(ctx, method, params, true)
+}
+
+func (c *Client) call(ctx context.Context, method string, params interface{}, private bool) (json.RawMessage, error) {
 	id := c.nextID.Add(1)
 	idStr := fmt.Sprintf("%d", id)
 	idRaw, _ := json.Marshal(idStr)
@@ -128,11 +138,15 @@ func (c *Client) Call(ctx context.Context, method string, params interface{}) (j
 	replyCh := make(chan *Message, 1)
 	c.pendingMu.Lock()
 	c.pending[idStr] = replyCh
+	if private {
+		c.privateCalls[idStr] = true
+	}
 	c.pendingMu.Unlock()
 
-	if err := c.send(msg); err != nil {
+	if err := c.sendMessage(msg, private); err != nil {
 		c.pendingMu.Lock()
 		delete(c.pending, idStr)
+		delete(c.privateCalls, idStr)
 		c.pendingMu.Unlock()
 		return nil, err
 	}
@@ -225,11 +239,25 @@ func (c *Client) Listen(ctx context.Context) error {
 			return fmt.Errorf("jsonrpc: unmarshal: %w", err)
 		}
 
-		if c.rawLog && msg.Method != "elicitation/create" {
+		if private := c.privateResponse(&msg); c.rawLog && msg.Method != "elicitation/create" && !private {
 			log.Printf("[acp-raw-json] <-- %s", raw)
 		}
 		c.dispatch(ctx, &msg)
 	}
+}
+
+// A late response can echo request data even after the call was cancelled.
+func (c *Client) privateResponse(msg *Message) bool {
+	if msg.ID == nil || msg.Method != "" {
+		return false
+	}
+	var id string
+	_ = json.Unmarshal(*msg.ID, &id)
+	c.pendingMu.Lock()
+	defer c.pendingMu.Unlock()
+	private := c.privateCalls[id]
+	delete(c.privateCalls, id)
+	return private
 }
 
 func (c *Client) dispatch(ctx context.Context, msg *Message) {
