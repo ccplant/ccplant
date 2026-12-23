@@ -81,6 +81,8 @@ Addon は `api.integration.addon-security-boundary` でcatalog認証とresource 
 
 ## ローカル起動
 
+`api.integration.kv-backfill-secret` は `E2E_KV_SERVER_BINARY` に指定した `ccplant-server`（preview 検証では preview image から取り出したバイナリ）を実行します。`E2E_KV_POSTGRES_BIN_DIR` に `initdb` と `pg_ctl` のディレクトリを指定し、非 root ユーザーで実行します。一時ディレクトリ内の libSQL と Unix ソケットで接続する PostgreSQL に別々の暗号鍵を設定します。Kubernetes API fixture からの初期コピー、バックエンドの自動選択、両方向のコピー、dry-run と再実行を確認し、テスト終了時に DB と fixture を破棄します。
+
 `api.session.claude-async-task-status-under-burst` は preview 専用 Pool の Session Pod 内で、そのイメージの `ccplant acp-server` と模擬 ACP エージェントを起動します。更新を集中させ、タスク完了と `end_turn` の後に `/status` が `stable` を返すことを検証します。モデル API は呼び出さず、Session と一時ファイルはテストが削除します。preview では `E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_PARAM_MANAGER_NAMESPACE` と、必要に応じて `E2E_KUBECTL` を指定します。ローカルでは `E2E_PARAM_LOCAL_CCPLANT_BINARY` に検証対象バイナリの絶対パスを指定します。Node.js と `mkfifo` が必要です。
 
 `api.integration.frontend-proxy-stdout` は、Helm でレンダリングしたサイドカー設定をローカルの nginx で起動し、アクセスログと上流エラーが stdout に出ること、正常なリクエストのクエリ文字列がアクセスログに含まれないことを確認します。Linux 上の PATH に Helm と nginx が必要です。`E2E_PARAM_LOCAL_NGINX=true` を指定してください。一時 Unix ソケットとループバックの上流サーバーはテスト終了時に破棄します。
