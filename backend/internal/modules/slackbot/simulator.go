@@ -323,6 +323,14 @@ func (s *simulationSessionManager) ListSessions(filter entities.SessionFilter) [
 	}
 	return nil
 }
+func (s *simulationSessionManager) ListSessionsContext(ctx context.Context, filter entities.SessionFilter) ([]entities.Session, error) {
+	if reader, ok := s.reader.(interface {
+		ListSessionsContext(context.Context, entities.SessionFilter) ([]entities.Session, error)
+	}); ok {
+		return reader.ListSessionsContext(ctx, filter)
+	}
+	return s.ListSessions(filter), nil
+}
 func (s *simulationSessionManager) ListAttachableSlackSessions(ctx context.Context, assignment SlackSessionAssignment) ([]SlackSessionSummary, error) {
 	control, ok := s.reader.(SlackSessionControl)
 	if !ok {

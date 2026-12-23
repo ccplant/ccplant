@@ -1339,7 +1339,7 @@ scenarios:
       source_session_profile_id: ""
   - id: api.integration.slackbot-shared-credential-thread-reuse
     category: integration
-    description: Settings Secretを使うSlackBotで実sessionを作成し、同一threadのmentionなし返信が既存sessionへルーティングされることを検証する
+    description: Settings Secretを使うSlackBotで実sessionを作成し、別の利用許可済みメンバーからの同一threadのmentionなし返信が既存sessionへルーティングされることを検証する
     kind: go-test
     package: ./scenarios/api
     test: TestSlackBotSharedCredentialThreadReuse

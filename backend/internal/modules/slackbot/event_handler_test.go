@@ -506,20 +506,29 @@ func TestAttachedThreadAcceptsFollowUpWithoutMention(t *testing.T) {
 	bot := entities.NewSlackBot("bot-1", "bot", "owner")
 	bot.SetAllowedEventTypes([]string{"app_mention"})
 	bot.SetSettingsSecret("shared", "bot-token", "app-token")
+	bot.SetAllowedUserIDs([]string{"U1", "U2"})
 	repo.bots[bot.ID()] = bot
 	otherBot := entities.NewSlackBot("bot-2", "other bot", "owner")
 	otherBot.SetSettingsSecret("different", "bot-token", "app-token")
-	manager := &mockSessionManager{existingSessions: []entities.Session{&mockSession{id: "session-1", status: "active", tags: map[string]string{
+	manager := &mockSessionManager{existingSessions: []entities.Session{entities.NewProxySessionWithStatus("session-2", "owner", entities.ScopeUser, "", map[string]string{
+		"slackbot_id": "bot-1", "slack_channel": "C1", "slack_thread_ts": "100.1", "slack_workspace_id": "T1", "slack_member_id": "U2", "slack_delivery_transport": "worker-rpc-v1",
+	}, time.Now(), "active"), entities.NewProxySessionWithStatus("session-1", "owner", entities.ScopeUser, "", map[string]string{
 		"slackbot_id": "bot-1", "slack_channel": "C1", "slack_thread_ts": "100.1", "slack_workspace_id": "T1", "slack_member_id": "U1", "slack_delivery_transport": "worker-rpc-v1",
-	}}}}
+	}, time.Now().Add(-time.Minute), "active")}}
 	outbox := &eventOutbox{}
 	handler := NewSlackBotEventHandler(repo, manager, "secret", "bot-token", &simulationSlackClient{}, "", false, nil).
 		WithDeliveryOutbox(outbox)
 	handler.synchronous = true
 	payload := buildEventPayload("C1", "続きの依頼です")
 	payload.Event.ThreadTs, payload.Event.Ts = "100.1", "100.2"
+	payload.Event.User = "U3"
+	reason, err := processSlackEventPayload(context.Background(), slackBotCredentialGroupKey(bot), "UBOT", payload, handler)
+	require.NoError(t, err)
+	require.Equal(t, slackIngressReasonMessageWithoutMention, reason)
+	require.Empty(t, outbox.assignments)
 
-	reason, err := processSlackEventPayload(context.Background(), slackBotCredentialGroupKey(otherBot), "UBOT", payload, handler)
+	payload.Event.User = "U2"
+	reason, err = processSlackEventPayload(context.Background(), slackBotCredentialGroupKey(otherBot), "UBOT", payload, handler)
 	require.NoError(t, err)
 	require.Equal(t, slackIngressReasonMessageWithoutMention, reason)
 	require.Empty(t, outbox.assignments)
@@ -529,6 +538,8 @@ func TestAttachedThreadAcceptsFollowUpWithoutMention(t *testing.T) {
 	require.Empty(t, reason)
 	require.Len(t, outbox.assignments, 1)
 	require.Equal(t, "session-1", outbox.assignments[0].SessionID)
+	require.Equal(t, "U1", outbox.assignments[0].MemberID)
+	require.Equal(t, "U2", outbox.assignments[0].ReplyMemberID)
 	require.Zero(t, manager.createdCount())
 }
 

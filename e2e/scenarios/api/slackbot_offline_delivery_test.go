@@ -182,6 +182,7 @@ func testSlackBotOfflineDelivery(t *testing.T, verifyReplay, verifySharedCredent
 		}
 		secretPath = collection + "/" + url.PathEscape(secret.ID)
 		botConfig["secret"] = map[string]string{"secret_id": secret.ID}
+		botConfig["allowed_user_ids"] = []string{"U-E2E", "U-E2E-REPLY"}
 	}
 	var created slackBotState
 	request(t, c, http.MethodPost, "/slackbots", botConfig, &created, http.StatusCreated)
@@ -206,7 +207,7 @@ func testSlackBotOfflineDelivery(t *testing.T, verifyReplay, verifySharedCredent
 			"dry_run": false, "assume_active": true, "bot_user_id": "U-BOT",
 			"team_id": "T-E2E", "channel_name": channelName,
 			"event": map[string]string{
-				"type": "message", "channel": "C-E2E", "user": "U-E2E",
+				"type": "message", "channel": "C-E2E", "user": "U-E2E-REPLY",
 				"text": "continue in this thread", "ts": fmt.Sprintf("%d.000003", time.Now().Unix()), "thread_ts": rootTS,
 			},
 		}, &followUp, http.StatusOK)
