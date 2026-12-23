@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"sync"
 )
 
 type ReplicationMode string
@@ -18,7 +18,9 @@ const (
 type ReplicatedStore struct {
 	primary   Store
 	secondary Store
-	mode      ReplicationMode
+	worker    *replicationWorker
+	closeOnce sync.Once
+	closeErr  error
 }
 
 func NewReplicatedStore(primary, secondary Store, mode ReplicationMode) (*ReplicatedStore, error) {
@@ -28,7 +30,17 @@ func NewReplicatedStore(primary, secondary Store, mode ReplicationMode) (*Replic
 	if mode != ReplicationModeBestEffort && mode != ReplicationModeRollback {
 		return nil, fmt.Errorf("unsupported replication mode %q", mode)
 	}
-	return &ReplicatedStore{primary: primary, secondary: secondary, mode: mode}, nil
+	store := &ReplicatedStore{primary: primary, secondary: secondary}
+	if mode == ReplicationModeBestEffort {
+		store.worker = newReplicationWorker(primary, secondary, nil, defaultReplicationLimits)
+	}
+	return store, nil
+}
+
+// NewBestEffortStoreWithSecondaryOpener retries a failed startup connection
+// from the worker. Requests can continue using the primary while it reconnects.
+func NewBestEffortStoreWithSecondaryOpener(primary Store, open func(context.Context) (Store, error)) *ReplicatedStore {
+	return &ReplicatedStore{primary: primary, worker: newReplicationWorker(primary, nil, open, defaultReplicationLimits)}
 }
 
 func (s *ReplicatedStore) Get(ctx context.Context, kind Kind, namespace, key string) (Record, error) {
@@ -48,8 +60,15 @@ func (s *ReplicatedStore) Scan(ctx context.Context, query ScanQuery) ([]Record, 
 }
 
 func (s *ReplicatedStore) Create(ctx context.Context, record Record) (Record, error) {
+	if s.worker != nil {
+		result, err := s.primary.Create(ctx, record)
+		if err == nil {
+			s.worker.enqueue(record)
+		}
+		return result, err
+	}
 	var result Record
-	err := s.withRecordLock(ctx, record, func(ctx context.Context) error {
+	err := WithRecordLock(ctx, s.secondary, record, func(ctx context.Context) error {
 		var err error
 		result, err = s.create(ctx, record)
 		return err
@@ -71,10 +90,6 @@ func (s *ReplicatedStore) create(ctx context.Context, record Record) (Record, er
 }
 
 func (s *ReplicatedStore) handleCreateFailure(ctx context.Context, created Record, secondaryErr error) (Record, error) {
-	if s.mode == ReplicationModeBestEffort {
-		log.Printf("[KV_REPLICATION] secondary create failed kind=%s namespace=%s key=%s: %v", created.Kind, created.Namespace, created.Key, secondaryErr)
-		return created, nil
-	}
 	if rollbackErr := s.primary.Delete(ctx, created.Kind, created.Namespace, created.Key, created.Version); rollbackErr != nil {
 		return Record{}, fmt.Errorf("%w: secondary create: %v; primary rollback: %v", ErrInDoubt, secondaryErr, rollbackErr)
 	}
@@ -82,8 +97,15 @@ func (s *ReplicatedStore) handleCreateFailure(ctx context.Context, created Recor
 }
 
 func (s *ReplicatedStore) Update(ctx context.Context, record Record) (Record, error) {
+	if s.worker != nil {
+		result, err := s.primary.Update(ctx, record)
+		if err == nil {
+			s.worker.enqueue(record)
+		}
+		return result, err
+	}
 	var result Record
-	err := s.withRecordLock(ctx, record, func(ctx context.Context) error {
+	err := WithRecordLock(ctx, s.secondary, record, func(ctx context.Context) error {
 		var err error
 		result, err = s.update(ctx, record)
 		return err
@@ -114,10 +136,6 @@ func (s *ReplicatedStore) update(ctx context.Context, record Record) (Record, er
 	if secondaryErr == nil {
 		return updated, nil
 	}
-	if s.mode == ReplicationModeBestEffort {
-		log.Printf("[KV_REPLICATION] secondary update failed kind=%s namespace=%s key=%s: %v", record.Kind, record.Namespace, record.Key, secondaryErr)
-		return updated, nil
-	}
 	previous.Version = updated.Version
 	if _, rollbackErr := s.primary.Update(ctx, previous); rollbackErr != nil {
 		return Record{}, fmt.Errorf("%w: secondary update: %v; primary rollback: %v", ErrInDoubt, secondaryErr, rollbackErr)
@@ -127,22 +145,16 @@ func (s *ReplicatedStore) update(ctx context.Context, record Record) (Record, er
 
 func (s *ReplicatedStore) Delete(ctx context.Context, kind Kind, namespace, key string, version int64) error {
 	target := Record{Kind: kind, Namespace: namespace, Key: key}
-	return s.withRecordLock(ctx, target, func(ctx context.Context) error {
+	if s.worker != nil {
+		if err := s.primary.Delete(ctx, kind, namespace, key, version); err != nil {
+			return err
+		}
+		s.worker.enqueue(target)
+		return nil
+	}
+	return WithRecordLock(ctx, s.secondary, target, func(ctx context.Context) error {
 		return s.delete(ctx, kind, namespace, key, version)
 	})
-}
-
-func (s *ReplicatedStore) withRecordLock(ctx context.Context, target Record, callback func(context.Context) error) error {
-	err := WithRecordLock(ctx, s.secondary, target, callback)
-	if err == nil || s.mode != ReplicationModeBestEffort {
-		return err
-	}
-	// best_effort explicitly allows the primary to remain writable while the
-	// secondary is unavailable. In that mode a lock outage has the same
-	// availability semantics as a replication outage; run the mutation and let
-	// the existing best-effort handling report the secondary failure.
-	log.Printf("[KV_REPLICATION] destination lock unavailable; continuing best-effort kind=%s namespace=%s key=%s: %v", target.Kind, target.Namespace, target.Key, err)
-	return callback(ctx)
 }
 
 func (s *ReplicatedStore) delete(ctx context.Context, kind Kind, namespace, key string, version int64) error {
@@ -154,7 +166,7 @@ func (s *ReplicatedStore) delete(ctx context.Context, kind Kind, namespace, key 
 	if errors.Is(secondaryErr, ErrNotFound) {
 		secondaryErr = nil
 		secondaryRecord = Record{}
-	} else if secondaryErr != nil && s.mode == ReplicationModeRollback {
+	} else if secondaryErr != nil {
 		return fmt.Errorf("secondary read before delete: %w", secondaryErr)
 	}
 	if err := s.primary.Delete(ctx, kind, namespace, key, version); err != nil {
@@ -166,10 +178,6 @@ func (s *ReplicatedStore) delete(ctx context.Context, kind Kind, namespace, key 
 	if secondaryErr == nil {
 		return nil
 	}
-	if s.mode == ReplicationModeBestEffort {
-		log.Printf("[KV_REPLICATION] secondary delete failed kind=%s namespace=%s key=%s: %v", kind, namespace, key, secondaryErr)
-		return nil
-	}
 	previous.Version = 0
 	if _, rollbackErr := s.primary.Create(ctx, previous); rollbackErr != nil {
 		return fmt.Errorf("%w: secondary delete: %v; primary rollback: %v", ErrInDoubt, secondaryErr, rollbackErr)
@@ -178,5 +186,31 @@ func (s *ReplicatedStore) delete(ctx context.Context, kind Kind, namespace, key 
 }
 
 func (s *ReplicatedStore) Close() error {
-	return errors.Join(s.primary.Close(), s.secondary.Close())
+	s.closeOnce.Do(func() {
+		if s.worker != nil {
+			if err := s.worker.drain(); err != nil {
+				s.closeErr = err
+				// A native driver call can outlive cancellation. Close the stores
+				// only after the remaining worker exits.
+				go func() {
+					<-s.worker.done
+					_ = s.closeStores()
+				}()
+				return
+			}
+		}
+		s.closeErr = s.closeStores()
+	})
+	return s.closeErr
+}
+
+func (s *ReplicatedStore) closeStores() error {
+	secondary := s.secondary
+	if s.worker != nil {
+		secondary = s.worker.secondary
+	}
+	if secondary == nil {
+		return s.primary.Close()
+	}
+	return errors.Join(s.primary.Close(), secondary.Close())
 }

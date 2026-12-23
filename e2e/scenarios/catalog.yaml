@@ -18,6 +18,13 @@ scenarios:
     package: ./scenarios/api
     test: TestWorkerControlAPIStartupBackoff
     timeout: 1m
+  - id: api.integration.kv-best-effort-writes
+    category: integration
+    description: PostgreSQL secondary の応答が止まっても API の書き込みが返り、復旧後に最新値と削除が反映されることを確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestKVBestEffortWritesDuringSecondaryOutage
+    timeout: 90s
   - id: api.integration.kv-secondary-best-effort-startup
     category: integration
     description: secondary の libSQL が 503 を返しても best_effort で API が起動することを検証する

@@ -1002,8 +1002,11 @@ func buildApplicationKVStore(cfg config.KVStoreConfig, kubeClient kubernetes.Int
 	secondary, err := buildKVBackend(*cfg.Secondary, kubeClient)
 	if err != nil {
 		if mode == kvstore.ReplicationModeBestEffort {
-			log.Printf("[KV_REPLICATION] Secondary initialization failed (backend=%s); continuing with primary only until restart", cfg.Secondary.Backend)
-			return primary, true, nil
+			log.Printf("[KV_REPLICATION] Secondary initialization failed (backend=%s); retrying on queued writes", cfg.Secondary.Backend)
+			replicated := kvstore.NewBestEffortStoreWithSecondaryOpener(primary, func(ctx context.Context) (kvstore.Store, error) {
+				return buildKVBackendContext(ctx, *cfg.Secondary, kubeClient)
+			})
+			return replicated, true, nil
 		}
 		_ = primary.Close()
 		return nil, false, fmt.Errorf("secondary: %w", err)
@@ -1062,6 +1065,10 @@ func configuredKVBackend(cfg config.KVStoreConfig) string {
 const libSQLInitializationTimeout = 5 * time.Minute
 
 func buildKVBackend(cfg config.KVStoreBackendConfig, kubeClient kubernetes.Interface) (kvstore.Store, error) {
+	return buildKVBackendContext(context.Background(), cfg, kubeClient)
+}
+
+func buildKVBackendContext(ctx context.Context, cfg config.KVStoreBackendConfig, kubeClient kubernetes.Interface) (kvstore.Store, error) {
 	switch cfg.Backend {
 	case "", "kubernetes":
 		return kvstore.NewKubernetesStore(kubeClient), nil
@@ -1069,7 +1076,7 @@ func buildKVBackend(cfg config.KVStoreBackendConfig, kubeClient kubernetes.Inter
 		if strings.TrimSpace(cfg.DatabaseURL) == "" {
 			return nil, errors.New("database_url is required for libSQL")
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), libSQLInitializationTimeout)
+		ctx, cancel := context.WithTimeout(ctx, libSQLInitializationTimeout)
 		defer cancel()
 		store, err := kvstore.NewLibSQLStore(ctx, cfg.DatabaseURL, cfg.AuthToken)
 		if err != nil {
@@ -1102,7 +1109,7 @@ func buildKVBackend(cfg config.KVStoreBackendConfig, kubeClient kubernetes.Inter
 		if cfg.Encryption.ActiveKeyID == "" || len(cfg.Encryption.Keys) == 0 {
 			return nil, errors.New("KV encryption keys are required for postgres-encrypted")
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
 		store, err := kvstore.NewPostgreSQLStore(ctx, cfg.DatabaseURL)
 		if err != nil {
