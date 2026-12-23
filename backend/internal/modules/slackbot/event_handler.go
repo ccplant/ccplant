@@ -90,7 +90,7 @@ type RelayAssignment struct {
 
 // SessionRelay owns agent-to-Slack delivery outside the agent runtime.
 type SessionRelay interface {
-	Ensure(context.Context, RelayAssignment, string)
+	Ensure(ctx context.Context, assignment RelayAssignment, botToken, initialEventID string)
 }
 
 // DeliveryOutbox persists both directions before a worker performs an external
@@ -795,7 +795,7 @@ func (h *SlackBotEventHandler) processEvent(ctx context.Context, botID string, p
 				}
 				if h.relay != nil {
 					if botToken, tokenErr := h.getBotToken(bgCtx, bot); tokenErr == nil {
-						h.relay.Ensure(bgCtx, assignment, botToken)
+						h.relay.Ensure(bgCtx, assignment, botToken, "")
 					}
 				}
 				log.Printf("[SLACKBOT] Enqueued attached follow-up for session %s", session.ID())
@@ -813,7 +813,7 @@ func (h *SlackBotEventHandler) processEvent(ctx context.Context, botID string, p
 			}
 			if h.relay != nil {
 				if botToken, tokenErr := h.getBotToken(bgCtx, bot); tokenErr == nil {
-					h.relay.Ensure(bgCtx, assignment, botToken)
+					h.relay.Ensure(bgCtx, assignment, botToken, "")
 				}
 			}
 			log.Printf("[SLACKBOT] Routed unmentioned follow-up to attached session %s", session.ID())
@@ -994,7 +994,12 @@ func (h *SlackBotEventHandler) processEvent(ctx context.Context, botID string, p
 			if tokenErr != nil {
 				log.Printf("[SLACKBOT] Failed to resolve relay token: %v", tokenErr)
 			} else {
-				h.relay.Ensure(asyncCtx, RelayAssignment{SessionID: result.SessionID, BotID: botID, Channel: channel, ThreadTS: threadKey, WorkspaceID: payload.TeamID, MemberID: event.User}, botToken)
+				initialEventID := ""
+				if !result.SessionReused {
+					// The first reply can be written before the bridge accepts an SSE connection.
+					initialEventID = "-1"
+				}
+				h.relay.Ensure(asyncCtx, RelayAssignment{SessionID: result.SessionID, BotID: botID, Channel: channel, ThreadTS: threadKey, WorkspaceID: payload.TeamID, MemberID: event.User}, botToken, initialEventID)
 			}
 		}
 		if !result.SessionReused && bot.NotifyOnSessionCreated() {
@@ -1115,7 +1120,7 @@ func (h *SlackBotEventHandler) handleSlackCommand(ctx context.Context, payload S
 			h.relay.Ensure(context.WithoutCancel(ctx), RelayAssignment{
 				SessionID: session.ID, BotID: assignment.BotID, Channel: assignment.Channel, ThreadTS: assignment.ThreadTS,
 				WorkspaceID: assignment.WorkspaceID, MemberID: assignment.MemberID,
-			}, botToken)
+			}, botToken, "")
 		}
 		post(fmt.Sprintf(":white_check_mark: セッション `%s` をこのスレッドに接続しました。以降の投稿はこのセッションへ送信されます。", session.ID))
 	}
@@ -1212,7 +1217,7 @@ func (h *SlackBotEventHandler) HandleSlackBlockInteraction(ctx context.Context, 
 		h.relay.Ensure(context.WithoutCancel(ctx), RelayAssignment{
 			SessionID: session.ID, BotID: assignment.BotID, Channel: assignment.Channel, ThreadTS: assignment.ThreadTS,
 			WorkspaceID: assignment.WorkspaceID, MemberID: assignment.MemberID,
-		}, botToken)
+		}, botToken, "")
 	}
 	message := fmt.Sprintf(":white_check_mark: セッション `%s` に接続しました。ここからそのまま依頼できます。", session.ID)
 	return h.channelResolver.PostMessage(ctx, assignment.Channel, assignment.ThreadTS, message, botToken)

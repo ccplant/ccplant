@@ -58,7 +58,7 @@ func (m *commandSessionManager) AttachSlackSession(_ context.Context, sessionID 
 
 type commandRelay struct{ assignments []RelayAssignment }
 
-func (r *commandRelay) Ensure(_ context.Context, assignment RelayAssignment, _ string) {
+func (r *commandRelay) Ensure(_ context.Context, assignment RelayAssignment, _, _ string) {
 	r.assignments = append(r.assignments, assignment)
 }
 
