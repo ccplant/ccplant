@@ -155,6 +155,11 @@ func runWorkerCycle(ctx context.Context, cfg *config.Config, runtimeNamespace st
 		defer workers.Done()
 		ttlWorker.Run(ctx)
 	}()
+	workers.Add(1)
+	go func() {
+		defer workers.Done()
+		runGitHubBrokerCleanup(ctx, remote, time.Hour)
+	}()
 	var runErr error
 	select {
 	case <-ctx.Done():
@@ -167,6 +172,21 @@ func runWorkerCycle(ctx context.Context, cfg *config.Config, runtimeNamespace st
 	ttlWorker.Stop()
 	workers.Wait()
 	return true, runErr
+}
+
+func runGitHubBrokerCleanup(ctx context.Context, remote *controlapi.SessionManager, interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for ctx.Err() == nil {
+		if err := remote.CleanupGitHubBrokerLeases(ctx); err != nil && ctx.Err() == nil {
+			log.Printf("[GITHUB_BROKER] Cleanup API failed: %v", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
 }
 
 func newIntegratedSlackManager(ctx context.Context, cfg *config.Config, runtimeNamespace string) (*slackbot.SlackSocketManager, *slackbot.DeliveryWorker, error) {

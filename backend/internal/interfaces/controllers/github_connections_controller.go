@@ -2618,6 +2618,46 @@ func shortHash(value string) string {
 	return hex.EncodeToString(sum[:8])
 }
 
+// CleanupBrokerLeases removes expired leases through the authenticated worker API.
+func (c *GitHubConnectionsController) CleanupBrokerLeases(ec echo.Context) error {
+	ctx := ec.Request().Context()
+	now := time.Now().UTC()
+	secrets := c.client.CoreV1().Secrets(c.namespace)
+	options := metav1.ListOptions{LabelSelector: githubBrokerLeaseLabel + "=true", Limit: 500}
+	var cleanupErr error
+	for {
+		page, err := secrets.List(ctx, options)
+		if err != nil {
+			cleanupErr = errors.Join(cleanupErr, err)
+			break
+		}
+		for _, secret := range page.Items {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			var lease githubBrokerLease
+			if json.Unmarshal(secret.Data["record.json"], &lease) != nil || lease.ExpiresAt.IsZero() || lease.ExpiresAt.After(now) {
+				continue
+			}
+			// A lease may have been renewed since the list snapshot.
+			err := secrets.Delete(ctx, secret.Name, metav1.DeleteOptions{
+				Preconditions: &metav1.Preconditions{ResourceVersion: &secret.ResourceVersion},
+			})
+			if err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
+				cleanupErr = errors.Join(cleanupErr, err)
+			}
+		}
+		options.Continue = page.Continue
+		if options.Continue == "" {
+			break
+		}
+	}
+	if cleanupErr != nil {
+		return echo.NewHTTPError(http.StatusServiceUnavailable, "failed to clean up expired GitHub broker leases").SetInternal(cleanupErr)
+	}
+	return ec.NoContent(http.StatusNoContent)
+}
+
 func (c *GitHubConnectionsController) RevokeBrokerLeases(ctx context.Context, sessionID string) error {
 	secrets, err := c.client.CoreV1().Secrets(c.namespace).List(ctx, metav1.ListOptions{LabelSelector: githubBrokerLeaseLabel + "=true,agentapi.ccplant.io/session-id-hash=" + shortHash(sessionID)})
 	if err != nil {
