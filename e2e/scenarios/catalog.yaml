@@ -1326,12 +1326,25 @@ scenarios:
     timeout: 2m
   - id: api.integration.slackbot-offline-delivery
     category: integration
-    description: Slackを使わないsynthetic eventでprofileだけに指定したagentとpoolから実sessionを作成し、同一threadの再利用、route経由のagent返信取得、Settings Secretを使う接続でのmentionなし返信のルーティングを検証する
+    description: Slackを使わないsynthetic eventでprofileだけに指定したagentとpoolから実sessionを作成し、同一threadの再利用とroute経由のagent返信取得を検証する
     kind: go-test
     package: ./scenarios/api
     test: TestSlackBotOfflineDelivery
     timeout: 8m
     capabilities: [external-session-manager, billable-agent]
+    parameters:
+      live_session: true
+      pool: ""
+      agent_type: pi
+      source_session_profile_id: ""
+  - id: api.integration.slackbot-shared-credential-thread-reuse
+    category: integration
+    description: Settings Secretを使うSlackBotで実sessionを作成し、同一threadのmentionなし返信が既存sessionへルーティングされることを検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSlackBotSharedCredentialThreadReuse
+    timeout: 6m
+    capabilities: [external-session-manager]
     parameters:
       live_session: true
       pool: ""

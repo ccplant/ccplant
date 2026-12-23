@@ -52,14 +52,18 @@ func (f slackBotRelayFrame) agentText() string {
 // a Slack workspace. The simulation endpoint replaces only Socket Mode and the
 // Slack Web API boundary; session creation and reuse remain real.
 func TestSlackBotOfflineDelivery(t *testing.T) {
-	testSlackBotOfflineDelivery(t, false)
+	testSlackBotOfflineDelivery(t, false, false)
 }
 
 func TestSlackBotInitialReplyReplay(t *testing.T) {
-	testSlackBotOfflineDelivery(t, true)
+	testSlackBotOfflineDelivery(t, true, false)
 }
 
-func testSlackBotOfflineDelivery(t *testing.T, verifyReplay bool) {
+func TestSlackBotSharedCredentialThreadReuse(t *testing.T) {
+	testSlackBotOfflineDelivery(t, false, true)
+}
+
+func testSlackBotOfflineDelivery(t *testing.T, verifyReplay, verifySharedCredential bool) {
 	t.Helper()
 	if !strings.EqualFold(os.Getenv("E2E_PARAM_LIVE_SESSION"), "true") {
 		t.Skip("set E2E_PARAM_LIVE_SESSION=true to allocate the SlackBot session")
@@ -135,8 +139,11 @@ func testSlackBotOfflineDelivery(t *testing.T, verifyReplay bool) {
 	}
 	profilePath = "/session-profiles/" + url.PathEscape(profile.ID)
 
-	var created slackBotState
-	request(t, c, http.MethodPost, "/slackbots", map[string]any{
+	initialTemplate := "Reply with exactly this marker and no other text: {{.event.text}}"
+	if verifySharedCredential {
+		initialTemplate = `{{""}}`
+	}
+	botConfig := map[string]any{
 		// Keep the bot paused so no Socket Mode worker can contact Slack. Each
 		// synthetic request opts into active event evaluation locally.
 		"name": name, "scope": "user", "status": "paused",
@@ -147,59 +154,14 @@ func testSlackBotOfflineDelivery(t *testing.T, verifyReplay bool) {
 		"app_token": "xapp-" + name,
 		"session_config": map[string]any{
 			"session_profile_id":       profile.ID,
-			"initial_message_template": "Reply with exactly this marker and no other text: {{.event.text}}",
+			"initial_message_template": initialTemplate,
 			"reuse_message_template":   "Reply with exactly this marker and no other text: {{.event.text}}",
 			"tags":                     map[string]string{"e2e_run": name},
 			// agent_type intentionally exists only in the profile. This catches a
 			// SlackBot fallback overriding the authoritative profile resolution.
 		},
-	}, &created, http.StatusCreated)
-	if created.ID == "" || created.Status != "paused" {
-		t.Fatalf("unexpected created SlackBot: %+v", created)
 	}
-	botPath = "/slackbots/" + url.PathEscape(created.ID)
-
-	first := simulateSlackBotDelivery(t, c, botPath, channelName, rootTS, "", firstReplyMarker)
-	if first.DryRun || first.Decision != "create_or_reuse" || first.Session == nil || first.Session.ID == "" || first.Session.Reused {
-		t.Fatalf("initial offline delivery did not create a session: %+v", first)
-	}
-	sessionID := first.Session.ID
-	waitForSessionStatus(t, c, name, sessionID, 4*time.Minute, "active", "running", "stable")
-	waitForSingleRunningOwner(t, c, sessionID, pool, 90*time.Second)
-	waitForSlackBotRouteReply(t, c, sessionID, firstReplyMarker, 3*time.Minute)
-	if verifyReplay {
-		if first.RelayCursor == nil || *first.RelayCursor != "-1" {
-			t.Fatal("new SlackBot session did not request replay from the beginning")
-		}
-		query := url.Values{
-			"slackbot_id": {created.ID}, "channel": {"C-E2E"}, "thread_ts": {rootTS},
-			"workspace_id": {"T-E2E"}, "member_id": {"U-E2E"},
-		}
-		waitForSlackBotReplayedReply(t, c, sessionID, query, workerToken, *first.RelayCursor, firstReplyMarker)
-	}
-
-	secondTS := fmt.Sprintf("%d.000002", time.Now().Unix())
-	second := simulateSlackBotDelivery(t, c, botPath, channelName, secondTS, rootTS, replyMarker)
-	if second.DryRun || second.Decision != "create_or_reuse" {
-		t.Fatalf("reused offline delivery was not admitted: %+v", second)
-	}
-	if second.Session == nil {
-		// When ingress finds the thread assignment, it sends directly to that
-		// session. The simulator records the send without invoking /start.
-		if !slices.Contains(second.SideEffects, "send_message_to_session") {
-			t.Fatalf("offline delivery did not route to the assigned thread: %+v", second)
-		}
-	} else {
-		if second.Session == nil || second.Session.ID != sessionID || !second.Session.Reused {
-			t.Fatalf("offline delivery did not reuse session %q: %+v", sessionID, second.Session)
-		}
-		waitForSlackBotRouteReply(t, c, sessionID, replyMarker, 3*time.Minute)
-	}
-	if verifyReplay && (second.RelayCursor == nil || *second.RelayCursor != "") {
-		t.Fatal("reused SlackBot session should subscribe without replaying its history")
-	}
-
-	if !verifyReplay {
+	if verifySharedCredential {
 		var user struct {
 			PrincipalID string `json:"principal_id"`
 		}
@@ -219,12 +181,26 @@ func testSlackBotOfflineDelivery(t *testing.T, verifyReplay bool) {
 			t.Fatal("created Settings Secret has no ID")
 		}
 		secretPath = collection + "/" + url.PathEscape(secret.ID)
-		request(t, c, http.MethodPut, botPath, map[string]any{
-			"secret": map[string]string{"secret_id": secret.ID},
-		}, nil, http.StatusOK)
+		botConfig["secret"] = map[string]string{"secret_id": secret.ID}
+	}
+	var created slackBotState
+	request(t, c, http.MethodPost, "/slackbots", botConfig, &created, http.StatusCreated)
+	if created.ID == "" || created.Status != "paused" {
+		t.Fatalf("unexpected created SlackBot: %+v", created)
+	}
+	botPath = "/slackbots/" + url.PathEscape(created.ID)
 
-		// The simulated worker now receives the event under the credential group
-		// key. The existing session still stores the registered SlackBot ID.
+	first := simulateSlackBotDelivery(t, c, botPath, channelName, rootTS, "", firstReplyMarker)
+	if first.DryRun || first.Decision != "create_or_reuse" || first.Session == nil || first.Session.ID == "" || first.Session.Reused {
+		t.Fatalf("initial offline delivery did not create a session: %+v", first)
+	}
+	sessionID := first.Session.ID
+	if verifySharedCredential {
+		// Slack can route a reply as soon as the session assignment is visible,
+		// including while the runner is still being provisioned.
+		waitForSessionStatus(t, c, name, sessionID, 90*time.Second, "creating", "starting", "active", "running", "stable")
+		// The simulated worker receives the event under the credential group
+		// key. The existing session stores the registered SlackBot ID.
 		var followUp slackBotDeliverySimulation
 		request(t, c, http.MethodPost, botPath+"/simulate", map[string]any{
 			"dry_run": false, "assume_active": true, "bot_user_id": "U-BOT",
@@ -239,6 +215,45 @@ func testSlackBotOfflineDelivery(t *testing.T, verifyReplay bool) {
 			slices.Contains(followUp.SideEffects, "create_or_reuse_session") {
 			t.Fatalf("credential group did not route the unmentioned reply to the existing session: %+v", followUp)
 		}
+		sessions := webhookSessions(t, c, searchPath)
+		if len(sessions) != 1 || sessions[0].SessionID != sessionID {
+			t.Fatalf("thread reply did not preserve exactly one session: %+v", sessions)
+		}
+		return
+	}
+	waitForSessionStatus(t, c, name, sessionID, 4*time.Minute, "active", "running", "stable")
+	waitForSingleRunningOwner(t, c, sessionID, pool, 90*time.Second)
+	if verifyReplay {
+		if first.RelayCursor == nil || *first.RelayCursor != "-1" {
+			t.Fatal("new SlackBot session did not request replay from the beginning")
+		}
+		waitForSlackBotRouteReply(t, c, sessionID, firstReplyMarker, 3*time.Minute)
+		query := url.Values{
+			"slackbot_id": {created.ID}, "channel": {"C-E2E"}, "thread_ts": {rootTS},
+			"workspace_id": {"T-E2E"}, "member_id": {"U-E2E"},
+		}
+		waitForSlackBotReplayedReply(t, c, sessionID, query, workerToken, *first.RelayCursor, firstReplyMarker)
+	}
+
+	secondTS := fmt.Sprintf("%d.000002", time.Now().Unix())
+	second := simulateSlackBotDelivery(t, c, botPath, channelName, secondTS, rootTS, replyMarker)
+	if second.DryRun || second.Decision != "create_or_reuse" {
+		t.Fatalf("reused offline delivery was not admitted: %+v", second)
+	}
+	if verifyReplay && second.Session == nil {
+		// When ingress finds the thread assignment, it sends directly to that
+		// session. The simulator records the send without invoking /start.
+		if !slices.Contains(second.SideEffects, "send_message_to_session") {
+			t.Fatalf("offline delivery did not route to the assigned thread: %+v", second)
+		}
+	} else {
+		if second.Session == nil || second.Session.ID != sessionID || !second.Session.Reused {
+			t.Fatalf("offline delivery did not reuse session %q: %+v", sessionID, second.Session)
+		}
+		waitForSlackBotRouteReply(t, c, sessionID, replyMarker, 3*time.Minute)
+	}
+	if verifyReplay && (second.RelayCursor == nil || *second.RelayCursor != "") {
+		t.Fatal("reused SlackBot session should subscribe without replaying its history")
 	}
 
 	sessions := webhookSessions(t, c, searchPath)
