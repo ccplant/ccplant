@@ -18,6 +18,13 @@ scenarios:
     package: ./scenarios/api
     test: TestKVBackfillSecret
     timeout: 1m
+  - id: api.integration.session-manager-heartbeat-recovery
+    category: integration
+    description: Session Manager が起動時の 503、無応答、継続する heartbeat エラーから同一プロセスで復旧することを確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSessionManagerHeartbeatRecovery
+    timeout: 3m
   - id: api.integration.worker-control-startup-backoff
     category: integration
     description: control API の障害中に worker が再起動せず間隔を広げて再試行し、復旧後に lease 取得を再開することを検証する

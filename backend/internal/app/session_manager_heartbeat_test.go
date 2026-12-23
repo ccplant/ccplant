@@ -40,8 +40,11 @@ func TestManagerHeartbeatResumesAfterUnresponsiveAPIs(t *testing.T) {
 			unblocked := make(chan struct{})
 			kube := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if kubeCalls.Add(1) == 1 && blockedAPI == "kubernetes" {
-					<-r.Context().Done()
-					close(unblocked)
+					select {
+					case <-r.Context().Done():
+						close(unblocked)
+					case <-time.After(3 * time.Second):
+					}
 					return
 				}
 				w.Header().Set("Content-Type", "application/json")
@@ -51,8 +54,11 @@ func TestManagerHeartbeatResumesAfterUnresponsiveAPIs(t *testing.T) {
 			parent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				_, _ = io.Copy(io.Discard, r.Body)
 				if parentCalls.Add(1) == 1 && blockedAPI == "parent" {
-					<-r.Context().Done()
-					close(unblocked)
+					select {
+					case <-r.Context().Done():
+						close(unblocked)
+					case <-time.After(3 * time.Second):
+					}
 					return
 				}
 				_, _ = io.WriteString(w, `{"allocated_runner_ids":[]}`)
@@ -65,7 +71,7 @@ func TestManagerHeartbeatResumesAfterUnresponsiveAPIs(t *testing.T) {
 			cfg, manager := newHeartbeatTestManager(t, client)
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			attempt := managerHeartbeatAttempt(parent.URL, "manager", "test", cfg, manager)
+			attempt := managerHeartbeatAttempt(parent.URL, "manager", "test", cfg, manager, func(string) {})
 			iterations := 0
 			runManagerHeartbeatLoop(ctx, 10*time.Millisecond, 300*time.Millisecond, func(attemptCtx context.Context) {
 				attempt(attemptCtx)
@@ -105,7 +111,7 @@ func TestManagerHeartbeatSharesAllocationSnapshot(t *testing.T) {
 	manager.ConfigureSessionRunnerPool(parent.URL, "manager", "test", "one")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	managerHeartbeatAttempt(parent.URL, "manager", "test", cfg, manager)(ctx)
+	managerHeartbeatAttempt(parent.URL, "manager", "test", cfg, manager, func(string) {})(ctx)
 	if requests.Load() != 1 {
 		t.Fatalf("parent requests = %d, want one", requests.Load())
 	}
