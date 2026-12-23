@@ -8,11 +8,13 @@ import (
 	"time"
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
-	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/libsqlpool"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 )
 
-type LibSQLUsageRepository struct{ db *sql.DB }
+type LibSQLUsageRepository struct {
+	db       *sql.DB
+	postgres bool
+}
 
 var _ portrepos.UsageRepository = (*LibSQLUsageRepository)(nil)
 
@@ -20,11 +22,14 @@ func NewLibSQLUsageRepository(ctx context.Context, databaseURL, authToken string
 	if databaseURL == "" {
 		return nil, fmt.Errorf("usage database URL is required")
 	}
-	db, err := libsqlpool.Open(databaseURL, authToken)
+	return openSQLUsageRepository(ctx, databaseURL, authToken, false)
+}
+func openSQLUsageRepository(ctx context.Context, databaseURL, authToken string, postgres bool) (*LibSQLUsageRepository, error) {
+	db, err := openStatisticsDB(databaseURL, authToken, postgres)
 	if err != nil {
-		return nil, fmt.Errorf("open usage libSQL database: %w", err)
+		return nil, fmt.Errorf("open usage database: %w", err)
 	}
-	r := &LibSQLUsageRepository{db: db}
+	r := &LibSQLUsageRepository{db: db, postgres: postgres}
 	if err := r.initialize(ctx); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -38,23 +43,30 @@ func (r *LibSQLUsageRepository) initialize(ctx context.Context) error {
 event_id TEXT PRIMARY KEY, session_id TEXT NOT NULL, agent_session_id TEXT,
 turn_id TEXT, response_id TEXT, user_id TEXT NOT NULL, scope TEXT NOT NULL,
 team_id TEXT, agent_type TEXT NOT NULL, provider TEXT, model TEXT NOT NULL,
-input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0,
-cached_input_tokens INTEGER NOT NULL DEFAULT 0, cache_creation_tokens INTEGER NOT NULL DEFAULT 0,
-reasoning_tokens INTEGER NOT NULL DEFAULT 0, occurred_at TEXT NOT NULL, received_at TEXT NOT NULL)`,
+input_tokens BIGINT NOT NULL DEFAULT 0, output_tokens BIGINT NOT NULL DEFAULT 0,
+cached_input_tokens BIGINT NOT NULL DEFAULT 0, cache_creation_tokens BIGINT NOT NULL DEFAULT 0,
+reasoning_tokens BIGINT NOT NULL DEFAULT 0, occurred_at TEXT NOT NULL, received_at TEXT NOT NULL)`,
 		`CREATE INDEX IF NOT EXISTS agentapi_usage_events_session_time ON agentapi_usage_events(session_id, occurred_at)`,
 		`CREATE INDEX IF NOT EXISTS agentapi_usage_events_user_time ON agentapi_usage_events(user_id, occurred_at)`,
 		`CREATE INDEX IF NOT EXISTS agentapi_usage_events_team_time ON agentapi_usage_events(team_id, occurred_at)`,
 		`CREATE INDEX IF NOT EXISTS agentapi_usage_events_model_time ON agentapi_usage_events(model, occurred_at)`,
+	}
+	columns := []string{
+		"owner_user_id TEXT", "triggered_user_id TEXT", "session_profile_id TEXT",
+		"trigger_type TEXT", "trigger_id TEXT", "webhook_id TEXT", "schedule_id TEXT", "slackbot_id TEXT",
+	}
+	if r.postgres {
+		for _, column := range columns {
+			statements = append(statements, "ALTER TABLE agentapi_usage_events ADD COLUMN IF NOT EXISTS "+column)
+		}
+		return initializePostgresStatistics(ctx, r.db, statements)
 	}
 	for _, statement := range statements {
 		if _, err := r.db.ExecContext(ctx, statement); err != nil {
 			return fmt.Errorf("initialize usage schema: %w", err)
 		}
 	}
-	for _, column := range []string{
-		"owner_user_id TEXT", "triggered_user_id TEXT", "session_profile_id TEXT",
-		"trigger_type TEXT", "trigger_id TEXT", "webhook_id TEXT", "schedule_id TEXT", "slackbot_id TEXT",
-	} {
+	for _, column := range columns {
 		if err := r.ensureUsageColumn(ctx, column); err != nil {
 			return err
 		}
@@ -105,9 +117,9 @@ func (r *LibSQLUsageRepository) InsertEvents(ctx context.Context, events []entit
 	result := entities.UsageInsertResult{}
 	receivedAt := time.Now().UTC().Format(time.RFC3339Nano)
 	for _, event := range events {
-		res, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO agentapi_usage_events
+		res, err := tx.ExecContext(ctx, r.query(`INSERT OR IGNORE INTO agentapi_usage_events
 (event_id,session_id,agent_session_id,turn_id,response_id,user_id,scope,team_id,agent_type,provider,model,input_tokens,output_tokens,cached_input_tokens,cache_creation_tokens,reasoning_tokens,occurred_at,received_at,owner_user_id,triggered_user_id,session_profile_id,trigger_type,trigger_id,webhook_id,schedule_id,slackbot_id)
-VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, event.EventID, event.SessionID, event.AgentSessionID, event.TurnID,
+VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`), event.EventID, event.SessionID, event.AgentSessionID, event.TurnID,
 			event.ResponseID, event.UserID, event.Scope, event.TeamID, event.AgentType, event.Provider, event.Model,
 			event.InputTokens, event.OutputTokens, event.CachedInputTokens, event.CacheCreationTokens, event.ReasoningTokens,
 			event.OccurredAt.UTC().Format(time.RFC3339Nano), receivedAt, event.OwnerUserID, event.TriggeredUserID,
@@ -139,7 +151,7 @@ func (r *LibSQLUsageRepository) Aggregate(ctx context.Context, query entities.Us
 COALESCE(SUM(cached_input_tokens),0), COALESCE(SUM(cache_creation_tokens),0), COALESCE(SUM(reasoning_tokens),0)`
 	statement := `SELECT ` + columns + ` FROM agentapi_usage_events WHERE ` + where
 	var summary entities.UsageSummary
-	if err := r.db.QueryRowContext(ctx, statement, args...).Scan(&summary.Events, &summary.InputTokens, &summary.OutputTokens,
+	if err := r.db.QueryRowContext(ctx, r.query(statement), args...).Scan(&summary.Events, &summary.InputTokens, &summary.OutputTokens,
 		&summary.CachedInputTokens, &summary.CacheCreationTokens, &summary.ReasoningTokens); err != nil {
 		return entities.UsageSummary{}, fmt.Errorf("aggregate usage events: %w", err)
 	}
@@ -162,7 +174,7 @@ COALESCE(SUM(cached_input_tokens),0), COALESCE(SUM(cache_creation_tokens),0), CO
 
 func (r *LibSQLUsageRepository) ListEvents(ctx context.Context, query entities.UsageQuery) ([]entities.UsageEvent, error) {
 	where, args := usageWhere(query)
-	statement := `SELECT session_id, agent_session_id, agent_type, provider, model,
+	statement := `SELECT session_id, COALESCE(agent_session_id,''), agent_type, COALESCE(provider,''), model,
 input_tokens, output_tokens, cached_input_tokens, cache_creation_tokens, reasoning_tokens, occurred_at,
 COALESCE(owner_user_id,''), COALESCE(triggered_user_id,''), COALESCE(session_profile_id,''),
 COALESCE(trigger_type,''), COALESCE(trigger_id,''), COALESCE(webhook_id,''), COALESCE(schedule_id,''), COALESCE(slackbot_id,'')
@@ -171,7 +183,7 @@ FROM agentapi_usage_events WHERE ` + where + ` ORDER BY occurred_at ASC`
 		statement += ` LIMIT ?`
 		args = append(args, query.Limit)
 	}
-	rows, err := r.db.QueryContext(ctx, statement, args...)
+	rows, err := r.db.QueryContext(ctx, r.query(statement), args...)
 	if err != nil {
 		return nil, fmt.Errorf("list usage events: %w", err)
 	}
@@ -222,7 +234,7 @@ func (r *LibSQLUsageRepository) aggregateBy(ctx context.Context, column, where s
 	statement := `SELECT ` + column + `, COUNT(*), COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0),
 COALESCE(SUM(cached_input_tokens),0), COALESCE(SUM(cache_creation_tokens),0), COALESCE(SUM(reasoning_tokens),0)
 FROM agentapi_usage_events WHERE ` + where + ` GROUP BY ` + column + ` ORDER BY SUM(input_tokens + output_tokens + cached_input_tokens + cache_creation_tokens) DESC`
-	rows, err := r.db.QueryContext(ctx, statement, args...)
+	rows, err := r.db.QueryContext(ctx, r.query(statement), args...)
 	if err != nil {
 		return nil, fmt.Errorf("aggregate usage by %s: %w", column, err)
 	}
@@ -236,4 +248,11 @@ FROM agentapi_usage_events WHERE ` + where + ` GROUP BY ` + column + ` ORDER BY 
 		result = append(result, item)
 	}
 	return result, rows.Err()
+}
+
+func (r *LibSQLUsageRepository) query(statement string) string {
+	if !r.postgres {
+		return statement
+	}
+	return statisticsPostgresQuery(statement)
 }

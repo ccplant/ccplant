@@ -8,11 +8,13 @@ import (
 	"time"
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
-	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/libsqlpool"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 )
 
-type LibSQLSessionCountRepository struct{ db *sql.DB }
+type LibSQLSessionCountRepository struct {
+	db       *sql.DB
+	postgres bool
+}
 
 var _ portrepos.SessionCountRepository = (*LibSQLSessionCountRepository)(nil)
 
@@ -20,11 +22,14 @@ func NewLibSQLSessionCountRepository(ctx context.Context, databaseURL, authToken
 	if databaseURL == "" {
 		return nil, fmt.Errorf("session count database URL is required")
 	}
-	db, err := libsqlpool.Open(databaseURL, authToken)
+	return openSQLSessionCountRepository(ctx, databaseURL, authToken, false)
+}
+func openSQLSessionCountRepository(ctx context.Context, databaseURL, authToken string, postgres bool) (*LibSQLSessionCountRepository, error) {
+	db, err := openStatisticsDB(databaseURL, authToken, postgres)
 	if err != nil {
-		return nil, fmt.Errorf("open session count libSQL database: %w", err)
+		return nil, fmt.Errorf("open session count database: %w", err)
 	}
-	r := &LibSQLSessionCountRepository{db: db}
+	r := &LibSQLSessionCountRepository{db: db, postgres: postgres}
 	if err := r.initialize(ctx); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -47,6 +52,9 @@ ON agentapi_session_status_events(pool, occurred_at)`,
 		`CREATE INDEX IF NOT EXISTS agentapi_session_status_events_session_time
 ON agentapi_session_status_events(session_id, occurred_at)`,
 	}
+	if r.postgres {
+		return initializePostgresStatistics(ctx, r.db, statements)
+	}
 	for _, statement := range statements {
 		if _, err := r.db.ExecContext(ctx, statement); err != nil {
 			return fmt.Errorf("initialize session count schema: %w", err)
@@ -61,12 +69,12 @@ func (r *LibSQLSessionCountRepository) SaveEvent(ctx context.Context, event enti
 		return fmt.Errorf("begin session status event: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO agentapi_session_count_dimensions
-(pool,principal_id) VALUES (?,?)`, event.Pool, event.PrincipalID); err != nil {
+	if _, err := tx.ExecContext(ctx, r.query(`INSERT OR IGNORE INTO agentapi_session_count_dimensions
+(pool,principal_id) VALUES (?,?)`), event.Pool, event.PrincipalID); err != nil {
 		return fmt.Errorf("save session count dimension: %w", err)
 	}
-	_, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO agentapi_session_status_events
-(event_id,occurred_at,session_id,pool,scope,principal_id,status) VALUES (?,?,?,?,?,?,?)`,
+	_, err = tx.ExecContext(ctx, r.query(`INSERT OR IGNORE INTO agentapi_session_status_events
+(event_id,occurred_at,session_id,pool,scope,principal_id,status) VALUES (?,?,?,?,?,?,?)`),
 		event.EventID, event.OccurredAt.UTC().Format(time.RFC3339Nano), event.SessionID,
 		event.Pool, event.Scope, event.PrincipalID, event.Status)
 	if err != nil {
@@ -109,7 +117,7 @@ FROM selected ORDER BY session_id,occurred_at,event_id`
 	queryArgs := append(append([]interface{}{}, args...), query.From.UTC().Format(time.RFC3339Nano))
 	queryArgs = append(queryArgs, args...)
 	queryArgs = append(queryArgs, query.From.UTC().Format(time.RFC3339Nano), query.To.UTC().Format(time.RFC3339Nano))
-	rows, err := r.db.QueryContext(ctx, statement, queryArgs...)
+	rows, err := r.db.QueryContext(ctx, r.query(statement), queryArgs...)
 	if err != nil {
 		return nil, fmt.Errorf("list session runtime events: %w", err)
 	}
@@ -132,7 +140,7 @@ FROM selected ORDER BY session_id,occurred_at,event_id`
 
 func (r *LibSQLSessionCountRepository) RuntimeCoverageStart(ctx context.Context, principalID string) (*time.Time, error) {
 	var value sql.NullString
-	if err := r.db.QueryRowContext(ctx, `SELECT MIN(occurred_at) FROM agentapi_session_status_events WHERE principal_id = ?`, principalID).Scan(&value); err != nil {
+	if err := r.db.QueryRowContext(ctx, r.query(`SELECT MIN(occurred_at) FROM agentapi_session_status_events WHERE principal_id = ?`), principalID).Scan(&value); err != nil {
 		return nil, fmt.Errorf("read session runtime coverage: %w", err)
 	}
 	if !value.Valid {
@@ -158,4 +166,11 @@ func (r *LibSQLSessionCountRepository) RuntimeCoverageStartAll(ctx context.Conte
 		return nil, fmt.Errorf("parse global session runtime coverage: %w", err)
 	}
 	return &parsed, nil
+}
+
+func (r *LibSQLSessionCountRepository) query(statement string) string {
+	if !r.postgres {
+		return statement
+	}
+	return statisticsPostgresQuery(statement)
 }

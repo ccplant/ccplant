@@ -668,6 +668,14 @@ scenarios:
     test: TestPostgreSQLEncryptedMigration
     timeout: 6m
     capabilities: [kubernetes-provisioner-server-fixture]
+  - id: api.integration.postgres-database-migration
+    category: integration
+    description: libSQL の KV と利用量・セッション統計を PostgreSQL へ COPY で移行する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestPostgreSQLDatabaseMigration
+    timeout: 6m
+    capabilities: [kubernetes-provisioner-server-fixture]
   - id: api.integration.postgres-encrypted-session
     category: integration
     description: Fly Managed Postgresをprimaryにしたpreview APIで暗号化Secretを保存し、実Sessionへenv/file/API経由で投影する

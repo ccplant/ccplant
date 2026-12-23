@@ -11,6 +11,8 @@ import (
 // exposing a concrete database implementation to the worker.
 func NewSessionCountRepository(ctx context.Context, backend, databaseURL, authToken string) (portrepos.SessionCountRepository, error) {
 	switch backend {
+	case "postgres":
+		return openSQLSessionCountRepository(ctx, databaseURL, "", true)
 	case "libsql":
 		return NewLibSQLSessionCountRepository(ctx, databaseURL, authToken)
 	default:

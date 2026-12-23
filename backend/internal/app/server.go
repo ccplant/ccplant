@@ -357,7 +357,7 @@ func NewServer(cfg *config.Config, verbose bool) *Server {
 	sessionAllocationNotifier, sessionAllocationRedis := buildSessionAllocationNotifier(cfg)
 	var usageRepo portrepos.UsageRepository
 	if cfg.Usage.Enabled {
-		usageRepo, err = repositories.NewLibSQLUsageRepository(context.Background(), cfg.Usage.DatabaseURL, cfg.Usage.AuthToken)
+		usageRepo, err = repositories.NewUsageRepository(context.Background(), cfg.Usage.DatabaseURL, cfg.Usage.AuthToken)
 		if err != nil {
 			log.Fatalf("Failed to initialize usage store: %v", err)
 		}
