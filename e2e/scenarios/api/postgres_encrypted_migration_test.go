@@ -39,11 +39,24 @@ func TestPostgreSQLEncryptedMigration(t *testing.T) {
 	}
 }
 
+func TestPostgreSQLDatabaseMigration(t *testing.T) {
+	namespace, apiImage := os.Getenv("E2E_SESSION_MANAGER_NAMESPACE"), os.Getenv("E2E_API_IMAGE")
+	if namespace == "" || !strings.Contains(apiImage, "@sha256:") {
+		t.Fatal("E2E_SESSION_MANAGER_NAMESPACE and digest-pinned E2E_API_IMAGE are required")
+	}
+	testPostgreSQLEncryptedMigration(t, namespace, apiImage, "database")
+}
+
 func testPostgreSQLEncryptedMigration(t *testing.T, namespace, apiImage, schema string) {
 	t.Helper()
 	name := apitest.UniqueName()
 	sourceDB := filepath.Join(t.TempDir(), "source.db")
 	createEncryptedLibSQLFixture(t, sourceDB)
+	databaseMode := schema == "database"
+	if databaseMode {
+		createStatisticsMigrationFixture(t, sourceDB)
+		writeEncryptedLibSQLFixture(t, sourceDB, "other", "dedicated-settings", true)
+	}
 	fixture, err := os.ReadFile(sourceDB)
 	if err != nil {
 		t.Fatal(err)
@@ -146,7 +159,10 @@ INSERT INTO agentapi_kv (kind, namespace, key, version, value, updated_at, owner
 	if schema == "renamed-partitioned" {
 		legacySchema += "ALTER TABLE agentapi_kv RENAME TO agentapi_records;"
 	}
-	if _, err := kube(t.Context(), "", "exec", name+"-postgres", "--", "psql", "-U", "ccplant", "-d", "ccplant", "-v", "ON_ERROR_STOP=1", "-c", legacySchema); err != nil {
+	migrationFlags := "-n e2e"
+	if databaseMode {
+		migrationFlags = "--mode=database --writers-stopped"
+	} else if _, err := kube(t.Context(), "", "exec", name+"-postgres", "--", "psql", "-U", "ccplant", "-d", "ccplant", "-v", "ON_ERROR_STOP=1", "-c", legacySchema); err != nil {
 		t.Fatal(err)
 	}
 	postgresURL := fmt.Sprintf("postgres://ccplant:e2e-password@%s-postgres:5432/ccplant?sslmode=disable", name)
@@ -174,13 +190,19 @@ spec:
         - |
           set -eu
           bin=/usr/local/bin/ccplant-server
-          "$bin" kv-store migrate -n e2e \
-            --primary-backend libsql-encrypted --primary-database-url file:///work/source.db \
-            --primary-encryption-provider local --primary-encryption-active-key-id source \
-            --primary-encryption-keys-json '{"source":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}' \
-            --secondary-backend postgres-encrypted --secondary-database-url "$POSTGRES_URL" \
-            --encryption-provider local --encryption-active-key-id postgres \
-            --encryption-keys-json '{"postgres":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="}'
+          migrate_to_postgres() {
+            "$bin" kv-store migrate "$@" \
+              --primary-backend libsql-encrypted --primary-database-url file:///work/source.db \
+              --primary-encryption-provider local --primary-encryption-active-key-id source \
+              --primary-encryption-keys-json '{"source":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}' \
+              --secondary-backend postgres-encrypted --secondary-database-url "$POSTGRES_URL" \
+              --encryption-provider local --encryption-active-key-id postgres \
+              --encryption-keys-json '{"postgres":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="}'
+          }
+          migrate_to_postgres %[4]s
+          if [ "%[4]s" = "--mode=database --writers-stopped" ]; then
+            migrate_to_postgres %[4]s --replace-destination
+          fi
           "$bin" kv-store verify -n e2e \
             --primary-backend libsql-encrypted --primary-database-url file:///work/source.db \
             --primary-encryption-provider local --primary-encryption-active-key-id source \
@@ -212,7 +234,7 @@ spec:
       secret: {secretName: %[1]s-fixture}
     - name: work
       emptyDir: {}
-`, name, apiImage, postgresURL)
+`, name, apiImage, postgresURL, migrationFlags)
 	if _, err := kube(t.Context(), verifyManifest, "create", "-f", "-"); err != nil {
 		t.Fatal(err)
 	}
@@ -234,6 +256,17 @@ spec:
 	}
 	if raw != "agentapi_settings:agentapi-kv-envelope/v1:postgres" {
 		t.Fatalf("expected the PostgreSQL settings table and encrypted envelope, got %q", raw)
+	}
+	if databaseMode {
+		stats, err := kube(t.Context(), "", "exec", name+"-postgres", "--", "psql", "-U", "ccplant", "-d", "ccplant", "-Atc",
+			`SELECT (SELECT input_tokens FROM agentapi_usage_events WHERE event_id='usage-1'),
+           (SELECT pool FROM agentapi_session_count_dimensions WHERE principal_id='principal'),
+           (SELECT status FROM agentapi_session_status_events WHERE event_id='status-1'),
+           (SELECT version FROM agentapi_settings WHERE namespace='other' AND key='dedicated-settings')`)
+		if err != nil || stats != "4294967296|pool|running|17" {
+			t.Fatalf("expected migrated statistics: %q, %v", stats, err)
+		}
+		return
 	}
 	schemaCheck, err := kube(t.Context(), "", "exec", name+"-postgres", "--", "psql", "-U", "ccplant", "-d", "ccplant", "-Atc", `
 SELECT to_regclass('agentapi_kv') IS NULL AND to_regclass('agentapi_records') IS NULL
@@ -290,21 +323,32 @@ WHERE namespace = 'legacy' AND (metadata -> 'labels' ->> 'agentapi.ccplant.io/se
 
 func createEncryptedLibSQLFixture(t *testing.T, path string) {
 	t.Helper()
+	writeEncryptedLibSQLFixture(t, path, "e2e", "e2e-settings", false)
+}
+
+func writeEncryptedLibSQLFixture(t *testing.T, path, namespace, key string, dedicated bool) {
+	t.Helper()
 	labels := map[string]string{"agentapi.proxy/settings": "true"}
-	plaintext := []byte(`{"metadata":{"name":"e2e-settings","namespace":"e2e","labels":{"agentapi.proxy/settings":"true"}},"data":{"value":"cG9zdGdyZXMtcm91bmR0cmlw"}}`)
+	plaintext, err := json.Marshal(map[string]any{
+		"metadata": map[string]any{"name": key, "namespace": namespace, "labels": labels},
+		"data":     map[string]string{"value": "cG9zdGdyZXMtcm91bmR0cmlw"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	kek := make([]byte, 32)
 	dek := make([]byte, 32)
 	if _, err := rand.Read(dek); err != nil {
 		t.Fatal(err)
 	}
-	wrapped := sealE2E(t, kek, dek, []byte("agentapi-kv-dek/v1\x00secret\x00e2e\x00e2e-settings"), true)
+	wrapped := sealE2E(t, kek, dek, []byte("agentapi-kv-dek/v1\x00secret\x00"+namespace+"\x00"+key), true)
 	aad, err := json.Marshal(struct {
 		Format    string            `json:"format"`
 		Kind      string            `json:"kind"`
 		Namespace string            `json:"namespace"`
 		Key       string            `json:"key"`
 		Labels    map[string]string `json:"labels"`
-	}{"agentapi-kv-envelope/v1", "secret", "e2e", "e2e-settings", labels})
+	}{"agentapi-kv-envelope/v1", "secret", namespace, key, labels})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -324,12 +368,23 @@ func createEncryptedLibSQLFixture(t *testing.T, path string) {
 		t.Fatal(err)
 	}
 	defer func() { _ = db.Close() }()
+	if dedicated {
+		_, err := db.Exec(`CREATE TABLE agentapi_settings (
+namespace TEXT NOT NULL, key TEXT NOT NULL, version INTEGER NOT NULL,
+value BLOB NOT NULL, updated_at TEXT NOT NULL, owner_scope TEXT NOT NULL,
+metadata TEXT NOT NULL, PRIMARY KEY(namespace, key));
+INSERT INTO agentapi_settings VALUES (?, ?, 17, ?, ?, '', ?)`, namespace, key, envelope, time.Now().UTC().Format(time.RFC3339Nano), metadata)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
 	_, err = db.Exec(`CREATE TABLE agentapi_kv (
 kind TEXT NOT NULL, namespace TEXT NOT NULL, key TEXT NOT NULL, version INTEGER NOT NULL,
 value BLOB NOT NULL, updated_at TEXT NOT NULL, owner_scope TEXT NOT NULL DEFAULT '',
 metadata TEXT NOT NULL, PRIMARY KEY(kind, namespace, key));
 INSERT INTO agentapi_kv(kind, namespace, key, version, value, updated_at, owner_scope, metadata)
-VALUES (?, ?, ?, 1, ?, ?, '', ?)`, "secret", "e2e", "e2e-settings", envelope, time.Now().UTC().Format(time.RFC3339Nano), metadata)
+VALUES (?, ?, ?, 1, ?, ?, '', ?)`, "secret", namespace, key, envelope, time.Now().UTC().Format(time.RFC3339Nano), metadata)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -371,4 +426,31 @@ func sealE2EValue(t *testing.T, key, plaintext, aad []byte) ([]byte, []byte) {
 		t.Fatal(err)
 	}
 	return aead.Seal(nil, nonce, plaintext, aad), nonce
+}
+
+func createStatisticsMigrationFixture(t *testing.T, path string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	_, err = db.Exec(`CREATE TABLE agentapi_usage_events (
+event_id TEXT PRIMARY KEY, session_id TEXT NOT NULL, agent_session_id TEXT,
+turn_id TEXT, response_id TEXT, user_id TEXT NOT NULL, scope TEXT NOT NULL,
+team_id TEXT, agent_type TEXT NOT NULL, provider TEXT, model TEXT NOT NULL,
+input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0,
+cached_input_tokens INTEGER NOT NULL DEFAULT 0, cache_creation_tokens INTEGER NOT NULL DEFAULT 0,
+reasoning_tokens INTEGER NOT NULL DEFAULT 0, occurred_at TEXT NOT NULL, received_at TEXT NOT NULL);
+INSERT INTO agentapi_usage_events (event_id,session_id,user_id,scope,agent_type,model,input_tokens,occurred_at,received_at)
+VALUES ('usage-1','session','principal','user','codex','model',4294967296,'2026-01-01T00:00:00Z','2026-01-01T00:00:01Z');
+CREATE TABLE agentapi_session_count_dimensions (pool TEXT NOT NULL, principal_id TEXT NOT NULL, PRIMARY KEY(pool, principal_id));
+INSERT INTO agentapi_session_count_dimensions VALUES ('pool','principal');
+CREATE TABLE agentapi_session_status_events (
+event_id TEXT PRIMARY KEY, occurred_at TEXT NOT NULL, session_id TEXT NOT NULL, pool TEXT NOT NULL,
+scope TEXT NOT NULL, principal_id TEXT NOT NULL, status TEXT NOT NULL);
+INSERT INTO agentapi_session_status_events VALUES ('status-1','2026-01-01T00:00:00Z','session','pool','user','principal','running');`)
+	if err != nil {
+		t.Fatal(err)
+	}
 }

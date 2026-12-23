@@ -890,7 +890,7 @@ type KVStoreConfig struct {
 	Encryption  KVStoreEncryptionConfig  `json:"encryption" mapstructure:"encryption"`
 }
 
-// UsageConfig configures the dedicated libSQL database used for usage events.
+// UsageConfig configures the dedicated database used for usage events.
 // It is intentionally independent from KVStoreConfig.
 type UsageConfig struct {
 	Enabled     bool   `json:"enabled" mapstructure:"enabled"`

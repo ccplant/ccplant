@@ -27,33 +27,38 @@ const (
 )
 
 type kvStoreMigrateOptions struct {
-	branchCacheMaxEntries        int
-	namespace                    string
-	destinationNamespace         string
-	primaryBackend               string
-	primaryDatabaseURL           string
-	primaryAuthToken             string
-	primaryEncryptionActiveKeyID string
-	primaryEncryptionKeysJSON    string
-	primaryEncryptionProvider    string
-	primaryEncryptionKMSRegion   string
-	secondaryBackend             string
-	secondaryDatabaseURL         string
-	secondaryAuthToken           string
-	legacyDatabaseURL            string
-	legacyAuthToken              string
-	encryptionActiveKeyID        string
-	encryptionKeysJSON           string
-	encryptionProvider           string
-	encryptionKMSRegion          string
-	dryRun                       bool
-	overwrite                    bool
-	reconcile                    bool
-	deleteExtraneous             bool
-	databasePair                 bool
-	output                       string
-	readTimeout                  time.Duration
-	progress                     io.Writer
+	branchCacheMaxEntries                          int
+	mode                                           string
+	writersStopped                                 bool
+	replaceDestination                             bool
+	usageSourceURL, usageSourceToken               string
+	sessionCountSourceURL, sessionCountSourceToken string
+	namespace                                      string
+	destinationNamespace                           string
+	primaryBackend                                 string
+	primaryDatabaseURL                             string
+	primaryAuthToken                               string
+	primaryEncryptionActiveKeyID                   string
+	primaryEncryptionKeysJSON                      string
+	primaryEncryptionProvider                      string
+	primaryEncryptionKMSRegion                     string
+	secondaryBackend                               string
+	secondaryDatabaseURL                           string
+	secondaryAuthToken                             string
+	legacyDatabaseURL                              string
+	legacyAuthToken                                string
+	encryptionActiveKeyID                          string
+	encryptionKeysJSON                             string
+	encryptionProvider                             string
+	encryptionKMSRegion                            string
+	dryRun                                         bool
+	overwrite                                      bool
+	reconcile                                      bool
+	deleteExtraneous                               bool
+	databasePair                                   bool
+	output                                         string
+	readTimeout                                    time.Duration
+	progress                                       io.Writer
 }
 
 type kvStoreMigrationEntry struct {
@@ -100,6 +105,10 @@ specified. --overwrite is still required for differing values. For two
 database backends, reconciliation covers all KV records in the namespace
 except replication locks. Kubernetes pairs use the migration allowlist.
 
+Use --mode=database for full libSQL to PostgreSQL transfers. This uses COPY
+and includes statistics tables. Supply --writers-stopped after stopping writes
+to all sources and to the destination. Database mode dry-run inventories sources.
+
 Progress goes to stderr. Use --read-timeout to adjust the deadline for
 store initialization and individual reads.`,
 		Args: cobra.NoArgs,
@@ -121,6 +130,16 @@ store initialization and individual reads.`,
 			primaryConfig, secondaryConfig, err := options.storeConfigs()
 			if err != nil {
 				return err
+			}
+			switch options.mode {
+			case "database":
+				return options.migrateDatabase(cmd, primaryConfig, secondaryConfig)
+			case "records":
+				if options.replaceDestination {
+					return errors.New("--replace-destination requires --mode=database")
+				}
+			default:
+				return fmt.Errorf("unsupported migration mode %q", options.mode)
 			}
 			options.databasePair = primaryConfig.backend != "kubernetes" && secondaryConfig.backend != "kubernetes"
 			stop := options.reportWait("Initializing migration stores", true)
@@ -146,6 +165,7 @@ store initialization and individual reads.`,
 		},
 	}
 	flags := command.Flags()
+	o.databaseFlags(command)
 	flags.IntVar(&o.branchCacheMaxEntries, "branch-cache-max-entries", defaultMigrationBranchCacheMaxEntries, "maximum entries in each branch KMS cache on the source and destination")
 	flags.StringVarP(&o.namespace, "namespace", "n", resolveKubernetesNamespace(), "Kubernetes namespace containing application KV data")
 	flags.StringVar(&o.destinationNamespace, "destination-namespace", "", "rewrite copied records into this destination namespace")

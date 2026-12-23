@@ -29,8 +29,8 @@ func TestLibSQLSessionCountRepositoryAppendsStatusEventsIdempotently(t *testing.
 }
 
 func TestNewSessionCountRepositoryRejectsUnknownBackend(t *testing.T) {
-	_, err := NewSessionCountRepository(context.Background(), "postgres", "", "")
-	require.EqualError(t, err, `unsupported session count backend "postgres"`)
+	_, err := NewSessionCountRepository(context.Background(), "unknown", "", "")
+	require.EqualError(t, err, `unsupported session count backend "unknown"`)
 }
 
 func TestLibSQLSessionCountRepositoryListsCarryForwardAndRangeEvents(t *testing.T) {
