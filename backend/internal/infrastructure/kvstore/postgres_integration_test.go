@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/labels"
 )
 
 func TestPostgreSQLResourceTableMigration(t *testing.T) {
@@ -53,7 +54,7 @@ INSERT INTO agentapi_records VALUES
    '{"format":"agentapi-kv-metadata/v1","labels":{"agentapi.proxy/settings":"true"}}'),
   ('agentapi_kv_unclassified', 'secret', 'app', 'github-broker-example', 2,
    convert_to('{"format":"agentapi-kv-envelope/v1"}', 'UTF8'), '2026-01-01T00:00:00Z', '',
-   '{"format":"agentapi-kv-metadata/v1","labels":{}}');
+   '{"format":"agentapi-kv-metadata/v1","labels":{"agentapi.ccplant.io/github-broker-lease":"true","agentapi.ccplant.io/session-id-hash":"abcd"}}');
 `)
 	require.NoError(t, err)
 
@@ -68,6 +69,30 @@ AND EXISTS (SELECT FROM pg_class WHERE oid = to_regclass('agentapi_settings') AN
 	var leaseVersion int64
 	require.NoError(t, legacy.QueryRowContext(ctx, `SELECT version FROM agentapi_github_broker_leases WHERE namespace = 'app' AND key = 'github-broker-example'`).Scan(&leaseVersion))
 	require.Equal(t, int64(2), leaseVersion)
+
+	// A revoked-session lookup must still work if the webhook table is unavailable.
+	_, err = legacy.ExecContext(ctx, "ALTER TABLE agentapi_webhook_deliveries RENAME TO unavailable_webhook_deliveries")
+	require.NoError(t, err)
+	leases, err := store.List(ctx, Query{Kind: KindSecret, Namespace: "app",
+		LabelSelector: githubBrokerLeaseLabel + "=true," + sessionIDHashLabel + "=abcd"})
+	require.NoError(t, err)
+	require.Len(t, leases, 1)
+	require.Equal(t, "github-broker-example", leases[0].Key)
+
+	selector := labels.SelectorFromSet(labels.Set{githubBrokerLeaseLabel: "true", sessionIDHashLabel: "abcd"})
+	predicate, args, err := postgresListLabelFilter(githubBrokerLeaseTable, selector, "namespace = $1", []any{"app"})
+	require.NoError(t, err)
+	tx, err := legacy.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	_, err = tx.ExecContext(ctx, "SET LOCAL enable_seqscan = off")
+	require.NoError(t, err)
+	var plan string
+	require.NoError(t, tx.QueryRowContext(ctx, "EXPLAIN (COSTS OFF) SELECT key FROM "+githubBrokerLeaseTable+" WHERE "+predicate, args...).Scan(&plan))
+	require.Contains(t, plan, brokerLeaseSessionIndex)
+	require.NoError(t, tx.Rollback())
+	_, err = legacy.ExecContext(ctx, "ALTER TABLE unavailable_webhook_deliveries RENAME TO agentapi_webhook_deliveries")
+	require.NoError(t, err)
 
 	record, err := store.Get(ctx, KindSecret, "app", "example")
 	require.NoError(t, err)

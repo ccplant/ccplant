@@ -581,9 +581,23 @@ func TestLibSQLBrokerLeaseReadsOnlyItsTable(t *testing.T) {
 	if err != nil || got.Key != lease.Key {
 		t.Fatalf("Get() = %q, %v", got.Key, err)
 	}
-	records, err := store.List(ctx, Query{Kind: lease.Kind, Namespace: lease.Namespace,
-		LabelSelector: "agentapi.ccplant.io/github-broker-lease=true,agentapi.ccplant.io/session-id-hash=fixture"})
+	query := Query{Kind: lease.Kind, Namespace: lease.Namespace,
+		LabelSelector: githubBrokerLeaseLabel + "=true," + sessionIDHashLabel + "=fixture"}
+	records, err := store.List(ctx, query)
 	if err != nil || len(records) != 1 || records[0].Key != lease.Key {
 		t.Fatalf("List() = %#v, %v", records, err)
+	}
+	selector, err := labels.Parse(query.LabelSelector)
+	if err != nil {
+		t.Fatal(err)
+	}
+	statement, args := libSQLListQuery(resourceTableForList(query, selector), query, selector)
+	var id, parent, unused int
+	var plan string
+	if err := store.db.QueryRowContext(ctx, "EXPLAIN QUERY PLAN "+statement, args...).Scan(&id, &parent, &unused, &plan); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(plan, brokerLeaseSessionIndex) || !strings.Contains(plan, "<expr>=?") {
+		t.Fatalf("expected an indexed namespace and session hash lookup, got %q", plan)
 	}
 }

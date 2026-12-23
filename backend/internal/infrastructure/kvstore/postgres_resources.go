@@ -8,6 +8,7 @@ import (
 )
 
 const (
+	postgresSessionIDHash  = `(metadata -> 'labels' ->> '` + sessionIDHashLabel + `')`
 	postgresSecretTable    = "agentapi_secrets"
 	postgresConfigMapTable = "agentapi_config_maps"
 	postgresRecordColumns  = "namespace, key, version, value, updated_at, owner_scope, metadata"
@@ -155,6 +156,9 @@ metadata JSONB NOT NULL DEFAULT '{"format":"agentapi-kv-metadata/v1","labels":{}
 PRIMARY KEY (namespace, key))`,
 		"CREATE INDEX IF NOT EXISTS " + table + "_owner_scope_idx ON " + table + " (owner_scope, namespace)",
 		"CREATE INDEX IF NOT EXISTS " + table + "_metadata_idx ON " + table + " USING GIN (metadata jsonb_path_ops)",
+	}
+	if table == githubBrokerLeaseTable {
+		statements = append(statements, "CREATE INDEX IF NOT EXISTS "+brokerLeaseSessionIndex+" ON "+table+" (namespace, "+postgresSessionIDHash+")")
 	}
 	for _, statement := range statements {
 		if _, err := tx.ExecContext(ctx, statement); err != nil {

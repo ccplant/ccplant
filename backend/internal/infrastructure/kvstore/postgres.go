@@ -175,42 +175,24 @@ func (s *PostgreSQLStore) list(ctx context.Context, query Query, scan bool) ([]R
 			args = append(args, keyPrefix)
 		}
 	}
-	// Use one positive selector requirement to narrow the database read.
-	// Kubernetes selector matching below applies the complete expression.
-	requirements, _ := selector.Requirements()
-labelFilter:
-	for _, requirement := range requirements {
-		switch requirement.Operator() {
-		case selection.Equals, selection.DoubleEquals, selection.In:
-			var matches []string
-			for _, value := range requirement.Values().List() {
-				metadata, err := json.Marshal(map[string]map[string]string{
-					"labels": {requirement.Key(): value},
-				})
-				if err != nil {
-					return nil, err
-				}
-				args = append(args, string(metadata))
-				matches = append(matches, fmt.Sprintf("metadata @> $%d::jsonb", len(args)))
-			}
-			if len(matches) != 0 {
-				predicate += " AND (" + strings.Join(matches, " OR ") + ")"
-				break labelFilter
-			}
+	var table string
+	if !scan {
+		table = resourceTableForList(query, selector)
+		if table == "" {
+			table = postgresDefaultTable(kind)
 		}
 	}
+	predicate, args, err = postgresListLabelFilter(table, selector, predicate, args)
+	if err != nil {
+		return nil, err
+	}
+
 	const columns = "key, version, metadata, owner_scope, value"
 	var statement string
 	if scan {
 		statement = postgresResourceSelect(kind, columns, predicate)
-	} else {
-		table := resourceTableForList(query, selector)
-		if table == "" {
-			table = postgresDefaultTable(kind)
-		}
-		if table != "" {
-			statement = "SELECT " + columns + " FROM " + table + " WHERE " + predicate
-		}
+	} else if table != "" {
+		statement = "SELECT " + columns + " FROM " + table + " WHERE " + predicate
 	}
 	if statement == "" {
 		return nil, nil
@@ -240,6 +222,36 @@ labelFilter:
 	}
 	sort.Slice(records, func(i, j int) bool { return records[i].Key < records[j].Key })
 	return records, nil
+}
+
+func postgresListLabelFilter(table string, selector labels.Selector, predicate string, args []any) (string, []any, error) {
+	if hash, exact := selector.RequiresExactMatch(sessionIDHashLabel); table == githubBrokerLeaseTable && exact {
+		args = append(args, hash)
+		return predicate + fmt.Sprintf(" AND %s = $%d", postgresSessionIDHash, len(args)), args, nil
+	}
+	// Use one positive selector requirement to narrow the database read.
+	// Kubernetes selector matching below applies the complete expression.
+	requirements, _ := selector.Requirements()
+	for _, requirement := range requirements {
+		switch requirement.Operator() {
+		case selection.Equals, selection.DoubleEquals, selection.In:
+			var matches []string
+			for _, value := range requirement.Values().List() {
+				metadata, err := json.Marshal(map[string]map[string]string{
+					"labels": {requirement.Key(): value},
+				})
+				if err != nil {
+					return "", nil, err
+				}
+				args = append(args, string(metadata))
+				matches = append(matches, fmt.Sprintf("metadata @> $%d::jsonb", len(args)))
+			}
+			if len(matches) != 0 {
+				return predicate + " AND (" + strings.Join(matches, " OR ") + ")", args, nil
+			}
+		}
+	}
+	return predicate, args, nil
 }
 
 func (s *PostgreSQLStore) decode(record Record, metadata []byte) (Record, error) {
