@@ -15,6 +15,7 @@ import (
 )
 
 type kvStoreVerifyOptions struct {
+	branchCacheMaxEntries          int
 	namespace                      string
 	primaryBackend                 string
 	primaryDatabaseURL             string
@@ -59,6 +60,9 @@ func newKVStoreVerifyCommand() *cobra.Command {
 		Short: "Verify that primary and secondary application KV data match",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if o.branchCacheMaxEntries <= 0 {
+				return errors.New("--branch-cache-max-entries must be positive")
+			}
 			if o.output != "text" && o.output != "json" {
 				return fmt.Errorf("unsupported output %q (must be text or json)", o.output)
 			}
@@ -70,13 +74,13 @@ func newKVStoreVerifyCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			wrappedPrimary, err := encryptedMigrationDestination(cmd.Context(), primary, backendRequiresEncryption(primaryConfig.backend), o.primaryEncryptionProvider, o.primaryEncryptionActiveKeyID, o.primaryEncryptionKMSRegion, o.primaryEncryptionKeysJSON)
+			wrappedPrimary, err := encryptedMigrationDestination(cmd.Context(), primary, backendRequiresEncryption(primaryConfig.backend), o.primaryEncryptionProvider, o.primaryEncryptionActiveKeyID, o.primaryEncryptionKMSRegion, o.primaryEncryptionKeysJSON, o.branchCacheMaxEntries)
 			if err != nil {
 				_ = errors.Join(primary.Close(), secondary.Close())
 				return fmt.Errorf("configure primary encryption: %w", err)
 			}
 			primary = wrappedPrimary
-			wrappedSecondary, err := encryptedMigrationDestination(cmd.Context(), secondary, backendRequiresEncryption(secondaryConfig.backend), o.secondaryEncryptionProvider, o.secondaryEncryptionActiveKeyID, o.secondaryEncryptionKMSRegion, o.secondaryEncryptionKeysJSON)
+			wrappedSecondary, err := encryptedMigrationDestination(cmd.Context(), secondary, backendRequiresEncryption(secondaryConfig.backend), o.secondaryEncryptionProvider, o.secondaryEncryptionActiveKeyID, o.secondaryEncryptionKMSRegion, o.secondaryEncryptionKeysJSON, o.branchCacheMaxEntries)
 			if err != nil {
 				_ = errors.Join(primary.Close(), secondary.Close())
 				return fmt.Errorf("configure secondary encryption: %w", err)
@@ -92,6 +96,7 @@ func newKVStoreVerifyCommand() *cobra.Command {
 		},
 	}
 	flags := command.Flags()
+	flags.IntVar(&o.branchCacheMaxEntries, "branch-cache-max-entries", defaultMigrationBranchCacheMaxEntries, "maximum entries in each branch KMS cache on the source and destination")
 	flags.StringVarP(&o.namespace, "namespace", "n", resolveKubernetesNamespace(), "namespace containing application KV data")
 	flags.StringVar(&o.primaryBackend, "primary-backend", os.Getenv("AGENTAPI_KV_STORE_PRIMARY_BACKEND"), "primary backend (kubernetes, libsql, libsql-encrypted, or postgres-encrypted)")
 	flags.StringVar(&o.primaryDatabaseURL, "primary-database-url", os.Getenv("AGENTAPI_KV_STORE_PRIMARY_DATABASE_URL"), "primary database URL")

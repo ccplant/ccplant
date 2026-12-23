@@ -244,7 +244,7 @@ func TestMigrateKubernetesKVEncryptsEveryDedicatedResourceTable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	destination, err := encryptedMigrationDestination(ctx, backend, true, "local", "migration-key", "", `{"migration-key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}`)
+	destination, err := encryptedMigrationDestination(ctx, backend, true, "local", "migration-key", "", `{"migration-key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}`, defaultMigrationBranchCacheMaxEntries)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -316,7 +316,7 @@ func TestMigrateKubernetesKVEncryptsEveryDedicatedResourceTable(t *testing.T) {
 
 func TestEncryptedMigrationDestinationRejectsUnsupportedProvider(t *testing.T) {
 	store := newMemoryKVStore()
-	_, err := encryptedMigrationDestination(context.Background(), store, true, "unknown-kms", "active", "", `{"active":"key-ref"}`)
+	_, err := encryptedMigrationDestination(context.Background(), store, true, "unknown-kms", "active", "", `{"active":"key-ref"}`, defaultMigrationBranchCacheMaxEntries)
 	if err == nil || !strings.Contains(err.Error(), "unsupported KV encryption provider") {
 		t.Fatalf("expected unsupported provider error, got %v", err)
 	}
@@ -324,11 +324,11 @@ func TestEncryptedMigrationDestinationRejectsUnsupportedProvider(t *testing.T) {
 
 func TestEncryptedMigrationDestinationRequiresKeysForEncryptedBackend(t *testing.T) {
 	store := newMemoryKVStore()
-	_, err := encryptedMigrationDestination(context.Background(), store, true, "", "", "", "")
+	_, err := encryptedMigrationDestination(context.Background(), store, true, "", "", "", "", defaultMigrationBranchCacheMaxEntries)
 	if err == nil || !strings.Contains(err.Error(), "encrypted backend requires") {
 		t.Fatalf("expected missing encryption configuration error, got %v", err)
 	}
-	plain, err := encryptedMigrationDestination(context.Background(), store, false, "", "", "", "")
+	plain, err := encryptedMigrationDestination(context.Background(), store, false, "", "", "", "", defaultMigrationBranchCacheMaxEntries)
 	if err != nil || plain != store {
 		t.Fatalf("plain destination = %#v, err=%v", plain, err)
 	}
@@ -350,7 +350,7 @@ func TestEncryptedSQLMigrationDecryptsSourceAndReencryptsDestination(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	source, err := encryptedMigrationDestination(ctx, sourceBackend, true, "local", "source-key", "", `{"source-key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}`)
+	source, err := encryptedMigrationDestination(ctx, sourceBackend, true, "local", "source-key", "", `{"source-key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}`, defaultMigrationBranchCacheMaxEntries)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -359,7 +359,7 @@ func TestEncryptedSQLMigrationDecryptsSourceAndReencryptsDestination(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	destination, err := encryptedMigrationDestination(ctx, destinationBackend, true, "local", "destination-key", "", `{"destination-key":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="}`)
+	destination, err := encryptedMigrationDestination(ctx, destinationBackend, true, "local", "destination-key", "", `{"destination-key":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="}`, defaultMigrationBranchCacheMaxEntries)
 	if err != nil {
 		t.Fatal(err)
 	}
