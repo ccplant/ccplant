@@ -1357,6 +1357,15 @@ scenarios:
     parameters:
       live_session: true
       pool: ""
+  - id: api.smoke.preview-revision
+    category: smoke
+    description: preview API の正常応答と配備済み release version の完全一致を確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestPreviewRevision
+    timeout: 30s
+    parameters:
+      expected_version: ""
   - id: api.smoke.health
     category: smoke
     description: APIが正常に応答する
