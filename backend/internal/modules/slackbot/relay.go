@@ -17,8 +17,8 @@ import (
 const relayFlushDelay = 900 * time.Millisecond
 
 // WorkerRelay multiplexes canonical ACP JSON-RPC updates into Slack threads.
-// One live stream is kept per assigned session; no history is requested on the
-// first connection, while reconnects resume from the last observed event ID.
+// One live stream is kept per assigned session. New sessions replay from the
+// start until a cursor is available, and reconnects resume from that cursor.
 type WorkerRelay struct {
 	baseURL, token string
 	client         *http.Client
@@ -47,7 +47,7 @@ func (r *WorkerRelay) WithDeliveryOutbox(outbox DeliveryOutbox) *WorkerRelay {
 	return r
 }
 
-func (r *WorkerRelay) Ensure(parent context.Context, assignment RelayAssignment, botToken string) {
+func (r *WorkerRelay) Ensure(parent context.Context, assignment RelayAssignment, botToken, initialEventID string) {
 	if assignment.SessionID == "" || assignment.BotID == "" || assignment.Channel == "" || assignment.ThreadTS == "" || assignment.WorkspaceID == "" || assignment.MemberID == "" || botToken == "" || r.poster == nil {
 		return
 	}
@@ -62,10 +62,10 @@ func (r *WorkerRelay) Ensure(parent context.Context, assignment RelayAssignment,
 	ctx, cancel := context.WithCancel(parent)
 	r.running[assignment.SessionID] = relayRun{assignment: assignment, cancel: cancel}
 	r.mu.Unlock()
-	go r.run(ctx, assignment, botToken)
+	go r.run(ctx, assignment, botToken, initialEventID)
 }
 
-func (r *WorkerRelay) run(ctx context.Context, assignment RelayAssignment, botToken string) {
+func (r *WorkerRelay) run(ctx context.Context, assignment RelayAssignment, botToken, initialEventID string) {
 	defer func() {
 		r.mu.Lock()
 		if current, ok := r.running[assignment.SessionID]; ok && current.assignment == assignment {
@@ -73,7 +73,7 @@ func (r *WorkerRelay) run(ctx context.Context, assignment RelayAssignment, botTo
 		}
 		r.mu.Unlock()
 	}()
-	lastID := ""
+	lastID := initialEventID
 	for ctx.Err() == nil {
 		next, err := r.streamOnce(ctx, assignment, botToken, lastID)
 		if next != "" {

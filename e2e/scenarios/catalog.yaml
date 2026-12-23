@@ -1322,6 +1322,18 @@ scenarios:
       live_session: true
       pool: ""
       agent_type: pi
+  - id: api.integration.slackbot-initial-reply-replay
+    category: integration
+    description: 初回返信が生成された後にSlack worker SSEを購読して返信を取得し、同一threadの再利用時には履歴の先頭を要求しないことを検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSlackBotInitialReplyReplay
+    timeout: 12m
+    capabilities: [external-session-manager, billable-agent]
+    parameters:
+      live_session: true
+      pool: ""
+      agent_type: pi
   - id: api.integration.slackbot-workspace-selector
     category: integration
     description: workspaceへ任意タグを保存し、SlackBotの名前・タグselectorが同条件のworkspace入れ替え後も新workspaceへ追従する

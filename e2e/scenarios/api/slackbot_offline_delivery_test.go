@@ -3,7 +3,9 @@
 package api_test
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -20,6 +22,7 @@ type slackBotDeliverySimulation struct {
 	Decision    string   `json:"decision"`
 	SideEffects []string `json:"side_effects"`
 	Errors      []string `json:"errors"`
+	RelayCursor *string  `json:"relay_cursor"`
 	Session     *struct {
 		ID     string `json:"id"`
 		Status string `json:"status"`
@@ -27,10 +30,36 @@ type slackBotDeliverySimulation struct {
 	} `json:"session"`
 }
 
+type slackBotRelayFrame struct {
+	Method string `json:"method"`
+	Params struct {
+		Update struct {
+			Kind    string `json:"sessionUpdate"`
+			Content struct{ Type, Text string }
+		}
+	}
+}
+
+func (f slackBotRelayFrame) agentText() string {
+	if f.Method == "session/update" && f.Params.Update.Kind == "agent_message_chunk" && f.Params.Update.Content.Type == "text" {
+		return f.Params.Update.Content.Text
+	}
+	return ""
+}
+
 // TestSlackBotOfflineDelivery verifies the production Slack event path without
 // a Slack workspace. The simulation endpoint replaces only Socket Mode and the
 // Slack Web API boundary; session creation and reuse remain real.
 func TestSlackBotOfflineDelivery(t *testing.T) {
+	testSlackBotOfflineDelivery(t, false)
+}
+
+func TestSlackBotInitialReplyReplay(t *testing.T) {
+	testSlackBotOfflineDelivery(t, true)
+}
+
+func testSlackBotOfflineDelivery(t *testing.T, verifyReplay bool) {
+	t.Helper()
 	if !strings.EqualFold(os.Getenv("E2E_PARAM_LIVE_SESSION"), "true") {
 		t.Skip("set E2E_PARAM_LIVE_SESSION=true to allocate the SlackBot session")
 	}
@@ -39,11 +68,16 @@ func TestSlackBotOfflineDelivery(t *testing.T) {
 		t.Fatal("E2E_PARAM_POOL must identify the preview Session Manager pool")
 	}
 	agentType := envOrDefault("E2E_PARAM_AGENT_TYPE", "pi")
+	workerToken := os.Getenv("E2E_SLACK_WORKER_TOKEN")
+	if verifyReplay && workerToken == "" {
+		t.Fatal("E2E_SLACK_WORKER_TOKEN is required")
+	}
 
 	c := client(t)
 	name := apitest.UniqueName()
 	channelName := "slackbot-" + name
 	replyMarker := name + "-relay-reply"
+	firstReplyMarker := name + "-first-reply"
 	rootTS := fmt.Sprintf("%d.000001", time.Now().Unix())
 	searchPath := "/search?scope=user&tag.e2e_run=" + url.QueryEscape(name)
 	var botPath string
@@ -100,7 +134,7 @@ func TestSlackBotOfflineDelivery(t *testing.T) {
 		"app_token": "xapp-" + name,
 		"session_config": map[string]any{
 			"session_profile_id":       profile.ID,
-			"initial_message_template": "Offline SlackBot initial event: {{.event.text}}",
+			"initial_message_template": "Reply with exactly this marker and no other text: {{.event.text}}",
 			"reuse_message_template":   "Reply with exactly this marker and no other text: {{.event.text}}",
 			"tags":                     map[string]string{"e2e_run": name},
 			// agent_type intentionally exists only in the profile. This catches a
@@ -112,13 +146,24 @@ func TestSlackBotOfflineDelivery(t *testing.T) {
 	}
 	botPath = "/slackbots/" + url.PathEscape(created.ID)
 
-	first := simulateSlackBotDelivery(t, c, botPath, channelName, rootTS, "", "create a session")
+	first := simulateSlackBotDelivery(t, c, botPath, channelName, rootTS, "", firstReplyMarker)
 	if first.DryRun || first.Decision != "create_or_reuse" || first.Session == nil || first.Session.ID == "" || first.Session.Reused {
 		t.Fatalf("initial offline delivery did not create a session: %+v", first)
 	}
 	sessionID := first.Session.ID
 	waitForSessionStatus(t, c, name, sessionID, 4*time.Minute, "active", "running", "stable")
 	waitForSingleRunningOwner(t, c, sessionID, pool, 90*time.Second)
+	if verifyReplay {
+		if first.RelayCursor == nil || *first.RelayCursor != "-1" {
+			t.Fatal("new SlackBot session did not request replay from the beginning")
+		}
+		waitForSlackBotRouteReply(t, c, sessionID, firstReplyMarker, 3*time.Minute)
+		query := url.Values{
+			"slackbot_id": {created.ID}, "channel": {"C-E2E"}, "thread_ts": {rootTS},
+			"workspace_id": {"T-E2E"}, "member_id": {"U-E2E"},
+		}
+		waitForSlackBotReplayedReply(t, c, sessionID, query, workerToken, *first.RelayCursor, firstReplyMarker)
+	}
 
 	secondTS := fmt.Sprintf("%d.000002", time.Now().Unix())
 	second := simulateSlackBotDelivery(t, c, botPath, channelName, secondTS, rootTS, replyMarker)
@@ -128,12 +173,54 @@ func TestSlackBotOfflineDelivery(t *testing.T) {
 	if second.Session.ID != sessionID || !second.Session.Reused {
 		t.Fatalf("offline delivery created another session: first=%q second=%+v", sessionID, second.Session)
 	}
+	if verifyReplay && (second.RelayCursor == nil || *second.RelayCursor != "") {
+		t.Fatal("reused SlackBot session should subscribe without replaying its history")
+	}
 	waitForSlackBotRouteReply(t, c, sessionID, replyMarker, 3*time.Minute)
 
 	sessions := webhookSessions(t, c, searchPath)
 	if len(sessions) != 1 || sessions[0].SessionID != sessionID {
 		t.Fatalf("offline delivery did not preserve exactly one session: %+v", sessions)
 	}
+}
+
+func waitForSlackBotReplayedReply(t *testing.T, c *apitest.Client, sessionID string, query url.Values, token, cursor, marker string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	endpoint := c.BaseURL + "/internal/slack-worker/sessions/" + url.PathEscape(sessionID) + "/events?" + query.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		t.Fatal("cannot create Slack relay SSE request")
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Accept", "text/event-stream")
+	req.Header.Set("Last-Event-ID", cursor)
+	res, err := c.HTTP.Do(req)
+	if err != nil {
+		t.Fatal("Slack relay SSE request failed")
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK || !strings.HasPrefix(res.Header.Get("Content-Type"), "text/event-stream") {
+		t.Fatalf("Slack relay SSE returned HTTP %d, expected an event stream", res.StatusCode)
+	}
+	scanner := bufio.NewScanner(res.Body)
+	scanner.Buffer(make([]byte, 64*1024), 2*1024*1024)
+	var reply strings.Builder
+	for scanner.Scan() {
+		raw, ok := strings.CutPrefix(scanner.Text(), "data: ")
+		if !ok {
+			continue
+		}
+		var frame slackBotRelayFrame
+		if json.Unmarshal([]byte(raw), &frame) == nil {
+			reply.WriteString(frame.agentText())
+			if strings.Contains(reply.String(), marker) {
+				return
+			}
+		}
+	}
+	t.Fatalf("Slack relay SSE did not replay the first reply: %v", scanner.Err())
 }
 
 func waitForSlackBotRouteReply(t *testing.T, c *apitest.Client, sessionID, marker string, timeout time.Duration) {
@@ -143,16 +230,22 @@ func waitForSlackBotRouteReply(t *testing.T, c *apitest.Client, sessionID, marke
 	var lastErr error
 	for time.Now().Before(deadline) {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		var messages any
-		err := c.Do(ctx, http.MethodGet, path, nil, &messages, http.StatusOK)
-		cancel()
-		if err == nil && assistantMarkerPresent(messages, marker) {
-			return
+		var history struct {
+			Messages []slackBotRelayFrame `json:"messages"`
 		}
+		err := c.Do(ctx, http.MethodGet, path, nil, &history, http.StatusOK)
+		cancel()
 		if err != nil {
 			lastErr = err
 		} else {
-			lastErr = fmt.Errorf("agent_message_chunk with marker %q is not present yet", marker)
+			var reply strings.Builder
+			for _, frame := range history.Messages {
+				reply.WriteString(frame.agentText())
+			}
+			if strings.Contains(reply.String(), marker) {
+				return
+			}
+			lastErr = fmt.Errorf("assistant reply with marker %q is not present yet", marker)
 		}
 		time.Sleep(2 * time.Second)
 	}
