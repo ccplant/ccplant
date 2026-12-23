@@ -66,6 +66,13 @@ scenarios:
     package: ./scenarios/api
     test: TestHeartbeatAdmission
     timeout: 2m
+  - id: api.integration.runner-liveness-writes
+    category: integration
+    description: 待機 runner の連続ポーリングで生存時刻の保存を間引き、1 分後には更新することを確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestRunnerLivenessWrites
+    timeout: 2m
   - id: api.integration.heartbeat-observability
     category: integration
     description: Manager と runner の heartbeat が認証で拒否された際に相関 UUID が応答に残ることを検証する

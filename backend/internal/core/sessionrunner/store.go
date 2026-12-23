@@ -6,6 +6,10 @@ import (
 	"time"
 )
 
+// RunnerLivenessWriteInterval bounds how often polls persist LastSeen. Keep
+// this below the idle runner expiry window, with room for poll retries.
+const RunnerLivenessWriteInterval = time.Minute
+
 var (
 	ErrNotFound     = errors.New("session runner resource not found")
 	ErrConflict     = errors.New("session runner resource conflict")

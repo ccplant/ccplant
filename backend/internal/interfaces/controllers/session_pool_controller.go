@@ -2090,8 +2090,12 @@ func (c *SessionPoolController) authenticateRunner(ctx echo.Context) (*core.Runn
 	if err != nil || !verifySessionRunnerToken(runner.TokenHash, bearerToken(ctx.Request())) {
 		return nil, echo.NewHTTPError(http.StatusUnauthorized, "invalid runner token")
 	}
+	now := c.now()
+	if now.Sub(runner.LastSeen) < core.RunnerLivenessWriteInterval {
+		return runner, nil
+	}
 	if err := telemetry.LoggedOperationErr(ctx.Request().Context(), "heartbeat.persist_runner_liveness", func(operationCtx context.Context) error {
-		return c.store.TouchRunner(operationCtx, runner.ID, c.now())
+		return c.store.TouchRunner(operationCtx, runner.ID, now)
 	}, telemetry.String("session_runner.id", runner.ID), telemetry.String("session_manager.id", runner.ManagerID)); err != nil {
 		return nil, sessionRunnerStoreError(err)
 	}
