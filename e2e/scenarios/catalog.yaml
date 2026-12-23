@@ -11,6 +11,13 @@ categories:
     description: 外部連携
 
 scenarios:
+  - id: api.integration.worker-control-startup-backoff
+    category: integration
+    description: control API の障害中に worker が再起動せず間隔を広げて再試行し、復旧後に lease 取得を再開することを検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestWorkerControlAPIStartupBackoff
+    timeout: 1m
   - id: api.integration.kv-secondary-best-effort-startup
     category: integration
     description: secondary の libSQL が 503 を返しても best_effort で API が起動することを検証する
