@@ -1,3 +1,4 @@
+import { terminalResultText, type ACPTerminalOutput } from './acp-terminal';
 import { acpToolDiffs } from './acp-diff';
 /**
  * ACP (Agent Client Protocol) Server Client
@@ -89,6 +90,7 @@ interface ACPSessionUpdate extends ACPPlanOperation, ACPSessionEvent {
   status?: string;
   rawInput?: unknown;
   rawOutput?: unknown;
+  terminalOutput?: ACPTerminalOutput;
   locations?: Array<{ path: string; line?: number }>;
   entries?: Array<{ content: string; status?: string; priority?: number }>;
   mode?: string;
@@ -539,7 +541,7 @@ export class ACPServerClient {
 
               const acpText = extractACPToolContent(update.content);
               const images = extractACPToolImages(update.content);
-              const resultContent = acpText || extractRawOutputText(update.rawOutput);
+              const resultContent = terminalResultText(update.terminalOutput, acpText || extractRawOutputText(update.rawOutput));
               callbacks.onMessage({
                 id: nextId(),
                 role: 'tool_result',

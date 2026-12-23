@@ -1,3 +1,4 @@
+import { terminalResultText, type ACPTerminalOutput } from './acp-terminal';
 import { acpToolDiffs } from './acp-diff';
 import { acpPlanToMarkdown, planOperationMessage, type ACPPlanOperation } from './acp-plan';
 import { hasSessionFailureError, sessionEventMessage, type ACPSessionEvent } from './acp-session-events';
@@ -335,6 +336,7 @@ export interface ACPSessionUpdate extends ACPPlanOperation, ACPSessionEvent {
   rawInput?: unknown;
   /** Raw tool output (Anthropic SDK format). Prefer content[] for display; rawOutput may contain non-text blocks. */
   rawOutput?: unknown;
+  terminalOutput?: ACPTerminalOutput;
   // plan
   entries?: Array<{ content: string; status: string; priority: string }>;
   // current_mode_update
@@ -686,7 +688,7 @@ function parseACPJSONRPCMessages(rawMsgs: ACPJSONRPCMessage[]): SessionMessage[]
 
           const acpText = extractACPToolContent(update.content);
           const images = extractACPToolImages(update.content);
-          const resultContent = acpText || extractRawOutputText(update.rawOutput);
+          const resultContent = terminalResultText(update.terminalOutput, acpText || extractRawOutputText(update.rawOutput));
           result.push({ id: nextLocalId++, role: 'tool_result', content: resultContent, images: images.length > 0 ? images : undefined, time: now, type: 'normal', parentToolUseId: update.toolCallId, status: isError ? 'error' : 'success' });
           break;
         }
@@ -3327,7 +3329,7 @@ export class AgentAPIProxyClient {
               // Step 3: result (status = completed/failed) — prefer ACP content[] over rawOutput
               const acpText = extractACPToolContent(update.content);
               const images = extractACPToolImages(update.content);
-              const resultContent = acpText || extractRawOutputText(update.rawOutput);
+              const resultContent = terminalResultText(update.terminalOutput, acpText || extractRawOutputText(update.rawOutput));
               callbacks.onMessage({
                 id: nextLocalId++,
                 role: 'tool_result',

@@ -18,10 +18,11 @@
         "air": {
           "version": 1,
           "capabilities": [
-            "asyncTasks", "recommendedValue", "sessionFailure", "diffPatch", "agentFileChangeReport"
+            "asyncTasks", "recommendedValue", "sessionFailure", "diffPatch", "agentFileChangeReport", "customInstructions"
           ]
         }
-      }
+      },
+      "terminal_output_delta": true
     }
   }
 }
