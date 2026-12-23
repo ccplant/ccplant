@@ -89,6 +89,9 @@ func (w *ControlWorker) Start(ctx context.Context) {
 }
 
 func (w *ControlWorker) poll(ctx context.Context, cursor string) ([]core.Command, string, error) {
+	// Leave room for the parent’s 30-second long poll.
+	ctx, cancel := context.WithTimeout(ctx, 40*time.Second)
+	defer cancel()
 	u, _ := url.Parse(w.upstreamURL + "/internal/external-session-manager/control/commands")
 	q := u.Query()
 	q.Set("after", cursor)
@@ -234,7 +237,8 @@ func (w *ControlWorker) postFramesRequest(ctx context.Context, frames []core.Res
 	q.Set("instance_id", w.instanceID)
 	u.RawQuery = q.Encode()
 	for ctx.Err() == nil {
-		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(body))
+		requestCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		req, _ := http.NewRequestWithContext(requestCtx, http.MethodPost, u.String(), bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		w.authorize(req)
 		telemetry.InjectHTTP(ctx, req)
@@ -242,10 +246,12 @@ func (w *ControlWorker) postFramesRequest(ctx context.Context, frames []core.Res
 		if err == nil {
 			_ = resp.Body.Close()
 			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+				cancel()
 				return nil
 			}
 			err = fmt.Errorf("HTTP %d", resp.StatusCode)
 		}
+		cancel()
 		log.Printf("[ESM_CONTROL] frame upload failed: %v", err)
 		sleepOrDone(ctx, 2*time.Second)
 	}

@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -52,9 +53,10 @@ func TestParallelStockCountsWhenParentDoesNotRespond(t *testing.T) {
 	}
 	select {
 	case err := <-results:
-		t.Fatalf("expected the unbounded request to still be blocked, got %v", err)
-	case <-time.After(100 * time.Millisecond):
-		// The reconciliation waits for both counts, so the completed 503 cannot
-		// return it to the heartbeat loop while this request remains blocked.
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("expected the stalled request to reach its deadline, got %v", err)
+		}
+	case <-time.After(runnerParentRequestTimeout + 2*time.Second):
+		t.Fatal("stalled stock count did not return")
 	}
 }
