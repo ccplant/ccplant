@@ -166,6 +166,14 @@ Session Pod placement is configured independently from the manager Pod under
 top-level settings configure placement for the Session Manager's own Pods.
 Remove `session.podTemplate` from existing values before upgrading. Use the
 dedicated settings for scheduling, resources, sidecars, and volumes.
+Move annotations from `session.podTemplate.metadata.annotations` to
+`session.podAnnotations` to apply them to newly created runner Pods.
+
+```yaml
+session:
+  podAnnotations:
+    example.com/runner-purpose: "development"
+```
 
 Use `session.podResources` to set `spec.resources` on newly created runner Pods:
 

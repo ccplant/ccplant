@@ -55,6 +55,8 @@ Addon は `api.integration.addon-security-boundary` でcatalog認証とresource 
 
 `api.session.runner-pod-resources` は、他のセッションが稼働していないチーム管理の preview 専用 pool で実 Session を作成し、runner Pod の `spec.resources` を確認します。preview Manager で `session.podResources.requests` に CPU `500m` とメモリ `1Gi`、`session.podResources.limits` に CPU `2` とメモリ `4Gi` を指定します。PodLevelResources が有効なクラスタと、`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_PARAM_MANAGER_NAMESPACE`、`E2E_PARAM_TEAM_ID` が必要です。`E2E_KUBECTL` で対象 Namespace を読み取れるコマンドを指定できます。作成した Session は終了時に削除します。
 
+`api.session.runner-pod-annotations` は preview 専用 namespace で実 runner Pod の annotation を確認します。preview Manager の values に `session.podAnnotations: {example.com/runner-purpose: "development"}` を指定し、専用 pool の supplier で `min_idle: 1` 以上を設定します。`E2E_PARAM_MANAGER_NAMESPACE` に対象 namespace を指定し、必要に応じて Pod の読み取り用コマンドを `E2E_KUBECTL` に指定します。シナリオはセッションを作成せず、モデル認証も使いません。
+
 `api.session.service-account` は Helm 管理の専用 ServiceAccount、実 Session Pod の割り当て、メインコンテナ内のトークンマウントを検証します。preview Manager で `session.serviceAccount.create=true` と `session.serviceAccount.automount=true` を設定し、`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_PARAM_MANAGER_NAMESPACE`、`E2E_PARAM_SERVICE_ACCOUNT_NAME` を指定します。`E2E_KUBECTL` には対象 Namespace の ServiceAccount と Pod の読み取り、および pods/exec が可能なコマンドを指定できます。トークンの内容は読み取らず、作成したセッションは終了時に削除します。
 
 `api.session.admin-runners-unix-endpoint` は実 Session Pod のプロセスに渡された `AGENTAPI_PROXY_ENDPOINT` と、その値で実行した `ccplant admin runners` が Unix ソケット経由で HTTP 403 を受け取ることを確認します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_PARAM_MANAGER_NAMESPACE` が必要です。Pod の読み取りと pods/exec が可能な `E2E_KUBECTL` を指定でき、作成したセッションは終了時に削除します。
