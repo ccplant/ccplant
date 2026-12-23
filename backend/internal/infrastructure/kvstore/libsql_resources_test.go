@@ -601,3 +601,28 @@ func TestLibSQLBrokerLeaseReadsOnlyItsTable(t *testing.T) {
 		t.Fatalf("expected an indexed namespace and session hash lookup, got %q", plan)
 	}
 }
+
+func TestLibSQLReplicationLockRejectsStaleVersion(t *testing.T) {
+	ctx := t.Context()
+	store, err := NewLibSQLStore(ctx, "file://"+filepath.Join(t.TempDir(), "locks.db"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	target := Record{Kind: KindSecret, Namespace: "ns", Key: "target"}
+	old, owner, err := acquireRecordLock(ctx, store, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	releaseRecordLock(ctx, store, old, owner)
+	current, _, err := acquireRecordLock(ctx, store, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if old.Version <= 1 || current.Version <= 1 || old.Version == current.Version {
+		t.Fatalf("lock versions: old=%d, current=%d", old.Version, current.Version)
+	}
+	if err := store.Delete(ctx, old.Kind, old.Namespace, old.Key, old.Version); !errors.Is(err, ErrConflict) {
+		t.Fatalf("stale lock version deleted the new acquisition: %v", err)
+	}
+}

@@ -9,6 +9,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/kvstore"
 )
 
 func startMetricsServer(ctx context.Context, port int, collector prometheus.Collector) *http.Server {
@@ -17,6 +18,7 @@ func startMetricsServer(ctx context.Context, port int, collector prometheus.Coll
 	}
 	registry := prometheus.NewRegistry()
 	registry.MustRegister(collector)
+	kvstore.RegisterReplicationMetrics(registry)
 	mux := http.NewServeMux()
 	mux.Handle("/metrics", promhttp.HandlerFor(registry, promhttp.HandlerOpts{}))
 	server := &http.Server{Addr: fmt.Sprintf(":%d", port), Handler: mux, ReadHeaderTimeout: 5 * time.Second}

@@ -79,6 +79,8 @@ Addon は `api.integration.addon-security-boundary` でcatalog認証とresource 
 
 `api.integration.kv-store-migrate-progress` は `E2E_KV_SERVER_BINARY` に指定した `ccplant-server`（preview 検証では preview API image のバイナリ）で `kv-store migrate --dry-run` を実行します。リモート libSQL の初期化を停止させるほか、ループバック上の Kubernetes API が一覧取得、移行元の再読み取り、移行先の読み取りを個別に停止させ、タイムアウト、待機中の進捗、標準出力の JSON を確認します。外部リソースは作成しません。
 
+`api.integration.kv-best-effort-writes` は `E2E_KV_SERVER_BINARY` に指定した `ccplant-server` を、preview 検証では対象 API image から取り出して起動します。一時ディレクトリの encrypted libSQL、encrypted PostgreSQL、Redis を使います。secondary のロックテーブルを SQL トランザクションで待たせた状態で、Session Manager の作成・更新・削除が 1.5 秒以内に応答することを確認します。worker の失敗をメトリクスで確認してからロックを解放し、キューが空になった後の差分を dry-run で照合します。PATH に `initdb`、`postgres`、`pg_ctl`、`redis-server` が必要です。DB と API は隔離したローカルプロセスとして起動し、外部のサービスには接続しません。
+
 `api.integration.kv-secondary-best-effort-startup` は `E2E_KV_SERVER_BINARY` に指定した `ccplant-server`（preview 検証では preview image から取り出したバイナリ）を起動し、secondary の libSQL が 503 を返すときも `best_effort` で API の `/health` が 200 になることを確認します。primary は一時ディレクトリの libSQL DB を使い、API、Redis、障害注入用 HTTP サーバーは終了時に停止します。PATH に `redis-server` が必要です。
 
 `api.integration.worker-control-startup-backoff` は `E2E_WORKER_BINARY` に指定した `ccplant`（preview 検証では preview image のバイナリ）を `worker` コマンドで起動します。隔離した control API が最初の 2 回に 502 を返し、同一プロセスが間隔を広げて再試行し、API 復旧後に lease 取得を開始することを確認します。

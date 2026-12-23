@@ -376,7 +376,7 @@ func (s *LibSQLStore) Create(ctx context.Context, record Record) (Record, error)
 			return Record{}, err
 		}
 	}
-	record.Version = 1
+	record.Version = initialRecordVersion(record)
 	metadata, err := marshalRecordMetadata(record.Labels)
 	if err != nil {
 		return Record{}, err
@@ -389,16 +389,16 @@ func (s *LibSQLStore) Create(ctx context.Context, record Record) (Record, error)
 	columns := strings.Join(libSQLQueryColumns, ", ")
 	placeholders := strings.TrimSuffix(strings.Repeat("?, ", len(libSQLQueryColumns)), ", ")
 	var statement string
-	args := []any{record.Namespace, record.Key, metadata, record.OwnerScope, record.Value, time.Now().UTC().Format(time.RFC3339Nano)}
+	args := []any{record.Namespace, record.Key, record.Version, metadata, record.OwnerScope, record.Value, time.Now().UTC().Format(time.RFC3339Nano)}
 	if table == libSQLFallbackTable {
 		statement = fmt.Sprintf(`INSERT INTO %s
 	(kind, namespace, key, version, metadata, owner_scope, value, updated_at, %s)
-	VALUES (?, ?, ?, 1, ?, ?, ?, ?, %s)`, table, columns, placeholders)
+	VALUES (?, ?, ?, ?, ?, ?, ?, ?, %s)`, table, columns, placeholders)
 		args = append([]any{record.Kind}, args...)
 	} else {
 		statement = fmt.Sprintf(`INSERT INTO %s
 	(namespace, key, version, metadata, owner_scope, value, updated_at, %s)
-	VALUES (?, ?, 1, ?, ?, ?, ?, %s)`, table, columns, placeholders)
+	VALUES (?, ?, ?, ?, ?, ?, ?, %s)`, table, columns, placeholders)
 	}
 	for _, value := range queryValues {
 		args = append(args, value)

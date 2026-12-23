@@ -360,7 +360,7 @@ func (s *PostgreSQLStore) createTx(ctx context.Context, tx *sql.Tx, record Recor
 	} else if !errors.Is(err, ErrNotFound) {
 		return Record{}, err
 	}
-	record.Version = 1
+	record.Version = initialRecordVersion(record)
 	return insertPostgreSQLResource(ctx, tx, table, record)
 }
 

@@ -4,11 +4,13 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
+	"strings"
 	"time"
 )
 
@@ -31,7 +33,7 @@ type recordLockDocument struct {
 }
 
 // WithRecordLock serializes a mutation for one logical record through the
-// destination store. Replicated request writes and the online migration CLI
+// destination store. Runtime replication and the online migration CLI
 // both use this lock so a backfill cannot recreate a concurrently deleted
 // record or overwrite a newer replicated value.
 //
@@ -40,11 +42,15 @@ type recordLockDocument struct {
 // expired locks left by a crashed process are reclaimed using a versioned
 // Delete. The callback must complete within recordLockTTL.
 func WithRecordLock(ctx context.Context, destination Store, target Record, callback func(context.Context) error) error {
+	return withRecordLock(ctx, context.Background(), destination, target, callback)
+}
+
+func withRecordLock(ctx, releaseCtx context.Context, destination Store, target Record, callback func(context.Context) error) error {
 	lock, owner, err := acquireRecordLock(ctx, destination, target)
 	if err != nil {
 		return err
 	}
-	defer releaseRecordLock(destination, lock, owner)
+	defer releaseRecordLock(releaseCtx, destination, lock, owner)
 	return callback(ctx)
 }
 
@@ -54,14 +60,22 @@ func acquireRecordLock(ctx context.Context, store Store, target Record) (Record,
 		return Record{}, "", fmt.Errorf("generate replication lock owner: %w", err)
 	}
 	owner := hex.EncodeToString(ownerBytes)
+	// SQL stores normally start every new record at version 1. A lock needs
+	// a version unique to its acquisition so a delayed reclaim or release
+	// cannot delete a replacement lock with the same name.
+	version := int64(binary.BigEndian.Uint64(ownerBytes[:8])>>2) + 2
 	name := recordLockName(target)
 
 	for {
+		if err := ctx.Err(); err != nil {
+			return Record{}, "", err
+		}
 		now := time.Now().UTC()
 		candidate, err := newRecordLock(target.Namespace, name, owner, now.Add(recordLockTTL))
 		if err != nil {
 			return Record{}, "", err
 		}
+		candidate.Version = version
 		created, err := store.Create(ctx, candidate)
 		if err == nil {
 			return created, owner, nil
@@ -98,15 +112,15 @@ func acquireRecordLock(ctx context.Context, store Store, target Record) (Record,
 	}
 }
 
-func releaseRecordLock(store Store, lock Record, owner string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+func releaseRecordLock(ctx context.Context, store Store, lock Record, owner string) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	existing, err := store.Get(ctx, lock.Kind, lock.Namespace, lock.Key)
 	if errors.Is(err, ErrNotFound) {
 		return
 	}
 	if err != nil {
-		log.Printf("[KV_REPLICATION] read lock during release failed key=%s: %v", lock.Key, err)
+		log.Print("[KV_REPLICATION] read lock during release failed")
 		return
 	}
 	actualOwner, err := recordLockOwner(existing)
@@ -114,7 +128,7 @@ func releaseRecordLock(store Store, lock Record, owner string) {
 		return
 	}
 	if err := store.Delete(ctx, existing.Kind, existing.Namespace, existing.Key, existing.Version); err != nil && !errors.Is(err, ErrNotFound) && !errors.Is(err, ErrConflict) {
-		log.Printf("[KV_REPLICATION] release lock failed key=%s: %v", lock.Key, err)
+		log.Print("[KV_REPLICATION] release lock failed")
 	}
 }
 
@@ -166,4 +180,18 @@ func decodeRecordLock(record Record) (recordLockDocument, error) {
 		return document, errors.New("record is not a replication lock")
 	}
 	return document, nil
+}
+
+// initialRecordVersion preserves the acquisition version only for internal
+// lock records. Ordinary application records still start at version 1.
+func initialRecordVersion(record Record) int64 {
+	if IsReplicationRecordLock(record) && record.Version > 1 {
+		return record.Version
+	}
+	return 1
+}
+
+// IsReplicationRecordLock identifies internal coordination records.
+func IsReplicationRecordLock(record Record) bool {
+	return record.Kind == KindConfigMap && strings.HasPrefix(record.Key, recordLockPrefix) && record.Labels[recordLockLabel] == "true"
 }

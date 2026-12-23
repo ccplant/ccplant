@@ -191,12 +191,12 @@ func runProxy(cmd *cobra.Command, args []string) {
 	startPprofServer(serverCtx, port, metricsPort)
 
 	// Start server in a goroutine
-	go func() {
-		log.Printf("Starting agentapi-proxy on port %s", port)
-		if err := proxyServer.GetEcho().Start(":" + port); err != nil && err != http.ErrServerClosed {
+	go func(listenPort string) {
+		log.Printf("Starting agentapi-proxy on port %s", listenPort)
+		if err := proxyServer.GetEcho().Start(":" + listenPort); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("Server failed to start: %v", err)
 		}
-	}()
+	}(port)
 
 	// Wait for interrupt signal to gracefully shutdown the server
 	<-quit
