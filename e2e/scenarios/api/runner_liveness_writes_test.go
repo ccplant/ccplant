@@ -50,18 +50,18 @@ func TestRunnerLivenessWrites(t *testing.T) {
 	}
 	managerRunnerRequest(t, c, enrolled.ConnectionToken, pending.Manager.ID, "", http.MethodPost,
 		"/internal/session-runners/register", map[string]string{"runner_id": name, "pool": name}, &registered, http.StatusCreated)
-	t.Cleanup(func() {
-		request(t, c, http.MethodDelete, "/admin/session-runners/"+url.PathEscape(name)+"?manager_id="+url.QueryEscape(pending.Manager.ID),
-			nil, nil, http.StatusNoContent, http.StatusNotFound)
-	})
-
-	heartbeat := func() {
-		managerRunnerRequest(t, c, enrolled.ConnectionToken, pending.Manager.ID, "", http.MethodPost,
-			"/internal"+managerPath+"/heartbeat", map[string]any{"local_runner_ids": []string{name}}, nil, http.StatusOK)
-	}
 	poll := func() {
+		// Polls refresh liveness during authentication, before checking manager
+		// availability. Keep the synthetic manager offline so the inventory
+		// endpoint does not try to send it a runtime management request.
+		var response struct {
+			Message string `json:"message"`
+		}
 		managerRunnerRequest(t, c, registered.RunnerToken, "", name, http.MethodGet,
-			"/internal/session-runners/allocations/next?wait=0", nil, nil, http.StatusNoContent)
+			"/internal/session-runners/allocations/next?wait=0", nil, &response, http.StatusServiceUnavailable)
+		if response.Message != "session manager heartbeat is stale" {
+			t.Fatalf("unexpected runner poll response: %q", response.Message)
+		}
 	}
 	lastSeen := func() time.Time {
 		var inventory struct {
@@ -84,7 +84,6 @@ func TestRunnerLivenessWrites(t *testing.T) {
 	if initial.IsZero() {
 		t.Fatal("registration did not initialize last_seen")
 	}
-	heartbeat()
 	poll()
 	poll()
 	if got := lastSeen(); !got.Equal(initial) {
@@ -99,7 +98,6 @@ func TestRunnerLivenessWrites(t *testing.T) {
 		t.Fatal(t.Context().Err())
 	}
 
-	heartbeat()
 	poll()
 	refreshed := lastSeen()
 	if !refreshed.After(initial) {
