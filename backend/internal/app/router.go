@@ -661,6 +661,9 @@ func (r *Router) registerCoreRoutes() error {
 		worker.POST("/schedules/claim-due", r.handlers.workerControlController.ClaimDueSchedules)
 		worker.POST("/schedules/:id/finalize", r.handlers.workerControlController.FinalizeSchedule)
 		worker.POST("/session-ttl-deletions/execute", r.handlers.workerControlController.ExecuteSessionTTLDeletions)
+		if r.handlers.githubConnectionsController != nil {
+			worker.POST("/github-broker/cleanup", r.handlers.githubConnectionsController.CleanupBrokerLeases)
+		}
 		worker.GET("/slackbots", r.handlers.workerControlController.ListSlackBots)
 		worker.GET("/slackbots/:id/credentials", r.handlers.workerControlController.GetSlackBotCredentials)
 		log.Printf("[ROUTES] Isolated worker-control endpoints registered")

@@ -14,6 +14,8 @@
 `api.integration.heartbeat-observability` は preview の API に直接接続し、Manager heartbeat、待機 runner の割り当てポーリング、実行中 runtime のポーリングが認証を拒否した際に相関 UUID を返すことを確認します。不正な形式の相関 ID は返しません。テストは認証情報を送信せず、リソースは作成しません。
 `api.auth.github-broker-lease-preview` は `E2E_TARGET_API_URL` の preview API に対して、broker credential の省略と一意なテスト用 credential が 401 を返すことを確認します。GitHub 認証や実セッションは不要です。
 
+`api.integration.github-broker-cleanup`は`E2E_BROKER_SERVER_BINARY`と`E2E_WORKER_BINARY`に指定した実 API と worker を、ローカルの隔離された SQLite と Redis で起動します。preview 検証では同じ PR の head SHA でビルドされた実行ファイルを指定します。認証なしの cleanup が拒否され、worker 起動で期限切れ lease が削除され、有効または期限不明の lease は残ることを検証します。PATH に`redis-server`が必要です。プロセスと一時 DB は終了時に破棄します。
+
 `api.integration.github-broker-libsql-faults` は preview image から取り出した `ccplant-server` の絶対パスを `E2E_BROKER_SERVER_BINARY` に、実 libSQL サーバーの `sqld` の絶対パスを `E2E_BROKER_LIBSQL_BINARY` に指定します。一時ディレクトリの空の DB とローカル HTTP プロキシを使い、一時 503、持続 503、応答停止をテスト用 lease の読み取りにだけ注入します。応答コード・再試行回数・5 秒の応答期限を確認し、API・DB・Redis のプロセスは終了時に停止します。実行環境の PATH に `redis-server` が必要です。
 
 `frontend.settings.admin-audit-events` は管理画面の監査ログ一覧でカーソル付きの次ページ、前ページへの復帰、Bash 引数の遅延取得を検証します。API の応答はブラウザー内で固定し、実環境の監査ログにはアクセスしません。
@@ -30,6 +32,8 @@
 `frontend.integration.design-system` はResource画面が縮まない共通20rem sidebar、更新ボタンを置かない新規作成操作、mobile drawerを検証します。新規作成操作はdesktopでは通常フローの右上、mobileではラベルを表示しない丸い「＋」としてdevice safe areaを避けた右下の固定ボタンになり、各Resource画面で同じ配置と48px操作targetを使います。加えてWorkspace・Storage・Addonが共通resource primitiveを使い、mobileでSession一覧と同じcanvas・surface・角丸・44px以上の操作target・本文後のrow操作配置になること、trusted shellから分離iframeへ渡すallowlist済みsemantic appearance tokenも同じv1契約で描画されることを検証します。
 
 `frontend.integration.service-worker-routing` は旧push専用Service Workerから生成PWA Service Workerへの更新、旧`apis`・`others`・`cross-origin` cacheの削除、APIとSSEとlogin navigationのService Worker bypass、静的資産cache、offline document fallbackを実frontendで検証します。
+
+`frontend.integration.custom-webhook-repository` は Custom webhook のクローン先を編集し、既存の設定の再表示、テンプレートの保存、削除を確認します。API の応答はブラウザー内で差し替えます。
 
 Addon は `api.integration.addon-security-boundary` でcatalog認証とresource labelの分離を、`api.integration.team-addon-security-boundary` と `api.integration.system-addon-management` で外部permission manifestの取得・digest承認・永続化を検証します。APIシナリオには実manifestを返す公開HTTPS originを `E2E_PARAM_ADDON_MANIFEST_ORIGIN` で指定します。`frontend.integration.addon-trusted-shell` はiframe sandbox、実行直前のmanifest再照合、宣言変更時の起動拒否、team scope固定、固定タグ強制、非許可タグ拒否を検証します。`frontend.integration.addon-responsive-shell` はaddonのiframeを開いたまま、PCではトップバーとサイドバー、スマホではトップバーとナビゲーションドロップダウンが表示され続けることを検証します。`frontend.integration.team-addon-management` と `frontend.integration.system-addon-management` はmanifestに宣言されたcapability・tag policyを確認し、登録フォームから権限を直接指定せずdigestだけを承認登録することを検証します。`frontend.integration.addon-session-profile-selection` はprofile一覧を選択用fieldだけへ削減し、configやsecretをaddonへ渡さず、選択したprofile IDだけをWebhookへ反映します。`frontend.integration.code-review-addon-live` は実際に外部配備したCode Review addonをiframeで読み込み、ccplant認証を外部originへ送らず、`E2E_PARAM_ADDON_SCOPE=operator` のsystem-wide登録または`team`登録からskill限定Webhookを作成して自身で削除します。team登録時だけ`E2E_PARAM_TEAM_ID`が必要です。`frontend.integration.addon-resource-dropdown` はリソースドロップダウン内のaddonグループ表示を検証します。
 

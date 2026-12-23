@@ -78,6 +78,10 @@ type ScheduleJob struct {
 	StartRequest     entities.StartRequest `json:"start_request"`
 }
 
+func (m *SessionManager) CleanupGitHubBrokerLeases(ctx context.Context) error {
+	return m.do(ctx, http.MethodPost, "/internal/worker/github-broker/cleanup", nil, nil)
+}
+
 func (m *SessionManager) ClaimDueSchedules(ctx context.Context) ([]ScheduleJob, error) {
 	var result struct {
 		Jobs []ScheduleJob `json:"jobs"`

@@ -185,3 +185,26 @@ func TestAdapterConfigMapMergePatchUsesStore(t *testing.T) {
 		t.Fatalf("ConfigMap must remain in KV store only: %v", err)
 	}
 }
+
+func TestSecretDeleteRejectsStaleResourceVersion(t *testing.T) {
+	ctx := context.Background()
+	secrets := NewKubernetesAdapter(fake.NewSimpleClientset(), newMemoryStore()).CoreV1().Secrets("ns")
+	secret, err := secrets.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "lease"}}, metav1.CreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldVersion := secret.ResourceVersion
+	secret.Data = map[string][]byte{"record.json": []byte("renewed")}
+	secret, err = secrets.Update(ctx, secret, metav1.UpdateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := metav1.DeleteOptions{Preconditions: &metav1.Preconditions{ResourceVersion: &oldVersion}}
+	if err := secrets.Delete(ctx, secret.Name, opts); !apierrors.IsConflict(err) {
+		t.Fatalf("stale Delete() error = %v, want Conflict", err)
+	}
+	opts.Preconditions.ResourceVersion = &secret.ResourceVersion
+	if err := secrets.Delete(ctx, secret.Name, opts); err != nil {
+		t.Fatalf("current Delete(): %v", err)
+	}
+}
