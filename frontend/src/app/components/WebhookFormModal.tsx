@@ -399,8 +399,17 @@ export default function WebhookFormModal({
         }
 
         // Add tags if present
-        if (Object.keys(t.tags).length > 0) {
-          session_config.tags = t.tags
+        const tags = { ...t.tags }
+        if (webhookType === 'custom' && tags.repository !== undefined) {
+          const repository = tags.repository.trim()
+          if (repository) {
+            tags.repository = repository
+          } else {
+            delete tags.repository
+          }
+        }
+        if (Object.keys(tags).length > 0) {
+          session_config.tags = tags
         }
 
         // Add session profile if present
@@ -731,8 +740,11 @@ export default function WebhookFormModal({
             </div>
 
             <div className="space-y-3">
-              {triggers.map((trigger, index) => (
-                <div
+              {triggers.map((trigger, index) => {
+                const editableTags = Object.entries(trigger.tags).filter(
+                  ([key]) => webhookType !== 'custom' || key !== 'repository'
+                )
+                return <div
                   key={index}
                   className="border border-gray-200 dark:border-gray-700 rounded-md overflow-hidden"
                 >
@@ -965,6 +977,27 @@ export default function WebhookFormModal({
                         </p>
                       </div>
 
+                      {webhookType === 'custom' && (
+                        <div>
+                          <label htmlFor={`trigger-repository-${index}`} className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                            クローンするリポジトリ
+                          </label>
+                          <input
+                            id={`trigger-repository-${index}`}
+                            type="text"
+                            value={trigger.tags.repository ?? ''}
+                            onChange={(e) => updateTrigger(index, 'tags', { ...trigger.tags, repository: e.target.value })}
+                            placeholder="例: owner/repo"
+                            aria-describedby={`trigger-repository-help-${index}`}
+                            disabled={isSubmitting}
+                            className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 dark:bg-gray-700 dark:text-white"
+                          />
+                          <p id={`trigger-repository-help-${index}`} className="text-xs text-gray-500 dark:text-gray-400 mt-1">
+                            新規セッションの起動時にクローンします。Go テンプレートも使用できます。
+                          </p>
+                        </div>
+                      )}
+
                       {/* Session Profile */}
                       <div>
                         <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
@@ -1076,9 +1109,9 @@ export default function WebhookFormModal({
                                 追加
                               </button>
                             </div>
-                            {Object.entries(trigger.tags).length > 0 ? (
+                            {editableTags.length > 0 ? (
                               <div className="space-y-2">
-                                {Object.entries(trigger.tags).map(([key, value], entryIndex) => (
+                                {editableTags.map(([key, value], entryIndex) => (
                                   <div key={`tags-${entryIndex}`} className="flex flex-col sm:flex-row gap-2">
                                     <input
                                       type="text"
@@ -1240,7 +1273,7 @@ export default function WebhookFormModal({
                     </div>
                   )}
                 </div>
-              ))}
+              })}
             </div>
           </div>
 

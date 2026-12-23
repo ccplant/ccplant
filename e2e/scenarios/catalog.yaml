@@ -1443,6 +1443,14 @@ scenarios:
     tag: "@service-worker-routing"
     timeout: 2m
     capabilities: [chromium]
+  - id: frontend.integration.custom-webhook-repository
+    category: integration
+    description: Custom webhook のトリガーでクローン先の再表示、更新、削除を確認する
+    kind: playwright
+    file: custom-webhook-repository.spec.ts
+    tag: "@custom-webhook-repository"
+    timeout: 2m
+    capabilities: [chromium]
   - id: frontend.settings.mcp-server-delete
     category: settings
     description: 最後のMCPサーバーを設定画面から削除し、保存後に再読み込みしても復活しない
