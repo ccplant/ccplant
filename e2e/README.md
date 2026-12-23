@@ -6,7 +6,7 @@
 
 `api.integration.pprof-internal-only` は `E2E_PARAM_PPROF_URL` に指定した IPv4 ループバック URL でヒーププロファイルを取得します。Fly.io preview では API Machine 内で実行し、Kubernetes では Pod 内またはポートフォワード経由で実行できます。`E2E_TARGET_API_URL` には公開 API の URL、`E2E_PARAM_BACKEND_IP` にはテスト実行元から到達可能なバックエンドの非ループバック IP を指定します。`E2E_TARGET_FRONTEND_URL` を指定するとフロントの経路も検証します。Kubernetes で Pod IP からの取得も検証する場合は `E2E_PARAM_EXPECT_POD_PPROF=true` を指定します。HTTP リクエストは認証情報を送信せず、シナリオはリソースを作成しません。
 
-`api.settings.team-creator-access` は実行ユーザーの権限を `session:read`、`session:create`、`session:delete` に絞った一時個人トークンを発行し、同じ非管理者トークンでチーム作成直後の所属、チームの Session Profile の作成・削除、チーム削除後の所属を確認します。検証用のリソースは終了時に削除します。
+`api.settings.team-creator-access` は実行ユーザーの権限を `session:read`、`session:create`、`session:delete` に絞った一時個人トークンを発行し、同じ非管理者トークンでチーム作成直後の所属と admin ロール、チーム名の変更、チームの Session Profile の作成・削除、チーム削除後の所属を確認します。検証用のリソースは終了時に削除します。
 `api.integration.heartbeat-admission` は、認証済みの Manager heartbeat が本文を待つ間、同じ Manager の重複要求が 503 になり、切断後に再送できることを確認します。`E2E_TARGET_API_URL` には、本文をストリーミングできる単一の preview API インスタンスの URL を指定します。GitHub Bearer 認証で一時 Manager を作成し、終了時に削除します。
 
 `api.integration.heartbeat-observability` は preview の API に直接接続し、Manager heartbeat、待機 runner の割り当てポーリング、実行中 runtime のポーリングが認証を拒否した際に相関 UUID を返すことを確認します。不正な形式の相関 ID は返しません。テストは認証情報を送信せず、リソースは作成しません。

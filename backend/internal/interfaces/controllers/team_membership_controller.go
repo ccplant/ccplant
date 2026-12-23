@@ -27,10 +27,15 @@ func NewTeamMembershipController(teams ports.TeamConfigRepository, memberships p
 	return &TeamMembershipController{teams: teams, memberships: memberships, github: github}
 }
 
+type teamMemberResponse struct {
+	entities.TeamMember
+	Role string `json:"role"`
+}
+
 type teamMembershipResponse struct {
-	Members                     []entities.TeamMember `json:"members"`
-	UnlinkedExternalMemberCount int                   `json:"unlinked_external_member_count"`
-	Sync                        teamSyncStatus        `json:"sync"`
+	Members                     []teamMemberResponse `json:"members"`
+	UnlinkedExternalMemberCount int                  `json:"unlinked_external_member_count"`
+	Sync                        teamSyncStatus       `json:"sync"`
 }
 
 type teamSyncStatus struct {
@@ -53,24 +58,30 @@ type teamSyncResponse struct {
 }
 
 func (c *TeamMembershipController) Get(ctx echo.Context) error {
-	team, err := c.loadManageableTeam(ctx)
+	team, err := c.loadTeam(ctx)
 	if err != nil {
 		return err
+	}
+	if !canAccessTeamConfig(auth.GetAuthorizationContext(ctx), team) {
+		return echo.NewHTTPError(http.StatusForbidden, "team access denied")
 	}
 	snapshot, found, err := c.memberships.Get(ctx.Request().Context(), team.PrincipalID())
 	if err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to load team members").SetInternal(err)
 	}
 	if !found {
-		return ctx.JSON(http.StatusOK, teamMembershipResponse{Members: []entities.TeamMember{}, Sync: teamSyncStatus{Status: "never"}})
+		snapshot = &entities.TeamMembershipSnapshot{}
 	}
-	return ctx.JSON(http.StatusOK, membershipResponse(snapshot))
+	return ctx.JSON(http.StatusOK, membershipResponse(team, snapshot))
 }
 
 func (c *TeamMembershipController) Sync(ctx echo.Context) error {
-	team, err := c.loadManageableTeam(ctx)
+	team, err := c.loadTeam(ctx)
 	if err != nil {
 		return err
+	}
+	if !canManageTeam(auth.GetAuthorizationContext(ctx), team) {
+		return echo.NewHTTPError(http.StatusForbidden, "team access denied")
 	}
 	user := auth.GetUserFromContext(ctx)
 	if user == nil {
@@ -103,13 +114,10 @@ func (c *TeamMembershipController) Sync(ctx echo.Context) error {
 	return ctx.JSON(http.StatusOK, result)
 }
 
-func (c *TeamMembershipController) loadManageableTeam(ctx echo.Context) (*entities.TeamConfig, error) {
+func (c *TeamMembershipController) loadTeam(ctx echo.Context) (*entities.TeamConfig, error) {
 	team, err := c.teams.FindByTeamID(ctx.Request().Context(), ctx.Param("team"))
 	if err != nil {
 		return nil, echo.NewHTTPError(http.StatusNotFound, "team config not found")
-	}
-	if !canManageTeam(auth.GetAuthorizationContext(ctx), team) {
-		return nil, echo.NewHTTPError(http.StatusForbidden, "team access denied")
 	}
 	return team, nil
 }
@@ -262,7 +270,7 @@ func (c *TeamMembershipController) AutoSyncForPrincipalWithToken(ctx context.Con
 	return errors.Join(failures...)
 }
 
-func membershipResponse(snapshot *entities.TeamMembershipSnapshot) teamMembershipResponse {
+func membershipResponse(team *entities.TeamConfig, snapshot *entities.TeamMembershipSnapshot) teamMembershipResponse {
 	status := "succeeded"
 	if snapshot.SyncedAt.IsZero() {
 		status = "never"
@@ -270,7 +278,32 @@ func membershipResponse(snapshot *entities.TeamMembershipSnapshot) teamMembershi
 	if snapshot.OperationID != "" && snapshot.LeaseUntil.After(time.Now()) {
 		status = "running"
 	}
-	return teamMembershipResponse{Members: snapshot.Members, UnlinkedExternalMemberCount: unlinkedExternalMemberCount(snapshot), Sync: teamSyncStatus{Status: status, SyncedAt: snapshot.SyncedAt, SyncedBy: snapshot.SyncedBy, Reason: snapshot.SyncReason, NextSyncAt: snapshot.LastStartedAt.Add(time.Minute), OperationID: snapshot.OperationID}}
+	// Owners are persisted with the team and remain members across GitHub syncs.
+	ownerIDs := team.OwnerIDs()
+	members := make([]teamMemberResponse, 0, len(snapshot.Members)+len(ownerIDs))
+	seen := make(map[string]bool, len(snapshot.Members))
+	for _, member := range snapshot.Members {
+		role := "member"
+		if team.IsOwner(member.PrincipalID) {
+			role = "admin"
+		}
+		members = append(members, teamMemberResponse{TeamMember: member, Role: role})
+		seen[member.PrincipalID] = true
+	}
+	for _, ownerID := range ownerIDs {
+		if !seen[ownerID] {
+			members = append(members, teamMemberResponse{
+				TeamMember: entities.TeamMember{PrincipalID: ownerID, Sources: []entities.ExternalIdentityRef{}},
+				Role:       "admin",
+			})
+		}
+	}
+	sort.Slice(members, func(i, j int) bool { return members[i].PrincipalID < members[j].PrincipalID })
+	sync := teamSyncStatus{Status: status, SyncedAt: snapshot.SyncedAt, SyncedBy: snapshot.SyncedBy, Reason: snapshot.SyncReason, OperationID: snapshot.OperationID}
+	if !snapshot.LastStartedAt.IsZero() {
+		sync.NextSyncAt = snapshot.LastStartedAt.Add(time.Minute)
+	}
+	return teamMembershipResponse{Members: members, UnlinkedExternalMemberCount: unlinkedExternalMemberCount(snapshot), Sync: sync}
 }
 
 func unlinkedExternalMemberCount(snapshot *entities.TeamMembershipSnapshot) int {
