@@ -122,6 +122,13 @@ scenarios:
     package: ./scenarios/api
     test: TestGitHubBrokerLeasePreview
     timeout: 2m
+  - id: api.integration.github-broker-cleanup
+    category: integration
+    description: 実 worker が cleanup API を呼び、期限切れの GitHub broker lease だけを削除する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestGitHubBrokerCleanup
+    timeout: 1m
   - id: api.integration.github-broker-libsql-faults
     category: integration
     description: 隔離した実 libSQL への一時障害、持続障害、応答停止で broker API の応答と再試行回数を検証する

@@ -104,6 +104,10 @@ func (a *secretAdapter) Get(ctx context.Context, name string, opts metav1.GetOpt
 func (a *secretAdapter) Delete(ctx context.Context, name string, opts metav1.DeleteOptions) error {
 	record, err := a.store.Get(ctx, KindSecret, a.namespace, name)
 	if err == nil {
+		if preconditions := opts.Preconditions; preconditions != nil && preconditions.ResourceVersion != nil &&
+			*preconditions.ResourceVersion != strconv.FormatInt(record.Version, 10) {
+			return storageError(secretResource, name, ErrConflict)
+		}
 		err = a.store.Delete(ctx, KindSecret, a.namespace, name, record.Version)
 	}
 	if err != nil {
