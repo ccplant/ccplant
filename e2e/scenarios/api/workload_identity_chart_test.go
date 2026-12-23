@@ -43,9 +43,8 @@ func TestWorkloadIdentityChart(t *testing.T) {
 		"session.googleWorkloadIdentity.credentialConfigMap=runner-adc",
 		"session.googleWorkloadIdentity.audience=runner-google-audience",
 		"session.serviceAccount.name=runner",
-		"session.podTemplate.spec.containers[0].name=agentapi",
-		"session.podTemplate.spec.containers[0].env[0].name=EXISTING",
-		"session.podTemplate.spec.containers[0].env[0].value=preserved",
+		"extraContainers[0].name=observer",
+		"extraContainers[0].image=busybox:1.37",
 	}
 	invalid, err := render(values...)
 	if err == nil || !strings.Contains(invalid, "session.serviceAccount.create=true") {
@@ -107,7 +106,7 @@ func TestWorkloadIdentityChart(t *testing.T) {
 	}
 	if !strings.Contains(deployment, "AGENTAPI_K8S_SESSION_SERVICE_ACCOUNT") ||
 		!strings.Contains(deployment, "AGENTAPI_K8S_SESSION_POD_TEMPLATE_FILE") ||
-		!strings.Contains(session, "name: agentapi") || !strings.Contains(session, "value: preserved") {
+		!strings.Contains(session, "name: agentapi") || !strings.Contains(session, "name: observer") {
 		t.Fatal("rendered Session Pod configuration omitted the runner wiring or existing container settings")
 	}
 }

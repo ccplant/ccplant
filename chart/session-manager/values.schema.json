@@ -130,7 +130,7 @@
         "nodeSelector": {"type": "object", "additionalProperties": {"type": "string"}},
         "affinity": {"type": "object"},
         "tolerations": {"type": "array", "items": {"type": "object"}},
-        "podTemplate": {"type": "object"},
+        "podResources": {"$ref": "#/$defs/resourceRequirements"},
         "isolation": {
           "type": "object",
           "required": ["disableServiceLinks", "disableServiceAccountToken", "blockKubernetesAPI", "egressMode"],

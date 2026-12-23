@@ -162,16 +162,32 @@ destination, including the kube-apiserver. Service account token mounting is
 disabled by default; the other isolation controls remain disabled.
 
 Session Pod placement is configured independently from the manager Pod under
-`session.nodeSelector`, `session.affinity`, and `session.tolerations`. Additional
-`PodTemplateSpec` fields can be supplied with `session.podTemplate`. The chart
-mounts these settings into the manager and applies them to newly created session
-Pods; the top-level `nodeSelector`, `affinity`, and `tolerations` continue to
-configure the session-manager Pods themselves.
+`session.nodeSelector`, `session.affinity`, and `session.tolerations`. The
+top-level settings configure placement for the Session Manager's own Pods.
+Remove `session.podTemplate` from existing values before upgrading. Use the
+dedicated settings for scheduling, resources, sidecars, and volumes.
+
+Use `session.podResources` to set `spec.resources` on newly created runner Pods:
+
+```yaml
+session:
+  podResources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      cpu: "2"
+      memory: 4Gi
+```
+
+This requires Kubernetes with `PodLevelResources` enabled (enabled by default
+in v1.34). Size the Pod requests and limits to accommodate the configured
+containers, including the executor sidecar. Container-level settings, including
+`session.resources` for the agentapi container, still apply.
 
 Add sidecars to every runner Pod created by the Session Manager with top-level
 `extraContainers`, and declare their volumes with `extraVolumes`. Both values
-accept native Kubernetes Container and Volume objects and are merged with
-`session.podTemplate`. They are not added to the Session Manager Deployment.
+accept native Kubernetes Container and Volume objects and apply to runner Pods.
 For example, this mounts an existing ConfigMap in each runner sidecar:
 
 ```yaml

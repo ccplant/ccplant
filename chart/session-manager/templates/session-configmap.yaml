@@ -1,8 +1,13 @@
 {{- $session := .Values.session | default dict -}}
-{{- $podTemplate := deepCopy ($session.podTemplate | default dict) -}}
+{{- if hasKey $session "podTemplate" -}}
+{{- fail "session.podTemplate was removed; use the dedicated runner Pod settings" -}}
+{{- end -}}
+{{- $podTemplate := dict -}}
 {{- $identity := include "session-manager.workloadIdentity" $session | fromYaml -}}
+{{- $podResources := $session.podResources | default dict -}}
+{{- $hasSessionSettings := or $session.nodeSelector $session.affinity $session.tolerations $podResources.requests $podResources.limits -}}
 {{- if or .Values.extraContainers .Values.extraVolumes $identity.env -}}
-{{- $podSpec := deepCopy (get $podTemplate "spec" | default dict) -}}
+{{- $podSpec := dict -}}
 {{- with .Values.extraContainers -}}
 {{- $_ := set $podSpec "containers" (concat (get $podSpec "containers" | default list) .) -}}
 {{- end -}}
@@ -31,7 +36,7 @@
 {{- end -}}
 {{- $_ := set $podTemplate "spec" $podSpec -}}
 {{- end -}}
-{{- if or $session.nodeSelector $session.affinity $session.tolerations $podTemplate }}
+{{- if or $hasSessionSettings $podTemplate }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -39,9 +44,13 @@ metadata:
   labels:
     {{- include "session-manager.labels" . | nindent 4 }}
 data:
-  {{- if or $session.nodeSelector $session.affinity $session.tolerations }}
+  {{- if $hasSessionSettings }}
   k8s-session-config.yaml: |
     kubernetes_session:
+      {{- if or $podResources.requests $podResources.limits }}
+      pod_resources:
+        {{- toYaml $podResources | nindent 8 }}
+      {{- end }}
       {{- with $session.nodeSelector }}
       node_selector:
         {{- toYaml . | nindent 8 }}

@@ -288,6 +288,9 @@ func TestLoadK8sSessionConfigFromYAMLUsesStringKeyedAffinityMaps(t *testing.T) {
 	configFile := t.TempDir() + "/k8s-session-config.yaml"
 	err := os.WriteFile(configFile, []byte(`
 kubernetes_session:
+  pod_resources:
+    requests: {cpu: 250m, memory: 1Gi}
+    limits: {cpu: 2, memory: 4Gi}
   node_selector:
     storage: hci50k-a05
   affinity:
@@ -304,6 +307,12 @@ kubernetes_session:
 	loaded := DefaultConfig()
 	assert.NoError(t, loadK8sSessionConfigFromFile(loaded, configFile))
 	assert.Equal(t, "hci50k-a05", loaded.KubernetesSession.NodeSelector["storage"])
+	if assert.NotNil(t, loaded.KubernetesSession.PodResources) {
+		assert.Equal(t, "250m", loaded.KubernetesSession.PodResources.Requests.Cpu().String())
+		assert.Equal(t, "1Gi", loaded.KubernetesSession.PodResources.Requests.Memory().String())
+		assert.Equal(t, "2", loaded.KubernetesSession.PodResources.Limits.Cpu().String())
+		assert.Equal(t, "4Gi", loaded.KubernetesSession.PodResources.Limits.Memory().String())
+	}
 	assert.NotPanics(t, func() {
 		_, err = json.Marshal(loaded)
 	})
