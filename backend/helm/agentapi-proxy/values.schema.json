@@ -564,7 +564,7 @@
                   "properties": { "backend": { "const": "kubernetes" } }
                 },
                 "secondary": {
-                  "properties": { "backend": { "enum": ["libsql", "libsql-encrypted"] } },
+                  "properties": { "backend": { "enum": ["libsql", "libsql-encrypted", "postgres-encrypted"] } },
                   "anyOf": [
                     { "properties": { "databaseUrl": { "minLength": 1 } }, "required": ["databaseUrl"] },
                     { "properties": { "databaseUrlSecretRef": { "properties": { "name": { "minLength": 1 } }, "required": ["name"] } } }
@@ -605,7 +605,7 @@
                   ]
                 },
                 "secondary": {
-                  "properties": { "backend": { "enum": ["libsql", "libsql-encrypted"] } },
+                  "properties": { "backend": { "enum": ["libsql", "libsql-encrypted", "postgres-encrypted"] } },
                   "anyOf": [
                     { "properties": { "databaseUrl": { "minLength": 1 } }, "required": ["databaseUrl"] },
                     { "properties": { "databaseUrlSecretRef": { "properties": { "name": { "minLength": 1 } }, "required": ["name"] } } }
