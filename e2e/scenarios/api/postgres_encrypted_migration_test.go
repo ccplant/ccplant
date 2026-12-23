@@ -85,7 +85,7 @@ spec:
         - {name: POSTGRES_USER, value: ccplant}
         - {name: POSTGRES_PASSWORD, value: e2e-password}
       readinessProbe:
-        exec: {command: ["pg_isready", "-U", "ccplant", "-d", "ccplant"]}
+        exec: {command: ["pg_isready", "-h", "127.0.0.1", "-U", "ccplant", "-d", "ccplant"]}
         periodSeconds: 2
 ---
 apiVersion: v1
