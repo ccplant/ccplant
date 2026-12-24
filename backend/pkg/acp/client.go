@@ -280,7 +280,7 @@ func (c *Client) handleSessionUpdate(raw json.RawMessage) {
 
 func (c *Client) keepQueuedUpdate(kind SessionUpdateKind) bool {
 	switch kind {
-	case SessionUpdateKindAsyncTaskSpawned, SessionUpdateKindAsyncTaskStateUpdate:
+	case SessionUpdateKindAsyncTaskSpawned, SessionUpdateKindAsyncTaskProgress, SessionUpdateKindAsyncTaskStateUpdate, SessionUpdateKindCursorUpdate:
 		return true
 	case SessionUpdateKindToolCall, SessionUpdateKindToolCallUpdate:
 		// Preserve the start, ordered chunks, and completion of adapter terminals.
@@ -607,6 +607,11 @@ func (c *Client) SetSessionConfigOption(ctx context.Context, params SessionSetCo
 	}
 	c.updateSessionConfigOptions(result.ConfigOptions)
 	return result, nil
+}
+
+func (c *Client) StopAsyncTask(ctx context.Context, taskID string) (json.RawMessage, error) {
+	params := map[string]string{"sessionId": c.SessionID(), "asyncTaskId": taskID}
+	return c.rpc.Call(ctx, "_session/async_task/stop", params)
 }
 
 // Cancel sends a session/cancel notification to abort the current turn.

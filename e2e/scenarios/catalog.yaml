@@ -473,7 +473,7 @@ scenarios:
       pool: ""
   - id: api.session.claude-async-task-status-under-burst
     category: session
-    description: Claude ACP の更新キュー飽和時も非同期タスクの終了通知が届き、ターン完了後に stable に戻る
+    description: ACP の更新キュー飽和時のタスク進捗と完了、個別停止、所有カーソルの履歴復元を確認する
     kind: go-test
     package: ./scenarios/api
     test: TestClaudeAsyncTaskStatusUnderBurst
@@ -1625,6 +1625,13 @@ scenarios:
     description: ACP URL の承認前の移動先表示、同意、待機、完了と危険な URL の非表示を検証する
     kind: playwright
     tag: "@acp-elicitation-url"
+    timeout: 2m
+    capabilities: [chromium]
+  - id: frontend.session.acp-air-async-tasks
+    category: session
+    description: AIR タスクの個別停止と、複数タスクの進捗・終了状態の履歴再読み込みを検証する
+    kind: playwright
+    tag: "@acp-air-async-tasks"
     timeout: 2m
     capabilities: [chromium]
   - id: frontend.session.acp-air-failures

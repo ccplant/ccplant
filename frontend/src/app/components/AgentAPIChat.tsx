@@ -1130,6 +1130,15 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
     }
   }, [loadPreviousACPTurn]);
 
+  const stopACPAsyncTask = useCallback(async (taskId: string) => {
+    if (!sessionId) throw new Error('Session unavailable');
+    if (acpServerEnabled && acpServerClientRef.current) {
+      return acpServerClientRef.current.stopAsyncTask(sessionId, taskId);
+    }
+    if (!acpInfo?.sessionId || !agentAPIRef.current) throw new Error('ACP session unavailable');
+    return agentAPIRef.current.stopACPAsyncTask(sessionId, acpInfo.sessionId, taskId);
+  }, [sessionId, acpServerEnabled, acpInfo?.sessionId]);
+
   const setACPConfigOption = useCallback(async (configId: string, value: string | boolean) => {
     if (!sessionId) throw new Error('Session unavailable');
     if (acpServerEnabled && acpServerClientRef.current) {
@@ -2415,6 +2424,7 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
                   <MessageItem
                     key={message.id}
                     message={message}
+                    onStopAsyncTask={stopACPAsyncTask}
                     formatTimestamp={formatTimestamp}
                     fontSettings={fontSettings}
                     isClaudeAgent={agentType === 'claude' || agentType === 'codex' || isACPAgentType(agentType)}

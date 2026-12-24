@@ -47,6 +47,7 @@ func ClientCapabilitiesForAgent(profile AgentProfile) ClientCapabilities {
 		capabilities.Elicitation = &ElicitationCapabilities{Form: &struct{}{}, URL: &struct{}{}}
 		capabilities.Plan = &PlanCapabilities{}
 		capabilities.Session = &ClientSessionCapabilities{
+			Cursors:       &struct{}{},
 			Compaction:    &CompactionCapabilities{},
 			Notices:       &NoticeCapabilities{},
 			ConfigOptions: &ConfigOptionsCapabilities{Boolean: &struct{}{}},

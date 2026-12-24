@@ -9,6 +9,7 @@
     "terminal": false,
     "plan": {},
     "session": {
+    "cursors": {},
       "compaction": {},
       "notices": {},
       "configOptions": {"boolean": {}}

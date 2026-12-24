@@ -301,6 +301,29 @@ func (s *Server) handleRPC(c echo.Context) error {
 		// Notifications don't require a response; requests get a simple ack.
 		return c.JSON(http.StatusOK, map[string]bool{"ok": true})
 
+	case "_session/async_task/stop":
+		if env.ID == nil {
+			return c.JSON(http.StatusBadRequest, rpcErrorResp(nil, -32600, "id is required to stop an async task"))
+		}
+		var params struct {
+			SessionID string `json:"sessionId"`
+			TaskID    string `json:"asyncTaskId"`
+		}
+		if json.Unmarshal(env.Params, &params) != nil || params.SessionID != s.bridge.SessionID() || params.TaskID == "" {
+			return c.JSON(http.StatusBadRequest, rpcErrorResp(env.ID, -32602, "invalid async task stop params"))
+		}
+		s.bridge.statusMu.Lock()
+		_, stoppable := s.bridge.stoppableTasks[params.TaskID]
+		s.bridge.statusMu.Unlock()
+		if !stoppable || s.bridge.acp == nil {
+			return c.JSON(http.StatusBadRequest, rpcErrorResp(env.ID, -32602, "async task cannot be stopped"))
+		}
+		result, err := s.bridge.acp.StopAsyncTask(c.Request().Context(), params.TaskID)
+		if err != nil {
+			return c.JSON(http.StatusBadGateway, rpcErrorResp(env.ID, -32000, "adapter could not stop the async task"))
+		}
+		return c.JSON(http.StatusOK, map[string]any{"jsonrpc": "2.0", "id": env.ID, "result": result})
+
 	case "session/set_config_option":
 		if env.ID == nil {
 			return c.JSON(http.StatusBadRequest,

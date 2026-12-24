@@ -32,6 +32,7 @@ type ClientCapabilities struct {
 // client. Compaction is capability-negotiated so agents can avoid representing
 // a context summary as ordinary conversation content.
 type ClientSessionCapabilities struct {
+	Cursors       *struct{}                  `json:"cursors,omitempty"`
 	Compaction    *CompactionCapabilities    `json:"compaction,omitempty"`
 	Notices       *NoticeCapabilities        `json:"notices,omitempty"`
 	ConfigOptions *ConfigOptionsCapabilities `json:"configOptions,omitempty"`
@@ -298,6 +299,7 @@ const (
 
 	// Claude ACP AIR extension updates. These are carried over ACP's standard
 	// session/update notification but are not part of the core ACP union.
+	SessionUpdateKindCursorUpdate         SessionUpdateKind = "cursor_update"
 	SessionUpdateKindAsyncTaskSpawned     SessionUpdateKind = "async_task_spawned"
 	SessionUpdateKindAsyncTaskProgress    SessionUpdateKind = "async_task_progress"
 	SessionUpdateKindAsyncTaskStateUpdate SessionUpdateKind = "async_task_state_update"
@@ -368,8 +370,10 @@ type SessionUpdate struct {
 	ConfigOptions []ConfigOption `json:"configOptions,omitempty"`
 
 	// Claude ACP AIR asyncTasks extension.
-	AsyncTaskId string `json:"asyncTaskId,omitempty"`
-	AsyncState  string `json:"state,omitempty"`
+	AsyncCanStop bool   `json:"canStop,omitempty"`
+	AsyncTaskId  string `json:"asyncTaskId,omitempty"`
+	CursorID     string `json:"cursorId,omitempty"`
+	AsyncState   string `json:"state,omitempty"`
 
 	// Keep the complete compaction or notice payload so optional fields retain
 	// their patch semantics and newer agents can send additional fields.
@@ -381,6 +385,15 @@ type SessionUpdate struct {
 	// is not forwarded on the wire; the bridge uses it to reject cross-session
 	// updates even while session/new or session/load is still completing.
 	SourceSessionId string `json:"-"`
+}
+
+func (kind SessionUpdateKind) IsAsyncTask() bool {
+	switch kind {
+	case SessionUpdateKindAsyncTaskSpawned, SessionUpdateKindAsyncTaskProgress, SessionUpdateKindAsyncTaskStateUpdate:
+		return true
+	default:
+		return false
+	}
 }
 
 func (u *SessionUpdate) UnmarshalJSON(data []byte) error {
@@ -405,6 +418,9 @@ func (u *SessionUpdate) UnmarshalJSON(data []byte) error {
 			return err
 		}
 		*u = SessionUpdate(update)
+		if u.Kind.IsAsyncTask() || u.Kind == SessionUpdateKindCursorUpdate {
+			u.sessionEvent = append(json.RawMessage(nil), data...)
+		}
 		return nil
 	}
 }

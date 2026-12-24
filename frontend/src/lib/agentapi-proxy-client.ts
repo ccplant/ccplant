@@ -694,6 +694,9 @@ function parseACPJSONRPCMessages(rawMsgs: ACPJSONRPCMessage[]): SessionMessage[]
         }
         case 'session_info_update':
         case 'notice':
+        case 'async_task_spawned':
+        case 'async_task_progress':
+        case 'async_task_state_update':
         case 'compaction_update':
         case 'compaction_summary_chunk': {
           const message = sessionEventMessage(update, nextLocalId++, now);
@@ -3345,6 +3348,9 @@ export class AgentAPIProxyClient {
 
             case 'session_info_update':
             case 'notice':
+            case 'async_task_spawned':
+            case 'async_task_progress':
+            case 'async_task_state_update':
             case 'compaction_update':
             case 'compaction_summary_chunk': {
               const message = sessionEventMessage(update, nextLocalId++, now);
@@ -3587,6 +3593,19 @@ export class AgentAPIProxyClient {
         params: { sessionId: acpSessionId },
       }),
     });
+  }
+
+  async stopACPAsyncTask(sessionId: string, acpSessionId: string, asyncTaskId: string): Promise<void> {
+    const response = await this.makeRequest<{ error?: { message: string } }>(`/${sessionId}/rpc`, {
+      method: 'POST',
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: Date.now(),
+        method: '_session/async_task/stop',
+        params: { sessionId: acpSessionId, asyncTaskId },
+      }),
+    });
+    if (response.error) throw new Error(response.error.message);
   }
 
   /**

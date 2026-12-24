@@ -236,3 +236,40 @@ test('AIR terminal tool result appears live and survives history reload @acp-air
   await openChat(reopened, origin, [...initial, ...live], [])
   await verify(reopened)
 })
+
+test('AIR tasks can be stopped independently and replay their final state @acp-air-async-tasks', async ({ page }, testInfo) => {
+  const sessionId = 'acp-session-events-fixture'
+  const run = await openChat(page, new URL(String(testInfo.project.use.baseURL)).origin, [
+    { sessionUpdate: 'async_task_spawned', asyncTaskId: 'a', name: 'Background A', canStop: true },
+    { sessionUpdate: 'async_task_spawned', asyncTaskId: 'b', name: 'Background B', canStop: true },
+    { sessionUpdate: 'async_task_state_update', asyncTaskId: 'b', state: 'queued' },
+  ], [
+    { sessionUpdate: 'async_task_state_update', asyncTaskId: 'a', state: 'cancelled' },
+    { sessionUpdate: 'async_task_progress', asyncTaskId: 'b', summary: 'Processed the batch' },
+    { sessionUpdate: 'async_task_state_update', asyncTaskId: 'b', state: 'completed' },
+  ])
+
+  let stoppedTask: string | undefined
+  await page.route(`**/api/v1/${sessionId}/rpc`, async route => {
+    const request = route.request().postDataJSON()
+    expect(request.method).toBe('_session/async_task/stop')
+    expect(request.params.sessionId).toBe(sessionId)
+    stoppedTask = request.params.asyncTaskId
+    await route.fulfill({ json: { jsonrpc: '2.0', id: request.id, result: {} } })
+    run.releaseEvents()
+  })
+  await expect(page.getByText('待機中', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'タスクを停止' }).first().click()
+  await expect.poll(() => stoppedTask).toBe('a')
+
+  const checkTerminalStates = async () => {
+    await expect(page.getByText('Background A', { exact: true })).toHaveCount(1)
+    await expect(page.getByText('Background B', { exact: true })).toHaveCount(1)
+    await expect(page.getByText('キャンセル', { exact: true })).toBeVisible()
+    await expect(page.getByText('Processed the batch')).toBeVisible()
+    await expect(page.getByRole('button', { name: 'タスクを停止' })).toHaveCount(0)
+  }
+  await checkTerminalStates()
+  await run.reloadHistory()
+  await checkTerminalStates()
+})

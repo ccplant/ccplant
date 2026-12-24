@@ -125,7 +125,7 @@ func (c *ACPController) HandleRPC(ctx echo.Context) error {
 		return c.handleSessionResume(ctx, req)
 	case "session/load":
 		return c.handleSessionLoad(ctx, req)
-	case "session/prompt", "session/cancel", "session/set_config_option":
+	case "session/prompt", "session/cancel", "session/set_config_option", "_session/async_task/stop":
 		return c.proxyToBridge(ctx, req)
 	default:
 		return ctx.JSON(http.StatusOK, acpErrResp(req.ID, -32601, "Method not found: "+req.Method))
