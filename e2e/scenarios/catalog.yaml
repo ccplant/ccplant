@@ -1312,6 +1312,18 @@ scenarios:
     parameters:
       live_session: true
       pool: ""
+  - id: api.integration.scheduled-workload-identity
+    category: integration
+    description: 手動起動でチームプロファイル由来の WIF を所有チームとして認可し、個人の同値の直接指定を拒否する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestScheduledWorkloadIdentity
+    timeout: 14m
+    capabilities: [external-session-manager]
+    parameters:
+      live_session: true
+      pool: ""
+      team_id: ""
   - id: api.integration.concurrent-scheduled-triggers
     category: integration
     description: 繰り返しスケジュールの並行手動実行が独立したセッションと実行履歴を作ることを検証する

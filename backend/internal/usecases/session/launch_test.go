@@ -386,6 +386,7 @@ func TestLaunchAllowsTeamProfileForPersonalSessionWhenUserBelongsToTeam(t *testi
 	profile.SetTeamID("acme/platform")
 	cfg := entities.NewSessionProfileConfig()
 	cfg.SetEnvironment(map[string]string{"SHARED": "team-value"})
+	cfg.SetTags(map[string]string{"wif": "analytics"})
 	cfg.SetSecretIDs([]string{"team-secret"})
 	profile.SetConfig(cfg)
 
@@ -403,6 +404,9 @@ func TestLaunchAllowsTeamProfileForPersonalSessionWhenUserBelongsToTeam(t *testi
 	}
 	if got := sessionManager.req.ProfileEnvironment["SHARED"]; got != "team-value" {
 		t.Fatalf("profile environment = %q, want team-value", got)
+	}
+	if got := sessionManager.req.Tags["wif"]; got != "analytics" {
+		t.Fatalf("local launch WIF tag = %q, want analytics", got)
 	}
 	if got := sessionManager.req.SettingsTeamID; got != "acme/platform" {
 		t.Fatalf("SettingsTeamID = %q, want acme/platform", got)

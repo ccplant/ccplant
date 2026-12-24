@@ -309,9 +309,11 @@ type RunServerRequest struct {
 	// ProfileEnvironment is applied above team/user settings and below explicit Environment.
 	ProfileEnvironment map[string]string
 	// ProfileFiles are resolved from SessionProfileID and are never accepted from the API.
-	ProfileFiles             []sessionsettings.ManagedFile
-	ProfileRepositories      []sessionsettings.RepositoryConfig
-	Tags                     map[string]string
+	ProfileFiles        []sessionsettings.ManagedFile
+	ProfileRepositories []sessionsettings.RepositoryConfig
+	Tags                map[string]string
+	// InheritsWorkloadIdentity distinguishes a profile default from an explicit tag.
+	InheritsWorkloadIdentity bool `json:"-"`
 	RepoInfo                 *RepositoryInfo
 	InitialMessage           string
 	ReuseMatchTags           map[string]string

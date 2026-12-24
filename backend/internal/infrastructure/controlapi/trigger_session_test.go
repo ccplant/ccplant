@@ -10,7 +10,10 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"github.com/takutakahashi/agentapi-proxy/internal/core/sessionrunner"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	sessionuc "github.com/takutakahashi/agentapi-proxy/internal/usecases/session"
 	"github.com/takutakahashi/agentapi-proxy/pkg/executiontoken"
 )
 
@@ -132,4 +135,102 @@ func TestDryRunTriggerSessionUsesStartDryRunAPI(t *testing.T) {
 	require.Equal(t, true, response["dry_run"])
 	require.Equal(t, "create", response["decision"])
 	require.Equal(t, "debug this", received.Params.Message)
+}
+
+func TestLaunchTriggerPreservesWorkloadIdentitySource(t *testing.T) {
+	const team = "example/builders"
+	profile := entities.NewSessionProfile("team-profile", "shared", "owner")
+	profile.SetScope(entities.ScopeTeam)
+	profile.SetTeamID(team)
+	cfg := entities.NewSessionProfileConfig()
+	cfg.SetTags(map[string]string{"wif": "analytics", "extra": "inherited", "priority": "profile"})
+	profile.SetConfig(cfg)
+	settings := entities.NewSettings("owner")
+	settings.SetEnabledTeamSessionProfileIDs([]string{profile.ID()})
+	for _, scenario := range []struct {
+		name, origin string
+		scope        entities.ResourceScope
+		teamID       string
+		explicit     bool
+	}{
+		{name: "inherited personal", origin: "schedule_id", scope: entities.ScopeUser},
+		{name: "explicit same value", origin: "schedule_id", scope: entities.ScopeUser, explicit: true},
+		{name: "inherited team", origin: "schedule_id", scope: entities.ScopeTeam, teamID: team},
+		{name: "inherited webhook", origin: "webhook_id", scope: entities.ScopeUser},
+		{name: "inherited Slack", origin: "slackbot_id", scope: entities.ScopeUser},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			requests := make(chan entities.StartRequest, 1)
+			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var received entities.StartRequest
+				if err := json.NewDecoder(r.Body).Decode(&received); err != nil {
+					t.Error(err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				requests <- received
+				subject := sessionrunner.WorkloadIdentitySubject{Profile: "analytics", UserID: "owner", Scope: sessionrunner.SubjectType(received.Scope), TeamID: received.TeamID}
+				if _, explicit := received.Tags["wif"]; !explicit && received.SessionProfileID == profile.ID() {
+					subject.ResourceTeamID = team
+				}
+				if !(sessionrunner.WorkloadIdentityPolicy{AllowedTeams: []string{team}}).Allows(subject) {
+					http.Error(w, "session workload identity is not allowed", http.StatusForbidden)
+					return
+				}
+				_, _ = w.Write([]byte(`{"session_id":"started"}`))
+			}))
+			defer api.Close()
+			manager := NewSessionManager(api.URL, "test-worker").WithExecutionTokenSigningKey("test-signing-key")
+			launcher := sessionuc.NewLaunchUseCase(manager).WithSessionProfileRepository(
+				&triggerProfileRepo{profile: profile},
+			).WithSettingsRepository(&triggerSettingsRepo{settings: settings})
+			tags := map[string]string{scenario.origin: "trigger", "priority": "explicit"}
+			if scenario.explicit {
+				tags["wif"] = "analytics"
+			}
+			result, err := launcher.Launch(t.Context(), "session", sessionuc.LaunchRequest{
+				UserID: "owner", Scope: scenario.scope, TeamID: scenario.teamID, Teams: []string{team},
+				SessionProfileID: profile.ID(), Tags: tags,
+			})
+			var received entities.StartRequest
+			select {
+			case received = <-requests:
+			default:
+				t.Fatalf("trigger did not send a start request: %v", err)
+			}
+			require.Equal(t, "inherited", received.Tags["extra"])
+			require.Equal(t, "explicit", received.Tags["priority"])
+			if scenario.explicit {
+				require.ErrorContains(t, err, "403")
+				require.Equal(t, "analytics", received.Tags["wif"])
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, "started", result.SessionID)
+			require.NotContains(t, received.Tags, "wif")
+		})
+	}
+}
+
+type triggerProfileRepo struct {
+	repositories.SessionProfileRepository
+	profile *entities.SessionProfile
+}
+
+func (r *triggerProfileRepo) Get(context.Context, string) (*entities.SessionProfile, error) {
+	return r.profile, nil
+}
+
+func (r *triggerProfileRepo) List(context.Context, repositories.SessionProfileFilter) ([]*entities.SessionProfile, error) {
+	return []*entities.SessionProfile{r.profile}, nil
+}
+
+type triggerSettingsRepo struct {
+	repositories.SettingsRepository
+	settings *entities.Settings
+}
+
+func (r *triggerSettingsRepo) Exists(context.Context, string) (bool, error) { return true, nil }
+func (r *triggerSettingsRepo) FindByName(context.Context, string) (*entities.Settings, error) {
+	return r.settings, nil
 }
