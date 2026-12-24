@@ -127,6 +127,34 @@ jobs:
       release_key: ${{ needs.prepare.outputs.release_key }}
       source_sha: ${{ needs.prepare.outputs.source_sha }}
 
+  dispatch-frontend-prebuild:
+    needs: prepare
+    if: needs.prepare.outputs.action == 'deploy'
+    runs-on: ubuntu-latest
+    permissions: {}
+    # The deployment still builds the frontend if there is no cached artifact.
+    continue-on-error: true
+    steps:
+      - name: Start frontend prebuild
+        env:
+          GH_TOKEN: ${{ secrets.CCPLANT_DEPLOY_TOKEN }}
+          PR_NUMBER: ${{ needs.prepare.outputs.pr_number }}
+          PREVIEW_ID: ${{ needs.prepare.outputs.preview_id }}
+          SOURCE_SHA: ${{ needs.prepare.outputs.source_sha }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$PREVIEW_ID" ]]; then
+            target=(-f preview_id="$PREVIEW_ID")
+          else
+            target=(-f pr_number="$PR_NUMBER")
+          fi
+          gh workflow run preview-deploy.yml \
+            --repo ccplant/ccplant-deploy \
+            --ref main \
+            "${target[@]}" \
+            -f source_sha="$SOURCE_SHA" \
+            -f prebuild_only=true
+
   dispatch-deploy:
     needs: [prepare, build-preview-api, build-preview-ccplant]
     if: needs.prepare.outputs.action == 'deploy'

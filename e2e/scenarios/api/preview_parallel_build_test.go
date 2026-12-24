@@ -31,10 +31,16 @@ func TestPreviewParallelBuild(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	if prebuild := workflow.Jobs["dispatch-frontend-prebuild"]; prebuild.Needs != "prepare" {
+		t.Errorf("frontend prebuild must start after preparation alone, got %v", prebuild.Needs)
+	}
 	deploy := workflow.Jobs["dispatch-deploy"]
 	dependencies, ok := deploy.Needs.([]any)
 	if !ok || !slices.Contains[[]any, any](dependencies, "prepare") {
 		t.Fatalf("dispatch must wait for preparation: %v", deploy.Needs)
+	}
+	if slices.Contains[[]any, any](dependencies, "dispatch-frontend-prebuild") {
+		t.Fatal("the full deployment must handle a frontend cache miss independently")
 	}
 	if len(deploy.Steps) != 1 {
 		t.Fatalf("expected one deployment dispatch step, got %d", len(deploy.Steps))
