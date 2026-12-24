@@ -5,6 +5,21 @@
     "replicaCount": { "type": "integer", "minimum": 1 },
     "resources": { "$ref": "#/definitions/resourceRequirements" },
     "hostname": { "type": "string", "minLength": 1 },
+    "ipAccess": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "allowedCIDRs": { "$ref": "#/definitions/cidrList" },
+        "trustedProxyCIDRs": { "$ref": "#/definitions/cidrList" },
+        "webhook": {
+          "type": "object",
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "allowedCIDRs": { "$ref": "#/definitions/cidrList" }
+          }
+        }
+      }
+    },
     "cookieEncryptionSecret": {
       "type": "object",
       "required": ["enabled", "secretName", "secretKey"],
@@ -23,6 +38,7 @@
     }
   },
   "definitions": {
+    "cidrList": { "type": "array", "items": { "type": "string" } },
     "resourceQuantity": {
       "anyOf": [
         { "type": "string", "minLength": 1 },

@@ -1,5 +1,8 @@
-{{- if and .Values.ipAccess.allowedCIDRs (not .Values.internalApiProxy.enabled) }}
-  {{- fail "ipAccess.allowedCIDRs requires the frontend nginx sidecar (internalApiProxy.enabled=true)" }}
+{{- if and .Values.ipAccess.webhook.allowedCIDRs (not .Values.ipAccess.webhook.enabled) }}
+  {{- fail "ipAccess.webhook.allowedCIDRs requires ipAccess.webhook.enabled=true" }}
+{{- end }}
+{{- if and (or .Values.ipAccess.enabled .Values.ipAccess.allowedCIDRs .Values.ipAccess.webhook.enabled) (not .Values.internalApiProxy.enabled) }}
+  {{- fail "ipAccess requires the frontend nginx sidecar (internalApiProxy.enabled=true)" }}
 {{- end }}
 {{- if .Values.internalApiProxy.enabled }}
 {{- if eq (int .Values.internalApiProxy.nextPort) (int .Values.service.targetPort) }}
