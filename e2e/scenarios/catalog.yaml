@@ -1688,7 +1688,7 @@ scenarios:
     capabilities: [chromium]
   - id: frontend.session.acp-air-async-tasks
     category: session
-    description: 入力欄の直上に常駐する AIR タスク表示と、個別停止・進捗・履歴再読み込みを検証する
+    description: ライブ更新と履歴再読み込みで AIR タスクがチャットに表示されないことを検証する
     kind: playwright
     tag: "@acp-air-async-tasks"
     timeout: 2m
