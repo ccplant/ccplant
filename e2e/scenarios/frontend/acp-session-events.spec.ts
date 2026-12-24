@@ -244,9 +244,11 @@ test('AIR tasks can be stopped independently and replay their final state @acp-a
     { sessionUpdate: 'async_task_spawned', asyncTaskId: 'a', name: 'Background A', canStop: true },
     { sessionUpdate: 'async_task_spawned', asyncTaskId: 'b', name: 'Background B', canStop: true },
     { sessionUpdate: 'async_task_state_update', asyncTaskId: 'b', state: 'queued' },
+    { sessionUpdate: 'async_task_spawned', asyncTaskId: 'exec-fixture' },
   ], [
     { sessionUpdate: 'async_task_state_update', asyncTaskId: 'a', state: 'cancelled' },
     { sessionUpdate: 'async_task_progress', asyncTaskId: 'b', summary: 'Processed the batch' },
+    { sessionUpdate: 'async_task_state_update', asyncTaskId: 'exec-fixture', state: 'completed' },
     { sessionUpdate: 'async_task_state_update', asyncTaskId: 'b', state: 'completed' },
   ])
 
@@ -263,6 +265,7 @@ test('AIR tasks can be stopped independently and replay their final state @acp-a
   const input = page.getByRole('textbox', { name: 'Message', exact: true })
   const history = page.locator('.mobile-scroll').filter({ hasText: 'Earlier chat message' })
   await expect(panel.getByText('待機中', { exact: true })).toBeVisible()
+  await expect(panel.getByText('exec-fixture', { exact: true })).toBeVisible()
   await expect(history.getByText('Background A', { exact: true })).toHaveCount(0)
   const before = (await panel.boundingBox())!
   const gap = (await input.boundingBox())!.y - (before.y + before.height)
@@ -286,6 +289,8 @@ test('AIR tasks can be stopped independently and replay their final state @acp-a
     await expect(page.getByText('Background B', { exact: true })).toHaveCount(1)
     await expect(page.getByText('キャンセル', { exact: true })).toBeVisible()
     await expect(page.getByText('Processed the batch')).toBeVisible()
+    await expect(panel.getByText('完了', { exact: true })).toHaveCount(1)
+    await expect(panel.getByText('exec-fixture', { exact: true })).toHaveCount(0)
     await expect(page.getByRole('button', { name: 'タスクを停止' })).toHaveCount(0)
   }
   await checkTerminalStates()

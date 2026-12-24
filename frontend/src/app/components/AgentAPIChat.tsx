@@ -985,7 +985,9 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
   const connectionStatusDotClass = isConnectionStatusConnected ? 'bg-green-500' : 'bg-yellow-500';
   const tokenUsage = useMemo(() => getSessionTokenUsage(acpInfo, messages), [acpInfo, messages]);
   const timeline = useMemo(() => sessionEventMessages(visiblePlanMessages(messages)), [messages]);
-  const asyncTasks = timeline.flatMap(({ asyncTask }) => asyncTask ? [asyncTask] : []);
+  const asyncTasks = timeline
+    .flatMap(({ asyncTask }) => asyncTask ? [asyncTask] : [])
+    .filter(task => task.state !== 'completed' || task.name?.trim() || task.description?.trim() || task.summary?.trim());
   const relatedLinks = useMemo(() => getRelatedLinks(sessionAnnotations), [sessionAnnotations]);
   const [acpPendingPermission, setACPPendingPermission] = useState<{ action: PendingAction; rpcId: number } | null>(null);
   const [acpUserPrompts, setACPUserPrompts] = useState<ACPUserPromptInfo[]>([]);
