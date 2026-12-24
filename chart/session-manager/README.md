@@ -34,6 +34,10 @@ does not require Kata or a custom RuntimeClass. The previous
 `session.dind.rootless` boolean remains an upgrade-only compatibility alias,
 but it does not mean that the Docker daemon itself runs in Docker rootless mode.
 
+The DinD sidecar image defaults to `docker:dind`. Set `session.dind.image` to
+a version tag or digest (for example `docker:28.5.2-dind` or
+`docker:dind@sha256:...`) to pin the image used by session Pods.
+
 ```yaml
 resources:
   requests: {cpu: "100m", memory: "256Mi"}

@@ -180,6 +180,7 @@ session:
     # privileged runs legacy privileged DinD. pod-userns runs a rootful Docker
     # daemon without privileged=true, isolated by a Kubernetes Pod user namespace.
     mode: privileged
+    image: docker:dind
     # Set CPU or memory requests and limits explicitly to opt in.
     resources:
       requests: {}

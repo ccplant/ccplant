@@ -142,6 +142,7 @@ spec:
             {{- fail (printf "unsupported session.dind.mode %q: expected privileged or pod-userns" $dindMode) }}
             {{- end }}
             - {name: AGENTAPI_K8S_SESSION_DIND_MODE, value: {{ $dindMode | quote }}}
+            - {name: AGENTAPI_K8S_SESSION_DIND_IMAGE, value: {{ dig "dind" "image" "docker:dind" .Values.session | quote }}}
             - {name: AGENTAPI_K8S_SESSION_DIND_CPU_REQUEST, value: {{ dig "dind" "resources" "requests" "cpu" "" .Values.session | quote }}}
             - {name: AGENTAPI_K8S_SESSION_DIND_CPU_LIMIT, value: {{ dig "dind" "resources" "limits" "cpu" "" .Values.session | quote }}}
             - {name: AGENTAPI_K8S_SESSION_DIND_MEMORY_REQUEST, value: {{ dig "dind" "resources" "requests" "memory" "" .Values.session | quote }}}

@@ -621,6 +621,8 @@ sessionManager:
       resources:
         requests: {cpu: 100m, memory: 128Mi}
         limits: {cpu: "1", memory: 512Mi}
+    dind:
+      image: docker:dind
     pvc:
       enabled: false
       storageClass: ""
@@ -1296,6 +1298,7 @@ kubernetesSession:
     # privileged runs legacy privileged DinD. pod-userns runs a rootful Docker
     # daemon without privileged=true, isolated by a Kubernetes Pod user namespace.
     mode: privileged
+    image: docker:dind
     resources:
       requests: {cpu: "2", memory: 2Gi}
       limits: {cpu: "2", memory: 2Gi}
