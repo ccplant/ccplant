@@ -45,7 +45,7 @@ type Manager interface {
 	// GetDueSchedules returns schedules that are due for execution
 	GetDueSchedules(ctx context.Context, now time.Time) ([]*Schedule, error)
 	ClaimDueSchedules(ctx context.Context, now time.Time, lease time.Duration) ([]*Schedule, error)
-	BeginManualExecution(ctx context.Context, schedule *Schedule, now time.Time) error
+	BeginManualExecution(ctx context.Context, schedule *Schedule, now time.Time) (*PendingExecution, error)
 	BeginClaim(ctx context.Context, id, executionID, sessionID string, expiresUnix int64) error
 	FinalizeClaim(ctx context.Context, id, executionID string, expiresUnix int64, record ExecutionRecord) error
 

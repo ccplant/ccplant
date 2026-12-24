@@ -3768,7 +3768,7 @@
     "/schedules/{id}/trigger": {
       "post": {
         "summary": "Manually trigger a schedule",
-        "description": "Immediately executes an active schedule, creating a new session or reusing a matching live session when configured. A one-time schedule completes after dispatch even if its result is unknown.",
+        "description": "Immediately executes an active schedule, creating a new session or reusing a matching live session when configured. Manual executions can run alongside an existing manual or automatic execution. A one-time schedule completes after dispatch even if its result is unknown.",
         "operationId": "triggerSchedule",
         "tags": [
           "Schedules"
@@ -3816,7 +3816,7 @@
             "description": "Schedule not found"
           },
           "409": {
-            "description": "Schedule is inactive or has an execution in progress"
+            "description": "Schedule is inactive or the reservation could not be saved due to concurrent changes"
           },
           "503": {
             "description": "Failed to create or reuse a session. The response message and schedule execution history contain the underlying error.",

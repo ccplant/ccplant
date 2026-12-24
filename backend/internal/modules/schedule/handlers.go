@@ -584,13 +584,13 @@ func (h *Handlers) TriggerSchedule(c echo.Context) error {
 	scheduleScope := schedule.GetScope() // Use GetScope() to handle default value
 	executedAt := h.clock.Now()
 	ctx := c.Request().Context()
-	if err := h.manager.BeginManualExecution(ctx, schedule, executedAt); err != nil {
+	pending, err := h.manager.BeginManualExecution(ctx, schedule, executedAt)
+	if err != nil {
 		if errors.Is(err, ErrExecutionUnavailable) || apierrors.IsConflict(err) {
 			return echo.NewHTTPError(http.StatusConflict, "Schedule is not available for execution")
 		}
 		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to reserve schedule execution")
 	}
-	pending := schedule.PendingExecution
 	sessionID := pending.SessionID
 
 	// Resolve user teams: prefer live auth context, fall back to saved UserTeams
@@ -603,9 +603,11 @@ func (h *Handlers) TriggerSchedule(c echo.Context) error {
 	}
 	teams := sessionuc.ResolveTeams(scheduleScope, schedule.TeamID, userTeams)
 
-	// /start owns reuse. The execution-time tag makes this invocation unique
-	// when schedule session reuse is disabled.
+	// /start owns reuse. Distinct manual reservations can share a timestamp.
 	tags := schedule.SessionConfig.SessionTags(schedule.ID, schedule.Name, executedAt)
+	if !schedule.SessionConfig.ReuseSession {
+		tags["schedule_execution_id"] = pending.ExecutionID
+	}
 
 	var initialMessage, githubToken, agentType, model, pool, managerID string
 	var slackParams *entities.SlackParams
