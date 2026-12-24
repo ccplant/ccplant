@@ -30,8 +30,13 @@ lines.on('line', async (line) => {
       break;
     case '_session/async_task/stop':
       if (params.asyncTaskId !== 'stoppable') throw new Error('Stopped the wrong task');
+      if (!fs.existsSync('stop-approved')) {
+        fs.writeFileSync('stop-approved', '');
+        process.stdout.write(frame({ id, result: { stopped: false } }));
+        break;
+      }
       process.stdout.write(update('async_task_state_update', { asyncTaskId: 'stoppable', state: 'cancelled' }));
-      process.stdout.write(frame({ id, result: {} }));
+      process.stdout.write(frame({ id, result: { stopped: true } }));
       break;
     case 'session/new':
       process.stdout.write(frame({ id, result: { sessionId: 'fixture' } }));
@@ -124,7 +129,8 @@ async function run() {
       fs.readFileSync(history, 'utf8').includes('stoppable'), 'task registration');
     const stopParams = { sessionId: 'fixture', asyncTaskId: 'stoppable' };
     await api('/rpc', { jsonrpc: '2.0', id: 2, method: '_session/async_task/stop', params: { ...stopParams, sessionId: 'foreign' } }, 400);
-    await api('/rpc', { jsonrpc: '2.0', id: 3, method: '_session/async_task/stop', params: stopParams }, 200);
+    await api('/rpc', { jsonrpc: '2.0', id: 3, method: '_session/async_task/stop', params: stopParams }, 502);
+    await api('/rpc', { jsonrpc: '2.0', id: 4, method: '_session/async_task/stop', params: stopParams }, 200);
     await waitFor(() => fs.readFileSync(history, 'utf8').includes('cancelled'), 'targeted task cancellation');
     assert.equal((await api('/status')).status, 'running');
 
