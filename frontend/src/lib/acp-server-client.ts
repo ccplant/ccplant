@@ -383,6 +383,10 @@ export class ACPServerClient {
     await this.rpc<void>('session/cancel', { sessionId });
   }
 
+  async stopAsyncTask(sessionId: string, asyncTaskId: string): Promise<void> {
+    await this.rpc('_session/async_task/stop', { sessionId, asyncTaskId });
+  }
+
   /** Set a session configuration option, such as the active model. */
   async setSessionConfigOption(
     sessionId: string,
@@ -556,6 +560,9 @@ export class ACPServerClient {
             }
 
             case 'notice':
+            case 'async_task_spawned':
+            case 'async_task_progress':
+            case 'async_task_state_update':
             case 'compaction_update':
             case 'compaction_summary_chunk': {
               const message = sessionEventMessage(update, nextId(), now);

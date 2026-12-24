@@ -3,6 +3,10 @@ import type { SessionMessage } from '../types/agentapi';
 export interface ACPSessionEvent {
   sessionUpdate: string;
   content?: unknown;
+  asyncTaskId?: unknown;
+  canStop?: unknown;
+  state?: unknown;
+  name?: unknown;
   compactionId?: unknown;
   status?: string;
   summary?: unknown;
@@ -93,6 +97,20 @@ export function sessionEventMessage(update: ACPSessionEvent, id: number, time: s
     };
   }
 
+  if (typeof update.asyncTaskId === 'string' && update.asyncTaskId) {
+    return {
+      ...base,
+      asyncTask: {
+        id: update.asyncTaskId,
+        canStop: typeof update.canStop === 'boolean' ? update.canStop : undefined,
+        state: typeof update.state === 'string' ? update.state : undefined,
+        name: typeof update.name === 'string' ? update.name : undefined,
+        description: typeof update.description === 'string' ? update.description : undefined,
+        summary: typeof update.summary === 'string' ? update.summary : undefined,
+      },
+    };
+  }
+
   if (typeof update.compactionId !== 'string' || !update.compactionId) return;
   if (update.sessionUpdate === 'compaction_summary_chunk') {
     return { ...base, compaction: { id: update.compactionId, chunk: summaryText(update.content) } };
@@ -111,6 +129,7 @@ export function sessionEventMessage(update: ACPSessionEvent, id: number, time: s
 
 /** Reconstruct the compaction at its first timeline position across history pages and live events. */
 export function sessionEventMessages(messages: SessionMessage[]): SessionMessage[] {
+  const tasks = new Map<string, number>();
   const compactions = new Map<string, number>();
   const failures = new Map<string, number>();
   const diffs = new Map<string, NonNullable<SessionMessage['diffs']>>();
@@ -134,6 +153,26 @@ export function sessionEventMessages(messages: SessionMessage[]): SessionMessage
     const toolDiffs = message.toolUseId && diffs.get(message.toolUseId);
     if (toolDiffs) {
       result.push({ ...message, diffs: toolDiffs });
+      continue;
+    }
+    const task = message.asyncTask;
+    if (task) {
+      const position = tasks.get(task.id) ?? result.length;
+      const previous = result[position];
+      const current = previous?.asyncTask;
+      const terminal = ['completed', 'failed', 'stopped', 'cancelled'].includes(current?.state ?? '');
+      tasks.set(task.id, position);
+      result[position] = {
+        ...(previous ?? message),
+        asyncTask: {
+          id: task.id,
+          canStop: task.canStop ?? current?.canStop,
+          state: terminal ? current?.state : task.state ?? current?.state ?? 'running',
+          name: task.name ?? current?.name,
+          description: task.description ?? current?.description,
+          summary: task.summary ?? current?.summary,
+        },
+      };
       continue;
     }
     const update = message.compaction;

@@ -21,6 +21,7 @@ import { getEnterKeyBehavior, getFontSettings, FontSettings, setFontSettings as 
 import ShareSessionButton from './ShareSessionButton';
 import SandboxDomainsButton from './SandboxDomainsButton';
 import MessageItem from './MessageItem';
+import AsyncTaskRow from './AsyncTaskRow';
 import ToolExecutionPane from './ToolExecutionPane';
 import HerdrTerminalPanel from './HerdrTerminalPanel';
 import AskUserQuestionModal from './AskUserQuestionModal';
@@ -983,6 +984,8 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
     : 'text-yellow-600 dark:text-yellow-400';
   const connectionStatusDotClass = isConnectionStatusConnected ? 'bg-green-500' : 'bg-yellow-500';
   const tokenUsage = useMemo(() => getSessionTokenUsage(acpInfo, messages), [acpInfo, messages]);
+  const timeline = useMemo(() => sessionEventMessages(visiblePlanMessages(messages)), [messages]);
+  const asyncTasks = timeline.flatMap(({ asyncTask }) => asyncTask ? [asyncTask] : []);
   const relatedLinks = useMemo(() => getRelatedLinks(sessionAnnotations), [sessionAnnotations]);
   const [acpPendingPermission, setACPPendingPermission] = useState<{ action: PendingAction; rpcId: number } | null>(null);
   const [acpUserPrompts, setACPUserPrompts] = useState<ACPUserPromptInfo[]>([]);
@@ -1129,6 +1132,15 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
       void loadPreviousACPTurn();
     }
   }, [loadPreviousACPTurn]);
+
+  const stopACPAsyncTask = useCallback(async (taskId: string) => {
+    if (!sessionId) throw new Error('Session unavailable');
+    if (acpServerEnabled && acpServerClientRef.current) {
+      return acpServerClientRef.current.stopAsyncTask(sessionId, taskId);
+    }
+    if (!acpInfo?.sessionId || !agentAPIRef.current) throw new Error('ACP session unavailable');
+    return agentAPIRef.current.stopACPAsyncTask(sessionId, acpInfo.sessionId, taskId);
+  }, [sessionId, acpServerEnabled, acpInfo?.sessionId]);
 
   const setACPConfigOption = useCallback(async (configId: string, value: string | boolean) => {
     if (!sessionId) throw new Error('Session unavailable');
@@ -2369,7 +2381,8 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
             const renderedMessages: ReactElement[] = [];
             const processedIds = new Set<number>();
 
-            sessionEventMessages(visiblePlanMessages(messages)).forEach((message) => {
+            timeline.forEach((message) => {
+              if (message.asyncTask) return;
               // すでに処理済みのメッセージはスキップ
               if (processedIds.has(message.id)) return;
 
@@ -2796,6 +2809,17 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
               onChange={(event) => void handleImageSelection(event.target.files)}
               aria-label="画像を添付"
             />
+            {asyncTasks.length > 0 && (
+              <section
+                aria-label="非同期タスク"
+                tabIndex={0}
+                className="mb-2 max-h-[24dvh] divide-y divide-[var(--cc-color-border)] overflow-y-auto rounded-md border border-[var(--cc-color-border)]"
+              >
+                {asyncTasks.map(task => (
+                  <AsyncTaskRow key={task.id} task={task} onStopAsyncTask={stopACPAsyncTask} />
+                ))}
+              </section>
+            )}
             <textarea
               ref={messageInputRef}
               aria-label="Message"
