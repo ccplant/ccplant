@@ -31,6 +31,7 @@ jobs:
       image: ${{ steps.reference.outputs.image }}
     env:
       IMAGE: ${{ inputs.image }}
+      CACHE_IMAGE: ghcr.io/ccplant/ccplant-preview-buildcache:${{ inputs.target }}
       RELEASE_VERSION: preview.${{ inputs.release_key }}.${{ inputs.source_sha }}
     steps:
       - uses: actions/checkout@v4
@@ -55,8 +56,8 @@ jobs:
           build-args: RELEASE_VERSION=${{ env.RELEASE_VERSION }}
           push: true
           tags: ${{ env.IMAGE }}:${{ env.RELEASE_VERSION }}
-          cache-from: type=gha,scope=preview-${{ inputs.target }}
-          cache-to: type=gha,mode=max,scope=preview-${{ inputs.target }},ignore-error=true
+          cache-from: type=registry,ref=${{ env.CACHE_IMAGE }}
+          cache-to: type=registry,ref=${{ env.CACHE_IMAGE }},mode=max,ignore-error=true
 
       - id: reference
         env:
