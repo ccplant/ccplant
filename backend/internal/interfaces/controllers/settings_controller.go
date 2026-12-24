@@ -160,6 +160,7 @@ type UpdateSettingsRequest struct {
 	ExternalSessionManagers *[]ExternalSessionManagerRequest `json:"external_session_managers,omitempty"`  // External session managers (External Session Manager registrations)
 	DefaultSessionProfileID *string                          `json:"default_session_profile_id,omitempty"` // Default session profile ID for this settings scope
 	EnabledTeamProfileIDs   *[]string                        `json:"enabled_team_session_profile_ids,omitempty"`
+	TeamProfileCredentials  *map[string]string               `json:"team_profile_credential_sources,omitempty"`
 	DefaultAgentType        *string                          `json:"default_agent_type,omitempty"` // Default agent type for sessions in this settings scope
 	AutoSuspend             *entities.AutoSuspendSettings    `json:"auto_suspend,omitempty"`
 }
@@ -228,6 +229,7 @@ type SettingsResponse struct {
 	ExternalSessionManagers []ExternalSessionManagerResponse `json:"external_session_managers,omitempty"`  // Registered external session managers
 	DefaultSessionProfileID string                           `json:"default_session_profile_id,omitempty"` // Default session profile ID for this settings scope
 	EnabledTeamProfileIDs   []string                         `json:"enabled_team_session_profile_ids,omitempty"`
+	TeamProfileCredentials  map[string]string                `json:"team_profile_credential_sources,omitempty"`
 	DefaultAgentType        string                           `json:"default_agent_type,omitempty"` // Default agent type for sessions in this settings scope
 	AutoSuspend             *entities.AutoSuspendSettings    `json:"auto_suspend,omitempty"`
 	CreatedAt               string                           `json:"created_at"`
@@ -381,6 +383,22 @@ func (c *SettingsController) UpdateSettings(ctx echo.Context) error {
 			seen[id] = struct{}{}
 		}
 	}
+	if req.TeamProfileCredentials != nil {
+		if name != string(user.ID()) {
+			return echo.NewHTTPError(http.StatusBadRequest, "team_profile_credential_sources is available only in personal settings")
+		}
+		if len(*req.TeamProfileCredentials) > 100 {
+			return echo.NewHTTPError(http.StatusBadRequest, "team_profile_credential_sources must contain at most 100 items")
+		}
+		for id, source := range *req.TeamProfileCredentials {
+			if strings.TrimSpace(id) == "" {
+				return echo.NewHTTPError(http.StatusBadRequest, "team_profile_credential_sources must not contain empty profile IDs")
+			}
+			if source != "session_user" && source != "team" && source != "none" {
+				return echo.NewHTTPError(http.StatusBadRequest, "team_profile_credential_sources contains an invalid credential source")
+			}
+		}
+	}
 
 	// Get existing settings or create new one
 	settings, err := c.repo.FindByName(ctx.Request().Context(), name)
@@ -392,6 +410,21 @@ func (c *SettingsController) UpdateSettings(ctx echo.Context) error {
 		}
 		// Create new settings if not exists
 		settings = entities.NewSettings(name)
+	}
+	if req.TeamProfileCredentials != nil {
+		enabledIDs := settings.EnabledTeamSessionProfileIDs()
+		if req.EnabledTeamProfileIDs != nil {
+			enabledIDs = *req.EnabledTeamProfileIDs
+		}
+		enabled := make(map[string]struct{}, len(enabledIDs))
+		for _, id := range enabledIDs {
+			enabled[id] = struct{}{}
+		}
+		for id := range *req.TeamProfileCredentials {
+			if _, ok := enabled[id]; !ok {
+				return echo.NewHTTPError(http.StatusBadRequest, "team_profile_credential_sources may reference only enabled team profiles")
+			}
+		}
 	}
 
 	if err := updateModelConnections(settings, &req); err != nil {
@@ -662,6 +695,9 @@ func (c *SettingsController) UpdateSettings(ctx echo.Context) error {
 	if req.EnabledTeamProfileIDs != nil {
 		settings.SetEnabledTeamSessionProfileIDs(*req.EnabledTeamProfileIDs)
 	}
+	if req.TeamProfileCredentials != nil {
+		settings.SetTeamProfileCredentialSources(*req.TeamProfileCredentials)
+	}
 	if req.GitHubRepositories != nil {
 		repositories, err := normalizeRepositoryPatterns(*req.GitHubRepositories)
 		if err != nil {
@@ -812,19 +848,9 @@ func (c *SettingsController) canAccess(user *entities.User, name string) bool {
 	}
 
 	// Check if user belongs to the team
-	if user.GitHubInfo() != nil {
-		teams := user.GitHubInfo().Teams()
-		log.Printf("[SETTINGS_ACCESS] User has %d teams", len(teams))
-		for _, team := range teams {
-			teamName := team.Organization + "/" + team.TeamSlug
-			log.Printf("[SETTINGS_ACCESS] Checking team: name=%q, role=%s", teamName, team.Role)
-			if teamName == name {
-				log.Printf("[SETTINGS_ACCESS] GRANTED: user=%s is member of team %s", user.ID(), teamName)
-				return true
-			}
-		}
-	} else {
-		log.Printf("[SETTINGS_ACCESS] User has no GitHubInfo")
+	if user.IsMemberOfTeam(name) {
+		log.Printf("[SETTINGS_ACCESS] GRANTED: user=%s is member of team %s", user.ID(), name)
+		return true
 	}
 
 	log.Printf("[SETTINGS_ACCESS] DENIED: user=%s has no access to settings %q", user.ID(), name)
@@ -855,19 +881,9 @@ func (c *SettingsController) canModify(user *entities.User, name string) bool {
 	}
 
 	// Check if user belongs to the team (any team member can modify)
-	if user.GitHubInfo() != nil {
-		teams := user.GitHubInfo().Teams()
-		log.Printf("[SETTINGS_MODIFY] User has %d teams", len(teams))
-		for _, team := range teams {
-			teamName := team.Organization + "/" + team.TeamSlug
-			log.Printf("[SETTINGS_MODIFY] Checking team: name=%q, role=%s", teamName, team.Role)
-			if teamName == name {
-				log.Printf("[SETTINGS_MODIFY] GRANTED: user=%s is member of team %s", user.ID(), teamName)
-				return true
-			}
-		}
-	} else {
-		log.Printf("[SETTINGS_MODIFY] User has no GitHubInfo")
+	if user.IsMemberOfTeam(name) {
+		log.Printf("[SETTINGS_MODIFY] GRANTED: user=%s is member of team %s", user.ID(), name)
+		return true
 	}
 
 	log.Printf("[SETTINGS_MODIFY] DENIED: user=%s has no modify permission for settings %q", user.ID(), name)
@@ -974,6 +990,7 @@ func (c *SettingsController) toResponse(settings *entities.Settings) *SettingsRe
 	resp.NotificationChannels = settings.NotificationChannels()
 	resp.DefaultSessionProfileID = settings.DefaultSessionProfileID()
 	resp.EnabledTeamProfileIDs = settings.EnabledTeamSessionProfileIDs()
+	resp.TeamProfileCredentials = settings.TeamProfileCredentialSources()
 	resp.DefaultAgentType = settings.DefaultAgentType()
 	resp.AutoSuspend = settings.AutoSuspend()
 

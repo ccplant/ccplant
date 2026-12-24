@@ -330,9 +330,6 @@ func (pc *ProvisionerController) LoadSessionState(c echo.Context) error {
 	if !ok {
 		return c.NoContent(http.StatusUnauthorized)
 	}
-	if pc.stateStore == nil {
-		return c.JSON(http.StatusServiceUnavailable, map[string]string{"error": "session persistence is disabled"})
-	}
 	if snapshotID := strings.TrimSpace(c.QueryParam("snapshot_id")); snapshotID != "" {
 		if !validTemplateSnapshotID(snapshotID) {
 			return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid template snapshot ID"})
@@ -347,6 +344,9 @@ func (pc *ProvisionerController) LoadSessionState(c echo.Context) error {
 			return c.Stream(http.StatusOK, "application/zstd", body)
 		}
 		sessionID = snapshotID
+	}
+	if pc.stateStore == nil {
+		return c.JSON(http.StatusServiceUnavailable, map[string]string{"error": "session persistence is disabled"})
 	}
 	body, err := pc.stateStore.Load(c.Request().Context(), sessionID)
 	if os.IsNotExist(err) {
@@ -467,6 +467,7 @@ func (pc *ProvisionerController) CompleteSessionAllocation(c echo.Context) error
 			route.InitialMessage = allocation.Request.InitialMessage
 			route.SettingsName = requestSettingsName(allocation.Request)
 			route.AuthorizedSecretIDs = append([]string(nil), allocation.Request.ProfileSecretIDs...)
+			route.AuthorizedSecretReferences = append([]entities.ProfileSecretReference(nil), allocation.Request.ProfileSecretReferences...)
 		}
 		if err := pc.sessionRouteRepo.Save(c.Request().Context(), route); err != nil {
 			return c.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})
@@ -595,6 +596,7 @@ func (pc *ProvisionerController) CompleteExternalSessionAllocation(c echo.Contex
 			route.InitialMessage = allocation.Request.InitialMessage
 			route.SettingsName = requestSettingsName(allocation.Request)
 			route.AuthorizedSecretIDs = append([]string(nil), allocation.Request.ProfileSecretIDs...)
+			route.AuthorizedSecretReferences = append([]entities.ProfileSecretReference(nil), allocation.Request.ProfileSecretReferences...)
 		}
 		if err := pc.sessionRouteRepo.Save(c.Request().Context(), route); err != nil {
 			return c.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})

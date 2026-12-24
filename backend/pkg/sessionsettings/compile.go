@@ -135,7 +135,7 @@ func CompileSettings(settings *SessionSettings, opts CompileOptions) error {
 	}
 
 	// 3h. Generate ~/.pi/agent/models.json when a custom model is configured.
-	if err := generatePiModelsJSON(opts.OutputDir, settings.Pi.ModelsJSON); err != nil {
+	if err := WritePiModelsJSON(opts.OutputDir, settings.Pi.ModelsJSON); err != nil {
 		return fmt.Errorf("failed to generate Pi models.json: %w", err)
 	}
 
@@ -278,8 +278,8 @@ func generatePiSettingsJSON(outputDir string, settingsJSON map[string]interface{
 	return nil
 }
 
-// generatePiModelsJSON merges managed custom models into ~/.pi/agent/models.json.
-func generatePiModelsJSON(outputDir string, modelsJSON map[string]interface{}) error {
+// WritePiModelsJSON merges managed custom models into ~/.pi/agent/models.json.
+func WritePiModelsJSON(outputDir string, modelsJSON map[string]interface{}) error {
 	if len(modelsJSON) == 0 {
 		return nil
 	}
@@ -391,6 +391,8 @@ func generateSettingsJSON(outputDir string, settingsJSON map[string]interface{})
 	// Always set autoUpdatesChannel to "stable" to prevent automatic updates
 	// to non-stable channels in session containers.
 	settingsJSON["autoUpdatesChannel"] = "stable"
+	// Disable Claude's idle-triggered compaction for every ccplant session.
+	settingsJSON["idleCompaction"] = false
 
 	data, err := json.MarshalIndent(settingsJSON, "", "  ")
 	if err != nil {

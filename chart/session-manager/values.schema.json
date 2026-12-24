@@ -5,14 +5,16 @@
   "properties": {
     "replicaCount": {"type": "integer", "minimum": 1},
     "resources": {"$ref": "#/$defs/resourceRequirements"},
+    "awsWebIdentity": {"$ref": "#/$defs/awsWebIdentity"},
+    "googleWorkloadIdentity": {"$ref": "#/$defs/googleWorkloadIdentity"},
     "extraContainers": {
       "type": "array",
-      "description": "Additional Kubernetes containers for the Session Manager Pod.",
+      "description": "Additional Kubernetes containers for every runner Pod created by the Session Manager.",
       "items": {"type": "object"}
     },
     "extraVolumes": {
       "type": "array",
-      "description": "Additional Kubernetes volumes for the Session Manager Pod.",
+      "description": "Additional Kubernetes volumes for every runner Pod created by the Session Manager.",
       "items": {"type": "object"}
     },
     "metrics": {
@@ -90,20 +92,38 @@
       "type": "object",
       "required": ["provisioner"],
       "properties": {
+        "workloadIdentityProfiles": {
+          "type": "object",
+          "propertyNames": {"pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"},
+          "additionalProperties": {"$ref": "#/$defs/workloadIdentityProfile"}
+        },
+        "awsWebIdentity": {"$ref": "#/$defs/awsWebIdentity"},
+        "googleWorkloadIdentity": {"$ref": "#/$defs/googleWorkloadIdentity"},
         "image": {"type": "string"},
         "cliImage": {"type": "string", "description": "Source image for the ccplant binary injected into session Pods; empty follows the session-manager image."},
         "serviceAccountName": {"type": "string"},
+        "serviceAccount": {
+          "type": "object",
+          "properties": {
+            "create": {"type": "boolean"},
+            "name": {"type": "string"},
+            "automount": {"type": "boolean"},
+            "annotations": {"type": "object", "additionalProperties": {"type": "string"}}
+          }
+        },
         "resources": {"$ref": "#/$defs/resourceRequirements"},
         "executor": {
           "type": "object",
           "properties": {
+            "auditEnabled": {"type": "boolean", "default": true, "description": "Require a persisted Bash audit event before the executor starts the shell."},
             "resources": {"$ref": "#/$defs/resourceRequirements"}
           }
         },
         "dind": {
           "type": "object",
           "properties": {
-            "rootless": {"type": "boolean", "description": "Run DinD without privileged in a Kubernetes Pod user namespace."},
+            "mode": {"type": "string", "enum": ["privileged", "pod-userns"], "description": "DinD isolation mode. pod-userns uses a rootful daemon confined by a Kubernetes Pod user namespace."},
+            "rootless": {"type": "boolean", "description": "Deprecated compatibility alias. true maps to mode=pod-userns and false maps to mode=privileged."},
             "image": {"type": "string", "minLength": 1, "description": "Container image for the DinD sidecar. Pin a version tag or digest."},
             "resources": {"$ref": "#/$defs/resourceRequirements"}
           }
@@ -111,7 +131,8 @@
         "nodeSelector": {"type": "object", "additionalProperties": {"type": "string"}},
         "affinity": {"type": "object"},
         "tolerations": {"type": "array", "items": {"type": "object"}},
-        "podTemplate": {"type": "object"},
+        "podAnnotations": {"type": "object", "additionalProperties": {"type": "string"}},
+        "podResources": {"$ref": "#/$defs/resourceRequirements"},
         "isolation": {
           "type": "object",
           "required": ["disableServiceLinks", "disableServiceAccountToken", "blockKubernetesAPI", "egressMode"],
@@ -131,6 +152,44 @@
     }
   },
   "$defs": {
+    "workloadIdentityProfile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["serviceAccountName"],
+      "properties": {
+        "serviceAccountName": {"type": "string", "minLength": 1},
+        "serviceAccount": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "create": {"type": "boolean", "default": true}
+          }
+        },
+        "stock": {"type": "integer", "minimum": 0},
+        "allowedUsers": {"type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1}},
+        "allowedTeams": {"type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1}},
+        "awsWebIdentity": {"$ref": "#/$defs/awsWebIdentity"},
+        "googleWorkloadIdentity": {"$ref": "#/$defs/googleWorkloadIdentity"}
+      }
+    },
+    "awsWebIdentity": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "roleArn": {"type": "string"},
+        "audience": {"type": "string", "minLength": 1},
+        "expirationSeconds": {"type": "integer", "minimum": 600, "maximum": 4294967296}
+      }
+    },
+    "googleWorkloadIdentity": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "credentialConfigMap": {"type": "string"},
+        "audience": {"type": "string"},
+        "expirationSeconds": {"type": "integer", "minimum": 600, "maximum": 4294967296}
+      }
+    },
     "resourceQuantity": {
       "anyOf": [
         {"type": "string", "minLength": 0},

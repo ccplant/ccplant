@@ -125,6 +125,7 @@ func TestSlackBotTransferPreservesWriteOnlyTokensAndRejectsStaleOwner(t *testing
 	client := fake.NewSimpleClientset()
 	repo := NewKubernetesSlackBotRepository(client, "ns")
 	bot := entities.NewSlackBot("bot", "bot", "alice")
+	bot.SetTeams([]string{"org/previous-team"})
 	bot.SetBotToken("write-only-bot-token")
 	bot.SetAppToken("write-only-app-token")
 	if err := repo.Create(ctx, bot); err != nil {
@@ -141,6 +142,16 @@ func TestSlackBotTransferPreservesWriteOnlyTokensAndRejectsStaleOwner(t *testing
 	}
 	if string(secret.Data["bot-token"]) != "write-only-bot-token" || string(secret.Data["app-token"]) != "write-only-app-token" {
 		t.Fatal("transfer changed write-only token data")
+	}
+	transferred, err := repo.Get(ctx, "bot")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(transferred.Teams()) != 0 {
+		t.Fatalf("transferred bot retained previous team settings: %v", transferred.Teams())
+	}
+	if err := repo.Update(ctx, bot); !errors.Is(err, portrepos.ErrResourceOwnershipConflict) {
+		t.Fatalf("stale SlackBot update error=%v", err)
 	}
 	if err := repo.TransferOwnership(ctx, "bot", from, portrepos.ResourceOwnership{Scope: entities.ScopeUser, OwnerID: "alice"}); !errors.Is(err, portrepos.ErrResourceOwnershipConflict) {
 		t.Fatalf("stale transfer error=%v", err)

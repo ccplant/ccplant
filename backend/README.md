@@ -121,6 +121,32 @@ Remote libSQL maintenance commands use the same CGO-backed binary:
 
 They are intentionally absent from the pure-Go `ccplant` CLI.
 
+### Collecting backend profiles
+
+The API process serves Go pprof at `http://127.0.0.1:6060/debug/pprof/` in
+its own network namespace. In Kubernetes, the Helm deployment also binds
+the private Pod IP. From a client that can reach the Pod network, use
+`http://<api-pod-ip>:6060/debug/pprof/`. The API Service and Ingress have no
+pprof route. Operators with `pods/portforward` access can also select the API
+Pod from outside the Pod network:
+
+```bash
+kubectl -n <namespace> port-forward --address 127.0.0.1 pod/<api-pod> 6060:6060
+```
+
+From another terminal, collect a heap profile:
+
+```bash
+go tool pprof http://127.0.0.1:6060/debug/pprof/heap
+```
+
+On Fly.io, authorized operators can run the request inside the API Machine:
+
+```bash
+fly ssh console --app <api-app> --quiet --command 'curl -fsS http://127.0.0.1:6060/debug/pprof/heap' > heap.pb.gz
+go tool pprof heap.pb.gz
+```
+
 ### Checking a Helm Installation
 
 Use `doctor` to inspect the latest Helm release revision and verify every
@@ -430,3 +456,36 @@ Sessions can receive custom environment variables:
 ## License
 
 See LICENSE file for details.
+
+### Audit logs
+
+The API stores audit events as individual records in the application KV store.
+Records include the HTTP method, matched route, response status, authenticated
+actor when available, and source IP. The response header `X-Audit-Event-ID`
+identifies the corresponding record. Set `AGENTAPI_AUDIT_TRUSTED_PROXY_CIDRS`
+to a comma-separated list of the CIDRs of your HTTP proxies to resolve the
+source through `X-Forwarded-For`. With no trusted proxy CIDRs, the direct peer
+address is used. Set `AGENTAPI_API_AUDIT_DISABLED=1` to disable API request
+audit writes while leaving executor audit ingestion and audit read APIs
+available.
+
+In Kubernetes sessions with the executor enabled, the executor sends the
+arguments and working directory to the parent API via the provisioner's Unix
+socket before starting Bash. The parent validates the session credential and
+records the invocation under that session. The executor returns exit code 126
+if the audit socket is unset or the parent does not acknowledge the event. API requests still complete if
+their audit write fails, and the API logs the storage error with the event ID.
+Bash invocations are recorded at submission, including those that later fail
+to start. Command arguments can contain sensitive data. The API does not
+collect request bodies, environment variables, or command stdin/stdout.
+
+Administrators can read a request via `GET /admin/audit-events/{id}` or list a
+session's invocations via `GET /admin/audit-events/executor/{sessionId}`. The
+records are stored as KV Secret documents and are retained after session deletion.
+
+The admin **Audit logs** page uses `GET /admin/audit-events` with an opaque
+`next_cursor` supplied by the API. Each request reads up to 25 records by
+default, with a maximum of 50. SQL backends page over an index of persisted
+audit events. The Kubernetes backend uses the API server's continuation
+token. The list omits Bash arguments and the UI fetches them only when an
+administrator opens the event details.

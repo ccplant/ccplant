@@ -61,6 +61,8 @@ type SessionProfileConfigRequest struct {
 	SessionTTL             string                       `json:"session_ttl,omitempty"`
 	UnsyncedFilePaths      []string                     `json:"unsynced_file_paths,omitempty"`
 	SourceSessionProfileID string                       `json:"source_session_profile_id,omitempty"`
+	CompatibleAPISecretID  *string                      `json:"compatible_api_secret_id,omitempty"`
+	CompatibleAPISecretIDs map[string]string            `json:"compatible_api_secret_ids,omitempty"`
 	SecretIDs              []string                     `json:"secret_ids,omitempty"`
 	AuthorizedTeamIDs      []string                     `json:"authorized_team_ids,omitempty"`
 	GitHubRepositories     []string                     `json:"github_repositories,omitempty"`
@@ -93,11 +95,15 @@ type UpdateSessionProfileRequest struct {
 	SelectorTags         map[string]string            `json:"selector_tags,omitempty"`
 	SelectorRepositories *[]string                    `json:"selector_repositories,omitempty"`
 	Config               *SessionProfileConfigRequest `json:"config,omitempty"`
+	MigrateCompatibleAPI []string                     `json:"migrate_compatible_api,omitempty"`
+	MigrationBaseVersion int                          `json:"migration_base_version,omitempty"`
+	MigrationSecretNames map[string]string            `json:"migration_secret_names,omitempty"`
 }
 
 // SessionProfileResponse is the response for a session profile
 type SessionProfileResponse struct {
 	ID                   string                       `json:"id"`
+	Version              int                          `json:"version"`
 	Name                 string                       `json:"name"`
 	Description          string                       `json:"description,omitempty"`
 	UserID               string                       `json:"user_id"`
@@ -110,6 +116,11 @@ type SessionProfileResponse struct {
 	CreatedAt            string                       `json:"created_at"`
 	UpdatedAt            string                       `json:"updated_at"`
 	PersonalEnabled      bool                         `json:"personal_enabled,omitempty"`
+}
+
+// RollbackSessionProfileRequest selects a retained revision to restore.
+type RollbackSessionProfileRequest struct {
+	Version int `json:"version"`
 }
 
 // SessionProfileConfigResponse represents session profile config in responses
@@ -132,6 +143,8 @@ type SessionProfileConfigResponse struct {
 	SessionTTL             string                               `json:"session_ttl,omitempty"`
 	UnsyncedFilePaths      []string                             `json:"unsynced_file_paths,omitempty"`
 	SourceSessionProfileID string                               `json:"source_session_profile_id,omitempty"`
+	CompatibleAPISecretID  string                               `json:"compatible_api_secret_id,omitempty"`
+	CompatibleAPISecretIDs map[string]string                    `json:"compatible_api_secret_ids,omitempty"`
 	SecretIDs              []string                             `json:"secret_ids,omitempty"`
 	AuthorizedTeamIDs      []string                             `json:"authorized_team_ids,omitempty"`
 	GitHubRepositories     []string                             `json:"github_repositories,omitempty"`
@@ -208,7 +221,7 @@ func (c *SessionProfileController) CreateSessionProfile(ctx echo.Context) error 
 	profile.SetSelectorTags(req.SelectorTags)
 	profile.SetSelectorRepositories(req.SelectorRepositories)
 	config := c.requestToConfig(req.Config)
-	if err := c.validateSourceSessionProfile(ctx.Request().Context(), profile, config); err != nil {
+	if err := c.validateSourceSessionProfile(ctx.Request().Context(), user, profile, config); err != nil {
 		return err
 	}
 	if err := validateProfileSettingsTeam(user, profile, config); err != nil {
@@ -487,6 +500,103 @@ func (c *SessionProfileController) GetSessionProfile(ctx echo.Context) error {
 	return ctx.JSON(http.StatusOK, c.toResponse(profile))
 }
 
+// ListSessionProfileVersions handles GET /session-profiles/:id/versions.
+func (c *SessionProfileController) ListSessionProfileVersions(ctx echo.Context) error {
+	profile, user, err := c.authorizedProfile(ctx)
+	if err != nil {
+		return err
+	}
+	if !c.canAccess(ctx, user, profile) {
+		return echo.NewHTTPError(http.StatusForbidden, "access denied")
+	}
+	versionRepo, ok := c.repo.(repositories.SessionProfileVersionRepository)
+	if !ok {
+		return echo.NewHTTPError(http.StatusNotImplemented, "session profile versions are unavailable")
+	}
+	versions, err := versionRepo.ListVersions(ctx.Request().Context(), profile.ID())
+	if err != nil {
+		return echo.NewHTTPError(http.StatusInternalServerError, "failed to list session profile versions")
+	}
+	responses := make([]SessionProfileResponse, 0, len(versions))
+	for _, version := range versions {
+		responses = append(responses, c.toResponse(version))
+	}
+	return ctx.JSON(http.StatusOK, map[string]interface{}{"versions": responses})
+}
+
+// RollbackSessionProfile handles POST /session-profiles/:id/rollback.
+func (c *SessionProfileController) RollbackSessionProfile(ctx echo.Context) error {
+	profile, user, err := c.authorizedProfile(ctx)
+	if err != nil {
+		return err
+	}
+	if !c.canModify(ctx, user, profile) {
+		return echo.NewHTTPError(http.StatusForbidden, "access denied")
+	}
+	var req RollbackSessionProfileRequest
+	if err := ctx.Bind(&req); err != nil || req.Version < 1 {
+		return echo.NewHTTPError(http.StatusBadRequest, "version must be a positive integer")
+	}
+	versionRepo, ok := c.repo.(repositories.SessionProfileVersionRepository)
+	if !ok {
+		return echo.NewHTTPError(http.StatusNotImplemented, "session profile versions are unavailable")
+	}
+	target, err := versionRepo.GetVersion(ctx.Request().Context(), profile.ID(), req.Version)
+	if err != nil || target.Version() == profile.Version() {
+		return echo.NewHTTPError(http.StatusNotFound, "session profile version not found")
+	}
+	target.SetOwnership(profile.Scope(), profile.UserID(), profile.TeamID())
+	targetConfig := target.Config()
+	if err := c.validateSourceSessionProfile(ctx.Request().Context(), user, target, targetConfig); err != nil {
+		return err
+	}
+	if err := validateProfileSettingsTeam(user, target, targetConfig); err != nil {
+		return err
+	}
+	if err := validateProfileAuthorizedTeams(ctx, target, targetConfig); err != nil {
+		return err
+	}
+	if err := c.validateProfileSecrets(ctx.Request().Context(), target, targetConfig); err != nil {
+		return err
+	}
+	if err := validateSessionProfileConfig(targetConfig); err != nil {
+		return echo.NewHTTPError(http.StatusUnprocessableEntity, err.Error())
+	}
+	rolled, err := versionRepo.Rollback(ctx.Request().Context(), profile.ID(), req.Version)
+	if err != nil {
+		var notFound entities.ErrSessionProfileNotFound
+		if errors.As(err, &notFound) {
+			return echo.NewHTTPError(http.StatusNotFound, "session profile version not found")
+		}
+		if errors.Is(err, repositories.ErrSessionProfileGraphConflict) {
+			return echo.NewHTTPError(http.StatusConflict, "session profile graph changed; retry the rollback")
+		}
+		log.Printf("Failed to roll back session profile %s to version %d: %v", profile.ID(), req.Version, err)
+		return echo.NewHTTPError(http.StatusInternalServerError, "failed to roll back session profile")
+	}
+	return ctx.JSON(http.StatusOK, c.toResponse(rolled))
+}
+
+func (c *SessionProfileController) authorizedProfile(ctx echo.Context) (*entities.SessionProfile, *entities.User, error) {
+	id := ctx.Param("id")
+	if id == "" {
+		return nil, nil, echo.NewHTTPError(http.StatusBadRequest, "id is required")
+	}
+	user := auth.GetUserFromContext(ctx)
+	if user == nil {
+		return nil, nil, echo.NewHTTPError(http.StatusUnauthorized, "authentication required")
+	}
+	profile, err := c.repo.Get(ctx.Request().Context(), id)
+	if err != nil {
+		var notFound entities.ErrSessionProfileNotFound
+		if errors.As(err, &notFound) {
+			return nil, nil, echo.NewHTTPError(http.StatusNotFound, "session profile not found")
+		}
+		return nil, nil, echo.NewHTTPError(http.StatusInternalServerError, "failed to get session profile")
+	}
+	return profile, user, nil
+}
+
 // UpdateSessionProfile handles PUT /session-profiles/:id
 func (c *SessionProfileController) UpdateSessionProfile(ctx echo.Context) error {
 	id := ctx.Param("id")
@@ -515,6 +625,14 @@ func (c *SessionProfileController) UpdateSessionProfile(ctx echo.Context) error 
 	if err := ctx.Bind(&req); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "invalid request body")
 	}
+	if len(req.MigrateCompatibleAPI) > 0 {
+		if req.Config == nil {
+			return echo.NewHTTPError(http.StatusBadRequest, "config is required for compatible API migration")
+		}
+		if req.MigrationBaseVersion != profile.Version() {
+			return echo.NewHTTPError(http.StatusConflict, "session profile changed; reload before migrating")
+		}
+	}
 
 	if req.Name != nil {
 		profile.SetName(*req.Name)
@@ -534,6 +652,10 @@ func (c *SessionProfileController) UpdateSessionProfile(ctx echo.Context) error 
 	if req.Config != nil {
 		config := c.requestToConfig(*req.Config)
 		previous := profile.Config()
+		if req.Config.CompatibleAPISecretID == nil && req.Config.CompatibleAPISecretIDs == nil {
+			config.SetCompatibleAPISecretID(previous.CompatibleAPISecretID())
+			config.SetCompatibleAPISecretIDs(previous.CompatibleAPISecretIDs())
+		}
 		if req.Config.Environment == nil {
 			config.SetEnvironment(previous.Environment())
 		} else {
@@ -576,7 +698,7 @@ func (c *SessionProfileController) UpdateSessionProfile(ctx echo.Context) error 
 				}
 			}
 		}
-		if err := c.validateSourceSessionProfile(ctx.Request().Context(), profile, config); err != nil {
+		if err := c.validateSourceSessionProfile(ctx.Request().Context(), user, profile, config); err != nil {
 			return err
 		}
 		if err := validateProfileSettingsTeam(user, profile, config); err != nil {
@@ -593,6 +715,14 @@ func (c *SessionProfileController) UpdateSessionProfile(ctx echo.Context) error 
 		}
 		if err := validateSessionProfileConfig(config); err != nil {
 			return echo.NewHTTPError(http.StatusBadRequest, err.Error())
+		}
+		if len(req.MigrateCompatibleAPI) > 0 {
+			if err := profile.Validate(); err != nil {
+				return echo.NewHTTPError(http.StatusBadRequest, err.Error())
+			}
+			if err := c.migrateProfileCompatibleAPI(ctx.Request().Context(), user, profile, &config, req); err != nil {
+				return err
+			}
 		}
 		profile.SetConfig(config)
 	}
@@ -627,6 +757,11 @@ func validateSessionProfileConfig(config entities.SessionProfileConfig) error {
 		}
 		if err := modelprovider.ValidateDefaultModels("claude", params.ClaudeDefaultModels); err != nil {
 			return err
+		}
+		if params.PiDefaultModel != "" {
+			if err := modelprovider.ValidateModel(params.PiDefaultModel); err != nil {
+				return fmt.Errorf("invalid Pi default model: %w", err)
+			}
 		}
 		if params.Model != "" {
 			if err := modelprovider.ValidateModel(params.Model); err != nil {
@@ -851,6 +986,10 @@ func (c *SessionProfileController) requestToConfig(req SessionProfileConfigReque
 	cfg.SetUnsyncedFilePaths(req.UnsyncedFilePaths)
 	cfg.SetSourceSessionProfileID(req.SourceSessionProfileID)
 	cfg.SetSecretIDs(req.SecretIDs)
+	if req.CompatibleAPISecretID != nil {
+		cfg.SetCompatibleAPISecretID(*req.CompatibleAPISecretID)
+	}
+	cfg.SetCompatibleAPISecretIDs(req.CompatibleAPISecretIDs)
 	if repositories, err := normalizeRepositoryPatterns(req.GitHubRepositories); err == nil {
 		cfg.SetGitHubRepositories(repositories)
 	} else {
@@ -900,6 +1039,7 @@ func (c *SessionProfileController) toResponse(p *entities.SessionProfile) Sessio
 	}
 	return SessionProfileResponse{
 		ID:                   p.ID(),
+		Version:              p.Version(),
 		Name:                 p.Name(),
 		Description:          p.Description(),
 		UserID:               p.UserID(),
@@ -928,6 +1068,8 @@ func (c *SessionProfileController) toResponse(p *entities.SessionProfile) Sessio
 			UnsyncedFilePaths:      cfg.UnsyncedFilePaths(),
 			SourceSessionProfileID: cfg.SourceSessionProfileID(),
 			SecretIDs:              cfg.SecretIDs(),
+			CompatibleAPISecretID:  cfg.CompatibleAPISecretID(),
+			CompatibleAPISecretIDs: cfg.CompatibleAPISecretIDs(),
 			GitHubRepositories:     cfg.GitHubRepositories(),
 			Skills:                 cfg.Skills(),
 			PiPackages:             cfg.PiPackages(),
@@ -979,7 +1121,8 @@ func validateProfileSettingsTeam(user *entities.User, profile *entities.SessionP
 
 func (c *SessionProfileController) validateProfileSecrets(ctx context.Context, profile *entities.SessionProfile, cfg entities.SessionProfileConfig) error {
 	ids := cfg.SecretIDs()
-	if len(ids) == 0 {
+	compatibleIDs := cfg.EffectiveCompatibleAPISecretIDs()
+	if len(ids) == 0 && len(compatibleIDs) == 0 {
 		return nil
 	}
 	settingsName := cfg.SettingsTeamID()
@@ -997,6 +1140,18 @@ func (c *SessionProfileController) validateProfileSecrets(ctx context.Context, p
 	available := make(map[string]struct{})
 	for _, secret := range settings.SecretSettings() {
 		available[secret.ID] = struct{}{}
+	}
+	for agent, compatibleID := range compatibleIDs {
+		if (agent != "codex" && agent != "claude" && agent != "pi") || compatibleID == "" {
+			return echo.NewHTTPError(http.StatusBadRequest, "invalid compatible API secret reference")
+		}
+		values, err := settings.CompatibleAPISecret(compatibleID)
+		if err != nil {
+			return echo.NewHTTPError(http.StatusBadRequest, err.Error())
+		}
+		if _, err := modelprovider.ApplyCompatibleAPISecret(values, agent, nil); err != nil {
+			return echo.NewHTTPError(http.StatusBadRequest, err.Error())
+		}
 	}
 	seen := make(map[string]struct{}, len(ids))
 	for _, id := range ids {
@@ -1016,6 +1171,7 @@ func (c *SessionProfileController) validateProfileSecrets(ctx context.Context, p
 
 func (c *SessionProfileController) validateSourceSessionProfile(
 	ctx context.Context,
+	user *entities.User,
 	profile *entities.SessionProfile,
 	cfg entities.SessionProfileConfig,
 ) error {
@@ -1028,6 +1184,7 @@ func (c *SessionProfileController) validateSourceSessionProfile(
 	}
 
 	visited := map[string]struct{}{profile.ID(): {}}
+	child := profile
 	for sourceID != "" {
 		if _, cyclic := visited[sourceID]; cyclic {
 			return echo.NewHTTPError(http.StatusBadRequest, "session profile source contains a cyclic reference")
@@ -1041,21 +1198,25 @@ func (c *SessionProfileController) validateSourceSessionProfile(
 			}
 			return echo.NewHTTPError(http.StatusInternalServerError, "failed to validate session profile source")
 		}
-		if !sessionProfileSourceMatchesTenant(source, profile) {
+		if !sessionProfileSourceAllowed(source, child, user) {
 			return echo.NewHTTPError(http.StatusForbidden, "session profile source belongs to another tenant")
 		}
 		sourceCfg := source.Config()
 		sourceID = sourceCfg.SourceSessionProfileID()
+		child = source
 	}
 	return nil
 }
 
-func sessionProfileSourceMatchesTenant(source, profile *entities.SessionProfile) bool {
-	switch profile.Scope() {
+func sessionProfileSourceAllowed(source, child *entities.SessionProfile, user *entities.User) bool {
+	switch child.Scope() {
 	case entities.ScopeUser:
-		return source.Scope() == entities.ScopeUser && source.UserID() == profile.UserID()
+		if source.Scope() == entities.ScopeUser {
+			return source.UserID() == child.UserID()
+		}
+		return source.Scope() == entities.ScopeTeam && source.TeamID() != "" && user != nil && (user.IsAdmin() || user.IsMemberOfTeam(source.TeamID()))
 	case entities.ScopeTeam:
-		return source.Scope() == entities.ScopeTeam && source.TeamID() == profile.TeamID()
+		return source.Scope() == entities.ScopeTeam && source.TeamID() == child.TeamID()
 	default:
 		return false
 	}

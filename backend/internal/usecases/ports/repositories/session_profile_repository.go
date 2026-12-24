@@ -38,3 +38,14 @@ type SessionProfileRepository interface {
 	// Delete removes a session profile by ID
 	Delete(ctx context.Context, id string) error
 }
+
+// SessionProfileVersionRepository exposes retained immutable profile revisions.
+// Implementations retain the three revisions immediately preceding the current
+// version. Rollback creates a new current revision instead of reusing a number.
+type SessionProfileVersionRepository interface {
+	SessionProfileRepository
+
+	GetVersion(ctx context.Context, id string, version int) (*entities.SessionProfile, error)
+	ListVersions(ctx context.Context, id string) ([]*entities.SessionProfile, error)
+	Rollback(ctx context.Context, id string, version int) (*entities.SessionProfile, error)
+}

@@ -4,11 +4,12 @@ import { describe, expect, it } from 'vitest'
 import StatusBadge from '../StatusBadge'
 
 describe('StatusBadge', () => {
-  it('renders suspended sessions with the violet suspended style', () => {
+  it('renders suspended sessions with the neutral lifecycle tone', () => {
     render(<StatusBadge status="suspended" />)
 
     const badge = screen.getByText('Suspended').closest('span')
-    expect(badge).toHaveClass('bg-violet-100', 'text-violet-800', 'border-violet-300')
+    expect(badge).toHaveClass('cc-status')
+    expect(badge).toHaveAttribute('data-tone', 'neutral')
   })
 
   it.each([
@@ -17,5 +18,15 @@ describe('StatusBadge', () => {
   ] as const)('renders %s as a non-error lifecycle state', (status, label) => {
     render(<StatusBadge status={status} />)
     expect(screen.getByText(label)).toBeInTheDocument()
+  })
+
+  it.each([
+    ['active', 'Active', 'success'],
+    ['starting', '起動中', 'info'],
+    ['error', 'Error', 'danger'],
+    ['timeout', 'Timeout', 'warning'],
+  ] as const)('maps %s to the %s semantic tone', (status, label, tone) => {
+    render(<StatusBadge status={status} />)
+    expect(screen.getByText(label)).toHaveAttribute('data-tone', tone)
   })
 })

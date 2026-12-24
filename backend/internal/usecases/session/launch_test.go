@@ -133,12 +133,13 @@ func TestLaunchPropagatesTriggeredUserAndCredentialSource(t *testing.T) {
 	launcher := NewLaunchUseCase(sessionManager)
 
 	_, err := launcher.Launch(context.Background(), "session-1", LaunchRequest{
-		UserID:           "webhook-owner",
-		TriggeredUserID:  "github-actor",
-		Scope:            entities.ScopeTeam,
-		TeamID:           "org/team-a",
-		Teams:            []string{"org/team-a"},
-		CredentialSource: "triggered_user",
+		UserID:            "webhook-owner",
+		TriggeredUserID:   "github-actor",
+		Scope:             entities.ScopeTeam,
+		TeamID:            "org/team-a",
+		Teams:             []string{"org/team-a"},
+		CredentialSource:  "triggered_user",
+		ContextTemplateID: "tpl_owned",
 	})
 	if err != nil {
 		t.Fatalf("Launch() error = %v", err)
@@ -148,6 +149,9 @@ func TestLaunchPropagatesTriggeredUserAndCredentialSource(t *testing.T) {
 	}
 	if got := sessionManager.req.CredentialSource; got != "triggered_user" {
 		t.Fatalf("CredentialSource = %q, want triggered_user", got)
+	}
+	if got := sessionManager.req.ContextTemplateID; got != "tpl_owned" {
+		t.Fatalf("ContextTemplateID = %q, want tpl_owned", got)
 	}
 	if got := sessionManager.req.UserID; got != "webhook-owner" {
 		t.Fatalf("UserID = %q, want webhook-owner", got)
@@ -406,6 +410,36 @@ func TestLaunchAllowsTeamProfileForPersonalSessionWhenUserBelongsToTeam(t *testi
 	if got := sessionManager.req.ProfileSecretIDs; len(got) != 1 || got[0] != "team-secret" {
 		t.Fatalf("ProfileSecretIDs = %#v, want team Secret snapshot", got)
 	}
+	if got := sessionManager.req.CredentialSource; got != "team" {
+		t.Fatalf("CredentialSource = %q, want legacy team source", got)
+	}
+}
+
+func TestLaunchUsesPersonalCredentialPreferenceForTeamProfile(t *testing.T) {
+	sessionManager := &recordingSessionManager{}
+	profile := entities.NewSessionProfile("profile-team", "shared", "owner")
+	profile.SetScope(entities.ScopeTeam)
+	profile.SetTeamID("acme/platform")
+	profile.SetConfig(entities.NewSessionProfileConfig())
+	settings := entities.NewSettings("user-1")
+	settings.SetEnabledTeamSessionProfileIDs([]string{"profile-team"})
+	settings.SetTeamProfileCredentialSources(map[string]string{"profile-team": "session_user"})
+	launcher := NewLaunchUseCase(sessionManager).
+		WithSessionProfileRepository(&fakeSessionProfileRepo{profiles: []*entities.SessionProfile{profile}}).
+		WithSettingsRepository(&fakeLaunchSettingsRepo{settings: settings})
+
+	_, err := launcher.Launch(context.Background(), "session-1", LaunchRequest{
+		UserID: "user-1", Scope: entities.ScopeUser, Teams: []string{"acme/platform"}, SessionProfileID: "profile-team",
+	})
+	if err != nil {
+		t.Fatalf("Launch() error = %v", err)
+	}
+	if got := sessionManager.req.CredentialSource; got != "session_user" {
+		t.Fatalf("CredentialSource = %q, want session_user", got)
+	}
+	if got := sessionManager.req.SettingsTeamID; got != "acme/platform" {
+		t.Fatalf("SettingsTeamID = %q, want profile team", got)
+	}
 }
 
 func TestLaunchRejectsTeamProfileForPersonalSessionOutsideUserTeams(t *testing.T) {
@@ -597,6 +631,64 @@ func TestLaunchResolvesProfileSourceEnvironmentAndMCPServers(t *testing.T) {
 	}
 	if got := sessionManager.req.ProfileSystemPrompt; got != "# Base instructions\n\n# Profile instructions" {
 		t.Fatalf("ProfileSystemPrompt = %q", got)
+	}
+}
+
+func TestLaunchPersonalProfileInheritsTeamParentSecretsWithScopeBindings(t *testing.T) {
+	sessionManager := &recordingSessionManager{}
+	parent := entities.NewSessionProfile("team-parent", "team parent", "owner")
+	parent.SetScope(entities.ScopeTeam)
+	parent.SetTeamID("acme/platform")
+	parentCfg := entities.NewSessionProfileConfig()
+	parentCfg.SetSecretIDs([]string{"team-secret"})
+	parent.SetConfig(parentCfg)
+
+	child := entities.NewSessionProfile("personal-child", "personal child", "alice")
+	childCfg := entities.NewSessionProfileConfig()
+	childCfg.SetSourceSessionProfileID(parent.ID())
+	childCfg.SetSecretIDs([]string{"personal-secret"})
+	child.SetConfig(childCfg)
+
+	launcher := NewLaunchUseCase(sessionManager).WithSessionProfileRepository(
+		&fakeSessionProfileRepo{profiles: []*entities.SessionProfile{child, parent}},
+	)
+	_, err := launcher.Launch(context.Background(), "session-1", LaunchRequest{
+		UserID: "alice", Scope: entities.ScopeUser, Teams: []string{"acme/platform"}, SessionProfileID: child.ID(),
+	})
+	if err != nil {
+		t.Fatalf("Launch() error = %v", err)
+	}
+	want := []entities.ProfileSecretReference{
+		{SettingsName: "acme/platform", SecretID: "team-secret"},
+		{SettingsName: "alice", SecretID: "personal-secret"},
+	}
+	if !reflect.DeepEqual(sessionManager.req.ProfileSecretReferences, want) {
+		t.Fatalf("ProfileSecretReferences = %#v, want %#v", sessionManager.req.ProfileSecretReferences, want)
+	}
+}
+
+func TestLaunchPersonalProfileRejectsTeamParentWithoutCurrentMembership(t *testing.T) {
+	sessionManager := &recordingSessionManager{}
+	parent := entities.NewSessionProfile("team-parent", "team parent", "owner")
+	parent.SetScope(entities.ScopeTeam)
+	parent.SetTeamID("acme/platform")
+	child := entities.NewSessionProfile("personal-child", "personal child", "alice")
+	childCfg := entities.NewSessionProfileConfig()
+	childCfg.SetSourceSessionProfileID(parent.ID())
+	child.SetConfig(childCfg)
+
+	launcher := NewLaunchUseCase(sessionManager).WithSessionProfileRepository(
+		&fakeSessionProfileRepo{profiles: []*entities.SessionProfile{child, parent}},
+	)
+	_, err := launcher.Launch(context.Background(), "session-1", LaunchRequest{
+		UserID: "alice", Scope: entities.ScopeUser, SessionProfileID: child.ID(),
+	})
+	var denied entities.ErrSessionProfileAccessDenied
+	if !errors.As(err, &denied) {
+		t.Fatalf("Launch() error = %v, want access denied", err)
+	}
+	if sessionManager.req != nil {
+		t.Fatal("unauthorized team parent must not launch a session")
 	}
 }
 
@@ -1178,6 +1270,9 @@ func TestLaunchProfileAuthenticationMethods(t *testing.T) {
 			}
 			if manager.req.CodexAuthMode != want || manager.req.ClaudeAuthMode != "bedrock" {
 				t.Fatalf("unexpected auth methods: %q / %q", manager.req.CodexAuthMode, manager.req.ClaudeAuthMode)
+			}
+			if manager.req.ProfileCodexAuthMode != (override == "") || !manager.req.ProfileClaudeAuthMode {
+				t.Fatalf("unexpected profile auth mode provenance: %t / %t", manager.req.ProfileCodexAuthMode, manager.req.ProfileClaudeAuthMode)
 			}
 			wantModel := "profile-model"
 			if requestModel != "" {

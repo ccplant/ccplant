@@ -9,6 +9,8 @@ const (
 
 // SessionContextTemplate is an immutable checkpoint converted from a session.
 type SessionContextTemplate struct {
+	ResourceVersion  string            `json:"-"`
+	AllowPersonalUse bool              `json:"allow_personal_use,omitempty"`
 	ID               string            `json:"id"`
 	SourceSessionID  string            `json:"source_session_id"`
 	SnapshotID       string            `json:"snapshot_id"`
@@ -24,6 +26,11 @@ type SessionContextTemplate struct {
 	CreatedAt        time.Time         `json:"created_at"`
 	LastUsedAt       *time.Time        `json:"last_used_at,omitempty"`
 	UseCount         int64             `json:"use_count"`
+}
+
+// AllowsPersonalRestore checks the workspace's opt-in for a personal destination.
+func (t *SessionContextTemplate) AllowsPersonalRestore(scope ResourceScope, teamID string) bool {
+	return t.Scope == ScopeTeam && t.TeamID != "" && t.AllowPersonalUse && scope == ScopeUser && teamID == ""
 }
 
 // WorkspaceSelector identifies a reusable workspace at session start time.

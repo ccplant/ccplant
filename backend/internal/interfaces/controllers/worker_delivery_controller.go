@@ -23,6 +23,7 @@ type enqueueDeliveryRequest struct {
 	ThreadTS       string `json:"thread_ts"`
 	WorkspaceID    string `json:"workspace_id"`
 	MemberID       string `json:"member_id"`
+	ReplyMemberID  string `json:"reply_member_id,omitempty"`
 }
 
 func (r enqueueDeliveryRequest) assignment() slackAssignmentRequest {
@@ -43,6 +44,14 @@ func (wc *WorkerControlController) SlackEnqueueAgentDelivery(c echo.Context) err
 	}
 	if err := wc.authorizeSlackAssignment(c.Request().Context(), session, req.assignment()); err != nil {
 		return err
+	}
+	if req.ReplyMemberID != "" && req.ReplyMemberID != req.MemberID {
+		ctx := c.Request().Context()
+		bot, err := wc.slackBotForRequest(ctx, req.SlackBotID, req.WorkspaceID, req.ReplyMemberID)
+		if err != nil || bot.PersonalFeaturesEnabled() || !entities.IsSharedSlackThread(req.Channel, req.ThreadTS) ||
+			!wc.slackIdentityAllowed(ctx, bot, req.WorkspaceID, req.ReplyMemberID) {
+			return echo.NewHTTPError(http.StatusForbidden, "Slack reply member is not authorized")
+		}
 	}
 	payload, err := json.Marshal(entities.AgentDeliveryPayload{SessionID: c.Param("sessionId"), Message: req.Message, StopFirst: req.StopFirst,
 		Assignment: map[string]string{"slackbot_id": req.SlackBotID, "channel": req.Channel, "thread_ts": req.ThreadTS, "workspace_id": req.WorkspaceID, "member_id": req.MemberID}})

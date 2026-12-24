@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math/rand/v2"
 	"net/http"
 	"os"
 	"os/signal"
@@ -71,26 +72,58 @@ func runWorkers(_ *cobra.Command, _ []string) error {
 		WithExecutionTokenSigningKey(cfg.Worker.ExecutionTokenSigningKey).
 		WithSessionAPIURL(cfg.Worker.SessionAPIURL)
 	slackRepo := controlapi.NewSlackBotRepository(remote)
-	startupCtx, startupCancel := context.WithTimeout(context.Background(), 15*time.Second)
-	_, err = slackRepo.ListAll(startupCtx)
-	startupCancel()
-	if err != nil {
-		return fmt.Errorf("worker control API startup check failed: %w", err)
-	}
-	leaseClient := remote
-	var slackManager *slackbot.SlackSocketManager
-	var deliveryWorker *slackbot.DeliveryWorker
 	if cfg.Worker.SlackAPIToken != "" {
-		slackManager, deliveryWorker, err = newIntegratedSlackManager(cfg, runtimeNamespace)
-		if err != nil {
+		if err := configureWorkerSlackCredential(cfg); err != nil {
 			return err
 		}
 	}
-
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+
+	const minRetry = 5 * time.Second
+	const maxRetry = 40 * time.Second
+	retry := minRetry
+	for ctx.Err() == nil {
+		// A new cycle first checks the API, then runs until its monitor fails.
+		started, err := runWorkerCycle(ctx, cfg, runtimeNamespace, remote, slackRepo)
+		if ctx.Err() != nil {
+			return nil
+		}
+		if permanentWorkerControlError(err) {
+			return err
+		}
+		if started {
+			retry = minRetry
+		}
+		wait := retry + rand.N(retry/2)
+		log.Printf("[WORKER_CONTROL] Workers paused; checking API again in %s: %v", wait.Round(time.Millisecond), err)
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(wait):
+		}
+		retry = min(2*retry, maxRetry)
+	}
+	return nil
+}
+
+func runWorkerCycle(ctx context.Context, cfg *config.Config, runtimeNamespace string, remote *controlapi.SessionManager, slackRepo *controlapi.SlackBotRepository) (bool, error) {
+	if err := checkWorkerControlAPI(ctx, slackRepo); err != nil {
+		return false, fmt.Errorf("worker control API startup check failed: %w", err)
+	}
+	var slackManager *slackbot.SlackSocketManager
+	var deliveryWorker *slackbot.DeliveryWorker
+	if cfg.Worker.SlackAPIToken != "" {
+		var err error
+		slackManager, deliveryWorker, err = newIntegratedSlackManager(ctx, cfg, runtimeNamespace)
+		if err != nil {
+			return false, err
+		}
+	}
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	controlFailure := monitorWorkerControlAPI(ctx, slackRepo, 30*time.Second, 4)
-	var mu sync.Mutex
 	var workers sync.WaitGroup
 	var scheduleWorker *remoteScheduleWorker
 	var ttlWorker *sessionttlworker.LeaderWorker
@@ -109,51 +142,77 @@ func runWorkers(_ *cobra.Command, _ []string) error {
 		}()
 	}
 	if cfg.ScheduleWorker.Enabled {
-		scheduleWorker = newRemoteScheduleWorker(cfg, remote, leaseClient, runtimeNamespace)
+		scheduleWorker = newRemoteScheduleWorker(cfg, remote, remote, runtimeNamespace)
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
 			scheduleWorker.Run(ctx)
 		}()
 	}
-	ttlWorker = newRemoteSessionTTLWorker(cfg, remote, leaseClient, runtimeNamespace)
+	ttlWorker = newRemoteSessionTTLWorker(cfg, remote, remote, runtimeNamespace)
 	workers.Add(1)
 	go func() {
 		defer workers.Done()
 		ttlWorker.Run(ctx)
 	}()
+	workers.Add(1)
+	go func() {
+		defer workers.Done()
+		runGitHubBrokerCleanup(ctx, remote, time.Hour)
+	}()
 	var runErr error
 	select {
 	case <-ctx.Done():
 	case runErr = <-controlFailure:
-		cancel()
 	}
-	mu.Lock()
-	defer mu.Unlock()
+	cancel()
 	if scheduleWorker != nil {
 		scheduleWorker.Stop()
 	}
 	ttlWorker.Stop()
 	workers.Wait()
-	return runErr
+	return true, runErr
 }
 
-func newIntegratedSlackManager(cfg *config.Config, runtimeNamespace string) (*slackbot.SlackSocketManager, *slackbot.DeliveryWorker, error) {
-	if err := configureWorkerSlackCredential(cfg); err != nil {
-		return nil, nil, err
+func runGitHubBrokerCleanup(ctx context.Context, remote *controlapi.SessionManager, interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for ctx.Err() == nil {
+		if err := remote.CleanupGitHubBrokerLeases(ctx); err != nil && ctx.Err() == nil {
+			log.Printf("[GITHUB_BROKER] Cleanup API failed: %v", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
 	}
+}
+
+func newIntegratedSlackManager(ctx context.Context, cfg *config.Config, runtimeNamespace string) (*slackbot.SlackSocketManager, *slackbot.DeliveryWorker, error) {
 	slackRemote := controlapi.NewSessionManager(cfg.Worker.ControlAPIURL, cfg.Worker.SlackAPIToken).
 		WithControlPath("/internal/slack-worker").
 		WithExecutionTokenSigningKey(cfg.Worker.ExecutionTokenSigningKey).
 		WithSessionAPIURL(cfg.Worker.SessionAPIURL)
 	slackRepo := controlapi.NewSlackBotRepository(slackRemote)
-	startupCtx, startupCancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer startupCancel()
-	if _, err := slackRepo.ListAll(startupCtx); err != nil {
+	if err := checkWorkerControlAPI(ctx, slackRepo); err != nil {
 		return nil, nil, fmt.Errorf("Slack worker API startup check failed: %w", err)
 	}
 	manager, worker := newRemoteSlackSocketManager(cfg, runtimeNamespace, slackRemote, slackRepo, slackRemote)
 	return manager, worker, nil
+}
+
+func checkWorkerControlAPI(ctx context.Context, repo *controlapi.SlackBotRepository) error {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	_, err := repo.ListAll(ctx)
+	return err
+}
+
+func permanentWorkerControlError(err error) bool {
+	var statusErr *controlapi.HTTPStatusError
+	return errors.As(err, &statusErr) && (statusErr.StatusCode == http.StatusUnauthorized ||
+		statusErr.StatusCode == http.StatusForbidden || statusErr.StatusCode == http.StatusNotFound)
 }
 
 func monitorWorkerControlAPI(ctx context.Context, repo *controlapi.SlackBotRepository, interval time.Duration, maxTransientFailures int) <-chan error {
@@ -168,15 +227,15 @@ func monitorWorkerControlAPI(ctx context.Context, repo *controlapi.SlackBotRepos
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				checkCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-				_, err := repo.ListAll(checkCtx)
-				cancel()
+				err := checkWorkerControlAPI(ctx, repo)
+				if ctx.Err() != nil {
+					return
+				}
 				if err == nil {
 					consecutiveFailures = 0
 					continue
 				}
-				var statusErr *controlapi.HTTPStatusError
-				if errors.As(err, &statusErr) && (statusErr.StatusCode == http.StatusUnauthorized || statusErr.StatusCode == http.StatusForbidden || statusErr.StatusCode == http.StatusNotFound) {
+				if permanentWorkerControlError(err) {
 					failed <- fmt.Errorf("worker control API permanent failure: %w", err)
 					return
 				}

@@ -25,16 +25,18 @@ type SessionRoute struct {
 	RuntimeTokenHash string                // SHA-256 hash of the per-generation runtime bearer token
 	Generation       int64                 // Fences stale Session Pods after replacement
 	// Metadata for session listing
-	UserID          string
-	Scope           string
-	TeamID          string
-	Pool            string // Stable pool dimension retained after allocation cleanup.
-	Tags            map[string]string
-	StartedAt       time.Time
-	InitialMessage  string // The initial message/prompt for the session (shown as description)
-	Annotations     entities.SessionAnnotations
-	Status          string // Last status confirmed by the allocated session runtime
-	StatusUpdatedAt time.Time
+	UserID                  string
+	Scope                   string
+	TeamID                  string
+	Pool                    string // Stable pool dimension retained after allocation cleanup.
+	WorkloadIdentityProfile string
+	WorkloadIdentityTeamID  string
+	Tags                    map[string]string
+	StartedAt               time.Time
+	InitialMessage          string // The initial message/prompt for the session (shown as description)
+	Annotations             entities.SessionAnnotations
+	Status                  string // Last status confirmed by the allocated session runtime
+	StatusUpdatedAt         time.Time
 	// DeletionRequestID identifies the durable manager command that must finish
 	// before this route can be removed from the user-visible session list.
 	DeletionRequestID string
@@ -42,8 +44,13 @@ type SessionRoute struct {
 	// SettingsName and AuthorizedSecretIDs are the server-resolved capability
 	// carried by this session. They are persisted with the route so any API
 	// replica can enforce settings-secret reads without trusting caller input.
-	SettingsName        string
-	AuthorizedSecretIDs []string
+	SettingsName               string
+	AuthorizedSecretIDs        []string
+	AuthorizedSecretReferences []entities.ProfileSecretReference
+	// Sandbox is the immutable runtime sandbox configuration resolved before
+	// allocation. Keeping it on the public route lets API replicas authorize and
+	// describe execution-plane observations without re-reading a mutable profile.
+	Sandbox *SessionSandboxRuntime
 }
 
 type SessionRouteRevision struct {

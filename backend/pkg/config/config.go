@@ -32,6 +32,8 @@
 package config
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -40,6 +42,7 @@ import (
 	"os"
 	"reflect"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -47,6 +50,7 @@ import (
 	"github.com/mitchellh/mapstructure"
 	"github.com/spf13/viper"
 	"gopkg.in/yaml.v2"
+	corev1 "k8s.io/api/core/v1"
 	sigsyaml "sigs.k8s.io/yaml"
 )
 
@@ -275,11 +279,54 @@ type SciaConfig struct {
 // DefaultKubernetesSessionImage is the immutable agent-assets revision used by
 // Kubernetes session Pods. Application releases supply the ccplant CLI from
 // the session-manager image independently.
-const DefaultKubernetesSessionImage = "ghcr.io/ccplant/ccplant-agent:assets-ce09c6ee4aaafad5d9ad6a933def96ce"
+const DefaultKubernetesSessionImage = "ghcr.io/ccplant/ccplant-agent:assets-41fa05ca721bb28d5adc05ee201f7d9f"
 
 const DefaultMoliImage = "ghcr.io/ccplant/ccplant-browser:moli-1.1.24-r1"
 
-// KubernetesSessionConfig represents Kubernetes session manager configuration
+const (
+	KubernetesSessionDinDModePrivileged       = "privileged"
+	KubernetesSessionDinDModePodUserNamespace = "pod-userns"
+)
+
+func validateKubernetesSessionDinDMode(mode string) error {
+	switch mode {
+	case KubernetesSessionDinDModePrivileged, KubernetesSessionDinDModePodUserNamespace:
+		return nil
+	default:
+		return fmt.Errorf("invalid kubernetes_session.dind_mode %q: must be %q or %q", mode, KubernetesSessionDinDModePrivileged, KubernetesSessionDinDModePodUserNamespace)
+	}
+}
+
+func applyLegacyKubernetesSessionDinDMode(v *viper.Viper) error {
+	const (
+		modeKey       = "kubernetes_session.dind_mode"
+		legacyKey     = "kubernetes_session.dind_rootless"
+		modeEnv       = "AGENTAPI_K8S_SESSION_DIND_MODE"
+		legacyModeEnv = "AGENTAPI_K8S_SESSION_DIND_ROOTLESS"
+	)
+	if _, explicitlySet := os.LookupEnv(modeEnv); explicitlySet || v.InConfig(modeKey) {
+		return nil
+	}
+	legacyValue, fromEnvironment := os.LookupEnv(legacyModeEnv)
+	if !fromEnvironment {
+		if !v.InConfig(legacyKey) {
+			return nil
+		}
+		legacyValue = fmt.Sprint(v.Get(legacyKey))
+	}
+	enabled, err := strconv.ParseBool(legacyValue)
+	if err != nil {
+		return fmt.Errorf("invalid deprecated kubernetes_session.dind_rootless %q: must be a boolean", legacyValue)
+	}
+	if enabled {
+		v.Set(modeKey, KubernetesSessionDinDModePodUserNamespace)
+	} else {
+		v.Set(modeKey, KubernetesSessionDinDModePrivileged)
+	}
+	return nil
+}
+
+// KubernetesSessionConfig represents Kubernetes session manager configuration.
 type KubernetesSessionConfig struct {
 	// Namespace is the Kubernetes namespace where session resources are created
 	Namespace string `json:"namespace" mapstructure:"namespace"`
@@ -293,6 +340,8 @@ type KubernetesSessionConfig struct {
 	ServiceAccount string `json:"service_account" mapstructure:"service_account"`
 	// DisableServiceLinks prevents Kubernetes Service environment variables from being injected into session pods.
 	DisableServiceLinks bool `json:"disable_service_links" mapstructure:"disable_service_links"`
+	// UseLocalServiceAccount keeps the configured Session Pod account when a parent profile is applied.
+	UseLocalServiceAccount bool `json:"use_local_service_account" mapstructure:"use_local_service_account"`
 	// DisableServiceAccountToken prevents Kubernetes service account credentials from being mounted into session pods.
 	DisableServiceAccountToken bool `json:"disable_service_account_token" mapstructure:"disable_service_account_token"`
 	// BasePort is the pod-local loopback port that agentapi listens on. It is not
@@ -306,6 +355,8 @@ type KubernetesSessionConfig struct {
 	MemoryRequest string `json:"memory_request" mapstructure:"memory_request"`
 	// MemoryLimit is the memory limit for session pods
 	MemoryLimit string `json:"memory_limit" mapstructure:"memory_limit"`
+	// ExecutorAuditDisabled lets the executor start Bash without a persisted audit event.
+	ExecutorAuditDisabled bool `json:"executor_audit_disabled" mapstructure:"executor_audit_disabled"`
 	// ExecutorEnabled runs model-generated shell commands in a memory-isolated sidecar.
 	ExecutorEnabled       bool   `json:"executor_enabled" mapstructure:"executor_enabled"`
 	ExecutorCPURequest    string `json:"executor_cpu_request" mapstructure:"executor_cpu_request"`
@@ -349,6 +400,8 @@ type KubernetesSessionConfig struct {
 	// ConfigFile is the path to an external configuration file for kubernetes session settings
 	// This file can contain node_selector and tolerations settings
 	ConfigFile string `json:"config_file,omitempty" mapstructure:"config_file"`
+	// PodResources specifies requests and limits for the entire runner Pod.
+	PodResources *corev1.ResourceRequirements `json:"pod_resources,omitempty" mapstructure:"pod_resources"`
 	// SessionPodTemplateFile is the path to a PodTemplateSpec YAML file merged into every session Pod.
 	SessionPodTemplateFile string `json:"session_pod_template_file,omitempty" mapstructure:"session_pod_template_file"`
 	// NodeSelector is a selector which must be true for the pod to fit on a node
@@ -410,9 +463,10 @@ type KubernetesSessionConfig struct {
 
 	// DinD (Docker in Docker) sidecar configuration.
 	// Sessions with docker.enabled=true get DOCKER_HOST for docker commands.
-	// DinDRootless opts into running DinD without privileged in a Kubernetes
-	// Pod user namespace. The default keeps the legacy privileged DinD mode.
-	DinDRootless bool `json:"dind_rootless" mapstructure:"dind_rootless"`
+	// DinDMode selects how the DinD sidecar is isolated. Supported values are
+	// "privileged" and "pod-userns". The latter runs a rootful Docker daemon
+	// inside a Kubernetes Pod user namespace without privileged=true.
+	DinDMode string `json:"dind_mode" mapstructure:"dind_mode"`
 
 	// DinDImage is the container image for the DinD sidecar.
 	// Defaults to "docker:dind" if not specified.
@@ -474,26 +528,28 @@ type AddonTagPolicy struct {
 // AddonConfig describes one independently deployed, frontend-only addon.
 // Resource templates and credentials deliberately do not belong here.
 type AddonConfig struct {
-	Enabled      bool                `json:"enabled" mapstructure:"enabled"`
-	DisplayName  string              `json:"display_name" mapstructure:"display_name"`
-	Description  string              `json:"description,omitempty" mapstructure:"description"`
-	Publisher    string              `json:"publisher,omitempty" mapstructure:"publisher"`
-	IconURL      string              `json:"icon_url,omitempty" mapstructure:"icon_url"`
-	UIOrigin     string              `json:"ui_origin" mapstructure:"ui_origin"`
-	Access       string              `json:"access" mapstructure:"access"`
-	Capabilities []string            `json:"capabilities,omitempty" mapstructure:"capabilities"`
-	TagPolicy    *AddonTagPolicy     `json:"tag_policy,omitempty" mapstructure:"tag_policy"`
-	Artifact     AddonArtifactConfig `json:"artifact,omitempty" mapstructure:"artifact"`
+	Enabled        bool                `json:"enabled" mapstructure:"enabled"`
+	DisplayName    string              `json:"display_name" mapstructure:"display_name"`
+	Description    string              `json:"description,omitempty" mapstructure:"description"`
+	Publisher      string              `json:"publisher,omitempty" mapstructure:"publisher"`
+	IconURL        string              `json:"icon_url,omitempty" mapstructure:"icon_url"`
+	UIOrigin       string              `json:"ui_origin" mapstructure:"ui_origin"`
+	Access         string              `json:"access" mapstructure:"access"`
+	Capabilities   []string            `json:"capabilities,omitempty" mapstructure:"capabilities"`
+	TagPolicy      *AddonTagPolicy     `json:"tag_policy,omitempty" mapstructure:"tag_policy"`
+	ManifestDigest string              `json:"manifest_digest,omitempty" mapstructure:"manifest_digest"`
+	Artifact       AddonArtifactConfig `json:"artifact,omitempty" mapstructure:"artifact"`
 }
 
 var addonCapabilities = map[string]struct{}{
-	"schedules.read":   {},
-	"schedules.create": {},
-	"schedules.delete": {},
-	"webhooks.read":    {},
-	"webhooks.create":  {},
-	"webhooks.delete":  {},
-	"workspaces.read":  {},
+	"schedules.read":        {},
+	"schedules.create":      {},
+	"schedules.delete":      {},
+	"webhooks.read":         {},
+	"webhooks.create":       {},
+	"webhooks.delete":       {},
+	"session-profiles.read": {},
+	"workspaces.read":       {},
 }
 
 func validateAddons(addons map[string]AddonConfig) error {
@@ -563,7 +619,39 @@ func ValidateAddon(name string, addon AddonConfig) error {
 	if err := validateAddonTagPolicy(name, addon.TagPolicy); err != nil {
 		return err
 	}
+	if addon.ManifestDigest != "" {
+		if !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(addon.ManifestDigest) {
+			return fmt.Errorf("addon %q manifest_digest must be a lowercase SHA-256 digest", name)
+		}
+		if AddonPermissionDigest(addon.Capabilities, addon.TagPolicy) != addon.ManifestDigest {
+			return fmt.Errorf("addon %q manifest_digest does not match capabilities and tag_policy", name)
+		}
+	}
 	return nil
+}
+
+// AddonPermissionDigest is the stable approval identity shared by deployment
+// config and runtime-discovered addon permission manifests.
+func AddonPermissionDigest(capabilities []string, policy *AddonTagPolicy) string {
+	capabilities = append([]string(nil), capabilities...)
+	sort.Strings(capabilities)
+	var normalized *AddonTagPolicy
+	if policy != nil {
+		normalized = &AddonTagPolicy{Required: policy.Required, VisibleKeys: append([]string(nil), policy.VisibleKeys...)}
+		sort.Strings(normalized.VisibleKeys)
+	}
+	canonical, _ := json.Marshal(struct {
+		Version     int `json:"version"`
+		Permissions struct {
+			Capabilities []string        `json:"capabilities"`
+			TagPolicy    *AddonTagPolicy `json:"tag_policy,omitempty"`
+		} `json:"permissions"`
+	}{Version: 1, Permissions: struct {
+		Capabilities []string        `json:"capabilities"`
+		TagPolicy    *AddonTagPolicy `json:"tag_policy,omitempty"`
+	}{Capabilities: capabilities, TagPolicy: normalized}})
+	digest := sha256.Sum256(canonical)
+	return hex.EncodeToString(digest[:])
 }
 
 func validateAddonTagPolicy(name string, policy *AddonTagPolicy) error {
@@ -708,7 +796,7 @@ type SessionManagerBuiltinPoolConfig struct {
 	Labels       map[string]string                  `json:"labels" mapstructure:"labels"`
 	LabelsJSON   string                             `json:"labels_json" mapstructure:"labels_json"`
 	ExplicitOnly bool                               `json:"explicit_only" mapstructure:"explicit_only"`
-	Priority     int                                `json:"priority" mapstructure:"priority"`
+	Weight       int                                `json:"weight" mapstructure:"weight"`
 	Binding      SessionManagerBuiltinBindingConfig `json:"binding" mapstructure:"binding"`
 }
 
@@ -802,7 +890,7 @@ type KVStoreConfig struct {
 	Encryption  KVStoreEncryptionConfig  `json:"encryption" mapstructure:"encryption"`
 }
 
-// UsageConfig configures the dedicated libSQL database used for usage events.
+// UsageConfig configures the dedicated database used for usage events.
 // It is intentionally independent from KVStoreConfig.
 type UsageConfig struct {
 	Enabled     bool   `json:"enabled" mapstructure:"enabled"`
@@ -941,10 +1029,19 @@ func LoadConfig(filename string) (*Config, error) {
 	} else {
 		log.Printf("[CONFIG] Using config file: %s", v.ConfigFileUsed())
 	}
+	if err := applyLegacyKubernetesSessionDinDMode(v); err != nil {
+		return nil, err
+	}
 
 	var config Config
 	decodeHook := mapstructure.ComposeDecodeHookFunc(stockInventoryPoolsDecodeHook(), teamDiscoveryDecodeHook(), addonMapJSONDecodeHook(), stringMapJSONDecodeHook())
 	if err := v.Unmarshal(&config, viper.DecodeHook(decodeHook)); err != nil {
+		return nil, err
+	}
+	if config.KubernetesSession.DinDMode == "" {
+		config.KubernetesSession.DinDMode = KubernetesSessionDinDModePrivileged
+	}
+	if err := validateKubernetesSessionDinDMode(config.KubernetesSession.DinDMode); err != nil {
 		return nil, err
 	}
 	applyExplicitSessionResourceEnv(&config)
@@ -1004,14 +1101,17 @@ func LoadConfig(filename string) (*Config, error) {
 
 // applyExplicitSessionResourceEnv preserves intentionally empty resource
 // values. Viper otherwise treats an empty bound environment variable as
-// unset and falls back to its default, which prevents preview deployments
-// from disabling requests and limits for session Pods.
+// unset and falls back to its default.
 func applyExplicitSessionResourceEnv(config *Config) {
 	for name, target := range map[string]*string{
-		"AGENTAPI_K8S_SESSION_CPU_REQUEST":    &config.KubernetesSession.CPURequest,
-		"AGENTAPI_K8S_SESSION_CPU_LIMIT":      &config.KubernetesSession.CPULimit,
-		"AGENTAPI_K8S_SESSION_MEMORY_REQUEST": &config.KubernetesSession.MemoryRequest,
-		"AGENTAPI_K8S_SESSION_MEMORY_LIMIT":   &config.KubernetesSession.MemoryLimit,
+		"AGENTAPI_K8S_SESSION_CPU_REQUEST":         &config.KubernetesSession.CPURequest,
+		"AGENTAPI_K8S_SESSION_DIND_CPU_REQUEST":    &config.KubernetesSession.DinDCPURequest,
+		"AGENTAPI_K8S_SESSION_CPU_LIMIT":           &config.KubernetesSession.CPULimit,
+		"AGENTAPI_K8S_SESSION_DIND_CPU_LIMIT":      &config.KubernetesSession.DinDCPULimit,
+		"AGENTAPI_K8S_SESSION_MEMORY_REQUEST":      &config.KubernetesSession.MemoryRequest,
+		"AGENTAPI_K8S_SESSION_DIND_MEMORY_REQUEST": &config.KubernetesSession.DinDMemoryRequest,
+		"AGENTAPI_K8S_SESSION_MEMORY_LIMIT":        &config.KubernetesSession.MemoryLimit,
+		"AGENTAPI_K8S_SESSION_DIND_MEMORY_LIMIT":   &config.KubernetesSession.DinDMemoryLimit,
 	} {
 		if value, ok := os.LookupEnv(name); ok {
 			*target = value
@@ -1186,8 +1286,15 @@ func initializeConfigStructsFromEnv(config *Config, v *viper.Viper) {
 	if value, ok := os.LookupEnv("AGENTAPI_SESSION_MANAGER_BUILTIN_POOL_EXPLICIT_ONLY"); ok {
 		config.SessionManager.Builtin.Pool.ExplicitOnly, _ = strconv.ParseBool(value)
 	}
-	if value, ok := os.LookupEnv("AGENTAPI_SESSION_MANAGER_BUILTIN_POOL_PRIORITY"); ok {
-		config.SessionManager.Builtin.Pool.Priority, _ = strconv.Atoi(value)
+	if value, ok := os.LookupEnv("AGENTAPI_SESSION_MANAGER_BUILTIN_POOL_WEIGHT"); ok {
+		config.SessionManager.Builtin.Pool.Weight, _ = strconv.Atoi(value)
+	} else if value, ok := os.LookupEnv("AGENTAPI_SESSION_MANAGER_BUILTIN_POOL_PRIORITY"); ok {
+		// Compatibility for a rolling upgrade from charts that still emit the
+		// former priority setting.
+		config.SessionManager.Builtin.Pool.Weight, _ = strconv.Atoi(value)
+		if config.SessionManager.Builtin.Pool.Weight <= 0 {
+			config.SessionManager.Builtin.Pool.Weight = 1
+		}
 	}
 	if value, ok := os.LookupEnv("AGENTAPI_SESSION_MANAGER_BUILTIN_BINDING_SUBJECT_TYPE"); ok {
 		config.SessionManager.Builtin.Pool.Binding.SubjectType = value
@@ -1502,6 +1609,7 @@ func bindEnvVars(v *viper.Viper) {
 	_ = v.BindEnv("kubernetes_session.cli_image", "AGENTAPI_K8S_SESSION_CLI_IMAGE")
 	_ = v.BindEnv("kubernetes_session.image_pull_policy", "AGENTAPI_K8S_SESSION_IMAGE_PULL_POLICY")
 	_ = v.BindEnv("kubernetes_session.service_account", "AGENTAPI_K8S_SESSION_SERVICE_ACCOUNT")
+	_ = v.BindEnv("kubernetes_session.use_local_service_account", "AGENTAPI_K8S_SESSION_USE_LOCAL_SERVICE_ACCOUNT")
 	_ = v.BindEnv("kubernetes_session.disable_service_links", "AGENTAPI_K8S_SESSION_DISABLE_SERVICE_LINKS")
 	_ = v.BindEnv("kubernetes_session.disable_service_account_token", "AGENTAPI_K8S_SESSION_DISABLE_SERVICE_ACCOUNT_TOKEN")
 	_ = v.BindEnv("kubernetes_session.base_port", "AGENTAPI_K8S_SESSION_BASE_PORT")
@@ -1510,6 +1618,7 @@ func bindEnvVars(v *viper.Viper) {
 	_ = v.BindEnv("kubernetes_session.memory_request", "AGENTAPI_K8S_SESSION_MEMORY_REQUEST")
 	_ = v.BindEnv("kubernetes_session.memory_limit", "AGENTAPI_K8S_SESSION_MEMORY_LIMIT")
 	_ = v.BindEnv("kubernetes_session.executor_enabled", "AGENTAPI_K8S_SESSION_EXECUTOR_ENABLED")
+	_ = v.BindEnv("kubernetes_session.executor_audit_disabled", "AGENTAPI_K8S_SESSION_EXECUTOR_AUDIT_DISABLED")
 	_ = v.BindEnv("kubernetes_session.executor_cpu_request", "AGENTAPI_K8S_SESSION_EXECUTOR_CPU_REQUEST")
 	_ = v.BindEnv("kubernetes_session.executor_cpu_limit", "AGENTAPI_K8S_SESSION_EXECUTOR_CPU_LIMIT")
 	_ = v.BindEnv("kubernetes_session.executor_memory_request", "AGENTAPI_K8S_SESSION_EXECUTOR_MEMORY_REQUEST")
@@ -1522,7 +1631,7 @@ func bindEnvVars(v *viper.Viper) {
 	_ = v.BindEnv("kubernetes_session.moli_cpu_limit", "AGENTAPI_K8S_SESSION_MOLI_CPU_LIMIT")
 	_ = v.BindEnv("kubernetes_session.moli_memory_request", "AGENTAPI_K8S_SESSION_MOLI_MEMORY_REQUEST")
 	_ = v.BindEnv("kubernetes_session.moli_memory_limit", "AGENTAPI_K8S_SESSION_MOLI_MEMORY_LIMIT")
-	_ = v.BindEnv("kubernetes_session.dind_rootless", "AGENTAPI_K8S_SESSION_DIND_ROOTLESS")
+	_ = v.BindEnv("kubernetes_session.dind_mode", "AGENTAPI_K8S_SESSION_DIND_MODE")
 	_ = v.BindEnv("kubernetes_session.dind_image", "AGENTAPI_K8S_SESSION_DIND_IMAGE")
 	_ = v.BindEnv("kubernetes_session.dind_cpu_request", "AGENTAPI_K8S_SESSION_DIND_CPU_REQUEST")
 	_ = v.BindEnv("kubernetes_session.dind_cpu_limit", "AGENTAPI_K8S_SESSION_DIND_CPU_LIMIT")
@@ -1638,7 +1747,7 @@ func bindEnvVars(v *viper.Viper) {
 	_ = v.BindEnv("session_manager.builtin.connection_token", "AGENTAPI_SESSION_MANAGER_BUILTIN_CONNECTION_TOKEN")
 	_ = v.BindEnv("session_manager.builtin.pool.name", "AGENTAPI_SESSION_MANAGER_BUILTIN_POOL")
 	_ = v.BindEnv("session_manager.builtin.pool.explicit_only", "AGENTAPI_SESSION_MANAGER_BUILTIN_POOL_EXPLICIT_ONLY")
-	_ = v.BindEnv("session_manager.builtin.pool.priority", "AGENTAPI_SESSION_MANAGER_BUILTIN_POOL_PRIORITY")
+	_ = v.BindEnv("session_manager.builtin.pool.weight", "AGENTAPI_SESSION_MANAGER_BUILTIN_POOL_WEIGHT")
 	_ = v.BindEnv("session_manager.builtin.pool.labels_json", "AGENTAPI_SESSION_MANAGER_BUILTIN_POOL_LABELS")
 	_ = v.BindEnv("session_manager.builtin.pool.binding.subject_type", "AGENTAPI_SESSION_MANAGER_BUILTIN_BINDING_SUBJECT_TYPE")
 	_ = v.BindEnv("session_manager.builtin.pool.binding.role", "AGENTAPI_SESSION_MANAGER_BUILTIN_BINDING_ROLE")
@@ -1751,6 +1860,7 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("kubernetes_session.memory_request", "512Mi")
 	v.SetDefault("kubernetes_session.memory_limit", "4Gi")
 	v.SetDefault("kubernetes_session.executor_enabled", true)
+	v.SetDefault("kubernetes_session.executor_audit_disabled", false)
 	v.SetDefault("kubernetes_session.executor_cpu_request", "10m")
 	v.SetDefault("kubernetes_session.executor_cpu_limit", "2")
 	v.SetDefault("kubernetes_session.executor_memory_request", "512Mi")
@@ -1763,7 +1873,7 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("kubernetes_session.moli_cpu_limit", "1")
 	v.SetDefault("kubernetes_session.moli_memory_request", "128Mi")
 	v.SetDefault("kubernetes_session.moli_memory_limit", "512Mi")
-	v.SetDefault("kubernetes_session.dind_rootless", false)
+	v.SetDefault("kubernetes_session.dind_mode", KubernetesSessionDinDModePrivileged)
 	v.SetDefault("kubernetes_session.dind_image", "docker:dind")
 	v.SetDefault("kubernetes_session.dind_cpu_request", "2")
 	v.SetDefault("kubernetes_session.dind_cpu_limit", "2")
@@ -1775,7 +1885,7 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("kubernetes_session.pod_start_timeout", 120)
 	v.SetDefault("kubernetes_session.pod_stop_timeout", 30)
 	v.SetDefault("kubernetes_session.provisioner_proxy_url", "")
-	v.SetDefault("kubernetes_session.network_filter_image", "ghcr.io/takutakahashi/nfa@sha256:2d123570c93026e193b45219bd80e20ce4a869049c76fd2212c86db96c6beee8")
+	v.SetDefault("kubernetes_session.network_filter_image", "ghcr.io/takutakahashi/nfa@sha256:766f5ffe014506ba534eb33fd8a28b4ad8be9e06ad653c4c87a14df331742fbc")
 	v.SetDefault("kubernetes_session.network_filter_cpu_request", "250m")
 	v.SetDefault("kubernetes_session.network_filter_cpu_limit", "1000m")
 	v.SetDefault("kubernetes_session.network_filter_memory_request", "256Mi")
@@ -1804,7 +1914,7 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("session_manager.builtin.pool.name", "")
 	v.SetDefault("session_manager.builtin.pool.labels_json", "")
 	v.SetDefault("session_manager.builtin.pool.explicit_only", false)
-	v.SetDefault("session_manager.builtin.pool.priority", -1)
+	v.SetDefault("session_manager.builtin.pool.weight", 1)
 	v.SetDefault("session_manager.builtin.pool.binding.subject_type", "all")
 	v.SetDefault("session_manager.builtin.pool.binding.role", "use")
 
@@ -2183,9 +2293,10 @@ func warnUnknownAuthConfigSections(filename string) {
 // K8sSessionConfigOverride represents kubernetes session configuration overrides from external file
 type K8sSessionConfigOverride struct {
 	KubernetesSession *struct {
-		NodeSelector map[string]string      `json:"node_selector,omitempty" yaml:"node_selector"`
-		Affinity     map[string]interface{} `json:"affinity,omitempty" yaml:"affinity"`
-		Tolerations  []Toleration           `json:"tolerations,omitempty" yaml:"tolerations"`
+		PodResources *corev1.ResourceRequirements `json:"pod_resources,omitempty"`
+		NodeSelector map[string]string            `json:"node_selector,omitempty" yaml:"node_selector"`
+		Affinity     map[string]interface{}       `json:"affinity,omitempty" yaml:"affinity"`
+		Tolerations  []Toleration                 `json:"tolerations,omitempty" yaml:"tolerations"`
 	} `json:"kubernetes_session,omitempty" yaml:"kubernetes_session"`
 }
 
@@ -2224,6 +2335,9 @@ func loadK8sSessionConfigFromFile(config *Config, filename string) error {
 
 	// Apply overrides to the main config
 	if k8sOverride.KubernetesSession != nil {
+		if k8sOverride.KubernetesSession.PodResources != nil {
+			config.KubernetesSession.PodResources = k8sOverride.KubernetesSession.PodResources
+		}
 		if k8sOverride.KubernetesSession.NodeSelector != nil {
 			config.KubernetesSession.NodeSelector = k8sOverride.KubernetesSession.NodeSelector
 			log.Printf("[CONFIG] Applied kubernetes session node_selector: %v", config.KubernetesSession.NodeSelector)

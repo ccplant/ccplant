@@ -9,6 +9,7 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
+	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
 )
 
 type TeamConfigController struct {
@@ -55,7 +56,7 @@ func (c *TeamConfigController) List(ctx echo.Context) error {
 	}
 	responses := make([]TeamConfigResponse, 0, len(teams))
 	for _, team := range teams {
-		if canManageTeam(authz, team) {
+		if canAccessTeamConfig(authz, team) {
 			responses = append(responses, teamConfigResponse(team))
 		}
 	}
@@ -117,7 +118,13 @@ func (c *TeamConfigController) Create(ctx echo.Context) error {
 	team.SetPrincipalID(teamID)
 	team.SetName(name)
 	team.SetOwnerIDs([]string{string(authz.User.ID())})
-	if err := c.repo.Save(ctx.Request().Context(), team); err != nil {
+	saveCtx := ctx.Request().Context()
+	if principal, ok := authzscope.FromContext(saveCtx); ok {
+		// The new team cannot be in the request's memberships until it is saved.
+		principal.TeamIDs = append([]string{teamID}, principal.TeamIDs...)
+		saveCtx = authzscope.WithPrincipal(saveCtx, principal)
+	}
+	if err := c.repo.Save(saveCtx, team); err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to create team").SetInternal(err)
 	}
 	return ctx.JSON(http.StatusCreated, teamConfigResponse(team))
@@ -129,7 +136,7 @@ func (c *TeamConfigController) Get(ctx echo.Context) error {
 	if err != nil {
 		return echo.NewHTTPError(http.StatusNotFound, "team config not found")
 	}
-	if !canManageTeam(auth.GetAuthorizationContext(ctx), team) {
+	if !canAccessTeamConfig(auth.GetAuthorizationContext(ctx), team) {
 		return echo.NewHTTPError(http.StatusForbidden, "team access denied")
 	}
 	return ctx.JSON(http.StatusOK, teamConfigResponse(team))
@@ -258,6 +265,14 @@ func canBindExternalGitHubTeam(authz *auth.AuthorizationContext, binding entitie
 }
 
 func canManageTeam(authz *auth.AuthorizationContext, team *entities.TeamConfig) bool {
+	if len(team.OwnerIDs()) == 0 {
+		return canAccessTeamConfig(authz, team)
+	}
+	return authz != nil && (authz.TeamScope.IsAdmin ||
+		(authz.User != nil && team.IsOwner(string(authz.User.ID()))))
+}
+
+func canAccessTeamConfig(authz *auth.AuthorizationContext, team *entities.TeamConfig) bool {
 	if authz == nil {
 		return false
 	}

@@ -68,6 +68,13 @@ type SessionManager interface {
 	Shutdown(timeout time.Duration) error
 }
 
+// SessionContextLister is the error-preserving session list capability used by
+// background reconcilers. Implementations backed by a remote manager must not
+// collapse an unavailable manager into an empty list.
+type SessionContextLister interface {
+	ListSessionsContext(context.Context, entities.SessionFilter) ([]entities.Session, error)
+}
+
 // SessionTagUpdater persists a partial tag update for an existing session.
 // Implementations must preserve tags that are not present in the update.
 type SessionTagUpdater interface {
@@ -112,6 +119,19 @@ type SessionContextSnapshotManager interface {
 type SandboxDomains struct {
 	Allowed []string `json:"allowed"`
 	Denied  []string `json:"denied"`
+}
+
+// SessionSandboxRuntime is the immutable sandbox configuration applied to a
+// running session. The provider's bool result distinguishes unknown metadata
+// (for example during a rolling upgrade) from a known disabled sandbox.
+type SessionSandboxRuntime struct {
+	Enabled   bool   `json:"enabled"`
+	CountMode bool   `json:"count_mode"`
+	PolicyID  string `json:"policy_id,omitempty"`
+}
+
+type SessionSandboxRuntimeProvider interface {
+	SandboxRuntime() (SessionSandboxRuntime, bool)
 }
 
 // SessionSandboxDomainReader is implemented by session managers that can

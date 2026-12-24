@@ -205,12 +205,13 @@ type StorageAttachment struct {
 // SessionSettings is the top-level unified settings YAML structure.
 // It consolidates all configuration needed for a session Pod.
 type SessionSettings struct {
-	Paused           bool   `json:"paused,omitempty" yaml:"paused,omitempty"`
-	RestartID        string `json:"restart_id,omitempty" yaml:"restart_id,omitempty"`
-	RestartInPlace   bool   `json:"-" yaml:"-"`
-	WorkspaceKept    bool   `json:"-" yaml:"-"`
-	CredentialOwner  string `json:"credential_owner,omitempty" yaml:"credential_owner,omitempty"`
-	CredentialSyncID string `json:"credential_sync_id,omitempty" yaml:"credential_sync_id,omitempty"`
+	CompatibleAPISecretMounted bool   `json:"-" yaml:"-"`
+	Paused                     bool   `json:"paused,omitempty" yaml:"paused,omitempty"`
+	RestartID                  string `json:"restart_id,omitempty" yaml:"restart_id,omitempty"`
+	RestartInPlace             bool   `json:"-" yaml:"-"`
+	WorkspaceKept              bool   `json:"-" yaml:"-"`
+	CredentialOwner            string `json:"credential_owner,omitempty" yaml:"credential_owner,omitempty"`
+	CredentialSyncID           string `json:"credential_sync_id,omitempty" yaml:"credential_sync_id,omitempty"`
 	// Restart requires restoration of the same conversation and suppresses first-launch actions.
 	Restart bool `json:"restart,omitempty" yaml:"restart,omitempty"`
 
@@ -360,6 +361,8 @@ type SessionMeta struct {
 	PersistenceEnabled bool     `yaml:"persistence_enabled,omitempty" json:"persistence_enabled,omitempty"`
 	AutoSuspendEnabled *bool    `yaml:"auto_suspend_enabled,omitempty" json:"auto_suspend_enabled,omitempty"`
 	AutoSuspendMinutes int      `yaml:"auto_suspend_minutes,omitempty" json:"auto_suspend_minutes,omitempty"`
+
+	WorkloadIdentityTeamID string `yaml:"workload_identity_team_id,omitempty" json:"workload_identity_team_id,omitempty"`
 }
 
 // ClaudeConfig holds Claude-related configuration data.
@@ -390,6 +393,7 @@ type CodexConfig struct {
 
 // PiConfig holds Pi coding agent-specific configuration data.
 type PiConfig struct {
+	Connection *modelprovider.Connection `yaml:"connection,omitempty" json:"connection,omitempty"`
 	// SettingsJSON is merged into ~/.pi/agent/settings.json.
 	SettingsJSON map[string]interface{} `yaml:"settings_json,omitempty" json:"settings_json,omitempty"`
 	// ModelsJSON is merged into ~/.pi/agent/models.json.

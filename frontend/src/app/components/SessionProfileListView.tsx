@@ -7,6 +7,8 @@ import SessionProfileCard from './SessionProfileCard'
 import { useTeamScope } from '../../contexts/TeamScopeContext'
 import type { ProxyUserInfo } from '../../types/user'
 
+type TeamProfileCredentialSource = 'session_user' | 'team' | 'none'
+
 interface SessionProfileListViewProps {
   onProfileEdit: (profile: SessionProfile) => void
   onProfilesUpdate?: () => void
@@ -28,6 +30,7 @@ export default function SessionProfileListView({
   const [serverRequiresSecretDetachConfirmation, setServerRequiresSecretDetachConfirmation] = useState(false)
   const [transferringId, setTransferringId] = useState<string | null>(null)
   const [currentUser, setCurrentUser] = useState<ProxyUserInfo | null>(null)
+  const [teamProfileCredentialSources, setTeamProfileCredentialSources] = useState<Record<string, TeamProfileCredentialSource>>({})
   const fetchIdRef = useRef(0)
 
   const fetchProfiles = useCallback(async () => {
@@ -50,6 +53,11 @@ export default function SessionProfileListView({
       if (fetchId !== fetchIdRef.current) return
       setProfiles(response.session_profiles || [])
       setCurrentUser(user)
+      if (!isTeamScope) {
+        const settings = await client.getSettings(user.principal_id)
+        if (fetchId !== fetchIdRef.current) return
+        setTeamProfileCredentialSources(settings.team_profile_credential_sources || {})
+      }
     } catch (err) {
       if (fetchId !== fetchIdRef.current) return
       console.error('Failed to fetch session profiles:', err)
@@ -132,11 +140,19 @@ export default function SessionProfileListView({
       const user = await client.getUserInfo()
       const settings = await client.getSettings(user.principal_id)
       const current = new Set(settings.enabled_team_session_profile_ids || [])
-      if (profile.personal_enabled) current.delete(profile.id)
-      else current.add(profile.id)
+      const sources = { ...(settings.team_profile_credential_sources || {}) }
+      if (profile.personal_enabled) {
+        current.delete(profile.id)
+        delete sources[profile.id]
+      } else {
+        current.add(profile.id)
+        sources[profile.id] = 'session_user'
+      }
       await client.saveSettings(user.principal_id, {
         enabled_team_session_profile_ids: Array.from(current),
+        team_profile_credential_sources: sources,
       })
+      setTeamProfileCredentialSources(sources)
       setProfiles((prev) => prev.map((item) => item.id === profile.id
         ? { ...item, personal_enabled: !profile.personal_enabled }
         : item))
@@ -144,6 +160,31 @@ export default function SessionProfileListView({
     } catch (err) {
       console.error('Failed to update personal team profile selection:', err)
       alert(err instanceof Error ? err.message : 'チームプロファイルの個人利用設定に失敗しました')
+    } finally {
+      setSavingTeamProfileIds((prev) => {
+        const next = new Set(prev)
+        next.delete(profile.id)
+        return next
+      })
+    }
+  }
+
+  const handleTeamProfileCredentialSource = async (profile: SessionProfile, source: TeamProfileCredentialSource) => {
+    setSavingTeamProfileIds((prev) => new Set(prev).add(profile.id))
+    try {
+      const client = createAgentAPIProxyClientFromStorage()
+      const user = await client.getUserInfo()
+      const settings = await client.getSettings(user.principal_id)
+      const sources = { ...(settings.team_profile_credential_sources || {}), [profile.id]: source }
+      await client.saveSettings(user.principal_id, {
+        enabled_team_session_profile_ids: settings.enabled_team_session_profile_ids || [],
+        team_profile_credential_sources: sources,
+      })
+      setTeamProfileCredentialSources(sources)
+      onProfilesUpdate?.()
+    } catch (err) {
+      console.error('Failed to update team profile credential source:', err)
+      alert(err instanceof Error ? err.message : '認証情報の選択に失敗しました')
     } finally {
       setSavingTeamProfileIds((prev) => {
         const next = new Set(prev)
@@ -239,21 +280,45 @@ export default function SessionProfileListView({
             <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">有効にすると、個人セッションの選択肢と自動選択の候補に追加されます。</p>
           </div>
           <div className="divide-y divide-gray-200 overflow-hidden rounded-lg border border-gray-200 bg-white dark:divide-gray-700 dark:border-gray-700 dark:bg-gray-800">
-            {teamProfiles.map((profile) => (
-              <label key={profile.id} className="flex cursor-pointer items-center justify-between gap-4 px-4 py-3">
-                <span className="min-w-0">
+            {teamProfiles.map((profile) => {
+              const credentialSource = teamProfileCredentialSources[profile.id] || 'team'
+              return (
+              <div key={profile.id} className="flex flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className="min-w-0">
                   <span className="block truncate text-sm font-medium text-gray-900 dark:text-white">{profile.name}</span>
                   <span className="block truncate text-xs text-gray-500 dark:text-gray-400">{profile.team_id}{profile.description ? ` · ${profile.description}` : ''}</span>
-                </span>
-                <input
-                  type="checkbox"
-                  checked={Boolean(profile.personal_enabled)}
-                  disabled={savingTeamProfileIds.has(profile.id)}
-                  onChange={() => handleTeamProfileToggle(profile)}
-                  className="h-4 w-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500 disabled:opacity-50"
-                />
-              </label>
-            ))}
+                </div>
+                <div className="flex flex-wrap items-center gap-3 sm:justify-end">
+                  {profile.personal_enabled && (
+                    <label className="flex items-center gap-2 text-xs text-gray-600 dark:text-gray-300">
+                      <span>エージェント認証</span>
+                      <select
+                        aria-label={`${profile.name} のエージェント認証`}
+                        value={credentialSource}
+                        disabled={savingTeamProfileIds.has(profile.id)}
+                        onChange={(event) => handleTeamProfileCredentialSource(profile, event.target.value as TeamProfileCredentialSource)}
+                        className="rounded-md border border-gray-300 bg-white px-2 py-1.5 text-xs text-gray-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/30 disabled:opacity-50 dark:border-gray-600 dark:bg-gray-900 dark:text-white"
+                      >
+                        <option value="session_user">自分の認証（推奨）</option>
+                        <option value="team">チーム共有認証</option>
+                        <option value="none">認証を配布しない</option>
+                      </select>
+                    </label>
+                  )}
+                  <label className="flex cursor-pointer items-center gap-2 text-xs text-gray-600 dark:text-gray-300">
+                    <span>{profile.personal_enabled ? '個人利用中' : '個人利用'}</span>
+                    <input
+                      type="checkbox"
+                      aria-label={`${profile.name} を個人スコープで使う`}
+                      checked={Boolean(profile.personal_enabled)}
+                      disabled={savingTeamProfileIds.has(profile.id)}
+                      onChange={() => handleTeamProfileToggle(profile)}
+                      className="h-4 w-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500 disabled:opacity-50"
+                    />
+                  </label>
+                </div>
+              </div>
+            )})}
           </div>
         </section>
       )}

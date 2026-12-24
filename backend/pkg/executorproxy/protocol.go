@@ -1,10 +1,13 @@
 package executorproxy
 
 import (
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
+	"time"
 )
 
 const (
@@ -16,11 +19,53 @@ const (
 	FrameExit
 )
 
+const ActionCancelAll = "cancel_all"
+
 type Request struct {
-	Args  []string      `json:"args"`
-	Cwd   string        `json:"cwd"`
-	Env   []string      `json:"env"`
-	Files []ManagedFile `json:"files,omitempty"`
+	Action string        `json:"action,omitempty"`
+	Args   []string      `json:"args"`
+	Cwd    string        `json:"cwd"`
+	Env    []string      `json:"env"`
+	Files  []ManagedFile `json:"files,omitempty"`
+}
+
+// CancelAll asks the executor server to terminate every command it currently
+// owns. A Session Pod has one executor server and one ACP session, so this is
+// the execution-plane fence for session/cancel.
+func CancelAll(ctx context.Context, socket string) error {
+	dialer := net.Dialer{}
+	conn, err := dialer.DialContext(ctx, "unix", socket)
+	if err != nil {
+		return fmt.Errorf("connect executor cancellation socket: %w", err)
+	}
+	defer func() { _ = conn.Close() }()
+	deadline := time.Now().Add(3 * time.Second)
+	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
+		deadline = ctxDeadline
+	}
+	if err := conn.SetDeadline(deadline); err != nil {
+		return err
+	}
+	if err := WriteJSON(conn, Request{Action: ActionCancelAll}); err != nil {
+		return fmt.Errorf("request executor cancellation: %w", err)
+	}
+	for {
+		kind, data, err := ReadFrame(conn)
+		if err != nil {
+			return fmt.Errorf("wait for executor cancellation: %w", err)
+		}
+		if kind != FrameExit {
+			continue
+		}
+		var exit Exit
+		if err := json.Unmarshal(data, &exit); err != nil {
+			return fmt.Errorf("decode executor cancellation: %w", err)
+		}
+		if exit.Error != "" || exit.Code != 0 {
+			return fmt.Errorf("executor cancellation failed: code=%d error=%s", exit.Code, exit.Error)
+		}
+		return nil
+	}
 }
 
 // ManagedFile is a point-in-time copy of a session-managed file. The executor

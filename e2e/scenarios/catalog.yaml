@@ -11,6 +11,138 @@ categories:
     description: 外部連携
 
 scenarios:
+  - id: api.integration.kv-backfill-secret
+    category: integration
+    description: 暗号化 libSQL と PostgreSQL 間で、名前を指定した Secret を両方向にコピーする
+    kind: go-test
+    package: ./scenarios/api
+    test: TestKVBackfillSecret
+    timeout: 1m
+  - id: api.integration.session-manager-heartbeat-recovery
+    category: integration
+    description: Session Manager が起動時の 503、無応答、継続する heartbeat エラーから同一プロセスで復旧することを確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSessionManagerHeartbeatRecovery
+    timeout: 3m
+  - id: api.integration.worker-control-startup-backoff
+    category: integration
+    description: control API の障害中に worker が再起動せず間隔を広げて再試行し、復旧後に lease 取得を再開することを検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestWorkerControlAPIStartupBackoff
+    timeout: 1m
+  - id: api.integration.kv-best-effort-writes
+    category: integration
+    description: PostgreSQL secondary の応答が止まっても API の書き込みが返り、復旧後に最新値と削除が反映されることを確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestKVBestEffortWritesDuringSecondaryOutage
+    timeout: 90s
+  - id: api.integration.kv-secondary-best-effort-startup
+    category: integration
+    description: secondary の libSQL が 503 を返しても best_effort で API が起動することを検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestKVSecondaryBestEffortStartup
+    timeout: 1m
+  - id: api.integration.pprof-internal-only
+    category: integration
+    description: pprof を公開 API から分離し、直接 Pod IP へのアクセスが有効な場合だけ非ループバックから取得できることを検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestPprofInternalOnly
+    timeout: 2m
+    parameters:
+      pprof_url: ""
+      backend_ip: ""
+      expect_pod_pprof: "false"
+  - id: api.auth.request-tracing
+    category: auth
+    description: herdr RPC の GitHub 認証、API トークン参照、401 時の認証スパンを Tempo で確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestAuthTracing
+    timeout: 2m
+    parameters:
+      tempo_url: ""
+  - id: api.settings.team-creator-access
+    category: settings
+    description: 非管理者が作成直後にチームの admin メンバーとして登録され、チームとその Settings・Credentials を操作でき、チーム削除後は所属が解除され読み書きが拒否されることを検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestTeamCreatorAccess
+    timeout: 2m
+  - id: api.integration.frontend-proxy-stdout
+    category: integration
+    description: Helm で構成した nginx のアクセスログとエラーログが stdout に出ることを検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestFrontendProxyStdout
+    timeout: 2m
+    parameters:
+      local_nginx: "false"
+  - id: api.integration.internal-proxy-aliases
+    category: integration
+    description: フロントの内部 API 経路が Go の heartbeat に到達し、通常経路が Next.js に到達することを検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestInternalProxyAliases
+    timeout: 2m
+    parameters:
+      frontend_host: ""
+      expect_ip_denied: "false"
+      expect_frontend_ip_denied: "false"
+      forwarded_for: ""
+  - id: api.integration.heartbeat-admission
+    category: integration
+    description: 処理中の Manager heartbeat への重複要求が 503 になり、切断後の再送が成功することを検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestHeartbeatAdmission
+    timeout: 2m
+  - id: api.integration.runner-liveness-writes
+    category: integration
+    description: 待機 runner の連続ポーリングで生存時刻の保存を間引き、1 分後には更新することを確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestRunnerLivenessWrites
+    timeout: 2m
+  - id: api.integration.heartbeat-observability
+    category: integration
+    description: Manager と runner の heartbeat が認証で拒否された際に相関 UUID が応答に残ることを検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestHeartbeatObservability
+    timeout: 2m
+  - id: api.auth.github-broker-lease-preview
+    category: auth
+    description: preview API が broker credential の省略と存在しない lease を HTTP 401 で拒否する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestGitHubBrokerLeasePreview
+    timeout: 2m
+  - id: api.integration.github-broker-cleanup
+    category: integration
+    description: 実 worker が cleanup API を呼び、期限切れの GitHub broker lease だけを削除する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestGitHubBrokerCleanup
+    timeout: 1m
+  - id: api.integration.github-broker-libsql-faults
+    category: integration
+    description: 隔離した実 libSQL への一時障害、持続障害、応答停止で broker API の応答と再試行回数を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestGitHubBrokerLibSQLFaults
+    timeout: 2m
+  - id: frontend.integration.design-system
+    category: integration
+    description: Resource画面の固定幅sidebar・desktop上部/mobile右下の丸い「＋」新規作成操作・更新ボタン非表示・mobile drawer、Workspace・Storage・Addonのprimitive、addon iframeのsemantic tokenが同じdesign-system契約を使う
+    kind: playwright
+    file: design-system.spec.ts
+    tag: "@design-system"
+    timeout: 2m
   - id: api.integration.addon-security-boundary
     category: integration
     description: addon catalogの認証境界とSchedule・Webhookのラベル分離を検証する
@@ -20,18 +152,56 @@ scenarios:
     timeout: 2m
   - id: api.integration.team-addon-security-boundary
     category: integration
-    description: チームaddon登録のHTTPS・team所有権・catalog可視性・tag policy永続化・所有権移動拒否を検証する
+    description: addon permission manifestの取得・承認、team所有権、catalog可視性、所有権移動拒否を検証する
     kind: go-test
     package: ./scenarios/api
     test: TestTeamAddonSecurityBoundary
     timeout: 2m
+    parameters:
+      addon_manifest_origin: ""
+  - id: api.integration.system-addon-management
+    category: integration
+    description: Adminがpermission manifestを承認してsystem-wide addonを登録し、更新・無効化・削除できることを検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSystemAddonManagement
+    timeout: 2m
+    parameters:
+      addon_manifest_origin: ""
   - id: frontend.integration.addon-trusted-shell
     category: integration
-    description: addon UIを分離iframeで読み込み、brokerがteam scopeと固定タグを強制し非許可タグを拒否する
+    description: manifest再照合と変更時の起動拒否、分離iframe、team scope、固定タグ、非許可タグ拒否を検証する
     kind: playwright
     file: addon-trusted-shell.spec.ts
     tag: "@addon-trusted-shell"
     timeout: 2m
+  - id: frontend.integration.addon-responsive-shell
+    category: integration
+    description: addon表示中もPCのトップバー・サイドバーとスマホのトップバー・ナビゲーションを保持する
+    kind: playwright
+    file: addon-responsive-shell.spec.ts
+    tag: "@addon-responsive-shell"
+    timeout: 2m
+  - id: frontend.integration.addon-session-profile-selection
+    category: integration
+    description: addon brokerがteam scopeのprofile選択情報だけを公開し、configやsecretを隠したまま選択profileをWebhookへ適用する
+    kind: playwright
+    file: addon-session-profile-selection.spec.ts
+    tag: "@addon-session-profile-selection"
+    timeout: 2m
+  - id: frontend.integration.code-review-addon-live
+    category: integration
+    description: Cloudflare Workers上のCode Review addonを実iframeで読み、operatorまたはteam登録からskill限定Webhookを作成して削除する
+    kind: playwright
+    file: code-review-addon-live.spec.ts
+    tag: "@code-review-addon-live"
+    timeout: 2m
+    parameters:
+      addon_id: ""
+      addon_origin: ""
+      addon_scope: team
+      team_id: ""
+      session_profile_id: ""
   - id: frontend.integration.addon-resource-dropdown
     category: integration
     description: リソースドロップダウンでcatalogのaddonを専用グループに表示する
@@ -41,10 +211,24 @@ scenarios:
     timeout: 2m
   - id: frontend.integration.team-addon-management
     category: integration
-    description: チームaddon登録画面がteam ID・最小capability・固定タグ・可視タグキーを管理APIへ送信する
+    description: チームaddon登録画面がmanifestのcapability・tag policyを表示しdigestだけを承認登録する
     kind: playwright
     file: team-addon-management.spec.ts
     tag: "@team-addon-management"
+    timeout: 2m
+  - id: frontend.integration.system-addon-management
+    category: integration
+    description: Adminがsystem-wide addon manifestを承認して登録・再承認・削除する
+    kind: playwright
+    file: system-addon-management.spec.ts
+    tag: "@system-addon-management"
+    timeout: 2m
+  - id: frontend.auth.github-app-user-organizations
+    category: auth
+    description: GitHub App user Connectionの作成・編集時に入力中のorgを保存し、既存割り当てとの競合を表示する
+    kind: playwright
+    file: github-app-user-organizations.spec.ts
+    tag: "@github-app-user-organizations"
     timeout: 2m
   - id: api.integration.preview-lifecycle-workflow
     category: integration
@@ -53,12 +237,26 @@ scenarios:
     package: ./scenarios/api
     test: TestPreviewLifecycleWorkflow
     timeout: 30s
+  - id: api.integration.preview-parallel-build
+    category: integration
+    description: preview の API と CLI のビルドが独立して開始し、両方の image 出力を待って deploy を開始する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestPreviewParallelBuild
+    timeout: 30s
   - id: api.session.dry-run
     category: session
     description: セッション作成を実行せずにプレビューできる
     kind: go-test
     package: ./scenarios/api
     test: TestSessionDryRun
+    timeout: 1m
+  - id: api.session.profile-versioning
+    category: session
+    description: Session Profileが直前3版を保持し、過去版を指定したdry-runとロールバックを新しい版として実行できる
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSessionProfileVersioning
     timeout: 1m
   - id: api.auth.current-user
     category: auth
@@ -74,6 +272,31 @@ scenarios:
     package: ./scenarios/api
     test: TestUnauthenticatedAccessDenied
     timeout: 30s
+  - id: api.auth.github-app-user-connection
+    category: auth
+    description: GitHub App user-to-server Connectionがoffline_accessに固定され、secretを公開せずログイン認可URLを生成する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestGitHubAppUserConnection
+    timeout: 1m
+  - id: api.auth.github-connection-test-mode
+    category: auth
+    description: github.comとGHESのテストConnectionでGitHubを呼び出さず認証を模擬しセッションの資格情報を選択する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestGitHubConnectionTestMode
+    timeout: 2m
+    parameters:
+      pool: ""
+  - id: api.auth.github-connection-catch-all
+    category: auth
+    description: セッションのdry-runで完全一致のConnectionを優先し、未割り当てのownerにキャッチオールを適用する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestGitHubConnectionCatchAll
+    timeout: 2m
+    parameters:
+      pool: ""
   - id: api.auth.attempt-state-machine
     category: auth
     description: CodexとAntigravityの実workerによるchallenge、競合開始の拒否、キャンセル後の再試行を検証する
@@ -175,7 +398,7 @@ scenarios:
       manager_id: ""
   - id: api.session.dind-resources
     category: session
-    description: Session Manager の DinD resource 設定が実 session の docker-dind container に反映される
+    description: Session Manager の resource 設定が実 session の agentapi と docker-dind container に反映される
     kind: go-test
     package: ./scenarios/api
     test: TestDinDSidecarResources
@@ -189,12 +412,116 @@ scenarios:
       dind_cpu_limit: ""
       dind_memory_request: ""
       dind_memory_limit: ""
+      agentapi_cpu_request: ""
+      agentapi_cpu_limit: ""
+      agentapi_memory_request: ""
+      agentapi_memory_limit: ""
+  - id: api.session.dind-image
+    category: session
+    description: Session Manager で指定した DinD イメージが実 session Pod に反映される
+    kind: go-test
+    package: ./scenarios/api
+    test: TestDinDSidecarImage
+    timeout: 8m
+    capabilities: [external-session-manager, kubernetes-session-inspection]
+    parameters:
+      live_session: true
+      pool: ""
+      agent_type: pi
+      dind_image: ""
+  - id: api.session.runner-pod-resources
+    category: session
+    description: Helm の session.podResources が実 runner Pod の spec.resources に反映される
+    kind: go-test
+    package: ./scenarios/api
+    test: TestRunnerPodResources
+    timeout: 8m
+    capabilities: [external-session-manager, kubernetes-session-inspection]
+    parameters:
+      live_session: true
+      pool: ""
+      manager_namespace: ""
+      team_id: ""
+  - id: api.session.runner-pod-annotations
+    category: session
+    description: Helm の session.podAnnotations が実 runner Pod の metadata.annotations に反映される
+    kind: go-test
+    package: ./scenarios/api
+    test: TestRunnerPodAnnotations
+    timeout: 4m
+    capabilities: [external-session-manager, kubernetes-session-inspection]
+    parameters:
+      manager_namespace: ""
+  - id: api.session.service-account
+    category: session
+    description: Helm が作成した専用 ServiceAccount が実 Session Pod に割り当てられ、トークンがマウントされる
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSessionPodServiceAccount
+    timeout: 8m
+    capabilities: [external-session-manager, kubernetes-session-inspection]
+    parameters:
+      live_session: true
+      pool: ""
+      manager_namespace: ""
+      service_account_name: ""
+  - id: api.session.agent-cli-versions
+    category: session
+    description: preview の実 Session Pod に Codex、Claude、両 ACP adapter の指定バージョンが導入されている
+    kind: go-test
+    package: ./scenarios/api
+    test: TestAgentCLIVersions
+    timeout: 6m
+    capabilities: [external-session-manager, kubernetes-session-inspection]
+    parameters:
+      live_session: true
+      pool: ""
+      codex_version: ""
+      claude_version: ""
+      codex_acp_version: ""
+      claude_acp_version: ""
+  - id: api.session.claude-idle-compaction
+    category: session
+    description: 実 Claude ACP Session Pod で共通設定により idle-compaction が無効になる
+    kind: go-test
+    package: ./scenarios/api
+    test: TestClaudeIdleCompactionDisabled
+    timeout: 9m
+    capabilities: [external-session-manager, kubernetes-session-inspection]
+    parameters:
+      live_session: true
+      pool: ""
+  - id: api.session.claude-async-task-status-under-burst
+    category: session
+    description: Claude ACP の更新キュー飽和時も非同期タスクの終了通知が届き、ターン完了後に stable に戻る
+    kind: go-test
+    package: ./scenarios/api
+    test: TestClaudeAsyncTaskStatusUnderBurst
+    timeout: 7m
+    capabilities: [external-session-manager, kubernetes-session-inspection]
+    parameters:
+      live_session: true
+      pool: ""
+      manager_namespace: ""
+      local_ccplant_binary: ""
   - id: api.session.network-sandbox-enforcement
     category: session
-    description: 実Podでallowlist、直接通信遮断、適用fingerprint、実proxyカナリア、認証済みcontrol APIを検証する
+    description: 実Podでホスト・HTTPパスのallowlist、直接通信遮断、適用fingerprint、実proxyカナリア、認証済みcontrol APIを検証する
     kind: go-test
     package: ./scenarios/api
     test: TestNetworkSandboxEnforcement
+    timeout: 8m
+    capabilities: [external-session-manager, kubernetes-session-inspection]
+    parameters:
+      live_session: true
+      pool: ""
+      agent_type: pi
+  - id: api.session.sandbox-count-mode-domain-discovery
+    category: session
+    description: count mode の通信継続、live domain verdict、remote manager 越しの datastore 集約を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSandboxCountModeDomainDiscovery
     timeout: 8m
     capabilities: [external-session-manager, kubernetes-session-inspection]
     parameters:
@@ -224,15 +551,57 @@ scenarios:
     parameters:
       s3_bucket: ""
       s3_role_arn: ""
-  - id: api.session.manager-extra-containers
+  - id: api.session.workload-identity-chart
     category: session
-    description: Session Manager chartのextraContainersとConfigMap extraVolumesが実Podへ反映される
+    description: Session ManagerとSession PodのAWSとGoogle CloudのWIF設定が独立してレンダリングされる
     kind: go-test
     package: ./scenarios/api
-    test: TestSessionManagerExtraContainers
+    test: TestWorkloadIdentityChart
+    timeout: 1m
+  - id: api.session.workload-identity-profiles-chart
+    category: session
+    description: WIF プロファイル別の ServiceAccount 作成・既存参照と共通 WIF 併用時の Helm レンダリング拒否を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestWorkloadIdentityProfilesChart
+    timeout: 1m
+  - id: api.session.workload-identity-profiles
+    category: session
+    description: 同一 Manager の個人・チーム向け WIF、チームのプロファイルとワークスペースから個人セッションへの継承、認可と共有の拒否を確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestWorkloadIdentityProfiles
+    timeout: 15m
+    capabilities: [external-session-manager, kubernetes-session-inspection]
+    parameters:
+      live_session: true
+      pool: ""
+      manager_namespace: ""
+      team_id: ""
+  - id: api.session.s3-projected-web-identity
+    category: session
+    description: Session Managerの実PodでS3向けOIDCトークンの投影を検証し、IAMで信頼済みの場合はAWS STSでの交換も検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestS3ProjectedWebIdentity
     timeout: 1m
     capabilities: [kubernetes-session-inspection]
     parameters:
+      s3_role_arn: ""
+      token_audience: sts.amazonaws.com
+      verify_sts: false
+  - id: api.session.runner-extra-containers
+    category: session
+    description: Session Manager chartのextraContainersとConfigMap extraVolumesがmanagerではなく実runner Podへ反映される
+    kind: go-test
+    package: ./scenarios/api
+    test: TestRunnerExtraContainers
+    timeout: 5m
+    capabilities: [external-session-manager, kubernetes-session-inspection]
+    parameters:
+      live_session: true
+      pool: ""
+      agent_type: pi
       sidecar_name: ""
       volume_name: ""
       configmap_name: ""
@@ -246,6 +615,18 @@ scenarios:
     test: TestSessionManagerSecretsOnlyInstall
     timeout: 2m
     capabilities: [kubernetes-session-inspection]
+  - id: api.session.admin-runners-unix-endpoint
+    category: session
+    description: 実セッションに渡された Unix ソケット接続先と admin runners の HTTP 応答を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestAdminRunnersUnixEndpoint
+    timeout: 7m
+    capabilities: [external-session-manager, kubernetes-session-inspection]
+    parameters:
+      live_session: true
+      pool: ""
+      manager_namespace: ""
   - id: api.session.provisioner-server-state-machine
     category: session
     description: Provisioner の restart ID 排他、旧プロセスの停止、ready 後の Unix socket 到達性を検証する
@@ -262,14 +643,96 @@ scenarios:
     test: TestServerBinarySplit
     timeout: 3m
     capabilities: [kubernetes-provisioner-server-fixture]
+  - id: api.session.audit-events
+    category: session
+    description: API の応答と IP、および実 Session の executor 経由の Bash が KV に記録されることを確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestAuditEvents
+    timeout: 7m
+    capabilities: [external-session-manager, kubernetes-session-inspection]
+    parameters:
+      live_session: true
+      pool: ""
+      manager_namespace: ""
+  - id: api.session.internal-poll-audit
+    category: session
+    description: 内部 long poll の空応答が監査対象外になり、認証エラーは監査ログに保存されることを確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestInternalPollAudit
+    timeout: 1m
+    capabilities: [external-session-manager]
+  - id: api.session.executor-cancellation
+    category: session
+    description: executorが既定では監査先未設定の実行を拒否し、監査を無効にすると実行を許可し、監査確認後の停止シグナルがprocess group全体を停止する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestExecutorCancellation
+    timeout: 3m
+    capabilities: [kubernetes-provisioner-server-fixture]
+  - id: api.session.acp-filesystem-callbacks
+    category: session
+    description: previewのccplant imageがACP v1 filesystem callbackのwire形式、workspace境界、session所有権、symlink escape拒否を保証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestACPFilesystemCallbacks
+    timeout: 3m
+    capabilities: [kubernetes-provisioner-server-fixture]
+  - id: api.integration.postgres-encrypted-secondary-chart
+    category: integration
+    description: API の Helm chart で postgres-encrypted secondary のスキーマ検証と環境変数の生成を確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestPostgresEncryptedSecondaryChart
+    timeout: 2m
+    capabilities: [helm]
+  - id: api.integration.kv-store-migrate-kms-cache
+    category: integration
+    description: KV 移行 CLI の KMS キャッシュ既定値と上書きによる復号リクエスト数の違いを検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestKVStoreMigrateKMSCache
+    timeout: 4m
+  - id: api.integration.kv-store-migrate-progress
+    category: integration
+    description: KV 移行 CLI の読み取りタイムアウト、進捗表示、JSON 出力を隔離した Kubernetes API で検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestKVStoreMigrateProgress
+    timeout: 1m
   - id: api.integration.postgres-encrypted-migration
     category: integration
-    description: 暗号化済みlibSQLからPostgreSQLへ移行し、別鍵のlibSQLへ戻して平文一致とPostgreSQL上の暗号文を確認する
+    description: 旧PostgreSQLの通常テーブルと改名前後のパーティションを独立したリソーステーブルへ移行し、旧親テーブルの削除、既存の GitHub lease のセッションハッシュ検索計画、暗号化済みlibSQLとの往復移行を検証する
     kind: go-test
     package: ./scenarios/api
     test: TestPostgreSQLEncryptedMigration
     timeout: 6m
     capabilities: [kubernetes-provisioner-server-fixture]
+  - id: api.integration.postgres-database-migration
+    category: integration
+    description: libSQL の KV と利用量・セッション統計を PostgreSQL へ COPY で移行する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestPostgreSQLDatabaseMigration
+    timeout: 6m
+    capabilities: [kubernetes-provisioner-server-fixture]
+  - id: api.integration.postgres-encrypted-primary-chart
+    category: integration
+    description: PostgreSQL primary の Helm 設定と、PostgreSQL セッション集計の環境変数を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestPostgresEncryptedPrimaryChart
+    timeout: 2m
+    capabilities: [helm]
+  - id: api.integration.postgres-remote-cutover
+    category: integration
+    description: HTTP libSQL からの一括移行、COPY 失敗時のロールバックと秘密の非表示、PostgreSQL primary での API 読み書きを検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestPostgresRemoteCutover
+    timeout: 3m
+    capabilities: [local-postgres, local-libsql, local-redis]
   - id: api.integration.postgres-encrypted-session
     category: integration
     description: Fly Managed Postgresをprimaryにしたpreview APIで暗号化Secretを保存し、実Sessionへenv/file/API経由で投影する
@@ -322,6 +785,50 @@ scenarios:
     kind: go-test
     package: ./scenarios/api
     test: TestProfileSecretAccess
+    timeout: 6m
+    capabilities: [external-session-manager]
+    parameters:
+      live_session: true
+      pool: fly-dev
+      agent_type: codex-acp
+  - id: api.session.profile-model-endpoint-key
+    category: session
+    description: write-only API keyを持つAnthropic互換profileがカスタムendpoint path経由で実Sessionを起動できる
+    kind: go-test
+    package: ./scenarios/api
+    test: TestProfileModelEndpointAPIKeyProvisioning
+    timeout: 6m
+    capabilities: [external-session-manager]
+    parameters:
+      live_session: true
+      pool: ""
+      model_base_url: https://ai-gateway.lolipop.jp/anthropic
+      model_endpoint_path: /v1/messages
+      model: anthropic/claude-sonnet-5-5
+  - id: api.session.profile-compatible-api-migration
+    category: session
+    description: 既存の互換 API 接続を編集時にシークレットへ移行し、鍵をレスポンスに公開しない
+    kind: go-test
+    package: ./scenarios/api
+    test: TestProfileCompatibleAPIMigration
+    timeout: 2m
+  - id: api.session.compatible-api-settings-secret
+    category: session
+    description: Claude・Codex・Pi が共通シークレットの認証情報とエージェント別のパスで起動する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestCompatibleAPISettingsSecret
+    timeout: 15m
+    capabilities: [external-session-manager]
+    parameters:
+      live_session: true
+      pool: ""
+  - id: api.session.profile-team-parent-secret
+    category: session
+    description: 個人profileが所属teamのprofileを親にし、親teamと子個人の選択済みSecretをscopeを混同せず取得・投影できる
+    kind: go-test
+    package: ./scenarios/api
+    test: TestProfileTeamParentSecretAccess
     timeout: 6m
     capabilities: [external-session-manager]
     parameters:
@@ -388,9 +895,69 @@ scenarios:
       live_session: true
       pool: ""
       agent_type: codex-acp
+  - id: api.session.acp-cancel
+    category: session
+    description: 実ACP turnへのsession/cancelがexecutor上のbash親子とCodex terminalを終了しtool/async lifecycleのcancelled・stable収束を保証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestACPSessionCancel
+    timeout: 7m
+    capabilities: [external-session-manager, kubernetes-session-inspection, billable-agent]
+    parameters:
+      live_session: true
+      pool: ""
+      agent_type: codex-acp
+  - id: api.session.acp-plan-operations
+    category: session
+    description: Codex の Plan モード、Claude のチェックリスト、Pi の従来の応答を実 ACP セッションで検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestACPPlanOperations
+    timeout: 20m
+    capabilities: [external-session-manager, billable-agent]
+    parameters:
+      live_session: true
+      pool: ""
+      claude_session_profile_id: ""
+  - id: api.session.acp-capability-profiles
+    category: session
+    description: Codex・Claude・Piの実ACP handshakeがagent別profileを選択し、標準・拡張capabilityのlosslessなsession snapshotをAPIへ公開する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestACPCapabilityProfiles
+    timeout: 14m
+    capabilities: [external-session-manager, kubernetes-session-inspection]
+    parameters:
+      live_session: true
+      pool: ""
+  - id: api.session.codex-hidden-model-effort
+    category: session
+    description: 明示したCodex hidden modelを起動時catalogへ昇格し、ACPがreasoning effort候補を公開して変更を受け付ける
+    kind: go-test
+    package: ./scenarios/api
+    test: TestCodexHiddenModelReasoningEffort
+    timeout: 7m
+    capabilities: [external-session-manager]
+    parameters:
+      live_session: true
+      pool: ""
+      model: gpt-5.6-sol
+  - id: api.session.acp-air-instructions-terminal
+    category: session
+    description: ACP のカスタム指示の negotiation・非公開ログと、ターミナル出力の順序・上限・サニタイズ・履歴復元を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestACPAIRInstructionsTerminal
+    timeout: 6m
+    capabilities: [external-session-manager, kubernetes-session-inspection]
+    parameters:
+      live_session: true
+      pool: ""
+      manager_namespace: ""
+      local_ccplant_binary: ""
   - id: api.session.acp-compaction-visibility
     category: session
-    description: Codex ACPのcompactionを会話本文やsynthetic tool callではなく専用イベントとして扱い、resume後もYouメッセージとして表示しない
+    description: Codex ACP の compaction が専用イベントになり、resume 後も ID・状態・イベント内容を保持する
     kind: go-test
     package: ./scenarios/api
     test: TestACPCompactionIsNotUserMessage
@@ -400,6 +967,16 @@ scenarios:
       live_session: true
       pool: ""
       agent_type: codex-acp
+  - id: api.session.sharing
+    category: session
+    description: 通常のセッション URL に対するチーム限定共有、読み取りと書き込み、全ログインユーザーへの公開、取り消しを検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSessionSharing
+    timeout: 8m
+    capabilities: [external-session-manager, billable-agent]
+    parameters:
+      live_session: true
   - id: api.session.lifecycle-state-machine
     category: session
     description: Kubernetesセッションが稼働、停止、同一IDでの再開、終了を経て、終了後の再開を拒否する
@@ -482,6 +1059,27 @@ scenarios:
       live_session: true
       pool: ""
       agent_type: pi
+  - id: api.session.pool-weighted-routing
+    category: session
+    description: Binding weightが自動pool選択へ確率的に反映され、明示poolを要求せず両方へ振り分けられる
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSessionPoolWeightedRouting
+    timeout: 3m
+    capabilities: [external-session-manager]
+    parameters:
+      manager_id: ""
+  - id: api.session.pool-supplier-weighted-routing
+    category: session
+    description: 同一Pool内のSupplier weightがmanager選択へ確率的に反映され、両Managerへ振り分けられる
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSessionPoolSupplierWeightedRouting
+    timeout: 3m
+    capabilities: [external-session-manager]
+    parameters:
+      manager_id: ""
+      manager_id_2: ""
   - id: api.session.team-pool
     category: session
     description: team Pool・Supplierを作成し、セッション作成候補への表示と同じteam scopeの実Session起動を検証する
@@ -549,6 +1147,32 @@ scenarios:
     package: ./scenarios/api
     test: TestClaudeWorkspaceImportInfersSessionIDFromFilename
     timeout: 1m
+  - id: api.session.personal-github-repository-routing
+    category: session
+    description: 個人・チームWorkspaceから個人スコープで起動し、組織に紐づくgithub.com接続とclone先を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestPersonalSessionGitHubRepositoryRouting
+    timeout: 15m
+    capabilities: [external-session-manager, kubernetes-session-inspection]
+    parameters:
+      live_session: true
+      pool: ""
+      manager_namespace: ""
+      repository: ""
+      connection_id: ""
+      team_id: ""
+  - id: api.session.team-workspace-personal-use
+    category: session
+    description: チームWorkspaceの個人スコープでの起動を初期状態で拒否し、許可・取り消しを反映する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestTeamWorkspacePersonalUse
+    timeout: 2m
+    capabilities: [external-session-manager]
+    parameters:
+      pool: ""
+      team_id: ""
   - id: api.session.storage-tag-namespace
     category: session
     description: 共有Storageをrepositoryタグごとに分離し同じタグで再起動すると内容を復元できる
@@ -632,6 +1256,23 @@ scenarios:
     package: ./scenarios/api
     test: TestSessionProfileLifecycle
     timeout: 3m
+  - id: api.settings.pi-profile-output-limit
+    category: settings
+    description: Pi の出力上限をプロファイルに保存し、上限の検証と解除を確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestPiProfileOutputLimit
+    timeout: 3m
+  - id: api.settings.team-profile-personal-credentials
+    category: settings
+    description: 互換API認証を持つteam profileがteam所有のまま、個人セッションではprofileのauth modeとendpointを継承せずsession userのagent認証を選ぶ
+    kind: go-test
+    package: ./scenarios/api
+    test: TestTeamProfilePersonalCredentials
+    timeout: 2m
+    capabilities: [external-session-manager]
+    parameters:
+      pool: ""
   - id: api.settings.invalid-profile
     category: settings
     description: 名前のないプロファイルを拒否する
@@ -720,6 +1361,20 @@ scenarios:
       live_session: true
       pool: ""
       agent_type: pi
+  - id: api.integration.slackbot-team-settings-authorization
+    category: integration
+    description: 個人SlackBotへの未所属チーム設定の保存を拒否し、既存設定を維持する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSlackBotTeamSettingsAuthorization
+    timeout: 1m
+  - id: api.integration.pool-supplier-authorized-lifecycle
+    category: integration
+    description: Manager所有者かつPool管理者がSupplierを作成・更新・削除できる
+    kind: go-test
+    package: ./scenarios/api
+    test: TestPoolSupplierAuthorizedLifecycle
+    timeout: 1m
   - id: api.integration.slackbots-list
     category: integration
     description: SlackBotを一覧表示できる
@@ -746,6 +1401,33 @@ scenarios:
       live_session: true
       pool: ""
       agent_type: pi
+      source_session_profile_id: ""
+  - id: api.integration.slackbot-shared-credential-thread-reuse
+    category: integration
+    description: Settings Secretを使うSlackBotで実sessionを作成し、別の利用許可済みメンバーからの同一threadのmentionなし返信が既存sessionへルーティングされることを検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSlackBotSharedCredentialThreadReuse
+    timeout: 6m
+    capabilities: [external-session-manager]
+    parameters:
+      live_session: true
+      pool: ""
+      agent_type: pi
+      source_session_profile_id: ""
+  - id: api.integration.slackbot-initial-reply-replay
+    category: integration
+    description: 初回返信が生成された後にSlack worker SSEを購読して返信を取得し、同一threadの再利用時には履歴の先頭を要求しないことを検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSlackBotInitialReplyReplay
+    timeout: 12m
+    capabilities: [external-session-manager, billable-agent]
+    parameters:
+      live_session: true
+      pool: ""
+      agent_type: pi
+      source_session_profile_id: ""
   - id: api.integration.slackbot-workspace-selector
     category: integration
     description: workspaceへ任意タグを保存し、SlackBotの名前・タグselectorが同条件のworkspace入れ替え後も新workspaceへ追従する
@@ -810,6 +1492,15 @@ scenarios:
     parameters:
       live_session: true
       pool: ""
+  - id: api.smoke.preview-revision
+    category: smoke
+    description: preview API の正常応答と配備済み release version の完全一致を確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestPreviewRevision
+    timeout: 30s
+    parameters:
+      expected_version: ""
   - id: api.smoke.health
     category: smoke
     description: APIが正常に応答する
@@ -824,12 +1515,56 @@ scenarios:
     tag: "@smoke-home"
     timeout: 1m
     capabilities: [chromium]
+  - id: frontend.integration.service-worker-routing
+    category: integration
+    description: Service WorkerがAPI・SSE・認証画面を仲介せず、旧runtime cacheを削除して静的資産とoffline fallbackだけを処理する
+    kind: playwright
+    file: service-worker-routing.spec.ts
+    tag: "@service-worker-routing"
+    timeout: 2m
+    capabilities: [chromium]
+  - id: frontend.integration.custom-webhook-repository
+    category: integration
+    description: Custom webhook のトリガーでクローン先の再表示、更新、削除を確認する
+    kind: playwright
+    file: custom-webhook-repository.spec.ts
+    tag: "@custom-webhook-repository"
+    timeout: 2m
+    capabilities: [chromium]
+  - id: frontend.settings.mcp-server-delete
+    category: settings
+    description: 最後のMCPサーバーを設定画面から削除し、保存後に再読み込みしても復活しない
+    kind: playwright
+    tag: "@settings-mcp-server-delete"
+    timeout: 2m
+    capabilities: [chromium]
+  - id: frontend.settings.profile-compatible-api-secret-migration
+    category: settings
+    description: 保存済み接続の表示、指定名でのシークレット移行、移行後の参照を検証する
+    kind: playwright
+    tag: "@profile-compatible-api-secret-migration"
+    timeout: 2m
+    capabilities: [chromium]
+  - id: frontend.settings.profile-compatible-api-secret-selection
+    category: settings
+    description: 同じシークレットを使い回し、Codex・Claude Code・Pi のデフォルトモデルを個別に保存できる
+    kind: playwright
+    tag: "@profile-compatible-api-secret-selection"
+    timeout: 2m
+    capabilities: [chromium]
   - id: frontend.settings.secret-values-edit
     category: settings
     description: 保存済みSecret値を表示せず、画面から値の上書き、keyの追加・削除を差分更新できる
     kind: playwright
     tag: "@settings-secret-values-edit"
     timeout: 2m
+  - id: frontend.settings.admin-audit-events
+    category: settings
+    description: 管理画面の監査ログ一覧をカーソルでページ移動し、Bash の引数を詳細を開いたときだけ取得する
+    kind: playwright
+    tag: "@admin-audit-events"
+    timeout: 2m
+    capabilities: [chromium]
   - id: frontend.settings.admin-usage
     category: settings
     description: 管理者Usage画面がplatform集計だけを表示しteam・session filterを送信しない
@@ -844,11 +1579,116 @@ scenarios:
     tag: "@settings-home-channel"
     timeout: 2m
     capabilities: [chromium]
+  - id: frontend.settings.resource-navigation
+    category: settings
+    description: Usage・Sandbox・Integrations の設定への移動、チーム設定の対象スコープ、旧URLとOAuth完了通知を検証する
+    kind: playwright
+    tag: "@settings-resource-navigation"
+    timeout: 2m
+    capabilities: [chromium]
   - id: frontend.settings.pools-scope-navigation
     category: settings
     description: team設定からPool操作へ移動しても設定サイドバーと選択中のteam scopeを維持する
     kind: playwright
     tag: "@settings-pools-scope"
+    timeout: 2m
+    capabilities: [chromium]
+  - id: frontend.settings.storage-edit
+    category: settings
+    description: 個人・チーム設定とプロファイルからStorageを管理し、プロファイルでマウントとセッション情報の保存先を設定する
+    kind: playwright
+    tag: "@storage-settings"
+    timeout: 2m
+    capabilities: [chromium]
+  - id: frontend.settings.team-session-profile-pool
+    category: settings
+    description: team Session ProfileのPool候補取得がteam_idを送り、そのチームで利用可能なPoolを選択肢に表示する
+    kind: playwright
+    tag: "@team-session-profile-pool"
+    timeout: 2m
+    capabilities: [chromium]
+  - id: frontend.session.acp-plan-operations
+    category: session
+    description: ACP plan の ID ごとの置換・削除、履歴再読み込み、従来のチェックリスト表示を検証する
+    kind: playwright
+    tag: "@acp-plan-operations"
+    timeout: 2m
+    capabilities: [chromium]
+  - id: frontend.session.opening
+    category: session
+    description: 一覧からセッションを開き、アクセス権の確認中もチャット画面が表示されることを検証する
+    kind: playwright
+    tag: "@session-opening"
+    timeout: 2m
+    capabilities: [chromium]
+  - id: frontend.session.sharing
+    category: session
+    description: セッション共有設定と通常 URL の表示、共有相手の権限に応じた履歴閲覧とメッセージ送信を検証する
+    kind: playwright
+    tag: "@session-sharing"
+    timeout: 2m
+    capabilities: [chromium]
+  - id: frontend.session.acp-config-options
+    category: session
+    description: ACP の真偽値の型タグ、推奨値と既定値の表示、文字列互換、更新と再読み込みを検証する
+    kind: playwright
+    tag: "@acp-config-options"
+    timeout: 2m
+    capabilities: [chromium]
+  - id: frontend.session.acp-session-events
+    category: session
+    description: ACP compaction の進行・完了・失敗と詳細の開閉、notice の severity・action をライブ配信と履歴再読み込みで検証する
+    kind: playwright
+    tag: "@acp-session-events"
+    timeout: 2m
+    capabilities: [chromium]
+  - id: frontend.session.acp-elicitation-form
+    category: session
+    description: ACP フォームの必須入力、複数選択、自由入力、取消と期限切れを検証する
+    kind: playwright
+    tag: "@acp-elicitation-form"
+    timeout: 2m
+    capabilities: [chromium]
+  - id: frontend.session.acp-elicitation-url
+    category: session
+    description: ACP URL の承認前の移動先表示、同意、待機、完了と危険な URL の非表示を検証する
+    kind: playwright
+    tag: "@acp-elicitation-url"
+    timeout: 2m
+    capabilities: [chromium]
+  - id: frontend.session.acp-air-failures
+    category: session
+    description: AIR 障害の重大度、未知のコード、再試行可否と revision のライブ配信・履歴再読み込みを検証する
+    kind: playwright
+    tag: "@acp-air-failures"
+    timeout: 2m
+    capabilities: [chromium]
+  - id: frontend.session.acp-air-diff
+    category: session
+    description: ツール実行行から AIR 差分を開閉し、ハンク・追加削除行とフォールバックをライブ配信・履歴再読み込みで検証する
+    kind: playwright
+    tag: "@acp-air-diff"
+    timeout: 2m
+    capabilities: [chromium]
+  - id: frontend.session.acp-air-file-changes
+    category: session
+    description: AIR ファイル変更レポートが履歴表示と再読み込みで非表示であることを検証する
+    kind: playwright
+    tag: "@acp-air-file-changes"
+    timeout: 2m
+    capabilities: [chromium]
+  - id: frontend.session.acp-air-terminal
+    category: session
+    description: AIR ターミナルの出力と終了コードをツール結果としてライブ配信と履歴復元で表示する
+    kind: playwright
+    tag: "@acp-air-terminal"
+    timeout: 60s
+    capabilities: [chromium]
+  - id: frontend.session.acp-air-model-catalog
+    category: session
+    description: AIR 既知モデルの表示名、利用可能な選択肢、未知モデル、再読み込み時の更新を検証する
+    kind: playwright
+    tag: "@acp-air-model-catalog"
     timeout: 2m
     capabilities: [chromium]
   - id: frontend.session.progress-state-machine

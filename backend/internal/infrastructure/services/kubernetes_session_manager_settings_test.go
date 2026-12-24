@@ -74,6 +74,12 @@ func TestBuildSessionSettings_ProjectsSelectedProfileSecrets(t *testing.T) {
 			},
 		},
 	})
+	teamSettings := entities.NewSettings("acme/platform")
+	teamSettings.SetSecretSettings([]entities.SecretSetting{{
+		ID:          "team-selected",
+		Values:      map[string]string{"token": "team-env-value"},
+		Projections: []entities.SecretProjection{{Key: "token", Type: "env", EnvName: "TEAM_PROJECTED_SECRET"}},
+	}})
 	cfg := &config.Config{KubernetesSession: config.KubernetesSessionConfig{
 		Namespace: "test-ns", Image: "test-image:latest", BasePort: 9000,
 		PVCEnabled: boolPtrForTest(false),
@@ -82,9 +88,13 @@ func TestBuildSessionSettings_ProjectsSelectedProfileSecrets(t *testing.T) {
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "test-ns"}},
 	))
 	require.NoError(t, err)
-	manager.SetSettingsRepository(&fakeSettingsRepository{settings: map[string]*entities.Settings{"user-1": settings}})
+	manager.SetSettingsRepository(&fakeSettingsRepository{settings: map[string]*entities.Settings{"user-1": settings, "acme/platform": teamSettings}})
 	req := &entities.RunServerRequest{
-		UserID: "user-1", Scope: entities.ScopeUser, ProfileSecretIDs: []string{"selected"},
+		UserID: "user-1", Scope: entities.ScopeUser, ProfileSecretIDs: []string{"selected", "team-selected"},
+		ProfileSecretReferences: []entities.ProfileSecretReference{
+			{SettingsName: "user-1", SecretID: "selected"},
+			{SettingsName: "acme/platform", SecretID: "team-selected"},
+		},
 	}
 	session := NewKubernetesSession("test-session", req, "test-deploy", "test-service", "test-pvc", "test-ns", 9000, nil, nil)
 
@@ -95,6 +105,9 @@ func TestBuildSessionSettings_ProjectsSelectedProfileSecrets(t *testing.T) {
 	}
 	if _, ok := got.Env["UNSELECTED_SECRET"]; ok {
 		t.Fatal("unselected profile secret was projected into the session environment")
+	}
+	if got.Env["TEAM_PROJECTED_SECRET"] != "team-env-value" {
+		t.Fatalf("inherited team environment projection = %q, want team-env-value", got.Env["TEAM_PROJECTED_SECRET"])
 	}
 	foundFile := false
 	for _, file := range got.Files {
@@ -222,6 +235,52 @@ func TestBuildSessionSettings_TeamScopeUsesSessionUserCredentialsWhenSelected(t 
 	if got := settings.Files[0].Content; got != `{"tokens":{"access_token":"user-token"}}` {
 		t.Fatalf("credential content = %q, want session user's credentials", got)
 	}
+}
+
+func TestBuildSessionSettings_PersonalTeamProfileKeepsTeamSettingsAndUsesPersonalAuth(t *testing.T) {
+	k8sClient := fake.NewSimpleClientset(
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "test-ns"}},
+		&corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: "agentapi-agent-files-test-user", Namespace: "test-ns"},
+			Data: sessionsettings.FilesToSecretData([]sessionsettings.ManagedFile{{
+				Path: sessionsettings.ManagedFileTypes[sessionsettings.FileTypeCodexAuth], Content: `{"owner":"personal"}`,
+			}}),
+		},
+		&corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: "agentapi-agent-files-org-team-a", Namespace: "test-ns"},
+			Data: sessionsettings.FilesToSecretData([]sessionsettings.ManagedFile{{
+				Path: sessionsettings.ManagedFileTypes[sessionsettings.FileTypeCodexAuth], Content: `{"owner":"team"}`,
+			}}),
+		},
+	)
+	cfg := &config.Config{KubernetesSession: config.KubernetesSessionConfig{
+		Namespace: "test-ns", Image: "test-image:latest", BasePort: 9000, PVCEnabled: boolPtrForTest(false),
+	}}
+	manager, err := NewKubernetesSessionManagerWithClient(cfg, false, logger.NewLogger(), k8sClient)
+	require.NoError(t, err)
+	manager.namespace = "test-ns"
+	teamSettings := entities.NewSettings("org/team-a")
+	teamSettings.SetEnvVars(map[string]string{"TEAM_ONLY": "team"})
+	teamSettings.SetAuthMode(entities.AuthModeOAuth)
+	teamSettings.SetClaudeCodeOAuthToken("team-oauth")
+	personalSettings := entities.NewSettings("test-user")
+	personalSettings.SetEnvVars(map[string]string{"PERSONAL_ONLY": "personal"})
+	personalSettings.SetAuthMode(entities.AuthModeOAuth)
+	personalSettings.SetClaudeCodeOAuthToken("personal-oauth")
+	manager.SetSettingsRepository(&fakeSettingsRepository{settings: map[string]*entities.Settings{
+		"org/team-a": teamSettings, "test-user": personalSettings,
+	}})
+
+	req := &entities.RunServerRequest{
+		UserID: "test-user", Scope: entities.ScopeUser, SettingsTeamID: "org/team-a", CredentialSource: "session_user",
+	}
+	session := NewKubernetesSession("test-session", req, "test-deploy", "test-service", "test-pvc", "test-ns", 9000, nil, nil)
+	settings := manager.buildSessionSettings(context.Background(), session, req, nil)
+	require.Len(t, settings.Files, 1)
+	require.JSONEq(t, `{"owner":"personal"}`, settings.Files[0].Content)
+	require.Equal(t, "team", settings.Env["TEAM_ONLY"])
+	require.Equal(t, "personal", settings.Env["PERSONAL_ONLY"])
+	require.Equal(t, "personal-oauth", settings.Env["CLAUDE_CODE_OAUTH_TOKEN"])
 }
 
 func TestBuildSessionSettings_EmbedsProfileFilesForTeamScope(t *testing.T) {
@@ -955,11 +1014,15 @@ func TestBuildSessionSettings_PiConfiguresCloudProvider(t *testing.T) {
 
 func TestBuildPiConfigUsesStructuredConnection(t *testing.T) {
 	window := int64(999424)
-	got := buildPiConfig(&modelprovider.Connection{Mode: "openai_compatible", BaseURL: "https://ollama.com/v1", Model: "glm-5.2:cloud", Authentication: "api_key", APIKey: "secret", ContextWindow: &window})
+	outputLimit := int64(393216)
+	got := buildPiConfig(&modelprovider.Connection{Mode: "openai_compatible", BaseURL: "https://ollama.com/v1", Model: "glm-5.2:cloud", Authentication: "api_key", APIKey: "secret", ContextWindow: &window, MaxOutputTokens: &outputLimit})
 	provider := got.ModelsJSON["providers"].(map[string]interface{})["ccplant"].(map[string]interface{})
 	model := provider["models"].([]interface{})[0].(map[string]interface{})
 	require.Equal(t, "secret", provider["apiKey"])
 	require.Equal(t, int64(999424), model["contextWindow"])
+	require.Equal(t, outputLimit, model["maxTokens"])
+	require.Equal(t, map[string]interface{}{"maxTokensField": "max_tokens"}, model["compat"])
+	require.Equal(t, map[string]interface{}{"max_tokens": outputLimit}, model["samplingParams"])
 	require.Equal(t, "ccplant", got.SettingsJSON["defaultProvider"])
 	require.Equal(t, "glm-5.2:cloud", got.SettingsJSON["defaultModel"])
 }

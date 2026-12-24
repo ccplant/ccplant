@@ -27,6 +27,31 @@ func TestUploadVolumeTemplateSnapshotAuthenticatesRuntimeID(t *testing.T) {
 	}
 }
 
+func TestSessionStateUploadURLTargetsImmutableTemplateSnapshot(t *testing.T) {
+	got, err := sessionStateUploadURL("https://manager.example/api/v1/", "runtime/session", "tpl_snapshot")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "https://manager.example/api/v1/internal/session-state/runtime%2Fsession?snapshot_id=tpl_snapshot" {
+		t.Fatalf("upload URL = %q", got)
+	}
+	if _, err := sessionStateUploadURL("https://manager.example/api/v1", "runtime", "session-snapshot"); err == nil {
+		t.Fatal("non-template snapshot ID was accepted")
+	}
+}
+
+func TestSessionStateHTTPClientBypassesWorkloadProxy(t *testing.T) {
+	t.Setenv("HTTP_PROXY", "http://agent-proxy.invalid")
+	t.Setenv("HTTPS_PROXY", "http://agent-proxy.invalid")
+	transport, ok := sessionStateHTTPClient().Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("transport type = %T, want *http.Transport", sessionStateHTTPClient().Transport)
+	}
+	if transport.Proxy != nil {
+		t.Fatal("session state client inherited workload proxy settings")
+	}
+}
+
 func TestSessionStateRuntimeIDPrefersAllocatedWorkload(t *testing.T) {
 	t.Setenv("AGENTAPI_SESSION_ID", "public-session")
 	t.Setenv("AGENTAPI_ALLOCATED_SESSION_ID", "allocated-workload")

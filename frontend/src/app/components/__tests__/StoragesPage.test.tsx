@@ -16,8 +16,12 @@ vi.mock('../NavigationTabs', () => ({ default: () => null }))
 afterEach(() => { cleanup(); vi.clearAllMocks(); vi.restoreAllMocks() })
 
 it('lists scoped storage, creates, edits, and deletes it', async () => {
-  render(<StoragesPage />)
+  const { container } = render(<StoragesPage />)
   await screen.findByText('Shared data')
+  expect(container.querySelector('.cc-resource-list[aria-label="Storage一覧"]')).toBeInTheDocument()
+  expect(container.querySelector('.cc-resource-row')).toBeInTheDocument()
+  expect(screen.getByText('利用可能')).toHaveClass('cc-status')
+  expect(screen.getByRole('button', { name: '新しい Storage' })).toHaveClass('cc-action--primary')
   expect(mocks.getStorages).toHaveBeenCalledWith({ scope: 'team', team_id: 'org/team' })
   fireEvent.click(screen.getByRole('button', { name: '新しい Storage' }))
   fireEvent.change(screen.getByLabelText('名前'), { target: { value: 'New data' } })

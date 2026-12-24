@@ -75,7 +75,7 @@ func TestPostgreSQLEncryptedManagerCRUD(t *testing.T) {
 	var resourceLabel string
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT value,
 metadata->'labels'->>'agentapi.proxy/session-runner-resource'
-FROM agentapi_kv WHERE kind = 'secret' AND namespace = $1 AND key = $2`,
+FROM agentapi_session_managers WHERE namespace = $1 AND key = $2`,
 		namespace, managerName(managerID)).Scan(&rawValue, &resourceLabel))
 	require.Equal(t, "manager", resourceLabel)
 	require.Contains(t, string(rawValue), "agentapi-kv-envelope/v1")

@@ -149,7 +149,7 @@ spec:
 		t.Fatalf("failed to write pod template: %v", err)
 	}
 	manager := newPodTemplateTestManager(templateFile)
-	manager.k8sConfig.DinDRootless = true
+	manager.k8sConfig.DinDMode = config.KubernetesSessionDinDModePodUserNamespace
 	session := newPodTemplateTestSession()
 	session.request.Docker = &entities.DockerParams{Enabled: true}
 

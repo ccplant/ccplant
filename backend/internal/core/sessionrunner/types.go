@@ -73,6 +73,7 @@ type PoolSupplier struct {
 	Pool         string            `json:"pool"`
 	ManagerID    string            `json:"manager_id"`
 	Labels       map[string]string `json:"labels,omitempty"`
+	Weight       int               `json:"weight"`
 	MinIdle      int               `json:"min_idle,omitempty"`
 	MaxRunners   int               `json:"max_runners,omitempty"`
 	Enabled      bool              `json:"enabled"`
@@ -84,7 +85,8 @@ type PoolSupplier struct {
 	// PendingRunners reports claimable allocations by DinD requirement. It is
 	// populated in manager heartbeat responses and is not persisted as supplier
 	// configuration.
-	PendingRunners map[string]int `json:"pending_runners,omitempty"`
+	PendingRunners         map[string]int            `json:"pending_runners,omitempty"`
+	PendingIdentityRunners map[string]map[string]int `json:"pending_identity_runners,omitempty"`
 }
 
 type Binding struct {
@@ -100,10 +102,35 @@ type Binding struct {
 	// ExplicitOnly makes the pool available for explicit selection without
 	// allowing the resolver to choose it for requests that omit params.pool.
 	ExplicitOnly  bool      `json:"explicit_only,omitempty"`
-	Priority      int       `json:"priority,omitempty"`
+	Weight        int       `json:"weight"`
 	MaxConcurrent int       `json:"max_concurrent,omitempty"`
 	CreatedAt     time.Time `json:"created_at"`
 	UpdatedAt     time.Time `json:"updated_at"`
+}
+
+// UnmarshalJSON accepts the former priority field so persisted bindings can be
+// upgraded without a data migration. A non-positive legacy priority becomes
+// the nginx-like default weight of 1; new API responses only expose weight.
+func (b *Binding) UnmarshalJSON(data []byte) error {
+	type bindingAlias Binding
+	var value struct {
+		*bindingAlias
+		Weight   *int `json:"weight"`
+		Priority *int `json:"priority"`
+	}
+	value.bindingAlias = (*bindingAlias)(b)
+	if err := json.Unmarshal(data, &value); err != nil {
+		return err
+	}
+	switch {
+	case value.Weight != nil:
+		b.Weight = *value.Weight
+	case value.Priority != nil && *value.Priority > 0:
+		b.Weight = *value.Priority
+	default:
+		b.Weight = 1
+	}
+	return nil
 }
 
 // NormalizeRoles keeps the legacy scalar role and the multi-value roles in
@@ -182,14 +209,15 @@ type Runner struct {
 	Pool      string `json:"pool"`
 	// Capabilities describes workload features prepared before this runner was
 	// registered. Allocations are only claimed by runners with matching values.
-	Capabilities map[string]string `json:"capabilities,omitempty"`
-	TokenHash    string            `json:"token_hash,omitempty"`
-	Status       RunnerStatus      `json:"status"`
-	PodName      string            `json:"pod_name,omitempty"`
-	Namespace    string            `json:"namespace,omitempty"`
-	CreatedAt    time.Time         `json:"created_at"`
-	UpdatedAt    time.Time         `json:"updated_at"`
-	LastSeen     time.Time         `json:"last_seen,omitempty"`
+	Capabilities     map[string]string       `json:"capabilities,omitempty"`
+	WorkloadIdentity *WorkloadIdentityRunner `json:"workload_identity,omitempty"`
+	TokenHash        string                  `json:"token_hash,omitempty"`
+	Status           RunnerStatus            `json:"status"`
+	PodName          string                  `json:"pod_name,omitempty"`
+	Namespace        string                  `json:"namespace,omitempty"`
+	CreatedAt        time.Time               `json:"created_at"`
+	UpdatedAt        time.Time               `json:"updated_at"`
+	LastSeen         time.Time               `json:"last_seen,omitempty"`
 }
 
 type AllocationStatus string
@@ -204,24 +232,25 @@ const (
 )
 
 type Allocation struct {
-	SessionID            string            `json:"session_id"`
-	Pool                 string            `json:"pool"`
-	BindingID            string            `json:"binding_id,omitempty"`
-	AuthorizedManagerIDs []string          `json:"authorized_manager_ids,omitempty"`
-	ManagerID            string            `json:"manager_id,omitempty"`
-	RunnerID             string            `json:"runner_id,omitempty"`
-	Status               AllocationStatus  `json:"status"`
-	LeaseID              string            `json:"lease_id,omitempty"`
-	LeaseExpiresAt       time.Time         `json:"lease_expires_at,omitempty"`
-	Generation           int64             `json:"generation"`
-	Attempts             int               `json:"attempts"`
-	Requirements         map[string]string `json:"requirements,omitempty"`
-	RuntimeToken         string            `json:"runtime_token,omitempty"`
-	RuntimeTokenHash     string            `json:"runtime_token_hash,omitempty"`
-	ProvisionSettings    []byte            `json:"provision_settings,omitempty"`
-	SessionMeta          json.RawMessage   `json:"session_meta,omitempty"`
-	CreatedAt            time.Time         `json:"created_at"`
-	UpdatedAt            time.Time         `json:"updated_at"`
+	SessionID            string                 `json:"session_id"`
+	Pool                 string                 `json:"pool"`
+	BindingID            string                 `json:"binding_id,omitempty"`
+	AuthorizedManagerIDs []string               `json:"authorized_manager_ids,omitempty"`
+	ManagerID            string                 `json:"manager_id,omitempty"`
+	RunnerID             string                 `json:"runner_id,omitempty"`
+	Status               AllocationStatus       `json:"status"`
+	LeaseID              string                 `json:"lease_id,omitempty"`
+	LeaseExpiresAt       time.Time              `json:"lease_expires_at,omitempty"`
+	Generation           int64                  `json:"generation"`
+	Attempts             int                    `json:"attempts"`
+	Requirements         map[string]string      `json:"requirements,omitempty"`
+	WorkloadIdentity     *WorkloadIdentityGrant `json:"workload_identity,omitempty"`
+	RuntimeToken         string                 `json:"runtime_token,omitempty"`
+	RuntimeTokenHash     string                 `json:"runtime_token_hash,omitempty"`
+	ProvisionSettings    []byte                 `json:"provision_settings,omitempty"`
+	SessionMeta          json.RawMessage        `json:"session_meta,omitempty"`
+	CreatedAt            time.Time              `json:"created_at"`
+	UpdatedAt            time.Time              `json:"updated_at"`
 }
 
 type QuotaExceededError struct {

@@ -132,3 +132,36 @@ helm install ccplant oci://ghcr.io/ccplant/charts/ccplant \
 - proxyを複数replicaにする場合は、`backend.redis.enabled=true`または
   `backend.externalRedis.addr`を設定する必要があります。
 - SCIA、schedule、SlackBot cleanup、stock inventoryは必要な場合だけ有効化してください。
+
+## Frontend Service routing
+
+The frontend Service sends requests to the nginx sidecar in the frontend Pod.
+nginx forwards `/api/v1/internal/*` and `/api/proxy/internal/*` directly to the Go
+backend at `frontend.config.proxyUrl` (or the release's backend Service), with
+the original authentication headers. Other paths go to Next.js in the same Pod.
+The same Service handles requests from a Kubernetes Ingress, an external
+Gateway, or a client connecting to the Service directly. nginx listens on the
+existing Service target port, and Next.js listens on `frontend.internalApiProxy.nextPort`
+inside the Pod.
+
+When `backend.internalIngress.enabled=true`, the combined chart sends the two
+prefixed paths in the CIDR-restricted Ingress to the same frontend Service.
+The API host's unprefixed `/internal` path goes to the backend Service. The
+CIDR allowlist applies to requests that enter through the dedicated Ingress.
+
+Set `frontend.internalApiProxy.allowedCIDRs` to enforce an allowlist in the
+frontend Pod for both prefixed internal API paths, including traffic reaching
+the Service directly. Leave the list empty to use Go's header authentication
+alone. Direct requests are checked against the source IP seen by nginx. For
+Ingress or other proxies, set `frontend.internalApiProxy.trustedProxyCIDRs`
+to the addresses of proxies that sanitize or append to `X-Forwarded-For`.
+Keep those proxy ranges separate from the allowed client ranges. If a Service
+or load balancer translates the source address without forwarding the original
+client IP, nginx can only check the address it sees.
+
+To restrict all routes through the frontend Service, set
+`frontend.ipAccess.allowedCIDRs`. For traffic through trusted ingress proxies,
+set `frontend.ipAccess.trustedProxyCIDRs`. While the frontend-wide list is
+enabled, both checks use the client address determined by this trusted proxy
+configuration. An internal API request must pass both CIDR checks when both
+lists are enabled, then pass Go authentication.

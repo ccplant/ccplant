@@ -4,6 +4,7 @@ import { SessionMessage } from '../../types/agentapi';
 import React, { Children, isValidElement, memo, useEffect, useId, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { Alert, StatusPill } from '@/design-system';
 
 interface ToolUseContent {
   type: 'tool_use';
@@ -431,6 +432,80 @@ function CopyableMessageImage({ mimeType, data, alt }: CopyableMessageImageProps
   );
 }
 
+function ActivityHeader({ title, timestamp, isExpanded, onToggle, hasResult, isSuccess, briefInfo, statusIndicator }: {
+  title: string;
+  timestamp: string;
+  isExpanded: boolean;
+  onToggle?: () => void;
+  hasResult: boolean;
+  isSuccess: boolean;
+  briefInfo?: string | null;
+  statusIndicator?: React.ReactNode;
+}) {
+  const Header = onToggle ? 'button' : 'div';
+  return (
+    <Header
+      type={onToggle ? "button" : undefined}
+      onClick={onToggle}
+      aria-expanded={onToggle ? isExpanded : undefined}
+      className="w-full flex items-center py-1 hover:opacity-80 transition-opacity group text-left"
+    >
+      {/* 細い縦線 */}
+      <div className={`w-px h-4 mr-2 flex-shrink-0 ${
+        hasResult
+          ? isSuccess
+            ? 'bg-green-400 dark:bg-green-500'
+            : 'bg-red-400 dark:bg-red-500'
+          : 'bg-gray-300 dark:bg-gray-600'
+      }`}></div>
+
+      {/* ツール名 */}
+      <span
+        className={`text-xs flex-shrink-0 max-w-[160px] truncate ${
+          hasResult
+            ? isSuccess
+              ? 'text-green-600 dark:text-green-400'
+              : 'text-red-600 dark:text-red-400'
+            : 'text-gray-500 dark:text-gray-400'
+        }`}
+        title={title}
+      >
+        {title}
+      </span>
+
+      {/* 結果インジケーター */}
+      {statusIndicator ?? (hasResult && (
+        <span className={`ml-1 text-xs flex-shrink-0 ${
+          isSuccess
+            ? 'text-green-600 dark:text-green-400'
+            : 'text-red-600 dark:text-red-400'
+        }`}>
+          {isSuccess ? '✓' : '✗'}
+        </span>
+      ))}
+
+      {/* 簡易情報 */}
+      {briefInfo && (
+        <span className="ml-2 text-xs text-gray-400 dark:text-gray-500 truncate">
+          {briefInfo}
+        </span>
+      )}
+
+      {/* タイムスタンプ */}
+      <span className="ml-auto text-xs text-gray-400 dark:text-gray-500 flex-shrink-0">
+        {timestamp}
+      </span>
+
+      {/* 展開アイコン */}
+      {onToggle && (
+        <span aria-hidden="true" className="ml-2 text-xs text-gray-400 flex-shrink-0">
+          {isExpanded ? '−' : '+'}
+        </span>
+      )}
+    </Header>
+  );
+}
+
 interface MessageItemProps {
   message: SessionMessage;
   toolResult?: SessionMessage; // 対応するツール結果（オプショナル）
@@ -451,6 +526,81 @@ function MessageItem({
 }: MessageItemProps) {
   const [isExpanded, setIsExpanded] = useState(false);
   const [isThoughtExpanded, setIsThoughtExpanded] = useState(false);
+
+  if (message.fileChanges) {
+    return null;
+  }
+
+  if (message.sessionFailure) {
+    const { severity, title, code, retryable } = message.sessionFailure;
+    const tone = severity === 'error' ? 'danger' : 'warning';
+    return (
+      <div className="px-4 py-3">
+        <Alert tone={tone}>
+          <div className="flex flex-wrap items-center gap-2">
+            <StatusPill tone={tone}>{severity === 'error' ? 'エラー' : '警告'}</StatusPill>
+            <span className="font-semibold">{title}</span>
+          </div>
+          {message.content && <p className="whitespace-pre-wrap break-words">{message.content}</p>}
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <code className="break-all">{code}</code>
+            {retryable && <span>再試行できます</span>}
+          </div>
+        </Alert>
+      </div>
+    );
+  }
+
+  if (message.notice) {
+    const { title, severity, action } = message.notice;
+    const severityLabel = severity === 'error' ? 'エラー' : severity === 'warning' ? '警告' :
+      severity === 'info' ? '情報' : '通知';
+    const tone = severity === 'error' ? 'danger' : severity === 'warning' ? 'warning' : 'info';
+    return (
+      <div className="px-4 py-3">
+        <Alert tone={tone}>
+          <div className="flex flex-wrap items-center gap-2">
+            <StatusPill tone={tone}>{severityLabel}</StatusPill>
+            <span className="font-semibold">{title}</span>
+          </div>
+          {message.content && <p className="whitespace-pre-wrap">{message.content}</p>}
+          {action && <a className="underline" href={action.url} target="_blank" rel="noopener noreferrer">{action.label}</a>}
+        </Alert>
+      </div>
+    );
+  }
+
+  if (message.compaction) {
+    const { status, summary, error } = message.compaction;
+    const state = status === 'completed' ? { label: '完了', tone: 'success' } as const :
+      status === 'failed' ? { label: '失敗', tone: 'danger' } as const :
+      status === 'cancelled' ? { label: 'キャンセル', tone: 'neutral' } as const :
+      status === 'in_progress' ? { label: '進行中', tone: 'info' } as const :
+      { label: status, tone: 'neutral' } as const;
+    return (
+      <section aria-label="コンテキストの圧縮" className="px-4 py-0.5 sm:px-6">
+        <ActivityHeader
+          title="コンテキストの圧縮"
+          timestamp={formatTimestamp(message.timestamp || message.time || '')}
+          isExpanded={isExpanded}
+          onToggle={error || summary?.length ? () => setIsExpanded(value => !value) : undefined}
+          hasResult={status === 'completed' || status === 'failed'}
+          isSuccess={status === 'completed'}
+          statusIndicator={
+            <span className="ml-2 shrink-0">
+              <StatusPill tone={state.tone} progress={status === 'in_progress'}>{state.label}</StatusPill>
+            </span>
+          }
+        />
+        {isExpanded && (error || summary?.length) ? (
+          <div className="ml-3 mt-1 mb-2 space-y-2 break-words text-xs">
+            {error && <p className="whitespace-pre-wrap">{error}</p>}
+            {!!summary?.length && <p className="whitespace-pre-wrap">{summary.join('')}</p>}
+          </div>
+        ) : null}
+      </section>
+    );
+  }
 
   // ツール実行の場合（ツール結果も含めて表示）
   if (message.role === 'agent' && message.toolUseId) {
@@ -500,61 +650,15 @@ function MessageItem({
 
       return (
         <div className="px-4 sm:px-6 py-0.5">
-          <button
-            onClick={() => setIsExpanded(!isExpanded)}
-            className="w-full flex items-center py-1 hover:opacity-80 transition-opacity group text-left"
-          >
-            {/* 細い縦線 */}
-            <div className={`w-px h-4 mr-2 flex-shrink-0 ${
-              hasResult
-                ? isSuccess
-                  ? 'bg-green-400 dark:bg-green-500'
-                  : 'bg-red-400 dark:bg-red-500'
-                : 'bg-gray-300 dark:bg-gray-600'
-            }`}></div>
-
-            {/* ツール名 */}
-            <span
-              className={`text-xs flex-shrink-0 max-w-[160px] truncate ${
-                hasResult
-                  ? isSuccess
-                    ? 'text-green-600 dark:text-green-400'
-                    : 'text-red-600 dark:text-red-400'
-                  : 'text-gray-500 dark:text-gray-400'
-              }`}
-              title={toolUse.name}
-            >
-              {toolUse.name}
-            </span>
-
-            {/* 結果インジケーター */}
-            {hasResult && (
-              <span className={`ml-1 text-xs flex-shrink-0 ${
-                isSuccess
-                  ? 'text-green-600 dark:text-green-400'
-                  : 'text-red-600 dark:text-red-400'
-              }`}>
-                {isSuccess ? '✓' : '✗'}
-              </span>
-            )}
-
-            {/* 簡易情報 */}
-            {briefInfo && (
-              <span className="ml-2 text-xs text-gray-400 dark:text-gray-500 truncate">
-                {briefInfo}
-              </span>
-            )}
-
-            {/* タイムスタンプ */}
-            <span className="ml-auto text-xs text-gray-400 dark:text-gray-500 flex-shrink-0">
-              {formatTimestamp(message.timestamp || message.time || '')}
-            </span>
-
-            {/* 展開アイコン */}
-            <span className="ml-2 text-xs text-gray-400 flex-shrink-0">
-              {isExpanded ? '−' : '+'}
-            </span>
-          </button>
+          <ActivityHeader
+            title={toolUse.name}
+            timestamp={formatTimestamp(message.timestamp || message.time || '')}
+            isExpanded={isExpanded}
+            onToggle={() => setIsExpanded(value => !value)}
+            hasResult={hasResult}
+            isSuccess={isSuccess}
+            briefInfo={briefInfo}
+          />
 
           {/* 展開された詳細 */}
           {isExpanded && (
@@ -588,6 +692,34 @@ function MessageItem({
                   </pre>
                 </div>
               )}
+              {message.diffs?.map((diff, fileIndex) => (
+                <section key={fileIndex} aria-label={diff.path} className="my-2 rounded border border-gray-200 dark:border-gray-700">
+                  <div className="break-all px-2 py-1 font-mono">
+                    {diff.renamedFrom && <>{diff.renamedFrom} → </>}{diff.path}
+                    {diff.change && <span className="ml-2 font-sans">
+                      {{ added: '追加', deleted: '削除', renamed: '名前変更', modified: '変更' }[diff.change]}
+                    </span>}
+                  </div>
+                  {diff.binary && <p className="px-2 py-1">バイナリファイル</p>}
+                  {diff.raw && <pre className="max-h-80 overflow-auto px-2 py-1">{diff.raw}</pre>}
+                  {diff.truncated && <p className="px-2 py-1">差分の一部を表示しています</p>}
+                  {diff.hunks && (
+                    <div className="max-h-80 overflow-auto font-mono">
+                      {diff.hunks.map((hunk, hunkIndex) => (
+                        <div key={hunkIndex}>
+                          <div className="whitespace-pre bg-gray-100 px-2 py-1 dark:bg-gray-800">{hunk.header}</div>
+                          {hunk.lines.map((line, lineIndex) => (
+                            <div key={lineIndex} data-change={line.kind} className={`min-w-max whitespace-pre px-2 ${
+                              line.kind === 'added' ? 'bg-green-50 dark:bg-green-950' :
+                              line.kind === 'removed' ? 'bg-red-50 dark:bg-red-950' : ''
+                            }`}>{line.text}</div>
+                          ))}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </section>
+              ))}
             </div>
           )}
           {toolResult?.images && toolResult.images.length > 0 && (
@@ -782,6 +914,11 @@ function areEqual(prevProps: MessageItemProps, nextProps: MessageItemProps): boo
     prevProps.message.content === nextProps.message.content &&
     prevProps.message.thought === nextProps.message.thought &&
     JSON.stringify(prevProps.message.images) === JSON.stringify(nextProps.message.images) &&
+    JSON.stringify(prevProps.message.compaction) === JSON.stringify(nextProps.message.compaction) &&
+    JSON.stringify(prevProps.message.fileChanges) === JSON.stringify(nextProps.message.fileChanges) &&
+    JSON.stringify(prevProps.message.sessionFailure) === JSON.stringify(nextProps.message.sessionFailure) &&
+    prevProps.message.diffs === nextProps.message.diffs &&
+    JSON.stringify(prevProps.message.notice) === JSON.stringify(nextProps.message.notice) &&
     prevProps.message.type === nextProps.message.type &&
     prevProps.message.toolUseId === nextProps.message.toolUseId &&
     prevProps.message.parentToolUseId === nextProps.message.parentToolUseId &&

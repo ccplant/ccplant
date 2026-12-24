@@ -135,6 +135,129 @@ func TestSaveManagerManagedFilesPersistsInParentStore(t *testing.T) {
 	}
 }
 
+func TestManagerTemplateSnapshotBindsWorkspaceToSessionRoute(t *testing.T) {
+	ctx := context.Background()
+	client := fake.NewSimpleClientset()
+	store := infra.NewStore(kvstore.NewKubernetesStore(client), "test")
+	token, tokenHash, err := newSessionRunnerToken()
+	requireNoError(t, err)
+	manager := &core.Manager{ID: "manager-a", Enabled: true, ConnectionTokenHash: tokenHash}
+	requireNoError(t, store.CreateManager(ctx, manager))
+	routes := repositories.NewKubernetesSessionRouteRepository(client, "test")
+	for _, route := range []*portrepos.SessionRoute{
+		{SessionID: "source-session", RemoteSessionID: "source-runtime", ManagerID: manager.ID, UserID: "alice", Scope: string(entities.ScopeUser)},
+		{SessionID: "restore-session", RemoteSessionID: "restore-runtime", ManagerID: manager.ID, UserID: "alice", Scope: string(entities.ScopeUser), ContextTemplateID: "tpl_ready"},
+		{SessionID: "foreign-session", RemoteSessionID: "foreign-runtime", ManagerID: manager.ID, UserID: "alice", Scope: string(entities.ScopeUser), ContextTemplateID: "tpl_foreign"},
+		{SessionID: "personal-session", RemoteSessionID: "personal-runtime", ManagerID: manager.ID, UserID: "alice", Scope: string(entities.ScopeUser), ContextTemplateID: "tpl_team"},
+		{SessionID: "unbound-session", RemoteSessionID: "unbound-runtime", ManagerID: manager.ID, UserID: "alice", Scope: string(entities.ScopeUser)},
+	} {
+		requireNoError(t, routes.Save(ctx, route))
+	}
+	teamWorkspace := &entities.SessionContextTemplate{ID: "tpl_team", SnapshotID: "tpl_team", Scope: entities.ScopeTeam, TeamID: "org/team", Status: entities.SessionContextTemplateReady}
+	templates := &contextTemplateStateRepo{templates: []*entities.SessionContextTemplate{
+		teamWorkspace,
+		{ID: "tpl_saving", SnapshotID: "tpl_saving", SourceSessionID: "source-session", OwnerUserID: "alice", Scope: entities.ScopeUser, Status: entities.SessionContextTemplatePreparing},
+		{ID: "tpl_foreign_saving", SnapshotID: "tpl_foreign_saving", SourceSessionID: "other-session", OwnerUserID: "mallory", Scope: entities.ScopeUser, Status: entities.SessionContextTemplatePreparing},
+		{ID: "tpl_ready", SnapshotID: "tpl_ready", SourceSessionID: "source-session", OwnerUserID: "alice", Scope: entities.ScopeUser, Status: entities.SessionContextTemplateReady},
+		{ID: "tpl_other", SnapshotID: "tpl_other", SourceSessionID: "other-session", OwnerUserID: "mallory", Scope: entities.ScopeUser, Status: entities.SessionContextTemplateReady},
+		{ID: "tpl_foreign", SnapshotID: "tpl_foreign", SourceSessionID: "foreign-source", OwnerUserID: "mallory", Scope: entities.ScopeUser, Status: entities.SessionContextTemplateReady},
+	}}
+	snapshots := &importedWorkspaceStore{values: map[string][]byte{
+		"tpl_team": []byte("shared"), "tpl_ready": []byte("owned"), "tpl_other": []byte("other"), "tpl_foreign": []byte("foreign"),
+	}}
+	controller := NewSessionPoolController(store, routes).
+		WithSessionStateStore(snapshots).
+		WithSessionContextTemplates(templates)
+	headers := map[string]string{"Authorization": "Bearer " + token}
+	params := func(runtimeID, snapshotID string) map[string]string {
+		return map[string]string{"id": manager.ID, "sessionId": runtimeID, "snapshotId": snapshotID}
+	}
+
+	ownedSave := callSessionPoolHandler(t, controller.SaveManagerTemplateSnapshot, http.MethodPut,
+		"/internal/session-managers/manager-a/sessions/source-runtime/template-snapshots/tpl_saving",
+		map[string]string{"snapshot": "owned"}, params("source-runtime", "tpl_saving"), headers)
+	if ownedSave.Code != http.StatusNoContent {
+		t.Fatalf("owned save status=%d body=%s", ownedSave.Code, ownedSave.Body.String())
+	}
+	if len(snapshots.values["tpl_saving"]) == 0 {
+		t.Fatal("authorized snapshot was not saved")
+	}
+	foreignSave := callSessionPoolHandler(t, controller.SaveManagerTemplateSnapshot, http.MethodPut,
+		"/internal/session-managers/manager-a/sessions/source-runtime/template-snapshots/tpl_foreign_saving",
+		map[string]string{"snapshot": "foreign"}, params("source-runtime", "tpl_foreign_saving"), headers)
+	if foreignSave.Code != http.StatusNotFound || len(snapshots.values["tpl_foreign_saving"]) != 0 {
+		t.Fatalf("foreign save status=%d snapshot=%q", foreignSave.Code, snapshots.values["tpl_foreign_saving"])
+	}
+
+	readyOverwrite := callSessionPoolHandler(t, controller.SaveManagerTemplateSnapshot, http.MethodPut,
+		"/internal/session-managers/manager-a/sessions/source-runtime/template-snapshots/tpl_ready",
+		map[string]string{"snapshot": "replacement"}, params("source-runtime", "tpl_ready"), headers)
+	if readyOverwrite.Code != http.StatusNotFound || string(snapshots.values["tpl_ready"]) != "owned" {
+		t.Fatalf("ready overwrite status=%d snapshot=%q", readyOverwrite.Code, snapshots.values["tpl_ready"])
+	}
+
+	ownedLoad := callSessionPoolHandler(t, controller.LoadManagerTemplateSnapshot, http.MethodGet,
+		"/internal/session-managers/manager-a/sessions/restore-runtime/template-snapshots/tpl_ready",
+		nil, params("restore-runtime", "tpl_ready"), headers)
+	if ownedLoad.Code != http.StatusOK || ownedLoad.Body.String() != "owned" {
+		t.Fatalf("owned load status=%d body=%q", ownedLoad.Code, ownedLoad.Body.String())
+	}
+
+	for _, tc := range []struct {
+		allow  bool
+		status int
+	}{
+		{false, http.StatusNotFound},
+		{true, http.StatusOK},
+		{false, http.StatusNotFound},
+	} {
+		teamWorkspace.AllowPersonalUse = tc.allow
+		result := callSessionPoolHandler(t, controller.LoadManagerTemplateSnapshot, http.MethodGet,
+			"/internal/session-managers/manager-a/sessions/personal-runtime/template-snapshots/tpl_team",
+			nil, params("personal-runtime", "tpl_team"), headers)
+		if result.Code != tc.status {
+			t.Fatalf("opt-in=%v: status=%d, want %d", tc.allow, result.Code, tc.status)
+		}
+	}
+
+	for name, ids := range map[string][2]string{
+		"known foreign snapshot": {"restore-runtime", "tpl_other"},
+		"foreign user scope":     {"foreign-runtime", "tpl_foreign"},
+		"unbound route":          {"unbound-runtime", "tpl_ready"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			runtimeID, snapshotID := ids[0], ids[1]
+			result := callSessionPoolHandler(t, controller.LoadManagerTemplateSnapshot, http.MethodGet,
+				"/internal/session-managers/manager-a/sessions/"+runtimeID+"/template-snapshots/"+snapshotID,
+				nil, params(runtimeID, snapshotID), headers)
+			if result.Code != http.StatusNotFound {
+				t.Fatalf("cross-workspace load status=%d body=%s", result.Code, result.Body.String())
+			}
+		})
+	}
+}
+
+func TestTemplateMatchesRouteScope(t *testing.T) {
+	tests := []struct {
+		name     string
+		template *entities.SessionContextTemplate
+		route    *portrepos.SessionRoute
+		want     bool
+	}{
+		{"personal owner", &entities.SessionContextTemplate{Scope: entities.ScopeUser, OwnerUserID: "alice"}, &portrepos.SessionRoute{Scope: string(entities.ScopeUser), UserID: "alice"}, true},
+		{"different personal owner", &entities.SessionContextTemplate{Scope: entities.ScopeUser, OwnerUserID: "mallory"}, &portrepos.SessionRoute{Scope: string(entities.ScopeUser), UserID: "alice"}, false},
+		{"same team different actor", &entities.SessionContextTemplate{Scope: entities.ScopeTeam, TeamID: "org/team"}, &portrepos.SessionRoute{Scope: string(entities.ScopeTeam), TeamID: "org/team", UserID: "bob"}, true},
+		{"different team", &entities.SessionContextTemplate{Scope: entities.ScopeTeam, TeamID: "org/other"}, &portrepos.SessionRoute{Scope: string(entities.ScopeTeam), TeamID: "org/team"}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := templateMatchesRouteScope(tt.template, tt.route); got != tt.want {
+				t.Fatalf("templateMatchesRouteScope()=%t, want %t", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestManagerAndRunnerLogsUseSeparateEndpoints(t *testing.T) {
 	store := infra.NewStore(kvstore.NewKubernetesStore(fake.NewSimpleClientset()), "test")
 	requestCtx := context.Background()
@@ -813,6 +936,72 @@ func TestCreatePoolSupplierRequiresManagerAuthorization(t *testing.T) {
 	}
 	if _, err := store.GetPoolSupplier(ctx, "manager-a", "linux"); !errors.Is(err, core.ErrNotFound) {
 		t.Fatalf("supplier unexpectedly created: %v", err)
+	}
+}
+
+func TestPoolSupplierMutationRequiresManagerAuthorization(t *testing.T) {
+	ctx := context.Background()
+	store := infra.NewStore(kvstore.NewKubernetesStore(fake.NewSimpleClientset()), "test")
+	controller := NewSessionPoolController(store, nil)
+	requireNoError(t, store.CreateManager(ctx, &core.Manager{
+		ID: "manager-a", Name: "Manager A", Scope: core.ManagerScopeTeam, OwnerID: "org/team", Enabled: true,
+	}))
+	requireNoError(t, store.CreateLogicalPool(ctx, &core.LogicalPool{Name: "linux", Enabled: true}))
+	requireNoError(t, store.CreateBinding(ctx, &core.Binding{
+		Pool: "linux", SubjectType: core.SubjectUser, SubjectID: "bob", Role: core.BindingRoleManage, Enabled: true,
+	}))
+	requireNoError(t, store.CreatePoolSupplier(ctx, &core.PoolSupplier{
+		Pool: "linux", ManagerID: "manager-a", Weight: 1, Enabled: true,
+	}))
+	bob := entities.NewUser("bob", entities.UserTypeAPIKey, "bob")
+	path := "/session-pools/linux/suppliers/manager-a"
+	params := map[string]string{"pool": "linux", "id": "manager-a"}
+
+	patched := callSessionPoolHandlerAs(t, controller.PatchPoolSupplier, http.MethodPatch, path,
+		map[string]any{"weight": 7}, params, nil, bob)
+	deleted := callSessionPoolHandlerAs(t, controller.DeletePoolSupplier, http.MethodDelete, path,
+		nil, params, nil, bob)
+	if patched.Code != http.StatusNotFound || deleted.Code != http.StatusNotFound {
+		t.Fatalf("unauthorized supplier patch=%d delete=%d", patched.Code, deleted.Code)
+	}
+	supplier, err := store.GetPoolSupplier(ctx, "manager-a", "linux")
+	requireNoError(t, err)
+	if supplier.Weight != 1 || !supplier.Enabled {
+		t.Fatalf("supplier changed: %+v", supplier)
+	}
+}
+
+func TestPoolSupplierWeightCreatePatchAndValidation(t *testing.T) {
+	ctx := context.Background()
+	store := infra.NewStore(kvstore.NewKubernetesStore(fake.NewSimpleClientset()), "test")
+	controller := NewSessionPoolController(store, nil)
+	requireNoError(t, store.CreateManager(ctx, &core.Manager{ID: "manager-a", Name: "Manager A", Enabled: true}))
+	requireNoError(t, store.CreateLogicalPool(ctx, &core.LogicalPool{Name: "linux", Enabled: true}))
+
+	created := callSessionPoolHandler(t, controller.CreatePoolSupplier, http.MethodPost, "/session-pools/linux/suppliers/manager-a",
+		map[string]any{"weight": 9}, map[string]string{"pool": "linux", "id": "manager-a"}, nil)
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create weighted supplier status=%d body=%s", created.Code, created.Body.String())
+	}
+	var supplier core.PoolSupplier
+	decodeRecorder(t, created, &supplier)
+	if supplier.Weight != 9 {
+		t.Fatalf("created supplier weight=%d, want 9", supplier.Weight)
+	}
+
+	invalid := callSessionPoolHandler(t, controller.PatchPoolSupplier, http.MethodPatch, "/session-pools/linux/suppliers/manager-a",
+		map[string]any{"weight": 0}, map[string]string{"pool": "linux", "id": "manager-a"}, nil)
+	if invalid.Code != http.StatusBadRequest {
+		t.Fatalf("zero weight patch status=%d body=%s", invalid.Code, invalid.Body.String())
+	}
+	updated := callSessionPoolHandler(t, controller.PatchPoolSupplier, http.MethodPatch, "/session-pools/linux/suppliers/manager-a",
+		map[string]any{"weight": 3}, map[string]string{"pool": "linux", "id": "manager-a"}, nil)
+	if updated.Code != http.StatusOK {
+		t.Fatalf("patch weighted supplier status=%d body=%s", updated.Code, updated.Body.String())
+	}
+	decodeRecorder(t, updated, &supplier)
+	if supplier.Weight != 3 {
+		t.Fatalf("updated supplier weight=%d, want 3", supplier.Weight)
 	}
 }
 
@@ -1660,7 +1849,7 @@ func TestCreateClusterWidePoolBinding(t *testing.T) {
 	}
 }
 
-func TestBindingPriorityAndMaxConcurrentValidationAndPatch(t *testing.T) {
+func TestBindingWeightAndMaxConcurrentValidationAndPatch(t *testing.T) {
 	store := infra.NewStore(kvstore.NewKubernetesStore(fake.NewSimpleClientset()), "test")
 	controller := NewSessionPoolController(store, nil)
 	if err := store.CreateLogicalPool(context.Background(), &core.LogicalPool{Name: "linux", Enabled: true}); err != nil {
@@ -1672,24 +1861,29 @@ func TestBindingPriorityAndMaxConcurrentValidationAndPatch(t *testing.T) {
 	if invalid.Code != http.StatusBadRequest {
 		t.Fatalf("negative max_concurrent status=%d body=%s", invalid.Code, invalid.Body.String())
 	}
+	invalid = callSessionPoolHandler(t, controller.CreateBinding, http.MethodPost, "/admin/session-pools/linux/bindings",
+		map[string]any{"subject_type": "user", "subject_id": "alice", "weight": 0}, map[string]string{"pool": "linux"}, nil)
+	if invalid.Code != http.StatusBadRequest {
+		t.Fatalf("non-positive weight status=%d body=%s", invalid.Code, invalid.Body.String())
+	}
 
 	created := callSessionPoolHandler(t, controller.CreateBinding, http.MethodPost, "/admin/session-pools/linux/bindings",
-		map[string]any{"subject_type": "user", "subject_id": "alice", "priority": 10, "max_concurrent": 2}, map[string]string{"pool": "linux"}, nil)
+		map[string]any{"subject_type": "user", "subject_id": "alice", "weight": 10, "max_concurrent": 2}, map[string]string{"pool": "linux"}, nil)
 	if created.Code != http.StatusCreated {
 		t.Fatalf("create binding status=%d body=%s", created.Code, created.Body.String())
 	}
 	bindings, err := store.ListBindings(context.Background(), "linux")
-	if err != nil || len(bindings) != 1 || bindings[0].Priority != 10 || bindings[0].MaxConcurrent != 2 {
+	if err != nil || len(bindings) != 1 || bindings[0].Weight != 10 || bindings[0].MaxConcurrent != 2 {
 		t.Fatalf("created binding quota: bindings=%+v err=%v", bindings, err)
 	}
 
 	patched := callSessionPoolHandler(t, controller.PatchBinding, http.MethodPatch, "/admin/session-pools/linux/bindings/"+bindings[0].ID,
-		map[string]any{"priority": 20, "max_concurrent": 4}, map[string]string{"pool": "linux", "bindingId": bindings[0].ID}, nil)
+		map[string]any{"weight": 20, "max_concurrent": 4}, map[string]string{"pool": "linux", "bindingId": bindings[0].ID}, nil)
 	if patched.Code != http.StatusOK {
 		t.Fatalf("patch binding status=%d body=%s", patched.Code, patched.Body.String())
 	}
 	bindings, err = store.ListBindings(context.Background(), "linux")
-	if err != nil || bindings[0].Priority != 20 || bindings[0].MaxConcurrent != 4 {
+	if err != nil || bindings[0].Weight != 20 || bindings[0].MaxConcurrent != 4 {
 		t.Fatalf("patched binding quota: bindings=%+v err=%v", bindings, err)
 	}
 }
@@ -1913,9 +2107,9 @@ func TestUseBindingCanListPoolAndOnlyToggleOwnUsage(t *testing.T) {
 		t.Fatalf("toggle use binding status=%d body=%s", patched.Code, patched.Body.String())
 	}
 	forbidden := callSessionPoolHandlerAs(t, controller.PatchBinding, http.MethodPatch, "/session-pools/linux/bindings/"+binding.ID,
-		map[string]any{"priority": 10}, map[string]string{"pool": "linux", "bindingId": binding.ID}, nil, alice)
+		map[string]any{"weight": 10}, map[string]string{"pool": "linux", "bindingId": binding.ID}, nil, alice)
 	if forbidden.Code != http.StatusForbidden {
-		t.Fatalf("patch use binding priority status=%d body=%s", forbidden.Code, forbidden.Body.String())
+		t.Fatalf("patch use binding weight status=%d body=%s", forbidden.Code, forbidden.Body.String())
 	}
 	forbidden = callSessionPoolHandlerAs(t, controller.PatchBinding, http.MethodPatch, "/session-pools/linux/bindings/"+binding.ID,
 		map[string]any{"roles": []string{"manage"}}, map[string]string{"pool": "linux", "bindingId": binding.ID}, nil, alice)

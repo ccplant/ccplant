@@ -17,6 +17,18 @@ serviceAccount:
   name: ""
   annotations: {}
 
+# AWS web identity federation for the Session Manager's S3 clients.
+awsWebIdentity:
+  roleArn: ""
+  audience: sts.amazonaws.com
+  expirationSeconds: 3600
+
+# External account credentials for Google Cloud.
+googleWorkloadIdentity:
+  credentialConfigMap: ""
+  audience: ""
+  expirationSeconds: 3600
+
 service:
   type: ClusterIP
   port: 8080
@@ -104,11 +116,29 @@ s3:
     key: secret-access-key
 
 session:
-  image: "ghcr.io/ccplant/ccplant-agent:assets-ce09c6ee4aaafad5d9ad6a933def96ce"
+  # Annotations for newly created session runner Pods. Values must be strings.
+  podAnnotations: {}
+  workloadIdentityProfiles: {}
+  awsWebIdentity:
+    roleArn: ""
+    audience: sts.amazonaws.com
+    expirationSeconds: 3600
+  googleWorkloadIdentity:
+    credentialConfigMap: ""
+    audience: ""
+    expirationSeconds: 3600
+  image: "ghcr.io/ccplant/ccplant-agent:assets-41fa05ca721bb28d5adc05ee201f7d9f"
   # Source image for the ccplant binary injected into session Pods.
   # Empty follows the session-manager image.
   cliImage: ""
   serviceAccountName: agentapi-proxy-session
+  serviceAccount:
+    # Create a dedicated account for Session Pods in this release namespace.
+    create: false
+    # Empty uses the release-qualified chart name with a -session suffix.
+    name: ""
+    automount: false
+    annotations: {}
   isolation:
     # Hide Service-derived environment variables from session containers.
     disableServiceLinks: false
@@ -120,19 +150,21 @@ session:
     # entity, and this release's authenticated session-manager endpoint while
     # denying all other cluster-internal egress.
     egressMode: ""
-  networkFilterImage: ghcr.io/takutakahashi/nfa@sha256:2d123570c93026e193b45219bd80e20ce4a869049c76fd2212c86db96c6beee8
+  networkFilterImage: ghcr.io/takutakahashi/nfa@sha256:766f5ffe014506ba534eb33fd8a28b4ad8be9e06ad653c4c87a14df331742fbc
   imagePullPolicy: IfNotPresent
   # Pod-local agent runtime port. The agent binds this on loopback only; it is
   # not exposed by the session Service.
   basePort: 9000
   podStartTimeout: 120
   podStopTimeout: 30
+  # Set CPU or memory requests and limits for the agentapi container to opt in.
   resources:
-    requests: {cpu: 100m, memory: 256Mi}
-    limits: {cpu: "2", memory: 4Gi}
+    requests: {}
+    limits: {}
   executor:
-    # Opt in to isolating model-generated shell commands in a sidecar.
-    enabled: false
+    # Route Bash through the audited executor sidecar.
+    enabled: true
+    auditEnabled: true
     resources:
       requests: {cpu: "10m", memory: "512Mi"}
       limits: {cpu: "2", memory: "4Gi"}
@@ -145,19 +177,22 @@ session:
       requests: {cpu: 100m, memory: 128Mi}
       limits: {cpu: "1", memory: 512Mi}
   dind:
-    # Opt in to non-privileged DinD backed by Kubernetes Pod user namespaces.
-    # Keep false unless every target node supports Pod user namespaces.
-    rootless: false
+    # privileged runs legacy privileged DinD. pod-userns runs a rootful Docker
+    # daemon without privileged=true, isolated by a Kubernetes Pod user namespace.
+    mode: privileged
     image: docker:dind
+    # Set CPU or memory requests and limits explicitly to opt in.
     resources:
-      requests: {cpu: "2", memory: 2Gi}
-      limits: {cpu: "2", memory: 2Gi}
+      requests: {}
+      limits: {}
+  # Optional Kubernetes Pod-level requests and limits for runner Pods.
+  podResources:
+    requests: {}
+    limits: {}
   # Scheduling rules for the session Pods created by this manager.
   nodeSelector: {}
   affinity: {}
   tolerations: []
-  # Additional PodTemplateSpec fields merged into every generated session Pod.
-  podTemplate: {}
   pvc:
     # Automatically enabled when sessionPersistence.backend=volume.
     enabled: false
@@ -185,9 +220,10 @@ tolerations: []
 affinity: {}
 extraEnv: []
 extraEnvFrom: []
-# Additional sidecars for the Session Manager Pod. Each entry is rendered as a
-# Kubernetes Container and may mount entries declared in extraVolumes.
+# Additional sidecars for every runner Pod created by this Session Manager.
+# Each entry is rendered as a Kubernetes Container and may mount entries
+# declared in extraVolumes.
 extraContainers: []
-# Additional volumes for the Session Manager Pod, including ConfigMap, Secret,
-# PVC, CSI, projected, and ephemeral volume sources.
+# Additional volumes for every runner Pod, including ConfigMap, Secret, PVC,
+# CSI, projected, and ephemeral volume sources.
 extraVolumes: []

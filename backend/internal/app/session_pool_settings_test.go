@@ -112,6 +112,27 @@ func TestPoolSessionPreservesProfileSecretAuthorization(t *testing.T) {
 	require.Equal(t, "org/team", routes.route.SettingsName)
 }
 
+func TestPoolSessionPreservesWorkspaceAuthorization(t *testing.T) {
+	store := infrasessionrunner.NewStore(kvstore.NewKubernetesStore(fake.NewSimpleClientset()), "test")
+	manager := &capturingPoolSettingsManager{}
+	routes := &recordingSessionRouteRepository{}
+	server := &Server{sessionManager: manager, sessionRunnerStore: store, sessionRouteRepo: routes}
+
+	_, err := server.createPoolSession(
+		context.Background(),
+		testAuthorizedRoute(t, "pool", nil),
+		"session",
+		entities.StartRequest{WorkspaceID: "tpl_owned"},
+		"user",
+		nil,
+	)
+
+	require.NoError(t, err)
+	require.NotNil(t, manager.request)
+	require.Equal(t, "tpl_owned", manager.request.ContextTemplateID)
+	require.Equal(t, "tpl_owned", routes.route.ContextTemplateID)
+}
+
 func TestPoolSessionDoesNotIgnoreSettingsAuthorizationError(t *testing.T) {
 	// No allocation store: the function must stop before enqueueing anything.
 	server := &Server{sessionManager: rejectedProfileSettingsManager{}}

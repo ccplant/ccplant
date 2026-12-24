@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,6 +16,8 @@ import (
 
 	"github.com/labstack/echo/v4"
 	"github.com/takutakahashi/agentapi-proxy/pkg/acp"
+	"github.com/takutakahashi/agentapi-proxy/pkg/acp/jsonrpc"
+	"github.com/takutakahashi/agentapi-proxy/pkg/executorproxy"
 )
 
 func TestSubscribeStatusStartsWithCurrentStatusAndDoesNotMissNextTransition(t *testing.T) {
@@ -82,6 +85,131 @@ func TestAsyncTaskTerminalDoesNotEndRunningPrompt(t *testing.T) {
 	}
 }
 
+func TestCancelClosesOutstandingAsyncTaskAndToolLifecycle(t *testing.T) {
+	t.Setenv("CCPLANT_EXECUTOR_REQUIRED", "0")
+	b := New(nil, "session", false, "", false)
+	b.emitUpdate(acp.SessionUpdate{
+		Kind:       acp.SessionUpdateKindToolCall,
+		ToolCallId: "exec-1",
+		Status:     acp.ToolCallStatusRunning,
+	})
+	b.emitUpdate(acp.SessionUpdate{
+		Kind:        acp.SessionUpdateKindAsyncTaskSpawned,
+		AsyncTaskId: "exec-1",
+		ToolCallId:  "exec-1",
+	})
+	if got := b.Status(); got != "running" {
+		t.Fatalf("status before cancel = %q, want running", got)
+	}
+
+	if err := b.Cancel(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := b.Status(); got != "stable" {
+		t.Fatalf("status after cancel = %q, want stable", got)
+	}
+
+	b.histMu.RLock()
+	history := append([]json.RawMessage(nil), b.history...)
+	b.histMu.RUnlock()
+	var asyncCancelled, toolCancelled bool
+	for _, raw := range history {
+		var envelope struct {
+			Params sessionUpdateParams `json:"params"`
+		}
+		if err := json.Unmarshal(raw, &envelope); err != nil {
+			t.Fatal(err)
+		}
+		update := envelope.Params.Update
+		if update.Kind == acp.SessionUpdateKindAsyncTaskStateUpdate && update.AsyncTaskId == "exec-1" && update.AsyncState == "cancelled" {
+			asyncCancelled = true
+		}
+		if update.Kind == acp.SessionUpdateKindToolCallUpdate && update.ToolCallId == "exec-1" && update.Status == acp.ToolCallStatusCancelled {
+			toolCancelled = true
+		}
+	}
+	if !asyncCancelled || !toolCancelled {
+		t.Fatalf("cancel lifecycle updates: async=%t tool=%t", asyncCancelled, toolCancelled)
+	}
+}
+
+func TestCancelClosesRunningToolWithoutAsyncTask(t *testing.T) {
+	t.Setenv("CCPLANT_EXECUTOR_REQUIRED", "0")
+	b := New(nil, "session", false, "", false)
+	b.emitUpdate(acp.SessionUpdate{
+		Kind:       acp.SessionUpdateKindToolCall,
+		ToolCallId: "terminal-1",
+		Status:     acp.ToolCallStatusRunning,
+	})
+
+	if err := b.Cancel(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	b.histMu.RLock()
+	history := append([]json.RawMessage(nil), b.history...)
+	b.histMu.RUnlock()
+	for _, raw := range history {
+		var envelope struct {
+			Params sessionUpdateParams `json:"params"`
+		}
+		if err := json.Unmarshal(raw, &envelope); err != nil {
+			t.Fatal(err)
+		}
+		update := envelope.Params.Update
+		if update.Kind == acp.SessionUpdateKindToolCallUpdate && update.ToolCallId == "terminal-1" && update.Status == acp.ToolCallStatusCancelled {
+			return
+		}
+	}
+	t.Fatal("cancel did not close the running non-async tool call")
+}
+
+func TestCancelExecutorFenceOutlivesRequestContext(t *testing.T) {
+	dir := t.TempDir()
+	socket := filepath.Join(dir, "executor.sock")
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = listener.Close() }()
+	received := make(chan error, 1)
+	go func() {
+		conn, acceptErr := listener.Accept()
+		if acceptErr != nil {
+			received <- acceptErr
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		var request executorproxy.Request
+		if readErr := executorproxy.ReadJSON(conn, &request); readErr != nil {
+			received <- readErr
+			return
+		}
+		if request.Action != executorproxy.ActionCancelAll {
+			received <- fmt.Errorf("action = %q, want %q", request.Action, executorproxy.ActionCancelAll)
+			return
+		}
+		data, _ := json.Marshal(executorproxy.Exit{})
+		received <- executorproxy.WriteFrame(conn, executorproxy.FrameExit, data)
+	}()
+
+	t.Setenv("CCPLANT_EXECUTOR_REQUIRED", "1")
+	t.Setenv("CCPLANT_EXECUTOR_SOCKET", socket)
+	requestCtx, cancelRequest := context.WithCancel(context.Background())
+	cancelRequest()
+	if err := New(nil, "session", false, "", false).Cancel(requestCtx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-received:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("executor did not receive cancellation after request context ended")
+	}
+}
+
 func TestFinishPromptPersistsContextCancellationAsCancelledResult(t *testing.T) {
 	b := New(nil, "session-1", false, "", false)
 	historyFile := filepath.Join(t.TempDir(), "history.jsonl")
@@ -90,7 +218,7 @@ func TestFinishPromptPersistsContextCancellationAsCancelledResult(t *testing.T) 
 	}
 
 	clientID := json.RawMessage(`7`)
-	b.finishPrompt(clientID, "", fmt.Errorf("acp session/prompt: %w", context.Canceled))
+	b.finishPrompt(clientID, acp.PromptResult{}, fmt.Errorf("acp session/prompt: %w", context.Canceled))
 
 	data, err := os.ReadFile(historyFile)
 	if err != nil {
@@ -446,4 +574,46 @@ func mustMarshalUserPrompt(t *testing.T, text string) json.RawMessage {
 		t.Fatalf("failed to marshal user prompt: %v", err)
 	}
 	return raw
+}
+
+func TestTypedPromptFailurePersistsAndRestoresStatus(t *testing.T) {
+	const meta = `{"jetbrains":{"air":{"version":1,"sessionFailure":{"id":"turn:error","revision":2,"severity":"error","title":"Turn failed","category":"future","details":"details","actions":["retry"]}}}}`
+	for _, transport := range []string{"result", "rpc error"} {
+		t.Run(transport, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "history.jsonl")
+			b := New(nil, "session-1", false, "", false)
+			if err := b.SetHistoryFile(path); err != nil {
+				t.Fatal(err)
+			}
+			b.setPromptRunning(true)
+			result := acp.PromptResult{StopReason: acp.StopReasonEndTurn}
+			var promptErr error
+			if transport == "result" {
+				result.Meta = json.RawMessage(meta)
+			} else {
+				promptErr = &jsonrpc.RPCError{Code: -32003, Message: "Quota exceeded", Data: json.RawMessage(`{"_meta":` + meta + `}`)}
+			}
+			b.finishPrompt(json.RawMessage(`1`), result, promptErr)
+			if got := b.Status(); got != "error" {
+				t.Fatalf("terminal status = %q", got)
+			}
+			restored := New(nil, "session-1", false, "", false)
+			if err := restored.SetHistoryFile(path); err != nil {
+				t.Fatal(err)
+			}
+			if got := restored.Status(); got != "error" {
+				t.Fatalf("restored status = %q", got)
+			}
+			messages := restored.Messages()
+			if len(messages) != 2 || !bytes.Contains(messages[0], []byte(`"sessionUpdate":"session_info_update"`)) ||
+				!bytes.Contains(messages[0], []byte(meta)) {
+				t.Fatalf("unexpected history: %s", messages)
+			}
+			restored.setPromptRunning(true)
+			restored.finishPrompt(json.RawMessage(`2`), acp.PromptResult{StopReason: acp.StopReasonEndTurn}, nil)
+			if got := restored.Status(); got != "stable" {
+				t.Fatalf("successful retry status = %q", got)
+			}
+		})
+	}
 }

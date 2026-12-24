@@ -5,12 +5,12 @@ import (
 	"testing"
 )
 
-func TestClaudeAsyncTasksMetaUsesACPMetadataExtensionPoint(t *testing.T) {
-	raw, err := json.Marshal(ClientCapabilities{Meta: ClaudeAsyncTasksMeta()})
+func TestAIRCapabilitiesMetaUsesACPMetadataExtensionPoint(t *testing.T) {
+	raw, err := json.Marshal(ClientCapabilities{Meta: AIRCapabilitiesMeta()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	const want = `{"_meta":{"jetbrains":{"air":{"capabilities":["asyncTasks"],"version":1}}}}`
+	const want = `{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false,"_meta":{"jetbrains":{"air":{"capabilities":["asyncTasks","recommendedValue","sessionFailure","diffPatch","agentFileChangeReport","customInstructions"],"version":1}},"terminal_output_delta":true}}`
 	if string(raw) != want {
 		t.Fatalf("capabilities JSON = %s, want %s", raw, want)
 	}
@@ -18,6 +18,7 @@ func TestClaudeAsyncTasksMetaUsesACPMetadataExtensionPoint(t *testing.T) {
 
 func TestCompactionCapabilitySerializesAsSupportedEmptyObject(t *testing.T) {
 	raw, err := json.Marshal(ClientCapabilities{
+		Filesystem: FileSystemCapabilities{},
 		Session: &ClientSessionCapabilities{
 			Compaction: &CompactionCapabilities{},
 		},
@@ -50,5 +51,36 @@ func TestSessionUpdateDecodesClaudeAsyncTaskLifecycle(t *testing.T) {
 	}
 	if update.Kind != SessionUpdateKindAsyncTaskStateUpdate || update.AsyncTaskId != "worker-1" || update.AsyncState != "completed" {
 		t.Fatalf("unexpected async task update: %+v", update)
+	}
+}
+
+func TestConfigOptionRequestValueTypes(t *testing.T) {
+	for _, tt := range []struct {
+		body  string
+		valid bool
+	}{
+		{`{"configId":"model","value":"default"}`, true},
+		{`{"configId":"feature","type":"boolean","value":false}`, true},
+		{`{"configId":"feature","type":"boolean","value":true}`, true},
+		{`{"configId":"feature","type":"boolean","value":"false"}`, false},
+		{`{"configId":"feature","type":"boolean","value":null}`, false},
+		{`{"configId":"feature","value":false}`, false},
+	} {
+		var params SessionSetConfigOptionParams
+		if err := json.Unmarshal([]byte(tt.body), &params); err != nil {
+			t.Fatal(err)
+		}
+		if params.HasValidValue() != tt.valid {
+			t.Errorf("unexpected validation for %s", tt.body)
+		}
+		if tt.valid {
+			wire, err := json.Marshal(params)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(wire) != `{"sessionId":"",`+tt.body[1:] {
+				t.Errorf("wire = %s for %s", wire, tt.body)
+			}
+		}
 	}
 }

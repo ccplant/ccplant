@@ -4,8 +4,19 @@
 {{- $managerS3 := .Values.s3 | default dict -}}
 {{- $workspace := .Values.workspace | default dict -}}
 {{- $workspaceS3 := $workspace.s3 | default dict -}}
-{{- $hasSessionConfig := or .Values.session.nodeSelector .Values.session.affinity .Values.session.tolerations .Values.session.podTemplate -}}
+{{- $managerIdentity := include "session-manager.workloadIdentity" .Values | fromYaml -}}
+{{- $sessionIdentity := include "session-manager.workloadIdentity" .Values.session | fromYaml -}}
+{{- $podResources := .Values.session.podResources | default dict -}}
+{{- $hasSessionPodTemplate := or .Values.session.podAnnotations .Values.extraContainers .Values.extraVolumes $sessionIdentity.env -}}
+{{- $hasSessionSettings := or .Values.session.nodeSelector .Values.session.affinity .Values.session.tolerations $podResources.requests $podResources.limits -}}
+{{- $hasSessionConfig := or $hasSessionSettings $hasSessionPodTemplate -}}
 {{- $podAnnotations := deepCopy (.Values.podAnnotations | default dict) -}}
+{{- if or $podResources.requests $podResources.limits -}}
+{{- $_ := set $podAnnotations "checksum/session-pod-resources" ($podResources | toJson | sha256sum) -}}
+{{- end -}}
+{{- with .Values.session.podAnnotations -}}
+{{- $_ := set $podAnnotations "checksum/session-pod-annotations" (. | toJson | sha256sum) -}}
+{{- end -}}
 {{- if .Values.metrics.enabled -}}
 {{- $_ := set $podAnnotations "prometheus.io/scrape" "true" -}}
 {{- $_ := set $podAnnotations "prometheus.io/port" (.Values.metrics.port | toString) -}}
@@ -94,19 +105,22 @@ spec:
             - {name: AGENTAPI_SESSION_PERSISTENCE_BACKEND, value: {{ $sessionPersistenceBackend | quote }}}
             - {name: AGENTAPI_SESSION_PERSISTENCE_SUSPEND_AFTER, value: {{ $sessionPersistence.suspendAfter | default "1h" | quote }}}
             {{- include "session-manager.s3ConfigEnv" (dict "s3" $sessionPersistenceS3 "prefix" "AGENTAPI_SESSION_PERSISTENCE_S3") | nindent 12 }}
+            {{- with $managerIdentity.env }}{{ toYaml . | nindent 12 }}{{- end }}
             - {name: AGENTAPI_K8S_SESSION_NAMESPACE, value: {{ .Release.Namespace | quote }}}
             - {name: AGENTAPI_K8S_SESSION_IMAGE, value: {{ .Values.session.image | default (include "session-manager.image" .) | quote }}}
             - {name: AGENTAPI_K8S_SESSION_NETWORK_FILTER_IMAGE, value: {{ .Values.session.networkFilterImage | quote }}}
             - {name: AGENTAPI_K8S_SESSION_IMAGE_PULL_POLICY, value: {{ .Values.session.imagePullPolicy | quote }}}
-            - {name: AGENTAPI_K8S_SESSION_SERVICE_ACCOUNT, value: {{ .Values.session.serviceAccountName | quote }}}
+            - {name: AGENTAPI_K8S_SESSION_SERVICE_ACCOUNT, value: {{ include "session-manager.sessionServiceAccountName" . | quote }}}
+            - {name: AGENTAPI_K8S_SESSION_USE_LOCAL_SERVICE_ACCOUNT, value: {{ .Values.session.serviceAccount.create | quote }}}
             - {name: AGENTAPI_K8S_SESSION_DISABLE_SERVICE_LINKS, value: {{ .Values.session.isolation.disableServiceLinks | quote }}}
-            - {name: AGENTAPI_K8S_SESSION_DISABLE_SERVICE_ACCOUNT_TOKEN, value: {{ .Values.session.isolation.disableServiceAccountToken | quote }}}
+            - {name: AGENTAPI_K8S_SESSION_DISABLE_SERVICE_ACCOUNT_TOKEN, value: {{ include "session-manager.disableSessionServiceAccountToken" . | quote }}}
             - {name: AGENTAPI_K8S_SESSION_BASE_PORT, value: {{ .Values.session.basePort | quote }}}
-            - {name: AGENTAPI_K8S_SESSION_CPU_REQUEST, value: {{ .Values.session.resources.requests.cpu | quote }}}
-            - {name: AGENTAPI_K8S_SESSION_CPU_LIMIT, value: {{ .Values.session.resources.limits.cpu | quote }}}
-            - {name: AGENTAPI_K8S_SESSION_MEMORY_REQUEST, value: {{ .Values.session.resources.requests.memory | quote }}}
-            - {name: AGENTAPI_K8S_SESSION_MEMORY_LIMIT, value: {{ .Values.session.resources.limits.memory | quote }}}
+            - {name: AGENTAPI_K8S_SESSION_CPU_REQUEST, value: {{ dig "resources" "requests" "cpu" "" .Values.session | quote }}}
+            - {name: AGENTAPI_K8S_SESSION_CPU_LIMIT, value: {{ dig "resources" "limits" "cpu" "" .Values.session | quote }}}
+            - {name: AGENTAPI_K8S_SESSION_MEMORY_REQUEST, value: {{ dig "resources" "requests" "memory" "" .Values.session | quote }}}
+            - {name: AGENTAPI_K8S_SESSION_MEMORY_LIMIT, value: {{ dig "resources" "limits" "memory" "" .Values.session | quote }}}
             - {name: AGENTAPI_K8S_SESSION_EXECUTOR_ENABLED, value: {{ dig "enabled" false .Values.session.executor | quote }}}
+            - {name: AGENTAPI_K8S_SESSION_EXECUTOR_AUDIT_DISABLED, value: {{ not (dig "auditEnabled" true .Values.session.executor) | quote }}}
             - {name: AGENTAPI_K8S_SESSION_EXECUTOR_CPU_REQUEST, value: {{ dig "resources" "requests" "cpu" "10m" .Values.session.executor | quote }}}
             - {name: AGENTAPI_K8S_SESSION_EXECUTOR_CPU_LIMIT, value: {{ dig "resources" "limits" "cpu" "2" .Values.session.executor | quote }}}
             - {name: AGENTAPI_K8S_SESSION_EXECUTOR_MEMORY_REQUEST, value: {{ dig "resources" "requests" "memory" "512Mi" .Values.session.executor | quote }}}
@@ -119,26 +133,38 @@ spec:
             - {name: AGENTAPI_K8S_SESSION_MOLI_CPU_LIMIT, value: {{ dig "resources" "limits" "cpu" "1" .Values.session.moli | quote }}}
             - {name: AGENTAPI_K8S_SESSION_MOLI_MEMORY_REQUEST, value: {{ dig "resources" "requests" "memory" "128Mi" .Values.session.moli | quote }}}
             - {name: AGENTAPI_K8S_SESSION_MOLI_MEMORY_LIMIT, value: {{ dig "resources" "limits" "memory" "512Mi" .Values.session.moli | quote }}}
-            - {name: AGENTAPI_K8S_SESSION_DIND_ROOTLESS, value: {{ dig "dind" "rootless" false .Values.session | quote }}}
+            {{- $dind := dig "dind" (dict) .Values.session }}
+            {{- $dindMode := dig "mode" "privileged" $dind }}
+            {{- if hasKey $dind "rootless" }}
+            {{- $dindMode = ternary "pod-userns" "privileged" (get $dind "rootless") }}
+            {{- end }}
+            {{- if not (has $dindMode (list "privileged" "pod-userns")) }}
+            {{- fail (printf "unsupported session.dind.mode %q: expected privileged or pod-userns" $dindMode) }}
+            {{- end }}
+            - {name: AGENTAPI_K8S_SESSION_DIND_MODE, value: {{ $dindMode | quote }}}
             - {name: AGENTAPI_K8S_SESSION_DIND_IMAGE, value: {{ dig "dind" "image" "docker:dind" .Values.session | quote }}}
-            - {name: AGENTAPI_K8S_SESSION_DIND_CPU_REQUEST, value: {{ dig "dind" "resources" "requests" "cpu" "2" .Values.session | quote }}}
-            - {name: AGENTAPI_K8S_SESSION_DIND_CPU_LIMIT, value: {{ dig "dind" "resources" "limits" "cpu" "2" .Values.session | quote }}}
-            - {name: AGENTAPI_K8S_SESSION_DIND_MEMORY_REQUEST, value: {{ dig "dind" "resources" "requests" "memory" "2Gi" .Values.session | quote }}}
-            - {name: AGENTAPI_K8S_SESSION_DIND_MEMORY_LIMIT, value: {{ dig "dind" "resources" "limits" "memory" "2Gi" .Values.session | quote }}}
+            - {name: AGENTAPI_K8S_SESSION_DIND_CPU_REQUEST, value: {{ dig "dind" "resources" "requests" "cpu" "" .Values.session | quote }}}
+            - {name: AGENTAPI_K8S_SESSION_DIND_CPU_LIMIT, value: {{ dig "dind" "resources" "limits" "cpu" "" .Values.session | quote }}}
+            - {name: AGENTAPI_K8S_SESSION_DIND_MEMORY_REQUEST, value: {{ dig "dind" "resources" "requests" "memory" "" .Values.session | quote }}}
+            - {name: AGENTAPI_K8S_SESSION_DIND_MEMORY_LIMIT, value: {{ dig "dind" "resources" "limits" "memory" "" .Values.session | quote }}}
             - {name: AGENTAPI_K8S_SESSION_PVC_ENABLED, value: {{ .Values.session.pvc.enabled | quote }}}
             - {name: AGENTAPI_K8S_SESSION_PVC_STORAGE_CLASS, value: {{ .Values.session.pvc.storageClass | quote }}}
             - {name: AGENTAPI_K8S_SESSION_PVC_STORAGE_SIZE, value: {{ .Values.session.pvc.storageSize | quote }}}
             - {name: AGENTAPI_K8S_SESSION_POD_START_TIMEOUT, value: {{ .Values.session.podStartTimeout | quote }}}
             - {name: AGENTAPI_K8S_SESSION_POD_STOP_TIMEOUT, value: {{ .Values.session.podStopTimeout | quote }}}
-            {{- if or .Values.session.nodeSelector .Values.session.affinity .Values.session.tolerations }}
+            {{- if $hasSessionSettings }}
             - {name: AGENTAPI_K8S_SESSION_CONFIG_FILE, value: "/etc/k8s-session-config/k8s-session-config.yaml"}
             {{- end }}
-            {{- if .Values.session.podTemplate }}
+            {{- if $hasSessionPodTemplate }}
             - {name: AGENTAPI_K8S_SESSION_POD_TEMPLATE_FILE, value: "/etc/k8s-session-config/session-pod-template.yaml"}
             {{- end }}
             - {name: AGENTAPI_K8S_SESSION_PROVISIONER_PROXY_URL, value: {{ printf "http://%s.%s.svc.cluster.local:%v" (include "session-manager.fullname" .) .Release.Namespace .Values.service.port | quote }}}
             - name: AGENTAPI_K8S_SESSION_PROVISIONER_TOKEN
               valueFrom: {secretKeyRef: {name: {{ required "session.provisioner.tokenSecretRef.name is required" .Values.session.provisioner.tokenSecretRef.name | quote }}, key: {{ .Values.session.provisioner.tokenSecretRef.key | quote }}}}
+            {{- with .Values.session.workloadIdentityProfiles }}
+            - name: AGENTAPI_K8S_WORKLOAD_IDENTITY_PROFILES
+              value: {{ include "session-manager.workloadIdentityProfiles" $ | quote }}
+            {{- end }}
             {{- with .Values.extraEnv }}{{ toYaml . | nindent 12 }}{{- end }}
           {{- with .Values.extraEnvFrom }}
           envFrom: {{ toYaml . | nindent 12 }}
@@ -148,25 +174,23 @@ spec:
           {{- with .Values.resources }}
           resources: {{ toYaml . | nindent 12 }}
           {{- end }}
-          {{- if $hasSessionConfig }}
+          {{- if or $hasSessionConfig $managerIdentity.volumes }}
           volumeMounts:
+            {{- if $hasSessionConfig }}
             - name: session-config
               mountPath: /etc/k8s-session-config
               readOnly: true
+            {{- end }}
+            {{- with $managerIdentity.volumeMounts }}{{ toYaml . | nindent 12 }}{{- end }}
           {{- end }}
-        {{- with .Values.extraContainers }}
-        {{- toYaml . | nindent 8 }}
-        {{- end }}
-      {{- if or $hasSessionConfig .Values.extraVolumes }}
+      {{- if or $hasSessionConfig $managerIdentity.volumes }}
       volumes:
         {{- if $hasSessionConfig }}
         - name: session-config
           configMap:
             name: {{ include "session-manager.fullname" . }}-session-config
         {{- end }}
-        {{- with .Values.extraVolumes }}
-        {{- toYaml . | nindent 8 }}
-        {{- end }}
+        {{- with $managerIdentity.volumes }}{{ toYaml . | nindent 8 }}{{- end }}
       {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector: {{ toYaml . | nindent 8 }}

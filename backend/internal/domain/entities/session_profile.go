@@ -1,6 +1,7 @@
 package entities
 
 import (
+	"maps"
 	"time"
 
 	"github.com/takutakahashi/agentapi-proxy/pkg/modelprovider"
@@ -9,6 +10,7 @@ import (
 // SessionProfile represents a named, reusable session configuration for a tenant
 type SessionProfile struct {
 	id                   string
+	version              int
 	name                 string
 	description          string
 	userID               string
@@ -51,16 +53,22 @@ type SessionProfileConfig struct {
 	sourceProfileID string
 	// secretIDs selects settings-scoped secrets that sessions created with this
 	// profile may retrieve through the session-control secret API.
-	secretIDs          []string
-	authorizedTeamIDs  []string
-	githubRepositories []string
-	skills             []string
-	piPackages         []string
-	files              []ProfileFile
-	repositories       []ProfileRepository
-	mcpServers         *MCPServersSettings
-	sessionState       *SessionStateConfig
-	policyYAML         string
+	secretIDs              []string
+	compatibleAPISecretID  string
+	compatibleAPISecretIDs map[string]string
+	// resolvedSecretReferences binds every inherited Secret ID to the Settings
+	// owner from which it was selected. It is populated only while resolving a
+	// profile graph and is never persisted as caller-controlled profile data.
+	resolvedSecretReferences []ProfileSecretReference
+	authorizedTeamIDs        []string
+	githubRepositories       []string
+	skills                   []string
+	piPackages               []string
+	files                    []ProfileFile
+	repositories             []ProfileRepository
+	mcpServers               *MCPServersSettings
+	sessionState             *SessionStateConfig
+	policyYAML               string
 }
 
 // SessionStateConfig selects profile-owned Storage-backed state.
@@ -103,6 +111,7 @@ func NewSessionProfile(id, name, userID string) *SessionProfile {
 	now := time.Now()
 	return &SessionProfile{
 		id:        id,
+		version:   1,
 		name:      name,
 		userID:    userID,
 		scope:     ScopeUser,
@@ -113,6 +122,22 @@ func NewSessionProfile(id, name, userID string) *SessionProfile {
 
 // ID returns the profile ID
 func (p *SessionProfile) ID() string { return p.id }
+
+// Version returns the immutable revision number represented by this profile.
+func (p *SessionProfile) Version() int {
+	if p.version < 1 {
+		return 1
+	}
+	return p.version
+}
+
+// SetVersion restores a persisted profile revision number.
+func (p *SessionProfile) SetVersion(version int) {
+	if version < 1 {
+		version = 1
+	}
+	p.version = version
+}
 
 // Name returns the profile name
 func (p *SessionProfile) Name() string { return p.name }
@@ -380,11 +405,44 @@ func (c *SessionProfileConfig) SourceSessionProfileID() string { return c.source
 // SetSourceSessionProfileID sets the profile referenced for environment and MCP settings.
 func (c *SessionProfileConfig) SetSourceSessionProfileID(id string) { c.sourceProfileID = id }
 
+func (c *SessionProfileConfig) CompatibleAPISecretID() string { return c.compatibleAPISecretID }
+
+func (c *SessionProfileConfig) SetCompatibleAPISecretID(id string) { c.compatibleAPISecretID = id }
+
+func (c *SessionProfileConfig) CompatibleAPISecretIDs() map[string]string {
+	return maps.Clone(c.compatibleAPISecretIDs)
+}
+
+func (c *SessionProfileConfig) SetCompatibleAPISecretIDs(ids map[string]string) {
+	c.compatibleAPISecretIDs = maps.Clone(ids)
+	if ids != nil {
+		c.compatibleAPISecretID = ""
+	}
+}
+
+func (c *SessionProfileConfig) EffectiveCompatibleAPISecretIDs() map[string]string {
+	if c.compatibleAPISecretID != "" {
+		return map[string]string{"codex": c.compatibleAPISecretID, "claude": c.compatibleAPISecretID, "pi": c.compatibleAPISecretID}
+	}
+	return c.CompatibleAPISecretIDs()
+}
+
 // SecretIDs returns the settings Secret references selected by this profile.
 func (c *SessionProfileConfig) SecretIDs() []string { return copyStringSlice(c.secretIDs) }
 
 // SetSecretIDs sets the settings Secret references selected by this profile.
 func (c *SessionProfileConfig) SetSecretIDs(ids []string) { c.secretIDs = copyStringSlice(ids) }
+
+// ResolvedSecretReferences returns the scope-bound launch capability produced
+// while resolving this profile and its sources.
+func (c *SessionProfileConfig) ResolvedSecretReferences() []ProfileSecretReference {
+	return append([]ProfileSecretReference(nil), c.resolvedSecretReferences...)
+}
+
+// SetResolvedSecretReferences replaces the internal scope-bound capability.
+func (c *SessionProfileConfig) SetResolvedSecretReferences(refs []ProfileSecretReference) {
+	c.resolvedSecretReferences = append([]ProfileSecretReference(nil), refs...)
+}
 
 // GitHubRepositories returns additional repositories made available by this profile.
 func (c *SessionProfileConfig) GitHubRepositories() []string {

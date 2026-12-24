@@ -476,7 +476,7 @@ sessionManager:
       name: ""
       labels: {}
       explicitOnly: false
-      priority: -1
+      weight: 1
       binding:
         subjectType: all
         role: use
@@ -587,11 +587,11 @@ sessionManager:
     serviceAccountName: agentapi-proxy-session
     rbac:
       create: true
-    image: "ghcr.io/ccplant/ccplant-agent:assets-ce09c6ee4aaafad5d9ad6a933def96ce"
+    image: "ghcr.io/ccplant/ccplant-agent:assets-41fa05ca721bb28d5adc05ee201f7d9f"
     # Source image for the ccplant binary injected into session Pods.
     # Empty follows the session-manager image.
     cliImage: ""
-    networkFilterImage: "ghcr.io/takutakahashi/nfa@sha256:2d123570c93026e193b45219bd80e20ce4a869049c76fd2212c86db96c6beee8"
+    networkFilterImage: "ghcr.io/takutakahashi/nfa@sha256:766f5ffe014506ba534eb33fd8a28b4ad8be9e06ad653c4c87a14df331742fbc"
     networkFilter:
       resources:
         requests: {cpu: "250m", memory: "256Mi"}
@@ -607,8 +607,9 @@ sessionManager:
       requests: {cpu: "500m", memory: "512Mi"}
       limits: {cpu: "2", memory: "4Gi"}
     executor:
-      # Opt in to isolating model-generated shell commands in a sidecar.
-      enabled: false
+      # Route Bash through the audited executor sidecar.
+      enabled: true
+      auditEnabled: true
       resources:
         requests: {cpu: "10m", memory: "512Mi"}
         limits: {cpu: "2", memory: "4Gi"}
@@ -620,6 +621,8 @@ sessionManager:
       resources:
         requests: {cpu: 100m, memory: 128Mi}
         limits: {cpu: "1", memory: 512Mi}
+    dind:
+      image: docker:dind
     pvc:
       enabled: false
       storageClass: ""
@@ -1228,12 +1231,12 @@ kubernetesSession:
   # Container image for session pods
   # Independent asset image; use an immutable tag or digest.
   # Outside Helm the equivalent runtime override is AGENTAPI_K8S_SESSION_IMAGE.
-  image: "ghcr.io/ccplant/ccplant-agent:assets-ce09c6ee4aaafad5d9ad6a933def96ce"
+  image: "ghcr.io/ccplant/ccplant-agent:assets-41fa05ca721bb28d5adc05ee201f7d9f"
   # CLI source follows the manager release; override for a custom registry.
   cliImage: ""
 
   # Container image for the network-filter sidecar and initContainer (sandbox feature)
-  networkFilterImage: "ghcr.io/takutakahashi/nfa@sha256:2d123570c93026e193b45219bd80e20ce4a869049c76fd2212c86db96c6beee8"
+  networkFilterImage: "ghcr.io/takutakahashi/nfa@sha256:766f5ffe014506ba534eb33fd8a28b4ad8be9e06ad653c4c87a14df331742fbc"
 
   # Resource configuration for the network-filter sidecar and initContainer (sandbox feature)
   networkFilter:
@@ -1273,8 +1276,9 @@ kubernetesSession:
   # Run model-generated bash commands in a separate container cgroup. The
   # agent container reaches it through a Unix socket shared only within the Pod.
   executor:
-    # Opt in to isolating model-generated shell commands in a sidecar.
-    enabled: false
+    # Route Bash through the audited executor sidecar.
+    enabled: true
+    auditEnabled: true
     resources:
       requests:
         cpu: "10m"
@@ -1291,8 +1295,9 @@ kubernetesSession:
       requests: {cpu: 100m, memory: 128Mi}
       limits: {cpu: "1", memory: 512Mi}
   dind:
-    # Opt in to non-privileged DinD backed by Kubernetes Pod user namespaces.
-    rootless: false
+    # privileged runs legacy privileged DinD. pod-userns runs a rootful Docker
+    # daemon without privileged=true, isolated by a Kubernetes Pod user namespace.
+    mode: privileged
     image: docker:dind
     resources:
       requests: {cpu: "2", memory: 2Gi}

@@ -1,10 +1,107 @@
 # ccplant E2E
 
 実backendを検証するGo APIシナリオと、実frontendを検証するPlaywrightシナリオを、共通のAPI・worker・操作画面で実行します。
+`api.integration.preview-parallel-build` は GitHub Actions の job 依存関係と、両イメージの出力が配備に渡ることをローカルの workflow 定義で検証します。接続先や認証は不要です。
+`api.smoke.preview-revision` は公開 API の `/health` で正常応答と配備済み release version を確認します。公開 API URL を `E2E_TARGET_API_URL` に、完全な release version を `E2E_PARAM_EXPECTED_VERSION` に指定します。認証やリソース作成は不要です。
+`api.auth.request-tracing` は、存在しないセッションへの `/herdr/rpc` を送り、認証成功時は GitHub 認証とルーティング、401 時は API トークンのストア参照と拒否理由が同じリクエストトレースに出ることを確認します。OTLP 出力が有効な preview の API URL を `E2E_TARGET_API_URL` に、Tempo のクエリ URL（`/api/traces` の手前まで）を `E2E_PARAM_TEMPO_URL` に指定します。Tempo に Bearer 認証が必要な場合は `E2E_TEMPO_BEARER_TOKEN` を使用します。セッションや API トークンは作成しません。
 
-Addon は `api.integration.addon-security-boundary` でcatalog認証とresource labelの分離を、`api.integration.team-addon-security-boundary` でチーム登録のHTTPS・所有権・catalog・tag policy境界を、`frontend.integration.addon-trusted-shell` でiframe sandbox、capability brokerの往復、team scope固定、固定タグ強制、非許可タグ拒否を、`frontend.integration.team-addon-management` でチーム登録画面の最小権限とtag policy payloadを、`frontend.integration.addon-resource-dropdown` でリソースドロップダウン内のaddonグループ表示を検証します。
+
+`api.integration.pprof-internal-only` は `E2E_PARAM_PPROF_URL` に指定した IPv4 ループバック URL でヒーププロファイルを取得します。Fly.io preview では API Machine 内で実行し、Kubernetes では Pod 内またはポートフォワード経由で実行できます。`E2E_TARGET_API_URL` には公開 API の URL、`E2E_PARAM_BACKEND_IP` にはテスト実行元から到達可能なバックエンドの非ループバック IP を指定します。`E2E_TARGET_FRONTEND_URL` を指定するとフロントの経路も検証します。Kubernetes で Pod IP からの取得も検証する場合は `E2E_PARAM_EXPECT_POD_PPROF=true` を指定します。HTTP リクエストは認証情報を送信せず、シナリオはリソースを作成しません。
+
+`api.settings.team-creator-access` は実行ユーザーの権限を `session:read`、`session:create`、`session:delete` に絞った一時個人トークンを発行し、同じ非管理者トークンでチーム作成直後の所属と admin ロール、チーム名の変更、チームの Session Profile の作成・削除、Settings と Credentials の保存・取得・削除、チーム削除後の所属解除と Settings・Credentials の読み書き拒否を確認します。検証用のリソースは終了時に削除します。
+`api.integration.heartbeat-admission` は、認証済みの Manager heartbeat が本文を待つ間、同じ Manager の重複要求が 503 になり、切断後に再送できることを確認します。`E2E_TARGET_API_URL` には、本文をストリーミングできる単一の preview API インスタンスの URL を指定します。GitHub Bearer 認証で一時 Manager を作成し、終了時に削除します。
+
+`api.integration.runner-liveness-writes` は管理者認証で一時 Manager、Pool、runner 登録を作成します。Manager をオフラインのままにし、runner がポーリングで認証された後に割り当てを拒まれる場合も、連続ポーリングで生存時刻が変わらず、1 分後には更新されることを確認します。作成したリソースは終了時に削除します。セッションや Pod は起動しません。
+
+`api.integration.heartbeat-observability` は preview の API に直接接続し、Manager heartbeat、待機 runner の割り当てポーリング、実行中 runtime のポーリングが認証を拒否した際に相関 UUID を返すことを確認します。不正な形式の相関 ID は返しません。テストは認証情報を送信せず、リソースは作成しません。
+`api.auth.github-broker-lease-preview` は `E2E_TARGET_API_URL` の preview API に対して、broker credential の省略と一意なテスト用 credential が 401 を返すことを確認します。GitHub 認証や実セッションは不要です。
+
+`api.integration.github-broker-cleanup`は`E2E_BROKER_SERVER_BINARY`と`E2E_WORKER_BINARY`に指定した実 API と worker を、ローカルの隔離された SQLite と Redis で起動します。preview 検証では同じ PR の head SHA でビルドされた実行ファイルを指定します。認証なしの cleanup が拒否され、worker 起動で期限切れ lease が削除され、有効または期限不明の lease は残ることを検証します。PATH に`redis-server`が必要です。プロセスと一時 DB は終了時に破棄します。
+
+`api.integration.github-broker-libsql-faults` は preview image から取り出した `ccplant-server` の絶対パスを `E2E_BROKER_SERVER_BINARY` に、実 libSQL サーバーの `sqld` の絶対パスを `E2E_BROKER_LIBSQL_BINARY` に指定します。一時ディレクトリの空の DB とローカル HTTP プロキシを使い、一時 503、持続 503、応答停止をテスト用 lease の読み取りにだけ注入します。応答コード・再試行回数・5 秒の応答期限を確認し、API・DB・Redis のプロセスは終了時に停止します。実行環境の PATH に `redis-server` が必要です。
+
+`frontend.settings.admin-audit-events` は管理画面の監査ログ一覧でカーソル付きの次ページ、前ページへの復帰、Bash 引数の遅延取得を検証します。API の応答はブラウザー内で固定し、実環境の監査ログにはアクセスしません。
+
+`api.session.internal-poll-audit` は一時 Session Manager の内部コマンド待機で、空応答に監査イベント ID が付かず、認証なしの応答は管理 API から監査イベントを取得できることを確認します。管理者認証には既定の認証または `E2E_AUDIT_ADMIN_BEARER` を使います。一時登録は終了時に削除し、セッションや Pod は起動しません。
+
+`api.session.audit-events` は管理者認証で API の監査イベント ID から KV 上のメソッド・ルート・ステータス・IP を確認し、実 Session Pod の Bash を executor 経由で起動してセッション ID・引数・作業ディレクトリの保存を確認します。`E2E_PARAM_LIVE_SESSION=true`、executor を有効にした `E2E_PARAM_POOL`、`E2E_PARAM_MANAGER_NAMESPACE` が必要です。`E2E_KUBECTL` には Pod の読み取りと pods/exec ができるコマンドを指定できます。実行ユーザーに管理権限がない場合、preview 専用管理者の Bearer トークンを `E2E_AUDIT_ADMIN_BEARER` として実行プロセスに渡します。作成したセッションは削除し、監査イベントは KV に残ります。
+
+`frontend.auth.github-app-user-organizations` は GitHub App user Connection の作成・編集画面で、入力欄に残った org が保存リクエストに含まれ、既存割り当てとの競合時に API のメッセージが表示されることを確認します。テストログインの完了がログイン画面に表示され、ログイン Cookie が作成されないことも検証します。API の応答はブラウザー内で差し替えます。
+
+`api.auth.github-connection-test-mode` は github.com と GHES のテスト用 Connection を OAuth 設定なしで作成します。公開ログイン API と認証済みアカウント連携 API が GitHub 認可 URL を発行せず、認証済みセッションの dry-run が Connection のダミー資格情報を選択して値をマスクすることを確認します。`E2E_PARAM_POOL` に preview 専用 Pool を指定します。セッションは起動せず、作成した Connection を削除します。
+
+`api.auth.github-connection-catch-all` は preview 専用環境に完全一致用と `*` 用のテスト Connection を作成し、セッションの dry-run でそれぞれの repository owner に対する選択を確認します。`E2E_PARAM_POOL` に preview 専用 Pool を指定します。セッションは起動せず、作成した Connection を削除します。
+`frontend.integration.design-system` はResource画面が縮まない共通20rem sidebar、更新ボタンを置かない新規作成操作、mobile drawerを検証します。新規作成操作はdesktopでは通常フローの右上、mobileではラベルを表示しない丸い「＋」としてdevice safe areaを避けた右下の固定ボタンになり、各Resource画面で同じ配置と48px操作targetを使います。加えてWorkspace・Storage・Addonが共通resource primitiveを使い、mobileでSession一覧と同じcanvas・surface・角丸・44px以上の操作target・本文後のrow操作配置になること、trusted shellから分離iframeへ渡すallowlist済みsemantic appearance tokenも同じv1契約で描画されることを検証します。
+
+`frontend.integration.service-worker-routing` は旧push専用Service Workerから生成PWA Service Workerへの更新、旧`apis`・`others`・`cross-origin` cacheの削除、APIとSSEとlogin navigationのService Worker bypass、静的資産cache、offline document fallbackを実frontendで検証します。
+
+`frontend.integration.custom-webhook-repository` は Custom webhook のクローン先を編集し、既存の設定の再表示、テンプレートの保存、削除を確認します。API の応答はブラウザー内で差し替えます。
+
+Addon は `api.integration.addon-security-boundary` でcatalog認証とresource labelの分離を、`api.integration.team-addon-security-boundary` と `api.integration.system-addon-management` で外部permission manifestの取得・digest承認・永続化を検証します。APIシナリオには実manifestを返す公開HTTPS originを `E2E_PARAM_ADDON_MANIFEST_ORIGIN` で指定します。`frontend.integration.addon-trusted-shell` はiframe sandbox、実行直前のmanifest再照合、宣言変更時の起動拒否、team scope固定、固定タグ強制、非許可タグ拒否を検証します。`frontend.integration.addon-responsive-shell` はaddonのiframeを開いたまま、PCではトップバーとサイドバー、スマホではトップバーとナビゲーションドロップダウンが表示され続けることを検証します。`frontend.integration.team-addon-management` と `frontend.integration.system-addon-management` はmanifestに宣言されたcapability・tag policyを確認し、登録フォームから権限を直接指定せずdigestだけを承認登録することを検証します。`frontend.integration.addon-session-profile-selection` はprofile一覧を選択用fieldだけへ削減し、configやsecretをaddonへ渡さず、選択したprofile IDだけをWebhookへ反映します。`frontend.integration.code-review-addon-live` は実際に外部配備したCode Review addonをiframeで読み込み、ccplant認証を外部originへ送らず、`E2E_PARAM_ADDON_SCOPE=operator` のsystem-wide登録または`team`登録からskill限定Webhookを作成して自身で削除します。team登録時だけ`E2E_PARAM_TEAM_ID`が必要です。`frontend.integration.addon-resource-dropdown` はリソースドロップダウン内のaddonグループ表示を検証します。
+
+`frontend.session.opening` はセッション一覧からチャットを開き、アクセス権の応答が届く前にチャットの見出しと一覧に戻るリンクが表示されることを確認します。API の応答をブラウザー内で差し替えます。
+
+`frontend.session.sharing` は通常のセッション URL を表示し、公開チームと権限を保存・再表示できること、閲覧者の権限に応じて ACP 履歴とメッセージ送信欄が表示されることを確認します。ブラウザー内で API 応答を固定します。
+
+`api.session.sharing` は実セッションで、対象チームのメンバーと別チームのメンバーのアクセス、読み取りとメッセージ送信、全ログインユーザーへの公開、共有取り消しを確認します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_PARAM_TEAM_ID`、`E2E_PARAM_OTHER_TEAM_ID` が必要です。2 つのチーム ID は異なり、実行ユーザーは両方のチームで API トークンを作成できる必要があります。ACP プロンプトを 1 件送信し、作成したセッションとチームトークンを削除します。
+
+`frontend.session.acp-plan-operations` は preview の実チャット画面で、固定 ACP SSE と履歴応答を使い、plan の ID ごとの置換・削除と従来のチェックリスト表示を検証します。実セッションは作成しません。
+`frontend.session.acp-session-events` は preview の実チャット画面で、固定 ACP SSE と履歴応答を使い、compaction の ID ごとの状態と概要・エラーの開閉、notice の severity・詳細・安全な action を検証します。実セッションは作成しません。
+`frontend.session.acp-config-options` は実チャット画面で真偽値の型タグ、文字列選択との互換性、現在値・推奨値・既定値の区別、再読み込みと更新拒否を検証します。API 応答はブラウザ内で固定し、実セッションは作成しません。
+
+`frontend.session.acp-elicitation-form` と `frontend.session.acp-elicitation-url` は、チャット画面でフォームの複数選択・自由入力・取消・期限切れと、外部 URL の明示承認・完了通知・危険な URL の拒否を検証します。ブラウザー内で SSE、回答 API、外部サイトを固定します。実セッションや外部サービスへの接続は発生しません。
+
+`frontend.session.acp-air-failures` と `frontend.session.acp-air-diff` は、実チャット画面で AIR の障害をライブ表示し、ツール実行行でファイル差分を開閉できることと、履歴から同じ内容を復元できることことを検証します。API 応答はブラウザー内で固定し、実セッションは作成しません。
+
+`frontend.session.acp-air-terminal` は実チャット画面でツール結果にコマンド、作業ディレクトリ、出力、終了コードがライブ配信と履歴復元の両方で表示されることを検証します。API 応答はブラウザー内で固定し、実セッションは作成しません。
+
+`frontend.session.acp-air-file-changes` と `frontend.session.acp-air-model-catalog` は、実チャット画面で変更レポートのパスと取得不能の表示、モデルの表示名と選択肢、再読み込み後の状態を検証します。API 応答はブラウザー内で固定し、実セッションは作成しません。
+
+`api.session.acp-plan-operations` は専用 Pool で Codex、Claude、Pi の実セッションを起動し、Codex の Plan モードから識別子付き Markdown、Claude から識別子付きチェックリスト、Pi から通常応答が得られることを履歴 API で検証します。Claude の既定 Profile にモデル認証がない環境では、認証済みの Claude Session Profile を `E2E_PARAM_CLAUDE_SESSION_PROFILE_ID` に指定できます。`E2E_PARAM_LIVE_SESSION=true` と `E2E_PARAM_POOL` が必要です。シナリオが作成したセッションは終了時に削除します。
+
+`api.session.personal-github-repository-routing` はテスト用のClaude履歴を個人・チームWorkspaceにインポートし、それぞれから個人スコープのClaude ACPセッションを起動します。組織に紐づくgithub.com接続を利用してcloneできることを確認します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_PARAM_MANAGER_NAMESPACE`、`E2E_PARAM_REPOSITORY`（`owner/name`）、`E2E_PARAM_CONNECTION_ID`（その組織に紐づくgithub.com接続）、`E2E_PARAM_TEAM_ID` が必要です。指定接続では、実行者の連携済み認証情報または対象リポジトリのGitHub App installationを利用できるようにしてください。previewのnamespace内でPodのログとgitのoriginを読み取り、作成したセッションとWorkspaceを削除します。
+
+`api.session.runner-pod-resources` は、他のセッションが稼働していないチーム管理の preview 専用 pool で実 Session を作成し、runner Pod の `spec.resources` を確認します。preview Manager で `session.podResources.requests` に CPU `500m` とメモリ `1Gi`、`session.podResources.limits` に CPU `2` とメモリ `4Gi` を指定します。PodLevelResources が有効なクラスタと、`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_PARAM_MANAGER_NAMESPACE`、`E2E_PARAM_TEAM_ID` が必要です。`E2E_KUBECTL` で対象 Namespace を読み取れるコマンドを指定できます。作成した Session は終了時に削除します。
+
+`api.session.runner-pod-annotations` は preview 専用 namespace で実 runner Pod の annotation を確認します。preview Manager の values に `session.podAnnotations: {example.com/runner-purpose: "development"}` を指定し、専用 pool の supplier で `min_idle: 1` 以上を設定します。`E2E_PARAM_MANAGER_NAMESPACE` に対象 namespace を指定し、必要に応じて Pod の読み取り用コマンドを `E2E_KUBECTL` に指定します。シナリオはセッションを作成せず、モデル認証も使いません。
+
+`api.session.service-account` は Helm 管理の専用 ServiceAccount、実 Session Pod の割り当て、メインコンテナ内のトークンマウントを検証します。preview Manager で `session.serviceAccount.create=true` と `session.serviceAccount.automount=true` を設定し、`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_PARAM_MANAGER_NAMESPACE`、`E2E_PARAM_SERVICE_ACCOUNT_NAME` を指定します。`E2E_KUBECTL` には対象 Namespace の ServiceAccount と Pod の読み取り、および pods/exec が可能なコマンドを指定できます。トークンの内容は読み取らず、作成したセッションは終了時に削除します。
+
+`api.session.admin-runners-unix-endpoint` は実 Session Pod のプロセスに渡された `AGENTAPI_PROXY_ENDPOINT` と、その値で実行した `ccplant admin runners` が Unix ソケット経由で HTTP 403 を受け取ることを確認します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_PARAM_MANAGER_NAMESPACE` が必要です。Pod の読み取りと pods/exec が可能な `E2E_KUBECTL` を指定でき、作成したセッションは終了時に削除します。
+
+`api.integration.slackbot-team-settings-authorization` は個人 SlackBot の作成・更新時に未所属チームが拒否されることを検証し、一時 Bot を削除します。`api.integration.pool-supplier-authorized-lifecycle` は管理者認証で一時 Pool と登録待ち Manager を作成し、Supplier の作成・更新・削除を確認します。Manager の登録や Session の起動は行わず、作成したリソースを削除します。
+
+`api.integration.internal-proxy-aliases` は、Kubernetes preview で、フロントの `/api/v1/internal` と `/api/proxy/internal` がフロント Pod の nginx から Go の heartbeat ハンドラーに到達し、認証なしのリクエストを拒否することを確認します。通常の `/api/config` は Next.js から応答を受けます。`E2E_TARGET_FRONTEND_URL` を指定します。Ingress をポートフォワードする場合は `E2E_PARAM_FRONTEND_HOST` に Ingress のホスト名を指定します。専用の internalIngress を有効にした場合はテストの実行元を許可 CIDR に含めます。フロント nginx の CIDR 拒否を確認する場合は `E2E_PARAM_EXPECT_IP_DENIED=true` を指定します。フロント全体の CIDR 拒否を確認する場合は `E2E_PARAM_EXPECT_FRONTEND_IP_DENIED=true` を指定します。`E2E_PARAM_FORWARDED_FOR` でテスト用の転送ヘッダーを指定できます。リソースは作成しません。
+
+`api.session.profile-compatible-api-migration` は既存の互換 API 接続を保存時にシークレットへ移行し、通常の編集で設定が保持されること、古いリビジョンの移行が拒否されること、API キーが公開されないことを確認します。作成したプロファイルとシークレットは削除します。
+
+`api.session.compatible-api-settings-secret` は `compatible-api-settings` タグ付きの Secret だけを取得し、同じ Secret を各プロバイダに指定したプロファイルで Claude・Codex・Pi の実 Session を起動します。Pod 内のループバック HTTP fixture で各エージェントの設定に入った認証情報とカスタムパスを検証します。`E2E_PARAM_LIVE_SESSION=true` と preview 専用の `E2E_PARAM_POOL` が必要です。外部のモデル API は呼び出さず、テストが作成した Session、プロファイル、Secret を削除します。
+
+`frontend.settings.profile-compatible-api-secret-migration` は、保存済み接続の表示、移行先シークレット名の指定、保存および再表示を検証します。ブラウザーで API 応答を差し替えます。
+
+`frontend.settings.profile-compatible-api-secret-selection` は preview のプロファイル認証画面で同じシークレットを使い回し、Codex・Claude Code・Pi のデフォルトモデルを個別に保存・再表示できることを検証します。API 応答をブラウザーで差し替えます。
+
+`api.session.acp-air-instructions-terminal` は ACP 模擬アダプターで、Codex・Claude のカスタム指示と Pi のフォールバック、デバッグログへの非出力、ターミナル出力の順序・上限・履歴復元を確認します。モデル API は使いません。preview では `E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_PARAM_MANAGER_NAMESPACE` と、必要に応じて `E2E_KUBECTL` を指定します。作成したセッションは終了時に削除します。ローカルでは Node.js と `E2E_PARAM_LOCAL_CCPLANT_BINARY` に指定した ccplant バイナリを使います。
+
+`api.integration.kv-store-migrate-kms-cache` は `E2E_KV_SERVER_BINARY` に指定した `ccplant-server`（preview 検証では対象 API image のバイナリ）を実行します。一時 libSQL DB とループバック上の AWS KMS fixture を使い、129 スコープの移行で既定のキャッシュが鍵を再利用すること、`--branch-cache-max-entries=1` で再取得が起きること、0 が拒否されることを確認します。外部リソースは作成しません。
+
+`api.integration.kv-store-migrate-progress` は `E2E_KV_SERVER_BINARY` に指定した `ccplant-server`（preview 検証では preview API image のバイナリ）で `kv-store migrate --dry-run` を実行します。リモート libSQL の初期化を停止させるほか、ループバック上の Kubernetes API が一覧取得、移行元の再読み取り、移行先の読み取りを個別に停止させ、タイムアウト、待機中の進捗、標準出力の JSON を確認します。外部リソースは作成しません。
+
+`api.integration.kv-best-effort-writes` は `E2E_KV_SERVER_BINARY` に指定した `ccplant-server` を、preview 検証では対象 API image から取り出して起動します。一時ディレクトリの encrypted libSQL、encrypted PostgreSQL、Redis を使います。secondary のロックテーブルを SQL トランザクションで待たせた状態で、Session Manager の作成・更新・削除が 1.5 秒以内に応答することを確認します。worker の失敗をメトリクスで確認してからロックを解放し、キューが空になった後の差分を dry-run で照合します。PATH に `initdb`、`postgres`、`pg_ctl`、`redis-server` が必要です。DB と API は隔離したローカルプロセスとして起動し、外部のサービスには接続しません。
+
+`api.integration.kv-secondary-best-effort-startup` は `E2E_KV_SERVER_BINARY` に指定した `ccplant-server`（preview 検証では preview image から取り出したバイナリ）を起動し、secondary の libSQL が 503 を返すときも `best_effort` で API の `/health` が 200 になることを確認します。primary は一時ディレクトリの libSQL DB を使い、API、Redis、障害注入用 HTTP サーバーは終了時に停止します。PATH に `redis-server` が必要です。
+
+`api.integration.session-manager-heartbeat-recovery` は対象 preview image から取り出した `ccplant` の絶対パスを `E2E_MANAGER_BINARY` に指定します。Kubernetes Lease と親 API はループバックの fixture を使い、起動時の 503、heartbeat の無応答と 503、複数 pool を返した後の再送、liveness および進行時刻メトリクスを検証します。プロセスと fixture は終了時に停止し、クラスタ資源や認証情報は使いません。
+
+`api.integration.worker-control-startup-backoff` は `E2E_WORKER_BINARY` に指定した `ccplant`（preview 検証では preview image のバイナリ）を `worker` コマンドで起動します。隔離した control API が最初の 2 回に 502 を返し、同一プロセスが間隔を広げて再試行し、API 復旧後に lease 取得を開始することを確認します。
 
 ## ローカル起動
+
+`api.integration.kv-backfill-secret` は `E2E_KV_SERVER_BINARY` に指定した `ccplant-server`（preview 検証では preview image から取り出したバイナリ）を実行します。`E2E_KV_POSTGRES_BIN_DIR` に `initdb` と `pg_ctl` のディレクトリを指定し、非 root ユーザーで実行します。一時ディレクトリ内の libSQL と Unix ソケットで接続する PostgreSQL に別々の暗号鍵を設定します。Kubernetes API fixture からの初期コピー、バックエンドの自動選択、両方向のコピー、dry-run と再実行を確認し、テスト終了時に DB と fixture を破棄します。
+
+`api.session.claude-async-task-status-under-burst` は preview 専用 Pool の Session Pod 内で、そのイメージの `ccplant acp-server` と模擬 ACP エージェントを起動します。更新を集中させ、タスク完了と `end_turn` の後に `/status` が `stable` を返すことを検証します。モデル API は呼び出さず、Session と一時ファイルはテストが削除します。preview では `E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_PARAM_MANAGER_NAMESPACE` と、必要に応じて `E2E_KUBECTL` を指定します。ローカルでは `E2E_PARAM_LOCAL_CCPLANT_BINARY` に検証対象バイナリの絶対パスを指定します。Node.js と `mkfifo` が必要です。
+
+`api.integration.frontend-proxy-stdout` は、Helm でレンダリングしたサイドカー設定をローカルの nginx で起動し、アクセスログと上流エラーが stdout に出ること、正常なリクエストのクエリ文字列がアクセスログに含まれないことを確認します。Linux 上の PATH に Helm と nginx が必要です。`E2E_PARAM_LOCAL_NGINX=true` を指定してください。一時 Unix ソケットとループバックの上流サーバーはテスト終了時に破棄します。
 
 ```bash
 docker compose -f compose.yaml -f e2e/compose.yaml up --build
@@ -62,9 +159,18 @@ APIシナリオは`scenarios/api/*_test.go`、画面シナリオは`scenarios/fr
 
 ### API機能シナリオ
 
+`api.auth.github-app-user-connection` は管理APIでGitHub App user-to-server Connectionを作成し、従来OAuth scopeが指定されても`offline_access`へ固定されること、secretがレスポンスへ露出しないこと、ログイン開始時のGitHub認可URLも`offline_access`だけを要求することを検証します。`E2E_TARGET_FRONTEND_URL`にはpreview frontend URLが必要で、作成したConnectionは成功・失敗時とも削除します。外部GitHub認可や実token発行は行いません。
+
+`api.session.profile-versioning` は一時 Session Profile を5版まで更新し、現行＋直前3版だけが新しい順で保持されること、`session_profile_version` を指定した dry-run が過去版のタグを適用すること、過去版へのロールバックが版番号を再利用せず新しい最新版を作ることを検証します。実Sessionは起動せず、作成したProfileは成功・失敗時とも削除します。
+
 APIシナリオは、認証済みユーザー・未認証拒否、セッション検索と作成dry-run、設定マネージャー一覧、プロファイル／スケジュール／Webhook／SlackBot一覧、プロファイル／スケジュール／WebhookのCRUD、不正プロファイル／cron式の拒否、healthを検証します。`api.integration.slackbot-state-machine`は専用SlackBotをpausedで作成し、event side effectがないこと、resume後のDM `help` がmentionなしで認識され、表示されないephemeralではなく通常メッセージで返信されること、`channel_type` が欠落したD-prefixのDMでも `link` が未登録チャンネル警告へフォールスルーしないこと、未登録DMには設定警告を返信しないこと、チャンネルのmentionなし `help` はproduction ingressで拒否されること、default接続がbot自身のmessageへ警告返信して再帰しないこと、app_mentionだけをadmitすること、再pauseとdelete後に復活しないことを検証して、作成した設定を自身で削除します。
 
 `api.integration.slackbot-offline-delivery`はpausedのSlackBotへ`assume_active`付きsynthetic eventを注入し、Socket Mode workerを起動せずにproductionのSlackBot event handlerからSession Profileだけで指定したPR専用poolへ実sessionを作成します。runner inventoryでも同じpoolへの配置を確認し、同じSlack threadへの2件目が同じsessionを再利用すること、route経由の会話履歴にagent返信が現れることまで検証します。Slack workspace、Slack API、実tokenは使用しません。内部Slack worker relayのroute-only認可境界はcontroller回帰テストで検証します。`E2E_PARAM_LIVE_SESSION=true`と`E2E_PARAM_POOL`が必要で、`E2E_PARAM_AGENT_TYPE`の既定値は`pi`です。作成したSession Profile、SlackBot、sessionは成功・失敗にかかわらず削除します。手動確認ではpaused Botに対して`ccplant client slackbot simulate <id> --assume-active`でdry-runし、さらに`--execute`を付けると同じSlack非依存経路で実sessionを作成できます。
+
+`api.integration.slackbot-shared-credential-thread-reuse` は、Settings Secret を参照する paused SlackBot に synthetic event を送り、起動中を含め、起動者とは別の利用許可済みメンバーによる同じスレッドのメンションなし返信が既存セッションにルーティングされ、セッションが1件のままであることを確認します。実セッションを作成するため `E2E_PARAM_LIVE_SESSION=true` と PR 専用の `E2E_PARAM_POOL` が必要です。Slack API、管理者向けランナー一覧、モデルへのメッセージ送信は使用しません。一時的な Settings Secret、SlackBot、Session Profile、セッションはシナリオが削除します。
+
+`api.integration.slackbot-initial-reply-replay` は同じ offline fixture を使い、初回返信が履歴に現れた後に内部 Slack worker SSE を購読します。synthetic event の relay cursor で初回返信を取得し、同じスレッドの再利用時には履歴を要求しないことを確認します。既存の offline delivery のパラメータに加え、対象環境の `E2E_SLACK_WORKER_TOKEN` を実行プロセスの環境変数に渡してください。実 Slack 投稿は行わず、一時リソースはシナリオが削除します。
+両シナリオで、対象環境の既定設定にモデル認証がない場合は、認証設定済みの参照元 Session Profile の ID を `E2E_PARAM_SOURCE_SESSION_PROFILE_ID` に指定してください。シナリオは参照元を継承した一時プロファイルを作成して削除します。
 
 `api.integration.slackbot-workspace-selector`はworkspaceへ任意タグを保存し、SlackBotにworkspaceの名前・タグselectorを保存して、起動dry-runで両方に一致するworkspaceが選ばれることを確認します。そのworkspaceを削除して同名・同タグのworkspaceへ入れ替えた後、SlackBot設定を更新しなくても新しいworkspaceへ解決されることまで検証し、作成したSlackBotとworkspaceを自身で削除します。previewでは認可済みのPR専用poolを`E2E_PARAM_POOL`へ指定してください。
 
@@ -72,13 +178,23 @@ APIシナリオは、認証済みユーザー・未認証拒否、セッショ�
 
 `api.settings.secret-values-patch` は一時 Settings Secret を作成し、既存値を読み返さずに未指定keyの保持、値の上書き、keyの追加・削除、削除keyのprojection除去、version conflictと全key削除の拒否を検証します。作成・更新・一覧レスポンスに値が含まれないことも確認し、作成したSecretを自身で削除します。
 
+`api.settings.team-profile-personal-credentials` はAnthropic互換接続と`claude_auth_mode`を持つ一時team Session Profileを個人設定で有効化し、team所有とprofile由来の設定scopeを維持したまま、個人セッションの実効`credential_source`が`session_user`になり、team profileのauth modeとendpointが個人認証へ混入しないことをpreview dry-runで検証します。`E2E_PARAM_POOL`にpreview専用Poolが必要で、個人設定は元の値へ戻し、作成したProfileも削除します。
+
+`frontend.settings.mcp-server-delete` は個人設定で最後の MCP サーバーを削除し、空の一覧が送信され、再読み込み後も削除済みであることを検証します。API 応答はブラウザ内で差し替えます。
+
 `frontend.settings.secret-values-edit` は Secrets 設定画面を実frontendで開き、保存済み値がDOMへ現れないこと、既存値の空欄保持、値の上書き、keyの追加・削除が単一の差分PATCHとして送信されることを検証します。API応答だけをブラウザ内で隔離して、画面操作とrequest payloadを決定的に確認します。
 
 `api.settings.admin-usage-privacy` は管理者用 Usage API が全 principal の session runtime を合算し、レスポンスを総量と日別集計だけに制限して team、user、pool、session の次元を公開しないことを確認します。さらに `session:read` だけの一時 personal API token ではこの API を利用できないことを検証し、token は成功・失敗時とも削除します。`frontend.settings.admin-usage` は実 frontend 上で同じ管理画面を開き、team/session filter を送信せず全体集計だけを表示することをブラウザ内の固定 API 応答で確認します。
 
 `frontend.settings.home-channel-link` は個人設定のSlack連携画面を実frontendで開き、member IDの入力欄がなく、空のchallenge開始リクエストから発行された `link CODE` をSlack DMへ送る導線になっていることを検証します。API応答だけをブラウザ内で隔離し、実Slack送信は行いません。
 
+`frontend.settings.resource-navigation` は PC とモバイルの設定から Usage・Sandbox・Integrations を開けること、チーム設定の対象スコープ、旧URLの転送と OAuth 完了通知を検証します。API応答をブラウザ内で固定します。
+
 `frontend.settings.pools-scope-navigation` はteam設定のサイドバーからPool操作画面へ移動し、設定シェル、選択中のteam scope、同一scopeの設定URLが維持されることを検証します。API応答だけをブラウザ内で隔離し、PoolやManagerは作成しません。
+
+`frontend.settings.storage-edit` は個人・チーム設定のStorage一覧と名前の更新、チームプロファイルからのStorage作成・更新、マウントとセッション情報の保存先の保存を検証します。API応答をブラウザ内で固定し、実StorageやProfileは作成しません。
+
+`frontend.settings.team-session-profile-pool` はteam Session ProfileのPool設定画面を開き、候補取得リクエストにprofile所有teamの`team_id`が設定され、そのteamで利用可能なPoolが選択肢へ表示されることを検証します。API応答だけをブラウザ内で隔離し、ProfileやPoolは作成しません。
 
 `api.integration.slackbot-shared-routing-validation`はdefault Slack credentialを共有する複数Botについて、同一channelでもuser allowlistが非重複なら同時にactive化できることと、create・update・resumeで複数Botが同時一致する設定を`409 Conflict`で拒否することを検証します。実Slack eventの配送は行わず、作成した設定を自身で削除します。
 
@@ -110,11 +226,19 @@ CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成�
 
 `api.session.suspend-restore-failure`は、suspendが有効な永続化対応Session Managerへ存在しないsnapshotを指定して実セッションを起動し、restore失敗をfresh stateとして受け入れてruntimeがactiveになることを確認します。`E2E_PARAM_LIVE_SESSION=true`とpreview専用の`E2E_PARAM_POOL`が必要です。既定agentは`pi`で、作成したsessionは失敗時も削除します。
 
+`api.session.agent-cli-versions` は、preview 専用 pool で実 Session を起動し、Session Pod の `agentapi` container 内で Codex、Claude、`codex-acp`、`claude-agent-acp` の `--version` を実行して、image build 時に選択した4つのバージョンと一致することを確認します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_SESSION_MANAGER_NAMESPACE` と、期待値の `E2E_PARAM_CODEX_VERSION`、`E2E_PARAM_CLAUDE_VERSION`、`E2E_PARAM_CODEX_ACP_VERSION`、`E2E_PARAM_CLAUDE_ACP_VERSION` が必要です。作成した Session は成功・失敗時とも削除します。
+
+`api.session.claude-idle-compaction` は preview 専用 pool に実 Claude ACP Session を起動し、Pod に導入された adapter が共通設定を読み込み、idle-compaction を無効と判定することを確認します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_SESSION_MANAGER_NAMESPACE` が必要です。Pod を特定できるよう、同じ pool で別の Session を並行起動しないでください。モデルへのリクエストは送信せず、作成した Session は成功・失敗時とも削除します。
+
 `api.session.claude-workspace-import-resume`は、手元のClaude Codeが生成したJSONLを公開import APIへ送り、所有権付きWorkspaceから`claude-acp` sessionを開始して以前の会話markerを回答できることを検証します。`E2E_PARAM_LIVE_SESSION=true`、preview専用の`E2E_PARAM_POOL`、ローカルJSONLを指す`E2E_PARAM_CLAUDE_TRANSCRIPT_PATH`、その会話だけが知る非秘匿markerを`E2E_PARAM_CLAUDE_RESUME_MARKER`へ指定してください。必要ならClaude credentialを投影する一時profileを`E2E_PARAM_SESSION_PROFILE_ID`、既存connectionを`E2E_PARAM_CONNECTION_ID`で選べます。JSONL本文はログへ出力しません。作成したsessionとWorkspaceは成功・失敗にかかわらず削除します。
 
 `api.session.claude-workspace-import-infers-id`は、`sessionId`を含まないJSONLを`<claude-session-id>.jsonl`という名前で公開import APIへ送り、別の`session_id`指定なしでWorkspace名と復元用snapshotへIDが反映される経路を検証します。作成したWorkspaceは成功・失敗にかかわらず削除します。
 
 `api.session.route-state-machine` は XSM-03/XSM-09 専用シナリオとして外部 Session Manager に実セッションを作ります。dry-runで選択poolのtransportが`direct_session_runtime`であることを先に確認し、検索でactiveが観測された直後に公開routeのstatusがruntimeの準備完了を返すことを起動時と再開時に確認します。manager controlによるsuspend中はstatusがsuspendedを返し、読み取りのmessagesリクエストは転送されず再開中の応答になります。同じ公開IDの検索結果が一件であること、manager controlによるdelete後に検索とproxyの反復観測の両方からrouteが消えたままであることも確認します。チャットを送信せず、失敗時もセッションを削除します。`E2E_PARAM_LIVE_SESSION=true` と `E2E_PARAM_POOL` が必要です。previewではPR専用poolを指定してください。既定の`pi`はこのsuspend経路で会話のcheckpointを要求しません。`E2E_PARAM_AGENT_TYPE`で上書きできます。
+
+`api.session.pool-weighted-routing` は `E2E_PARAM_MANAGER_ID` の online Session Manager に、一意な allocator labelを共有する一時poolを2つ作成します。既定profileのpool指定を隔離する一時profileを使い、各creator bindingをweight 1と9へ更新し、weight 0が拒否されること、poolを明示しないdry-run 100回で両poolが選ばれ、weight 9側の選択回数がweight 1側を上回ることを確認します。厳密な比率は要求しません。実Sessionや課金チャットは作成せず、Profile、Supplier、Poolは失敗時も削除します。
+
+`api.session.pool-supplier-weighted-routing` は同じ一時poolへ `E2E_PARAM_MANAGER_ID` と `E2E_PARAM_MANAGER_ID_2` の online Session Manager 2台をsupplierとして登録します。supplier weightを1と9へ設定し、weight 0が拒否されること、明示poolのdry-run 100回で両managerが選ばれ、weight 9側が多いことを確認します。厳密な比率は要求せず、実Sessionは作成しません。
 
 `api.session.team-pool` は、`E2E_PARAM_MANAGER_ID` で指定したインストール済み Session Manager が `E2E_PARAM_TEAM_ID` のteam所有であることを確認します。team IDを省略した場合は認証ユーザーの先頭teamを使います。一時的なteam manager登録と、同じteamへ`manage_and_use` bindingを持つPool、既存ManagerのSupplierを作成し、`available-session-pools` の選択team向け候補にそのPoolが現れることと、そのPoolを明示したteam scopeのPi Sessionがactive/runningになることを確認します。`E2E_PARAM_LIVE_SESSION=true`が必要です。Session、Supplier、Pool、一時Managerは失敗時も削除します。
 
@@ -132,15 +256,26 @@ CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成�
 
 `api.session.missing-runner-recovery` は、接続中の preview Session Manager に一時 pool と fake runner を登録し、その runner が allocation を acknowledge したまま manager inventory に一度も現れない障害を決定論的に作ります。lease 期限後に allocation が再キューされ、旧 runner が admin inventory から `draining` tombstone として除外されることを確認します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_MANAGER_ID`、同じ manager の接続 Secret から安全に渡した `E2E_SESSION_MANAGER_CONNECTION_TOKEN` が必要です。token はログへ出力しません。session、runner、専用 pool／supplier は成功・失敗時とも cleanup します。
 
-`api.session.dind-resources` は Docker を有効にした実 session を preview 専用 pool へ作成し、実 Pod の `docker-dind` container にある CPU／memory requests／limits が Session Manager の設定値と一致することを確認します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_SESSION_MANAGER_NAMESPACE` と、期待値を指定する `E2E_PARAM_DIND_CPU_REQUEST`、`E2E_PARAM_DIND_CPU_LIMIT`、`E2E_PARAM_DIND_MEMORY_REQUEST`、`E2E_PARAM_DIND_MEMORY_LIMIT` が必要です。kubectl は `E2E_KUBECTL` で差し替えられ、作成した session は成功・失敗を問わず削除します。
+`api.session.dind-resources` は Docker を有効にした実 session を preview 専用 pool へ作成し、実 Pod の `docker-dind` container にある CPU／memory requests／limits が Session Manager の設定値と一致することを確認します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_SESSION_MANAGER_NAMESPACE` と、期待値を指定する `E2E_PARAM_DIND_CPU_REQUEST`、`E2E_PARAM_DIND_CPU_LIMIT`、`E2E_PARAM_DIND_MEMORY_REQUEST`、`E2E_PARAM_DIND_MEMORY_LIMIT` が必要です。メインの `agentapi` container も検証する場合は `E2E_PARAM_AGENTAPI_CPU_REQUEST`、`E2E_PARAM_AGENTAPI_CPU_LIMIT`、`E2E_PARAM_AGENTAPI_MEMORY_REQUEST`、`E2E_PARAM_AGENTAPI_MEMORY_LIMIT` を指定します。設定されていない項目を検証するには期待値に `absent` を指定します。kubectl は `E2E_KUBECTL` で差し替えられ、作成した session は成功・失敗を問わず削除します。
 
-`api.session.network-sandbox-enforcement` は preview 専用 pool の実 Pod に allowlist policy を適用し、proxy 環境変数を無視した直接 HTTPS でも許可先だけ成功すること、禁止先が失敗することを検証します。さらに、NFA が返した適用済み policy fingerprint を provisioner が照合したログと、policy とは独立した起動引数で設定された `.invalid` 宛ての実 HTTP proxy カナリアが、意図した policy 判定どおり `403` を返すことを確認します。agent workload から nfa control API の参照・変更がともに `401` になること、Pod spec に deferred passthrough と control credential/socket の露出がなく、canary 起動引数があることも検査します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_SESSION_MANAGER_NAMESPACE` が必要で、作成した session、profile、sandbox policy は成功・失敗時とも cleanup します。
+`api.session.dind-image` は `session.dind.image` を既定値以外に設定した preview Manager の専用 pool で、Docker を有効にした実 session Pod の `docker-dind` イメージを検証します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_SESSION_MANAGER_NAMESPACE`、期待する `E2E_PARAM_DIND_IMAGE` が必要です。`E2E_KUBECTL` で対象 namespace を参照できるコマンドを指定できます。作成した session は終了時に削除します。
 
-`api.session.dind-unprivileged` は `session.dind.rootless=true` の Session Manager で、Docker を有効にした実 session が Kubernetes の Pod user namespace (`hostUsers: false`) で隔離され、`docker-dind` container に `privileged: true` がないことを確認します。その Pod の共有 workdir に fixture を作り、実際に Docker image を build し、通常の bridge network 上で nested container 間通信を行うため、非 privileged 化後も Docker が機能するところまで検証します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_SESSION_MANAGER_NAMESPACE` が必須です。kubectl は `E2E_KUBECTL` で差し替えられ、作成した session は成功・失敗を問わず削除します。
+`api.session.network-sandbox-enforcement` は preview 専用 pool の実 Pod に allowlist policy を適用し、proxy 環境変数を無視した直接 HTTPS でも許可先だけ成功すること、禁止先が失敗することを検証します。さらに、NFA が返した適用済み policy fingerprint を provisioner が照合したログと、policy とは独立した起動引数で設定された `.invalid` 宛ての実 HTTP proxy カナリアが、許可した `/API` とその配下に `204`、ルートや範囲外のパスに `403` を返すことを確認します。agent workload から nfa control API の参照・変更がともに `401` になること、Pod spec に deferred passthrough と control credential/socket の露出がなく、canary 起動引数があることも検査します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_SESSION_MANAGER_NAMESPACE` が必要で、作成した session、profile、sandbox policy は成功・失敗時とも cleanup します。
+
+`api.session.sandbox-count-mode-domain-discovery` は preview 専用 pool の実 Pod に count mode の allowlist policy を適用し、拒否判定先への通信が継続すること、session の live domain API が拒否判定と count mode metadata を返すこと、remote Session Manager 越しの collector が同じ判定を application datastore の policy 集約へ永続化することを検証します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_SESSION_MANAGER_NAMESPACE` が必要で、作成した session、profile、sandbox policy は成功・失敗時とも cleanup します。
+
+`api.session.dind-unprivileged` は `session.dind.mode=pod-userns` の Session Manager で、Docker を有効にした実 session が Kubernetes の Pod user namespace (`hostUsers: false`) で隔離され、`docker-dind` container に `privileged: true` がないことを確認します。その Pod の共有 workdir に fixture を作り、実際に Docker image を build し、通常の bridge network 上で nested container 間通信を行うため、非 privileged 化後も Docker が機能するところまで検証します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_SESSION_MANAGER_NAMESPACE` が必須です。kubectl は `E2E_KUBECTL` で差し替えられ、作成した session は成功・失敗を問わず削除します。
 
 `api.session.s3-global-keyless-config` は preview の Session Manager Deployment と ServiceAccount を直接検査し、`s3` の共有 bucketを継承してWorkspaceだけが有効、session persistenceは無効、機能専用 bucketと静的AWS credentialがなく、ServiceAccount tokenと`eks.amazonaws.com/role-arn`が設定されていることを確認します。`E2E_SESSION_MANAGER_NAMESPACE`、`E2E_PARAM_S3_BUCKET`、`E2E_PARAM_S3_ROLE_ARN` が必要です。
+`api.session.workload-identity-chart` はローカルで Helm を実行し、Manager と Session Pod の AWS ロール、Google Cloud 認証設定、トークンの audience が独立してレンダリングされることを検証します。Session Pod 専用 ServiceAccount の必須条件と既存 Pod テンプレートとの併用も検証します。`E2E_HELM` で Helm 実行ファイルを指定できます。クラスタやクラウド認証情報は不要です。
 
-`api.session.manager-extra-containers` は preview の Session Manager Deployment と実Podを検査し、`extraContainers` で追加したsidecarがReadyであること、`extraVolumes` のConfigMap volumeをread-onlyでmountして実ファイルを読めることを確認します。`E2E_SESSION_MANAGER_NAMESPACE` と、期待する `E2E_PARAM_SIDECAR_NAME`、`E2E_PARAM_VOLUME_NAME`、`E2E_PARAM_CONFIGMAP_NAME`、`E2E_PARAM_MOUNT_PATH`、`E2E_PARAM_MOUNTED_FILE` が必要です。
+`api.session.workload-identity-profiles-chart` はローカル Helm で複数のプロファイル、専用 ServiceAccount の既定・明示作成と既存アカウントの参照 を検証します。`api.session.workload-identity-profiles` は同じ preview Manager の `artifacts`（実行者の個人 ID、ServiceAccount `wif-artifacts`、`stock: 2`）と `analytics`（テストのチーム ID、ServiceAccount `wif-analytics`）を使用します。テスト実行者には対象チームのプロファイルとワークスペースを作成・削除する権限が必要です。チーム所有の各リソースから WIF を継承する個人セッションも検証します。両スコープで使える専用 pool を用意し、Manager の AGENTAPI_SESSION_MANAGER_RUNNER_POOL にその pool を設定してください。検証中はこの pool を他のセッションで使用しないでください。セッション・待機 Pod を同時に起動できる容量、Pod を参照できる `E2E_KUBECTL` を用意してください。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_PARAM_MANAGER_NAMESPACE`、`E2E_PARAM_TEAM_ID` を指定します。テストは起動したセッションを削除します。
+
+
+`api.session.s3-projected-web-identity` は `awsWebIdentity.roleArn` を設定した preview Manager の実 Pod で、SDK の環境変数と投影トークンの audience・ServiceAccount subject を照合します。`E2E_SESSION_MANAGER_NAMESPACE`、`E2E_PARAM_S3_ROLE_ARN`、必要に応じて `E2E_PARAM_TOKEN_AUDIENCE`（既定 `sts.amazonaws.com`）を指定します。IAM がその ServiceAccount を信頼している場合は `E2E_PARAM_VERIFY_STS=true` で実際の AWS STS 交換も検証します。kubectl には Pod の読み取りと pods/exec が必要です。JWT 全体と STS の応答はログに出力しません。Kubernetes リソースは作成しません。
+
+
+`api.session.runner-extra-containers` は preview 専用poolに実sessionを作成し、`extraContainers` のsidecarと `extraVolumes` のConfigMap volumeがSession Manager Podには付かず、生成されたrunner Podだけに付くことを検証します。sidecarがReadyで、read-only mountの実ファイルを読めるところまで確認します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_SESSION_MANAGER_NAMESPACE` と、期待する `E2E_PARAM_SIDECAR_NAME`、`E2E_PARAM_VOLUME_NAME`、`E2E_PARAM_CONFIGMAP_NAME`、`E2E_PARAM_MOUNT_PATH`、`E2E_PARAM_MOUNTED_FILE` が必要です。
 
 `api.session.manager-secrets-only-install` は現在のリポジトリからビルドした `ccplant` を使い、preview APIへの一時Session Manager登録と pool 指定なしの `--secrets-only` installを実行します。接続用・内部API用・provisioner用の3つのSecretだけが作成され、接続Secretに manager ID が保存される一方で installer 固有の pool は保存されないこと、再実行で資格情報が再利用されること、Namespace、ServiceAccount、Deployment、Service、ConfigMap、RBAC、Leaseが作成されないことを確認します。`E2E_CCPLANT_BINARY` と `E2E_SESSION_MANAGER_NAMESPACE` が必要です。一時managerとSecretは成功・失敗時とも削除します。
 
@@ -150,6 +285,8 @@ CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成�
 
 `api.session.profile-secret-access`はFly開発pool上に一時Settings Secret、profile、セッションを作成し、profileで選択したSecretだけが`ccplant client list-secrets`に現れ、`get-secret`で取得できることを検証します。同時に、Secretのenv projectionと、相対pathからsession homeへ配置されるfile projectionも確認します。値そのものはログへ出力せず、課金されるチャットも送信しません。コマンドから実行する場合は`E2E_PARAM_LIVE_SESSION=true`を指定してください。`E2E_PARAM_POOL`の既定値は`fly-dev`、`E2E_PARAM_AGENT_TYPE`の既定値は`codex-acp`です。作成したSecret、profile、セッションは成功・失敗にかかわらず削除を試みます。
 
+`api.session.profile-team-parent-secret`は、個人profileから所属teamのprofileを親として参照し、親が選択したteam Settings Secretと子が選択した個人Settings Secretの両方を、同じ実Sessionで`list-secrets`・`get-secret`・env/file projectionから利用できることを検証します。各Secretは元のSettings ownerに束縛された起動時snapshotとして扱われ、値はログへ出力しません。`E2E_PARAM_LIVE_SESSION=true`、preview専用`E2E_PARAM_POOL`が必要です。作成した2 Secret、2 profile、sessionは成功・失敗時とも削除します。
+
 `api.session.profile-team-authorization`はPR専用pool上で個人profileからteam API readを許可し、実sessionのUnix socket brokerを通じてteam sandbox policyが見えることを検証します。profileから認可teamを除去しても起動済みsessionのsnapshotは変化しないこと、その後に起動したsessionでは旧team認可が拒否されることも確認します。未所属teamをprofileへ保存できない境界はcontroller testで検証します。`E2E_PARAM_LIVE_SESSION=true`と`E2E_PARAM_POOL`が必須です。外部agentへのmessageは送らず、profile、sandbox policy、sessionは成功・失敗時ともcleanupします。
 
 `api.session.herdr-event-stream`は指定pool上で実ACPエージェントを起動し、HerdrのSSEを購読した状態でエージェントに一時terminalを作成させ、そのterminalがポーリングなしでストリームに現れることを検証します。課金されるチャットを1回送信します。コマンドから実行する場合は`E2E_PARAM_LIVE_SESSION=true`を指定し、previewではPR専用poolを`E2E_PARAM_POOL`へ指定してください。`E2E_PARAM_AGENT_TYPE`の既定値は`codex-acp`です。作成したセッションは成功・失敗にかかわらず削除を試みます。
@@ -158,7 +295,13 @@ CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成�
 
 `api.session.acp-lifecycle-state-machine`はPR専用pool上で実ACPエージェントにshell tool callを実行させ、永続化されたACP transcriptでsession/tool ID ownership、toolの`running -> success/error/cancelled`が単調で、重複や終端後復活がないことを確認します。plan lifecycleは外部agentがplan機能を公開するかに依存させず、同じcatalog testの決定論的subtestで`pending -> in_progress -> completed/cancelled`、不正snapshotの原子拒否、終端後復活の拒否を常に検証します。実agentがnative ACP `plan` notificationまたは`codex-acp`の`update_plan` tool callを送った場合は、live transcriptでも同じ不変条件を追加検証します。`E2E_PARAM_LIVE_SESSION=true`と`E2E_PARAM_POOL`が必須で、`E2E_PARAM_AGENT_TYPE`の既定値は`codex-acp`です。作成したsessionは失敗時も削除を試みます。
 
-`api.session.acp-compaction-visibility`はPR専用の永続化pool上で実Codex ACP sessionに`/compact`を送り、標準`compaction_update`が記録される一方、compaction summaryが`user_message_chunk`（画面上のYou）や`Compact conversation` synthetic tool callへフォールバックしないことを確認します。さらにsessionをsuspend/resumeし、復元後のtranscriptにも同じ表示境界が維持されることを検証します。`E2E_PARAM_LIVE_SESSION=true`と`E2E_PARAM_POOL`が必須で、課金turnを使用し、作成したsessionは失敗時も削除します。
+`api.session.acp-cancel`はPR専用pool上の実ACPセッションでbash toolと同じ`executor-client`経路からTERMを無視するbash親子を起動し、さらにCodexへ実際の`sleep 300` terminalを開始させます。実ACP turnへの`session/cancel`後20秒以内にexecutor内のbash親子と`sleep 300`の全PIDが消滅し、tool call（adapterがasync taskを通知した場合はそのtaskも）が`cancelled`へ収束してbridgeが`stable`へ戻ることを確認します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_SESSION_MANAGER_NAMESPACE`が必須で、`E2E_PARAM_AGENT_TYPE`の既定値は`codex-acp`です。作成したsessionは失敗時も削除を試みます。
+
+`api.session.acp-capability-profiles`はPR専用poolでCodex、Claude、Piの実sessionを順に起動し、各ACP handshakeが完了してruntimeが稼働すること、Session Podがagent別のinitialize capability profileを選択したこと、`GET /{sessionId}/session` がそのsession固有のnegotiated capability snapshotを返すことを検証します。標準のprompt・MCP・session・auth capabilityに加え、`providers`、`fork`など未知の拡張も欠落しないことを実adapter応答で確認し、wire payloadの完全なJSON shapeはbackendのagent別fixture round-trip testで固定します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_SESSION_MANAGER_NAMESPACE`が必須で、作成した3 sessionは成功・失敗時とも削除します。
+
+`api.session.codex-hidden-model-effort`はPR専用poolで`gpt-5.6-sol`など明示された同梱hidden modelの実Codex ACP sessionを起動し、`GET /{sessionId}/session` が`reasoning_effort`の候補を公開することと、`session/set_config_option`で`high`へ変更できることを検証します。チャットメッセージは送信しません。`E2E_PARAM_LIVE_SESSION=true`と`E2E_PARAM_POOL`が必須で、モデルは`E2E_PARAM_MODEL`（既定`gpt-5.6-sol`）で指定でき、作成したsessionは成功・失敗時とも削除します。
+
+`api.session.acp-compaction-visibility`はPR専用の永続化pool上で実Codex ACP sessionに`/compact`を送り、標準`compaction_update`が記録される一方、compaction summaryが`user_message_chunk`（画面上のYou）や`Compact conversation` synthetic tool callへフォールバックしないことを確認します。さらにsessionをsuspend/resumeし、復元後のtranscriptにも compaction の ID・状態・イベント内容と同じ表示境界が維持されることを検証します。`E2E_PARAM_LIVE_SESSION=true`と`E2E_PARAM_POOL`が必須で、課金turnを使用し、作成したsessionは失敗時も削除します。
 
 `api.session.storage-tag-namespace`は、一時StorageとProfileを作成し、同じStorageがrepositoryタグごとに別のnamespaceへ解決されることをdry-runと実セッションのファイル同期で検証します。さらに最初のrepositoryでセッションを再作成し、以前のファイルが復元されることと、別repositoryのnamespaceが維持されることを確認します。チャットメッセージは送信しません。既定では`fly-dev` pool、`codex-acp`、公開repositoryの`ccplant/ccplant`と`ccplant/ccplant-deploy`を使います。コマンドから実行する場合は`E2E_PARAM_LIVE_SESSION=true`を指定し、必要に応じて`E2E_PARAM_POOL`、`E2E_PARAM_AGENT_TYPE`、`E2E_PARAM_REPOSITORY_A`、`E2E_PARAM_REPOSITORY_B`を上書きしてください。
 
@@ -171,6 +314,8 @@ CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成�
 `api.integration.resource-transfer-state-machine` は一時custom Webhook、個人Settings Secret、session profileをuser scopeで作成し、未認可teamへのprofileコピー拒否、team scopeへのdry-runがコピーを作らず解除warningを返すこと、実行時に元profileと個人Secret参照を保持したまま新しいIDのteam profileを作成すること、team側コピーだけが個人Secret参照を外して他の設定を保持すること、Webhook作成時のwrite-only secretがread/transfer responseへ現れないことを検証します。対象認証ユーザーには専用team bindingが必要です。実sessionは起動せず、作成したWebhook、Settings Secret、コピー元・コピー先profileは成功・失敗時とも削除します。
 
 `api.session.lifecycle-state-machine` はKubernetes Session Manager上で実セッションを1つ起動し、稼働、suspend、同一IDでのresume、deleteを経て、終了後のresumeが拒否されることを確認します。previewでは `E2E_PARAM_POOL` にPR専用の永続化対応poolを指定し、`E2E_PARAM_LIVE_SESSION=true` を設定してください。`E2E_PARAM_AGENT_TYPE` の既定値は `codex-acp` です。メッセージ送信は行わず、作成したセッションは失敗時も削除を試みます。
+
+`api.session.profile-model-endpoint-key` はwrite-onlyの一時API keyを持つAnthropic互換Session Profileを作成し、provision JSONで接続オブジェクトからkeyが除外された後も、プロセス専用環境のkeyを使ってカスタム`endpoint_path`リレーを起動できることを実Sessionで検証します。既定のBase URLは`https://ai-gateway.lolipop.jp/anthropic`、pathは`/v1/messages`、modelは`anthropic/claude-sonnet-5-5`です。モデルへのメッセージ送信は行わず、生成したkey、profile、sessionはテスト内だけで使用・削除します。previewでは`E2E_PARAM_LIVE_SESSION=true`とPR専用poolを`E2E_PARAM_POOL`へ指定してください。
 
 `api.session.restart-state-machine` はKubernetes Session Manager上の実セッションで、manual pauseがcheckpoint完了後に`paused`となること、同じIdempotency-Keyの再送がrevisionを進めないこと、restart中の別ownerを拒否すること、settings applyとconversation resume完了後だけ`ready`となることを検証します。previewでは `E2E_PARAM_POOL` にPR専用pool、`E2E_PARAM_LIVE_SESSION=true` を指定してください。メッセージは送信せず、専用sessionは成功・失敗にかかわらず削除します。
 
@@ -224,8 +369,30 @@ go test -tags=e2e -v ./scenarios/api -run '^TestSessionPersistenceSuspendResume$
 
 `api.session.server-binary-split` は preview の2つの digest 付き image を一時 Pod で検証します。`ccplant-api` には CGO 動的リンクされた `ccplant-server` だけが存在して `kv-store` を公開し、`ccplant` image には静的 `ccplant` だけが存在して worker / Session Manager を公開します。`E2E_SESSION_MANAGER_NAMESPACE`、`E2E_API_IMAGE`、`E2E_CCPLANT_IMAGE` が必要です。
 
-`api.integration.postgres-encrypted-migration` は PR 専用 namespace に一時 PostgreSQL と preview API image の検証 Pod を作成します。異なるローカル鍵を使って `libsql-encrypted -> postgres-encrypted -> libsql-encrypted` を移行・照合し、PostgreSQL の raw 行が平文ではなく destination key ID を持つ envelope であることを確認します。`E2E_SESSION_MANAGER_NAMESPACE` と digest 付き `E2E_API_IMAGE` が必要で、Pod、Service、fixture Secret は成功・失敗時とも削除します。
+`api.session.executor-cancellation` は preview の digest 付き ccplant image を一時 Pod で起動し、監査ソケット未設定のコマンドは拒否され、監査を明示的に無効化すると executor 経由で実行できることを確認します。テスト用の Unix HTTP 監査先から保存応答を返すと、executor 経由で TERM を無視する親子プロセスを実行します。executor client へ SIGTERM を送った後に client と process group 内の全 PID が停止することを確認します。`E2E_SESSION_MANAGER_NAMESPACE` と `E2E_CCPLANT_IMAGE` が必要です。
+
+`api.session.acp-filesystem-callbacks` は preview の digest 付き ccplant image と決定論的な ACP v1 fixture agent を一時 Pod で起動し、`fs/read_text_file` / `fs/write_text_file` の `sessionId`・`content`・行範囲 wire 形式、active session 所有権、絶対 path、workspace 外 path と symlink escape の拒否を検証します。`E2E_SESSION_MANAGER_NAMESPACE` と `E2E_CCPLANT_IMAGE` が必要で、fixture の Pod と ConfigMap は成功・失敗時とも削除します。
+
+`api.integration.postgres-encrypted-secondary-chart` は Kubernetes または encrypted libSQL を primary として API の Helm chart をレンダリングし、PostgreSQL secondary の環境変数が生成されることと、接続先が未設定ならスキーマ検証で拒否されることを確認します。PATH 上の Helm または `E2E_HELM` に指定した実行ファイルを使用します。クラスタにリソースは作成しません。
+
+`api.integration.postgres-encrypted-migration` は PR 専用 namespace に一時 PostgreSQL と preview API image の検証 Pod を作成します。旧 PostgreSQL の通常テーブルと、改名前後のパーティションから独立したリソーステーブルへ移行し、旧親テーブルの削除と既存行の保存を確認します。既存の GitHub lease に対して、ネームスペースとセッションハッシュで複合インデックスを使えることを実行計画で確認します。異なるローカル鍵を使って `libsql-encrypted -> postgres-encrypted -> libsql-encrypted` を移行・照合し、PostgreSQL の raw 行が平文ではなく destination key ID を持つ envelope であることを確認します。`E2E_SESSION_MANAGER_NAMESPACE` と digest 付き `E2E_API_IMAGE` が必要で、Pod、Service、fixture Secret は成功・失敗時とも削除します。
+
+`api.integration.postgres-database-migration` は一時 PostgreSQL と preview API image で database モードの COPY、異なる鍵での KV 照合、利用量とセッション統計の移行を検証します。環境変数と fixture の cleanup は encrypted migration シナリオと同じです。
 
 `api.integration.postgres-encrypted-session` は Fly preview API が `postgres-encrypted` を primary、`libsql-encrypted` を rollback secondary として稼働する環境を対象にします。API経由で作成した一時Settings Secretの raw PostgreSQL行が指定key IDの暗号化envelopeで平文を含まないことを確認し、そのSecretを選択したprofileからPR専用poolへ実Sessionを起動して、env、相対pathのfile、`ccplant client get-secret` の3経路で同じ値を利用できることを検証します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_PARAM_POSTGRES_NAMESPACE`、`E2E_PARAM_POSTGRES_KEY_ID` と、Fly private networkへproxyされた接続URLをsecret環境変数 `E2E_POSTGRES_DATABASE_URL` で指定します。Session、profile、Secretは成功・失敗時とも削除します。
 
 `api.session.provisioning-lifecycle-coordination` は XSM-04 専用シナリオです。同じ PR preview と同じ digest の Kubernetes Session Manager / provisioner image に対し、session の suspend/resume/delete、provision request の競合 claim・owner/generation・replacement・stale completion、provisioner の restart ID・AgentAPI probe・process exit/retryを一つの catalog run で検証します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、private manager API/token、namespace、provisioner master token、digest 付き `E2E_PROVISIONER_IMAGE` が必要です。外部agent認証と会話応答を検証対象から分離するため既定agentは`pi`で、各 subtest は固有 fixture を作り、成功・失敗時とも独立して cleanup します。
+
+## 手動プレビューのライフサイクル
+
+`bash e2e/scenarios/preview/manual-lifecycle.sh <full-commit-sha>` は PR を
+作らずに一意の ID で環境を配備し、API のバージョンと削除ワークフローの完了を
+確認します。配備と削除を dispatch できる GitHub CLI 認証が必要です。両リポジトリの
+`main` に手動入力が存在することを確認してから環境を作り、途中で失敗した場合も
+同じ ID の削除を試みます。
+
+`api.settings.pi-profile-output-limit` は個人用の一時 Session Profile に Pi のコンテキスト長と出力上限を保存し、コンテキスト長を超える値の拒否と、null による上限の解除を確認します。外部モデルには接続せず、作成した Profile は終了時に削除します。
+
+`api.integration.postgres-encrypted-primary-chart` は PostgreSQL primary の単独構成、libSQL secondary を使う切り戻し構成、旧形式をレンダリングします。PostgreSQL セッション集計では認証トークンを省略し、接続先のない KV 構成ではスキーマ検証が失敗することを確認します。PATH 上の Helm または `E2E_HELM` を使います。
+
+`api.integration.postgres-remote-cutover` は `E2E_KV_SERVER_BINARY` の `ccplant-server` と `E2E_BROKER_LIBSQL_BINARY` の `sqld` を使います。preview では対象 API image からバイナリを取り出して指定します。KV と統計を別々の HTTP libSQL から PostgreSQL へコピーし、11 秒待つ統計 COPY、ロールバック、CLI 出力の秘密情報の非表示を検証します。同じ PostgreSQL を primary とした API を起動し、Session Manager の作成と取得を確認します。PATH に `initdb`、`postgres`、`pg_ctl`、`redis-server` が必要です。テスト専用プロセスと一時データを使います。

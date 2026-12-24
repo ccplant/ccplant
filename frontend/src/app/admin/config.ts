@@ -11,6 +11,7 @@ import {
   MessageSquare,
   Boxes,
   History,
+  ScrollText,
   ChartNoAxesCombined,
   ShieldCheck,
   Sparkles,
@@ -183,10 +184,12 @@ export interface AdminNavExtra {
 }
 
 export const adminNavExtras: AdminNavExtra[] = [
+  { href: '/admin/addons', title: 'Addons', group: '連携', icon: Boxes },
   { href: '/admin/github-connections', title: 'GitHub Connections', group: '連携', icon: Github },
   { href: '/admin/google-connections', title: 'Google Connections', group: '連携', icon: Globe },
   { href: '/admin/runners', title: 'Runners', group: '実行基盤', icon: ServerCog },
   { href: '/admin/pools', title: 'Session Pools', group: '実行基盤', icon: Layers },
   { href: '/admin/history', title: '変更履歴', group: '運用', icon: History },
   { href: '/admin/usage', title: 'Usage 統計', group: '運用', icon: ChartNoAxesCombined },
+  { href: '/admin/audit-events', title: '監査ログ', group: '運用', icon: ScrollText },
 ]

@@ -19,6 +19,28 @@ type fakeTeamAddonRepository struct {
 	addons map[string]*TeamAddon
 }
 
+type fakeManifestResolver struct {
+	capabilities []string
+	tagPolicy    *config.AddonTagPolicy
+}
+
+func (r fakeManifestResolver) Resolve(_ context.Context, origin string) (*AddonManifest, error) {
+	manifest := &AddonManifest{Version: 1, Permissions: AddonManifestPermission{Capabilities: r.capabilities, TagPolicy: r.tagPolicy}}
+	if err := NormalizeAddonManifest(origin, manifest); err != nil {
+		return nil, err
+	}
+	return manifest, nil
+}
+
+func testManifestResolver() fakeManifestResolver {
+	return fakeManifestResolver{capabilities: []string{"schedules.create"}, tagPolicy: &config.AddonTagPolicy{Required: map[string]string{"environment": "staging"}, VisibleKeys: []string{"environment", "repository"}}}
+}
+
+func testManifestDigest() string {
+	resolver := testManifestResolver()
+	return config.AddonPermissionDigest(resolver.capabilities, resolver.tagPolicy)
+}
+
 func (r *fakeTeamAddonRepository) Create(_ context.Context, addon *TeamAddon) error {
 	for _, existing := range r.addons {
 		if existing.UIOrigin == addon.UIOrigin {
@@ -32,9 +54,9 @@ func (r *fakeTeamAddonRepository) Create(_ context.Context, addon *TeamAddon) er
 
 func TestTeamAddonRegistrationRejectsDuplicateOriginAndAvoidsIdentityABA(t *testing.T) {
 	repository := &fakeTeamAddonRepository{addons: map[string]*TeamAddon{}}
-	controller := NewTeamAddonController(repository)
+	controller := NewTeamAddonController(repository).WithManifestResolver(testManifestResolver())
 	permissions := map[string]auth.TeamPermissions{"acme/platform": {TeamID: "acme/platform", CanCreate: true}}
-	input := map[string]interface{}{"team_id": "acme/platform", "display_name": "Review", "ui_origin": "https://review.example.net"}
+	input := map[string]interface{}{"team_id": "acme/platform", "display_name": "Review", "ui_origin": "https://review.example.net", "manifest_digest": testManifestDigest()}
 
 	ctx, rec := teamAddonContext(t, http.MethodPost, "/team-addons", input, permissions)
 	require.NoError(t, controller.Create(ctx))
@@ -111,13 +133,13 @@ func teamAddonContext(t *testing.T, method, path string, body interface{}, teams
 
 func TestTeamAddonControllerCreatesOnlyInsideAuthorizedTeam(t *testing.T) {
 	repository := &fakeTeamAddonRepository{addons: map[string]*TeamAddon{}}
-	controller := NewTeamAddonController(repository)
+	controller := NewTeamAddonController(repository).WithManifestResolver(testManifestResolver())
 	permissions := map[string]auth.TeamPermissions{
 		"acme/platform": {TeamID: "acme/platform", CanCreate: true, CanRead: true, CanUpdate: true, CanDelete: true},
 	}
 	ctx, rec := teamAddonContext(t, http.MethodPost, "/team-addons", map[string]interface{}{
-		"team_id": "acme/platform", "display_name": "Review", "ui_origin": "https://review.addons.example.net", "capabilities": []string{"schedules.create"},
-		"tag_policy": map[string]interface{}{"required": map[string]string{"environment": "staging"}, "visible_keys": []string{"environment", "repository"}},
+		"team_id": "acme/platform", "display_name": "Review", "ui_origin": "https://review.addons.example.net",
+		"manifest_digest": testManifestDigest(),
 	}, permissions)
 	require.NoError(t, controller.Create(ctx))
 	require.Equal(t, http.StatusCreated, rec.Code)
@@ -135,11 +157,30 @@ func TestTeamAddonControllerCreatesOnlyInsideAuthorizedTeam(t *testing.T) {
 	require.Equal(t, http.StatusForbidden, err.(*echo.HTTPError).Code)
 }
 
+func TestTeamAddonManifestDiscoveryRequiresTeamCreateAndRegistrationRejectsCallerAuthority(t *testing.T) {
+	repository := &fakeTeamAddonRepository{addons: map[string]*TeamAddon{}}
+	controller := NewTeamAddonController(repository).WithManifestResolver(testManifestResolver())
+
+	ctx, _ := teamAddonContext(t, http.MethodPost, "/team-addons/manifest", map[string]interface{}{
+		"team_id": "acme/platform", "ui_origin": "https://review.example.net",
+	}, map[string]auth.TeamPermissions{"acme/platform": {TeamID: "acme/platform", CanRead: true}})
+	err := controller.DiscoverManifest(ctx)
+	require.Equal(t, http.StatusForbidden, err.(*echo.HTTPError).Code)
+
+	ctx, _ = teamAddonContext(t, http.MethodPost, "/team-addons", map[string]interface{}{
+		"team_id": "acme/platform", "display_name": "Review", "ui_origin": "https://review.example.net",
+		"manifest_digest": testManifestDigest(), "capabilities": []string{"webhooks.delete"},
+	}, map[string]auth.TeamPermissions{"acme/platform": {TeamID: "acme/platform", CanCreate: true}})
+	err = controller.Create(ctx)
+	require.Equal(t, http.StatusBadRequest, err.(*echo.HTTPError).Code)
+	require.Empty(t, repository.addons)
+}
+
 func TestTeamAddonControllerDoesNotTreatGlobalAdminAsTeamMember(t *testing.T) {
 	repository := &fakeTeamAddonRepository{addons: map[string]*TeamAddon{
 		"ta-private": {ID: "ta-private", TeamID: "acme/private", DisplayName: "Private", UIOrigin: "https://private.example.net", Enabled: true},
 	}}
-	controller := NewTeamAddonController(repository)
+	controller := NewTeamAddonController(repository).WithManifestResolver(testManifestResolver())
 	ctx, _ := teamAddonContext(t, http.MethodPost, "/team-addons", map[string]interface{}{
 		"team_id": "acme/private", "display_name": "Admin escape", "ui_origin": "https://escape.example.net",
 	}, nil)
@@ -164,7 +205,7 @@ func TestTeamAddonControllerDoesNotTreatGlobalAdminAsTeamMember(t *testing.T) {
 
 func TestTeamAddonControllerRejectsUnsafeOriginAndTeamTransfer(t *testing.T) {
 	repository := &fakeTeamAddonRepository{addons: map[string]*TeamAddon{}}
-	controller := NewTeamAddonController(repository)
+	controller := NewTeamAddonController(repository).WithManifestResolver(testManifestResolver())
 	permissions := map[string]auth.TeamPermissions{
 		"acme/platform": {TeamID: "acme/platform", CanCreate: true, CanRead: true, CanUpdate: true, CanDelete: true},
 	}
@@ -196,11 +237,11 @@ func TestTeamAddonControllerRejectsUnsafeOriginAndTeamTransfer(t *testing.T) {
 
 func TestTeamAddonControllerRejectsOperatorOrigin(t *testing.T) {
 	repository := &fakeTeamAddonRepository{addons: map[string]*TeamAddon{}}
-	controller := NewTeamAddonController(repository).WithOperatorAddons(map[string]config.AddonConfig{
+	controller := NewTeamAddonController(repository).WithManifestResolver(testManifestResolver()).WithOperatorAddons(map[string]config.AddonConfig{
 		"operator-review": {Enabled: true, UIOrigin: "https://review.example.net"},
 	})
 	ctx, _ := teamAddonContext(t, http.MethodPost, "/team-addons", map[string]interface{}{
-		"team_id": "acme/platform", "display_name": "Impersonator", "ui_origin": "https://review.example.net",
+		"team_id": "acme/platform", "display_name": "Impersonator", "ui_origin": "https://review.example.net", "manifest_digest": testManifestDigest(),
 	}, map[string]auth.TeamPermissions{
 		"acme/platform": {TeamID: "acme/platform", CanCreate: true},
 	})
@@ -210,7 +251,7 @@ func TestTeamAddonControllerRejectsOperatorOrigin(t *testing.T) {
 
 func TestCatalogIncludesOnlyAuthorizedTeamAddons(t *testing.T) {
 	repository := &fakeTeamAddonRepository{addons: map[string]*TeamAddon{
-		"ta-platform": {ID: "ta-platform", TeamID: "acme/platform", DisplayName: "Platform", UIOrigin: "https://platform.example.net", Enabled: true, Capabilities: []string{"schedules.read"}, TagPolicy: &config.AddonTagPolicy{Required: map[string]string{"environment": "staging"}, VisibleKeys: []string{"repository"}}},
+		"ta-platform": {ID: "ta-platform", TeamID: "acme/platform", DisplayName: "Platform", UIOrigin: "https://platform.example.net", Enabled: true, Capabilities: []string{"schedules.read"}, TagPolicy: &config.AddonTagPolicy{Required: map[string]string{"environment": "staging"}, VisibleKeys: []string{"repository"}}, ManifestDigest: "approved"},
 		"ta-security": {ID: "ta-security", TeamID: "acme/security", DisplayName: "Security", UIOrigin: "https://security.example.net", Enabled: true},
 	}}
 	catalog := NewCatalog(nil).WithTeamRepository(repository)

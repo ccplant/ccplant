@@ -6,6 +6,7 @@ package jsonrpc
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -63,8 +64,9 @@ type Client struct {
 	mu     sync.Mutex // guards encoder
 	nextID atomic.Int64
 
-	pendingMu sync.Mutex
-	pending   map[string]chan *Message // id → response channel
+	pendingMu    sync.Mutex
+	pending      map[string]chan *Message // id → response channel
+	privateCalls map[string]bool
 
 	reqHandlers   map[string]RequestHandler
 	notifHandlers map[string]NotificationHandler
@@ -79,6 +81,7 @@ func New(r io.Reader, w io.Writer, verbose bool) *Client {
 		encoder:       json.NewEncoder(w),
 		decoder:       json.NewDecoder(r),
 		pending:       make(map[string]chan *Message),
+		privateCalls:  make(map[string]bool),
 		reqHandlers:   make(map[string]RequestHandler),
 		notifHandlers: make(map[string]NotificationHandler),
 		verbose:       verbose,
@@ -108,6 +111,14 @@ func (c *Client) RegisterNotificationHandler(method string, h NotificationHandle
 
 // Call sends a JSON-RPC request and waits for the response.
 func (c *Client) Call(ctx context.Context, method string, params interface{}) (json.RawMessage, error) {
+	return c.call(ctx, method, params, false)
+}
+
+func (c *Client) CallPrivate(ctx context.Context, method string, params interface{}) (json.RawMessage, error) {
+	return c.call(ctx, method, params, true)
+}
+
+func (c *Client) call(ctx context.Context, method string, params interface{}, private bool) (json.RawMessage, error) {
 	id := c.nextID.Add(1)
 	idStr := fmt.Sprintf("%d", id)
 	idRaw, _ := json.Marshal(idStr)
@@ -127,11 +138,15 @@ func (c *Client) Call(ctx context.Context, method string, params interface{}) (j
 	replyCh := make(chan *Message, 1)
 	c.pendingMu.Lock()
 	c.pending[idStr] = replyCh
+	if private {
+		c.privateCalls[idStr] = true
+	}
 	c.pendingMu.Unlock()
 
-	if err := c.send(msg); err != nil {
+	if err := c.sendMessage(msg, private); err != nil {
 		c.pendingMu.Lock()
 		delete(c.pending, idStr)
+		delete(c.privateCalls, idStr)
 		c.pendingMu.Unlock()
 		return nil, err
 	}
@@ -166,6 +181,10 @@ func (c *Client) Notify(method string, params interface{}) error {
 
 // Respond sends a JSON-RPC response to a remote request.
 func (c *Client) Respond(id json.RawMessage, result interface{}, rpcErr *RPCError) error {
+	return c.respond(id, result, rpcErr, false)
+}
+
+func (c *Client) respond(id json.RawMessage, result interface{}, rpcErr *RPCError, private bool) error {
 	msg := Message{
 		JSONRPC: "2.0",
 		ID:      (*json.RawMessage)(&id),
@@ -179,13 +198,17 @@ func (c *Client) Respond(id json.RawMessage, result interface{}, rpcErr *RPCErro
 		}
 		msg.Result = b
 	}
-	return c.send(msg)
+	return c.sendMessage(msg, private)
 }
 
 func (c *Client) send(msg Message) error {
+	return c.sendMessage(msg, false)
+}
+
+func (c *Client) sendMessage(msg Message, private bool) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.rawLog {
+	if c.rawLog && !private {
 		raw, _ := json.Marshal(msg)
 		log.Printf("[acp-raw-json] --> %s", raw)
 	}
@@ -211,17 +234,30 @@ func (c *Client) Listen(ctx context.Context) error {
 			return fmt.Errorf("jsonrpc: decode: %w", err)
 		}
 
-		if c.rawLog {
-			log.Printf("[acp-raw-json] <-- %s", raw)
-		}
-
 		var msg Message
 		if err := json.Unmarshal(raw, &msg); err != nil {
 			return fmt.Errorf("jsonrpc: unmarshal: %w", err)
 		}
 
+		if private := c.privateResponse(&msg); c.rawLog && msg.Method != "elicitation/create" && !private {
+			log.Printf("[acp-raw-json] <-- %s", raw)
+		}
 		c.dispatch(ctx, &msg)
 	}
+}
+
+// A late response can echo request data even after the call was cancelled.
+func (c *Client) privateResponse(msg *Message) bool {
+	if msg.ID == nil || msg.Method != "" {
+		return false
+	}
+	var id string
+	_ = json.Unmarshal(*msg.ID, &id)
+	c.pendingMu.Lock()
+	defer c.pendingMu.Unlock()
+	private := c.privateCalls[id]
+	delete(c.privateCalls, id)
+	return private
 }
 
 func (c *Client) dispatch(ctx context.Context, msg *Message) {
@@ -254,10 +290,14 @@ func (c *Client) dispatch(ctx context.Context, msg *Message) {
 		go func() {
 			result, err := h(ctx, msg.Params)
 			if err != nil {
-				_ = c.Respond(id, nil, &RPCError{Code: -32000, Message: err.Error()})
+				var rpcErr *RPCError
+				if !errors.As(err, &rpcErr) {
+					rpcErr = &RPCError{Code: -32000, Message: err.Error()}
+				}
+				_ = c.Respond(id, nil, rpcErr)
 				return
 			}
-			_ = c.Respond(id, result, nil)
+			_ = c.respond(id, result, nil, msg.Method == "elicitation/create")
 		}()
 
 	// Notification (no id)

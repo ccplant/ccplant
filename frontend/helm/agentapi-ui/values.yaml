@@ -68,6 +68,22 @@ service:
   port: 3000
   targetPort: 3000
 
+internalApiProxy:
+  enabled: true
+  image: nginx:1.28-alpine
+  # Next.js listens here while nginx uses service.targetPort.
+  nextPort: 8081
+  # Restrict the two internal API prefixes. Empty keeps header authentication only.
+  allowedCIDRs: []
+  # Ingress or proxy addresses allowed to supply X-Forwarded-For for this check.
+  trustedProxyCIDRs: []
+
+ipAccess:
+  # Restrict every request to the frontend Service. An empty list disables this check.
+  allowedCIDRs: []
+  # Proxies trusted to supply X-Forwarded-For when the frontend-wide check is enabled.
+  trustedProxyCIDRs: []
+
 ingress:
   enabled: false
   className: ""

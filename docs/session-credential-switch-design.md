@@ -68,6 +68,8 @@ agent 種別を変えて別形式の会話を読み込むことや、復元失�
 - 明示指定した起動オプション・session 固有の overrides
 - owner、scope、team、認可済みの認証参照元に関する起動コンテキスト
 
+チーム profile を個人 scope で `credential_source=session_user` として使う場合、profile の認証方法と専用接続は継承せず、session user の認証方法・資格情報・接続へ置き換える。起動要求で auth mode を明示した場合や、team scope、`session_user` 以外の認証元では profile の指定を維持する。
+
 profile は作成時に実際に選ばれた ID を保存し、その最新版を読む。既定 profile の変更で既存 session の
 参照先を勝手に変更しない。別 profile を使う場合はユーザーが明示指定する。
 作成時の明示 override は引き続き優先する。最新の profile 値を使いたい項目は override を削除する。

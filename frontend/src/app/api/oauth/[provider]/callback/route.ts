@@ -10,7 +10,7 @@ export async function GET(
   const provider = encodeURIComponent(rawProvider)
   const sciaBaseUrl = (process.env.SCIA_OAUTH_INTERNAL_URL || DEFAULT_SCIA_INTERNAL_URL).replace(/\/$/, '')
   const publicBaseUrl = getPublicBaseUrl(request)
-  const completePath = process.env.NEXT_PUBLIC_OAUTH_COMPLETE_PATH || `/integrations?integration_connected=${provider}`
+  const completePath = process.env.NEXT_PUBLIC_OAUTH_COMPLETE_PATH || `/settings/personal/integrations?integration_connected=${provider}`
   const callbackUrl = `${sciaBaseUrl}/oauth/${provider}/callback${request.nextUrl.search}`
 
   const response = await fetch(callbackUrl, {

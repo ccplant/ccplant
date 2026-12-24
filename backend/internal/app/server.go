@@ -12,9 +12,11 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -90,11 +92,13 @@ type Server struct {
 	sandboxPolicyRepo           portrepos.SandboxPolicyRepository // Sandbox policy repository
 	storageRepo                 portrepos.StorageRepository       // Scoped persistent storage metadata
 	storageAttachmentResolver   *storageattachmentuc.Resolver
-	storageObjectStore          services.StorageObjectStore                     // Immutable object_snapshot blobs
-	sandboxDomainRepo           *repositories.KubernetesSandboxDomainRepository // Sandbox domain log repository
-	sessionRouteRepo            portrepos.SessionRouteRepository                // Session route repository for External Session Manager routing
-	sessionRunnerStore          sessionrunnercore.Store                         // Cluster-wide managers, pools, bindings, runners and pool allocations
-	sessionAllocationNotifier   sessionrunnercore.AllocationNotifier            // Wakes long-polling runners when durable allocations are created
+	storageObjectStore          services.StorageObjectStore       // Immutable object_snapshot blobs
+	sandboxDomainRepo           portrepos.SandboxDomainRepository // Sandbox domain log repository
+	sandboxDomainCancel         context.CancelFunc
+	sandboxDomainWorkers        sync.WaitGroup
+	sessionRouteRepo            portrepos.SessionRouteRepository     // Session route repository for External Session Manager routing
+	sessionRunnerStore          sessionrunnercore.Store              // Cluster-wide managers, pools, bindings, runners and pool allocations
+	sessionAllocationNotifier   sessionrunnercore.AllocationNotifier // Wakes long-polling runners when durable allocations are created
 	sessionAllocationRedis      *redis.Client
 	routeStatusBus              portrepos.RouteStatusEventBus
 	routeStatusCancel           context.CancelFunc
@@ -353,7 +357,7 @@ func NewServer(cfg *config.Config, verbose bool) *Server {
 	sessionAllocationNotifier, sessionAllocationRedis := buildSessionAllocationNotifier(cfg)
 	var usageRepo portrepos.UsageRepository
 	if cfg.Usage.Enabled {
-		usageRepo, err = repositories.NewLibSQLUsageRepository(context.Background(), cfg.Usage.DatabaseURL, cfg.Usage.AuthToken)
+		usageRepo, err = repositories.NewUsageRepository(context.Background(), cfg.Usage.DatabaseURL, cfg.Usage.AuthToken)
 		if err != nil {
 			log.Fatalf("Failed to initialize usage store: %v", err)
 		}
@@ -494,12 +498,15 @@ func NewServer(cfg *config.Config, verbose bool) *Server {
 	))
 	log.Printf("[SERVER] Storage repository initialized")
 
-	// Initialize sandbox domain repository (Kubernetes ConfigMap-backed)
-	sandboxDomainRepo := repositories.NewKubernetesSandboxDomainRepository(
-		persistenceClient,
-		namespace,
-	)
-	log.Printf("[SERVER] Sandbox domain repository initialized")
+	// Sandbox domain observations are API-owned application data. Use the
+	// storage-neutral Store directly so libSQL deployments do not round-trip
+	// through the Kubernetes compatibility adapter.
+	sandboxDomainStore := applicationKVStore
+	if sandboxDomainStore == nil {
+		sandboxDomainStore = kvstore.NewKubernetesStore(persistenceClient)
+	}
+	sandboxDomainRepo := portrepos.SandboxDomainRepository(repositories.NewKVStoreSandboxDomainRepository(sandboxDomainStore, namespace))
+	log.Printf("[SERVER] Sandbox domain datastore repository initialized")
 
 	// Initialize session route repository (Kubernetes Secret-backed)
 	sessionRouteRepo := repositories.NewKubernetesSessionRouteRepository(
@@ -757,11 +764,37 @@ func NewServer(cfg *config.Config, verbose bool) *Server {
 	// Start cleanup goroutine for defunct processes
 	go s.cleanupDefunctProcesses()
 
-	// Start sandbox domain collector (Kubernetes mode only)
-	if k8sMgr, ok := s.sessionManager.(*services.KubernetesSessionManager); ok && s.sandboxDomainRepo != nil {
-		collector := newSandboxDomainCollector(k8sMgr, s.sandboxDomainRepo, 60*time.Second)
-		go collector.start(context.Background())
-		log.Printf("[SERVER] Sandbox domain collector started (interval: 60s)")
+	// Start application-owned collectors for both the isolated manager and
+	// externally routed managers. They share one cancellation boundary so API
+	// shutdown waits for every datastore writer.
+	if s.sandboxDomainRepo != nil {
+		collectorCtx, cancel := context.WithCancel(context.Background())
+		started := false
+		if reader, ok := s.sessionManager.(portrepos.SessionSandboxDomainReader); ok {
+			collector := newSandboxDomainCollector(s.sessionManager, reader, s.sandboxDomainRepo, 60*time.Second)
+			s.sandboxDomainWorkers.Add(1)
+			go func() {
+				defer s.sandboxDomainWorkers.Done()
+				collector.start(collectorCtx)
+			}()
+			started = true
+			log.Printf("[SERVER] Sandbox domain collector started (interval: 60s)")
+		}
+		if s.sessionRouteRepo != nil && s.esmControlTunnel != nil {
+			collector := newRoutedSandboxDomainCollector(s.sessionRouteRepo, s.esmControlTunnel, s.sandboxDomainRepo, 60*time.Second)
+			s.sandboxDomainWorkers.Add(1)
+			go func() {
+				defer s.sandboxDomainWorkers.Done()
+				collector.start(collectorCtx)
+			}()
+			started = true
+			log.Printf("[SERVER] Routed sandbox domain collector started (interval: 60s)")
+		}
+		if started {
+			s.sandboxDomainCancel = cancel
+		} else {
+			cancel()
+		}
 	}
 
 	// Start cleanup goroutine for expired shares
@@ -962,16 +995,23 @@ func buildApplicationKVStore(cfg config.KVStoreConfig, kubeClient kubernetes.Int
 		}
 		return primary, true, nil
 	}
+	mode := kvstore.ReplicationMode(cfg.Replication.Mode)
+	if mode == "" {
+		mode = kvstore.ReplicationModeRollback
+	}
 	secondary, err := buildKVBackend(*cfg.Secondary, kubeClient)
 	if err != nil {
+		if mode == kvstore.ReplicationModeBestEffort {
+			log.Printf("[KV_REPLICATION] Secondary initialization failed (backend=%s); retrying on queued writes", cfg.Secondary.Backend)
+			replicated := kvstore.NewBestEffortStoreWithSecondaryOpener(primary, func(ctx context.Context) (kvstore.Store, error) {
+				return buildKVBackendContext(ctx, *cfg.Secondary, kubeClient)
+			})
+			return replicated, true, nil
+		}
 		_ = primary.Close()
 		return nil, false, fmt.Errorf("secondary: %w", err)
 	}
-	mode := cfg.Replication.Mode
-	if mode == "" {
-		mode = string(kvstore.ReplicationModeRollback)
-	}
-	replicated, err := kvstore.NewReplicatedStore(primary, secondary, kvstore.ReplicationMode(mode))
+	replicated, err := kvstore.NewReplicatedStore(primary, secondary, mode)
 	if err != nil {
 		_ = errors.Join(primary.Close(), secondary.Close())
 		return nil, false, err
@@ -1018,7 +1058,17 @@ func configuredKVBackend(cfg config.KVStoreConfig) string {
 	return backend
 }
 
+// libSQL schema setup performs a series of remote DDL statements and an
+// idempotent migration from the legacy catch-all table. A short request-style
+// timeout can cancel the transaction midway through startup, especially when a
+// release adds several resource tables at once.
+const libSQLInitializationTimeout = 5 * time.Minute
+
 func buildKVBackend(cfg config.KVStoreBackendConfig, kubeClient kubernetes.Interface) (kvstore.Store, error) {
+	return buildKVBackendContext(context.Background(), cfg, kubeClient)
+}
+
+func buildKVBackendContext(ctx context.Context, cfg config.KVStoreBackendConfig, kubeClient kubernetes.Interface) (kvstore.Store, error) {
 	switch cfg.Backend {
 	case "", "kubernetes":
 		return kvstore.NewKubernetesStore(kubeClient), nil
@@ -1026,7 +1076,7 @@ func buildKVBackend(cfg config.KVStoreBackendConfig, kubeClient kubernetes.Inter
 		if strings.TrimSpace(cfg.DatabaseURL) == "" {
 			return nil, errors.New("database_url is required for libSQL")
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		ctx, cancel := context.WithTimeout(ctx, libSQLInitializationTimeout)
 		defer cancel()
 		store, err := kvstore.NewLibSQLStore(ctx, cfg.DatabaseURL, cfg.AuthToken)
 		if err != nil {
@@ -1059,7 +1109,7 @@ func buildKVBackend(cfg config.KVStoreBackendConfig, kubeClient kubernetes.Inter
 		if cfg.Encryption.ActiveKeyID == "" || len(cfg.Encryption.Keys) == 0 {
 			return nil, errors.New("KV encryption keys are required for postgres-encrypted")
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
 		store, err := kvstore.NewPostgreSQLStore(ctx, cfg.DatabaseURL)
 		if err != nil {
@@ -1168,6 +1218,7 @@ func (s *Server) loggingMiddleware() echo.MiddlewareFunc {
 
 // setupRoutes configures the router with all defined routes
 func (s *Server) setupRoutes() {
+	s.setupAudit()
 	// Register non-auth routes using Router
 	s.router = NewRouter(s.echo, s)
 	if err := s.router.RegisterRoutes(); err != nil {
@@ -1379,6 +1430,9 @@ func (s *Server) PreviewSession(ctx context.Context, sessionID string, startReq 
 				return nil, err
 			}
 			placement := entities.SessionStartPlacement{Transport: portrepos.SessionRouteTransportDirectRuntime, Pool: route.PoolName(), BindingID: route.BindingID()}
+			if manager := route.SelectedManager(); manager != nil {
+				placement.ManagerID = manager.ID
+			}
 			preview, err := s.previewWithPlacement(ctx, sessionID, startReq, userID, teams, placement)
 			if preview != nil {
 				preview.Resolution = map[string]interface{}{"pool": trace, "placement": map[string]interface{}{"reason": "session_runner_pool_selected"}}
@@ -1510,6 +1564,9 @@ func (s *Server) createSession(ctx context.Context, sessionID string, startReq e
 		return nil, err
 	}
 	startReq.ResolvedStorages = resolvedStorages
+	if _, requested := startReq.Tags[sessionrunnercore.WorkloadIdentityTag]; requested && route.Kind() != sessionrunnercore.RouteKindPool {
+		return nil, sessionrunnercore.ErrUnauthorized
+	}
 	switch route.Kind() {
 	case sessionrunnercore.RouteKindPool:
 		return s.createPoolSession(ctx, route, sessionID, startReq, userID, teams)
@@ -1543,6 +1600,7 @@ func (s *Server) createLocalSession(ctx context.Context, route sessionrunnercore
 	var authProxy *bool
 	var unsyncedFilePaths, modelOptions []string
 	var credentialSource, codexAuthMode, claudeAuthMode, model, resumeFrom string
+	var profileCodexAuthMode, profileClaudeAuthMode bool
 	if startReq.Params != nil {
 		initialMessage = startReq.Params.Message
 		agentType = startReq.Params.AgentType
@@ -1558,12 +1616,18 @@ func (s *Server) createLocalSession(ctx context.Context, route sessionrunnercore
 		credentialSource = startReq.Params.CredentialSource
 		codexAuthMode = startReq.Params.CodexAuthMode
 		claudeAuthMode = startReq.Params.ClaudeAuthMode
+		profileCodexAuthMode = startReq.ProfileCodexAuthMode
+		profileClaudeAuthMode = startReq.ProfileClaudeAuthMode
 		resumeFrom = startReq.Params.ResumeFrom
 		model = startReq.Params.Model
 		modelOptions = append([]string(nil), startReq.Params.ModelOptions...)
 	}
+	contextTemplateID := startReq.WorkspaceID
+	if contextTemplateID == "" {
+		contextTemplateID = startReq.ContextTemplateID
+	}
 	result, err := sessionuc.NewLaunchUseCase(s.sessionManager).Launch(ctx, sessionID, sessionuc.LaunchRequest{
-		WebhookPayload: startReq.WebhookPayload, ResumeFrom: resumeFrom, TriggeredUserID: startReq.TriggeredUserID,
+		WebhookPayload: startReq.WebhookPayload, ResumeFrom: resumeFrom, ContextTemplateID: contextTemplateID, TriggeredUserID: startReq.TriggeredUserID,
 		UserID: userID, Environment: startReq.Environment, ProfileEnvironment: startReq.ProfileEnvironment,
 		Tags: startReq.Tags, RepoInfo: repoInfo, InitialMessage: initialMessage, Teams: teams,
 		GithubToken: githubTokenForStartRequest(startReq), Scope: startReq.Scope, TeamID: startReq.TeamID,
@@ -1571,7 +1635,9 @@ func (s *Server) createLocalSession(ctx context.Context, route sessionrunnercore
 		InitialMessageWaitSecond: initialMessageWaitSecond, CycleMessage: cycleMessage, CycleMaxCount: cycleMaxCount,
 		Sandbox: sandbox, Docker: docker, AuthProxy: authProxy, SessionTTL: sessionTTL,
 		UnsyncedFilePaths: unsyncedFilePaths, CredentialSource: credentialSource,
-		CodexAuthMode: codexAuthMode, ClaudeAuthMode: claudeAuthMode, ProfileFiles: startReq.ProfileFiles, ProfileRepositories: startReq.ProfileRepositories,
+		CodexAuthMode: codexAuthMode, ClaudeAuthMode: claudeAuthMode,
+		ProfileCodexAuthMode: profileCodexAuthMode, ProfileClaudeAuthMode: profileClaudeAuthMode,
+		ProfileFiles: startReq.ProfileFiles, ProfileRepositories: startReq.ProfileRepositories,
 		ProfileMCPServers: startReq.ProfileMCPServers, ResolvedSessionProfileID: startReq.ResolvedSessionProfileID,
 		ProfileSkills: startReq.ProfileSkills, ProfileCommandWrapper: startReq.ProfileCommandWrapper,
 		ProfileSystemPrompt:      startReq.ProfileSystemPrompt,
@@ -1633,6 +1699,24 @@ func (s *Server) createPoolSession(ctx context.Context, route sessionrunnercore.
 	pool := route.PoolName()
 	runReq := s.runRequestForStart(sessionID, startReq, userID, teams)
 	runReq.Pool = pool
+	var workloadIdentity *sessionrunnercore.WorkloadIdentityGrant
+	if profile, requested := startReq.Tags[sessionrunnercore.WorkloadIdentityTag]; requested {
+		manager := route.SelectedManager()
+		if profile == "" || manager == nil || s.esmControlTunnel == nil {
+			return nil, sessionrunnercore.ErrUnauthorized
+		}
+		subject := sessionrunnercore.WorkloadIdentitySubject{
+			Profile: profile, Scope: sessionrunnercore.SubjectType(runReq.Scope), UserID: runReq.UserID, TeamID: runReq.TeamID,
+			ResourceTeamID: startReq.WorkloadIdentityTeamID,
+		}
+		checkCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		revision, err := infraesmcontrol.AuthorizeWorkloadIdentity(checkCtx, s.esmControlTunnel, manager.ID, subject)
+		if err != nil {
+			return nil, err
+		}
+		workloadIdentity = &sessionrunnercore.WorkloadIdentityGrant{Subject: subject, ManagerID: manager.ID, Revision: revision}
+	}
 	initialMessage, agentType, sessionTTL, docker := runReq.InitialMessage, runReq.AgentType, runReq.SessionTTL, runReq.Docker
 	var settings *sessionsettings.SessionSettings
 	preflight, preflightCtx := errgroup.WithContext(ctx)
@@ -1659,6 +1743,18 @@ func (s *Server) createPoolSession(ctx context.Context, route sessionrunnercore.
 			Env:     startReq.Environment, InitialMessage: initialMessage, UnsyncedFilePaths: runReq.UnsyncedFilePaths,
 		}
 	}
+	if workloadIdentity != nil {
+		settings.Session.WorkloadIdentityTeamID = workloadIdentity.Subject.ResourceTeamID
+		// Preserve the WIF environment established by the Manager's Pod template.
+		reserved := []string{"AWS_ROLE_ARN", "AWS_WEB_IDENTITY_TOKEN_FILE", "GOOGLE_APPLICATION_CREDENTIALS"}
+		settings.Env = maps.Clone(settings.Env)
+		for _, name := range reserved {
+			delete(settings.Env, name)
+		}
+		settings.UnsetEnv = slices.DeleteFunc(slices.Clone(settings.UnsetEnv), func(name string) bool {
+			return slices.Contains(reserved, name)
+		})
+	}
 	settings.WebhookPayload = string(startReq.WebhookPayload)
 	s.applyPoolAutoSuspendPolicy(ctx, settings, startReq.Scope, userID, startReq.TeamID)
 	settingsRaw, err := json.Marshal(settings)
@@ -1669,15 +1765,13 @@ func (s *Server) createPoolSession(ctx context.Context, route sessionrunnercore.
 	if err != nil {
 		return nil, fmt.Errorf("create pool runtime credential: %w", err)
 	}
-	authorizedManagerIDs := make([]string, 0, len(route.Managers()))
-	for _, manager := range route.Managers() {
-		if manager != nil {
-			authorizedManagerIDs = append(authorizedManagerIDs, manager.ID)
-		}
+	authorizedManagerIDs := make([]string, 0, 1)
+	if manager := route.SelectedManager(); manager != nil {
+		authorizedManagerIDs = append(authorizedManagerIDs, manager.ID)
 	}
 	allocation := &sessionrunnercore.Allocation{
 		SessionID: sessionID, Pool: pool, BindingID: route.BindingID(), Generation: 1,
-		AuthorizedManagerIDs: authorizedManagerIDs,
+		AuthorizedManagerIDs: authorizedManagerIDs, WorkloadIdentity: workloadIdentity,
 		Requirements: map[string]string{
 			"agent_type": agentType,
 			"dind":       fmt.Sprintf("%t", docker != nil && docker.Enabled),
@@ -1699,8 +1793,12 @@ func (s *Server) createPoolSession(ctx context.Context, route sessionrunnercore.
 		SessionID: sessionID, Transport: portrepos.SessionRouteTransportDirectRuntime,
 		RuntimeTokenHash: tokenHash, Generation: 1, UserID: userID, Scope: string(startReq.Scope),
 		TeamID: startReq.TeamID, Pool: pool, Tags: routeTags, StartedAt: startedAt, InitialMessage: initialMessage,
-		Status: "creating", StatusUpdatedAt: startedAt,
-		SettingsName: sessionSettingsName(runReq), AuthorizedSecretIDs: append([]string(nil), runReq.ProfileSecretIDs...),
+		WorkloadIdentityProfile: startReq.Tags[sessionrunnercore.WorkloadIdentityTag],
+		WorkloadIdentityTeamID:  startReq.WorkloadIdentityTeamID,
+		Status:                  "creating", StatusUpdatedAt: startedAt,
+		ContextTemplateID: runReq.ContextTemplateID,
+		SettingsName:      sessionSettingsName(runReq), AuthorizedSecretIDs: append([]string(nil), runReq.ProfileSecretIDs...), AuthorizedSecretReferences: append([]entities.ProfileSecretReference(nil), runReq.ProfileSecretReferences...),
+		Sandbox: sessionRouteSandbox(settings.Sandbox),
 	}); err != nil {
 		rollbackErr := s.sessionRunnerStore.DeletePendingAllocation(context.WithoutCancel(ctx), sessionID, allocation.Generation)
 		if rollbackErr != nil && !errors.Is(rollbackErr, sessionrunnercore.ErrNotFound) {
@@ -1714,6 +1812,15 @@ func (s *Server) createPoolSession(ctx context.Context, route sessionrunnercore.
 		}
 	}
 	return entities.NewProxySessionWithStatus(sessionID, userID, startReq.Scope, startReq.TeamID, startReq.Tags, startedAt, "creating"), nil
+}
+
+func sessionRouteSandbox(sandbox *sessionsettings.SandboxConfig) *portrepos.SessionSandboxRuntime {
+	if sandbox == nil {
+		return nil
+	}
+	return &portrepos.SessionSandboxRuntime{
+		Enabled: sandbox.Enabled, CountMode: sandbox.CountMode, PolicyID: sandbox.PolicyID,
+	}
 }
 
 func sessionSettingsName(req *entities.RunServerRequest) string {
@@ -1979,6 +2086,10 @@ func (s *Server) Shutdown(timeout time.Duration) error {
 	}
 	if s.routeStatusCancel != nil {
 		s.routeStatusCancel()
+	}
+	if s.sandboxDomainCancel != nil {
+		s.sandboxDomainCancel()
+		s.sandboxDomainWorkers.Wait()
 	}
 	var managerErr error
 	if s.sessionManager != nil {
@@ -2249,8 +2360,9 @@ func (s *Server) runRequestForStart(sessionID string, startReq entities.StartReq
 	}
 	runReq := &entities.RunServerRequest{
 		UserID: userID, Teams: teams, Scope: startReq.Scope, TeamID: startReq.TeamID,
-		TriggeredUserID: startReq.TriggeredUserID,
-		Pool:            requestedSessionPool(startReq), AgentType: agentType, Model: model, SessionTTL: sessionTTL, Environment: startReq.Environment,
+		ContextTemplateID: startReq.WorkspaceID,
+		TriggeredUserID:   startReq.TriggeredUserID,
+		Pool:              requestedSessionPool(startReq), AgentType: agentType, Model: model, SessionTTL: sessionTTL, Environment: startReq.Environment,
 		ModelOptions:       modelOptions,
 		ProfileEnvironment: startReq.ProfileEnvironment, Tags: startReq.Tags,
 		InitialMessage: initialMessage, RepoInfo: s.extractRepositoryInfo(sessionID, startReq.Tags),
@@ -2258,6 +2370,7 @@ func (s *Server) runRequestForStart(sessionID string, startReq entities.StartReq
 		Sandbox: sandbox, Docker: docker,
 		UnsyncedFilePaths: unsyncedFilePaths, CredentialSource: credentialSource,
 		CodexAuthMode: codexAuthMode, ClaudeAuthMode: claudeAuthMode,
+		ProfileCodexAuthMode: startReq.ProfileCodexAuthMode, ProfileClaudeAuthMode: startReq.ProfileClaudeAuthMode,
 		ProfileFiles:             startReq.ProfileFiles,
 		ProfileRepositories:      startReq.ProfileRepositories,
 		ProfileMCPServers:        startReq.ProfileMCPServers,
@@ -2267,9 +2380,13 @@ func (s *Server) runRequestForStart(sessionID string, startReq entities.StartReq
 		ProfilePolicyYAML:        startReq.ProfilePolicyYAML,
 		ProfileAuthorizedTeamIDs: append([]string(nil), startReq.ProfileAuthorizedTeamIDs...),
 		ProfileSecretIDs:         append([]string(nil), startReq.ProfileSecretIDs...),
+		ProfileSecretReferences:  append([]entities.ProfileSecretReference(nil), startReq.ProfileSecretReferences...),
 		SettingsTeamID:           startReq.SettingsTeamID,
 		ResolvedSessionProfileID: startReq.ResolvedSessionProfileID,
 		Storages:                 append([]entities.ResolvedStorageAttachment(nil), startReq.ResolvedStorages...),
+	}
+	if runReq.ContextTemplateID == "" {
+		runReq.ContextTemplateID = startReq.ContextTemplateID
 	}
 	if startReq.Params != nil {
 		runReq.SlackParams = startReq.Params.Slack

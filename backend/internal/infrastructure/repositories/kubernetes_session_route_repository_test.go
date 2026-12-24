@@ -73,17 +73,33 @@ func TestKubernetesSessionRouteRepositoryPersistsSecretCapability(t *testing.T) 
 	client := fake.NewSimpleClientset()
 	writer := NewKubernetesSessionRouteRepository(client, "test")
 	wantIDs := []string{"sec_a", "sec_b"}
-	require.NoError(t, writer.Save(context.Background(), &portrepos.SessionRoute{SessionID: "session-a", SettingsName: "team-a", AuthorizedSecretIDs: wantIDs}))
+	wantRefs := []entities.ProfileSecretReference{{SettingsName: "team-a", SecretID: "sec_a"}, {SettingsName: "alice", SecretID: "sec_b"}}
+	require.NoError(t, writer.Save(context.Background(), &portrepos.SessionRoute{SessionID: "session-a", SettingsName: "team-a", AuthorizedSecretIDs: wantIDs, AuthorizedSecretReferences: wantRefs}))
 
 	reader := NewKubernetesSessionRouteRepository(client, "test")
 	route, err := reader.Get(context.Background(), "session-a")
 	require.NoError(t, err)
 	require.Equal(t, "team-a", route.SettingsName)
 	require.Equal(t, wantIDs, route.AuthorizedSecretIDs)
+	require.Equal(t, wantRefs, route.AuthorizedSecretReferences)
 	route.AuthorizedSecretIDs[0] = "mutated"
+	route.AuthorizedSecretReferences[0].SecretID = "mutated"
 	again, err := reader.Get(context.Background(), "session-a")
 	require.NoError(t, err)
 	require.Equal(t, wantIDs, again.AuthorizedSecretIDs)
+	require.Equal(t, wantRefs, again.AuthorizedSecretReferences)
+}
+
+func TestKubernetesSessionRouteRepositoryPersistsSandboxRuntime(t *testing.T) {
+	client := fake.NewSimpleClientset()
+	writer := NewKubernetesSessionRouteRepository(client, "test")
+	want := &portrepos.SessionSandboxRuntime{Enabled: true, CountMode: true, PolicyID: "policy-a"}
+	require.NoError(t, writer.Save(context.Background(), &portrepos.SessionRoute{SessionID: "session-a", Sandbox: want}))
+
+	reader := NewKubernetesSessionRouteRepository(client, "test")
+	got, err := reader.Get(context.Background(), "session-a")
+	require.NoError(t, err)
+	require.Equal(t, want, got.Sandbox)
 }
 
 func TestKubernetesSessionRouteRepositorySaveUpdatesExistingSecret(t *testing.T) {

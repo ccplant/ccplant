@@ -51,6 +51,9 @@ export async function POST(request: NextRequest) {
     }
 
     const data = await response.json()
+    if (data.test_mode === true) {
+      return NextResponse.json({ test_mode: true })
+    }
     
     const result = NextResponse.json({
       auth_url: data.auth_url,

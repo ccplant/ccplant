@@ -15,6 +15,247 @@
     }
   ],
   "paths": {
+    "/admin/audit-events": {
+      "get": {
+        "tags": [
+          "Audit"
+        ],
+        "summary": "Read a bounded page of audit events (administrator only)",
+        "description": "Send next_cursor as cursor to fetch the following page. SQL-backed stores return newest persisted records first. Kubernetes uses its native page order. Load a Bash event by session ID and event ID to see the invocation arguments.",
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 2048
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50,
+              "default": 25
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Audit event page",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "events"
+                  ],
+                  "properties": {
+                    "events": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/AuditEventSummary"
+                      }
+                    },
+                    "next_cursor": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid limit or invalid or expired cursor"
+          },
+          "403": {
+            "description": "Administrator permission required"
+          }
+        }
+      }
+    },
+    "/admin/audit-events/executor/{sessionId}/{id}": {
+      "get": {
+        "tags": [
+          "Audit"
+        ],
+        "summary": "Read a persisted Bash invocation (administrator only)",
+        "parameters": [
+          {
+            "name": "sessionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Audit event",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditEvent"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrator permission required"
+          },
+          "404": {
+            "description": "Event not found"
+          }
+        }
+      }
+    },
+    "/admin/audit-events/{id}": {
+      "get": {
+        "tags": [
+          "Audit"
+        ],
+        "summary": "Read a persisted API audit event (administrator only)",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Audit event",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditEvent"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrator permission required"
+          },
+          "404": {
+            "description": "Event not found"
+          }
+        }
+      }
+    },
+    "/admin/audit-events/executor/{sessionId}": {
+      "get": {
+        "tags": [
+          "Audit"
+        ],
+        "summary": "Read executor audit events for a session (administrator only)",
+        "parameters": [
+          {
+            "name": "sessionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Executor audit events",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AuditEvent"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrator permission required"
+          }
+        }
+      }
+    },
+    "/internal/session-runtime/{sessionId}/executor-audit-events": {
+      "post": {
+        "tags": [
+          "Audit"
+        ],
+        "summary": "Persist a shell invocation from the session executor",
+        "description": "Authenticated with the session runtime bearer token and generation, or a legacy session control bearer token.",
+        "security": [
+          {
+            "sessionAuditToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "sessionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "generation",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExecutorAuditInvocation"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Invocation persisted"
+          },
+          "400": {
+            "description": "Invalid event"
+          },
+          "401": {
+            "description": "Session credential rejected"
+          },
+          "409": {
+            "description": "Runtime generation no longer current"
+          },
+          "503": {
+            "description": "KV unavailable"
+          }
+        }
+      }
+    },
     "/teams": {
       "get": {
         "summary": "List accessible ccplant teams",
@@ -568,6 +809,19 @@
         }
       }
     },
+    "/internal/worker/github-broker/cleanup": {
+      "post": {
+        "summary": "Delete expired GitHub broker leases",
+        "description": "Uses the dedicated worker control bearer token. Deletes expired leases whose resource version still matches the scan.",
+        "operationId": "cleanupGitHubBrokerLeases",
+        "tags": ["Worker Control"],
+        "responses": {
+          "204": { "description": "Cleanup completed" },
+          "401": { "description": "Invalid worker control token" },
+          "503": { "description": "Lease storage unavailable or one or more deletions failed" }
+        }
+      }
+    },
     "/internal/worker/schedules/claim-due": {
       "post": {
         "summary": "Claim due schedule jobs",
@@ -1109,7 +1363,7 @@
     },
     "/admin/github-connections": {
       "get": {
-        "summary": "List GitHub OAuth connections",
+        "summary": "List GitHub OAuth and GitHub App user connections",
         "operationId": "listGitHubConnections",
         "tags": [
           "GitHub Connections"
@@ -1121,7 +1375,7 @@
         }
       },
       "post": {
-        "summary": "Create a GitHub OAuth connection",
+        "summary": "Create a GitHub OAuth or GitHub App user connection",
         "operationId": "createGitHubConnection",
         "tags": [
           "GitHub Connections"
@@ -1156,7 +1410,7 @@
         }
       ],
       "get": {
-        "summary": "Get a GitHub OAuth connection",
+        "summary": "Get a GitHub connection",
         "operationId": "getGitHubConnection",
         "tags": [
           "GitHub Connections"
@@ -1168,7 +1422,7 @@
         }
       },
       "patch": {
-        "summary": "Update a GitHub OAuth connection",
+        "summary": "Update a GitHub connection",
         "operationId": "updateGitHubConnection",
         "tags": [
           "GitHub Connections"
@@ -1689,7 +1943,48 @@
           },
           "401": {
             "description": "Invalid or expired broker credential"
+          },
+          "403": {
+            "description": "Repository or connection not permitted by the session lease"
+          },
+          "503": {
+            "description": "Broker credential store, GitHub connection or token refresh unavailable"
           }
+        }
+      }
+    },
+    "/github-connections/login-options": {
+      "get": {
+        "summary": "List GitHub connections shown on the login page",
+        "operationId": "listGitHubConnectionLoginOptions",
+        "tags": ["GitHub Connections"],
+        "responses": {
+          "200": {"description": "List of visible connections, including their test_mode flag"}
+        }
+      }
+    },
+    "/github-connections/login": {
+      "post": {
+        "summary": "Start GitHub login or simulate it for a visible test connection",
+        "operationId": "startGitHubConnectionLogin",
+        "tags": ["GitHub Connections"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["connection_id"],
+                "properties": {
+                  "connection_id": {"type": "string"},
+                  "callback_url": {"type": "string", "format": "uri"}
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {"description": "OAuth authorization URL and state, or test_mode: true without a login session"}
         }
       }
     },
@@ -1730,7 +2025,7 @@
         ],
         "responses": {
           "200": {
-            "description": "GitHub authorization URL"
+            "description": "GitHub authorization URL or simulated authentication result for a test-mode connection"
           }
         }
       }
@@ -2547,7 +2842,7 @@
     "/sessions/{sessionId}/sandbox-domains": {
       "get": {
         "summary": "Get domains accessed by a sandboxed session",
-        "description": "Returns the list of domains that the session's network filter proxy has seen, split into allowed (accessed) and denied (blocked) sets. Only available for Kubernetes sessions with a sandbox sidecar. Returns 503 when the network filter is not running.",
+        "description": "Returns the list of domains that the session's network filter proxy has seen, split into allowed and denied policy decisions. In count mode, denied requests are observed but still allowed. Only available for Kubernetes sessions with a sandbox sidecar. Returns 503 when the network filter is not running.",
         "operationId": "getSessionSandboxDomains",
         "tags": [
           "Sessions",
@@ -2584,7 +2879,26 @@
                       "items": {
                         "type": "string"
                       },
-                      "description": "Domains that were blocked by the filter"
+                      "description": "Domains that were denied by policy evaluation. Traffic is still allowed when sandbox.count_mode is true."
+                    },
+                    "sandbox": {
+                      "type": "object",
+                      "description": "Applied sandbox runtime metadata. Omitted when an older Session Manager cannot report it.",
+                      "properties": {
+                        "enabled": {
+                          "type": "boolean"
+                        },
+                        "count_mode": {
+                          "type": "boolean"
+                        },
+                        "policy_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "enabled",
+                        "count_mode"
+                      ]
                     }
                   },
                   "required": [
@@ -2623,8 +2937,8 @@
     },
     "/sessions/{sessionId}/share": {
       "post": {
-        "summary": "Create a share URL",
-        "description": "Creates a shareable URL for the session. Only the session owner can create a share URL.",
+        "summary": "Save sharing settings",
+        "description": "Creates or replaces a seven-day grant on the normal session URL. The owner or an administrator may save settings. A team grant requires membership in that team.",
         "operationId": "createSessionShare",
         "tags": [
           "Session Sharing"
@@ -2642,36 +2956,52 @@
         ],
         "responses": {
           "200": {
-            "description": "Share already exists",
+            "description": "Sharing settings saved",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/SessionShareResponse"
-                }
-              }
-            }
-          },
-          "201": {
-            "description": "Share created successfully",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SessionShareResponse"
+                  "$ref": "#/components/schemas/SessionShareStatusResponse"
                 }
               }
             }
           },
           "400": {
-            "description": "Session ID is required"
+            "description": "Invalid sharing mode"
           },
           "403": {
-            "description": "Forbidden - only session owner can create share URL"
+            "description": "Insufficient permissions or team membership"
           },
           "404": {
             "description": "Session not found"
           },
           "500": {
             "description": "Failed to create share"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "mode"
+                ],
+                "properties": {
+                  "mode": {
+                    "type": "string",
+                    "enum": [
+                      "read_only",
+                      "read_write"
+                    ]
+                  },
+                  "team_id": {
+                    "type": "string",
+                    "description": "Team ID. Empty or omitted grants access to authenticated users with session:read."
+                  }
+                }
+              }
+            }
           }
         }
       },
@@ -2734,25 +3064,6 @@
           }
         ],
         "responses": {
-          "200": {
-            "description": "Share revoked successfully",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "message": {
-                      "type": "string",
-                      "example": "Share revoked successfully"
-                    },
-                    "session_id": {
-                      "type": "string"
-                    }
-                  }
-                }
-              }
-            }
-          },
           "400": {
             "description": "Session ID is required"
           },
@@ -2761,12 +3072,69 @@
           },
           "404": {
             "description": "Session or share not found"
+          },
+          "204": {
+            "description": "Sharing revoked"
+          }
+        }
+      }
+    },
+    "/sessions/{sessionId}/access": {
+      "get": {
+        "summary": "Get the caller’s session access",
+        "operationId": "getSessionAccess",
+        "tags": [
+          "Session Sharing"
+        ],
+        "parameters": [
+          {
+            "name": "sessionId",
+            "in": "path",
+            "required": true,
+            "description": "Session ID",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Effective access for the caller",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "mode"
+                  ],
+                  "properties": {
+                    "mode": {
+                      "type": "string",
+                      "enum": [
+                        "direct",
+                        "read_only",
+                        "read_write"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Session access denied"
+          },
+          "404": {
+            "description": "Session not found"
           }
         }
       }
     },
     "/s/{shareToken}/{path}": {
-      "summary": "Access shared session (read-only)",
+      "summary": "Access a legacy shared session (read-only)",
       "description": "All GET/HEAD requests to /s/{shareToken}/* are proxied to the corresponding agentapi server instance in read-only mode.",
       "get": {
         "summary": "Access shared session",
@@ -2860,7 +3228,7 @@
     },
     "/{sessionId}/{path}": {
       "summary": "Proxy to session",
-      "description": "All requests to /{sessionId}/* are proxied to the corresponding agentapi server instance. ACP-backed sessions also expose session, messages, sse, and rpc paths through this route; session/prompt RPC requests may contain text and base64-encoded image content blocks.",
+      "description": "All requests to /{sessionId}/* are proxied to the corresponding agentapi server instance. ACP-backed sessions also expose session, messages, sse, and rpc paths through this route; session/prompt RPC requests may contain text and base64-encoded image content blocks. Tool call updates in messages and sse may include terminalOutput with the terminal ID, command, working directory, output stream and chunk, exit code or signal, and truncation status. Terminal completion also carries the bounded output transcript. The sse path also emits acp_elicitation events with the active session requests. Clients reply on the rpc path with the request ID and a result containing action (accept, decline, or cancel) and optional form content.",
       "get": {
         "summary": "Proxy GET request to session",
         "operationId": "proxyGetToSession",
@@ -2974,6 +3342,34 @@
         }
       }
     },
+    "/addon-catalog/{name}/validate-manifest": {
+      "get": {
+        "summary": "Validate an addon's approved permission manifest before execution",
+        "operationId": "validateAddonManifest",
+        "tags": ["Addons"],
+        "parameters": [{"name": "name", "in": "path", "required": true, "schema": {"type": "string"}}],
+        "responses": {
+          "200": {"description": "The deployed manifest still matches the approved digest"},
+          "404": {"description": "Addon unavailable or manifest not approved"},
+          "409": {"description": "Permission declaration changed and requires approval"},
+          "502": {"description": "Manifest endpoint unavailable or invalid"}
+        }
+      }
+    },
+    "/team-addons/manifest": {
+      "post": {
+        "summary": "Fetch and validate a team addon's permission manifest before approval",
+        "operationId": "discoverTeamAddonManifest",
+        "tags": ["Addons"],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AddonManifestDiscoveryRequest"}}}},
+        "responses": {
+          "200": {"description": "Normalized permission manifest", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AddonPermissionManifest"}}}},
+          "400": {"description": "Invalid origin"},
+          "403": {"description": "Team creation permission required"},
+          "502": {"description": "Manifest endpoint unavailable or invalid"}
+        }
+      }
+    },
     "/team-addons": {
       "get": {
         "summary": "List manageable team addon registrations",
@@ -3021,6 +3417,69 @@
         "responses": {
           "204": {"description": "Registration deleted"},
           "403": {"description": "Team deletion denied"},
+          "404": {"description": "Registration not found"},
+          "409": {"description": "Registration changed concurrently"}
+        }
+      }
+    },
+    "/admin/system-addons": {
+      "get": {
+        "summary": "List administrator-managed system-wide addons",
+        "operationId": "listSystemAddons",
+        "tags": ["Addons"],
+        "responses": {
+          "200": {"description": "System addon registrations", "content": {"application/json": {"schema": {"type": "object", "required": ["addons"], "properties": {"addons": {"type": "array", "items": {"$ref": "#/components/schemas/SystemAddon"}}}}}}},
+          "403": {"description": "Administrator permission required"}
+        }
+      },
+      "post": {
+        "summary": "Register a system-wide addon",
+        "operationId": "createSystemAddon",
+        "tags": ["Addons"],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/SystemAddonRequest"}}}},
+        "responses": {
+          "201": {"description": "Registered system addon", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/SystemAddon"}}}},
+          "400": {"description": "Invalid registration"},
+          "403": {"description": "Administrator permission required"},
+          "409": {"description": "Name or UI origin already registered"}
+        }
+      }
+    },
+    "/admin/system-addons/manifest": {
+      "post": {
+        "summary": "Fetch and validate a system addon's permission manifest before approval",
+        "operationId": "discoverSystemAddonManifest",
+        "tags": ["Addons"],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AddonManifestDiscoveryRequest"}}}},
+        "responses": {
+          "200": {"description": "Normalized permission manifest", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AddonPermissionManifest"}}}},
+          "403": {"description": "Administrator permission required"},
+          "502": {"description": "Manifest endpoint unavailable or invalid"}
+        }
+      }
+    },
+    "/admin/system-addons/{name}": {
+      "parameters": [{"name": "name", "in": "path", "required": true, "schema": {"type": "string"}}],
+      "put": {
+        "summary": "Update a system-wide addon",
+        "operationId": "updateSystemAddon",
+        "tags": ["Addons"],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/SystemAddonRequest"}}}},
+        "responses": {
+          "200": {"description": "Updated system addon", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/SystemAddon"}}}},
+          "400": {"description": "Invalid registration"},
+          "403": {"description": "Administrator permission required"},
+          "404": {"description": "Registration not found"},
+          "409": {"description": "Registration changed concurrently or conflicts"}
+        }
+      },
+      "delete": {
+        "summary": "Delete a system-wide addon",
+        "operationId": "deleteSystemAddon",
+        "tags": ["Addons"],
+        "responses": {
+          "204": {"description": "Registration deleted"},
+          "403": {"description": "Administrator permission required"},
           "404": {"description": "Registration not found"},
           "409": {"description": "Registration changed concurrently"}
         }
@@ -4472,6 +4931,37 @@
           "409": {
             "description": "Session profile is referenced or the graph changed concurrently"
           }
+        }
+      }
+    },
+    "/session-profiles/{id}/versions": {
+      "get": {
+        "summary": "List retained session profile versions",
+        "description": "Returns the current profile followed by up to three retained previous revisions. Write-only values remain redacted.",
+        "operationId": "listSessionProfileVersions",
+        "tags": ["SessionProfiles"],
+        "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+        "responses": {
+          "200": {"description": "Current and retained profile revisions", "content": {"application/json": {"schema": {"type": "object", "properties": {"versions": {"type": "array", "items": {"$ref": "#/components/schemas/SessionProfileResponse"}}}}}}},
+          "403": {"description": "Forbidden"},
+          "404": {"description": "Session profile not found"}
+        }
+      }
+    },
+    "/session-profiles/{id}/rollback": {
+      "post": {
+        "summary": "Roll back a session profile",
+        "description": "Copies a retained revision into a new monotonically increasing current version.",
+        "operationId": "rollbackSessionProfile",
+        "tags": ["SessionProfiles"],
+        "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["version"], "properties": {"version": {"type": "integer", "minimum": 1}}}}}},
+        "responses": {
+          "200": {"description": "New current profile revision", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/SessionProfileResponse"}}}},
+          "400": {"description": "Invalid version"},
+          "403": {"description": "Forbidden"},
+          "404": {"description": "Session profile or retained version not found"},
+          "409": {"description": "Concurrent session profile graph update"}
         }
       }
     },
@@ -6647,6 +7137,15 @@
         ],
         "parameters": [
           {
+            "name": "X-Heartbeat-Request-ID",
+            "in": "header",
+            "description": "Optional correlation UUID. The runtime endpoint echoes a valid UUID in the response header of the same name.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
             "name": "sessionId",
             "in": "path",
             "required": true,
@@ -7627,6 +8126,34 @@
         "tags": [
           "Session Pools"
         ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "weight": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "default": 1
+                  },
+                  "min_idle": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "max_runners": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        },
         "responses": {
           "201": {
             "description": "Supplier created"
@@ -7639,6 +8166,36 @@
         "tags": [
           "Session Pools"
         ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "weight": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "min_idle": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "max_runners": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "draining": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "Supplier updated"
@@ -7962,6 +8519,169 @@
   },
   "components": {
     "schemas": {
+      "AuditEventSummary": {
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "recorded_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "api",
+              "executor"
+            ]
+          },
+          "recorded_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "actor_id": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "executor": {
+            "type": "object",
+            "required": [
+              "id",
+              "started_at",
+              "directory"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "started_at": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "directory": {
+                "type": "string"
+              }
+            }
+          },
+          "api": {
+            "type": "object",
+            "required": [
+              "method",
+              "route",
+              "ip",
+              "status"
+            ],
+            "properties": {
+              "method": {
+                "type": "string"
+              },
+              "route": {
+                "type": "string"
+              },
+              "ip": {
+                "type": "string"
+              },
+              "status": {
+                "type": "integer"
+              }
+            }
+          }
+        }
+      },
+      "AuditEvent": {
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "recorded_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "api",
+              "executor"
+            ]
+          },
+          "recorded_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "actor_id": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "executor": {
+            "$ref": "#/components/schemas/ExecutorAuditInvocation"
+          },
+          "api": {
+            "type": "object",
+            "required": [
+              "method",
+              "route",
+              "ip",
+              "status"
+            ],
+            "properties": {
+              "method": {
+                "type": "string"
+              },
+              "route": {
+                "type": "string"
+              },
+              "ip": {
+                "type": "string"
+              },
+              "status": {
+                "type": "integer"
+              }
+            }
+          }
+        }
+      },
+      "ExecutorAuditInvocation": {
+        "type": "object",
+        "required": [
+          "id",
+          "started_at",
+          "directory",
+          "args"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "directory": {
+            "type": "string"
+          },
+          "args": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
+          }
+        }
+      },
       "AntigravityAuthAttempt": {
         "type": "object",
         "required": ["attempt_id", "status", "expires_at", "poll_after_ms"],
@@ -8033,6 +8753,15 @@
           "name": {
             "type": "string"
           },
+          "auth_type": {
+            "type": "string",
+            "enum": [
+              "oauth_app",
+              "github_app_user"
+            ],
+            "default": "oauth_app",
+            "description": "User authorization mode. github_app_user requests offline_access and rotates expiring user access and refresh tokens."
+          },
           "github_teams": {
             "type": "array",
             "items": {
@@ -8044,10 +8773,11 @@
       },
       "TeamMember": {
         "type": "object",
-        "required": ["principal_id", "login", "sources"],
+        "required": ["principal_id", "login", "sources", "role"],
         "properties": {
           "principal_id": { "type": "string" },
           "login": { "type": "string" },
+          "role": { "type": "string", "enum": ["admin", "member"] },
           "sources": {
             "type": "array",
             "items": {
@@ -8140,7 +8870,8 @@
           },
           "oauth_scope": {
             "type": "string",
-            "default": "read:user read:org project"
+            "default": "read:user read:org project",
+            "description": "OAuth App scopes. Ignored and normalized to offline_access for github_app_user connections."
           },
           "enabled": {
             "type": "boolean",
@@ -8157,6 +8888,11 @@
               "type": "string"
             },
             "uniqueItems": true
+          },
+          "test_mode": {
+            "type": "boolean",
+            "default": false,
+            "description": "Simulate GitHub linking for authenticated ccplant users and substitute an inert session repository token."
           },
           "github_app": {
             "type": "object",
@@ -8736,6 +9472,11 @@
           "resolved_session_profile_id": {
             "type": "string"
           },
+          "resolved_session_profile_version": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Resolved profile revision, or 0 when no profile was selected."
+          },
           "placement": {
             "$ref": "#/components/schemas/SessionStartPlacement"
           },
@@ -8854,6 +9595,15 @@
           "team_id": {
             "type": "string",
             "description": "Team identifier (e.g., 'org/team-slug') when scope is 'team'"
+          },
+          "session_profile_id": {
+            "type": "string",
+            "description": "Explicit session profile to apply"
+          },
+          "session_profile_version": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Retained revision of the explicit session profile. Requires session_profile_id; omitted means the current revision."
           }
         }
       },
@@ -10170,16 +10920,43 @@
           }
         }
       },
+      "AddonManifestDiscoveryRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["ui_origin"],
+        "properties": {
+          "ui_origin": {"type": "string", "format": "uri", "description": "Exact HTTPS addon origin."},
+          "team_id": {"type": "string", "description": "Required by the team manifest discovery endpoint and checked against create permission."}
+        }
+      },
+      "AddonPermissionManifest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["version", "permissions", "digest"],
+        "properties": {
+          "version": {"type": "integer", "enum": [1]},
+          "permissions": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["capabilities"],
+            "properties": {
+              "capabilities": {"type": "array", "maxItems": 16, "uniqueItems": true, "items": {"type": "string"}},
+              "tag_policy": {"$ref": "#/components/schemas/AddonTagPolicy"}
+            }
+          },
+          "digest": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "SHA-256 of the normalized v1 permission declaration."}
+        }
+      },
       "TeamAddonRequest": {
         "type": "object",
-        "required": ["display_name", "ui_origin", "capabilities"],
+        "additionalProperties": false,
+        "required": ["display_name", "ui_origin", "manifest_digest"],
         "properties": {
           "team_id": {"type": "string", "description": "Required on create and immutable afterward."},
           "display_name": {"type": "string", "maxLength": 120},
           "description": {"type": "string", "maxLength": 2000},
           "ui_origin": {"type": "string", "format": "uri", "description": "Exact HTTPS origin; immutable after registration."},
-          "capabilities": {"type": "array", "maxItems": 16, "items": {"type": "string"}},
-          "tag_policy": {"$ref": "#/components/schemas/AddonTagPolicy"},
+          "manifest_digest": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "Digest displayed and explicitly approved by the registering user."},
           "enabled": {"type": "boolean"}
         }
       },
@@ -10188,10 +10965,45 @@
           {"$ref": "#/components/schemas/TeamAddonRequest"},
           {
             "type": "object",
-            "required": ["id", "team_id", "enabled", "created_by", "created_at", "updated_at"],
+            "required": ["id", "team_id", "capabilities", "manifest_digest", "enabled", "created_by", "created_at", "updated_at"],
             "properties": {
               "id": {"type": "string"},
               "team_id": {"type": "string"},
+              "capabilities": {"type": "array", "items": {"type": "string"}, "readOnly": true},
+              "tag_policy": {"allOf": [{"$ref": "#/components/schemas/AddonTagPolicy"}], "readOnly": true},
+              "enabled": {"type": "boolean"},
+              "created_by": {"type": "string"},
+              "created_at": {"type": "string", "format": "date-time"},
+              "updated_at": {"type": "string", "format": "date-time"}
+            }
+          }
+        ]
+      },
+      "SystemAddonRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "display_name", "ui_origin", "access", "manifest_digest"],
+        "properties": {
+          "name": {"type": "string", "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$", "description": "Immutable after registration."},
+          "display_name": {"type": "string", "maxLength": 120},
+          "description": {"type": "string", "maxLength": 2000},
+          "publisher": {"type": "string", "maxLength": 120},
+          "icon_url": {"type": "string", "description": "Optional same-origin absolute path."},
+          "ui_origin": {"type": "string", "format": "uri", "description": "Exact canonical HTTPS origin."},
+          "access": {"type": "string", "enum": ["authenticated", "admin"]},
+          "manifest_digest": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "Digest displayed and explicitly approved by the administrator."},
+          "enabled": {"type": "boolean"}
+        }
+      },
+      "SystemAddon": {
+        "allOf": [
+          {"$ref": "#/components/schemas/SystemAddonRequest"},
+          {
+            "type": "object",
+            "required": ["capabilities", "manifest_digest", "enabled", "created_by", "created_at", "updated_at"],
+            "properties": {
+              "capabilities": {"type": "array", "items": {"type": "string"}, "readOnly": true},
+              "tag_policy": {"allOf": [{"$ref": "#/components/schemas/AddonTagPolicy"}], "readOnly": true},
               "enabled": {"type": "boolean"},
               "created_by": {"type": "string"},
               "created_at": {"type": "string", "format": "date-time"},
@@ -10602,6 +11414,14 @@
             "uniqueItems": true,
             "description": "Team session profile IDs opted into personal-session selection and automatic matching."
           },
+          "team_profile_credential_sources": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string",
+              "enum": ["session_user", "team", "none"]
+            },
+            "description": "Credential source selected for each team profile used by personal sessions. Missing entries retain legacy shared-team authentication."
+          },
           "default_agent_type": {
             "type": "string",
             "enum": [
@@ -10858,6 +11678,14 @@
             "type": "array",
             "items": { "type": "string" },
             "description": "Team session profile IDs opted into personal-session selection and automatic matching."
+          },
+          "team_profile_credential_sources": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string",
+              "enum": ["session_user", "team", "none"]
+            },
+            "description": "Credential source selected for each enabled team profile."
           },
           "default_agent_type": {
             "type": "string",
@@ -11142,67 +11970,42 @@
           }
         }
       },
-      "SessionShareResponse": {
-        "type": "object",
-        "properties": {
-          "token": {
-            "type": "string",
-            "description": "Share token (32-character hex string)"
-          },
-          "session_id": {
-            "type": "string",
-            "description": "Session ID"
-          },
-          "share_url": {
-            "type": "string",
-            "description": "Relative URL for accessing the shared session (e.g., /s/{token}/)"
-          },
-          "created_at": {
-            "type": "string",
-            "format": "date-time",
-            "description": "When the share was created"
-          },
-          "expires_at": {
-            "type": "string",
-            "format": "date-time",
-            "nullable": true,
-            "description": "When the share expires (null if no expiration)"
-          }
-        }
-      },
       "SessionShareStatusResponse": {
         "type": "object",
         "properties": {
-          "token": {
-            "type": "string",
-            "description": "Share token"
-          },
           "session_id": {
-            "type": "string",
-            "description": "Session ID"
+            "type": "string"
           },
           "share_url": {
             "type": "string",
-            "description": "Relative URL for accessing the shared session"
+            "description": "Normal session page path, for example /sessions/{sessionId}"
           },
-          "created_by": {
+          "mode": {
             "type": "string",
-            "description": "User ID who created the share"
+            "enum": [
+              "read_only",
+              "read_write",
+              ""
+            ],
+            "description": "An empty mode identifies a legacy token-based share."
+          },
+          "team_id": {
+            "type": "string"
           },
           "created_at": {
             "type": "string",
-            "format": "date-time",
-            "description": "When the share was created"
+            "format": "date-time"
           },
           "expires_at": {
             "type": "string",
             "format": "date-time",
-            "nullable": true,
-            "description": "When the share expires (null if no expiration)"
+            "nullable": true
           },
           "is_expired": {
-            "type": "boolean",
-            "description": "Whether the share has expired"
+            "type": "boolean"
+          },
+          "has_share": {
+            "type": "boolean"
           }
         }
       },
@@ -12318,7 +13121,9 @@
             "authentication": { "type": "string", "enum": ["api_key", "none"] },
             "api_key": { "type": "string", "writeOnly": true, "description": "Encrypted at rest. Omitted preserves this profile’s stored key." },
             "has_api_key": { "type": "boolean", "readOnly": true },
-            "model": { "type": "string" }
+            "model": { "type": "string" },
+            "context_window": { "type": "integer", "format": "int64", "nullable": true, "minimum": 1, "maximum": 1000000000, "description": "Pi model context window. Defaults to 128000." },
+            "max_output_tokens": { "type": "integer", "format": "int64", "nullable": true, "minimum": 1, "description": "Pi request max_tokens. Must not exceed the context window. Null restores the default." }
           }
         },
         "environment": {
@@ -12535,6 +13340,11 @@
             "type": "string",
             "description": "Session profile ID"
           },
+          "version": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Monotonically increasing profile revision"
+          },
           "name": {
             "type": "string",
             "description": "Profile name"
@@ -12677,6 +13487,11 @@
         }
       },
       "securitySchemes": {
+        "sessionAuditToken": {
+          "type": "http",
+          "scheme": "bearer",
+          "description": "Session runtime or legacy session control token"
+        },
         "bearerAuth": {
           "type": "http",
           "scheme": "bearer",
@@ -12700,6 +13515,10 @@
     }
   ],
   "tags": [
+    {
+      "name": "Audit",
+      "description": "KV-backed audit events"
+    },
     {
       "name": "Worker Control",
       "description": "Internal authenticated control plane for background workers"

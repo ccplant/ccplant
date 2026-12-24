@@ -3,16 +3,19 @@ package services
 import (
 	"context"
 	"fmt"
+	coreRunner "github.com/takutakahashi/agentapi-proxy/internal/core/sessionrunner"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
 )
 
 // KubernetesSession represents a session running in a Kubernetes Deployment
 type KubernetesSession struct {
+	workloadIdentity  *coreRunner.WorkloadIdentityRunner
 	id                string
 	request           *entities.RunServerRequest
 	deploymentName    string
@@ -394,6 +397,14 @@ func (s *KubernetesSession) ServicePort() int {
 // Request returns the run server request
 func (s *KubernetesSession) Request() *entities.RunServerRequest {
 	return s.request
+}
+
+func (s *KubernetesSession) SandboxRuntime() (portrepos.SessionSandboxRuntime, bool) {
+	if s.request == nil || s.request.Sandbox == nil {
+		return portrepos.SessionSandboxRuntime{}, true
+	}
+	sandbox := s.request.Sandbox
+	return portrepos.SessionSandboxRuntime{Enabled: sandbox.Enabled, CountMode: sandbox.CountMode, PolicyID: sandbox.PolicyID}, true
 }
 
 // ModelOptions returns the model switching candidates configured for the

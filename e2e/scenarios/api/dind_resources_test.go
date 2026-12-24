@@ -15,32 +15,65 @@ import (
 	"github.com/ccplant/ccplant/e2e/pkg/apitest"
 )
 
-// TestDinDSidecarResources proves that the Session Manager's configured DinD
-// requests and limits reach the docker-dind container in a real session.
+// TestDinDSidecarResources verifies resources on the docker-dind sidecar and,
+// when expected values are supplied, the main agentapi container.
 func TestDinDSidecarResources(t *testing.T) {
 	if !strings.EqualFold(os.Getenv("E2E_PARAM_LIVE_SESSION"), "true") {
 		t.Skip("set E2E_PARAM_LIVE_SESSION=true to allocate a real Kubernetes session")
 	}
+	expected := make(map[string]string, 8)
+	expectedEnv := map[string]string{
+		"E2E_PARAM_AGENTAPI_CPU_REQUEST":    "agentapi.requests.cpu",
+		"E2E_PARAM_DIND_CPU_REQUEST":        "docker-dind.requests.cpu",
+		"E2E_PARAM_AGENTAPI_MEMORY_REQUEST": "agentapi.requests.memory",
+		"E2E_PARAM_DIND_MEMORY_REQUEST":     "docker-dind.requests.memory",
+		"E2E_PARAM_AGENTAPI_CPU_LIMIT":      "agentapi.limits.cpu",
+		"E2E_PARAM_DIND_CPU_LIMIT":          "docker-dind.limits.cpu",
+		"E2E_PARAM_AGENTAPI_MEMORY_LIMIT":   "agentapi.limits.memory",
+		"E2E_PARAM_DIND_MEMORY_LIMIT":       "docker-dind.limits.memory",
+	}
+	for envName, resourceName := range expectedEnv {
+		value := strings.TrimSpace(os.Getenv(envName))
+		if value == "" {
+			if strings.HasPrefix(resourceName, "agentapi.") {
+				continue
+			}
+			t.Fatalf("%s is required", envName)
+		}
+		if value == "absent" {
+			value = ""
+		}
+		expected[resourceName] = value
+	}
+
+	actual := inspectDinDSession(t)
+	for name, want := range expected {
+		if got := actual[name]; got != want {
+			t.Errorf("%s = %q, want %q", name, got, want)
+		}
+	}
+}
+
+func TestDinDSidecarImage(t *testing.T) {
+	if !strings.EqualFold(os.Getenv("E2E_PARAM_LIVE_SESSION"), "true") {
+		t.Skip("set E2E_PARAM_LIVE_SESSION=true to allocate a real Kubernetes session")
+	}
+	want := strings.TrimSpace(os.Getenv("E2E_PARAM_DIND_IMAGE"))
+	if want == "" {
+		t.Fatal("E2E_PARAM_DIND_IMAGE is required")
+	}
+	if got := inspectDinDSession(t)["docker-dind.image"]; got != want {
+		t.Errorf("docker-dind image = %q, want %q", got, want)
+	}
+}
+
+func inspectDinDSession(t *testing.T) map[string]string {
+	t.Helper()
 	pool := strings.TrimSpace(os.Getenv("E2E_PARAM_POOL"))
 	namespace := strings.TrimSpace(os.Getenv("E2E_SESSION_MANAGER_NAMESPACE"))
 	if pool == "" || namespace == "" {
 		t.Fatal("E2E_PARAM_POOL and E2E_SESSION_MANAGER_NAMESPACE are required")
 	}
-	expected := make(map[string]string, 4)
-	expectedEnv := map[string]string{
-		"E2E_PARAM_DIND_CPU_REQUEST":    "requests.cpu",
-		"E2E_PARAM_DIND_MEMORY_REQUEST": "requests.memory",
-		"E2E_PARAM_DIND_CPU_LIMIT":      "limits.cpu",
-		"E2E_PARAM_DIND_MEMORY_LIMIT":   "limits.memory",
-	}
-	for envName, resourceName := range expectedEnv {
-		value := strings.TrimSpace(os.Getenv(envName))
-		if value == "" {
-			t.Fatalf("%s is required", envName)
-		}
-		expected[resourceName] = value
-	}
-
 	c := client(t)
 	tag := apitest.UniqueName()
 	var created struct {
@@ -66,12 +99,7 @@ func TestDinDSidecarResources(t *testing.T) {
 
 	waitForSessionStatus(t, c, tag, created.SessionID, 4*time.Minute, "active", "running", "stable")
 	runnerID := waitForDinDRunnerID(t, c, created.SessionID, pool, 90*time.Second)
-	actual := dindResourcesForRunner(t, namespace, runnerID)
-	for name, want := range expected {
-		if got := actual[name]; got != want {
-			t.Errorf("docker-dind %s = %q, want %q", name, got, want)
-		}
-	}
+	return sessionContainersForRunner(t, namespace, runnerID)
 }
 
 func waitForDinDRunnerID(t *testing.T, c *apitest.Client, sessionID, pool string, timeout time.Duration) string {
@@ -92,7 +120,7 @@ func waitForDinDRunnerID(t *testing.T, c *apitest.Client, sessionID, pool string
 	}
 }
 
-func dindResourcesForRunner(t *testing.T, namespace, runnerID string) map[string]string {
+func sessionContainersForRunner(t *testing.T, namespace, runnerID string) map[string]string {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -125,6 +153,7 @@ func dindResourcesForRunner(t *testing.T, namespace, runnerID string) map[string
 			Spec struct {
 				Containers []struct {
 					Name      string                       `json:"name"`
+					Image     string                       `json:"image"`
 					Resources map[string]map[string]string `json:"resources"`
 				} `json:"containers"`
 			} `json:"spec"`
@@ -149,17 +178,22 @@ func dindResourcesForRunner(t *testing.T, namespace, runnerID string) map[string
 	if len(matching) != 1 {
 		t.Fatalf("runner %s service selector matched %d pods", runnerID, len(matching))
 	}
+	actual := make(map[string]string, 8)
 	for _, container := range matching[0].Spec.Containers {
-		if container.Name != "docker-dind" {
+		if container.Name != "agentapi" && container.Name != "docker-dind" {
 			continue
 		}
-		return map[string]string{
-			"requests.cpu":    container.Resources["requests"]["cpu"],
-			"requests.memory": container.Resources["requests"]["memory"],
-			"limits.cpu":      container.Resources["limits"]["cpu"],
-			"limits.memory":   container.Resources["limits"]["memory"],
+		actual[container.Name+".image"] = container.Image
+		for _, kind := range []string{"requests", "limits"} {
+			for _, resource := range []string{"cpu", "memory"} {
+				actual[container.Name+"."+kind+"."+resource] = container.Resources[kind][resource]
+			}
 		}
 	}
-	t.Fatalf("runner %s pod has no docker-dind container", runnerID)
-	return nil
+	for _, name := range []string{"agentapi", "docker-dind"} {
+		if _, ok := actual[name+".requests.cpu"]; !ok {
+			t.Fatalf("runner %s pod has no %s container", runnerID, name)
+		}
+	}
+	return actual
 }

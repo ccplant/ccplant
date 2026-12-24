@@ -73,12 +73,15 @@ type SlackBotSimulationPlan struct {
 }
 
 type SlackBotSimulationResponse struct {
-	DryRun         bool                       `json:"dry_run"`
-	Decision       string                     `json:"decision"`
-	Reason         string                     `json:"reason,omitempty"`
-	Plan           *SlackBotSimulationPlan    `json:"plan,omitempty"`
-	SessionDryRun  map[string]interface{}     `json:"session_dry_run,omitempty"`
-	Session        *SlackBotSimulationSession `json:"session,omitempty"`
+	DryRun        bool                       `json:"dry_run"`
+	Decision      string                     `json:"decision"`
+	Reason        string                     `json:"reason,omitempty"`
+	Plan          *SlackBotSimulationPlan    `json:"plan,omitempty"`
+	SessionDryRun map[string]interface{}     `json:"session_dry_run,omitempty"`
+	Session       *SlackBotSimulationSession `json:"session,omitempty"`
+	// RelayCursor records the requested start position for offline replay checks.
+	// An empty string requests live events, and nil means no relay was requested.
+	RelayCursor    *string                    `json:"relay_cursor,omitempty"`
 	SideEffects    []string                   `json:"side_effects"`
 	PostedMessages []string                   `json:"posted_messages,omitempty"`
 	BlockActions   []SlackBotSimulationAction `json:"block_actions,omitempty"`
@@ -122,6 +125,9 @@ func SimulateSlackBotEvent(ctx context.Context, repo repositories.SlackBotReposi
 	slack := &simulationSlackClient{channelName: req.ChannelName, threadMessages: req.ThreadMessages, rootMessageTS: req.RootMessageTS}
 	handler := NewSlackBotEventHandler(repo, recorder, "simulation-secret", "bot-token", slack, "https://simulation.invalid", false, profileRepo)
 	handler.WithSettingsRepository(settingsRepo)
+	if !dryRun {
+		handler.WithSessionRelay(recorder)
+	}
 	handler.synchronous = true
 	handler.assumeActive = req.AssumeActive
 	payloadType := req.Type
@@ -148,7 +154,7 @@ func SimulateSlackBotEvent(ctx context.Context, repo repositories.SlackBotReposi
 	} else {
 		ingressReason, err = processSlackEventPayload(ctx, botKey, req.BotUserID, SlackPayload{Type: payloadType, TeamID: req.TeamID, Event: &req.Event}, handler)
 	}
-	response := SlackBotSimulationResponse{DryRun: dryRun, Decision: handler.eventOutcome(), SideEffects: recorder.sideEffects()}
+	response := SlackBotSimulationResponse{DryRun: dryRun, Decision: handler.eventOutcome(), SideEffects: recorder.sideEffects(), RelayCursor: recorder.relayCursor}
 	if response.Decision == "" {
 		response.Decision = simulationDecisionIgnore
 	}
@@ -274,8 +280,13 @@ type simulationSessionManager struct {
 	createRequest *entities.RunServerRequest
 	sessionDryRun map[string]interface{}
 	session       entities.Session
+	relayCursor   *string
 	stopped       []string
 	sent          []string
+}
+
+func (s *simulationSessionManager) Ensure(_ context.Context, _ RelayAssignment, _, initialEventID string) {
+	s.relayCursor = &initialEventID
 }
 
 func (s *simulationSessionManager) CreateSession(ctx context.Context, id string, req *entities.RunServerRequest, webhookPayload []byte) (entities.Session, error) {
@@ -311,6 +322,14 @@ func (s *simulationSessionManager) ListSessions(filter entities.SessionFilter) [
 		return s.reader.ListSessions(filter)
 	}
 	return nil
+}
+func (s *simulationSessionManager) ListSessionsContext(ctx context.Context, filter entities.SessionFilter) ([]entities.Session, error) {
+	if reader, ok := s.reader.(interface {
+		ListSessionsContext(context.Context, entities.SessionFilter) ([]entities.Session, error)
+	}); ok {
+		return reader.ListSessionsContext(ctx, filter)
+	}
+	return s.ListSessions(filter), nil
 }
 func (s *simulationSessionManager) ListAttachableSlackSessions(ctx context.Context, assignment SlackSessionAssignment) ([]SlackSessionSummary, error) {
 	control, ok := s.reader.(SlackSessionControl)

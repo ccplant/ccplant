@@ -101,6 +101,12 @@ func (u *User) ResolvedTeamIDs() ([]string, bool) {
 	return append([]string(nil), u.resolvedTeamIDs...), u.teamsResolved
 }
 
+// ClearResolvedTeamIDs restores the fallback to provider memberships.
+func (u *User) ClearResolvedTeamIDs() {
+	u.resolvedTeamIDs = nil
+	u.teamsResolved = false
+}
+
 // GitHubUserInfo contains GitHub-specific user information
 type GitHubUserInfo struct {
 	login         string

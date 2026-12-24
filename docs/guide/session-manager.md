@@ -9,6 +9,8 @@ ccplant APIとは別のKubernetesクラスタ、またはLinux/macOSホストに
 3. Helm Chartまたはネイティブの常駐サービスをインストールする
 4. デプロイ後の資格情報を親APIに対して検証する
 
+AWSやGoogle Cloudへの認証をPodに付与する場合は、[Workload Identityのセットアップ](session-manager-workload-identity.md)を参照してください。
+
 ## 必要なもの
 
 - `ccplant` CLI
@@ -515,3 +517,11 @@ kubectl --namespace ccplant-session get events --sort-by=.lastTimestamp
 ```
 
 親APIへHTTPSで到達できること、クラスタからOCI Chartとコンテナイメージを取得できることも確認してください。
+
+## heartbeat が途切れたとき
+
+送信元のログで `heartbeat send failed` を探し、`kind` と `target_id` で対象を特定します。`manager` は Manager heartbeat、`runner_poll` は待機 runner の割り当てポーリング、`runtime_poll` は実行中のセッションのポーリングを表します。`last_success_at`、`gap_ms`、`consecutive_failures` で途切れた時間を確認できます。初回成功と失敗後の復旧は `heartbeat accepted` に出ます。
+
+`heartbeat_id` で親 API の `heartbeat receive failed` と突き合わせます。API 側の `stage` は認証、在庫照合、生存時刻の保存、Manager の生存確認など、処理が止まった箇所を示します。`receiver_acknowledged` が true の場合は受信ハンドラが相関 ID を返しています。HTTP 応答を受信できなかった場合は、送信側の `stage` で DNS、接続、TLS 証明書、タイムアウトを確認できます。
+
+待機 runner が期限切れで退役した場合、親 API の `runner retired after heartbeat expiry` に runner ID、最終確認時刻、経過時間、適用した TTL が出ます。OpenTelemetry が有効な環境では `trace_id` でも検索できます。

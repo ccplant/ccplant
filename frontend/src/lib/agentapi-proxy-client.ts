@@ -1,3 +1,7 @@
+import { terminalResultText, type ACPTerminalOutput } from './acp-terminal';
+import { acpToolDiffs } from './acp-diff';
+import { acpPlanToMarkdown, planOperationMessage, type ACPPlanOperation } from './acp-plan';
+import { hasSessionFailureError, sessionEventMessage, type ACPSessionEvent } from './acp-session-events';
 import {
   Session,
   ResourceScope,
@@ -49,6 +53,7 @@ import {
   SessionProfile,
   SessionProfileListParams,
   SessionProfileListResponse,
+  SessionProfileVersionsResponse,
   CreateSessionProfileRequest,
   UpdateSessionProfileRequest
 } from '../types/session_profile';
@@ -66,11 +71,7 @@ import {
   CreateSandboxPolicyRequest,
   UpdateSandboxPolicyRequest
 } from '../types/sandbox_policy';
-import {
-  CreateShareResponse,
-  ShareStatus,
-  RevokeShareResponse
-} from '../types/share';
+import { SessionAccess, SessionShareSettings, ShareStatus } from '../types/share';
 import { loadFullGlobalSettings, getDefaultProxySettings, addRepositoryToHistory, SettingsData, GoogleOAuthStatus, SciaAuthorizationURLResponse, SciaIntegrationsResponse, SciaRevokeResponse, AvailableManager, ExternalSessionManagerConfig, ExternalSessionManagerRegistrationToken, ExternalSessionManagerOperationalStatus, ExternalSessionManagerLogs } from '../types/settings';
 import { ProxyUserInfo } from '../types/user';
 import { TeamConfig, TeamMembershipState, TeamMembershipSyncResult } from '../types/team-config';
@@ -79,7 +80,7 @@ import { AdminSessionRunner, ClusterSessionManager, LogicalSessionPool, SessionP
 import { GitHubConnection, GitHubConnectionInput, GitHubIdentitiesResponse } from '../types/github-connection';
 import { GoogleConnection, GoogleConnectionInput, GoogleIdentitiesResponse } from '../types/google-connection';
 import { handleAuthenticationRequired, isAuthenticationRequiredError } from './auth-error-handler';
-import { AddonCatalogResponse, AddonCapability, AddonTagPolicy, TeamAddon } from '../types/addon';
+import { AddonCatalogResponse, AddonPermissionManifest, SystemAddon, TeamAddon } from '../types/addon';
 
 // React trees can mount multiple consumers of the same read endpoint at once
 // (for example the conversation list and its tag sidebar). Share only the
@@ -260,6 +261,8 @@ export interface ACPConfigOption {
   currentValue?: unknown;
   default?: unknown;
   options?: unknown;
+  recommendedValue?: unknown;
+  _meta?: { jetbrains?: { air?: { recommendedValue?: unknown } } };
 }
 
 export interface ACPSessionInfo {
@@ -270,7 +273,37 @@ export interface ACPSessionInfo {
   currentModel?: unknown;
   selectedModel?: unknown;
   modelInfo?: unknown;
+  knownModels?: { id: string; name: string }[];
   configOptions?: ACPConfigOption[];
+  negotiatedCapabilities?: ACPNegotiatedCapabilities;
+  _meta?: Record<string, unknown>;
+}
+
+export interface ACPNegotiatedCapabilities {
+  protocolVersion: number;
+  agentCapabilities: {
+    loadSession?: boolean;
+    promptCapabilities?: {
+      image?: boolean;
+      audio?: boolean;
+      embeddedContext?: boolean;
+      [key: string]: unknown;
+    };
+    mcpCapabilities?: {
+      http?: boolean;
+      sse?: boolean;
+      [key: string]: unknown;
+    };
+    sessionCapabilities?: Record<string, unknown>;
+    auth?: Record<string, unknown>;
+    [key: string]: unknown;
+  };
+  agentInfo?: {
+    name: string;
+    title?: string;
+    version?: string;
+    [key: string]: unknown;
+  };
   _meta?: Record<string, unknown>;
 }
 
@@ -282,7 +315,7 @@ export interface ACPPromptContentBlock {
 }
 
 /** Discriminated union for ACP session/update payloads. */
-export interface ACPSessionUpdate {
+export interface ACPSessionUpdate extends ACPPlanOperation, ACPSessionEvent {
   sessionUpdate: string;
   // agent_message_chunk / user_message_chunk / agent_thought_chunk:
   //   content = { type: "text", text: "..." }
@@ -303,6 +336,7 @@ export interface ACPSessionUpdate {
   rawInput?: unknown;
   /** Raw tool output (Anthropic SDK format). Prefer content[] for display; rawOutput may contain non-text blocks. */
   rawOutput?: unknown;
+  terminalOutput?: ACPTerminalOutput;
   // plan
   entries?: Array<{ content: string; status: string; priority: string }>;
   // current_mode_update
@@ -355,6 +389,8 @@ function acpToolNameFromRawInput(rawInput: unknown): string | undefined {
   return ACP_KIND_TO_NAME[toolName] || titleToToolName(toolName) || toolName;
 }
 
+import type { ACPElicitation, ACPElicitationResult } from './acp-elicitation';
+
 /** A permission option offered by the ACP agent. */
 export interface ACPPermissionOption {
   optionId: string;
@@ -376,7 +412,7 @@ export interface ACPJSONRPCMessage {
   method?: string;
   params?: unknown;
   result?: unknown;
-  error?: { code: number; message: string };
+  error?: { code: number; message: string; data?: unknown };
 }
 
 export interface ACPUserPromptInfo {
@@ -445,6 +481,7 @@ export interface ACPSessionCallbacks {
   onConfigOptionsUpdate?: (configOptions: ACPConfigOption[]) => void;
   /** Called when a permission request arrives from the agent. */
   onPermission: (action: PendingAction, rpcId: number) => void;
+  onElicitationState?: (requests: ACPElicitation[]) => void;
   /** Called when the message SSE stream opens. */
   onConnectionOpen?: () => void;
   /** Called when the message SSE stream is connecting or retrying. */
@@ -555,22 +592,6 @@ function extractRawOutputText(rawOutput: unknown): string {
   return JSON.stringify(rawOutput);
 }
 
-/** Convert ACP plan entries to a Markdown task list. */
-function acpPlanToMarkdown(entries: NonNullable<ACPSessionUpdate['entries']>): string {
-  let md = '## Plan\n\n';
-  for (const e of entries) {
-    const marker =
-      e.status === 'completed' ? '- [x]' :
-      e.status === 'in_progress' ? '- [~]' :
-      e.status === 'cancelled' ? '- [!]' : '- [ ]';
-    const priority =
-      e.priority === 'high' ? ' 🔴' :
-      e.priority === 'low' ? ' 🔵' : '';
-    md += `${marker} ${e.content}${priority}\n`;
-  }
-  return md;
-}
-
 function parseACPJSONRPCMessages(rawMsgs: ACPJSONRPCMessage[]): SessionMessage[] {
   const result: SessionMessage[] = [];
   let nextLocalId = Date.now();
@@ -582,6 +603,16 @@ function parseACPJSONRPCMessages(rawMsgs: ACPJSONRPCMessage[]): SessionMessage[]
       const update = acpParams?.update;
       if (!update) continue;
       const now = acpParams?.time || new Date().toISOString();
+
+      if (update.toolCallId && (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update')) {
+        const diffs = acpToolDiffs(update.content);
+        if (diffs) {
+          result.push({
+            id: nextLocalId++, time: now, role: 'agent', content: '',
+            toolDiffUpdate: { toolCallId: update.toolCallId, diffs },
+          });
+        }
+      }
 
       switch (update.sessionUpdate) {
         case 'agent_message_chunk': {
@@ -657,8 +688,26 @@ function parseACPJSONRPCMessages(rawMsgs: ACPJSONRPCMessage[]): SessionMessage[]
 
           const acpText = extractACPToolContent(update.content);
           const images = extractACPToolImages(update.content);
-          const resultContent = acpText || extractRawOutputText(update.rawOutput);
+          const resultContent = terminalResultText(update.terminalOutput, acpText || extractRawOutputText(update.rawOutput));
           result.push({ id: nextLocalId++, role: 'tool_result', content: resultContent, images: images.length > 0 ? images : undefined, time: now, type: 'normal', parentToolUseId: update.toolCallId, status: isError ? 'error' : 'success' });
+          break;
+        }
+        case 'session_info_update':
+        case 'notice':
+        case 'compaction_update':
+        case 'compaction_summary_chunk': {
+          const message = sessionEventMessage(update, nextLocalId++, now);
+          if (message) {
+            streamingMsgId = null;
+            result.push(message);
+          }
+          break;
+        }
+        case 'plan_update':
+        case 'plan_removed': {
+          streamingMsgId = null;
+          const message = planOperationMessage(update, nextLocalId++, now);
+          if (message) result.push(message);
           break;
         }
         case 'plan': {
@@ -753,6 +802,7 @@ export class AgentAPIProxyClient {
     handlers: {
       onOpen?: () => void;
       onMessage: (event: MessageEvent) => void;
+      onElicitationState?: (event: MessageEvent) => void;
       onTransientError?: (event: Event, state: number) => void;
       onReconnect?: (attempt: number, delayMs: number) => void;
       onClosed?: (event: Event, state: number) => void;
@@ -881,6 +931,11 @@ export class AgentAPIProxyClient {
         scheduleReconnect(event, EventSource.CLOSED);
       });
 
+      if (handlers.onElicitationState) {
+        source.addEventListener('acp_elicitation', (event: MessageEvent) => {
+          if (source === eventSource && !closed) handlers.onElicitationState?.(event);
+        });
+      }
       source.onmessage = (event) => {
         if (source !== eventSource || closed) return;
         if (event.lastEventId !== '') {
@@ -1154,7 +1209,7 @@ export class AgentAPIProxyClient {
     // Handle backward compatibility and new format
     let data: Partial<CreateSessionRequest>;
 
-    if (sessionData && (sessionData.environment || sessionData.tags || sessionData.metadata || sessionData.params || sessionData.scope || sessionData.team_id || sessionData.session_profile_id || sessionData.src_session_id || sessionData.workspace_id || sessionData.context_template_id)) {
+    if (sessionData && (sessionData.environment || sessionData.tags || sessionData.metadata || sessionData.params || sessionData.scope || sessionData.team_id || sessionData.session_profile_id || sessionData.session_profile_version || sessionData.src_session_id || sessionData.workspace_id || sessionData.context_template_id)) {
       // New format: sessionData contains environment, metadata, tags, params, scope, and/or team_id
       data = {
         environment: sessionData.environment as Record<string, string> | undefined,
@@ -1164,6 +1219,7 @@ export class AgentAPIProxyClient {
         scope: sessionData.scope as CreateSessionRequest['scope'],
         team_id: sessionData.team_id as string | undefined,
 		session_profile_id: sessionData.session_profile_id as string | undefined,
+		session_profile_version: sessionData.session_profile_version as number | undefined,
 		src_session_id: sessionData.src_session_id as string | undefined,
 		workspace_id: sessionData.workspace_id as string | undefined,
 		context_template_id: sessionData.context_template_id as string | undefined,
@@ -1322,16 +1378,28 @@ export class AgentAPIProxyClient {
     return this.makeRequest('/addon-catalog');
   }
 
+  async validateAddonManifest(name: string): Promise<{ valid: true; manifest_digest: string }> {
+    return this.makeRequest(`/addon-catalog/${encodeURIComponent(name)}/validate-manifest`);
+  }
+
+  async discoverTeamAddonManifest(teamId: string, uiOrigin: string): Promise<AddonPermissionManifest> {
+    return this.makeRequest('/team-addons/manifest', { method: 'POST', body: JSON.stringify({ team_id: teamId, ui_origin: uiOrigin }) });
+  }
+
+  async discoverSystemAddonManifest(uiOrigin: string): Promise<AddonPermissionManifest> {
+    return this.makeRequest('/admin/system-addons/manifest', { method: 'POST', body: JSON.stringify({ ui_origin: uiOrigin }) });
+  }
+
   async listTeamAddons(teamId?: string): Promise<{ addons: TeamAddon[] }> {
     const query = teamId ? `?team_id=${encodeURIComponent(teamId)}` : '';
     return this.makeRequest(`/team-addons${query}`);
   }
 
-  async createTeamAddon(input: { team_id: string; display_name: string; description?: string; ui_origin: string; capabilities: AddonCapability[]; tag_policy?: AddonTagPolicy }): Promise<TeamAddon> {
+  async createTeamAddon(input: { team_id: string; display_name: string; description?: string; ui_origin: string; manifest_digest: string }): Promise<TeamAddon> {
     return this.makeRequest('/team-addons', { method: 'POST', body: JSON.stringify(input) });
   }
 
-  async updateTeamAddon(id: string, input: { display_name: string; description?: string; ui_origin: string; capabilities: AddonCapability[]; tag_policy?: AddonTagPolicy; enabled?: boolean }): Promise<TeamAddon> {
+  async updateTeamAddon(id: string, input: { display_name: string; description?: string; ui_origin: string; manifest_digest: string; enabled?: boolean }): Promise<TeamAddon> {
     return this.makeRequest(`/team-addons/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(input) });
   }
 
@@ -1339,11 +1407,27 @@ export class AgentAPIProxyClient {
     await this.makeRequest(`/team-addons/${encodeURIComponent(id)}`, { method: 'DELETE' });
   }
 
+  async listSystemAddons(): Promise<{ addons: SystemAddon[] }> {
+    return this.makeRequest('/admin/system-addons');
+  }
+
+  async createSystemAddon(input: Omit<SystemAddon, 'created_by' | 'created_at' | 'updated_at' | 'capabilities' | 'tag_policy'>): Promise<SystemAddon> {
+    return this.makeRequest('/admin/system-addons', { method: 'POST', body: JSON.stringify(input) });
+  }
+
+  async updateSystemAddon(name: string, input: Omit<SystemAddon, 'created_by' | 'created_at' | 'updated_at' | 'capabilities' | 'tag_policy'>): Promise<SystemAddon> {
+    return this.makeRequest(`/admin/system-addons/${encodeURIComponent(name)}`, { method: 'PUT', body: JSON.stringify(input) });
+  }
+
+  async deleteSystemAddon(name: string): Promise<void> {
+    await this.makeRequest(`/admin/system-addons/${encodeURIComponent(name)}`, { method: 'DELETE' });
+  }
+
   async getWorkspace(workspaceId: string): Promise<Workspace> {
     return this.makeRequest(`/workspaces/${encodeURIComponent(workspaceId)}`);
   }
 
-  async updateWorkspace(workspaceId: string, input: { name?: string; description?: string; tags?: Record<string, string> }): Promise<Workspace> {
+  async updateWorkspace(workspaceId: string, input: { name?: string; description?: string; tags?: Record<string, string>; allow_personal_use?: boolean }): Promise<Workspace> {
     return this.makeRequest(`/workspaces/${encodeURIComponent(workspaceId)}`, {
       method: 'PATCH',
       body: JSON.stringify(input),
@@ -1562,7 +1646,7 @@ export class AgentAPIProxyClient {
 
   /**
    * Subscribe to the ACP bridge's authoritative turn status.
-   * The bridge emits the current value immediately and every running/stable
+   * The bridge emits the current value immediately and every turn status
    * transition as a named `status_change` SSE event.
    */
   subscribeToACPStatus(
@@ -2060,7 +2144,7 @@ export class AgentAPIProxyClient {
 
   async createSettingsSecret(
     name: string,
-    data: { name: string; values: Record<string, string>; projections?: import('../types/settings').SecretProjection[] },
+    data: { name: string; values: Record<string, string>; tags?: string[]; projections?: import('../types/settings').SecretProjection[] },
   ): Promise<import('../types/settings').SettingsSecret> {
     return this.makeRequest(`/settings/${encodeURIComponent(name)}/secrets`, {
       method: 'POST', body: JSON.stringify(data),
@@ -2074,10 +2158,10 @@ export class AgentAPIProxyClient {
     );
   }
 
-  async patchSettingsSecretValues(name: string, secretId: string, values: Record<string, string | null>, baseVersion: number) {
+  async patchSettingsSecretValues(name: string, secretId: string, values: Record<string, string | null>, baseVersion: number, tags?: string[]) {
     return this.makeRequest<import('../types/settings').SettingsSecret>(
       `/settings/${encodeURIComponent(name)}/secrets/${encodeURIComponent(secretId)}/values`,
-      { method: 'PATCH', body: JSON.stringify({ values, base_version: baseVersion }) },
+      { method: 'PATCH', body: JSON.stringify({ values, tags, base_version: baseVersion }) },
     );
   }
 
@@ -2350,59 +2434,26 @@ export class AgentAPIProxyClient {
 
   // Session sharing operations
 
-  /**
-   * Create a share URL for a session
-   * POST /sessions/{sessionId}/share
-   */
-  async createShare(sessionId: string): Promise<CreateShareResponse> {
-    if (this.debug) {
-      console.log(`[AgentAPIProxy] Creating share for session: ${sessionId}`);
-    }
-
-    const result = await this.makeRequest<CreateShareResponse>(`/sessions/${sessionId}/share`, {
-      method: 'POST',
-    });
-
-    if (this.debug) {
-      console.log(`[AgentAPIProxy] Created share for session ${sessionId}`);
-    }
-
-    return result;
+  async getSessionAccess(sessionId: string): Promise<{ mode: SessionAccess }> {
+    return this.makeRequest(`/sessions/${encodeURIComponent(sessionId)}/access`, { cache: 'no-store' });
   }
 
-  /**
-   * Get share status for a session
-   * GET /sessions/{sessionId}/share
-   */
+  async createShare(sessionId: string, settings: SessionShareSettings): Promise<ShareStatus> {
+    return this.makeRequest(`/sessions/${encodeURIComponent(sessionId)}/share`, {
+      method: 'POST',
+      body: JSON.stringify(settings),
+    });
+  }
+
   async getShareStatus(sessionId: string): Promise<ShareStatus | null> {
-    if (this.debug) {
-      console.log(`[AgentAPIProxy] Getting share status for session: ${sessionId}`);
-    }
-
     try {
-      const result = await this.makeRequest<ShareStatus>(`/sessions/${sessionId}/share`);
-
-      if (this.debug) {
-        console.log(`[AgentAPIProxy] Share status loaded for session ${sessionId}`);
-      }
-
-      return result;
+      return await this.makeRequest(`/sessions/${encodeURIComponent(sessionId)}/share`);
     } catch (error) {
-      // If share doesn't exist (404), return null
-      if (error instanceof AgentAPIProxyError && error.status === 404) {
-        if (this.debug) {
-          console.log(`[AgentAPIProxy] No share found for session ${sessionId}`);
-        }
-        return null;
-      }
+      if (error instanceof AgentAPIProxyError && error.status === 404) return null;
       throw error;
     }
   }
 
-  /**
-   * Revoke share for a session
-   * DELETE /sessions/{sessionId}/share
-   */
   async getSandboxPolicyDomains(policyId: string): Promise<{ allowed: string[]; denied: string[]; ignored: string[]; updated_at?: string }> {
     return this.makeRequest<{ allowed: string[]; denied: string[]; ignored: string[]; updated_at?: string }>(`/sandbox-policies/${policyId}/domains`);
   }
@@ -2414,27 +2465,15 @@ export class AgentAPIProxyClient {
     });
   }
 
-  async getSessionSandboxDomains(sessionId: string): Promise<{ allowed: string[]; denied: string[] }> {
+  async getSessionSandboxDomains(sessionId: string): Promise<{ allowed: string[]; denied: string[]; sandbox?: { enabled: boolean; count_mode: boolean; policy_id?: string } }> {
     if (this.debug) {
       console.log(`[AgentAPIProxy] Fetching sandbox domains for session: ${sessionId}`);
     }
-    return this.makeRequest<{ allowed: string[]; denied: string[] }>(`/sessions/${sessionId}/sandbox-domains`);
+    return this.makeRequest<{ allowed: string[]; denied: string[]; sandbox?: { enabled: boolean; count_mode: boolean; policy_id?: string } }>(`/sessions/${sessionId}/sandbox-domains`);
   }
 
-  async revokeShare(sessionId: string): Promise<RevokeShareResponse> {
-    if (this.debug) {
-      console.log(`[AgentAPIProxy] Revoking share for session: ${sessionId}`);
-    }
-
-    const result = await this.makeRequest<RevokeShareResponse>(`/sessions/${sessionId}/share`, {
-      method: 'DELETE',
-    });
-
-    if (this.debug) {
-      console.log(`[AgentAPIProxy] Revoked share for session ${sessionId}`);
-    }
-
-    return result;
+  async revokeShare(sessionId: string): Promise<void> {
+    await this.makeRequest(`/sessions/${encodeURIComponent(sessionId)}/share`, { method: 'DELETE' });
   }
 
   // Webhook operations
@@ -2750,6 +2789,17 @@ export class AgentAPIProxyClient {
    */
   async getSessionProfile(profileId: string): Promise<SessionProfile> {
     return this.makeRequest<SessionProfile>(`/session-profiles/${profileId}`);
+  }
+
+  async getSessionProfileVersions(profileId: string): Promise<SessionProfileVersionsResponse> {
+    return this.makeRequest<SessionProfileVersionsResponse>(`/session-profiles/${profileId}/versions`);
+  }
+
+  async rollbackSessionProfile(profileId: string, version: number): Promise<SessionProfile> {
+    return this.makeRequest<SessionProfile>(`/session-profiles/${profileId}/rollback`, {
+      method: 'POST',
+      body: JSON.stringify({ version }),
+    });
   }
 
   /**
@@ -3132,6 +3182,16 @@ export class AgentAPIProxyClient {
     return this.subscribeWithEventSource(
       sseUrl,
       {
+        onElicitationState: event => {
+          try {
+            const message = JSON.parse(event.data);
+            if (message.method === '_ccplant/elicitation_state' && Array.isArray(message.params)) {
+              callbacks.onElicitationState?.(message.params);
+            }
+          } catch {
+            callbacks.onError(new Error('Invalid ACP elicitation state'));
+          }
+        },
         onOpen: () => {
           if (this.debug) {
             console.log(`[ACP] SSE connection opened (url=${sseUrl}, acpSessionId=${acpSessionId})`);
@@ -3153,6 +3213,16 @@ export class AgentAPIProxyClient {
           if (!update) return;
 
           const now = acpParams?.time || new Date().toISOString();
+
+          if (update.toolCallId && (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update')) {
+            const diffs = acpToolDiffs(update.content);
+            if (diffs) {
+              callbacks.onMessage({
+                id: nextLocalId++, time: now, role: 'agent', content: '',
+                toolDiffUpdate: { toolCallId: update.toolCallId, diffs },
+              });
+            }
+          }
 
           switch (update.sessionUpdate) {
             case 'agent_message_chunk': {
@@ -3259,7 +3329,7 @@ export class AgentAPIProxyClient {
               // Step 3: result (status = completed/failed) — prefer ACP content[] over rawOutput
               const acpText = extractACPToolContent(update.content);
               const images = extractACPToolImages(update.content);
-              const resultContent = acpText || extractRawOutputText(update.rawOutput);
+              const resultContent = terminalResultText(update.terminalOutput, acpText || extractRawOutputText(update.rawOutput));
               callbacks.onMessage({
                 id: nextLocalId++,
                 role: 'tool_result',
@@ -3273,6 +3343,24 @@ export class AgentAPIProxyClient {
               break;
             }
 
+            case 'session_info_update':
+            case 'notice':
+            case 'compaction_update':
+            case 'compaction_summary_chunk': {
+              const message = sessionEventMessage(update, nextLocalId++, now);
+              if (message) {
+                streamingMsgId = null;
+                callbacks.onMessage(message);
+              }
+              break;
+            }
+            case 'plan_update':
+            case 'plan_removed': {
+              streamingMsgId = null;
+              const message = planOperationMessage(update, nextLocalId++, now);
+              if (message) callbacks.onMessage(message);
+              break;
+            }
             case 'plan': {
               streamingMsgId = null;
               if (!update.entries || update.entries.length === 0) return;
@@ -3382,7 +3470,9 @@ export class AgentAPIProxyClient {
         if (msg.error && msg.id != null) {
           streamingMsgId = null;
           streamingUserMsgId = null;
-          callbacks.onError(new Error(msg.error.message));
+          if (!hasSessionFailureError(msg.error.data)) {
+            callbacks.onError(new Error(msg.error.message));
+          }
           return;
         }
 
@@ -3478,6 +3568,13 @@ export class AgentAPIProxyClient {
     });
   }
 
+  async replyToACPElicitation(sessionId: string, id: string, result: ACPElicitationResult): Promise<void> {
+    await this.makeRequest<unknown>(`/${sessionId}/rpc`, {
+      method: 'POST',
+      body: JSON.stringify({ jsonrpc: '2.0', id, result }),
+    });
+  }
+
   /**
    * Cancel the current ACP session turn.
    */
@@ -3500,11 +3597,12 @@ export class AgentAPIProxyClient {
     sessionId: string,
     acpSessionId: string,
     configId: string,
-    value: string
+    value: string | boolean
   ): Promise<{ configOptions: ACPConfigOption[] }> {
     const response = await this.makeRequest<{
       configOptions?: ACPConfigOption[];
       result?: { configOptions?: ACPConfigOption[] };
+      error?: { message: string };
     }>(`/${sessionId}/rpc`, {
       method: 'POST',
       body: JSON.stringify({
@@ -3514,11 +3612,13 @@ export class AgentAPIProxyClient {
         params: {
           sessionId: acpSessionId,
           configId,
+          ...(typeof value === 'boolean' ? { type: 'boolean' } : {}),
           value,
         },
       }),
     });
 
+    if (response.error) throw new Error(response.error.message);
     return { configOptions: response.result?.configOptions ?? response.configOptions ?? [] };
   }
 
@@ -3575,8 +3675,8 @@ export class AgentAPIProxyClient {
     return this.makeRequest<GitHubIdentitiesResponse>('/users/me/github-identities');
   }
 
-  async startGitHubIdentityLink(connectionId: string, returnTo: string, callbackUrl?: string): Promise<{ authorization_url: string }> {
-    return this.makeRequest<{ authorization_url: string }>('/users/me/github-identities/link', {
+  async startGitHubIdentityLink(connectionId: string, returnTo: string, callbackUrl?: string): Promise<{ authorization_url: string; test_mode?: false } | { test_mode: true }> {
+    return this.makeRequest('/users/me/github-identities/link', {
       method: 'POST', body: JSON.stringify({ connection_id: connectionId, return_to: returnTo, callback_url: callbackUrl }),
     });
   }
@@ -3659,7 +3759,7 @@ export class AgentAPIProxyClient {
     return suppliers.flat().filter((supplier) => supplier.manager_id === managerID);
   }
 
-  async createSessionPoolSupplier(managerID: string, input: Pick<SessionPoolSupplier, 'pool' | 'min_idle' | 'max_runners'>): Promise<SessionPoolSupplier> {
+  async createSessionPoolSupplier(managerID: string, input: Pick<SessionPoolSupplier, 'pool' | 'min_idle' | 'max_runners'> & Partial<Pick<SessionPoolSupplier, 'weight'>>): Promise<SessionPoolSupplier> {
     return this.makeRequest(`/session-pools/${encodeURIComponent(input.pool)}/suppliers/${encodeURIComponent(managerID)}`, { method: 'POST', body: JSON.stringify(input) });
   }
 
@@ -3672,9 +3772,9 @@ export class AgentAPIProxyClient {
     return result.pool_bindings ?? [];
   }
 
-  async createSessionPoolBinding(pool: string, subjectType: 'user' | 'team' | 'all', subjectID: string, roles: 'use' | 'manage' | 'manage_and_use' | Array<'use' | 'manage'> = 'use', priority = 0, maxConcurrent = 0): Promise<SessionPoolBinding> {
+  async createSessionPoolBinding(pool: string, subjectType: 'user' | 'team' | 'all', subjectID: string, roles: 'use' | 'manage' | 'manage_and_use' | Array<'use' | 'manage'> = 'use', weight = 1, maxConcurrent = 0): Promise<SessionPoolBinding> {
     const roleInput = Array.isArray(roles) ? { roles } : { role: roles };
-    return this.makeRequest(`/session-pools/${encodeURIComponent(pool)}/bindings`, { method: 'POST', body: JSON.stringify({ subject_type: subjectType, subject_id: subjectID, ...roleInput, priority, max_concurrent: maxConcurrent }) });
+    return this.makeRequest(`/session-pools/${encodeURIComponent(pool)}/bindings`, { method: 'POST', body: JSON.stringify({ subject_type: subjectType, subject_id: subjectID, ...roleInput, weight, max_concurrent: maxConcurrent }) });
   }
 
   async listManagedSessionPools(): Promise<LogicalSessionPool[]> {
@@ -3704,11 +3804,11 @@ export class AgentAPIProxyClient {
     return result.pool_suppliers ?? [];
   }
 
-  async createManagedSessionPoolSupplier(pool: string, managerID: string, input: { min_idle?: number; max_runners?: number; enabled?: boolean }): Promise<SessionPoolSupplier> {
+  async createManagedSessionPoolSupplier(pool: string, managerID: string, input: { weight?: number; min_idle?: number; max_runners?: number; enabled?: boolean }): Promise<SessionPoolSupplier> {
     return this.makeRequest(`/session-pools/${encodeURIComponent(pool)}/suppliers/${encodeURIComponent(managerID)}`, { method: 'POST', body: JSON.stringify(input) });
   }
 
-  async patchManagedSessionPoolSupplier(pool: string, managerID: string, input: { enabled?: boolean; draining?: boolean; min_idle?: number; max_runners?: number }): Promise<SessionPoolSupplier> {
+  async patchManagedSessionPoolSupplier(pool: string, managerID: string, input: { enabled?: boolean; draining?: boolean; weight?: number; min_idle?: number; max_runners?: number }): Promise<SessionPoolSupplier> {
     return this.makeRequest(`/session-pools/${encodeURIComponent(pool)}/suppliers/${encodeURIComponent(managerID)}`, { method: 'PATCH', body: JSON.stringify(input) });
   }
 
@@ -3716,11 +3816,11 @@ export class AgentAPIProxyClient {
     await this.makeRequest(`/session-pools/${encodeURIComponent(pool)}/suppliers/${encodeURIComponent(managerID)}`, { method: 'DELETE' });
   }
 
-  async createManagedSessionPoolBinding(pool: string, subjectType: 'user' | 'team' | 'all', subjectID: string, role: 'use' | 'manage' | 'manage_and_use', priority = 0, maxConcurrent = 0, enabled = true): Promise<SessionPoolBinding> {
-    return this.makeRequest(`/session-pools/${encodeURIComponent(pool)}/bindings`, { method: 'POST', body: JSON.stringify({ subject_type: subjectType, subject_id: subjectID, role, priority, max_concurrent: maxConcurrent, enabled }) });
+  async createManagedSessionPoolBinding(pool: string, subjectType: 'user' | 'team' | 'all', subjectID: string, role: 'use' | 'manage' | 'manage_and_use', weight = 1, maxConcurrent = 0, enabled = true): Promise<SessionPoolBinding> {
+    return this.makeRequest(`/session-pools/${encodeURIComponent(pool)}/bindings`, { method: 'POST', body: JSON.stringify({ subject_type: subjectType, subject_id: subjectID, role, weight, max_concurrent: maxConcurrent, enabled }) });
   }
 
-  async patchManagedSessionPoolBinding(pool: string, bindingID: string, input: { role?: 'use' | 'manage' | 'manage_and_use'; roles?: Array<'use' | 'manage'>; enabled?: boolean; priority?: number; max_concurrent?: number }): Promise<SessionPoolBinding> {
+  async patchManagedSessionPoolBinding(pool: string, bindingID: string, input: { role?: 'use' | 'manage' | 'manage_and_use'; roles?: Array<'use' | 'manage'>; enabled?: boolean; weight?: number; max_concurrent?: number }): Promise<SessionPoolBinding> {
     return this.makeRequest(`/session-pools/${encodeURIComponent(pool)}/bindings/${encodeURIComponent(bindingID)}`, { method: 'PATCH', body: JSON.stringify(input) });
   }
 

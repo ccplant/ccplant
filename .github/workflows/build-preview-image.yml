@@ -1,0 +1,68 @@
+name: Build a preview image
+
+on:
+  workflow_call:
+    inputs:
+      target:
+        required: true
+        type: string
+      image:
+        required: true
+        type: string
+      release_key:
+        required: true
+        type: string
+      source_sha:
+        required: true
+        type: string
+    outputs:
+      image:
+        description: Published image pinned by digest
+        value: ${{ jobs.build.outputs.image }}
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      image: ${{ steps.reference.outputs.image }}
+    env:
+      IMAGE: ${{ inputs.image }}
+      CACHE_IMAGE: ghcr.io/ccplant/ccplant-preview-buildcache:${{ inputs.target }}
+      RELEASE_VERSION: preview.${{ inputs.release_key }}.${{ inputs.source_sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_sha }}
+          persist-credentials: false
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - id: build
+        name: Build and publish preview image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./backend
+          target: ${{ inputs.target }}
+          build-args: RELEASE_VERSION=${{ env.RELEASE_VERSION }}
+          push: true
+          tags: ${{ env.IMAGE }}:${{ env.RELEASE_VERSION }}
+          cache-from: type=registry,ref=${{ env.CACHE_IMAGE }}
+          cache-to: type=registry,ref=${{ env.CACHE_IMAGE }},mode=max,ignore-error=true
+
+      - id: reference
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          [[ "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
+          echo "image=$IMAGE@$DIGEST" >> "$GITHUB_OUTPUT"

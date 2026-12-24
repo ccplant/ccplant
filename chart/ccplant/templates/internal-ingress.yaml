@@ -1,0 +1,12 @@
+{{- if and .Values.backend.enabled .Values.global.manageInternalIngress }}
+{{- $backend := .Subcharts.backend }}
+{{- if $backend.Values.internalIngress.enabled }}
+{{- $context := $backend }}
+{{- if .Values.frontend.enabled }}
+  {{- $frontend := .Subcharts.frontend }}
+  {{- $service := dict "name" (include "agentapi-ui.fullname" $frontend) "port" $frontend.Values.service.port "host" (.Values.global.hostname | default $frontend.Values.hostname) }}
+  {{- $context = merge (dict "frontendService" $service) $backend }}
+{{- end }}
+{{- include "agentapi-proxy.internalIngress" $context }}
+{{- end }}
+{{- end }}

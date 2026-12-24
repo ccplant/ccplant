@@ -34,6 +34,7 @@ type Router struct {
 // HandlerRegistry contains all handlers
 type HandlerRegistry struct {
 	addonCatalog                   *addonmodule.Catalog
+	systemAddonController          *addonmodule.SystemAddonController
 	teamAddonController            *addonmodule.TeamAddonController
 	notificationHandlers           *controllers.NotificationHandlers
 	healthController               *controllers.HealthController
@@ -101,6 +102,9 @@ func NewRouter(e *echo.Echo, server *Server) *Router {
 	}
 	if server.sessionStateStore != nil {
 		sessionPoolController.WithSessionStateStore(server.sessionStateStore)
+	}
+	if server.contextTemplateRepo != nil {
+		sessionPoolController.WithSessionContextTemplates(server.contextTemplateRepo)
 	}
 	if server.sessionAllocationNotifier != nil {
 		sessionPoolController.WithAllocationNotifier(server.sessionAllocationNotifier)
@@ -245,6 +249,7 @@ func NewRouter(e *echo.Echo, server *Server) *Router {
 			server.shareRepo,
 		)
 		shareController.SetSessionRuntimeRouting(server.sessionRouteRepo, server.esmControlTunnel)
+		sessionController.SetShareController(shareController)
 		log.Printf("[ROUTER] Share controller initialized")
 	}
 
@@ -410,12 +415,15 @@ func NewRouter(e *echo.Echo, server *Server) *Router {
 	}
 
 	teamAddonRepository := addonmodule.NewKVTeamAddonRepository(server.GetApplicationKVStore(), server.namespace)
+	systemAddonRepository := addonmodule.NewKVSystemAddonRepository(server.GetApplicationKVStore(), server.namespace)
+	addonManifestResolver := addonmodule.NewHTTPManifestResolver()
 	return &Router{
 		echo:   e,
 		server: server,
 		handlers: &HandlerRegistry{
-			addonCatalog:                   addonmodule.NewCatalog(server.GetConfig().Addons).WithTeamRepository(teamAddonRepository),
-			teamAddonController:            addonmodule.NewTeamAddonController(teamAddonRepository).WithOperatorAddons(server.GetConfig().Addons),
+			addonCatalog:                   addonmodule.NewCatalog(server.GetConfig().Addons).WithManifestResolver(addonManifestResolver).WithSystemRepository(systemAddonRepository).WithTeamRepository(teamAddonRepository),
+			systemAddonController:          addonmodule.NewSystemAddonController(systemAddonRepository).WithManifestResolver(addonManifestResolver).WithTeamRepository(teamAddonRepository).WithStaticAddons(server.GetConfig().Addons),
+			teamAddonController:            addonmodule.NewTeamAddonController(teamAddonRepository).WithManifestResolver(addonManifestResolver).WithOperatorAddons(server.GetConfig().Addons).WithSystemRepository(systemAddonRepository),
 			notificationHandlers:           controllers.NewNotificationHandlers(server.notificationSvc, server.sessionManager, server.sessionRouteRepo),
 			healthController:               controllers.NewHealthController(),
 			sessionController:              sessionController,
@@ -495,14 +503,24 @@ func (r *Router) registerCoreRoutes() error {
 	r.echo.GET("/health", r.handlers.healthController.HealthCheck)
 	r.echo.GET("/addon-catalog", r.handlers.addonCatalog.List,
 		auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
+	r.echo.GET("/addon-catalog/:name/validate-manifest", r.handlers.addonCatalog.ValidateManifest,
+		auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
 	r.echo.GET("/team-addons", r.handlers.teamAddonController.List,
 		auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
 	r.echo.POST("/team-addons", r.handlers.teamAddonController.Create,
+		auth.RequirePermission(entities.PermissionSessionCreate, r.server.container.AuthService))
+	r.echo.POST("/team-addons/manifest", r.handlers.teamAddonController.DiscoverManifest,
 		auth.RequirePermission(entities.PermissionSessionCreate, r.server.container.AuthService))
 	r.echo.PUT("/team-addons/:id", r.handlers.teamAddonController.Update,
 		auth.RequirePermission(entities.PermissionSessionUpdate, r.server.container.AuthService))
 	r.echo.DELETE("/team-addons/:id", r.handlers.teamAddonController.Delete,
 		auth.RequirePermission(entities.PermissionSessionDelete, r.server.container.AuthService))
+	admin := auth.RequirePermission(entities.PermissionAdmin, r.server.container.AuthService)
+	r.echo.GET("/admin/system-addons", r.handlers.systemAddonController.List, admin)
+	r.echo.POST("/admin/system-addons", r.handlers.systemAddonController.Create, admin)
+	r.echo.POST("/admin/system-addons/manifest", r.handlers.systemAddonController.DiscoverManifest, admin)
+	r.echo.PUT("/admin/system-addons/:name", r.handlers.systemAddonController.Update, admin)
+	r.echo.DELETE("/admin/system-addons/:name", r.handlers.systemAddonController.Delete, admin)
 
 	// Static file serving for /public/* (no authentication required)
 	// Embedded from spec/openapi.json - independent of working directory
@@ -643,6 +661,9 @@ func (r *Router) registerCoreRoutes() error {
 		worker.POST("/schedules/claim-due", r.handlers.workerControlController.ClaimDueSchedules)
 		worker.POST("/schedules/:id/finalize", r.handlers.workerControlController.FinalizeSchedule)
 		worker.POST("/session-ttl-deletions/execute", r.handlers.workerControlController.ExecuteSessionTTLDeletions)
+		if r.handlers.githubConnectionsController != nil {
+			worker.POST("/github-broker/cleanup", r.handlers.githubConnectionsController.CleanupBrokerLeases)
+		}
 		worker.GET("/slackbots", r.handlers.workerControlController.ListSlackBots)
 		worker.GET("/slackbots/:id/credentials", r.handlers.workerControlController.GetSlackBotCredentials)
 		log.Printf("[ROUTES] Isolated worker-control endpoints registered")
@@ -703,9 +724,12 @@ func (r *Router) registerCoreRoutes() error {
 	// Session sharing routes
 	if r.handlers.shareController != nil {
 		log.Printf("[ROUTES] Registering session sharing endpoints...")
-		r.echo.POST("/sessions/:sessionId/share", r.handlers.shareController.CreateShare)
+		r.echo.POST("/sessions/:sessionId/share", r.handlers.shareController.CreateShare,
+			auth.RequirePermission(entities.PermissionSessionUpdate, r.server.container.AuthService))
+		r.echo.GET("/sessions/:sessionId/access", r.handlers.shareController.Access)
 		r.echo.GET("/sessions/:sessionId/share", r.handlers.shareController.GetShare)
-		r.echo.DELETE("/sessions/:sessionId/share", r.handlers.shareController.DeleteShare)
+		r.echo.DELETE("/sessions/:sessionId/share", r.handlers.shareController.DeleteShare,
+			auth.RequirePermission(entities.PermissionSessionUpdate, r.server.container.AuthService))
 		// Add OPTIONS handler for session share endpoints (CORS preflight)
 		r.echo.OPTIONS("/sessions/:sessionId/share", func(c echo.Context) error {
 			c.Response().Header().Set("Access-Control-Allow-Origin", "*")
@@ -1019,6 +1043,8 @@ func (r *Router) registerConditionalRoutes() error {
 		r.echo.GET("/session-profiles", r.handlers.sessionProfileController.ListSessionProfiles, auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
 		r.echo.POST("/session-profiles/preview", r.handlers.sessionProfileController.PreviewSessionProfile, auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
 		r.echo.GET("/session-profiles/:id", r.handlers.sessionProfileController.GetSessionProfile, auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
+		r.echo.GET("/session-profiles/:id/versions", r.handlers.sessionProfileController.ListSessionProfileVersions, auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
+		r.echo.POST("/session-profiles/:id/rollback", r.handlers.sessionProfileController.RollbackSessionProfile, auth.RequirePermission(entities.PermissionSessionCreate, r.server.container.AuthService))
 		r.echo.PUT("/session-profiles/:id", r.handlers.sessionProfileController.UpdateSessionProfile, auth.RequirePermission(entities.PermissionSessionCreate, r.server.container.AuthService))
 		r.echo.DELETE("/session-profiles/:id", r.handlers.sessionProfileController.DeleteSessionProfile, auth.RequirePermission(entities.PermissionSessionCreate, r.server.container.AuthService))
 		log.Printf("[ROUTES] Session profile endpoints registered")

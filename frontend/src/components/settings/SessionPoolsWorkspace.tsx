@@ -83,7 +83,7 @@ export function SessionPoolsWorkspace({ scope = 'system', scopeId = '', showHead
   const [subjectID, setSubjectID] = useState(scope === 'team' ? scopeId : '')
   const [bindingRoles, setBindingRoles] = useState<Array<'use' | 'manage'>>(['use'])
   const [bindingPool, setBindingPool] = useState('')
-  const [bindingPriority, setBindingPriority] = useState(0)
+  const [bindingWeight, setBindingWeight] = useState(1)
   const [maxConcurrent, setMaxConcurrent] = useState(0)
   const [connectionToken, setConnectionToken] = useState('')
   const [error, setError] = useState('')
@@ -188,7 +188,7 @@ export function SessionPoolsWorkspace({ scope = 'system', scopeId = '', showHead
   const addBinding = async (event: FormEvent) => {
     event.preventDefault()
     try {
-      await client.createSessionPoolBinding(bindingPool, subjectType, subjectID, bindingRoles, bindingPriority, maxConcurrent)
+      await client.createSessionPoolBinding(bindingPool, subjectType, subjectID, bindingRoles, bindingWeight, maxConcurrent)
       setSubjectID(scope === 'team' ? scopeId : '')
       await reload()
     } catch (reason) {
@@ -255,7 +255,7 @@ export function SessionPoolsWorkspace({ scope = 'system', scopeId = '', showHead
     }
   }
 
-  const patchSupplier = async (supplier: SessionPoolSupplier, patch: { enabled?: boolean; draining?: boolean; min_idle?: number; max_runners?: number }) => {
+  const patchSupplier = async (supplier: SessionPoolSupplier, patch: { enabled?: boolean; draining?: boolean; weight?: number; min_idle?: number; max_runners?: number }) => {
     try {
       await client.patchManagedSessionPoolSupplier(supplier.pool, supplier.manager_id, patch)
       await reload()
@@ -265,7 +265,7 @@ export function SessionPoolsWorkspace({ scope = 'system', scopeId = '', showHead
     }
   }
 
-  const patchBinding = async (binding: SessionPoolBinding, patch: { roles?: Array<'use' | 'manage'>; enabled?: boolean; priority?: number; max_concurrent?: number }) => {
+  const patchBinding = async (binding: SessionPoolBinding, patch: { roles?: Array<'use' | 'manage'>; enabled?: boolean; weight?: number; max_concurrent?: number }) => {
     try {
       await client.patchManagedSessionPoolBinding(binding.pool, binding.id, patch)
       await reload()
@@ -420,7 +420,7 @@ export function SessionPoolsWorkspace({ scope = 'system', scopeId = '', showHead
             </fieldset>
             <input required={subjectType !== 'all'} disabled={subjectType === 'all'} className={input} value={subjectID} onChange={(event) => setSubjectID(event.target.value)} placeholder={subjectType === 'all' ? 'Subject ID は不要です' : subjectType === 'team' ? 'org/team' : 'user-id'} />
             <div className="grid grid-cols-2 gap-3">
-              <label className="text-xs text-gray-500 dark:text-gray-400">Priority<input type="number" className={input} value={bindingPriority} onChange={(event) => setBindingPriority(Number(event.target.value))} /></label>
+              <label className="text-xs text-gray-500 dark:text-gray-400">Weight<input type="number" min={1} className={input} value={bindingWeight} onChange={(event) => setBindingWeight(Number(event.target.value))} /></label>
               <label className="text-xs text-gray-500 dark:text-gray-400">Max concurrent<input min={0} type="number" className={input} value={maxConcurrent} onChange={(event) => setMaxConcurrent(Number(event.target.value))} /></label>
             </div>
             <button disabled={!bindingPool || bindingRoles.length === 0} className={stepButton}>Binding を追加</button>
@@ -487,7 +487,7 @@ export function SessionPoolsWorkspace({ scope = 'system', scopeId = '', showHead
                     {poolSuppliers.length === 0 && <div className="rounded-xl border border-dashed border-gray-200 px-4 py-6 text-center text-sm text-gray-400 dark:border-gray-700">未設定</div>}
                     {poolSuppliers.length > 0 && <div className="overflow-visible rounded-xl border border-gray-200 dark:border-gray-700"><table className="w-full table-fixed text-left text-sm"><thead className="bg-gray-50 text-[11px] uppercase tracking-wide text-gray-500 dark:bg-gray-950/60"><tr><th className="px-3 py-2 font-medium">Manager</th><th className="w-20 px-3 py-2 font-medium">状態</th><th className="w-28 px-3 py-2 font-medium">Capacity</th><th className="w-10 px-2 py-2"><span className="sr-only">操作</span></th></tr></thead><tbody className="divide-y divide-gray-200 dark:divide-gray-800">
                     {poolSuppliers.map((supplier) => (
-                      <tr key={supplier.manager_id}><td className="max-w-48 px-3 py-3 font-medium text-gray-900 dark:text-white"><span className="break-words">{managers.find((manager) => manager.id === supplier.manager_id)?.name || supplier.manager_id}</span></td><td className="px-3 py-3"><StatusBadge tone={supplier.enabled && !supplier.draining ? 'green' : 'amber'}>{supplier.enabled && !supplier.draining ? '有効' : '無効'}</StatusBadge></td><td className="whitespace-nowrap px-3 py-3 text-xs text-gray-500">{supplier.min_idle ?? 0} min / {supplier.max_runners || '∞'} max</td><td className="px-2 py-2 text-right"><RowActionsMenu label={`${supplier.pool}のSupplier操作`}><SupplierSettingsEditor supplier={supplier} onSave={(patch) => patchSupplier(supplier, patch)} triggerClassName={menuItemClass} /><button type="button" className={menuItemClass} onClick={() => void patchSupplier(supplier, { enabled: !(supplier.enabled && !supplier.draining), draining: false }).catch(() => undefined)}>{supplier.enabled && !supplier.draining ? '無効化' : '有効化'}</button><button type="button" className={`${menuItemClass} text-red-600 dark:text-red-400`} onClick={() => void removeSupplier(supplier)}>削除</button></RowActionsMenu></td></tr>
+                      <tr key={supplier.manager_id}><td className="max-w-48 px-3 py-3 font-medium text-gray-900 dark:text-white"><span className="break-words">{managers.find((manager) => manager.id === supplier.manager_id)?.name || supplier.manager_id}</span></td><td className="px-3 py-3"><StatusBadge tone={supplier.enabled && !supplier.draining ? 'green' : 'amber'}>{supplier.enabled && !supplier.draining ? '有効' : '無効'}</StatusBadge></td><td className="whitespace-nowrap px-3 py-3 text-xs text-gray-500">weight {supplier.weight ?? 1} · {supplier.min_idle ?? 0} min / {supplier.max_runners || '∞'} max</td><td className="px-2 py-2 text-right"><RowActionsMenu label={`${supplier.pool}のSupplier操作`}><SupplierSettingsEditor supplier={supplier} onSave={(patch) => patchSupplier(supplier, patch)} triggerClassName={menuItemClass} /><button type="button" className={menuItemClass} onClick={() => void patchSupplier(supplier, { enabled: !(supplier.enabled && !supplier.draining), draining: false }).catch(() => undefined)}>{supplier.enabled && !supplier.draining ? '無効化' : '有効化'}</button><button type="button" className={`${menuItemClass} text-red-600 dark:text-red-400`} onClick={() => void removeSupplier(supplier)}>削除</button></RowActionsMenu></td></tr>
                     ))}</tbody></table></div>}
                   </div>
 

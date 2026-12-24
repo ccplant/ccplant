@@ -8,7 +8,9 @@ import (
 	"errors"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
 
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/kvstore"
 	corev1 "k8s.io/api/core/v1"
@@ -16,13 +18,14 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 )
 
-func TestKVStoreMigrateEncryptionFlagDefaultsFromSecondaryEnvironment(t *testing.T) {
+func TestKVStoreMigrateResolvesSecondaryEnvironmentAtRuntime(t *testing.T) {
 	t.Setenv("AGENTAPI_KV_STORE_SECONDARY_ENCRYPTION_ACTIVE_KEY_ID", "primary")
 	t.Setenv("AGENTAPI_KV_STORE_SECONDARY_ENCRYPTION_KEYS", `{"primary":"alias/ccplant-encryption-dev"}`)
 	t.Setenv("AGENTAPI_KV_STORE_SECONDARY_ENCRYPTION_PROVIDER", "aws-kms-branch-scoped")
 	t.Setenv("AGENTAPI_KV_STORE_SECONDARY_ENCRYPTION_KMS_REGION", "ap-northeast-1")
 
 	command := newKVStoreMigrateCommand()
+	resolveKVStoreEnvironment(command)
 	tests := map[string]string{
 		"encryption-active-key-id": "primary",
 		"encryption-keys-json":     `{"primary":"alias/ccplant-encryption-dev"}`,
@@ -242,7 +245,7 @@ func TestMigrateKubernetesKVEncryptsEveryDedicatedResourceTable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	destination, err := encryptedMigrationDestination(ctx, backend, true, "local", "migration-key", "", `{"migration-key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}`)
+	destination, err := encryptedMigrationDestination(ctx, backend, true, "local", "migration-key", "", `{"migration-key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}`, defaultMigrationBranchCacheMaxEntries)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -304,7 +307,7 @@ func TestMigrateKubernetesKVEncryptsEveryDedicatedResourceTable(t *testing.T) {
 		}
 	}
 	var fallbackCount int
-	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM agentapi_kv WHERE namespace = ?", "destination").Scan(&fallbackCount); err != nil {
+	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM agentapi_extension_records WHERE namespace = ?", "destination").Scan(&fallbackCount); err != nil {
 		t.Fatal(err)
 	}
 	if fallbackCount != 0 {
@@ -314,7 +317,7 @@ func TestMigrateKubernetesKVEncryptsEveryDedicatedResourceTable(t *testing.T) {
 
 func TestEncryptedMigrationDestinationRejectsUnsupportedProvider(t *testing.T) {
 	store := newMemoryKVStore()
-	_, err := encryptedMigrationDestination(context.Background(), store, true, "unknown-kms", "active", "", `{"active":"key-ref"}`)
+	_, err := encryptedMigrationDestination(context.Background(), store, true, "unknown-kms", "active", "", `{"active":"key-ref"}`, defaultMigrationBranchCacheMaxEntries)
 	if err == nil || !strings.Contains(err.Error(), "unsupported KV encryption provider") {
 		t.Fatalf("expected unsupported provider error, got %v", err)
 	}
@@ -322,11 +325,11 @@ func TestEncryptedMigrationDestinationRejectsUnsupportedProvider(t *testing.T) {
 
 func TestEncryptedMigrationDestinationRequiresKeysForEncryptedBackend(t *testing.T) {
 	store := newMemoryKVStore()
-	_, err := encryptedMigrationDestination(context.Background(), store, true, "", "", "", "")
+	_, err := encryptedMigrationDestination(context.Background(), store, true, "", "", "", "", defaultMigrationBranchCacheMaxEntries)
 	if err == nil || !strings.Contains(err.Error(), "encrypted backend requires") {
 		t.Fatalf("expected missing encryption configuration error, got %v", err)
 	}
-	plain, err := encryptedMigrationDestination(context.Background(), store, false, "", "", "", "")
+	plain, err := encryptedMigrationDestination(context.Background(), store, false, "", "", "", "", defaultMigrationBranchCacheMaxEntries)
 	if err != nil || plain != store {
 		t.Fatalf("plain destination = %#v, err=%v", plain, err)
 	}
@@ -348,7 +351,7 @@ func TestEncryptedSQLMigrationDecryptsSourceAndReencryptsDestination(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	source, err := encryptedMigrationDestination(ctx, sourceBackend, true, "local", "source-key", "", `{"source-key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}`)
+	source, err := encryptedMigrationDestination(ctx, sourceBackend, true, "local", "source-key", "", `{"source-key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}`, defaultMigrationBranchCacheMaxEntries)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -357,7 +360,7 @@ func TestEncryptedSQLMigrationDecryptsSourceAndReencryptsDestination(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	destination, err := encryptedMigrationDestination(ctx, destinationBackend, true, "local", "destination-key", "", `{"destination-key":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="}`)
+	destination, err := encryptedMigrationDestination(ctx, destinationBackend, true, "local", "destination-key", "", `{"destination-key":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="}`, defaultMigrationBranchCacheMaxEntries)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -524,6 +527,7 @@ func TestMigrationStoreConfigsPreserveLegacyFlags(t *testing.T) {
 }
 
 type memoryKVStore struct {
+	mu      sync.Mutex
 	records map[string]kvstore.Record
 }
 
@@ -550,6 +554,8 @@ func memoryKVKey(kind kvstore.Kind, namespace, key string) string {
 }
 
 func (s *memoryKVStore) Create(_ context.Context, record kvstore.Record) (kvstore.Record, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	key := memoryKVKey(record.Kind, record.Namespace, record.Key)
 	if _, ok := s.records[key]; ok {
 		return kvstore.Record{}, kvstore.ErrConflict
@@ -560,6 +566,8 @@ func (s *memoryKVStore) Create(_ context.Context, record kvstore.Record) (kvstor
 }
 
 func (s *memoryKVStore) Update(_ context.Context, record kvstore.Record) (kvstore.Record, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	key := memoryKVKey(record.Kind, record.Namespace, record.Key)
 	existing, ok := s.records[key]
 	if !ok || existing.Version != record.Version {
@@ -571,6 +579,8 @@ func (s *memoryKVStore) Update(_ context.Context, record kvstore.Record) (kvstor
 }
 
 func (s *memoryKVStore) Get(_ context.Context, kind kvstore.Kind, namespace, key string) (kvstore.Record, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	record, ok := s.records[memoryKVKey(kind, namespace, key)]
 	if !ok {
 		return kvstore.Record{}, kvstore.ErrNotFound
@@ -579,6 +589,8 @@ func (s *memoryKVStore) Get(_ context.Context, kind kvstore.Kind, namespace, key
 }
 
 func (s *memoryKVStore) Delete(_ context.Context, kind kvstore.Kind, namespace, key string, version int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	mapKey := memoryKVKey(kind, namespace, key)
 	record, ok := s.records[mapKey]
 	if !ok {
@@ -600,6 +612,8 @@ func (s *memoryKVStore) Scan(_ context.Context, query kvstore.ScanQuery) ([]kvst
 }
 
 func (s *memoryKVStore) recordsFor(kind kvstore.Kind, namespace string) []kvstore.Record {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	var records []kvstore.Record
 	for _, record := range s.records {
 		if record.Kind == kind && record.Namespace == namespace {
@@ -607,4 +621,140 @@ func (s *memoryKVStore) recordsFor(kind kvstore.Kind, namespace string) []kvstor
 		}
 	}
 	return records
+}
+
+func TestReconcileKVStoresRepairsOnlyExplicitlyAllowedDifferences(t *testing.T) {
+	ctx := t.Context()
+	source, destination := newMemoryKVStore(), newMemoryKVStore()
+	create := func(store kvstore.Store, name, data string, managed bool) {
+		t.Helper()
+		labels := map[string]string{}
+		if managed {
+			labels["agentapi.proxy/type"] = "test"
+		}
+		value, err := json.Marshal(map[string]any{
+			"metadata": map[string]any{"name": name, "namespace": "test", "labels": labels},
+			"data":     map[string]string{"value": data},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.Create(ctx, kvstore.Record{Kind: kvstore.KindConfigMap, Namespace: "test", Key: name, Value: value}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	create(source, "missing", "source", true)
+	create(source, "different", "new", true)
+	create(source, "same", "original", true)
+	create(destination, "different", "old", true)
+	create(destination, "same", "original", true)
+	create(destination, "extraneous", "old", true)
+	create(destination, "operational", "keep", false)
+
+	options := kvStoreMigrateOptions{namespace: "test", reconcile: true, dryRun: true, overwrite: true, deleteExtraneous: true}
+	result, err := migrateKVStores(ctx, source, destination, options)
+	if err != nil || result.Copied != 1 || result.Updated != 1 || result.Deleted != 1 || result.Skipped != 1 {
+		t.Fatalf("dry run = %+v, err=%v", result, err)
+	}
+	if _, err := destination.Get(ctx, kvstore.KindConfigMap, "test", "missing"); !errors.Is(err, kvstore.ErrNotFound) {
+		t.Fatalf("dry run copied a record: %v", err)
+	}
+	options.dryRun, options.overwrite, options.deleteExtraneous = false, false, false
+	result, err = migrateKVStores(ctx, source, destination, options)
+	if err == nil || result.Copied != 1 || result.Conflicts != 1 || result.Extraneous != 1 || result.Deleted != 0 {
+		t.Fatalf("repair without destructive flags = %+v, err=%v", result, err)
+	}
+	options.overwrite, options.deleteExtraneous = true, true
+	result, err = migrateKVStores(ctx, source, destination, options)
+	if err != nil || result.Copied != 0 || result.Updated != 1 || result.Deleted != 1 || result.Skipped != 2 {
+		t.Fatalf("repair = %+v, err=%v", result, err)
+	}
+	if _, err := destination.Get(ctx, kvstore.KindConfigMap, "test", "operational"); err != nil {
+		t.Fatalf("untargeted record was removed: %v", err)
+	}
+	result, err = migrateKVStores(ctx, source, destination, options)
+	if err != nil || result.Copied+result.Updated+result.Deleted != 0 {
+		t.Fatalf("second repair = %+v, err=%v", result, err)
+	}
+}
+
+type migrationOverlapDestination struct {
+	*memoryKVStore
+	workerWriting    chan struct{}
+	resumeWorker     chan struct{}
+	migrationWaiting chan struct{}
+}
+
+func (s *migrationOverlapDestination) Update(ctx context.Context, record kvstore.Record) (kvstore.Record, error) {
+	close(s.workerWriting)
+	select {
+	case <-s.resumeWorker:
+		return s.memoryKVStore.Update(ctx, record)
+	case <-ctx.Done():
+		return kvstore.Record{}, ctx.Err()
+	}
+}
+
+func (s *migrationOverlapDestination) Create(ctx context.Context, record kvstore.Record) (kvstore.Record, error) {
+	created, err := s.memoryKVStore.Create(ctx, record)
+	if kvstore.IsReplicationRecordLock(record) && errors.Is(err, kvstore.ErrConflict) {
+		select {
+		case s.migrationWaiting <- struct{}{}:
+		default:
+		}
+	}
+	return created, err
+}
+
+func TestMigrationAndBestEffortWorkerConvergeAfterDelete(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		primary := newMemoryKVStore()
+		secondary := &migrationOverlapDestination{
+			memoryKVStore: newMemoryKVStore(), workerWriting: make(chan struct{}),
+			resumeWorker: make(chan struct{}), migrationWaiting: make(chan struct{}, 1),
+		}
+		store, err := kvstore.NewReplicatedStore(primary, secondary, kvstore.ReplicationModeBestEffort)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = store.Close() }()
+		initial, err := store.Create(ctx, kvstore.Record{
+			Kind: kvstore.KindConfigMap, Namespace: "test", Key: "memory",
+			Value: []byte(`{"metadata":{"name":"memory","labels":{"agentapi.proxy/type":"memory"}},"data":{"value":"initial"}}`),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		initial.Value = []byte(`{"metadata":{"name":"memory","labels":{"agentapi.proxy/type":"memory"}},"data":{"value":"updated"}}`)
+		updated, err := store.Update(ctx, initial)
+		if err != nil {
+			t.Fatal(err)
+		}
+		<-secondary.workerWriting
+
+		done := make(chan error, 1)
+		go func() {
+			result, err := migrateKVStores(ctx, primary, secondary, kvStoreMigrateOptions{namespace: "test", overwrite: true})
+			if err == nil && (len(result.Entries) != 1 || result.Entries[0].Status != "source-deleted") {
+				err = errors.New("migrate did not re-read the deleted record under the destination lock")
+			}
+			done <- err
+		}()
+		<-secondary.migrationWaiting
+		if err := store.Delete(ctx, updated.Kind, updated.Namespace, updated.Key, updated.Version); err != nil {
+			t.Fatal(err)
+		}
+		close(secondary.resumeWorker)
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := secondary.Get(ctx, updated.Kind, updated.Namespace, updated.Key); !errors.Is(err, kvstore.ErrNotFound) {
+			t.Fatalf("secondary contains deleted record: %v", err)
+		}
+	})
 }

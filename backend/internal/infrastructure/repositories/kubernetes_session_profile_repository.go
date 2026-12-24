@@ -39,11 +39,13 @@ const (
 	SessionProfileSecretPrefix       = "agentapi-session-profile-"
 	sessionProfileGraphRevisionKey   = "agentapi-session-profile-graph-revision"
 	labelSessionProfileGraphRevision = "agentapi.proxy/session-profile-graph-revision"
+	retainedSessionProfileVersions   = 3
 )
 
 // sessionProfileJSON is the JSON representation for storage
 type sessionProfileJSON struct {
 	ID                   string                   `json:"id"`
+	Version              int                      `json:"version,omitempty"`
 	Name                 string                   `json:"name"`
 	Description          string                   `json:"description,omitempty"`
 	UserID               string                   `json:"user_id"`
@@ -55,6 +57,7 @@ type sessionProfileJSON struct {
 	Config               sessionProfileConfigJSON `json:"config"`
 	CreatedAt            time.Time                `json:"created_at"`
 	UpdatedAt            time.Time                `json:"updated_at"`
+	Versions             []sessionProfileJSON     `json:"versions,omitempty"`
 }
 
 type sessionProfileConfigJSON struct {
@@ -76,6 +79,8 @@ type sessionProfileConfigJSON struct {
 	SessionTTL             string                       `json:"session_ttl,omitempty"`
 	UnsyncedFilePaths      []string                     `json:"unsynced_file_paths,omitempty"`
 	SourceSessionProfileID string                       `json:"source_session_profile_id,omitempty"`
+	CompatibleAPISecretID  string                       `json:"compatible_api_secret_id,omitempty"`
+	CompatibleAPISecretIDs map[string]string            `json:"compatible_api_secret_ids,omitempty"`
 	SecretIDs              []string                     `json:"secret_ids,omitempty"`
 	AuthorizedTeamIDs      []string                     `json:"authorized_team_ids,omitempty"`
 	GitHubRepositories     []string                     `json:"github_repositories,omitempty"`
@@ -195,6 +200,47 @@ func (r *KubernetesSessionProfileRepository) Get(ctx context.Context, id string)
 	return r.loadProfile(ctx, id)
 }
 
+// GetVersion retrieves the current or a retained immutable profile revision.
+func (r *KubernetesSessionProfileRepository) GetVersion(ctx context.Context, id string, version int) (*entities.SessionProfile, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	pj, err := r.loadProfileJSON(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	selected := findSessionProfileVersion(pj, version)
+	if selected == nil {
+		return nil, entities.ErrSessionProfileNotFound{ID: fmt.Sprintf("%s@%d", id, version)}
+	}
+	return r.decodeProfile(ctx, selected)
+}
+
+// ListVersions returns the current revision followed by retained revisions,
+// newest first.
+func (r *KubernetesSessionProfileRepository) ListVersions(ctx context.Context, id string) ([]*entities.SessionProfile, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	pj, err := r.loadProfileJSON(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	versions := make([]sessionProfileJSON, 0, 1+len(pj.Versions))
+	current := profileVersionSnapshot(*pj)
+	versions = append(versions, current)
+	versions = append(versions, pj.Versions...)
+	result := make([]*entities.SessionProfile, 0, len(versions))
+	for i := range versions {
+		profile, decodeErr := r.decodeProfile(ctx, &versions[i])
+		if decodeErr != nil {
+			return nil, decodeErr
+		}
+		result = append(result, profile)
+	}
+	return result, nil
+}
+
 // List retrieves session profiles matching the filter
 func (r *KubernetesSessionProfileRepository) List(ctx context.Context, filter portrepos.SessionProfileFilter) ([]*entities.SessionProfile, error) {
 	r.mu.RLock()
@@ -242,6 +288,10 @@ func (r *KubernetesSessionProfileRepository) Update(ctx context.Context, profile
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	return r.updateLocked(ctx, profile)
+}
+
+func (r *KubernetesSessionProfileRepository) updateLocked(ctx context.Context, profile *entities.SessionProfile) error {
 	if r.atomicStore != nil {
 		return r.updateAtomically(ctx, profile)
 	}
@@ -256,7 +306,45 @@ func (r *KubernetesSessionProfileRepository) Update(ctx context.Context, profile
 	}
 
 	profile.SetUpdatedAt(time.Now())
-	return r.saveProfile(ctx, profile)
+	replacement, err := r.buildVersionedProfileSecret(ctx, profile, secretName)
+	if err != nil {
+		return err
+	}
+	return r.replaceProfileSecret(ctx, replacement)
+}
+
+// Rollback restores a retained revision as a new monotonically increasing
+// current version. Ownership always comes from the current profile.
+func (r *KubernetesSessionProfileRepository) Rollback(ctx context.Context, id string, version int) (*entities.SessionProfile, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	current, err := r.loadProfileJSON(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	target := findSessionProfileVersion(current, version)
+	if target == nil || normalizeSessionProfileVersion(current.Version) == version {
+		return nil, entities.ErrSessionProfileNotFound{ID: fmt.Sprintf("%s@%d", id, version)}
+	}
+	rolled, err := r.decodeProfile(ctx, target)
+	if err != nil {
+		return nil, err
+	}
+	rolled.SetOwnership(current.Scope, current.UserID, current.TeamID)
+	rolled.SetCreatedAt(current.CreatedAt)
+	rolled.SetVersion(normalizeSessionProfileVersion(current.Version))
+	profiles, err := r.loadProfiles(ctx, portrepos.SessionProfileFilter{})
+	if err != nil {
+		return nil, err
+	}
+	if err := validateSessionProfileGraph(profiles, rolled); err != nil {
+		return nil, fmt.Errorf("%w: %v", portrepos.ErrSessionProfileGraphConflict, err)
+	}
+	if err := r.updateLocked(ctx, rolled); err != nil {
+		return nil, err
+	}
+	return rolled, nil
 }
 
 func (r *KubernetesSessionProfileRepository) TransferOwnership(ctx context.Context, id string, expected, target portrepos.ResourceOwnership) error {
@@ -281,7 +369,13 @@ func (r *KubernetesSessionProfileRepository) TransferOwnership(ctx context.Conte
 	}
 	if expected.Scope == entities.ScopeUser && target.Scope == entities.ScopeTeam {
 		stored.Config.SecretIDs = nil
+		stored.Config.CompatibleAPISecretID = ""
+		stored.Config.CompatibleAPISecretIDs = nil
 	}
+	// Revisions from the previous ownership boundary may contain write-only
+	// credentials and personal Secret references. They must not become
+	// restorable by the target owner.
+	stored.Versions = nil
 	stored.Scope, stored.UserID, stored.TeamID, stored.UpdatedAt = target.Scope, target.OwnerID, target.TeamID, time.Now()
 	if target.Scope != entities.ScopeTeam {
 		stored.TeamID = ""
@@ -344,7 +438,7 @@ func (r *KubernetesSessionProfileRepository) updateAtomically(ctx context.Contex
 			return fmt.Errorf("failed to get session profile: %w", err)
 		}
 		profile.SetUpdatedAt(time.Now())
-		secret, err := r.buildProfileSecret(ctx, profile)
+		secret, err := r.buildVersionedProfileSecret(ctx, profile, secretName)
 		if err != nil {
 			return err
 		}
@@ -435,7 +529,7 @@ func validateSessionProfileGraph(profiles []*entities.SessionProfile, candidate 
 			if !exists {
 				return entities.ErrSessionProfileNotFound{ID: sourceID}
 			}
-			if !sessionProfilesShareTenant(source, profile) {
+			if !sessionProfileInheritanceEdgeAllowed(source, current) {
 				return fmt.Errorf("session profile source belongs to another tenant")
 			}
 			current = source
@@ -445,12 +539,13 @@ func validateSessionProfileGraph(profiles []*entities.SessionProfile, candidate 
 	return nil
 }
 
-func sessionProfilesShareTenant(source, profile *entities.SessionProfile) bool {
-	switch profile.Scope() {
+func sessionProfileInheritanceEdgeAllowed(source, child *entities.SessionProfile) bool {
+	switch child.Scope() {
 	case entities.ScopeUser:
-		return source.Scope() == entities.ScopeUser && source.UserID() == profile.UserID()
+		return (source.Scope() == entities.ScopeUser && source.UserID() == child.UserID()) ||
+			(source.Scope() == entities.ScopeTeam && source.TeamID() != "")
 	case entities.ScopeTeam:
-		return source.Scope() == entities.ScopeTeam && source.TeamID() == profile.TeamID()
+		return source.Scope() == entities.ScopeTeam && source.TeamID() == child.TeamID()
 	default:
 		return false
 	}
@@ -530,6 +625,14 @@ func secretToRecord(secret *corev1.Secret, version int64) (kvstore.Record, error
 }
 
 func (r *KubernetesSessionProfileRepository) loadProfile(ctx context.Context, id string) (*entities.SessionProfile, error) {
+	pj, err := r.loadProfileJSON(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return r.decodeProfile(ctx, pj)
+}
+
+func (r *KubernetesSessionProfileRepository) loadProfileJSON(ctx context.Context, id string) (*sessionProfileJSON, error) {
 	secretName := sessionProfileSecretName(id)
 	secret, err := r.client.CoreV1().Secrets(r.namespace).Get(ctx, secretName, metav1.GetOptions{})
 	if err != nil {
@@ -554,7 +657,8 @@ func (r *KubernetesSessionProfileRepository) loadProfile(ctx context.Context, id
 		pj.TeamID = annotationTeamID
 	}
 
-	return r.decodeProfile(ctx, &pj)
+	pj.Version = normalizeSessionProfileVersion(pj.Version)
+	return &pj, nil
 }
 
 // loadProfiles pushes ownership filters into the persistence query. Session
@@ -613,28 +717,106 @@ func (r *KubernetesSessionProfileRepository) saveProfile(ctx context.Context, pr
 	_, err = r.client.CoreV1().Secrets(r.namespace).Create(ctx, secret, metav1.CreateOptions{})
 	if err != nil {
 		if apierrors.IsAlreadyExists(err) {
-			existing, getErr := r.client.CoreV1().Secrets(r.namespace).Get(ctx, secretName, metav1.GetOptions{})
-			if getErr != nil {
-				return fmt.Errorf("failed to get existing secret: %w", getErr)
+			replacement, buildErr := r.buildVersionedProfileSecret(ctx, profile, secretName)
+			if buildErr != nil {
+				return buildErr
 			}
-			ownershipChanged := sessionProfileOwnershipChanged(existing, secret)
-			existing.Data = secret.Data
-			existing.Labels = secret.Labels
-			existing.Annotations = secret.Annotations
-			updateCtx := ctx
-			if ownershipChanged {
-				// The encrypted KV boundary requires ownership changes to be
-				// explicit. It will still authorize access to both the current
-				// and target owners, so this does not grant transfer privileges.
-				updateCtx = authzscope.WithOwnershipTransfer(ctx)
-			}
-			_, err = r.client.CoreV1().Secrets(r.namespace).Update(updateCtx, existing, metav1.UpdateOptions{})
-			if err != nil {
-				return fmt.Errorf("failed to update session profile secret: %w", err)
-			}
-			return nil
+			return r.replaceProfileSecret(ctx, replacement)
 		}
 		return fmt.Errorf("failed to create session profile secret: %w", err)
+	}
+	return nil
+}
+
+func (r *KubernetesSessionProfileRepository) replaceProfileSecret(ctx context.Context, replacement *corev1.Secret) error {
+	existing, err := r.client.CoreV1().Secrets(r.namespace).Get(ctx, replacement.Name, metav1.GetOptions{})
+	if err != nil {
+		return fmt.Errorf("failed to get existing secret: %w", err)
+	}
+	if replacement.ResourceVersion != "" && existing.ResourceVersion != replacement.ResourceVersion {
+		return portrepos.ErrSessionProfileGraphConflict
+	}
+	ownershipChanged := sessionProfileOwnershipChanged(existing, replacement)
+	existing.Data = replacement.Data
+	existing.Labels = replacement.Labels
+	existing.Annotations = replacement.Annotations
+	updateCtx := ctx
+	if ownershipChanged {
+		// The encrypted KV boundary requires ownership changes to be explicit.
+		updateCtx = authzscope.WithOwnershipTransfer(ctx)
+	}
+	if _, err = r.client.CoreV1().Secrets(r.namespace).Update(updateCtx, existing, metav1.UpdateOptions{}); err != nil {
+		if apierrors.IsConflict(err) {
+			return portrepos.ErrSessionProfileGraphConflict
+		}
+		return fmt.Errorf("failed to update session profile secret: %w", err)
+	}
+	return nil
+}
+
+func (r *KubernetesSessionProfileRepository) buildVersionedProfileSecret(ctx context.Context, profile *entities.SessionProfile, secretName string) (*corev1.Secret, error) {
+	existing, err := r.client.CoreV1().Secrets(r.namespace).Get(ctx, secretName, metav1.GetOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("failed to get existing session profile: %w", err)
+	}
+	var stored sessionProfileJSON
+	if err := json.Unmarshal(existing.Data[SecretKeySessionProfile], &stored); err != nil {
+		return nil, fmt.Errorf("failed to decode existing session profile: %w", err)
+	}
+	stored.Version = normalizeSessionProfileVersion(stored.Version)
+	profile.SetVersion(stored.Version + 1)
+	replacement, err := r.buildProfileSecret(ctx, profile)
+	if err != nil {
+		return nil, err
+	}
+	replacement.ResourceVersion = existing.ResourceVersion
+	var next sessionProfileJSON
+	if err := json.Unmarshal(replacement.Data[SecretKeySessionProfile], &next); err != nil {
+		return nil, fmt.Errorf("failed to decode replacement session profile: %w", err)
+	}
+	history := make([]sessionProfileJSON, 0, retainedSessionProfileVersions)
+	history = append(history, profileVersionSnapshot(stored))
+	for _, previous := range stored.Versions {
+		if len(history) == retainedSessionProfileVersions {
+			break
+		}
+		history = append(history, profileVersionSnapshot(previous))
+	}
+	next.Versions = history
+	data, err := json.Marshal(&next)
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal versioned session profile: %w", err)
+	}
+	replacement.Data[SecretKeySessionProfile] = data
+	return replacement, nil
+}
+
+func normalizeSessionProfileVersion(version int) int {
+	if version < 1 {
+		return 1
+	}
+	return version
+}
+
+func profileVersionSnapshot(profile sessionProfileJSON) sessionProfileJSON {
+	profile.Version = normalizeSessionProfileVersion(profile.Version)
+	profile.Versions = nil
+	return profile
+}
+
+func findSessionProfileVersion(profile *sessionProfileJSON, version int) *sessionProfileJSON {
+	if profile == nil || version < 1 {
+		return nil
+	}
+	if normalizeSessionProfileVersion(profile.Version) == version {
+		current := profileVersionSnapshot(*profile)
+		return &current
+	}
+	for i := range profile.Versions {
+		if normalizeSessionProfileVersion(profile.Versions[i].Version) == version {
+			selected := profileVersionSnapshot(profile.Versions[i])
+			return &selected
+		}
 	}
 	return nil
 }
@@ -653,6 +835,7 @@ func sessionProfileOwnershipChanged(existing, replacement *corev1.Secret) bool {
 }
 
 func (r *KubernetesSessionProfileRepository) buildProfileSecret(ctx context.Context, profile *entities.SessionProfile) (*corev1.Secret, error) {
+	profile.SetVersion(profile.Version())
 	pj := r.entityToJSON(profile)
 	cfg := profile.Config()
 	for _, c := range []*modelprovider.Connection{cfg.CodexConnection(), cfg.ClaudeConnection(), cfg.PiConnection()} {
@@ -710,6 +893,7 @@ func (r *KubernetesSessionProfileRepository) buildProfileSecret(ctx context.Cont
 
 func (r *KubernetesSessionProfileRepository) jsonToEntity(pj *sessionProfileJSON) *entities.SessionProfile {
 	profile := entities.NewSessionProfile(pj.ID, pj.Name, pj.UserID)
+	profile.SetVersion(normalizeSessionProfileVersion(pj.Version))
 	profile.SetDescription(pj.Description)
 	profile.SetScope(pj.Scope)
 	profile.SetTeamID(pj.TeamID)
@@ -736,6 +920,8 @@ func (r *KubernetesSessionProfileRepository) jsonToEntity(pj *sessionProfileJSON
 	cfg.SetUnsyncedFilePaths(pj.Config.UnsyncedFilePaths)
 	cfg.SetSourceSessionProfileID(pj.Config.SourceSessionProfileID)
 	cfg.SetSecretIDs(pj.Config.SecretIDs)
+	cfg.SetCompatibleAPISecretID(pj.Config.CompatibleAPISecretID)
+	cfg.SetCompatibleAPISecretIDs(pj.Config.CompatibleAPISecretIDs)
 	cfg.SetGitHubRepositories(pj.Config.GitHubRepositories)
 	cfg.SetSkills(pj.Config.Skills)
 	cfg.SetPiPackages(pj.Config.PiPackages)
@@ -775,6 +961,7 @@ func (r *KubernetesSessionProfileRepository) entityToJSON(profile *entities.Sess
 	}
 	return &sessionProfileJSON{
 		ID:                   profile.ID(),
+		Version:              profile.Version(),
 		Name:                 profile.Name(),
 		Description:          profile.Description(),
 		UserID:               profile.UserID(),
@@ -800,6 +987,8 @@ func (r *KubernetesSessionProfileRepository) entityToJSON(profile *entities.Sess
 			UnsyncedFilePaths:      cfg.UnsyncedFilePaths(),
 			SourceSessionProfileID: cfg.SourceSessionProfileID(),
 			SecretIDs:              cfg.SecretIDs(),
+			CompatibleAPISecretID:  cfg.CompatibleAPISecretID(),
+			CompatibleAPISecretIDs: cfg.CompatibleAPISecretIDs(),
 			GitHubRepositories:     cfg.GitHubRepositories(),
 			Skills:                 cfg.Skills(),
 			PiPackages:             cfg.PiPackages(),

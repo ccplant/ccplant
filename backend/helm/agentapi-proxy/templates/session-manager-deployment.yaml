@@ -310,6 +310,7 @@ spec:
             - {name: AGENTAPI_K8S_SESSION_MEMORY_REQUEST, value: {{ $k8s.resources.requests.memory | quote }}}
             - {name: AGENTAPI_K8S_SESSION_MEMORY_LIMIT, value: {{ $k8s.resources.limits.memory | quote }}}
             - {name: AGENTAPI_K8S_SESSION_EXECUTOR_ENABLED, value: {{ dig "executor" "enabled" false $k8s | quote }}}
+            - {name: AGENTAPI_K8S_SESSION_EXECUTOR_AUDIT_DISABLED, value: {{ not (dig "executor" "auditEnabled" true $k8s) | quote }}}
             - {name: AGENTAPI_K8S_SESSION_EXECUTOR_CPU_REQUEST, value: {{ dig "executor" "resources" "requests" "cpu" "10m" $k8s | quote }}}
             - {name: AGENTAPI_K8S_SESSION_EXECUTOR_CPU_LIMIT, value: {{ dig "executor" "resources" "limits" "cpu" "2" $k8s | quote }}}
             - {name: AGENTAPI_K8S_SESSION_EXECUTOR_MEMORY_REQUEST, value: {{ dig "executor" "resources" "requests" "memory" "512Mi" $k8s | quote }}}
@@ -322,7 +323,15 @@ spec:
             - {name: AGENTAPI_K8S_SESSION_MOLI_CPU_LIMIT, value: {{ dig "moli" "resources" "limits" "cpu" "1" $k8s | quote }}}
             - {name: AGENTAPI_K8S_SESSION_MOLI_MEMORY_REQUEST, value: {{ dig "moli" "resources" "requests" "memory" "128Mi" $k8s | quote }}}
             - {name: AGENTAPI_K8S_SESSION_MOLI_MEMORY_LIMIT, value: {{ dig "moli" "resources" "limits" "memory" "512Mi" $k8s | quote }}}
-            - {name: AGENTAPI_K8S_SESSION_DIND_ROOTLESS, value: {{ dig "dind" "rootless" false $k8s | quote }}}
+            {{- $dind := dig "dind" (dict) $k8s }}
+            {{- $dindMode := dig "mode" "privileged" $dind }}
+            {{- if hasKey $dind "rootless" }}
+            {{- $dindMode = ternary "pod-userns" "privileged" (get $dind "rootless") }}
+            {{- end }}
+            {{- if not (has $dindMode (list "privileged" "pod-userns")) }}
+            {{- fail (printf "unsupported kubernetesSession.dind.mode %q: expected privileged or pod-userns" $dindMode) }}
+            {{- end }}
+            - {name: AGENTAPI_K8S_SESSION_DIND_MODE, value: {{ $dindMode | quote }}}
             - {name: AGENTAPI_K8S_SESSION_DIND_IMAGE, value: {{ dig "dind" "image" "docker:dind" $k8s | quote }}}
             - {name: AGENTAPI_K8S_SESSION_DIND_CPU_REQUEST, value: {{ dig "dind" "resources" "requests" "cpu" "2" $k8s | quote }}}
             - {name: AGENTAPI_K8S_SESSION_DIND_CPU_LIMIT, value: {{ dig "dind" "resources" "limits" "cpu" "2" $k8s | quote }}}

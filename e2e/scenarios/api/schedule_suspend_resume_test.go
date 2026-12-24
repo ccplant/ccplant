@@ -111,7 +111,7 @@ func suspendSession(t *testing.T, c *apitest.Client, sessionID string, timeout t
 	}
 }
 
-func waitForSessionStatus(t *testing.T, c *apitest.Client, tag, sessionID string, timeout time.Duration, wanted ...string) {
+func waitForSessionStatus(t *testing.T, c *apitest.Client, tag, sessionID string, timeout time.Duration, wanted ...string) string {
 	t.Helper()
 	want := make(map[string]bool, len(wanted))
 	for _, status := range wanted {
@@ -133,7 +133,7 @@ func waitForSessionStatus(t *testing.T, c *apitest.Client, tag, sessionID string
 			if session.SessionID == sessionID {
 				last = strings.ToLower(session.Status)
 				if want[last] {
-					return
+					return last
 				}
 			}
 		}

@@ -374,7 +374,7 @@ func TestClientRoundTripsRichSessionLifecycle(t *testing.T) {
 		TeamID:       "org/team",
 		Tags:         map[string]string{"source": "test"},
 		SessionTTL:   "6h",
-		Sandbox:      &entities.SandboxParams{PolicyID: "sandbox-policy-1"},
+		Sandbox:      &entities.SandboxParams{Enabled: true, PolicyID: "sandbox-policy-1"},
 		ModelOptions: []string{"sonnet", "opus"},
 	}
 	session, err := client.CreateSession(ctx, "caller-selected-id", request, []byte("webhook"))
@@ -405,6 +405,10 @@ func TestClientRoundTripsRichSessionLifecycle(t *testing.T) {
 	sandboxed, ok := session.(interface{ SandboxPolicyID() string })
 	if !ok || sandboxed.SandboxPolicyID() != "sandbox-policy-1" {
 		t.Fatalf("sandbox policy was not preserved: %#v", sandboxed)
+	}
+	runtimeProvider, ok := session.(portrepos.SessionSandboxRuntimeProvider)
+	if runtime, known := runtimeProvider.SandboxRuntime(); !ok || !known || !runtime.Enabled || runtime.CountMode || runtime.PolicyID != "sandbox-policy-1" {
+		t.Fatalf("sandbox runtime was not preserved: ok=%v known=%v runtime=%#v", ok, known, runtime)
 	}
 	modeled, ok := session.(interface{ ModelOptions() []string })
 	if !ok || len(modeled.ModelOptions()) != 2 || modeled.ModelOptions()[0] != "sonnet" || modeled.ModelOptions()[1] != "opus" {

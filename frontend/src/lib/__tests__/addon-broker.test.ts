@@ -18,6 +18,7 @@ function setup(catalogAddon: AddonCatalogEntry = addon) {
     getSchedule: vi.fn(), createSchedule: vi.fn(), deleteSchedule: vi.fn(),
     getWebhooks: vi.fn().mockResolvedValue({ webhooks: [] }),
     getWebhook: vi.fn(), createWebhook: vi.fn(), deleteWebhook: vi.fn(),
+    getSessionProfiles: vi.fn().mockResolvedValue({ session_profiles: [] }),
     listWorkspaces: vi.fn().mockResolvedValue({ workspaces: [] }),
   }
   const broker = new AddonCapabilityBroker({ addon: catalogAddon, api, confirm: () => true })
@@ -152,6 +153,31 @@ describe('AddonCapabilityBroker', () => {
       component: 'pull-request',
       resource: { name: 'PR', type: 'github', secret: 'stolen', triggers: [{ name: 'PR', conditions: { github: { events: ['pull_request'] } } }] },
     }))).rejects.toBeInstanceOf(AddonBrokerError)
+  })
+
+  it('returns only selection-safe session profile fields and pins team scope', async () => {
+    const teamAddon: AddonCatalogEntry = {
+      ...addon,
+      name: 'ta-0123456789abcdef0123456789abcdef',
+      scope: 'team',
+      team_id: 'acme/platform',
+      capabilities: [...addon.capabilities, 'session-profiles.read'],
+    }
+    const { api, broker } = setup(teamAddon)
+    api.getSessionProfiles.mockResolvedValue({ session_profiles: [
+      { id: 'safe', name: 'Review', description: 'PR review', scope: 'team', team_id: 'acme/platform', is_default: true, config: { environment: { TOKEN: 'secret' }, secret_ids: ['secret-id'] }, created_at: '', updated_at: '' },
+      { id: 'other', name: 'Other', scope: 'team', team_id: 'acme/other', created_at: '', updated_at: '' },
+    ] })
+    const request = (action: string, payload?: unknown): AddonRequestMessage => ({
+      version: 1, addon: teamAddon.name, request_id: crypto.randomUUID(), action, payload,
+    })
+
+    const listed = await broker.request(request('profiles.list', {})) as { session_profiles: unknown[] }
+    expect(api.getSessionProfiles).toHaveBeenCalledWith({ scope: 'team', team_id: 'acme/platform' })
+    expect(listed.session_profiles).toEqual([{
+      id: 'safe', name: 'Review', description: 'PR review', scope: 'team', team_id: 'acme/platform', is_default: true,
+    }])
+    expect(JSON.stringify(listed)).not.toContain('secret')
   })
 
   it('rate limits a compromised addon', async () => {

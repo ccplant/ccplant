@@ -3,10 +3,12 @@ package acp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,7 +18,7 @@ import (
 
 // ProtocolVersion is the ACP version this client targets.
 // Per spec: uint16, only bumped for breaking changes.
-const ProtocolVersion = 0
+const ProtocolVersion = 1
 
 // PermissionRequest is an inbound permission request from the agent.
 type PermissionRequest struct {
@@ -28,30 +30,47 @@ type PermissionRequest struct {
 // Client is a high-level ACP client backed by a JSON-RPC 2.0 connection.
 // It manages the lifecycle of a single ACP session.
 type Client struct {
-	rpc     *jsonrpc.Client
-	verbose bool
+	rpc                *jsonrpc.Client
+	verbose            bool
+	clientCapabilities ClientCapabilities
 
-	sessionId   string
-	agentCaps   AgentCapabilities
-	mu          sync.RWMutex
-	sessionInfo SessionRuntimeInfo
+	sessionId          string
+	workspaceRoot      string
+	agentCaps          AgentCapabilities
+	negotiated         NegotiatedCapabilities
+	mu                 sync.RWMutex
+	sessionInfo        SessionRuntimeInfo
+	fileChangeRequests map[string]struct{}
 
 	loadingSession atomic.Bool
 
-	// updateCh is closed when the client is stopped.
-	updateCh chan SessionUpdate
+	updateMu       sync.Mutex
+	pendingUpdates []SessionUpdate
+	// updatesReady signals pending updates and closes when the reader stops.
+	updatesReady chan struct{}
 	// permCh receives inbound permission requests from the agent.
-	permCh chan PermissionRequest
+	permCh               chan PermissionRequest
+	elicitations         chan ElicitationRequest
+	elicitationCompleted chan string
 }
 
 // NewClient creates an ACP client using the given reader (agent stdout) and
 // writer (agent stdin).
 func NewClient(r io.Reader, w io.Writer, verbose bool) *Client {
+	return NewClientWithAgentProfile(r, w, verbose, AgentProfileGeneric)
+}
+
+// NewClientWithAgentProfile creates an ACP client whose initialize payload is
+// limited to capabilities supported for the selected agent integration.
+func NewClientWithAgentProfile(r io.Reader, w io.Writer, verbose bool, profile AgentProfile) *Client {
 	c := &Client{
-		rpc:      jsonrpc.New(r, w, verbose),
-		verbose:  verbose,
-		updateCh: make(chan SessionUpdate, 64),
-		permCh:   make(chan PermissionRequest, 8),
+		rpc:                  jsonrpc.New(r, w, verbose),
+		verbose:              verbose,
+		clientCapabilities:   ClientCapabilitiesForAgent(profile),
+		updatesReady:         make(chan struct{}, 1),
+		permCh:               make(chan PermissionRequest, 8),
+		elicitations:         make(chan ElicitationRequest, 8),
+		elicitationCompleted: make(chan string, 16),
 	}
 	c.registerHandlers()
 	return c
@@ -59,6 +78,19 @@ func NewClient(r io.Reader, w io.Writer, verbose bool) *Client {
 
 // registerHandlers wires up the inbound handlers before Listen is called.
 func (c *Client) registerHandlers() {
+	c.rpc.RegisterRequestHandler("elicitation/create", c.elicit)
+	c.rpc.RegisterNotificationHandler("elicitation/complete", func(raw json.RawMessage) {
+		var params struct {
+			ID string `json:"elicitationId"`
+		}
+		if json.Unmarshal(raw, &params) == nil && params.ID != "" {
+			select {
+			case c.elicitationCompleted <- params.ID:
+			default:
+			}
+		}
+	})
+
 	// session/update notifications (agent→client)
 	c.rpc.RegisterNotificationHandler("session/update", func(raw json.RawMessage) {
 		c.handleSessionUpdate(raw)
@@ -116,26 +148,100 @@ func (c *Client) registerHandlers() {
 	c.rpc.RegisterRequestHandler("fs/read_text_file", func(_ context.Context, raw json.RawMessage) (interface{}, error) {
 		var p FsReadTextFileParams
 		if err := json.Unmarshal(raw, &p); err != nil {
-			return nil, fmt.Errorf("parse fs/read_text_file: %w", err)
+			return nil, invalidParamsError("invalid fs/read_text_file parameters")
 		}
-		data, err := os.ReadFile(p.Path)
+		if p.Line != nil && *p.Line == 0 {
+			return nil, invalidParamsError("fs/read_text_file line must be 1-based")
+		}
+		root, relativePath, err := c.filesystemTarget(p.SessionId, p.Path)
 		if err != nil {
-			return nil, fmt.Errorf("read file %s: %w", p.Path, err)
+			return nil, err
 		}
-		return FsReadTextFileResult{Text: string(data)}, nil
+		defer func() { _ = root.Close() }()
+		data, err := root.ReadFile(relativePath)
+		if err != nil {
+			return nil, filesystemOperationError("read", err)
+		}
+		return FsReadTextFileResult{Content: selectLineRange(string(data), p.Line, p.Limit)}, nil
 	})
 
 	// fs/write_text_file (agent→client, bidirectional RPC)
 	c.rpc.RegisterRequestHandler("fs/write_text_file", func(_ context.Context, raw json.RawMessage) (interface{}, error) {
 		var p FsWriteTextFileParams
 		if err := json.Unmarshal(raw, &p); err != nil {
-			return nil, fmt.Errorf("parse fs/write_text_file: %w", err)
+			return nil, invalidParamsError("invalid fs/write_text_file parameters")
 		}
-		if err := os.WriteFile(p.Path, []byte(p.Text), 0644); err != nil {
-			return nil, fmt.Errorf("write file %s: %w", p.Path, err)
+		root, relativePath, err := c.filesystemTarget(p.SessionId, p.Path)
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = root.Close() }()
+		if err := root.WriteFile(relativePath, []byte(p.Content), 0644); err != nil {
+			return nil, filesystemOperationError("write", err)
 		}
 		return FsWriteTextFileResult{}, nil
 	})
+}
+
+func invalidParamsError(message string) error {
+	return &jsonrpc.RPCError{Code: -32602, Message: message}
+}
+
+func filesystemOperationError(operation string, err error) error {
+	if errors.Is(err, os.ErrPermission) {
+		return &jsonrpc.RPCError{Code: -32000, Message: "filesystem " + operation + " denied"}
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		return &jsonrpc.RPCError{Code: -32000, Message: "filesystem path not found"}
+	}
+	return &jsonrpc.RPCError{Code: -32000, Message: "filesystem " + operation + " failed"}
+}
+
+func (c *Client) filesystemTarget(sessionId, path string) (*os.Root, string, error) {
+	c.mu.RLock()
+	activeSessionId, workspaceRoot := c.sessionId, c.workspaceRoot
+	c.mu.RUnlock()
+	if activeSessionId == "" || workspaceRoot == "" || sessionId != activeSessionId {
+		return nil, "", invalidParamsError("filesystem request does not belong to the active session")
+	}
+	if path == "" || !filepath.IsAbs(path) {
+		return nil, "", invalidParamsError("filesystem path must be absolute")
+	}
+	relativePath, err := filepath.Rel(workspaceRoot, filepath.Clean(path))
+	if err != nil || relativePath == ".." || strings.HasPrefix(relativePath, ".."+string(filepath.Separator)) || filepath.IsAbs(relativePath) {
+		return nil, "", invalidParamsError("filesystem path is outside the session workspace")
+	}
+	root, err := os.OpenRoot(workspaceRoot)
+	if err != nil {
+		return nil, "", filesystemOperationError("access", err)
+	}
+	return root, relativePath, nil
+}
+
+func selectLineRange(content string, line, limit *uint32) string {
+	start := 0
+	if line != nil {
+		for current := uint32(1); current < *line; current++ {
+			next := strings.IndexByte(content[start:], '\n')
+			if next < 0 {
+				return ""
+			}
+			start += next + 1
+		}
+	}
+	if limit == nil {
+		return content[start:]
+	}
+	end := start
+	for current := uint32(0); current < *limit && end < len(content); current++ {
+		next := strings.IndexByte(content[end:], '\n')
+		if next < 0 {
+			end = len(content)
+			break
+		}
+		end += next + 1
+	}
+	return content[start:end]
 }
 
 func (c *Client) handleSessionUpdate(raw json.RawMessage) {
@@ -149,14 +255,38 @@ func (c *Client) handleSessionUpdate(raw json.RawMessage) {
 		return
 	}
 	n.Update.SourceSessionId = n.SessionId
+	// Only the bridge may populate the normalized terminal transcript.
+	n.Update.Terminal = nil
+	c.consumeFileChangeReport(&n.Update)
 	n.Update.Replayed = c.loadingSession.Load()
 	if n.Update.Kind == SessionUpdateKindConfigOptionUpdate {
 		c.updateSessionConfigOptions(n.Update.ConfigOptions)
 	}
+	c.updateMu.Lock()
+	// Keep task lifecycle events in the same FIFO as transcript updates. A
+	// dropped completion can leave a finished turn running indefinitely.
+	if len(c.pendingUpdates) >= 64 && !c.keepQueuedUpdate(n.Update.Kind) {
+		c.updateMu.Unlock()
+		log.Printf("[acp] update queue full, dropping update kind=%s", n.Update.Kind)
+		return
+	}
+	c.pendingUpdates = append(c.pendingUpdates, n.Update)
 	select {
-	case c.updateCh <- n.Update:
+	case c.updatesReady <- struct{}{}:
 	default:
-		log.Printf("[acp] updateCh full, dropping update kind=%s", n.Update.Kind)
+	}
+	c.updateMu.Unlock()
+}
+
+func (c *Client) keepQueuedUpdate(kind SessionUpdateKind) bool {
+	switch kind {
+	case SessionUpdateKindAsyncTaskSpawned, SessionUpdateKindAsyncTaskStateUpdate:
+		return true
+	case SessionUpdateKindToolCall, SessionUpdateKindToolCallUpdate:
+		// Preserve the start, ordered chunks, and completion of adapter terminals.
+		return c.clientCapabilities.Meta["terminal_output_delta"] == true
+	default:
+		return false
 	}
 }
 
@@ -164,7 +294,7 @@ func (c *Client) handleSessionUpdate(raw json.RawMessage) {
 // the underlying connection closes. Call this in a goroutine.
 func (c *Client) Listen(ctx context.Context) error {
 	err := c.rpc.Listen(ctx)
-	close(c.updateCh)
+	close(c.updatesReady)
 	return err
 }
 
@@ -173,14 +303,8 @@ func (c *Client) Listen(ctx context.Context) error {
 // using an advertised env-var credential when available.
 func (c *Client) Initialize(ctx context.Context) error {
 	params := InitializeParams{
-		ProtocolVersion: ProtocolVersion,
-		ClientCapabilities: ClientCapabilities{
-			Filesystem: &FilesystemCapability{Enabled: true},
-			Session: &ClientSessionCapabilities{
-				Compaction: &CompactionCapabilities{},
-			},
-			Meta: ClaudeAsyncTasksMeta(),
-		},
+		ProtocolVersion:    ProtocolVersion,
+		ClientCapabilities: c.clientCapabilities,
 	}
 	raw, err := c.rpc.Call(ctx, "initialize", params)
 	if err != nil {
@@ -190,16 +314,11 @@ func (c *Client) Initialize(ctx context.Context) error {
 	if err := json.Unmarshal(raw, &result); err != nil {
 		return fmt.Errorf("acp initialize: parse result: %w", err)
 	}
-	if result.AgentCapabilities.LoadSession {
-		result.AgentCapabilities.SessionLoad = true
-	}
-	if result.AgentCapabilities.PromptCapabilities != nil {
-		result.AgentCapabilities.Image = result.AgentCapabilities.Image ||
-			result.AgentCapabilities.PromptCapabilities.Image
-		result.AgentCapabilities.Audio = result.AgentCapabilities.Audio ||
-			result.AgentCapabilities.PromptCapabilities.Audio
-	}
-	c.agentCaps = result.AgentCapabilities
+	snapshot := result.capabilitySnapshot()
+	c.mu.Lock()
+	c.agentCaps = snapshot.AgentCapabilities
+	c.negotiated = snapshot
+	c.mu.Unlock()
 	if c.verbose {
 		log.Printf("[acp] initialized: protocol=%d agentCaps=%+v authMethods=%d", result.ProtocolVersion, result.AgentCapabilities, len(result.AuthMethods))
 	}
@@ -260,19 +379,32 @@ func (c *Client) Authenticate(ctx context.Context, methodID string) error {
 
 // AgentCaps returns the capabilities reported by the agent during Initialize.
 func (c *Client) AgentCaps() AgentCapabilities {
-	return c.agentCaps
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return cloneNegotiatedCapabilities(NegotiatedCapabilities{AgentCapabilities: c.agentCaps}).AgentCapabilities
 }
 
 // NewSession creates a new ACP session and stores the session ID.
 func (c *Client) NewSession(ctx context.Context, cwd string, mcpServers []McpServer) error {
+	return c.NewSessionWithInstructions(ctx, cwd, mcpServers, "")
+}
+
+func (c *Client) NewSessionWithInstructions(ctx context.Context, cwd string, mcpServers []McpServer, instructions string) error {
+	meta, err := c.customInstructionsMeta(instructions)
+	if err != nil {
+		return err
+	}
+	if !filepath.IsAbs(cwd) {
+		return fmt.Errorf("acp session/new: cwd must be absolute")
+	}
 	if mcpServers == nil {
 		mcpServers = []McpServer{}
 	}
-	params := SessionNewParams{
+	params := SessionNewParams{Meta: meta,
 		Cwd:        cwd,
 		McpServers: mcpServers,
 	}
-	raw, err := c.rpc.Call(ctx, "session/new", params)
+	raw, err := c.callSessionSetup(ctx, "session/new", params, meta != nil)
 	if err != nil {
 		return fmt.Errorf("acp session/new: %w", err)
 	}
@@ -280,7 +412,8 @@ func (c *Client) NewSession(ctx context.Context, cwd string, mcpServers []McpSer
 	if err := json.Unmarshal(raw, &result); err != nil {
 		return fmt.Errorf("acp session/new: parse result: %w", err)
 	}
-	c.setSessionRuntimeInfo(result.SessionId, result.Modes, result.ConfigOptions)
+	c.setSessionRuntimeInfo(result.SessionId, cwd, result.Modes, result.ConfigOptions)
+	c.refreshKnownModels(ctx, result.SessionId)
 	if c.verbose {
 		log.Printf("[acp] session created: id=%s modes=%v configOptions=%d", result.SessionId, result.Modes, len(result.ConfigOptions))
 	}
@@ -298,20 +431,37 @@ func (c *Client) SessionID() string {
 func (c *Client) SessionRuntimeInfo() SessionRuntimeInfo {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	return c.sessionInfo
+	info := c.sessionInfo
+	info.KnownModels = append([]KnownModel(nil), info.KnownModels...)
+	if c.sessionInfo.NegotiatedCapabilities != nil {
+		cloned := cloneNegotiatedCapabilities(*c.sessionInfo.NegotiatedCapabilities)
+		info.NegotiatedCapabilities = &cloned
+	}
+	return info
 }
 
 // LoadSession restores a previously created ACP session by its ID.
-// Only call this when AgentCaps().SessionLoad is true; otherwise fall back to NewSession.
+// Only call this when AgentCaps().LoadSession is true; otherwise fall back to NewSession.
 // On success the session ID is updated; on failure (session not found, etc.) the caller
 // should call NewSession to start fresh.
 func (c *Client) LoadSession(ctx context.Context, sessionId, cwd string, mcpServers []McpServer) error {
+	return c.LoadSessionWithInstructions(ctx, sessionId, cwd, mcpServers, "")
+}
+
+func (c *Client) LoadSessionWithInstructions(ctx context.Context, sessionId, cwd string, mcpServers []McpServer, instructions string) error {
+	meta, err := c.customInstructionsMeta(instructions)
+	if err != nil {
+		return err
+	}
+	if !filepath.IsAbs(cwd) {
+		return fmt.Errorf("acp session/load: cwd must be absolute")
+	}
 	if mcpServers == nil {
 		mcpServers = []McpServer{}
 	}
-	params := SessionLoadParams{SessionId: sessionId, Cwd: cwd, McpServers: mcpServers}
+	params := SessionLoadParams{Meta: meta, SessionId: sessionId, Cwd: cwd, McpServers: mcpServers}
 	c.loadingSession.Store(true)
-	raw, err := c.rpc.Call(ctx, "session/load", params)
+	raw, err := c.callSessionSetup(ctx, "session/load", params, meta != nil)
 	c.loadingSession.Store(false)
 	if err != nil {
 		return fmt.Errorf("acp session/load: %w", err)
@@ -322,23 +472,35 @@ func (c *Client) LoadSession(ctx context.Context, sessionId, cwd string, mcpServ
 	}
 	// session/load responses do not echo sessionId; the loaded ID is the one
 	// supplied by the client in the request.
-	c.setSessionRuntimeInfo(sessionId, result.Modes, result.ConfigOptions)
+	c.setSessionRuntimeInfo(sessionId, cwd, result.Modes, result.ConfigOptions)
+	c.refreshKnownModels(ctx, sessionId)
 	if c.verbose {
 		log.Printf("[acp] session loaded: id=%s configOptions=%d", sessionId, len(result.ConfigOptions))
 	}
 	return nil
 }
 
-func (c *Client) setSessionRuntimeInfo(sessionId string, modes *SessionModeState, configOptions []ConfigOption) {
+func (c *Client) setSessionRuntimeInfo(sessionId, workspaceRoot string, modes *SessionModeState, configOptions []ConfigOption) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.sessionId = sessionId
+	c.fileChangeRequests = nil
+	c.workspaceRoot = filepath.Clean(workspaceRoot)
 	c.sessionInfo = SessionRuntimeInfo{
-		SessionId:     sessionId,
-		Modes:         modes,
-		ConfigOptions: configOptions,
-		Model:         ExtractModelFromConfigOptions(configOptions),
+		SessionId:              sessionId,
+		Modes:                  modes,
+		ConfigOptions:          configOptions,
+		Model:                  ExtractModelFromConfigOptions(configOptions),
+		NegotiatedCapabilities: negotiatedCapabilitiesPointer(c.negotiated),
 	}
+}
+
+func negotiatedCapabilitiesPointer(snapshot NegotiatedCapabilities) *NegotiatedCapabilities {
+	if snapshot.ProtocolVersion == 0 && len(snapshot.AgentCapabilities.state.present) == 0 && len(snapshot.AgentCapabilities.state.unknown) == 0 {
+		return nil
+	}
+	cloned := cloneNegotiatedCapabilities(snapshot)
+	return &cloned
 }
 
 func (c *Client) updateSessionConfigOptions(configOptions []ConfigOption) {
@@ -391,8 +553,7 @@ func modelValueToString(value interface{}) string {
 }
 
 // Prompt sends a text user message and returns when the agent has finished the turn.
-// While the agent is working, session/update notifications are dispatched to
-// the channel returned by Updates().
+// While the agent is working, session/update notifications are queued.
 func (c *Client) Prompt(ctx context.Context, text string) (StopReason, error) {
 	return c.PromptBlocks(ctx, []ContentBlock{{Type: ContentBlockTypeText, Text: text}})
 }
@@ -400,39 +561,42 @@ func (c *Client) Prompt(ctx context.Context, text string) (StopReason, error) {
 // PromptBlocks sends an ordered multimodal prompt and returns when the agent
 // has finished the turn.
 func (c *Client) PromptBlocks(ctx context.Context, prompt []ContentBlock) (StopReason, error) {
+	result, err := c.PromptWithResult(ctx, prompt)
+	return result.StopReason, err
+}
+
+// PromptWithResult retains extension metadata on the terminal response.
+func (c *Client) PromptWithResult(ctx context.Context, prompt []ContentBlock) (PromptResult, error) {
 	sessionId := c.SessionID()
 	if sessionId == "" {
-		return "", fmt.Errorf("acp: no active session; call NewSession first")
+		return PromptResult{}, fmt.Errorf("acp: no active session; call NewSession first")
 	}
 	if len(prompt) == 0 {
-		return "", fmt.Errorf("acp: prompt must contain at least one content block")
+		return PromptResult{}, fmt.Errorf("acp: prompt must contain at least one content block")
 	}
 	params := PromptParams{
 		SessionId: sessionId,
 		Prompt:    prompt,
 	}
+	defer c.requestFileChanges(&params)()
 	raw, err := c.rpc.Call(ctx, "session/prompt", params)
 	if err != nil {
-		return StopReasonCancelled, fmt.Errorf("acp session/prompt: %w", err)
+		return PromptResult{StopReason: StopReasonCancelled}, fmt.Errorf("acp session/prompt: %w", err)
 	}
 	var result PromptResult
 	if err := json.Unmarshal(raw, &result); err != nil {
-		return "", fmt.Errorf("acp session/prompt: parse result: %w", err)
+		return PromptResult{}, fmt.Errorf("acp session/prompt: parse result: %w", err)
 	}
-	return result.StopReason, nil
+	return result, nil
 }
 
 // SetSessionConfigOption changes a runtime session configuration option.
-func (c *Client) SetSessionConfigOption(ctx context.Context, configId, value string) (SessionSetConfigOptionResult, error) {
+func (c *Client) SetSessionConfigOption(ctx context.Context, params SessionSetConfigOptionParams) (SessionSetConfigOptionResult, error) {
 	sessionId := c.SessionID()
 	if sessionId == "" {
 		return SessionSetConfigOptionResult{}, fmt.Errorf("acp: no active session; call NewSession first")
 	}
-	params := SessionSetConfigOptionParams{
-		SessionId: sessionId,
-		ConfigId:  configId,
-		Value:     value,
-	}
+	params.SessionId = sessionId
 	raw, err := c.rpc.Call(ctx, "session/set_config_option", params)
 	if err != nil {
 		return SessionSetConfigOptionResult{}, fmt.Errorf("acp session/set_config_option: %w", err)
@@ -454,10 +618,24 @@ func (c *Client) Cancel(ctx context.Context) error {
 	return c.rpc.Notify("session/cancel", SessionCancelParams{SessionId: sessionId})
 }
 
-// Updates returns a channel that receives session/update notifications from
-// the agent. The channel is closed when the client stops.
-func (c *Client) Updates() <-chan SessionUpdate {
-	return c.updateCh
+// UpdatesReady signals that TakeUpdates can drain the queue. On close the
+// consumer should take the final batch before exiting.
+func (c *Client) UpdatesReady() <-chan struct{} {
+	return c.updatesReady
+}
+
+// TakeUpdates removes the current batch of notifications in wire order.
+// The bridge is the sole consumer.
+func (c *Client) TakeUpdates() []SessionUpdate {
+	c.updateMu.Lock()
+	defer c.updateMu.Unlock()
+	select {
+	case <-c.updatesReady:
+	default:
+	}
+	updates := c.pendingUpdates
+	c.pendingUpdates = nil
+	return updates
 }
 
 // PermissionRequests returns a channel that receives inbound permission

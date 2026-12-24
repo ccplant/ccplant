@@ -30,7 +30,7 @@ func TestLibSQLStoreRoutesResourcesToDedicatedTables(t *testing.T) {
 	if err := store.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM agentapi_settings`).Scan(&dedicated); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM agentapi_kv`).Scan(&fallback); err != nil {
+	if err := store.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM agentapi_extension_records`).Scan(&fallback); err != nil {
 		t.Fatal(err)
 	}
 	if dedicated != 1 || fallback != 0 {
@@ -56,6 +56,40 @@ func TestLibSQLStoreRoutesResourcesToDedicatedTables(t *testing.T) {
 	}
 	if len(listed) != 1 || listed[0].Key != "settings-alice" {
 		t.Fatalf("List() = %#v", listed)
+	}
+}
+
+func TestLibSQLStoreKeepsShareSecretsSeparateFromLegacyConfigMaps(t *testing.T) {
+	ctx := context.Background()
+	store, err := NewLibSQLStore(ctx, "file://"+filepath.Join(t.TempDir(), "shares.db"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+
+	const namespace, key = "ns", "agentapi-session-shares"
+	records := []Record{
+		{Kind: KindConfigMap, Namespace: namespace, Key: key,
+			Labels: map[string]string{"agentapi.proxy/shares": "true"}, Value: []byte(`{"legacy":true}`)},
+		{Kind: KindSecret, Namespace: namespace, Key: key,
+			Labels: map[string]string{"agentapi.proxy/share-secret": "true"}, Value: []byte(`{"legacy":false}`)},
+	}
+	for _, record := range records {
+		if _, err := store.Create(ctx, record); err != nil {
+			t.Fatalf("create %s: %v", record.Kind, err)
+		}
+	}
+	for _, want := range records {
+		// Point reads must work on an API replica which has not written either share record.
+		store.tableLocations.Delete(libSQLLocationKey(want.Kind, namespace, key))
+		got, err := store.Get(ctx, want.Kind, namespace, key)
+		if err != nil || string(got.Value) != string(want.Value) {
+			t.Fatalf("read %s: got %s, err=%v", want.Kind, got.Value, err)
+		}
+	}
+	var dedicated int
+	if err := store.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM agentapi_share_secrets`).Scan(&dedicated); err != nil || dedicated != 1 {
+		t.Fatalf("dedicated share secrets = %d, err=%v", dedicated, err)
 	}
 }
 
@@ -105,6 +139,11 @@ VALUES ('secret', 'ns', 'webhook', 4, '{}', '', ?)`, metadata); err != nil {
 	}
 	if columns["kind"] {
 		t.Fatal("kind column was not removed")
+	}
+	var legacyExists bool
+	if err := store.db.QueryRowContext(ctx, `SELECT EXISTS (
+SELECT 1 FROM sqlite_master WHERE name = 'agentapi_kv' AND type = 'table')`).Scan(&legacyExists); err != nil || legacyExists {
+		t.Fatalf("legacy table exists = %v, error = %v", legacyExists, err)
 	}
 	got, err := store.Get(ctx, KindSecret, "ns", "webhook")
 	if err != nil {
@@ -225,9 +264,25 @@ func TestLibSQLTablesForSessionRunnerSelectorUsesDedicatedTable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tables := libSQLTablesForSelector(selector)
-	if len(tables) != 1 || tables[0] != "agentapi_session_allocations" {
-		t.Fatalf("tables = %v, want [agentapi_session_allocations]", tables)
+	table := resourceTableForList(Query{Kind: KindSecret}, selector)
+	if table != "agentapi_session_allocations" {
+		t.Fatalf("table = %q, want agentapi_session_allocations", table)
+	}
+}
+
+func TestLibSQLTablesForSessionScopedSecretSelectors(t *testing.T) {
+	for selectorText, want := range map[string]string{
+		"agentapi.ccplant.io/github-broker-lease=true,agentapi.ccplant.io/session-id-hash=fixture": "agentapi_github_broker_leases",
+		"agentapi.proxy/one-time-secret=true,agentapi.proxy/session-hash=fixture":                  "agentapi_one_time_secrets",
+	} {
+		selector, err := labels.Parse(selectorText)
+		if err != nil {
+			t.Fatal(err)
+		}
+		table := resourceTableForList(Query{Kind: KindSecret}, selector)
+		if table != want {
+			t.Errorf("table for %q = %q, want %q", selectorText, table, want)
+		}
 	}
 }
 
@@ -458,13 +513,13 @@ func TestLibSQLStoreMigratesClassifiedFallbackRows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	metadata, err := marshalRecordMetadata(map[string]string{"agentapi.proxy/webhook": "true"})
+	metadata, err := marshalRecordMetadata(map[string]string{"agentapi.proxy/webhook": "true", "agentapi.proxy/webhook-user-id": "legacy-user"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.db.ExecContext(ctx, `INSERT INTO agentapi_kv
-(kind, namespace, key, version, value, updated_at, owner_scope, metadata)
-VALUES (?, ?, ?, 3, ?, '', '', ?)`, KindSecret, "ns", "legacy-webhook", []byte(`{"legacy":true}`), metadata); err != nil {
+	if _, err := store.db.ExecContext(ctx, `INSERT INTO agentapi_extension_records
+(kind, namespace, key, version, value, updated_at, owner_scope, metadata, creator_id)
+VALUES (?, ?, ?, 3, ?, '', '', ?, 'legacy-user')`, KindSecret, "ns", "legacy-webhook", []byte(`{"legacy":true}`), metadata); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.Close(); err != nil {
@@ -480,7 +535,7 @@ VALUES (?, ?, ?, 3, ?, '', '', ?)`, KindSecret, "ns", "legacy-webhook", []byte(`
 	if err := store.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM agentapi_webhooks`).Scan(&dedicated); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM agentapi_kv`).Scan(&fallback); err != nil {
+	if err := store.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM agentapi_extension_records`).Scan(&fallback); err != nil {
 		t.Fatal(err)
 	}
 	if dedicated != 1 || fallback != 0 {
@@ -492,5 +547,82 @@ VALUES (?, ?, ?, 3, ?, '', '', ?)`, KindSecret, "ns", "legacy-webhook", []byte(`
 	}
 	if got.Version != 3 {
 		t.Fatalf("Version = %d, want 3", got.Version)
+	}
+	gotList, err := store.List(ctx, Query{
+		Kind: KindSecret, Namespace: "ns",
+		LabelSelector: "agentapi.proxy/webhook=true,agentapi.proxy/webhook-user-id=legacy-user",
+	})
+	if err != nil || len(gotList) != 1 || gotList[0].Key != got.Key {
+		t.Fatalf("List with migrated query column = %#v, %v", gotList, err)
+	}
+}
+
+func TestLibSQLBrokerLeaseReadsOnlyItsTable(t *testing.T) {
+	ctx := context.Background()
+	store, err := NewLibSQLStore(ctx, "file://"+filepath.Join(t.TempDir(), "broker.db"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+
+	lease := Record{Kind: KindSecret, Namespace: "ns", Key: "github-broker-test",
+		Labels: map[string]string{
+			"agentapi.ccplant.io/github-broker-lease": "true",
+			"agentapi.ccplant.io/session-id-hash":     "fixture",
+		}, Value: []byte("fixture")}
+	if _, err := store.Create(ctx, lease); err != nil {
+		t.Fatal(err)
+	}
+	store.tableLocations.Delete(libSQLLocationKey(lease.Kind, lease.Namespace, lease.Key))
+	if _, err := store.db.ExecContext(ctx, "DROP TABLE "+auditTable); err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.Get(ctx, lease.Kind, lease.Namespace, lease.Key)
+	if err != nil || got.Key != lease.Key {
+		t.Fatalf("Get() = %q, %v", got.Key, err)
+	}
+	query := Query{Kind: lease.Kind, Namespace: lease.Namespace,
+		LabelSelector: githubBrokerLeaseLabel + "=true," + sessionIDHashLabel + "=fixture"}
+	records, err := store.List(ctx, query)
+	if err != nil || len(records) != 1 || records[0].Key != lease.Key {
+		t.Fatalf("List() = %#v, %v", records, err)
+	}
+	selector, err := labels.Parse(query.LabelSelector)
+	if err != nil {
+		t.Fatal(err)
+	}
+	statement, args := libSQLListQuery(resourceTableForList(query, selector), query, selector)
+	var id, parent, unused int
+	var plan string
+	if err := store.db.QueryRowContext(ctx, "EXPLAIN QUERY PLAN "+statement, args...).Scan(&id, &parent, &unused, &plan); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(plan, brokerLeaseSessionIndex) || !strings.Contains(plan, "<expr>=?") {
+		t.Fatalf("expected an indexed namespace and session hash lookup, got %q", plan)
+	}
+}
+
+func TestLibSQLReplicationLockRejectsStaleVersion(t *testing.T) {
+	ctx := t.Context()
+	store, err := NewLibSQLStore(ctx, "file://"+filepath.Join(t.TempDir(), "locks.db"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	target := Record{Kind: KindSecret, Namespace: "ns", Key: "target"}
+	old, owner, err := acquireRecordLock(ctx, store, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	releaseRecordLock(ctx, store, old, owner)
+	current, _, err := acquireRecordLock(ctx, store, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if old.Version <= 1 || current.Version <= 1 || old.Version == current.Version {
+		t.Fatalf("lock versions: old=%d, current=%d", old.Version, current.Version)
+	}
+	if err := store.Delete(ctx, old.Kind, old.Namespace, old.Key, old.Version); !errors.Is(err, ErrConflict) {
+		t.Fatalf("stale lock version deleted the new acquisition: %v", err)
 	}
 }

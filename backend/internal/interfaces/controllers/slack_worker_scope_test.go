@@ -459,7 +459,7 @@ func TestSlackWorkerAgentDeliveryIsPersistedBeforeDispatch(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, store.Close()) })
 	deliveries := infrapos.NewDeliveryRepository(store, "test")
 	bot := entities.NewSlackBot("bot-1", "bot", "owner")
-	bot.SetAllowedUserIDs([]string{"U1"})
+	bot.SetAllowedUserIDs([]string{"U1", "U2"})
 	routes := &cleanupRouteRepository{route: &portrepos.SessionRoute{
 		SessionID: "session-1", UserID: "owner", Scope: string(entities.ScopeUser), Status: entities.SessionStatusActive,
 		Tags: map[string]string{
@@ -471,8 +471,19 @@ func TestSlackWorkerAgentDeliveryIsPersistedBeforeDispatch(t *testing.T) {
 		WithSlackWorkerToken("slack-token").
 		WithSlackBots(&scopedSlackBotRepo{bot: bot}, nil).
 		WithDeliveryRepository(deliveries)
+	query := "/internal/slack-worker/sessions?tag.slack_channel=C1&tag.slack_thread_ts=1.2&tag.slack_workspace_id=T1&reply_member_id="
+	listed := invokeSlackController(t, controller, http.MethodGet, query+"U2", "", controller.SlackListSessions, "")
+	require.Equal(t, http.StatusOK, listed.Code)
+	require.Contains(t, listed.Body.String(), "session-1")
+	denied := invokeSlackController(t, controller, http.MethodGet, query+"U3", "", controller.SlackListSessions, "")
+	require.Equal(t, http.StatusOK, denied.Code)
+	require.JSONEq(t, "[]", denied.Body.String())
+	denied = invokeSlackController(t, controller, http.MethodPost, "/internal/slack-worker/sessions/session-1/deliveries/agent",
+		`{"idempotency_key":"denied","message":"follow up","slackbot_id":"bot-1","channel":"C1","thread_ts":"1.2","workspace_id":"T1","member_id":"U1","reply_member_id":"U3"}`,
+		controller.SlackEnqueueAgentDelivery, "session-1")
+	require.Equal(t, http.StatusForbidden, denied.Code)
 	rec := invokeSlackController(t, controller, http.MethodPost, "/internal/slack-worker/sessions/session-1/deliveries/agent",
-		`{"idempotency_key":"event-1","trace_id":"trace-controller-1","message":"follow up","stop_first":true,"slackbot_id":"bot-1","channel":"C1","thread_ts":"1.2","workspace_id":"T1","member_id":"U1"}`,
+		`{"idempotency_key":"event-1","trace_id":"trace-controller-1","message":"follow up","stop_first":true,"slackbot_id":"bot-1","channel":"C1","thread_ts":"1.2","workspace_id":"T1","member_id":"U1","reply_member_id":"U2"}`,
 		controller.SlackEnqueueAgentDelivery, "session-1")
 	require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
 	var response entities.Delivery
@@ -486,6 +497,7 @@ func TestSlackWorkerAgentDeliveryIsPersistedBeforeDispatch(t *testing.T) {
 	require.Equal(t, "session-1", payload.SessionID)
 	require.Equal(t, "follow up", payload.Message)
 	require.True(t, payload.StopFirst)
+	require.Equal(t, "U1", payload.Assignment["member_id"])
 
 	trace := invokeSlackController(t, controller, http.MethodGet, "/internal/slack-worker/deliveries?trace_id=trace-controller-1", "",
 		controller.SlackGetDeliveryTrace, "")

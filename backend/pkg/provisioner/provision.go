@@ -293,7 +293,7 @@ func (s *Server) runProvision(parent context.Context, settings *sessionsettings.
 	}
 	githubCredentialsConfigured := s.configureCLIBrokerForSession(settings)
 	delete(settings.Env, "AGENTAPI_KEY")
-	settings.Env["AGENTAPI_PROXY_ENDPOINT"] = "http+unix://%2Ftmp%2Fccplant%2Fprovisioner.sock"
+	settings.Env["AGENTAPI_PROXY_ENDPOINT"] = "unix:///tmp/ccplant/provisioner.sock"
 	configureAgentGitHubBrokerEnv(settings.Env, githubCredentialsConfigured, os.Getenv("AGENTAPI_NATIVE_SESSION_ROOT"))
 	for _, path := range []string{markerPath, abortedMarkerPath} {
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
@@ -2724,7 +2724,7 @@ func cloneEnvironment(source map[string]string) map[string]string {
 // execute session-controlled code. The API key is a provisioner bootstrap
 // credential and must remain available only to the in-process CLI broker.
 func sessionProcessEnvironment(base []string, unset []string, overlay map[string]string) []string {
-	sensitive := []string{"AGENTAPI_KEY", "PROVISIONER_TOKEN", "SESSION_CONTROL_TOKEN", "NETWORK_FILTER_CONTROL_TOKEN", "NETWORK_FILTER_CONTROL_SOCKET"}
+	sensitive := []string{"AGENTAPI_KEY", "PROVISIONER_TOKEN", "AGENTAPI_SESSION_RUNNER_TOKEN", "SESSION_CONTROL_TOKEN", "NETWORK_FILTER_CONTROL_TOKEN", "NETWORK_FILTER_CONTROL_SOCKET"}
 	blocked := append([]string(nil), unset...)
 	blocked = append(blocked, sensitive...)
 

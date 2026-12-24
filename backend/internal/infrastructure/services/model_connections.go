@@ -51,6 +51,8 @@ func (m *KubernetesSessionManager) prepareModelConnections(ctx context.Context, 
 		req.Model = strings.TrimSpace(req.Model)
 	}
 	var profileConfig entities.SessionProfileConfig
+	var profileOwner string
+	useProfileConnections := req.CredentialSource != "none"
 	req.SettingsTeamID = ""
 	if req.ResolvedSessionProfileID != "" {
 		if m.sessionProfileRepo == nil {
@@ -61,6 +63,13 @@ func (m *KubernetesSessionManager) prepareModelConnections(ctx context.Context, 
 			return fmt.Errorf("failed to load session profile connection")
 		}
 		profileConfig = profile.Config()
+		profileOwner = profile.UserID()
+		if profile.Scope() == entities.ScopeTeam {
+			profileOwner = profile.TeamID()
+		}
+		if profile.Scope() == entities.ScopeTeam && req.Scope != entities.ScopeTeam && req.CredentialSource == "session_user" {
+			useProfileConnections = false
+		}
 		team := profileConfig.SettingsTeamID()
 		if team == "" && profile.Scope() == entities.ScopeTeam && req.Scope != entities.ScopeTeam {
 			team = profile.TeamID()
@@ -90,8 +99,22 @@ func (m *KubernetesSessionManager) prepareModelConnections(ctx context.Context, 
 			req.SettingsTeamID = team
 		}
 	}
+	codexAuthMode, claudeAuthMode := req.CodexAuthMode, req.ClaudeAuthMode
+	if !useProfileConnections {
+		if req.ProfileCodexAuthMode {
+			codexAuthMode = ""
+			req.CodexAuthMode = ""
+		}
+		if req.ProfileClaudeAuthMode {
+			claudeAuthMode = ""
+			req.ClaudeAuthMode = ""
+		}
+	}
 	var codexConnection, claudeConnection *modelprovider.Connection
 	piConnection := profileConfig.PiConnection()
+	if !useProfileConnections {
+		piConnection = nil
+	}
 	owners := credentialOwnersForRequest(req)
 	// Team-scoped API connections default to the team's settings. Legacy auth
 	// file mounting keeps its existing credential_source behavior.
@@ -126,14 +149,66 @@ func (m *KubernetesSessionManager) prepareModelConnections(ctx context.Context, 
 			break
 		}
 	}
-	codexConnection = selectProfileConnection(codexConnection, profileConfig.CodexConnection(), req.CodexAuthMode)
-	claudeConnection = selectProfileConnection(claudeConnection, profileConfig.ClaudeConnection(), req.ClaudeAuthMode)
+	if useProfileConnections {
+		codexConnection = selectProfileConnection(codexConnection, profileConfig.CodexConnection(), codexAuthMode)
+		claudeConnection = selectProfileConnection(claudeConnection, profileConfig.ClaudeConnection(), claudeAuthMode)
+	}
+	mounted := map[string]bool{}
+	if useProfileConnections {
+		if profileConfig.CompatibleAPISecretID() != "" {
+			codexAuthMode, claudeAuthMode = "", ""
+		}
+		compatibleIDs := profileConfig.EffectiveCompatibleAPISecretIDs()
+		if codexAuthMode != "" && codexAuthMode != "openai_compatible" {
+			delete(compatibleIDs, "codex")
+		}
+		if claudeAuthMode != "" && claudeAuthMode != "anthropic_compatible" {
+			delete(compatibleIDs, "claude")
+		}
+		if len(compatibleIDs) > 0 {
+			if req.SettingsTeamID != "" {
+				profileOwner = req.SettingsTeamID
+			}
+			if m.settingsRepo == nil || profileOwner == "" {
+				return fmt.Errorf("compatible API settings are unavailable")
+			}
+			settings, err := m.settingsRepo.FindByName(ctx, profileOwner)
+			if err != nil || settings == nil {
+				return fmt.Errorf("compatible API settings are unavailable")
+			}
+			for agent, connection := range map[string]**modelprovider.Connection{
+				"codex": &codexConnection, "claude": &claudeConnection, "pi": &piConnection,
+			} {
+				id := compatibleIDs[agent]
+				if id == "" {
+					continue
+				}
+				values, err := settings.CompatibleAPISecret(id)
+				if err != nil {
+					return err
+				}
+				existing := *connection
+				switch agent {
+				case "codex":
+					existing = selectProfileConnection(existing, profileConfig.CodexConnection(), "openai_compatible")
+				case "claude":
+					existing = selectProfileConnection(existing, profileConfig.ClaudeConnection(), "anthropic_compatible")
+				}
+				*connection, err = modelprovider.ApplyCompatibleAPISecret(values, agent, existing)
+				if err != nil {
+					return err
+				}
+				mounted[agent] = true
+			}
+		}
+	}
+
 	var err error
-	codexConnection, err = modelprovider.SelectAuthMode(codexConnection, req.CodexAuthMode)
+	codexConnection, err = modelprovider.SelectAuthMode(codexConnection, codexAuthMode)
 	if err != nil {
 		return err
 	}
-	claudeConnection, err = modelprovider.SelectAuthMode(claudeConnection, req.ClaudeAuthMode)
+	claudeConnection, err = modelprovider.SelectAuthMode(claudeConnection, claudeAuthMode)
 	if err != nil {
 		return err
 	}
@@ -155,8 +230,10 @@ func (m *KubernetesSessionManager) prepareModelConnections(ctx context.Context, 
 			}
 		}
 		c.Model = modelprovider.ModelForLayers(agent, fallback, req.Environment)
-		if err := c.Validate(agent); err != nil {
-			return fmt.Errorf("invalid %s connection: %w", agent, err)
+		if !mounted[agent] || c.Model != "" {
+			if err := c.Validate(agent); err != nil {
+				return fmt.Errorf("invalid %s connection: %w", agent, err)
+			}
 		}
 		// Built-in authentication modes may coexist with legacy environment
 		// credentials. Only compatible API connections own these variables.
@@ -171,14 +248,22 @@ func (m *KubernetesSessionManager) prepareModelConnections(ctx context.Context, 
 		}
 	}
 	if piConnection != nil {
+		if params := profileConfig.Params(); params != nil {
+			if model := strings.TrimSpace(params.PiDefaultModel); model != "" {
+				piConnection.Model = model
+			}
+		}
 		if req.AgentType == "pi" && req.Model != "" {
 			piConnection.Model = req.Model
 		}
-		if err := piConnection.Validate("pi"); err != nil {
-			return fmt.Errorf("invalid pi connection: %w", err)
+		if !mounted["pi"] || piConnection.Model != "" {
+			if err := piConnection.Validate("pi"); err != nil {
+				return fmt.Errorf("invalid pi connection: %w", err)
+			}
 		}
 	}
 	req.CodexConnection, req.ClaudeConnection, req.PiConnection = codexConnection, claudeConnection, piConnection
+	req.CompatibleAPISecretProviders = mounted
 	req.ModelConnectionsResolved = true
 	return nil
 }
@@ -208,6 +293,30 @@ func applySelectedAgentDefaultModel(req *entities.RunServerRequest) {
 	// the authentication-mode-specific profile model into the connection. Only
 	// an explicit per-session model may override that resolved value here.
 	req.Model = modelprovider.ModelForLayers(agent, fallback, req.Environment)
+}
+
+// Validate the selected agent after automatic agent selection and model defaults.
+func validateMountedCompatibleAPIModel(req *entities.RunServerRequest) error {
+	var agent string
+	var connection *modelprovider.Connection
+	switch req.AgentType {
+	case "codex-acp":
+		agent, connection = "codex", req.CodexConnection
+	case "claude", "claude-acp", "claude-legacy":
+		agent, connection = "claude", req.ClaudeConnection
+	case "pi":
+		agent, connection = "pi", req.PiConnection
+	}
+	if !req.CompatibleAPISecretProviders[agent] || connection == nil {
+		return nil
+	}
+	if req.Model != "" {
+		connection.Model = req.Model
+	}
+	if err := modelprovider.ValidateModel(connection.Model); err != nil {
+		return fmt.Errorf("compatible API settings require a model for %s: %w", req.AgentType, err)
+	}
+	return nil
 }
 
 func applyModelConnections(settings *sessionsettings.SessionSettings, req *entities.RunServerRequest) {

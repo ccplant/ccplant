@@ -79,10 +79,13 @@ func (m *KubernetesSessionManager) ApplyRuntimeProfile(ctx context.Context, prof
 	m.mutex.Lock()
 	m.inheritedRuntimeProfile = &profileCopy
 	m.applyRuntimeProfileLocked(&profileCopy)
+	useLocalServiceAccount := m.k8sConfig.UseLocalServiceAccount
 	m.mutex.Unlock()
 
-	if err := m.ensureRuntimeProfileServiceAccount(ctx, profile.Kubernetes.ServiceAccount); err != nil {
-		return err
+	if !useLocalServiceAccount {
+		if err := m.ensureRuntimeProfileServiceAccount(ctx, profile.Kubernetes.ServiceAccount); err != nil {
+			return err
+		}
 	}
 	log.Printf("[SESSION_MANAGER_ALLOCATOR] Applied parent runtime profile version %d", profile.Version)
 	return nil
@@ -90,7 +93,9 @@ func (m *KubernetesSessionManager) ApplyRuntimeProfile(ctx context.Context, prof
 
 func (m *KubernetesSessionManager) applyRuntimeProfileLocked(profile *sessionsettings.RuntimeProfile) {
 	k8s := profile.Kubernetes
-	m.k8sConfig.ServiceAccount = k8s.ServiceAccount
+	if !m.k8sConfig.UseLocalServiceAccount {
+		m.k8sConfig.ServiceAccount = k8s.ServiceAccount
+	}
 	m.k8sConfig.NetworkFilterImage = k8s.NetworkFilterImage
 	m.k8sConfig.NetworkFilterCPURequest = k8s.NetworkFilterCPURequest
 	m.k8sConfig.NetworkFilterCPULimit = k8s.NetworkFilterCPULimit

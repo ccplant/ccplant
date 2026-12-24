@@ -49,7 +49,16 @@ func TestLoadSessionMarksUpdatesReceivedBeforeResponseAsReplayed(t *testing.T) {
 	}
 	notify("live answer")
 
-	for _, want := range []struct {
+	var updates []SessionUpdate
+	for len(updates) < 3 {
+		select {
+		case <-c.UpdatesReady():
+			updates = append(updates, c.TakeUpdates()...)
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for session updates")
+		}
+	}
+	for i, want := range []struct {
 		text     string
 		replayed bool
 	}{
@@ -57,13 +66,9 @@ func TestLoadSessionMarksUpdatesReceivedBeforeResponseAsReplayed(t *testing.T) {
 		{"old answer part 2", true},
 		{"live answer", false},
 	} {
-		select {
-		case update := <-c.Updates():
-			if got := ExtractTextContent(update.Content); got != want.text || update.Replayed != want.replayed {
-				t.Fatalf("update text=%q replayed=%v, want text=%q replayed=%v", got, update.Replayed, want.text, want.replayed)
-			}
-		case <-ctx.Done():
-			t.Fatalf("timed out waiting for %q", want.text)
+		update := updates[i]
+		if got := ExtractTextContent(update.Content); got != want.text || update.Replayed != want.replayed {
+			t.Fatalf("update text=%q replayed=%v, want text=%q replayed=%v", got, update.Replayed, want.text, want.replayed)
 		}
 	}
 }

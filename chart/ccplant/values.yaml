@@ -1,4 +1,6 @@
 global:
+  # Let the combined chart select the correct Service for internal Ingress paths.
+  manageInternalIngress: true
   hostname: agentapi.local
   apiHostname: api.agentapi.local
   ingress:

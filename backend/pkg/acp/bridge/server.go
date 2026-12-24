@@ -189,20 +189,24 @@ func (s *Server) handleGetSession(c echo.Context) error {
 	info := s.bridge.SessionRuntimeInfo()
 	log.Printf("[acp-server] GET /session -> sessionId=%s (remoteAddr=%s)", sessionId, c.RealIP())
 	return c.JSON(http.StatusOK, acpSessionResponse{
-		SessionId:     sessionId,
-		Status:        "ready",
-		Model:         info.Model,
-		Modes:         info.Modes,
-		ConfigOptions: info.ConfigOptions,
+		SessionId:              sessionId,
+		Status:                 "ready",
+		Model:                  info.Model,
+		KnownModels:            info.KnownModels,
+		Modes:                  info.Modes,
+		ConfigOptions:          info.ConfigOptions,
+		NegotiatedCapabilities: info.NegotiatedCapabilities,
 	})
 }
 
 type acpSessionResponse struct {
-	SessionId     string                `json:"sessionId"`
-	Status        string                `json:"status"`
-	Model         string                `json:"model,omitempty"`
-	Modes         *acp.SessionModeState `json:"modes,omitempty"`
-	ConfigOptions []acp.ConfigOption    `json:"configOptions,omitempty"`
+	KnownModels            []acp.KnownModel            `json:"knownModels,omitempty"`
+	SessionId              string                      `json:"sessionId"`
+	Status                 string                      `json:"status"`
+	Model                  string                      `json:"model,omitempty"`
+	Modes                  *acp.SessionModeState       `json:"modes,omitempty"`
+	ConfigOptions          []acp.ConfigOption          `json:"configOptions,omitempty"`
+	NegotiatedCapabilities *acp.NegotiatedCapabilities `json:"negotiatedCapabilities,omitempty"`
 }
 
 // rpcEnvelope is the JSON-RPC 2.0 message envelope received on POST /rpc.
@@ -229,7 +233,7 @@ type rpcEnvelope struct {
 //     - "session/cancel"  → same as above, no response expected
 //
 //  3. Client responses to agent-initiated requests (id set, no method):
-//     - Response to "session/request_permission" emitted via SSE
+//     - Response to a permission request or elicitation emitted via SSE
 func (s *Server) handleRPC(c echo.Context) error {
 	var env rpcEnvelope
 	if err := c.Bind(&env); err != nil {
@@ -244,6 +248,14 @@ func (s *Server) handleRPC(c echo.Context) error {
 		if env.Result == nil {
 			return c.JSON(http.StatusBadRequest,
 				rpcErrorResp(env.ID, -32600, "result is required for response messages"))
+		}
+		if len(*env.ID) > 0 && (*env.ID)[0] == '"' {
+			var id string
+			var result acp.ElicitationResult
+			if json.Unmarshal(*env.ID, &id) != nil || json.Unmarshal(env.Result, &result) != nil || !s.bridge.replyElicitation(id, result) {
+				return c.JSON(http.StatusBadRequest, rpcErrorResp(env.ID, -32602, "invalid or expired elicitation response"))
+			}
+			return c.JSON(http.StatusOK, map[string]bool{"ok": true})
 		}
 		var id int64
 		if err := json.Unmarshal(*env.ID, &id); err != nil {
@@ -283,7 +295,9 @@ func (s *Server) handleRPC(c echo.Context) error {
 		return c.JSON(http.StatusAccepted, map[string]bool{"ok": true})
 
 	case "session/cancel":
-		_ = s.bridge.Cancel(c.Request().Context())
+		if err := s.bridge.Cancel(c.Request().Context()); err != nil {
+			log.Printf("[acp-server] session/cancel cleanup failed: %v", err)
+		}
 		// Notifications don't require a response; requests get a simple ack.
 		return c.JSON(http.StatusOK, map[string]bool{"ok": true})
 
@@ -305,11 +319,11 @@ func (s *Server) handleRPC(c echo.Context) error {
 			return c.JSON(http.StatusBadRequest,
 				rpcErrorResp(env.ID, -32602, "sessionId does not match active ACP session"))
 		}
-		if params.Value == "" {
+		if !params.HasValidValue() {
 			return c.JSON(http.StatusBadRequest,
-				rpcErrorResp(env.ID, -32602, "value is required"))
+				rpcErrorResp(env.ID, -32602, "value must be a non-empty string or a boolean with type boolean"))
 		}
-		result, err := s.bridge.SetSessionConfigOption(c.Request().Context(), params.ConfigId, params.Value)
+		result, err := s.bridge.SetSessionConfigOption(c.Request().Context(), params)
 		if err != nil {
 			return c.JSON(http.StatusInternalServerError,
 				rpcErrorResp(env.ID, -32000, err.Error()))
@@ -384,7 +398,7 @@ func (s *Server) handleSSE(c echo.Context) error {
 	}
 	log.Printf("[acp-server] GET /sse connected (remoteAddr=%s, lastEventID=%d)", c.RealIP(), lastEventID)
 
-	ch, history, nextIdx, cancel := s.bridge.SubscribeFrom(lastEventID)
+	ch, elicitations, history, nextIdx, cancel := s.bridge.SubscribeFrom(lastEventID)
 	defer func() {
 		cancel()
 		log.Printf("[acp-server] GET /sse disconnected (remoteAddr=%s)", c.RealIP())
@@ -409,6 +423,15 @@ func (s *Server) handleSSE(c echo.Context) error {
 		select {
 		case <-ctx.Done():
 			return nil
+		case pending := <-elicitations:
+			raw, err := json.Marshal(jsonRPCMsg{JSONRPC: "2.0", Method: "_ccplant/elicitation_state", Params: pending})
+			if err != nil {
+				return err
+			}
+			_, _ = fmt.Fprintf(w, "event: acp_elicitation\ndata: %s\n\n", raw)
+			if hasFlusher {
+				flusher.Flush()
+			}
 		case raw, open := <-ch:
 			if !open {
 				return nil

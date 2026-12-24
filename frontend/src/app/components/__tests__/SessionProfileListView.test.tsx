@@ -53,8 +53,32 @@ describe('SessionProfileListView personal team profiles', () => {
 
     await waitFor(() => expect(mocks.saveSettings).toHaveBeenCalledWith('alice', {
       enabled_team_session_profile_ids: ['team-profile'],
+      team_profile_credential_sources: { 'team-profile': 'session_user' },
     }))
     expect(checkbox).toBeChecked()
+  })
+
+  it('lets the user change the credential source for an enabled team profile', async () => {
+    mocks.getSessionProfiles.mockResolvedValue({
+      session_profiles: [{
+        id: 'team-profile', name: 'Shared Profile', description: 'Team defaults', scope: 'team',
+        team_id: 'acme/platform', personal_enabled: true, created_at: '', updated_at: '', config: {},
+      }],
+    })
+    mocks.getSettings.mockResolvedValue({
+      enabled_team_session_profile_ids: ['team-profile'],
+      team_profile_credential_sources: { 'team-profile': 'session_user' },
+    })
+
+    render(<SessionProfileListView onProfileEdit={vi.fn()} />)
+    fireEvent.change(await screen.findByRole('combobox', { name: 'Shared Profile のエージェント認証' }), {
+      target: { value: 'none' },
+    })
+
+    await waitFor(() => expect(mocks.saveSettings).toHaveBeenCalledWith('alice', {
+      enabled_team_session_profile_ids: ['team-profile'],
+      team_profile_credential_sources: { 'team-profile': 'none' },
+    }))
   })
 
   it('copies a personal profile to a selected team after validation', async () => {

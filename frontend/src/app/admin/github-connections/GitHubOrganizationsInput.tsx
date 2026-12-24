@@ -51,6 +51,7 @@ export function GitHubOrganizationsInput({ value, onChange }: GitHubOrganization
       </span>)}
       <input
         id="github-organizations-input"
+        name="organizationDraft"
         aria-label="対象organizationを追加"
         className="min-w-36 flex-1 border-0 bg-transparent px-1 py-0.5 text-sm outline-none dark:text-white"
         placeholder={value.length ? '' : 'example-org'}
@@ -61,6 +62,6 @@ export function GitHubOrganizationsInput({ value, onChange }: GitHubOrganization
         onBlur={commitDraft}
       />
     </div>
-    <span className="mt-1 block text-xs text-gray-500">organization名を入力し、SpaceまたはEnterで追加します。repository ownerが一致するセッションでは、このconnectionのtokenを自動選択します。</span>
+    <span className="mt-1 block text-xs text-gray-500">organization名を入力し、SpaceまたはEnterで追加します。repository ownerと完全一致するconnectionが優先され、完全一致がなければ * を設定したconnectionが選択されます。</span>
   </div>
 }

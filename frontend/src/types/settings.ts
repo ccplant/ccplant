@@ -48,7 +48,7 @@ export interface ModelConnection {
  base_url?: string; model?: string; authentication?: 'api_key' | 'none';
  default_models?: Partial<Record<ModelConnectionMode, string>>;
  api_key?: string; clear_api_key?: boolean; has_api_key?: boolean;
- context_window?: number | null; auto_compact_token_limit?: number | null; supports_reasoning_summaries?: boolean | null;
+ max_output_tokens?: number | null; context_window?: number | null; auto_compact_token_limit?: number | null; supports_reasoning_summaries?: boolean | null;
  web_search_enabled?: boolean | null;
  endpoint_path?: string;
  model_aliases?: Partial<Record<'sonnet' | 'opus' | 'haiku', string>> | null;
@@ -147,6 +147,7 @@ export interface SettingsData {
   external_session_managers?: ExternalSessionManagerConfig[];  // External session managers
   default_session_profile_id?: string;  // Default session profile ID for this settings scope
   enabled_team_session_profile_ids?: string[]; // Team profiles opted into personal-session use
+  team_profile_credential_sources?: Record<string, 'session_user' | 'team' | 'none'>; // Explicit auth owner for personal use; absent entries preserve legacy team auth
   default_agent_type?: Exclude<AgentApiType, 'default' | 'claude-legacy'>;  // Personal or team default for sessions without an explicit agent type
   auto_suspend?: {
     enabled: boolean;
@@ -349,9 +350,8 @@ export const prepareSettingsForSave = (data: SettingsData): SettingsData => {
         mcpServers[name.trim()] = cleanServer
       }
     }
-    if (Object.keys(mcpServers).length > 0) {
-      prepared.mcp_servers = mcpServers
-    }
+    // 空の一覧も送信して、最後のサーバーの削除を反映する。
+    prepared.mcp_servers = mcpServers
   }
 
   // Marketplaces 設定の処理
@@ -457,6 +457,10 @@ export const prepareSettingsForSave = (data: SettingsData): SettingsData => {
 
   if (data.enabled_team_session_profile_ids !== undefined) {
     prepared.enabled_team_session_profile_ids = data.enabled_team_session_profile_ids
+  }
+
+  if (data.team_profile_credential_sources !== undefined) {
+    prepared.team_profile_credential_sources = data.team_profile_credential_sources
   }
 
   if (data.auto_suspend !== undefined) {
@@ -876,6 +880,7 @@ export interface SecretProjection {
 export interface SettingsSecret {
   id: string
   name: string
+  tags?: string[]
   keys: string[]
   projections?: SecretProjection[]
   version: number

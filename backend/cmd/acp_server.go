@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"os"
@@ -18,18 +19,19 @@ import (
 )
 
 var (
-	acpPort          string
-	acpHost          string
-	acpSocket        string
-	acpCwd           string
-	acpSessionID     string
-	acpSessionFile   string
-	acpOutputFile    string
-	acpHistoryFile   string
-	acpVerbose       bool
-	acpRawJSONLog    bool
-	acpAutoApprove   bool
-	acpRequireResume bool
+	acpPort             string
+	acpHost             string
+	acpSocket           string
+	acpCwd              string
+	acpSessionID        string
+	acpSessionFile      string
+	acpOutputFile       string
+	acpHistoryFile      string
+	acpVerbose          bool
+	acpRawJSONLog       bool
+	acpAutoApprove      bool
+	acpRequireResume    bool
+	acpInstructionsFile string
 )
 
 // AcpServerCmd starts an ACP agent over stdio and exposes it as an
@@ -63,6 +65,7 @@ func init() {
 	AcpServerCmd.Flags().StringVar(&acpSocket, "socket", "", "Unix socket path for the HTTP server (disables TCP listener)")
 	AcpServerCmd.Flags().StringVar(&acpCwd, "cwd", "", "Working directory for the ACP session (defaults to current directory)")
 	AcpServerCmd.Flags().StringVar(&acpSessionID, "session-id", "", "Session ID to use (defaults to auto-generated)")
+	AcpServerCmd.Flags().StringVar(&acpInstructionsFile, "instructions-file", "", "UTF-8 session instructions file (overrides Session Profile instructions)")
 	AcpServerCmd.Flags().StringVar(&acpSessionFile, "session-file", "", "File to persist ACP session ID for reuse across restarts (defaults to {cwd}/.acp-session-id)")
 	AcpServerCmd.Flags().StringVar(&acpOutputFile, "output-file", "", "File to append conversation history in acp-posts JSONL format (for Slack integration)")
 	AcpServerCmd.Flags().StringVar(&acpHistoryFile, "history-file", "", "File to persist raw bridge message history across restarts")
@@ -100,6 +103,12 @@ func runAcpServer(cmd *cobra.Command, args []string) error {
 		}
 	}
 
+	agentProfile := acp.AgentProfileForCommand(agentArgs[0])
+	instructions, err := readACPInstructions(agentProfile, acpInstructionsFile)
+	if err != nil {
+		return err
+	}
+
 	// Set up root context that cancels on SIGINT/SIGTERM.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -129,7 +138,8 @@ func runAcpServer(cmd *cobra.Command, args []string) error {
 	}()
 
 	// Create ACP client and wire it to the subprocess pipes.
-	acpClient := acp.NewClient(agentStdout, agentStdin, acpVerbose)
+	log.Printf("[acp-server] using capability profile %q", agentProfile)
+	acpClient := acp.NewClientWithAgentProfile(agentStdout, agentStdin, acpVerbose, agentProfile)
 
 	// Start the JSON-RPC read loop.
 	listenErrCh := make(chan error, 1)
@@ -148,14 +158,16 @@ func runAcpServer(cmd *cobra.Command, args []string) error {
 		sessionFile = filepath.Join(cwd, ".acp-session-id")
 	}
 
-	restored, err := loadSavedACPSession(ctx, sessionFile, cwd, acpClient.AgentCaps().SessionLoad, acpRequireResume, func(ctx context.Context, id, cwd string) error { return acpClient.LoadSession(ctx, id, cwd, nil) })
+	restored, err := loadSavedACPSession(ctx, sessionFile, cwd, acpClient.AgentCaps().LoadSession, acpRequireResume, func(ctx context.Context, id, cwd string) error {
+		return acpClient.LoadSessionWithInstructions(ctx, id, cwd, nil, instructions)
+	})
 	if err != nil {
 		return err
 	}
 
 	if !restored {
 		// Create a fresh ACP session.
-		if err := acpClient.NewSession(ctx, cwd, nil); err != nil {
+		if err := acpClient.NewSessionWithInstructions(ctx, cwd, nil, instructions); err != nil {
 			return fmt.Errorf("ACP session creation failed: %w", err)
 		}
 		// Persist the new session ID so future restarts can attempt to restore it.
@@ -283,4 +295,30 @@ func loadSavedACPSession(ctx context.Context, path, cwd string, supported, requi
 		return fail(err)
 	}
 	return true, nil
+}
+
+func readACPInstructions(profile acp.AgentProfile, override string) (string, error) {
+	if profile != acp.AgentProfileCodex && profile != acp.AgentProfileClaude {
+		return "", nil
+	}
+	path := override
+	if path == "" {
+		path = acp.ProfileInstructionsPath
+	}
+	file, err := os.Open(path)
+	if override == "" && os.IsNotExist(err) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("open ACP instructions: %w", err)
+	}
+	defer func() { _ = file.Close() }()
+	text, err := io.ReadAll(io.LimitReader(file, acp.MaxCustomInstructionsBytes+1))
+	if err != nil {
+		return "", fmt.Errorf("read ACP instructions: %w", err)
+	}
+	if len(text) > acp.MaxCustomInstructionsBytes {
+		return "", fmt.Errorf("ACP instructions exceed %d bytes", acp.MaxCustomInstructionsBytes)
+	}
+	return string(text), nil
 }

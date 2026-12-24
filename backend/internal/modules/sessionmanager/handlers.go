@@ -14,6 +14,7 @@ package sessionmanager
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -27,7 +28,9 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
+	core "github.com/takutakahashi/agentapi-proxy/internal/core/sessionrunner"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/esmcontrol"
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/services"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/pkg/codexauth"
@@ -109,6 +112,7 @@ func (h *Handlers) RegisterRoutes(e *echo.Echo) error {
 	g.POST("/:sessionId/restart/validate", h.ValidateRestart)
 	g.POST("/:sessionId/stop", h.StopSessionAgent)
 	g.POST("/:sessionId/pause", h.PauseSession)
+	g.GET("/:sessionId/sandbox-domains", h.GetSandboxDomains)
 	g.DELETE("/:sessionId", h.DeleteSession)
 
 	// Codex device auth workloads are manager-level operations addressed by the
@@ -127,6 +131,25 @@ func (h *Handlers) RegisterRoutes(e *echo.Echo) error {
 		management.DELETE("/runners/:runnerId", h.DeleteOperationalRunner)
 	}
 
+	if authorizer, ok := h.sessionManager.(interface {
+		AuthorizeWorkloadIdentity(core.WorkloadIdentitySubject) (string, error)
+	}); ok {
+		e.POST(esmcontrol.WorkloadIdentityPath, func(c echo.Context) error {
+			var subject core.WorkloadIdentitySubject
+			if err := c.Bind(&subject); err != nil {
+				return echo.NewHTTPError(http.StatusBadRequest, "invalid workload identity subject")
+			}
+			revision, err := authorizer.AuthorizeWorkloadIdentity(subject)
+			if errors.Is(err, core.ErrUnauthorized) {
+				return echo.NewHTTPError(http.StatusForbidden, "workload identity is not allowed")
+			}
+			if err != nil {
+				return echo.NewHTTPError(http.StatusServiceUnavailable, "workload identity configuration is unavailable").SetInternal(err)
+			}
+			return c.JSON(http.StatusOK, map[string]string{"revision": revision})
+		}, h.hmacMiddleware())
+	}
+
 	// Runtime traffic is addressed by the parent as
 	// /<remote-id>/<agent-endpoint>, rather than through the management API
 	// prefix. Register the finite AgentAPI/ACP surface explicitly. Echo's final
@@ -141,6 +164,22 @@ func (h *Handlers) RegisterRoutes(e *echo.Echo) error {
 
 	log.Printf("[SESSION_MANAGER] Registered routes under /api/v1/sessions")
 	return nil
+}
+
+// GetSandboxDomains exposes network-filter observations over the
+// HMAC-authenticated manager control surface. The parent API authorizes the
+// durable public session route before issuing this execution-plane read.
+func (h *Handlers) GetSandboxDomains(c echo.Context) error {
+	reader, ok := h.sessionManager.(repositories.SessionSandboxDomainReader)
+	if !ok {
+		return echo.NewHTTPError(http.StatusNotImplemented, "sandbox domains are not supported")
+	}
+	domains, err := reader.GetSessionSandboxDomains(c.Request().Context(), c.Param("sessionId"))
+	if err != nil {
+		log.Printf("[SESSION_MANAGER] Sandbox domain read failed for %s: %v", c.Param("sessionId"), err)
+		return echo.NewHTTPError(http.StatusServiceUnavailable, "sandbox domains are unavailable")
+	}
+	return c.JSON(http.StatusOK, domains)
 }
 
 func (h *Handlers) CreateContextSnapshot(c echo.Context) error {

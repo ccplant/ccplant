@@ -6,6 +6,7 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -35,6 +36,14 @@ func TestTeamAddonSecurityBoundary(t *testing.T) {
 		t.Fatal("team addon E2E requires an authenticated user with a dedicated team binding")
 	}
 	teamID := user.Teams[0]
+	origin := strings.TrimSpace(os.Getenv("E2E_PARAM_ADDON_MANIFEST_ORIGIN"))
+	if origin == "" {
+		t.Skip("E2E_PARAM_ADDON_MANIFEST_ORIGIN is required")
+	}
+	var manifest struct {
+		Digest string `json:"digest"`
+	}
+	request(t, c, http.MethodPost, "/team-addons/manifest", map[string]any{"team_id": teamID, "ui_origin": origin}, &manifest, http.StatusOK)
 
 	request(t, c, http.MethodPost, "/team-addons", map[string]any{
 		"team_id": teamID, "display_name": "Unsafe", "ui_origin": "http://unsafe.example.test",
@@ -47,14 +56,13 @@ func TestTeamAddonSecurityBoundary(t *testing.T) {
 	var created teamAddonE2E
 	request(t, c, http.MethodPost, "/team-addons", map[string]any{
 		"team_id": teamID, "display_name": name, "description": "team ownership E2E",
-		"ui_origin": "https://team-addon.example.test", "capabilities": []string{"schedules.read", "schedules.create"},
-		"tag_policy": map[string]any{"required": map[string]string{"environment": "staging"}, "visible_keys": []string{"environment", "repository"}},
+		"ui_origin": origin, "manifest_digest": manifest.Digest,
 	}, &created, http.StatusCreated)
 	if !strings.HasPrefix(created.ID, "ta-") || created.TeamID != teamID {
 		t.Fatalf("unexpected team addon identity: %+v", created)
 	}
-	if created.TagPolicy == nil || created.TagPolicy.Required["environment"] != "staging" || len(created.TagPolicy.VisibleKeys) != 2 {
-		t.Fatalf("tag policy was not persisted: %+v", created.TagPolicy)
+	if len(created.Capabilities) == 0 {
+		t.Fatalf("manifest capabilities were not persisted: %+v", created.Capabilities)
 	}
 	path := "/team-addons/" + url.PathEscape(created.ID)
 	t.Cleanup(func() {
@@ -79,7 +87,7 @@ func TestTeamAddonSecurityBoundary(t *testing.T) {
 	found := false
 	for _, addon := range catalog.Addons {
 		if addon.Name == created.ID {
-			found = addon.Scope == "team" && addon.TeamID == teamID && addon.TagPolicy != nil && addon.TagPolicy.Required["environment"] == "staging"
+			found = addon.Scope == "team" && addon.TeamID == teamID
 		}
 	}
 	if !found {
@@ -87,7 +95,7 @@ func TestTeamAddonSecurityBoundary(t *testing.T) {
 	}
 
 	request(t, c, http.MethodPut, path, map[string]any{
-		"team_id": "e2e/other", "display_name": name, "ui_origin": created.UIOrigin, "capabilities": created.Capabilities,
+		"team_id": "e2e/other", "display_name": name, "ui_origin": created.UIOrigin, "manifest_digest": manifest.Digest,
 	}, nil, http.StatusBadRequest)
 	var listed struct {
 		Addons []teamAddonE2E `json:"addons"`

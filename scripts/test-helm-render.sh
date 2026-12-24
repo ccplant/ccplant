@@ -86,7 +86,8 @@ assert_contains 'memory: 902Mi' "$TMP_DIR/session-manager-resources.yaml"
 assert_contains 'cpu: 903m' "$TMP_DIR/session-manager-resources.yaml"
 assert_contains 'memory: 904Mi' "$TMP_DIR/session-manager-resources.yaml"
 
-# Standalone Session Managers accept arbitrary sidecars and volume sources.
+# Standalone Session Managers pass arbitrary sidecars and volume sources to
+# runner Pod templates without attaching them to the manager Deployment.
 "$HELM_BIN" template session-manager-extras "$REPO_ROOT/chart/session-manager" \
   --set 'extraContainers[0].name=config-watcher' \
   --set 'extraContainers[0].image=busybox:1.37' \
@@ -97,12 +98,28 @@ assert_contains 'memory: 904Mi' "$TMP_DIR/session-manager-resources.yaml"
   --set 'extraContainers[0].volumeMounts[0].readOnly=true' \
   --set 'extraVolumes[0].name=watcher-config' \
   --set 'extraVolumes[0].configMap.name=watcher-config' \
-  >"$TMP_DIR/session-manager-extras.yaml"
-assert_contains 'name: config-watcher' "$TMP_DIR/session-manager-extras.yaml"
-assert_contains 'image: busybox:1.37' "$TMP_DIR/session-manager-extras.yaml"
-assert_contains 'mountPath: /etc/watcher' "$TMP_DIR/session-manager-extras.yaml"
-assert_contains 'configMap:' "$TMP_DIR/session-manager-extras.yaml"
-assert_contains 'name: watcher-config' "$TMP_DIR/session-manager-extras.yaml"
+  --show-only templates/deployment.yaml \
+  >"$TMP_DIR/session-manager-extras-deployment.yaml"
+"$HELM_BIN" template session-manager-extras "$REPO_ROOT/chart/session-manager" \
+  --set 'extraContainers[0].name=config-watcher' \
+  --set 'extraContainers[0].image=busybox:1.37' \
+  --set 'extraContainers[0].command[0]=sleep' \
+  --set 'extraContainers[0].command[1]=3600' \
+  --set 'extraContainers[0].volumeMounts[0].name=watcher-config' \
+  --set 'extraContainers[0].volumeMounts[0].mountPath=/etc/watcher' \
+  --set 'extraContainers[0].volumeMounts[0].readOnly=true' \
+  --set 'extraVolumes[0].name=watcher-config' \
+  --set 'extraVolumes[0].configMap.name=watcher-config' \
+  --show-only templates/session-configmap.yaml \
+  >"$TMP_DIR/session-manager-extras-configmap.yaml"
+assert_not_contains 'name: config-watcher' "$TMP_DIR/session-manager-extras-deployment.yaml"
+assert_not_contains 'name: watcher-config' "$TMP_DIR/session-manager-extras-deployment.yaml"
+assert_contains 'AGENTAPI_K8S_SESSION_POD_TEMPLATE_FILE' "$TMP_DIR/session-manager-extras-deployment.yaml"
+assert_contains 'name: config-watcher' "$TMP_DIR/session-manager-extras-configmap.yaml"
+assert_contains 'image: busybox:1.37' "$TMP_DIR/session-manager-extras-configmap.yaml"
+assert_contains 'mountPath: /etc/watcher' "$TMP_DIR/session-manager-extras-configmap.yaml"
+assert_contains 'configMap:' "$TMP_DIR/session-manager-extras-configmap.yaml"
+assert_contains 'name: watcher-config' "$TMP_DIR/session-manager-extras-configmap.yaml"
 
 assert_no_session_env_except_mcp_backfill() {
   local file="$1"
@@ -189,20 +206,57 @@ assert_env_value AGENTAPI_K8S_SESSION_EXECUTOR_ENABLED true "$TMP_DIR/executor-s
 assert_env_value AGENTAPI_K8S_SESSION_MOLI_LAYOUT true "$TMP_DIR/executor-standalone-default.yaml"
 
 # DinD sidecar resources keep the previous 2 CPU / 2Gi defaults unless set.
+assert_env_value AGENTAPI_K8S_SESSION_DIND_MODE privileged "$TMP_DIR/executor-builtin-default.yaml"
+assert_env_value AGENTAPI_K8S_SESSION_DIND_MODE privileged "$TMP_DIR/executor-manager-default.yaml"
+assert_env_value AGENTAPI_K8S_SESSION_DIND_MODE privileged "$TMP_DIR/executor-standalone-default.yaml"
 assert_env_value AGENTAPI_K8S_SESSION_DIND_CPU_REQUEST 2 "$TMP_DIR/executor-builtin-default.yaml"
 assert_env_value AGENTAPI_K8S_SESSION_DIND_MEMORY_LIMIT 2Gi "$TMP_DIR/executor-manager-default.yaml"
 assert_env_value AGENTAPI_K8S_SESSION_DIND_CPU_REQUEST 2 "$TMP_DIR/executor-standalone-default.yaml"
 assert_env_value AGENTAPI_K8S_SESSION_DIND_MEMORY_REQUEST 2Gi "$TMP_DIR/executor-standalone-default.yaml"
 "$HELM_BIN" template dind-standalone "$REPO_ROOT/chart/session-manager" \
+  --set session.dind.mode=pod-userns \
   --set session.dind.resources.requests.cpu=250m \
   --set session.dind.resources.requests.memory=512Mi \
   --set session.dind.resources.limits.cpu=3 \
   --set session.dind.resources.limits.memory=4Gi \
   >"$TMP_DIR/dind-standalone.yaml"
 assert_env_value AGENTAPI_K8S_SESSION_DIND_CPU_REQUEST 250m "$TMP_DIR/dind-standalone.yaml"
+assert_env_value AGENTAPI_K8S_SESSION_DIND_MODE pod-userns "$TMP_DIR/dind-standalone.yaml"
 assert_env_value AGENTAPI_K8S_SESSION_DIND_MEMORY_REQUEST 512Mi "$TMP_DIR/dind-standalone.yaml"
 assert_env_value AGENTAPI_K8S_SESSION_DIND_CPU_LIMIT 3 "$TMP_DIR/dind-standalone.yaml"
 assert_env_value AGENTAPI_K8S_SESSION_DIND_MEMORY_LIMIT 4Gi "$TMP_DIR/dind-standalone.yaml"
+
+"$HELM_BIN" template dind-builtin "$REPO_ROOT/backend/helm/agentapi-proxy" \
+  --show-only templates/deployment.yaml \
+  --set kubernetesSession.enabled=true \
+  --set kubernetesSession.dind.mode=pod-userns \
+  >"$TMP_DIR/dind-builtin.yaml"
+assert_env_value AGENTAPI_K8S_SESSION_DIND_MODE pod-userns "$TMP_DIR/dind-builtin.yaml"
+
+"$HELM_BIN" template dind-manager "$REPO_ROOT/backend/helm/agentapi-proxy" \
+  --show-only templates/session-manager-deployment.yaml \
+  --set sessionManager.enabled=true \
+  --set api.sessionManager.url=http://session-manager:8080 \
+  --set api.sessionManager.tokenSecretRef.name=internal-api \
+  --set sessionManager.internalApi.tokenSecretRef.name=internal-api \
+  --set sessionManager.kubernetesSession.provisioner.tokenSecretRef.name=provisioner \
+  --set sessionManager.kvStore.databaseUrl=file:///tmp/session-manager.db \
+  --set sessionManager.kubernetesSession.dind.mode=pod-userns \
+  >"$TMP_DIR/dind-manager.yaml"
+assert_env_value AGENTAPI_K8S_SESSION_DIND_MODE pod-userns "$TMP_DIR/dind-manager.yaml"
+
+# Existing releases that stored the old boolean continue to render the new,
+# accurately named mode during an upgrade.
+"$HELM_BIN" template dind-legacy-rootless "$REPO_ROOT/chart/session-manager" \
+  --set session.dind.rootless=true \
+  >"$TMP_DIR/dind-legacy-rootless.yaml"
+assert_env_value AGENTAPI_K8S_SESSION_DIND_MODE pod-userns "$TMP_DIR/dind-legacy-rootless.yaml"
+
+if "$HELM_BIN" template dind-invalid "$REPO_ROOT/chart/session-manager" \
+  --set session.dind.mode=rootless >"$TMP_DIR/dind-invalid.yaml" 2>&1; then
+  echo "expected unsupported session.dind.mode to fail rendering" >&2
+  exit 1
+fi
 
 # Public-only session egress must retain the authenticated callback from pool
 # runners to their own manager while denying arbitrary cluster-internal peers.
@@ -700,7 +754,7 @@ fi
   >"$TMP_DIR/backend-builtin-manager.yaml"
 assert_contains 'name: AGENTAPI_SESSION_MANAGER_BUILTIN_MANAGER_ID, value: "builtin-separation"' "$TMP_DIR/backend-builtin-api.yaml"
 assert_contains 'name: AGENTAPI_SESSION_MANAGER_BUILTIN_POOL, value: "builtin"' "$TMP_DIR/backend-builtin-api.yaml"
-assert_contains 'name: AGENTAPI_SESSION_MANAGER_BUILTIN_POOL_PRIORITY, value: "-1"' "$TMP_DIR/backend-builtin-api.yaml"
+assert_contains 'name: AGENTAPI_SESSION_MANAGER_BUILTIN_POOL_WEIGHT, value: "1"' "$TMP_DIR/backend-builtin-api.yaml"
 assert_contains 'name: AGENTAPI_SESSION_MANAGER_ID, value: "builtin-separation"' "$TMP_DIR/backend-builtin-manager.yaml"
 assert_contains 'name: AGENTAPI_SESSION_MANAGER_RUNNER_POOL, value: "builtin"' "$TMP_DIR/backend-builtin-manager.yaml"
 assert_contains 'name: "builtin-connection"' "$TMP_DIR/backend-builtin-api.yaml"
@@ -749,13 +803,20 @@ assert_not_contains 'name: AGENTAPI_K8S_SESSION_CLI_IMAGE' "$TMP_DIR/manager-leg
   --set session.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms[0].matchExpressions[0].key=workload \
   --set session.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms[0].matchExpressions[0].operator=In \
   --set session.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms[0].matchExpressions[0].values[0]=agent-session \
-  --set session.podTemplate.spec.priorityClassName=agent-session \
+  --set-string session.podResources.requests.cpu=250m \
   >"$TMP_DIR/manager-session-scheduling.yaml"
 assert_contains 'name: AGENTAPI_K8S_SESSION_CONFIG_FILE' "$TMP_DIR/manager-session-scheduling.yaml"
-assert_contains 'name: AGENTAPI_K8S_SESSION_POD_TEMPLATE_FILE' "$TMP_DIR/manager-session-scheduling.yaml"
+assert_not_contains 'name: AGENTAPI_K8S_SESSION_POD_TEMPLATE_FILE' "$TMP_DIR/manager-session-scheduling.yaml"
 assert_contains 'workload: agent-session' "$TMP_DIR/manager-session-scheduling.yaml"
 assert_contains 'effect: NoSchedule' "$TMP_DIR/manager-session-scheduling.yaml"
-assert_contains 'priorityClassName: agent-session' "$TMP_DIR/manager-session-scheduling.yaml"
+assert_contains 'pod_resources:' "$TMP_DIR/manager-session-scheduling.yaml"
+assert_contains 'cpu: 250m' "$TMP_DIR/manager-session-scheduling.yaml"
+if "$HELM_BIN" template manager "$REPO_ROOT/chart/session-manager" \
+  --set session.podTemplate.spec.priorityClassName=legacy >"$TMP_DIR/removed-pod-template.log" 2>&1; then
+  echo "expected session.podTemplate to be rejected" >&2
+  exit 1
+fi
+assert_contains 'session.podTemplate was removed' "$TMP_DIR/removed-pod-template.log"
 assert_contains 'mountPath: /etc/k8s-session-config' "$TMP_DIR/manager-session-scheduling.yaml"
 "$HELM_BIN" template backend "$REPO_ROOT/backend/helm/agentapi-proxy" \
   "${all_role_args[@]}" \

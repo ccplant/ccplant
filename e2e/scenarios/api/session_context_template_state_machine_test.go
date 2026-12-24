@@ -4,6 +4,7 @@ package api_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/url"
 	"os"
@@ -33,9 +34,7 @@ func TestSessionContextTemplateStateMachine(t *testing.T) {
 			"scope": "user", "tags": map[string]string{"e2e_run": marker},
 			"params": map[string]any{"pool": pool, "agent_type": agentType, "session_ttl": "15m", "docker": map[string]any{"enabled": false}},
 		}
-		if workspaceID == "" {
-			body["params"].(map[string]any)["message"] = "Reply with exactly this token and nothing else: " + marker
-		} else {
+		if workspaceID != "" {
 			body["workspace_id"] = workspaceID
 		}
 		var created struct {
@@ -52,9 +51,39 @@ func TestSessionContextTemplateStateMachine(t *testing.T) {
 		defer cancel()
 		_ = c.Do(ctx, http.MethodDelete, "/sessions/"+url.PathEscape(id), nil, nil, http.StatusOK, http.StatusAccepted, http.StatusNoContent, http.StatusNotFound, http.StatusGone)
 	}
+	sendPrompt := func(sessionID, prompt string) {
+		messageDeadline := time.Now().Add(2 * time.Minute)
+		var lastMessageErr error
+		for time.Now().Before(messageDeadline) {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			var rpcResponse struct {
+				Error *struct {
+					Message string `json:"message"`
+				} `json:"error"`
+			}
+			lastMessageErr = c.Do(ctx, http.MethodPost, "/"+url.PathEscape(sessionID)+"/rpc", map[string]any{
+				"jsonrpc": "2.0", "id": time.Now().UnixNano(), "method": "session/prompt",
+				"params": map[string]any{
+					"sessionId": sessionID,
+					"prompt":    []map[string]string{{"type": "text", "text": prompt}},
+				},
+			}, &rpcResponse, http.StatusOK, http.StatusAccepted)
+			cancel()
+			if lastMessageErr == nil && rpcResponse.Error == nil {
+				return
+			}
+			if lastMessageErr == nil {
+				lastMessageErr = fmt.Errorf("ACP prompt rejected: %s", rpcResponse.Error.Message)
+			}
+			time.Sleep(2 * time.Second)
+		}
+		t.Fatalf("send prompt after runtime route became ready: %v", lastMessageErr)
+	}
 
 	sourceID := start("")
 	t.Cleanup(func() { deleteSession(sourceID) })
+	waitForSessionStatus(t, c, marker, sourceID, 4*time.Minute, "active", "running")
+	sendPrompt(sourceID, "Reply with exactly this token and nothing else: "+marker)
 	waitForConversationMarker(t, c, sourceID, marker, 4*time.Minute)
 	// Message history can expose the final ACP chunk just before the provisioner
 	// clears its busy flag. Let that state settle before asking for a checkpoint.
@@ -98,6 +127,11 @@ func TestSessionContextTemplateStateMachine(t *testing.T) {
 
 	restoredID := start(workspace.ID)
 	t.Cleanup(func() { deleteSession(restoredID) })
+	waitForSessionStatus(t, c, marker, restoredID, 4*time.Minute, "active", "running")
+	// A restored ACP resumes its private conversation state; the new public
+	// session does not replay the source session's API message log. Ask a
+	// follow-up that can only succeed when the prior turn was restored.
+	sendPrompt(restoredID, "Reply with exactly the token I asked you to repeat in our previous turn. Do not add any other text.")
 	waitForConversationMarker(t, c, restoredID, marker, 4*time.Minute)
 	t.Logf("ready template %s restored snapshot into session %s after source %s became templated", workspace.ID, restoredID, sourceID)
 }

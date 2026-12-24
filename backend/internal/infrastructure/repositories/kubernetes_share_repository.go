@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -21,23 +22,27 @@ const (
 	ShareConfigMapDataKey = "shares.json"
 	// ShareSecretName is the Secret used for bearer share metadata.
 	ShareSecretName = "agentapi-session-shares"
-	// LabelShare is the label key for share resources
-	LabelShare = "agentapi.proxy/shares"
+	// LabelShareSecret identifies a Secret containing session shares.
+	LabelShareSecret = "agentapi.proxy/share-secret"
 )
 
 // shareDataJSON is the JSON structure stored in ConfigMap
 type shareDataJSON struct {
-	Shares         map[string]*shareJSON `json:"shares"`           // token -> share
-	SessionToToken map[string]string     `json:"session_to_token"` // sessionID -> token
+	resourceVersion string
+	secretExists    bool
+	Shares          map[string]*shareJSON `json:"shares"`           // token -> share
+	SessionToToken  map[string]string     `json:"session_to_token"` // sessionID -> token
 }
 
 // shareJSON is the JSON representation of a single share
 type shareJSON struct {
-	Token     string     `json:"token"`
-	SessionID string     `json:"session_id"`
-	CreatedBy string     `json:"created_by"`
-	CreatedAt time.Time  `json:"created_at"`
-	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+	Mode      entities.SessionShareMode `json:"mode,omitempty"`
+	TeamID    string                    `json:"team_id,omitempty"`
+	Token     string                    `json:"token"`
+	SessionID string                    `json:"session_id"`
+	CreatedBy string                    `json:"created_by"`
+	CreatedAt time.Time                 `json:"created_at"`
+	ExpiresAt *time.Time                `json:"expires_at,omitempty"`
 }
 
 // KubernetesShareRepository implements ShareRepository using a Kubernetes
@@ -66,10 +71,7 @@ func (r *KubernetesShareRepository) Save(share *entities.SessionShare) error {
 	// Load existing data
 	data, err := r.loadData(ctx)
 	if err != nil {
-		data = &shareDataJSON{
-			Shares:         make(map[string]*shareJSON),
-			SessionToToken: make(map[string]string),
-		}
+		return err
 	}
 
 	// Remove old share if exists for this session
@@ -80,6 +82,8 @@ func (r *KubernetesShareRepository) Save(share *entities.SessionShare) error {
 	// Add new share
 	data.Shares[share.Token()] = &shareJSON{
 		Token:     share.Token(),
+		Mode:      share.Mode,
+		TeamID:    share.TeamID,
 		SessionID: share.SessionID(),
 		CreatedBy: share.CreatedBy(),
 		CreatedAt: share.CreatedAt(),
@@ -107,7 +111,9 @@ func (r *KubernetesShareRepository) FindByToken(token string) (*entities.Session
 		return nil, fmt.Errorf("share not found for token")
 	}
 
-	return entities.NewSessionShareWithToken(sj.Token, sj.SessionID, sj.CreatedBy, sj.CreatedAt, sj.ExpiresAt), nil
+	share := entities.NewSessionShareWithToken(sj.Token, sj.SessionID, sj.CreatedBy, sj.CreatedAt, sj.ExpiresAt)
+	share.Mode, share.TeamID = sj.Mode, sj.TeamID
+	return share, nil
 }
 
 // FindBySessionID retrieves a share by session ID
@@ -118,20 +124,22 @@ func (r *KubernetesShareRepository) FindBySessionID(sessionID string) (*entities
 	ctx := context.Background()
 	data, err := r.loadData(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("share not found for session: %s", sessionID)
+		return nil, err
 	}
 
 	token, exists := data.SessionToToken[sessionID]
 	if !exists {
-		return nil, fmt.Errorf("share not found for session: %s", sessionID)
+		return nil, portrepos.ErrShareNotFound
 	}
 
 	sj, exists := data.Shares[token]
 	if !exists {
-		return nil, fmt.Errorf("share not found for session: %s", sessionID)
+		return nil, portrepos.ErrShareNotFound
 	}
 
-	return entities.NewSessionShareWithToken(sj.Token, sj.SessionID, sj.CreatedBy, sj.CreatedAt, sj.ExpiresAt), nil
+	share := entities.NewSessionShareWithToken(sj.Token, sj.SessionID, sj.CreatedBy, sj.CreatedAt, sj.ExpiresAt)
+	share.Mode, share.TeamID = sj.Mode, sj.TeamID
+	return share, nil
 }
 
 // Delete removes a share by session ID
@@ -142,12 +150,12 @@ func (r *KubernetesShareRepository) Delete(sessionID string) error {
 	ctx := context.Background()
 	data, err := r.loadData(ctx)
 	if err != nil {
-		return fmt.Errorf("share not found for session: %s", sessionID)
+		return err
 	}
 
 	token, exists := data.SessionToToken[sessionID]
 	if !exists {
-		return fmt.Errorf("share not found for session: %s", sessionID)
+		return portrepos.ErrShareNotFound
 	}
 
 	delete(data.Shares, token)
@@ -227,6 +235,8 @@ func (r *KubernetesShareRepository) loadData(ctx context.Context) (*shareDataJSO
 		if err := json.Unmarshal(dataBytes, &data); err != nil {
 			return nil, fmt.Errorf("failed to unmarshal shares data: %w", err)
 		}
+		data.resourceVersion = secret.ResourceVersion
+		data.secretExists = true
 		return &data, nil
 	}
 	if !errors.IsNotFound(secretErr) {
@@ -237,7 +247,7 @@ func (r *KubernetesShareRepository) loadData(ctx context.Context) (*shareDataJSO
 	cm, err := r.client.CoreV1().ConfigMaps(r.namespace).Get(ctx, ShareConfigMapName, metav1.GetOptions{})
 	if err != nil {
 		if errors.IsNotFound(err) {
-			return nil, fmt.Errorf("shares configmap not found")
+			return &shareDataJSON{Shares: make(map[string]*shareJSON), SessionToToken: make(map[string]string)}, nil
 		}
 		return nil, fmt.Errorf("failed to get shares configmap: %w", err)
 	}
@@ -267,7 +277,7 @@ func (r *KubernetesShareRepository) saveData(ctx context.Context, data *shareDat
 			Name:      ShareSecretName,
 			Namespace: r.namespace,
 			Labels: map[string]string{
-				LabelShare: "true",
+				LabelShareSecret: "true",
 			},
 		},
 		Type: corev1.SecretTypeOpaque,
@@ -276,24 +286,11 @@ func (r *KubernetesShareRepository) saveData(ctx context.Context, data *shareDat
 		},
 	}
 
-	// Try to create first
-	_, err = r.client.CoreV1().Secrets(r.namespace).Create(ctx, secret, metav1.CreateOptions{})
-	if err != nil {
-		if errors.IsAlreadyExists(err) {
-			// Update existing
-			current, getErr := r.client.CoreV1().Secrets(r.namespace).Get(ctx, ShareSecretName, metav1.GetOptions{})
-			if getErr != nil {
-				return fmt.Errorf("failed to load shares secret for update: %w", getErr)
-			}
-			secret.ResourceVersion = current.ResourceVersion
-			_, err = r.client.CoreV1().Secrets(r.namespace).Update(ctx, secret, metav1.UpdateOptions{})
-			if err != nil {
-				return fmt.Errorf("failed to update shares secret: %w", err)
-			}
-			return nil
-		}
-		return fmt.Errorf("failed to create shares secret: %w", err)
+	if !data.secretExists {
+		_, err = r.client.CoreV1().Secrets(r.namespace).Create(ctx, secret, metav1.CreateOptions{})
+	} else {
+		secret.ResourceVersion = data.resourceVersion
+		_, err = r.client.CoreV1().Secrets(r.namespace).Update(ctx, secret, metav1.UpdateOptions{})
 	}
-
-	return nil
+	return err
 }

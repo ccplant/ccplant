@@ -1,0 +1,473 @@
+'use client'
+
+import { SettingsPageHeader } from '@/components/settings'
+import { useState, useCallback, useEffect } from 'react'
+import type { SandboxPolicy, UpdateSandboxPolicyRequest } from '@/types/sandbox_policy'
+import { createAgentAPIProxyClientFromStorage, AgentAPIProxyError } from '@/lib/agentapi-proxy-client'
+import SandboxPolicySettingsPanel from '@/app/components/SandboxPolicySettingsPanel'
+import CopyableResourceId from '@/app/components/CopyableResourceId'
+import { actionClass } from '@/design-system'
+import { useSettingsScope } from '../../SettingsScopeContext'
+import { Plus } from 'lucide-react'
+
+// ---- Session Domain Import Page ----
+interface SessionDomainImportPanelProps {
+  onClose: () => void
+  policy: SandboxPolicy
+  onImported: () => void
+}
+
+function SessionDomainImportPanel({ onClose, policy, onImported }: SessionDomainImportPanelProps) {
+  const [domains, setDomains] = useState<{ allowed: string[]; denied: string[]; ignored: string[]; updated_at?: string } | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [selectedDomains, setSelectedDomains] = useState<Set<string>>(new Set())
+  // Track domains already registered in the policy (pre-existing + just added this session)
+  const [registeredDomains, setRegisteredDomains] = useState<Set<string>>(new Set())
+  // Track locally ignored domains (synced from server on fetch)
+  const [ignoredDomains, setIgnoredDomains] = useState<Set<string>>(new Set())
+  const [showHidden, setShowHidden] = useState(false)
+  const [activeTab, setActiveTab] = useState<'denied' | 'allowed'>('denied')
+  const [isSaving, setIsSaving] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [success, setSuccess] = useState<string | null>(null)
+
+  const fetchDomains = useCallback(async () => {
+    setLoading(true)
+    setDomains(null)
+    setSelectedDomains(new Set())
+    setError(null)
+    setSuccess(null)
+    try {
+      const client = createAgentAPIProxyClientFromStorage()
+      const result = await client.getSandboxPolicyDomains(policy.id)
+      setDomains(result)
+      setIgnoredDomains(new Set(result.ignored ?? []))
+    } catch (err) {
+      if (err instanceof AgentAPIProxyError && err.status === 501) {
+        setError('ドメイン収集機能が利用できません')
+      } else {
+        setError('ドメインデータの取得に失敗しました')
+      }
+    } finally {
+      setLoading(false)
+    }
+  }, [policy.id])
+
+  useEffect(() => {
+    setActiveTab('denied')
+    setShowHidden(false)
+    // Seed registered set from the policy's current domain list
+    const isAllowlist = (policy.allowed_domains?.length ?? 0) > 0 || (policy.denied_domains?.length ?? 0) === 0
+    setRegisteredDomains(new Set(isAllowlist ? (policy.allowed_domains ?? []) : (policy.denied_domains ?? [])))
+    fetchDomains()
+  }, [fetchDomains, policy.allowed_domains, policy.denied_domains])
+
+  const toggleDomain = (domain: string) => {
+    setSelectedDomains((prev) => {
+      const next = new Set(prev)
+      if (next.has(domain)) next.delete(domain)
+      else next.add(domain)
+      return next
+    })
+  }
+
+  const handleAddToPolicy = async () => {
+    if (selectedDomains.size === 0) return
+    setIsSaving(true)
+    setError(null)
+    setSuccess(null)
+    try {
+      const client = createAgentAPIProxyClientFromStorage()
+      const toAdd = Array.from(selectedDomains)
+      const isAllowlist = (policy.allowed_domains?.length ?? 0) > 0 || (policy.denied_domains?.length ?? 0) === 0
+      const update: UpdateSandboxPolicyRequest = isAllowlist
+        ? { allowed_domains: [...new Set([...(policy.allowed_domains ?? []), ...toAdd])] }
+        : { denied_domains: (policy.denied_domains ?? []).filter((d) => !toAdd.includes(d)) }
+      await client.updateSandboxPolicy(policy.id, update)
+      setSuccess(`${toAdd.length} 件のドメインをポリシーに追加しました`)
+      setSelectedDomains(new Set())
+      setRegisteredDomains((prev) => new Set([...prev, ...toAdd]))
+      onImported()
+    } catch (err) {
+      setError(err instanceof AgentAPIProxyError ? err.message : 'ポリシーの更新に失敗しました')
+    } finally {
+      setIsSaving(false)
+    }
+  }
+
+  const handleHideDomain = async (domain: string) => {
+    const newIgnored = new Set(ignoredDomains)
+    newIgnored.add(domain)
+    setIgnoredDomains(newIgnored)
+    setSelectedDomains((prev) => {
+      const next = new Set(prev)
+      next.delete(domain)
+      return next
+    })
+    try {
+      const client = createAgentAPIProxyClientFromStorage()
+      await client.updateIgnoredSandboxPolicyDomains(policy.id, Array.from(newIgnored))
+    } catch {
+      setIgnoredDomains((prev) => {
+        const reverted = new Set(prev)
+        reverted.delete(domain)
+        return reverted
+      })
+      setError('非表示リストの更新に失敗しました')
+    }
+  }
+
+  const handleUnhideDomain = async (domain: string) => {
+    const newIgnored = new Set(ignoredDomains)
+    newIgnored.delete(domain)
+    setIgnoredDomains(newIgnored)
+    try {
+      const client = createAgentAPIProxyClientFromStorage()
+      await client.updateIgnoredSandboxPolicyDomains(policy.id, Array.from(newIgnored))
+    } catch {
+      setIgnoredDomains((prev) => new Set([...prev, domain]))
+      setError('非表示リストの更新に失敗しました')
+    }
+  }
+
+  const currentDomains = (activeTab === 'denied' ? (domains?.denied ?? []) : (domains?.allowed ?? []))
+    .filter((d) => !registeredDomains.has(d) && !ignoredDomains.has(d))
+
+  const ignoredDomainsForTab = (activeTab === 'denied' ? (domains?.denied ?? []) : (domains?.allowed ?? []))
+    .filter((d) => !registeredDomains.has(d) && ignoredDomains.has(d))
+
+  const tabs = [
+    { id: 'denied' as const, label: 'ブロック済み', count: domains?.denied.length ?? 0, tone: 'red' },
+    { id: 'allowed' as const, label: '許可済み', count: domains?.allowed.length ?? 0, tone: 'green' },
+  ]
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+        <div className="min-w-0">
+          <button
+            type="button"
+            onClick={onClose}
+            className="mb-3 inline-flex items-center gap-1.5 text-sm font-medium text-gray-500 hover:text-gray-800 dark:text-gray-400 dark:hover:text-gray-200"
+          >
+            <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
+            </svg>
+            一覧へ戻る
+          </button>
+          <h1 className="text-xl font-bold text-gray-900 dark:text-white">検出ドメインを確認</h1>
+          <p className="mt-1 break-words text-sm text-gray-500 dark:text-gray-400">
+            ポリシー: {policy.name}
+            {!loading && domains?.updated_at && ` / 最終更新: ${new Date(domains.updated_at).toLocaleString('ja-JP')}`}
+          </p>
+        </div>
+        <button
+          onClick={fetchDomains}
+          disabled={loading}
+          className="inline-flex w-full items-center justify-center rounded-lg border border-blue-200 bg-white px-4 py-2 text-sm font-medium text-blue-600 transition-colors hover:bg-blue-50 disabled:opacity-50 dark:border-blue-800 dark:bg-gray-800 dark:text-blue-400 dark:hover:bg-blue-900/20 sm:w-auto"
+        >
+          再取得
+        </button>
+      </div>
+
+      <div className="grid gap-5 lg:grid-cols-[220px_minmax(0,1fr)]">
+        <aside className="lg:sticky lg:top-20 lg:self-start">
+          <div className="rounded-lg border border-gray-200 bg-white p-2 dark:border-gray-700 dark:bg-gray-800">
+            <nav className="grid grid-cols-2 gap-2 lg:grid-cols-1" aria-label="検出ドメイン">
+              {tabs.map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => {
+                    setActiveTab(tab.id)
+                    setShowHidden(false)
+                  }}
+                  className={`min-w-0 rounded-md px-3 py-2 text-left transition-colors ${
+                    activeTab === tab.id
+                      ? tab.tone === 'red'
+                        ? 'bg-red-50 text-red-700 dark:bg-red-900/30 dark:text-red-200'
+                        : 'bg-green-50 text-green-700 dark:bg-green-900/30 dark:text-green-200'
+                      : 'text-gray-600 hover:bg-gray-50 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-gray-700 dark:hover:text-gray-100'
+                  }`}
+                >
+                  <span className="block truncate text-sm font-medium">{tab.label}</span>
+                  <span className="mt-0.5 block text-xs opacity-75">{tab.count} 件</span>
+                </button>
+              ))}
+            </nav>
+          </div>
+        </aside>
+
+        <section className="min-w-0 rounded-lg border border-gray-200 bg-white dark:border-gray-700 dark:bg-gray-800">
+          <div className="space-y-4 p-5 md:p-6">
+            {error && (
+              <div className="p-3 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg">
+                <p className="text-sm text-red-700 dark:text-red-400">{error}</p>
+              </div>
+            )}
+            {success && (
+              <div className="p-3 bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-800 rounded-lg">
+                <p className="text-sm text-green-700 dark:text-green-400">{success}</p>
+              </div>
+            )}
+
+            {loading && (
+              <div className="flex items-center justify-center py-12 gap-2 text-gray-400">
+                <svg className="animate-spin w-5 h-5" fill="none" viewBox="0 0 24 24">
+                  <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                  <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z" />
+                </svg>
+                <span className="text-sm">セッションのアクセスログを収集中...</span>
+              </div>
+            )}
+
+            {!loading && domains && domains.allowed.length === 0 && domains.denied.length === 0 && (
+              <p className="text-sm text-gray-400 text-center py-10">
+                まだドメインが収集されていません。このポリシーを使用したセッションが起動されると自動的に収集されます。
+              </p>
+            )}
+
+            {!loading && domains && (domains.allowed.length > 0 || domains.denied.length > 0) && (
+              <>
+                <div>
+                  <h2 className="text-base font-semibold text-gray-900 dark:text-white">
+                    {activeTab === 'denied' ? 'ブロック済みドメイン' : '許可済みドメイン'}
+                  </h2>
+                  <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
+                    まだポリシーに反映していない検出ドメインを確認できます。
+                  </p>
+                </div>
+
+                {currentDomains.length === 0 && ignoredDomainsForTab.length === 0 ? (
+                  <p className="text-sm text-gray-400 text-center py-8">
+                    {activeTab === 'denied' ? 'ブロックされたドメインはありません' : '許可されたドメインはありません'}
+                  </p>
+                ) : (
+                  <div className="space-y-1 max-h-[55vh] overflow-y-auto">
+                    {currentDomains.map((domain) => (
+                      <div key={domain} className="flex items-center gap-2 px-2 py-1.5 rounded hover:bg-gray-50 dark:hover:bg-gray-700">
+                        <input
+                          type="checkbox"
+                          checked={selectedDomains.has(domain)}
+                          onChange={() => toggleDomain(domain)}
+                          className="rounded border-gray-300 dark:border-gray-600 text-blue-600 shrink-0"
+                        />
+                        <span className={`min-w-0 flex-1 truncate font-mono text-sm ${
+                          activeTab === 'denied' ? 'text-red-600 dark:text-red-400' : 'text-green-600 dark:text-green-400'
+                        }`}>
+                          {domain}
+                        </span>
+                        <button
+                          onClick={() => handleHideDomain(domain)}
+                          title="このドメインを非表示にする"
+                          className="shrink-0 text-xs text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 px-1.5 py-0.5 rounded border border-gray-200 dark:border-gray-600 hover:border-gray-400 dark:hover:border-gray-400 transition-colors"
+                        >
+                          非表示
+                        </button>
+                      </div>
+                    ))}
+                    {ignoredDomainsForTab.length > 0 && (
+                      <>
+                        <button
+                          onClick={() => setShowHidden((v) => !v)}
+                          className="w-full text-xs text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 py-1.5 text-center transition-colors"
+                        >
+                          {showHidden ? '非表示ドメインを隠す' : `非表示のドメイン ${ignoredDomainsForTab.length} 件を表示`}
+                        </button>
+                        {showHidden && ignoredDomainsForTab.map((domain) => (
+                          <div key={domain} className="flex items-center gap-2 px-2 py-1.5 rounded bg-gray-50 dark:bg-gray-700/50 opacity-60">
+                            <span className="min-w-0 flex-1 truncate font-mono text-sm text-gray-400 dark:text-gray-500 line-through">
+                              {domain}
+                            </span>
+                            <button
+                              onClick={() => handleUnhideDomain(domain)}
+                              title="このドメインを再表示する"
+                              className="shrink-0 text-xs text-blue-500 hover:text-blue-700 dark:hover:text-blue-300 px-1.5 py-0.5 rounded border border-blue-200 dark:border-blue-700 hover:border-blue-400 transition-colors"
+                            >
+                              再表示
+                            </button>
+                          </div>
+                        ))}
+                      </>
+                    )}
+                  </div>
+                )}
+
+                {selectedDomains.size > 0 && (
+                  <div className="border-t border-gray-200 pt-4 dark:border-gray-700">
+                    <button
+                      onClick={handleAddToPolicy}
+                      disabled={isSaving}
+                      className="w-full px-4 py-2 text-sm bg-blue-600 hover:bg-blue-700 disabled:bg-gray-300 dark:disabled:bg-gray-600 text-white rounded-lg transition-colors disabled:cursor-not-allowed"
+                    >
+                      {isSaving ? '追加中...' : `選択した ${selectedDomains.size} 件をポリシーに追加`}
+                    </button>
+                    <p className="text-xs text-gray-400 mt-1 text-center">
+                      {(policy.allowed_domains?.length ?? 0) > 0 ? '許可リストに追加されます' : '拒否リストから除外されます'}
+                    </p>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+
+          <div className="flex items-center justify-end px-5 py-4 border-t border-gray-200 dark:border-gray-700">
+            <button onClick={onClose} className="w-full px-4 py-2 text-sm text-gray-700 dark:text-gray-300 bg-white dark:bg-gray-700 border border-gray-300 dark:border-gray-600 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-600 transition-colors sm:w-auto">
+              一覧へ戻る
+            </button>
+          </div>
+        </section>
+      </div>
+    </div>
+  )
+}
+
+// ---- Policy Card ----
+function PolicyCard({
+  policy,
+  onEdit,
+  onDelete,
+  onImportDomains,
+}: {
+  policy: SandboxPolicy
+  onEdit: () => void
+  onDelete: () => void
+  onImportDomains: () => void
+}) {
+  const domains = policy.allowed_domains?.length
+    ? { mode: '許可リスト', list: policy.allowed_domains }
+    : policy.denied_domains?.length
+    ? { mode: '拒否リスト', list: policy.denied_domains }
+    : null
+
+  return (
+    <div className="min-w-0 bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-5 flex flex-col gap-3">
+      <div>
+        <div className="flex min-w-0 items-center gap-2">
+          <h3 className="min-w-0 truncate font-semibold text-gray-900 dark:text-white">{policy.name}</h3>
+          {policy.count_mode && (
+            <span className="inline-flex items-center px-1.5 py-0.5 rounded text-xs font-medium bg-yellow-100 dark:bg-yellow-900/30 text-yellow-700 dark:text-yellow-300">
+              カウント
+            </span>
+          )}
+        </div>
+        {policy.description && <p className="text-sm text-gray-500 dark:text-gray-400 mt-0.5">{policy.description}</p>}
+      </div>
+      <div className="flex flex-wrap gap-2">
+        <button onClick={onImportDomains} title="検出ドメインを確認" className="text-xs px-2 py-1 rounded border border-blue-200 dark:border-blue-800 text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/20">
+          検出ドメインを確認
+        </button>
+        <button onClick={onEdit} className="text-xs px-2 py-1 rounded border border-gray-300 dark:border-gray-600 text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-700">編集</button>
+        <button onClick={onDelete} className="text-xs px-2 py-1 rounded border border-red-200 dark:border-red-800 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20">削除</button>
+      </div>
+      {domains ? (
+        <div>
+          <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 mb-2">{domains.mode}</span>
+          <ul className="text-xs font-mono text-gray-600 dark:text-gray-400 space-y-0.5">
+            {domains.list.slice(0, 5).map((d) => <li key={d} className="truncate">{d}</li>)}
+            {domains.list.length > 5 && <li className="text-gray-400">... 他 {domains.list.length - 5} 件</li>}
+          </ul>
+        </div>
+      ) : (
+        <p className="text-xs text-gray-400">ドメイン未設定</p>
+      )}
+      <CopyableResourceId id={policy.id} />
+    </div>
+  )
+}
+
+// ---- Main Page ----
+export default function SandboxPoliciesPage() {
+  const [policies, setPolicies] = useState<SandboxPolicy[]>([])
+  const [loading, setLoading] = useState(true)
+  const [isFormOpen, setIsFormOpen] = useState(false)
+  const [editing, setEditing] = useState<SandboxPolicy | null>(null)
+  const [importTarget, setImportTarget] = useState<SandboxPolicy | null>(null)
+  const { scopeKind, scopeId } = useSettingsScope()
+
+  const load = useCallback(async () => {
+    setLoading(true)
+    try {
+      const client = createAgentAPIProxyClientFromStorage()
+      const res = await client.getSandboxPolicies(
+        scopeKind === 'team' ? { scope: 'team', team_id: scopeId } : { scope: 'user' }
+      )
+      setPolicies(res.sandbox_policies || [])
+    } catch {
+      setPolicies([])
+    } finally {
+      setLoading(false)
+    }
+  }, [scopeKind, scopeId])
+
+  useEffect(() => { load() }, [load])
+
+  const handleDelete = async (policy: SandboxPolicy) => {
+    if (!confirm(`「${policy.name}」を削除しますか？`)) return
+    try {
+      const client = createAgentAPIProxyClientFromStorage()
+      await client.deleteSandboxPolicy(policy.id)
+      await load()
+    } catch (err) {
+      alert(err instanceof Error ? err.message : '削除に失敗しました')
+    }
+  }
+
+  return (
+    <section>
+      {importTarget ? (
+        <SessionDomainImportPanel
+          onClose={() => setImportTarget(null)}
+          policy={importTarget}
+          onImported={load}
+        />
+      ) : isFormOpen ? (
+        <SandboxPolicySettingsPanel
+          onClose={() => { setIsFormOpen(false); setEditing(null) }}
+          onSuccess={() => { setIsFormOpen(false); setEditing(null); load() }}
+          editing={editing}
+          scope={scopeKind === 'team' ? { scope: 'team', team_id: scopeId } : { scope: 'user' }}
+        />
+      ) : (
+        <>
+          <SettingsPageHeader
+            title="Sandbox"
+            description="セッションのネットワークアクセスルールを定義し、プロファイルから再利用します。"
+            action={<button type="button" onClick={() => { setEditing(null); setIsFormOpen(true) }} className={actionClass('primary')}><Plus className="h-4 w-4" />新しいポリシー</button>}
+          />
+
+          {loading ? (
+            <div className="text-center py-12 text-gray-400">読み込み中...</div>
+          ) : policies.length === 0 ? (
+            <div className="text-center py-16">
+              <div className="w-12 h-12 rounded-full bg-gray-100 dark:bg-gray-800 flex items-center justify-center mx-auto mb-4">
+                <svg className="w-6 h-6 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" />
+                </svg>
+              </div>
+              <p className="text-gray-500 dark:text-gray-400 mb-4">ポリシーがまだありません</p>
+              <button
+                onClick={() => { setEditing(null); setIsFormOpen(true) }}
+                className="inline-flex items-center px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium rounded-lg transition-colors"
+              >
+                最初のポリシーを作成
+              </button>
+            </div>
+          ) : (
+            <div className="grid min-w-0 gap-4 sm:grid-cols-2">
+              {policies.map((policy) => (
+                <PolicyCard
+                  key={policy.id}
+                  policy={policy}
+                  onEdit={() => { setEditing(policy); setIsFormOpen(true) }}
+                  onDelete={() => handleDelete(policy)}
+                  onImportDomains={() => setImportTarget(policy)}
+                />
+              ))}
+            </div>
+          )}
+        </>
+      )}
+    </section>
+  )
+}

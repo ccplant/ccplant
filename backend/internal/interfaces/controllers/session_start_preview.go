@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
 )
 
 var previewSecretKeys = map[string]struct{}{
@@ -25,12 +27,14 @@ func redactSessionStartPreview(input interface{}) (interface{}, []string, error)
 		return nil, nil, err
 	}
 	redactions := make([]string, 0)
-	redactPreviewNode(value, "", false, &redactions)
+	settings, _ := input.(*sessionsettings.SessionSettings)
+	redactMountedRouting := settings != nil && settings.CompatibleAPISecretMounted
+	redactPreviewNode(value, "", false, redactMountedRouting, &redactions)
 	sort.Strings(redactions)
 	return value, redactions, nil
 }
 
-func redactPreviewNode(value interface{}, path string, redactValues bool, redactions *[]string) {
+func redactPreviewNode(value interface{}, path string, redactValues, redactMountedRouting bool, redactions *[]string) {
 	switch node := value.(type) {
 	case map[string]interface{}:
 		for key, child := range node {
@@ -38,17 +42,29 @@ func redactPreviewNode(value interface{}, path string, redactValues bool, redact
 			keyLower := strings.ToLower(key)
 			_, secretKey := previewSecretKeys[keyLower]
 			containerSecrets := keyLower == "env" || keyLower == "environment" || keyLower == "headers"
-			if redactValues || secretKey {
+			if redactValues || secretKey || (redactMountedRouting && isMountedRoutingPath(childPath)) {
 				node[key] = "<redacted>"
 				*redactions = append(*redactions, childPath)
 				continue
 			}
-			redactPreviewNode(child, childPath, containerSecrets, redactions)
+			redactPreviewNode(child, childPath, containerSecrets, redactMountedRouting, redactions)
 		}
 	case []interface{}:
 		for index, child := range node {
-			redactPreviewNode(child, fmt.Sprintf("%s/%d", path, index), redactValues, redactions)
+			redactPreviewNode(child, fmt.Sprintf("%s/%d", path, index), redactValues, redactMountedRouting, redactions)
 		}
+	}
+}
+
+func isMountedRoutingPath(path string) bool {
+	switch path {
+	case "/codex_connection/base_url", "/codex_connection/endpoint_path",
+		"/claude_connection/base_url", "/claude_connection/endpoint_path",
+		"/pi/connection/base_url", "/pi/connection/endpoint_path",
+		"/pi/models_json/providers/ccplant/baseUrl":
+		return true
+	default:
+		return false
 	}
 }
 

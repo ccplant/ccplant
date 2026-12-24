@@ -20,6 +20,7 @@ import (
 	core "github.com/takutakahashi/agentapi-proxy/internal/core/esmcontrol"
 	infraesmcontrol "github.com/takutakahashi/agentapi-proxy/internal/infrastructure/esmcontrol"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/pkg/heartbeat"
 	"github.com/takutakahashi/agentapi-proxy/pkg/telemetry"
 )
 
@@ -105,11 +106,12 @@ func (c *SessionRuntimeController) UpdateStatus(ctx echo.Context) error {
 	return ctx.NoContent(http.StatusNoContent)
 }
 
-func (c *SessionRuntimeController) authorize(ctx echo.Context) (*repositories.SessionRoute, int) {
-	if c == nil || c.store == nil || c.routes == nil {
+// AuthorizeSessionRuntimeCredential checks the token and generation bound to a session route.
+func AuthorizeSessionRuntimeCredential(ctx echo.Context, routes repositories.SessionRouteRepository) (*repositories.SessionRoute, int) {
+	if routes == nil {
 		return nil, http.StatusUnauthorized
 	}
-	route, err := c.routes.Get(ctx.Request().Context(), ctx.Param("sessionId"))
+	route, err := routes.Get(ctx.Request().Context(), ctx.Param("sessionId"))
 	if err != nil || route == nil || route.Transport != repositories.SessionRouteTransportDirectRuntime || route.RuntimeTokenHash == "" {
 		return nil, http.StatusUnauthorized
 	}
@@ -130,6 +132,18 @@ func (c *SessionRuntimeController) authorize(ctx echo.Context) (*repositories.Se
 	if subtle.ConstantTimeCompare([]byte(actual), []byte(route.RuntimeTokenHash)) != 1 {
 		return nil, http.StatusUnauthorized
 	}
+	return route, http.StatusOK
+}
+
+func (c *SessionRuntimeController) authorize(ctx echo.Context) (*repositories.SessionRoute, int) {
+	if c == nil || c.store == nil {
+		return nil, http.StatusUnauthorized
+	}
+	route, status := AuthorizeSessionRuntimeCredential(ctx, c.routes)
+	if status != http.StatusOK {
+		return route, status
+	}
+	generation := route.Generation
 	if c.runners != nil {
 		if err := c.runners.MarkStarted(ctx.Request().Context(), route.SessionID, generation); err != nil && !errors.Is(err, runnercore.ErrNotFound) {
 			status := http.StatusServiceUnavailable
@@ -144,13 +158,22 @@ func (c *SessionRuntimeController) authorize(ctx echo.Context) (*repositories.Se
 }
 
 func (c *SessionRuntimeController) WaitRequests(ctx echo.Context) error {
+	return observeHeartbeat(ctx, "controllers.SessionRuntimeController.WaitRequests", heartbeat.RuntimePoll, ctx.Param("sessionId"), func(stage *string) error {
+		return c.waitRequests(ctx, stage)
+	})
+}
+
+func (c *SessionRuntimeController) waitRequests(ctx echo.Context, stage *string) error {
+	*stage = "authorize_runtime"
 	route, status := c.authorize(ctx)
 	if status != http.StatusOK {
 		return ctx.NoContent(status)
 	}
+	*stage = "persist_runtime_liveness"
 	if err := c.store.TouchManager(ctx.Request().Context(), route.SessionID, ctx.QueryParam("instance_id")); err != nil {
 		return c.unavailableJSON(ctx, route, "touch manager", err)
 	}
+	*stage = "read_runtime_commands"
 	requests, err := c.store.ReadCommands(ctx.Request().Context(), route.SessionID, ctx.QueryParam("after"), parseWait(ctx.QueryParam("wait")), parseControlCount(ctx.QueryParam("count")))
 	if err != nil {
 		return c.unavailableJSON(ctx, route, "read commands", err)

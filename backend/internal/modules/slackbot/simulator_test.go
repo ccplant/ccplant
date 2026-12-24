@@ -161,6 +161,8 @@ func TestSimulateSlackBotEventCanCreateRealSession(t *testing.T) {
 	assert.Equal(t, result.Plan.SessionID, result.Session.ID)
 	assert.Equal(t, "active", result.Session.Status)
 	assert.False(t, result.Session.Reused)
+	require.NotNil(t, result.RelayCursor)
+	assert.Equal(t, "-1", *result.RelayCursor)
 	assert.Equal(t, 1, manager.createdCount())
 }
 

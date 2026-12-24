@@ -1,5 +1,45 @@
 {{- $session := .Values.session | default dict -}}
-{{- if or $session.nodeSelector $session.affinity $session.tolerations $session.podTemplate }}
+{{- if hasKey $session "podTemplate" -}}
+{{- fail "session.podTemplate was removed; use the dedicated runner Pod settings" -}}
+{{- end -}}
+{{- $podTemplate := dict -}}
+{{- with $session.podAnnotations -}}
+{{- $_ := set $podTemplate "metadata" (dict "annotations" .) -}}
+{{- end -}}
+{{- $identity := include "session-manager.workloadIdentity" $session | fromYaml -}}
+{{- $podResources := $session.podResources | default dict -}}
+{{- $hasSessionSettings := or $session.nodeSelector $session.affinity $session.tolerations $podResources.requests $podResources.limits -}}
+{{- if or .Values.extraContainers .Values.extraVolumes $identity.env -}}
+{{- $podSpec := dict -}}
+{{- with .Values.extraContainers -}}
+{{- $_ := set $podSpec "containers" (concat (get $podSpec "containers" | default list) .) -}}
+{{- end -}}
+{{- with .Values.extraVolumes -}}
+{{- $_ := set $podSpec "volumes" (concat (get $podSpec "volumes" | default list) .) -}}
+{{- end -}}
+{{- if $identity.env -}}
+{{- if not $session.serviceAccount.create -}}
+{{- fail "session workload identity requires session.serviceAccount.create=true" -}}
+{{- end -}}
+{{- $containers := get $podSpec "containers" | default list -}}
+{{- $agent := dict "name" "agentapi" -}}
+{{- $hasAgent := false -}}
+{{- range $containers -}}
+{{- if eq .name "agentapi" -}}
+{{- $agent = . -}}
+{{- $hasAgent = true -}}
+{{- end -}}
+{{- end -}}
+{{- if not $hasAgent -}}
+{{- $_ := set $podSpec "containers" (append $containers $agent) -}}
+{{- end -}}
+{{- $_ := set $agent "env" (concat ($agent.env | default list) $identity.env) -}}
+{{- $_ := set $agent "volumeMounts" (concat ($agent.volumeMounts | default list) $identity.volumeMounts) -}}
+{{- $_ := set $podSpec "volumes" (concat (get $podSpec "volumes" | default list) $identity.volumes) -}}
+{{- end -}}
+{{- $_ := set $podTemplate "spec" $podSpec -}}
+{{- end -}}
+{{- if or $hasSessionSettings $podTemplate }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -7,9 +47,13 @@ metadata:
   labels:
     {{- include "session-manager.labels" . | nindent 4 }}
 data:
-  {{- if or $session.nodeSelector $session.affinity $session.tolerations }}
+  {{- if $hasSessionSettings }}
   k8s-session-config.yaml: |
     kubernetes_session:
+      {{- if or $podResources.requests $podResources.limits }}
+      pod_resources:
+        {{- toYaml $podResources | nindent 8 }}
+      {{- end }}
       {{- with $session.nodeSelector }}
       node_selector:
         {{- toYaml . | nindent 8 }}
@@ -23,7 +67,7 @@ data:
         {{- toYaml . | nindent 8 }}
       {{- end }}
   {{- end }}
-  {{- with $session.podTemplate }}
+  {{- with $podTemplate }}
   session-pod-template.yaml: |
     {{- toYaml . | nindent 4 }}
   {{- end }}

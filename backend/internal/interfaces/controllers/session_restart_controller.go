@@ -437,6 +437,13 @@ func (c *SessionController) waitRestartIdle(ctx context.Context, id string, rout
 
 // Blocks runtime access while settings are changing, including automatic resume.
 func (c *SessionController) checkRestartHold(ctx echo.Context) error {
+	return c.checkRestartHoldFor(ctx, func(ctx echo.Context, owner, scope, team string) bool {
+		az := auth.GetAuthorizationContext(ctx)
+		return az != nil && az.CanAccessResource(owner, scope, team)
+	})
+}
+
+func (c *SessionController) checkRestartHoldFor(ctx echo.Context, canAccess func(echo.Context, string, string, string) bool) error {
 	if authorized, _ := ctx.Get(workerAuthorizedDeleteContextKey).(bool); authorized {
 		return nil
 	}
@@ -451,8 +458,7 @@ func (c *SessionController) checkRestartHold(ctx echo.Context) error {
 	if err != nil {
 		return echo.NewHTTPError(503, "session lifecycle state unavailable")
 	}
-	az := auth.GetAuthorizationContext(ctx)
-	if az == nil || !az.CanAccessResource(cfg.UserID, cfg.Scope, cfg.TeamID) {
+	if !canAccess(ctx, cfg.UserID, cfg.Scope, cfg.TeamID) {
 		return echo.NewHTTPError(403, "session access denied")
 	}
 	if ctx.Request().Method == http.MethodDelete && (cfg.Phase == "failed" || cfg.Phase == "paused") {
@@ -480,25 +486,46 @@ func (c *SessionController) reloadSessionSettings(ctx context.Context, cfg *core
 		if c.sessionProfileRepo == nil {
 			return nil, echo.NewHTTPError(503, "session profiles unavailable")
 		}
-		profile, err := c.sessionProfileRepo.Get(ctx, profileID)
+		var profile *entities.SessionProfile
+		var err error
+		if profileID == start.SessionProfileID && start.SessionProfileVersion > 0 {
+			versionRepo, ok := c.sessionProfileRepo.(repositories.SessionProfileVersionRepository)
+			if !ok {
+				return nil, echo.NewHTTPError(503, "session profile versions unavailable")
+			}
+			profile, err = versionRepo.GetVersion(ctx, profileID, start.SessionProfileVersion)
+		} else {
+			profile, err = c.sessionProfileRepo.Get(ctx, profileID)
+		}
 		if err != nil || profile == nil {
 			return nil, echo.NewHTTPError(422, "session profile unavailable")
 		}
 		if !az.CanAccessResource(profile.UserID(), string(profile.Scope()), profile.TeamID()) {
 			return nil, echo.NewHTTPError(403, "session profile access denied")
 		}
-		profileCfg, err := sessionuc.ResolveEffectiveSessionProfileConfig(
+		profileCfg, err := sessionuc.ResolveEffectiveSessionProfileConfigForTeams(
 			ctx,
 			c.sessionProfileRepo,
 			profile,
 			start.Scope,
 			cfg.UserID,
 			start.TeamID,
+			authorizationTeamIDs(az),
 		)
 		if err != nil {
 			return nil, sessionProfileResolutionHTTPError(err)
 		}
 		applySessionProfile(&start, profile, profileCfg, start.Params != nil && start.Params.Sandbox != nil, start.Params != nil && start.Params.Docker != nil)
+		if profile.Scope() == entities.ScopeTeam && start.Scope != entities.ScopeTeam {
+			source, sourceErr := sessionuc.ResolvePersonalTeamProfileCredentialSource(ctx, c.settingsRepo, cfg.UserID, profile.ID())
+			if sourceErr != nil {
+				return nil, echo.NewHTTPError(503, "team profile credential preference unavailable")
+			}
+			if start.Params == nil {
+				start.Params = &entities.SessionParams{}
+			}
+			start.Params.CredentialSource = source
+		}
 	}
 	// Never allow a team member to select another person's private credentials.
 	if start.Params != nil {

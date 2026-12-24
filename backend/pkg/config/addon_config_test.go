@@ -30,6 +30,7 @@ addons:
       - schedules.read
       - schedules.create
       - webhooks.read
+      - session-profiles.read
     tag_policy:
       required:
         environment: staging
@@ -38,7 +39,7 @@ addons:
 	require.NoError(t, err)
 	addon := loaded.Addons["repository-review"]
 	require.Equal(t, "https://repository-review.addons.example.net", addon.UIOrigin)
-	require.Equal(t, []string{"schedules.read", "schedules.create", "webhooks.read"}, addon.Capabilities)
+	require.Equal(t, []string{"schedules.read", "schedules.create", "webhooks.read", "session-profiles.read"}, addon.Capabilities)
 	require.Equal(t, map[string]string{"environment": "staging"}, addon.TagPolicy.Required)
 	require.Equal(t, []string{"environment", "repository"}, addon.TagPolicy.VisibleKeys)
 }

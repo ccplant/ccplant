@@ -1,0 +1,12 @@
+{
+  "protocolVersion": 1,
+  "agentInfo": {"name": "pi-acp", "title": "pi ACP adapter", "version": "0.0.36"},
+  "authMethods": [{"id": "pi_terminal_login", "name": "Launch pi in the terminal", "description": "Start pi in an interactive terminal to configure API keys or login", "type": "terminal", "args": ["--terminal-login"], "env": {}}],
+  "_meta": {"steering": {"supported": true}},
+  "agentCapabilities": {
+    "loadSession": true,
+    "mcpCapabilities": {"http": false, "sse": false},
+    "promptCapabilities": {"image": true, "audio": false, "embeddedContext": false},
+    "sessionCapabilities": {"list": {}, "close": {}, "delete": {}}
+  }
+}

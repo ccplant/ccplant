@@ -7,7 +7,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -135,4 +137,39 @@ func TestWorkerRelayDoesNotAdvanceCursorBeforeDurableEnqueue(t *testing.T) {
 func TestRelayAgentTextRejectsNonAgentFrames(t *testing.T) {
 	require.Empty(t, relayAgentText(`{"method":"session/update","params":{"update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"secret"}}}}`))
 	require.Empty(t, relayAgentText(`{"method":"other"}`))
+}
+
+func TestWorkerRelayKeepsInitialReplayCursorUntilReplyIsEnqueued(t *testing.T) {
+	headers := make(chan string, 3)
+	var attempts atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		headers <- r.Header.Get("Last-Event-ID")
+		switch attempts.Add(1) {
+		case 1:
+			w.WriteHeader(http.StatusServiceUnavailable)
+		case 2:
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = fmt.Fprint(w, "id: 0\ndata: {\"method\":\"session/update\",\"params\":{\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"first reply\"}}}}\n\n")
+		default:
+			<-r.Context().Done()
+		}
+	}))
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	outbox := &relayOutbox{}
+	relay := NewWorkerRelay(server.URL, "token", &relaySlackClient{}).WithDeliveryOutbox(outbox)
+	assignment := RelayAssignment{SessionID: "s", BotID: "b", Channel: "C", ThreadTS: "1", WorkspaceID: "T", MemberID: "U"}
+	relay.Ensure(ctx, assignment, "xoxb", "-1")
+	for _, want := range []string{"-1", "-1", "0"} {
+		select {
+		case cursor := <-headers:
+			require.Equal(t, want, cursor)
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for relay request")
+		}
+	}
+	outbox.mu.Lock()
+	defer outbox.mu.Unlock()
+	require.Equal(t, []string{"first reply"}, outbox.messages)
 }

@@ -11,10 +11,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/labstack/echo/v4"
 	coreallocation "github.com/takutakahashi/agentapi-proxy/internal/core/sessionallocation"
 	sessionrunnercore "github.com/takutakahashi/agentapi-proxy/internal/core/sessionrunner"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/repositories"
+	"github.com/takutakahashi/agentapi-proxy/internal/interfaces/controllers"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/pkg/config"
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
@@ -36,6 +38,20 @@ func TestNewSessionManagerRuntimeRemoteModeDoesNotRequireRedis(t *testing.T) {
 	_, err := NewSessionManagerRuntime(context.Background(), cfg, false)
 	if err == nil || err.Error() != "session-manager internal API token is required" {
 		t.Fatalf("error = %v, want internal API token required after Redis validation is skipped", err)
+	}
+}
+
+func TestRemoteSessionStateDownloadURLFallsBackToStreamingRoute(t *testing.T) {
+	e := echo.New()
+	provisioner := controllers.NewProvisionerController(nil, nil, nil, nil)
+	registerSessionStateRoutes(e, provisioner, false, true)
+
+	req := httptest.NewRequest(http.MethodGet, "/internal/session-state/runtime-1/download-url?snapshot_id=tpl_snapshot_1", nil)
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusNotImplemented {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusNotImplemented)
 	}
 }
 

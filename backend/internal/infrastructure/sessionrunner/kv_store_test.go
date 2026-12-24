@@ -72,7 +72,10 @@ func TestKVStorePoolBindings(t *testing.T) {
 	require.NoError(t, store.CreateManager(ctx, &core.Manager{ID: "manager-a", Name: "manager-a", Enabled: true}))
 	require.NoError(t, store.CreateLogicalPool(ctx, &core.LogicalPool{Name: "linux", Enabled: true}))
 	require.NoError(t, store.CreatePoolSupplier(ctx, &core.PoolSupplier{Pool: "linux", ManagerID: "manager-a", Enabled: true}))
-	require.NoError(t, store.CreateBinding(ctx, &core.Binding{Pool: "linux", SubjectType: core.SubjectTeam, SubjectID: "org/team", Enabled: true, Priority: 10, MaxConcurrent: 3}))
+	supplier, err := store.GetPoolSupplier(ctx, "manager-a", "linux")
+	require.NoError(t, err)
+	require.Equal(t, 1, supplier.Weight)
+	require.NoError(t, store.CreateBinding(ctx, &core.Binding{Pool: "linux", SubjectType: core.SubjectTeam, SubjectID: "org/team", Enabled: true, Weight: 10, MaxConcurrent: 3}))
 
 	pools, err := store.ListLogicalPools(ctx)
 	require.NoError(t, err)
@@ -396,3 +399,71 @@ func (s *versionedMemoryStore) List(_ context.Context, query kvstore.Query) ([]k
 }
 
 func (s *versionedMemoryStore) Close() error { return nil }
+
+func TestWorkloadIdentityRunnerClaimFences(t *testing.T) {
+	ctx := context.Background()
+	store := newVersionedTestStore(t)
+	stock := func(id, manager, profile, revision string) {
+		var identity *core.WorkloadIdentityRunner
+		if profile != "" {
+			identity = &core.WorkloadIdentityRunner{Profile: profile, Revision: revision}
+		}
+		require.NoError(t, store.CreateRunner(ctx, &core.Runner{
+			ID: id, ManagerID: manager, Pool: "linux", WorkloadIdentity: identity,
+		}))
+	}
+	stock("plain", "manager-a", "", "")
+	stock("stale", "manager-a", "analytics", "old")
+	stock("wrong-manager", "manager-b", "analytics", "current")
+	stock("wrong-profile", "manager-a", "artifacts", "current")
+	stock("matching", "manager-a", "analytics", "current")
+	grant := core.WorkloadIdentityGrant{
+		Subject:   core.WorkloadIdentitySubject{Profile: "analytics", Scope: core.SubjectTeam, UserID: "alice", TeamID: "data"},
+		ManagerID: "manager-a", Revision: "current",
+	}
+	require.NoError(t, store.Enqueue(ctx, &core.Allocation{SessionID: "session-wif", Pool: "linux", WorkloadIdentity: &grant}))
+
+	for _, id := range []string{"plain", "stale", "wrong-manager", "wrong-profile"} {
+		_, found, err := store.ClaimNextAuthorized(ctx, "linux", id, time.Minute, func(context.Context, core.WorkloadIdentityGrant) (bool, error) {
+			t.Fatal("mismatched runner invoked authorization")
+			return false, nil
+		})
+		require.NoError(t, err)
+		require.False(t, found, id)
+	}
+
+	_, found, err := store.ClaimNext(ctx, "linux", "matching", time.Minute)
+	require.NoError(t, err)
+	require.False(t, found)
+
+	_, found, err = store.ClaimNextAuthorized(ctx, "linux", "matching", time.Minute, func(context.Context, core.WorkloadIdentityGrant) (bool, error) {
+		return false, nil
+	})
+	require.NoError(t, err)
+	require.False(t, found)
+	pending, err := store.GetAllocation(ctx, "session-wif")
+	require.NoError(t, err)
+	require.Equal(t, core.AllocationPending, pending.Status)
+	require.Empty(t, pending.LeaseID)
+
+	allocation, found, err := store.ClaimNextAuthorized(ctx, "linux", "matching", time.Minute, func(_ context.Context, actual core.WorkloadIdentityGrant) (bool, error) {
+		require.Equal(t, grant, actual)
+		return true, nil
+	})
+	require.NoError(t, err)
+	require.True(t, found)
+	_, err = store.Fail(ctx, allocation.SessionID, "matching", allocation.LeaseID)
+	require.NoError(t, err)
+	runner, err := store.GetRunner(ctx, "matching")
+	require.NoError(t, err)
+	require.Equal(t, core.RunnerDraining, runner.Status)
+
+	require.NoError(t, store.Enqueue(ctx, &core.Allocation{SessionID: "session-plain", Pool: "linux"}))
+	_, found, err = store.ClaimNext(ctx, "linux", "stale", time.Minute)
+	require.NoError(t, err)
+	require.False(t, found)
+	ordinary, found, err := store.ClaimNext(ctx, "linux", "plain", time.Minute)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, "session-plain", ordinary.SessionID)
+}

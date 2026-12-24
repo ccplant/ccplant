@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/pkg/heartbeat"
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
 	"github.com/takutakahashi/agentapi-proxy/pkg/telemetry"
 	"github.com/takutakahashi/agentapi-proxy/pkg/utils"
@@ -30,6 +31,7 @@ type RunnerWorker struct {
 	client                     *http.Client
 	mu                         sync.Mutex
 	idle                       map[string]int
+	heartbeat                  heartbeat.Observer
 }
 
 type directSessionManager interface {
@@ -82,30 +84,23 @@ func (w *RunnerWorker) reconcile(ctx context.Context) {
 func (w *RunnerWorker) reconcileOnce(ctx context.Context) {
 	// Native managers communicate only with the backend. The backend owns the
 	// shared Redis connection used for liveness, pool state, and control traffic.
+	started := time.Now()
 	sessions := w.manager.ListSessions(entities.SessionFilter{})
 	statuses := make(map[string]string, len(sessions))
 	for _, session := range sessions {
 		statuses[session.ID()] = session.Status()
 	}
 	body, _ := json.Marshal(map[string]any{"session_statuses": statuses})
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, w.upstream+"/internal/session-managers/"+url.PathEscape(w.managerID)+"/heartbeat", bytes.NewReader(body))
-	req.Header.Set("Authorization", "Bearer "+w.token)
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := w.client.Do(req)
-	if err != nil {
-		log.Printf("[SESSION_RUNNER] heartbeat failed: %v", err)
-		return
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode/100 != 2 {
-		log.Printf("[SESSION_RUNNER] heartbeat returned HTTP %d", resp.StatusCode)
-		return
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, w.upstream+"/internal/session-managers/"+url.PathEscape(w.managerID)+"/heartbeat", bytes.NewReader(body))
+	if err == nil {
+		req.Header.Set("Authorization", "Bearer "+w.token)
+		req.Header.Set("Content-Type", "application/json")
 	}
 	var result struct {
 		Pools              []runnerPool `json:"pools"`
 		OrphanedSessionIDs []string     `json:"orphaned_session_ids"`
 	}
-	if json.NewDecoder(resp.Body).Decode(&result) != nil {
+	if _, err := w.heartbeat.Send(ctx, w.client, req, err, heartbeat.Manager, w.managerID, started, &result); err != nil {
 		return
 	}
 	cleanupOrphanedSessions(w.manager, result.OrphanedSessionIDs)
@@ -184,10 +179,10 @@ func (w *RunnerWorker) runSlotOnce(ctx context.Context, pool string) {
 		log.Printf("[SESSION_RUNNER] register %s: %v", runnerID, err)
 		return
 	}
+	var observer heartbeat.Observer
 	for ctx.Err() == nil {
-		claim, ok, err := w.claim(ctx, runnerID, runnerToken, pool)
+		claim, ok, err := w.claim(ctx, runnerID, runnerToken, pool, &observer)
 		if err != nil {
-			log.Printf("[SESSION_RUNNER] claim pool %s: %v", pool, err)
 			sleepOrDone(ctx, 3*time.Second)
 			continue
 		}
@@ -227,25 +222,17 @@ func (w *RunnerWorker) register(ctx context.Context, id, pool string) (string, e
 	err := w.managerRequest(ctx, http.MethodPost, "/internal/session-runners/register", map[string]string{"runner_id": id, "pool": pool}, &out)
 	return out.RunnerToken, err
 }
-func (w *RunnerWorker) claim(ctx context.Context, id, token, pool string) (*nativeClaim, bool, error) {
+func (w *RunnerWorker) claim(ctx context.Context, id, token, pool string, observer *heartbeat.Observer) (*nativeClaim, bool, error) {
+	started := time.Now()
 	u := w.upstream + "/internal/session-runners/allocations/next?wait=30s&pool=" + url.QueryEscape(pool)
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("X-Session-Runner-ID", id)
-	resp, err := w.client.Do(req)
-	if err != nil {
-		return nil, false, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusNoContent {
-		return nil, false, nil
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, false, fmt.Errorf("HTTP %d", resp.StatusCode)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err == nil {
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("X-Session-Runner-ID", id)
 	}
 	var out nativeClaim
-	err = json.NewDecoder(resp.Body).Decode(&out)
-	return &out, true, err
+	status, err := observer.Send(ctx, w.client, req, err, heartbeat.RunnerPoll, id, started, &out)
+	return &out, status == http.StatusOK && err == nil, err
 }
 func (w *RunnerWorker) complete(ctx context.Context, id, token, sessionID, leaseID, action string) error {
 	raw, _ := json.Marshal(map[string]string{"lease_id": leaseID})

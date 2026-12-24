@@ -18,11 +18,13 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
+	sessionrunnercore "github.com/takutakahashi/agentapi-proxy/internal/core/sessionrunner"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/services"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionstate"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 )
 
 const maxClaudeTranscriptImportBytes = 64 << 20
@@ -389,40 +391,6 @@ func (c *SessionController) checkpointTunneledRuntimeSnapshot(ctx context.Contex
 		log.Printf("failed to checkpoint tunneled context template source %s: %v", route.SessionID, err)
 		return err
 	}
-	// Direct-runtime workloads created before portable template snapshots were
-	// introduced ignore AGENTAPI_SESSION_TEMPLATE_SNAPSHOT_ID on the multipart
-	// path and checkpoint under the public session ID instead. When the parent
-	// and manager share the configured object store, promote that legacy
-	// checkpoint to the immutable template key. New runtimes already upload the
-	// template key, so this is a no-op for them.
-	if route.Transport == repositories.SessionRouteTransportDirectRuntime {
-		if err := c.promoteLegacyRuntimeSnapshot(ctx, route.SessionID, snapshotID); err != nil {
-			log.Printf("failed to promote legacy runtime snapshot for %s: %v", route.SessionID, err)
-			return err
-		}
-	}
-	return nil
-}
-
-func (c *SessionController) promoteLegacyRuntimeSnapshot(ctx context.Context, sessionID, snapshotID string) error {
-	if c.sessionStateStore == nil {
-		return errors.New("parent session persistence is unavailable")
-	}
-	current, err := c.sessionStateStore.Load(ctx, snapshotID)
-	if err == nil {
-		return current.Close()
-	}
-	if !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("check portable snapshot: %w", err)
-	}
-	legacy, err := c.sessionStateStore.Load(ctx, sessionID)
-	if err != nil {
-		return fmt.Errorf("load legacy session snapshot: %w", err)
-	}
-	defer legacy.Close()
-	if err := c.sessionStateStore.Save(ctx, snapshotID, legacy); err != nil {
-		return fmt.Errorf("save portable snapshot: %w", err)
-	}
 	return nil
 }
 
@@ -508,9 +476,10 @@ func (c *SessionController) UpdateSessionContextTemplate(ctx echo.Context) error
 		return err
 	}
 	var input struct {
-		Name        *string            `json:"name"`
-		Description *string            `json:"description"`
-		Tags        *map[string]string `json:"tags"`
+		Name             *string            `json:"name"`
+		Description      *string            `json:"description"`
+		Tags             *map[string]string `json:"tags"`
+		AllowPersonalUse *bool              `json:"allow_personal_use"`
 	}
 	if err := ctx.Bind(&input); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "invalid request")
@@ -520,6 +489,12 @@ func (c *SessionController) UpdateSessionContextTemplate(ctx echo.Context) error
 		if template.Name == "" {
 			return echo.NewHTTPError(http.StatusBadRequest, "name is required")
 		}
+	}
+	if input.AllowPersonalUse != nil {
+		if template.Scope != entities.ScopeTeam {
+			return echo.NewHTTPError(http.StatusBadRequest, "allow_personal_use is only supported for team workspaces")
+		}
+		template.AllowPersonalUse = *input.AllowPersonalUse
 	}
 	if input.Description != nil {
 		template.Description = strings.TrimSpace(*input.Description)
@@ -532,6 +507,9 @@ func (c *SessionController) UpdateSessionContextTemplate(ctx echo.Context) error
 		template.Tags = tags
 	}
 	if err := c.contextTemplateRepo.Update(ctx.Request().Context(), template); err != nil {
+		if apierrors.IsConflict(err) {
+			return echo.NewHTTPError(http.StatusConflict, "workspace changed while saving; reload and try again")
+		}
 		return err
 	}
 	return ctx.JSON(http.StatusOK, template)
@@ -652,7 +630,7 @@ func (c *SessionController) resolveContextTemplate(ctx echo.Context, req *entiti
 	if authz == nil || !authz.CanAccessResource(template.OwnerUserID, string(template.Scope), template.TeamID) {
 		return nil, echo.NewHTTPError(http.StatusForbidden, "context template access denied")
 	}
-	if req.Scope != template.Scope || req.TeamID != template.TeamID {
+	if !template.AllowsPersonalRestore(req.Scope, req.TeamID) && (req.Scope != template.Scope || req.TeamID != template.TeamID) {
 		return nil, echo.NewHTTPError(http.StatusBadRequest, "session scope must match context template scope")
 	}
 	if req.Params == nil {
@@ -903,8 +881,11 @@ func applyContextTemplateLaunch(req *entities.StartRequest, template *entities.S
 	// make the restored workspace or conversation incompatible with its snapshot.
 	for key, value := range template.Tags {
 		req.Tags[key] = value
+		if key == sessionrunnercore.WorkloadIdentityTag && template.Scope == entities.ScopeTeam {
+			req.WorkloadIdentityTeamID = template.TeamID
+		}
 	}
-	if req.SessionProfileID == "" {
+	if req.SessionProfileID == "" && !template.AllowsPersonalRestore(req.Scope, req.TeamID) {
 		req.SessionProfileID = template.SessionProfileID
 	}
 	if req.Params == nil {

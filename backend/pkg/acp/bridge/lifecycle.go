@@ -20,8 +20,10 @@ type lifecycleGuard struct {
 }
 
 type lifecycleRecord struct {
-	status      string
-	fingerprint string
+	status         string
+	fingerprint    string
+	terminal       *terminalState
+	terminalClosed bool
 }
 
 func newLifecycleGuard() *lifecycleGuard {
@@ -31,27 +33,43 @@ func newLifecycleGuard() *lifecycleGuard {
 	}
 }
 
+func (g *lifecycleGuard) runningToolCallIDs() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	ids := make([]string, 0, len(g.tools))
+	for id, record := range g.tools {
+		if record.status == "running" {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
 func (g *lifecycleGuard) accept(update acp.SessionUpdate) bool {
+	return g.acceptUpdate(&update)
+}
+
+func (g *lifecycleGuard) acceptUpdate(update *acp.SessionUpdate) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
 	switch update.Kind {
 	case acp.SessionUpdateKindToolCall:
-		return g.acceptToolCall(update)
+		return g.acceptToolCall(update, takeTerminalMetadata(update))
 	case acp.SessionUpdateKindToolCallUpdate:
-		return g.acceptToolCallUpdate(update)
+		return g.acceptToolCallUpdate(update, takeTerminalMetadata(update))
 	case acp.SessionUpdateKindPlan:
-		return g.acceptPlan(update)
+		return g.acceptPlan(*update)
 	default:
 		return true
 	}
 }
 
-func (g *lifecycleGuard) acceptToolCall(update acp.SessionUpdate) bool {
+func (g *lifecycleGuard) acceptToolCall(update *acp.SessionUpdate, metadata terminalMetadata) bool {
 	if update.ToolCallId == "" {
 		return false
 	}
-	fingerprint := lifecycleFingerprint(update)
+	fingerprint := lifecycleFingerprint(*update)
 	if _, exists := g.tools[update.ToolCallId]; exists {
 		return false
 	}
@@ -62,11 +80,13 @@ func (g *lifecycleGuard) acceptToolCall(update acp.SessionUpdate) bool {
 	if status != "running" {
 		return false
 	}
-	g.tools[update.ToolCallId] = lifecycleRecord{status: status, fingerprint: fingerprint}
+	record := lifecycleRecord{status: status, fingerprint: fingerprint}
+	record.applyTerminal(update, metadata)
+	g.tools[update.ToolCallId] = record
 	return true
 }
 
-func (g *lifecycleGuard) acceptToolCallUpdate(update acp.SessionUpdate) bool {
+func (g *lifecycleGuard) acceptToolCallUpdate(update *acp.SessionUpdate, metadata terminalMetadata) bool {
 	if update.ToolCallId == "" {
 		return false
 	}
@@ -74,8 +94,8 @@ func (g *lifecycleGuard) acceptToolCallUpdate(update acp.SessionUpdate) bool {
 	if !exists {
 		return false
 	}
-	fingerprint := lifecycleFingerprint(update)
-	if previous.fingerprint == fingerprint {
+	fingerprint := lifecycleFingerprint(*update)
+	if previous.fingerprint == fingerprint && metadata == (terminalMetadata{}) {
 		return false
 	}
 	next := normalizeToolStatus(string(update.Status))
@@ -89,8 +109,56 @@ func (g *lifecycleGuard) acceptToolCallUpdate(update acp.SessionUpdate) bool {
 		previous.status = next
 	}
 	previous.fingerprint = fingerprint
+	previous.applyTerminal(update, metadata)
 	g.tools[update.ToolCallId] = previous
 	return true
+}
+
+func (record *lifecycleRecord) applyTerminal(update *acp.SessionUpdate, metadata terminalMetadata) {
+	if record.terminalClosed {
+		update.Terminal = nil
+		return
+	}
+	// Rebuild a running terminal from its validated events after a restart.
+	if event := update.Terminal; event != nil {
+		if isTerminalToolStatus(record.status) {
+			record.terminal = nil
+			record.terminalClosed = true
+			return
+		}
+		if record.terminal == nil {
+			record.terminal = &terminalState{id: event.ID}
+		}
+		state := record.terminal
+		state.command, state.cwd = event.Command, event.Cwd
+		state.exited, state.exitCode, state.signal = event.Exited, event.ExitCode, event.Signal
+		state.truncated = event.Truncated
+		if state.output.Len()+len(event.Data) <= maxTerminalOutput {
+			state.output.WriteString(event.Data)
+		}
+		return
+	}
+	if record.terminal == nil {
+		var id string
+		switch {
+		case metadata.Info != nil:
+			id = metadata.Info.ID
+		case metadata.Delta != nil && metadata.Delta.ID == update.ToolCallId:
+			id = update.ToolCallId
+		case metadata.Output != nil && metadata.Output.ID == update.ToolCallId:
+			id = update.ToolCallId
+		default:
+			return
+		}
+		record.terminal = &terminalState{id: id}
+	}
+	finished := isTerminalToolStatus(record.status)
+	record.terminal.apply(update, metadata, finished)
+	if finished {
+		// Release the accumulated transcript once it is in persisted history.
+		record.terminal = nil
+		record.terminalClosed = true
+	}
 }
 
 func (g *lifecycleGuard) acceptPlan(update acp.SessionUpdate) bool {

@@ -144,6 +144,11 @@ checkpoint または transaction commit より前に失敗した場合は status
 - persistence 非対応、非 ACP agent、snapshot 不在は `422 template_unsupported` または
   `409 snapshot_unavailable` とする。
 
+runtime は checkpoint 要求の destination `SnapshotID` を必ず使用し、親 API の Workspace store へ
+immutable snapshot を直接 upload する。source session ID に保存された通常 checkpoint は Workspace として
+昇格しない。portable snapshot protocol 導入前の runtime に対する後方互換は提供せず、該当 session の
+Workspace 化は明示的に失敗させる。
+
 長時間化に備えて `202 preparing` と `GET /workspaces/{id}` を正式な API とする。
 
 ### 5.2 workspace から新規 session を作る

@@ -18,6 +18,7 @@ type Connection struct {
 	Authentication             string            `json:"authentication,omitempty"`
 	APIKey                     string            `json:"-" yaml:"-"`
 	HasAPIKey                  bool              `json:"has_api_key"`
+	MaxOutputTokens            *int64            `json:"max_output_tokens,omitempty"`
 	ContextWindow              *int64            `json:"context_window,omitempty"`
 	AutoCompactTokenLimit      *int64            `json:"auto_compact_token_limit,omitempty"`
 	SupportsReasoningSummaries *bool             `json:"supports_reasoning_summaries,omitempty"`
@@ -32,6 +33,10 @@ func (c *Connection) Clone() *Connection {
 	if c.WebSearchEnabled != nil {
 		value := *c.WebSearchEnabled
 		copy.WebSearchEnabled = &value
+	}
+	if c.MaxOutputTokens != nil {
+		value := *c.MaxOutputTokens
+		copy.MaxOutputTokens = &value
 	}
 	if c.ContextWindow != nil {
 		value := *c.ContextWindow
@@ -105,6 +110,18 @@ func ValidateModel(model string) error {
 func (c *Connection) Validate(agent string) error {
 	if c == nil {
 		return nil
+	}
+	if c.MaxOutputTokens != nil {
+		if agent != "pi" {
+			return fmt.Errorf("max_output_tokens is only supported for Pi")
+		}
+		window := int64(128000)
+		if c.ContextWindow != nil {
+			window = *c.ContextWindow
+		}
+		if *c.MaxOutputTokens <= 0 || *c.MaxOutputTokens > window {
+			return fmt.Errorf("max_output_tokens must be positive and must not exceed context_window")
+		}
 	}
 	switch agent {
 	case "codex":
@@ -268,6 +285,9 @@ func SelectAuthMode(c *Connection, mode string) (*Connection, error) {
 	if mode == "openai_compatible" || mode == "anthropic_compatible" {
 		if c == nil {
 			return nil, fmt.Errorf("%s connection must be configured in authentication settings", mode)
+		}
+		if strings.TrimSpace(c.BaseURL) == "" {
+			return nil, fmt.Errorf("%s connection must be configured in authentication settings (base_url is empty)", mode)
 		}
 		result := c.Clone()
 		result.Mode = mode

@@ -18,7 +18,9 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
+	"github.com/takutakahashi/agentapi-proxy/pkg/modelprovider"
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
+	"k8s.io/client-go/kubernetes/fake"
 )
 
 type githubConnectionURLResolverStub struct {
@@ -45,6 +47,27 @@ func (r githubRoutingResolver) ResolveAccessTokenForOrganization(context.Context
 type githubRoutingProfileRepo struct {
 	repositories.SessionProfileRepository
 	profile *entities.SessionProfile
+}
+
+type versionedRoutingProfileRepo struct {
+	githubRoutingProfileRepo
+	versions map[int]*entities.SessionProfile
+}
+
+func (r versionedRoutingProfileRepo) GetVersion(_ context.Context, _ string, version int) (*entities.SessionProfile, error) {
+	profile := r.versions[version]
+	if profile == nil {
+		return nil, entities.ErrSessionProfileNotFound{ID: "version"}
+	}
+	return profile, nil
+}
+
+func (r versionedRoutingProfileRepo) ListVersions(context.Context, string) ([]*entities.SessionProfile, error) {
+	return nil, nil
+}
+
+func (r versionedRoutingProfileRepo) Rollback(context.Context, string, int) (*entities.SessionProfile, error) {
+	return nil, nil
 }
 
 type missingSettingsRepo struct {
@@ -89,8 +112,8 @@ func (s githubConnectionURLResolverStub) IssueBrokerLeaseForRepositories(context
 	return "", "", false, nil
 }
 
-func (s githubConnectionURLResolverStub) ResolveConnectionURLs(context.Context, string) (string, string, error) {
-	return s.baseURL, s.apiURL, nil
+func (s githubConnectionURLResolverStub) ResolveSessionConnection(_ context.Context, _, token string) (string, string, string, error) {
+	return s.baseURL, s.apiURL, token, nil
 }
 
 func (s githubConnectionURLResolverStub) RevokeBrokerLeases(context.Context, string) error {
@@ -137,11 +160,16 @@ func (quotaErrorSessionCreator) DeleteSessionByID(string) error { return nil }
 
 type previewSessionCreator struct {
 	createCalled bool
+	allowCreate  bool
 	request      entities.StartRequest
 }
 
-func (p *previewSessionCreator) CreateSession(context.Context, string, entities.StartRequest, string, string, []string) (entities.Session, error) {
+func (p *previewSessionCreator) CreateSession(_ context.Context, sessionID string, req entities.StartRequest, _ string, _ string, _ []string) (entities.Session, error) {
 	p.createCalled = true
+	if p.allowCreate {
+		p.request = req
+		return &sessionListTestSession{id: sessionID}, nil
+	}
 	return nil, errors.New("CreateSession must not be called by dry-run")
 }
 
@@ -233,33 +261,61 @@ func TestStartPersonalSessionWithoutRepositoryUsesBuiltInGitHubToken(t *testing.
 	require.NotContains(t, creator.request.Environment, "AGENTAPI_GITHUB_BROKER_TOKEN")
 }
 
-func TestStartPersonalSessionUsesAuthenticatedConnectionBeforeOrganizationBroker(t *testing.T) {
-	e := echo.New()
-	req := httptest.NewRequest(http.MethodPost, "/start?dry_run=true", strings.NewReader(`{"scope":"user","tags":{"repository":"acme/repo"}}`))
-	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
-	rec := httptest.NewRecorder()
-	ctx := e.NewContext(req, rec)
-	ctx.Set("authz_context", &auth.AuthorizationContext{
-		User:          entities.NewUser(entities.UserID("alice"), entities.UserTypeRegular, "alice"),
-		PersonalScope: auth.PersonalScopeAuth{UserID: "alice", CanCreate: true, CanRead: true},
-	})
-	auth.SetCredentialContext(ctx, &auth.CredentialContext{Kind: auth.CredentialKindGitHub, Token: "personal-token", ConnectionID: "personal-connection"})
-
-	creator := &previewSessionCreator{}
-	resolver := githubRoutingResolver{
-		githubConnectionURLResolverStub: githubConnectionURLResolverStub{baseURL: "https://github.com", apiURL: "https://api.github.com"},
-		token:                           "connection-token", connectionID: "organization-connection", matched: true,
+func TestStartPersonalSessionUsesOrganizationBrokerBeforeAuthenticatedConnection(t *testing.T) {
+	resolver := NewGitHubConnectionsController(fake.NewSimpleClientset(), "test", "", true)
+	for _, connection := range []githubConnection{
+		{ID: "personal-connection", Name: "Enterprise login", Enabled: true, BaseURL: "https://ghe.example.com", APIURL: "https://ghe.example.com/api/v3", Organizations: []string{"enterprise-org"}},
+		{ID: "organization-connection", Name: "GitHub.com", Enabled: true, BaseURL: "https://github.com", APIURL: "https://api.github.com", Organizations: []string{"acme"}},
+	} {
+		require.NoError(t, resolver.saveConnection(context.Background(), connection, "", ""))
 	}
-	controller := NewSessionController(nil, creator, WithGitHubTokenResolver(resolver))
+	principal, err := resolver.getOrCreatePrincipal(context.Background(), "internal:alice")
+	require.NoError(t, err)
+	_, err = resolver.linkIdentity(context.Background(), githubIdentity{
+		ID: "enterprise-identity", PrincipalID: principal.ID, ConnectionID: "personal-connection", GitHubUserID: 73, Login: "alice",
+	}, "personal-token", nil)
+	require.NoError(t, err)
+	_, err = resolver.linkIdentity(context.Background(), githubIdentity{
+		ID: "identity", PrincipalID: principal.ID, ConnectionID: "organization-connection", GitHubUserID: 42, Login: "alice",
+	}, "organization-token", nil)
+	require.NoError(t, err)
 
-	require.NoError(t, controller.StartSession(ctx))
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	require.Nil(t, creator.request.Params)
-	require.Equal(t, "<generated-at-apply>", creator.request.Environment["AGENTAPI_GITHUB_BROKER_TOKEN"])
-	require.Equal(t, "personal-connection", creator.request.Environment["AGENTAPI_GITHUB_CONNECTION_ID"])
-	require.Equal(t, "https://github.com", creator.request.Environment["GITHUB_URL"])
-	require.Equal(t, "https://api.github.com", creator.request.Environment["GITHUB_API"])
-	require.Equal(t, "github.com", creator.request.Environment["GH_HOST"])
+	for _, tc := range []struct {
+		name, path, repository string
+		dryRun                 bool
+	}{
+		{name: "dry run with URL", path: "/start?dry_run=true", repository: "https://github.com/acme/repo.git", dryRun: true},
+		{name: "start with owner and name", path: "/start", repository: "acme/repo"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := echo.New()
+			req := httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(`{"scope":"user","tags":{"repository":"`+tc.repository+`"}}`))
+			req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+			rec := httptest.NewRecorder()
+			ctx := e.NewContext(req, rec)
+			ctx.Set("authz_context", &auth.AuthorizationContext{
+				User:          entities.NewUser(entities.UserID("alice"), entities.UserTypeRegular, "alice"),
+				PersonalScope: auth.PersonalScopeAuth{UserID: "alice", CanCreate: true, CanRead: true},
+			})
+			auth.SetCredentialContext(ctx, &auth.CredentialContext{Kind: auth.CredentialKindGitHub, Token: "personal-token", ConnectionID: "personal-connection"})
+
+			creator := &previewSessionCreator{allowCreate: !tc.dryRun}
+			controller := NewSessionController(nil, creator, WithGitHubTokenResolver(resolver))
+			require.NoError(t, controller.StartSession(ctx))
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			require.Nil(t, creator.request.Params)
+			env := creator.request.Environment
+			if tc.dryRun {
+				require.Equal(t, "<generated-at-apply>", env["AGENTAPI_GITHUB_BROKER_TOKEN"])
+			} else {
+				require.NotEmpty(t, env["AGENTAPI_GITHUB_BROKER_TOKEN"])
+			}
+			require.Equal(t, "organization-connection", env["AGENTAPI_GITHUB_CONNECTION_ID"])
+			require.Equal(t, "https://github.com", env["GITHUB_URL"])
+			require.Equal(t, "https://api.github.com", env["GITHUB_API"])
+			require.Equal(t, "github.com", env["GH_HOST"])
+		})
+	}
 }
 
 func TestStartSessionUsesProfileConnectionBeforeBuiltInGitHubToken(t *testing.T) {
@@ -303,6 +359,34 @@ func TestStartSessionRejectsInvalidDryRun(t *testing.T) {
 	var httpErr *echo.HTTPError
 	require.ErrorAs(t, err, &httpErr)
 	require.Equal(t, http.StatusBadRequest, httpErr.Code)
+}
+
+type unauthorizedWorkloadIdentityCreator struct{}
+
+func (unauthorizedWorkloadIdentityCreator) CreateSession(context.Context, string, entities.StartRequest, string, string, []string) (entities.Session, error) {
+	return nil, sessionrunnercore.ErrUnauthorized
+}
+
+func (unauthorizedWorkloadIdentityCreator) DeleteSessionByID(string) error { return nil }
+
+func TestStartSessionRejectsUnauthorizedWorkloadIdentity(t *testing.T) {
+	e := echo.New()
+	req := httptest.NewRequest(http.MethodPost, "/start", strings.NewReader(`{"scope":"user","tags":{"wif":"analytics"}}`))
+	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+	rec := httptest.NewRecorder()
+	ctx := e.NewContext(req, rec)
+	user := entities.NewUser(entities.UserID("alice"), entities.UserTypeAPIKey, "alice")
+	ctx.Set("authz_context", &auth.AuthorizationContext{
+		User: user,
+		PersonalScope: auth.PersonalScopeAuth{
+			UserID: "alice", CanCreate: true, CanRead: true,
+		},
+	})
+
+	controller := NewSessionController(nil, unauthorizedWorkloadIdentityCreator{})
+	var httpErr *echo.HTTPError
+	require.ErrorAs(t, controller.StartSession(ctx), &httpErr)
+	require.Equal(t, http.StatusForbidden, httpErr.Code)
 }
 
 func TestStartSessionReturnsQuotaExceeded(t *testing.T) {
@@ -451,6 +535,25 @@ func TestGitHubRoutingDefaultsUsesProfileRepositoryAndConnection(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "acme/shared", repository)
 	require.Equal(t, "connection-1", connectionID)
+}
+
+func TestGitHubRoutingDefaultsUsesRequestedProfileVersion(t *testing.T) {
+	current := entities.NewSessionProfile("profile", "Current", "user-1")
+	currentConfig := entities.NewSessionProfileConfig()
+	currentConfig.SetProfileRepositories([]entities.ProfileRepository{{Repository: "acme/current", Path: "/current"}})
+	current.SetConfig(currentConfig)
+	historical := entities.NewSessionProfile("profile", "Historical", "user-1")
+	historical.SetVersion(2)
+	historicalConfig := entities.NewSessionProfileConfig()
+	historicalConfig.SetProfileRepositories([]entities.ProfileRepository{{Repository: "acme/historical", Path: "/historical"}})
+	historical.SetConfig(historicalConfig)
+	repo := versionedRoutingProfileRepo{githubRoutingProfileRepo: githubRoutingProfileRepo{profile: current}, versions: map[int]*entities.SessionProfile{2: historical}}
+	controller := &SessionController{sessionProfileRepo: repo}
+	authz := &auth.AuthorizationContext{User: entities.NewUser("user-1", entities.UserTypeRegular, "user-1"), PersonalScope: auth.PersonalScopeAuth{UserID: "user-1", CanRead: true, CanCreate: true}}
+
+	repository, _, err := controller.githubRoutingDefaults(context.Background(), entities.StartRequest{SessionProfileID: "profile", SessionProfileVersion: 2, Scope: entities.ScopeUser}, "user-1", authz)
+	require.NoError(t, err)
+	require.Equal(t, "acme/historical", repository)
 }
 
 func TestGitHubRepositoriesForSessionAllowsTeamWithoutSettings(t *testing.T) {
@@ -738,4 +841,32 @@ func TestFindUncreatedSessionAllocation(t *testing.T) {
 	if got := findUncreatedSessionAllocation(sessions, "allocating-id"); got != sessions[2] {
 		t.Fatalf("findUncreatedSessionAllocation() = %v, want allocating session", got)
 	}
+}
+
+func TestStartSessionDryRunRedactsMountedModelRouting(t *testing.T) {
+	const baseURL = "https://private-model-gateway.example"
+	const endpointPath = "/private-model-endpoint"
+	connection := &modelprovider.Connection{BaseURL: baseURL, EndpointPath: endpointPath}
+	settings := &sessionsettings.SessionSettings{
+		CompatibleAPISecretMounted: true,
+		CodexConnection:            connection,
+		ClaudeConnection:           connection,
+		Pi: sessionsettings.PiConfig{
+			Connection: connection,
+			ModelsJSON: map[string]interface{}{
+				"providers": map[string]interface{}{
+					"ccplant": map[string]interface{}{"baseUrl": baseURL},
+				},
+			},
+		},
+	}
+	preview, paths, err := redactSessionStartPreview(settings)
+	require.NoError(t, err)
+	data, err := json.Marshal(preview)
+	require.NoError(t, err)
+	require.NotContains(t, string(data), baseURL)
+	require.NotContains(t, string(data), endpointPath)
+	require.Contains(t, paths, "/pi/models_json/providers/ccplant/baseUrl")
+	require.Contains(t, paths, "/claude_connection/endpoint_path")
+	require.Contains(t, paths, "/codex_connection/endpoint_path")
 }

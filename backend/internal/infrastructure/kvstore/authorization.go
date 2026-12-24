@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/oklog/ulid/v2"
 	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
 )
 
@@ -52,6 +53,11 @@ func authorizeRecord(ctx context.Context, record Record, operation string) bool 
 	if !restricted {
 		return true
 	}
+	if operation == "decrypt" && record.Kind == KindSecret && record.Labels["agentapi.proxy/session-route"] == "true" &&
+		authzscope.CanReadSessionRoute(ctx, record.Namespace, record.Key) {
+		auditStorageAccess(principal.ActorID, ownerScopeForRecord(record), record, operation, true)
+		return true
+	}
 	// Base settings are system-wide inputs used to assemble every session. They
 	// must be readable even when startup runs as a non-admin principal. Keep all
 	// mutations behind the normal owner check; the settings controller separately
@@ -83,7 +89,11 @@ func principalCanAccess(principal authzscope.Principal, labels map[string]string
 			if principal.Admin {
 				return true
 			}
-			return anyIdentityMatches(owner, principal.TeamIDs)
+			if anyIdentityMatches(owner, principal.TeamIDs) {
+				return true
+			}
+			return key == "agentapi.proxy/team-id" && labels["agentapi.proxy/team-config"] == "true" &&
+				matchesTeamConfigPrincipalLabel(owner, principal.TeamIDs)
 		}
 	}
 	for _, key := range userOwnerLabels {
@@ -106,6 +116,21 @@ func principalCanAccess(principal authzscope.Principal, labels map[string]string
 		}
 	}
 	return true
+}
+
+func matchesTeamConfigPrincipalLabel(owner string, teamIDs []string) bool {
+	// TeamConfig labels lowercase ULIDs, while authenticated team IDs keep
+	// the canonical uppercase ULID. Other resources use different labels.
+	for _, teamID := range teamIDs {
+		suffix, ok := strings.CutPrefix(teamID, "team-")
+		if !ok || strings.ToLower(teamID) != owner {
+			continue
+		}
+		if id, err := ulid.ParseStrict(suffix); err == nil && id.String() == suffix {
+			return true
+		}
+	}
+	return false
 }
 
 func anyIdentityMatches(stored string, identities []string) bool {

@@ -1,0 +1,28 @@
+{
+  "protocolVersion": 1,
+  "clientCapabilities": {
+    "elicitation": {"form": {}, "url": {}},
+    "fs": {
+      "readTextFile": true,
+      "writeTextFile": true
+    },
+    "terminal": false,
+    "plan": {},
+    "session": {
+      "compaction": {},
+      "notices": {},
+      "configOptions": {"boolean": {}}
+    },
+    "_meta": {
+      "jetbrains": {
+        "air": {
+          "version": 1,
+          "capabilities": [
+            "asyncTasks", "recommendedValue", "sessionFailure", "diffPatch", "agentFileChangeReport", "customInstructions"
+          ]
+        }
+      },
+      "terminal_output_delta": true
+    }
+  }
+}

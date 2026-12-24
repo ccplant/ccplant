@@ -11,6 +11,7 @@ export type SecretEntry = { key: string; value: string; type: 'unset' | 'env' | 
 export type SecretValueEdit = { key: string; value: string; existing: boolean; deleted: boolean }
 const emptyEntry = (): SecretEntry => ({ key: '', value: '', type: 'unset', target: '', permissions: '0600' })
 const emptyValueEdit = (): SecretValueEdit => ({ key: '', value: '', existing: false, deleted: false })
+const parseTags = (input: string) => [...new Set(input.split(',').map(tag => tag.trim()).filter(Boolean))]
 const entryKey = (entry: SecretEntry) => entry.type === 'kv' ? entry.key.trim() : entry.target.trim()
 
 export const buildSecretPayload = (name: string, entries: SecretEntry[]) => {
@@ -45,6 +46,8 @@ export function SecretsSection() {
   const [editingSecret, setEditingSecret] = useState<SettingsSecret | null>(null)
   const [valueEdits, setValueEdits] = useState<SecretValueEdit[]>([])
   const [name, setName] = useState('')
+  const [createTags, setCreateTags] = useState('')
+  const [editTags, setEditTags] = useState('')
   const [entries, setEntries] = useState<SecretEntry[]>([emptyEntry()])
   const [error, setError] = useState('')
   const [isSubmitting, setIsSubmitting] = useState(false)
@@ -57,12 +60,13 @@ export function SecretsSection() {
   useEffect(() => { void reload() }, [reload])
 
   const resetCreate = () => {
-    setIsCreateOpen(false); setName(''); setEntries([emptyEntry()]); setError('')
+    setIsCreateOpen(false); setName(''); setCreateTags(''); setEntries([emptyEntry()]); setError('')
   }
   const closeCreate = () => { if (!isSubmitting) resetCreate() }
 
   const openEdit = (secret: SettingsSecret) => {
     setEditingSecret(secret)
+    setEditTags(secret.tags?.join(', ') ?? '')
     setValueEdits(secret.keys.map(key => ({ key, value: '', existing: true, deleted: false })))
     setError('')
   }
@@ -80,7 +84,8 @@ export function SecretsSection() {
     if (new Set(valid.map(entryKey)).size !== valid.length) { setError('環境変数名、パス、またはキーが重複しています'); return }
     try {
       setIsSubmitting(true); setError('')
-      await createAgentAPIProxyClientFromStorage().createSettingsSecret(scopeId, buildSecretPayload(name, valid))
+      const tags = parseTags(createTags)
+      await createAgentAPIProxyClientFromStorage().createSettingsSecret(scopeId, { ...buildSecretPayload(name, valid), ...(tags.length ? { tags } : {}) })
       resetCreate(); await reload()
     } catch { setError('シークレットを保存できませんでした') }
     finally { setIsSubmitting(false) }
@@ -95,11 +100,13 @@ export function SecretsSection() {
     const keys = active.map(entry => entry.key.trim())
     if (new Set(keys).size !== keys.length) { setError('キーが重複しています'); return }
     const values = buildSecretValuePatch(valueEdits)
-    if (Object.keys(values).length === 0) { setError('変更する値、追加する項目、または削除する項目を指定してください'); return }
+    const tags = parseTags(editTags)
+    const tagsChanged = tags.join(',') !== (editingSecret.tags ?? []).join(',')
+    if (Object.keys(values).length === 0 && !tagsChanged) { setError('変更する値、追加する項目、または削除する項目を指定してください'); return }
     if (active.length === 0) { setError('少なくとも1つの項目を残してください'); return }
     try {
       setIsSubmitting(true); setError('')
-      await createAgentAPIProxyClientFromStorage().patchSettingsSecretValues(scopeId, editingSecret.id, values, editingSecret.version)
+      await createAgentAPIProxyClientFromStorage().patchSettingsSecretValues(scopeId, editingSecret.id, values, editingSecret.version, tagsChanged ? tags : undefined)
       setEditingSecret(null); setValueEdits([]); await reload()
     } catch { setError('シークレットを更新できませんでした。再読み込みしてもう一度お試しください') }
     finally { setIsSubmitting(false) }
@@ -114,7 +121,7 @@ export function SecretsSection() {
       </div>
       {error && !isCreateOpen && !editingSecret && <p role="alert" className="text-sm text-red-600">{error}</p>}
       {secrets.length > 0 ? <div className="space-y-2">{secrets.map(secret => <div key={secret.id} className="flex items-center justify-between rounded-lg border border-gray-200 p-4 transition-colors hover:border-gray-300 dark:border-gray-700 dark:hover:border-gray-600">
-        <div className="flex min-w-0 items-center gap-3"><KeyRound className="h-5 w-5 shrink-0 text-gray-400" /><div className="min-w-0"><div className="font-medium text-gray-900 dark:text-white">{secret.name}</div><div className="mt-1 truncate text-xs text-gray-500">キー: {secret.keys.join(', ')}</div></div></div>
+        <div className="flex min-w-0 items-center gap-3"><KeyRound className="h-5 w-5 shrink-0 text-gray-400" /><div className="min-w-0"><div className="font-medium text-gray-900 dark:text-white">{secret.name}</div><div className="mt-1 truncate text-xs text-gray-500">キー: {secret.keys.join(', ')}</div>{!!secret.tags?.length && <div className="mt-1 truncate text-xs text-gray-500">タグ: {secret.tags.join(', ')}</div>}</div></div>
         <div className="flex items-center gap-1"><button type="button" className="rounded px-3 py-1 text-sm text-blue-600 hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-900/20" onClick={() => openEdit(secret)}>中身を編集</button><button type="button" className="rounded px-3 py-1 text-sm text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-900/20" onClick={async () => { if (confirm(`「${secret.name}」を削除しますか？`)) { await createAgentAPIProxyClientFromStorage().deleteSettingsSecret(scopeId, secret.id); await reload() } }}>削除</button></div>
       </div>)}</div> : !error && <div className="rounded-lg bg-gray-50 py-8 text-center text-sm text-gray-500 dark:bg-gray-800 dark:text-gray-400">シークレットはまだありません</div>}
     </div>
@@ -125,6 +132,7 @@ export function SecretsSection() {
         <form onSubmit={create} className="max-h-[75vh] space-y-5 overflow-y-auto px-6 py-4">
           {error && <div role="alert" className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-800 dark:bg-red-900/20 dark:text-red-400">{error}</div>}
           <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">名前 <span className="text-red-500">*</span><input autoFocus value={name} onChange={e => setName(e.target.value)} placeholder="例: GitHub integration" className="mt-1 w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm focus:border-transparent focus:outline-none focus:ring-2 focus:ring-blue-500 dark:border-gray-600 dark:bg-gray-700 dark:text-white" /></label>
+          <SecretTagsInput value={createTags} onChange={setCreateTags} />
           <div>
             <div className="mb-2"><div className="text-sm font-medium text-gray-700 dark:text-gray-300">登録する項目 <span className="text-red-500">*</span></div><p className="mt-1 text-xs text-gray-500">最初に用途を選んでください。値や内容は保存後に再表示されません。</p></div>
             <div className="space-y-3">{entries.map((entry, index) => <div key={index} className="rounded-lg border border-gray-200 bg-gray-50 p-3 dark:border-gray-600 dark:bg-gray-900/40">
@@ -153,6 +161,7 @@ export function SecretsSection() {
         <div className="flex items-center justify-between border-b border-gray-200 px-6 py-4 dark:border-gray-700"><div><h2 className="text-lg font-semibold text-gray-900 dark:text-white">{editingSecret.name} の中身を編集</h2><p className="mt-1 text-xs text-gray-500">保存済みの値は表示されません。空欄のままなら現在の値を保持します。</p></div><button type="button" aria-label="閉じる" disabled={isSubmitting} onClick={closeEdit} className="text-gray-400 hover:text-gray-600 disabled:opacity-50 dark:hover:text-gray-300"><X className="h-5 w-5" /></button></div>
         <form onSubmit={saveEdits} className="max-h-[75vh] space-y-4 overflow-y-auto px-6 py-4">
           {error && <div role="alert" className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-800 dark:bg-red-900/20 dark:text-red-400">{error}</div>}
+          <SecretTagsInput value={editTags} onChange={setEditTags} />
           <div className="space-y-3">{valueEdits.map((entry, index) => <div key={`${entry.existing ? 'existing' : 'new'}-${index}`} className={`grid gap-2 rounded-lg border p-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] ${entry.deleted ? 'border-red-200 bg-red-50/50 opacity-70 dark:border-red-900 dark:bg-red-900/10' : 'border-gray-200 bg-gray-50 dark:border-gray-600 dark:bg-gray-900/40'}`}>
             <input aria-label={`キー ${index + 1}`} readOnly={entry.existing} className="rounded-md border border-gray-300 bg-white px-3 py-2 font-mono text-sm read-only:bg-gray-100 dark:border-gray-600 dark:bg-gray-700 dark:read-only:bg-gray-800" placeholder="キー" value={entry.key} onChange={e => setValueEdits(rows => rows.map((row, i) => i === index ? { ...row, key: e.target.value } : row))} />
             <input aria-label={`新しい値 ${index + 1}`} disabled={entry.deleted} type="password" autoComplete="new-password" className="rounded-md border border-gray-300 bg-white px-3 py-2 font-mono text-sm disabled:opacity-50 dark:border-gray-600 dark:bg-gray-700" placeholder={entry.existing ? '変更する場合のみ入力' : '値'} value={entry.value} onChange={e => setValueEdits(rows => rows.map((row, i) => i === index ? { ...row, value: e.target.value } : row))} />
@@ -164,4 +173,12 @@ export function SecretsSection() {
       </div>
     </div>}
   </>
+}
+
+function SecretTagsInput({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+  return <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
+    タグ
+    <input value={value} onChange={e => onChange(e.target.value)} placeholder="compatible-api-settings" className="mt-1 w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm dark:border-gray-600 dark:bg-gray-700 dark:text-white" />
+    <span className="mt-1 block text-xs font-normal text-gray-500">複数のタグはカンマで区切ります。互換 API 設定で使う場合は compatible-api-settings を追加します。</span>
+  </label>
 }

@@ -22,6 +22,8 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/pkg/config"
 	"github.com/takutakahashi/agentapi-proxy/pkg/executiontoken"
 	"github.com/takutakahashi/agentapi-proxy/pkg/hmacutil"
+	"github.com/takutakahashi/agentapi-proxy/pkg/telemetry"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // authFailureLimiter throttles repeated authentication failures per client IP
@@ -74,7 +76,7 @@ const credentialContextKey = "authenticated_credential"
 // AuthMiddleware creates authentication middleware using internal auth service
 func AuthMiddleware(provider config.Provider, authService services.AuthService) echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
-		return func(c echo.Context) error {
+		authenticate := func(c echo.Context) error {
 			cfg := provider.Current()
 			// Store config in context for permission checks
 			c.Set("config", cfg)
@@ -82,56 +84,58 @@ func AuthMiddleware(provider config.Provider, authService services.AuthService) 
 			// Skip auth for OPTIONS requests (CORS preflight)
 			if c.Request().Method == "OPTIONS" {
 				log.Printf("Skipping auth for OPTIONS request: %s", c.Request().URL.Path)
-				return next(c)
+				return nil
 			}
 
 			// Skip auth for OAuth endpoints (they handle authentication themselves)
 			path := c.Request().URL.Path
 			if isOAuthEndpoint(path) {
 				log.Printf("Skipping auth for OAuth endpoint: %s", path)
-				return next(c)
+				return nil
 			}
 
 			// Skip auth for health endpoint
 			if path == "/health" {
-				return next(c)
+				return nil
 			}
 
 			// Skip auth for webhook receiver endpoints (they use HMAC signature verification)
 			if isWebhookReceiverEndpoint(path) {
 				log.Printf("Skipping auth for webhook receiver endpoint: %s", path)
-				return next(c)
+				return nil
 			}
 
 			// Skip auth for public static files
 			if strings.HasPrefix(path, "/public") {
-				return next(c)
+				return nil
 			}
 
 			// Shared-session read routes authenticate with the unguessable share
 			// token in the path and enforce read-only access in ShareController.
 			if strings.HasPrefix(path, "/s/") {
-				return next(c)
+				return nil
 			}
 
 			// Skip user auth for session Pod provisioner calls. These endpoints
 			// perform their own internal token check in the provisioner controller.
 			if isInternalTokenEndpoint(path) {
-				return next(c)
+				return nil
 			}
 			if path == "/start" && cfg.Worker.ExecutionTokenSigningKey != "" {
 				if authenticateTriggerExecution(c, cfg.Worker.ExecutionTokenSigningKey, time.Now()) {
-					return next(c)
+					telemetry.SetAttributes(c.Request().Context(), telemetry.String("auth.method", "execution_token"))
+					return nil
 				}
 			}
 			if path == "/session-managers/enroll" {
-				return next(c)
+				return nil
 			}
 
 			// Skip auth for HMAC-signed requests from a trusted 親プロキシ
 			// This enables small-cluster mode where 親プロキシ proxies session requests to External Session Manager
 			if cfg.SessionManager.HMACSecret != "" {
 				if skipAuthForHMACRequest(c, cfg.SessionManager.HMACSecret) {
+					telemetry.SetAttributes(c.Request().Context(), telemetry.String("auth.method", "hmac"))
 					// X-Forwarded-User is mandatory — reject requests without it to prevent
 					// privilege escalation via a catch-all identity.
 					forwardedUserID := c.Request().Header.Get("X-Forwarded-User")
@@ -155,7 +159,7 @@ func AuthMiddleware(provider config.Provider, authService services.AuthService) 
 					authzCtx := buildAuthorizationContext(proxyUser)
 					c.Set("authz_context", authzCtx)
 					attachStoragePrincipal(c, authzCtx)
-					return next(c)
+					return nil
 				}
 			}
 
@@ -166,6 +170,7 @@ func AuthMiddleware(provider config.Provider, authService services.AuthService) 
 			// Always attempt API key auth if an API key is provided.
 			// This allows personal API keys (loaded via bootstrap) to work
 			if user, err = tryInternalAPIKeyAuth(c, cfg, authService); err == nil {
+				telemetry.SetAttributes(c.Request().Context(), telemetry.String("auth.method", "api_key"))
 				user = user.Clone()
 				c.Set("internal_user", user)
 				credential := &CredentialContext{Kind: CredentialKindAPIKey}
@@ -185,7 +190,7 @@ func AuthMiddleware(provider config.Provider, authService services.AuthService) 
 				applySessionTeamCapability(c, cfg, authzCtx)
 				c.Set("authz_context", authzCtx)
 				attachStoragePrincipal(c, authzCtx)
-				return next(c)
+				return nil
 			}
 			// Only log when an API key was actually supplied (to avoid noise for missing API keys)
 			if apiKeyHeader := c.Request().Header.Get("X-API-Key"); apiKeyHeader != "" {
@@ -196,6 +201,7 @@ func AuthMiddleware(provider config.Provider, authService services.AuthService) 
 			if cfg.Auth.GitHub != nil && cfg.Auth.GitHub.Enabled {
 				if user, err = tryInternalGitHubAuth(c, cfg, authService); err == nil {
 					c.Set("internal_user", user)
+					telemetry.SetAttributes(c.Request().Context(), telemetry.String("auth.method", "github"))
 					token := ExtractTokenFromHeader(c.Request().Header.Get(cfg.Auth.GitHub.TokenHeader))
 					credential := &CredentialContext{Kind: CredentialKindGitHub, Token: token}
 					if IsGitHubConnectionCredential(token) {
@@ -217,7 +223,7 @@ func AuthMiddleware(provider config.Provider, authService services.AuthService) 
 					authzCtx := buildAuthorizationContext(user)
 					c.Set("authz_context", authzCtx)
 					attachStoragePrincipal(c, authzCtx)
-					return next(c)
+					return nil
 				}
 				log.Printf("GitHub authentication failed: %v from %s", err, c.RealIP())
 			}
@@ -228,6 +234,23 @@ func AuthMiddleware(provider config.Provider, authService services.AuthService) 
 				return echo.NewHTTPError(http.StatusTooManyRequests, "Rate limit exceeded")
 			}
 			return echo.NewHTTPError(http.StatusUnauthorized, "Authentication required")
+		}
+		return func(c echo.Context) error {
+			parent := trace.SpanFromContext(c.Request().Context())
+			var authErr error
+			telemetry.OperationVoid(c.Request().Context(), "auth.AuthMiddleware", func(ctx context.Context) {
+				c.SetRequest(c.Request().WithContext(ctx))
+				authErr = authenticate(c)
+				if httpErr, ok := authErr.(*echo.HTTPError); ok {
+					telemetry.SetAttributes(ctx, telemetry.Int64("auth.rejection_status", int64(httpErr.Code)))
+				}
+				// Preserve context values added by authentication, including the storage principal.
+				c.SetRequest(c.Request().WithContext(trace.ContextWithSpan(c.Request().Context(), parent)))
+			})
+			if authErr != nil {
+				return authErr
+			}
+			return next(c)
 		}
 	}
 }

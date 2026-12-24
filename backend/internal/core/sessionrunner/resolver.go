@@ -3,6 +3,7 @@ package sessionrunner
 import (
 	"context"
 	"fmt"
+	"math/rand/v2"
 	"sort"
 	"strings"
 	"time"
@@ -16,6 +17,7 @@ type Resolver struct {
 	localFallback bool
 	heartbeatTTL  time.Duration
 	now           func() time.Time
+	randomFloat64 func() float64
 }
 
 type RouteKind string
@@ -52,7 +54,7 @@ type ResolutionTrace struct {
 type PoolCandidateResolution struct {
 	Pool             string            `json:"pool"`
 	BindingID        string            `json:"binding_id"`
-	Priority         int               `json:"priority"`
+	Weight           int               `json:"weight"`
 	ExplicitOnly     bool              `json:"explicit_only,omitempty"`
 	HealthySuppliers int               `json:"healthy_suppliers"`
 	Eligible         bool              `json:"eligible"`
@@ -78,6 +80,7 @@ type AuthorizedRoute interface {
 	BindingID() string
 	MaxConcurrent() int
 	Managers() []*Manager
+	SelectedManager() *Manager
 	authorizedRoute()
 }
 
@@ -87,6 +90,7 @@ type authorizedRoute struct {
 	bindingID     string
 	maxConcurrent int
 	managers      []*Manager
+	selected      *Manager
 }
 
 func (r *authorizedRoute) Kind() RouteKind      { return r.kind }
@@ -94,12 +98,18 @@ func (r *authorizedRoute) PoolName() string     { return r.poolName }
 func (r *authorizedRoute) BindingID() string    { return r.bindingID }
 func (r *authorizedRoute) MaxConcurrent() int   { return r.maxConcurrent }
 func (r *authorizedRoute) Managers() []*Manager { return append([]*Manager(nil), r.managers...) }
-func (r *authorizedRoute) authorizedRoute()     {}
+func (r *authorizedRoute) SelectedManager() *Manager {
+	return r.selected
+}
+func (r *authorizedRoute) authorizedRoute() {}
 
 var _ AuthorizedRoute = (*authorizedRoute)(nil)
 
 func NewResolver(store ResolverStore, heartbeatTTL time.Duration) *Resolver {
-	return &Resolver{store: store, heartbeatTTL: heartbeatTTL, now: func() time.Time { return time.Now().UTC() }}
+	return &Resolver{
+		store: store, heartbeatTTL: heartbeatTTL,
+		now: func() time.Time { return time.Now().UTC() }, randomFloat64: rand.Float64,
+	}
 }
 
 func (r *Resolver) WithManagerLiveness(liveness ManagerLiveness) *Resolver {
@@ -156,7 +166,7 @@ func (r *Resolver) Resolve(ctx context.Context, subject Subject, requestedPool s
 
 // ResolveRoute is the single authorization and routing entry point for new
 // workloads. It prefers an enabled bound pool with a healthy supplier, then
-// optionally returns the lowest-priority local route. Otherwise it fails closed.
+// optionally returns the local route when no weighted pool is eligible. Otherwise it fails closed.
 func (r *Resolver) ResolveRoute(ctx context.Context, subject Subject, request RouteRequest) (AuthorizedRoute, error) {
 	requestedPool := strings.TrimSpace(request.RequestedPool)
 	managerID := strings.TrimSpace(request.RequiredManagerID)
@@ -167,7 +177,7 @@ func (r *Resolver) ResolveRoute(ctx context.Context, subject Subject, request Ro
 	} else {
 		// A manager may supply several logical pools; its install pool is not an
 		// authorization boundary. Resolve each supplied pool through the normal
-		// binding checks and select by binding priority.
+		// binding checks and select using the same weighted policy as automatic routing.
 		suppliers, listErr := r.store.ListPoolSuppliers(ctx)
 		if listErr != nil {
 			return nil, listErr
@@ -186,7 +196,7 @@ func (r *Resolver) ResolveRoute(ctx context.Context, subject Subject, request Ro
 			}
 		}
 		if len(candidates) > 0 {
-			resolved = firstPoolByPriority(candidates)
+			resolved = r.weightedPool(candidates)
 		}
 	}
 	if err != nil || resolved == nil {
@@ -206,15 +216,24 @@ func (r *Resolver) ResolveRoute(ctx context.Context, subject Subject, request Ro
 	if err != nil {
 		return nil, err
 	}
-	allowed := make(map[string]bool)
+	allowed := make(map[string]*PoolSupplier)
 	for _, supplier := range suppliers {
 		if supplier != nil && supplier.Pool == resolved.Pool.Name && supplier.Enabled && !supplier.Draining {
-			allowed[supplier.ManagerID] = true
+			allowed[supplier.ManagerID] = supplier
 		}
 	}
 	route := &authorizedRoute{kind: RouteKindPool, poolName: resolved.Pool.Name, bindingID: resolved.Binding.ID, maxConcurrent: resolved.Binding.MaxConcurrent}
+	type managerCandidate struct {
+		manager  *Manager
+		supplier *PoolSupplier
+	}
+	candidates := make([]managerCandidate, 0, len(allowed))
 	for _, manager := range managers {
-		if manager == nil || !allowed[manager.ID] || !managerSupportsDirectRuntime(manager) {
+		if manager == nil {
+			continue
+		}
+		supplier := allowed[manager.ID]
+		if supplier == nil || !managerSupportsDirectRuntime(manager) {
 			continue
 		}
 		available, err := r.managerAvailable(ctx, manager)
@@ -222,13 +241,32 @@ func (r *Resolver) ResolveRoute(ctx context.Context, subject Subject, request Ro
 			return nil, err
 		}
 		if available && (managerID == "" || manager.ID == managerID) {
-			route.managers = append(route.managers, manager)
+			candidates = append(candidates, managerCandidate{manager: manager, supplier: supplier})
 		}
 	}
-	if len(route.managers) == 0 {
+	if len(candidates) == 0 {
 		return nil, nil
 	}
-	sort.Slice(route.managers, func(i, j int) bool { return route.managers[i].ID < route.managers[j].ID })
+	sort.Slice(candidates, func(i, j int) bool { return candidates[i].manager.ID < candidates[j].manager.ID })
+	selected := candidates[0]
+	if managerID == "" && len(candidates) > 1 {
+		total := 0.0
+		for _, candidate := range candidates {
+			total += float64(normalizedWeight(candidate.supplier.Weight))
+		}
+		pick := r.randomFloat64() * total
+		for _, candidate := range candidates {
+			selected = candidate
+			pick -= float64(normalizedWeight(candidate.supplier.Weight))
+			if pick < 0 {
+				break
+			}
+		}
+	}
+	for _, candidate := range candidates {
+		route.managers = append(route.managers, candidate.manager)
+	}
+	route.selected = selected.manager
 	return route, nil
 }
 
@@ -270,7 +308,7 @@ func (r *Resolver) ResolveWithTrace(ctx context.Context, subject Subject, reques
 		if binding == nil || !binding.GrantsUse() || !binding.Enabled {
 			continue
 		}
-		candidate := PoolCandidateResolution{Pool: pool.Name, BindingID: binding.ID, Priority: binding.Priority, ExplicitOnly: binding.ExplicitOnly, HealthySuppliers: healthySuppliers[pool.Name], RequiredLabels: allocatorLabels(tags)}
+		candidate := PoolCandidateResolution{Pool: pool.Name, BindingID: binding.ID, Weight: normalizedWeight(binding.Weight), ExplicitOnly: binding.ExplicitOnly, HealthySuppliers: healthySuppliers[pool.Name], RequiredLabels: allocatorLabels(tags)}
 		if !pool.Enabled {
 			candidate.ExcludedBy = append(candidate.ExcludedBy, "pool_disabled")
 		}
@@ -300,15 +338,15 @@ func (r *Resolver) ResolveWithTrace(ctx context.Context, subject Subject, reques
 			trace.Reason = "requested_pool_not_eligible"
 			return nil, trace, fmt.Errorf("no authorized and healthy session pool matches %q", requested)
 		}
-		selected := firstPoolByPriority(candidates)
+		selected := r.weightedPool(candidates)
 		trace.SelectedPool, trace.Reason = selected.Pool.Name, "requested_pool_selected"
 		return selected, trace, nil
 	}
 	if len(candidates) == 0 {
 		return nil, trace, nil
 	}
-	selected := firstPoolByPriority(candidates)
-	trace.SelectedPool, trace.Reason = selected.Pool.Name, "highest_priority_eligible_binding"
+	selected := r.weightedPool(candidates)
+	trace.SelectedPool, trace.Reason = selected.Pool.Name, "weighted_eligible_binding"
 	return selected, trace, nil
 }
 
@@ -360,14 +398,29 @@ func allocatorLabels(tags map[string]string) map[string]string {
 	return result
 }
 
-func firstPoolByPriority(pools []*ResolvedPool) *ResolvedPool {
+func (r *Resolver) weightedPool(pools []*ResolvedPool) *ResolvedPool {
 	sort.Slice(pools, func(i, j int) bool {
-		if pools[i].Binding.Priority != pools[j].Binding.Priority {
-			return pools[i].Binding.Priority > pools[j].Binding.Priority
-		}
 		return pools[i].Pool.Name < pools[j].Pool.Name
 	})
-	return pools[0]
+	total := 0.0
+	for _, pool := range pools {
+		total += float64(normalizedWeight(pool.Binding.Weight))
+	}
+	pick := r.randomFloat64() * total
+	for _, pool := range pools {
+		pick -= float64(normalizedWeight(pool.Binding.Weight))
+		if pick < 0 {
+			return pool
+		}
+	}
+	return pools[len(pools)-1]
+}
+
+func normalizedWeight(weight int) int {
+	if weight <= 0 {
+		return 1
+	}
+	return weight
 }
 
 func (r *Resolver) managerAvailable(ctx context.Context, manager *Manager) (bool, error) {
@@ -382,7 +435,7 @@ func (r *Resolver) managerAvailable(ctx context.Context, manager *Manager) (bool
 
 // ManagerAvailable reports whether a manager may participate in scheduling.
 // Heartbeat health is derived at scheduling time so a recovered manager becomes
-// eligible again without mutating its configured priority or enabled state.
+// eligible again without mutating its configured weight or enabled state.
 func ManagerAvailable(manager *Manager, heartbeatTTL time.Duration, now time.Time) bool {
 	if manager == nil || !manager.Enabled || manager.Draining {
 		return false

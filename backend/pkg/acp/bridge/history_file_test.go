@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -196,5 +197,121 @@ func TestEmitUpdateRecordsReplayWithoutRestoredHistory(t *testing.T) {
 
 	if got := strings.Join(historyKinds(t, b), "\n"); got != "user_message_chunk:今日の社会情勢を教えてください。\nagent_message_chunk:最新の情報を確認するため、Web検索ツールを読み込みます。" {
 		t.Fatalf("history=%s, want replay recorded", got)
+	}
+}
+
+func TestEmitUpdateRestoresIdentifiedPlanOperations(t *testing.T) {
+	const initial = `{"sessionUpdate":"plan_update","plan":{"type":"items","planId":"checklist","entries":[]}}`
+	const revision = `{"sessionUpdate":"plan_update","plan":{"type":"markdown","planId":"checklist","content":"## Revised","path":"/workspace/PLAN.md"}}`
+	const removal = `{"sessionUpdate":"plan_removed","planId":"checklist"}`
+	b := restoredBridge(t, initial, revision, removal)
+
+	emitAll(t, b, true, initial, revision)
+	emitAll(t, b, false, revision, removal)
+
+	want := []string{initial, revision, removal, revision, removal}
+	if len(b.history) != len(want) {
+		t.Fatalf("history length = %d, want %d", len(b.history), len(want))
+	}
+	for index, raw := range b.history {
+		var notification struct {
+			Params struct {
+				Update json.RawMessage `json:"update"`
+			} `json:"params"`
+		}
+		if err := json.Unmarshal(raw, &notification); err != nil {
+			t.Fatal(err)
+		}
+		var got, expected acp.SessionUpdate
+		if err := json.Unmarshal(notification.Params.Update, &got); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal([]byte(want[index]), &expected); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(got, expected) {
+			t.Fatalf("history update %d = %s, want %s", index, notification.Params.Update, want[index])
+		}
+	}
+}
+
+func TestSessionEventsSurviveBroadcastAndHistoryRestore(t *testing.T) {
+	updates := []string{
+		`{"sessionUpdate":"compaction_update","compactionId":"context","status":"in_progress","summary":[{"type":"text","text":"Retained"}],"_meta":{"adapter":true}}`,
+		`{"sessionUpdate":"compaction_summary_chunk","compactionId":"context","content":{"type":"text","text":" context"}}`,
+		`{"sessionUpdate":"compaction_update","compactionId":"context","status":"completed","error":null}`,
+		`{"sessionUpdate":"notice","severity":"warning","title":"Quota warning","description":"Running low","action":{"label":"Usage","url":"https://example.org"},"futureField":{"value":9007199254740993}}`,
+	}
+	path := filepath.Join(t.TempDir(), "history.jsonl")
+	live := New(nil, "session", false, "", false)
+	if err := live.SetHistoryFile(path); err != nil {
+		t.Fatal(err)
+	}
+	emitAll(t, live, false, updates...)
+
+	restored := New(nil, "session", false, "", false)
+	if err := restored.SetHistoryFile(path); err != nil {
+		t.Fatal(err)
+	}
+	emitAll(t, restored, true, updates...)
+	if !reflect.DeepEqual(live.history, restored.history) || len(restored.history) != len(updates) {
+		t.Fatalf("unexpected restored history: %q", restored.history)
+	}
+	for i, raw := range restored.history {
+		var msg struct {
+			Params struct {
+				Update json.RawMessage `json:"update"`
+			} `json:"params"`
+		}
+		if err := json.Unmarshal(raw, &msg); err != nil {
+			t.Fatal(err)
+		}
+		if string(msg.Params.Update) != updates[i] {
+			t.Fatalf("update %d = %s, want %s", i, msg.Params.Update, updates[i])
+		}
+	}
+}
+
+func TestReplayRecoversLegacyCompactionWithoutID(t *testing.T) {
+	b := restoredBridge(t, `{"sessionUpdate":"compaction_update","status":"completed"}`)
+
+	emitAll(t, b, true, `{"sessionUpdate":"compaction_update","compactionId":"recovered","status":"completed"}`)
+	if len(b.history) != 2 || !strings.Contains(string(b.history[1]), `"compactionId":"recovered"`) {
+		t.Fatalf("replayed compaction was not restored: %q", b.history)
+	}
+}
+
+func TestConfigOptionsRetainBooleanAndRecommendationInHistory(t *testing.T) {
+	const update = `{"sessionUpdate":"config_option_update","configOptions":[{"id":"feature","type":"boolean","currentValue":false,"default":true,"_meta":{"jetbrains":{"air":{"recommendedValue":false}},"unknown":{"version":2}}},{"id":"model","type":"select","currentValue":"default","recommendedValue":"fast"}]}`
+	path := filepath.Join(t.TempDir(), "history.jsonl")
+	live := New(nil, "session", false, "", false)
+	if err := live.SetHistoryFile(path); err != nil {
+		t.Fatal(err)
+	}
+	emitAll(t, live, false, update)
+	restored := New(nil, "session", false, "", false)
+	if err := restored.SetHistoryFile(path); err != nil {
+		t.Fatal(err)
+	}
+	if len(restored.history) != 1 {
+		t.Fatalf("expected one restored config update, got %d", len(restored.history))
+	}
+	var event struct {
+		Params struct {
+			Update json.RawMessage `json:"update"`
+		} `json:"params"`
+	}
+	if err := json.Unmarshal(restored.history[0], &event); err != nil {
+		t.Fatal(err)
+	}
+	var got, want any
+	if err := json.Unmarshal(event.Params.Update, &got); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(update), &want); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("restored config update = %s, want %s", event.Params.Update, update)
 	}
 }

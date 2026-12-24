@@ -1,3 +1,5 @@
+import { terminalResultText, type ACPTerminalOutput } from './acp-terminal';
+import { acpToolDiffs } from './acp-diff';
 /**
  * ACP (Agent Client Protocol) Server Client
  *
@@ -9,6 +11,9 @@
  * these are proxy-wide endpoints that handle full session lifecycle via JSON-RPC 2.0.
  */
 
+import type { ACPConfigOption } from './agentapi-proxy-client';
+import { planOperationMessage, type ACPPlanOperation } from './acp-plan';
+import { hasSessionFailureError, sessionEventMessage, type ACPSessionEvent } from './acp-session-events';
 import { SessionMessage, PendingAction } from '../types/agentapi';
 import { loadFullGlobalSettings, getDefaultProxySettings } from '../types/settings';
 
@@ -75,7 +80,7 @@ export interface ACPServerListSessionsParams {
 
 // ─── SSE event types (mirrors the per-session bridge format) ─────────────────
 
-interface ACPSessionUpdate {
+interface ACPSessionUpdate extends ACPPlanOperation, ACPSessionEvent {
   sessionUpdate: string;
   content?: unknown;
   messageId?: string;
@@ -85,23 +90,11 @@ interface ACPSessionUpdate {
   status?: string;
   rawInput?: unknown;
   rawOutput?: unknown;
+  terminalOutput?: ACPTerminalOutput;
   locations?: Array<{ path: string; line?: number }>;
   entries?: Array<{ content: string; status?: string; priority?: number }>;
   mode?: string;
   configOptions?: ACPConfigOption[];
-}
-
-export interface ACPConfigOption {
-  id?: string;
-  key?: string;
-  name?: string;
-  description?: string;
-  category?: string;
-  type?: string;
-  value?: unknown;
-  currentValue?: unknown;
-  default?: unknown;
-  options?: unknown;
 }
 
 export interface ACPPromptContentBlock {
@@ -123,6 +116,8 @@ interface ACPPermissionParams {
   options: ACPPermissionOption[];
 }
 
+import type { ACPElicitation, ACPElicitationResult } from './acp-elicitation';
+
 // ─── Callback types ───────────────────────────────────────────────────────────
 
 export interface ACPServerEventCallbacks {
@@ -133,6 +128,7 @@ export interface ACPServerEventCallbacks {
   onToolUpdate?: (toolCallId: string, status: string) => void;
   onToolInputUpdate?: (toolCallId: string, input: unknown, title?: string, locations?: Array<{ path: string; line?: number }>) => void;
   onPermission?: (action: PendingAction, rpcId: number) => void;
+  onElicitationState?: (requests: ACPElicitation[]) => void;
   onTitleUpdate?: (title: string) => void;
   onModeUpdate?: (mode: string) => void;
   onConfigOptionsUpdate?: (configOptions: ACPConfigOption[]) => void;
@@ -391,11 +387,12 @@ export class ACPServerClient {
   async setSessionConfigOption(
     sessionId: string,
     configId: string,
-    value: string
+    value: string | boolean
   ): Promise<{ configOptions: ACPConfigOption[] }> {
     return this.rpc<{ configOptions: ACPConfigOption[] }>('session/set_config_option', {
       sessionId,
       configId,
+      ...(typeof value === 'boolean' ? { type: 'boolean' } : {}),
       value,
     });
   }
@@ -417,6 +414,15 @@ export class ACPServerClient {
       headers: { ...this.getHeaders(), 'Acp-Session-Id': sessionId },
       body: JSON.stringify(body),
     });
+  }
+
+  async replyToElicitation(sessionId: string, id: string, result: ACPElicitationResult): Promise<void> {
+    const response = await fetch(this.acpUrl, {
+      method: 'POST',
+      headers: { ...this.getHeaders(), 'Acp-Session-Id': sessionId },
+      body: JSON.stringify({ jsonrpc: '2.0', id, result }),
+    });
+    if (!response.ok) throw new Error(`ACP elicitation response rejected (HTTP ${response.status})`);
   }
 
   /**
@@ -443,11 +449,25 @@ export class ACPServerClient {
       try {
         const msg: JSONRPCResponse = JSON.parse(data);
 
+        if (msg.method === '_ccplant/elicitation_state' && Array.isArray(msg.params)) {
+          callbacks.onElicitationState?.(msg.params);
+          return;
+        }
         if (msg.method === 'session/update') {
           const acpParams = msg.params as { sessionId: string; update: ACPSessionUpdate; time?: string };
           const update = acpParams?.update;
           if (!update) return;
           const now = acpParams?.time || new Date().toISOString();
+
+          if (update.toolCallId && (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update')) {
+            const diffs = acpToolDiffs(update.content);
+            if (diffs) {
+              callbacks.onMessage({
+                id: nextId(), time: now, role: 'agent', content: '',
+                toolDiffUpdate: { toolCallId: update.toolCallId, diffs },
+              });
+            }
+          }
 
           switch (update.sessionUpdate) {
             case 'agent_message_chunk': {
@@ -521,7 +541,7 @@ export class ACPServerClient {
 
               const acpText = extractACPToolContent(update.content);
               const images = extractACPToolImages(update.content);
-              const resultContent = acpText || extractRawOutputText(update.rawOutput);
+              const resultContent = terminalResultText(update.terminalOutput, acpText || extractRawOutputText(update.rawOutput));
               callbacks.onMessage({
                 id: nextId(),
                 role: 'tool_result',
@@ -535,6 +555,21 @@ export class ACPServerClient {
               break;
             }
 
+            case 'notice':
+            case 'compaction_update':
+            case 'compaction_summary_chunk': {
+              const message = sessionEventMessage(update, nextId(), now);
+              if (message) callbacks.onMessage(message);
+              break;
+            }
+            case 'plan_update':
+            case 'plan_removed': {
+              streamingMsgId = null;
+              streamingThoughtId = null;
+              const message = planOperationMessage(update, nextId(), now);
+              if (message) callbacks.onMessage(message);
+              break;
+            }
             case 'plan': {
               streamingMsgId = null;
               streamingThoughtId = null;
@@ -570,6 +605,12 @@ export class ACPServerClient {
             }
 
             case 'session_info_update': {
+              const message = sessionEventMessage(update, nextId(), now);
+              if (message) {
+                streamingMsgId = null;
+                streamingThoughtId = null;
+                callbacks.onMessage(message);
+              }
               if (update.title) callbacks.onTitleUpdate?.(update.title);
               break;
             }
@@ -639,7 +680,9 @@ export class ACPServerClient {
         if (msg.error && msg.id != null) {
           streamingMsgId = null;
           streamingThoughtId = null;
-          callbacks.onError?.(new Error(msg.error.message));
+          if (!hasSessionFailureError(msg.error.data)) {
+            callbacks.onError?.(new Error(msg.error.message));
+          }
           return;
         }
       } catch (err) {

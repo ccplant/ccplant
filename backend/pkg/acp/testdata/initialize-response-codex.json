@@ -1,0 +1,15 @@
+{
+  "protocolVersion": 1,
+  "agentInfo": {"name": "@agentclientprotocol/codex-acp", "title": "Codex", "version": "2.1.1"},
+  "agentCapabilities": {
+    "auth": {"logout": {}},
+    "providers": {},
+    "loadSession": true,
+    "promptCapabilities": {"embeddedContext": true, "image": true},
+    "sessionCapabilities": {"resume": {}, "list": {}, "close": {}, "delete": {}, "fork": {}, "additionalDirectories": {}, "subagents": {}},
+    "mcpCapabilities": {"acp": false, "http": true, "sse": false},
+    "_meta": {"authStatus": {}}
+  },
+  "authMethods": [{"id": "openai-api-key", "name": "OpenAI API key", "type": "env_var", "_meta": {"environmentVariable": "OPENAI_API_KEY"}}],
+  "_meta": {"steering": {"supported": true}, "jetbrains": {"air": {"version": 1, "capabilities": ["sessionFailures", "diffPatch", "asyncTasks"]}}}
+}

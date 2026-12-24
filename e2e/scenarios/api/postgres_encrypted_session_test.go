@@ -46,7 +46,7 @@ func TestPostgresEncryptedSessionRoundTrip(t *testing.T) {
 		t.Helper()
 		var rawValue, rawMetadata string
 		err := db.QueryRowContext(t.Context(), `SELECT convert_from(value, 'UTF8'), metadata::text
-FROM agentapi_kv WHERE kind = 'secret' AND namespace = $1 AND key = $2`, namespace, postgresSettingsKey(settingsName)).
+FROM agentapi_settings WHERE namespace = $1 AND key = $2`, namespace, postgresSettingsKey(settingsName)).
 			Scan(&rawValue, &rawMetadata)
 		if err != nil {
 			t.Fatalf("settings Secret was not written to PostgreSQL: %v", err)

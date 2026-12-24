@@ -2,6 +2,7 @@ import type { Workspace } from '@/types/agentapi'
 import type { AddonCatalogEntry, AddonRequestMessage, AddonTagPolicy } from '@/types/addon'
 import type { CreateScheduleRequest, Schedule, ScheduleListResponse } from '@/types/schedule'
 import type { CreateWebhookRequest, Webhook, WebhookListResponse } from '@/types/webhook'
+import type { SessionProfile, SessionProfileListParams, SessionProfileListResponse } from '@/types/session_profile'
 
 const ADDON_LABEL = 'ccplant.io/addon'
 const INSTANCE_LABEL = 'ccplant.io/addon-instance'
@@ -22,6 +23,7 @@ type AddonAPI = {
   getWebhook(id: string): Promise<Webhook>
   createWebhook(input: CreateWebhookRequest): Promise<Webhook>
   deleteWebhook(id: string): Promise<void>
+  getSessionProfiles(params?: SessionProfileListParams): Promise<SessionProfileListResponse>
   listWorkspaces(): Promise<{ workspaces: Workspace[] }>
 }
 
@@ -132,6 +134,17 @@ function sanitizeWorkspace(workspace: Workspace, policy?: AddonTagPolicy) {
   return {
     id: workspace.id, name: workspace.name, description: workspace.description, scope: workspace.scope,
     team_id: workspace.team_id, status: workspace.status, tags: sanitizeTags(workspace.tags, policy), created_at: workspace.created_at,
+  }
+}
+
+function sanitizeSessionProfile(profile: SessionProfile) {
+  return {
+    id: profile.id,
+    name: profile.name,
+    description: profile.description,
+    scope: profile.scope,
+    team_id: profile.team_id,
+    is_default: profile.is_default,
   }
 }
 
@@ -322,6 +335,15 @@ export class AddonCapabilityBroker {
 			? result.workspaces.filter((item) => item.scope === 'team' && item.team_id === this.options.addon.team_id)
 			: result.workspaces
 		return { workspaces: workspaces.filter((item) => matchesRequiredTags(item.tags, this.options.addon.tag_policy)).map((item) => sanitizeWorkspace(item, this.options.addon.tag_policy)) }
+      }
+      case 'profiles.list': {
+        this.allow('session-profiles.read')
+        const scope = this.scope(payload)
+        const result = await this.options.api.getSessionProfiles(scope)
+        const profiles = this.options.addon.scope === 'team'
+          ? result.session_profiles.filter((item) => item.scope === 'team' && item.team_id === this.options.addon.team_id)
+          : result.session_profiles
+        return { session_profiles: profiles.map(sanitizeSessionProfile) }
       }
       default:
         throw new AddonBrokerError('unknown_action', 'action is not supported')

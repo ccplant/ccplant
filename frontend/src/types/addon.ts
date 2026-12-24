@@ -5,6 +5,7 @@ export type AddonCapability =
   | 'webhooks.read'
   | 'webhooks.create'
   | 'webhooks.delete'
+  | 'session-profiles.read'
   | 'workspaces.read'
 
 export interface AddonTagPolicy {
@@ -12,6 +13,15 @@ export interface AddonTagPolicy {
   required?: Record<string, string>
   /** Non-reserved tag keys that may be sent to and returned from addon code. */
   visible_keys?: string[]
+}
+
+export interface AddonPermissionManifest {
+  version: 1
+  permissions: {
+    capabilities: AddonCapability[]
+    tag_policy?: AddonTagPolicy
+  }
+  digest: string
 }
 
 export interface AddonCatalogEntry {
@@ -39,6 +49,24 @@ export interface TeamAddon {
 	ui_origin: string
 	capabilities: AddonCapability[]
 	tag_policy?: AddonTagPolicy
+	manifest_digest: string
+	enabled: boolean
+	created_by: string
+	created_at: string
+	updated_at: string
+}
+
+export interface SystemAddon {
+	name: string
+	display_name: string
+	description?: string
+	publisher?: string
+	icon_url?: string
+	ui_origin: string
+	access: 'authenticated' | 'admin'
+	capabilities: AddonCapability[]
+	tag_policy?: AddonTagPolicy
+	manifest_digest: string
 	enabled: boolean
 	created_by: string
 	created_at: string

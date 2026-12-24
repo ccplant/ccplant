@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -55,10 +56,8 @@ type CreateSlackBotRequest struct {
 	Scope  entities.ResourceScope  `json:"scope,omitempty"`
 	TeamID string                  `json:"team_id,omitempty"`
 	Status entities.SlackBotStatus `json:"status,omitempty"`
-	// Teams is an explicit list of team IDs (e.g. ["org/team-slug"]) whose settings
-	// (MCP servers, env vars, Bedrock config, etc.) will be merged into sessions
-	// created by this bot. When omitted, the server falls back to the authenticated
-	// user's team memberships at creation time.
+	// Teams selects the owner's team settings for a personal bot. Omission
+	// uses the authenticated owner's memberships at creation time.
 	Teams               []string `json:"teams,omitempty"`
 	BotTokenSecretName  string   `json:"bot_token_secret_name,omitempty"`
 	BotTokenSecretKey   string   `json:"bot_token_secret_key,omitempty"`
@@ -89,9 +88,8 @@ type CreateSlackBotRequest struct {
 type UpdateSlackBotRequest struct {
 	Name   string                  `json:"name,omitempty"`
 	Status entities.SlackBotStatus `json:"status,omitempty"`
-	// Teams is an explicit list of team IDs (e.g. ["org/team-slug"]) whose settings
-	// will be merged into sessions created by this bot. When omitted, the server
-	// refreshes from the authenticated user's current team memberships.
+	// Teams selects the owner's team settings for a personal bot. Omission
+	// refreshes the list from the authenticated owner's memberships.
 	Teams []string `json:"teams,omitempty"`
 	// BotTokenSecretName is a pointer to allow clearing the value by passing an empty string "".
 	// nil means "not provided / do not change"; "" means "clear (revert to global default)".
@@ -180,6 +178,27 @@ func getSlackBotUserID(ctx echo.Context) string {
 	return ""
 }
 
+// slackBotTeams resolves the settings scopes a personal SlackBot can persist.
+func slackBotTeams(ctx echo.Context, scope entities.ResourceScope, requested []string) ([]string, error) {
+	if scope == entities.ScopeTeam {
+		// Team-scoped bots use their owning team's settings at launch.
+		return nil, nil
+	}
+	var allowed []string
+	if authz := auth.GetAuthorizationContext(ctx); authz != nil {
+		allowed = authz.TeamScope.Teams
+	}
+	if requested == nil {
+		return allowed, nil
+	}
+	for _, teamID := range requested {
+		if !slices.Contains(allowed, teamID) {
+			return nil, echo.NewHTTPError(http.StatusForbidden, "SlackBot team membership required")
+		}
+	}
+	return requested, nil
+}
+
 // CreateSlackBot handles POST /slackbots
 func (c *SlackBotController) CreateSlackBot(ctx echo.Context) error {
 	var req CreateSlackBotRequest
@@ -208,6 +227,11 @@ func (c *SlackBotController) CreateSlackBot(ctx echo.Context) error {
 		resolvedScope, resolvedTeamID := auth.ResolveUserScope(user, string(req.Scope), req.TeamID)
 		req.Scope = entities.ResourceScope(resolvedScope)
 		req.TeamID = resolvedTeamID
+	}
+
+	teams, err := slackBotTeams(ctx, req.Scope, req.Teams)
+	if err != nil {
+		return err
 	}
 
 	id := uuid.New().String()
@@ -254,15 +278,7 @@ func (c *SlackBotController) CreateSlackBot(ctx echo.Context) error {
 	}
 	bot.SetPersonalFeaturesEnabled(req.PersonalFeaturesEnabled)
 
-	// Set team memberships so that sessions created by this bot receive team-level
-	// settings (MCP servers, Bedrock config, env vars, etc.).
-	// Prefer an explicitly supplied list from the request; fall back to snapshotting
-	// the authenticated user's current memberships (useful for GitHub OAuth users).
-	if req.Teams != nil {
-		bot.SetTeams(req.Teams)
-	} else if authzCtx := auth.GetAuthorizationContext(ctx); authzCtx != nil {
-		bot.SetTeams(authzCtx.TeamScope.Teams)
-	}
+	bot.SetTeams(teams)
 
 	if req.BotToken != "" {
 		bot.SetBotToken(req.BotToken)
@@ -427,6 +443,11 @@ func (c *SlackBotController) UpdateSlackBot(ctx echo.Context) error {
 		return err
 	}
 
+	teams, err := slackBotTeams(ctx, bot.Scope(), req.Teams)
+	if err != nil {
+		return err
+	}
+
 	if req.Name != "" {
 		bot.SetName(req.Name)
 	}
@@ -464,15 +485,7 @@ func (c *SlackBotController) UpdateSlackBot(ctx echo.Context) error {
 		bot.SetPersonalFeaturesEnabled(*req.PersonalFeaturesEnabled)
 	}
 
-	// Update team memberships.
-	// If an explicit list is supplied in the request, use it (allows API-key users
-	// to pin specific teams). Otherwise refresh from the requester's current auth
-	// context (picks up GitHub team membership changes for OAuth users).
-	if req.Teams != nil {
-		bot.SetTeams(req.Teams)
-	} else if authzCtx := auth.GetAuthorizationContext(ctx); authzCtx != nil {
-		bot.SetTeams(authzCtx.TeamScope.Teams)
-	}
+	bot.SetTeams(teams)
 
 	if req.BotToken != "" {
 		bot.SetBotToken(req.BotToken)

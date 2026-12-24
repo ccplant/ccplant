@@ -476,12 +476,12 @@
         "name": { "type": "string" },
         "pool": {
           "type": "object",
-          "required": ["name", "labels", "explicitOnly", "priority", "binding"],
+          "required": ["name", "labels", "explicitOnly", "weight", "binding"],
           "properties": {
             "name": { "type": "string" },
             "labels": { "type": "object", "additionalProperties": { "type": "string" } },
             "explicitOnly": { "type": "boolean" },
-            "priority": { "type": "integer" },
+            "weight": { "type": "integer", "minimum": 1 },
             "binding": {
               "type": "object",
               "required": ["subjectType", "role"],
@@ -564,7 +564,7 @@
                   "properties": { "backend": { "const": "kubernetes" } }
                 },
                 "secondary": {
-                  "properties": { "backend": { "enum": ["libsql", "libsql-encrypted"] } },
+                  "properties": { "backend": { "enum": ["libsql", "libsql-encrypted", "postgres-encrypted"] } },
                   "anyOf": [
                     { "properties": { "databaseUrl": { "minLength": 1 } }, "required": ["databaseUrl"] },
                     { "properties": { "databaseUrlSecretRef": { "properties": { "name": { "minLength": 1 } }, "required": ["name"] } } }
@@ -574,19 +574,28 @@
             },
             {
               "properties": {
-                "backend": { "enum": ["libsql", "libsql-encrypted"] },
+                "backend": { "enum": ["libsql", "libsql-encrypted", "postgres-encrypted"] },
                 "primary": { "properties": { "backend": { "maxLength": 0 } } }
               },
               "anyOf": [
                 { "properties": { "databaseUrl": { "minLength": 1 } }, "required": ["databaseUrl"] },
                 { "properties": { "databaseUrlSecretRef": { "properties": { "name": { "minLength": 1 } }, "required": ["name"] } } }
-              ]
+              ],
+              "if": {
+                "properties": { "backend": { "const": "postgres-encrypted" } }
+              },
+              "then": {
+                "anyOf": [
+                  { "properties": { "databaseUrl": { "minLength": 1, "not": { "pattern": "^file:" } } }, "required": ["databaseUrl"] },
+                  { "properties": { "databaseUrlSecretRef": { "properties": { "name": { "minLength": 1 } }, "required": ["name"] } } }
+                ]
+              }
             },
             {
               "properties": {
                 "backend": { "maxLength": 0 },
                 "primary": {
-                  "properties": { "backend": { "enum": ["libsql", "libsql-encrypted"] } },
+                  "properties": { "backend": { "enum": ["libsql", "libsql-encrypted", "postgres-encrypted"] } },
                   "anyOf": [
                     { "properties": { "databaseUrl": { "minLength": 1 } }, "required": ["databaseUrl"] },
                     { "properties": { "databaseUrlSecretRef": { "properties": { "name": { "minLength": 1 } }, "required": ["name"] } } }
@@ -598,14 +607,14 @@
             {
               "properties": {
                 "primary": {
-                  "properties": { "backend": { "enum": ["libsql", "libsql-encrypted"] } },
+                  "properties": { "backend": { "enum": ["libsql", "libsql-encrypted", "postgres-encrypted"] } },
                   "anyOf": [
                     { "properties": { "databaseUrl": { "minLength": 1 } }, "required": ["databaseUrl"] },
                     { "properties": { "databaseUrlSecretRef": { "properties": { "name": { "minLength": 1 } }, "required": ["name"] } } }
                   ]
                 },
                 "secondary": {
-                  "properties": { "backend": { "enum": ["libsql", "libsql-encrypted"] } },
+                  "properties": { "backend": { "enum": ["libsql", "libsql-encrypted", "postgres-encrypted"] } },
                   "anyOf": [
                     { "properties": { "databaseUrl": { "minLength": 1 } }, "required": ["databaseUrl"] },
                     { "properties": { "databaseUrlSecretRef": { "properties": { "name": { "minLength": 1 } }, "required": ["name"] } } }
@@ -617,7 +626,7 @@
               "properties": {
                 "backend": { "maxLength": 0 },
                 "primary": {
-                  "properties": { "backend": { "enum": ["libsql", "libsql-encrypted"] } },
+                  "properties": { "backend": { "enum": ["libsql", "libsql-encrypted", "postgres-encrypted"] } },
                   "anyOf": [
                     { "properties": { "databaseUrl": { "minLength": 1 } }, "required": ["databaseUrl"] },
                     { "properties": { "databaseUrlSecretRef": { "properties": { "name": { "minLength": 1 } }, "required": ["name"] } } }

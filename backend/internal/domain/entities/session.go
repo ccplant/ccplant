@@ -172,6 +172,8 @@ type SessionParams struct {
 	// and profile-wide model fallbacks by authentication mode.
 	CodexDefaultModels  map[string]string `json:"codex_default_models,omitempty"`
 	ClaudeDefaultModels map[string]string `json:"claude_default_models,omitempty"`
+	// PiDefaultModel overrides the profile connection's Pi model.
+	PiDefaultModel string `json:"pi_default_model,omitempty"`
 	// Storages mounts scope-owned persistent Storage resources into the session.
 	Storages []StorageAttachment `json:"storages,omitempty"`
 }
@@ -214,7 +216,9 @@ type StartRequest struct {
 	Environment     map[string]string `json:"environment,omitempty"`
 	// ProfileEnvironment is resolved from SessionProfileID and is never accepted from the API.
 	ProfileEnvironment map[string]string `json:"-"`
-	Tags               map[string]string `json:"tags,omitempty"`
+	// WorkloadIdentityTeamID is resolved from the authorized source of an inherited WIF tag.
+	WorkloadIdentityTeamID string            `json:"-"`
+	Tags                   map[string]string `json:"tags,omitempty"`
 	// Params contains session parameters
 	Params *SessionParams `json:"params,omitempty"`
 	// Scope defines the ownership scope ("user" or "team"). Defaults to "user".
@@ -224,21 +228,28 @@ type StartRequest struct {
 	// SessionProfileID is an optional reference to a SessionProfile.
 	// When set, the profile's config is used as a base; explicit fields override it.
 	SessionProfileID string `json:"session_profile_id,omitempty"`
+	// SessionProfileVersion pins an explicit SessionProfileID to a retained revision.
+	// Zero selects the current revision and is the only valid value for automatic selection.
+	SessionProfileVersion int `json:"session_profile_version,omitempty"`
 	// ProfileMCPServers is resolved from SessionProfileID and is never accepted from the API.
-	ProfileFiles              []sessionsettings.ManagedFile      `json:"-"`
-	ProfileRepositories       []sessionsettings.RepositoryConfig `json:"-"`
-	ProfileMCPServers         *MCPServersSettings                `json:"-"`
-	ProfileSkills             []string                           `json:"-"`
-	ProfileGitHubRepositories []string                           `json:"-"`
-	ProfileCommandWrapper     string                             `json:"-"`
-	ProfileSystemPrompt       string                             `json:"-"`
-	ProfilePolicyYAML         string                             `json:"-"`
-	ProfileAuthorizedTeamIDs  []string                           `json:"-"`
-	ResolvedSessionProfileID  string                             `json:"-"`
+	ProfileFiles                  []sessionsettings.ManagedFile      `json:"-"`
+	ProfileRepositories           []sessionsettings.RepositoryConfig `json:"-"`
+	ProfileMCPServers             *MCPServersSettings                `json:"-"`
+	ProfileSkills                 []string                           `json:"-"`
+	ProfileGitHubRepositories     []string                           `json:"-"`
+	ProfileCommandWrapper         string                             `json:"-"`
+	ProfileSystemPrompt           string                             `json:"-"`
+	ProfilePolicyYAML             string                             `json:"-"`
+	ProfileAuthorizedTeamIDs      []string                           `json:"-"`
+	ResolvedSessionProfileID      string                             `json:"-"`
+	ResolvedSessionProfileVersion int                                `json:"-"`
+	ProfileCodexAuthMode          bool                               `json:"-"`
+	ProfileClaudeAuthMode         bool                               `json:"-"`
 	// ProfileSecretIDs and SettingsTeamID are authorized profile capabilities
 	// resolved by the parent API. They must never be accepted from request JSON.
-	ProfileSecretIDs []string `json:"-"`
-	SettingsTeamID   string   `json:"-"`
+	ProfileSecretIDs        []string                 `json:"-"`
+	ProfileSecretReferences []ProfileSecretReference `json:"-"`
+	SettingsTeamID          string                   `json:"-"`
 	// ResolvedStorages is populated by the parent API after authorization.
 	ResolvedStorages []ResolvedStorageAttachment `json:"-"`
 	// ReuseMatchTags asks /start to reuse a live session matching every tag.
@@ -250,6 +261,15 @@ type StartRequest struct {
 	StopBeforeReuse bool              `json:"stop_before_reuse,omitempty"`
 	LimitMatchTags  map[string]string `json:"limit_match_tags,omitempty"`
 	MaxSessions     int               `json:"max_sessions,omitempty"`
+}
+
+// ProfileSecretReference is an immutable launch-time authorization binding.
+// A Secret ID is meaningful only together with the Settings owner that stores
+// it; keeping both prevents inherited team Secrets from being looked up in a
+// child's personal Settings (or vice versa).
+type ProfileSecretReference struct {
+	SettingsName string `json:"settings_name"`
+	SecretID     string `json:"secret_id"`
 }
 
 // RepositoryInfo contains repository information extracted from tags
@@ -267,16 +287,21 @@ type RunServerRequest struct {
 	TriggerExecutionID string `json:"-"`
 	// TriggerExpiresAt carries the persisted admission lease deadline.
 	// Schedule /start admission fences on this exact value as well as both IDs.
-	TriggerExpiresAt         int64 `json:"-"`
-	Pool                     string
-	ManagerID                string
-	ModelConnectionsResolved bool                      `json:"-"`
-	CodexConnection          *modelprovider.Connection `json:"-"`
-	ClaudeConnection         *modelprovider.Connection `json:"-"`
-	PiConnection             *modelprovider.Connection `json:"-"`
-	ResumeFrom               string
-	WorkspaceSelector        *WorkspaceSelector
-	UserID                   string
+	TriggerExpiresAt             int64 `json:"-"`
+	Pool                         string
+	ManagerID                    string
+	ModelConnectionsResolved     bool                      `json:"-"`
+	CodexConnection              *modelprovider.Connection `json:"-"`
+	ClaudeConnection             *modelprovider.Connection `json:"-"`
+	PiConnection                 *modelprovider.Connection `json:"-"`
+	CompatibleAPISecretProviders map[string]bool           `json:"-"`
+	ResumeFrom                   string
+	// ContextTemplateID is the authorized Workspace selected by the parent API.
+	// It is persisted on the session route so internal snapshot restores can bind
+	// the opaque snapshot ID to the session that was explicitly allowed to use it.
+	ContextTemplateID string `json:"-"`
+	WorkspaceSelector *WorkspaceSelector
+	UserID            string
 	// TriggeredUserID identifies the external actor that caused a trigger-backed session.
 	// It is distinct from UserID, which remains the trigger configuration owner.
 	TriggeredUserID string
@@ -329,6 +354,10 @@ type RunServerRequest struct {
 	CredentialSource string
 	CodexAuthMode    string
 	ClaudeAuthMode   string
+	// ProfileAuthMode flags distinguish profile defaults from explicit session
+	// overrides after the profile and request parameters have been merged.
+	ProfileCodexAuthMode  bool
+	ProfileClaudeAuthMode bool
 	// ProfileMCPServers is applied as a settings layer above user/team settings.
 	ProfileMCPServers *MCPServersSettings
 	// ProfileSkills is applied as a settings layer above user/team settings.
@@ -342,6 +371,7 @@ type RunServerRequest struct {
 	// ProfileSecretIDs limits settings Secret access to the references stored on
 	// the resolved session profile. Empty fails closed for get-secret requests.
 	ProfileSecretIDs         []string
+	ProfileSecretReferences  []ProfileSecretReference
 	ResolvedSessionProfileID string
 	// SettingsTeamID is authorized and resolved from the profile at launch.
 	SettingsTeamID string `json:"-"`
@@ -409,10 +439,11 @@ type Session interface {
 
 // SessionFilter defines filter criteria for listing sessions
 type SessionFilter struct {
-	UserID  string
-	Status  string
-	Tags    map[string]string
-	Scope   ResourceScope // Filter by scope ("user" or "team")
-	TeamID  string        // Filter by specific team ID
-	TeamIDs []string      // Filter by multiple team IDs (user's teams)
+	UserID             string
+	Status             string
+	Tags               map[string]string
+	Scope              ResourceScope // Filter by scope ("user" or "team")
+	TeamID             string        // Filter by specific team ID
+	TeamIDs            []string      // Filter by multiple team IDs (user's teams)
+	SlackReplyMemberID string        // Authenticated sender of a reply in a shared Slack thread
 }

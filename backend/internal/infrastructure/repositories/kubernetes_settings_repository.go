@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"maps"
 	"regexp"
 	"strings"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/util/retry"
 )
 
 const (
@@ -131,6 +133,7 @@ type encryptedEnvVarJSON struct {
 }
 
 type secretSettingJSON struct {
+	Tags            []string                       `json:"tags,omitempty"`
 	ID              string                         `json:"id"`
 	Name            string                         `json:"name"`
 	Values          map[string]string              `json:"values,omitempty"`
@@ -166,6 +169,7 @@ type settingsJSON struct {
 	ExternalSessionManagers []entities.ExternalSessionManagerEntry `json:"external_session_managers,omitempty"` // Registered external session managers
 	DefaultSessionProfileID string                                 `json:"default_session_profile_id,omitempty"`
 	TeamProfileIDs          []string                               `json:"enabled_team_session_profile_ids,omitempty"`
+	TeamProfileCredentials  map[string]string                      `json:"team_profile_credential_sources,omitempty"`
 	DefaultAgentType        string                                 `json:"default_agent_type,omitempty"`
 	AutoSuspend             *entities.AutoSuspendSettings          `json:"auto_suspend,omitempty"`
 	SecretSettings          []secretSettingJSON                    `json:"secret_settings,omitempty"`
@@ -281,6 +285,76 @@ func (r *KubernetesSettingsRepository) Save(ctx context.Context, settings *entit
 	}
 
 	return nil
+}
+
+func (r *KubernetesSettingsRepository) AppendSettingsSecrets(ctx context.Context, owner string, additions []entities.SecretSetting) error {
+	secrets := r.client.CoreV1().Secrets(r.namespace)
+	name := r.secretName(owner)
+	return retry.OnError(retry.DefaultRetry, func(err error) bool {
+		return errors.IsConflict(err) || errors.IsAlreadyExists(err)
+	}, func() error {
+		stored, err := secrets.Get(ctx, name, metav1.GetOptions{})
+		create := errors.IsNotFound(err)
+		var settings *entities.Settings
+		switch {
+		case create:
+			settings = entities.NewSettings(owner)
+			stored = &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: r.namespace, Labels: map[string]string{
+					LabelSettings: "true", LabelSettingsName: sanitizeLabelValue(owner),
+				}},
+				Type: corev1.SecretTypeOpaque,
+			}
+		case err != nil:
+			return err
+		default:
+			settings, err = r.fromSecret(ctx, stored)
+			if err != nil {
+				return err
+			}
+		}
+		all := settings.SecretSettings()
+		byID := make(map[string]int, len(all))
+		for index, secret := range all {
+			byID[secret.ID] = index
+		}
+		changed := false
+		for _, secret := range additions {
+			if index, ok := byID[secret.ID]; ok {
+				existing := &all[index]
+				if existing.Version != 1 || !maps.Equal(existing.Values, secret.Values) {
+					return fmt.Errorf("previously migrated settings secret was changed")
+				}
+				if existing.Name != secret.Name {
+					existing.Name = secret.Name
+					existing.UpdatedAt = secret.UpdatedAt
+					changed = true
+				}
+				continue
+			}
+			byID[secret.ID] = len(all)
+			all = append(all, secret)
+			changed = true
+		}
+		if !changed {
+			return nil
+		}
+		settings.SetSecretSettings(all)
+		data, err := r.toJSON(ctx, settings)
+		if err != nil {
+			return err
+		}
+		if stored.Data == nil {
+			stored.Data = make(map[string][]byte)
+		}
+		stored.Data[SecretKeySettings] = data
+		if create {
+			_, err = secrets.Create(ctx, stored, metav1.CreateOptions{})
+		} else {
+			_, err = secrets.Update(ctx, stored, metav1.UpdateOptions{})
+		}
+		return err
+	})
 }
 
 // FindByName retrieves settings by name
@@ -532,13 +606,14 @@ func (r *KubernetesSettingsRepository) toJSON(ctx context.Context, settings *ent
 		sj.DefaultSessionProfileID = id
 	}
 	sj.TeamProfileIDs = settings.EnabledTeamSessionProfileIDs()
+	sj.TeamProfileCredentials = settings.TeamProfileCredentialSources()
 	if agentType := settings.DefaultAgentType(); agentType != "" {
 		sj.DefaultAgentType = agentType
 	}
 	sj.AutoSuspend = settings.AutoSuspend()
 	for _, secretSetting := range settings.SecretSettings() {
 		stored := secretSettingJSON{
-			ID: secretSetting.ID, Name: secretSetting.Name,
+			ID: secretSetting.ID, Name: secretSetting.Name, Tags: secretSetting.Tags,
 			Projections: secretSetting.Projections, Version: secretSetting.Version,
 			CreatedAt: secretSetting.CreatedAt, UpdatedAt: secretSetting.UpdatedAt,
 		}
@@ -613,7 +688,7 @@ func (r *KubernetesSettingsRepository) fromSecret(ctx context.Context, secret *c
 				values[key] = plaintext
 			}
 			secretSettings = append(secretSettings, entities.SecretSetting{
-				ID: stored.ID, Name: stored.Name, Values: values, Projections: stored.Projections,
+				ID: stored.ID, Name: stored.Name, Tags: stored.Tags, Values: values, Projections: stored.Projections,
 				Version: stored.Version, CreatedAt: stored.CreatedAt, UpdatedAt: stored.UpdatedAt,
 			})
 		}
@@ -785,6 +860,7 @@ func (r *KubernetesSettingsRepository) fromSecret(ctx context.Context, secret *c
 		settings.SetDefaultSessionProfileID(sj.DefaultSessionProfileID)
 	}
 	settings.SetEnabledTeamSessionProfileIDs(sj.TeamProfileIDs)
+	settings.SetTeamProfileCredentialSources(sj.TeamProfileCredentials)
 	settings.SetUpdatedAt(sj.UpdatedAt)
 	if sj.DefaultAgentType != "" {
 		settings.SetDefaultAgentType(sj.DefaultAgentType)

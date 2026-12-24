@@ -157,6 +157,26 @@ func TestCanUseTeamProfileFromPersonalScopeRequiresMembership(t *testing.T) {
 	}, profile, entities.ScopeUser, ""))
 }
 
+func TestPersonalProfileTeamParentRequiresMembership(t *testing.T) {
+	parent := entities.NewSessionProfile("team-parent", "Team parent", "owner")
+	parent.SetScope(entities.ScopeTeam)
+	parent.SetTeamID("acme/platform")
+	child := entities.NewSessionProfile("personal-child", "Personal child", "alice")
+	cfg := entities.NewSessionProfileConfig()
+	cfg.SetSourceSessionProfileID(parent.ID())
+	controller := NewSessionProfileController(&personalUseProfileRepo{profiles: []*entities.SessionProfile{parent}}, nil)
+
+	member := entities.NewUser("alice", entities.UserTypeRegular, "alice")
+	member.SetResolvedTeamIDs([]string{"acme/platform"})
+	require.NoError(t, controller.validateSourceSessionProfile(context.Background(), member, child, cfg))
+
+	nonMember := entities.NewUser("alice", entities.UserTypeRegular, "alice")
+	err := controller.validateSourceSessionProfile(context.Background(), nonMember, child, cfg)
+	var httpErr *echo.HTTPError
+	require.ErrorAs(t, err, &httpErr)
+	require.Equal(t, http.StatusForbidden, httpErr.Code)
+}
+
 func TestResolveSessionProfileIncludesEnabledTeamProfileInAutomaticSelection(t *testing.T) {
 	team := entities.NewSessionProfile("team", "Team", "owner")
 	team.SetScope(entities.ScopeTeam)
@@ -174,7 +194,7 @@ func TestResolveSessionProfileIncludesEnabledTeamProfileInAutomaticSelection(t *
 	}
 
 	profile, reason, err := controller.resolveSessionProfile(
-		context.Background(), "", "alice", entities.ScopeUser, "",
+		context.Background(), "", 0, "alice", entities.ScopeUser, "",
 		map[string]string{"repository": "acme/app"}, authz,
 	)
 	require.NoError(t, err)
@@ -183,14 +203,14 @@ func TestResolveSessionProfileIncludesEnabledTeamProfileInAutomaticSelection(t *
 
 	settings.SetEnabledTeamSessionProfileIDs(nil)
 	profile, _, err = controller.resolveSessionProfile(
-		context.Background(), "", "alice", entities.ScopeUser, "",
+		context.Background(), "", 0, "alice", entities.ScopeUser, "",
 		map[string]string{"repository": "acme/app"}, authz,
 	)
 	require.NoError(t, err)
 	require.Nil(t, profile)
 
 	profile, _, err = controller.resolveSessionProfile(
-		context.Background(), "team", "alice", entities.ScopeUser, "", nil, authz,
+		context.Background(), "team", 0, "alice", entities.ScopeUser, "", nil, authz,
 	)
 	require.Error(t, err)
 	require.Nil(t, profile)

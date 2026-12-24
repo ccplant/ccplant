@@ -164,7 +164,8 @@ func configureGitHubTokenBroker(settings *SessionSettings) error {
 			return fmt.Errorf("unset direct GitHub credential %s: %w", name, err)
 		}
 	}
-	log.Printf("[GITHUB_BROKER] Configuring broker-backed GitHub authentication for host %s", githubHostForLog(settings.Env))
+	log.Printf("[GITHUB_BROKER] Configuring broker-backed GitHub authentication for host %s connection_id=%q",
+		githubHostForLog(settings.Env), settings.Env["AGENTAPI_GITHUB_CONNECTION_ID"])
 	homeDir := strings.TrimSpace(settings.Env["HOME"])
 	if homeDir == "" {
 		var err error

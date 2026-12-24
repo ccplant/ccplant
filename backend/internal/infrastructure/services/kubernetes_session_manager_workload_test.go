@@ -295,29 +295,33 @@ func TestBuildDeploymentMountsGitHubConfigSecretWithoutAuthentication(t *testing
 	}
 }
 
-func TestBuildDeploymentAllowsEmptyMainContainerResources(t *testing.T) {
+func TestBuildDeploymentAllowsEmptySessionContainerResources(t *testing.T) {
 	manager := newWorkloadTestManager(t, false)
 	manager.k8sConfig.CPURequest = ""
 	manager.k8sConfig.CPULimit = ""
 	manager.k8sConfig.MemoryRequest = ""
 	manager.k8sConfig.MemoryLimit = ""
+	session := newWorkloadTestSession()
+	session.request.Docker = &entities.DockerParams{Enabled: true}
 
-	deployment, err := manager.buildDeployment(context.Background(), newWorkloadTestSession(), newWorkloadTestSession().Request())
+	deployment, err := manager.buildDeployment(context.Background(), session, session.Request())
 	if err != nil {
 		t.Fatal(err)
 	}
-	main := findContainerByName(deployment.Spec.Template.Spec.Containers, "agentapi")
-	if main == nil {
-		t.Fatal("agentapi container not found")
-	}
-	if len(main.Resources.Requests) != 0 || len(main.Resources.Limits) != 0 {
-		t.Fatalf("resources = %#v, want no requests or limits", main.Resources)
+	for _, name := range []string{"agentapi", "docker-dind"} {
+		container := findContainerByName(deployment.Spec.Template.Spec.Containers, name)
+		if container == nil {
+			t.Fatalf("%s container not found", name)
+		}
+		if len(container.Resources.Requests) != 0 || len(container.Resources.Limits) != 0 {
+			t.Errorf("%s resources = %#v, want no requests or limits", name, container.Resources)
+		}
 	}
 }
 
 func TestBuildDeploymentRunsDinDWithoutPrivilegedInPodUserNamespace(t *testing.T) {
 	manager := newWorkloadTestManager(t, false)
-	manager.k8sConfig.DinDRootless = true
+	manager.k8sConfig.DinDMode = config.KubernetesSessionDinDModePodUserNamespace
 	session := newWorkloadTestSession()
 	session.request.Docker = &entities.DockerParams{Enabled: true}
 
@@ -1734,5 +1738,37 @@ func TestStockPodTemplateHashTracksEffectiveSessionTemplate(t *testing.T) {
 	}
 	if changedHash == baseHash {
 		t.Fatalf("Session image change did not alter stock template hash %q", baseHash)
+	}
+}
+
+func TestBuildDeploymentConfiguresExecutorAudit(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		disabled   bool
+		env, value string
+	}{
+		{"default", false, "CCPLANT_EXECUTOR_AUDIT_SOCKET", provisionerSocketPath},
+		{"disabled", true, "CCPLANT_EXECUTOR_AUDIT_DISABLED", "1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			manager := newWorkloadTestManager(t, false)
+			manager.k8sConfig.CLIImage = "example/cli:v1"
+			manager.k8sConfig.ExecutorEnabled = true
+			manager.k8sConfig.ExecutorAuditDisabled = tc.disabled
+			session := newWorkloadTestSession()
+			deployment, err := manager.buildDeployment(t.Context(), session, session.Request())
+			if err != nil {
+				t.Fatal(err)
+			}
+			spec := deployment.Spec.Template.Spec
+			executor := findContainerByName(spec.InitContainers, "executor")
+			if executor == nil || !hasEnvValue(executor.Env, tc.env, tc.value) {
+				t.Fatalf("executor missing %s=%s", tc.env, tc.value)
+			}
+			main := findContainerByName(spec.Containers, "agentapi")
+			if main == nil || !hasEnvValue(main.Env, "CCPLANT_EXECUTOR_REQUIRED", "1") {
+				t.Fatal("agent container does not require the executor")
+			}
+		})
 	}
 }

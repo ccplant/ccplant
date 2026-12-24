@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -19,6 +20,7 @@ import (
 
 type LibSQLStore struct {
 	db              *sql.DB
+	remote          bool
 	encryptedValues bool
 	listGroup       singleflight.Group
 	tableLocations  sync.Map
@@ -42,8 +44,27 @@ func NewLibSQLStore(ctx context.Context, databaseURL, authToken string) (*LibSQL
 	if err != nil {
 		return nil, fmt.Errorf("open libSQL database: %w", err)
 	}
-	s := &LibSQLStore{db: db}
-	if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS agentapi_kv (
+	s := &LibSQLStore{db: db, remote: libsqlpool.IsRemote(databaseURL)}
+	var legacy bool
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS (
+SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'agentapi_kv')`).Scan(&legacy); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("inspect legacy libSQL schema: %w", err)
+	}
+	if legacy {
+		if _, err := db.ExecContext(ctx, `ALTER TABLE agentapi_kv RENAME TO agentapi_extension_records`); err != nil {
+			// Another process may have renamed the table after the catalog read.
+			var renamed bool
+			checkErr := db.QueryRowContext(ctx, `SELECT
+EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'agentapi_extension_records')
+AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'agentapi_kv')`).Scan(&renamed)
+			if checkErr != nil || !renamed {
+				_ = db.Close()
+				return nil, fmt.Errorf("rename legacy libSQL table: %w", err)
+			}
+		}
+	}
+	if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS agentapi_extension_records (
 kind TEXT NOT NULL, namespace TEXT NOT NULL, key TEXT NOT NULL,
 version INTEGER NOT NULL, value BLOB NOT NULL, updated_at TEXT NOT NULL,
 	owner_scope TEXT NOT NULL DEFAULT '',
@@ -80,6 +101,8 @@ func ensureLibSQLLookupIndexes(ctx context.Context, db *sql.DB) error {
 	// them also avoids maintaining two indexes for the same lookup on fallback
 	// rows left behind by older or third-party resources.
 	statements := []string{
+		libSQLAuditIndex,
+		`DROP INDEX IF EXISTS agentapi_kv_audit_order`,
 		`DROP INDEX IF EXISTS agentapi_kv_session_profile_lookup`,
 		`DROP INDEX IF EXISTS agentapi_kv_session_route_reuse_lookup`,
 		`DROP INDEX IF EXISTS agentapi_kv_user_session_route_reuse_lookup`,
@@ -93,7 +116,7 @@ func ensureLibSQLLookupIndexes(ctx context.Context, db *sql.DB) error {
 }
 
 func ensureLibSQLOwnerScope(ctx context.Context, db *sql.DB) error {
-	rows, err := db.QueryContext(ctx, `PRAGMA table_info(agentapi_kv)`)
+	rows, err := db.QueryContext(ctx, `PRAGMA table_info(agentapi_extension_records)`)
 	if err != nil {
 		return fmt.Errorf("inspect libSQL owner scope schema: %w", err)
 	}
@@ -113,11 +136,11 @@ func ensureLibSQLOwnerScope(ctx context.Context, db *sql.DB) error {
 		return err
 	}
 	if !hasColumn {
-		if _, err := db.ExecContext(ctx, `ALTER TABLE agentapi_kv ADD COLUMN owner_scope TEXT NOT NULL DEFAULT ''`); err != nil {
+		if _, err := db.ExecContext(ctx, `ALTER TABLE agentapi_extension_records ADD COLUMN owner_scope TEXT NOT NULL DEFAULT ''`); err != nil {
 			return fmt.Errorf("add libSQL owner scope: %w", err)
 		}
 	}
-	backfill, err := db.QueryContext(ctx, `SELECT kind, namespace, key, metadata FROM agentapi_kv WHERE owner_scope = ''`)
+	backfill, err := db.QueryContext(ctx, `SELECT kind, namespace, key, metadata FROM agentapi_extension_records WHERE owner_scope = ''`)
 	if err != nil {
 		return fmt.Errorf("list libSQL owner scope backfill: %w", err)
 	}
@@ -145,7 +168,7 @@ func ensureLibSQLOwnerScope(ctx context.Context, db *sql.DB) error {
 		return err
 	}
 	for _, item := range pending {
-		if _, err := db.ExecContext(ctx, `UPDATE agentapi_kv SET owner_scope = ? WHERE kind = ? AND namespace = ? AND key = ? AND owner_scope = ''`, item.scope, item.kind, item.namespace, item.key); err != nil {
+		if _, err := db.ExecContext(ctx, `UPDATE agentapi_extension_records SET owner_scope = ? WHERE kind = ? AND namespace = ? AND key = ? AND owner_scope = ''`, item.scope, item.kind, item.namespace, item.key); err != nil {
 			return fmt.Errorf("backfill owner scope for %s: %w", item.key, err)
 		}
 	}
@@ -224,7 +247,7 @@ FROM agentapi_kv_branch_keys_legacy`,
 }
 
 func ensureLibSQLMetadataColumn(ctx context.Context, db *sql.DB) error {
-	rows, err := db.QueryContext(ctx, `PRAGMA table_info(agentapi_kv)`)
+	rows, err := db.QueryContext(ctx, `PRAGMA table_info(agentapi_extension_records)`)
 	if err != nil {
 		return fmt.Errorf("inspect libSQL schema: %w", err)
 	}
@@ -250,14 +273,14 @@ func ensureLibSQLMetadataColumn(ctx context.Context, db *sql.DB) error {
 	if found {
 		return backfillLegacyLibSQLMetadata(ctx, db)
 	}
-	if _, err := db.ExecContext(ctx, `ALTER TABLE agentapi_kv ADD COLUMN metadata TEXT NOT NULL DEFAULT '{"format":"agentapi-kv-metadata/legacy","labels":{}}' CHECK (json_valid(metadata))`); err != nil {
+	if _, err := db.ExecContext(ctx, `ALTER TABLE agentapi_extension_records ADD COLUMN metadata TEXT NOT NULL DEFAULT '{"format":"agentapi-kv-metadata/legacy","labels":{}}' CHECK (json_valid(metadata))`); err != nil {
 		return fmt.Errorf("add libSQL metadata column: %w", err)
 	}
 	return backfillLegacyLibSQLMetadata(ctx, db)
 }
 
 func backfillLegacyLibSQLMetadata(ctx context.Context, db *sql.DB) error {
-	rows, err := db.QueryContext(ctx, `SELECT kind, namespace, key, value FROM agentapi_kv
+	rows, err := db.QueryContext(ctx, `SELECT kind, namespace, key, value FROM agentapi_extension_records
 WHERE json_extract(metadata, '$.format') = 'agentapi-kv-metadata/legacy'`)
 	if err != nil {
 		return fmt.Errorf("list legacy libSQL metadata: %w", err)
@@ -288,7 +311,7 @@ WHERE json_extract(metadata, '$.format') = 'agentapi-kv-metadata/legacy'`)
 		if err != nil {
 			return err
 		}
-		if _, err := db.ExecContext(ctx, `UPDATE agentapi_kv SET metadata = ? WHERE kind = ? AND namespace = ? AND key = ?`, metadata, record.kind, record.namespace, record.key); err != nil {
+		if _, err := db.ExecContext(ctx, `UPDATE agentapi_extension_records SET metadata = ? WHERE kind = ? AND namespace = ? AND key = ?`, metadata, record.kind, record.namespace, record.key); err != nil {
 			return fmt.Errorf("backfill metadata for legacy %s/%s: %w", record.kind, record.key, err)
 		}
 	}
@@ -353,7 +376,7 @@ func (s *LibSQLStore) Create(ctx context.Context, record Record) (Record, error)
 			return Record{}, err
 		}
 	}
-	record.Version = 1
+	record.Version = initialRecordVersion(record)
 	metadata, err := marshalRecordMetadata(record.Labels)
 	if err != nil {
 		return Record{}, err
@@ -366,16 +389,16 @@ func (s *LibSQLStore) Create(ctx context.Context, record Record) (Record, error)
 	columns := strings.Join(libSQLQueryColumns, ", ")
 	placeholders := strings.TrimSuffix(strings.Repeat("?, ", len(libSQLQueryColumns)), ", ")
 	var statement string
-	args := []any{record.Namespace, record.Key, metadata, record.OwnerScope, record.Value, time.Now().UTC().Format(time.RFC3339Nano)}
+	args := []any{record.Namespace, record.Key, record.Version, metadata, record.OwnerScope, record.Value, time.Now().UTC().Format(time.RFC3339Nano)}
 	if table == libSQLFallbackTable {
 		statement = fmt.Sprintf(`INSERT INTO %s
 	(kind, namespace, key, version, metadata, owner_scope, value, updated_at, %s)
-	VALUES (?, ?, ?, 1, ?, ?, ?, ?, %s)`, table, columns, placeholders)
+	VALUES (?, ?, ?, ?, ?, ?, ?, ?, %s)`, table, columns, placeholders)
 		args = append([]any{record.Kind}, args...)
 	} else {
 		statement = fmt.Sprintf(`INSERT INTO %s
 	(namespace, key, version, metadata, owner_scope, value, updated_at, %s)
-	VALUES (?, ?, 1, ?, ?, ?, ?, %s)`, table, columns, placeholders)
+	VALUES (?, ?, ?, ?, ?, ?, ?, %s)`, table, columns, placeholders)
 	}
 	for _, value := range queryValues {
 		args = append(args, value)
@@ -457,29 +480,16 @@ func (s *LibSQLStore) Get(ctx context.Context, kind Kind, namespace, key string)
 	record := Record{Kind: kind, Namespace: namespace, Key: key}
 	var metadata []byte
 	locationKey := libSQLLocationKey(kind, namespace, key)
-	if _, cached := s.tableLocations.Load(locationKey); !cached {
-		if dedicated, ok := libSQLSessionRunnerTableForKey(kind, key); ok {
-			statement := fmt.Sprintf(`SELECT table_name, version, metadata, owner_scope, value FROM (
-SELECT '%s' AS table_name, version, metadata, owner_scope, value FROM %s WHERE namespace = ? AND key = ?
-UNION ALL
-SELECT '%s' AS table_name, version, metadata, owner_scope, value FROM %s WHERE kind = ? AND namespace = ? AND key = ?
-) LIMIT 1`, dedicated, dedicated, libSQLFallbackTable, libSQLFallbackTable)
-			var table string
-			err := s.db.QueryRowContext(ctx, statement, namespace, key, kind, namespace, key).
-				Scan(&table, &record.Version, &metadata, &record.OwnerScope, &record.Value)
-			if errors.Is(err, sql.ErrNoRows) {
-				return Record{}, ErrNotFound
-			}
-			if err != nil {
-				return Record{}, fmt.Errorf("get libSQL session-runner record: %w", err)
-			}
-			s.tableLocations.Store(locationKey, table)
-			return s.decodeLibSQLRecord(record, metadata)
-		}
+	table := resourceTableForKey(kind, key)
+	if cached, ok := s.tableLocations.Load(locationKey); ok {
+		table = cached.(string)
 	}
-	table, err := s.tableContaining(ctx, kind, namespace, key)
-	if err != nil {
-		return Record{}, err
+	if table == "" {
+		var err error
+		table, err = s.tableContaining(ctx, kind, namespace, key)
+		if err != nil {
+			return Record{}, s.markTransientRead(err)
+		}
 	}
 	where := "namespace = ? AND key = ?"
 	args := []any{namespace, key}
@@ -488,13 +498,14 @@ SELECT '%s' AS table_name, version, metadata, owner_scope, value FROM %s WHERE k
 		args = append([]any{kind}, args...)
 	}
 	statement := fmt.Sprintf(`SELECT version, metadata, owner_scope, value FROM %s WHERE %s`, table, where)
-	err = s.db.QueryRowContext(ctx, statement, args...).Scan(&record.Version, &metadata, &record.OwnerScope, &record.Value)
+	err := s.db.QueryRowContext(ctx, statement, args...).Scan(&record.Version, &metadata, &record.OwnerScope, &record.Value)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Record{}, ErrNotFound
 	}
 	if err != nil {
-		return Record{}, fmt.Errorf("get libSQL record: %w", err)
+		return Record{}, fmt.Errorf("get libSQL record: %w", s.markTransientRead(err))
 	}
+	s.tableLocations.Store(locationKey, table)
 	return s.decodeLibSQLRecord(record, metadata)
 }
 
@@ -566,13 +577,13 @@ func (s *LibSQLStore) List(ctx context.Context, query Query) ([]Record, error) {
 }
 
 func (s *LibSQLStore) Scan(ctx context.Context, query ScanQuery) ([]Record, error) {
-	return s.list(ctx, Query{Kind: query.Kind, Namespace: query.Namespace})
+	return s.listOnce(ctx, Query{Kind: query.Kind, Namespace: query.Namespace}, true)
 }
 
 func (s *LibSQLStore) list(ctx context.Context, query Query) ([]Record, error) {
 	key := string(query.Kind) + "\x00" + query.Namespace + "\x00" + query.KeyPrefix + "\x00" + query.LabelSelector
 	value, err, _ := s.listGroup.Do(key, func() (any, error) {
-		return s.listOnce(ctx, query)
+		return s.listOnce(ctx, query, false)
 	})
 	if err != nil {
 		return nil, err
@@ -580,7 +591,7 @@ func (s *LibSQLStore) list(ctx context.Context, query Query) ([]Record, error) {
 	return cloneRecords(value.([]Record)), nil
 }
 
-func (s *LibSQLStore) listOnce(ctx context.Context, query Query) ([]Record, error) {
+func (s *LibSQLStore) listOnce(ctx context.Context, query Query, scan bool) ([]Record, error) {
 	selector, err := labels.Parse(query.LabelSelector)
 	if err != nil {
 		return nil, fmt.Errorf("parse label selector: %w", err)
@@ -588,7 +599,14 @@ func (s *LibSQLStore) listOnce(ctx context.Context, query Query) ([]Record, erro
 	var records []Record
 	statements := make([]string, 0, len(libSQLResourceTables)+1)
 	var args []any
-	tables := libSQLTablesForSelector(selector)
+	table := resourceTableForList(query, selector)
+	if table == "" {
+		table = libSQLFallbackTable
+	}
+	tables := []string{table}
+	if scan {
+		tables = allLibSQLDataTables()
+	}
 	for _, table := range tables {
 		if resource, dedicated := libSQLResourceTableNamed(table); dedicated && resource.kind != query.Kind {
 			continue
@@ -600,11 +618,7 @@ func (s *LibSQLStore) listOnce(ctx context.Context, query Query) ([]Record, erro
 	if len(statements) == 0 {
 		return records, nil
 	}
-	// A selector that cannot identify a dedicated resource may span every
-	// physical table. UNION ALL keeps that operation to one remote round trip.
-	// The compatibility contract is enforced by the Go sort below. Avoid a
-	// second remote sort, especially the temporary merge sort required for a
-	// UNION spanning several physical tables.
+	// Administrative scans combine tables. Application lists execute one SELECT.
 	rows, err := s.db.QueryContext(ctx, strings.Join(statements, " UNION ALL "), args...)
 	if err != nil {
 		return nil, fmt.Errorf("list libSQL records: %w", err)
@@ -809,4 +823,20 @@ func unmarshalRecordMetadata(data []byte) (map[string]string, error) {
 		metadata.Labels = map[string]string{}
 	}
 	return metadata.Labels, nil
+}
+
+// go-libsql formats native Hrana failures as plain strings. Match the
+// diagnostic prefix and status, so a response body cannot trigger a retry.
+var transientLibSQLRead = regexp.MustCompile(
+	"^[0-9]+: Error (?:preparing|executing) statement: Hrana: `(?:" +
+		"api error: `status=(?:408|429|502|503|504) [^\n]*, body=|" +
+		"http error: `(?:connection closed before message completed|connection reset by peer|" +
+		"connection error: Connection reset by peer \\(os error [0-9]+\\)|operation timed out)``)")
+
+func (s *LibSQLStore) markTransientRead(err error) error {
+	_, diagnostic, found := strings.Cut(err.Error(), "\nerror code = ")
+	if s.remote && found && transientLibSQLRead.MatchString(diagnostic) {
+		return fmt.Errorf("%w: %w", ErrTransientRead, err)
+	}
+	return err
 }

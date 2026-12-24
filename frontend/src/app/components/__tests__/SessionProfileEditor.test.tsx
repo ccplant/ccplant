@@ -6,11 +6,16 @@ const mocks = vi.hoisted(() => ({
   scope: () => ({ scope: 'user' }),
   create: vi.fn().mockResolvedValue(undefined),
   update: vi.fn().mockResolvedValue(undefined),
+  rollback: vi.fn().mockResolvedValue({ id: 'profile', version: 4, name: 'Restored', created_at: '', updated_at: '', config: {} }),
   client: {
     getStorages: vi.fn().mockResolvedValue({ storages: [{ id: 'shared', name: 'Shared files' }], total: 1 }),
     getSandboxPolicies: vi.fn().mockResolvedValue({ sandbox_policies: [] }),
     getAvailableSessionPools: vi.fn().mockResolvedValue([]),
     getSessionProfiles: vi.fn().mockResolvedValue({ session_profiles: [] }),
+    getSessionProfileVersions: vi.fn().mockResolvedValue({ versions: [
+      { id: 'profile', version: 3, name: 'Current', created_at: '', updated_at: '2026-01-03T00:00:00Z', config: {} },
+      { id: 'profile', version: 2, name: 'Previous', created_at: '', updated_at: '2026-01-02T00:00:00Z', config: {} },
+    ] }),
     getUserInfo: vi.fn().mockResolvedValue({ principal_id: 'user-1' }),
     listSettingsSecrets: vi.fn().mockResolvedValue([{ id: 'secret-1', name: 'Deploy key', keys: ['token'], version: 1 }]),
     listGitHubIdentities: vi.fn().mockResolvedValue({ identities: [{ id: 'identity-1', connection_id: 'connection-1', connection_name: 'GitHub Enterprise', login: 'octocat' }] }),
@@ -18,7 +23,7 @@ const mocks = vi.hoisted(() => ({
 }))
 vi.mock('next/navigation', () => ({ usePathname: () => '/session-profiles/profile', useSearchParams: () => new URLSearchParams() }))
 vi.mock('../../../contexts/TeamScopeContext', () => ({ useTeamScope: () => ({ getScopeParams: mocks.scope, availableTeams: ['org/team', 'org/other'] }) }))
-vi.mock('../../../lib/agentapi-proxy-client', () => ({ createAgentAPIProxyClientFromStorage: () => ({ ...mocks.client, updateSessionProfile: mocks.update, createSessionProfile: mocks.create }) }))
+vi.mock('../../../lib/agentapi-proxy-client', () => ({ createAgentAPIProxyClientFromStorage: () => ({ ...mocks.client, updateSessionProfile: mocks.update, createSessionProfile: mocks.create, rollbackSessionProfile: mocks.rollback }) }))
 vi.mock('../../../components/settings/MCPServerSettings', () => ({ MCPServerSettings: () => null }))
 afterEach(() => { cleanup(); vi.clearAllMocks() })
 
@@ -55,7 +60,28 @@ describe('SessionProfileEditor storage', () => {
   })
 })
 
+describe('SessionProfileEditor version history', () => {
+  it('rolls a retained revision forward as a new current version', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const onSuccess = vi.fn()
+    render(<SessionProfileEditor section="history" onClose={vi.fn()} onSuccess={onSuccess} editingProfile={{ id: 'profile', version: 3, name: 'Current', scope: 'user', created_at: '', updated_at: '', config: {} }} />)
+
+    expect(await screen.findByText('v3')).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'この版へロールバック' }))
+    await waitFor(() => expect(mocks.rollback).toHaveBeenCalledWith('profile', 2))
+    expect(onSuccess).toHaveBeenCalledWith(expect.objectContaining({ version: 4 }))
+  })
+})
+
 describe('SessionProfileEditor legacy pool settings', () => {
+  it('loads pool choices for the team that owns the profile', async () => {
+    mocks.client.getAvailableSessionPools.mockResolvedValueOnce([{ name: 'team-pool', enabled: true }])
+    render(<SessionProfileEditor section="pool" onClose={vi.fn()} onSuccess={vi.fn()} editingProfile={{ id: 'profile', name: 'Team', scope: 'team', team_id: 'org/team', created_at: '', updated_at: '', config: {} }} />)
+
+    expect(await screen.findByRole('option', { name: 'team-pool' })).toBeVisible()
+    expect(mocks.client.getAvailableSessionPools).toHaveBeenCalledWith('org/team')
+  })
+
   it('returns the saved profile without closing the editor', async () => {
     const saved = { id: 'profile', name: 'Saved', created_at: '', updated_at: '', config: {} }
     const onSuccess = vi.fn()
@@ -96,11 +122,16 @@ describe('SessionProfileEditor legacy pool settings', () => {
 
 describe('SessionProfileEditor authentication', () => {
   it('loads selections, saves changes, and restores inheritance', async () => {
+    mocks.client.listSettingsSecrets.mockResolvedValueOnce([
+      { id: 'claude-gateway', name: 'Claude gateway', keys: ['claude_base_url', 'claude_api_key'], tags: ['compatible-api-settings'], version: 1 },
+    ])
     render(<SessionProfileEditor section="authentication" onClose={vi.fn()} onSuccess={vi.fn()} editingProfile={{ id: 'profile', name: 'Test', created_at: '', updated_at: '', config: { params: { codex_auth_mode: 'openai_compatible', claude_auth_mode: 'bedrock' } } }} />)
     expect(screen.getByLabelText('Codex の認証方法')).toHaveValue('openai_compatible')
     expect(screen.getByLabelText('Claude Code の認証方法')).toHaveValue('bedrock')
     fireEvent.change(screen.getByLabelText('Codex の認証方法'), { target: { value: 'auth_json' } })
     fireEvent.change(screen.getByLabelText('Claude Code の認証方法'), { target: { value: 'anthropic_compatible' } })
+    await screen.findByRole('option', { name: 'Claude gateway' })
+    fireEvent.change(screen.getByLabelText('Claude Code の互換 API シークレット'), { target: { value: 'claude-gateway' } })
     fireEvent.submit(screen.getByLabelText('Codex の認証方法').closest('form')!)
     await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(1))
     expect(mocks.update.mock.calls[0][1].config.params).toMatchObject({ codex_auth_mode: 'auth_json', claude_auth_mode: 'anthropic_compatible' })
@@ -149,6 +180,21 @@ describe('SessionProfileEditor secrets', () => {
     fireEvent.submit(secret.closest('form')!)
     await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(1))
     expect(mocks.update.mock.calls[0][1].config.secret_ids).toEqual(['secret-1'])
+  })
+})
+
+describe('SessionProfileEditor inheritance', () => {
+  it('lists team profiles as parents for a personal profile', async () => {
+    mocks.client.getSessionProfiles.mockResolvedValueOnce({ session_profiles: [{
+      id: 'team-parent', name: 'Shared parent', scope: 'team', team_id: 'org/team', created_at: '', updated_at: '', config: {},
+    }] })
+    render(<SessionProfileEditor section="inheritance" onClose={vi.fn()} onSuccess={vi.fn()} editingProfile={{ id: 'personal-child', name: 'Child', scope: 'user', created_at: '', updated_at: '', config: {} }} />)
+    expect(await screen.findByRole('option', { name: 'チーム: org/team / Shared parent' })).toBeVisible()
+    expect(mocks.client.getSessionProfiles).toHaveBeenCalledWith({ scope: 'user', include_available_team_profiles: true })
+    fireEvent.change(screen.getByLabelText('設定ソースプロファイル'), { target: { value: 'team-parent' } })
+    fireEvent.submit(screen.getByLabelText('設定ソースプロファイル').closest('form')!)
+    await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(1))
+    expect(mocks.update.mock.calls[0][1].config.source_session_profile_id).toBe('team-parent')
   })
 })
 
@@ -234,24 +280,17 @@ describe('SessionProfileEditor repository selector', () => {
   })
 })
 
-it('preserves a stored profile key on edit and explicitly removes the override', async () => {
-  render(<SessionProfileEditor section="authentication" onClose={vi.fn()} onSuccess={vi.fn()} editingProfile={{ id: 'profile', name: 'Test', created_at: '', updated_at: '', config: { params: { codex_auth_mode: 'openai_compatible' }, codex_connection: { mode: 'openai_compatible', base_url: 'https://old.example/v1', authentication: 'api_key', has_api_key: true } } }} />)
-  expect(screen.getByLabelText('Codex API キー')).toHaveValue('')
-  fireEvent.change(screen.getByLabelText('Codex Base URL'), { target: { value: 'https://new.example/v1' } })
-  fireEvent.submit(screen.getByLabelText('Codex Base URL').closest('form')!)
-  await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(1))
-  expect(mocks.update.mock.calls[0][1].config.codex_connection).toMatchObject({ base_url: 'https://new.example/v1' })
-  expect(mocks.update.mock.calls[0][1].config.codex_connection).not.toHaveProperty('api_key')
-  fireEvent.change(screen.getByLabelText('Codex API キー'), { target: { value: 'replacement-key' } })
-  fireEvent.submit(screen.getByLabelText('Codex Base URL').closest('form')!)
-  await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(2))
-  expect(mocks.update.mock.calls[1][1].config.codex_connection.api_key).toBe('replacement-key')
-  fireEvent.click(screen.getByLabelText('このプロファイル専用の接続先・API キーを使う'))
-  fireEvent.submit(screen.getByLabelText('Codex の認証方法').closest('form')!)
-  await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(3))
-  expect(mocks.update.mock.calls[2][1].config.codex_connection).toBeNull()
+it('requires a secret for an explicitly selected compatible API', async () => {
+  render(<SessionProfileEditor section="authentication" onClose={vi.fn()} onSuccess={vi.fn()} editingProfile={{ id: 'profile', name: 'Test', created_at: '', updated_at: '', config: {} }} />)
+  fireEvent.change(screen.getByLabelText('Codex の認証方法'), { target: { value: 'openai_compatible' } })
+  const select = screen.getByLabelText('Codex の互換 API シークレット')
+  expect(select).toBeRequired()
+  expect(screen.getByRole('option', { name: 'シークレットを選択' })).toBeDisabled()
+  expect(screen.getByRole('button', { name: '互換 API シークレットを新規作成' })).toBeEnabled()
+  fireEvent.submit(select.closest('form')!)
+  expect(screen.getByText('Codex の互換 API シークレットを選択してください')).toBeVisible()
+  expect(mocks.update).not.toHaveBeenCalled()
 })
-
 
 it('saves and restores team settings inheritance', async () => {
   render(<SessionProfileEditor section="inheritance" onClose={vi.fn()} onSuccess={vi.fn()} editingProfile={{ id: 'profile', name: 'Test', created_at: '', updated_at: '', config: { settings_team_id: 'org/team' } }} />)
@@ -400,4 +439,41 @@ it('creates in the scope from the URL and retains the draft after a save failure
   fireEvent.click(screen.getByRole('button', { name: '作成' }))
   await waitFor(() => expect(success).toHaveBeenCalledOnce())
   expect(mocks.create.mock.calls[1][0]).toMatchObject({ name: 'Team draft', scope: 'team', team_id: 'org/team', config: { settings_team_id: 'org/team' } })
+})
+
+it('offers only compatible API tagged secrets and saves one reference', async () => {
+  mocks.client.listSettingsSecrets.mockResolvedValueOnce([
+    { id: 'untagged', name: 'Unrelated token', keys: ['type', 'api_key'], version: 1 },
+    { id: 'gateway', name: 'Model gateway', keys: ['base_url', 'api_key'], tags: ['compatible-api-settings'], version: 1 },
+  ])
+  render(<SessionProfileEditor section="authentication" onClose={vi.fn()} onSuccess={vi.fn()} editingProfile={{ id: 'profile', name: 'Gateway', scope: 'user', created_at: '', updated_at: '', config: {} }} />)
+  fireEvent.click(screen.getByLabelText('Pi で互換 API を使う'))
+  await screen.findByRole('option', { name: 'Model gateway' })
+  expect(screen.queryByRole('option', { name: 'Unrelated token' })).not.toBeInTheDocument()
+  fireEvent.change(screen.getByLabelText('Pi の互換 API シークレット'), { target: { value: 'gateway' } })
+  fireEvent.click(screen.getByRole('button', { name: '保存' }))
+  await waitFor(() => expect(mocks.update).toHaveBeenCalledWith('profile', expect.objectContaining({
+    config: expect.objectContaining({ compatible_api_secret_ids: { pi: 'gateway' } }),
+  })))
+})
+
+it('keeps a legacy profile connection until migration is selected', async () => {
+  render(<SessionProfileEditor section="authentication" onClose={vi.fn()} onSuccess={vi.fn()} editingProfile={{
+    id: 'profile', name: 'Legacy', version: 3, scope: 'user', created_at: '', updated_at: '',
+    config: {
+      params: { codex_auth_mode: 'openai_compatible' },
+      codex_connection: { mode: 'openai_compatible', authentication: 'api_key', has_api_key: true, base_url: 'https://gateway.example' },
+    },
+  }} />)
+  const select = screen.getByLabelText('Codex の互換 API シークレット')
+  expect(screen.getByRole('option', { name: '現在の接続を維持' })).toBeEnabled()
+  fireEvent.submit(select.closest('form')!)
+  await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(1))
+  expect(mocks.update.mock.calls[0][1]).not.toHaveProperty('migrate_compatible_api')
+  expect(mocks.update.mock.calls[0][1].config).not.toHaveProperty('codex_connection')
+  fireEvent.change(select, { target: { value: 'migrate-saved-connection' } })
+  fireEvent.submit(select.closest('form')!)
+  await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(2))
+  expect(mocks.update.mock.calls[1][1]).toMatchObject({ migrate_compatible_api: ['codex'], migration_base_version: 3 })
+  expect(mocks.update.mock.calls[1][1].config).not.toHaveProperty('codex_connection')
 })

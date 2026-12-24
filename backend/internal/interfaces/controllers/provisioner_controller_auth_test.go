@@ -163,9 +163,8 @@ func (s *recordingTemplateSnapshotSaver) LoadTemplateSnapshot(context.Context, s
 }
 
 func TestSaveTemplateSnapshotUsesConfiguredParentSaver(t *testing.T) {
-	store := &recordingSessionStateStore{}
 	saver := &recordingTemplateSnapshotSaver{}
-	controller := NewProvisionerController(routedProvisionerManagerStub{}, nil, nil, nil, store).WithTemplateSnapshotSaver(saver)
+	controller := NewProvisionerController(routedProvisionerManagerStub{}, nil, nil, nil, nil).WithTemplateSnapshotSaver(saver)
 	e := echo.New()
 	req := httptest.NewRequest(http.MethodPut, "/internal/session-state/session-a?snapshot_id=tpl_snapshot_1", strings.NewReader("state"))
 	req.Header.Set(echo.HeaderAuthorization, "Bearer session-a-token")
@@ -180,8 +179,25 @@ func TestSaveTemplateSnapshotUsesConfiguredParentSaver(t *testing.T) {
 	if rec.Code != http.StatusNoContent || saver.runtimeID != "session-a" || saver.snapshotID != "tpl_snapshot_1" || saver.body != "state" {
 		t.Fatalf("status=%d saver=%+v", rec.Code, saver)
 	}
-	if store.savedID != "" {
-		t.Fatalf("local store unexpectedly used for %q", store.savedID)
+}
+
+func TestLoadTemplateSnapshotUsesConfiguredParentSaverWithoutLocalStore(t *testing.T) {
+	saver := &recordingTemplateSnapshotSaver{}
+	controller := NewProvisionerController(routedProvisionerManagerStub{}, nil, nil, nil, nil).WithTemplateSnapshotSaver(saver)
+	e := echo.New()
+	req := httptest.NewRequest(http.MethodGet, "/internal/session-state/session-a?snapshot_id=tpl_snapshot_1", nil)
+	req.Header.Set(echo.HeaderAuthorization, "Bearer session-a-token")
+	rec := httptest.NewRecorder()
+	ctx := e.NewContext(req, rec)
+	ctx.SetPath("/internal/session-state/:sessionId")
+	ctx.SetParamNames("sessionId")
+	ctx.SetParamValues("session-a")
+
+	if err := controller.LoadSessionState(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Code != http.StatusOK || rec.Body.String() != "state" {
+		t.Fatalf("status=%d body=%q", rec.Code, rec.Body.String())
 	}
 }
 

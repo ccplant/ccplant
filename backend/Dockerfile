@@ -3,9 +3,7 @@
 # Build stage
 FROM golang:1.26-bookworm AS builder-base
 
-ARG RELEASE_VERSION=dev
-
-# Source retrieval is shared, while CLI and server compilation remain isolated.
+# Module sources are shared, while CLI and server compilation remain isolated.
 RUN apt-get update && \
     apt-get install -y --no-install-recommends ca-certificates git && \
     rm -rf /var/lib/apt/lists/*
@@ -16,17 +14,15 @@ WORKDIR /app
 # Copy go mod and sum files
 COPY go.mod go.sum ./
 
-# Download dependencies
-RUN --mount=type=cache,target=/go/pkg/mod \
-    go mod download
-
-# Copy source code
-COPY . .
+# Persist downloaded modules in an exportable layer. Fresh BuildKit runners do
+# not receive the contents of cache mounts when importing the build cache.
+RUN go mod download
 
 FROM builder-base AS cli-builder
 
-RUN --mount=type=cache,target=/go/pkg/mod \
-    --mount=type=cache,target=/root/.cache/go-build \
+COPY . .
+ARG RELEASE_VERSION=dev
+RUN --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 go build -ldflags="-s -w -X github.com/takutakahashi/agentapi-proxy/internal/buildinfo.Version=${RELEASE_VERSION} -X github.com/takutakahashi/agentapi-proxy/internal/buildinfo.Distribution=container" -o bin/ccplant ./cmd/ccplant
 
 FROM builder-base AS server-builder
@@ -37,10 +33,11 @@ RUN apt-get update && \
     rm -rf /var/lib/apt/lists/*
 
 # Go 1.26.11+ rejects the LLVM bitcode sections in go-libsql's current
-# precompiled archive (upstream issue #93). Prepare and build under the same
-# module-cache mount so an unmodified cached archive cannot shadow the fix.
-RUN --mount=type=cache,target=/go/pkg/mod \
-    --mount=type=cache,target=/root/.cache/go-build \
+# precompiled archive (upstream issue #93). Patch only the server stage,
+# leaving the shared downloaded module layer intact.
+COPY . .
+ARG RELEASE_VERSION=dev
+RUN --mount=type=cache,target=/root/.cache/go-build \
     ./scripts/prepare-go-libsql.sh && \
     CGO_ENABLED=1 go build -ldflags="-s -w -X github.com/takutakahashi/agentapi-proxy/internal/buildinfo.Version=${RELEASE_VERSION} -X github.com/takutakahashi/agentapi-proxy/internal/buildinfo.Distribution=container" -o bin/ccplant-server ./cmd/ccplant-server
 
@@ -48,7 +45,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 # Node.js and npm in this throwaway stage lets the API image contain Codex only.
 FROM node:22-bookworm-slim AS codex
 
-ARG CODEX_VERSION=latest
+ARG CODEX_VERSION=0.177.3
 
 RUN npm install --global "@openai/codex@${CODEX_VERSION}" && \
     codex_binary="$(find /usr/local/lib/node_modules/@openai/codex/node_modules/@openai \
@@ -59,8 +56,6 @@ RUN npm install --global "@openai/codex@${CODEX_VERSION}" && \
 
 # Shared non-root runtime for the split API and CLI images.
 FROM debian:bookworm-slim AS runtime-base
-
-ARG RELEASE_VERSION=dev
 
 RUN apt-get update && \
     apt-get install -y --no-install-recommends ca-certificates curl tini tzdata && \
@@ -74,6 +69,7 @@ RUN apt-get update && \
 
 USER 999:999
 WORKDIR /home/agentapi/workdir
+ARG RELEASE_VERSION=dev
 ENV HOME=/home/agentapi \
     AGENTAPI_SESSION_MANAGER_CURRENT_VERSION=${RELEASE_VERSION}
 
@@ -102,6 +98,6 @@ ENTRYPOINT ["/usr/local/bin/ccplant-server"]
 
 # Compatibility runtime for Docker Compose and local process sessions.
 # Kubernetes managers use the ccplant target and inject its CLI into ccplant-agent.
-FROM ghcr.io/ccplant/ccplant-agent:assets-ce09c6ee4aaafad5d9ad6a933def96ce AS runtime
+FROM ghcr.io/ccplant/ccplant-agent:assets-41fa05ca721bb28d5adc05ee201f7d9f AS runtime
 COPY --from=cli-builder /app/bin/ccplant /opt/ccplant/bin/ccplant
 COPY --from=server-builder /app/bin/ccplant-server /opt/ccplant/bin/ccplant-server

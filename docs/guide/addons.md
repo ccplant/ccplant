@@ -18,7 +18,24 @@ Use a different registrable domain from ccplant where possible. Do not host two 
 
 ## Register an addon
 
-Registration is operator-controlled configuration, not a user-facing install operation.
+Registration is operator-controlled configuration, not a general user-facing install operation. A system administrator can register a system-wide addon from `/admin/addons`; the registration is persisted in the application KV store and becomes visible in the catalog immediately. The Admin form accepts the browser-safe identity, exact HTTPS origin, access mode, enabled state, and an optional same-origin icon path. ccplant obtains capabilities and tag policy from the addon's permission manifest and asks the administrator to approve them. It does not accept credentials or deployment artifacts.
+
+The addon must serve `/.well-known/ccplant-addon.json` from its exact `ui_origin`:
+
+```json
+{
+  "version": 1,
+  "permissions": {
+    "capabilities": ["schedules.read"],
+    "tag_policy": {
+      "required": {"environment": "staging"},
+      "visible_keys": ["environment", "repository"]
+    }
+  }
+}
+```
+
+The backend rejects redirects, oversized documents, private-network destinations, unknown fields, unsupported capabilities, and invalid tag policies. Registration sends only the digest the user reviewed; the backend refetches the manifest and persists the normalized permissions only if that digest still matches. The trusted shell repeats this check before loading the iframe. Changing either capabilities or tag policy invalidates the approval and the addon cannot run until a team owner or administrator reviews and approves the new digest.
 
 ```yaml
 addons:
@@ -37,6 +54,7 @@ addons:
       - webhooks.read
       - webhooks.create
       - webhooks.delete
+      - session-profiles.read
       - workspaces.read
     tag_policy:
       required:
@@ -44,6 +62,7 @@ addons:
       visible_keys:
         - environment
         - repository
+    manifest_digest: <sha256-of-normalized-permission-manifest>
     artifact:
       image: ghcr.io/example/repository-review@sha256:<digest>
       signer: https://github.com/example/repository-review/.github/workflows/release.yml@refs/tags/v*
@@ -51,17 +70,18 @@ addons:
 
 Enabled origins must use HTTPS, including development deployments. `icon_url` is a same-origin ccplant asset path. Unsupported or duplicate capabilities make configuration loading fail.
 
-For the Helm chart, place the same map under `backend.config.addons`. A direct server deployment can use the config-file form above or set `AGENTAPI_ADDONS` to the equivalent JSON object. Changing the allowlist restarts the API deployment; `enabled: false` is the kill switch.
+For immutable GitOps registration, place the same map under `backend.config.addons` in the Helm chart. A direct server deployment can use the config-file form above or set `AGENTAPI_ADDONS` to the equivalent JSON object. Changing that allowlist restarts the API deployment; those entries remain deployment-owned and cannot be edited from Admin. Admin-managed and deployment-owned registrations share the same name/origin collision boundary, and `enabled: false` is the kill switch.
 
 ### Team-owned registration
 
-Authenticated team members with create permission can register an addon from `/addons` or `POST /team-addons`. Team registrations accept only a display name, description, exact HTTPS UI origin, capability list, and optional addon tag policy. They cannot provide deployment artifacts, icons, credentials, templates, an access mode, or an ownership label.
+Authenticated team members with create permission can register an addon from `/addons` or `POST /team-addons`. Team registrations accept only a display name, description, and exact HTTPS UI origin. The capability list and addon tag policy come exclusively from the permission manifest and require explicit approval. They cannot provide deployment artifacts, icons, credentials, templates, an access mode, or an ownership label.
 
 The server assigns an opaque registration ID such as `ta-…`. That ID is both the iframe protocol identity and the value of `ccplant.io/addon`; a user-supplied display name is never used for authorization. The owning `team_id` and `ui_origin` are immutable. Changing deployed code to another origin requires a new registration and therefore a new capability grant. An origin can belong to only one enabled registration, including operator registrations, so browser storage cannot become an implicit cross-team channel. If an operator later reserves an existing team origin, the operator registration takes precedence and the team registration is suppressed from the runtime catalog until it is removed. Update and delete require the corresponding current team permission, and the catalog returns a registration only to current readers of that team.
 
 The trusted broker pins team registrations to their owning scope:
 
 - schedule and webhook list/create calls always use `scope=team` and the registered `team_id`;
+- session profile list calls use the registered team and return only selection-safe identity fields;
 - conflicting scope input from the iframe is rejected;
 - deletion checks the registration label, resource scope, and team ID;
 - workspace disclosure is filtered to the registered team.
@@ -73,6 +93,11 @@ Deleting a registration removes catalog access but deliberately does not cascade
 The `artifact` block is operator-only audit metadata and is not returned by the browser catalog. ccplant does not fetch or execute that image. Enforce the digest and signer in the addon application's own deployment admission policy; filling these fields alone does not verify a signature.
 
 ## Connect to the broker
+
+The ready message also contains `appearance`, a versioned, non-sensitive set of
+`--cc-*` semantic design tokens. Vendor `frontend/src/design-system/ccplant.css`
+into the addon artifact and apply those allowlisted values locally; do not add
+the ccplant origin to `style-src`. See [ccplant design system](design-system.md).
 
 Make the trusted ccplant origin a build/deploy setting. Never infer it from an untrusted message and never use `targetOrigin: "*"`.
 

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"io"
 	"log"
+	"log/slog"
 	"net/http"
 	"sort"
 	"strconv"
@@ -22,11 +23,14 @@ import (
 	sessionallocation "github.com/takutakahashi/agentapi-proxy/internal/core/sessionallocation"
 	core "github.com/takutakahashi/agentapi-proxy/internal/core/sessionrunner"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/esmcontrol"
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/services"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
+	"github.com/takutakahashi/agentapi-proxy/pkg/heartbeat"
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
 	"github.com/takutakahashi/agentapi-proxy/pkg/telemetry"
+	"go.opentelemetry.io/otel/trace"
 	"golang.org/x/sync/errgroup"
 	validation "k8s.io/apimachinery/pkg/util/validation"
 )
@@ -40,17 +44,25 @@ type SessionPoolController struct {
 	profile  interface {
 		ExternalRuntimeProfile() *sessionsettings.RuntimeProfile
 	}
-	now           func() time.Time
-	managerTunnel ESMControlTunnel
-	managedFiles  managedFileSnapshotStore
-	stateStore    services.SessionStateStore
-	statusEvents  routeStatusPublisher
-	managerAuthMu sync.RWMutex
-	managerAuth   map[string]cachedManagerCredential
+	now              func() time.Time
+	managerTunnel    ESMControlTunnel
+	managedFiles     managedFileSnapshotStore
+	stateStore       services.SessionStateStore
+	contextTemplates portrepos.SessionContextTemplateRepository
+	statusEvents     routeStatusPublisher
+	managerAuthMu    sync.RWMutex
+	managerAuth      map[string]cachedManagerCredential
+	heartbeatMu      sync.Mutex
+	activeHeartbeats map[string]struct{}
 }
 
 func (c *SessionPoolController) WithSessionStateStore(store services.SessionStateStore) *SessionPoolController {
 	c.stateStore = store
+	return c
+}
+
+func (c *SessionPoolController) WithSessionContextTemplates(repo portrepos.SessionContextTemplateRepository) *SessionPoolController {
+	c.contextTemplates = repo
 	return c
 }
 
@@ -66,20 +78,21 @@ func (c *SessionPoolController) SaveManagerTemplateSnapshot(ctx echo.Context) er
 	if c.stateStore == nil {
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "session persistence is disabled")
 	}
-	routes, err := c.routes.List(ctx.Request().Context(), "")
-	if err != nil {
-		return sessionRunnerStoreError(err)
-	}
 	runtimeID := ctx.Param("sessionId")
-	authorized := false
-	for _, route := range routes {
-		if route != nil && route.ManagerID == manager.ID && route.RemoteSessionID == runtimeID {
-			authorized = true
-			break
-		}
+	route, err := c.managerSnapshotRoute(ctx.Request().Context(), manager.ID, runtimeID)
+	if err != nil {
+		return err
 	}
-	if !authorized {
-		return echo.NewHTTPError(http.StatusNotFound, "session route not found")
+	if c.contextTemplates == nil {
+		return echo.NewHTTPError(http.StatusServiceUnavailable, "workspace authorization is unavailable")
+	}
+	template, err := c.contextTemplates.Get(ctx.Request().Context(), snapshotID)
+	if err != nil {
+		log.Printf("[SESSION_STATE] Workspace authorization lookup failed: %v", err)
+		return echo.NewHTTPError(http.StatusServiceUnavailable, "workspace authorization is unavailable")
+	}
+	if template == nil || template.ID != snapshotID || template.SnapshotID != snapshotID || template.SourceSessionID != route.SessionID || template.Status != entities.SessionContextTemplatePreparing || !templateMatchesRouteScope(template, route) {
+		return echo.NewHTTPError(http.StatusNotFound, "workspace snapshot not found")
 	}
 	body := http.MaxBytesReader(ctx.Response(), ctx.Request().Body, maxSessionStateBytes)
 	if err := c.stateStore.Save(ctx.Request().Context(), snapshotID, io.LimitReader(body, maxSessionStateBytes)); err != nil {
@@ -94,12 +107,25 @@ func (c *SessionPoolController) LoadManagerTemplateSnapshot(ctx echo.Context) er
 	if err != nil {
 		return err
 	}
-	if err := c.authorizeManagerSnapshotRoute(ctx.Request().Context(), manager.ID, ctx.Param("sessionId")); err != nil {
+	route, err := c.managerSnapshotRoute(ctx.Request().Context(), manager.ID, ctx.Param("sessionId"))
+	if err != nil {
 		return err
 	}
 	snapshotID := strings.TrimSpace(ctx.Param("snapshotId"))
-	if !validTemplateSnapshotID(snapshotID) || c.stateStore == nil {
+	if !validTemplateSnapshotID(snapshotID) || c.stateStore == nil || c.contextTemplates == nil {
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "session persistence is unavailable")
+	}
+	template, err := c.contextTemplates.Get(ctx.Request().Context(), route.ContextTemplateID)
+	if err != nil {
+		log.Printf("[SESSION_STATE] Workspace authorization lookup failed: %v", err)
+		return echo.NewHTTPError(http.StatusServiceUnavailable, "workspace authorization is unavailable")
+	}
+	if template == nil || template.ID != route.ContextTemplateID || template.SnapshotID != snapshotID || template.Status != entities.SessionContextTemplateReady {
+		return echo.NewHTTPError(http.StatusNotFound, "workspace snapshot not found")
+	}
+	// The server binds the authorized workspace to this route at session start.
+	if !templateMatchesRouteScope(template, route) && (route.UserID == "" || !template.AllowsPersonalRestore(entities.ResourceScope(route.Scope), route.TeamID)) {
+		return echo.NewHTTPError(http.StatusNotFound, "workspace snapshot not found")
 	}
 	body, err := c.stateStore.Load(ctx.Request().Context(), snapshotID)
 	if err != nil {
@@ -109,20 +135,34 @@ func (c *SessionPoolController) LoadManagerTemplateSnapshot(ctx echo.Context) er
 	return ctx.Stream(http.StatusOK, "application/zstd", body)
 }
 
-func (c *SessionPoolController) authorizeManagerSnapshotRoute(ctx context.Context, managerID, runtimeID string) error {
+func (c *SessionPoolController) managerSnapshotRoute(ctx context.Context, managerID, runtimeID string) (*portrepos.SessionRoute, error) {
 	if c.routes == nil {
-		return echo.NewHTTPError(http.StatusNotFound, "session route not found")
+		return nil, echo.NewHTTPError(http.StatusNotFound, "session route not found")
 	}
 	routes, err := c.routes.List(ctx, "")
 	if err != nil {
-		return sessionRunnerStoreError(err)
+		return nil, sessionRunnerStoreError(err)
 	}
 	for _, route := range routes {
 		if route != nil && route.ManagerID == managerID && route.RemoteSessionID == runtimeID {
-			return nil
+			return route, nil
 		}
 	}
-	return echo.NewHTTPError(http.StatusNotFound, "session route not found")
+	return nil, echo.NewHTTPError(http.StatusNotFound, "session route not found")
+}
+
+func templateMatchesRouteScope(template *entities.SessionContextTemplate, route *portrepos.SessionRoute) bool {
+	if template == nil || route == nil || string(template.Scope) != route.Scope || template.TeamID != route.TeamID {
+		return false
+	}
+	switch template.Scope {
+	case entities.ScopeUser:
+		return template.OwnerUserID != "" && template.OwnerUserID == route.UserID
+	case entities.ScopeTeam:
+		return template.TeamID != ""
+	default:
+		return false
+	}
 }
 
 type cachedManagerCredential struct {
@@ -640,16 +680,25 @@ func (c *SessionPoolController) DeleteManager(ctx echo.Context) error {
 	return ctx.NoContent(http.StatusNoContent)
 }
 
-func (c *SessionPoolController) CreatePoolSupplier(ctx echo.Context) error {
+func (c *SessionPoolController) supplierManager(ctx echo.Context) (*core.Manager, error) {
 	manager, err := c.store.GetManager(ctx.Request().Context(), ctx.Param("id"))
 	if err != nil {
-		return sessionRunnerStoreError(err)
+		return nil, sessionRunnerStoreError(err)
 	}
 	if user := auth.GetUserFromContext(ctx); user != nil && !c.managerAuthorized(user, manager) {
-		return echo.NewHTTPError(http.StatusNotFound, "session manager not found")
+		return nil, echo.NewHTTPError(http.StatusNotFound, "session manager not found")
+	}
+	return manager, nil
+}
+
+func (c *SessionPoolController) CreatePoolSupplier(ctx echo.Context) error {
+	manager, err := c.supplierManager(ctx)
+	if err != nil {
+		return err
 	}
 	var supplier core.PoolSupplier
 	supplier.Enabled = true
+	supplier.Weight = 1
 	if err := ctx.Bind(&supplier); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "invalid request")
 	}
@@ -670,6 +719,9 @@ func (c *SessionPoolController) CreatePoolSupplier(ctx echo.Context) error {
 	}
 	if supplier.MinIdle < 0 || supplier.MaxRunners < 0 || (supplier.MaxRunners > 0 && supplier.MinIdle > supplier.MaxRunners) {
 		return echo.NewHTTPError(http.StatusBadRequest, "invalid runner limits")
+	}
+	if supplier.Weight <= 0 {
+		return echo.NewHTTPError(http.StatusBadRequest, "weight must be greater than zero")
 	}
 	supplier.ManagerID = manager.ID
 	if err := c.store.CreatePoolSupplier(ctx.Request().Context(), &supplier); err != nil {
@@ -850,6 +902,9 @@ func (c *SessionPoolController) DeleteLogicalPool(ctx echo.Context) error {
 }
 
 func (c *SessionPoolController) PatchPoolSupplier(ctx echo.Context) error {
+	if _, err := c.supplierManager(ctx); err != nil {
+		return err
+	}
 	pool, err := c.store.GetPoolSupplier(ctx.Request().Context(), ctx.Param("id"), ctx.Param("pool"))
 	if err != nil {
 		return sessionRunnerStoreError(err)
@@ -861,6 +916,7 @@ func (c *SessionPoolController) PatchPoolSupplier(ctx echo.Context) error {
 		Labels     map[string]string `json:"labels,omitempty"`
 		MinIdle    *int              `json:"min_idle,omitempty"`
 		MaxRunners *int              `json:"max_runners,omitempty"`
+		Weight     *int              `json:"weight,omitempty"`
 		Enabled    *bool             `json:"enabled,omitempty"`
 		Draining   *bool             `json:"draining,omitempty"`
 	}
@@ -876,6 +932,9 @@ func (c *SessionPoolController) PatchPoolSupplier(ctx echo.Context) error {
 	if patch.MaxRunners != nil {
 		pool.MaxRunners = *patch.MaxRunners
 	}
+	if patch.Weight != nil {
+		pool.Weight = *patch.Weight
+	}
 	if patch.Enabled != nil {
 		pool.Enabled = *patch.Enabled
 	}
@@ -885,6 +944,9 @@ func (c *SessionPoolController) PatchPoolSupplier(ctx echo.Context) error {
 	if pool.MinIdle < 0 || pool.MaxRunners < 0 || (pool.MaxRunners > 0 && pool.MinIdle > pool.MaxRunners) {
 		return echo.NewHTTPError(http.StatusBadRequest, "invalid runner limits")
 	}
+	if pool.Weight <= 0 {
+		return echo.NewHTTPError(http.StatusBadRequest, "weight must be greater than zero")
+	}
 	if err := c.store.UpdatePoolSupplier(ctx.Request().Context(), pool); err != nil {
 		return sessionRunnerStoreError(err)
 	}
@@ -892,6 +954,9 @@ func (c *SessionPoolController) PatchPoolSupplier(ctx echo.Context) error {
 }
 
 func (c *SessionPoolController) DeletePoolSupplier(ctx echo.Context) error {
+	if _, err := c.supplierManager(ctx); err != nil {
+		return err
+	}
 	requestCtx := ctx.Request().Context()
 	managerID, poolName := ctx.Param("id"), ctx.Param("pool")
 	if _, err := c.store.GetPoolSupplier(requestCtx, managerID, poolName); err != nil {
@@ -935,6 +1000,7 @@ func allocationIsActive(allocation *core.Allocation) bool {
 func (c *SessionPoolController) CreateBinding(ctx echo.Context) error {
 	var binding core.Binding
 	binding.Enabled = true
+	binding.Weight = 1
 	if err := ctx.Bind(&binding); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "invalid request")
 	}
@@ -953,6 +1019,9 @@ func (c *SessionPoolController) CreateBinding(ctx echo.Context) error {
 	}
 	if binding.MaxConcurrent < 0 {
 		return echo.NewHTTPError(http.StatusBadRequest, "max_concurrent must be non-negative")
+	}
+	if binding.Weight <= 0 {
+		return echo.NewHTTPError(http.StatusBadRequest, "weight must be positive")
 	}
 	if err := c.ensureLogicalPoolExists(ctx.Request().Context(), binding.Pool); err != nil {
 		return sessionRunnerStoreError(err)
@@ -986,7 +1055,7 @@ func (c *SessionPoolController) CreateBinding(ctx echo.Context) error {
 		}
 		// Self-service bindings may narrow a global grant, but must not override
 		// its scheduling policy or quota.
-		binding.Priority = globalUse.Priority
+		binding.Weight = globalUse.Weight
 		binding.MaxConcurrent = globalUse.MaxConcurrent
 		binding.ExplicitOnly = globalUse.ExplicitOnly
 	}
@@ -1074,7 +1143,7 @@ func (c *SessionPoolController) PatchBinding(ctx echo.Context) error {
 		Role          *core.BindingRole   `json:"role,omitempty"`
 		Roles         *[]core.BindingRole `json:"roles,omitempty"`
 		Enabled       *bool               `json:"enabled,omitempty"`
-		Priority      *int                `json:"priority,omitempty"`
+		Weight        *int                `json:"weight,omitempty"`
 		MaxConcurrent *int                `json:"max_concurrent,omitempty"`
 	}
 	if err := ctx.Bind(&patch); err != nil {
@@ -1092,7 +1161,7 @@ func (c *SessionPoolController) PatchBinding(ctx echo.Context) error {
 		if binding.Role != core.BindingRoleUse || binding.SubjectType == core.SubjectAll || !bindingAppliesToUser(binding, user) {
 			return echo.NewHTTPError(http.StatusForbidden, "pool manage binding required")
 		}
-		if patch.Enabled == nil || patch.Role != nil || patch.Roles != nil || patch.Priority != nil || patch.MaxConcurrent != nil {
+		if patch.Enabled == nil || patch.Role != nil || patch.Roles != nil || patch.Weight != nil || patch.MaxConcurrent != nil {
 			return echo.NewHTTPError(http.StatusForbidden, "use binding may only change enabled")
 		}
 	}
@@ -1108,8 +1177,11 @@ func (c *SessionPoolController) PatchBinding(ctx echo.Context) error {
 	if patch.Enabled != nil {
 		binding.Enabled = *patch.Enabled
 	}
-	if patch.Priority != nil {
-		binding.Priority = *patch.Priority
+	if patch.Weight != nil {
+		if *patch.Weight <= 0 {
+			return echo.NewHTTPError(http.StatusBadRequest, "weight must be positive")
+		}
+		binding.Weight = *patch.Weight
 	}
 	if patch.MaxConcurrent != nil {
 		if *patch.MaxConcurrent < 0 {
@@ -1160,11 +1232,12 @@ func (c *SessionPoolController) ListAvailablePools(ctx echo.Context) error {
 }
 
 type runnerRegisterRequest struct {
-	RunnerID     string            `json:"runner_id"`
-	Pool         string            `json:"pool"`
-	PodName      string            `json:"pod_name,omitempty"`
-	Namespace    string            `json:"namespace,omitempty"`
-	Capabilities map[string]string `json:"capabilities,omitempty"`
+	RunnerID         string                       `json:"runner_id"`
+	Pool             string                       `json:"pool"`
+	PodName          string                       `json:"pod_name,omitempty"`
+	Namespace        string                       `json:"namespace,omitempty"`
+	Capabilities     map[string]string            `json:"capabilities,omitempty"`
+	WorkloadIdentity *core.WorkloadIdentityRunner `json:"workload_identity,omitempty"`
 }
 
 func (c *SessionPoolController) RegisterRunner(ctx echo.Context) error {
@@ -1188,7 +1261,7 @@ func (c *SessionPoolController) RegisterRunner(ctx echo.Context) error {
 	if err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to create runner token")
 	}
-	runner := &core.Runner{ID: input.RunnerID, ManagerID: manager.ID, Pool: pool.Pool, Capabilities: input.Capabilities, TokenHash: tokenHash, Status: core.RunnerIdle, PodName: input.PodName, Namespace: input.Namespace}
+	runner := &core.Runner{ID: input.RunnerID, ManagerID: manager.ID, Pool: pool.Pool, Capabilities: input.Capabilities, WorkloadIdentity: input.WorkloadIdentity, TokenHash: tokenHash, Status: core.RunnerIdle, PodName: input.PodName, Namespace: input.Namespace}
 	if err := c.store.CreateRunner(ctx.Request().Context(), runner); err != nil {
 		return sessionRunnerStoreError(err)
 	}
@@ -1198,21 +1271,37 @@ func (c *SessionPoolController) RegisterRunner(ctx echo.Context) error {
 }
 
 func (c *SessionPoolController) ClaimRunnerAllocation(ctx echo.Context) error {
+	return observeHeartbeat(ctx, "controllers.SessionPoolController.ClaimRunnerAllocation", heartbeat.RunnerPoll, ctx.Request().Header.Get("X-Session-Runner-ID"), func(stage *string) error {
+		return c.claimRunnerAllocation(ctx, stage)
+	})
+}
+
+func (c *SessionPoolController) claimRunnerAllocation(ctx echo.Context, stage *string) error {
+	*stage = "authenticate_runner"
 	runner, err := c.authenticateRunner(ctx)
 	if err != nil {
 		return err
 	}
+	*stage = "load_manager"
 	manager, err := c.store.GetManager(ctx.Request().Context(), runner.ManagerID)
 	if err != nil {
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "session manager is unavailable")
 	}
+	*stage = "check_manager_liveness"
 	available := core.ManagerAvailable(manager, sessionManagerHeartbeatTTL, c.now())
 	if c.liveness != nil {
 		available, err = c.liveness.IsManagerConnected(ctx.Request().Context(), manager.ID)
 	}
+	if err == nil && !available {
+		*stage = "manager_heartbeat_stale"
+		if c.liveness == nil && (!manager.Enabled || manager.Draining) {
+			*stage = "manager_disabled_or_draining"
+		}
+	}
 	if err != nil || !available {
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "session manager heartbeat is stale")
 	}
+	*stage = "poll_allocation"
 	wait := parseRunnerWait(ctx.QueryParam("wait"))
 	deadline := c.now().Add(wait)
 	var notifications <-chan struct{}
@@ -1225,8 +1314,22 @@ func (c *SessionPoolController) ClaimRunnerAllocation(ctx echo.Context) error {
 		}
 		defer cancelSubscription()
 	}
+	claim := c.store.ClaimNext
+	if runner.WorkloadIdentity != nil {
+		authorizedStore, ok := c.store.(interface {
+			ClaimNextAuthorized(context.Context, string, string, time.Duration, func(context.Context, core.WorkloadIdentityGrant) (bool, error)) (*core.Allocation, bool, error)
+		})
+		if !ok || c.managerTunnel == nil {
+			return echo.NewHTTPError(http.StatusServiceUnavailable, "workload identity authorization is unavailable")
+		}
+		claim = func(requestCtx context.Context, pool, runnerID string, lease time.Duration) (*core.Allocation, bool, error) {
+			return authorizedStore.ClaimNextAuthorized(requestCtx, pool, runnerID, lease, func(checkCtx context.Context, grant core.WorkloadIdentityGrant) (bool, error) {
+				return c.authorizeWorkloadIdentityGrant(checkCtx, grant)
+			})
+		}
+	}
 	for {
-		allocation, found, claimErr := c.store.ClaimNext(ctx.Request().Context(), runner.Pool, runner.ID, 45*time.Second)
+		allocation, found, claimErr := claim(ctx.Request().Context(), runner.Pool, runner.ID, 45*time.Second)
 		if claimErr != nil {
 			return sessionRunnerStoreError(claimErr)
 		}
@@ -1305,34 +1408,103 @@ func (c *SessionPoolController) FailRunnerAllocation(ctx echo.Context) error {
 	return ctx.JSON(http.StatusOK, allocation)
 }
 
+const (
+	managerHeartbeatTimeout        = 8 * time.Second
+	maxConcurrentManagerHeartbeats = 32
+)
+
 func (c *SessionPoolController) HeartbeatManager(ctx echo.Context) error {
-	return telemetry.LoggedOperationErr(ctx.Request().Context(), "controllers.SessionPoolController.HeartbeatManager", func(requestCtx context.Context) error {
-		ctx.SetRequest(ctx.Request().WithContext(requestCtx))
-		return c.heartbeatManager(ctx)
+	id := ctx.Param("id")
+	requestCtx, cancel := context.WithTimeout(ctx.Request().Context(), managerHeartbeatTimeout)
+	defer cancel()
+	ctx.SetRequest(ctx.Request().WithContext(requestCtx))
+	return observeHeartbeat(ctx, "controllers.SessionPoolController.HeartbeatManager", heartbeat.Manager, id, func(stage *string) error {
+		*stage = "admit_heartbeat"
+		if !c.admitManagerHeartbeat(id) {
+			return echo.NewHTTPError(http.StatusServiceUnavailable, "session manager heartbeat is busy")
+		}
+		// A store operation can outlive cancellation. Keep the slot until all
+		// work has returned so retries cannot accumulate behind that operation.
+		defer func() {
+			c.heartbeatMu.Lock()
+			delete(c.activeHeartbeats, id)
+			c.heartbeatMu.Unlock()
+		}()
+		err := c.heartbeatManager(ctx, stage)
+		if errors.Is(requestCtx.Err(), context.DeadlineExceeded) && !ctx.Response().Committed {
+			return echo.NewHTTPError(http.StatusGatewayTimeout, "session manager heartbeat timed out").SetInternal(requestCtx.Err())
+		}
+		return err
 	})
 }
 
-func (c *SessionPoolController) heartbeatManager(ctx echo.Context) error {
+func (c *SessionPoolController) admitManagerHeartbeat(id string) bool {
+	c.heartbeatMu.Lock()
+	defer c.heartbeatMu.Unlock()
+	if _, active := c.activeHeartbeats[id]; active || len(c.activeHeartbeats) >= maxConcurrentManagerHeartbeats {
+		return false
+	}
+	if c.activeHeartbeats == nil {
+		c.activeHeartbeats = make(map[string]struct{})
+	}
+	c.activeHeartbeats[id] = struct{}{}
+	return true
+}
+
+func observeHeartbeat(ctx echo.Context, operation, kind, id string, run func(*string) error) error {
+	started := time.Now()
+	requestID := heartbeat.RequestID(ctx.Request())
+	if requestID != "" {
+		ctx.Response().Header().Set(heartbeat.RequestIDHeader, requestID)
+	}
+	stage := ""
+	return telemetry.LoggedOperationErr(ctx.Request().Context(), operation, func(requestCtx context.Context) error {
+		ctx.SetRequest(ctx.Request().WithContext(requestCtx))
+		err := run(&stage)
+		telemetry.SetAttributes(requestCtx, telemetry.String("heartbeat.stage", stage))
+		status := ctx.Response().Status
+		var httpErr *echo.HTTPError
+		if errors.As(err, &httpErr) {
+			status = httpErr.Code
+		} else if err != nil {
+			status = http.StatusInternalServerError
+		}
+		telemetry.SetAttributes(requestCtx, telemetry.Int64("http.response.status_code", int64(status)))
+		if status >= 400 {
+			slog.Warn("heartbeat receive failed", "kind", kind, "target_id", id, "heartbeat_id", requestID,
+				"stage", stage, "http_status", status, "duration_ms", time.Since(started).Milliseconds(),
+				"trace_id", trace.SpanContextFromContext(requestCtx).TraceID().String(), "request_context_error", requestCtx.Err())
+		}
+		return err
+	}, telemetry.String("heartbeat.request_id", requestID), telemetry.String("heartbeat.target_id", id))
+}
+
+func (c *SessionPoolController) heartbeatManager(ctx echo.Context, stage *string) error {
+	*stage = "authenticate_manager"
 	manager, err := c.authenticateManager(ctx)
 	if err != nil {
 		return err
 	}
 	requestCtx := ctx.Request().Context()
 	telemetry.SetAttributes(requestCtx, telemetry.String("session_manager.id", manager.ID))
-	var heartbeat struct {
+	if err := requestCtx.Err(); err != nil {
+		return err
+	}
+	*stage = "decode_inventory"
+	var inventory struct {
 		LocalRunnerIDs  *[]string         `json:"local_runner_ids"`
 		SessionStatuses map[string]string `json:"session_statuses"`
 	}
 	if ctx.Request().Body != nil && ctx.Request().Body != http.NoBody {
-		if err := ctx.Bind(&heartbeat); err != nil {
+		if err := ctx.Bind(&inventory); err != nil {
 			return echo.NewHTTPError(http.StatusBadRequest, "invalid heartbeat request")
 		}
 	}
 	// An inventory is a snapshot, not a deletion acknowledgement. In particular,
 	// never erase a leased allocation: its expiry is what permits recovery.
 	localRunners := make(map[string]bool)
-	if heartbeat.LocalRunnerIDs != nil {
-		for _, id := range *heartbeat.LocalRunnerIDs {
+	if inventory.LocalRunnerIDs != nil {
+		for _, id := range *inventory.LocalRunnerIDs {
 			localRunners[id] = true
 		}
 	}
@@ -1343,6 +1515,10 @@ func (c *SessionPoolController) heartbeatManager(ctx echo.Context) error {
 		pools              []*core.PoolSupplier
 		logicalPools       []*core.LogicalPool
 	)
+	*stage = "load_inventory"
+	if err := requestCtx.Err(); err != nil {
+		return err
+	}
 	loads, loadCtx := errgroup.WithContext(requestCtx)
 	loads.Go(func() error {
 		var loadErr error
@@ -1395,23 +1571,28 @@ func (c *SessionPoolController) heartbeatManager(ctx echo.Context) error {
 	if err := loads.Wait(); err != nil {
 		return sessionRunnerStoreError(err)
 	}
-	if heartbeat.LocalRunnerIDs != nil {
-		runners, managerAllocations, err = c.reconcileMissingManagerRunnersWith(requestCtx, manager.ID, *heartbeat.LocalRunnerIDs, runners, managerAllocations)
+	if err := requestCtx.Err(); err != nil {
+		return err
+	}
+	*stage = "reconcile_runner_inventory"
+	if inventory.LocalRunnerIDs != nil {
+		runners, managerAllocations, err = c.reconcileMissingManagerRunnersWith(requestCtx, manager.ID, *inventory.LocalRunnerIDs, runners, managerAllocations)
 		if err != nil {
 			return sessionRunnerStoreError(err)
 		}
 	}
+	*stage = "reconcile_session_routes"
 	var managerRoutes []*portrepos.SessionRoute
-	if c.routes != nil && len(heartbeat.SessionStatuses) > 0 {
+	if c.routes != nil && len(inventory.SessionStatuses) > 0 {
 		managerRoutes, err = c.routes.List(requestCtx, "")
 		if err != nil {
 			return sessionRunnerStoreError(err)
 		}
-		if err := c.reconcileManagerSessionStatusesWithRoutes(requestCtx, manager.ID, heartbeat.SessionStatuses, managerRoutes); err != nil {
+		if err := c.reconcileManagerSessionStatusesWithRoutes(requestCtx, manager.ID, inventory.SessionStatuses, managerRoutes); err != nil {
 			return sessionRunnerStoreError(err)
 		}
 	}
-	orphanedSessionIDs, err := c.orphanedManagerSessionIDsWithRoutes(requestCtx, manager.ID, heartbeat.SessionStatuses, managerRoutes, managerAllocations)
+	orphanedSessionIDs, err := c.orphanedManagerSessionIDsWithRoutes(requestCtx, manager.ID, inventory.SessionStatuses, managerRoutes, managerAllocations)
 	if err != nil {
 		return sessionRunnerStoreError(err)
 	}
@@ -1432,20 +1613,33 @@ func (c *SessionPoolController) heartbeatManager(ctx echo.Context) error {
 	for _, allocation := range managerAllocations {
 		allocationsByPool[allocation.Pool] = append(allocationsByPool[allocation.Pool], allocation)
 	}
+	*stage = "repair_manager_routes"
 	if err := telemetry.LoggedOperationErr(requestCtx, "session_pool.heartbeat.repair_manager_routes", func(operationCtx context.Context) error {
 		return c.repairManagerRoutes(operationCtx, manager.ID, managerAllocations)
 	}, telemetry.String("session_manager.id", manager.ID)); err != nil {
 		return sessionRunnerStoreError(err)
 	}
+	*stage = "reconcile_pool_capacity"
 	for _, pool := range pools {
 		if pool.ManagerID == manager.ID {
 			copy := *pool
 			copy.PendingRunners = make(map[string]int)
+			copy.PendingIdentityRunners = make(map[string]map[string]int)
 			for _, allocation := range pendingAllocations {
 				if allocation.Pool != pool.Pool || (len(allocation.AuthorizedManagerIDs) > 0 && !containsString(allocation.AuthorizedManagerIDs, manager.ID)) {
 					continue
 				}
-				copy.PendingRunners[strconv.FormatBool(strings.EqualFold(allocation.Requirements["dind"], "true"))]++
+				capability := strconv.FormatBool(strings.EqualFold(allocation.Requirements["dind"], "true"))
+				if grant := allocation.WorkloadIdentity; grant != nil {
+					if grant.ManagerID == manager.ID {
+						if copy.PendingIdentityRunners[grant.Revision] == nil {
+							copy.PendingIdentityRunners[grant.Revision] = make(map[string]int)
+						}
+						copy.PendingIdentityRunners[grant.Revision][capability]++
+					}
+					continue
+				}
+				copy.PendingRunners[capability]++
 			}
 			for _, allocation := range allocationsByPool[pool.Pool] {
 				if allocation.RunnerID == "" {
@@ -1457,7 +1651,7 @@ func (c *SessionPoolController) heartbeatManager(ctx echo.Context) error {
 					continue
 				}
 				protectedRunners[allocation.RunnerID] = true
-				if heartbeat.LocalRunnerIDs != nil && !localRunners[allocation.RunnerID] {
+				if inventory.LocalRunnerIDs != nil && !localRunners[allocation.RunnerID] {
 					continue
 				}
 				if meta, ok := allocationSessionMeta(allocation); ok {
@@ -1469,10 +1663,16 @@ func (c *SessionPoolController) heartbeatManager(ctx echo.Context) error {
 			// retires idle stock instead of merely stopping replenishment.
 			copy.Enabled = copy.Enabled && logicalPoolEnabled[pool.Pool]
 			for _, runner := range runnersByPool[pool.Pool] {
-				if runner.Status == core.RunnerIdle && !protectedRunners[runner.ID] && c.now().Sub(runner.LastSeen) > sessionRunnerHeartbeatTTL {
-					if err := telemetry.LoggedOperationErr(requestCtx, "session_pool.heartbeat.retire_stale_runner", func(operationCtx context.Context) error {
+				age := c.now().Sub(runner.LastSeen)
+				if runner.Status == core.RunnerIdle && !protectedRunners[runner.ID] && age > sessionRunnerHeartbeatTTL {
+					err := telemetry.LoggedOperationErr(requestCtx, "session_pool.heartbeat.retire_stale_runner", func(operationCtx context.Context) error {
 						return c.store.RetireRunner(operationCtx, manager.ID, runner.ID)
-					}, telemetry.String("session_manager.id", manager.ID), telemetry.String("session_runner.id", runner.ID)); err != nil && !errors.Is(err, core.ErrConflict) {
+					}, telemetry.String("session_manager.id", manager.ID), telemetry.String("session_runner.id", runner.ID))
+					if err == nil {
+						slog.Warn("runner retired after heartbeat expiry", "manager_id", manager.ID, "runner_id", runner.ID,
+							"pool", runner.Pool, "last_seen_at", runner.LastSeen, "age_ms", age.Milliseconds(),
+							"ttl_ms", sessionRunnerHeartbeatTTL.Milliseconds(), "heartbeat_id", heartbeat.RequestID(ctx.Request()))
+					} else if !errors.Is(err, core.ErrConflict) {
 						return sessionRunnerStoreError(err)
 					}
 					continue
@@ -1486,7 +1686,7 @@ func (c *SessionPoolController) heartbeatManager(ctx echo.Context) error {
 				}
 				// Missing workloads must not consume capacity and prevent a replacement
 				// from reclaiming an expired lease. Retain their durable registration.
-				if heartbeat.LocalRunnerIDs != nil && !localRunners[runner.ID] {
+				if inventory.LocalRunnerIDs != nil && !localRunners[runner.ID] {
 					continue
 				}
 				copy.TotalRunners++
@@ -1508,9 +1708,17 @@ func (c *SessionPoolController) heartbeatManager(ctx echo.Context) error {
 		telemetry.Int64("session_pool.heartbeat.allocated_runner_count", int64(len(allocatedRunnerIDs))),
 		telemetry.Int64("session_pool.heartbeat.orphaned_session_count", int64(len(orphanedSessionIDs))),
 	)
+	*stage = "persist_manager_liveness"
+	if err := requestCtx.Err(); err != nil {
+		return err
+	}
 	if err := c.recordManagerHeartbeat(requestCtx, manager); err != nil {
 		return err
 	}
+	if err := requestCtx.Err(); err != nil {
+		return err
+	}
+	*stage = "write_response"
 	return ctx.JSON(http.StatusOK, map[string]any{
 		"ok": true, "at": c.now(), "manager_id": manager.ID, "pools": owned,
 		"registered_runner_ids":     registeredRunnerIDs,
@@ -1876,11 +2084,19 @@ func (c *SessionPoolController) cacheManagerCredential(manager *core.Manager) {
 
 func (c *SessionPoolController) authenticateRunner(ctx echo.Context) (*core.Runner, error) {
 	runnerID := ctx.Request().Header.Get("X-Session-Runner-ID")
-	runner, err := c.store.GetRunner(ctx.Request().Context(), runnerID)
+	runner, err := telemetry.LoggedOperation(ctx.Request().Context(), "heartbeat.load_runner", func(operationCtx context.Context) (*core.Runner, error) {
+		return c.store.GetRunner(operationCtx, runnerID)
+	}, telemetry.String("session_runner.id", runnerID))
 	if err != nil || !verifySessionRunnerToken(runner.TokenHash, bearerToken(ctx.Request())) {
 		return nil, echo.NewHTTPError(http.StatusUnauthorized, "invalid runner token")
 	}
-	if err := c.store.TouchRunner(ctx.Request().Context(), runner.ID, c.now()); err != nil {
+	now := c.now()
+	if now.Sub(runner.LastSeen) < core.RunnerLivenessWriteInterval {
+		return runner, nil
+	}
+	if err := telemetry.LoggedOperationErr(ctx.Request().Context(), "heartbeat.persist_runner_liveness", func(operationCtx context.Context) error {
+		return c.store.TouchRunner(operationCtx, runner.ID, now)
+	}, telemetry.String("session_runner.id", runner.ID), telemetry.String("session_manager.id", runner.ManagerID)); err != nil {
 		return nil, sessionRunnerStoreError(err)
 	}
 	return runner, nil
@@ -1891,17 +2107,48 @@ func (c *SessionPoolController) ensureLogicalPoolExists(ctx context.Context, nam
 	return err
 }
 
+func (c *SessionPoolController) authorizeWorkloadIdentityGrant(ctx context.Context, grant core.WorkloadIdentityGrant) (bool, error) {
+	checkCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	revision, err := esmcontrol.AuthorizeWorkloadIdentity(checkCtx, c.managerTunnel, grant.ManagerID, grant.Subject)
+	if errors.Is(err, core.ErrUnauthorized) {
+		return false, nil
+	}
+	return err == nil && revision == grant.Revision, err
+}
+
 func (c *SessionPoolController) prepareClaimRoute(ctx context.Context, allocation *core.Allocation, runner *core.Runner) error {
 	if allocation == nil || runner == nil ||
 		(len(allocation.AuthorizedManagerIDs) > 0 && !containsString(allocation.AuthorizedManagerIDs, runner.ManagerID)) {
 		return core.ErrUnauthorized
 	}
 	if c.routes == nil {
+		if allocation.WorkloadIdentity != nil {
+			return core.ErrUnauthorized
+		}
 		return nil
 	}
 	route, err := c.routes.Get(ctx, allocation.SessionID)
 	if err != nil || route == nil {
+		if err == nil && allocation.WorkloadIdentity != nil {
+			return core.ErrConflict
+		}
 		return err
+	}
+	if grant := allocation.WorkloadIdentity; grant != nil {
+		if route.WorkloadIdentityProfile != grant.Subject.Profile || route.UserID != grant.Subject.UserID ||
+			route.Scope != string(grant.Subject.Scope) || route.TeamID != grant.Subject.TeamID ||
+			route.WorkloadIdentityTeamID != grant.Subject.ResourceTeamID ||
+			!grant.Matches(runner.ManagerID, runner.WorkloadIdentity) {
+			return core.ErrUnauthorized
+		}
+		allowed, err := c.authorizeWorkloadIdentityGrant(ctx, *grant)
+		if err != nil {
+			return err
+		}
+		if !allowed {
+			return core.ErrUnauthorized
+		}
 	}
 	if route.Generation != allocation.Generation {
 		// A replacement must not inherit the previous runtime's completion TTL.
@@ -1920,6 +2167,10 @@ func (c *SessionPoolController) repairManagerRoutes(ctx context.Context, manager
 		return nil
 	}
 	for _, allocation := range allocations {
+		// WIF routes are published only by the authenticated claim path.
+		if allocation.WorkloadIdentity != nil {
+			continue
+		}
 		if allocation.ManagerID != managerID || allocation.RunnerID == "" ||
 			(allocation.Status != core.AllocationLeased && allocation.Status != core.AllocationClaimed && allocation.Status != core.AllocationRunning) {
 			continue

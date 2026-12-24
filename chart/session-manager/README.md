@@ -26,11 +26,13 @@ The manager and session Pods are sized independently in this chart. Use top-leve
 When the executor sidecar is enabled, configure it with
 `session.executor.resources`.
 
-Docker-enabled sessions use the legacy privileged DinD sidecar by default.
-Set `session.dind.rootless=true` to run DinD without `privileged` in a
-Kubernetes Pod user namespace. Rootless mode requires Pod user namespace
-support on every node that can host a session; it does not require Kata or a
-custom RuntimeClass.
+Docker-enabled sessions use the legacy `session.dind.mode=privileged` DinD
+sidecar by default. Set `session.dind.mode=pod-userns` to run a rootful Docker
+daemon without `privileged` in a Kubernetes Pod user namespace. Pod-userns mode
+requires Pod user namespace support on every node that can host a session; it
+does not require Kata or a custom RuntimeClass. The previous
+`session.dind.rootless` boolean remains an upgrade-only compatibility alias,
+but it does not mean that the Docker daemon itself runs in Docker rootless mode.
 
 The DinD sidecar image defaults to `docker:dind`. Set `session.dind.image` to
 a version tag or digest (for example `docker:28.5.2-dind` or
@@ -80,6 +82,69 @@ On EKS, annotate `serviceAccount.annotations` with
 The manager uses the AWS SDK default credential chain, including IRSA. Static
 credentials remain available for S3-compatible services outside AWS.
 
+### Workload identity for Manager and Session Pods
+See the [Workload Identity setup guide](../../docs/guide/session-manager-workload-identity.md) for AWS, Google Cloud, and combined deployments.
+
+Top-level `awsWebIdentity` and `googleWorkloadIdentity` configure the
+Session Manager container. The corresponding settings under `session` configure
+only the `agentapi` container in Session Pods. AWS and Google Cloud can be used
+together. Session WIF requires `session.serviceAccount.create: true` and a
+different Kubernetes ServiceAccount from the manager.
+
+```yaml
+serviceAccount:
+  create: true
+  name: session-manager
+awsWebIdentity:
+  roleArn: arn:aws:iam::123456789012:role/ccplant-session-manager
+googleWorkloadIdentity:
+  credentialConfigMap: manager-google-adc
+  audience: https://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/kubernetes/providers/cluster
+session:
+  serviceAccount:
+    create: true
+    name: session-runner
+    automount: false
+  awsWebIdentity:
+    roleArn: arn:aws:iam::123456789012:role/ccplant-session-runner
+  googleWorkloadIdentity:
+    credentialConfigMap: runner-google-adc
+    audience: https://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/kubernetes/providers/cluster
+```
+
+For AWS, register the cluster issuer as an IAM OIDC provider and scope each
+role's trust policy to its own ServiceAccount subject and the configured
+audience (default `sts.amazonaws.com`). Use this mode without the EKS role
+annotation or static AWS credentials. For the manager's S3 clients, leave the
+S3 credential Secret references empty.
+
+For Google Cloud, prepare each external-account configuration using
+[gcloud create-cred-config](https://docs.cloud.google.com/iam/docs/workload-identity-federation-with-kubernetes#deploy_the_kubernetes_workload)
+with these options:
+
+```sh
+gcloud iam workload-identity-pools create-cred-config "$PROVIDER_RESOURCE_NAME" \
+  --credential-source-file=/var/run/secrets/ccplant/google-workload-identity/token \
+  --credential-source-type=text \
+  --output-file=credential-configuration.json
+```
+
+Create the referenced ConfigMaps in the release namespace with the
+`credential-configuration.json` key. The chart sets
+`GOOGLE_APPLICATION_CREDENTIALS` to the mounted configuration. Grant each
+Kubernetes ServiceAccount subject its own IAM permissions. For impersonation,
+generate each configuration with the corresponding Google service account
+using `--service-account` and grant impersonation to its matching Kubernetes
+subject. For direct resource access, IAM distinguishes the subjects even when
+they use the same workload identity pool and provider. The Google setting
+provides ADC to workloads that use Google client libraries.
+
+Each mounted token uses its configured audience and rotates automatically.
+Session WIF does not require automatic mounting of the Kubernetes API token.
+All Session Pods in a release share the Session ServiceAccount and its cloud
+permissions. Enable these settings only for a pool whose sessions should all
+receive those permissions.
+
 The default manager image is the pure-Go `ccplant` image. Session Pods use `ccplant-agent`
 with an independent content-based tag and `IfNotPresent`. An initContainer
 copies ccplant into an `emptyDir` mounted read-only at `/opt/ccplant/bin`.
@@ -101,16 +166,41 @@ destination, including the kube-apiserver. Service account token mounting is
 disabled by default; the other isolation controls remain disabled.
 
 Session Pod placement is configured independently from the manager Pod under
-`session.nodeSelector`, `session.affinity`, and `session.tolerations`. Additional
-`PodTemplateSpec` fields can be supplied with `session.podTemplate`. The chart
-mounts these settings into the manager and applies them to newly created session
-Pods; the top-level `nodeSelector`, `affinity`, and `tolerations` continue to
-configure the session-manager Pods themselves.
+`session.nodeSelector`, `session.affinity`, and `session.tolerations`. The
+top-level settings configure placement for the Session Manager's own Pods.
+Remove `session.podTemplate` from existing values before upgrading. Use the
+dedicated settings for scheduling, resources, sidecars, and volumes.
+Move annotations from `session.podTemplate.metadata.annotations` to
+`session.podAnnotations` to apply them to newly created runner Pods.
 
-Add sidecars to the Session Manager Pod with top-level `extraContainers`, and
-declare their volumes with `extraVolumes`. Both values accept native Kubernetes
-Container and Volume objects. For example, this mounts an existing ConfigMap in
-a sidecar:
+```yaml
+session:
+  podAnnotations:
+    example.com/runner-purpose: "development"
+```
+
+Use `session.podResources` to set `spec.resources` on newly created runner Pods:
+
+```yaml
+session:
+  podResources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      cpu: "2"
+      memory: 4Gi
+```
+
+This requires Kubernetes with `PodLevelResources` enabled (enabled by default
+in v1.34). Size the Pod requests and limits to accommodate the configured
+containers, including the executor sidecar. Container-level settings, including
+`session.resources` for the agentapi container, still apply.
+
+Add sidecars to every runner Pod created by the Session Manager with top-level
+`extraContainers`, and declare their volumes with `extraVolumes`. Both values
+accept native Kubernetes Container and Volume objects and apply to runner Pods.
+For example, this mounts an existing ConfigMap in each runner sidecar:
 
 ```yaml
 extraContainers:
@@ -154,3 +244,62 @@ Deployment `Recreate` strategy so no old Pod using the shared Lease overlaps a
 new Pod using the release-specific Lease. Helm `--atomic` rollback is enabled for
 the migration; later upgrades detect the new setting and return to the normal
 rolling strategy.
+
+### Session Pod ServiceAccount
+
+To create a dedicated ServiceAccount for Session Pods in the release namespace
+and mount its Kubernetes credentials, set the following values:
+
+```yaml
+session:
+  serviceAccount:
+    create: true
+    name: my-release-session
+    automount: true
+    annotations: {}
+```
+
+Omit `name` to use the release-qualified chart name with a `-session` suffix.
+With creation enabled,
+the manager uses this account even when it receives a parent runtime profile.
+The chart grants the account no RBAC permissions. If sessions only need the
+account's identity or annotations, leave `automount: false`.
+
+### Session container resources
+
+The chart leaves CPU and memory requests and limits unset for the main
+`agentapi` container and the `docker-dind` sidecar by default. Set
+`session.resources` for the main container and `session.dind.resources` for DinD
+in new session Pods.
+
+```yaml
+session:
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {cpu: "2", memory: 4Gi}
+  dind:
+    resources:
+      requests: {cpu: 250m, memory: 512Mi}
+      limits: {cpu: "2", memory: 2Gi}
+```
+
+Kubernetes may default a missing request from its corresponding limit or apply
+namespace LimitRange defaults.
+
+### Bash audit logging
+
+Bash audit logging is enabled by default for sessions using the executor.
+Configure each Session Manager release through its Helm values:
+
+```yaml
+session:
+  executor:
+    enabled: true
+    auditEnabled: false
+```
+
+With `auditEnabled: true`, the executor requires confirmation that the audit
+event was saved before starting Bash. With `auditEnabled: false`, the executor
+still runs Bash in its sidecar and skips the audit submission. The setting
+applies to session Pods created with the new Session Manager configuration.
+Existing running session Pods keep their original setting until replaced.

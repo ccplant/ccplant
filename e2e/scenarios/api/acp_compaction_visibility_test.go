@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -57,7 +58,7 @@ func TestACPCompactionIsNotUserMessage(t *testing.T) {
 	waitForConversationMarker(t, c, created.SessionID, marker, 4*time.Minute)
 	sendACPTextPrompt(t, c, created.SessionID, 2, "/compact")
 	beforeResume := waitForNativeCompaction(t, c, created.SessionID, 3*time.Minute)
-	assertCompactionIsNotConversationContent(t, beforeResume, initialPrompt, "/compact")
+	before := assertCompactionIsNotConversationContent(t, beforeResume, initialPrompt, "/compact")
 
 	if err := suspendWhenIdle(c, sessionPath, 2*time.Minute); err != nil {
 		t.Fatal(err)
@@ -69,7 +70,10 @@ func TestACPCompactionIsNotUserMessage(t *testing.T) {
 		t.Fatalf("resume session: %v", err)
 	}
 	afterResume := waitForNativeCompaction(t, c, created.SessionID, 3*time.Minute)
-	assertCompactionIsNotConversationContent(t, afterResume, initialPrompt, "/compact")
+	after := assertCompactionIsNotConversationContent(t, afterResume, initialPrompt, "/compact")
+	if !reflect.DeepEqual(before, after) {
+		t.Fatalf("compaction history changed across resume: before=%s after=%s", before, after)
+	}
 }
 
 func sendACPTextPrompt(t *testing.T, c *apitest.Client, sessionID string, requestID int, text string) {
@@ -95,10 +99,14 @@ func waitForNativeCompaction(t *testing.T, c *apitest.Client, sessionID string, 
 		err := c.Do(ctx, http.MethodGet, path, nil, &body, http.StatusOK)
 		cancel()
 		if err == nil {
-			if strings.Contains(string(body), `"sessionUpdate":"compaction_update"`) {
+			updates, decodeErr := compactionTranscript(body)
+			if decodeErr != nil {
+				lastErr = decodeErr
+			} else if updates.completed {
 				return append([]byte(nil), body...)
+			} else {
+				lastErr = fmt.Errorf("completed compaction_update with ID not present")
 			}
-			lastErr = fmt.Errorf("native compaction_update not present")
 		} else {
 			lastErr = err
 		}
@@ -108,42 +116,78 @@ func waitForNativeCompaction(t *testing.T, c *apitest.Client, sessionID string, 
 	return nil
 }
 
-func assertCompactionIsNotConversationContent(t *testing.T, body []byte, allowedUserTexts ...string) {
+type compactionUpdate struct {
+	Kind         string          `json:"sessionUpdate"`
+	CompactionID string          `json:"compactionId"`
+	Status       string          `json:"status"`
+	Title        string          `json:"title"`
+	Content      json.RawMessage `json:"content"`
+}
+
+type compactionHistory struct {
+	updates   []compactionUpdate
+	events    []json.RawMessage
+	completed bool
+}
+
+func compactionTranscript(body []byte) (compactionHistory, error) {
+	var response struct {
+		Messages []struct {
+			Method string `json:"method"`
+			Params struct {
+				Update json.RawMessage `json:"update"`
+			} `json:"params"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(body, &response); err != nil {
+		return compactionHistory{}, err
+	}
+	var result compactionHistory
+	for _, message := range response.Messages {
+		if message.Method != "session/update" {
+			continue
+		}
+		var update compactionUpdate
+		if err := json.Unmarshal(message.Params.Update, &update); err != nil {
+			return compactionHistory{}, err
+		}
+		result.updates = append(result.updates, update)
+		switch update.Kind {
+		case "compaction_update", "compaction_summary_chunk":
+			result.events = append(result.events, message.Params.Update)
+			if update.Kind == "compaction_update" && update.CompactionID != "" && update.Status == "completed" {
+				result.completed = true
+			}
+		}
+	}
+	return result, nil
+}
+
+func assertCompactionIsNotConversationContent(t *testing.T, body []byte, allowedUserTexts ...string) []json.RawMessage {
 	t.Helper()
 	allowed := make(map[string]struct{}, len(allowedUserTexts))
 	for _, text := range allowedUserTexts {
 		allowed[text] = struct{}{}
 	}
-	var response struct {
-		Messages []struct {
-			Method string `json:"method"`
-			Params struct {
-				Update struct {
-					Kind    string `json:"sessionUpdate"`
-					Title   string `json:"title"`
-					Content struct {
-						Type string `json:"type"`
-						Text string `json:"text"`
-					} `json:"content"`
-				} `json:"update"`
-			} `json:"params"`
-		} `json:"messages"`
-	}
-	if err := json.Unmarshal(body, &response); err != nil {
+	history, err := compactionTranscript(body)
+	if err != nil {
 		t.Fatalf("decode ACP compaction transcript: %v", err)
 	}
-	foundCompaction := false
-	for _, message := range response.Messages {
-		if message.Method != "session/update" {
-			continue
-		}
-		update := message.Params.Update
+	for _, update := range history.updates {
 		switch update.Kind {
-		case "compaction_update":
-			foundCompaction = true
+		case "compaction_update", "compaction_summary_chunk":
+			if update.CompactionID == "" || (update.Kind == "compaction_update" && update.Status == "") {
+				t.Fatalf("compaction event lost its ID or lifecycle status: %+v", update)
+			}
 		case "user_message_chunk":
-			if _, ok := allowed[update.Content.Text]; !ok {
-				t.Fatalf("compaction appeared as user conversation content: %q", update.Content.Text)
+			var content struct {
+				Text string `json:"text"`
+			}
+			if err := json.Unmarshal(update.Content, &content); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := allowed[content.Text]; !ok {
+				t.Fatalf("compaction appeared as user conversation content: %q", content.Text)
 			}
 		case "tool_call", "tool_call_update":
 			if strings.EqualFold(strings.TrimSpace(update.Title), "Compact conversation") {
@@ -151,7 +195,5 @@ func assertCompactionIsNotConversationContent(t *testing.T, body []byte, allowed
 			}
 		}
 	}
-	if !foundCompaction {
-		t.Fatal("native compaction_update was not decoded from the transcript")
-	}
+	return history.events
 }

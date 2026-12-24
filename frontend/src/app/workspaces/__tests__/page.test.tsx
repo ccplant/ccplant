@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   listWorkspaces: vi.fn(),
   updateWorkspace: vi.fn(),
   push: vi.fn(),
+  start: vi.fn(),
 }))
 
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: mocks.push }) }))
@@ -18,6 +19,7 @@ vi.mock('../../../lib/agentapi-proxy-client', () => ({
   createAgentAPIProxyClientFromStorage: () => ({
     listWorkspaces: mocks.listWorkspaces,
     updateWorkspace: mocks.updateWorkspace,
+    start: mocks.start,
   }),
 }))
 
@@ -36,9 +38,13 @@ afterEach(() => { cleanup(); vi.clearAllMocks() })
 
 describe('WorkspacesPage tags', () => {
   it('shows workspace tags and saves arbitrary tags from the editor', async () => {
-    render(<WorkspacesPage />)
+    const { container } = render(<WorkspacesPage />)
 
     expect(await screen.findByText('purpose=slackbot')).toBeInTheDocument()
+    expect(container.querySelector('.cc-resource-list[aria-label="保存済みワークスペース"]')).toBeInTheDocument()
+    expect(container.querySelector('.cc-resource-row')).toBeInTheDocument()
+    expect(screen.getByText('利用可能')).toHaveClass('cc-status')
+    expect(screen.getByRole('button', { name: '使用する' })).toHaveClass('cc-action--primary')
     fireEvent.click(screen.getByRole('button', { name: 'Slack baseを編集' }))
     expect(screen.getByLabelText('タグ 1 のキー')).toHaveValue('purpose')
     expect(screen.getByLabelText('タグ 1 の値')).toHaveValue('slackbot')
@@ -55,4 +61,22 @@ describe('WorkspacesPage tags', () => {
     }))
     expect(await screen.findByText('environment=production')).toBeInTheDocument()
   })
+})
+
+it('starts an opted-in team workspace in personal scope', async () => {
+  const shared = { ...workspace, id: 'shared', name: 'Shared', scope: 'team', team_id: 'org/team', allow_personal_use: true }
+  mocks.listWorkspaces.mockResolvedValue({
+    workspaces: [shared, { ...shared, id: 'private', name: 'Team only', allow_personal_use: false }],
+  })
+  mocks.start.mockResolvedValue({ session_id: 'personal-session' })
+  render(<WorkspacesPage />)
+
+  expect(await screen.findByText('Shared')).toBeInTheDocument()
+  expect(screen.queryByText('Team only')).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Sharedを編集' })).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: '使用する' }))
+  fireEvent.click(screen.getByRole('button', { name: 'セッションを作成' }))
+
+  await waitFor(() => expect(mocks.push).toHaveBeenCalledWith('/sessions/personal-session'))
+  expect(mocks.start).toHaveBeenCalledWith({ workspace_id: 'shared', scope: 'user' })
 })

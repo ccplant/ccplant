@@ -8,6 +8,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/pkg/config"
+	"github.com/takutakahashi/agentapi-proxy/pkg/logger"
 	"github.com/takutakahashi/agentapi-proxy/pkg/modelprovider"
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
 	"k8s.io/client-go/kubernetes/fake"
@@ -277,15 +279,18 @@ func TestProfileConnectionOverridesEndpointAndKey(t *testing.T) {
 	require.Equal(t, "auth_json", req.CodexConnection.Mode)
 	require.Equal(t, "profile-account-model", req.CodexConnection.Model)
 	require.Empty(t, req.CodexConnection.APIKey)
-	// A fully specified profile can work without inherited credentials/models.
-	req = &entities.RunServerRequest{UserID: "user", CredentialSource: "none", ResolvedSessionProfileID: "profile", CodexAuthMode: "openai_compatible", ProfileEnvironment: map[string]string{"CODEX_MODEL": "profile-model"}}
+	// A personal profile may provide its complete connection while the personal
+	// session selects the session user's credential scope.
+	req = &entities.RunServerRequest{UserID: "user", CredentialSource: "session_user", ResolvedSessionProfileID: "profile", CodexAuthMode: "openai_compatible", ProfileEnvironment: map[string]string{"CODEX_MODEL": "profile-model"}}
 	require.NoError(t, manager.prepareModelConnections(context.Background(), req))
 	require.Equal(t, "profile-gateway-model", req.CodexConnection.Model)
 	require.Equal(t, "profile-key", req.CodexConnection.APIKey)
 	// An explicit model supplied for this session still overrides profile defaults.
-	req = &entities.RunServerRequest{UserID: "user", CredentialSource: "none", ResolvedSessionProfileID: "profile", CodexAuthMode: "openai_compatible", ProfileEnvironment: map[string]string{"CODEX_MODEL": "profile-model"}, Environment: map[string]string{"CODEX_MODEL": "session-model"}}
+	req = &entities.RunServerRequest{UserID: "user", CredentialSource: "session_user", ResolvedSessionProfileID: "profile", CodexAuthMode: "openai_compatible", ProfileEnvironment: map[string]string{"CODEX_MODEL": "profile-model"}, Environment: map[string]string{"CODEX_MODEL": "session-model"}}
 	require.NoError(t, manager.prepareModelConnections(context.Background(), req))
 	require.Equal(t, "session-model", req.CodexConnection.Model)
+	req = &entities.RunServerRequest{UserID: "user", CredentialSource: "none", ResolvedSessionProfileID: "profile", CodexAuthMode: "openai_compatible"}
+	require.Error(t, manager.prepareModelConnections(context.Background(), req))
 }
 
 func TestProfileTeamSettingsInheritance(t *testing.T) {
@@ -300,9 +305,12 @@ func TestProfileTeamSettingsInheritance(t *testing.T) {
 	manager := &KubernetesSessionManager{client: fake.NewSimpleClientset(), settingsRepo: &fakeSettingsRepository{settings: map[string]*entities.Settings{"user": personal, "org/team": team}}, sessionProfileRepo: profileConnectionRepository{profile: profile}}
 	req := &entities.RunServerRequest{UserID: "user", Teams: []string{"org/team"}, ResolvedSessionProfileID: "profile", CredentialSource: "session_user"}
 	require.NoError(t, manager.prepareModelConnections(context.Background(), req))
-	require.Equal(t, "team-key", req.CodexConnection.APIKey)
-	require.Equal(t, "team-model", req.CodexConnection.Model)
-	require.Equal(t, []string{"org/team"}, credentialOwnersForRequest(req))
+	require.Equal(t, "personal-key", req.CodexConnection.APIKey)
+	require.Equal(t, "personal-model", req.CodexConnection.Model)
+	require.Equal(t, []string{"user"}, credentialOwnersForRequest(req))
+	require.Equal(t, []string{"org/team"}, credentialOwnersForRequest(&entities.RunServerRequest{
+		UserID: "user", Scope: entities.ScopeUser, SettingsTeamID: "org/team",
+	}))
 	cfg.SetCodexConnection(&modelprovider.Connection{Mode: "openai_compatible", BaseURL: "https://profile.example/v1", Authentication: "api_key", APIKey: "profile-key"})
 	profile.SetConfig(cfg)
 	req = &entities.RunServerRequest{UserID: "user", Teams: []string{"org/team"}, ResolvedSessionProfileID: "profile", CodexAuthMode: "openai_compatible", ProfileEnvironment: map[string]string{"CODEX_MODEL": "override-model"}}
@@ -325,29 +333,108 @@ func TestProfileTeamSettingsInheritance(t *testing.T) {
 func TestTeamProfileUsesOwningTeamSettingsInPersonalSession(t *testing.T) {
 	team := entities.NewSettings("org/team")
 	team.SetCodexConnection(&modelprovider.Connection{Mode: "openai_compatible", BaseURL: "https://team.example/v1", Model: "team-model", Authentication: "api_key", APIKey: "team-key"})
+	personal := entities.NewSettings("user")
+	personal.SetCodexConnection(&modelprovider.Connection{Mode: "openai_compatible", BaseURL: "https://personal.example/v1", Model: "personal-model", Authentication: "api_key", APIKey: "personal-key"})
 	profile := entities.NewSessionProfile("profile", "Team Profile", "owner")
 	profile.SetScope(entities.ScopeTeam)
 	profile.SetTeamID("org/team")
-	profile.SetConfig(entities.NewSessionProfileConfig())
+	profileConfig := entities.NewSessionProfileConfig()
+	profileConfig.SetCodexConnection(&modelprovider.Connection{Mode: "openai_compatible", BaseURL: "https://profile.example/v1", Model: "profile-model", Authentication: "api_key", APIKey: "profile-key"})
+	profile.SetConfig(profileConfig)
 	manager := &KubernetesSessionManager{
 		client:             fake.NewSimpleClientset(),
-		settingsRepo:       &fakeSettingsRepository{settings: map[string]*entities.Settings{"org/team": team}},
+		settingsRepo:       &fakeSettingsRepository{settings: map[string]*entities.Settings{"org/team": team, "user": personal}},
 		sessionProfileRepo: profileConnectionRepository{profile: profile},
 	}
 
 	req := &entities.RunServerRequest{
 		UserID: "user", Scope: entities.ScopeUser, Teams: []string{"org/team"},
-		ResolvedSessionProfileID: "profile", CredentialSource: "session_user",
+		ResolvedSessionProfileID: "profile", CredentialSource: "session_user", CodexAuthMode: "openai_compatible",
 	}
 	require.NoError(t, manager.prepareModelConnections(context.Background(), req))
 	require.Equal(t, "org/team", req.SettingsTeamID)
-	require.Equal(t, "team-key", req.CodexConnection.APIKey)
+	require.Equal(t, "personal-key", req.CodexConnection.APIKey)
+	require.Equal(t, "personal-model", req.CodexConnection.Model)
 
 	req = &entities.RunServerRequest{
 		UserID: "user", Scope: entities.ScopeUser, Teams: []string{"other/team"},
 		ResolvedSessionProfileID: "profile",
 	}
 	require.Error(t, manager.prepareModelConnections(context.Background(), req))
+}
+
+func TestTeamProfileAuthModeIsIgnoredWithPersonalCredentials(t *testing.T) {
+	personal := entities.NewSettings("user")
+	personal.SetAuthMode(entities.AuthModeOAuth)
+	personal.SetClaudeCodeOAuthToken("personal-oauth-token")
+	personal.SetCodexConnection(&modelprovider.Connection{Mode: "auth_json", Model: "personal-codex-model"})
+	personal.SetClaudeConnection(&modelprovider.Connection{Mode: "oauth", Model: "personal-model"})
+	team := entities.NewSettings("org/team")
+	team.SetAuthMode(entities.AuthModeAnthropicCompatible)
+	team.SetClaudeConnection(&modelprovider.Connection{Mode: "anthropic_compatible", BaseURL: "https://team.example/anthropic", Model: "team-model", Authentication: "api_key", APIKey: "team-key"})
+	profile := entities.NewSessionProfile("profile", "Team Profile", "owner")
+	profile.SetScope(entities.ScopeTeam)
+	profile.SetTeamID("org/team")
+	profileConfig := entities.NewSessionProfileConfig()
+	profileConfig.SetClaudeConnection(&modelprovider.Connection{Mode: "anthropic_compatible", BaseURL: "https://profile.example/anthropic", Model: "profile-model", Authentication: "api_key", APIKey: "profile-key"})
+	profileConfig.SetParams(&entities.SessionParams{ClaudeAuthMode: "anthropic_compatible"})
+	profile.SetConfig(profileConfig)
+	manager, err := NewKubernetesSessionManagerWithClient(&config.Config{KubernetesSession: config.KubernetesSessionConfig{
+		Namespace: "test", Image: "test-image", BasePort: 9000, PVCEnabled: boolPtrForTest(false),
+	}}, false, logger.NewLogger(), fake.NewSimpleClientset())
+	require.NoError(t, err)
+	manager.SetSettingsRepository(&fakeSettingsRepository{settings: map[string]*entities.Settings{"user": personal, "org/team": team}})
+	manager.SetSessionProfileRepository(profileConnectionRepository{profile: profile})
+
+	personalRequest := &entities.RunServerRequest{
+		UserID: "user", Scope: entities.ScopeUser, Teams: []string{"org/team"}, AgentType: "claude-acp",
+		ResolvedSessionProfileID: "profile", CredentialSource: "session_user", ClaudeAuthMode: "anthropic_compatible",
+		ProfileClaudeAuthMode: true,
+	}
+	require.NoError(t, manager.prepareModelConnections(context.Background(), personalRequest))
+	require.Empty(t, personalRequest.ClaudeAuthMode)
+	require.Equal(t, "oauth", personalRequest.ClaudeConnection.Mode)
+	require.Equal(t, "personal-model", personalRequest.ClaudeConnection.Model)
+	resolved := manager.resolveSettings(context.Background(), nil, personalRequest)
+	require.Equal(t, "personal-oauth-token", resolved.EnvVars["CLAUDE_CODE_OAUTH_TOKEN"])
+	require.NotContains(t, resolved.EnvVars, "ANTHROPIC_BASE_URL")
+	require.NotContains(t, resolved.EnvVars, "ANTHROPIC_API_KEY")
+
+	codexRequest := &entities.RunServerRequest{
+		UserID: "user", Scope: entities.ScopeUser, Teams: []string{"org/team"}, AgentType: "codex-acp",
+		ResolvedSessionProfileID: "profile", CredentialSource: "session_user", CodexAuthMode: "openai_compatible",
+		ProfileCodexAuthMode: true,
+	}
+	require.NoError(t, manager.prepareModelConnections(context.Background(), codexRequest))
+	require.Empty(t, codexRequest.CodexAuthMode)
+	require.Equal(t, "auth_json", codexRequest.CodexConnection.Mode)
+
+	teamRequest := &entities.RunServerRequest{
+		UserID: "user", Scope: entities.ScopeTeam, TeamID: "org/team", Teams: []string{"org/team"}, AgentType: "claude-acp",
+		ResolvedSessionProfileID: "profile", CredentialSource: "team", ClaudeAuthMode: "anthropic_compatible",
+		ProfileClaudeAuthMode: true,
+	}
+	require.NoError(t, manager.prepareModelConnections(context.Background(), teamRequest))
+	require.Equal(t, "anthropic_compatible", teamRequest.ClaudeAuthMode)
+	require.Equal(t, "anthropic_compatible", teamRequest.ClaudeConnection.Mode)
+	require.Equal(t, "https://profile.example/anthropic", teamRequest.ClaudeConnection.BaseURL)
+
+	teamCredentialRequest := &entities.RunServerRequest{
+		UserID: "user", Scope: entities.ScopeUser, Teams: []string{"org/team"}, AgentType: "claude-acp",
+		ResolvedSessionProfileID: "profile", CredentialSource: "team", ClaudeAuthMode: "anthropic_compatible",
+		ProfileClaudeAuthMode: true,
+	}
+	require.NoError(t, manager.prepareModelConnections(context.Background(), teamCredentialRequest))
+	require.Equal(t, "anthropic_compatible", teamCredentialRequest.ClaudeAuthMode)
+	require.Equal(t, "https://profile.example/anthropic", teamCredentialRequest.ClaudeConnection.BaseURL)
+
+	explicitRequest := &entities.RunServerRequest{
+		UserID: "user", Scope: entities.ScopeUser, Teams: []string{"org/team"}, AgentType: "claude-acp",
+		ResolvedSessionProfileID: "profile", CredentialSource: "session_user", ClaudeAuthMode: "anthropic_compatible",
+	}
+	err = manager.prepareModelConnections(context.Background(), explicitRequest)
+	require.EqualError(t, err, "anthropic_compatible connection must be configured in authentication settings (base_url is empty)")
+	require.Equal(t, "anthropic_compatible", explicitRequest.ClaudeAuthMode)
 }
 
 func TestCodexModelOptionsEnv(t *testing.T) {
@@ -367,4 +454,93 @@ func TestCodexModelOptionsEnv(t *testing.T) {
 	pi := &sessionsettings.SessionSettings{}
 	applyModelConnections(pi, &entities.RunServerRequest{AgentType: "pi", ModelOptions: []string{"ollama/model"}})
 	require.NotContains(t, pi.Env, sessionsettings.CodexModelOptionsEnv)
+}
+
+func TestMountCompatibleAPISecretWithOnlySelectedAgentModel(t *testing.T) {
+	personal := entities.NewSettings("user")
+	personal.SetSecretSettings([]entities.SecretSetting{{
+		ID: "gateway", Tags: []string{modelprovider.CompatibleAPISecretTag},
+		Values: map[string]string{"base_url": "https://gateway.example", "api_key": "test-key"},
+	}})
+	profile := entities.NewSessionProfile("profile", "gateway", "user")
+	cfg := profile.Config()
+	cfg.SetCompatibleAPISecretID("gateway")
+	profile.SetConfig(cfg)
+	manager := &KubernetesSessionManager{
+		client:             fake.NewSimpleClientset(),
+		settingsRepo:       &fakeSettingsRepository{settings: map[string]*entities.Settings{"user": personal}},
+		sessionProfileRepo: profileConnectionRepository{profile: profile},
+	}
+	for _, agent := range []string{"claude-acp", "codex-acp", "pi"} {
+		t.Run(agent, func(t *testing.T) {
+			req := &entities.RunServerRequest{
+				UserID: "user", Scope: entities.ScopeUser, ResolvedSessionProfileID: "profile",
+				AgentType: agent, Model: "test-model",
+			}
+			require.NoError(t, manager.prepareModelConnections(context.Background(), req))
+			require.Len(t, req.CompatibleAPISecretProviders, 3)
+			require.NoError(t, validateMountedCompatibleAPIModel(req))
+		})
+	}
+}
+
+func TestCompatibleAPISecretPreservesOtherProviderAuth(t *testing.T) {
+	personal := entities.NewSettings("user")
+	personal.SetSecretSettings([]entities.SecretSetting{{
+		ID: "codex-gateway", Tags: []string{modelprovider.CompatibleAPISecretTag},
+		Values: map[string]string{"codex_base_url": "https://gateway.example/v1", "codex_api_key": "fixture"},
+	}})
+	profile := entities.NewSessionProfile("profile", "gateway", "user")
+	cfg := profile.Config()
+	cfg.SetCompatibleAPISecretIDs(map[string]string{"codex": "codex-gateway"})
+	profile.SetConfig(cfg)
+	manager := &KubernetesSessionManager{
+		client:             fake.NewSimpleClientset(),
+		settingsRepo:       &fakeSettingsRepository{settings: map[string]*entities.Settings{"user": personal}},
+		sessionProfileRepo: profileConnectionRepository{profile: profile},
+	}
+	req := &entities.RunServerRequest{
+		UserID: "user", Scope: entities.ScopeUser, ResolvedSessionProfileID: "profile",
+		AgentType: "claude-acp", CodexAuthMode: "openai_compatible", ClaudeAuthMode: "bedrock",
+	}
+	require.NoError(t, manager.prepareModelConnections(context.Background(), req))
+	require.Equal(t, "https://gateway.example/v1", req.CodexConnection.BaseURL)
+	require.Equal(t, "bedrock", req.ClaudeConnection.Mode)
+	require.Nil(t, req.PiConnection)
+	require.NoError(t, validateMountedCompatibleAPIModel(req))
+	req.AgentType = "codex-acp"
+	require.Error(t, validateMountedCompatibleAPIModel(req))
+	req.Model = "fixture-model"
+	require.NoError(t, validateMountedCompatibleAPIModel(req))
+}
+
+func TestCompatibleAPIPiDefaultModel(t *testing.T) {
+	personal := entities.NewSettings("user")
+	personal.SetSecretSettings([]entities.SecretSetting{{
+		ID: "gateway", Tags: []string{modelprovider.CompatibleAPISecretTag},
+		Values: map[string]string{"base_url": "https://gateway.example/v1", "api_key": "fixture"},
+	}})
+	profile := entities.NewSessionProfile("profile", "gateway", "user")
+	cfg := profile.Config()
+	cfg.SetCompatibleAPISecretIDs(map[string]string{"pi": "gateway"})
+	cfg.SetParams(&entities.SessionParams{PiDefaultModel: "profile-pi-model"})
+	profile.SetConfig(cfg)
+	manager := &KubernetesSessionManager{
+		client:             fake.NewSimpleClientset(),
+		settingsRepo:       &fakeSettingsRepository{settings: map[string]*entities.Settings{"user": personal}},
+		sessionProfileRepo: profileConnectionRepository{profile: profile},
+	}
+	for _, explicit := range []string{"", "session-pi-model"} {
+		req := &entities.RunServerRequest{
+			UserID: "user", Scope: entities.ScopeUser, ResolvedSessionProfileID: "profile",
+			AgentType: "pi", Model: explicit,
+		}
+		require.NoError(t, manager.prepareModelConnections(context.Background(), req))
+		require.NoError(t, validateMountedCompatibleAPIModel(req))
+		want := "profile-pi-model"
+		if explicit != "" {
+			want = explicit
+		}
+		require.Equal(t, want, buildPiConfig(req.PiConnection).SettingsJSON["defaultModel"])
+	}
 }

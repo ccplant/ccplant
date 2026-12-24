@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -107,16 +106,16 @@ provided keyring until the command completes successfully.`,
 	}
 	flags := command.Flags()
 	flags.StringVarP(&o.namespace, "namespace", "n", resolveKubernetesNamespace(), "application KV namespace")
-	flags.StringVar(&o.backend, "backend", os.Getenv("AGENTAPI_KV_STORE_BACKEND"), "encrypted backend (libsql-encrypted or postgres-encrypted)")
-	flags.StringVar(&o.databaseURL, "database-url", os.Getenv("AGENTAPI_KV_STORE_DATABASE_URL"), "database URL")
-	flags.StringVar(&o.authToken, "auth-token", os.Getenv("AGENTAPI_KV_STORE_AUTH_TOKEN"), "libSQL authentication token")
-	flags.StringVar(&o.activeKeyID, "active-key-id", os.Getenv("AGENTAPI_KV_ENCRYPTION_ACTIVE_KEY_ID"), "new active key ID")
-	flags.StringVar(&o.keysJSON, "keys-json", os.Getenv("AGENTAPI_KV_ENCRYPTION_KEYS"), "JSON object mapping key IDs to local keys or KMS key references")
-	flags.StringVar(&o.provider, "provider", os.Getenv("AGENTAPI_KV_ENCRYPTION_PROVIDER"), "key provider: local, aws-kms-branch-scoped, or cloud-kms-branch-scoped")
-	flags.StringVar(&o.kmsRegion, "kms-region", os.Getenv("AGENTAPI_KV_ENCRYPTION_KMS_REGION"), "AWS KMS region")
+	kvStoreEnvString(command, &o.backend, "backend", "AGENTAPI_KV_STORE_BACKEND", "encrypted backend (libsql-encrypted or postgres-encrypted)")
+	kvStoreEnvString(command, &o.databaseURL, "database-url", "AGENTAPI_KV_STORE_DATABASE_URL", "database URL")
+	kvStoreEnvString(command, &o.authToken, "auth-token", "AGENTAPI_KV_STORE_AUTH_TOKEN", "libSQL authentication token")
+	kvStoreEnvString(command, &o.activeKeyID, "active-key-id", "AGENTAPI_KV_ENCRYPTION_ACTIVE_KEY_ID", "new active key ID")
+	kvStoreEnvString(command, &o.keysJSON, "keys-json", "AGENTAPI_KV_ENCRYPTION_KEYS", "JSON object mapping key IDs to local keys or KMS key references")
+	kvStoreEnvString(command, &o.provider, "provider", "AGENTAPI_KV_ENCRYPTION_PROVIDER", "key provider: local, aws-kms-branch-scoped, or cloud-kms-branch-scoped")
+	kvStoreEnvString(command, &o.kmsRegion, "kms-region", "AGENTAPI_KV_ENCRYPTION_KMS_REGION", "AWS KMS region")
 	flags.BoolVar(&o.dryRun, "dry-run", false, "verify every wrapped data key without writing")
 	flags.StringVar(&o.sourceProvider, "source-provider", "", "existing key provider for a cross-provider migration (local or cloud-kms-branch)")
 	flags.StringVar(&o.sourceActiveKeyID, "source-active-key-id", "", "existing local active key ID")
 	flags.StringVar(&o.sourceKeysJSON, "source-keys-json", "", "JSON object containing existing local keys")
-	return command
+	return protectKVStoreCommand(command)
 }

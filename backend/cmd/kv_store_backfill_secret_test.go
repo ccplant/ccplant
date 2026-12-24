@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -28,7 +29,7 @@ func TestCollectNamedSecretRecordsSelectsOnlyExplicitNames(t *testing.T) {
 	}
 }
 
-func TestBackfillSecretFlagDefaultsUsePrimaryStoreEnvironment(t *testing.T) {
+func TestBackfillSecretDestinationUsesPrimaryStoreEnvironment(t *testing.T) {
 	values := map[string]string{
 		"AGENTAPI_KV_STORE_PRIMARY_DATABASE_URL":             "libsql://primary.example",
 		"AGENTAPI_KV_STORE_PRIMARY_AUTH_TOKEN":               "primary-auth",
@@ -40,36 +41,28 @@ func TestBackfillSecretFlagDefaultsUsePrimaryStoreEnvironment(t *testing.T) {
 	for name, value := range values {
 		t.Setenv(name, value)
 	}
-	command := newKVStoreBackfillSecretCommand()
-	want := map[string]string{
-		"database-url":             "libsql://primary.example",
-		"auth-token":               "primary-auth",
-		"encryption-active-key-id": "primary-key",
-		"encryption-keys-json":     `{"primary-key":"key-ref"}`,
-		"encryption-provider":      "cloud-kms-branch-scoped",
-		"encryption-kms-region":    "ap-northeast-1",
-	}
-	for name, expected := range want {
-		actual, err := command.Flags().GetString(name)
-		if err != nil {
-			t.Fatalf("get %s: %v", name, err)
-		}
-		if actual != expected {
-			t.Errorf("%s = %q, want %q", name, actual, expected)
-		}
+	config := resolveBackfillSecretDestination(newKVStoreBackfillSecretCommand(), backfillSecretStoreConfig{})
+	got := []string{config.databaseURL, config.authToken, config.activeKeyID, config.keysJSON, config.provider, config.kmsRegion}
+	want := []string{"libsql://primary.example", "primary-auth", "primary-key", `{"primary-key":"key-ref"}`, "cloud-kms-branch-scoped", "ap-northeast-1"}
+	if !slices.Equal(got, want) {
+		t.Fatal("backfill environment defaults did not match")
 	}
 }
 
-func TestBackfillSecretFlagDefaultsPreferSecondaryOverPrimary(t *testing.T) {
+func TestBackfillSecretDestinationPrefersSecondaryOverPrimary(t *testing.T) {
 	t.Setenv("AGENTAPI_KV_STORE_SECONDARY_DATABASE_URL", "libsql://secondary.example")
 	t.Setenv("AGENTAPI_KV_STORE_PRIMARY_DATABASE_URL", "libsql://primary.example")
 	command := newKVStoreBackfillSecretCommand()
-	actual, err := command.Flags().GetString("database-url")
-	if err != nil {
+	config := resolveBackfillSecretDestination(command, backfillSecretStoreConfig{})
+	if config.databaseURL != "libsql://secondary.example" {
+		t.Fatal("expected the secondary database")
+	}
+	if err := command.ParseFlags([]string{"--database-url="}); err != nil {
 		t.Fatal(err)
 	}
-	if actual != "libsql://secondary.example" {
-		t.Fatalf("database-url = %q", actual)
+	config = resolveBackfillSecretDestination(command, backfillSecretStoreConfig{})
+	if config.databaseURL != "" {
+		t.Fatal("explicit empty flag must override the environment")
 	}
 }
 
@@ -92,7 +85,7 @@ func TestBackfillSecretEncryptsOperationalSecretInLibSQLFallback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	destination, err := encryptedMigrationDestination(ctx, backend, true, "local", "active", "", `{"active":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}`)
+	destination, err := encryptedMigrationDestination(ctx, backend, true, "local", "active", "", `{"active":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}`, defaultMigrationBranchCacheMaxEntries)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +121,7 @@ func TestBackfillSecretEncryptsOperationalSecretInLibSQLFallback(t *testing.T) {
 	}
 	defer func() { _ = db.Close() }()
 	var raw []byte
-	if err := db.QueryRowContext(ctx, `SELECT value FROM agentapi_kv WHERE kind = 'secret' AND namespace = ? AND key = ?`, "application", "agentapi-worker-slack-default").Scan(&raw); err != nil {
+	if err := db.QueryRowContext(ctx, `SELECT value FROM agentapi_worker_settings WHERE namespace = ? AND key = ?`, "application", "agentapi-worker-slack-default").Scan(&raw); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(string(raw), "xoxb-test") {
@@ -148,7 +141,7 @@ func TestBackfillSecretEncryptsOperationalSecretInLibSQLFallback(t *testing.T) {
 
 func TestBackfillSecretRequiresEncryptionConfiguration(t *testing.T) {
 	store := newMemoryKVStore()
-	_, err := encryptedMigrationDestination(context.Background(), store, true, "", "", "", "")
+	_, err := encryptedMigrationDestination(context.Background(), store, true, "", "", "", "", defaultMigrationBranchCacheMaxEntries)
 	if err == nil || !strings.Contains(err.Error(), "encrypted backend requires") {
 		t.Fatalf("error = %v", err)
 	}

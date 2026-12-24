@@ -1,3 +1,4 @@
+import type { ACPDiff } from '../lib/acp-diff';
 // AgentAPI TypeScript types based on the API documentation
 
 // Define AgentStatus locally
@@ -252,9 +253,11 @@ export interface CreateSessionRequest {
   scope?: ResourceScope;
   team_id?: string;
   session_profile_id?: string;
+  session_profile_version?: number;
 }
 
 export interface Workspace {
+  allow_personal_use?: boolean;
   id: string;
   source_session_id: string;
   snapshot_id: string;
@@ -287,6 +290,13 @@ export interface SessionMessage {
   session_id?: string; // Made optional (not in API spec)
   metadata?: Record<string, unknown>;
   type?: 'normal' | 'error' | 'question' | 'plan';
+  planOperation?: { id: string; hidden: boolean };
+  compaction?: { id: string; status?: string; summary?: string[]; chunk?: string[]; error?: string | null };
+  notice?: { title: string; severity: string; action?: { label: string; url: string } };
+  fileChanges?: { id: string; paths: string[]; partial: boolean; unavailable: boolean };
+  sessionFailure?: { id: string; revision: number; title: string; severity: 'warning' | 'error'; code: string; retryable: boolean };
+  toolDiffUpdate?: { toolCallId: string; diffs: ACPDiff[] };
+  diffs?: ACPDiff[];
   toolUseId?: string;
   parentToolUseId?: string;
   status?: 'success' | 'error';

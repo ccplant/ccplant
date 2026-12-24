@@ -1,0 +1,15 @@
+{
+  "protocolVersion": 1,
+  "agentCapabilities": {
+    "_meta": {"claudeCode": {"promptQueueing": true}, "authStatus": {}},
+    "promptCapabilities": {"image": true, "embeddedContext": true},
+    "mcpCapabilities": {"http": true, "sse": true},
+    "auth": {"logout": {}},
+    "providers": {},
+    "loadSession": true,
+    "sessionCapabilities": {"additionalDirectories": {}, "close": {}, "delete": {}, "fork": {}, "list": {}, "resume": {}, "subagents": {}}
+  },
+  "agentInfo": {"name": "@agentclientprotocol/claude-agent-acp", "title": "Claude Agent", "version": "0.87.0"},
+  "authMethods": [{"id": "claude-terminal-login", "name": "Claude Login", "description": "Open Claude login in a terminal", "type": "terminal", "args": ["--cli", "auth", "login"], "env": {"CLAUDE_CODE_ENTRYPOINT": "acp"}}],
+  "_meta": {"steering": {"supported": true}, "quota": {"reporting": "prompt-response"}}
+}

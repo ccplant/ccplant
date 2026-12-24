@@ -13,10 +13,13 @@ import (
 
 // ClientCapabilities describes what the client supports.
 type ClientCapabilities struct {
+	Elicitation *ElicitationCapabilities `json:"elicitation,omitempty"`
 	// Filesystem access (fs/read_text_file, fs/write_text_file)
-	Filesystem *FilesystemCapability `json:"filesystem,omitempty"`
+	Filesystem FileSystemCapabilities `json:"fs"`
 	// Terminal management
-	Terminal *TerminalCapability `json:"terminal,omitempty"`
+	Terminal bool `json:"terminal"`
+	// Plan advertises support for identified plan updates and removals.
+	Plan *PlanCapabilities `json:"plan,omitempty"`
 	// Session-scoped protocol features.
 	Session *ClientSessionCapabilities `json:"session,omitempty"`
 	// Meta is ACP's standard extension point. Values are namespaced by the
@@ -29,52 +32,43 @@ type ClientCapabilities struct {
 // client. Compaction is capability-negotiated so agents can avoid representing
 // a context summary as ordinary conversation content.
 type ClientSessionCapabilities struct {
-	Compaction *CompactionCapabilities `json:"compaction,omitempty"`
+	Compaction    *CompactionCapabilities    `json:"compaction,omitempty"`
+	Notices       *NoticeCapabilities        `json:"notices,omitempty"`
+	ConfigOptions *ConfigOptionsCapabilities `json:"configOptions,omitempty"`
 }
+
+type ConfigOptionsCapabilities struct {
+	Boolean *struct{} `json:"boolean,omitempty"`
+}
+
+// PlanCapabilities is the ACP v1 marker for plan operations.
+type PlanCapabilities struct{}
 
 // CompactionCapabilities advertises support for the standard ID-addressed
 // compaction lifecycle. The ACP capability currently has no options.
 type CompactionCapabilities struct{}
 
-// ClaudeAsyncTasksMeta advertises the Claude ACP adapter's AIR asyncTasks
-// extension through ACP's standard _meta extension point.
-func ClaudeAsyncTasksMeta() map[string]interface{} {
+// NoticeCapabilities advertises support for user-facing notices.
+type NoticeCapabilities struct{}
+
+// AIRCapabilitiesMeta advertises the supported JetBrains AIR extensions.
+func AIRCapabilitiesMeta() map[string]interface{} {
 	return map[string]interface{}{
+		"terminal_output_delta": true,
 		"jetbrains": map[string]interface{}{
 			"air": map[string]interface{}{
 				"version":      1,
-				"capabilities": []string{"asyncTasks"},
+				"capabilities": []string{"asyncTasks", "recommendedValue", "sessionFailure", "diffPatch", fileChangeReportCapability, customInstructionsCapability},
 			},
 		},
 	}
 }
 
-// AgentCapabilities describes what the agent supports.
-type AgentCapabilities struct {
-	// Session restore / load
-	SessionLoad bool `json:"sessionLoad,omitempty"`
-	// ACP v1 uses loadSession and nests prompt media capabilities.
-	LoadSession        bool                `json:"loadSession,omitempty"`
-	PromptCapabilities *PromptCapabilities `json:"promptCapabilities,omitempty"`
-	// Image content blocks in prompts
-	Image bool `json:"image,omitempty"`
-	// Audio content blocks in prompts
-	Audio bool `json:"audio,omitempty"`
-}
-
-type PromptCapabilities struct {
-	Image bool `json:"image,omitempty"`
-	Audio bool `json:"audio,omitempty"`
-}
-
-// FilesystemCapability indicates the client can handle fs requests.
-type FilesystemCapability struct {
-	Enabled bool `json:"enabled"`
-}
-
-// TerminalCapability indicates the client can handle terminal requests.
-type TerminalCapability struct {
-	Enabled bool `json:"enabled"`
+// FileSystemCapabilities describes the individual filesystem callbacks the
+// client implements. ACP v1 negotiates these operations independently.
+type FileSystemCapabilities struct {
+	ReadTextFile  bool `json:"readTextFile"`
+	WriteTextFile bool `json:"writeTextFile"`
 }
 
 // ----------------------------------------------------------------------------
@@ -85,20 +79,6 @@ type TerminalCapability struct {
 type InitializeParams struct {
 	ProtocolVersion    int                `json:"protocolVersion"`
 	ClientCapabilities ClientCapabilities `json:"clientCapabilities"`
-}
-
-// AuthMethod describes an authentication method offered by the agent (ACP v1).
-type AuthMethod struct {
-	ID   string `json:"id"`
-	Type string `json:"type,omitempty"` // "env_var" for environment-variable methods
-}
-
-// InitializeResult is the response to "initialize".
-type InitializeResult struct {
-	ProtocolVersion   int               `json:"protocolVersion"`
-	AgentCapabilities AgentCapabilities `json:"agentCapabilities"`
-	// AuthMethods is populated by ACP v1 agents that require explicit authentication.
-	AuthMethods []AuthMethod `json:"authMethods,omitempty"`
 }
 
 // AuthenticateParams is the params for the "authenticate" request (client→agent, ACP v1).
@@ -122,8 +102,9 @@ type McpServer struct {
 
 // SessionNewParams is the params for "session/new" (client→agent).
 type SessionNewParams struct {
-	Cwd        string      `json:"cwd"`
-	McpServers []McpServer `json:"mcpServers"`
+	Meta       map[string]any `json:"_meta,omitempty"`
+	Cwd        string         `json:"cwd"`
+	McpServers []McpServer    `json:"mcpServers"`
 }
 
 // SessionMode is a single mode available in a session.
@@ -142,24 +123,28 @@ type SessionModeState struct {
 
 // ConfigOption is a runtime config option offered by the agent.
 type ConfigOption struct {
-	ID           string      `json:"id,omitempty"`
-	Key          string      `json:"key,omitempty"`
-	Name         string      `json:"name,omitempty"`
-	Description  string      `json:"description,omitempty"`
-	Category     string      `json:"category,omitempty"`
-	Type         string      `json:"type,omitempty"`
-	Value        interface{} `json:"value,omitempty"`
-	CurrentValue interface{} `json:"currentValue,omitempty"`
-	Default      interface{} `json:"default,omitempty"`
-	Options      interface{} `json:"options,omitempty"`
+	ID               string          `json:"id,omitempty"`
+	Key              string          `json:"key,omitempty"`
+	Name             string          `json:"name,omitempty"`
+	Description      string          `json:"description,omitempty"`
+	Category         string          `json:"category,omitempty"`
+	Type             string          `json:"type,omitempty"`
+	Value            interface{}     `json:"value,omitempty"`
+	CurrentValue     interface{}     `json:"currentValue,omitempty"`
+	Default          interface{}     `json:"default,omitempty"`
+	Options          interface{}     `json:"options,omitempty"`
+	Meta             json.RawMessage `json:"_meta,omitempty"`
+	RecommendedValue json.RawMessage `json:"recommendedValue,omitempty"`
 }
 
 // SessionRuntimeInfo is the session metadata reported by ACP session/new or session/load.
 type SessionRuntimeInfo struct {
-	SessionId     string            `json:"sessionId"`
-	Modes         *SessionModeState `json:"modes,omitempty"`
-	ConfigOptions []ConfigOption    `json:"configOptions,omitempty"`
-	Model         string            `json:"model,omitempty"`
+	SessionId              string                  `json:"sessionId"`
+	Modes                  *SessionModeState       `json:"modes,omitempty"`
+	ConfigOptions          []ConfigOption          `json:"configOptions,omitempty"`
+	KnownModels            []KnownModel            `json:"knownModels,omitempty"`
+	Model                  string                  `json:"model,omitempty"`
+	NegotiatedCapabilities *NegotiatedCapabilities `json:"negotiatedCapabilities,omitempty"`
 }
 
 // SessionNewResult is the response to "session/new".
@@ -183,11 +168,12 @@ type SessionListResult struct {
 }
 
 // SessionLoadParams is the params for "session/load" (client→agent).
-// Only valid when AgentCapabilities.SessionLoad is true.
+// Only valid when AgentCapabilities.LoadSession is true.
 type SessionLoadParams struct {
-	SessionId  string      `json:"sessionId"`
-	Cwd        string      `json:"cwd"`
-	McpServers []McpServer `json:"mcpServers"`
+	Meta       map[string]any `json:"_meta,omitempty"`
+	SessionId  string         `json:"sessionId"`
+	Cwd        string         `json:"cwd"`
+	McpServers []McpServer    `json:"mcpServers"`
 }
 
 // SessionLoadResult is the response to "session/load".
@@ -207,7 +193,18 @@ type SessionSetModeParams struct {
 type SessionSetConfigOptionParams struct {
 	SessionId string `json:"sessionId"`
 	ConfigId  string `json:"configId"`
-	Value     string `json:"value"`
+	Type      string `json:"type,omitempty"`
+	Value     any    `json:"value"`
+}
+
+// HasValidValue validates the tagged boolean or legacy selector value.
+func (p SessionSetConfigOptionParams) HasValidValue() bool {
+	if p.Type == "boolean" {
+		_, ok := p.Value.(bool)
+		return ok
+	}
+	value, ok := p.Value.(string)
+	return ok && value != ""
 }
 
 // SessionSetConfigOptionResult is the response to "session/set_config_option".
@@ -250,6 +247,7 @@ type ContentBlock struct {
 type PromptParams struct {
 	SessionId string         `json:"sessionId"`
 	Prompt    []ContentBlock `json:"prompt"`
+	Meta      map[string]any `json:"_meta,omitempty"`
 }
 
 // StopReason describes why an agent turn ended.
@@ -265,7 +263,8 @@ const (
 
 // PromptResult is the response to "session/prompt".
 type PromptResult struct {
-	StopReason StopReason `json:"stopReason"`
+	StopReason StopReason      `json:"stopReason"`
+	Meta       json.RawMessage `json:"_meta,omitempty"`
 }
 
 // SessionCancelParams is the params for "session/cancel" notification.
@@ -287,10 +286,16 @@ const (
 	SessionUpdateKindToolCall                SessionUpdateKind = "tool_call"
 	SessionUpdateKindToolCallUpdate          SessionUpdateKind = "tool_call_update"
 	SessionUpdateKindPlan                    SessionUpdateKind = "plan"
+	SessionUpdateKindPlanUpdate              SessionUpdateKind = "plan_update"
+	SessionUpdateKindPlanRemoved             SessionUpdateKind = "plan_removed"
 	SessionUpdateKindAvailableCommandsUpdate SessionUpdateKind = "available_commands_update"
 	SessionUpdateKindSessionInfoUpdate       SessionUpdateKind = "session_info_update"
 	SessionUpdateKindCurrentModeUpdate       SessionUpdateKind = "current_mode_update"
 	SessionUpdateKindConfigOptionUpdate      SessionUpdateKind = "config_option_update"
+	SessionUpdateKindCompactionUpdate        SessionUpdateKind = "compaction_update"
+	SessionUpdateKindCompactionSummaryChunk  SessionUpdateKind = "compaction_summary_chunk"
+	SessionUpdateKindNotice                  SessionUpdateKind = "notice"
+
 	// Claude ACP AIR extension updates. These are carried over ACP's standard
 	// session/update notification but are not part of the core ACP union.
 	SessionUpdateKindAsyncTaskSpawned     SessionUpdateKind = "async_task_spawned"
@@ -316,6 +321,15 @@ type PlanEntry struct {
 	Priority string `json:"priority"` // "high", "medium", "low"
 }
 
+// Plan is a complete, identified list of items or Markdown document.
+type Plan struct {
+	Type    string       `json:"type"`
+	ID      string       `json:"planId"`
+	Entries *[]PlanEntry `json:"entries,omitempty"`
+	Content *string      `json:"content,omitempty"`
+	Path    string       `json:"path,omitempty"`
+}
+
 // SessionUpdate is a discriminated union; Kind determines which fields apply.
 type SessionUpdate struct {
 	// Discriminant field
@@ -331,14 +345,21 @@ type SessionUpdate struct {
 	RawInput   interface{} `json:"rawInput,omitempty"`
 
 	// tool_call_update
-	Status    ToolCallStatus `json:"status,omitempty"`
-	RawOutput interface{}    `json:"rawOutput,omitempty"`
+	Status    ToolCallStatus  `json:"status,omitempty"`
+	RawOutput interface{}     `json:"rawOutput,omitempty"`
+	Terminal  *TerminalOutput `json:"terminalOutput,omitempty"`
 
 	// plan – ACP sends entries (structured list), not a plain string.
 	Entries []PlanEntry `json:"entries,omitempty"`
 
+	// plan_update / plan_removed
+	Plan   *Plan  `json:"plan,omitempty"`
+	PlanID string `json:"planId,omitempty"`
+
 	// session_info_update
-	Title string `json:"title,omitempty"`
+	Meta        json.RawMessage   `json:"_meta,omitempty"`
+	Title       string            `json:"title,omitempty"`
+	FileChanges *FileChangeReport `json:"fileChanges,omitempty"`
 
 	// current_mode_update
 	Mode string `json:"mode,omitempty"`
@@ -350,11 +371,50 @@ type SessionUpdate struct {
 	AsyncTaskId string `json:"asyncTaskId,omitempty"`
 	AsyncState  string `json:"state,omitempty"`
 
+	// Keep the complete compaction or notice payload so optional fields retain
+	// their patch semantics and newer agents can send additional fields.
+	sessionEvent json.RawMessage
+	CompactionID string `json:"-"`
+
 	Replayed bool `json:"-"`
 	// SourceSessionId is the owner carried by the inbound ACP notification. It
 	// is not forwarded on the wire; the bridge uses it to reject cross-session
 	// updates even while session/new or session/load is still completing.
 	SourceSessionId string `json:"-"`
+}
+
+func (u *SessionUpdate) UnmarshalJSON(data []byte) error {
+	var discriminant struct {
+		Kind         SessionUpdateKind `json:"sessionUpdate"`
+		CompactionID json.RawMessage   `json:"compactionId"`
+	}
+	if err := json.Unmarshal(data, &discriminant); err != nil {
+		return err
+	}
+	switch discriminant.Kind {
+	case SessionUpdateKindCompactionUpdate, SessionUpdateKindCompactionSummaryChunk, SessionUpdateKindNotice:
+		*u = SessionUpdate{Kind: discriminant.Kind, sessionEvent: append(json.RawMessage(nil), data...)}
+		if u.Kind != SessionUpdateKindNotice && len(discriminant.CompactionID) > 0 {
+			_ = json.Unmarshal(discriminant.CompactionID, &u.CompactionID)
+		}
+		return nil
+	default:
+		type wireUpdate SessionUpdate
+		var update wireUpdate
+		if err := json.Unmarshal(data, &update); err != nil {
+			return err
+		}
+		*u = SessionUpdate(update)
+		return nil
+	}
+}
+
+func (u SessionUpdate) MarshalJSON() ([]byte, error) {
+	if u.sessionEvent != nil {
+		return u.sessionEvent, nil
+	}
+	type wireUpdate SessionUpdate
+	return json.Marshal(wireUpdate(u))
 }
 
 // SessionUpdateNotification is the params for the "session/update" notification
@@ -431,18 +491,22 @@ type RequestPermissionResult struct {
 
 // FsReadTextFileParams is the params for "fs/read_text_file".
 type FsReadTextFileParams struct {
-	Path string `json:"path"`
+	SessionId string  `json:"sessionId"`
+	Path      string  `json:"path"`
+	Line      *uint32 `json:"line,omitempty"`
+	Limit     *uint32 `json:"limit,omitempty"`
 }
 
 // FsReadTextFileResult is the result of "fs/read_text_file".
 type FsReadTextFileResult struct {
-	Text string `json:"text"`
+	Content string `json:"content"`
 }
 
 // FsWriteTextFileParams is the params for "fs/write_text_file".
 type FsWriteTextFileParams struct {
-	Path string `json:"path"`
-	Text string `json:"text"`
+	SessionId string `json:"sessionId"`
+	Path      string `json:"path"`
+	Content   string `json:"content"`
 }
 
 // FsWriteTextFileResult is the result of "fs/write_text_file".

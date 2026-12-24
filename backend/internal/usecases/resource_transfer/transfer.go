@@ -259,7 +259,7 @@ func (uc *UseCase) transferSessionProfile(ctx context.Context, req Request, targ
 	}
 	res := result(req, endpoint(p.Scope(), p.UserID(), p.TeamID()), targetUserID)
 	profileConfig := p.Config()
-	detachSecretReferences := p.Scope() == entities.ScopeUser && req.TargetScope == entities.ScopeTeam && len(profileConfig.SecretIDs()) > 0
+	detachSecretReferences := p.Scope() == entities.ScopeUser && req.TargetScope == entities.ScopeTeam && (len(profileConfig.SecretIDs()) > 0 || len(profileConfig.EffectiveCompatibleAPISecretIDs()) > 0)
 	if detachSecretReferences {
 		res.Warnings = append(res.Warnings, "settings secret references will be removed from the team copy of a personal session profile")
 	}
@@ -275,6 +275,8 @@ func (uc *UseCase) transferSessionProfile(ctx context.Context, req Request, targ
 	cfg := p.Config()
 	if detachSecretReferences {
 		cfg.SetSecretIDs(nil)
+		cfg.SetCompatibleAPISecretID("")
+		cfg.SetCompatibleAPISecretIDs(nil)
 	}
 	copied.SetConfig(cfg)
 	if err := uc.sessionProfileRepo.Create(ctx, copied); err != nil {

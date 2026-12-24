@@ -16,6 +16,7 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/services"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/config"
+	"github.com/takutakahashi/agentapi-proxy/pkg/telemetry"
 )
 
 // apiTokenRecord is the in-memory representation of a named API token used
@@ -263,7 +264,7 @@ func (s *SimpleAuthService) SetTeamMembershipResolver(repo repositories.TeamConf
 	s.teamDiscovery = append([]config.TeamDiscoveryRule(nil), rules...)
 }
 
-func (s *SimpleAuthService) resolveTeamMemberships(user *entities.User, memberships []entities.GitHubTeamMembership) error {
+func (s *SimpleAuthService) resolveTeamMemberships(ctx context.Context, user *entities.User, memberships []entities.GitHubTeamMembership) error {
 	s.mu.RLock()
 	repo := s.teamConfigRepo
 	rules := append([]config.TeamDiscoveryRule(nil), s.teamDiscovery...)
@@ -272,20 +273,22 @@ func (s *SimpleAuthService) resolveTeamMemberships(user *entities.User, membersh
 		return nil
 	}
 	resolver := NewTeamMembershipResolver(repo, rules)
-	teamIDs, resolved, err := resolver.ResolveForPrincipal(context.Background(), memberships, string(user.ID()))
+	teamIDs, resolved, err := resolver.ResolveForPrincipal(ctx, memberships, string(user.ID()))
 	if err != nil {
 		return err
 	}
 	if resolved {
 		user.SetResolvedTeamIDs(teamIDs)
+	} else {
+		user.ClearResolvedTeamIDs()
 	}
 	return nil
 }
 
 // ResolveTeamMemberships maps provider memberships to canonical ccplant team
 // principals before the user is registered with the authentication service.
-func (s *SimpleAuthService) ResolveTeamMemberships(user *entities.User, memberships []entities.GitHubTeamMembership) error {
-	return s.resolveTeamMemberships(user, memberships)
+func (s *SimpleAuthService) ResolveTeamMemberships(ctx context.Context, user *entities.User, memberships []entities.GitHubTeamMembership) error {
+	return s.resolveTeamMemberships(ctx, user, memberships)
 }
 
 // AuthenticateUser authenticates a user with the given credentials
@@ -308,6 +311,25 @@ func (s *SimpleAuthService) AuthenticateUser(ctx context.Context, credentials *s
 
 // ValidateAPIKey validates an API key and returns the associated user
 func (s *SimpleAuthService) ValidateAPIKey(ctx context.Context, apiKey string) (*entities.User, error) {
+	user, err := s.validateAPIKey(ctx, apiKey)
+	if err != nil || user.UserType() == entities.UserTypeServiceAccount {
+		return user, err
+	}
+
+	// Application sessions can reuse the same API key across team changes.
+	// Resolve ownership from storage on a request-local user.
+	user = user.Clone()
+	var memberships []entities.GitHubTeamMembership
+	if githubInfo := user.GitHubInfo(); githubInfo != nil {
+		memberships = githubInfo.Teams()
+	}
+	if err := s.resolveTeamMemberships(ctx, user, memberships); err != nil {
+		return nil, fmt.Errorf("resolve ccplant team memberships: %w", err)
+	}
+	return user, nil
+}
+
+func (s *SimpleAuthService) validateAPIKey(ctx context.Context, apiKey string) (*entities.User, error) {
 	s.apiTokenLifecycleMu.RLock()
 	defer s.apiTokenLifecycleMu.RUnlock()
 	s.mu.RLock()
@@ -371,7 +393,19 @@ func (s *SimpleAuthService) authenticateAPITokenRepositoryMiss(ctx context.Conte
 	if repo == nil {
 		return nil, errors.New("invalid API key")
 	}
-	token, err := repo.GetBySecret(ctx, secret)
+	var token *entities.APIToken
+	var err error
+	telemetry.OperationVoid(ctx, "auth.APITokenRepository.GetBySecret", func(ctx context.Context) {
+		token, err = repo.GetBySecret(ctx, secret)
+		outcome := "found"
+		switch {
+		case errors.Is(err, entities.ErrAPITokenNotFound):
+			outcome = "not_found"
+		case err != nil:
+			outcome = "error"
+		}
+		telemetry.SetAttributes(ctx, telemetry.String("auth.outcome", outcome))
+	})
 	if errors.Is(err, entities.ErrAPITokenNotFound) {
 		return nil, errors.New("invalid API key")
 	}
@@ -763,7 +797,7 @@ func (s *SimpleAuthService) authenticateWithToken(ctx context.Context, token str
 						log.Printf("[AUTH] Warning: failed to update role %q from GitHub context for existing user %s: %v", userContext.Role, userContext.UserID, err)
 					}
 				}
-				if err := s.resolveTeamMemberships(existingUser, teams); err != nil {
+				if err := s.resolveTeamMemberships(ctx, existingUser, teams); err != nil {
 					return nil, fmt.Errorf("resolve ccplant team memberships: %w", err)
 				}
 				return existingUser, nil
@@ -797,7 +831,7 @@ func (s *SimpleAuthService) authenticateWithToken(ctx context.Context, token str
 				permission := entities.Permission(perm)
 				newUser.AddPermission(permission)
 			}
-			if err := s.resolveTeamMemberships(newUser, teams); err != nil {
+			if err := s.resolveTeamMemberships(ctx, newUser, teams); err != nil {
 				return nil, fmt.Errorf("resolve ccplant team memberships: %w", err)
 			}
 

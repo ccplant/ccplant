@@ -12,6 +12,7 @@ test('addon runs in a trusted capability shell @addon-trusted-shell', async ({ p
       }],
     },
   }))
+  await page.route('**/api/v1/addon-catalog/review/validate-manifest', route => route.fulfill({ json: { valid: true, manifest_digest: 'approved' } }))
   await page.route('https://addon.example.test/', route => route.fulfill({
     contentType: 'text/html',
     body: `<!doctype html><body><p id="status">waiting</p><script>
@@ -27,8 +28,8 @@ test('addon runs in a trusted capability shell @addon-trusted-shell', async ({ p
   }))
 
   await page.goto('/addons/review')
-  await expect(page.getByRole('heading', { name: 'Review addon' })).toBeVisible()
-  await expect(page.getByText(/分離実行中/)).toBeVisible()
+  await expect(page.getByText(/分離実行中/)).toHaveCount(0)
+  await expect(page.getByText(/このaddonは次の操作だけを要求できます/)).toHaveCount(0)
 
   const iframe = page.locator('iframe[title="Review addon"]')
   await expect(iframe).toHaveAttribute('sandbox', 'allow-scripts allow-same-origin')
@@ -48,7 +49,6 @@ test('addon shell rejects a same-origin application @addon-trusted-shell', async
       }],
     },
   }))
-
   await page.goto('/addons/unsafe')
   await expect(page.getByRole('heading', { name: 'Addonを開けません' })).toBeVisible()
   await expect(page.getByText('Addonはccplantと別originで配信する必要があります')).toBeVisible()
@@ -68,6 +68,7 @@ test('team addon broker pins resource creation to its registered team @addon-tru
       tag_policy: { required: { environment: 'staging' }, visible_keys: ['environment', 'repository'] },
     }] },
   }))
+  await page.route(`**/api/v1/addon-catalog/${addonName}/validate-manifest`, route => route.fulfill({ json: { valid: true, manifest_digest: 'approved' } }))
   await page.route('**/api/v1/schedules', async route => {
     const input = route.request().postDataJSON() as Record<string, unknown>
     scheduleRequests.push(input)
@@ -100,4 +101,24 @@ test('team addon broker pins resource creation to its registered team @addon-tru
   await expect(page.frameLocator('iframe[title="Team addon"]').locator('#status')).toHaveText('tag_denied')
   expect(scheduleRequests).toHaveLength(1)
   expect(scheduleRequests[0]).toMatchObject({ scope: 'team', team_id: 'acme/platform', labels: { environment: 'staging', repository: 'acme/service' } })
+})
+
+test('addon shell blocks a changed permission manifest until reapproval @addon-trusted-shell', async ({ page }, testInfo) => {
+  const frontendOrigin = new URL(String(testInfo.project.use.baseURL)).origin
+  await page.context().addCookies([{ name: 'agentapi_token', value: 'addon-ui-e2e-fixture', url: frontendOrigin }])
+  await page.route('**/api/v1/addon-catalog', route => route.fulfill({
+    json: { addons: [{
+      name: 'changed', display_name: 'Changed addon', ui_origin: 'https://changed-addon.example.test',
+      entry_url: '/addons/changed', access: 'authenticated', capabilities: ['schedules.read'],
+    }] },
+  }))
+  await page.route('**/api/v1/addon-catalog/changed/validate-manifest', route => route.fulfill({
+    status: 409,
+    json: { message: 'addon permissions changed and must be approved again' },
+  }))
+
+  await page.goto('/addons/changed')
+  await expect(page.getByRole('heading', { name: 'Addonを開けません' })).toBeVisible()
+  await expect(page.getByText(/approved again/)).toBeVisible()
+  await expect(page.locator('iframe')).toHaveCount(0)
 })

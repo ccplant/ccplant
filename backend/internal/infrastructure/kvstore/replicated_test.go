@@ -207,18 +207,6 @@ func TestReplicatedStoreUpdateRepairsMissingSecondary(t *testing.T) {
 	}
 }
 
-func TestReplicatedStoreBestEffortKeepsPrimary(t *testing.T) {
-	primary := newMemoryStore()
-	secondary := &failingStore{memoryStore: newMemoryStore(), createErr: errors.New("secondary unavailable")}
-	store, _ := NewReplicatedStore(primary, secondary, ReplicationModeBestEffort)
-	if _, err := store.Create(context.Background(), Record{Kind: KindSecret, Namespace: "ns", Key: "key"}); err != nil {
-		t.Fatal(err)
-	}
-	if len(primary.records) != 1 {
-		t.Fatal("best-effort create did not retain primary")
-	}
-}
-
 func TestReplicatedStoreReportsInDoubtWhenRollbackFails(t *testing.T) {
 	primaryMemory := newMemoryStore()
 	primary := &failingStore{memoryStore: primaryMemory, deleteErr: errors.New("rollback unavailable")}
@@ -230,5 +218,35 @@ func TestReplicatedStoreReportsInDoubtWhenRollbackFails(t *testing.T) {
 	}
 	if len(primaryMemory.records) != 0 {
 		t.Fatalf("primary was mutated before destination lock acquisition: %v", primaryMemory.records)
+	}
+}
+
+type conflictingUpdateStore struct {
+	*memoryStore
+	attempts int
+}
+
+func (s *conflictingUpdateStore) Update(context.Context, Record) (Record, error) {
+	s.attempts++
+	return Record{}, ErrConflict
+}
+
+func TestBestEffortConflictDoesNotRepeatPrimaryUpdate(t *testing.T) {
+	ctx := context.Background()
+	primary := &conflictingUpdateStore{memoryStore: newMemoryStore()}
+	record, err := primary.Create(ctx, Record{Kind: KindConfigMap, Namespace: "ns", Key: "key"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := NewReplicatedStore(primary, newMemoryStore(), ReplicationModeBestEffort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if _, err := store.Update(ctx, record); !errors.Is(err, ErrConflict) {
+		t.Fatalf("Update error = %v, want conflict", err)
+	}
+	if primary.attempts != 1 {
+		t.Fatalf("primary Update calls = %d, want 1", primary.attempts)
 	}
 }

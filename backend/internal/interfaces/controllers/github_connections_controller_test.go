@@ -9,8 +9,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -21,9 +23,11 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/kvstore"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 func TestCreateConnectionRequiresEncryptedKVForStoredSecret(t *testing.T) {
@@ -67,6 +71,133 @@ func TestCreateConnectionStoresSecretWithKubernetesBackend(t *testing.T) {
 	require.Len(t, connections.Items, 1)
 	require.Equal(t, "super-sensitive-value", string(connections.Items[0].Data["client_secret"]))
 	require.NotContains(t, string(connections.Items[0].Data["record.json"]), "super-sensitive-value")
+}
+
+func TestCreateGitHubAppUserConnectionUsesOfflineAccessWithoutReturningSecrets(t *testing.T) {
+	client := fake.NewSimpleClientset()
+	controller := NewGitHubConnectionsController(client, "test", "", true)
+	body := map[string]any{
+		"name": "personal PRs", "auth_type": githubAuthTypeGitHubAppUser,
+		"base_url": "https://github.com", "api_url": "https://api.github.com", "oauth_client_id": "client",
+		"oauth_scope": "repo read:org", "oauth_client_secret": map[string]any{"source": "encrypted", "value": "client-secret"},
+	}
+	payload, err := json.Marshal(body)
+	require.NoError(t, err)
+	e := echo.New()
+	req := httptest.NewRequest(http.MethodPost, "/admin/github-connections", bytes.NewReader(payload))
+	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+	recorder := httptest.NewRecorder()
+	require.NoError(t, controller.Create(e.NewContext(req, recorder)))
+	require.Equal(t, http.StatusCreated, recorder.Code)
+	require.Contains(t, recorder.Body.String(), `"auth_type":"github_app_user"`)
+	require.Contains(t, recorder.Body.String(), `"oauth_scope":"offline_access"`)
+	require.NotContains(t, recorder.Body.String(), "client-secret")
+
+	connections, err := client.CoreV1().Secrets("test").List(context.Background(), metav1.ListOptions{LabelSelector: githubConnectionLabel + "=true"})
+	require.NoError(t, err)
+	require.Len(t, connections.Items, 1)
+	var stored githubConnection
+	require.NoError(t, json.Unmarshal(connections.Items[0].Data["record.json"], &stored))
+	require.Equal(t, githubAuthTypeGitHubAppUser, stored.AuthType)
+	require.Equal(t, "offline_access", stored.OAuthScope)
+}
+
+func TestGitHubAppUserLoginAuthorizationRequestsOfflineAccess(t *testing.T) {
+	t.Setenv("OAUTH_ALLOWED_REDIRECT_URIS", "https://ui.example.test/api/v1/auth/github-connections/callback")
+	client := fake.NewSimpleClientset()
+	controller := NewGitHubConnectionsController(client, "test", "", true)
+	connection := githubConnection{
+		ID: "app-user", Name: "Personal PRs", AuthType: githubAuthTypeGitHubAppUser,
+		BaseURL: "https://github.com", APIURL: "https://api.github.com", OAuthClientID: "client",
+		OAuthScope: "repo", SecretSource: "encrypted", Enabled: true,
+	}
+	require.NoError(t, controller.saveConnection(context.Background(), connection, "client-secret", ""))
+
+	payload := []byte(`{"connection_id":"app-user","callback_url":"https://ui.example.test/api/v1/auth/github-connections/callback"}`)
+	e := echo.New()
+	req := httptest.NewRequest(http.MethodPost, "/github-connections/login", bytes.NewReader(payload))
+	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+	recorder := httptest.NewRecorder()
+	require.NoError(t, controller.StartLogin(e.NewContext(req, recorder)))
+	require.Equal(t, http.StatusOK, recorder.Code)
+	var response map[string]string
+	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &response))
+	authorizationURL, err := url.Parse(response["auth_url"])
+	require.NoError(t, err)
+	require.Equal(t, "offline_access", authorizationURL.Query().Get("scope"))
+	require.NotContains(t, authorizationURL.Query().Get("scope"), "repo")
+}
+
+func TestGitHubConnectionTestMode(t *testing.T) {
+	var logs bytes.Buffer
+	output := log.Writer()
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(output) })
+	for _, baseURL := range []string{"https://github.com", "https://ghes.example.com"} {
+		t.Run(baseURL, func(t *testing.T) {
+			logs.Reset()
+			controller := NewGitHubConnectionsController(fake.NewSimpleClientset(), "test", "")
+			apiURL := baseURL + "/api/v3"
+			if baseURL == "https://github.com" {
+				apiURL = "https://api.github.com"
+			}
+			connection := githubConnection{ID: "fixture", BaseURL: baseURL, APIURL: apiURL, Enabled: true, TestMode: true, Organizations: []string{"example-org"}}
+			require.NoError(t, controller.saveConnection(context.Background(), connection, "", ""))
+
+			e := echo.New()
+			req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"connection_id":"fixture"}`))
+			req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+			recorder := httptest.NewRecorder()
+			ctx := e.NewContext(req, recorder)
+			require.ErrorContains(t, controller.StartLink(ctx), "authentication required")
+			user := entities.NewUser(entities.UserID("alice"), entities.UserTypeRegular, "alice")
+			ctx.Set("internal_user", user)
+			require.NoError(t, controller.StartLink(ctx))
+			require.JSONEq(t, `{"test_mode":true}`, recorder.Body.String())
+			loginReq := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"connection_id":"fixture"}`))
+			loginReq.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+			loginResponse := httptest.NewRecorder()
+			require.NoError(t, controller.StartLogin(e.NewContext(loginReq, loginResponse)))
+			require.JSONEq(t, `{"test_mode":true}`, loginResponse.Body.String())
+			require.Empty(t, loginResponse.Header().Values(echo.HeaderSetCookie))
+
+			token, err := controller.ResolveAccessToken(context.Background(), user, connection.ID)
+			require.NoError(t, err)
+			base, api, sessionToken, err := controller.ResolveSessionConnection(context.Background(), connection.ID, token)
+			require.NoError(t, err)
+			require.Equal(t, baseURL, base)
+			require.Equal(t, apiURL, api)
+			require.Equal(t, githubConnectionTestToken, sessionToken)
+
+			lease, _, matched, err := controller.IssueBrokerLeaseForRepositories(context.Background(), "fixture-session", connection.ID, "example-org", "example-org/repo", nil, user)
+			require.NoError(t, err)
+			require.True(t, matched)
+			credentialRequest := httptest.NewRequest(http.MethodGet, "/", nil)
+			credentialRequest.Header.Set(echo.HeaderAuthorization, "Bearer "+lease)
+			credentialResponse := httptest.NewRecorder()
+			broker := e.NewContext(credentialRequest, credentialResponse)
+			broker.SetParamNames("sessionId")
+			broker.SetParamValues("fixture-session")
+			require.NoError(t, controller.BrokerCredentials(broker))
+			require.JSONEq(t, `{"username":"x-access-token","token":"ccplant-e2e-dummy-token"}`, credentialResponse.Body.String())
+
+			connection.TestMode = false
+			secrets := controller.client.CoreV1().Secrets(controller.namespace)
+			stored, err := secrets.Get(context.Background(), connectionSecretName(connection.ID), metav1.GetOptions{})
+			require.NoError(t, err)
+			stored.ResourceVersion = "1"
+			_, err = secrets.Update(context.Background(), stored, metav1.UpdateOptions{})
+			require.NoError(t, err)
+			require.NoError(t, controller.saveConnection(context.Background(), connection, "", stored.ResourceVersion))
+			var brokerError *echo.HTTPError
+			require.ErrorAs(t, controller.BrokerCredentials(broker), &brokerError)
+			require.Equal(t, http.StatusForbidden, brokerError.Code)
+			require.Contains(t, logs.String(), "[GITHUB_CONNECTION_TEST] Simulated GitHub authentication succeeded")
+			require.Contains(t, logs.String(), "[GITHUB_CONNECTION_TEST] Dummy repository token selected")
+			require.NotContains(t, logs.String(), githubConnectionTestToken)
+
+		})
+	}
 }
 
 func TestNormalizeGitHubURL(t *testing.T) {
@@ -239,7 +370,27 @@ func TestGitHubAppPrivateKeyAndBrokerRefresh(t *testing.T) {
 	require.ErrorAs(t, err, &deniedHTTPError)
 	require.Equal(t, http.StatusForbidden, deniedHTTPError.Code)
 
+	leaseSecret, err := client.CoreV1().Secrets("test").Get(context.Background(), brokerLeaseSecretName(lease), metav1.GetOptions{})
+	require.NoError(t, err)
+	_, err = client.CoreV1().Secrets("test").Create(context.Background(), &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "delivery-record", Labels: map[string]string{
+			"agentapi.proxy/webhook-delivery":     "true",
+			"agentapi.ccplant.io/session-id-hash": shortHash("session-1"),
+		}},
+		Data: leaseSecret.Data,
+	}, metav1.CreateOptions{})
+	require.NoError(t, err)
+
+	client.ClearActions()
 	require.NoError(t, controller.RevokeBrokerLeases(context.Background(), "session-1"))
+	require.NotEmpty(t, client.Actions())
+	query, ok := client.Actions()[0].(k8stesting.ListAction)
+	require.True(t, ok)
+	require.Equal(t, "agentapi.ccplant.io/github-broker-lease=true,agentapi.ccplant.io/session-id-hash="+shortHash("session-1"), query.GetListRestrictions().Labels.String())
+	_, err = client.CoreV1().Secrets("test").Get(context.Background(), "delivery-record", metav1.GetOptions{})
+	require.NoError(t, err)
+	_, err = client.CoreV1().Secrets("test").Get(context.Background(), brokerLeaseSecretName(broadLease), metav1.GetOptions{})
+	require.NoError(t, err)
 	recorder = httptest.NewRecorder()
 	ctx = e.NewContext(req, recorder)
 	ctx.SetPath("/internal/sessions/:sessionId/github-credentials")
@@ -811,6 +962,69 @@ func TestResolveAccessTokenChecksOwnershipAndExpiry(t *testing.T) {
 	require.ErrorContains(t, err, "expired")
 }
 
+func TestResolveAccessTokenRefreshesGitHubAppUserTokenAndRotatesSecrets(t *testing.T) {
+	var tokenCalls, userCalls int
+	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/login/oauth/access_token":
+			tokenCalls++
+			require.NoError(t, r.ParseForm())
+			require.Equal(t, "refresh_token", r.Form.Get("grant_type"))
+			require.Equal(t, "old-refresh", r.Form.Get("refresh_token"))
+			require.Equal(t, "client", r.Form.Get("client_id"))
+			require.Equal(t, "client-secret", r.Form.Get("client_secret"))
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token": "new-access", "expires_in": 28800,
+				"refresh_token": "new-refresh", "refresh_token_expires_in": 15897600,
+			})
+		case "/user":
+			userCalls++
+			require.Equal(t, "Bearer new-access", r.Header.Get("Authorization"))
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": 42, "login": "alice"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer github.Close()
+
+	client := fake.NewSimpleClientset()
+	controller := NewGitHubConnectionsController(client, "test", "", true)
+	controller.httpClient = github.Client()
+	connection := githubConnection{
+		ID: "connection-1", Name: "Personal PRs", AuthType: githubAuthTypeGitHubAppUser,
+		BaseURL: github.URL, APIURL: github.URL, OAuthClientID: "client", SecretSource: "encrypted", Enabled: true,
+	}
+	require.NoError(t, controller.saveConnection(context.Background(), connection, "client-secret", ""))
+	user := entities.NewUser(entities.UserID("alice"), entities.UserTypeRegular, "alice")
+	principal, err := controller.getOrCreatePrincipal(context.Background(), "internal:alice")
+	require.NoError(t, err)
+	expired := time.Now().UTC().Add(-time.Minute)
+	refreshExpiry := time.Now().UTC().Add(24 * time.Hour)
+	identity := githubIdentity{ID: "identity-1", PrincipalID: principal.ID, ConnectionID: connection.ID, GitHubUserID: 42, Login: "alice"}
+	_, err = controller.linkIdentityOAuthToken(context.Background(), identity, githubOAuthToken{
+		AccessToken: "old-access", ExpiresAt: &expired, RefreshToken: "old-refresh", RefreshTokenExpiresAt: &refreshExpiry,
+	})
+	require.NoError(t, err)
+
+	token, err := controller.ResolveAccessToken(context.Background(), user, connection.ID)
+	require.NoError(t, err)
+	require.Equal(t, "new-access", token)
+	require.Equal(t, 1, tokenCalls)
+	require.Equal(t, 1, userCalls)
+
+	secret, err := client.CoreV1().Secrets("test").Get(context.Background(), identitySecretName(connection.ID, identity.GitHubUserID), metav1.GetOptions{})
+	require.NoError(t, err)
+	require.Equal(t, "new-access", string(secret.Data[githubAccessTokenKey]))
+	require.Equal(t, "new-refresh", string(secret.Data[githubRefreshTokenKey]))
+	require.NotContains(t, string(secret.Data["record.json"]), "new-access")
+	require.NotContains(t, string(secret.Data["record.json"]), "new-refresh")
+
+	token, err = controller.ResolveAccessToken(context.Background(), user, connection.ID)
+	require.NoError(t, err)
+	require.Equal(t, "new-access", token)
+	require.Equal(t, 1, tokenCalls)
+}
+
 func TestSanitizeReturnTo(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, "/settings/personal/account-connections?tab=github", sanitizeReturnTo("/settings/personal/account-connections?tab=github"))
@@ -855,6 +1069,8 @@ func TestNormalizeOAuthScope(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, "read:user read:org project", normalizeOAuthScope(""))
 	require.Equal(t, "read:user repo", normalizeOAuthScope("  read:user   repo  "))
+	require.Equal(t, "offline_access", oauthScopeForAuthType(githubAuthTypeGitHubAppUser, "repo read:org"))
+	require.Equal(t, "read:user repo", oauthScopeForAuthType(githubAuthTypeOAuthApp, "read:user repo"))
 }
 
 func TestShowConnectionOnLoginDefaultsToTrue(t *testing.T) {
@@ -895,7 +1111,7 @@ func TestResolveAccessTokenForOrganization(t *testing.T) {
 	require.True(t, matched)
 	require.Equal(t, "corp-token", token)
 	require.Equal(t, "corp", connectionID)
-	baseURL, apiURL, err := controller.ResolveConnectionURLs(context.Background(), connectionID)
+	baseURL, apiURL, _, err := controller.ResolveSessionConnection(context.Background(), connectionID, token)
 	require.NoError(t, err)
 	require.Equal(t, "https://github.corp.example", baseURL)
 	require.Equal(t, "https://github.corp.example/api/v3", apiURL)
@@ -903,4 +1119,44 @@ func TestResolveAccessTokenForOrganization(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, matched)
 	require.Empty(t, connectionID)
+}
+
+func TestGitHubConnectionOrganizationCatchAll(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	controller := NewGitHubConnectionsController(fake.NewSimpleClientset(), "test", "", true)
+	user := entities.NewUser(entities.UserID("alice"), entities.UserTypeRegular, "alice")
+	for _, connection := range []githubConnection{
+		{ID: "catch-all", Enabled: true, TestMode: true, Organizations: []string{"*"}},
+		{ID: "exact", Enabled: true, TestMode: true, Organizations: []string{"acme"}},
+	} {
+		require.NoError(t, controller.saveConnection(ctx, connection, "", ""))
+	}
+
+	for _, tc := range []struct{ owner, connectionID string }{
+		{"Acme", "exact"},
+		{"unassigned", "catch-all"},
+	} {
+		t.Run(tc.owner, func(t *testing.T) {
+			token, connectionID, matched, err := controller.ResolveAccessTokenForOrganization(ctx, user, tc.owner)
+			require.NoError(t, err)
+			require.True(t, matched)
+			require.Equal(t, tc.connectionID, connectionID)
+			require.Equal(t, githubConnectionTestToken, token)
+
+			lease, connectionID, matched, err := controller.IssueBrokerLeaseForOrganization(ctx, "session", tc.owner, tc.owner+"/repo")
+			require.NoError(t, err)
+			require.True(t, matched)
+			require.Equal(t, tc.connectionID, connectionID)
+
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			req.Header.Set(echo.HeaderAuthorization, "Bearer "+lease)
+			response := httptest.NewRecorder()
+			broker := echo.New().NewContext(req, response)
+			broker.SetParamNames("sessionId")
+			broker.SetParamValues("session")
+			require.NoError(t, controller.BrokerCredentials(broker))
+			require.Equal(t, http.StatusOK, response.Code)
+		})
+	}
 }

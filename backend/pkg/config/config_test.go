@@ -210,7 +210,7 @@ func TestLoadConfigKubernetesSessionDinDResourcesDefault(t *testing.T) {
 
 	loadedConfig, err := LoadConfig("")
 	assert.NoError(t, err)
-	assert.False(t, loadedConfig.KubernetesSession.DinDRootless)
+	assert.Equal(t, KubernetesSessionDinDModePrivileged, loadedConfig.KubernetesSession.DinDMode)
 	assert.Equal(t, "docker:dind", loadedConfig.KubernetesSession.DinDImage)
 	assert.Equal(t, "2", loadedConfig.KubernetesSession.DinDCPURequest)
 	assert.Equal(t, "2", loadedConfig.KubernetesSession.DinDCPULimit)
@@ -220,7 +220,7 @@ func TestLoadConfigKubernetesSessionDinDResourcesDefault(t *testing.T) {
 
 func TestLoadConfigKubernetesSessionDinDResourcesFromEnv(t *testing.T) {
 	clearAGENTAPIEnvVars(t)
-	t.Setenv("AGENTAPI_K8S_SESSION_DIND_ROOTLESS", "true")
+	t.Setenv("AGENTAPI_K8S_SESSION_DIND_MODE", KubernetesSessionDinDModePodUserNamespace)
 	t.Setenv("AGENTAPI_K8S_SESSION_DIND_IMAGE", "docker:28.5.2-dind")
 	t.Setenv("AGENTAPI_K8S_SESSION_DIND_CPU_REQUEST", "250m")
 	t.Setenv("AGENTAPI_K8S_SESSION_DIND_CPU_LIMIT", "3")
@@ -229,7 +229,7 @@ func TestLoadConfigKubernetesSessionDinDResourcesFromEnv(t *testing.T) {
 
 	loadedConfig, err := LoadConfig("")
 	assert.NoError(t, err)
-	assert.True(t, loadedConfig.KubernetesSession.DinDRootless)
+	assert.Equal(t, KubernetesSessionDinDModePodUserNamespace, loadedConfig.KubernetesSession.DinDMode)
 	assert.Equal(t, "docker:28.5.2-dind", loadedConfig.KubernetesSession.DinDImage)
 	assert.Equal(t, "250m", loadedConfig.KubernetesSession.DinDCPURequest)
 	assert.Equal(t, "3", loadedConfig.KubernetesSession.DinDCPULimit)
@@ -237,25 +237,63 @@ func TestLoadConfigKubernetesSessionDinDResourcesFromEnv(t *testing.T) {
 	assert.Equal(t, "4Gi", loadedConfig.KubernetesSession.DinDMemoryLimit)
 }
 
+func TestLoadConfigRejectsUnknownKubernetesSessionDinDMode(t *testing.T) {
+	clearAGENTAPIEnvVars(t)
+	t.Setenv("AGENTAPI_K8S_SESSION_DIND_MODE", "rootless")
+
+	_, err := LoadConfig("")
+	assert.EqualError(t, err, `invalid kubernetes_session.dind_mode "rootless": must be "privileged" or "pod-userns"`)
+}
+
+func TestLoadConfigMapsDeprecatedKubernetesSessionDinDRootlessEnvToMode(t *testing.T) {
+	clearAGENTAPIEnvVars(t)
+	t.Setenv("AGENTAPI_K8S_SESSION_DIND_ROOTLESS", "true")
+
+	loadedConfig, err := LoadConfig("")
+	assert.NoError(t, err)
+	assert.Equal(t, KubernetesSessionDinDModePodUserNamespace, loadedConfig.KubernetesSession.DinDMode)
+}
+
+func TestLoadConfigPrefersKubernetesSessionDinDModeOverDeprecatedEnv(t *testing.T) {
+	clearAGENTAPIEnvVars(t)
+	t.Setenv("AGENTAPI_K8S_SESSION_DIND_MODE", KubernetesSessionDinDModePrivileged)
+	t.Setenv("AGENTAPI_K8S_SESSION_DIND_ROOTLESS", "true")
+
+	loadedConfig, err := LoadConfig("")
+	assert.NoError(t, err)
+	assert.Equal(t, KubernetesSessionDinDModePrivileged, loadedConfig.KubernetesSession.DinDMode)
+}
+
 func TestLoadConfigKubernetesSessionResourcesAllowExplicitEmptyEnv(t *testing.T) {
 	clearAGENTAPIEnvVars(t)
 	t.Setenv("AGENTAPI_K8S_SESSION_CPU_REQUEST", "")
+	t.Setenv("AGENTAPI_K8S_SESSION_DIND_CPU_REQUEST", "")
 	t.Setenv("AGENTAPI_K8S_SESSION_CPU_LIMIT", "")
+	t.Setenv("AGENTAPI_K8S_SESSION_DIND_CPU_LIMIT", "")
 	t.Setenv("AGENTAPI_K8S_SESSION_MEMORY_REQUEST", "")
+	t.Setenv("AGENTAPI_K8S_SESSION_DIND_MEMORY_REQUEST", "")
 	t.Setenv("AGENTAPI_K8S_SESSION_MEMORY_LIMIT", "")
+	t.Setenv("AGENTAPI_K8S_SESSION_DIND_MEMORY_LIMIT", "")
 
 	loadedConfig, err := LoadConfig("")
 	assert.NoError(t, err)
 	assert.Empty(t, loadedConfig.KubernetesSession.CPURequest)
+	assert.Empty(t, loadedConfig.KubernetesSession.DinDCPURequest)
 	assert.Empty(t, loadedConfig.KubernetesSession.CPULimit)
+	assert.Empty(t, loadedConfig.KubernetesSession.DinDCPULimit)
 	assert.Empty(t, loadedConfig.KubernetesSession.MemoryRequest)
+	assert.Empty(t, loadedConfig.KubernetesSession.DinDMemoryRequest)
 	assert.Empty(t, loadedConfig.KubernetesSession.MemoryLimit)
+	assert.Empty(t, loadedConfig.KubernetesSession.DinDMemoryLimit)
 }
 
 func TestLoadK8sSessionConfigFromYAMLUsesStringKeyedAffinityMaps(t *testing.T) {
 	configFile := t.TempDir() + "/k8s-session-config.yaml"
 	err := os.WriteFile(configFile, []byte(`
 kubernetes_session:
+  pod_resources:
+    requests: {cpu: 250m, memory: 1Gi}
+    limits: {cpu: 2, memory: 4Gi}
   node_selector:
     storage: hci50k-a05
   affinity:
@@ -272,6 +310,12 @@ kubernetes_session:
 	loaded := DefaultConfig()
 	assert.NoError(t, loadK8sSessionConfigFromFile(loaded, configFile))
 	assert.Equal(t, "hci50k-a05", loaded.KubernetesSession.NodeSelector["storage"])
+	if assert.NotNil(t, loaded.KubernetesSession.PodResources) {
+		assert.Equal(t, "250m", loaded.KubernetesSession.PodResources.Requests.Cpu().String())
+		assert.Equal(t, "1Gi", loaded.KubernetesSession.PodResources.Requests.Memory().String())
+		assert.Equal(t, "2", loaded.KubernetesSession.PodResources.Limits.Cpu().String())
+		assert.Equal(t, "4Gi", loaded.KubernetesSession.PodResources.Limits.Memory().String())
+	}
 	assert.NotPanics(t, func() {
 		_, err = json.Marshal(loaded)
 	})
@@ -887,6 +931,7 @@ func TestSessionManagerBuiltinRegistrationFromEnv(t *testing.T) {
 	t.Setenv("AGENTAPI_SESSION_MANAGER_BUILTIN_MANAGER_ID", "builtin-dev")
 	t.Setenv("AGENTAPI_SESSION_MANAGER_BUILTIN_CONNECTION_TOKEN", "connection-token")
 	t.Setenv("AGENTAPI_SESSION_MANAGER_BUILTIN_POOL", "builtin")
+	t.Setenv("AGENTAPI_SESSION_MANAGER_BUILTIN_POOL_WEIGHT", "7")
 	t.Setenv("AGENTAPI_SESSION_MANAGER_BUILTIN_POOL_LABELS", `{"environment":"dev"}`)
 
 	loaded, err := LoadConfig("")
@@ -894,5 +939,14 @@ func TestSessionManagerBuiltinRegistrationFromEnv(t *testing.T) {
 	assert.Equal(t, "builtin-dev", loaded.SessionManager.Builtin.ManagerID)
 	assert.Equal(t, "connection-token", loaded.SessionManager.Builtin.ConnectionToken)
 	assert.Equal(t, "builtin", loaded.SessionManager.Builtin.Pool.Name)
+	assert.Equal(t, 7, loaded.SessionManager.Builtin.Pool.Weight)
 	assert.Equal(t, "dev", loaded.SessionManager.Builtin.Pool.Labels["environment"])
+}
+
+func TestSessionManagerBuiltinLegacyPriorityEnvBecomesWeight(t *testing.T) {
+	t.Setenv("AGENTAPI_SESSION_MANAGER_BUILTIN_POOL_PRIORITY", "-1")
+
+	loaded, err := LoadConfig("")
+	assert.NoError(t, err)
+	assert.Equal(t, 1, loaded.SessionManager.Builtin.Pool.Weight)
 }

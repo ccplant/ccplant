@@ -80,30 +80,42 @@ func runBackupSessionState(_ *cobra.Command, _ []string) error {
 		}
 		return nil
 	}
-	client := &http.Client{Timeout: 10 * time.Minute}
+	client := sessionStateHTTPClient()
 	strict := os.Getenv("AGENTAPI_REQUIRE_SESSION_STATE_BACKUP") == "1"
-	direct, err := beginDirectUpload(client, proxy, token, id)
-	if err == nil && direct != nil {
-		if err := uploadSessionStateDirect(context.Background(), client, proxy, token, id, agentType, readACPSessionID(cwd), home, cwd, *direct); err != nil {
+	snapshotID := strings.TrimSpace(os.Getenv("AGENTAPI_SESSION_TEMPLATE_SNAPSHOT_ID"))
+	// Multipart transfer is backed by the execution plane's ordinary session
+	// store and is keyed by the runtime session ID. Template snapshots instead
+	// stream through the authenticated manager endpoint so it can forward the
+	// archive to the parent API's immutable Workspace store under snapshotID.
+	if snapshotID == "" {
+		direct, err := beginDirectUpload(client, proxy, token, id)
+		if err == nil && direct != nil {
+			if err := uploadSessionStateDirect(context.Background(), client, proxy, token, id, agentType, readACPSessionID(cwd), home, cwd, *direct); err != nil {
+				if strict {
+					return fmt.Errorf("session state backup required before suspend: %w", err)
+				}
+				_, _ = fmt.Fprintf(os.Stderr, "session state backup skipped: direct persistence transfer failed: %v\n", err)
+			}
+			return nil
+		}
+		if err != nil {
 			if strict {
 				return fmt.Errorf("session state backup required before suspend: %w", err)
 			}
-			_, _ = fmt.Fprintf(os.Stderr, "session state backup skipped: direct persistence transfer failed: %v\n", err)
+			_, _ = fmt.Fprintf(os.Stderr, "session state backup skipped: persistence backend is unavailable: %v\n", err)
+			return nil
 		}
-		return nil
-	}
-	if err != nil {
-		if strict {
-			return fmt.Errorf("session state backup required before suspend: %w", err)
-		}
-		_, _ = fmt.Fprintf(os.Stderr, "session state backup skipped: persistence backend is unavailable: %v\n", err)
-		return nil
 	}
 	bodyReader, bodyWriter := io.Pipe()
 	go func() {
 		bodyWriter.CloseWithError(sessionstate.Pack(bodyWriter, agentType, readACPSessionID(cwd), home, cwd))
 	}()
-	req, err := http.NewRequest(http.MethodPut, proxy+"/internal/session-state/"+id, bodyReader)
+	uploadURL, err := sessionStateUploadURL(proxy, id, snapshotID)
+	if err != nil {
+		_ = bodyReader.Close()
+		return err
+	}
+	req, err := http.NewRequest(http.MethodPut, uploadURL, bodyReader)
 	if err != nil {
 		_ = bodyReader.Close()
 		return err
@@ -126,6 +138,24 @@ func runBackupSessionState(_ *cobra.Command, _ []string) error {
 		return fmt.Errorf("session state backup failed: HTTP %d", resp.StatusCode)
 	}
 	return nil
+}
+
+func sessionStateHTTPClient() *http.Client {
+	// Session state endpoints are exposed by the in-cluster control plane.
+	// Workload proxy variables point at the local agent and can turn an
+	// otherwise valid snapshot upload into an unrelated HTTP 404.
+	return &http.Client{Timeout: 10 * time.Minute, Transport: &http.Transport{Proxy: nil}}
+}
+
+func sessionStateUploadURL(proxy, runtimeID, snapshotID string) (string, error) {
+	target := strings.TrimRight(proxy, "/") + "/internal/session-state/" + url.PathEscape(runtimeID)
+	if snapshotID == "" {
+		return target, nil
+	}
+	if !strings.HasPrefix(snapshotID, "tpl_") {
+		return "", fmt.Errorf("invalid template snapshot ID")
+	}
+	return target + "?snapshot_id=" + url.QueryEscape(snapshotID), nil
 }
 
 func sessionStateRuntimeID() string {
