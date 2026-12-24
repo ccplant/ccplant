@@ -99,7 +99,7 @@ Addon は `api.integration.addon-security-boundary` でcatalog認証とresource 
 
 `api.session.claude-async-task-status-under-burst` は preview 専用 Pool の Session Pod 内で、そのイメージの `ccplant acp-server` と模擬 ACP エージェントを起動します。更新を集中させ、タスクの個別停止と進捗の保持、完了後の `stable` への復帰、再起動後の所有カーソルの復元を検証します。モデル API は呼び出さず、Session と一時ファイルはテストが削除します。preview では `E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_PARAM_MANAGER_NAMESPACE` と、必要に応じて `E2E_KUBECTL` を指定します。ローカルでは `E2E_PARAM_LOCAL_CCPLANT_BINARY` に検証対象バイナリの絶対パスを指定します。Node.js と `mkfifo` が必要です。
 
-`frontend.session.acp-air-async-tasks` はブラウザー内の ACP fixture を使い、複数タスクの状態、個別停止リクエスト、ライブ進捗、履歴再読み込み後の表示を検証します。
+`frontend.session.acp-air-async-tasks` はブラウザー内の ACP fixture を使い、履歴スクロール中も入力欄の直上に残るタスクの状態、個別停止リクエスト、ライブ進捗、履歴再読み込み後の表示を検証します。
 
 `api.integration.frontend-proxy-stdout` は、Helm でレンダリングしたサイドカー設定をローカルの nginx で起動し、アクセスログと上流エラーが stdout に出ること、正常なリクエストのクエリ文字列がアクセスログに含まれないことを確認します。Linux 上の PATH に Helm と nginx が必要です。`E2E_PARAM_LOCAL_NGINX=true` を指定してください。一時 Unix ソケットとループバックの上流サーバーはテスト終了時に破棄します。
 

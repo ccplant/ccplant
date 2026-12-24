@@ -515,7 +515,6 @@ interface MessageItemProps {
     fontFamily: string;
   };
   isClaudeAgent?: boolean;
-  onStopAsyncTask?: (taskId: string) => Promise<void>;
 }
 
 function MessageItem({
@@ -524,12 +523,9 @@ function MessageItem({
   formatTimestamp,
   fontSettings,
   isClaudeAgent,
-  onStopAsyncTask,
 }: MessageItemProps) {
   const [isExpanded, setIsExpanded] = useState(false);
   const [isThoughtExpanded, setIsThoughtExpanded] = useState(false);
-
-  const [taskStopState, setTaskStopState] = useState<'idle' | 'stopping' | 'failed'>('idle');
 
   if (message.fileChanges) {
     return null;
@@ -570,40 +566,6 @@ function MessageItem({
           {message.content && <p className="whitespace-pre-wrap">{message.content}</p>}
           {action && <a className="underline" href={action.url} target="_blank" rel="noopener noreferrer">{action.label}</a>}
         </Alert>
-      </div>
-    );
-  }
-
-  if (message.asyncTask) {
-    const { id, name, description, summary, state, canStop } = message.asyncTask;
-    const active = state === 'queued' || state === 'running' || state === 'paused';
-    const labels: Record<string, string> = {
-      queued: '待機中', running: '実行中', paused: '一時停止', completed: '完了',
-      failed: '失敗', stopped: '停止', cancelled: 'キャンセル',
-    };
-    const tone = state === 'failed' ? 'danger' : state === 'completed' ? 'success' : 'neutral';
-    return (
-      <div className="px-4 py-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="font-semibold">{name || description || id}</span>
-          {state && <StatusPill tone={tone}>{labels[state] ?? state}</StatusPill>}
-          {active && canStop && onStopAsyncTask && (
-            <button
-              type="button"
-              className="text-sm underline disabled:opacity-60"
-              disabled={taskStopState === 'stopping'}
-              onClick={() => {
-                setTaskStopState('stopping');
-                void onStopAsyncTask(id).catch(() => setTaskStopState('failed'));
-              }}
-            >
-              {taskStopState === 'stopping' ? '停止を要求しました' : 'タスクを停止'}
-            </button>
-          )}
-        </div>
-        {description && name && <p className="whitespace-pre-wrap">{description}</p>}
-        {summary && <p className="whitespace-pre-wrap">{summary}</p>}
-        {active && taskStopState === 'failed' && <p role="alert">タスクを停止できませんでした</p>}
       </div>
     );
   }
@@ -952,8 +914,6 @@ function areEqual(prevProps: MessageItemProps, nextProps: MessageItemProps): boo
     prevProps.message.content === nextProps.message.content &&
     prevProps.message.thought === nextProps.message.thought &&
     JSON.stringify(prevProps.message.images) === JSON.stringify(nextProps.message.images) &&
-    prevProps.onStopAsyncTask === nextProps.onStopAsyncTask &&
-    JSON.stringify(prevProps.message.asyncTask) === JSON.stringify(nextProps.message.asyncTask) &&
     JSON.stringify(prevProps.message.compaction) === JSON.stringify(nextProps.message.compaction) &&
     JSON.stringify(prevProps.message.fileChanges) === JSON.stringify(nextProps.message.fileChanges) &&
     JSON.stringify(prevProps.message.sessionFailure) === JSON.stringify(nextProps.message.sessionFailure) &&

@@ -240,6 +240,7 @@ test('AIR terminal tool result appears live and survives history reload @acp-air
 test('AIR tasks can be stopped independently and replay their final state @acp-air-async-tasks', async ({ page }, testInfo) => {
   const sessionId = 'acp-session-events-fixture'
   const run = await openChat(page, new URL(String(testInfo.project.use.baseURL)).origin, [
+    { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Earlier chat message\n\n'.repeat(60) } },
     { sessionUpdate: 'async_task_spawned', asyncTaskId: 'a', name: 'Background A', canStop: true },
     { sessionUpdate: 'async_task_spawned', asyncTaskId: 'b', name: 'Background B', canStop: true },
     { sessionUpdate: 'async_task_state_update', asyncTaskId: 'b', state: 'queued' },
@@ -258,8 +259,26 @@ test('AIR tasks can be stopped independently and replay their final state @acp-a
     await route.fulfill({ json: { jsonrpc: '2.0', id: request.id, result: {} } })
     run.releaseEvents()
   })
-  await expect(page.getByText('待機中', { exact: true })).toBeVisible()
-  await page.getByRole('button', { name: 'タスクを停止' }).first().click()
+  const panel = page.getByRole('region', { name: '非同期タスク' })
+  const input = page.getByRole('textbox', { name: 'Message', exact: true })
+  const history = page.locator('.mobile-scroll').filter({ hasText: 'Earlier chat message' })
+  await expect(panel.getByText('待機中', { exact: true })).toBeVisible()
+  await expect(history.getByText('Background A', { exact: true })).toHaveCount(0)
+  const before = (await panel.boundingBox())!
+  const gap = (await input.boundingBox())!.y - (before.y + before.height)
+  expect(gap).toBeGreaterThanOrEqual(0)
+  expect(gap).toBeLessThanOrEqual(16)
+  const distance = await history.evaluate(element => {
+    const bottom = element.scrollHeight - element.clientHeight
+    element.scrollTop = bottom
+    const start = element.scrollTop
+    element.scrollTop = bottom / 2
+    return start - element.scrollTop
+  })
+  expect(distance).toBeGreaterThan(100)
+  expect((await panel.boundingBox())!.y).toBe(before.y)
+  await expect(panel).toBeInViewport()
+  await panel.getByRole('button', { name: 'タスクを停止' }).first().click()
   await expect.poll(() => stoppedTask).toBe('a')
 
   const checkTerminalStates = async () => {
