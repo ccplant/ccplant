@@ -1,6 +1,8 @@
 # ccplant E2E
 
 実backendを検証するGo APIシナリオと、実frontendを検証するPlaywrightシナリオを、共通のAPI・worker・操作画面で実行します。
+`api.integration.preview-parallel-build` は GitHub Actions の job 依存関係と、両イメージの出力が配備に渡ることをローカルの workflow 定義で検証します。接続先や認証は不要です。
+`api.smoke.preview-revision` は公開 API の `/health` で正常応答と配備済み release version を確認します。公開 API URL を `E2E_TARGET_API_URL` に、完全な release version を `E2E_PARAM_EXPECTED_VERSION` に指定します。認証やリソース作成は不要です。
 `api.auth.request-tracing` は、存在しないセッションへの `/herdr/rpc` を送り、認証成功時は GitHub 認証とルーティング、401 時は API トークンのストア参照と拒否理由が同じリクエストトレースに出ることを確認します。OTLP 出力が有効な preview の API URL を `E2E_TARGET_API_URL` に、Tempo のクエリ URL（`/api/traces` の手前まで）を `E2E_PARAM_TEMPO_URL` に指定します。Tempo に Bearer 認証が必要な場合は `E2E_TEMPO_BEARER_TOKEN` を使用します。セッションや API トークンは作成しません。
 
 

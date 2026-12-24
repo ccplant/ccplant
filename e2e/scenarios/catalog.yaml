@@ -237,6 +237,13 @@ scenarios:
     package: ./scenarios/api
     test: TestPreviewLifecycleWorkflow
     timeout: 30s
+  - id: api.integration.preview-parallel-build
+    category: integration
+    description: preview の API と CLI のビルドが独立して開始し、両方の image 出力を待って deploy を開始する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestPreviewParallelBuild
+    timeout: 30s
   - id: api.session.dry-run
     category: session
     description: セッション作成を実行せずにプレビューできる
@@ -1472,6 +1479,15 @@ scenarios:
     parameters:
       live_session: true
       pool: ""
+  - id: api.smoke.preview-revision
+    category: smoke
+    description: preview API の正常応答と配備済み release version の完全一致を確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestPreviewRevision
+    timeout: 30s
+    parameters:
+      expected_version: ""
   - id: api.smoke.health
     category: smoke
     description: APIが正常に応答する
