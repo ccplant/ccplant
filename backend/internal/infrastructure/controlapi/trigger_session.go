@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/takutakahashi/agentapi-proxy/internal/core/sessionrunner"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/pkg/executiontoken"
 )
@@ -28,6 +29,9 @@ func (m *SessionManager) startTriggerSession(ctx context.Context, id string, req
 		return nil, err
 	}
 	tags := start.Tags
+	if req.InheritsWorkloadIdentity {
+		tags[sessionrunner.WorkloadIdentityTag] = req.Tags[sessionrunner.WorkloadIdentityTag]
+	}
 	session := entities.NewProxySessionWithStatus(sessionID, req.UserID, req.Scope, req.TeamID, tags, time.Now(), "creating")
 	session.SetSessionReused(reused)
 	return session, nil
@@ -76,6 +80,10 @@ func (m *SessionManager) triggerStartRequest(id string, req *entities.RunServerR
 	}
 	tags := make(map[string]string, len(req.Tags)+1)
 	for k, v := range req.Tags {
+		// Let /start resolve inherited WIF from the authorized profile.
+		if k == sessionrunner.WorkloadIdentityTag && req.InheritsWorkloadIdentity {
+			continue
+		}
 		tags[k] = v
 	}
 	params := &entities.SessionParams{

@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"fmt"
+	"github.com/takutakahashi/agentapi-proxy/internal/core/sessionrunner"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
@@ -188,6 +189,7 @@ func (uc *LaunchUseCase) Launch(ctx context.Context, sessionID string, req Launc
 }
 
 func (uc *LaunchUseCase) launch(ctx context.Context, sessionID string, req LaunchRequest) (LaunchResult, error) {
+	var inheritsWorkloadIdentity bool
 	// 0. Resolve session profile: merge profile config as base; explicit request fields override.
 	// When SessionProfileID is empty, fall back to the default profile for the user/team.
 	if uc.sessionProfileRepo != nil {
@@ -202,6 +204,9 @@ func (uc *LaunchUseCase) launch(ctx context.Context, sessionID string, req Launc
 			if err != nil {
 				return LaunchResult{}, err
 			}
+			_, explicitWIF := req.Tags[sessionrunner.WorkloadIdentityTag]
+			_, profileWIF := cfg.Tags()[sessionrunner.WorkloadIdentityTag]
+			inheritsWorkloadIdentity = profileWIF && !explicitWIF
 			applyProfileToLaunchRequest(cfg, &req)
 			if profile.Scope() == entities.ScopeTeam && req.Scope != entities.ScopeTeam {
 				source, sourceErr := ResolvePersonalTeamProfileCredentialSource(ctx, uc.settingsRepo, req.UserID, profile.ID())
@@ -286,6 +291,7 @@ func (uc *LaunchUseCase) launch(ctx context.Context, sessionID string, req Launc
 		ProfileSecretReferences:  req.ProfileSecretReferences,
 		SettingsTeamID:           req.SettingsTeamID,
 		Tags:                     req.Tags,
+		InheritsWorkloadIdentity: inheritsWorkloadIdentity,
 		Scope:                    req.Scope,
 		TeamID:                   req.TeamID,
 		Teams:                    req.Teams,

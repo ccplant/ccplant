@@ -160,8 +160,10 @@ func cleanupScheduledRuntimeFailure(t *testing.T, c *apitest.Client, searchPath,
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if err := c.Do(ctx, http.MethodDelete, schedulePath, nil, nil, http.StatusOK, http.StatusNoContent, http.StatusNotFound); err != nil {
-		t.Errorf("delete schedule: %v", err)
+	if schedulePath != "" {
+		if err := c.Do(ctx, http.MethodDelete, schedulePath, nil, nil, http.StatusOK, http.StatusNoContent, http.StatusNotFound); err != nil {
+			t.Errorf("delete schedule: %v", err)
+		}
 	}
 	if err := c.Do(ctx, http.MethodDelete, "/session-profiles/"+url.PathEscape(profileID), nil, nil, http.StatusNoContent, http.StatusNotFound); err != nil {
 		t.Errorf("delete profile: %v", err)
@@ -282,4 +284,87 @@ func scheduleSessions(t *testing.T, c *apitest.Client, path string) []searchSess
 	}
 	request(t, c, http.MethodGet, path, nil, &response, http.StatusOK)
 	return response.Sessions
+}
+
+func TestConcurrentScheduledTriggers(t *testing.T) {
+	if os.Getenv("E2E_PARAM_LIVE_SESSION") != "true" {
+		t.Skip("set E2E_PARAM_LIVE_SESSION=true to allow scheduled sessions")
+	}
+	pool := strings.TrimSpace(os.Getenv("E2E_PARAM_POOL"))
+	if pool == "" {
+		t.Fatal("E2E_PARAM_POOL must identify the dedicated session pool")
+	}
+
+	c := client(t)
+	name := apitest.UniqueName()
+	searchPath := "/search?scope=user&tag.e2e_run=" + url.QueryEscape(name)
+	var profile struct {
+		ID string `json:"id"`
+	}
+	request(t, c, http.MethodPost, "/session-profiles", map[string]any{
+		"name": name + "-profile", "scope": "user", "is_default": false,
+		"config": scheduledRuntimeProfile(pool, "sleep 10; exec {{ .Command }}"),
+	}, &profile, http.StatusCreated)
+	if profile.ID == "" {
+		t.Fatal("profile creation returned no ID")
+	}
+	var path string
+	t.Cleanup(func() {
+		cleanupScheduledRuntimeFailure(t, c, searchPath, path, profile.ID)
+	})
+	var created scheduleState
+	request(t, c, http.MethodPost, "/schedules", map[string]any{
+		"name": name, "scope": "user", "status": "active",
+		"cron_expr": "0 0 * * *", "scheduled_at": time.Now().UTC().Add(48 * time.Hour),
+		"session_config": map[string]any{
+			"session_profile_id": profile.ID,
+			"tags":               map[string]string{"e2e_run": name},
+		},
+	}, &created, http.StatusCreated)
+	if created.ID == "" {
+		t.Fatal("schedule creation returned no ID")
+	}
+	path = "/schedules/" + url.PathEscape(created.ID)
+
+	bounded := *c
+	httpClient := *c.HTTP
+	httpClient.Timeout = 5 * time.Minute
+	bounded.HTTP = &httpClient
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	type outcome struct {
+		triggerResult
+		err error
+	}
+	results := make(chan outcome, 2)
+	start := make(chan struct{})
+	for range 2 {
+		go func() {
+			<-start
+			var result outcome
+			result.err = bounded.Do(ctx, http.MethodPost, path+"/trigger", nil, &result.triggerResult, http.StatusOK)
+			results <- result
+		}()
+	}
+	close(start)
+	first, second := <-results, <-results
+	if first.err != nil || second.err != nil {
+		t.Fatalf("both concurrent triggers must succeed: %v, %v", first.err, second.err)
+	}
+	if first.SessionID == "" || second.SessionID == "" || first.SessionID == second.SessionID {
+		t.Fatalf("expected two distinct sessions: %q, %q", first.SessionID, second.SessionID)
+	}
+
+	var state scheduleState
+	request(t, c, http.MethodGet, path, nil, &state, http.StatusOK)
+	if state.Status != "active" || state.ExecutionCount != 2 || len(state.History) != 2 {
+		t.Fatalf("expected two executions and active schedule: %+v", state)
+	}
+	bySession := map[string]string{}
+	for _, record := range state.History {
+		bySession[record.SessionID] = record.Status
+	}
+	if bySession[first.SessionID] != "success" || bySession[second.SessionID] != "success" {
+		t.Fatalf("both sessions must be recorded as successful: %+v", state.History)
+	}
 }

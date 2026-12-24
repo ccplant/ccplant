@@ -200,6 +200,13 @@ func (m *KubernetesManager) Update(ctx context.Context, schedule *Schedule) erro
 	}
 	if schedule.Status == ScheduleStatusCompleted {
 		schedule.NextExecutionAt = nil
+		if current.Status != ScheduleStatusCompleted {
+			for id, execution := range schedule.ManualExecutions {
+				if execution.AwaitingStart {
+					delete(schedule.ManualExecutions, id)
+				}
+			}
+		}
 	}
 	if current.PendingExecution != nil && (current.CronExpr != schedule.CronExpr ||
 		!sameScheduledTime(current.ScheduledAt, schedule.ScheduledAt)) {
@@ -328,24 +335,57 @@ func (m *KubernetesManager) claimSchedule(ctx context.Context, id string, now ti
 
 // BeginManualExecution reserves a manual execution. The public /start path
 // consumes AwaitingStart before it creates or reuses a session.
-func (m *KubernetesManager) BeginManualExecution(ctx context.Context, item *Schedule, now time.Time) error {
+func (m *KubernetesManager) BeginManualExecution(ctx context.Context, snapshot *Schedule, now time.Time) (*PendingExecution, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	retryingKnownFailure := item.Status == ScheduleStatusCompleted && item.IsOneTime() &&
-		item.LastExecution != nil && item.LastExecution.Status == "failed" && item.LastExecution.Retryable
-	if (item.Status != ScheduleStatusActive && !retryingKnownFailure) || item.PendingExecution != nil {
-		return ErrExecutionUnavailable
+	for range 3 {
+		item, err := m.loadSchedule(ctx, snapshot.ID)
+		if err != nil {
+			return nil, err
+		}
+		if item.UserID != snapshot.UserID || item.GetScope() != snapshot.GetScope() || item.TeamID != snapshot.TeamID {
+			return nil, ErrExecutionUnavailable
+		}
+		retryingKnownFailure := item.Status == ScheduleStatusCompleted && item.IsOneTime() &&
+			item.LastExecution != nil && item.LastExecution.Status == "failed" && item.LastExecution.Retryable
+		if item.Status != ScheduleStatusActive && !retryingKnownFailure {
+			return nil, ErrExecutionUnavailable
+		}
+		pending := &PendingExecution{
+			ExecutionID: m.ids.New(), SessionID: m.ids.New(),
+			ClaimedAt: now, ExpiresAt: now.Add(ExecutionLeaseDuration),
+			AwaitingStart: true, Manual: true,
+		}
+		if item.IsOneTime() && item.PendingExecution == nil {
+			item.Status = ScheduleStatusActive
+			item.PendingExecution = pending
+		} else {
+			for id, execution := range item.ManualExecutions {
+				if !execution.ExpiresAt.After(now) {
+					delete(item.ManualExecutions, id)
+				}
+			}
+			if item.ManualExecutions == nil {
+				item.ManualExecutions = make(map[string]*PendingExecution)
+			}
+			item.ManualExecutions[pending.ExecutionID] = pending
+		}
+		item.UpdatedAt = m.clock.Now()
+		if err := m.saveSchedule(ctx, item, true); err == nil {
+			*snapshot = *item
+			return pending, nil
+		} else if !errors.IsConflict(err) {
+			return nil, err
+		}
 	}
-	if retryingKnownFailure {
-		item.Status = ScheduleStatusActive
+	return nil, ErrExecutionUnavailable
+}
+
+func pendingScheduleExecution(item *Schedule, executionID string) *PendingExecution {
+	if pending := item.PendingExecution; pending != nil && pending.ExecutionID == executionID {
+		return pending
 	}
-	item.PendingExecution = &PendingExecution{
-		ExecutionID: m.ids.New(), SessionID: m.ids.New(),
-		ClaimedAt: now, ExpiresAt: now.Add(ExecutionLeaseDuration),
-		AwaitingStart: true, Manual: true,
-	}
-	item.UpdatedAt = now
-	return m.saveSchedule(ctx, item, true)
+	return item.ManualExecutions[executionID]
 }
 
 // BeginClaim consumes the permission to create or reuse a session before either
@@ -353,19 +393,27 @@ func (m *KubernetesManager) BeginManualExecution(ctx context.Context, item *Sche
 func (m *KubernetesManager) BeginClaim(ctx context.Context, id, executionID, sessionID string, expiresUnix int64) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	item, err := m.loadSchedule(ctx, id)
-	if err != nil {
-		return err
+	for range 3 {
+		item, err := m.loadSchedule(ctx, id)
+		if err != nil {
+			return err
+		}
+		pending := pendingScheduleExecution(item, executionID)
+		// A one-shot can complete while an explicitly requested parallel
+		// manual execution is still waiting to enter /start.
+		canStart := item.Status == ScheduleStatusActive ||
+			(item.Status == ScheduleStatusCompleted && item.ManualExecutions[executionID] != nil)
+		if !canStart || pending == nil || !pending.AwaitingStart ||
+			pending.SessionID != sessionID || pending.ExpiresAt.Unix() != expiresUnix || !pending.ExpiresAt.After(m.clock.Now()) {
+			return ErrExecutionUnavailable
+		}
+		pending.AwaitingStart = false
+		item.UpdatedAt = m.clock.Now()
+		if err := m.saveSchedule(ctx, item, true); !errors.IsConflict(err) {
+			return err
+		}
 	}
-	pending := item.PendingExecution
-	if item.Status != ScheduleStatusActive || pending == nil || !pending.AwaitingStart ||
-		pending.ExecutionID != executionID || pending.SessionID != sessionID ||
-		pending.ExpiresAt.Unix() != expiresUnix || !pending.ExpiresAt.After(m.clock.Now()) {
-		return ErrExecutionUnavailable
-	}
-	pending.AwaitingStart = false
-	item.UpdatedAt = m.clock.Now()
-	return m.saveSchedule(ctx, item, true)
+	return ErrExecutionUnavailable
 }
 
 func (m *KubernetesManager) FinalizeClaim(ctx context.Context, id, executionID string, expiresUnix int64, record ExecutionRecord) error {
@@ -382,11 +430,17 @@ func (m *KubernetesManager) FinalizeClaim(ctx context.Context, id, executionID s
 		if item.LastExecution != nil && item.LastExecution.ExecutionID == executionID {
 			return nil
 		}
-		if item.PendingExecution == nil || item.PendingExecution.ExecutionID != executionID ||
-			item.PendingExecution.ExpiresAt.Unix() != expiresUnix {
+		for _, past := range item.ExecutionHistory {
+			if past.ExecutionID == executionID {
+				return nil
+			}
+		}
+		pending := pendingScheduleExecution(item, executionID)
+		if pending == nil || pending.ExpiresAt.Unix() != expiresUnix {
 			return ErrExecutionUnavailable
 		}
-		if item.PendingExecution.AwaitingStart && (record.Status == "success" || item.Status != ScheduleStatusActive) {
+		if pending.AwaitingStart && (record.Status == "success" ||
+			(item.Status != ScheduleStatusActive && item.ManualExecutions[executionID] == nil)) {
 			return ErrExecutionUnavailable
 		}
 		// Once admitted, even a failed result can represent a lost response
@@ -394,9 +448,9 @@ func (m *KubernetesManager) FinalizeClaim(ctx context.Context, id, executionID s
 		// A manual one-shot is terminal even when /start returned before the
 		// admission response was observed. That unknown outcome must stay blocked;
 		// only a failure tied to a created terminal session is marked retryable.
-		terminal := item.IsOneTime() && (!item.PendingExecution.AwaitingStart || item.PendingExecution.Manual)
+		terminal := pending == item.PendingExecution && item.IsOneTime() && (!pending.AwaitingStart || pending.Manual)
 		nextAt := item.NextExecutionAt
-		if !item.PendingExecution.Manual && !terminal {
+		if !pending.Manual && !terminal {
 			now := m.clock.Now()
 			if item.IsOneTime() {
 				retryAt := now.Add(time.Minute)
@@ -412,7 +466,11 @@ func (m *KubernetesManager) FinalizeClaim(ctx context.Context, id, executionID s
 		record.ExecutionID = executionID
 		recordExecution(item, record)
 		item.ExecutionCount++
-		item.PendingExecution = nil
+		if pending == item.PendingExecution {
+			item.PendingExecution = nil
+		} else {
+			delete(item.ManualExecutions, executionID)
+		}
 		item.NextExecutionAt = nextAt
 		if terminal {
 			item.Status = ScheduleStatusCompleted

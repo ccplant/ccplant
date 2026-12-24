@@ -62,6 +62,8 @@ type Schedule struct {
 	LastExecution    *ExecutionRecord  `json:"last_execution,omitempty"`
 	ExecutionHistory []ExecutionRecord `json:"execution_history,omitempty"`
 	PendingExecution *PendingExecution `json:"pending_execution,omitempty"`
+	// ManualExecutions holds independent reservations keyed by execution ID.
+	ManualExecutions map[string]*PendingExecution `json:"manual_executions,omitempty"`
 
 	// NextExecutionAt is the calculated next execution time
 	NextExecutionAt *time.Time `json:"next_execution_at,omitempty"`

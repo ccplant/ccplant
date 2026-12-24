@@ -5,6 +5,10 @@
 `api.smoke.preview-revision` は公開 API の `/health` で正常応答と配備済み release version を確認します。公開 API URL を `E2E_TARGET_API_URL` に、完全な release version を `E2E_PARAM_EXPECTED_VERSION` に指定します。認証やリソース作成は不要です。
 `api.auth.request-tracing` は、存在しないセッションへの `/herdr/rpc` を送り、認証成功時は GitHub 認証とルーティング、401 時は API トークンのストア参照と拒否理由が同じリクエストトレースに出ることを確認します。OTLP 出力が有効な preview の API URL を `E2E_TARGET_API_URL` に、Tempo のクエリ URL（`/api/traces` の手前まで）を `E2E_PARAM_TEMPO_URL` に指定します。Tempo に Bearer 認証が必要な場合は `E2E_TEMPO_BEARER_TOKEN` を使用します。セッションや API トークンは作成しません。
 
+`api.integration.scheduled-workload-identity` は個人・チームのスケジュールからチームプロファイルを手動実行し、継承した WIF と通常タグ、および同じ WIF を個人スケジュールに直接指定した場合の拒否を検証します。専用 Manager に `analytics` を構成し、`allowedTeams` に `E2E_PARAM_TEAM_ID` のチームを指定し、`allowedUsers` は空にします。両スコープで使える `E2E_PARAM_POOL` と `E2E_PARAM_LIVE_SESSION=true` が必要です。外部クラウド API は呼び出しません。テストはスケジュール、プロファイル、起動したセッションを削除し、個人向けプロファイル設定を復元します。
+
+`api.integration.concurrent-scheduled-triggers` は繰り返しスケジュールを同時に手動実行し、別々のセッションと成功履歴を確認します。専用 pool で同時に 2 セッションを起動できるようにし、`E2E_PARAM_LIVE_SESSION=true` と `E2E_PARAM_POOL` を指定してください。スケジュール、プロファイル、セッションはシナリオが削除します。
+
 
 `api.integration.pprof-internal-only` は `E2E_PARAM_PPROF_URL` に指定した IPv4 ループバック URL でヒーププロファイルを取得します。Fly.io preview では API Machine 内で実行し、Kubernetes では Pod 内またはポートフォワード経由で実行できます。`E2E_TARGET_API_URL` には公開 API の URL、`E2E_PARAM_BACKEND_IP` にはテスト実行元から到達可能なバックエンドの非ループバック IP を指定します。`E2E_TARGET_FRONTEND_URL` を指定するとフロントの経路も検証します。Kubernetes で Pod IP からの取得も検証する場合は `E2E_PARAM_EXPECT_POD_PPROF=true` を指定します。HTTP リクエストは認証情報を送信せず、シナリオはリソースを作成しません。
 

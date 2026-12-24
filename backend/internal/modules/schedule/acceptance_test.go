@@ -284,7 +284,8 @@ func TestScheduleAcceptance_ConsumedOneShotSurvivesLeaderChange(t *testing.T) {
 	require.Equal(t, 1, finished.ExecutionCount)
 	require.Len(t, finished.ExecutionHistory, 1)
 	require.Equal(t, first.ExecutionID, finished.ExecutionHistory[0].ExecutionID)
-	require.ErrorIs(t, oldLeader.BeginManualExecution(ctx, finished, clock.Now()), ErrExecutionUnavailable)
+	_, err = oldLeader.BeginManualExecution(ctx, finished, clock.Now())
+	require.ErrorIs(t, err, ErrExecutionUnavailable)
 	finished.Status = ScheduleStatusActive
 	require.ErrorIs(t, newLeader.Update(ctx, finished), ErrExecutionUnavailable)
 	none, err := newLeader.ClaimDueSchedules(ctx, clock.Now().Add(time.Hour), ExecutionLeaseDuration)
@@ -316,7 +317,8 @@ func TestScheduleAcceptance_PauseAndExpiredUnstartedClaim(t *testing.T) {
 	paused, err := manager.ClaimDueSchedules(ctx, clock.Now(), ExecutionLeaseDuration)
 	require.NoError(t, err)
 	require.Empty(t, paused)
-	require.ErrorIs(t, manager.BeginManualExecution(ctx, current, clock.Now()), ErrExecutionUnavailable)
+	_, err = manager.BeginManualExecution(ctx, current, clock.Now())
+	require.ErrorIs(t, err, ErrExecutionUnavailable)
 
 	current, err = manager.Get(ctx, "due")
 	require.NoError(t, err)
@@ -367,7 +369,8 @@ func TestScheduleAcceptance_ScheduledSessionAdmission(t *testing.T) {
 		processed, err = worker.ProcessDueSchedules(ctx)
 		require.NoError(t, err)
 		require.Zero(t, processed)
-		require.ErrorIs(t, manager.BeginManualExecution(ctx, finished, now), ErrExecutionUnavailable)
+		_, err = manager.BeginManualExecution(ctx, finished, now)
+		require.ErrorIs(t, err, ErrExecutionUnavailable)
 	})
 
 	for _, terminal := range []ScheduleStatus{ScheduleStatusPaused, ScheduleStatusCompleted} {
@@ -436,4 +439,93 @@ func TestScheduleAcceptance_ScheduledSessionAdmission(t *testing.T) {
 		require.NoError(t, err)
 		require.Empty(t, none)
 	})
+}
+
+func TestScheduleConcurrentRecurringExecutions(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, time.September, 7, 9, 0, 0, 0, time.UTC)
+	client := fake.NewSimpleClientset()
+	enforceSecretResourceVersions(client)
+	clock := &fakeClock{now: now}
+	firstManager := NewKubernetesManager(client, "default").WithRuntime(clock, nil)
+	secondManager := NewKubernetesManager(client, "default").WithRuntime(clock, nil)
+	require.NoError(t, firstManager.Create(ctx, &Schedule{
+		ID: "recurring", Name: "Recurring", UserID: "alice", Scope: "team", TeamID: "org/team", Status: ScheduleStatusActive,
+		CronExpr: "0 * * * *", NextExecutionAt: &now,
+	}))
+	firstView, err := firstManager.Get(ctx, "recurring")
+	require.NoError(t, err)
+	secondView, err := secondManager.Get(ctx, "recurring")
+	require.NoError(t, err)
+	claimed, err := firstManager.ClaimDueSchedules(ctx, now, ExecutionLeaseDuration)
+	require.NoError(t, err)
+	require.Len(t, claimed, 1)
+	automatic := claimed[0].PendingExecution
+
+	firstManual, err := firstManager.BeginManualExecution(ctx, firstView, now)
+	require.NoError(t, err)
+	secondManual, err := secondManager.BeginManualExecution(ctx, secondView, now)
+	require.NoError(t, err)
+	for _, execution := range []*PendingExecution{firstManual, secondManual, automatic} {
+		lease := execution.ExpiresAt.Unix()
+		require.NoError(t, firstManager.BeginClaim(ctx, "recurring", execution.ExecutionID, execution.SessionID, lease))
+		require.ErrorIs(t, secondManager.BeginClaim(ctx, "recurring", execution.ExecutionID, execution.SessionID, lease), ErrExecutionUnavailable)
+	}
+	finish := func(execution *PendingExecution) {
+		t.Helper()
+		require.NoError(t, secondManager.FinalizeClaim(ctx, "recurring", execution.ExecutionID, execution.ExpiresAt.Unix(), ExecutionRecord{
+			Status: "success", SessionID: execution.SessionID, ExecutedAt: now,
+		}))
+	}
+	finish(secondManual)
+	beforeAutomatic, err := firstManager.Get(ctx, "recurring")
+	require.NoError(t, err)
+	require.NotNil(t, beforeAutomatic.PendingExecution)
+	require.Equal(t, automatic.ExecutionID, beforeAutomatic.PendingExecution.ExecutionID)
+	require.NotNil(t, beforeAutomatic.NextExecutionAt)
+	require.True(t, beforeAutomatic.NextExecutionAt.Equal(now))
+	finish(automatic)
+	finish(firstManual)
+	finish(secondManual)
+
+	got, err := firstManager.Get(ctx, "recurring")
+	require.NoError(t, err)
+	require.Equal(t, ScheduleStatusActive, got.Status)
+	require.Equal(t, 3, got.ExecutionCount)
+	require.Len(t, got.ExecutionHistory, 3)
+	require.Empty(t, got.ManualExecutions)
+	require.Nil(t, got.PendingExecution)
+	require.NotNil(t, got.NextExecutionAt)
+	require.True(t, got.NextExecutionAt.After(now))
+}
+
+func TestScheduleOneShotCompletesWithParallelManualExecution(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, time.September, 7, 9, 0, 0, 0, time.UTC)
+	clock := &fakeClock{now: now}
+	manager := NewKubernetesManager(fake.NewSimpleClientset(), "default").WithRuntime(clock, nil)
+	item := &Schedule{ID: "one-shot", Name: "One-shot", UserID: "alice", Status: ScheduleStatusActive, ScheduledAt: &now, NextExecutionAt: &now}
+	require.NoError(t, manager.Create(ctx, item))
+
+	claimed, err := manager.ClaimDueSchedules(ctx, now, ExecutionLeaseDuration)
+	require.NoError(t, err)
+	require.Len(t, claimed, 1)
+	automatic := claimed[0].PendingExecution
+	manual, err := manager.BeginManualExecution(ctx, item, now)
+	require.NoError(t, err)
+	for _, execution := range []*PendingExecution{automatic, manual} {
+		expires := execution.ExpiresAt.Unix()
+		require.NoError(t, manager.BeginClaim(ctx, item.ID, execution.ExecutionID, execution.SessionID, expires))
+		require.NoError(t, manager.FinalizeClaim(ctx, item.ID, execution.ExecutionID, expires, ExecutionRecord{
+			Status: "success", SessionID: execution.SessionID, ExecutedAt: now,
+		}))
+	}
+	got, err := manager.Get(ctx, item.ID)
+	require.NoError(t, err)
+	require.Equal(t, ScheduleStatusCompleted, got.Status)
+	require.Equal(t, 2, got.ExecutionCount)
+	require.Nil(t, got.NextExecutionAt)
+	require.Empty(t, got.ManualExecutions)
+	_, err = manager.BeginManualExecution(ctx, got, now)
+	require.ErrorIs(t, err, ErrExecutionUnavailable)
 }

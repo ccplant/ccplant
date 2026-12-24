@@ -40,6 +40,7 @@ check TRUE none
 check FALSE none
 check TRUE inactive ActiveOnly
 check FALSE replay UniqueExecution
+check FALSE manual-replay UniqueExecution
 check TRUE reset-admission UniqueExecution
 check TRUE retry-unknown OneShotOnce
 check TRUE unfenced Fenced

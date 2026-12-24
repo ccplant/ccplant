@@ -218,3 +218,101 @@ func createWorkloadIdentityResources(t *testing.T, c *apitest.Client, team strin
 	}, nil, http.StatusOK)
 	return profile.ID, workspace.ID
 }
+
+func TestScheduledWorkloadIdentity(t *testing.T) {
+	if os.Getenv("E2E_PARAM_LIVE_SESSION") != "true" {
+		t.Skip("set E2E_PARAM_LIVE_SESSION=true for scheduled WIF sessions")
+	}
+	pool, team := os.Getenv("E2E_PARAM_POOL"), os.Getenv("E2E_PARAM_TEAM_ID")
+	if pool == "" || team == "" {
+		t.Fatal("pool and team_id are required")
+	}
+	c := client(t)
+	var user struct {
+		PrincipalID string `json:"principal_id"`
+	}
+	request(t, c, http.MethodGet, "/user/info", nil, &user, http.StatusOK)
+	if user.PrincipalID == "" {
+		t.Fatal("user info returned no principal ID")
+	}
+	settingsPath := "/settings/" + url.PathEscape(user.PrincipalID)
+	var settings struct {
+		Enabled []string `json:"enabled_team_session_profile_ids"`
+	}
+	request(t, c, http.MethodGet, settingsPath, nil, &settings, http.StatusOK)
+	var profile struct{ ID string }
+	request(t, c, http.MethodPost, "/session-profiles", map[string]any{
+		"name": apitest.UniqueName(), "scope": "team", "team_id": team,
+		"config": map[string]any{"tags": map[string]string{"wif": "analytics", "profile_fixture": "inherited"}},
+	}, &profile, http.StatusCreated)
+	if profile.ID == "" {
+		t.Fatal("profile creation returned no ID")
+	}
+	t.Cleanup(func() {
+		request(t, c, http.MethodPut, settingsPath, map[string]any{"enabled_team_session_profile_ids": append([]string{}, settings.Enabled...)}, nil, http.StatusOK)
+		request(t, c, http.MethodDelete, "/session-profiles/"+url.PathEscape(profile.ID), nil, nil, http.StatusNoContent, http.StatusNotFound)
+	})
+	request(t, c, http.MethodPut, settingsPath, map[string]any{
+		"enabled_team_session_profile_ids": append(slices.Clone(settings.Enabled), profile.ID),
+	}, nil, http.StatusOK)
+
+	for _, scenario := range []struct {
+		name, scope, teamID string
+		explicit            bool
+	}{
+		{name: "personal_inherits_team_profile", scope: "user"},
+		{name: "personal_explicit_same_value_denied", scope: "user", explicit: true},
+		{name: "team_inherits_team_profile", scope: "team", teamID: team},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			tag := apitest.UniqueName()
+			query := url.Values{"scope": {scenario.scope}, "tag.e2e_run": {tag}}
+			if scenario.teamID != "" {
+				query.Set("team_id", scenario.teamID)
+			}
+			searchPath := "/search?" + query.Encode()
+			tags := map[string]string{"e2e_run": tag}
+			if scenario.explicit {
+				tags["wif"] = "analytics"
+			}
+			var scheduled scheduleState
+			request(t, c, http.MethodPost, "/schedules", map[string]any{
+				"name": tag, "scope": scenario.scope, "team_id": scenario.teamID,
+				"status": "active", "scheduled_at": time.Now().UTC().Add(48 * time.Hour),
+				"session_config": map[string]any{
+					"session_profile_id": profile.ID, "tags": tags,
+					"params": map[string]string{"pool": pool, "agent_type": "pi", "session_ttl": "10m"},
+				},
+			}, &scheduled, http.StatusCreated)
+			if scheduled.ID == "" {
+				t.Fatal("schedule creation returned no ID")
+			}
+			path := "/schedules/" + url.PathEscape(scheduled.ID)
+			t.Cleanup(func() {
+				request(t, c, http.MethodDelete, path, nil, nil, http.StatusOK, http.StatusNotFound)
+				for _, session := range scheduleSessions(t, c, searchPath) {
+					request(t, c, http.MethodDelete, "/sessions/"+url.PathEscape(session.SessionID), nil, nil, http.StatusOK, http.StatusAccepted, http.StatusNoContent, http.StatusNotFound)
+				}
+			})
+			if scenario.explicit {
+				var denied struct{ Message string }
+				request(t, c, http.MethodPost, path+"/trigger", nil, &denied, http.StatusServiceUnavailable)
+				if !strings.Contains(denied.Message, "403") || !strings.Contains(denied.Message, "session workload identity is not allowed") {
+					t.Fatalf("unexpected trigger rejection: %q", denied.Message)
+				}
+				if sessions := scheduleSessions(t, c, searchPath); len(sessions) != 0 {
+					t.Fatalf("denied trigger created sessions: %+v", sessions)
+				}
+				return
+			}
+			var started triggerResult
+			requestScheduledTrigger(t, c, path+"/trigger", &started)
+			query.Set("tag.profile_fixture", "inherited")
+			query.Set("tag.wif", "analytics")
+			sessions := scheduleSessions(t, c, "/search?"+query.Encode())
+			if len(sessions) != 1 || sessions[0].SessionID != started.SessionID || started.SessionID == "" {
+				t.Fatalf("expected the triggered session with both inherited tags: session=%q search=%+v", started.SessionID, sessions)
+			}
+		})
+	}
+}
