@@ -237,63 +237,30 @@ test('AIR terminal tool result appears live and survives history reload @acp-air
   await verify(reopened)
 })
 
-test('AIR tasks can be stopped independently and replay their final state @acp-air-async-tasks', async ({ page }, testInfo) => {
-  const sessionId = 'acp-session-events-fixture'
+test('AIR task updates stay hidden from the chat and composer @acp-air-async-tasks', async ({ page }, testInfo) => {
   const run = await openChat(page, new URL(String(testInfo.project.use.baseURL)).origin, [
-    { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Earlier chat message\n\n'.repeat(60) } },
     { sessionUpdate: 'async_task_spawned', asyncTaskId: 'a', name: 'Background A', canStop: true },
-    { sessionUpdate: 'async_task_spawned', asyncTaskId: 'b', name: 'Background B', canStop: true },
-    { sessionUpdate: 'async_task_state_update', asyncTaskId: 'b', state: 'queued' },
     { sessionUpdate: 'async_task_spawned', asyncTaskId: 'exec-fixture' },
+    { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Before task completion' } },
   ], [
-    { sessionUpdate: 'async_task_state_update', asyncTaskId: 'a', state: 'cancelled' },
-    { sessionUpdate: 'async_task_progress', asyncTaskId: 'b', summary: 'Processed the batch' },
-    { sessionUpdate: 'async_task_state_update', asyncTaskId: 'exec-fixture', state: 'completed' },
-    { sessionUpdate: 'async_task_state_update', asyncTaskId: 'b', state: 'completed' },
+    { sessionUpdate: 'async_task_progress', asyncTaskId: 'a', summary: 'Processed the batch' },
+    { sessionUpdate: 'async_task_state_update', asyncTaskId: 'a', state: 'completed' },
+    { sessionUpdate: 'async_task_state_update', asyncTaskId: 'exec-fixture', state: 'failed' },
+    { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'After task completion' } },
   ])
 
-  let stoppedTask: string | undefined
-  await page.route(`**/api/v1/${sessionId}/rpc`, async route => {
-    const request = route.request().postDataJSON()
-    expect(request.method).toBe('_session/async_task/stop')
-    expect(request.params.sessionId).toBe(sessionId)
-    stoppedTask = request.params.asyncTaskId
-    await route.fulfill({ json: { jsonrpc: '2.0', id: request.id, result: {} } })
-    run.releaseEvents()
-  })
-  const panel = page.getByRole('region', { name: '非同期タスク' })
-  const input = page.getByRole('textbox', { name: 'Message', exact: true })
-  const history = page.locator('.mobile-scroll').filter({ hasText: 'Earlier chat message' })
-  await expect(panel.getByText('待機中', { exact: true })).toBeVisible()
-  await expect(panel.getByText('exec-fixture', { exact: true })).toBeVisible()
-  await expect(history.getByText('Background A', { exact: true })).toHaveCount(0)
-  const before = (await panel.boundingBox())!
-  const gap = (await input.boundingBox())!.y - (before.y + before.height)
-  expect(gap).toBeGreaterThanOrEqual(0)
-  expect(gap).toBeLessThanOrEqual(16)
-  const distance = await history.evaluate(element => {
-    const bottom = element.scrollHeight - element.clientHeight
-    element.scrollTop = bottom
-    const start = element.scrollTop
-    element.scrollTop = bottom / 2
-    return start - element.scrollTop
-  })
-  expect(distance).toBeGreaterThan(100)
-  expect((await panel.boundingBox())!.y).toBe(before.y)
-  await expect(panel).toBeInViewport()
-  await panel.getByRole('button', { name: 'タスクを停止' }).first().click()
-  await expect.poll(() => stoppedTask).toBe('a')
-
-  const checkTerminalStates = async () => {
-    await expect(page.getByText('Background A', { exact: true })).toHaveCount(1)
-    await expect(page.getByText('Background B', { exact: true })).toHaveCount(1)
-    await expect(page.getByText('キャンセル', { exact: true })).toBeVisible()
-    await expect(page.getByText('Processed the batch')).toBeVisible()
-    await expect(panel.getByText('完了', { exact: true })).toHaveCount(1)
-    await expect(panel.getByText('exec-fixture', { exact: true })).toHaveCount(0)
-    await expect(page.getByRole('button', { name: 'タスクを停止' })).toHaveCount(0)
+  const expectTasksHidden = async () => {
+    await expect(page.getByRole('textbox', { name: 'Message', exact: true })).toBeVisible()
+    await expect(page.getByRole('region', { name: '非同期タスク' })).toHaveCount(0)
+    await expect(page.getByText(/Background A|exec-fixture|Processed the batch/)).toHaveCount(0)
   }
-  await checkTerminalStates()
+
+  await expect(page.getByText('Before task completion', { exact: true })).toBeVisible()
+  await expectTasksHidden()
+  run.releaseEvents()
+  await expect(page.getByText('After task completion', { exact: true })).toBeVisible()
+  await expectTasksHidden()
   await run.reloadHistory()
-  await checkTerminalStates()
+  await expect(page.getByText('After task completion', { exact: true })).toBeVisible()
+  await expectTasksHidden()
 })
