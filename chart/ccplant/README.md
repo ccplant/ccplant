@@ -165,3 +165,27 @@ set `frontend.ipAccess.trustedProxyCIDRs`. While the frontend-wide list is
 enabled, both checks use the client address determined by this trusted proxy
 configuration. An internal API request must pass both CIDR checks when both
 lists are enabled, then pass Go authentication.
+
+To expose only webhook deliveries through the frontend Service, configure:
+
+```yaml
+frontend:
+  ipAccess:
+    enabled: true
+    allowedCIDRs: []
+    webhook:
+      enabled: true
+      allowedCIDRs: [] # Public. List sender CIDRs here to restrict access.
+```
+
+The webhook policy replaces the frontend-wide IP check for
+`POST /hooks/github/<id>` and `POST /hooks/custom/<id>`, including their
+`/api/v1` and `/api/proxy` aliases. Nginx forwards those
+requests to the backend, which still verifies webhook signatures. Webhook
+management routes use the frontend-wide policy. A nonempty list under
+`ipAccess.allowedCIDRs` also enables the frontend-wide check.
+
+Both policies use `frontend.ipAccess.trustedProxyCIDRs` for trusted proxies
+that supply `X-Forwarded-For`. This policy applies to the frontend Service.
+Configure any direct backend Ingress separately if it also exposes webhook
+receivers. The webhook route requires `frontend.internalApiProxy.enabled=true`.

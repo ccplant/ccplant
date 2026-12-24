@@ -79,10 +79,17 @@ internalApiProxy:
   trustedProxyCIDRs: []
 
 ipAccess:
-  # Restrict every request to the frontend Service. An empty list disables this check.
+  # Enable the frontend-wide check even with an empty list (deny all).
+  enabled: false
+  # A nonempty list also enables the check.
   allowedCIDRs: []
-  # Proxies trusted to supply X-Forwarded-For when the frontend-wide check is enabled.
+  # Proxies trusted to supply X-Forwarded-For for the frontend and webhook IP checks.
   trustedProxyCIDRs: []
+  webhook:
+    # Use a separate IP policy for GitHub and custom webhook deliveries.
+    enabled: false
+    # When enabled, an empty list allows any source IP.
+    allowedCIDRs: []
 
 ingress:
   enabled: false
