@@ -2,9 +2,12 @@ package repositories
 
 import (
 	"context"
+	"errors"
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 )
+
+var ErrSettingsNotFound = errors.New("settings not found")
 
 // SettingsRepository defines the interface for settings data persistence
 type SettingsRepository interface {

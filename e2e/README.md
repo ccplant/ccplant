@@ -2,6 +2,8 @@
 
 実backendを検証するGo APIシナリオと、実frontendを検証するPlaywrightシナリオを、共通のAPI・worker・操作画面で実行します。
 
+`api.settings.profile-secret-detach` は個人 Settings Secret の削除で、Session Profile の通常の Secret、互換 API、Slack 投稿の参照が解除され、別の Secret を保持したまま編集できることを確認します。検証用の Secret とプロファイルは終了時に削除し、外部サービスには接続しません。
+
 `api.integration.canceled-schedule-trigger` は起動を遅延させた実セッションで、有効な予約中の日時変更が 409 になり、手動実行を切断しても単発スケジュールの終了と履歴保存が完了することを確認します。`E2E_PARAM_LIVE_SESSION=true` と preview 専用の `E2E_PARAM_POOL` が必要です。作成したプロファイル、スケジュール、セッションは終了時に削除します。
  `api.session.profile-slack-posting-credentials` はプロファイルに既定 Bot とトークン Secret を順に保存し、無効な参照と複数指定の拒否を確認します。検証用プロファイルと Secret は終了時に削除し、Slack へは接続しません。
 `frontend.integration.profile-slack-posting-credentials` は既定 Bot の選択、Secret の作成、自動選択と再表示をブラウザーで確認します。API の応答はブラウザー内で差し替えます。

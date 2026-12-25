@@ -60,3 +60,33 @@ func TestSessionProfileOwnershipTransferDropsRestorableHistory(t *testing.T) {
 	require.Len(t, versions, 1)
 	require.Equal(t, entities.ScopeTeam, versions[0].Scope())
 }
+
+func TestDetachSettingsSecretUsesSettingsOwner(t *testing.T) {
+	ctx := context.Background()
+	repo := NewKubernetesSessionProfileRepository(fake.NewSimpleClientset(), "test")
+	for _, id := range []string{"inheriting", "personal"} {
+		profile := entities.NewSessionProfile(id, id, "alice")
+		config := profile.Config()
+		config.SetSecretIDs([]string{"remove", "keep"})
+		if id == "inheriting" {
+			config.SetSettingsTeamID("org/team")
+		}
+		profile.SetConfig(config)
+		require.NoError(t, repo.Create(ctx, profile))
+	}
+
+	for range 2 {
+		require.NoError(t, repo.DetachSettingsSecret(ctx, "org/team", "remove"))
+	}
+	inheriting, err := repo.Get(ctx, "inheriting")
+	require.NoError(t, err)
+	inheritingConfig := inheriting.Config()
+	require.Equal(t, []string{"keep"}, inheritingConfig.SecretIDs())
+	require.Equal(t, 2, inheriting.Version())
+
+	personal, err := repo.Get(ctx, "personal")
+	require.NoError(t, err)
+	personalConfig := personal.Config()
+	require.Equal(t, []string{"remove", "keep"}, personalConfig.SecretIDs())
+	require.Equal(t, 1, personal.Version())
+}
