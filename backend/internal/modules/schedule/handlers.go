@@ -637,6 +637,15 @@ func (h *Handlers) TriggerSchedule(c echo.Context) error {
 		sessionTTL = sessionuc.ResolveSessionTTL(schedule.SessionConfig.Params)
 	}
 
+	finalize := func(record ExecutionRecord) {
+		// The request may have been canceled after the session was admitted.
+		finalizeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		if err := h.manager.FinalizeClaim(finalizeCtx, id, pending.ExecutionID, pending.ExpiresAt.Unix(), record); err != nil {
+			log.Printf("Failed to finalize schedule %s: %v", id, err)
+		}
+	}
+
 	result, err := h.launcher.Launch(c.Request().Context(), sessionID, sessionuc.LaunchRequest{
 		TriggerExecutionID:       pending.ExecutionID,
 		TriggerExpiresAt:         pending.ExpiresAt.Unix(),
@@ -676,9 +685,7 @@ func (h *Handlers) TriggerSchedule(c echo.Context) error {
 			Status:     "failed",
 			Error:      err.Error(),
 		}
-		if err := h.manager.FinalizeClaim(ctx, id, pending.ExecutionID, pending.ExpiresAt.Unix(), record); err != nil {
-			log.Printf("Failed to finalize schedule %s: %v", id, err)
-		}
+		finalize(record)
 
 		return c.JSON(http.StatusServiceUnavailable, map[string]interface{}{
 			"message": "Failed to create session: " + err.Error(),
@@ -701,9 +708,7 @@ func (h *Handlers) TriggerSchedule(c echo.Context) error {
 			Error:      runtimeErr.Error(),
 			Retryable:  runtime.Status != "" && !runtime.Ready,
 		}
-		if err := h.manager.FinalizeClaim(ctx, id, pending.ExecutionID, pending.ExpiresAt.Unix(), record); err != nil {
-			log.Printf("Failed to finalize schedule %s: %v", id, err)
-		}
+		finalize(record)
 		return c.JSON(http.StatusServiceUnavailable, map[string]interface{}{
 			"message":    "Session failed to become ready: " + runtimeErr.Error(),
 			"session_id": result.SessionID,
@@ -717,9 +722,7 @@ func (h *Handlers) TriggerSchedule(c echo.Context) error {
 		Status:        "success",
 		SessionReused: result.SessionReused,
 	}
-	if err := h.manager.FinalizeClaim(ctx, id, pending.ExecutionID, pending.ExpiresAt.Unix(), record); err != nil {
-		log.Printf("Failed to record execution for schedule %s: %v", id, err)
-	}
+	finalize(record)
 
 	if result.SessionReused {
 		log.Printf("Manually triggered schedule %s, reused session %s", id, result.SessionID)

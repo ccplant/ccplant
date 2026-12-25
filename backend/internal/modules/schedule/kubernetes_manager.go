@@ -208,12 +208,13 @@ func (m *KubernetesManager) Update(ctx context.Context, schedule *Schedule) erro
 			}
 		}
 	}
-	if current.PendingExecution != nil && (current.CronExpr != schedule.CronExpr ||
-		!sameScheduledTime(current.ScheduledAt, schedule.ScheduledAt)) {
+	now := m.clock.Now()
+	if current.PendingExecution != nil && current.PendingExecution.ExpiresAt.After(now) &&
+		(current.CronExpr != schedule.CronExpr || !sameScheduledTime(current.ScheduledAt, schedule.ScheduledAt)) {
 		return ErrExecutionUnavailable
 	}
 
-	schedule.UpdatedAt = m.clock.Now()
+	schedule.UpdatedAt = now
 
 	if err := m.saveSchedule(ctx, schedule, true); err != nil {
 		return fmt.Errorf("failed to save schedule: %w", err)
