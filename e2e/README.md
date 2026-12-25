@@ -1,6 +1,7 @@
 # ccplant E2E
 
 実backendを検証するGo APIシナリオと、実frontendを検証するPlaywrightシナリオを、共通のAPI・worker・操作画面で実行します。
+ `api.session.slack-posting-broker-dry-run` は実 Session Pod の provisioner ソケットにリッチ投稿の dry-run を送り、返却された ID で配送記録を再取得します。未許可チャンネルとプロファイル変更後の投稿拒否も検証します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_PARAM_MANAGER_NAMESPACE`、Pod を読み取り exec できる `E2E_KUBECTL` が必要です。Slack へは接続せず、作成した bot、プロファイル、セッションを削除します。配送記録は DB に残ります。
 `api.integration.preview-parallel-build` は GitHub Actions の job 依存関係と、両イメージの出力が配備に渡ることをローカルの workflow 定義で検証します。接続先や認証は不要です。
 `api.smoke.preview-revision` は公開 API の `/health` で正常応答と配備済み release version を確認します。公開 API URL を `E2E_TARGET_API_URL` に、完全な release version を `E2E_PARAM_EXPECTED_VERSION` に指定します。認証やリソース作成は不要です。
 `api.auth.request-tracing` は、存在しないセッションへの `/herdr/rpc` を送り、認証成功時は GitHub 認証とルーティング、401 時は API トークンのストア参照と拒否理由が同じリクエストトレースに出ることを確認します。OTLP 出力が有効な preview の API URL を `E2E_TARGET_API_URL` に、Tempo のクエリ URL（`/api/traces` の手前まで）を `E2E_PARAM_TEMPO_URL` に指定します。Tempo に Bearer 認証が必要な場合は `E2E_TEMPO_BEARER_TOKEN` を使用します。セッションや API トークンは作成しません。

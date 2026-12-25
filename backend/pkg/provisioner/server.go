@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/google/uuid"
 	"io"
 	"log"
 	"net"
@@ -272,6 +273,8 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.HandleFunc("/github-credentials", s.handleGitHubCredentials)
 	mux.HandleFunc("/herdr/rpc", s.handleHerdrRPC)
 	mux.HandleFunc("/herdr/events", s.handleHerdrEvents)
+	mux.HandleFunc("/slack/api/chat.postMessage", s.handleSlackPosting)
+	mux.HandleFunc("/slack/deliveries/", s.handleSlackPosting)
 	mux.HandleFunc("/notifications/send", s.handleCLIBroker)
 	mux.HandleFunc("/internal/usage-events", s.handleCLIBroker)
 	mux.HandleFunc(executorproxy.AuditPath, s.handleExecutorAudit)
@@ -478,20 +481,7 @@ func (s *Server) handleExecutorAudit(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
-	s.mu.RLock()
-	parentURL, id := s.brokerURL, s.brokerSessionID
-	var runtime *sessionsettings.ParentRuntimeConfig
-	if s.activeSettings != nil && s.activeSettings.ParentRuntime != nil {
-		copy := *s.activeSettings.ParentRuntime
-		runtime = &copy
-	}
-	s.mu.RUnlock()
-	token := os.Getenv("SESSION_CONTROL_TOKEN")
-	query := ""
-	if runtime != nil && runtime.Enabled {
-		parentURL, id, token = runtime.Endpoint, runtime.SessionID, runtime.Token
-		query = "?generation=" + strconv.FormatInt(runtime.Generation, 10)
-	}
+	parentURL, id, token, query := s.parentSessionCredential()
 	if parentURL == "" || id == "" || token == "" {
 		w.WriteHeader(http.StatusServiceUnavailable)
 		return
@@ -501,14 +491,88 @@ func (s *Server) handleExecutorAudit(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusRequestEntityTooLarge)
 		return
 	}
-	endpoint := strings.TrimRight(parentURL, "/") + "/internal/session-runtime/" + url.PathEscape(id) + "/executor-audit-events" + query
-	upstream, err := http.NewRequestWithContext(r.Context(), http.MethodPost, endpoint, bytes.NewReader(body))
+	s.forwardSessionRequest(w, r, parentURL, id, token, "/executor-audit-events"+query, bytes.NewReader(body), "application/json", false)
+}
+
+func (s *Server) parentSessionCredential() (parentURL, id, token, query string) {
+	s.mu.RLock()
+	parentURL, id = s.brokerURL, s.brokerSessionID
+	var runtime *sessionsettings.ParentRuntimeConfig
+	if s.activeSettings != nil && s.activeSettings.ParentRuntime != nil {
+		copy := *s.activeSettings.ParentRuntime
+		runtime = &copy
+	}
+	s.mu.RUnlock()
+	token = os.Getenv("SESSION_CONTROL_TOKEN")
+	if runtime != nil && runtime.Enabled {
+		parentURL, id, token = runtime.Endpoint, runtime.SessionID, runtime.Token
+		query = "?generation=" + strconv.FormatInt(runtime.Generation, 10)
+	}
+	return
+}
+
+func (s *Server) handleSlackPosting(w http.ResponseWriter, r *http.Request) {
+	if s.socketPath == "" {
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+	path := r.URL.Path
+	readDelivery := strings.HasPrefix(path, "/slack/deliveries/")
+	if readDelivery {
+		delivery := strings.TrimPrefix(path, "/slack/deliveries/")
+		if _, err := uuid.Parse(delivery); err != nil {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+	}
+	method := http.MethodPost
+	if readDelivery {
+		method = http.MethodGet
+	}
+	if r.Method != method {
+		w.Header().Set("Allow", method)
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	parentURL, id, token, query := s.parentSessionCredential()
+	if parentURL == "" || id == "" || token == "" {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
+	params, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil || len(params["dry_run"]) > 1 {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	if !readDelivery && params.Has("dry_run") {
+		if query == "" {
+			query = "?"
+		} else {
+			query += "&"
+		}
+		query += "dry_run=" + url.QueryEscape(params.Get("dry_run"))
+	}
+	var body io.Reader
+	if !readDelivery {
+		payload, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+		if err != nil {
+			w.WriteHeader(http.StatusRequestEntityTooLarge)
+			return
+		}
+		body = bytes.NewReader(payload)
+	}
+	s.forwardSessionRequest(w, r, parentURL, id, token, path+query, body, "application/json", true)
+}
+
+func (s *Server) forwardSessionRequest(w http.ResponseWriter, r *http.Request, parentURL, id, token, suffix string, body io.Reader, contentType string, returnBody bool) {
+	endpoint := strings.TrimRight(parentURL, "/") + "/internal/session-runtime/" + url.PathEscape(id) + suffix
+	upstream, err := http.NewRequestWithContext(r.Context(), r.Method, endpoint, body)
 	if err != nil {
 		w.WriteHeader(http.StatusBadGateway)
 		return
 	}
 	upstream.Header.Set("Authorization", "Bearer "+token)
-	upstream.Header.Set("Content-Type", "application/json")
+	upstream.Header.Set("Content-Type", contentType)
 	httpClient := *s.client()
 	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := httpClient.Do(upstream)
@@ -517,7 +581,17 @@ func (s *Server) handleExecutorAudit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer resp.Body.Close() //nolint:errcheck
+	if returnBody {
+		for _, name := range []string{"Content-Type", "Retry-After", "X-CCPlant-Slack-Delivery-ID"} {
+			if value := resp.Header.Get(name); value != "" {
+				w.Header().Set(name, value)
+			}
+		}
+	}
 	w.WriteHeader(resp.StatusCode)
+	if returnBody {
+		_, _ = io.Copy(w, resp.Body)
+	}
 }
 
 func allowedCLIBrokerRequest(r *http.Request, sessionID string, policy *agentpolicy.ValidatedPolicy) bool {

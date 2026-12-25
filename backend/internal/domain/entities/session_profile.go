@@ -62,6 +62,7 @@ type SessionProfileConfig struct {
 	resolvedSecretReferences []ProfileSecretReference
 	authorizedTeamIDs        []string
 	githubRepositories       []string
+	slackPosting             *SlackPostingPolicy
 	skills                   []string
 	piPackages               []string
 	files                    []ProfileFile

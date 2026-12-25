@@ -622,6 +622,18 @@ scenarios:
     test: TestSessionManagerSecretsOnlyInstall
     timeout: 2m
     capabilities: [kubernetes-session-inspection]
+  - id: api.session.slack-posting-broker-dry-run
+    category: session
+    description: Slack 投稿の dry-run、永続配送記録、プロファイル変更による投稿制限を実セッションで検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSlackPostingBrokerDryRun
+    timeout: 7m
+    capabilities: [external-session-manager, kubernetes-session-inspection]
+    parameters:
+      live_session: true
+      pool: ""
+      manager_namespace: ""
   - id: api.session.admin-runners-unix-endpoint
     category: session
     description: 実セッションに渡された Unix ソケット接続先と admin runners の HTTP 応答を検証する

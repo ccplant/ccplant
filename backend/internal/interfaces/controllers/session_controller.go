@@ -122,6 +122,7 @@ type SessionController struct {
 	sessionRouteRepo       repositories.SessionRouteRepository
 	settingsRepo           repositories.SettingsRepository
 	slackBotRepo           repositories.SlackBotRepository
+	slackPosting           *SlackPostingController
 	sessionProfileRepo     repositories.SessionProfileRepository
 	contextTemplateRepo    repositories.SessionContextTemplateRepository
 	sessionStateStore      services.SessionStateStore
@@ -323,8 +324,12 @@ func WithSettingsRepository(repo repositories.SettingsRepository) SessionControl
 	}
 }
 
-// WithSlackBotRepository enables authoritative admission checks for signed
-// Slack-triggered /start requests.
+// WithSlackPosting enables session-scoped Slack posting grants.
+func WithSlackPosting(controller *SlackPostingController) SessionControllerOption {
+	return func(c *SessionController) { c.slackPosting = controller }
+}
+
+// WithSlackBotRepository enables authoritative admission checks for signed Slack triggers.
 func WithSlackBotRepository(repo repositories.SlackBotRepository) SessionControllerOption {
 	return func(c *SessionController) {
 		c.slackBotRepo = repo
@@ -697,6 +702,7 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 		return echo.NewHTTPError(500, "failed to preserve session input")
 	}
 	profileResolution := map[string]interface{}{"reason": "profile_repository_unavailable"}
+	var postingProfile *entities.SessionProfile
 	if c.sessionProfileRepo != nil {
 		profile, profileReason, err := c.resolveSessionProfile(
 			ctx.Request().Context(),
@@ -733,6 +739,7 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 			return sessionProfileResolutionHTTPError(err)
 		}
 		applySessionProfile(&startReq, profile, profileCfg, explicitSandbox, explicitDocker)
+		postingProfile = profile
 		if profile != nil && profile.Scope() == entities.ScopeTeam && startReq.Scope != entities.ScopeTeam {
 			source, sourceErr := sessionuc.ResolvePersonalTeamProfileCredentialSource(
 				ctx.Request().Context(), c.settingsRepo, userID, profile.ID(),
@@ -854,8 +861,21 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 		})
 	}
 
+	hasSlackPosting := postingProfile != nil && postingProfile.Config().SlackPosting() != nil
+	if hasSlackPosting {
+		if c.slackPosting == nil {
+			return echo.ErrServiceUnavailable
+		}
+		if err := c.slackPosting.bind(ctx.Request().Context(), sessionID, userID, startReq, postingProfile); err != nil {
+			c.revokeGitHubBrokerLeases(ctx.Request().Context(), sessionID)
+			return err
+		}
+	}
 	session, err := c.sessionCreator.CreateSession(ctx.Request().Context(), sessionID, startReq, userID, userRole, teams)
 	if err != nil {
+		if hasSlackPosting {
+			c.slackPosting.deleteGrant(ctx.Request().Context(), sessionID)
+		}
 		c.revokeGitHubBrokerLeases(ctx.Request().Context(), sessionID)
 		if errors.Is(err, sessionrunnercore.ErrUnauthorized) {
 			return echo.NewHTTPError(http.StatusForbidden, "session workload identity is not allowed")
@@ -3112,6 +3132,9 @@ func (c *SessionController) cleanupRemoteProvisionRequest(ctx context.Context, s
 }
 
 func (c *SessionController) cleanupSessionConfiguration(ctx context.Context, sessionID string) {
+	if c.slackPosting != nil {
+		c.slackPosting.deleteGrant(ctx, sessionID)
+	}
 	store, ok := c.sessionRunnerStore.(sessionConfigurationDeleter)
 	if !ok {
 		return

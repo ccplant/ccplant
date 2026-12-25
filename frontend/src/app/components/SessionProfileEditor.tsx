@@ -141,6 +141,8 @@ export default function SessionProfileEditor({
   const [systemPromptMode, setSystemPromptMode] = useState<'override' | 'append'>('override')
   const [policyYaml, setPolicyYaml] = useState('')
   const [authorizedTeamIds, setAuthorizedTeamIds] = useState('')
+  const [slackBotID, setSlackBotID] = useState('')
+  const [slackChannels, setSlackChannels] = useState('')
   const [githubRepositories, setGitHubRepositories] = useState('')
   const [linkedConnections, setLinkedConnections] = useState<GitHubIdentity[]>([])
   const [connectionId, setConnectionId] = useState('')
@@ -312,6 +314,8 @@ export default function SessionProfileEditor({
       setSystemPromptMode(cfg?.system_prompt_mode ?? 'override')
       setPolicyYaml(cfg?.policy_yaml ?? '')
       setAuthorizedTeamIds((cfg?.authorized_team_ids ?? []).join('\n'))
+      setSlackBotID(cfg?.slack_posting?.slackbot_id ?? '')
+      setSlackChannels((cfg?.slack_posting?.allowed_channel_ids ?? []).join('\n'))
       setGitHubRepositories((cfg?.github_repositories ?? []).join('\n'))
       setConnectionId(cfg?.params?.connection_id ?? '')
 
@@ -656,7 +660,8 @@ export default function SessionProfileEditor({
 
       const extraConfig = { ...editingProfile?.config }
       const parsedPiPackages = piPackages.split('\n').map(value => value.trim()).filter(Boolean)
-      for (const key of ['settings_team_id', 'compatible_api_secret_id', 'compatible_api_secret_ids', 'codex_connection', 'claude_connection', 'pi_connection', 'environment', 'tags', 'pool', 'mcp_servers', 'params', 'sandbox_policy_id', 'session_ttl', 'unsynced_file_paths', 'source_session_profile_id', 'secret_ids', 'authorized_team_ids', 'github_repositories', 'skills', 'pi_packages', 'files', 'repositories', 'command_wrapper_template', 'system_prompt', 'system_prompt_mode', 'session_state', 'policy_yaml'] as const) delete extraConfig[key]
+      for (const key of ['settings_team_id', 'compatible_api_secret_id', 'compatible_api_secret_ids', 'codex_connection', 'claude_connection', 'pi_connection', 'environment', 'tags', 'pool', 'mcp_servers', 'params', 'sandbox_policy_id', 'session_ttl', 'unsynced_file_paths', 'source_session_profile_id', 'secret_ids', 'authorized_team_ids', 'github_repositories', 'slack_posting', 'skills', 'pi_packages', 'files', 'repositories', 'command_wrapper_template', 'system_prompt', 'system_prompt_mode', 'session_state', 'policy_yaml'] as const) delete extraConfig[key]
+      const allowedSlackChannels = slackChannels.split('\n').map(value => value.trim()).filter(Boolean)
       const parsedGitHubRepositories = githubRepositories.split('\n').map(value => value.trim()).filter(Boolean)
       const parsedAuthorizedTeamIds = authorizedTeamIds.split('\n').map(value => value.trim()).filter(Boolean)
       const compatibleSecrets: Partial<Record<CompatibleAPIProvider, string>> = {}
@@ -697,6 +702,9 @@ export default function SessionProfileEditor({
         ...(sourceProfileId.trim() ? { source_session_profile_id: sourceProfileId.trim() } : {}),
         ...(selectedSecretIds.length > 0 ? { secret_ids: selectedSecretIds } : {}),
         ...(parsedAuthorizedTeamIds.length > 0 ? { authorized_team_ids: parsedAuthorizedTeamIds } : {}),
+        ...(slackBotID.trim() || allowedSlackChannels.length > 0 ? {
+          slack_posting: { slackbot_id: slackBotID.trim(), allowed_channel_ids: allowedSlackChannels },
+        } : {}),
         ...(parsedGitHubRepositories.length > 0 ? { github_repositories: parsedGitHubRepositories } : {}),
         ...(skills.length > 0 ? { skills } : {}),
         ...(parsedPiPackages.length > 0 ? { pi_packages: parsedPiPackages } : {}),
@@ -1048,6 +1056,22 @@ export default function SessionProfileEditor({
                 className="w-full rounded-md border bg-white p-2 font-mono text-xs dark:bg-gray-800" />
               <p className="mt-2 text-xs text-gray-500">1行に1つ、RE2正規表現を指定します。リポジトリ名全体に適用され、チーム設定のリストに追加されます。</p>
             </div>
+
+            <fieldset className="space-y-3">
+              <legend className="text-sm font-medium">Slack 投稿</legend>
+              <div>
+                <label htmlFor="profile-slack-bot" className="block text-sm mb-1">CCPlant Slackbot ID</label>
+                <input id="profile-slack-bot" value={slackBotID} disabled={isSubmitting}
+                  onChange={event => { setSlackBotID(event.target.value); setDirty(true) }}
+                  className="w-full rounded-md border bg-white p-2 text-sm dark:bg-gray-800" />
+              </div>
+              <div>
+                <label htmlFor="profile-slack-channels" className="block text-sm mb-1">投稿を許可するチャンネル ID（1 行に 1 つ）</label>
+                <textarea id="profile-slack-channels" value={slackChannels} disabled={isSubmitting} rows={3}
+                  onChange={event => { setSlackChannels(event.target.value); setDirty(true) }}
+                  className="w-full rounded-md border bg-white p-2 font-mono text-xs dark:bg-gray-800" />
+              </div>
+            </fieldset>
 
             </div>}
             {active.slug === 'agent' && <div className="space-y-5">

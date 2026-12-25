@@ -286,3 +286,37 @@ func TestCLIBrokerPolicyControlsResourceActions(t *testing.T) {
 		}
 	}
 }
+
+func TestSlackPostingBrokerForwardsSessionCredential(t *testing.T) {
+	const payload = `{"channel":"C0123","attachments":[{"text":"sample"}]}`
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/internal/session-runtime/public-session/slack/api/chat.postMessage" ||
+			r.URL.Query().Get("dry_run") != "true" || r.URL.Query().Get("generation") != "2" {
+			t.Errorf("upstream path: %s", r.URL.RequestURI())
+		}
+		if r.Header.Get("Authorization") != "Bearer runtime-token" {
+			t.Error("upstream did not receive the runtime credential")
+		}
+		var body json.RawMessage
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || string(body) != payload {
+			t.Errorf("upstream payload = %s, err = %v", body, err)
+		}
+		w.Header().Set("X-CCPlant-Slack-Delivery-ID", "record-id")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+
+	server := NewWithSocket(filepath.Join(t.TempDir(), "provisioner.sock"), "")
+	server.activeSettings = &sessionsettings.SessionSettings{
+		ParentRuntime: &sessionsettings.ParentRuntimeConfig{
+			Enabled: true, Endpoint: upstream.URL, SessionID: "public-session", Generation: 2, Token: "runtime-token",
+		},
+	}
+	req := httptest.NewRequest(http.MethodPost, "/slack/api/chat.postMessage?dry_run=true&generation=99", strings.NewReader(payload))
+	req.Header.Set("Authorization", "Bearer caller-token")
+	resp := httptest.NewRecorder()
+	server.handleSlackPosting(resp, req)
+	if resp.Code != http.StatusOK || resp.Header().Get("X-CCPlant-Slack-Delivery-ID") != "record-id" {
+		t.Fatalf("broker response: %d %s", resp.Code, resp.Body.String())
+	}
+}

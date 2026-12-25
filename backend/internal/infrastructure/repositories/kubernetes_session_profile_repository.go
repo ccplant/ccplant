@@ -83,6 +83,7 @@ type sessionProfileConfigJSON struct {
 	CompatibleAPISecretIDs map[string]string            `json:"compatible_api_secret_ids,omitempty"`
 	SecretIDs              []string                     `json:"secret_ids,omitempty"`
 	AuthorizedTeamIDs      []string                     `json:"authorized_team_ids,omitempty"`
+	SlackPosting           *entities.SlackPostingPolicy `json:"slack_posting,omitempty"`
 	GitHubRepositories     []string                     `json:"github_repositories,omitempty"`
 	Skills                 []string                     `json:"skills,omitempty"`
 	PiPackages             []string                     `json:"pi_packages,omitempty"`
@@ -922,6 +923,7 @@ func (r *KubernetesSessionProfileRepository) jsonToEntity(pj *sessionProfileJSON
 	cfg.SetSecretIDs(pj.Config.SecretIDs)
 	cfg.SetCompatibleAPISecretID(pj.Config.CompatibleAPISecretID)
 	cfg.SetCompatibleAPISecretIDs(pj.Config.CompatibleAPISecretIDs)
+	cfg.SetSlackPosting(pj.Config.SlackPosting)
 	cfg.SetGitHubRepositories(pj.Config.GitHubRepositories)
 	cfg.SetSkills(pj.Config.Skills)
 	cfg.SetPiPackages(pj.Config.PiPackages)
@@ -989,6 +991,7 @@ func (r *KubernetesSessionProfileRepository) entityToJSON(profile *entities.Sess
 			SecretIDs:              cfg.SecretIDs(),
 			CompatibleAPISecretID:  cfg.CompatibleAPISecretID(),
 			CompatibleAPISecretIDs: cfg.CompatibleAPISecretIDs(),
+			SlackPosting:           cfg.SlackPosting(),
 			GitHubRepositories:     cfg.GitHubRepositories(),
 			Skills:                 cfg.Skills(),
 			PiPackages:             cfg.PiPackages(),

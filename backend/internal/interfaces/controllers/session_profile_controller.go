@@ -65,6 +65,7 @@ type SessionProfileConfigRequest struct {
 	CompatibleAPISecretIDs map[string]string            `json:"compatible_api_secret_ids,omitempty"`
 	SecretIDs              []string                     `json:"secret_ids,omitempty"`
 	AuthorizedTeamIDs      []string                     `json:"authorized_team_ids,omitempty"`
+	SlackPosting           *entities.SlackPostingPolicy `json:"slack_posting,omitempty"`
 	GitHubRepositories     []string                     `json:"github_repositories,omitempty"`
 	Skills                 []string                     `json:"skills,omitempty"`
 	PiPackages             []string                     `json:"pi_packages,omitempty"`
@@ -147,6 +148,7 @@ type SessionProfileConfigResponse struct {
 	CompatibleAPISecretIDs map[string]string                    `json:"compatible_api_secret_ids,omitempty"`
 	SecretIDs              []string                             `json:"secret_ids,omitempty"`
 	AuthorizedTeamIDs      []string                             `json:"authorized_team_ids,omitempty"`
+	SlackPosting           *entities.SlackPostingPolicy         `json:"slack_posting,omitempty"`
 	GitHubRepositories     []string                             `json:"github_repositories,omitempty"`
 	Skills                 []string                             `json:"skills,omitempty"`
 	PiPackages             []string                             `json:"pi_packages,omitempty"`
@@ -779,6 +781,9 @@ func validateSessionProfileConfig(config entities.SessionProfileConfig) error {
 			return err
 		}
 	}
+	if err := config.SlackPosting().Validate(); err != nil {
+		return err
+	}
 	if _, err := normalizeRepositoryPatterns(config.GitHubRepositories()); err != nil {
 		return err
 	}
@@ -990,6 +995,7 @@ func (c *SessionProfileController) requestToConfig(req SessionProfileConfigReque
 		cfg.SetCompatibleAPISecretID(*req.CompatibleAPISecretID)
 	}
 	cfg.SetCompatibleAPISecretIDs(req.CompatibleAPISecretIDs)
+	cfg.SetSlackPosting(req.SlackPosting)
 	if repositories, err := normalizeRepositoryPatterns(req.GitHubRepositories); err == nil {
 		cfg.SetGitHubRepositories(repositories)
 	} else {
@@ -1070,6 +1076,7 @@ func (c *SessionProfileController) toResponse(p *entities.SessionProfile) Sessio
 			SecretIDs:              cfg.SecretIDs(),
 			CompatibleAPISecretID:  cfg.CompatibleAPISecretID(),
 			CompatibleAPISecretIDs: cfg.CompatibleAPISecretIDs(),
+			SlackPosting:           cfg.SlackPosting(),
 			GitHubRepositories:     cfg.GitHubRepositories(),
 			Skills:                 cfg.Skills(),
 			PiPackages:             cfg.PiPackages(),

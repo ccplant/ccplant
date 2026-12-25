@@ -2,8 +2,12 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"net/http"
+	"os"
+	"slices"
+	"strings"
 
 	"github.com/labstack/echo/v4"
 	sessionallocation "github.com/takutakahashi/agentapi-proxy/internal/core/sessionallocation"
@@ -67,6 +71,7 @@ type HandlerRegistry struct {
 	sessionControlReaderController *controllers.SessionControlReaderController
 	esmControlController           *controllers.ESMControlController
 	sessionRuntimeController       *controllers.SessionRuntimeController
+	slackPostingController         *controllers.SlackPostingController
 	sessionSecretController        *controllers.SessionSecretController
 	sessionPoolController          *controllers.SessionPoolController
 	usageController                *controllers.UsageController
@@ -203,7 +208,8 @@ func NewRouter(e *echo.Echo, server *Server) *Router {
 	// KubernetesSessionManager.CreateSession() via the injected ServiceAccountEnsurer.
 	sessionTTLDeletions := sessionttl.NewKVRepository(server.GetApplicationKVStore(), server.namespace)
 	var slackBotRepo portrepos.SlackBotRepository
-	if cfg := server.GetConfig(); cfg != nil && (cfg.Worker.ControlAPIToken != "" || cfg.Worker.SlackAPIToken != "") {
+	sqlPosting := configuredKVBackend(server.config.KVStore) != "kubernetes" && server.kvStore != nil
+	if cfg := server.GetConfig(); cfg != nil && (cfg.Worker.ControlAPIToken != "" || cfg.Worker.SlackAPIToken != "" || sqlPosting) {
 		namespace := cfg.KVStore.Namespace
 		if namespace == "" {
 			namespace = "default"
@@ -227,8 +233,13 @@ func NewRouter(e *echo.Echo, server *Server) *Router {
 		controllers.WithSessionTTLDeletionRepository(sessionTTLDeletions),
 		controllers.WithRouteStatusEventBus(server.routeStatusBus),
 	}
+	var slackPostingController *controllers.SlackPostingController
 	if slackBotRepo != nil {
 		sessionControllerOptions = append(sessionControllerOptions, controllers.WithSlackBotRepository(slackBotRepo))
+		if server.sessionProfileRepo != nil && sqlPosting {
+			slackPostingController = buildSlackPostingController(server, slackBotRepo, githubConnectionsController)
+			sessionControllerOptions = append(sessionControllerOptions, controllers.WithSlackPosting(slackPostingController))
+		}
 	}
 	if githubConnectionsController != nil {
 		sessionControllerOptions = append(sessionControllerOptions, controllers.WithGitHubTokenResolver(githubConnectionsController))
@@ -455,6 +466,7 @@ func NewRouter(e *echo.Echo, server *Server) *Router {
 			sessionControlReaderController: sessionControlReaderController,
 			esmControlController:           esmControlController,
 			sessionRuntimeController:       sessionRuntimeController,
+			slackPostingController:         slackPostingController,
 			sessionSecretController:        sessionSecretController,
 			sessionPoolController:          sessionPoolController,
 			usageController:                usageController,
@@ -712,6 +724,10 @@ func (r *Router) registerCoreRoutes() error {
 		r.echo.GET("/internal/external-session-managers/:managerId/control/commands", r.handlers.esmControlController.WaitCommands)
 		r.echo.POST("/internal/external-session-managers/:managerId/control/frames", r.handlers.esmControlController.AppendFrames)
 		log.Printf("[ROUTES] Internal outbound ESM control endpoints registered")
+	}
+	if handler := r.handlers.slackPostingController; handler != nil {
+		r.echo.POST("/internal/session-runtime/:sessionId/slack/api/chat.postMessage", handler.Post)
+		r.echo.GET("/internal/session-runtime/:sessionId/slack/deliveries/:deliveryId", handler.Get)
 	}
 	if r.handlers.sessionRuntimeController != nil {
 		r.echo.GET("/internal/session-runtime/:sessionId/requests", r.handlers.sessionRuntimeController.WaitRequests)
@@ -1067,4 +1083,71 @@ func (r *Router) registerCustomHandlers() error {
 	}
 
 	return nil
+}
+
+func buildSlackPostingController(server *Server, bots portrepos.SlackBotRepository, github *controllers.GitHubConnectionsController) *controllers.SlackPostingController {
+	cfg := server.GetConfig()
+	namespace := cfg.KVStore.Namespace
+	if namespace == "" {
+		namespace = "default"
+	}
+	client := server.GetPersistenceClient()
+	resolver := slackbot.NewSlackChannelResolver(client, namespace).WithSettingsRepository(server.settingsRepo)
+	resolveToken := func(ctx context.Context, bot *entities.SlackBot) (string, error) {
+		if bot.SettingsSecretID() != "" {
+			owner := bot.UserID()
+			if bot.Scope() == entities.ScopeTeam {
+				owner = bot.TeamID()
+			}
+			return resolver.GetSettingsSecretValue(ctx, owner, bot.SettingsSecretID(), bot.SettingsBotTokenKey())
+		}
+		secretName := bot.BotTokenSecretName()
+		if secretName == repositories.SlackBotSecretPrefix+bot.ID() {
+			return resolver.GetBotToken(ctx, secretName, "bot-token")
+		}
+		cfg := server.GetConfig()
+		configuredSecret := cfg.KubernetesSession.SlackBotTokenSecretName
+		managedBot := slices.ContainsFunc(strings.Split(cfg.Slack.PostingManagedBotIDs, ","), func(id string) bool {
+			return strings.TrimSpace(id) == bot.ID()
+		})
+		if !managedBot || (secretName != "" && secretName != configuredSecret) {
+			return "", fmt.Errorf("no authorized Slack posting credential")
+		}
+		if cfg.Slack.BotToken != "" {
+			return cfg.Slack.BotToken, nil
+		}
+		if token := os.Getenv("SLACK_BOT_TOKEN"); token != "" {
+			return token, nil
+		}
+		if cfg.KubernetesSession.SlackBotTokenSecretName != "" {
+			return resolver.GetBotToken(ctx, cfg.KubernetesSession.SlackBotTokenSecretName, cfg.KubernetesSession.SlackBotTokenSecretKey)
+		}
+		return "", fmt.Errorf("no Slack bot token configured")
+	}
+	teamMember := func(ctx context.Context, principal, team string) bool {
+		if server.teamConfigRepo == nil {
+			return false
+		}
+		if entry, err := server.teamConfigRepo.FindByTeamID(ctx, team); err == nil && entry != nil && entry.IsOwner(principal) {
+			return true
+		}
+		if github == nil {
+			return false
+		}
+		memberships, _, err := github.ResolveTeamMemberships(ctx, principal)
+		if err != nil {
+			return false
+		}
+		external := make([]entities.GitHubTeamMembership, 0, len(memberships))
+		for _, member := range memberships {
+			if member.Organization+"/"+member.TeamSlug == team {
+				return true
+			}
+			external = append(external, entities.GitHubTeamMembership{ConnectionID: member.ConnectionID, Organization: member.Organization, TeamSlug: member.TeamSlug})
+		}
+		teams, _, err := services.NewTeamMembershipResolver(server.teamConfigRepo, nil).ResolveForPrincipal(ctx, external, principal)
+		return err == nil && slices.Contains(teams, team)
+	}
+	return controllers.NewSlackPostingController(client.CoreV1().ConfigMaps(namespace), server.sessionProfileRepo,
+		bots, server.sessionRouteRepo, server.sessionManager, resolveToken, teamMember)
 }

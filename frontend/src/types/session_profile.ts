@@ -46,6 +46,7 @@ export interface ProfileRepository {
 
 // Session profile config
 export interface SessionProfileConfig {
+  slack_posting?: { slackbot_id: string; allowed_channel_ids: string[] }
   settings_team_id?: string;
   codex_connection?: ModelConnection | null;
   claude_connection?: ModelConnection | null;
