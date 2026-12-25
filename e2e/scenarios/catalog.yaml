@@ -622,6 +622,20 @@ scenarios:
     test: TestSessionManagerSecretsOnlyInstall
     timeout: 2m
     capabilities: [kubernetes-session-inspection]
+  - id: frontend.integration.profile-slack-posting-credentials
+    category: integration
+    description: プロファイルで既定 Slackbot を選び、トークン Secret を作成して保存・再表示する
+    kind: playwright
+    file: profile-slack-posting-credentials.spec.ts
+    tag: "@profile-slack-posting-credentials"
+    timeout: 2m
+  - id: api.session.profile-slack-posting-credentials
+    category: session
+    description: 既定 Slackbot とトークン Secret の参照を保存し、無効な参照と複数指定を拒否する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestProfileSlackPostingCredentials
+    timeout: 2m
   - id: api.session.slack-posting-broker-dry-run
     category: session
     description: Slack 投稿の dry-run、永続配送記録、プロファイル変更による投稿制限を実セッションで検証する

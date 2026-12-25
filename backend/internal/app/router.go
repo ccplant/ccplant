@@ -1094,21 +1094,24 @@ func buildSlackPostingController(server *Server, bots portrepos.SlackBotReposito
 	client := server.GetPersistenceClient()
 	resolver := slackbot.NewSlackChannelResolver(client, namespace).WithSettingsRepository(server.settingsRepo)
 	resolveToken := func(ctx context.Context, bot *entities.SlackBot) (string, error) {
-		if bot.SettingsSecretID() != "" {
+		if bot != nil && bot.SettingsSecretID() != "" {
 			owner := bot.UserID()
 			if bot.Scope() == entities.ScopeTeam {
 				owner = bot.TeamID()
 			}
 			return resolver.GetSettingsSecretValue(ctx, owner, bot.SettingsSecretID(), bot.SettingsBotTokenKey())
 		}
-		secretName := bot.BotTokenSecretName()
-		if secretName == repositories.SlackBotSecretPrefix+bot.ID() {
-			return resolver.GetBotToken(ctx, secretName, "bot-token")
+		botID, secretName := entities.DefaultSlackPostingBotID, ""
+		if bot != nil {
+			botID, secretName = bot.ID(), bot.BotTokenSecretName()
+			if secretName == repositories.SlackBotSecretPrefix+botID {
+				return resolver.GetBotToken(ctx, secretName, "bot-token")
+			}
 		}
 		cfg := server.GetConfig()
 		configuredSecret := cfg.KubernetesSession.SlackBotTokenSecretName
 		managedBot := slices.ContainsFunc(strings.Split(cfg.Slack.PostingManagedBotIDs, ","), func(id string) bool {
-			return strings.TrimSpace(id) == bot.ID()
+			return strings.TrimSpace(id) == botID
 		})
 		if !managedBot || (secretName != "" && secretName != configuredSecret) {
 			return "", fmt.Errorf("no authorized Slack posting credential")
@@ -1149,5 +1152,5 @@ func buildSlackPostingController(server *Server, bots portrepos.SlackBotReposito
 		return err == nil && slices.Contains(teams, team)
 	}
 	return controllers.NewSlackPostingController(client.CoreV1().ConfigMaps(namespace), server.sessionProfileRepo,
-		bots, server.sessionRouteRepo, server.sessionManager, resolveToken, teamMember)
+		bots, server.sessionRouteRepo, server.sessionManager, resolveToken, teamMember, server.settingsRepo)
 }

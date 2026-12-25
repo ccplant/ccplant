@@ -1129,20 +1129,18 @@ func validateProfileSettingsTeam(user *entities.User, profile *entities.SessionP
 func (c *SessionProfileController) validateProfileSecrets(ctx context.Context, profile *entities.SessionProfile, cfg entities.SessionProfileConfig) error {
 	ids := cfg.SecretIDs()
 	compatibleIDs := cfg.EffectiveCompatibleAPISecretIDs()
-	if len(ids) == 0 && len(compatibleIDs) == 0 {
+	posting := cfg.SlackPosting()
+	if len(ids) == 0 && len(compatibleIDs) == 0 && (posting == nil || posting.SecretID == "") {
 		return nil
 	}
-	settingsName := cfg.SettingsTeamID()
-	if settingsName == "" {
-		if profile.Scope() == entities.ScopeTeam {
-			settingsName = profile.TeamID()
-		} else {
-			settingsName = profile.UserID()
-		}
-	}
-	settings, err := c.settingsRepo.FindByName(ctx, settingsName)
+	settings, err := c.settingsRepo.FindByName(ctx, entities.SlackPostingSettingsOwner(profile, cfg))
 	if err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "referenced settings secrets were not found")
+	}
+	if posting != nil && posting.SecretID != "" {
+		if _, err := settings.SlackPostingToken(posting.SecretID); err != nil {
+			return echo.NewHTTPError(http.StatusBadRequest, err.Error())
+		}
 	}
 	available := make(map[string]struct{})
 	for _, secret := range settings.SecretSettings() {

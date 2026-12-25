@@ -21,6 +21,7 @@ import { SandboxPolicy } from '../../types/sandbox_policy'
 import { LogicalSessionPool } from '../../types/session_pool'
 import { createAgentAPIProxyClientFromStorage } from '../../lib/agentapi-proxy-client'
 import { useTeamScope } from '../../contexts/TeamScopeContext'
+import type { SlackBot } from '../../types/slackbot'
 import type { SettingsSecret } from '../../types/settings'
 import type { APIMCPServerConfig } from '../../types/settings'
 import { MCPServerSettings } from '../../components/settings/MCPServerSettings'
@@ -62,6 +63,8 @@ const profileSections = [
 ]
 
 const MIGRATE_COMPATIBLE_API_SECRET = 'migrate-saved-connection'
+const SLACK_BOT_SECRET_TAG = 'slack-bot-token'
+const SLACK_SECRET_PREFIX = 'secret:'
 const COMPATIBLE_API_SECRET_TAG = 'compatible-api-settings'
 const compatibleAPILabels = { codex: 'Codex', claude: 'Claude Code', pi: 'Pi' }
 const compatibleAPIDefaultPaths = { codex: '/responses', claude: '/v1/messages', pi: '/chat/completions' }
@@ -125,7 +128,8 @@ export default function SessionProfileEditor({
   const [sourceProfileId, setSourceProfileId] = useState('')
   const [availableProfiles, setAvailableProfiles] = useState<SessionProfile[]>([])
   const [availableSecrets, setAvailableSecrets] = useState<SettingsSecret[]>([])
-  const compatibleAPISecretDialog = useRef<HTMLDialogElement>(null)
+  const secretDialog = useRef<HTMLDialogElement>(null)
+  const [secretKind, setSecretKind] = useState<'compatible' | 'slack'>('compatible')
   const [secretDraft, setSecretDraft] = useState<Record<string, string>>({})
   const [secretError, setSecretError] = useState('')
   const [creatingSecret, setCreatingSecret] = useState(false)
@@ -141,7 +145,8 @@ export default function SessionProfileEditor({
   const [systemPromptMode, setSystemPromptMode] = useState<'override' | 'append'>('override')
   const [policyYaml, setPolicyYaml] = useState('')
   const [authorizedTeamIds, setAuthorizedTeamIds] = useState('')
-  const [slackBotID, setSlackBotID] = useState('')
+  const [slackCredential, setSlackCredential] = useState('')
+  const [slackBots, setSlackBots] = useState<SlackBot[]>([])
   const [slackChannels, setSlackChannels] = useState('')
   const [githubRepositories, setGitHubRepositories] = useState('')
   const [linkedConnections, setLinkedConnections] = useState<GitHubIdentity[]>([])
@@ -267,6 +272,21 @@ export default function SessionProfileEditor({
     return () => { active = false }
   }, [scope, teamId, settingsTeamId, editingProfile?.version])
 
+  useEffect(() => {
+    if (section !== 'authentication') return
+    let active = true
+    setSlackBots([])
+    const loadBots = async () => {
+      const client = createAgentAPIProxyClientFromStorage()
+      if (scope === 'team' && !teamId) return
+      const params = scope === 'team' ? { scope, team_id: teamId } : {}
+      const result = await client.getSlackBots({ ...params, status: 'active' })
+      if (active) setSlackBots(result.slackbots)
+    }
+    void loadBots().catch(() => { if (active) setSlackBots([]) })
+    return () => { active = false }
+  }, [scope, teamId, section])
+
   // Initialize form when editing
   useEffect(() => {
     if (editingProfile) {
@@ -314,7 +334,9 @@ export default function SessionProfileEditor({
       setSystemPromptMode(cfg?.system_prompt_mode ?? 'override')
       setPolicyYaml(cfg?.policy_yaml ?? '')
       setAuthorizedTeamIds((cfg?.authorized_team_ids ?? []).join('\n'))
-      setSlackBotID(cfg?.slack_posting?.slackbot_id ?? '')
+      setSlackCredential(cfg?.slack_posting?.secret_id
+        ? SLACK_SECRET_PREFIX + cfg.slack_posting.secret_id
+        : cfg?.slack_posting?.slackbot_id ?? '')
       setSlackChannels((cfg?.slack_posting?.allowed_channel_ids ?? []).join('\n'))
       setGitHubRepositories((cfg?.github_repositories ?? []).join('\n'))
       setConnectionId(cfg?.params?.connection_id ?? '')
@@ -406,6 +428,8 @@ export default function SessionProfileEditor({
       setSystemPromptMode('override')
       setPolicyYaml('')
       setAuthorizedTeamIds('')
+      setSlackCredential('')
+      setSlackChannels('')
       setAvailableProfiles([])
       setDockerEnabled(false)
       setDockerRegistries([])
@@ -511,24 +535,34 @@ export default function SessionProfileEditor({
     setProfileRepositories(current => current.filter((_, i) => i !== index))
   }
 
-  const createCompatibleAPISecret = async (event: React.FormEvent) => {
+  const createProfileSecret = async (event: React.FormEvent) => {
     event.preventDefault()
     if (creatingSecret) return
     setCreatingSecret(true)
     setSecretError('')
     try {
-      const values = compatibleAPISecretValues(secretDraft)
+      const isSlack = secretKind === 'slack'
+      const token = secretDraft.bot_token?.trim() ?? ''
+      if (isSlack && !/^(xoxb-|xoxe\.xoxb-).+/.test(token)) {
+        throw new Error('Slack Bot User OAuth Token を入力してください')
+      }
+      const values = isSlack ? { bot_token: token } : compatibleAPISecretValues(secretDraft)
       const client = createAgentAPIProxyClientFromStorage()
       const owner = settingsTeamId || (scope === 'team' ? teamId : (await client.getUserInfo()).principal_id)
       if (!owner) throw new Error('シークレットの保存先を確認できませんでした')
       const secret = await client.createSettingsSecret(owner, {
-        name: secretDraft.name?.trim() || '互換 API',
-        tags: [COMPATIBLE_API_SECRET_TAG],
+        name: secretDraft.name?.trim() || (isSlack ? 'Slackbot' : '互換 API'),
+        tags: [isSlack ? SLACK_BOT_SECRET_TAG : COMPATIBLE_API_SECRET_TAG],
         values,
       })
       setAvailableSecrets(secrets => [...secrets.filter(item => item.id !== secret.id), secret])
-      setCreatedSecretName(secret.name)
-      compatibleAPISecretDialog.current?.close()
+      if (isSlack) {
+        setSlackCredential(SLACK_SECRET_PREFIX + secret.id)
+        setDirty(true)
+      } else {
+        setCreatedSecretName(secret.name)
+      }
+      secretDialog.current?.close()
     } catch (error) {
       setSecretError(error instanceof Error ? error.message : 'シークレットの作成に失敗しました')
     } finally {
@@ -662,6 +696,9 @@ export default function SessionProfileEditor({
       const parsedPiPackages = piPackages.split('\n').map(value => value.trim()).filter(Boolean)
       for (const key of ['settings_team_id', 'compatible_api_secret_id', 'compatible_api_secret_ids', 'codex_connection', 'claude_connection', 'pi_connection', 'environment', 'tags', 'pool', 'mcp_servers', 'params', 'sandbox_policy_id', 'session_ttl', 'unsynced_file_paths', 'source_session_profile_id', 'secret_ids', 'authorized_team_ids', 'github_repositories', 'slack_posting', 'skills', 'pi_packages', 'files', 'repositories', 'command_wrapper_template', 'system_prompt', 'system_prompt_mode', 'session_state', 'policy_yaml'] as const) delete extraConfig[key]
       const allowedSlackChannels = slackChannels.split('\n').map(value => value.trim()).filter(Boolean)
+      if (slackCredential && allowedSlackChannels.length === 0) {
+        throw new Error('Slack 投稿を許可するチャンネル ID を入力してください')
+      }
       const parsedGitHubRepositories = githubRepositories.split('\n').map(value => value.trim()).filter(Boolean)
       const parsedAuthorizedTeamIds = authorizedTeamIds.split('\n').map(value => value.trim()).filter(Boolean)
       const compatibleSecrets: Partial<Record<CompatibleAPIProvider, string>> = {}
@@ -702,8 +739,13 @@ export default function SessionProfileEditor({
         ...(sourceProfileId.trim() ? { source_session_profile_id: sourceProfileId.trim() } : {}),
         ...(selectedSecretIds.length > 0 ? { secret_ids: selectedSecretIds } : {}),
         ...(parsedAuthorizedTeamIds.length > 0 ? { authorized_team_ids: parsedAuthorizedTeamIds } : {}),
-        ...(slackBotID.trim() || allowedSlackChannels.length > 0 ? {
-          slack_posting: { slackbot_id: slackBotID.trim(), allowed_channel_ids: allowedSlackChannels },
+        ...(slackCredential ? {
+          slack_posting: {
+            ...(slackCredential.startsWith(SLACK_SECRET_PREFIX)
+              ? { secret_id: slackCredential.slice(SLACK_SECRET_PREFIX.length) }
+              : { slackbot_id: slackCredential }),
+            allowed_channel_ids: allowedSlackChannels,
+          },
         } : {}),
         ...(parsedGitHubRepositories.length > 0 ? { github_repositories: parsedGitHubRepositories } : {}),
         ...(skills.length > 0 ? { skills } : {}),
@@ -770,6 +812,13 @@ export default function SessionProfileEditor({
     if (!dirty || window.confirm('未保存の変更があります。破棄して移動しますか？')) onClose()
   }
   const nav = <SideNav groups={groups} activeHref={hrefFor(active.slug)} ariaLabel="セッションプロファイルの設定" header={<div className="px-3 py-2"><p className="text-xs text-gray-500">{isEditing ? 'セッションプロファイル' : '新しいプロファイル'} · {scope === 'team' ? teamId : '個人'}</p><p className="truncate font-semibold">{name || '名前未設定'}</p></div>} />
+  const slackSecrets = availableSecrets.filter(secret =>
+    secret.tags?.includes(SLACK_BOT_SECRET_TAG) && secret.keys?.includes('bot_token'))
+  const savedSlackSecret = slackCredential.startsWith(SLACK_SECRET_PREFIX)
+    && !slackSecrets.some(secret => SLACK_SECRET_PREFIX + secret.id === slackCredential)
+  const savedSlackBot = slackCredential && slackCredential !== 'default'
+    && !slackCredential.startsWith(SLACK_SECRET_PREFIX) && !slackBots.some(bot => bot.id === slackCredential)
+
   const renderCompatibleAPISecret = (agent: CompatibleAPIProvider) => {
     const id = compatibleAPISecretIds[agent] ?? ''
     const label = compatibleAPILabels[agent]
@@ -982,7 +1031,7 @@ export default function SessionProfileEditor({
             {active.slug === 'inheritance' && <div className="space-y-5">
             <div>
               <label htmlFor="profile-settings-team" className="block text-sm font-medium mb-1">ベースにする設定</label>
-              <select id="profile-settings-team" value={settingsTeamId} onChange={e => { setSettingsTeamId(e.target.value); setCompatibleAPISecretIds({}); setCreatedSecretName(''); setDirty(true) }} className="w-full px-3 py-2 text-sm border rounded-lg dark:bg-gray-700 dark:text-white">
+              <select id="profile-settings-team" value={settingsTeamId} onChange={e => { setSettingsTeamId(e.target.value); if (slackCredential.startsWith(SLACK_SECRET_PREFIX)) setSlackCredential(''); setCompatibleAPISecretIds({}); setCreatedSecretName(''); setDirty(true) }} className="w-full px-3 py-2 text-sm border rounded-lg dark:bg-gray-700 dark:text-white">
                 <option value="">既定の個人・チーム設定</option>
                 {[...new Set([...availableTeams, ...(settingsTeamId ? [settingsTeamId] : [])])].filter(team => {
                   const scope = editingProfile ?? createScope ?? getScopeParams()
@@ -1013,7 +1062,7 @@ export default function SessionProfileEditor({
             </div>}
             {active.slug === 'authentication' && <div className="space-y-5">
             <div className="space-y-2 rounded-lg border p-4">
-              <button type="button" onClick={() => compatibleAPISecretDialog.current?.showModal()}
+              <button type="button" onClick={() => { setSecretKind('compatible'); secretDialog.current?.showModal() }}
                 className="rounded-md border px-3 py-2 text-sm font-medium hover:bg-gray-50 dark:hover:bg-gray-800">
                 互換 API シークレットを新規作成
               </button>
@@ -1060,17 +1109,30 @@ export default function SessionProfileEditor({
             <fieldset className="space-y-3">
               <legend className="text-sm font-medium">Slack 投稿</legend>
               <div>
-                <label htmlFor="profile-slack-bot" className="block text-sm mb-1">CCPlant Slackbot ID</label>
-                <input id="profile-slack-bot" value={slackBotID} disabled={isSubmitting}
-                  onChange={event => { setSlackBotID(event.target.value); setDirty(true) }}
-                  className="w-full rounded-md border bg-white p-2 text-sm dark:bg-gray-800" />
+                <label htmlFor="profile-slack-bot" className="block text-sm mb-1">Slackbot</label>
+                <select id="profile-slack-bot" value={slackCredential} disabled={isSubmitting}
+                  onChange={event => { setSlackCredential(event.target.value); setDirty(true) }}
+                  className="w-full rounded-md border bg-white p-2 text-sm dark:bg-gray-800">
+                  <option value="">Slack 投稿を設定しない</option>
+                  <option value="default">サーバーのデフォルト Slackbot</option>
+                  {slackBots.map(bot => <option key={bot.id} value={bot.id}>{bot.name}</option>)}
+                  {slackSecrets.map(secret => <option key={secret.id} value={SLACK_SECRET_PREFIX + secret.id}>{secret.name}（シークレット）</option>)}
+                  {savedSlackSecret && <option value={slackCredential} disabled>保存済みのシークレット</option>}
+                  {savedSlackBot && <option value={slackCredential} disabled>保存済みの Slackbot（{slackCredential}）</option>}
+                </select>
               </div>
-              <div>
+              {slackCredential === 'default' && <p className="text-sm text-gray-500">サーバーで既定の Bot トークンとプロファイルからの投稿許可が設定されている場合に使えます。</p>}
+              <button type="button" disabled={isSubmitting}
+                onClick={() => { setSecretKind('slack'); secretDialog.current?.showModal() }}
+                className="text-sm font-medium text-blue-600 dark:text-blue-400">
+                Slackbot トークンのシークレットを新規作成
+              </button>
+              {slackCredential && <div>
                 <label htmlFor="profile-slack-channels" className="block text-sm mb-1">投稿を許可するチャンネル ID（1 行に 1 つ）</label>
-                <textarea id="profile-slack-channels" value={slackChannels} disabled={isSubmitting} rows={3}
+                <textarea id="profile-slack-channels" value={slackChannels} disabled={isSubmitting} rows={3} required
                   onChange={event => { setSlackChannels(event.target.value); setDirty(true) }}
                   className="w-full rounded-md border bg-white p-2 font-mono text-xs dark:bg-gray-800" />
-              </div>
+              </div>}
             </fieldset>
 
             </div>}
@@ -1759,25 +1821,31 @@ export default function SessionProfileEditor({
           </form>
         </div>
       </div>
-      <dialog ref={compatibleAPISecretDialog} aria-labelledby="compatible-api-secret-dialog-title"
+      <dialog ref={secretDialog} aria-labelledby="profile-secret-dialog-title"
         onCancel={event => { if (creatingSecret) event.preventDefault() }}
         onClose={() => { setSecretDraft({}); setSecretError('') }}
         className="m-auto max-h-[90dvh] w-[calc(100%-2rem)] max-w-lg overflow-y-auto rounded-xl bg-white p-6 text-gray-900 backdrop:bg-black/50 dark:bg-gray-900 dark:text-white">
-        <h2 id="compatible-api-secret-dialog-title" className="mb-4 text-lg font-semibold">互換 API シークレットを新規作成</h2>
-        <form onSubmit={createCompatibleAPISecret}>
+        <h2 id="profile-secret-dialog-title" className="mb-4 text-lg font-semibold">
+          {secretKind === 'slack' ? 'Slackbot トークンのシークレットを新規作成' : '互換 API シークレットを新規作成'}
+        </h2>
+        <form onSubmit={createProfileSecret}>
           <fieldset disabled={creatingSecret} className="space-y-3">
-            <CompatibleAPISecretField label="シークレット名（任意）" field="name" values={secretDraft} onChange={setSecretDraft} />
-            <CompatibleAPISecretField label="Base URL" field="base_url" type="url" required values={secretDraft} onChange={setSecretDraft} />
-            <CompatibleAPISecretField label="API キー" field="api_key" type="password" required values={secretDraft} onChange={setSecretDraft} />
-            <details className="space-y-2">
-              <summary className="cursor-pointer text-sm">エージェント別の API パス（任意）</summary>
-              {Object.entries(compatibleAPILabels).map(([agent, label]) =>
-                <CompatibleAPISecretField key={agent} label={label + ' API パス'} field={agent + '_endpoint_path'} values={secretDraft} onChange={setSecretDraft} />
-              )}
-            </details>
+            <ProfileSecretField label="シークレット名（任意）" field="name" values={secretDraft} onChange={setSecretDraft} />
+            {secretKind === 'slack'
+              ? <ProfileSecretField label="Slack Bot User OAuth Token" field="bot_token" type="password" required values={secretDraft} onChange={setSecretDraft} />
+              : <>
+                <ProfileSecretField label="Base URL" field="base_url" type="url" required values={secretDraft} onChange={setSecretDraft} />
+                <ProfileSecretField label="API キー" field="api_key" type="password" required values={secretDraft} onChange={setSecretDraft} />
+                <details className="space-y-2">
+                  <summary className="cursor-pointer text-sm">エージェント別の API パス（任意）</summary>
+                  {Object.entries(compatibleAPILabels).map(([agent, label]) =>
+                    <ProfileSecretField key={agent} label={label + ' API パス'} field={agent + '_endpoint_path'} values={secretDraft} onChange={setSecretDraft} />
+                  )}
+                </details>
+              </>}
             {secretError && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{secretError}</p>}
             <div className="flex justify-end gap-3">
-              <button type="button" onClick={() => compatibleAPISecretDialog.current?.close()} className="rounded-md border px-3 py-2 text-sm">キャンセル</button>
+              <button type="button" onClick={() => secretDialog.current?.close()} className="rounded-md border px-3 py-2 text-sm">キャンセル</button>
               <button type="submit" className="rounded-md bg-blue-600 px-4 py-2 text-sm font-medium text-white">シークレットを作成</button>
             </div>
           </fieldset>
@@ -1857,7 +1925,7 @@ function compatibleAPISecretValues(draft: Record<string, string>) {
   return values
 }
 
-function CompatibleAPISecretField({ label, field, type = 'text', required, values, onChange }: {
+function ProfileSecretField({ label, field, type = 'text', required, values, onChange }: {
   label: string
   field: string
   type?: 'text' | 'password' | 'url'

@@ -7,8 +7,15 @@ import (
 	"strings"
 )
 
+const (
+	DefaultSlackPostingBotID = "default"
+	SlackPostingSecretTag    = "slack-bot-token"
+	SlackPostingSecretKey    = "bot_token"
+)
+
 type SlackPostingPolicy struct {
-	SlackBotID        string   `json:"slackbot_id"`
+	SecretID          string   `json:"secret_id,omitempty"`
+	SlackBotID        string   `json:"slackbot_id,omitempty"`
 	AllowedChannelIDs []string `json:"allowed_channel_ids"`
 }
 
@@ -18,8 +25,8 @@ func (p *SlackPostingPolicy) Validate() error {
 	if p == nil {
 		return nil
 	}
-	if strings.TrimSpace(p.SlackBotID) == "" || len(p.AllowedChannelIDs) == 0 {
-		return errors.New("slack_posting requires a bot ID and channel IDs")
+	if (strings.TrimSpace(p.SlackBotID) == "") == (strings.TrimSpace(p.SecretID) == "") || len(p.AllowedChannelIDs) == 0 {
+		return errors.New("slack_posting requires one credential source and channel IDs")
 	}
 	for _, channel := range p.AllowedChannelIDs {
 		if !slackChannelID.MatchString(channel) {
@@ -45,5 +52,33 @@ func cloneSlackPosting(p *SlackPostingPolicy) *SlackPostingPolicy {
 	if p == nil {
 		return nil
 	}
-	return &SlackPostingPolicy{SlackBotID: p.SlackBotID, AllowedChannelIDs: slices.Clone(p.AllowedChannelIDs)}
+	copy := *p
+	copy.AllowedChannelIDs = slices.Clone(p.AllowedChannelIDs)
+	return &copy
+}
+
+func ValidSlackBotToken(token string) bool {
+	return strings.HasPrefix(token, "xoxb-") || strings.HasPrefix(token, "xoxe.xoxb-")
+}
+
+func SlackPostingSettingsOwner(profile *SessionProfile, cfg SessionProfileConfig) string {
+	if team := cfg.SettingsTeamID(); team != "" {
+		return team
+	}
+	if profile.Scope() == ScopeTeam {
+		return profile.TeamID()
+	}
+	return profile.UserID()
+}
+
+func (s *Settings) SlackPostingToken(id string) (string, error) {
+	for _, secret := range s.secretSettings {
+		if secret.ID == id && slices.Contains(secret.Tags, SlackPostingSecretTag) {
+			if token := secret.Values[SlackPostingSecretKey]; ValidSlackBotToken(token) {
+				return token, nil
+			}
+			break
+		}
+	}
+	return "", errors.New("Slack bot token secret was not found or is invalid")
 }
