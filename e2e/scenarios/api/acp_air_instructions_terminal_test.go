@@ -20,6 +20,11 @@ import (
 var airInstructionsTerminalFixture string
 
 func TestACPAIRInstructionsTerminal(t *testing.T) {
+	runACPAgentFixture(t, airInstructionsTerminalFixture)
+}
+
+func runACPAgentFixture(t *testing.T, fixture string) {
+	t.Helper()
 	var cmd *exec.Cmd
 	if binary := os.Getenv("E2E_PARAM_LOCAL_CCPLANT_BINARY"); binary != "" {
 		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
@@ -72,10 +77,10 @@ func TestACPAIRInstructionsTerminal(t *testing.T) {
 		pod := networkSandboxPodName(t, namespace, runners[0])
 		cmd = apitest.KubectlCommand(ctx, namespace, "exec", "-i", pod, "-c", "agentapi", "--", "node", "-", "ccplant")
 	}
-	cmd.Stdin = strings.NewReader(airInstructionsTerminalFixture)
+	cmd.Stdin = strings.NewReader(fixture)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
-		t.Fatalf("ACP AIR fixture: %v\n%s", err, output)
+		t.Fatalf("ACP runner fixture: %v\n%s", err, output)
 	}
 	t.Logf("%s", output)
 }
