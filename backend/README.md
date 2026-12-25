@@ -467,9 +467,10 @@ to a comma-separated list of the CIDRs of your HTTP proxies to resolve the
 source through `X-Forwarded-For`. With no trusted proxy CIDRs, the direct peer
 address is used. Set `AGENTAPI_API_AUDIT_DISABLED=1` to disable API request
 audit writes while leaving executor audit ingestion and audit read APIs
-available.
+available. Preview builds disable API request auditing by default. Set
+`AGENTAPI_API_AUDIT_DISABLED=0` to enable it in a preview.
 
-In Kubernetes sessions with the executor enabled, the executor sends the
+In Kubernetes sessions with executor auditing enabled, the executor sends the
 arguments and working directory to the parent API via the provisioner's Unix
 socket before starting Bash. The parent validates the session credential and
 records the invocation under that session. The executor returns exit code 126

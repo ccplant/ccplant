@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"github.com/takutakahashi/agentapi-proxy/internal/buildinfo"
 )
 
 // clearAGENTAPIEnvVars clears all AGENTAPI_ environment variables and returns a cleanup function
@@ -191,6 +193,28 @@ func TestLoadConfigSessionTTLDefaults(t *testing.T) {
 			_, err = LoadConfig("")
 			assert.Error(t, err, name+"="+invalid)
 		}
+	}
+}
+
+func TestLoadConfigExecutorAuditDefaultsAndOverrides(t *testing.T) {
+	originalVersion := buildinfo.Version
+	t.Cleanup(func() { buildinfo.Version = originalVersion })
+	for _, tc := range []struct {
+		name, version, disabled string
+		wantDisabled            bool
+	}{
+		{"regular default", "v1.0.0", "", false},
+		{"regular opt-out", "v1.0.0", "true", true},
+		{"preview default", "preview.pr-1.head", "", true},
+		{"manual preview opt-in", "preview.manual-test.head", "false", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			buildinfo.Version = tc.version
+			t.Setenv("AGENTAPI_K8S_SESSION_EXECUTOR_AUDIT_DISABLED", tc.disabled)
+			cfg, err := LoadConfig("")
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantDisabled, cfg.KubernetesSession.ExecutorAuditDisabled)
+		})
 	}
 }
 

@@ -9,6 +9,11 @@ import (
 )
 
 func TestPreviewRevision(t *testing.T) {
+	assertPreviewRevision(t)
+}
+
+func assertPreviewRevision(t *testing.T) {
+	t.Helper()
 	want := os.Getenv("E2E_PARAM_EXPECTED_VERSION")
 	if !regexp.MustCompile(`^preview\.(pr-[1-9][0-9]*|manual-[a-z][a-z0-9-]*)\.[a-f0-9]{40}$`).MatchString(want) {
 		t.Fatal("E2E_PARAM_EXPECTED_VERSION must identify the exact preview release")

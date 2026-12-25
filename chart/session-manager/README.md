@@ -289,6 +289,8 @@ namespace LimitRange defaults.
 ### Bash audit logging
 
 Bash audit logging is enabled by default for sessions using the executor.
+Preview builds default to disabled. Set `session.executor.auditEnabled: true`
+to enable it in a preview.
 Configure each Session Manager release through its Helm values:
 
 ```yaml

@@ -115,7 +115,7 @@
         "executor": {
           "type": "object",
           "properties": {
-            "auditEnabled": {"type": "boolean", "default": true, "description": "Require a persisted Bash audit event before the executor starts the shell."},
+            "auditEnabled": {"type": ["boolean", "null"], "default": null, "description": "Require a persisted Bash audit event before the executor starts the shell."},
             "resources": {"$ref": "#/$defs/resourceRequirements"}
           }
         },

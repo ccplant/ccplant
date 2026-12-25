@@ -164,7 +164,8 @@ session:
   executor:
     # Route Bash through the audited executor sidecar.
     enabled: true
-    auditEnabled: true
+    # Set true or false to override the binary default (disabled in previews).
+    auditEnabled: null
     resources:
       requests: {cpu: "10m", memory: "512Mi"}
       limits: {cpu: "2", memory: "4Gi"}

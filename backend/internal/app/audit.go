@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
+	"github.com/takutakahashi/agentapi-proxy/internal/buildinfo"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/kvstore"
 	"github.com/takutakahashi/agentapi-proxy/internal/interfaces/controllers"
@@ -116,7 +117,14 @@ func (s *Server) setupAudit() {
 }
 
 func apiRequestAuditEnabled() bool {
-	return os.Getenv("AGENTAPI_API_AUDIT_DISABLED") != "1"
+	switch os.Getenv("AGENTAPI_API_AUDIT_DISABLED") {
+	case "1":
+		return false
+	case "0":
+		return true
+	default:
+		return !buildinfo.IsPreview()
+	}
 }
 
 func auditAPIRequests(store *auditlog.Store, clientIP echo.IPExtractor) echo.MiddlewareFunc {

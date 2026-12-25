@@ -1603,6 +1603,15 @@ scenarios:
     parameters:
       live_session: true
       pool: ""
+  - id: api.smoke.preview-audit-disabled
+    category: smoke
+    description: preview API の拒否応答に監査イベント ID が付かないことを確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestPreviewAuditDisabled
+    timeout: 30s
+    parameters:
+      expected_version: ""
   - id: api.smoke.preview-revision
     category: smoke
     description: preview API の正常応答と配備済み release version の完全一致を確認する

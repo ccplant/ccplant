@@ -7,6 +7,7 @@ import (
 
 	"github.com/labstack/echo/v4"
 	"github.com/stretchr/testify/require"
+	"github.com/takutakahashi/agentapi-proxy/internal/buildinfo"
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/kvstore"
 	"github.com/takutakahashi/agentapi-proxy/internal/modules/auditlog"
 	"k8s.io/client-go/kubernetes/fake"
@@ -39,9 +40,24 @@ func TestAuditAPIRequestsRecordsErrorAndTrustedClientIP(t *testing.T) {
 	}
 }
 
-func TestAPIRequestAuditCanBeDisabled(t *testing.T) {
-	t.Setenv("AGENTAPI_API_AUDIT_DISABLED", "1")
-	require.False(t, apiRequestAuditEnabled())
+func TestAPIRequestAuditDefaultsAndOverrides(t *testing.T) {
+	originalVersion := buildinfo.Version
+	t.Cleanup(func() { buildinfo.Version = originalVersion })
+	for _, tc := range []struct {
+		name, version, disabled string
+		enabled                 bool
+	}{
+		{"regular default", "v1.0.0", "", true},
+		{"regular opt-out", "v1.0.0", "1", false},
+		{"preview default", "preview.pr-1.head", "", false},
+		{"manual preview opt-in", "preview.manual-test.head", "0", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			buildinfo.Version = tc.version
+			t.Setenv("AGENTAPI_API_AUDIT_DISABLED", tc.disabled)
+			require.Equal(t, tc.enabled, apiRequestAuditEnabled())
+		})
+	}
 }
 
 func TestAuditAPIRequestsSkipsOnlyEmptyInternalPolls(t *testing.T) {

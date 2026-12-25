@@ -49,6 +49,7 @@ import (
 
 	"github.com/mitchellh/mapstructure"
 	"github.com/spf13/viper"
+	"github.com/takutakahashi/agentapi-proxy/internal/buildinfo"
 	"gopkg.in/yaml.v2"
 	corev1 "k8s.io/api/core/v1"
 	sigsyaml "sigs.k8s.io/yaml"
@@ -1863,7 +1864,7 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("kubernetes_session.memory_request", "512Mi")
 	v.SetDefault("kubernetes_session.memory_limit", "4Gi")
 	v.SetDefault("kubernetes_session.executor_enabled", true)
-	v.SetDefault("kubernetes_session.executor_audit_disabled", false)
+	v.SetDefault("kubernetes_session.executor_audit_disabled", buildinfo.IsPreview())
 	v.SetDefault("kubernetes_session.executor_cpu_request", "10m")
 	v.SetDefault("kubernetes_session.executor_cpu_limit", "2")
 	v.SetDefault("kubernetes_session.executor_memory_request", "512Mi")
