@@ -871,6 +871,10 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 			})
 		}
 		log.Printf("Failed to create session: %v", err)
+		var connectionErr *entities.ModelConnectionConfigurationError
+		if errors.As(err, &connectionErr) {
+			return echo.NewHTTPError(http.StatusInternalServerError, connectionErr.Error())
+		}
 		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to create session")
 	}
 	c.recordContextTemplateUse(ctx.Request().Context(), contextTemplate)

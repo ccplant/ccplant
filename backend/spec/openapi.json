@@ -2224,7 +2224,7 @@
             }
           },
           "500": {
-            "description": "Failed to create session",
+            "description": "Failed to create session. For a missing Anthropic-compatible connection, the message identifies the authentication settings used for the launch.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3819,7 +3819,7 @@
             "description": "Schedule is inactive or the reservation could not be saved due to concurrent changes"
           },
           "503": {
-            "description": "Failed to create or reuse a session. The response message and schedule execution history contain the underlying error.",
+            "description": "Failed to create or reuse a session. The response message and schedule execution history contain the underlying error, including the source of missing Anthropic-compatible connection settings.",
             "content": {
               "application/json": {
                 "schema": {

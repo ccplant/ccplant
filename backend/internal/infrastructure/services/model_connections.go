@@ -210,7 +210,10 @@ func (m *KubernetesSessionManager) prepareModelConnections(ctx context.Context, 
 	}
 	claudeConnection, err = modelprovider.SelectAuthMode(claudeConnection, claudeAuthMode)
 	if err != nil {
-		return err
+		return claudeConnectionSettingsError(req, err)
+	}
+	if claudeConnection != nil && claudeConnection.Compatible() && strings.TrimSpace(claudeConnection.BaseURL) == "" {
+		return claudeConnectionSettingsError(req, fmt.Errorf("anthropic_compatible connection base_url is empty"))
 	}
 	for agent, c := range map[string]*modelprovider.Connection{"codex": codexConnection, "claude": claudeConnection} {
 		if c == nil {
@@ -266,6 +269,18 @@ func (m *KubernetesSessionManager) prepareModelConnections(ctx context.Context, 
 	req.CompatibleAPISecretProviders = mounted
 	req.ModelConnectionsResolved = true
 	return nil
+}
+
+func claudeConnectionSettingsError(req *entities.RunServerRequest, err error) error {
+	switch {
+	case req.CredentialSource == "session_user":
+		err = fmt.Errorf("personal authentication settings: %w", err)
+	case req.CredentialSource == "team" || (req.CredentialSource == "" && (req.Scope == entities.ScopeTeam || req.SettingsTeamID != "")):
+		err = fmt.Errorf("team authentication settings for the session pool: %w", err)
+	case req.CredentialSource == "" && req.UserID != "":
+		err = fmt.Errorf("personal authentication settings: %w", err)
+	}
+	return &entities.ModelConnectionConfigurationError{Cause: err}
 }
 
 // applySelectedAgentDefaultModel resolves the provider-specific default only
