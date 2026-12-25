@@ -1351,6 +1351,17 @@ scenarios:
     parameters:
       live_session: true
       pool: ""
+  - id: api.integration.canceled-schedule-trigger
+    category: integration
+    description: 手動実行の切断後に単発スケジュールの終了処理と履歴保存が完了する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestCanceledScheduleTriggerFinalizes
+    timeout: 6m
+    capabilities: [external-session-manager]
+    parameters:
+      live_session: true
+      pool: ""
   - id: api.integration.scheduled-personal-authentication
     category: integration
     description: 個人スケジュールの手動起動が個人認証を継承し、チーム認証の接続先が空の場合は設定元を示して失敗する
