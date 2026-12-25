@@ -36,7 +36,6 @@ func TestScheduledPersonalAuthentication(t *testing.T) {
 		Enabled []string          `json:"enabled_team_session_profile_ids"`
 		Sources map[string]string `json:"team_profile_credential_sources"`
 		Claude  struct {
-			Mode    string `json:"mode"`
 			BaseURL string `json:"base_url"`
 		} `json:"claude_connection"`
 	}
@@ -56,8 +55,8 @@ func TestScheduledPersonalAuthentication(t *testing.T) {
 	personalPath := "/settings/" + url.PathEscape(user.PrincipalID)
 	personal := readSettings(personalPath)
 	teamSettings := readSettings("/settings/" + url.PathEscape(team))
-	if personal.Claude.Mode != "oauth" || personal.Claude.BaseURL != "" || teamSettings.Claude.Mode != "oauth" || teamSettings.Claude.BaseURL != "" {
-		t.Fatal("the dedicated user and team settings must have a Claude OAuth connection with an empty base_url")
+	if teamSettings.Claude.BaseURL != "" {
+		t.Fatal("the dedicated team settings must have no Anthropic-compatible base_url")
 	}
 
 	var profile struct{ ID string }
@@ -118,8 +117,9 @@ func TestScheduledPersonalAuthentication(t *testing.T) {
 			if source == "team" {
 				var denied struct{ Message string }
 				request(t, c, http.MethodPost, path+"/trigger", nil, &denied, http.StatusServiceUnavailable)
-				if !strings.Contains(denied.Message, "team authentication settings for the session pool") || !strings.Contains(denied.Message, "base_url is empty") {
-					t.Fatal("trigger rejection did not identify the team settings and empty base_url")
+				if !strings.Contains(denied.Message, "team authentication settings for the session pool") ||
+					!strings.Contains(denied.Message, "anthropic_compatible connection must be configured") {
+					t.Fatal("trigger rejection did not identify the missing team connection")
 				}
 				if sessions := scheduleSessions(t, c, searchPath); len(sessions) != 0 {
 					t.Fatalf("rejected trigger created %d sessions", len(sessions))
