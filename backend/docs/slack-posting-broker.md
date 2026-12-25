@@ -20,6 +20,9 @@ bound at launch and the current profile. Revoking a channel or changing the
 bot takes effect on subsequent calls. Additional channels require a new
 session. Source profiles do not contribute Slack posting access.
 
+Provisioner installs the embedded `ccplant-slack-posting` skill at startup
+for sessions with a Unix broker.
+
 Use the provisioner Unix socket from inside the session:
 
 ```sh

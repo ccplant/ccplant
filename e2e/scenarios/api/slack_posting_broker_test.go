@@ -87,6 +87,12 @@ func TestSlackPostingBrokerDryRun(t *testing.T) {
 		t.Fatalf("expected one session Pod in the dedicated namespace, found %v", pods)
 	}
 	pod := pods[0]
+	skill, err := apitest.KubectlCommand(ctx, namespace, "exec", pod, "-c", "agentapi", "--",
+		"cat", "/home/agentapi/.pi/agent/skills/ccplant-slack-posting/SKILL.md").Output()
+	if err != nil || !strings.Contains(string(skill), "name: ccplant-slack-posting") ||
+		!strings.Contains(string(skill), "/slack/api/chat.postMessage?dry_run=true") {
+		t.Fatalf("embedded Slack posting skill missing from the Pi session: %v", err)
+	}
 
 	probe := func(args ...string) []byte {
 		t.Helper()

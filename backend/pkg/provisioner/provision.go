@@ -596,6 +596,11 @@ func (s *Server) runProvision(parent context.Context, settings *sessionsettings.
 
 	// ── Step 7: build and start the agent subprocess ──────────────────────────
 	s.setPhase("provision:start-agent")
+	if s.socketPath != "" {
+		if err := installSlackPostingSkill(runtimeHome, settings.Session.AgentType); err != nil {
+			log.Printf("[PROVISIONER] Warning: failed to install embedded Slack posting skill: %v", err)
+		}
+	}
 	agentSocket := localAgentSocketPath()
 	envMap["AGENTAPI_LOCAL_SOCKET"] = agentSocket
 	if !usesACPUnixSocket(settings.Session.AgentType) {
