@@ -166,3 +166,34 @@ func TestPatchSecretValuesRejectsDeletingLastValue(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, httpErr.Code)
 	require.Equal(t, map[string]string{"only": "secret-value"}, settings.SecretSettings()[0].Values)
 }
+
+func TestProfileEditDropsPreviouslyDeletedSecret(t *testing.T) {
+	ctx := context.Background()
+	repo := newMockSettingsRepository()
+	settings := entities.NewSettings("alice")
+	settings.SetSecretSettings([]entities.SecretSetting{{ID: "retained"}})
+	require.NoError(t, repo.Save(ctx, settings))
+	controller := NewSessionProfileController(nil, repo)
+	profile := entities.NewSessionProfile("profile", "test", "alice")
+
+	previous := entities.NewSessionProfileConfig()
+	previous.SetSecretIDs([]string{"deleted", "retained"})
+	previous.SetCompatibleAPISecretID("deleted")
+	previous.SetSlackPosting(&entities.SlackPostingPolicy{SecretID: "deleted", AllowedChannelIDs: []string{"C123"}})
+	config := previous
+
+	require.NoError(t, controller.validateProfileSecretReferences(ctx, profile, &config, &previous))
+	require.Equal(t, []string{"retained"}, config.SecretIDs())
+	require.Empty(t, config.EffectiveCompatibleAPISecretIDs())
+	require.Nil(t, config.SlackPosting())
+
+	require.NoError(t, repo.Delete(ctx, settings.Name()))
+	config = previous
+	require.NoError(t, controller.validateProfileSecretReferences(ctx, profile, &config, &previous))
+	require.Empty(t, config.SecretIDs())
+	require.Empty(t, config.EffectiveCompatibleAPISecretIDs())
+	require.Nil(t, config.SlackPosting())
+
+	config.SetSecretIDs([]string{"unknown"})
+	require.Error(t, controller.validateProfileSecretReferences(ctx, profile, &config, &previous))
+}

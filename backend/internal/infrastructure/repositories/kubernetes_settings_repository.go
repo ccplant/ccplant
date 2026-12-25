@@ -14,6 +14,7 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	domainservices "github.com/takutakahashi/agentapi-proxy/internal/domain/services"
 	infraservices "github.com/takutakahashi/agentapi-proxy/internal/infrastructure/services"
+	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -364,7 +365,7 @@ func (r *KubernetesSettingsRepository) FindByName(ctx context.Context, name stri
 	secret, err := r.client.CoreV1().Secrets(r.namespace).Get(ctx, secretName, metav1.GetOptions{})
 	if err != nil {
 		if errors.IsNotFound(err) {
-			return nil, fmt.Errorf("settings not found: %s", name)
+			return nil, fmt.Errorf("%w: %s", portrepos.ErrSettingsNotFound, name)
 		}
 		return nil, fmt.Errorf("failed to get settings secret: %w", err)
 	}

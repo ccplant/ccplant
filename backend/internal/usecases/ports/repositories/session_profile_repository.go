@@ -39,6 +39,11 @@ type SessionProfileRepository interface {
 	Delete(ctx context.Context, id string) error
 }
 
+// SessionProfileSecretDetacher removes assignments to a Secret in an authorized Settings scope.
+type SessionProfileSecretDetacher interface {
+	DetachSettingsSecret(ctx context.Context, owner, id string) error
+}
+
 // SessionProfileVersionRepository exposes retained immutable profile revisions.
 // Implementations retain the three revisions immediately preceding the current
 // version. Rollback creates a new current revision instead of reusing a number.

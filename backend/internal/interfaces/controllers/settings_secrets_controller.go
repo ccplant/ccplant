@@ -270,9 +270,16 @@ func (c *SettingsController) DeleteSecret(ctx echo.Context) error {
 	if index < 0 {
 		return echo.NewHTTPError(http.StatusNotFound, "secret not found")
 	}
+	requestCtx := ctx.Request().Context()
+	owner := urlutil.DecodeSlashParam(ctx.Param("name"))
+	if c.profileSecrets != nil {
+		if err := c.profileSecrets.DetachSettingsSecret(requestCtx, owner, values[index].ID); err != nil {
+			return echo.NewHTTPError(http.StatusInternalServerError, "failed to detach secret from session profiles").SetInternal(err)
+		}
+	}
 	values = append(values[:index], values[index+1:]...)
 	settings.SetSecretSettings(values)
-	if err := c.repo.Save(ctx.Request().Context(), settings); err != nil {
+	if err := c.repo.Save(requestCtx, settings); err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to delete secret")
 	}
 	return ctx.NoContent(http.StatusNoContent)

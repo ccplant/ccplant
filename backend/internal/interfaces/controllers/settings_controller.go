@@ -32,6 +32,7 @@ var slackIdentifierPattern = regexp.MustCompile(`^[A-Z0-9][A-Z0-9_-]{1,127}$`)
 
 // SettingsController handles settings-related HTTP requests
 type SettingsController struct {
+	profileSecrets     repositories.SessionProfileSecretDetacher
 	repo               repositories.SettingsRepository
 	notificationSvc    *notification.Service // Optional
 	slackIdentitySvc   slackIdentityChallenger
@@ -89,6 +90,10 @@ func (c *SettingsController) BeginSlackIdentityChallenge(ctx echo.Context) error
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to save challenge")
 	}
 	return ctx.JSON(http.StatusAccepted, map[string]any{"code": displayCode, "expires_in_seconds": 600, "workspace_id": workspaceID})
+}
+
+func (c *SettingsController) SetSessionProfileSecretDetacher(detacher repositories.SessionProfileSecretDetacher) {
+	c.profileSecrets = detacher
 }
 
 func (c *SettingsController) SetSessionRunnerStore(store sessionrunnercore.Store) {

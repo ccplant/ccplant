@@ -2,6 +2,7 @@ package entities
 
 import (
 	"maps"
+	"slices"
 	"time"
 
 	"github.com/takutakahashi/agentapi-proxy/pkg/modelprovider"
@@ -426,6 +427,31 @@ func (c *SessionProfileConfig) EffectiveCompatibleAPISecretIDs() map[string]stri
 		return map[string]string{"codex": c.compatibleAPISecretID, "claude": c.compatibleAPISecretID, "pi": c.compatibleAPISecretID}
 	}
 	return c.CompatibleAPISecretIDs()
+}
+
+// DetachSecret removes references to a Settings Secret from this config.
+func (c *SessionProfileConfig) DetachSecret(id string) bool {
+	ids := c.SecretIDs()
+	remaining := slices.DeleteFunc(ids, func(current string) bool { return current == id })
+	changed := len(remaining) != len(ids)
+	if changed {
+		c.SetSecretIDs(remaining)
+	}
+	if c.compatibleAPISecretID == id {
+		c.compatibleAPISecretID = ""
+		changed = true
+	}
+	compatible := c.CompatibleAPISecretIDs()
+	maps.DeleteFunc(compatible, func(_ string, current string) bool { return current == id })
+	if len(compatible) != len(c.compatibleAPISecretIDs) {
+		c.compatibleAPISecretIDs = compatible
+		changed = true
+	}
+	if c.slackPosting != nil && c.slackPosting.SecretID == id {
+		c.slackPosting = nil
+		changed = true
+	}
+	return changed
 }
 
 // SecretIDs returns the settings Secret references selected by this profile.

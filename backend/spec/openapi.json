@@ -5695,7 +5695,7 @@
     },
     "/settings/{name}/secrets/{secretId}": {
       "patch":{"summary":"Update settings secret metadata","operationId":"updateSettingsSecret","tags":["Settings"],"parameters":[{"name":"name","in":"path","required":true,"schema":{"type":"string"}},{"name":"secretId","in":"path","required":true,"schema":{"type":"string"}}],"responses":{"200":{"description":"Updated"},"409":{"description":"Version conflict"}}},
-      "delete":{"summary":"Delete a settings secret","operationId":"deleteSettingsSecret","tags":["Settings"],"parameters":[{"name":"name","in":"path","required":true,"schema":{"type":"string"}},{"name":"secretId","in":"path","required":true,"schema":{"type":"string"}}],"responses":{"204":{"description":"Deleted"},"404":{"description":"Not found"}}}
+      "delete":{"summary":"Delete a settings secret","description":"Deletes the secret and detaches its assignments from session profiles that use this settings scope.","operationId":"deleteSettingsSecret","tags":["Settings"],"parameters":[{"name":"name","in":"path","required":true,"schema":{"type":"string"}},{"name":"secretId","in":"path","required":true,"schema":{"type":"string"}}],"responses":{"204":{"description":"Deleted"},"404":{"description":"Not found"}}}
     },
     "/settings/{name}/secrets/{secretId}/values": {
       "put":{"summary":"Replace settings secret values","description":"Values are never returned.","operationId":"updateSettingsSecretValues","tags":["Settings"],"parameters":[{"name":"name","in":"path","required":true,"schema":{"type":"string"}},{"name":"secretId","in":"path","required":true,"schema":{"type":"string"}}],"responses":{"200":{"description":"Updated metadata"},"409":{"description":"Version conflict"}}},

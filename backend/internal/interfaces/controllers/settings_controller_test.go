@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 )
 
 // mockSettingsRepository is a mock implementation of SettingsRepository
@@ -62,6 +63,8 @@ type notFoundError struct {
 func (e *notFoundError) Error() string {
 	return "settings not found: " + e.name
 }
+
+func (e *notFoundError) Unwrap() error { return repositories.ErrSettingsNotFound }
 
 func createTestUser(userID string, isAdmin bool) *entities.User {
 	user := entities.NewUser(

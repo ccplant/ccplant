@@ -35,6 +35,11 @@ func FromContext(ctx context.Context) (Principal, bool) {
 	return principal, ok
 }
 
+// WithoutPrincipal marks an internal operation after its caller authorizes the action.
+func WithoutPrincipal(ctx context.Context) context.Context {
+	return context.WithValue(ctx, contextKey{}, nil)
+}
+
 // WithOwnershipTransfer marks the narrow persistence operation which changes a
 // record's owner scope. The storage layer still authorizes both the stored and
 // replacement records; the marker only distinguishes it from a normal update.

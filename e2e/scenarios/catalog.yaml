@@ -1307,6 +1307,13 @@ scenarios:
     package: ./scenarios/api
     test: TestSettingsSecretValuePatch
     timeout: 2m
+  - id: api.settings.profile-secret-detach
+    category: settings
+    description: Settings Secret を削除すると Session Profile の割り当てが解除され、他の Secret を保持したまま編集できる
+    kind: go-test
+    package: ./scenarios/api
+    test: TestProfileSecretDetach
+    timeout: 2m
   - id: api.settings.profile-lifecycle
     category: settings
     description: セッションプロファイルを作成・更新・削除できる
