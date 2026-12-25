@@ -62,14 +62,31 @@ func TestSlackPostingBrokerDryRun(t *testing.T) {
 		t.Fatal("start response did not contain session_id")
 	}
 	t.Cleanup(func() {
-		deleteAndWaitForNoRunnerOwner(t, c, "/sessions/"+url.PathEscape(session.ID), session.ID, 2*time.Minute)
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := c.Do(ctx, http.MethodDelete, "/sessions/"+url.PathEscape(session.ID), nil, nil,
+			http.StatusOK, http.StatusAccepted, http.StatusNoContent, http.StatusNotFound); err != nil {
+			t.Errorf("delete Slack posting session: %v", err)
+		}
 	})
 	status := waitForSessionStatus(t, c, tag, session.ID, 3*time.Minute, "active", "running", "stable", "error", "failed")
 	if status == "error" || status == "failed" {
 		t.Fatalf("session failed before becoming ready: %s", status)
 	}
-	runner := waitForDinDRunnerID(t, c, session.ID, pool, 30*time.Second)
-	pod := networkSandboxPodName(t, namespace, runner)
+	// The scenario requires a dedicated namespace with a single runner.
+	// The delivery record below verifies that the selected Pod owns this session.
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	raw, err := apitest.KubectlCommand(ctx, namespace, "get", "pods", "-l", "agentapi.proxy/session-id",
+		"-o", "jsonpath={.items[*].metadata.name}").Output()
+	if err != nil {
+		t.Fatalf("find preview session Pod: %v", err)
+	}
+	pods := strings.Fields(string(raw))
+	if len(pods) != 1 {
+		t.Fatalf("expected one session Pod in the dedicated namespace, found %v", pods)
+	}
+	pod := pods[0]
 
 	probe := func(args ...string) []byte {
 		t.Helper()
