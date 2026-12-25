@@ -124,6 +124,8 @@ var libSQLResourceTables = []libSQLResourceTable{
 	{name: "agentapi_esm_commands", kind: KindConfigMap, labelKey: "agentapi.proxy/type", labelValue: "esm-command"},
 	{name: "agentapi_esm_connections", kind: KindConfigMap, labelKey: "agentapi.proxy/type", labelValue: "esm-connection"},
 	{name: "agentapi_esm_command_acks", kind: KindConfigMap, labelKey: "agentapi.proxy/type", labelValue: "esm-command-ack"},
+	{name: "agentapi_slack_posting_deliveries", kind: KindConfigMap, keyPrefix: "slack-posting-delivery-", labelKey: "agentapi.proxy/slack-posting-delivery", labelValue: "true"},
+	{name: "agentapi_slack_posting_grants", kind: KindConfigMap, keyPrefix: "slack-posting-grant-", labelKey: "agentapi.proxy/slack-posting-grant", labelValue: "true"},
 	{name: "agentapi_deliveries", kind: KindConfigMap, labelKey: "agentapi.proxy/delivery", labelValue: "true"},
 	{name: "agentapi_delivery_events", kind: KindConfigMap, labelKey: "agentapi.proxy/delivery-event", labelValue: "true"},
 }

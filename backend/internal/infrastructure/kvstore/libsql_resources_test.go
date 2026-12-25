@@ -626,3 +626,35 @@ func TestLibSQLReplicationLockRejectsStaleVersion(t *testing.T) {
 		t.Fatalf("stale lock version deleted the new acquisition: %v", err)
 	}
 }
+
+func TestLibSQLSeparatesSlackPostingFromOutbox(t *testing.T) {
+	ctx := t.Context()
+	store, err := NewLibSQLStore(ctx, "file://"+filepath.Join(t.TempDir(), "slack.db"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	const key = "slack-posting-delivery-dry-run"
+	if _, err := store.Create(ctx, Record{
+		Kind: KindConfigMap, Namespace: "test", Key: key,
+		Labels: map[string]string{"agentapi.proxy/slack-posting-delivery": "true"},
+		Value:  []byte(`{"status":"dry_run"}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	store.tableLocations.Delete(libSQLLocationKey(KindConfigMap, "test", key))
+	record, err := store.Get(ctx, KindConfigMap, "test", key)
+	if err != nil || string(record.Value) != `{"status":"dry_run"}` {
+		t.Fatalf("read dedicated table record: %s, %v", record.Value, err)
+	}
+	var deliveries, outbox int
+	if err := store.db.QueryRowContext(ctx, `SELECT
+		(SELECT COUNT(*) FROM agentapi_slack_posting_deliveries),
+		(SELECT COUNT(*) FROM agentapi_deliveries)`).Scan(&deliveries, &outbox); err != nil {
+		t.Fatal(err)
+	}
+	if deliveries != 1 || outbox != 0 {
+		t.Fatalf("Slack broker deliveries = %d, outbox = %d", deliveries, outbox)
+	}
+}

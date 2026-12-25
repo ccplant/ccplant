@@ -13027,6 +13027,15 @@
     "SessionProfileConfig": {
       "type": "object",
       "properties": {
+        "slack_posting": {
+          "type": "object",
+          "description": "Slack bot and allowed channel IDs for sessions launched with this profile.",
+          "required": ["slackbot_id", "allowed_channel_ids"],
+          "properties": {
+            "slackbot_id": {"type": "string"},
+            "allowed_channel_ids": {"type": "array", "minItems": 1, "items": {"type": "string", "pattern": "^[CG][A-Z0-9]+$"}}
+          }
+        },
         "settings_team_id": {
           "type": "string",
           "description": "Inherit settings and credential files exclusively from this team, instead of personal settings. Membership is checked at save and launch; team profiles may reference only their own team. Profile overrides retain precedence. Empty restores default inheritance."
