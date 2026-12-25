@@ -1193,6 +1193,18 @@ scenarios:
     package: ./scenarios/api
     test: TestClaudeWorkspaceImportInfersSessionIDFromFilename
     timeout: 1m
+  - id: api.session.github-broker-repository-routing
+    category: session
+    description: 実 Session Pod の gh wrapper と credential helper がテスト接続でリポジトリを選び、拒否と origin のフォールバックを報告する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestGitHubBrokerRepositoryRouting
+    timeout: 10m
+    capabilities: [external-session-manager, kubernetes-session-inspection]
+    parameters:
+      live_session: true
+      pool: ""
+      manager_namespace: ""
   - id: api.session.personal-github-repository-routing
     category: session
     description: 個人・チームWorkspaceから個人スコープで起動し、組織に紐づくgithub.com接続とclone先を検証する
