@@ -51,6 +51,60 @@ func TestHandlers_TriggerScheduleReturnsAndPersistsCreationError(t *testing.T) {
 	require.Len(t, got.ExecutionHistory, 1)
 }
 
+type cancelOnCreateSessionManager struct {
+	*mockProxySessionManager
+	cancel context.CancelFunc
+}
+
+func (m cancelOnCreateSessionManager) CreateSession(ctx context.Context, id string, req *entities.RunServerRequest, payload []byte) (entities.Session, error) {
+	m.cancel()
+	return nil, ctx.Err()
+}
+
+type contextCheckingScheduleManager struct {
+	*KubernetesManager
+}
+
+func (m contextCheckingScheduleManager) FinalizeClaim(ctx context.Context, id, executionID string, expiresUnix int64, record ExecutionRecord) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if _, ok := ctx.Deadline(); !ok {
+		return errors.New("missing finalization deadline")
+	}
+	return m.KubernetesManager.FinalizeClaim(ctx, id, executionID, expiresUnix, record)
+}
+
+func TestHandlers_TriggerScheduleFinalizesAfterRequestCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	manager := contextCheckingScheduleManager{NewKubernetesManager(fake.NewSimpleClientset(), "default")}
+	handlers := NewHandlers(manager, cancelOnCreateSessionManager{newMockProxySessionManager(), cancel}, nil)
+	now := time.Now()
+	require.NoError(t, manager.Create(ctx, &Schedule{
+		ID: "canceled-trigger", Name: "Canceled trigger", UserID: "test-user",
+		Status: ScheduleStatusActive, ScheduledAt: &now,
+	}))
+
+	req := httptest.NewRequest(http.MethodPost, "/schedules/canceled-trigger/trigger", nil).WithContext(ctx)
+	rec := httptest.NewRecorder()
+	c := echo.New().NewContext(req, rec)
+	c.SetParamNames("id")
+	c.SetParamValues("canceled-trigger")
+	setTestUser(c, "test-user")
+
+	require.NoError(t, handlers.TriggerSchedule(c))
+	require.ErrorIs(t, ctx.Err(), context.Canceled)
+	require.Equal(t, http.StatusServiceUnavailable, rec.Code)
+
+	got, err := manager.Get(context.Background(), "canceled-trigger")
+	require.NoError(t, err)
+	require.Nil(t, got.PendingExecution)
+	require.NotNil(t, got.LastExecution)
+	require.Equal(t, "failed", got.LastExecution.Status)
+	require.Equal(t, context.Canceled.Error(), got.LastExecution.Error)
+}
+
 func TestHandlers_TriggerScheduleReturnsAndPersistsRuntimeError(t *testing.T) {
 	e := echo.New()
 	manager := NewKubernetesManager(fake.NewSimpleClientset(), "default")

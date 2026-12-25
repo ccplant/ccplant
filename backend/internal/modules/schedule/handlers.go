@@ -18,6 +18,8 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 )
 
+const manualClaimFinalizeTimeout = 5 * time.Second
+
 // Handlers handles schedule management endpoints
 type Handlers struct {
 	manager         Manager
@@ -676,7 +678,7 @@ func (h *Handlers) TriggerSchedule(c echo.Context) error {
 			Status:     "failed",
 			Error:      err.Error(),
 		}
-		if err := h.manager.FinalizeClaim(ctx, id, pending.ExecutionID, pending.ExpiresAt.Unix(), record); err != nil {
+		if err := h.finalizeManualClaim(ctx, id, pending, record); err != nil {
 			log.Printf("Failed to finalize schedule %s: %v", id, err)
 		}
 
@@ -701,7 +703,7 @@ func (h *Handlers) TriggerSchedule(c echo.Context) error {
 			Error:      runtimeErr.Error(),
 			Retryable:  runtime.Status != "" && !runtime.Ready,
 		}
-		if err := h.manager.FinalizeClaim(ctx, id, pending.ExecutionID, pending.ExpiresAt.Unix(), record); err != nil {
+		if err := h.finalizeManualClaim(ctx, id, pending, record); err != nil {
 			log.Printf("Failed to finalize schedule %s: %v", id, err)
 		}
 		return c.JSON(http.StatusServiceUnavailable, map[string]interface{}{
@@ -717,7 +719,7 @@ func (h *Handlers) TriggerSchedule(c echo.Context) error {
 		Status:        "success",
 		SessionReused: result.SessionReused,
 	}
-	if err := h.manager.FinalizeClaim(ctx, id, pending.ExecutionID, pending.ExpiresAt.Unix(), record); err != nil {
+	if err := h.finalizeManualClaim(ctx, id, pending, record); err != nil {
 		log.Printf("Failed to record execution for schedule %s: %v", id, err)
 	}
 
@@ -732,6 +734,13 @@ func (h *Handlers) TriggerSchedule(c echo.Context) error {
 		"triggered_at":   record.ExecutedAt,
 		"session_reused": result.SessionReused,
 	})
+}
+
+func (h *Handlers) finalizeManualClaim(ctx context.Context, id string, pending *PendingExecution, record ExecutionRecord) error {
+	// The execution record and claim cleanup must survive an HTTP disconnect.
+	finalizeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), manualClaimFinalizeTimeout)
+	defer cancel()
+	return h.manager.FinalizeClaim(finalizeCtx, id, pending.ExecutionID, pending.ExpiresAt.Unix(), record)
 }
 
 // toResponse converts a Schedule to ScheduleResponse
