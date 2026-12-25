@@ -279,7 +279,7 @@ type SciaConfig struct {
 // DefaultKubernetesSessionImage is the immutable agent-assets revision used by
 // Kubernetes session Pods. Application releases supply the ccplant CLI from
 // the session-manager image independently.
-const DefaultKubernetesSessionImage = "ghcr.io/ccplant/ccplant-agent:assets-41fa05ca721bb28d5adc05ee201f7d9f"
+const DefaultKubernetesSessionImage = "ghcr.io/ccplant/ccplant-agent:assets-8beeb0615322196d6e225a152ee35894"
 
 const DefaultMoliImage = "ghcr.io/ccplant/ccplant-browser:moli-1.1.24-r1"
 

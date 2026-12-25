@@ -91,6 +91,9 @@ func NewRouter(e *echo.Echo, server *Server) *Router {
 	settingsController := controllers.NewSettingsController(server.settingsRepo, server.notificationSvc)
 	settingsController.SetESMControlTunnel(server.esmControlTunnel)
 	settingsController.SetSessionRunnerStore(server.sessionRunnerStore)
+	if detacher, ok := server.sessionProfileRepo.(portrepos.SessionProfileSecretDetacher); ok {
+		settingsController.SetSessionProfileSecretDetacher(detacher)
+	}
 	var sessionPoolController *controllers.SessionPoolController
 	if provider, ok := server.sessionManager.(interface {
 		ExternalRuntimeProfile() *sessionsettings.RuntimeProfile

@@ -508,3 +508,55 @@ func setTestUser(c echo.Context, userID string) {
 	})
 	c.Set("internal_user", user)
 }
+
+type cancelAfterReservationManager struct {
+	Manager
+	cancel context.CancelFunc
+}
+
+func (m cancelAfterReservationManager) BeginManualExecution(ctx context.Context, schedule *Schedule, now time.Time) (*PendingExecution, error) {
+	pending, err := m.Manager.BeginManualExecution(ctx, schedule, now)
+	m.cancel()
+	return pending, err
+}
+
+func (m cancelAfterReservationManager) FinalizeClaim(ctx context.Context, id, executionID string, expiresUnix int64, record ExecutionRecord) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if _, ok := ctx.Deadline(); !ok {
+		return errors.New("finalization context has no deadline")
+	}
+	return m.Manager.FinalizeClaim(ctx, id, executionID, expiresUnix, record)
+}
+
+func TestTriggerScheduleFinalizesAfterRequestCancellation(t *testing.T) {
+	manager := NewKubernetesManager(fake.NewSimpleClientset(), "default")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sessions := newMockProxySessionManager()
+	sessions.createErr = context.Canceled
+	handlers := NewHandlers(cancelAfterReservationManager{Manager: manager, cancel: cancel}, sessions, nil)
+	now := time.Now()
+	require.NoError(t, manager.Create(ctx, &Schedule{
+		ID: "canceled-trigger", Name: "Canceled Trigger", UserID: "test-user",
+		Status: ScheduleStatusActive, ScheduledAt: &now,
+	}))
+
+	req := httptest.NewRequest(http.MethodPost, "/schedules/canceled-trigger/trigger", nil).WithContext(ctx)
+	rec := httptest.NewRecorder()
+	c := echo.New().NewContext(req, rec)
+	c.SetParamNames("id")
+	c.SetParamValues("canceled-trigger")
+	setTestUser(c, "test-user")
+
+	require.NoError(t, handlers.TriggerSchedule(c))
+	require.ErrorIs(t, ctx.Err(), context.Canceled)
+
+	got, err := manager.Get(context.Background(), "canceled-trigger")
+	require.NoError(t, err)
+	require.Nil(t, got.PendingExecution)
+	require.Equal(t, ScheduleStatusCompleted, got.Status)
+	require.Len(t, got.ExecutionHistory, 1)
+	require.Equal(t, "failed", got.ExecutionHistory[0].Status)
+}

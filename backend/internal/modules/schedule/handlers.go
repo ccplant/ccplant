@@ -639,6 +639,15 @@ func (h *Handlers) TriggerSchedule(c echo.Context) error {
 		sessionTTL = sessionuc.ResolveSessionTTL(schedule.SessionConfig.Params)
 	}
 
+	finalize := func(record ExecutionRecord) {
+		// The request may have been canceled after the session was admitted.
+		finalizeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), manualClaimFinalizeTimeout)
+		defer cancel()
+		if err := h.manager.FinalizeClaim(finalizeCtx, id, pending.ExecutionID, pending.ExpiresAt.Unix(), record); err != nil {
+			log.Printf("Failed to finalize schedule %s: %v", id, err)
+		}
+	}
+
 	result, err := h.launcher.Launch(c.Request().Context(), sessionID, sessionuc.LaunchRequest{
 		TriggerExecutionID:       pending.ExecutionID,
 		TriggerExpiresAt:         pending.ExpiresAt.Unix(),
@@ -678,9 +687,7 @@ func (h *Handlers) TriggerSchedule(c echo.Context) error {
 			Status:     "failed",
 			Error:      err.Error(),
 		}
-		if err := h.finalizeManualClaim(ctx, id, pending, record); err != nil {
-			log.Printf("Failed to finalize schedule %s: %v", id, err)
-		}
+		finalize(record)
 
 		return c.JSON(http.StatusServiceUnavailable, map[string]interface{}{
 			"message": "Failed to create session: " + err.Error(),
@@ -703,9 +710,7 @@ func (h *Handlers) TriggerSchedule(c echo.Context) error {
 			Error:      runtimeErr.Error(),
 			Retryable:  runtime.Status != "" && !runtime.Ready,
 		}
-		if err := h.finalizeManualClaim(ctx, id, pending, record); err != nil {
-			log.Printf("Failed to finalize schedule %s: %v", id, err)
-		}
+		finalize(record)
 		return c.JSON(http.StatusServiceUnavailable, map[string]interface{}{
 			"message":    "Session failed to become ready: " + runtimeErr.Error(),
 			"session_id": result.SessionID,
@@ -719,9 +724,7 @@ func (h *Handlers) TriggerSchedule(c echo.Context) error {
 		Status:        "success",
 		SessionReused: result.SessionReused,
 	}
-	if err := h.finalizeManualClaim(ctx, id, pending, record); err != nil {
-		log.Printf("Failed to record execution for schedule %s: %v", id, err)
-	}
+	finalize(record)
 
 	if result.SessionReused {
 		log.Printf("Manually triggered schedule %s, reused session %s", id, result.SessionID)
@@ -734,13 +737,6 @@ func (h *Handlers) TriggerSchedule(c echo.Context) error {
 		"triggered_at":   record.ExecutedAt,
 		"session_reused": result.SessionReused,
 	})
-}
-
-func (h *Handlers) finalizeManualClaim(ctx context.Context, id string, pending *PendingExecution, record ExecutionRecord) error {
-	// The execution record and claim cleanup must survive an HTTP disconnect.
-	finalizeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), manualClaimFinalizeTimeout)
-	defer cancel()
-	return h.manager.FinalizeClaim(finalizeCtx, id, pending.ExecutionID, pending.ExpiresAt.Unix(), record)
 }
 
 // toResponse converts a Schedule to ScheduleResponse

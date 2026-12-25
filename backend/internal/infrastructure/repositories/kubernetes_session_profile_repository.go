@@ -281,6 +281,48 @@ func (r *KubernetesSessionProfileRepository) List(ctx context.Context, filter po
 	return result, nil
 }
 
+// DetachSettingsSecret revokes assignments after authorization to delete the
+// Settings Secret. A team Secret can be assigned to another user's profile.
+func (r *KubernetesSessionProfileRepository) DetachSettingsSecret(ctx context.Context, owner, id string) error {
+	ctx = authzscope.WithoutPrincipal(ctx)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	profiles, err := r.loadProfiles(ctx, portrepos.SessionProfileFilter{})
+	if err != nil {
+		return err
+	}
+	for _, profile := range profiles {
+		config := profile.Config()
+		if entities.SlackPostingSettingsOwner(profile, config) != owner || !config.DetachSecret(id) {
+			continue
+		}
+		for attempt := 0; ; attempt++ {
+			profile.SetConfig(config)
+			err = r.updateLocked(ctx, profile, profile.Version())
+			var notFound entities.ErrSessionProfileNotFound
+			if err == nil || stderrors.As(err, &notFound) || apierrors.IsNotFound(err) {
+				break
+			}
+			if !stderrors.Is(err, portrepos.ErrSessionProfileGraphConflict) || attempt == 3 {
+				return err
+			}
+			profile, err = r.loadProfile(ctx, profile.ID())
+			if stderrors.As(err, &notFound) {
+				break
+			}
+			if err != nil {
+				return err
+			}
+			config = profile.Config()
+			if entities.SlackPostingSettingsOwner(profile, config) != owner || !config.DetachSecret(id) {
+				break
+			}
+		}
+	}
+	return nil
+}
+
 // Update updates an existing session profile
 func (r *KubernetesSessionProfileRepository) Update(ctx context.Context, profile *entities.SessionProfile) error {
 	if err := profile.Validate(); err != nil {
@@ -289,12 +331,12 @@ func (r *KubernetesSessionProfileRepository) Update(ctx context.Context, profile
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.updateLocked(ctx, profile)
+	return r.updateLocked(ctx, profile, 0)
 }
 
-func (r *KubernetesSessionProfileRepository) updateLocked(ctx context.Context, profile *entities.SessionProfile) error {
+func (r *KubernetesSessionProfileRepository) updateLocked(ctx context.Context, profile *entities.SessionProfile, expectedVersion int) error {
 	if r.atomicStore != nil {
-		return r.updateAtomically(ctx, profile)
+		return r.updateAtomically(ctx, profile, expectedVersion)
 	}
 
 	secretName := sessionProfileSecretName(profile.ID())
@@ -307,7 +349,7 @@ func (r *KubernetesSessionProfileRepository) updateLocked(ctx context.Context, p
 	}
 
 	profile.SetUpdatedAt(time.Now())
-	replacement, err := r.buildVersionedProfileSecret(ctx, profile, secretName)
+	replacement, err := r.buildVersionedProfileSecret(ctx, profile, secretName, expectedVersion)
 	if err != nil {
 		return err
 	}
@@ -342,7 +384,7 @@ func (r *KubernetesSessionProfileRepository) Rollback(ctx context.Context, id st
 	if err := validateSessionProfileGraph(profiles, rolled); err != nil {
 		return nil, fmt.Errorf("%w: %v", portrepos.ErrSessionProfileGraphConflict, err)
 	}
-	if err := r.updateLocked(ctx, rolled); err != nil {
+	if err := r.updateLocked(ctx, rolled, 0); err != nil {
 		return nil, err
 	}
 	return rolled, nil
@@ -416,7 +458,7 @@ func (r *KubernetesSessionProfileRepository) TransferOwnership(ctx context.Conte
 	return nil
 }
 
-func (r *KubernetesSessionProfileRepository) updateAtomically(ctx context.Context, profile *entities.SessionProfile) error {
+func (r *KubernetesSessionProfileRepository) updateAtomically(ctx context.Context, profile *entities.SessionProfile, expectedVersion int) error {
 	mutator, ok := r.atomicStore.(kvstore.AtomicMutator)
 	if !ok {
 		return stderrors.New("libSQL session profile repository requires atomic KV updates")
@@ -439,7 +481,7 @@ func (r *KubernetesSessionProfileRepository) updateAtomically(ctx context.Contex
 			return fmt.Errorf("failed to get session profile: %w", err)
 		}
 		profile.SetUpdatedAt(time.Now())
-		secret, err := r.buildVersionedProfileSecret(ctx, profile, secretName)
+		secret, err := r.buildVersionedProfileSecret(ctx, profile, secretName, expectedVersion)
 		if err != nil {
 			return err
 		}
@@ -718,7 +760,7 @@ func (r *KubernetesSessionProfileRepository) saveProfile(ctx context.Context, pr
 	_, err = r.client.CoreV1().Secrets(r.namespace).Create(ctx, secret, metav1.CreateOptions{})
 	if err != nil {
 		if apierrors.IsAlreadyExists(err) {
-			replacement, buildErr := r.buildVersionedProfileSecret(ctx, profile, secretName)
+			replacement, buildErr := r.buildVersionedProfileSecret(ctx, profile, secretName, 0)
 			if buildErr != nil {
 				return buildErr
 			}
@@ -755,7 +797,7 @@ func (r *KubernetesSessionProfileRepository) replaceProfileSecret(ctx context.Co
 	return nil
 }
 
-func (r *KubernetesSessionProfileRepository) buildVersionedProfileSecret(ctx context.Context, profile *entities.SessionProfile, secretName string) (*corev1.Secret, error) {
+func (r *KubernetesSessionProfileRepository) buildVersionedProfileSecret(ctx context.Context, profile *entities.SessionProfile, secretName string, expectedVersion int) (*corev1.Secret, error) {
 	existing, err := r.client.CoreV1().Secrets(r.namespace).Get(ctx, secretName, metav1.GetOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("failed to get existing session profile: %w", err)
@@ -765,6 +807,9 @@ func (r *KubernetesSessionProfileRepository) buildVersionedProfileSecret(ctx con
 		return nil, fmt.Errorf("failed to decode existing session profile: %w", err)
 	}
 	stored.Version = normalizeSessionProfileVersion(stored.Version)
+	if expectedVersion != 0 && stored.Version != expectedVersion {
+		return nil, portrepos.ErrSessionProfileGraphConflict
+	}
 	profile.SetVersion(stored.Version + 1)
 	replacement, err := r.buildProfileSecret(ctx, profile)
 	if err != nil {

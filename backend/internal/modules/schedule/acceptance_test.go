@@ -529,3 +529,34 @@ func TestScheduleOneShotCompletesWithParallelManualExecution(t *testing.T) {
 	_, err = manager.BeginManualExecution(ctx, got, now)
 	require.ErrorIs(t, err, ErrExecutionUnavailable)
 }
+
+func TestScheduleTimingEditAfterReservationExpires(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+	clock := &fakeClock{now: now}
+	manager := NewKubernetesManager(fake.NewSimpleClientset(), "default").WithRuntime(clock, nil)
+	scheduledAt := now.Add(time.Hour)
+	require.NoError(t, manager.Create(ctx, &Schedule{
+		ID: "reschedule", Name: "Reschedule", UserID: "alice", Status: ScheduleStatusActive,
+		ScheduledAt: &scheduledAt, NextExecutionAt: &scheduledAt,
+	}))
+	snapshot, err := manager.Get(ctx, "reschedule")
+	require.NoError(t, err)
+	pending, err := manager.BeginManualExecution(ctx, snapshot, now)
+	require.NoError(t, err)
+
+	edit, err := manager.Get(ctx, "reschedule")
+	require.NoError(t, err)
+	next := scheduledAt.Add(time.Hour)
+	edit.ScheduledAt = &next
+	edit.NextExecutionAt = &next
+	require.ErrorIs(t, manager.Update(ctx, edit), ErrExecutionUnavailable)
+
+	clock.Advance(pending.ExpiresAt.Sub(now))
+	require.NoError(t, manager.Update(ctx, edit))
+
+	got, err := manager.Get(ctx, "reschedule")
+	require.NoError(t, err)
+	require.True(t, next.Equal(*got.ScheduledAt))
+	require.Equal(t, pending.ExecutionID, got.PendingExecution.ExecutionID)
+}

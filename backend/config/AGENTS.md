@@ -24,7 +24,7 @@ ccplant client consume-secret
 
 コミットを作成する前に、現在利用できる GitHub token で `gh auth status` を実行し、対象ホストの active account を確認してください。Git author はその認証済みアカウントの identity を尊重して設定し、リポジトリや image に残っている別ユーザーの `user.name` / `user.email` をそのまま使用しないでください。
 
-名前とメールアドレスが必要な場合は、同じ認証状態で取得した `gh api user` の `name` / `login` / `email` / `id` を使用してください。公開メールアドレスがない場合は `<id>+<login>@users.noreply.github.com` を使用します。認証済みアカウントを特定できない場合は identity を推測してコミットせず、ユーザーへ確認してください。
+名前とメールアドレスが必要な場合は、同じ認証状態で取得した `gh api user` の `name` / `login` / `email` / `id` を使用してください。公開メールアドレスがない場合は `<id>+<login>@users.noreply.github.com` を使用します。GitHub App の installation access token では `gh api user` が HTTP 403 を返します。ユーザーの author を裏付けるには、ユーザーとして認証したトークンで同じホストの `gh api user` を実行してください。その認証が利用できない場合や認証済みアカウントを特定できない場合は、コミット前にユーザーへ author の名前とメールアドレスを確認してください。
 
 ### ツール選定
 
@@ -53,15 +53,7 @@ mise コマンドを利用することができます。言語のインタプリ
 
 ### Git 認証エラーの対処
 
-git の認証に失敗する場合は、以下のコマンドを実行して GitHub 認証をセットアップしてください：
-
-```bash
-agentapi-proxy helpers setup-gh
-```
-
-このコマンドは自動的に現在のリポジトリの情報を `git config --get remote.origin.url` から取得し、適切な GitHub 認証を設定します。
-また、ローカルリポジトリ配下でない場合からリポジトリをクローンする場合、`--repo-fullname org/repo` の引数を付けてこのコマンドを実行してください。
-`xxx/xxx` という形式の文字列を与えられた場合はリポジトリ情報である可能性が高いです。
+broker 方式のセッションでは、起動時に `gh` の wrapper と Git の credential helper が設定されます。別リポジトリへの操作では、たとえば `gh pr create --repo org/repo` のように対象を指定してください。認証が拒否された場合は、標準エラーに表示されるリポジトリ、HTTP status、broker のメッセージを確認し、対象リポジトリへの許可をセッションの管理者に確認してください。
 
 ### ユーザーへの通知
 

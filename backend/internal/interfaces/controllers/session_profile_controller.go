@@ -709,7 +709,7 @@ func (c *SessionProfileController) UpdateSessionProfile(ctx echo.Context) error 
 		if err := validateProfileAuthorizedTeams(ctx, profile, config); err != nil {
 			return err
 		}
-		if err := c.validateProfileSecrets(ctx.Request().Context(), profile, config); err != nil {
+		if err := c.validateProfileSecretReferences(ctx.Request().Context(), profile, &config, &previous); err != nil {
 			return err
 		}
 		if err := applyProfileConnections(&config, profile.Config(), *req.Config); err != nil {
@@ -1127,24 +1127,49 @@ func validateProfileSettingsTeam(user *entities.User, profile *entities.SessionP
 }
 
 func (c *SessionProfileController) validateProfileSecrets(ctx context.Context, profile *entities.SessionProfile, cfg entities.SessionProfileConfig) error {
+	return c.validateProfileSecretReferences(ctx, profile, &cfg, nil)
+}
+
+func (c *SessionProfileController) validateProfileSecretReferences(ctx context.Context, profile *entities.SessionProfile, cfg, previous *entities.SessionProfileConfig) error {
 	ids := cfg.SecretIDs()
 	compatibleIDs := cfg.EffectiveCompatibleAPISecretIDs()
 	posting := cfg.SlackPosting()
 	if len(ids) == 0 && len(compatibleIDs) == 0 && (posting == nil || posting.SecretID == "") {
 		return nil
 	}
-	settings, err := c.settingsRepo.FindByName(ctx, entities.SlackPostingSettingsOwner(profile, cfg))
+	owner := entities.SlackPostingSettingsOwner(profile, *cfg)
+	canDetach := previous != nil && entities.SlackPostingSettingsOwner(profile, *previous) == owner
+	settings, err := c.settingsRepo.FindByName(ctx, owner)
 	if err != nil {
-		return echo.NewHTTPError(http.StatusBadRequest, "referenced settings secrets were not found")
+		if !canDetach || !errors.Is(err, repositories.ErrSettingsNotFound) {
+			return echo.NewHTTPError(http.StatusBadRequest, "referenced settings secrets were not found")
+		}
+		settings = entities.NewSettings(owner)
+	}
+	available := make(map[string]struct{})
+	for _, secret := range settings.SecretSettings() {
+		available[secret.ID] = struct{}{}
+	}
+	if canDetach {
+		// Older deletes could leave references in the saved profile.
+		oldIDs := previous.SecretIDs()
+		for _, id := range previous.EffectiveCompatibleAPISecretIDs() {
+			oldIDs = append(oldIDs, id)
+		}
+		if oldPosting := previous.SlackPosting(); oldPosting != nil && oldPosting.SecretID != "" {
+			oldIDs = append(oldIDs, oldPosting.SecretID)
+		}
+		for _, id := range oldIDs {
+			if _, exists := available[id]; !exists && id != "" {
+				cfg.DetachSecret(id)
+			}
+		}
+		ids, compatibleIDs, posting = cfg.SecretIDs(), cfg.EffectiveCompatibleAPISecretIDs(), cfg.SlackPosting()
 	}
 	if posting != nil && posting.SecretID != "" {
 		if _, err := settings.SlackPostingToken(posting.SecretID); err != nil {
 			return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 		}
-	}
-	available := make(map[string]struct{})
-	for _, secret := range settings.SecretSettings() {
-		available[secret.ID] = struct{}{}
 	}
 	for agent, compatibleID := range compatibleIDs {
 		if (agent != "codex" && agent != "claude" && agent != "pi") || compatibleID == "" {

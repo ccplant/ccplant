@@ -1193,6 +1193,18 @@ scenarios:
     package: ./scenarios/api
     test: TestClaudeWorkspaceImportInfersSessionIDFromFilename
     timeout: 1m
+  - id: api.session.github-broker-repository-routing
+    category: session
+    description: 実 Session Pod の gh wrapper と credential helper がテスト接続でリポジトリを選び、拒否と origin のフォールバックを報告する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestGitHubBrokerRepositoryRouting
+    timeout: 10m
+    capabilities: [external-session-manager, kubernetes-session-inspection]
+    parameters:
+      live_session: true
+      pool: ""
+      manager_namespace: ""
   - id: api.session.personal-github-repository-routing
     category: session
     description: 個人・チームWorkspaceから個人スコープで起動し、組織に紐づくgithub.com接続とclone先を検証する
@@ -1295,6 +1307,13 @@ scenarios:
     package: ./scenarios/api
     test: TestSettingsSecretValuePatch
     timeout: 2m
+  - id: api.settings.profile-secret-detach
+    category: settings
+    description: Settings Secret を削除すると Session Profile の割り当てが解除され、他の Secret を保持したまま編集できる
+    kind: go-test
+    package: ./scenarios/api
+    test: TestProfileSecretDetach
+    timeout: 2m
   - id: api.settings.profile-lifecycle
     category: settings
     description: セッションプロファイルを作成・更新・削除できる
@@ -1347,6 +1366,17 @@ scenarios:
     package: ./scenarios/api
     test: TestScheduledSessionAdmission
     timeout: 10m
+    capabilities: [external-session-manager]
+    parameters:
+      live_session: true
+      pool: ""
+  - id: api.integration.canceled-schedule-trigger
+    category: integration
+    description: 手動実行の切断後に単発スケジュールの終了処理と履歴保存が完了する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestCanceledScheduleTriggerFinalizes
+    timeout: 6m
     capabilities: [external-session-manager]
     parameters:
       live_session: true

@@ -368,3 +368,88 @@ func TestConcurrentScheduledTriggers(t *testing.T) {
 		t.Fatalf("both sessions must be recorded as successful: %+v", state.History)
 	}
 }
+
+func TestCanceledScheduleTriggerFinalizes(t *testing.T) {
+	if os.Getenv("E2E_PARAM_LIVE_SESSION") != "true" {
+		t.Skip("set E2E_PARAM_LIVE_SESSION=true to allow a scheduled session")
+	}
+	pool := strings.TrimSpace(os.Getenv("E2E_PARAM_POOL"))
+	if pool == "" {
+		t.Fatal("E2E_PARAM_POOL must identify the dedicated session pool")
+	}
+	c := client(t)
+	name := apitest.UniqueName()
+	searchPath := "/search?scope=user&tag.e2e_run=" + url.QueryEscape(name)
+	var profile struct {
+		ID string `json:"id"`
+	}
+	request(t, c, http.MethodPost, "/session-profiles", map[string]any{
+		"name": name + "-profile", "scope": "user", "is_default": false,
+		"config": scheduledRuntimeProfile(pool, "sleep 180; exec {{ .Command }}"),
+	}, &profile, http.StatusCreated)
+	schedulePath := ""
+	t.Cleanup(func() {
+		cleanupScheduledRuntimeFailure(t, c, searchPath, schedulePath, profile.ID)
+	})
+
+	var created scheduleState
+	request(t, c, http.MethodPost, "/schedules", map[string]any{
+		"name": name, "scope": "user", "status": "active",
+		"scheduled_at": time.Now().UTC().Add(time.Hour),
+		"session_config": map[string]any{
+			"session_profile_id": profile.ID,
+			"tags":               map[string]string{"e2e_run": name},
+			"params":             map[string]string{"pool": pool, "agent_type": "pi"},
+		},
+	}, &created, http.StatusCreated)
+	if created.ID == "" {
+		t.Fatal("schedule creation returned no ID")
+	}
+	schedulePath = "/schedules/" + url.PathEscape(created.ID)
+
+	trigger := *c
+	httpClient := *c.HTTP
+	httpClient.Timeout = 3 * time.Minute
+	trigger.HTTP = &httpClient
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- trigger.Do(ctx, http.MethodPost, schedulePath+"/trigger", nil, nil, http.StatusOK)
+	}()
+
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	deadline := time.NewTimer(2 * time.Minute)
+	defer deadline.Stop()
+	var sessionID string
+	for sessionID == "" {
+		select {
+		case err := <-done:
+			t.Fatalf("trigger returned before cancellation: %v", err)
+		case <-deadline.C:
+			t.Fatal("session creation was not observed")
+		case <-ticker.C:
+			if sessions := scheduleSessions(t, c, searchPath); len(sessions) == 1 {
+				sessionID = sessions[0].SessionID
+			}
+		}
+	}
+	request(t, c, http.MethodPut, schedulePath, map[string]any{
+		"scheduled_at": time.Now().UTC().Add(2 * time.Hour),
+	}, nil, http.StatusConflict)
+
+	cancel()
+	if err := <-done; err == nil {
+		t.Fatal("trigger completed before the client canceled")
+	}
+	final := waitForCompletedSchedule(t, c, schedulePath, 30*time.Second)
+	if final.ExecutionCount != 1 || len(final.History) != 1 {
+		t.Fatalf("expected exactly one execution: %+v", final)
+	}
+	record := final.History[0]
+	if record.Status != "failed" || record.Retryable || !strings.Contains(record.Error, "context canceled") ||
+		(record.SessionID != "" && record.SessionID != sessionID) {
+		t.Fatalf("expected cancellation in the execution history: %+v", record)
+	}
+}
