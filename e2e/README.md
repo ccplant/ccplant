@@ -70,6 +70,8 @@ Addon は `api.integration.addon-security-boundary` でcatalog認証とresource 
 
 `api.session.acp-plan-operations` は専用 Pool で Codex、Claude、Pi の実セッションを起動し、Codex の Plan モードから識別子付き Markdown、Claude から識別子付きチェックリスト、Pi から通常応答が得られることを履歴 API で検証します。Claude の既定 Profile にモデル認証がない環境では、認証済みの Claude Session Profile を `E2E_PARAM_CLAUDE_SESSION_PROFILE_ID` に指定できます。`E2E_PARAM_LIVE_SESSION=true` と `E2E_PARAM_POOL` が必要です。シナリオが作成したセッションは終了時に削除します。
 
+`api.session.github-broker-repository-routing` は preview の実 Session Pod で、`gh pr list --repo` と `gh api` の引数による追加リポジトリの選択、wrapper と Git credential helper の HTTP 403 診断、origin の拒否後に既定の broker リクエストを送る挙動を検証します。管理者認証と `E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_PARAM_MANAGER_NAMESPACE` が必要です。GitHub には接続せず、一時テスト接続、プロファイル、セッションは終了時に削除します。
+
 `api.session.personal-github-repository-routing` はテスト用のClaude履歴を個人・チームWorkspaceにインポートし、それぞれから個人スコープのClaude ACPセッションを起動します。組織に紐づくgithub.com接続を利用してcloneできることを確認します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_PARAM_MANAGER_NAMESPACE`、`E2E_PARAM_REPOSITORY`（`owner/name`）、`E2E_PARAM_CONNECTION_ID`（その組織に紐づくgithub.com接続）、`E2E_PARAM_TEAM_ID` が必要です。指定接続では、実行者の連携済み認証情報または対象リポジトリのGitHub App installationを利用できるようにしてください。previewのnamespace内でPodのログとgitのoriginを読み取り、作成したセッションとWorkspaceを削除します。
 
 `api.session.runner-pod-resources` は、他のセッションが稼働していないチーム管理の preview 専用 pool で実 Session を作成し、runner Pod の `spec.resources` を確認します。preview Manager で `session.podResources.requests` に CPU `500m` とメモリ `1Gi`、`session.podResources.limits` に CPU `2` とメモリ `4Gi` を指定します。PodLevelResources が有効なクラスタと、`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_PARAM_MANAGER_NAMESPACE`、`E2E_PARAM_TEAM_ID` が必要です。`E2E_KUBECTL` で対象 Namespace を読み取れるコマンドを指定できます。作成した Session は終了時に削除します。

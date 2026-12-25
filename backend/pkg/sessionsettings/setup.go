@@ -1,6 +1,7 @@
 package sessionsettings
 
 import (
+	_ "embed"
 	"fmt"
 	"log"
 	"os"
@@ -140,6 +141,15 @@ func SetupSettings(settings *SessionSettings, opts SetupOptions) error {
 	return nil
 }
 
+//go:embed scripts/github-broker.sh
+var githubBrokerScript string
+
+//go:embed scripts/github-credential.sh
+var githubCredentialScript string
+
+//go:embed scripts/github-gh.sh
+var githubGHScript string
+
 func configureGitHubTokenBroker(settings *SessionSettings) error {
 	brokerURL := strings.TrimSpace(settings.Env["AGENTAPI_GITHUB_BROKER_URL"])
 	brokerToken := strings.TrimSpace(settings.Env["AGENTAPI_GITHUB_BROKER_TOKEN"])
@@ -179,33 +189,7 @@ func configureGitHubTokenBroker(settings *SessionSettings) error {
 		return err
 	}
 	helperPath := filepath.Join(binDir, "agentapi-github-credential")
-	helper := `#!/bin/sh
-set -eu
-[ "${1:-get}" = "get" ] || exit 0
-broker_url="${AGENTAPI_GITHUB_BROKER_URL:-http://localhost/github-credentials}"
-repository=""
-while IFS='=' read -r key value; do
-  [ "$key" = "path" ] && repository="${value%.git}"
-done
-if [ -n "$repository" ]; then
-	printf '%s\n' "[GITHUB_BROKER] Requesting git credential for repository=$repository" >&2
-  if [ -n "${AGENTAPI_GITHUB_BROKER_SOCKET:-}" ]; then
-    response="$(curl -fsS --unix-socket "$AGENTAPI_GITHUB_BROKER_SOCKET" -G --data-urlencode "repository=$repository" "$broker_url")"
-  else
-    response="$(curl -fsS -G --data-urlencode "repository=$repository" -H "Authorization: Bearer $AGENTAPI_GITHUB_BROKER_TOKEN" "$AGENTAPI_GITHUB_BROKER_URL")"
-  fi
-else
-	printf '%s\n' "[GITHUB_BROKER] Requesting git credential for default repository" >&2
-  if [ -n "${AGENTAPI_GITHUB_BROKER_SOCKET:-}" ]; then
-    response="$(curl -fsS --unix-socket "$AGENTAPI_GITHUB_BROKER_SOCKET" "$broker_url")"
-  else
-    response="$(curl -fsS -H "Authorization: Bearer $AGENTAPI_GITHUB_BROKER_TOKEN" "$AGENTAPI_GITHUB_BROKER_URL")"
-  fi
-fi
-token="$(printf '%s' "$response" | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')"
-[ -n "$token" ] || exit 1
-printf 'username=x-access-token\npassword=%s\n\n' "$token"
-`
+	helper := githubBrokerScript + githubCredentialScript
 	if err := os.WriteFile(helperPath, []byte(helper), 0700); err != nil {
 		return err
 	}
@@ -223,33 +207,7 @@ printf 'username=x-access-token\npassword=%s\n\n' "$token"
 	realGH, err := exec.LookPath("gh")
 	if err == nil && !strings.HasPrefix(realGH, binDir+string(filepath.Separator)) {
 		wrapperPath := filepath.Join(binDir, "gh")
-		wrapper := fmt.Sprintf(`#!/bin/sh
-set -eu
-broker_url="${AGENTAPI_GITHUB_BROKER_URL:-http://localhost/github-credentials}"
-repository=""
-if [ "${1:-}" = "repo" ] && [ "${2:-}" = "clone" ] && [ -n "${3:-}" ]; then
-  repository="${3#https://*/}"
-  repository="${repository%%/}"
-  repository="${repository%%.git}"
-fi
-if [ -n "$repository" ]; then
-  if [ -n "${AGENTAPI_GITHUB_BROKER_SOCKET:-}" ]; then
-    response="$(curl -fsS --unix-socket "$AGENTAPI_GITHUB_BROKER_SOCKET" -G --data-urlencode "repository=$repository" "$broker_url")"
-  else
-    response="$(curl -fsS -G --data-urlencode "repository=$repository" -H "Authorization: Bearer $AGENTAPI_GITHUB_BROKER_TOKEN" "$AGENTAPI_GITHUB_BROKER_URL")"
-  fi
-else
-  if [ -n "${AGENTAPI_GITHUB_BROKER_SOCKET:-}" ]; then
-    response="$(curl -fsS --unix-socket "$AGENTAPI_GITHUB_BROKER_SOCKET" "$broker_url")"
-  else
-    response="$(curl -fsS -H "Authorization: Bearer $AGENTAPI_GITHUB_BROKER_TOKEN" "$AGENTAPI_GITHUB_BROKER_URL")"
-  fi
-fi
-token="$(printf '%%s' "$response" | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')"
-[ -n "$token" ] || exit 1
-printf '%%s\n' "[GITHUB_BROKER] Invoking gh with broker credential host=${GH_HOST:-github.com} repository=${repository:-<default>}" >&2
-GH_TOKEN="$token" GH_ENTERPRISE_TOKEN="$token" exec %q "$@"
-`, realGH)
+		wrapper := githubBrokerScript + githubGHScript + "GH_TOKEN=\"$token\" GH_ENTERPRISE_TOKEN=\"$token\" exec '" + strings.ReplaceAll(realGH, "'", "'\\''") + "' \"$@\"\n"
 		if err := os.WriteFile(wrapperPath, []byte(wrapper), 0700); err != nil {
 			return err
 		}
