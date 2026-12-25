@@ -32,7 +32,7 @@ func TestSlackPostingDryRunRecordsAndEnforcesProfile(t *testing.T) {
 		&triggerSlackBotRepo{bot: bot}, routes, nil, func(context.Context, *entities.SlackBot) (string, error) {
 			t.Fatal("dry-run attempted to read the bot token")
 			return "", nil
-		}, nil)
+		}, nil, nil)
 	require.NoError(t, controller.bind(t.Context(), "session", "alice", entities.StartRequest{Scope: entities.ScopeUser}, profile))
 	e := echo.New()
 	invoke := func(method, path, payload string) (echo.Context, *httptest.ResponseRecorder) {
@@ -91,4 +91,45 @@ func (r *slackPostingProfileRepo) Get(_ context.Context, id string) (*entities.S
 		return nil, nil
 	}
 	return r.profile, nil
+}
+
+func TestSlackPostingProfileCredentials(t *testing.T) {
+	const token = "xoxb-fixture-token"
+	profile := entities.NewSessionProfile("profile", "Test", "alice")
+	settings := entities.NewSettings("alice")
+	settings.SetSecretSettings([]entities.SecretSetting{{
+		ID: "secret", Tags: []string{entities.SlackPostingSecretTag},
+		Values: map[string]string{entities.SlackPostingSecretKey: token},
+	}})
+	controller := NewSlackPostingController(fake.NewSimpleClientset().CoreV1().ConfigMaps("test"),
+		nil, nil, nil, nil, func(_ context.Context, bot *entities.SlackBot) (string, error) {
+			require.Nil(t, bot)
+			return token, nil
+		}, nil, secretSettingsRepoStub{byName: map[string]*entities.Settings{"alice": settings}})
+	ctx := t.Context()
+	cfg := profile.Config()
+	policy := &entities.SlackPostingPolicy{SecretID: "secret", AllowedChannelIDs: []string{"C0123"}}
+	cfg.SetSlackPosting(policy)
+	profile.SetConfig(cfg)
+	require.NoError(t, controller.bind(ctx, "secret-session", "alice", entities.StartRequest{Scope: entities.ScopeUser}, profile))
+	require.ErrorIs(t, controller.bind(ctx, "other-user", "bob", entities.StartRequest{Scope: entities.ScopeUser}, profile), echo.ErrForbidden)
+	require.ErrorIs(t, controller.bind(ctx, "team-session", "alice", entities.StartRequest{Scope: entities.ScopeTeam}, profile), echo.ErrForbidden)
+
+	grant := slackPostingGrant{Principal: "alice", SettingsOwner: "alice", Policy: policy}
+	got, err := controller.profileToken(ctx, grant, profile)
+	require.NoError(t, err)
+	require.Equal(t, token, got)
+	cfg.SetSettingsTeamID("other-team")
+	profile.SetConfig(cfg)
+	_, err = controller.profileToken(ctx, grant, profile)
+	require.ErrorIs(t, err, echo.ErrForbidden)
+	cfg.SetSettingsTeamID("")
+	profile.SetConfig(cfg)
+	settings.SetSecretSettings(nil)
+	_, err = controller.profileToken(ctx, grant, profile)
+	require.ErrorIs(t, err, echo.ErrForbidden)
+
+	cfg.SetSlackPosting(&entities.SlackPostingPolicy{SlackBotID: entities.DefaultSlackPostingBotID, AllowedChannelIDs: []string{"C0123"}})
+	profile.SetConfig(cfg)
+	require.NoError(t, controller.bind(ctx, "default-session", "alice", entities.StartRequest{Scope: entities.ScopeUser}, profile))
 }

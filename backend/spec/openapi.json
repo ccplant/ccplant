@@ -13029,10 +13029,12 @@
       "properties": {
         "slack_posting": {
           "type": "object",
-          "description": "Slack bot and allowed channel IDs for sessions launched with this profile.",
-          "required": ["slackbot_id", "allowed_channel_ids"],
+          "description": "Slack posting credential reference and allowed channels for sessions launched with this profile.",
+          "required": ["allowed_channel_ids"],
+          "oneOf": [{"required": ["slackbot_id"]}, {"required": ["secret_id"]}],
           "properties": {
-            "slackbot_id": {"type": "string"},
+            "slackbot_id": {"type": "string", "minLength": 1, "description": "CCPlant Slackbot ID or the value default for the server-configured Slackbot."},
+            "secret_id": {"type": "string", "minLength": 1, "description": "Settings Secret ID with tag slack-bot-token and key bot_token."},
             "allowed_channel_ids": {"type": "array", "minItems": 1, "items": {"type": "string", "pattern": "^[CG][A-Z0-9]+$"}}
           }
         },

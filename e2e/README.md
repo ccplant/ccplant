@@ -1,6 +1,10 @@
 # ccplant E2E
 
 実backendを検証するGo APIシナリオと、実frontendを検証するPlaywrightシナリオを、共通のAPI・worker・操作画面で実行します。
+
+ `api.session.profile-slack-posting-credentials` はプロファイルに既定 Bot とトークン Secret を順に保存し、無効な参照と複数指定の拒否を確認します。検証用プロファイルと Secret は終了時に削除し、Slack へは接続しません。
+`frontend.integration.profile-slack-posting-credentials` は既定 Bot の選択、Secret の作成、自動選択と再表示をブラウザーで確認します。API の応答はブラウザー内で差し替えます。
+
  `api.session.slack-posting-broker-dry-run` は実 Session Pod の Pi スキル配置を確認し、provisioner ソケットにリッチ投稿の dry-run を送り、返却された ID で配送記録を再取得します。未許可チャンネルとプロファイル変更後の投稿拒否も検証します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_PARAM_MANAGER_NAMESPACE`、Pod を読み取り exec できる `E2E_KUBECTL` が必要です。他のセッションや待機 Pod がない専用 Namespace と Pool を指定します。Slack へは接続せず、作成した bot、プロファイル、セッションを削除します。配送記録は DB に残ります。
 `api.integration.preview-parallel-build` は GitHub Actions の job 依存関係と、両イメージの出力が配備に渡ることをローカルの workflow 定義で検証します。接続先や認証は不要です。
 `api.smoke.preview-revision` は公開 API の `/health` で正常応答と配備済み release version を確認します。公開 API URL を `E2E_TARGET_API_URL` に、完全な release version を `E2E_PARAM_EXPECTED_VERSION` に指定します。認証やリソース作成は不要です。
