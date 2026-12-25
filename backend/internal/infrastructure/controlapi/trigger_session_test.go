@@ -234,3 +234,45 @@ func (r *triggerSettingsRepo) Exists(context.Context, string) (bool, error) { re
 func (r *triggerSettingsRepo) FindByName(context.Context, string) (*entities.Settings, error) {
 	return r.settings, nil
 }
+
+func TestScheduledLaunchPreservesAuthModeProvenance(t *testing.T) {
+	const teamID = "example/builders"
+	profile := entities.NewSessionProfile("team-profile", "shared", "profile-owner")
+	profile.SetScope(entities.ScopeTeam)
+	profile.SetTeamID(teamID)
+	cfg := entities.NewSessionProfileConfig()
+	cfg.SetParams(&entities.SessionParams{CodexAuthMode: "openai_compatible", ClaudeAuthMode: "anthropic_compatible"})
+	profile.SetConfig(cfg)
+	settings := entities.NewSettings("owner")
+	settings.SetEnabledTeamSessionProfileIDs([]string{profile.ID()})
+	settings.SetTeamProfileCredentialSources(map[string]string{profile.ID(): "session_user"})
+
+	for _, explicit := range []string{"", "anthropic_compatible"} {
+		t.Run("explicit="+explicit, func(t *testing.T) {
+			var start entities.StartRequest
+			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if err := json.NewDecoder(r.Body).Decode(&start); err != nil {
+					t.Error(err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				_, _ = w.Write([]byte(`{"session_id":"started"}`))
+			}))
+			defer api.Close()
+			manager := NewSessionManager(api.URL, "test-worker").WithExecutionTokenSigningKey("test-signing-key")
+			launcher := sessionuc.NewLaunchUseCase(manager).
+				WithSessionProfileRepository(&triggerProfileRepo{profile: profile}).
+				WithSettingsRepository(&triggerSettingsRepo{settings: settings})
+			_, err := launcher.Launch(t.Context(), "session", sessionuc.LaunchRequest{
+				UserID: "owner", Scope: entities.ScopeUser, Teams: []string{teamID},
+				SessionProfileID: profile.ID(), Tags: map[string]string{"schedule_id": "schedule"},
+				ClaudeAuthMode: explicit,
+			})
+			require.NoError(t, err)
+			require.Equal(t, profile.ID(), start.SessionProfileID)
+			require.Equal(t, "session_user", start.Params.CredentialSource)
+			require.Equal(t, explicit, start.Params.ClaudeAuthMode)
+			require.Empty(t, start.Params.CodexAuthMode)
+		})
+	}
+}

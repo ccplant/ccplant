@@ -95,6 +95,14 @@ func (m *SessionManager) triggerStartRequest(id string, req *entities.RunServerR
 		SessionTTL: req.SessionTTL, UnsyncedFilePaths: req.UnsyncedFilePaths,
 		CredentialSource: req.CredentialSource, CodexAuthMode: req.CodexAuthMode, ClaudeAuthMode: req.ClaudeAuthMode,
 	}
+	// /start resolves the authorized profile again. Sending an inherited mode
+	// as an explicit override prevents it from honoring personal authentication.
+	if req.ProfileCodexAuthMode {
+		params.CodexAuthMode = ""
+	}
+	if req.ProfileClaudeAuthMode {
+		params.ClaudeAuthMode = ""
+	}
 	if req.RepoInfo != nil {
 		params.RepoFullName = req.RepoInfo.FullName
 		tags["repository"] = req.RepoInfo.FullName

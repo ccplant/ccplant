@@ -1325,6 +1325,18 @@ scenarios:
     parameters:
       live_session: true
       pool: ""
+  - id: api.integration.scheduled-personal-authentication
+    category: integration
+    description: 個人スケジュールの手動起動が個人認証を継承し、チーム認証の接続先が空の場合は設定元を示して失敗する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestScheduledPersonalAuthentication
+    timeout: 10m
+    capabilities: [external-session-manager]
+    parameters:
+      live_session: true
+      pool: ""
+      team_id: ""
   - id: api.integration.scheduled-workload-identity
     category: integration
     description: 手動起動でチームプロファイル由来の WIF を所有チームとして認可し、個人の同値の直接指定を拒否する

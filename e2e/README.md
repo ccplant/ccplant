@@ -5,6 +5,8 @@
 `api.smoke.preview-revision` は公開 API の `/health` で正常応答と配備済み release version を確認します。公開 API URL を `E2E_TARGET_API_URL` に、完全な release version を `E2E_PARAM_EXPECTED_VERSION` に指定します。認証やリソース作成は不要です。
 `api.auth.request-tracing` は、存在しないセッションへの `/herdr/rpc` を送り、認証成功時は GitHub 認証とルーティング、401 時は API トークンのストア参照と拒否理由が同じリクエストトレースに出ることを確認します。OTLP 出力が有効な preview の API URL を `E2E_TARGET_API_URL` に、Tempo のクエリ URL（`/api/traces` の手前まで）を `E2E_PARAM_TEMPO_URL` に指定します。Tempo に Bearer 認証が必要な場合は `E2E_TEMPO_BEARER_TOKEN` を使用します。セッションや API トークンは作成しません。
 
+`api.integration.scheduled-personal-authentication` は、チームプロファイルが Anthropic 互換モードを指定し、チーム設定の接続先が空の場合に、個人認証で手動起動でき、チーム認証では設定元を示して失敗することを検証します。専用 preview の個人スコープで利用できる `E2E_PARAM_POOL`、プロファイルを書き込める `E2E_PARAM_TEAM_ID`、`E2E_PARAM_LIVE_SESSION=true` を指定します。チームの Claude 接続設定は `base_url` を空にするか、未設定にしてください。個人またはチームに設定が存在しない場合は、テストが OAuth 設定を一時作成します。テストはモデルにメッセージを送信せず、作成したリソースを削除してプロファイルの個人設定を復元します。
+
 `api.integration.scheduled-workload-identity` は個人・チームのスケジュールからチームプロファイルを手動実行し、継承した WIF と通常タグ、および同じ WIF を個人スケジュールに直接指定した場合の拒否を検証します。専用 Manager に `analytics` を構成し、`allowedTeams` に `E2E_PARAM_TEAM_ID` のチームを指定し、`allowedUsers` は空にします。両スコープで使える `E2E_PARAM_POOL` と `E2E_PARAM_LIVE_SESSION=true` が必要です。外部クラウド API は呼び出しません。テストはスケジュール、プロファイル、起動したセッションを削除し、個人向けプロファイル設定を復元します。
 
 `api.integration.concurrent-scheduled-triggers` は繰り返しスケジュールを同時に手動実行し、別々のセッションと成功履歴を確認します。専用 pool で同時に 2 セッションを起動できるようにし、`E2E_PARAM_LIVE_SESSION=true` と `E2E_PARAM_POOL` を指定してください。スケジュール、プロファイル、セッションはシナリオが削除します。

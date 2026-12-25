@@ -103,6 +103,14 @@ type ResolvedStorageAttachment struct {
 	Files       []StorageFile `json:"files,omitempty"`
 }
 
+// ModelConnectionConfigurationError reports a missing connection setting safe to show to the caller.
+type ModelConnectionConfigurationError struct {
+	Cause error
+}
+
+func (e *ModelConnectionConfigurationError) Error() string { return e.Cause.Error() }
+func (e *ModelConnectionConfigurationError) Unwrap() error { return e.Cause }
+
 // SessionParams represents session parameters for agentapi server
 type SessionParams struct {
 	// Pool selects the logical session runner pool used to execute the session.

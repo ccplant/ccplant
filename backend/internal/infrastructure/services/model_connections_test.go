@@ -433,7 +433,7 @@ func TestTeamProfileAuthModeIsIgnoredWithPersonalCredentials(t *testing.T) {
 		ResolvedSessionProfileID: "profile", CredentialSource: "session_user", ClaudeAuthMode: "anthropic_compatible",
 	}
 	err = manager.prepareModelConnections(context.Background(), explicitRequest)
-	require.EqualError(t, err, "anthropic_compatible connection must be configured in authentication settings (base_url is empty)")
+	require.EqualError(t, err, "personal authentication settings: anthropic_compatible connection must be configured in authentication settings (base_url is empty)")
 	require.Equal(t, "anthropic_compatible", explicitRequest.ClaudeAuthMode)
 }
 
@@ -542,5 +542,59 @@ func TestCompatibleAPIPiDefaultModel(t *testing.T) {
 			want = explicit
 		}
 		require.Equal(t, want, buildPiConfig(req.PiConnection).SettingsJSON["defaultModel"])
+	}
+}
+
+func TestScheduledPoolProvisionUsesSelectedAuthenticationSettings(t *testing.T) {
+	const teamID = "org/team"
+	team := entities.NewSettings(teamID)
+	team.SetClaudeConnection(&modelprovider.Connection{Mode: "oauth"})
+	profile := entities.NewSessionProfile("profile", "Team Profile", "profile-owner")
+	profile.SetScope(entities.ScopeTeam)
+	profile.SetTeamID(teamID)
+	cfg := entities.NewSessionProfileConfig()
+	cfg.SetParams(&entities.SessionParams{ClaudeAuthMode: "anthropic_compatible"})
+	profile.SetConfig(cfg)
+
+	for _, tc := range []struct {
+		name, source, personalURL, wantError string
+	}{
+		{name: "personal compatible", source: "session_user", personalURL: "https://personal.example"},
+		{name: "personal OAuth", source: "session_user"},
+		{name: "team connection missing", source: "team", wantError: "team authentication settings for the session pool: anthropic_compatible connection must be configured in authentication settings (base_url is empty)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			personal := entities.NewSettings("schedule-owner")
+			personal.SetClaudeConnection(&modelprovider.Connection{Mode: "oauth"})
+			if tc.personalURL != "" {
+				personal.SetClaudeConnection(&modelprovider.Connection{
+					Mode: "anthropic_compatible", BaseURL: tc.personalURL, Authentication: "api_key", APIKey: "test-key", Model: "claude-test",
+				})
+			}
+			manager, err := NewKubernetesSessionManagerWithClient(&config.Config{KubernetesSession: config.KubernetesSessionConfig{
+				Namespace: "test", Image: "test-image", BasePort: 9000, PVCEnabled: boolPtrForTest(false),
+			}}, false, logger.NewLogger(), fake.NewSimpleClientset())
+			require.NoError(t, err)
+			manager.SetSettingsRepository(&fakeSettingsRepository{settings: map[string]*entities.Settings{personal.Name(): personal, teamID: team}})
+			manager.SetSessionProfileRepository(profileConnectionRepository{profile: profile})
+			// /start marks the mode inherited when it reapplies the profile.
+			req := &entities.RunServerRequest{
+				UserID: "schedule-owner", Scope: entities.ScopeUser, Teams: []string{teamID},
+				Tags: map[string]string{"schedule_id": "schedule"}, Pool: "pool", AgentType: "claude-acp",
+				ResolvedSessionProfileID: profile.ID(), CredentialSource: tc.source,
+				ClaudeAuthMode: "anthropic_compatible", ProfileClaudeAuthMode: true,
+			}
+			settings, err := manager.BuildRemoteProvisionSettings(t.Context(), "session", req)
+			if tc.wantError != "" {
+				require.EqualError(t, err, tc.wantError)
+				var configErr *entities.ModelConnectionConfigurationError
+				require.ErrorAs(t, err, &configErr)
+				return
+			}
+			require.NoError(t, err)
+			require.NotNil(t, settings.ClaudeConnection)
+			require.Equal(t, tc.personalURL, settings.ClaudeConnection.BaseURL)
+			require.Equal(t, personal.ClaudeConnection().Mode, settings.ClaudeConnection.Mode)
+		})
 	}
 }
