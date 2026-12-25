@@ -12,12 +12,17 @@ function mockAdapter() {
   const send = message => console.log(JSON.stringify({ jsonrpc: '2.0', ...message }));
   const update = (sessionUpdate, fields, sessionId = 'fixture') =>
     send({ method: 'session/update', params: { sessionId, update: { sessionUpdate, ...fields } } });
+  const pi = path.basename(process.argv[1]) === 'pi-acp';
+  const configOptions = currentValue => [{
+    id: 'thinking', name: 'Thinking', type: 'select', currentValue,
+    options: [{ value: 'off', name: 'Off' }, { value: 'low', name: 'Low' }],
+  }];
   lines.on('line', line => {
     const { id, method, params } = JSON.parse(line);
     if (method === 'initialize') {
       const supported = process.env.FIXTURE_SUPPORTS_INSTRUCTIONS === '1';
       const caps = params.clientCapabilities._meta;
-      const pi = path.basename(process.argv[1]) === 'pi-acp';
+      assert.equal(params.protocolVersion, 1);
       assert.equal(caps?.jetbrains?.air?.capabilities?.includes('customInstructions') ?? false, !pi);
       assert.equal(caps?.terminal_output_delta ?? false, !pi);
       send({ id, result: {
@@ -33,9 +38,23 @@ function mockAdapter() {
       fs.writeFileSync('setup-method', method);
       // The response deliberately echoes the instructions to exercise private
       // logging. This field is not part of the session snapshot or transcript.
-      send({ id, result: { sessionId: 'fixture', echo: text } });
+      send({ id, result: { sessionId: 'fixture', echo: text,
+        ...(pi ? { configOptions: configOptions('off') } : {}) } });
+    } else if (method === 'session/set_config_option' && pi) {
+      assert.equal(params.sessionId, 'fixture');
+      assert.equal(params.configId, 'thinking');
+      assert.equal(params.value, 'low');
+      send({ id, result: { configOptions: configOptions('low') } });
     } else if (method === 'session/prompt') {
       const idFields = { toolCallId: 'shell' };
+      if (pi) {
+        assert.deepEqual(params.prompt, [{ type: 'text', text: 'Pi fixture' }]);
+        update('tool_call', { ...idFields, kind: 'execute', title: 'Pi shell tool', status: 'pending' });
+        update('tool_call_update', { ...idFields, status: 'completed' });
+        update('agent_message_chunk', { content: { type: 'text', text: 'Pi fixture complete' } });
+        send({ id, result: { stopReason: 'end_turn' } });
+        return;
+      }
       const delta = (data, extra = {}, sessionId) =>
         update('tool_call_update', { ...idFields, _meta: {
           terminal_output_delta: { terminal_id: 'terminal', data, stream: 'stdout', ...extra },
@@ -68,7 +87,7 @@ function request(socketPath, route, body) {
       response.setEncoding('utf8');
       response.on('data', chunk => { data += chunk; });
       response.on('end', () => {
-        if (response.statusCode !== (body ? 202 : 200)) return reject(new Error(`HTTP ${response.statusCode}`));
+        if (response.statusCode !== (body?.method === 'session/prompt' ? 202 : 200)) return reject(new Error(`HTTP ${response.statusCode}`));
         try { resolve(JSON.parse(data)); } catch (error) { reject(error); }
       });
     });
@@ -192,7 +211,31 @@ async function main() {
       assert.equal(method, 'session/new');
     });
     await runAdapter(binary, path.join(dir, 'unsupported'), 'codex-acp', false, false, () => {});
-    await runAdapter(binary, path.join(dir, 'pi'), 'pi-acp', true, false, () => {});
+    const pi = path.join(dir, 'pi');
+    await runAdapter(binary, pi, 'pi-acp', true, false, async (socket, method) => {
+      assert.equal(method, 'session/new');
+      const session = await request(socket, '/session');
+      assert.equal(session.negotiatedCapabilities.protocolVersion, 1);
+      assert.equal(session.configOptions[0].currentValue, 'off');
+      const config = await request(socket, '/rpc', {
+        jsonrpc: '2.0', id: 1, method: 'session/set_config_option',
+        params: { sessionId: 'fixture', configId: 'thinking', value: 'low' },
+      });
+      assert.equal(config.result.configOptions[0].currentValue, 'low');
+      await request(socket, '/rpc', {
+        jsonrpc: '2.0', id: 2, method: 'session/prompt',
+        params: { sessionId: 'fixture', prompt: [{ type: 'text', text: 'Pi fixture' }] },
+      });
+      await waitFor(async () => {
+        const history = await request(socket, '/messages');
+        const updates = history.messages.map(message => message.params?.update);
+        return updates.some(update => update?.content?.text === 'Pi fixture complete') &&
+          updates.some(update => update?.toolCallId === 'shell' && update.status === 'completed');
+      });
+    });
+    await runAdapter(binary, pi, 'pi-acp', true, false, (_, method) => {
+      assert.equal(method, 'session/load');
+    });
     console.log('Custom instructions negotiation, private logs, terminal stream and persisted replay passed');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

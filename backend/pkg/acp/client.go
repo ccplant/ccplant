@@ -310,9 +310,9 @@ func (c *Client) Initialize(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("acp initialize: %w", err)
 	}
-	var result InitializeResult
-	if err := json.Unmarshal(raw, &result); err != nil {
-		return fmt.Errorf("acp initialize: parse result: %w", err)
+	result, err := decodeInitializeV1(raw)
+	if err != nil {
+		return err
 	}
 	snapshot := result.capabilitySnapshot()
 	c.mu.Lock()

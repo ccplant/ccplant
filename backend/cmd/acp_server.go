@@ -19,6 +19,7 @@ import (
 )
 
 var (
+	acpInitializeOnly   bool
 	acpPort             string
 	acpHost             string
 	acpSocket           string
@@ -60,6 +61,7 @@ Example:
 }
 
 func init() {
+	AcpServerCmd.Flags().BoolVar(&acpInitializeOnly, "initialize-only", false, "Negotiate ACP and print the initialize response, without opening a session")
 	AcpServerCmd.Flags().StringVarP(&acpPort, "port", "p", "3284", "HTTP port to listen on")
 	AcpServerCmd.Flags().StringVar(&acpHost, "host", "0.0.0.0", "IP address for the HTTP server to listen on")
 	AcpServerCmd.Flags().StringVar(&acpSocket, "socket", "", "Unix socket path for the HTTP server (disables TCP listener)")
@@ -104,14 +106,22 @@ func runAcpServer(cmd *cobra.Command, args []string) error {
 	}
 
 	agentProfile := acp.AgentProfileForCommand(agentArgs[0])
+	// Set up root context that cancels on SIGINT/SIGTERM.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	if acpInitializeOnly {
+		result, err := negotiateACP(ctx, cwd, agentArgs, agentProfile)
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintln(cmd.OutOrStdout(), string(result))
+		return err
+	}
 	instructions, err := readACPInstructions(agentProfile, acpInstructionsFile)
 	if err != nil {
 		return err
 	}
-
-	// Set up root context that cancels on SIGINT/SIGTERM.
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 
 	log.Printf("[acp-server] starting agent: %v", agentArgs)
 
