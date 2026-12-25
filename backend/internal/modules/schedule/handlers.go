@@ -18,6 +18,8 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 )
 
+const manualClaimFinalizeTimeout = 5 * time.Second
+
 // Handlers handles schedule management endpoints
 type Handlers struct {
 	manager         Manager
@@ -639,7 +641,7 @@ func (h *Handlers) TriggerSchedule(c echo.Context) error {
 
 	finalize := func(record ExecutionRecord) {
 		// The request may have been canceled after the session was admitted.
-		finalizeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		finalizeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), manualClaimFinalizeTimeout)
 		defer cancel()
 		if err := h.manager.FinalizeClaim(finalizeCtx, id, pending.ExecutionID, pending.ExpiresAt.Unix(), record); err != nil {
 			log.Printf("Failed to finalize schedule %s: %v", id, err)

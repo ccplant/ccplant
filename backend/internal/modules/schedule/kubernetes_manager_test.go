@@ -221,6 +221,35 @@ func TestKubernetesManager_Update(t *testing.T) {
 	}
 }
 
+func TestKubernetesManager_UpdateScheduleTimingAfterClaimExpires(t *testing.T) {
+	ctx := context.Background()
+	clock := &fakeClock{now: time.Now()}
+	manager := NewKubernetesManager(fake.NewSimpleClientset(), "default").WithRuntime(clock, nil)
+	scheduledAt := clock.Now().Add(time.Hour)
+	schedule := &Schedule{
+		ID: "reserved", Name: "Reserved", UserID: "alice",
+		Status: ScheduleStatusActive, ScheduledAt: &scheduledAt, NextExecutionAt: &scheduledAt,
+	}
+	require.NoError(t, manager.Create(ctx, schedule))
+	pending, err := manager.BeginManualExecution(ctx, schedule, clock.Now())
+	require.NoError(t, err)
+
+	rescheduledAt := scheduledAt.Add(time.Hour)
+	schedule.ScheduledAt = &rescheduledAt
+	schedule.NextExecutionAt = &rescheduledAt
+	require.ErrorIs(t, manager.Update(ctx, schedule), ErrExecutionUnavailable)
+
+	clock.Advance(ExecutionLeaseDuration)
+	require.NoError(t, manager.Update(ctx, schedule))
+
+	got, err := manager.Get(ctx, schedule.ID)
+	require.NoError(t, err)
+	require.NotNil(t, got.ScheduledAt)
+	require.True(t, got.ScheduledAt.Equal(rescheduledAt))
+	require.NotNil(t, got.PendingExecution)
+	require.Equal(t, pending.ExecutionID, got.PendingExecution.ExecutionID)
+}
+
 func TestKubernetesManager_Delete(t *testing.T) {
 	ctx := context.Background()
 	client := fake.NewSimpleClientset()
