@@ -217,7 +217,7 @@ func (c *CodexDeviceAuthController) GetAttempt(ctx echo.Context) error {
 		return echo.NewHTTPError(http.StatusUnauthorized, "Authentication required")
 	}
 	attempt, ok := c.loadAttempt(ctx.Request().Context(), ctx.Param("attemptId"))
-	if !ok || attempt.UserID != string(user.ID()) {
+	if !ok || !user.OwnsResource(entities.UserID(attempt.UserID)) {
 		return echo.NewHTTPError(http.StatusNotFound, "Codex device auth attempt not found")
 	}
 	attempt = c.expireAttempt(ctx.Request().Context(), attempt)
@@ -230,7 +230,7 @@ func (c *CodexDeviceAuthController) CancelAttempt(ctx echo.Context) error {
 		return echo.NewHTTPError(http.StatusUnauthorized, "Authentication required")
 	}
 	attempt, ok := c.loadAttempt(ctx.Request().Context(), ctx.Param("attemptId"))
-	if !ok || attempt.UserID != string(user.ID()) {
+	if !ok || !user.OwnsResource(entities.UserID(attempt.UserID)) {
 		return echo.NewHTTPError(http.StatusNotFound, "Codex device auth attempt not found")
 	}
 	if err := c.cancelAttempt(ctx.Request().Context(), attempt.ID); errors.Is(err, codexauth.ErrAttemptConflict) {
@@ -594,7 +594,7 @@ func deviceAuthCredentialName(user *entities.User, req StartDeviceAuthRequest) (
 		if teamID == "" {
 			return "", echo.NewHTTPError(http.StatusBadRequest, "team_id is required when scope is 'team'")
 		}
-		if !user.IsAdmin() && !user.IsMemberOfTeam(teamID) {
+		if !user.CanAccessTeam(teamID) {
 			return "", echo.NewHTTPError(http.StatusForbidden, "Access denied: not a member of the specified team")
 		}
 		return teamID, nil

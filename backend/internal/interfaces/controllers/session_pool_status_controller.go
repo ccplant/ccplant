@@ -150,7 +150,7 @@ func canManagePoolFromBindings(user *entities.User, pool string, bindings []*cor
 		if binding == nil || binding.Pool != pool || !binding.Enabled || !binding.GrantsManage() {
 			continue
 		}
-		if binding.SubjectType == core.SubjectUser && binding.SubjectID == string(user.ID()) {
+		if binding.SubjectType == core.SubjectUser && user.OwnsResource(entities.UserID(binding.SubjectID)) {
 			return true
 		}
 		if binding.SubjectType == core.SubjectTeam && user.IsMemberOfTeam(binding.SubjectID) {

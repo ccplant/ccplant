@@ -393,7 +393,7 @@ func (c *SessionPoolController) IssueManagerRegistrationToken(ctx echo.Context) 
 		if input.TeamID == "" {
 			return echo.NewHTTPError(http.StatusBadRequest, "team_id is required")
 		}
-		if !user.IsAdmin() && !user.IsMemberOfTeam(input.TeamID) {
+		if !user.CanAccessTeam(input.TeamID) {
 			return echo.NewHTTPError(http.StatusForbidden, "access denied")
 		}
 		ownerID = input.TeamID
@@ -484,9 +484,9 @@ func (c *SessionPoolController) managerAuthorized(user *entities.User, manager *
 	case core.ManagerScopeSystem:
 		return user.IsAdmin()
 	case core.ManagerScopeTeam:
-		return user.IsAdmin() || user.IsMemberOfTeam(manager.OwnerID)
+		return user.CanAccessTeam(manager.OwnerID)
 	case core.ManagerScopeUser:
-		return manager.OwnerID == string(user.ID())
+		return user.OwnsResource(entities.UserID(manager.OwnerID))
 	default:
 		return user.IsAdmin()
 	}
@@ -1219,7 +1219,7 @@ func (c *SessionPoolController) ListAvailablePools(ctx echo.Context) error {
 	}
 	subject := poolSubjectForUser(user)
 	if teamID := strings.TrimSpace(ctx.QueryParam("team_id")); teamID != "" {
-		if !user.IsAdmin() && !user.IsMemberOfTeam(teamID) {
+		if !user.CanAccessTeam(teamID) {
 			return echo.NewHTTPError(http.StatusForbidden, "team membership required")
 		}
 		subject = core.Subject{Type: core.SubjectTeam, ID: teamID}
@@ -2360,7 +2360,7 @@ func bindingAppliesToUser(binding *core.Binding, user *entities.User) bool {
 	case core.SubjectAll:
 		return binding.SubjectID == ""
 	case core.SubjectUser:
-		return binding.SubjectID == string(user.ID())
+		return user.OwnsResource(entities.UserID(binding.SubjectID))
 	case core.SubjectTeam:
 		return user.IsMemberOfTeam(binding.SubjectID)
 	default:

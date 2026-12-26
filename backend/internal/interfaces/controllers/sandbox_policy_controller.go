@@ -434,7 +434,7 @@ func (c *SandboxPolicyController) canCreate(user *entities.User, scope, teamID s
 func (c *SandboxPolicyController) canAccess(user *entities.User, policy *entities.SandboxPolicy) bool {
 	switch policy.Scope() {
 	case entities.ScopeUser:
-		return string(user.ID()) == policy.OwnerID()
+		return user.OwnsResource(entities.UserID(policy.OwnerID()))
 	case entities.ScopeTeam:
 		return c.isMemberOfTeam(user, policy.TeamID())
 	default:
@@ -449,9 +449,6 @@ func (c *SandboxPolicyController) canModify(user *entities.User, policy *entitie
 func (c *SandboxPolicyController) isMemberOfTeam(user *entities.User, teamID string) bool {
 	if teamID == "" {
 		return false
-	}
-	if user.UserType() == entities.UserTypeServiceAccount {
-		return user.TeamID() == teamID
 	}
 	return user.IsMemberOfTeam(teamID)
 }

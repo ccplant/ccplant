@@ -120,14 +120,14 @@ func authorizeTarget(actor *entities.User, scope entities.ResourceScope, userID,
 		if userID == "" {
 			return fmt.Errorf("target_user_id is required when target_scope is user")
 		}
-		if userID != string(actor.ID()) {
+		if !actor.OwnsResource(entities.UserID(userID)) {
 			return fmt.Errorf("cannot transfer to another user")
 		}
 	case entities.ScopeTeam:
 		if teamID == "" {
 			return fmt.Errorf("target_team_id is required when target_scope is team")
 		}
-		if !actor.IsAdmin() && !actor.IsMemberOfTeam(teamID) {
+		if !actor.CanAccessTeam(teamID) {
 			return fmt.Errorf("you are not a member of target team")
 		}
 	default:
@@ -143,9 +143,9 @@ func canModify(actor *entities.User, ownerID string, scope entities.ResourceScop
 		if targetScope == entities.ScopeUser {
 			return actor.IsAdmin()
 		}
-		return actor.IsAdmin() || actor.IsMemberOfTeam(teamID)
+		return actor.CanAccessTeam(teamID)
 	}
-	return ownerID == string(actor.ID())
+	return actor.OwnsResource(entities.UserID(ownerID))
 }
 
 func endpoint(scope entities.ResourceScope, ownerID, teamID string) Endpoint {

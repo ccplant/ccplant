@@ -383,10 +383,7 @@ func canAccessTeam(caller *entities.User, teamID string) bool {
 	if teamID == "" {
 		return false
 	}
-	if caller.IsAdmin() {
-		return true
-	}
-	return caller.IsMemberOfTeam(teamID)
+	return caller.CanAccessTeam(teamID)
 }
 
 // canAccessToken reports whether the caller may read a token's metadata.
@@ -394,7 +391,7 @@ func canAccessToken(caller *entities.User, token *entities.APIToken) bool {
 	switch token.Scope() {
 	case entities.APITokenScopeUser:
 		// Strictly owner-only; admin has no special bypass for personal tokens.
-		return caller.ID() == token.UserID()
+		return caller.OwnsResource(token.UserID())
 	case entities.APITokenScopeTeam:
 		return canAccessTeam(caller, token.TeamID())
 	default:
@@ -408,12 +405,12 @@ func canAccessToken(caller *entities.User, token *entities.APIToken) bool {
 func canDeleteToken(caller *entities.User, token *entities.APIToken) bool {
 	switch token.Scope() {
 	case entities.APITokenScopeUser:
-		return caller.ID() == token.UserID()
+		return caller.OwnsResource(token.UserID())
 	case entities.APITokenScopeTeam:
 		if caller.IsAdmin() {
 			return true
 		}
-		return caller.ID() == token.CreatedBy()
+		return caller.OwnsResource(token.CreatedBy())
 	default:
 		return false
 	}

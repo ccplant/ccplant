@@ -391,7 +391,7 @@ func (c *SettingsController) esmSettingsName(ctx echo.Context, scope, teamID str
 			return "", echo.NewHTTPError(http.StatusBadRequest, "team_id is required")
 		}
 		name = teamID
-		if !user.IsAdmin() && !user.IsMemberOfTeam(teamID) {
+		if !user.CanAccessTeam(teamID) {
 			return "", echo.NewHTTPError(http.StatusForbidden, "access denied")
 		}
 		return name, nil

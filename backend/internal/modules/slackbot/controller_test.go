@@ -273,7 +273,7 @@ func TestCreateSlackBot_PersonalFeaturesRejectTeamScope(t *testing.T) {
 	controller := NewSlackBotController(newMockSlackBotRepository(), &simulationSettingsRepo{settings: settings})
 
 	teamRequest := CreateSlackBotRequest{Name: "Team Bot", Scope: entities.ScopeTeam, TeamID: "org/team", PersonalFeaturesEnabled: true}
-	c, _ := makeSlackBotEchoContext(t, http.MethodPost, "/slackbots", teamRequest, "user-1")
+	c, _ := makeSlackBotEchoContextWithTeams(t, http.MethodPost, "/slackbots", teamRequest, "user-1", []string{"org/team"})
 	assertHTTPError(t, controller.CreateSlackBot(c), http.StatusBadRequest)
 }
 
@@ -381,11 +381,11 @@ func TestCreateSlackBot_WithTeamScope(t *testing.T) {
 	repo := newMockSlackBotRepository()
 	controller := NewSlackBotController(repo)
 
-	c, rec := makeSlackBotEchoContext(t, http.MethodPost, "/slackbots", CreateSlackBotRequest{
+	c, rec := makeSlackBotEchoContextWithTeams(t, http.MethodPost, "/slackbots", CreateSlackBotRequest{
 		Name:   "Team Bot",
 		Scope:  entities.ScopeTeam,
 		TeamID: "myorg/backend",
-	}, "user-1")
+	}, "user-1", []string{"myorg/backend"})
 
 	err := controller.CreateSlackBot(c)
 	require.NoError(t, err)

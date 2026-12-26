@@ -65,67 +65,13 @@ func authorizeRecord(ctx context.Context, record Record, operation string) bool 
 	if operation == "decrypt" && record.Labels["agentapi.proxy/settings-name"] == "base" {
 		return true
 	}
-	scope, scoped := recordOwnerScope(record)
-	if !scoped {
+	ref := resolveLegacyScope(record.Labels)
+	if ref.domain == ownerUnresolved {
 		return true
 	}
-	allowed := principalCanAccess(principal, record.Labels)
-	shadowAllowed, resolved := scopeAccess(principal, resolveLegacyScope(record.Labels))
-	if !resolved || shadowAllowed != allowed {
-		level := slog.LevelWarn
-		if !resolved {
-			level = slog.LevelInfo
-		}
-		slog.Log(ctx, level, "kv scope authorization shadow difference",
-			"resource_hash", shortAuditHash(string(record.Kind)+"\x00"+record.Namespace+"\x00"+record.Key),
-			"operation", operation, "resolved", resolved, "legacy_allowed", allowed, "shadow_allowed", shadowAllowed)
-	}
-	auditStorageAccess(principal.ActorID, scope, record, operation, allowed)
+	allowed := scopeAccess(principal, ref)
+	auditStorageAccess(principal.ActorID, ownerScopeForRecord(record), record, operation, allowed)
 	return allowed
-}
-
-func recordOwnerScope(record Record) (string, bool) {
-	for _, key := range append(append(append([]string{}, teamOwnerLabels...), userOwnerLabels...), ambiguousOwnerLabels...) {
-		if record.Labels[key] != "" {
-			return ownerScopeForRecord(record), true
-		}
-	}
-	return ownerScopeForRecord(record), false
-}
-
-func principalCanAccess(principal authzscope.Principal, labels map[string]string) bool {
-	for _, key := range teamOwnerLabels {
-		if owner := labels[key]; owner != "" {
-			if principal.Admin {
-				return true
-			}
-			if anyIdentityMatches(owner, principal.TeamIDs) {
-				return true
-			}
-			return key == "agentapi.proxy/team-id" && labels["agentapi.proxy/team-config"] == "true" &&
-				matchesTeamConfigPrincipalLabel(owner, principal.TeamIDs)
-		}
-	}
-	for _, key := range userOwnerLabels {
-		if owner := labels[key]; owner != "" {
-			return identityMatches(owner, principal.UserID) || anyIdentityMatches(owner, principal.DelegatedUserIDs)
-		}
-	}
-	for _, key := range ambiguousOwnerLabels {
-		if owner := labels[key]; owner != "" {
-			if key == "agentapi.proxy/api-token-owner" && labels["agentapi.proxy/api-token-scope"] == "team" {
-				return principal.Admin || anyIdentityMatches(owner, principal.TeamIDs)
-			}
-			if identityMatches(owner, principal.UserID) {
-				return true
-			}
-			if anyIdentityMatches(owner, principal.DelegatedUserIDs) {
-				return true
-			}
-			return principal.Admin || anyIdentityMatches(owner, principal.TeamIDs)
-		}
-	}
-	return true
 }
 
 func matchesTeamConfigPrincipalLabel(owner string, teamIDs []string) bool {

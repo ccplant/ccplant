@@ -960,7 +960,7 @@ func (c *SessionProfileController) canAccess(ctx echo.Context, user *entities.Us
 	if profile.Scope() == entities.ScopeTeam {
 		return user.IsMemberOfTeam(profile.TeamID())
 	}
-	return profile.UserID() == string(user.ID())
+	return user.OwnsResource(entities.UserID(profile.UserID()))
 }
 
 func (c *SessionProfileController) canModify(ctx echo.Context, user *entities.User, profile *entities.SessionProfile) bool {
@@ -1120,7 +1120,7 @@ func validateProfileSettingsTeam(user *entities.User, profile *entities.SessionP
 	if profile.Scope() == entities.ScopeTeam && profile.TeamID() != team {
 		return echo.NewHTTPError(http.StatusBadRequest, "team profiles can inherit settings only from their own team")
 	}
-	if !user.IsAdmin() && !user.IsMemberOfTeam(team) {
+	if !user.CanAccessTeam(team) {
 		return echo.NewHTTPError(http.StatusForbidden, "team membership is required to inherit settings")
 	}
 	return nil
@@ -1244,7 +1244,7 @@ func sessionProfileSourceAllowed(source, child *entities.SessionProfile, user *e
 		if source.Scope() == entities.ScopeUser {
 			return source.UserID() == child.UserID()
 		}
-		return source.Scope() == entities.ScopeTeam && source.TeamID() != "" && user != nil && (user.IsAdmin() || user.IsMemberOfTeam(source.TeamID()))
+		return source.Scope() == entities.ScopeTeam && source.TeamID() != "" && user != nil && user.CanAccessTeam(source.TeamID())
 	case entities.ScopeTeam:
 		return source.Scope() == entities.ScopeTeam && source.TeamID() == child.TeamID()
 	default:

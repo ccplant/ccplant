@@ -202,7 +202,7 @@ func (c *CredentialsController) canAccess(user *entities.User, name string) bool
 	}
 
 	// Check if it's the user's own credentials
-	if string(user.ID()) == name {
+	if user.OwnsResource(entities.UserID(name)) {
 		log.Printf("[CREDENTIALS_ACCESS] GRANTED: user=%s owns credentials (userID match)", user.ID())
 		return true
 	}
@@ -228,7 +228,7 @@ func (c *CredentialsController) canModify(user *entities.User, name string) bool
 	}
 
 	// Check if it's the user's own credentials
-	if string(user.ID()) == name {
+	if user.OwnsResource(entities.UserID(name)) {
 		log.Printf("[CREDENTIALS_MODIFY] GRANTED: user=%s owns credentials (userID match)", user.ID())
 		return true
 	}

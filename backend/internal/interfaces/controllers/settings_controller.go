@@ -56,7 +56,7 @@ func (c *SettingsController) SetSlackIdentityChallenger(service slackIdentityCha
 func (c *SettingsController) BeginSlackIdentityChallenge(ctx echo.Context) error {
 	user := auth.GetUserFromContext(ctx)
 	name := urlutil.DecodeSlashParam(ctx.Param("name"))
-	if user == nil || name != string(user.ID()) {
+	if user == nil || !user.OwnsResource(entities.UserID(name)) {
 		return echo.NewHTTPError(http.StatusForbidden, "personal settings are required")
 	}
 	if c.slackIdentitySvc == nil {
@@ -371,7 +371,7 @@ func (c *SettingsController) UpdateSettings(ctx echo.Context) error {
 		return echo.NewHTTPError(http.StatusBadRequest, "Invalid request body")
 	}
 	if req.EnabledTeamProfileIDs != nil {
-		if name != string(user.ID()) {
+		if !user.OwnsResource(entities.UserID(name)) {
 			return echo.NewHTTPError(http.StatusBadRequest, "enabled_team_session_profile_ids is available only in personal settings")
 		}
 		if len(*req.EnabledTeamProfileIDs) > 100 {
@@ -389,7 +389,7 @@ func (c *SettingsController) UpdateSettings(ctx echo.Context) error {
 		}
 	}
 	if req.TeamProfileCredentials != nil {
-		if name != string(user.ID()) {
+		if !user.OwnsResource(entities.UserID(name)) {
 			return echo.NewHTTPError(http.StatusBadRequest, "team_profile_credential_sources is available only in personal settings")
 		}
 		if len(*req.TeamProfileCredentials) > 100 {
@@ -569,7 +569,7 @@ func (c *SettingsController) UpdateSettings(ctx echo.Context) error {
 	// Update Slack User ID
 	if req.SlackIdentity != nil {
 		identity := req.SlackIdentity
-		if name != string(user.ID()) {
+		if !user.OwnsResource(entities.UserID(name)) {
 			return echo.NewHTTPError(http.StatusBadRequest, "Slack identity is available only in personal settings")
 		}
 		if identity.ConnectionID == "" || identity.ConnectionID == "managed" || !slackIdentifierPattern.MatchString(identity.WorkspaceID) || !slackIdentifierPattern.MatchString(identity.MemberID) {
@@ -582,7 +582,7 @@ func (c *SettingsController) UpdateSettings(ctx echo.Context) error {
 		settings.SetSlackChallenge(nil)
 	}
 	if req.SlackHomeChannelEnabled != nil {
-		if name != string(user.ID()) {
+		if !user.OwnsResource(entities.UserID(name)) {
 			return echo.NewHTTPError(http.StatusBadRequest, "Slack home channel is available only in personal settings")
 		}
 		if *req.SlackHomeChannelEnabled {
@@ -753,7 +753,7 @@ func (c *SettingsController) UpdateSettings(ctx echo.Context) error {
 func (c *SettingsController) ClearSlackIdentity(ctx echo.Context) error {
 	user := auth.GetUserFromContext(ctx)
 	name := urlutil.DecodeSlashParam(ctx.Param("name"))
-	if user == nil || name != string(user.ID()) {
+	if user == nil || !user.OwnsResource(entities.UserID(name)) {
 		return echo.NewHTTPError(http.StatusForbidden, "personal settings are required")
 	}
 	c.slackIdentityMu.Lock()
@@ -842,7 +842,7 @@ func (c *SettingsController) canAccess(user *entities.User, name string) bool {
 	}
 
 	// Check if it's the user's own settings
-	if string(user.ID()) == name {
+	if user.OwnsResource(entities.UserID(name)) {
 		log.Printf("[SETTINGS_ACCESS] GRANTED: user=%s owns settings (userID match)", user.ID())
 		return true
 	}
@@ -877,7 +877,7 @@ func (c *SettingsController) canModify(user *entities.User, name string) bool {
 	}
 
 	// Check if it's the user's own settings
-	if string(user.ID()) == name {
+	if user.OwnsResource(entities.UserID(name)) {
 		log.Printf("[SETTINGS_MODIFY] GRANTED: user=%s owns settings (userID match)", user.ID())
 		return true
 	}

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/oklog/ulid/v2"
+	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
 )
 
 const teamPrincipalPrefix = "team-"
@@ -87,7 +88,7 @@ func (tc *TeamConfig) SetOwnerIDs(ownerIDs []string) {
 
 func (tc *TeamConfig) IsOwner(principalID string) bool {
 	for _, ownerID := range tc.ownerIDs {
-		if ownerID == principalID {
+		if authzscope.Allows(authzscope.UserScope(principalID), authzscope.UserScope(ownerID)) {
 			return true
 		}
 	}

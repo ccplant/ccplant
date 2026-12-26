@@ -296,7 +296,7 @@ func (h *NotificationHandlers) SendNotification(c echo.Context) error {
 		}
 
 		req.SessionID = ""
-	} else if !user.IsAdmin() && req.UserID != string(user.ID()) {
+	} else if !user.IsAdmin() && !user.OwnsResource(entities.UserID(req.UserID)) {
 		return echo.NewHTTPError(http.StatusForbidden, "cannot notify another user")
 	}
 

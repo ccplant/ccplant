@@ -2,6 +2,7 @@ package auth
 
 import (
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
 )
 
 // AuthorizationContext contains pre-resolved authorization information
@@ -67,93 +68,58 @@ type TeamPermissions struct {
 
 // CanAccessTeam checks if the user can access the specified team
 func (a *AuthorizationContext) CanAccessTeam(teamID string) bool {
+	target := authzscope.TeamScope(teamID)
 	if a.TeamScope.IsAdmin {
-		return true
+		return authzscope.Allows(target, target)
 	}
-
-	for _, team := range a.TeamScope.Teams {
-		if team == teamID {
-			return true
-		}
-	}
-	return false
+	return authzscope.AllowsTeamMembership(teamID, a.TeamScope.Teams)
 }
 
 // CanCreateInTeam checks if the user can create resources in the specified team
 func (a *AuthorizationContext) CanCreateInTeam(teamID string) bool {
-	if a.TeamScope.IsAdmin {
-		return true
-	}
-
-	if perms, ok := a.TeamScope.TeamPermissions[teamID]; ok {
-		return perms.CanCreate
-	}
-	return false
+	return a.allowsTeamOperation(teamID, a.TeamScope.TeamPermissions[teamID].CanCreate)
 }
 
-// CanReadInTeam checks if the user can read resources in the specified team
 func (a *AuthorizationContext) CanReadInTeam(teamID string) bool {
-	if a.TeamScope.IsAdmin {
-		return true
-	}
-
-	if perms, ok := a.TeamScope.TeamPermissions[teamID]; ok {
-		return perms.CanRead
-	}
-	return false
+	return a.allowsTeamOperation(teamID, a.TeamScope.TeamPermissions[teamID].CanRead)
 }
 
-// CanUpdateInTeam checks if the user may update resources owned by the team.
 func (a *AuthorizationContext) CanUpdateInTeam(teamID string) bool {
-	if a.TeamScope.IsAdmin {
-		return true
-	}
-	if perms, ok := a.TeamScope.TeamPermissions[teamID]; ok {
-		return perms.CanUpdate
-	}
-	return false
+	return a.allowsTeamOperation(teamID, a.TeamScope.TeamPermissions[teamID].CanUpdate)
 }
 
-// CanDeleteInTeam checks if the user may delete resources owned by the team.
 func (a *AuthorizationContext) CanDeleteInTeam(teamID string) bool {
-	if a.TeamScope.IsAdmin {
-		return true
-	}
-	if perms, ok := a.TeamScope.TeamPermissions[teamID]; ok {
-		return perms.CanDelete
-	}
-	return false
+	return a.allowsTeamOperation(teamID, a.TeamScope.TeamPermissions[teamID].CanDelete)
+}
+
+func (a *AuthorizationContext) allowsTeamOperation(teamID string, permitted bool) bool {
+	target := authzscope.TeamScope(teamID)
+	return (permitted || a.TeamScope.IsAdmin) && authzscope.Allows(target, target)
 }
 
 // CanAccessResource checks if the user can access a resource based on scope
 func (a *AuthorizationContext) CanAccessResource(ownerUserID string, scope string, teamID string) bool {
-	// Team-scoped resources - admin can access all teams
-	if scope == "team" && teamID != "" {
-		if a.TeamScope.IsAdmin {
-			return true
-		}
+	switch entities.ResourceScope(scope) {
+	case entities.ScopeTeam:
 		return a.CanAccessTeam(teamID)
+	case entities.ScopeUser, "":
+		return authzscope.Allows(authzscope.UserScope(ownerUserID), authzscope.UserScope(a.PersonalScope.UserID))
+	default:
+		return false
 	}
-
-	// User-scoped resources - only the owner can access, regardless of admin status
-	// Admin privileges do not extend to other users' personal resources
-	return a.PersonalScope.UserID == ownerUserID
 }
 
 // CanCreateResource checks if the user can create a resource with the given scope
 func (a *AuthorizationContext) CanCreateResource(scope string, teamID string) bool {
-	// Admin can create everywhere
-	if a.TeamScope.IsAdmin {
-		return true
-	}
-
-	// Team-scoped creation
-	if scope == "team" && teamID != "" {
+	switch entities.ResourceScope(scope) {
+	case entities.ScopeTeam:
 		return a.CanCreateInTeam(teamID)
+	case entities.ScopeUser, "":
+		target := authzscope.UserScope(a.PersonalScope.UserID)
+		return (a.PersonalScope.CanCreate || a.TeamScope.IsAdmin) && authzscope.Allows(target, target)
+	default:
+		return false
 	}
-
-	// Personal-scoped creation
-	return a.PersonalScope.CanCreate
 }
 
 // CanModifyResource checks if the user can modify (update/delete) a resource

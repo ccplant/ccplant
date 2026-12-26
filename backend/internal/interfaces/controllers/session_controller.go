@@ -3531,10 +3531,10 @@ func (c *SessionController) canUseSessionProfile(
 	}
 	switch profile.Scope() {
 	case entities.ScopeUser:
-		return requestedScope == entities.ScopeUser && profile.UserID() == authzCtx.PersonalScope.UserID
+		return requestedScope == entities.ScopeUser && authzCtx.CanAccessResource(profile.UserID(), string(profile.Scope()), profile.TeamID())
 	case entities.ScopeTeam:
 		if requestedScope == entities.ScopeTeam {
-			return profile.TeamID() == requestedTeamID && authzCtx.CanAccessTeam(profile.TeamID())
+			return authzscope.Allows(authzscope.TeamScope(profile.TeamID()), authzscope.TeamScope(requestedTeamID)) && authzCtx.CanAccessTeam(profile.TeamID())
 		}
 		return requestedScope == entities.ScopeUser && authzCtx.CanAccessTeam(profile.TeamID())
 	default:

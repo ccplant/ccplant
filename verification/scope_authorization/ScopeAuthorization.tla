@@ -1,42 +1,42 @@
 ---- MODULE ScopeAuthorization ----
 EXTENDS TLC
 CONSTANT Broken
-VARIABLES teamLabel, userLabel, tokenScope, individualEvidence,
-          teamEvidence, admin, legacyAllowed
+VARIABLES teamLabel, userLabel, declaredTeam, tokenScope, legacyLabel, evidence
 
-vars == <<teamLabel, userLabel, tokenScope, individualEvidence,
-          teamEvidence, admin, legacyAllowed>>
+vars == <<teamLabel, userLabel, declaredTeam, tokenScope, legacyLabel, evidence>>
+Scopes == {"user", "team"}
 Init ==
     /\ teamLabel \in BOOLEAN
     /\ userLabel \in BOOLEAN
-    /\ tokenScope \in {"individual", "team", "unresolved"}
-    /\ individualEvidence \in BOOLEAN
-    /\ teamEvidence \in BOOLEAN
-    /\ admin \in BOOLEAN
-    /\ legacyAllowed \in BOOLEAN
-
+    /\ declaredTeam \in BOOLEAN
+    /\ tokenScope \in Scopes \cup {"none"}
+    /\ legacyLabel \in BOOLEAN
+    /\ evidence \in SUBSET (Scopes \cup {"team-admin"})
 Next == UNCHANGED vars
 Spec == Init /\ [][Next]_vars
 
-ResolvedDomain ==
-    IF userLabel /\ Broken = "creator-precedes-team" THEN "individual"
-    ELSE IF teamLabel THEN "team"
-    ELSE IF userLabel THEN "individual"
-    ELSE tokenScope
+Targets ==
+    IF teamLabel /\ userLabel /\ Broken = "creator-precedes-team" THEN {"user"}
+    ELSE IF teamLabel THEN {"team"}
+    ELSE IF declaredTeam /\ Broken # "missing-team-owner" THEN {}
+    ELSE IF userLabel THEN {"user"}
+    ELSE IF tokenScope \in Scopes THEN {tokenScope}
+    ELSE IF legacyLabel THEN Scopes
+    ELSE {}
 
-TeamOwnershipPrecedesCreator == teamLabel => ResolvedDomain = "team"
+Grants ==
+    (evidence \cap Scopes) \cup (IF "team-admin" \in evidence THEN {"team"} ELSE {})
 
-ShadowAllowed ==
-    CASE ResolvedDomain = "individual" -> individualEvidence \/ (Broken = "cross-domain" /\ teamEvidence)
-      [] ResolvedDomain = "team" -> teamEvidence \/ admin
-      [] OTHER -> Broken = "unresolved"
+Allowed ==
+    \/ \E scope \in Targets : scope \in Grants
+    \/ Broken = "cross-domain" /\ Targets # {} /\ Grants # {}
+    \/ Broken = "missing-target" /\ Targets = {}
+    \/ Broken = "bypass" /\ Targets # {}
 
-ScopeEvidenceRequired ==
-    ShadowAllowed =>
-      CASE ResolvedDomain = "individual" -> individualEvidence
-        [] ResolvedDomain = "team" -> teamEvidence \/ admin
-        [] OTHER -> FALSE
-
-EnforcedAllowed == IF Broken = "enforce-shadow" THEN ShadowAllowed ELSE legacyAllowed
-ShadowDoesNotEnforce == EnforcedAllowed = legacyAllowed
+TeamOwnershipPrecedesCreator == teamLabel => Targets = {"team"}
+TypedTokenIsolation ==
+    (~teamLabel /\ ~userLabel /\ ~declaredTeam /\ tokenScope \in Scopes /\ Allowed) =>
+        tokenScope \in Grants
+ScopeEvidenceRequired == Allowed => \E scope \in Targets : scope \in Grants
+MissingTeamOwnerDenied == declaredTeam /\ ~teamLabel => ~Allowed
 ====
