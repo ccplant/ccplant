@@ -414,7 +414,7 @@ func storageFileResponse(file entities.StorageFile) *StorageFileResponse {
 func storageUserCanAccess(user *entities.User, storage *entities.Storage) bool {
 	switch storage.Scope() {
 	case entities.ScopeUser:
-		return storage.OwnerID() == string(user.ID())
+		return user.OwnsResource(entities.UserID(storage.OwnerID()))
 	case entities.ScopeTeam:
 		return storageUserInTeam(user, storage.TeamID())
 	default:
@@ -425,9 +425,6 @@ func storageUserCanAccess(user *entities.User, storage *entities.Storage) bool {
 func storageUserInTeam(user *entities.User, teamID string) bool {
 	if user == nil || teamID == "" {
 		return false
-	}
-	if user.UserType() == entities.UserTypeServiceAccount {
-		return user.TeamID() == teamID
 	}
 	return user.IsMemberOfTeam(teamID)
 }

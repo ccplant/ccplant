@@ -16,6 +16,8 @@ const (
 	ownerUnresolved ownerDomain = iota
 	ownerIndividual
 	ownerTeam
+	ownerAmbiguous
+	ownerInvalid
 )
 
 func resolveLegacyScope(labels map[string]string) legacyScopeRef {
@@ -27,6 +29,15 @@ func resolveLegacyScope(labels map[string]string) legacyScopeRef {
 				owner: owner, domain: ownerTeam,
 				teamConfig: key == "agentapi.proxy/team-id" && labels["agentapi.proxy/team-config"] == "true",
 			}
+		}
+	}
+	for _, key := range []string{
+		"agentapi.proxy/scope", "agentapi.proxy/session-profile-scope",
+		"agentapi.proxy/session-route-scope", "agentapi.proxy/slackbot-scope",
+		"agentapi.proxy/webhook-scope", "agentapi.proxy/schedule-scope",
+	} {
+		if labels[key] == "team" {
+			return legacyScopeRef{domain: ownerInvalid}
 		}
 	}
 	for _, key := range userOwnerLabels {
@@ -44,20 +55,44 @@ func resolveLegacyScope(labels map[string]string) legacyScopeRef {
 	}
 	// The remaining legacy labels can name either kind of owner. A match
 	// against the current caller's memberships cannot establish ownership.
-	return legacyScopeRef{}
+	for _, key := range ambiguousOwnerLabels {
+		if owner := labels[key]; owner != "" {
+			return legacyScopeRef{owner: owner, domain: ownerAmbiguous}
+		}
+	}
+	return legacyScopeRef{domain: ownerUnresolved}
 }
 
 // Legacy claims are projected onto the record's scope at the compatibility
 // boundary. The resulting decision requires evidence for that scope.
-func scopeAccess(principal authzscope.Principal, ref legacyScopeRef) (allowed, resolved bool) {
+func scopeAccess(principal authzscope.Principal, ref legacyScopeRef) bool {
 	switch ref.domain {
 	case ownerIndividual:
-		return identityMatches(ref.owner, principal.UserID) ||
-			anyIdentityMatches(ref.owner, principal.DelegatedUserIDs), true
+		return allowsLegacyIndividual(principal, ref.owner)
 	case ownerTeam:
-		return principal.Admin || anyIdentityMatches(ref.owner, principal.TeamIDs) ||
-			(ref.teamConfig && matchesTeamConfigPrincipalLabel(ref.owner, principal.TeamIDs)), true
+		return allowsLegacyTeam(principal, ref)
+	case ownerAmbiguous:
+		// These records predate typed ownership. Preserve the historical
+		// settings, credentials and untyped token grants until backfilled.
+		return allowsLegacyIndividual(principal, ref.owner) || allowsLegacyTeam(principal, ref)
 	default:
-		return false, false
+		return false
 	}
+}
+
+func allowsLegacyIndividual(principal authzscope.Principal, owner string) bool {
+	if !identityMatches(owner, principal.UserID) && !anyIdentityMatches(owner, principal.DelegatedUserIDs) {
+		return false
+	}
+	target := authzscope.UserScope(owner)
+	return authzscope.Allows(target, target)
+}
+
+func allowsLegacyTeam(principal authzscope.Principal, ref legacyScopeRef) bool {
+	if !principal.Admin && !anyIdentityMatches(ref.owner, principal.TeamIDs) &&
+		!(ref.teamConfig && matchesTeamConfigPrincipalLabel(ref.owner, principal.TeamIDs)) {
+		return false
+	}
+	target := authzscope.TeamScope(ref.owner)
+	return authzscope.Allows(target, target)
 }

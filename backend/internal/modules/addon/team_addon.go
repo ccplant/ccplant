@@ -16,6 +16,7 @@ import (
 	"github.com/labstack/echo/v4"
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/kvstore"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
+	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
 	"github.com/takutakahashi/agentapi-proxy/pkg/config"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -392,22 +393,22 @@ func (c *TeamAddonController) Delete(ctx echo.Context) error {
 // per-team permission are required at every CRUD boundary.
 func canCreateTeamAddon(authz *auth.AuthorizationContext, teamID string) bool {
 	permissions, ok := authz.TeamScope.TeamPermissions[teamID]
-	return ok && permissions.CanCreate
+	return ok && permissions.CanCreate && authzscope.Allows(authzscope.TeamScope(teamID), authzscope.TeamScope(teamID))
 }
 
 func canReadTeamAddon(authz *auth.AuthorizationContext, teamID string) bool {
 	permissions, ok := authz.TeamScope.TeamPermissions[teamID]
-	return ok && permissions.CanRead
+	return ok && permissions.CanRead && authzscope.Allows(authzscope.TeamScope(teamID), authzscope.TeamScope(teamID))
 }
 
 func canUpdateTeamAddon(authz *auth.AuthorizationContext, teamID string) bool {
 	permissions, ok := authz.TeamScope.TeamPermissions[teamID]
-	return ok && permissions.CanUpdate
+	return ok && permissions.CanUpdate && authzscope.Allows(authzscope.TeamScope(teamID), authzscope.TeamScope(teamID))
 }
 
 func canDeleteTeamAddon(authz *auth.AuthorizationContext, teamID string) bool {
 	permissions, ok := authz.TeamScope.TeamPermissions[teamID]
-	return ok && permissions.CanDelete
+	return ok && permissions.CanDelete && authzscope.Allows(authzscope.TeamScope(teamID), authzscope.TeamScope(teamID))
 }
 
 func validateTeamAddon(addon *TeamAddon) error {

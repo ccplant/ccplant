@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -449,13 +450,24 @@ func ManagerAvailable(manager *Manager, heartbeatTTL time.Duration, now time.Tim
 	return now.Sub(manager.LastHeartbeatAt) <= heartbeatTTL
 }
 
+func bindingScope(kind SubjectType, id string) authzscope.ScopeID {
+	switch kind {
+	case SubjectUser:
+		return authzscope.UserScope(id)
+	case SubjectTeam:
+		return authzscope.TeamScope(id)
+	default:
+		return authzscope.ScopeID{}
+	}
+}
+
 func effectiveBinding(bindings []*Binding, pool string, subject Subject) *Binding {
 	var all *Binding
 	for _, binding := range bindings {
 		if binding.Pool != pool {
 			continue
 		}
-		if binding.SubjectType == subject.Type && binding.SubjectID == subject.ID {
+		if authzscope.Allows(bindingScope(binding.SubjectType, binding.SubjectID), bindingScope(subject.Type, subject.ID)) {
 			return binding
 		}
 		if binding.Enabled && binding.SubjectType == SubjectAll && binding.SubjectID == "" {

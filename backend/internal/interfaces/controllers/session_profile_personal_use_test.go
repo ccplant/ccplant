@@ -67,8 +67,10 @@ func (r *personalUseProfileRepo) List(_ context.Context, filter repositories.Ses
 	}
 	return result, nil
 }
-func (r *personalUseProfileRepo) Update(context.Context, *entities.SessionProfile) error { return nil }
-func (r *personalUseProfileRepo) Delete(context.Context, string) error                   { return nil }
+func (r *personalUseProfileRepo) Update(context.Context, *entities.SessionProfile, auth.ProfileWriteGrant) error {
+	return nil
+}
+func (r *personalUseProfileRepo) Delete(context.Context, string) error { return nil }
 
 func TestListPersonalSessionProfilesIncludesProfilesFromUserTeams(t *testing.T) {
 	personal := entities.NewSessionProfile("personal", "Personal", "alice")

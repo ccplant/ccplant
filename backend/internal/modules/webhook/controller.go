@@ -447,11 +447,11 @@ func (c *WebhookController) ListWebhooks(ctx echo.Context) error {
 		// Admin can access all team-scoped webhooks; user-scoped requires ownership.
 		// This check mirrors CanAccessResource: admin bypasses only for team scope.
 		if webhookScope == entities.ScopeTeam {
-			if user != nil && (user.IsAdmin() || user.IsMemberOfTeam(w.TeamID())) {
+			if user != nil && user.CanAccessTeam(w.TeamID()) {
 				responses = append(responses, c.toResponse(ctx, w, false))
 			}
 		} else {
-			if user != nil && w.UserID() == string(user.ID()) {
+			if user != nil && user.OwnsResource(entities.UserID(w.UserID())) {
 				responses = append(responses, c.toResponse(ctx, w, false))
 			}
 		}

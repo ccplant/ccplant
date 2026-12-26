@@ -6,6 +6,7 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/core/sessionrunner"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
 	"github.com/takutakahashi/agentapi-proxy/pkg/telemetry"
 	"log"
@@ -616,17 +617,8 @@ func profilesShareTenant(left, right *entities.SessionProfile) bool {
 }
 
 func profileMatchesTenant(profile *entities.SessionProfile, scope entities.ResourceScope, userID, teamID string) bool {
-	if scope == "" {
-		scope = entities.ScopeUser
-	}
-	switch profile.Scope() {
-	case entities.ScopeUser:
-		return scope == entities.ScopeUser && profile.UserID() == userID
-	case entities.ScopeTeam:
-		return scope == entities.ScopeTeam && profile.TeamID() == teamID
-	default:
-		return false
-	}
+	target := authzscope.ResourceScope(string(profile.Scope()), profile.UserID(), profile.TeamID())
+	return authzscope.Allows(target, authzscope.ResourceScope(string(scope), userID, teamID))
 }
 
 func mergeProfileConfigSources(base, override entities.SessionProfileConfig) entities.SessionProfileConfig {

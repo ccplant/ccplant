@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
 )
 
 // UserID represents a unique user identifier
@@ -418,23 +420,18 @@ func (u *User) Activate() error {
 
 // HasPermission checks if the user has a specific permission
 func (u *User) HasPermission(permission Permission) bool {
-	// Admin has all permissions
-	for _, role := range u.roles {
-		if role == RoleAdmin {
+	target := authzscope.PermissionScope(string(permission))
+	if u.IsAdmin() {
+		return authzscope.Allows(target, target)
+	}
+	for _, granted := range u.permissions {
+		if granted == "*" {
+			return authzscope.Allows(target, target)
+		}
+		if authzscope.Allows(target, authzscope.PermissionScope(string(granted))) {
 			return true
 		}
 	}
-
-	// Check for wildcard permission
-	for _, p := range u.permissions {
-		if p == "*" {
-			return true
-		}
-		if p == permission {
-			return true
-		}
-	}
-
 	return false
 }
 
@@ -451,7 +448,7 @@ func (u *User) HasAnyPermission(permissions ...Permission) bool {
 // IsAdmin returns true if the user is an admin
 func (u *User) IsAdmin() bool {
 	for _, role := range u.roles {
-		if role == RoleAdmin {
+		if authzscope.Allows(authzscope.RoleScope(string(RoleAdmin)), authzscope.RoleScope(string(role))) {
 			return true
 		}
 	}
@@ -466,19 +463,20 @@ func (u *User) CanAccessSession(sessionUserID UserID) bool {
 	}
 
 	// Users can only access their own sessions
-	return u.id == sessionUserID
+	return u.OwnsResource(sessionUserID)
 }
 
 // IsMemberOfTeam checks if the user is a member of the specified team
 // teamID must be in the format "org/team-slug" (slash-separated)
 func (u *User) IsMemberOfTeam(teamID string) bool {
+	target := authzscope.TeamScope(teamID)
 	// Service accounts are associated with a specific team via teamID field
 	if u.userType == UserTypeServiceAccount {
-		return u.teamID == teamID
+		return authzscope.Allows(target, authzscope.TeamScope(u.teamID))
 	}
 	if u.teamsResolved {
 		for _, resolvedTeamID := range u.resolvedTeamIDs {
-			if resolvedTeamID == teamID {
+			if authzscope.Allows(target, authzscope.TeamScope(resolvedTeamID)) {
 				return true
 			}
 		}
@@ -491,7 +489,7 @@ func (u *User) IsMemberOfTeam(teamID string) bool {
 
 	for _, team := range u.githubInfo.Teams() {
 		fullTeamID := fmt.Sprintf("%s/%s", team.Organization, team.TeamSlug)
-		if fullTeamID == teamID {
+		if authzscope.Allows(target, authzscope.TeamScope(fullTeamID)) {
 			return true
 		}
 	}
@@ -502,17 +500,14 @@ func (u *User) IsMemberOfTeam(teamID string) bool {
 // For team-scoped resources, admin or any team member can access
 // For user-scoped resources, only the owner can access (admin privileges do not apply)
 func (u *User) CanAccessResource(ownerUserID UserID, scope string, teamID string) bool {
-	// Team-scoped: admin or team member can access
-	if scope == "team" && teamID != "" {
-		if u.IsAdmin() {
-			return true
-		}
-		return u.IsMemberOfTeam(teamID)
+	switch ResourceScope(scope) {
+	case ScopeTeam:
+		return u.CanAccessTeam(teamID)
+	case ScopeUser, "":
+		return u.OwnsResource(ownerUserID)
+	default:
+		return false
 	}
-
-	// User-scoped: only the owner can access, regardless of admin status
-	// Admin privileges do not extend to other users' personal resources
-	return u.id == ownerUserID
 }
 
 // UpdateGitHubInfo updates GitHub-specific information
@@ -595,4 +590,21 @@ func (u *User) Validate() error {
 	}
 
 	return nil
+}
+
+// OwnsResource checks a personal scope against the authenticated user's scope.
+func (u *User) OwnsResource(ownerID UserID) bool {
+	return u != nil && authzscope.Allows(authzscope.UserScope(string(ownerID)), authzscope.UserScope(string(u.id)))
+}
+
+// CanAccessTeam grants team access to members and administrators.
+func (u *User) CanAccessTeam(teamID string) bool {
+	if u == nil {
+		return false
+	}
+	target := authzscope.TeamScope(teamID)
+	if u.IsAdmin() {
+		return authzscope.Allows(target, target)
+	}
+	return u.IsMemberOfTeam(teamID)
 }

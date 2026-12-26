@@ -619,7 +619,8 @@ func (c *SessionProfileController) UpdateSessionProfile(ctx echo.Context) error 
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to get session profile")
 	}
 
-	if !c.canModify(ctx, user, profile) {
+	grant, allowed := auth.AuthorizeProfileUpdate(ctx.Request().Context(), profile)
+	if !allowed {
 		return echo.NewHTTPError(http.StatusForbidden, "access denied")
 	}
 
@@ -729,7 +730,7 @@ func (c *SessionProfileController) UpdateSessionProfile(ctx echo.Context) error 
 		profile.SetConfig(config)
 	}
 
-	if err := c.repo.Update(ctx.Request().Context(), profile); err != nil {
+	if err := c.repo.Update(ctx.Request().Context(), profile, grant); err != nil {
 		log.Printf("Failed to update session profile %s: %v", id, err)
 		if errors.Is(err, repositories.ErrSessionProfileGraphConflict) {
 			return echo.NewHTTPError(http.StatusConflict, "session profile graph changed; retry the update")
@@ -960,7 +961,7 @@ func (c *SessionProfileController) canAccess(ctx echo.Context, user *entities.Us
 	if profile.Scope() == entities.ScopeTeam {
 		return user.IsMemberOfTeam(profile.TeamID())
 	}
-	return profile.UserID() == string(user.ID())
+	return user.OwnsResource(entities.UserID(profile.UserID()))
 }
 
 func (c *SessionProfileController) canModify(ctx echo.Context, user *entities.User, profile *entities.SessionProfile) bool {
@@ -1120,7 +1121,7 @@ func validateProfileSettingsTeam(user *entities.User, profile *entities.SessionP
 	if profile.Scope() == entities.ScopeTeam && profile.TeamID() != team {
 		return echo.NewHTTPError(http.StatusBadRequest, "team profiles can inherit settings only from their own team")
 	}
-	if !user.IsAdmin() && !user.IsMemberOfTeam(team) {
+	if !user.CanAccessTeam(team) {
 		return echo.NewHTTPError(http.StatusForbidden, "team membership is required to inherit settings")
 	}
 	return nil
@@ -1244,7 +1245,7 @@ func sessionProfileSourceAllowed(source, child *entities.SessionProfile, user *e
 		if source.Scope() == entities.ScopeUser {
 			return source.UserID() == child.UserID()
 		}
-		return source.Scope() == entities.ScopeTeam && source.TeamID() != "" && user != nil && (user.IsAdmin() || user.IsMemberOfTeam(source.TeamID()))
+		return source.Scope() == entities.ScopeTeam && source.TeamID() != "" && user != nil && user.CanAccessTeam(source.TeamID())
 	case entities.ScopeTeam:
 		return source.Scope() == entities.ScopeTeam && source.TeamID() == child.TeamID()
 	default:

@@ -370,12 +370,12 @@ func (h *Handlers) ListSchedules(c echo.Context) error {
 		// Admin privileges do not extend to other users' personal resources.
 		if scheduleScope == entities.ScopeTeam {
 			// Team-scoped: admin or team member can see
-			if user != nil && (user.IsAdmin() || user.IsMemberOfTeam(s.TeamID)) {
+			if user != nil && (user.CanAccessTeam(s.TeamID)) {
 				responses = append(responses, h.toResponse(s))
 			}
 		} else {
 			// User-scoped: only owner can see, regardless of admin status
-			if user != nil && s.UserID == string(user.ID()) {
+			if user != nil && user.OwnsResource(entities.UserID(s.UserID)) {
 				responses = append(responses, h.toResponse(s))
 			}
 		}

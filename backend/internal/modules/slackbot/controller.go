@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -14,6 +13,7 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
+	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
 )
 
 // SlackBotController handles SlackBot management API requests
@@ -192,7 +192,7 @@ func slackBotTeams(ctx echo.Context, scope entities.ResourceScope, requested []s
 		return allowed, nil
 	}
 	for _, teamID := range requested {
-		if !slices.Contains(allowed, teamID) {
+		if !authzscope.AllowsTeamMembership(teamID, allowed) {
 			return nil, echo.NewHTTPError(http.StatusForbidden, "SlackBot team membership required")
 		}
 	}
@@ -245,6 +245,9 @@ func (c *SlackBotController) CreateSlackBot(ctx echo.Context) error {
 	}
 	if req.TeamID != "" {
 		bot.SetTeamID(req.TeamID)
+	}
+	if !c.userCanAccess(ctx, bot) {
+		return echo.NewHTTPError(http.StatusForbidden, "access denied")
 	}
 	if req.BotTokenSecretName != "" {
 		bot.SetBotTokenSecretName(req.BotTokenSecretName)
@@ -357,7 +360,9 @@ func (c *SlackBotController) ListSlackBots(ctx echo.Context) error {
 
 	responses := make([]*SlackBotResponse, 0, len(bots))
 	for _, bot := range bots {
-		responses = append(responses, c.toResponse(bot))
+		if c.userCanAccess(ctx, bot) {
+			responses = append(responses, c.toResponse(bot))
+		}
 	}
 	return ctx.JSON(http.StatusOK, responses)
 }
@@ -377,8 +382,7 @@ func (c *SlackBotController) GetSlackBot(ctx echo.Context) error {
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to get slackbot")
 	}
 
-	userID := getSlackBotUserID(ctx)
-	if !c.userCanAccess(ctx, bot, userID) {
+	if !c.userCanAccess(ctx, bot) {
 		return echo.NewHTTPError(http.StatusForbidden, "access denied")
 	}
 
@@ -399,7 +403,7 @@ func (c *SlackBotController) SimulateSlackBot(ctx echo.Context) error {
 		}
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to get slackbot")
 	}
-	if !c.userCanAccess(ctx, bot, getSlackBotUserID(ctx)) {
+	if !c.userCanAccess(ctx, bot) {
 		return echo.NewHTTPError(http.StatusForbidden, "access denied")
 	}
 	var req SlackBotSimulationRequest
@@ -427,8 +431,7 @@ func (c *SlackBotController) UpdateSlackBot(ctx echo.Context) error {
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to get slackbot")
 	}
 
-	userID := getSlackBotUserID(ctx)
-	if !c.userCanAccess(ctx, bot, userID) {
+	if !c.userCanAccess(ctx, bot) {
 		return echo.NewHTTPError(http.StatusForbidden, "access denied")
 	}
 
@@ -531,8 +534,7 @@ func (c *SlackBotController) DeleteSlackBot(ctx echo.Context) error {
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to get slackbot")
 	}
 
-	userID := getSlackBotUserID(ctx)
-	if !c.userCanAccess(ctx, bot, userID) {
+	if !c.userCanAccess(ctx, bot) {
 		return echo.NewHTTPError(http.StatusForbidden, "access denied")
 	}
 
@@ -724,12 +726,12 @@ func (c *SlackBotController) validateSecretRef(ctx echo.Context, bot *entities.S
 	return echo.NewHTTPError(http.StatusBadRequest, "referenced secret was not found")
 }
 
-func (c *SlackBotController) userCanAccess(ctx echo.Context, bot *entities.SlackBot, userID string) bool {
-	if bot.Scope() == entities.ScopeTeam {
-		// For team-scoped bots, allow access (team membership checked by middleware)
-		return true
+func (c *SlackBotController) userCanAccess(ctx echo.Context, bot *entities.SlackBot) bool {
+	if az := auth.GetAuthorizationContext(ctx); az != nil {
+		return az.CanAccessResource(bot.UserID(), string(bot.Scope()), bot.TeamID())
 	}
-	return bot.UserID() == userID
+	user := auth.GetUserFromContext(ctx)
+	return user != nil && user.CanAccessResource(entities.UserID(bot.UserID()), string(bot.Scope()), bot.TeamID())
 }
 
 func toEntitySessionConfig(cfg *SlackBotSessionConfig) *entities.WebhookSessionConfig {

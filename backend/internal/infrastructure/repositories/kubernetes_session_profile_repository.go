@@ -21,6 +21,7 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/kvstore"
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/services"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
 )
 
@@ -299,7 +300,7 @@ func (r *KubernetesSessionProfileRepository) DetachSettingsSecret(ctx context.Co
 		}
 		for attempt := 0; ; attempt++ {
 			profile.SetConfig(config)
-			err = r.updateLocked(ctx, profile, profile.Version())
+			err = r.updateLocked(ctx, profile, profile.Version(), nil)
 			var notFound entities.ErrSessionProfileNotFound
 			if err == nil || stderrors.As(err, &notFound) || apierrors.IsNotFound(err) {
 				break
@@ -324,19 +325,26 @@ func (r *KubernetesSessionProfileRepository) DetachSettingsSecret(ctx context.Co
 }
 
 // Update updates an existing session profile
-func (r *KubernetesSessionProfileRepository) Update(ctx context.Context, profile *entities.SessionProfile) error {
+func (r *KubernetesSessionProfileRepository) Update(ctx context.Context, profile *entities.SessionProfile, grant auth.ProfileWriteGrant) error {
+	if profile == nil || !grant.Matches(ctx, auth.ProfileUpdateTarget(profile)) {
+		return kvstore.ErrAccessDenied
+	}
+	return r.updateProfile(ctx, profile, &grant)
+}
+
+func (r *KubernetesSessionProfileRepository) updateProfile(ctx context.Context, profile *entities.SessionProfile, grant *auth.ProfileWriteGrant) error {
 	if err := profile.Validate(); err != nil {
 		return err
 	}
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.updateLocked(ctx, profile, 0)
+	return r.updateLocked(ctx, profile, 0, grant)
 }
 
-func (r *KubernetesSessionProfileRepository) updateLocked(ctx context.Context, profile *entities.SessionProfile, expectedVersion int) error {
+func (r *KubernetesSessionProfileRepository) updateLocked(ctx context.Context, profile *entities.SessionProfile, expectedVersion int, grant *auth.ProfileWriteGrant) error {
 	if r.atomicStore != nil {
-		return r.updateAtomically(ctx, profile, expectedVersion)
+		return r.updateAtomically(ctx, profile, expectedVersion, grant)
 	}
 
 	secretName := sessionProfileSecretName(profile.ID())
@@ -349,7 +357,7 @@ func (r *KubernetesSessionProfileRepository) updateLocked(ctx context.Context, p
 	}
 
 	profile.SetUpdatedAt(time.Now())
-	replacement, err := r.buildVersionedProfileSecret(ctx, profile, secretName, expectedVersion)
+	replacement, err := r.buildVersionedProfileSecret(ctx, profile, secretName, expectedVersion, grant)
 	if err != nil {
 		return err
 	}
@@ -384,7 +392,7 @@ func (r *KubernetesSessionProfileRepository) Rollback(ctx context.Context, id st
 	if err := validateSessionProfileGraph(profiles, rolled); err != nil {
 		return nil, fmt.Errorf("%w: %v", portrepos.ErrSessionProfileGraphConflict, err)
 	}
-	if err := r.updateLocked(ctx, rolled, 0); err != nil {
+	if err := r.updateLocked(ctx, rolled, 0, nil); err != nil {
 		return nil, err
 	}
 	return rolled, nil
@@ -458,7 +466,7 @@ func (r *KubernetesSessionProfileRepository) TransferOwnership(ctx context.Conte
 	return nil
 }
 
-func (r *KubernetesSessionProfileRepository) updateAtomically(ctx context.Context, profile *entities.SessionProfile, expectedVersion int) error {
+func (r *KubernetesSessionProfileRepository) updateAtomically(ctx context.Context, profile *entities.SessionProfile, expectedVersion int, grant *auth.ProfileWriteGrant) error {
 	mutator, ok := r.atomicStore.(kvstore.AtomicMutator)
 	if !ok {
 		return stderrors.New("libSQL session profile repository requires atomic KV updates")
@@ -481,11 +489,13 @@ func (r *KubernetesSessionProfileRepository) updateAtomically(ctx context.Contex
 			return fmt.Errorf("failed to get session profile: %w", err)
 		}
 		profile.SetUpdatedAt(time.Now())
-		secret, err := r.buildVersionedProfileSecret(ctx, profile, secretName, expectedVersion)
+		secret, err := r.buildVersionedProfileSecret(ctx, profile, secretName, expectedVersion, grant)
 		if err != nil {
 			return err
 		}
-		secret.ResourceVersion = existing.ResourceVersion
+		if secret.ResourceVersion != existing.ResourceVersion {
+			continue
+		}
 		value, err := json.Marshal(secret)
 		if err != nil {
 			return err
@@ -756,16 +766,8 @@ func (r *KubernetesSessionProfileRepository) saveProfile(ctx context.Context, pr
 	if err != nil {
 		return err
 	}
-	secretName := secret.Name
 	_, err = r.client.CoreV1().Secrets(r.namespace).Create(ctx, secret, metav1.CreateOptions{})
 	if err != nil {
-		if apierrors.IsAlreadyExists(err) {
-			replacement, buildErr := r.buildVersionedProfileSecret(ctx, profile, secretName, 0)
-			if buildErr != nil {
-				return buildErr
-			}
-			return r.replaceProfileSecret(ctx, replacement)
-		}
 		return fmt.Errorf("failed to create session profile secret: %w", err)
 	}
 	return nil
@@ -797,7 +799,7 @@ func (r *KubernetesSessionProfileRepository) replaceProfileSecret(ctx context.Co
 	return nil
 }
 
-func (r *KubernetesSessionProfileRepository) buildVersionedProfileSecret(ctx context.Context, profile *entities.SessionProfile, secretName string, expectedVersion int) (*corev1.Secret, error) {
+func (r *KubernetesSessionProfileRepository) buildVersionedProfileSecret(ctx context.Context, profile *entities.SessionProfile, secretName string, expectedVersion int, grant *auth.ProfileWriteGrant) (*corev1.Secret, error) {
 	existing, err := r.client.CoreV1().Secrets(r.namespace).Get(ctx, secretName, metav1.GetOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("failed to get existing session profile: %w", err)
@@ -807,6 +809,19 @@ func (r *KubernetesSessionProfileRepository) buildVersionedProfileSecret(ctx con
 		return nil, fmt.Errorf("failed to decode existing session profile: %w", err)
 	}
 	stored.Version = normalizeSessionProfileVersion(stored.Version)
+	if grant != nil {
+		teamID := stored.TeamID
+		if annotated := existing.Annotations[AnnotationSessionProfileTeamID]; annotated != "" {
+			teamID = annotated
+		}
+		target := auth.ProfileWriteTarget{
+			ID: stored.ID, Scope: authzscope.ResourceScope(string(stored.Scope), stored.UserID, teamID),
+			Version: stored.Version, CreatedAt: stored.CreatedAt,
+		}
+		if !grant.Matches(ctx, target) {
+			return nil, portrepos.ErrSessionProfileGraphConflict
+		}
+	}
 	if expectedVersion != 0 && stored.Version != expectedVersion {
 		return nil, portrepos.ErrSessionProfileGraphConflict
 	}

@@ -258,6 +258,13 @@ scenarios:
     package: ./scenarios/api
     test: TestSessionDryRun
     timeout: 1m
+  - id: api.session.profile-write-grant
+    category: session
+    description: 個人プロファイルの更新は本人に許可され、別スコープのチームトークンでは拒否される
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSessionProfileWriteGrant
+    timeout: 2m
   - id: api.session.profile-versioning
     category: session
     description: Session Profileが直前3版を保持し、過去版を指定したdry-runとロールバックを新しい版として実行できる
@@ -1498,6 +1505,13 @@ scenarios:
     package: ./scenarios/api
     test: TestPoolSupplierAuthorizedLifecycle
     timeout: 1m
+  - id: api.integration.slackbot-scope-authorization
+    category: integration
+    description: チーム所属だけが SlackBot の作成・取得・一覧・更新・削除・シミュレーションを許可することを検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSlackBotScopeAuthorization
+    timeout: 2m
   - id: api.integration.slackbots-list
     category: integration
     description: SlackBotを一覧表示できる

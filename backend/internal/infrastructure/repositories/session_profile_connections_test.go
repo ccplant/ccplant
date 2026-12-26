@@ -56,7 +56,7 @@ func TestProfileConnectionsEncryptedRoundTrip(t *testing.T) {
 	require.Equal(t, "append", loadedCfg.SystemPromptMode())
 	require.Equal(t, "profile-codex-secret", loadedCfg.CodexConnection().APIKey)
 	loaded.SetName("Renamed")
-	require.NoError(t, repo.Update(ctx, loaded))
+	require.NoError(t, repo.updateProfile(ctx, loaded, nil))
 	listed, err := repo.List(ctx, portrepos.SessionProfileFilter{UserID: "user"})
 	require.NoError(t, err)
 	require.Len(t, listed, 1)
@@ -67,7 +67,7 @@ func TestProfileConnectionsEncryptedRoundTrip(t *testing.T) {
 	require.Error(t, err)
 	_, err = repo.List(ctx, portrepos.SessionProfileFilter{})
 	require.Error(t, err)
-	require.Error(t, repo.Update(ctx, profile))
+	require.Error(t, repo.updateProfile(ctx, profile, nil))
 	// Inherited connections still work on installations without encryption.
 	plain := entities.NewSessionProfile("plain", "Inherited", "user")
 	require.NoError(t, repo.Create(ctx, plain))

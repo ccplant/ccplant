@@ -342,7 +342,8 @@ func attachStoragePrincipal(c echo.Context, authzCtx *AuthorizationContext) {
 		ActorID: string(authzCtx.User.ID()), UserID: authzCtx.PersonalScope.UserID,
 		TeamIDs: authzCtx.TeamScope.Teams, Admin: authzCtx.TeamScope.IsAdmin,
 	}
-	c.SetRequest(c.Request().WithContext(authzscope.WithPrincipal(c.Request().Context(), principal)))
+	ctx := withAuthenticatedPrincipal(c.Request().Context(), principal)
+	c.SetRequest(c.Request().WithContext(authzscope.WithPrincipal(ctx, principal)))
 }
 
 func isInternalTokenEndpoint(path string) bool {

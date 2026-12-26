@@ -20,7 +20,7 @@ check() {
   cat > ScopeAuthorization.cfg <<CFG
 CONSTANT Broken = "$mutation"
 SPECIFICATION Spec
-INVARIANTS TeamOwnershipPrecedesCreator ScopeEvidenceRequired ShadowDoesNotEnforce
+INVARIANTS TeamOwnershipPrecedesCreator TypedTokenIsolation ScopeEvidenceRequired MissingTeamOwnerDenied
 CFG
   mise x java@temurin-21 -- java -XX:+UseParallelGC -XX:ActiveProcessorCount=2 -Xmx512m -cp "$jar" tlc2.TLC \
     -workers 1 ScopeAuthorization > result.log 2>&1 || status=$?
@@ -37,9 +37,10 @@ CFG
 
 check none
 check creator-precedes-team TeamOwnershipPrecedesCreator
-check cross-domain ScopeEvidenceRequired
-check unresolved ScopeEvidenceRequired
-check enforce-shadow ShadowDoesNotEnforce
+check missing-team-owner MissingTeamOwnerDenied
+check cross-domain TypedTokenIsolation
+check missing-target ScopeEvidenceRequired
+check bypass TypedTokenIsolation
 
 cd "$root/backend"
-mise x go@1.26.11 -- go test ./internal/infrastructure/kvstore -run 'ScopeAuthorizationShadow|TestEncryptedStore|TestTeamConfigStorage' -count=1
+mise x go@1.26.11 -- go test ./pkg/authzscope ./pkg/auth ./internal/infrastructure/kvstore -run 'ScopeAuthorization|TestEncryptedStore|TestTeamConfigStorage|TestAuthorizationContext' -count=1

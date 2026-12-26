@@ -1,22 +1,19 @@
 ---
 name: verify-scope-authorization
-description: Verify that KV shadow scope authorization requires evidence for the resolved scope and cannot change the enforced legacy decision.
+description: Verify exact scope grants and ownership resolution at the KV and application authorization boundaries.
 ---
 
 # Verify scope authorization
 
 Run `verification/scope_authorization/verify.sh` from the repository root. It uses TLC 1.8.0 and focused Go tests.
 
-The finite model enumerates team and individual label presence, explicitly scoped and unresolved tokens, plus every combination of individual and team evidence, administrator status, and legacy decision. The verifier requires four deliberate policy regressions to fail: preferring a creator label over team ownership, accepting evidence from the wrong owner domain, allowing an unresolved scope, and enforcing the shadow decision.
-
-Read TLC invariant failures in terms of the owner reference, supplied evidence, and enforced decision. See `/statechart` for presenting a counterexample. The Go tests exercise actual legacy label decoding, compatibility grants, and storage boundaries. The model treats alias matching as input evidence. Alias uniqueness, canonical scope IDs, membership freshness, database contents, and non-KV access paths require separate verification.
+The finite model enumerates owner label presence, explicit token scopes, legacy untyped labels, and scope grants. It checks team owner precedence, rejection when a declared team owner is missing, isolation of typed tokens, and the requirement for a grant matching the target scope. Broken configurations exercise wrong owner precedence, missing team owner fallback, cross-domain grants, missing targets, and unconditional grants for scoped records. See `/statechart` for presenting a counterexample.
 
 ## Implementation correspondence
 
-- `backend/internal/infrastructure/kvstore/scope_authorization.go`: `resolveLegacyScope` and `scopeAccess`
-- `backend/internal/infrastructure/kvstore/authorization.go`: `authorizeRecord`
-- `backend/internal/infrastructure/kvstore/authorization_test.go`: `TestScopeAuthorizationShadow` and encrypted store tests
+- `backend/pkg/authzscope/decision.go`: exact scope match and rejection of an empty target.
+- `backend/internal/infrastructure/kvstore/scope_authorization.go`: ownership and compatibility grant projection.
+- `backend/internal/infrastructure/kvstore/authorization.go`: enforcement for records with ownership metadata.
+- `backend/pkg/auth/authz_context.go`, `backend/internal/domain/entities/user.go`: application resource checks.
 
-This check was introduced against base commit `530988703ba453af731569d2f9d7ff80bc233b23` with the shadow implementation in the same patch. Update the coverage record after checking correspondence when the implementation changes.
-
-The shadow check covers records with known ownership labels under the regular restricted KV path. When a label does not establish a scope, the shadow decision denies and logs an unresolved outcome while the legacy decision stays in effect. The discrepancy log includes a record fingerprint and flags for both decisions. Use those flags to distinguish unresolved ownership from a resolved policy difference.
+The model assumes alias matching and administrator or delegation evidence are decided by the caller. Untyped records allow either historical owner domain. The KV boundary also has explicit compatibility paths for internal requests, unlabelled records, shared route reads and base settings reads. The model excludes those paths and does not establish alias uniqueness or membership freshness. The implementation moved from shadow to enforcement after base commit `5f3639b`.

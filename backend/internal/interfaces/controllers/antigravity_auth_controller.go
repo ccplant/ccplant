@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
+	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/codexauth"
@@ -110,7 +111,7 @@ func (c *AntigravityAuthController) GetAttempt(ctx echo.Context) error {
 		return echo.NewHTTPError(http.StatusUnauthorized, "Authentication required")
 	}
 	attempt, ok := c.loadAttempt(ctx.Request().Context(), ctx.Param("attemptId"))
-	if !ok || attempt.UserID != string(user.ID()) {
+	if !ok || !user.OwnsResource(entities.UserID(attempt.UserID)) {
 		return echo.NewHTTPError(http.StatusNotFound, "Antigravity authentication attempt not found")
 	}
 	attempt = c.expireAttempt(ctx.Request().Context(), attempt)
@@ -123,7 +124,7 @@ func (c *AntigravityAuthController) SubmitInput(ctx echo.Context) error {
 		return echo.NewHTTPError(http.StatusUnauthorized, "Authentication required")
 	}
 	attempt, ok := c.loadAttempt(ctx.Request().Context(), ctx.Param("attemptId"))
-	if !ok || attempt.UserID != string(user.ID()) {
+	if !ok || !user.OwnsResource(entities.UserID(attempt.UserID)) {
 		return echo.NewHTTPError(http.StatusNotFound, "Antigravity authentication attempt not found")
 	}
 	var request antigravityAuthInputRequest

@@ -12,6 +12,7 @@ import (
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
 )
 
 type Request struct {
@@ -82,7 +83,9 @@ func (r *Resolver) Resolve(ctx context.Context, request Request) ([]entities.Res
 		if err != nil {
 			return nil, fmt.Errorf("load storage %q: %w", attachment.StorageID, err)
 		}
-		if storage.Scope() != request.Scope || (storage.Scope() == entities.ScopeUser && storage.OwnerID() != request.UserID) || (storage.Scope() == entities.ScopeTeam && storage.TeamID() != request.TeamID) {
+		storedScope := authzscope.ResourceScope(string(storage.Scope()), storage.OwnerID(), storage.TeamID())
+		requestedScope := authzscope.ResourceScope(string(request.Scope), request.UserID, request.TeamID)
+		if storage.Scope() != request.Scope || !authzscope.Allows(storedScope, requestedScope) {
 			return nil, fmt.Errorf("storage %q does not belong to the session scope", attachment.StorageID)
 		}
 		if storage.State() != entities.StorageStateReady {
