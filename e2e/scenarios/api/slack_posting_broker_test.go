@@ -17,6 +17,15 @@ import (
 )
 
 func TestSlackPostingBrokerDryRun(t *testing.T) {
+	testSlackPostingBroker(t, false)
+}
+
+func TestSlackWebAPIProxy(t *testing.T) {
+	testSlackPostingBroker(t, true)
+}
+
+func testSlackPostingBroker(t *testing.T, webAPI bool) {
+	t.Helper()
 	if os.Getenv("E2E_PARAM_LIVE_SESSION") != "true" {
 		t.Skip("set E2E_PARAM_LIVE_SESSION=true to allocate a Kubernetes session")
 	}
@@ -27,20 +36,43 @@ func TestSlackPostingBrokerDryRun(t *testing.T) {
 
 	c := client(t)
 	tag := apitest.UniqueName()
-	var bot struct {
-		ID string `json:"id"`
+	var credential map[string]any
+	if webAPI {
+		var user struct {
+			PrincipalID string `json:"principal_id"`
+		}
+		request(t, c, http.MethodGet, "/user/info", nil, &user, http.StatusOK)
+		if user.PrincipalID == "" {
+			t.Fatal("missing principal ID")
+		}
+		path := "/settings/" + url.PathEscape(user.PrincipalID) + "/secrets"
+		var secret struct{ ID string }
+		request(t, c, http.MethodPost, path, map[string]any{
+			"name": tag, "tags": []string{"slack-bot-token"},
+			"values": map[string]string{"bot_token": "xoxb-e2e-invalid-" + tag},
+		}, &secret, http.StatusCreated)
+		cleanupAuthorizationResource(t, c, path+"/"+url.PathEscape(secret.ID))
+		credential = map[string]any{"secret_id": secret.ID, "allow_web_api": true}
+	} else {
+		var bot struct {
+			ID string `json:"id"`
+		}
+		request(t, c, http.MethodPost, "/slackbots", map[string]any{
+			"name": tag, "scope": "user", "status": "active", "bot_token": "xoxb-e2e-dry-run-only", "allowed_channel_names": []string{tag},
+		}, &bot, http.StatusCreated)
+		cleanupAuthorizationResource(t, c, "/slackbots/"+url.PathEscape(bot.ID))
+		credential = map[string]any{"slackbot_id": bot.ID}
 	}
-	request(t, c, http.MethodPost, "/slackbots", map[string]any{
-		"name": tag, "scope": "user", "status": "active", "bot_token": "xoxb-e2e-dry-run-only", "allowed_channel_names": []string{tag},
-	}, &bot, http.StatusCreated)
-	cleanupAuthorizationResource(t, c, "/slackbots/"+url.PathEscape(bot.ID))
 
 	const allowed, denied = "C0123456789", "C0987654321"
 	profileInput := func(channel string) map[string]any {
+		if !webAPI {
+			credential["allowed_channel_ids"] = []string{channel}
+		}
 		return map[string]any{
 			"name": tag, "scope": "user",
 			"config": map[string]any{
-				"slack_posting": map[string]any{"slackbot_id": bot.ID, "allowed_channel_ids": []string{channel}},
+				"slack_posting": credential,
 			},
 		}
 	}
@@ -105,6 +137,28 @@ func TestSlackPostingBrokerDryRun(t *testing.T) {
 		}
 		return output
 	}
+	const authTest = "http://unix/slack/api/auth.test"
+	if webAPI {
+		for _, args := range [][]string{{authTest}, {"--data", "example=value", authTest}} {
+			var result struct {
+				OK    bool   `json:"ok"`
+				Error string `json:"error"`
+			}
+			output := probe(append([]string{"--fail-with-body"}, args...)...)
+			if err := json.Unmarshal(output, &result); err != nil || result.OK || result.Error != "invalid_auth" {
+				t.Fatalf("expected Slack to reject the test credential, got %s", output)
+			}
+		}
+		credential["allow_web_api"] = false
+		credential["allowed_channel_ids"] = []string{allowed}
+		request(t, c, http.MethodPut, profilePath, profileInput(allowed), nil, http.StatusOK)
+	}
+	if output := probe("-o", "/dev/null", "-w", "%{http_code}", authTest); strings.TrimSpace(string(output)) != "403" {
+		t.Fatalf("expected the channel-scoped profile to reject auth.test, got %q", output)
+	}
+	if webAPI {
+		return
+	}
 	const endpoint = "http://unix/slack/api/chat.postMessage?dry_run=true"
 	post := func(channel string, args ...string) []byte {
 		t.Helper()
@@ -134,7 +188,7 @@ func TestSlackPostingBrokerDryRun(t *testing.T) {
 	}
 	output := probe("--fail-with-body", "http://unix/slack/deliveries/"+result.ID)
 	if err := json.Unmarshal(output, &record); err != nil || record.ID != result.ID || record.SessionID != session.ID ||
-		record.BotID != bot.ID || record.Channel != allowed || record.Status != "dry_run" || !record.DryRun || record.CreatedAt.IsZero() {
+		record.BotID != credential["slackbot_id"] || record.Channel != allowed || record.Status != "dry_run" || !record.DryRun || record.CreatedAt.IsZero() {
 		t.Fatalf("unexpected persisted delivery: %s", output)
 	}
 	expectForbidden := func(channel string) {

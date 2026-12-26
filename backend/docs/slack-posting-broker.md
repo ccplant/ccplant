@@ -66,3 +66,31 @@ the automatic reply outbox. Records contain the session, bot, channel, time,
 dry-run flag, and delivery outcome. They omit the message body and credentials.
 A `pending` record can survive an API interruption after Slack receives a
 request. The broker does not automatically retry a potentially delivered post.
+
+## Slack Web API
+
+To opt in, reference a dedicated Bot token in a settings secret:
+
+```json
+{"config":{"slack_posting":{"secret_id":"your-secret-id","allow_web_api":true}}}
+```
+
+Tag the secret `slack-bot-token` and store the token under `bot_token`.
+Slack enforces the token's scopes and workspace permissions. This profile has
+no CCPlant channel filter. Enable it before creating a session. Removing the
+option from the profile revokes generic API access for existing sessions.
+
+Send GET or POST requests to `http://unix/slack/api/<method>` over the provisioner
+socket. CCPlant supplies the Slack authorization header. This endpoint accepts
+Slack's JSON, form and multipart request bodies. For uploads, call
+`files.getUploadURLExternal`, send the file to Slack's returned upload URL, then
+call `files.completeUploadExternal` through the socket. The Bot needs
+`files:write` and the session needs network access to the returned upload URL.
+
+For SDKs that require an HTTP base URL, run `ccplant client slack-proxy` inside
+the session and set the SDK's Slack API base URL (for example, `slackApiUrl` in
+Node's `WebClient`) to the printed loopback URL. A placeholder token is
+sufficient if the SDK requires one. Keep the process within the session.
+
+Generic requests return the upstream HTTP status and payload. The delivery
+records and `dry_run` option are available in channel-restricted posting mode.

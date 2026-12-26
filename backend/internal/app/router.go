@@ -730,6 +730,7 @@ func (r *Router) registerCoreRoutes() error {
 	}
 	if handler := r.handlers.slackPostingController; handler != nil {
 		r.echo.POST("/internal/session-runtime/:sessionId/slack/api/chat.postMessage", handler.Post)
+		r.echo.Match([]string{http.MethodGet, http.MethodPost}, "/internal/session-runtime/:sessionId/slack/api/:method", handler.Proxy)
 		r.echo.GET("/internal/session-runtime/:sessionId/slack/deliveries/:deliveryId", handler.Get)
 	}
 	if r.handlers.sessionRuntimeController != nil {

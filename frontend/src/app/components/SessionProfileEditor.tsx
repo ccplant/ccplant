@@ -148,6 +148,7 @@ export default function SessionProfileEditor({
   const [slackCredential, setSlackCredential] = useState('')
   const [slackBots, setSlackBots] = useState<SlackBot[]>([])
   const [slackChannels, setSlackChannels] = useState('')
+  const [slackWebAPI, setSlackWebAPI] = useState(false)
   const [githubRepositories, setGitHubRepositories] = useState('')
   const [linkedConnections, setLinkedConnections] = useState<GitHubIdentity[]>([])
   const [connectionId, setConnectionId] = useState('')
@@ -337,6 +338,7 @@ export default function SessionProfileEditor({
       setSlackCredential(cfg?.slack_posting?.secret_id
         ? SLACK_SECRET_PREFIX + cfg.slack_posting.secret_id
         : cfg?.slack_posting?.slackbot_id ?? '')
+      setSlackWebAPI(cfg?.slack_posting?.allow_web_api ?? false)
       setSlackChannels((cfg?.slack_posting?.allowed_channel_ids ?? []).join('\n'))
       setGitHubRepositories((cfg?.github_repositories ?? []).join('\n'))
       setConnectionId(cfg?.params?.connection_id ?? '')
@@ -430,6 +432,7 @@ export default function SessionProfileEditor({
       setAuthorizedTeamIds('')
       setSlackCredential('')
       setSlackChannels('')
+      setSlackWebAPI(false)
       setAvailableProfiles([])
       setDockerEnabled(false)
       setDockerRegistries([])
@@ -558,6 +561,7 @@ export default function SessionProfileEditor({
       setAvailableSecrets(secrets => [...secrets.filter(item => item.id !== secret.id), secret])
       if (isSlack) {
         setSlackCredential(SLACK_SECRET_PREFIX + secret.id)
+        setSlackWebAPI(false)
         setDirty(true)
       } else {
         setCreatedSecretName(secret.name)
@@ -696,7 +700,8 @@ export default function SessionProfileEditor({
       const parsedPiPackages = piPackages.split('\n').map(value => value.trim()).filter(Boolean)
       for (const key of ['settings_team_id', 'compatible_api_secret_id', 'compatible_api_secret_ids', 'codex_connection', 'claude_connection', 'pi_connection', 'environment', 'tags', 'pool', 'mcp_servers', 'params', 'sandbox_policy_id', 'session_ttl', 'unsynced_file_paths', 'source_session_profile_id', 'secret_ids', 'authorized_team_ids', 'github_repositories', 'slack_posting', 'skills', 'pi_packages', 'files', 'repositories', 'command_wrapper_template', 'system_prompt', 'system_prompt_mode', 'session_state', 'policy_yaml'] as const) delete extraConfig[key]
       const allowedSlackChannels = slackChannels.split('\n').map(value => value.trim()).filter(Boolean)
-      if (slackCredential && allowedSlackChannels.length === 0) {
+      const allowSlackWebAPI = slackWebAPI && slackCredential.startsWith(SLACK_SECRET_PREFIX)
+      if (slackCredential && !allowSlackWebAPI && allowedSlackChannels.length === 0) {
         throw new Error('Slack 投稿を許可するチャンネル ID を入力してください')
       }
       const parsedGitHubRepositories = githubRepositories.split('\n').map(value => value.trim()).filter(Boolean)
@@ -744,7 +749,7 @@ export default function SessionProfileEditor({
             ...(slackCredential.startsWith(SLACK_SECRET_PREFIX)
               ? { secret_id: slackCredential.slice(SLACK_SECRET_PREFIX.length) }
               : { slackbot_id: slackCredential }),
-            allowed_channel_ids: allowedSlackChannels,
+            ...(allowSlackWebAPI ? { allow_web_api: true, allowed_channel_ids: [] } : { allowed_channel_ids: allowedSlackChannels }),
           },
         } : {}),
         ...(parsedGitHubRepositories.length > 0 ? { github_repositories: parsedGitHubRepositories } : {}),
@@ -1031,7 +1036,7 @@ export default function SessionProfileEditor({
             {active.slug === 'inheritance' && <div className="space-y-5">
             <div>
               <label htmlFor="profile-settings-team" className="block text-sm font-medium mb-1">ベースにする設定</label>
-              <select id="profile-settings-team" value={settingsTeamId} onChange={e => { setSettingsTeamId(e.target.value); if (slackCredential.startsWith(SLACK_SECRET_PREFIX)) setSlackCredential(''); setCompatibleAPISecretIds({}); setCreatedSecretName(''); setDirty(true) }} className="w-full px-3 py-2 text-sm border rounded-lg dark:bg-gray-700 dark:text-white">
+              <select id="profile-settings-team" value={settingsTeamId} onChange={e => { setSettingsTeamId(e.target.value); if (slackCredential.startsWith(SLACK_SECRET_PREFIX)) { setSlackCredential(''); setSlackWebAPI(false) }; setCompatibleAPISecretIds({}); setCreatedSecretName(''); setDirty(true) }} className="w-full px-3 py-2 text-sm border rounded-lg dark:bg-gray-700 dark:text-white">
                 <option value="">既定の個人・チーム設定</option>
                 {[...new Set([...availableTeams, ...(settingsTeamId ? [settingsTeamId] : [])])].filter(team => {
                   const scope = editingProfile ?? createScope ?? getScopeParams()
@@ -1111,7 +1116,7 @@ export default function SessionProfileEditor({
               <div>
                 <label htmlFor="profile-slack-bot" className="block text-sm mb-1">Slackbot</label>
                 <select id="profile-slack-bot" value={slackCredential} disabled={isSubmitting}
-                  onChange={event => { setSlackCredential(event.target.value); setDirty(true) }}
+                  onChange={event => { setSlackCredential(event.target.value); setSlackWebAPI(false); setDirty(true) }}
                   className="w-full rounded-md border bg-white p-2 text-sm dark:bg-gray-800">
                   <option value="">Slack 投稿を設定しない</option>
                   <option value="default">サーバーのデフォルト Slackbot</option>
@@ -1127,7 +1132,12 @@ export default function SessionProfileEditor({
                 className="text-sm font-medium text-blue-600 dark:text-blue-400">
                 Slackbot トークンのシークレットを新規作成
               </button>
-              {slackCredential && <div>
+              {slackCredential.startsWith(SLACK_SECRET_PREFIX) && <label className="flex items-start gap-2 text-sm">
+                <input type="checkbox" checked={slackWebAPI} disabled={isSubmitting}
+                  onChange={event => { setSlackWebAPI(event.target.checked); setDirty(true) }} />
+                Slack Web API 全体を許可する（Bot トークンのスコープに従い、チャンネル制限なし）
+              </label>}
+              {slackCredential && !slackWebAPI && <div>
                 <label htmlFor="profile-slack-channels" className="block text-sm mb-1">投稿を許可するチャンネル ID（1 行に 1 つ）</label>
                 <textarea id="profile-slack-channels" value={slackChannels} disabled={isSubmitting} rows={3} required
                   onChange={event => { setSlackChannels(event.target.value); setDirty(true) }}

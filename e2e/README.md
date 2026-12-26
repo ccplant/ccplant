@@ -422,3 +422,5 @@ go test -tags=e2e -v ./scenarios/api -run '^TestSessionPersistenceSuspendResume$
 信頼済みプロキシ経由の IP 判定を確認します。PATH に `helm` と `nginx` が
 必要です。HTTP の転送先にはローカル fixture を使います。認証やリモートの
 リソース作成は不要です。
+
+`api.session.slack-web-api-proxy` は preview の Session Pod から Slack の `auth.test` を GET とフォーム POST で呼び出し、ダミーの Bot トークンに対する Slack の応答が返ることを確認します。続いてプロファイルから汎用転送の許可を外し、同じセッションで 403 を確認します。Slack への投稿は発生しません。 `E2E_PARAM_LIVE_SESSION=true`、専用の `E2E_PARAM_POOL`、`E2E_PARAM_MANAGER_NAMESPACE` が必要です。作成したセッション、プロファイル、シークレットは終了時に削除します。

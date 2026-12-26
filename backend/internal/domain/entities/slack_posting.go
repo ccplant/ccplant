@@ -16,7 +16,8 @@ const (
 type SlackPostingPolicy struct {
 	SecretID          string   `json:"secret_id,omitempty"`
 	SlackBotID        string   `json:"slackbot_id,omitempty"`
-	AllowedChannelIDs []string `json:"allowed_channel_ids"`
+	AllowWebAPI       bool     `json:"allow_web_api,omitempty"`
+	AllowedChannelIDs []string `json:"allowed_channel_ids,omitempty"`
 }
 
 var slackChannelID = regexp.MustCompile(`^[CG][A-Z0-9]+$`)
@@ -25,8 +26,17 @@ func (p *SlackPostingPolicy) Validate() error {
 	if p == nil {
 		return nil
 	}
-	if (strings.TrimSpace(p.SlackBotID) == "") == (strings.TrimSpace(p.SecretID) == "") || len(p.AllowedChannelIDs) == 0 {
-		return errors.New("slack_posting requires one credential source and channel IDs")
+	if (strings.TrimSpace(p.SlackBotID) == "") == (strings.TrimSpace(p.SecretID) == "") {
+		return errors.New("slack_posting requires one credential source")
+	}
+	if p.AllowWebAPI {
+		if p.SecretID == "" || len(p.AllowedChannelIDs) != 0 {
+			return errors.New("slack_posting allow_web_api requires a settings secret and no channel IDs")
+		}
+		return nil
+	}
+	if len(p.AllowedChannelIDs) == 0 {
+		return errors.New("slack_posting requires channel IDs")
 	}
 	for _, channel := range p.AllowedChannelIDs {
 		if !slackChannelID.MatchString(channel) {
