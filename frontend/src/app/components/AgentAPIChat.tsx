@@ -23,7 +23,8 @@ import SandboxDomainsButton from './SandboxDomainsButton';
 import MessageItem from './MessageItem';
 import ToolExecutionPane from './ToolExecutionPane';
 import HerdrTerminalPanel from './HerdrTerminalPanel';
-import AskUserQuestionModal from './AskUserQuestionModal';
+import AgentQuestionCard from './AgentQuestionCard';
+import type { ACPPermission } from '@/lib/acp-permission';
 import SessionListSidebar from './SessionListSidebar';
 import { canRebuildCompleteHistoryWindow, mergeRefreshedMessageHistory, replaceRebuiltMessageHistory } from './messageHistory';
 
@@ -519,11 +520,8 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
                     applyACPConfigOptions(configOptions);
                   },
                   onElicitationState: (requests: ACPElicitation[]) => setElicitationState({ sessionId, requests }),
-                  onPermission: (action: PendingAction, rpcId: number) => {
-                    setACPPendingPermission({ action, rpcId });
-                    setPendingAction(action);
-                    setShowQuestionModal(true);
-                  },
+                  onPermissionState: (requests: ACPPermission[]) => setPermissionState({ sessionId, requests }),
+                  onPermission: (action: PendingAction, rpcId: number) => receivePermission(sessionId, { action, rpcId }),
                   onConnectionOpen: () => {
                     setMessageSSEConnectionStatus('connected');
                   },
@@ -904,8 +902,7 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
   const [showFontSettings, setShowFontSettings] = useState(false);
   const [showSessionInfo, setShowSessionInfo] = useState(false);
   const [agentType, setAgentType] = useState<string | null>(null);
-  const [pendingAction, setPendingAction] = useState<PendingAction | null>(null);
-  const [showQuestionModal, setShowQuestionModal] = useState(false);
+  const [pendingQuestion, setPendingQuestion] = useState<{ sessionId: string; action: PendingAction } | null>(null);
 
   // ACP session state
   const [acpInfo, setACPInfo] = useState<ACPSessionInfo | null>(null);
@@ -985,7 +982,16 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
   const tokenUsage = useMemo(() => getSessionTokenUsage(acpInfo, messages), [acpInfo, messages]);
   const timeline = useMemo(() => sessionEventMessages(visiblePlanMessages(messages)), [messages]);
   const relatedLinks = useMemo(() => getRelatedLinks(sessionAnnotations), [sessionAnnotations]);
-  const [acpPendingPermission, setACPPendingPermission] = useState<{ action: PendingAction; rpcId: number } | null>(null);
+  const [permissionState, setPermissionState] = useState<{ sessionId: string; requests: ACPPermission[] } | null>(null);
+  const receivePermission = useCallback((sessionId: string, request: ACPPermission) => {
+    setPermissionState(previous => ({
+      sessionId,
+      requests: [
+        ...(previous?.sessionId === sessionId ? previous.requests.filter(item => item.rpcId !== request.rpcId) : []),
+        request,
+      ],
+    }));
+  }, []);
   const [acpUserPrompts, setACPUserPrompts] = useState<ACPUserPromptInfo[]>([]);
   const [isLoadingACPPromptHistory, setIsLoadingACPPromptHistory] = useState(false);
   const [loadedACPStartPromptIndex, setLoadedACPStartPromptIndex] = useState<number | null>(null);
@@ -1354,9 +1360,7 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
-        if (showQuestionModal) {
-          setShowQuestionModal(false)
-        } else if (showTemplateModal) {
+        if (showTemplateModal) {
           setShowTemplateModal(false)
         } else if (showPRLinks) {
           setShowPRLinks(false)
@@ -1368,14 +1372,14 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
       }
     }
 
-    if (showQuestionModal || showTemplateModal || showPRLinks || showFontSettings || showComposerMenu) {
+    if (showTemplateModal || showPRLinks || showFontSettings || showComposerMenu) {
       document.addEventListener('keydown', handleKeyDown)
     }
 
     return () => {
       document.removeEventListener('keydown', handleKeyDown)
     }
-  }, [showQuestionModal, showTemplateModal, showPRLinks, showFontSettings, showComposerMenu])
+  }, [showTemplateModal, showPRLinks, showFontSettings, showComposerMenu])
 
   // Listen for font settings changes
   useEffect(() => {
@@ -1523,16 +1527,8 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
         }
       }
 
-      // Handle pending actions
-      const questionAction = pendingActions.find(a => a.type === 'answer_question');
-      if (questionAction && !pendingAction) {
-        setPendingAction(questionAction);
-        setShowQuestionModal(true);
-      } else if (!questionAction && pendingAction) {
-        // Question was answered/cleared
-        setPendingAction(null);
-        setShowQuestionModal(false);
-      }
+      const questionAction = pendingActions.find(action => action.type === 'answer_question' && action.content?.questions?.length);
+      setPendingQuestion(questionAction ? { sessionId, action: questionAction } : null);
 
       const normalizedSessionStatus = { ...sessionStatus, status: normalizeAgentStatus(sessionStatus.status) };
       setAgentStatus(normalizedSessionStatus);
@@ -1566,47 +1562,25 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
         }
       }
     }
-  }, [isConnected, sessionId, pendingAction, messages, agentType]); // agentAPIを依存配列から除去
+  }, [isConnected, sessionId, messages, agentType]); // agentAPIを依存配列から除去
 
-  const handleAnswerSubmit = useCallback(async (answers: Record<string, string | string[]>) => {
-    if (!sessionId || !agentAPIRef.current || !pendingAction) return;
+  async function submitQuestion(id: string, answers: Record<string, string | string[]>) {
+    if (!agentAPIRef.current) throw new Error('Agent API unavailable');
+    await agentAPIRef.current.sendAction(id, { type: 'answer_question', answers });
+  }
 
-    try {
-      if (acpInfo && acpPendingPermission) {
-        // ── ACP: reply to session/request_permission ──
-        // answers format: { "0": "selectedOptionLabel" }
-        const selectedLabel = Object.values(answers)[0] as string | undefined;
-        const options = acpPendingPermission.action.content?.questions?.[0]?.options ?? [];
-        const matched = options.find(o => o.label === selectedLabel);
-        const optionId = matched ? matched.label : (selectedLabel ?? '');
-        if (acpServerEnabled && acpServerClientRef.current) {
-          await acpServerClientRef.current.sendPermissionResponse(sessionId, acpPendingPermission.rpcId, optionId);
-        } else {
-          await agentAPIRef.current.replyToACPPermission(sessionId, acpPendingPermission.rpcId, optionId);
-        }
-        setACPPendingPermission(null);
-      } else {
-        // ── Regular session ───────────────────────────────────────────────
-        await agentAPIRef.current.sendAction(sessionId, {
-          type: 'answer_question',
-          answers
-        });
-      }
-
-      // Clear pending action and close modal
-      setPendingAction(null);
-      setShowQuestionModal(false);
-    } catch (err) {
-      console.error('Failed to submit answers:', err);
-      if (err instanceof AgentAPIProxyError) {
-        setError(`Failed to submit answers: ${err.message}`);
-      }
+  async function submitPermission(id: string, rpcId: number, optionId: string) {
+    if (acpServerEnabled && acpServerClientRef.current) {
+      await acpServerClientRef.current.sendPermissionResponse(id, rpcId, optionId);
+    } else if (agentAPIRef.current) {
+      await agentAPIRef.current.replyToACPPermission(id, rpcId, optionId);
+    } else {
+      throw new Error('ACP connection unavailable');
     }
-  }, [sessionId, pendingAction, acpInfo, acpPendingPermission, acpServerEnabled]);
-
-  const handleQuestionModalClose = useCallback(() => {
-    setShowQuestionModal(false);
-  }, []);
+    setPermissionState(previous => previous?.sessionId === id
+      ? { sessionId: id, requests: previous.requests.filter(request => request.rpcId !== rpcId) }
+      : previous);
+  }
 
   // 1秒インターバルポーリング（初期化済みの非ACPセッションのみ動作）
   const pollingControl = useBackgroundAwareInterval(pollMessages, 1000, false);
@@ -1749,11 +1723,8 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
             applyACPConfigOptions(configOptions);
           },
           onElicitationState: (requests: ACPElicitation[]) => setElicitationState({ sessionId, requests }),
-          onPermission: (action: PendingAction, rpcId: number) => {
-            setACPPendingPermission({ action, rpcId });
-            setPendingAction(action);
-            setShowQuestionModal(true);
-          },
+          onPermissionState: (requests: ACPPermission[]) => setPermissionState({ sessionId, requests }),
+          onPermission: (action: PendingAction, rpcId: number) => receivePermission(sessionId, { action, rpcId }),
           onConnectionOpen: () => {
             setMessageSSEConnectionStatus('connected');
           },
@@ -1789,7 +1760,7 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
     };
 
     reconnectACP();
-  }, [isPageVisible, acpInfo, sessionId, acpServerEnabled, applyACPConfigOptions]);
+  }, [isPageVisible, acpInfo, sessionId, acpServerEnabled, applyACPConfigOptions, receivePermission]);
 
   // Handle new messages and auto-scroll
   useEffect(() => {
@@ -2752,6 +2723,44 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
           />
         )}
 
+        {sessionId && (pendingQuestion?.sessionId === sessionId ||
+          (permissionState?.sessionId === sessionId && permissionState.requests.length > 0) ||
+          (elicitationState?.sessionId === sessionId && elicitationState.requests.length > 0)) && (
+          <div className="mb-3 max-h-[35dvh] space-y-2 overflow-y-auto">
+            {pendingQuestion?.sessionId === sessionId && pendingQuestion.action.content?.questions && (
+              <AgentQuestionCard
+                key={`${sessionId}:question:${pendingQuestion.action.tool_use_id}`}
+                questions={pendingQuestion.action.content.questions}
+                onSubmit={answers => submitQuestion(sessionId, answers)}
+              />
+            )}
+            {permissionState?.sessionId === sessionId && permissionState.requests.map(({ rpcId, action }) => (
+              <AgentQuestionCard
+                key={`${sessionId}:permission:${rpcId}`}
+                permission
+                questions={action.content?.questions ?? []}
+                onSubmit={answers => submitPermission(sessionId, rpcId, String(answers[0]))}
+              />
+            ))}
+            {elicitationState?.sessionId === sessionId && elicitationState.requests.map(request => (
+              <ACPElicitationCard
+                key={request.id}
+                request={request}
+                onReply={async (result: ACPElicitationResult) => {
+                  const acpServer = acpServerClientRef.current;
+                  if (acpServerEnabled && acpServer) {
+                    await acpServer.replyToElicitation(sessionId, request.id, result);
+                  } else if (agentAPIRef.current) {
+                    await agentAPIRef.current.replyToACPElicitation(sessionId, request.id, result);
+                  } else {
+                    throw new Error('ACP connection unavailable');
+                  }
+                }}
+              />
+            ))}
+          </div>
+        )}
+
         <div className="flex items-start space-x-2 sm:space-x-3">
           <div className="flex-shrink-0">
             <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-blue-500 text-white flex items-center justify-center">
@@ -3354,35 +3363,7 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
         </div>
       )}
 
-      {sessionId && elicitationState?.sessionId === sessionId && elicitationState.requests.length > 0 && (
-        <div className="fixed bottom-24 right-4 z-30 max-h-[60vh] w-[min(28rem,calc(100vw-2rem))] space-y-2 overflow-y-auto">
-          {elicitationState.requests.map(request => (
-            <ACPElicitationCard
-              key={request.id}
-              request={request}
-              onReply={async (result: ACPElicitationResult) => {
-                const acpServer = acpServerClientRef.current;
-                if (acpServerEnabled && acpServer) {
-                  await acpServer.replyToElicitation(sessionId, request.id, result);
-                } else if (agentAPIRef.current) {
-                  await agentAPIRef.current.replyToACPElicitation(sessionId, request.id, result);
-                } else {
-                  throw new Error('ACP connection unavailable');
-                }
-              }}
-            />
-          ))}
-        </div>
-      )}
 
-      {/* AskUserQuestion Modal */}
-      {showQuestionModal && pendingAction?.content?.questions && (
-        <AskUserQuestionModal
-          questions={pendingAction.content.questions}
-          onSubmit={handleAnswerSubmit}
-          onClose={handleQuestionModalClose}
-        />
-      )}
     </div>
   );
 }

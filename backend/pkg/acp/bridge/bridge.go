@@ -56,6 +56,7 @@ type sessionUpdateParams struct {
 type subscriber struct {
 	ch           chan json.RawMessage
 	elicitations chan []elicitationView
+	permissions  chan []jsonRPCMsg
 }
 
 // ----------------------------------------------------------------------------
@@ -99,9 +100,8 @@ type Bridge struct {
 
 	// Agent-initiated RPCs (e.g. session/request_permission):
 	// We assign local sequential ids, emit them via SSE, and await replies on POST /rpc.
-	agentReqSeq    atomic.Int64
-	pendingReplyMu sync.Mutex
-	pendingReplies map[int64]chan json.RawMessage // local agentReqId → reply channel
+	agentReqSeq        atomic.Int64
+	pendingPermissions map[int64]pendingPermission // guarded by subsMu
 
 	// Chunk buffer: accumulates consecutive chunk updates of the same kind and
 	// emits them as a single batched session/update when the kind changes or the
@@ -256,7 +256,7 @@ func New(client *acp.Client, sessionId string, verbose bool, outputFile string, 
 		verbose:            verbose,
 		autoApprove:        autoApprove,
 		outputFile:         outputFile,
-		pendingReplies:     make(map[int64]chan json.RawMessage),
+		pendingPermissions: make(map[int64]pendingPermission),
 		elicitations:       make(map[string]*pendingElicitation),
 		currentStatus:      "stable",
 		promptCompletions:  make(chan promptCompletion),
@@ -609,6 +609,7 @@ func (b *Bridge) Run(ctx context.Context) {
 	b.serverCtx = ctx
 	defer close(b.runDone)
 	defer b.cancelElicitations()
+	defer b.cancelPermissions()
 	perms := b.acp.PermissionRequests()
 
 	for {
@@ -805,28 +806,21 @@ func (b *Bridge) handlePermissionRequest(req acp.PermissionRequest) {
 
 	replyCh := make(chan json.RawMessage, 1)
 
-	b.pendingReplyMu.Lock()
-	b.pendingReplies[id] = replyCh
-	b.pendingReplyMu.Unlock()
-
-	msg := jsonRPCMsg{
-		JSONRPC: "2.0",
-		ID:      &idRawMsg,
-		Method:  "session/request_permission",
-		Params:  req.Params,
+	b.subsMu.Lock()
+	b.pendingPermissions[id] = pendingPermission{
+		message: jsonRPCMsg{JSONRPC: "2.0", ID: &idRawMsg, Method: "session/request_permission", Params: req.Params},
+		reply:   replyCh,
 	}
-	b.broadcast(msg)
+	b.publishPermissionsLocked()
+	b.subsMu.Unlock()
 
 	go func() {
-		defer func() {
-			b.pendingReplyMu.Lock()
-			delete(b.pendingReplies, id)
-			b.pendingReplyMu.Unlock()
-		}()
+		defer b.removePermission(id)
 
 		select {
 		case <-b.serverCtx.Done():
 			_ = req.Reply("")
+		case <-req.Context.Done():
 		case raw := <-replyCh:
 			var result acp.RequestPermissionResult
 			if err := json.Unmarshal(raw, &result); err == nil {
@@ -955,17 +949,16 @@ func rpcErrorMeta(data json.RawMessage) json.RawMessage {
 // agent-initiated request (e.g. session/request_permission).
 // id is the integer id the bridge assigned when it emitted the agent request.
 func (b *Bridge) HandleReply(id int64, result json.RawMessage) error {
-	b.pendingReplyMu.Lock()
-	ch, ok := b.pendingReplies[id]
-	b.pendingReplyMu.Unlock()
+	b.subsMu.Lock()
+	defer b.subsMu.Unlock()
 
+	pending, ok := b.pendingPermissions[id]
 	if !ok {
 		return fmt.Errorf("no pending agent request for id %d", id)
 	}
-	select {
-	case ch <- result:
-	default:
-	}
+	delete(b.pendingPermissions, id)
+	b.publishPermissionsLocked()
+	pending.reply <- result
 	return nil
 }
 
@@ -997,6 +990,7 @@ func (b *Bridge) SetSessionConfigOption(ctx context.Context, params acp.SessionS
 // Cancel cancels the current agent turn.
 func (b *Bridge) Cancel(ctx context.Context) error {
 	b.cancelElicitations()
+	b.cancelPermissions()
 	var agentErr error
 	if b.acp != nil {
 		agentErr = b.acp.Cancel(ctx)
@@ -1037,7 +1031,7 @@ const SubscribeFromCurrent = -2
 //
 // Callers must invoke the returned cancel function when done.
 // The returned nextIdx is the history index that the first channel message will have.
-func (b *Bridge) SubscribeFrom(lastEventID int) (<-chan json.RawMessage, <-chan []elicitationView, []json.RawMessage, int, func()) {
+func (b *Bridge) SubscribeFrom(lastEventID int) (<-chan json.RawMessage, <-chan []elicitationView, <-chan []jsonRPCMsg, []json.RawMessage, int, func()) {
 	// Hold subsMu first to block concurrent broadcasts while we snapshot history
 	// and add the subscriber atomically. broadcast() must also acquire subsMu first.
 	b.subsMu.Lock()
@@ -1060,8 +1054,9 @@ func (b *Bridge) SubscribeFrom(lastEventID int) (<-chan json.RawMessage, <-chan 
 	copy(history, b.history[start:])
 	b.histMu.RUnlock()
 
-	sub := &subscriber{ch: make(chan json.RawMessage, 128), elicitations: make(chan []elicitationView, 1)}
+	sub := &subscriber{ch: make(chan json.RawMessage, 128), elicitations: make(chan []elicitationView, 1), permissions: make(chan []jsonRPCMsg, 1)}
 	sub.elicitations <- b.elicitationViewsLocked()
+	sub.permissions <- b.permissionViewsLocked()
 	b.subs = append(b.subs, sub)
 	count := len(b.subs)
 	b.subsMu.Unlock()
@@ -1081,7 +1076,7 @@ func (b *Bridge) SubscribeFrom(lastEventID int) (<-chan json.RawMessage, <-chan 
 		close(sub.ch)
 		log.Printf("[bridge] SSE subscriber disconnected (session=%s, remaining=%d)", b.sessionId, remaining)
 	}
-	return sub.ch, sub.elicitations, history, histLen, cancel
+	return sub.ch, sub.elicitations, sub.permissions, history, histLen, cancel
 }
 
 // ----------------------------------------------------------------------------

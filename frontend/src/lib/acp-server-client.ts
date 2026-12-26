@@ -1,3 +1,5 @@
+import { permissionFromMessage, permissionSnapshot, type ACPPermission } from './acp-permission';
+import type { ACPElicitation, ACPElicitationResult } from './acp-elicitation';
 import { terminalResultText, type ACPTerminalOutput } from './acp-terminal';
 import { acpToolDiffs } from './acp-diff';
 /**
@@ -104,22 +106,6 @@ export interface ACPPromptContentBlock {
   data?: string;
 }
 
-interface ACPPermissionOption {
-  optionId: string;
-  name: string;
-  description?: string;
-}
-
-interface ACPPermissionParams {
-  sessionId: string;
-  toolCall: { toolCallId: string; kind?: string };
-  options: ACPPermissionOption[];
-}
-
-import type { ACPElicitation, ACPElicitationResult } from './acp-elicitation';
-
-// ─── Callback types ───────────────────────────────────────────────────────────
-
 export interface ACPServerEventCallbacks {
   onMessage: (message: SessionMessage) => void;
   onChunk?: (msgId: number, text: string) => void;
@@ -128,6 +114,7 @@ export interface ACPServerEventCallbacks {
   onToolUpdate?: (toolCallId: string, status: string) => void;
   onToolInputUpdate?: (toolCallId: string, input: unknown, title?: string, locations?: Array<{ path: string; line?: number }>) => void;
   onPermission?: (action: PendingAction, rpcId: number) => void;
+  onPermissionState?: (permissions: ACPPermission[]) => void;
   onElicitationState?: (requests: ACPElicitation[]) => void;
   onTitleUpdate?: (title: string) => void;
   onModeUpdate?: (mode: string) => void;
@@ -413,11 +400,12 @@ export class ACPServerClient {
       id: rpcId,
       result: { outcome: { outcome: 'selected', optionId } },
     };
-    await fetch(this.acpUrl, {
+    const response = await fetch(this.acpUrl, {
       method: 'POST',
       headers: { ...this.getHeaders(), 'Acp-Session-Id': sessionId },
       body: JSON.stringify(body),
     });
+    if (!response.ok) throw new Error(`ACP permission response rejected (HTTP ${response.status})`);
   }
 
   async replyToElicitation(sessionId: string, id: string, result: ACPElicitationResult): Promise<void> {
@@ -453,6 +441,10 @@ export class ACPServerClient {
       try {
         const msg: JSONRPCResponse = JSON.parse(data);
 
+        if (msg.method === '_ccplant/permission_state' && Array.isArray(msg.params)) {
+          callbacks.onPermissionState?.(permissionSnapshot(msg.params));
+          return;
+        }
         if (msg.method === '_ccplant/elicitation_state' && Array.isArray(msg.params)) {
           callbacks.onElicitationState?.(msg.params);
           return;
@@ -646,28 +638,9 @@ export class ACPServerClient {
           return;
         }
 
-        if (msg.method === 'session/request_permission' && msg.id != null) {
-          const permParams = msg.params as ACPPermissionParams;
-          if (!permParams || !callbacks.onPermission) return;
-
-          const pendingAction: PendingAction = {
-            type: 'answer_question',
-            tool_use_id: permParams.toolCall?.toolCallId ?? '',
-            content: {
-              questions: [{
-                question: 'Permission required',
-                header: 'Permission Required',
-                options: (permParams.options ?? []).map(o => ({
-                  label: o.name || o.optionId,
-                  description: o.description ?? '',
-                })),
-                multiSelect: false,
-              }],
-            },
-          };
-
-          const rpcId = typeof msg.id === 'number' ? msg.id : parseInt(String(msg.id ?? '0'), 10);
-          callbacks.onPermission(pendingAction, rpcId);
+        const permission = permissionFromMessage(msg);
+        if (permission) {
+          callbacks.onPermission?.(permission.action, permission.rpcId);
           return;
         }
 

@@ -125,7 +125,7 @@ export function ACPElicitationCard({ request, onReply }: {
   const url = safeElicitationURL(request.url);
   const isForm = request.mode === 'form';
   return (
-    <section aria-labelledby={titleId} className="rounded-lg border border-gray-300 bg-white p-4 shadow-lg dark:border-gray-700 dark:bg-gray-900">
+    <section aria-labelledby={titleId} className="rounded-lg border border-[var(--cc-color-border)] bg-[var(--cc-color-surface)] p-3 text-[var(--cc-color-text)]">
       <h2 id={titleId} className="font-semibold">{isForm ? 'エージェントからの入力依頼' : '外部サイトでの承認'}</h2>
       <p className="my-2 break-words whitespace-pre-wrap">{request.message}</p>
       <p className="mb-2 text-sm">期限 <time dateTime={request.expiresAt}>{new Date(expiration).toLocaleTimeString()}</time></p>

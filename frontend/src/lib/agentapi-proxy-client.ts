@@ -1,3 +1,4 @@
+import { permissionFromMessage, permissionSnapshot, type ACPPermission } from './acp-permission';
 import { terminalResultText, type ACPTerminalOutput } from './acp-terminal';
 import { acpToolDiffs } from './acp-diff';
 import { acpPlanToMarkdown, planOperationMessage, type ACPPlanOperation } from './acp-plan';
@@ -391,20 +392,6 @@ function acpToolNameFromRawInput(rawInput: unknown): string | undefined {
 
 import type { ACPElicitation, ACPElicitationResult } from './acp-elicitation';
 
-/** A permission option offered by the ACP agent. */
-export interface ACPPermissionOption {
-  optionId: string;
-  name: string;
-  kind?: string;
-}
-
-/** Params for session/request_permission (agent → client). */
-export interface ACPPermissionParams {
-  sessionId: string;
-  toolCall: { toolCallId: string; kind?: string };
-  options: ACPPermissionOption[];
-}
-
 /** Raw JSON-RPC 2.0 message envelope received from the SSE stream. */
 export interface ACPJSONRPCMessage {
   jsonrpc: '2.0';
@@ -481,6 +468,7 @@ export interface ACPSessionCallbacks {
   onConfigOptionsUpdate?: (configOptions: ACPConfigOption[]) => void;
   /** Called when a permission request arrives from the agent. */
   onPermission: (action: PendingAction, rpcId: number) => void;
+  onPermissionState?: (permissions: ACPPermission[]) => void;
   onElicitationState?: (requests: ACPElicitation[]) => void;
   /** Called when the message SSE stream opens. */
   onConnectionOpen?: () => void;
@@ -805,6 +793,7 @@ export class AgentAPIProxyClient {
     handlers: {
       onOpen?: () => void;
       onMessage: (event: MessageEvent) => void;
+      onPermissionState?: (event: MessageEvent) => void;
       onElicitationState?: (event: MessageEvent) => void;
       onTransientError?: (event: Event, state: number) => void;
       onReconnect?: (attempt: number, delayMs: number) => void;
@@ -934,6 +923,11 @@ export class AgentAPIProxyClient {
         scheduleReconnect(event, EventSource.CLOSED);
       });
 
+      if (handlers.onPermissionState) {
+        source.addEventListener('acp_permission', (event: MessageEvent) => {
+          if (source === eventSource && !closed) handlers.onPermissionState?.(event);
+        });
+      }
       if (handlers.onElicitationState) {
         source.addEventListener('acp_elicitation', (event: MessageEvent) => {
           if (source === eventSource && !closed) handlers.onElicitationState?.(event);
@@ -3185,6 +3179,16 @@ export class AgentAPIProxyClient {
     return this.subscribeWithEventSource(
       sseUrl,
       {
+        onPermissionState: event => {
+          try {
+            const message = JSON.parse(event.data);
+            if (message.method === '_ccplant/permission_state' && Array.isArray(message.params)) {
+              callbacks.onPermissionState?.(permissionSnapshot(message.params));
+            }
+          } catch {
+            callbacks.onError(new Error('Invalid ACP permission state'));
+          }
+        },
         onElicitationState: event => {
           try {
             const message = JSON.parse(event.data);
@@ -3437,25 +3441,9 @@ export class AgentAPIProxyClient {
         }
 
         // ── session/request_permission (agent → client RPC) ──────────────
-        if (msg.method === 'session/request_permission' && msg.id != null) {
-          streamingMsgId = null;
-          const params = msg.params as ACPPermissionParams;
-          const action: PendingAction = {
-            type: 'answer_question',
-            tool_use_id: params.toolCall?.toolCallId ?? '',
-            content: {
-              questions: [{
-                question: 'Permission required',
-                header: 'Permission Required',
-                options: (params.options ?? []).map(o => ({
-                  label: o.name || o.optionId,
-                  description: o.kind ?? '',
-                })),
-                multiSelect: false,
-              }],
-            },
-          };
-          callbacks.onPermission(action, msg.id as number);
+        const permission = permissionFromMessage(msg);
+        if (permission) {
+          callbacks.onPermission?.(permission.action, permission.rpcId);
           return;
         }
 
