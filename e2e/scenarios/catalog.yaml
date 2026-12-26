@@ -286,6 +286,8 @@ scenarios:
     package: ./scenarios/api
     test: TestPersonalAPIKeyLifecycle
     timeout: 2m
+    parameters:
+      disposable_preview_version: ""
   - id: api.auth.current-user
     category: auth
     description: 認証済みユーザー情報を取得できる

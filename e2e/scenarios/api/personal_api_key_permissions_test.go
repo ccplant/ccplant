@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"os"
+	"regexp"
 	"testing"
 	"time"
 
@@ -56,8 +58,19 @@ func TestPersonalAPIKeyLifecycle(t *testing.T) {
 	ownerClient := client(t)
 	const path = "/users/me/api-key"
 	initial := object(t, ownerClient, path)
-	if string(initial["exists"]) != "false" {
-		t.Fatal("lifecycle scenario requires a preview account without an existing personal key")
+	seeded := string(initial["exists"]) == "true"
+	if seeded {
+		expected := os.Getenv("E2E_PARAM_DISPOSABLE_PREVIEW_VERSION")
+		match := regexp.MustCompile(`^preview\.pr-([1-9][0-9]*)\.[0-9a-f]{40}$`).FindStringSubmatch(expected)
+		if len(match) != 2 || ownerClient.BaseURL != "https://ccplant-api-pr-"+match[1]+".fly.dev" {
+			t.Fatal("an existing personal key requires the exact release version of a disposable PR preview")
+		}
+		var health map[string]json.RawMessage
+		request(t, ownerClient, http.MethodGet, "/health", nil, &health, http.StatusOK)
+		var version string
+		if err := json.Unmarshal(health["version"], &version); err != nil || version != expected {
+			t.Fatal("refusing to revoke a key in a preview serving a different revision")
+		}
 	}
 	var team struct {
 		ID string `json:"team_id"`
@@ -89,12 +102,21 @@ func TestPersonalAPIKeyLifecycle(t *testing.T) {
 	}
 	cleanupAuthorizationResource(t, ownerClient, "/api-tokens/"+url.PathEscape(scoped.Token.ID))
 	scopedClient := ownerClient.WithBearer(scoped.PlaintextToken)
-	cleanupAuthorizationResource(t, scopedClient, path)
 
 	type issuedKey struct {
 		UserID string `json:"user_id"`
 		Key    string `json:"api_key"`
 	}
+	if seeded {
+		var snapshot issuedKey
+		request(t, scopedClient, http.MethodPost, path, nil, &snapshot, http.StatusOK)
+		if snapshot.Key == "" {
+			t.Fatal("seeded key response omitted its credential")
+		}
+		request(t, scopedClient, http.MethodDelete, path, nil, nil, http.StatusNoContent)
+		requireUserTokenStatus(t, ownerClient, snapshot.Key, http.StatusUnauthorized)
+	}
+	cleanupAuthorizationResource(t, scopedClient, path)
 	type issueResult struct {
 		key issuedKey
 		err error
