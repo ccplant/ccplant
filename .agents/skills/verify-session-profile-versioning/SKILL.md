@@ -41,3 +41,11 @@ Last synchronized against implementation commit `7c2ae21` on 2026-12-14 after co
 When covered code changes, compare its atomic step, history ordering, retention count, version increment, selected rollback content, and ownership-boundary behavior with the TLA+ actions. Update the model and tests when behavior intentionally changes, rerun the verifier, and move the synchronization marker only after both TLC and the real-code tests pass.
 
 Before trusting changes to this skill, prove it can fail: on a scratch change, increase `retainedSessionProfileVersions` or stop copying the selected rollback content, run the command and retain the failing Go test, revert only that scratch change, and rerun until the broken models fail and the good model plus Go tests pass.
+
+## Typed profile update grants
+
+Run `verification/profile_write_grant/verify.sh` when changing authenticated request snapshots, profile update grants, or the repository update boundary. The model allows ownership, revision, incarnation and request to change between grant issuance and commit. It rejects forged issuance, cross-request use and stale-target commits.
+
+The implementation binds the grant in `backend/pkg/auth/profile_write_grant.go` and checks it against the submitted profile and the stored row in `backend/internal/infrastructure/repositories/kubernetes_session_profile_repository.go`. The concrete write uses the resource version, with an additional graph-wide CAS for the SQL-backed profile repository. The model assumes scope evidence authenticated for the request and an atomic recheck/commit. It does not check membership-provider changes during an already authenticated request. The model covers the ordinary profile update path. Profile reads, deletion, rollback, transfer and secret detachment have their own existing entry points.
+
+The grant check was added on top of `2f054c394a2a648921fbeaec389c9bbbd77edadc` in the same patch as the new model.

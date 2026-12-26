@@ -258,6 +258,13 @@ scenarios:
     package: ./scenarios/api
     test: TestSessionDryRun
     timeout: 1m
+  - id: api.session.profile-write-grant
+    category: session
+    description: 個人プロファイルの更新は本人に許可され、別スコープのチームトークンでは拒否される
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSessionProfileWriteGrant
+    timeout: 2m
   - id: api.session.profile-versioning
     category: session
     description: Session Profileが直前3版を保持し、過去版を指定したdry-runとロールバックを新しい版として実行できる

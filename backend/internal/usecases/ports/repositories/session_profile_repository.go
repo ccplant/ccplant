@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 )
 
 var ErrSessionProfileGraphConflict = errors.New("session profile graph changed during update")
@@ -33,7 +34,7 @@ type SessionProfileRepository interface {
 	List(ctx context.Context, filter SessionProfileFilter) ([]*entities.SessionProfile, error)
 
 	// Update updates an existing session profile
-	Update(ctx context.Context, profile *entities.SessionProfile) error
+	Update(ctx context.Context, profile *entities.SessionProfile, grant auth.ProfileWriteGrant) error
 
 	// Delete removes a session profile by ID
 	Delete(ctx context.Context, id string) error

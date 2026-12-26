@@ -43,7 +43,7 @@ func TestSessionProfileUpdateTransfersToAuthorizedTeamThroughEncryptedKV(t *test
 	}
 
 	profile.SetOwnership(entities.ScopeTeam, "alice", "org/team")
-	if err := repo.Update(alice, profile); err != nil {
+	if err := repo.updateProfile(alice, profile, nil); err != nil {
 		t.Fatalf("transfer profile to authorized team: %v", err)
 	}
 	got, err := repo.Get(alice, profile.ID())
@@ -81,7 +81,7 @@ func TestSessionProfileUpdateRejectsTransferToUnauthorizedTeamThroughEncryptedKV
 	}
 
 	profile.SetOwnership(entities.ScopeTeam, "alice", "org/other")
-	if err := repo.Update(alice, profile); !errors.Is(err, kvstore.ErrAccessDenied) {
+	if err := repo.updateProfile(alice, profile, nil); !errors.Is(err, kvstore.ErrAccessDenied) {
 		t.Fatalf("unauthorized transfer error=%v, want access denied", err)
 	}
 }

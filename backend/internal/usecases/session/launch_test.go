@@ -9,6 +9,7 @@ import (
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/modelprovider"
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
 )
@@ -123,7 +124,7 @@ func (r *fakeSessionProfileRepo) List(_ context.Context, filter repositories.Ses
 	}
 	return result, nil
 }
-func (r *fakeSessionProfileRepo) Update(context.Context, *entities.SessionProfile) error {
+func (r *fakeSessionProfileRepo) Update(context.Context, *entities.SessionProfile, auth.ProfileWriteGrant) error {
 	return nil
 }
 func (r *fakeSessionProfileRepo) Delete(context.Context, string) error { return nil }

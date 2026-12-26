@@ -619,7 +619,8 @@ func (c *SessionProfileController) UpdateSessionProfile(ctx echo.Context) error 
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to get session profile")
 	}
 
-	if !c.canModify(ctx, user, profile) {
+	grant, allowed := auth.AuthorizeProfileUpdate(ctx.Request().Context(), profile)
+	if !allowed {
 		return echo.NewHTTPError(http.StatusForbidden, "access denied")
 	}
 
@@ -729,7 +730,7 @@ func (c *SessionProfileController) UpdateSessionProfile(ctx echo.Context) error 
 		profile.SetConfig(config)
 	}
 
-	if err := c.repo.Update(ctx.Request().Context(), profile); err != nil {
+	if err := c.repo.Update(ctx.Request().Context(), profile, grant); err != nil {
 		log.Printf("Failed to update session profile %s: %v", id, err)
 		if errors.Is(err, repositories.ErrSessionProfileGraphConflict) {
 			return echo.NewHTTPError(http.StatusConflict, "session profile graph changed; retry the update")

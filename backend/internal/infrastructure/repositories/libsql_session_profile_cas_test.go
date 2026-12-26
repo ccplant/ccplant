@@ -79,8 +79,8 @@ func TestLibSQLSessionProfileCASRejectsConcurrentCycle(t *testing.T) {
 	repo1 := NewLibSQLSessionProfileRepository(client, "test", ordered)
 	repo2 := NewLibSQLSessionProfileRepository(client, "test", ordered)
 	errorsByUpdate := make(chan error, 2)
-	go func() { errorsByUpdate <- repo1.Update(ctx, first) }()
-	go func() { errorsByUpdate <- repo2.Update(ctx, second) }()
+	go func() { errorsByUpdate <- repo1.updateProfile(ctx, first, nil) }()
+	go func() { errorsByUpdate <- repo2.updateProfile(ctx, second, nil) }()
 
 	err1, err2 := <-errorsByUpdate, <-errorsByUpdate
 	require.True(t, (err1 == nil) != (err2 == nil), "exactly one update must commit: %v / %v", err1, err2)

@@ -7,7 +7,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/kvstore"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"k8s.io/client-go/kubernetes/fake"
 )
 
@@ -21,7 +23,7 @@ func TestSessionProfileVersionsRetainThreePreviousAndRollbackCreatesNewVersion(t
 		loaded, err := repo.Get(ctx, profile.ID())
 		require.NoError(t, err)
 		loaded.SetName("v" + strconv.Itoa(version))
-		require.NoError(t, repo.Update(ctx, loaded))
+		require.NoError(t, repo.updateProfile(ctx, loaded, nil))
 		require.Equal(t, version, loaded.Version())
 	}
 
@@ -48,7 +50,7 @@ func TestSessionProfileOwnershipTransferDropsRestorableHistory(t *testing.T) {
 	profile := entities.NewSessionProfile("profile", "private", "alice")
 	require.NoError(t, repo.Create(ctx, profile))
 	profile.SetName("current")
-	require.NoError(t, repo.Update(ctx, profile))
+	require.NoError(t, repo.updateProfile(ctx, profile, nil))
 
 	require.NoError(t, repo.TransferOwnership(ctx, profile.ID(), portrepos.ResourceOwnership{
 		Scope: entities.ScopeUser, OwnerID: "alice",
@@ -89,4 +91,17 @@ func TestDetachSettingsSecretUsesSettingsOwner(t *testing.T) {
 	personalConfig := personal.Config()
 	require.Equal(t, []string{"remove", "keep"}, personalConfig.SecretIDs())
 	require.Equal(t, 1, personal.Version())
+}
+
+func TestProfileWriteGrantRequiredAtRepository(t *testing.T) {
+	ctx := context.Background()
+	repo := NewKubernetesSessionProfileRepository(fake.NewSimpleClientset(), "test")
+	profile := entities.NewSessionProfile("profile", "original", "alice")
+	require.NoError(t, repo.Create(ctx, profile))
+	profile.SetName("changed")
+	require.ErrorIs(t, repo.Update(ctx, profile, auth.ProfileWriteGrant{}), kvstore.ErrAccessDenied)
+	stored, err := repo.Get(ctx, profile.ID())
+	require.NoError(t, err)
+	require.Equal(t, "original", stored.Name())
+	require.Equal(t, 1, stored.Version())
 }

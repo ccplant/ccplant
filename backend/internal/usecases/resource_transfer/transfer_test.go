@@ -8,6 +8,7 @@ import (
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/modelprovider"
 )
 
@@ -35,7 +36,7 @@ func (r *ownershipSessionProfileRepo) List(context.Context, portrepos.SessionPro
 	return []*entities.SessionProfile{r.profile}, nil
 }
 
-func (r *ownershipSessionProfileRepo) Update(_ context.Context, profile *entities.SessionProfile) error {
+func (r *ownershipSessionProfileRepo) Update(_ context.Context, profile *entities.SessionProfile, _ auth.ProfileWriteGrant) error {
 	r.profile = profile
 	return nil
 }
