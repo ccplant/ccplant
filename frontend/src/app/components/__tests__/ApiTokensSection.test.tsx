@@ -280,7 +280,12 @@ describe('ApiTokensSection — create (POST /api-tokens)', () => {
     renderSection()
     await user.click(await screen.findByText('トークンを作成'))
 
-    const labels = ['session:create', 'session:read', 'session:update', 'session:delete', 'admin']
+    const labels = [
+      'session:create', 'session:read', 'session:update', 'session:delete',
+      'session_profile:read', 'session_profile:create', 'session_profile:update',
+      'session_profile:delete', 'session_profile:rollback', 'session_profile:copy',
+      'session_profile:transfer', 'admin',
+    ]
     for (const l of labels) {
       expect(screen.getByText(new RegExp(l))).toBeInTheDocument()
     }

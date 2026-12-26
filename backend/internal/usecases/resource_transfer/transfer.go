@@ -255,21 +255,22 @@ func (uc *UseCase) transferSessionProfile(ctx context.Context, req Request, targ
 	if err != nil {
 		return Result{}, err
 	}
-	if !auth.AuthorizeProfileCopy(ctx, p, req.TargetScope) {
-		return Result{}, fmt.Errorf("access denied")
-	}
 	res := result(req, endpoint(p.Scope(), p.UserID(), p.TeamID()), targetUserID)
 	profileConfig := p.Config()
 	detachSecretReferences := p.Scope() == entities.ScopeUser && req.TargetScope == entities.ScopeTeam && (len(profileConfig.SecretIDs()) > 0 || len(profileConfig.EffectiveCompatibleAPISecretIDs()) > 0)
 	if detachSecretReferences {
 		res.Warnings = append(res.Warnings, "settings secret references will be removed from the team copy of a personal session profile")
 	}
-	if req.DryRun {
-		return res, nil
-	}
 	copied := entities.NewSessionProfile(uuid.New().String(), p.Name(), targetUserID)
 	copied.SetDescription(p.Description())
 	copied.SetOwnership(req.TargetScope, targetUserID, req.TargetTeamID)
+	grant, allowed := auth.AuthorizeProfileCopy(ctx, p, copied)
+	if !allowed {
+		return Result{}, fmt.Errorf("access denied")
+	}
+	if req.DryRun {
+		return res, nil
+	}
 	copied.SetIsDefault(p.IsDefault())
 	copied.SetSelectorTags(p.SelectorTags())
 	copied.SetSelectorRepositories(p.SelectorRepositories())
@@ -284,7 +285,7 @@ func (uc *UseCase) transferSessionProfile(ctx context.Context, req Request, targ
 	if !ok {
 		return Result{}, fmt.Errorf("session profile copying is not configured")
 	}
-	if err := copier.Copy(ctx, p, copied); err != nil {
+	if err := copier.Copy(ctx, p, copied, grant); err != nil {
 		return Result{}, err
 	}
 	res.Status = "copied"

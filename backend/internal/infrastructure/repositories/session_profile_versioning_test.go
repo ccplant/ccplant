@@ -110,17 +110,17 @@ func TestSessionProfileMutationsRequireAuthenticatedRequest(t *testing.T) {
 	ctx := context.Background()
 	repo := NewKubernetesSessionProfileRepository(fake.NewSimpleClientset(), "test")
 	profile := entities.NewSessionProfile("profile", "original", "alice")
-	require.ErrorIs(t, repo.Create(ctx, profile), kvstore.ErrAccessDenied)
+	require.ErrorIs(t, repo.Create(ctx, profile, auth.ProfileCreateGrant{}), kvstore.ErrAccessDenied)
 	require.NoError(t, repo.create(ctx, profile, nil))
 	profile.SetName("current")
 	require.NoError(t, repo.updateProfile(ctx, profile, nil))
 
 	destination := entities.NewSessionProfile("copy", "copy", "alice")
-	require.ErrorIs(t, repo.Copy(ctx, profile, destination), kvstore.ErrAccessDenied)
+	require.ErrorIs(t, repo.Copy(ctx, profile, destination, auth.ProfileCopyGrant{}), kvstore.ErrAccessDenied)
 	from := portrepos.ResourceOwnership{Scope: entities.ScopeUser, OwnerID: "alice"}
 	to := portrepos.ResourceOwnership{Scope: entities.ScopeTeam, OwnerID: "alice", TeamID: "org/team"}
-	require.ErrorIs(t, repo.TransferOwnership(ctx, profile.ID(), from, to), kvstore.ErrAccessDenied)
-	require.ErrorIs(t, repo.DetachSettingsSecret(ctx, "alice", "secret"), kvstore.ErrAccessDenied)
+	require.ErrorIs(t, repo.TransferOwnership(ctx, profile.ID(), from, to, auth.ProfileTransferGrant{}), kvstore.ErrAccessDenied)
+	require.ErrorIs(t, repo.DetachSettingsSecret(ctx, "alice", "secret", auth.ProfileSecretDetachGrant{}), kvstore.ErrAccessDenied)
 	require.ErrorIs(t, repo.Delete(ctx, profile.ID(), auth.ProfileDeleteGrant{}), portrepos.ErrSessionProfileGraphConflict)
 	_, err := repo.Rollback(ctx, profile.ID(), 1, auth.ProfileRollbackGrant{})
 	require.ErrorIs(t, err, portrepos.ErrSessionProfileGraphConflict)

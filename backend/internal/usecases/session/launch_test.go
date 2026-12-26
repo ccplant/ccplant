@@ -88,7 +88,7 @@ func (r *fakeLaunchSettingsRepo) Exists(context.Context, string) (bool, error) {
 }
 func (r *fakeLaunchSettingsRepo) List(context.Context) ([]*entities.Settings, error) { return nil, nil }
 
-func (r *fakeSessionProfileRepo) Create(context.Context, *entities.SessionProfile) error {
+func (r *fakeSessionProfileRepo) Create(context.Context, *entities.SessionProfile, auth.ProfileCreateGrant) error {
 	return nil
 }
 func (r *fakeSessionProfileRepo) Get(_ context.Context, id string) (*entities.SessionProfile, error) {

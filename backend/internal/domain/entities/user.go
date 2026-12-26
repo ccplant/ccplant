@@ -3,6 +3,7 @@ package entities
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -58,6 +59,7 @@ const (
 
 // User represents a user domain entity
 type User struct {
+	namedAPIToken   bool
 	id              UserID
 	userType        UserType
 	username        string
@@ -420,6 +422,10 @@ func (u *User) Activate() error {
 
 // HasPermission checks if the user has a specific permission
 func (u *User) HasPermission(permission Permission) bool {
+	if legacy := legacyProfilePermission(permission); legacy != "" || permission == PermissionProfileTransfer {
+		return u.IsAdmin() || slices.Contains(u.permissions, permission) ||
+			(!u.namedAPIToken && legacy != "" && slices.Contains(u.permissions, legacy))
+	}
 	target := authzscope.PermissionScope(string(permission))
 	if u.IsAdmin() {
 		return authzscope.Allows(target, target)

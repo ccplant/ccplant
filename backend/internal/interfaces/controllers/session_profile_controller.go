@@ -209,16 +209,14 @@ func (c *SessionProfileController) CreateSessionProfile(ctx echo.Context) error 
 		return echo.NewHTTPError(http.StatusBadRequest, "team_id is required when scope is 'team'")
 	}
 
-	if req.Scope == entities.ScopeTeam {
-		if authzCtx := auth.GetAuthorizationContext(ctx); authzCtx == nil || !authzCtx.CanCreateInTeam(req.TeamID) {
-			return echo.NewHTTPError(http.StatusForbidden, "you are not a member of this team")
-		}
-	}
-
 	profile := entities.NewSessionProfile(uuid.New().String(), req.Name, userID)
 	profile.SetDescription(req.Description)
 	profile.SetScope(req.Scope)
 	profile.SetTeamID(req.TeamID)
+	grant, allowed := auth.AuthorizeProfileCreate(ctx.Request().Context(), profile)
+	if !allowed {
+		return echo.NewHTTPError(http.StatusForbidden, "access denied")
+	}
 	profile.SetIsDefault(req.IsDefault)
 	profile.SetSelectorTags(req.SelectorTags)
 	profile.SetSelectorRepositories(req.SelectorRepositories)
@@ -243,10 +241,7 @@ func (c *SessionProfileController) CreateSessionProfile(ctx echo.Context) error 
 	}
 	profile.SetConfig(config)
 
-	if !auth.AuthorizeProfileCreate(ctx.Request().Context(), profile) {
-		return echo.NewHTTPError(http.StatusForbidden, "access denied")
-	}
-	if err := c.repo.Create(ctx.Request().Context(), profile); err != nil {
+	if err := c.repo.Create(ctx.Request().Context(), profile, grant); err != nil {
 		log.Printf("Failed to create session profile: %v", err)
 		if errors.Is(err, repositories.ErrSessionProfileGraphConflict) {
 			return echo.NewHTTPError(http.StatusConflict, "session profile graph changed; retry the create")

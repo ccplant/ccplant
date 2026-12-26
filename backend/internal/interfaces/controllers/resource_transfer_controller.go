@@ -8,16 +8,18 @@ import (
 	"github.com/labstack/echo/v4"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/services"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/resource_transfer"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 )
 
 type ResourceTransferController struct {
-	uc *resource_transfer.UseCase
+	uc          *resource_transfer.UseCase
+	authService services.AuthService
 }
 
-func NewResourceTransferController(uc *resource_transfer.UseCase) *ResourceTransferController {
-	return &ResourceTransferController{uc: uc}
+func NewResourceTransferController(uc *resource_transfer.UseCase, authService services.AuthService) *ResourceTransferController {
+	return &ResourceTransferController{uc: uc, authService: authService}
 }
 
 func (c *ResourceTransferController) GetName() string { return "ResourceTransferController" }
@@ -46,6 +48,12 @@ func (c *ResourceTransferController) TransferResource(ctx echo.Context) error {
 	}
 	if req.ResourceID == "" {
 		return echo.NewHTTPError(http.StatusBadRequest, "resource_id is required")
+	}
+
+	if req.ResourceType != string(resource_transfer.ResourceSessionProfile) {
+		if err := c.authService.ValidatePermission(ctx.Request().Context(), user, entities.PermissionSessionCreate); err != nil {
+			return echo.NewHTTPError(http.StatusForbidden, "Insufficient permissions")
+		}
 	}
 
 	result, err := c.uc.Transfer(ctx.Request().Context(), resource_transfer.Request{

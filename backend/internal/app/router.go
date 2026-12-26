@@ -326,7 +326,7 @@ func NewRouter(e *echo.Echo, server *Server) *Router {
 			resource_transfer.WithSlackBotRepository(repositories.NewKubernetesSlackBotRepository(client, namespace)),
 		)
 	}
-	resourceTransferController := controllers.NewResourceTransferController(resource_transfer.New(resourceTransferOptions...))
+	resourceTransferController := controllers.NewResourceTransferController(resource_transfer.New(resourceTransferOptions...), server.container.AuthService)
 	log.Printf("[ROUTER] Resource transfer controller initialized")
 
 	// Create file controller if user file repository is available
@@ -635,7 +635,7 @@ func (r *Router) registerCoreRoutes() error {
 
 	if r.handlers.resourceTransferController != nil {
 		log.Printf("[ROUTES] Registering resource transfer endpoint...")
-		r.echo.POST("/resources/transfer", r.handlers.resourceTransferController.TransferResource, auth.RequirePermission(entities.PermissionSessionCreate, r.server.container.AuthService))
+		r.echo.POST("/resources/transfer", r.handlers.resourceTransferController.TransferResource)
 		r.echo.POST("/resources/*", func(c echo.Context) error {
 			if c.Param("*") != "transfer" {
 				return echo.NewHTTPError(http.StatusNotFound, "resource endpoint not found")
@@ -1059,14 +1059,14 @@ func (r *Router) registerConditionalRoutes() error {
 	// Add session profile routes if session profile repository is available (Kubernetes mode only)
 	if r.server.sessionProfileRepo != nil && r.handlers.sessionProfileController != nil {
 		log.Printf("[ROUTES] Registering session profile endpoints...")
-		r.echo.POST("/session-profiles", r.handlers.sessionProfileController.CreateSessionProfile, auth.RequirePermission(entities.PermissionSessionCreate, r.server.container.AuthService))
-		r.echo.GET("/session-profiles", r.handlers.sessionProfileController.ListSessionProfiles, auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
-		r.echo.POST("/session-profiles/preview", r.handlers.sessionProfileController.PreviewSessionProfile, auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
-		r.echo.GET("/session-profiles/:id", r.handlers.sessionProfileController.GetSessionProfile, auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
-		r.echo.GET("/session-profiles/:id/versions", r.handlers.sessionProfileController.ListSessionProfileVersions, auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
-		r.echo.POST("/session-profiles/:id/rollback", r.handlers.sessionProfileController.RollbackSessionProfile, auth.RequirePermission(entities.PermissionSessionCreate, r.server.container.AuthService))
-		r.echo.PUT("/session-profiles/:id", r.handlers.sessionProfileController.UpdateSessionProfile, auth.RequirePermission(entities.PermissionSessionCreate, r.server.container.AuthService))
-		r.echo.DELETE("/session-profiles/:id", r.handlers.sessionProfileController.DeleteSessionProfile, auth.RequirePermission(entities.PermissionSessionCreate, r.server.container.AuthService))
+		r.echo.POST("/session-profiles", r.handlers.sessionProfileController.CreateSessionProfile)
+		r.echo.GET("/session-profiles", r.handlers.sessionProfileController.ListSessionProfiles, auth.RequireProfileRead)
+		r.echo.POST("/session-profiles/preview", r.handlers.sessionProfileController.PreviewSessionProfile, auth.RequireProfileRead)
+		r.echo.GET("/session-profiles/:id", r.handlers.sessionProfileController.GetSessionProfile, auth.RequireProfileRead)
+		r.echo.GET("/session-profiles/:id/versions", r.handlers.sessionProfileController.ListSessionProfileVersions, auth.RequireProfileRead)
+		r.echo.POST("/session-profiles/:id/rollback", r.handlers.sessionProfileController.RollbackSessionProfile)
+		r.echo.PUT("/session-profiles/:id", r.handlers.sessionProfileController.UpdateSessionProfile)
+		r.echo.DELETE("/session-profiles/:id", r.handlers.sessionProfileController.DeleteSessionProfile)
 		log.Printf("[ROUTES] Session profile endpoints registered")
 	} else {
 		log.Printf("[ROUTES] Session profile repository not available, skipping session profile routes")

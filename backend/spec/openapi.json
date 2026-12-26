@@ -12373,6 +12373,13 @@
                 "session:read",
                 "session:update",
                 "session:delete",
+                "session_profile:read",
+                "session_profile:create",
+                "session_profile:update",
+                "session_profile:delete",
+                "session_profile:rollback",
+                "session_profile:copy",
+                "session_profile:transfer",
                 "admin"
               ]
             },

@@ -273,7 +273,11 @@ func (c *SettingsController) DeleteSecret(ctx echo.Context) error {
 	requestCtx := ctx.Request().Context()
 	owner := urlutil.DecodeSlashParam(ctx.Param("name"))
 	if c.profileSecrets != nil {
-		if err := c.profileSecrets.DetachSettingsSecret(requestCtx, owner, values[index].ID); err != nil {
+		grant, allowed := auth.AuthorizeProfileSecretDetach(requestCtx, owner, values[index].ID)
+		if !allowed {
+			return echo.NewHTTPError(http.StatusForbidden, "access denied")
+		}
+		if err := c.profileSecrets.DetachSettingsSecret(requestCtx, owner, values[index].ID, grant); err != nil {
 			return echo.NewHTTPError(http.StatusInternalServerError, "failed to detach secret from session profiles").SetInternal(err)
 		}
 	}

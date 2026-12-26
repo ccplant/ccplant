@@ -28,11 +28,11 @@ type ownershipSessionProfileRepo struct {
 	created *entities.SessionProfile
 }
 
-func (r *ownershipSessionProfileRepo) Create(context.Context, *entities.SessionProfile) error {
+func (r *ownershipSessionProfileRepo) Create(context.Context, *entities.SessionProfile, auth.ProfileCreateGrant) error {
 	return errors.New("profile copies must use Copy")
 }
 
-func (r *ownershipSessionProfileRepo) Copy(_ context.Context, _, profile *entities.SessionProfile) error {
+func (r *ownershipSessionProfileRepo) Copy(_ context.Context, _, profile *entities.SessionProfile, _ auth.ProfileCopyGrant) error {
 	r.created = profile
 	return nil
 }

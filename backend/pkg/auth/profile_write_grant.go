@@ -12,6 +12,7 @@ import (
 // ProfileWriteTarget identifies one revision of a profile in its owner scope.
 type ProfileWriteTarget struct {
 	ID        string
+	OwnerID   string
 	Scope     authzscope.ScopeID
 	Version   int
 	CreatedAt time.Time
@@ -19,7 +20,7 @@ type ProfileWriteTarget struct {
 
 func ProfileUpdateTarget(profile *entities.SessionProfile) ProfileWriteTarget {
 	return ProfileWriteTarget{
-		ID: profile.ID(), Scope: authzscope.ResourceScope(string(profile.Scope()), profile.UserID(), profile.TeamID()),
+		ID: profile.ID(), OwnerID: profile.UserID(), Scope: authzscope.ResourceScope(string(profile.Scope()), profile.UserID(), profile.TeamID()),
 		Version: profile.Version(), CreatedAt: profile.CreatedAt(),
 	}
 }
@@ -32,8 +33,12 @@ type ProfileWriteGrant struct {
 }
 
 func AuthorizeProfileUpdate(ctx context.Context, profile *entities.SessionProfile) (ProfileWriteGrant, bool) {
+	return authorizeProfileMutation(ctx, profile, entities.PermissionProfileUpdate)
+}
+
+func authorizeProfileMutation(ctx context.Context, profile *entities.SessionProfile, permission entities.Permission) (ProfileWriteGrant, bool) {
 	actor, ok := AuthenticatedPrincipalFromContext(ctx)
-	if !ok || profile == nil {
+	if !ok || !actor.HasPermission(permission) || ctx.Err() != nil || profile == nil {
 		return ProfileWriteGrant{}, false
 	}
 
@@ -64,7 +69,7 @@ func (g ProfileWriteGrant) Matches(ctx context.Context, target ProfileWriteTarge
 }
 
 func (t ProfileWriteTarget) Matches(other ProfileWriteTarget) bool {
-	return t.ID == other.ID && t.Scope == other.Scope &&
+	return t.ID == other.ID && t.OwnerID == other.OwnerID && t.Scope == other.Scope &&
 		t.Version == other.Version && t.CreatedAt.Equal(other.CreatedAt)
 }
 
@@ -72,7 +77,7 @@ func (t ProfileWriteTarget) Matches(other ProfileWriteTarget) bool {
 type ProfileDeleteGrant struct{ binding ProfileWriteGrant }
 
 func AuthorizeProfileDelete(ctx context.Context, profile *entities.SessionProfile) (ProfileDeleteGrant, bool) {
-	binding, ok := AuthorizeProfileUpdate(ctx, profile)
+	binding, ok := authorizeProfileMutation(ctx, profile, entities.PermissionProfileDelete)
 	return ProfileDeleteGrant{binding: binding}, ok
 }
 
@@ -87,7 +92,7 @@ type ProfileRollbackGrant struct {
 }
 
 func AuthorizeProfileRollback(ctx context.Context, profile *entities.SessionProfile, version int) (ProfileRollbackGrant, bool) {
-	binding, ok := AuthorizeProfileUpdate(ctx, profile)
+	binding, ok := authorizeProfileMutation(ctx, profile, entities.PermissionProfileRollback)
 	return ProfileRollbackGrant{binding: binding, version: version}, ok && version > 0
 }
 
@@ -95,34 +100,85 @@ func (g ProfileRollbackGrant) Matches(ctx context.Context, target ProfileWriteTa
 	return g.version == version && g.binding.Matches(ctx, target)
 }
 
-// AuthorizeProfileCreate checks the destination and creator against the authenticated request.
-func AuthorizeProfileCreate(ctx context.Context, profile *entities.SessionProfile) bool {
+// ProfileCreateGrant authorizes creating one profile in its destination scope.
+type ProfileCreateGrant struct{ binding ProfileWriteGrant }
+
+func AuthorizeProfileCreate(ctx context.Context, profile *entities.SessionProfile) (ProfileCreateGrant, bool) {
 	actor, ok := AuthenticatedPrincipalFromContext(ctx)
-	if !ok || ctx.Err() != nil || profile == nil {
-		return false
+	if !ok || !actor.HasPermission(entities.PermissionProfileCreate) || ctx.Err() != nil || profile == nil ||
+		!canCreateProfile(actor, profile.Scope(), profile.UserID(), profile.TeamID()) {
+		return ProfileCreateGrant{}, false
 	}
+	return ProfileCreateGrant{binding: ProfileWriteGrant{actor: actor, target: ProfileUpdateTarget(profile)}}, true
+}
+
+func (g ProfileCreateGrant) Matches(ctx context.Context, profile *entities.SessionProfile) bool {
+	return profile != nil && g.binding.Matches(ctx, ProfileUpdateTarget(profile))
+}
+
+func canCreateProfile(actor AuthenticatedPrincipal, scope entities.ResourceScope, userID, teamID string) bool {
 	identity := actor.StorageIdentity()
-	if !authzscope.Allows(authzscope.UserScope(profile.UserID()), authzscope.UserScope(identity.UserID)) {
+	if !authzscope.Allows(authzscope.UserScope(userID), authzscope.UserScope(identity.UserID)) {
 		return false
 	}
-	switch profile.Scope() {
+	switch scope {
 	case "", entities.ScopeUser:
-		return profile.TeamID() == ""
+		return teamID == ""
 	case entities.ScopeTeam:
-		target := authzscope.TeamScope(profile.TeamID())
+		target := authzscope.TeamScope(teamID)
 		return (identity.Admin && authzscope.Allows(target, target)) ||
-			authzscope.AllowsTeamMembership(profile.TeamID(), identity.TeamIDs)
+			authzscope.AllowsTeamMembership(teamID, identity.TeamIDs)
 	default:
 		return false
 	}
 }
 
-// AuthorizeProfileCopy checks source ownership independently of destination creation.
-func AuthorizeProfileCopy(ctx context.Context, source *entities.SessionProfile, destination entities.ResourceScope) bool {
+// ProfileCopyGrant binds the source revision and the new profile identity.
+type ProfileCopyGrant struct {
+	source      ProfileWriteGrant
+	destination ProfileWriteTarget
+}
+
+func AuthorizeProfileCopy(ctx context.Context, source, destination *entities.SessionProfile) (ProfileCopyGrant, bool) {
 	actor, ok := AuthenticatedPrincipalFromContext(ctx)
-	if !ok || ctx.Err() != nil || source == nil {
-		return false
+	if !ok || !actor.HasPermission(entities.PermissionProfileCopy) || ctx.Err() != nil || source == nil || destination == nil ||
+		!canMoveProfileSource(actor, source, destination.Scope()) ||
+		!canCreateProfile(actor, destination.Scope(), destination.UserID(), destination.TeamID()) {
+		return ProfileCopyGrant{}, false
 	}
+	return ProfileCopyGrant{
+		source:      ProfileWriteGrant{actor: actor, target: ProfileUpdateTarget(source)},
+		destination: ProfileUpdateTarget(destination),
+	}, true
+}
+
+func (g ProfileCopyGrant) Matches(ctx context.Context, source, destination *entities.SessionProfile) bool {
+	return source != nil && destination != nil && g.source.Matches(ctx, ProfileUpdateTarget(source)) &&
+		g.destination.Matches(ProfileUpdateTarget(destination))
+}
+
+// ProfileTransferGrant binds the current profile revision and both sides of an ownership transfer.
+type ProfileTransferGrant struct {
+	source      ProfileWriteGrant
+	scope       entities.ResourceScope
+	owner, team string
+}
+
+func AuthorizeProfileTransfer(ctx context.Context, source *entities.SessionProfile, scope entities.ResourceScope, owner, team string) (ProfileTransferGrant, bool) {
+	actor, ok := AuthenticatedPrincipalFromContext(ctx)
+	if !ok || !actor.HasPermission(entities.PermissionProfileTransfer) || ctx.Err() != nil || source == nil ||
+		!canMoveProfileSource(actor, source, scope) || !canCreateProfile(actor, scope, owner, team) {
+		return ProfileTransferGrant{}, false
+	}
+	return ProfileTransferGrant{source: ProfileWriteGrant{actor: actor, target: ProfileUpdateTarget(source)}, scope: scope, owner: owner, team: team}, true
+}
+
+func (g ProfileTransferGrant) Matches(ctx context.Context, source *entities.SessionProfile, scope entities.ResourceScope, owner, team string) bool {
+	return source != nil && g.source.Matches(ctx, ProfileUpdateTarget(source)) &&
+		g.scope == scope && g.owner == owner && g.team == team
+}
+
+func canMoveProfileSource(actor AuthenticatedPrincipal, source *entities.SessionProfile, destination entities.ResourceScope) bool {
 	identity := actor.StorageIdentity()
 	switch source.Scope() {
 	case "", entities.ScopeUser:
@@ -139,18 +195,32 @@ func AuthorizeProfileCopy(ctx context.Context, source *entities.SessionProfile, 
 	}
 }
 
-// AuthorizeProfileSecretDetach authorizes cleanup through the owning Settings
-// scope, including profiles that reference its secret from another scope.
-func AuthorizeProfileSecretDetach(ctx context.Context, owner, id string) bool {
+// ProfileSecretDetachGrant authorizes the cleanup triggered by deleting
+// a specific Settings Secret, including references from other scopes.
+type ProfileSecretDetachGrant struct {
+	actor     AuthenticatedPrincipal
+	owner, id string
+}
+
+func AuthorizeProfileSecretDetach(ctx context.Context, owner, id string) (ProfileSecretDetachGrant, bool) {
 	actor, ok := AuthenticatedPrincipalFromContext(ctx)
-	if !ok || ctx.Err() != nil || id == "" || owner == "" {
-		return false
+	if !ok || !actor.HasPermission(entities.PermissionSessionCreate) || ctx.Err() != nil || id == "" || owner == "" {
+		return ProfileSecretDetachGrant{}, false
 	}
 	identity := actor.StorageIdentity()
-	if owner == "base" {
-		return identity.Admin
+	allowed := identity.Admin
+	if owner != "base" {
+		allowed = authzscope.Allows(authzscope.UserScope(owner), authzscope.UserScope(identity.UserID)) ||
+			authzscope.AllowsTeamMembership(owner, identity.TeamIDs) ||
+			(identity.Admin && strings.Contains(owner, "/"))
 	}
-	return authzscope.Allows(authzscope.UserScope(owner), authzscope.UserScope(identity.UserID)) ||
-		authzscope.AllowsTeamMembership(owner, identity.TeamIDs) ||
-		(identity.Admin && strings.Contains(owner, "/"))
+	if !allowed {
+		return ProfileSecretDetachGrant{}, false
+	}
+	return ProfileSecretDetachGrant{actor: actor, owner: owner, id: id}, true
+}
+
+func (g ProfileSecretDetachGrant) Matches(ctx context.Context, owner, id string) bool {
+	actor, ok := AuthenticatedPrincipalFromContext(ctx)
+	return ok && ctx.Err() == nil && actor == g.actor && owner == g.owner && id == g.id
 }

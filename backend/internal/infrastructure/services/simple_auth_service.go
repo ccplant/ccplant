@@ -446,12 +446,15 @@ func validateAPITokenRecord(ctx context.Context, rec *apiTokenRecord, localUsers
 		return nil, errors.New("API key expired")
 	}
 	if rec.scope == entities.APITokenScopeTeam {
-		return entities.NewServiceAccountUser(rec.userID, rec.teamID, rec.permissions), nil
+		user := entities.NewServiceAccountUser(rec.userID, rec.teamID, rec.permissions)
+		user.MarkNamedAPIToken()
+		return user, nil
 	}
 	if localUsers != nil {
 		localUser, err := localUsers.GetByID(ctx, rec.userID)
 		if err == nil {
 			user := localUser.ToUser(rec.permissions)
+			user.MarkNamedAPIToken()
 			if !user.IsActive() {
 				return nil, errors.New("user account is not active")
 			}
@@ -463,6 +466,7 @@ func validateAPITokenRecord(ctx context.Context, rec *apiTokenRecord, localUsers
 	}
 	user := entities.NewUser(rec.userID, entities.UserTypeRegular, string(rec.userID))
 	user.SetPermissions(rec.permissions)
+	user.MarkNamedAPIToken()
 	return user, nil
 }
 

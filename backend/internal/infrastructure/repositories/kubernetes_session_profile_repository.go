@@ -133,15 +133,15 @@ func sessionProfileSecretName(id string) string {
 }
 
 // Create creates a new session profile
-func (r *KubernetesSessionProfileRepository) Create(ctx context.Context, profile *entities.SessionProfile) error {
-	if !auth.AuthorizeProfileCreate(ctx, profile) {
+func (r *KubernetesSessionProfileRepository) Create(ctx context.Context, profile *entities.SessionProfile, grant auth.ProfileCreateGrant) error {
+	if !grant.Matches(ctx, profile) {
 		return kvstore.ErrAccessDenied
 	}
 	return r.create(ctx, profile, nil)
 }
 
-func (r *KubernetesSessionProfileRepository) Copy(ctx context.Context, source, destination *entities.SessionProfile) error {
-	if !auth.AuthorizeProfileCreate(ctx, destination) || !auth.AuthorizeProfileCopy(ctx, source, destination.Scope()) {
+func (r *KubernetesSessionProfileRepository) Copy(ctx context.Context, source, destination *entities.SessionProfile, grant auth.ProfileCopyGrant) error {
+	if !grant.Matches(ctx, source, destination) {
 		return kvstore.ErrAccessDenied
 	}
 	target := auth.ProfileUpdateTarget(source)
@@ -315,8 +315,8 @@ func (r *KubernetesSessionProfileRepository) List(ctx context.Context, filter po
 
 // DetachSettingsSecret revokes assignments after authorization to delete the
 // Settings Secret. A team Secret can be assigned to another user's profile.
-func (r *KubernetesSessionProfileRepository) DetachSettingsSecret(ctx context.Context, owner, id string) error {
-	if !auth.AuthorizeProfileSecretDetach(ctx, owner, id) {
+func (r *KubernetesSessionProfileRepository) DetachSettingsSecret(ctx context.Context, owner, id string, grant auth.ProfileSecretDetachGrant) error {
+	if !grant.Matches(ctx, owner, id) {
 		return kvstore.ErrAccessDenied
 	}
 	return r.detachSettingsSecret(ctx, owner, id)
@@ -450,11 +450,9 @@ func (r *KubernetesSessionProfileRepository) rollback(ctx context.Context, id st
 	return rolled, nil
 }
 
-func (r *KubernetesSessionProfileRepository) TransferOwnership(ctx context.Context, id string, expected, target portrepos.ResourceOwnership) error {
+func (r *KubernetesSessionProfileRepository) TransferOwnership(ctx context.Context, id string, expected, target portrepos.ResourceOwnership, grant auth.ProfileTransferGrant) error {
 	return r.transferOwnership(ctx, id, expected, target, func(source *entities.SessionProfile) bool {
-		destination := entities.NewSessionProfile(id, source.Name(), target.OwnerID)
-		destination.SetOwnership(target.Scope, target.OwnerID, target.TeamID)
-		return auth.AuthorizeProfileCopy(ctx, source, target.Scope) && auth.AuthorizeProfileCreate(ctx, destination)
+		return grant.Matches(ctx, source, target.Scope, target.OwnerID, target.TeamID)
 	})
 }
 
@@ -984,7 +982,7 @@ func profileSecretTarget(secret *corev1.Secret, profile *sessionProfileJSON) aut
 
 func profileStoredTarget(profile *sessionProfileJSON) auth.ProfileWriteTarget {
 	return auth.ProfileWriteTarget{
-		ID: profile.ID, Scope: authzscope.ResourceScope(string(profile.Scope), profile.UserID, profile.TeamID),
+		ID: profile.ID, OwnerID: profile.UserID, Scope: authzscope.ResourceScope(string(profile.Scope), profile.UserID, profile.TeamID),
 		Version: normalizeSessionProfileVersion(profile.Version), CreatedAt: profile.CreatedAt,
 	}
 }

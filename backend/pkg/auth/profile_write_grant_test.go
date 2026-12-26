@@ -16,7 +16,7 @@ func TestProfileWriteGrant(t *testing.T) {
 	if _, ok := AuthorizeProfileUpdate(legacy, profile); ok {
 		t.Fatal("a storage principal issued a profile write grant")
 	}
-	ctx := withAuthenticatedPrincipal(context.Background(), identity)
+	ctx := withAuthenticatedPrincipal(context.Background(), identity, entities.ProfilePermissions()...)
 	grant, ok := AuthorizeProfileUpdate(ctx, profile)
 	if !ok || !grant.Matches(ctx, target) {
 		t.Fatal("authenticated owner could not use the grant")
@@ -24,7 +24,7 @@ func TestProfileWriteGrant(t *testing.T) {
 	if (ProfileWriteGrant{}).Matches(ctx, target) {
 		t.Fatal("zero grant was accepted")
 	}
-	if grant.Matches(withAuthenticatedPrincipal(context.Background(), identity), target) {
+	if grant.Matches(withAuthenticatedPrincipal(context.Background(), identity, entities.ProfilePermissions()...), target) {
 		t.Fatal("grant was accepted in another authenticated request")
 	}
 
@@ -56,11 +56,11 @@ func TestProfileWriteGrantRequiresTeamMembership(t *testing.T) {
 	profile := entities.NewSessionProfile("profile-1", "example", "alice")
 	profile.SetScope(entities.ScopeTeam)
 	profile.SetTeamID("org/red")
-	creator := withAuthenticatedPrincipal(context.Background(), authzscope.Principal{ActorID: "alice", UserID: "alice"})
+	creator := withAuthenticatedPrincipal(context.Background(), authzscope.Principal{ActorID: "alice", UserID: "alice"}, entities.PermissionProfileUpdate)
 	if _, ok := AuthorizeProfileUpdate(creator, profile); ok {
 		t.Fatal("creator without team membership obtained a grant")
 	}
-	member := withAuthenticatedPrincipal(context.Background(), authzscope.Principal{ActorID: "bob", TeamIDs: []string{"org/red"}})
+	member := withAuthenticatedPrincipal(context.Background(), authzscope.Principal{ActorID: "bob", TeamIDs: []string{"org/red"}}, entities.PermissionProfileUpdate)
 	if _, ok := AuthorizeProfileUpdate(member, profile); !ok {
 		t.Fatal("team member could not obtain a grant")
 	}
@@ -70,8 +70,8 @@ func TestProfileDeleteAndRollbackGrants(t *testing.T) {
 	profile := entities.NewSessionProfile("profile-1", "example", "alice")
 	profile.SetVersion(3)
 	identity := authzscope.Principal{ActorID: "alice", UserID: "alice"}
-	ctx := withAuthenticatedPrincipal(context.Background(), identity)
-	otherRequest := withAuthenticatedPrincipal(context.Background(), identity)
+	ctx := withAuthenticatedPrincipal(context.Background(), identity, entities.ProfilePermissions()...)
+	otherRequest := withAuthenticatedPrincipal(context.Background(), identity, entities.ProfilePermissions()...)
 	target := ProfileUpdateTarget(profile)
 
 	deleteGrant, ok := AuthorizeProfileDelete(ctx, profile)
@@ -89,11 +89,53 @@ func TestProfileDeleteAndRollbackGrants(t *testing.T) {
 
 	team := withAuthenticatedPrincipal(context.Background(), authzscope.Principal{
 		ActorID: "team-token", UserID: "team-token", TeamIDs: []string{"org/team"},
-	})
+	}, entities.ProfilePermissions()...)
 	if _, ok := AuthorizeProfileDelete(team, profile); ok {
 		t.Fatal("team token obtained a grant for a personal profile")
 	}
 	if _, ok := AuthorizeProfileRollback(team, profile, 2); ok {
 		t.Fatal("team token obtained a rollback grant for a personal profile")
+	}
+}
+
+func TestProfileOperationPermissionsAndGrantBinding(t *testing.T) {
+	profile := entities.NewSessionProfile("source", "source", "alice")
+	copy := entities.NewSessionProfile("copy", "copy", "alice")
+	identity := authzscope.Principal{ActorID: "alice", UserID: "alice"}
+
+	sessionOnly := withAuthenticatedPrincipal(context.Background(), identity, entities.PermissionSessionCreate)
+	if _, ok := AuthorizeProfileUpdate(sessionOnly, profile); ok {
+		t.Fatal("session creation permission authorized profile update")
+	}
+
+	updateOnly := withAuthenticatedPrincipal(context.Background(), identity, entities.PermissionProfileUpdate)
+	if _, ok := AuthorizeProfileDelete(updateOnly, profile); ok {
+		t.Fatal("profile update permission authorized deletion")
+	}
+	if _, ok := AuthorizeProfileRollback(updateOnly, profile, 1); ok {
+		t.Fatal("profile update permission authorized rollback")
+	}
+
+	ctx := withAuthenticatedPrincipal(context.Background(), identity, append(entities.ProfilePermissions(), entities.PermissionSessionCreate)...)
+	create, ok := AuthorizeProfileCreate(ctx, profile)
+	if !ok || !create.Matches(ctx, profile) || create.Matches(ctx, copy) || create.Matches(updateOnly, profile) {
+		t.Fatal("create grant must bind the request and destination")
+	}
+	copyGrant, ok := AuthorizeProfileCopy(ctx, profile, copy)
+	if !ok || !copyGrant.Matches(ctx, profile, copy) || copyGrant.Matches(ctx, copy, profile) || copyGrant.Matches(updateOnly, profile, copy) {
+		t.Fatal("copy grant must bind the request and both profiles")
+	}
+	teamActor := withAuthenticatedPrincipal(context.Background(), authzscope.Principal{
+		ActorID: "alice", UserID: "alice", TeamIDs: []string{"org/team"},
+	}, entities.PermissionProfileTransfer)
+	transfer, ok := AuthorizeProfileTransfer(teamActor, profile, entities.ScopeTeam, "alice", "org/team")
+	if !ok || !transfer.Matches(teamActor, profile, entities.ScopeTeam, "alice", "org/team") ||
+		transfer.Matches(teamActor, profile, entities.ScopeTeam, "alice", "org/other") ||
+		transfer.Matches(ctx, profile, entities.ScopeTeam, "alice", "org/team") {
+		t.Fatal("transfer grant must bind the request, source and destination")
+	}
+	detach, ok := AuthorizeProfileSecretDetach(ctx, "alice", "secret")
+	if !ok || !detach.Matches(ctx, "alice", "secret") || detach.Matches(ctx, "alice", "other") || detach.Matches(updateOnly, "alice", "secret") {
+		t.Fatal("detach grant must bind the request and the Settings Secret")
 	}
 }

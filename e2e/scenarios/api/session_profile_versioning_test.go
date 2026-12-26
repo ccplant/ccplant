@@ -91,13 +91,24 @@ func TestSessionProfileWriteGrant(t *testing.T) {
 	var token tokenStateCreateResponse
 	request(t, c, http.MethodPost, "/api-tokens", map[string]any{
 		"name": apitest.UniqueName(), "scope": "team", "team_id": team.ID,
-		"permissions": []string{"session:read", "session:create", "session:update"},
+		"permissions": []string{"session_profile:read", "session_profile:update", "session_profile:delete", "session_profile:rollback", "session_profile:copy"},
 		"expires_at":  time.Now().Add(10 * time.Minute).UTC().Format(time.RFC3339),
 	}, &token, http.StatusCreated)
 	if token.Token.ID == "" || token.PlaintextToken == "" {
 		t.Fatal("team token is missing")
 	}
 	cleanupAuthorizationResource(t, c, "/api-tokens/"+url.PathEscape(token.Token.ID))
+
+	var sessionOnly tokenStateCreateResponse
+	request(t, c, http.MethodPost, "/api-tokens", map[string]any{
+		"name": apitest.UniqueName(), "scope": "personal",
+		"permissions": []string{"session:create", "session_profile:read"},
+		"expires_at":  time.Now().Add(10 * time.Minute).UTC().Format(time.RFC3339),
+	}, &sessionOnly, http.StatusCreated)
+	if sessionOnly.Token.ID == "" || sessionOnly.PlaintextToken == "" {
+		t.Fatal("personal token is missing")
+	}
+	cleanupAuthorizationResource(t, c, "/api-tokens/"+url.PathEscape(sessionOnly.Token.ID))
 
 	var profile versionedSessionProfile
 	request(t, c, http.MethodPost, "/session-profiles", map[string]any{
@@ -111,6 +122,14 @@ func TestSessionProfileWriteGrant(t *testing.T) {
 	originalName := profile.Name
 	name := apitest.UniqueName()
 	patch := map[string]string{"name": name}
+	var readable versionedSessionProfile
+	sessionClient := c.WithBearer(sessionOnly.PlaintextToken)
+	request(t, sessionClient, http.MethodGet, path, nil, &readable, http.StatusOK)
+	if readable.ID != profile.ID {
+		t.Fatalf("profile read permission returned the wrong profile: %+v", readable)
+	}
+	request(t, sessionClient, http.MethodPut, path, patch, nil, http.StatusForbidden)
+	request(t, sessionClient, http.MethodDelete, path, nil, nil, http.StatusForbidden)
 	request(t, c.WithBearer(token.PlaintextToken), http.MethodPut, path, patch, nil, http.StatusForbidden, http.StatusNotFound)
 	var unchanged versionedSessionProfile
 	request(t, c, http.MethodGet, path, nil, &unchanged, http.StatusOK)
