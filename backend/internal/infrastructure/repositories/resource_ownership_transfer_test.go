@@ -38,7 +38,7 @@ func TestSessionProfileUpdateTransfersToAuthorizedTeamThroughEncryptedKV(t *test
 		ActorID: "alice", UserID: "alice", TeamIDs: []string{"org/team"},
 	})
 	profile := entities.NewSessionProfile("profile", "Profile", "alice")
-	if err := repo.Create(alice, profile); err != nil {
+	if err := repo.create(alice, profile, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -76,7 +76,7 @@ func TestSessionProfileUpdateRejectsTransferToUnauthorizedTeamThroughEncryptedKV
 	repo := NewKubernetesSessionProfileRepository(client, "ns")
 	alice := authzscope.WithPrincipal(ctx, authzscope.Principal{ActorID: "alice", UserID: "alice"})
 	profile := entities.NewSessionProfile("profile", "Profile", "alice")
-	if err := repo.Create(alice, profile); err != nil {
+	if err := repo.create(alice, profile, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -95,13 +95,13 @@ func TestSessionProfileTransferOwnershipToTeamDetachesSecretReferencesAtomically
 	cfg.SetSecretIDs([]string{"personal-secret"})
 	cfg.SetEnvironment(map[string]string{"PRESERVED": "value"})
 	profile.SetConfig(cfg)
-	if err := repo.Create(ctx, profile); err != nil {
+	if err := repo.create(ctx, profile, nil); err != nil {
 		t.Fatal(err)
 	}
 
 	from := portrepos.ResourceOwnership{Scope: entities.ScopeUser, OwnerID: "alice"}
 	to := portrepos.ResourceOwnership{Scope: entities.ScopeTeam, OwnerID: "alice", TeamID: "org/team"}
-	if err := repo.TransferOwnership(ctx, profile.ID(), from, to); err != nil {
+	if err := repo.transferOwnership(ctx, profile.ID(), from, to, nil); err != nil {
 		t.Fatal(err)
 	}
 	got, err := repo.Get(ctx, profile.ID())

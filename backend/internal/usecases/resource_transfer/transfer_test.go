@@ -3,12 +3,17 @@ package resource_transfer
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"sync"
 	"testing"
 
+	"github.com/labstack/echo/v4"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/services"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
+	"github.com/takutakahashi/agentapi-proxy/pkg/config"
 	"github.com/takutakahashi/agentapi-proxy/pkg/modelprovider"
 )
 
@@ -23,7 +28,11 @@ type ownershipSessionProfileRepo struct {
 	created *entities.SessionProfile
 }
 
-func (r *ownershipSessionProfileRepo) Create(_ context.Context, profile *entities.SessionProfile) error {
+func (r *ownershipSessionProfileRepo) Create(context.Context, *entities.SessionProfile) error {
+	return errors.New("profile copies must use Copy")
+}
+
+func (r *ownershipSessionProfileRepo) Copy(_ context.Context, _, profile *entities.SessionProfile) error {
 	r.created = profile
 	return nil
 }
@@ -41,7 +50,9 @@ func (r *ownershipSessionProfileRepo) Update(_ context.Context, profile *entitie
 	return nil
 }
 
-func (r *ownershipSessionProfileRepo) Delete(context.Context, string) error { return nil }
+func (r *ownershipSessionProfileRepo) Delete(context.Context, string, auth.ProfileDeleteGrant) error {
+	return nil
+}
 
 func (r *ownershipWebhookRepo) Get(context.Context, string) (*entities.Webhook, error) {
 	r.mu.Lock()
@@ -126,7 +137,7 @@ func TestPersonalSessionProfileCopyToTeamPreservesSourceAndDetachesTargetSecretR
 
 	t.Run("commit", func(t *testing.T) {
 		repo := newRepo()
-		result, err := New(WithSessionProfileRepository(repo)).Transfer(context.Background(), Request{
+		result, err := New(WithSessionProfileRepository(repo)).Transfer(profileTransferContext(t, member("alice", "org/team")), Request{
 			ResourceType: ResourceSessionProfile, ResourceID: "profile", TargetScope: entities.ScopeTeam,
 			TargetUserID: "alice", TargetTeamID: "org/team", Actor: member("alice", "org/team"),
 		})
@@ -163,7 +174,7 @@ func TestPersonalSessionProfileCopyToTeamPreservesSourceAndDetachesTargetSecretR
 
 	t.Run("dry run", func(t *testing.T) {
 		repo := newRepo()
-		result, err := New(WithSessionProfileRepository(repo)).Transfer(context.Background(), Request{
+		result, err := New(WithSessionProfileRepository(repo)).Transfer(profileTransferContext(t, member("alice", "org/team")), Request{
 			ResourceType: ResourceSessionProfile, ResourceID: "profile", TargetScope: entities.ScopeTeam,
 			TargetUserID: "alice", TargetTeamID: "org/team", DryRun: true, Actor: member("alice", "org/team"),
 		})
@@ -187,4 +198,25 @@ func member(id string, teams ...string) *entities.User {
 	u := entities.NewUser(entities.UserID(id), entities.UserTypeRegular, id)
 	u.SetResolvedTeamIDs(teams)
 	return u
+}
+
+type profileTransferAuthService struct {
+	services.AuthService
+	user *entities.User
+}
+
+func (s profileTransferAuthService) ValidateAPIKey(context.Context, string) (*entities.User, error) {
+	return s.user, nil
+}
+
+func profileTransferContext(t *testing.T, user *entities.User) context.Context {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, "/resources/transfer", nil)
+	req.Header.Set("X-API-Key", "test")
+	c := echo.New().NewContext(req, httptest.NewRecorder())
+	handler := auth.AuthMiddleware(config.StaticProvider{Config: &config.Config{}}, profileTransferAuthService{user: user})
+	if err := handler(func(echo.Context) error { return nil })(c); err != nil {
+		t.Fatal(err)
+	}
+	return c.Request().Context()
 }

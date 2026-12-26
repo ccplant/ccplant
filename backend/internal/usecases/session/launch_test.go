@@ -127,7 +127,9 @@ func (r *fakeSessionProfileRepo) List(_ context.Context, filter repositories.Ses
 func (r *fakeSessionProfileRepo) Update(context.Context, *entities.SessionProfile, auth.ProfileWriteGrant) error {
 	return nil
 }
-func (r *fakeSessionProfileRepo) Delete(context.Context, string) error { return nil }
+func (r *fakeSessionProfileRepo) Delete(context.Context, string, auth.ProfileDeleteGrant) error {
+	return nil
+}
 
 func TestLaunchPropagatesTriggeredUserAndCredentialSource(t *testing.T) {
 	sessionManager := &recordingSessionManager{}

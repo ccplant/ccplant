@@ -17,7 +17,7 @@ func TestSessionProfileVersionsRetainThreePreviousAndRollbackCreatesNewVersion(t
 	ctx := context.Background()
 	repo := NewKubernetesSessionProfileRepository(fake.NewSimpleClientset(), "test")
 	profile := entities.NewSessionProfile("profile", "v1", "alice")
-	require.NoError(t, repo.Create(ctx, profile))
+	require.NoError(t, repo.create(ctx, profile, nil))
 
 	for version := 2; version <= 5; version++ {
 		loaded, err := repo.Get(ctx, profile.ID())
@@ -34,7 +34,7 @@ func TestSessionProfileVersionsRetainThreePreviousAndRollbackCreatesNewVersion(t
 	_, err = repo.GetVersion(ctx, profile.ID(), 1)
 	require.Error(t, err)
 
-	rolled, err := repo.Rollback(ctx, profile.ID(), 2)
+	rolled, err := repo.rollback(ctx, profile.ID(), 2, nil)
 	require.NoError(t, err)
 	require.Equal(t, 6, rolled.Version())
 	require.Equal(t, "v2", rolled.Name())
@@ -48,15 +48,15 @@ func TestSessionProfileOwnershipTransferDropsRestorableHistory(t *testing.T) {
 	ctx := context.Background()
 	repo := NewKubernetesSessionProfileRepository(fake.NewSimpleClientset(), "test")
 	profile := entities.NewSessionProfile("profile", "private", "alice")
-	require.NoError(t, repo.Create(ctx, profile))
+	require.NoError(t, repo.create(ctx, profile, nil))
 	profile.SetName("current")
 	require.NoError(t, repo.updateProfile(ctx, profile, nil))
 
-	require.NoError(t, repo.TransferOwnership(ctx, profile.ID(), portrepos.ResourceOwnership{
+	require.NoError(t, repo.transferOwnership(ctx, profile.ID(), portrepos.ResourceOwnership{
 		Scope: entities.ScopeUser, OwnerID: "alice",
 	}, portrepos.ResourceOwnership{
 		Scope: entities.ScopeTeam, OwnerID: "alice", TeamID: "org/team",
-	}))
+	}, nil))
 	versions, err := repo.ListVersions(ctx, profile.ID())
 	require.NoError(t, err)
 	require.Len(t, versions, 1)
@@ -74,11 +74,11 @@ func TestDetachSettingsSecretUsesSettingsOwner(t *testing.T) {
 			config.SetSettingsTeamID("org/team")
 		}
 		profile.SetConfig(config)
-		require.NoError(t, repo.Create(ctx, profile))
+		require.NoError(t, repo.create(ctx, profile, nil))
 	}
 
 	for range 2 {
-		require.NoError(t, repo.DetachSettingsSecret(ctx, "org/team", "remove"))
+		require.NoError(t, repo.detachSettingsSecret(ctx, "org/team", "remove"))
 	}
 	inheriting, err := repo.Get(ctx, "inheriting")
 	require.NoError(t, err)
@@ -97,11 +97,36 @@ func TestProfileWriteGrantRequiredAtRepository(t *testing.T) {
 	ctx := context.Background()
 	repo := NewKubernetesSessionProfileRepository(fake.NewSimpleClientset(), "test")
 	profile := entities.NewSessionProfile("profile", "original", "alice")
-	require.NoError(t, repo.Create(ctx, profile))
+	require.NoError(t, repo.create(ctx, profile, nil))
 	profile.SetName("changed")
 	require.ErrorIs(t, repo.Update(ctx, profile, auth.ProfileWriteGrant{}), kvstore.ErrAccessDenied)
 	stored, err := repo.Get(ctx, profile.ID())
 	require.NoError(t, err)
 	require.Equal(t, "original", stored.Name())
 	require.Equal(t, 1, stored.Version())
+}
+
+func TestSessionProfileMutationsRequireAuthenticatedRequest(t *testing.T) {
+	ctx := context.Background()
+	repo := NewKubernetesSessionProfileRepository(fake.NewSimpleClientset(), "test")
+	profile := entities.NewSessionProfile("profile", "original", "alice")
+	require.ErrorIs(t, repo.Create(ctx, profile), kvstore.ErrAccessDenied)
+	require.NoError(t, repo.create(ctx, profile, nil))
+	profile.SetName("current")
+	require.NoError(t, repo.updateProfile(ctx, profile, nil))
+
+	destination := entities.NewSessionProfile("copy", "copy", "alice")
+	require.ErrorIs(t, repo.Copy(ctx, profile, destination), kvstore.ErrAccessDenied)
+	from := portrepos.ResourceOwnership{Scope: entities.ScopeUser, OwnerID: "alice"}
+	to := portrepos.ResourceOwnership{Scope: entities.ScopeTeam, OwnerID: "alice", TeamID: "org/team"}
+	require.ErrorIs(t, repo.TransferOwnership(ctx, profile.ID(), from, to), kvstore.ErrAccessDenied)
+	require.ErrorIs(t, repo.DetachSettingsSecret(ctx, "alice", "secret"), kvstore.ErrAccessDenied)
+	require.ErrorIs(t, repo.Delete(ctx, profile.ID(), auth.ProfileDeleteGrant{}), portrepos.ErrSessionProfileGraphConflict)
+	_, err := repo.Rollback(ctx, profile.ID(), 1, auth.ProfileRollbackGrant{})
+	require.ErrorIs(t, err, portrepos.ErrSessionProfileGraphConflict)
+
+	stored, err := repo.Get(ctx, profile.ID())
+	require.NoError(t, err)
+	require.Equal(t, "current", stored.Name())
+	require.Equal(t, 2, stored.Version())
 }

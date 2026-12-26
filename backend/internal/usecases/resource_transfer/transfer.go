@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 )
 
 type ResourceType string
@@ -254,7 +255,7 @@ func (uc *UseCase) transferSessionProfile(ctx context.Context, req Request, targ
 	if err != nil {
 		return Result{}, err
 	}
-	if !canModify(req.Actor, p.UserID(), p.Scope(), p.TeamID(), req.TargetScope) {
+	if !auth.AuthorizeProfileCopy(ctx, p, req.TargetScope) {
 		return Result{}, fmt.Errorf("access denied")
 	}
 	res := result(req, endpoint(p.Scope(), p.UserID(), p.TeamID()), targetUserID)
@@ -279,7 +280,11 @@ func (uc *UseCase) transferSessionProfile(ctx context.Context, req Request, targ
 		cfg.SetCompatibleAPISecretIDs(nil)
 	}
 	copied.SetConfig(cfg)
-	if err := uc.sessionProfileRepo.Create(ctx, copied); err != nil {
+	copier, ok := uc.sessionProfileRepo.(portrepos.SessionProfileCopier)
+	if !ok {
+		return Result{}, fmt.Errorf("session profile copying is not configured")
+	}
+	if err := copier.Copy(ctx, p, copied); err != nil {
 		return Result{}, err
 	}
 	res.Status = "copied"

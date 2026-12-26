@@ -66,7 +66,7 @@ func (r versionedRoutingProfileRepo) ListVersions(context.Context, string) ([]*e
 	return nil, nil
 }
 
-func (r versionedRoutingProfileRepo) Rollback(context.Context, string, int) (*entities.SessionProfile, error) {
+func (r versionedRoutingProfileRepo) Rollback(context.Context, string, int, auth.ProfileRollbackGrant) (*entities.SessionProfile, error) {
 	return nil, nil
 }
 
