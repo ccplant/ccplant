@@ -67,6 +67,8 @@ Addon は `api.integration.addon-security-boundary` でcatalog認証とresource 
 
 `frontend.session.acp-air-failures` と `frontend.session.acp-air-diff` は、実チャット画面で AIR の障害をライブ表示し、ツール実行行でファイル差分を開閉できることと、履歴から同じ内容を復元できることことを検証します。API 応答はブラウザー内で固定し、実セッションは作成しません。
 
+`frontend.session.acp-pending-permission` は、画面を開く前に届いた ACP 承認依頼をモバイル幅の実チャット画面で開閉し、再読み込み後の復元、送信に失敗したときの再試行、回答後の消去を検証します。API 応答はブラウザー内で固定し、実セッションは作成しません。
+
 `frontend.session.acp-air-terminal` は実チャット画面でツール結果にコマンド、作業ディレクトリ、出力、終了コードがライブ配信と履歴復元の両方で表示されることを検証します。API 応答はブラウザー内で固定し、実セッションは作成しません。
 
 `frontend.session.acp-air-file-changes` と `frontend.session.acp-air-model-catalog` は、実チャット画面で変更レポートのパスと取得不能の表示、モデルの表示名と選択肢、再読み込み後の状態を検証します。API 応答はブラウザー内で固定し、実セッションは作成しません。

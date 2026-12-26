@@ -22,7 +22,8 @@ const ProtocolVersion = 1
 
 // PermissionRequest is an inbound permission request from the agent.
 type PermissionRequest struct {
-	Params RequestPermissionParams
+	Params  RequestPermissionParams
+	Context context.Context
 	// Reply must be called exactly once to unblock the agent.
 	Reply func(optionId string) error
 }
@@ -106,7 +107,8 @@ func (c *Client) registerHandlers() {
 		// We use a reply channel so the bridge can asynchronously respond.
 		replyCh := make(chan string, 1)
 		req := PermissionRequest{
-			Params: p,
+			Params:  p,
+			Context: ctx,
 			Reply: func(optionId string) error {
 				replyCh <- optionId
 				return nil
@@ -135,6 +137,9 @@ func (c *Client) registerHandlers() {
 				Outcome: RequestPermissionOutcome{Outcome: "cancelled"},
 			}, nil
 		case optionId := <-replyCh:
+			if optionId == "" {
+				return RequestPermissionResult{Outcome: RequestPermissionOutcome{Outcome: "cancelled"}}, nil
+			}
 			return RequestPermissionResult{
 				Outcome: RequestPermissionOutcome{
 					Outcome:  "selected",

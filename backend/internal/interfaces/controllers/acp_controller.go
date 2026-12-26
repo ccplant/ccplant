@@ -816,10 +816,10 @@ func (c *ACPController) handleRemoteSessionSSE(ctx echo.Context, route *portrepo
 
 // sseEvent holds the fields of a parsed SSE event.
 type sseEvent struct {
-	id          string
-	data        string
-	elicitation bool
-	err         error
+	id       string
+	data     string
+	snapshot string
+	err      error
 }
 
 // streamBridgeSSE proxies the ACP bridge's /sse stream to the current response writer.
@@ -907,8 +907,8 @@ func (c *ACPController) streamSSE(
 					break drainLoop
 				}
 				gotEvent = true
-				if ev.elicitation {
-					_, _ = fmt.Fprintf(w, "event: acp_elicitation\ndata: %s\n\n", ev.data)
+				if ev.snapshot != "" {
+					_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.snapshot, ev.data)
 				} else if ev.id != "" {
 					lastEventID = ev.id
 					_, _ = fmt.Fprintf(w, "id: %s\nevent: message\ndata: %s\n\n", ev.id, ev.data)
@@ -1046,8 +1046,8 @@ func scanSSE(ctx context.Context, body io.Reader, eventCh chan<- sseEvent) {
 	for scanner.Scan() {
 		line := scanner.Text()
 		switch {
-		case line == "event: acp_elicitation":
-			cur.elicitation = true
+		case line == "event: acp_elicitation", line == "event: acp_permission":
+			cur.snapshot = strings.TrimPrefix(line, "event: ")
 		case strings.HasPrefix(line, "id: "):
 			cur.id = strings.TrimPrefix(line, "id: ")
 		case strings.HasPrefix(line, "data: "):

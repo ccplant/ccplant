@@ -1753,9 +1753,16 @@ scenarios:
     tag: "@acp-session-events"
     timeout: 2m
     capabilities: [chromium]
+  - id: frontend.session.acp-pending-permission
+    category: session
+    description: チャットを開く前の ACP 承認依頼を再表示し、回答の再試行と回答後の消去を検証する
+    kind: playwright
+    tag: "@acp-pending-permission"
+    timeout: 2m
+    capabilities: [chromium]
   - id: frontend.session.acp-elicitation-form
     category: session
-    description: ACP フォームの必須入力、複数選択、自由入力、取消と期限切れを検証する
+    description: ACP フォームの再読み込み後の復元、必須入力、複数選択、自由入力、取消と期限切れを検証する
     kind: playwright
     tag: "@acp-elicitation-form"
     timeout: 2m

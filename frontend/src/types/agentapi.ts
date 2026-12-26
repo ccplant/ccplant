@@ -355,6 +355,7 @@ export interface ToolStatusResponseBody {
 
 // Action types for AskUserQuestion
 export interface QuestionOption {
+  id?: string;
   label: string;
   description: string;
 }

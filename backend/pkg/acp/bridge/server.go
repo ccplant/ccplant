@@ -421,7 +421,7 @@ func (s *Server) handleSSE(c echo.Context) error {
 	}
 	log.Printf("[acp-server] GET /sse connected (remoteAddr=%s, lastEventID=%d)", c.RealIP(), lastEventID)
 
-	ch, elicitations, history, nextIdx, cancel := s.bridge.SubscribeFrom(lastEventID)
+	ch, elicitations, permissions, history, nextIdx, cancel := s.bridge.SubscribeFrom(lastEventID)
 	defer func() {
 		cancel()
 		log.Printf("[acp-server] GET /sse disconnected (remoteAddr=%s)", c.RealIP())
@@ -452,6 +452,15 @@ func (s *Server) handleSSE(c echo.Context) error {
 				return err
 			}
 			_, _ = fmt.Fprintf(w, "event: acp_elicitation\ndata: %s\n\n", raw)
+			if hasFlusher {
+				flusher.Flush()
+			}
+		case pending := <-permissions:
+			raw, err := json.Marshal(jsonRPCMsg{JSONRPC: "2.0", Method: "_ccplant/permission_state", Params: pending})
+			if err != nil {
+				return err
+			}
+			_, _ = fmt.Fprintf(w, "event: acp_permission\ndata: %s\n\n", raw)
 			if hasFlusher {
 				flusher.Flush()
 			}

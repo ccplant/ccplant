@@ -50,7 +50,7 @@ func TestElicitationRoundTrip(t *testing.T) {
 	}
 	b := New(client, "current", false, "", true)
 	go b.Run(ctx)
-	_, snapshots, _, _, cancelSSE := b.SubscribeFrom(SubscribeFromCurrent)
+	_, snapshots, _, _, _, cancelSSE := b.SubscribeFrom(SubscribeFromCurrent)
 	defer cancelSSE()
 	snapshot := func(status string) []elicitationView {
 		t.Helper()
