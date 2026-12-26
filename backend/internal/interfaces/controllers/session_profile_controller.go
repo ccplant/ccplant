@@ -243,6 +243,9 @@ func (c *SessionProfileController) CreateSessionProfile(ctx echo.Context) error 
 	}
 	profile.SetConfig(config)
 
+	if !auth.AuthorizeProfileCreate(ctx.Request().Context(), profile) {
+		return echo.NewHTTPError(http.StatusForbidden, "access denied")
+	}
 	if err := c.repo.Create(ctx.Request().Context(), profile); err != nil {
 		log.Printf("Failed to create session profile: %v", err)
 		if errors.Is(err, repositories.ErrSessionProfileGraphConflict) {
@@ -532,12 +535,13 @@ func (c *SessionProfileController) RollbackSessionProfile(ctx echo.Context) erro
 	if err != nil {
 		return err
 	}
-	if !c.canModify(ctx, user, profile) {
-		return echo.NewHTTPError(http.StatusForbidden, "access denied")
-	}
 	var req RollbackSessionProfileRequest
 	if err := ctx.Bind(&req); err != nil || req.Version < 1 {
 		return echo.NewHTTPError(http.StatusBadRequest, "version must be a positive integer")
+	}
+	grant, allowed := auth.AuthorizeProfileRollback(ctx.Request().Context(), profile, req.Version)
+	if !allowed {
+		return echo.NewHTTPError(http.StatusForbidden, "access denied")
 	}
 	versionRepo, ok := c.repo.(repositories.SessionProfileVersionRepository)
 	if !ok {
@@ -564,7 +568,7 @@ func (c *SessionProfileController) RollbackSessionProfile(ctx echo.Context) erro
 	if err := validateSessionProfileConfig(targetConfig); err != nil {
 		return echo.NewHTTPError(http.StatusUnprocessableEntity, err.Error())
 	}
-	rolled, err := versionRepo.Rollback(ctx.Request().Context(), profile.ID(), req.Version)
+	rolled, err := versionRepo.Rollback(ctx.Request().Context(), profile.ID(), req.Version, grant)
 	if err != nil {
 		var notFound entities.ErrSessionProfileNotFound
 		if errors.As(err, &notFound) {
@@ -937,11 +941,12 @@ func (c *SessionProfileController) DeleteSessionProfile(ctx echo.Context) error 
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to get session profile")
 	}
 
-	if !c.canModify(ctx, user, profile) {
+	grant, allowed := auth.AuthorizeProfileDelete(ctx.Request().Context(), profile)
+	if !allowed {
 		return echo.NewHTTPError(http.StatusForbidden, "access denied")
 	}
 
-	if err := c.repo.Delete(ctx.Request().Context(), id); err != nil {
+	if err := c.repo.Delete(ctx.Request().Context(), id, grant); err != nil {
 		log.Printf("Failed to delete session profile %s: %v", id, err)
 		if errors.Is(err, repositories.ErrSessionProfileGraphConflict) {
 			return echo.NewHTTPError(http.StatusConflict, "session profile is referenced or the graph changed")
@@ -962,10 +967,6 @@ func (c *SessionProfileController) canAccess(ctx echo.Context, user *entities.Us
 		return user.IsMemberOfTeam(profile.TeamID())
 	}
 	return user.OwnsResource(entities.UserID(profile.UserID()))
-}
-
-func (c *SessionProfileController) canModify(ctx echo.Context, user *entities.User, profile *entities.SessionProfile) bool {
-	return c.canAccess(ctx, user, profile)
 }
 
 func (c *SessionProfileController) requestToConfig(req SessionProfileConfigRequest) entities.SessionProfileConfig {

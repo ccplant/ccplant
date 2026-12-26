@@ -260,7 +260,7 @@ scenarios:
     timeout: 1m
   - id: api.session.profile-write-grant
     category: session
-    description: 個人プロファイルの更新は本人に許可され、別スコープのチームトークンでは拒否される
+    description: 個人プロファイルの更新・ロールバック・削除・コピーを越境拒否し、本人とコピー先チームの許可された操作を確認する
     kind: go-test
     package: ./scenarios/api
     test: TestSessionProfileWriteGrant

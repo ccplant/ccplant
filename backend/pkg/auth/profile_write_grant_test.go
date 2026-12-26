@@ -65,3 +65,35 @@ func TestProfileWriteGrantRequiresTeamMembership(t *testing.T) {
 		t.Fatal("team member could not obtain a grant")
 	}
 }
+
+func TestProfileDeleteAndRollbackGrants(t *testing.T) {
+	profile := entities.NewSessionProfile("profile-1", "example", "alice")
+	profile.SetVersion(3)
+	identity := authzscope.Principal{ActorID: "alice", UserID: "alice"}
+	ctx := withAuthenticatedPrincipal(context.Background(), identity)
+	otherRequest := withAuthenticatedPrincipal(context.Background(), identity)
+	target := ProfileUpdateTarget(profile)
+
+	deleteGrant, ok := AuthorizeProfileDelete(ctx, profile)
+	if !ok || !deleteGrant.Matches(ctx, target) || deleteGrant.Matches(otherRequest, target) {
+		t.Fatal("delete grant must match only the issuing request")
+	}
+	rollback, ok := AuthorizeProfileRollback(ctx, profile, 2)
+	if !ok || !rollback.Matches(ctx, target, 2) || rollback.Matches(ctx, target, 1) || rollback.Matches(otherRequest, target, 2) {
+		t.Fatal("rollback grant must match only the requested revision and request")
+	}
+	target.Version++
+	if deleteGrant.Matches(ctx, target) || rollback.Matches(ctx, target, 2) {
+		t.Fatal("grant accepted a profile updated since authorization")
+	}
+
+	team := withAuthenticatedPrincipal(context.Background(), authzscope.Principal{
+		ActorID: "team-token", UserID: "team-token", TeamIDs: []string{"org/team"},
+	})
+	if _, ok := AuthorizeProfileDelete(team, profile); ok {
+		t.Fatal("team token obtained a grant for a personal profile")
+	}
+	if _, ok := AuthorizeProfileRollback(team, profile, 2); ok {
+		t.Fatal("team token obtained a rollback grant for a personal profile")
+	}
+}

@@ -61,8 +61,8 @@ func TestLibSQLSessionProfileCASRejectsConcurrentCycle(t *testing.T) {
 
 	p1 := entities.NewSessionProfile("p1", "Profile 1", "alice")
 	p2 := entities.NewSessionProfile("p2", "Profile 2", "alice")
-	require.NoError(t, setup.Create(ctx, p1))
-	require.NoError(t, setup.Create(ctx, p2))
+	require.NoError(t, setup.create(ctx, p1, nil))
+	require.NoError(t, setup.create(ctx, p2, nil))
 
 	first, err := setup.Get(ctx, "p1")
 	require.NoError(t, err)
@@ -101,7 +101,7 @@ func TestLibSQLSessionProfileCASRejectsConcurrentCycle(t *testing.T) {
 	if cfg1.SourceSessionProfileID() == "p2" {
 		referencedID = "p2"
 	}
-	err = setup.Delete(ctx, referencedID)
+	err = setup.delete(ctx, referencedID, nil)
 	require.ErrorIs(t, err, portrepos.ErrSessionProfileGraphConflict)
 	_, err = setup.Get(ctx, referencedID)
 	require.NoError(t, err, "a referenced profile must not be partially deleted")

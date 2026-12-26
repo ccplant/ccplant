@@ -134,6 +134,21 @@ func sessionProfileSecretName(id string) string {
 
 // Create creates a new session profile
 func (r *KubernetesSessionProfileRepository) Create(ctx context.Context, profile *entities.SessionProfile) error {
+	if !auth.AuthorizeProfileCreate(ctx, profile) {
+		return kvstore.ErrAccessDenied
+	}
+	return r.create(ctx, profile, nil)
+}
+
+func (r *KubernetesSessionProfileRepository) Copy(ctx context.Context, source, destination *entities.SessionProfile) error {
+	if !auth.AuthorizeProfileCreate(ctx, destination) || !auth.AuthorizeProfileCopy(ctx, source, destination.Scope()) {
+		return kvstore.ErrAccessDenied
+	}
+	target := auth.ProfileUpdateTarget(source)
+	return r.create(ctx, destination, &target)
+}
+
+func (r *KubernetesSessionProfileRepository) create(ctx context.Context, profile *entities.SessionProfile, source *auth.ProfileWriteTarget) error {
 	if err := profile.Validate(); err != nil {
 		return err
 	}
@@ -141,7 +156,7 @@ func (r *KubernetesSessionProfileRepository) Create(ctx context.Context, profile
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.atomicStore != nil {
-		return r.createAtomically(ctx, profile)
+		return r.createAtomically(ctx, profile, source)
 	}
 
 	secretName := sessionProfileSecretName(profile.ID())
@@ -153,20 +168,36 @@ func (r *KubernetesSessionProfileRepository) Create(ctx context.Context, profile
 		return fmt.Errorf("failed to check session profile existence: %w", err)
 	}
 
+	if source != nil {
+		current, err := r.loadProfileJSON(ctx, source.ID)
+		if err != nil {
+			return err
+		}
+		if !source.Matches(profileStoredTarget(current)) {
+			return portrepos.ErrSessionProfileGraphConflict
+		}
+	}
 	return r.saveProfile(ctx, profile)
 }
 
-func (r *KubernetesSessionProfileRepository) createAtomically(ctx context.Context, profile *entities.SessionProfile) error {
+func (r *KubernetesSessionProfileRepository) createAtomically(ctx context.Context, profile *entities.SessionProfile, source *auth.ProfileWriteTarget) error {
 	mutator := r.atomicStore.(kvstore.AtomicMutator)
 	for attempt := 0; attempt < 4; attempt++ {
 		revision, profiles, err := r.graphSnapshot(ctx)
 		if err != nil {
 			return err
 		}
+		sourceMatches := source == nil
 		for _, existing := range profiles {
+			if source != nil && source.Matches(auth.ProfileUpdateTarget(existing)) {
+				sourceMatches = true
+			}
 			if existing.ID() == profile.ID() {
 				return fmt.Errorf("session profile already exists: %s", profile.ID())
 			}
+		}
+		if !sourceMatches {
+			return portrepos.ErrSessionProfileGraphConflict
 		}
 		if err := validateSessionProfileGraph(profiles, profile); err != nil {
 			return err
@@ -285,6 +316,13 @@ func (r *KubernetesSessionProfileRepository) List(ctx context.Context, filter po
 // DetachSettingsSecret revokes assignments after authorization to delete the
 // Settings Secret. A team Secret can be assigned to another user's profile.
 func (r *KubernetesSessionProfileRepository) DetachSettingsSecret(ctx context.Context, owner, id string) error {
+	if !auth.AuthorizeProfileSecretDetach(ctx, owner, id) {
+		return kvstore.ErrAccessDenied
+	}
+	return r.detachSettingsSecret(ctx, owner, id)
+}
+
+func (r *KubernetesSessionProfileRepository) detachSettingsSecret(ctx context.Context, owner, id string) error {
 	ctx = authzscope.WithoutPrincipal(ctx)
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -300,7 +338,10 @@ func (r *KubernetesSessionProfileRepository) DetachSettingsSecret(ctx context.Co
 		}
 		for attempt := 0; ; attempt++ {
 			profile.SetConfig(config)
-			err = r.updateLocked(ctx, profile, profile.Version(), nil)
+			expected := auth.ProfileUpdateTarget(profile)
+			err = r.updateLocked(ctx, profile, profile.Version(), func(stored auth.ProfileWriteTarget) bool {
+				return expected.Matches(stored)
+			})
 			var notFound entities.ErrSessionProfileNotFound
 			if err == nil || stderrors.As(err, &notFound) || apierrors.IsNotFound(err) {
 				break
@@ -329,22 +370,24 @@ func (r *KubernetesSessionProfileRepository) Update(ctx context.Context, profile
 	if profile == nil || !grant.Matches(ctx, auth.ProfileUpdateTarget(profile)) {
 		return kvstore.ErrAccessDenied
 	}
-	return r.updateProfile(ctx, profile, &grant)
+	return r.updateProfile(ctx, profile, func(target auth.ProfileWriteTarget) bool {
+		return grant.Matches(ctx, target)
+	})
 }
 
-func (r *KubernetesSessionProfileRepository) updateProfile(ctx context.Context, profile *entities.SessionProfile, grant *auth.ProfileWriteGrant) error {
+func (r *KubernetesSessionProfileRepository) updateProfile(ctx context.Context, profile *entities.SessionProfile, matches func(auth.ProfileWriteTarget) bool) error {
 	if err := profile.Validate(); err != nil {
 		return err
 	}
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.updateLocked(ctx, profile, 0, grant)
+	return r.updateLocked(ctx, profile, 0, matches)
 }
 
-func (r *KubernetesSessionProfileRepository) updateLocked(ctx context.Context, profile *entities.SessionProfile, expectedVersion int, grant *auth.ProfileWriteGrant) error {
+func (r *KubernetesSessionProfileRepository) updateLocked(ctx context.Context, profile *entities.SessionProfile, expectedVersion int, matches func(auth.ProfileWriteTarget) bool) error {
 	if r.atomicStore != nil {
-		return r.updateAtomically(ctx, profile, expectedVersion, grant)
+		return r.updateAtomically(ctx, profile, expectedVersion, matches)
 	}
 
 	secretName := sessionProfileSecretName(profile.ID())
@@ -357,7 +400,7 @@ func (r *KubernetesSessionProfileRepository) updateLocked(ctx context.Context, p
 	}
 
 	profile.SetUpdatedAt(time.Now())
-	replacement, err := r.buildVersionedProfileSecret(ctx, profile, secretName, expectedVersion, grant)
+	replacement, err := r.buildVersionedProfileSecret(ctx, profile, secretName, expectedVersion, matches)
 	if err != nil {
 		return err
 	}
@@ -366,13 +409,22 @@ func (r *KubernetesSessionProfileRepository) updateLocked(ctx context.Context, p
 
 // Rollback restores a retained revision as a new monotonically increasing
 // current version. Ownership always comes from the current profile.
-func (r *KubernetesSessionProfileRepository) Rollback(ctx context.Context, id string, version int) (*entities.SessionProfile, error) {
+func (r *KubernetesSessionProfileRepository) Rollback(ctx context.Context, id string, version int, grant auth.ProfileRollbackGrant) (*entities.SessionProfile, error) {
+	return r.rollback(ctx, id, version, func(target auth.ProfileWriteTarget) bool {
+		return grant.Matches(ctx, target, version)
+	})
+}
+
+func (r *KubernetesSessionProfileRepository) rollback(ctx context.Context, id string, version int, matches func(auth.ProfileWriteTarget) bool) (*entities.SessionProfile, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	current, err := r.loadProfileJSON(ctx, id)
 	if err != nil {
 		return nil, err
+	}
+	if matches != nil && !matches(profileStoredTarget(current)) {
+		return nil, portrepos.ErrSessionProfileGraphConflict
 	}
 	target := findSessionProfileVersion(current, version)
 	if target == nil || normalizeSessionProfileVersion(current.Version) == version {
@@ -392,15 +444,32 @@ func (r *KubernetesSessionProfileRepository) Rollback(ctx context.Context, id st
 	if err := validateSessionProfileGraph(profiles, rolled); err != nil {
 		return nil, fmt.Errorf("%w: %v", portrepos.ErrSessionProfileGraphConflict, err)
 	}
-	if err := r.updateLocked(ctx, rolled, 0, nil); err != nil {
+	if err := r.updateLocked(ctx, rolled, rolled.Version(), matches); err != nil {
 		return nil, err
 	}
 	return rolled, nil
 }
 
 func (r *KubernetesSessionProfileRepository) TransferOwnership(ctx context.Context, id string, expected, target portrepos.ResourceOwnership) error {
+	return r.transferOwnership(ctx, id, expected, target, func(source *entities.SessionProfile) bool {
+		destination := entities.NewSessionProfile(id, source.Name(), target.OwnerID)
+		destination.SetOwnership(target.Scope, target.OwnerID, target.TeamID)
+		return auth.AuthorizeProfileCopy(ctx, source, target.Scope) && auth.AuthorizeProfileCreate(ctx, destination)
+	})
+}
+
+func (r *KubernetesSessionProfileRepository) transferOwnership(ctx context.Context, id string, expected, target portrepos.ResourceOwnership, allowed func(*entities.SessionProfile) bool) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	var revision kvstore.Record
+	var profiles []*entities.SessionProfile
+	if r.atomicStore != nil {
+		var err error
+		revision, profiles, err = r.graphSnapshot(ctx)
+		if err != nil {
+			return err
+		}
+	}
 	secret, err := r.client.CoreV1().Secrets(r.namespace).Get(ctx, sessionProfileSecretName(id), metav1.GetOptions{})
 	if err != nil {
 		if apierrors.IsNotFound(err) {
@@ -411,6 +480,12 @@ func (r *KubernetesSessionProfileRepository) TransferOwnership(ctx context.Conte
 	var stored sessionProfileJSON
 	if err := json.Unmarshal(secret.Data[SecretKeySessionProfile], &stored); err != nil {
 		return fmt.Errorf("failed to decode session profile for ownership transfer: %w", err)
+	}
+	if teamID := secret.Annotations[AnnotationSessionProfileTeamID]; teamID != "" {
+		stored.TeamID = teamID
+	}
+	if allowed != nil && !allowed(r.jsonToEntity(&stored)) {
+		return kvstore.ErrAccessDenied
 	}
 	if stored.Scope == "" {
 		stored.Scope = entities.ScopeUser
@@ -427,14 +502,17 @@ func (r *KubernetesSessionProfileRepository) TransferOwnership(ctx context.Conte
 	// credentials and personal Secret references. They must not become
 	// restorable by the target owner.
 	stored.Versions = nil
+	stored.Version = normalizeSessionProfileVersion(stored.Version) + 1
 	stored.Scope, stored.UserID, stored.TeamID, stored.UpdatedAt = target.Scope, target.OwnerID, target.TeamID, time.Now()
 	if target.Scope != entities.ScopeTeam {
 		stored.TeamID = ""
 	}
 	candidate := r.jsonToEntity(&stored)
-	profiles, err := r.loadProfiles(ctx, portrepos.SessionProfileFilter{})
-	if err != nil {
-		return err
+	if r.atomicStore == nil {
+		profiles, err = r.loadProfiles(ctx, portrepos.SessionProfileFilter{})
+		if err != nil {
+			return err
+		}
 	}
 	if err := validateSessionProfileGraph(profiles, candidate); err != nil {
 		return fmt.Errorf("%w: %v", portrepos.ErrSessionProfileGraphConflict, err)
@@ -457,7 +535,26 @@ func (r *KubernetesSessionProfileRepository) TransferOwnership(ctx context.Conte
 		secret.Labels[LabelSessionProfileTeamIDHash] = services.HashTeamID(stored.TeamID)
 		secret.Annotations[AnnotationSessionProfileTeamID] = stored.TeamID
 	}
-	if _, err := r.client.CoreV1().Secrets(r.namespace).Update(authzscope.WithOwnershipTransfer(ctx), secret, metav1.UpdateOptions{}); err != nil {
+	ctx = authzscope.WithOwnershipTransfer(ctx)
+	if r.atomicStore != nil {
+		version, err := strconv.ParseInt(secret.ResourceVersion, 10, 64)
+		if err != nil {
+			return fmt.Errorf("parse session profile resource version: %w", err)
+		}
+		record, err := secretToRecord(secret, version)
+		if err != nil {
+			return err
+		}
+		_, err = r.atomicStore.(kvstore.AtomicMutator).ApplyAtomically(ctx, []kvstore.Mutation{
+			{Type: kvstore.MutationUpdate, Record: record},
+			{Type: kvstore.MutationUpdate, Record: revision},
+		})
+		if stderrors.Is(err, kvstore.ErrConflict) {
+			return portrepos.ErrResourceOwnershipConflict
+		}
+		return err
+	}
+	if _, err := r.client.CoreV1().Secrets(r.namespace).Update(ctx, secret, metav1.UpdateOptions{}); err != nil {
 		if apierrors.IsConflict(err) {
 			return portrepos.ErrResourceOwnershipConflict
 		}
@@ -466,7 +563,7 @@ func (r *KubernetesSessionProfileRepository) TransferOwnership(ctx context.Conte
 	return nil
 }
 
-func (r *KubernetesSessionProfileRepository) updateAtomically(ctx context.Context, profile *entities.SessionProfile, expectedVersion int, grant *auth.ProfileWriteGrant) error {
+func (r *KubernetesSessionProfileRepository) updateAtomically(ctx context.Context, profile *entities.SessionProfile, expectedVersion int, matches func(auth.ProfileWriteTarget) bool) error {
 	mutator, ok := r.atomicStore.(kvstore.AtomicMutator)
 	if !ok {
 		return stderrors.New("libSQL session profile repository requires atomic KV updates")
@@ -489,7 +586,7 @@ func (r *KubernetesSessionProfileRepository) updateAtomically(ctx context.Contex
 			return fmt.Errorf("failed to get session profile: %w", err)
 		}
 		profile.SetUpdatedAt(time.Now())
-		secret, err := r.buildVersionedProfileSecret(ctx, profile, secretName, expectedVersion, grant)
+		secret, err := r.buildVersionedProfileSecret(ctx, profile, secretName, expectedVersion, matches)
 		if err != nil {
 			return err
 		}
@@ -605,15 +702,36 @@ func sessionProfileInheritanceEdgeAllowed(source, child *entities.SessionProfile
 }
 
 // Delete removes a session profile by ID
-func (r *KubernetesSessionProfileRepository) Delete(ctx context.Context, id string) error {
+func (r *KubernetesSessionProfileRepository) Delete(ctx context.Context, id string, grant auth.ProfileDeleteGrant) error {
+	return r.delete(ctx, id, func(target auth.ProfileWriteTarget) bool {
+		return grant.Matches(ctx, target)
+	})
+}
+
+func (r *KubernetesSessionProfileRepository) delete(ctx context.Context, id string, matches func(auth.ProfileWriteTarget) bool) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.atomicStore != nil {
-		return r.deleteAtomically(ctx, id)
+		return r.deleteAtomically(ctx, id, matches)
 	}
 
 	secretName := sessionProfileSecretName(id)
-	err := r.client.CoreV1().Secrets(r.namespace).Delete(ctx, secretName, metav1.DeleteOptions{})
+	secret, err := r.client.CoreV1().Secrets(r.namespace).Get(ctx, secretName, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return entities.ErrSessionProfileNotFound{ID: id}
+	}
+	if err != nil {
+		return err
+	}
+	if err := matchProfileDeletion(secret, matches); err != nil {
+		return err
+	}
+	err = r.client.CoreV1().Secrets(r.namespace).Delete(ctx, secretName, metav1.DeleteOptions{
+		Preconditions: &metav1.Preconditions{ResourceVersion: &secret.ResourceVersion},
+	})
+	if apierrors.IsConflict(err) {
+		return portrepos.ErrSessionProfileGraphConflict
+	}
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			return entities.ErrSessionProfileNotFound{ID: id}
@@ -624,7 +742,18 @@ func (r *KubernetesSessionProfileRepository) Delete(ctx context.Context, id stri
 	return nil
 }
 
-func (r *KubernetesSessionProfileRepository) deleteAtomically(ctx context.Context, id string) error {
+func matchProfileDeletion(secret *corev1.Secret, matches func(auth.ProfileWriteTarget) bool) error {
+	var stored sessionProfileJSON
+	if err := json.Unmarshal(secret.Data[SecretKeySessionProfile], &stored); err != nil {
+		return err
+	}
+	if matches != nil && !matches(profileSecretTarget(secret, &stored)) {
+		return portrepos.ErrSessionProfileGraphConflict
+	}
+	return nil
+}
+
+func (r *KubernetesSessionProfileRepository) deleteAtomically(ctx context.Context, id string, matches func(auth.ProfileWriteTarget) bool) error {
 	mutator := r.atomicStore.(kvstore.AtomicMutator)
 	for attempt := 0; attempt < 4; attempt++ {
 		revision, profiles, err := r.graphSnapshot(ctx)
@@ -647,6 +776,9 @@ func (r *KubernetesSessionProfileRepository) deleteAtomically(ctx context.Contex
 		}
 		secret, err := r.client.CoreV1().Secrets(r.namespace).Get(ctx, sessionProfileSecretName(id), metav1.GetOptions{})
 		if err != nil {
+			return err
+		}
+		if err := matchProfileDeletion(secret, matches); err != nil {
 			return err
 		}
 		version, err := strconv.ParseInt(secret.ResourceVersion, 10, 64)
@@ -799,7 +931,7 @@ func (r *KubernetesSessionProfileRepository) replaceProfileSecret(ctx context.Co
 	return nil
 }
 
-func (r *KubernetesSessionProfileRepository) buildVersionedProfileSecret(ctx context.Context, profile *entities.SessionProfile, secretName string, expectedVersion int, grant *auth.ProfileWriteGrant) (*corev1.Secret, error) {
+func (r *KubernetesSessionProfileRepository) buildVersionedProfileSecret(ctx context.Context, profile *entities.SessionProfile, secretName string, expectedVersion int, matches func(auth.ProfileWriteTarget) bool) (*corev1.Secret, error) {
 	existing, err := r.client.CoreV1().Secrets(r.namespace).Get(ctx, secretName, metav1.GetOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("failed to get existing session profile: %w", err)
@@ -809,18 +941,8 @@ func (r *KubernetesSessionProfileRepository) buildVersionedProfileSecret(ctx con
 		return nil, fmt.Errorf("failed to decode existing session profile: %w", err)
 	}
 	stored.Version = normalizeSessionProfileVersion(stored.Version)
-	if grant != nil {
-		teamID := stored.TeamID
-		if annotated := existing.Annotations[AnnotationSessionProfileTeamID]; annotated != "" {
-			teamID = annotated
-		}
-		target := auth.ProfileWriteTarget{
-			ID: stored.ID, Scope: authzscope.ResourceScope(string(stored.Scope), stored.UserID, teamID),
-			Version: stored.Version, CreatedAt: stored.CreatedAt,
-		}
-		if !grant.Matches(ctx, target) {
-			return nil, portrepos.ErrSessionProfileGraphConflict
-		}
+	if matches != nil && !matches(profileSecretTarget(existing, &stored)) {
+		return nil, portrepos.ErrSessionProfileGraphConflict
 	}
 	if expectedVersion != 0 && stored.Version != expectedVersion {
 		return nil, portrepos.ErrSessionProfileGraphConflict
@@ -850,6 +972,21 @@ func (r *KubernetesSessionProfileRepository) buildVersionedProfileSecret(ctx con
 	}
 	replacement.Data[SecretKeySessionProfile] = data
 	return replacement, nil
+}
+
+func profileSecretTarget(secret *corev1.Secret, profile *sessionProfileJSON) auth.ProfileWriteTarget {
+	target := profileStoredTarget(profile)
+	if teamID := secret.Annotations[AnnotationSessionProfileTeamID]; teamID != "" {
+		target.Scope = authzscope.ResourceScope(string(profile.Scope), profile.UserID, teamID)
+	}
+	return target
+}
+
+func profileStoredTarget(profile *sessionProfileJSON) auth.ProfileWriteTarget {
+	return auth.ProfileWriteTarget{
+		ID: profile.ID, Scope: authzscope.ResourceScope(string(profile.Scope), profile.UserID, profile.TeamID),
+		Version: normalizeSessionProfileVersion(profile.Version), CreatedAt: profile.CreatedAt,
+	}
 }
 
 func normalizeSessionProfileVersion(version int) int {

@@ -91,7 +91,7 @@ func TestSessionProfileWriteGrant(t *testing.T) {
 	var token tokenStateCreateResponse
 	request(t, c, http.MethodPost, "/api-tokens", map[string]any{
 		"name": apitest.UniqueName(), "scope": "team", "team_id": team.ID,
-		"permissions": []string{"session:read", "session:update"},
+		"permissions": []string{"session:read", "session:create", "session:update"},
 		"expires_at":  time.Now().Add(10 * time.Minute).UTC().Format(time.RFC3339),
 	}, &token, http.StatusCreated)
 	if token.Token.ID == "" || token.PlaintextToken == "" {
@@ -108,6 +108,7 @@ func TestSessionProfileWriteGrant(t *testing.T) {
 	}
 	path := "/session-profiles/" + url.PathEscape(profile.ID)
 	cleanupAuthorizationResource(t, c, path)
+	originalName := profile.Name
 	name := apitest.UniqueName()
 	patch := map[string]string{"name": name}
 	request(t, c.WithBearer(token.PlaintextToken), http.MethodPut, path, patch, nil, http.StatusForbidden, http.StatusNotFound)
@@ -120,4 +121,35 @@ func TestSessionProfileWriteGrant(t *testing.T) {
 	if profile.Name != name || profile.Version != 2 {
 		t.Fatalf("unexpected updated profile: %+v", profile)
 	}
+
+	rollback := map[string]int{"version": 1}
+	teamClient := c.WithBearer(token.PlaintextToken)
+	request(t, teamClient, http.MethodPost, path+"/rollback", rollback, nil, http.StatusForbidden, http.StatusNotFound)
+	request(t, teamClient, http.MethodDelete, path, nil, nil, http.StatusForbidden, http.StatusNotFound)
+	request(t, c, http.MethodGet, path, nil, &unchanged, http.StatusOK)
+	if unchanged.Version != 2 || unchanged.Name != name {
+		t.Fatalf("another scope changed the personal profile: %+v", unchanged)
+	}
+	request(t, c, http.MethodPost, path+"/rollback", rollback, &profile, http.StatusOK)
+	if profile.Version != 3 || profile.Name != originalName {
+		t.Fatalf("unexpected rolled-back profile: %+v", profile)
+	}
+	transfer := map[string]string{
+		"resource_type": "session_profile", "resource_id": profile.ID,
+		"target_scope": "team", "target_team_id": team.ID,
+	}
+	request(t, teamClient, http.MethodPost, "/resources/transfer", transfer, nil, http.StatusForbidden, http.StatusNotFound)
+	var copied transferResult
+	request(t, c, http.MethodPost, "/resources/transfer", transfer, &copied, http.StatusOK)
+	if copied.Status != "copied" || copied.TargetResourceID == "" || copied.TargetResourceID == profile.ID {
+		t.Fatalf("unexpected profile copy: %+v", copied)
+	}
+	copiedPath := "/session-profiles/" + url.PathEscape(copied.TargetResourceID)
+	cleanupAuthorizationResource(t, c, copiedPath)
+	request(t, teamClient, http.MethodPut, copiedPath, patch, &profile, http.StatusOK)
+	request(t, teamClient, http.MethodPost, copiedPath+"/rollback", rollback, &profile, http.StatusOK)
+	request(t, teamClient, http.MethodDelete, copiedPath, nil, nil, http.StatusNoContent)
+
+	request(t, c, http.MethodDelete, path, nil, nil, http.StatusNoContent)
+	request(t, c, http.MethodGet, path, nil, nil, http.StatusNotFound)
 }

@@ -36,7 +36,7 @@ func TestProfileConnectionsEncryptedRoundTrip(t *testing.T) {
 	cfg.SetPiConnection(&modelprovider.Connection{Mode: "openai_compatible", BaseURL: "https://example.com/v1", Model: "pi-model", Authentication: "api_key", APIKey: "profile-pi-secret"})
 	profile := entities.NewSessionProfile("profile", "Profile", "user")
 	profile.SetConfig(cfg)
-	require.NoError(t, repo.Create(ctx, profile))
+	require.NoError(t, repo.create(ctx, profile, nil))
 	stored, err := client.CoreV1().Secrets("test").Get(ctx, sessionProfileSecretName("profile"), metav1.GetOptions{})
 	require.NoError(t, err)
 	require.NotContains(t, string(stored.Data[SecretKeySessionProfile]), "profile-codex-secret")
@@ -70,5 +70,5 @@ func TestProfileConnectionsEncryptedRoundTrip(t *testing.T) {
 	require.Error(t, repo.updateProfile(ctx, profile, nil))
 	// Inherited connections still work on installations without encryption.
 	plain := entities.NewSessionProfile("plain", "Inherited", "user")
-	require.NoError(t, repo.Create(ctx, plain))
+	require.NoError(t, repo.create(ctx, plain, nil))
 }

@@ -66,7 +66,7 @@ func (c *ResourceTransferController) TransferResource(ctx echo.Context) error {
 func transferError(err error) error {
 	msg := err.Error()
 	switch {
-	case errors.Is(err, portrepos.ErrResourceOwnershipConflict):
+	case errors.Is(err, portrepos.ErrResourceOwnershipConflict), errors.Is(err, portrepos.ErrSessionProfileGraphConflict):
 		return echo.NewHTTPError(http.StatusConflict, msg)
 	case msg == "authentication required":
 		return echo.NewHTTPError(http.StatusUnauthorized, msg)
