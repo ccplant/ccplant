@@ -70,6 +70,16 @@ func authorizeRecord(ctx context.Context, record Record, operation string) bool 
 		return true
 	}
 	allowed := principalCanAccess(principal, record.Labels)
+	shadowAllowed, resolved := scopeAccess(principal, resolveLegacyScope(record.Labels))
+	if !resolved || shadowAllowed != allowed {
+		level := slog.LevelWarn
+		if !resolved {
+			level = slog.LevelInfo
+		}
+		slog.Log(ctx, level, "kv scope authorization shadow difference",
+			"resource_hash", shortAuditHash(string(record.Kind)+"\x00"+record.Namespace+"\x00"+record.Key),
+			"operation", operation, "resolved", resolved, "legacy_allowed", allowed, "shadow_allowed", shadowAllowed)
+	}
 	auditStorageAccess(principal.ActorID, scope, record, operation, allowed)
 	return allowed
 }
