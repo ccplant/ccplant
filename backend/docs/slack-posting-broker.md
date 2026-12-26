@@ -87,13 +87,13 @@ Slack's JSON, form and multipart request bodies. For uploads, call
 call `files.completeUploadExternal` through the socket. The Bot needs
 `files:write` and the session needs network access to the returned upload URL.
 
-For the Node Slack SDK with custom Fetch support, use an Undici agent with
-the provisioner socket. The HTTP URL supplies the request path. File bytes
-still go directly to Slack's HTTPS upload endpoint.
+On Node.js 22, install `@slack/web-api` with custom Fetch support and `undici@6`.
+Use the provisioner socket for Slack Web API requests. File bytes still go
+directly to Slack's HTTPS upload endpoint.
 
 ```js
 import { WebClient } from '@slack/web-api'
-import { Agent, fetch } from 'undici'
+import { Agent } from 'undici'
 
 const endpoint = process.env.AGENTAPI_PROXY_ENDPOINT
 if (!endpoint?.startsWith('unix:///')) {
@@ -106,9 +106,9 @@ const slack = new WebClient(undefined, {
   allowAbsoluteUrls: false,
   fetch(input, init) {
     if (new URL(input.url ?? input).origin === 'http://unix') {
-      return fetch(input, { ...init, dispatcher, redirect: 'error' })
+      return globalThis.fetch(input, { ...init, dispatcher, redirect: 'error' })
     }
-    return fetch(input, init)
+    return globalThis.fetch(input, init)
   },
 })
 ```
