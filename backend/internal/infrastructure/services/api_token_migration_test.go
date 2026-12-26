@@ -23,7 +23,7 @@ func (r *fakePersonalRepo) FindByUserID(_ context.Context, id entities.UserID) (
 	if k, ok := r.keys[id]; ok {
 		return k, nil
 	}
-	return nil, &notFoundError{}
+	return nil, entities.ErrPersonalAPIKeyNotFound
 }
 func (r *fakePersonalRepo) Save(_ context.Context, k *entities.PersonalAPIKey) error {
 	r.keys[k.UserID()] = k
@@ -58,7 +58,7 @@ func (r *fakeTeamConfigRepo) FindByTeamID(_ context.Context, teamID string) (*en
 	if c, ok := r.configs[teamID]; ok {
 		return c, nil
 	}
-	return nil, &notFoundError{}
+	return nil, errors.New("team config not found")
 }
 func (r *fakeTeamConfigRepo) Delete(_ context.Context, teamID string) error {
 	delete(r.configs, teamID)

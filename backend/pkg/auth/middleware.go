@@ -201,6 +201,8 @@ func AuthMiddleware(provider config.Provider, authService services.AuthService) 
 			// Try GitHub authentication (placeholder for now)
 			if cfg.Auth.GitHub != nil && cfg.Auth.GitHub.Enabled {
 				if user, err = tryInternalGitHubAuth(c, cfg, authService); err == nil {
+					user = user.Clone()
+					user.AddPermission(entities.PermissionPersonalAPIKeyRevoke)
 					c.Set("internal_user", user)
 					telemetry.SetAttributes(c.Request().Context(), telemetry.String("auth.method", "github"))
 					token := ExtractTokenFromHeader(c.Request().Header.Get(cfg.Auth.GitHub.TokenHeader))
@@ -344,7 +346,7 @@ func attachStoragePrincipal(c echo.Context, authzCtx *AuthorizationContext) {
 		TeamIDs: authzCtx.TeamScope.Teams, Admin: authzCtx.TeamScope.IsAdmin,
 	}
 	var permissions []entities.Permission
-	for _, permission := range append(entities.ProfilePermissions(), entities.PermissionPersonalAPIKeyRead, entities.PermissionPersonalAPIKeyIssue) {
+	for _, permission := range append(entities.ProfilePermissions(), entities.PermissionPersonalAPIKeyRead, entities.PermissionPersonalAPIKeyIssue, entities.PermissionPersonalAPIKeyRevoke) {
 		if authzCtx.User.HasPermission(permission) {
 			permissions = append(permissions, permission)
 		}

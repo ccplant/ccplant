@@ -1,10 +1,19 @@
 package entities
 
-import "slices"
+import (
+	"errors"
+	"slices"
+)
+
+var (
+	ErrPersonalAPIKeyNotFound = errors.New("personal API key not found")
+	ErrPersonalAPIKeyConflict = errors.New("personal API key changed concurrently")
+)
 
 const (
-	PermissionPersonalAPIKeyRead  Permission = "personal_api_key:read"
-	PermissionPersonalAPIKeyIssue Permission = "personal_api_key:issue"
+	PermissionPersonalAPIKeyRevoke Permission = "personal_api_key:revoke"
+	PermissionPersonalAPIKeyRead   Permission = "personal_api_key:read"
+	PermissionPersonalAPIKeyIssue  Permission = "personal_api_key:issue"
 )
 
 // InheritLegacyPersonalAPIKeyPermissions preserves the two operations

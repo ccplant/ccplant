@@ -426,6 +426,9 @@ func (u *User) HasPermission(permission Permission) bool {
 		return u.IsAdmin() || slices.Contains(u.permissions, permission) ||
 			(!u.namedAPIToken && legacy != "" && slices.Contains(u.permissions, legacy))
 	}
+	if permission == PermissionPersonalAPIKeyRevoke {
+		return u.UserType() != UserTypeServiceAccount && (u.IsAdmin() || slices.Contains(u.permissions, permission))
+	}
 	if permission == PermissionPersonalAPIKeyRead || permission == PermissionPersonalAPIKeyIssue {
 		return u.UserType() != UserTypeServiceAccount && (u.IsAdmin() ||
 			slices.Contains(u.permissions, permission) ||

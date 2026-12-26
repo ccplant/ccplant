@@ -812,19 +812,15 @@ func NewServer(cfg *config.Config, verbose bool) *Server {
 		}
 	}
 
-	// Bootstrap personal API keys (Kubernetes mode only)
-	if k8sSessionManager, ok := s.sessionManager.(*services.KubernetesSessionManager); ok {
-		personalAPIKeyRepo := k8sSessionManager.GetPersonalAPIKeyRepository()
-		if personalAPIKeyRepo != nil {
-			if simpleAuth, ok := container.AuthService.(*services.SimpleAuthService); ok {
-				ctx := context.Background()
-				if err := services.BootstrapPersonalAPIKeys(ctx, simpleAuth, personalAPIKeyRepo); err != nil {
-					log.Printf("[SERVER] Warning: failed to bootstrap personal API keys: %v", err)
-				}
-				// Wire up the auth service as the personal API key loader so keys
-				// created on-the-fly (for new users) are immediately authenticatable.
-				k8sSessionManager.SetPersonalAPIKeyLoader(simpleAuth)
-			}
+	// Load pre-existing keys in every API deployment. The store remains
+	// authoritative when a cached personal key is used.
+	if simpleAuth, ok := container.AuthService.(*services.SimpleAuthService); ok {
+		simpleAuth.SetPersonalAPIKeyLookup(personalAPIKeyRepo)
+		if err := services.BootstrapPersonalAPIKeys(context.Background(), simpleAuth, personalAPIKeyRepo); err != nil {
+			log.Printf("[SERVER] Warning: failed to bootstrap personal API keys: %v", err)
+		}
+		if manager, ok := s.sessionManager.(*services.KubernetesSessionManager); ok {
+			manager.SetPersonalAPIKeyLoader(simpleAuth)
 		}
 	}
 

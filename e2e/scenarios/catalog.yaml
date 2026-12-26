@@ -279,6 +279,13 @@ scenarios:
     package: ./scenarios/api
     test: TestPersonalAPIKeyPermissions
     timeout: 1m
+  - id: api.auth.personal-api-key-lifecycle
+    category: auth
+    description: 専用権限での発行競合、所有スコープ、実キーの失効と再発行を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestPersonalAPIKeyLifecycle
+    timeout: 2m
   - id: api.auth.current-user
     category: auth
     description: 認証済みユーザー情報を取得できる

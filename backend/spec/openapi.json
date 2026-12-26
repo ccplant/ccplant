@@ -6695,6 +6695,10 @@
                     },
                     "exists": {
                       "type": "boolean"
+                    },
+                    "created_at": {
+                      "type": "string",
+                      "format": "date-time"
                     }
                   }
                 }
@@ -6762,6 +6766,39 @@
           },
           "403": {
             "description": "Missing personal API key permission or personal scope"
+          },
+          "409": {
+            "description": "Personal API key changed concurrently"
+          }
+        }
+      },
+      "delete": {
+        "summary": "Revoke the personal API key",
+        "description": "Requires personal_api_key:revoke. Revokes the authenticated user's personal API key. Repeating the request while the key remains revoked succeeds.",
+        "operationId": "revokePersonalAPIKey",
+        "tags": [
+          "API Tokens"
+        ],
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "BearerAuth": []
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Personal API key revoked or absent"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Missing personal API key revoke permission or personal scope"
+          },
+          "409": {
+            "description": "Personal API key changed concurrently"
           }
         }
       }
@@ -12486,6 +12523,7 @@
                 "session_profile:transfer",
                 "personal_api_key:read",
                 "personal_api_key:issue",
+                "personal_api_key:revoke",
                 "admin"
               ]
             },
