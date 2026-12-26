@@ -38,20 +38,12 @@ func NewPersonalAPIKeyController(
 	}
 }
 
-// GetOrCreatePersonalAPIKey handles GET /users/me/api-key and POST /users/me/api-key requests
-// GET returns the existing API key (without revealing the key value for security)
-// POST creates a new API key or regenerates if one already exists
+// GetOrCreatePersonalAPIKey handles POST /users/me/api-key.
 func (c *PersonalAPIKeyController) GetOrCreatePersonalAPIKey(ctx echo.Context) error {
 	setSensitiveResponseHeaders(ctx)
-	// Get authorization context from middleware
-	authzCtx := auth.GetAuthorizationContext(ctx)
-	if authzCtx == nil {
-		return echo.NewHTTPError(http.StatusUnauthorized, "authentication required")
-	}
-
-	userID := entities.UserID(authzCtx.PersonalScope.UserID)
-	if userID == "" {
-		return echo.NewHTTPError(http.StatusBadRequest, "user ID is required")
+	userID, err := authorizePersonalAPIKey(ctx, entities.PermissionPersonalAPIKeyIssue)
+	if err != nil {
+		return err
 	}
 
 	// Execute use case
@@ -71,9 +63,6 @@ func (c *PersonalAPIKeyController) GetOrCreatePersonalAPIKey(ctx echo.Context) e
 		}
 	}
 
-	// Return API key details
-	// Note: For GET requests, we might want to hide the actual key value for security
-	// For POST requests (creation), we return the full key so user can save it
 	response := map[string]interface{}{
 		"user_id":    string(apiKey.UserID()),
 		"api_key":    apiKey.APIKey(), // Return full key (user should save this)
@@ -88,15 +77,27 @@ func (c *PersonalAPIKeyController) GetOrCreatePersonalAPIKey(ctx echo.Context) e
 // key exists without creating one or returning bearer credential material.
 func (c *PersonalAPIKeyController) GetPersonalAPIKeyMetadata(ctx echo.Context) error {
 	setSensitiveResponseHeaders(ctx)
-	authzCtx := auth.GetAuthorizationContext(ctx)
-	if authzCtx == nil || authzCtx.PersonalScope.UserID == "" {
-		return echo.NewHTTPError(http.StatusUnauthorized, "authentication required")
+	userID, err := authorizePersonalAPIKey(ctx, entities.PermissionPersonalAPIKeyRead)
+	if err != nil {
+		return err
 	}
-	apiKey, err := c.getOrCreateAPIKeyUC.Find(ctx.Request().Context(), entities.UserID(authzCtx.PersonalScope.UserID))
+	apiKey, err := c.getOrCreateAPIKeyUC.Find(ctx.Request().Context(), userID)
 	return ctx.JSON(http.StatusOK, map[string]interface{}{
-		"user_id": authzCtx.PersonalScope.UserID,
+		"user_id": string(userID),
 		"exists":  err == nil && apiKey != nil,
 	})
+}
+
+func authorizePersonalAPIKey(ctx echo.Context, permission entities.Permission) (entities.UserID, error) {
+	actor, ok := auth.AuthenticatedPrincipalFromContext(ctx.Request().Context())
+	if !ok {
+		return "", echo.NewHTTPError(http.StatusUnauthorized, "authentication required")
+	}
+	identity := actor.StorageIdentity()
+	if identity.UserID == "" || identity.ActorID != identity.UserID || !actor.HasPermission(permission) {
+		return "", echo.NewHTTPError(http.StatusForbidden, "insufficient permissions")
+	}
+	return entities.UserID(identity.UserID), nil
 }
 
 func setSensitiveResponseHeaders(ctx echo.Context) {

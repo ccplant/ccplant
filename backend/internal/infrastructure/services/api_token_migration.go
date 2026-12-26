@@ -181,7 +181,7 @@ func buildMigrationPersonalToken(id, secret string, userID entities.UserID, crea
 	return entities.RestoreAPIToken(
 		id, secret, apitoken.DisplayPrefix(secret), "migrated",
 		entities.APITokenScopeUser, userID, "",
-		entities.InheritLegacyProfilePermissions(defaultMigrationPermissions), nil, userID,
+		entities.InheritLegacyPersonalAPIKeyPermissions(entities.InheritLegacyProfilePermissions(defaultMigrationPermissions)), nil, userID,
 		createdAt, updatedAt,
 	)
 }

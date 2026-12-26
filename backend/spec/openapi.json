@@ -6662,6 +6662,110 @@
         }
       }
     },
+    "/users/me/api-key": {
+      "get": {
+        "summary": "Get personal API key metadata",
+        "description": "Requires personal_api_key:read. Reports whether the authenticated user has a personal API key.",
+        "operationId": "getPersonalAPIKeyMetadata",
+        "tags": [
+          "API Tokens"
+        ],
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "BearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Get personal API key metadata",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "user_id",
+                    "exists"
+                  ],
+                  "properties": {
+                    "user_id": {
+                      "type": "string"
+                    },
+                    "exists": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Missing personal API key permission or personal scope"
+          }
+        }
+      },
+      "post": {
+        "summary": "Get or issue a personal API key",
+        "description": "Requires personal_api_key:issue. Returns the existing key or issues one for the authenticated user.",
+        "operationId": "getOrCreatePersonalAPIKey",
+        "tags": [
+          "API Tokens"
+        ],
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "BearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Get or issue a personal API key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "user_id",
+                    "api_key",
+                    "created_at",
+                    "updated_at"
+                  ],
+                  "properties": {
+                    "user_id": {
+                      "type": "string"
+                    },
+                    "api_key": {
+                      "type": "string"
+                    },
+                    "created_at": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "updated_at": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Missing personal API key permission or personal scope"
+          }
+        }
+      }
+    },
     "/api-tokens": {
       "get": {
         "summary": "List API tokens",
@@ -12380,6 +12484,8 @@
                 "session_profile:rollback",
                 "session_profile:copy",
                 "session_profile:transfer",
+                "personal_api_key:read",
+                "personal_api_key:issue",
                 "admin"
               ]
             },

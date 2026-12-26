@@ -426,6 +426,11 @@ func (u *User) HasPermission(permission Permission) bool {
 		return u.IsAdmin() || slices.Contains(u.permissions, permission) ||
 			(!u.namedAPIToken && legacy != "" && slices.Contains(u.permissions, legacy))
 	}
+	if permission == PermissionPersonalAPIKeyRead || permission == PermissionPersonalAPIKeyIssue {
+		return u.UserType() != UserTypeServiceAccount && (u.IsAdmin() ||
+			slices.Contains(u.permissions, permission) ||
+			(!u.namedAPIToken && slices.Contains(u.permissions, PermissionSessionRead)))
+	}
 	target := authzscope.PermissionScope(string(permission))
 	if u.IsAdmin() {
 		return authzscope.Allows(target, target)

@@ -3,6 +3,7 @@ package repositories
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -436,6 +437,8 @@ func TestAPITokenProfilePermissionVersion(t *testing.T) {
 			require.NoError(t, err)
 			require.NotContains(t, current.Permissions(), entities.PermissionProfileUpdate)
 			require.NotContains(t, current.Permissions(), entities.PermissionProfileRead)
+			require.NotContains(t, current.Permissions(), entities.PermissionPersonalAPIKeyRead)
+			require.NotContains(t, current.Permissions(), entities.PermissionPersonalAPIKeyIssue)
 
 			var metadata apiTokenMetadataJSON
 			require.NoError(t, json.Unmarshal(secret.Data[SecretKeyAPITokenMetadata], &metadata))
@@ -447,6 +450,21 @@ func TestAPITokenProfilePermissionVersion(t *testing.T) {
 			legacy, err := repo.fromSecret(secret)
 			require.NoError(t, err)
 			require.Contains(t, legacy.Permissions(), entities.PermissionProfileRead)
+			require.Equal(t, tc.token.Scope() == entities.APITokenScopeUser,
+				slices.Contains(legacy.Permissions(), entities.PermissionPersonalAPIKeyRead))
+			require.Equal(t, tc.token.Scope() == entities.APITokenScopeUser,
+				slices.Contains(legacy.Permissions(), entities.PermissionPersonalAPIKeyIssue))
+
+			metadata.PermissionVersion = 1
+			secret.Data[SecretKeyAPITokenMetadata], err = json.Marshal(metadata)
+			require.NoError(t, err)
+			previous, err := repo.fromSecret(secret)
+			require.NoError(t, err)
+			require.NotContains(t, previous.Permissions(), entities.PermissionProfileRead)
+			require.Equal(t, tc.token.Scope() == entities.APITokenScopeUser,
+				slices.Contains(previous.Permissions(), entities.PermissionPersonalAPIKeyRead))
+			require.Equal(t, tc.token.Scope() == entities.APITokenScopeUser,
+				slices.Contains(previous.Permissions(), entities.PermissionPersonalAPIKeyIssue))
 			require.Equal(t, tc.write, legacy.HasPermission(entities.PermissionProfileUpdate))
 			require.Equal(t, tc.write, legacy.HasPermission(entities.PermissionProfileDelete))
 			require.Equal(t, tc.write, legacy.HasPermission(entities.PermissionProfileCopy))

@@ -994,8 +994,8 @@ func (r *Router) registerConditionalRoutes() error {
 	// Add personal API key routes if controller is available (Kubernetes mode only)
 	if r.handlers.personalAPIKeyController != nil {
 		log.Printf("[ROUTES] Registering personal API key endpoints...")
-		r.echo.GET("/users/me/api-key", r.handlers.personalAPIKeyController.GetPersonalAPIKeyMetadata, auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
-		r.echo.POST("/users/me/api-key", r.handlers.personalAPIKeyController.GetOrCreatePersonalAPIKey, auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
+		r.echo.GET("/users/me/api-key", r.handlers.personalAPIKeyController.GetPersonalAPIKeyMetadata)
+		r.echo.POST("/users/me/api-key", r.handlers.personalAPIKeyController.GetOrCreatePersonalAPIKey)
 		log.Printf("[ROUTES] Personal API key endpoints registered")
 	} else {
 		log.Printf("[ROUTES] Personal API key controller not available, skipping personal API key routes")

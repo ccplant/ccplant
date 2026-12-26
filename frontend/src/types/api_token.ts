@@ -30,6 +30,8 @@ export const API_TOKEN_PERMISSIONS = [
   'session_profile:rollback',
   'session_profile:copy',
   'session_profile:transfer',
+  'personal_api_key:read',
+  'personal_api_key:issue',
   'admin',
 ] as const;
 
@@ -48,6 +50,8 @@ export const API_TOKEN_PERMISSION_LABELS: Record<ApiTokenPermission, string> = {
   'session_profile:rollback': 'Session Profile ロールバック (session_profile:rollback)',
   'session_profile:copy': 'Session Profile コピー (session_profile:copy)',
   'session_profile:transfer': 'Session Profile 所有権移譲 (session_profile:transfer)',
+  'personal_api_key:read': '個人 API キーの確認 (personal_api_key:read)',
+  'personal_api_key:issue': '個人 API キーの発行と取得 (personal_api_key:issue)',
   'admin': '管理者 (admin)',
 };
 
