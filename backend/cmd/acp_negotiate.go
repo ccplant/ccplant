@@ -53,19 +53,27 @@ func negotiateACP(ctx context.Context, cwd string, args []string, profile acp.Ag
 		}); err != nil {
 			return nil, err
 		}
-		var response jsonrpc.Message
-		if err := json.NewDecoder(stdout).Decode(&response); err != nil {
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
+		decoder := json.NewDecoder(stdout)
+		for {
+			var response jsonrpc.Message
+			if err := decoder.Decode(&response); err != nil {
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				return nil, fmt.Errorf("read initialize response: %w", err)
 			}
-			return nil, fmt.Errorf("read initialize response: %w", err)
+			if response.JSONRPC == "2.0" && response.Method != "" && response.ID == nil &&
+				response.Result == nil && response.Error == nil {
+				continue
+			}
+			if response.JSONRPC != "2.0" || response.Method != "" || response.ID == nil ||
+				string(*response.ID) != string(id) || (response.Result == nil) == (response.Error == nil) {
+				return nil, fmt.Errorf("invalid ACP initialize response envelope")
+			}
+			if response.Error != nil {
+				return nil, response.Error
+			}
+			return response.Result, nil
 		}
-		if response.JSONRPC != "2.0" || response.Method != "" || response.ID == nil || string(*response.ID) != string(id) {
-			return nil, fmt.Errorf("invalid ACP initialize response envelope")
-		}
-		if response.Error != nil {
-			return nil, response.Error
-		}
-		return response.Result, nil
 	})
 }

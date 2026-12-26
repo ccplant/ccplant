@@ -977,7 +977,7 @@ scenarios:
       model: gpt-5.6-sol
   - id: api.session.acp-protocol-negotiation
     category: session
-    description: ACP v2 initialize、v1 へのプロセス再接続、Codex・Claude・Pi の実 adapter 互換性を検証する
+    description: initialize 応答前の通知、不正な応答の拒否、v1 へのプロセス再接続、Pi の v1 専用 wire と 3 種の実 adapter の互換性を検証する
     kind: go-test
     package: ./scenarios/api
     test: TestACPProtocolNegotiation

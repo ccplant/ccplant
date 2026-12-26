@@ -19,9 +19,9 @@ function resultOf(run) {
   return JSON.parse(run.stdout);
 }
 
-function adapterFixture(dir, behavior) {
+function adapterFixture(dir, behavior, name = 'codex-acp') {
   fs.mkdirSync(dir);
-  const adapter = path.join(dir, 'codex-acp');
+  const adapter = path.join(dir, name);
   fs.writeFileSync(adapter, `#!${process.execPath}
 const fs = require('node:fs');
 const lines = require('node:readline').createInterface({ input: process.stdin });
@@ -32,7 +32,9 @@ lines.on('line', (line) => {
   const params = request.params;
   fs.appendFileSync('wire.jsonl', JSON.stringify({ pid: process.pid, params }) + '\\n');
   const base = { jsonrpc: '2.0', id: request.id };
+  console.log(JSON.stringify({ jsonrpc: '2.0', method: 'fixture/ready' }));
   const responses = {
+    ambiguousResponse: { result: { protocolVersion: 1 }, error: { code: -32602, message: 'Invalid params' } },
     selectV1: { result: { protocolVersion: 1, ignored: true } },
     refuseV2: { error: { code: -32022, message: 'Unsupported protocol version', data: { requested: 2, supported: [1] } } },
     legacyParams: { error: { code: -32602, message: 'Invalid params' } },
@@ -49,9 +51,9 @@ lines.on('line', (line) => {
   return adapter;
 }
 
-function verifyFallback(behavior) {
-  const cwd = path.join(workspace, behavior);
-  const run = initialize(adapterFixture(cwd, behavior), cwd);
+function verifyFallback(behavior, name = 'codex-acp') {
+  const cwd = path.join(workspace, name + '-' + behavior);
+  const run = initialize(adapterFixture(cwd, behavior, name), cwd);
   const messages = fs.readFileSync(path.join(cwd, 'wire.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
   const [{ params: v2, pid: first }, fallback] = messages;
   assert.deepEqual(Object.keys(v2).sort(), ['capabilities', 'info', 'protocolVersion']);
@@ -59,10 +61,13 @@ function verifyFallback(behavior) {
   assert.deepEqual(v2.capabilities, {});
   assert.equal(v2.info.name, 'ccplant');
   assert.ok(v2.info.version);
-  if (['noCommonVersion', 'internalError', 'higherVersion'].includes(behavior)) {
+  if (['noCommonVersion', 'internalError', 'higherVersion', 'ambiguousResponse'].includes(behavior)) {
     assert.ifError(run.error);
     assert.equal(run.status, 1, run.stderr);
     assert.equal(messages.length, 1);
+    if (behavior === 'ambiguousResponse') {
+      assert.match(run.stderr, /invalid ACP initialize response envelope/);
+    }
     return;
   }
   if (behavior === 'unknownV2') {
@@ -83,6 +88,21 @@ function verifyFallback(behavior) {
   assert.equal(response.protocolVersion, 1);
   assert.deepEqual(response.agentCapabilities.fixtureExtension, { kept: true });
   assert.equal(response.ignored, undefined);
+}
+
+function verifyPiWire() {
+  const cwd = path.join(workspace, 'pi-v1');
+  const result = resultOf(initialize(adapterFixture(cwd, 'unknownV2', 'pi-acp'), cwd));
+  const messages = fs.readFileSync(path.join(cwd, 'wire.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+  assert.equal(messages.length, 1);
+  assert.deepEqual(messages[0].params, {
+    protocolVersion: 1,
+    clientCapabilities: {
+      fs: { readTextFile: true, writeTextFile: true },
+      terminal: false,
+    },
+  });
+  assert.equal(result.protocolVersion, 1);
 }
 
 function verifyAdapters() {
@@ -110,9 +130,12 @@ function verifyAdapters() {
 }
 
 try {
-  for (const behavior of ['selectV1', 'refuseV2', 'legacyParams', 'noCommonVersion', 'internalError', 'higherVersion', 'unknownV2']) {
+  for (const behavior of ['selectV1', 'refuseV2', 'legacyParams', 'noCommonVersion', 'internalError', 'higherVersion', 'unknownV2', 'ambiguousResponse']) {
     verifyFallback(behavior);
   }
+  verifyFallback('selectV1', 'claude-agent-acp');
+  verifyFallback('refuseV2', 'claude-agent-acp');
+  verifyPiWire();
   verifyAdapters();
 } finally {
   fs.rmSync(workspace, { recursive: true, force: true });
