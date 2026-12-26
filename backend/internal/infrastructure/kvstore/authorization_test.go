@@ -102,6 +102,9 @@ func TestTeamConfigStorageAcceptsCanonicalTeamPrincipal(t *testing.T) {
 	if !principalCanAccess(principal, labels) {
 		t.Fatal("member could not access its TeamConfig")
 	}
+	if allowed, resolved := scopeAccess(principal, resolveLegacyScope(labels)); !allowed || !resolved {
+		t.Fatalf("TeamConfig shadow = (%v, %v), want (true, true)", allowed, resolved)
+	}
 	if principalCanAccess(authzscope.Principal{TeamIDs: []string{"team-01ARZ3NDEKTSV4RRFFQ69G5FAW"}}, labels) {
 		t.Fatal("a different team could access the TeamConfig")
 	}
@@ -236,5 +239,40 @@ func TestEncryptedStoreSharedRouteGrantCanReadOnlyTheGrantedRoute(t *testing.T) 
 	}
 	if err := store.Delete(shared, KindSecret, "ns", key, route.Version); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("grant permits deletion: %v", err)
+	}
+}
+
+func TestScopeAuthorizationShadow(t *testing.T) {
+	member := authzscope.Principal{UserID: "alice", TeamIDs: []string{"red"}, DelegatedUserIDs: []string{"delegate"}}
+	admin := authzscope.Principal{UserID: "alice", Admin: true}
+	for _, tc := range []struct {
+		name                      string
+		labels                    map[string]string
+		principal                 authzscope.Principal
+		allowed, resolved, legacy bool
+	}{
+		{"member", map[string]string{"agentapi.proxy/team-id": "red"}, member, true, true, true},
+		{"hashed team label", map[string]string{"agentapi.proxy/session-profile-team-id-hash": hashIdentity("red")[:63]}, member, true, true, true},
+		{"creator does not own team record", map[string]string{"agentapi.proxy/team-id": "blue", "agentapi.proxy/user-id": "alice"}, member, false, true, false},
+		{"same ID in another domain", map[string]string{"agentapi.proxy/user-id": "red"}, member, false, true, false},
+		{"owner", map[string]string{"agentapi.proxy/user-id": "alice"}, member, true, true, true},
+		{"delegated owner", map[string]string{"agentapi.proxy/user-id": "delegate"}, member, true, true, true},
+		{"team admin override", map[string]string{"agentapi.proxy/team-id": "blue"}, admin, true, true, true},
+		{"admin cannot access another individual", map[string]string{"agentapi.proxy/user-id": "delegate"}, admin, false, true, false},
+		{"team token", map[string]string{"agentapi.proxy/api-token-owner": "red", "agentapi.proxy/api-token-scope": "team"}, member, true, true, true},
+		{"user token with matching team alias", map[string]string{"agentapi.proxy/api-token-owner": "red", "agentapi.proxy/api-token-scope": "user"}, member, false, true, true},
+		{"ambiguous settings owner", map[string]string{"agentapi.proxy/settings-name": "alice"}, member, false, false, true},
+		{"no owner", nil, member, false, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			allowed, resolved := scopeAccess(tc.principal, resolveLegacyScope(tc.labels))
+			if allowed != tc.allowed || resolved != tc.resolved {
+				t.Fatalf("shadow = (%v, %v), want (%v, %v)", allowed, resolved, tc.allowed, tc.resolved)
+			}
+			ctx := authzscope.WithPrincipal(context.Background(), tc.principal)
+			if enforced := authorizeRecord(ctx, Record{Kind: KindSecret, Labels: tc.labels}, "decrypt"); enforced != tc.legacy {
+				t.Fatalf("enforced = %v, want legacy decision %v", enforced, tc.legacy)
+			}
+		})
 	}
 }
