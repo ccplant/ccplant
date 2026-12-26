@@ -33,7 +33,9 @@ func (r personalUseSettingsRepo) Exists(context.Context, string) (bool, error) {
 }
 func (r personalUseSettingsRepo) List(context.Context) ([]*entities.Settings, error) { return nil, nil }
 
-func (r *personalUseProfileRepo) Create(context.Context, *entities.SessionProfile) error { return nil }
+func (r *personalUseProfileRepo) Create(context.Context, *entities.SessionProfile, auth.ProfileCreateGrant) error {
+	return nil
+}
 func (r *personalUseProfileRepo) Get(_ context.Context, id string) (*entities.SessionProfile, error) {
 	for _, profile := range r.profiles {
 		if profile.ID() == id {
@@ -70,7 +72,9 @@ func (r *personalUseProfileRepo) List(_ context.Context, filter repositories.Ses
 func (r *personalUseProfileRepo) Update(context.Context, *entities.SessionProfile, auth.ProfileWriteGrant) error {
 	return nil
 }
-func (r *personalUseProfileRepo) Delete(context.Context, string) error { return nil }
+func (r *personalUseProfileRepo) Delete(context.Context, string, auth.ProfileDeleteGrant) error {
+	return nil
+}
 
 func TestListPersonalSessionProfilesIncludesProfilesFromUserTeams(t *testing.T) {
 	personal := entities.NewSessionProfile("personal", "Personal", "alice")

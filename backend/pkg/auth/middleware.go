@@ -10,6 +10,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -342,7 +343,16 @@ func attachStoragePrincipal(c echo.Context, authzCtx *AuthorizationContext) {
 		ActorID: string(authzCtx.User.ID()), UserID: authzCtx.PersonalScope.UserID,
 		TeamIDs: authzCtx.TeamScope.Teams, Admin: authzCtx.TeamScope.IsAdmin,
 	}
-	ctx := withAuthenticatedPrincipal(c.Request().Context(), principal)
+	var permissions []entities.Permission
+	for _, permission := range entities.ProfilePermissions() {
+		if authzCtx.User.HasPermission(permission) {
+			permissions = append(permissions, permission)
+		}
+	}
+	if authzCtx.User.IsAdmin() || slices.Contains(authzCtx.User.Permissions(), entities.PermissionSessionCreate) {
+		permissions = append(permissions, entities.PermissionSessionCreate)
+	}
+	ctx := withAuthenticatedPrincipal(c.Request().Context(), principal, permissions...)
 	c.SetRequest(c.Request().WithContext(authzscope.WithPrincipal(ctx, principal)))
 }
 
@@ -696,4 +706,19 @@ func skipAuthForHMACRequest(c echo.Context, hmacSecret string) bool {
 	msg := hmacutil.BuildMessage(c.Request().Method, pathWithQuery, ts, body)
 
 	return hmacutil.Verify([]byte(hmacSecret), msg, sig)
+}
+
+// RequireProfileRead checks the credential's resource permission. The
+// controller still resolves which profiles the authenticated actor may read.
+func RequireProfileRead(next echo.HandlerFunc) echo.HandlerFunc {
+	return func(c echo.Context) error {
+		actor, ok := AuthenticatedPrincipalFromContext(c.Request().Context())
+		if !ok {
+			return echo.NewHTTPError(http.StatusUnauthorized, "Authentication required")
+		}
+		if !actor.HasPermission(entities.PermissionProfileRead) {
+			return echo.NewHTTPError(http.StatusForbidden, "Insufficient permissions")
+		}
+		return next(c)
+	}
 }

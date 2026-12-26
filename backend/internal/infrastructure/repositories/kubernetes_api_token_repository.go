@@ -44,20 +44,23 @@ const (
 	APITokenSecretPrefix = "agentapi-api-token-"
 )
 
+const explicitAPITokenPermissionVersion = 1
+
 // apiTokenMetadataJSON is the JSON representation of token metadata stored in
 // the Secret. It intentionally excludes the plaintext secret.
 type apiTokenMetadataJSON struct {
-	ID          string    `json:"id"`
-	Name        string    `json:"name"`
-	Scope       string    `json:"scope"`
-	UserID      string    `json:"user_id"`
-	TeamID      string    `json:"team_id,omitempty"`
-	Permissions []string  `json:"permissions"`
-	TokenPrefix string    `json:"token_prefix"`
-	ExpiresAt   *string   `json:"expires_at,omitempty"`
-	CreatedBy   string    `json:"created_by"`
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	PermissionVersion int       `json:"permission_version,omitempty"`
+	ID                string    `json:"id"`
+	Name              string    `json:"name"`
+	Scope             string    `json:"scope"`
+	UserID            string    `json:"user_id"`
+	TeamID            string    `json:"team_id,omitempty"`
+	Permissions       []string  `json:"permissions"`
+	TokenPrefix       string    `json:"token_prefix"`
+	ExpiresAt         *string   `json:"expires_at,omitempty"`
+	CreatedBy         string    `json:"created_by"`
+	CreatedAt         time.Time `json:"created_at"`
+	UpdatedAt         time.Time `json:"updated_at"`
 }
 
 // KubernetesAPITokenRepository implements APITokenRepository using one
@@ -279,17 +282,18 @@ func (r *KubernetesAPITokenRepository) toJSON(token *entities.APIToken) ([]byte,
 		expiresAt = &s
 	}
 	return json.Marshal(apiTokenMetadataJSON{
-		ID:          token.ID(),
-		Name:        token.Name(),
-		Scope:       string(token.Scope()),
-		UserID:      string(token.UserID()),
-		TeamID:      token.TeamID(),
-		Permissions: perms,
-		TokenPrefix: token.DisplayPrefix(),
-		ExpiresAt:   expiresAt,
-		CreatedBy:   string(token.CreatedBy()),
-		CreatedAt:   token.CreatedAt(),
-		UpdatedAt:   token.UpdatedAt(),
+		ID:                token.ID(),
+		Name:              token.Name(),
+		Scope:             string(token.Scope()),
+		UserID:            string(token.UserID()),
+		TeamID:            token.TeamID(),
+		Permissions:       perms,
+		PermissionVersion: explicitAPITokenPermissionVersion,
+		TokenPrefix:       token.DisplayPrefix(),
+		ExpiresAt:         expiresAt,
+		CreatedBy:         string(token.CreatedBy()),
+		CreatedAt:         token.CreatedAt(),
+		UpdatedAt:         token.UpdatedAt(),
 	})
 }
 
@@ -313,6 +317,9 @@ func (r *KubernetesAPITokenRepository) fromSecret(secret *corev1.Secret) (*entit
 		perms[i] = entities.Permission(p)
 	}
 
+	if meta.PermissionVersion == 0 {
+		perms = entities.InheritLegacyProfilePermissions(perms)
+	}
 	var expiresAt *time.Time
 	if meta.ExpiresAt != nil {
 		t, err := time.Parse(time.RFC3339Nano, *meta.ExpiresAt)

@@ -17,13 +17,19 @@ export type ApiTokenScope = 'personal' | 'team';
 /**
  * Permissions offered when creating a token. Mirrors the proxy RBAC model
  * (internal/domain/entities/user.go) and the OpenAPI `CreateAPITokenRequest`
- * enum: session:create, session:read, session:update, session:delete, admin.
  */
 export const API_TOKEN_PERMISSIONS = [
   'session:create',
   'session:read',
   'session:update',
   'session:delete',
+  'session_profile:read',
+  'session_profile:create',
+  'session_profile:update',
+  'session_profile:delete',
+  'session_profile:rollback',
+  'session_profile:copy',
+  'session_profile:transfer',
   'admin',
 ] as const;
 
@@ -35,6 +41,13 @@ export const API_TOKEN_PERMISSION_LABELS: Record<ApiTokenPermission, string> = {
   'session:read': 'セッション読み取り (session:read)',
   'session:update': 'セッション更新 (session:update)',
   'session:delete': 'セッション削除 (session:delete)',
+  'session_profile:read': 'Session Profile 読み取り (session_profile:read)',
+  'session_profile:create': 'Session Profile 作成 (session_profile:create)',
+  'session_profile:update': 'Session Profile 更新 (session_profile:update)',
+  'session_profile:delete': 'Session Profile 削除 (session_profile:delete)',
+  'session_profile:rollback': 'Session Profile ロールバック (session_profile:rollback)',
+  'session_profile:copy': 'Session Profile コピー (session_profile:copy)',
+  'session_profile:transfer': 'Session Profile 所有権移譲 (session_profile:transfer)',
   'admin': '管理者 (admin)',
 };
 

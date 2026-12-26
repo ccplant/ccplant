@@ -25,7 +25,7 @@ type SessionProfileFilter struct {
 // SessionProfileRepository defines the interface for session profile data persistence
 type SessionProfileRepository interface {
 	// Create creates a new session profile
-	Create(ctx context.Context, profile *entities.SessionProfile) error
+	Create(ctx context.Context, profile *entities.SessionProfile, grant auth.ProfileCreateGrant) error
 
 	// Get retrieves a session profile by ID
 	Get(ctx context.Context, id string) (*entities.SessionProfile, error)
@@ -37,12 +37,17 @@ type SessionProfileRepository interface {
 	Update(ctx context.Context, profile *entities.SessionProfile, grant auth.ProfileWriteGrant) error
 
 	// Delete removes a session profile by ID
-	Delete(ctx context.Context, id string) error
+	Delete(ctx context.Context, id string, grant auth.ProfileDeleteGrant) error
+}
+
+// SessionProfileCopier creates a new profile from an authorized source revision.
+type SessionProfileCopier interface {
+	Copy(ctx context.Context, source, destination *entities.SessionProfile, grant auth.ProfileCopyGrant) error
 }
 
 // SessionProfileSecretDetacher removes assignments to a Secret in an authorized Settings scope.
 type SessionProfileSecretDetacher interface {
-	DetachSettingsSecret(ctx context.Context, owner, id string) error
+	DetachSettingsSecret(ctx context.Context, owner, id string, grant auth.ProfileSecretDetachGrant) error
 }
 
 // SessionProfileVersionRepository exposes retained immutable profile revisions.
@@ -53,5 +58,5 @@ type SessionProfileVersionRepository interface {
 
 	GetVersion(ctx context.Context, id string, version int) (*entities.SessionProfile, error)
 	ListVersions(ctx context.Context, id string) ([]*entities.SessionProfile, error)
-	Rollback(ctx context.Context, id string, version int) (*entities.SessionProfile, error)
+	Rollback(ctx context.Context, id string, version int, grant auth.ProfileRollbackGrant) (*entities.SessionProfile, error)
 }

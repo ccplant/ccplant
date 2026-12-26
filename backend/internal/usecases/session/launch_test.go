@@ -88,7 +88,7 @@ func (r *fakeLaunchSettingsRepo) Exists(context.Context, string) (bool, error) {
 }
 func (r *fakeLaunchSettingsRepo) List(context.Context) ([]*entities.Settings, error) { return nil, nil }
 
-func (r *fakeSessionProfileRepo) Create(context.Context, *entities.SessionProfile) error {
+func (r *fakeSessionProfileRepo) Create(context.Context, *entities.SessionProfile, auth.ProfileCreateGrant) error {
 	return nil
 }
 func (r *fakeSessionProfileRepo) Get(_ context.Context, id string) (*entities.SessionProfile, error) {
@@ -127,7 +127,9 @@ func (r *fakeSessionProfileRepo) List(_ context.Context, filter repositories.Ses
 func (r *fakeSessionProfileRepo) Update(context.Context, *entities.SessionProfile, auth.ProfileWriteGrant) error {
 	return nil
 }
-func (r *fakeSessionProfileRepo) Delete(context.Context, string) error { return nil }
+func (r *fakeSessionProfileRepo) Delete(context.Context, string, auth.ProfileDeleteGrant) error {
+	return nil
+}
 
 func TestLaunchPropagatesTriggeredUserAndCredentialSource(t *testing.T) {
 	sessionManager := &recordingSessionManager{}

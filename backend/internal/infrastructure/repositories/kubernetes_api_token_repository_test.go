@@ -2,6 +2,7 @@ package repositories
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -10,6 +11,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/kubernetes/fake"
+
+	"github.com/stretchr/testify/require"
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/pkg/apitoken"
@@ -413,5 +416,41 @@ func TestKubernetesAPITokenRepository_RandomGeneratedIDCRUD(t *testing.T) {
 	}
 	if got.ID() != id {
 		t.Errorf("id = %q want %q", got.ID(), id)
+	}
+}
+
+func TestAPITokenProfilePermissionVersion(t *testing.T) {
+	repo := NewKubernetesAPITokenRepository(fake.NewSimpleClientset(), "test")
+	for _, tc := range []struct {
+		name  string
+		token *entities.APIToken
+		write bool
+	}{
+		{"session create", newTestTeamToken("team", "test-team-token"), true},
+		{"session read only", newTestPersonalToken("reader", "test-read-token"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			secret, err := repo.toSecret(tc.token)
+			require.NoError(t, err)
+			current, err := repo.fromSecret(secret)
+			require.NoError(t, err)
+			require.NotContains(t, current.Permissions(), entities.PermissionProfileUpdate)
+			require.NotContains(t, current.Permissions(), entities.PermissionProfileRead)
+
+			var metadata apiTokenMetadataJSON
+			require.NoError(t, json.Unmarshal(secret.Data[SecretKeyAPITokenMetadata], &metadata))
+			require.Equal(t, explicitAPITokenPermissionVersion, metadata.PermissionVersion)
+			metadata.PermissionVersion = 0
+			secret.Data[SecretKeyAPITokenMetadata], err = json.Marshal(metadata)
+			require.NoError(t, err)
+
+			legacy, err := repo.fromSecret(secret)
+			require.NoError(t, err)
+			require.Contains(t, legacy.Permissions(), entities.PermissionProfileRead)
+			require.Equal(t, tc.write, legacy.HasPermission(entities.PermissionProfileUpdate))
+			require.Equal(t, tc.write, legacy.HasPermission(entities.PermissionProfileDelete))
+			require.Equal(t, tc.write, legacy.HasPermission(entities.PermissionProfileCopy))
+			require.NotContains(t, legacy.Permissions(), entities.PermissionProfileTransfer)
+		})
 	}
 }

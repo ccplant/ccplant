@@ -39,6 +39,8 @@ check none
 check unauthenticated
 check other-request
 check stale-target
+check missing-operation-permission
+check other-operation
 
 cd "$root/backend"
-mise x go@1.26.11 -- go test ./pkg/auth ./internal/infrastructure/repositories -run 'ProfileWriteGrant|SessionProfileVersion|LibSQLSessionProfile' -count=1
+mise x go@1.26.11 -- go test ./pkg/auth ./internal/infrastructure/repositories -run 'Profile.*Grant|SessionProfileVersion|LibSQLSessionProfile|APITokenProfilePermissionVersion' -count=1
