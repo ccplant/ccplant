@@ -252,7 +252,6 @@ func init() {
 	reportUsageCmd.Flags().StringVar(&usageAgentType, "agent-type", "", "Agent type recorded with usage events")
 
 	ClientCmd.AddCommand(cycleCmd)
-	ClientCmd.AddCommand(newSlackProxyCmd())
 	ClientCmd.AddCommand(reportUsageCmd)
 	ClientCmd.AddCommand(consumeSecretCmd)
 	ClientCmd.AddCommand(getSecretCmd)

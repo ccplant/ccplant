@@ -149,6 +149,32 @@ func testSlackPostingBroker(t *testing.T, webAPI bool) {
 				t.Fatalf("expected Slack to reject the test credential, got %s", output)
 			}
 		}
+		// Exercise the socket directly from the runtime used by Node Slack clients.
+		nodeCtx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+		defer cancel()
+		output, err := apitest.KubectlCommand(nodeCtx, namespace, "exec", pod, "-c", "agentapi", "--",
+			"env", "AGENTAPI_PROXY_ENDPOINT=unix:///tmp/ccplant/provisioner.sock", "node", "-e", `
+const http = require('node:http')
+const endpoint = process.env.AGENTAPI_PROXY_ENDPOINT
+if (!endpoint?.startsWith('unix:///')) throw new Error('missing provisioner socket')
+const req = http.get({
+  socketPath: endpoint.slice('unix://'.length),
+  path: '/slack/api/auth.test',
+}, res => {
+  res.setEncoding('utf8')
+  let body = ''
+  res.on('data', chunk => { body += chunk })
+  res.on('end', () => {
+    if (res.statusCode !== 200 || JSON.parse(body).error !== 'invalid_auth') {
+      throw new Error('unexpected Slack response: ' + res.statusCode + ' ' + body)
+    }
+  })
+})
+req.setTimeout(10000, () => req.destroy(new Error('Slack socket request timed out')))
+`).CombinedOutput()
+		if err != nil {
+			t.Fatalf("call Slack through the provisioner socket from Node: %v\n%s", err, output)
+		}
 		credential["allow_web_api"] = false
 		credential["allowed_channel_ids"] = []string{allowed}
 		request(t, c, http.MethodPut, profilePath, profileInput(allowed), nil, http.StatusOK)

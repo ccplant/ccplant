@@ -87,10 +87,31 @@ Slack's JSON, form and multipart request bodies. For uploads, call
 call `files.completeUploadExternal` through the socket. The Bot needs
 `files:write` and the session needs network access to the returned upload URL.
 
-For SDKs that require an HTTP base URL, run `ccplant client slack-proxy` inside
-the session and set the SDK's Slack API base URL (for example, `slackApiUrl` in
-Node's `WebClient`) to the printed loopback URL. A placeholder token is
-sufficient if the SDK requires one. Keep the process within the session.
+For the Node Slack SDK with custom Fetch support, use an Undici agent with
+the provisioner socket. The HTTP URL supplies the request path. File bytes
+still go directly to Slack's HTTPS upload endpoint.
+
+```js
+import { WebClient } from '@slack/web-api'
+import { Agent, fetch } from 'undici'
+
+const endpoint = process.env.AGENTAPI_PROXY_ENDPOINT
+if (!endpoint?.startsWith('unix:///')) {
+  throw new Error('The session provisioner socket is unavailable')
+}
+
+const dispatcher = new Agent({ connect: { socketPath: endpoint.slice('unix://'.length) } })
+const slack = new WebClient(undefined, {
+  slackApiUrl: 'http://unix/slack/api/',
+  allowAbsoluteUrls: false,
+  fetch(input, init) {
+    if (new URL(input.url ?? input).origin === 'http://unix') {
+      return fetch(input, { ...init, dispatcher, redirect: 'error' })
+    }
+    return fetch(input, init)
+  },
+})
+```
 
 Generic requests return the upstream HTTP status and payload. The delivery
 records and `dry_run` option are available in channel-restricted posting mode.

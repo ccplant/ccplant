@@ -29,5 +29,7 @@ GET or POST on `http://unix/slack/api/<method>` with Slack's usual parameters
 and content type. CCPlant supplies authentication. Do not use the posting
 dry-run flag in this mode. For file uploads, call `files.getUploadURLExternal`
 through the socket, upload the file directly to the returned Slack URL, then
-call `files.completeUploadExternal` through the socket. For SDKs that need an
-HTTP base URL, use the loopback URL printed by `ccplant client slack-proxy`.
+call `files.completeUploadExternal` through the socket. SDK clients can configure an HTTP transport that dials the same Unix socket
+and uses `http://unix/slack/api/` as the base URL. The socket path comes from
+`AGENTAPI_PROXY_ENDPOINT`. Route Slack HTTPS upload URLs through the normal
+network transport.

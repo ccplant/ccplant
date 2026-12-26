@@ -650,7 +650,7 @@ scenarios:
       manager_namespace: ""
   - id: api.session.slack-web-api-proxy
     category: session
-    description: Slack Web API の GET とフォーム POST の透過転送、およびプロファイル変更後の拒否を実セッションで検証する
+    description: Slack Web API の Unix ソケット経由の転送（curl と Node）、およびプロファイル変更後の拒否を実セッションで検証する
     kind: go-test
     package: ./scenarios/api
     test: TestSlackWebAPIProxy
