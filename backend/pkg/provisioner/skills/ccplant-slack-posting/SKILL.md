@@ -23,3 +23,13 @@ curl -sS --unix-socket "$socket" "http://unix/slack/deliveries/$delivery_id"
 ```
 
 For an authorized live post, call the same POST endpoint without the dry-run query. Confirm Slack returned `ok: true`. A 403 indicates the broker denied the request. For a timeout or other uncertain result, check the delivery record before considering another post. Live responses include the delivery ID in `X-CCPlant-Slack-Delivery-ID` when a record was created.
+
+When the profile grants full Slack Web API access via a settings secret, use
+GET or POST on `http://unix/slack/api/<method>` with Slack's usual parameters
+and content type. CCPlant supplies authentication. Do not use the posting
+dry-run flag in this mode. For file uploads, call `files.getUploadURLExternal`
+through the socket, upload the file directly to the returned Slack URL, then
+call `files.completeUploadExternal` through the socket. SDK clients can configure an HTTP transport that dials the same Unix socket
+and uses `http://unix/slack/api/` as the base URL. The socket path comes from
+`AGENTAPI_PROXY_ENDPOINT`. Route Slack HTTPS upload URLs through the normal
+network transport.

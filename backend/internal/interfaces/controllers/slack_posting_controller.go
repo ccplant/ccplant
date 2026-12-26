@@ -9,6 +9,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -187,7 +188,21 @@ func slackPostingSessionActive(status string) bool {
 	return normalized == entities.SessionStatusActive || normalized == entities.SessionStatusRunning
 }
 
+var slackWebAPIMethod = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9]*(\.[a-zA-Z][a-zA-Z0-9]*)+$`)
+
+func (s *SlackPostingController) Proxy(c echo.Context) error {
+	method := c.Param("method")
+	if !slackWebAPIMethod.MatchString(method) {
+		return echo.ErrNotFound
+	}
+	return s.handleAPI(c, method)
+}
+
 func (s *SlackPostingController) Post(c echo.Context) error {
+	return s.handleAPI(c, "chat.postMessage")
+}
+
+func (s *SlackPostingController) handleAPI(c echo.Context, method string) error {
 	if err := s.authenticate(c); err != nil {
 		return err
 	}
@@ -196,21 +211,13 @@ func (s *SlackPostingController) Post(c echo.Context) error {
 	if err != nil {
 		return echo.ErrBadRequest
 	}
-	dryRuns := query["dry_run"]
-	if len(dryRuns) > 1 || len(dryRuns) == 1 && dryRuns[0] != "true" && dryRuns[0] != "false" {
-		return echo.NewHTTPError(http.StatusBadRequest, "dry_run must be true or false")
-	}
 	id := c.Param("sessionId")
-	payload, channel, err := readSlackPostingPayload(c)
-	if err != nil {
-		return err
-	}
 	record, err := s.records.Get(ctx, "slack-posting-grant-"+id, metav1.GetOptions{})
 	if err != nil {
 		return echo.ErrForbidden
 	}
 	var grant slackPostingGrant
-	if json.Unmarshal([]byte(record.Data["record.json"]), &grant) != nil || !grant.Policy.Allows(channel) {
+	if json.Unmarshal([]byte(record.Data["record.json"]), &grant) != nil || grant.Policy == nil {
 		return echo.ErrForbidden
 	}
 	current, err := s.profiles.Get(ctx, grant.ProfileID)
@@ -219,7 +226,31 @@ func (s *SlackPostingController) Post(c echo.Context) error {
 		return echo.ErrForbidden
 	}
 	policy := current.Config().SlackPosting()
-	if !policy.Allows(channel) || policy.SlackBotID != grant.Policy.SlackBotID || policy.SecretID != grant.Policy.SecretID {
+	if policy == nil || policy.SlackBotID != grant.Policy.SlackBotID || policy.SecretID != grant.Policy.SecretID {
+		return echo.ErrForbidden
+	}
+	if grant.Policy.AllowWebAPI && policy.AllowWebAPI && policy.SecretID != "" {
+		if method == "chat.postMessage" && query.Has("dry_run") {
+			return echo.NewHTTPError(http.StatusBadRequest, "dry_run is only supported for channel-scoped Slack posting")
+		}
+		token, err := s.profileToken(ctx, grant, current)
+		if err != nil {
+			return err
+		}
+		return forwardSlackWebAPI(c, method, query, token)
+	}
+	if method != "chat.postMessage" || c.Request().Method != http.MethodPost {
+		return echo.ErrForbidden
+	}
+	dryRuns := query["dry_run"]
+	if len(dryRuns) > 1 || len(dryRuns) == 1 && dryRuns[0] != "true" && dryRuns[0] != "false" {
+		return echo.NewHTTPError(http.StatusBadRequest, "dry_run must be true or false")
+	}
+	payload, channel, err := readSlackPostingPayload(c)
+	if err != nil {
+		return err
+	}
+	if !grant.Policy.Allows(channel) || !policy.Allows(channel) {
 		return echo.ErrForbidden
 	}
 	var token string

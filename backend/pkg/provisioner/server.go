@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -273,7 +274,7 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.HandleFunc("/github-credentials", s.handleGitHubCredentials)
 	mux.HandleFunc("/herdr/rpc", s.handleHerdrRPC)
 	mux.HandleFunc("/herdr/events", s.handleHerdrEvents)
-	mux.HandleFunc("/slack/api/chat.postMessage", s.handleSlackPosting)
+	mux.HandleFunc("/slack/api/", s.handleSlackPosting)
 	mux.HandleFunc("/slack/deliveries/", s.handleSlackPosting)
 	mux.HandleFunc("/notifications/send", s.handleCLIBroker)
 	mux.HandleFunc("/internal/usage-events", s.handleCLIBroker)
@@ -511,6 +512,8 @@ func (s *Server) parentSessionCredential() (parentURL, id, token, query string) 
 	return
 }
 
+var slackAPIPath = regexp.MustCompile(`^/slack/api/[a-zA-Z][a-zA-Z0-9]*(\.[a-zA-Z][a-zA-Z0-9]*)+$`)
+
 func (s *Server) handleSlackPosting(w http.ResponseWriter, r *http.Request) {
 	if s.socketPath == "" {
 		w.WriteHeader(http.StatusForbidden)
@@ -525,12 +528,16 @@ func (s *Server) handleSlackPosting(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	method := http.MethodPost
-	if readDelivery {
-		method = http.MethodGet
+	if !readDelivery && !slackAPIPath.MatchString(path) {
+		w.WriteHeader(http.StatusNotFound)
+		return
 	}
-	if r.Method != method {
-		w.Header().Set("Allow", method)
+	if r.Method != http.MethodGet && (r.Method != http.MethodPost || readDelivery) {
+		allow := "GET, POST"
+		if readDelivery {
+			allow = "GET"
+		}
+		w.Header().Set("Allow", allow)
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
@@ -540,28 +547,25 @@ func (s *Server) handleSlackPosting(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	params, err := url.ParseQuery(r.URL.RawQuery)
-	if err != nil || len(params["dry_run"]) > 1 {
+	if err != nil {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
-	if !readDelivery && params.Has("dry_run") {
+	params.Del("generation")
+	params.Del("token")
+	if !readDelivery && len(params) > 0 {
 		if query == "" {
 			query = "?"
 		} else {
 			query += "&"
 		}
-		query += "dry_run=" + url.QueryEscape(params.Get("dry_run"))
+		query += params.Encode()
 	}
 	var body io.Reader
-	if !readDelivery {
-		payload, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
-		if err != nil {
-			w.WriteHeader(http.StatusRequestEntityTooLarge)
-			return
-		}
-		body = bytes.NewReader(payload)
+	if !readDelivery && r.Body != http.NoBody {
+		body = r.Body
 	}
-	s.forwardSessionRequest(w, r, parentURL, id, token, path+query, body, "application/json", true)
+	s.forwardSessionRequest(w, r, parentURL, id, token, path+query, body, r.Header.Get("Content-Type"), true)
 }
 
 func (s *Server) forwardSessionRequest(w http.ResponseWriter, r *http.Request, parentURL, id, token, suffix string, body io.Reader, contentType string, returnBody bool) {
@@ -572,7 +576,19 @@ func (s *Server) forwardSessionRequest(w http.ResponseWriter, r *http.Request, p
 		return
 	}
 	upstream.Header.Set("Authorization", "Bearer "+token)
-	upstream.Header.Set("Content-Type", contentType)
+	if strings.HasPrefix(suffix, "/slack/api/") {
+		if body != nil {
+			upstream.ContentLength = r.ContentLength
+		}
+		for _, name := range []string{"Accept", "Content-Encoding", "User-Agent"} {
+			if value := r.Header.Get(name); value != "" {
+				upstream.Header.Set(name, value)
+			}
+		}
+	}
+	if contentType != "" {
+		upstream.Header.Set("Content-Type", contentType)
+	}
 	httpClient := *s.client()
 	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := httpClient.Do(upstream)
@@ -582,7 +598,7 @@ func (s *Server) forwardSessionRequest(w http.ResponseWriter, r *http.Request, p
 	}
 	defer resp.Body.Close() //nolint:errcheck
 	if returnBody {
-		for _, name := range []string{"Content-Type", "Retry-After", "X-CCPlant-Slack-Delivery-ID"} {
+		for _, name := range []string{"Content-Type", "Retry-After", "X-CCPlant-Slack-Delivery-ID", "X-Slack-Req-Id", "X-OAuth-Scopes", "X-Accepted-OAuth-Scopes"} {
 			if value := resp.Header.Get(name); value != "" {
 				w.Header().Set(name, value)
 			}

@@ -648,6 +648,18 @@ scenarios:
       live_session: true
       pool: ""
       manager_namespace: ""
+  - id: api.session.slack-web-api-proxy
+    category: session
+    description: Slack Web API の Unix ソケット経由の転送（curl と Node）、およびプロファイル変更後の拒否を実セッションで検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSlackWebAPIProxy
+    timeout: 7m
+    capabilities: [external-session-manager, kubernetes-session-inspection]
+    parameters:
+      live_session: true
+      pool: ""
+      manager_namespace: ""
   - id: api.session.admin-runners-unix-endpoint
     category: session
     description: 実セッションに渡された Unix ソケット接続先と admin runners の HTTP 応答を検証する

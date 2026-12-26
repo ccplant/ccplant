@@ -13029,13 +13029,17 @@
       "properties": {
         "slack_posting": {
           "type": "object",
-          "description": "Slack posting credential reference and allowed channels for sessions launched with this profile.",
-          "required": ["allowed_channel_ids"],
-          "oneOf": [{"required": ["slackbot_id"]}, {"required": ["secret_id"]}],
+          "description": "Slack credential reference and API access for sessions launched with this profile.",
+          "oneOf": [
+            {"required": ["slackbot_id", "allowed_channel_ids"], "not": {"required": ["secret_id"]}, "properties": {"allow_web_api": {"enum": [false]}, "allowed_channel_ids": {"minItems": 1}}},
+            {"required": ["secret_id", "allowed_channel_ids"], "not": {"required": ["slackbot_id"]}, "properties": {"allow_web_api": {"enum": [false]}, "allowed_channel_ids": {"minItems": 1}}},
+            {"required": ["secret_id", "allow_web_api"], "not": {"required": ["slackbot_id"]}, "properties": {"allow_web_api": {"enum": [true]}, "allowed_channel_ids": {"maxItems": 0}}}
+          ],
           "properties": {
             "slackbot_id": {"type": "string", "minLength": 1, "description": "CCPlant Slackbot ID or the value default for the server-configured Slackbot."},
             "secret_id": {"type": "string", "minLength": 1, "description": "Settings Secret ID with tag slack-bot-token and key bot_token."},
-            "allowed_channel_ids": {"type": "array", "minItems": 1, "items": {"type": "string", "pattern": "^[CG][A-Z0-9]+$"}}
+            "allow_web_api": {"type": "boolean", "description": "Allow the full Slack Web API under a dedicated settings secret."},
+            "allowed_channel_ids": {"type": "array", "items": {"type": "string", "pattern": "^[CG][A-Z0-9]+$"}}
           }
         },
         "settings_team_id": {
