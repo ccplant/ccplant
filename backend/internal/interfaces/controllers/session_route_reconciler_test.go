@@ -409,7 +409,12 @@ func TestDeleteRemoteSessionFromWorkerBypassesOwnership(t *testing.T) {
 	)
 	ctx, rec := routeContext(echo.New(), http.MethodDelete, "/sessions/public-id", "public-id")
 
-	if err := controller.DeleteSessionFromWorker(ctx); err != nil {
+	if err := controller.DeleteSessionFromWorker(ctx); err == nil {
+		t.Fatal("direct delete without worker grant succeeded")
+	}
+	worker := controllers.NewWorkerControlController(&fakeSessionManager{}, "worker", "", nil, routeRepo).WithSessionDeleter(controller.DeleteSessionFromWorker)
+	ctx.Request().Header.Set("Authorization", "Bearer worker")
+	if err := worker.Authenticate(worker.DeleteSession)(ctx); err != nil {
 		t.Fatalf("worker delete returned error: %v", err)
 	}
 	if rec.Code != http.StatusOK || !routeRepo.deleted {

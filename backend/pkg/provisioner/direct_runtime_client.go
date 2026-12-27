@@ -28,6 +28,7 @@ import (
 )
 
 type directRuntimeWorker struct {
+	server         *Server
 	heartbeat      heartbeat.Observer
 	cfg            *sessionsettings.ParentRuntimeConfig
 	client         *http.Client
@@ -65,11 +66,12 @@ func (t *directRuntimeTransport) RoundTrip(req *http.Request) (*http.Response, e
 	return t.upstream.RoundTrip(req)
 }
 
-func runDirectRuntimeClient(ctx context.Context, transport http.RoundTripper, cfg *sessionsettings.ParentRuntimeConfig, instanceID string, provisionerPort int) {
+func runDirectRuntimeClient(ctx context.Context, transport http.RoundTripper, cfg *sessionsettings.ParentRuntimeConfig, instanceID string, provisionerPort int, server *Server) {
 	if cfg == nil || !cfg.Enabled || cfg.Endpoint == "" || cfg.SessionID == "" || cfg.Token == "" || cfg.Generation <= 0 {
 		return
 	}
 	w := newDirectRuntimeWorker(transport, cfg, instanceID, provisionerPort)
+	w.server = server
 	go w.reportStatus(ctx)
 	w.run(ctx)
 }
@@ -135,6 +137,9 @@ func (w *directRuntimeWorker) localStatus(ctx context.Context) string {
 	// instead of repeatedly pushing values it must reject with HTTP 503.
 	if provisionerStatus == string(StatusPending) || provisionerStatus == string(StatusProvisioning) {
 		return "starting"
+	}
+	if provisionerStatus == "paused" || provisionerStatus == string(statusStopping) {
+		return ""
 	}
 	if provisionerStatus != string(StatusReady) {
 		return provisionerStatus
@@ -377,6 +382,11 @@ func (w *directRuntimeWorker) execute(ctx context.Context, command core.Command)
 }
 
 func (w *directRuntimeWorker) executeRequest(commandCtx context.Context, command core.Command) {
+	if command.Path == core.RuntimeLifecyclePath {
+		code := w.lifecycle(commandCtx, command)
+		_ = w.postFrames(commandCtx, []core.ResponseFrame{{ID: uuid.NewString(), RequestID: command.ID, CommandStreamID: command.StreamID, Status: code, Done: true, CreatedAt: time.Now().UTC()}})
+		return
+	}
 	if command.Method == http.MethodPost && (command.Path == "/internal/session-prompt" || command.Path == "/internal/session-interrupt-prompt") {
 		// Direct runtime sessions expose an ACP bridge. Force the ACP prompt path
 		// here instead of guessing an HTTP endpoint from the configured agent name.

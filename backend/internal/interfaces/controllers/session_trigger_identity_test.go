@@ -115,6 +115,7 @@ func TestTriggerStartBindsSignedIdentity(t *testing.T) {
 			c := e.NewContext(request, recorder)
 			c.Set("trigger_execution_claims", claims)
 			c.Set("authz_context", &auth.AuthorizationContext{User: entities.NewUser("owner", entities.UserTypeRegular, "owner"), PersonalScope: auth.PersonalScopeAuth{UserID: "owner", CanCreate: true}, TeamScope: auth.TeamScopeAuth{Teams: claims.Teams, TeamPermissions: map[string]auth.TeamPermissions{"org/team": {TeamID: "org/team", CanCreate: true}}}})
+			authenticateSessionFixture(c)
 			creator := &triggerIdentityCreator{}
 			controller := NewSessionController(triggerIdentityManager{}, creator, options...)
 			require.NoError(t, controller.StartSession(c))
@@ -159,6 +160,7 @@ func TestSlackTriggerStartRejectsUnverifiedAssignment(t *testing.T) {
 			ctx := e.NewContext(request, recorder)
 			ctx.Set("trigger_execution_claims", claims)
 			ctx.Set("authz_context", &auth.AuthorizationContext{User: entities.NewUser("owner", entities.UserTypeRegular, "owner"), TeamScope: auth.TeamScopeAuth{Teams: claims.Teams, TeamPermissions: map[string]auth.TeamPermissions{"org/team": {TeamID: "org/team", CanCreate: true}}}})
+			authenticateSessionFixture(ctx)
 			controller := NewSessionController(triggerIdentityManager{}, &triggerIdentityCreator{}, tc.options...)
 			err := controller.StartSession(ctx)
 			var httpErr *echo.HTTPError
@@ -189,6 +191,7 @@ func TestSlackHomeTriggerStartAcceptsVerifiedIdentityWithoutPersistedBot(t *test
 		User:          entities.NewUser("owner", entities.UserTypeRegular, "owner"),
 		PersonalScope: auth.PersonalScopeAuth{UserID: "owner", CanCreate: true},
 	})
+	authenticateSessionFixture(ctx)
 	creator := &triggerIdentityCreator{}
 	controller := NewSessionController(triggerIdentityManager{}, creator,
 		WithSettingsRepository(&triggerSettingsRepo{settings: settings}))
@@ -219,6 +222,7 @@ func TestSlackHomeTriggerStartRejectsMismatchedSyntheticBot(t *testing.T) {
 		User:          entities.NewUser("owner", entities.UserTypeRegular, "owner"),
 		PersonalScope: auth.PersonalScopeAuth{UserID: "owner", CanCreate: true},
 	})
+	authenticateSessionFixture(ctx)
 	controller := NewSessionController(triggerIdentityManager{}, &triggerIdentityCreator{},
 		WithSettingsRepository(&triggerSettingsRepo{settings: settings}))
 

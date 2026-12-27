@@ -107,7 +107,7 @@ func AuthMiddleware(provider config.Provider, authService services.AuthService) 
 			}
 
 			// Skip auth for public static files
-			if strings.HasPrefix(path, "/public") {
+			if path == "/public" || strings.HasPrefix(path, "/public/") {
 				return nil
 			}
 
@@ -327,7 +327,7 @@ func authenticateTriggerExecution(c echo.Context, secret string, now time.Time) 
 	}
 	user := entities.NewUser(entities.UserID(claims.UserID), entities.UserTypeRegular, claims.UserID)
 	user.MarkNamedAPIToken()
-	user.SetPermissions([]entities.Permission{entities.PermissionSessionCreate, entities.PermissionSessionRead, entities.PermissionSessionPoolUse, entities.PermissionWorkspaceUse, entities.PermissionCredentialsUse, entities.PermissionSandboxPolicyAssign, entities.PermissionStorageAttach, entities.PermissionUserFileUse})
+	user.SetPermissions([]entities.Permission{entities.PermissionSessionStart, entities.PermissionSessionCreate, entities.PermissionSessionRead, entities.PermissionSessionPoolUse, entities.PermissionWorkspaceUse, entities.PermissionCredentialsUse, entities.PermissionSandboxPolicyAssign, entities.PermissionStorageAttach, entities.PermissionUserFileUse})
 	authzCtx := buildAuthorizationContext(user)
 	authzCtx.TeamScope.Teams = append([]string(nil), claims.Teams...)
 	for _, teamID := range claims.Teams {
@@ -349,6 +349,11 @@ func attachStoragePrincipal(c echo.Context, authzCtx *AuthorizationContext) {
 		TeamIDs: authzCtx.TeamScope.Teams, Admin: authzCtx.TeamScope.IsAdmin,
 	}
 	var permissions []entities.Permission
+	for _, op := range entities.SessionPermissions() {
+		if authzCtx.User.HasPermission(op) {
+			permissions = append(permissions, op)
+		}
+	}
 	for _, op := range append(append(entities.CodexPermissions(), entities.AntigravityPermissions()...), entities.MemoryPermissions()...) {
 		if authzCtx.User.HasPermission(op) {
 			permissions = append(permissions, op)
@@ -382,6 +387,7 @@ func attachStoragePrincipal(c echo.Context, authzCtx *AuthorizationContext) {
 	if ok {
 		user := authzCtx.User
 		actor.snapshot.sessionTeamCapability = authzCtx.sessionTeamCapability
+		actor.snapshot.sessionAdmin = user.IsAdmin() || slices.Contains(user.Permissions(), entities.PermissionAdmin)
 		if claims, execution := c.Get("trigger_execution_claims").(executiontoken.ExecutionClaims); execution {
 			actor.snapshot.permissions = append(actor.snapshot.permissions, entities.PermissionCredentialsUse)
 			if claims.TriggeredUserID != "" {

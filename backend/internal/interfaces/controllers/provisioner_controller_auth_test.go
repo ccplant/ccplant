@@ -2,6 +2,7 @@ package controllers
 
 import (
 	"context"
+	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -39,7 +40,7 @@ func (scopedProvisionerManagerStub) UpdateProvisionRequestStatus(context.Context
 type routedProvisionerManagerStub struct{ scopedProvisionerManagerStub }
 
 func (routedProvisionerManagerStub) CurrentSessionSettings(context.Context, string) (*sessionsettings.SessionSettings, error) {
-	return &sessionsettings.SessionSettings{ParentRuntime: &sessionsettings.ParentRuntimeConfig{
+	return &sessionsettings.SessionSettings{Session: sessionsettings.SessionMeta{ResumeFrom: "tpl_snapshot_1"}, ParentRuntime: &sessionsettings.ParentRuntimeConfig{
 		Enabled: true, SessionID: "public-session",
 	}}, nil
 }
@@ -131,6 +132,7 @@ func TestSaveSessionStateAuthenticatesRuntimeIDAndStoresByPublicID(t *testing.T)
 func TestSaveTemplateSnapshotAuthenticatesRuntimeAndStoresByTemplateID(t *testing.T) {
 	store := &recordingSessionStateStore{}
 	controller := NewProvisionerController(routedProvisionerManagerStub{}, nil, nil, nil, store)
+	controller.templates = &contextTemplateStateRepo{templates: []*entities.SessionContextTemplate{{ID: "tpl_snapshot_1", SnapshotID: "tpl_snapshot_1", SourceSessionID: "public-session", Status: entities.SessionContextTemplatePreparing}}}
 	e := echo.New()
 	req := httptest.NewRequest(http.MethodPut, "/internal/session-state/session-a?snapshot_id=tpl_snapshot_1", strings.NewReader("state"))
 	req.Header.Set(echo.HeaderAuthorization, "Bearer session-a-token")
@@ -261,7 +263,7 @@ func TestTerminationSuspendUsesSessionScopedCredential(t *testing.T) {
 	}
 }
 
-func TestSaveSessionStateAllowsProvisionerCredentialOnlyForMappedRuntime(t *testing.T) {
+func TestSaveSessionStateRejectsSharedProvisionerCredential(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		manager    ProvisionerManager
@@ -269,8 +271,8 @@ func TestSaveSessionStateAllowsProvisionerCredentialOnlyForMappedRuntime(t *test
 		wantStatus int
 		wantID     string
 	}{
-		{name: "mapped private runtime settings", manager: routedProvisionerManagerStub{}, wantStatus: http.StatusNoContent, wantID: "public-session"},
-		{name: "mapped private runtime route", manager: scopedProvisionerManagerStub{}, routes: routedSessionRepositoryStub{}, wantStatus: http.StatusNoContent, wantID: "public-session"},
+		{name: "mapped private runtime settings", manager: routedProvisionerManagerStub{}, wantStatus: http.StatusUnauthorized},
+		{name: "mapped private runtime route", manager: scopedProvisionerManagerStub{}, routes: routedSessionRepositoryStub{}, wantStatus: http.StatusUnauthorized},
 		{name: "unmapped public ID", manager: scopedProvisionerManagerStub{}, wantStatus: http.StatusUnauthorized},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

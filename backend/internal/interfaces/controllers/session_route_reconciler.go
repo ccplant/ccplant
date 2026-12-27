@@ -390,7 +390,7 @@ func (c *SessionController) deleteSessionAsWorker(ctx context.Context, sessionID
 	ectx := reconcileEcho.NewContext(req, rec)
 	ectx.SetParamNames("sessionId")
 	ectx.SetParamValues(sessionID)
-	ectx.Set(workerAuthorizedDeleteContextKey, true)
+	ectx.Set(workerAuthorizedDeleteContextKey, workerSessionGrant{req: req, id: sessionID, op: "DeleteSession", reconciler: true})
 	if err := c.DeleteSession(ectx); err != nil {
 		return err
 	}

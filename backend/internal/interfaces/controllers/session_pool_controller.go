@@ -2246,6 +2246,7 @@ func (c *SessionPoolController) prepareClaimRoute(ctx context.Context, allocatio
 	}
 	route.ManagerID = runner.ManagerID
 	route.RemoteSessionID = runner.ID
+	route.AllocationID = allocation.AllocationID
 	route.Generation = allocation.Generation
 	route.RuntimeTokenHash = allocation.RuntimeTokenHash
 	return c.routes.Save(ctx, route)
@@ -2273,6 +2274,7 @@ func (c *SessionPoolController) repairManagerRoutes(ctx context.Context, manager
 		}
 		route.ManagerID = managerID
 		route.RemoteSessionID = allocation.RunnerID
+		route.AllocationID = allocation.AllocationID
 		route.Generation = allocation.Generation
 		route.RuntimeTokenHash = allocation.RuntimeTokenHash
 		if err := c.routes.Save(ctx, route); err != nil {

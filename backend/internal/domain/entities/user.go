@@ -69,6 +69,7 @@ type User struct {
 	oneTimeDefaults     []Permission
 	runnerDefaults      []Permission
 	membershipDefaults  []Permission
+	sessionDefaults     []Permission
 	poolDefaults        []Permission
 	codexDefaults       []Permission
 	antigravityDefaults []Permission
@@ -234,6 +235,7 @@ func NewUser(id UserID, userType UserType, username string) *User {
 	user.refreshMembershipDefaults()
 	user.refreshRunnerDefaults()
 	user.refreshPoolDefaults()
+	user.refreshSessionDefaults()
 	user.refreshCodexDefaults()
 	user.refreshAntigravityDefaults()
 	user.refreshSettingsDefaults()
@@ -264,6 +266,7 @@ func NewGitHubUser(id UserID, username, email string, githubInfo *GitHubUserInfo
 	user.refreshMembershipDefaults()
 	user.refreshRunnerDefaults()
 	user.refreshPoolDefaults()
+	user.refreshSessionDefaults()
 	user.refreshCodexDefaults()
 	user.refreshAntigravityDefaults()
 	user.refreshSettingsDefaults()
@@ -293,6 +296,7 @@ func NewServiceAccountUser(id UserID, teamID string, permissions []Permission) *
 	user.refreshMembershipDefaults()
 	user.refreshRunnerDefaults()
 	user.refreshPoolDefaults()
+	user.refreshSessionDefaults()
 	user.refreshCodexDefaults()
 	user.refreshAntigravityDefaults()
 	user.refreshSettingsDefaults()
@@ -422,6 +426,7 @@ func (u *User) SetPermissions(permissions []Permission) {
 	u.refreshMembershipDefaults()
 	u.refreshRunnerDefaults()
 	u.refreshPoolDefaults()
+	u.refreshSessionDefaults()
 	u.refreshCodexDefaults()
 	u.refreshAntigravityDefaults()
 	u.refreshSettingsDefaults()
@@ -445,6 +450,7 @@ func (u *User) AddPermission(permission Permission) {
 	u.refreshMembershipDefaults()
 	u.refreshRunnerDefaults()
 	u.refreshPoolDefaults()
+	u.refreshSessionDefaults()
 	u.refreshCodexDefaults()
 	u.refreshAntigravityDefaults()
 	u.refreshSettingsDefaults()
@@ -464,6 +470,7 @@ func (u *User) RemovePermission(permission Permission) {
 			u.refreshMembershipDefaults()
 			u.refreshRunnerDefaults()
 			u.refreshPoolDefaults()
+			u.refreshSessionDefaults()
 			u.refreshCodexDefaults()
 			u.refreshAntigravityDefaults()
 			u.refreshSettingsDefaults()
@@ -522,6 +529,9 @@ func (u *User) HasPermission(permission Permission) bool {
 	}
 	if slices.Contains(MemoryPermissions(), permission) {
 		return slices.Contains(u.permissions, permission)
+	}
+	if IsSessionOperation(permission) {
+		return slices.Contains(u.permissions, permission) || (!u.namedAPIToken && (u.IsAdmin() || slices.Contains(u.sessionDefaults, permission)))
 	}
 	if slices.Contains(SessionPoolPermissions(), permission) {
 		return slices.Contains(u.permissions, permission) || (!u.namedAPIToken && (u.IsAdmin() || slices.Contains(u.poolDefaults, permission)))

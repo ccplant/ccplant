@@ -48,5 +48,5 @@ func (s *Server) enqueuePoolAllocation(ctx context.Context, g auth.SessionPoolUs
 // fallback. Never force fallback by hiding an eligible remote pool.
 func (s *Server) mayCheckLocalFallback(ctx context.Context, req entities.StartRequest, subject core.Subject) bool {
 	actor, ok := auth.AuthenticatedPrincipalFromContext(ctx)
-	return ok && actor.PoolSubjectAllowed(subject) && ctx.Err() == nil && actor.HasPermission(entities.PermissionSessionCreate) && s.localSessionFallbackEnabled && requestedSessionPool(req) == "" && (req.Params == nil || req.Params.ManagerID == "") && !hasAllocatorSelector(req.Tags)
+	return ok && actor.PoolSubjectAllowed(subject) && ctx.Err() == nil && actor.HasPermission(entities.PermissionSessionStart) && s.localSessionFallbackEnabled && requestedSessionPool(req) == "" && (req.Params == nil || req.Params.ManagerID == "") && !hasAllocatorSelector(req.Tags)
 }

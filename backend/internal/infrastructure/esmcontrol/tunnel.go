@@ -95,6 +95,9 @@ func (t *Tunnel) Enqueue(ctx context.Context, managerID, sessionID, remoteSessio
 		RawQuery: req.URL.RawQuery, Headers: cloneHeaders(req.Header), Body: body,
 		Deadline: deadline, CreatedAt: time.Now().UTC(),
 	}
+	if command.Path == core.RuntimeLifecyclePath && !command.BindLifecycle(req) {
+		return "", fmt.Errorf("missing runtime lifecycle authorization")
+	}
 	if command.Path == core.SandboxDomainsPath && !command.BindSandboxDomains(req) {
 		return "", fmt.Errorf("missing sandbox domain authorization")
 	}

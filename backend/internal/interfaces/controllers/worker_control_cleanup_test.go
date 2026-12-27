@@ -82,7 +82,7 @@ func TestWorkerSessionListCopiesRequestTTLForCleanup(t *testing.T) {
 	req.Header.Set(echo.HeaderAuthorization, "Bearer secret")
 	rec := httptest.NewRecorder()
 
-	require.NoError(t, controller.ListSessions(echo.New().NewContext(req, rec)))
+	require.NoError(t, controller.Authenticate(controller.ListSessions)(echo.New().NewContext(req, rec)))
 	require.Equal(t, http.StatusOK, rec.Code)
 	var sessions []struct {
 		Tags          map[string]string `json:"tags"`
@@ -113,7 +113,7 @@ func TestWorkerDeleteSessionRemovesPoolRouteAfterRuntime(t *testing.T) {
 	ctx.SetParamNames("sessionId")
 	ctx.SetParamValues("public-session")
 
-	require.NoError(t, controller.DeleteSession(ctx))
+	require.NoError(t, controller.Authenticate(controller.DeleteSession)(ctx))
 	require.Equal(t, http.StatusNoContent, rec.Code)
 	require.Equal(t, []string{"runtime-session"}, manager.deletedIDs)
 	require.Equal(t, []string{"public-session"}, cleanedAllocations)
@@ -129,7 +129,7 @@ func TestExecuteSessionTTLDeletionsAcknowledgesSuccessfulDeletion(t *testing.T) 
 	req.Header.Set(echo.HeaderAuthorization, "Bearer secret")
 	rec := httptest.NewRecorder()
 
-	require.NoError(t, controller.ExecuteSessionTTLDeletions(echo.New().NewContext(req, rec)))
+	require.NoError(t, controller.Authenticate(controller.ExecuteSessionTTLDeletions)(echo.New().NewContext(req, rec)))
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Equal(t, []string{"expired"}, manager.deletedIDs)
 	require.Equal(t, []string{"expired"}, repo.deleted)
@@ -146,7 +146,7 @@ func TestExecuteSessionTTLDeletionsStartsTTLAfterActiveAndRestartsItAfterRunning
 		req := httptest.NewRequest(http.MethodPost, "/internal/worker/session-ttl-deletions/execute", nil)
 		req.Header.Set(echo.HeaderAuthorization, "Bearer secret")
 		rec := httptest.NewRecorder()
-		require.NoError(t, controller.ExecuteSessionTTLDeletions(echo.New().NewContext(req, rec)))
+		require.NoError(t, controller.Authenticate(controller.ExecuteSessionTTLDeletions)(echo.New().NewContext(req, rec)))
 		require.Equal(t, http.StatusOK, rec.Code)
 		var result map[string]int
 		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &result))
@@ -201,7 +201,7 @@ func TestExecuteSessionTTLDeletionsUsesPublicRouteStatus(t *testing.T) {
 	req.Header.Set(echo.HeaderAuthorization, "Bearer secret")
 	rec := httptest.NewRecorder()
 
-	require.NoError(t, controller.ExecuteSessionTTLDeletions(echo.New().NewContext(req, rec)))
+	require.NoError(t, controller.Authenticate(controller.ExecuteSessionTTLDeletions)(echo.New().NewContext(req, rec)))
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Empty(t, manager.deletedIDs)
 	require.Empty(t, repo.deleted)
@@ -220,7 +220,7 @@ func TestExecuteSessionTTLDeletionsKeepsFailedDeletion(t *testing.T) {
 	req.Header.Set(echo.HeaderAuthorization, "Bearer secret")
 	rec := httptest.NewRecorder()
 
-	require.NoError(t, controller.ExecuteSessionTTLDeletions(echo.New().NewContext(req, rec)))
+	require.NoError(t, controller.Authenticate(controller.ExecuteSessionTTLDeletions)(echo.New().NewContext(req, rec)))
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Empty(t, repo.deleted, "failed session deletion must remain queued")
 }
@@ -242,7 +242,7 @@ func TestWorkerDeleteSessionKeepsPoolRouteWhenAllocationCleanupFails(t *testing.
 	ctx.SetParamNames("sessionId")
 	ctx.SetParamValues("public-session")
 
-	require.NoError(t, controller.DeleteSession(ctx))
+	require.NoError(t, controller.Authenticate(controller.DeleteSession)(ctx))
 	require.Equal(t, http.StatusInternalServerError, rec.Code)
 	require.Empty(t, routes.deletedIDs)
 }
@@ -256,7 +256,7 @@ func TestWorkerSessionListPreservesPoolTTLRequest(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/internal/worker/sessions", nil)
 	req.Header.Set(echo.HeaderAuthorization, "Bearer secret")
 	rec := httptest.NewRecorder()
-	require.NoError(t, controller.ListSessions(echo.New().NewContext(req, rec)))
+	require.NoError(t, controller.Authenticate(controller.ListSessions)(echo.New().NewContext(req, rec)))
 	var sessions []struct {
 		ID   string            `json:"id"`
 		Tags map[string]string `json:"tags"`
@@ -292,7 +292,7 @@ func TestWorkerSessionListUsesRouteLifecycleForClaimedPoolRuntime(t *testing.T) 
 	req.Header.Set(echo.HeaderAuthorization, "Bearer secret")
 	rec := httptest.NewRecorder()
 
-	require.NoError(t, controller.ListSessions(echo.New().NewContext(req, rec)))
+	require.NoError(t, controller.Authenticate(controller.ListSessions)(echo.New().NewContext(req, rec)))
 	require.Equal(t, http.StatusOK, rec.Code)
 	var sessions []struct {
 		ID        string            `json:"id"`
@@ -327,7 +327,7 @@ func TestWorkerSessionListIncludesDirectRuntimeTTLRoute(t *testing.T) {
 	req.Header.Set(echo.HeaderAuthorization, "Bearer secret")
 	rec := httptest.NewRecorder()
 
-	require.NoError(t, controller.ListSessions(echo.New().NewContext(req, rec)))
+	require.NoError(t, controller.Authenticate(controller.ListSessions)(echo.New().NewContext(req, rec)))
 	require.Equal(t, http.StatusOK, rec.Code)
 	var sessions []struct {
 		ID        string            `json:"id"`
@@ -361,7 +361,7 @@ func TestWorkerSessionListIncludesPendingDirectRuntimeRouteWithoutRemoteID(t *te
 	req.Header.Set(echo.HeaderAuthorization, "Bearer secret")
 	rec := httptest.NewRecorder()
 
-	require.NoError(t, controller.ListSessions(echo.New().NewContext(req, rec)))
+	require.NoError(t, controller.Authenticate(controller.ListSessions)(echo.New().NewContext(req, rec)))
 	require.Equal(t, http.StatusOK, rec.Code)
 	var sessions []struct {
 		ID     string            `json:"id"`
@@ -378,7 +378,7 @@ func TestWorkerSessionListIncludesPendingDirectRuntimeRouteWithoutRemoteID(t *te
 	// even when that runner is not part of the API manager's local session list.
 	routes.route.RemoteSessionID = "runner-1"
 	rec = httptest.NewRecorder()
-	require.NoError(t, controller.ListSessions(echo.New().NewContext(req, rec)))
+	require.NoError(t, controller.Authenticate(controller.ListSessions)(echo.New().NewContext(req, rec)))
 	sessions = nil
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &sessions))
 	require.Len(t, sessions, 1)
@@ -422,7 +422,7 @@ func TestWorkerDeleteSessionUsesDurableRemoteDeletion(t *testing.T) {
 	ctx.SetParamNames("sessionId")
 	ctx.SetParamValues("public-session")
 
-	require.NoError(t, controller.DeleteSession(ctx))
+	require.NoError(t, controller.Authenticate(controller.DeleteSession)(ctx))
 	require.True(t, called)
 	require.Equal(t, []string{"public-session"}, cleanedAllocations)
 	require.Equal(t, http.StatusAccepted, rec.Code)

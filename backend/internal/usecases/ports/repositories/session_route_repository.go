@@ -15,6 +15,7 @@ const (
 // SessionRoute holds routing information for proxying session requests to an external session manager (External Session Manager).
 // It also stores metadata used when listing ESM-created sessions.
 type SessionRoute struct {
+	AllocationID string
 	// Revision binds an update to the stored snapshot. Nil identifies a new route.
 	Revision         *SessionRouteRevision `json:"-"`
 	SessionID        string                // 親プロキシ's session ID (user-facing)

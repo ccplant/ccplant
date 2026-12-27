@@ -132,7 +132,7 @@ func issueRuntime[Op runtimeSecretOp](c *SessionSecretController, ctx echo.Conte
 	var g secretGrant[Op]
 	id := ctx.Param("sessionId")
 	token, ok := strings.CutPrefix(ctx.Request().Header.Get("Authorization"), "Bearer ")
-	if !ok || token == "" {
+	if !ok || token == "" || len(ctx.Request().Header.Values("Authorization")) != 1 {
 		return g, false
 	}
 	s, err := c.snapshot(ctx.Request().Context(), id)
@@ -145,16 +145,11 @@ func issueRuntime[Op runtimeSecretOp](c *SessionSecretController, ctx echo.Conte
 		if err != nil || gen <= 0 || gen != r.Generation || r.Transport != portrepos.SessionRouteTransportDirectRuntime || !sessionAllowsSecretAccess(r.Status) || subtle.ConstantTimeCompare([]byte(hex.EncodeToString(digest[:])), []byte(r.RuntimeTokenHash)) != 1 {
 			return g, false
 		}
-		if r.Pool != "" {
-			if c.runners == nil {
-				return g, false
-			}
-			a, err := c.runners.GetAllocation(ctx.Request().Context(), id)
-			if err != nil || !a.CurrentRuntime(id, r.Pool, r.ManagerID, r.RemoteSessionID, r.RuntimeTokenHash, gen, c.now()) {
-				return g, false
-			}
-			g.allocationID = a.AllocationID
+		assignment, valid := currentRuntimeAssignment(ctx.Request().Context(), c.runners, r, c.now())
+		if !valid || len(ctx.QueryParams()["generation"]) != 1 {
+			return g, false
 		}
+		g.allocationID = assignment
 		g.refs = secretReferenceSet(r.AuthorizedSecretReferences, r.SettingsName, r.AuthorizedSecretIDs)
 	} else {
 		validator, ok := c.manager.(interface{ ValidateSessionControlToken(string, string) bool })
