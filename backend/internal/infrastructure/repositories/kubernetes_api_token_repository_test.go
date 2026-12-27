@@ -1490,8 +1490,8 @@ func TestSessionOperationVersion(t *testing.T) {
 		require.NoError(t, err)
 		var meta apiTokenMetadataJSON
 		require.NoError(t, json.Unmarshal(secret.Data[SecretKeyAPITokenMetadata], &meta))
-		require.Equal(t, 34, meta.PermissionVersion)
-		for v := 0; v <= 34; v++ {
+		require.Equal(t, explicitAPITokenPermissionVersion, meta.PermissionVersion)
+		for v := 0; v <= explicitAPITokenPermissionVersion; v++ {
 			for mask := 0; mask < 16; mask++ {
 				meta.PermissionVersion = v
 				meta.Permissions = []string{"session:update", "session:delete"}
@@ -1504,7 +1504,7 @@ func TestSessionOperationVersion(t *testing.T) {
 				require.NoError(t, err)
 				result, err := repo.fromSecret(secret)
 				require.NoError(t, err)
-				for op, want := range map[entities.Permission]bool{entities.PermissionSessionStart: v < 34 && mask&1 != 0 || v == 34 && mask&8 != 0, entities.PermissionSessionList: v < 34, entities.PermissionSessionTerminate: v < 34, entities.PermissionSessionACPPrompt: v < 34 && mask&2 != 0, entities.PermissionSessionAdminUsage: v < 34 && mask&4 != 0} {
+				for op, want := range map[entities.Permission]bool{entities.PermissionSessionStart: v < 34 && mask&1 != 0 || v >= 34 && mask&8 != 0, entities.PermissionSessionList: v < 34, entities.PermissionSessionTerminate: v < 34, entities.PermissionSessionACPPrompt: v < 34 && mask&2 != 0, entities.PermissionSessionAdminUsage: v < 34 && mask&4 != 0} {
 					require.Equal(t, want, result.HasPermission(op), "version %d mask %d op %s", v, mask, op)
 				}
 			}
