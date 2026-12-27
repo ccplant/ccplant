@@ -382,7 +382,7 @@ func (w *directRuntimeWorker) execute(ctx context.Context, command core.Command)
 }
 
 func (w *directRuntimeWorker) executeRequest(commandCtx context.Context, command core.Command) {
-	if command.Path == sessionsettings.RuntimeLifecyclePath {
+	if command.Path == core.RuntimeLifecyclePath {
 		code := w.lifecycle(commandCtx, command)
 		_ = w.postFrames(commandCtx, []core.ResponseFrame{{ID: uuid.NewString(), RequestID: command.ID, CommandStreamID: command.StreamID, Status: code, Done: true, CreatedAt: time.Now().UTC()}})
 		return

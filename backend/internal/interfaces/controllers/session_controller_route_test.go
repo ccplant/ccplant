@@ -1549,7 +1549,7 @@ func TestRouteToSuspendedRemoteSessionTransparentlyStartsResume(t *testing.T) {
 	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") != "2" {
 		t.Fatalf("status=%d retry-after=%q body=%s", rec.Code, rec.Header().Get("Retry-After"), rec.Body.String())
 	}
-	if tunnel.path != sessionsettings.RuntimeLifecyclePath || !strings.Contains(rec.Body.String(), `"code":"session_resuming"`) {
+	if tunnel.path != "/internal/runtime-lifecycle" || !strings.Contains(rec.Body.String(), `"code":"session_resuming"`) {
 		t.Fatalf("resume path=%q body=%s", tunnel.path, rec.Body.String())
 	}
 	if routeRepo.route.Status != "resuming" {

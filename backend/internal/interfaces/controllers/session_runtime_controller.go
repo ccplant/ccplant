@@ -219,7 +219,7 @@ func (c *SessionRuntimeController) waitRequests(ctx echo.Context, stage *string)
 	cursor := requests[len(requests)-1].StreamID
 	outgoing := make([]core.Command, 0, len(requests))
 	for _, cmd := range requests {
-		if cmd.Path == sessionsettings.RuntimeLifecyclePath && !c.prepareLifecycle(ctx.Request().Context(), grant, route, &cmd) {
+		if cmd.Path == core.RuntimeLifecyclePath && !c.prepareLifecycle(ctx.Request().Context(), grant, route, &cmd) {
 			continue
 		}
 		outgoing = append(outgoing, cmd)

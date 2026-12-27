@@ -1,7 +1,6 @@
 package controllers
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -28,7 +27,7 @@ func (c *SessionController) runnerLifecycle(ctx context.Context, r *repositories
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://session.local"+sessionsettings.RuntimeLifecyclePath, bytes.NewReader(body))
+	req, err := esm.NewLifecycleRequest(ctx, r.SessionID, r.RemoteSessionID, body)
 	if err != nil {
 		return nil, err
 	}

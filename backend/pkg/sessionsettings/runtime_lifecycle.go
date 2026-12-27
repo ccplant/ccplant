@@ -9,5 +9,3 @@ type RuntimeLifecycle struct {
 	RequestID    string           `json:"request_id"`
 	Settings     *SessionSettings `json:"settings,omitempty"`
 }
-
-const RuntimeLifecyclePath = "/internal/runtime-lifecycle"

@@ -3,7 +3,6 @@ package controllers
 import (
 	esm "github.com/takutakahashi/agentapi-proxy/internal/core/esmcontrol"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
-	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -49,7 +48,7 @@ func TestSessionGrantLifecycleDelivery(t *testing.T) {
 	r := &repositories.SessionRoute{SessionID: "public", RemoteSessionID: "runner", Status: "resuming", Generation: 2}
 	c := &SessionRuntimeController{routes: &runtimeRouteRepo{route: r}}
 	grant := runtimeGrant{generation: 2, allocation: "a"}
-	cmd := esm.Command{Method: "POST", SessionID: "public", ManagerID: "public", RemoteSessionID: "runner", Deadline: time.Now().Add(time.Minute), Path: sessionsettings.RuntimeLifecyclePath, Body: []byte(`{"operation":"resume","generation":2,"allocation_id":"a","request_id":"ref"}`)}
+	cmd := esm.Command{Method: "POST", SessionID: "public", ManagerID: "public", RemoteSessionID: "runner", Deadline: time.Now().Add(time.Minute), Path: esm.RuntimeLifecyclePath, Body: []byte(`{"operation":"resume","generation":2,"allocation_id":"a","request_id":"ref"}`)}
 	require.True(t, c.prepareLifecycle(t.Context(), grant, r, &cmd))
 	stale := grant
 	stale.allocation = "old"

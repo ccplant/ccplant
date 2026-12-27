@@ -22,7 +22,7 @@ func TestRuntimeLifecycleBoundToRunner(t *testing.T) {
 	ref := sessionsettings.RuntimeLifecycle{Operation: "pause", RequestID: "request", Generation: 4}
 	raw, err := json.Marshal(ref)
 	require.NoError(t, err)
-	cmd := core.Command{ManagerID: "session", SessionID: "session", RemoteSessionID: "runner", Deadline: time.Now().Add(time.Minute), Method: http.MethodPost, Path: sessionsettings.RuntimeLifecyclePath, Body: raw}
+	cmd := core.Command{ManagerID: "session", SessionID: "session", RemoteSessionID: "runner", Deadline: time.Now().Add(time.Minute), Method: http.MethodPost, Path: core.RuntimeLifecyclePath, Body: raw}
 	for _, mutate := range []func(*core.Command){
 		func(c *core.Command) { c.RemoteSessionID = "another" },
 		func(c *core.Command) { c.ManagerID = "manager" },
