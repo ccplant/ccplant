@@ -714,12 +714,11 @@ func (b *Bridge) emitUpdate(update acp.SessionUpdate) {
 			Kind  string `json:"sessionUpdate"`
 			ID    string `json:"sessionId"`
 			State struct {
-				Status     string `json:"state"`
-				StopReason string `json:"stopReason"`
+				Status string `json:"state"`
 			} `json:"state"`
 		}
 		if json.Unmarshal(event.Update, &child) == nil && child.Kind == "subagent_update" &&
-			child.ID != "" && child.State.Status == "idle" && child.State.StopReason == "cancelled" {
+			child.ID != "" && !update.Replayed && (child.State.Status == "idle" || child.State.Status == "unknown") {
 			b.cancelPermissionsFor(child.ID)
 			b.cancelElicitationsFor(child.ID)
 		}
@@ -854,6 +853,11 @@ func (b *Bridge) flushChunkBufferLocked() {
 // When autoApprove is set, the first available option is selected immediately
 // without broadcasting to the UI.
 func (b *Bridge) handlePermissionRequest(req acp.PermissionRequest) {
+	// The child may have ended while this request was queued.
+	if b.acp != nil && !b.acp.CanInteractWithSession(req.Params.SessionId) {
+		_ = req.Reply("")
+		return
+	}
 	if b.autoApprove {
 		if len(req.Params.Options) > 0 {
 			log.Printf("[bridge] auto-approving permission request (option=%s)", req.Params.Options[0].OptionId)
