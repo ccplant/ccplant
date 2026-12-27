@@ -359,6 +359,7 @@ func (s *Server) runProvision(parent context.Context, settings *sessionsettings.
 		return
 	}
 
+	startupCWD := workdirRepoPath
 	restoreSource := settings.Session.ResumeFrom
 	restoreRequired := restoreSource != "" || settings.Restart
 	restoredConnectionState := false
@@ -390,10 +391,7 @@ func (s *Server) runProvision(parent context.Context, settings *sessionsettings.
 			s.setStatus(StatusError, "failed to prepare restored connection identity")
 			return
 		}
-		restoreCWD := filepath.Dir(workdirRepoPath)
-		if settings.Repository != nil && strings.TrimSpace(settings.Repository.FullName) != "" {
-			restoreCWD = workdirRepoPath
-		}
+		restoreCWD := sessionRestoreDirectory(restoreSource, workdirRepoPath, settings.Repository != nil && strings.TrimSpace(settings.Repository.FullName) != "")
 		found, err := s.restoreSessionState(ctx, restoreSource, restoreCWD, settings.WorkspaceKept, settings.ParentRuntime)
 		if ignoreStartupRestoreFailure(settings, err, found, restoreRequired) {
 			log.Printf("[PROVISIONER] Session state restore failed while auto-suspend is enabled; continuing with fresh state: %v", sessionRestoreFailure(err, found, restoreSource))
@@ -409,6 +407,10 @@ func (s *Server) runProvision(parent context.Context, settings *sessionsettings.
 			return
 		} else if found {
 			restoredConnectionState = true
+			if strings.HasPrefix(restoreSource, "tpl_") {
+				// Unpacking can create repo/. Keep the CWD that received .acp-session-id.
+				startupCWD = restoreCWD
+			}
 			log.Printf("[PROVISIONER] Restored persisted ACP state for proxy session %s from %s", settings.Session.ID, restoreSource)
 		}
 		if restoreCompleted {
@@ -553,10 +555,10 @@ func (s *Server) runProvision(parent context.Context, settings *sessionsettings.
 
 	// ── Step 5: cd into cloned repo ───────────────────────────────────────────
 	s.setPhase("provision:chdir")
-	if _, err := os.Stat(workdirRepoPath); err == nil {
-		log.Printf("[PROVISIONER] Changing to repo directory %s", workdirRepoPath)
-		if err := os.Chdir(workdirRepoPath); err != nil {
-			log.Printf("[PROVISIONER] Warning: failed to chdir to %s: %v", workdirRepoPath, err)
+	if _, err := os.Stat(startupCWD); err == nil {
+		log.Printf("[PROVISIONER] Changing to workspace directory %s", startupCWD)
+		if err := os.Chdir(startupCWD); err != nil {
+			log.Printf("[PROVISIONER] Warning: failed to chdir to %s: %v", startupCWD, err)
 		}
 	}
 	if os.Getenv("AGENTAPI_NATIVE_SESSION_ROOT") != "" {
@@ -922,6 +924,18 @@ func injectUsageReportingHook(settings *sessionsettings.SessionSettings) {
 
 func shellQuote(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'"
+}
+
+func sessionRestoreDirectory(source, repo string, hasRepository bool) string {
+	if hasRepository {
+		return repo
+	}
+	if strings.HasPrefix(source, "tpl_") {
+		if info, err := os.Lstat(repo); err == nil && info.IsDir() {
+			return repo
+		}
+	}
+	return filepath.Dir(repo)
 }
 
 func (s *Server) restoreSessionState(ctx context.Context, sourceID, cwd string, keepWorkspace bool, runtime ...*sessionsettings.ParentRuntimeConfig) (bool, error) {

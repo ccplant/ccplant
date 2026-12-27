@@ -336,3 +336,32 @@ func TestTemplateRestoreRequiresConversationResume(t *testing.T) {
 		})
 	}
 }
+
+func TestTemplateRestoreDirectory(t *testing.T) {
+	workdir := t.TempDir()
+	repo := filepath.Join(workdir, "repo")
+	if sessionRestoreDirectory("tpl_fixture", repo, false) != workdir {
+		t.Fatal("empty workspace should use its root")
+	}
+	if sessionRestoreDirectory("tpl_fixture", repo, true) != repo {
+		t.Fatal("configured repository should use clone directory")
+	}
+	if err := os.Mkdir(repo, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if sessionRestoreDirectory("tpl_fixture", repo, false) != repo {
+		t.Fatal("template must restore ACP state to the existing startup directory")
+	}
+	if sessionRestoreDirectory("session", repo, false) != workdir {
+		t.Fatal("ordinary volume resume changed")
+	}
+	if err := os.Remove(repo); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(t.TempDir(), repo); err != nil {
+		t.Fatal(err)
+	}
+	if sessionRestoreDirectory("tpl_fixture", repo, false) != workdir {
+		t.Fatal("must not follow a workspace symlink")
+	}
+}
