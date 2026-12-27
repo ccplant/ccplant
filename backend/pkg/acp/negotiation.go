@@ -17,44 +17,12 @@ type initializeConnection func(context.Context, any) (json.RawMessage, error)
 // exchange must use a fresh process, and the caller must close it after the
 // exchange. The response is returned intact to preserve unknown wire fields.
 func NegotiateInitialize(ctx context.Context, profile AgentProfile, info AgentInfo, exchange initializeConnection) (json.RawMessage, error) {
-	if profile != AgentProfilePi {
-		raw, err := exchange(ctx, InitializeV2Params{
-			ProtocolVersion: ProtocolVersionV2,
-			Capabilities:    map[string]json.RawMessage{},
-			Info:            info,
-		})
-		if err == nil {
-			var selected struct {
-				ProtocolVersion int `json:"protocolVersion"`
-			}
-			if err := json.Unmarshal(raw, &selected); err != nil {
-				return nil, fmt.Errorf("decode negotiated protocol: %w", err)
-			}
-			switch selected.ProtocolVersion {
-			case ProtocolVersionV2:
-				var wire WireV2[InitializeV2Result]
-				if err := json.Unmarshal(raw, &wire); err != nil {
-					return nil, fmt.Errorf("decode ACP v2 initialize result: %w", err)
-				}
-				result, err := wire.Decode()
-				if err != nil {
-					return nil, fmt.Errorf("decode ACP v2 initialize result: %w", err)
-				}
-				if result.Info == nil || result.Info.Name == "" || result.Info.Version == "" {
-					return nil, errors.New("ACP v2 initialize result is missing implementation name or version")
-				}
-				return raw, nil
-			case ProtocolVersion:
-				// The lower version may have ignored the v2 capabilities.
-			default:
-				return nil, fmt.Errorf("agent selected unsupported ACP protocol %d", selected.ProtocolVersion)
-			}
-		} else if !allowsV1Retry(err) {
-			return nil, fmt.Errorf("ACP v2 initialize: %w", err)
-		}
+	raw, err := ProbeInitializeV2(ctx, profile, info, exchange)
+	if err != nil || raw != nil {
+		return raw, err
 	}
 
-	raw, err := exchange(ctx, InitializeParams{
+	raw, err = exchange(ctx, InitializeParams{
 		ProtocolVersion:    ProtocolVersion,
 		ClientCapabilities: ClientCapabilitiesForAgent(profile),
 	})
@@ -65,6 +33,50 @@ func NegotiateInitialize(ctx context.Context, profile AgentProfile, info AgentIn
 		return nil, err
 	}
 	return raw, nil
+}
+
+// ProbeInitializeV2 returns the intact initialize result when the agent selects
+// v2. A nil result with no error means the caller should initialize v1 on a
+// fresh connection. Pi skips the exchange entirely.
+func ProbeInitializeV2(ctx context.Context, profile AgentProfile, info AgentInfo, exchange initializeConnection) (json.RawMessage, error) {
+	if profile == AgentProfilePi {
+		return nil, nil
+	}
+	raw, err := exchange(ctx, InitializeV2Params{
+		ProtocolVersion: ProtocolVersionV2,
+		Capabilities:    map[string]json.RawMessage{},
+		Info:            info,
+	})
+	if err == nil {
+		var selected struct {
+			ProtocolVersion int `json:"protocolVersion"`
+		}
+		if err := json.Unmarshal(raw, &selected); err != nil {
+			return nil, fmt.Errorf("decode negotiated protocol: %w", err)
+		}
+		switch selected.ProtocolVersion {
+		case ProtocolVersionV2:
+			var wire WireV2[InitializeV2Result]
+			if err := json.Unmarshal(raw, &wire); err != nil {
+				return nil, fmt.Errorf("decode ACP v2 initialize result: %w", err)
+			}
+			result, err := wire.Decode()
+			if err != nil {
+				return nil, fmt.Errorf("decode ACP v2 initialize result: %w", err)
+			}
+			if result.Info == nil || result.Info.Name == "" || result.Info.Version == "" {
+				return nil, errors.New("ACP v2 initialize result is missing implementation name or version")
+			}
+			return raw, nil
+		case ProtocolVersion:
+			// The lower version may have ignored the v2 capabilities.
+		default:
+			return nil, fmt.Errorf("agent selected unsupported ACP protocol %d", selected.ProtocolVersion)
+		}
+	} else if !allowsV1Retry(err) {
+		return nil, fmt.Errorf("ACP v2 initialize: %w", err)
+	}
+	return nil, nil
 }
 
 func decodeInitializeV1(raw json.RawMessage) (InitializeResult, error) {
