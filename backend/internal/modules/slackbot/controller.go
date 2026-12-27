@@ -24,6 +24,7 @@ import (
 type SlackBotController struct {
 	repo               repositories.SlackBotRepository
 	refs               automationReferences
+	routes             repositories.FilteredSessionRouteRepository
 	connection         Connection
 	sessionManager     repositories.SessionManager
 	sessionProfileRepo repositories.SessionProfileRepository
@@ -35,6 +36,8 @@ func NewSlackBotController(repo repositories.SlackBotRepository, dependencies ..
 	controller := &SlackBotController{repo: repo, refs: (*schedule.KubernetesManager)(nil)}
 	for _, dependency := range dependencies {
 		switch typed := dependency.(type) {
+		case repositories.FilteredSessionRouteRepository:
+			controller.routes = typed
 		case *schedule.KubernetesManager:
 			controller.refs = typed
 		case Connection:
@@ -99,7 +102,7 @@ type UpdateSlackBotRequest struct {
 	Name   string                  `json:"name,omitempty"`
 	Status entities.SlackBotStatus `json:"status,omitempty"`
 	// Teams selects the owner's team settings for a personal bot. Omission
-	// refreshes the list from the authenticated owner's memberships.
+	// preserves the existing selection.
 	Teams []string `json:"teams,omitempty"`
 	// BotTokenSecretName is a pointer to allow clearing the value by passing an empty string "".
 	// nil means "not provided / do not change"; "" means "clear (revert to global default)".
@@ -441,7 +444,15 @@ func (c *SlackBotController) SimulateSlackBot(ctx echo.Context) error {
 		return echo.ErrForbidden
 	}
 	_, identity := auth.IssueSlackBot[auth.SlackBotIdentities](requestCtx, id, bot)
-	repo := &simulationRepo{home: identity && req.DefaultConnection && slackBotCredentialGroupKey(bot) == slackBotDefaultID, scope: bot.Scope(), team: bot.TeamID(), owner: bot.UserID(), SlackBotRepository: c.repo, id: id, valid: check}
+	repo := &simulationRepo{routes: c.routes, home: identity && req.DefaultConnection && slackBotCredentialGroupKey(bot) == slackBotDefaultID, scope: bot.Scope(), team: bot.TeamID(), owner: bot.UserID(), SlackBotRepository: c.repo, id: id, valid: check}
+	if bot.Scope() == entities.ScopeUser && len(bot.Teams()) > 0 {
+		manager, _ := c.refs.(*schedule.KubernetesManager)
+		teams, ok := manager.SlackBotTeams(requestCtx, bot)
+		if !ok {
+			return echo.ErrForbidden
+		}
+		repo.selected = teams
+	}
 	result := SimulateSlackBotEvent(requestCtx, repo, c.sessionManager, c.sessionProfileRepo, c.settingsRepo, bot, req)
 	if _, err := repo.Get(requestCtx, id); err != nil {
 		return echo.ErrForbidden

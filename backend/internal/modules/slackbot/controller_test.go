@@ -831,3 +831,39 @@ func TestSlackBotLaunchReferences(t *testing.T) {
 	req.Tags["repository"] = "org/other"
 	require.False(t, MatchesLaunch(bot, req, false))
 }
+
+type simulationRouteFixture struct{ route *portrepos.SessionRoute }
+
+func (f simulationRouteFixture) ListFiltered(context.Context, portrepos.SessionRouteFilter) ([]*portrepos.SessionRoute, error) {
+	return []*portrepos.SessionRoute{f.route}, nil
+}
+func TestSlackBotOfflineThreadScope(t *testing.T) {
+	bot := entities.NewSlackBot("bot", "test", "alice")
+	bot.SetRevision("v1")
+	bot.SetStatus(entities.SlackBotStatusPaused)
+	bot.SetSettingsSecret("shared", "bot", "app")
+	bot.SetAllowedUserIDs([]string{"U1", "U2"})
+	repo := newMockSlackBotRepository()
+	require.NoError(t, repo.Create(t.Context(), bot))
+	tags := map[string]string{"slackbot_id": "bot", "slackbot_revision": "v1", "slack_delivery_transport": "worker-rpc-v1", "slack_member_id": "U1", "slack_thread_ts": "1.2", "slack_channel": "C", "slack_workspace_id": "T", "description": "private"}
+	route := &portrepos.SessionRoute{SessionID: "session", UserID: "alice", Scope: "user", Tags: tags, Status: "active"}
+	target := &simulationRepo{SlackBotRepository: repo, routes: simulationRouteFixture{route}, id: "bot", valid: func(b *entities.SlackBot) bool { return b.ID() == "bot" && b.Revision() == "v1" }}
+	m := simulationSessionManager{target: target, execute: true}
+	filter := entities.SessionFilter{SlackReplyMemberID: "U2", Tags: map[string]string{"slack_channel": "C", "slack_thread_ts": "1.2", "slack_workspace_id": "T"}}
+	sessions, err := m.ListSessionsContext(t.Context(), filter)
+	require.NoError(t, err)
+	require.Len(t, sessions, 1)
+	require.NotContains(t, sessions[0].Tags(), "description")
+	for _, key := range []string{"slackbot_id", "slack_member_id", "slackbot_revision", "slack_channel", "slack_thread_ts", "slack_workspace_id"} {
+		prev := tags[key]
+		tags[key] = "foreign"
+		sessions, err = m.ListSessionsContext(t.Context(), filter)
+		require.NoError(t, err)
+		require.Empty(t, sessions)
+		tags[key] = prev
+	}
+	route.UserID = "other"
+	sessions, err = m.ListSessionsContext(t.Context(), filter)
+	require.NoError(t, err)
+	require.Empty(t, sessions)
+}
