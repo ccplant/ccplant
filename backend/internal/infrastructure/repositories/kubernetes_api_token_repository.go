@@ -50,6 +50,7 @@ const (
 	githubConnectionPermissionVersion    = 4
 	sandboxDomainPermissionVersion       = 5
 	profileSecretDetachPermissionVersion = 6
+	sessionSecretPermissionVersion       = 7
 	credentialPermissionVersion          = 8
 	explicitAPITokenPermissionVersion    = credentialPermissionVersion
 )
@@ -343,6 +344,9 @@ func (r *KubernetesAPITokenRepository) fromSecret(secret *corev1.Secret) (*entit
 	if meta.PermissionVersion < githubConnectionPermissionVersion {
 		perms = entities.InheritLegacyGitHubConnectionPermissions(perms, false)
 	}
+	if meta.PermissionVersion < sessionSecretPermissionVersion {
+		perms = entities.InheritLegacySessionSecretPermissions(perms, false)
+	}
 	if meta.PermissionVersion < sandboxDomainPermissionVersion {
 		perms = entities.InheritLegacySandboxDomainPermissions(perms, false)
 	}
@@ -377,6 +381,9 @@ func (r *KubernetesAPITokenRepository) fromSecret(secret *corev1.Secret) (*entit
 	)
 	if meta.PermissionVersion < githubConnectionPermissionVersion {
 		token.MarkLegacyGitHubConnectionPermissions()
+	}
+	if meta.PermissionVersion < sessionSecretPermissionVersion {
+		token.MarkLegacySessionSecretPermissions()
 	}
 	if meta.PermissionVersion < sandboxDomainPermissionVersion {
 		token.MarkLegacySandboxDomainPermissions()

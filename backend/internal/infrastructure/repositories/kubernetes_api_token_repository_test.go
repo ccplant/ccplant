@@ -552,7 +552,7 @@ func TestAPITokenSandboxDomainPermissionVersion(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "org/team", restored.TeamID())
 		if version == sandboxDomainPermissionVersion {
-			require.Equal(t, entities.InheritLegacyCredentialPermissions(permissions, false), restored.Permissions())
+			require.Equal(t, entities.InheritLegacyCredentialPermissions(entities.InheritLegacySessionSecretPermissions(permissions, false), false), restored.Permissions())
 			require.False(t, restored.HasLegacySandboxDomainPermissions())
 			continue
 		}
@@ -560,6 +560,38 @@ func TestAPITokenSandboxDomainPermissionVersion(t *testing.T) {
 		require.Contains(t, restored.Permissions(), entities.PermissionSandboxDomainReadSession)
 		require.Contains(t, restored.Permissions(), entities.PermissionSandboxDomainReadPolicy)
 		require.NotContains(t, restored.Permissions(), entities.PermissionSandboxDomainReplaceIgnored)
+	}
+}
+
+func TestAPITokenSessionSecretPermissionVersion(t *testing.T) {
+	repo := NewKubernetesAPITokenRepository(fake.NewSimpleClientset(), "test")
+	for _, scope := range []entities.APITokenScope{entities.APITokenScopeUser, entities.APITokenScopeTeam} {
+		for mask := 0; mask < 4; mask++ {
+			perms := []entities.Permission{entities.PermissionSessionSecretReauthorize}
+			if mask&1 != 0 {
+				perms = append(perms, entities.PermissionSessionRead)
+			}
+			if mask&2 != 0 {
+				perms = append(perms, entities.PermissionSessionCreate)
+			}
+			token := entities.NewAPIToken("tok_version", "apt_test_secret", "apt_test", "test", scope, "alice", "", perms, nil, "alice")
+			secret, err := repo.toSecret(token)
+			require.NoError(t, err)
+			var metadata apiTokenMetadataJSON
+			require.NoError(t, json.Unmarshal(secret.Data[SecretKeyAPITokenMetadata], &metadata))
+			require.GreaterOrEqual(t, metadata.PermissionVersion, 7)
+			for version := 0; version <= 8; version++ {
+				metadata.PermissionVersion = version
+				secret.Data[SecretKeyAPITokenMetadata], err = json.Marshal(metadata)
+				require.NoError(t, err)
+				got, err := repo.fromSecret(secret)
+				require.NoError(t, err)
+				require.Equal(t, version < 7, got.HasLegacySessionSecretPermissions())
+				require.Equal(t, version < 7 && mask&1 != 0, got.HasPermission(entities.PermissionSessionSecretList))
+				require.Equal(t, version < 7 && mask&2 != 0, got.HasPermission(entities.PermissionSessionSecretCreate))
+				require.Equal(t, version >= 7 || mask&2 != 0, got.HasPermission(entities.PermissionSessionSecretReauthorize))
+			}
+		}
 	}
 }
 

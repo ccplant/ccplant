@@ -167,3 +167,21 @@ func TestHandleOneTimeSecretAcceptsUnixSocketCaller(t *testing.T) {
 	defer resp.Body.Close() //nolint:errcheck
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 }
+
+func TestHandleSettingsSecretFencesRuntimeReplacement(t *testing.T) {
+	s := New(9001, "")
+	parent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		s.activeSettings.ParentRuntime.Generation++
+		s.mu.Unlock()
+		_, _ = w.Write([]byte("stale"))
+	}))
+	defer parent.Close()
+	s.activeSettings = &sessionsettings.SessionSettings{ParentRuntime: &sessionsettings.ParentRuntimeConfig{Enabled: true, Endpoint: parent.URL, SessionID: "s", Token: "fixture", Generation: 1}}
+	req := httptest.NewRequest(http.MethodGet, "/settings-secrets/test?key=k", nil)
+	req.RemoteAddr = "127.0.0.1:12345"
+	rec := httptest.NewRecorder()
+	s.handleSettingsSecret(rec, req)
+	require.Equal(t, http.StatusUnauthorized, rec.Code)
+	require.NotContains(t, rec.Body.String(), "stale")
+}

@@ -900,6 +900,18 @@ scenarios:
       live_session: true
       pool: fly-dev
       agent_type: codex-acp
+  - id: api.session.secret-permissions
+    category: session
+    description: 一時 Secret の操作別許可、汎用権限と別スコープの拒否、トークン失効、再認可を実セッションで検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSessionSecretPermissions
+    timeout: 8m
+    capabilities: [external-session-manager]
+    parameters:
+      live_session: true
+      pool: ""
+      agent_type: codex-acp
   - id: api.session.profile-secret-access
     category: session
     description: Fly poolのセッションがprofile認可済みSecretをAPI経由で取得しenvと相対path指定のfileへ投影する

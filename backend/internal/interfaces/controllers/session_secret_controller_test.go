@@ -15,9 +15,12 @@ import (
 
 	"github.com/labstack/echo/v4"
 	"github.com/stretchr/testify/require"
+	core "github.com/takutakahashi/agentapi-proxy/internal/core/sessionrunner"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
+	"github.com/takutakahashi/agentapi-proxy/pkg/config"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 )
@@ -80,10 +83,7 @@ func TestSessionSecretCreateAndConsumeOnce(t *testing.T) {
 	createCtx := e.NewContext(createReq, createRec)
 	createCtx.SetParamNames("sessionId")
 	createCtx.SetParamValues("session-1")
-	createCtx.Set("authz_context", &auth.AuthorizationContext{
-		User:          entities.NewUser("user-1", entities.UserTypeRegular, "user-1"),
-		PersonalScope: auth.PersonalScopeAuth{UserID: "user-1", CanRead: true, CanCreate: true},
-	})
+	authenticateSecret(t, createCtx, "user-1", nil, entities.SessionSecretPermissions()...)
 	require.NoError(t, controller.Create(createCtx))
 	require.Equal(t, http.StatusCreated, createRec.Code)
 	var created struct {
@@ -117,10 +117,7 @@ func TestSessionSecretCreateAndConsumeOnce(t *testing.T) {
 	listCtx := e.NewContext(listReq, listRec)
 	listCtx.SetParamNames("sessionId")
 	listCtx.SetParamValues("session-1")
-	listCtx.Set("authz_context", &auth.AuthorizationContext{
-		User:          entities.NewUser("user-1", entities.UserTypeRegular, "user-1"),
-		PersonalScope: auth.PersonalScopeAuth{UserID: "user-1", CanRead: true, CanCreate: true},
-	})
+	authenticateSecret(t, listCtx, "user-1", nil, entities.SessionSecretPermissions()...)
 	require.NoError(t, controller.List(listCtx))
 	query, ok := client.Actions()[len(client.Actions())-1].(k8stesting.ListAction)
 	require.True(t, ok)
@@ -144,10 +141,7 @@ func TestSessionSecretCreateAndConsumeOnce(t *testing.T) {
 	reauthorizeCtx := e.NewContext(reauthorizeReq, reauthorizeRec)
 	reauthorizeCtx.SetParamNames("sessionId", "secretId")
 	reauthorizeCtx.SetParamValues("session-1", created.SecretID)
-	reauthorizeCtx.Set("authz_context", &auth.AuthorizationContext{
-		User:          entities.NewUser("user-1", entities.UserTypeRegular, "user-1"),
-		PersonalScope: auth.PersonalScopeAuth{UserID: "user-1", CanRead: true, CanCreate: true},
-	})
+	authenticateSecret(t, reauthorizeCtx, "user-1", nil, entities.SessionSecretPermissions()...)
 	require.NoError(t, controller.Reauthorize(reauthorizeCtx))
 	require.Equal(t, http.StatusOK, reauthorizeRec.Code)
 	require.NotContains(t, reauthorizeRec.Body.String(), "very-secret")
@@ -176,7 +170,7 @@ func TestSessionSecretDirectRuntimeAuthAndExpiry(t *testing.T) {
 	createCtx := e.NewContext(createReq, createRec)
 	createCtx.SetParamNames("sessionId")
 	createCtx.SetParamValues("session-2")
-	createCtx.Set("authz_context", &auth.AuthorizationContext{User: entities.NewUser("user-1", entities.UserTypeRegular, "user-1"), PersonalScope: auth.PersonalScopeAuth{UserID: "user-1", CanRead: true, CanCreate: true}})
+	authenticateSecret(t, createCtx, "user-1", nil, entities.SessionSecretPermissions()...)
 	require.NoError(t, controller.Create(createCtx))
 	var created struct {
 		SecretID string `json:"secret_id"`
@@ -207,7 +201,7 @@ func TestSessionSecretConsumeNextWithoutID(t *testing.T) {
 	createCtx := e.NewContext(createReq, httptest.NewRecorder())
 	createCtx.SetParamNames("sessionId")
 	createCtx.SetParamValues("session-next")
-	createCtx.Set("authz_context", &auth.AuthorizationContext{User: entities.NewUser("user-1", entities.UserTypeRegular, "user-1"), PersonalScope: auth.PersonalScopeAuth{UserID: "user-1", CanRead: true, CanCreate: true}})
+	authenticateSecret(t, createCtx, "user-1", nil, entities.SessionSecretPermissions()...)
 	require.NoError(t, controller.Create(createCtx))
 
 	consume := func() *httptest.ResponseRecorder {
@@ -360,4 +354,91 @@ func TestSessionSettingsSecretRejectsInactiveAndStaleRouteCapabilities(t *testin
 	// the last token and generation.
 	controller.routes = oneTimeSecretRouteRepo{}
 	require.Equal(t, http.StatusUnauthorized, request("replacement-token", 5).Code)
+}
+
+func authenticateSecret(t *testing.T, ctx echo.Context, id string, teams []string, perms ...entities.Permission) {
+	t.Helper()
+	user := entities.NewUser(entities.UserID(id), entities.UserTypeRegular, id)
+	user.SetResolvedTeamIDs(teams)
+	user.SetPermissions(perms)
+	user.MarkNamedAPIToken()
+	ctx.Request().Header.Set("X-API-Key", "test")
+	service := &MockAuthService{validateAPIKey: func(context.Context, string) (*entities.User, error) { return user, nil }}
+	require.NoError(t, auth.AuthMiddleware(&config.Config{}, service)(func(echo.Context) error { return nil })(ctx))
+}
+
+func TestSessionSecretRequestScopeAndGeneration(t *testing.T) {
+	route := &portrepos.SessionRoute{SessionID: "session", UserID: "alice", Generation: 1}
+	c := NewSessionSecretController(fake.NewSimpleClientset(), "test", nil, oneTimeSecretRouteRepo{route})
+	newCtx := func(id string, teams []string, perms ...entities.Permission) echo.Context {
+		ctx := echo.New().NewContext(httptest.NewRequest(http.MethodGet, "/", nil), httptest.NewRecorder())
+		ctx.SetParamNames("sessionId")
+		ctx.SetParamValues("session")
+		authenticateSecret(t, ctx, id, teams, perms...)
+		return ctx
+	}
+	list := entities.PermissionSessionSecretList
+	ctx := newCtx("alice", nil, list)
+	g, err := issueHuman[listSecrets](c, ctx)
+	require.NoError(t, err)
+	require.True(t, humanCurrent(c, ctx, g))
+	require.False(t, humanCurrent(c, newCtx("alice", nil, list), g))
+	_, err = issueHuman[reauthorizeSecret](c, ctx)
+	require.Error(t, err)
+	require.Error(t, c.List(newCtx("alice", nil, entities.PermissionSessionRead)))
+	require.Error(t, c.List(newCtx("bob", nil, list)))
+	route.Generation++
+	require.False(t, humanCurrent(c, ctx, g))
+	route.Generation--
+	route.Scope, route.TeamID = "team", "org/dev"
+	require.False(t, humanCurrent(c, ctx, g))
+	require.Error(t, c.List(ctx))
+	require.NoError(t, c.List(newCtx("bob", []string{"org/dev"}, list)))
+	require.Error(t, c.List(newCtx("bob", []string{"org/other"}, list)))
+}
+
+func TestSessionSecretReplacementDuringConsume(t *testing.T) {
+	hash := sha256.Sum256([]byte("runtime"))
+	route := &portrepos.SessionRoute{SessionID: "s", UserID: "alice", Generation: 1, Transport: portrepos.SessionRouteTransportDirectRuntime, RuntimeTokenHash: hex.EncodeToString(hash[:])}
+	client := fake.NewSimpleClientset()
+	c := NewSessionSecretController(client, "test", nil, oneTimeSecretRouteRepo{route})
+	ctx := echo.New().NewContext(httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"value":"fixture"}`)), httptest.NewRecorder())
+	ctx.Request().Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+	ctx.SetParamNames("sessionId")
+	ctx.SetParamValues("s")
+	authenticateSecret(t, ctx, "alice", nil, entities.PermissionSessionSecretCreate)
+	require.NoError(t, c.Create(ctx))
+	client.PrependReactor("list", "secrets", func(k8stesting.Action) (bool, runtime.Object, error) {
+		route.Generation = 2
+		return false, nil, nil
+	})
+	for i, want := range []int{http.StatusUnauthorized, http.StatusNotFound} {
+		gen := i + 1
+		req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/?generation=%d", gen), nil)
+		req.Header.Set("Authorization", "Bearer runtime")
+		rec := httptest.NewRecorder()
+		ctx := echo.New().NewContext(req, rec)
+		ctx.SetParamNames("sessionId")
+		ctx.SetParamValues("s")
+		require.NoError(t, c.ConsumeNext(ctx))
+		require.Equal(t, want, rec.Code)
+		require.Empty(t, rec.Body.String())
+	}
+}
+
+func TestSessionSecretRunnerGrant(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	now := time.Now()
+	g := runnerSecretGrant{request: req, session: "s", runner: "r", manager: "m", pool: "p", lease: "l", generation: 1}
+	a := core.Allocation{SessionID: "s", RunnerID: "r", ManagerID: "m", Pool: "p", LeaseID: "l", Generation: 1, LeaseExpiresAt: now.Add(time.Minute), Status: core.AllocationLeased}
+	require.True(t, g.allows(req, &a, now))
+	require.False(t, g.allows(req.Clone(req.Context()), &a, now))
+	require.False(t, g.allows(req, &a, a.LeaseExpiresAt))
+	for _, change := range []func(*core.Allocation){
+		func(a *core.Allocation) { a.SessionID = "other" }, func(a *core.Allocation) { a.Generation++ }, func(a *core.Allocation) { a.RunnerID = "other" }, func(a *core.Allocation) { a.ManagerID = "other" }, func(a *core.Allocation) { a.LeaseID = "other" }, func(a *core.Allocation) { a.Status = core.AllocationFailed },
+	} {
+		b := a
+		change(&b)
+		require.False(t, g.allows(req, &b, now))
+	}
 }
