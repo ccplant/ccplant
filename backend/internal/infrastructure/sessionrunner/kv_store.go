@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"sort"
 	"strings"
 	"sync"
@@ -969,6 +970,58 @@ func ValidateSubject(kind core.SubjectType, id string) error {
 		return fmt.Errorf("subject_type must be user or team and subject_id is required")
 	}
 	return nil
+}
+
+// CommitManager compares the complete authorized snapshot except liveness.
+// A heartbeat may race a configuration change but must not be rolled back.
+func (s *Store) CommitManager(ctx context.Context, expected, next *core.Manager) error {
+	if expected == nil || expected.ID == "" {
+		return core.ErrConflict
+	}
+	name := managerName(expected.ID)
+	var current core.Manager
+	record, err := s.get(ctx, name, &current)
+	if err != nil {
+		return err
+	}
+	before := *expected
+	before.LastHeartbeatAt = current.LastHeartbeatAt
+	if !reflect.DeepEqual(before, current) {
+		return core.ErrConflict
+	}
+	if next == nil {
+		err = s.kv.Delete(ctx, kvstore.KindSecret, s.namespace, name, record.Version)
+		if errors.Is(err, kvstore.ErrConflict) {
+			return core.ErrConflict
+		}
+		return err
+	}
+	if next.ID != before.ID || next.OwnerID != before.OwnerID || next.Scope != before.Scope {
+		return core.ErrConflict
+	}
+	if before.RegistrationTokenHash != "" && next.RegistrationTokenHash == "" && !s.now().Before(before.RegistrationExpiresAt) {
+		return core.ErrConflict
+	}
+	next.LastHeartbeatAt = current.LastHeartbeatAt
+	next.CreatedAt = current.CreatedAt
+	next.UpdatedAt = s.now()
+	var document secretDocument
+	if err = json.Unmarshal(record.Value, &document); err != nil {
+		return err
+	}
+	document.Data[dataKey], err = s.encodeResource(ctx, next)
+	if err != nil {
+		return err
+	}
+	record.Value, err = json.Marshal(document)
+	if err != nil {
+		return err
+	}
+	_, err = s.kv.Update(ctx, record)
+	if errors.Is(err, kvstore.ErrConflict) {
+		return core.ErrConflict
+	}
+	return err
 }
 
 func (s *Store) WithPoolLock(ctx context.Context, pool string, fn func(context.Context) error) error {

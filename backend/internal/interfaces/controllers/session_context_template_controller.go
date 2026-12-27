@@ -563,16 +563,18 @@ func (c *SessionController) DeleteSessionContextTemplate(ctx echo.Context) error
 	}
 	snapshotManager, remoteSnapshot := c.getSessionManager().(repositories.SessionContextSnapshotManager)
 	deleter, localSnapshot := c.sessionStateStore.(services.SessionStateDeleter)
-	importedSnapshot := strings.HasPrefix(template.SourceSessionID, "import:")
+	centralSnapshot := strings.HasPrefix(template.SourceSessionID, "import:")
 	var remoteRoute *repositories.SessionRoute
-	if c.sessionRouteRepo != nil {
-		remoteRoute, _ = c.sessionRouteRepo.Get(ctx.Request().Context(), template.SourceSessionID)
+	if !centralSnapshot && c.sessionRouteRepo != nil {
+		remoteRoute, err = c.sessionRouteRepo.Get(requestCtx, template.SourceSessionID)
+		if err != nil {
+			return echo.NewHTTPError(http.StatusServiceUnavailable, "template source route unavailable")
+		}
+		// Direct runners upload to the parent store. The manager never holds the snapshot.
+		centralSnapshot = remoteRoute != nil && remoteRoute.Transport == repositories.SessionRouteTransportDirectRuntime
 	}
-	tunneledSnapshot := remoteRoute != nil && remoteRoute.ManagerID != "" && remoteRoute.RemoteSessionID != "" && c.esmControlTunnel != nil && c.esmControlTunnel.IsConnected(ctx.Request().Context(), remoteRoute.ManagerID)
-	if importedSnapshot && !localSnapshot {
-		return echo.NewHTTPError(http.StatusNotImplemented, "imported workspace snapshot deletion is unavailable")
-	}
-	if !importedSnapshot && !tunneledSnapshot && !remoteSnapshot && !localSnapshot {
+	tunneledSnapshot := !centralSnapshot && remoteRoute != nil && remoteRoute.ManagerID != "" && remoteRoute.RemoteSessionID != "" && c.esmControlTunnel != nil && c.esmControlTunnel.IsConnected(requestCtx, remoteRoute.ManagerID)
+	if !localSnapshot && (centralSnapshot || (!tunneledSnapshot && !remoteSnapshot)) {
 		return echo.NewHTTPError(http.StatusNotImplemented, "template snapshot deletion is unavailable")
 	}
 	if !grant.Matches(requestCtx, template) {
@@ -585,7 +587,7 @@ func (c *SessionController) DeleteSessionContextTemplate(ctx echo.Context) error
 		return err
 	}
 	var deleteErr error
-	if importedSnapshot {
+	if centralSnapshot {
 		deleteErr = deleter.Delete(ctx.Request().Context(), template.SnapshotID)
 	} else if tunneledSnapshot {
 		deleteErr = c.manageTunneledContextSnapshot(ctx.Request().Context(), remoteRoute, template.SnapshotID, http.MethodDelete)

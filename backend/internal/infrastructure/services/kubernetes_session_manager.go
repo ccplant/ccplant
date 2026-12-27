@@ -970,8 +970,14 @@ func requestParentSessionCheckpoint(ctx context.Context, runtime *sessionsetting
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+runtime.Token)
-	resp, err := http.DefaultClient.Do(req)
+	if runtime.CheckpointToken != "" {
+		req.Header.Set("X-Checkpoint-Token", runtime.CheckpointToken)
+	} else {
+		req.Header.Set("Authorization", "Bearer "+runtime.Token)
+	}
+	client := *http.DefaultClient
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := client.Do(req)
 	if err != nil {
 		return err
 	}
@@ -1798,11 +1804,12 @@ func (m *KubernetesSessionManager) PurgeStaleStockSessions(ctx context.Context) 
 // source of truth because every session workload owns one, and removing the
 // marker keeps active runners out of all stock selectors across manager restarts.
 func (m *KubernetesSessionManager) ClaimPoolStockSession(ctx context.Context, sessionID, runnerToken string, settings *sessionsettings.SessionSettings) error {
+	settings = settings.StockMetadata()
 	var parentRuntime *sessionsettings.ParentRuntimeConfig
 	if settings != nil {
 		parentRuntime = settings.ParentRuntime
 	}
-	if parentRuntime == nil || !parentRuntime.Enabled || parentRuntime.Endpoint == "" || parentRuntime.SessionID == "" || parentRuntime.ManagerID == "" || parentRuntime.Token == "" || parentRuntime.Generation <= 0 {
+	if parentRuntime == nil || !parentRuntime.Enabled || parentRuntime.Endpoint == "" || parentRuntime.SessionID == "" || parentRuntime.ManagerID == "" || parentRuntime.CheckpointToken == "" || parentRuntime.Generation <= 0 {
 		return fmt.Errorf("invalid parent runtime")
 	}
 	credential, err := m.client.CoreV1().Secrets(m.namespace).Get(ctx, runnerCredentialSecretName(sessionID), metav1.GetOptions{})
@@ -1835,7 +1842,7 @@ func (m *KubernetesSessionManager) ClaimPoolStockSession(ctx context.Context, se
 			}
 			if stored.ParentRuntime == nil || stored.ParentRuntime.SessionID != parentRuntime.SessionID ||
 				stored.ParentRuntime.Generation != parentRuntime.Generation ||
-				subtle.ConstantTimeCompare([]byte(stored.ParentRuntime.Token), []byte(parentRuntime.Token)) != 1 ||
+				subtle.ConstantTimeCompare([]byte(stored.ParentRuntime.CheckpointToken), []byte(parentRuntime.CheckpointToken)) != 1 ||
 				stored.Session.UserID != settings.Session.UserID || stored.Session.Scope != settings.Session.Scope ||
 				stored.Session.TeamID != settings.Session.TeamID ||
 				stored.Session.WorkloadIdentityTeamID != settings.Session.WorkloadIdentityTeamID {

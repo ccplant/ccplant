@@ -408,7 +408,7 @@ func (w *directRuntimeWorker) executeRequest(commandCtx context.Context, command
 			"snapshot_id": query.Get("snapshot_id"),
 			"park_herdr":  query.Get("park_herdr") == "true",
 		})
-		err := executeControlCommand(commandCtx, w.client, w.checkpointAgentType(commandCtx), controlCommand{Type: "checkpoint_session_state", Payload: payload})
+		err := executeControlCommand(commandCtx, w.client, w.checkpointAgentType(commandCtx), controlCommand{Type: "checkpoint_session_state", Payload: payload, runtime: w.cfg})
 		if status := sessionSetupCheckpointStatus(err); status != 0 {
 			_ = w.postFrames(commandCtx, []core.ResponseFrame{{ID: uuid.NewString(), RequestID: command.ID, CommandStreamID: command.StreamID, Sequence: 0, Status: status, Done: true, CreatedAt: time.Now().UTC()}})
 			return
@@ -424,7 +424,16 @@ func (w *directRuntimeWorker) executeRequest(commandCtx context.Context, command
 	if command.Path == "/herdr/rpc" || command.Path == "/herdr/events" {
 		targetBase = w.provisionerURL
 	}
-	target := targetBase + command.Path
+	path := command.Path
+	sandbox := path == core.SandboxDomainsPath
+	if sandbox {
+		if w.cfg == nil || w.cfg.SessionID == "" || command.SessionID != w.cfg.SessionID || command.ManagerID != command.SessionID || command.RemoteSessionID == "" || command.SandboxGeneration <= 0 || command.SandboxGeneration != w.cfg.Generation || command.Method != http.MethodGet || command.RawQuery != "" || len(command.Body) != 0 || os.Getenv("PROVISIONER_TOKEN") == "" {
+			w.postExecutionError(commandCtx, command, errors.New("sandbox domain authorization rejected"))
+			return
+		}
+		targetBase, path = w.provisionerURL, "/sandbox-domains"
+	}
+	target := targetBase + path
 	if command.RawQuery != "" {
 		target += "?" + command.RawQuery
 	}
@@ -433,10 +442,16 @@ func (w *directRuntimeWorker) executeRequest(commandCtx context.Context, command
 		w.postExecutionError(commandCtx, command, err)
 		return
 	}
-	req.Header = http.Header(command.Headers).Clone()
+	client := w.client
+	if sandbox {
+		req.Header.Set("Authorization", "Bearer "+os.Getenv("PROVISIONER_TOKEN"))
+		client = &http.Client{Transport: w.client.Transport, Timeout: w.client.Timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	} else {
+		req.Header = http.Header(command.Headers).Clone()
+	}
 	telemetry.InjectHTTP(commandCtx, req)
 	upstreamStartedAt := time.Now()
-	resp, err := w.client.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		w.postExecutionError(commandCtx, command, err)
 		return

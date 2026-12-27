@@ -104,3 +104,10 @@ func (r *SessionRoute) CredentialRouteOwner(managerID, sessionID string) string 
 	}
 	return r.UserID
 }
+
+func (r *SessionRoute) CredentialRuntimeHash() string {
+	if r == nil {
+		return ""
+	}
+	return r.RuntimeTokenHash
+}

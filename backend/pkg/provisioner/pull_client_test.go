@@ -53,6 +53,10 @@ func TestMarkPoolStockClaimedUsesLocalManagerAndProvisionerToken(t *testing.T) {
 		}
 		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
 		require.Equal(t, "public-session", body.Settings.ParentRuntime.SessionID)
+		require.Empty(t, body.Settings.ParentRuntime.Token)
+		require.NotEmpty(t, body.Settings.ParentRuntime.CheckpointToken)
+		require.Empty(t, body.Settings.InitialMessage)
+		require.Empty(t, body.Settings.Env)
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	t.Cleanup(server.Close)
@@ -64,7 +68,7 @@ func TestMarkPoolStockClaimedUsesLocalManagerAndProvisionerToken(t *testing.T) {
 		RunnerToken:       "runner-token",
 		UpstreamAuthToken: "parent-token",
 		RunnerID:          "runner-1",
-	}, &sessionsettings.SessionSettings{ParentRuntime: &sessionsettings.ParentRuntimeConfig{Enabled: true, SessionID: "public-session"}})
+	}, &sessionsettings.SessionSettings{InitialMessage: "private", Env: map[string]string{"fixture": "private"}, ParentRuntime: &sessionsettings.ParentRuntimeConfig{Enabled: true, SessionID: "public-session", ManagerID: "m", Generation: 1, Token: "fixture"}})
 	require.NoError(t, err)
 	require.True(t, called)
 }

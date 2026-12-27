@@ -50,8 +50,7 @@ type SessionPoolController struct {
 	stateStore       services.SessionStateStore
 	contextTemplates portrepos.SessionContextTemplateRepository
 	statusEvents     routeStatusPublisher
-	managerAuthMu    sync.RWMutex
-	managerAuth      map[string]cachedManagerCredential
+
 	heartbeatMu      sync.Mutex
 	activeHeartbeats map[string]struct{}
 }
@@ -66,8 +65,7 @@ func (c *SessionPoolController) WithSessionContextTemplates(repo portrepos.Sessi
 	return c
 }
 
-// Manager credentials delegate only one snapshot operation on the authenticated
-// runtime route. The store key comes exclusively from the verified template.
+// Snapshots require a live runner credential, never a Manager connection token.
 type snapshotUpload struct{}
 type snapshotDownload struct{}
 type managerSnapshotGrant[Op snapshotUpload | snapshotDownload] struct {
@@ -79,12 +77,8 @@ type managerSnapshotGrant[Op snapshotUpload | snapshotDownload] struct {
 
 func authorizeManagerSnapshot[Op snapshotUpload | snapshotDownload](c *SessionPoolController, ctx echo.Context) (managerSnapshotGrant[Op], error) {
 	var denied managerSnapshotGrant[Op]
-	manager, err := c.authenticateManager(ctx)
-	if err != nil {
-		return denied, err
-	}
 	request := ctx.Request()
-	route, err := c.managerSnapshotRoute(request.Context(), manager.ID, ctx.Param("sessionId"))
+	route, err := c.persistenceRoute(ctx)
 	if err != nil {
 		return denied, err
 	}
@@ -120,7 +114,7 @@ func authorizeManagerSnapshot[Op snapshotUpload | snapshotDownload](c *SessionPo
 			return denied, missing
 		}
 	}
-	return managerSnapshotGrant[Op]{request: request, requestedManagerID: ctx.Param("id"), runtimeID: route.RemoteSessionID, snapshotID: template.SnapshotID}, nil
+	return managerSnapshotGrant[Op]{request: request, requestedManagerID: ctx.Param("id"), runtimeID: route.SessionID, snapshotID: template.SnapshotID}, nil
 }
 
 func (g managerSnapshotGrant[Op]) matches(ctx echo.Context) bool {
@@ -141,7 +135,10 @@ func (c *SessionPoolController) saveTemplateSnapshot(ctx echo.Context, grant man
 		return workspaceAccessDenied()
 	}
 	body := http.MaxBytesReader(ctx.Response(), ctx.Request().Body, maxSessionStateBytes)
-	if err := c.stateStore.Save(ctx.Request().Context(), grant.snapshotID, io.LimitReader(body, maxSessionStateBytes)); err != nil {
+	if err := c.stateStore.Save(ctx.Request().Context(), grant.snapshotID, &checkedSnapshotReader{Reader: body, check: func() bool {
+		fresh, e := authorizeManagerSnapshot[snapshotUpload](c, ctx)
+		return e == nil && fresh == grant
+	}}); err != nil {
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "session persistence backend is unavailable").SetInternal(err)
 	}
 	return ctx.NoContent(http.StatusNoContent)
@@ -164,23 +161,39 @@ func (c *SessionPoolController) loadTemplateSnapshot(ctx echo.Context, grant man
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "session persistence backend is unavailable").SetInternal(err)
 	}
 	defer body.Close()
+	if check, e := authorizeManagerSnapshot[snapshotDownload](c, ctx); e != nil || check != grant {
+		return workspaceAccessDenied()
+	}
 	return ctx.Stream(http.StatusOK, "application/zstd", body)
 }
 
-func (c *SessionPoolController) managerSnapshotRoute(ctx context.Context, managerID, runtimeID string) (*portrepos.SessionRoute, error) {
-	if c.routes == nil {
-		return nil, echo.NewHTTPError(http.StatusNotFound, "session route not found")
+func (c *SessionPoolController) persistenceRoute(ctx echo.Context) (*portrepos.SessionRoute, error) {
+	req := ctx.Request()
+	route, status := AuthorizeSessionRuntimeCredential(ctx, c.routes)
+	if status != http.StatusOK || len(req.Header.Values("Authorization")) != 1 || len(ctx.QueryParams()["generation"]) != 1 {
+		return nil, echo.NewHTTPError(http.StatusUnauthorized)
 	}
-	routes, err := c.routes.List(ctx, "")
-	if err != nil {
-		return nil, sessionRunnerStoreError(err)
+	return verifyPersistenceAssignment(ctx, c.store, route, ctx.Param("id"))
+}
+func verifyPersistenceAssignment(ctx echo.Context, store core.Store, route *portrepos.SessionRoute, managerID string) (*portrepos.SessionRoute, error) {
+	req := ctx.Request()
+	denied := echo.NewHTTPError(http.StatusForbidden)
+	if store == nil || route == nil || route.Transport != portrepos.SessionRouteTransportDirectRuntime || route.SessionID == "" || route.SessionID != ctx.Param("sessionId") || route.ManagerID == "" || route.ManagerID != managerID || route.RemoteSessionID == "" || route.Generation <= 0 || route.Pool == "" || route.DeletionRequestID != "" {
+		return nil, denied
 	}
-	for _, route := range routes {
-		if route != nil && route.ManagerID == managerID && route.RemoteSessionID == runtimeID {
-			return route, nil
-		}
+	m, err := store.GetManager(req.Context(), route.ManagerID)
+	if err != nil || m == nil || !m.Enabled || m.ID != route.ManagerID || verifySessionRunnerToken(m.ConnectionTokenHash, bearerToken(req)) {
+		return nil, denied
 	}
-	return nil, echo.NewHTTPError(http.StatusNotFound, "session route not found")
+	a, err := store.GetAllocation(req.Context(), route.SessionID)
+	if err != nil || a == nil || a.SessionID != route.SessionID || a.Generation != route.Generation || a.ManagerID != route.ManagerID || a.Pool != route.Pool || a.RunnerID != route.RemoteSessionID || a.RuntimeTokenHash != route.RuntimeTokenHash || (a.Status != core.AllocationRunning && a.Status != core.AllocationClaimed) {
+		return nil, denied
+	}
+	r, err := store.GetRunner(req.Context(), a.RunnerID)
+	if err != nil || r == nil || r.ID != a.RunnerID || r.ManagerID != a.ManagerID || r.Pool != a.Pool || (r.Status != core.RunnerRunning && r.Status != core.RunnerClaiming) {
+		return nil, denied
+	}
+	return route, nil
 }
 
 func templateMatchesRouteScope(template *entities.SessionContextTemplate, route *portrepos.SessionRoute) bool {
@@ -195,12 +208,6 @@ func templateMatchesRouteScope(template *entities.SessionContextTemplate, route 
 	default:
 		return false
 	}
-}
-
-type cachedManagerCredential struct {
-	managerID string
-	tokenHash string
-	expiresAt time.Time
 }
 
 type routeStatusPublisher interface {
@@ -227,35 +234,12 @@ func (c *SessionPoolController) WithManagedFileStore(store managedFileSnapshotSt
 // SaveManagerManagedFiles persists snapshots relayed by an authenticated ESM
 // in the parent-owned application store.
 func (c *SessionPoolController) SaveManagerManagedFiles(ctx echo.Context) error {
-	manager, err := c.authenticateManager(ctx)
+	route, err := c.persistenceRoute(ctx)
 	if err != nil {
 		return err
 	}
-	if c.managedFiles == nil || c.routes == nil {
-		return echo.NewHTTPError(http.StatusServiceUnavailable, "managed-file persistence is unavailable")
-	}
-	route, err := c.routes.Get(ctx.Request().Context(), ctx.Param("sessionId"))
-	if err != nil {
-		return echo.NewHTTPError(http.StatusServiceUnavailable, "session route is unavailable")
-	}
-	// ESMs address their local allocated workload ID, while routes are keyed by
-	// the public parent session ID. Resolve that alias without trusting the
-	// owner supplied in the request body.
-	if route == nil || route.ManagerID != manager.ID {
-		routes, listErr := c.routes.List(ctx.Request().Context(), "")
-		if listErr != nil {
-			return echo.NewHTTPError(http.StatusServiceUnavailable, "session route is unavailable")
-		}
-		route = nil
-		for _, candidate := range routes {
-			if candidate != nil && candidate.ManagerID == manager.ID && candidate.RemoteSessionID == ctx.Param("sessionId") {
-				route = candidate
-				break
-			}
-		}
-	}
-	if route == nil || route.ManagerID != manager.ID {
-		return echo.NewHTTPError(http.StatusNotFound, "session not found")
+	if c.managedFiles == nil {
+		return echo.NewHTTPError(http.StatusServiceUnavailable)
 	}
 	var req struct {
 		Owner    string                        `json:"owner"`
@@ -263,7 +247,7 @@ func (c *SessionPoolController) SaveManagerManagedFiles(ctx echo.Context) error 
 		Files    []sessionsettings.ManagedFile `json:"files"`
 		Expected map[string]string             `json:"expected,omitempty"`
 	}
-	if err := ctx.Bind(&req); err != nil || req.Owner == "" || req.Owner != route.UserID {
+	if err := ctx.Bind(&req); err != nil || route.UserID == "" || (req.Owner != "" && req.Owner != route.UserID) {
 		return echo.NewHTTPError(http.StatusBadRequest, "invalid managed-file snapshot")
 	}
 	total := 0
@@ -277,7 +261,12 @@ func (c *SessionPoolController) SaveManagerManagedFiles(ctx echo.Context) error 
 			return echo.NewHTTPError(http.StatusBadRequest, "invalid managed-file snapshot")
 		}
 	}
-	bound, ok := auth.CredentialManagerContext(ctx.Request().Context(), manager, route, ctx.Param("sessionId"), bearerToken(ctx.Request()))
+	req.Owner = route.UserID
+	current, e := c.persistenceRoute(ctx)
+	if e != nil || current.UserID != route.UserID || current.Generation != route.Generation || current.RemoteSessionID != route.RemoteSessionID || current.Pool != route.Pool {
+		return workspaceAccessDenied()
+	}
+	bound, ok := auth.CredentialRunnerContext(ctx.Request().Context(), route.ManagerID, current, ctx.Param("sessionId"), bearerToken(ctx.Request()))
 	if !ok {
 		return echo.NewHTTPError(http.StatusForbidden)
 	}
@@ -327,7 +316,7 @@ type pendingSessionRunnerStore interface {
 
 const (
 	sessionManagerHeartbeatTTL = 90 * time.Second
-	managerCredentialCacheTTL  = 30 * time.Second
+
 	// Idle runners continuously long-poll for allocations. Their authenticated
 	// polls refresh LastSeen, so records older than this no longer represent a
 	// live workload and must not suppress stock-runner reconciliation.
@@ -344,7 +333,7 @@ const (
 func NewSessionPoolController(store core.Store, routes portrepos.SessionRouteRepository, providers ...interface {
 	ExternalRuntimeProfile() *sessionsettings.RuntimeProfile
 }) *SessionPoolController {
-	c := &SessionPoolController{store: store, resolver: core.NewResolver(store, sessionManagerHeartbeatTTL), routes: routes, now: func() time.Time { return time.Now().UTC() }, managerAuth: make(map[string]cachedManagerCredential)}
+	c := &SessionPoolController{store: store, resolver: core.NewResolver(store, sessionManagerHeartbeatTTL), routes: routes, now: func() time.Time { return time.Now().UTC() }}
 	if len(providers) > 0 {
 		c.profile = providers[0]
 	}
@@ -392,14 +381,6 @@ func (c *SessionPoolController) GetManagerVersion(ctx echo.Context) error {
 	return ctx.JSON(http.StatusOK, map[string]string{"version": buildinfo.Version})
 }
 
-type managerCreateRequest struct {
-	ID           string            `json:"id"`
-	Name         string            `json:"name"`
-	Labels       map[string]string `json:"labels,omitempty"`
-	Capabilities []string          `json:"capabilities,omitempty"`
-	Enabled      *bool             `json:"enabled,omitempty"`
-}
-
 type managerRegistrationRequest struct {
 	Name   string            `json:"name"`
 	Scope  core.ManagerScope `json:"scope"`
@@ -422,26 +403,24 @@ func (c *SessionPoolController) IssueManagerRegistrationToken(ctx echo.Context) 
 	if err := ctx.Bind(&input); err != nil || strings.TrimSpace(input.Name) == "" {
 		return echo.NewHTTPError(http.StatusBadRequest, "name is required")
 	}
-	user := auth.GetUserFromContext(ctx)
-	if user == nil {
-		return echo.NewHTTPError(http.StatusUnauthorized, "authentication required")
+	actor, err := managerActor(ctx, entities.PermissionSessionManagerRegister)
+	if err != nil {
+		return err
 	}
+	identity := actor.StorageIdentity()
 	if input.Scope == "" {
 		input.Scope = core.ManagerScopeUser
 	}
-	ownerID := string(user.ID())
+	ownerID := identity.UserID
 	switch input.Scope {
 	case core.ManagerScopeUser:
 	case core.ManagerScopeTeam:
 		if input.TeamID == "" {
 			return echo.NewHTTPError(http.StatusBadRequest, "team_id is required")
 		}
-		if !user.CanAccessTeam(input.TeamID) {
-			return echo.NewHTTPError(http.StatusForbidden, "access denied")
-		}
 		ownerID = input.TeamID
 	case core.ManagerScopeSystem:
-		if !user.IsAdmin() {
+		if !identity.Admin {
 			return echo.NewHTTPError(http.StatusForbidden, "admin permission is required for system scope")
 		}
 		ownerID = ""
@@ -456,6 +435,10 @@ func (c *SessionPoolController) IssueManagerRegistrationToken(ctx echo.Context) 
 		Name: input.Name, Scope: input.Scope, OwnerID: ownerID, Labels: input.Labels,
 		Enabled: false, RegistrationTokenHash: tokenHash,
 		RegistrationExpiresAt: c.now().Add(15 * time.Minute),
+	}
+	grant, err := grantManager(ctx, entities.PermissionSessionManagerRegister, manager)
+	if err != nil || !grant.matches(ctx, entities.PermissionSessionManagerRegister, manager) {
+		return echo.NewHTTPError(http.StatusForbidden)
 	}
 	if err := c.store.CreateManager(ctx.Request().Context(), manager); err != nil {
 		return sessionRunnerStoreError(err)
@@ -482,13 +465,15 @@ func (c *SessionPoolController) EnrollManager(ctx echo.Context) error {
 		if manager.RegistrationTokenHash == "" || !verifySessionRunnerToken(manager.RegistrationTokenHash, input.RegistrationToken) {
 			continue
 		}
-		if manager.RegistrationExpiresAt.IsZero() || now.After(manager.RegistrationExpiresAt) {
+		if manager.RegistrationExpiresAt.IsZero() || !now.Before(manager.RegistrationExpiresAt) {
 			return echo.NewHTTPError(http.StatusUnauthorized, "registration token has expired")
 		}
 		connectionToken, connectionHash, generateErr := newSessionRunnerToken()
 		if generateErr != nil {
 			return echo.NewHTTPError(http.StatusInternalServerError, "failed to create connection token")
 		}
+		grant := enrollmentGrant{ctx.Request(), manager.ID, manager.RegistrationTokenHash}
+		before := *manager
 		manager.ConnectionTokenHash = connectionHash
 		manager.RegistrationTokenHash = ""
 		manager.RegistrationExpiresAt = time.Time{}
@@ -506,8 +491,11 @@ func (c *SessionPoolController) EnrollManager(ctx echo.Context) error {
 		if len(manager.Capabilities) == 0 {
 			manager.Capabilities = []string{core.CapabilityRunnerClaimV1, core.CapabilityDirectRuntimeV1}
 		}
-		if err := c.store.UpdateManager(ctx.Request().Context(), manager); err != nil {
-			return sessionRunnerStoreError(err)
+		if !grant.matches(ctx, &before) {
+			return managerMissing()
+		}
+		if err := persistManager(ctx, c.store, &before, manager); err != nil {
+			return err
 		}
 		return ctx.JSON(http.StatusOK, map[string]any{
 			"id": manager.ID, "name": manager.Name, "scope": manager.Scope,
@@ -519,31 +507,17 @@ func (c *SessionPoolController) EnrollManager(ctx echo.Context) error {
 	return echo.NewHTTPError(http.StatusUnauthorized, "invalid or already used registration token")
 }
 
-func (c *SessionPoolController) managerAuthorized(user *entities.User, manager *core.Manager) bool {
-	if user == nil || manager == nil {
-		return false
-	}
-	switch manager.Scope {
-	case core.ManagerScopeSystem:
-		return user.IsAdmin()
-	case core.ManagerScopeTeam:
-		return user.CanAccessTeam(manager.OwnerID)
-	case core.ManagerScopeUser:
-		return user.OwnsResource(entities.UserID(manager.OwnerID))
-	default:
-		return user.IsAdmin()
-	}
-}
-
 func (c *SessionPoolController) ListOwnedManagers(ctx echo.Context) error {
-	user := auth.GetUserFromContext(ctx)
+	if _, err := managerActor(ctx, entities.PermissionSessionManagerList); err != nil {
+		return err
+	}
 	managers, err := c.store.ListManagers(ctx.Request().Context())
 	if err != nil {
 		return sessionRunnerStoreError(err)
 	}
 	result := make([]*core.Manager, 0, len(managers))
 	for _, manager := range managers {
-		if c.managerAuthorized(user, manager) {
+		if grant, err := grantManager(ctx, entities.PermissionSessionManagerList, manager); err == nil && grant.matches(ctx, entities.PermissionSessionManagerList, manager) {
 			result = append(result, redactManager(manager))
 		}
 	}
@@ -551,46 +525,38 @@ func (c *SessionPoolController) ListOwnedManagers(ctx echo.Context) error {
 }
 
 func (c *SessionPoolController) GetOwnedManager(ctx echo.Context) error {
+	if _, err := managerActor(ctx, entities.PermissionSessionManagerRead); err != nil {
+		return err
+	}
 	manager, err := c.store.GetManager(ctx.Request().Context(), ctx.Param("id"))
 	if err != nil {
 		return sessionRunnerStoreError(err)
 	}
-	if !c.managerAuthorized(auth.GetUserFromContext(ctx), manager) {
-		return echo.NewHTTPError(http.StatusNotFound, "session manager not found")
+	grant, err := grantManager(ctx, entities.PermissionSessionManagerRead, manager)
+	if err != nil {
+		return err
+	}
+	before := *manager
+	if !grant.matches(ctx, entities.PermissionSessionManagerRead, &before) {
+		return managerMissing()
 	}
 	return ctx.JSON(http.StatusOK, redactManager(manager))
 }
 
-func (c *SessionPoolController) PatchOwnedManager(ctx echo.Context) error {
-	manager, err := c.store.GetManager(ctx.Request().Context(), ctx.Param("id"))
-	if err != nil {
-		return sessionRunnerStoreError(err)
-	}
-	if !c.managerAuthorized(auth.GetUserFromContext(ctx), manager) {
-		return echo.NewHTTPError(http.StatusNotFound, "session manager not found")
-	}
-	return c.PatchManager(ctx)
-}
-
-func (c *SessionPoolController) DeleteOwnedManager(ctx echo.Context) error {
-	manager, err := c.store.GetManager(ctx.Request().Context(), ctx.Param("id"))
-	if err != nil {
-		return sessionRunnerStoreError(err)
-	}
-	if !c.managerAuthorized(auth.GetUserFromContext(ctx), manager) {
-		return echo.NewHTTPError(http.StatusNotFound, "session manager not found")
-	}
-	return c.DeleteManager(ctx)
-}
-
 func (c *SessionPoolController) RotateManagerRegistrationToken(ctx echo.Context) error {
+	if _, err := managerActor(ctx, entities.PermissionSessionManagerRotate); err != nil {
+		return err
+	}
 	manager, err := c.store.GetManager(ctx.Request().Context(), ctx.Param("id"))
 	if err != nil {
 		return sessionRunnerStoreError(err)
 	}
-	if !c.managerAuthorized(auth.GetUserFromContext(ctx), manager) {
-		return echo.NewHTTPError(http.StatusNotFound, "session manager not found")
+	grant, err := grantManager(ctx, entities.PermissionSessionManagerRotate, manager)
+	if err != nil {
+		return err
 	}
+	before := *manager
+	manager.ConnectionTokenHash = ""
 	token, tokenHash, err := newSessionRunnerToken()
 	if err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to create registration token")
@@ -598,8 +564,8 @@ func (c *SessionPoolController) RotateManagerRegistrationToken(ctx echo.Context)
 	manager.Enabled = false
 	manager.RegistrationTokenHash = tokenHash
 	manager.RegistrationExpiresAt = c.now().Add(15 * time.Minute)
-	if err := c.store.UpdateManager(ctx.Request().Context(), manager); err != nil {
-		return sessionRunnerStoreError(err)
+	if err := c.commitManager(ctx, grant, entities.PermissionSessionManagerRotate, &before, manager); err != nil {
+		return err
 	}
 	return ctx.JSON(http.StatusOK, map[string]any{
 		"manager": redactManager(manager), "registration_token": token,
@@ -607,43 +573,19 @@ func (c *SessionPoolController) RotateManagerRegistrationToken(ctx echo.Context)
 	})
 }
 
-func (c *SessionPoolController) CreateManager(ctx echo.Context) error {
-	var input managerCreateRequest
-	if err := ctx.Bind(&input); err != nil || strings.TrimSpace(input.Name) == "" {
-		return echo.NewHTTPError(http.StatusBadRequest, "name is required")
+func (c *SessionPoolController) PatchOwnedManager(ctx echo.Context) error {
+	if _, err := managerActor(ctx, entities.PermissionSessionManagerUpdate); err != nil {
+		return err
 	}
-	token, tokenHash, err := newSessionRunnerToken()
-	if err != nil {
-		return echo.NewHTTPError(http.StatusInternalServerError, "failed to create connection token")
-	}
-	enabled := true
-	if input.Enabled != nil {
-		enabled = *input.Enabled
-	}
-	manager := &core.Manager{ID: input.ID, Name: input.Name, Labels: input.Labels, Capabilities: input.Capabilities, Enabled: enabled, ConnectionTokenHash: tokenHash}
-	if err := c.store.CreateManager(ctx.Request().Context(), manager); err != nil {
-		return sessionRunnerStoreError(err)
-	}
-	return ctx.JSON(http.StatusCreated, map[string]any{"manager": redactManager(manager), "connection_token": token})
-}
-
-func (c *SessionPoolController) ListManagers(ctx echo.Context) error {
-	managers, err := c.store.ListManagers(ctx.Request().Context())
-	if err != nil {
-		return sessionRunnerStoreError(err)
-	}
-	result := make([]*core.Manager, 0, len(managers))
-	for _, manager := range managers {
-		result = append(result, redactManager(manager))
-	}
-	return ctx.JSON(http.StatusOK, map[string]any{"session_managers": result})
-}
-
-func (c *SessionPoolController) PatchManager(ctx echo.Context) error {
 	manager, err := c.store.GetManager(ctx.Request().Context(), ctx.Param("id"))
 	if err != nil {
 		return sessionRunnerStoreError(err)
 	}
+	grant, err := grantManager(ctx, entities.PermissionSessionManagerUpdate, manager)
+	if err != nil {
+		return err
+	}
+	before := *manager
 	var patch struct {
 		Name         *string           `json:"name,omitempty"`
 		Labels       map[string]string `json:"labels,omitempty"`
@@ -669,18 +611,27 @@ func (c *SessionPoolController) PatchManager(ctx echo.Context) error {
 	if patch.Draining != nil {
 		manager.Draining = *patch.Draining
 	}
-	if err := c.store.UpdateManager(ctx.Request().Context(), manager); err != nil {
-		return sessionRunnerStoreError(err)
+	if err := c.commitManager(ctx, grant, entities.PermissionSessionManagerUpdate, &before, manager); err != nil {
+		return err
 	}
 	return ctx.JSON(http.StatusOK, redactManager(manager))
 }
 
-func (c *SessionPoolController) DeleteManager(ctx echo.Context) error {
+func (c *SessionPoolController) DeleteOwnedManager(ctx echo.Context) error {
 	requestCtx := ctx.Request().Context()
 	managerID := ctx.Param("id")
-	if _, err := c.store.GetManager(requestCtx, managerID); err != nil {
+	if _, err := managerActor(ctx, entities.PermissionSessionManagerDelete); err != nil {
+		return err
+	}
+	manager, err := c.store.GetManager(ctx.Request().Context(), ctx.Param("id"))
+	if err != nil {
 		return sessionRunnerStoreError(err)
 	}
+	grant, err := grantManager(ctx, entities.PermissionSessionManagerDelete, manager)
+	if err != nil {
+		return err
+	}
+	before := *manager
 	runners, err := c.store.ListRunners(requestCtx, "")
 	if err != nil {
 		return sessionRunnerStoreError(err)
@@ -703,6 +654,9 @@ func (c *SessionPoolController) DeleteManager(ctx echo.Context) error {
 	if err != nil {
 		return sessionRunnerStoreError(err)
 	}
+	if err := c.commitManager(ctx, grant, entities.PermissionSessionManagerDelete, &before, nil); err != nil {
+		return err
+	}
 	for _, runner := range runners {
 		if runner.ManagerID == managerID {
 			if err := c.store.DeleteRunner(requestCtx, runner.ID); err != nil {
@@ -716,9 +670,6 @@ func (c *SessionPoolController) DeleteManager(ctx echo.Context) error {
 				return sessionRunnerStoreError(err)
 			}
 		}
-	}
-	if err := c.store.DeleteManager(requestCtx, managerID); err != nil {
-		return sessionRunnerStoreError(err)
 	}
 	return ctx.NoContent(http.StatusNoContent)
 }
@@ -1619,6 +1570,9 @@ func (c *SessionPoolController) heartbeatManager(ctx echo.Context, stage *string
 			return echo.NewHTTPError(http.StatusBadRequest, "invalid heartbeat request")
 		}
 	}
+	if _, err = c.authenticateManager(ctx); err != nil {
+		return err
+	}
 	// An inventory is a snapshot, not a deletion acknowledgement. In particular,
 	// never erase a leased allocation: its expiry is what permits recovery.
 	localRunners := make(map[string]bool)
@@ -1774,7 +1728,7 @@ func (c *SessionPoolController) heartbeatManager(ctx echo.Context, stage *string
 					continue
 				}
 				if meta, ok := allocationSessionMeta(allocation); ok {
-					allocatedRunnerPolicies[allocation.RunnerID] = meta
+					allocatedRunnerPolicies[allocation.RunnerID] = sessionsettings.SessionMeta{AgentType: meta.AgentType, AutoSuspendEnabled: meta.AutoSuspendEnabled, AutoSuspendMinutes: meta.AutoSuspendMinutes}
 				}
 			}
 			// A supplier cannot remain allocatable when its logical pool is
@@ -1828,6 +1782,9 @@ func (c *SessionPoolController) heartbeatManager(ctx echo.Context, stage *string
 		telemetry.Int64("session_pool.heartbeat.orphaned_session_count", int64(len(orphanedSessionIDs))),
 	)
 	*stage = "persist_manager_liveness"
+	if _, err = c.authenticateManager(ctx); err != nil {
+		return err
+	}
 	if err := requestCtx.Err(); err != nil {
 		return err
 	}
@@ -2153,52 +2110,16 @@ func (c *SessionPoolController) RetireRunner(ctx echo.Context) error {
 }
 
 func (c *SessionPoolController) authenticateManager(ctx echo.Context) (*core.Manager, error) {
-	token := bearerToken(ctx.Request())
-	requestedID := ctx.Param("id")
-	if manager := c.cachedAuthenticatedManager(requestedID, token); manager != nil {
-		return manager, nil
-	}
-	manager, err := c.store.GetManager(ctx.Request().Context(), requestedID)
-	if err == nil && verifySessionRunnerToken(manager.ConnectionTokenHash, token) {
-		c.cacheManagerCredential(manager)
-		return manager, nil
-	}
-
-	// The connection token is the manager credential and remains authoritative
-	// when a manager is re-enrolled under a new generated ID. Resolve the current
-	// ID from that credential so a stale deployment value cannot permanently
-	// break heartbeats and stock reconciliation.
-	managers, listErr := c.store.ListManagers(ctx.Request().Context())
-	if listErr != nil {
-		return nil, sessionRunnerStoreError(listErr)
-	}
-	for _, candidate := range managers {
-		if verifySessionRunnerToken(candidate.ConnectionTokenHash, token) {
-			c.cacheManagerCredential(candidate)
-			return candidate, nil
+	req := ctx.Request()
+	id := ctx.Param("id")
+	token := bearerToken(req)
+	if id != "" && token != "" && len(req.Header.Values("Authorization")) == 1 {
+		m, err := c.store.GetManager(req.Context(), id)
+		if err == nil && m != nil && m.ID == id && m.Enabled && verifySessionRunnerToken(m.ConnectionTokenHash, token) {
+			return m, nil
 		}
 	}
 	return nil, echo.NewHTTPError(http.StatusUnauthorized, "invalid manager token")
-}
-
-func (c *SessionPoolController) cachedAuthenticatedManager(requestedID, token string) *core.Manager {
-	c.managerAuthMu.RLock()
-	entry, ok := c.managerAuth[requestedID]
-	c.managerAuthMu.RUnlock()
-	if !ok || c.now().After(entry.expiresAt) || !verifySessionRunnerToken(entry.tokenHash, token) {
-		return nil
-	}
-	return &core.Manager{ID: entry.managerID, ConnectionTokenHash: entry.tokenHash}
-}
-
-func (c *SessionPoolController) cacheManagerCredential(manager *core.Manager) {
-	if manager == nil {
-		return
-	}
-	entry := cachedManagerCredential{managerID: manager.ID, tokenHash: manager.ConnectionTokenHash, expiresAt: c.now().Add(managerCredentialCacheTTL)}
-	c.managerAuthMu.Lock()
-	c.managerAuth[manager.ID] = entry
-	c.managerAuthMu.Unlock()
 }
 
 func (c *SessionPoolController) authenticateRunner(ctx echo.Context) (*core.Runner, error) {
@@ -2498,4 +2419,18 @@ func sessionRunnerStoreError(err error) error {
 	default:
 		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
 	}
+}
+
+// Reject a stale upload before the persistence backend accepts EOF.
+type checkedSnapshotReader struct {
+	io.Reader
+	check func() bool
+}
+
+func (r *checkedSnapshotReader) Read(b []byte) (int, error) {
+	n, err := r.Reader.Read(b)
+	if err == io.EOF && !r.check() {
+		return n, core.ErrConflict
+	}
+	return n, err
 }

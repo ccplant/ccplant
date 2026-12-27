@@ -246,7 +246,7 @@ func markPoolStockClaimedWithRetry(ctx context.Context, client *http.Client, cfg
 		return fmt.Errorf("local provisioner proxy URL is required")
 	}
 	for {
-		if err := postJSON(ctx, client, local, "/internal/session-provisioners/"+url.PathEscape(cfg.RunnerID)+"/claim-pool-stock", map[string]any{"settings": settings}); err == nil {
+		if err := postJSON(ctx, client, local, "/internal/session-provisioners/"+url.PathEscape(cfg.RunnerID)+"/claim-pool-stock", map[string]any{"settings": settings.StockMetadata()}); err == nil {
 			return nil
 		} else {
 			log.Printf("[SESSION_RUNNER] Failed to clear stock marker for runner %s: %v", cfg.RunnerID, err)

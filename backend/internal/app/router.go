@@ -380,6 +380,9 @@ func NewRouter(e *echo.Echo, server *Server) *Router {
 	if esmControlController == nil && server.esmControlStore != nil && server.sessionRunnerStore != nil {
 		esmControlController = controllers.NewESMControlController(server.esmControlStore, nil, server.sessionRunnerStore)
 	}
+	if esmControlController != nil {
+		esmControlController.SetRoutes(server.sessionRouteRepo)
+	}
 	// Direct Session Pod runtime transport only depends on the shared control
 	// store and durable session routes. Parent proxies using the unified
 	// session-manager registry have neither a local Kubernetes manager nor the
@@ -915,23 +918,22 @@ func (r *Router) registerConditionalRoutes() error {
 	if r.handlers.sessionPoolController != nil {
 		admin := auth.RequirePermission(entities.PermissionAdmin, r.server.container.AuthService)
 		poolRead := auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService)
-		poolWrite := auth.RequirePermission(entities.PermissionSessionCreate, r.server.container.AuthService)
-		r.echo.POST("/session-managers/registration-tokens", r.handlers.sessionPoolController.IssueManagerRegistrationToken, poolWrite)
+		r.echo.POST("/session-managers/registration-tokens", r.handlers.sessionPoolController.IssueManagerRegistrationToken, auth.RequirePermission(entities.PermissionSessionManagerRegister, r.server.container.AuthService))
 		r.echo.POST("/session-managers/enroll", r.handlers.sessionPoolController.EnrollManager)
-		r.echo.GET("/session-managers", r.handlers.sessionPoolController.ListOwnedManagers, poolRead)
+		r.echo.GET("/session-managers", r.handlers.sessionPoolController.ListOwnedManagers, auth.RequirePermission(entities.PermissionSessionManagerList, r.server.container.AuthService))
+		r.echo.GET("/session-managers/:id/logs", r.handlers.sessionPoolController.GetManagerLogs, auth.RequirePermission(entities.PermissionSessionManagerLogs, r.server.container.AuthService))
+		r.echo.POST("/session-managers/:id/restart", r.handlers.sessionPoolController.RestartManager, auth.RequirePermission(entities.PermissionSessionManagerRestart, r.server.container.AuthService))
+		r.echo.POST("/session-managers/:id/upgrade", r.handlers.sessionPoolController.UpgradeManager, auth.RequirePermission(entities.PermissionSessionManagerUpgrade, r.server.container.AuthService))
 		r.echo.GET("/session-pools/status", r.handlers.sessionPoolController.ListManageablePoolStatus, auth.RequirePermission(entities.PermissionSessionPoolCapacity, r.server.container.AuthService))
-		r.echo.GET("/session-managers/:id/logs", r.handlers.sessionPoolController.GetManagerLogs, poolRead)
-		r.echo.POST("/session-managers/:id/restart", r.handlers.sessionPoolController.RestartManager, poolWrite)
-		r.echo.POST("/session-managers/:id/upgrade", r.handlers.sessionPoolController.UpgradeManager, poolWrite)
 		r.echo.GET("/session-runners/:id/logs", r.handlers.sessionPoolController.GetRunnerLogs, poolRead)
 		r.echo.GET("/admin/session-runners", r.handlers.sessionPoolController.ListAdminRunners, admin)
-		r.echo.GET("/admin/session-managers/:id/logs", r.handlers.sessionPoolController.GetAdminManagerLogs, admin)
+		r.echo.GET("/admin/session-managers/:id/logs", r.handlers.sessionPoolController.GetAdminManagerLogs, auth.RequirePermission(entities.PermissionSessionManagerAdminLogs, r.server.container.AuthService))
 		r.echo.GET("/admin/session-runners/:id/logs", r.handlers.sessionPoolController.GetAdminRunnerLogs, admin)
 		r.echo.DELETE("/admin/session-runners/:id", r.handlers.sessionPoolController.DeleteAdminRunner, admin)
-		r.echo.GET("/session-managers/:id", r.handlers.sessionPoolController.GetOwnedManager, poolRead)
-		r.echo.PATCH("/session-managers/:id", r.handlers.sessionPoolController.PatchOwnedManager, poolWrite)
-		r.echo.DELETE("/session-managers/:id", r.handlers.sessionPoolController.DeleteOwnedManager, poolWrite)
-		r.echo.POST("/session-managers/:id/registration-token", r.handlers.sessionPoolController.RotateManagerRegistrationToken, poolWrite)
+		r.echo.GET("/session-managers/:id", r.handlers.sessionPoolController.GetOwnedManager, auth.RequirePermission(entities.PermissionSessionManagerRead, r.server.container.AuthService))
+		r.echo.PATCH("/session-managers/:id", r.handlers.sessionPoolController.PatchOwnedManager, auth.RequirePermission(entities.PermissionSessionManagerUpdate, r.server.container.AuthService))
+		r.echo.DELETE("/session-managers/:id", r.handlers.sessionPoolController.DeleteOwnedManager, auth.RequirePermission(entities.PermissionSessionManagerDelete, r.server.container.AuthService))
+		r.echo.POST("/session-managers/:id/registration-token", r.handlers.sessionPoolController.RotateManagerRegistrationToken, auth.RequirePermission(entities.PermissionSessionManagerRotate, r.server.container.AuthService))
 		r.echo.POST("/session-pools", r.handlers.sessionPoolController.CreateLogicalPool, auth.RequirePermission(entities.PermissionSessionPoolCreate, r.server.container.AuthService))
 		r.echo.GET("/session-pools", r.handlers.sessionPoolController.ListPools, auth.RequirePermission(entities.PermissionSessionPoolList, r.server.container.AuthService))
 		r.echo.PATCH("/session-pools/:pool", r.handlers.sessionPoolController.PatchLogicalPool, auth.RequirePermission(entities.PermissionSessionPoolUpdate, r.server.container.AuthService))

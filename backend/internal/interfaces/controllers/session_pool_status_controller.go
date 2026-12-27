@@ -196,10 +196,14 @@ func canManagePoolFromBindings(user *entities.User, pool string, bindings []*cor
 
 func (c *SessionPoolController) GetManagerLogs(ctx echo.Context) error {
 	managerID := ctx.Param("id")
-	if err := c.requireManageableManager(ctx, managerID); err != nil {
+	if err := c.requireManageableManager(ctx, managerID, entities.PermissionSessionManagerLogs); err != nil {
 		return err
 	}
-	return c.proxyManagerLogs(ctx, managerID, "", strings.TrimSpace(ctx.QueryParam("session_id")))
+	// Pod logs belong to the independently authorized Runner endpoint.
+	if ctx.QueryParam("session_id") != "" || ctx.QueryParam("runner_id") != "" {
+		return echo.NewHTTPError(http.StatusForbidden)
+	}
+	return c.proxyManagerLogs(ctx, managerID, "", "")
 }
 
 func (c *SessionPoolController) RestartManager(ctx echo.Context) error {
@@ -221,7 +225,13 @@ func (c *SessionPoolController) UpgradeManager(ctx echo.Context) error {
 }
 
 func (c *SessionPoolController) proxyManagerOperation(ctx echo.Context, managerID, path string, body []byte) error {
-	if err := c.requireManageableManager(ctx, managerID); err != nil {
+	op := entities.PermissionSessionManagerRestart
+	if path == "/internal/esm-management/upgrade" {
+		op = entities.PermissionSessionManagerUpgrade
+	} else if path != "/internal/esm-management/restart" {
+		return managerMissing()
+	}
+	if err := c.requireManageableManager(ctx, managerID, op); err != nil {
 		return err
 	}
 	if c.managerTunnel == nil || !c.managerTunnel.IsConnected(ctx.Request().Context(), managerID) {
@@ -490,7 +500,8 @@ func (c *SessionPoolController) GetAdminRunnerLogs(ctx echo.Context) error {
 func (c *SessionPoolController) GetAdminManagerLogs(ctx echo.Context) error {
 	managerID := strings.TrimSpace(ctx.Param("id"))
 	manager, err := c.store.GetManager(ctx.Request().Context(), managerID)
-	if err != nil || !isSystemManager(manager) {
+	grant, e := grantManager(ctx, entities.PermissionSessionManagerAdminLogs, manager)
+	if err != nil || e != nil || !grant.matches(ctx, entities.PermissionSessionManagerAdminLogs, manager) {
 		return echo.NewHTTPError(http.StatusNotFound, "session manager not found")
 	}
 	return c.proxyManagerLogs(ctx, managerID, "", "")
@@ -626,16 +637,26 @@ func (c *SessionPoolController) proxyManagerLogs(ctx echo.Context, managerID, ru
 	return err
 }
 
-func (c *SessionPoolController) requireManageableManager(ctx echo.Context, managerID string) error {
+func (c *SessionPoolController) requireManageableManager(ctx echo.Context, managerID string, op entities.Permission) error {
+	actor, err := managerActor(ctx, op)
+	if err != nil {
+		return err
+	}
+	grant := managerGrant{actor: actor, request: ctx.Request(), op: op, id: managerID}
+	m, err := c.store.GetManager(ctx.Request().Context(), managerID)
+	if err != nil || m == nil || !m.Enabled || m.ID != managerID {
+		return managerMissing()
+	}
+
 	suppliers, err := c.store.ListPoolSuppliers(ctx.Request().Context())
 	if err != nil {
 		return sessionRunnerStoreError(err)
 	}
 	for _, supplier := range suppliers {
-		if supplier.ManagerID == managerID {
-			if ok, checkErr := c.canManagePool(ctx.Request().Context(), auth.GetUserFromContext(ctx), supplier.Pool); checkErr != nil {
+		if supplier.Enabled && supplier.ManagerID == managerID {
+			if bindings, checkErr := c.store.ListBindings(ctx.Request().Context(), supplier.Pool); checkErr != nil {
 				return sessionRunnerStoreError(checkErr)
-			} else if ok {
+			} else if current, e := managerActor(ctx, op); actor.CanManagePool(supplier.Pool, bindings) && e == nil && grant.request == ctx.Request() && grant.id == ctx.Param("id") && grant.actor == current && grant.op == op {
 				return nil
 			}
 		}
