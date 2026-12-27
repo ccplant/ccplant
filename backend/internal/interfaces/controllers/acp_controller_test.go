@@ -122,14 +122,20 @@ type fakeACPRouteRepo struct {
 	route *repositories.SessionRoute
 }
 
-func (r *fakeACPRouteRepo) Save(context.Context, *repositories.SessionRoute) error { return nil }
+func (r *fakeACPRouteRepo) Save(_ context.Context, route *repositories.SessionRoute) error {
+	r.route = route
+	return nil
+}
 func (r *fakeACPRouteRepo) Get(_ context.Context, sessionID string) (*repositories.SessionRoute, error) {
 	if r.route != nil && r.route.SessionID == sessionID {
 		return r.route, nil
 	}
 	return nil, nil
 }
-func (r *fakeACPRouteRepo) List(context.Context, string) ([]*repositories.SessionRoute, error) {
+func (r *fakeACPRouteRepo) List(_ context.Context, owner string) ([]*repositories.SessionRoute, error) {
+	if r.route != nil && (owner == "" || owner == r.route.UserID) {
+		return []*repositories.SessionRoute{r.route}, nil
+	}
 	return nil, nil
 }
 func (r *fakeACPRouteRepo) Delete(context.Context, string) error { return nil }

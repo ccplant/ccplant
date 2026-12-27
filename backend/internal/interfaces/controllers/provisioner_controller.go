@@ -464,6 +464,7 @@ func (pc *ProvisionerController) CompleteSessionAllocation(c echo.Context) error
 			route.Scope = string(allocation.Request.Scope)
 			route.TeamID = allocation.Request.TeamID
 			route.Tags = allocation.Request.Tags
+			route.AgentType = allocation.Request.AgentType
 			route.InitialMessage = allocation.Request.InitialMessage
 			route.SettingsName = requestSettingsName(allocation.Request)
 			route.AuthorizedSecretIDs = append([]string(nil), allocation.Request.ProfileSecretIDs...)
@@ -593,6 +594,7 @@ func (pc *ProvisionerController) CompleteExternalSessionAllocation(c echo.Contex
 			route.Scope = string(allocation.Request.Scope)
 			route.TeamID = allocation.Request.TeamID
 			route.Tags = allocation.Request.Tags
+			route.AgentType = allocation.Request.AgentType
 			route.InitialMessage = allocation.Request.InitialMessage
 			route.SettingsName = requestSettingsName(allocation.Request)
 			route.AuthorizedSecretIDs = append([]string(nil), allocation.Request.ProfileSecretIDs...)

@@ -7625,6 +7625,7 @@ func (m *KubernetesSessionManager) buildServicePorts(_ *KubernetesSession) []cor
 }
 
 const (
+	sessionAnnotationACPArchived = "agentapi.proxy/session-annotation-acp-archived"
 	sessionAnnotationPRURL       = "agentapi.proxy/session-annotation-pr-url"
 	sessionAnnotationIssueURL    = "agentapi.proxy/session-annotation-issue-url"
 	sessionAnnotationDescription = "agentapi.proxy/session-annotation-description"
@@ -7636,6 +7637,7 @@ func sessionAnnotationsFromMap(annotations map[string]string) entities.SessionAn
 		return entities.SessionAnnotations{}
 	}
 	return entities.SessionAnnotations{
+		ACPArchived: annotations[sessionAnnotationACPArchived] == "true",
 		PRURL:       annotations[sessionAnnotationPRURL],
 		IssueURL:    annotations[sessionAnnotationIssueURL],
 		Description: annotations[sessionAnnotationDescription],
@@ -7644,6 +7646,9 @@ func sessionAnnotationsFromMap(annotations map[string]string) entities.SessionAn
 }
 
 func applySessionAnnotationPatch(current entities.SessionAnnotations, patch entities.UpdateSessionAnnotationsRequest) entities.SessionAnnotations {
+	if patch.ACPArchived != nil {
+		current.ACPArchived = *patch.ACPArchived
+	}
 	if patch.PRURL != nil {
 		current.PRURL = *patch.PRURL
 	}
@@ -7688,6 +7693,11 @@ func (m *KubernetesSessionManager) UpdateSessionAnnotations(ctx context.Context,
 	}
 
 	updated := applySessionAnnotationPatch(sessionAnnotationsFromMap(svc.Annotations), patch)
+	if updated.ACPArchived {
+		svc.Annotations[sessionAnnotationACPArchived] = "true"
+	} else {
+		delete(svc.Annotations, sessionAnnotationACPArchived)
+	}
 	setSessionAnnotationValue(svc.Annotations, sessionAnnotationPRURL, updated.PRURL)
 	setSessionAnnotationValue(svc.Annotations, sessionAnnotationIssueURL, updated.IssueURL)
 	setSessionAnnotationValue(svc.Annotations, sessionAnnotationDescription, updated.Description)

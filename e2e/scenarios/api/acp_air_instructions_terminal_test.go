@@ -20,14 +20,14 @@ import (
 var airInstructionsTerminalFixture string
 
 func TestACPAIRInstructionsTerminal(t *testing.T) {
-	runACPAgentFixture(t, airInstructionsTerminalFixture)
+	runACPAgentFixture(t, airInstructionsTerminalFixture, 45*time.Second)
 }
 
-func runACPAgentFixture(t *testing.T, fixture string) {
+func runACPAgentFixture(t *testing.T, fixture string, timeout time.Duration) {
 	t.Helper()
 	var cmd *exec.Cmd
 	if binary := os.Getenv("E2E_PARAM_LOCAL_CCPLANT_BINARY"); binary != "" {
-		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
 		cmd = exec.CommandContext(ctx, "node", "-", binary)
 	} else {
@@ -63,7 +63,7 @@ func runACPAgentFixture(t *testing.T, fixture string) {
 			}
 		})
 		waitForSessionStatus(t, c, tag, created.SessionID, 4*time.Minute, "active", "running", "stable")
-		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
 		selector := "agentapi.proxy/session-pool=" + pool + ",!agentapi.proxy/stock"
 		raw, err := apitest.KubectlCommand(ctx, namespace, "get", "services", "-l", selector, "-o", "jsonpath={.items[*].metadata.labels.agentapi\\.proxy/session-id}").Output()

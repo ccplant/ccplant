@@ -52,3 +52,41 @@ Herdr が子ターミナルを作成すると、チャットの「Herdr エー�
 チーム Workspace を個人スコープで使うには、Workspace の設定で「チームメンバーが個人スコープで使用できるようにする」が有効である必要があります。手元の Claude Code の会話を引き継ぐ場合は、CLI で JSONL を Workspace として取り込めます。[CLI の接続設定と会話の取り込み](./cli-config)
 
 起動時に特定のファイルを毎回復元し、編集内容を保存したい場合は、セッションプロファイルに Storage を指定します。[プロファイルと保存先を設定する](./user-settings#storage-をセッションに接続する)
+
+### ACP AIR セッション索引
+
+`POST /acp` の `initialize` で `_meta.jetbrains.air.capabilities` に
+`sessionIndex` を指定すると、ccplant が提供する索引機能を確認できます。
+HTTP リクエスト間で初期化状態を保持しないため、AIR 形式の
+`session/list` には `_meta.jetbrains.air.list` を付けます。既定値を
+使う場合は空のオブジェクトを付けます。
+
+- `session/list` は自分の個人セッションを返します。チームのサービス
+  アカウントでは所属チームのセッションを返します。`cwd` が指定された
+  場合は記録された作業ディレクトリで絞ります。`archived` は
+  `unarchived`（既定）、`archived`、`all` を指定できます。Git worktree
+  の展開は未対応です。
+- 一覧は更新時刻の降順、同時刻では ID の昇順です。`limit` は既定 50、
+  最大 100 件です。次ページには同じ利用者とフィルターで `nextCursor`
+  を渡します。起点が削除・アーカイブされた場合もその位置から継続します。
+  ページ間の更新で並びが変わるため、クライアントは ID で重複を除き、
+  最新の一覧が必要なときは先頭から読み直します。
+- `_session/batch_get` は最大 100 件の `sessionIds` を受け付け、読める
+  セッションだけを指定順に返します。アーカイブ済みセッションも対象です。
+  個人セッションは所有者、チームセッションはチームの権限で判定します。
+- `_session/rename` はセッションの説明を索引のタイトルとして更新します。
+  `_session/archive` と `_session/unarchive` は `_meta.jetbrains.air.archived`
+  の状態を保存します。いずれも更新権限が必要です。アーカイブは索引から
+  非表示にする操作で、実行中のセッションと履歴は保持されます。
+- `_session/list/subscribe` に絶対パスの `cwd` を渡し、返された
+  `subscriptionId` を同じ認証主体で `GET /acp?subscriptionId=...` に渡すと、
+  `_session/list/changes` を SSE で受け取れます。購読には全アーカイブ状態が
+  含まれます。購読を作成した API インスタンスへ 1 分以内に接続します。
+  切断時には購読が終了するため、再購読して一覧を再取得します。
+  `_session/list/unsubscribe` でも終了できます。
+
+Codex と Claude のセッションを扱い、Pi と識別できるセッションは索引から
+除外します。リモートセッションには ccplant の公開 ID を使い、保存済みの
+ルート情報から読み書きするため、実行環境が未接続でも一覧表示とメタデータ
+の更新ができます。旧ルートにエージェント種別の記録がない場合は一覧の対象
+になります。
