@@ -13,6 +13,7 @@ import (
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/pkg/apitoken"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
+	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
 )
 
 type LocalUserTokenAuth interface {
@@ -198,6 +199,17 @@ func localUserPermissions(role entities.Role) []entities.Permission {
 	return p
 }
 
+// Restrict this derived context to a single token repository call chain.
+// Keep the issuer for auditing and delegate only the verified local UUID.
+func localTokenStorage[Op auth.LocalUserTokenCreate | auth.LocalUserTokenList | auth.LocalUserTokenDelete](ctx context.Context, g auth.LocalUserGrant[Op]) (context.Context, error) {
+	id, _, ok := g.Command(ctx)
+	actor, authenticated := auth.AuthenticatedPrincipalFromContext(ctx)
+	if !ok || !authenticated {
+		return nil, echo.NewHTTPError(http.StatusForbidden)
+	}
+	return authzscope.WithPrincipal(ctx, authzscope.Principal{ActorID: actor.StorageIdentity().ActorID, DelegatedUserIDs: []string{string(id)}}), nil
+}
+
 func (c *AdminLocalUserController) CreateToken(ctx echo.Context) error {
 	var req createLocalUserTokenRequest
 	if err := ctx.Bind(&req); err != nil {
@@ -243,7 +255,11 @@ func (c *AdminLocalUserController) CreateToken(ctx echo.Context) error {
 		return echo.NewHTTPError(401)
 	}
 	token := entities.NewAPIToken(id, secret, apitoken.DisplayPrefix(secret), name, entities.APITokenScopeUser, user.ID, "", append(localUserPermissions(user.Role), command.Permissions...), &expires, entities.UserID(actor.StorageIdentity().ActorID))
-	if err := c.tokens.Create(ctx.Request().Context(), token); err != nil {
+	storage, err := localTokenStorage(ctx.Request().Context(), g)
+	if err != nil {
+		return err
+	}
+	if err := c.tokens.Create(storage, token); err != nil {
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "failed to persist api token")
 	}
 	if c.auth != nil {
@@ -262,12 +278,19 @@ func (c *AdminLocalUserController) ListTokens(ctx echo.Context) error {
 	if _, err := c.users.ForTokenList(ctx.Request().Context(), g); err != nil {
 		return localUserError(err)
 	}
-	tokens, err := c.tokens.ListByOwner(ctx.Request().Context(), id)
+	storage, err := localTokenStorage(ctx.Request().Context(), g)
+	if err != nil {
+		return err
+	}
+	tokens, err := c.tokens.ListByOwner(storage, id)
 	if err != nil {
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "failed to list api tokens")
 	}
 	items := make([]*APITokenMetadata, 0, len(tokens))
 	for _, t := range tokens {
+		if t.Scope() != entities.APITokenScopeUser || t.UserID() != id {
+			continue
+		}
 		items = append(items, toMetadataPtr(t))
 	}
 	return ctx.JSON(http.StatusOK, &APITokenListResponse{Items: items})
@@ -286,11 +309,15 @@ func (c *AdminLocalUserController) DeleteToken(ctx echo.Context) error {
 	if !valid {
 		return echo.NewHTTPError(403)
 	}
-	token, err := c.tokens.GetByID(ctx.Request().Context(), op.TokenID)
+	storage, err := localTokenStorage(ctx.Request().Context(), g)
+	if err != nil {
+		return err
+	}
+	token, err := c.tokens.GetByID(storage, op.TokenID)
 	if err != nil || token.Scope() != entities.APITokenScopeUser || token.UserID() != id {
 		return echo.NewHTTPError(http.StatusNotFound, "api token not found")
 	}
-	if err := c.tokens.Delete(ctx.Request().Context(), token.ID()); err != nil {
+	if err := c.tokens.Delete(storage, token.ID()); err != nil {
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "failed to delete api token")
 	}
 	if svc, ok := c.auth.(interface{ RevokeAPIToken(string) }); ok {
