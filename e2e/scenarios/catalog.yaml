@@ -1825,7 +1825,7 @@ scenarios:
     timeout: 1m
   - id: api.integration.slackbot-scope-authorization
     category: integration
-    description: チーム所属だけが SlackBot の作成・取得・一覧・更新・削除・シミュレーションを許可することを検証する
+    description: SlackBot のチーム境界、操作別権限、Slack ID と接続の分離、トークン失効、本人からチームへの移譲を検証する
     kind: go-test
     package: ./scenarios/api
     test: TestSlackBotScopeAuthorization

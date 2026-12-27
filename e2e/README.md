@@ -18,7 +18,7 @@
 `api.session.share-grant` は `E2E_PARAM_LIVE_SESSION=true` と専用の `E2E_PARAM_POOL` を指定して実セッションを作成し、共有先チームの閲覧、読み取り専用時の送信拒否、設定更新と取消、API トークン失効を確認します。セッション、共有、チーム、一時トークンは終了時に削除します。
 
 実backendを検証するGo APIシナリオと、実frontendを検証するPlaywrightシナリオを、共通のAPI・worker・操作画面で実行します。
-`api.integration.slackbot-scope-authorization` は一時チームとチームトークンを作り、チーム SlackBot に対する所属内の操作と別チームからの拒否を確認します。Slack へ接続せず、作成したリソースは終了時に削除します。
+`api.integration.slackbot-scope-authorization` は一時チームとチームトークンを作り、チーム SlackBot に対する所属内の操作と別チームからの拒否を確認します。Slack へ接続せず、作成したリソースは終了時に削除します。 また、停止中の個人 Bot を一時チームへ移譲し、API トークン失効と Slack ID・接続情報の独立した認可を確認する。
 `api.integration.storage-grant` は一時チーム、API トークン、個人・チームの object_snapshot を作成し、操作別権限、越境拒否、添付拒否、失効、削除済みファイルの再保存拒否を検証します。終了時に作成物を削除します。
 
 `api.session.profile-write-grant` は汎用権限のみでの一覧・詳細・履歴・プレビュー拒否、失効済みトークンの拒否も検証します。本人の一時トークンに `session:create` と `session_profile:read` だけを付与し、個人 Profile の取得は成功して更新と削除は拒否されることを確認します。別スコープのチームトークンによる変更の拒否と、Profile の明示的な権限によるコピー先チームでの操作も確認します。作成したリソースは終了時に削除します。

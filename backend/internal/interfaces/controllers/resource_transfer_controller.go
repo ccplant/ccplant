@@ -51,6 +51,10 @@ func (c *ResourceTransferController) TransferResource(ctx echo.Context) error {
 	}
 
 	switch resource_transfer.ResourceType(req.ResourceType) {
+	case resource_transfer.ResourceSlackBot:
+		if _, ok := auth.SlackBotActor(ctx.Request().Context(), entities.PermissionSlackBotTransfer); !ok {
+			return echo.NewHTTPError(http.StatusForbidden, "SlackBot access denied")
+		}
 	case resource_transfer.ResourceWebhook:
 		if _, ok := auth.WebhookActor(ctx.Request().Context(), entities.PermissionWebhookTransfer); !ok {
 			return echo.NewHTTPError(http.StatusForbidden, "Webhook access denied")

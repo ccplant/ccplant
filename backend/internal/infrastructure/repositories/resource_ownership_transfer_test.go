@@ -129,11 +129,20 @@ func TestSlackBotTransferPreservesWriteOnlyTokensAndRejectsStaleOwner(t *testing
 	bot.SetTeams([]string{"org/previous-team"})
 	bot.SetBotToken("write-only-bot-token")
 	bot.SetAppToken("write-only-app-token")
-	if err := repo.Create(ctx, bot); err != nil {
+	if err := repo.Create(slackCreateContext(t, bot), bot); err != nil {
 		t.Fatal(err)
 	}
 	from := portrepos.ResourceOwnership{Scope: entities.ScopeUser, OwnerID: "alice"}
 	to := portrepos.ResourceOwnership{Scope: entities.ScopeTeam, OwnerID: "alice", TeamID: "org/team"}
+	ctx = slackActorContext(t, "alice", "org/team")
+	grant, ok := auth.IssueSlackBot[auth.SlackBotTransfer](ctx, bot.ID(), bot)
+	if !ok {
+		t.Fatal("grant")
+	}
+	ctx, ok = auth.BindSlackBotTransfer(ctx, grant, bot, to.Scope, to.OwnerID, to.TeamID)
+	if !ok {
+		t.Fatal("destination")
+	}
 	if err := repo.TransferOwnership(ctx, "bot", from, to); err != nil {
 		t.Fatal(err)
 	}

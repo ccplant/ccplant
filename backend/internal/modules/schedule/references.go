@@ -227,3 +227,44 @@ func (m *KubernetesManager) ValidateAutomation(ctx context.Context, id, user str
 	a, ok := auth.AuthenticatedPrincipalFromContext(ctx)
 	return nil, ok && referenceChanges(ctx, before, after) && refs.valid(ctx, s, before, a.StorageIdentity().TeamIDs)
 }
+
+// SlackBotTeams returns only the owner's current memberships selected in the
+// stored configuration. A team-owned bot never inherits its creator's teams.
+func (m *KubernetesManager) SlackBotTeams(ctx context.Context, b *entities.SlackBot) ([]string, bool) {
+	if m == nil || !b.ValidOwner() || ctx.Err() != nil {
+		return nil, false
+	}
+	if b.Scope() == entities.ScopeTeam {
+		return []string{b.TeamID()}, true
+	}
+	if len(b.Teams()) == 0 {
+		return nil, true
+	}
+	current, err := m.refs.teams(ctx, &Schedule{ID: b.ID(), UserID: b.UserID(), Scope: b.Scope()})
+	if err != nil {
+		return nil, false
+	}
+	var selected []string
+	for _, team := range b.Teams() {
+		if team != "" && slices.Contains(current, team) {
+			selected = append(selected, team)
+		}
+	}
+	return selected, true
+}
+
+// A team lost after signing invalidates the request. A referenced team profile
+// must remain accessible through the selected teams, even for a personal bot.
+func (m *KubernetesManager) ValidateSlackBotDispatch(ctx context.Context, b *entities.SlackBot, cfg SessionConfig, requested []string) bool {
+	selected, ok := m.SlackBotTeams(ctx, b)
+	if !ok {
+		return false
+	}
+	for _, team := range requested {
+		if !slices.Contains(selected, team) {
+			return false
+		}
+	}
+	s := &Schedule{ID: b.ID(), UserID: b.UserID(), Scope: b.Scope(), TeamID: b.TeamID(), SessionConfig: cfg}
+	return m.refs.valid(ctx, s, SessionConfig{}, requested)
+}

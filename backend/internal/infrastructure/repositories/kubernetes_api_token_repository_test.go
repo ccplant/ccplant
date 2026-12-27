@@ -559,7 +559,7 @@ func TestAPITokenSandboxDomainPermissionVersion(t *testing.T) {
 			want = entities.InheritLegacyUserFilePermissions(want, false)
 			want = entities.InheritLegacySandboxPolicyPermissions(want, false)
 			want = entities.InheritLegacySlackIdentityPermissions(want, false)
-			require.Equal(t, entities.InheritLegacyNotificationPermissions(entities.InheritLegacyWebhookPermissions(entities.InheritLegacySchedulePermissions(entities.InheritLegacyAntigravityPermissions(entities.InheritLegacyCodexPermissions(entities.InheritLegacyAddonPermissions(entities.InheritLegacySessionManagerPermissions(entities.InheritLegacySessionPermissions(entities.InheritLegacyOneTimeSecretPermissions(want), false), false), false))))), false), restored.Permissions())
+			require.Equal(t, entities.InheritLegacySlackBotPermissions(entities.InheritLegacyNotificationPermissions(entities.InheritLegacyWebhookPermissions(entities.InheritLegacySchedulePermissions(entities.InheritLegacyAntigravityPermissions(entities.InheritLegacyCodexPermissions(entities.InheritLegacyAddonPermissions(entities.InheritLegacySessionManagerPermissions(entities.InheritLegacySessionPermissions(entities.InheritLegacyOneTimeSecretPermissions(want), false), false), false))))), false)), restored.Permissions())
 			require.False(t, restored.HasLegacySandboxDomainPermissions())
 			continue
 		}
@@ -1624,6 +1624,31 @@ func TestNotificationPermissionVersion(t *testing.T) {
 					want = i < 6 && mask&1 != 0 || i == 6 && (v < 28 && mask&2 != 0 || v >= 28 && mask&4 != 0)
 				}
 				require.Equal(t, want, tok.HasPermission(p), "v%d mask=%d %s", v, mask, p)
+			}
+		}
+	}
+}
+func TestSlackBotPermissionVersion(t *testing.T) {
+	repo := NewKubernetesAPITokenRepository(fake.NewSimpleClientset(), "test")
+	secret, err := repo.toSecret(newTestPersonalToken("slackbot", "slackbot-fixture"))
+	require.NoError(t, err)
+	var m apiTokenMetadataJSON
+	require.NoError(t, json.Unmarshal(secret.Data[SecretKeyAPITokenMetadata], &m))
+	require.GreaterOrEqual(t, m.PermissionVersion, 39)
+	for _, scope := range []string{"user", "team"} {
+		m.Scope = scope
+		for v := 0; v <= 39; v++ {
+			m.PermissionVersion = v
+			for _, p := range append(entities.SlackBotPermissions(), entities.PermissionSessionCreate, entities.PermissionSessionRead, entities.PermissionAdmin) {
+				m.Permissions = []string{string(p)}
+				secret.Data[SecretKeyAPITokenMetadata], err = json.Marshal(m)
+				require.NoError(t, err)
+				tok, err := repo.fromSecret(secret)
+				require.NoError(t, err)
+				for _, op := range entities.SlackBotPermissions() {
+					legacy := op != entities.PermissionSlackBotTransfer || p == entities.PermissionSessionCreate
+					require.Equal(t, (v < 39 && legacy) || (v >= 39 && p == op), tok.HasPermission(op), "v%d %s %s %s", v, scope, p, op)
+				}
 			}
 		}
 	}
