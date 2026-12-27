@@ -19,6 +19,7 @@ revision を固定し、`CommitTeam` で再取得した現行行に対して再�
 - 管理は管理者または保存済み所有者に限る。所有者のない旧行では従来どおり所属を使う。
   所有者設定の公開入口は作成時だけで、所有者を入れ替える API はない。
   チーム限定トークンは作成者の個人権限、管理者属性、間接的な GitHub 連携を使わない。
+  署名付きセッションでは所有者でも起動時の許可チーム集合を越えられない（TestApplySessionTeamCapabilityRequiresValidSessionToken）。
   チーム ID または principal ID の完全一致が必要で、所有者付き行を管理できない
   （TestTeamOwnerlessServiceScope）。共有・実行トークンへの Team 権限発行はない。
 - v0〜13 の保存済みトークンは未知だった Team 権限文字列を捨てて旧ルート条件を変換する。

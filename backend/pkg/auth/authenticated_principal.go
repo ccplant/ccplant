@@ -18,6 +18,7 @@ type authenticatedIdentity struct {
 	storage               authzscope.Principal
 	permissions           []entities.Permission
 	teamOnly              bool
+	sessionTeamCapability bool
 	githubTeams           []entities.GitHubTeamMembership
 	githubConnectionAdmin bool
 	sandboxPolicyAdmin    bool

@@ -294,6 +294,7 @@ func applySessionTeamCapability(c echo.Context, cfg *config.Config, authzCtx *Au
 	// A valid session capability replaces the API key's ambient team scope.
 	// Running sessions may only use teams explicitly snapshotted from their
 	// profile when the session was launched.
+	authzCtx.sessionTeamCapability = true
 	authzCtx.TeamScope.IsAdmin = false
 	authzCtx.TeamScope.Teams = nil
 	authzCtx.TeamScope.TeamPermissions = make(map[string]TeamPermissions)
@@ -370,6 +371,7 @@ func attachStoragePrincipal(c echo.Context, authzCtx *AuthorizationContext) {
 	actor, ok := AuthenticatedPrincipalFromContext(ctx)
 	if ok {
 		user := authzCtx.User
+		actor.snapshot.sessionTeamCapability = authzCtx.sessionTeamCapability
 		if claims, execution := c.Get("trigger_execution_claims").(executiontoken.ExecutionClaims); execution {
 			actor.snapshot.permissions = append(actor.snapshot.permissions, entities.PermissionCredentialsUse)
 			if claims.TriggeredUserID != "" {

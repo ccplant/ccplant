@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
 )
 
 // TeamGrant is bound to one authenticated request and one route operation.
@@ -22,7 +23,7 @@ func IssueTeamGrant(ctx context.Context, op entities.Permission, target string) 
 	}
 	actor, ok := AuthenticatedPrincipalFromContext(ctx)
 	collection := op == entities.PermissionTeamList || op == entities.PermissionTeamCreate
-	if !ok || !slices.Contains(entities.TeamPermissions(), op) || !actor.HasPermission(op) || collection != (target == "") || actor.snapshot.teamOnly && op == entities.PermissionTeamCreate {
+	if !ok || !slices.Contains(entities.TeamPermissions(), op) || !actor.HasPermission(op) || collection != (target == "") || (actor.snapshot.teamOnly || actor.snapshot.sessionTeamCapability) && op == entities.PermissionTeamCreate {
 		return TeamGrant{}, false
 	}
 	return TeamGrant{actor, op, target}, true
@@ -46,21 +47,26 @@ func (g TeamGrant) Allows(ctx context.Context, op entities.Permission, t *entiti
 	}
 	s := g.actor.snapshot
 	p := s.storage
+	direct := authzscope.AllowsTeamMembership(t.TeamID(), p.TeamIDs) || authzscope.AllowsTeamMembership(t.PrincipalID(), p.TeamIDs)
+	if (s.teamOnly || s.sessionTeamCapability) && !direct {
+		return false
+	}
+	read := op == entities.PermissionTeamRead || op == entities.PermissionTeamList
 	if s.teamOnly {
-		return (slices.Contains(p.TeamIDs, t.TeamID()) || t.PrincipalID() != "" && slices.Contains(p.TeamIDs, t.PrincipalID())) && (op == entities.PermissionTeamRead || op == entities.PermissionTeamList || len(t.OwnerIDs()) == 0)
+		return read || len(t.OwnerIDs()) == 0
 	}
 	if p.Admin || t.IsOwner(p.ActorID) {
 		return true
 	}
-	if op != entities.PermissionTeamRead && op != entities.PermissionTeamList && len(t.OwnerIDs()) != 0 {
+	if !read && len(t.OwnerIDs()) != 0 {
 		return false
+	}
+	if direct {
+		return true
 	}
 	for _, id := range p.TeamIDs {
 		if id == "" {
 			continue
-		}
-		if id == t.TeamID() || id == t.PrincipalID() {
-			return true
 		}
 		for _, b := range t.ExternalTeams() {
 			if strings.EqualFold(strings.TrimSpace(id), b.GitHubTeam()) {

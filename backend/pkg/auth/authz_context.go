@@ -8,6 +8,7 @@ import (
 // AuthorizationContext contains pre-resolved authorization information
 // This is populated by the Auth Middleware and consumed by handlers
 type AuthorizationContext struct {
+	sessionTeamCapability bool
 	// User information
 	User *entities.User
 
