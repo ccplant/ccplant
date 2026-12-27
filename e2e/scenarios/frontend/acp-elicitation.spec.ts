@@ -49,6 +49,7 @@ test('ACP form supports multiple choices, free input and cancellation @acp-elici
             type: 'string', anyOf: [{ const: 'local', title: 'Local' }, { const: 'staging', title: 'Staging' }],
           } },
           notes: { type: 'string', title: 'Notes' },
+          region: { type: 'string', title: 'Optional region', enum: ['east', 'west'] },
         },
       },
     },
@@ -66,6 +67,10 @@ test('ACP form supports multiple choices, free input and cancellation @acp-elici
   expect(run.replies).toHaveLength(0)
   await card.getByRole('checkbox', { name: 'Local' }).check()
   await card.getByRole('checkbox', { name: 'Staging' }).check()
+  const region = card.getByLabel('Optional region')
+  await region.selectOption({ label: 'west' })
+  await region.selectOption('')
+  await expect(region).toHaveValue('')
   await card.getByRole('button', { name: '回答を送信' }).click()
   await expect.poll(() => run.replies).toEqual([{
     jsonrpc: '2.0', id: 'form', result: { action: 'accept', content: { targets: ['local', 'staging'], notes: 'Use the temporary workspace' } },
