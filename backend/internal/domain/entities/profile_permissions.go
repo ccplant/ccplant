@@ -49,6 +49,7 @@ func legacyProfilePermission(permission Permission) Permission {
 func (u *User) MarkNamedAPIToken() {
 	u.namedAPIToken = true
 	u.storageDefaults = nil
+	u.userFileDefaults = nil
 	u.profileDefaults = nil
 }
 

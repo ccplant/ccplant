@@ -281,6 +281,13 @@ func (c *SessionPoolController) SaveManagerManagedFiles(ctx echo.Context) error 
 	if !ok {
 		return echo.NewHTTPError(http.StatusForbidden)
 	}
+	if req.SyncID == "" {
+		req.Expected = nil
+	}
+	bound, ok = auth.BindManagedFiles(bound, req.Owner, req.Files, req.Expected)
+	if !ok {
+		return ctx.NoContent(http.StatusForbidden)
+	}
 	if req.SyncID != "" {
 		conditional, ok := c.managedFiles.(interface {
 			SaveFilesIfUnchanged(context.Context, string, []sessionsettings.ManagedFile, map[string]string) error

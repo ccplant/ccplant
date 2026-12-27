@@ -44,6 +44,7 @@ type APIToken struct {
 	legacySandboxPolicyPermissions    bool
 	legacyCredentialPermissions       bool
 	legacySettingsSecretPermissions   bool
+	legacyUserFilePermissions         bool
 	id                                string
 	secret                            string // plaintext token; returned only once on creation
 	displayPrefix                     string // short, safe prefix for display on list/get
@@ -283,7 +284,13 @@ func (t *APIToken) HasLegacySessionSecretPermissions() bool { return t.legacySes
 func (t *APIToken) MarkLegacySettingsSecretPermissions() {
 	t.legacySettingsSecretPermissions = true
 }
+func (t *APIToken) MarkLegacyUserFilePermissions() {
+	t.legacyUserFilePermissions = true
+}
 
 func (t *APIToken) HasLegacySettingsSecretPermissions() bool {
 	return t.legacySettingsSecretPermissions
+}
+func (t *APIToken) HasLegacyUserFilePermissions() bool {
+	return t.legacyUserFilePermissions
 }

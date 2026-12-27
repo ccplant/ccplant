@@ -97,6 +97,9 @@ func WithCredentialAllocation(ctx context.Context, allocation *sessionallocation
 	if req.UserID == "" {
 		return ctx
 	}
+	if !req.OmitUserFiles && (req.Scope == "" || req.Scope == entities.ScopeUser) {
+		ctx = context.WithValue(ctx, userFileAllocationKey{}, &userFileAllocation{allocation.SessionID, req.UserID})
+	}
 	p := authzscope.Principal{ActorID: allocation.SessionID}
 	switch req.CredentialSource {
 	case "session_user":
@@ -170,7 +173,7 @@ func CredentialSessionContext(ctx context.Context, manager CredentialSession, id
 		}
 	}
 	bound, ok := credentialWriteContext(ctx, id, owner)
-	return bound, owner, ok
+	return managedFileRuntime(bound), owner, ok
 }
 
 type CredentialRoute interface {
@@ -185,7 +188,8 @@ func CredentialManagerContext(ctx context.Context, manager *sessionrunner.Manage
 	if err != nil || !validCredentialToken(token, hash) {
 		return ctx, false
 	}
-	return credentialWriteContext(ctx, id, route.CredentialRouteOwner(manager.ID, id))
+	bound, ok := credentialWriteContext(ctx, id, route.CredentialRouteOwner(manager.ID, id))
+	return managedFileRuntime(bound), ok
 }
 
 // CredentialOwnerMatches checks the original name before using a lossy storage key.

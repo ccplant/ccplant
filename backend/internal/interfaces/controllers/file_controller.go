@@ -1,9 +1,8 @@
 package controllers
 
 import (
-	"log"
+	"errors"
 	"net/http"
-	"strings"
 
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
@@ -57,151 +56,111 @@ type ListFilesResponse struct {
 	Files []FileResponse `json:"files"`
 }
 
-// CreateFile handles POST /files
-func (c *FileController) CreateFile(ctx echo.Context) error {
-	user := auth.GetUserFromContext(ctx)
-	if user == nil {
-		return echo.NewHTTPError(http.StatusUnauthorized, "Authentication required")
+func fileGrant[Op auth.UserFileOperation](ctx echo.Context, id string) (string, auth.UserFileGrant[Op], error) {
+	request := ctx.Request().Context()
+	actor, ok := auth.AuthenticatedPrincipalFromContext(request)
+	if !ok {
+		return "", auth.UserFileGrant[Op]{}, echo.NewHTTPError(http.StatusUnauthorized, "Authentication required")
 	}
+	owner := actor.StorageIdentity().UserID
+	grant, ok := auth.AuthorizeUserFile[Op](request, owner, id)
+	if !ok {
+		return "", grant, echo.NewHTTPError(http.StatusForbidden, "File access denied")
+	}
+	return owner, grant, nil
+}
 
+func userFileError(err error) error {
+	switch {
+	case errors.Is(err, portrepos.ErrUserFileDenied):
+		return echo.NewHTTPError(http.StatusForbidden, "File access denied")
+	case errors.Is(err, portrepos.ErrUserFileNotFound):
+		return echo.NewHTTPError(http.StatusNotFound, "File not found")
+	case errors.Is(err, portrepos.ErrUserFileConflict):
+		return echo.NewHTTPError(http.StatusConflict, "File collection changed")
+	case errors.Is(err, entities.ErrUserFilePathRequired), errors.Is(err, entities.ErrUserFilePermissions):
+		return echo.NewHTTPError(http.StatusBadRequest, "Invalid file path or permissions")
+	default:
+		return echo.NewHTTPError(http.StatusInternalServerError, "File operation failed").SetInternal(err)
+	}
+}
+
+func (c *FileController) CreateFile(ctx echo.Context) error {
+	id := uuid.NewString()
+	owner, grant, err := fileGrant[auth.UserFileCreate](ctx, id)
+	if err != nil {
+		return err
+	}
 	var req CreateFileRequest
 	if err := ctx.Bind(&req); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "Invalid request body")
 	}
-	if req.Path == "" {
-		return echo.NewHTTPError(http.StatusBadRequest, "path is required")
+	file := entities.NewUserFile(id, req.Name, req.Path, req.Content, req.Permissions)
+	version, err := c.repo.Create(ctx.Request().Context(), owner, file, grant)
+	if err != nil {
+		return userFileError(err)
 	}
-
-	fileID := uuid.New().String()
-	file := entities.NewUserFile(fileID, req.Name, req.Path, req.Content, req.Permissions)
-
-	userID := string(user.ID())
-	if err := c.repo.Save(ctx.Request().Context(), userID, file); err != nil {
-		log.Printf("[FILES] Failed to save file for user %s: %v", userID, err)
-		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to save file")
-	}
-
+	ctx.Response().Header().Set("ETag", version)
 	return ctx.JSON(http.StatusCreated, toFileResponse(file))
 }
 
-// ListFiles handles GET /files
 func (c *FileController) ListFiles(ctx echo.Context) error {
-	user := auth.GetUserFromContext(ctx)
-	if user == nil {
-		return echo.NewHTTPError(http.StatusUnauthorized, "Authentication required")
-	}
-
-	userID := string(user.ID())
-	files, err := c.repo.List(ctx.Request().Context(), userID)
+	owner, grant, err := fileGrant[auth.UserFileList](ctx, "")
 	if err != nil {
-		log.Printf("[FILES] Failed to list files for user %s: %v", userID, err)
-		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to list files")
+		return err
 	}
-
+	files, err := c.repo.List(ctx.Request().Context(), owner, grant)
+	if err != nil {
+		return userFileError(err)
+	}
 	resp := ListFilesResponse{Files: make([]FileResponse, 0, len(files))}
-	for _, f := range files {
-		resp.Files = append(resp.Files, toFileResponse(f))
+	for _, file := range files {
+		resp.Files = append(resp.Files, toFileResponse(file))
 	}
 	return ctx.JSON(http.StatusOK, resp)
 }
 
-// GetFile handles GET /files/:fileId
 func (c *FileController) GetFile(ctx echo.Context) error {
-	user := auth.GetUserFromContext(ctx)
-	if user == nil {
-		return echo.NewHTTPError(http.StatusUnauthorized, "Authentication required")
-	}
-
-	fileID := ctx.Param("fileId")
-	if fileID == "" {
-		return echo.NewHTTPError(http.StatusBadRequest, "fileId is required")
-	}
-
-	userID := string(user.ID())
-	file, err := c.repo.FindByID(ctx.Request().Context(), userID, fileID)
+	id := ctx.Param("fileId")
+	owner, grant, err := fileGrant[auth.UserFileRead](ctx, id)
 	if err != nil {
-		if strings.Contains(err.Error(), "not found") {
-			return echo.NewHTTPError(http.StatusNotFound, "File not found")
-		}
-		log.Printf("[FILES] Failed to get file %s for user %s: %v", fileID, userID, err)
-		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to get file")
+		return err
 	}
-
+	file, version, err := c.repo.FindByID(ctx.Request().Context(), owner, id, grant)
+	if err != nil {
+		return userFileError(err)
+	}
+	ctx.Response().Header().Set("ETag", version)
 	return ctx.JSON(http.StatusOK, toFileResponse(file))
 }
 
-// UpdateFile handles PUT /files/:fileId
 func (c *FileController) UpdateFile(ctx echo.Context) error {
-	user := auth.GetUserFromContext(ctx)
-	if user == nil {
-		return echo.NewHTTPError(http.StatusUnauthorized, "Authentication required")
+	id := ctx.Param("fileId")
+	owner, grant, err := fileGrant[auth.UserFileUpdate](ctx, id)
+	if err != nil {
+		return err
 	}
-
-	fileID := ctx.Param("fileId")
-	if fileID == "" {
-		return echo.NewHTTPError(http.StatusBadRequest, "fileId is required")
-	}
-
 	var req UpdateFileRequest
 	if err := ctx.Bind(&req); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "Invalid request body")
 	}
-
-	userID := string(user.ID())
-	file, err := c.repo.FindByID(ctx.Request().Context(), userID, fileID)
+	file, version, err := c.repo.Update(ctx.Request().Context(), owner, id, ctx.Request().Header.Get("If-Match"), grant, entities.UserFilePatch(req))
 	if err != nil {
-		if strings.Contains(err.Error(), "not found") {
-			return echo.NewHTTPError(http.StatusNotFound, "File not found")
-		}
-		log.Printf("[FILES] Failed to find file %s for user %s: %v", fileID, userID, err)
-		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to find file")
+		return userFileError(err)
 	}
-
-	if req.Name != nil {
-		file.SetName(*req.Name)
-	}
-	if req.Path != nil {
-		if *req.Path == "" {
-			return echo.NewHTTPError(http.StatusBadRequest, "path must not be empty")
-		}
-		file.SetPath(*req.Path)
-	}
-	if req.Content != nil {
-		file.SetContent(*req.Content)
-	}
-	if req.Permissions != nil {
-		file.SetPermissions(*req.Permissions)
-	}
-
-	if err := c.repo.Save(ctx.Request().Context(), userID, file); err != nil {
-		log.Printf("[FILES] Failed to update file %s for user %s: %v", fileID, userID, err)
-		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to update file")
-	}
-
+	ctx.Response().Header().Set("ETag", version)
 	return ctx.JSON(http.StatusOK, toFileResponse(file))
 }
 
-// DeleteFile handles DELETE /files/:fileId
 func (c *FileController) DeleteFile(ctx echo.Context) error {
-	user := auth.GetUserFromContext(ctx)
-	if user == nil {
-		return echo.NewHTTPError(http.StatusUnauthorized, "Authentication required")
+	id := ctx.Param("fileId")
+	owner, grant, err := fileGrant[auth.UserFileDelete](ctx, id)
+	if err != nil {
+		return err
 	}
-
-	fileID := ctx.Param("fileId")
-	if fileID == "" {
-		return echo.NewHTTPError(http.StatusBadRequest, "fileId is required")
+	if err := c.repo.Delete(ctx.Request().Context(), owner, id, ctx.Request().Header.Get("If-Match"), grant); err != nil {
+		return userFileError(err)
 	}
-
-	userID := string(user.ID())
-	if err := c.repo.Delete(ctx.Request().Context(), userID, fileID); err != nil {
-		if strings.Contains(err.Error(), "not found") {
-			return echo.NewHTTPError(http.StatusNotFound, "File not found")
-		}
-		log.Printf("[FILES] Failed to delete file %s for user %s: %v", fileID, userID, err)
-		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to delete file")
-	}
-
 	return ctx.JSON(http.StatusOK, map[string]bool{"success": true})
 }
 
@@ -211,7 +170,7 @@ func toFileResponse(f *entities.UserFile) FileResponse {
 		ID:          f.ID(),
 		Name:        f.Name(),
 		Path:        f.Path(),
-		HasContent:  f.Content() != "",
+		HasContent:  f.HasContent(),
 		Permissions: f.Permissions(),
 		CreatedAt:   f.CreatedAt().Format("2006-01-02T15:04:05Z07:00"),
 		UpdatedAt:   f.UpdatedAt().Format("2006-01-02T15:04:05Z07:00"),
