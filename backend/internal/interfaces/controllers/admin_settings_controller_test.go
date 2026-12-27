@@ -2,17 +2,22 @@ package controllers
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/labstack/echo/v4"
 	"github.com/stretchr/testify/require"
+	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/kvstore"
 	"github.com/takutakahashi/agentapi-proxy/internal/runtimeconfig"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
+	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
 	proxyconfig "github.com/takutakahashi/agentapi-proxy/pkg/config"
 	"k8s.io/client-go/kubernetes/fake"
 )
@@ -86,7 +91,7 @@ func TestAdminSettingsControllerAppliesSavedVersionToRuntimeProvider(t *testing.
 	require.NoError(t, controller.Put(ctx))
 	require.Equal(t, http.StatusOK, recorder.Code)
 	// The document is persisted to the KV store...
-	saved, _, err := controller.loadVersion(context.Background(), 1)
+	saved, _, err := readTestSettings(t, controller, 1)
 	require.NoError(t, err)
 	require.Equal(t, int64(1), saved.Version)
 	// ...but runtime application of admin settings is disabled, so the provider
@@ -94,7 +99,7 @@ func TestAdminSettingsControllerAppliesSavedVersionToRuntimeProvider(t *testing.
 	// agent defaults. See session 73a1e4 for the rationale.
 	require.Equal(t, int64(0), provider.Version())
 	require.Equal(t, "helm:image", provider.Current().KubernetesSession.Image)
-	require.Empty(t, provider.AgentDefaults().AuthMode)
+	require.Empty(t, provider.SessionManager().AgentDefaults().AuthMode)
 }
 
 func adminSettingsRequest(t *testing.T, e *echo.Echo, method, target, body string) (echo.Context, *httptest.ResponseRecorder) {
@@ -102,7 +107,11 @@ func adminSettingsRequest(t *testing.T, e *echo.Echo, method, target, body strin
 	req := httptest.NewRequest(method, target, strings.NewReader(body))
 	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
 	recorder := httptest.NewRecorder()
-	return e.NewContext(req, recorder), recorder
+	c := e.NewContext(req, recorder)
+	user := entities.NewUser("admin", entities.UserTypeRegular, "admin")
+	require.NoError(t, user.SetRoles([]entities.Role{entities.RoleAdmin}))
+	authenticateShareTest(t, c, user)
+	return c, recorder
 }
 
 func TestAdminSettingsControllerVersionsAndMasksSecrets(t *testing.T) {
@@ -123,10 +132,10 @@ func TestAdminSettingsControllerVersionsAndMasksSecrets(t *testing.T) {
 	require.NoError(t, controller.Put(ctx))
 	require.Equal(t, http.StatusOK, recorder.Code)
 
-	oldDoc, _, err := controller.loadVersion(context.Background(), 1)
+	oldDoc, _, err := readTestSettings(t, controller, 1)
 	require.NoError(t, err)
 	require.Equal(t, "client", oldDoc.Sections["github"].(map[string]interface{})["oauth"].(map[string]interface{})["client_id"])
-	newDoc, _, err := controller.loadVersion(context.Background(), 2)
+	newDoc, _, err := readTestSettings(t, controller, 2)
 	require.NoError(t, err)
 	require.Equal(t, "changed", newDoc.Sections["github"].(map[string]interface{})["oauth"].(map[string]interface{})["client_id"])
 	secret, ok := getNestedString(newDoc.Sections, "github.oauth.client_secret")
@@ -170,4 +179,85 @@ func TestAdminSettingsControllerListsVersionsNewestFirst(t *testing.T) {
 	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &response))
 	require.Len(t, response.Versions, 2)
 	require.Equal(t, int64(2), response.Versions[0].Version)
+}
+
+func readTestSettings(t *testing.T, c *AdminSettingsController, v int64) (adminSettingsDocument, kvstore.Record, error) {
+	t.Helper()
+	req, _ := adminSettingsRequest(t, echo.New(), "GET", "/", "")
+	ctx := req.Request().Context()
+	g, ok := auth.AuthorizeSystemSettings(ctx, entities.PermissionSystemSettingsRead, c.target(v))
+	require.True(t, ok)
+	return c.loadVersion(ctx, g, v)
+}
+
+func TestSystemSettingsBoundary(t *testing.T) {
+	c, store := newAdminSettingsTestController()
+	req, _ := adminSettingsRequest(t, echo.New(), "PUT", "/", "")
+	ctx := req.Request().Context()
+	g, ok := auth.AuthorizeSystemSettings(ctx, entities.PermissionSystemSettingsUpdate, c.target(0))
+	require.True(t, ok)
+	other, _ := adminSettingsRequest(t, echo.New(), "PUT", "/", "")
+	for _, invalid := range []context.Context{other.Request().Context(), t.Context(), authzscope.WithoutPrincipal(ctx), authzscope.WithPrincipal(t.Context(), authzscope.Principal{ActorID: "admin", Admin: true})} {
+		require.ErrorIs(t, c.commit(invalid, g, adminSettingsDocument{Version: 1}, kvstore.Record{}), kvstore.ErrAccessDenied)
+		_, _, err := c.loadCurrent(invalid, g, entities.PermissionSystemSettingsUpdate, 0)
+		require.ErrorIs(t, err, kvstore.ErrAccessDenied)
+	}
+	require.ErrorIs(t, c.commit(ctx, g, adminSettingsDocument{Version: 2}, kvstore.Record{}), kvstore.ErrAccessDenied)
+	_, _, err := c.loadVersion(ctx, g, 1)
+	require.ErrorIs(t, err, kvstore.ErrAccessDenied)
+	_, err = c.listVersions(ctx, g)
+	require.ErrorIs(t, err, kvstore.ErrAccessDenied)
+	_, err = store.Get(ctx, kvstore.KindSecret, "default", adminSettingsHeadKey)
+	require.ErrorIs(t, err, kvstore.ErrNotFound)
+}
+
+func TestSystemSettingsNamedAdmin(t *testing.T) {
+	c, _ := newAdminSettingsTestController()
+	for _, admin := range []bool{false, true} {
+		for _, explicit := range []bool{false, true} {
+			user := entities.NewUser("named", entities.UserTypeRegular, "named")
+			user.MarkNamedAPIToken()
+			user.SetPermissions(nil)
+			if admin {
+				require.NoError(t, user.SetRoles([]entities.Role{entities.RoleAdmin}))
+			}
+			if explicit {
+				user.SetPermissions(entities.SystemSettingsPermissions())
+			}
+			req := echo.New().NewContext(httptest.NewRequest("GET", "/", nil), httptest.NewRecorder())
+			authenticateShareTest(t, req, user)
+			for _, op := range entities.SystemSettingsPermissions() {
+				_, ok := auth.AuthorizeSystemSettings(req.Request().Context(), op, c.target(0))
+				require.Equal(t, admin && explicit, ok)
+			}
+		}
+	}
+}
+
+func TestSystemSettingsEncryptedCAS(t *testing.T) {
+	ctx := t.Context()
+	raw, err := kvstore.NewLibSQLStore(ctx, "file://"+filepath.Join(t.TempDir(), "system.db"), "")
+	require.NoError(t, err)
+	ring, err := kvstore.NewLocalKeyring("test", map[string]string{"test": base64.StdEncoding.EncodeToString(make([]byte, 32))})
+	require.NoError(t, err)
+	store, err := kvstore.NewEncryptedStore(raw, ring)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, store.Close()) })
+	c := NewAdminSettingsController(store, "default")
+	e := echo.New()
+	put := func(base int) error {
+		req, _ := adminSettingsRequest(t, e, "PUT", "/", `{"base_version":`+strconv.Itoa(base)+`,"sections":{"fixture":true}}`)
+		return c.Put(req)
+	}
+	require.NoError(t, put(0))
+	require.NoError(t, put(1))
+	var conflict *echo.HTTPError
+	require.ErrorAs(t, put(1), &conflict)
+	require.Equal(t, 409, conflict.Code)
+	doc, record, err := readTestSettings(t, c, 2)
+	require.NoError(t, err)
+	require.Equal(t, int64(2), doc.Version)
+	record.Labels["agentapi.proxy/scope"] = "user"
+	_, err = decodeDocument(record)
+	require.ErrorIs(t, err, kvstore.ErrAccessDenied)
 }

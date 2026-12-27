@@ -23,6 +23,7 @@ type authenticatedIdentity struct {
 	sessionTeamCapability bool
 	githubTeams           []entities.GitHubTeamMembership
 	githubConnectionAdmin bool
+	systemSettingsAdmin   bool
 	googleConnectionAdmin bool
 	sandboxPolicyAdmin    bool
 	sandboxPolicyTeamIDs  []string
