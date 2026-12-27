@@ -7,10 +7,11 @@ import (
 	"os"
 	"strings"
 
+	"context"
 	"github.com/spf13/cobra"
+	"github.com/takutakahashi/agentapi-proxy/pkg/client"
 	"github.com/takutakahashi/agentapi-proxy/pkg/github"
 	"github.com/takutakahashi/agentapi-proxy/pkg/mcp"
-	"github.com/takutakahashi/agentapi-proxy/pkg/notification"
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
 	"github.com/takutakahashi/agentapi-proxy/pkg/settings"
 	"github.com/takutakahashi/agentapi-proxy/pkg/startup"
@@ -126,7 +127,7 @@ func init() {
 	sendNotificationCmd.Flags().StringVar(&notifyUserID, "user-id", "", "Target specific user ID")
 	sendNotificationCmd.Flags().StringVar(&notifyUserType, "user-type", "", "Target specific user type (github, api_key)")
 	sendNotificationCmd.Flags().StringVar(&notifyUsername, "username", "", "Target specific username")
-	sendNotificationCmd.Flags().StringVar(&notifySessionID, "session-id", "", "Target users related to specific session ID")
+	sendNotificationCmd.Flags().StringVar(&notifySessionID, "session-id", "", "Target the owner of a personal session")
 	sendNotificationCmd.Flags().StringVar(&notifyTitle, "title", "", "Notification title (required)")
 	sendNotificationCmd.Flags().StringVar(&notifyBody, "body", "", "Notification body (required)")
 	sendNotificationCmd.Flags().StringVar(&notifyURL, "url", "", "Notification click URL")
@@ -134,7 +135,7 @@ func init() {
 	sendNotificationCmd.Flags().StringVar(&notifyBadge, "badge", "", "Notification badge URL")
 	sendNotificationCmd.Flags().IntVar(&notifyTTL, "ttl", 86400, "Notification TTL in seconds")
 	sendNotificationCmd.Flags().StringVar(&notifyUrgency, "urgency", "normal", "Notification urgency (low, normal, high)")
-	sendNotificationCmd.Flags().BoolVar(&notifyDryRun, "dry-run", false, "Show target subscriptions without sending")
+	sendNotificationCmd.Flags().BoolVar(&notifyDryRun, "dry-run", false, "Validate target syntax without sending")
 	sendNotificationCmd.Flags().BoolVarP(&notifyVerbose, "verbose", "v", false, "Verbose output")
 	sendNotificationCmd.Flags().StringVar(&notifyConfigPath, "config", "", "Configuration file path")
 
@@ -275,30 +276,8 @@ func setGitHubEnvFromFlags() error {
 var sendNotificationCmd = &cobra.Command{
 	Use:   "send-notification",
 	Short: "Send push notifications to registered subscriptions",
-	Long: `Send push notifications to registered subscriptions based on filtering criteria.
-
-This command allows you to send push notifications to users who have registered
-for push notifications through the subscription system. You can target specific
-users, user types, sessions, or use other filtering criteria.
-
-The command requires VAPID configuration to be set via environment variables:
-- VAPID_PUBLIC_KEY: VAPID public key for web push authentication
-- VAPID_PRIVATE_KEY: VAPID private key for web push authentication  
-- VAPID_CONTACT_EMAIL: Contact email for VAPID authentication
-
-Examples:
-  # Send to specific user
-  ccplant helpers send-notification --user-id "user123" --title "Hello" --body "Test message"
-  
-  # Send to all users in a session
-  ccplant helpers send-notification --session-id "session456" --title "Session Update" --body "Status changed"
-  
-  # Send to all GitHub users
-  ccplant helpers send-notification --user-type "github" --title "Announcement" --body "New feature available"
-  
-  # Dry run to see who would receive the notification
-  ccplant helpers send-notification --user-id "user123" --title "Test" --body "Test" --dry-run`,
-	RunE: runSendNotification,
+	Long:  "Send through the authenticated notification API. Specify --user-id or --session-id. Broadcast filters are unsupported.",
+	RunE:  runSendNotification,
 }
 
 // Send notification command flags
@@ -320,76 +299,32 @@ var (
 )
 
 func runSendNotification(cmd *cobra.Command, args []string) error {
-	// Validate VAPID configuration
-	vapidPublicKey := os.Getenv("VAPID_PUBLIC_KEY")
-	vapidPrivateKey := os.Getenv("VAPID_PRIVATE_KEY")
-	vapidContactEmail := os.Getenv("VAPID_CONTACT_EMAIL")
-
-	if vapidPublicKey == "" || vapidPrivateKey == "" || vapidContactEmail == "" {
-		return fmt.Errorf("VAPID configuration required: set VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY, and VAPID_CONTACT_EMAIL environment variables")
+	// A local subscription file cannot establish the caller or the current
+	// server-side destination. Use the same authenticated API as client send-notification.
+	if (notifyUserID == "") == (notifySessionID == "") || notifyUserType != "" || notifyUsername != "" {
+		return fmt.Errorf("specify exactly one user-id or session-id without broadcast filters")
 	}
-
-	// Validate urgency
-	if notifyUrgency != "low" && notifyUrgency != "normal" && notifyUrgency != "high" {
-		return fmt.Errorf("invalid urgency: %s. Must be one of: low, normal, high", notifyUrgency)
+	if notifyBadge != "" || notifyTTL != 86400 || notifyUrgency != "normal" || notifyConfigPath != "" {
+		return fmt.Errorf("custom delivery options are not supported by the notification API")
 	}
-
-	// Create CLI utilities instance
-	cliUtils := notification.NewCLIUtils()
-
-	// Get all subscriptions that match the criteria
-	subscriptions, err := cliUtils.GetMatchingSubscriptions(notifyUserID, notifyUserType, notifyUsername, notifySessionID, notifyVerbose)
-	if err != nil {
-		return fmt.Errorf("failed to get subscriptions: %w", err)
-	}
-
-	if len(subscriptions) == 0 {
-		fmt.Println("No subscriptions found matching the specified criteria")
-		return nil
-	}
-
-	if notifyVerbose {
-		fmt.Printf("Found %d matching subscriptions:\n", len(subscriptions))
-		for _, sub := range subscriptions {
-			fmt.Printf("- %s (%s): %s\n", sub.UserID, sub.UserType, sub.Username)
-		}
-		fmt.Println()
-	}
-
 	if notifyDryRun {
-		fmt.Printf("Would send notifications to %d subscriptions:\n", len(subscriptions))
-		for _, sub := range subscriptions {
-			fmt.Printf("- %s (%s): %s\n", sub.UserID, sub.UserType, sub.Username)
-		}
+		fmt.Fprintln(cmd.OutOrStdout(), "Valid target syntax. No subscriptions queried or notifications sent.")
 		return nil
 	}
-
-	// Send notifications
-	results, err := cliUtils.SendNotifications(subscriptions, notifyTitle, notifyBody, notifyURL, notifyIcon, notifyBadge, notifyTTL, notifyUrgency, notifySessionID, vapidPublicKey, vapidPrivateKey, vapidContactEmail)
+	c, err := resolveBaseClient()
 	if err != nil {
-		return fmt.Errorf("failed to send notifications: %w", err)
+		return err
 	}
-
-	// Display results
-	successful := 0
-	failed := 0
-	for _, result := range results {
-		if result.Error == nil {
-			successful++
-			if notifyVerbose {
-				fmt.Printf("✓ %s (%s): delivered\n", result.Subscription.UserID, result.Subscription.UserType)
-			}
-		} else {
-			failed++
-			fmt.Printf("✗ %s (%s): failed - %v\n", result.Subscription.UserID, result.Subscription.UserType, result.Error)
-		}
+	ctx, cancel := context.WithTimeout(cmd.Context(), notifyTimeout)
+	defer cancel()
+	resp, err := c.SendNotification(ctx, &client.SendNotificationRequest{UserID: notifyUserID, SessionID: notifySessionID, Title: notifyTitle, Body: notifyBody, URL: notifyURL, Icon: notifyIcon})
+	if err != nil {
+		return err
 	}
-
-	fmt.Printf("\nSuccessfully sent notifications to %d subscriptions\n", successful)
-	if failed > 0 {
-		fmt.Printf("Failed to send to %d subscriptions\n", failed)
+	if !resp.Success {
+		return fmt.Errorf("notification delivery failed")
 	}
-
+	fmt.Fprintln(cmd.OutOrStdout(), "Notification sent successfully")
 	return nil
 }
 

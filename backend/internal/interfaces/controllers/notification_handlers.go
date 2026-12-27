@@ -63,13 +63,19 @@ func (h *NotificationHandlers) resolveNotificationSession(ctx context.Context, i
 	}
 
 	if h.sessionRoutes != nil {
-		route, err := h.sessionRoutes.Get(ctx, id)
+		get := h.sessionRoutes.Get
+		if fresh, ok := h.sessionRoutes.(interface {
+			GetFresh(context.Context, string) (*portrepos.SessionRoute, error)
+		}); ok {
+			get = fresh.GetFresh
+		}
+		route, err := get(ctx, id)
 		if err != nil {
 			return nil, fmt.Errorf("look up session route: %w", err)
 		}
 		if route != nil {
 			return &notificationSession{
-				ID: id, UserID: route.UserID, Scope: entities.ResourceScope(route.Scope),
+				ID: route.SessionID, UserID: route.UserID, Scope: entities.ResourceScope(route.Scope),
 				TeamID: route.TeamID, InitialMessage: route.InitialMessage,
 			}, nil
 		}
@@ -90,6 +96,9 @@ func notificationSessionFromEntity(session entities.Session) *notificationSessio
 // Subscribe handles POST /notification/subscribe
 func (h *NotificationHandlers) Subscribe(c echo.Context) error {
 	user := auth.GetUserFromContext(c)
+	if c.QueryParam("user_id") != "" || c.QueryParam("team_id") != "" {
+		return echo.ErrForbidden
+	}
 	if user == nil {
 		return echo.NewHTTPError(http.StatusUnauthorized, "Authentication required")
 	}
@@ -100,6 +109,9 @@ func (h *NotificationHandlers) Subscribe(c echo.Context) error {
 	}
 
 	// Validate request
+	if req.UserID != "" && req.UserID != string(user.ID()) || req.TeamID != "" {
+		return echo.ErrForbidden
+	}
 	if req.Endpoint == "" {
 		return echo.NewHTTPError(http.StatusBadRequest, "Endpoint is required")
 	}
@@ -114,7 +126,12 @@ func (h *NotificationHandlers) Subscribe(c echo.Context) error {
 	deviceInfo := notification.ExtractDeviceInfo(c.Request())
 
 	// Create subscription
-	sub, err := h.service.Subscribe(user, req.Endpoint, req.Keys, deviceInfo)
+	ctx := c.Request().Context()
+	grant, ok := auth.AuthorizeNotification[auth.NotificationSubscribe](ctx, string(user.ID()), req.Endpoint)
+	if !ok {
+		return echo.ErrForbidden
+	}
+	sub, err := h.service.Subscribe(ctx, grant, user, req.Endpoint, req.Keys, deviceInfo)
 	if err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to create subscription")
 	}
@@ -128,21 +145,35 @@ func (h *NotificationHandlers) Subscribe(c echo.Context) error {
 // GetSubscriptions handles GET /notification/subscribe
 func (h *NotificationHandlers) GetSubscriptions(c echo.Context) error {
 	user := auth.GetUserFromContext(c)
+	if c.QueryParam("user_id") != "" || c.QueryParam("team_id") != "" {
+		return echo.ErrForbidden
+	}
 	if user == nil {
 		return echo.NewHTTPError(http.StatusUnauthorized, "Authentication required")
 	}
 
-	subscriptions, err := h.service.GetSubscriptions(string(user.ID()))
+	ctx := c.Request().Context()
+	grant, ok := auth.AuthorizeNotification[auth.NotificationListSubscriptions](ctx, string(user.ID()), "")
+	if !ok {
+		return echo.ErrForbidden
+	}
+	subscriptions, err := h.service.GetSubscriptions(ctx, grant, string(user.ID()))
 	if err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to get subscriptions")
 	}
 
+	for i := range subscriptions {
+		subscriptions[i].Keys = nil
+	}
 	return c.JSON(http.StatusOK, subscriptions)
 }
 
 // DeleteSubscription handles DELETE /notification/subscribe
 func (h *NotificationHandlers) DeleteSubscription(c echo.Context) error {
 	user := auth.GetUserFromContext(c)
+	if c.QueryParam("user_id") != "" || c.QueryParam("team_id") != "" {
+		return echo.ErrForbidden
+	}
 	if user == nil {
 		return echo.NewHTTPError(http.StatusUnauthorized, "Authentication required")
 	}
@@ -152,11 +183,19 @@ func (h *NotificationHandlers) DeleteSubscription(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusBadRequest, "Invalid request body")
 	}
 
+	if req.UserID != "" && req.UserID != string(user.ID()) || req.TeamID != "" {
+		return echo.ErrForbidden
+	}
 	if req.Endpoint == "" {
 		return echo.NewHTTPError(http.StatusBadRequest, "Endpoint is required")
 	}
 
-	err := h.service.DeleteSubscription(string(user.ID()), req.Endpoint)
+	ctx := c.Request().Context()
+	grant, ok := auth.AuthorizeNotification[auth.NotificationUnsubscribe](ctx, string(user.ID()), req.Endpoint)
+	if !ok {
+		return echo.ErrForbidden
+	}
+	err := h.service.DeleteSubscription(ctx, grant, string(user.ID()), req.Endpoint)
 	if err != nil {
 		return echo.NewHTTPError(http.StatusNotFound, "Subscription not found")
 	}
@@ -169,6 +208,9 @@ func (h *NotificationHandlers) DeleteSubscription(c echo.Context) error {
 // Webhook handles POST /notifications/webhook
 func (h *NotificationHandlers) Webhook(c echo.Context) error {
 	user := auth.GetUserFromContext(c)
+	if c.QueryParam("user_id") != "" || c.QueryParam("team_id") != "" {
+		return echo.ErrForbidden
+	}
 	if user == nil {
 		return echo.NewHTTPError(http.StatusUnauthorized, "Authentication required")
 	}
@@ -189,37 +231,28 @@ func (h *NotificationHandlers) Webhook(c echo.Context) error {
 	if err != nil {
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "Session lookup is temporarily unavailable").SetInternal(err)
 	}
-	if session == nil || !canAccessNotificationSession(c, session) {
+	if session == nil || session.ID != webhook.SessionID || !canAccessNotificationSession(c, session) {
 		return echo.NewHTTPError(http.StatusNotFound, "session not found")
 	}
 
 	// Enrich webhook data with session information before async processing
-	{
-		if webhook.Data == nil {
-			webhook.Data = make(map[string]interface{})
-		}
-		// Add initial message (description) so Slack notifications show what task triggered this
-		if desc := session.InitialMessage; desc != "" {
-			if _, exists := webhook.Data["initial_message"]; !exists {
-				webhook.Data["initial_message"] = desc
-			}
-		}
-		// Build full URL using NOTIFICATION_BASE_URL if not already set
-		if _, exists := webhook.Data["url"]; !exists {
-			if baseURL := os.Getenv("NOTIFICATION_BASE_URL"); baseURL != "" {
-				webhook.Data["url"] = baseURL + "/sessions/" + session.ID
-			}
-		}
+	if webhook.UserID != "" && webhook.UserID != session.UserID {
+		return echo.ErrForbidden
 	}
-
-	// Process webhook asynchronously to avoid blocking
-	go func() {
-		if err := h.service.ProcessWebhook(webhook); err != nil {
-			// Log error but don't fail the webhook
-			c.Logger().Errorf("Failed to process webhook: %v", err)
-		}
-	}()
-
+	if session.Scope == entities.ScopeTeam {
+		return c.JSON(http.StatusOK, map[string]bool{"success": true})
+	}
+	webhook.UserID = session.UserID
+	status, _ := webhook.Data["status"].(string)
+	webhook.Data = map[string]any{"session_id": session.ID, "initial_message": session.InitialMessage, "status": status}
+	ctx := c.Request().Context()
+	grant, ok := auth.AuthorizeNotification[auth.NotificationWebhook](ctx, session.UserID, session.ID)
+	if !ok {
+		return echo.ErrForbidden
+	}
+	if err := h.service.ProcessWebhook(ctx, grant, webhook, h.sameSession(ctx, *session)); err != nil {
+		return echo.ErrServiceUnavailable
+	}
 	return c.JSON(http.StatusOK, map[string]bool{
 		"success": true,
 	})
@@ -234,6 +267,9 @@ func (h *NotificationHandlers) Webhook(c echo.Context) error {
 //   - user_id provided: send directly to that user.
 func (h *NotificationHandlers) SendNotification(c echo.Context) error {
 	user := auth.GetUserFromContext(c)
+	if c.QueryParam("user_id") != "" || c.QueryParam("team_id") != "" {
+		return echo.ErrForbidden
+	}
 	if user == nil {
 		return echo.NewHTTPError(http.StatusUnauthorized, "Authentication required")
 	}
@@ -254,6 +290,7 @@ func (h *NotificationHandlers) SendNotification(c echo.Context) error {
 	}
 
 	// When session_id is provided, resolve the target user from the session.
+	var current func() bool
 	if req.SessionID != "" {
 		if h.sessionManager == nil && h.sessionRoutes == nil {
 			return echo.NewHTTPError(http.StatusInternalServerError, "Session manager not available")
@@ -266,7 +303,7 @@ func (h *NotificationHandlers) SendNotification(c echo.Context) error {
 		if session == nil {
 			return echo.NewHTTPError(http.StatusNotFound, "session not found")
 		}
-		if !canAccessNotificationSession(c, session) {
+		if session.ID != req.SessionID || !canAccessNotificationSession(c, session) {
 			return echo.NewHTTPError(http.StatusNotFound, "session not found")
 		}
 
@@ -279,7 +316,11 @@ func (h *NotificationHandlers) SendNotification(c echo.Context) error {
 		}
 
 		// User-scoped session: resolve to the owner's user_id.
+		if req.UserID != "" && req.UserID != session.UserID {
+			return echo.ErrForbidden
+		}
 		req.UserID = session.UserID
+		current = h.sameSession(c.Request().Context(), *session)
 
 		// Auto-construct session URL from NOTIFICATION_BASE_URL if not provided.
 		if req.URL == "" {
@@ -295,14 +336,18 @@ func (h *NotificationHandlers) SendNotification(c echo.Context) error {
 			}
 		}
 
-		req.SessionID = ""
 	} else if !user.IsAdmin() && !user.OwnsResource(entities.UserID(req.UserID)) {
 		return echo.NewHTTPError(http.StatusForbidden, "cannot notify another user")
 	}
 
-	resp, err := h.service.SendNotification(req)
+	ctx := c.Request().Context()
+	grant, ok := auth.AuthorizeNotification[auth.NotificationSend](ctx, req.UserID, req.SessionID)
+	if !ok {
+		return echo.ErrForbidden
+	}
+	resp, err := h.service.SendNotification(ctx, grant, req, current)
 	if err != nil {
-		return echo.NewHTTPError(http.StatusInternalServerError, fmt.Sprintf("Failed to send notification: %v", err))
+		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to send notification")
 	}
 
 	return c.JSON(http.StatusOK, resp)
@@ -313,12 +358,15 @@ func canAccessNotificationSession(ctx echo.Context, session *notificationSession
 		authzCtx := auth.GetAuthorizationContext(ctx)
 		return authzCtx != nil && authzCtx.CanAccessTeam(session.TeamID)
 	}
-	return auth.UserOwnsSession(ctx, session.UserID)
+	return (session.Scope == entities.ScopeUser || session.Scope == "") && session.TeamID == "" && session.UserID != "" && auth.UserOwnsSession(ctx, session.UserID)
 }
 
 // GetHistory handles GET /notifications/history
 func (h *NotificationHandlers) GetHistory(c echo.Context) error {
 	user := auth.GetUserFromContext(c)
+	if c.QueryParam("user_id") != "" || c.QueryParam("team_id") != "" {
+		return echo.ErrForbidden
+	}
 	if user == nil {
 		return echo.NewHTTPError(http.StatusUnauthorized, "Authentication required")
 	}
@@ -349,10 +397,42 @@ func (h *NotificationHandlers) GetHistory(c echo.Context) error {
 	}
 
 	// Get history
-	history, err := h.service.GetNotificationHistory(string(user.ID()), limit, offset, filters)
+	ctx := c.Request().Context()
+	grant, ok := auth.AuthorizeNotification[auth.NotificationHistory](ctx, string(user.ID()), "")
+	if !ok {
+		return echo.ErrForbidden
+	}
+	history, err := h.service.GetNotificationHistory(ctx, grant, string(user.ID()), limit, offset, filters)
 	if err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to get notification history")
 	}
 
 	return c.JSON(http.StatusOK, history)
+}
+
+func (h *NotificationHandlers) sameSession(ctx context.Context, want notificationSession) func() bool {
+	return func() bool {
+		got, err := h.resolveNotificationSession(ctx, want.ID)
+		return err == nil && got != nil && *got == want
+	}
+}
+func (h *NotificationHandlers) MarkRead(c echo.Context) error {
+	actor, ok := auth.AuthenticatedPrincipalFromContext(c.Request().Context())
+	if !ok {
+		return echo.ErrUnauthorized
+	}
+	if c.QueryParam("user_id") != "" || c.QueryParam("team_id") != "" {
+		return echo.ErrForbidden
+	}
+	owner, id := actor.StorageIdentity().UserID, c.Param("id")
+	ctx := c.Request().Context()
+	grant, ok := auth.AuthorizeNotification[auth.NotificationMarkRead](ctx, owner, id)
+	if !ok {
+		return echo.ErrForbidden
+	}
+
+	if id == "" || h.service.MarkRead(ctx, grant, owner, id) != nil {
+		return echo.ErrNotFound
+	}
+	return c.NoContent(http.StatusNoContent)
 }

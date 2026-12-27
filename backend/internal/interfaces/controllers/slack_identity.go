@@ -15,6 +15,11 @@ import (
 
 func (c *SettingsController) authorizedResponse(ctx context.Context, s *entities.Settings) *SettingsResponse {
 	response := c.toResponse(s)
+	actor, ok := auth.AuthenticatedPrincipalFromContext(ctx)
+	if !ok || actor.StorageIdentity().UserID != s.Name() {
+		response.SlackUserID = ""
+		response.NotificationChannels = nil
+	}
 	if grant, ok := auth.AuthorizeSlackIdentity[auth.SlackRead](ctx, s); ok && grant.Matches(ctx, s) {
 		response.SlackIdentity = s.SlackIdentity()
 		response.SlackHomeChannelEnabled = s.SlackHomeChannelEnabled()

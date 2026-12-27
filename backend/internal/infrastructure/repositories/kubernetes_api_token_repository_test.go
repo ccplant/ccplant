@@ -561,7 +561,7 @@ func TestAPITokenSandboxDomainPermissionVersion(t *testing.T) {
 			want = entities.InheritLegacyUserFilePermissions(want, false)
 			want = entities.InheritLegacySandboxPolicyPermissions(want, false)
 			want = entities.InheritLegacySlackIdentityPermissions(want, false)
-			require.Equal(t, entities.InheritLegacySchedulePermissions(entities.InheritLegacyAntigravityPermissions(entities.InheritLegacyCodexPermissions(entities.InheritLegacyAddonPermissions(entities.InheritLegacySessionManagerPermissions(entities.InheritLegacySessionPermissions(entities.InheritLegacyOneTimeSecretPermissions(want), false), false), false)))), restored.Permissions())
+			require.Equal(t, entities.InheritLegacyNotificationPermissions(entities.InheritLegacySchedulePermissions(entities.InheritLegacyAntigravityPermissions(entities.InheritLegacyCodexPermissions(entities.InheritLegacyAddonPermissions(entities.InheritLegacySessionManagerPermissions(entities.InheritLegacySessionPermissions(entities.InheritLegacyOneTimeSecretPermissions(want), false), false), false)))), false), restored.Permissions())
 			require.False(t, restored.HasLegacySandboxDomainPermissions())
 			continue
 		}
@@ -1564,6 +1564,42 @@ func TestSchedulePermissionVersion(t *testing.T) {
 					legacy := op != entities.PermissionScheduleTeamCreate || p == entities.PermissionSessionCreate
 					require.Equal(t, (v < 36 && legacy) || (v >= 36 && p == op), tok.HasPermission(op), "v%d %s %s %s", v, scope, p, op)
 				}
+			}
+		}
+	}
+}
+
+func TestNotificationPermissionVersion(t *testing.T) {
+	repo := NewKubernetesAPITokenRepository(fake.NewSimpleClientset(), "test")
+	secret, err := repo.toSecret(newTestPersonalToken("notification", "fixture-notification"))
+	require.NoError(t, err)
+	var m apiTokenMetadataJSON
+	require.NoError(t, json.Unmarshal(secret.Data[SecretKeyAPITokenMetadata], &m))
+	require.GreaterOrEqual(t, m.PermissionVersion, 38)
+	for v := 0; v <= 38; v++ {
+		for mask := 0; mask < 16; mask++ {
+			m.PermissionVersion = v
+			m.Permissions = nil
+			for i, p := range []string{"session:read", "session:create", "settings:write"} {
+				if mask&(1<<i) != 0 {
+					m.Permissions = append(m.Permissions, p)
+				}
+			}
+			if mask&8 != 0 {
+				for _, p := range entities.NotificationPermissions() {
+					m.Permissions = append(m.Permissions, string(p))
+				}
+			}
+			secret.Data[SecretKeyAPITokenMetadata], err = json.Marshal(m)
+			require.NoError(t, err)
+			tok, err := repo.fromSecret(secret)
+			require.NoError(t, err)
+			for i, p := range entities.NotificationPermissions() {
+				want := mask&8 != 0
+				if v < 38 {
+					want = i < 6 && mask&1 != 0 || i == 6 && (v < 28 && mask&2 != 0 || v >= 28 && mask&4 != 0)
+				}
+				require.Equal(t, want, tok.HasPermission(p), "v%d mask=%d %s", v, mask, p)
 			}
 		}
 	}

@@ -708,6 +708,8 @@ func (c *Client) GetStatus(ctx context.Context, sessionID string) (*StatusRespon
 
 // SendNotificationRequest represents the request for sending a push notification via API
 type SendNotificationRequest struct {
+	URL       string `json:"url,omitempty"`
+	Icon      string `json:"icon,omitempty"`
 	Title     string `json:"title"`
 	Body      string `json:"body"`
 	SessionID string `json:"session_id,omitempty"`

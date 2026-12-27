@@ -244,3 +244,31 @@ func TestKubernetesSubscriptionSecretSyncer_CustomPrefix(t *testing.T) {
 		t.Errorf("Expected %s, got %s", expected, secretName)
 	}
 }
+
+func TestNotificationOwnerAndRecreation(t *testing.T) {
+	ctx := context.Background()
+	client := fake.NewSimpleClientset()
+	s := NewKubernetesSubscriptionSecretSyncer(client, "test", nil, "")
+	write := func([]notification.Subscription) ([]notification.Subscription, error) {
+		return []notification.Subscription{{UserID: "a@b", ID: "one", Active: true}}, nil
+	}
+	_, v, err := s.Subscriptions(ctx, "a@b", write)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = s.Subscriptions(ctx, "a-b", nil); err == nil {
+		t.Fatal("colliding owner")
+	}
+	if err = client.CoreV1().Secrets("test").Delete(ctx, s.GetSecretName("a@b"), metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	_, v2, err := s.Subscriptions(ctx, "a@b", write)
+	if err != nil || v2 == v {
+		t.Fatal("generation reused")
+	}
+	if _, err = s.History(ctx, "a", func([]notification.NotificationHistory) ([]notification.NotificationHistory, error) {
+		return []notification.NotificationHistory{{UserID: "b"}}, nil
+	}); err == nil {
+		t.Fatal("foreign history")
+	}
+}

@@ -4,26 +4,25 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"github.com/google/uuid"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 )
 
 // Service provides notification functionality
 type Service struct {
+	preferences        func(context.Context, string) (Preferences, error)
 	storage            Storage
 	webpush            *WebPushService
 	slack              *SlackService // Optional, for Slack DM notifications
 	managedWorkspaceID string        // Trusted workspace handled by the external Slack worker
 	managedWorkspace   ManagedSlackWorkspaceRepository
-	secretSyncer       SubscriptionSecretSyncer // Optional, for syncing subscriptions to K8s Secrets (legacy)
-	subscriptionReader SubscriptionReader       // Optional, for reading subscriptions from K8s Secrets
-	subscriptionWriter SubscriptionWriter       // Optional, for writing subscriptions directly to K8s Secrets
+	store              Store
 	baseURLResolver    func() string
 }
 
@@ -109,286 +108,70 @@ func NewService(baseDir string) (*Service, error) {
 	slackSvc, _ := NewSlackService()
 
 	return &Service{
-		storage:            storage,
+		storage: storage, store: storage,
 		webpush:            webpush,
 		slack:              slackSvc,
 		managedWorkspaceID: strings.TrimSpace(os.Getenv("AGENTAPI_SLACK_MANAGED_WORKSPACE_ID")),
 	}, nil
 }
 
-// SetSecretSyncer sets the secret syncer for syncing subscriptions to K8s Secrets
-// This is optional and only used when Kubernetes mode is enabled
-func (s *Service) SetSecretSyncer(syncer SubscriptionSecretSyncer) {
-	s.secretSyncer = syncer
+func (s *Service) GetStorage() Storage { return s.storage }
+
+type Preferences struct {
+	Revision string
+	Channels []string
+	Slack    string
 }
 
-// SetSubscriptionReader sets the subscription reader for reading subscriptions from K8s Secrets.
-// When set, SendNotificationToUser and SendNotificationToSession will read subscriptions from
-// the external storage (e.g., Kubernetes Secrets) instead of the local file-based storage.
-func (s *Service) SetSubscriptionReader(reader SubscriptionReader) {
-	s.subscriptionReader = reader
+func (s *Service) SetPreferences(reader func(context.Context, string) (Preferences, error)) {
+	s.preferences = reader
 }
-
-// SetSubscriptionWriter sets the subscription writer for direct K8s Secret writes.
-// When set, all subscription mutations bypass local file storage entirely.
-func (s *Service) SetSubscriptionWriter(writer SubscriptionWriter) {
-	s.subscriptionWriter = writer
-}
-
-// readCurrentSubscriptions returns the authoritative subscription list for a user.
-// In k8s mode (subscriptionWriter set) it reads from K8s Secret; otherwise from local storage.
-func (s *Service) readCurrentSubscriptions(userID string) ([]Subscription, error) {
-	if s.subscriptionWriter != nil && s.subscriptionReader != nil {
-		return s.subscriptionReader.GetSubscriptions(userID)
+func (p Preferences) allows(sub Subscription) bool {
+	if sub.Type == SubscriptionTypeSlack {
+		return p.Slack != "" && p.Slack == sub.Endpoint && (len(p.Channels) == 0 || slices.Contains(p.Channels, "slack"))
 	}
-	return s.storage.GetSubscriptions(userID)
+	return len(p.Channels) == 0 || slices.Contains(p.Channels, "web")
 }
 
-// persistSubscriptions writes the updated subscription list.
-// In k8s mode (subscriptionWriter set) it writes directly to K8s Secret; otherwise it replaces
-// each entry in local storage and calls Sync.
-func (s *Service) persistSubscriptions(userID string, subs []Subscription) error {
-	if s.subscriptionWriter != nil {
-		return s.subscriptionWriter.UpdateSubscriptions(userID, subs)
+type deliveryGrant struct {
+	preferences            Preferences
+	ctx                    context.Context
+	issuer, owner, version string
+	current                func() bool
+}
+
+// NotifyCodex is wired only to the personal-session expiry callback.
+func (s *Service) NotifyCodex(owner, title, body, purpose string, data map[string]any) error {
+	if owner == "" || owner == "." || owner == ".." || strings.ContainsAny(owner, "/\\") || purpose != "error" || data["error_code"] != "codex_auth_required" || getSessionIDFromData(data) == "" {
+		return ErrStale
 	}
-	// Local-storage path: rebuild from scratch then sync.
-	// Clear existing entries for this user by deleting each known endpoint.
-	existing, _ := s.storage.GetSubscriptions(userID)
-	for _, sub := range existing {
-		_ = s.storage.DeleteSubscription(userID, sub.Endpoint)
+	return s.deliver(deliveryGrant{ctx: context.Background(), issuer: "system:codex", owner: owner}, title, body, purpose, data)
+}
+
+func (s *Service) deliver(g deliveryGrant, title, body, notificationType string, data map[string]any) error {
+	if g.issuer == "" || g.owner == "" || g.ctx == nil || g.ctx.Err() != nil {
+		return ErrStale
 	}
-	for _, sub := range subs {
-		if err := s.storage.AddSubscription(userID, sub); err != nil {
+	rows, version, err := s.store.Subscriptions(g.ctx, g.owner, nil)
+	if err != nil {
+		return err
+	}
+	g.version = version
+	if s.preferences != nil {
+		g.preferences, err = s.preferences(g.ctx, g.owner)
+		if err != nil {
 			return err
 		}
 	}
-	if s.secretSyncer != nil {
-		if syncErr := s.secretSyncer.Sync(userID); syncErr != nil {
-			log.Printf("[NOTIFICATION_SERVICE] Warning: failed to sync subscription secret: %v", syncErr)
+	var subscriptions []Subscription
+	for _, sub := range rows {
+		if sub.UserID != g.owner {
+			return ErrStale
+		}
+		if sub.Active && g.preferences.allows(sub) && s.isSubscribedToSession(sub, getSessionIDFromData(data)) && s.shouldSendNotification(sub, notificationType, data) {
+			subscriptions = append(subscriptions, sub)
 		}
 	}
-	return nil
-}
-
-// getSubscriptionsForUser returns subscriptions for a user, preferring the external reader if set.
-func (s *Service) getSubscriptionsForUser(userID string) ([]Subscription, error) {
-	if s.subscriptionReader != nil {
-		return s.subscriptionReader.GetSubscriptions(userID)
-	}
-	return s.storage.GetSubscriptions(userID)
-}
-
-// getAllSubscriptions returns all subscriptions, preferring the external reader if set.
-func (s *Service) getAllSubscriptions() ([]Subscription, error) {
-	if s.subscriptionReader != nil {
-		return s.subscriptionReader.GetAllSubscriptions()
-	}
-	return s.storage.GetAllSubscriptions()
-}
-
-// GetStorage returns the storage instance (used by secret syncer)
-func (s *Service) GetStorage() Storage {
-	return s.storage
-}
-
-// Subscribe creates a new push notification subscription
-func (s *Service) Subscribe(user *entities.User, endpoint string, keys map[string]string, deviceInfo *DeviceInfo) (*Subscription, error) {
-	// Get username from GitHub user info if available, otherwise use UserID
-	username := string(user.ID())
-	if user.UserType() == entities.UserTypeGitHub && user.GitHubInfo() != nil {
-		username = user.GitHubInfo().Login()
-	}
-
-	now := time.Now()
-	newSub := Subscription{
-		UserID:            string(user.ID()),
-		UserType:          string(user.UserType()),
-		Username:          username,
-		Endpoint:          endpoint,
-		Keys:              keys,
-		SessionIDs:        []string{},
-		NotificationTypes: []string{"message", "status_change", "session_update", "error"},
-		DeviceInfo:        deviceInfo,
-		CreatedAt:         now,
-		UpdatedAt:         now,
-		LastUsed:          now,
-		Active:            true,
-	}
-
-	userID := string(user.ID())
-	current, _ := s.readCurrentSubscriptions(userID)
-
-	// Replace existing sub with same endpoint, or append.
-	updated := make([]Subscription, 0, len(current)+1)
-	replaced := false
-	for _, sub := range current {
-		if sub.Endpoint == endpoint {
-			updated = append(updated, newSub)
-			replaced = true
-		} else {
-			updated = append(updated, sub)
-		}
-	}
-	if !replaced {
-		updated = append(updated, newSub)
-	}
-
-	if err := s.persistSubscriptions(userID, updated); err != nil {
-		return nil, fmt.Errorf("failed to save subscription: %w", err)
-	}
-
-	return &newSub, nil
-}
-
-// SubscribeSlack creates or updates a Slack DM subscription for a user
-func (s *Service) SubscribeSlack(user *entities.User, slackUserID string) (*Subscription, error) {
-	if slackUserID == "" {
-		return nil, fmt.Errorf("slack user ID is required")
-	}
-
-	username := string(user.ID())
-	if user.UserType() == entities.UserTypeGitHub && user.GitHubInfo() != nil {
-		username = user.GitHubInfo().Login()
-	}
-
-	userID := string(user.ID())
-	current, _ := s.readCurrentSubscriptions(userID)
-
-	now := time.Now()
-	newSub := Subscription{
-		UserID:            userID,
-		UserType:          string(user.UserType()),
-		Username:          username,
-		Type:              SubscriptionTypeSlack,
-		Endpoint:          slackUserID,
-		Keys:              map[string]string{},
-		SessionIDs:        []string{},
-		NotificationTypes: []string{"message", "status_change", "session_update", "error"},
-		CreatedAt:         now,
-		UpdatedAt:         now,
-		LastUsed:          now,
-		Active:            true,
-	}
-
-	// Remove existing Slack subs and add the new one.
-	updated := make([]Subscription, 0, len(current)+1)
-	for _, sub := range current {
-		if sub.Type != SubscriptionTypeSlack {
-			updated = append(updated, sub)
-		}
-	}
-	updated = append(updated, newSub)
-
-	if err := s.persistSubscriptions(userID, updated); err != nil {
-		return nil, fmt.Errorf("failed to save Slack subscription: %w", err)
-	}
-
-	return &newSub, nil
-}
-
-// DeleteSlackSubscription removes the Slack subscription for a user
-func (s *Service) DeleteSlackSubscription(userID string) error {
-	current, err := s.readCurrentSubscriptions(userID)
-	if err != nil {
-		return err
-	}
-	updated := make([]Subscription, 0, len(current))
-	for _, sub := range current {
-		if sub.Type != SubscriptionTypeSlack {
-			updated = append(updated, sub)
-		}
-	}
-	return s.persistSubscriptions(userID, updated)
-}
-
-// GetSubscriptions returns all active subscriptions for a user
-func (s *Service) GetSubscriptions(userID string) ([]Subscription, error) {
-	return s.readCurrentSubscriptions(userID)
-}
-
-// DeleteSubscription removes a subscription by endpoint
-func (s *Service) DeleteSubscription(userID string, endpoint string) error {
-	current, err := s.readCurrentSubscriptions(userID)
-	if err != nil {
-		return err
-	}
-	updated := make([]Subscription, 0, len(current))
-	found := false
-	for _, sub := range current {
-		if sub.Endpoint == endpoint {
-			found = true
-		} else {
-			updated = append(updated, sub)
-		}
-	}
-	if !found {
-		return fmt.Errorf("subscription not found: %s", endpoint)
-	}
-	return s.persistSubscriptions(userID, updated)
-}
-
-// SetSubscriptionTypeActive sets the Active field for all subscriptions of a given type for a user.
-// This is used to enable/disable a notification channel without deleting the subscription data.
-func (s *Service) SetSubscriptionTypeActive(userID, subType string, active bool) error {
-	current, err := s.readCurrentSubscriptions(userID)
-	if err != nil {
-		return err
-	}
-
-	updated := make([]Subscription, 0, len(current))
-	for _, sub := range current {
-		t := sub.Type
-		if t == "" {
-			t = SubscriptionTypeWebPush // backward compat
-		}
-		if t == subType {
-			sub.Active = active
-		}
-		updated = append(updated, sub)
-	}
-
-	return s.persistSubscriptions(userID, updated)
-}
-
-// SendNotificationToUser sends a notification to all subscriptions of a user
-func (s *Service) SendNotificationToUser(userID string, title, body, notificationType string, data map[string]interface{}) error {
-	subscriptions, err := s.getSubscriptionsForUser(userID)
-	if err != nil {
-		return fmt.Errorf("failed to get subscriptions: %w", err)
-	}
-
-	eligible := make([]Subscription, 0, len(subscriptions))
-	for _, sub := range subscriptions {
-		if sub.Active && s.shouldSendNotification(sub, notificationType, data) {
-			eligible = append(eligible, sub)
-		}
-	}
-	return s.deliverNotifications(eligible, userID, title, body, notificationType, data)
-}
-
-// SendNotificationToSession sends a notification to all users subscribed to a session
-func (s *Service) SendNotificationToSession(sessionID string, title, body, notificationType string, data map[string]interface{}) error {
-	// Add session ID to data
-	if data == nil {
-		data = make(map[string]interface{})
-	}
-	data["session_id"] = sessionID
-
-	subscriptions, err := s.getAllSubscriptions()
-	if err != nil {
-		return fmt.Errorf("failed to get subscriptions: %w", err)
-	}
-
-	eligible := make([]Subscription, 0, len(subscriptions))
-	for _, sub := range subscriptions {
-		if sub.Active && s.isSubscribedToSession(sub, sessionID) && s.shouldSendNotification(sub, notificationType, data) {
-			eligible = append(eligible, sub)
-		}
-	}
-	return s.deliverNotifications(eligible, "", title, body, notificationType, data)
-}
-
-func (s *Service) deliverNotifications(subscriptions []Subscription, overrideUserID, title, body, notificationType string, data map[string]interface{}) error {
 	errs := make([]error, len(subscriptions))
 	sem := make(chan struct{}, 8)
 	var group sync.WaitGroup
@@ -398,7 +181,7 @@ func (s *Service) deliverNotifications(subscriptions []Subscription, overrideUse
 			defer group.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			errs[i] = s.sendToSubscription(sub, title, body, data)
+			errs[i] = s.attempt(g, sub, func() error { return s.sendToSubscription(sub, title, body, data) })
 		}()
 	}
 	group.Wait()
@@ -406,24 +189,32 @@ func (s *Service) deliverNotifications(subscriptions []Subscription, overrideUse
 	successCount := 0
 	for i, sub := range subscriptions {
 		sendErr := errs[i]
-		userID := overrideUserID
-		if userID == "" {
-			userID = sub.UserID
+		userID := g.owner
+		if errors.Is(sendErr, ErrStale) {
+			lastError = sendErr
+			continue
 		}
-		history := NotificationHistory{
+		history := NotificationHistory{ID: uuid.NewString(), Issuer: g.issuer, DestinationHash: digest(sub.Endpoint), ConfigVersion: digest([]string{g.version, g.preferences.Revision}),
 			UserID: userID, SubscriptionID: sub.ID, Title: title, Body: body,
 			Type: notificationType, SessionID: getSessionIDFromData(data), Data: data,
 			SentAt: time.Now(), Delivered: sendErr == nil,
 		}
 		if sendErr != nil {
-			errMsg := sendErr.Error()
+			errMsg := "delivery failed"
 			history.ErrorMessage = &errMsg
 			lastError = sendErr
 		} else {
 			successCount++
 		}
-		if histErr := s.storage.AddNotificationHistory(userID, history); histErr != nil {
-			fmt.Printf("Failed to save notification history: %v\n", histErr)
+		_, histErr := s.store.History(g.ctx, userID, func(rows []NotificationHistory) ([]NotificationHistory, error) {
+			rows = append(rows, history)
+			if len(rows) > 100 {
+				rows = rows[len(rows)-100:]
+			}
+			return rows, nil
+		})
+		if histErr != nil {
+			return histErr
 		}
 	}
 	if successCount == 0 && lastError != nil {
@@ -432,6 +223,39 @@ func (s *Service) deliverNotifications(subscriptions []Subscription, overrideUse
 	return nil
 }
 
+var errTransient = errors.New("temporary push rejection")
+
+// Only retry explicit temporary provider rejections. Never resolve a new
+// destination on retry, even if the same endpoint has been re-registered.
+func (s *Service) attempt(g deliveryGrant, sub Subscription, send func() error) error {
+	fingerprint := digest(sub)
+	for attempt := 0; ; attempt++ {
+		rows, v, err := s.store.Subscriptions(g.ctx, g.owner, nil)
+		if err != nil || v == "" || v != g.version || g.ctx.Err() != nil || g.current != nil && !g.current() {
+			return ErrStale
+		}
+		if s.preferences != nil {
+			now, err := s.preferences(g.ctx, g.owner)
+			if err != nil || now.Revision != g.preferences.Revision || !now.allows(sub) {
+				return ErrStale
+			}
+		}
+		found := false
+		for _, row := range rows {
+			if row.UserID == g.owner && row.Active && fingerprint != "" && digest(row) == fingerprint {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return ErrStale
+		}
+		err = send()
+		if attempt != 0 || !errors.Is(err, errTransient) {
+			return err
+		}
+	}
+}
 func (s *Service) sendToSubscription(sub Subscription, title, body string, data map[string]interface{}) error {
 	var sendErr error
 	subType := sub.Type
@@ -467,7 +291,10 @@ func (s *Service) sendToSubscription(sub Subscription, title, body string, data 
 }
 
 // ProcessWebhook handles incoming webhooks from agentapi
-func (s *Service) ProcessWebhook(webhook WebhookRequest) error {
+func (s *Service) ProcessWebhook(ctx context.Context, g auth.NotificationGrant[auth.NotificationWebhook], webhook WebhookRequest, current func() bool) error {
+	if current == nil || webhook.SessionID == "" || !g.Matches(ctx, webhook.UserID, webhook.SessionID) {
+		return ErrStale
+	}
 	// Map event types to notification parameters
 	var title, body, notificationType string
 	data := webhook.Data
@@ -518,24 +345,7 @@ func (s *Service) ProcessWebhook(webhook WebhookRequest) error {
 		return nil
 	}
 
-	// Send notification to all users subscribed to this session
-	return s.SendNotificationToSession(webhook.SessionID, title, body, notificationType, data)
-}
-
-// GetNotificationHistory retrieves notification history for a user
-func (s *Service) GetNotificationHistory(userID string, limit, offset int, filters map[string]string) (*HistoryResponse, error) {
-	notifications, total, err := s.storage.GetNotificationHistory(userID, limit, offset, filters)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get notification history: %w", err)
-	}
-
-	hasMore := (offset + len(notifications)) < total
-
-	return &HistoryResponse{
-		Notifications: notifications,
-		Total:         total,
-		HasMore:       hasMore,
-	}, nil
+	return s.deliver(deliveryGrant{ctx: ctx, issuer: g.Issuer(), owner: webhook.UserID, current: current}, title, body, notificationType, data)
 }
 
 // shouldSendNotification checks if a notification should be sent to a subscription
@@ -594,8 +404,10 @@ func getSessionIDFromData(data map[string]interface{}) string {
 }
 
 // SendNotification sends a notification based on a SendNotificationRequest.
-// It routes to SendNotificationToSession or SendNotificationToUser depending on which field is set.
-func (s *Service) SendNotification(req SendNotificationRequest) (*SendNotificationResponse, error) {
+func (s *Service) SendNotification(ctx context.Context, g auth.NotificationGrant[auth.NotificationSend], req SendNotificationRequest, current func() bool) (*SendNotificationResponse, error) {
+	if !g.Matches(ctx, req.UserID, req.SessionID) || req.SessionID != "" && current == nil {
+		return nil, ErrStale
+	}
 	if req.Title == "" {
 		return nil, fmt.Errorf("title is required")
 	}
@@ -617,13 +429,10 @@ func (s *Service) SendNotification(req SendNotificationRequest) (*SendNotificati
 		data["initial_message"] = req.InitialMessage
 	}
 
-	var err error
 	if req.SessionID != "" {
-		err = s.SendNotificationToSession(req.SessionID, req.Title, req.Body, "manual", data)
-	} else {
-		err = s.SendNotificationToUser(req.UserID, req.Title, req.Body, "manual", data)
+		data["session_id"] = req.SessionID
 	}
-
+	err := s.deliver(deliveryGrant{ctx: ctx, issuer: g.Issuer(), owner: req.UserID, current: current}, req.Title, req.Body, "manual", data)
 	if err != nil {
 		return &SendNotificationResponse{Success: false, Message: err.Error()}, err
 	}

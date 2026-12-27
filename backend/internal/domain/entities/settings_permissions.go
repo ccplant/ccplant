@@ -27,6 +27,7 @@ func InheritLegacySettingsPermissions(perms []Permission, admin bool) []Permissi
 	return out
 }
 func (u *User) refreshSettingsDefaults() {
+	defer u.refreshNotificationDefaults()
 	if !u.namedAPIToken {
 		u.settingsDefaults = InheritLegacySettingsPermissions(u.permissions, false)
 	}

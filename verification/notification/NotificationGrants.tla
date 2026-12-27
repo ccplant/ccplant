@@ -1,0 +1,31 @@
+------------------------- MODULE NotificationGrants -------------------------
+EXTENDS Naturals
+CONSTANT Broken
+VARIABLES phase, request, owner, op, destination, revision, active, bad
+vars == <<phase, request, owner, op, destination, revision, active, bad>>
+Init ==
+ /\ phase = "issued"
+ /\ request = 1 /\ owner = "alice" /\ op = "send"
+ /\ destination = "device" /\ revision = 1 /\ active = TRUE /\ bad = FALSE
+Match ==
+ /\ (request = 1 \/ Broken = "request")
+ /\ (owner = "alice" \/ Broken = "owner")
+ /\ (op = "send" \/ Broken = "operation")
+ /\ (destination = "device" \/ Broken = "destination")
+ /\ (revision = 1 \/ Broken = "revision")
+ /\ (active \/ Broken = "disabled")
+Change ==
+ /\ phase # "done"
+ /\ request' \in {request,2} /\ owner' \in {owner,"bob"}
+ /\ op' \in {op,"read"} /\ destination' \in {destination,"other"}
+ /\ revision' \in {revision,2} /\ active' \in {active,FALSE}
+ /\ UNCHANGED <<bad,phase>>
+Commit ==
+ /\ phase # "done"
+ /\ phase' \in IF phase = "issued" THEN {"retry","done"} ELSE {"done"}
+ /\ bad' = ((Match \/ (Broken = "retry" /\ phase = "retry")) /\
+             (request # 1 \/ owner # "alice" \/ op # "send" \/ destination # "device" \/ revision # 1 \/ ~active))
+ /\ UNCHANGED <<request,owner,op,destination,revision,active>>
+Spec == Init /\ [][Change \/ Commit]_vars
+Authorized == ~bad
+=============================================================================
