@@ -352,7 +352,7 @@ func attachStoragePrincipal(c echo.Context, authzCtx *AuthorizationContext) {
 			permissions = append(permissions, permission)
 		}
 	}
-	for _, permission := range append(append(entities.ProfilePermissions(), entities.WorkspacePermissions()...), entities.PermissionPersonalAPIKeyRead, entities.PermissionPersonalAPIKeyIssue, entities.PermissionPersonalAPIKeyRevoke) {
+	for _, permission := range append(append(entities.ProfilePermissions(), entities.WorkspacePermissions()...), entities.PermissionPersonalAPIKeyRead, entities.PermissionPersonalAPIKeyIssue, entities.PermissionPersonalAPIKeyRevoke, entities.PermissionSlackPostingConfigure) {
 		if authzCtx.User.HasPermission(permission) {
 			permissions = append(permissions, permission)
 		}

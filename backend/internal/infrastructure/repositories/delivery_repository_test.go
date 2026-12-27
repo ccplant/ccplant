@@ -3,22 +3,25 @@ package repositories
 import (
 	"context"
 	"encoding/json"
+	"net/http/httptest"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/labstack/echo/v4"
 	"github.com/stretchr/testify/require"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/kvstore"
+	"github.com/takutakahashi/agentapi-proxy/internal/serviceauth"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 )
 
-func newDeliveryTestRepository(t *testing.T) *DeliveryRepository {
+func newDeliveryTestRepository(t *testing.T) *workerTestRepo {
 	t.Helper()
 	store, err := kvstore.NewLibSQLStore(context.Background(), "file://"+filepath.Join(t.TempDir(), "deliveries.db"), "")
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, store.Close()) })
-	return NewDeliveryRepository(store, "test")
+	return &workerTestRepo{NewDeliveryRepository(store, "test"), t}
 }
 
 func TestDeliveryRepositoryEnqueueIsIdempotentAndClaimIsExclusive(t *testing.T) {
@@ -32,6 +35,12 @@ func TestDeliveryRepositoryEnqueueIsIdempotentAndClaimIsExclusive(t *testing.T) 
 	require.NoError(t, err)
 	require.False(t, created)
 	require.Equal(t, first.ID, second.ID)
+	_, _, err = repo.Enqueue(t.Context(), &entities.Delivery{SessionID: "other", IdempotencyKey: first.IdempotencyKey, Destination: first.Destination, Payload: payload})
+	require.ErrorIs(t, err, portrepos.ErrDeliveryConflict)
+	repo.request(t.Context(), portrepos.TraceDelivery, func(ctx context.Context) {
+		_, err := repo.DeliveryRepository.Get(ctx, first.ID)
+		require.ErrorIs(t, err, portrepos.ErrDeliveryConflict)
+	}, first.ID)
 
 	now := time.Now().UTC()
 	claim, err := repo.ClaimNext(context.Background(), "worker-a", []entities.DeliveryDestination{entities.DeliveryDestinationAgent}, now, time.Minute)
@@ -86,7 +95,9 @@ func TestDeliveryRepositoryFailedDeliveryIsTerminal(t *testing.T) {
 	stored, err := repo.Get(context.Background(), delivery.ID)
 	require.NoError(t, err)
 	require.Equal(t, entities.OutboxDeliveryFailed, stored.Status)
-	require.Equal(t, "permanent", stored.LastError)
+	require.Empty(t, stored.LastError)
+	require.Empty(t, stored.Payload)
+	require.Empty(t, stored.IdempotencyKey)
 	none, err := repo.ClaimNext(context.Background(), "worker-b", nil, now.Add(2*time.Minute), time.Minute)
 	require.NoError(t, err)
 	require.Nil(t, none)
@@ -170,4 +181,58 @@ func eventTypes(events []entities.DeliveryEvent) []entities.DeliveryEventType {
 		result = append(result, event.Type)
 	}
 	return result
+}
+
+type workerTestRepo struct {
+	*DeliveryRepository
+	t *testing.T
+}
+
+func (r *workerTestRepo) request(ctx context.Context, op portrepos.DeliveryOperation, run func(context.Context), args ...any) {
+	r.t.Helper()
+	req := httptest.NewRequestWithContext(ctx, "POST", "/", nil)
+	req.Header.Set("Authorization", "Bearer test-worker")
+	err := serviceauth.NewWorkers("control", "test-worker").Slack(func(c echo.Context) error {
+		run(portrepos.AuthorizeDelivery(c.Request().Context(), op, func(context.Context, *entities.Delivery) bool { return true }, args...))
+		return nil
+	})(echo.New().NewContext(req, httptest.NewRecorder()))
+	require.NoError(r.t, err)
+}
+func (r *workerTestRepo) Enqueue(ctx context.Context, d *entities.Delivery) (result *entities.Delivery, created bool, err error) {
+	op := portrepos.QueueAgent
+	if d.Destination == entities.DeliveryDestinationSlack {
+		op = portrepos.QueueSlack
+	}
+	r.request(ctx, op, func(c context.Context) { result, created, err = r.DeliveryRepository.Enqueue(c, d) }, d)
+	return result, created, err
+}
+func (r *workerTestRepo) ClaimNext(ctx context.Context, owner string, dests []entities.DeliveryDestination, now time.Time, lease time.Duration) (result *entities.Delivery, err error) {
+	op := portrepos.ClaimDelivery
+	r.request(ctx, op, func(c context.Context) { result, err = r.DeliveryRepository.ClaimNext(c, owner, dests, now, lease) }, owner, dests, now, lease)
+	return result, err
+}
+func (r *workerTestRepo) Complete(ctx context.Context, id string, owner string, gen int64, now time.Time) (err error) {
+	op := portrepos.CompleteDelivery
+	r.request(ctx, op, func(c context.Context) { err = r.DeliveryRepository.Complete(c, id, owner, gen, now) }, id, owner, gen, now)
+	return err
+}
+func (r *workerTestRepo) Retry(ctx context.Context, id string, owner string, gen int64, msg string, available time.Time, now time.Time) (err error) {
+	op := portrepos.RetryDelivery
+	r.request(ctx, op, func(c context.Context) { err = r.DeliveryRepository.Retry(c, id, owner, gen, msg, available, now) }, id, owner, gen, msg, available, now)
+	return err
+}
+func (r *workerTestRepo) Fail(ctx context.Context, id string, owner string, gen int64, msg string, now time.Time) (err error) {
+	op := portrepos.FailDelivery
+	r.request(ctx, op, func(c context.Context) { err = r.DeliveryRepository.Fail(c, id, owner, gen, msg, now) }, id, owner, gen, msg, now)
+	return err
+}
+func (r *workerTestRepo) Get(ctx context.Context, id string) (result *entities.Delivery, err error) {
+	op := portrepos.ReadDelivery
+	r.request(ctx, op, func(c context.Context) { result, err = r.DeliveryRepository.Get(c, id) }, id)
+	return result, err
+}
+func (r *workerTestRepo) Trace(ctx context.Context, id string) (result *entities.DeliveryTrace, err error) {
+	op := portrepos.TraceDelivery
+	r.request(ctx, op, func(c context.Context) { result, err = r.DeliveryRepository.Trace(c, id) }, id)
+	return result, err
 }

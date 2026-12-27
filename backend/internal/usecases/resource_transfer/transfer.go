@@ -272,6 +272,9 @@ func (uc *UseCase) transferSessionProfile(ctx context.Context, req Request, targ
 	}
 	res := result(req, endpoint(p.Scope(), p.UserID(), p.TeamID()), targetUserID)
 	profileConfig := p.Config()
+	if profileConfig.SlackPosting() != nil {
+		res.Warnings = append(res.Warnings, "Slack posting settings will be removed from the copy")
+	}
 	detachSecretReferences := p.Scope() == entities.ScopeUser && req.TargetScope == entities.ScopeTeam && (len(profileConfig.SecretIDs()) > 0 || len(profileConfig.EffectiveCompatibleAPISecretIDs()) > 0)
 	if detachSecretReferences {
 		res.Warnings = append(res.Warnings, "settings secret references will be removed from the team copy of a personal session profile")
@@ -295,6 +298,7 @@ func (uc *UseCase) transferSessionProfile(ctx context.Context, req Request, targ
 		cfg.SetCompatibleAPISecretID("")
 		cfg.SetCompatibleAPISecretIDs(nil)
 	}
+	cfg.SetSlackPosting(nil)
 	copied.SetConfig(cfg)
 	copier, ok := uc.sessionProfileRepo.(portrepos.SessionProfileCopier)
 	if !ok {

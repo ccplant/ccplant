@@ -12,12 +12,13 @@ import (
 )
 
 type deliveryWorkerAPIFake struct {
-	mu         sync.Mutex
-	delivery   *entities.Delivery
-	agent      entities.AgentDeliveryPayload
-	completed  chan struct{}
-	failed     chan struct{}
-	deliverErr error
+	mu          sync.Mutex
+	delivery    *entities.Delivery
+	agent       entities.AgentDeliveryPayload
+	completed   chan struct{}
+	failed      chan struct{}
+	deliverErr  error
+	dispatchErr error
 }
 
 func (f *deliveryWorkerAPIFake) ClaimDelivery(ctx context.Context, _ string) (*entities.Delivery, error) {
@@ -115,4 +116,20 @@ func TestDeliveryWorkerDispatchesPersistedSlackDelivery(t *testing.T) {
 	require.Equal(t, "1.2", slack.thread)
 	require.Equal(t, "done", slack.message)
 	require.Equal(t, "token", slack.token)
+}
+
+func (f *deliveryWorkerAPIFake) DispatchDelivery(context.Context, *entities.Delivery, string) error {
+	return f.dispatchErr
+}
+
+func TestDeliveryWorkerRevokedAfterClaim(t *testing.T) {
+	api := &deliveryWorkerAPIFake{dispatchErr: context.Canceled}
+	slack := &deliverySlackFake{}
+	worker := NewDeliveryWorker(api, slack, "worker-1")
+	for _, dest := range []entities.DeliveryDestination{entities.DeliveryDestinationAgent, entities.DeliveryDestinationSlack} {
+		d := &entities.Delivery{Destination: dest, Payload: json.RawMessage(`{"session_id":"id","channel":"C1","slackbot_id":"bot","message":"blocked"}`)}
+		require.ErrorIs(t, worker.deliver(t.Context(), d), context.Canceled)
+	}
+	require.Empty(t, slack.message)
+	require.Empty(t, api.agent.Message)
 }

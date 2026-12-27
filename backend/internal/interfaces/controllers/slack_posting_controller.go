@@ -9,6 +9,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"reflect"
 	"regexp"
 	"strings"
 	"time"
@@ -26,21 +27,27 @@ import (
 )
 
 type slackPostingGrant struct {
-	SettingsOwner string
-	BotOwner      string
-	BotScope      entities.ResourceScope
-	BotTeam       string
-	ProfileID     string
-	ProfileOwner  string
-	ProfileScope  entities.ResourceScope
-	ProfileTeam   string
-	Principal     string
-	Scope         entities.ResourceScope
-	Team          string
-	Policy        *entities.SlackPostingPolicy
+	BotRevision                                             string
+	SessionID, BindingID                                    string
+	ProfileVersion                                          int
+	ProfileCreated, BotCreated, BotVersion, SettingsVersion int64
+	SettingsOwner                                           string
+	BotOwner                                                string
+	BotScope                                                entities.ResourceScope
+	BotTeam                                                 string
+	ProfileID                                               string
+	ProfileOwner                                            string
+	ProfileScope                                            entities.ResourceScope
+	ProfileTeam                                             string
+	Principal                                               string
+	Scope                                                   entities.ResourceScope
+	Team                                                    string
+	Policy                                                  *entities.SlackPostingPolicy
 }
 
 type slackPostingDelivery struct {
+	BindingID   string    `json:"binding_id,omitempty"`
+	Generation  string    `json:"generation,omitempty"`
 	ID          string    `json:"id"`
 	SessionID   string    `json:"session_id"`
 	SlackBotID  string    `json:"slackbot_id,omitempty"`
@@ -70,15 +77,18 @@ func NewSlackPostingController(records typedcorev1.ConfigMapInterface, profiles 
 	return &SlackPostingController{records: records, profiles: profiles, bots: bots, routes: routes, sessions: sessions, resolveToken: resolveToken, teamMember: teamMember, settings: settings}
 }
 
-func (s *SlackPostingController) createRecord(ctx context.Context, kind, id string, value any) (*corev1.ConfigMap, error) {
-	body, err := json.Marshal(value)
-	if err != nil {
-		return nil, err
+func (s *SlackPostingController) createBinding(ctx context.Context, g slackPostingGrant) (*corev1.ConfigMap, error) {
+	if g.BindingID == "" || g.SessionID == "" || g.Policy == nil || g.Principal == "" || ctx.Err() != nil {
+		return nil, echo.ErrForbidden
 	}
-	return s.records.Create(ctx, &corev1.ConfigMap{
+	return s.records.Create(ctx, postingRecord("grant", g.SessionID, g), metav1.CreateOptions{})
+}
+func postingRecord(kind, id string, value any) *corev1.ConfigMap {
+	body, _ := json.Marshal(value)
+	return &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Name: "slack-posting-" + kind + "-" + id, Labels: map[string]string{"agentapi.proxy/slack-posting-" + kind: "true"}},
 		Data:       map[string]string{"record.json": string(body)},
-	}, metav1.CreateOptions{})
+	}
 }
 
 func (s *SlackPostingController) bind(ctx context.Context, id, principal string, req entities.StartRequest, profile *entities.SessionProfile) error {
@@ -86,10 +96,31 @@ func (s *SlackPostingController) bind(ctx context.Context, id, principal string,
 		return nil
 	}
 	policy := profile.Config().SlackPosting()
-	grant := slackPostingGrant{ProfileID: profile.ID(), ProfileOwner: profile.UserID(), ProfileScope: profile.Scope(),
+	if req.Scope == "" {
+		req.Scope = entities.ScopeUser
+	}
+	if principal == "" || id == "" || profile.UserID() == "" || profile.ID() == "" || !validPostingScope(req.Scope, req.TeamID) {
+		return echo.ErrForbidden
+	}
+	grant := slackPostingGrant{SessionID: id, BindingID: uuid.NewString(), ProfileVersion: profile.Version(), ProfileCreated: profile.CreatedAt().UnixNano(), ProfileID: profile.ID(), ProfileOwner: profile.UserID(), ProfileScope: profile.Scope(),
 		ProfileTeam: profile.TeamID(), Principal: principal, Scope: req.Scope, Team: req.TeamID, Policy: policy}
+	if profile.Scope() == entities.ScopeTeam {
+		if profile.TeamID() == "" || s.teamMember == nil || !s.teamMember(ctx, principal, profile.TeamID()) || req.Scope == entities.ScopeTeam && profile.TeamID() != req.TeamID {
+			return echo.ErrForbidden
+		}
+	} else if profile.Scope() != entities.ScopeUser || profile.UserID() != principal || profile.TeamID() != "" {
+		return echo.ErrForbidden
+	}
 	if policy.SecretID != "" {
 		grant.SettingsOwner = entities.SlackPostingSettingsOwner(profile, profile.Config())
+		if s.settings == nil || grant.SettingsOwner == "" {
+			return echo.ErrForbidden
+		}
+		settings, err := s.settings.FindByName(settingsaccess.Slack(ctx, grant.SettingsOwner), grant.SettingsOwner)
+		if err != nil || settings == nil {
+			return echo.ErrForbidden
+		}
+		grant.SettingsVersion = settings.UpdatedAt().UnixNano()
 	}
 	if policy.SecretID != "" || policy.SlackBotID == entities.DefaultSlackPostingBotID {
 		if _, err := s.profileToken(ctx, grant, profile); err != nil {
@@ -100,9 +131,11 @@ func (s *SlackPostingController) bind(ctx context.Context, id, principal string,
 		if err != nil {
 			return err
 		}
+		grant.BotRevision = bot.Revision()
+		grant.BotVersion, grant.BotCreated = bot.UpdatedAt().UnixNano(), bot.CreatedAt().UnixNano()
 		grant.BotOwner, grant.BotScope, grant.BotTeam = bot.UserID(), bot.Scope(), bot.TeamID()
 	}
-	if _, err := s.createRecord(ctx, "grant", id, grant); err != nil {
+	if _, err := s.createBinding(ctx, grant); err != nil {
 		return echo.ErrServiceUnavailable.WithInternal(err)
 	}
 	return nil
@@ -152,7 +185,7 @@ func (s *SlackPostingController) profileToken(ctx context.Context, grant slackPo
 		return "", echo.ErrForbidden
 	}
 	settings, err := s.settings.FindByName(settingsaccess.Slack(ctx, owner), owner)
-	if err != nil || settings == nil {
+	if err != nil || settings == nil || grant.SettingsVersion != 0 && grant.SettingsVersion != settings.UpdatedAt().UnixNano() {
 		return "", echo.ErrForbidden
 	}
 	token, err := settings.SlackPostingToken(grant.Policy.SecretID)
@@ -162,14 +195,18 @@ func (s *SlackPostingController) profileToken(ctx context.Context, grant slackPo
 	return token, nil
 }
 
-func (s *SlackPostingController) authenticate(c echo.Context) error {
+func (s *SlackPostingController) authenticate(c echo.Context, g slackPostingGrant) error {
+	q := c.QueryParams()
+	if len(c.Request().Header.Values("Authorization")) != 1 || len(q["generation"]) > 1 || q.Has("generation") && q.Get("generation") == "" || c.Request().Context().Err() != nil {
+		return echo.ErrUnauthorized
+	}
 	id := c.Param("sessionId")
 	if c.QueryParam("generation") != "" {
 		route, status := AuthorizeAssignedRuntime(c, s.routes, s.runners)
 		if status != http.StatusOK {
 			return echo.NewHTTPError(status)
 		}
-		if route.DeletionRequestID != "" || !slackPostingSessionActive(route.Status) {
+		if route.SessionID != id || route.UserID != g.Principal || route.Scope != string(g.Scope) || route.TeamID != g.Team || route.DeletionRequestID != "" || !slackPostingSessionActive(route.Status) {
 			return echo.ErrForbidden
 		}
 		return nil
@@ -180,7 +217,7 @@ func (s *SlackPostingController) authenticate(c echo.Context) error {
 		return echo.ErrUnauthorized
 	}
 	session := s.sessions.GetSession(id)
-	if session == nil || !slackPostingSessionActive(session.Status()) {
+	if session == nil || session.ID() != id || session.UserID() != g.Principal || session.Scope() != g.Scope || session.TeamID() != g.Team || !slackPostingSessionActive(session.Status()) {
 		return echo.ErrForbidden
 	}
 	return nil
@@ -206,32 +243,18 @@ func (s *SlackPostingController) Post(c echo.Context) error {
 }
 
 func (s *SlackPostingController) handleAPI(c echo.Context, method string) error {
-	if err := s.authenticate(c); err != nil {
-		return err
-	}
 	ctx := c.Request().Context()
 	query, err := url.ParseQuery(c.Request().URL.RawQuery)
 	if err != nil {
 		return echo.ErrBadRequest
 	}
 	id := c.Param("sessionId")
-	record, err := s.records.Get(ctx, "slack-posting-grant-"+id, metav1.GetOptions{})
+	access, err := s.postingAccess(c, method)
 	if err != nil {
-		return echo.ErrForbidden
+		return err
 	}
-	var grant slackPostingGrant
-	if json.Unmarshal([]byte(record.Data["record.json"]), &grant) != nil || grant.Policy == nil {
-		return echo.ErrForbidden
-	}
-	current, err := s.profiles.Get(ctx, grant.ProfileID)
-	if err != nil || current == nil || current.UserID() != grant.ProfileOwner ||
-		current.Scope() != grant.ProfileScope || current.TeamID() != grant.ProfileTeam {
-		return echo.ErrForbidden
-	}
+	grant, current := access.binding, access.profile
 	policy := current.Config().SlackPosting()
-	if policy == nil || policy.SlackBotID != grant.Policy.SlackBotID || policy.SecretID != grant.Policy.SecretID {
-		return echo.ErrForbidden
-	}
 	if grant.Policy.AllowWebAPI && policy.AllowWebAPI && policy.SecretID != "" {
 		if method == "chat.postMessage" && query.Has("dry_run") {
 			return echo.NewHTTPError(http.StatusBadRequest, "dry_run is only supported for channel-scoped Slack posting")
@@ -239,6 +262,9 @@ func (s *SlackPostingController) handleAPI(c echo.Context, method string) error 
 		token, err := s.profileToken(ctx, grant, current)
 		if err != nil {
 			return err
+		}
+		if !access.matches(c, method) {
+			return echo.ErrForbidden
 		}
 		return forwardSlackWebAPI(c, method, query, token)
 	}
@@ -256,28 +282,20 @@ func (s *SlackPostingController) handleAPI(c echo.Context, method string) error 
 	if !grant.Policy.Allows(channel) || !policy.Allows(channel) {
 		return echo.ErrForbidden
 	}
-	var token string
-	var bot *entities.SlackBot
-	if policy.SecretID != "" || policy.SlackBotID == entities.DefaultSlackPostingBotID {
-		token, err = s.profileToken(ctx, grant, current)
-		if err != nil {
-			return err
-		}
-	} else {
-		bot, err = s.authorizedBot(ctx, grant)
-		if err != nil {
-			return err
-		}
-		if bot.UserID() != grant.BotOwner || bot.Scope() != grant.BotScope || bot.TeamID() != grant.BotTeam {
-			return echo.ErrForbidden
-		}
+	if len(query["channel"]) > 0 || query.Has("token") {
+		return echo.ErrBadRequest
 	}
-	delivery := slackPostingDelivery{ID: uuid.NewString(), SessionID: id, SlackBotID: policy.SlackBotID, SecretID: policy.SecretID, Channel: channel,
+	delivery := slackPostingDelivery{BindingID: grant.BindingID, Generation: c.QueryParam("generation"), ID: uuid.NewString(), SessionID: id, SlackBotID: policy.SlackBotID, SecretID: policy.SecretID, Channel: channel,
 		CreatedAt: time.Now().UTC(), Status: "pending", DryRun: len(dryRuns) == 1 && dryRuns[0] == "true"}
 	if delivery.DryRun {
 		delivery.Status = "dry_run"
 	}
-	row, err := s.createRecord(ctx, "delivery", delivery.ID, delivery)
+	access.deliveryID = delivery.ID
+	access.channel = channel
+	row, err := access.reserve(c, delivery)
+	if errors.Is(err, echo.ErrForbidden) {
+		return err
+	}
 	if err != nil {
 		return echo.ErrServiceUnavailable.WithInternal(err)
 	}
@@ -286,17 +304,30 @@ func (s *SlackPostingController) handleAPI(c echo.Context, method string) error 
 		return c.JSON(http.StatusOK, map[string]any{"ok": true, "dry_run": true, "delivery_id": delivery.ID})
 	}
 
-	if bot != nil {
-		token, err = s.resolveToken(ctx, bot)
-		if err != nil {
-			token = ""
+	var token string
+	if policy.SecretID != "" || policy.SlackBotID == entities.DefaultSlackPostingBotID {
+		token, err = s.profileToken(ctx, grant, current)
+	} else {
+		var bot *entities.SlackBot
+		bot, err = s.authorizedBot(ctx, grant)
+		if err == nil && grant.BotRevision == bot.Revision() && grant.BotVersion == bot.UpdatedAt().UnixNano() && grant.BotCreated == bot.CreatedAt().UnixNano() {
+			token, err = s.resolveToken(ctx, bot)
 		}
+	}
+	if err != nil || token == "" {
+		return echo.ErrForbidden
+	}
+	if !access.allowsDelivery(c, delivery) {
+		return echo.ErrForbidden
 	}
 	status, retryAfter, response, outcome := s.send(ctx, token, payload)
 	delivery.SlackStatus, delivery.Status = status, outcome
 	encoded, err := json.Marshal(delivery)
 	if err != nil {
 		return echo.ErrInternalServerError.WithInternal(err)
+	}
+	if row.Name != "slack-posting-delivery-"+delivery.ID || !access.allowsDelivery(c, delivery) {
+		return echo.ErrForbidden
 	}
 	row.Data["record.json"] = string(encoded)
 	recordCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -317,7 +348,8 @@ func (s *SlackPostingController) handleAPI(c echo.Context, method string) error 
 }
 
 func (s *SlackPostingController) Get(c echo.Context) error {
-	if err := s.authenticate(c); err != nil {
+	access, err := s.postingAccess(c, "history")
+	if err != nil {
 		return err
 	}
 	id := c.Param("deliveryId")
@@ -329,9 +361,10 @@ func (s *SlackPostingController) Get(c echo.Context) error {
 		return echo.ErrNotFound
 	}
 	var delivery slackPostingDelivery
-	if json.Unmarshal([]byte(row.Data["record.json"]), &delivery) != nil || delivery.SessionID != c.Param("sessionId") {
+	if json.Unmarshal([]byte(row.Data["record.json"]), &delivery) != nil || delivery.ID != id || !access.allowsDelivery(c, delivery) {
 		return echo.ErrNotFound
 	}
+	delivery.BindingID, delivery.Generation = "", ""
 	return c.JSON(http.StatusOK, delivery)
 }
 
@@ -424,7 +457,15 @@ func (s *SlackPostingController) send(ctx context.Context, token string, data []
 func (s *SlackPostingController) deleteGrant(ctx context.Context, id string) {
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	if err := s.records.Delete(cleanupCtx, "slack-posting-grant-"+id, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+	row, err := s.records.Get(cleanupCtx, "slack-posting-grant-"+id, metav1.GetOptions{})
+	if err != nil || id == "" {
+		return
+	}
+	var binding slackPostingGrant
+	if json.Unmarshal([]byte(row.Data["record.json"]), &binding) != nil || binding.SessionID != id {
+		return
+	}
+	if err := s.records.Delete(cleanupCtx, row.Name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{ResourceVersion: &row.ResourceVersion, UID: &row.UID}}); err != nil && !apierrors.IsNotFound(err) {
 		log.Printf("Slack posting grant cleanup failed for session %s: %v", id, err)
 	}
 }
@@ -432,4 +473,79 @@ func (s *SlackPostingController) deleteGrant(ctx context.Context, id string) {
 func (s *SlackPostingController) WithRunnerStore(store runnercore.Store) *SlackPostingController {
 	s.runners = store
 	return s
+}
+
+// postingPermit is request-local. Only the binding is durable.
+type postingPermit struct {
+	channel                       string
+	controller                    *SlackPostingController
+	request                       *http.Request
+	method, uri, verb, deliveryID string
+	binding                       slackPostingGrant
+	profile                       *entities.SessionProfile
+}
+
+func (s *SlackPostingController) postingAccess(c echo.Context, method string) (postingPermit, error) {
+	var denied postingPermit
+	ctx := c.Request().Context()
+	id := c.Param("sessionId")
+	if id == "" || method == "" {
+		return denied, echo.ErrForbidden
+	}
+	record, err := s.records.Get(ctx, "slack-posting-grant-"+id, metav1.GetOptions{})
+	var g slackPostingGrant
+	if err != nil || json.Unmarshal([]byte(record.Data["record.json"]), &g) != nil || g.SessionID != id || g.BindingID == "" || g.Policy == nil || g.Principal == "" {
+		return denied, echo.ErrForbidden
+	}
+	if err := s.authenticate(c, g); err != nil {
+		return denied, err
+	}
+	profile, err := s.profiles.Get(ctx, g.ProfileID)
+	if err != nil || profile == nil || profile.ID() != g.ProfileID || profile.UserID() != g.ProfileOwner || profile.Scope() != g.ProfileScope || profile.TeamID() != g.ProfileTeam || profile.Version() != g.ProfileVersion || profile.CreatedAt().UnixNano() != g.ProfileCreated || !reflect.DeepEqual(profile.Config().SlackPosting(), g.Policy) {
+		return denied, echo.ErrForbidden
+	}
+	if g.ProfileScope == entities.ScopeTeam && (s.teamMember == nil || !s.teamMember(ctx, g.Principal, g.ProfileTeam)) {
+		return denied, echo.ErrForbidden
+	}
+	if g.Policy.SecretID != "" || g.Policy.SlackBotID == entities.DefaultSlackPostingBotID {
+		if _, err := s.profileToken(ctx, g, profile); err != nil {
+			return denied, err
+		}
+	} else {
+		bot, err := s.authorizedBot(ctx, g)
+		if err != nil || bot.ID() != g.Policy.SlackBotID || bot.UserID() != g.BotOwner || bot.Scope() != g.BotScope || bot.TeamID() != g.BotTeam || bot.CreatedAt().UnixNano() != g.BotCreated || bot.Revision() != g.BotRevision || bot.UpdatedAt().UnixNano() != g.BotVersion {
+			return denied, echo.ErrForbidden
+		}
+	}
+	r := c.Request()
+	return postingPermit{controller: s, request: r, method: method, uri: r.URL.RequestURI(), verb: r.Method, deliveryID: c.Param("deliveryId"), binding: g, profile: profile}, nil
+}
+
+func (a postingPermit) matches(c echo.Context, method string) bool {
+	if a.request != c.Request() || a.method != method || a.verb != c.Request().Method || a.uri != c.Request().URL.RequestURI() || method == "history" && a.deliveryID != c.Param("deliveryId") {
+		return false
+	}
+	fresh, err := a.controller.postingAccess(c, method)
+	return err == nil && reflect.DeepEqual(fresh.binding, a.binding)
+}
+func (a postingPermit) allowsDelivery(c echo.Context, d slackPostingDelivery) bool {
+	g := a.binding
+	if g.Policy == nil || g.Policy.AllowWebAPI || d.BindingID != g.BindingID || d.SessionID != g.SessionID || d.Generation != c.QueryParam("generation") || d.SlackBotID != g.Policy.SlackBotID || d.SecretID != g.Policy.SecretID || !g.Policy.Allows(d.Channel) {
+		return false
+	}
+	if a.method == "history" {
+		return d.ID == a.deliveryID && a.matches(c, "history")
+	}
+	return d.Channel == a.channel && d.ID == a.deliveryID && d.DryRun == (c.QueryParam("dry_run") == "true") && a.matches(c, "chat.postMessage")
+}
+
+func (a postingPermit) reserve(c echo.Context, d slackPostingDelivery) (*corev1.ConfigMap, error) {
+	if a.method != "chat.postMessage" || !a.allowsDelivery(c, d) {
+		return nil, echo.ErrForbidden
+	}
+	return a.controller.records.Create(c.Request().Context(), postingRecord("delivery", d.ID, d), metav1.CreateOptions{})
+}
+
+func validPostingScope(scope entities.ResourceScope, team string) bool {
+	return scope == entities.ScopeUser && team == "" || scope == entities.ScopeTeam && team != ""
 }

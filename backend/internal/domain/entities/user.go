@@ -635,7 +635,7 @@ func (u *User) HasPermission(permission Permission) bool {
 	if slices.Contains(WorkspacePermissions(), permission) {
 		return (!u.namedAPIToken && u.IsAdmin()) || slices.Contains(u.permissions, permission)
 	}
-	if slices.Contains(ProfilePermissions(), permission) {
+	if permission == PermissionSlackPostingConfigure || slices.Contains(ProfilePermissions(), permission) {
 		return (!u.namedAPIToken && u.IsAdmin()) || slices.Contains(u.permissions, permission) || slices.Contains(u.profileDefaults, permission)
 	}
 	if permission == PermissionPersonalAPIKeyRevoke {

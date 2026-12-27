@@ -547,3 +547,7 @@ func matches(session entities.Session, filter entities.SessionFilter) bool {
 	}
 	return true
 }
+
+func (m *SessionManager) DispatchDelivery(ctx context.Context, d *entities.Delivery, owner string) error {
+	return m.do(ctx, http.MethodPost, "/internal/slack-worker/deliveries/"+url.PathEscape(d.ID)+"/dispatch", map[string]any{"owner": owner, "generation": d.LeaseGeneration, "digest": d.DeliveryDigest()}, nil)
+}

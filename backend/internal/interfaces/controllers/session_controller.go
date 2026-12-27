@@ -929,6 +929,9 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 
 	hasSlackPosting := postingProfile != nil && postingProfile.Config().SlackPosting() != nil
 	if hasSlackPosting {
+		if !sessionAllowed(ctx, entities.PermissionSessionStart, sessionID, userID, string(startReq.Scope), startReq.TeamID) {
+			return echo.ErrForbidden
+		}
 		if c.slackPosting == nil {
 			return echo.ErrServiceUnavailable
 		}
@@ -949,6 +952,9 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 		return err
 	}
 	if !sessionAllowed(ctx, entities.PermissionSessionStart, sessionID, userID, string(startReq.Scope), startReq.TeamID) {
+		if hasSlackPosting {
+			c.slackPosting.deleteGrant(ctx.Request().Context(), sessionID)
+		}
 		return echo.ErrForbidden
 	}
 	session, err := c.sessionCreator.CreateSession(ctx.Request().Context(), sessionID, startReq, userID, userRole, teams)

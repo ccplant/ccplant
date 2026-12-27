@@ -19,6 +19,7 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/pkg/agentpolicy"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
+	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
 	"github.com/takutakahashi/agentapi-proxy/pkg/modelprovider"
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
 	"golang.org/x/sync/errgroup"
@@ -26,6 +27,7 @@ import (
 
 // SessionProfileController handles session profile CRUD endpoints
 type SessionProfileController struct {
+	postingBots     repositories.SlackBotRepository
 	sandboxPolicies repositories.SandboxPolicyRepository
 	repo            repositories.SessionProfileRepository
 	settingsRepo    repositories.SettingsRepository
@@ -247,6 +249,9 @@ func (c *SessionProfileController) CreateSessionProfile(ctx echo.Context) error 
 	profile.SetConfig(config)
 
 	if err := c.checkPolicyAssignment(ctx, profile); err != nil {
+		return err
+	}
+	if err := c.authorizePostingChange(ctx, profile, entities.NewSessionProfileConfig(), config); err != nil {
 		return err
 	}
 	if err := c.repo.Create(ctx.Request().Context(), profile, grant); err != nil {
@@ -609,6 +614,9 @@ func (c *SessionProfileController) RollbackSessionProfile(ctx echo.Context) erro
 	if err := c.checkPolicyAssignment(ctx, target); err != nil {
 		return err
 	}
+	if err := c.authorizePostingChange(ctx, profile, previousConfig, targetConfig); err != nil {
+		return err
+	}
 	rolled, err := versionRepo.Rollback(ctx.Request().Context(), profile.ID(), req.Version, grant)
 	if err != nil {
 		var notFound entities.ErrSessionProfileNotFound
@@ -766,6 +774,9 @@ func (c *SessionProfileController) UpdateSessionProfile(ctx echo.Context) error 
 		}
 		if err := validateSessionProfileConfig(config); err != nil {
 			return echo.NewHTTPError(http.StatusBadRequest, err.Error())
+		}
+		if err := c.authorizePostingChange(ctx, profile, previous, config); err != nil {
+			return err
 		}
 		if len(req.MigrateCompatibleAPI) > 0 {
 			if err := profile.Validate(); err != nil {
@@ -1302,4 +1313,58 @@ func sessionProfileSourceAllowed(source, child *entities.SessionProfile, user *e
 	default:
 		return false
 	}
+}
+
+func (c *SessionProfileController) WithPostingBots(bots repositories.SlackBotRepository) *SessionProfileController {
+	c.postingBots = bots
+	return c
+}
+
+func (c *SessionProfileController) authorizePostingChange(ec echo.Context, profile *entities.SessionProfile, old, next entities.SessionProfileConfig) error {
+	if !auth.PostingChanged(old.SlackPosting(), old.SettingsTeamID(), next) {
+		return nil
+	}
+	ctx := ec.Request().Context()
+	policy := next.SlackPosting()
+	current := func(context.Context) bool { return true }
+	if policy.SecretID != "" {
+		current = func(check context.Context) bool { return auth.AuthorizeProfileSettingsSecrets(check, profile, next) }
+	} else if policy.SlackBotID != entities.DefaultSlackPostingBotID {
+		if c.postingBots == nil {
+			return echo.ErrForbidden
+		}
+		principal, ok := auth.AuthenticatedPrincipalFromContext(ctx)
+		if !ok {
+			return echo.ErrForbidden
+		}
+		identity := principal.StorageIdentity()
+		bot, err := c.postingBots.Get(ctx, policy.SlackBotID)
+		if err != nil || bot == nil || bot.ID() != policy.SlackBotID || bot.Status() != entities.SlackBotStatusActive {
+			return echo.ErrForbidden
+		}
+		switch bot.Scope() {
+		case entities.ScopeTeam:
+			if !authzscope.AllowsTeamMembership(bot.TeamID(), identity.TeamIDs) || profile.Scope() == entities.ScopeTeam && profile.TeamID() != bot.TeamID() {
+				return echo.ErrForbidden
+			}
+		case entities.ScopeUser:
+			if profile.Scope() == entities.ScopeTeam || bot.UserID() != identity.UserID || bot.TeamID() != "" {
+				return echo.ErrForbidden
+			}
+		default:
+			return echo.ErrForbidden
+		}
+		revision := bot.Revision()
+		created, updated, owner, team, scope := bot.CreatedAt(), bot.UpdatedAt(), bot.UserID(), bot.TeamID(), bot.Scope()
+		current = func(check context.Context) bool {
+			live, err := c.postingBots.Get(check, policy.SlackBotID)
+			return err == nil && live != nil && live.ID() == policy.SlackBotID && live.Revision() == revision && live.Status() == entities.SlackBotStatusActive && live.CreatedAt().Equal(created) && live.UpdatedAt().Equal(updated) && live.UserID() == owner && live.TeamID() == team && live.Scope() == scope
+		}
+	}
+	bound, ok := auth.AuthorizePostingConfiguration(ctx, profile, next, current)
+	if !ok {
+		return echo.ErrForbidden
+	}
+	ec.SetRequest(ec.Request().WithContext(bound))
+	return nil
 }
