@@ -1374,6 +1374,13 @@ scenarios:
     test: TestResourceTransferStateMachine
     timeout: 2m
     capabilities: [resource-transfer-team-binding]
+  - id: api.integration.storage-grant
+    category: integration
+    description: Storage の専用権限、チーム境界、添付拒否、失効と削除競合を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestStorageGrant
+    timeout: 2m
   - id: api.integration.storage-file-tombstone
     category: integration
     description: 競合するfile PUTとDELETEが単調revisionのtombstoneへ収束し削除後の復活を拒否する

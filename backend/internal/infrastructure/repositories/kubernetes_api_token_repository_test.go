@@ -552,7 +552,11 @@ func TestAPITokenSandboxDomainPermissionVersion(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "org/team", restored.TeamID())
 		if version == sandboxDomainPermissionVersion {
-			require.Equal(t, entities.InheritLegacySandboxPolicyPermissions(entities.InheritLegacySettingsSecretPermissions(entities.InheritLegacyCredentialPermissions(entities.InheritLegacySessionSecretPermissions(permissions, false), false), false), false), restored.Permissions())
+			want := entities.InheritLegacyStoragePermissions(permissions)
+			want = entities.InheritLegacySessionSecretPermissions(want, false)
+			want = entities.InheritLegacyCredentialPermissions(want, false)
+			want = entities.InheritLegacySettingsSecretPermissions(want, false)
+			require.Equal(t, entities.InheritLegacySandboxPolicyPermissions(want, false), restored.Permissions())
 			require.False(t, restored.HasLegacySandboxDomainPermissions())
 			continue
 		}
@@ -707,6 +711,29 @@ func TestSandboxPolicyPermissionVersion(t *testing.T) {
 				}
 				require.Equal(t, version < 10 && token.HasPermission(old), restored.HasPermission(p), string(p))
 			}
+		}
+	}
+}
+
+func TestStoragePermissionVersion(t *testing.T) {
+	repo := NewKubernetesAPITokenRepository(fake.NewSimpleClientset(), "test")
+	secret, err := repo.toSecret(newTestPersonalToken("reader", "test-read-token"))
+	require.NoError(t, err)
+	var m apiTokenMetadataJSON
+	require.NoError(t, json.Unmarshal(secret.Data[SecretKeyAPITokenMetadata], &m))
+	require.Equal(t, 11, m.PermissionVersion)
+	for v := 0; v <= 11; v++ {
+		m.PermissionVersion = v
+		for _, legacy := range []entities.Permission{entities.PermissionSessionRead, entities.PermissionSessionCreate} {
+			m.Permissions = []string{string(legacy), string(entities.PermissionStorageDelete), string(entities.PermissionProfileCopy)}
+			secret.Data[SecretKeyAPITokenMetadata], err = json.Marshal(m)
+			require.NoError(t, err)
+			restored, err := repo.fromSecret(secret)
+			require.NoError(t, err)
+			require.Contains(t, restored.Permissions(), entities.PermissionProfileCopy)
+			require.Equal(t, v < 11 && legacy == entities.PermissionSessionRead, restored.HasPermission(entities.PermissionStorageFileRead))
+			require.Equal(t, v < 11 && legacy == entities.PermissionSessionCreate, restored.HasPermission(entities.PermissionStorageAttach))
+			require.Equal(t, v == 11 || legacy == entities.PermissionSessionCreate, restored.HasPermission(entities.PermissionStorageDelete))
 		}
 	}
 }
