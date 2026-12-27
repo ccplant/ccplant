@@ -349,6 +349,11 @@ func attachStoragePrincipal(c echo.Context, authzCtx *AuthorizationContext) {
 		TeamIDs: authzCtx.TeamScope.Teams, Admin: authzCtx.TeamScope.IsAdmin,
 	}
 	var permissions []entities.Permission
+	for _, p := range entities.LocalUserPermissions() {
+		if authzCtx.User.HasPermission(p) {
+			permissions = append(permissions, p)
+		}
+	}
 	for _, permission := range append(append(entities.SlackIdentityPermissions(), entities.UserFilePermissions()...), entities.SharePermissions()...) {
 		if authzCtx.User.HasPermission(permission) {
 			permissions = append(permissions, permission)
@@ -385,6 +390,12 @@ func attachStoragePrincipal(c echo.Context, authzCtx *AuthorizationContext) {
 			actor.snapshot.tokenDelegation = user.TokenDelegationCheck()
 			for _, p := range append(entities.APITokenPermissions(), entities.TeamPermissions()...) {
 				if user.HasPermission(p) {
+					actor.snapshot.permissions = append(actor.snapshot.permissions, p)
+				}
+			}
+			actor.snapshot.googleConnectionAdmin = user.CanAdministerGoogleConnections()
+			for _, p := range user.GoogleConnectionPermissions() {
+				if entities.GoogleConnectionLegacyPermission(p) != "" {
 					actor.snapshot.permissions = append(actor.snapshot.permissions, p)
 				}
 			}

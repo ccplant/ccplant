@@ -60,6 +60,8 @@ const (
 	slackIdentityPermissionVersion       = 13
 	teamPermissionVersion                = 14
 	sharePermissionVersion               = 15
+	localUserPermissionVersion           = 16
+	googleConnectionPermissionVersion    = 17
 	apiTokenPermissionVersion            = 18
 	explicitAPITokenPermissionVersion    = apiTokenPermissionVersion
 )
@@ -338,6 +340,9 @@ func (r *KubernetesAPITokenRepository) fromSecret(secret *corev1.Secret) (*entit
 	if meta.PermissionVersion < apiTokenPermissionVersion {
 		perms = entities.InheritLegacyAPITokenPermissions(perms, false)
 	}
+	if meta.PermissionVersion < localUserPermissionVersion {
+		perms = entities.StripLegacyLocalUserPermissions(perms)
+	}
 	if meta.PermissionVersion < sharePermissionVersion {
 		perms = entities.InheritLegacySharePermissions(perms)
 	}
@@ -361,6 +366,9 @@ func (r *KubernetesAPITokenRepository) fromSecret(secret *corev1.Secret) (*entit
 	}
 	if meta.PermissionVersion < workspacePermissionVersion {
 		perms = entities.InheritLegacyWorkspacePermissions(perms)
+	}
+	if meta.PermissionVersion < googleConnectionPermissionVersion {
+		perms = entities.InheritLegacyGoogleConnectionPermissions(perms, false)
 	}
 	if meta.PermissionVersion < githubConnectionPermissionVersion {
 		perms = entities.InheritLegacyGitHubConnectionPermissions(perms, false)
@@ -412,11 +420,17 @@ func (r *KubernetesAPITokenRepository) fromSecret(secret *corev1.Secret) (*entit
 		meta.CreatedAt,
 		meta.UpdatedAt,
 	)
+	if meta.PermissionVersion < googleConnectionPermissionVersion {
+		token.MarkLegacyGoogleConnectionPermissions()
+	}
 	if meta.PermissionVersion < githubConnectionPermissionVersion {
 		token.MarkLegacyGitHubConnectionPermissions()
 	}
 	if meta.PermissionVersion < sessionSecretPermissionVersion {
 		token.MarkLegacySessionSecretPermissions()
+	}
+	if meta.PermissionVersion < localUserPermissionVersion {
+		token.MarkLegacyLocalUserPermissions()
 	}
 	if meta.PermissionVersion < sharePermissionVersion {
 		token.MarkLegacySharePermissions()

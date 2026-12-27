@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
+	"github.com/takutakahashi/agentapi-proxy/pkg/config"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -24,7 +26,11 @@ func localUserContext(t *testing.T, method, path string, body any, caller *entit
 	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
 	rec := httptest.NewRecorder()
 	ctx := e.NewContext(req, rec)
-	authenticateSecretRequest(t, ctx, caller)
+	req.Header.Set("X-API-Key", "fixture")
+	svc := &MockAuthService{validateAPIKey: func(context.Context, string) (*entities.User, error) { return caller, nil }}
+	if err := auth.AuthMiddleware(&config.Config{}, svc)(func(echo.Context) error { return nil })(ctx); err != nil {
+		t.Fatal(err)
+	}
 	ctx.SetParamNames(names...)
 	ctx.SetParamValues(values...)
 	return ctx, rec
@@ -84,7 +90,11 @@ func TestAdminLocalUserStatusTransitionAndStaleRestore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := users.Create(context.Background(), created); err != nil {
+	_ = admin.SetRoles([]entities.Role{entities.RoleAdmin})
+	c, _ := localUserContext(t, http.MethodPost, "/admin/users", nil, admin, nil, nil)
+	req := c.Request().Context()
+	grant, _ := auth.AuthorizeLocalUser(req, created.ID, auth.LocalUserCreate{User: *created})
+	if err := users.Create(req, grant); err != nil {
 		t.Fatal(err)
 	}
 
@@ -103,7 +113,7 @@ func TestAdminLocalUserStatusTransitionAndStaleRestore(t *testing.T) {
 	if !errors.As(err, &httpErr) || httpErr.Code != http.StatusConflict {
 		t.Fatalf("stale restore error = %v", err)
 	}
-	got, err := users.GetByID(context.Background(), created.ID)
+	got, err := users.LookupForAuthentication(context.Background(), created.ID)
 	if err != nil {
 		t.Fatal(err)
 	}

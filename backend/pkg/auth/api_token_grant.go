@@ -30,8 +30,8 @@ func GrantAPIToken(ctx context.Context, op entities.Permission, owner entities.U
 	p := s.storage
 	personal := team == "" && owner != ""
 	switch op {
-	case entities.PermissionAPITokenAdminIssue, entities.PermissionAPITokenAdminList, entities.PermissionAPITokenAdminRevoke:
-		if !personal || !p.Admin || s.tokenService || s.sessionTeamCapability || (op == entities.PermissionAPITokenAdminRevoke) != (id != "") {
+	case entities.PermissionLocalUserTokenCreate, entities.PermissionLocalUserTokenList, entities.PermissionLocalUserTokenDelete:
+		if !personal || !p.Admin || s.tokenService || s.sessionTeamCapability || (op == entities.PermissionLocalUserTokenDelete) != (id != "") {
 			return APITokenGrant{}, ErrAPITokenDenied
 		}
 	case entities.PermissionAPITokenIssue, entities.PermissionAPITokenList:
@@ -82,10 +82,11 @@ func (g APITokenGrant) Allows(ctx context.Context, op entities.Permission, t *en
 		}
 		return op == entities.PermissionAPITokenRead || t.CreatedBy() == actor || s.storage.Admin && !s.tokenService && !s.sessionTeamCapability
 	}
-	if !(personal && t.UserID() == g.owner || team && t.TeamID() == g.team) {
+	matchesScope := personal && t.UserID() == g.owner || team && t.TeamID() == g.team
+	if !matchesScope {
 		return false
 	}
-	if op == entities.PermissionAPITokenIssue || op == entities.PermissionAPITokenAdminIssue {
+	if op == entities.PermissionAPITokenIssue || op == entities.PermissionLocalUserTokenCreate {
 		if t.CreatedBy() != actor || team && t.UserID() != ServiceAccountTokenUserID(t.TeamID()) || s.tokenDelegation == nil {
 			return false
 		}
@@ -105,7 +106,7 @@ func ServiceAccountTokenUserID(team string) entities.UserID {
 
 // Filter checks the full stored scope even when sanitized index labels collide.
 func (g APITokenGrant) Filter(ctx context.Context, op entities.Permission, tokens []*entities.APIToken) ([]*entities.APIToken, error) {
-	if (op != entities.PermissionAPITokenList && op != entities.PermissionAPITokenAdminList) || !g.Valid(ctx, op) {
+	if (op != entities.PermissionAPITokenList && op != entities.PermissionLocalUserTokenList) || !g.Valid(ctx, op) {
 		return nil, ErrAPITokenDenied
 	}
 	return slices.DeleteFunc(slices.Clone(tokens), func(t *entities.APIToken) bool { return !g.Allows(ctx, op, t) }), nil
@@ -118,7 +119,7 @@ type APITokenRevocation struct {
 }
 
 func (g APITokenGrant) Revoke(ctx context.Context, t *entities.APIToken) (APITokenRevocation, bool) {
-	if (g.op != entities.PermissionAPITokenRevoke && g.op != entities.PermissionAPITokenAdminRevoke) || !g.Allows(ctx, g.op, t) {
+	if (g.op != entities.PermissionAPITokenRevoke && g.op != entities.PermissionLocalUserTokenDelete) || !g.Allows(ctx, g.op, t) {
 		return APITokenRevocation{}, false
 	}
 	return APITokenRevocation{g, t, t.Revision()}, true

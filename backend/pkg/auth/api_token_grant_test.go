@@ -18,7 +18,7 @@ import (
 func TestAPITokenGrantBoundaries(t *testing.T) {
 	p := authzscope.Principal{ActorID: "a", UserID: "a", TeamIDs: []string{"org/a"}}
 	request := func() context.Context {
-		return withAuthenticatedPrincipal(context.Background(), p, entities.APITokenPermissions()...)
+		return withAuthenticatedPrincipal(context.Background(), p, append(entities.APITokenPermissions(), entities.LocalUserPermissions()...)...)
 	}
 	ctx := request()
 	token := func(id, owner, team, creator string) *entities.APIToken {
@@ -61,15 +61,15 @@ func TestAPITokenGrantBoundaries(t *testing.T) {
 	require.False(t, g.Allows(ctx, revoke, inside))
 	require.False(t, g.Allows(ctx, revoke, token("id", "sa-org-b", "org/b", "a")))
 	require.True(t, g.Allows(ctx, revoke, token("id", "sa-org-a", "org/a", "a")))
-	_, err = GrantAPIToken(ctx, entities.PermissionAPITokenAdminRevoke, "b", "", "id")
+	_, err = GrantAPIToken(ctx, entities.PermissionLocalUserTokenDelete, "b", "", "id")
 	require.ErrorIs(t, err, ErrAPITokenDenied)
 	p.Admin = true
 	admin := request()
-	g, err = GrantAPIToken(admin, entities.PermissionAPITokenAdminRevoke, "b", "", "id")
+	g, err = GrantAPIToken(admin, entities.PermissionLocalUserTokenDelete, "b", "", "id")
 	require.NoError(t, err)
-	require.False(t, g.Allows(admin, entities.PermissionAPITokenAdminRevoke, own))
-	require.False(t, g.Allows(admin, entities.PermissionAPITokenAdminRevoke, token("id", "b", "org/a", "a")))
-	require.True(t, g.Allows(admin, entities.PermissionAPITokenAdminRevoke, token("id", "b", "", "a")))
+	require.False(t, g.Allows(admin, entities.PermissionLocalUserTokenDelete, own))
+	require.False(t, g.Allows(admin, entities.PermissionLocalUserTokenDelete, token("id", "b", "org/a", "a")))
+	require.True(t, g.Allows(admin, entities.PermissionLocalUserTokenDelete, token("id", "b", "", "a")))
 }
 
 func TestAPITokenDelegationSnapshot(t *testing.T) {
@@ -80,10 +80,10 @@ func TestAPITokenDelegationSnapshot(t *testing.T) {
 	check := u.TokenDelegationCheck()
 	u.AddPermission(entities.PermissionSessionCreate)
 	require.True(t, check(entities.PermissionSessionRead))
-	for _, p := range []entities.Permission{"", "*", entities.PermissionAdmin, entities.PermissionSessionCreate, entities.PermissionAPITokenAdminIssue} {
+	for _, p := range []entities.Permission{"", "*", entities.PermissionAdmin, entities.PermissionSessionCreate, entities.PermissionLocalUserTokenCreate} {
 		require.False(t, check(p))
 	}
-	require.False(t, u.HasPermission(entities.PermissionAPITokenAdminList))
+	require.False(t, u.HasPermission(entities.PermissionLocalUserTokenList))
 }
 
 func TestAPITokenSignedSessionBounds(t *testing.T) {
@@ -111,7 +111,7 @@ func TestAPITokenSignedSessionBounds(t *testing.T) {
 			attachStoragePrincipal(ec, az)
 			ctx := ec.Request().Context()
 			personal := entities.NewAPIToken("id", "fixture", "prefix", "mine", entities.APITokenScopeUser, user.ID(), "", []entities.Permission{entities.PermissionSessionRead}, nil, user.ID())
-			for _, op := range []entities.Permission{entities.PermissionAPITokenIssue, entities.PermissionAPITokenList, entities.PermissionAPITokenAdminList} {
+			for _, op := range []entities.Permission{entities.PermissionAPITokenIssue, entities.PermissionAPITokenList, entities.PermissionLocalUserTokenList} {
 				_, err := GrantAPIToken(ctx, op, user.ID(), "", "")
 				require.Equal(t, !tc.signed, err == nil)
 			}

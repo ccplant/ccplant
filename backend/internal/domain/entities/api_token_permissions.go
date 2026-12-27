@@ -3,17 +3,14 @@ package entities
 import "slices"
 
 const (
-	PermissionAPITokenIssue       Permission = "api_token:issue"
-	PermissionAPITokenList        Permission = "api_token:list"
-	PermissionAPITokenRead        Permission = "api_token:read"
-	PermissionAPITokenRevoke      Permission = "api_token:revoke"
-	PermissionAPITokenAdminIssue  Permission = "api_token:admin_issue"
-	PermissionAPITokenAdminList   Permission = "api_token:admin_list"
-	PermissionAPITokenAdminRevoke Permission = "api_token:admin_revoke"
+	PermissionAPITokenIssue  Permission = "api_token:issue"
+	PermissionAPITokenList   Permission = "api_token:list"
+	PermissionAPITokenRead   Permission = "api_token:read"
+	PermissionAPITokenRevoke Permission = "api_token:revoke"
 )
 
 func APITokenPermissions() []Permission {
-	return []Permission{PermissionAPITokenIssue, PermissionAPITokenList, PermissionAPITokenRead, PermissionAPITokenRevoke, PermissionAPITokenAdminIssue, PermissionAPITokenAdminList, PermissionAPITokenAdminRevoke}
+	return []Permission{PermissionAPITokenIssue, PermissionAPITokenList, PermissionAPITokenRead, PermissionAPITokenRevoke}
 }
 
 // DELETE historically required session:read, including for team creators.

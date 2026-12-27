@@ -40,7 +40,9 @@ var ErrAPITokenAlreadyExists = errors.New("api token already exists")
 // or returned by list/get operations.
 type APIToken struct {
 	revision                          string
+	legacyGoogleConnectionPermissions bool
 	legacyGitHubConnectionPermissions bool
+	legacyLocalUserPermissions        bool
 	legacySharePermissions            bool
 	legacyAPITokenPermissions         bool
 	legacyTeamPermissions             bool
@@ -255,6 +257,16 @@ func copyTime(t *time.Time) *time.Time {
 	return &cp
 }
 
+// MarkLegacyGoogleConnectionPermissions records that the token predates
+// explicit Google connection permissions.
+func (t *APIToken) MarkLegacyGoogleConnectionPermissions() {
+	t.legacyGoogleConnectionPermissions = true
+}
+
+func (t *APIToken) HasLegacyGoogleConnectionPermissions() bool {
+	return t.legacyGoogleConnectionPermissions
+}
+
 // MarkLegacyGitHubConnectionPermissions records that the token predates
 // explicit GitHub connection permissions.
 func (t *APIToken) MarkLegacyGitHubConnectionPermissions() {
@@ -321,3 +333,6 @@ func (t *APIToken) Revision() string     { return t.revision }
 func (t *APIToken) SetRevision(v string) { t.revision = v }
 
 var ErrAPITokenConflict = errors.New("api token changed")
+
+func (t *APIToken) MarkLegacyLocalUserPermissions()     { t.legacyLocalUserPermissions = true }
+func (t *APIToken) HasLegacyLocalUserPermissions() bool { return t.legacyLocalUserPermissions }

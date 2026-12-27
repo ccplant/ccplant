@@ -126,7 +126,7 @@ func (uc *CreateAPITokenUseCase) Execute(ctx context.Context, in *CreateAPIToken
 // authorizeCreate enforces scope-based creation authorization.
 // CreateGranted is the shared issuance boundary for self-service and admin requests.
 func CreateGranted(ctx context.Context, repo repositories.APITokenRepository, g auth.APITokenGrant, op entities.Permission, t *entities.APIToken) error {
-	if (op != entities.PermissionAPITokenIssue && op != entities.PermissionAPITokenAdminIssue) || !g.Allows(ctx, op, t) {
+	if (op != entities.PermissionAPITokenIssue && op != entities.PermissionLocalUserTokenCreate) || !g.Allows(ctx, op, t) {
 		return auth.ErrAPITokenDenied
 	}
 	return repo.Create(ctx, t)

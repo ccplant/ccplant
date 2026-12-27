@@ -18,6 +18,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
+	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/utils"
 	"golang.org/x/oauth2"
@@ -39,6 +40,7 @@ const (
 var googleSecretEnvPattern = regexp.MustCompile(`^GOOGLE_OAUTH_[A-Z0-9_]+_CLIENT_SECRET$`)
 
 type googleConnection struct {
+	version           string
 	ID                string    `json:"id"`
 	Name              string    `json:"name"`
 	OAuthClientID     string    `json:"oauth_client_id"`
@@ -84,6 +86,7 @@ type googleSecretUpdate struct {
 }
 
 type googleIdentity struct {
+	version       string
 	ID            string    `json:"id"`
 	PrincipalID   string    `json:"principal_id"`
 	ConnectionID  string    `json:"connection_id"`
@@ -104,15 +107,19 @@ type googleIdentityResponse struct {
 }
 
 type googleOAuthState struct {
-	ID           string    `json:"id"`
-	ConnectionID string    `json:"connection_id"`
-	PrincipalID  string    `json:"principal_id,omitempty"`
-	ReturnTo     string    `json:"return_to,omitempty"`
-	CallbackURL  string    `json:"callback_url"`
-	Mode         string    `json:"mode"`
-	Nonce        string    `json:"nonce"`
-	PKCEVerifier string    `json:"pkce_verifier"`
-	ExpiresAt    time.Time `json:"expires_at"`
+	ConnectionCreated time.Time `json:"connection_created"`
+	ConnectionUpdated time.Time `json:"connection_updated"`
+	ConnectionVersion string    `json:"connection_version"`
+	Actor             string    `json:"actor,omitempty"`
+	ID                string    `json:"id"`
+	ConnectionID      string    `json:"connection_id"`
+	PrincipalID       string    `json:"principal_id,omitempty"`
+	ReturnTo          string    `json:"return_to,omitempty"`
+	CallbackURL       string    `json:"callback_url"`
+	Mode              string    `json:"mode"`
+	Nonce             string    `json:"nonce"`
+	PKCEVerifier      string    `json:"pkce_verifier"`
+	ExpiresAt         time.Time `json:"expires_at"`
 }
 
 type GoogleConnectionLoginResult struct {
@@ -174,13 +181,21 @@ func (c *GoogleConnectionsController) Create(ctx echo.Context) error {
 	if connection.ShowOnLogin && (!connection.Enabled || !connection.AllowLogin) {
 		return echo.NewHTTPError(http.StatusBadRequest, "show_on_login requires enabled and allow_login")
 	}
-	if err := c.saveConnection(ctx.Request().Context(), connection, req.Secret.Value, ""); err != nil {
+	grant, ok := auth.AuthorizeGoogle[auth.GoogleCreate](ctx.Request().Context(), auth.GoogleTarget{Connection: connection.ID})
+	if !ok {
+		return echo.NewHTTPError(http.StatusForbidden)
+	}
+	if err := saveGoogleConnection(c, grant, ctx.Request().Context(), connection, req.Secret.Value, ""); err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to create Google connection").SetInternal(err)
 	}
 	return ctx.JSON(http.StatusCreated, c.connectionResponse(ctx.Request().Context(), connection, req.Secret.Value != ""))
 }
 
 func (c *GoogleConnectionsController) List(ctx echo.Context) error {
+	grant, ok := auth.AuthorizeGoogle[auth.GoogleList](ctx.Request().Context(), auth.GoogleTarget{})
+	if !ok || !grant.Matches(ctx.Request().Context(), auth.GoogleTarget{}) {
+		return echo.NewHTTPError(http.StatusForbidden)
+	}
 	connections, err := c.listConnections(ctx.Request().Context())
 	if err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to list Google connections").SetInternal(err)
@@ -193,6 +208,10 @@ func (c *GoogleConnectionsController) List(ctx echo.Context) error {
 }
 
 func (c *GoogleConnectionsController) Get(ctx echo.Context) error {
+	grant, ok := auth.AuthorizeGoogle[auth.GoogleRead](ctx.Request().Context(), auth.GoogleTarget{Connection: ctx.Param("id")})
+	if !ok {
+		return echo.NewHTTPError(http.StatusForbidden)
+	}
 	connection, secret, _, err := c.loadConnection(ctx.Request().Context(), ctx.Param("id"))
 	if apierrors.IsNotFound(err) {
 		return echo.NewHTTPError(http.StatusNotFound, "Google connection not found")
@@ -200,10 +219,16 @@ func (c *GoogleConnectionsController) Get(ctx echo.Context) error {
 	if err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to load Google connection").SetInternal(err)
 	}
+	if !grant.Matches(ctx.Request().Context(), auth.GoogleTarget{Connection: connection.ID}) {
+		return echo.NewHTTPError(http.StatusForbidden)
+	}
 	return ctx.JSON(http.StatusOK, c.connectionResponse(ctx.Request().Context(), connection, secret != "" || c.secretConfigured(ctx.Request().Context(), connection)))
 }
 
 func (c *GoogleConnectionsController) Update(ctx echo.Context) error {
+	if _, ok := auth.AuthorizeGoogle[auth.GoogleUpdate](ctx.Request().Context(), auth.GoogleTarget{Connection: ctx.Param("id")}); !ok {
+		return echo.NewHTTPError(http.StatusForbidden)
+	}
 	connection, secret, rv, err := c.loadConnection(ctx.Request().Context(), ctx.Param("id"))
 	if apierrors.IsNotFound(err) {
 		return echo.NewHTTPError(http.StatusNotFound, "Google connection not found")
@@ -243,13 +268,23 @@ func (c *GoogleConnectionsController) Update(ctx echo.Context) error {
 		return echo.NewHTTPError(http.StatusBadRequest, "show_on_login requires enabled and allow_login")
 	}
 	connection.UpdatedAt = time.Now().UTC()
-	if err := c.saveConnection(ctx.Request().Context(), connection, secret, rv); err != nil {
+	grant, ok := auth.AuthorizeGoogle[auth.GoogleUpdate](ctx.Request().Context(), auth.GoogleTarget{Connection: connection.ID, Version: rv})
+	if !ok {
+		return echo.NewHTTPError(http.StatusForbidden)
+	}
+	if err := saveGoogleConnection(c, grant, ctx.Request().Context(), connection, secret, rv); err != nil {
+		if apierrors.IsConflict(err) {
+			return echo.NewHTTPError(http.StatusConflict)
+		}
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to update Google connection").SetInternal(err)
 	}
 	return ctx.JSON(http.StatusOK, c.connectionResponse(ctx.Request().Context(), connection, secret != "" || c.secretConfigured(ctx.Request().Context(), connection)))
 }
 
 func (c *GoogleConnectionsController) UpdateSecret(ctx echo.Context) error {
+	if _, ok := auth.AuthorizeGoogle[auth.GoogleSecretSet](ctx.Request().Context(), auth.GoogleTarget{Connection: ctx.Param("id")}); !ok {
+		return echo.NewHTTPError(http.StatusForbidden)
+	}
 	connection, _, rv, err := c.loadConnection(ctx.Request().Context(), ctx.Param("id"))
 	if apierrors.IsNotFound(err) {
 		return echo.NewHTTPError(http.StatusNotFound, "Google connection not found")
@@ -268,13 +303,23 @@ func (c *GoogleConnectionsController) UpdateSecret(ctx echo.Context) error {
 		return echo.NewHTTPError(http.StatusBadRequest, "encrypted secret storage requires the libsql-encrypted or kubernetes KV backend")
 	}
 	connection.SecretSource, connection.SecretEnvironment, connection.UpdatedAt = req.Source, strings.TrimSpace(req.Environment), time.Now().UTC()
-	if err := c.saveConnection(ctx.Request().Context(), connection, req.Value, rv); err != nil {
+	grant, ok := auth.AuthorizeGoogle[auth.GoogleSecretSet](ctx.Request().Context(), auth.GoogleTarget{Connection: connection.ID, Version: rv})
+	if !ok {
+		return echo.NewHTTPError(http.StatusForbidden)
+	}
+	if err := saveGoogleConnection(c, grant, ctx.Request().Context(), connection, req.Value, rv); err != nil {
+		if apierrors.IsConflict(err) {
+			return echo.NewHTTPError(http.StatusConflict)
+		}
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to update Google connection secret").SetInternal(err)
 	}
 	return ctx.JSON(http.StatusOK, c.connectionResponse(ctx.Request().Context(), connection, true))
 }
 
 func (c *GoogleConnectionsController) DeleteSecret(ctx echo.Context) error {
+	if _, ok := auth.AuthorizeGoogle[auth.GoogleSecretDelete](ctx.Request().Context(), auth.GoogleTarget{Connection: ctx.Param("id")}); !ok {
+		return echo.NewHTTPError(http.StatusForbidden)
+	}
 	connection, _, rv, err := c.loadConnection(ctx.Request().Context(), ctx.Param("id"))
 	if apierrors.IsNotFound(err) {
 		return echo.NewHTTPError(http.StatusNotFound, "Google connection not found")
@@ -283,29 +328,59 @@ func (c *GoogleConnectionsController) DeleteSecret(ctx echo.Context) error {
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to load Google connection").SetInternal(err)
 	}
 	connection.SecretSource, connection.SecretEnvironment, connection.UpdatedAt = "", "", time.Now().UTC()
-	if err := c.saveConnection(ctx.Request().Context(), connection, "", rv); err != nil {
+	grant, ok := auth.AuthorizeGoogle[auth.GoogleSecretDelete](ctx.Request().Context(), auth.GoogleTarget{Connection: connection.ID, Version: rv})
+	if !ok {
+		return echo.NewHTTPError(http.StatusForbidden)
+	}
+	if err := saveGoogleConnection(c, grant, ctx.Request().Context(), connection, "", rv); err != nil {
+		if apierrors.IsConflict(err) {
+			return echo.NewHTTPError(http.StatusConflict)
+		}
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to delete Google connection secret").SetInternal(err)
 	}
 	return ctx.NoContent(http.StatusNoContent)
 }
 
 func (c *GoogleConnectionsController) Delete(ctx echo.Context) error {
+	if _, ok := auth.AuthorizeGoogle[auth.GoogleDelete](ctx.Request().Context(), auth.GoogleTarget{Connection: ctx.Param("id")}); !ok {
+		return echo.NewHTTPError(http.StatusForbidden)
+	}
 	id := ctx.Param("id")
-	if c.identityCount(ctx.Request().Context(), id) > 0 {
+	req := ctx.Request().Context()
+	_, _, rv, err := c.loadConnection(req, id)
+	if err != nil {
+		return echo.NewHTTPError(http.StatusNotFound)
+	}
+	target := auth.GoogleTarget{Connection: id, Version: rv}
+	grant, ok := auth.AuthorizeGoogle[auth.GoogleDelete](req, target)
+	if !ok {
+		return echo.NewHTTPError(http.StatusForbidden)
+	}
+	if c.identityCount(req, id) != 0 || !grant.Matches(req, target) {
 		return echo.NewHTTPError(http.StatusConflict, "Google connection has linked identities")
 	}
-	if err := c.client.CoreV1().Secrets(c.namespace).Delete(ctx.Request().Context(), googleConnectionSecretName(id), metav1.DeleteOptions{}); apierrors.IsNotFound(err) {
+	if err := c.client.CoreV1().Secrets(c.namespace).Delete(ctx.Request().Context(), googleConnectionSecretName(id), googleDeleteOptions(rv)); apierrors.IsNotFound(err) {
 		return echo.NewHTTPError(http.StatusNotFound, "Google connection not found")
 	} else if err != nil {
+		if apierrors.IsConflict(err) {
+			return echo.NewHTTPError(http.StatusConflict)
+		}
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to delete Google connection").SetInternal(err)
 	}
 	return ctx.NoContent(http.StatusNoContent)
 }
 
 func (c *GoogleConnectionsController) Test(ctx echo.Context) error {
+	grant, ok := auth.AuthorizeGoogle[auth.GoogleTest](ctx.Request().Context(), auth.GoogleTarget{Connection: ctx.Param("id")})
+	if !ok {
+		return echo.NewHTTPError(http.StatusForbidden)
+	}
 	connection, _, _, err := c.loadConnection(ctx.Request().Context(), ctx.Param("id"))
 	if err != nil {
 		return echo.NewHTTPError(http.StatusNotFound, "Google connection not found")
+	}
+	if !grant.Matches(ctx.Request().Context(), auth.GoogleTarget{Connection: connection.ID}) {
+		return echo.NewHTTPError(http.StatusForbidden)
 	}
 	_, secretErr := c.resolveClientSecret(ctx.Request().Context(), connection)
 	req, _ := http.NewRequestWithContext(ctx.Request().Context(), http.MethodGet, "https://accounts.google.com/.well-known/openid-configuration", nil)
@@ -332,6 +407,10 @@ func (c *GoogleConnectionsController) ListLoginOptions(ctx echo.Context) error {
 }
 
 func (c *GoogleConnectionsController) ListAvailable(ctx echo.Context) error {
+	grant, ok := auth.AuthorizeGoogle[auth.GoogleListAvailable](ctx.Request().Context(), auth.GoogleTarget{})
+	if !ok || !grant.Matches(ctx.Request().Context(), auth.GoogleTarget{}) {
+		return echo.NewHTTPError(http.StatusForbidden)
+	}
 	connections, err := c.listConnections(ctx.Request().Context())
 	if err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to list Google connections").SetInternal(err)
@@ -361,7 +440,7 @@ func (c *GoogleConnectionsController) StartLogin(ctx echo.Context) error {
 	if err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "invalid callback_url")
 	}
-	state, err := c.createState(ctx.Request().Context(), connection.ID, "login", "", "", callbackURL)
+	state, err := c.createState(ctx.Request().Context(), connection, "login", "", "", callbackURL, "")
 	if err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to create OAuth state").SetInternal(err)
 	}
@@ -377,21 +456,28 @@ func (c *GoogleConnectionsController) OAuthStateMode(ctx context.Context, stateI
 }
 
 func (c *GoogleConnectionsController) CompleteLogin(ctx context.Context, stateID, code string) (*GoogleConnectionLoginResult, error) {
-	state, connection, claims, err := c.completeAuthorization(ctx, stateID, code, "login")
+	grant, err := c.completeAuthorization(ctx, stateID, code, "login")
+	state, connection, claims := grant.state, grant.connection, grant.claims
 	if err != nil {
 		return nil, err
 	}
 	if !connection.AllowLogin {
 		return nil, echo.NewHTTPError(http.StatusUnauthorized, "Google login is disabled")
 	}
-	principal, err := c.resolveLoginPrincipal(ctx, connection, claims)
+	principal, err := c.resolveLoginPrincipal(ctx, grant)
 	if err != nil {
 		return nil, echo.NewHTTPError(http.StatusUnauthorized, "Google identity could not be resolved").SetInternal(err)
+	}
+	if !c.googleCurrent(ctx, state) {
+		return nil, echo.NewHTTPError(http.StatusConflict)
 	}
 	return &GoogleConnectionLoginResult{PrincipalID: principal.ID, UserID: applicationUserID(principal), Email: claims.Email, Name: claims.Name, AvatarURL: claims.Picture, ConnectionID: state.ConnectionID}, nil
 }
 
 func (c *GoogleConnectionsController) ListIdentities(ctx echo.Context) error {
+	if err := googleActor(ctx, entities.PermissionGoogleIdentityList); err != nil {
+		return err
+	}
 	user := auth.GetUserFromContext(ctx)
 	if user == nil {
 		return echo.NewHTTPError(http.StatusUnauthorized, "authentication required")
@@ -402,6 +488,11 @@ func (c *GoogleConnectionsController) ListIdentities(ctx echo.Context) error {
 	}
 	if err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to load principal").SetInternal(err)
+	}
+	target := auth.GoogleTarget{Owner: applicationUserID(principal), Principal: principal.ID}
+	grant, allowed := auth.AuthorizeGoogle[auth.GoogleIdentityList](ctx.Request().Context(), target)
+	if !allowed || !grant.Matches(ctx.Request().Context(), target) || applicationUserID(principal) != string(user.ID()) {
+		return echo.NewHTTPError(http.StatusForbidden)
 	}
 	identities, err := c.listIdentities(ctx.Request().Context())
 	if err != nil {
@@ -420,6 +511,9 @@ func (c *GoogleConnectionsController) ListIdentities(ctx echo.Context) error {
 }
 
 func (c *GoogleConnectionsController) StartLink(ctx echo.Context) error {
+	if err := googleActor(ctx, entities.PermissionGoogleIdentityLink); err != nil {
+		return err
+	}
 	user := auth.GetUserFromContext(ctx)
 	if user == nil {
 		return echo.NewHTTPError(http.StatusUnauthorized, "authentication required")
@@ -447,7 +541,12 @@ func (c *GoogleConnectionsController) StartLink(ctx echo.Context) error {
 	if err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "invalid callback_url")
 	}
-	state, err := c.createState(ctx.Request().Context(), connection.ID, "link", principal.ID, sanitizeReturnTo(req.ReturnTo), callbackURL)
+	target := auth.GoogleTarget{Connection: connection.ID, Principal: principal.ID, Owner: applicationUserID(principal), Version: connection.version}
+	grant, ok := auth.AuthorizeGoogle[auth.GoogleIdentityLink](ctx.Request().Context(), target)
+	if !ok || !grant.Matches(ctx.Request().Context(), target) || applicationUserID(principal) != string(user.ID()) {
+		return echo.NewHTTPError(http.StatusForbidden)
+	}
+	state, err := c.createLinkState(ctx.Request().Context(), grant, connection, principal, sanitizeReturnTo(req.ReturnTo), callbackURL)
 	if err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to create OAuth state").SetInternal(err)
 	}
@@ -456,12 +555,13 @@ func (c *GoogleConnectionsController) StartLink(ctx echo.Context) error {
 
 func (c *GoogleConnectionsController) Callback(ctx echo.Context) error {
 	stateID, code := ctx.QueryParam("state"), ctx.QueryParam("code")
-	state, _, claims, err := c.completeAuthorization(ctx.Request().Context(), stateID, code, "link")
+	grant, err := c.completeAuthorization(ctx.Request().Context(), stateID, code, "link")
+	state, claims := grant.state, grant.claims
 	if err != nil {
 		return c.redirectResult(ctx, state.ReturnTo, "error", "authentication_failed")
 	}
 	identity := googleIdentity{ID: uuid.NewString(), PrincipalID: state.PrincipalID, ConnectionID: state.ConnectionID, Subject: claims.Subject, Email: claims.Email, EmailVerified: claims.EmailVerified, Name: claims.Name, AvatarURL: claims.Picture, HostedDomain: claims.HostedDomain, CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC()}
-	created, err := c.linkIdentity(ctx.Request().Context(), identity)
+	created, err := c.linkIdentity(ctx.Request().Context(), grant, identity)
 	if errors.Is(err, errGoogleIdentityConflict) {
 		return c.redirectResult(ctx, state.ReturnTo, "error", "identity_linked_to_another_principal")
 	}
@@ -475,6 +575,9 @@ func (c *GoogleConnectionsController) Callback(ctx echo.Context) error {
 }
 
 func (c *GoogleConnectionsController) Unlink(ctx echo.Context) error {
+	if err := googleActor(ctx, entities.PermissionGoogleIdentityUnlink); err != nil {
+		return err
+	}
 	user := auth.GetUserFromContext(ctx)
 	if user == nil {
 		return echo.NewHTTPError(http.StatusUnauthorized, "authentication required")
@@ -492,7 +595,15 @@ func (c *GoogleConnectionsController) Unlink(ctx echo.Context) error {
 			if credential, ok := auth.GetCredentialContext(ctx); ok && credential.Provider == "google" && credential.ConnectionID == identity.ConnectionID {
 				return echo.NewHTTPError(http.StatusConflict, "the connection used by the current login cannot be unlinked")
 			}
-			if err := c.client.CoreV1().Secrets(c.namespace).Delete(ctx.Request().Context(), googleIdentitySecretName(identity.ConnectionID, identity.Subject), metav1.DeleteOptions{}); err != nil {
+			target := auth.GoogleTarget{Connection: identity.ConnectionID, Identity: ctx.Param("identity_id"), Principal: principal.ID, Owner: applicationUserID(principal), Version: identity.version}
+			grant, allowed := auth.AuthorizeGoogle[auth.GoogleIdentityUnlink](ctx.Request().Context(), target)
+			if !allowed || !grant.Matches(ctx.Request().Context(), target) || applicationUserID(principal) != string(user.ID()) {
+				return echo.NewHTTPError(http.StatusForbidden)
+			}
+			if err := c.client.CoreV1().Secrets(c.namespace).Delete(ctx.Request().Context(), googleIdentitySecretName(identity.ConnectionID, identity.Subject), googleDeleteOptions(identity.version)); err != nil {
+				if apierrors.IsConflict(err) {
+					return echo.NewHTTPError(http.StatusConflict)
+				}
 				return echo.NewHTTPError(http.StatusInternalServerError, "failed to unlink identity").SetInternal(err)
 			}
 			return ctx.NoContent(http.StatusNoContent)
@@ -501,43 +612,58 @@ func (c *GoogleConnectionsController) Unlink(ctx echo.Context) error {
 	return echo.NewHTTPError(http.StatusNotFound, "Google identity not found")
 }
 
-func (c *GoogleConnectionsController) completeAuthorization(ctx context.Context, stateID, code, mode string) (googleOAuthState, googleConnection, *googleClaims, error) {
+// Only a consumed state and verified provider response produce this grant.
+type googleOAuthGrant struct {
+	request    context.Context
+	state      googleOAuthState
+	connection googleConnection
+	claims     googleClaims
+}
+
+func (g googleOAuthGrant) matches(ctx context.Context, mode string) bool {
+	return g.request == ctx && ctx.Err() == nil && g.state.Mode == mode && g.state.matches(g.connection) && g.claims.Subject != "" && g.claims.Nonce == g.state.Nonce
+}
+
+func (c *GoogleConnectionsController) completeAuthorization(ctx context.Context, stateID, code, mode string) (googleOAuthGrant, error) {
 	if stateID == "" || code == "" {
-		return googleOAuthState{}, googleConnection{}, nil, echo.NewHTTPError(http.StatusBadRequest, "code and state are required")
+		return googleOAuthGrant{}, echo.NewHTTPError(http.StatusBadRequest, "code and state are required")
 	}
 	state, secret, err := c.loadState(ctx, stateID)
 	if err != nil || state.Mode != mode {
-		return state, googleConnection{}, nil, echo.NewHTTPError(http.StatusBadRequest, "OAuth state is invalid or expired")
+		return googleOAuthGrant{state: state}, echo.NewHTTPError(http.StatusBadRequest, "OAuth state is invalid or expired")
 	}
-	if err := c.client.CoreV1().Secrets(c.namespace).Delete(ctx, secret.Name, metav1.DeleteOptions{}); err != nil {
-		return state, googleConnection{}, nil, echo.NewHTTPError(http.StatusConflict, "OAuth state has already been used")
+	if err := c.client.CoreV1().Secrets(c.namespace).Delete(ctx, secret.Name, googleDeleteOptions(secret.ResourceVersion)); err != nil {
+		return googleOAuthGrant{state: state}, echo.NewHTTPError(http.StatusConflict, "OAuth state has already been used")
 	}
 	connection, _, _, err := c.loadConnection(ctx, state.ConnectionID)
-	if err != nil || !connection.Enabled {
-		return state, googleConnection{}, nil, echo.NewHTTPError(http.StatusUnauthorized, "Google connection is unavailable")
+	if err != nil || !state.matches(connection) || !c.googleCurrent(ctx, state) {
+		return googleOAuthGrant{state: state}, echo.NewHTTPError(http.StatusUnauthorized, "Google connection is unavailable")
 	}
 	clientSecret, err := c.resolveClientSecret(ctx, connection)
 	if err != nil {
-		return state, connection, nil, echo.NewHTTPError(http.StatusUnauthorized, "Google connection secret is unavailable")
+		return googleOAuthGrant{state: state}, echo.NewHTTPError(http.StatusUnauthorized, "Google connection secret is unavailable")
 	}
 	config := oauth2.Config{ClientID: connection.OAuthClientID, ClientSecret: clientSecret, RedirectURL: state.CallbackURL, Endpoint: oauth2.Endpoint{AuthURL: "https://accounts.google.com/o/oauth2/v2/auth", TokenURL: "https://oauth2.googleapis.com/token"}, Scopes: []string{"openid", "email", "profile"}}
 	exchangeCtx := context.WithValue(ctx, oauth2.HTTPClient, c.httpClient)
 	token, err := config.Exchange(exchangeCtx, code, oauth2.SetAuthURLParam("code_verifier", state.PKCEVerifier))
 	if err != nil {
-		return state, connection, nil, echo.NewHTTPError(http.StatusUnauthorized, "Google OAuth code exchange failed").SetInternal(err)
+		return googleOAuthGrant{state: state}, echo.NewHTTPError(http.StatusUnauthorized, "Google OAuth code exchange failed").SetInternal(err)
 	}
 	rawIDToken, ok := token.Extra("id_token").(string)
 	if !ok || rawIDToken == "" {
-		return state, connection, nil, echo.NewHTTPError(http.StatusUnauthorized, "Google did not return an ID token")
+		return googleOAuthGrant{state: state}, echo.NewHTTPError(http.StatusUnauthorized, "Google did not return an ID token")
 	}
 	claims, err := c.validateIDToken(ctx, rawIDToken, connection.OAuthClientID)
-	if err != nil || claims.Nonce != state.Nonce {
-		return state, connection, nil, echo.NewHTTPError(http.StatusUnauthorized, "Google ID token validation failed").SetInternal(err)
+	if err != nil || claims == nil || claims.Nonce != state.Nonce {
+		return googleOAuthGrant{state: state}, echo.NewHTTPError(http.StatusUnauthorized, "Google ID token validation failed").SetInternal(err)
 	}
 	if err := validateGoogleClaims(connection, claims); err != nil {
-		return state, connection, nil, echo.NewHTTPError(http.StatusForbidden, err.Error())
+		return googleOAuthGrant{state: state}, echo.NewHTTPError(http.StatusForbidden, err.Error())
 	}
-	return state, connection, claims, nil
+	if !c.googleCurrent(ctx, state) {
+		return googleOAuthGrant{state: state}, echo.NewHTTPError(http.StatusConflict, "Google authorization changed")
+	}
+	return googleOAuthGrant{request: ctx, state: state, connection: connection, claims: *claims}, nil
 }
 
 func (c *GoogleConnectionsController) validateGoogleIDToken(ctx context.Context, raw, audience string) (*googleClaims, error) {
@@ -552,9 +678,13 @@ func (c *GoogleConnectionsController) validateGoogleIDToken(ctx context.Context,
 	return &googleClaims{Subject: payload.Subject, Email: claimString(payload.Claims, "email"), EmailVerified: claimBool(payload.Claims, "email_verified"), Name: claimString(payload.Claims, "name"), Picture: claimString(payload.Claims, "picture"), HostedDomain: strings.ToLower(claimString(payload.Claims, "hd")), Nonce: claimString(payload.Claims, "nonce")}, nil
 }
 
-func (c *GoogleConnectionsController) resolveLoginPrincipal(ctx context.Context, connection googleConnection, claims *googleClaims) (githubPrincipal, error) {
+func (c *GoogleConnectionsController) resolveLoginPrincipal(ctx context.Context, grant googleOAuthGrant) (githubPrincipal, error) {
+	if !grant.matches(ctx, "login") || !c.googleCurrent(ctx, grant.state) {
+		return githubPrincipal{}, errGoogleIdentityConflict
+	}
+	connection, claims := grant.connection, grant.claims
 	var identity googleIdentity
-	_, err := c.principals.loadObject(ctx, googleIdentitySecretName(connection.ID, claims.Subject), &identity)
+	snapshot, err := c.principals.loadObject(ctx, googleIdentitySecretName(connection.ID, claims.Subject), &identity)
 	if apierrors.IsNotFound(err) {
 		if !connection.AllowUserCreation {
 			return githubPrincipal{}, errors.New("user creation is disabled for this Google connection")
@@ -564,14 +694,18 @@ func (c *GoogleConnectionsController) resolveLoginPrincipal(ctx context.Context,
 			return githubPrincipal{}, createErr
 		}
 		identity = googleIdentity{ID: uuid.NewString(), PrincipalID: principal.ID, ConnectionID: connection.ID, Subject: claims.Subject, Email: claims.Email, EmailVerified: claims.EmailVerified, Name: claims.Name, AvatarURL: claims.Picture, HostedDomain: claims.HostedDomain, CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC()}
-		_, linkErr := c.linkIdentity(ctx, identity)
+		_, linkErr := c.linkIdentity(ctx, grant, identity)
 		return principal, linkErr
 	}
 	if err != nil {
 		return githubPrincipal{}, err
 	}
+	if identity.Subject != claims.Subject || identity.ConnectionID != connection.ID {
+		return githubPrincipal{}, errGoogleIdentityConflict
+	}
+	identity.version = snapshot.ResourceVersion
 	identity.Email, identity.EmailVerified, identity.Name, identity.AvatarURL, identity.HostedDomain, identity.UpdatedAt = claims.Email, claims.EmailVerified, claims.Name, claims.Picture, claims.HostedDomain, time.Now().UTC()
-	if _, err := c.linkIdentity(ctx, identity); err != nil {
+	if _, err := c.linkIdentity(ctx, grant, identity); err != nil {
 		return githubPrincipal{}, err
 	}
 	principals, err := c.principals.listPrincipals(ctx)
@@ -588,12 +722,15 @@ func (c *GoogleConnectionsController) resolveLoginPrincipal(ctx context.Context,
 
 var errGoogleIdentityConflict = errors.New("google identity belongs to another principal")
 
-func (c *GoogleConnectionsController) linkIdentity(ctx context.Context, identity googleIdentity) (bool, error) {
+func (c *GoogleConnectionsController) linkIdentity(ctx context.Context, grant googleOAuthGrant, identity googleIdentity) (bool, error) {
+	if !grant.matches(ctx, grant.state.Mode) || grant.claims.Subject != identity.Subject || grant.state.ConnectionID != identity.ConnectionID || identity.PrincipalID == "" || (grant.state.Mode == "link" && grant.state.PrincipalID != identity.PrincipalID) || !c.googleCurrent(ctx, grant.state) {
+		return false, errGoogleIdentityConflict
+	}
 	name := googleIdentitySecretName(identity.ConnectionID, identity.Subject)
 	var existing googleIdentity
 	secret, err := c.principals.loadObject(ctx, name, &existing)
 	if err == nil {
-		if existing.PrincipalID != identity.PrincipalID {
+		if (grant.state.Mode == "login" && (existing.ID != identity.ID || identity.version != secret.ResourceVersion)) || existing.ConnectionID != identity.ConnectionID || existing.Subject != identity.Subject || existing.PrincipalID != identity.PrincipalID {
 			return false, errGoogleIdentityConflict
 		}
 		identity.ID, identity.CreatedAt = existing.ID, existing.CreatedAt
@@ -608,19 +745,22 @@ func (c *GoogleConnectionsController) linkIdentity(ctx context.Context, identity
 	if !apierrors.IsNotFound(err) {
 		return false, err
 	}
+	if grant.state.Mode == "login" && identity.version != "" {
+		return false, errGoogleIdentityConflict
+	}
 	record, err := json.Marshal(identity)
 	if err != nil {
 		return false, err
 	}
 	_, err = c.client.CoreV1().Secrets(c.namespace).Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: c.namespace, Labels: map[string]string{googleIdentityLabel: "true", "agentapi.ccplant.io/connection-id": identity.ConnectionID}}, Data: map[string][]byte{"record.json": record}}, metav1.CreateOptions{})
 	if apierrors.IsAlreadyExists(err) {
-		return c.linkIdentity(ctx, identity)
+		return false, errGoogleIdentityConflict
 	}
 	return err == nil, err
 }
 
-func (c *GoogleConnectionsController) createState(ctx context.Context, connectionID, mode, principalID, returnTo, callbackURL string) (googleOAuthState, error) {
-	state := googleOAuthState{ID: uuid.NewString(), ConnectionID: connectionID, PrincipalID: principalID, ReturnTo: returnTo, CallbackURL: callbackURL, Mode: mode, Nonce: randomURLToken(32), PKCEVerifier: randomURLToken(48), ExpiresAt: time.Now().UTC().Add(googleOAuthStateTTL)}
+func (c *GoogleConnectionsController) createState(ctx context.Context, connection googleConnection, mode, principalID, returnTo, callbackURL, actor string) (googleOAuthState, error) {
+	state := googleOAuthState{ID: uuid.NewString(), ConnectionID: connection.ID, ConnectionCreated: connection.CreatedAt, ConnectionUpdated: connection.UpdatedAt, ConnectionVersion: connection.version, Actor: actor, PrincipalID: principalID, ReturnTo: returnTo, CallbackURL: callbackURL, Mode: mode, Nonce: randomURLToken(32), PKCEVerifier: randomURLToken(48), ExpiresAt: time.Now().UTC().Add(googleOAuthStateTTL)}
 	err := c.principals.createObject(ctx, googleStateSecretName(state.ID), googleOAuthStateLabel, state, nil)
 	return state, err
 }
@@ -628,7 +768,7 @@ func (c *GoogleConnectionsController) createState(ctx context.Context, connectio
 func (c *GoogleConnectionsController) loadState(ctx context.Context, id string) (googleOAuthState, *corev1.Secret, error) {
 	var state googleOAuthState
 	secret, err := c.principals.loadObject(ctx, googleStateSecretName(id), &state)
-	if err != nil || state.ID != id || time.Now().UTC().After(state.ExpiresAt) {
+	if err != nil || state.ID != id || id == "" || secret.Name != googleStateSecretName(id) || !state.valid() {
 		return state, secret, errors.New("OAuth state is invalid or expired")
 	}
 	return state, secret, nil
@@ -681,7 +821,8 @@ func (c *GoogleConnectionsController) listConnections(ctx context.Context) ([]go
 	result := make([]googleConnection, 0, len(secrets.Items))
 	for i := range secrets.Items {
 		var item googleConnection
-		if json.Unmarshal(secrets.Items[i].Data["record.json"], &item) == nil {
+		if json.Unmarshal(secrets.Items[i].Data["record.json"], &item) == nil && item.ID != "" && secrets.Items[i].Name == googleConnectionSecretName(item.ID) {
+			item.version = secrets.Items[i].ResourceVersion
 			result = append(result, item)
 		}
 	}
@@ -697,14 +838,29 @@ func (c *GoogleConnectionsController) listIdentities(ctx context.Context) ([]goo
 	result := make([]googleIdentity, 0, len(secrets.Items))
 	for i := range secrets.Items {
 		var item googleIdentity
-		if json.Unmarshal(secrets.Items[i].Data["record.json"], &item) == nil {
-			result = append(result, item)
+		if json.Unmarshal(secrets.Items[i].Data["record.json"], &item) != nil || item.ID == "" || item.PrincipalID == "" || item.ConnectionID == "" || item.Subject == "" || secrets.Items[i].Name != googleIdentitySecretName(item.ConnectionID, item.Subject) {
+			return nil, errors.New("invalid Google identity")
 		}
+		item.version = secrets.Items[i].ResourceVersion
+		result = append(result, item)
 	}
 	return result, nil
 }
 
-func (c *GoogleConnectionsController) saveConnection(ctx context.Context, connection googleConnection, clientSecret, rv string) error {
+type googleWrite interface {
+	auth.GoogleOperation
+	auth.GoogleCreate | auth.GoogleUpdate | auth.GoogleSecretSet | auth.GoogleSecretDelete
+}
+
+func saveGoogleConnection[Op googleWrite](c *GoogleConnectionsController, grant auth.GoogleGrant[Op], ctx context.Context, connection googleConnection, clientSecret, rv string) error {
+	if !grant.Matches(ctx, auth.GoogleTarget{Connection: connection.ID, Version: rv}) {
+		return echo.NewHTTPError(http.StatusForbidden)
+	}
+	var op Op
+	_, create := any(op).(auth.GoogleCreate)
+	if create != (rv == "") {
+		return echo.NewHTTPError(http.StatusConflict)
+	}
 	record, err := json.Marshal(connection)
 	if err != nil {
 		return err
@@ -730,14 +886,18 @@ func (c *GoogleConnectionsController) loadConnection(ctx context.Context, id str
 	if err := json.Unmarshal(secret.Data["record.json"], &connection); err != nil {
 		return googleConnection{}, "", "", err
 	}
+	if id == "" || connection.ID != id || secret.Name != googleConnectionSecretName(id) {
+		return googleConnection{}, "", "", errors.New("Google connection target mismatch")
+	}
+	connection.version = secret.ResourceVersion
 	return connection, string(secret.Data["client_secret"]), secret.ResourceVersion, nil
 }
 
 func (c *GoogleConnectionsController) resolveClientSecret(ctx context.Context, connection googleConnection) (string, error) {
 	switch connection.SecretSource {
 	case "encrypted":
-		_, secret, _, err := c.loadConnection(ctx, connection.ID)
-		if err != nil || secret == "" {
+		current, secret, _, err := c.loadConnection(ctx, connection.ID)
+		if err != nil || current.version != connection.version || !current.UpdatedAt.Equal(connection.UpdatedAt) || secret == "" {
 			return "", errors.New("encrypted client secret is not configured")
 		}
 		return secret, nil
@@ -753,13 +913,19 @@ func (c *GoogleConnectionsController) resolveClientSecret(ctx context.Context, c
 }
 
 func (c *GoogleConnectionsController) secretConfigured(ctx context.Context, connection googleConnection) bool {
-	_, err := c.resolveClientSecret(ctx, connection)
-	return err == nil
+	switch connection.SecretSource {
+	case "environment":
+		return os.Getenv(connection.SecretEnvironment) != ""
+	case "encrypted":
+		_, secret, _, err := c.loadConnection(ctx, connection.ID)
+		return err == nil && secret != ""
+	}
+	return false
 }
 func (c *GoogleConnectionsController) identityCount(ctx context.Context, id string) int {
 	identities, err := c.listIdentities(ctx)
 	if err != nil {
-		return 0
+		return -1
 	}
 	count := 0
 	for _, identity := range identities {
@@ -847,4 +1013,53 @@ func googleStateSecretName(id string) string      { return "agentapi-google-oaut
 func googleIdentitySecretName(connectionID, subject string) string {
 	sum := sha256.Sum256([]byte(connectionID + "\x00" + subject))
 	return "agentapi-google-identity-" + hex.EncodeToString(sum[:])
+}
+
+func googleDeleteOptions(rv string) metav1.DeleteOptions {
+	return metav1.DeleteOptions{Preconditions: &metav1.Preconditions{ResourceVersion: &rv}}
+}
+func googleActor(c echo.Context, p entities.Permission) error {
+	actor, ok := auth.AuthenticatedPrincipalFromContext(c.Request().Context())
+	user := auth.GetUserFromContext(c)
+	if !ok || user == nil || actor.StorageIdentity().ActorID != string(user.ID()) {
+		return echo.NewHTTPError(http.StatusUnauthorized)
+	}
+	if !auth.GoogleAllowed(c.Request().Context(), p) {
+		return echo.NewHTTPError(http.StatusForbidden)
+	}
+	return nil
+}
+func (s googleOAuthState) valid() bool {
+	return s.ConnectionID != "" && s.Nonce != "" && s.PKCEVerifier != "" && s.CallbackURL != "" && time.Now().Before(s.ExpiresAt) &&
+		((s.Mode == "login" && s.PrincipalID == "" && s.Actor == "") || (s.Mode == "link" && s.PrincipalID != "" && s.Actor != ""))
+}
+func (s googleOAuthState) matches(c googleConnection) bool {
+	return s.valid() && c.Enabled && (s.Mode != "login" || c.AllowLogin) && s.ConnectionID == c.ID && s.ConnectionVersion == c.version && s.ConnectionCreated.Equal(c.CreatedAt) && s.ConnectionUpdated.Equal(c.UpdatedAt)
+}
+func (c *GoogleConnectionsController) googleCurrent(ctx context.Context, state googleOAuthState) bool {
+	conn, _, _, err := c.loadConnection(ctx, state.ConnectionID)
+	if ctx.Err() != nil || err != nil || !state.matches(conn) {
+		return false
+	}
+	if state.Mode == "login" {
+		return true
+	}
+	principals, err := c.principals.listPrincipals(ctx)
+	if err != nil {
+		return false
+	}
+	for _, p := range principals {
+		if p.ID == state.PrincipalID {
+			return applicationUserID(p) == state.Actor
+		}
+	}
+	return false
+}
+
+func (c *GoogleConnectionsController) createLinkState(ctx context.Context, g auth.GoogleGrant[auth.GoogleIdentityLink], conn googleConnection, p githubPrincipal, returnTo, callback string) (googleOAuthState, error) {
+	target := auth.GoogleTarget{Connection: conn.ID, Version: conn.version, Principal: p.ID, Owner: applicationUserID(p)}
+	if !g.Matches(ctx, target) {
+		return googleOAuthState{}, errGoogleIdentityConflict
+	}
+	return c.createState(ctx, conn, "link", p.ID, returnTo, callback, target.Owner)
 }

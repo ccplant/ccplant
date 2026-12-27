@@ -12,11 +12,16 @@ import (
 var localUsernamePattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,62}$`)
 
 var (
+	ErrInvalidLocalUserUpdate = errors.New("invalid local user update")
+	ErrLocalUserDenied        = errors.New("local user access denied")
+	ErrLocalUserConflict      = errors.New("local user changed")
+	ErrLocalUserDeleted       = errors.New("local user deleted")
 	ErrLocalUserNotFound      = errors.New("local user not found")
 	ErrLocalUserAlreadyExists = errors.New("local user already exists")
 )
 
 type LocalUser struct {
+	Version     string     `json:"version,omitempty"`
 	ID          UserID     `json:"id"`
 	Username    string     `json:"username"`
 	DisplayName string     `json:"display_name"`

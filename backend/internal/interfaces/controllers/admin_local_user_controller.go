@@ -3,6 +3,7 @@ package controllers
 import (
 	"context"
 	"errors"
+	"github.com/google/uuid"
 	"net/http"
 	"strings"
 	"time"
@@ -45,12 +46,20 @@ func (c *AdminLocalUserController) Create(ctx echo.Context) error {
 	if role == "" {
 		role = entities.RoleUser
 	}
-	caller := auth.GetUserFromContext(ctx)
-	user, err := entities.NewLocalUser(req.Username, req.DisplayName, req.Email, role, caller.ID())
+	actor, authenticated := auth.AuthenticatedPrincipalFromContext(ctx.Request().Context())
+	if !authenticated {
+		return echo.NewHTTPError(401)
+	}
+	user, err := entities.NewLocalUser(req.Username, req.DisplayName, req.Email, role, entities.UserID(actor.StorageIdentity().ActorID))
 	if err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 	}
-	if err := c.users.Create(ctx.Request().Context(), user); err != nil {
+	user.Version = uuid.NewString()
+	g, ok := auth.AuthorizeLocalUser(ctx.Request().Context(), user.ID, auth.LocalUserCreate{User: *user})
+	if !ok {
+		return echo.NewHTTPError(403)
+	}
+	if err := c.users.Create(ctx.Request().Context(), g); err != nil {
 		if errors.Is(err, entities.ErrLocalUserAlreadyExists) {
 			return echo.NewHTTPError(http.StatusConflict, "user already exists")
 		}
@@ -59,29 +68,93 @@ func (c *AdminLocalUserController) Create(ctx echo.Context) error {
 	return ctx.JSON(http.StatusCreated, user)
 }
 
-func (c *AdminLocalUserController) Get(ctx echo.Context) error {
-	user, err := c.users.GetByID(ctx.Request().Context(), entities.UserID(ctx.Param("id")))
-	if errors.Is(err, entities.ErrLocalUserNotFound) {
-		return echo.NewHTTPError(http.StatusNotFound, "user not found")
+func localUserError(err error) error {
+	switch {
+	case errors.Is(err, entities.ErrLocalUserNotFound), errors.Is(err, entities.ErrLocalUserDeleted):
+		return echo.NewHTTPError(404)
+	case errors.Is(err, entities.ErrLocalUserDenied):
+		return echo.NewHTTPError(403)
+	case errors.Is(err, entities.ErrLocalUserConflict), errors.Is(err, entities.ErrInvalidUserStatusTransition):
+		return echo.NewHTTPError(409)
+	case errors.Is(err, entities.ErrInvalidLocalUserUpdate):
+		return echo.NewHTTPError(400)
+	default:
+		return echo.NewHTTPError(503)
 	}
+}
+
+func (c *AdminLocalUserController) List(ctx echo.Context) error {
+	req := ctx.Request().Context()
+	g, ok := auth.AuthorizeLocalUser(req, "", auth.LocalUserList{})
+	if !ok {
+		return echo.NewHTTPError(403)
+	}
+	users, err := c.users.List(req, g)
 	if err != nil {
-		return echo.NewHTTPError(http.StatusServiceUnavailable, "failed to read user")
+		return localUserError(err)
+	}
+	return ctx.JSON(http.StatusOK, map[string]any{"items": users})
+}
+
+func (c *AdminLocalUserController) Get(ctx echo.Context) error {
+	req := ctx.Request().Context()
+	g, ok := auth.AuthorizeLocalUser(req, entities.UserID(ctx.Param("id")), auth.LocalUserRead{})
+	if !ok {
+		return echo.NewHTTPError(403)
+	}
+	user, err := c.users.Get(req, g)
+	if err != nil {
+		return localUserError(err)
+	}
+	return ctx.JSON(http.StatusOK, user)
+}
+
+func (c *AdminLocalUserController) Update(ctx echo.Context) error {
+	var body struct {
+		DisplayName *string `json:"display_name"`
+		Email       *string `json:"email"`
+		Expected    string  `json:"expected_version"`
+	}
+	if ctx.Bind(&body) != nil || body.Expected == "" || (body.DisplayName == nil && body.Email == nil) {
+		return echo.NewHTTPError(400)
+	}
+	op := auth.LocalUserUpdate{Expected: body.Expected}
+	if body.DisplayName != nil {
+		op.DisplayName = *body.DisplayName
+		op.SetDisplayName = true
+	}
+	if body.Email != nil {
+		op.Email = *body.Email
+		op.SetEmail = true
+	}
+	req := ctx.Request().Context()
+	g, ok := auth.AuthorizeLocalUser(req, entities.UserID(ctx.Param("id")), op)
+	if !ok {
+		return echo.NewHTTPError(403)
+	}
+	user, err := c.users.Update(req, g)
+	if err != nil {
+		return localUserError(err)
 	}
 	return ctx.JSON(http.StatusOK, user)
 }
 
 func (c *AdminLocalUserController) Delete(ctx echo.Context) error {
-	if err := c.users.Delete(ctx.Request().Context(), entities.UserID(ctx.Param("id"))); errors.Is(err, entities.ErrLocalUserNotFound) {
-		return echo.NewHTTPError(http.StatusNotFound, "user not found")
-	} else if err != nil {
-		return echo.NewHTTPError(http.StatusServiceUnavailable, "failed to delete user")
+	req := ctx.Request().Context()
+	g, ok := auth.AuthorizeLocalUser(req, entities.UserID(ctx.Param("id")), auth.LocalUserDelete{})
+	if !ok {
+		return echo.NewHTTPError(403)
+	}
+	if err := c.users.Delete(req, g); err != nil {
+		return localUserError(err)
 	}
 	return ctx.NoContent(http.StatusNoContent)
 }
 
 type transitionLocalUserStatusRequest struct {
-	From entities.UserStatus `json:"from"`
-	To   entities.UserStatus `json:"to"`
+	Expected string              `json:"expected_version"`
+	From     entities.UserStatus `json:"from"`
+	To       entities.UserStatus `json:"to"`
 }
 
 // TransitionStatus applies an explicit expected-state transition. Routes to
@@ -97,22 +170,21 @@ func (c *AdminLocalUserController) TransitionStatus(ctx echo.Context) error {
 	if !allowed {
 		return echo.NewHTTPError(http.StatusConflict, "invalid user status transition")
 	}
-	user, err := c.users.TransitionStatus(ctx.Request().Context(), entities.UserID(ctx.Param("id")), req.From, req.To)
-	if errors.Is(err, entities.ErrLocalUserNotFound) {
-		return echo.NewHTTPError(http.StatusNotFound, "user not found")
+	g, ok := auth.AuthorizeLocalUser(ctx.Request().Context(), entities.UserID(ctx.Param("id")), auth.LocalUserTransition{From: req.From, To: req.To, Expected: req.Expected})
+	if !ok {
+		return echo.NewHTTPError(403)
 	}
-	if errors.Is(err, entities.ErrInvalidUserStatusTransition) {
-		return echo.NewHTTPError(http.StatusConflict, err.Error())
-	}
+	user, err := c.users.TransitionStatus(ctx.Request().Context(), g)
 	if err != nil {
-		return echo.NewHTTPError(http.StatusConflict, "failed to transition user status")
+		return localUserError(err)
 	}
 	return ctx.JSON(http.StatusOK, user)
 }
 
 type createLocalUserTokenRequest struct {
-	Name      string `json:"name"`
-	ExpiresIn string `json:"expires_in"`
+	Permissions []entities.Permission `json:"permissions,omitempty"`
+	Name        string                `json:"name"`
+	ExpiresIn   string                `json:"expires_in"`
 }
 type createLocalUserTokenResponse struct {
 	Token          APITokenMetadata `json:"token"`
@@ -128,31 +200,32 @@ func localUserPermissions(role entities.Role) []entities.Permission {
 }
 
 func (c *AdminLocalUserController) CreateToken(ctx echo.Context) error {
-	grant, err := auth.GrantAPIToken(ctx.Request().Context(), entities.PermissionAPITokenAdminIssue, entities.UserID(ctx.Param("id")), "", "")
-	if err != nil {
-		return echo.NewHTTPError(http.StatusForbidden, "admin token permission required")
-	}
-	user, err := c.users.GetByID(ctx.Request().Context(), entities.UserID(ctx.Param("id")))
-	if errors.Is(err, entities.ErrLocalUserNotFound) {
-		return echo.NewHTTPError(http.StatusNotFound, "user not found")
-	}
-	if err != nil {
-		return echo.NewHTTPError(http.StatusServiceUnavailable, "failed to read user")
-	}
-	if user.Status != entities.UserStatusActive {
-		return echo.NewHTTPError(http.StatusConflict, "user account is not active")
-	}
 	var req createLocalUserTokenRequest
 	if err := ctx.Bind(&req); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "invalid request")
 	}
-	name := strings.TrimSpace(req.Name)
+	g, ok := auth.AuthorizeLocalUser(ctx.Request().Context(), entities.UserID(ctx.Param("id")), auth.LocalUserTokenCreate{Name: req.Name, ExpiresIn: req.ExpiresIn, Permissions: req.Permissions})
+	if !ok {
+		return echo.NewHTTPError(403)
+	}
+	user, err := c.users.ForTokenCreate(ctx.Request().Context(), g)
+	if err != nil {
+		return localUserError(err)
+	}
+	if user.Status != entities.UserStatusActive {
+		return echo.NewHTTPError(409)
+	}
+	_, command, valid := g.Command(ctx.Request().Context())
+	if !valid {
+		return echo.NewHTTPError(403)
+	}
+	name := strings.TrimSpace(command.Name)
 	if name == "" || len([]rune(name)) > 64 {
 		return echo.NewHTTPError(http.StatusBadRequest, "name must be 1..64 characters")
 	}
 	duration := 720 * time.Hour
-	if req.ExpiresIn != "" {
-		duration, err = time.ParseDuration(req.ExpiresIn)
+	if command.ExpiresIn != "" {
+		duration, err = time.ParseDuration(command.ExpiresIn)
 		if err != nil || duration <= 0 || duration > 8760*time.Hour {
 			return echo.NewHTTPError(http.StatusBadRequest, "expires_in must be a positive duration no greater than 8760h")
 		}
@@ -166,9 +239,16 @@ func (c *AdminLocalUserController) CreateToken(ctx echo.Context) error {
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to generate token")
 	}
 	expires := time.Now().UTC().Add(duration)
-	actor, _ := auth.AuthenticatedPrincipalFromContext(ctx.Request().Context())
-	token := entities.NewAPIToken(id, secret, apitoken.DisplayPrefix(secret), name, entities.APITokenScopeUser, user.ID, "", localUserPermissions(user.Role), &expires, entities.UserID(actor.StorageIdentity().ActorID))
-	if err := apitokenuc.CreateGranted(ctx.Request().Context(), c.tokens, grant, entities.PermissionAPITokenAdminIssue, token); err != nil {
+	actor, authenticated := auth.AuthenticatedPrincipalFromContext(ctx.Request().Context())
+	if !authenticated {
+		return echo.NewHTTPError(401)
+	}
+	token := entities.NewAPIToken(id, secret, apitoken.DisplayPrefix(secret), name, entities.APITokenScopeUser, user.ID, "", append(localUserPermissions(user.Role), command.Permissions...), &expires, entities.UserID(actor.StorageIdentity().ActorID))
+	grant, err := auth.GrantAPIToken(ctx.Request().Context(), entities.PermissionLocalUserTokenCreate, user.ID, "", "")
+	if err != nil {
+		return echo.NewHTTPError(http.StatusForbidden, "access denied")
+	}
+	if err := apitokenuc.CreateGranted(ctx.Request().Context(), c.tokens, grant, entities.PermissionLocalUserTokenCreate, token); err != nil {
 		if errors.Is(err, auth.ErrAPITokenDenied) {
 			return echo.NewHTTPError(http.StatusForbidden, "requested permissions exceed caller permissions")
 		}
@@ -182,21 +262,23 @@ func (c *AdminLocalUserController) CreateToken(ctx echo.Context) error {
 }
 
 func (c *AdminLocalUserController) ListTokens(ctx echo.Context) error {
-	grant, err := auth.GrantAPIToken(ctx.Request().Context(), entities.PermissionAPITokenAdminList, entities.UserID(ctx.Param("id")), "", "")
-	if err != nil {
-		return echo.NewHTTPError(http.StatusForbidden, "admin token permission required")
-	}
 	id := entities.UserID(ctx.Param("id"))
-	if _, err := c.users.GetByID(ctx.Request().Context(), id); errors.Is(err, entities.ErrLocalUserNotFound) {
-		return echo.NewHTTPError(http.StatusNotFound, "user not found")
-	} else if err != nil {
-		return echo.NewHTTPError(http.StatusServiceUnavailable, "failed to read user")
+	g, ok := auth.AuthorizeLocalUser(ctx.Request().Context(), id, auth.LocalUserTokenList{})
+	if !ok {
+		return echo.NewHTTPError(403)
+	}
+	if _, err := c.users.ForTokenList(ctx.Request().Context(), g); err != nil {
+		return localUserError(err)
+	}
+	grant, err := auth.GrantAPIToken(ctx.Request().Context(), entities.PermissionLocalUserTokenList, id, "", "")
+	if err != nil {
+		return echo.NewHTTPError(http.StatusForbidden, "access denied")
 	}
 	tokens, err := c.tokens.ListByOwner(ctx.Request().Context(), id)
 	if err != nil {
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "failed to list api tokens")
 	}
-	tokens, err = grant.Filter(ctx.Request().Context(), entities.PermissionAPITokenAdminList, tokens)
+	tokens, err = grant.Filter(ctx.Request().Context(), entities.PermissionLocalUserTokenList, tokens)
 	if err != nil {
 		return echo.NewHTTPError(http.StatusForbidden, "access denied")
 	}
@@ -208,13 +290,24 @@ func (c *AdminLocalUserController) ListTokens(ctx echo.Context) error {
 }
 
 func (c *AdminLocalUserController) DeleteToken(ctx echo.Context) error {
-	grant, err := auth.GrantAPIToken(ctx.Request().Context(), entities.PermissionAPITokenAdminRevoke, entities.UserID(ctx.Param("id")), "", ctx.Param("tokenId"))
-	if err != nil {
-		return echo.NewHTTPError(http.StatusForbidden, "admin token permission required")
-	}
 	id := entities.UserID(ctx.Param("id"))
-	token, err := c.tokens.GetByID(ctx.Request().Context(), ctx.Param("tokenId"))
-	if err != nil || token.UserID() != id {
+	g, ok := auth.AuthorizeLocalUser(ctx.Request().Context(), id, auth.LocalUserTokenDelete{TokenID: ctx.Param("tokenId")})
+	if !ok {
+		return echo.NewHTTPError(403)
+	}
+	if _, err := c.users.ForTokenDelete(ctx.Request().Context(), g); err != nil && !errors.Is(err, entities.ErrLocalUserDeleted) {
+		return localUserError(err)
+	}
+	_, op, valid := g.Command(ctx.Request().Context())
+	if !valid {
+		return echo.NewHTTPError(403)
+	}
+	grant, err := auth.GrantAPIToken(ctx.Request().Context(), entities.PermissionLocalUserTokenDelete, id, "", op.TokenID)
+	if err != nil {
+		return echo.NewHTTPError(http.StatusForbidden, "access denied")
+	}
+	token, err := c.tokens.GetByID(ctx.Request().Context(), op.TokenID)
+	if err != nil || token.Scope() != entities.APITokenScopeUser || token.UserID() != id {
 		return echo.NewHTTPError(http.StatusNotFound, "api token not found")
 	}
 	revocation, ok := grant.Revoke(ctx.Request().Context(), token)

@@ -81,6 +81,6 @@ func TestAPITokenPermissions(t *testing.T) {
 	_, teamChild := issue(service, a, "session:read")
 	request(t, service, http.MethodDelete, teamChild, nil, nil, http.StatusNoContent)
 	request(t, owner, http.MethodGet, teamChild, nil, nil, http.StatusNotFound)
-	restricted, _ := issue(owner, "", "api_token:admin_list")
+	restricted, _ := issue(owner, "", "local_user:token_list")
 	request(t, restricted, http.MethodGet, "/admin/users/unrelated/api-tokens", nil, nil, http.StatusForbidden)
 }
