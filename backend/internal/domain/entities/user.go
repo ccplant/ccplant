@@ -212,7 +212,7 @@ func NewUser(id UserID, userType UserType, username string) *User {
 		username:    username,
 		status:      UserStatusActive,
 		roles:       []Role{RoleUser},
-		permissions: append([]Permission{PermissionSessionCreate, PermissionSessionRead}, append(WorkspacePermissions(), SandboxPolicyPermissions()...)...),
+		permissions: append([]Permission{PermissionSessionCreate, PermissionSessionRead}, DefaultInteractiveResourcePermissions()...),
 		createdAt:   now,
 		lastUsedAt:  &now,
 	}
@@ -231,7 +231,7 @@ func NewGitHubUser(id UserID, username, email string, githubInfo *GitHubUserInfo
 		email:       &email,
 		status:      UserStatusActive,
 		roles:       []Role{RoleUser},
-		permissions: append([]Permission{PermissionSessionCreate, PermissionSessionRead}, append(WorkspacePermissions(), SandboxPolicyPermissions()...)...),
+		permissions: append([]Permission{PermissionSessionCreate, PermissionSessionRead}, DefaultInteractiveResourcePermissions()...),
 		createdAt:   now,
 		lastUsedAt:  &now,
 		githubInfo:  githubInfo,
@@ -442,7 +442,7 @@ func (u *User) HasPermission(permission Permission) bool {
 	if slices.Contains(StoragePermissions(), permission) {
 		return (!u.namedAPIToken && u.IsAdmin()) || slices.Contains(u.permissions, permission) || slices.Contains(u.storageDefaults, permission)
 	}
-	if slices.Contains(SandboxPolicyPermissions(), permission) {
+	if slices.Contains(SlackIdentityPermissions(), permission) || slices.Contains(SandboxPolicyPermissions(), permission) {
 		return (!u.namedAPIToken && u.IsAdmin()) || slices.Contains(u.permissions, permission)
 	}
 	if slices.Contains(SettingsSecretPermissions(), permission) {
