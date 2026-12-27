@@ -736,6 +736,61 @@
           "schema": { "type": "string" }
         }
       ],
+      "post": {
+        "operationId": "grantTeamMembership",
+        "summary": "Grant direct membership in a ccplant team",
+        "tags": [
+          "Settings"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "principal_id",
+                  "expected_generation"
+                ],
+                "properties": {
+                  "principal_id": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "expected_generation": {
+                    "type": "integer",
+                    "format": "int64",
+                    "minimum": 0
+                  },
+                  "role": {
+                    "type": "string",
+                    "enum": [
+                      "member"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Membership changed"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "403": {
+            "description": "Operation or scope denied"
+          },
+          "404": {
+            "description": "Team not found"
+          },
+          "409": {
+            "description": "Stale generation or sync in progress"
+          }
+        }
+      },
       "get": {
         "summary": "Get persisted team membership",
         "operationId": "getTeamMembers",
@@ -751,6 +806,119 @@
           },
           "403": { "description": "Team access denied" },
           "404": { "description": "Team not found" }
+        }
+      }
+    },
+    "/teams/{team}/members/{principal}": {
+      "parameters": [
+        {
+          "name": "team",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "principal",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "patch": {
+        "operationId": "setTeamMembershipRole",
+        "summary": "Change the role of a direct member",
+        "tags": [
+          "Settings"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "role",
+                  "expected_generation"
+                ],
+                "properties": {
+                  "principal_id": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "role": {
+                    "type": "string",
+                    "enum": [
+                      "member",
+                      "admin"
+                    ]
+                  },
+                  "expected_generation": {
+                    "type": "integer",
+                    "format": "int64",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Membership changed"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "403": {
+            "description": "Operation or scope denied"
+          },
+          "404": {
+            "description": "Team not found"
+          },
+          "409": {
+            "description": "Stale generation or sync in progress"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "revokeTeamMembership",
+        "summary": "Remove direct membership without modifying GitHub",
+        "tags": [
+          "Settings"
+        ],
+        "parameters": [
+          {
+            "name": "expected_generation",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Membership changed"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "403": {
+            "description": "Operation or scope denied"
+          },
+          "404": {
+            "description": "Team not found"
+          },
+          "409": {
+            "description": "Stale generation or sync in progress"
+          }
         }
       }
     },
@@ -9560,6 +9728,7 @@
         "type": "object",
         "required": ["principal_id", "login", "sources", "role"],
         "properties": {
+          "direct": { "type": "boolean" },
           "principal_id": { "type": "string" },
           "login": { "type": "string" },
           "role": { "type": "string", "enum": ["admin", "member"] },
@@ -9577,8 +9746,10 @@
       },
       "TeamMembershipState": {
         "type": "object",
-        "required": ["members", "unlinked_external_member_count", "sync"],
+        "required": ["generation", "capabilities", "members", "unlinked_external_member_count", "sync"],
         "properties": {
+          "generation": { "type": "integer", "format": "int64" },
+          "capabilities": { "type": "object", "additionalProperties": { "type": "boolean" } },
           "members": { "type": "array", "items": { "$ref": "#/components/schemas/TeamMember" } },
           "unlinked_external_member_count": { "type": "integer" },
           "sync": {

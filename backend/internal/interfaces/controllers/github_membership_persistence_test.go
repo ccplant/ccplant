@@ -9,7 +9,9 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 type membershipSnapshotRepo struct {
@@ -43,7 +45,9 @@ func (r *membershipSnapshotRepo) Replace(context.Context, *entities.TeamMembersh
 func (r *membershipSnapshotRepo) ReleaseSync(context.Context, string, string) error {
 	panic("not used")
 }
-func (r *membershipSnapshotRepo) Delete(context.Context, string) error { panic("not used") }
+func (r *membershipSnapshotRepo) Delete(context.Context, *entities.TeamConfig, auth.TeamMutation) error {
+	panic("not used")
+}
 
 func TestResolveTeamMembershipsUsesPersistedSnapshotAndLinkedIdentity(t *testing.T) {
 	t.Parallel()
@@ -55,6 +59,7 @@ func TestResolveTeamMembershipsUsesPersistedSnapshotAndLinkedIdentity(t *testing
 	require.NoError(t, err)
 	require.True(t, created)
 	controller.SetMembershipRepository(&membershipSnapshotRepo{snapshots: []*entities.TeamMembershipSnapshot{{
+		SyncedAt:        time.Now().UTC(),
 		TeamPrincipalID: "team-01ARZ3NDEKTSV4RRFFQ69G5FAV",
 		ExternalMembers: []entities.ExternalTeamMember{{ConnectionID: "github", GitHubUserID: 42, Login: "alice", Sources: []entities.ExternalTeamRef{{ConnectionID: "github", Organization: "acme", TeamSlug: "platform"}}}},
 		Members:         []entities.TeamMember{{PrincipalID: "principal-1", Login: "alice", Sources: []entities.ExternalIdentityRef{{ConnectionID: "github", GitHubUserID: 42}}}},
@@ -103,6 +108,7 @@ func TestResolveTeamMembershipsForBuiltInOAuthUser(t *testing.T) {
 	principal, err := controller.getOrCreatePrincipal(ctx, "github:42")
 	require.NoError(t, err)
 	controller.SetMembershipRepository(&membershipSnapshotRepo{snapshots: []*entities.TeamMembershipSnapshot{{
+		SyncedAt:        time.Now().UTC(),
 		ExternalMembers: []entities.ExternalTeamMember{{GitHubUserID: 42, Sources: []entities.ExternalTeamRef{{Organization: "acme", TeamSlug: "platform"}}}},
 		Members:         []entities.TeamMember{{PrincipalID: principal.ID, Sources: []entities.ExternalIdentityRef{{GitHubUserID: 42}}}},
 	}}})
@@ -142,4 +148,20 @@ func TestResolveTeamMembershipsFallsBackForLinkedConnectionWithoutSnapshotMember
 	require.NoError(t, err)
 	require.False(t, resolved, "live GHES teams must be preserved until a durable snapshot contains memberships")
 	require.Empty(t, memberships)
+}
+
+func TestMembershipExpiryDoesNotRestoreSnapshotOnProviderFailure(t *testing.T) {
+	now := time.Now()
+	s := &entities.TeamMembershipSnapshot{SyncedAt: now, TeamPrincipalID: "team-a", Members: []entities.TeamMember{{PrincipalID: "alice", Sources: []entities.ExternalIdentityRef{{GitHubUserID: 42}}}}, ExternalMembers: []entities.ExternalTeamMember{{GitHubUserID: 42, Sources: []entities.ExternalTeamRef{{Organization: "org", TeamSlug: "dev"}}}}}
+	require.True(t, s.Fresh(now.Add(5*time.Minute-time.Nanosecond)))
+	require.False(t, s.Fresh(now.Add(5*time.Minute)))
+	require.False(t, s.Fresh(now.Add(-time.Second)))
+	s.SyncedAt = now.Add(-5 * time.Minute)
+	client := fake.NewSimpleClientset()
+	client.PrependReactor("list", "secrets", func(k8stesting.Action) (bool, runtime.Object, error) { return true, nil, context.DeadlineExceeded })
+	c := NewGitHubConnectionsController(client, "test", "")
+	c.SetMembershipRepository(&membershipSnapshotRepo{snapshots: []*entities.TeamMembershipSnapshot{s}})
+	got, _, err := c.ResolveTeamMemberships(t.Context(), "alice")
+	require.Error(t, err)
+	require.Empty(t, got)
 }

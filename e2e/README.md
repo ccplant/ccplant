@@ -475,4 +475,6 @@ go test -tags=e2e -v ./scenarios/api -run '^TestSessionPersistenceSuspendResume$
 
 `api.settings.memory-grant` は一意なテスト用データを個人・チーム別に保存し、検索・参照、他チームの拒否、更新・削除時の版競合、トークン取消後の拒否を確認します。検索はテストのマーカーに限定し、作成した ID のみを削除します。
 
+`api.settings.team-membership` は管理者認証でテスト専用ユーザーとチーム、短期トークンを作成し、直接付与、ロール変更、競合、解除時のチームスコープとトークン失効を確認します。GitHub の所属や外部サービスを変更せず、テスト後に作成データを削除します。
+
 `api.settings.system-settings-grant` は専用 Preview の管理者で一時トークンを発行し、参照・履歴一覧・更新の分離、失効、版競合を確認します。実環境の設定を保存しないよう更新には一致しない基底版を使用します。

@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/config"
 )
 
@@ -187,4 +188,45 @@ func TestTeamMembershipResolverIncludesOwnedTeam(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, resolved)
 	require.Equal(t, []string{team.TeamID()}, teamIDs)
+}
+
+type membershipSource struct {
+	direct []string
+	err    error
+}
+
+func (m *membershipSource) ResolveTeamMemberships(context.Context, string) ([]auth.GitHubTeamMembership, bool, error) {
+	return nil, false, nil
+}
+func (m *membershipSource) ApplicationMemberships(context.Context, string) ([]auth.GitHubTeamMembership, bool, error) {
+	return []auth.GitHubTeamMembership{{Organization: "org", TeamSlug: "dev"}}, false, m.err
+}
+func (m *membershipSource) DirectTeamIDs(context.Context, string) ([]string, error) {
+	return m.direct, nil
+}
+
+func TestMembershipAPIKeyRefreshAndDirectIsolation(t *testing.T) {
+	service := NewSimpleAuthService()
+	team := entities.NewTeamConfig("team-1", nil, nil)
+	team.SetPrincipalID(team.TeamID())
+	team.SetOwnerIDs([]string{"owner"})
+	team.SetExternalTeams([]entities.ExternalTeamBinding{{Organization: "org", TeamSlug: "private"}})
+	repo := &memoryTeamConfigRepository{teams: map[string]*entities.TeamConfig{team.TeamID(): team}}
+	service.SetTeamMembershipResolver(repo, nil)
+	source := &membershipSource{direct: []string{team.TeamID()}}
+	service.SetGitHubMembershipResolver(source)
+	token := entities.NewAPIToken("id", "fixture-membership", "fixture", "test", entities.APITokenScopeUser, "alice", "", entities.MembershipPermissions(), nil, "alice")
+	require.NoError(t, service.LoadAPIToken(t.Context(), token))
+	user, err := service.ValidateAPIKey(t.Context(), token.Secret())
+	require.NoError(t, err)
+	require.True(t, user.IsMemberOfTeam("team-1"))
+	require.True(t, user.IsMemberOfTeam("org/dev"))
+	require.False(t, user.IsMemberOfTeam("org/private"))
+	source.err = context.DeadlineExceeded
+	source.direct = nil
+	current, err := service.ValidateAPIKey(t.Context(), token.Secret())
+	require.NoError(t, err)
+	require.False(t, current.IsMemberOfTeam("org/dev"))
+	require.False(t, current.IsMemberOfTeam("team-1"))
+	require.True(t, user.IsMemberOfTeam("team-1"))
 }

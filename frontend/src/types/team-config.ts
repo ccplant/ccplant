@@ -6,6 +6,7 @@ export interface TeamConfig {
 }
 
 export interface TeamMember {
+  direct?: boolean
   principal_id: string
   login: string
   role: 'admin' | 'member'
@@ -13,6 +14,8 @@ export interface TeamMember {
 }
 
 export interface TeamMembershipState {
+  generation: number
+  capabilities: { grant: boolean; revoke: boolean; role: boolean; sync: boolean }
   members: TeamMember[]
   unlinked_external_member_count: number
   sync: {

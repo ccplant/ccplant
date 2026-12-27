@@ -69,7 +69,8 @@ const (
 	addonPermissionVersion               = 22
 	memoryPermissionVersion              = 23
 	systemSettingsPermissionVersion      = 25
-	explicitAPITokenPermissionVersion    = systemSettingsPermissionVersion
+	membershipPermissionVersion          = 26
+	explicitAPITokenPermissionVersion    = membershipPermissionVersion
 )
 
 // apiTokenMetadataJSON is the JSON representation of token metadata stored in
@@ -361,6 +362,9 @@ func (r *KubernetesAPITokenRepository) fromSecret(secret *corev1.Secret) (*entit
 	if meta.PermissionVersion < teamPermissionVersion {
 		perms = entities.InheritLegacyTeamPermissions(perms, false)
 	}
+	if meta.PermissionVersion < membershipPermissionVersion {
+		perms = entities.InheritLegacyMembershipPermissions(perms, false)
+	}
 	if meta.PermissionVersion < storagePermissionVersion {
 		perms = entities.InheritLegacyStoragePermissions(perms)
 	}
@@ -474,6 +478,9 @@ func (r *KubernetesAPITokenRepository) fromSecret(secret *corev1.Secret) (*entit
 	}
 	if meta.PermissionVersion < teamPermissionVersion {
 		token.MarkLegacyTeamPermissions()
+	}
+	if meta.PermissionVersion < membershipPermissionVersion {
+		token.MarkLegacyMembershipPermissions()
 	}
 	if meta.PermissionVersion < sandboxDomainPermissionVersion {
 		token.MarkLegacySandboxDomainPermissions()

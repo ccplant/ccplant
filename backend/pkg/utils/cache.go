@@ -13,7 +13,7 @@ type TTLCacheItem struct {
 
 // IsExpired checks if the cache item has expired
 func (item TTLCacheItem) IsExpired() bool {
-	return time.Now().After(item.ExpiresAt)
+	return !time.Now().Before(item.ExpiresAt)
 }
 
 // TTLCache is a thread-safe cache with TTL (Time To Live) support
@@ -115,4 +115,11 @@ func (c *TTLCache) StartCleanupGoroutine(interval time.Duration) {
 			c.CleanupExpired()
 		}
 	}()
+}
+
+// Deadline exposes the original expiry without renewing a cache entry.
+func (c *TTLCache) Deadline(key string) time.Time {
+	c.mutex.RLock()
+	defer c.mutex.RUnlock()
+	return c.items[key].ExpiresAt
 }

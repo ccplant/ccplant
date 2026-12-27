@@ -401,7 +401,7 @@ func attachStoragePrincipal(c echo.Context, authzCtx *AuthorizationContext) {
 					}
 				}
 			}
-			for _, p := range append(entities.APITokenPermissions(), entities.TeamPermissions()...) {
+			for _, p := range append(append(entities.APITokenPermissions(), entities.TeamPermissions()...), entities.MembershipPermissions()...) {
 				if user.HasPermission(p) {
 					actor.snapshot.permissions = append(actor.snapshot.permissions, p)
 				}
