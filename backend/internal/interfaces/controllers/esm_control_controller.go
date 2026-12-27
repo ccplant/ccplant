@@ -2,13 +2,16 @@ package controllers
 
 import (
 	"context"
+	"errors"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
 	"github.com/labstack/echo/v4"
 	core "github.com/takutakahashi/agentapi-proxy/internal/core/esmcontrol"
 	sessionrunner "github.com/takutakahashi/agentapi-proxy/internal/core/sessionrunner"
+	repositories "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/pkg/telemetry"
 )
 
@@ -16,6 +19,7 @@ type ESMControlController struct {
 	store       core.Store
 	provisioner *ProvisionerController
 	managers    sessionrunner.Store
+	routes      repositories.SessionRouteRepository
 }
 
 func NewESMControlController(store core.Store, provisioner *ProvisionerController, managerStores ...sessionrunner.Store) *ESMControlController {
@@ -86,11 +90,55 @@ func (g esmGrant) valid(c *ESMControlController, ctx echo.Context, method string
 	return ok && current == g
 }
 
-// Direct runtime and ESM share the queue implementation. Never forward
-// session commands, even when a queue key collides with a manager ID.
+func (c *ESMControlController) SetRoutes(routes repositories.SessionRouteRepository) {
+	c.routes = routes
+}
+
+var workloadSegment = regexp.MustCompile("^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$")
+
+// The manager may retire an assigned workload but cannot read its session.
+// Check the live assignment when issuing the command, before the runner disappears.
+func (c *ESMControlController) assignedWorkload(ctx context.Context, cmd core.Command) (bool, error) {
+	if c.routes == nil || c.managers == nil || cmd.CreatedAt.IsZero() || !time.Now().Before(cmd.Deadline) {
+		return false, nil
+	}
+	get := c.routes.Get
+	if fresh, ok := c.routes.(interface {
+		GetFresh(context.Context, string) (*repositories.SessionRoute, error)
+	}); ok {
+		get = fresh.GetFresh
+	}
+	r, err := get(ctx, cmd.SessionID)
+	if err != nil {
+		return false, err
+	}
+	if r == nil || r.Transport != repositories.SessionRouteTransportDirectRuntime ||
+		r.SessionID != cmd.SessionID || r.ManagerID != cmd.ManagerID || r.RemoteSessionID != cmd.RemoteSessionID ||
+		r.Generation <= 0 || r.Pool == "" || r.RuntimeTokenHash == "" || (r.DeletionRequestID != "" && r.DeletionRequestID != cmd.ID) {
+		return false, nil
+	}
+	a, err := c.managers.GetAllocation(ctx, r.SessionID)
+	if err != nil && !errors.Is(err, sessionrunner.ErrNotFound) {
+		return false, err
+	}
+	if err != nil || a == nil || a.SessionID != r.SessionID || a.ManagerID != r.ManagerID || a.RunnerID != r.RemoteSessionID ||
+		a.Generation != r.Generation || a.Pool != r.Pool || a.RuntimeTokenHash != r.RuntimeTokenHash || a.CreatedAt.After(cmd.CreatedAt) {
+		return false, nil
+	}
+	runner, err := c.managers.GetRunner(ctx, a.RunnerID)
+	if err != nil && !errors.Is(err, sessionrunner.ErrNotFound) {
+		return false, err
+	}
+	return err == nil && runner != nil && runner.ID == a.RunnerID && runner.ManagerID == r.ManagerID && runner.Pool == r.Pool && !runner.CreatedAt.After(cmd.CreatedAt), nil
+}
+
 func managementCommand(cmd core.Command, id string) bool {
-	if id == "" || cmd.ManagerID != id || cmd.ID == "" || cmd.RemoteSessionID != "" {
+	if id == "" || cmd.ManagerID != id || cmd.ID == "" {
 		return false
+	}
+	if cmd.RemoteSessionID != "" {
+		return cmd.SessionID != "" && cmd.SessionID != id && cmd.CancelRequestID == "" && cmd.Method == http.MethodDelete &&
+			workloadSegment.MatchString(cmd.RemoteSessionID) && cmd.Path == "/api/v1/sessions/"+cmd.RemoteSessionID && cmd.RawQuery == "" && len(cmd.Body) == 0
 	}
 	if cmd.CancelRequestID != "" {
 		return cmd.Method == "" && cmd.Path == "" && len(cmd.Body) == 0
@@ -125,15 +173,42 @@ func (c *ESMControlController) WaitCommands(ctx echo.Context) error {
 	if !grant.valid(c, ctx, http.MethodGet) {
 		return ctx.NoContent(http.StatusUnauthorized)
 	}
-	for _, cmd := range commands {
-		if !managementCommand(cmd, managerID) {
-			return ctx.NoContent(http.StatusForbidden)
-		}
-	}
 	if len(commands) == 0 {
 		return ctx.NoContent(http.StatusNoContent)
 	}
-	return ctx.JSON(http.StatusOK, map[string]interface{}{"commands": commands, "next_cursor": commands[len(commands)-1].StreamID})
+	// Advance across rejected entries too. Retrying the same batch would starve
+	// every subsequent status request. Never ACK past outstanding valid commands.
+	allowed := make([]core.Command, 0, len(commands))
+	cursor := commands[len(commands)-1].StreamID
+	for i, cmd := range commands {
+		if !managementCommand(cmd, managerID) {
+			continue
+		}
+		if cmd.RemoteSessionID != "" {
+			assigned, lookupErr := c.assignedWorkload(ctx.Request().Context(), cmd)
+			if lookupErr != nil {
+				// Preserve the failed entry for retry, without replaying a successful prefix.
+				if i == 0 {
+					return ctx.NoContent(http.StatusServiceUnavailable)
+				}
+				cursor = commands[i-1].StreamID
+				break
+			}
+			if !assigned {
+				// Release the pending deletion so a caller can retry against the current route.
+				c.rejectWorkloadDelete(ctx.Request().Context(), cmd)
+				continue
+			}
+			// The local worker signs the request itself.
+			cmd.Headers = nil
+			cmd.SessionID = ""
+		}
+		allowed = append(allowed, cmd)
+	}
+	if !grant.valid(c, ctx, http.MethodGet) {
+		return ctx.NoContent(http.StatusUnauthorized)
+	}
+	return ctx.JSON(http.StatusOK, map[string]interface{}{"commands": allowed, "next_cursor": cursor})
 }
 
 func (c *ESMControlController) AppendFrames(ctx echo.Context) error {
@@ -202,4 +277,14 @@ func (c *ESMControlController) AppendFrames(ctx echo.Context) error {
 		}
 	}
 	return ctx.JSON(http.StatusAccepted, map[string]string{"accepted_through": last})
+}
+
+// Rejections never acknowledge a stream offset or reveal a session to a worker.
+// A failed response write must not block unrelated management commands.
+func (c *ESMControlController) rejectWorkloadDelete(ctx context.Context, cmd core.Command) {
+	owned, err := c.store.RequestBelongsToManager(ctx, cmd.ID, cmd.ManagerID)
+	if err != nil || !owned {
+		return
+	}
+	_, _ = c.store.AppendFrames(ctx, cmd.ID, []core.ResponseFrame{{ID: "rejected-" + cmd.ID, RequestID: cmd.ID, Status: http.StatusForbidden, Done: true, CreatedAt: time.Now().UTC()}})
 }

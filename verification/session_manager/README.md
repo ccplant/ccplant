@@ -13,6 +13,7 @@
 |GET /admin/session-managers/:id/logs (adminLogs)|admin|管理者かつ admin_logs、明示 system のみ|grantManager → matches → proxyManagerLogs|AdminManagerAndSessionLogs, ManagerGrantRequestOperationAndOwner|
 |GET I/runtime-profile,version、POST I/heartbeat (profile,version,heartbeat)|キャッシュと ID 代替|当該有効 Manager|authenticateManager → プロファイル・版・在庫のみ。heartbeat は入力後と生存記録前にも照合|ManagerAuthenticationRechecksVerifiedCredential, SessionManagerHeartbeatRejectsStaleManagerID|
 |GET E/commands, POST E/frames (commands,frames)|接続トークン|登録 Manager または統合レコードのない旧設定の接続先|issue → esmGrant.valid、managementCommand、RequestBelongsToManager、ACK は CommandAt|ESMControlRechecksLongPoll, ESMControlCommandBoundary, RedisStoreWaitingFrameReadDoesNotPoll|
+|GET E/commands 内の workload 削除 (workloadDelete)|接続トークン|担当 Manager のみ|assignedWorkload で配信時に経路・割当・世代・Pool・Runner を再照合。本文・クエリなしの対象限定 DELETE のみ。転送ヘッダーと公開 Session ID は除去。拒否時も読取位置を進める|ESMWorkloadDeleteAndStatus|
 |PUT I/sessions/:sessionId/managed-files (managedFiles)|Manager 接続|実行中の割当先 Runner|persistenceRoute → CredentialRunnerContext → BindManagedFiles → SaveFiles / SaveFilesIfUnchanged|SaveManagerManagedFilesPersistsInParentStore, ManagerPersistenceRejectsStaleRunner|
 |PUT/GET I/sessions/:sessionId/template-snapshots/:snapshotId (upload,download)|Manager 接続|同上、対象テンプレートと復元先の所有範囲|authorizeManagerSnapshot → 型別 grant.matches → 保存 EOF / 読み出し後にも再照合|ManagerTemplateSnapshotBindsWorkspaceToSessionRoute, ManagerPersistenceRejectsStaleRunner|
 

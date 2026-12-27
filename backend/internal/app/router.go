@@ -380,6 +380,9 @@ func NewRouter(e *echo.Echo, server *Server) *Router {
 	if esmControlController == nil && server.esmControlStore != nil && server.sessionRunnerStore != nil {
 		esmControlController = controllers.NewESMControlController(server.esmControlStore, nil, server.sessionRunnerStore)
 	}
+	if esmControlController != nil {
+		esmControlController.SetRoutes(server.sessionRouteRepo)
+	}
 	// Direct Session Pod runtime transport only depends on the shared control
 	// store and durable session routes. Parent proxies using the unified
 	// session-manager registry have neither a local Kubernetes manager nor the
