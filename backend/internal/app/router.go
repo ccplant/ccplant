@@ -767,7 +767,14 @@ func (r *Router) registerCoreRoutes() error {
 func (r *Router) registerSessionProxyRoutes() {
 	// Session proxy route must be registered after all proxy-level routes so
 	// paths such as /resources/transfer are not treated as session IDs.
-	r.echo.Any("/:sessionId/*", r.handlers.sessionController.RouteToSession)
+	r.echo.Any("/:sessionId/*", func(ctx echo.Context) error {
+		// The retired Task paths must never reach a runtime via the catch-all.
+		switch ctx.Param("sessionId") {
+		case "tasks", "task-groups":
+			return echo.ErrNotFound
+		}
+		return r.handlers.sessionController.RouteToSession(ctx)
+	})
 
 	// Add explicit OPTIONS handler for session proxy routes to ensure CORS preflight works
 	r.echo.OPTIONS("/:sessionId/*", func(c echo.Context) error {

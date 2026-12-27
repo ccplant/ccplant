@@ -1350,6 +1350,13 @@ scenarios:
       live_session: true
       pool: ""
       agent_type: pi
+  - id: api.auth.retired-task
+    category: auth
+    description: Task と Task Group の廃止済み操作を本人・個人トークン・チームトークンから実行できないことを検査する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestRetiredTaskRoutes
+    timeout: 3m
   - id: api.session.pool-permissions
     category: session
     description: Pool管理と利用を分離し、チーム越境・最終管理者の削除・失効後の参照を拒否する

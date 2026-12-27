@@ -262,15 +262,11 @@ func NewServer(cfg *config.Config, verbose bool) *Server {
 			}
 			apiKVClient = client
 		}
-		var wrapPersistence bool
-		applicationKVStore, wrapPersistence, err = buildApplicationKVStore(cfg.KVStore, apiKVClient)
+		applicationKVStore, _, err = buildApplicationKVStore(cfg.KVStore, apiKVClient)
 		if err != nil {
 			log.Fatalf("[SERVER] Failed to initialize API KV store: %v", err)
 		}
-		persistenceClient = apiKVClient
-		if wrapPersistence {
-			persistenceClient = kvstore.NewKubernetesAdapter(apiKVClient, applicationKVStore)
-		}
+		persistenceClient = kvstore.ApplicationPersistence(apiKVClient, applicationKVStore)
 		log.Printf("[SERVER] Public API connected to isolated session manager: %s", cfg.SessionManager.APIURL)
 	} else {
 		// Legacy/test composition remains available for local development. The
@@ -290,14 +286,11 @@ func NewServer(cfg *config.Config, verbose bool) *Server {
 		// composition as well as in the isolated session-manager composition.
 		namespace = resolveApplicationNamespace(k8sSessionManager.GetNamespace())
 		persistenceClient = k8sSessionManager.GetClient()
-		var wrapPersistence bool
-		applicationKVStore, wrapPersistence, err = buildApplicationKVStore(cfg.KVStore, persistenceClient)
+		applicationKVStore, _, err = buildApplicationKVStore(cfg.KVStore, persistenceClient)
 		if err != nil {
 			log.Fatalf("Failed to initialize application KV store: %v", err)
 		}
-		if wrapPersistence {
-			persistenceClient = kvstore.NewKubernetesAdapter(persistenceClient, applicationKVStore)
-		}
+		persistenceClient = kvstore.ApplicationPersistence(persistenceClient, applicationKVStore)
 	}
 	if backend := configuredKVBackend(cfg.KVStore); backend == "libsql" || backend == "libsql-encrypted" || backend == "postgres-encrypted" {
 		destinationName := cfg.KubernetesSession.SettingsBaseSecret
@@ -1068,7 +1061,7 @@ func buildKVBackend(cfg config.KVStoreBackendConfig, kubeClient kubernetes.Inter
 func buildKVBackendContext(ctx context.Context, cfg config.KVStoreBackendConfig, kubeClient kubernetes.Interface) (kvstore.Store, error) {
 	switch cfg.Backend {
 	case "", "kubernetes":
-		return kvstore.NewKubernetesStore(kubeClient), nil
+		return kvstore.ForApplication(kvstore.NewKubernetesStore(kubeClient)), nil
 	case "libsql", "libsql-encrypted":
 		if strings.TrimSpace(cfg.DatabaseURL) == "" {
 			return nil, errors.New("database_url is required for libSQL")
@@ -1080,7 +1073,7 @@ func buildKVBackendContext(ctx context.Context, cfg config.KVStoreBackendConfig,
 			return nil, err
 		}
 		if cfg.Backend == "libsql" {
-			return store, nil
+			return kvstore.ForApplication(store), nil
 		}
 		cfg.Encryption.Keys = cfg.Encryption.EffectiveKeys()
 		if cfg.Encryption.ActiveKeyID == "" || len(cfg.Encryption.Keys) == 0 {
@@ -1092,7 +1085,7 @@ func buildKVBackendContext(ctx context.Context, cfg config.KVStoreBackendConfig,
 			_ = store.Close()
 			return nil, fmt.Errorf("configure KV encryption: %w", err)
 		}
-		encrypted, err := kvstore.NewEncryptedStore(store, keyring)
+		encrypted, err := kvstore.NewEncryptedStore(kvstore.ForApplication(store), keyring)
 		if err != nil {
 			_ = store.Close()
 			return nil, err
@@ -1117,7 +1110,7 @@ func buildKVBackendContext(ctx context.Context, cfg config.KVStoreBackendConfig,
 			_ = store.Close()
 			return nil, fmt.Errorf("configure KV encryption: %w", err)
 		}
-		encrypted, err := kvstore.NewEncryptedStore(store, keyring)
+		encrypted, err := kvstore.NewEncryptedStore(kvstore.ForApplication(store), keyring)
 		if err != nil {
 			_ = store.Close()
 			return nil, err
@@ -1335,7 +1328,7 @@ func (s *Server) GetApplicationKVStore() kvstore.Store {
 	if s.kvStore != nil {
 		return s.kvStore
 	}
-	return kvstore.NewKubernetesStore(s.persistenceClient)
+	return kvstore.ForApplication(kvstore.NewKubernetesStore(s.persistenceClient))
 }
 
 // ResolveApplicationUserIDForGitHubUser maps a GitHub webhook sender to the

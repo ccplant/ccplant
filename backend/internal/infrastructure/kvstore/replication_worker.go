@@ -69,6 +69,9 @@ func newReplicationWorker(primary, secondary Store, open func(context.Context) (
 }
 
 func (w *replicationWorker) enqueue(record Record) {
+	if taskRecord(record) {
+		return
+	}
 	key := replicationKey{record.Kind, record.Namespace, record.Key}
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -150,6 +153,11 @@ func (w *replicationWorker) finish(key replicationKey, job *replicationJob, err 
 	}
 	now := time.Now()
 	switch {
+	case errors.Is(err, errRetiredTask):
+		// A retired resource cannot become eligible through retries.
+		replicationDropped.WithLabelValues("retired_task").Inc()
+		replicationDepth.Dec()
+		delete(w.jobs, key)
 	case err != nil:
 		job.backoff = min(max(w.limits.retryMin, 2*job.backoff), w.limits.retryMax)
 		job.readyAt = now.Add(job.backoff)
@@ -201,6 +209,9 @@ func (w *replicationWorker) drain() error {
 }
 
 func (w *replicationWorker) reconcile(key replicationKey) error {
+	if retiredTask(key.kind, key.key, nil) {
+		return errRetiredTask
+	}
 	ctx, cancel := context.WithTimeout(w.ctx, w.limits.attemptTimeout)
 	defer cancel()
 	secondary, err := w.destination(ctx)
@@ -216,6 +227,9 @@ func (w *replicationWorker) reconcile(key replicationKey) error {
 		if err != nil && !errors.Is(err, ErrNotFound) {
 			return err
 		}
+		if taskRecord(current) {
+			return errRetiredTask
+		}
 		missing := errors.Is(err, ErrNotFound)
 		// A native read can complete after its deadline.
 		if err := ctx.Err(); err != nil {
@@ -224,6 +238,9 @@ func (w *replicationWorker) reconcile(key replicationKey) error {
 		existing, err := secondary.Get(ctx, key.kind, key.namespace, key.key)
 		if err != nil && !errors.Is(err, ErrNotFound) {
 			return err
+		}
+		if taskRecord(existing) {
+			return errRetiredTask
 		}
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return ctxErr

@@ -14,6 +14,8 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/watch"
+	applycore "k8s.io/client-go/applyconfigurations/core/v1"
 	"k8s.io/client-go/kubernetes"
 	typedcorev1 "k8s.io/client-go/kubernetes/typed/core/v1"
 )
@@ -23,6 +25,7 @@ var configMapResource = schema.GroupResource{Resource: "configmaps"}
 
 // KubernetesAdapter routes Secret and ConfigMap KV operations through Store.
 type KubernetesAdapter struct {
+	nativeSecrets bool
 	kubernetes.Interface
 	store Store
 }
@@ -31,21 +34,34 @@ func NewKubernetesAdapter(base kubernetes.Interface, store Store) kubernetes.Int
 	return &KubernetesAdapter{Interface: base, store: store}
 }
 
+// ApplicationPersistence also protects native Kubernetes ConfigMaps when
+// no SQL adapter is configured. Native Secrets retain their watch semantics.
+func ApplicationPersistence(base kubernetes.Interface, store Store) kubernetes.Interface {
+	if store != nil {
+		return NewKubernetesAdapter(base, store)
+	}
+	return &KubernetesAdapter{Interface: base, store: ForApplication(NewKubernetesStore(base)), nativeSecrets: true}
+}
+
 func (c *KubernetesAdapter) CoreV1() typedcorev1.CoreV1Interface {
-	return &coreAdapter{CoreV1Interface: c.Interface.CoreV1(), store: c.store}
+	return &coreAdapter{nativeSecrets: c.nativeSecrets, CoreV1Interface: c.Interface.CoreV1(), store: c.store}
 }
 
 type coreAdapter struct {
+	nativeSecrets bool
 	typedcorev1.CoreV1Interface
 	store Store
 }
 
 func (c *coreAdapter) Secrets(namespace string) typedcorev1.SecretInterface {
+	if c.nativeSecrets {
+		return c.CoreV1Interface.Secrets(namespace)
+	}
 	return &secretAdapter{SecretInterface: c.CoreV1Interface.Secrets(namespace), store: c.store, namespace: namespace}
 }
 
 func (c *coreAdapter) ConfigMaps(namespace string) typedcorev1.ConfigMapInterface {
-	return &configMapAdapter{ConfigMapInterface: c.CoreV1Interface.ConfigMaps(namespace), store: c.store, namespace: namespace}
+	return &configMapAdapter{store: c.store, namespace: namespace}
 }
 
 type secretAdapter struct {
@@ -159,7 +175,6 @@ func materializeSecretStringData(object *corev1.Secret) *corev1.Secret {
 }
 
 type configMapAdapter struct {
-	typedcorev1.ConfigMapInterface
 	store     Store
 	namespace string
 }
@@ -325,4 +340,16 @@ func createStorageError(resource schema.GroupResource, name string, err error) e
 		return apierrors.NewAlreadyExists(resource, name)
 	}
 	return storageError(resource, name, err)
+}
+
+// Never fall through to an unguarded native client for bulk operations or
+// server-side apply. These operations are not part of the application KV API.
+func (*configMapAdapter) Watch(context.Context, metav1.ListOptions) (watch.Interface, error) {
+	return nil, ErrAccessDenied
+}
+func (*configMapAdapter) Apply(context.Context, *applycore.ConfigMapApplyConfiguration, metav1.ApplyOptions) (*corev1.ConfigMap, error) {
+	return nil, ErrAccessDenied
+}
+func (*configMapAdapter) DeleteCollection(context.Context, metav1.DeleteOptions, metav1.ListOptions) error {
+	return ErrAccessDenied
 }
