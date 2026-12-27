@@ -10,12 +10,13 @@ import (
 )
 
 func TestV2StateReplayAndDuplicates(t *testing.T) {
-	journal := v2Journal{}
+	journal := v2Journal{SessionID: "active"}
 	journal.append("session/baseline", json.RawMessage("{}"))
 	running := v2Update{
-		fields: SessionUpdateV2Fields{Kind: "state_update", State: "running"},
-		state:  json.RawMessage(`{"state":"running","background":[]}`),
-		params: json.RawMessage(`{"sessionId":"active","update":{"state":"running","background":[]}}`),
+		session: "active",
+		fields:  SessionUpdateV2Fields{Kind: "state_update", State: "running"},
+		state:   json.RawMessage(`{"state":"running","background":[]}`),
+		params:  json.RawMessage(`{"sessionId":"active","update":{"state":"running","background":[]}}`),
 	}
 	require.True(t, journal.apply(running, true))
 	require.Nil(t, journal.State)
@@ -51,9 +52,15 @@ func TestV2JournalFailureKeepsUnpublishedState(t *testing.T) {
 
 	// The path cannot be atomically replaced when it names a directory.
 	runtime.path = dir
-	next := initial
-	next.append("session/update", json.RawMessage("{}"))
-	require.ErrorContains(t, runtime.commit(next), "persist v2 session")
+	update := json.RawMessage(`{"sessionUpdate":"subagent_update","sessionId":"child"}`)
+	runtime.record(v2Update{
+		session: "active",
+		fields:  SessionUpdateV2Fields{Kind: "subagent_update"},
+		state:   update,
+		params:  json.RawMessage(`{"sessionId":"active","update":` + string(update) + `}`),
+	})
+	require.ErrorContains(t, runtime.err, "persist v2 session")
+	require.Empty(t, runtime.subagents.children)
 	require.Equal(t, uint64(2), runtime.journal.Next)
 	require.Equal(t, published, runtime.changed)
 	select {
