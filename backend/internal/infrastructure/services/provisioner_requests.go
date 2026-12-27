@@ -446,8 +446,14 @@ func (m *KubernetesSessionManager) createProvisionRequest(ctx context.Context, r
 }
 
 func (m *KubernetesSessionManager) deleteProvisionRequest(ctx context.Context, sessionID string) error {
-	_, sec, err := m.readProvisionRequest(ctx, sessionID)
+	// Session cleanup must also remove incomplete requests. Only the linked
+	// allocation rollback needs to decode the request and compare its ID.
+	name := provisionRequestSecretName(sessionID)
+	sec, err := m.client.CoreV1().Secrets(m.namespace).Get(ctx, name, metav1.GetOptions{})
 	if err == nil {
+		if sessionID == "" || sec.Name != name || sec.Labels["agentapi.proxy/session-id"] != sessionID || sec.Labels["agentapi.proxy/provision-request"] != "true" {
+			return errAllocationConflict
+		}
 		err = m.client.CoreV1().Secrets(m.namespace).Delete(ctx, sec.Name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &sec.UID, ResourceVersion: &sec.ResourceVersion}})
 	}
 	if apierrors.IsNotFound(err) {
