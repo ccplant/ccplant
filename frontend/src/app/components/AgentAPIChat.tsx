@@ -1,6 +1,7 @@
 'use client';
 
 import { visiblePlanMessages } from '../../lib/acp-plan';
+import { ACPSubagentTree } from './ACPSubagentTree';
 import { sessionEventMessages } from '../../lib/acp-session-events';
 import { useState, useEffect, useRef, useCallback, useMemo, type ClipboardEvent, type ReactElement, type TouchEvent } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
@@ -521,7 +522,7 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
                   },
                   onElicitationState: (requests: ACPElicitation[]) => setElicitationState({ sessionId, requests }),
                   onPermissionState: (requests: ACPPermission[]) => setPermissionState({ sessionId, requests }),
-                  onPermission: (action: PendingAction, rpcId: number) => receivePermission(sessionId, { action, rpcId }),
+                  onPermission: (action: PendingAction, rpcId: number, owner?: string) => receivePermission(sessionId, { action, rpcId, sessionId: owner }),
                   onConnectionOpen: () => {
                     setMessageSSEConnectionStatus('connected');
                   },
@@ -1724,7 +1725,7 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
           },
           onElicitationState: (requests: ACPElicitation[]) => setElicitationState({ sessionId, requests }),
           onPermissionState: (requests: ACPPermission[]) => setPermissionState({ sessionId, requests }),
-          onPermission: (action: PendingAction, rpcId: number) => receivePermission(sessionId, { action, rpcId }),
+          onPermission: (action: PendingAction, rpcId: number, owner?: string) => receivePermission(sessionId, { action, rpcId, sessionId: owner }),
           onConnectionOpen: () => {
             setMessageSSEConnectionStatus('connected');
           },
@@ -2325,6 +2326,18 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
           </div>
         )}
 
+        {acpInfo?.sessionId && sessionId && (
+          <ACPSubagentTree connected={isConnected} messages={messages} root={acpInfo.sessionId} onCancel={async childId => {
+            if (acpServerEnabled && acpServerClientRef.current) {
+              await acpServerClientRef.current.cancelSubagent(sessionId, childId);
+            } else if (agentAPIRef.current) {
+              await agentAPIRef.current.cancelACPSubagent(sessionId, childId);
+            } else {
+              throw new Error('ACP session unavailable');
+            }
+          }} />
+        )}
+
         {/* Loading indicator for infinite scroll - at the top */}
         {isLoadingMore && (
           <div className="flex justify-center items-center py-4">
@@ -2342,7 +2355,7 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
             const processedIds = new Set<number>();
 
             timeline.forEach((message) => {
-              if (message.asyncTask) return;
+              if (message.asyncTask || message.subagent) return;
               // すでに処理済みのメッセージはスキップ
               if (processedIds.has(message.id)) return;
 
@@ -2734,11 +2747,13 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
                 onSubmit={answers => submitQuestion(sessionId, answers)}
               />
             )}
-            {permissionState?.sessionId === sessionId && permissionState.requests.map(({ rpcId, action }) => (
+            {permissionState?.sessionId === sessionId && permissionState.requests.map(({ rpcId, action, sessionId: owner }) => (
               <AgentQuestionCard
                 key={`${sessionId}:permission:${rpcId}`}
                 permission
-                questions={action.content?.questions ?? []}
+                questions={(action.content?.questions ?? []).map(question =>
+                  owner && owner !== acpInfo?.sessionId ? { ...question, header: owner } : question
+                )}
                 onSubmit={answers => submitPermission(sessionId, rpcId, String(answers[0]))}
               />
             ))}
@@ -2746,6 +2761,7 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
               <ACPElicitationCard
                 key={request.id}
                 request={request}
+                owner={request.sessionId !== acpInfo?.sessionId ? request.sessionId : undefined}
                 onReply={async (result: ACPElicitationResult) => {
                   const acpServer = acpServerClientRef.current;
                   if (acpServerEnabled && acpServer) {

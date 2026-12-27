@@ -12,6 +12,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -95,6 +96,8 @@ type Bridge struct {
 	userMessageIndices      []int // history indices of each user_message_chunk
 	lastHistoryWasUserChunk bool
 	restoredHistory         bool
+	restoredSubagentEvents  map[string]int
+	subagentHistoryIndices  []int
 	restoredCursors         map[string]struct{}
 	restoredCompactions     map[string]struct{}
 
@@ -170,6 +173,23 @@ func (b *Bridge) SetHistoryFile(path string) error {
 			b.promptFailed = acp.SessionFailureSeverity(result.Meta) == "error"
 		} else if envelope.Error != nil {
 			b.promptFailed = acp.SessionFailureSeverity(rpcErrorMeta(envelope.Error.Data)) == "error"
+		}
+		if event := envelope.Params.Update.Subagent; event != nil && envelope.Params.SessionId == b.sessionId {
+			b.subagentHistoryIndices = append(b.subagentHistoryIndices, len(b.history))
+			update, announcement := acp.SubagentHistoryEvent(event.Update)
+			if announcement {
+				// History can describe a prior connection's activity. Only a
+				// new announcement can confirm capabilities on this connection.
+				event.Update = update
+				raw, _ = json.Marshal(jsonRPCMsg{
+					JSONRPC: "2.0", Method: "session/update", Params: envelope.Params,
+				})
+			} else {
+				if b.restoredSubagentEvents == nil {
+					b.restoredSubagentEvents = make(map[string]int)
+				}
+				b.restoredSubagentEvents[subagentHistoryKey(event)]++
+			}
 		}
 		if envelope.Params.Update.Kind != "" {
 			b.lifecycle.accept(envelope.Params.Update)
@@ -337,7 +357,15 @@ func (b *Bridge) Messages() []json.RawMessage {
 func (b *Bridge) MessagesSnapshot() ([]json.RawMessage, int) {
 	b.histMu.RLock()
 	defer b.histMu.RUnlock()
-	return b.messagesFromIndexLocked(b.lastUserMessageIdx), len(b.history) - 1
+	start := max(b.lastUserMessageIdx, 0)
+	// Announcements and child conversations can span several root turns.
+	// Include their earlier history alongside the latest root turn.
+	earlier, _ := slices.BinarySearch(b.subagentHistoryIndices, start)
+	messages := make([]json.RawMessage, 0, earlier+len(b.history)-start)
+	for _, index := range b.subagentHistoryIndices[:earlier] {
+		messages = append(messages, b.history[index])
+	}
+	return append(messages, b.history[start:]...), len(b.history) - 1
 }
 
 // UserPromptCount returns the number of user prompts recorded in history.
@@ -621,6 +649,12 @@ func (b *Bridge) Run(ctx context.Context) {
 			for _, update := range b.acp.TakeUpdates() {
 				b.emitUpdate(update)
 			}
+			b.statusMu.RLock()
+			promptRunning := b.promptRunning
+			b.statusMu.RUnlock()
+			if !promptRunning || !ok {
+				b.flushChunkBuffer()
+			}
 			if !ok {
 				return
 			}
@@ -663,6 +697,32 @@ func (b *Bridge) emitUpdate(update acp.SessionUpdate) {
 			log.Printf("[bridge] rejected update owned by a foreign session kind=%s", update.Kind)
 		}
 		return
+	}
+	if event := update.Subagent; event != nil {
+		if update.Replayed && len(b.restoredSubagentEvents) > 0 {
+			key := subagentHistoryKey(event)
+			if count := b.restoredSubagentEvents[key]; count > 0 {
+				if count == 1 {
+					delete(b.restoredSubagentEvents, key)
+				} else {
+					b.restoredSubagentEvents[key] = count - 1
+				}
+				return
+			}
+		}
+		var child struct {
+			Kind  string `json:"sessionUpdate"`
+			ID    string `json:"sessionId"`
+			State struct {
+				Status     string `json:"state"`
+				StopReason string `json:"stopReason"`
+			} `json:"state"`
+		}
+		if json.Unmarshal(event.Update, &child) == nil && child.Kind == "subagent_update" &&
+			child.ID != "" && child.State.Status == "idle" && child.State.StopReason == "cancelled" {
+			b.cancelPermissionsFor(child.ID)
+			b.cancelElicitationsFor(child.ID)
+		}
 	}
 	if update.Kind == acp.SessionUpdateKindCursorUpdate {
 		if _, restored := b.restoredCursors[update.CursorID]; update.CursorID == "" || (update.Replayed && restored) {
@@ -741,6 +801,10 @@ func (b *Bridge) emitUpdate(update acp.SessionUpdate) {
 		},
 	}
 	b.broadcast(msg)
+}
+
+func subagentHistoryKey(event *acp.SubagentEvent) string {
+	return event.SessionID + "\x00" + string(event.Update)
 }
 
 // flushChunkBuffer flushes the accumulated chunk buffer as a single session/update.
@@ -989,8 +1053,8 @@ func (b *Bridge) SetSessionConfigOption(ctx context.Context, params acp.SessionS
 
 // Cancel cancels the current agent turn.
 func (b *Bridge) Cancel(ctx context.Context) error {
-	b.cancelElicitations()
-	b.cancelPermissions()
+	b.cancelElicitationsFor(b.sessionId)
+	b.cancelPermissionsFor(b.sessionId)
 	var agentErr error
 	if b.acp != nil {
 		agentErr = b.acp.Cancel(ctx)
@@ -1109,6 +1173,9 @@ func (b *Bridge) broadcast(msg jsonRPCMsg) {
 		b.userMessageIndices = append(b.userMessageIndices, len(b.history))
 	}
 	b.lastHistoryWasUserChunk = isUserChunk
+	if params, ok := msg.Params.(sessionUpdateParams); ok && params.Update.Subagent != nil {
+		b.subagentHistoryIndices = append(b.subagentHistoryIndices, len(b.history))
+	}
 	b.history = append(b.history, raw)
 	if b.historyFile != "" {
 		if err := os.MkdirAll(filepath.Dir(b.historyFile), 0o700); err == nil {
