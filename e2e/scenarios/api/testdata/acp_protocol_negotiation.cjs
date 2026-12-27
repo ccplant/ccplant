@@ -30,7 +30,17 @@ lines.on('line', (line) => {
   const request = JSON.parse(line);
   if (++requests !== 1 || request.method !== 'initialize') process.exit(2);
   const params = request.params;
-  fs.appendFileSync('wire.jsonl', JSON.stringify({ pid: process.pid, params }) + '\\n');
+  const wireFile = 'wire.jsonl';
+  if (params.protocolVersion === 1 && fs.existsSync(wireFile)) {
+    const { pid } = JSON.parse(fs.readFileSync(wireFile, 'utf8').trim());
+    try {
+      process.kill(pid, 0);
+      process.exit(3);
+    } catch (error) {
+      if (error.code !== 'ESRCH') throw error;
+    }
+  }
+  fs.appendFileSync(wireFile, JSON.stringify({ pid: process.pid, params }) + '\\n');
   const base = { jsonrpc: '2.0', id: request.id };
   console.log(JSON.stringify({ jsonrpc: '2.0', method: 'fixture/ready' }));
   const responses = {
@@ -41,7 +51,9 @@ lines.on('line', (line) => {
     noCommonVersion: { error: { code: -32022, message: 'Unsupported protocol version', data: { requested: 2, supported: [3] } } },
     internalError: { error: { code: -32603, message: 'Internal error' } },
     higherVersion: { result: { protocolVersion: 3 } },
-    unknownV2: { result: { protocolVersion: 2, info: { name: 'fixture' }, capabilities: { future: { value: true } }, future: [1, 2] } },
+    minimalV2: { result: { protocolVersion: 2, info: { name: 'fixture', version: '1.0.0' } } },
+    missingInfoV2: { result: { protocolVersion: 2, capabilities: {} } },
+    unknownV2: { result: { protocolVersion: 2, info: { name: 'fixture', version: '1.0.0', vendor: { verified: true } }, capabilities: { future: { value: true } }, future: [1, 2] } },
   };
   console.log(JSON.stringify({ ...base, ...(params.protocolVersion === 2
     ? responses[${JSON.stringify(behavior)}]
@@ -61,7 +73,7 @@ function verifyFallback(behavior, name = 'codex-acp') {
   assert.deepEqual(v2.capabilities, {});
   assert.equal(v2.info.name, 'ccplant');
   assert.ok(v2.info.version);
-  if (['noCommonVersion', 'internalError', 'higherVersion', 'ambiguousResponse'].includes(behavior)) {
+  if (['noCommonVersion', 'internalError', 'higherVersion', 'ambiguousResponse', 'missingInfoV2'].includes(behavior)) {
     assert.ifError(run.error);
     assert.equal(run.status, 1, run.stderr);
     assert.equal(messages.length, 1);
@@ -72,8 +84,14 @@ function verifyFallback(behavior, name = 'codex-acp') {
   }
   if (behavior === 'unknownV2') {
     const result = resultOf(run);
+    assert.deepEqual(result.info.vendor, { verified: true });
     assert.deepEqual(result.capabilities.future, { value: true });
     assert.deepEqual(result.future, [1, 2]);
+    assert.equal(messages.length, 1);
+    return;
+  }
+  if (behavior === 'minimalV2') {
+    assert.equal(resultOf(run).protocolVersion, 2);
     assert.equal(messages.length, 1);
     return;
   }
@@ -130,11 +148,12 @@ function verifyAdapters() {
 }
 
 try {
-  for (const behavior of ['selectV1', 'refuseV2', 'legacyParams', 'noCommonVersion', 'internalError', 'higherVersion', 'unknownV2', 'ambiguousResponse']) {
+  for (const behavior of ['selectV1', 'refuseV2', 'legacyParams', 'noCommonVersion', 'internalError', 'higherVersion', 'unknownV2', 'minimalV2', 'missingInfoV2', 'ambiguousResponse']) {
     verifyFallback(behavior);
   }
   verifyFallback('selectV1', 'claude-agent-acp');
   verifyFallback('refuseV2', 'claude-agent-acp');
+  verifyFallback('unknownV2', 'claude-agent-acp');
   verifyPiWire();
   verifyAdapters();
 } finally {

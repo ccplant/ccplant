@@ -1058,11 +1058,11 @@ scenarios:
       model: gpt-5.6-sol
   - id: api.session.acp-protocol-negotiation
     category: session
-    description: initialize 応答前の通知、不正な応答の拒否、v1 へのプロセス再接続、Pi の v1 専用 wire と 3 種の実 adapter の互換性を検証する
+    description: initialize 応答前の通知、不正な応答の拒否、未知フィールドの保持、旧プロセス終了後の v1 再接続、Pi の v1 専用 wire と 3 種の実 adapter の互換性を検証する
     kind: go-test
     package: ./scenarios/api
     test: TestACPProtocolNegotiation
-    timeout: 6m
+    timeout: 8m
     capabilities: [external-session-manager, kubernetes-session-inspection]
     parameters:
       live_session: true

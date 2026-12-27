@@ -11,21 +11,6 @@ import (
 
 const ProtocolVersionV2 = 2
 
-// InitializeV2Params is the v2 initialize request. V2 uses capability
-// markers rather than the v1 profile's boolean capability fields.
-type InitializeV2Params struct {
-	ProtocolVersion int                        `json:"protocolVersion"`
-	Capabilities    map[string]json.RawMessage `json:"capabilities"`
-	Info            AgentInfo                  `json:"info"`
-}
-
-type InitializeV2Result struct {
-	ProtocolVersion int                        `json:"protocolVersion"`
-	Capabilities    map[string]json.RawMessage `json:"capabilities"`
-	Info            *AgentInfo                 `json:"info"`
-	AuthMethods     []json.RawMessage          `json:"authMethods,omitempty"`
-}
-
 type initializeConnection func(context.Context, any) (json.RawMessage, error)
 
 // NegotiateInitialize negotiates an initialization-only connection. Each
@@ -47,12 +32,16 @@ func NegotiateInitialize(ctx context.Context, profile AgentProfile, info AgentIn
 			}
 			switch selected.ProtocolVersion {
 			case ProtocolVersionV2:
-				var result InitializeV2Result
-				if err := json.Unmarshal(raw, &result); err != nil {
+				var wire WireV2[InitializeV2Result]
+				if err := json.Unmarshal(raw, &wire); err != nil {
 					return nil, fmt.Errorf("decode ACP v2 initialize result: %w", err)
 				}
-				if result.Info == nil || result.Info.Name == "" || result.Capabilities == nil {
-					return nil, errors.New("ACP v2 initialize result is missing info or capabilities")
+				result, err := wire.Decode()
+				if err != nil {
+					return nil, fmt.Errorf("decode ACP v2 initialize result: %w", err)
+				}
+				if result.Info == nil || result.Info.Name == "" || result.Info.Version == "" {
+					return nil, errors.New("ACP v2 initialize result is missing implementation name or version")
 				}
 				return raw, nil
 			case ProtocolVersion:
