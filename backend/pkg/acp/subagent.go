@@ -15,6 +15,75 @@ type subagentSession struct {
 	parent    string
 	canCancel bool
 	airEnded  bool
+	state     json.RawMessage
+}
+
+// subagentTree holds connection-local ownership for all ACP dialects.
+type subagentTree map[string]subagentSession
+
+type subagentPatch struct {
+	ID           string          `json:"sessionId"`
+	Capabilities json.RawMessage `json:"capabilities"`
+	State        json.RawMessage `json:"state"`
+}
+
+func (tree subagentTree) owns(root, id string) bool {
+	_, child := tree[id]
+	return id != "" && (id == root || child)
+}
+
+func (tree *subagentTree) announce(root, parent string, patch subagentPatch, current, air, ended bool) bool {
+	if !tree.owns(root, parent) || patch.ID == "" || patch.ID == root || patch.ID == parent {
+		return false
+	}
+	child, known := (*tree)[patch.ID]
+	if known && child.parent != parent {
+		return false
+	}
+	child.parent = parent
+	if current && patch.State != nil {
+		child.state = patch.State
+	}
+	if air {
+		child.canCancel = false
+		child.airEnded = ended
+	} else if current && patch.Capabilities != nil {
+		var capabilities struct {
+			Cancel *struct{} `json:"cancel"`
+		}
+		child.canCancel = json.Unmarshal(patch.Capabilities, &capabilities) == nil && capabilities.Cancel != nil
+	}
+	if *tree == nil {
+		*tree = make(subagentTree)
+	}
+	(*tree)[patch.ID] = child
+	return true
+}
+
+func (tree subagentTree) acceptsMessage(root, source string, raw json.RawMessage, replaying bool) bool {
+	var participants struct {
+		Sender    string `json:"senderSessionId"`
+		Recipient string `json:"recipientSessionId"`
+	}
+	if json.Unmarshal(raw, &participants) != nil {
+		return false
+	}
+	if participants.Sender != "" && participants.Recipient != "" &&
+		(participants.Sender == participants.Recipient ||
+			(source != participants.Sender && source != participants.Recipient)) {
+		return false
+	}
+	for _, id := range []string{participants.Sender, participants.Recipient} {
+		if id != "" && !tree.owns(root, id) && !replaying {
+			return false
+		}
+	}
+	return true
+}
+
+func (tree subagentTree) canCancel(id string) bool {
+	child := tree[id]
+	return child.canCancel && !child.airEnded
 }
 
 func (c *Client) OwnsSession(id string) bool {
@@ -24,8 +93,7 @@ func (c *Client) OwnsSession(id string) bool {
 }
 
 func (c *Client) ownsSessionLocked(id string) bool {
-	_, child := c.children[id]
-	return id != "" && (id == c.sessionId || id == c.loadingRoot || child)
+	return c.children.owns(c.sessionId, id) || (id != "" && id == c.loadingRoot)
 }
 
 // CanInteractWithSession also checks whether a native AIR child has ended.
@@ -91,52 +159,18 @@ func (c *Client) routeSessionUpdate(source string, raw json.RawMessage) (Session
 	}
 	switch discriminator.Kind {
 	case "subagent_update":
-		var patch struct {
-			ID           string          `json:"sessionId"`
-			Capabilities json.RawMessage `json:"capabilities"`
-		}
-		if json.Unmarshal(raw, &patch) != nil || patch.ID == "" || patch.ID == source || patch.ID == root {
-			return SessionUpdate{}, false
-		}
-		session, known := c.children[patch.ID]
-		if known && session.parent != source {
-			return SessionUpdate{}, false
-		}
-		session.parent = source
+		var patch subagentPatch
 		replaying := c.loadingSession.Load()
+		if json.Unmarshal(raw, &patch) != nil ||
+			!c.children.announce(root, source, patch, !replaying, airUpdate, airTerminal || (background && replaying)) {
+			return SessionUpdate{}, false
+		}
 		if replaying {
 			raw, _ = SubagentHistoryEvent(raw)
 		}
-		if airUpdate {
-			session.canCancel = false
-			session.airEnded = airTerminal || (background && replaying)
-		} else if !replaying && patch.Capabilities != nil {
-			var capabilities struct {
-				Cancel *struct{} `json:"cancel"`
-			}
-			session.canCancel = json.Unmarshal(patch.Capabilities, &capabilities) == nil && capabilities.Cancel != nil
-		}
-		if c.children == nil {
-			c.children = make(map[string]subagentSession)
-		}
-		c.children[patch.ID] = session
 	case "session_message":
-		var participants struct {
-			Sender    string `json:"senderSessionId"`
-			Recipient string `json:"recipientSessionId"`
-		}
-		if json.Unmarshal(raw, &participants) != nil {
+		if !c.children.acceptsMessage(root, source, raw, c.loadingSession.Load()) {
 			return SessionUpdate{}, false
-		}
-		if participants.Sender != "" && participants.Recipient != "" &&
-			(participants.Sender == participants.Recipient ||
-				(source != participants.Sender && source != participants.Recipient)) {
-			return SessionUpdate{}, false
-		}
-		for _, id := range []string{participants.Sender, participants.Recipient} {
-			if _, known := c.children[id]; id != "" && id != root && !known && !c.loadingSession.Load() {
-				return SessionUpdate{}, false
-			}
 		}
 	}
 	return SessionUpdate{
@@ -149,8 +183,7 @@ func (c *Client) routeSessionUpdate(source string, raw json.RawMessage) (Session
 
 func (c *Client) CancelSubagent(id string) error {
 	c.mu.RLock()
-	child, ok := c.children[id]
-	canCancel := c.loadingRoot == "" && ok && child.canCancel && !child.airEnded
+	canCancel := c.loadingRoot == "" && c.children.canCancel(id)
 	c.mu.RUnlock()
 	if !canCancel {
 		return invalidParamsError("subagent cannot be cancelled")

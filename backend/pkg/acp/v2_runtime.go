@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -28,6 +29,7 @@ type V2Runtime struct {
 	operations sync.RWMutex
 	mu         sync.Mutex
 	journal    v2Journal
+	subagents  v2Subagents
 	browser    v2BrowserJournal
 	pending    *[]v2Update
 	changed    chan struct{}
@@ -61,7 +63,26 @@ type v2Update struct {
 func NewV2Runtime(rpc *jsonrpc.Client, path, cwd, instructions string) *V2Runtime {
 	r := &V2Runtime{rpc: rpc, path: path, cwd: cwd, instructions: instructions, changed: make(chan struct{}), failed: make(chan struct{})}
 	rpc.RegisterNotificationHandler("session/update", r.receive)
+	rpc.RegisterRequestHandler("session/request_permission", r.permission)
 	return r
+}
+
+// The native runtime has no interactive permission responder. Apply the same
+// policy to the root and its children and reject unrelated session IDs.
+func (r *V2Runtime) permission(_ context.Context, raw json.RawMessage) (any, error) {
+	var params struct {
+		SessionID string `json:"sessionId"`
+	}
+	if err := json.Unmarshal(raw, &params); err != nil {
+		return nil, invalidParamsError("invalid permission request")
+	}
+	r.mu.Lock()
+	owned := !r.journal.Closed && r.subagents.children.owns(r.journal.SessionID, params.SessionID)
+	r.mu.Unlock()
+	if !owned {
+		return nil, invalidParamsError("permission request must name an owned session")
+	}
+	return RequestPermissionResult{Outcome: RequestPermissionOutcome{Outcome: "cancelled"}}, nil
 }
 
 func (r *V2Runtime) Start(ctx context.Context, result json.RawMessage, sessionFile string, required bool) error {
@@ -273,12 +294,13 @@ func (r *V2Runtime) completeOpen(method, source string, result json.RawMessage, 
 		return err
 	}
 	next.append("session/baseline", baseline)
+	children := v2Subagents{replaying: replay}
 	replaying := replay
 	for _, update := range pending {
-		if update.session != id {
+		if !children.accept(id, update.session, update.fields.Kind, update.state) {
 			continue
 		}
-		if update.fields.Kind == "replay_complete" {
+		if update.session == id && update.fields.Kind == "replay_complete" {
 			if !replaying {
 				continue
 			}
@@ -289,7 +311,11 @@ func (r *V2Runtime) completeOpen(method, source string, result json.RawMessage, 
 	if replaying {
 		return errors.New("ACP v2 replay ended without replay_complete")
 	}
-	return r.commit(next)
+	if err := r.commit(next); err != nil {
+		return err
+	}
+	r.subagents = children
+	return nil
 }
 
 func (r *V2Runtime) receive(params json.RawMessage) {
@@ -321,15 +347,33 @@ func (r *V2Runtime) receive(params json.RawMessage) {
 }
 
 func (r *V2Runtime) record(update v2Update) {
-	if r.err != nil || r.journal.Closed || update.session != r.journal.SessionID || update.fields.Kind == "replay_complete" {
+	if r.err != nil || r.journal.Closed {
+		return
+	}
+	children := r.subagents
+	switch update.fields.Kind {
+	case "subagent_update":
+		children.children = maps.Clone(children.children)
+		children.live = maps.Clone(children.live)
+	case "state_update":
+		if update.session != r.journal.SessionID {
+			children.children = maps.Clone(children.children)
+		}
+	case "replay_complete":
+		children.live = maps.Clone(children.live)
+	}
+	if !children.accept(r.journal.SessionID, update.session, update.fields.Kind, update.state) {
 		return
 	}
 	next := r.journal
-	if next.apply(update, false) {
-		if err := r.commit(next); err != nil {
-			log.Printf("[acp-server] ACP v2 journal: %v", err)
-		}
+	if !next.apply(update, false) {
+		return
 	}
+	if err := r.commit(next); err != nil {
+		log.Printf("[acp-server] ACP v2 journal: %v", err)
+		return
+	}
+	r.subagents = children
 }
 
 func (j *v2Journal) append(method string, params json.RawMessage) {
@@ -341,7 +385,7 @@ func (j *v2Journal) append(method string, params json.RawMessage) {
 }
 
 func (j *v2Journal) apply(update v2Update, replaying bool) bool {
-	if update.fields.Kind == "state_update" && update.fields.State != "" && !replaying {
+	if update.session == j.SessionID && update.fields.Kind == "state_update" && update.fields.State != "" && !replaying {
 		// State reports are complete snapshots. Compare JSON values so a
 		// retransmission with different object key order is still idempotent.
 		if equalV2JSON(j.lastState, update.params) {

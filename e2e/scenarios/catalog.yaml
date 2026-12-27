@@ -1130,6 +1130,19 @@ scenarios:
       pool: ""
       manager_namespace: ""
       local_ccplant_binary: ""
+  - id: api.session.acp-v2-subagents
+    category: session
+    description: ACP v2 子セッションの所有権、ネスト、状態、キャンセル、接続復元と履歴再生を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestACPV2Subagents
+    timeout: 6m
+    capabilities: [external-session-manager, kubernetes-session-inspection]
+    parameters:
+      live_session: true
+      pool: ""
+      manager_namespace: ""
+      local_ccplant_binary: ""
   - id: api.session.acp-air-native-subagents
     category: session
     description: Codex と Claude の AIR 子セッションの所有権、通知と終了の伝播、履歴復元、および Pi のフォールバックを検証する
