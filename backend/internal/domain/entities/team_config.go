@@ -28,6 +28,7 @@ func (b ExternalTeamBinding) GitHubTeam() string {
 
 // TeamConfig represents a team configuration domain entity
 type TeamConfig struct {
+	revision       string
 	teamID         string
 	principalID    string
 	name           string
@@ -167,3 +168,7 @@ func (tc *TeamConfig) Validate() error {
 
 	return nil
 }
+
+// Revision is the adapter resourceVersion, never supplied in a request body.
+func (tc *TeamConfig) Revision() string     { return tc.revision }
+func (tc *TeamConfig) SetRevision(v string) { tc.revision = v }

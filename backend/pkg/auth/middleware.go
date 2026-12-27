@@ -371,6 +371,14 @@ func attachStoragePrincipal(c echo.Context, authzCtx *AuthorizationContext) {
 				actor.snapshot.storage.DelegatedUserIDs = []string{claims.TriggeredUserID}
 			}
 		} else {
+			if info := user.GitHubInfo(); info != nil {
+				actor.snapshot.githubTeams = slices.Clone(info.Teams())
+			}
+			for _, p := range entities.TeamPermissions() {
+				if user.HasPermission(p) {
+					actor.snapshot.permissions = append(actor.snapshot.permissions, p)
+				}
+			}
 			actor.snapshot.sandboxPolicyAdmin = user.IsAdmin()
 			actor.snapshot.sandboxPolicyTeamIDs = buildAuthorizationContext(user).TeamScope.Teams
 			for _, permission := range append(entities.CredentialPermissions(), entities.SettingsSecretPermissions()...) {
