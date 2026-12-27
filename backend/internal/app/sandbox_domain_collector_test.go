@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -70,10 +71,18 @@ func (r *collectorDomainRepository) AuthorizeCollection(ctx context.Context, sou
 	}
 	return grant, nil
 }
-func (r *collectorDomainRepository) MergeObserved(_ context.Context, policy string, allowed, denied []string, at time.Time, grants []auth.SandboxDomainMergeGrant) (*portrepos.SandboxDomainData, error) {
+func (r *collectorDomainRepository) MergeObserved(_ context.Context, policy string, at time.Time, grants []auth.SandboxDomainMergeGrant) (*portrepos.SandboxDomainData, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	data := &portrepos.SandboxDomainData{Allowed: allowed, Denied: denied, UpdatedAt: at}
+	data := &portrepos.SandboxDomainData{UpdatedAt: at}
+	for _, grant := range grants {
+		a, d := grant.Observations()
+		data.Allowed = append(data.Allowed, a...)
+		data.Denied = append(data.Denied, d...)
+	}
+	slices.Sort(data.Allowed)
+	slices.Sort(data.Denied)
+	data.Denied = slices.Compact(data.Denied)
 	r.merges[policy] = data
 	return data, nil
 }

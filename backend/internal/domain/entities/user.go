@@ -59,25 +59,26 @@ const (
 
 // User represents a user domain entity
 type User struct {
-	namedAPIToken   bool
-	profileDefaults []Permission
-	storageDefaults []Permission
-	id              UserID
-	userType        UserType
-	username        string
-	email           *string
-	displayName     *string
-	avatarURL       *string
-	status          UserStatus
-	roles           []Role
-	permissions     []Permission
-	envFile         string
-	createdAt       time.Time
-	lastUsedAt      *time.Time
-	githubInfo      *GitHubUserInfo
-	teamID          string // For service accounts only
-	resolvedTeamIDs []string
-	teamsResolved   bool
+	namedAPIToken    bool
+	profileDefaults  []Permission
+	storageDefaults  []Permission
+	userFileDefaults []Permission
+	id               UserID
+	userType         UserType
+	username         string
+	email            *string
+	displayName      *string
+	avatarURL        *string
+	status           UserStatus
+	roles            []Role
+	permissions      []Permission
+	envFile          string
+	createdAt        time.Time
+	lastUsedAt       *time.Time
+	githubInfo       *GitHubUserInfo
+	teamID           string // For service accounts only
+	resolvedTeamIDs  []string
+	teamsResolved    bool
 }
 
 // Clone returns a request-local copy. Authentication services may cache User
@@ -218,6 +219,7 @@ func NewUser(id UserID, userType UserType, username string) *User {
 	}
 	user.refreshProfileDefaults()
 	user.refreshStorageDefaults()
+	user.refreshUserFileDefaults()
 	return user
 }
 
@@ -238,6 +240,7 @@ func NewGitHubUser(id UserID, username, email string, githubInfo *GitHubUserInfo
 	}
 	user.refreshProfileDefaults()
 	user.refreshStorageDefaults()
+	user.refreshUserFileDefaults()
 	return user
 }
 
@@ -257,6 +260,7 @@ func NewServiceAccountUser(id UserID, teamID string, permissions []Permission) *
 	}
 	user.refreshProfileDefaults()
 	user.refreshStorageDefaults()
+	user.refreshUserFileDefaults()
 	return user
 }
 
@@ -375,6 +379,7 @@ func (u *User) SetPermissions(permissions []Permission) {
 	copy(u.permissions, permissions)
 	u.refreshProfileDefaults()
 	u.refreshStorageDefaults()
+	u.refreshUserFileDefaults()
 }
 
 // AddPermission adds a permission to the user
@@ -388,6 +393,7 @@ func (u *User) AddPermission(permission Permission) {
 	u.permissions = append(u.permissions, permission)
 	u.refreshProfileDefaults()
 	u.refreshStorageDefaults()
+	u.refreshUserFileDefaults()
 }
 
 // RemovePermission removes a permission from the user
@@ -397,6 +403,7 @@ func (u *User) RemovePermission(permission Permission) {
 			u.permissions = append(u.permissions[:i], u.permissions[i+1:]...)
 			u.refreshProfileDefaults()
 			u.refreshStorageDefaults()
+			u.refreshUserFileDefaults()
 			return
 		}
 	}
@@ -441,6 +448,9 @@ func (u *User) Activate() error {
 func (u *User) HasPermission(permission Permission) bool {
 	if slices.Contains(TeamPermissions(), permission) {
 		return slices.Contains(u.permissions, permission) || (!u.namedAPIToken && slices.Contains(InheritLegacyTeamPermissions(u.permissions, u.IsAdmin()), permission))
+	}
+	if slices.Contains(UserFilePermissions(), permission) {
+		return (!u.namedAPIToken && u.IsAdmin()) || slices.Contains(u.permissions, permission) || slices.Contains(u.userFileDefaults, permission)
 	}
 	if slices.Contains(StoragePermissions(), permission) {
 		return (!u.namedAPIToken && u.IsAdmin()) || slices.Contains(u.permissions, permission) || slices.Contains(u.storageDefaults, permission)

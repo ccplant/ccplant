@@ -22,3 +22,8 @@ verification/slack_identity/verify.sh は許可取得後の Target と利用時�
 Consumed と Unlinked は消費・解除後の状態を検査する。照合を外したモデルでも反例を確認する。
 一意予約は TestVerifiedSlackIdentityHasOneGlobalOwner、要求の取消は TestSlackGrantBoundToRequestAndTarget、
 トークン失効と越境・競合は Preview の TestSlackIdentityPermissions で検査する。
+
+処理中は認証時点の主体を使用し、要求の取消、設定の更新、challenge の失効は確定時に再確認する。
+トークンの失効は次の認証から反映する。旧設定は保存名、ラベル、FindByName の取得キーの順で
+所有者を解決し、取得キーと異なる所有者は拒否する。内部の DM 検証は本人が発行した challenge に限定し、
+内部ワーカーに任意の所有者を指定させない。

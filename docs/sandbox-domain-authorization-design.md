@@ -16,7 +16,7 @@
 | `GET /sandbox-policies/:id/domains` | ポリシーの集計・除外リストを取得 | 同上。router の `session:read` と `GetSandboxPolicyDomains` の `canAccess` | `SandboxPolicyDomainsReadGrant` → ポリシー版と集計の対応を結果返却時に検証 | G1、G3、E1 |
 | `PUT /sandbox-policies/:id/domains/ignored` | 除外リスト全体を置換し、その結果を取得 | 同上。router の `session:create` と `UpdateIgnoredDomains` の `canModify` | `SandboxPolicyDomainsReplaceIgnoredGrant` → `ReplaceIgnored` の確定とレスポンスで検証。現行どおり別途読み取り権限は要求せず、変更レスポンスの範囲を維持 | G1–G3、E1–E2 |
 | `DELETE /sandbox-policies/:id` | 親の削除に伴う集計・除外リストの削除 | 同上。親ルートの `session:create` と `DeleteSandboxPolicy` の `canModify` | 親の `sandbox_policy:delete` から `SandboxPolicyDomainsCleanupGrant` を派生 → 親の削除と同じ確定境界で検証 | G1、G3、E3 |
-| `POST /resources/transfer`（互換パス `/resources/*` の `transfer` も含む） | `sandbox_policy` の所有権移譲・dry-run。集計は親に追従 | `ResourceTransferController` の `session:create` と `transferSandboxPolicy` の移譲元・移譲先判定 | 親の `sandbox_policy:transfer` から `SandboxPolicyDomainsRebindGrant` を派生 → 所有権の条件付き変更と同じ境界で検証。dry-run で変更を許可する証は発行しない | G1、G3、E3 |
+| `POST /resources/transfer`（互換パス `/resources/*` の `transfer` も含む） | `sandbox_policy` の所有権移譲・dry-run。集計は親に追従 | `ResourceTransferController` の `session:create` と `transferSandboxPolicy` の移譲元・移譲先判定 | 親の `sandbox_policy:transfer` から `SandboxPolicyDomainsRebindGrant` を派生 → 所有権の条件付き変更と同じ境界で検証。dry-run も同じ移譲先を検証し、保存処理には進まない | G1、G3、E3 |
 | `SandboxDomainCollector` と `routedSandboxDomainCollector` | ランタイム観測を読み、参照ポリシーの集計に追加 | サーバー起動時に配線される内部主体。現行はセッションまたは route の Sandbox 設定からポリシー ID を取得し、ポリシー ID ごとに `MergeObserved` | 内部の `SandboxDomainCollectGrant` → 観測元の取得境界。各観測元の証拠から `SandboxDomainMergeGrant` → `MergeObserved` 確定時 | G3–G4、E3 |
 | `GET /internal/session-manager/v1/sessions/:sessionId/sandbox-domains` と `GET /api/v1/sessions/:sessionId/sandbox-domains` | 内部クライアント・ESM から特定ランタイムの観測結果を取得 | private listener の Bearer 認証（`sessionmanagerapi.Handler.authenticate`）、ESM の `hmacMiddleware` と control tunnel の route | 受信側で `SandboxDomainRuntimeReadGrant` を発行 → ローカルランタイム ID・世代を照合して取得 | G4、E1 |
 | provisioner の `GET /sandbox-domains`（通常 mux と lifecycle listener）、network-filter の `GET /domains` | セッションに属する観測バッファーの取得 | 現行 provisioner は配置上の内部経路で、lifecycle の GET に独自のトークン要求はない。provisioner から filter には `authorizeNetworkFilter` | 内部クライアントから対象に束縛した既存の session control 認証を送信し、provisioner の両入口で証を発行 → 対象の filter の取得に限定。両リスナーでセッション単位の認証を要求。旧 provisioner は追加の送信ヘッダーを無視できるため、ローリング更新は送信側を先行する | G4、E1 |
@@ -61,3 +61,9 @@
 | E3 | 専用 Preview の追加 API シナリオで移譲後の旧所有者と新所有者、削除後の集計、観測元が古い版を使用した場合の再出現防止を確認する。タイミングの決定性が必要な競合は G3 で検証する。 |
 
 既存の `verification/scope_authorization/ScopeAuthorization.tla` は型付き所有スコープ照合（`authzscope`）に対応する。Sandbox Domain の操作・資格情報の版・保存競合を扱うモデルは `verification/sandbox_domain_authorization/` を使用する。モデルの `Restore` はトークン復元、`Issue` は共通判定器、`Read` / `Commit` は認可付き取得・保存、`Transfer` / `Recreate` は親の所有版・世代変更に対応させる。旧版の認可一致、新版での非継承、許可証の転用拒否、所有版変更後の集計混入防止を不変条件とし、世代・操作・版の比較を外した変異が拒否されることも確認する。所属データの取得と伝播、HTTP エラー、ストレージ実装への対応は G1–G4 と E1–E3 で検証する。
+
+## #1012 の検証補足
+
+- 公開リクエストと収集処理はそれぞれの許可証から `RuntimeRead` を派生させる。内部 HTTP では `SandboxDomainManagerRead` と `SandboxDomainESMRead` が認証情報・GET・セッション固有のパスを照合する。取得前後に所有者、スコープ、開始時刻を照合し、route では Manager、リモート ID、世代も照合する。
+- `Complete` で許可・拒否の観測値を複製し、`MergeObserved` は許可証に含まれる値だけを集計する。候補作成後の世代変更は `TestSandboxDomainPublicationFencesRuntimeReplacement` で再現する。確定点は `SandboxDomainPublication.Publish` に対応する。
+- `SandboxDomainAuthorization.Matches` の操作、リクエスト、対象の各条件と、旧形式の復元規則を個別に壊し、対応する不変条件の反例を確認する。観測値の複製と HTTP 署名は Go テストで検証する。Preview の `api.auth.sandbox-domain-permissions` では失効済みの書き込みと有効な二つの置換を競合させる。

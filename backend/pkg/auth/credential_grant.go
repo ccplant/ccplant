@@ -50,7 +50,11 @@ func credentialOwnerAllowed(actor AuthenticatedPrincipal, owner string) bool {
 
 func AuthorizeCredentials(ctx context.Context, owner string, op entities.Permission) (CredentialGrant, bool) {
 	actor, ok := AuthenticatedPrincipalFromContext(ctx)
-	if !ok || ctx.Err() != nil || !slices.Contains(entities.CredentialPermissions(), op) || !actor.HasPermission(op) || !(credentialOwnerAllowed(actor, owner) || (op == entities.PermissionCredentialsUse && owner != "" && slices.Contains(actor.snapshot.storage.DelegatedUserIDs, owner))) {
+	if !ok || ctx.Err() != nil || !slices.Contains(entities.CredentialPermissions(), op) || !actor.HasPermission(op) {
+		return CredentialGrant{}, false
+	}
+	delegated := op == entities.PermissionCredentialsUse && owner != "" && slices.Contains(actor.snapshot.storage.DelegatedUserIDs, owner)
+	if !credentialOwnerAllowed(actor, owner) && !delegated {
 		return CredentialGrant{}, false
 	}
 	return CredentialGrant{actor: actor, owner: owner, operation: op}, true
@@ -96,6 +100,9 @@ func WithCredentialAllocation(ctx context.Context, allocation *sessionallocation
 	req := allocation.Request
 	if req.UserID == "" {
 		return ctx
+	}
+	if !req.OmitUserFiles && (req.Scope == "" || req.Scope == entities.ScopeUser) {
+		ctx = context.WithValue(ctx, userFileAllocationKey{}, &userFileAllocation{allocation.SessionID, req.UserID})
 	}
 	p := authzscope.Principal{ActorID: allocation.SessionID}
 	switch req.CredentialSource {
@@ -170,7 +177,7 @@ func CredentialSessionContext(ctx context.Context, manager CredentialSession, id
 		}
 	}
 	bound, ok := credentialWriteContext(ctx, id, owner)
-	return bound, owner, ok
+	return managedFileRuntime(bound), owner, ok
 }
 
 type CredentialRoute interface {
@@ -185,7 +192,8 @@ func CredentialManagerContext(ctx context.Context, manager *sessionrunner.Manage
 	if err != nil || !validCredentialToken(token, hash) {
 		return ctx, false
 	}
-	return credentialWriteContext(ctx, id, route.CredentialRouteOwner(manager.ID, id))
+	bound, ok := credentialWriteContext(ctx, id, route.CredentialRouteOwner(manager.ID, id))
+	return managedFileRuntime(bound), ok
 }
 
 // CredentialOwnerMatches checks the original name before using a lossy storage key.

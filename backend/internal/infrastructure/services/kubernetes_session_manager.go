@@ -8348,8 +8348,8 @@ fi`,
 	// credential selector above controls authentication files only. The
 	// repository is backed by the application KV store so the API and execution
 	// plane always read the same source of truth.
-	if (req.Scope == entities.ScopeUser || req.Scope == "") && req.UserID != "" && m.userFileRepo != nil {
-		userFiles, userFilesErr := m.userFileRepo.List(ctx, req.UserID)
+	if grant, ok := auth.AuthorizeUserFileUse(ctx, session.id, req); ok && m.userFileRepo != nil {
+		userFiles, userFilesErr := m.userFileRepo.ForSession(ctx, session.id, req.UserID, grant)
 		if userFilesErr != nil {
 			log.Printf("[K8S_SESSION] Warning: failed to load user files for %s: %v", req.UserID, userFilesErr)
 		} else {

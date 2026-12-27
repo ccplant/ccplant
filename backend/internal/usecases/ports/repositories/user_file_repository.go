@@ -2,22 +2,25 @@ package repositories
 
 import (
 	"context"
+	"errors"
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 )
 
-// UserFileRepository defines the interface for user-managed file persistence.
-// Files are stored per-user and embedded into sessions at creation time.
+var (
+	ErrUserFileDenied   = errors.New("user file access denied")
+	ErrUserFileNotFound = errors.New("user file not found")
+	ErrUserFileConflict = errors.New("user files changed")
+)
+
+// UserFileRepository applies edits to the same snapshot used for the CAS.
+// Only the session-use operation returns content for provisioning.
 type UserFileRepository interface {
-	// Save creates or updates a file for the given user.
-	Save(ctx context.Context, userID string, file *entities.UserFile) error
-
-	// FindByID retrieves a single file by its ID for the given user.
-	FindByID(ctx context.Context, userID string, fileID string) (*entities.UserFile, error)
-
-	// List returns all files for the given user.
-	List(ctx context.Context, userID string) ([]*entities.UserFile, error)
-
-	// Delete removes a file by its ID for the given user.
-	Delete(ctx context.Context, userID string, fileID string) error
+	Create(context.Context, string, *entities.UserFile, auth.UserFileGrant[auth.UserFileCreate]) (string, error)
+	List(context.Context, string, auth.UserFileGrant[auth.UserFileList]) ([]*entities.UserFile, error)
+	FindByID(context.Context, string, string, auth.UserFileGrant[auth.UserFileRead]) (*entities.UserFile, string, error)
+	Update(context.Context, string, string, string, auth.UserFileGrant[auth.UserFileUpdate], entities.UserFilePatch) (*entities.UserFile, string, error)
+	Delete(context.Context, string, string, string, auth.UserFileGrant[auth.UserFileDelete]) error
+	ForSession(context.Context, string, string, auth.UserFileUseGrant) ([]*entities.UserFile, error)
 }

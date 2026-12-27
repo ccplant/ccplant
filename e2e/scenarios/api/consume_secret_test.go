@@ -96,6 +96,7 @@ func runSessionSecret(t *testing.T, checkPermissions bool) {
 	sessionID = created.SessionID
 
 	writer, reader, renew := c, c, c
+	var other *apitest.Client
 	path := "/sessions/" + url.PathEscape(sessionID) + "/secrets"
 	if checkPermissions {
 		issue := func(team string, perms ...string) (*apitest.Client, string) {
@@ -122,13 +123,11 @@ func runSessionSecret(t *testing.T, checkPermissions bool) {
 			t.Fatal("missing temporary team")
 		}
 		cleanupAuthorizationResource(t, c, "/teams/"+url.PathEscape(team.ID))
-		other, _ := issue(team.ID, "session_secret:list", "session_secret:create", "session_secret:reauthorize")
+		other, _ = issue(team.ID, "session_secret:list", "session_secret:create", "session_secret:reauthorize")
 		generic, revoke := issue("", "session:read", "session:create")
-		for _, denied := range []*apitest.Client{other, generic} {
-			request(t, denied, http.MethodGet, path, nil, nil, http.StatusForbidden)
-			request(t, denied, http.MethodPost, path, map[string]string{"value": "denied"}, nil, http.StatusForbidden)
-			request(t, denied, http.MethodPost, path+"/missing/reauthorize", map[string]any{}, nil, http.StatusForbidden)
-		}
+		request(t, generic, http.MethodGet, path, nil, nil, http.StatusForbidden)
+		request(t, generic, http.MethodPost, path, map[string]string{"value": "denied"}, nil, http.StatusForbidden)
+		request(t, generic, http.MethodPost, path+"/missing/reauthorize", map[string]any{}, nil, http.StatusForbidden)
 		request(t, c, http.MethodDelete, revoke, nil, nil, http.StatusOK, http.StatusNoContent)
 		request(t, generic, http.MethodGet, path, nil, nil, http.StatusUnauthorized)
 		writer, _ = issue("", "session_secret:create")
@@ -151,6 +150,12 @@ func runSessionSecret(t *testing.T, checkPermissions bool) {
 	firstConsumedAt := waitForSecretConsumedAfter(t, reader, sessionID, registered.SecretID, "", 4*time.Minute)
 	reauthorize := path + "/" + url.PathEscape(registered.SecretID) + "/reauthorize"
 	if checkPermissions {
+		// The owner just observed this consumed ID. Scoped storage hides the
+		// session with 404, while a controller-level denial returns 403.
+		denied := []int{http.StatusForbidden, http.StatusNotFound}
+		request(t, other, http.MethodGet, path, nil, nil, denied...)
+		request(t, other, http.MethodPost, path, map[string]string{"value": "denied"}, nil, denied...)
+		request(t, other, http.MethodPost, reauthorize, map[string]any{}, nil, denied...)
 		request(t, writer, http.MethodPost, reauthorize, map[string]any{}, nil, http.StatusForbidden)
 	}
 	request(t, renew, http.MethodPost, reauthorize, map[string]any{
