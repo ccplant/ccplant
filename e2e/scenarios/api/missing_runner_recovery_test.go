@@ -35,24 +35,10 @@ func TestMissingRunnerRecovery(t *testing.T) {
 	pool := "missing-runner-" + tag
 	runnerID := "missing-" + tag
 
-	poolCreated := false
-	runnerCreated := false
-	sessionID := ""
-	t.Cleanup(func() {
-		if sessionID != "" {
-			request(t, c, http.MethodDelete, "/sessions/"+url.PathEscape(sessionID), nil, nil, http.StatusOK, http.StatusAccepted, http.StatusNotFound)
-		}
-		if runnerCreated {
-			path := "/admin/session-runners/" + url.PathEscape(runnerID) + "?manager_id=" + url.QueryEscape(managerID)
-			request(t, c, http.MethodDelete, path, nil, nil, http.StatusNoContent, http.StatusNotFound)
-		}
-		if poolCreated {
-			request(t, c, http.MethodDelete, "/session-pools/"+url.PathEscape(pool), nil, nil, http.StatusNoContent, http.StatusNotFound)
-		}
-	})
-
 	request(t, c, http.MethodPost, "/session-pools", map[string]any{"name": pool}, nil, http.StatusCreated)
-	poolCreated = true
+	t.Cleanup(func() {
+		request(t, c, http.MethodDelete, "/session-pools/"+url.PathEscape(pool), nil, nil, http.StatusNoContent, http.StatusNotFound)
+	})
 	request(t, c, http.MethodPost, "/session-pools/"+url.PathEscape(pool)+"/suppliers/"+url.PathEscape(managerID), map[string]any{
 		"pool": pool, "min_idle": 0, "max_runners": 1, "enabled": true,
 	}, nil, http.StatusCreated)
@@ -66,7 +52,10 @@ func TestMissingRunnerRecovery(t *testing.T) {
 	if registration.RunnerToken == "" {
 		t.Fatal("runner registration did not return a token")
 	}
-	runnerCreated = true
+	t.Cleanup(func() {
+		path := "/admin/session-runners/" + url.PathEscape(runnerID) + "?manager_id=" + url.QueryEscape(managerID)
+		request(t, c, http.MethodDelete, path, nil, nil, http.StatusNoContent, http.StatusNotFound)
+	})
 
 	var started struct {
 		SessionID string `json:"session_id"`
@@ -81,7 +70,12 @@ func TestMissingRunnerRecovery(t *testing.T) {
 	if started.SessionID == "" {
 		t.Fatal("start response did not contain session_id")
 	}
-	sessionID = started.SessionID
+	sessionID := started.SessionID
+	t.Cleanup(func() {
+		// DELETE can return 202 while the recovered allocation is still being removed.
+		request(t, c, http.MethodDelete, "/sessions/"+url.PathEscape(sessionID), nil, nil, http.StatusOK, http.StatusAccepted, http.StatusNotFound)
+		waitForSessionDeletion(t, c, tag, sessionID, time.Minute)
+	})
 
 	var claim struct {
 		LeaseID    string `json:"lease_id"`

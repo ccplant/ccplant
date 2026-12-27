@@ -2759,3 +2759,13 @@ func TestPersistenceAssignmentPinned(t *testing.T) {
 		}
 	}
 }
+
+func TestManagerHeartbeatUnauthorizedCorrelation(t *testing.T) {
+	store := infra.NewStore(kvstore.NewKubernetesStore(fake.NewSimpleClientset()), "test")
+	const id = "abcd1234-1234-4321-8012-123456789abc"
+	rec := callSessionPoolHandler(t, NewSessionPoolController(store, nil).HeartbeatManager, http.MethodPost,
+		"/internal/session-managers/"+id+"/heartbeat", nil, map[string]string{"id": id}, map[string]string{"X-Heartbeat-Request-ID": id})
+	if rec.Code != http.StatusUnauthorized || rec.Header().Get("X-Heartbeat-Request-ID") != id {
+		t.Fatalf("expected a correlated 401, got status %d", rec.Code)
+	}
+}

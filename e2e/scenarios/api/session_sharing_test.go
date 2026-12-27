@@ -23,11 +23,11 @@ func TestSessionSharing(t *testing.T) {
 	}
 
 	owner := client(t)
-	recipient := func(teamID string) *apitest.Client {
+	recipient := func(teamID string, permissions ...string) *apitest.Client {
 		var created tokenStateCreateResponse
 		request(t, owner, http.MethodPost, "/api-tokens", map[string]any{
 			"name": apitest.UniqueName(), "scope": "team", "team_id": teamID,
-			"permissions": []string{"session:read", "session:update"},
+			"permissions": permissions,
 			"expires_at":  time.Now().Add(15 * time.Minute).UTC().Format(time.RFC3339),
 		}, &created, http.StatusCreated)
 		if created.Token.ID == "" || created.PlaintextToken == "" {
@@ -40,7 +40,10 @@ func TestSessionSharing(t *testing.T) {
 		t.Setenv("E2E_AUTH_VALUE", created.PlaintextToken)
 		return client(t)
 	}
-	member, outsider := recipient(team), recipient(otherTeam)
+	member := recipient(team, "session_share:view", "session_share:prompt")
+	outsider := recipient(otherTeam, "session_share:view", "session_share:prompt")
+	legacy := recipient(team, "session:read", "session:update")
+	viewer := recipient(team, "session_share:view")
 	tag := apitest.UniqueName()
 	var session struct {
 		ID string `json:"session_id"`
@@ -88,6 +91,8 @@ func TestSessionSharing(t *testing.T) {
 	request(t, member, http.MethodGet, path+"/access", nil, nil, http.StatusForbidden)
 	setShare("read_only", team)
 	assertMode(member, "read_only")
+	request(t, legacy, http.MethodGet, path+"/access", nil, nil, http.StatusForbidden)
+	request(t, legacy, http.MethodGet, runtime+"/messages", nil, nil, http.StatusForbidden)
 	request(t, outsider, http.MethodGet, path+"/access", nil, nil, http.StatusForbidden)
 	request(t, outsider, http.MethodGet, runtime+"/messages", nil, nil, http.StatusForbidden)
 	request(t, member, http.MethodGet, runtime+"/messages", nil, nil, http.StatusOK)
@@ -96,6 +101,7 @@ func TestSessionSharing(t *testing.T) {
 
 	setShare("read_write", team)
 	assertMode(member, "read_write")
+	assertMode(viewer, "read_only")
 	var bridge struct {
 		ID string `json:"sessionId"`
 	}
@@ -107,6 +113,7 @@ func TestSessionSharing(t *testing.T) {
 		"jsonrpc": "2.0", "id": 42, "method": "session/prompt",
 		"params": map[string]any{"sessionId": bridge.ID, "prompt": []map[string]string{{"type": "text", "text": "Reply with OK."}}},
 	}
+	request(t, viewer, http.MethodPost, runtime+"/rpc", prompt, nil, http.StatusForbidden)
 	request(t, member, http.MethodPost, runtime+"/rpc", prompt, nil, http.StatusOK, http.StatusAccepted)
 	request(t, outsider, http.MethodPost, runtime+"/rpc", prompt, nil, http.StatusForbidden)
 
