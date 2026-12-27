@@ -208,3 +208,22 @@ func (m *KubernetesManager) AdmitStart(ctx context.Context, c executiontoken.Exe
 	}
 	return err
 }
+
+// ValidateAutomation checks the same session references for Webhook and Schedule.
+// Editing authorizes only changed fields. Dispatch resolves current memberships.
+func (m *KubernetesManager) ValidateAutomation(ctx context.Context, id, user string, scope entities.ResourceScope, team string, before, after SessionConfig, dispatch bool) ([]string, bool) {
+	s := &Schedule{ID: id, UserID: user, Scope: scope, TeamID: team, SessionConfig: after}
+	var refs references
+	if m != nil {
+		refs = m.refs
+	}
+	if dispatch {
+		if m == nil {
+			return nil, false
+		}
+		teams, err := m.ExecutionTeams(ctx, s)
+		return teams, err == nil && refs.valid(ctx, s, SessionConfig{}, teams)
+	}
+	a, ok := auth.AuthenticatedPrincipalFromContext(ctx)
+	return nil, ok && referenceChanges(ctx, before, after) && refs.valid(ctx, s, before, a.StorageIdentity().TeamIDs)
+}

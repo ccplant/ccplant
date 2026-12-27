@@ -118,6 +118,11 @@ func TestTriggerStartBindsSignedIdentity(t *testing.T) {
 			authenticateSessionFixture(c)
 			creator := &triggerIdentityCreator{}
 			controller := NewSessionController(triggerIdentityManager{}, creator, options...)
+			if origin == "webhook_id" {
+				require.Error(t, controller.StartSession(c), "unsigned body and absent revision")
+				require.Empty(t, creator.id)
+				return
+			}
 			require.NoError(t, controller.StartSession(c))
 			require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
 			require.Equal(t, claims.SessionID, creator.id)
@@ -230,4 +235,46 @@ func TestSlackHomeTriggerStartRejectsMismatchedSyntheticBot(t *testing.T) {
 	var httpErr *echo.HTTPError
 	require.ErrorAs(t, err, &httpErr)
 	require.Equal(t, http.StatusForbidden, httpErr.Code)
+}
+
+type webhookStartFixture struct {
+	repositories.WebhookRepository
+	repositories.WebhookDeliveryRepository
+	w            *entities.Webhook
+	used, change bool
+}
+
+func (f *webhookStartFixture) Get(context.Context, string) (*entities.Webhook, error) {
+	return f.w, nil
+}
+func (f *webhookStartFixture) ClaimDelivery(ctx context.Context, id, key string) (*entities.WebhookDeliveryRecord, bool, error) {
+	_, ok := repositories.WebhookDispatchFor(ctx, f.w, key)
+	if !ok || id != f.w.ID() || f.used {
+		return nil, false, nil
+	}
+	f.used = true
+	if f.change {
+		f.w.SetRevision("new")
+	}
+	return nil, true, nil
+}
+func TestWebhookStartBoundToBodyAndRevision(t *testing.T) {
+	w := entities.NewWebhook("hook", "test", "owner", entities.WebhookTypeCustom)
+	w.SetRevision("r")
+	w.SetTriggers([]entities.WebhookTrigger{entities.NewWebhookTrigger("t", "event")})
+	f := &webhookStartFixture{w: w}
+	c := SessionController{githubWebhookRepo: f}
+	req := entities.StartRequest{Scope: entities.ScopeUser, Tags: map[string]string{"webhook_id": "hook", "trigger_id": "t", "webhook_revision": "r"}}
+	x := executiontoken.ExecutionClaims{SessionID: "s", ExecutionID: "e", UserID: "owner", Scope: entities.ScopeUser, WebhookID: "hook", WebhookTriggerID: "t", WebhookRevision: "r", WebhookRequestHash: executiontoken.WebhookRequestDigest(req)}
+	req.Tags["repository"] = "other/repo"
+	require.False(t, c.admitWebhook(t.Context(), x, req))
+	delete(req.Tags, "repository")
+	w.SetStatus(entities.WebhookStatusPaused)
+	require.False(t, c.admitWebhook(t.Context(), x, req))
+	w.SetStatus(entities.WebhookStatusActive)
+	require.True(t, c.admitWebhook(t.Context(), x, req))
+	require.False(t, c.admitWebhook(t.Context(), x, req))
+	f.used, f.change = false, true
+	require.False(t, c.admitWebhook(t.Context(), x, req))
+	require.False(t, c.admitWebhook(t.Context(), x, req))
 }

@@ -57,12 +57,13 @@ const (
 
 // Webhook represents a webhook configuration entity
 type Webhook struct {
-	id     string
-	name   string
-	userID string
-	scope  ResourceScope
-	teamID string
-	labels map[string]string
+	revision string
+	id       string
+	name     string
+	userID   string
+	scope    ResourceScope
+	teamID   string
+	labels   map[string]string
 	// userTeams holds the GitHub team slugs of the webhook creator, captured at
 	// create/update time.  Used to inject team-level settings (Bedrock, MCP, etc.)
 	// when the webhook fires, because there is no live auth context at trigger time.
@@ -701,4 +702,14 @@ type ErrWebhookNotFound struct {
 
 func (e ErrWebhookNotFound) Error() string {
 	return "webhook not found: " + e.ID
+}
+
+// Revision identifies a saved configuration, independent of delivery counters.
+func (w *Webhook) Revision() string         { return w.revision }
+func (w *Webhook) SetRevision(value string) { w.revision = value }
+func (w *Webhook) ValidOwner() bool {
+	if w == nil || w.ID() == "" || w.UserID() == "" || w.UserID() == "anonymous" {
+		return false
+	}
+	return w.Scope() == ScopeUser && w.TeamID() == "" || w.Scope() == ScopeTeam && w.TeamID() != ""
 }

@@ -75,10 +75,6 @@ func (m *SessionManager) triggerStartRequest(id string, req *entities.RunServerR
 		Scope: req.Scope, TeamID: req.TeamID, Teams: req.Teams,
 		ExpiresAt: expiresAt,
 	}
-	token, err := executiontoken.SignExecutionToken([]byte(m.executionTokenKey), claims)
-	if err != nil {
-		return entities.StartRequest{}, "", err
-	}
 	tags := make(map[string]string, len(req.Tags)+1)
 	for k, v := range req.Tags {
 		// Let /start resolve inherited WIF from the authorized profile.
@@ -115,6 +111,14 @@ func (m *SessionManager) triggerStartRequest(id string, req *entities.RunServerR
 		WebhookPayload:    webhookPayload, ReuseMatchTags: req.ReuseMatchTags, ReuseMessage: req.ReuseMessage, ReuseSession: req.ReuseSession,
 		StopBeforeReuse: req.StopBeforeReuse,
 		LimitMatchTags:  req.LimitMatchTags, MaxSessions: req.MaxSessions,
+	}
+	if claims.WebhookID != "" {
+		claims.WebhookRevision = req.Tags["webhook_revision"]
+		claims.WebhookRequestHash = executiontoken.WebhookRequestDigest(start)
+	}
+	token, err := executiontoken.SignExecutionToken([]byte(m.executionTokenKey), claims)
+	if err != nil {
+		return entities.StartRequest{}, "", err
 	}
 	return start, token, nil
 }

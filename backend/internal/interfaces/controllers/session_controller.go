@@ -439,7 +439,11 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 	if err := ctx.Bind(&startReq); err != nil {
 		log.Print("Invalid start body, using defaults")
 	}
-	if triggered && claims.ScheduleID != "" {
+	if triggered && claims.WebhookID != "" {
+		if dryRun || !c.admitWebhook(ctx.Request().Context(), claims, startReq) {
+			return echo.NewHTTPError(http.StatusConflict, "Webhook dispatch unavailable or already attempted")
+		}
+	} else if triggered && claims.ScheduleID != "" {
 		manager, ok := c.scheduleManager.(interface {
 			AdmitStart(context.Context, executiontoken.ExecutionClaims, *entities.StartRequest) error
 		})

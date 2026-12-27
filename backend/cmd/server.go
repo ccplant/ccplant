@@ -472,6 +472,7 @@ func registerWebhookHandlers(configData *config.Config, proxyServer *app.Server)
 
 	// Create and register webhook handlers with baseURL from config
 	webhookHandlers := webhook.NewHandlers(webhookRepo, newTriggerSessionManager(configData), configData.Webhook.BaseURL, proxyServer.GetSessionProfileRepository()).
+		WithReferences(proxyServer.GetScheduleManager()).
 		WithSettingsRepository(proxyServer.GetSettingsRepository()).
 		WithGitHubApplicationUserResolver(proxyServer)
 	proxyServer.AddCustomHandler(webhookHandlers)

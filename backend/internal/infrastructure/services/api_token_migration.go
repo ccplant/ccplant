@@ -205,6 +205,7 @@ func migratedPermissions(perms []entities.Permission, personal bool) []entities.
 	perms = entities.InheritLegacySlackIdentityPermissions(perms, false)
 	perms = entities.InheritLegacyAuditPermissions(perms)
 	perms = entities.InheritLegacySessionPermissions(perms, false)
+	perms = entities.InheritLegacyWebhookPermissions(perms)
 	perms = entities.InheritLegacySchedulePermissions(perms)
 	perms = entities.InheritLegacySessionManagerPermissions(perms, false)
 	perms = entities.InheritLegacyAddonPermissions(perms, false)

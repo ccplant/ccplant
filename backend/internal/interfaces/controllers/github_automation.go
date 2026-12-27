@@ -113,7 +113,7 @@ func (c *SessionController) githubAutomationSource(ctx context.Context, claims e
 		cfg = bot.SessionConfig()
 	case claims.WebhookID != "" && claims.ScheduleID == "" && claims.SlackBotID == "" && c.githubWebhookRepo != nil:
 		hook, err := c.githubWebhookRepo.Get(ctx, claims.WebhookID)
-		if err != nil || hook == nil || hook.ID() != claims.WebhookID || hook.Status() != entities.WebhookStatusActive || !matches(hook.Scope(), hook.UserID(), hook.TeamID()) {
+		if err != nil || hook == nil || hook.ID() != claims.WebhookID || claims.WebhookRevision == "" || claims.WebhookRevision != hook.Revision() || hook.Status() != entities.WebhookStatusActive || !matches(hook.Scope(), hook.UserID(), hook.TeamID()) {
 			return none, false
 		}
 		for _, trigger := range hook.Triggers() {

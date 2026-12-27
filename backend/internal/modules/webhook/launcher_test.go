@@ -87,8 +87,10 @@ func TestCreateSessionFromWebhookDefersReuseToStartAPI(t *testing.T) {
 	webhook.SetSessionConfig(config)
 	trigger := entities.NewWebhookTrigger("trigger-1", "test")
 
-	service := NewWebhookSessionService(nil, manager, nil)
-	_, _, err := service.CreateSessionFromWebhook(context.Background(), SessionCreationParams{
+	trigger.SetEnabled(true)
+	webhook.SetTriggers([]entities.WebhookTrigger{trigger})
+	service := NewWebhookSessionService(&pausedWebhookRepository{webhook: webhook}, manager, nil)
+	_, _, err := service.CreateSessionFromWebhook(verifiedContext(context.Background(), webhook), SessionCreationParams{
 		Webhook: webhook,
 		Trigger: &trigger,
 		Payload: map[string]interface{}{},
@@ -122,10 +124,12 @@ func TestCreateSessionFromGitHubWebhookUsesStableCredentialOwner(t *testing.T) {
 	resolver := &githubApplicationUserResolverStub{userID: "principal-123"}
 	webhook := entities.NewWebhook("webhook-1", "test", "webhook-owner", entities.WebhookTypeGitHub)
 	trigger := entities.NewWebhookTrigger("trigger-1", "test")
-	service := NewWebhookSessionService(nil, manager, nil).
+	trigger.SetEnabled(true)
+	webhook.SetTriggers([]entities.WebhookTrigger{trigger})
+	service := NewWebhookSessionService(&pausedWebhookRepository{webhook: webhook}, manager, nil).
 		WithGitHubApplicationUserResolver(resolver)
 
-	_, _, err := service.CreateSessionFromWebhook(context.Background(), SessionCreationParams{
+	_, _, err := service.CreateSessionFromWebhook(verifiedContext(context.Background(), webhook), SessionCreationParams{
 		Webhook: webhook,
 		Trigger: &trigger,
 		Payload: map[string]interface{}{},
