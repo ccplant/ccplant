@@ -196,3 +196,40 @@ func TestStaleRecoveryCannotRequeueNewGenerationForSameRunner(t *testing.T) {
 	require.Equal(t, second.Generation, current.Generation)
 	require.Equal(t, second.LeaseID, current.LeaseID)
 }
+
+func TestRunnerRegistrationAndGenerationFence(t *testing.T) {
+	s := newVersionedTestStore(t)
+	ctx := context.Background()
+	r := &core.Runner{ID: "r", ManagerID: "m", Pool: "p", TokenHash: "first"}
+	require.NoError(t, s.CreateRunner(ctx, r))
+	old := core.WithRunnerFence(ctx, r)
+	require.NoError(t, s.DeleteRunner(ctx, r.ID))
+	next := &core.Runner{ID: r.ID, ManagerID: r.ManagerID, Pool: r.Pool, TokenHash: "second"}
+	require.NoError(t, s.CreateRunner(ctx, next))
+	require.ErrorIs(t, s.TouchRunner(old, r.ID, time.Now().Add(time.Hour)), core.ErrUnauthorized)
+	require.ErrorIs(t, s.RetireRunner(old, r.ManagerID, r.ID), core.ErrUnauthorized)
+	require.ErrorIs(t, s.DeleteRunnerIfCurrent(ctx, r), core.ErrConflict)
+	require.NoError(t, s.Enqueue(ctx, &core.Allocation{SessionID: "s", Pool: "p"}))
+	_, _, err := s.ClaimNext(core.WithRunnerClaim(old, next), "p", "r", time.Minute)
+	require.ErrorIs(t, err, core.ErrUnauthorized)
+	claimed, found, err := s.ClaimNext(core.WithRunnerClaim(core.WithRunnerFence(ctx, next), next), "p", "r", time.Minute)
+	require.NoError(t, err)
+	require.True(t, found)
+	stale := *claimed
+	stale.Generation++
+	require.ErrorIs(t, s.DeleteRunnerAllocationIfCurrent(ctx, &stale), core.ErrConflict)
+	stale = *claimed
+	stale.ManagerID = "other"
+	require.ErrorIs(t, s.DeleteRunnerAllocationIfCurrent(ctx, &stale), core.ErrConflict)
+	require.NoError(t, s.DeleteRunnerAllocationIfCurrent(ctx, claimed))
+}
+
+func TestRunnerHeartbeatBeatsCapturedExpiry(t *testing.T) {
+	s := newVersionedTestStore(t)
+	ctx := context.Background()
+	r := &core.Runner{ID: "runner", ManagerID: "manager", Pool: "pool"}
+	require.NoError(t, s.CreateRunner(ctx, r))
+	expiry := core.WithStaleRunnerFence(ctx, r)
+	require.NoError(t, s.TouchRunner(core.WithRunnerFence(ctx, r), r.ID, r.LastSeen.Add(time.Hour)))
+	require.ErrorIs(t, s.RetireRunner(expiry, r.ManagerID, r.ID), core.ErrConflict)
+}

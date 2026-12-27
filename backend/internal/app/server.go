@@ -1382,36 +1382,36 @@ func (s *Server) CreateSession(ctx context.Context, sessionID string, startReq e
 // PreviewSession resolves placement and provision settings without creating or
 // persisting any session resources. The returned session ID is only a candidate.
 func (s *Server) PreviewSession(ctx context.Context, sessionID string, startReq entities.StartRequest, userID, userRole string, teams []string) (*entities.SessionStartPreview, error) {
+	subject := placementSubject(startReq, userID)
+	_, poolAllowed := auth.AuthorizeSessionPoolUse(ctx, subject)
+	if s.sessionRunnerStore != nil && !poolAllowed && !s.mayCheckLocalFallback(ctx, startReq, subject) {
+		return nil, sessionrunnercore.ErrUnauthorized
+	}
 	if startReq.Params != nil && startReq.Params.ManagerID != "" {
-		esm, err := s.findESMByID(ctx, userID, teams, startReq.Params.ManagerID)
-		if err != nil {
-			return nil, fmt.Errorf("failed to find external session manager %s: %w", startReq.Params.ManagerID, err)
+		if s.sessionRunnerStore == nil {
+			return nil, sessionrunnercore.ErrUnauthorized
 		}
-		if esm == nil {
-			return nil, fmt.Errorf("external session manager not found: %s", startReq.Params.ManagerID)
+		route, err := s.resolveSessionRoute(ctx, subject, sessionrunnercore.RouteRequest{RequestedPool: requestedSessionPool(startReq), Tags: startReq.Tags, RequiredManagerID: startReq.Params.ManagerID})
+		if err != nil || route == nil || route.SelectedManager() == nil || route.SelectedManager().ID != startReq.Params.ManagerID {
+			return nil, sessionrunnercore.ErrUnauthorized
 		}
-		if s.sessionRunnerStore == nil || esm.Pool == "" {
-			return nil, fmt.Errorf("session manager %s has no runner pool", startReq.Params.ManagerID)
-		}
-		pool, err := s.sessionRunnerStore.GetLogicalPool(ctx, esm.Pool)
-		if err != nil || !pool.Enabled {
-			return nil, fmt.Errorf("session manager pool is unavailable: %s", esm.Pool)
+		if err := s.checkSessionPoolQuota(ctx, route); err != nil {
+			return nil, err
 		}
 		preview, err := s.previewWithPlacement(ctx, sessionID, startReq, userID, teams, entities.SessionStartPlacement{
-			Transport: portrepos.SessionRouteTransportDirectRuntime, Pool: pool.Name, ManagerID: esm.ID,
+			Transport: portrepos.SessionRouteTransportDirectRuntime, Pool: route.PoolName(), ManagerID: route.SelectedManager().ID, BindingID: route.BindingID(),
 		})
 		if preview != nil {
-			preview.Resolution = map[string]interface{}{"placement": map[string]interface{}{"reason": "explicit_manager_selected", "manager_id": esm.ID, "pool": pool.Name}}
+			preview.Resolution = map[string]interface{}{"placement": map[string]interface{}{"reason": "explicit_manager_selected", "manager_id": route.SelectedManager().ID, "pool": route.PoolName()}}
 		}
 		return preview, err
 	}
 
 	if s.sessionRunnerStore != nil {
-		subject := sessionrunnercore.Subject{Type: sessionrunnercore.SubjectUser, ID: userID}
-		if startReq.Scope == entities.ScopeTeam {
-			subject = sessionrunnercore.Subject{Type: sessionrunnercore.SubjectTeam, ID: startReq.TeamID}
-		}
 		resolved, trace, err := s.resolveSessionPoolWithTrace(ctx, subject, requestedSessionPool(startReq), startReq.Tags)
+		if !poolAllowed && (err != nil || resolved != nil) {
+			return nil, sessionrunnercore.ErrUnauthorized
+		}
 		if err != nil {
 			return nil, fmt.Errorf("select session pool: %w", err)
 		}
@@ -1514,9 +1514,10 @@ func (s *Server) createSession(ctx context.Context, sessionID string, startReq e
 	if s.sessionRunnerStore == nil {
 		return nil, fmt.Errorf("authorized session routing is unavailable")
 	}
-	subject := sessionrunnercore.Subject{Type: sessionrunnercore.SubjectUser, ID: userID}
-	if startReq.Scope == entities.ScopeTeam {
-		subject = sessionrunnercore.Subject{Type: sessionrunnercore.SubjectTeam, ID: startReq.TeamID}
+	subject := placementSubject(startReq, userID)
+	_, poolAllowed := auth.AuthorizeSessionPoolUse(ctx, subject)
+	if !poolAllowed && !s.mayCheckLocalFallback(ctx, startReq, subject) {
+		return nil, sessionrunnercore.ErrUnauthorized
 	}
 	requestedPool := requestedSessionPool(startReq)
 	explicitManagerID := ""
@@ -1526,6 +1527,9 @@ func (s *Server) createSession(ctx context.Context, sessionID string, startReq e
 	route, err := s.resolveSessionRoute(ctx, subject, sessionrunnercore.RouteRequest{
 		RequestedPool: requestedPool, Tags: startReq.Tags, RequiredManagerID: explicitManagerID,
 	})
+	if !poolAllowed && (err != nil || route == nil || route.Kind() != sessionrunnercore.RouteKindLocal) {
+		return nil, sessionrunnercore.ErrUnauthorized
+	}
 	if err != nil {
 		return nil, fmt.Errorf("select authorized session route: %w", err)
 	}
@@ -1693,6 +1697,11 @@ func (s *Server) createPoolSession(ctx context.Context, route sessionrunnercore.
 	if route == nil {
 		return nil, fmt.Errorf("authorized session route is required")
 	}
+	subject := placementSubject(startReq, userID)
+	use, ok := auth.AuthorizeSessionPoolUse(ctx, subject)
+	if !ok {
+		return nil, sessionrunnercore.ErrUnauthorized
+	}
 	pool := route.PoolName()
 	runReq := s.runRequestForStart(sessionID, startReq, userID, teams)
 	runReq.Pool = pool
@@ -1775,7 +1784,7 @@ func (s *Server) createPoolSession(ctx context.Context, route sessionrunnercore.
 		}, RuntimeToken: token,
 		RuntimeTokenHash: tokenHash, ProvisionSettings: settingsRaw,
 	}
-	if err := s.sessionRunnerStore.Enqueue(ctx, allocation); err != nil {
+	if err := s.enqueuePoolAllocation(ctx, use, subject, route, allocation); err != nil {
 		return nil, fmt.Errorf("enqueue session pool allocation: %w", err)
 	}
 	startedAt := time.Now().UTC()
@@ -2073,7 +2082,7 @@ func (s *Server) DeleteSessionPoolAllocation(ctx context.Context, sessionID stri
 		return err
 	}
 	if registered != nil {
-		_ = s.sessionRunnerStore.DeleteRunner(ctx, registered.ID)
+		_ = s.sessionRunnerStore.DeleteRunner(sessionrunnercore.WithRunnerFence(ctx, registered), registered.ID)
 	}
 	return nil
 }

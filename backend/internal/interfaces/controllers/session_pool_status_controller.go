@@ -5,8 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"io"
-	"log"
 	"net/http"
 	"net/url"
 	"sort"
@@ -18,7 +18,6 @@ import (
 	"github.com/labstack/echo/v4"
 	core "github.com/takutakahashi/agentapi-proxy/internal/core/sessionrunner"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
-	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -72,6 +71,13 @@ type managerOperationalStatus struct {
 // manage binding and managers which supply those pools. Manager status is
 // deliberately fetched live over the outbound control tunnel on every call.
 func (c *SessionPoolController) ListManageablePoolStatus(ctx echo.Context) error {
+	return runPoolOperation(c, ctx, ctx.Param("pool"), c.listManageablePoolStatus)
+}
+
+func (c *SessionPoolController) listManageablePoolStatus(ctx echo.Context, g poolGrant[poolCapacity]) error {
+	if !g.matches(c, ctx, ctx.Param("pool")) {
+		return poolDenied()
+	}
 	requestCtx := ctx.Request().Context()
 	var pools []*core.LogicalPool
 	var bindings []*core.Binding
@@ -85,11 +91,10 @@ func (c *SessionPoolController) ListManageablePoolStatus(ctx echo.Context) error
 	if err := group.Wait(); err != nil {
 		return sessionRunnerStoreError(err)
 	}
-	user := auth.GetUserFromContext(ctx)
 	manageable := make(map[string]bool)
 	visiblePools := make([]*core.LogicalPool, 0)
 	for _, pool := range pools {
-		if canManagePoolFromBindings(user, pool.Name, bindings) {
+		if g.actor.CanManagePool(pool.Name, bindings) {
 			manageable[pool.Name] = true
 			visiblePools = append(visiblePools, pool)
 		}
@@ -139,11 +144,39 @@ func (c *SessionPoolController) ListManageablePoolStatus(ctx echo.Context) error
 		}(&statuses[i])
 	}
 	wg.Wait()
+	// A tunnel round trip may outlive a management binding or supplier.
+	if !g.matches(c, ctx, "") {
+		return poolDenied()
+	}
+	if len(statuses) > 0 {
+		current, err := c.store.ListBindings(requestCtx, "")
+		if err != nil {
+			return sessionRunnerStoreError(err)
+		}
+		for _, pool := range visiblePools {
+			live, err := c.store.GetLogicalPool(requestCtx, pool.Name)
+			if err != nil || live == nil || !live.CreatedAt.Equal(pool.CreatedAt) || !g.actor.CanManagePool(pool.Name, current) {
+				return poolDenied()
+			}
+		}
+		for _, supplier := range suppliers {
+			if !manageable[supplier.Pool] {
+				continue
+			}
+			live, err := c.store.GetPoolSupplier(requestCtx, supplier.ManagerID, supplier.Pool)
+			if err != nil || live == nil || !live.CreatedAt.Equal(supplier.CreatedAt) || !live.UpdatedAt.Equal(supplier.UpdatedAt) {
+				return poolDenied()
+			}
+		}
+	}
 	return ctx.JSON(http.StatusOK, map[string]any{"session_pools": visiblePools, "session_managers": statuses})
 }
 
 func canManagePoolFromBindings(user *entities.User, pool string, bindings []*core.Binding) bool {
-	if user == nil || user.IsAdmin() {
+	if user == nil {
+		return false
+	}
+	if user.IsAdmin() {
 		return true
 	}
 	for _, binding := range bindings {
@@ -162,10 +195,14 @@ func canManagePoolFromBindings(user *entities.User, pool string, bindings []*cor
 
 func (c *SessionPoolController) GetManagerLogs(ctx echo.Context) error {
 	managerID := ctx.Param("id")
-	if err := c.requireManageableManager(ctx, managerID); err != nil {
+	if err := c.requireManageableManager(ctx, managerID, entities.PermissionSessionManagerLogs); err != nil {
 		return err
 	}
-	return c.proxyManagerLogs(ctx, managerID, "", strings.TrimSpace(ctx.QueryParam("session_id")))
+	// Pod logs belong to the independently authorized Runner endpoint.
+	if ctx.QueryParam("session_id") != "" || ctx.QueryParam("runner_id") != "" {
+		return echo.NewHTTPError(http.StatusForbidden)
+	}
+	return c.proxyManagerLogs(ctx, managerID, "", "")
 }
 
 func (c *SessionPoolController) RestartManager(ctx echo.Context) error {
@@ -187,7 +224,13 @@ func (c *SessionPoolController) UpgradeManager(ctx echo.Context) error {
 }
 
 func (c *SessionPoolController) proxyManagerOperation(ctx echo.Context, managerID, path string, body []byte) error {
-	if err := c.requireManageableManager(ctx, managerID); err != nil {
+	op := entities.PermissionSessionManagerRestart
+	if path == "/internal/esm-management/upgrade" {
+		op = entities.PermissionSessionManagerUpgrade
+	} else if path != "/internal/esm-management/restart" {
+		return managerMissing()
+	}
+	if err := c.requireManageableManager(ctx, managerID, op); err != nil {
 		return err
 	}
 	if c.managerTunnel == nil || !c.managerTunnel.IsConnected(ctx.Request().Context(), managerID) {
@@ -214,34 +257,21 @@ func (c *SessionPoolController) proxyManagerOperation(ctx echo.Context, managerI
 }
 
 func (c *SessionPoolController) GetRunnerLogs(ctx echo.Context) error {
-	runnerID := ctx.Param("id")
-	runner, err := c.store.GetRunner(ctx.Request().Context(), runnerID)
-	if err != nil {
-		return echo.NewHTTPError(http.StatusNotFound, "runner not found")
+	g, ok := runnerPermit[runnerLogOp](ctx)
+	if !ok {
+		return echo.ErrForbidden
 	}
-	if ok, checkErr := c.canManagePool(ctx.Request().Context(), auth.GetUserFromContext(ctx), runner.Pool); checkErr != nil {
-		return sessionRunnerStoreError(checkErr)
-	} else if !ok {
-		return echo.NewHTTPError(http.StatusNotFound, "runner not found")
-	}
-	sessionID := runnerID
-	allocations, listErr := c.store.ListAllocations(ctx.Request().Context(), runner.Pool)
-	if listErr != nil {
-		return sessionRunnerStoreError(listErr)
-	}
-	for _, allocation := range allocations {
-		if allocation.RunnerID == runnerID {
-			sessionID = allocation.SessionID
-			break
-		}
-	}
-	return c.proxyManagerLogs(ctx, runner.ManagerID, runnerID, sessionID)
+	return serveRunnerLog(c, ctx, g, "", "")
 }
 
 // ListAdminRunners returns the complete runner inventory. Durable runner and
 // allocation records describe pooled workloads; live manager status fills in
 // direct sessions which do not have a pool record.
 func (c *SessionPoolController) ListAdminRunners(ctx echo.Context) error {
+	g, allowed := runnerPermit[runnerListOp](ctx)
+	if !allowed {
+		return echo.ErrForbidden
+	}
 	requestCtx := ctx.Request().Context()
 	runners, err := c.store.ListRunners(requestCtx, "")
 	if err != nil {
@@ -297,7 +327,7 @@ func (c *SessionPoolController) ListAdminRunners(ctx echo.Context) error {
 		if allocation.RunnerID == "" {
 			continue
 		}
-		if item := items[allocation.ManagerID+"\x00"+allocation.RunnerID]; item != nil {
+		if item := items[allocation.ManagerID+"\x00"+allocation.RunnerID]; item != nil && item.Pool == allocation.Pool {
 			item.SessionID = allocation.SessionID
 			sessionItems[allocation.ManagerID+"\x00"+allocation.SessionID] = item
 			continue
@@ -305,7 +335,7 @@ func (c *SessionPoolController) ListAdminRunners(ctx echo.Context) error {
 		// Older allocation records may not carry ManagerID. Runner IDs are
 		// cluster-unique, so retain the association when there is one match.
 		for key, item := range items {
-			if strings.HasSuffix(key, "\x00"+allocation.RunnerID) {
+			if allocation.ManagerID == "" && item.Pool == allocation.Pool && strings.HasSuffix(key, "\x00"+allocation.RunnerID) {
 				item.SessionID = allocation.SessionID
 				sessionItems[item.ManagerID+"\x00"+allocation.SessionID] = item
 				break
@@ -388,6 +418,9 @@ func (c *SessionPoolController) ListAdminRunners(ctx echo.Context) error {
 		}
 		return result[i].ID < result[j].ID
 	})
+	if !g.matches(ctx) {
+		return echo.ErrForbidden
+	}
 	return ctx.JSON(http.StatusOK, map[string]any{"session_runners": result})
 }
 
@@ -432,6 +465,10 @@ func (c *SessionPoolController) runnerConnectivity(ctx context.Context, item *ad
 }
 
 func (c *SessionPoolController) GetAdminRunnerLogs(ctx echo.Context) error {
+	g, ok := runnerPermit[runnerAdminLogOp](ctx)
+	if !ok {
+		return echo.ErrForbidden
+	}
 	managerID := strings.TrimSpace(ctx.QueryParam("manager_id"))
 	if managerID == "" {
 		return echo.NewHTTPError(http.StatusBadRequest, "manager_id is required")
@@ -444,10 +481,7 @@ func (c *SessionPoolController) GetAdminRunnerLogs(ctx echo.Context) error {
 		return echo.NewHTTPError(http.StatusNotFound, "session manager not found")
 	}
 	sessionID := strings.TrimSpace(ctx.QueryParam("session_id"))
-	if sessionID == "" {
-		sessionID = ctx.Param("id")
-	}
-	return c.proxyManagerLogs(ctx, managerID, ctx.Param("id"), sessionID)
+	return serveRunnerLog(c, ctx, g, managerID, sessionID)
 }
 
 // GetAdminManagerLogs returns operational logs for any registered session
@@ -456,7 +490,8 @@ func (c *SessionPoolController) GetAdminRunnerLogs(ctx echo.Context) error {
 func (c *SessionPoolController) GetAdminManagerLogs(ctx echo.Context) error {
 	managerID := strings.TrimSpace(ctx.Param("id"))
 	manager, err := c.store.GetManager(ctx.Request().Context(), managerID)
-	if err != nil || !isSystemManager(manager) {
+	grant, e := grantManager(ctx, entities.PermissionSessionManagerAdminLogs, manager)
+	if err != nil || e != nil || !grant.matches(ctx, entities.PermissionSessionManagerAdminLogs, manager) {
 		return echo.NewHTTPError(http.StatusNotFound, "session manager not found")
 	}
 	return c.proxyManagerLogs(ctx, managerID, "", "")
@@ -474,6 +509,10 @@ func isSystemManager(manager *core.Manager) bool {
 // When an offline manager is permanently gone, force=true skips the unreachable
 // manager call and removes only its stale parent-side metadata.
 func (c *SessionPoolController) DeleteAdminRunner(ctx echo.Context) error {
+	g, ok := runnerPermit[runnerDeleteOp](ctx)
+	if !ok {
+		return echo.ErrForbidden
+	}
 	requestCtx := ctx.Request().Context()
 	runnerID := strings.TrimSpace(ctx.Param("id"))
 	managerID := strings.TrimSpace(ctx.QueryParam("manager_id"))
@@ -486,12 +525,59 @@ func (c *SessionPoolController) DeleteAdminRunner(ctx echo.Context) error {
 	if _, err := c.store.GetManager(requestCtx, managerID); err != nil {
 		return echo.NewHTTPError(http.StatusNotFound, "session manager not found")
 	}
+	runner, targets, err := c.runnerRemovalTargets(ctx, g, managerID)
+	if err != nil {
+		return err
+	}
+	writes, ok := c.store.(runnerDeletionStore)
+	if !ok {
+		return echo.ErrServiceUnavailable
+	}
 	managerConnected := c.managerTunnel != nil && c.managerTunnel.IsConnected(requestCtx, managerID)
 	force := strings.EqualFold(strings.TrimSpace(ctx.QueryParam("force")), "true")
 	if !managerConnected && !force {
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "session manager control channel is offline")
 	}
 
+	var routes []*portrepos.SessionRoute
+	versions := map[string]int64{}
+	routeWriter, canDelete := c.routes.(interface {
+		DeleteRunnerRoute(context.Context, *portrepos.SessionRoute) error
+	})
+	if c.routes != nil {
+		if !canDelete {
+			return echo.ErrServiceUnavailable
+		}
+		rows, err := c.routes.List(requestCtx, "")
+		if err != nil {
+			return echo.ErrServiceUnavailable
+		}
+		for _, route := range rows {
+			if route.ManagerID != managerID {
+				continue
+			}
+			match := route.RemoteSessionID == runnerID
+			for _, a := range targets {
+				if route.SessionID == a.SessionID {
+					if route.Generation > 0 && route.Generation != a.Generation {
+						return echo.ErrConflict
+					}
+					match = true
+				}
+			}
+			if !match {
+				continue
+			}
+			version, found, err := writes.RunnerConfigurationVersion(requestCtx, route.SessionID)
+			if err != nil {
+				return sessionRunnerStoreError(err)
+			}
+			if found {
+				versions[route.SessionID] = version
+			}
+			routes = append(routes, route)
+		}
+	}
 	if managerConnected {
 		targetURL := "http://manager/internal/esm-management/runners/" + url.PathEscape(runnerID)
 		req, _ := http.NewRequestWithContext(requestCtx, http.MethodDelete, targetURL, nil)
@@ -506,54 +592,34 @@ func (c *SessionPoolController) DeleteAdminRunner(ctx echo.Context) error {
 		}
 	}
 
-	runner, runnerErr := c.store.GetRunner(requestCtx, runnerID)
-	// Resolve the sessions from the allocations even when the runner record is
-	// already gone (e.g. a retry after a partial delete): otherwise their routes
-	// cannot be matched and survive as undeletable stale sessions.
-	sessionIDs := make(map[string]bool)
-	runnerOwned := runnerErr == nil && runner.ManagerID == managerID
-	if runnerOwned || errors.Is(runnerErr, core.ErrNotFound) {
-		pool := ""
-		if runnerOwned {
-			pool = runner.Pool
-		}
-		allocations, listErr := c.store.ListAllocations(requestCtx, pool)
-		if listErr != nil {
-			return sessionRunnerStoreError(listErr)
-		}
-		for _, allocation := range allocations {
-			if allocation.RunnerID != runnerID || (!runnerOwned && allocation.ManagerID != managerID) {
-				continue
-			}
-			sessionIDs[allocation.SessionID] = true
-			if err := c.store.DeleteAllocation(core.WithCancellation(requestCtx, allocation), allocation.SessionID); err != nil && err != core.ErrNotFound {
-				return sessionRunnerStoreError(err)
-			}
-		}
+	if !g.matches(ctx) {
+		return echo.ErrForbidden
 	}
-	if runnerOwned {
-		if err := c.store.DeleteRunner(requestCtx, runnerID); err != nil && err != core.ErrNotFound {
+
+	for _, a := range targets {
+		if err := writes.DeleteRunnerAllocationIfCurrent(requestCtx, a); err != nil {
+			return sessionRunnerStoreError(err)
+		}
+
+	}
+	if runner != nil {
+		if err := writes.DeleteRunnerIfCurrent(requestCtx, runner); err != nil {
 			return sessionRunnerStoreError(err)
 		}
 	}
-
-	if c.routes != nil {
-		routes, listErr := c.routes.List(requestCtx, "")
-		if listErr != nil {
-			return echo.NewHTTPError(http.StatusInternalServerError, "failed to list session routes").SetInternal(listErr)
+	for _, route := range routes {
+		if !g.matches(ctx) {
+			return echo.ErrForbidden
 		}
-		configurations, _ := c.store.(sessionConfigurationDeleter)
-		for _, route := range routes {
-			if route.ManagerID == managerID && (route.RemoteSessionID == runnerID || sessionIDs[route.SessionID]) {
-				if err := c.routes.Delete(requestCtx, route.SessionID); err != nil {
-					return echo.NewHTTPError(http.StatusInternalServerError, "failed to delete session route").SetInternal(err)
-				}
-				// The saved startup input has no other owner once the route is gone.
-				if configurations != nil {
-					if err := configurations.DeleteConfiguration(requestCtx, route.SessionID); err != nil {
-						log.Printf("[SESSION_RUNNER] Failed to delete configuration for session %s: %v", route.SessionID, err)
-					}
-				}
+		if _, err := c.store.GetAllocation(requestCtx, route.SessionID); !errors.Is(err, core.ErrNotFound) {
+			return echo.ErrConflict
+		}
+		if err := routeWriter.DeleteRunnerRoute(requestCtx, route); err != nil {
+			return echo.ErrConflict
+		}
+		if v, ok := versions[route.SessionID]; ok {
+			if err := writes.DeleteRunnerConfiguration(requestCtx, route.SessionID, v); err != nil {
+				return sessionRunnerStoreError(err)
 			}
 		}
 	}
@@ -561,6 +627,12 @@ func (c *SessionPoolController) DeleteAdminRunner(ctx echo.Context) error {
 }
 
 func (c *SessionPoolController) proxyManagerLogs(ctx echo.Context, managerID, runnerID, sessionID string) error {
+	return c.proxyCheckedLogs(ctx, managerID, runnerID, sessionID, nil)
+}
+func (c *SessionPoolController) proxyCheckedLogs(ctx echo.Context, managerID, runnerID, sessionID string, check func() bool) error {
+	if runnerID != "" && (check == nil || !check()) {
+		return echo.ErrConflict
+	}
 	if c.managerTunnel == nil || !c.managerTunnel.IsConnected(ctx.Request().Context(), managerID) {
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "session manager control channel is offline")
 	}
@@ -582,6 +654,9 @@ func (c *SessionPoolController) proxyManagerLogs(ctx echo.Context, managerID, ru
 		return echo.NewHTTPError(http.StatusBadGateway, "session manager operation failed").SetInternal(err)
 	}
 	defer resp.Body.Close()
+	if check != nil && !check() {
+		return echo.ErrConflict
+	}
 	for key, values := range resp.Header {
 		for _, value := range values {
 			ctx.Response().Header().Add(key, value)
@@ -592,16 +667,26 @@ func (c *SessionPoolController) proxyManagerLogs(ctx echo.Context, managerID, ru
 	return err
 }
 
-func (c *SessionPoolController) requireManageableManager(ctx echo.Context, managerID string) error {
+func (c *SessionPoolController) requireManageableManager(ctx echo.Context, managerID string, op entities.Permission) error {
+	actor, err := managerActor(ctx, op)
+	if err != nil {
+		return err
+	}
+	grant := managerGrant{actor: actor, request: ctx.Request(), op: op, id: managerID}
+	m, err := c.store.GetManager(ctx.Request().Context(), managerID)
+	if err != nil || m == nil || !m.Enabled || m.ID != managerID {
+		return managerMissing()
+	}
+
 	suppliers, err := c.store.ListPoolSuppliers(ctx.Request().Context())
 	if err != nil {
 		return sessionRunnerStoreError(err)
 	}
 	for _, supplier := range suppliers {
-		if supplier.ManagerID == managerID {
-			if ok, checkErr := c.canManagePool(ctx.Request().Context(), auth.GetUserFromContext(ctx), supplier.Pool); checkErr != nil {
+		if supplier.Enabled && supplier.ManagerID == managerID {
+			if bindings, checkErr := c.store.ListBindings(ctx.Request().Context(), supplier.Pool); checkErr != nil {
 				return sessionRunnerStoreError(checkErr)
-			} else if ok {
+			} else if current, e := managerActor(ctx, op); actor.CanManagePool(supplier.Pool, bindings) && e == nil && grant.request == ctx.Request() && grant.id == ctx.Param("id") && grant.actor == current && grant.op == op {
 				return nil
 			}
 		}

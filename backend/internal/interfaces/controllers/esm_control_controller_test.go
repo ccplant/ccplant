@@ -2,9 +2,11 @@ package controllers
 
 import (
 	"context"
+	esm "github.com/takutakahashi/agentapi-proxy/internal/core/esmcontrol"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/labstack/echo/v4"
 	core "github.com/takutakahashi/agentapi-proxy/internal/core/sessionrunner"
@@ -38,5 +40,48 @@ func TestESMControlAuthorizesUnifiedManagerConnectionToken(t *testing.T) {
 	ctx = echo.New().NewContext(req, httptest.NewRecorder())
 	if managerID, ok := controller.authorize(ctx); ok {
 		t.Fatalf("authorize() accepted wrong token for manager %q", managerID)
+	}
+}
+
+func TestESMControlCommandBoundary(t *testing.T) {
+	cmd := esm.Command{ID: "request", ManagerID: "manager", Method: http.MethodGet, Path: "/internal/esm-management/status"}
+	if !managementCommand(cmd, "manager") || managementCommand(cmd, "other") {
+		t.Fatal("manager target mismatch")
+	}
+	cmd.SessionID = "session"
+	if managementCommand(cmd, "manager") {
+		t.Fatal("unexpected session command")
+	}
+	cmd.SessionID = ""
+	cmd.Path = "/api/v1/sessions"
+	if managementCommand(cmd, "manager") {
+		t.Fatal("session content disclosed")
+	}
+}
+
+type revokingESMStore struct {
+	esm.Store
+	revoke func()
+}
+
+func (s revokingESMStore) ReadCommands(context.Context, string, string, time.Duration, int64) ([]esm.Command, error) {
+	s.revoke()
+	return []esm.Command{{ID: "fixture", ManagerID: "manager", Method: http.MethodGet, Path: "/internal/esm-management/status"}}, nil
+}
+func TestESMControlRechecksLongPoll(t *testing.T) {
+	managers := infra.NewStore(kvstore.NewKubernetesStore(fake.NewSimpleClientset()), "test")
+	token, hash, err := newSessionRunnerToken()
+	requireNoError(t, err)
+	m := &core.Manager{ID: "manager", Enabled: true, ConnectionTokenHash: hash}
+	requireNoError(t, managers.CreateManager(context.Background(), m))
+	controller := NewESMControlController(revokingESMStore{revoke: func() {
+		m.Enabled = false
+		requireNoError(t, managers.UpdateManager(context.Background(), m))
+	}}, nil, managers)
+	for _, id := range []string{"other", "manager"} {
+		result := callSessionPoolHandler(t, controller.WaitCommands, http.MethodGet, "/", nil, map[string]string{"managerId": id}, map[string]string{"Authorization": "Bearer " + token})
+		if result.Code != http.StatusUnauthorized {
+			t.Fatal(result.Code)
+		}
 	}
 }

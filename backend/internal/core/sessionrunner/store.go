@@ -60,3 +60,9 @@ type Store interface {
 	Acknowledge(context.Context, string, string, string) (*Allocation, error)
 	Fail(context.Context, string, string, string) (*Allocation, error)
 }
+
+// SessionPoolLocker serializes binding and supplier changes with admission.
+// The callback must reload authorization state after acquiring the lock.
+type SessionPoolLocker interface {
+	WithPoolLock(context.Context, string, func(context.Context) error) error
+}

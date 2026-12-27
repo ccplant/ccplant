@@ -1,5 +1,7 @@
 # ccplant E2E
 
+`api.auth.session-manager-permissions` は一時チーム、短期トークン、未配備の専用 Manager だけを作成し、登録、越境、接続先、Runner 分離と失効を確認します。既存 Manager の設定は変更しません。
+
 `api.auth.local-user-permissions` と `api.auth.user-state-machine` は管理者認証が必要です。専用 Preview で一時ユーザーと短期トークンを作り、本人・他者・管理者の境界、プロフィール更新、停止・再開、競合と失効を検証します。変更・削除対象はテストが作成した UUID に限定し、削除済み UUID は再認証防止のため残ります。
 
 `api.settings.user-file-permissions` は一時ファイル、チーム、トークンを作成し、個人 CRUD、チームからの越境拒否、値の非開示、版競合、失効を検証します。
@@ -75,6 +77,8 @@
 `api.auth.addon-permissions` は専用 Preview の API origin（https://ccplant-api-pr-番号.fly.dev） を addon_manifest_origin に指定し、一時チームとトークンで承認・実行・失効と越境拒否を検証します。同一 origin を使うシステム Addon テストは順番に実行してください。
 
 `api.auth.sandbox-domain-permissions` は、一時ポリシーと個人トークンで観測結果の読み取りと除外リストの更新の分離、旧権限だけの新規トークンの拒否、失効を確認します。失効済みトークンと有効な主体で同時に置換し、有効な一方の一覧だけが残ることも確認します。作成したポリシーとトークンは削除します。`api.auth.sandbox-domain-team-scope` は一時チームとチームトークンを作成し、所属チームからの取得・更新と、別チームからの拒否を確認します。`api.auth.sandbox-domain-policy-transfer` は個人ポリシーの集計をチーム移譲の前後で照合し、dry-run で移譲されないことと親ポリシー削除後の取得拒否を検証します。
+
+`api.auth.github-connection-grant` は専用 pool で一時的なテスト接続を作り、管理・利用の分離、dry-run、失効を確認します。外部認証は行いません。
 
 `api.auth.github-connection-permissions` は管理者の認証で一時個人トークンを発行し、操作別の一覧権限、新規トークンでの旧権限の拒否、管理者専用操作の拒否、トークン失効を確認します。GitHub への接続は行わず、一時トークンは削除します。
 

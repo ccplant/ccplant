@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
 	"io"
 	"log"
 	"net/http"
@@ -65,6 +66,7 @@ func sessionSetupCheckpointReason(err error) string {
 }
 
 type controlCommand struct {
+	runtime  *sessionsettings.ParentRuntimeConfig
 	ID       string          `json:"id"`
 	StreamID string          `json:"stream_id"`
 	Type     string          `json:"type"`
@@ -216,6 +218,14 @@ func executeControlCommandAtBase(ctx context.Context, client *http.Client, agent
 		}
 		if checkpoint.SnapshotID != "" {
 			cmd.Env = append(cmd.Env, "AGENTAPI_SESSION_TEMPLATE_SNAPSHOT_ID="+checkpoint.SnapshotID)
+			if command.runtime != nil && command.runtime.Enabled {
+				data, err := json.Marshal(command.runtime)
+				if err != nil {
+					return err
+				}
+				cmd.Stdin = bytes.NewReader(data)
+				cmd.Env = append(cmd.Env, "CCPLANT_RUNTIME_FROM_STDIN=1")
+			}
 		}
 		output, err := cmd.CombinedOutput()
 		if err != nil {

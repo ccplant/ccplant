@@ -188,6 +188,7 @@ func checkAllocationBoundary(t *testing.T, c *apitest.Client, session, owner str
 	request(t, c, http.MethodPost, poolPath+"/suppliers/"+url.PathEscape(pending.Manager.ID), map[string]any{
 		"min_idle": 0, "max_runners": 1, "enabled": true,
 	}, nil, http.StatusCreated)
+	cleanupAuthorizationResource(t, c, poolPath+"/suppliers/"+url.PathEscape(pending.Manager.ID))
 	var registered struct {
 		RunnerToken string `json:"runner_token"`
 		Runner      struct {
@@ -198,7 +199,7 @@ func checkAllocationBoundary(t *testing.T, c *apitest.Client, session, owner str
 		"/internal/session-runners/register", map[string]string{"runner_id": name, "pool": name}, &registered, http.StatusCreated)
 
 	t.Cleanup(func() {
-		request(t, c, http.MethodDelete, "/admin/session-runners/"+url.PathEscape(name)+"?manager_id="+url.QueryEscape(pending.Manager.ID), nil, nil, http.StatusNoContent, http.StatusNotFound)
+		request(t, c, http.MethodDelete, "/admin/session-runners/"+url.PathEscape(name)+"?manager_id="+url.QueryEscape(pending.Manager.ID)+"&force=true", nil, nil, http.StatusNoContent, http.StatusNotFound)
 	})
 	for _, credential := range []string{enrolled.ConnectionToken, registered.RunnerToken} {
 		managerRunnerRequest(t, c, credential, "", owner, http.MethodGet, base+"next?wait=0", nil, nil, http.StatusUnauthorized, http.StatusForbidden)

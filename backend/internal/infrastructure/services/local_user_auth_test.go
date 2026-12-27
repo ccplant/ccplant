@@ -159,3 +159,23 @@ func TestAPITokenSettingsLegacyAdmin(t *testing.T) {
 		}
 	}
 }
+
+func TestSessionPoolLegacyAdmin(t *testing.T) {
+	local, err := entities.NewLocalUser("operator", "Operator", "", entities.RoleAdmin, "admin")
+	require.NoError(t, err)
+	for _, legacy := range []bool{true, false} {
+		svc := NewSimpleAuthService()
+		svc.SetLocalUserRepository(localUserRepoStub{user: local})
+		token := entities.NewAPIToken("tok", "fixture-token", "fixture", "management", entities.APITokenScopeUser, local.ID, "", []entities.Permission{entities.PermissionAdmin, entities.PermissionSessionPoolList}, nil, "admin")
+		if legacy {
+			token.MarkLegacySessionPoolPermissions()
+		}
+		require.NoError(t, svc.LoadAPIToken(context.Background(), token))
+		user, err := svc.ValidateAPIKey(context.Background(), token.Secret())
+		require.NoError(t, err)
+		require.True(t, user.IsAdmin())
+		for _, op := range entities.SessionPoolPermissions() {
+			require.Equal(t, legacy || op == entities.PermissionSessionPoolList, user.HasPermission(op), string(op))
+		}
+	}
+}

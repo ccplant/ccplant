@@ -50,8 +50,11 @@ func (s *Store) mutate(ctx context.Context, name string, value any, change func(
 func (s *Store) RetireRunner(ctx context.Context, managerID, id string) error {
 	var runner core.Runner
 	err := s.mutate(ctx, runnerName(id), &runner, func() error {
-		if runner.ManagerID != managerID {
+		if !core.CheckRunnerFence(ctx, &runner) || runner.ManagerID != managerID {
 			return core.ErrUnauthorized
+		}
+		if !core.SameLastSeen(ctx, &runner) {
+			return core.ErrConflict
 		}
 		if runner.Status != core.RunnerIdle && runner.Status != core.RunnerDraining {
 			return core.ErrConflict
@@ -85,7 +88,7 @@ func (s *Store) FenceRecoveredRunner(ctx context.Context, managerID, id string) 
 	}
 	var runner core.Runner
 	return s.mutate(ctx, runnerName(id), &runner, func() error {
-		if runner.ManagerID != managerID {
+		if !core.CheckRunnerFence(ctx, &runner) || runner.ManagerID != managerID {
 			return core.ErrUnauthorized
 		}
 		if runner.Status == core.RunnerDraining {
@@ -103,7 +106,7 @@ func (s *Store) FenceRecoveredRunner(ctx context.Context, managerID, id string) 
 func (s *Store) changeRunnerStatus(ctx context.Context, id string, from, to core.RunnerStatus) error {
 	var runner core.Runner
 	return s.mutate(ctx, runnerName(id), &runner, func() error {
-		if runner.Status != from {
+		if !core.CheckRunnerFence(ctx, &runner) || runner.Status != from {
 			return core.ErrConflict
 		}
 		runner.Status = to

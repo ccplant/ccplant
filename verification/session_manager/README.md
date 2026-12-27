@@ -1,0 +1,27 @@
+# Session Manager の認可境界 (#1029)
+
+登録元は backend/internal/app/router.go。対象を M = /session-managers、I = /internal/session-managers/:id、E = /internal/external-session-manager/control および /internal/external-session-managers/:managerId/control とする。公開 API の permission は session_manager: 以下。主体は AuthMiddleware が確立した AuthenticatedPrincipal に限定し、内部ワーカーと共有・実行トークンからは発行しない。チームトークンは認証したチームのみ。所属の更新は認証層のキャッシュ期限後の再認証から反映し、処理中は当該リクエストのスナップショットを使う。
+
+|入口・操作（モデル）|移行前|主体・対象|発行と取得・確定|Go 検証（Test 接頭辞省略）|
+|---|---|---|---|---|
+|POST M/registration-tokens (register)|poolWrite|本人・所属チーム・管理者のチームまたは system|managerActor → grantManager.matches → CreateManager|ManagerGrantRequestOperationAndOwner, SessionManagerPermissions|
+|POST M/enroll (enroll)|登録ハッシュ|発行された Manager の期限内の一回限りの所持者|EnrollManager → enrollmentGrant.matches → CommitManager|ManagerCommitFencesReplayAndReplacement, SessionManagerPermissions|
+|GET /settings/managers (list)|settings:list|本人・所属 GitHub チーム|managerActor (available) → AuthorizeSettings → 各所有者の候補のみ|GetAvailableManagersReturnsExplicitlySelectableManagers, SessionManagerPermissions|
+|GET M, GET M/:id (list,read)|poolRead|本人・所属チーム・管理者のチームまたは system|managerActor → grantManager.matches → redactManager|ManagerGrantRequestOperationAndOwner, SessionManagerPermissions|
+|PATCH/DELETE M/:id, POST M/:id/registration-token (update,delete,rotate)|poolWrite|同上。稼働中の削除は不可|grantManager → commitManager → CommitManager|ManagerCommitFencesReplayAndReplacement, SessionManagerPermissions|
+|GET M/:id/logs, POST M/:id/restart,upgrade (logs,restart,upgrade)|poolRead / poolWrite + manage|有効な供給先プールの管理者|managerActor → requireManageableManager → proxyManagerLogs / proxyManagerOperation|ManagerAndRunnerLogsUseSeparateEndpoints, ManageBindingCanRestartAndUpgradeManager, UseBindingCannotOperateManager|
+|GET /admin/session-managers/:id/logs (adminLogs)|admin|管理者かつ admin_logs、明示 system のみ|grantManager → matches → proxyManagerLogs|AdminManagerAndSessionLogs, ManagerGrantRequestOperationAndOwner|
+|GET I/runtime-profile,version、POST I/heartbeat (profile,version,heartbeat)|キャッシュと ID 代替|当該有効 Manager|authenticateManager → プロファイル・版・在庫のみ。heartbeat は入力後と生存記録前にも照合|ManagerAuthenticationRechecksVerifiedCredential, SessionManagerHeartbeatRejectsStaleManagerID|
+|GET E/commands, POST E/frames (commands,frames)|接続トークン|登録 Manager または統合レコードのない旧設定の接続先|issue → esmGrant.valid、managementCommand、RequestBelongsToManager、ACK は CommandAt|ESMControlRechecksLongPoll, ESMControlCommandBoundary, RedisStoreWaitingFrameReadDoesNotPoll|
+|PUT I/sessions/:sessionId/managed-files (managedFiles)|Manager 接続|実行中の割当先 Runner|persistenceRoute → CredentialRunnerContext → BindManagedFiles → SaveFiles / SaveFilesIfUnchanged|SaveManagerManagedFilesPersistsInParentStore, ManagerPersistenceRejectsStaleRunner|
+|PUT/GET I/sessions/:sessionId/template-snapshots/:snapshotId (upload,download)|Manager 接続|同上、対象テンプレートと復元先の所有範囲|authorizeManagerSnapshot → 型別 grant.matches → 保存 EOF / 読み出し後にも再照合|ManagerTemplateSnapshotBindsWorkspaceToSessionRoute, ManagerPersistenceRejectsStaleRunner|
+
+v31 未満では未知だった新権限名を除き、poolRead (session:read)、poolWrite (session:create)、admin から各行のみを復元する。旧管理者のロールによる許可は認証時に解決する。v31 では明示必須。APITokenSessionManagerPermissionVersion で v0〜31 の個人・チームを走査する。所有元不明を system と推定しない。組み込み Manager は ensureBuiltInManager が設定と既存トークンを照合する。
+
+専用テーブル agentapi_session_managers の登録、更新、削除は Create と版付き Update/Delete を使う。認可後の変更、所有者移動、再作成は保存前の記録照合と版で拒否する。生存時刻だけの先行変更は保持する。ローテーション時は旧接続ハッシュを消去する。送信済みの応答は回収しない。長時間ポーリング後は再認証する。
+
+Runner は公開 Session ID と世代を指定して親 API に直接接続する。Manager の接続資格だけでは永続化できない。Manager ログへの session_id 指定で Pod ログは読めない。Runner 登録・退役・Pod ログは #1034、割当は #1033、供給先と管理バインディングは #1032。旧 SettingsController の外部 Manager CRUD と旧 external allocation は router に登録されない。Webhook、共有、移譲、コールバックからの独自入口はない。
+
+verify.sh は SessionManager.tla の Issue、Race、Commit を TLC で検証する。Entry は発行時の主体・権限、Boundary は取得または確定時の対象・操作・リクエストと競合条件を表す。各検査を欠落させた場合の反例も要求する。実 HTTP は api.auth.session-manager-permissions で検証する。
+
+Runner の POST /internal/session-provisioners/:sessionId/claim-pool-stock は StockMetadata の明示リストに限定し、ClaimPoolStockSession でも絞り込む。Manager の POST /internal/session-runtime/:sessionId/checkpoint は世代別検証値に束縛した専用資格を checkpointRoute で検証し、verifyPersistenceAssignment で割当を再照合する。実行用の Bearer としては使用できない。TestMarkPoolStockClaimedUsesLocalManagerAndProvisionerToken と TestManagerCheckpointDoesNotAuthorizeExecution に対応する。

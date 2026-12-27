@@ -283,16 +283,11 @@ type AvailableManagersResponse struct {
 // managers from their own settings plus managers from every team they belong to.
 // HMAC secrets are NOT included in this response.
 func (c *SettingsController) GetAvailableManagers(ctx echo.Context) error {
-	user := auth.GetUserFromContext(ctx)
-	if user == nil {
-		return echo.NewHTTPError(http.StatusUnauthorized, "Authentication required")
-	}
-
-	managers := make([]AvailableManagerEntry, 0)
-	actor, ok := auth.AuthenticatedPrincipalFromContext(ctx.Request().Context())
-	if !ok || !actor.HasPermission(entities.PermissionSettingsList) {
+	actor, err := managerActor(ctx, entities.PermissionSessionManagerAvailable)
+	if err != nil || !actor.HasPermission(entities.PermissionSettingsList) {
 		return echo.ErrForbidden
 	}
+	managers := make([]AvailableManagerEntry, 0)
 	userID := actor.StorageIdentity().UserID
 	lookup := func(name string) (*entities.Settings, error) {
 		g, ok := auth.AuthorizeSettings(ctx.Request().Context(), name, entities.PermissionSettingsList)
@@ -318,21 +313,18 @@ func (c *SettingsController) GetAvailableManagers(ctx echo.Context) error {
 	}
 
 	// Collect from each team the user belongs to
-	if user.GitHubInfo() != nil {
-		for _, team := range user.GitHubInfo().Teams() {
-			teamID := team.Organization + "/" + team.TeamSlug
-			if teamSettings, err := lookup(teamID); err == nil {
-				for _, m := range teamSettings.ExternalSessionManagers() {
-					if m.HMACSecret == "" || !m.IsPoolEnabled() || m.Pool == "" {
-						continue
-					}
-					managers = append(managers, AvailableManagerEntry{
-						ID: m.ID, Name: m.Name, Pool: m.Pool,
-						PoolEnabled:                m.IsPoolEnabled(),
-						AutomaticAssignmentEnabled: m.IsAutomaticAssignmentEnabled(),
-						Source:                     "team", SourceName: teamID,
-					})
+	for _, teamID := range actor.ManagerSettingsTeams() {
+		if teamSettings, err := lookup(teamID); err == nil {
+			for _, m := range teamSettings.ExternalSessionManagers() {
+				if m.HMACSecret == "" || !m.IsPoolEnabled() || m.Pool == "" {
+					continue
 				}
+				managers = append(managers, AvailableManagerEntry{
+					ID: m.ID, Name: m.Name, Pool: m.Pool,
+					PoolEnabled:                m.IsPoolEnabled(),
+					AutomaticAssignmentEnabled: m.IsAutomaticAssignmentEnabled(),
+					Source:                     "team", SourceName: teamID,
+				})
 			}
 		}
 	}

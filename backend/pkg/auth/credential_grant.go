@@ -11,7 +11,6 @@ import (
 
 	"github.com/labstack/echo/v4"
 	"github.com/takutakahashi/agentapi-proxy/internal/core/sessionallocation"
-	"github.com/takutakahashi/agentapi-proxy/internal/core/sessionrunner"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
 	"github.com/takutakahashi/agentapi-proxy/pkg/codexauth"
@@ -182,17 +181,18 @@ func CredentialSessionContext(ctx context.Context, manager CredentialSession, id
 
 type CredentialRoute interface {
 	CredentialRouteOwner(managerID, sessionID string) string
+	CredentialRuntimeHash() string
 }
 
-func CredentialManagerContext(ctx context.Context, manager *sessionrunner.Manager, route CredentialRoute, id, token string) (context.Context, bool) {
-	if manager == nil || manager.ID == "" || route == nil || id == "" {
+func CredentialRunnerContext(ctx context.Context, managerID string, route CredentialRoute, id, token string) (context.Context, bool) {
+	if managerID == "" || route == nil || id == "" {
 		return ctx, false
 	}
-	hash, err := hex.DecodeString(manager.ConnectionTokenHash)
+	hash, err := hex.DecodeString(route.CredentialRuntimeHash())
 	if err != nil || !validCredentialToken(token, hash) {
 		return ctx, false
 	}
-	bound, ok := credentialWriteContext(ctx, id, route.CredentialRouteOwner(manager.ID, id))
+	bound, ok := credentialWriteContext(ctx, id, route.CredentialRouteOwner(managerID, id))
 	return managedFileRuntime(bound), ok
 }
 

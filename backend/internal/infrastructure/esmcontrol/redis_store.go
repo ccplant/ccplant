@@ -334,3 +334,18 @@ func streamIDLess(left, right string) bool {
 	}
 	return leftMS < rightMS || (leftMS == rightMS && leftSeq < rightSeq)
 }
+
+// CommandAt binds an acknowledgement to the original request, not just a
+// caller-supplied stream cursor.
+func (s *RedisStore) CommandAt(ctx context.Context, managerID, streamID string) (core.Command, error) {
+	var cmd core.Command
+	msgs, err := s.client.XRangeN(ctx, commandKey(managerID), streamID, streamID, 1).Result()
+	if err != nil || len(msgs) != 1 || msgs[0].ID != streamID {
+		return cmd, fmt.Errorf("unknown command stream ID")
+	}
+	if err = decode(msgs[0], "command", &cmd); err != nil {
+		return cmd, err
+	}
+	cmd.StreamID = streamID
+	return cmd, nil
+}

@@ -50,9 +50,7 @@ func TestPoolSessionPreservesDockerRequirement(t *testing.T) {
 	manager := &capturingPoolSettingsManager{}
 	server := &Server{sessionManager: manager, sessionRunnerStore: store, sessionRouteRepo: &recordingSessionRouteRepository{}}
 
-	_, err := server.createPoolSession(
-		context.Background(),
-		testAuthorizedRoute(t, "pool", nil),
+	_, err := createTestPoolSession(t, server,
 		"session",
 		entities.StartRequest{Params: &entities.SessionParams{Docker: &entities.DockerParams{Enabled: true}}},
 		"user",
@@ -74,9 +72,7 @@ func TestPoolSessionPreservesProfileRuntimeCustomization(t *testing.T) {
 	manager := &capturingPoolSettingsManager{}
 	server := &Server{sessionManager: manager, sessionRunnerStore: store, sessionRouteRepo: &recordingSessionRouteRepository{}}
 
-	_, err := server.createPoolSession(
-		context.Background(),
-		testAuthorizedRoute(t, "pool", nil),
+	_, err := createTestPoolSession(t, server,
 		"session",
 		entities.StartRequest{ProfileCommandWrapper: "exec env WRAPPED=1 {{ .Command }}", ProfileSystemPrompt: "profile instructions"},
 		"user",
@@ -95,9 +91,7 @@ func TestPoolSessionPreservesProfileSecretAuthorization(t *testing.T) {
 	routes := &recordingSessionRouteRepository{}
 	server := &Server{sessionManager: manager, sessionRunnerStore: store, sessionRouteRepo: routes}
 
-	_, err := server.createPoolSession(
-		context.Background(),
-		testAuthorizedRoute(t, "pool", nil),
+	_, err := createTestPoolSession(t, server,
 		"session",
 		entities.StartRequest{ProfileSecretIDs: []string{"secret-a", "secret-b"}, SettingsTeamID: "org/team"},
 		"user",
@@ -118,9 +112,7 @@ func TestPoolSessionPreservesWorkspaceAuthorization(t *testing.T) {
 	routes := &recordingSessionRouteRepository{}
 	server := &Server{sessionManager: manager, sessionRunnerStore: store, sessionRouteRepo: routes}
 
-	_, err := server.createPoolSession(
-		context.Background(),
-		testAuthorizedRoute(t, "pool", nil),
+	_, err := createTestPoolSession(t, server,
 		"session",
 		entities.StartRequest{WorkspaceID: "tpl_owned"},
 		"user",
@@ -136,7 +128,7 @@ func TestPoolSessionPreservesWorkspaceAuthorization(t *testing.T) {
 func TestPoolSessionDoesNotIgnoreSettingsAuthorizationError(t *testing.T) {
 	// No allocation store: the function must stop before enqueueing anything.
 	server := &Server{sessionManager: rejectedProfileSettingsManager{}}
-	result, err := server.createPoolSession(context.Background(), testAuthorizedRoute(t, "pool", nil), "session", entities.StartRequest{ResolvedSessionProfileID: "profile"}, "user", nil)
+	result, err := createTestPoolSession(t, server, "session", entities.StartRequest{ResolvedSessionProfileID: "profile"}, "user", nil)
 	require.Nil(t, result)
 	require.ErrorContains(t, err, "team membership is required")
 }
@@ -146,14 +138,14 @@ func TestPoolSessionRouteFailureRollsBackPendingAllocationForRetry(t *testing.T)
 	routes := &recordingSessionRouteRepository{saveErr: errors.New("route persistence unavailable")}
 	server := &Server{sessionRunnerStore: store, sessionRouteRepo: routes}
 
-	result, err := server.createPoolSession(context.Background(), testAuthorizedRoute(t, "pool", nil), "session", entities.StartRequest{}, "user", nil)
+	result, err := createTestPoolSession(t, server, "session", entities.StartRequest{}, "user", nil)
 	require.Nil(t, result)
 	require.ErrorContains(t, err, "route persistence unavailable")
 	_, err = store.GetAllocation(context.Background(), "session")
 	require.ErrorIs(t, err, sessionrunnercore.ErrNotFound)
 
 	routes.saveErr = nil
-	result, err = server.createPoolSession(context.Background(), testAuthorizedRoute(t, "pool", nil), "session", entities.StartRequest{}, "user", nil)
+	result, err = createTestPoolSession(t, server, "session", entities.StartRequest{}, "user", nil)
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	allocation, err := store.GetAllocation(context.Background(), "session")
@@ -171,8 +163,7 @@ func TestPoolSessionOverlaysScopedAutoSuspendPolicy(t *testing.T) {
 		settingsRepo: &poolSettingsRepository{settings: userSettings},
 	}
 
-	_, err := server.createPoolSession(context.Background(),
-		testAuthorizedRoute(t, "pool", nil),
+	_, err := createTestPoolSession(t, server,
 		"session", entities.StartRequest{Scope: entities.ScopeUser}, "user", nil)
 	require.NoError(t, err)
 	allocation, err := store.GetAllocation(context.Background(), "session")
@@ -190,9 +181,7 @@ func TestPoolSessionDoesNotAddDeprecatedPoolTag(t *testing.T) {
 	server := &Server{sessionRunnerStore: store, sessionRouteRepo: routes}
 	tags := map[string]string{"repository": "owner/repo"}
 
-	result, err := server.createPoolSession(
-		context.Background(),
-		testAuthorizedRoute(t, "pool", nil),
+	result, err := createTestPoolSession(t, server,
 		"session",
 		entities.StartRequest{Tags: tags},
 		"user",
@@ -211,8 +200,7 @@ func TestPoolSessionPreservesSlackLaunchParameters(t *testing.T) {
 	server := &Server{sessionManager: manager, sessionRunnerStore: store, sessionRouteRepo: &recordingSessionRouteRepository{}}
 	slack := &entities.SlackParams{Channel: "channel", ThreadTS: "123.45", BotTokenSecretName: "custom-bot"}
 	delay := 5
-	_, err := server.createPoolSession(context.Background(),
-		testAuthorizedRoute(t, "pool", nil),
+	_, err := createTestPoolSession(t, server,
 		"session", entities.StartRequest{TriggeredUserID: "actor", Params: &entities.SessionParams{Slack: slack, ResumeFrom: "previous", InitialMessageWaitSecond: &delay, CycleMessage: "continue", CycleMaxCount: 3}}, "owner", nil)
 	require.NoError(t, err)
 	require.Equal(t, slack, manager.request.SlackParams)
@@ -228,7 +216,7 @@ func TestPoolSessionPreservesWebhookPayloadAndResolvesOneshotTTL(t *testing.T) {
 	routes := &recordingSessionRouteRepository{}
 	server := &Server{sessionRunnerStore: store, sessionRouteRepo: routes}
 	payload := []byte(`{"action":"opened"}`)
-	_, err := server.createPoolSession(context.Background(), testAuthorizedRoute(t, "pool", nil), "session", entities.StartRequest{WebhookPayload: payload, Params: &entities.SessionParams{Oneshot: true, Message: "finish"}}, "owner", nil)
+	_, err := createTestPoolSession(t, server, "session", entities.StartRequest{WebhookPayload: payload, Params: &entities.SessionParams{Oneshot: true, Message: "finish"}}, "owner", nil)
 	require.NoError(t, err)
 	allocation, err := store.GetAllocation(context.Background(), "session")
 	require.NoError(t, err)

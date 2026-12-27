@@ -55,6 +55,11 @@ func TestGitHubOAuthStateConsumedBeforeProviderExchange(t *testing.T) {
 	for _, mode := range []string{"login", "link"} {
 		t.Run(mode, func(t *testing.T) {
 			state := githubOAuthState{ID: "state", Mode: mode, ConnectionID: "fixture", PrincipalID: "principal", ExpiresAt: time.Now().Add(time.Minute)}
+			if mode == "login" {
+				state.PrincipalID = ""
+			} else {
+				state.InternalUserID = "fixture"
+			}
 			store := &concurrentOAuthStateDeletes{
 				Store: newGitHubStateMachineStore(t), stateKey: stateSecretName(state.ID), ready: make(chan struct{}),
 			}
@@ -111,7 +116,7 @@ func TestGitHubBrokerRejectsLeaseRevokedDuringTokenRequest(t *testing.T) {
 		case "/api/v3/repos/acme/repo/installation":
 			_, _ = io.WriteString(w, `{"id": 1}`)
 		case "/api/v3/app/installations/1/access_tokens":
-			revocation <- controller.RevokeBrokerLeases(r.Context(), session)
+			revocation <- controller.RevokeBrokerLeases(&githubRevocation{r.Context(), session}, session)
 			_, _ = io.WriteString(w, `{"token":"fixture-provider-token","expires_at":"2099-01-01T00:00:00Z"}`)
 		default:
 			http.NotFound(w, r)

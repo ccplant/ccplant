@@ -190,7 +190,7 @@ func TestRetireEndpointRefusesClaimingRunner(t *testing.T) {
 	s := infra.NewStore(kvstore.NewKubernetesStore(fake.NewSimpleClientset()), "test")
 	token, hash, err := newSessionRunnerToken()
 	require.NoError(t, err)
-	require.NoError(t, s.CreateManager(ctx, &core.Manager{ID: "manager", ConnectionTokenHash: hash}))
+	require.NoError(t, s.CreateManager(ctx, &core.Manager{ID: "manager", Enabled: true, ConnectionTokenHash: hash}))
 	require.NoError(t, s.CreateRunner(ctx, &core.Runner{ID: "runner", ManagerID: "manager", Pool: "pool"}))
 	require.NoError(t, s.Enqueue(ctx, &core.Allocation{SessionID: "session", Pool: "pool"}))
 	_, ok, err := s.ClaimNext(testRunnerClaim(ctx, s, "runner"), "pool", "runner", time.Minute)

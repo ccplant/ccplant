@@ -531,3 +531,24 @@ func (r *KubernetesSessionRouteRepository) removeCachedRoute(sessionID string) {
 	}
 	r.cacheMu.Unlock()
 }
+
+// DeleteRunnerRoute keeps delayed runner cleanup from deleting a replacement route.
+func (r *KubernetesSessionRouteRepository) DeleteRunnerRoute(ctx context.Context, expected *portrepos.SessionRoute) error {
+	current, err := r.GetFresh(ctx, expected.SessionID)
+	if err != nil || current == nil {
+		return err
+	}
+	if current.ManagerID != expected.ManagerID || current.RemoteSessionID != expected.RemoteSessionID || current.Generation != expected.Generation || current.Revision == nil || expected.Revision == nil || expected.Revision.ResourceVersion != current.Revision.ResourceVersion {
+		return fmt.Errorf("runner route changed")
+	}
+	options := metav1.DeleteOptions{}
+	if version := current.Revision.ResourceVersion; version != "" {
+		options.Preconditions = &metav1.Preconditions{ResourceVersion: &version}
+	}
+	err = r.client.CoreV1().Secrets(r.namespace).Delete(ctx, r.secretName(current.SessionID), options)
+	r.invalidateRoute(current.SessionID)
+	if errors.IsNotFound(err) {
+		return nil
+	}
+	return err
+}

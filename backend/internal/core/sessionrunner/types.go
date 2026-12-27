@@ -90,11 +90,13 @@ type PoolSupplier struct {
 }
 
 type Binding struct {
-	ID          string      `json:"id"`
-	Pool        string      `json:"pool"`
-	SubjectType SubjectType `json:"subject_type"`
-	SubjectID   string      `json:"subject_id"`
-	Role        BindingRole `json:"role"`
+	// GlobalOverride records an opt-out preference, never an independent grant.
+	GlobalOverride bool        `json:"global_override,omitempty"`
+	ID             string      `json:"id"`
+	Pool           string      `json:"pool"`
+	SubjectType    SubjectType `json:"subject_type"`
+	SubjectID      string      `json:"subject_id"`
+	Role           BindingRole `json:"role"`
 	// Roles is the multi-value representation of the permissions granted by the
 	// binding. Role is retained for persisted-data and API compatibility.
 	Roles   []BindingRole `json:"roles,omitempty"`

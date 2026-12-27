@@ -276,6 +276,9 @@ func (h *Handlers) CreateSchedule(c echo.Context) error {
 	}
 	schedule.NextExecutionAt = nextAt
 
+	if !auth.AllowsGitHubReference(c.Request().Context(), nil, schedule.SessionConfig.Params) {
+		return echo.ErrForbidden
+	}
 	if err := h.manager.Create(c.Request().Context(), schedule); err != nil {
 		log.Printf("Failed to create schedule: %v", err)
 		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to create schedule")
@@ -472,6 +475,9 @@ func (h *Handlers) UpdateSchedule(c echo.Context) error {
 			req.SessionConfig.Environment = schedule.SessionConfig.Environment
 		} else {
 			req.SessionConfig.Environment = mergeScheduleSecretMap(schedule.SessionConfig.Environment, req.SessionConfig.Environment)
+		}
+		if !auth.AllowsGitHubReference(c.Request().Context(), schedule.SessionConfig.Params, req.SessionConfig.Params) {
+			return echo.ErrForbidden
 		}
 		schedule.SessionConfig = *req.SessionConfig
 	}

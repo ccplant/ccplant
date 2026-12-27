@@ -363,6 +363,14 @@ func (c *WebhookController) CreateWebhook(ctx echo.Context) error {
 		webhook.SetSessionConfig(c.requestToSessionConfig(req.SessionConfig))
 	}
 
+	if !allowsGitHubConfig(ctx, nil, webhook.SessionConfig()) {
+		return echo.ErrForbidden
+	}
+	for _, trigger := range webhook.Triggers() {
+		if !allowsGitHubConfig(ctx, nil, trigger.SessionConfig()) {
+			return echo.ErrForbidden
+		}
+	}
 	if err := c.repo.Create(ctx.Request().Context(), webhook); err != nil {
 		log.Printf("Failed to create webhook: %v", err)
 		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to create webhook")
@@ -571,6 +579,13 @@ func (c *WebhookController) updateWebhook(ctx echo.Context, id string) error {
 		for i := range req.Triggers {
 			requested := &req.Triggers[i]
 			previous, ok := previousByID[requested.ID]
+			var prior *entities.WebhookSessionConfig
+			if ok {
+				prior = previous.SessionConfig()
+			}
+			if requested.SessionConfig != nil && !allowsGitHubConfig(ctx, prior, c.requestToSessionConfig(requested.SessionConfig)) {
+				return echo.ErrForbidden
+			}
 			if ok && requested.SessionConfig != nil && previous.SessionConfig() != nil {
 				requested.SessionConfig.Environment = mergeWebhookSecretMap(previous.SessionConfig().Environment(), requested.SessionConfig.Environment)
 			}
@@ -578,6 +593,9 @@ func (c *WebhookController) updateWebhook(ctx echo.Context, id string) error {
 		webhook.SetTriggers(c.requestToTriggers(req.Triggers))
 	}
 	if req.SessionConfig != nil {
+		if !allowsGitHubConfig(ctx, webhook.SessionConfig(), c.requestToSessionConfig(req.SessionConfig)) {
+			return echo.ErrForbidden
+		}
 		if webhook.SessionConfig() != nil {
 			req.SessionConfig.Environment = mergeWebhookSecretMap(webhook.SessionConfig().Environment(), req.SessionConfig.Environment)
 		}
@@ -996,4 +1014,15 @@ func (c *WebhookController) Repo() repositories.WebhookRepository {
 // UserCanAccessWebhook checks if the current user can access the webhook.
 func (c *WebhookController) UserCanAccessWebhook(ctx echo.Context, webhook *entities.Webhook) bool {
 	return c.userCanAccessWebhook(ctx, webhook)
+}
+
+func allowsGitHubConfig(ctx echo.Context, old, next *entities.WebhookSessionConfig) bool {
+	if next == nil {
+		return true
+	}
+	var previous *entities.SessionParams
+	if old != nil {
+		previous = old.Params()
+	}
+	return auth.AllowsGitHubReference(ctx.Request().Context(), previous, next.Params())
 }

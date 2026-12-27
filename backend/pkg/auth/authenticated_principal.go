@@ -18,6 +18,7 @@ type authenticatedIdentity struct {
 	tokenDelegation       func(entities.Permission) bool
 	tokenService          bool
 	auditAdmin            bool
+	managerAdmin          bool
 	storage               authzscope.Principal
 	permissions           []entities.Permission
 	teamOnly              bool
@@ -25,6 +26,7 @@ type authenticatedIdentity struct {
 	githubTeams           []entities.GitHubTeamMembership
 	githubConnectionAdmin bool
 	systemSettingsAdmin   bool
+	runnerAdmin           bool
 	googleConnectionAdmin bool
 	sandboxPolicyAdmin    bool
 	sandboxPolicyTeamIDs  []string
@@ -77,4 +79,19 @@ func (p AuthenticatedPrincipal) AuditTeam() (string, bool) {
 		return "", true
 	}
 	return p.snapshot.storage.TeamIDs[0], true
+}
+
+func (p AuthenticatedPrincipal) ManagerAdmin() bool {
+	return p.snapshot != nil && p.snapshot.managerAdmin && !p.snapshot.teamOnly && !p.snapshot.tokenService
+}
+
+func (p AuthenticatedPrincipal) ManagerSettingsTeams() []string {
+	if !p.HasPermission(entities.PermissionSessionManagerAvailable) {
+		return nil
+	}
+	var ids []string
+	for _, t := range p.snapshot.githubTeams {
+		ids = append(ids, t.Organization+"/"+t.TeamSlug)
+	}
+	return ids
 }
