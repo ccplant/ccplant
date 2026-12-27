@@ -797,6 +797,9 @@ func (c *SettingsController) DeleteSettings(ctx echo.Context) error {
 
 	settings, _ := c.repo.FindByName(ctx.Request().Context(), name)
 	if settings != nil {
+		if len(settings.SecretSettings()) != 0 || len(settings.PendingSecretDetaches()) != 0 {
+			return echo.NewHTTPError(http.StatusConflict, "delete settings secrets first")
+		}
 		if bindings, ok := c.repo.(repositories.SlackIdentityBindingRepository); ok {
 			// Revoke the external principal before deleting its settings. This is
 			// fail-closed if deletion is interrupted between the two operations.
@@ -806,6 +809,9 @@ func (c *SettingsController) DeleteSettings(ctx echo.Context) error {
 		}
 	}
 	err := c.repo.Delete(ctx.Request().Context(), name)
+	if err == repositories.ErrSettingsSecretConflict {
+		return echo.NewHTTPError(http.StatusConflict, "settings secrets changed")
+	}
 	if err != nil {
 		if strings.Contains(err.Error(), "not found") {
 			return echo.NewHTTPError(http.StatusNotFound, "Settings not found")

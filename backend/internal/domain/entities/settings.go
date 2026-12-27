@@ -184,6 +184,7 @@ type Settings struct {
 	defaultAgentType        string            // Agent type used when a session does not specify one
 	autoSuspend             *AutoSuspendSettings
 	secretSettings          []SecretSetting
+	pendingSecretDetaches   []string
 	createdAt               time.Time
 	updatedAt               time.Time
 }
@@ -671,4 +672,9 @@ func (s *Settings) CompatibleAPISecret(id string) (map[string]string, error) {
 		}
 	}
 	return nil, fmt.Errorf("compatible API settings secret was not found")
+}
+
+func (s *Settings) PendingSecretDetaches() []string { return slices.Clone(s.pendingSecretDetaches) }
+func (s *Settings) SetPendingSecretDetaches(ids []string) {
+	s.pendingSecretDetaches = slices.Clone(ids)
 }

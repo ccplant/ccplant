@@ -77,7 +77,7 @@ func TestProfileSecretDetach(t *testing.T) {
 
 	secretPath := secretsPath + "/" + url.PathEscape(deletedID)
 	for _, allow := range []bool{false, true} {
-		permissions := []string{"session:create"}
+		permissions := []string{"settings_secret:delete"}
 		want := http.StatusForbidden
 		if allow {
 			permissions = append(permissions, "session_profile:secret_detach")

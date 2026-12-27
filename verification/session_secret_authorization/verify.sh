@@ -33,5 +33,5 @@ for broken in broken-token.cfg broken-generation.cfg broken-scope.cfg broken-sec
 done
 
 cd "$repo_root/backend"
-mise exec -- go test ./internal/interfaces/controllers ./internal/infrastructure/repositories ./internal/infrastructure/services ./pkg/provisioner ./cmd \
-  -run 'SessionSettingsSecret|SecretCapability|HandleSettingsSecret|GetSecret|NativeSession|ProjectsSelectedProfileSecrets' -count=1
+mise exec -- go test ./pkg/auth ./internal/infrastructure/sessionmanagerapi ./internal/interfaces/controllers ./internal/infrastructure/repositories ./internal/infrastructure/services ./pkg/provisioner ./cmd \
+  -run 'SessionSecret|SessionAllocationCannotBeClaimedTwice|ExternalSessionAllocationIsClaimedOnlyByManager|SessionPoolRunnerClaimLifecycle|SessionSettingsSecret|APITokenSessionSecret|SecretCapability|HandleSettingsSecret|GetSecret|NativeSession|ProjectsSelectedProfileSecrets' -count=1

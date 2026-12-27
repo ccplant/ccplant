@@ -330,7 +330,7 @@ func (c *CodexDeviceAuthController) recordResult(ctx echo.Context, attempt *devi
 
 	// Only the request that commits this transition may write credentials.
 	// Cancellation, expiry and every other callback observe the reservation.
-	_, err := c.mutateWorker(ctx, attempt, func(current *codexauth.Attempt) error {
+	reserved, err := c.mutateWorker(ctx, attempt, func(current *codexauth.Attempt) error {
 		current.Finalizing = true
 		return nil
 	})
@@ -343,7 +343,11 @@ func (c *CodexDeviceAuthController) recordResult(ctx echo.Context, attempt *devi
 	// reservation in that case so cancellation cannot race an uncertain save.
 	saveCtx, stopSave := context.WithTimeout(context.Background(), 15*time.Second)
 	defer stopSave()
-	if err := c.repo.Save(saveCtx, creds); err != nil {
+	bound, ok := auth.CredentialAttemptContext(saveCtx, reserved, ctx.Param("attemptId"), bearerToken(ctx.Request()))
+	if !ok || reserved.CredentialName != creds.Name() {
+		return "", codexauth.ErrWorkerToken
+	}
+	if err := c.repo.Save(bound, creds); err != nil {
 		return "", err
 	}
 

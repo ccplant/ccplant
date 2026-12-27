@@ -1,5 +1,7 @@
 # ccplant E2E
 
+`api.session.secret-permissions` は専用 Preview の `E2E_PARAM_POOL` と `E2E_PARAM_LIVE_SESSION=true` を使い、個人セッションで登録、一覧、再認可の分離と、チームトークン・旧権限だけの新規トークン・失効後の拒否を確認します。一時チーム、トークン、プロファイル、セッションは終了時に削除します。一時 Secret はランダム生成し有効期間は 300 秒です。
+
 `api.auth.github-user-admin` は `E2E_PROXY_SERVER_BINARY` に指定した実 API を一時 SQLite、Redis、ローカルの GitHub API fixture で起動します。PATH に `redis-server` が必要です。preview の検証では対象 PR の preview image に含まれる `ccplant-server` の絶対パスを指定します。指定された数値 ID のユーザーはチーム所属なしで管理者専用 API を利用でき、通常のチームメンバーと設定外のユーザーには管理者権限が付かないことを確認します。GitHub への接続や実アカウントの認証は不要です。
 
 `api.session.runner-go-bin` は専用 preview の起動済み runner Pod で、`GOPATH` と `GOBIN` の既定値、および `GOBIN` が `PATH` に含まれることを確認します。`E2E_PARAM_MANAGER_NAMESPACE` と `E2E_PARAM_RUNNER_POD` を指定します。`E2E_KUBECTL` には pods/exec が可能なコマンドを指定できます。Pod 内の設定やファイルは変更しません。
@@ -10,7 +12,9 @@
 `api.auth.personal-api-key-permissions` は一時個人トークンで個人 API キーのメタデータ取得と発行の権限が分かれていること、キー本体がメタデータに含まれないこと、トークン削除後は認証が拒否されることを確認します。個人 API キー自体は発行しません。
 `api.auth.personal-api-key-lifecycle` は個人キーの並行発行、チーム越境の拒否、失効、再発行を確認します。個人キーがコピー済みの専用 PR Preview では、破棄予定の環境の完全なリリースバージョンを `E2E_PARAM_DISPOSABLE_PREVIEW_VERSION` で指定します。API の PR 番号と稼働中のバージョンを照合してからコピーを失効させます。テスト用キー・トークン・チームは終了時に削除または失効します。
 
-`api.settings.profile-secret-detach` は一時トークンの session:create のみでは削除が拒否され、session_profile:secret_detach を加えると個人 Settings Secret の削除で、Session Profile の通常の Secret、互換 API、Slack 投稿の参照が解除され、別の Secret を保持したまま編集できることを確認します。検証用の Secret とプロファイルは終了時に削除し、外部サービスには接続しません。
+`api.settings.secret-permissions` は個人・チームの一時トークン、プロファイルと Secret を作成し、操作別権限、越境拒否、更新競合、トークン失効、削除と参照解除の両権限を確認します。終了時に作成した Secret、プロファイル、トークン、チームを削除します。
+
+`api.settings.profile-secret-detach` は一時トークンの settings_secret:delete のみでは削除が拒否され、session_profile:secret_detach を加えると個人 Settings Secret の削除で、Session Profile の通常の Secret、互換 API、Slack 投稿の参照が解除され、別の Secret を保持したまま編集できることを確認します。検証用の Secret とプロファイルは終了時に削除し、外部サービスには接続しません。
 
 `api.integration.canceled-schedule-trigger` は起動を遅延させた実セッションで、有効な予約中の日時変更が 409 になり、手動実行を切断しても単発スケジュールの終了と履歴保存が完了することを確認します。`E2E_PARAM_LIVE_SESSION=true` と preview 専用の `E2E_PARAM_POOL` が必要です。作成したプロファイル、スケジュール、セッションは終了時に削除します。
  `api.session.profile-slack-posting-credentials` はプロファイルに既定 Bot とトークン Secret を順に保存し、無効な参照と複数指定の拒否を確認します。検証用プロファイルと Secret は終了時に削除し、Slack へは接続しません。
@@ -441,4 +445,5 @@ go test -tags=e2e -v ./scenarios/api -run '^TestSessionPersistenceSuspendResume$
 
 `api.session.slack-web-api-proxy` は preview の Session Pod から Slack の `auth.test` を Unix ソケット経由で呼び出し（curl の GET とフォーム POST、Node の GET）、ダミーの Bot トークンに対する Slack の応答が返ることを確認します。続いてプロファイルから汎用転送の許可を外し、同じセッションで 403 を確認します。Slack への投稿は発生しません。 `E2E_PARAM_LIVE_SESSION=true`、専用の `E2E_PARAM_POOL`、`E2E_PARAM_MANAGER_NAMESPACE` が必要です。作成したセッション、プロファイル、シークレットは終了時に削除します。
 
+`api.auth.credential-permissions` は本人の資格情報のメタデータ取得と一時チームの資格情報の作成・取得・削除、個人への越境拒否、旧権限だけの新規トークンの拒否、失効を確認します。作成した資格情報・トークン・チームは終了時に削除します。
 `api.auth.sandbox-policy-permissions` は個人ポリシーで作成・一覧・取得・更新・Profile 割当を個別に許可し、汎用権限、Domain 参照、失効済みトークンを拒否することを確認します。一時 Profile、Policy とトークンを削除します。`api.auth.sandbox-domain-team-scope` は Policy のチーム越境も検証します。

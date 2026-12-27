@@ -739,6 +739,9 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 		if err != nil {
 			return sessionProfileResolutionHTTPError(err)
 		}
+		if profile != nil && !auth.AuthorizeProfileSettingsSecrets(ctx.Request().Context(), profile, profileCfg) {
+			return echo.NewHTTPError(http.StatusForbidden, "settings secret use denied")
+		}
 		applySessionProfile(&startReq, profile, profileCfg, explicitSandbox, explicitDocker)
 		postingProfile = profile
 		if profile != nil && profile.Scope() == entities.ScopeTeam && startReq.Scope != entities.ScopeTeam {
@@ -756,6 +759,14 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 		if !teamIDsSubset(startReq.ProfileAuthorizedTeamIDs, teams) {
 			return echo.NewHTTPError(http.StatusForbidden, "session profile authorizes a team the current user cannot read")
 		}
+	}
+	// Carry the denial through asynchronous allocation, where the original
+	// HTTP principal is no longer present.
+	if actor, ok := auth.AuthenticatedPrincipalFromContext(ctx.Request().Context()); ok && !actor.HasPermission(entities.PermissionCredentialsUse) {
+		if startReq.Params == nil {
+			startReq.Params = &entities.SessionParams{}
+		}
+		startReq.Params.CredentialSource = "none"
 	}
 	reuseResolution := map[string]interface{}{"reason": "reuse_not_requested", "requested": false}
 	var policyBinding *sandboxPolicyBinding

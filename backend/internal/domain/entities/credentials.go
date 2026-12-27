@@ -2,16 +2,20 @@ package entities
 
 import (
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
 )
+
+var ErrCredentialConflict = errors.New("credentials changed")
 
 // Credentials represents a named credential stored for a user or team.
 // A single Credentials value may represent either:
 //   - a single-file upload (FileType is set, Data holds the raw JSON)
 //   - the aggregate view of all files for a user (Files is set, Data is nil)
 type Credentials struct {
+	Version   string // opaque storage revision, never derived from the value
 	name      string
 	fileType  string                        // e.g. "codex_auth" or "claude_credentials"
 	data      json.RawMessage               // raw JSON content of the uploaded file (nil for aggregates)

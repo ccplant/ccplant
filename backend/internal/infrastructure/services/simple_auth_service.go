@@ -23,8 +23,11 @@ import (
 // for fast authentication lookups and immediate revocation.
 type apiTokenRecord struct {
 	legacyGitHubConnectionPermissions bool
+	legacySessionSecretPermissions    bool
 	legacySandboxDomainPermissions    bool
 	legacySandboxPolicyPermissions    bool
+	legacyCredentialPermissions       bool
+	legacySettingsSecretPermissions   bool
 	tokenID                           string
 	userID                            entities.UserID
 	scope                             entities.APITokenScope
@@ -225,8 +228,11 @@ func (s *SimpleAuthService) ReconcileAPITokens(ctx context.Context) error {
 			permissions:                       t.Permissions(),
 			expiresAt:                         t.ExpiresAt(),
 			legacyGitHubConnectionPermissions: t.HasLegacyGitHubConnectionPermissions(),
+			legacySessionSecretPermissions:    t.HasLegacySessionSecretPermissions(),
 			legacySandboxDomainPermissions:    t.HasLegacySandboxDomainPermissions(),
 			legacySandboxPolicyPermissions:    t.HasLegacySandboxPolicyPermissions(),
+			legacyCredentialPermissions:       t.HasLegacyCredentialPermissions(),
+			legacySettingsSecretPermissions:   t.HasLegacySettingsSecretPermissions(),
 		}
 	}
 	s.mu.Lock()
@@ -437,8 +443,11 @@ func (s *SimpleAuthService) authenticateAPITokenRepositoryMiss(ctx context.Conte
 		tokenID: token.ID(), userID: token.UserID(), scope: token.Scope(), teamID: token.TeamID(),
 		permissions: token.Permissions(), expiresAt: token.ExpiresAt(),
 		legacyGitHubConnectionPermissions: token.HasLegacyGitHubConnectionPermissions(),
+		legacySessionSecretPermissions:    token.HasLegacySessionSecretPermissions(),
 		legacySandboxDomainPermissions:    token.HasLegacySandboxDomainPermissions(),
 		legacySandboxPolicyPermissions:    token.HasLegacySandboxPolicyPermissions(),
+		legacyCredentialPermissions:       token.HasLegacyCredentialPermissions(),
+		legacySettingsSecretPermissions:   token.HasLegacySettingsSecretPermissions(),
 	}
 	user, err := s.authenticateNamedAPIKey(ctx, secret, rec, localUsers)
 	if err != nil {
@@ -481,11 +490,20 @@ func validateAPITokenRecord(ctx context.Context, rec *apiTokenRecord, localUsers
 			if rec.legacyGitHubConnectionPermissions && user.IsAdmin() {
 				user.SetPermissions(entities.InheritLegacyGitHubConnectionPermissions(user.Permissions(), true))
 			}
+			if rec.legacySessionSecretPermissions && user.IsAdmin() {
+				user.SetPermissions(entities.InheritLegacySessionSecretPermissions(user.Permissions(), true))
+			}
 			if rec.legacySandboxDomainPermissions && user.IsAdmin() {
 				user.SetPermissions(entities.InheritLegacySandboxDomainPermissions(user.Permissions(), true))
 			}
 			if rec.legacySandboxPolicyPermissions && user.IsAdmin() {
 				user.SetPermissions(entities.InheritLegacySandboxPolicyPermissions(user.Permissions(), true))
+			}
+			if rec.legacyCredentialPermissions && user.IsAdmin() {
+				user.SetPermissions(entities.InheritLegacyCredentialPermissions(user.Permissions(), true))
+			}
+			if rec.legacySettingsSecretPermissions && user.IsAdmin() {
+				user.SetPermissions(entities.InheritLegacySettingsSecretPermissions(user.Permissions(), true))
 			}
 			user.MarkNamedAPIToken()
 			if !user.IsActive() {
@@ -522,8 +540,11 @@ func (s *SimpleAuthService) LoadAPIToken(ctx context.Context, token *entities.AP
 		permissions:                       token.Permissions(),
 		expiresAt:                         token.ExpiresAt(),
 		legacyGitHubConnectionPermissions: token.HasLegacyGitHubConnectionPermissions(),
+		legacySessionSecretPermissions:    token.HasLegacySessionSecretPermissions(),
 		legacySandboxDomainPermissions:    token.HasLegacySandboxDomainPermissions(),
 		legacySandboxPolicyPermissions:    token.HasLegacySandboxPolicyPermissions(),
+		legacyCredentialPermissions:       token.HasLegacyCredentialPermissions(),
+		legacySettingsSecretPermissions:   token.HasLegacySettingsSecretPermissions(),
 	}
 	// The named-token store is now authoritative for this secret. Shadow it
 	// so any identical legacy apiKeys entry (loaded before or after this) is
