@@ -162,9 +162,6 @@ func (h *NotificationHandlers) GetSubscriptions(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to get subscriptions")
 	}
 
-	for i := range subscriptions {
-		subscriptions[i].Keys = nil
-	}
 	return c.JSON(http.StatusOK, subscriptions)
 }
 
@@ -195,7 +192,7 @@ func (h *NotificationHandlers) DeleteSubscription(c echo.Context) error {
 	if !ok {
 		return echo.ErrForbidden
 	}
-	err := h.service.DeleteSubscription(ctx, grant, string(user.ID()), req.Endpoint)
+	err := h.service.DeleteSubscription(ctx, grant, string(user.ID()), req.Endpoint, req.SubscriptionID)
 	if err != nil {
 		return echo.NewHTTPError(http.StatusNotFound, "Subscription not found")
 	}
@@ -235,7 +232,7 @@ func (h *NotificationHandlers) Webhook(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusNotFound, "session not found")
 	}
 
-	// Enrich webhook data with session information before async processing
+	// Resolve the recipient before inspecting any subscriptions.
 	if webhook.UserID != "" && webhook.UserID != session.UserID {
 		return echo.ErrForbidden
 	}

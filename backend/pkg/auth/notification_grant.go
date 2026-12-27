@@ -2,9 +2,10 @@ package auth
 
 import (
 	"context"
+	"strings"
+
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
-	"strings"
 )
 
 type NotificationOperation interface {

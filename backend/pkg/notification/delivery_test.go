@@ -2,12 +2,13 @@ package notification
 
 import (
 	"context"
-	"github.com/stretchr/testify/require"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestNotificationRetry(t *testing.T) {
-	for _, change := range []string{"none", "endpoint", "keys", "disable", "delete", "owner", "recreate", "session"} {
+	for _, change := range []string{"none", "endpoint", "keys", "disable", "delete", "owner", "recreate", "session", "settings", "channels"} {
 		t.Run(change, func(t *testing.T) {
 			ctx := context.Background()
 			store := NewJSONStorage(t.TempDir())
@@ -17,6 +18,15 @@ func TestNotificationRetry(t *testing.T) {
 			require.NoError(t, err)
 			calls := 0
 			g := deliveryGrant{ctx: ctx, owner: "alice", issuer: "alice", version: version, current: func() bool { return calls == 0 || change != "session" }}
+			s.preferences = func(context.Context, string) (Preferences, error) {
+				if calls > 0 && change == "settings" {
+					return Preferences{Revision: "replacement"}, nil
+				}
+				if calls > 0 && change == "channels" {
+					return Preferences{Channels: []string{"slack"}}, nil
+				}
+				return Preferences{}, nil
+			}
 			err = s.attempt(g, sub, func() error {
 				calls++
 				if calls == 2 {

@@ -6543,6 +6543,10 @@
                   "endpoint": {
                     "type": "string",
                     "description": "The push subscription endpoint to unsubscribe"
+                  },
+                  "subscription_id": {
+                    "type": "string",
+                    "description": "If supplied, delete only this registration. A replaced registration returns 404."
                   }
                 },
                 "required": [

@@ -88,9 +88,10 @@ type HistoryResponse struct {
 
 // DeleteSubscriptionRequest represents the request body for deleting a subscription
 type DeleteSubscriptionRequest struct {
-	UserID   string `json:"user_id,omitempty"`
-	TeamID   string `json:"team_id,omitempty"`
-	Endpoint string `json:"endpoint" validate:"required"`
+	SubscriptionID string `json:"subscription_id,omitempty"`
+	UserID         string `json:"user_id,omitempty"`
+	TeamID         string `json:"team_id,omitempty"`
+	Endpoint       string `json:"endpoint" validate:"required"`
 }
 
 // SendNotificationRequest represents the request body for sending a notification via API

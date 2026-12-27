@@ -102,14 +102,14 @@ func (s *Service) GetSubscriptions(ctx context.Context, g auth.NotificationGrant
 	}
 	return append([]Subscription{}, rows...), nil
 }
-func (s *Service) DeleteSubscription(ctx context.Context, g auth.NotificationGrant[auth.NotificationUnsubscribe], id, endpoint string) error {
+func (s *Service) DeleteSubscription(ctx context.Context, g auth.NotificationGrant[auth.NotificationUnsubscribe], id, endpoint, expectedID string) error {
 	if !g.Matches(ctx, id, endpoint) {
 		return ErrStale
 	}
 	_, _, err := s.store.Subscriptions(ctx, id, func(rows []Subscription) ([]Subscription, error) {
 		n := len(rows)
 		rows = slices.DeleteFunc(rows, func(r Subscription) bool {
-			return r.Type != SubscriptionTypeSlack && r.Endpoint == endpoint && r.UserID == id
+			return r.Type != SubscriptionTypeSlack && r.Endpoint == endpoint && r.UserID == id && (expectedID == "" || expectedID == r.ID)
 		})
 		if n == len(rows) || !g.Matches(ctx, id, endpoint) {
 			return nil, ErrStale

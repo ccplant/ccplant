@@ -72,6 +72,7 @@ func TestNotificationPermissions(t *testing.T) {
 	if len(rows) != 1 || rows[0].ID == first {
 		t.Fatal("subscription id reused")
 	}
+	request(t, owner, http.MethodDelete, sub, map[string]string{"endpoint": endpoint, "subscription_id": first}, nil, http.StatusNotFound)
 	request(t, owner, http.MethodPost, send, msg, nil, http.StatusInternalServerError)
 	var page struct {
 		Notifications []notificationHistory `json:"notifications"`

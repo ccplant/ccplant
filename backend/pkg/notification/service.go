@@ -4,14 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/google/uuid"
-	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/google/uuid"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 )
 
 // Service provides notification functionality
