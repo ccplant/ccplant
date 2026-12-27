@@ -436,6 +436,7 @@ func TestAPITokenProfilePermissionVersion(t *testing.T) {
 			current, err := repo.fromSecret(secret)
 			require.NoError(t, err)
 			require.NotContains(t, current.Permissions(), entities.PermissionProfileUpdate)
+			require.NotContains(t, current.Permissions(), entities.PermissionProfileSecretDetach)
 			require.NotContains(t, current.Permissions(), entities.PermissionWorkspaceRead)
 			require.NotContains(t, current.Permissions(), entities.PermissionWorkspaceUse)
 			require.NotContains(t, current.Permissions(), entities.PermissionProfileRead)
@@ -470,6 +471,8 @@ func TestAPITokenProfilePermissionVersion(t *testing.T) {
 			previous, err := repo.fromSecret(secret)
 			require.NoError(t, err)
 			require.NotContains(t, previous.Permissions(), entities.PermissionProfileRead)
+			require.Equal(t, tc.write, previous.HasPermission(entities.PermissionProfileSecretDetach))
+			require.Equal(t, tc.write, legacy.HasPermission(entities.PermissionProfileSecretDetach))
 			require.Equal(t, tc.token.Scope() == entities.APITokenScopeUser,
 				slices.Contains(previous.Permissions(), entities.PermissionPersonalAPIKeyRead))
 			require.Equal(t, tc.token.Scope() == entities.APITokenScopeUser,

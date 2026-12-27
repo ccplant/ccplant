@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -45,11 +46,12 @@ const (
 )
 
 const (
-	personalAPIKeyPermissionVersion   = 2
-	workspacePermissionVersion        = 3
-	githubConnectionPermissionVersion = 4
-	sandboxDomainPermissionVersion    = 5
-	explicitAPITokenPermissionVersion = sandboxDomainPermissionVersion
+	personalAPIKeyPermissionVersion      = 2
+	workspacePermissionVersion           = 3
+	githubConnectionPermissionVersion    = 4
+	sandboxDomainPermissionVersion       = 5
+	profileSecretDetachPermissionVersion = 6
+	explicitAPITokenPermissionVersion    = profileSecretDetachPermissionVersion
 )
 
 // apiTokenMetadataJSON is the JSON representation of token metadata stored in
@@ -325,6 +327,8 @@ func (r *KubernetesAPITokenRepository) fromSecret(secret *corev1.Secret) (*entit
 
 	if meta.PermissionVersion == 0 {
 		perms = entities.InheritLegacyProfilePermissions(perms)
+	} else if meta.PermissionVersion < profileSecretDetachPermissionVersion && slices.Contains(perms, entities.PermissionSessionCreate) && !slices.Contains(perms, entities.PermissionProfileSecretDetach) {
+		perms = append(perms, entities.PermissionProfileSecretDetach)
 	}
 	if meta.PermissionVersion < personalAPIKeyPermissionVersion && meta.Scope != string(entities.APITokenScopeTeam) {
 		perms = entities.InheritLegacyPersonalAPIKeyPermissions(perms)

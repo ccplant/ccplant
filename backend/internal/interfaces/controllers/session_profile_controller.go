@@ -258,6 +258,10 @@ func (c *SessionProfileController) ListSessionProfiles(ctx echo.Context) error {
 	if user == nil {
 		return echo.NewHTTPError(http.StatusUnauthorized, "authentication required")
 	}
+	grant, ok := auth.AuthorizeProfileCollection[auth.ProfileList](ctx.Request().Context())
+	if !ok {
+		return echo.NewHTTPError(http.StatusForbidden, "access denied")
+	}
 	userID := string(user.ID())
 
 	scopeFilter := ctx.QueryParam("scope")
@@ -320,6 +324,9 @@ func (c *SessionProfileController) ListSessionProfiles(ctx echo.Context) error {
 			}
 		}
 		for _, profile := range teamProfiles {
+			if profile == nil {
+				continue
+			}
 			_, enabled := enabledTeamProfileIDs[profile.ID()]
 			if includeAvailableTeamProfiles || enabled {
 				profiles = append(profiles, profile)
@@ -329,6 +336,9 @@ func (c *SessionProfileController) ListSessionProfiles(ctx echo.Context) error {
 
 	responses := make([]SessionProfileResponse, 0, len(profiles))
 	for _, p := range profiles {
+		if !grant.Allows(requestCtx, p) {
+			continue
+		}
 		response := c.toResponse(p)
 		if p.Scope() == entities.ScopeTeam {
 			_, response.PersonalEnabled = enabledTeamProfileIDs[p.ID()]
@@ -388,6 +398,10 @@ func (c *SessionProfileController) PreviewSessionProfile(ctx echo.Context) error
 	if user == nil {
 		return echo.NewHTTPError(http.StatusUnauthorized, "authentication required")
 	}
+	grant, ok := auth.AuthorizeProfileCollection[auth.ProfilePreview](ctx.Request().Context())
+	if !ok {
+		return echo.NewHTTPError(http.StatusForbidden, "access denied")
+	}
 	userID := string(user.ID())
 
 	var req PreviewSessionProfileRequest
@@ -432,6 +446,13 @@ func (c *SessionProfileController) PreviewSessionProfile(ctx echo.Context) error
 		profiles = append(profiles, teamProfiles...)
 	}
 
+	visible := make([]*entities.SessionProfile, 0, len(profiles))
+	for _, profile := range profiles {
+		if grant.Allows(ctx.Request().Context(), profile) {
+			visible = append(visible, profile)
+		}
+	}
+	profiles = visible
 	if profile := selectSessionProfileByTags(profiles, req.Tags); profile != nil {
 		return ctx.JSON(http.StatusOK, map[string]interface{}{
 			"source":  "selector_tags",
@@ -485,6 +506,10 @@ func (c *SessionProfileController) GetSessionProfile(ctx echo.Context) error {
 		return echo.NewHTTPError(http.StatusUnauthorized, "authentication required")
 	}
 
+	grant, ok := auth.AuthorizeProfileRead[auth.ProfileDetail](ctx.Request().Context(), id)
+	if !ok {
+		return echo.NewHTTPError(http.StatusForbidden, "access denied")
+	}
 	profile, err := c.repo.Get(ctx.Request().Context(), id)
 	if err != nil {
 		if _, ok := err.(entities.ErrSessionProfileNotFound); ok {
@@ -493,7 +518,7 @@ func (c *SessionProfileController) GetSessionProfile(ctx echo.Context) error {
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to get session profile")
 	}
 
-	if !c.canAccess(ctx, user, profile) {
+	if !grant.Allows(ctx.Request().Context(), profile) || !c.canAccess(ctx, user, profile) {
 		return echo.NewHTTPError(http.StatusForbidden, "access denied")
 	}
 
@@ -502,11 +527,15 @@ func (c *SessionProfileController) GetSessionProfile(ctx echo.Context) error {
 
 // ListSessionProfileVersions handles GET /session-profiles/:id/versions.
 func (c *SessionProfileController) ListSessionProfileVersions(ctx echo.Context) error {
+	grant, ok := auth.AuthorizeProfileRead[auth.ProfileHistory](ctx.Request().Context(), ctx.Param("id"))
+	if !ok {
+		return echo.NewHTTPError(http.StatusForbidden, "access denied")
+	}
 	profile, user, err := c.authorizedProfile(ctx)
 	if err != nil {
 		return err
 	}
-	if !c.canAccess(ctx, user, profile) {
+	if !grant.Allows(ctx.Request().Context(), profile) || !c.canAccess(ctx, user, profile) {
 		return echo.NewHTTPError(http.StatusForbidden, "access denied")
 	}
 	versionRepo, ok := c.repo.(repositories.SessionProfileVersionRepository)
@@ -516,6 +545,9 @@ func (c *SessionProfileController) ListSessionProfileVersions(ctx echo.Context) 
 	versions, err := versionRepo.ListVersions(ctx.Request().Context(), profile.ID())
 	if err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to list session profile versions")
+	}
+	if !auth.AllowsProfileHistory(ctx.Request().Context(), grant, profile, versions) {
+		return echo.NewHTTPError(http.StatusForbidden, "access denied")
 	}
 	responses := make([]SessionProfileResponse, 0, len(versions))
 	for _, version := range versions {

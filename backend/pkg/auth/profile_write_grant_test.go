@@ -116,7 +116,7 @@ func TestProfileOperationPermissionsAndGrantBinding(t *testing.T) {
 		t.Fatal("profile update permission authorized rollback")
 	}
 
-	ctx := withAuthenticatedPrincipal(context.Background(), identity, append(entities.ProfilePermissions(), entities.PermissionSessionCreate)...)
+	ctx := withAuthenticatedPrincipal(context.Background(), identity, entities.ProfilePermissions()...)
 	create, ok := AuthorizeProfileCreate(ctx, profile)
 	if !ok || !create.Matches(ctx, profile) || create.Matches(ctx, copy) || create.Matches(updateOnly, profile) {
 		t.Fatal("create grant must bind the request and destination")
@@ -133,6 +133,9 @@ func TestProfileOperationPermissionsAndGrantBinding(t *testing.T) {
 		transfer.Matches(teamActor, profile, entities.ScopeTeam, "alice", "org/other") ||
 		transfer.Matches(ctx, profile, entities.ScopeTeam, "alice", "org/team") {
 		t.Fatal("transfer grant must bind the request, source and destination")
+	}
+	if _, ok := AuthorizeProfileSecretDetach(sessionOnly, "alice", "secret"); ok {
+		t.Fatal("session permission authorized profile secret detach")
 	}
 	detach, ok := AuthorizeProfileSecretDetach(ctx, "alice", "secret")
 	if !ok || !detach.Matches(ctx, "alice", "secret") || detach.Matches(ctx, "alice", "other") || detach.Matches(updateOnly, "alice", "secret") {
