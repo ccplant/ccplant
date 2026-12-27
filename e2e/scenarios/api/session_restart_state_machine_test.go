@@ -40,6 +40,7 @@ func restartMutation(ctx context.Context, c *apitest.Client, path, key string, i
 }
 
 func TestSessionRestartStateMachine(t *testing.T) {
+	t.Run("assistant-marker-across-chunks", checkAssistantMarkerAcrossChunks)
 	markerProof := "checkpoint-marker"
 	if assistantMarkerPresent(map[string]any{"messages": []any{map[string]any{"role": "user", "content": markerProof}}}, markerProof) {
 		t.Fatal("user prompt must not prove a persisted assistant conversation")
@@ -172,14 +173,41 @@ func waitForAssistantConversationMarker(t *testing.T, c *apitest.Client, session
 	t.Fatalf("assistant response marker was not persisted before restart")
 }
 
+// A single assistant reply can span several ACP notifications. Only join
+// consecutive text chunks from the same session, never across a user turn.
+func assistantChunk(item any) (string, string, bool) {
+	frame, _ := item.(map[string]any)
+	params, _ := frame["params"].(map[string]any)
+	update, _ := params["update"].(map[string]any)
+	content, _ := update["content"].(map[string]any)
+	text, ok := content["text"].(string)
+	session, _ := params["sessionId"].(string)
+	return text, session, ok && frame["method"] == "session/update" && update["sessionUpdate"] == "agent_message_chunk" && content["type"] == "text"
+}
+
 func assistantMarkerPresent(value any, marker string) bool {
 	switch value := value.(type) {
 	case []any:
+		var reply strings.Builder
+		var session string
 		for _, item := range value {
+			text, id, ok := assistantChunk(item)
+			if !ok || id != session {
+				if strings.Contains(reply.String(), marker) {
+					return true
+				}
+				reply.Reset()
+			}
+			if ok {
+				session = id
+				reply.WriteString(text)
+				continue
+			}
 			if assistantMarkerPresent(item, marker) {
 				return true
 			}
 		}
+		return strings.Contains(reply.String(), marker)
 	case map[string]any:
 		if role, _ := value["role"].(string); role == "assistant" {
 			raw, _ := json.Marshal(value)
@@ -220,5 +248,25 @@ func waitRestartPhase(t *testing.T, c *apitest.Client, path, owner, want string,
 			t.Fatal(fmt.Sprintf("restart did not reach %s; owner=%s phase=%s", want, status.RequestID, status.Phase))
 		}
 		time.Sleep(2 * time.Second)
+	}
+}
+
+func checkAssistantMarkerAcrossChunks(t *testing.T) {
+	chunk := func(id, kind, text string) any {
+		return map[string]any{"method": "session/update", "params": map[string]any{"sessionId": id, "update": map[string]any{"sessionUpdate": kind, "content": map[string]any{"type": "text", "text": text}}}}
+	}
+	first, last := chunk("a", "agent_message_chunk", "check"), chunk("a", "agent_message_chunk", "point")
+	if !assistantMarkerPresent([]any{first, last}, "checkpoint") {
+		t.Fatal("split assistant reply not detected")
+	}
+	for _, frames := range [][]any{
+		{first, chunk("b", "agent_message_chunk", "point")},
+		{first, chunk("a", "user_message_chunk", "point")},
+		{first, chunk("a", "user_message_chunk", ""), last},
+		{last, first},
+	} {
+		if assistantMarkerPresent(frames, "checkpoint") {
+			t.Fatal("unrelated chunks proved a reply")
+		}
 	}
 }

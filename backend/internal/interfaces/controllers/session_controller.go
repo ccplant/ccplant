@@ -2395,7 +2395,14 @@ func (c *SessionController) suspendRemoteSession(ctx echo.Context, route *reposi
 			}
 			_ = resp.Body.Close()
 			if resp.StatusCode/100 != 2 {
-				return echo.NewHTTPError(resp.StatusCode, "session is busy")
+				switch resp.StatusCode {
+				case http.StatusServiceUnavailable:
+					return echo.NewHTTPError(http.StatusServiceUnavailable, "session is busy")
+				case http.StatusTooEarly:
+					return echo.NewHTTPError(http.StatusServiceUnavailable, "session setup has not completed")
+				default:
+					return echo.NewHTTPError(resp.StatusCode, "failed to suspend session")
+				}
 			}
 			if err := c.recordRemoteLifecycleStatus(ctx.Request().Context(), route, "suspended"); err != nil {
 				return echo.ErrConflict
@@ -2890,6 +2897,12 @@ func (c *SessionController) resumeRemoteSession(ctx echo.Context, route *reposit
 		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
+	// The Runner acknowledges the command before it publishes a fresh runtime
+	// status. Expose the public session ID and the persisted transition.
+	if route.Transport == repositories.SessionRouteTransportDirectRuntime && resp.StatusCode == http.StatusNoContent {
+		ctx.Response().Header().Set("Retry-After", "2")
+		return ctx.JSON(http.StatusAccepted, map[string]string{"session_id": route.SessionID, "status": "resuming"})
+	}
 	for key, values := range resp.Header {
 		for _, value := range values {
 			ctx.Response().Header().Add(key, value)

@@ -51,11 +51,14 @@ func (w *directRuntimeWorker) lifecycle(ctx context.Context, cmd core.Command) i
 		}
 		if old.Session.AgentType == "claude-acp" || old.Session.AgentType == "codex-acp" {
 			if err := executeControlCommand(ctx, w.client, old.Session.AgentType, controlCommand{ID: cmd.ID, Type: "checkpoint_session_state", Payload: json.RawMessage("{}"), runtime: w.cfg}); err != nil {
-				return 503
+				if code := sessionSetupCheckpointStatus(err); code != 0 {
+					return code
+				}
+				return http.StatusBadGateway
 			}
 		}
 		if s.pauseAgent(ctx) != nil {
-			return 503
+			return http.StatusInternalServerError
 		}
 		return 204
 	case "resume", "restart":

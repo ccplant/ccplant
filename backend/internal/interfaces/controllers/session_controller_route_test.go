@@ -1691,3 +1691,47 @@ func TestMCPDirectMessageTarget(t *testing.T) {
 		require.Equal(t, tc.want, tunnel.path)
 	}
 }
+
+func TestDirectSessionLifecycleResponses(t *testing.T) {
+	for _, tc := range []struct {
+		op                     string
+		runnerCode, publicCode int
+		before, after, message string
+	}{
+		{"resume", 204, 202, "suspended", "resuming", ""},
+		{"resume", 409, 409, "suspended", "suspended", ""},
+		{"suspend", 204, 200, "active", "suspended", ""},
+		{"suspend", 503, 503, "active", "active", "session is busy"},
+		{"suspend", 425, 503, "active", "active", "session setup has not completed"},
+		{"suspend", 502, 502, "active", "active", "failed to suspend session"},
+		{"suspend", 403, 403, "active", "active", "failed to suspend session"},
+	} {
+		t.Run(fmt.Sprintf("%s-%d", tc.op, tc.runnerCode), func(t *testing.T) {
+			tunnel := &lifecycleTunnel{status: tc.runnerCode}
+			repo := &deletionRouteRepo{route: &repositories.SessionRoute{
+				SessionID: "public-id", RemoteSessionID: "remote-id", ManagerID: "manager-a",
+				Transport: repositories.SessionRouteTransportDirectRuntime, Generation: 1,
+				UserID: "user-1", Scope: string(entities.ScopeUser), Status: tc.before,
+			}}
+			controller := controllers.NewSessionController(&routeSessionManagerProvider{manager: &fakeSessionManager{sessions: map[string]*fakeSession{}}}, nil, controllers.WithSessionRouteRepository(repo), controllers.WithESMControlTunnel(tunnel))
+			ctx, rec := routeContext(echo.New(), http.MethodPost, "/sessions/public-id/"+tc.op, "public-id")
+			handler := controller.ResumeSession
+			if tc.op == "suspend" {
+				handler = controller.SuspendSession
+			}
+			if err := handler(ctx); err != nil {
+				ctx.Echo().HTTPErrorHandler(err, ctx)
+			}
+			require.Equal(t, tc.publicCode, rec.Code)
+			require.Equal(t, tc.after, repo.route.Status)
+			require.Equal(t, []string{"/internal/runtime-lifecycle"}, tunnel.paths)
+			if tc.message != "" {
+				require.Contains(t, rec.Body.String(), tc.message)
+			}
+			if tc.publicCode == 202 {
+				require.JSONEq(t, `{"session_id":"public-id","status":"resuming"}`, rec.Body.String())
+				require.Equal(t, "2", rec.Header().Get("Retry-After"))
+			}
+		})
+	}
+}
