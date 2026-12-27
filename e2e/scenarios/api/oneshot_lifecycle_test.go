@@ -66,17 +66,21 @@ func TestOneshotLifecycle(t *testing.T) {
 		}
 	})
 
+	// SM-27 requires the running session to survive its full TTL before
+	// completion can arm the deletion clock. A fast echo is not evidence.
+	waitForSessionStatus(t, c, tag, created.SessionID, 2*time.Minute, "running")
+	assertSessionPresentFor(t, c, tag, created.SessionID, time.Minute, "running")
 	waitForExpectedMessage(t, c, created.SessionID, expected, 4*time.Minute)
 	waitForSessionStatus(t, c, tag, created.SessionID, 2*time.Minute, "active")
-	assertSessionPresentFor(t, c, tag, created.SessionID, 30*time.Second)
+	assertSessionPresentFor(t, c, tag, created.SessionID, 30*time.Second, "active")
 	waitForAutomaticDeletion(t, c, tag, created.SessionID, 4*time.Minute)
 	cleaned = true
 }
 
-func assertSessionPresentFor(t *testing.T, c *apitest.Client, tag, sessionID string, duration time.Duration) {
+func assertSessionPresentFor(t *testing.T, c *apitest.Client, tag, sessionID string, duration time.Duration, want string) {
 	t.Helper()
 	deadline := time.Now().Add(duration)
-	for time.Now().Before(deadline) {
+	for {
 		var out struct {
 			Sessions []searchSession `json:"sessions"`
 		}
@@ -86,39 +90,102 @@ func assertSessionPresentFor(t *testing.T, c *apitest.Client, tag, sessionID str
 		if err != nil {
 			t.Fatal(err)
 		}
-		found := false
+		var status string
 		for _, session := range out.Sessions {
-			found = found || session.SessionID == sessionID
+			if session.SessionID == sessionID {
+				status = session.Status
+			}
 		}
-		if !found {
-			t.Fatalf("oneshot session %s was deleted less than %s after becoming active", sessionID, duration)
+		if status != want {
+			t.Fatalf("oneshot within %s: status %q, want %q", duration, status, want)
+		}
+		if !time.Now().Before(deadline) {
+			return
 		}
 		time.Sleep(5 * time.Second)
+	}
+}
+
+// The user's prompt contains the marker too. Only count agent text
+// from AgentAPI messages or adjacent ACP assistant chunks.
+type oneshotHistory struct {
+	Messages []struct {
+		Role    string          `json:"role"`
+		Content json.RawMessage `json:"content"`
+		Method  string          `json:"method"`
+		Params  struct {
+			Update struct {
+				Kind    string          `json:"sessionUpdate"`
+				Content json.RawMessage `json:"content"`
+			} `json:"update"`
+		} `json:"params"`
+	} `json:"messages"`
+}
+
+func (h oneshotHistory) hasReply(expected string) bool {
+	var chunks strings.Builder
+	for _, m := range h.Messages {
+		if m.Method == "session/update" && m.Params.Update.Kind == "agent_message_chunk" {
+			var block struct {
+				Text string `json:"text"`
+			}
+			if json.Unmarshal(m.Params.Update.Content, &block) != nil {
+				chunks.Reset()
+				continue
+			}
+			chunks.WriteString(block.Text)
+			if strings.Contains(chunks.String(), expected) {
+				return true
+			}
+			continue
+		}
+		chunks.Reset()
+		if m.Role == "agent" || m.Role == "assistant" {
+			var text string
+			if json.Unmarshal(m.Content, &text) == nil && strings.Contains(text, expected) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func TestOneshotReplyEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		messages string
+		want     bool
+	}{
+		{`[{"role":"user","content":"REPLY_MARKER"}]`, false},
+		{`[{"role":"agent","content":"REPLY_MARKER"}]`, true},
+		{`[{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call","content":[{"text":"REPLY_MARKER"}]}}}]`, false},
+		{`[{"method":"session/update","params":{"update":{"sessionUpdate":"user_message_chunk","content":{"text":"REPLY_MARKER"}}}}]`, false},
+		{`[{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"text":"REPLY_"}}}},{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"text":"MARKER"}}}}]`, true},
+	} {
+		var h oneshotHistory
+		if err := json.Unmarshal([]byte(`{"messages":`+tc.messages+`}`), &h); err != nil {
+			t.Fatal(err)
+		}
+		if h.hasReply("REPLY_MARKER") != tc.want {
+			t.Errorf("invalid reply classification: %s", tc.messages)
+		}
 	}
 }
 
 func waitForExpectedMessage(t *testing.T, c *apitest.Client, sessionID, expected string, timeout time.Duration) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
-	for {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		var wait json.RawMessage
-		_ = c.Do(ctx, http.MethodGet, "/sessions/"+url.PathEscape(sessionID)+"/messages/wait?timeout=10", nil, &wait,
-			http.StatusOK, http.StatusNotFound, http.StatusNotImplemented)
+	var lastErr error
+	for time.Now().Before(deadline) {
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+		var messages oneshotHistory
+		lastErr = c.Do(ctx, http.MethodGet, "/"+url.PathEscape(sessionID)+"/messages", nil, &messages, http.StatusOK)
 		cancel()
-
-		ctx, cancel = context.WithTimeout(context.Background(), 20*time.Second)
-		var messages json.RawMessage
-		err := c.Do(ctx, http.MethodGet, "/"+url.PathEscape(sessionID)+"/messages", nil, &messages, http.StatusOK)
-		cancel()
-		if err == nil && strings.Contains(string(messages), expected) {
+		if lastErr == nil && messages.hasReply(expected) {
 			return
-		}
-		if time.Now().Add(2 * time.Second).After(deadline) {
-			t.Fatalf("session %s did not return the expected response", sessionID)
 		}
 		time.Sleep(2 * time.Second)
 	}
+	t.Fatalf("missing oneshot agent reply, last messages request error: %v", lastErr)
 }
 
 func waitForAutomaticDeletion(t *testing.T, c *apitest.Client, tag, sessionID string, timeout time.Duration) {
