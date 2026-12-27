@@ -206,6 +206,7 @@ function v1Profile(name) {
     ...baseline,
     elicitation: { form: {}, url: {} },
     plan: {},
+    subagents: {},
     session: { cursors: {}, compaction: {}, notices: {}, configOptions: { boolean: {} } },
     _meta: {
       terminal_output_delta: true,
