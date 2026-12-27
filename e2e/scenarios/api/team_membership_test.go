@@ -42,7 +42,7 @@ func TestTeamMembershipAuthorization(t *testing.T) {
 	}
 	owner, _ := issue("", "team:create", "team:delete", "team_membership:read", "team_membership:grant", "team_membership:role", "team_membership:revoke")
 	legacy, _ := issue("", "session:read", "session:create")
-	member, key := issue(root, "team_membership:read", "team_membership:grant", "team_membership:role", "team_membership:sync", "team:read")
+	member, key := issue(root, "team_membership:read", "team_membership:grant", "team_membership:role", "team_membership:sync")
 	var team struct {
 		ID string `json:"team_id"`
 	}
