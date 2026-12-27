@@ -1647,6 +1647,7 @@
     "/sessions/{sessionId}/secrets": {
       "get": {
         "summary": "List session secret metadata without exposing values",
+        "x-required-permission": "session_secret:list",
         "operationId": "listSessionSecrets",
         "tags": ["Sessions"],
         "parameters": [
@@ -1686,6 +1687,7 @@
       },
       "post": {
         "summary": "Register a short-lived secret for one-time retrieval by an existing session",
+        "x-required-permission": "session_secret:create",
         "operationId": "createSessionSecret",
         "tags": [
           "Sessions"
@@ -1769,6 +1771,7 @@
       "post": {
         "summary": "Permit one more retrieval of a consumed session secret",
         "description": "Reauthorizes a consumed secret without requiring the human caller to submit or receive its value again.",
+        "x-required-permission": "session_secret:reauthorize",
         "operationId": "reauthorizeSessionSecret",
         "tags": ["Sessions"],
         "parameters": [
@@ -1888,6 +1891,36 @@
           "410": {
             "description": "Secret expired"
           }
+        }
+      }
+    },
+    "/internal/session-control/{sessionId}/settings-secrets": {
+      "get": {
+        "summary": "List metadata for settings secrets selected at launch",
+        "operationId": "listAuthorizedSessionSettingsSecrets",
+        "tags": ["Sessions"],
+        "security": [{"bearerAuth": []}],
+        "parameters": [
+          {"name": "sessionId", "in": "path", "required": true, "schema": {"type": "string"}},
+          {"name": "generation", "in": "query", "description": "Required for direct runtimes", "schema": {"type": "integer", "format": "int64"}}
+        ],
+        "responses": {
+          "200": {
+            "description": "Selected secret IDs, names and key names only",
+            "headers": {"Cache-Control": {"schema": {"type": "string", "example": "no-store"}}},
+            "content": {"application/json": {"schema": {
+              "type": "object", "required": ["secrets"],
+              "properties": {"secrets": {"type": "array", "items": {
+                "type": "object", "required": ["id", "name", "keys"],
+                "properties": {
+                  "id": {"type": "string"}, "name": {"type": "string"},
+                  "keys": {"type": "array", "items": {"type": "string"}}
+                }
+              }}}
+            }}}
+          },
+          "401": {"description": "Invalid session credential or inactive generation"},
+          "404": {"description": "No settings secret capability"}
         }
       }
     },
@@ -5751,6 +5784,12 @@
         ],
         "parameters": [
           {
+            "name": "expected_version",
+            "in": "query",
+            "description": "Require this credential version for the mutation.",
+            "schema": { "type": "string" }
+          },
+          {
             "name": "name",
             "in": "path",
             "required": true,
@@ -5790,6 +5829,7 @@
           }
         },
         "responses": {
+          "409": { "description": "Credentials changed" },
           "200": {
             "description": "Credentials uploaded successfully",
             "content": {
@@ -5820,6 +5860,12 @@
         ],
         "parameters": [
           {
+            "name": "expected_version",
+            "in": "query",
+            "description": "Require this credential version for the mutation.",
+            "schema": { "type": "string" }
+          },
+          {
             "name": "name",
             "in": "path",
             "required": true,
@@ -5830,6 +5876,7 @@
           }
         ],
         "responses": {
+          "409": { "description": "Credentials changed" },
           "200": {
             "description": "Credentials deleted successfully",
             "content": {
@@ -11707,6 +11754,7 @@
       "CredentialsResponse": {
         "type": "object",
         "properties": {
+          "version": { "type": "string", "description": "Opaque credential revision" },
           "name": {
             "type": "string",
             "description": "Credential name"
@@ -12514,6 +12562,9 @@
                 "session:read",
                 "session:update",
                 "session:delete",
+                "session_secret:list",
+                "session_secret:create",
+                "session_secret:reauthorize",
                 "session_profile:read",
                 "session_profile:create",
                 "session_profile:update",
@@ -12556,7 +12607,18 @@
                 "github_principal:delete",
                 "github_principal:repair",
                 "github_connection:list_available",
+                "settings_secret:list",
+                "settings_secret:create",
+                "settings_secret:update",
+                "settings_secret:update_values",
+                "settings_secret:delete",
+                "settings_secret:use",
                 "sandbox_domain:read_session",
+                "credentials:read",
+                "credentials:write",
+                "credentials:delete",
+                "credentials:use",
+                "credentials:list",
                 "sandbox_domain:read_policy",
                 "sandbox_domain:replace_ignored",
                 "sandbox_policy:delete",

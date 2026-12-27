@@ -56,7 +56,10 @@ func NewKubernetesSandboxPolicyRepository(client kubernetes.Interface, namespace
 	return &KubernetesSandboxPolicyRepository{client: client, namespace: namespace}
 }
 
-func (r *KubernetesSandboxPolicyRepository) Create(ctx context.Context, policy *entities.SandboxPolicy) error {
+func (r *KubernetesSandboxPolicyRepository) Create(ctx context.Context, policy *entities.SandboxPolicy, grant auth.SandboxPolicyGrant[auth.PolicyCreate]) error {
+	if !grant.Matches(ctx, policy) {
+		return repositories.ErrResourceOwnershipConflict
+	}
 	if err := policy.Validate(); err != nil {
 		return fmt.Errorf("invalid sandbox policy: %w", err)
 	}
@@ -136,7 +139,7 @@ func (r *KubernetesSandboxPolicyRepository) List(ctx context.Context, filter rep
 	return result, nil
 }
 
-func (r *KubernetesSandboxPolicyRepository) Update(ctx context.Context, policy *entities.SandboxPolicy) error {
+func (r *KubernetesSandboxPolicyRepository) Update(ctx context.Context, policy *entities.SandboxPolicy, grant auth.SandboxPolicyGrant[auth.PolicyUpdate]) error {
 	if err := policy.Validate(); err != nil {
 		return fmt.Errorf("invalid sandbox policy: %w", err)
 	}
@@ -153,7 +156,7 @@ func (r *KubernetesSandboxPolicyRepository) Update(ctx context.Context, policy *
 	if err != nil {
 		return err
 	}
-	if !current.CreatedAt().Equal(policy.CreatedAt()) ||
+	if !grant.Matches(ctx, current) || current.ID() != policy.ID() || current.Scope() != policy.Scope() || current.OwnerID() != policy.OwnerID() || current.TeamID() != policy.TeamID() || !current.CreatedAt().Equal(policy.CreatedAt()) ||
 		(!policy.StoredUpdatedAt().IsZero() && !current.UpdatedAt().Equal(policy.StoredUpdatedAt())) {
 		return repositories.ErrResourceOwnershipConflict
 	}
@@ -210,17 +213,6 @@ func (r *KubernetesSandboxPolicyRepository) TransferSandboxPolicy(ctx context.Co
 		}
 	}
 	return repositories.ErrResourceOwnershipConflict
-}
-
-func (r *KubernetesSandboxPolicyRepository) Delete(ctx context.Context, id string) error {
-	err := r.client.CoreV1().ConfigMaps(r.namespace).Delete(ctx, r.configMapName(id), metav1.DeleteOptions{})
-	if err != nil {
-		if k8serrors.IsNotFound(err) {
-			return entities.ErrSandboxPolicyNotFound{ID: id}
-		}
-		return fmt.Errorf("failed to delete sandbox policy ConfigMap: %w", err)
-	}
-	return nil
 }
 
 func (r *KubernetesSandboxPolicyRepository) configMapName(id string) string {

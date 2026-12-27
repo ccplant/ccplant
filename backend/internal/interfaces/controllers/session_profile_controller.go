@@ -25,8 +25,9 @@ import (
 
 // SessionProfileController handles session profile CRUD endpoints
 type SessionProfileController struct {
-	repo         repositories.SessionProfileRepository
-	settingsRepo repositories.SettingsRepository
+	sandboxPolicies repositories.SandboxPolicyRepository
+	repo            repositories.SessionProfileRepository
+	settingsRepo    repositories.SettingsRepository
 }
 
 // NewSessionProfileController creates a new SessionProfileController
@@ -241,6 +242,9 @@ func (c *SessionProfileController) CreateSessionProfile(ctx echo.Context) error 
 	}
 	profile.SetConfig(config)
 
+	if err := c.checkPolicyAssignment(ctx, profile); err != nil {
+		return err
+	}
 	if err := c.repo.Create(ctx.Request().Context(), profile, grant); err != nil {
 		log.Printf("Failed to create session profile: %v", err)
 		if errors.Is(err, repositories.ErrSessionProfileGraphConflict) {
@@ -595,6 +599,9 @@ func (c *SessionProfileController) RollbackSessionProfile(ctx echo.Context) erro
 	if err := validateSessionProfileConfig(targetConfig); err != nil {
 		return echo.NewHTTPError(http.StatusUnprocessableEntity, err.Error())
 	}
+	if err := c.checkPolicyAssignment(ctx, target); err != nil {
+		return err
+	}
 	rolled, err := versionRepo.Rollback(ctx.Request().Context(), profile.ID(), req.Version, grant)
 	if err != nil {
 		var notFound entities.ErrSessionProfileNotFound
@@ -761,6 +768,9 @@ func (c *SessionProfileController) UpdateSessionProfile(ctx echo.Context) error 
 		profile.SetConfig(config)
 	}
 
+	if err := c.checkPolicyAssignment(ctx, profile); err != nil {
+		return err
+	}
 	if err := c.repo.Update(ctx.Request().Context(), profile, grant); err != nil {
 		log.Printf("Failed to update session profile %s: %v", id, err)
 		if errors.Is(err, repositories.ErrSessionProfileGraphConflict) {
@@ -1167,6 +1177,9 @@ func (c *SessionProfileController) validateProfileSecretReferences(ctx context.C
 		return nil
 	}
 	owner := entities.SlackPostingSettingsOwner(profile, *cfg)
+	if !auth.AuthorizeProfileSettingsSecrets(ctx, profile, *cfg) {
+		return echo.NewHTTPError(http.StatusForbidden, "settings secret use denied")
+	}
 	canDetach := previous != nil && entities.SlackPostingSettingsOwner(profile, *previous) == owner
 	settings, err := c.settingsRepo.FindByName(ctx, owner)
 	if err != nil {

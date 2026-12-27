@@ -282,6 +282,7 @@ describe('ApiTokensSection — create (POST /api-tokens)', () => {
 
     const labels = [
       'session:create', 'session:read', 'session:update', 'session:delete',
+      'session_secret:list', 'session_secret:create', 'session_secret:reauthorize',
       'session_profile:read', 'session_profile:create', 'session_profile:update',
       'session_profile:delete', 'session_profile:rollback', 'session_profile:copy',
       'workspace:list', 'workspace:read', 'workspace:create', 'workspace:import',
@@ -311,6 +312,13 @@ describe('ApiTokensSection — create (POST /api-tokens)', () => {
       'github_principal:delete',
       'github_principal:repair',
       'github_connection:list_available',
+      'credentials:read', 'credentials:write', 'credentials:delete', 'credentials:use', 'credentials:list',
+      'settings_secret:list',
+      'settings_secret:create',
+      'settings_secret:update',
+      'settings_secret:update_values',
+      'settings_secret:delete',
+      'settings_secret:use',
       'sandbox_domain:read_session',
       'sandbox_domain:read_policy',
       'sandbox_domain:replace_ignored',

@@ -212,7 +212,7 @@ func NewUser(id UserID, userType UserType, username string) *User {
 		username:    username,
 		status:      UserStatusActive,
 		roles:       []Role{RoleUser},
-		permissions: append([]Permission{PermissionSessionCreate, PermissionSessionRead}, WorkspacePermissions()...),
+		permissions: append([]Permission{PermissionSessionCreate, PermissionSessionRead}, append(WorkspacePermissions(), SandboxPolicyPermissions()...)...),
 		createdAt:   now,
 		lastUsedAt:  &now,
 	}
@@ -231,7 +231,7 @@ func NewGitHubUser(id UserID, username, email string, githubInfo *GitHubUserInfo
 		email:       &email,
 		status:      UserStatusActive,
 		roles:       []Role{RoleUser},
-		permissions: append([]Permission{PermissionSessionCreate, PermissionSessionRead}, WorkspacePermissions()...),
+		permissions: append([]Permission{PermissionSessionCreate, PermissionSessionRead}, append(WorkspacePermissions(), SandboxPolicyPermissions()...)...),
 		createdAt:   now,
 		lastUsedAt:  &now,
 		githubInfo:  githubInfo,
@@ -441,6 +441,21 @@ func (u *User) Activate() error {
 func (u *User) HasPermission(permission Permission) bool {
 	if slices.Contains(StoragePermissions(), permission) {
 		return (!u.namedAPIToken && u.IsAdmin()) || slices.Contains(u.permissions, permission) || slices.Contains(u.storageDefaults, permission)
+	}
+	if slices.Contains(SandboxPolicyPermissions(), permission) {
+		return (!u.namedAPIToken && u.IsAdmin()) || slices.Contains(u.permissions, permission)
+	}
+	if slices.Contains(SettingsSecretPermissions(), permission) {
+		if u.namedAPIToken {
+			return slices.Contains(u.permissions, permission)
+		}
+		return slices.Contains(InheritLegacySettingsSecretPermissions(u.permissions, u.IsAdmin()), permission)
+	}
+	if slices.Contains(CredentialPermissions(), permission) {
+		return slices.Contains(u.CredentialPermissions(), permission)
+	}
+	if slices.Contains(SessionSecretPermissions(), permission) {
+		return slices.Contains(u.permissions, permission) || (!u.namedAPIToken && slices.Contains(InheritLegacySessionSecretPermissions(u.permissions, u.IsAdmin()), permission))
 	}
 	if slices.Contains(SandboxDomainPermissions(), permission) {
 		return slices.Contains(u.SandboxDomainPermissions(), permission)

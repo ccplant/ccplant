@@ -18,11 +18,10 @@ type SandboxPolicyFilter struct {
 
 // SandboxPolicyRepository defines the interface for sandbox policy persistence.
 type SandboxPolicyRepository interface {
-	Create(ctx context.Context, policy *entities.SandboxPolicy) error
+	Create(ctx context.Context, policy *entities.SandboxPolicy, grant auth.SandboxPolicyGrant[auth.PolicyCreate]) error
 	GetByID(ctx context.Context, id string) (*entities.SandboxPolicy, error)
 	List(ctx context.Context, filter SandboxPolicyFilter) ([]*entities.SandboxPolicy, error)
-	Update(ctx context.Context, policy *entities.SandboxPolicy) error
-	Delete(ctx context.Context, id string) error
+	Update(ctx context.Context, policy *entities.SandboxPolicy, grant auth.SandboxPolicyGrant[auth.PolicyUpdate]) error
 }
 
 type SandboxPolicyDomainTransferRepository interface {

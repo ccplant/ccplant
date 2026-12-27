@@ -309,6 +309,20 @@ scenarios:
     package: ./scenarios/api
     test: TestUnauthenticatedAccessDenied
     timeout: 30s
+  - id: api.auth.credential-permissions
+    category: auth
+    description: Credentials の操作分離、チーム境界、失効を確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestCredentialPermissions
+    timeout: 1m
+  - id: api.auth.sandbox-policy-permissions
+    category: auth
+    description: Sandbox Policy の操作別トークン、Profile 割当、旧権限拒否と失効を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSandboxPolicyPermissions
+    timeout: 2m
   - id: api.auth.sandbox-domain-permissions
     category: auth
     description: Sandbox Domain の操作別権限、新規トークンでの旧権限の拒否、トークン失効を確認する
@@ -893,6 +907,18 @@ scenarios:
       live_session: true
       pool: fly-dev
       agent_type: codex-acp
+  - id: api.session.secret-permissions
+    category: session
+    description: 一時 Secret の操作別許可、汎用権限と別スコープの拒否、トークン失効、再認可を実セッションで検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSessionSecretPermissions
+    timeout: 8m
+    capabilities: [external-session-manager]
+    parameters:
+      live_session: true
+      pool: ""
+      agent_type: codex-acp
   - id: api.session.profile-secret-access
     category: session
     description: Fly poolのセッションがprofile認可済みSecretをAPI経由で取得しenvと相対path指定のfileへ投影する
@@ -1395,6 +1421,13 @@ scenarios:
     package: ./scenarios/api
     test: TestSessionProfilesList
     timeout: 30s
+  - id: api.settings.secret-permissions
+    category: settings
+    description: Settings Secret の操作権限、本人・所属・越境、競合、失効、参照解除を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSettingsSecretPermissions
+    timeout: 2m
   - id: api.settings.secret-values-patch
     category: settings
     description: Settings Secret の未指定値を保持しながら値の上書き、追加、削除ができ、応答と一覧に値を公開しない

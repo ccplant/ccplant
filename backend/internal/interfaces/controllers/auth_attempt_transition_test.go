@@ -81,7 +81,7 @@ func TestAuthAttemptCredentialSaveReservesTransitionAcrossReplicas(t *testing.T)
 
 	hash := sha256.Sum256([]byte("matching"))
 	require.NoError(t, store.Create(t.Context(), &codexauth.Attempt{
-		ID: "fixture", CredentialName: "fixture", Status: codexauth.StatusWaitingForUser,
+		ID: "fixture", UserID: "fixture", CredentialName: "fixture", Status: codexauth.StatusWaitingForUser,
 		TokenHash: hash[:], ExpiresAt: time.Now().Add(time.Minute),
 	}))
 	attempt, ok := writer.loadAttempt(t.Context(), "fixture")
@@ -120,7 +120,10 @@ func TestAuthAttemptCredentialSaveReservesTransitionAcrossReplicas(t *testing.T)
 func authWorkerTestContext(token string) echo.Context {
 	req := httptest.NewRequest(http.MethodPost, "/", nil)
 	req.Header.Set(echo.HeaderAuthorization, "Bearer "+token)
-	return echo.New().NewContext(req, httptest.NewRecorder())
+	ctx := echo.New().NewContext(req, httptest.NewRecorder())
+	ctx.SetParamNames("attemptId")
+	ctx.SetParamValues("fixture")
+	return ctx
 }
 
 type blockedAuthSave struct {
@@ -141,7 +144,7 @@ func TestAuthAttemptUncertainCredentialSaveKeepsReservation(t *testing.T) {
 	writer := NewCodexDeviceAuthController(repo).WithAttemptStore(store)
 	hash := sha256.Sum256([]byte("matching"))
 	require.NoError(t, store.Create(t.Context(), &codexauth.Attempt{
-		ID: "fixture", CredentialName: "fixture", Status: codexauth.StatusWaitingForUser,
+		ID: "fixture", UserID: "fixture", CredentialName: "fixture", Status: codexauth.StatusWaitingForUser,
 		TokenHash: hash[:], ExpiresAt: time.Now().Add(time.Minute),
 	}))
 	attempt, ok := writer.loadAttempt(t.Context(), "fixture")

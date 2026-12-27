@@ -5,9 +5,11 @@ CONSTANT Mutation
 
 Statuses == {"authorized", "consumed", "expired", "deleted"}
 
-VARIABLES status, grants, disclosures, deleted
+\* Between issue and use a grant can lose any subset of these facts.
+Gates == {"request", "purpose", "session", "generation", "owner", "lease", "permission"}
+VARIABLES status, grants, disclosures, deleted, lost, unauthorized
 
-vars == <<status, grants, disclosures, deleted>>
+vars == <<status, grants, disclosures, deleted, lost, unauthorized>>
 
 Init ==
   /\ status = "authorized"
@@ -15,7 +17,20 @@ Init ==
   /\ disclosures = 0
   /\ deleted = FALSE
 
+  /\ lost = {}
+  /\ unauthorized = FALSE
+
+Invalidate ==
+  /\ \E gate \in Gates : lost' = lost \cup {gate}
+  /\ UNCHANGED <<status, grants, disclosures, deleted, unauthorized>>
+
+Commit ==
+  /\ lost \subseteq {Mutation}
+  /\ unauthorized' = (lost # {})
+  /\ UNCHANGED lost
+
 Consume ==
+  /\ Commit
   /\ IF Mutation = "no-cas"
         THEN status \in {"authorized", "consumed"}
         ELSE status = "authorized"
@@ -25,6 +40,7 @@ Consume ==
   /\ UNCHANGED deleted
 
 Expire ==
+  /\ UNCHANGED <<lost, unauthorized>>
   /\ status = "authorized"
   /\ status' = "expired"
   /\ IF Mutation = "expired-disclosure"
@@ -34,6 +50,7 @@ Expire ==
   /\ UNCHANGED deleted
 
 Reauthorize ==
+  /\ Commit
   /\ grants < 2
   /\ IF Mutation = "terminal-reauthorize"
         THEN status \in {"consumed", "expired", "deleted"}
@@ -44,12 +61,14 @@ Reauthorize ==
   /\ UNCHANGED deleted
 
 Delete ==
+  /\ UNCHANGED <<lost, unauthorized>>
   /\ status \in Statuses \ {"deleted"}
   /\ status' = "deleted"
   /\ deleted' = TRUE
   /\ UNCHANGED <<grants, disclosures>>
 
-Next == Consume \/ Expire \/ Reauthorize \/ Delete
+GrantIsCurrent == ~unauthorized
+Next == Invalidate \/ Consume \/ Expire \/ Reauthorize \/ Delete
 
 Spec == Init /\ [][Next]_vars
 

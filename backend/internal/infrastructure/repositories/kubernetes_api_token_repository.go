@@ -9,12 +9,11 @@ import (
 	"slices"
 	"time"
 
+	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
-
-	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 )
 
 const (
@@ -51,6 +50,10 @@ const (
 	githubConnectionPermissionVersion    = 4
 	sandboxDomainPermissionVersion       = 5
 	profileSecretDetachPermissionVersion = 6
+	sessionSecretPermissionVersion       = 7
+	credentialPermissionVersion          = 8
+	settingsSecretPermissionVersion      = 9
+	sandboxPolicyPermissionVersion       = 10
 	storagePermissionVersion             = 11
 	explicitAPITokenPermissionVersion    = storagePermissionVersion
 )
@@ -347,8 +350,20 @@ func (r *KubernetesAPITokenRepository) fromSecret(secret *corev1.Secret) (*entit
 	if meta.PermissionVersion < githubConnectionPermissionVersion {
 		perms = entities.InheritLegacyGitHubConnectionPermissions(perms, false)
 	}
+	if meta.PermissionVersion < sessionSecretPermissionVersion {
+		perms = entities.InheritLegacySessionSecretPermissions(perms, false)
+	}
 	if meta.PermissionVersion < sandboxDomainPermissionVersion {
 		perms = entities.InheritLegacySandboxDomainPermissions(perms, false)
+	}
+	if meta.PermissionVersion < credentialPermissionVersion {
+		perms = entities.InheritLegacyCredentialPermissions(perms, false)
+	}
+	if meta.PermissionVersion < settingsSecretPermissionVersion {
+		perms = entities.InheritLegacySettingsSecretPermissions(perms, false)
+	}
+	if meta.PermissionVersion < sandboxPolicyPermissionVersion {
+		perms = entities.InheritLegacySandboxPolicyPermissions(perms, false)
 	}
 	var expiresAt *time.Time
 	if meta.ExpiresAt != nil {
@@ -379,8 +394,20 @@ func (r *KubernetesAPITokenRepository) fromSecret(secret *corev1.Secret) (*entit
 	if meta.PermissionVersion < githubConnectionPermissionVersion {
 		token.MarkLegacyGitHubConnectionPermissions()
 	}
+	if meta.PermissionVersion < sessionSecretPermissionVersion {
+		token.MarkLegacySessionSecretPermissions()
+	}
 	if meta.PermissionVersion < sandboxDomainPermissionVersion {
 		token.MarkLegacySandboxDomainPermissions()
+	}
+	if meta.PermissionVersion < credentialPermissionVersion {
+		token.MarkLegacyCredentialPermissions()
+	}
+	if meta.PermissionVersion < settingsSecretPermissionVersion {
+		token.MarkLegacySettingsSecretPermissions()
+	}
+	if meta.PermissionVersion < sandboxPolicyPermissionVersion {
+		token.MarkLegacySandboxPolicyPermissions()
 	}
 	return token, nil
 }

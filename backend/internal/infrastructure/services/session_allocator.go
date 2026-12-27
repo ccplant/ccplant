@@ -383,28 +383,7 @@ func (m *KubernetesSessionManager) claimNextSessionAllocation(ctx context.Contex
 	if err != nil {
 		return nil, false, fmt.Errorf("list session allocations: %w", err)
 	}
-	for i := range secrets.Items {
-		sec := &secrets.Items[i]
-		sessionID := sec.Labels["agentapi.proxy/session-id"]
-		if sessionID == "" {
-			continue
-		}
-		req, err := m.getSessionAllocation(ctx, sessionID)
-		if err != nil {
-			log.Printf("[SESSION_ALLOCATOR] Failed to read allocation %s: %v", sec.Name, err)
-			continue
-		}
-		if req.Status != sessionallocation.StatusPending {
-			continue
-		}
-		req.Status = sessionallocation.StatusAllocating
-		if err := m.saveSessionAllocation(ctx, req); err != nil {
-			log.Printf("[SESSION_ALLOCATOR] Failed to claim allocation %s: %v", req.SessionID, err)
-			continue
-		}
-		return req, true, nil
-	}
-	return nil, false, nil
+	return m.claimAllocationSettings(ctx, secrets, "")
 }
 
 func (m *KubernetesSessionManager) SubmitExternalSessionAllocation(ctx context.Context, managerID, sessionID string, settings *sessionsettings.SessionSettings, req *entities.RunServerRequest, runtime *sessionallocation.RuntimeBootstrap) error {
@@ -479,31 +458,7 @@ func (m *KubernetesSessionManager) claimNextExternalSessionAllocation(ctx contex
 	if err != nil {
 		return nil, false, fmt.Errorf("list external session allocations: %w", err)
 	}
-	for i := range secrets.Items {
-		sec := &secrets.Items[i]
-		sessionID := sec.Labels["agentapi.proxy/session-id"]
-		if sessionID == "" {
-			continue
-		}
-		req, err := m.getSessionAllocation(ctx, sessionID)
-		if err != nil {
-			log.Printf("[EXTERNAL_SESSION_ALLOCATOR] Failed to read allocation %s: %v", sec.Name, err)
-			continue
-		}
-		if req.ManagerID != managerID {
-			continue
-		}
-		if req.Status != sessionallocation.StatusPending {
-			continue
-		}
-		req.Status = sessionallocation.StatusAllocating
-		if err := m.saveSessionAllocation(ctx, req); err != nil {
-			log.Printf("[EXTERNAL_SESSION_ALLOCATOR] Failed to claim allocation %s: %v", req.SessionID, err)
-			continue
-		}
-		return req, true, nil
-	}
-	return nil, false, nil
+	return m.claimAllocationSettings(ctx, secrets, managerID)
 }
 
 func (m *KubernetesSessionManager) CompleteExternalSessionAllocation(ctx context.Context, sessionID string, result sessionallocation.AllocationResult) (*sessionallocation.AllocationRequest, error) {
@@ -600,4 +555,69 @@ func (m *KubernetesSessionManager) allocationProxyURL() string {
 
 func (m *KubernetesSessionManager) AllocationProxyURL() string {
 	return m.allocationProxyURL()
+}
+
+// The selected Secret and its resourceVersion are the snapshot that grants
+// access. Never refetch a newer version to overwrite a concurrent claim.
+type allocationSettingsGrant struct {
+	ctx              context.Context
+	manager, session string
+	version          string
+	generation       int64
+}
+
+func (m *KubernetesSessionManager) claimAllocationSettings(ctx context.Context, secrets *corev1.SecretList, manager string) (*sessionallocation.AllocationRequest, bool, error) {
+	for i := range secrets.Items {
+		sec := &secrets.Items[i]
+		id := sec.Labels["agentapi.proxy/session-id"]
+		if id == "" || sec.Name != sessionAllocationSecretName(id) {
+			continue
+		}
+		var req sessionallocation.AllocationRequest
+		if json.Unmarshal(sec.Data[sessionAllocationDataKey], &req) != nil || req.Status != sessionallocation.StatusPending || req.ManagerID != manager || req.SessionID != id {
+			continue
+		}
+		g := allocationSettingsGrant{ctx: ctx, session: id, manager: manager, version: sec.ResourceVersion}
+		if req.Runtime != nil {
+			g.generation = req.Runtime.Generation
+		}
+		if err := m.commitAllocationSettings(g, sec, &req); err != nil {
+			if apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
+				continue
+			}
+			return nil, false, err
+		}
+		return &req, true, nil
+	}
+	return nil, false, nil
+}
+
+func (m *KubernetesSessionManager) commitAllocationSettings(g allocationSettingsGrant, sec *corev1.Secret, req *sessionallocation.AllocationRequest) error {
+	if g.ctx == nil || g.session == "" || req.SessionID != g.session || req.ManagerID != g.manager || sec.ResourceVersion != g.version || sec.Name != sessionAllocationSecretName(g.session) || req.Status != sessionallocation.StatusPending {
+		return fmt.Errorf("invalid allocation grant")
+	}
+	if settings := req.ProvisionSettings; settings != nil {
+		if settings.Session.ID != "" && settings.Session.ID != g.session {
+			return fmt.Errorf("allocation settings session mismatch")
+		}
+		if parent := settings.ParentRuntime; parent != nil && parent.Enabled && (parent.SessionID != g.session || req.Runtime != nil && parent.Generation != g.generation) {
+			return fmt.Errorf("allocation runtime mismatch")
+		}
+	}
+	req.Status = sessionallocation.StatusAllocating
+	req.UpdatedAt = time.Now().UTC()
+	raw, err := json.Marshal(req)
+	if err != nil {
+		return err
+	}
+	sec.Data[sessionAllocationDataKey] = raw
+	sec.Labels["agentapi.proxy/session-allocation-status"] = string(req.Status)
+	updated, err := m.client.CoreV1().Secrets(m.namespace).Update(g.ctx, sec, metav1.UpdateOptions{})
+	if err != nil {
+		return err
+	}
+	m.updateAllocationInformer(updated, req.Status)
+	m.invalidateSessionAllocationListCache()
+	m.invalidateSessionListCache("session allocation claim")
+	return nil
 }

@@ -18,21 +18,13 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
 )
 
-type failingSandboxPolicyRepository struct{}
-
-func (failingSandboxPolicyRepository) Create(context.Context, *entities.SandboxPolicy) error {
-	return nil
+type failingSandboxPolicyRepository struct {
+	portrepos.SandboxPolicyRepository
 }
+
 func (failingSandboxPolicyRepository) GetByID(context.Context, string) (*entities.SandboxPolicy, error) {
 	return nil, errors.New("policy unavailable")
 }
-func (failingSandboxPolicyRepository) List(context.Context, portrepos.SandboxPolicyFilter) ([]*entities.SandboxPolicy, error) {
-	return nil, nil
-}
-func (failingSandboxPolicyRepository) Update(context.Context, *entities.SandboxPolicy) error {
-	return nil
-}
-func (failingSandboxPolicyRepository) Delete(context.Context, string) error { return nil }
 
 func TestBuildSandboxContainersGeneratesIPAllowlistRulesThenRestoresWithIptablesImage(t *testing.T) {
 	manager := &KubernetesSessionManager{

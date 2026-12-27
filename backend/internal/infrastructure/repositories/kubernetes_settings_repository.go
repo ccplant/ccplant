@@ -8,6 +8,7 @@ import (
 	"log"
 	"maps"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	domainservices "github.com/takutakahashi/agentapi-proxy/internal/domain/services"
 	infraservices "github.com/takutakahashi/agentapi-proxy/internal/infrastructure/services"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -173,6 +175,7 @@ type settingsJSON struct {
 	TeamProfileCredentials  map[string]string                      `json:"team_profile_credential_sources,omitempty"`
 	DefaultAgentType        string                                 `json:"default_agent_type,omitempty"`
 	AutoSuspend             *entities.AutoSuspendSettings          `json:"auto_suspend,omitempty"`
+	PendingSecretDetaches   []string                               `json:"pending_secret_detaches,omitempty"`
 	SecretSettings          []secretSettingJSON                    `json:"secret_settings,omitempty"`
 	CreatedAt               time.Time                              `json:"created_at"`
 	UpdatedAt               time.Time                              `json:"updated_at"`
@@ -275,6 +278,17 @@ func (r *KubernetesSettingsRepository) Save(ctx context.Context, settings *entit
 			if getErr != nil {
 				return fmt.Errorf("failed to get existing settings secret: %w", getErr)
 			}
+			// A generic settings edit must never roll back concurrent secret changes.
+			var current, updated settingsJSON
+			if json.Unmarshal(existing.Data[SecretKeySettings], &current) != nil || json.Unmarshal(data, &updated) != nil || (current.Name != "" && current.Name != settings.Name()) {
+				return portrepos.ErrSettingsSecretConflict
+			}
+			updated.SecretSettings = current.SecretSettings
+			updated.PendingSecretDetaches = current.PendingSecretDetaches
+			secret.Data[SecretKeySettings], err = json.Marshal(updated)
+			if err != nil {
+				return err
+			}
 			secret.ResourceVersion = existing.ResourceVersion
 			_, err = r.client.CoreV1().Secrets(r.namespace).Update(ctx, secret, metav1.UpdateOptions{})
 			if err != nil {
@@ -288,9 +302,71 @@ func (r *KubernetesSettingsRepository) Save(ctx context.Context, settings *entit
 	return nil
 }
 
-func (r *KubernetesSettingsRepository) AppendSettingsSecrets(ctx context.Context, owner string, additions []entities.SecretSetting) error {
-	secrets := r.client.CoreV1().Secrets(r.namespace)
+func (r *KubernetesSettingsRepository) AppendSettingsSecrets(ctx context.Context, owner string, additions []entities.SecretSetting, grants []auth.SettingsSecretGrant) error {
+	if len(grants) != len(additions) {
+		return portrepos.ErrSettingsSecretConflict
+	}
+	for i, item := range additions {
+		if !grants[i].Matches(ctx, owner, item.ID, entities.PermissionSettingsSecretCreate) {
+			return portrepos.ErrSettingsSecretConflict
+		}
+	}
+	return r.appendSettingsSecrets(ctx, owner, additions)
+}
+
+func (r *KubernetesSettingsRepository) appendSettingsSecrets(ctx context.Context, owner string, additions []entities.SecretSetting) error {
+
 	name := r.secretName(owner)
+	return r.modifySettingsSecrets(ctx, owner, name, func(settings *entities.Settings) (bool, error) {
+		all := settings.SecretSettings()
+		byID := make(map[string]int, len(all))
+		for index, secret := range all {
+			byID[secret.ID] = index
+		}
+		changed := false
+		for _, secret := range additions {
+			if slices.Contains(settings.PendingSecretDetaches(), secret.ID) {
+				return false, portrepos.ErrSettingsSecretConflict
+			}
+			if index, ok := byID[secret.ID]; ok {
+				existing := &all[index]
+				if existing.Version != 1 || !maps.Equal(existing.Values, secret.Values) {
+					return false, fmt.Errorf("previously migrated settings secret was changed")
+				}
+				if existing.Name != secret.Name {
+					existing.Name = secret.Name
+					existing.UpdatedAt = secret.UpdatedAt
+					changed = true
+				}
+				continue
+			}
+			byID[secret.ID] = len(all)
+			all = append(all, secret)
+			changed = true
+		}
+		if !changed {
+			return false, nil
+		}
+		settings.SetSecretSettings(all)
+		return true, nil
+	})
+}
+
+func (r *KubernetesSettingsRepository) CommitSettingsSecret(ctx context.Context, owner string, next entities.SecretSetting, mutation auth.SettingsSecretMutation) error {
+	err := r.modifySettingsSecrets(ctx, owner, r.secretName(owner), func(settings *entities.Settings) (bool, error) {
+		if !mutation.Apply(ctx, settings, next) {
+			return false, portrepos.ErrSettingsSecretConflict
+		}
+		return true, nil
+	})
+	if errors.IsConflict(err) || errors.IsAlreadyExists(err) {
+		return portrepos.ErrSettingsSecretConflict
+	}
+	return err
+}
+
+func (r *KubernetesSettingsRepository) modifySettingsSecrets(ctx context.Context, owner, name string, apply func(*entities.Settings) (bool, error)) error {
+	secrets := r.client.CoreV1().Secrets(r.namespace)
 	return retry.OnError(retry.DefaultRetry, func(err error) bool {
 		return errors.IsConflict(err) || errors.IsAlreadyExists(err)
 	}, func() error {
@@ -314,33 +390,16 @@ func (r *KubernetesSettingsRepository) AppendSettingsSecrets(ctx context.Context
 				return err
 			}
 		}
-		all := settings.SecretSettings()
-		byID := make(map[string]int, len(all))
-		for index, secret := range all {
-			byID[secret.ID] = index
+		if settings.Name() == "" {
+			settings.SetName(owner)
 		}
-		changed := false
-		for _, secret := range additions {
-			if index, ok := byID[secret.ID]; ok {
-				existing := &all[index]
-				if existing.Version != 1 || !maps.Equal(existing.Values, secret.Values) {
-					return fmt.Errorf("previously migrated settings secret was changed")
-				}
-				if existing.Name != secret.Name {
-					existing.Name = secret.Name
-					existing.UpdatedAt = secret.UpdatedAt
-					changed = true
-				}
-				continue
-			}
-			byID[secret.ID] = len(all)
-			all = append(all, secret)
-			changed = true
+		if settings.Name() != owner {
+			return portrepos.ErrSettingsSecretConflict
 		}
-		if !changed {
-			return nil
+		changed, err := apply(settings)
+		if err != nil || !changed {
+			return err
 		}
-		settings.SetSecretSettings(all)
 		data, err := r.toJSON(ctx, settings)
 		if err != nil {
 			return err
@@ -379,6 +438,8 @@ func (r *KubernetesSettingsRepository) FindByName(ctx context.Context, name stri
 	// The stored JSON may have an empty name (legacy entries), so we set it here.
 	if settings.Name() == "" {
 		settings.SetName(name)
+	} else if settings.Name() != name {
+		return nil, portrepos.ErrSettingsNotFound
 	}
 
 	return settings, nil
@@ -423,11 +484,34 @@ func (r *KubernetesSettingsRepository) CompareAndSetSlackChallenge(ctx context.C
 	return fmt.Errorf("slack challenge update conflicted repeatedly")
 }
 
+func (r *KubernetesSettingsRepository) CompleteSecretDetach(ctx context.Context, owner, id string, grant auth.ProfileSecretDetachGrant) error {
+	return r.modifySettingsSecrets(ctx, owner, r.secretName(owner), func(settings *entities.Settings) (bool, error) {
+		if !grant.Matches(ctx, owner, id) {
+			return false, portrepos.ErrSettingsSecretConflict
+		}
+		pending := settings.PendingSecretDetaches()
+		i := slices.Index(pending, id)
+		if i < 0 {
+			return false, nil
+		}
+		settings.SetPendingSecretDetaches(slices.Delete(pending, i, i+1))
+		return true, nil
+	})
+}
+
 // Delete removes settings by name
 func (r *KubernetesSettingsRepository) Delete(ctx context.Context, name string) error {
 	secretName := r.secretName(name)
 
-	err := r.client.CoreV1().Secrets(r.namespace).Delete(ctx, secretName, metav1.DeleteOptions{})
+	secrets := r.client.CoreV1().Secrets(r.namespace)
+	stored, err := secrets.Get(ctx, secretName, metav1.GetOptions{})
+	if err == nil {
+		var current settingsJSON
+		if json.Unmarshal(stored.Data[SecretKeySettings], &current) != nil || (current.Name != "" && current.Name != name) || len(current.SecretSettings) > 0 || len(current.PendingSecretDetaches) > 0 {
+			return portrepos.ErrSettingsSecretConflict
+		}
+		err = secrets.Delete(ctx, secretName, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{ResourceVersion: &stored.ResourceVersion}})
+	}
 	if err != nil {
 		if errors.IsNotFound(err) {
 			return fmt.Errorf("settings not found: %s", name)
@@ -612,6 +696,7 @@ func (r *KubernetesSettingsRepository) toJSON(ctx context.Context, settings *ent
 		sj.DefaultAgentType = agentType
 	}
 	sj.AutoSuspend = settings.AutoSuspend()
+	sj.PendingSecretDetaches = settings.PendingSecretDetaches()
 	for _, secretSetting := range settings.SecretSettings() {
 		stored := secretSettingJSON{
 			ID: secretSetting.ID, Name: secretSetting.Name, Tags: secretSetting.Tags,
@@ -661,6 +746,7 @@ func (r *KubernetesSettingsRepository) fromSecret(ctx context.Context, secret *c
 	settings := entities.NewSettings(settingsName)
 	settings.SetCreatedAt(sj.CreatedAt)
 	settings.SetUpdatedAt(sj.UpdatedAt)
+	settings.SetPendingSecretDetaches(sj.PendingSecretDetaches)
 	if len(sj.SecretSettings) > 0 {
 		secretSettings := make([]entities.SecretSetting, 0, len(sj.SecretSettings))
 		for _, stored := range sj.SecretSettings {
@@ -911,4 +997,41 @@ func sanitizeLabelValue(s string) string {
 	// Ensure it ends with alphanumeric
 	sanitized = strings.TrimRight(sanitized, "-_.")
 	return sanitized
+}
+
+// ListSettingsSecretMetadata deliberately skips fromSecret and its decryption
+// of credentials. Never return the stored plaintext or encrypted values.
+func (r *KubernetesSettingsRepository) ListSettingsSecretMetadata(ctx context.Context, owner string, grant auth.SettingsSecretListGrant) ([]entities.SecretSetting, error) {
+	if !grant.Matches(ctx, owner) {
+		return nil, portrepos.ErrSettingsNotFound
+	}
+	stored, err := r.client.CoreV1().Secrets(r.namespace).Get(ctx, r.secretName(owner), metav1.GetOptions{})
+	if errors.IsNotFound(err) {
+		return nil, portrepos.ErrSettingsNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	var doc settingsJSON
+	if err := json.Unmarshal(stored.Data[SecretKeySettings], &doc); err != nil {
+		return nil, err
+	}
+	if doc.Name == "" {
+		doc.Name = owner
+	}
+	if !grant.Matches(ctx, doc.Name) {
+		return nil, portrepos.ErrSettingsNotFound
+	}
+	result := make([]entities.SecretSetting, 0, len(doc.SecretSettings))
+	for _, item := range doc.SecretSettings {
+		keys := make(map[string]string, len(item.Values)+len(item.EncryptedValues))
+		for key := range item.Values {
+			keys[key] = ""
+		}
+		for key := range item.EncryptedValues {
+			keys[key] = ""
+		}
+		result = append(result, entities.SecretSetting{ID: item.ID, Name: item.Name, Tags: item.Tags, Values: keys, Projections: item.Projections, Version: item.Version, CreatedAt: item.CreatedAt, UpdatedAt: item.UpdatedAt})
+	}
+	return result, nil
 }

@@ -392,7 +392,11 @@ func (pc *ProvisionerController) GetProvisionRequest(c echo.Context) error {
 			return c.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		}
 		if ok {
-			return c.JSON(http.StatusOK, provisionReq)
+			if provisionReq == nil {
+				return c.NoContent(http.StatusConflict)
+			}
+			grant := provisionSecretGrant{c.Request(), sessionID, provisionReq.RequestID, podName}
+			return pc.deliverProvisionSettings(c, grant, provisionReq)
 		}
 		if wait == 0 || time.Now().After(deadline) {
 			return c.NoContent(http.StatusNoContent)
@@ -667,4 +671,17 @@ func parseWait(raw string) time.Duration {
 		return d
 	}
 	return 0
+}
+
+type provisionSecretGrant struct {
+	request                *http.Request
+	session, revision, pod string
+}
+
+func (pc *ProvisionerController) deliverProvisionSettings(c echo.Context, g provisionSecretGrant, p *services.ProvisionRequest) error {
+	if g.request != c.Request() || g.request.Context().Err() != nil || g.session != c.Param("sessionId") || g.session != p.SessionID || g.revision == "" || g.revision != p.RequestID || g.pod != p.ClaimedBy || !pc.authorizedSession(c, g.session) {
+		return c.NoContent(http.StatusUnauthorized)
+	}
+	c.Response().Header().Set("Cache-Control", "no-store")
+	return c.JSON(http.StatusOK, p)
 }

@@ -8,6 +8,7 @@ import (
 
 	core "github.com/takutakahashi/agentapi-proxy/internal/core/sessionallocation"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/telemetry"
 )
 
@@ -94,7 +95,7 @@ func (w *Worker) processOne(ctx context.Context, req *core.AllocationRequest) {
 func (w *Worker) processAllocation(ctx context.Context, req *core.AllocationRequest) {
 	log.Printf("[SESSION_ALLOCATOR] Allocating session %s (sandbox=%t dind=%t agent_type=%s)",
 		req.SessionID, req.Requirements.Sandbox, req.Requirements.DinD, req.Requirements.AgentType)
-	sess, err := w.creator.CreateSessionDirect(ctx, req.SessionID, req.Request, req.WebhookPayload)
+	sess, err := w.creator.CreateSessionDirect(auth.WithCredentialAllocation(ctx, req), req.SessionID, req.Request, req.WebhookPayload)
 	if err != nil {
 		_ = w.client.Complete(context.Background(), req.SessionID, core.AllocationResult{Status: core.StatusError, Message: err.Error()})
 		log.Printf("[SESSION_ALLOCATOR] Allocation failed for %s: %v", req.SessionID, err)

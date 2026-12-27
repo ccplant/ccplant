@@ -114,6 +114,7 @@ type sessionConfigurationOwnerProvider interface {
 
 // SessionController handles session management endpoints
 type SessionController struct {
+	sandboxPolicies        repositories.SandboxPolicyRepository
 	shareController        *ShareController
 	scheduleManager        schedule.Manager
 	sessionManagerProvider SessionManagerProvider
@@ -738,6 +739,9 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 		if err != nil {
 			return sessionProfileResolutionHTTPError(err)
 		}
+		if profile != nil && !auth.AuthorizeProfileSettingsSecrets(ctx.Request().Context(), profile, profileCfg) {
+			return echo.NewHTTPError(http.StatusForbidden, "settings secret use denied")
+		}
 		applySessionProfile(&startReq, profile, profileCfg, explicitSandbox, explicitDocker)
 		postingProfile = profile
 		if profile != nil && profile.Scope() == entities.ScopeTeam && startReq.Scope != entities.ScopeTeam {
@@ -762,7 +766,22 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 			return echo.NewHTTPError(http.StatusForbidden, "storage attachment denied")
 		}
 	}
+	// Carry the denial through asynchronous allocation, where the original
+	// HTTP principal is no longer present.
+	if actor, ok := auth.AuthenticatedPrincipalFromContext(ctx.Request().Context()); ok && !actor.HasPermission(entities.PermissionCredentialsUse) {
+		if startReq.Params == nil {
+			startReq.Params = &entities.SessionParams{}
+		}
+		startReq.Params.CredentialSource = "none"
+	}
 	reuseResolution := map[string]interface{}{"reason": "reuse_not_requested", "requested": false}
+	var policyBinding *sandboxPolicyBinding
+	if startReq.Params != nil && startReq.Params.Sandbox != nil {
+		policyBinding, err = bindSandboxPolicy(ctx.Request().Context(), c.sandboxPolicies, startReq.Params.Sandbox.PolicyID, startReq.Scope, startReq.TeamID)
+		if err != nil {
+			return err
+		}
+	}
 	if contextTemplate != nil && startReq.SrcSessionID == "" {
 		if err := c.checkWorkspaceLaunch(ctx, contextTemplate, startReq); err != nil {
 			return err
@@ -882,7 +901,11 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 			return err
 		}
 	}
-	if err := c.checkWorkspaceLaunch(ctx, contextTemplate, startReq); err != nil {
+	err = policyBinding.check(ctx.Request().Context())
+	if err == nil {
+		err = c.checkWorkspaceLaunch(ctx, contextTemplate, startReq)
+	}
+	if err != nil {
 		if hasSlackPosting {
 			c.slackPosting.deleteGrant(ctx.Request().Context(), sessionID)
 		}

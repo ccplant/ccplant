@@ -1,6 +1,7 @@
 package controllers
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/urlutil"
 )
@@ -62,13 +64,29 @@ type secretSettingsResponse struct {
 }
 
 func (c *SettingsController) ListSecrets(ctx echo.Context) error {
-	settings, err := c.authorizedSecretSettings(ctx, false, false)
+	request := ctx.Request().Context()
+	owner := urlutil.DecodeSlashParam(ctx.Param("name"))
+	grant, ok := auth.AuthorizeSettingsSecretList(request, owner)
+	if !ok {
+		if _, authenticated := auth.AuthenticatedPrincipalFromContext(request); !authenticated {
+			return echo.NewHTTPError(http.StatusUnauthorized)
+		}
+		return echo.NewHTTPError(http.StatusForbidden)
+	}
+	reader, ok := c.repo.(repositories.SettingsSecretMetadataReader)
+	if !ok {
+		return echo.NewHTTPError(http.StatusInternalServerError, "secret metadata unavailable")
+	}
+	items, err := reader.ListSettingsSecretMetadata(request, owner, grant)
+	if errors.Is(err, repositories.ErrSettingsNotFound) {
+		return echo.NewHTTPError(http.StatusNotFound, "settings not found")
+	}
 	if err != nil {
-		return err
+		return echo.NewHTTPError(http.StatusInternalServerError, "failed to list secrets")
 	}
 	tag := ctx.QueryParam("tag")
-	result := make([]secretSettingResponse, 0, len(settings.SecretSettings()))
-	for _, secret := range settings.SecretSettings() {
+	result := make([]secretSettingResponse, 0, len(items))
+	for _, secret := range items {
 		if tag != "" && !slices.Contains(secret.Tags, tag) {
 			continue
 		}
@@ -80,7 +98,8 @@ func (c *SettingsController) ListSecrets(ctx echo.Context) error {
 }
 
 func (c *SettingsController) CreateSecret(ctx echo.Context) error {
-	settings, err := c.authorizedSecretSettings(ctx, true, true)
+	id := "sec_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	settings, grant, err := c.authorizedSecretSettings(ctx, id, entities.PermissionSettingsSecretCreate)
 	if err != nil {
 		return err
 	}
@@ -99,18 +118,16 @@ func (c *SettingsController) CreateSecret(ctx echo.Context) error {
 		return err
 	}
 	now := time.Now().UTC()
-	secret := entities.SecretSetting{ID: "sec_" + strings.ReplaceAll(uuid.NewString(), "-", ""), Name: strings.TrimSpace(req.Name), Tags: tags, Values: req.Values, Projections: req.Projections, Version: 1, CreatedAt: now, UpdatedAt: now}
-	values := append(settings.SecretSettings(), secret)
-	settings.SetSecretSettings(values)
-	if err := c.repo.Save(ctx.Request().Context(), settings); err != nil {
-		return echo.NewHTTPError(http.StatusInternalServerError, "failed to save secret")
+	secret := entities.SecretSetting{ID: id, Name: strings.TrimSpace(req.Name), Tags: tags, Values: req.Values, Projections: req.Projections, Version: 1, CreatedAt: now, UpdatedAt: now}
+	if err := c.commitSecret(ctx, settings.Name(), secret, grant.Observe(secret)); err != nil {
+		return err
 	}
 	ctx.Response().Header().Set("Cache-Control", "no-store")
 	return ctx.JSON(http.StatusCreated, toSecretSettingResponse(secret))
 }
 
 func (c *SettingsController) UpdateSecret(ctx echo.Context) error {
-	settings, err := c.authorizedSecretSettings(ctx, true, false)
+	settings, grant, err := c.authorizedSecretSettings(ctx, ctx.Param("secretId"), entities.PermissionSettingsSecretUpdate)
 	if err != nil {
 		return err
 	}
@@ -147,17 +164,15 @@ func (c *SettingsController) UpdateSecret(ctx echo.Context) error {
 	}
 	secret.Version++
 	secret.UpdatedAt = time.Now().UTC()
-	values[index] = secret
-	settings.SetSecretSettings(values)
-	if err := c.repo.Save(ctx.Request().Context(), settings); err != nil {
-		return echo.NewHTTPError(http.StatusInternalServerError, "failed to update secret")
+	if err := c.commitSecret(ctx, settings.Name(), secret, grant.Observe(values[index])); err != nil {
+		return err
 	}
 	ctx.Response().Header().Set("Cache-Control", "no-store")
 	return ctx.JSON(http.StatusOK, toSecretSettingResponse(secret))
 }
 
 func (c *SettingsController) UpdateSecretValues(ctx echo.Context) error {
-	settings, err := c.authorizedSecretSettings(ctx, true, false)
+	settings, grant, err := c.authorizedSecretSettings(ctx, ctx.Param("secretId"), entities.PermissionSettingsSecretValues)
 	if err != nil {
 		return err
 	}
@@ -183,10 +198,8 @@ func (c *SettingsController) UpdateSecretValues(ctx echo.Context) error {
 	secret.Values = req.Values
 	secret.Version++
 	secret.UpdatedAt = time.Now().UTC()
-	values[index] = secret
-	settings.SetSecretSettings(values)
-	if err := c.repo.Save(ctx.Request().Context(), settings); err != nil {
-		return echo.NewHTTPError(http.StatusInternalServerError, "failed to update secret values")
+	if err := c.commitSecret(ctx, settings.Name(), secret, grant.Observe(values[index])); err != nil {
+		return err
 	}
 	ctx.Response().Header().Set("Cache-Control", "no-store")
 	return ctx.JSON(http.StatusOK, toSecretSettingResponse(secret))
@@ -196,7 +209,7 @@ func (c *SettingsController) UpdateSecretValues(ctx echo.Context) error {
 // replaces a key, while null deletes it. Values are intentionally omitted from
 // the response so callers can mutate a secret without ever reading it back.
 func (c *SettingsController) PatchSecretValues(ctx echo.Context) error {
-	settings, err := c.authorizedSecretSettings(ctx, true, false)
+	settings, grant, err := c.authorizedSecretSettings(ctx, ctx.Param("secretId"), entities.PermissionSettingsSecretValues)
 	if err != nil {
 		return err
 	}
@@ -251,65 +264,80 @@ func (c *SettingsController) PatchSecretValues(ctx echo.Context) error {
 	secret.Projections = projections
 	secret.Version++
 	secret.UpdatedAt = time.Now().UTC()
-	values[index] = secret
-	settings.SetSecretSettings(values)
-	if err := c.repo.Save(ctx.Request().Context(), settings); err != nil {
-		return echo.NewHTTPError(http.StatusInternalServerError, "failed to update secret values")
+	if err := c.commitSecret(ctx, settings.Name(), secret, grant.Observe(values[index])); err != nil {
+		return err
 	}
 	ctx.Response().Header().Set("Cache-Control", "no-store")
 	return ctx.JSON(http.StatusOK, toSecretSettingResponse(secret))
 }
 
 func (c *SettingsController) DeleteSecret(ctx echo.Context) error {
-	settings, err := c.authorizedSecretSettings(ctx, true, false)
+	settings, grant, err := c.authorizedSecretSettings(ctx, ctx.Param("secretId"), entities.PermissionSettingsSecretDelete)
 	if err != nil {
 		return err
 	}
+	requestCtx := ctx.Request().Context()
+	owner, id := settings.Name(), ctx.Param("secretId")
+	detach, allowed := auth.AuthorizeProfileSecretDetach(requestCtx, owner, id)
+	if !allowed {
+		return echo.NewHTTPError(http.StatusForbidden, "access denied")
+	}
+	writer, ok := c.repo.(repositories.SettingsSecretWriter)
+	if !ok || c.profileSecrets == nil {
+		return echo.NewHTTPError(http.StatusInternalServerError, "secret cleanup unavailable")
+	}
+	// Record the pending detach in the same CAS as removing the values. A
+	// failed CAS cannot modify profiles, and retrying DELETE resumes cleanup.
 	values := settings.SecretSettings()
-	index := findSecretSetting(values, ctx.Param("secretId"))
-	if index < 0 {
+	if index := findSecretSetting(values, id); index >= 0 {
+		if err := c.commitSecret(ctx, owner, values[index], grant.Observe(values[index])); err != nil {
+			return err
+		}
+	} else if !slices.Contains(settings.PendingSecretDetaches(), id) {
 		return echo.NewHTTPError(http.StatusNotFound, "secret not found")
 	}
-	requestCtx := ctx.Request().Context()
-	owner := urlutil.DecodeSlashParam(ctx.Param("name"))
-	if c.profileSecrets != nil {
-		grant, allowed := auth.AuthorizeProfileSecretDetach(requestCtx, owner, values[index].ID)
-		if !allowed {
-			return echo.NewHTTPError(http.StatusForbidden, "access denied")
-		}
-		if err := c.profileSecrets.DetachSettingsSecret(requestCtx, owner, values[index].ID, grant); err != nil {
-			return echo.NewHTTPError(http.StatusInternalServerError, "failed to detach secret from session profiles").SetInternal(err)
-		}
+	if err := c.profileSecrets.DetachSettingsSecret(requestCtx, owner, id, detach); err != nil {
+		return echo.NewHTTPError(http.StatusInternalServerError, "failed to detach secret from session profiles").SetInternal(err)
 	}
-	values = append(values[:index], values[index+1:]...)
-	settings.SetSecretSettings(values)
-	if err := c.repo.Save(requestCtx, settings); err != nil {
-		return echo.NewHTTPError(http.StatusInternalServerError, "failed to delete secret")
+	if err := writer.CompleteSecretDetach(requestCtx, owner, id, detach); err != nil {
+		return echo.NewHTTPError(http.StatusInternalServerError, "failed to complete secret cleanup").SetInternal(err)
 	}
 	return ctx.NoContent(http.StatusNoContent)
 }
 
-func (c *SettingsController) authorizedSecretSettings(ctx echo.Context, modify, create bool) (*entities.Settings, error) {
-	user := auth.GetUserFromContext(ctx)
-	if user == nil {
-		return nil, echo.NewHTTPError(http.StatusUnauthorized, "authentication required")
-	}
-	name := urlutil.DecodeSlashParam(ctx.Param("name"))
-	allowed := c.canAccess(user, name)
-	if modify {
-		allowed = c.canModify(user, name)
-	}
-	if !allowed {
-		return nil, echo.NewHTTPError(http.StatusForbidden, "access denied")
-	}
-	settings, err := c.repo.FindByName(ctx.Request().Context(), name)
-	if err != nil {
-		if create {
-			return entities.NewSettings(name), nil
+func (c *SettingsController) authorizedSecretSettings(ctx echo.Context, id string, op entities.Permission) (*entities.Settings, auth.SettingsSecretGrant, error) {
+	request := ctx.Request().Context()
+	owner := urlutil.DecodeSlashParam(ctx.Param("name"))
+	grant, ok := auth.AuthorizeSettingsSecret(request, owner, id, op)
+	if !ok {
+		if _, authenticated := auth.AuthenticatedPrincipalFromContext(request); !authenticated {
+			return nil, grant, echo.NewHTTPError(http.StatusUnauthorized)
 		}
-		return nil, echo.NewHTTPError(http.StatusNotFound, "settings not found")
+		return nil, grant, echo.NewHTTPError(http.StatusForbidden)
 	}
-	return settings, nil
+	if op == entities.PermissionSettingsSecretCreate {
+		return entities.NewSettings(owner), grant, nil
+	}
+	settings, err := c.repo.FindByName(request, owner)
+	if err != nil || settings == nil || !grant.Matches(request, settings.Name(), id, op) {
+		return nil, grant, echo.NewHTTPError(http.StatusNotFound, "settings not found")
+	}
+	return settings, grant, nil
+}
+
+func (c *SettingsController) commitSecret(ctx echo.Context, owner string, next entities.SecretSetting, mutation auth.SettingsSecretMutation) error {
+	writer, ok := c.repo.(repositories.SettingsSecretWriter)
+	if !ok {
+		return echo.NewHTTPError(http.StatusInternalServerError, "secret storage unavailable")
+	}
+	err := writer.CommitSettingsSecret(ctx.Request().Context(), owner, next, mutation)
+	if errors.Is(err, repositories.ErrSettingsSecretConflict) {
+		return echo.NewHTTPError(http.StatusConflict, "secret version conflict")
+	}
+	if err != nil {
+		return echo.NewHTTPError(http.StatusInternalServerError, "failed to save secret").SetInternal(err)
+	}
+	return nil
 }
 
 func findSecretSetting(values []entities.SecretSetting, id string) int {

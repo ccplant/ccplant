@@ -780,144 +780,91 @@ func (w *limitedWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-// handleOneTimeSecret lets the agent process consume a value without exposing
-// the parent runtime bearer token to that process. This server is reachable
-// through a Kubernetes Service, so the endpoint is explicitly loopback-only.
+// The local socket never accepts a session, generation or credential from
+// the caller. Each handler selects a fixed parent operation.
 func (s *Server) handleOneTimeSecret(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	// A Unix-domain listener is already restricted by the socket's 0600 mode and
-	// does not provide an IP:port RemoteAddr. Apply the loopback check only to
-	// the legacy TCP listener; otherwise every request through the preferred
-	// local socket is rejected as malformed.
-	if s.socketPath == "" && !isLoopbackRemoteAddr(r.RemoteAddr) {
-		http.Error(w, "forbidden", http.StatusForbidden)
-		return
-	}
-	secretID := strings.TrimPrefix(r.URL.Path, "/one-time-secrets/")
-	if secretID == "" || strings.Contains(secretID, "/") {
-		http.Error(w, "not found", http.StatusNotFound)
-		return
-	}
-
-	s.mu.RLock()
-	settings := s.activeSettings
-	var runtime *sessionsettings.ParentRuntimeConfig
-	if settings != nil && settings.ParentRuntime != nil {
-		copy := *settings.ParentRuntime
-		runtime = &copy
-	}
-	s.mu.RUnlock()
-	if runtime == nil || !runtime.Enabled || runtime.Endpoint == "" || runtime.SessionID == "" || runtime.Token == "" {
-		http.Error(w, "parent runtime unavailable", http.StatusServiceUnavailable)
-		return
-	}
-
-	endpoint := strings.TrimRight(runtime.Endpoint, "/") + "/internal/session-control/" + url.PathEscape(runtime.SessionID) + "/secrets/" + url.PathEscape(secretID)
-	query := url.Values{}
-	query.Set("generation", fmt.Sprintf("%d", runtime.Generation))
-	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, endpoint+"?"+query.Encode(), nil)
-	if err != nil {
-		http.Error(w, "failed to create parent request", http.StatusInternalServerError)
-		return
-	}
-	req.Header.Set("Authorization", "Bearer "+runtime.Token)
-	resp, err := s.httpClient.Do(req)
-	if err != nil {
-		log.Printf("[PROVISIONER] one-time secret parent request failed: %v", err)
-		http.Error(w, "parent runtime unavailable", http.StatusBadGateway)
-		return
-	}
-	defer func() { _ = resp.Body.Close() }()
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(resp.StatusCode)
-	_, _ = io.Copy(w, resp.Body)
+	s.proxySecret(w, r, consumeOneTime)
 }
-
-// handleSettingsSecret proxies an explicitly profile-authorized settings
-// Secret read while keeping the parent runtime credential out of the agent.
 func (s *Server) handleSettingsSecret(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	if s.socketPath == "" && !isLoopbackRemoteAddr(r.RemoteAddr) {
-		http.Error(w, "forbidden", http.StatusForbidden)
-		return
-	}
-	secretID := strings.TrimPrefix(r.URL.Path, "/settings-secrets/")
-	if secretID == "" || strings.Contains(secretID, "/") || r.URL.Query().Get("key") == "" {
-		http.Error(w, "not found", http.StatusNotFound)
-		return
-	}
-
-	s.mu.RLock()
-	settings := s.activeSettings
-	var runtime *sessionsettings.ParentRuntimeConfig
-	if settings != nil && settings.ParentRuntime != nil {
-		copy := *settings.ParentRuntime
-		runtime = &copy
-	}
-	s.mu.RUnlock()
-	if runtime == nil || !runtime.Enabled || runtime.Endpoint == "" || runtime.SessionID == "" || runtime.Token == "" {
-		http.Error(w, "parent runtime unavailable", http.StatusServiceUnavailable)
-		return
-	}
-
-	endpoint := strings.TrimRight(runtime.Endpoint, "/") + "/internal/session-control/" + url.PathEscape(runtime.SessionID) + "/settings-secrets/" + url.PathEscape(secretID)
-	query := url.Values{}
-	query.Set("generation", fmt.Sprintf("%d", runtime.Generation))
-	query.Set("key", r.URL.Query().Get("key"))
-	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, endpoint+"?"+query.Encode(), nil)
-	if err != nil {
-		http.Error(w, "failed to create parent request", http.StatusInternalServerError)
-		return
-	}
-	req.Header.Set("Authorization", "Bearer "+runtime.Token)
-	resp, err := s.httpClient.Do(req)
-	if err != nil {
-		log.Printf("[PROVISIONER] settings secret parent request failed: %v", err)
-		http.Error(w, "parent runtime unavailable", http.StatusBadGateway)
-		return
-	}
-	defer func() { _ = resp.Body.Close() }()
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(resp.StatusCode)
-	_, _ = io.Copy(w, resp.Body)
+	s.proxySecret(w, r, readSelected)
+}
+func (s *Server) handleSettingsSecrets(w http.ResponseWriter, r *http.Request) {
+	s.proxySecret(w, r, listSelected)
 }
 
-// handleSettingsSecrets proxies metadata for the settings Secrets authorized
-// by the active session profile. Secret values are never returned by this path.
-func (s *Server) handleSettingsSecrets(w http.ResponseWriter, r *http.Request) {
+type secretOperation uint8
+
+const (
+	consumeOneTime secretOperation = iota + 1
+	readSelected
+	listSelected
+)
+
+type secretProxyGrant struct {
+	request   *http.Request
+	runtime   sessionsettings.ParentRuntimeConfig
+	operation secretOperation
+	id, key   string
+}
+
+func (s *Server) activeSecretRuntime() sessionsettings.ParentRuntimeConfig {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.activeSettings == nil || s.activeSettings.ParentRuntime == nil {
+		return sessionsettings.ParentRuntimeConfig{}
+	}
+	return *s.activeSettings.ParentRuntime
+}
+
+func (s *Server) proxySecret(w http.ResponseWriter, r *http.Request, op secretOperation) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	// Unix listeners are already restricted by socket permissions.
 	if s.socketPath == "" && !isLoopbackRemoteAddr(r.RemoteAddr) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
-
-	s.mu.RLock()
-	settings := s.activeSettings
-	var runtime *sessionsettings.ParentRuntimeConfig
-	if settings != nil && settings.ParentRuntime != nil {
-		copy := *settings.ParentRuntime
-		runtime = &copy
+	g := secretProxyGrant{request: r, operation: op, runtime: s.activeSecretRuntime()}
+	switch op {
+	case consumeOneTime:
+		g.id = strings.TrimPrefix(r.URL.Path, "/one-time-secrets/")
+	case readSelected:
+		g.id = strings.TrimPrefix(r.URL.Path, "/settings-secrets/")
+		g.key = r.URL.Query().Get("key")
+	case listSelected:
+	default:
+		http.NotFound(w, r)
+		return
 	}
-	s.mu.RUnlock()
-	if runtime == nil || !runtime.Enabled || runtime.Endpoint == "" || runtime.SessionID == "" || runtime.Token == "" {
+	if op != listSelected && (g.id == "" || g.id == "." || g.id == ".." || strings.Contains(g.id, "/")) || op == readSelected && g.key == "" {
+		http.NotFound(w, r)
+		return
+	}
+	s.forwardSecret(w, r, g)
+}
+
+func (s *Server) forwardSecret(w http.ResponseWriter, r *http.Request, g secretProxyGrant) {
+	runtime := g.runtime
+	if g.request != r || !runtime.Enabled || runtime.Endpoint == "" || runtime.SessionID == "" || runtime.Token == "" || runtime.Generation <= 0 {
 		http.Error(w, "parent runtime unavailable", http.StatusServiceUnavailable)
 		return
 	}
-
-	endpoint := strings.TrimRight(runtime.Endpoint, "/") + "/internal/session-control/" + url.PathEscape(runtime.SessionID) + "/settings-secrets"
-	query := url.Values{}
-	query.Set("generation", fmt.Sprintf("%d", runtime.Generation))
+	endpoint := strings.TrimRight(runtime.Endpoint, "/") + "/internal/session-control/" + url.PathEscape(runtime.SessionID)
+	query := url.Values{"generation": {strconv.FormatInt(runtime.Generation, 10)}}
+	switch g.operation {
+	case consumeOneTime:
+		endpoint += "/secrets/" + url.PathEscape(g.id)
+	case readSelected:
+		endpoint += "/settings-secrets/" + url.PathEscape(g.id)
+		query.Set("key", g.key)
+	case listSelected:
+		endpoint += "/settings-secrets"
+	default:
+		http.NotFound(w, r)
+		return
+	}
 	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, endpoint+"?"+query.Encode(), nil)
 	if err != nil {
 		http.Error(w, "failed to create parent request", http.StatusInternalServerError)
@@ -926,12 +873,15 @@ func (s *Server) handleSettingsSecrets(w http.ResponseWriter, r *http.Request) {
 	req.Header.Set("Authorization", "Bearer "+runtime.Token)
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
-		log.Printf("[PROVISIONER] settings secret list parent request failed: %v", err)
 		http.Error(w, "parent runtime unavailable", http.StatusBadGateway)
 		return
 	}
 	defer func() { _ = resp.Body.Close() }()
 	w.Header().Set("Cache-Control", "no-store")
+	if s.activeSecretRuntime() != runtime {
+		http.Error(w, "runtime replaced", http.StatusUnauthorized)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(resp.StatusCode)
 	_, _ = io.Copy(w, resp.Body)

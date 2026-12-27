@@ -51,7 +51,7 @@ type SandboxPolicyDomainsReplaceIgnoredGrant struct{ sandboxDomainGrant }
 
 func (g sandboxDomainGrant) matches(ctx context.Context, target SandboxDomainTarget, operation entities.Permission) bool {
 	actor, ok := AuthenticatedPrincipalFromContext(ctx)
-	return ok && actor.snapshot == g.request && g.target == target && g.operation == operation
+	return ok && ctx.Err() == nil && actor.snapshot == g.request && g.target == target && g.operation == operation
 }
 
 func (g SessionSandboxDomainsReadGrant) Matches(ctx context.Context, target SandboxDomainTarget) bool {
@@ -68,12 +68,15 @@ func (g SandboxPolicyDomainsReplaceIgnoredGrant) Matches(ctx context.Context, ta
 
 func authorizeSandboxDomain(ctx context.Context, permission entities.Permission, target SandboxDomainTarget) (sandboxDomainGrant, bool) {
 	actor, ok := AuthenticatedPrincipalFromContext(ctx)
-	if !ok || !actor.HasPermission(permission) || target.ID == "" {
+	if !ok || ctx.Err() != nil || !actor.HasPermission(permission) || target.ID == "" {
 		return sandboxDomainGrant{}, false
 	}
 
 	identity := actor.snapshot.storage
 	session := permission == entities.PermissionSandboxDomainReadSession
+	if !session && actor.snapshot.teamOnly && target.Scope != string(entities.ScopeTeam) {
+		return sandboxDomainGrant{}, false
+	}
 	var allowed bool
 	switch target.Scope {
 	case string(entities.ScopeTeam):
@@ -172,7 +175,7 @@ func AuthorizeSandboxPolicyDomainsRebind(ctx context.Context, policy *entities.S
 
 func (g SandboxPolicyDomainsRebindGrant) Matches(ctx context.Context, policy *entities.SandboxPolicy, scope entities.ResourceScope, owner, team string) bool {
 	actor, ok := AuthenticatedPrincipalFromContext(ctx)
-	return ok && actor.snapshot == g.request && g.from == SandboxPolicyDomainTarget(policy) &&
+	return ok && ctx.Err() == nil && actor.snapshot == g.request && g.from == SandboxPolicyDomainTarget(policy) &&
 		g.scope == scope && g.owner == owner && g.team == team
 }
 
