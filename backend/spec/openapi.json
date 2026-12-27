@@ -19,8 +19,9 @@
     "paths": {
       "/session": { "get": { "description": "Session ID, raw initialize and baseline results, current raw foreground state or null, closed flag, and latest committed sequence." } },
       "/status": { "get": { "description": "Latest ACP foreground state or unknown." } },
-      "/messages": { "get": { "description": "Ordered raw JSON-RPC notifications for the current transcript, including runtime session/baseline and session/closed notifications." } },
-      "/sse": { "get": { "description": "Ordered notifications with persistent numeric IDs. Last-Event-ID resumes strictly after that sequence." } },
+      "/messages": { "get": { "description": "Ordered raw JSON-RPC notifications for the current transcript, including runtime session/baseline and session/closed notifications. With view=browser, returns an object containing messages and lastEventId for the sanitized browser transcript." } },
+      "/sse": { "get": { "description": "Ordered notifications with persistent numeric IDs. Last-Event-ID resumes strictly after that sequence. With view=browser, streams the same sanitized projection and cursor space as browser history and accepts lastEventId as a query fallback." } },
+      "/events": { "get": { "description": "AgentAPI-compatible status_change stream for the browser." } },
       "/rpc": { "post": { "description": "Native JSON-RPC calls scoped to the current session. session/load requests full v2 resume replay. A successful fork switches the active session." } }
     }
   },

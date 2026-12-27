@@ -28,6 +28,7 @@ type V2Runtime struct {
 	operations sync.RWMutex
 	mu         sync.Mutex
 	journal    v2Journal
+	browser    v2BrowserJournal
 	pending    *[]v2Update
 	changed    chan struct{}
 	failed     chan struct{}
@@ -35,14 +36,15 @@ type V2Runtime struct {
 }
 
 type v2Journal struct {
-	SessionID string          `json:"sessionId"`
-	Next      uint64          `json:"nextSequence"`
-	Events    []v2Event       `json:"events"`
-	Baseline  json.RawMessage `json:"baseline"`
-	State     json.RawMessage `json:"state,omitempty"`
-	Closed    bool            `json:"closed,omitempty"`
-	lastState json.RawMessage
-	work      V2Background
+	SessionID    string          `json:"sessionId"`
+	Next         uint64          `json:"nextSequence"`
+	Events       []v2Event       `json:"events"`
+	Baseline     json.RawMessage `json:"baseline"`
+	State        json.RawMessage `json:"state,omitempty"`
+	Closed       bool            `json:"closed,omitempty"`
+	BrowserStart uint64          `json:"browserStart,omitempty"`
+	lastState    json.RawMessage
+	work         V2Background
 }
 
 type v2Event struct {
@@ -94,6 +96,8 @@ func (r *V2Runtime) Start(ctx context.Context, result json.RawMessage, sessionFi
 		}
 		r.mu.Lock()
 		r.journal = saved
+		r.browser.reset(saved.SessionID, saved.BrowserStart)
+		r.browser.project(saved.Events)
 		r.mu.Unlock()
 		_, err = r.open(ctx, "session/resume", saved.SessionID, nil, false)
 		// A durable v2 conversation is authoritative even on an ordinary start.
@@ -254,6 +258,7 @@ func (r *V2Runtime) completeOpen(method, source string, result json.RawMessage, 
 	reset := replay || next.SessionID != id
 	if reset {
 		next.Events = nil
+		next.BrowserStart = r.browser.cursor
 	}
 	next.SessionID = id
 	next.work = V2Background{SessionID: id}
@@ -390,6 +395,12 @@ func (r *V2Runtime) commit(next v2Journal) error {
 		r.fail(fmt.Errorf("persist v2 session: %w", err))
 		return r.err
 	}
+	previousNext := r.journal.Next
+	if r.browser.terminal == nil || next.Events[0].Sequence >= previousNext {
+		r.browser.reset(next.SessionID, next.BrowserStart)
+		previousNext = next.Events[0].Sequence
+	}
+	r.browser.project(next.Events[previousNext-next.Events[0].Sequence:])
 	r.journal = next
 	close(r.changed)
 	r.changed = make(chan struct{})

@@ -26,6 +26,7 @@ func (r *V2Runtime) StartListener(ctx context.Context, listener net.Listener) er
 	mux.HandleFunc("GET /status", r.status)
 	mux.HandleFunc("GET /messages", r.messages)
 	mux.HandleFunc("GET /sse", r.stream)
+	mux.HandleFunc("GET /events", r.statusStream)
 	mux.HandleFunc("POST /rpc", r.handleRPC)
 	server := &http.Server{
 		Handler:           mux,
@@ -87,14 +88,19 @@ func (event v2Event) view() v2ViewMessage {
 }
 
 func (r *V2Runtime) messages(w http.ResponseWriter, req *http.Request) {
+	browser := req.URL.Query().Get("view") == "browser"
 	r.mu.Lock()
-	events, cursor := r.journal.Events, r.journal.Next-1
+	events := r.journal.Events
+	cursor := r.journal.Next - 1
+	if browser {
+		events, cursor = r.browser.events, r.browser.cursor
+	}
 	r.mu.Unlock()
 	messages := make([]v2ViewMessage, 0, len(events))
 	for _, event := range events {
 		messages = append(messages, event.view())
 	}
-	if req.URL.Query().Get("format") == "history" {
+	if browser || req.URL.Query().Get("format") == "history" {
 		writeV2JSON(w, map[string]any{"messages": messages, "lastEventId": cursor})
 		return
 	}
@@ -102,11 +108,14 @@ func (r *V2Runtime) messages(w http.ResponseWriter, req *http.Request) {
 }
 
 func (r *V2Runtime) stream(w http.ResponseWriter, req *http.Request) {
-	var cursor uint64
+	query := req.URL.Query()
+	browser := query.Get("view") == "browser"
 	raw := req.Header.Get("Last-Event-ID")
 	if raw == "" {
-		raw = req.URL.Query().Get("lastEventId")
+		// A newly constructed EventSource sends its saved cursor in the URL.
+		raw = query.Get("lastEventId")
 	}
+	var cursor uint64
 	if raw != "" {
 		var err error
 		cursor, err = strconv.ParseUint(raw, 10, 64)
@@ -117,6 +126,9 @@ func (r *V2Runtime) stream(w http.ResponseWriter, req *http.Request) {
 	}
 	r.mu.Lock()
 	future := cursor >= r.journal.Next
+	if browser {
+		future = cursor > r.browser.cursor
+	}
 	r.mu.Unlock()
 	if future {
 		http.Error(w, "Last-Event-ID is ahead of the journal", http.StatusConflict)
@@ -133,6 +145,9 @@ func (r *V2Runtime) stream(w http.ResponseWriter, req *http.Request) {
 	for {
 		r.mu.Lock()
 		events := r.journal.Events
+		if browser {
+			events = r.browser.events
+		}
 		index := sort.Search(len(events), func(i int) bool { return events[i].Sequence > cursor })
 		changed := r.changed
 		r.mu.Unlock()
@@ -154,6 +169,36 @@ func (r *V2Runtime) stream(w http.ResponseWriter, req *http.Request) {
 			if _, err := io.WriteString(w, ": keepalive\n\n"); err != nil || stream.Flush() != nil {
 				return
 			}
+		}
+	}
+}
+
+// statusStream provides the agentapi status stream used by the session UI.
+func (r *V2Runtime) statusStream(w http.ResponseWriter, req *http.Request) {
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	stream := http.NewResponseController(w)
+	previous := ""
+	for {
+		r.mu.Lock()
+		state, changed := r.journal.State, r.changed
+		r.mu.Unlock()
+		var fields SessionUpdateV2Fields
+		_ = json.Unmarshal(state, &fields)
+		status := "stable"
+		if fields.State == "running" {
+			status = "running"
+		}
+		if status != previous {
+			if _, err := fmt.Fprintf(w, "event: status_change\ndata: {\"status\":%q}\n\n", status); err != nil || stream.Flush() != nil {
+				return
+			}
+			previous = status
+		}
+		select {
+		case <-req.Context().Done():
+			return
+		case <-changed:
 		}
 	}
 }
@@ -260,28 +305,36 @@ func (r *V2Runtime) dispatch(ctx context.Context, request jsonrpc.Message) (json
 		}
 		closeCtx, cancel := context.WithTimeout(r.ctx, 30*time.Second)
 		defer cancel()
-		result, err := r.rpc.Call(closeCtx, method, request.Params)
+		var commitErr error
+		result, err := r.rpc.CallWithResponseHook(closeCtx, method, request.Params, false, func(response *jsonrpc.Message) {
+			if response.Error != nil && response.Error.Code != -32002 {
+				return
+			}
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			next := r.journal
+			next.Closed = true
+			next.State = nil
+			next.append("session/closed", request.Params)
+			next.Events[len(next.Events)-1].Work = next.work.Suspend()
+			commitErr = r.commit(next)
+		})
 		var rpcErr *jsonrpc.RPCError
-		if err != nil && (!errors.As(err, &rpcErr) || rpcErr.Code != -32002) {
-			if rpcErr == nil {
+		if err != nil {
+			if errors.As(err, &rpcErr) {
+				if rpcErr.Code != -32002 {
+					return nil, err
+				}
+				result = json.RawMessage("{}")
+			} else {
 				r.mu.Lock()
 				r.fail(err)
 				r.mu.Unlock()
+				return nil, err
 			}
-			return nil, err
 		}
-		if err != nil {
-			result = json.RawMessage("{}")
-		}
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		next := r.journal
-		next.Closed = true
-		next.State = nil
-		next.append("session/closed", request.Params)
-		next.Events[len(next.Events)-1].Work = next.work.Suspend()
-		if err := r.commit(next); err != nil {
-			return nil, err
+		if commitErr != nil {
+			return nil, commitErr
 		}
 		return result, nil
 	default:
