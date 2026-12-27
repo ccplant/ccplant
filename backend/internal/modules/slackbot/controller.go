@@ -250,6 +250,9 @@ func (c *SlackBotController) CreateSlackBot(ctx echo.Context) error {
 	if !c.userCanAccess(ctx, bot) {
 		return echo.NewHTTPError(http.StatusForbidden, "access denied")
 	}
+	if IsWorkerSecret(req.BotTokenSecretName) {
+		return echo.NewHTTPError(http.StatusForbidden, "reserved worker credential")
+	}
 	if req.BotTokenSecretName != "" {
 		bot.SetBotTokenSecretName(req.BotTokenSecretName)
 	}
@@ -457,6 +460,9 @@ func (c *SlackBotController) UpdateSlackBot(ctx echo.Context) error {
 	}
 	if req.Status != "" {
 		bot.SetStatus(req.Status)
+	}
+	if req.BotTokenSecretName != nil && IsWorkerSecret(*req.BotTokenSecretName) {
+		return echo.NewHTTPError(http.StatusForbidden, "reserved worker credential")
 	}
 	if req.BotTokenSecretName != nil {
 		bot.SetBotTokenSecretName(*req.BotTokenSecretName)

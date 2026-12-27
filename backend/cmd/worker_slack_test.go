@@ -113,3 +113,35 @@ func newWorkerSlackEventClientForTest(t *testing.T, bot *slackbot.SlackBotRespon
 	manager := controlapi.NewSessionManager(server.URL, "slack-token").WithControlPath("/internal/slack-worker")
 	return &workerSlackEventClient{repo: controlapi.NewSlackBotRepository(manager), defaultBotToken: "xoxb-default"}
 }
+
+func TestWorkerCredentialKeysAndOwners(t *testing.T) {
+	c := &workerSlackEventClient{defaultAppToken: "app", defaultBotToken: "bot"}
+	for _, key := range []string{"", "other", "control-token"} {
+		_, err := c.GetBotToken(context.Background(), workerDefaultSlackSecretName, key)
+		require.Error(t, err)
+	}
+	_, err := c.GetBotToken(context.Background(), "agentapi-worker-control", "bot-token")
+	require.Error(t, err)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err = c.GetBotToken(ctx, workerDefaultSlackSecretName, "bot-token")
+	require.ErrorIs(t, err, context.Canceled)
+	var reads atomic.Int32
+	client := newWorkerSlackEventClientForTest(t, &slackbot.SlackBotResponse{
+		ID: "bot", UserID: "creator", Scope: entities.ScopeTeam, TeamID: "team", Status: entities.SlackBotStatusActive,
+		Secret: &slackbot.SlackBotSecretRef{SecretID: "ref", BotTokenKey: "bot", AppTokenKey: "app"},
+	}, func(w http.ResponseWriter, _ *http.Request) {
+		reads.Add(1)
+		_, _ = w.Write([]byte(`{"app_token":"app","bot_token":"bot"}`))
+	})
+	for _, owner := range []string{"", "creator", "other"} {
+		_, err = client.GetSettingsSecretValue(context.Background(), owner, "ref", "bot")
+		require.Error(t, err)
+	}
+	_, err = client.GetSettingsSecretValue(context.Background(), "team", "ref", "other")
+	require.Error(t, err)
+	require.Zero(t, reads.Load())
+	_, err = client.GetSettingsSecretValue(context.Background(), "team", "ref", "bot")
+	require.NoError(t, err)
+	require.Equal(t, int32(1), reads.Load())
+}

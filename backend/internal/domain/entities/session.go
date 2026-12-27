@@ -15,6 +15,8 @@ const (
 	ScopeUser ResourceScope = "user"
 	// ScopeTeam indicates the resource is owned by a team
 	ScopeTeam ResourceScope = "team"
+	// ScopeSystem is explicit and never inferred from an absent owner.
+	ScopeSystem ResourceScope = "system"
 )
 
 // SlackParams represents Slack integration parameters
