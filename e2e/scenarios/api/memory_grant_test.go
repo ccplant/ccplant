@@ -68,6 +68,7 @@ func TestMemoryGrant(t *testing.T) {
 	target := "/memories/" + url.PathEscape(shared.ID) + scope
 	query := "/memories" + scope + "&q=" + url.QueryEscape(marker)
 	request(t, reader, http.MethodGet, mine, nil, nil, http.StatusOK)
+	request(t, reader, http.MethodGet, "/memories?q="+url.QueryEscape(marker), nil, nil, http.StatusForbidden)
 	request(t, owner, http.MethodDelete, revoke, nil, nil, http.StatusNoContent)
 	request(t, reader, http.MethodGet, mine, nil, nil, http.StatusUnauthorized)
 	request(t, member, http.MethodGet, mine, nil, nil, http.StatusForbidden)
@@ -81,7 +82,6 @@ func TestMemoryGrant(t *testing.T) {
 	}
 	var found struct{ Memories []memoryItem }
 	request(t, searcher, http.MethodGet, target, nil, nil, http.StatusForbidden)
-	request(t, reader, http.MethodGet, "/memories?q="+url.QueryEscape(marker), nil, nil, http.StatusForbidden)
 	request(t, searcher, http.MethodGet, query, nil, &found, http.StatusOK)
 	if len(found.Memories) != 1 || found.Memories[0].ID != shared.ID || found.Memories[0].Content != "" {
 		t.Fatal("scope leak in search")
