@@ -9,6 +9,8 @@ const { setTimeout: delay } = require('node:timers/promises');
 function mockAdapter() {
   const lines = require('node:readline').createInterface({ input: process.stdin });
   const pi = path.basename(process.argv[1]) === 'pi-acp';
+  const claude = path.basename(process.argv[1]) === 'claude-agent-acp';
+  const background = fs.existsSync('background-mode');
   const send = message => console.log(JSON.stringify({ jsonrpc: '2.0', ...message }));
   const update = (sessionId, sessionUpdate, fields) =>
     send({ method: 'session/update', params: { sessionId, update: { sessionUpdate, ...fields } } });
@@ -41,19 +43,37 @@ function mockAdapter() {
       assert.equal(params.protocolVersion, 1);
       assert.equal(Boolean(capabilities.subagents), !pi);
       assert.equal(capabilities._meta?.jetbrains?.air?.capabilities?.includes('nativeSubagentSessions') ?? false, !pi);
+      assert.equal(capabilities._meta?.jetbrains?.air?.capabilities?.includes('backgroundSubagents') ?? false, claude);
       // Pi must ignore the extension even if the peer advertises it.
+      const extensions = ['nativeSubagentSessions'];
+      if (background) extensions.push('backgroundSubagents');
       send({ id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true },
-        _meta: { jetbrains: { air: { version: 1, capabilities: ['nativeSubagentSessions'] } } } } });
+        _meta: { jetbrains: { air: { version: 1, capabilities: extensions } } } } });
     } else if (method === 'session/new') {
       fs.writeFileSync('setup', method);
       send({ id, result: { sessionId: 'root' } });
     } else if (method === 'session/load') {
       assert.equal(params.sessionId, 'root');
       fs.writeFileSync('setup', method);
-      if (!fs.existsSync('skip-adapter-replay')) transcript();
+      if (background) {
+        announce('root', 'historical');
+        chunk('historical', 'replayed partial output');
+      } else if (!fs.existsSync('skip-adapter-replay')) transcript();
       send({ id, result: {} });
     } else if (method === 'session/prompt') {
       assert.equal(params.sessionId, 'root');
+      if (background) {
+        announce('root', 'child');
+        announce('child', 'nested');
+        update('root', 'async_task_spawned', { asyncTaskId: 'child', state: 'running' });
+        send({ id, result: { stopReason: 'end_turn' } });
+        void waitFor(() => fs.existsSync('release-progress')).then(() => {
+          chunk('nested', 'progress after prompt');
+          ended('root', 'child', 'completed');
+          update('root', 'async_task_state_update', { asyncTaskId: 'child', state: 'completed' });
+        });
+        return;
+      }
       if (!pi) {
         announce('root', 'approval-child');
         send({ id: 'permission', method: 'session/request_permission', params: {
@@ -65,7 +85,11 @@ function mockAdapter() {
       send({ id, result: { stopReason: 'end_turn' } });
     } else if (method === 'session/cancel') {
       assert.equal(params.sessionId, 'root');
-      ended('root', 'approval-child', 'cancelled');
+      if (background) {
+        void waitFor(() => fs.existsSync('release-cancel')).then(() => ended('child', 'nested', 'cancelled'));
+      } else {
+        ended('root', 'approval-child', 'cancelled');
+      }
     }
   });
 }
@@ -128,7 +152,7 @@ async function runAdapter(binary, dir, name, check) {
   const socket = path.join(dir, 'acp.sock');
   const adapter = path.join(dir, name);
   fs.writeFileSync(adapter, `#!${process.execPath}\n${['assert', 'fs', 'path'].map(module =>
-    `const ${module} = require('node:${module}');`).join('\n')}\n(${mockAdapter})();\n`, { mode: 0o700 });
+    `const ${module} = require('node:${module}');`).join('\n')}\nconst { setTimeout: delay } = require('node:timers/promises');\n${waitFor}\n(${mockAdapter})();\n`, { mode: 0o700 });
   const server = spawn(binary, [
     'acp-server', '--socket', socket, '--cwd', dir, '--history-file', path.join(dir, 'history'), '--', adapter,
   ], { cwd: dir, stdio: ['ignore', 'ignore', 'pipe'] });
@@ -228,4 +252,75 @@ async function main() {
   }
 }
 
-main().catch(error => { console.error(error); process.exitCode = 1; });
+function reconnect(socketPath, after, predicate) {
+  return new Promise((resolve, reject) => {
+    const req = http.get({
+      socketPath, path: '/sse', headers: { 'Last-Event-ID': after },
+      signal: AbortSignal.timeout(5000),
+    }, response => {
+      let buffer = '';
+      response.setEncoding('utf8');
+      response.on('data', chunk => {
+        buffer += chunk;
+        let boundary;
+        while ((boundary = buffer.indexOf('\n\n')) !== -1) {
+          const frame = buffer.slice(0, boundary);
+          buffer = buffer.slice(boundary + 2);
+          const data = frame.split('\n').find(line => line.startsWith('data: '));
+          if (data && predicate(JSON.parse(data.slice(6)))) {
+            resolve();
+            req.destroy();
+            return;
+          }
+        }
+      });
+      response.on('error', reject);
+    });
+    req.on('error', reject);
+  });
+}
+
+async function backgroundMain() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'air-background-'));
+  const binary = process.argv[2];
+  const mark = name => fs.writeFileSync(path.join(dir, name), '');
+  const status = async socket => (await request(socket, '/status')).status;
+  mark('background-mode');
+  try {
+    await runAdapter(binary, dir, 'claude-agent-acp', async (rpc, messages, setup, socket) => {
+      assert.equal(setup, 'session/new');
+      await rpc('session/prompt', { prompt: [{ type: 'text', text: 'Delegate background work' }] }, 202);
+      await waitFor(async () => (await messages()).some(message => message.result?.stopReason === 'end_turn'));
+      assert.equal(await status(socket), 'running');
+      const cursor = (await request(socket, '/messages')).lastEventId;
+      mark('release-progress');
+      await reconnect(socket, cursor, message => {
+        const child = message.params?.update?.subagent;
+        return child?.sessionId === 'nested' && child.update.content?.text === 'progress after prompt';
+      });
+      await waitFor(async () => transcriptUpdates(await messages()).some(update =>
+        update.asyncTaskId === 'child' && update.state === 'completed'));
+      assert.equal(await status(socket), 'running', 'nested work keeps the session busy');
+      await rpc('_session/subagent/cancel', { childSessionId: 'nested' }, 400);
+      await rpc('session/cancel', {});
+      assert.equal(await status(socket), 'running', 'root cancel waits for the native outcome');
+      mark('release-cancel');
+      await waitFor(async () => await status(socket) === 'stable');
+    });
+    await runAdapter(binary, dir, 'claude-agent-acp', async (_, messages, setup, socket) => {
+      assert.equal(setup, 'session/load');
+      const events = await waitFor(async () => {
+        const children = transcriptUpdates(await messages()).flatMap(update => update.subagent ?? []);
+        return children.some(event => event.update.content?.text === 'replayed partial output') && children;
+      });
+      assert.equal(await status(socket), 'stable');
+      assert.equal(events.find(event => event.update.sessionId === 'historical').update.state, null);
+      assert.equal(events.find(event => event.update.sessionId === 'child').update.state, null);
+      assert.ok(events.some(event => event.update.sessionId === 'child' && event.update.state?.stopReason === 'end_turn'));
+      assert.ok(events.some(event => event.update.sessionId === 'nested' && event.update.state?.stopReason === 'cancelled'));
+    });
+    console.log('Claude background subagent activity, cancellation and reconnect passed');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}

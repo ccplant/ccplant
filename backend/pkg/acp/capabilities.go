@@ -55,6 +55,9 @@ func ClientCapabilitiesForAgent(profile AgentProfile) ClientCapabilities {
 		}
 		capabilities.Meta = AIRCapabilitiesMeta()
 	}
+	if profile == AgentProfileClaude {
+		capabilities.Meta = airCapabilitiesMeta(backgroundSubagentsCapability)
+	}
 
 	return capabilities
 }

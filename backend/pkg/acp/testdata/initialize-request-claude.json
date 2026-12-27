@@ -20,7 +20,7 @@
         "air": {
           "version": 1,
           "capabilities": [
-            "asyncTasks", "recommendedValue", "sessionFailure", "diffPatch", "agentFileChangeReport", "customInstructions", "nativeSubagentSessions"
+            "asyncTasks", "recommendedValue", "sessionFailure", "diffPatch", "agentFileChangeReport", "customInstructions", "nativeSubagentSessions", "backgroundSubagents"
           ]
         }
       },

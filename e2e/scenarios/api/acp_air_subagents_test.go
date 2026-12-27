@@ -12,5 +12,14 @@ import (
 var airSubagentsFixture string
 
 func TestACPAIRNativeSubagents(t *testing.T) {
-	runACPAgentFixture(t, airSubagentsFixture, 45*time.Second)
+	runAIRSubagentFixture(t, "main")
+}
+
+func TestClaudeAIRBackgroundSubagents(t *testing.T) {
+	runAIRSubagentFixture(t, "backgroundMain")
+}
+
+func runAIRSubagentFixture(t *testing.T, entrypoint string) {
+	t.Helper()
+	runACPAgentFixture(t, airSubagentsFixture+"\n"+entrypoint+"().catch(error => { console.error(error); process.exitCode = 1; });\n", 45*time.Second)
 }
