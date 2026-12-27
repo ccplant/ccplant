@@ -61,3 +61,9 @@
 | E3 | 専用 Preview の追加 API シナリオで移譲後の旧所有者と新所有者、削除後の集計、観測元が古い版を使用した場合の再出現防止を確認する。タイミングの決定性が必要な競合は G3 で検証する。 |
 
 既存の `verification/scope_authorization/ScopeAuthorization.tla` は型付き所有スコープ照合（`authzscope`）に対応する。Sandbox Domain の操作・資格情報の版・保存競合を扱うモデルは `verification/sandbox_domain_authorization/` を使用する。モデルの `Restore` はトークン復元、`Issue` は共通判定器、`Read` / `Commit` は認可付き取得・保存、`Transfer` / `Recreate` は親の所有版・世代変更に対応させる。旧版の認可一致、新版での非継承、許可証の転用拒否、所有版変更後の集計混入防止を不変条件とし、世代・操作・版の比較を外した変異が拒否されることも確認する。所属データの取得と伝播、HTTP エラー、ストレージ実装への対応は G1–G4 と E1–E3 で検証する。
+
+## #1012 の検証補足
+
+- 公開リクエストと収集処理はそれぞれの許可証から `RuntimeRead` を派生させる。内部 HTTP では `SandboxDomainManagerRead` と `SandboxDomainESMRead` が認証情報・GET・セッション固有のパスを照合する。取得前後に所有者、スコープ、開始時刻を照合し、route では Manager、リモート ID、世代も照合する。
+- `Complete` で許可・拒否の観測値を複製し、`MergeObserved` は許可証に含まれる値だけを集計する。候補作成後の世代変更は `TestSandboxDomainPublicationFencesRuntimeReplacement` で再現する。確定点は `SandboxDomainPublication.Publish` に対応する。
+- `SandboxDomainAuthorization.Matches` の操作、リクエスト、対象の各条件と、旧形式の復元規則を個別に壊し、対応する不変条件の反例を確認する。観測値の複製と HTTP 署名は Go テストで検証する。Preview の `api.auth.sandbox-domain-permissions` では失効済みの書き込みと有効な二つの置換を競合させる。

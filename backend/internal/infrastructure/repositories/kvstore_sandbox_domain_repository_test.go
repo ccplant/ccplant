@@ -65,12 +65,12 @@ func sandboxRead(t *testing.T, repo *KVStoreSandboxDomainRepository, ctx context
 	return data
 }
 
-func sandboxMergeGrant(t *testing.T, repo *KVStoreSandboxDomainRepository, ctx context.Context, policy *entities.SandboxPolicy) auth.SandboxDomainMergeGrant {
+func sandboxMergeGrant(t *testing.T, repo *KVStoreSandboxDomainRepository, ctx context.Context, policy *entities.SandboxPolicy, allowed, denied []string) auth.SandboxDomainMergeGrant {
 	t.Helper()
 	source := auth.SandboxDomainSource{Runtime: auth.SandboxDomainTarget{ID: "runtime", CreatedAt: time.Now()}, PolicyID: policy.ID(), PolicyVersion: policy.DomainVersion()}
 	grant, err := repo.AuthorizeCollection(ctx, source)
 	require.NoError(t, err)
-	merge, ok := grant.Complete(ctx, func(context.Context) auth.SandboxDomainSource { return source })
+	merge, ok := grant.Complete(ctx, func(context.Context) auth.SandboxDomainSource { return source }, allowed, denied)
 	require.True(t, ok)
 	return merge
 }
@@ -101,8 +101,8 @@ func TestSandboxDomainPublicationReadsLegacyAndMerges(t *testing.T) {
 	_, err = repo.ReplaceIgnored(ctx, policy.ID(), []string{"ignored.example"}, time.Now(), write)
 	require.NoError(t, err)
 	collect := auth.WithSandboxDomainCollection(context.Background())
-	merge := sandboxMergeGrant(t, repo, collect, policy)
-	_, err = repo.MergeObserved(collect, policy.ID(), []string{"second.example"}, []string{"blocked.example"}, time.Now(), []auth.SandboxDomainMergeGrant{merge})
+	merge := sandboxMergeGrant(t, repo, collect, policy, []string{"second.example"}, []string{"blocked.example"})
+	_, err = repo.MergeObserved(collect, policy.ID(), time.Now(), []auth.SandboxDomainMergeGrant{merge})
 	require.NoError(t, err)
 	loaded := sandboxRead(t, repo, ctx, policy)
 	require.Equal(t, []string{"legacy.example", "second.example"}, loaded.Allowed)
@@ -137,7 +137,7 @@ func TestSandboxDomainPublicationFencesTransferAndReplacement(t *testing.T) {
 			_, err := repo.ReplaceIgnored(ctx, policy.ID(), []string{"original.example"}, time.Now(), write)
 			require.NoError(t, err)
 			collection := auth.WithSandboxDomainCollection(context.Background())
-			merge := sandboxMergeGrant(t, repo, collection, policy)
+			merge := sandboxMergeGrant(t, repo, collection, policy, nil, []string{"stale.example"})
 			var once sync.Once
 			repo.store = &sandboxPublicationHook{Store: repo.store, afterCreate: func() {
 				once.Do(func() {
@@ -153,7 +153,7 @@ func TestSandboxDomainPublicationFencesTransferAndReplacement(t *testing.T) {
 					}
 				})
 			}}
-			_, err = repo.MergeObserved(collection, policy.ID(), nil, []string{"stale.example"}, time.Now(), []auth.SandboxDomainMergeGrant{merge})
+			_, err = repo.MergeObserved(collection, policy.ID(), time.Now(), []auth.SandboxDomainMergeGrant{merge})
 			require.ErrorIs(t, err, portrepos.ErrSandboxDomainTargetChanged)
 			current, err := policies.GetByID(ctx, policy.ID())
 			require.NoError(t, err)
@@ -171,17 +171,18 @@ func TestSandboxDomainPublicationFencesTransferAndReplacement(t *testing.T) {
 func TestSandboxDomainPublicationConcurrentMerges(t *testing.T) {
 	repo, _, policy := sandboxFixture(t)
 	ctx := auth.WithSandboxDomainCollection(context.Background())
-	grant := sandboxMergeGrant(t, repo, ctx, policy)
+	grant := sandboxMergeGrant(t, repo, ctx, policy, nil, []string{"first.example"})
+	second := sandboxMergeGrant(t, repo, ctx, policy, nil, []string{"second.example"})
 	grants := []auth.SandboxDomainMergeGrant{grant}
 	interleaved := false
 	repo.store = &sandboxPublicationHook{Store: repo.store, afterCreate: func() {
 		if !interleaved {
 			interleaved = true
-			_, err := repo.MergeObserved(ctx, policy.ID(), nil, []string{"second.example"}, time.Now(), grants)
+			_, err := repo.MergeObserved(ctx, policy.ID(), time.Now(), []auth.SandboxDomainMergeGrant{second})
 			require.NoError(t, err)
 		}
 	}}
-	_, err := repo.MergeObserved(ctx, policy.ID(), nil, []string{"first.example"}, time.Now(), grants)
+	_, err := repo.MergeObserved(ctx, policy.ID(), time.Now(), grants)
 	require.NoError(t, err)
 	require.ElementsMatch(t, []string{"first.example", "second.example"}, sandboxRead(t, repo, sandboxTestRequest(t), policy).Denied)
 }
@@ -203,4 +204,19 @@ func TestSandboxPolicyUpdateFencesStaleAndForeignRequests(t *testing.T) {
 	require.ErrorIs(t, repo.Update(sandboxTestRequest(t), p, grant), portrepos.ErrResourceOwnershipConflict)
 	require.NoError(t, repo.Update(ctx, p, grant))
 	require.ErrorIs(t, repo.Update(ctx, p, grant), portrepos.ErrResourceOwnershipConflict)
+}
+
+func TestSandboxDomainPublicationFencesRuntimeReplacement(t *testing.T) {
+	repo, _, policy := sandboxFixture(t)
+	ctx := auth.WithSandboxDomainCollection(context.Background())
+	source := auth.SandboxDomainSource{Runtime: auth.SandboxDomainTarget{ID: "runtime", RuntimeGeneration: 1}, PolicyID: policy.ID(), PolicyVersion: policy.DomainVersion()}
+	grant, err := repo.AuthorizeCollection(ctx, source)
+	require.NoError(t, err)
+	merge, ok := grant.Complete(ctx, func(context.Context) auth.SandboxDomainSource { return source }, []string{"stale.example"}, nil)
+	require.True(t, ok)
+	repo.store = &sandboxPublicationHook{Store: repo.store, afterCreate: func() { source.Runtime.RuntimeGeneration++ }}
+	_, err = repo.MergeObserved(ctx, policy.ID(), time.Now(), []auth.SandboxDomainMergeGrant{merge})
+	require.ErrorIs(t, err, portrepos.ErrSandboxDomainTargetChanged)
+	require.Equal(t, int64(2), source.Runtime.RuntimeGeneration)
+	require.Nil(t, sandboxRead(t, repo, sandboxTestRequest(t), policy))
 }
