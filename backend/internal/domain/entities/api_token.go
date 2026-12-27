@@ -41,6 +41,7 @@ type APIToken struct {
 	legacyGitHubConnectionPermissions bool
 	legacySessionSecretPermissions    bool
 	legacySandboxDomainPermissions    bool
+	legacySandboxPolicyPermissions    bool
 	legacyCredentialPermissions       bool
 	legacySettingsSecretPermissions   bool
 	id                                string
@@ -260,6 +261,13 @@ func (t *APIToken) MarkLegacySandboxDomainPermissions() {
 
 func (t *APIToken) HasLegacySandboxDomainPermissions() bool {
 	return t.legacySandboxDomainPermissions
+}
+func (t *APIToken) MarkLegacySandboxPolicyPermissions() {
+	t.legacySandboxPolicyPermissions = true
+}
+
+func (t *APIToken) HasLegacySandboxPolicyPermissions() bool {
+	return t.legacySandboxPolicyPermissions
 }
 
 func (t *APIToken) MarkLegacyCredentialPermissions() {

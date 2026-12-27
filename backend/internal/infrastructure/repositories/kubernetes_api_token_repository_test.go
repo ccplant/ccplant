@@ -552,7 +552,7 @@ func TestAPITokenSandboxDomainPermissionVersion(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "org/team", restored.TeamID())
 		if version == sandboxDomainPermissionVersion {
-			require.Equal(t, entities.InheritLegacySettingsSecretPermissions(entities.InheritLegacyCredentialPermissions(entities.InheritLegacySessionSecretPermissions(permissions, false), false), false), restored.Permissions())
+			require.Equal(t, entities.InheritLegacySandboxPolicyPermissions(entities.InheritLegacySettingsSecretPermissions(entities.InheritLegacyCredentialPermissions(entities.InheritLegacySessionSecretPermissions(permissions, false), false), false), false), restored.Permissions())
 			require.False(t, restored.HasLegacySandboxDomainPermissions())
 			continue
 		}
@@ -657,7 +657,7 @@ func TestAPITokenSettingsSecretPermissionVersion(t *testing.T) {
 	repo := NewKubernetesAPITokenRepository(fake.NewSimpleClientset(), "test")
 	for _, scope := range []entities.APITokenScope{entities.APITokenScopeUser, entities.APITokenScopeTeam} {
 		for _, legacy := range []entities.Permission{entities.PermissionSessionRead, entities.PermissionSessionCreate, entities.PermissionSessionUpdate} {
-			for version := 0; version <= 9; version++ {
+			for version := 0; version <= explicitAPITokenPermissionVersion; version++ {
 				permissions := []entities.Permission{legacy}
 				if version < 9 {
 					permissions = append(permissions, entities.SettingsSecretPermissions()...)
@@ -667,7 +667,7 @@ func TestAPITokenSettingsSecretPermissionVersion(t *testing.T) {
 				require.NoError(t, err)
 				var meta apiTokenMetadataJSON
 				require.NoError(t, json.Unmarshal(secret.Data[SecretKeyAPITokenMetadata], &meta))
-				require.Equal(t, 9, meta.PermissionVersion)
+				require.Equal(t, explicitAPITokenPermissionVersion, meta.PermissionVersion)
 				meta.PermissionVersion = version
 				secret.Data[SecretKeyAPITokenMetadata], err = json.Marshal(meta)
 				require.NoError(t, err)
@@ -681,6 +681,31 @@ func TestAPITokenSettingsSecretPermissionVersion(t *testing.T) {
 					}
 					require.Equal(t, version < 9 && want, restored.HasPermission(op), "scope=%s version=%d old=%s op=%s", scope, version, legacy, op)
 				}
+			}
+		}
+	}
+}
+
+func TestSandboxPolicyPermissionVersion(t *testing.T) {
+	repo := NewKubernetesAPITokenRepository(fake.NewSimpleClientset(), "test")
+	for _, token := range []*entities.APIToken{newTestPersonalToken("reader", "test-reader"), newTestTeamToken("team", "test-team")} {
+		secret, err := repo.toSecret(token)
+		require.NoError(t, err)
+		var meta apiTokenMetadataJSON
+		require.NoError(t, json.Unmarshal(secret.Data[SecretKeyAPITokenMetadata], &meta))
+		require.GreaterOrEqual(t, meta.PermissionVersion, 10)
+		for _, version := range []int{9, 10} {
+			meta.PermissionVersion = version
+			secret.Data[SecretKeyAPITokenMetadata], err = json.Marshal(meta)
+			require.NoError(t, err)
+			restored, err := repo.fromSecret(secret)
+			require.NoError(t, err)
+			for _, p := range entities.SandboxPolicyV10Permissions() {
+				old := entities.PermissionSessionCreate
+				if p == entities.PermissionSandboxPolicyRead || p == entities.PermissionSandboxPolicyList {
+					old = entities.PermissionSessionRead
+				}
+				require.Equal(t, version < 10 && token.HasPermission(old), restored.HasPermission(p), string(p))
 			}
 		}
 	}

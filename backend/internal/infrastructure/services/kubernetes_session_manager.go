@@ -5126,6 +5126,9 @@ func (m *KubernetesSessionManager) resolveSandboxParams(ctx context.Context, req
 		log.Printf("[K8S_SESSION] sandbox policy %s unavailable; enforcing deny-all: %v", req.Sandbox.PolicyID, err)
 		return &entities.SandboxParams{Enabled: true}
 	}
+	if policy == nil || policy.ID() != req.Sandbox.PolicyID || !policy.MatchesDestination(req.Scope, req.UserID, req.TeamID) {
+		return &entities.SandboxParams{Enabled: true}
+	}
 	effective.PolicyVersion = policy.DomainVersion()
 	effective.AllowedDomains = append(policy.AllowedDomains(), effective.AllowedDomains...)
 	effective.DeniedDomains = append(policy.DeniedDomains(), effective.DeniedDomains...)

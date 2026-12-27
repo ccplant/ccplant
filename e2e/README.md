@@ -446,3 +446,4 @@ go test -tags=e2e -v ./scenarios/api -run '^TestSessionPersistenceSuspendResume$
 `api.session.slack-web-api-proxy` は preview の Session Pod から Slack の `auth.test` を Unix ソケット経由で呼び出し（curl の GET とフォーム POST、Node の GET）、ダミーの Bot トークンに対する Slack の応答が返ることを確認します。続いてプロファイルから汎用転送の許可を外し、同じセッションで 403 を確認します。Slack への投稿は発生しません。 `E2E_PARAM_LIVE_SESSION=true`、専用の `E2E_PARAM_POOL`、`E2E_PARAM_MANAGER_NAMESPACE` が必要です。作成したセッション、プロファイル、シークレットは終了時に削除します。
 
 `api.auth.credential-permissions` は本人の資格情報のメタデータ取得と一時チームの資格情報の作成・取得・削除、個人への越境拒否、旧権限だけの新規トークンの拒否、失効を確認します。作成した資格情報・トークン・チームは終了時に削除します。
+`api.auth.sandbox-policy-permissions` は個人ポリシーで作成・一覧・取得・更新・Profile 割当を個別に許可し、汎用権限、Domain 参照、失効済みトークンを拒否することを確認します。一時 Profile、Policy とトークンを削除します。`api.auth.sandbox-domain-team-scope` は Policy のチーム越境も検証します。

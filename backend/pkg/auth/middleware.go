@@ -326,7 +326,7 @@ func authenticateTriggerExecution(c echo.Context, secret string, now time.Time) 
 	}
 	user := entities.NewUser(entities.UserID(claims.UserID), entities.UserTypeRegular, claims.UserID)
 	user.MarkNamedAPIToken()
-	user.SetPermissions([]entities.Permission{entities.PermissionSessionCreate, entities.PermissionSessionRead, entities.PermissionWorkspaceUse, entities.PermissionCredentialsUse})
+	user.SetPermissions([]entities.Permission{entities.PermissionSessionCreate, entities.PermissionSessionRead, entities.PermissionWorkspaceUse, entities.PermissionCredentialsUse, entities.PermissionSandboxPolicyAssign})
 	authzCtx := buildAuthorizationContext(user)
 	authzCtx.TeamScope.Teams = append([]string(nil), claims.Teams...)
 	for _, teamID := range claims.Teams {
@@ -348,7 +348,7 @@ func attachStoragePrincipal(c echo.Context, authzCtx *AuthorizationContext) {
 		TeamIDs: authzCtx.TeamScope.Teams, Admin: authzCtx.TeamScope.IsAdmin,
 	}
 	var permissions []entities.Permission
-	for _, permission := range entities.SessionSecretPermissions() {
+	for _, permission := range append(entities.SessionSecretPermissions(), entities.SandboxPolicyPermissions()...) {
 		if authzCtx.User.HasPermission(permission) {
 			permissions = append(permissions, permission)
 		}
@@ -380,6 +380,9 @@ func attachStoragePrincipal(c echo.Context, authzCtx *AuthorizationContext) {
 			}
 			effective := user.SandboxDomainPermissions()
 			for _, permission := range entities.SandboxDomainPermissions() {
+				if permission == entities.PermissionSandboxPolicyDelete || permission == entities.PermissionSandboxPolicyTransfer {
+					continue
+				}
 				if slices.Contains(effective, permission) {
 					actor.snapshot.permissions = append(actor.snapshot.permissions, permission)
 				}

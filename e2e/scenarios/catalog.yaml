@@ -316,6 +316,13 @@ scenarios:
     package: ./scenarios/api
     test: TestCredentialPermissions
     timeout: 1m
+  - id: api.auth.sandbox-policy-permissions
+    category: auth
+    description: Sandbox Policy の操作別トークン、Profile 割当、旧権限拒否と失効を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSandboxPolicyPermissions
+    timeout: 2m
   - id: api.auth.sandbox-domain-permissions
     category: auth
     description: Sandbox Domain の操作別権限、新規トークンでの旧権限の拒否、トークン失効を確認する

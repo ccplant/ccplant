@@ -114,6 +114,7 @@ type sessionConfigurationOwnerProvider interface {
 
 // SessionController handles session management endpoints
 type SessionController struct {
+	sandboxPolicies        repositories.SandboxPolicyRepository
 	shareController        *ShareController
 	scheduleManager        schedule.Manager
 	sessionManagerProvider SessionManagerProvider
@@ -768,6 +769,13 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 		startReq.Params.CredentialSource = "none"
 	}
 	reuseResolution := map[string]interface{}{"reason": "reuse_not_requested", "requested": false}
+	var policyBinding *sandboxPolicyBinding
+	if startReq.Params != nil && startReq.Params.Sandbox != nil {
+		policyBinding, err = bindSandboxPolicy(ctx.Request().Context(), c.sandboxPolicies, startReq.Params.Sandbox.PolicyID, startReq.Scope, startReq.TeamID)
+		if err != nil {
+			return err
+		}
+	}
 	if contextTemplate != nil && startReq.SrcSessionID == "" {
 		if err := c.checkWorkspaceLaunch(ctx, contextTemplate, startReq); err != nil {
 			return err
@@ -887,7 +895,11 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 			return err
 		}
 	}
-	if err := c.checkWorkspaceLaunch(ctx, contextTemplate, startReq); err != nil {
+	err = policyBinding.check(ctx.Request().Context())
+	if err == nil {
+		err = c.checkWorkspaceLaunch(ctx, contextTemplate, startReq)
+	}
+	if err != nil {
 		if hasSlackPosting {
 			c.slackPosting.deleteGrant(ctx.Request().Context(), sessionID)
 		}

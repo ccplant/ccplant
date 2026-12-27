@@ -25,6 +25,7 @@ type apiTokenRecord struct {
 	legacyGitHubConnectionPermissions bool
 	legacySessionSecretPermissions    bool
 	legacySandboxDomainPermissions    bool
+	legacySandboxPolicyPermissions    bool
 	legacyCredentialPermissions       bool
 	legacySettingsSecretPermissions   bool
 	tokenID                           string
@@ -229,6 +230,7 @@ func (s *SimpleAuthService) ReconcileAPITokens(ctx context.Context) error {
 			legacyGitHubConnectionPermissions: t.HasLegacyGitHubConnectionPermissions(),
 			legacySessionSecretPermissions:    t.HasLegacySessionSecretPermissions(),
 			legacySandboxDomainPermissions:    t.HasLegacySandboxDomainPermissions(),
+			legacySandboxPolicyPermissions:    t.HasLegacySandboxPolicyPermissions(),
 			legacyCredentialPermissions:       t.HasLegacyCredentialPermissions(),
 			legacySettingsSecretPermissions:   t.HasLegacySettingsSecretPermissions(),
 		}
@@ -443,6 +445,7 @@ func (s *SimpleAuthService) authenticateAPITokenRepositoryMiss(ctx context.Conte
 		legacyGitHubConnectionPermissions: token.HasLegacyGitHubConnectionPermissions(),
 		legacySessionSecretPermissions:    token.HasLegacySessionSecretPermissions(),
 		legacySandboxDomainPermissions:    token.HasLegacySandboxDomainPermissions(),
+		legacySandboxPolicyPermissions:    token.HasLegacySandboxPolicyPermissions(),
 		legacyCredentialPermissions:       token.HasLegacyCredentialPermissions(),
 		legacySettingsSecretPermissions:   token.HasLegacySettingsSecretPermissions(),
 	}
@@ -493,6 +496,9 @@ func validateAPITokenRecord(ctx context.Context, rec *apiTokenRecord, localUsers
 			if rec.legacySandboxDomainPermissions && user.IsAdmin() {
 				user.SetPermissions(entities.InheritLegacySandboxDomainPermissions(user.Permissions(), true))
 			}
+			if rec.legacySandboxPolicyPermissions && user.IsAdmin() {
+				user.SetPermissions(entities.InheritLegacySandboxPolicyPermissions(user.Permissions(), true))
+			}
 			if rec.legacyCredentialPermissions && user.IsAdmin() {
 				user.SetPermissions(entities.InheritLegacyCredentialPermissions(user.Permissions(), true))
 			}
@@ -536,6 +542,7 @@ func (s *SimpleAuthService) LoadAPIToken(ctx context.Context, token *entities.AP
 		legacyGitHubConnectionPermissions: token.HasLegacyGitHubConnectionPermissions(),
 		legacySessionSecretPermissions:    token.HasLegacySessionSecretPermissions(),
 		legacySandboxDomainPermissions:    token.HasLegacySandboxDomainPermissions(),
+		legacySandboxPolicyPermissions:    token.HasLegacySandboxPolicyPermissions(),
 		legacyCredentialPermissions:       token.HasLegacyCredentialPermissions(),
 		legacySettingsSecretPermissions:   token.HasLegacySettingsSecretPermissions(),
 	}
@@ -957,7 +964,7 @@ func (s *SimpleAuthService) CreateServiceAccountForTeam(ctx context.Context, tea
 	}
 
 	// Create User entity
-	permissions = append(permissions, entities.WorkspacePermissions()...)
+	permissions = append(permissions, append(entities.WorkspacePermissions(), entities.SandboxPolicyPermissions()...)...)
 	user := entities.NewServiceAccountUser(userID, teamID, permissions)
 
 	// Create ServiceAccount entity

@@ -123,7 +123,7 @@ func (s *Server) handleGoogleConnectionOAuthCallback(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "Google login session authentication is unavailable")
 	}
 	user := entities.NewUser(entities.UserID(result.UserID), entities.UserTypeRegular, result.Email)
-	user.SetPermissions(append([]entities.Permission{entities.PermissionSessionCreate, entities.PermissionSessionRead, entities.PermissionSessionUpdate, entities.PermissionSessionDelete}, entities.WorkspacePermissions()...))
+	user.SetPermissions(append([]entities.Permission{entities.PermissionSessionCreate, entities.PermissionSessionRead, entities.PermissionSessionUpdate, entities.PermissionSessionDelete}, append(entities.WorkspacePermissions(), entities.SandboxPolicyPermissions()...)...))
 	memberships, _, membershipErr := s.router.handlers.githubConnectionsController.ResolveTeamMemberships(c.Request().Context(), result.PrincipalID)
 	if membershipErr != nil {
 		return echo.NewHTTPError(http.StatusUnauthorized, "linked GitHub team memberships could not be resolved").SetInternal(membershipErr)

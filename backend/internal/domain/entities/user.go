@@ -211,7 +211,7 @@ func NewUser(id UserID, userType UserType, username string) *User {
 		username:    username,
 		status:      UserStatusActive,
 		roles:       []Role{RoleUser},
-		permissions: append([]Permission{PermissionSessionCreate, PermissionSessionRead}, WorkspacePermissions()...),
+		permissions: append([]Permission{PermissionSessionCreate, PermissionSessionRead}, append(WorkspacePermissions(), SandboxPolicyPermissions()...)...),
 		createdAt:   now,
 		lastUsedAt:  &now,
 	}
@@ -229,7 +229,7 @@ func NewGitHubUser(id UserID, username, email string, githubInfo *GitHubUserInfo
 		email:       &email,
 		status:      UserStatusActive,
 		roles:       []Role{RoleUser},
-		permissions: append([]Permission{PermissionSessionCreate, PermissionSessionRead}, WorkspacePermissions()...),
+		permissions: append([]Permission{PermissionSessionCreate, PermissionSessionRead}, append(WorkspacePermissions(), SandboxPolicyPermissions()...)...),
 		createdAt:   now,
 		lastUsedAt:  &now,
 		githubInfo:  githubInfo,
@@ -432,6 +432,9 @@ func (u *User) Activate() error {
 
 // HasPermission checks if the user has a specific permission
 func (u *User) HasPermission(permission Permission) bool {
+	if slices.Contains(SandboxPolicyPermissions(), permission) {
+		return (!u.namedAPIToken && u.IsAdmin()) || slices.Contains(u.permissions, permission)
+	}
 	if slices.Contains(SettingsSecretPermissions(), permission) {
 		if u.namedAPIToken {
 			return slices.Contains(u.permissions, permission)
