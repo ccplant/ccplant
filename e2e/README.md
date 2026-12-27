@@ -335,9 +335,11 @@ CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成�
 
 `api.session.acp-protocol-negotiation` は preview runner の `ccplant acp-server --initialize-only` で Codex と Claude の v2、Pi の v1 を検証します。fixture で initialize 応答前の通知、不正な応答の拒否、Codex と Claude の v2 拒否・v1 選択時の別プロセスでの再接続、Pi の初回 v1 capability shape、未知の wire field の保持を確認します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_PARAM_MANAGER_NAMESPACE` が必要です。ローカルでは `E2E_PARAM_LOCAL_CCPLANT_BINARY` と PATH 上の3 adapter を使用できます。
 
-通常起動の E2E では `ccplant acp-server --negotiate-protocol -- <adapter>` を実行します。v1 へのフォールバックでは、プローブ用プロセスを終了・回収してから新しいプロセスに v1 の capability を送り、`/session` でセッションの準備完了を確認します。Pi とフラグを省略した起動は初回から v1 を使います。v2 が選ばれた場合は HTTP の待ち受けやセッション作成に進む前に起動エラーになります。
+通常起動の E2E では `ccplant acp-server --negotiate-protocol -- <adapter>` を実行します。v1 へのフォールバックでは、プローブ用プロセスを終了・回収してから新しいプロセスに v1 の capability を送り、`/session` でセッションの準備完了を確認します。Pi とフラグを省略した起動は初回から v1 を使います。v2 が選ばれても session capability がない場合は HTTP の待ち受けやセッション作成に進む前に起動エラーになります。
 
 [#869](https://github.com/ccplant/ccplant/issues/869) では、選択された v2 接続上でのセッション作成と baseline の取り込み、prompt と state notification の適用、load / resume / fork を実装します。v2 state の永続化と replay、sequence 順序、再接続時の重複通知・古い state の処理も #869 の対象です。
+
+`api.session.acp-v2-lifecycle` は、同じ adapter プロセスでの v2 negotiation と session 作成、未知フィールドを含む通知の永続化、SSE の再接続、重複した state と古い state の扱い、再起動時の resume、完全な load、途中までの replay の拒否、fork、close を模擬 adapter で検証します。モデル API は使いません。ローカルでは Node.js と `E2E_PARAM_LOCAL_CCPLANT_BINARY` に指定したバイナリを使用します。preview では `E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_PARAM_MANAGER_NAMESPACE` が必要です。一時ファイルと作成したセッションはシナリオが削除します。
 
 `api.session.acp-air-instructions-terminal` の Pi fixture は、v1 初期化後の config 変更、prompt と tool call 通知、再起動時の session/load も検証します。
 

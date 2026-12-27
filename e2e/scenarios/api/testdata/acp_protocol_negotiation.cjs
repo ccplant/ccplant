@@ -219,7 +219,7 @@ async function verifyLiveV1(name, behavior, negotiate = true) {
   }
 }
 
-function verifyLiveV2Rejected() {
+function verifyLiveV2WithoutSessionCapability() {
   const cwd = path.join(workspace, 'live-v2');
   const adapter = adapterFixture(cwd, 'unknownV2');
   const socket = path.join(cwd, 'acp.sock');
@@ -228,7 +228,7 @@ function verifyLiveV2Rejected() {
   });
   assert.ifError(run.error);
   assert.equal(run.status, 1, run.stderr);
-  assert.match(run.stderr, /agent selected ACP v2.*#869/);
+  assert.match(run.stderr, /agent did not advertise ACP v2 session capabilities/);
   assert.equal(fs.existsSync(socket), false);
   assert.equal(fs.existsSync(path.join(cwd, '.acp-session-id')), false);
   const wire = readWire(cwd);
@@ -250,7 +250,7 @@ async function main() {
     await verifyLiveV1('claude-agent-acp', 'refuseV2');
     await verifyLiveV1('pi-acp', 'unknownV2');
     await verifyLiveV1('codex-acp', 'unknownV2', false);
-    verifyLiveV2Rejected();
+    verifyLiveV2WithoutSessionCapability();
   } finally {
     fs.rmSync(workspace, { recursive: true, force: true });
   }
