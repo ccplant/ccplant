@@ -15,6 +15,7 @@ var ErrUserFilePathRequired = errors.New("user file path is required")
 // embedded into SessionSettings.Files at session creation time so that the
 // provisioner writes them to their target paths (mode 0600).
 type UserFile struct {
+	hasContent  bool
 	id          string
 	name        string
 	path        string // destination path inside the container
@@ -87,8 +88,38 @@ func (f *UserFile) Validate() error {
 		return ErrUserFilePathRequired
 	}
 	if f.permissions != "" && f.permissions != "0400" && f.permissions != "0600" && f.permissions != "0644" {
-		return errors.New("user file permissions must be 0400, 0600, or 0644")
+		return ErrUserFilePermissions
 	}
 	f.path = clean
 	return nil
+}
+
+// Metadata removes file contents before crossing the repository boundary.
+func (f *UserFile) Metadata() *UserFile {
+	copy := *f
+	copy.hasContent = f.HasContent()
+	copy.content = ""
+	return &copy
+}
+func (f *UserFile) HasContent() bool { return f.hasContent || f.content != "" }
+
+var ErrUserFilePermissions = errors.New("user file permissions must be 0400, 0600, or 0644")
+
+type UserFilePatch struct {
+	Name, Path, Content, Permissions *string
+}
+
+func (f *UserFile) Apply(p UserFilePatch) {
+	if p.Name != nil {
+		f.SetName(*p.Name)
+	}
+	if p.Path != nil {
+		f.SetPath(*p.Path)
+	}
+	if p.Content != nil {
+		f.SetContent(*p.Content)
+	}
+	if p.Permissions != nil {
+		f.SetPermissions(*p.Permissions)
+	}
 }
