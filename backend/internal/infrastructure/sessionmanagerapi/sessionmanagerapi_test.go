@@ -648,3 +648,24 @@ func TestClientReturnsTypedAuthenticationError(t *testing.T) {
 		t.Fatal("error response contract is not JSON-decodable")
 	}
 }
+
+func TestSessionSecretPrivateSettingsGrant(t *testing.T) {
+	h, err := NewHandler(newFakeManager(), testBearerToken)
+	require.NoError(t, err)
+	req := httptest.NewRequest(http.MethodPost, "/", nil)
+	rec := httptest.NewRecorder()
+	ctx := echo.New().NewContext(req, rec)
+	ctx.SetPath(RoutePrefix + "/sessions/:sessionId/provision-settings")
+	ctx.SetParamNames("sessionId")
+	ctx.SetParamValues("one")
+	_, ok := issueSettingsGrant[resolveSettingsOp](h, ctx)
+	require.False(t, ok)
+	req.Header.Set("Authorization", "Bearer "+testBearerToken)
+	_, ok = issueSettingsGrant[currentSettingsOp](h, ctx)
+	require.False(t, ok)
+	grant, ok := issueSettingsGrant[resolveSettingsOp](h, ctx)
+	require.True(t, ok)
+	require.NoError(t, grant.deliver(ctx, &sessionsettings.SessionSettings{Session: sessionsettings.SessionMeta{ID: "two"}}))
+	require.Equal(t, http.StatusConflict, rec.Code)
+	require.Empty(t, rec.Body.String())
+}

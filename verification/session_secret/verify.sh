@@ -18,7 +18,7 @@ check() {
   cat > SessionSecret.cfg <<CFG
 CONSTANT Mutation = "$mutation"
 SPECIFICATION Spec
-INVARIANTS AtMostOncePerAuthorization NoExpiredDisclosure DeleteIsTerminal
+INVARIANTS GrantIsCurrent AtMostOncePerAuthorization NoExpiredDisclosure DeleteIsTerminal
 CFG
   mise x java@temurin-21 -- java -XX:ActiveProcessorCount=2 -Xmx512m -cp "$jar" tlc2.TLC \
     -workers 1 -deadlock SessionSecret > result.log 2>&1 || result=$?
@@ -34,6 +34,9 @@ CFG
 }
 
 check none
+for gate in request purpose session generation owner lease permission; do
+  check "$gate" GrantIsCurrent
+done
 check no-cas AtMostOncePerAuthorization
 check expired-disclosure NoExpiredDisclosure
 check terminal-reauthorize DeleteIsTerminal

@@ -8378,7 +8378,8 @@ fi`,
 	// The profile IDs and SettingsTeamID are server-resolved launch capabilities,
 	// so this keeps both environment and file projections scoped to the same
 	// immutable selection used by the session-local settings-secret API.
-	m.applyProfileSecretProjections(ctx, session.id, req, settings)
+	grant := authorizeProfileProjection(session.id, req, settings)
+	m.applyProfileSecretProjections(ctx, session.id, req, settings, grant)
 
 	// When CycleMessage is set, write the message into /tmp/check/CYCLE_ENABLED so
 	// the provisioner creates it on startup.  The cycle command reads the message
@@ -8433,15 +8434,17 @@ fi`,
 	return settings
 }
 
-func (m *KubernetesSessionManager) applyProfileSecretProjections(
-	ctx context.Context,
-	sessionID string,
-	req *entities.RunServerRequest,
-	settings *sessionsettings.SessionSettings,
-) {
-	if m.settingsRepo == nil || req == nil || settings == nil || (len(req.ProfileSecretReferences) == 0 && len(req.ProfileSecretIDs) == 0) {
-		return
-	}
+// A launch request is internal. Its references were resolved from each
+// profile in the inheritance chain, never from the runtime's query.
+type profileProjectionGrant struct {
+	request                     *entities.RunServerRequest
+	destination                 *sessionsettings.SessionSettings
+	session, owner, team, scope string
+	generation                  int64
+	refs                        []entities.ProfileSecretReference
+}
+
+func authorizeProfileProjection(sessionID string, req *entities.RunServerRequest, settings *sessionsettings.SessionSettings) profileProjectionGrant {
 	refs := append([]entities.ProfileSecretReference(nil), req.ProfileSecretReferences...)
 	if len(refs) == 0 {
 		settingsName := settingsNameForRequest(req)
@@ -8449,13 +8452,40 @@ func (m *KubernetesSessionManager) applyProfileSecretProjections(
 			refs = append(refs, entities.ProfileSecretReference{SettingsName: settingsName, SecretID: id})
 		}
 	}
+	g := profileProjectionGrant{request: req, destination: settings, session: sessionID, owner: req.UserID, team: req.TeamID, scope: string(req.Scope), refs: refs}
+	if req.ParentRuntime != nil {
+		g.generation = req.ParentRuntime.Generation
+	}
+	return g
+}
+
+func (g profileProjectionGrant) allows(id string, req *entities.RunServerRequest, settings *sessionsettings.SessionSettings) bool {
+	if id == "" || g.session != id || g.request != req || req == nil || g.destination != settings || settings == nil || settings.Session.ID != id || req.UserID != g.owner || req.TeamID != g.team || string(req.Scope) != g.scope {
+		return false
+	}
+	if req.ParentRuntime != nil {
+		return req.ParentRuntime.SessionID == id && req.ParentRuntime.Generation == g.generation
+	}
+	return g.generation == 0
+}
+
+func (m *KubernetesSessionManager) applyProfileSecretProjections(
+	ctx context.Context,
+	sessionID string,
+	req *entities.RunServerRequest,
+	settings *sessionsettings.SessionSettings,
+	grant profileProjectionGrant,
+) {
+	if m.settingsRepo == nil || !grant.allows(sessionID, req, settings) || len(grant.refs) == 0 {
+		return
+	}
 	occupiedPaths := make(map[string]struct{}, len(settings.Files))
 	for _, file := range settings.Files {
 		occupiedPaths[file.Path] = struct{}{}
 	}
 	envCount, fileCount := 0, 0
 	settingsCache := make(map[string]*entities.Settings)
-	for _, ref := range refs {
+	for _, ref := range grant.refs {
 		if ref.SettingsName == "" || ref.SecretID == "" {
 			continue
 		}
@@ -8468,7 +8498,7 @@ func (m *KubernetesSessionManager) applyProfileSecretProjections(
 			}
 			settingsCache[ref.SettingsName] = stored
 		}
-		if stored == nil {
+		if stored == nil || stored.Name() != ref.SettingsName || !grant.allows(sessionID, req, settings) {
 			continue
 		}
 		for _, secret := range stored.SecretSettings() {
