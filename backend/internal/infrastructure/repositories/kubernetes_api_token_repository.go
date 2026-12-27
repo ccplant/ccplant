@@ -47,7 +47,8 @@ const (
 const (
 	personalAPIKeyPermissionVersion   = 2
 	workspacePermissionVersion        = 3
-	explicitAPITokenPermissionVersion = workspacePermissionVersion
+	githubConnectionPermissionVersion = 4
+	explicitAPITokenPermissionVersion = githubConnectionPermissionVersion
 )
 
 // apiTokenMetadataJSON is the JSON representation of token metadata stored in
@@ -330,6 +331,9 @@ func (r *KubernetesAPITokenRepository) fromSecret(secret *corev1.Secret) (*entit
 	if meta.PermissionVersion < workspacePermissionVersion {
 		perms = entities.InheritLegacyWorkspacePermissions(perms)
 	}
+	if meta.PermissionVersion < githubConnectionPermissionVersion {
+		perms = entities.InheritLegacyGitHubConnectionPermissions(perms, false)
+	}
 	var expiresAt *time.Time
 	if meta.ExpiresAt != nil {
 		t, err := time.Parse(time.RFC3339Nano, *meta.ExpiresAt)
@@ -342,7 +346,7 @@ func (r *KubernetesAPITokenRepository) fromSecret(secret *corev1.Secret) (*entit
 		expiresAt = &t
 	}
 
-	return entities.RestoreAPIToken(
+	token := entities.RestoreAPIToken(
 		meta.ID,
 		string(secretBytes),
 		meta.TokenPrefix,
@@ -355,5 +359,9 @@ func (r *KubernetesAPITokenRepository) fromSecret(secret *corev1.Secret) (*entit
 		entities.UserID(meta.CreatedBy),
 		meta.CreatedAt,
 		meta.UpdatedAt,
-	), nil
+	)
+	if meta.PermissionVersion < githubConnectionPermissionVersion {
+		token.MarkLegacyGitHubConnectionPermissions()
+	}
+	return token, nil
 }

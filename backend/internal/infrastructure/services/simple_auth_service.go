@@ -22,12 +22,13 @@ import (
 // apiTokenRecord is the in-memory representation of a named API token used
 // for fast authentication lookups and immediate revocation.
 type apiTokenRecord struct {
-	tokenID     string
-	userID      entities.UserID
-	scope       entities.APITokenScope
-	teamID      string
-	permissions []entities.Permission
-	expiresAt   *time.Time
+	legacyGitHubConnectionPermissions bool
+	tokenID                           string
+	userID                            entities.UserID
+	scope                             entities.APITokenScope
+	teamID                            string
+	permissions                       []entities.Permission
+	expiresAt                         *time.Time
 }
 
 type GitHubConnectionCredentialResolver interface {
@@ -215,12 +216,13 @@ func (s *SimpleAuthService) ReconcileAPITokens(ctx context.Context) error {
 	next := make(map[string]*apiTokenRecord, len(tokens))
 	for _, t := range tokens {
 		next[t.Secret()] = &apiTokenRecord{
-			tokenID:     t.ID(),
-			userID:      t.UserID(),
-			scope:       t.Scope(),
-			teamID:      t.TeamID(),
-			permissions: t.Permissions(),
-			expiresAt:   t.ExpiresAt(),
+			tokenID:                           t.ID(),
+			userID:                            t.UserID(),
+			scope:                             t.Scope(),
+			teamID:                            t.TeamID(),
+			permissions:                       t.Permissions(),
+			expiresAt:                         t.ExpiresAt(),
+			legacyGitHubConnectionPermissions: t.HasLegacyGitHubConnectionPermissions(),
 		}
 	}
 	s.mu.Lock()
@@ -430,6 +432,7 @@ func (s *SimpleAuthService) authenticateAPITokenRepositoryMiss(ctx context.Conte
 	rec := &apiTokenRecord{
 		tokenID: token.ID(), userID: token.UserID(), scope: token.Scope(), teamID: token.TeamID(),
 		permissions: token.Permissions(), expiresAt: token.ExpiresAt(),
+		legacyGitHubConnectionPermissions: token.HasLegacyGitHubConnectionPermissions(),
 	}
 	user, err := s.authenticateNamedAPIKey(ctx, secret, rec, localUsers)
 	if err != nil {
@@ -469,6 +472,9 @@ func validateAPITokenRecord(ctx context.Context, rec *apiTokenRecord, localUsers
 		localUser, err := localUsers.GetByID(ctx, rec.userID)
 		if err == nil {
 			user := localUser.ToUser(rec.permissions)
+			if rec.legacyGitHubConnectionPermissions && user.IsAdmin() {
+				user.SetPermissions(entities.InheritLegacyGitHubConnectionPermissions(user.Permissions(), true))
+			}
 			user.MarkNamedAPIToken()
 			if !user.IsActive() {
 				return nil, errors.New("user account is not active")
@@ -497,12 +503,13 @@ func (s *SimpleAuthService) LoadAPIToken(ctx context.Context, token *entities.AP
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.apiTokens[token.Secret()] = &apiTokenRecord{
-		tokenID:     token.ID(),
-		userID:      token.UserID(),
-		scope:       token.Scope(),
-		teamID:      token.TeamID(),
-		permissions: token.Permissions(),
-		expiresAt:   token.ExpiresAt(),
+		tokenID:                           token.ID(),
+		userID:                            token.UserID(),
+		scope:                             token.Scope(),
+		teamID:                            token.TeamID(),
+		permissions:                       token.Permissions(),
+		expiresAt:                         token.ExpiresAt(),
+		legacyGitHubConnectionPermissions: token.HasLegacyGitHubConnectionPermissions(),
 	}
 	// The named-token store is now authoritative for this secret. Shadow it
 	// so any identical legacy apiKeys entry (loaded before or after this) is

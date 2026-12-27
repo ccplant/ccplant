@@ -181,7 +181,9 @@ func buildMigrationPersonalToken(id, secret string, userID entities.UserID, crea
 	return entities.RestoreAPIToken(
 		id, secret, apitoken.DisplayPrefix(secret), "migrated",
 		entities.APITokenScopeUser, userID, "",
-		entities.InheritLegacyWorkspacePermissions(entities.InheritLegacyPersonalAPIKeyPermissions(entities.InheritLegacyProfilePermissions(defaultMigrationPermissions))), nil, userID,
+		entities.InheritLegacyGitHubConnectionPermissions(
+			entities.InheritLegacyWorkspacePermissions(entities.InheritLegacyPersonalAPIKeyPermissions(entities.InheritLegacyProfilePermissions(defaultMigrationPermissions))), false,
+		), nil, userID,
 		createdAt, updatedAt,
 	)
 }
@@ -190,7 +192,9 @@ func buildMigrationTeamToken(id, secret, teamID string, userID entities.UserID, 
 	return entities.RestoreAPIToken(
 		id, secret, apitoken.DisplayPrefix(secret), "migrated",
 		entities.APITokenScopeTeam, userID, teamID,
-		entities.InheritLegacyWorkspacePermissions(entities.InheritLegacyProfilePermissions(perms)), nil, userID,
+		entities.InheritLegacyGitHubConnectionPermissions(
+			entities.InheritLegacyWorkspacePermissions(entities.InheritLegacyProfilePermissions(perms)), false,
+		), nil, userID,
 		createdAt, updatedAt,
 	)
 }

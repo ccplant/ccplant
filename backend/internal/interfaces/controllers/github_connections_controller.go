@@ -59,6 +59,7 @@ type githubAppConfiguration struct {
 }
 
 type githubConnection struct {
+	resourceVersion   string
 	ID                string                  `json:"id"`
 	Name              string                  `json:"name"`
 	AuthType          string                  `json:"auth_type"`
@@ -121,14 +122,15 @@ type githubAppTestRequest struct {
 }
 
 type githubBrokerLease struct {
-	SessionID    string    `json:"session_id"`
-	ConnectionID string    `json:"connection_id"`
-	PrincipalID  string    `json:"principal_id,omitempty"`
-	Repository   string    `json:"repository"`
-	Repositories []string  `json:"repositories,omitempty"`
-	ExpiresAt    time.Time `json:"expires_at"`
-	TokenHash    string    `json:"token_hash"`
-	TestMode     bool      `json:"test_mode,omitempty"`
+	ConnectionCreatedAt *time.Time `json:"connection_created_at,omitempty"`
+	SessionID           string     `json:"session_id"`
+	ConnectionID        string     `json:"connection_id"`
+	PrincipalID         string     `json:"principal_id,omitempty"`
+	Repository          string     `json:"repository"`
+	Repositories        []string   `json:"repositories,omitempty"`
+	ExpiresAt           time.Time  `json:"expires_at"`
+	TokenHash           string     `json:"token_hash"`
+	TestMode            bool       `json:"test_mode,omitempty"`
 }
 
 type githubCachedToken struct {
@@ -197,14 +199,16 @@ type githubIdentityResponse struct {
 }
 
 type githubOAuthState struct {
-	ID             string    `json:"id"`
-	ConnectionID   string    `json:"connection_id"`
-	PrincipalID    string    `json:"principal_id"`
-	InternalUserID string    `json:"internal_user_id"`
-	ReturnTo       string    `json:"return_to"`
-	CallbackURL    string    `json:"callback_url"`
-	Mode           string    `json:"mode,omitempty"`
-	ExpiresAt      time.Time `json:"expires_at"`
+	ConnectionCreatedAt *time.Time `json:"connection_created_at,omitempty"`
+	ConnectionVersion   string     `json:"connection_version,omitempty"`
+	ID                  string     `json:"id"`
+	ConnectionID        string     `json:"connection_id"`
+	PrincipalID         string     `json:"principal_id"`
+	InternalUserID      string     `json:"internal_user_id"`
+	ReturnTo            string     `json:"return_to"`
+	CallbackURL         string     `json:"callback_url"`
+	Mode                string     `json:"mode,omitempty"`
+	ExpiresAt           time.Time  `json:"expires_at"`
 }
 
 type GitHubConnectionLoginResult struct {
@@ -645,7 +649,7 @@ func (c *GitHubConnectionsController) StartLogin(ctx echo.Context) error {
 	if err := ctx.Bind(&request); err != nil || request.ConnectionID == "" {
 		return echo.NewHTTPError(http.StatusBadRequest, "connection_id is required")
 	}
-	connection, _, _, err := c.loadConnection(ctx.Request().Context(), request.ConnectionID)
+	connection, _, version, err := c.loadConnection(ctx.Request().Context(), request.ConnectionID)
 	if err != nil || !connection.Enabled {
 		return echo.NewHTTPError(http.StatusBadRequest, "GitHub connection is unavailable")
 	}
@@ -659,7 +663,7 @@ func (c *GitHubConnectionsController) StartLogin(ctx echo.Context) error {
 	if err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "invalid callback_url")
 	}
-	state := githubOAuthState{ID: uuid.NewString(), ConnectionID: connection.ID, CallbackURL: callbackURL, Mode: "login", ExpiresAt: time.Now().UTC().Add(githubOAuthStateTTL)}
+	state := githubOAuthState{ID: uuid.NewString(), ConnectionID: connection.ID, ConnectionVersion: version, ConnectionCreatedAt: &connection.CreatedAt, CallbackURL: callbackURL, Mode: "login", ExpiresAt: time.Now().UTC().Add(githubOAuthStateTTL)}
 	if err := c.createObject(ctx.Request().Context(), stateSecretName(state.ID), githubOAuthStateLabel, state, nil); err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to create OAuth state").SetInternal(err)
 	}
@@ -676,11 +680,11 @@ func (c *GitHubConnectionsController) CompleteLogin(ctx context.Context, stateID
 	if err != nil || state.ID != stateID || state.Mode != "login" || time.Now().UTC().After(state.ExpiresAt) {
 		return nil, echo.NewHTTPError(http.StatusBadRequest, "OAuth state is invalid or expired")
 	}
-	if err := c.client.CoreV1().Secrets(c.namespace).Delete(ctx, secret.Name, metav1.DeleteOptions{}); err != nil {
+	if err := c.client.CoreV1().Secrets(c.namespace).Delete(ctx, secret.Name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{ResourceVersion: &secret.ResourceVersion}}); err != nil {
 		return nil, echo.NewHTTPError(http.StatusConflict, "OAuth state has already been used")
 	}
-	connection, _, _, err := c.loadConnection(ctx, state.ConnectionID)
-	if err != nil || !connection.Enabled || connection.TestMode {
+	connection, _, version, err := c.loadConnection(ctx, state.ConnectionID)
+	if err != nil || !connection.Enabled || connection.TestMode || (state.ConnectionVersion != "" && state.ConnectionVersion != version) || (state.ConnectionCreatedAt != nil && !state.ConnectionCreatedAt.Equal(connection.CreatedAt)) {
 		return nil, echo.NewHTTPError(http.StatusUnauthorized, "GitHub connection is unavailable")
 	}
 	clientSecret, err := c.resolveClientSecret(ctx, connection)
@@ -694,6 +698,9 @@ func (c *GitHubConnectionsController) CompleteLogin(ctx context.Context, stateID
 	githubUser, err := c.fetchGitHubUser(ctx, connection, token.AccessToken)
 	if err != nil {
 		return nil, echo.NewHTTPError(http.StatusUnauthorized, "GitHub user lookup failed").SetInternal(err)
+	}
+	if current, _, currentVersion, err := c.loadConnection(ctx, connection.ID); err != nil || currentVersion != version || !current.CreatedAt.Equal(connection.CreatedAt) {
+		return nil, echo.NewHTTPError(http.StatusUnauthorized, "GitHub connection changed during authentication")
 	}
 	principal, created, err := c.resolveLoginPrincipalWithOAuthToken(ctx, connection, githubUser, token)
 	if err != nil {
@@ -842,7 +849,7 @@ func (c *GitHubConnectionsController) StartLink(ctx echo.Context) error {
 	if err := ctx.Bind(&request); err != nil || request.ConnectionID == "" {
 		return echo.NewHTTPError(http.StatusBadRequest, "connection_id is required")
 	}
-	connection, _, _, err := c.loadConnection(ctx.Request().Context(), request.ConnectionID)
+	connection, _, version, err := c.loadConnection(ctx.Request().Context(), request.ConnectionID)
 	if apierrors.IsNotFound(err) {
 		return echo.NewHTTPError(http.StatusNotFound, "GitHub connection not found")
 	}
@@ -864,7 +871,7 @@ func (c *GitHubConnectionsController) StartLink(ctx echo.Context) error {
 	if err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "invalid callback_url")
 	}
-	state := githubOAuthState{ID: uuid.NewString(), ConnectionID: connection.ID, PrincipalID: principal.ID, InternalUserID: principal.InternalUserID, ReturnTo: returnTo, CallbackURL: callbackURL, ExpiresAt: time.Now().UTC().Add(githubOAuthStateTTL)}
+	state := githubOAuthState{ID: uuid.NewString(), ConnectionID: connection.ID, ConnectionVersion: version, ConnectionCreatedAt: &connection.CreatedAt, PrincipalID: principal.ID, InternalUserID: principal.InternalUserID, ReturnTo: returnTo, CallbackURL: callbackURL, Mode: "link", ExpiresAt: time.Now().UTC().Add(githubOAuthStateTTL)}
 	if err := c.createObject(ctx.Request().Context(), stateSecretName(state.ID), githubOAuthStateLabel, state, nil); err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to create OAuth state").SetInternal(err)
 	}
@@ -886,17 +893,17 @@ func (c *GitHubConnectionsController) Callback(ctx echo.Context) error {
 	}
 	var state githubOAuthState
 	secret, err := c.loadObject(ctx.Request().Context(), stateSecretName(stateID), &state)
-	if apierrors.IsNotFound(err) || state.ID != stateID || time.Now().UTC().After(state.ExpiresAt) {
+	if apierrors.IsNotFound(err) || state.ID != stateID || (state.Mode != "" && state.Mode != "link") || state.PrincipalID == "" || time.Now().UTC().After(state.ExpiresAt) {
 		return echo.NewHTTPError(http.StatusBadRequest, "OAuth state is invalid or expired")
 	}
 	if err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to load OAuth state").SetInternal(err)
 	}
-	if err := c.client.CoreV1().Secrets(c.namespace).Delete(ctx.Request().Context(), secret.Name, metav1.DeleteOptions{}); err != nil {
+	if err := c.client.CoreV1().Secrets(c.namespace).Delete(ctx.Request().Context(), secret.Name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{ResourceVersion: &secret.ResourceVersion}}); err != nil {
 		return echo.NewHTTPError(http.StatusConflict, "OAuth state has already been used")
 	}
-	connection, _, _, err := c.loadConnection(ctx.Request().Context(), state.ConnectionID)
-	if err != nil || !connection.Enabled || connection.TestMode {
+	connection, _, version, err := c.loadConnection(ctx.Request().Context(), state.ConnectionID)
+	if err != nil || !connection.Enabled || connection.TestMode || (state.ConnectionVersion != "" && state.ConnectionVersion != version) || (state.ConnectionCreatedAt != nil && !state.ConnectionCreatedAt.Equal(connection.CreatedAt)) {
 		return c.redirectOAuthResult(ctx, state.ReturnTo, "error", "connection_unavailable")
 	}
 	clientSecret, err := c.resolveClientSecret(ctx.Request().Context(), connection)
@@ -910,6 +917,13 @@ func (c *GitHubConnectionsController) Callback(ctx echo.Context) error {
 	githubUser, err := c.fetchGitHubUser(ctx.Request().Context(), connection, token.AccessToken)
 	if err != nil {
 		return c.redirectOAuthResult(ctx, state.ReturnTo, "error", "user_lookup_failed")
+	}
+	if current, _, currentVersion, err := c.loadConnection(ctx.Request().Context(), connection.ID); err != nil || currentVersion != version || !current.CreatedAt.Equal(connection.CreatedAt) {
+		return c.redirectOAuthResult(ctx, state.ReturnTo, "error", "connection_unavailable")
+	}
+	principal, err := c.loadPrincipal(ctx.Request().Context(), state.InternalUserID)
+	if err != nil || principal.ID != state.PrincipalID {
+		return c.redirectOAuthResult(ctx, state.ReturnTo, "error", "identity_link_failed")
 	}
 	identity := githubIdentity{ID: uuid.NewString(), PrincipalID: state.PrincipalID, ConnectionID: connection.ID, GitHubUserID: githubUser.ID, Login: githubUser.Login, AvatarURL: githubUser.AvatarURL, CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC()}
 	created, err := c.linkIdentityOAuthToken(ctx.Request().Context(), identity, token)
@@ -950,7 +964,17 @@ func (c *GitHubConnectionsController) Unlink(ctx echo.Context) error {
 		if credential, ok := auth.GetCredentialContext(ctx); ok && credential.Kind == auth.CredentialKindGitHub && credential.ConnectionID == identity.ConnectionID {
 			return echo.NewHTTPError(http.StatusConflict, "the connection used by the current login cannot be unlinked")
 		}
-		if err := c.client.CoreV1().Secrets(c.namespace).Delete(ctx.Request().Context(), identitySecretName(identity.ConnectionID, identity.GitHubUserID), metav1.DeleteOptions{}); err != nil {
+		var current githubIdentity
+		secret, err := c.loadObject(ctx.Request().Context(), identitySecretName(identity.ConnectionID, identity.GitHubUserID), &current)
+		if apierrors.IsNotFound(err) || (err == nil && (current.ID != identity.ID || current.PrincipalID != principal.ID)) {
+			return echo.NewHTTPError(http.StatusNotFound, "GitHub identity not found")
+		}
+		if err != nil {
+			return echo.NewHTTPError(http.StatusInternalServerError, "failed to load GitHub identity").SetInternal(err)
+		}
+		if err := c.client.CoreV1().Secrets(c.namespace).Delete(ctx.Request().Context(), secret.Name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{ResourceVersion: &secret.ResourceVersion}}); apierrors.IsConflict(err) {
+			return echo.NewHTTPError(http.StatusConflict, "GitHub identity changed during unlink")
+		} else if err != nil {
 			return echo.NewHTTPError(http.StatusInternalServerError, "failed to unlink identity").SetInternal(err)
 		}
 		return ctx.NoContent(http.StatusNoContent)
@@ -1068,8 +1092,16 @@ func (c *GitHubConnectionsController) RepairPrincipal(ctx echo.Context) error {
 		if err != nil {
 			return echo.NewHTTPError(http.StatusInternalServerError, "failed to load principal").SetInternal(err)
 		}
-		principal.ApplicationUserID = ""
-		record, err := json.Marshal(principal)
+		var current githubPrincipal
+		if err := json.Unmarshal(secret.Data["record.json"], &current); err != nil {
+			return echo.NewHTTPError(http.StatusInternalServerError, "failed to decode principal").SetInternal(err)
+		}
+		if current.ID != principalID {
+			return echo.NewHTTPError(http.StatusConflict, "principal changed during repair")
+		}
+		current.ApplicationUserID = ""
+		principal = &current
+		record, err := json.Marshal(current)
 		if err != nil {
 			return echo.NewHTTPError(http.StatusInternalServerError, "failed to encode principal").SetInternal(err)
 		}
@@ -1094,6 +1126,9 @@ func (c *GitHubConnectionsController) RepairPrincipal(ctx echo.Context) error {
 		}
 		if err != nil {
 			return echo.NewHTTPError(http.StatusInternalServerError, "failed to load GitHub identity").SetInternal(err)
+		}
+		if identity.PrincipalID != principalID && !requested.ReassignExisting {
+			return echo.NewHTTPError(http.StatusConflict, "GitHub identity belongs to another principal; set reassign_existing to move it")
 		}
 		identity.PrincipalID = principalID
 		if login := strings.TrimSpace(requested.Login); login != "" {
@@ -1253,7 +1288,7 @@ func (c *GitHubConnectionsController) resolveIdentityAccessToken(ctx context.Con
 
 	c.identityTokenMu.Lock()
 	defer c.identityTokenMu.Unlock()
-	secret, err = c.client.CoreV1().Secrets(c.namespace).Get(ctx, identitySecretName(identity.ConnectionID, identity.GitHubUserID), metav1.GetOptions{})
+	secret, err = c.loadMatchingGitHubIdentity(ctx, identity)
 	if err != nil {
 		return "", err
 	}
@@ -1281,7 +1316,7 @@ func (c *GitHubConnectionsController) resolveIdentityAccessToken(ctx context.Con
 		}
 		// Another API replica may have rotated the single-use refresh token first.
 		// Re-read the versioned identity before requiring the user to reconnect.
-		latest, getErr := c.client.CoreV1().Secrets(c.namespace).Get(ctx, identitySecretName(identity.ConnectionID, identity.GitHubUserID), metav1.GetOptions{})
+		latest, getErr := c.loadMatchingGitHubIdentity(ctx, identity)
 		if getErr == nil && latest.ResourceVersion != secret.ResourceVersion {
 			latestToken := string(latest.Data[githubAccessTokenKey])
 			latestExpiry, parseErr := optionalSecretTime(latest.Data, githubExpiresAtKey)
@@ -1298,7 +1333,7 @@ func (c *GitHubConnectionsController) resolveIdentityAccessToken(ctx context.Con
 	storeGitHubOAuthToken(secret.Data, refreshed)
 	if _, err := c.client.CoreV1().Secrets(c.namespace).Update(ctx, secret, metav1.UpdateOptions{}); err != nil {
 		if apierrors.IsConflict(err) {
-			latest, getErr := c.client.CoreV1().Secrets(c.namespace).Get(ctx, secret.Name, metav1.GetOptions{})
+			latest, getErr := c.loadMatchingGitHubIdentity(ctx, identity)
 			if getErr == nil {
 				latestToken := string(latest.Data[githubAccessTokenKey])
 				latestExpiry, parseErr := optionalSecretTime(latest.Data, githubExpiresAtKey)
@@ -1310,6 +1345,18 @@ func (c *GitHubConnectionsController) resolveIdentityAccessToken(ctx context.Con
 		return "", err
 	}
 	return refreshed.AccessToken, nil
+}
+
+func (c *GitHubConnectionsController) loadMatchingGitHubIdentity(ctx context.Context, expected githubIdentity) (*corev1.Secret, error) {
+	var actual githubIdentity
+	secret, err := c.loadObject(ctx, identitySecretName(expected.ConnectionID, expected.GitHubUserID), &actual)
+	if err != nil {
+		return nil, err
+	}
+	if actual.ID != expected.ID || actual.PrincipalID != expected.PrincipalID {
+		return nil, errors.New("GitHub identity changed during token refresh")
+	}
+	return secret, nil
 }
 
 func optionalSecretTime(data map[string][]byte, key string) (*time.Time, error) {
@@ -1909,6 +1956,7 @@ func (c *GitHubConnectionsController) listConnections(ctx context.Context) ([]gi
 	for i := range secrets.Items {
 		var connection githubConnection
 		if err := json.Unmarshal(secrets.Items[i].Data["record.json"], &connection); err == nil {
+			connection.resourceVersion = secrets.Items[i].ResourceVersion
 			normalizeConnectionDefaults(&connection)
 			connections = append(connections, connection)
 		}
@@ -1979,6 +2027,7 @@ func (c *GitHubConnectionsController) loadConnection(ctx context.Context, id str
 	if err := json.Unmarshal(secret.Data["record.json"], &connection); err != nil {
 		return githubConnection{}, "", "", err
 	}
+	connection.resourceVersion = secret.ResourceVersion
 	normalizeConnectionDefaults(&connection)
 	return connection, string(secret.Data["client_secret"]), secret.ResourceVersion, nil
 }
@@ -2286,18 +2335,20 @@ func (c *GitHubConnectionsController) IssueBrokerLeaseForRepositories(ctx contex
 			return "", "", false, nil
 		}
 		testMode := false
+		var connectionCreatedAt *time.Time
 		if requestedConnectionID != "" {
 			connection, _, _, loadErr := c.loadConnection(ctx, requestedConnectionID)
 			if loadErr != nil || !connection.Enabled {
 				return "", requestedConnectionID, false, nil
 			}
 			testMode = connection.TestMode
+			connectionCreatedAt = &connection.CreatedAt
 			if !testMode && (connection.GitHubApp == nil || connection.GitHubApp.AppID <= 0 || !c.githubAppPrivateKeyConfigured(ctx, connection.ID)) {
 				return "", requestedConnectionID, false, nil
 			}
 		}
 		leaseToken := uuid.NewString() + uuid.NewString()
-		lease := githubBrokerLease{SessionID: sessionID, ConnectionID: requestedConnectionID, Repositories: prefixedRepositoryPatterns(patterns), ExpiresAt: time.Now().UTC().Add(24 * time.Hour), TokenHash: brokerLeaseTokenHash(leaseToken), TestMode: testMode}
+		lease := githubBrokerLease{SessionID: sessionID, ConnectionID: requestedConnectionID, ConnectionCreatedAt: connectionCreatedAt, Repositories: prefixedRepositoryPatterns(patterns), ExpiresAt: time.Now().UTC().Add(24 * time.Hour), TokenHash: brokerLeaseTokenHash(leaseToken), TestMode: testMode}
 		if err := c.createObject(ctx, brokerLeaseSecretName(leaseToken), githubBrokerLeaseLabel, lease, map[string]string{"agentapi.ccplant.io/session-id-hash": shortHash(sessionID)}); err != nil {
 			return "", "", true, fmt.Errorf("store GitHub broker lease: %w", err)
 		}
@@ -2359,7 +2410,7 @@ func (c *GitHubConnectionsController) IssueBrokerLeaseForRepositories(ctx contex
 	}
 	repositories := append([]string{primaryRepository}, prefixedRepositoryPatterns(patterns)...)
 	leaseToken := uuid.NewString() + uuid.NewString()
-	lease := githubBrokerLease{SessionID: sessionID, ConnectionID: selected.ID, PrincipalID: principalID, Repository: repository, Repositories: repositories, ExpiresAt: time.Now().UTC().Add(24 * time.Hour), TokenHash: brokerLeaseTokenHash(leaseToken), TestMode: selected.TestMode}
+	lease := githubBrokerLease{SessionID: sessionID, ConnectionID: selected.ID, ConnectionCreatedAt: &selected.CreatedAt, PrincipalID: principalID, Repository: repository, Repositories: repositories, ExpiresAt: time.Now().UTC().Add(24 * time.Hour), TokenHash: brokerLeaseTokenHash(leaseToken), TestMode: selected.TestMode}
 	if err := c.createObject(ctx, brokerLeaseSecretName(leaseToken), githubBrokerLeaseLabel, lease, map[string]string{"agentapi.ccplant.io/session-id-hash": shortHash(sessionID)}); err != nil {
 		return "", "", true, fmt.Errorf("store GitHub broker lease: %w", err)
 	}
@@ -2441,23 +2492,14 @@ func (c *GitHubConnectionsController) BrokerCredentials(ctx echo.Context) error 
 	if token == "" {
 		return echo.NewHTTPError(http.StatusUnauthorized, "broker credential is required")
 	}
-	leaseSecret, lease, err := c.readBrokerLease(ctx.Request().Context(), brokerLeaseSecretName(token))
+	requestContext := ctx.Request().Context()
+	leaseName := brokerLeaseSecretName(token)
+	leaseSecret, lease, err := c.readBrokerLease(requestContext, leaseName)
 	if err != nil && !apierrors.IsNotFound(err) {
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "broker credential store unavailable")
 	}
-	if err != nil || lease.TokenHash != brokerLeaseTokenHash(token) || !lease.ExpiresAt.After(time.Now().UTC()) || lease.SessionID != ctx.Param("sessionId") {
+	if err != nil || !lease.validFor(token, ctx.Param("sessionId")) {
 		return echo.NewHTTPError(http.StatusUnauthorized, "invalid or expired broker credential")
-	}
-	if time.Until(lease.ExpiresAt) < 12*time.Hour {
-		lease.ExpiresAt = time.Now().UTC().Add(24 * time.Hour)
-		record, marshalErr := json.Marshal(lease)
-		if marshalErr != nil {
-			return echo.NewHTTPError(http.StatusInternalServerError, "failed to refresh broker lease").SetInternal(marshalErr)
-		}
-		leaseSecret.Data["record.json"] = record
-		if _, updateErr := c.client.CoreV1().Secrets(c.namespace).Update(ctx.Request().Context(), leaseSecret, metav1.UpdateOptions{}); updateErr != nil && !apierrors.IsConflict(updateErr) {
-			return echo.NewHTTPError(http.StatusInternalServerError, "failed to refresh broker lease").SetInternal(updateErr)
-		}
 	}
 	repository := strings.TrimSpace(ctx.QueryParam("repository"))
 	if repository == "" {
@@ -2467,12 +2509,31 @@ func (c *GitHubConnectionsController) BrokerCredentials(ctx echo.Context) error 
 	if normalizeErr != nil || len(normalized) != 1 || !repositoryAllowedByLease(normalized[0], lease) {
 		return echo.NewHTTPError(http.StatusForbidden, "repository is not allowed by this broker credential")
 	}
-	connection, err := c.connectionForBrokerRepository(ctx.Request().Context(), lease.ConnectionID, normalized[0])
+	connection, err := c.connectionForBrokerRepository(requestContext, lease.ConnectionID, normalized[0])
 	if err != nil {
 		return err
 	}
 	if !matchesOrganization(connection.Organizations, repositoryOwner(normalized[0])) {
 		return echo.NewHTTPError(http.StatusForbidden, "repository does not use the broker credential's GitHub connection")
+	}
+	if lease.ConnectionCreatedAt != nil && !lease.ConnectionCreatedAt.Equal(connection.CreatedAt) {
+		return echo.NewHTTPError(http.StatusUnauthorized, "broker connection was replaced")
+	}
+	grant := githubBrokerCredentialGrant{lease: lease, connection: connection, repository: normalized[0]}
+	if time.Until(lease.ExpiresAt) < 12*time.Hour {
+		lease.ExpiresAt = time.Now().UTC().Add(24 * time.Hour)
+		record, marshalErr := json.Marshal(lease)
+		if marshalErr != nil {
+			return echo.NewHTTPError(http.StatusInternalServerError, "failed to refresh broker lease").SetInternal(marshalErr)
+		}
+		leaseSecret.Data["record.json"] = record
+		if _, updateErr := c.client.CoreV1().Secrets(c.namespace).Update(ctx.Request().Context(), leaseSecret, metav1.UpdateOptions{}); apierrors.IsConflict(updateErr) || apierrors.IsNotFound(updateErr) {
+			if err := c.validateBrokerCredentialGrant(requestContext, grant, leaseName, token); err != nil {
+				return err
+			}
+		} else if updateErr != nil {
+			return echo.NewHTTPError(http.StatusInternalServerError, "failed to refresh broker lease").SetInternal(updateErr)
+		}
 	}
 	if connection.TestMode {
 		token := connection.repositoryToken(githubConnectionTestToken)
@@ -2482,17 +2543,64 @@ func (c *GitHubConnectionsController) BrokerCredentials(ctx echo.Context) error 
 		return echo.NewHTTPError(http.StatusForbidden, "GitHub connection test mode is no longer enabled")
 	}
 	if lease.PrincipalID != "" {
-		personalToken, tokenErr := c.resolveAccessTokenForPrincipal(ctx.Request().Context(), lease.PrincipalID, connection.ID)
+		personalToken, tokenErr := c.resolveAccessTokenForPrincipal(requestContext, grant.lease.PrincipalID, grant.connection.ID)
 		if tokenErr != nil {
 			return echo.NewHTTPError(http.StatusServiceUnavailable, "failed to refresh GitHub token").SetInternal(tokenErr)
 		}
+		if err := c.validateBrokerCredentialGrant(requestContext, grant, leaseName, token); err != nil {
+			return err
+		}
 		return ctx.JSON(http.StatusOK, map[string]any{"username": "x-access-token", "token": personalToken})
 	}
-	installationToken, expiresAt, err := c.mintGitHubAppToken(ctx.Request().Context(), connection, normalized[0])
+	installationToken, expiresAt, err := c.mintGitHubAppToken(requestContext, grant.connection, grant.repository)
 	if err != nil {
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "failed to refresh GitHub token").SetInternal(err)
 	}
+	if err := c.validateBrokerCredentialGrant(requestContext, grant, leaseName, token); err != nil {
+		return err
+	}
 	return ctx.JSON(http.StatusOK, map[string]any{"username": "x-access-token", "token": installationToken, "expires_at": expiresAt})
+}
+
+func (lease githubBrokerLease) validFor(token, sessionID string) bool {
+	return lease.TokenHash == brokerLeaseTokenHash(token) && lease.ExpiresAt.After(time.Now().UTC()) && lease.SessionID == sessionID
+}
+
+type githubBrokerCredentialGrant struct {
+	lease      githubBrokerLease
+	connection githubConnection
+	repository string
+}
+
+// Recheck the selected connection and lease after any external token request.
+func (c *GitHubConnectionsController) validateBrokerCredentialGrant(ctx context.Context, grant githubBrokerCredentialGrant, leaseName, token string) error {
+	_, lease, err := c.readBrokerLease(ctx, leaseName)
+	if err != nil && !apierrors.IsNotFound(err) {
+		return echo.NewHTTPError(http.StatusServiceUnavailable, "broker credential store unavailable")
+	}
+	if err != nil || !lease.validFor(token, grant.lease.SessionID) || lease.ConnectionID != grant.lease.ConnectionID ||
+		lease.PrincipalID != grant.lease.PrincipalID || lease.TestMode != grant.lease.TestMode || !repositoryAllowedByLease(grant.repository, lease) {
+		return echo.NewHTTPError(http.StatusUnauthorized, "invalid or expired broker credential")
+	}
+	connection, err := c.connectionForBrokerRepository(ctx, lease.ConnectionID, grant.repository)
+	if err != nil {
+		return err
+	}
+	if connection.ID != grant.connection.ID || !connection.CreatedAt.Equal(grant.connection.CreatedAt) ||
+		connection.resourceVersion != grant.connection.resourceVersion ||
+		!matchesOrganization(connection.Organizations, repositoryOwner(grant.repository)) {
+		return echo.NewHTTPError(http.StatusForbidden, "broker connection changed during credential issuance")
+	}
+	if lease.PrincipalID != "" {
+		linked, err := c.hasLinkedIdentity(ctx, lease.PrincipalID, connection.ID)
+		if err != nil {
+			return echo.NewHTTPError(http.StatusServiceUnavailable, "GitHub identity store unavailable")
+		}
+		if !linked {
+			return echo.NewHTTPError(http.StatusForbidden, "GitHub identity is no longer linked")
+		}
+	}
+	return nil
 }
 
 func (c *GitHubConnectionsController) connectionForBrokerRepository(ctx context.Context, connectionID, repository string) (githubConnection, error) {
