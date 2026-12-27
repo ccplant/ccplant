@@ -11,12 +11,16 @@ const (
 )
 
 func SandboxPolicyPermissions() []Permission {
+	return append(SandboxPolicyV10Permissions(), PermissionSandboxPolicyDelete, PermissionSandboxPolicyTransfer)
+}
+
+func SandboxPolicyV10Permissions() []Permission {
 	return []Permission{PermissionSandboxPolicyList, PermissionSandboxPolicyRead, PermissionSandboxPolicyCreate, PermissionSandboxPolicyUpdate, PermissionSandboxPolicyAssign}
 }
 
 // Only restore pre-v10 records. Delete and transfer already have their own v5 migration.
 func InheritLegacySandboxPolicyPermissions(perms []Permission, admin bool) []Permission {
-	operations := SandboxPolicyPermissions()
+	operations := SandboxPolicyV10Permissions()
 	result := slices.DeleteFunc(slices.Clone(perms), func(p Permission) bool { return slices.Contains(operations, p) })
 	if admin || slices.Contains(perms, PermissionSessionRead) {
 		result = append(result, PermissionSandboxPolicyList, PermissionSandboxPolicyRead)
