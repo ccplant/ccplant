@@ -1397,11 +1397,12 @@ func TestAPITokenSessionManagerPermissionVersion(t *testing.T) {
 				require.Contains(t, restored.Permissions(), entities.PermissionProfileCopy)
 				for _, op := range entities.SessionManagerPermissions() {
 					want := mask&2 != 0
-					if op == entities.PermissionSessionManagerAvailable {
+					switch op {
+					case entities.PermissionSessionManagerAvailable:
 						want = v < 28 && mask&1 != 0 || v >= 28 && mask&8 != 0
-					} else if op == entities.PermissionSessionManagerAdminLogs {
+					case entities.PermissionSessionManagerAdminLogs:
 						want = mask&4 != 0
-					} else if op == entities.PermissionSessionManagerLogs || op == entities.PermissionSessionManagerList || op == entities.PermissionSessionManagerRead {
+					case entities.PermissionSessionManagerLogs, entities.PermissionSessionManagerList, entities.PermissionSessionManagerRead:
 						want = mask&1 != 0
 					}
 					require.Equal(t, v < 31 && want, restored.HasPermission(op), "scope=%s version=%d mask=%d op=%s", scope, v, mask, op)
