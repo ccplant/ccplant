@@ -11,18 +11,19 @@ if [[ ! -s "$jar" ]]; then
 fi
 scratch=$(mktemp -d)
 trap 'find "$scratch" -depth -delete' EXIT
-cp "$root/verification/session_context_template/SessionContextTemplate.tla" "$scratch/"
+cp "$root/verification/session_context_template/"*.tla "$scratch/"
+model=SessionContextTemplate
 cd "$scratch"
 
 check() {
   local mutation=$1 invariants=$2 expected=${3:-} result=0
-  cat > SessionContextTemplate.cfg <<CFG
+  cat > "$model.cfg" <<CFG
 CONSTANT Broken = "$mutation"
 SPECIFICATION Spec
 INVARIANTS $invariants
 CFG
   mise x java@temurin-21 -- java -XX:+UseParallelGC -XX:ActiveProcessorCount=2 -Xmx512m -cp "$jar" tlc2.TLC \
-    -workers 1 -deadlock SessionContextTemplate > result.log 2>&1 || result=$?
+    -workers 1 -deadlock "$model" > result.log 2>&1 || result=$?
   if [[ -z "$expected" ]]; then
     cat result.log
     [[ "$result" == 0 ]]
@@ -40,5 +41,13 @@ check route-order RouteBeforeReady RouteBeforeReady
 check accept-preparing ReadyOnlyStart ReadyOnlyStart
 check drop-recovery FailedFinalizationRecoverable FailedFinalizationRecoverable
 
+model=WorkspaceGrant
+check none GrantBinding
+for field in request operation target version destination; do
+  check "$field" GrantBinding GrantBinding
+done
+
 cd "$root/backend"
 mise x go@1.26.11 -- go test ./internal/interfaces/controllers -run '^TestRecoverPendingContextTemplate' -count=1 -timeout 1m
+
+mise x go@1.26.11 -- go test ./pkg/auth -run '^TestWorkspaceLaunchGrant' -count=1 -timeout 1m
