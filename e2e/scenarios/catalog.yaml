@@ -1335,6 +1335,17 @@ scenarios:
     capabilities: [native-session-manager]
     parameters:
       live_session: true
+  - id: api.session.mcp-permissions
+    category: session
+    description: MCPのSession操作別許可、旧権限拒否、Local User越境拒否を専用poolで検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSessionMCPPermissions
+    timeout: 10m
+    capabilities: [external-session-manager, admin-local-users, billable-agent]
+    parameters:
+      live_session: true
+      pool: ""
   - id: api.session.grant
     category: session
     description: 専用poolでSession開始・検索・状態・ACP・再起動の権限分離、チーム越境拒否、失効を検証する

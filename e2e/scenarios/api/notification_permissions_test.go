@@ -47,6 +47,11 @@ func TestNotificationPermissions(t *testing.T) {
 	owner, id, revoke := notificationFixture(t, admin, ops...)
 	other, foreign, _ := notificationFixture(t, admin, ops...)
 	generic, _, _ := notificationFixture(t, admin)
+	settings := map[string]any{"notification_channels": []string{"web"}}
+	request(t, owner, http.MethodPut, "/settings/"+url.PathEscape(id), settings, nil, http.StatusForbidden)
+	writer, writerID, _ := notificationFixture(t, admin, "notification:configure", "settings:write")
+	request(t, writer, http.MethodPut, "/settings/"+url.PathEscape(foreign), settings, nil, http.StatusForbidden)
+	request(t, writer, http.MethodPut, "/settings/"+url.PathEscape(writerID), settings, nil, http.StatusOK)
 	const sub = "/notification/subscribe"
 	const history = "/notifications/history"
 	const send = "/notifications/send"

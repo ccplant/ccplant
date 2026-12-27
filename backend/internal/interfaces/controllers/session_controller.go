@@ -2764,6 +2764,15 @@ func (c *SessionController) routeToRemoteSession(ctx echo.Context, route *reposi
 	}, telemetry.String("session.transport", route.Transport))
 }
 
+type mcpMessageTarget struct{}
+
+// WithMCPMessageTarget selects the ACP transport for an MCP user message.
+// It carries no authority. The public /message route must authorize the
+// operation, scope and current runtime before translating its destination.
+func WithMCPMessageTarget(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, mcpMessageTarget{}, id)
+}
+
 func (c *SessionController) routeToRemoteSessionRequest(ctx echo.Context, route *repositories.SessionRoute) error {
 	sessionID := ctx.Param("sessionId")
 	if ctx.Request().Method == "OPTIONS" {
@@ -2831,6 +2840,14 @@ func (c *SessionController) routeToRemoteSessionRequest(ctx echo.Context, route 
 	}
 	if !c.runtimeRouteCurrent(ctx, route) {
 		return echo.ErrForbidden
+	}
+	if target, ok := ctx.Request().Context().Value(mcpMessageTarget{}).(string); ok {
+		if target != sessionID || suffix != "/message" || runtimeOperation(ctx) != entities.PermissionSessionSendMessage || req.URL.RawQuery != "" {
+			return echo.ErrForbidden
+		}
+		// Direct runtimes expose ACP /rpc, not the local AgentAPI /message.
+		// The provisioner resolves the ACP session and acknowledges delivery.
+		req.URL.Path = "/internal/session-prompt"
 	}
 	resp, tunnelErr := c.esmControlTunnel.Do(ctx.Request().Context(), route.SessionID, route.SessionID, route.RemoteSessionID, req)
 	if tunnelErr != nil {

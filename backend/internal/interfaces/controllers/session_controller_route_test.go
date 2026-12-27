@@ -1665,3 +1665,29 @@ func authenticateSessionFixture(c echo.Context) {
 		panic(err)
 	}
 }
+
+func TestMCPDirectMessageTarget(t *testing.T) {
+	for _, tc := range []struct{ target, owner, method, path, want string }{
+		{"public-id", "user-1", http.MethodPost, "/public-id/message", "/internal/session-prompt"},
+		{"other", "user-1", http.MethodPost, "/public-id/message", ""},
+		{"public-id", "other", http.MethodPost, "/public-id/message", ""},
+		{"public-id", "user-1", http.MethodGet, "/public-id/status", ""},
+		{"", "user-1", http.MethodPost, "/public-id/message", "/message"},
+	} {
+		manager := &ensuringSessionManager{fakeSessionManager: &fakeSessionManager{sessions: map[string]*fakeSession{}}}
+		tunnel := &directRuntimeTunnel{}
+		repo := &fakeACPRouteRepo{route: &repositories.SessionRoute{SessionID: "public-id", RemoteSessionID: "remote-id", ManagerID: "manager-a", Transport: "direct_session_runtime", UserID: tc.owner, Scope: "user"}}
+		controller := controllers.NewSessionController(&routeSessionManagerProvider{manager: manager}, nil, controllers.WithSessionRouteRepository(repo), controllers.WithESMControlTunnel(tunnel))
+		ctx, _ := routeContext(echo.New(), tc.method, tc.path, "public-id")
+		if tc.target != "" {
+			ctx.SetRequest(ctx.Request().WithContext(controllers.WithMCPMessageTarget(ctx.Request().Context(), tc.target)))
+		}
+		err := controller.RouteToSession(ctx)
+		if tc.want == "" {
+			require.Error(t, err)
+		} else {
+			require.NoError(t, err)
+		}
+		require.Equal(t, tc.want, tunnel.path)
+	}
+}

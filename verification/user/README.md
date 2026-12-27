@@ -71,3 +71,11 @@ localTokenStorage は発行・一覧・取消の許可証を照合した上で�
 対象のローカル UUID だけを持つ保存用コンテキストを当該呼び出しに限定して渡す。
 TestAdminLocalUserEncryptedTokenBoundary が暗号化 LibSQL 上で通常の要求への漏れ、
 他者トークンの取消拒否、対象トークンの発行・一覧・取消を検証する。
+
+### Local User トークンの明示委譲
+
+POST /admin/users/:id/api-tokens で権限を指定するときは旧 Session 4権限を補わない。省略時のみ従来の既定値を使い、管理者ロールの admin を含む最終集合も APITokenGrant.Allows で発行者の委譲範囲に制限する。LocalUser の Role、Operation、Binding、Fence に対応し、発行後の利用時には保存した操作別権限と現在の主体を改めて照合する。
+
+- Session 操作を個別に指定できる。session:start と併せて session_pool:use、session_profile:read、credentials:use を個別指定できる。これらは自動付与しない。
+- 通知設定を更新する場合は notification:configure と settings:write を両方指定する。後者は通常の設定書き込みにも使えるため単独では委譲できない。通知設定の更新対象は本人に限る。
+- TestLocalUserSessionDelegation、TestAdminLocalUserEncryptedTokenBoundary、TestSessionMCPPermissions、TestNotificationPermissions で委譲元の不足、保存した権限、本人・別人の利用を確認する。
