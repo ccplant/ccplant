@@ -123,9 +123,9 @@ test('AIR rewind requires confirmation, shows a refusal, and refreshes the conve
     expect(rpc.method).toBe('_session/rewind')
     expect(rpc.params).toEqual({ sessionId, cursorId: 'before:two', confirmed: true })
     calls++
-    rewound = calls === 2
+    rewound = calls === 3
     return route.fulfill({
-      json: { jsonrpc: '2.0', id: rpc.id, result: rewound ? { rewound } : { rewound, reason: 'backgroundWork' } },
+      json: { jsonrpc: '2.0', id: rpc.id, result: rewound ? { rewound } : { rewound, reason: calls === 1 ? 'backgroundWork' : 'workspaceConflict' } },
     })
   })
 
@@ -140,7 +140,7 @@ test('AIR rewind requires confirmation, shows a refusal, and refreshes the conve
   page.once('dialog', async dialog => {
     expect(dialog.message()).toContain(discarded)
     expect(dialog.message()).toContain('元に戻せません')
-    expect(dialog.message()).toContain('ワークスペース')
+    expect(dialog.message()).toContain('ワークスペースをその直前のチェックポイントに戻します')
     await dialog.dismiss()
   })
   await rewind.click()
@@ -154,8 +154,13 @@ test('AIR rewind requires confirmation, shows a refusal, and refreshes the conve
 
   page.once('dialog', dialog => dialog.accept())
   await rewind.click()
+  await expect(page.getByText('ワークスペースに競合する変更があるため、巻き戻しを中止しました。')).toBeVisible()
+  await expect(discardedMessage).toBeVisible()
+
+  page.once('dialog', dialog => dialog.accept())
+  await rewind.click()
   await expect(page.getByText(retained, { exact: true })).toBeVisible()
   await expect(discardedMessage).toHaveCount(0)
-  await expect(page.getByText('会話を巻き戻しました。')).toBeVisible()
-  expect(calls).toBe(2)
+  await expect(page.getByText('会話を巻き戻しました。ワークスペースをチェックポイントに戻しました。')).toBeVisible()
+  expect(calls).toBe(3)
 })

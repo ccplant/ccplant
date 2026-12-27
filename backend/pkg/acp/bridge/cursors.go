@@ -12,8 +12,9 @@ import (
 
 // Cursor is a position the adapter has advertised for this session.
 type Cursor struct {
-	ID   string `json:"cursorId"`
-	Fork bool   `json:"fork"`
+	ID               string `json:"cursorId"`
+	Fork             bool   `json:"fork"`
+	rewindCheckpoint string // re-advertised by this adapter process
 }
 
 type cursorState struct {

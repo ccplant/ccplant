@@ -106,8 +106,8 @@ type Bridge struct {
 	lastUserMessageIdx      int
 	userMessageIndices      []int // history indices of each user_message_chunk
 	lastHistoryWasUserChunk bool
-	liveRewindStart         int            // guarded by updateMu
-	rewindPoints            map[string]int // guarded by histMu
+	liveRewindStart         int                    // guarded by updateMu
+	rewindPoints            map[string]rewindPoint // guarded by histMu
 	rewindResult            *rewindRecord
 	lastSuccessfulRewind    string
 	rewindUncertain         bool
@@ -162,7 +162,7 @@ func (b *Bridge) SetHistoryFile(path string) error {
 	if err != nil {
 		return err
 	}
-	pending := false
+	var pending *rewindRecord
 	for _, line := range bytes.Split(data, []byte{'\n'}) {
 		line = bytes.TrimSpace(line)
 		if len(line) == 0 || !json.Valid(line) {
@@ -180,13 +180,21 @@ func (b *Bridge) SetHistoryFile(path string) error {
 			Params rewindRecord `json:"params"`
 		}
 		_ = json.Unmarshal(raw, &entry)
+		if entry.Params.SessionID != b.sessionId &&
+			(entry.Method == rewindPendingEvent || (entry.Method == rewindEvent && entry.Params.Result.Rewound)) {
+			return errors.New("ACP rewind journal belongs to a different provider session")
+		}
 		if entry.Params.SessionID == b.sessionId {
 			switch entry.Method {
 			case rewindPendingEvent:
-				pending = true
+				pending = &entry.Params
 			case rewindEvent:
-				pending = false
-				if entry.Params.Start != nil {
+				if entry.Params.Result.Rewound || entry.Params.Start != nil {
+					if !entry.Params.Result.Rewound || entry.Params.Start == nil || pending == nil ||
+						entry.Params.CheckpointID == "" || pending.CheckpointID != entry.Params.CheckpointID ||
+						pending.CursorID != entry.Params.CursorID {
+						return errors.New("ACP history contains a rewind without a verified workspace checkpoint")
+					}
 					if *entry.Params.Start < 0 || *entry.Params.Start >= len(b.history) {
 						return errors.New("invalid ACP rewind history position")
 					}
@@ -194,12 +202,13 @@ func (b *Bridge) SetHistoryFile(path string) error {
 					b.clearHistoricalFileReportsLocked(*entry.Params.Start)
 					b.lastSuccessfulRewind = entry.Params.CursorID
 				}
+				pending = nil
 				b.rewindResult = &entry.Params
 			}
 		}
 		b.history = append(b.history, raw)
 	}
-	if pending {
+	if pending != nil {
 		return errors.New("ACP history contains a rewind with an unknown outcome")
 	}
 	b.rebuildHistoryLocked()
@@ -217,7 +226,7 @@ func (b *Bridge) rebuildHistoryLocked() {
 	b.lastUserMessageIdx = -1
 	b.lastHistoryWasUserChunk = false
 	b.promptFailed = false
-	b.rewindPoints = make(map[string]int)
+	b.rewindPoints = make(map[string]rewindPoint)
 	b.restoredCursors = make(map[string]struct{})
 	b.restoredCompactions = make(map[string]struct{})
 	b.lifecycle = newLifecycleGuard()
@@ -279,7 +288,7 @@ func (b *Bridge) rebuildHistoryLocked() {
 					if historical, err := json.Marshal(jsonRPCMsg{
 						JSONRPC: "2.0", Method: "session/update", Params: envelope.Params,
 					}); err == nil {
-						raw = historical
+						b.history[index] = historical
 					}
 				}
 				if update.Kind == acp.SessionUpdateKindCursorUpdate && update.CursorID != "" {
@@ -489,10 +498,14 @@ func (b *Bridge) UserPromptInfos() []UserPromptInfo {
 func (b *Bridge) userPromptInfosLocked() []UserPromptInfo {
 	infos := make([]UserPromptInfo, len(b.userMessageIndices))
 	cursors := make(map[int]string, len(b.rewindPoints))
-	if b.acp != nil && b.acp.SupportsRewind() {
-		for cursor, start := range b.rewindPoints {
-			cursors[start] = cursor
+	if b.supportsRewind() {
+		b.cursorMu.RLock()
+		for _, cursor := range b.cursors {
+			if point, ok := b.rewindPoints[cursor.ID]; ok && point.checkpointID == cursor.rewindCheckpoint {
+				cursors[point.start] = cursor.ID
+			}
 		}
+		b.cursorMu.RUnlock()
 	}
 	for i, histIdx := range b.userMessageIndices {
 		infos[i] = UserPromptInfo{
@@ -917,21 +930,21 @@ func (b *Bridge) emitUpdateLocked(update acp.SessionUpdate) {
 		}
 		b.cursorMu.Lock()
 		next := slices.DeleteFunc(slices.Clone(b.cursors), func(cursor Cursor) bool { return cursor.ID == update.CursorID })
-		next = append(next, Cursor{ID: update.CursorID, Fork: update.CursorCapabilities["fork"] != nil})
+		next = append(next, Cursor{
+			ID: update.CursorID, Fork: update.CursorCapabilities["fork"] != nil,
+			rewindCheckpoint: update.WorkspaceRewindCheckpoint(),
+		})
 		if err := b.persistCursors(next); err != nil {
 			log.Printf("[bridge] failed to persist ACP cursors: %v", err)
 		}
 		b.cursors = next
 		b.cursorMu.Unlock()
 		_, restored := b.restoredCursors[update.CursorID]
-		if update.Replayed && restored && update.HasRewindCapability() {
-			return
-		}
 		if update.Replayed && restored {
 			b.histMu.RLock()
-			_, active := b.rewindPoints[update.CursorID]
+			point, active := b.rewindPoints[update.CursorID]
 			b.histMu.RUnlock()
-			if !active {
+			if !active || point.checkpointID == update.WorkspaceRewindCheckpoint() {
 				return
 			}
 		}

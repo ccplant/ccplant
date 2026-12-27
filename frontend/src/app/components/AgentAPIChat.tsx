@@ -2559,7 +2559,7 @@ function AgentAPIChatSession({ sessionId: propSessionId, forkId }: AgentAPIChatP
       {/* Input */}
       <div className="bg-white dark:bg-gray-900 border-t border-gray-200 dark:border-gray-700 px-4 sm:px-6 py-3 flex-shrink-0">
         {sessionId && rewindNoticeSession === sessionId && (
-          <Alert tone="success" role="status" className="mb-3">会話を巻き戻しました。ワークスペースのファイルは現在の状態のままです。</Alert>
+          <Alert tone="success" role="status" className="mb-3">会話を巻き戻しました。ワークスペースをチェックポイントに戻しました。</Alert>
         )}
         {/* Control Panel */}
         {showControlPanel && (

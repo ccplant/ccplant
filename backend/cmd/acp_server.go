@@ -178,12 +178,6 @@ func runAcpServer(cmd *cobra.Command, args []string) error {
 		if err := acpClient.NewSessionWithInstructions(ctx, cwd, nil, instructions); err != nil {
 			return fmt.Errorf("ACP session creation failed: %w", err)
 		}
-		// Persist the new session ID so future restarts can attempt to restore it.
-		if err := os.WriteFile(sessionFile, []byte(acpClient.SessionID()), 0600); err != nil {
-			log.Printf("[acp-server] warning: failed to save session ID to %s: %v", sessionFile, err)
-		} else {
-			log.Printf("[acp-server] session ID saved to %s", sessionFile)
-		}
 	}
 
 	log.Printf("[acp-server] ACP session ready (session=%s)", acpClient.SessionID())
@@ -192,6 +186,14 @@ func runAcpServer(cmd *cobra.Command, args []string) error {
 	b := bridge.New(acpClient, acpClient.SessionID(), acpVerbose, acpOutputFile, acpAutoApprove)
 	if err := b.SetHistoryFile(historyFile); err != nil {
 		return fmt.Errorf("load ACP bridge history: %w", err)
+	}
+	if !restored {
+		// Persist the new session ID so future restarts can attempt to restore it.
+		if err := os.WriteFile(sessionFile, []byte(acpClient.SessionID()), 0600); err != nil {
+			log.Printf("[acp-server] warning: failed to save session ID to %s: %v", sessionFile, err)
+		} else {
+			log.Printf("[acp-server] session ID saved to %s", sessionFile)
+		}
 	}
 	if err := b.SetCursorFile(cursorFile); err != nil {
 		return fmt.Errorf("initialize ACP cursor state: %w", err)

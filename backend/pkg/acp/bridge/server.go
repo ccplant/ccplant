@@ -213,7 +213,7 @@ func (s *Server) handleGetSession(c echo.Context) error {
 		Cursors:                s.bridge.Cursors(),
 		Model:                  info.Model,
 		KnownModels:            info.KnownModels,
-		SupportsRewind:         s.bridge.acp != nil && s.bridge.acp.SupportsRewind(),
+		SupportsRewind:         s.bridge.supportsRewind(),
 		Modes:                  info.Modes,
 		ConfigOptions:          info.ConfigOptions,
 		NegotiatedCapabilities: info.NegotiatedCapabilities,

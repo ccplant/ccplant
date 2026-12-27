@@ -21,12 +21,18 @@ const (
 
 var discardedEvent = json.RawMessage(`{"jsonrpc":"2.0","method":"_ccplant/discarded"}`)
 
+type rewindPoint struct {
+	start        int
+	checkpointID string
+}
+
 type rewindRecord struct {
-	SessionID string           `json:"sessionId"`
-	CursorID  string           `json:"cursorId"`
-	Confirmed bool             `json:"confirmed"`
-	Start     *int             `json:"start,omitempty"`
-	Result    acp.RewindResult `json:"result"`
+	SessionID    string           `json:"sessionId"`
+	CheckpointID string           `json:"checkpointId,omitempty"`
+	CursorID     string           `json:"cursorId"`
+	Confirmed    bool             `json:"confirmed"`
+	Start        *int             `json:"start,omitempty"`
+	Result       acp.RewindResult `json:"result"`
 }
 
 func (b *Bridge) rewindStart(update acp.SessionUpdate) *int {
@@ -60,20 +66,21 @@ func (b *Bridge) rewindStart(update acp.SessionUpdate) *int {
 
 func (b *Bridge) recordRewindPointLocked(params sessionUpdateParams, index int) {
 	if b.rewindPoints == nil {
-		b.rewindPoints = make(map[string]int)
+		b.rewindPoints = make(map[string]rewindPoint)
 	}
 	id := params.Update.CursorID
-	if !params.Update.HasRewindCapability() {
+	checkpointID := params.Update.WorkspaceRewindCheckpoint()
+	if checkpointID == "" || (params.RewindStart == nil && b.rewindPoints[id].checkpointID != checkpointID) {
 		delete(b.rewindPoints, id)
 		return
 	}
 	if params.RewindStart != nil && *params.RewindStart < index && slices.Contains(b.userMessageIndices, *params.RewindStart) {
-		for cursor, start := range b.rewindPoints {
-			if start == *params.RewindStart {
+		for cursor, point := range b.rewindPoints {
+			if point.start == *params.RewindStart {
 				delete(b.rewindPoints, cursor)
 			}
 		}
-		b.rewindPoints[id] = *params.RewindStart
+		b.rewindPoints[id] = rewindPoint{start: *params.RewindStart, checkpointID: checkpointID}
 	}
 }
 
@@ -83,8 +90,7 @@ func (b *Bridge) discardHistoryLocked(start int) {
 	}
 }
 
-// Reports are per-turn snapshots. A conversation cut keeps the workspace at
-// its current state, so reports from retained turns must also be invalidated.
+// Invalidate cached file reports so clients fetch current workspace diffs.
 func (b *Bridge) clearHistoricalFileReportsLocked(end int) {
 	for i, raw := range b.history[:end] {
 		if !bytes.Contains(raw, []byte(`"fileChanges"`)) {
@@ -103,6 +109,10 @@ func (b *Bridge) clearHistoricalFileReportsLocked(end int) {
 	}
 }
 
+func (b *Bridge) supportsRewind() bool {
+	return b.historyFile != "" && b.acp != nil && b.acp.SupportsRewind()
+}
+
 func (b *Bridge) Rewind(ctx context.Context, cursorID string) (acp.RewindResult, error) {
 	if !b.operationMu.TryLock() {
 		return acp.RewindResult{Reason: "busy"}, nil
@@ -115,9 +125,14 @@ func (b *Bridge) Rewind(ctx context.Context, cursorID string) (acp.RewindResult,
 		b.drainUpdates()
 	}
 	b.histMu.RLock()
-	start, known := b.rewindPoints[cursorID]
+	point, known := b.rewindPoints[cursorID]
+	b.cursorMu.RLock()
+	advertised := slices.ContainsFunc(b.cursors, func(cursor Cursor) bool {
+		return cursor.ID == cursorID && cursor.rewindCheckpoint == point.checkpointID
+	})
+	b.cursorMu.RUnlock()
 	b.histMu.RUnlock()
-	if b.acp == nil || !b.acp.SupportsRewind() || !known {
+	if !b.supportsRewind() || !known || !advertised {
 		return acp.RewindResult{}, errors.New("rewind point is unavailable")
 	}
 	b.statusMu.RLock()
@@ -133,14 +148,15 @@ func (b *Bridge) Rewind(ctx context.Context, cursorID string) (acp.RewindResult,
 	// A disconnected browser must not interrupt the destructive operation.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
-	record := rewindRecord{SessionID: b.sessionId, CursorID: cursorID, Confirmed: true}
+	record := rewindRecord{SessionID: b.sessionId, CursorID: cursorID, CheckpointID: point.checkpointID, Confirmed: true}
 	if err := b.publishRewind(rewindPendingEvent, record); err != nil {
+		b.rewindUncertain = true
 		return acp.RewindResult{}, err
 	}
-	result, err := b.acp.Rewind(ctx, cursorID)
+	result, err := b.acp.Rewind(ctx, cursorID, point.checkpointID)
 	if err != nil {
 		var rpcErr *jsonrpc.RPCError
-		if !errors.As(err, &rpcErr) || (rpcErr.Code != -32602 && rpcErr.Code != -32601 && rpcErr.Code != -32002) {
+		if !errors.As(err, &rpcErr) || (rpcErr.Code != -32602 && rpcErr.Code != -32601) {
 			b.rewindUncertain = true
 			return acp.RewindResult{}, err
 		}
@@ -148,7 +164,7 @@ func (b *Bridge) Rewind(ctx context.Context, cursorID string) (acp.RewindResult,
 	}
 	record.Result = result
 	if result.Rewound {
-		record.Start = &start
+		record.Start = &point.start
 	}
 	if err := b.publishRewind(rewindEvent, record); err != nil {
 		b.rewindUncertain = true
@@ -283,5 +299,12 @@ func (b *Bridge) persistRewindIntent(raw json.RawMessage) error {
 	if err := errors.Join(file.Sync(), file.Close()); err != nil {
 		return err
 	}
-	return os.Rename(file.Name(), b.historyFile)
+	if err := os.Rename(file.Name(), b.historyFile); err != nil {
+		return err
+	}
+	directory, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	return errors.Join(directory.Sync(), directory.Close())
 }

@@ -60,7 +60,7 @@ func AIRCapabilitiesMeta() map[string]interface{} {
 		"jetbrains": map[string]interface{}{
 			"air": map[string]interface{}{
 				"version":      1,
-				"capabilities": []string{"asyncTasks", sessionRewindCapability, "recommendedValue", "sessionFailure", "diffPatch", fileChangeReportCapability, customInstructionsCapability, nativeSubagentSessionsCapability},
+				"capabilities": []string{"asyncTasks", workspaceRewindCapability, "recommendedValue", "sessionFailure", "diffPatch", fileChangeReportCapability, customInstructionsCapability, nativeSubagentSessionsCapability},
 			},
 		},
 	}

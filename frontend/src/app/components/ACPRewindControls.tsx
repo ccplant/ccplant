@@ -9,6 +9,8 @@ const refusalMessages: Record<string, string> = {
   backgroundWork: 'バックグラウンドタスクやサブエージェントが完了してから再試行してください。',
   beforeCompaction: 'この地点は直近の会話圧縮より前にあります。',
   pointUnavailable: 'この地点は利用できなくなりました。巻き戻し地点を再読み込みしてください。',
+  workspaceConflict: 'ワークスペースに競合する変更があるため、巻き戻しを中止しました。',
+  workspaceUnverifiable: 'ワークスペースのチェックポイントを検証できないため、巻き戻しを中止しました。',
   persistFailed: 'エージェントが巻き戻し結果を保存できませんでした。',
 };
 
@@ -47,7 +49,7 @@ export default function ACPRewindControls({ client, sessionId, acpSessionId, dis
     const point = points?.find(point => point.rewindCursorId === cursor);
     if (!acpSessionId || !point) return;
     const label = point.preview || `メッセージ ${point.index + 1}`;
-    if (!window.confirm(`「${label}」から後の会話を削除します。この操作は元に戻せません。ワークスペースのファイルは現在の状態のままです。巻き戻しますか？`)) return;
+    if (!window.confirm(`「${label}」以降の会話を削除し、ワークスペースをその直前のチェックポイントに戻します。競合する変更がある場合やチェックポイントを検証できない場合は中止します。この操作は元に戻せません。巻き戻しますか？`)) return;
     setPending(true);
     setFeedback(null);
     try {
