@@ -275,7 +275,7 @@ func (c *Client) handleSessionUpdate(raw json.RawMessage) {
 	c.updateMu.Lock()
 	// Keep task lifecycle events in the same FIFO as transcript updates. A
 	// dropped completion can leave a finished turn running indefinitely.
-	if len(c.pendingUpdates) >= 64 && !c.keepQueuedUpdate(update.Kind) {
+	if len(c.pendingUpdates) >= 64 && !update.Replayed && !c.keepQueuedUpdate(update.Kind) {
 		c.updateMu.Unlock()
 		log.Printf("[acp] update queue full, dropping update kind=%s", update.Kind)
 		return
@@ -467,17 +467,21 @@ func (c *Client) LoadSession(ctx context.Context, sessionId, cwd string, mcpServ
 }
 
 func (c *Client) LoadSessionWithInstructions(ctx context.Context, sessionId, cwd string, mcpServers []McpServer, instructions string) error {
+	return c.RestoreSession(ctx, "session/load", sessionId, cwd, mcpServers, instructions, "")
+}
+
+func (c *Client) RestoreSession(ctx context.Context, method, sessionId, cwd string, mcpServers []McpServer, instructions, cursorID string) error {
 	meta, err := c.customInstructionsMeta(instructions)
 	if err != nil {
 		return err
 	}
 	if !filepath.IsAbs(cwd) {
-		return fmt.Errorf("acp session/load: cwd must be absolute")
+		return fmt.Errorf("acp %s: cwd must be absolute", method)
 	}
 	if mcpServers == nil {
 		mcpServers = []McpServer{}
 	}
-	params := SessionLoadParams{Meta: meta, SessionId: sessionId, Cwd: cwd, McpServers: mcpServers}
+	params := SessionLoadParams{Meta: meta, SessionId: sessionId, Cwd: cwd, McpServers: mcpServers, CursorID: cursorID}
 	c.mu.Lock()
 	c.loadingRoot = sessionId
 	c.children = nil
@@ -485,7 +489,7 @@ func (c *Client) LoadSessionWithInstructions(ctx context.Context, sessionId, cwd
 	c.loadingSession.Store(true)
 	var result SessionLoadResult
 	var parseErr error
-	err = c.callSessionSetup(ctx, "session/load", params, meta != nil, func(response *jsonrpc.Message) {
+	err = c.callSessionSetup(ctx, method, params, meta != nil, func(response *jsonrpc.Message) {
 		defer c.loadingSession.Store(false)
 		if response.Error != nil {
 			return
@@ -501,7 +505,10 @@ func (c *Client) LoadSessionWithInstructions(ctx context.Context, sessionId, cwd
 		c.loadingRoot = ""
 		c.children = nil
 		c.mu.Unlock()
-		return fmt.Errorf("acp session/load: %w", errors.Join(err, parseErr))
+		c.updateMu.Lock()
+		c.pendingUpdates = nil
+		c.updateMu.Unlock()
+		return fmt.Errorf("acp %s: %w", method, errors.Join(err, parseErr))
 	}
 	c.refreshKnownModels(ctx, sessionId)
 	if c.verbose {
