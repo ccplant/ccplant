@@ -454,7 +454,7 @@ export class ACPServerClient {
           return;
         }
         if (msg.method === 'session/update') {
-          const acpParams = msg.params as { sessionId: string; update: ACPSessionUpdate; time?: string };
+          const acpParams = msg.params as { sessionId: string; update: ACPSessionUpdate; time?: string; replayed?: boolean };
           const update = acpParams?.update;
           if (!update) return;
           const now = acpParams?.time || new Date().toISOString();
@@ -562,7 +562,7 @@ export class ACPServerClient {
             case 'async_task_state_update':
             case 'compaction_update':
             case 'compaction_summary_chunk': {
-              const message = sessionEventMessage(update, nextId(), now);
+              const message = sessionEventMessage(update, nextId(), now, acpParams.replayed);
               if (message) callbacks.onMessage(message);
               break;
             }
@@ -609,7 +609,7 @@ export class ACPServerClient {
             }
 
             case 'session_info_update': {
-              const message = sessionEventMessage(update, nextId(), now);
+              const message = sessionEventMessage(update, nextId(), now, acpParams.replayed);
               if (message) {
                 streamingMsgId = null;
                 streamingThoughtId = null;
