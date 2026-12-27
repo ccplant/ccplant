@@ -27,6 +27,7 @@ import (
 )
 
 type slackPostingGrant struct {
+	BotRevision                                             string
 	SessionID, BindingID                                    string
 	ProfileVersion                                          int
 	ProfileCreated, BotCreated, BotVersion, SettingsVersion int64
@@ -130,6 +131,7 @@ func (s *SlackPostingController) bind(ctx context.Context, id, principal string,
 		if err != nil {
 			return err
 		}
+		grant.BotRevision = bot.Revision()
 		grant.BotVersion, grant.BotCreated = bot.UpdatedAt().UnixNano(), bot.CreatedAt().UnixNano()
 		grant.BotOwner, grant.BotScope, grant.BotTeam = bot.UserID(), bot.Scope(), bot.TeamID()
 	}
@@ -141,7 +143,7 @@ func (s *SlackPostingController) bind(ctx context.Context, id, principal string,
 
 func (s *SlackPostingController) authorizedBot(ctx context.Context, grant slackPostingGrant) (*entities.SlackBot, error) {
 	bot, err := s.bots.Get(ctx, grant.Policy.SlackBotID)
-	if err != nil || bot == nil || bot.Status() != entities.SlackBotStatusActive {
+	if err != nil || !bot.ValidOwner() || bot.ID() != grant.Policy.SlackBotID || bot.Status() != entities.SlackBotStatusActive {
 		return nil, echo.ErrForbidden
 	}
 	if bot.Scope() == entities.ScopeTeam {
@@ -308,7 +310,7 @@ func (s *SlackPostingController) handleAPI(c echo.Context, method string) error 
 	} else {
 		var bot *entities.SlackBot
 		bot, err = s.authorizedBot(ctx, grant)
-		if err == nil && grant.BotVersion == bot.UpdatedAt().UnixNano() && grant.BotCreated == bot.CreatedAt().UnixNano() {
+		if err == nil && grant.BotRevision == bot.Revision() && grant.BotVersion == bot.UpdatedAt().UnixNano() && grant.BotCreated == bot.CreatedAt().UnixNano() {
 			token, err = s.resolveToken(ctx, bot)
 		}
 	}
@@ -511,7 +513,7 @@ func (s *SlackPostingController) postingAccess(c echo.Context, method string) (p
 		}
 	} else {
 		bot, err := s.authorizedBot(ctx, g)
-		if err != nil || bot.ID() != g.Policy.SlackBotID || bot.UserID() != g.BotOwner || bot.Scope() != g.BotScope || bot.TeamID() != g.BotTeam || bot.CreatedAt().UnixNano() != g.BotCreated || bot.UpdatedAt().UnixNano() != g.BotVersion {
+		if err != nil || bot.ID() != g.Policy.SlackBotID || bot.UserID() != g.BotOwner || bot.Scope() != g.BotScope || bot.TeamID() != g.BotTeam || bot.CreatedAt().UnixNano() != g.BotCreated || bot.Revision() != g.BotRevision || bot.UpdatedAt().UnixNano() != g.BotVersion {
 			return denied, echo.ErrForbidden
 		}
 	}

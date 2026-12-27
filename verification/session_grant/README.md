@@ -46,3 +46,5 @@
 prepareLifecycle は待機後に現行割当を照合し、queue は Manager と Runner の宛先分離、phase は保存済み段階の一致を表す。再起動設定は本人または所属チームが確定した同じ要求 ID の restarting 段階に限り Runner の応答へ展開する。Manager の制御キューには渡さない。
 Runner は自身の ID と世代、期限を検査してエージェントと付随処理を止め、同じ Runner で再開する。休止中も制御接続と Pod は残る。Sandbox や Docker を変更する再起動は別の割当を必要とするため、停止前に拒否する。
 TestSessionGrantLifecycleDelivery、TestRuntimeLifecycleBoundToRunner、api.session.route-state-machine でこの境界を検証する。
+
+再開では StageResume が更新した設定を要求 ID と Session に結び付けて暗号化し、Redis に最長 2 分だけ保持する。処理終了時に削除する。ReadResume は対応する runtime の資格情報で復号し、世代・割当と所有者の照合後に Runner へ返す。TestSessionResumeReference は別の資格情報による取得と削除後の再取得を拒否する。

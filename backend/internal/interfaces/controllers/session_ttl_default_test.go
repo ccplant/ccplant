@@ -2,14 +2,12 @@ package controllers
 
 import (
 	"context"
-	"github.com/takutakahashi/agentapi-proxy/pkg/executiontoken"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
-
-	"k8s.io/client-go/kubernetes/fake"
 
 	"github.com/labstack/echo/v4"
 	"github.com/stretchr/testify/require"
@@ -19,6 +17,8 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	sessionuc "github.com/takutakahashi/agentapi-proxy/internal/usecases/session"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
+	"github.com/takutakahashi/agentapi-proxy/pkg/executiontoken"
+	"k8s.io/client-go/kubernetes/fake"
 )
 
 type sessionTTLDefaultManager struct{ triggerIdentityManager }
@@ -78,6 +78,7 @@ func TestStartAppliesDefaultSessionTTL(t *testing.T) {
 	slackbot := &executiontoken.ExecutionClaims{SlackBotID: "bot"}
 	all := []SessionControllerOption{WithScheduleSessionTTL("24h"), WithWebhookSessionTTL("48h"), WithInteractiveSessionTTL("168h"), WithSlackbotSessionTTL("72h")}
 	slackBotEntity := entities.NewSlackBot("bot", "bot", "owner")
+	slackBotEntity.SetRevision("r1")
 	slackBotEntity.SetAllowedUserIDs([]string{"U1"})
 	slackOptions := append(append([]SessionControllerOption{}, all...), WithSlackBotRepository(&triggerSlackBotRepo{bot: slackBotEntity}))
 	cases := []struct {
@@ -94,7 +95,7 @@ func TestStartAppliesDefaultSessionTTL(t *testing.T) {
 		{name: "schedule oneshot", claims: schedule, options: all, body: `{"params":{"oneshot":true}}`, want: "1m"},
 		{name: "schedule without schedule default", claims: schedule, options: []SessionControllerOption{WithWebhookSessionTTL("48h"), WithInteractiveSessionTTL("168h")}, body: `{}`, want: ""},
 		{name: "webhook without webhook default", claims: webhook, options: []SessionControllerOption{WithScheduleSessionTTL("24h"), WithInteractiveSessionTTL("168h")}, body: `{}`, want: ""},
-		{name: "slackbot", claims: slackbot, options: slackOptions, body: `{"tags":{"slack_channel":"C1","slack_thread_ts":"1.2","slack_workspace_id":"T1","slack_member_id":"U1","slack_delivery_transport":"worker-rpc-v1"}}`, want: "72h"},
+		{name: "slackbot", claims: slackbot, options: slackOptions, body: `{"tags":{"slackbot_revision":"r1","slack_channel":"C1","slack_thread_ts":"1.2","slack_workspace_id":"T1","slack_member_id":"U1","slack_delivery_transport":"worker-rpc-v1"}}`, want: "72h"},
 		{name: "interactive without ttl", options: all, body: `{}`, want: "168h"},
 		{name: "interactive with own ttl", options: all, body: `{"params":{"session_ttl":"2h"}}`, want: "2h"},
 		{name: "interactive with trigger tag", options: all, body: `{"tags":{"schedule_id":"forged"}}`, want: "168h"},
@@ -106,12 +107,33 @@ func TestStartAppliesDefaultSessionTTL(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.claims != nil && tc.claims.WebhookID != "" {
+				w := entities.NewWebhook(tc.claims.WebhookID, "ttl", "owner", entities.WebhookTypeCustom)
+				w.SetRevision("revision")
+				w.SetTriggers([]entities.WebhookTrigger{entities.NewWebhookTrigger("trigger", "ttl")})
+				tc.options = append(append([]SessionControllerOption{}, tc.options...), WithGitHubWebhookRepository(&webhookStartFixture{w: w}))
+				var body entities.StartRequest
+				require.NoError(t, json.Unmarshal([]byte(tc.body), &body))
+				body.Scope = entities.ScopeUser
+				body.Tags = map[string]string{"webhook_id": w.ID(), "webhook_revision": w.Revision(), "trigger_id": "trigger"}
+				data, err := json.Marshal(body)
+				require.NoError(t, err)
+				tc.body = string(data)
+				claims := *tc.claims
+				claims.ExecutionID, claims.WebhookTriggerID, claims.WebhookRevision = "execution", "trigger", w.Revision()
+				claims.WebhookRequestHash = executiontoken.WebhookRequestDigest(body)
+				tc.claims = &claims
+			}
 			request := httptest.NewRequest(http.MethodPost, "/start", strings.NewReader(tc.body))
 			request.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
 			recorder := httptest.NewRecorder()
 			c := echo.New().NewContext(request, recorder)
 			if tc.claims != nil {
 				claims := *tc.claims
+				if claims.SlackBotID != "" {
+					claims.SlackBotRevision = "r1"
+					claims.SlackRequestHash = slackBodyDigest(t, tc.body)
+				}
 				claims.SessionID, claims.UserID, claims.Scope = "session", "owner", entities.ScopeUser
 				c.Set("trigger_execution_claims", claims)
 			}
@@ -119,6 +141,9 @@ func TestStartAppliesDefaultSessionTTL(t *testing.T) {
 			authenticateSessionFixture(c)
 			creator := &triggerIdentityCreator{}
 			controller := NewSessionController(sessionTTLDefaultManager{}, creator, append(append([]SessionControllerOption{}, tc.options...), WithScheduleExecutionManager(allowScheduleStart{}))...)
+			if tc.claims != nil && tc.claims.SlackBotID != "" {
+				controller.scheduleManager = &schedulemodule.KubernetesManager{}
+			}
 			require.NoError(t, controller.StartSession(c))
 			require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
 			require.Equal(t, tc.want, sessionuc.ResolveSessionTTL(creator.request.Params))

@@ -36,6 +36,7 @@ func (wc *WorkerControlController) deliveryBinding(ctx context.Context, id strin
 	b = entities.DeliveryBinding{BotID: bot.ID(), Channel: a.Channel, ThreadTS: a.ThreadTS, WorkspaceID: a.WorkspaceID, MemberID: a.MemberID, ReplyMemberID: reply, Owner: session.UserID(), Team: session.TeamID(), Scope: session.Scope(), SessionStarted: session.StartedAt().UnixNano(), Purpose: purpose}
 	home := strings.HasPrefix(bot.ID(), slackHomeBotIDPrefix)
 	if !home {
+		b.BotRevision = bot.Revision()
 		b.BotVersion = bot.UpdatedAt().UnixNano()
 		b.BotCreated = bot.CreatedAt().UnixNano()
 	}

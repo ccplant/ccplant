@@ -746,12 +746,20 @@ func NewServer(cfg *config.Config, verbose bool) *Server {
 			notificationSvc.GetStorage(),
 			"", // Use default prefix
 		)
-		notificationSvc.SetSecretSyncer(syncer)
-		notificationSvc.SetSubscriptionReader(syncer)
-		notificationSvc.SetSubscriptionWriter(syncer)
+		notificationSvc.SetStore(syncer)
+		notificationSvc.SetPreferences(func(ctx context.Context, owner string) (notification.Preferences, error) {
+			stored, err := settingsRepo.FindByName(settingsaccess.Notification(ctx, owner), owner)
+			if errors.Is(err, portrepos.ErrSettingsNotFound) {
+				return notification.Preferences{}, nil
+			}
+			if err != nil || stored == nil || stored.Name() != owner {
+				return notification.Preferences{}, notification.ErrStale
+			}
+			return notification.Preferences{Revision: stored.SettingsRevision(), Channels: stored.NotificationChannels(), Slack: stored.SlackUserID()}, nil
+		})
 		log.Printf("Notification subscription persistence configured (read+write)")
 		if k8sMgr, ok := s.sessionManager.(*services.KubernetesSessionManager); ok {
-			k8sMgr.SetCodexAuthNotifier(notificationSvc.SendNotificationToUser)
+			k8sMgr.SetCodexAuthNotifier(notificationSvc.NotifyCodex)
 		}
 	}
 

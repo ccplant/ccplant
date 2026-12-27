@@ -777,6 +777,10 @@ func (h *SlackBotEventHandler) processEvent(ctx context.Context, botID string, p
 	// The result is used directly to populate RepoInfo in the LaunchRequest;
 	// the tag is set only as informational metadata.
 	detectedRepo := parseRepository(event.Text)
+	// A message cannot select a repository for a persisted automation.
+	if bot != nil && bot.Revision() != "" {
+		detectedRepo = ""
+	}
 
 	// Determine the effective repository for this session.
 	// Priority: session_config.params.repo_full_name (static bot config) > message auto-detection.
@@ -804,6 +808,12 @@ func (h *SlackBotEventHandler) processEvent(ctx context.Context, botID string, p
 				tags[k] = v
 			}
 		}
+	}
+	if bot != nil && bot.Revision() != "" {
+		if !fixedReferences(SessionReferences(bot)) {
+			return fmt.Errorf("invalid SlackBot references")
+		}
+		tags["slackbot_revision"] = bot.Revision()
 	}
 	triggeredUserID := strings.TrimSpace(tags["username"])
 	tags["triggered_user_id"] = triggeredUserID
@@ -922,6 +932,12 @@ func (h *SlackBotEventHandler) processEvent(ctx context.Context, botID string, p
 		waitForTurn()
 		defer releaseTurn()
 		bgCtx := context.WithoutCancel(asyncCtx)
+		if bot != nil && bot.Revision() != "" {
+			current, err := h.repo.Get(bgCtx, bot.ID())
+			if err != nil || !current.ValidOwner() || current.ID() != bot.ID() || current.Revision() != bot.Revision() || current.Status() != entities.SlackBotStatusActive && !h.assumeActive {
+				return
+			}
+		}
 
 		if h.dryRun {
 			log.Printf("[SLACKBOT] [DRY-RUN] Would create session: id=%s, channel=%s, thread=%s, agentType=%s, scope=%s",

@@ -30,6 +30,7 @@ type apiTokenRecord struct {
 	legacySessionPoolPermissions      bool
 	legacyAPITokenPermissions         bool
 	legacyWebhookPermissions          bool
+	legacySlackBotPermissions         bool
 	legacySchedulePermissions         bool
 	legacySessionManagerPermissions   bool
 	legacySessionPermissions          bool
@@ -39,6 +40,7 @@ type apiTokenRecord struct {
 	legacyTeamPermissions             bool
 	legacyMembershipPermissions       bool
 	legacyRunnerPermissions           bool
+	legacyNotificationPermissions     bool
 	legacySessionSecretPermissions    bool
 	legacySandboxDomainPermissions    bool
 	legacySandboxPolicyPermissions    bool
@@ -253,6 +255,7 @@ func (s *SimpleAuthService) ReconcileAPITokens(ctx context.Context) error {
 			legacySessionPoolPermissions:      t.HasLegacySessionPoolPermissions(),
 			legacyAPITokenPermissions:         t.HasLegacyAPITokenPermissions(),
 			legacyWebhookPermissions:          t.HasLegacyWebhookPermissions(),
+			legacySlackBotPermissions:         t.HasLegacySlackBotPermissions(),
 			legacySchedulePermissions:         t.HasLegacySchedulePermissions(),
 			legacySessionManagerPermissions:   t.HasLegacySessionManagerPermissions(),
 			legacySessionPermissions:          t.HasLegacySessionPermissions(),
@@ -262,6 +265,7 @@ func (s *SimpleAuthService) ReconcileAPITokens(ctx context.Context) error {
 			legacyTeamPermissions:             t.HasLegacyTeamPermissions(),
 			legacyMembershipPermissions:       t.HasLegacyMembershipPermissions(),
 			legacyRunnerPermissions:           t.HasLegacyRunnerPermissions(),
+			legacyNotificationPermissions:     t.HasLegacyNotificationPermissions(),
 			legacySessionSecretPermissions:    t.HasLegacySessionSecretPermissions(),
 			legacySandboxDomainPermissions:    t.HasLegacySandboxDomainPermissions(),
 			legacySandboxPolicyPermissions:    t.HasLegacySandboxPolicyPermissions(),
@@ -559,6 +563,7 @@ func (s *SimpleAuthService) authenticateAPITokenRepositoryMiss(ctx context.Conte
 		legacySessionPoolPermissions:      token.HasLegacySessionPoolPermissions(),
 		legacyAPITokenPermissions:         token.HasLegacyAPITokenPermissions(),
 		legacyWebhookPermissions:          token.HasLegacyWebhookPermissions(),
+		legacySlackBotPermissions:         token.HasLegacySlackBotPermissions(),
 		legacySchedulePermissions:         token.HasLegacySchedulePermissions(),
 		legacySessionManagerPermissions:   token.HasLegacySessionManagerPermissions(),
 		legacySessionPermissions:          token.HasLegacySessionPermissions(),
@@ -568,6 +573,7 @@ func (s *SimpleAuthService) authenticateAPITokenRepositoryMiss(ctx context.Conte
 		legacyTeamPermissions:             token.HasLegacyTeamPermissions(),
 		legacyMembershipPermissions:       token.HasLegacyMembershipPermissions(),
 		legacyRunnerPermissions:           token.HasLegacyRunnerPermissions(),
+		legacyNotificationPermissions:     token.HasLegacyNotificationPermissions(),
 		legacySessionSecretPermissions:    token.HasLegacySessionSecretPermissions(),
 		legacySandboxDomainPermissions:    token.HasLegacySandboxDomainPermissions(),
 		legacySandboxPolicyPermissions:    token.HasLegacySandboxPolicyPermissions(),
@@ -634,6 +640,9 @@ func validateAPITokenRecord(ctx context.Context, rec *apiTokenRecord, localUsers
 				user.AddPermission(entities.PermissionWebhookTeamCreate)
 				user.AddPermission(entities.PermissionWebhookTransfer)
 			}
+			if rec.legacySlackBotPermissions && user.IsAdmin() {
+				user.AddPermission(entities.PermissionSlackBotTransfer)
+			}
 			if rec.legacySchedulePermissions && user.IsAdmin() && !slices.Contains(user.Permissions(), entities.PermissionScheduleTeamCreate) {
 				user.SetPermissions(append(user.Permissions(), entities.PermissionScheduleTeamCreate))
 			}
@@ -660,6 +669,9 @@ func validateAPITokenRecord(ctx context.Context, rec *apiTokenRecord, localUsers
 			}
 			if rec.legacyMembershipPermissions && user.IsAdmin() {
 				user.SetPermissions(entities.InheritLegacyMembershipPermissions(user.Permissions(), true))
+			}
+			if rec.legacyNotificationPermissions && user.IsAdmin() {
+				user.SetPermissions(entities.InheritLegacyNotificationPermissions(user.Permissions(), true))
 			}
 			if rec.legacyRunnerPermissions && user.IsAdmin() {
 				user.SetPermissions(entities.InheritLegacyRunnerPermissions(user.Permissions(), true))
@@ -730,6 +742,7 @@ func (s *SimpleAuthService) LoadAPIToken(ctx context.Context, token *entities.AP
 		legacySessionPoolPermissions:      token.HasLegacySessionPoolPermissions(),
 		legacyAPITokenPermissions:         token.HasLegacyAPITokenPermissions(),
 		legacyWebhookPermissions:          token.HasLegacyWebhookPermissions(),
+		legacySlackBotPermissions:         token.HasLegacySlackBotPermissions(),
 		legacySchedulePermissions:         token.HasLegacySchedulePermissions(),
 		legacySessionManagerPermissions:   token.HasLegacySessionManagerPermissions(),
 		legacySessionPermissions:          token.HasLegacySessionPermissions(),
@@ -739,6 +752,7 @@ func (s *SimpleAuthService) LoadAPIToken(ctx context.Context, token *entities.AP
 		legacyTeamPermissions:             token.HasLegacyTeamPermissions(),
 		legacyMembershipPermissions:       token.HasLegacyMembershipPermissions(),
 		legacyRunnerPermissions:           token.HasLegacyRunnerPermissions(),
+		legacyNotificationPermissions:     token.HasLegacyNotificationPermissions(),
 		legacySessionSecretPermissions:    token.HasLegacySessionSecretPermissions(),
 		legacySandboxDomainPermissions:    token.HasLegacySandboxDomainPermissions(),
 		legacySandboxPolicyPermissions:    token.HasLegacySandboxPolicyPermissions(),
@@ -787,7 +801,7 @@ func (s *SimpleAuthService) ValidatePermission(ctx context.Context, user *entiti
 		return errors.New("user cannot be nil")
 	}
 
-	if slices.Contains(entities.SessionPoolPermissions(), permission) {
+	if slices.Contains(entities.NotificationPermissions(), permission) || slices.Contains(entities.SessionPoolPermissions(), permission) {
 		if user.HasPermission(permission) {
 			return nil
 		}

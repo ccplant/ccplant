@@ -1354,10 +1354,11 @@ func (c *SessionProfileController) authorizePostingChange(ec echo.Context, profi
 		default:
 			return echo.ErrForbidden
 		}
+		revision := bot.Revision()
 		created, updated, owner, team, scope := bot.CreatedAt(), bot.UpdatedAt(), bot.UserID(), bot.TeamID(), bot.Scope()
 		current = func(check context.Context) bool {
 			live, err := c.postingBots.Get(check, policy.SlackBotID)
-			return err == nil && live != nil && live.ID() == policy.SlackBotID && live.Status() == entities.SlackBotStatusActive && live.CreatedAt().Equal(created) && live.UpdatedAt().Equal(updated) && live.UserID() == owner && live.TeamID() == team && live.Scope() == scope
+			return err == nil && live != nil && live.ID() == policy.SlackBotID && live.Revision() == revision && live.Status() == entities.SlackBotStatusActive && live.CreatedAt().Equal(created) && live.UpdatedAt().Equal(updated) && live.UserID() == owner && live.TeamID() == team && live.Scope() == scope
 		}
 	}
 	bound, ok := auth.AuthorizePostingConfiguration(ctx, profile, next, current)

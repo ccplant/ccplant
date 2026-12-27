@@ -6466,7 +6466,7 @@
     "/notification/subscribe": {
       "post": {
         "summary": "Subscribe to push notifications",
-        "description": "Registers a Web Push subscription for receiving notifications.",
+        "description": "Requires notification:subscribe. Registers a Web Push subscription for receiving notifications.",
         "operationId": "subscribeNotification",
         "tags": [
           "Notifications"
@@ -6490,12 +6490,15 @@
           },
           "401": {
             "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Insufficient permission or invalid scope"
           }
         }
       },
       "get": {
         "summary": "Get push subscriptions",
-        "description": "Returns the current user's push notification subscriptions.",
+        "description": "Requires notification:list_subscriptions. Returns the current user's push notification subscriptions.",
         "operationId": "getSubscriptions",
         "tags": [
           "Notifications"
@@ -6506,14 +6509,10 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "properties": {
-                    "subscriptions": {
-                      "type": "array",
-                      "items": {
-                        "$ref": "#/components/schemas/PushSubscription"
-                      }
-                    }
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "description": "Own subscription metadata, without push keys"
                   }
                 }
               }
@@ -6521,12 +6520,15 @@
           },
           "401": {
             "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Insufficient permission or invalid scope"
           }
         }
       },
       "delete": {
         "summary": "Unsubscribe from push notifications",
-        "description": "Removes a Web Push subscription.",
+        "description": "Requires notification:unsubscribe. Removes a Web Push subscription.",
         "operationId": "unsubscribeNotification",
         "tags": [
           "Notifications"
@@ -6541,6 +6543,10 @@
                   "endpoint": {
                     "type": "string",
                     "description": "The push subscription endpoint to unsubscribe"
+                  },
+                  "subscription_id": {
+                    "type": "string",
+                    "description": "If supplied, delete only this registration. A replaced registration returns 404."
                   }
                 },
                 "required": [
@@ -6556,6 +6562,86 @@
           },
           "401": {
             "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Insufficient permission or invalid scope"
+          }
+        }
+      }
+    },
+    "/notifications/history/{id}/read": {
+      "post": {
+        "summary": "Mark a delivered notification as read",
+        "description": "Requires notification:mark_read for the current user.",
+        "operationId": "markNotificationRead",
+        "tags": [
+          "Notifications"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Read"
+          },
+          "403": {
+            "description": "Permission denied"
+          },
+          "404": {
+            "description": "No matching delivered notification"
+          }
+        }
+      }
+    },
+    "/notifications/webhook": {
+      "post": {
+        "summary": "Process an owned session event",
+        "description": "Requires notification:webhook. Team sessions do not fan out to personal devices.",
+        "operationId": "notificationWebhook",
+        "tags": [
+          "Notifications"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "session_id",
+                  "event_type"
+                ],
+                "properties": {
+                  "session_id": {
+                    "type": "string"
+                  },
+                  "event_type": {
+                    "type": "string"
+                  },
+                  "data": {
+                    "type": "object"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Processed"
+          },
+          "403": {
+            "description": "Permission denied"
+          },
+          "404": {
+            "description": "Session unavailable"
           }
         }
       }
@@ -6563,7 +6649,7 @@
     "/notifications/history": {
       "get": {
         "summary": "Get notification history",
-        "description": "Returns the history of notifications for the current user.",
+        "description": "Requires notification:history. Returns the history of notifications for the current user.",
         "operationId": "getNotificationHistory",
         "tags": [
           "Notifications"
@@ -6589,6 +6675,9 @@
           },
           "401": {
             "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Insufficient permission or invalid scope"
           }
         }
       }
@@ -6596,7 +6685,7 @@
     "/notifications/send": {
       "post": {
         "summary": "Send a push notification",
-        "description": "Sends a push notification to subscribers of a session or to a specific user. Either session_id or user_id must be provided.",
+        "description": "Requires notification:send. Sends a push notification to the personal session owner or the caller. Direct delivery to another user requires admin status. Either session_id or user_id must be provided.",
         "operationId": "sendNotification",
         "tags": [
           "Notifications"
@@ -6644,6 +6733,9 @@
           },
           "500": {
             "description": "Failed to send notification"
+          },
+          "403": {
+            "description": "Insufficient permission or invalid scope"
           }
         }
       }

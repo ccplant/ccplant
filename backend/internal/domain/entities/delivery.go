@@ -66,6 +66,7 @@ type DeliveryTrace struct {
 // Delivery is one durable outbox item. Payload is destination-specific JSON;
 // credentials are never persisted in it.
 type DeliveryBinding struct {
+	BotRevision                                                    string
 	BotID, Channel, ThreadTS, WorkspaceID, MemberID, ReplyMemberID string
 	Owner, Team                                                    string
 	Scope                                                          ResourceScope

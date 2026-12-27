@@ -391,7 +391,9 @@ func (s *JSONStorage) GetNotificationHistory(userID string, limit, offset int, f
 		return nil, 0, err
 	}
 
-	// Apply filters
+	return filterHistory(allNotifications, limit, offset, filters)
+}
+func filterHistory(allNotifications []NotificationHistory, limit, offset int, filters map[string]string) ([]NotificationHistory, int, error) {
 	var filteredNotifications []NotificationHistory
 	for _, notification := range allNotifications {
 		// Apply filters
