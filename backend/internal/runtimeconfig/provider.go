@@ -213,7 +213,7 @@ func applySections(cfg *config.Config, sections map[string]interface{}) error {
 			}
 		}
 		if github.Enterprise != nil && github.Enterprise.BaseURL != nil {
-			cfg.Auth.GitHub.BaseURL = *github.Enterprise.BaseURL
+			*cfg.Auth.GitHub = cfg.Auth.GitHub.ForConnection(cfg.Auth.GitHub.ConnectionID, *github.Enterprise.BaseURL)
 		}
 	}
 

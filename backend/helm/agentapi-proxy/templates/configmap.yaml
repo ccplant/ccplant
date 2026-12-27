@@ -11,6 +11,9 @@ data:
     github:
       {{- if .Values.authConfig.github.user_mapping }}
       user_mapping:
+        {{- with .Values.authConfig.github.user_mapping.admin_user_ids }}
+        admin_user_ids: {{ . | toJson }}
+        {{- end }}
         {{- if .Values.authConfig.github.user_mapping.default_role }}
         default_role: {{ .Values.authConfig.github.user_mapping.default_role | quote }}
         {{- end }}

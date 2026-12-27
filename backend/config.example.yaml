@@ -64,6 +64,7 @@ auth:
     user_mapping:
       default_role: "user"
       default_permissions: ["session:create"]
+      admin_user_ids: [] # Numeric IDs on the configured GitHub API
       team_role_mapping: {}
     
     # OAuth configuration

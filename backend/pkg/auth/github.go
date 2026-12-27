@@ -9,6 +9,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -276,16 +277,17 @@ func (p *GitHubAuthProvider) authenticateUncached(ctx context.Context, token str
 
 	user.Teams = teams
 
-	// GitHub authentication is fail-closed by default: a valid GitHub token alone
-	// is not enough. Unless explicitly allowed, the user must belong to at least
-	// one team configured in team_role_mapping. getUserTeamsOptimized only returns
-	// memberships that match those configured rules, including wildcard rules.
-	if len(teams) == 0 && !p.config.UserMapping.AllowUsersWithoutTeam {
+	configuredAdmin := user.ID > 0 && slices.Contains(p.config.UserMapping.AdminUserIDs, user.ID)
+	// Require a configured team unless the deployment explicitly allows this user.
+	if len(teams) == 0 && !p.config.UserMapping.AllowUsersWithoutTeam && !configuredAdmin {
 		return nil, fmt.Errorf("user %q does not belong to any configured team", user.Login)
 	}
 
 	// Map user permissions based on team memberships
 	role, permissions, envFile := p.mapUserPermissions(teams)
+	if configuredAdmin {
+		role = "admin"
+	}
 
 	// Load environment variables from team-specific env file if specified
 	if envFile != "" {

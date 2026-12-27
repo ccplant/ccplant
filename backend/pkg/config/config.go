@@ -85,6 +85,17 @@ type GitHubAuthConfig struct {
 	TeamDiscoveryPatterns []string `json:"-" mapstructure:"-"`
 }
 
+// ForConnection derives configuration for a GitHub connection. Numeric user IDs
+// are scoped to the GitHub API that issued them.
+func (c GitHubAuthConfig) ForConnection(connectionID, apiURL string) GitHubAuthConfig {
+	if strings.TrimSuffix(c.BaseURL, "/") != strings.TrimSuffix(apiURL, "/") {
+		c.UserMapping.AdminUserIDs = nil
+	}
+	c.BaseURL = apiURL
+	c.ConnectionID = connectionID
+	return c
+}
+
 // TeamDiscoveryRule creates/adopts a ccplant team when a GitHub membership
 // matches TeamPattern. The initial implementation preserves the matched
 // organization/team-slug as the team key.
@@ -102,6 +113,7 @@ type GitHubOAuthConfig struct {
 
 // GitHubUserMapping represents user role mapping configuration
 type GitHubUserMapping struct {
+	AdminUserIDs          []int64                 `json:"admin_user_ids,omitempty" mapstructure:"admin_user_ids" yaml:"admin_user_ids,omitempty"`
 	DefaultRole           string                  `json:"default_role" mapstructure:"default_role" yaml:"default_role"`
 	DefaultPermissions    []string                `json:"default_permissions" mapstructure:"default_permissions" yaml:"default_permissions"`
 	AllowUsersWithoutTeam bool                    `json:"allow_users_without_team" mapstructure:"allow_users_without_team" yaml:"allow_users_without_team"`

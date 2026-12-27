@@ -710,9 +710,7 @@ func (s *SimpleAuthService) authenticateWithToken(ctx context.Context, token str
 				// back to the deployment-wide GitHub endpoint.
 				return nil, fmt.Errorf("resolve GitHub connection credential: %w", err)
 			}
-			connectionConfig := *githubConfig
-			connectionConfig.BaseURL = resolved.APIURL
-			connectionConfig.ConnectionID = resolved.ConnectionID
+			connectionConfig := githubConfig.ForConnection(resolved.ConnectionID, resolved.APIURL)
 			providerKey := resolved.ConnectionID + "\x00" + resolved.APIURL
 			s.mu.Lock()
 			githubProvider = s.githubConnectionProviders[providerKey]
@@ -808,6 +806,10 @@ func (s *SimpleAuthService) authenticateWithToken(ctx context.Context, token str
 						Role:         t.Role,
 					})
 				}
+			}
+
+			if userContext.Role == "" && githubInfo != nil {
+				userContext.Role = string(entities.RoleUser)
 			}
 
 			// Check if user already exists
