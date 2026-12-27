@@ -77,12 +77,15 @@ func TestTeamMembershipAuthorization(t *testing.T) {
 		}
 		return current.Generation
 	}
+	// Observe the same principal without granting the membership key session access.
+	request(t, member, http.MethodGet, "/user/info", nil, nil, http.StatusForbidden)
+	observer, _ := issue(root, "session:read")
 	checkScope := func(want bool) {
 		t.Helper()
 		var info struct {
 			Teams []string `json:"teams"`
 		}
-		request(t, member, http.MethodGet, "/user/info", nil, &info, http.StatusOK)
+		request(t, observer, http.MethodGet, "/user/info", nil, &info, http.StatusOK)
 		if slices.Contains(info.Teams, team.ID) != want {
 			t.Fatal("team scope did not reflect membership")
 		}

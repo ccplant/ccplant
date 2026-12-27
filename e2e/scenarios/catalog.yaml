@@ -389,6 +389,9 @@ scenarios:
     package: ./scenarios/api
     test: TestGitHubConnectionGrant
     timeout: 2m
+    capabilities: [external-session-manager]
+    parameters:
+      pool: ""
   - id: api.auth.github-connection-permissions
     category: auth
     description: GitHub Connection の操作別権限、一般トークンからの管理操作の拒否、トークン失効を検証する
