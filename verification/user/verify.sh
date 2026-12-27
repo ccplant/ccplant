@@ -11,18 +11,20 @@ if [[ ! -s "$jar" ]]; then
 fi
 scratch=$(mktemp -d)
 trap 'find "$scratch" -depth -delete' EXIT
-cp "$root/verification/user/User.tla" "$scratch/"
+cp "$root/verification/user/"{User,LocalUser}.tla "$scratch/"
 cd "$scratch"
 
+model=User
+invariants="KnownStatus OnlyActiveAuthenticates RestoreAuthorization RestoreSource InactiveIsTerminal"
 check() {
   local mutation=$1 expected=${2:-} result=0
-  cat > User.cfg <<CFG
+  cat > "$model.cfg" <<CFG
 CONSTANT Broken = "$mutation"
 SPECIFICATION Spec
-INVARIANTS KnownStatus OnlyActiveAuthenticates RestoreAuthorization RestoreSource InactiveIsTerminal
+INVARIANTS $invariants
 CFG
   mise x java@temurin-21 -- java -XX:+UseParallelGC -XX:ActiveProcessorCount=2 -Xmx512m -cp "$jar" tlc2.TLC \
-    -workers 1 -deadlock User > result.log 2>&1 || result=$?
+    -workers 1 -deadlock "$model" > result.log 2>&1 || result=$?
   if [[ -z "$expected" ]]; then
     cat result.log
     [[ "$result" == 0 ]]
@@ -39,6 +41,15 @@ check auth-guard OnlyActiveAuthenticates
 check restore-role RestoreAuthorization
 check restore-source RestoreSource
 check stale-fence InactiveIsTerminal
+
+model=LocalUser
+invariants="Role Operation Binding Fence NoFallback"
+check none
+check role Role
+check permission Operation
+check binding Binding
+check cas Fence
+check fallback NoFallback
 
 cd "$root/backend"
 mise x go@1.26.11 -- go test -race \
