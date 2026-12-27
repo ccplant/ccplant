@@ -45,8 +45,8 @@ test('addon keeps ccplant navigation at desktop and mobile sizes @addon-responsi
   await page.setViewportSize({ width: 390, height: 844 })
   await expect(heading).toBeVisible()
   await expect(page.getByRole('button', { name: 'メニュー' })).toBeVisible()
-  await expect(sidebar).toBeHidden()
-  await expect(page.getByRole('button', { name: new RegExp(addon.display_name) })).toBeVisible()
+  await expect.poll(() => sidebar.evaluate(el => el.getBoundingClientRect().right)).toBeLessThanOrEqual(0)
+  await expect(page.locator('main > div').first().getByRole('button', { name: new RegExp(addon.display_name) })).toBeInViewport()
   await expect(frame).toBeVisible()
 
   const mobileFrame = await frame.boundingBox()
