@@ -349,16 +349,28 @@ func (s *Server) handleRPC(c echo.Context) error {
 		if json.Unmarshal(env.Params, &params) != nil || params.SessionID != s.bridge.SessionID() || params.TaskID == "" {
 			return c.JSON(http.StatusBadRequest, rpcErrorResp(env.ID, -32602, "invalid async task stop params"))
 		}
-		s.bridge.statusMu.Lock()
-		_, stoppable := s.bridge.stoppableTasks[params.TaskID]
-		s.bridge.statusMu.Unlock()
-		if !stoppable || s.bridge.acp == nil {
+		b := s.bridge
+		b.statusMu.Lock()
+		task, active := b.asyncTasks[params.TaskID]
+		if !active || !task.canStop || task.stopping || b.acp == nil {
+			b.statusMu.Unlock()
 			return c.JSON(http.StatusBadRequest, rpcErrorResp(env.ID, -32602, "async task cannot be stopped"))
 		}
-		result, err := s.bridge.acp.StopAsyncTask(c.Request().Context(), params.TaskID)
+		task.stopping = true
+		b.asyncTasks[params.TaskID] = task
+		b.statusMu.Unlock()
+
+		result, err := b.acp.StopAsyncTask(c.Request().Context(), params.TaskID)
 		if err != nil {
+			b.statusMu.Lock()
+			if task, active := b.asyncTasks[params.TaskID]; active {
+				task.stopping = false
+				b.asyncTasks[params.TaskID] = task
+			}
+			b.statusMu.Unlock()
 			return c.JSON(http.StatusBadGateway, rpcErrorResp(env.ID, -32000, "adapter could not stop the async task"))
 		}
+		b.completeAsyncTaskStop(params.TaskID)
 		return c.JSON(http.StatusOK, map[string]any{"jsonrpc": "2.0", "id": env.ID, "result": result})
 
 	case "session/set_config_option":

@@ -14,6 +14,16 @@
       "description": "Current server"
     }
   ],
+  "x-ccplant-acp-runtime": {
+    "description": "Direct acp-server HTTP contract when --negotiate-protocol selects v2.",
+    "paths": {
+      "/session": { "get": { "description": "Session ID, raw initialize and baseline results, current raw foreground state or null, closed flag, and latest committed sequence." } },
+      "/status": { "get": { "description": "Latest ACP foreground state or unknown." } },
+      "/messages": { "get": { "description": "Ordered raw JSON-RPC notifications for the current transcript, including runtime session/baseline and session/closed notifications." } },
+      "/sse": { "get": { "description": "Ordered notifications with persistent numeric IDs. Last-Event-ID resumes strictly after that sequence." } },
+      "/rpc": { "post": { "description": "Native JSON-RPC calls scoped to the current session. session/load requests full v2 resume replay. A successful fork switches the active session." } }
+    }
+  },
   "paths": {
     "/admin/audit-events": {
       "get": {
@@ -3228,7 +3238,7 @@
     },
     "/{sessionId}/{path}": {
       "summary": "Proxy to session",
-      "description": "All requests to /{sessionId}/* are proxied to the corresponding agentapi server instance. ACP-backed sessions also expose session, messages, sse, and rpc paths through this route; session/prompt RPC requests may contain text and base64-encoded image content blocks. Tool call updates in messages and sse may include terminalOutput with the terminal ID, command, working directory, output stream and chunk, exit code or signal, and truncation status. Terminal completion also carries the bounded output transcript. The sse path also emits acp_elicitation events with the active session requests. Clients reply on the rpc path with the request ID and a result containing action (accept, decline, or cancel) and optional form content. The sse path also emits acp_permission snapshots of unanswered session/request_permission RPCs on connect and when the pending set changes. Permission replies use the numeric request ID and the selected optionId under result.outcome.",
+      "description": "All requests to /{sessionId}/* are proxied to the corresponding agentapi server instance. ACP-backed sessions also expose session, messages, sse, and rpc paths through this route; session/prompt RPC requests may contain text and base64-encoded image content blocks. Tool call updates in messages and sse may include terminalOutput with the terminal ID, command, working directory, output stream and chunk, exit code or signal, and truncation status. Terminal completion also carries the bounded output transcript. The sse path also emits acp_elicitation events with the active session requests. Clients reply on the rpc path with the request ID and a result containing action (accept, decline, or cancel) and optional form content. The sse path also emits acp_permission snapshots of unanswered session/request_permission RPCs on connect and when the pending set changes. Permission replies use the numeric request ID and the selected optionId under result.outcome. Codex and Claude AIR async task updates include asyncTaskId and preserve their full payload in messages and sse. Updates restored from history or emitted during session/load have params.replayed=true. The rpc method _session/async_task/stop accepts sessionId and asyncTaskId for a live, stoppable task, and an accepted stop records a cancelled transition.",
       "get": {
         "summary": "Proxy GET request to session",
         "operationId": "proxyGetToSession",

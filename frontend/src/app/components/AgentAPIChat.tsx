@@ -1,6 +1,7 @@
 'use client';
 
 import { visiblePlanMessages } from '../../lib/acp-plan';
+import ACPAsyncTaskCard from './ACPAsyncTaskCard';
 import { ACPSubagentTree } from './ACPSubagentTree';
 import { sessionEventMessages } from '../../lib/acp-session-events';
 import { useState, useEffect, useRef, useCallback, useMemo, type ClipboardEvent, type ReactElement, type TouchEvent } from 'react';
@@ -2407,7 +2408,26 @@ function AgentAPIChatSession({ sessionId: propSessionId, forkId }: AgentAPIChatP
             const processedIds = new Set<number>();
 
             timeline.forEach((message) => {
-              if (message.asyncTask || message.subagent) return;
+              if (message.subagent) return;
+              if (message.asyncTask) {
+                const task = message.asyncTask;
+                renderedMessages.push(
+                  <ACPAsyncTaskCard
+                    key={`${sessionId}:task:${task.id}`}
+                    task={task}
+                    onStop={sessionId && isConnected ? async () => {
+                      if (acpServerEnabled && acpServerClientRef.current) {
+                        await acpServerClientRef.current.stopAsyncTask(sessionId, task.id);
+                      } else if (agentAPIRef.current && acpInfo?.sessionId) {
+                        await agentAPIRef.current.stopACPAsyncTask(sessionId, acpInfo.sessionId, task.id);
+                      } else {
+                        throw new Error('ACP connection unavailable');
+                      }
+                    } : undefined}
+                  />,
+                );
+                return;
+              }
               // すでに処理済みのメッセージはスキップ
               if (processedIds.has(message.id)) return;
 

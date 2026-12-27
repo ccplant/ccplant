@@ -569,7 +569,7 @@ scenarios:
       pool: ""
   - id: api.session.claude-async-task-status-under-burst
     category: session
-    description: ACP の更新キュー飽和時のタスク進捗と完了、個別停止、所有カーソルの履歴復元を確認する
+    description: Codex / Claude ACP の複数タスクの状態遷移、キュー飽和時の進捗、個別停止、履歴復元、Pi の拡張無視を確認する
     kind: go-test
     package: ./scenarios/api
     test: TestClaudeAsyncTaskStatusUnderBurst
@@ -1069,7 +1069,7 @@ scenarios:
       model: gpt-5.6-sol
   - id: api.session.acp-protocol-negotiation
     category: session
-    description: initialize 応答前の通知、不正な応答の拒否、未知フィールドの保持、3 種の実 adapter の互換性、通常起動での旧プロセス終了後の v1 再接続、Pi の直接 v1 起動、v2 選択時の起動停止を検証する
+    description: initialize 応答前の通知、不正な応答の拒否、未知フィールドの保持、3 種の実 adapter の互換性、通常起動での旧プロセス終了後の v1 再接続、Pi の直接 v1 起動、session capability がない v2 選択時の起動停止を検証する
     kind: go-test
     package: ./scenarios/api
     test: TestACPProtocolNegotiation
@@ -1087,6 +1087,19 @@ scenarios:
     package: ./scenarios/api
     test: TestACPPiV1
     timeout: 8m
+    capabilities: [external-session-manager, kubernetes-session-inspection]
+    parameters:
+      live_session: true
+      pool: ""
+      manager_namespace: ""
+      local_ccplant_binary: ""
+  - id: api.session.acp-v2-lifecycle
+    category: session
+    description: opt-in ACP v2 起動、同一接続での session 作成、state と未知フィールドの永続化、SSE 再接続、load / resume / fork / close を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestACPV2Lifecycle
+    timeout: 6m
     capabilities: [external-session-manager, kubernetes-session-inspection]
     parameters:
       live_session: true
@@ -1922,7 +1935,7 @@ scenarios:
     capabilities: [chromium]
   - id: frontend.session.acp-air-async-tasks
     category: session
-    description: ライブ更新と履歴再読み込みで AIR タスクがチャットに表示されないことを検証する
+    description: ライブ更新と履歴再読み込みで複数の AIR タスクの状態と進捗が個別に表示されることを検証する
     kind: playwright
     tag: "@acp-air-async-tasks"
     timeout: 2m

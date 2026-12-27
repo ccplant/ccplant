@@ -107,7 +107,7 @@ function verifyFallback(behavior, name = 'codex-acp') {
   const v1 = fallback.params;
   assert.deepEqual(Object.keys(v1).sort(), ['clientCapabilities', 'protocolVersion']);
   assert.equal(v1.protocolVersion, 1);
-  assert.deepEqual(v1.clientCapabilities, v1Profile(name));
+  verifyV1Profile(v1.clientCapabilities, name);
   const response = resultOf(run);
   assert.equal(response.protocolVersion, 1);
   assert.deepEqual(response.agentCapabilities.fixtureExtension, { kept: true });
@@ -213,10 +213,31 @@ function v1Profile(name) {
       jetbrains: { air: {
         version: 1,
         capabilities: ['asyncTasks', 'recommendedValue', 'sessionFailure', 'diffPatch',
-          'agentFileChangeReport', 'customInstructions'],
+          'agentFileChangeReport', 'customInstructions', 'nativeSubagentSessions'],
       } },
     },
   };
+}
+
+function verifyV1Profile(actual, name) {
+  const expected = v1Profile(name);
+  if (name === 'pi-acp') {
+    assert.deepEqual(actual, expected);
+    return;
+  }
+
+  assert.partialDeepStrictEqual(actual, {
+    ...expected,
+    _meta: {
+      terminal_output_delta: true,
+      jetbrains: { air: { version: 1 } },
+    },
+  });
+  const airCapabilities = actual._meta.jetbrains.air.capabilities;
+  assert.ok(Array.isArray(airCapabilities), name + ' AIR capabilities must be an array');
+  for (const capability of expected._meta.jetbrains.air.capabilities) {
+    assert.ok(airCapabilities.includes(capability), name + ' must advertise AIR ' + capability);
+  }
 }
 
 function readWire(cwd) {
@@ -269,7 +290,7 @@ async function verifyLiveV1(name, behavior, negotiate = true) {
     }
     const { params } = messages.at(-1);
     assert.deepEqual(Object.keys(params).sort(), ['clientCapabilities', 'protocolVersion']);
-    assert.deepEqual(params.clientCapabilities, v1Profile(name));
+    verifyV1Profile(params.clientCapabilities, name);
   } catch (error) {
     throw new Error(`${name} ${behavior}: ${error.message}\n${logs}`, { cause: error });
   } finally {
@@ -280,7 +301,7 @@ async function verifyLiveV1(name, behavior, negotiate = true) {
   }
 }
 
-function verifyLiveV2Rejected(name) {
+function verifyLiveV2WithoutSessionCapability(name) {
   const cwd = path.join(workspace, 'live-v2-' + name);
   const adapter = adapterFixture(cwd, 'unknownV2', name);
   const socket = path.join(cwd, 'acp.sock');
@@ -289,7 +310,7 @@ function verifyLiveV2Rejected(name) {
   });
   assert.ifError(run.error);
   assert.equal(run.status, 1, run.stderr);
-  assert.match(run.stderr, /agent selected ACP v2.*#869/);
+  assert.match(run.stderr, /agent did not advertise ACP v2 session capabilities/);
   assert.equal(fs.existsSync(socket), false);
   assert.equal(fs.existsSync(path.join(cwd, '.acp-session-id')), false);
   const wire = readWire(cwd);
@@ -310,7 +331,7 @@ async function main() {
     for (const name of ['codex-acp', 'claude-agent-acp']) {
       await verifyLiveV1(name, 'selectV1');
       await verifyLiveV1(name, 'refuseV2');
-      verifyLiveV2Rejected(name);
+      verifyLiveV2WithoutSessionCapability(name);
     }
     await verifyLiveV1('pi-acp', 'unknownV2');
     await verifyLiveV1('codex-acp', 'unknownV2', false);

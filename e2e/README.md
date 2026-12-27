@@ -129,9 +129,9 @@ Addon は `api.integration.addon-security-boundary` でcatalog認証とresource 
 
 `api.integration.kv-backfill-secret` は `E2E_KV_SERVER_BINARY` に指定した `ccplant-server`（preview 検証では preview image から取り出したバイナリ）を実行します。`E2E_KV_POSTGRES_BIN_DIR` に `initdb` と `pg_ctl` のディレクトリを指定し、非 root ユーザーで実行します。一時ディレクトリ内の libSQL と Unix ソケットで接続する PostgreSQL に別々の暗号鍵を設定します。Kubernetes API fixture からの初期コピー、バックエンドの自動選択、両方向のコピー、dry-run と再実行を確認し、テスト終了時に DB と fixture を破棄します。
 
-`api.session.claude-async-task-status-under-burst` は preview 専用 Pool の Session Pod 内で、そのイメージの `ccplant acp-server` と模擬 ACP エージェントを起動します。更新を集中させ、タスクの個別停止と進捗の保持、完了後の `stable` への復帰、再起動後の所有カーソルの復元を検証します。モデル API は呼び出さず、Session と一時ファイルはテストが削除します。preview では `E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_PARAM_MANAGER_NAMESPACE` と、必要に応じて `E2E_KUBECTL` を指定します。ローカルでは `E2E_PARAM_LOCAL_CCPLANT_BINARY` に検証対象バイナリの絶対パスを指定します。Node.js と `mkfifo` が必要です。
+`api.session.claude-async-task-status-under-burst` は preview 専用 Pool の Session Pod 内で、そのイメージの `ccplant acp-server` と模擬 ACP エージェントを起動します。Codex と Claude の profile で更新を集中させ、複数タスクの状態遷移、個別停止と進捗の保持、完了後の `stable` への復帰、再起動後の所有カーソルの復元を検証します。Pi の profile では AIR タスク通知を無視することを確認します。モデル API は呼び出さず、Session と一時ファイルはテストが削除します。preview では `E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_PARAM_MANAGER_NAMESPACE` と、必要に応じて `E2E_KUBECTL` を指定します。ローカルでは `E2E_PARAM_LOCAL_CCPLANT_BINARY` に検証対象バイナリの絶対パスを指定します。Node.js と `mkfifo` が必要です。
 
-`frontend.session.acp-air-async-tasks` はブラウザー内の ACP fixture を使い、ライブ更新および履歴再読み込み後に非同期タスクがチャットに出ないことを検証します。
+`frontend.session.acp-air-async-tasks` はブラウザー内の ACP fixture を使い、ライブ更新と履歴再読み込みの両方で、複数の非同期タスクの状態と進捗がチャットに個別表示されることを検証します。
 
 `api.integration.frontend-proxy-stdout` は、Helm でレンダリングしたサイドカー設定をローカルの nginx で起動し、アクセスログと上流エラーが stdout に出ること、正常なリクエストのクエリ文字列がアクセスログに含まれないことを確認します。Linux 上の PATH に Helm と nginx が必要です。`E2E_PARAM_LOCAL_NGINX=true` を指定してください。一時 Unix ソケットとループバックの上流サーバーはテスト終了時に破棄します。
 
@@ -341,13 +341,13 @@ CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成�
 | `claude-agent-acp` | 0.117.1 | v2、対応する拒否または v1 選択時に v1 へ再接続 | filesystem、elicitation、plan、session 拡張、AIR |
 | `pi-acp` | 0.0.36 | 初回から v1 | filesystem の読み書きと `terminal: false` |
 
-Codex と Claude は実バイナリの v2・v1 handshake を検証します。拒否や v1 選択を返す fixture では、通常起動の `ccplant acp-server --negotiate-protocol` がプローブ用プロセスを回収してから別プロセスを v1 で初期化し、`/session` を公開することを検証します。通常起動で v2 を選択した後のセッション作成・復元は [#869](https://github.com/ccplant/ccplant/issues/869) が担当します。このスタックでは v2 選択時にセッションや HTTP リスナーを作る前に停止することを検証します。プロセス起動を共通化する場合も、Pi の直接 v1 起動と、stdin を閉じてから期限付きで終了・回収する動作を維持します。
+Codex と Claude は実バイナリの v2・v1 handshake を検証します。拒否や v1 選択を返す fixture では、通常起動の `ccplant acp-server --negotiate-protocol` がプローブ用プロセスを回収してから別プロセスを v1 で初期化し、`/session` を公開することを検証します。v1 profile では `nativeSubagentSessions` を含む必須の AIR capability を確認します。session capability がない v2 応答では、セッションを作成したり HTTP を待ち受けたりする前に起動エラーになります。session capability がある v2 接続でのセッション操作は、下記の lifecycle シナリオで検証します。
 
 `api.session.acp-pi-v1` は通常起動の実 `pi-acp` と Pi CLI（image では 0.84.2）を使います。一時ホームとループバックのモデル応答を使い、v1 初期化、設定変更、prompt、実ファイル読み取り tool call、その結果を使った応答、stdin の EOF による終了、再起動後の `session/load` と履歴再生、古い session ID から新規作成へのフォールバックを検証します。`--negotiate-protocol` あり・なしの両方で v1 initialize を一度だけ送ります。
 
-両シナリオを preview で実行する場合は `E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_PARAM_MANAGER_NAMESPACE` を指定します。ローカル実行では `E2E_PARAM_LOCAL_CCPLANT_BINARY` に対象バイナリの絶対パスを指定し、Node.js と表の実アダプター、Pi CLI を PATH に置きます。
+negotiation と Pi v1 の両シナリオを preview で実行する場合は `E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_PARAM_MANAGER_NAMESPACE` を指定します。ローカル実行では `E2E_PARAM_LOCAL_CCPLANT_BINARY` に対象バイナリの絶対パスを指定し、Node.js と表の実アダプター、Pi CLI を PATH に置きます。
 
-[#869](https://github.com/ccplant/ccplant/issues/869) では、選択された v2 接続上でのセッション作成と baseline の取り込み、prompt と state notification の適用、load / resume / fork を実装します。v2 state の永続化と replay、sequence 順序、再接続時の重複通知・古い state の処理も #869 の対象です。
+`api.session.acp-v2-lifecycle` は、同じ adapter プロセスでの v2 negotiation と session 作成、未知フィールドを含む通知の永続化、SSE の再接続、重複した state と古い state の扱い、再起動時の resume、完全な load、途中までの replay の拒否、fork、close を模擬 adapter で検証します。モデル API は使いません。ローカルでは Node.js と `E2E_PARAM_LOCAL_CCPLANT_BINARY` に指定したバイナリを使用します。preview では `E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_PARAM_MANAGER_NAMESPACE` が必要です。一時ファイルと作成したセッションはシナリオが削除します。
 
 `api.session.acp-air-instructions-terminal` の Pi fixture は、v1 初期化後の config 変更、prompt と tool call 通知、再起動時の session/load も検証します。
 

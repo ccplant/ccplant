@@ -78,6 +78,7 @@ type Client struct {
 
 	verbose bool
 	rawLog  bool
+	strict  bool
 }
 
 // New creates a new Client.
@@ -92,6 +93,11 @@ func New(r io.Reader, w io.Writer, verbose bool) *Client {
 		verbose:       verbose,
 		rawLog:        verbose || envBool("AGENTAPI_ACP_RAW_LOG"),
 	}
+}
+
+// RequireValidEnvelopes enables envelope validation before Listen starts.
+func (c *Client) RequireValidEnvelopes() {
+	c.strict = true
 }
 
 func envBool(name string) bool {
@@ -241,11 +247,25 @@ func (c *Client) Listen(ctx context.Context) error {
 			return fmt.Errorf("jsonrpc: unmarshal: %w", err)
 		}
 
+		if c.strict && !msg.validEnvelope() {
+			return errors.New("invalid ACP JSON-RPC envelope")
+		}
+
 		if private := c.privateResponse(&msg); c.rawLog && msg.Method != "elicitation/create" && !private {
 			log.Printf("[acp-raw-json] <-- %s", raw)
 		}
 		c.dispatch(ctx, &msg)
 	}
+}
+
+func (m *Message) validEnvelope() bool {
+	if m.JSONRPC != "2.0" {
+		return false
+	}
+	if m.Method != "" {
+		return m.Result == nil && m.Error == nil
+	}
+	return m.ID != nil && (m.Result == nil) != (m.Error == nil)
 }
 
 // A late response can echo request data even after the call was cancelled.

@@ -20,7 +20,7 @@ import (
 var claudeAsyncTaskStatusFixture string
 
 func TestClaudeAsyncTaskStatusUnderBurst(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	if binary := os.Getenv("E2E_PARAM_LOCAL_CCPLANT_BINARY"); binary != "" {
 		runClaudeAsyncTaskStatusFixture(t, exec.CommandContext(ctx, "node", "-", binary))
@@ -60,7 +60,7 @@ func TestClaudeAsyncTaskStatusUnderBurst(t *testing.T) {
 	})
 	waitForSessionStatus(t, c, tag, created.SessionID, 4*time.Minute, "active", "running", "stable")
 
-	execCtx, execCancel := context.WithTimeout(context.Background(), 40*time.Second)
+	execCtx, execCancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer execCancel()
 	// A stock runner's Pod retains its allocation-time labels.
 	selector := "agentapi.proxy/session-pool=" + pool + ",!agentapi.proxy/stock"
@@ -81,7 +81,7 @@ func runClaudeAsyncTaskStatusFixture(t *testing.T, command *exec.Cmd) {
 	command.Stdin = strings.NewReader(claudeAsyncTaskStatusFixture)
 	output, err := command.CombinedOutput()
 	if err != nil {
-		t.Fatalf("verify ACP idle status after burst: %v\n%s", err, output)
+		t.Fatalf("verify ACP async task lifecycle: %v\n%s", err, output)
 	}
 	t.Log(strings.TrimSpace(string(output)))
 }
