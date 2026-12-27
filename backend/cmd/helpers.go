@@ -308,8 +308,8 @@ func runSendNotification(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("custom delivery options are not supported by the notification API")
 	}
 	if notifyDryRun {
-		fmt.Fprintln(cmd.OutOrStdout(), "Valid target syntax. No subscriptions queried or notifications sent.")
-		return nil
+		_, err := fmt.Fprintln(cmd.OutOrStdout(), "Valid target syntax. No subscriptions queried or notifications sent.")
+		return err
 	}
 	c, err := resolveBaseClient()
 	if err != nil {
@@ -324,8 +324,8 @@ func runSendNotification(cmd *cobra.Command, args []string) error {
 	if !resp.Success {
 		return fmt.Errorf("notification delivery failed")
 	}
-	fmt.Fprintln(cmd.OutOrStdout(), "Notification sent successfully")
-	return nil
+	_, err = fmt.Fprintln(cmd.OutOrStdout(), "Notification sent successfully")
+	return err
 }
 
 // merge-mcp-config command flags
