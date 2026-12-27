@@ -4,7 +4,6 @@ package api_test
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/url"
 	"os"
@@ -106,81 +105,16 @@ func assertSessionPresentFor(t *testing.T, c *apitest.Client, tag, sessionID str
 	}
 }
 
-// The user's prompt contains the marker too. Only count agent text
-// from AgentAPI messages or adjacent ACP assistant chunks.
-type oneshotHistory struct {
-	Messages []struct {
-		Role    string          `json:"role"`
-		Content json.RawMessage `json:"content"`
-		Method  string          `json:"method"`
-		Params  struct {
-			Update struct {
-				Kind    string          `json:"sessionUpdate"`
-				Content json.RawMessage `json:"content"`
-			} `json:"update"`
-		} `json:"params"`
-	} `json:"messages"`
-}
-
-func (h oneshotHistory) hasReply(expected string) bool {
-	var chunks strings.Builder
-	for _, m := range h.Messages {
-		if m.Method == "session/update" && m.Params.Update.Kind == "agent_message_chunk" {
-			var block struct {
-				Text string `json:"text"`
-			}
-			if json.Unmarshal(m.Params.Update.Content, &block) != nil {
-				chunks.Reset()
-				continue
-			}
-			chunks.WriteString(block.Text)
-			if strings.Contains(chunks.String(), expected) {
-				return true
-			}
-			continue
-		}
-		chunks.Reset()
-		if m.Role == "agent" || m.Role == "assistant" {
-			var text string
-			if json.Unmarshal(m.Content, &text) == nil && strings.Contains(text, expected) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func TestOneshotReplyEvidence(t *testing.T) {
-	for _, tc := range []struct {
-		messages string
-		want     bool
-	}{
-		{`[{"role":"user","content":"REPLY_MARKER"}]`, false},
-		{`[{"role":"agent","content":"REPLY_MARKER"}]`, true},
-		{`[{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call","content":[{"text":"REPLY_MARKER"}]}}}]`, false},
-		{`[{"method":"session/update","params":{"update":{"sessionUpdate":"user_message_chunk","content":{"text":"REPLY_MARKER"}}}}]`, false},
-		{`[{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"text":"REPLY_"}}}},{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"text":"MARKER"}}}}]`, true},
-	} {
-		var h oneshotHistory
-		if err := json.Unmarshal([]byte(`{"messages":`+tc.messages+`}`), &h); err != nil {
-			t.Fatal(err)
-		}
-		if h.hasReply("REPLY_MARKER") != tc.want {
-			t.Errorf("invalid reply classification: %s", tc.messages)
-		}
-	}
-}
-
 func waitForExpectedMessage(t *testing.T, c *apitest.Client, sessionID, expected string, timeout time.Duration) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
 	var lastErr error
 	for time.Now().Before(deadline) {
 		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
-		var messages oneshotHistory
+		var messages apitest.OneshotHistory
 		lastErr = c.Do(ctx, http.MethodGet, "/"+url.PathEscape(sessionID)+"/messages", nil, &messages, http.StatusOK)
 		cancel()
-		if lastErr == nil && messages.hasReply(expected) {
+		if lastErr == nil && messages.HasReply(expected) {
 			return
 		}
 		time.Sleep(2 * time.Second)
