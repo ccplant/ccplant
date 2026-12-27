@@ -1106,6 +1106,19 @@ scenarios:
       pool: ""
       manager_namespace: ""
       local_ccplant_binary: ""
+  - id: api.session.claude-air-background-subagents
+    category: session
+    description: Claude のバックグラウンド子セッションが親ターン終了後もセッションを実行中に保ち、再接続時の進捗復元とキャンセル結果を確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestClaudeAIRBackgroundSubagents
+    timeout: 6m
+    capabilities: [external-session-manager, kubernetes-session-inspection]
+    parameters:
+      live_session: true
+      pool: ""
+      manager_namespace: ""
+      local_ccplant_binary: ""
   - id: api.session.acp-compaction-visibility
     category: session
     description: Codex ACP の compaction が専用イベントになり、resume 後も ID・状態・イベント内容を保持する
