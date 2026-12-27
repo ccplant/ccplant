@@ -732,3 +732,37 @@ func TestWorkspaceRecreationRejectsStaleVersion(t *testing.T) {
 		t.Fatalf("update with original workspace version = %v, want conflict", err)
 	}
 }
+
+func TestTeamAddonMigrationPreservesGenerationAndOwner(t *testing.T) {
+	ctx := t.Context()
+	dsn := "file://" + filepath.Join(t.TempDir(), "addons.db")
+	store, err := NewLibSQLStore(ctx, dsn, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	metadata, err := marshalRecordMetadata(map[string]string{"agentapi.proxy/team-addon": "true"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = store.db.ExecContext(ctx, `INSERT INTO agentapi_extension_records
+(kind, namespace, key, version, value, updated_at, owner_scope, metadata, creator_id)
+VALUES (?, 'ns', 'agentapi-team-addon-test', 17, ?, '', 'team:fixture', ?, 'fixture')`, KindConfigMap, []byte("opaque"), metadata)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store, err = NewLibSQLStore(ctx, dsn, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	var count int
+	err = store.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM agentapi_team_addons
+ WHERE namespace='ns' AND key='agentapi-team-addon-test' AND version=17 AND owner_scope='team:fixture'
+ AND NOT EXISTS (SELECT 1 FROM agentapi_extension_records WHERE key='agentapi-team-addon-test')`).Scan(&count)
+	if err != nil || count != 1 {
+		t.Fatalf("migrated rows %d, err %v", count, err)
+	}
+}
