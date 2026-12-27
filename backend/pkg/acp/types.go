@@ -55,12 +55,16 @@ type NoticeCapabilities struct{}
 
 // AIRCapabilitiesMeta advertises the supported JetBrains AIR extensions.
 func AIRCapabilitiesMeta() map[string]interface{} {
+	return airCapabilitiesMeta()
+}
+
+func airCapabilitiesMeta(extra ...string) map[string]interface{} {
 	return map[string]interface{}{
 		"terminal_output_delta": true,
 		"jetbrains": map[string]interface{}{
 			"air": map[string]interface{}{
 				"version":      1,
-				"capabilities": []string{"asyncTasks", "recommendedValue", "sessionFailure", "diffPatch", fileChangeReportCapability, customInstructionsCapability, nativeSubagentSessionsCapability},
+				"capabilities": append([]string{"asyncTasks", "recommendedValue", "sessionFailure", "diffPatch", fileChangeReportCapability, customInstructionsCapability, nativeSubagentSessionsCapability}, extra...),
 			},
 		},
 	}
@@ -386,6 +390,8 @@ type SessionUpdate struct {
 	CompactionID string `json:"-"`
 
 	Replayed bool `json:"-"`
+	// BackgroundSubagent marks a negotiated AIR native child lifecycle update.
+	BackgroundSubagent bool `json:"-"`
 	// SourceSessionId is the owner carried by the inbound ACP notification. It
 	// is not forwarded on the wire; the bridge uses it to reject cross-session
 	// updates even while session/new or session/load is still completing.

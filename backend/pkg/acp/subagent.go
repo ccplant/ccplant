@@ -135,6 +135,8 @@ func (c *Client) routeSessionUpdate(source string, raw json.RawMessage) (Session
 		airUpdate = true
 		discriminator.Kind = "subagent_update"
 	}
+	background := airUpdate && c.agentProfile == AgentProfileClaude &&
+		agentSupportsAIR(c.negotiated, backgroundSubagentsCapability)
 	switch discriminator.Kind {
 	case SessionUpdateKindSubagentEvent:
 		return SessionUpdate{}, false
@@ -160,7 +162,7 @@ func (c *Client) routeSessionUpdate(source string, raw json.RawMessage) (Session
 		var patch subagentPatch
 		replaying := c.loadingSession.Load()
 		if json.Unmarshal(raw, &patch) != nil ||
-			!c.children.announce(root, source, patch, !replaying, airUpdate, airTerminal) {
+			!c.children.announce(root, source, patch, !replaying, airUpdate, airTerminal || (background && replaying)) {
 			return SessionUpdate{}, false
 		}
 		if replaying {
@@ -172,9 +174,10 @@ func (c *Client) routeSessionUpdate(source string, raw json.RawMessage) (Session
 		}
 	}
 	return SessionUpdate{
-		Kind:            SessionUpdateKindSubagentEvent,
-		SourceSessionId: root,
-		Subagent:        &SubagentEvent{SessionID: source, Update: raw},
+		Kind:               SessionUpdateKindSubagentEvent,
+		SourceSessionId:    root,
+		Subagent:           &SubagentEvent{SessionID: source, Update: raw},
+		BackgroundSubagent: background,
 	}, true
 }
 

@@ -16,6 +16,7 @@ import (
 const (
 	fileChangeReportCapability       = "agentFileChangeReport"
 	nativeSubagentSessionsCapability = "nativeSubagentSessions"
+	backgroundSubagentsCapability    = "backgroundSubagents"
 )
 
 type airPayload struct {
