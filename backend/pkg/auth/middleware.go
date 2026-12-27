@@ -326,7 +326,7 @@ func authenticateTriggerExecution(c echo.Context, secret string, now time.Time) 
 	}
 	user := entities.NewUser(entities.UserID(claims.UserID), entities.UserTypeRegular, claims.UserID)
 	user.MarkNamedAPIToken()
-	user.SetPermissions([]entities.Permission{entities.PermissionSessionCreate, entities.PermissionSessionRead, entities.PermissionWorkspaceUse})
+	user.SetPermissions([]entities.Permission{entities.PermissionSessionCreate, entities.PermissionSessionRead, entities.PermissionWorkspaceUse, entities.PermissionStorageAttach})
 	authzCtx := buildAuthorizationContext(user)
 	authzCtx.TeamScope.Teams = append([]string(nil), claims.Teams...)
 	for _, teamID := range claims.Teams {
@@ -348,6 +348,11 @@ func attachStoragePrincipal(c echo.Context, authzCtx *AuthorizationContext) {
 		TeamIDs: authzCtx.TeamScope.Teams, Admin: authzCtx.TeamScope.IsAdmin,
 	}
 	var permissions []entities.Permission
+	for _, p := range entities.StoragePermissions() {
+		if authzCtx.User.HasPermission(p) {
+			permissions = append(permissions, p)
+		}
+	}
 	for _, permission := range append(append(entities.ProfilePermissions(), entities.WorkspacePermissions()...), entities.PermissionPersonalAPIKeyRead, entities.PermissionPersonalAPIKeyIssue, entities.PermissionPersonalAPIKeyRevoke) {
 		if authzCtx.User.HasPermission(permission) {
 			permissions = append(permissions, permission)

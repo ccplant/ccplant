@@ -1023,15 +1023,15 @@ func (r *Router) registerConditionalRoutes() error {
 
 	if r.server.storageRepo != nil && r.handlers.storageController != nil {
 		log.Printf("[ROUTES] Registering storage endpoints...")
-		r.echo.POST("/storages", r.handlers.storageController.Create, auth.RequirePermission(entities.PermissionSessionCreate, r.server.container.AuthService))
-		r.echo.GET("/storages", r.handlers.storageController.List, auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
-		r.echo.GET("/storages/:id", r.handlers.storageController.Get, auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
-		r.echo.PATCH("/storages/:id", r.handlers.storageController.Update, auth.RequirePermission(entities.PermissionSessionCreate, r.server.container.AuthService))
-		r.echo.DELETE("/storages/:id", r.handlers.storageController.Delete, auth.RequirePermission(entities.PermissionSessionCreate, r.server.container.AuthService))
-		r.echo.GET("/storages/:id/files", r.handlers.storageController.ListFiles, auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
-		r.echo.PUT("/storages/:id/files/*", r.handlers.storageController.PutFile, auth.RequirePermission(entities.PermissionSessionCreate, r.server.container.AuthService))
-		r.echo.GET("/storages/:id/files/*", r.handlers.storageController.GetFile, auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
-		r.echo.DELETE("/storages/:id/files/*", r.handlers.storageController.DeleteFile, auth.RequirePermission(entities.PermissionSessionCreate, r.server.container.AuthService))
+		r.echo.POST("/storages", r.handlers.storageController.Create, auth.RequireStorage[auth.StorageCreate])
+		r.echo.GET("/storages", r.handlers.storageController.List, auth.RequireStorage[auth.StorageList])
+		r.echo.GET("/storages/:id", r.handlers.storageController.Get, auth.RequireStorage[auth.StorageRead])
+		r.echo.PATCH("/storages/:id", r.handlers.storageController.Update, auth.RequireStorage[auth.StorageUpdate])
+		r.echo.DELETE("/storages/:id", r.handlers.storageController.Delete, auth.RequireStorage[auth.StorageDelete])
+		r.echo.GET("/storages/:id/files", r.handlers.storageController.ListFiles, auth.RequireStorage[auth.StorageFileList])
+		r.echo.PUT("/storages/:id/files/*", r.handlers.storageController.PutFile, auth.RequireStorage[auth.StorageFilePut])
+		r.echo.GET("/storages/:id/files/*", r.handlers.storageController.GetFile, auth.RequireStorage[auth.StorageFileRead])
+		r.echo.DELETE("/storages/:id/files/*", r.handlers.storageController.DeleteFile, auth.RequireStorage[auth.StorageFileDelete])
 		log.Printf("[ROUTES] Storage endpoints registered")
 	}
 

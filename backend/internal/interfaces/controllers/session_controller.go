@@ -756,6 +756,12 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 			return echo.NewHTTPError(http.StatusForbidden, "session profile authorizes a team the current user cannot read")
 		}
 	}
+	if startReq.Params != nil && len(startReq.Params.Storages) > 0 {
+		actor, ok := auth.AuthenticatedPrincipalFromContext(ctx.Request().Context())
+		if !ok || !actor.HasPermission(entities.PermissionStorageAttach) {
+			return echo.NewHTTPError(http.StatusForbidden, "storage attachment denied")
+		}
+	}
 	reuseResolution := map[string]interface{}{"reason": "reuse_not_requested", "requested": false}
 	if contextTemplate != nil && startReq.SrcSessionID == "" {
 		if err := c.checkWorkspaceLaunch(ctx, contextTemplate, startReq); err != nil {

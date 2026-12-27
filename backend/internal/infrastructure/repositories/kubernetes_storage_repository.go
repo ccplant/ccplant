@@ -10,10 +10,12 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 )
 
 const (
@@ -57,7 +59,13 @@ func NewKubernetesStorageRepository(client kubernetes.Interface, namespace strin
 	return &KubernetesStorageRepository{client: client, namespace: namespace}
 }
 
-func (r *KubernetesStorageRepository) Create(ctx context.Context, storage *entities.Storage) error {
+func (r *KubernetesStorageRepository) Create(ctx context.Context, storage *entities.Storage, grant auth.StorageGrant[auth.StorageCreate]) error {
+	if !grant.Allows(ctx, storage, "") || storage.Version() != "" || storage.State() != entities.StorageStateReady || storage.Revision() != 0 || len(storage.Files()) != 0 {
+		return fmt.Errorf("storage create denied")
+	}
+	return r.create(ctx, storage)
+}
+func (r *KubernetesStorageRepository) create(ctx context.Context, storage *entities.Storage) error {
 	if err := storage.Validate(); err != nil {
 		return fmt.Errorf("invalid storage: %w", err)
 	}
@@ -133,7 +141,17 @@ func (r *KubernetesStorageRepository) List(ctx context.Context, filter portrepos
 	return result, nil
 }
 
-func (r *KubernetesStorageRepository) Update(ctx context.Context, storage *entities.Storage) error {
+func (r *KubernetesStorageRepository) Update(ctx context.Context, storage *entities.Storage, grant auth.StorageWriteGrant) error {
+	if !grant.Matches(ctx, storage) || storage.Version() == "" {
+		return fmt.Errorf("storage update denied")
+	}
+	old, err := r.GetByID(ctx, storage.ID())
+	if err != nil {
+		return err
+	}
+	if !grant.AllowsTransition(ctx, old, storage) {
+		return k8serrors.NewConflict(schema.GroupResource{Resource: "configmaps"}, storage.ID(), fmt.Errorf("storage changed"))
+	}
 	if err := storage.Validate(); err != nil {
 		return fmt.Errorf("invalid storage: %w", err)
 	}
@@ -159,8 +177,19 @@ func (r *KubernetesStorageRepository) Update(ctx context.Context, storage *entit
 	return nil
 }
 
-func (r *KubernetesStorageRepository) Delete(ctx context.Context, id string) error {
-	err := r.client.CoreV1().ConfigMaps(r.namespace).Delete(ctx, r.name(id), metav1.DeleteOptions{})
+func (r *KubernetesStorageRepository) Delete(ctx context.Context, storage *entities.Storage, grant auth.StorageGrant[auth.StorageDelete]) error {
+	if !grant.Allows(ctx, storage, "") || storage.State() != entities.StorageStateDeleting || storage.Version() == "" {
+		return fmt.Errorf("storage delete denied")
+	}
+	id, version := storage.ID(), storage.Version()
+	current, readErr := r.GetByID(ctx, id)
+	if readErr != nil {
+		return readErr
+	}
+	if !grant.Allows(ctx, current, "") || current.Version() != version || current.State() != entities.StorageStateDeleting || !storage.CreatedAt().Equal(current.CreatedAt()) {
+		return k8serrors.NewConflict(schema.GroupResource{Resource: "configmaps"}, id, fmt.Errorf("storage changed"))
+	}
+	err := r.client.CoreV1().ConfigMaps(r.namespace).Delete(ctx, r.name(id), metav1.DeleteOptions{Preconditions: &metav1.Preconditions{ResourceVersion: &version}})
 	if k8serrors.IsNotFound(err) {
 		return entities.ErrStorageNotFound{ID: id}
 	}

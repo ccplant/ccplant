@@ -580,3 +580,25 @@ func TestAPITokenProfilePermissionVersionUnknownDetach(t *testing.T) {
 		require.Equal(t, version == profileSecretDetachPermissionVersion, restored.HasPermission(entities.PermissionProfileSecretDetach), "version %d", version)
 	}
 }
+
+func TestStoragePermissionVersion(t *testing.T) {
+	repo := NewKubernetesAPITokenRepository(fake.NewSimpleClientset(), "test")
+	secret, err := repo.toSecret(newTestPersonalToken("reader", "test-read-token"))
+	require.NoError(t, err)
+	var m apiTokenMetadataJSON
+	require.NoError(t, json.Unmarshal(secret.Data[SecretKeyAPITokenMetadata], &m))
+	for _, v := range []int{0, 10, 11} {
+		m.PermissionVersion = v
+		for _, legacy := range []entities.Permission{entities.PermissionSessionRead, entities.PermissionSessionCreate} {
+			m.Permissions = []string{string(legacy), string(entities.PermissionStorageDelete), string(entities.PermissionProfileCopy)}
+			secret.Data[SecretKeyAPITokenMetadata], err = json.Marshal(m)
+			require.NoError(t, err)
+			restored, err := repo.fromSecret(secret)
+			require.NoError(t, err)
+			require.Contains(t, restored.Permissions(), entities.PermissionProfileCopy)
+			require.Equal(t, v < 11 && legacy == entities.PermissionSessionRead, restored.HasPermission(entities.PermissionStorageFileRead))
+			require.Equal(t, v < 11 && legacy == entities.PermissionSessionCreate, restored.HasPermission(entities.PermissionStorageAttach))
+			require.Equal(t, v == 11 || legacy == entities.PermissionSessionCreate, restored.HasPermission(entities.PermissionStorageDelete))
+		}
+	}
+}

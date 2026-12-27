@@ -51,7 +51,8 @@ const (
 	githubConnectionPermissionVersion    = 4
 	sandboxDomainPermissionVersion       = 5
 	profileSecretDetachPermissionVersion = 6
-	explicitAPITokenPermissionVersion    = profileSecretDetachPermissionVersion
+	storagePermissionVersion             = 11
+	explicitAPITokenPermissionVersion    = storagePermissionVersion
 )
 
 // apiTokenMetadataJSON is the JSON representation of token metadata stored in
@@ -325,6 +326,9 @@ func (r *KubernetesAPITokenRepository) fromSecret(secret *corev1.Secret) (*entit
 		perms[i] = entities.Permission(p)
 	}
 
+	if meta.PermissionVersion < storagePermissionVersion {
+		perms = entities.InheritLegacyStoragePermissions(perms)
+	}
 	if meta.PermissionVersion < profileSecretDetachPermissionVersion {
 		// Older writers accepted unknown permission strings. Only session:create granted detach.
 		perms = slices.DeleteFunc(perms, func(p entities.Permission) bool { return p == entities.PermissionProfileSecretDetach })

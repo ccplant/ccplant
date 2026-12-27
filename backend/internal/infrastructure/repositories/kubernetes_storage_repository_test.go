@@ -9,6 +9,7 @@ import (
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 )
 
 func TestKubernetesStorageRepositoryRoundTripAndScopeList(t *testing.T) {
@@ -17,7 +18,10 @@ func TestKubernetesStorageRepositoryRoundTripAndScopeList(t *testing.T) {
 	storage := entities.NewStorage("one", "shared", "desc", "alice", entities.ScopeTeam, "org/team", entities.StorageKindObjectSnapshot, "pool-a", "snapshots", "")
 	_, err := storage.ApplyFiles([]entities.StorageFile{{Path: "notes.txt", Digest: "abc", Size: 3, Mode: 0o644}})
 	require.NoError(t, err)
-	require.NoError(t, repo.Create(ctx, storage))
+	require.Error(t, repo.Create(ctx, storage, auth.StorageGrant[auth.StorageCreate]{}))
+	require.NoError(t, repo.create(ctx, storage))
+	require.Error(t, repo.Update(ctx, storage, auth.StorageWriteGrant{}))
+	require.Error(t, repo.Delete(ctx, storage, auth.StorageGrant[auth.StorageDelete]{}))
 
 	loaded, err := repo.GetByID(ctx, "one")
 	require.NoError(t, err)

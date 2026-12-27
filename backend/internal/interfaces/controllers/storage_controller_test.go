@@ -16,11 +16,12 @@ import (
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 )
 
 type storageControllerRepo struct{ created *entities.Storage }
 
-func (r *storageControllerRepo) Create(_ context.Context, storage *entities.Storage) error {
+func (r *storageControllerRepo) Create(_ context.Context, storage *entities.Storage, _ auth.StorageGrant[auth.StorageCreate]) error {
 	r.created = storage
 	return nil
 }
@@ -30,8 +31,12 @@ func (r *storageControllerRepo) GetByID(context.Context, string) (*entities.Stor
 func (r *storageControllerRepo) List(context.Context, portrepos.StorageFilter) ([]*entities.Storage, error) {
 	return nil, nil
 }
-func (r *storageControllerRepo) Update(context.Context, *entities.Storage) error { return nil }
-func (r *storageControllerRepo) Delete(context.Context, string) error            { return nil }
+func (r *storageControllerRepo) Update(context.Context, *entities.Storage, auth.StorageWriteGrant) error {
+	return nil
+}
+func (r *storageControllerRepo) Delete(context.Context, *entities.Storage, auth.StorageGrant[auth.StorageDelete]) error {
+	return nil
+}
 
 type storageControllerObjects struct{}
 
@@ -48,7 +53,7 @@ func TestCreateStorageDefaultsScopeToUser(t *testing.T) {
 	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
 	rec := httptest.NewRecorder()
 	ctx := e.NewContext(req, rec)
-	ctx.Set("internal_user", entities.NewUser(entities.UserID("alice"), entities.UserTypeRegular, "alice"))
+	authenticateWorkspaceTestRequest(t, ctx, nil)
 
 	require.NoError(t, controller.Create(ctx))
 	require.Equal(t, http.StatusCreated, rec.Code)
@@ -64,7 +69,9 @@ type storageStateRepo struct {
 	deleteErr error
 }
 
-func (r *storageStateRepo) Create(context.Context, *entities.Storage) error { return nil }
+func (r *storageStateRepo) Create(context.Context, *entities.Storage, auth.StorageGrant[auth.StorageCreate]) error {
+	return nil
+}
 func (r *storageStateRepo) GetByID(context.Context, string) (*entities.Storage, error) {
 	if r.deleted {
 		return nil, entities.ErrStorageNotFound{ID: "storage-1"}
@@ -74,12 +81,12 @@ func (r *storageStateRepo) GetByID(context.Context, string) (*entities.Storage, 
 func (r *storageStateRepo) List(context.Context, portrepos.StorageFilter) ([]*entities.Storage, error) {
 	return nil, nil
 }
-func (r *storageStateRepo) Update(_ context.Context, storage *entities.Storage) error {
+func (r *storageStateRepo) Update(_ context.Context, storage *entities.Storage, _ auth.StorageWriteGrant) error {
 	r.updates = append(r.updates, storage.State())
 	r.storage = storage
 	return nil
 }
-func (r *storageStateRepo) Delete(context.Context, string) error {
+func (r *storageStateRepo) Delete(context.Context, *entities.Storage, auth.StorageGrant[auth.StorageDelete]) error {
 	if r.deleteErr != nil {
 		return r.deleteErr
 	}
@@ -95,7 +102,7 @@ func storageStateContext(t *testing.T, method, path string) echo.Context {
 	ctx.SetPath("/storages/:id")
 	ctx.SetParamNames("id")
 	ctx.SetParamValues("storage-1")
-	ctx.Set("internal_user", entities.NewUser(entities.UserID("alice"), entities.UserTypeRegular, "alice"))
+	authenticateWorkspaceTestRequest(t, ctx, nil)
 	return ctx
 }
 
@@ -115,7 +122,8 @@ func TestCommitFileRejectsStorageAfterDeletingStarts(t *testing.T) {
 	repo := &storageStateRepo{storage: storage}
 	controller := NewStorageController(repo, storageControllerObjects{})
 
-	_, err := controller.commitFile(storageStateContext(t, http.MethodPut, "/storages/storage-1/files/a"), "storage-1", entities.StorageFile{Path: "a"})
+	ctx := storageStateContext(t, http.MethodPut, "/storages/storage-1/files/a")
+	_, err := controller.commitFile(ctx, testStoragePutGrant(t, ctx, storage, "a"), entities.StorageFile{Path: "a"})
 	var httpErr *echo.HTTPError
 	require.ErrorAs(t, err, &httpErr)
 	require.Equal(t, http.StatusConflict, httpErr.Code)
@@ -128,7 +136,9 @@ type storageFileRaceRepo struct {
 	updates   int
 }
 
-func (r *storageFileRaceRepo) Create(context.Context, *entities.Storage) error { return nil }
+func (r *storageFileRaceRepo) Create(context.Context, *entities.Storage, auth.StorageGrant[auth.StorageCreate]) error {
+	return nil
+}
 func (r *storageFileRaceRepo) GetByID(context.Context, string) (*entities.Storage, error) {
 	if r.updates == 0 {
 		return r.stale, nil
@@ -138,17 +148,20 @@ func (r *storageFileRaceRepo) GetByID(context.Context, string) (*entities.Storag
 func (r *storageFileRaceRepo) List(context.Context, portrepos.StorageFilter) ([]*entities.Storage, error) {
 	return nil, nil
 }
-func (r *storageFileRaceRepo) Update(context.Context, *entities.Storage) error {
+func (r *storageFileRaceRepo) Update(context.Context, *entities.Storage, auth.StorageWriteGrant) error {
 	r.updates++
 	return k8serrors.NewConflict(schema.GroupResource{Resource: "configmaps"}, "storage-1", errors.New("concurrent tombstone"))
 }
-func (r *storageFileRaceRepo) Delete(context.Context, string) error { return nil }
+func (r *storageFileRaceRepo) Delete(context.Context, *entities.Storage, auth.StorageGrant[auth.StorageDelete]) error {
+	return nil
+}
 
 func TestCommitFileCannotResurrectTombstoneAfterConflictRetry(t *testing.T) {
 	stale := entities.NewStorage("storage-1", "shared", "", "alice", entities.ScopeUser, "", entities.StorageKindObjectSnapshot, "", "snapshots", "")
 	_, err := stale.ApplyFiles([]entities.StorageFile{{Path: "a.txt", Digest: "old"}})
 	require.NoError(t, err)
 	canonical := entities.NewStorage("storage-1", "shared", "", "alice", entities.ScopeUser, "", entities.StorageKindObjectSnapshot, "", "snapshots", "")
+	canonical.SetCreatedAt(stale.CreatedAt())
 	canonical.SetRevision(stale.Revision())
 	canonical.SetFiles(stale.Files())
 	_, err = canonical.ApplyFiles([]entities.StorageFile{{Path: "a.txt", Deleted: true}})
@@ -156,7 +169,8 @@ func TestCommitFileCannotResurrectTombstoneAfterConflictRetry(t *testing.T) {
 	repo := &storageFileRaceRepo{stale: stale, canonical: canonical}
 	controller := NewStorageController(repo, storageControllerObjects{})
 
-	_, err = controller.commitFile(storageStateContext(t, http.MethodPut, "/storages/storage-1/files/a.txt"), "storage-1", entities.StorageFile{Path: "a.txt", Digest: "late"})
+	ctx := storageStateContext(t, http.MethodPut, "/storages/storage-1/files/a.txt")
+	_, err = controller.commitFile(ctx, testStoragePutGrant(t, ctx, stale, "a.txt"), entities.StorageFile{Path: "a.txt", Digest: "late"})
 	var httpErr *echo.HTTPError
 	require.ErrorAs(t, err, &httpErr)
 	require.Equal(t, http.StatusConflict, httpErr.Code)
@@ -178,4 +192,14 @@ func TestDeleteStorageRetriesRemovalWithoutRepublishingReady(t *testing.T) {
 	require.NoError(t, controller.Delete(storageStateContext(t, http.MethodDelete, "/storages/storage-1")))
 	require.Equal(t, []entities.StorageState{entities.StorageStateDeleting}, repo.updates)
 	require.True(t, repo.deleted)
+}
+
+func testStoragePutGrant(t *testing.T, c echo.Context, s *entities.Storage, path string) auth.StorageFileGrant {
+	t.Helper()
+	ctx := c.Request().Context()
+	g, ok := auth.AuthorizeStorage[auth.StorageFilePut](ctx, s.ID(), path)
+	require.True(t, ok)
+	bound, ok := auth.BindStorageFile(ctx, g, s)
+	require.True(t, ok)
+	return bound
 }
