@@ -25,6 +25,106 @@
     }
   },
   "paths": {
+    "/acp": {
+      "post": {
+        "tags": [
+          "Sessions"
+        ],
+        "summary": "Send an ACP JSON-RPC request",
+        "description": "Gateway authentication is available on running ACP sessions when the adapter advertises a compatible gateway method. The session owner needs session update permission. Use _ccplant/gateway_auth/start to obtain the challenge and advertised methods, _ccplant/gateway_auth/status to recover the latest challenge or read its outcome, _ccplant/gateway_auth/complete to pass settings to the adapter, and _ccplant/gateway_auth/cancel to cancel a pending challenge. A pending challenge expires after five minutes. A completed challenge records that the adapter accepted the settings. State is held by the running bridge and is available after an HTTP reconnect.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "jsonrpc",
+                  "id",
+                  "method",
+                  "params"
+                ],
+                "properties": {
+                  "jsonrpc": {
+                    "type": "string",
+                    "enum": [
+                      "2.0"
+                    ]
+                  },
+                  "id": {
+                    "oneOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "string"
+                      }
+                    ]
+                  },
+                  "method": {
+                    "type": "string",
+                    "example": "_ccplant/gateway_auth/start"
+                  },
+                  "params": {
+                    "type": "object",
+                    "description": "For gateway methods, sessionId is required. challengeId is required for complete and cancel, and optional for status.",
+                    "properties": {
+                      "sessionId": {
+                        "type": "string"
+                      },
+                      "challengeId": {
+                        "type": "string",
+                        "format": "uuid"
+                      },
+                      "methodId": {
+                        "type": "string",
+                        "description": "Advertised adapter method ID, required for complete."
+                      },
+                      "gateway": {
+                        "type": "object",
+                        "description": "Required for complete. Send credentials in headers over HTTPS.",
+                        "required": [
+                          "baseUrl"
+                        ],
+                        "properties": {
+                          "baseUrl": {
+                            "type": "string",
+                            "format": "uri",
+                            "description": "HTTPS gateway base URL. Supply a URL free of user information, query strings and fragments."
+                          },
+                          "headers": {
+                            "type": "object",
+                            "writeOnly": true,
+                            "additionalProperties": {
+                              "type": "string"
+                            }
+                          },
+                          "providerName": {
+                            "type": "string",
+                            "description": "Optional gateway name for the Codex adapter."
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "JSON-RPC result or error. Gateway results contain challengeId, expiresAt, status and advertised methods with id and protocol. Status is pending, submitting, completed, failed, expired or cancelled."
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Insufficient permissions"
+          }
+        }
+      }
+    },
     "/admin/audit-events": {
       "get": {
         "tags": [

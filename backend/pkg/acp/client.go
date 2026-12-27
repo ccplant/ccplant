@@ -56,6 +56,7 @@ type Client struct {
 	permCh               chan PermissionRequest
 	elicitations         chan ElicitationRequest
 	elicitationCompleted chan string
+	gatewayMethods       []GatewayAuthMethod // guarded by mu
 }
 
 // NewClient creates an ACP client using the given reader (agent stdout) and
@@ -333,6 +334,7 @@ func (c *Client) Initialize(ctx context.Context) error {
 	c.mu.Lock()
 	c.agentCaps = snapshot.AgentCapabilities
 	c.negotiated = snapshot
+	c.gatewayMethods = gatewayAuthMethods(c.clientCapabilities.Auth, result.AuthMethods)
 	c.mu.Unlock()
 	if c.verbose {
 		log.Printf("[acp] initialized: protocol=%d agentCaps=%+v authMethods=%d", result.ProtocolVersion, result.AgentCapabilities, len(result.AuthMethods))

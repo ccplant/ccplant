@@ -1033,6 +1033,17 @@ scenarios:
       live_session: true
       pool: ""
       claude_session_profile_id: ""
+  - id: api.session.acp-gateway-auth
+    category: session
+    description: 実 ACP adapter の gateway 認証の対応差、再接続、取消、期限、完了と資格情報の非露出を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestACPGatewayAuth
+    timeout: 28m
+    capabilities: [external-session-manager, kubernetes-session-inspection]
+    parameters:
+      live_session: true
+      pool: ""
   - id: api.session.acp-session-index
     category: session
     description: ACP AIR のセッション索引、ページング、改名、アーカイブ、購読、Pi の除外と更新権限を検証する

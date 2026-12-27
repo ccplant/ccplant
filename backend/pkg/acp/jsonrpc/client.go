@@ -125,6 +125,11 @@ func (c *Client) Call(ctx context.Context, method string, params interface{}) (j
 	return c.CallWithResponseHook(ctx, method, params, false, nil)
 }
 
+// CallPrivate sends a JSON-RPC request without logging its payload or response.
+func (c *Client) CallPrivate(ctx context.Context, method string, params interface{}) (json.RawMessage, error) {
+	return c.CallWithResponseHook(ctx, method, params, true, nil)
+}
+
 // CallWithResponseHook invokes the hook on the reader before dispatching later messages.
 func (c *Client) CallWithResponseHook(ctx context.Context, method string, params interface{}, private bool, hook func(*Message)) (json.RawMessage, error) {
 	id := c.nextID.Add(1)
