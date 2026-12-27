@@ -50,3 +50,12 @@ func TestGoogleAdminRequiresRoleAndPermission(t *testing.T) {
 		}
 	}
 }
+
+func TestGoogleFixtureTokenDelegation(t *testing.T) {
+	p := authzscope.Principal{ActorID: "manager", Admin: true}
+	ctx := withAuthenticatedPrincipal(context.Background(), p, entities.PermissionLocalUserTokenCreate, entities.PermissionGoogleIdentityList, entities.PermissionSessionCreate)
+	for _, perm := range []entities.Permission{entities.PermissionGoogleIdentityList, entities.PermissionGoogleIdentityLink, entities.PermissionSessionCreate} {
+		_, ok := AuthorizeLocalUser(ctx, "fixture", LocalUserTokenCreate{Permissions: []entities.Permission{perm}})
+		require.Equal(t, perm == entities.PermissionGoogleIdentityList, ok)
+	}
+}

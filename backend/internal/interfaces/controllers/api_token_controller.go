@@ -136,14 +136,12 @@ func (c *APITokenController) Create(ctx echo.Context) error {
 		perms = append(perms, entities.Permission(p))
 	}
 	if len(perms) == 0 {
-		// Derive a safe default from the caller's own session permissions so a
-		// token is never granted a permission the caller does not have (e.g. a
-		// read-only caller must not silently receive session:delete). The
-		// use case still re-validates that every permission is a subset of the
-		// caller's permissions.
-		perms = deriveDefaultPermissions(user)
+		actor, ok := auth.AuthenticatedPrincipalFromContext(ctx.Request().Context())
+		if !ok || !actor.HasPermission(entities.PermissionAPITokenIssue) {
+			return echo.NewHTTPError(http.StatusForbidden, "access denied")
+		}
+		perms = deriveDefaultPermissions(actor)
 	}
-
 	var expiresAt *time.Time
 	if req.ExpiresAt != nil && *req.ExpiresAt != "" {
 		t, err := time.Parse(time.RFC3339, *req.ExpiresAt)
@@ -268,12 +266,6 @@ func (c *APITokenController) mapCreateError(err error) error {
 	}
 	msg := err.Error()
 	switch {
-	case contains(msg, "not a member"):
-		return echo.NewHTTPError(http.StatusForbidden, "access denied")
-	case contains(msg, "not granted to the caller"):
-		return echo.NewHTTPError(http.StatusForbidden, "requested permissions exceed caller permissions")
-	case contains(msg, "service accounts cannot create"):
-		return echo.NewHTTPError(http.StatusForbidden, "access denied")
 	case contains(msg, "team_id is required"):
 		return echo.NewHTTPError(http.StatusBadRequest, "team_id is required for team-scoped tokens")
 	case contains(msg, "invalid scope"):
@@ -292,8 +284,6 @@ func (c *APITokenController) mapListError(err error) error {
 	}
 	msg := err.Error()
 	switch {
-	case contains(msg, "not a member"):
-		return echo.NewHTTPError(http.StatusForbidden, "access denied")
 	case contains(msg, "team_id is required"):
 		return echo.NewHTTPError(http.StatusBadRequest, "team_id is required for team-scoped tokens")
 	case contains(msg, "invalid scope"):
@@ -351,7 +341,7 @@ func internalScopeToPublic(internal string) string {
 // session permissions. The result may be empty if the caller holds none of the
 // session permissions, in which case the use case rejects the request with a
 // 400 (permissions cannot be empty) rather than silently over-granting.
-func deriveDefaultPermissions(user *entities.User) []entities.Permission {
+func deriveDefaultPermissions(actor auth.AuthenticatedPrincipal) []entities.Permission {
 	sessionPerms := []entities.Permission{
 		entities.PermissionSessionCreate,
 		entities.PermissionSessionRead,
@@ -360,7 +350,7 @@ func deriveDefaultPermissions(user *entities.User) []entities.Permission {
 	}
 	out := make([]entities.Permission, 0, len(sessionPerms))
 	for _, p := range sessionPerms {
-		if user.HasPermission(p) {
+		if actor.CanDelegateTokenPermission(p) {
 			out = append(out, p)
 		}
 	}
