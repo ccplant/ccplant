@@ -562,3 +562,21 @@ func TestAPITokenSandboxDomainPermissionVersion(t *testing.T) {
 		require.NotContains(t, restored.Permissions(), entities.PermissionSandboxDomainReplaceIgnored)
 	}
 }
+
+func TestAPITokenProfilePermissionVersionUnknownDetach(t *testing.T) {
+	repo := NewKubernetesAPITokenRepository(fake.NewSimpleClientset(), "test")
+	secret, err := repo.toSecret(newTestPersonalToken("reader", "test-read-token"))
+	require.NoError(t, err)
+	var metadata apiTokenMetadataJSON
+	require.NoError(t, json.Unmarshal(secret.Data[SecretKeyAPITokenMetadata], &metadata))
+	metadata.Permissions = []string{string(entities.PermissionProfileCopy), string(entities.PermissionProfileSecretDetach)}
+	for version := 0; version <= profileSecretDetachPermissionVersion; version++ {
+		metadata.PermissionVersion = version
+		secret.Data[SecretKeyAPITokenMetadata], err = json.Marshal(metadata)
+		require.NoError(t, err)
+		restored, err := repo.fromSecret(secret)
+		require.NoError(t, err)
+		require.True(t, restored.HasPermission(entities.PermissionProfileCopy))
+		require.Equal(t, version == profileSecretDetachPermissionVersion, restored.HasPermission(entities.PermissionProfileSecretDetach), "version %d", version)
+	}
+}
