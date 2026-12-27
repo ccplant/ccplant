@@ -8,13 +8,13 @@ import (
 	"os/exec"
 	"time"
 
-	"github.com/takutakahashi/agentapi-proxy/internal/buildinfo"
-	"github.com/takutakahashi/agentapi-proxy/pkg/acp"
 	"github.com/takutakahashi/agentapi-proxy/pkg/acp/jsonrpc"
 )
 
-func negotiateACP(ctx context.Context, cwd string, args []string, profile acp.AgentProfile) (json.RawMessage, error) {
-	return acp.NegotiateInitialize(ctx, profile, acp.AgentInfo{Name: "ccplant", Version: buildinfo.Version}, func(ctx context.Context, params any) (json.RawMessage, error) {
+// acpInitializeExchange starts and reaps a disposable adapter for each
+// initialize request.
+func acpInitializeExchange(cwd string, args []string) func(context.Context, any) (json.RawMessage, error) {
+	return func(ctx context.Context, params any) (json.RawMessage, error) {
 		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
 		proc := exec.CommandContext(ctx, args[0], args[1:]...)
@@ -75,5 +75,5 @@ func negotiateACP(ctx context.Context, cwd string, args []string, profile acp.Ag
 			}
 			return response.Result, nil
 		}
-	})
+	}
 }

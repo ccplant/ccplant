@@ -30,7 +30,7 @@ func (b *Bridge) addElicitation(req acp.ElicitationRequest) {
 		return
 	}
 	cancel := func() { req.Reply <- acp.ElicitationResult{Action: "cancel"} }
-	if req.Params.SessionID != b.sessionId || len(b.elicitations) >= 8 {
+	if (req.Params.SessionID != b.sessionId && (b.acp == nil || !b.acp.CanInteractWithSession(req.Params.SessionID))) || len(b.elicitations) >= 8 {
 		cancel()
 		return
 	}
@@ -98,10 +98,15 @@ func (b *Bridge) completeElicitation(agentID string) {
 	}
 }
 
-func (b *Bridge) cancelElicitations() {
+func (b *Bridge) cancelElicitations() { b.cancelElicitationsFor("") }
+
+func (b *Bridge) cancelElicitationsFor(sessionID string) {
 	b.subsMu.Lock()
 	defer b.subsMu.Unlock()
 	for id, pending := range b.elicitations {
+		if sessionID != "" && pending.view.SessionID != sessionID {
+			continue
+		}
 		if pending.view.Status == "pending" {
 			pending.request.Reply <- acp.ElicitationResult{Action: "cancel"}
 		}

@@ -1,6 +1,6 @@
 import { permissionFromMessage, permissionSnapshot, type ACPPermission } from './acp-permission';
 import type { ACPElicitation, ACPElicitationResult } from './acp-elicitation';
-import { terminalResultText, type ACPTerminalOutput } from './acp-terminal';
+import { DISPLAY_TERMINAL_METHOD, displayTerminalMessage, terminalResultText, type ACPTerminalOutput } from './acp-terminal';
 import { acpToolDiffs } from './acp-diff';
 /**
  * ACP (Agent Client Protocol) Server Client
@@ -15,7 +15,7 @@ import { acpToolDiffs } from './acp-diff';
 
 import type { ACPConfigOption } from './agentapi-proxy-client';
 import { planOperationMessage, type ACPPlanOperation } from './acp-plan';
-import { hasSessionFailureError, sessionEventMessage, type ACPSessionEvent } from './acp-session-events';
+import { backgroundWorkMessages, hasSessionFailureError, sessionEventMessage, type ACPSessionEvent } from './acp-session-events';
 import { SessionMessage, PendingAction } from '../types/agentapi';
 import { loadFullGlobalSettings, getDefaultProxySettings } from '../types/settings';
 
@@ -34,6 +34,7 @@ interface JSONRPCResponse<T = unknown> {
   result?: T;
   error?: { code: number; message: string; data?: unknown };
   method?: string;
+  backgroundWork?: ACPSessionEvent[];
   params?: unknown;
 }
 
@@ -107,13 +108,14 @@ export interface ACPPromptContentBlock {
 }
 
 export interface ACPServerEventCallbacks {
+  onSessionReset?: (sessionId: string) => void;
   onMessage: (message: SessionMessage) => void;
   onChunk?: (msgId: number, text: string) => void;
   onImageChunk?: (msgId: number, image: { mimeType: string; data: string }) => void;
   onThoughtChunk?: (msgId: number, thought: string) => void;
   onToolUpdate?: (toolCallId: string, status: string) => void;
   onToolInputUpdate?: (toolCallId: string, input: unknown, title?: string, locations?: Array<{ path: string; line?: number }>) => void;
-  onPermission?: (action: PendingAction, rpcId: number) => void;
+  onPermission?: (action: PendingAction, rpcId: number, owner?: string) => void;
   onPermissionState?: (permissions: ACPPermission[]) => void;
   onElicitationState?: (requests: ACPElicitation[]) => void;
   onTitleUpdate?: (title: string) => void;
@@ -370,8 +372,12 @@ export class ACPServerClient {
     await this.rpc<void>('session/cancel', { sessionId });
   }
 
-  async stopAsyncTask(sessionId: string, asyncTaskId: string): Promise<void> {
-    await this.rpc('_session/async_task/stop', { sessionId, asyncTaskId });
+  async cancelSubagent(sessionId: string, childId: string): Promise<void> {
+    await this.rpc('_session/subagent/cancel', { sessionId, childSessionId: childId });
+  }
+
+  async stopAsyncTask(sessionId: string, asyncTaskId: string, workType?: string): Promise<void> {
+    await this.rpc('_session/async_task/stop', { sessionId, asyncTaskId, workType });
   }
 
   /** Set a session configuration option, such as the active model. */
@@ -440,6 +446,14 @@ export class ACPServerClient {
     const dispatchEvent = (data: string) => {
       try {
         const msg: JSONRPCResponse = JSON.parse(data);
+        for (const work of backgroundWorkMessages(msg.backgroundWork, nextId)) {
+          if (work.acpForeground) {
+            streamingMsgId = null;
+            streamingThoughtId = null;
+            streamingUserMsgId = null;
+          }
+          callbacks.onMessage(work);
+        }
 
         if (msg.method === '_ccplant/permission_state' && Array.isArray(msg.params)) {
           callbacks.onPermissionState?.(permissionSnapshot(msg.params));
@@ -449,8 +463,21 @@ export class ACPServerClient {
           callbacks.onElicitationState?.(msg.params);
           return;
         }
+        if (msg.method === 'session/baseline') {
+          const baseline = msg.params as { reset?: boolean; sessionId: string };
+          if (baseline.reset) {
+            streamingMsgId = streamingThoughtId = streamingUserMsgId = null;
+            callbacks.onSessionReset?.(baseline.sessionId);
+          }
+          return;
+        }
+        if (msg.method === DISPLAY_TERMINAL_METHOD) {
+          const message = displayTerminalMessage(msg.params, nextId());
+          if (message) callbacks.onMessage(message);
+          return;
+        }
         if (msg.method === 'session/update') {
-          const acpParams = msg.params as { sessionId: string; update: ACPSessionUpdate; time?: string };
+          const acpParams = msg.params as { sessionId: string; update: ACPSessionUpdate; time?: string; replayed?: boolean };
           const update = acpParams?.update;
           if (!update) return;
           const now = acpParams?.time || new Date().toISOString();
@@ -552,12 +579,13 @@ export class ACPServerClient {
             }
 
             case 'notice':
+            case '_ccplant_subagent_event':
             case 'async_task_spawned':
             case 'async_task_progress':
             case 'async_task_state_update':
             case 'compaction_update':
             case 'compaction_summary_chunk': {
-              const message = sessionEventMessage(update, nextId(), now);
+              const message = sessionEventMessage(update, nextId(), now, acpParams.replayed);
               if (message) callbacks.onMessage(message);
               break;
             }
@@ -604,7 +632,7 @@ export class ACPServerClient {
             }
 
             case 'session_info_update': {
-              const message = sessionEventMessage(update, nextId(), now);
+              const message = sessionEventMessage(update, nextId(), now, acpParams.replayed);
               if (message) {
                 streamingMsgId = null;
                 streamingThoughtId = null;
@@ -640,7 +668,7 @@ export class ACPServerClient {
 
         const permission = permissionFromMessage(msg);
         if (permission) {
-          callbacks.onPermission?.(permission.action, permission.rpcId);
+          callbacks.onPermission?.(permission.action, permission.rpcId, permission.sessionId);
           return;
         }
 
@@ -673,7 +701,7 @@ export class ACPServerClient {
     const connect = async (retryDelay = 1000) => {
       if (abortController.signal.aborted) return;
       try {
-        const response = await fetch(this.acpUrl, {
+        const response = await fetch(`${this.acpUrl}?view=browser`, {
           method: 'GET',
           headers: {
             ...this.getHeaders(),

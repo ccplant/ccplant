@@ -1,6 +1,9 @@
 'use client';
 
 import { visiblePlanMessages } from '../../lib/acp-plan';
+import ACPAsyncTaskCard from './ACPAsyncTaskCard';
+import { ACPSubagentTree } from './ACPSubagentTree';
+import { displayTerminalsByTool } from '../../lib/acp-terminal';
 import { sessionEventMessages } from '../../lib/acp-session-events';
 import { useState, useEffect, useRef, useCallback, useMemo, type ClipboardEvent, type ReactElement, type TouchEvent } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
@@ -406,7 +409,13 @@ interface AgentAPIChatProps {
   sessionId?: string;
 }
 
-export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatProps = {}) {
+export default function AgentAPIChat(props: AgentAPIChatProps = {}) {
+  const params = useSearchParams();
+  const forkId = params.get('acpFork') || undefined;
+  return <AgentAPIChatSession key={forkId} {...props} forkId={forkId} />;
+}
+
+function AgentAPIChatSession({ sessionId: propSessionId, forkId }: AgentAPIChatProps & { forkId?: string }) {
   const searchParams = useSearchParams();
   const router = useRouter();
   // Use sessionId from props if provided, otherwise fall back to query param
@@ -414,7 +423,7 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
 
   // Create global API client
   const [agentAPI] = useState<ReturnType<typeof createAgentAPIProxyClientFromStorage>>(() => {
-    return createAgentAPIProxyClientFromStorage();
+    return createAgentAPIProxyClientFromStorage(undefined, forkId);
   });
   const agentAPIRef = useRef<ReturnType<typeof createAgentAPIProxyClientFromStorage>>(agentAPI);
 
@@ -425,7 +434,15 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
 
   // Global ACP server mode (POST /acp + GET /acp/sse)
   const [elicitationState, setElicitationState] = useState<{ sessionId: string; requests: ACPElicitation[] } | null>(null);
-  const [acpServerEnabled] = useState(() => typeof window !== 'undefined' ? getACPServerEnabled() : false);
+  const refreshACPCursors = useCallback(() => {
+    if (!sessionId) return;
+    void agentAPIRef.current?.getACPSessionInfo(sessionId).then(info => {
+      if (info) setACPInfo(prev => prev?.sessionId === info.sessionId
+        ? { ...prev, cursors: info.cursors, cursorForks: info.cursorForks }
+        : prev);
+    });
+  }, [sessionId]);
+  const [acpServerEnabled] = useState(() => !forkId && typeof window !== 'undefined' ? getACPServerEnabled() : false);
   const acpServerClientRef = useRef<ACPServerClient | null>(null);
   useEffect(() => {
     if (acpServerEnabled) {
@@ -474,6 +491,10 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
             if (agentAPIRef.current) {
               // Shared callback object used for both normal ACP and early-ACP-fallback paths.
               const acpCallbacks = {
+                  onSessionReset: (id: string) => {
+                    setMessages([]);
+                    setACPInfo(info => ({ ...info, sessionId: id, status: info?.status ?? 'ready', protocolVersion: 2 }));
+                  },
                   onMessage: (msg: SessionMessage) => {
                     setMessages(prev => [...prev, msg]);
                   },
@@ -519,11 +540,13 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
                   onConfigOptionsUpdate: (configOptions: ACPConfigOption[]) => {
                     applyACPConfigOptions(configOptions);
                   },
+                  onCursorUpdate: refreshACPCursors,
                   onElicitationState: (requests: ACPElicitation[]) => setElicitationState({ sessionId, requests }),
                   onPermissionState: (requests: ACPPermission[]) => setPermissionState({ sessionId, requests }),
-                  onPermission: (action: PendingAction, rpcId: number) => receivePermission(sessionId, { action, rpcId }),
+                  onPermission: (action: PendingAction, rpcId: number, owner?: string) => receivePermission(sessionId, { action, rpcId, sessionId: owner }),
                   onConnectionOpen: () => {
                     setMessageSSEConnectionStatus('connected');
+                    refreshACPCursors();
                   },
                   onConnectionConnecting: () => {
                     setMessageSSEConnectionStatus('connecting');
@@ -673,6 +696,10 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
                   acpEventSourceRef.current = acpServerClientRef.current.subscribeToEvents(sessionId, acpCallbacks);
                 }
                 return;
+              } else if (forkId) {
+                setError('ACP の分岐を開けませんでした。');
+                setIsStarting(false);
+                return;
               } else {
                 // For claude-acp / codex-acp per-session bridge (not ACP server mode):
                 // getACPSessionInfo returned null, but the session might be an ACP
@@ -812,7 +839,7 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
       };
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessionId, agentAPI, acpServerEnabled]);
+  }, [sessionId, agentAPI, acpServerEnabled, forkId, refreshACPCursors]);
 
   const [messages, setMessages] = useState<SessionMessage[]>([]);
   const [hasMoreMessages, setHasMoreMessages] = useState(true);
@@ -906,6 +933,32 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
 
   // ACP session state
   const [acpInfo, setACPInfo] = useState<ACPSessionInfo | null>(null);
+  const [selectedCursor, setSelectedCursor] = useState('');
+  const [forkPending, setForkPending] = useState(false);
+  const [forkError, setForkError] = useState('');
+  const forkableCursors = acpInfo?.cursors?.filter(cursor => cursor.fork) ?? [];
+  const forkCursor = selectedCursor || forkableCursors.at(-1)?.cursorId;
+  const canForkSelectedCursor = forkableCursors.some(cursor => cursor.cursorId === forkCursor);
+  function openFork(id?: string) {
+    const query = new URLSearchParams(searchParams.toString());
+    if (id) query.set('acpFork', id);
+    else query.delete('acpFork');
+    const search = query.toString();
+    router.push(`${window.location.pathname}${search ? `?${search}` : ''}`);
+  }
+  async function forkConversation() {
+    if (!sessionId || !acpInfo?.sessionId || !agentAPIRef.current || !forkCursor || !canForkSelectedCursor || forkPending) return;
+    setForkPending(true);
+    setForkError('');
+    try {
+      openFork(await agentAPIRef.current.forkACPSession(sessionId, acpInfo.sessionId, forkCursor));
+    } catch {
+      setForkError('このチェックポイントから分岐できませんでした。');
+      refreshACPCursors();
+    } finally {
+      setForkPending(false);
+    }
+  }
   const acpModelConfigOption = useMemo(() => getACPModelConfigOption(acpInfo), [acpInfo]);
   const acpModelConfigId = useMemo(() => getACPConfigOptionId(acpModelConfigOption ?? undefined), [acpModelConfigOption]);
   // Fall back to the conventional config id so sessions whose agent does not
@@ -980,7 +1033,17 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
     : 'text-yellow-600 dark:text-yellow-400';
   const connectionStatusDotClass = isConnectionStatusConnected ? 'bg-green-500' : 'bg-yellow-500';
   const tokenUsage = useMemo(() => getSessionTokenUsage(acpInfo, messages), [acpInfo, messages]);
+  const terminalsByTool = useMemo(() => displayTerminalsByTool(messages), [messages]);
   const timeline = useMemo(() => sessionEventMessages(visiblePlanMessages(messages)), [messages]);
+  const foreground = useMemo(() => messages.reduce<SessionMessage["acpForeground"]>(
+    (last, message) => message.acpForeground ?? last, undefined,
+  ), [messages]);
+  const foregroundRunning = foreground
+    ? foreground.state !== 'idle' && foreground.state !== 'suspended'
+    : agentStatus?.status === 'running';
+  const canStopForeground = foreground
+    ? foreground.state === 'running' || foreground.state === 'requires_action'
+    : foregroundRunning;
   const relatedLinks = useMemo(() => getRelatedLinks(sessionAnnotations), [sessionAnnotations]);
   const [permissionState, setPermissionState] = useState<{ sessionId: string; requests: ACPPermission[] } | null>(null);
   const receivePermission = useCallback((sessionId: string, request: ACPPermission) => {
@@ -1612,6 +1675,8 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
     };
   }, [sessionId]);
 
+  const activeACPSessionId = acpInfo?.sessionId;
+
   // Page visibility tracking for ACP reconnection.
   const isPageVisible = usePageVisibility();
   const prevIsPageVisibleRef = useRef<boolean>(true);
@@ -1624,14 +1689,14 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
 
     // Only act on hidden → visible transitions
     if (!isPageVisible || !wasHidden) return;
-    if (!acpInfo || !sessionId || !agentAPIRef.current) return;
+    if (activeACPSessionId === undefined || !sessionId || !agentAPIRef.current || acpInfo?.protocolVersion === 2) return;
 
     const reconnectACP = async () => {
       console.log('[ACP] Page became visible, refreshing messages and checking SSE connection...');
 
       // 1. Fetch fresh message history from the bridge
       try {
-        const latestResult = await agentAPIRef.current!.getACPMessageHistory(sessionId, acpInfo.sessionId);
+        const latestResult = await agentAPIRef.current!.getACPMessageHistory(sessionId, activeACPSessionId);
         const latestPromptIndex = latestResult.userPromptIndex ?? getLatestACPUserPromptIndex(latestResult.userPrompts);
         const currentStartIndex = loadedACPStartPromptIndexRef.current;
 
@@ -1639,7 +1704,7 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
           const historicalTurns = await Promise.all(
             Array.from({ length: latestPromptIndex - currentStartIndex }, (_, offset) => {
               const promptIndex = currentStartIndex + offset;
-              return agentAPIRef.current!.getACPMessageHistory(sessionId, acpInfo.sessionId, promptIndex)
+              return agentAPIRef.current!.getACPMessageHistory(sessionId, activeACPSessionId, promptIndex)
                 .then(result => withACPHistoryMessageIds(result.messages, promptIndex));
             })
           );
@@ -1663,8 +1728,10 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
 
       // 2. Fetch current agent status
       try {
-        const currentStatus = await agentAPIRef.current!.getSessionStatus(sessionId);
-        setAgentStatus({ ...currentStatus, status: normalizeAgentStatus(currentStatus.status) });
+        if (!forkId) {
+          const currentStatus = await agentAPIRef.current!.getSessionStatus(sessionId);
+          setAgentStatus({ ...currentStatus, status: normalizeAgentStatus(currentStatus.status) });
+        }
       } catch {
         // Non-fatal — status will be updated via SSE events
       }
@@ -1677,6 +1744,7 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
       setMessageSSEConnectionStatus('connecting');
 
       const reconnectCallbacks = {
+          onCursorUpdate: refreshACPCursors,
           onMessage: (msg: SessionMessage) => {
             setMessages(prev => [...prev, msg]);
           },
@@ -1724,9 +1792,10 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
           },
           onElicitationState: (requests: ACPElicitation[]) => setElicitationState({ sessionId, requests }),
           onPermissionState: (requests: ACPPermission[]) => setPermissionState({ sessionId, requests }),
-          onPermission: (action: PendingAction, rpcId: number) => receivePermission(sessionId, { action, rpcId }),
+          onPermission: (action: PendingAction, rpcId: number, owner?: string) => receivePermission(sessionId, { action, rpcId, sessionId: owner }),
           onConnectionOpen: () => {
             setMessageSSEConnectionStatus('connected');
+            refreshACPCursors();
           },
           onConnectionConnecting: () => {
             setMessageSSEConnectionStatus('connecting');
@@ -1747,7 +1816,7 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
       } else {
         acpEventSourceRef.current = agentAPIRef.current!.subscribeToACPSessionEvents(
           sessionId,
-          acpInfo.sessionId,
+          activeACPSessionId,
           {
             ...reconnectCallbacks,
             onCommandsUpdate: (commands) => {
@@ -1760,7 +1829,7 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
     };
 
     reconnectACP();
-  }, [isPageVisible, acpInfo, sessionId, acpServerEnabled, applyACPConfigOptions, receivePermission]);
+  }, [isPageVisible, activeACPSessionId, acpInfo?.protocolVersion, sessionId, acpServerEnabled, applyACPConfigOptions, receivePermission, refreshACPCursors, forkId]);
 
   // Handle new messages and auto-scroll
   useEffect(() => {
@@ -1785,9 +1854,9 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
     const messageContent = content || inputValue.trim();
     
     if (!messageContent && attachedImages.length === 0 && messageType === 'user') return;
-    if (isLoading || !isConnected) return;
+    if (isLoading || !isConnected || (forkId && !acpInfo?.sessionId)) return;
     
-    if (agentStatus?.status === 'running' && messageType === 'user') {
+    if (foregroundRunning && messageType === 'user') {
       setError('Agent is currently running. Please wait for it to become stable.');
       return;
     }
@@ -1882,7 +1951,7 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
     } finally {
       setIsLoading(false);
     }
-  }, [inputValue, attachedImages, isLoading, isConnected, sessionId, agentStatus, loadRecentMessages, acpInfo, acpServerEnabled]);
+  }, [inputValue, attachedImages, isLoading, isConnected, sessionId, foregroundRunning, loadRecentMessages, acpInfo, acpServerEnabled, forkId]);
 
   const sendComposerMessage = useCallback(async () => {
     if (!selectedHerdrTerminal) {
@@ -1920,7 +1989,7 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
   }, [isHerdrActionPending, selectedHerdrTerminal, sessionId]);
 
   const sendStopSignal = async () => {
-    if (!sessionId || !agentAPIRef.current) {
+    if (!sessionId || !agentAPIRef.current || (forkId && !acpInfo?.sessionId)) {
       setError('セッションが利用できません');
       return;
     }
@@ -2115,8 +2184,19 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
             )}
 
 
+            {foreground && (
+              <span role="status" aria-label="Foreground work">
+                {foreground.state === 'idle' ? (
+                  foreground.stopReason === 'error' ? 'Turn failed' :
+                    foreground.stopReason === 'cancelled' ? 'Turn cancelled' : 'Foreground idle'
+                ) : foreground.state === 'running' ? 'Foreground running' :
+                  foreground.state === 'requires_action' ? 'Waiting for action' :
+                    foreground.state === 'suspended' ? 'Session suspended' : 'Foreground unconfirmed'}
+              </span>
+            )}
+
             {/* Stop Button */}
-            {agentStatus?.status === 'running' && (
+            {canStopForeground && (
               <button
                 onClick={sendStopSignal}
                 disabled={!isConnected || isLoading}
@@ -2325,6 +2405,18 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
           </div>
         )}
 
+        {acpInfo?.sessionId && sessionId && (
+          <ACPSubagentTree connected={isConnected} messages={messages} root={acpInfo.sessionId} onCancel={async childId => {
+            if (acpServerEnabled && acpServerClientRef.current) {
+              await acpServerClientRef.current.cancelSubagent(sessionId, childId);
+            } else if (agentAPIRef.current) {
+              await agentAPIRef.current.cancelACPSubagent(sessionId, childId);
+            } else {
+              throw new Error('ACP session unavailable');
+            }
+          }} />
+        )}
+
         {/* Loading indicator for infinite scroll - at the top */}
         {isLoadingMore && (
           <div className="flex justify-center items-center py-4">
@@ -2342,7 +2434,26 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
             const processedIds = new Set<number>();
 
             timeline.forEach((message) => {
-              if (message.asyncTask) return;
+              if (message.subagent || message.displayTerminal || message.displayTerminalRefs) return;
+              if (message.asyncTask) {
+                const task = message.asyncTask;
+                renderedMessages.push(
+                  <ACPAsyncTaskCard
+                    key={JSON.stringify([sessionId, task.workType, task.id])}
+                    task={task}
+                    onStop={sessionId && isConnected ? async () => {
+                      if (acpServerEnabled && acpServerClientRef.current) {
+                        await acpServerClientRef.current.stopAsyncTask(sessionId, task.id, task.workType);
+                      } else if (agentAPIRef.current && acpInfo?.sessionId) {
+                        await agentAPIRef.current.stopACPAsyncTask(sessionId, acpInfo.sessionId, task.id, task.workType);
+                      } else {
+                        throw new Error('ACP connection unavailable');
+                      }
+                    } : undefined}
+                  />,
+                );
+                return;
+              }
               // すでに処理済みのメッセージはスキップ
               if (processedIds.has(message.id)) return;
 
@@ -2368,6 +2479,7 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
                     key={message.id}
                     message={message}
                     toolResult={toolResult}
+                    displayTerminals={terminalsByTool.get(message.toolUseId)}
                     formatTimestamp={formatTimestamp}
                     fontSettings={fontSettings}
                     isClaudeAgent={agentType === 'claude' || agentType === 'codex' || isACPAgentType(agentType)}
@@ -2713,6 +2825,29 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
           </div>
         )}
         
+        {(forkId || forkError || (acpInfo?.cursorForks && forkableCursors.length > 0)) && (
+          <section aria-label="ACP 会話の分岐" className="mb-3 flex flex-wrap items-center gap-2 text-sm">
+            {forkId && <button type="button" className="underline" onClick={() => openFork()}>元の会話に戻る</button>}
+            {acpInfo?.cursorForks && forkableCursors.length > 0 && (
+              <>
+                <label className="flex items-center gap-2">
+                  分岐元
+                  <select value={canForkSelectedCursor ? forkCursor : ''} onChange={event => setSelectedCursor(event.target.value)} disabled={forkPending}>
+                    {!canForkSelectedCursor && <option value="" disabled>チェックポイントを選択</option>}
+                    {forkableCursors.map((cursor, index) => (
+                      <option key={cursor.cursorId} value={cursor.cursorId}>チェックポイント {index + 1}</option>
+                    ))}
+                  </select>
+                </label>
+                <button type="button" className="underline" disabled={forkPending || !canForkSelectedCursor || agentStatus?.status === 'running'} onClick={() => void forkConversation()}>
+                  {forkPending ? '分岐中…' : '会話を分岐'}
+                </button>
+              </>
+            )}
+            {forkError && <p role="alert">{forkError}</p>}
+          </section>
+        )}
+
         {sessionId && (
           <HerdrTerminalPanel
             client={agentAPI}
@@ -2734,11 +2869,13 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
                 onSubmit={answers => submitQuestion(sessionId, answers)}
               />
             )}
-            {permissionState?.sessionId === sessionId && permissionState.requests.map(({ rpcId, action }) => (
+            {permissionState?.sessionId === sessionId && permissionState.requests.map(({ rpcId, action, sessionId: owner }) => (
               <AgentQuestionCard
                 key={`${sessionId}:permission:${rpcId}`}
                 permission
-                questions={action.content?.questions ?? []}
+                questions={(action.content?.questions ?? []).map(question =>
+                  owner && owner !== acpInfo?.sessionId ? { ...question, header: owner } : question
+                )}
                 onSubmit={answers => submitPermission(sessionId, rpcId, String(answers[0]))}
               />
             ))}
@@ -2746,6 +2883,7 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
               <ACPElicitationCard
                 key={request.id}
                 request={request}
+                owner={request.sessionId !== acpInfo?.sessionId ? request.sessionId : undefined}
                 onReply={async (result: ACPElicitationResult) => {
                   const acpServer = acpServerClientRef.current;
                   if (acpServerEnabled && acpServer) {
@@ -2825,13 +2963,13 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
                   ? "Connecting..."
                   : selectedHerdrTerminal
                     ? "選択した Herdr エージェントへ送信..."
-                    : agentStatus?.status === 'running'
+                    : foregroundRunning
                     ? "Agent is running, please wait..."
                     : "Write a comment..."
               }
               className="w-full resize-none border border-gray-300 dark:border-gray-600 rounded-md px-3 py-2 bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 placeholder-gray-500 dark:placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 min-h-[80px]"
               rows={3}
-              disabled={!isConnected || !isInitialLoadComplete || (selectedHerdrTerminal ? isHerdrActionPending : isLoading || agentStatus?.status === 'running')}
+              disabled={!isConnected || !isInitialLoadComplete || (selectedHerdrTerminal ? isHerdrActionPending : isLoading || foregroundRunning)}
             />
             {showTemplates && templates.length > 0 && (
               <div className="absolute z-50 w-full bottom-full mb-1 bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 rounded-md shadow-lg max-h-60 overflow-y-auto">
@@ -2905,7 +3043,7 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
                   <button
                     type="button"
                     onClick={() => imageInputRef.current?.click()}
-                    disabled={!!selectedHerdrTerminal || !isConnected || isLoading || agentStatus?.status === 'running' || attachedImages.length >= 4}
+                    disabled={!!selectedHerdrTerminal || !isConnected || isLoading || foregroundRunning || attachedImages.length >= 4}
                     className="rounded-md bg-sky-600 px-2 py-2 text-xs text-white transition-colors hover:bg-sky-700 disabled:cursor-not-allowed disabled:bg-gray-300 dark:disabled:bg-gray-600"
                     title="画像をアップロード（最大4枚、ペースト対応）"
                     aria-label="画像を添付"
@@ -2982,7 +3120,7 @@ export default function AgentAPIChat({ sessionId: propSessionId }: AgentAPIChatP
                 )}
                 <button
                   onClick={() => void sendComposerMessage()}
-                  disabled={!isConnected || (selectedHerdrTerminal ? isHerdrActionPending || !inputValue.trim() : isLoading || (!inputValue.trim() && attachedImages.length === 0) || agentStatus?.status === 'running')}
+                  disabled={!isConnected || (selectedHerdrTerminal ? isHerdrActionPending || !inputValue.trim() : isLoading || (!inputValue.trim() && attachedImages.length === 0) || foregroundRunning)}
                   aria-label="Send"
                   className="shrink-0 px-3 sm:px-4 py-2 bg-green-600 text-white rounded-md hover:bg-green-700 focus:outline-none focus:ring-2 focus:ring-green-500 focus:ring-offset-2 disabled:bg-gray-300 dark:disabled:bg-gray-600 disabled:cursor-not-allowed text-sm font-medium"
                 >

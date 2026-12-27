@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -30,6 +31,7 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/modules/sessionttl"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	sessionuc "github.com/takutakahashi/agentapi-proxy/internal/usecases/session"
+	"github.com/takutakahashi/agentapi-proxy/pkg/acp"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
 	"github.com/takutakahashi/agentapi-proxy/pkg/executiontoken"
@@ -1972,7 +1974,7 @@ func (c *SessionController) UpdateSessionAnnotations(ctx echo.Context) error {
 	}
 
 	var req entities.UpdateSessionAnnotationsRequest
-	if err := ctx.Bind(&req); err != nil {
+	if err := ctx.Bind(&req); err != nil || req.ACPArchived != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "Invalid request body")
 	}
 
@@ -2014,7 +2016,7 @@ func (c *SessionController) updateRoutedSessionAnnotations(ctx echo.Context, ses
 	}
 
 	var req entities.UpdateSessionAnnotationsRequest
-	if err := ctx.Bind(&req); err != nil {
+	if err := ctx.Bind(&req); err != nil || req.ACPArchived != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "Invalid request body")
 	}
 	if req.PRURL != nil {
@@ -2366,6 +2368,9 @@ func (c *SessionController) runtimeSessionRoute(ctx echo.Context, lookup func(co
 
 // RouteToSession routes requests to the appropriate agentapi server instance.
 func (c *SessionController) RouteToSession(ctx echo.Context) error {
+	if path.Clean("/"+ctx.Param("*")) == acp.GatewayAuthBridgePath {
+		return echo.NewHTTPError(http.StatusNotFound)
+	}
 	if err := c.checkRestartHoldFor(ctx, c.canAccessRuntime); err != nil {
 		return err
 	}

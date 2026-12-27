@@ -55,6 +55,11 @@ type NotificationHandler func(params json.RawMessage)
 // Client
 // ----------------------------------------------------------------------------
 
+type pendingCall struct {
+	reply      chan *Message
+	onResponse func(*Message)
+}
+
 // Client is a bidirectional JSON-RPC 2.0 client that communicates over a
 // pair of io.Reader/io.Writer (typically stdin/stdout of a subprocess).
 type Client struct {
@@ -65,7 +70,7 @@ type Client struct {
 	nextID atomic.Int64
 
 	pendingMu    sync.Mutex
-	pending      map[string]chan *Message // id → response channel
+	pending      map[string]pendingCall // id → response channel
 	privateCalls map[string]bool
 
 	reqHandlers   map[string]RequestHandler
@@ -73,6 +78,7 @@ type Client struct {
 
 	verbose bool
 	rawLog  bool
+	strict  bool
 }
 
 // New creates a new Client.
@@ -80,13 +86,18 @@ func New(r io.Reader, w io.Writer, verbose bool) *Client {
 	return &Client{
 		encoder:       json.NewEncoder(w),
 		decoder:       json.NewDecoder(r),
-		pending:       make(map[string]chan *Message),
+		pending:       make(map[string]pendingCall),
 		privateCalls:  make(map[string]bool),
 		reqHandlers:   make(map[string]RequestHandler),
 		notifHandlers: make(map[string]NotificationHandler),
 		verbose:       verbose,
 		rawLog:        verbose || envBool("AGENTAPI_ACP_RAW_LOG"),
 	}
+}
+
+// RequireValidEnvelopes enables envelope validation before Listen starts.
+func (c *Client) RequireValidEnvelopes() {
+	c.strict = true
 }
 
 func envBool(name string) bool {
@@ -111,14 +122,16 @@ func (c *Client) RegisterNotificationHandler(method string, h NotificationHandle
 
 // Call sends a JSON-RPC request and waits for the response.
 func (c *Client) Call(ctx context.Context, method string, params interface{}) (json.RawMessage, error) {
-	return c.call(ctx, method, params, false)
+	return c.CallWithResponseHook(ctx, method, params, false, nil)
 }
 
+// CallPrivate sends a JSON-RPC request without logging its payload or response.
 func (c *Client) CallPrivate(ctx context.Context, method string, params interface{}) (json.RawMessage, error) {
-	return c.call(ctx, method, params, true)
+	return c.CallWithResponseHook(ctx, method, params, true, nil)
 }
 
-func (c *Client) call(ctx context.Context, method string, params interface{}, private bool) (json.RawMessage, error) {
+// CallWithResponseHook invokes the hook on the reader before dispatching later messages.
+func (c *Client) CallWithResponseHook(ctx context.Context, method string, params interface{}, private bool, hook func(*Message)) (json.RawMessage, error) {
 	id := c.nextID.Add(1)
 	idStr := fmt.Sprintf("%d", id)
 	idRaw, _ := json.Marshal(idStr)
@@ -137,7 +150,7 @@ func (c *Client) call(ctx context.Context, method string, params interface{}, pr
 
 	replyCh := make(chan *Message, 1)
 	c.pendingMu.Lock()
-	c.pending[idStr] = replyCh
+	c.pending[idStr] = pendingCall{reply: replyCh, onResponse: hook}
 	if private {
 		c.privateCalls[idStr] = true
 	}
@@ -239,11 +252,25 @@ func (c *Client) Listen(ctx context.Context) error {
 			return fmt.Errorf("jsonrpc: unmarshal: %w", err)
 		}
 
+		if c.strict && !msg.validEnvelope() {
+			return errors.New("invalid ACP JSON-RPC envelope")
+		}
+
 		if private := c.privateResponse(&msg); c.rawLog && msg.Method != "elicitation/create" && !private {
 			log.Printf("[acp-raw-json] <-- %s", raw)
 		}
 		c.dispatch(ctx, &msg)
 	}
+}
+
+func (m *Message) validEnvelope() bool {
+	if m.JSONRPC != "2.0" {
+		return false
+	}
+	if m.Method != "" {
+		return m.Result == nil && m.Error == nil
+	}
+	return m.ID != nil && (m.Result == nil) != (m.Error == nil)
 }
 
 // A late response can echo request data even after the call was cancelled.
@@ -267,14 +294,15 @@ func (c *Client) dispatch(ctx context.Context, msg *Message) {
 		idStr := ""
 		_ = json.Unmarshal(*msg.ID, &idStr)
 		c.pendingMu.Lock()
-		ch, ok := c.pending[idStr]
+		call, ok := c.pending[idStr]
 		if ok {
 			delete(c.pending, idStr)
+			if call.onResponse != nil {
+				call.onResponse(msg)
+			}
+			call.reply <- msg
 		}
 		c.pendingMu.Unlock()
-		if ok {
-			ch <- msg
-		}
 
 	// Inbound request from the remote peer (bidirectional RPC)
 	case msg.ID != nil && msg.Method != "":

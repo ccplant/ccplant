@@ -160,7 +160,7 @@ func safeElicitationURL(raw string) bool {
 func (c *Client) elicit(ctx context.Context, raw json.RawMessage) (interface{}, error) {
 	var params ElicitationParams
 	if len(raw) > 40<<10 || json.Unmarshal(raw, &params) != nil || params.Message == "" ||
-		params.SessionID == "" || params.SessionID != c.SessionID() || len(params.RequestID) != 0 {
+		!c.CanInteractWithSession(params.SessionID) || len(params.RequestID) != 0 {
 		return nil, invalidParamsError("elicitation must belong to the active session")
 	}
 	var schema *jsonschema.Resolved

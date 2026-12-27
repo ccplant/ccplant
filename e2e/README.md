@@ -75,7 +75,7 @@ Addon は `api.integration.addon-security-boundary` でcatalog認証とresource 
 `frontend.session.acp-session-events` は preview の実チャット画面で、固定 ACP SSE と履歴応答を使い、compaction の ID ごとの状態と概要・エラーの開閉、notice の severity・詳細・安全な action を検証します。実セッションは作成しません。
 `frontend.session.acp-config-options` は実チャット画面で真偽値の型タグ、文字列選択との互換性、現在値・推奨値・既定値の区別、再読み込みと更新拒否を検証します。API 応答はブラウザ内で固定し、実セッションは作成しません。
 
-`frontend.session.acp-elicitation-form` と `frontend.session.acp-elicitation-url` は、チャット画面でフォームの複数選択・自由入力・取消・期限切れと、外部 URL の明示承認・完了通知・危険な URL の拒否を検証します。ブラウザー内で SSE、回答 API、外部サイトを固定します。実セッションや外部サービスへの接続は発生しません。
+`frontend.session.acp-elicitation-form` と `frontend.session.acp-elicitation-url` は、チャット画面でフォームの複数選択・任意項目の選択解除・自由入力・取消・期限切れと、外部 URL の承認拒否時の遷移防止・承認後の遷移・完了通知・危険な URL の拒否を検証します。ブラウザー内で SSE、回答 API、外部サイトを固定します。実セッションや外部サービスへの接続は発生しません。
 
 `frontend.session.acp-air-failures` と `frontend.session.acp-air-diff` は、実チャット画面で AIR の障害をライブ表示し、ツール実行行でファイル差分を開閉できることと、履歴から同じ内容を復元できることことを検証します。API 応答はブラウザー内で固定し、実セッションは作成しません。
 
@@ -84,6 +84,12 @@ Addon は `api.integration.addon-security-boundary` でcatalog認証とresource 
 `frontend.session.acp-air-terminal` は実チャット画面でツール結果にコマンド、作業ディレクトリ、出力、終了コードがライブ配信と履歴復元の両方で表示されることを検証します。API 応答はブラウザー内で固定し、実セッションは作成しません。
 
 `frontend.session.acp-air-file-changes` と `frontend.session.acp-air-model-catalog` は、実チャット画面で変更レポートのパスと取得不能の表示、モデルの表示名と選択肢、再読み込み後の状態を検証します。API 応答はブラウザー内で固定し、実セッションは作成しません。
+
+`frontend.session.acp-v2-display-terminal` はブラウザーでターミナルのツール紐付け、出力差し替え、終了後の追記、破棄、履歴再表示を検証します。固定の bridge API 応答を使用します。バックエンドでは `go test ./pkg/acp -run TestV2DisplayTerminal` でセッション所有権、ストリーミングサニタイズ、64 KiB 上限、順序付き wire 履歴からの状態復元を検証できます。
+
+ACP v2 runtime のブラウザーは `/messages?view=browser` と `/sse?view=browser` を使います。確定済みの raw journal からツールとサニタイズ済み表示イベントを同じ順序で組み立て、履歴末尾の `lastEventId` から再接続します。通常の v2 negotiate 起動で利用できます。ネイティブクライアント向けの raw journal と sequence は従来どおりです。
+
+`frontend.session.acp-v2-terminal-live` は `E2E_PARAM_POOL` で指定した Preview pool に一時セッションとプロファイルを作ります。模擬 ACP v2 adapter を同梱の `ccplant acp-server --negotiate-protocol` で起動し、実際のセッションの HTTP ルートとチャット画面を通じて表示、出力の置換と追記、破棄、カーソル再接続、履歴復元を検証します。モデル API は使用しません。作成したセッションとプロファイルは終了時に削除します。
 
 `api.session.acp-plan-operations` は専用 Pool で Codex、Claude、Pi の実セッションを起動し、Codex の Plan モードから識別子付き Markdown、Claude から識別子付きチェックリスト、Pi から通常応答が得られることを履歴 API で検証します。Claude の既定 Profile にモデル認証がない環境では、認証済みの Claude Session Profile を `E2E_PARAM_CLAUDE_SESSION_PROFILE_ID` に指定できます。`E2E_PARAM_LIVE_SESSION=true` と `E2E_PARAM_POOL` が必要です。シナリオが作成したセッションは終了時に削除します。
 
@@ -129,9 +135,9 @@ Addon は `api.integration.addon-security-boundary` でcatalog認証とresource 
 
 `api.integration.kv-backfill-secret` は `E2E_KV_SERVER_BINARY` に指定した `ccplant-server`（preview 検証では preview image から取り出したバイナリ）を実行します。`E2E_KV_POSTGRES_BIN_DIR` に `initdb` と `pg_ctl` のディレクトリを指定し、非 root ユーザーで実行します。一時ディレクトリ内の libSQL と Unix ソケットで接続する PostgreSQL に別々の暗号鍵を設定します。Kubernetes API fixture からの初期コピー、バックエンドの自動選択、両方向のコピー、dry-run と再実行を確認し、テスト終了時に DB と fixture を破棄します。
 
-`api.session.claude-async-task-status-under-burst` は preview 専用 Pool の Session Pod 内で、そのイメージの `ccplant acp-server` と模擬 ACP エージェントを起動します。更新を集中させ、タスクの個別停止と進捗の保持、完了後の `stable` への復帰、再起動後の所有カーソルの復元を検証します。モデル API は呼び出さず、Session と一時ファイルはテストが削除します。preview では `E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_PARAM_MANAGER_NAMESPACE` と、必要に応じて `E2E_KUBECTL` を指定します。ローカルでは `E2E_PARAM_LOCAL_CCPLANT_BINARY` に検証対象バイナリの絶対パスを指定します。Node.js と `mkfifo` が必要です。
+`api.session.claude-async-task-status-under-burst` は preview 専用 Pool の Session Pod 内で、そのイメージの `ccplant acp-server` と模擬 ACP エージェントを起動します。Codex と Claude の profile で更新を集中させ、複数タスクの状態遷移、個別停止と進捗の保持、完了後の `stable` への復帰、再起動後の所有カーソルの復元を検証します。Pi の profile では AIR タスク通知を無視することを確認します。モデル API は呼び出さず、Session と一時ファイルはテストが削除します。preview では `E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_PARAM_MANAGER_NAMESPACE` と、必要に応じて `E2E_KUBECTL` を指定します。ローカルでは `E2E_PARAM_LOCAL_CCPLANT_BINARY` に検証対象バイナリの絶対パスを指定します。Node.js と `mkfifo` が必要です。
 
-`frontend.session.acp-air-async-tasks` はブラウザー内の ACP fixture を使い、ライブ更新および履歴再読み込み後に非同期タスクがチャットに出ないことを検証します。
+`frontend.session.acp-air-async-tasks` はブラウザー内の ACP fixture を使い、ライブ更新と履歴再読み込みの両方で、複数の非同期タスクの状態と進捗がチャットに個別表示されることを検証します。
 
 `api.integration.frontend-proxy-stdout` は、Helm でレンダリングしたサイドカー設定をローカルの nginx で起動し、アクセスログと上流エラーが stdout に出ること、正常なリクエストのクエリ文字列がアクセスログに含まれないことを確認します。Linux 上の PATH に Helm と nginx が必要です。`E2E_PARAM_LOCAL_NGINX=true` を指定してください。一時 Unix ソケットとループバックの上流サーバーはテスト終了時に破棄します。
 
@@ -331,8 +337,26 @@ CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成�
 
 `api.session.acp-cancel`はPR専用pool上の実ACPセッションでbash toolと同じ`executor-client`経路からTERMを無視するbash親子を起動し、さらにCodexへ実際の`sleep 300` terminalを開始させます。実ACP turnへの`session/cancel`後20秒以内にexecutor内のbash親子と`sleep 300`の全PIDが消滅し、tool call（adapterがasync taskを通知した場合はそのtaskも）が`cancelled`へ収束してbridgeが`stable`へ戻ることを確認します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_SESSION_MANAGER_NAMESPACE`が必須で、`E2E_PARAM_AGENT_TYPE`の既定値は`codex-acp`です。作成したsessionは失敗時も削除を試みます。
 
+`api.session.acp-gateway-auth` は専用 pool の Codex、Claude、Pi セッションで gateway 認証の対応差、再接続後の状態取得、取消、期限、完了、応答・SSE・履歴・Pod ログへの資格情報の非露出を検証します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_SESSION_MANAGER_NAMESPACE` が必要です。専用のダミー資格情報を使い、モデルへの prompt は送信しません。
+
 `api.session.acp-capability-profiles`はPR専用poolでCodex、Claude、Piの実sessionを順に起動し、各ACP handshakeが完了してruntimeが稼働すること、Session Podがagent別のinitialize capability profileを選択したこと、`GET /{sessionId}/session` がそのsession固有のnegotiated capability snapshotを返すことを検証します。標準のprompt・MCP・session・auth capabilityに加え、`providers`、`fork`など未知の拡張も欠落しないことを実adapter応答で確認し、wire payloadの完全なJSON shapeはbackendのagent別fixture round-trip testで固定します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_SESSION_MANAGER_NAMESPACE`が必須で、作成した3 sessionは成功・失敗時とも削除します。
-`api.session.acp-protocol-negotiation` は preview runner の `ccplant acp-server --initialize-only` で Codex と Claude の v2、Pi の v1 を検証します。fixture で initialize 応答前の通知、不正な応答の拒否、Codex と Claude の v2 拒否・v1 選択時の別プロセスでの再接続、Pi の初回 v1 capability shape、未知の wire field の保持を確認します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_PARAM_MANAGER_NAMESPACE` が必要です。ローカルでは `E2E_PARAM_LOCAL_CCPLANT_BINARY` と PATH 上の3 adapter を使用できます。診断コマンドは initialize 後に終了し、通常のセッションは ACP v1 を使用します。
+
+`api.session.acp-protocol-negotiation` は runner image と同じバージョンの実アダプターで initialize を検証します。
+
+| アダプター | バージョン | プロトコル選択 | v1 client capability profile |
+| --- | --- | --- | --- |
+| `codex-acp` | 2.14.1 | v2、対応する拒否または v1 選択時に v1 へ再接続 | filesystem、elicitation、plan、session 拡張、AIR |
+| `claude-agent-acp` | 0.117.1 | v2、対応する拒否または v1 選択時に v1 へ再接続 | filesystem、elicitation、plan、session 拡張、AIR |
+| `pi-acp` | 0.0.36 | 初回から v1 | filesystem の読み書きと `terminal: false` |
+
+Codex と Claude は実バイナリの v2・v1 handshake を検証します。拒否や v1 選択を返す fixture では、通常起動の `ccplant acp-server --negotiate-protocol` がプローブ用プロセスを回収してから別プロセスを v1 で初期化し、`/session` を公開することを検証します。v1 profile では `nativeSubagentSessions` を含む必須の AIR capability を確認します。session capability がない v2 応答では、セッションを作成したり HTTP を待ち受けたりする前に起動エラーになります。session capability がある v2 接続でのセッション操作は、下記の lifecycle シナリオで検証します。
+
+`api.session.acp-pi-v1` は通常起動の実 `pi-acp` と Pi CLI（image では 0.84.2）を使います。一時ホームとループバックのモデル応答を使い、v1 初期化、設定変更、prompt、実ファイル読み取り tool call、その結果を使った応答、stdin の EOF による終了、再起動後の `session/load` と履歴再生、古い session ID から新規作成へのフォールバックを検証します。`--negotiate-protocol` あり・なしの両方で v1 initialize を一度だけ送ります。
+
+negotiation と Pi v1 の両シナリオを preview で実行する場合は `E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_PARAM_MANAGER_NAMESPACE` を指定します。ローカル実行では `E2E_PARAM_LOCAL_CCPLANT_BINARY` に対象バイナリの絶対パスを指定し、Node.js と表の実アダプター、Pi CLI を PATH に置きます。
+
+`api.session.acp-v2-lifecycle` は、同じ adapter プロセスでの v2 negotiation と session 作成、未知フィールドを含む通知の永続化、SSE の再接続、重複した state と古い state の扱い、再起動時の resume、完全な load、途中までの replay の拒否、fork、close を模擬 adapter で検証します。モデル API は使いません。ローカルでは Node.js と `E2E_PARAM_LOCAL_CCPLANT_BINARY` に指定したバイナリを使用します。preview では `E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_PARAM_MANAGER_NAMESPACE` が必要です。一時ファイルと作成したセッションはシナリオが削除します。
+
 `api.session.acp-air-instructions-terminal` の Pi fixture は、v1 初期化後の config 変更、prompt と tool call 通知、再起動時の session/load も検証します。
 
 `api.session.codex-hidden-model-effort`はPR専用poolで`gpt-5.6-sol`など明示された同梱hidden modelの実Codex ACP sessionを起動し、`GET /{sessionId}/session` が`reasoning_effort`の候補を公開することと、`session/set_config_option`で`high`へ変更できることを検証します。チャットメッセージは送信しません。`E2E_PARAM_LIVE_SESSION=true`と`E2E_PARAM_POOL`が必須で、モデルは`E2E_PARAM_MODEL`（既定`gpt-5.6-sol`）で指定でき、作成したsessionは成功・失敗時とも削除します。

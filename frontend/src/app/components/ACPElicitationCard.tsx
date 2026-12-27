@@ -56,7 +56,10 @@ function FormField({ name, field, value, required, onChange }: FieldProps) {
       {description}
       {choices ? (
         <select {...common} value={value === undefined ? '' : choices.findIndex(choice => choice.const === value)}
-          onChange={event => onChange(choices[Number(event.target.value)]?.const)}>
+          onChange={event => {
+            const index = event.currentTarget.value;
+            onChange(index === '' ? undefined : choices[Number(index)]?.const);
+          }}>
           <option value="">選択してください</option>
           {choices.map((choice, index) => <option key={choice.const} value={index}>{choice.title || choice.const}</option>)}
         </select>
@@ -87,8 +90,9 @@ function FormField({ name, field, value, required, onChange }: FieldProps) {
   );
 }
 
-export function ACPElicitationCard({ request, onReply }: {
+export function ACPElicitationCard({ request, owner, onReply }: {
   request: ACPElicitation;
+  owner?: string;
   onReply: (result: ACPElicitationResult) => Promise<void>;
 }) {
   const titleId = useId();
@@ -127,6 +131,7 @@ export function ACPElicitationCard({ request, onReply }: {
   return (
     <section aria-labelledby={titleId} className="rounded-lg border border-[var(--cc-color-border)] bg-[var(--cc-color-surface)] p-3 text-[var(--cc-color-text)]">
       <h2 id={titleId} className="font-semibold">{isForm ? 'エージェントからの入力依頼' : '外部サイトでの承認'}</h2>
+      {owner && <p className="break-all">{owner}</p>}
       <p className="my-2 break-words whitespace-pre-wrap">{request.message}</p>
       <p className="mb-2 text-sm">期限 <time dateTime={request.expiresAt}>{new Date(expiration).toLocaleTimeString()}</time></p>
       <form className="space-y-2" onSubmit={event => {
@@ -161,16 +166,20 @@ export function ACPElicitationCard({ request, onReply }: {
         {error && <p role="alert">{error}</p>}
         <div className="flex flex-wrap gap-2">
           {isForm && fields && <button type="submit" className={actionClass('primary')} disabled={sending}>回答を送信</button>}
-          {!isForm && url && request.status !== 'completed' && (
+          {!isForm && url && request.status === 'pending' && (
+            <button type="button" className={actionClass('primary')} disabled={sending}
+              onClick={() => void reply({ action: 'accept' })}>
+              同意する
+            </button>
+          )}
+          {!isForm && url && request.status === 'waiting' && (
             <a href={url.href} target="_blank" rel="noreferrer noopener" className={actionClass('primary')}
               onClick={event => {
                 if (sending || Date.now() >= expiration) {
                   event.preventDefault();
-                  return;
                 }
-                if (request.status === 'pending') void reply({ action: 'accept' });
               }}>
-              {request.status === 'waiting' ? 'もう一度開く' : '同意して開く'}
+              外部サイトを開く
             </a>
           )}
           {request.status === 'pending' && (

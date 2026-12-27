@@ -3,6 +3,8 @@ package bridge
 import (
 	"encoding/json"
 	"slices"
+
+	"github.com/takutakahashi/agentapi-proxy/pkg/acp"
 )
 
 type pendingPermission struct {
@@ -43,15 +45,20 @@ func (b *Bridge) removePermission(id int64) {
 	}
 }
 
-func (b *Bridge) cancelPermissions() {
+func (b *Bridge) cancelPermissions() { b.cancelPermissionsFor("") }
+
+func (b *Bridge) cancelPermissionsFor(sessionID string) {
 	b.subsMu.Lock()
 	defer b.subsMu.Unlock()
 	if len(b.pendingPermissions) == 0 {
 		return
 	}
-	for _, pending := range b.pendingPermissions {
-		pending.reply <- nil
+	for id, pending := range b.pendingPermissions {
+		params, _ := pending.message.Params.(acp.RequestPermissionParams)
+		if sessionID == "" || params.SessionId == sessionID {
+			pending.reply <- nil
+			delete(b.pendingPermissions, id)
+		}
 	}
-	clear(b.pendingPermissions)
 	b.publishPermissionsLocked()
 }

@@ -79,3 +79,32 @@ func TestPendingPermissionSurvivesSubscription(t *testing.T) {
 		t.Fatalf("pending requests after reconnect = %+v, want empty", snapshot)
 	}
 }
+
+func TestSubagentCancellationClearsOnlyItsPermissions(t *testing.T) {
+	b := New(nil, "root", false, "", false)
+	for index, owner := range []string{"root", "child", "sibling"} {
+		b.pendingPermissions[int64(index)] = pendingPermission{
+			message: jsonRPCMsg{Params: acp.RequestPermissionParams{SessionId: owner}},
+			reply:   make(chan json.RawMessage, 1),
+		}
+	}
+	childReply := b.pendingPermissions[1].reply
+	b.emitUpdate(acp.SessionUpdate{
+		Kind: acp.SessionUpdateKindSubagentEvent,
+		Subagent: &acp.SubagentEvent{
+			SessionID: "root",
+			Update:    json.RawMessage(`{"sessionUpdate":"subagent_update","sessionId":"child","state":{"state":"idle","stopReason":"cancelled"}}`),
+		},
+	})
+	select {
+	case result := <-childReply:
+		if result != nil {
+			t.Fatal("cancelled permission must have an empty result")
+		}
+	default:
+		t.Fatal("child permission was not cancelled")
+	}
+	if len(b.pendingPermissions) != 2 || b.pendingPermissions[0].reply == nil || b.pendingPermissions[2].reply == nil {
+		t.Fatal("root and sibling permissions should remain pending")
+	}
+}

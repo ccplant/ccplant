@@ -2,9 +2,13 @@ import type { SessionMessage } from '../types/agentapi';
 
 export interface ACPSessionEvent {
   sessionUpdate: string;
+  subagent?: SessionMessage['subagent'];
   content?: unknown;
   asyncTaskId?: unknown;
+  workType?: unknown;
+  stopReason?: unknown;
   canStop?: unknown;
+  stopping?: unknown;
   state?: unknown;
   name?: unknown;
   compactionId?: unknown;
@@ -49,8 +53,11 @@ export function hasSessionFailureError(data: unknown): boolean {
     ?.sessionFailure?.severity === 'error';
 }
 
-export function sessionEventMessage(update: ACPSessionEvent, id: number, time: string): SessionMessage | undefined {
+export function sessionEventMessage(update: ACPSessionEvent, id: number, time: string, replayed = false): SessionMessage | undefined {
   const base = { id, time, role: 'agent' as const, content: '' };
+  if (update.sessionUpdate === '_ccplant_subagent_event' && update.subagent?.sessionId && update.subagent.update) {
+    return { ...base, subagent: update.subagent };
+  }
   if (update.sessionUpdate === 'session_info_update') {
     const report = update.fileChanges;
     if (report && typeof report === 'object') {
@@ -97,16 +104,32 @@ export function sessionEventMessage(update: ACPSessionEvent, id: number, time: s
     };
   }
 
+  if (update.sessionUpdate === 'background_foreground_state' && typeof update.state === 'string') {
+    return { ...base, acpForeground: {
+      state: replayed ? 'suspended' : update.state,
+      stopReason: !replayed && typeof update.stopReason === 'string' ? update.stopReason : undefined,
+    } };
+  }
+
   if (typeof update.asyncTaskId === 'string' && update.asyncTaskId) {
     return {
       ...base,
       asyncTask: {
         id: update.asyncTaskId,
+        workType: update.sessionUpdate === 'background_work_update' && typeof update.workType === 'string'
+          ? update.workType : undefined,
         canStop: typeof update.canStop === 'boolean' ? update.canStop : undefined,
-        state: typeof update.state === 'string' ? update.state : undefined,
+        stopping: update.sessionUpdate === 'background_work_update' ? update.stopping === true : undefined,
+        state: update.state === 'stopped' ? 'cancelled' :
+          typeof update.state === 'string' ? update.state :
+          update.sessionUpdate === 'async_task_spawned' ? 'running' : undefined,
+        replayed,
         name: typeof update.name === 'string' ? update.name : undefined,
         description: typeof update.description === 'string' ? update.description : undefined,
         summary: typeof update.summary === 'string' ? update.summary : undefined,
+        error: typeof update.error === 'string' ? update.error :
+          update.error && typeof update.error === 'object' && 'message' in update.error &&
+          typeof update.error.message === 'string' ? update.error.message : undefined,
       },
     };
   }
@@ -127,7 +150,22 @@ export function sessionEventMessage(update: ACPSessionEvent, id: number, time: s
   };
 }
 
-/** Reconstruct the compaction at its first timeline position across history pages and live events. */
+/** Project the optional ccplant background view attached to a native v2 event. */
+export function backgroundWorkMessages(events: ACPSessionEvent[] | undefined, nextId: () => number): SessionMessage[] {
+  if (!Array.isArray(events)) return [];
+  const time = new Date().toISOString();
+  return events.flatMap(event => {
+    if (event?.sessionUpdate !== 'background_work_update' && event?.sessionUpdate !== 'background_foreground_state') return [];
+    const message = sessionEventMessage(event, nextId(), time);
+    return message ? [message] : [];
+  });
+}
+
+export function isTerminalAsyncTask(state?: string): boolean {
+  return state === 'completed' || state === 'failed' || state === 'cancelled' || state === 'exited';
+}
+
+/** Fold task and compaction updates at their first timeline position. */
 export function sessionEventMessages(messages: SessionMessage[]): SessionMessage[] {
   const tasks = new Map<string, number>();
   const compactions = new Map<string, number>();
@@ -140,6 +178,18 @@ export function sessionEventMessages(messages: SessionMessage[]): SessionMessage
   const result: SessionMessage[] = [];
   for (const message of messages) {
     if (message.toolDiffUpdate) continue;
+    if (message.acpForeground) {
+      if (message.acpForeground.state === 'suspended') {
+        for (const position of tasks.values()) {
+          const previous = result[position];
+          const task = previous.asyncTask!;
+          if (task.workType && !isTerminalAsyncTask(task.state)) {
+            result[position] = { ...previous, asyncTask: { ...task, state: 'unconfirmed', canStop: false, stopping: false } };
+          }
+        }
+      }
+      continue;
+    }
     const failure = message.sessionFailure;
     if (failure) {
       const position = failures.get(failure.id) ?? result.length;
@@ -157,20 +207,32 @@ export function sessionEventMessages(messages: SessionMessage[]): SessionMessage
     }
     const task = message.asyncTask;
     if (task) {
-      const position = tasks.get(task.id) ?? result.length;
+      const key = JSON.stringify([task.workType, task.id]);
+      const position = tasks.get(key) ?? result.length;
       const previous = result[position];
       const current = previous?.asyncTask;
-      const terminal = ['completed', 'failed', 'stopped', 'cancelled'].includes(current?.state ?? '');
-      tasks.set(task.id, position);
+      const sameLifecycle = !current || current.replayed === task.replayed;
+      const historicalPatch = !!current && !current.replayed && task.replayed;
+      const terminal = task.workType !== 'subagent' && isTerminalAsyncTask(current?.state);
+      const queuedRegression = !task.workType && sameLifecycle && task.state === 'queued' &&
+        (current?.state === 'running' || current?.state === 'paused');
+      tasks.set(key, position);
       result[position] = {
         ...(previous ?? message),
         asyncTask: {
           id: task.id,
-          canStop: task.canStop ?? current?.canStop,
-          state: terminal ? current?.state : task.state ?? current?.state ?? 'running',
-          name: task.name ?? current?.name,
-          description: task.description ?? current?.description,
-          summary: task.summary ?? current?.summary,
+          workType: task.workType,
+          stopping: historicalPatch ? current?.stopping : task.stopping,
+          canStop: historicalPatch ? current?.canStop : task.canStop ?? (sameLifecycle ? current?.canStop : undefined),
+          state: historicalPatch || terminal || queuedRegression
+            ? current?.state
+            : task.state ?? (sameLifecycle ? current?.state : undefined) ?? 'running',
+          replayed: historicalPatch || terminal ? current?.replayed : task.replayed,
+          name: historicalPatch ? current?.name ?? task.name : task.name ?? current?.name,
+          description: historicalPatch ? current?.description ?? task.description : task.description ?? current?.description,
+          summary: historicalPatch ? current?.summary ?? task.summary : task.summary ?? current?.summary,
+          error: historicalPatch || (terminal && task.state !== current?.state) ? current?.error :
+            task.error ?? (sameLifecycle ? current?.error : undefined),
         },
       };
       continue;

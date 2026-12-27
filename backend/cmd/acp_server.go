@@ -2,6 +2,8 @@ package cmd
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -12,27 +14,31 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/takutakahashi/agentapi-proxy/internal/buildinfo"
 	"github.com/takutakahashi/agentapi-proxy/pkg/acp"
 	"github.com/takutakahashi/agentapi-proxy/pkg/acp/bridge"
+	"github.com/takutakahashi/agentapi-proxy/pkg/acp/jsonrpc"
 )
 
 var (
-	acpInitializeOnly   bool
-	acpPort             string
-	acpHost             string
-	acpSocket           string
-	acpCwd              string
-	acpSessionID        string
-	acpSessionFile      string
-	acpOutputFile       string
-	acpHistoryFile      string
-	acpVerbose          bool
-	acpRawJSONLog       bool
-	acpAutoApprove      bool
-	acpRequireResume    bool
-	acpInstructionsFile string
+	acpInitializeOnly    bool
+	acpNegotiateProtocol bool
+	acpPort              string
+	acpHost              string
+	acpSocket            string
+	acpCwd               string
+	acpSessionID         string
+	acpSessionFile       string
+	acpOutputFile        string
+	acpHistoryFile       string
+	acpVerbose           bool
+	acpRawJSONLog        bool
+	acpAutoApprove       bool
+	acpRequireResume     bool
+	acpInstructionsFile  string
 )
 
 // AcpServerCmd starts an ACP agent over stdio and exposes it as an
@@ -62,6 +68,7 @@ Example:
 
 func init() {
 	AcpServerCmd.Flags().BoolVar(&acpInitializeOnly, "initialize-only", false, "Negotiate ACP and print the initialize response, without opening a session")
+	AcpServerCmd.Flags().BoolVar(&acpNegotiateProtocol, "negotiate-protocol", false, "Negotiate ACP before starting a session")
 	AcpServerCmd.Flags().StringVarP(&acpPort, "port", "p", "3284", "HTTP port to listen on")
 	AcpServerCmd.Flags().StringVar(&acpHost, "host", "0.0.0.0", "IP address for the HTTP server to listen on")
 	AcpServerCmd.Flags().StringVar(&acpSocket, "socket", "", "Unix socket path for the HTTP server (disables TCP listener)")
@@ -105,13 +112,14 @@ func runAcpServer(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	agentProfile := acp.AgentProfileForCommand(agentArgs[0])
+	agentProfile := acp.AgentProfileForCommand(agentArgs[0], agentArgs[1:]...)
 	// Set up root context that cancels on SIGINT/SIGTERM.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	clientInfo := acp.AgentInfo{Name: "ccplant", Version: buildinfo.Version}
 	if acpInitializeOnly {
-		result, err := negotiateACP(ctx, cwd, agentArgs, agentProfile)
+		result, err := acp.NegotiateInitialize(ctx, agentProfile, clientInfo, acpInitializeExchange(cwd, agentArgs))
 		if err != nil {
 			return err
 		}
@@ -123,53 +131,43 @@ func runAcpServer(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	log.Printf("[acp-server] starting agent: %v", agentArgs)
-
-	// Launch the ACP agent subprocess.
-	proc := exec.CommandContext(ctx, agentArgs[0], agentArgs[1:]...)
-	proc.Stderr = os.Stderr
-
-	agentStdin, err := proc.StdinPipe()
-	if err != nil {
-		return fmt.Errorf("failed to create stdin pipe: %w", err)
-	}
-	agentStdout, err := proc.StdoutPipe()
-	if err != nil {
-		return fmt.Errorf("failed to create stdout pipe: %w", err)
-	}
-
-	if err := proc.Start(); err != nil {
-		return fmt.Errorf("failed to start agent %q: %w", agentArgs[0], err)
-	}
-	log.Printf("[acp-server] agent started (pid=%d)", proc.Process.Pid)
-	procDoneCh := make(chan error, 1)
-	go func() {
-		procDoneCh <- proc.Wait()
-	}()
-
-	// Create ACP client and wire it to the subprocess pipes.
-	log.Printf("[acp-server] using capability profile %q", agentProfile)
-	acpClient := acp.NewClientWithAgentProfile(agentStdout, agentStdin, acpVerbose, agentProfile)
-
-	// Start the JSON-RPC read loop.
-	listenErrCh := make(chan error, 1)
-	go func() {
-		listenErrCh <- acpClient.Listen(ctx)
-	}()
-
-	// Perform the ACP handshake.
-	if err := acpClient.Initialize(ctx); err != nil {
-		return fmt.Errorf("ACP initialization failed: %w", err)
-	}
-
-	// Resolve session file path (used to persist the session ID across restarts).
 	sessionFile := acpSessionFile
 	if sessionFile == "" {
 		sessionFile = filepath.Join(cwd, ".acp-session-id")
 	}
+	if acpNegotiateProtocol && agentProfile != acp.AgentProfilePi {
+		selected, err := runNegotiatedACP(ctx, agentArgs, agentProfile, clientInfo, cwd, sessionFile, instructions)
+		if selected || err != nil {
+			return err
+		}
+	}
 
-	restored, err := loadSavedACPSession(ctx, sessionFile, cwd, acpClient.AgentCaps().LoadSession, acpRequireResume, func(ctx context.Context, id, cwd string) error {
-		return acpClient.LoadSessionWithInstructions(ctx, id, cwd, nil, instructions)
+	acpClient, procDoneCh, listenErrCh, err := startACPAdapter(ctx, ctx, agentArgs, agentProfile)
+	if agentProfile == acp.AgentProfilePi && procDoneCh != nil {
+		defer func() {
+			stop()
+			if err := <-procDoneCh; err != nil && !errors.Is(err, context.Canceled) {
+				log.Printf("[acp-server] Pi adapter shutdown: %v", err)
+			}
+		}()
+	}
+	if err != nil {
+		return err
+	}
+
+	cursorSupport := agentProfile == acp.AgentProfileCodex || agentProfile == acp.AgentProfileClaude
+	historyFile := acpHistoryFile
+	statePath := historyFile
+	if statePath == "" {
+		statePath = sessionFile
+	}
+	cursorFile := ""
+	if cursorSupport {
+		cursorFile = statePath + ".cursors.json"
+	}
+	caps := acpClient.AgentCaps()
+	restored, err := loadSavedACPSession(ctx, sessionFile, cwd, caps.LoadSession || (cursorSupport && caps.SessionCapabilities != nil && caps.SessionCapabilities.Supports("resume")), acpRequireResume, func(ctx context.Context, id, cwd string) error {
+		return restoreACPConversation(ctx, acpClient, id, cwd, instructions, cursorFile)
 	})
 	if err != nil {
 		return err
@@ -192,13 +190,161 @@ func runAcpServer(cmd *cobra.Command, args []string) error {
 
 	// Create the bridge and start its event loop.
 	b := bridge.New(acpClient, acpClient.SessionID(), acpVerbose, acpOutputFile, acpAutoApprove)
-	if err := b.SetHistoryFile(acpHistoryFile); err != nil {
+	if err := b.SetHistoryFile(historyFile); err != nil {
 		return fmt.Errorf("load ACP bridge history: %w", err)
 	}
+	if err := b.SetCursorFile(cursorFile); err != nil {
+		return fmt.Errorf("initialize ACP cursor state: %w", err)
+	}
 	go b.Run(ctx)
+	<-b.Ready()
 
 	// Start the HTTP server.
 	srv := bridge.NewServer(b, acpVerbose)
+	if cursorSupport && caps.LoadSession {
+		srv.EnableForks(statePath+".forks", func(requestCtx context.Context, id, history string) (*bridge.Bridge, error) {
+			setupCtx, cancelSetup := context.WithTimeout(requestCtx, time.Minute)
+			defer cancelSetup()
+			childCtx, stopChild := context.WithCancel(ctx)
+			client, procDone, listenDone, err := startACPAdapter(childCtx, setupCtx, agentArgs, agentProfile)
+			if err != nil {
+				stopChild()
+				return nil, err
+			}
+			go func() {
+				var err error
+				select {
+				case err = <-procDone:
+				case err = <-listenDone:
+				}
+				if err != nil && childCtx.Err() == nil {
+					log.Printf("[acp-server] fork adapter stopped: %v", err)
+				}
+				stopChild()
+			}()
+			cursorPath := history + ".cursors.json"
+			child := bridge.New(client, id, acpVerbose, "", acpAutoApprove)
+			if err := child.SetHistoryFile(history); err != nil {
+				stopChild()
+				return nil, err
+			}
+			if err := restoreACPConversation(setupCtx, client, id, cwd, instructions, cursorPath); err != nil {
+				stopChild()
+				return nil, err
+			}
+			if err := child.SetCursorFile(cursorPath); err != nil {
+				stopChild()
+				return nil, err
+			}
+			go child.Run(childCtx)
+			<-child.Ready()
+			return child, nil
+		})
+	}
+	return serveACP(ctx, srv.StartListener, listenErrCh, procDoneCh)
+}
+
+func runNegotiatedACP(ctx context.Context, args []string, profile acp.AgentProfile, info acp.AgentInfo, cwd, sessionFile, instructions string) (bool, error) {
+	agent, err := startACPProcess(ctx, args)
+	if err != nil {
+		return false, err
+	}
+	defer agent.close()
+	rpc := jsonrpc.New(agent.stdout, agent.stdin, acpVerbose)
+	rpc.RequireValidEnvelopes()
+	stateFile := sessionFile + ".v2.json"
+	if acpHistoryFile != "" {
+		stateFile = acpHistoryFile + ".v2.json"
+	}
+	absoluteCWD, err := filepath.Abs(cwd)
+	if err != nil {
+		return false, err
+	}
+	runtime := acp.NewV2Runtime(rpc, stateFile, absoluteCWD, instructions)
+	defer runtime.Close()
+	listenErrCh := agent.listen(rpc.Listen)
+	initializeCtx, cancel := context.WithTimeout(agent.ctx, 30*time.Second)
+	result, err := acp.ProbeInitializeV2(initializeCtx, profile, info, func(ctx context.Context, params any) (json.RawMessage, error) {
+		return rpc.Call(ctx, "initialize", params)
+	})
+	cancel()
+	if err != nil {
+		select {
+		case listenErr := <-listenErrCh:
+			if ctx.Err() == nil {
+				return false, fmt.Errorf("ACP protocol negotiation failed: %w", listenErr)
+			}
+		default:
+		}
+		return false, err
+	}
+	if result == nil {
+		if _, err := os.Stat(stateFile); !os.IsNotExist(err) {
+			return false, fmt.Errorf("cannot resume saved ACP v2 state using ACP v1 (journal %s)", stateFile)
+		}
+		return false, nil
+	}
+	if err := runtime.Start(agent.ctx, result, sessionFile, acpRequireResume); err != nil {
+		return true, fmt.Errorf("start ACP v2 session: %w", err)
+	}
+	return true, serveACP(agent.ctx, runtime.StartListener, listenErrCh, agent.done)
+}
+
+type acpProcess struct {
+	ctx    context.Context
+	cancel context.CancelFunc
+	stdin  io.WriteCloser
+	stdout io.ReadCloser
+	done   chan error
+	reaped chan struct{}
+}
+
+func startACPProcess(ctx context.Context, args []string) (*acpProcess, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	agent := &acpProcess{ctx: ctx, cancel: cancel, done: make(chan error, 1), reaped: make(chan struct{})}
+	proc := exec.CommandContext(ctx, args[0], args[1:]...)
+	proc.Stderr = os.Stderr
+	var err error
+	agent.stdin, err = proc.StdinPipe()
+	if err == nil {
+		agent.stdout, err = proc.StdoutPipe()
+	}
+	if err == nil {
+		err = proc.Start()
+	}
+	if err != nil {
+		cancel()
+		if agent.stdin != nil {
+			_ = agent.stdin.Close()
+		}
+		if agent.stdout != nil {
+			_ = agent.stdout.Close()
+		}
+		return nil, fmt.Errorf("start ACP agent %q: %w", args[0], err)
+	}
+	go func() {
+		defer close(agent.reaped)
+		agent.done <- proc.Wait()
+	}()
+	return agent, nil
+}
+
+func (p *acpProcess) close() {
+	p.cancel()
+	<-p.reaped
+}
+
+func (p *acpProcess) listen(listen func(context.Context) error) <-chan error {
+	done := make(chan error, 1)
+	go func() {
+		done <- listen(p.ctx)
+		p.cancel()
+	}()
+	return done
+}
+
+func serveACP(ctx context.Context, serve func(context.Context, net.Listener) error, listenErrCh, procDoneCh <-chan error) error {
+	var err error
 	var listener net.Listener
 	if acpSocket != "" {
 		if !filepath.IsAbs(acpSocket) {
@@ -241,7 +387,7 @@ func runAcpServer(cmd *cobra.Command, args []string) error {
 
 	httpErrCh := make(chan error, 1)
 	go func() {
-		httpErrCh <- srv.StartListener(ctx, listener)
+		httpErrCh <- serve(ctx, listener)
 	}()
 
 	select {
@@ -305,6 +451,71 @@ func loadSavedACPSession(ctx context.Context, path, cwd string, supported, requi
 		return fail(err)
 	}
 	return true, nil
+}
+
+func startACPAdapter(ctx, setupCtx context.Context, agentArgs []string, agentProfile acp.AgentProfile) (*acp.Client, <-chan error, <-chan error, error) {
+	log.Printf("[acp-server] starting agent: %v", agentArgs)
+
+	// Launch the ACP agent subprocess.
+	proc := exec.CommandContext(ctx, agentArgs[0], agentArgs[1:]...)
+	proc.Stderr = os.Stderr
+
+	agentStdin, err := proc.StdinPipe()
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("failed to create stdin pipe: %w", err)
+	}
+	agentStdout, err := proc.StdoutPipe()
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("failed to create stdout pipe: %w", err)
+	}
+
+	// Pi uses EOF to shut down the Pi RPC subprocess before forced termination.
+	if agentProfile == acp.AgentProfilePi {
+		proc.Cancel = agentStdin.Close
+		proc.WaitDelay = 5 * time.Second
+	}
+
+	if err := proc.Start(); err != nil {
+		return nil, nil, nil, fmt.Errorf("failed to start agent %q: %w", agentArgs[0], err)
+	}
+	log.Printf("[acp-server] agent started (pid=%d)", proc.Process.Pid)
+	procDoneCh := make(chan error, 1)
+	go func() {
+		defer close(procDoneCh)
+		procDoneCh <- proc.Wait()
+	}()
+
+	// Create ACP client and wire it to the subprocess pipes.
+	log.Printf("[acp-server] using capability profile %q", agentProfile)
+	acpClient := acp.NewClientWithAgentProfile(agentStdout, agentStdin, acpVerbose, agentProfile)
+
+	// Start the JSON-RPC read loop.
+	listenErrCh := make(chan error, 1)
+	go func() {
+		listenErrCh <- acpClient.Listen(ctx)
+	}()
+
+	// Perform the ACP handshake.
+	if err := acpClient.Initialize(setupCtx); err != nil {
+		return nil, procDoneCh, nil, fmt.Errorf("ACP initialization failed: %w", err)
+	}
+
+	return acpClient, procDoneCh, listenErrCh, nil
+}
+
+func restoreACPConversation(ctx context.Context, client *acp.Client, id, cwd, instructions, cursorFile string) error {
+	method := "session/load"
+	if !client.AgentCaps().LoadSession {
+		method = "session/resume"
+	}
+	cursor := bridge.SavedCursor(cursorFile, id)
+	err := client.RestoreSession(ctx, method, id, cwd, nil, instructions, cursor)
+	var rpcErr *jsonrpc.RPCError
+	if cursor != "" && errors.As(err, &rpcErr) && rpcErr.Code == -32602 {
+		// A stale cursor must never cause a new conversation or truncate replay.
+		return client.RestoreSession(ctx, method, id, cwd, nil, instructions, "")
+	}
+	return err
 }
 
 func readACPInstructions(profile acp.AgentProfile, override string) (string, error) {

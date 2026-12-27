@@ -1,5 +1,6 @@
 'use client';
 
+import { displayTerminalText, type ACPDisplayTerminal } from '@/lib/acp-terminal';
 import { SessionMessage } from '../../types/agentapi';
 import React, { Children, isValidElement, memo, useEffect, useId, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
@@ -508,6 +509,7 @@ function ActivityHeader({ title, timestamp, isExpanded, onToggle, hasResult, isS
 
 interface MessageItemProps {
   message: SessionMessage;
+  displayTerminals?: ACPDisplayTerminal[];
   toolResult?: SessionMessage; // 対応するツール結果（オプショナル）
   formatTimestamp: (timestamp: string) => string;
   fontSettings: {
@@ -520,6 +522,7 @@ interface MessageItemProps {
 function MessageItem({
   message,
   toolResult,
+  displayTerminals,
   formatTimestamp,
   fontSettings,
   isClaudeAgent,
@@ -692,6 +695,14 @@ function MessageItem({
                   </pre>
                 </div>
               )}
+              {displayTerminals?.map(terminal => (
+                <section key={terminal.id} aria-label="Display terminal" className="my-2">
+                  <p>Terminal · {terminal.disposed ? 'Disposed' : terminal.exited ? 'Exited' : 'Running'}</p>
+                  <pre className="max-h-80 overflow-auto whitespace-pre-wrap bg-gray-50 p-2 dark:bg-gray-800">
+                    {displayTerminalText(terminal)}
+                  </pre>
+                </section>
+              ))}
               {message.diffs?.map((diff, fileIndex) => (
                 <section key={fileIndex} aria-label={diff.path} className="my-2 rounded border border-gray-200 dark:border-gray-700">
                   <div className="break-all px-2 py-1 font-mono">
@@ -945,7 +956,8 @@ function areEqual(prevProps: MessageItemProps, nextProps: MessageItemProps): boo
   // formatTimestamp is a function - we assume it's stable
   // (they should be wrapped with useCallback in the parent component)
 
-  return messageEqual && toolResultEqual && fontSettingsEqual && otherPropsEqual;
+  return messageEqual && toolResultEqual && fontSettingsEqual && otherPropsEqual &&
+    JSON.stringify(prevProps.displayTerminals) === JSON.stringify(nextProps.displayTerminals);
 }
 
 // Export memoized component

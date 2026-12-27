@@ -2,9 +2,12 @@ package controllers_test
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -18,6 +21,7 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/hmacutil"
+	"golang.org/x/crypto/nacl/box"
 )
 
 // ----------------------------------------------------------------------------
@@ -122,14 +126,20 @@ type fakeACPRouteRepo struct {
 	route *repositories.SessionRoute
 }
 
-func (r *fakeACPRouteRepo) Save(context.Context, *repositories.SessionRoute) error { return nil }
+func (r *fakeACPRouteRepo) Save(_ context.Context, route *repositories.SessionRoute) error {
+	r.route = route
+	return nil
+}
 func (r *fakeACPRouteRepo) Get(_ context.Context, sessionID string) (*repositories.SessionRoute, error) {
 	if r.route != nil && r.route.SessionID == sessionID {
 		return r.route, nil
 	}
 	return nil, nil
 }
-func (r *fakeACPRouteRepo) List(context.Context, string) ([]*repositories.SessionRoute, error) {
+func (r *fakeACPRouteRepo) List(_ context.Context, owner string) ([]*repositories.SessionRoute, error) {
+	if r.route != nil && (owner == "" || owner == r.route.UserID) {
+		return []*repositories.SessionRoute{r.route}, nil
+	}
 	return nil, nil
 }
 func (r *fakeACPRouteRepo) Delete(context.Context, string) error { return nil }
@@ -518,7 +528,7 @@ func (t outboundACPTestTunnel) Do(_ context.Context, _, _, _ string, req *http.R
 	return http.DefaultClient.Do(req)
 }
 
-func TestACPController_BuiltInPromptUsesOutboundRuntime(t *testing.T) {
+func TestACPController_BuiltInRPCUsesOutboundRuntime(t *testing.T) {
 	var rpcSessionID string
 	runtime := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
@@ -526,12 +536,17 @@ func TestACPController_BuiltInPromptUsesOutboundRuntime(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]string{"sessionId": "bridge-session"})
 		case http.MethodPost + " /rpc":
 			var request struct {
+				Method string `json:"method"`
 				Params struct {
 					SessionID string `json:"sessionId"`
 				} `json:"params"`
 			}
 			_ = json.NewDecoder(r.Body).Decode(&request)
 			rpcSessionID = request.Params.SessionID
+			if request.Method == "_session/async_task/stop" {
+				_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":2,"error":{"code":-32602,"message":"background work cannot be stopped"}}`))
+				return
+			}
 			w.WriteHeader(http.StatusOK)
 		default:
 			http.NotFound(w, r)
@@ -560,13 +575,24 @@ func TestACPController_BuiltInPromptUsesOutboundRuntime(t *testing.T) {
 	if rec.Code != http.StatusOK || rpcSessionID != "bridge-session" {
 		t.Fatalf("status=%d rpc session=%q body=%s", rec.Code, rpcSessionID, rec.Body.String())
 	}
+	rpcSessionID = ""
+	body = `{"jsonrpc":"2.0","id":2,"method":"_session/async_task/stop","params":{"sessionId":"built-in","workType":"tool_call","asyncTaskId":"job"}}`
+	c, rec = setupEchoContext(e, http.MethodPost, "/acp", body, "user1")
+	if err := ctrl.HandleRPC(c); err != nil {
+		t.Fatal(err)
+	}
+	response := parseRPCResponse(t, rec)
+	rpcError, ok := response["error"].(map[string]interface{})
+	if rec.Code != http.StatusOK || rpcSessionID != "bridge-session" || !ok || rpcError["code"] != float64(-32602) {
+		t.Fatalf("status=%d rpc session=%q body=%s", rec.Code, rpcSessionID, rec.Body.String())
+	}
 }
 
 func TestACPController_DirectRuntimeSSEUsesOutboundTunnel(t *testing.T) {
 	const secret = "remote-sse-secret"
 	requestSeen := make(chan struct{}, 1)
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/sse" {
+		if r.URL.RequestURI() != "/sse?view=browser" {
 			t.Errorf("remote path = %q", r.URL.Path)
 			http.NotFound(w, r)
 			return
@@ -609,7 +635,7 @@ func TestACPController_DirectRuntimeSSEUsesOutboundTunnel(t *testing.T) {
 	proxy := httptest.NewServer(e)
 	defer proxy.Close()
 
-	req, err := http.NewRequest(http.MethodGet, proxy.URL+"/acp", nil)
+	req, err := http.NewRequest(http.MethodGet, proxy.URL+"/acp?view=browser", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -641,5 +667,111 @@ func TestACPController_DirectRuntimeSSEUsesOutboundTunnel(t *testing.T) {
 	case <-requestSeen:
 	case <-time.After(time.Second):
 		t.Fatal("remote SSE request was not observed")
+	}
+}
+
+func TestACPController_GatewayAuthRequiresOwnerWithUpdatePermission(t *testing.T) {
+	const method = "_ccplant/gateway_auth/start"
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/session":
+			_, _ = fmt.Fprint(w, `{"sessionId":"native"}`)
+		case "/_ccplant/gateway-auth":
+			var request struct {
+				Params struct{ SessionID string }
+			}
+			if json.NewDecoder(r.Body).Decode(&request) != nil || request.Params.SessionID != "native" {
+				t.Error("bridge did not receive its own session ID")
+			}
+			_, _ = fmt.Fprint(w, `{"jsonrpc":"2.0","id":1,"result":{"status":"pending"}}`)
+		default:
+			t.Errorf("unexpected bridge path %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer backend.Close()
+	session := &fakeSession{
+		id: "session", addr: strings.TrimPrefix(backend.URL, "http://"), userID: "owner",
+		scope: entities.ScopeTeam, teamID: "org/team",
+	}
+	e, ctrl, _ := newEchoWithACP(map[string]*fakeSession{"session": session})
+	for _, test := range []struct {
+		name, user string
+		update     bool
+		allowed    bool
+	}{
+		{name: "owner can start", user: "owner", update: true, allowed: true},
+		{name: "owner with read permission", user: "owner"},
+		{name: "team member with update permission", user: "member", update: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			c, rec := setupEchoContext(e, http.MethodPost, "/acp", rpcBody(method, map[string]string{"sessionId": session.id}), test.user)
+			authz := auth.GetAuthorizationContext(c)
+			authz.PersonalScope.CanUpdate = test.update
+			authz.TeamScope.Teams = []string{session.teamID}
+			if err := ctrl.HandleRPC(c); err != nil {
+				t.Fatal(err)
+			}
+			resp := parseRPCResponse(t, rec)
+			if (resp["error"] == nil) != test.allowed {
+				t.Fatalf("unexpected gateway authentication authorization outcome: %v", resp)
+			}
+		})
+	}
+}
+
+func TestACPController_GatewayCredentialsAreSealedBeforeOutboundQueue(t *testing.T) {
+	const marker = "gateway-outbound-test-secret"
+	publicKey, privateKey, err := box.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.Method + " " + r.URL.Path {
+		case "GET /session":
+			_, _ = fmt.Fprint(w, `{"sessionId":"bridge-session"}`)
+		case "GET /_ccplant/gateway-auth":
+			_ = json.NewEncoder(w).Encode(publicKey[:])
+		case "POST /_ccplant/gateway-auth":
+			payload, readErr := io.ReadAll(r.Body)
+			if readErr != nil || bytes.Contains(payload, []byte(marker)) ||
+				r.Header.Get("Content-Type") != "application/octet-stream" {
+				t.Error("outbound gateway request was not sealed")
+			}
+			plain, ok := box.OpenAnonymous(nil, payload, publicKey, privateKey)
+			if !ok || !bytes.Contains(plain, []byte(marker)) ||
+				!bytes.Contains(plain, []byte(`"sessionId":"bridge-session"`)) {
+				t.Error("bridge could not recover its session-specific gateway request")
+			}
+			_, _ = fmt.Fprint(w, `{"jsonrpc":"2.0","id":1,"result":{"status":"submitting"}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer runtime.Close()
+	runtimeURL, err := url.Parse(runtime.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctrl := controllers.NewACPController(
+		&testSessionManagerProvider{mgr: &fakeSessionManager{}}, &fakeSessionCreator{},
+		&fakeACPRouteRepo{route: &repositories.SessionRoute{
+			SessionID: "built-in", RemoteSessionID: "built-in", Transport: repositories.SessionRouteTransportDirectRuntime,
+			UserID: "user1", Scope: string(entities.ScopeUser),
+		}},
+	)
+	ctrl.SetESMControlTunnel(outboundACPTestTunnel{target: runtimeURL})
+	e := echo.New()
+	body := `{"jsonrpc":"2.0","id":1,"method":"_ccplant/gateway_auth/complete","params":{"sessionId":"built-in","gateway":{"headers":{"Authorization":"` + marker + `"}}}}`
+	c, rec := setupEchoContext(e, http.MethodPost, "/acp", body, "user1")
+	auth.GetAuthorizationContext(c).PersonalScope.CanUpdate = true
+	if err := ctrl.HandleRPC(c); err != nil {
+		t.Fatal(err)
+	}
+	resp := parseRPCResponse(t, rec)
+	if resp["error"] != nil || !strings.Contains(rec.Body.String(), "submitting") || strings.Contains(rec.Body.String(), marker) {
+		t.Fatal("unexpected gateway authentication response")
 	}
 }
