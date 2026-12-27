@@ -19,6 +19,7 @@ func TestAgentProfileForCommand(t *testing.T) {
 		{command: "custom-acp", want: AgentProfileGeneric},
 		{command: "/usr/local/bin/node", args: []string{"/home/agentapi/.npm-global/bin/codex-acp"}, want: AgentProfileCodex},
 		{command: "/usr/local/bin/node", args: []string{"custom-acp.js", "codex-acp"}, want: AgentProfileGeneric},
+		{command: "bun", args: []string{"/opt/codex-acp"}, want: AgentProfileCodex},
 		{command: "node", want: AgentProfileGeneric},
 	}
 

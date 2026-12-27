@@ -61,7 +61,7 @@ func AIRCapabilitiesMeta() map[string]interface{} {
 		"jetbrains": map[string]interface{}{
 			"air": map[string]interface{}{
 				"version":      1,
-				"capabilities": []string{"asyncTasks", "recommendedValue", "sessionFailure", "diffPatch", fileChangeReportCapability, customInstructionsCapability},
+				"capabilities": []string{"asyncTasks", "recommendedValue", "sessionFailure", "diffPatch", fileChangeReportCapability, customInstructionsCapability, nativeSubagentSessionsCapability},
 			},
 		},
 	}
@@ -170,9 +170,9 @@ type SessionListResult struct {
 	Sessions []SessionInfo `json:"sessions"`
 }
 
-// SessionLoadParams is the params for "session/load" (client→agent).
-// Only valid when AgentCapabilities.LoadSession is true.
+// SessionLoadParams contains the shared ACP load, resume, and fork arguments.
 type SessionLoadParams struct {
+	CursorID   string         `json:"cursorId,omitempty"`
 	Meta       map[string]any `json:"_meta,omitempty"`
 	SessionId  string         `json:"sessionId"`
 	Cwd        string         `json:"cwd"`
@@ -375,8 +375,11 @@ type SessionUpdate struct {
 	// Claude ACP AIR asyncTasks extension.
 	AsyncCanStop bool   `json:"canStop,omitempty"`
 	AsyncTaskId  string `json:"asyncTaskId,omitempty"`
-	CursorID     string `json:"cursorId,omitempty"`
 	AsyncState   string `json:"state,omitempty"`
+
+	// cursor_update
+	CursorID           string                       `json:"cursorId,omitempty"`
+	CursorCapabilities map[string]*CapabilityMarker `json:"capabilities,omitempty"`
 
 	// Keep the complete compaction or notice payload so optional fields retain
 	// their patch semantics and newer agents can send additional fields.

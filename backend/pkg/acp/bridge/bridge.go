@@ -98,9 +98,14 @@ type Bridge struct {
 	userMessageIndices      []int // history indices of each user_message_chunk
 	lastHistoryWasUserChunk bool
 	restoredHistory         bool
+	cursorMu                sync.RWMutex
+	cursorFile              string
+	cursors                 []Cursor
+	ready                   chan struct{}
 	restoredSubagentEvents  map[string]int
 	subagentHistoryIndices  []int
 	restoredCursors         map[string]struct{}
+	forkMu                  sync.Mutex
 	restoredCompactions     map[string]struct{}
 
 	// Agent-initiated RPCs (e.g. session/request_permission):
@@ -167,8 +172,14 @@ func (b *Bridge) SetHistoryFile(path string) error {
 			Error  *rpcError           `json:"error"`
 		}
 		_ = json.Unmarshal(raw, &envelope)
-		if envelope.Params.Update.Kind == acp.SessionUpdateKindCursorUpdate && envelope.Params.SessionId != b.sessionId {
-			continue
+		if update := envelope.Params.Update; update.Kind == acp.SessionUpdateKindCursorUpdate {
+			if envelope.Params.SessionId != b.sessionId {
+				continue
+			}
+			if b.restoredCursors == nil {
+				b.restoredCursors = make(map[string]struct{})
+			}
+			b.restoredCursors[update.CursorID] = struct{}{}
 		}
 		var result acp.PromptResult
 		if json.Unmarshal(envelope.Result, &result) == nil && result.StopReason != "" {
@@ -201,12 +212,7 @@ func (b *Bridge) SetHistoryFile(path string) error {
 					update.Replayed = true
 					b.recordAsyncTask(update)
 				}
-				if update.Kind == acp.SessionUpdateKindCursorUpdate && update.CursorID != "" {
-					if b.restoredCursors == nil {
-						b.restoredCursors = make(map[string]struct{})
-					}
-					b.restoredCursors[update.CursorID] = struct{}{}
-				}
+
 			}
 			if id := envelope.Params.Update.CompactionID; id != "" {
 				if b.restoredCompactions == nil {
@@ -281,6 +287,7 @@ func New(client *acp.Client, sessionId string, verbose bool, outputFile string, 
 		pendingPermissions: make(map[int64]pendingPermission),
 		elicitations:       make(map[string]*pendingElicitation),
 		currentStatus:      "stable",
+		ready:              make(chan struct{}),
 		promptCompletions:  make(chan promptCompletion),
 		runDone:            make(chan struct{}),
 		asyncTasks:         make(map[string]string),
@@ -641,6 +648,11 @@ func (b *Bridge) Run(ctx context.Context) {
 	defer b.cancelElicitations()
 	defer b.cancelPermissions()
 	perms := b.acp.PermissionRequests()
+	for _, update := range b.acp.TakeUpdates() {
+		b.emitUpdate(update)
+	}
+	b.flushChunkBuffer()
+	close(b.ready)
 
 	for {
 		select {
@@ -716,21 +728,32 @@ func (b *Bridge) emitUpdate(update acp.SessionUpdate) {
 			Kind  string `json:"sessionUpdate"`
 			ID    string `json:"sessionId"`
 			State struct {
-				Status     string `json:"state"`
-				StopReason string `json:"stopReason"`
+				Status string `json:"state"`
 			} `json:"state"`
 		}
 		if json.Unmarshal(event.Update, &child) == nil && child.Kind == "subagent_update" &&
-			child.ID != "" && child.State.Status == "idle" && child.State.StopReason == "cancelled" {
+			child.ID != "" && !update.Replayed && (child.State.Status == "idle" || child.State.Status == "unknown") {
 			b.cancelPermissionsFor(child.ID)
 			b.cancelElicitationsFor(child.ID)
 		}
 	}
 	if update.Kind == acp.SessionUpdateKindCursorUpdate {
-		if _, restored := b.restoredCursors[update.CursorID]; update.CursorID == "" || (update.Replayed && restored) {
+		if update.SourceSessionId != b.sessionId || update.CursorID == "" {
+			return
+		}
+		b.cursorMu.Lock()
+		next := slices.DeleteFunc(slices.Clone(b.cursors), func(cursor Cursor) bool { return cursor.ID == update.CursorID })
+		next = append(next, Cursor{ID: update.CursorID, Fork: update.CursorCapabilities["fork"] != nil})
+		if err := b.persistCursors(next); err != nil {
+			log.Printf("[bridge] failed to persist ACP cursors: %v", err)
+		}
+		b.cursors = next
+		b.cursorMu.Unlock()
+		if _, exists := b.restoredCursors[update.CursorID]; update.Replayed && exists {
 			return
 		}
 	}
+
 	if update.Replayed && b.restoredHistory {
 		// Older history files stored compaction updates without IDs. Accept
 		// agent replay for those compactions so their state can be recovered.
@@ -856,6 +879,11 @@ func (b *Bridge) flushChunkBufferLocked() {
 // When autoApprove is set, the first available option is selected immediately
 // without broadcasting to the UI.
 func (b *Bridge) handlePermissionRequest(req acp.PermissionRequest) {
+	// The child may have ended while this request was queued.
+	if b.acp != nil && !b.acp.CanInteractWithSession(req.Params.SessionId) {
+		_ = req.Reply("")
+		return
+	}
 	if b.autoApprove {
 		if len(req.Params.Options) > 0 {
 			log.Printf("[bridge] auto-approving permission request (option=%s)", req.Params.Options[0].OptionId)
@@ -906,6 +934,8 @@ func (b *Bridge) handlePermissionRequest(req acp.PermissionRequest) {
 // clientID is the raw JSON-RPC id from the HTTP client; the result (or error)
 // is emitted via SSE with that same id so the client can correlate the response.
 func (b *Bridge) SendPrompt(clientID json.RawMessage, prompt []acp.ContentBlock) error {
+	b.forkMu.Lock()
+	defer b.forkMu.Unlock()
 	b.gatewayMu.Lock()
 	defer b.gatewayMu.Unlock()
 	if b.gateway.Status == "submitting" {
