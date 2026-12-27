@@ -87,7 +87,9 @@ func TestScheduleChangedOrExpiredBeforeStart(t *testing.T) {
 	claims := executiontoken.ExecutionClaims{ScheduleID: s.ID, ExecutionID: p.ExecutionID, SessionID: p.SessionID, UserID: s.UserID, Scope: s.GetScope(), ExpiresAt: p.ExpiresAt.Unix()}
 	var req entities.StartRequest
 	m.refs.owners = departedCreator{}
-	require.Error(t, m.AdmitStart(ctx, claims, &req))
+	claims.Teams = []string{"old"}
+	require.ErrorIs(t, m.AdmitStart(ctx, claims, &req), ErrDispatchMembership)
+	claims.Teams = nil
 	m.refs.owners = nil
 	current, err := m.Get(ctx, s.ID)
 	require.NoError(t, err)

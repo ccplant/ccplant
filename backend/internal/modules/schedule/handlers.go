@@ -545,6 +545,13 @@ func (h *Handlers) TriggerSchedule(c echo.Context) error {
 	scheduleScope := schedule.GetScope() // Use GetScope() to handle default value
 	executedAt := h.clock.Now()
 	ctx := c.Request().Context()
+	teams := sessionuc.ResolveTeams(scheduleScope, schedule.TeamID, g.actor.StorageIdentity().TeamIDs)
+	if manager, ok := h.manager.(*KubernetesManager); ok {
+		teams, err = manager.refs.delegatedTeams(ctx, schedule, teams)
+		if err != nil {
+			return echo.ErrForbidden
+		}
+	}
 	pending, err := h.reserve(c, g, schedule)
 	if err != nil {
 		if errors.Is(err, ErrExecutionUnavailable) || apierrors.IsConflict(err) {
@@ -553,9 +560,6 @@ func (h *Handlers) TriggerSchedule(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to reserve schedule execution")
 	}
 	sessionID := pending.SessionID
-
-	userTeams := g.actor.StorageIdentity().TeamIDs
-	teams := sessionuc.ResolveTeams(scheduleScope, schedule.TeamID, userTeams)
 
 	// /start owns reuse. Distinct manual reservations can share a timestamp.
 	tags := schedule.SessionConfig.SessionTags(schedule.ID, schedule.Name, executedAt)
