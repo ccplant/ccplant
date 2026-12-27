@@ -147,6 +147,8 @@ func testSlackBotOfflineDelivery(t *testing.T, verifyReplay, verifySharedCredent
 		// Keep the bot paused so no Socket Mode worker can contact Slack. Each
 		// synthetic request opts into active event evaluation locally.
 		"name": name, "scope": "user", "status": "paused",
+		// This personal fixture must not depend on unrelated team settings.
+		"teams":                 []string{},
 		"allowed_event_types":   []string{"app_mention", "message"},
 		"allowed_channel_names": []string{channelName},
 		// Tokens satisfy normal SlackBot configuration but are never sent to Slack.

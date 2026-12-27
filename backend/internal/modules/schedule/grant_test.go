@@ -97,3 +97,25 @@ func TestScheduleChangedOrExpiredBeforeStart(t *testing.T) {
 	require.NoError(t, m.Update(ctx, current))
 	require.Error(t, m.AdmitStart(ctx, claims, &req))
 }
+
+type slackMembershipFixture struct{ current []string }
+
+func (f *slackMembershipFixture) ScheduleTeams(context.Context, string) ([]string, error) {
+	return f.current, nil
+}
+
+func TestSlackBotDelegatesOnlyCurrentSelectedTeams(t *testing.T) {
+	f := &slackMembershipFixture{current: []string{"kept", "unselected"}}
+	m := &KubernetesManager{refs: references{owners: f}}
+	b := entities.NewSlackBot("fixture", "fixture", "owner")
+	b.SetTeams([]string{"old", "kept"})
+	teams, ok := m.SlackBotTeams(t.Context(), b)
+	require.True(t, ok)
+	require.Equal(t, []string{"kept"}, teams)
+	require.True(t, m.ValidateSlackBotDispatch(t.Context(), b, SessionConfig{}, teams))
+	require.False(t, m.ValidateSlackBotDispatch(t.Context(), b, SessionConfig{}, []string{"unselected"}))
+	f.current = nil
+	require.False(t, m.ValidateSlackBotDispatch(t.Context(), b, SessionConfig{}, teams))
+	b.SetOwnership(entities.ScopeTeam, "owner", "team")
+	require.True(t, m.ValidateSlackBotDispatch(t.Context(), b, SessionConfig{}, []string{"team"}))
+}

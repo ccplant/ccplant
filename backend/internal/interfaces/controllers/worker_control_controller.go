@@ -154,6 +154,14 @@ func (wc *WorkerControlController) ListSlackBots(c echo.Context) error {
 			return c.NoContent(http.StatusForbidden)
 		}
 		response := slackbot.ToResponse(bot)
+		if p.Kind() == serviceauth.SlackWorker && bot.Scope() == entities.ScopeUser && len(bot.Teams()) > 0 {
+			manager, _ := wc.scheduleManager.(*schedule.KubernetesManager)
+			teams, ok := manager.SlackBotTeams(c.Request().Context(), bot)
+			if !ok {
+				continue
+			}
+			response.Teams = teams
+		}
 		if p.Kind() != serviceauth.SlackWorker {
 			response.AllowedUserIDs = nil
 			response.Secret = nil
@@ -941,7 +949,7 @@ func (wc *WorkerControlController) SlackCreateSession(c echo.Context) error {
 	}
 	launcher := sessionuc.NewLaunchUseCase(wc.manager).WithSessionProfileRepository(wc.profiles).WithSettingsRepository(wc.settings)
 	result, err := launcher.Launch(c.Request().Context(), c.Param("sessionId"), sessionuc.LaunchRequest{
-		UserID: req.UserID, TriggeredUserID: req.TriggeredUserID, Scope: req.Scope, TeamID: req.TeamID, Teams: sessionuc.ResolveTeams(bot.Scope(), bot.TeamID(), bot.Teams()),
+		UserID: req.UserID, TriggeredUserID: req.TriggeredUserID, Scope: req.Scope, TeamID: req.TeamID, Teams: req.Teams,
 		Environment: req.Environment, Tags: req.Tags, InitialMessage: req.InitialMessage, GithubToken: req.GithubToken,
 		AgentType: req.AgentType, Model: req.Model, ModelOptions: req.ModelOptions, Pool: req.Pool, ManagerID: req.ManagerID,
 		RepoInfo: req.RepoInfo, InitialMessageWaitSecond: req.InitialMessageWaitSecond, Sandbox: req.Sandbox, Docker: req.Docker, AuthProxy: req.AuthProxy,

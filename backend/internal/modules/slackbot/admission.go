@@ -97,6 +97,8 @@ func (c *SlackBotController) editsAllowed(ctx context.Context, old, bot *entitie
 
 // A shared Slack connection must not let a simulation dispatch to another bot.
 type simulationRepo struct {
+	selected    []string
+	routes      repositories.FilteredSessionRouteRepository
 	home        bool
 	scope       entities.ResourceScope
 	team, owner string
@@ -112,6 +114,12 @@ func (r *simulationRepo) Get(ctx context.Context, id string) (*entities.SlackBot
 	b, err := r.SlackBotRepository.Get(ctx, id)
 	if err != nil || !r.valid(b) {
 		return nil, errors.New("simulation target changed")
+	}
+	if b.Scope() == entities.ScopeUser {
+		copy := *b
+		copy.SetTeams(r.selected)
+		copy.SetUpdatedAt(b.UpdatedAt())
+		return &copy, nil
 	}
 	return b, nil
 }
