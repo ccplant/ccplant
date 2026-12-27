@@ -192,8 +192,10 @@ type createLocalUserTokenResponse struct {
 	PlaintextToken string           `json:"plaintext_token"`
 }
 
-func localUserPermissions(role entities.Role) []entities.Permission {
-	p := []entities.Permission{entities.PermissionSessionCreate, entities.PermissionSessionRead, entities.PermissionSessionUpdate, entities.PermissionSessionDelete}
+func localUserPermissions(role entities.Role, p []entities.Permission) []entities.Permission {
+	if len(p) == 0 {
+		p = []entities.Permission{entities.PermissionSessionCreate, entities.PermissionSessionRead, entities.PermissionSessionUpdate, entities.PermissionSessionDelete}
+	}
 	if role == entities.RoleAdmin {
 		p = append(p, entities.PermissionAdmin)
 	}
@@ -255,7 +257,7 @@ func (c *AdminLocalUserController) CreateToken(ctx echo.Context) error {
 	if !authenticated {
 		return echo.NewHTTPError(401)
 	}
-	token := entities.NewAPIToken(id, secret, apitoken.DisplayPrefix(secret), name, entities.APITokenScopeUser, user.ID, "", append(localUserPermissions(user.Role), command.Permissions...), &expires, entities.UserID(actor.StorageIdentity().ActorID))
+	token := entities.NewAPIToken(id, secret, apitoken.DisplayPrefix(secret), name, entities.APITokenScopeUser, user.ID, "", localUserPermissions(user.Role, command.Permissions), &expires, entities.UserID(actor.StorageIdentity().ActorID))
 	storage, err := localTokenStorage(ctx.Request().Context(), g)
 	if err != nil {
 		return err

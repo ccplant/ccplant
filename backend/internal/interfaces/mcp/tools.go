@@ -2,11 +2,15 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
+	"net/url"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	mcpusecases "github.com/takutakahashi/agentapi-proxy/internal/usecases/mcp"
 )
 
 // Tool Input/Output types
@@ -32,8 +36,15 @@ type SessionOutput struct {
 	Tags      map[string]string `json:"tags,omitempty" jsonschema:"Session tags"`
 }
 
-// CreateSessionInput represents input for create_session tool
+// SessionParams exposes only the supported start options.
+type SessionParams struct {
+	Pool       string `json:"pool,omitempty"`
+	AgentType  string `json:"agent_type,omitempty"`
+	SessionTTL string `json:"session_ttl,omitempty"`
+}
+
 type CreateSessionInput struct {
+	Params      *SessionParams    `json:"params,omitempty"`
 	Environment map[string]string `json:"environment,omitempty" jsonschema:"Environment variables for the session"`
 	Tags        map[string]string `json:"tags,omitempty" jsonschema:"Tags for the session"`
 	Repository  string            `json:"repository,omitempty" jsonschema:"Repository to clone (e.g., 'owner/repo' or 'https://github.com/owner/repo')"`
@@ -58,7 +69,7 @@ type GetStatusOutput struct {
 type SendMessageInput struct {
 	SessionID string `json:"session_id" jsonschema:"Session ID to send message to"`
 	Message   string `json:"message" jsonschema:"Message content to send"`
-	Type      string `json:"type,omitempty" jsonschema:"Message type (user or raw)"`
+	Type      string `json:"type,omitempty" jsonschema:"Message type (user)"`
 }
 
 // SendMessageOutput represents output for send_message tool
@@ -96,144 +107,83 @@ type DeleteSessionOutput struct {
 
 // Tool Handlers
 
-func (s *MCPServer) handleListSessions(ctx context.Context, req *mcp.CallToolRequest, input ListSessionsInput) (*mcp.CallToolResult, ListSessionsOutput, error) {
-	// Build tags filter with authenticated user
-	tags := input.Tags
-	if tags == nil {
-		tags = make(map[string]string)
-	}
-	if s.authenticatedUserID != "" {
-		tags["user_id"] = s.authenticatedUserID
-	}
-
-	sessions, err := s.useCase.ListSessions(ctx, input.Status, tags)
+// Only return fields in the MCP output schema. Never relay raw API errors.
+func sessionAPI[T any](ctx context.Context, s *MCPServer, method, path string, q url.Values, body any) (*mcp.CallToolResult, T, error) {
+	var out T
+	result, err := s.resourceRequester.Do(ctx, method, path, q, body)
 	if err != nil {
-		return nil, ListSessionsOutput{}, fmt.Errorf("failed to list sessions: %w", err)
+		var api *apiError
+		if errors.As(err, &api) && (api.status == http.StatusForbidden || api.status == http.StatusNotFound) {
+			return nil, out, fmt.Errorf("session access denied")
+		}
+		return nil, out, fmt.Errorf("session operation failed")
 	}
-
-	// Convert to output format
-	output := ListSessionsOutput{
-		Sessions: make([]SessionOutput, 0, len(sessions)),
+	data, err := json.Marshal(result)
+	if err != nil || json.Unmarshal(data, &out) != nil {
+		return nil, out, fmt.Errorf("invalid session response")
 	}
-	for _, s := range sessions {
-		output.Sessions = append(output.Sessions, SessionOutput{
-			SessionID: s.SessionID,
-			UserID:    s.UserID,
-			Status:    s.Status,
-			StartedAt: s.StartedAt,
-			Port:      s.Port,
-			Tags:      s.Tags,
-		})
-	}
-
-	return nil, output, nil
+	return nil, out, nil
 }
 
-func (s *MCPServer) handleCreateSession(ctx context.Context, req *mcp.CallToolRequest, input CreateSessionInput) (*mcp.CallToolResult, CreateSessionOutput, error) {
-	// Use authenticated user_id
-	if s.authenticatedUserID == "" {
-		return nil, CreateSessionOutput{}, fmt.Errorf("authentication required")
-	}
-
-	// Always use github_token from Authorization header
-	githubToken := s.authenticatedGithubToken
-
-	// Merge repository into tags if provided
-	tags := input.Tags
-	if tags == nil {
-		tags = make(map[string]string)
-	}
-	if input.Repository != "" {
-		tags["repository"] = input.Repository
-	}
-
-	createReq := &mcpusecases.CreateSessionInput{
-		UserID:      s.authenticatedUserID,
-		Environment: input.Environment,
-		Tags:        tags,
-		GithubToken: githubToken,
-		Teams:       s.authenticatedTeams,
-	}
-
-	sessionID, err := s.useCase.CreateSession(ctx, createReq)
-	if err != nil {
-		return nil, CreateSessionOutput{}, fmt.Errorf("failed to create session: %w", err)
-	}
-
-	return nil, CreateSessionOutput{SessionID: sessionID}, nil
+func validSessionID(id string) bool {
+	u, err := uuid.Parse(id)
+	return err == nil && u.String() == id
 }
 
-func (s *MCPServer) handleGetStatus(ctx context.Context, req *mcp.CallToolRequest, input GetStatusInput) (*mcp.CallToolResult, GetStatusOutput, error) {
-	if input.SessionID == "" {
-		return nil, GetStatusOutput{}, fmt.Errorf("session_id is required")
+func (s *MCPServer) handleListSessions(ctx context.Context, _ *mcp.CallToolRequest, in ListSessionsInput) (*mcp.CallToolResult, ListSessionsOutput, error) {
+	q := url.Values{}
+	if in.Status != "" {
+		q.Set("status", in.Status)
 	}
-
-	status, err := s.useCase.GetSessionStatus(ctx, input.SessionID, s.authenticatedUserID)
-	if err != nil {
-		return nil, GetStatusOutput{}, fmt.Errorf("failed to get session status: %w", err)
+	for k, v := range in.Tags {
+		q.Set("tag."+k, v)
 	}
-
-	return nil, GetStatusOutput{Status: status}, nil
+	return sessionAPI[ListSessionsOutput](ctx, s, http.MethodGet, "/search", q, nil)
 }
 
-func (s *MCPServer) handleSendMessage(ctx context.Context, req *mcp.CallToolRequest, input SendMessageInput) (*mcp.CallToolResult, SendMessageOutput, error) {
-	if input.SessionID == "" {
-		return nil, SendMessageOutput{}, fmt.Errorf("session_id is required")
+func (s *MCPServer) handleCreateSession(ctx context.Context, _ *mcp.CallToolRequest, in CreateSessionInput) (*mcp.CallToolResult, CreateSessionOutput, error) {
+	if in.Repository != "" {
+		if in.Tags == nil {
+			in.Tags = map[string]string{}
+		}
+		in.Tags["repository"] = in.Repository
+		in.Repository = ""
 	}
-	if input.Message == "" {
-		return nil, SendMessageOutput{}, fmt.Errorf("message is required")
-	}
-
-	msgType := input.Type
-	if msgType == "" {
-		msgType = "user"
-	}
-
-	messageID, err := s.useCase.SendMessage(ctx, input.SessionID, input.Message, msgType, s.authenticatedUserID)
-	if err != nil {
-		return nil, SendMessageOutput{}, fmt.Errorf("failed to send message: %w", err)
-	}
-
-	return nil, SendMessageOutput{MessageID: messageID}, nil
+	return sessionAPI[CreateSessionOutput](ctx, s, http.MethodPost, "/start", nil, in)
 }
 
-func (s *MCPServer) handleGetMessages(ctx context.Context, req *mcp.CallToolRequest, input GetMessagesInput) (*mcp.CallToolResult, GetMessagesOutput, error) {
-	if input.SessionID == "" {
-		return nil, GetMessagesOutput{}, fmt.Errorf("session_id is required")
+func (s *MCPServer) handleGetStatus(ctx context.Context, _ *mcp.CallToolRequest, in GetStatusInput) (*mcp.CallToolResult, GetStatusOutput, error) {
+	if !validSessionID(in.SessionID) {
+		return nil, GetStatusOutput{}, fmt.Errorf("invalid session_id")
 	}
-
-	messages, err := s.useCase.GetMessages(ctx, input.SessionID, s.authenticatedUserID)
-	if err != nil {
-		return nil, GetMessagesOutput{}, fmt.Errorf("failed to get messages: %w", err)
-	}
-
-	// Convert to output format
-	output := GetMessagesOutput{
-		Messages: make([]MessageOutput, 0, len(messages)),
-	}
-	for _, m := range messages {
-		output.Messages = append(output.Messages, MessageOutput{
-			Role:      m.Role,
-			Content:   m.Content,
-			Timestamp: m.Timestamp,
-		})
-	}
-
-	return nil, output, nil
+	return sessionAPI[GetStatusOutput](ctx, s, http.MethodGet, "/"+in.SessionID+"/status", nil, nil)
 }
 
-func (s *MCPServer) handleDeleteSession(ctx context.Context, req *mcp.CallToolRequest, input DeleteSessionInput) (*mcp.CallToolResult, DeleteSessionOutput, error) {
-	if input.SessionID == "" {
-		return nil, DeleteSessionOutput{}, fmt.Errorf("session_id is required")
+func (s *MCPServer) handleSendMessage(ctx context.Context, _ *mcp.CallToolRequest, in SendMessageInput) (*mcp.CallToolResult, SendMessageOutput, error) {
+	if !validSessionID(in.SessionID) || in.Message == "" || len(in.Message) > 100000 || (in.Type != "" && in.Type != "user") {
+		return nil, SendMessageOutput{}, fmt.Errorf("invalid session or user message")
 	}
+	_, out, err := sessionAPI[SendMessageOutput](ctx, s, http.MethodPost, "/"+in.SessionID+"/message", nil, map[string]string{"content": in.Message, "type": "user"})
+	if err == nil && out.MessageID == "" {
+		out.MessageID = fmt.Sprintf("msg-%d", time.Now().UnixNano())
+	}
+	return nil, out, err
+}
 
-	err := s.useCase.DeleteSession(ctx, input.SessionID, s.authenticatedUserID)
+func (s *MCPServer) handleGetMessages(ctx context.Context, _ *mcp.CallToolRequest, in GetMessagesInput) (*mcp.CallToolResult, GetMessagesOutput, error) {
+	if !validSessionID(in.SessionID) {
+		return nil, GetMessagesOutput{}, fmt.Errorf("invalid session_id")
+	}
+	return sessionAPI[GetMessagesOutput](ctx, s, http.MethodGet, "/"+in.SessionID+"/messages", nil, nil)
+}
+
+func (s *MCPServer) handleDeleteSession(ctx context.Context, _ *mcp.CallToolRequest, in DeleteSessionInput) (*mcp.CallToolResult, DeleteSessionOutput, error) {
+	if !validSessionID(in.SessionID) {
+		return nil, DeleteSessionOutput{}, fmt.Errorf("invalid session_id")
+	}
+	_, _, err := sessionAPI[struct{}](ctx, s, http.MethodDelete, "/sessions/"+in.SessionID, nil, nil)
 	if err != nil {
-		return nil, DeleteSessionOutput{}, fmt.Errorf("failed to delete session: %w", err)
+		return nil, DeleteSessionOutput{}, err
 	}
-
-	return nil, DeleteSessionOutput{
-		Message:   "Session deleted successfully",
-		SessionID: input.SessionID,
-	}, nil
+	return nil, DeleteSessionOutput{SessionID: in.SessionID, Message: "Session deleted successfully"}, nil
 }

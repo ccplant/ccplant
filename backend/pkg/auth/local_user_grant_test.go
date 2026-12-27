@@ -47,3 +47,21 @@ func TestLocalUserNotificationDelegation(t *testing.T) {
 	_, ok := AuthorizeLocalUser(ctx, "fixture", LocalUserTokenCreate{Permissions: []entities.Permission{entities.PermissionSettingsWrite}})
 	require.False(t, ok)
 }
+
+func TestLocalUserSessionDelegation(t *testing.T) {
+	admin := authzscope.Principal{ActorID: "issuer", UserID: "issuer", Admin: true}
+	sets := [][]entities.Permission{
+		{entities.PermissionNotificationConfigure, entities.PermissionSettingsWrite},
+		{entities.PermissionSessionStart, entities.PermissionSessionPoolUse, entities.PermissionProfileRead, entities.PermissionCredentialsUse},
+	}
+	for _, op := range entities.SessionPermissions() {
+		sets = append(sets, []entities.Permission{op})
+	}
+	for _, ops := range sets {
+		for i := 0; i <= len(ops); i++ {
+			ctx := withAuthenticatedPrincipal(context.Background(), admin, append([]entities.Permission{entities.PermissionLocalUserTokenCreate}, ops[:i]...)...)
+			_, ok := AuthorizeLocalUser(ctx, "fixture", LocalUserTokenCreate{Permissions: ops})
+			require.Equal(t, i == len(ops), ok)
+		}
+	}
+}

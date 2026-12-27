@@ -299,6 +299,8 @@ CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成�
 
 `api.session.claude-workspace-import-infers-id`は、`sessionId`を含まないJSONLを`<claude-session-id>.jsonl`という名前で公開import APIへ送り、別の`session_id`指定なしでWorkspace名と復元用snapshotへIDが反映される経路を検証します。作成したWorkspaceは成功・失敗にかかわらず削除します。
 
+`api.session.mcp-permissions` は /mcp の tools/call で個人 Session を作成し、検索・状態取得・履歴取得・送信・削除の許可と旧権限・別人・失効後の拒否を確認します。管理者認証、専用 E2E_PARAM_POOL と E2E_PARAM_LIVE_SESSION=true が必要です。pi に課金対象になり得る短いメッセージを1件送り、作成した一時ユーザー、トークン、セッションを終了時に削除します。
+
 `api.session.grant` は専用 pool で個人セッションを開始し、操作別トークンの分離、旧汎用権限のみの拒否、チームからの越境拒否、失効を確認します。E2E_PARAM_LIVE_SESSION=true と E2E_PARAM_POOL が必要です。
 
 `api.session.route-state-machine` は XSM-03/XSM-09 専用シナリオとして外部 Session Manager に実セッションを作ります。dry-runで選択poolのtransportが`direct_session_runtime`であることを先に確認し、検索でactiveが観測された直後に公開routeのstatusがruntimeの準備完了を返すことを起動時と再開時に確認します。割当先 Runner によるsuspend中はstatusがsuspendedを返し、読み取りのmessagesリクエストは転送されず再開中の応答になります。同じ公開IDの検索結果が一件であること、manager controlによるdelete後に検索とproxyの反復観測の両方からrouteが消えたままであることも確認します。チャットを送信せず、失敗時もセッションを削除します。`E2E_PARAM_LIVE_SESSION=true` と `E2E_PARAM_POOL` が必要です。previewではPR専用poolを指定してください。既定の`pi`はこのsuspend経路で会話のcheckpointを要求しません。`E2E_PARAM_AGENT_TYPE`で上書きできます。

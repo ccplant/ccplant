@@ -2,7 +2,6 @@ package mcp
 
 import (
 	"context"
-	"fmt"
 	"log"
 	"log/slog"
 	"net/http"
@@ -10,75 +9,44 @@ import (
 	"github.com/labstack/echo/v4"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/takutakahashi/agentapi-proxy/internal/app"
-	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
-	mcpusecases "github.com/takutakahashi/agentapi-proxy/internal/usecases/mcp"
-	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
-	portservices "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/services"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 )
 
-// Context key for authenticated user
-type contextKey string
+type callerKey struct{}
 
-const userContextKey contextKey = "mcp_authenticated_user"
-
-// MCPHandler implements the CustomHandler interface for MCP endpoints
-type MCPHandler struct {
-	sessionManager repositories.SessionManager
-	sessionCreator mcpusecases.SessionCreator
-	shareRepo      repositories.ShareRepository
-	authService    portservices.AuthService
-	httpHandler    http.Handler
+// The application registers authentication before custom handlers. Require the
+// inner API request to authenticate as the original caller and keep credentials
+// out of the runtime proxy after authentication.
+func bindCaller(next echo.HandlerFunc) echo.HandlerFunc {
+	return func(c echo.Context) error {
+		id, bound := c.Request().Context().Value(callerKey{}).(string)
+		if !bound {
+			return next(c)
+		}
+		actor, ok := auth.AuthenticatedPrincipalFromContext(c.Request().Context())
+		user := auth.GetUserFromContext(c)
+		if !ok || user == nil || id == "" || actor.StorageIdentity().ActorID != id || string(user.ID()) != id {
+			return echo.ErrUnauthorized
+		}
+		if c.Path() == "/:sessionId/*" {
+			c.Request().Header = http.Header{"Accept": {"application/json"}, "Content-Type": {"application/json"}}
+		}
+		return next(c)
+	}
 }
 
-// NewMCPHandler creates a new MCP handler for the /mcp endpoint
-func NewMCPHandler(server *app.Server) *MCPHandler {
-	// Get dependencies from server
-	sessionManager := server.GetSessionManager()
-	shareRepo := server.GetShareRepository()
+type MCPHandler struct{ httpHandler http.Handler }
 
-	// Create HTTP handler using go-sdk's streamable HTTP handler
-	// Use stateless mode for simpler session management
+func NewMCPHandler(server *app.Server) *MCPHandler {
+	return newMCPHandler(server.GetEcho())
+}
+func newMCPHandler(e *echo.Echo) *MCPHandler {
 	httpOpts := &mcp.StreamableHTTPOptions{
 		Stateless: true,
 		Logger:    slog.Default(),
 	}
 
-	handler := &MCPHandler{
-		sessionManager: sessionManager,
-		sessionCreator: server,
-		shareRepo:      shareRepo,
-		authService:    server.GetContainer().AuthService,
-	}
-
-	// Create factory function that creates a new MCP server per request with authenticated user
 	httpHandler := mcp.NewStreamableHTTPHandler(func(req *http.Request) *mcp.Server {
-		// Extract authenticated user from the request context
-		var authenticatedUserID string
-		var authenticatedTeams []string
-		var authenticatedGithubToken string
-
-		if user := getUserFromContext(req.Context()); user != nil {
-			authenticatedUserID = string(user.ID())
-			// Extract team slugs from GitHub user info
-			if githubInfo := user.GitHubInfo(); githubInfo != nil {
-				for _, team := range githubInfo.Teams() {
-					// Format: "org/team-slug"
-					teamSlug := fmt.Sprintf("%s/%s", team.Organization, team.TeamSlug)
-					authenticatedTeams = append(authenticatedTeams, teamSlug)
-				}
-			}
-		}
-
-		// Extract GitHub token from Authorization header
-		if authHeader := req.Header.Get("Authorization"); authHeader != "" {
-			authenticatedGithubToken = auth.ExtractTokenFromHeader(authHeader)
-		}
-
-		// Extract session ID from X-Session-ID header
-		authenticatedSessionID := req.Header.Get("X-Session-ID")
-
-		// Create MCP server with options
 		opts := &mcp.ServerOptions{
 			Logger: slog.Default(),
 			Capabilities: &mcp.ServerCapabilities{
@@ -86,18 +54,16 @@ func NewMCPHandler(server *app.Server) *MCPHandler {
 			},
 		}
 
-		// Create new MCP server instance with authenticated user and repositories
-		mcpServer := NewMCPServer(sessionManager, handler.sessionCreator, shareRepo, authenticatedUserID, authenticatedTeams, authenticatedGithubToken, authenticatedSessionID, opts)
-		mcpServer.resourceRequester = newEchoResourceRequester(server.GetEcho(), req.Header, getUserFromContext(req.Context()))
-
+		requester := newEchoResourceRequester(e, req.Header)
+		requester.caller, _ = req.Context().Value(callerKey{}).(string)
+		mcpServer := NewMCPServer(requester, opts)
 		// Register all tools
 		mcpServer.RegisterTools()
 
 		return mcpServer.GetServer()
 	}, httpOpts)
 
-	handler.httpHandler = httpHandler
-	return handler
+	return &MCPHandler{httpHandler: httpHandler}
 }
 
 // GetName returns the name of this handler for logging
@@ -107,39 +73,18 @@ func (h *MCPHandler) GetName() string {
 
 // RegisterRoutes registers the /mcp endpoint with Echo
 func (h *MCPHandler) RegisterRoutes(e *echo.Echo) error {
-	// Register /mcp endpoint with authentication middleware
-	// MCP tools require session read permission
+	// Each tool re-enters the API for its own operation and scope check.
+	e.Use(bindCaller)
 	e.Any("/mcp", func(c echo.Context) error {
-		// Extract authenticated user from Echo context
+		actor, ok := auth.AuthenticatedPrincipalFromContext(c.Request().Context())
 		user := auth.GetUserFromContext(c)
-
-		// Store user in http.Request context so MCP server can access it
-		ctx := c.Request().Context()
-		if user != nil {
-			ctx = withUser(ctx, user)
+		if !ok || user == nil || user.ID() == "" || actor.StorageIdentity().ActorID != string(user.ID()) {
+			return echo.ErrUnauthorized
 		}
-
-		// Create new request with updated context
-		req := c.Request().WithContext(ctx)
-
-		// Delegate to the go-sdk HTTP handler with user in context
-		h.httpHandler.ServeHTTP(c.Response(), req)
+		ctx := context.WithValue(c.Request().Context(), callerKey{}, string(user.ID()))
+		h.httpHandler.ServeHTTP(c.Response(), c.Request().WithContext(ctx))
 		return nil
-	}, auth.RequirePermission(entities.PermissionSessionRead, h.authService))
-
+	})
 	log.Printf("[MCP] Registered /mcp endpoint successfully with authentication")
-	return nil
-}
-
-// withUser stores the user in the context
-func withUser(ctx context.Context, user *entities.User) context.Context {
-	return context.WithValue(ctx, userContextKey, user)
-}
-
-// getUserFromContext retrieves the user from the context
-func getUserFromContext(ctx context.Context) *entities.User {
-	if user, ok := ctx.Value(userContextKey).(*entities.User); ok {
-		return user
-	}
 	return nil
 }

@@ -15,6 +15,9 @@
 
 |入口・操作|主体・範囲と従来条件|発行・照合箇所|対応テスト（名前の一部）|
 |---|---|---|---|
+|POST /mcp tools/call list_sessions・create_session|認証済み本人・所属、旧 read とタグ|GET /search の search と各行、POST /start の start と Pool 利用判定|MCPSessionRoutes、SessionMCPPermissions|
+|POST /mcp get_session_status・get_messages・send_message|本人・所属、旧 read と所有者照合|R/status・R/messages・R/message の runtimeOperation → status・messages・send_message、転送先再照合|MCPSessionRoutes、SessionMCPPermissions|
+|POST /mcp delete_session|本人・所属、旧 read と所有者照合|DELETE S の terminate、DeleteSession の対象再照合|MCPSessionRoutes、SessionMCPPermissions|
 |POST start、dry run、再利用 start|本人・所属、署名済自動化、旧 create|startSession、previewReuseStartSession、reuseStartSession、pool admission|SessionGrant、SessionPoolPermissions|
 |GET search、PATCH S/annotations、DELETE S search/annotate/terminate|本人・所属、旧所有判定|SearchSessions 各行、UpdateSessionAnnotations、DeleteSession|SessionGrant、SessionRouteStateMachine|
 |POST S/resume,suspend,pause,restart、GET S/restart resume/suspend/pause/restart/restart_status|本人・所属、旧所有判定|ResumeSession、SuspendSession、restartConfiguration、saveLegacyStartupInput、restartCurrentSettings、routeCurrent|SessionRestart、RestartHold|
@@ -48,3 +51,5 @@ Runner は自身の ID と世代、期限を検査してエージェントと付
 TestSessionGrantLifecycleDelivery、TestRuntimeLifecycleBoundToRunner、api.session.route-state-machine でこの境界を検証する。
 
 再開では StageResume が更新した設定を要求 ID と Session に結び付けて暗号化し、Redis に最長 2 分だけ保持する。処理終了時に削除する。ReadResume は対応する runtime の資格情報で復号し、世代・割当と所有者の照合後に Runner へ返す。TestSessionResumeReference は別の資格情報による取得と削除後の再取得を拒否する。
+
+MCPHandler.RegisterRoutes はリクエストごとに認証済み主体と利用者の一致を確認する。各ツールは Echo に API リクエストを再投入し、元の資格情報で再認証する。許可証を持ち越さず、SessionGrant の lookup 以降は対応する HTTP 行と共通である。旧形式の復元規則と専用テーブルは変更しない。

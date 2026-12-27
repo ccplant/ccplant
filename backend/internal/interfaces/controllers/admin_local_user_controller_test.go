@@ -161,6 +161,20 @@ func TestAdminLocalUserEncryptedTokenBoundary(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, rows)
 
+	ops := []entities.Permission{entities.PermissionSessionList, entities.PermissionSessionStart, entities.PermissionSessionPoolUse, entities.PermissionProfileRead, entities.PermissionCredentialsUse, entities.PermissionSettingsWrite, entities.PermissionNotificationConfigure}
+	limited.SetPermissions(append([]entities.Permission{entities.PermissionAdmin, entities.PermissionLocalUserTokenCreate}, ops...))
+	for _, invalid := range []string{"session:terminate", "session:read", "*", "unknown"} {
+		req, _ := localUserContext(t, http.MethodPost, "/admin/users/"+id+"/api-tokens", map[string]any{"name": "denied", "permissions": []string{"session:search", invalid}}, limited, []string{"id"}, []string{id})
+		require.ErrorAs(t, c.CreateToken(req), &deniedErr)
+		require.Equal(t, http.StatusForbidden, deniedErr.Code)
+	}
+	delegated, _ := localUserContext(t, http.MethodPost, "/admin/users/"+id+"/api-tokens", map[string]any{"name": "delegated", "permissions": ops}, limited, []string{"id"}, []string{id})
+	require.NoError(t, c.CreateToken(delegated))
+	rows, err = tokens.ListByOwner(context.Background(), entities.UserID(id))
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.ElementsMatch(t, ops, rows[0].Permissions())
+
 	ctx, rec := localUserContext(t, http.MethodPost, "/admin/users/"+id+"/api-tokens", map[string]any{"name": "test", "permissions": []string{"local_user:read"}}, admin, []string{"id"}, []string{id})
 	require.NoError(t, c.CreateToken(ctx))
 	var token createLocalUserTokenResponse

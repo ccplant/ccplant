@@ -13,8 +13,7 @@ import (
 func TestRetiredTaskTools(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	server := NewMCPServer(nil, nil, nil, "user", nil, "", "", &sdk.ServerOptions{})
-	server.resourceRequester = stubResourceRequester{}
+	server := NewMCPServer(stubResourceRequester{}, &sdk.ServerOptions{})
 	server.RegisterTools()
 	a, b := sdk.NewInMemoryTransports()
 	ss, err := server.server.Connect(ctx, a, nil)

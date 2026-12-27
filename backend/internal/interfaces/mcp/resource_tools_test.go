@@ -17,8 +17,7 @@ func (stubResourceRequester) Do(context.Context, string, string, url.Values, any
 }
 
 func TestRegisterResourceTools(t *testing.T) {
-	server := NewMCPServer(nil, nil, nil, "user-1", nil, "", "", &mcpsdk.ServerOptions{})
-	server.resourceRequester = stubResourceRequester{}
+	server := NewMCPServer(stubResourceRequester{}, &mcpsdk.ServerOptions{})
 	server.RegisterTools()
 }
 
@@ -40,7 +39,7 @@ func TestEchoResourceRequesterDispatchesJSONRequest(t *testing.T) {
 
 	headers := make(http.Header)
 	headers.Set("Authorization", "Bearer secret")
-	requester := newEchoResourceRequester(e, headers, nil)
+	requester := newEchoResourceRequester(e, headers)
 	result, err := requester.Do(context.Background(), http.MethodPut, "/widgets/widget-1", url.Values{"scope": {"team"}}, map[string]any{"name": "updated"})
 	if err != nil {
 		t.Fatal(err)
@@ -57,7 +56,7 @@ func TestEchoResourceRequesterReturnsAPIError(t *testing.T) {
 		return echo.NewHTTPError(http.StatusNotFound, "widget not found")
 	})
 
-	requester := newEchoResourceRequester(e, nil, nil)
+	requester := newEchoResourceRequester(e, nil)
 	_, err := requester.Do(context.Background(), http.MethodGet, "/widgets/missing", nil, nil)
 	if err == nil || err.Error() != "API returned status 404: {\"message\":\"widget not found\"}" {
 		t.Fatalf("error = %v", err)
@@ -68,7 +67,7 @@ func TestEchoResourceRequesterHandlesEmptySuccess(t *testing.T) {
 	e := echo.New()
 	e.DELETE("/widgets/:id", func(c echo.Context) error { return c.NoContent(http.StatusNoContent) })
 
-	requester := newEchoResourceRequester(e, nil, nil)
+	requester := newEchoResourceRequester(e, nil)
 	result, err := requester.Do(context.Background(), http.MethodDelete, "/widgets/widget-1", nil, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -76,5 +75,18 @@ func TestEchoResourceRequesterHandlesEmptySuccess(t *testing.T) {
 	got, ok := result.(map[string]any)
 	if !ok || got["success"] != true {
 		t.Fatalf("result = %#v", result)
+	}
+}
+
+func TestMCPExplicitLocalUserPermissions(t *testing.T) {
+	e := echo.New()
+	var input struct {
+		Permissions []string `json:"permissions"`
+	}
+	e.POST("/admin/users/:id/api-tokens", func(c echo.Context) error { return c.Bind(&input) })
+	server := NewMCPServer(newEchoResourceRequester(e, nil), nil)
+	_, _, err := server.handleCreateUserToken(t.Context(), nil, CreateUserTokenInput{UserID: "fixture", Name: "reader", Permissions: []string{"session:search"}})
+	if err != nil || len(input.Permissions) != 1 || input.Permissions[0] != "session:search" {
+		t.Fatal("explicit token permissions lost")
 	}
 }

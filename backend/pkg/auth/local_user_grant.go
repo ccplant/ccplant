@@ -87,11 +87,14 @@ func AuthorizeLocalUser[Op localUserOperation](ctx context.Context, id entities.
 			return zero, false
 		}
 	case LocalUserTokenCreate:
+		start := slices.Contains(op.Permissions, entities.PermissionSessionStart)
+		configure := slices.Contains(op.Permissions, entities.PermissionNotificationConfigure)
 		for _, p := range op.Permissions {
 			local := slices.Contains(entities.LocalUserPermissions(), p)
-			notification := slices.Contains(entities.NotificationPermissions(), p)
+			session := entities.IsSessionOperation(p) || start && (p == entities.PermissionSessionPoolUse || p == entities.PermissionProfileRead || p == entities.PermissionCredentialsUse)
+			notification := configure && p == entities.PermissionSettingsWrite || slices.Contains(entities.NotificationPermissions(), p)
 			google := entities.GoogleConnectionLegacyPermission(p) != "" && GoogleAllowed(ctx, p)
-			if (!local && !notification && !google && !slices.Contains(entities.MembershipPermissions(), p)) || !actor.HasPermission(p) {
+			if (!local && !session && !notification && !google && !slices.Contains(entities.MembershipPermissions(), p)) || !actor.HasPermission(p) {
 				return zero, false
 			}
 		}
