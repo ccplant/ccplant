@@ -2266,6 +2266,19 @@ func (c *SessionController) DeleteSessionFromWorker(ctx echo.Context) error {
 	if !workerDeleteAllowed(ctx) {
 		return echo.ErrForbidden
 	}
+	if g, ttl := ctx.Get(workerAuthorizedDeleteContextKey).(ttlDeleteGrant); ttl {
+		if g.target.manager == "" || c.sessionRouteRepo == nil {
+			return echo.ErrForbidden
+		}
+		route, err := freshSessionRoute(ctx.Request().Context(), c.sessionRouteRepo, g.id)
+		if err != nil || !ttlRouteCurrent(ctx, route) {
+			return echo.ErrForbidden
+		}
+		if err := c.checkRestartHold(ctx); err != nil {
+			return err
+		}
+		return c.deleteRemoteSession(ctx, route)
+	}
 	return c.DeleteSession(ctx)
 }
 
@@ -3115,6 +3128,9 @@ func (c *SessionController) deleteRemoteSession(ctx echo.Context, route *reposit
 		}
 	}
 	usageDimensions := c.resolveSessionUsageDimensions(ctx.Request().Context(), route.SessionID, "remote_session")
+	if !ttlRouteCurrent(ctx, route) {
+		return echo.ErrForbidden
+	}
 	if route.ManagerID == "" || route.RemoteSessionID == "" {
 		c.recordSessionStatusUsage(ctx.Request().Context(), repositories.SessionStatusEvent{SessionID: route.SessionID, Status: "terminating", Timestamp: time.Now()})
 		routeDeleted := c.sessionRouteRepo == nil
@@ -3150,6 +3166,9 @@ func (c *SessionController) deleteRemoteSession(ctx echo.Context, route *reposit
 		// force=true escape hatch did, so requests that still pass it behave the same.
 		log.Printf("[REMOTE_DELETE] Manager %s is unreachable; finalizing session %s locally (remote ID: %s)",
 			route.ManagerID, sessionID, route.RemoteSessionID)
+		if !ttlRouteCurrent(ctx, route) {
+			return echo.ErrForbidden
+		}
 		if err := c.finalizeRouteLocally(ctx.Request().Context(), route, usageDimensions, "manager_unreachable"); err != nil {
 			log.Printf("[REMOTE_DELETE] Failed to finalize session %s locally: %v", sessionID, err)
 			return echo.NewHTTPError(http.StatusInternalServerError, "Failed to delete session")
@@ -3187,6 +3206,9 @@ func (c *SessionController) deleteRemoteSession(ctx echo.Context, route *reposit
 		if !ok {
 			return echo.NewHTTPError(http.StatusServiceUnavailable, "External session manager lifecycle queue is unavailable")
 		}
+		if !ttlRouteCurrent(ctx, route) {
+			return echo.ErrForbidden
+		}
 		if route.DeletionRequestID != "" {
 			if c.reconcileQueuedDeletion(ctx.Request().Context(), route) {
 				return ctx.JSON(http.StatusOK, map[string]interface{}{
@@ -3196,6 +3218,9 @@ func (c *SessionController) deleteRemoteSession(ctx echo.Context, route *reposit
 			return ctx.JSON(http.StatusAccepted, map[string]interface{}{
 				"message": "Session deletion is still pending", "session_id": sessionID, "status": "terminating",
 			})
+		}
+		if !ttlRouteCurrent(ctx, route) {
+			return echo.ErrForbidden
 		}
 		requestID, err := enqueuer.Enqueue(ctx.Request().Context(), route.ManagerID, route.SessionID, route.RemoteSessionID, req)
 		if err != nil {
@@ -3217,6 +3242,9 @@ func (c *SessionController) deleteRemoteSession(ctx echo.Context, route *reposit
 		})
 	}
 
+	if !ttlRouteCurrent(ctx, route) {
+		return echo.ErrForbidden
+	}
 	resp, err := c.esmControlTunnel.Do(ctx.Request().Context(), route.ManagerID, route.SessionID, route.RemoteSessionID, req)
 	if err != nil {
 		log.Printf("[REMOTE_DELETE] Failed to delete remote session %s over outbound control: %v", route.RemoteSessionID, err)

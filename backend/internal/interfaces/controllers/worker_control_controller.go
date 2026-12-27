@@ -42,7 +42,7 @@ type WorkerControlController struct {
 	leases            schedule.LeaseClient
 	scheduleManager   schedule.Manager
 	sessionDeleter    func(echo.Context) error
-	allocationCleaner func(context.Context, string) error
+	allocationCleaner func(context.Context, string, *repositories.SessionRoute) error
 	slackBots         repositories.SlackBotRepository
 	slackConnection   slackbot.Connection
 	slackTokens       workerSlackTokenResolver
@@ -183,7 +183,7 @@ func (wc *WorkerControlController) WithSessionDeleter(deleter func(echo.Context)
 	return wc
 }
 
-func (wc *WorkerControlController) WithSessionPoolAllocationCleaner(cleaner func(context.Context, string) error) *WorkerControlController {
+func (wc *WorkerControlController) WithSessionPoolAllocationCleaner(cleaner func(context.Context, string, *repositories.SessionRoute) error) *WorkerControlController {
 	wc.allocationCleaner = cleaner
 	return wc
 }
@@ -366,12 +366,8 @@ type workerLeaseRequest struct {
 	DurationMS int64  `json:"duration_ms"`
 }
 
-func (wc *WorkerControlController) runtimeID(ctx context.Context, publicID string) string {
-	if wc.routes == nil {
-		return publicID
-	}
-	route, err := wc.routes.Get(ctx, publicID)
-	if err == nil && route != nil && route.ManagerID == "" && route.RemoteSessionID != "" {
+func localRuntimeID(publicID string, route *repositories.SessionRoute) string {
+	if route != nil && route.ManagerID == "" && route.RemoteSessionID != "" {
 		return route.RemoteSessionID
 	}
 	return publicID
@@ -992,16 +988,21 @@ func (wc *WorkerControlController) SlackSendMessage(c echo.Context) error {
 }
 
 func (wc *WorkerControlController) sendMessage(ctx context.Context, publicID, message string) error {
+	var route *repositories.SessionRoute
 	if wc.routes != nil {
-		route, err := wc.routes.Get(ctx, publicID)
+		var err error
+		route, err = freshSessionRoute(ctx, wc.routes, publicID)
 		if err != nil {
 			return fmt.Errorf("session route lookup failed: %w", err)
 		}
-		if route != nil && route.ManagerID != "" && route.RemoteSessionID != "" {
+		if route != nil && route.ManagerID != "" {
+			if route.RemoteSessionID == "" {
+				return fmt.Errorf("missing remote runtime")
+			}
 			return wc.sendRemoteMessage(ctx, route, message)
 		}
 	}
-	return wc.manager.SendMessage(ctx, wc.runtimeID(ctx, publicID), message)
+	return wc.manager.SendMessage(ctx, localRuntimeID(publicID, route), message)
 }
 
 func (wc *WorkerControlController) sendRemoteMessage(ctx context.Context, route *repositories.SessionRoute, message string) error {
@@ -1098,12 +1099,17 @@ func (wc *WorkerControlController) SlackStopAgent(c echo.Context) error {
 }
 
 func (wc *WorkerControlController) stopAgent(ctx context.Context, publicID string) error {
+	var route *repositories.SessionRoute
 	if wc.routes != nil {
-		route, err := wc.routes.Get(ctx, publicID)
+		var err error
+		route, err = freshSessionRoute(ctx, wc.routes, publicID)
 		if err != nil {
 			return fmt.Errorf("session route lookup failed: %w", err)
 		}
-		if route != nil && route.ManagerID != "" && route.RemoteSessionID != "" {
+		if route != nil && route.ManagerID != "" {
+			if route.RemoteSessionID == "" {
+				return fmt.Errorf("missing remote runtime")
+			}
 			bridgeSessionID, err := wc.remoteBridgeSessionID(ctx, route)
 			if err != nil {
 				return err
@@ -1129,34 +1135,13 @@ func (wc *WorkerControlController) stopAgent(ctx context.Context, publicID strin
 			return nil
 		}
 	}
-	return wc.manager.StopAgent(ctx, wc.runtimeID(ctx, publicID))
+	return wc.manager.StopAgent(ctx, localRuntimeID(publicID, route))
 }
 
-func (wc *WorkerControlController) CreateSession(c echo.Context) error {
-	if _, ok := grantWorker(c, serviceauth.Worker, "CreateSession"); !ok {
-		return c.NoContent(http.StatusUnauthorized)
-	}
-	if !wc.authorized(c) {
-		return c.NoContent(http.StatusUnauthorized)
-	}
-	var req entities.RunServerRequest
-	if err := c.Bind(&req); err != nil {
-		return c.JSON(http.StatusBadRequest, map[string]string{"error": err.Error()})
-	}
-	if req.Scope == entities.ScopeTeam && req.TeamID != "" && wc.teams != nil {
-		if err := wc.teams.EnsureTeamServiceAccount(c.Request().Context(), req.TeamID); err != nil {
-			return c.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		}
-	} else if wc.teams != nil {
-		if err := wc.teams.EnsurePersonalAPIKey(c.Request().Context(), req.UserID); err != nil {
-			return c.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		}
-	}
-	session, err := wc.manager.CreateSession(c.Request().Context(), c.Param("sessionId"), &req, nil)
-	if err != nil {
-		return c.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})
-	}
-	return c.JSON(http.StatusCreated, workerSessionInfoFrom(session))
+// The control credential alone cannot establish a trigger, Slack assignment
+// or TTL reservation. Keep legacy paths closed even for authenticated workers.
+func (wc *WorkerControlController) RejectUnboundSessionMutation(c echo.Context) error {
+	return c.NoContent(http.StatusForbidden)
 }
 
 func (wc *WorkerControlController) ListSessions(c echo.Context) error {
@@ -1273,54 +1258,66 @@ func (wc *WorkerControlController) ListSessions(c echo.Context) error {
 	return c.JSON(http.StatusOK, result)
 }
 
-func (wc *WorkerControlController) DeleteSession(c echo.Context) error {
-	if _, ok := grantWorker(c, serviceauth.Worker, "DeleteSession"); !ok {
-		return c.NoContent(http.StatusUnauthorized)
+func (wc *WorkerControlController) deleteDueSession(c echo.Context, target ttlTarget, reservation sessionttl.Deletion, route *repositories.SessionRoute) error {
+	worker, ok := grantWorker(c, serviceauth.Worker, "DeleteSession")
+	if !ok || !wc.authorized(c) {
+		return echo.ErrUnauthorized
 	}
-	if !wc.authorized(c) {
-		return c.NoContent(http.StatusUnauthorized)
+	grant := ttlDeleteGrant{worker, target, reservation, wc}
+	c.Set(workerAuthorizedDeleteContextKey, grant)
+	if !grant.current(c) {
+		return echo.ErrForbidden
 	}
-	publicID := c.Param("sessionId")
-	if wc.routes != nil {
-		route, err := wc.routes.Get(c.Request().Context(), publicID)
-		if err != nil {
-			return c.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})
+	ctx := c.Request().Context()
+	if target.manager != "" {
+		if wc.sessionDeleter == nil {
+			return echo.ErrServiceUnavailable
 		}
-		if route != nil && route.ManagerID != "" && wc.sessionDeleter != nil {
-			// Direct runtimes are owned by an external session manager. Reuse the
-			// durable public deletion path so the workload is removed before its
-			// route alias is reconciled away.
-			if err := wc.sessionDeleter(c); err != nil {
-				return err
-			}
-			// Direct-runtime deletion may be accepted asynchronously. TTL cleanup
-			// will not issue another DELETE after a 2xx response, so remove the pool
-			// allocation here instead of relying on later route reconciliation.
-			if wc.allocationCleaner != nil {
-				if err := wc.allocationCleaner(c.Request().Context(), publicID); err != nil {
-					return err
-				}
-			}
-			return nil
+		if err := wc.sessionDeleter(c); err != nil {
+			return err
+		}
+	} else if target.local {
+		if err := wc.manager.DeleteSession(target.runtime); err != nil {
+			return err
 		}
 	}
-	if err := wc.manager.DeleteSession(wc.runtimeID(c.Request().Context(), publicID)); err != nil {
-		return c.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})
+	// Deletion may have removed the runtime or marked its route terminating.
+	// Reject replacement identities before touching the allocation or alias.
+	if !target.routed && !target.local {
+		return c.NoContent(http.StatusNoContent)
 	}
-	// A pool route can still have no manager assigned when TTL cleanup observes
-	// it. This fallback path does not pass through SessionController's durable
-	// remote deletion, so explicitly remove its allocation after the workload.
-	if wc.allocationCleaner != nil {
-		if err := wc.allocationCleaner(c.Request().Context(), publicID); err != nil {
-			return c.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})
+	current, _, ok := wc.ttlTarget(ctx, target.id)
+	if !ok || !worker.matches(c, "DeleteSession") || !wc.sessionTTLDeletes.Current(ctx, reservation, time.Now()) {
+		return echo.ErrForbidden
+	}
+	if !current.local && !current.routed && !target.routed {
+		return c.NoContent(http.StatusNoContent)
+	}
+	if !current.local {
+		target.local = false
+		target.localStarted = time.Time{}
+	}
+	current.status, current.deletion = target.status, target.deletion
+	if (current.local || current.routed) && current != target {
+		return echo.ErrForbidden
+	}
+	if wc.allocationCleaner != nil && route != nil {
+		if err := wc.allocationCleaner(ctx, target.id, route); err != nil {
+			return err
 		}
 	}
-	// Pool-backed sessions use a public route alias for the adopted runtime ID.
-	// TTL cleanup must remove that alias after the runtime deletion succeeds or
-	// /search continues to expose a session whose workload no longer exists.
-	if wc.routes != nil {
-		if err := wc.routes.Delete(c.Request().Context(), publicID); err != nil {
-			return c.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})
+	if target.manager != "" {
+		return nil
+	}
+	if route != nil {
+		store, ok := wc.routes.(interface {
+			DeleteRunnerRoute(context.Context, *repositories.SessionRoute) error
+		})
+		if !ok {
+			return echo.ErrServiceUnavailable
+		}
+		if err := store.DeleteRunnerRoute(ctx, route); err != nil {
+			return err
 		}
 	}
 	return c.NoContent(http.StatusNoContent)
@@ -1330,7 +1327,8 @@ func (wc *WorkerControlController) DeleteSession(c echo.Context) error {
 // reservations whose session deletion completed successfully. Failed requests
 // remain durable and will be retried by the next worker trigger.
 func (wc *WorkerControlController) ExecuteSessionTTLDeletions(c echo.Context) error {
-	if _, ok := grantWorker(c, serviceauth.Worker, "ExecuteSessionTTLDeletions"); !ok {
+	execution, ok := grantWorker(c, serviceauth.Worker, "ExecuteSessionTTLDeletions")
+	if !ok {
 		return c.NoContent(http.StatusUnauthorized)
 	}
 	if !wc.authorized(c) {
@@ -1345,8 +1343,14 @@ func (wc *WorkerControlController) ExecuteSessionTTLDeletions(c echo.Context) er
 	}
 	succeeded, failed, deferred := 0, 0, 0
 	for _, deletion := range due {
+		reservation := deletion
+		target, route, valid := wc.ttlTarget(c.Request().Context(), deletion.SessionID)
+		if !valid || !execution.matches(c, "ExecuteSessionTTLDeletions") {
+			failed++
+			continue
+		}
 		status, ttl, exists, stateErr := wc.sessionTTLDeletionState(c.Request().Context(), deletion)
-		if stateErr != nil {
+		if stateErr != nil || exists != (target.local || target.routed) || target.status != "" && status != target.status {
 			failed++
 			continue
 		}
@@ -1375,7 +1379,7 @@ func (wc *WorkerControlController) ExecuteSessionTTLDeletions(c echo.Context) er
 		child := c.Echo().NewContext(c.Request().Clone(c.Request().Context()), recorder)
 		child.SetParamNames("sessionId")
 		child.SetParamValues(deletion.SessionID)
-		if err := wc.DeleteSession(child); err != nil || recorder.Code < 200 || recorder.Code >= 300 {
+		if err := wc.deleteDueSession(child, target, reservation, route); err != nil || recorder.Code < 200 || recorder.Code >= 300 {
 			failed++
 			continue
 		}
@@ -1397,7 +1401,7 @@ func (wc *WorkerControlController) sessionTTLDeletionState(ctx context.Context, 
 	var route *repositories.SessionRoute
 	if wc.routes != nil {
 		var err error
-		route, err = wc.routes.Get(ctx, publicID)
+		route, err = freshSessionRoute(ctx, wc.routes, publicID)
 		if err != nil {
 			return "", 0, false, err
 		}
@@ -1416,7 +1420,7 @@ func (wc *WorkerControlController) sessionTTLDeletionState(ctx context.Context, 
 			}
 		}
 	}
-	session := wc.manager.GetSession(wc.runtimeID(ctx, publicID))
+	session := wc.manager.GetSession(localRuntimeID(publicID, route))
 	if session == nil {
 		if route != nil {
 			return entities.SessionStatusUnknown, ttl, true, nil
@@ -1456,38 +1460,6 @@ func sessionTTLDeletionBusy(status string) bool {
 	default:
 		return false
 	}
-}
-
-func (wc *WorkerControlController) SendMessage(c echo.Context) error {
-	if _, ok := grantWorker(c, serviceauth.Worker, "SendMessage"); !ok {
-		return c.NoContent(http.StatusUnauthorized)
-	}
-	if !wc.authorized(c) {
-		return c.NoContent(http.StatusUnauthorized)
-	}
-	var req struct {
-		Message string `json:"message"`
-	}
-	if err := c.Bind(&req); err != nil {
-		return c.JSON(http.StatusBadRequest, map[string]string{"error": err.Error()})
-	}
-	if err := wc.manager.SendMessage(c.Request().Context(), wc.runtimeID(c.Request().Context(), c.Param("sessionId")), req.Message); err != nil {
-		return c.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})
-	}
-	return c.NoContent(http.StatusNoContent)
-}
-
-func (wc *WorkerControlController) StopAgent(c echo.Context) error {
-	if _, ok := grantWorker(c, serviceauth.Worker, "StopAgent"); !ok {
-		return c.NoContent(http.StatusUnauthorized)
-	}
-	if !wc.authorized(c) {
-		return c.NoContent(http.StatusUnauthorized)
-	}
-	if err := wc.manager.StopAgent(c.Request().Context(), wc.runtimeID(c.Request().Context(), c.Param("sessionId"))); err != nil {
-		return c.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})
-	}
-	return c.NoContent(http.StatusNoContent)
 }
 
 type workerAliasSession struct {
@@ -1573,6 +1545,36 @@ func (wc *WorkerControlController) finalizeScheduledJob(c echo.Context, g schedu
 		return echo.ErrForbidden
 	}
 	return wc.scheduleManager.FinalizeClaim(c.Request().Context(), g.id, g.execution, g.expires, result)
+}
+
+// DeleteSession supports the legacy single-session worker call, but only for
+// the same due reservation accepted by the batch executor.
+func (wc *WorkerControlController) DeleteSession(c echo.Context) error {
+	if _, ok := grantWorker(c, serviceauth.Worker, "DeleteSession"); !ok || !wc.authorized(c) {
+		return c.NoContent(http.StatusUnauthorized)
+	}
+	if wc.sessionTTLDeletes == nil {
+		return c.NoContent(http.StatusForbidden)
+	}
+	ctx := c.Request().Context()
+	due, err := wc.sessionTTLDeletes.ListDue(ctx, time.Now())
+	if err != nil {
+		return c.NoContent(http.StatusServiceUnavailable)
+	}
+	for _, d := range due {
+		if d.SessionID != c.Param("sessionId") || d.Phase != sessionttl.PhaseScheduled {
+			continue
+		}
+		target, route, ok := wc.ttlTarget(ctx, d.SessionID)
+		if !ok || (!target.local && !target.routed) || sessionTTLDeletionBusy(target.status) {
+			break
+		}
+		if err := wc.deleteDueSession(c, target, d, route); err != nil {
+			c.Error(err)
+		}
+		return nil
+	}
+	return c.NoContent(http.StatusForbidden)
 }
 
 func workspaceAllowed[Op interface {

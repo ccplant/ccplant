@@ -205,3 +205,6 @@ func TestScheduledStartRejectsReplayBeforeCreatingAnotherSession(t *testing.T) {
 	require.Equal(t, http.StatusConflict, httpError.Code)
 	require.Empty(t, second.user)
 }
+func (*recordingTTLDeletions) Current(context.Context, sessionttl.Deletion, time.Time) bool {
+	return false
+}

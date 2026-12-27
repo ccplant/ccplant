@@ -400,7 +400,7 @@ func TestDeleteRemoteSessionRejectsNonOwner(t *testing.T) {
 func TestDeleteRemoteSessionFromWorkerBypassesOwnership(t *testing.T) {
 	routeRepo := &deletionRouteRepo{route: &repositories.SessionRoute{
 		SessionID: "public-id", RemoteSessionID: "runner-id", ManagerID: "manager-gone",
-		UserID: "user-2", Scope: string(entities.ScopeUser),
+		Status: "active", UserID: "user-2", Scope: string(entities.ScopeUser),
 	}}
 	controller := controllers.NewSessionController(
 		&routeSessionManagerProvider{manager: &fakeSessionManager{sessions: map[string]*fakeSession{}}}, nil,
@@ -412,7 +412,9 @@ func TestDeleteRemoteSessionFromWorkerBypassesOwnership(t *testing.T) {
 	if err := controller.DeleteSessionFromWorker(ctx); err == nil {
 		t.Fatal("direct delete without worker grant succeeded")
 	}
-	worker := controllers.NewWorkerControlController(&fakeSessionManager{}, "worker", "", nil, routeRepo).WithSessionDeleter(controller.DeleteSessionFromWorker)
+	ttl := duePublicSession()
+	ttl.due[0].SessionID = "public-id"
+	worker := controllers.NewWorkerControlController(&fakeSessionManager{}, "worker", "", nil, routeRepo).WithSessionTTLDeletionRepository(ttl).WithSessionDeleter(controller.DeleteSessionFromWorker)
 	ctx.Request().Header.Set("Authorization", "Bearer worker")
 	if err := worker.Authenticate(worker.DeleteSession)(ctx); err != nil {
 		t.Fatalf("worker delete returned error: %v", err)

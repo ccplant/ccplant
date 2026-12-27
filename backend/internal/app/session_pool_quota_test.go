@@ -8,6 +8,7 @@ import (
 	sessionrunnercore "github.com/takutakahashi/agentapi-proxy/internal/core/sessionrunner"
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/kvstore"
 	infrasessionrunner "github.com/takutakahashi/agentapi-proxy/internal/infrastructure/sessionrunner"
+	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"k8s.io/client-go/kubernetes/fake"
 )
 
@@ -61,6 +62,12 @@ func TestDeleteSessionPoolAllocation(t *testing.T) {
 		t.Fatal(err)
 	}
 	server := &Server{sessionRunnerStore: store}
+	if err := server.deleteSessionPoolAllocation(ctx, "session-1", &portrepos.SessionRoute{SessionID: "session-1", Pool: "linux", AllocationID: "stale"}); err == nil {
+		t.Fatal("stale TTL target deleted the current allocation")
+	}
+	if _, err := store.GetAllocation(ctx, "session-1"); err != nil {
+		t.Fatal(err)
+	}
 	if err := server.DeleteSessionPoolAllocation(ctx, "session-1"); err != nil {
 		t.Fatal(err)
 	}

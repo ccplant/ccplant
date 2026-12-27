@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -95,17 +96,17 @@ func TestWorkerSessionListCopiesRequestTTLForCleanup(t *testing.T) {
 }
 
 func TestWorkerDeleteSessionRemovesPoolRouteAfterRuntime(t *testing.T) {
-	manager := &fakeSessionManager{sessions: map[string]*fakeSession{}}
+	manager := &fakeSessionManager{sessions: map[string]*fakeSession{"runtime-session": {id: "runtime-session", userID: "owner", scope: "user", status: "active"}}}
 	routes := &cleanupRouteRepository{route: &portrepos.SessionRoute{
-		SessionID:       "public-session",
+		UserID: "owner", Scope: "user", Status: "active", SessionID: "public-session",
 		RemoteSessionID: "runtime-session",
 	}}
 	var cleanedAllocations []string
 	controller := controllers.NewWorkerControlController(manager, "secret", "execution-secret", nil, routes).
-		WithSessionPoolAllocationCleaner(func(_ context.Context, sessionID string) error {
-			cleanedAllocations = append(cleanedAllocations, sessionID)
-			return nil
-		})
+		WithSessionTTLDeletionRepository(duePublicSession()).WithSessionPoolAllocationCleaner(func(_ context.Context, sessionID string, _ *portrepos.SessionRoute) error {
+		cleanedAllocations = append(cleanedAllocations, sessionID)
+		return nil
+	})
 	req := httptest.NewRequest(http.MethodDelete, "/internal/worker/sessions/public-session", nil)
 	req.Header.Set(echo.HeaderAuthorization, "Bearer secret")
 	rec := httptest.NewRecorder()
@@ -131,13 +132,13 @@ func TestExecuteSessionTTLDeletionsAcknowledgesSuccessfulDeletion(t *testing.T) 
 
 	require.NoError(t, controller.Authenticate(controller.ExecuteSessionTTLDeletions)(echo.New().NewContext(req, rec)))
 	require.Equal(t, http.StatusOK, rec.Code)
-	require.Equal(t, []string{"expired"}, manager.deletedIDs)
+	require.Empty(t, manager.deletedIDs, "missing target is already gone")
 	require.Equal(t, []string{"expired"}, repo.deleted)
 }
 
 func TestExecuteSessionTTLDeletionsStartsTTLAfterActiveAndRestartsItAfterRunning(t *testing.T) {
 	manager := &fakeSessionManager{sessions: map[string]*fakeSession{
-		"expired": {id: "expired", status: "running"},
+		"expired": {id: "expired", userID: "owner", scope: "user", status: "running"},
 	}}
 	repo := &cleanupTTLRepository{due: []sessionttl.Deletion{{SessionID: "expired", DeleteAt: time.Now().Add(-time.Minute), TTL: time.Minute, Version: 1}}}
 	controller := controllers.NewWorkerControlController(manager, "secret", "execution-secret", nil, nil).
@@ -178,6 +179,7 @@ func TestExecuteSessionTTLDeletionsStartsTTLAfterActiveAndRestartsItAfterRunning
 	require.Equal(t, sessionttl.PhaseScheduled, repo.rescheduled[2].Phase)
 	require.WithinDuration(t, time.Now().Add(time.Minute), repo.rescheduled[2].DeleteAt, time.Second)
 
+	repo.due[0].DeleteAt = time.Now().Add(-time.Second)
 	result = execute()
 	require.Equal(t, 1, result["succeeded"])
 	require.Equal(t, []string{"expired"}, manager.deletedIDs)
@@ -186,10 +188,10 @@ func TestExecuteSessionTTLDeletionsStartsTTLAfterActiveAndRestartsItAfterRunning
 
 func TestExecuteSessionTTLDeletionsUsesPublicRouteStatus(t *testing.T) {
 	manager := &fakeSessionManager{sessions: map[string]*fakeSession{
-		"runtime": {id: "runtime", status: "active"},
+		"runtime": {id: "runtime", userID: "owner", scope: "user", status: "active"},
 	}}
 	routes := &cleanupRouteRepository{route: &portrepos.SessionRoute{
-		SessionID: "public", RemoteSessionID: "runtime", Status: "running",
+		SessionID: "public", UserID: "owner", Scope: "user", RemoteSessionID: "runtime", Status: "running",
 		Tags: map[string]string{"session_ttl": "1m"},
 	}}
 	// TTL=0 represents a v1 record created by the previous release. The route
@@ -226,15 +228,15 @@ func TestExecuteSessionTTLDeletionsKeepsFailedDeletion(t *testing.T) {
 }
 
 func TestWorkerDeleteSessionKeepsPoolRouteWhenAllocationCleanupFails(t *testing.T) {
-	manager := &fakeSessionManager{sessions: map[string]*fakeSession{}}
+	manager := &fakeSessionManager{sessions: map[string]*fakeSession{"runtime-session": {id: "runtime-session", userID: "owner", scope: "user", status: "active"}}}
 	routes := &cleanupRouteRepository{route: &portrepos.SessionRoute{
-		SessionID:       "public-session",
+		UserID: "owner", Scope: "user", Status: "active", SessionID: "public-session",
 		RemoteSessionID: "runtime-session",
 	}}
 	controller := controllers.NewWorkerControlController(manager, "secret", "execution-secret", nil, routes).
-		WithSessionPoolAllocationCleaner(func(context.Context, string) error {
-			return errors.New("allocation cleanup failed")
-		})
+		WithSessionTTLDeletionRepository(duePublicSession()).WithSessionPoolAllocationCleaner(func(context.Context, string, *portrepos.SessionRoute) error {
+		return errors.New("allocation cleanup failed")
+	})
 	req := httptest.NewRequest(http.MethodDelete, "/internal/worker/sessions/public-session", nil)
 	req.Header.Set(echo.HeaderAuthorization, "Bearer secret")
 	rec := httptest.NewRecorder()
@@ -401,17 +403,17 @@ func TestRepeatedTTLStatusPreservesCompletionTime(t *testing.T) {
 
 func TestWorkerDeleteSessionUsesDurableRemoteDeletion(t *testing.T) {
 	routes := &cleanupRouteRepository{route: &portrepos.SessionRoute{
-		SessionID: "public-session", RemoteSessionID: "runtime-session", ManagerID: "manager-a",
+		UserID: "owner", Scope: "user", Status: "active", SessionID: "public-session", RemoteSessionID: "runtime-session", ManagerID: "manager-a",
 		Transport: portrepos.SessionRouteTransportDirectRuntime,
 	}}
 	called := false
 	var cleanedAllocations []string
 	controller := controllers.NewWorkerControlController(&fakeSessionManager{sessions: map[string]*fakeSession{}}, "secret", "execution-secret", nil, routes).
-		WithSessionDeleter(func(c echo.Context) error {
-			called = true
-			return c.NoContent(http.StatusAccepted)
-		}).
-		WithSessionPoolAllocationCleaner(func(_ context.Context, sessionID string) error {
+		WithSessionTTLDeletionRepository(duePublicSession()).WithSessionDeleter(func(c echo.Context) error {
+		called = true
+		return c.NoContent(http.StatusAccepted)
+	}).
+		WithSessionPoolAllocationCleaner(func(_ context.Context, sessionID string, _ *portrepos.SessionRoute) error {
 			cleanedAllocations = append(cleanedAllocations, sessionID)
 			return nil
 		})
@@ -427,3 +429,113 @@ func TestWorkerDeleteSessionUsesDurableRemoteDeletion(t *testing.T) {
 	require.Equal(t, []string{"public-session"}, cleanedAllocations)
 	require.Equal(t, http.StatusAccepted, rec.Code)
 }
+
+func (r *cleanupTTLRepository) Current(_ context.Context, d sessionttl.Deletion, now time.Time) bool {
+	return len(r.due) > 0 && r.due[0] == d && !d.DeleteAt.After(now)
+}
+func duePublicSession() *cleanupTTLRepository {
+	return &cleanupTTLRepository{due: []sessionttl.Deletion{{SessionID: "public-session", Phase: sessionttl.PhaseScheduled, TTL: time.Minute, Version: 1, DeleteAt: time.Now().Add(-time.Minute)}}}
+}
+func (r *cleanupRouteRepository) DeleteRunnerRoute(ctx context.Context, route *portrepos.SessionRoute) error {
+	return r.Delete(ctx, route.SessionID)
+}
+
+type changingWorkerRoutes struct {
+	*cleanupRouteRepository
+	reads  int
+	change func(*portrepos.SessionRoute) error
+}
+
+func (r *changingWorkerRoutes) GetFresh(_ context.Context, _ string) (*portrepos.SessionRoute, error) {
+	r.reads++
+	if r.reads == 2 {
+		if err := r.change(r.route); err != nil {
+			return nil, err
+		}
+	}
+	return r.route, nil
+}
+
+func TestWorkerDeleteRevalidatesReservationAndAssignment(t *testing.T) {
+	for _, mode := range []string{"ok", "owner", "scope", "team", "generation", "allocation", "runtime", "lookup", "reservation", "missing", "busy", "unknown", "personal-team", "empty-owner"} {
+		t.Run(mode, func(t *testing.T) {
+			mgr := &fakeSessionManager{sessions: map[string]*fakeSession{"runtime": {id: "runtime", userID: "owner", scope: "team", teamID: "org/team", status: "active"}}}
+			repo := duePublicSession()
+			route := &portrepos.SessionRoute{SessionID: "public-session", RemoteSessionID: "runtime", UserID: "owner", Scope: "team", TeamID: "org/team", Generation: 2, Status: "active"}
+			switch mode {
+			case "missing":
+				repo.due = nil
+			case "busy":
+				route.Status = "running"
+			case "unknown":
+				route.Scope = "bogus"
+			case "personal-team":
+				route.Scope = "user"
+			case "empty-owner":
+				route.UserID = ""
+			}
+			routes := &changingWorkerRoutes{cleanupRouteRepository: &cleanupRouteRepository{route: route}, change: func(r *portrepos.SessionRoute) error {
+				switch mode {
+				case "owner":
+					r.UserID = "new"
+				case "team":
+					r.TeamID = "org/new"
+				case "scope":
+					r.Scope = "user"
+					r.TeamID = ""
+				case "generation":
+					r.Generation++
+				case "allocation":
+					r.AllocationID = "new"
+				case "runtime":
+					r.RemoteSessionID = "new"
+				case "lookup":
+					return errors.New("read failed")
+				case "reservation":
+					repo.due = nil
+				}
+				return nil
+			}}
+			wc := controllers.NewWorkerControlController(mgr, "secret", "execution-secret", nil, routes).WithSessionTTLDeletionRepository(repo)
+			req := httptest.NewRequest(http.MethodDelete, "/internal/worker/sessions/public-session", nil)
+			req.Header.Set(echo.HeaderAuthorization, "Bearer secret")
+			rec := httptest.NewRecorder()
+			c := echo.New().NewContext(req, rec)
+			c.SetParamNames("sessionId")
+			c.SetParamValues("public-session")
+			require.NoError(t, wc.Authenticate(wc.DeleteSession)(c))
+			if mode == "ok" {
+				require.Equal(t, 204, rec.Code)
+				require.Equal(t, []string{"runtime"}, mgr.deletedIDs)
+				return
+			}
+			require.Equal(t, 403, rec.Code)
+			require.Empty(t, mgr.deletedIDs)
+			require.Empty(t, routes.deletedIDs)
+		})
+	}
+}
+
+func TestWorkerUnboundMutation(t *testing.T) {
+	manager := &fakeSessionManager{}
+	keys := &workerKeySpy{}
+	wc := controllers.NewWorkerControlController(manager, "worker", "", keys, nil)
+	for _, path := range []string{"", "/messages", "/stop"} {
+		for _, body := range []string{`{"scope":"unknown"}`, `{"scope":"team","user_id":"u"}`, `{"user_id":"u","scope":"user"}`, `{"scope":"team","user_id":"u","team_id":"o/t"}`} {
+			req := httptest.NewRequest(http.MethodPost, "/internal/worker/sessions/id"+path, strings.NewReader(body))
+			req.Header.Set(echo.HeaderAuthorization, "Bearer worker")
+			req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+			rec := httptest.NewRecorder()
+			c := echo.New().NewContext(req, rec)
+			require.NoError(t, wc.Authenticate(wc.RejectUnboundSessionMutation)(c))
+			require.Equal(t, http.StatusForbidden, rec.Code)
+			require.Zero(t, keys.calls)
+			require.Empty(t, manager.calls)
+		}
+	}
+}
+
+type workerKeySpy struct{ calls int }
+
+func (k *workerKeySpy) EnsurePersonalAPIKey(context.Context, string) error     { k.calls++; return nil }
+func (k *workerKeySpy) EnsureTeamServiceAccount(context.Context, string) error { k.calls++; return nil }

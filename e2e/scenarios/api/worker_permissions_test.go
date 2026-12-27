@@ -33,6 +33,9 @@ func TestWorkerPermissions(t *testing.T) {
 	}
 	cleanupAuthorizationResource(t, admin, "/api-tokens/"+url.PathEscape(token.Token.ID))
 	for _, actor := range []*apitest.Client{admin, admin.WithBearer(token.PlaintextToken)} {
+		for _, op := range []struct{ method, path string }{{"POST", ""}, {"POST", "/messages"}, {"POST", "/stop"}, {"DELETE", ""}} {
+			request(t, actor, op.method, "/internal/worker/sessions/worker-boundary"+op.path, map[string]string{"scope": "team", "user_id": "fixture"}, nil, http.StatusUnauthorized)
+		}
 		for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodDelete} {
 			request(t, actor, method, "/internal/worker/stock?service=worker", nil, nil, http.StatusUnauthorized)
 		}
@@ -61,6 +64,9 @@ func checkWorkerLeases(t *testing.T, c *apitest.Client, token string) {
 	prefix := "agentapi:leader:" + namespace + ":"
 	key := prefix + fmt.Sprintf("agentapi-slackbot-socket-qa-%d", time.Now().UnixNano())
 	requestSlackWorker(t, c, token, http.MethodGet, "/internal/worker/stock", nil, nil, http.StatusUnauthorized)
+	for _, op := range []struct{ method, path string }{{"POST", ""}, {"POST", "/messages"}, {"POST", "/stop"}, {"DELETE", ""}} {
+		requestSlackWorker(t, c, token, op.method, "/internal/worker/sessions/worker-boundary"+op.path, nil, nil, http.StatusUnauthorized)
+	}
 	for _, invalid := range []string{"unrelated", prefix + "agentapi-schedule-worker", "agentapi:leader:other:agentapi-slackbot-socket-default"} {
 		requestSlackWorker(t, c, token, http.MethodPost, path+invalid, map[string]any{"action": "release", "identity": "fixture"}, nil, http.StatusForbidden)
 	}

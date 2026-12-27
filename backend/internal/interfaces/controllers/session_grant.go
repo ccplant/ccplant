@@ -131,7 +131,7 @@ func grantWorker(c echo.Context, kind serviceauth.Kind, op string) (workerSessio
 		if kind != serviceauth.SlackWorker {
 			return workerSessionGrant{}, false
 		}
-	case "CreateSession", "ListSessions", "DeleteSession", "ExecuteSessionTTLDeletions", "SendMessage", "StopAgent":
+	case "ListSessions", "DeleteSession", "ExecuteSessionTTLDeletions":
 		if kind != serviceauth.Worker {
 			return workerSessionGrant{}, false
 		}
@@ -150,6 +150,9 @@ func (g workerSessionGrant) matches(c echo.Context, op string) bool {
 	return g.req != nil && g.req == c.Request() && g.req.Context().Err() == nil && g.id == c.Param("sessionId") && g.op == op && (g.method == g.req.Method && g.uri == g.req.URL.RequestURI() && g.principal.Matches(g.req.Context()) || g.reconciler && op == "DeleteSession")
 }
 func workerDeleteAllowed(c echo.Context) bool {
+	if ttl, ok := c.Get(workerAuthorizedDeleteContextKey).(ttlDeleteGrant); ok {
+		return ttl.current(c)
+	}
 	g, ok := c.Get(workerAuthorizedDeleteContextKey).(workerSessionGrant)
-	return ok && g.id != "" && (g.reconciler || g.principal.Kind() == serviceauth.Worker) && g.matches(c, "DeleteSession")
+	return ok && g.id != "" && g.reconciler && g.matches(c, "DeleteSession")
 }

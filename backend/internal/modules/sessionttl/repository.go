@@ -36,6 +36,7 @@ type Repository interface {
 	Schedule(context.Context, string, time.Time, time.Duration) error
 	Reschedule(context.Context, Deletion, time.Time, string) error
 	ListDue(context.Context, time.Time) ([]Deletion, error)
+	Current(context.Context, Deletion, time.Time) bool
 	Delete(context.Context, Deletion) error
 }
 
@@ -147,4 +148,18 @@ func (r *KVRepository) Delete(ctx context.Context, deletion Deletion) error {
 		return fmt.Errorf("delete session TTL deletion: %w", err)
 	}
 	return nil
+}
+
+// Current verifies the exact persisted reservation immediately before deletion.
+func (r *KVRepository) Current(ctx context.Context, d Deletion, now time.Time) bool {
+	if d.SessionID == "" || d.Version <= 0 || d.DeleteAt.IsZero() || d.DeleteAt.After(now) {
+		return false
+	}
+	rec, err := r.store.Get(ctx, kvstore.KindConfigMap, r.namespace, keyPrefix+d.SessionID)
+	if err != nil || rec.Version != d.Version {
+		return false
+	}
+	var obj corev1.ConfigMap
+	var saved Deletion
+	return json.Unmarshal(rec.Value, &obj) == nil && json.Unmarshal([]byte(obj.Data["deletion.json"]), &saved) == nil && saved.SessionID == d.SessionID && saved.DeleteAt.Equal(d.DeleteAt) && saved.Phase == d.Phase && saved.TTL == d.TTL
 }
