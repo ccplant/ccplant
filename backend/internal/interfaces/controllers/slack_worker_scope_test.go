@@ -21,6 +21,13 @@ import (
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 )
 
+type workerManagedFixture struct{}
+
+func (workerManagedFixture) ManagedSlackWorkspaceID(context.Context) (string, error) {
+	return "T1", nil
+}
+func (workerManagedFixture) RegisterManagedSlackWorkspace(context.Context, string) error { return nil }
+
 type slackMessageTunnel struct {
 	managerID, sessionID, remoteID, method, path string
 	body                                         []byte
@@ -99,7 +106,7 @@ func (r *scopedSlackBotRepo) List(context.Context, portrepos.SlackBotFilter) ([]
 }
 
 func TestSlackWorkerTokenCannotUseGenericWorkerSurface(t *testing.T) {
-	controller := controllers.NewWorkerControlController(&fakeSessionManager{}, "generic-token", "", nil, nil).WithSlackWorkerToken("slack-token")
+	controller := controllers.NewWorkerControlController(&fakeSessionManager{}, "generic-token", "", nil, nil).WithSlackWorkerToken("slack-token").WithManagedSlackWorkspaceRegistrar(workerManagedFixture{})
 	e := echo.New()
 	req := httptest.NewRequest(http.MethodGet, "/internal/worker/sessions", nil)
 	req.Header.Set(echo.HeaderAuthorization, "Bearer slack-token")
@@ -123,7 +130,7 @@ func TestSlackRelayAuthorizesDurableRouteSession(t *testing.T) {
 		Tags: tags, StartedAt: time.Now(), Status: entities.SessionStatusActive,
 	}}
 	controller := controllers.NewWorkerControlController(&fakeSessionManager{}, "generic", "", nil, routes).
-		WithSlackWorkerToken("slack-token").
+		WithSlackWorkerToken("slack-token").WithManagedSlackWorkspaceRegistrar(workerManagedFixture{}).
 		WithSlackBots(&scopedSlackBotRepo{bot: bot}, nil)
 
 	e := echo.New()
@@ -147,7 +154,7 @@ func TestSlackAttachPersistsExactThreadAndMakesItReusable(t *testing.T) {
 	}
 	routes := &cleanupRouteRepository{route: route}
 	controller := controllers.NewWorkerControlController(&fakeSessionManager{}, "generic", "", nil, routes).
-		WithSlackWorkerToken("slack-token").
+		WithSlackWorkerToken("slack-token").WithManagedSlackWorkspaceRegistrar(workerManagedFixture{}).
 		WithSlackBots(&scopedSlackBotRepo{bot: bot}, nil)
 
 	attach := invokeSlackController(t, controller, http.MethodPost, "/internal/slack-worker/sessions/session-1/attach",
@@ -185,7 +192,7 @@ func TestSlackAttachedThreadLookupResolvesStoredSlackHomeBot(t *testing.T) {
 		}, StartedAt: time.Now(), Status: entities.SessionStatusActive,
 	}
 	controller := controllers.NewWorkerControlController(&fakeSessionManager{}, "generic", "", nil, &cleanupRouteRepository{route: route}).
-		WithSlackWorkerToken("slack-token").
+		WithSlackWorkerToken("slack-token").WithManagedSlackWorkspaceRegistrar(workerManagedFixture{}).
 		WithSettingsRepository(settingsRepo)
 
 	listed := invokeSlackController(t, controller, http.MethodGet,
@@ -223,7 +230,7 @@ func TestSlackTopLevelDMLookupResolvesUniqueStoredAttachment(t *testing.T) {
 		}, StartedAt: time.Now(), Status: entities.SessionStatusActive,
 	}
 	controller := controllers.NewWorkerControlController(&fakeSessionManager{}, "generic", "", nil, &cleanupRouteRepository{route: route}).
-		WithSlackWorkerToken("slack-token").
+		WithSlackWorkerToken("slack-token").WithManagedSlackWorkspaceRegistrar(workerManagedFixture{}).
 		WithSettingsRepository(settingsRepo)
 
 	listed := invokeSlackController(t, controller, http.MethodGet,
@@ -249,7 +256,7 @@ func TestSlackAttachRejectsSessionOwnedByAnotherPrincipal(t *testing.T) {
 		Tags: map[string]string{}, StartedAt: time.Now(), Status: entities.SessionStatusActive,
 	}
 	controller := controllers.NewWorkerControlController(&fakeSessionManager{}, "generic", "", nil, &cleanupRouteRepository{route: route}).
-		WithSlackWorkerToken("slack-token").
+		WithSlackWorkerToken("slack-token").WithManagedSlackWorkspaceRegistrar(workerManagedFixture{}).
 		WithSlackBots(&scopedSlackBotRepo{bot: bot}, nil)
 
 	rec := invokeSlackController(t, controller, http.MethodPost, "/internal/slack-worker/sessions/session-1/attach",
@@ -268,7 +275,7 @@ func TestSlackAttachableSessionsOnlyListsOwnedLiveSessions(t *testing.T) {
 		"foreign": {id: "foreign", userID: "other", scope: entities.ScopeUser, status: "active", tags: map[string]string{}},
 	}}
 	controller := controllers.NewWorkerControlController(manager, "generic", "", nil, nil).
-		WithSlackWorkerToken("slack-token").WithSlackBots(&scopedSlackBotRepo{bot: bot}, nil)
+		WithSlackWorkerToken("slack-token").WithManagedSlackWorkspaceRegistrar(workerManagedFixture{}).WithSlackBots(&scopedSlackBotRepo{bot: bot}, nil)
 	rec := invokeSlackController(t, controller, http.MethodGet,
 		"/internal/slack-worker/attachable-sessions?slackbot_id=bot-1&workspace_id=T1&member_id=U1", "",
 		controller.SlackListAttachableSessions, "")
@@ -289,7 +296,7 @@ func TestSlackRelayDurableRouteKeepsExactAssignmentFence(t *testing.T) {
 		}, StartedAt: time.Now(), Status: entities.SessionStatusActive,
 	}}
 	controller := controllers.NewWorkerControlController(&fakeSessionManager{}, "generic", "", nil, routes).
-		WithSlackWorkerToken("slack-token").
+		WithSlackWorkerToken("slack-token").WithManagedSlackWorkspaceRegistrar(workerManagedFixture{}).
 		WithSlackBots(&scopedSlackBotRepo{bot: bot}, nil)
 
 	e := echo.New()
@@ -315,7 +322,7 @@ func TestSlackWorkerListRequiresBoundMemberIdentity(t *testing.T) {
 	require.NoError(t, settingsRepo.Save(context.Background(), settings))
 	manager := &fakeSessionManager{sessions: map[string]*fakeSession{"session-1": {id: "session-1", userID: "owner", scope: entities.ScopeUser, tags: map[string]string{"slackbot_id": "bot-1", "slack_channel": "C1", "slack_thread_ts": "1.2", "slack_workspace_id": "T1", "slack_member_id": "U1", "slack_delivery_transport": "worker-rpc-v1"}}}}
 	controller := controllers.NewWorkerControlController(manager, "generic", "", nil, nil).
-		WithSlackWorkerToken("slack-token").
+		WithSlackWorkerToken("slack-token").WithManagedSlackWorkspaceRegistrar(workerManagedFixture{}).
 		WithSlackBots(&scopedSlackBotRepo{bot: bot}, nil).
 		WithSettingsRepository(settingsRepo)
 
@@ -341,7 +348,7 @@ func TestSlackWorkerListAllowsLegacyBotWithoutMemberIdentity(t *testing.T) {
 	bot.SetAllowedUserIDs([]string{"U1"})
 	manager := &fakeSessionManager{sessions: map[string]*fakeSession{"session-1": {id: "session-1", userID: "owner", scope: entities.ScopeUser, tags: map[string]string{"slackbot_id": "bot-1", "slack_channel": "C1", "slack_thread_ts": "1.2", "slack_workspace_id": "T1", "slack_member_id": "U1", "slack_delivery_transport": "worker-rpc-v1"}}}}
 	controller := controllers.NewWorkerControlController(manager, "generic", "", nil, nil).
-		WithSlackWorkerToken("slack-token").
+		WithSlackWorkerToken("slack-token").WithManagedSlackWorkspaceRegistrar(workerManagedFixture{}).
 		WithSlackBots(&scopedSlackBotRepo{bot: bot}, nil)
 	e := echo.New()
 	req := httptest.NewRequest(http.MethodGet, "/internal/slack-worker/sessions?tag.slackbot_id=bot-1&tag.slack_channel=C1&tag.slack_thread_ts=1.2&tag.slack_workspace_id=T1&tag.slack_member_id=U1", nil)
@@ -360,7 +367,7 @@ func TestSlackWorkerSendIsFencedToExactAssignment(t *testing.T) {
 	require.NoError(t, settingsRepo.Save(context.Background(), settings))
 	manager := &fakeSessionManager{sessions: map[string]*fakeSession{"session-1": {id: "session-1", userID: "owner", scope: entities.ScopeUser, tags: map[string]string{"slackbot_id": "bot-1", "slack_channel": "C1", "slack_thread_ts": "1.2", "slack_workspace_id": "T1", "slack_member_id": "U1", "slack_delivery_transport": "worker-rpc-v1"}}}}
 	controller := controllers.NewWorkerControlController(manager, "generic", "", nil, nil).
-		WithSlackWorkerToken("slack-token").
+		WithSlackWorkerToken("slack-token").WithManagedSlackWorkspaceRegistrar(workerManagedFixture{}).
 		WithSlackBots(&scopedSlackBotRepo{bot: bot}, nil).
 		WithSettingsRepository(settingsRepo)
 	invoke := func(body string) int {
@@ -400,7 +407,7 @@ func TestSlackWorkerSendUsesDirectRuntimeTunnel(t *testing.T) {
 	}}
 	tunnel := &slackMessageTunnel{}
 	controller := controllers.NewWorkerControlController(&fakeSessionManager{}, "generic", "", nil, routes).
-		WithSlackWorkerToken("slack-token").
+		WithSlackWorkerToken("slack-token").WithManagedSlackWorkspaceRegistrar(workerManagedFixture{}).
 		WithSlackBots(&scopedSlackBotRepo{bot: bot}, nil).
 		WithESMControlTunnel(tunnel)
 
@@ -436,7 +443,7 @@ func TestSlackWorkerStopUsesDirectRuntimeTunnel(t *testing.T) {
 	tunnel := &slackMessageTunnel{}
 	manager := &fakeSessionManager{}
 	controller := controllers.NewWorkerControlController(manager, "generic", "", nil, routes).
-		WithSlackWorkerToken("slack-token").
+		WithSlackWorkerToken("slack-token").WithManagedSlackWorkspaceRegistrar(workerManagedFixture{}).
 		WithSlackBots(&scopedSlackBotRepo{bot: bot}, nil).
 		WithESMControlTunnel(tunnel)
 
@@ -471,7 +478,7 @@ func TestSlackWorkerAgentDeliveryIsPersistedBeforeDispatch(t *testing.T) {
 		},
 	}}
 	controller := controllers.NewWorkerControlController(&fakeSessionManager{}, "generic", "", nil, routes).
-		WithSlackWorkerToken("slack-token").
+		WithSlackWorkerToken("slack-token").WithManagedSlackWorkspaceRegistrar(workerManagedFixture{}).
 		WithSlackBots(&scopedSlackBotRepo{bot: bot}, nil).
 		WithDeliveryRepository(deliveries)
 	query := "/internal/slack-worker/sessions?tag.slack_channel=C1&tag.slack_thread_ts=1.2&tag.slack_workspace_id=T1&reply_member_id="

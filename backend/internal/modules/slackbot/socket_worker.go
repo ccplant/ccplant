@@ -38,7 +38,7 @@ type SlackSocketWorker struct {
 	// Resolved via auth.test during Run() and used to filter incoming events:
 	// only app_mention events or messages that explicitly mention <@botUserID>
 	// are forwarded to the event handler.
-	// If empty (auth.test failed), mention filtering is disabled as a fallback.
+	// A failed auth.test never starts a socket.
 	botUserID string
 }
 
@@ -143,8 +143,19 @@ func (w *SlackSocketWorker) runOnce(ctx context.Context) {
 	// Resolve our own Slack user ID so we can filter events to only those
 	// that mention this bot, preventing it from reacting to every channel message.
 	if authResp, err := api.AuthTestContext(ctx); err != nil {
-		log.Printf("[SOCKET_WORKER] Failed to resolve bot user ID via auth.test for botID=%s: %v (mention filtering disabled)", w.botID, err)
+		log.Printf("[SOCKET_WORKER] auth.test failed for botID=%s", w.botID)
+		return
 	} else {
+		if authResp.TeamID == "" || authResp.UserID == "" {
+			return
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithCancel(ctx)
+		defer cancel()
+		ctx = socketContext(ctx, authResp.TeamID, w.botID, authResp.UserID, botToken)
+		if ctx.Value(socketKey{}) == nil {
+			return
+		}
 		w.botUserID = authResp.UserID
 		log.Printf("[SOCKET_WORKER] Resolved bot user ID: botID=%s, userID=%s", w.botID, w.botUserID)
 		if err := w.reportManagedWorkspace(ctx, authResp.TeamID); err != nil {
@@ -165,7 +176,7 @@ func (w *SlackSocketWorker) runOnce(ctx context.Context) {
 }
 
 func (w *SlackSocketWorker) reportManagedWorkspace(ctx context.Context, workspaceID string) error {
-	if w.workspaceReporter == nil {
+	if w.workspaceReporter == nil || w.botID != defaultBotKey {
 		return nil
 	}
 	workspaceID = strings.TrimSpace(workspaceID)
@@ -253,13 +264,17 @@ func (w *SlackSocketWorker) dispatchEvent(ctx context.Context, client *socketmod
 			if channelID == "" {
 				channelID = callback.Container.ChannelID
 			}
+			eventCtx, authorized := socketEventContext(ctx, w.botID, callback.Team.ID, channelID)
+			if !authorized {
+				return
+			}
 			interaction := SlackBlockInteraction{
 				TeamID: callback.Team.ID, ChannelID: channelID, UserID: callback.User.ID,
 				ThreadTS: threadTS, MessageTS: callback.Message.Timestamp,
 				ActionID: action.ActionID, Value: action.Value,
 			}
 			go func() {
-				if err := w.eventHandler.HandleSlackBlockInteraction(ctx, w.botID, interaction); err != nil {
+				if err := w.eventHandler.HandleSlackBlockInteraction(eventCtx, w.botID, interaction); err != nil {
 					log.Printf("[SOCKET_WORKER] Failed to process Slack block action: botID=%s action=%s err=%v", w.botID, interaction.ActionID, err)
 				}
 			}()
@@ -306,10 +321,17 @@ func (w *SlackSocketWorker) processEventsAPIEvent(ctx context.Context, eventsAPI
 		return
 	}
 
+	if eventsAPIEvent.TeamID != "" && eventsAPIEvent.TeamID != payload.TeamID {
+		return
+	}
+	eventCtx, authorized := socketEventContext(ctx, w.botID, payload.TeamID, payload.Event.Channel)
+	if !authorized {
+		return
+	}
 	log.Printf("[SOCKET_WORKER] Received event: botID=%s, type=%s, eventType=%s, channel=%s",
 		w.botID, payload.Type, payload.Event.Type, payload.Event.Channel)
 
-	if _, err := processSlackEventPayload(ctx, w.botID, w.botUserID, payload, w.eventHandler); err != nil {
+	if _, err := processSlackEventPayload(eventCtx, w.botID, eventCtx.Value(socketKey{}).(*socketIdentity).user, payload, w.eventHandler); err != nil {
 		log.Printf("[SOCKET_WORKER] Failed to process event: botID=%s, err=%v", w.botID, err)
 	}
 }
