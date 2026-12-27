@@ -252,6 +252,7 @@ func NewRouter(e *echo.Echo, server *Server) *Router {
 		server, // Server implements SessionCreator interface
 		sessionControllerOptions...,
 	)
+	sessionController.SetSandboxPolicies(server.sandboxPolicyRepo)
 	sessionPoolController.WithRouteStatusPublisher(sessionController)
 	server.startRouteStatusRelay(sessionController)
 
@@ -334,6 +335,7 @@ func NewRouter(e *echo.Echo, server *Server) *Router {
 	var sessionProfileController *controllers.SessionProfileController
 	if server.sessionProfileRepo != nil {
 		sessionProfileController = controllers.NewSessionProfileController(server.sessionProfileRepo, server.settingsRepo)
+		sessionProfileController.SetSandboxPolicies(server.sandboxPolicyRepo)
 		log.Printf("[ROUTER] Session profile controller initialized")
 	}
 
@@ -1009,12 +1011,12 @@ func (r *Router) registerConditionalRoutes() error {
 	// Add sandbox policy routes if sandbox policy repository is available (Kubernetes mode only)
 	if r.server.sandboxPolicyRepo != nil && r.handlers.sandboxPolicyController != nil {
 		log.Printf("[ROUTES] Registering sandbox policy endpoints...")
-		r.echo.POST("/sandbox-policies", r.handlers.sandboxPolicyController.CreateSandboxPolicy, auth.RequirePermission(entities.PermissionSessionCreate, r.server.container.AuthService))
-		r.echo.GET("/sandbox-policies", r.handlers.sandboxPolicyController.ListSandboxPolicies, auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
-		r.echo.GET("/sandbox-policies/:id", r.handlers.sandboxPolicyController.GetSandboxPolicy, auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
+		r.echo.POST("/sandbox-policies", r.handlers.sandboxPolicyController.CreateSandboxPolicy, auth.RequireSandboxDomainPermission(entities.PermissionSandboxPolicyCreate))
+		r.echo.GET("/sandbox-policies", r.handlers.sandboxPolicyController.ListSandboxPolicies, auth.RequireSandboxDomainPermission(entities.PermissionSandboxPolicyList))
+		r.echo.GET("/sandbox-policies/:id", r.handlers.sandboxPolicyController.GetSandboxPolicy, auth.RequireSandboxDomainPermission(entities.PermissionSandboxPolicyRead))
 		r.echo.GET("/sandbox-policies/:id/domains", r.handlers.sandboxPolicyController.GetSandboxPolicyDomains, auth.RequireSandboxDomainPermission(entities.PermissionSandboxDomainReadPolicy))
 		r.echo.PUT("/sandbox-policies/:id/domains/ignored", r.handlers.sandboxPolicyController.UpdateIgnoredDomains, auth.RequireSandboxDomainPermission(entities.PermissionSandboxDomainReplaceIgnored))
-		r.echo.PUT("/sandbox-policies/:id", r.handlers.sandboxPolicyController.UpdateSandboxPolicy, auth.RequirePermission(entities.PermissionSessionCreate, r.server.container.AuthService))
+		r.echo.PUT("/sandbox-policies/:id", r.handlers.sandboxPolicyController.UpdateSandboxPolicy, auth.RequireSandboxDomainPermission(entities.PermissionSandboxPolicyUpdate))
 		r.echo.DELETE("/sandbox-policies/:id", r.handlers.sandboxPolicyController.DeleteSandboxPolicy, auth.RequireSandboxDomainPermission(entities.PermissionSandboxPolicyDelete))
 		log.Printf("[ROUTES] Sandbox policy endpoints registered")
 	} else {

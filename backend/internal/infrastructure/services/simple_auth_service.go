@@ -24,6 +24,7 @@ import (
 type apiTokenRecord struct {
 	legacyGitHubConnectionPermissions bool
 	legacySandboxDomainPermissions    bool
+	legacySandboxPolicyPermissions    bool
 	tokenID                           string
 	userID                            entities.UserID
 	scope                             entities.APITokenScope
@@ -225,6 +226,7 @@ func (s *SimpleAuthService) ReconcileAPITokens(ctx context.Context) error {
 			expiresAt:                         t.ExpiresAt(),
 			legacyGitHubConnectionPermissions: t.HasLegacyGitHubConnectionPermissions(),
 			legacySandboxDomainPermissions:    t.HasLegacySandboxDomainPermissions(),
+			legacySandboxPolicyPermissions:    t.HasLegacySandboxPolicyPermissions(),
 		}
 	}
 	s.mu.Lock()
@@ -436,6 +438,7 @@ func (s *SimpleAuthService) authenticateAPITokenRepositoryMiss(ctx context.Conte
 		permissions: token.Permissions(), expiresAt: token.ExpiresAt(),
 		legacyGitHubConnectionPermissions: token.HasLegacyGitHubConnectionPermissions(),
 		legacySandboxDomainPermissions:    token.HasLegacySandboxDomainPermissions(),
+		legacySandboxPolicyPermissions:    token.HasLegacySandboxPolicyPermissions(),
 	}
 	user, err := s.authenticateNamedAPIKey(ctx, secret, rec, localUsers)
 	if err != nil {
@@ -481,6 +484,9 @@ func validateAPITokenRecord(ctx context.Context, rec *apiTokenRecord, localUsers
 			if rec.legacySandboxDomainPermissions && user.IsAdmin() {
 				user.SetPermissions(entities.InheritLegacySandboxDomainPermissions(user.Permissions(), true))
 			}
+			if rec.legacySandboxPolicyPermissions && user.IsAdmin() {
+				user.SetPermissions(entities.InheritLegacySandboxPolicyPermissions(user.Permissions(), true))
+			}
 			user.MarkNamedAPIToken()
 			if !user.IsActive() {
 				return nil, errors.New("user account is not active")
@@ -517,6 +523,7 @@ func (s *SimpleAuthService) LoadAPIToken(ctx context.Context, token *entities.AP
 		expiresAt:                         token.ExpiresAt(),
 		legacyGitHubConnectionPermissions: token.HasLegacyGitHubConnectionPermissions(),
 		legacySandboxDomainPermissions:    token.HasLegacySandboxDomainPermissions(),
+		legacySandboxPolicyPermissions:    token.HasLegacySandboxPolicyPermissions(),
 	}
 	// The named-token store is now authoritative for this secret. Shadow it
 	// so any identical legacy apiKeys entry (loaded before or after this) is
@@ -936,7 +943,7 @@ func (s *SimpleAuthService) CreateServiceAccountForTeam(ctx context.Context, tea
 	}
 
 	// Create User entity
-	permissions = append(permissions, entities.WorkspacePermissions()...)
+	permissions = append(permissions, append(entities.WorkspacePermissions(), entities.SandboxPolicyPermissions()...)...)
 	user := entities.NewServiceAccountUser(userID, teamID, permissions)
 
 	// Create ServiceAccount entity

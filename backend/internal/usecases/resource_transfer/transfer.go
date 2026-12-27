@@ -308,9 +308,6 @@ func (uc *UseCase) transferSandboxPolicy(ctx context.Context, req Request, targe
 	}
 	res := result(req, endpoint(p.Scope(), p.OwnerID(), p.TeamID()), targetUserID)
 	res.Warnings = append(res.Warnings, "resources referencing this sandbox policy are not transferred automatically")
-	if req.DryRun {
-		return res, nil
-	}
 	target := portrepos.ResourceOwnership{Scope: req.TargetScope, OwnerID: targetUserID}
 	if req.TargetScope == entities.ScopeTeam {
 		target.TeamID = req.TargetTeamID
@@ -318,6 +315,9 @@ func (uc *UseCase) transferSandboxPolicy(ctx context.Context, req Request, targe
 	grant, allowed := auth.AuthorizeSandboxPolicyDomainsRebind(ctx, p, target.Scope, target.OwnerID, target.TeamID)
 	if !allowed {
 		return Result{}, fmt.Errorf("access denied")
+	}
+	if req.DryRun {
+		return res, nil
 	}
 	repo, ok := uc.sandboxPolicyRepo.(portrepos.SandboxPolicyDomainTransferRepository)
 	if !ok {

@@ -51,7 +51,8 @@ const (
 	githubConnectionPermissionVersion    = 4
 	sandboxDomainPermissionVersion       = 5
 	profileSecretDetachPermissionVersion = 6
-	explicitAPITokenPermissionVersion    = profileSecretDetachPermissionVersion
+	sandboxPolicyPermissionVersion       = 10
+	explicitAPITokenPermissionVersion    = sandboxPolicyPermissionVersion
 )
 
 // apiTokenMetadataJSON is the JSON representation of token metadata stored in
@@ -346,6 +347,9 @@ func (r *KubernetesAPITokenRepository) fromSecret(secret *corev1.Secret) (*entit
 	if meta.PermissionVersion < sandboxDomainPermissionVersion {
 		perms = entities.InheritLegacySandboxDomainPermissions(perms, false)
 	}
+	if meta.PermissionVersion < sandboxPolicyPermissionVersion {
+		perms = entities.InheritLegacySandboxPolicyPermissions(perms, false)
+	}
 	var expiresAt *time.Time
 	if meta.ExpiresAt != nil {
 		t, err := time.Parse(time.RFC3339Nano, *meta.ExpiresAt)
@@ -377,6 +381,9 @@ func (r *KubernetesAPITokenRepository) fromSecret(secret *corev1.Secret) (*entit
 	}
 	if meta.PermissionVersion < sandboxDomainPermissionVersion {
 		token.MarkLegacySandboxDomainPermissions()
+	}
+	if meta.PermissionVersion < sandboxPolicyPermissionVersion {
+		token.MarkLegacySandboxPolicyPermissions()
 	}
 	return token, nil
 }

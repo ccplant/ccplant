@@ -106,7 +106,11 @@ func (c *SandboxPolicyController) CreateSandboxPolicy(ctx echo.Context) error {
 		policy.SetCountMode(true)
 	}
 
-	if err := c.repo.Create(ctx.Request().Context(), policy); err != nil {
+	grant, ok := auth.AuthorizeSandboxPolicy[auth.PolicyCreate](ctx.Request().Context(), policy)
+	if !ok || !grant.Matches(ctx.Request().Context(), policy) {
+		return echo.NewHTTPError(http.StatusForbidden, "Access denied")
+	}
+	if err := c.repo.Create(ctx.Request().Context(), policy, grant); err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to create sandbox policy")
 	}
 
@@ -129,7 +133,8 @@ func (c *SandboxPolicyController) GetSandboxPolicy(ctx echo.Context) error {
 		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to get sandbox policy")
 	}
 
-	if !c.canAccess(user, policy) {
+	grant, ok := auth.AuthorizeSandboxPolicy[auth.PolicyRead](ctx.Request().Context(), policy)
+	if !ok || !grant.Matches(ctx.Request().Context(), policy) || policy.ID() != ctx.Param("id") {
 		return echo.NewHTTPError(http.StatusNotFound, "Sandbox policy not found")
 	}
 
@@ -143,6 +148,10 @@ func (c *SandboxPolicyController) ListSandboxPolicies(ctx echo.Context) error {
 		return echo.NewHTTPError(http.StatusUnauthorized, "Authentication required")
 	}
 
+	actor, ok := auth.AuthenticatedPrincipalFromContext(ctx.Request().Context())
+	if !ok || !actor.HasPermission(entities.PermissionSandboxPolicyList) {
+		return echo.NewHTTPError(http.StatusForbidden)
+	}
 	scopeParam := ctx.QueryParam("scope")
 	teamIDParam := ctx.QueryParam("team_id")
 	scopeParam, teamIDParam = auth.ResolveUserScope(user, scopeParam, teamIDParam)
@@ -202,8 +211,13 @@ func (c *SandboxPolicyController) ListSandboxPolicies(ctx echo.Context) error {
 		policies = []*entities.SandboxPolicy{}
 	}
 
-	resp := &SandboxPolicyListResponse{Total: len(policies)}
+	resp := &SandboxPolicyListResponse{}
 	for _, p := range policies {
+		grant, ok := auth.AuthorizeSandboxPolicy[auth.PolicyList](ctx.Request().Context(), p)
+		if !ok || !grant.Matches(ctx.Request().Context(), p) {
+			continue
+		}
+		resp.Total++
 		resp.SandboxPolicies = append(resp.SandboxPolicies, c.toResponse(p))
 	}
 	if resp.SandboxPolicies == nil {
@@ -229,10 +243,13 @@ func (c *SandboxPolicyController) UpdateSandboxPolicy(ctx echo.Context) error {
 		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to get sandbox policy")
 	}
 
-	if !c.canModify(user, policy) {
+	grant, ok := auth.AuthorizeSandboxPolicy[auth.PolicyUpdate](ctx.Request().Context(), policy)
+	if !ok || policy.ID() != ctx.Param("id") {
 		return echo.NewHTTPError(http.StatusNotFound, "Sandbox policy not found")
 	}
 
+	original := *policy
+	policy = &original
 	var req UpdateSandboxPolicyRequest
 	if err := ctx.Bind(&req); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "Invalid request body")
@@ -254,7 +271,7 @@ func (c *SandboxPolicyController) UpdateSandboxPolicy(ctx echo.Context) error {
 		policy.SetCountMode(*req.CountMode)
 	}
 
-	if err := c.repo.Update(ctx.Request().Context(), policy); err != nil {
+	if err := c.repo.Update(ctx.Request().Context(), policy, grant); err != nil {
 		var notFound entities.ErrSandboxPolicyNotFound
 		if errors.As(err, &notFound) {
 			return echo.NewHTTPError(http.StatusNotFound, "Sandbox policy not found")
@@ -290,14 +307,13 @@ func (c *SandboxPolicyController) DeleteSandboxPolicy(ctx echo.Context) error {
 
 	requestCtx := ctx.Request().Context()
 	if c.domainRepo == nil {
-		err = c.repo.Delete(requestCtx, policy.ID())
-	} else {
-		grant, ok := auth.AuthorizeSandboxPolicyDomainsCleanup(requestCtx, policy)
-		if !ok {
-			return echo.NewHTTPError(http.StatusForbidden, "Access denied")
-		}
-		err = c.domainRepo.DeletePolicy(requestCtx, policy.ID(), grant)
+		return echo.NewHTTPError(http.StatusServiceUnavailable, "policy cleanup unavailable")
 	}
+	grant, ok := auth.AuthorizeSandboxPolicyDomainsCleanup(requestCtx, policy)
+	if !ok || policy.ID() != ctx.Param("id") {
+		return echo.NewHTTPError(http.StatusForbidden)
+	}
+	err = c.domainRepo.DeletePolicy(requestCtx, policy.ID(), grant)
 	if err != nil {
 		var notFound entities.ErrSandboxPolicyNotFound
 		if errors.As(err, &notFound) {

@@ -35,7 +35,7 @@ func sandboxTestRequest(t *testing.T, teams ...string) context.Context {
 	t.Helper()
 	user := entities.NewUser("alice", entities.UserTypeRegular, "alice")
 	user.SetResolvedTeamIDs(teams)
-	user.SetPermissions([]entities.Permission{entities.PermissionSessionCreate, entities.PermissionSessionRead})
+	user.SetPermissions(append(user.Permissions(), entities.SandboxDomainPermissions()...))
 	c := echo.New().NewContext(httptest.NewRequest(http.MethodGet, "/sandbox-policies", nil), httptest.NewRecorder())
 	c.Request().Header.Set("X-API-Key", "sandbox-test")
 	require.NoError(t, auth.AuthMiddleware(&config.Config{}, sandboxTestAuth{user: user})(func(echo.Context) error { return nil })(c))
@@ -50,7 +50,7 @@ func sandboxFixture(t *testing.T) (*KVStoreSandboxDomainRepository, *KubernetesS
 	t.Cleanup(func() { require.NoError(t, store.Close()) })
 	policies := NewKubernetesSandboxPolicyRepository(kvstore.NewKubernetesAdapter(fake.NewSimpleClientset(), store), "test")
 	policy := entities.NewSandboxPolicy("policy", "sandbox", "", nil, nil, entities.ScopeUser, "alice", "")
-	require.NoError(t, policies.Create(ctx, policy))
+	createSandboxFixture(t, policies, policy)
 	policy, err = policies.GetByID(ctx, policy.ID())
 	require.NoError(t, err)
 	return NewKVStoreSandboxDomainRepository(store, "test", policies), policies, policy
@@ -149,7 +149,7 @@ func TestSandboxDomainPublicationFencesTransferAndReplacement(t *testing.T) {
 						grant, allowed := auth.AuthorizeSandboxPolicyDomainsCleanup(ctx, policy)
 						require.True(t, allowed)
 						require.NoError(t, repo.DeletePolicy(ctx, policy.ID(), grant))
-						require.NoError(t, policies.Create(ctx, entities.NewSandboxPolicy(policy.ID(), policy.Name(), "", nil, nil, entities.ScopeUser, "alice", "")))
+						createSandboxFixture(t, policies, entities.NewSandboxPolicy(policy.ID(), policy.Name(), "", nil, nil, entities.ScopeUser, "alice", ""))
 					}
 				})
 			}}
@@ -184,4 +184,23 @@ func TestSandboxDomainPublicationConcurrentMerges(t *testing.T) {
 	_, err := repo.MergeObserved(ctx, policy.ID(), nil, []string{"first.example"}, time.Now(), grants)
 	require.NoError(t, err)
 	require.ElementsMatch(t, []string{"first.example", "second.example"}, sandboxRead(t, repo, sandboxTestRequest(t), policy).Denied)
+}
+
+func createSandboxFixture(t *testing.T, repo *KubernetesSandboxPolicyRepository, p *entities.SandboxPolicy) {
+	t.Helper()
+	ctx := sandboxTestRequest(t)
+	grant, ok := auth.AuthorizeSandboxPolicy[auth.PolicyCreate](ctx, p)
+	require.True(t, ok)
+	require.NoError(t, repo.Create(ctx, p, grant))
+}
+
+func TestSandboxPolicyUpdateFencesStaleAndForeignRequests(t *testing.T) {
+	_, repo, p := sandboxFixture(t)
+	ctx := sandboxTestRequest(t)
+	grant, ok := auth.AuthorizeSandboxPolicy[auth.PolicyUpdate](ctx, p)
+	require.True(t, ok)
+	p.SetName("updated")
+	require.ErrorIs(t, repo.Update(sandboxTestRequest(t), p, grant), portrepos.ErrResourceOwnershipConflict)
+	require.NoError(t, repo.Update(ctx, p, grant))
+	require.ErrorIs(t, repo.Update(ctx, p, grant), portrepos.ErrResourceOwnershipConflict)
 }
