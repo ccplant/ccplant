@@ -41,3 +41,5 @@ launch は起動時の読み取りを表す。個別の内部用途の投影内�
 対話ユーザーとの混在は拒否する。両 Worker の起動経路は Launch、Profile、Base に限る。
 SlackWorker にのみ Slack、HomeIndex、ChallengeIndex を追加する。管理用トークン検索や一般設定の書き込みには使用できない。
 TestSettingsWorkerBoundary が種別と要求終了後の失効を、TestSettingsServiceGrants が対象の拘束と一覧の投影を検査する。
+
+旧形式の起動パッチは管理対象の Settings とは別に扱う。JSON の名前・所有者ラベル・管理対象の印がすべてない場合のみ、選択済み org/slug の従来キー org-slug も許可する。この形式だけではキーの衝突を判別できないため、明示された所有者を上書きしない。TestLegacyTeamSettingsPatchOwnership と TestClientSendsBaseMCPFromAPIPersistence で照合する。

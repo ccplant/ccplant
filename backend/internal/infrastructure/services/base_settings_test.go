@@ -159,3 +159,23 @@ func TestResolveSettingsReadsCanonicalBaseFromRepository(t *testing.T) {
 	settings := manager.resolveSettings(context.Background(), nil, &entities.RunServerRequest{})
 	require.Contains(t, settings.MCPServers, "global")
 }
+
+func TestLegacyTeamSettingsPatchOwnership(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		labels     map[string]string
+		allowed    bool
+	}{
+		{"legacy team patch", "{}", nil, true},
+		{"managed without owner", "{}", map[string]string{"agentapi.proxy/settings": "true"}, false},
+		{"colliding personal record", `{"name":"org-team"}`, nil, false},
+		{"different label", "{}", map[string]string{"agentapi.proxy/settings-name": "other"}, false},
+		{"explicit team", `{"name":"org/team"}`, map[string]string{"agentapi.proxy/settings-name": "org-team"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "agentapi-settings-org-team", Namespace: "test", Labels: tc.labels}, Data: map[string][]byte{"settings.json": []byte(tc.body)}}
+			manager := &KubernetesSessionManager{client: fake.NewSimpleClientset(secret), namespace: "test"}
+			require.Equal(t, tc.allowed, manager.readSettingsPatchByName(t.Context(), "org/team") != nil)
+		})
+	}
+}

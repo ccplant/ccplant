@@ -8903,10 +8903,14 @@ func (m *KubernetesSessionManager) readSettingsPatch(ctx context.Context, secret
 		return nil
 	}
 	label := secret.Labels["agentapi.proxy/settings-name"]
-	// Configured legacy patches predate the settings repository. Only the
-	// explicitly configured base can supply a system layer without metadata.
-	if doc.Name == "" && label == "" && (owner == "base" || secret.Labels["agentapi.proxy/settings"] != "true" && owner == sanitizeSecretName(owner)) {
-		doc.Name = owner
+	// Unmanaged launch patches predate JSON ownership. A selected org/slug
+	// was stored as org-slug. Never use this compatibility path for managed
+	// Settings or to override explicit ownership.
+	if doc.Name == "" && label == "" && secret.Labels["agentapi.proxy/settings"] != "true" {
+		legacyKey := strings.Replace(owner, "/", "-", 1)
+		if owner == "base" || (legacyKey == sanitizeSecretName(owner) && secret.Name == "agentapi-settings-"+legacyKey) {
+			doc.Name = owner
+		}
 	}
 	if settingsaccess.StoredName(doc.Name, label, secret.Annotations) != owner || label != "" && label != sanitizeLabelValue(owner) {
 		return nil
