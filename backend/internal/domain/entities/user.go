@@ -66,6 +66,7 @@ type User struct {
 	userFileDefaults    []Permission
 	shareDefaults       []Permission
 	oneTimeDefaults     []Permission
+	runnerDefaults      []Permission
 	membershipDefaults  []Permission
 	codexDefaults       []Permission
 	antigravityDefaults []Permission
@@ -228,6 +229,7 @@ func NewUser(id UserID, userType UserType, username string) *User {
 	user.refreshShareDefaults()
 	user.refreshOneTimeDefaults()
 	user.refreshMembershipDefaults()
+	user.refreshRunnerDefaults()
 	user.refreshCodexDefaults()
 	user.refreshAntigravityDefaults()
 	user.refreshSettingsDefaults()
@@ -255,6 +257,7 @@ func NewGitHubUser(id UserID, username, email string, githubInfo *GitHubUserInfo
 	user.refreshShareDefaults()
 	user.refreshOneTimeDefaults()
 	user.refreshMembershipDefaults()
+	user.refreshRunnerDefaults()
 	user.refreshCodexDefaults()
 	user.refreshAntigravityDefaults()
 	user.refreshSettingsDefaults()
@@ -281,6 +284,7 @@ func NewServiceAccountUser(id UserID, teamID string, permissions []Permission) *
 	user.refreshShareDefaults()
 	user.refreshOneTimeDefaults()
 	user.refreshMembershipDefaults()
+	user.refreshRunnerDefaults()
 	user.refreshCodexDefaults()
 	user.refreshAntigravityDefaults()
 	user.refreshSettingsDefaults()
@@ -406,6 +410,7 @@ func (u *User) SetPermissions(permissions []Permission) {
 	u.refreshShareDefaults()
 	u.refreshOneTimeDefaults()
 	u.refreshMembershipDefaults()
+	u.refreshRunnerDefaults()
 	u.refreshCodexDefaults()
 	u.refreshAntigravityDefaults()
 	u.refreshSettingsDefaults()
@@ -426,6 +431,7 @@ func (u *User) AddPermission(permission Permission) {
 	u.refreshShareDefaults()
 	u.refreshOneTimeDefaults()
 	u.refreshMembershipDefaults()
+	u.refreshRunnerDefaults()
 	u.refreshCodexDefaults()
 	u.refreshAntigravityDefaults()
 	u.refreshSettingsDefaults()
@@ -442,6 +448,7 @@ func (u *User) RemovePermission(permission Permission) {
 			u.refreshShareDefaults()
 			u.refreshOneTimeDefaults()
 			u.refreshMembershipDefaults()
+			u.refreshRunnerDefaults()
 			u.refreshCodexDefaults()
 			u.refreshAntigravityDefaults()
 			u.refreshSettingsDefaults()
@@ -488,6 +495,12 @@ func (u *User) Activate() error {
 
 // HasPermission checks if the user has a specific permission
 func (u *User) HasPermission(permission Permission) bool {
+	if slices.Contains(RunnerPermissions(), permission) {
+		if permission != PermissionRunnerLogs && (u.UserType() == UserTypeServiceAccount || !(u.IsAdmin() || slices.Contains(u.permissions, PermissionAdmin))) {
+			return false
+		}
+		return slices.Contains(u.permissions, permission) || !u.namedAPIToken && (u.IsAdmin() || slices.Contains(u.runnerDefaults, permission))
+	}
 	if slices.Contains(SystemSettingsPermissions(), permission) {
 		admin := u.IsAdmin() || slices.Contains(u.permissions, PermissionAdmin)
 		return admin && (!u.namedAPIToken || slices.Contains(u.permissions, permission))

@@ -87,6 +87,14 @@ scenarios:
     package: ./scenarios/api
     test: TestTeamPermissions
     timeout: 3m
+  - id: api.settings.runner-authorization
+    category: settings
+    description: 専用の一時 Manager とプールで Runner 登録、一覧権限、越境拒否、退役、再登録競合と失効を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSessionRunnerAuthorization
+    timeout: 3m
+
   - id: api.settings.team-membership
     category: settings
     description: 新規チームで直接所属の追加・ロール更新・解除、越境拒否、世代競合と API トークン失効を確認する

@@ -275,7 +275,7 @@ func TestManagerAndRunnerLogsUseSeparateEndpoints(t *testing.T) {
 	if managerLogs.Code != http.StatusOK {
 		t.Fatalf("manager logs status=%d body=%s", managerLogs.Code, managerLogs.Body.String())
 	}
-	runnerLogs := callSessionPoolHandlerAs(t, controller.GetRunnerLogs, http.MethodGet, "/session-runners/runner-a/logs?tail=20", nil, map[string]string{"id": "runner-a"}, nil, user)
+	runnerLogs := callSessionPoolHandlerAs(t, runnerTestUser(user, controller.GetRunnerLogs), http.MethodGet, "/session-runners/runner-a/logs?tail=20", nil, map[string]string{"id": "runner-a"}, nil, user)
 	if runnerLogs.Code != http.StatusOK {
 		t.Fatalf("runner logs status=%d body=%s", runnerLogs.Code, runnerLogs.Body.String())
 	}
@@ -341,7 +341,9 @@ func TestAdminManagerAndSessionLogs(t *testing.T) {
 	if managerLogs.Code != http.StatusOK {
 		t.Fatalf("manager logs status=%d body=%s", managerLogs.Code, managerLogs.Body.String())
 	}
-	sessionLogs := callSessionPoolHandler(t, controller.GetAdminRunnerLogs, http.MethodGet, "/admin/session-runners/runner-a/logs?manager_id=manager-a&session_id=session-a&tail=12", nil, map[string]string{"id": "runner-a"}, nil)
+	requireNoError(t, store.CreateRunner(requestCtx, &core.Runner{ID: "runner-a", Pool: "managed", ManagerID: "manager-a"}))
+	requireNoError(t, store.Enqueue(requestCtx, &core.Allocation{SessionID: "session-a", RunnerID: "runner-a", Pool: "managed", ManagerID: "manager-a"}))
+	sessionLogs := callSessionPoolHandler(t, runnerTestAdmin(t, controller.GetAdminRunnerLogs), http.MethodGet, "/admin/session-runners/runner-a/logs?manager_id=manager-a&session_id=session-a&tail=12", nil, map[string]string{"id": "runner-a"}, nil)
 	if sessionLogs.Code != http.StatusOK {
 		t.Fatalf("session logs status=%d body=%s", sessionLogs.Code, sessionLogs.Body.String())
 	}
@@ -446,7 +448,7 @@ func TestAdminRunnerInventoryIncludesPooledAndDirectRunners(t *testing.T) {
 		connected: map[string]bool{"manager-a": true, "session-a": true, "direct-session": true},
 	})
 
-	rec := callSessionPoolHandler(t, controller.ListAdminRunners, http.MethodGet, "/admin/session-runners", nil, nil, nil)
+	rec := callSessionPoolHandler(t, runnerTestAdmin(t, controller.ListAdminRunners), http.MethodGet, "/admin/session-runners", nil, nil, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 	}
@@ -468,7 +470,7 @@ func TestAdminRunnerInventoryIncludesPooledAndDirectRunners(t *testing.T) {
 		t.Fatalf("direct=%+v", direct)
 	}
 
-	logs := callSessionPoolHandler(t, controller.GetAdminRunnerLogs, http.MethodGet, "/admin/session-runners/direct-session/logs?manager_id=manager-a", nil, map[string]string{"id": "direct-session"}, nil)
+	logs := callSessionPoolHandler(t, runnerTestAdmin(t, controller.GetAdminRunnerLogs), http.MethodGet, "/admin/session-runners/direct-session/logs?manager_id=manager-a", nil, map[string]string{"id": "direct-session"}, nil)
 	if logs.Code != http.StatusOK || !strings.Contains(logs.Body.String(), "hello") {
 		t.Fatalf("logs status=%d body=%s", logs.Code, logs.Body.String())
 	}
@@ -484,7 +486,7 @@ func TestAdminRunnerInventoryUsesDirectRuntimeWhenManagerIsUnconfirmed(t *testin
 		statusTestTunnel: statusTestTunnel{connected: map[string]bool{"manager-a": false}},
 	}).WithManagerLiveness(&testManagerLiveness{connected: map[string]bool{"session-a": true}})
 
-	rec := callSessionPoolHandler(t, controller.ListAdminRunners, http.MethodGet, "/admin/session-runners", nil, nil, nil)
+	rec := callSessionPoolHandler(t, runnerTestAdmin(t, controller.ListAdminRunners), http.MethodGet, "/admin/session-runners", nil, nil, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 	}
@@ -510,7 +512,7 @@ func TestAdminRunnerInventoryUsesRunnerAPILivenessForIdleRunner(t *testing.T) {
 	controller := NewSessionPoolController(store, nil)
 	controller.now = func() time.Time { return now }
 
-	rec := callSessionPoolHandler(t, controller.ListAdminRunners, http.MethodGet, "/admin/session-runners", nil, nil, nil)
+	rec := callSessionPoolHandler(t, runnerTestAdmin(t, controller.ListAdminRunners), http.MethodGet, "/admin/session-runners", nil, nil, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 	}
@@ -535,7 +537,7 @@ func TestAdminRunnerInventorySystemScopeExcludesUserAndTeamManagers(t *testing.T
 		requireNoError(t, store.CreateRunner(ctx, &core.Runner{ID: manager.ID + "-runner", ManagerID: manager.ID, Pool: "linux", Status: core.RunnerIdle}))
 	}
 	controller := NewSessionPoolController(store, nil)
-	rec := callSessionPoolHandler(t, controller.ListAdminRunners, http.MethodGet, "/admin/session-runners?scope=system", nil, nil, nil)
+	rec := callSessionPoolHandler(t, runnerTestAdmin(t, controller.ListAdminRunners), http.MethodGet, "/admin/session-runners?scope=system", nil, nil, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 	}
@@ -597,7 +599,7 @@ func TestDeleteAdminRunnerDeletesManagerWorkloadAndParentRecords(t *testing.T) {
 	tunnel := &runnerInventoryTunnel{statusTestTunnel: statusTestTunnel{connected: map[string]bool{"manager-a": true}}}
 	controller := NewSessionPoolController(store, routes).WithManagerTunnel(tunnel)
 
-	rec := callSessionPoolHandler(t, controller.DeleteAdminRunner, http.MethodDelete, "/admin/session-runners/runner-a?manager_id=manager-a", nil, map[string]string{"id": "runner-a"}, nil)
+	rec := callSessionPoolHandler(t, runnerTestAdmin(t, controller.DeleteAdminRunner), http.MethodDelete, "/admin/session-runners/runner-a?manager_id=manager-a", nil, map[string]string{"id": "runner-a"}, nil)
 	if rec.Code != http.StatusNoContent {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 	}
@@ -629,11 +631,11 @@ func TestDeleteAdminRunnerForceCleansOfflineManagerRecords(t *testing.T) {
 	tunnel := &runnerInventoryTunnel{statusTestTunnel: statusTestTunnel{connected: map[string]bool{"manager-a": false}}}
 	controller := NewSessionPoolController(store, routes).WithManagerTunnel(tunnel)
 
-	refused := callSessionPoolHandler(t, controller.DeleteAdminRunner, http.MethodDelete, "/admin/session-runners/runner-a?manager_id=manager-a", nil, map[string]string{"id": "runner-a"}, nil)
+	refused := callSessionPoolHandler(t, runnerTestAdmin(t, controller.DeleteAdminRunner), http.MethodDelete, "/admin/session-runners/runner-a?manager_id=manager-a", nil, map[string]string{"id": "runner-a"}, nil)
 	if refused.Code != http.StatusServiceUnavailable {
 		t.Fatalf("non-force status=%d body=%s", refused.Code, refused.Body.String())
 	}
-	forced := callSessionPoolHandler(t, controller.DeleteAdminRunner, http.MethodDelete, "/admin/session-runners/runner-a?manager_id=manager-a&force=true", nil, map[string]string{"id": "runner-a"}, nil)
+	forced := callSessionPoolHandler(t, runnerTestAdmin(t, controller.DeleteAdminRunner), http.MethodDelete, "/admin/session-runners/runner-a?manager_id=manager-a&force=true", nil, map[string]string{"id": "runner-a"}, nil)
 	if forced.Code != http.StatusNoContent {
 		t.Fatalf("force status=%d body=%s", forced.Code, forced.Body.String())
 	}
@@ -669,7 +671,7 @@ func TestDeleteAdminRunnerCleansSessionWhenRunnerRecordIsAlreadyGone(t *testing.
 	tunnel := &runnerInventoryTunnel{statusTestTunnel: statusTestTunnel{connected: map[string]bool{"manager-a": false}}}
 	controller := NewSessionPoolController(store, routes).WithManagerTunnel(tunnel)
 
-	rec := callSessionPoolHandler(t, controller.DeleteAdminRunner, http.MethodDelete, "/admin/session-runners/runner-a?manager_id=manager-a&force=true", nil, map[string]string{"id": "runner-a"}, nil)
+	rec := callSessionPoolHandler(t, runnerTestAdmin(t, controller.DeleteAdminRunner), http.MethodDelete, "/admin/session-runners/runner-a?manager_id=manager-a&force=true", nil, map[string]string{"id": "runner-a"}, nil)
 	if rec.Code != http.StatusNoContent {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 	}
@@ -814,6 +816,8 @@ func TestRunnerLongPollClaimsOnlyAfterPoolNotification(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	requireNoError(t, store.CreateLogicalPool(context.Background(), &core.LogicalPool{Name: "managed", Enabled: true}))
+	requireNoError(t, store.CreatePoolSupplier(context.Background(), &core.PoolSupplier{Pool: "managed", ManagerID: "manager-a", Enabled: true}))
 	resultCh := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		resultCh <- callSessionPoolHandler(t, controller.ClaimRunnerAllocation, http.MethodGet, "/internal/session-runners/allocations/next?wait=2s", nil, nil,

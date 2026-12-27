@@ -532,8 +532,14 @@ func (s *Store) TouchRunner(ctx context.Context, id string, seen time.Time) erro
 	unchanged := errors.New("runner liveness was refreshed recently")
 	var current core.Runner
 	err := s.mutate(ctx, runnerName(id), &current, func() error {
+		if !core.CheckRunnerFence(ctx, &current) {
+			return core.ErrUnauthorized
+		}
 		if seen.Sub(current.LastSeen) < core.RunnerLivenessWriteInterval {
 			return unchanged
+		}
+		if current.Status == core.RunnerDraining {
+			return core.ErrUnauthorized
 		}
 		current.LastSeen = seen
 		current.UpdatedAt = s.now()
@@ -597,7 +603,17 @@ func (s *Store) ListManagerRunners(ctx context.Context, managerID string) ([]*co
 }
 
 func (s *Store) DeleteRunner(ctx context.Context, id string) error {
-	return s.delete(ctx, runnerName(id))
+	r, err := s.GetRunner(ctx, id)
+	if errors.Is(err, core.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !core.CheckRunnerFence(ctx, r) {
+		return core.ErrUnauthorized
+	}
+	return s.DeleteRunnerIfCurrent(ctx, r)
 }
 
 func (s *Store) Enqueue(ctx context.Context, allocation *core.Allocation) error {
@@ -735,7 +751,7 @@ func (s *Store) ClaimNextAuthorized(ctx context.Context, pool, runnerID string, 
 	if err != nil {
 		return nil, false, err
 	}
-	if runner.Pool != pool {
+	if !core.CheckRunnerFence(ctx, runner) || runner.Pool != pool {
 		return nil, false, core.ErrUnauthorized
 	}
 	// NotIn intentionally includes legacy rows without a materialized status.
