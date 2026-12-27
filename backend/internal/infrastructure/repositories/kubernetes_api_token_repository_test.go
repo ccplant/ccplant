@@ -552,7 +552,11 @@ func TestAPITokenSandboxDomainPermissionVersion(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "org/team", restored.TeamID())
 		if version == sandboxDomainPermissionVersion {
-			require.Equal(t, entities.InheritLegacySandboxPolicyPermissions(entities.InheritLegacySettingsSecretPermissions(entities.InheritLegacyCredentialPermissions(entities.InheritLegacySessionSecretPermissions(permissions, false), false), false), false), restored.Permissions())
+			want := entities.InheritLegacyStoragePermissions(permissions)
+			want = entities.InheritLegacySessionSecretPermissions(want, false)
+			want = entities.InheritLegacyCredentialPermissions(want, false)
+			want = entities.InheritLegacySettingsSecretPermissions(want, false)
+			require.Equal(t, entities.InheritLegacySandboxPolicyPermissions(want, false), restored.Permissions())
 			require.False(t, restored.HasLegacySandboxDomainPermissions())
 			continue
 		}
