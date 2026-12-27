@@ -1764,6 +1764,13 @@ scenarios:
     package: ./scenarios/api
     test: TestInvalidScheduleRejected
     timeout: 30s
+  - id: api.auth.webhook-permissions
+    category: integration
+    description: Webhook の操作別権限、移譲前後のチーム境界、署名鍵とトークンの失効を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestWebhookPermissions
+    timeout: 3m
   - id: api.integration.webhooks-list
     category: integration
     description: Webhookを一覧表示できる

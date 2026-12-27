@@ -75,7 +75,7 @@ func (r *ownershipWebhookRepo) TransferOwnership(_ context.Context, _ string, ex
 func TestTransferDryRunHasNoSideEffect(t *testing.T) {
 	repo := &ownershipWebhookRepo{w: entities.NewWebhook("w", "webhook", "alice", entities.WebhookTypeCustom)}
 	uc := New(WithWebhookRepository(repo))
-	result, err := uc.Transfer(context.Background(), Request{ResourceType: ResourceWebhook, ResourceID: "w", TargetScope: entities.ScopeTeam, TargetUserID: "alice", TargetTeamID: "org/team", DryRun: true, Actor: member("alice", "org/team")})
+	result, err := uc.Transfer(profileTransferContext(t, member("alice", "org/team")), Request{ResourceType: ResourceWebhook, ResourceID: "w", TargetScope: entities.ScopeTeam, TargetUserID: "alice", TargetTeamID: "org/team", DryRun: true, Actor: member("alice", "org/team")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,7 +92,7 @@ func TestConcurrentTransfersHaveSingleWinner(t *testing.T) {
 	for _, team := range []string{"org/a", "org/b"} {
 		go func(team string) {
 			<-start
-			_, err := uc.Transfer(context.Background(), Request{ResourceType: ResourceWebhook, ResourceID: "w", TargetScope: entities.ScopeTeam, TargetUserID: "alice", TargetTeamID: team, Actor: member("alice", team)})
+			_, err := uc.Transfer(profileTransferContext(t, member("alice", team)), Request{ResourceType: ResourceWebhook, ResourceID: "w", TargetScope: entities.ScopeTeam, TargetUserID: "alice", TargetTeamID: team, Actor: member("alice", team)})
 			errs <- err
 		}(team)
 	}

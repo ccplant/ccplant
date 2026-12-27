@@ -2,7 +2,6 @@ package schedule
 
 import (
 	"context"
-	"github.com/takutakahashi/agentapi-proxy/pkg/executiontoken"
 	"reflect"
 	"slices"
 
@@ -11,6 +10,7 @@ import (
 	ports "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
+	"github.com/takutakahashi/agentapi-proxy/pkg/executiontoken"
 )
 
 type ownerResolver interface {
@@ -167,4 +167,20 @@ func (m *KubernetesManager) AdmitStart(ctx context.Context, c executiontoken.Exe
 		*out = entities.StartRequest{Environment: cfg.Environment, Tags: tags, Params: cfg.Params, Scope: c.Scope, TeamID: c.TeamID, SessionProfileID: cfg.SessionProfileID, ReuseMatchTags: tags, ReuseMessage: cfg.EffectiveReuseMessage(), ReuseSession: cfg.ReuseSession}
 		return true
 	})
+}
+
+// ValidateAutomation checks the same session references for Webhook and Schedule.
+// Editing authorizes only changed fields. Dispatch resolves current memberships.
+func (m *KubernetesManager) ValidateAutomation(ctx context.Context, id, user string, scope entities.ResourceScope, team string, before, after SessionConfig, dispatch bool) ([]string, bool) {
+	s := &Schedule{ID: id, UserID: user, Scope: scope, TeamID: team, SessionConfig: after}
+	var refs references
+	if m != nil {
+		refs = m.refs
+	}
+	if dispatch {
+		teams, err := refs.teams(ctx, s)
+		return teams, err == nil && refs.valid(ctx, s, SessionConfig{}, teams)
+	}
+	a, ok := auth.AuthenticatedPrincipalFromContext(ctx)
+	return nil, ok && referenceChanges(ctx, before, after) && refs.valid(ctx, s, before, a.StorageIdentity().TeamIDs)
 }

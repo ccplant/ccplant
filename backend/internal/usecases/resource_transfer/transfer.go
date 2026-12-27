@@ -193,7 +193,13 @@ func (uc *UseCase) transferWebhook(ctx context.Context, req Request, targetUserI
 	if err != nil {
 		return Result{}, err
 	}
-	if !canModify(req.Actor, w.UserID(), w.Scope(), w.TeamID(), req.TargetScope) {
+	actor, ok := auth.WebhookActor(ctx, entities.PermissionWebhookTransfer)
+	grant, allowed := auth.IssueWebhook[auth.WebhookTransfer](ctx, req.ResourceID, w)
+	if !ok || !allowed || actor.StorageIdentity().ActorID != string(req.Actor.ID()) || targetUserID != string(req.Actor.ID()) || !actor.WebhookScope(req.TargetScope, targetUserID, req.TargetTeamID) || !canModify(req.Actor, w.UserID(), w.Scope(), w.TeamID(), req.TargetScope) {
+		return Result{}, fmt.Errorf("access denied")
+	}
+	ctx, ok = auth.BindWebhookTransfer(ctx, grant, w, req.TargetScope, targetUserID, req.TargetTeamID)
+	if !ok {
 		return Result{}, fmt.Errorf("access denied")
 	}
 	res := result(req, endpoint(w.Scope(), w.UserID(), w.TeamID()), targetUserID)
@@ -201,14 +207,11 @@ func (uc *UseCase) transferWebhook(ctx context.Context, req Request, targetUserI
 	if req.DryRun {
 		return res, nil
 	}
-	err = transferOwnership(ctx, uc.webhookRepo, req.ResourceID, res.From, portrepos.ResourceOwnership{
-		Scope: req.TargetScope, OwnerID: targetUserID, TeamID: req.TargetTeamID,
-	}, func() { w.SetOwnership(req.TargetScope, targetUserID, req.TargetTeamID) })
-	if err == nil {
-		if _, atomic := uc.webhookRepo.(portrepos.ResourceOwnershipTransferRepository); !atomic {
-			err = uc.webhookRepo.Update(ctx, w)
-		}
+	repo, ok := uc.webhookRepo.(portrepos.ResourceOwnershipTransferRepository)
+	if !ok {
+		return Result{}, fmt.Errorf("atomic webhook transfer unavailable")
 	}
+	err = repo.TransferOwnership(ctx, req.ResourceID, portrepos.ResourceOwnership{Scope: w.Scope(), OwnerID: w.UserID(), TeamID: w.TeamID()}, portrepos.ResourceOwnership{Scope: req.TargetScope, OwnerID: targetUserID, TeamID: req.TargetTeamID})
 	if err != nil {
 		return Result{}, err
 	}

@@ -25,7 +25,7 @@ func TestWebhookLabelsRoundTrip(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	ctx := e.NewContext(httptest.NewRequest(http.MethodPost, "/webhooks", bytes.NewReader(body)), recorder)
 	ctx.Request().Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
-	require.NoError(t, controller.CreateWebhook(ctx))
+	require.NoError(t, authenticatedCreate(controller, ctx))
 	require.Equal(t, "review", repo.created.Labels()["ccplant.io/addon"])
 	var response WebhookResponse
 	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &response))

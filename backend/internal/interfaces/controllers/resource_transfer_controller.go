@@ -51,6 +51,10 @@ func (c *ResourceTransferController) TransferResource(ctx echo.Context) error {
 	}
 
 	switch resource_transfer.ResourceType(req.ResourceType) {
+	case resource_transfer.ResourceWebhook:
+		if _, ok := auth.WebhookActor(ctx.Request().Context(), entities.PermissionWebhookTransfer); !ok {
+			return echo.NewHTTPError(http.StatusForbidden, "Webhook access denied")
+		}
 	case resource_transfer.ResourceSandboxPolicy:
 		actor, ok := auth.AuthenticatedPrincipalFromContext(ctx.Request().Context())
 		if !ok || !actor.HasPermission(entities.PermissionSandboxPolicyTransfer) {
