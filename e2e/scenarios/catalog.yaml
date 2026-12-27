@@ -569,7 +569,7 @@ scenarios:
       pool: ""
   - id: api.session.claude-async-task-status-under-burst
     category: session
-    description: ACP の更新キュー飽和時のタスク進捗と完了、個別停止、所有カーソルの履歴復元を確認する
+    description: Codex / Claude ACP の複数タスクの状態遷移、キュー飽和時の進捗、個別停止、履歴復元、Pi の拡張無視を確認する
     kind: go-test
     package: ./scenarios/api
     test: TestClaudeAsyncTaskStatusUnderBurst
@@ -1871,7 +1871,7 @@ scenarios:
     capabilities: [chromium]
   - id: frontend.session.acp-air-async-tasks
     category: session
-    description: ライブ更新と履歴再読み込みで AIR タスクがチャットに表示されないことを検証する
+    description: ライブ更新と履歴再読み込みで複数の AIR タスクの状態と進捗が個別に表示されることを検証する
     kind: playwright
     tag: "@acp-air-async-tasks"
     timeout: 2m

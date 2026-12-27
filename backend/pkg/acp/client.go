@@ -34,6 +34,7 @@ type Client struct {
 	rpc                *jsonrpc.Client
 	verbose            bool
 	clientCapabilities ClientCapabilities
+	agentProfile       AgentProfile
 
 	sessionId          string
 	workspaceRoot      string
@@ -68,6 +69,7 @@ func NewClientWithAgentProfile(r io.Reader, w io.Writer, verbose bool, profile A
 		rpc:                  jsonrpc.New(r, w, verbose),
 		verbose:              verbose,
 		clientCapabilities:   ClientCapabilitiesForAgent(profile),
+		agentProfile:         profile,
 		updatesReady:         make(chan struct{}, 1),
 		permCh:               make(chan PermissionRequest, 8),
 		elicitations:         make(chan ElicitationRequest, 8),
@@ -257,6 +259,9 @@ func (c *Client) handleSessionUpdate(raw json.RawMessage) {
 	}
 	if owner := c.SessionID(); owner != "" && n.SessionId != owner {
 		log.Printf("[acp] ignoring session/update for foreign session")
+		return
+	}
+	if c.agentProfile == AgentProfilePi && n.Update.Kind.IsAsyncTask() {
 		return
 	}
 	n.Update.SourceSessionId = n.SessionId

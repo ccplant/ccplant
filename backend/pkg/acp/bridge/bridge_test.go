@@ -85,6 +85,55 @@ func TestAsyncTaskTerminalDoesNotEndRunningPrompt(t *testing.T) {
 	}
 }
 
+func TestAsyncTaskReplayDoesNotChangeLiveStatus(t *testing.T) {
+	b := New(nil, "session", false, "", false)
+	b.emitUpdate(acp.SessionUpdate{
+		Kind: acp.SessionUpdateKindAsyncTaskSpawned, AsyncTaskId: "task", Replayed: true,
+	})
+	if got := b.Status(); got != "stable" {
+		t.Fatalf("status after historical spawn = %q, want stable", got)
+	}
+	b.emitUpdate(acp.SessionUpdate{
+		Kind: acp.SessionUpdateKindAsyncTaskSpawned, AsyncTaskId: "task",
+	})
+	b.emitUpdate(acp.SessionUpdate{
+		Kind: acp.SessionUpdateKindAsyncTaskStateUpdate, AsyncTaskId: "task", AsyncState: "completed", Replayed: true,
+	})
+	if got := b.Status(); got != "running" {
+		t.Fatalf("status after historical completion of live task = %q, want running", got)
+	}
+}
+
+func TestAsyncTaskSSEOverflowCanReplayFromLastDeliveredEvent(t *testing.T) {
+	b := New(nil, "session", false, "", false)
+	updates, _, _, _, next, cancel := b.SubscribeFrom(SubscribeFromCurrent)
+	defer cancel()
+	total := cap(updates) + 2
+	for i := range total {
+		b.emitUpdate(acp.SessionUpdate{
+			Kind: acp.SessionUpdateKindAsyncTaskSpawned, AsyncTaskId: fmt.Sprint(i),
+		})
+	}
+	for len(updates) > 0 {
+		<-updates
+		next++
+	}
+	select {
+	case _, open := <-updates:
+		if open {
+			t.Fatal("overflowed subscriber should reconnect")
+		}
+	default:
+		t.Fatal("overflowed subscriber was not disconnected")
+	}
+
+	_, _, _, replayed, _, disconnect := b.SubscribeFrom(next - 1)
+	defer disconnect()
+	if len(replayed) != 2 || !bytes.Contains(replayed[0], fmt.Appendf(nil, `"asyncTaskId":"%d"`, next)) {
+		t.Fatalf("reconnect did not recover the missed tail: %s", replayed)
+	}
+}
+
 func TestCancelClosesOutstandingAsyncTaskAndToolLifecycle(t *testing.T) {
 	t.Setenv("CCPLANT_EXECUTOR_REQUIRED", "0")
 	b := New(nil, "session", false, "", false)

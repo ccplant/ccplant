@@ -237,7 +237,7 @@ test('AIR terminal tool result appears live and survives history reload @acp-air
   await verify(reopened)
 })
 
-test('AIR task updates stay hidden from the chat and composer @acp-air-async-tasks', async ({ page }, testInfo) => {
+test('AIR task cards preserve independent live and replayed state @acp-air-async-tasks', async ({ page }, testInfo) => {
   const run = await openChat(page, new URL(String(testInfo.project.use.baseURL)).origin, [
     { sessionUpdate: 'async_task_spawned', asyncTaskId: 'a', name: 'Background A', canStop: true },
     { sessionUpdate: 'async_task_spawned', asyncTaskId: 'exec-fixture' },
@@ -249,18 +249,24 @@ test('AIR task updates stay hidden from the chat and composer @acp-air-async-tas
     { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'After task completion' } },
   ])
 
-  const expectTasksHidden = async () => {
-    await expect(page.getByRole('textbox', { name: 'Message', exact: true })).toBeVisible()
-    await expect(page.getByRole('region', { name: '非同期タスク' })).toHaveCount(0)
-    await expect(page.getByText(/Background A|exec-fixture|Processed the batch/)).toHaveCount(0)
-  }
-
   await expect(page.getByText('Before task completion', { exact: true })).toBeVisible()
-  await expectTasksHidden()
+  await expect(page.getByRole('textbox', { name: 'Message', exact: true })).toBeVisible()
+  await expect(page.getByText('Background A', { exact: true })).toHaveCount(1)
+  await expect(page.getByText('exec-fixture', { exact: true })).toHaveCount(1)
+
   run.releaseEvents()
   await expect(page.getByText('After task completion', { exact: true })).toBeVisible()
-  await expectTasksHidden()
+  await expect(page.getByText('Completed', { exact: true })).toBeVisible()
+  await expect(page.getByText('Failed', { exact: true })).toBeVisible()
+  await expect(page.getByText('Processed the batch', { exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Stop Background A' })).toHaveCount(0)
+
   await run.reloadHistory()
   await expect(page.getByText('After task completion', { exact: true })).toBeVisible()
-  await expectTasksHidden()
+  await expect(page.getByText('Background A', { exact: true })).toHaveCount(1)
+  await expect(page.getByText('exec-fixture', { exact: true })).toHaveCount(1)
+  await expect(page.getByText('Completed', { exact: true })).toBeVisible()
+  await expect(page.getByText('Failed', { exact: true })).toBeVisible()
+  await expect(page.getByText('Processed the batch', { exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Stop Background A' })).toHaveCount(0)
 })

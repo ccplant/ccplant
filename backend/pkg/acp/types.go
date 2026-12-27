@@ -369,8 +369,8 @@ type SessionUpdate struct {
 	// config_option_update
 	ConfigOptions []ConfigOption `json:"configOptions,omitempty"`
 
-	// Claude ACP AIR asyncTasks extension.
-	AsyncCanStop bool   `json:"canStop,omitempty"`
+	// ACP AIR asyncTasks extension.
+	AsyncCanStop *bool  `json:"canStop,omitempty"`
 	AsyncTaskId  string `json:"asyncTaskId,omitempty"`
 	CursorID     string `json:"cursorId,omitempty"`
 	AsyncState   string `json:"state,omitempty"`

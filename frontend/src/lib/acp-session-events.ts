@@ -49,7 +49,7 @@ export function hasSessionFailureError(data: unknown): boolean {
     ?.sessionFailure?.severity === 'error';
 }
 
-export function sessionEventMessage(update: ACPSessionEvent, id: number, time: string): SessionMessage | undefined {
+export function sessionEventMessage(update: ACPSessionEvent, id: number, time: string, replayed = false): SessionMessage | undefined {
   const base = { id, time, role: 'agent' as const, content: '' };
   if (update.sessionUpdate === 'session_info_update') {
     const report = update.fileChanges;
@@ -103,10 +103,16 @@ export function sessionEventMessage(update: ACPSessionEvent, id: number, time: s
       asyncTask: {
         id: update.asyncTaskId,
         canStop: typeof update.canStop === 'boolean' ? update.canStop : undefined,
-        state: typeof update.state === 'string' ? update.state : undefined,
+        state: update.state === 'stopped' ? 'cancelled' :
+          typeof update.state === 'string' ? update.state :
+          update.sessionUpdate === 'async_task_spawned' ? 'running' : undefined,
+        replayed,
         name: typeof update.name === 'string' ? update.name : undefined,
         description: typeof update.description === 'string' ? update.description : undefined,
         summary: typeof update.summary === 'string' ? update.summary : undefined,
+        error: typeof update.error === 'string' ? update.error :
+          update.error && typeof update.error === 'object' && 'message' in update.error &&
+          typeof update.error.message === 'string' ? update.error.message : undefined,
       },
     };
   }
@@ -127,7 +133,11 @@ export function sessionEventMessage(update: ACPSessionEvent, id: number, time: s
   };
 }
 
-/** Reconstruct the compaction at its first timeline position across history pages and live events. */
+export function isTerminalAsyncTask(state?: string): boolean {
+  return state === 'completed' || state === 'failed' || state === 'cancelled';
+}
+
+/** Fold task and compaction updates at their first timeline position. */
 export function sessionEventMessages(messages: SessionMessage[]): SessionMessage[] {
   const tasks = new Map<string, number>();
   const compactions = new Map<string, number>();
@@ -160,17 +170,26 @@ export function sessionEventMessages(messages: SessionMessage[]): SessionMessage
       const position = tasks.get(task.id) ?? result.length;
       const previous = result[position];
       const current = previous?.asyncTask;
-      const terminal = ['completed', 'failed', 'stopped', 'cancelled'].includes(current?.state ?? '');
+      const sameLifecycle = !current || current.replayed === task.replayed;
+      const historicalPatch = !!current && !current.replayed && task.replayed;
+      const terminal = isTerminalAsyncTask(current?.state);
+      const queuedRegression = sameLifecycle && task.state === 'queued' &&
+        (current?.state === 'running' || current?.state === 'paused');
       tasks.set(task.id, position);
       result[position] = {
         ...(previous ?? message),
         asyncTask: {
           id: task.id,
-          canStop: task.canStop ?? current?.canStop,
-          state: terminal ? current?.state : task.state ?? current?.state ?? 'running',
-          name: task.name ?? current?.name,
-          description: task.description ?? current?.description,
-          summary: task.summary ?? current?.summary,
+          canStop: historicalPatch ? current?.canStop : task.canStop ?? (sameLifecycle ? current?.canStop : undefined),
+          state: historicalPatch || terminal || queuedRegression
+            ? current?.state
+            : task.state ?? (sameLifecycle ? current?.state : undefined) ?? 'running',
+          replayed: historicalPatch || terminal ? current?.replayed : task.replayed,
+          name: historicalPatch ? current?.name ?? task.name : task.name ?? current?.name,
+          description: historicalPatch ? current?.description ?? task.description : task.description ?? current?.description,
+          summary: historicalPatch ? current?.summary ?? task.summary : task.summary ?? current?.summary,
+          error: historicalPatch || (terminal && task.state !== current?.state) ? current?.error :
+            task.error ?? (sameLifecycle ? current?.error : undefined),
         },
       };
       continue;
