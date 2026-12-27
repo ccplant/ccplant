@@ -59,3 +59,5 @@ MCPHandler.RegisterRoutes はリクエストごとに認証済み主体と利用
 親から転送される DELETE /sessions/:sessionId と POST /sessions/:sessionId/resume は従来の汎用 Session 四権限から、serviceauth.AuthenticateParent の署名検証と ParentProxy 主体へ移行した。attachParentProxy は署名対象の一操作だけを付与する。sessionGrant.matches はメソッド、URI、Session ID と転送元の個人またはチームを照合する。対話ユーザーの権限展開、管理者例外、トークン復元、永続テーブルの追加はない。転送ヘッダーは従来の信頼済み通信経路を前提とし、単独では権限を与えない。
 
 SessionGrant.tla の parent の lifecycle は再開・削除の限定、forwardedScope は所有範囲の一致を表す。TestParentProxyScope は署名付きの許可、別対象・別操作・自動化と設定の拒否、リクエスト終了時の失効を検査する。Preview の TestSessionGrant は転送ヘッダーだけのアクセス拒否と正規の Session 操作を検査する。
+
+Direct Runtime の MCP send_message は、公開 POST R/message の操作とスコープ、対象世代を runtimeRouteCurrent まで検証した後、同じ対象 ID に限って既存の /internal/session-prompt に変換する。外部ヘッダーで切り替えられない。TestMCPDirectMessageTarget が別対象、別操作、別所有者の拒否と通常 HTTP の経路維持を検査する。

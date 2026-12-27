@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/takutakahashi/agentapi-proxy/internal/interfaces/controllers"
 )
 
 // Tool Input/Output types
@@ -163,6 +164,7 @@ func (s *MCPServer) handleSendMessage(ctx context.Context, _ *mcp.CallToolReques
 	if !validSessionID(in.SessionID) || in.Message == "" || len(in.Message) > 100000 || (in.Type != "" && in.Type != "user") {
 		return nil, SendMessageOutput{}, fmt.Errorf("invalid session or user message")
 	}
+	ctx = controllers.WithMCPMessageTarget(ctx, in.SessionID)
 	_, out, err := sessionAPI[SendMessageOutput](ctx, s, http.MethodPost, "/"+in.SessionID+"/message", nil, map[string]string{"content": in.Message, "type": "user"})
 	if err == nil && out.MessageID == "" {
 		out.MessageID = fmt.Sprintf("msg-%d", time.Now().UnixNano())
