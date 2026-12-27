@@ -89,11 +89,12 @@ func TestBackfillSecretEncryptsOperationalSecretInLibSQLFallback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	records, err := collectNamedSecretRecords(ctx, source, "application", []string{"agentapi-worker-slack-default"})
+	ctx, scopedSource, destination := bindNamedSecrets(ctx, source, destination, []string{"agentapi-worker-slack-default"}, kvStoreBackfillSecretOptions{namespace: "application"})
+	records, err := collectNamedSecretRecords(ctx, scopedSource, "application", []string{"agentapi-worker-slack-default"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err := migrateSelectedKVStoreRecords(ctx, source, destination, records, kvStoreMigrateOptions{namespace: "application"})
+	result, err := migrateSelectedKVStoreRecords(ctx, scopedSource, destination, records, kvStoreMigrateOptions{namespace: "application"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,4 +146,34 @@ func TestBackfillSecretRequiresEncryptionConfiguration(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "encrypted backend requires") {
 		t.Fatalf("error = %v", err)
 	}
+}
+
+func TestWorkerBackfillGrant(t *testing.T) {
+	const name = "agentapi-worker-slack-default"
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	store := kvstore.NewKubernetesStore(fake.NewSimpleClientset())
+	opts := kvStoreBackfillSecretOptions{namespace: "src", destinationNamespace: "dst"}
+	ctx, source, destination := bindNamedSecrets(ctx, store, store, []string{name}, opts)
+	record := kvstore.Record{Kind: kvstore.KindSecret, Namespace: "dst", Key: name}
+	denied := func(_ kvstore.Record, err error) {
+		t.Helper()
+		if err != kvstore.ErrAccessDenied {
+			t.Fatal("expected backfill capability denial")
+		}
+	}
+	denied(source.Get(ctx, kvstore.KindSecret, "src", "agentapi-worker-control"))
+	denied(source.Get(ctx, kvstore.KindSecret, "dst", name))
+	denied(source.Create(ctx, record))
+	denied(destination.Update(ctx, record))
+	denied(destination.Get(context.Background(), kvstore.KindSecret, "dst", name))
+	if err := destination.Delete(ctx, record.Kind, record.Namespace, name, 1); err != kvstore.ErrAccessDenied {
+		t.Fatal("unexpected delete authority")
+	}
+	opts.dryRun = true
+	dry, _, readonly := bindNamedSecrets(ctx, store, store, []string{name}, opts)
+	denied(readonly.Create(dry, record))
+	denied(destination.Create(dry, record))
+	cancel()
+	denied(destination.Create(context.WithoutCancel(ctx), record))
 }

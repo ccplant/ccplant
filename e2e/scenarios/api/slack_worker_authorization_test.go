@@ -28,6 +28,7 @@ func TestSlackWorkerAuthorizationBoundary(t *testing.T) {
 	if workerToken == "" {
 		t.Fatal("E2E_SLACK_WORKER_TOKEN is required")
 	}
+	t.Run("worker lease isolation", func(t *testing.T) { checkWorkerLeases(t, c, workerToken) })
 	var user struct {
 		PrincipalID string `json:"principal_id"`
 	}
