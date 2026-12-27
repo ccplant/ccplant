@@ -766,3 +766,32 @@ func TestDirectRuntimeStatusPushErrorWithoutBody(t *testing.T) {
 		t.Fatalf("postStatus() error = %v", err)
 	}
 }
+
+func TestDirectRuntimeSandboxDomainRead(t *testing.T) {
+	t.Setenv("PROVISIONER_TOKEN", "local-fixture")
+	var calls atomic.Int32
+	provisioner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.URL.RequestURI() != "/sandbox-domains" || r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer local-fixture" || r.Header.Get("X-Forwarded-User") != "" {
+			t.Error("wrong local request")
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer provisioner.Close()
+	parent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") == "Bearer local-fixture" {
+			t.Error("local credential sent upstream")
+		}
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer parent.Close()
+	worker := &directRuntimeWorker{cfg: &sessionsettings.ParentRuntimeConfig{Endpoint: parent.URL, SessionID: "public", Token: "fixture", Generation: 2}, client: parent.Client(), provisionerURL: provisioner.URL}
+	cmd := core.Command{ID: "domains", StreamID: "1-0", ManagerID: "public", SessionID: "public", RemoteSessionID: "runner", Method: http.MethodGet, Path: core.SandboxDomainsPath, Headers: map[string][]string{"X-Forwarded-User": {"alice"}}}
+	for _, gen := range []int64{0, 1, 2} {
+		cmd.SandboxGeneration = gen
+		worker.executeRequest(context.Background(), cmd)
+	}
+	if calls.Load() != 1 {
+		t.Fatal("expected only current authorized read")
+	}
+}

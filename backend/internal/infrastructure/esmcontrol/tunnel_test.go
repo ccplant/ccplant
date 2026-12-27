@@ -128,3 +128,33 @@ func TestTunnelCloseEnqueuesCancellation(t *testing.T) {
 		t.Fatalf("cancellation command not enqueued: %#v", store.commands)
 	}
 }
+
+func TestSandboxDomainsOnlyAuthorizedRuntime(t *testing.T) {
+	ctx := context.Background()
+	store := &tunnelStore{}
+	tunnel := NewTunnel(store)
+	req, err := core.NewSandboxDomainsRequest(ctx, "session", "runner", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ordinary, err := http.NewRequestWithContext(ctx, http.MethodGet, req.URL.String(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ordinary.Header.Set("X-Sandbox-Generation", "5")
+	if _, err = tunnel.Enqueue(ctx, "session", "session", "runner", ordinary); err == nil {
+		t.Fatal("ordinary HTTP path selected provisioner")
+	}
+	if _, err = tunnel.Enqueue(ctx, "manager", "session", "runner", req); err == nil {
+		t.Fatal("manager received domain request")
+	}
+	if _, err = tunnel.Enqueue(ctx, "session", "session", "other", req); err == nil {
+		t.Fatal("runner target changed")
+	}
+	if _, err = tunnel.Enqueue(ctx, "session", "session", "runner", req); err != nil {
+		t.Fatal(err)
+	}
+	if len(store.commands) != 1 || store.command.SandboxGeneration != 5 || len(store.command.Headers) != 0 {
+		t.Fatal("incorrect domain command")
+	}
+}

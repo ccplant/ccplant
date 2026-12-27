@@ -168,7 +168,7 @@ func (t *routedCollectorTunnel) Do(_ context.Context, managerID, sessionID, remo
 
 func TestRoutedSandboxDomainCollectorUsesDurableRoutePolicy(t *testing.T) {
 	routes := &routedCollectorRoutes{routes: []*portrepos.SessionRoute{
-		{SessionID: "public", StartedAt: time.Unix(10, 0).UTC(), RemoteSessionID: "runtime", ManagerID: "manager", Sandbox: &portrepos.SessionSandboxRuntime{Enabled: true, CountMode: true, PolicyID: "policy"}},
+		{Transport: portrepos.SessionRouteTransportDirectRuntime, Generation: 1, SessionID: "public", StartedAt: time.Unix(10, 0).UTC(), RemoteSessionID: "runtime", ManagerID: "manager", Sandbox: &portrepos.SessionSandboxRuntime{Enabled: true, CountMode: true, PolicyID: "policy"}},
 		{SessionID: "unknown-policy", RemoteSessionID: "runtime-2", ManagerID: "manager"},
 	}}
 	tunnel := &routedCollectorTunnel{}
@@ -176,6 +176,6 @@ func TestRoutedSandboxDomainCollectorUsesDurableRoutePolicy(t *testing.T) {
 
 	newRoutedSandboxDomainCollector(routes, tunnel, repo, time.Minute).collect(context.Background())
 
-	require.Equal(t, []string{"manager:public:runtime:/api/v1/sessions/runtime/sandbox-domains"}, tunnel.calls)
+	require.Equal(t, []string{"public:public:runtime:/internal/sandbox-domains"}, tunnel.calls)
 	require.Equal(t, []string{"audit.example"}, repo.merges["policy"].Denied)
 }

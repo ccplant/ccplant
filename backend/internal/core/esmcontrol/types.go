@@ -6,19 +6,20 @@ import (
 )
 
 type Command struct {
-	ID              string              `json:"id"`
-	CancelRequestID string              `json:"cancel_request_id,omitempty"`
-	StreamID        string              `json:"stream_id,omitempty"`
-	ManagerID       string              `json:"manager_id"`
-	SessionID       string              `json:"session_id"`
-	RemoteSessionID string              `json:"remote_session_id"`
-	Method          string              `json:"method"`
-	Path            string              `json:"path"`
-	RawQuery        string              `json:"raw_query,omitempty"`
-	Headers         map[string][]string `json:"headers,omitempty"`
-	Body            []byte              `json:"body,omitempty"`
-	Deadline        time.Time           `json:"deadline"`
-	CreatedAt       time.Time           `json:"created_at"`
+	SandboxGeneration int64               `json:"sandbox_generation,omitempty"`
+	ID                string              `json:"id"`
+	CancelRequestID   string              `json:"cancel_request_id,omitempty"`
+	StreamID          string              `json:"stream_id,omitempty"`
+	ManagerID         string              `json:"manager_id"`
+	SessionID         string              `json:"session_id"`
+	RemoteSessionID   string              `json:"remote_session_id"`
+	Method            string              `json:"method"`
+	Path              string              `json:"path"`
+	RawQuery          string              `json:"raw_query,omitempty"`
+	Headers           map[string][]string `json:"headers,omitempty"`
+	Body              []byte              `json:"body,omitempty"`
+	Deadline          time.Time           `json:"deadline"`
+	CreatedAt         time.Time           `json:"created_at"`
 }
 
 type ResponseFrame struct {

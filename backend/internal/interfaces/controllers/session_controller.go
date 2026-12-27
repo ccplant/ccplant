@@ -22,6 +22,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
+	"github.com/takutakahashi/agentapi-proxy/internal/core/esmcontrol"
 	corerepo "github.com/takutakahashi/agentapi-proxy/internal/core/repository"
 	sessionrunnercore "github.com/takutakahashi/agentapi-proxy/internal/core/sessionrunner"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
@@ -3545,15 +3546,14 @@ func (c *SessionController) getRoutedSessionSandboxDomains(ctx echo.Context, ses
 	if route.SessionID != sessionID || !grant.Matches(requestCtx, routedSandboxDomainTarget(route)) {
 		return echo.NewHTTPError(http.StatusConflict, "Session route changed before domain read")
 	}
-	if c.esmControlTunnel == nil || !c.esmControlTunnel.IsConnected(ctx.Request().Context(), route.ManagerID) {
+	if route.Transport != repositories.SessionRouteTransportDirectRuntime || route.Generation <= 0 || c.esmControlTunnel == nil || !c.esmControlTunnel.IsConnected(requestCtx, route.SessionID) {
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "Network filter not available")
 	}
-	targetURL := "http://esm.local/api/v1/sessions/" + url.PathEscape(route.RemoteSessionID) + "/sandbox-domains"
-	req, err := http.NewRequestWithContext(ctx.Request().Context(), http.MethodGet, targetURL, nil)
+	req, err := esmcontrol.NewSandboxDomainsRequest(requestCtx, route.SessionID, route.RemoteSessionID, route.Generation)
 	if err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to build sandbox domain request").SetInternal(err)
 	}
-	resp, err := c.esmControlTunnel.Do(ctx.Request().Context(), route.ManagerID, route.SessionID, route.RemoteSessionID, req)
+	resp, err := c.esmControlTunnel.Do(requestCtx, route.SessionID, route.SessionID, route.RemoteSessionID, req)
 	if err != nil {
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "Network filter not available").SetInternal(err)
 	}

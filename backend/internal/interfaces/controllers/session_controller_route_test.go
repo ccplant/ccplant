@@ -67,7 +67,7 @@ type sandboxDomainTunnel struct {
 }
 
 func (t *sandboxDomainTunnel) IsConnected(_ context.Context, managerID string) bool {
-	return managerID == "manager-a"
+	return managerID == "public-id"
 }
 
 func (t *sandboxDomainTunnel) Do(_ context.Context, managerID, sessionID, remoteID string, req *http.Request) (*http.Response, error) {
@@ -573,6 +573,7 @@ func TestGetSessionSandboxDomainsRoutesToExternalRuntime(t *testing.T) {
 		&routeSessionManagerProvider{manager: manager}, nil,
 		controllers.WithSessionRouteRepository(&fakeACPRouteRepo{route: &repositories.SessionRoute{
 			SessionID: "public-id", RemoteSessionID: "remote-id", ManagerID: "manager-a",
+			Transport: repositories.SessionRouteTransportDirectRuntime, Generation: 1,
 			UserID: "user-1", Scope: string(entities.ScopeUser), Sandbox: sandbox,
 		}}),
 		controllers.WithESMControlTunnel(tunnel),
@@ -586,10 +587,10 @@ func TestGetSessionSandboxDomainsRoutesToExternalRuntime(t *testing.T) {
 	service := sandboxDomainAuthService{user: user}
 	require.NoError(t, auth.AuthMiddleware(&config.Config{}, service)(controller.GetSessionSandboxDomains)(ctx))
 	require.Equal(t, http.StatusOK, recorder.Code)
-	require.Equal(t, "manager-a", tunnel.managerID)
+	require.Equal(t, "public-id", tunnel.managerID)
 	require.Equal(t, "public-id", tunnel.sessionID)
 	require.Equal(t, "remote-id", tunnel.remoteID)
-	require.Equal(t, "/api/v1/sessions/remote-id/sandbox-domains", tunnel.path)
+	require.Equal(t, "/internal/sandbox-domains", tunnel.path)
 	var response controllers.SandboxDomainsResponse
 	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &response))
 	require.Equal(t, []string{"ok.example"}, response.Allowed)
