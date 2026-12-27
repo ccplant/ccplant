@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
 )
 
@@ -449,7 +450,17 @@ func managedStoragePathAllowed(root, relative string) bool {
 	case filepath.Join(runtimeHome, ".claude"):
 		return strings.HasPrefix(relative, "projects/")
 	case filepath.Join(runtimeHome, ".session"):
-		return relative == "acp-history.jsonl" || relative == "model-connection.json"
+		switch relative {
+		case "acp-history.jsonl", "acp-history.jsonl.cursors.json", "model-connection.json":
+			return true
+		}
+		file, ok := strings.CutPrefix(relative, "acp-history.jsonl.forks/")
+		if !ok {
+			return false
+		}
+		id, suffix, ok := strings.Cut(file, ".")
+		parsed, err := uuid.Parse(id)
+		return ok && err == nil && parsed.String() == id && (suffix == "id" || suffix == "jsonl" || suffix == "jsonl.cursors.json")
 	case filepath.Join(runtimeHome, "workdir"):
 		return relative != ".git" && !strings.HasPrefix(relative, ".git/objects/")
 	default:
