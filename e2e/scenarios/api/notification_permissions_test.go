@@ -12,11 +12,15 @@ import (
 	"github.com/ccplant/ccplant/e2e/pkg/apitest"
 )
 
-// All send targets are ephemeral local users without real devices.
+// Notification permission fixtures use ephemeral local users without real devices.
 func notificationFixture(t *testing.T, admin *apitest.Client, permissions ...string) (*apitest.Client, string, string) {
 	t.Helper()
+	return notificationRoleFixture(t, admin, "user", permissions...)
+}
+func notificationRoleFixture(t *testing.T, admin *apitest.Client, role string, permissions ...string) (*apitest.Client, string, string) {
+	t.Helper()
 	var u e2eLocalUser
-	request(t, admin, http.MethodPost, "/admin/users", map[string]string{"username": "n-" + apitest.UniqueName(), "role": "user"}, &u, http.StatusCreated)
+	request(t, admin, http.MethodPost, "/admin/users", map[string]string{"username": "n-" + apitest.UniqueName(), "role": role}, &u, http.StatusCreated)
 	if u.ID == "" {
 		t.Fatal("missing fixture id")
 	}
@@ -38,6 +42,7 @@ func notificationFixture(t *testing.T, admin *apitest.Client, permissions ...str
 
 func TestNotificationPermissions(t *testing.T) {
 	admin := client(t)
+	admin.HTTP.Timeout = time.Minute
 	ops := []string{"notification:history", "notification:send", "notification:subscribe", "notification:list_subscriptions", "notification:unsubscribe", "notification:mark_read", "notification:webhook", "notification:configure"}
 	owner, id, revoke := notificationFixture(t, admin, ops...)
 	other, foreign, _ := notificationFixture(t, admin, ops...)
@@ -101,22 +106,22 @@ func TestNotificationSessionAdmin(t *testing.T) {
 		t.Fatal("dedicated pool required")
 	}
 	admin := client(t)
-	owner, id, _ := notificationFixture(t, admin, "session:start", "session_pool:use", "session_profile:read", "credentials:use", "notification:send")
-	other, foreign, _ := notificationFixture(t, admin, "notification:send")
-	bindings := "/session-pools/" + url.PathEscape(pool) + "/bindings"
-	var binding struct {
+	admin.HTTP.Timeout = time.Minute
+	// Local fixture tokens cannot delegate Session start. Require an empty device list.
+	var subs []struct {
 		ID string `json:"id"`
 	}
-	request(t, admin, http.MethodPost, bindings, map[string]any{"subject_type": "user", "subject_id": id, "role": "use", "weight": 1, "enabled": true}, &binding, 201)
-	if binding.ID == "" {
-		t.Fatal("missing binding")
+	request(t, admin, http.MethodGet, "/notification/subscribe", nil, &subs, 200)
+	if len(subs) != 0 {
+		t.Fatal("isolated Preview without subscriptions required")
 	}
-	t.Cleanup(func() {
-		request(t, admin, http.MethodDelete, bindings+"/"+url.PathEscape(binding.ID), nil, nil, 204, 404)
-	})
+	sender, _, _ := notificationRoleFixture(t, admin, "admin", "notification:send")
+	other, foreign, _ := notificationFixture(t, admin, "notification:send")
+	request(t, sender, http.MethodPost, "/notifications/send", map[string]string{"user_id": foreign, "title": "test", "body": "fixture"}, nil, 200)
 	var session searchSession
-	input := map[string]any{"scope": "user", "params": map[string]any{"pool": pool, "agent_type": "pi", "session_ttl": "10m", "docker": map[string]bool{"enabled": false}}}
-	request(t, owner, http.MethodPost, "/start", input, &session, 200, 201, 202)
+	tag := apitest.UniqueName()
+	input := map[string]any{"scope": "user", "tags": map[string]string{"e2e_run": tag}, "params": map[string]any{"pool": pool, "agent_type": "pi", "session_ttl": "10m", "docker": map[string]bool{"enabled": false}}}
+	request(t, admin, http.MethodPost, "/start", input, &session, 200, 201, 202)
 	if session.SessionID == "" {
 		t.Fatal("missing session")
 	}
@@ -127,15 +132,17 @@ func TestNotificationSessionAdmin(t *testing.T) {
 			deleteAndWaitForNoRunnerOwner(t, admin, path, session.SessionID, 2*time.Minute)
 		}
 	})
+	waitForSessionStatus(t, admin, tag, session.SessionID, 4*time.Minute, "active", "running", "stable")
 	msg := map[string]string{"session_id": session.SessionID, "title": apitest.UniqueName(), "body": "fixture"}
 	const send = "/notifications/send"
-	request(t, owner, http.MethodPost, send, msg, nil, 200)
+	request(t, admin, http.MethodPost, send, msg, nil, 200)
 	request(t, other, http.MethodPost, send, msg, nil, 404)
 	request(t, admin, http.MethodPost, send, msg, nil, 200)
+	request(t, sender, http.MethodPost, send, msg, nil, 200)
 	msg["user_id"] = foreign
-	request(t, admin, http.MethodPost, send, msg, nil, 403)
+	request(t, sender, http.MethodPost, send, msg, nil, 403)
 	delete(msg, "user_id")
 	deleteAndWaitForNoRunnerOwner(t, admin, path, session.SessionID, 2*time.Minute)
 	deleted = true
-	request(t, admin, http.MethodPost, send, msg, nil, 404)
+	request(t, sender, http.MethodPost, send, msg, nil, 404)
 }

@@ -85,3 +85,22 @@ func (g NotificationGrant[Op]) Matches(ctx context.Context, owner, target string
 	return ok && actor == g.actor && ctx.Err() == nil && owner == g.owner && target == g.target
 }
 func (g NotificationGrant[Op]) Issuer() string { return g.actor.StorageIdentity().ActorID }
+
+// NotificationRouteGrant permits only the metadata lookup needed to resolve
+// the recipient of a manual send. The delivery grant also binds the owner.
+type NotificationRouteGrant struct {
+	actor   AuthenticatedPrincipal
+	session string
+}
+
+func AuthorizeNotificationRoute(ctx context.Context, session string) (NotificationRouteGrant, bool) {
+	a, ok := AuthenticatedPrincipalFromContext(ctx)
+	if !ok || ctx.Err() != nil || session == "" || strings.ContainsAny(session, "/\\") || a.snapshot.teamOnly || a.snapshot.tokenService || !a.snapshot.storage.Admin || !a.HasPermission(entities.PermissionNotificationSend) {
+		return NotificationRouteGrant{}, false
+	}
+	return NotificationRouteGrant{a, session}, true
+}
+func (g NotificationRouteGrant) Matches(ctx context.Context, session string) bool {
+	now, ok := AuthorizeNotificationRoute(ctx, session)
+	return ok && now == g
+}

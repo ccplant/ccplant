@@ -26,3 +26,6 @@ v38 未満は当時無効な新名称をすべて破棄し、session:read から
 `verify.sh` は配信・失敗・既読の状態遷移を検査する。`verify-grants.sh` は NotificationGrants.tla の Init を許可証発行、Change をリクエスト・主体・操作・宛先・版・有効性の変化、Commit を Matches と attempt の初回・再送照合に対応させる。Authorized は照合不一致のまま確定できないことを表す。7変異で反例を確認する。削除・再作成は版変更に抽象化する（TestNotificationOwnerAndRecreation、TestNotificationCommit）。
 
 NotificationGrants の session は resolveNotificationSession で取得し sameSession で各配信・再試行前に照合する世代を表す。ローカルは開始時刻、永続ルートは開始時刻・割当・世代・Manager・実行先・Pool を固定する。削除要求中やローカルとルートの切替も拒否する。TestNotificationSessionReplacement と TestNotificationGrant で検証する。管理者例外は NotificationSend に限定し、Webhook と購読・履歴には適用しない。
+
+管理者の POST /notifications/send は NotificationRouteGrant で同じリクエスト内の指定 ID だけを NotificationRecipient で再取得する。個人の宛先と世代に必要な項目だけを投影し、実行資格情報と設定は返さない。TestNotificationRoutePointRead、TestNotificationRouteGrant、TestNotificationSessionAdmin に対応する。
+モデルの role は他者の個人 Session を指定する送信者のロールを表す。admin 変異で管理者要件の欠落を検出する。

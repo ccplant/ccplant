@@ -35,4 +35,4 @@ CFG
 }
 
 check none
-for mutation in request owner operation destination revision session disabled retry; do check "$mutation" Authorized; done
+for mutation in request owner operation destination revision session admin disabled retry; do check "$mutation" Authorized; done

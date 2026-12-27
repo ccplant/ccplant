@@ -1937,7 +1937,7 @@ scenarios:
       slack_workspace_id: T-E2E
   - id: api.session.notification-admin
     category: session
-    description: 専用 Pool の一時ユーザーの個人 Session に対し管理者送信、越境と削除後の拒否を検証する
+    description: 専用 Pool の個人 Session に対し管理者送信、越境と削除後の拒否を検証する
     kind: go-test
     package: ./scenarios/api
     test: TestNotificationSessionAdmin

@@ -53,6 +53,17 @@ type notificationSession struct {
 }
 
 func (h *NotificationHandlers) resolveNotificationSession(ctx context.Context, id string) (*notificationSession, error) {
+	return h.resolveNotificationTarget(ctx, id, nil)
+}
+
+func (h *NotificationHandlers) resolveNotificationSendSession(ctx context.Context, id string) (*notificationSession, error) {
+	if grant, ok := auth.AuthorizeNotificationRoute(ctx, id); ok {
+		return h.resolveNotificationTarget(ctx, id, &grant)
+	}
+	return h.resolveNotificationSession(ctx, id)
+}
+
+func (h *NotificationHandlers) resolveNotificationTarget(ctx context.Context, id string, grant *auth.NotificationRouteGrant) (*notificationSession, error) {
 	// Prefer durable routes even when the manager omits allocation and deletion metadata.
 	if h.sessionRoutes != nil {
 		get := h.sessionRoutes.Get
@@ -62,6 +73,13 @@ func (h *NotificationHandlers) resolveNotificationSession(ctx context.Context, i
 			get = fresh.GetFresh
 		}
 		route, err := get(ctx, id)
+		if err == nil && route == nil && grant != nil {
+			if reader, ok := h.sessionRoutes.(interface {
+				NotificationRecipient(context.Context, string, auth.NotificationRouteGrant) (*portrepos.SessionRoute, error)
+			}); ok {
+				route, err = reader.NotificationRecipient(ctx, id, *grant)
+			}
+		}
 		if err != nil {
 			return nil, fmt.Errorf("look up session route: %w", err)
 		}
@@ -304,7 +322,7 @@ func (h *NotificationHandlers) SendNotification(c echo.Context) error {
 			return echo.NewHTTPError(http.StatusInternalServerError, "Session manager not available")
 		}
 
-		session, err := h.resolveNotificationSession(c.Request().Context(), req.SessionID)
+		session, err := h.resolveNotificationSendSession(c.Request().Context(), req.SessionID)
 		if err != nil {
 			return echo.NewHTTPError(http.StatusServiceUnavailable, "Session lookup is temporarily unavailable").SetInternal(err)
 		}
@@ -328,7 +346,12 @@ func (h *NotificationHandlers) SendNotification(c echo.Context) error {
 			return echo.ErrForbidden
 		}
 		req.UserID = session.UserID
-		current = h.sameSession(c.Request().Context(), *session)
+		ctx := c.Request().Context()
+		want := *session
+		current = func() bool {
+			got, err := h.resolveNotificationSendSession(ctx, want.ID)
+			return err == nil && got != nil && *got == want
+		}
 
 		// Auto-construct session URL from NOTIFICATION_BASE_URL if not provided.
 		if req.URL == "" {

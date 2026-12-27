@@ -44,3 +44,18 @@ func TestNotificationGrant(t *testing.T) {
 		require.Equal(t, !team, ok)
 	}
 }
+
+func TestNotificationRouteGrant(t *testing.T) {
+	actor := authzscope.Principal{ActorID: "alice", UserID: "alice", Admin: true}
+	ctx := withAuthenticatedPrincipal(context.Background(), actor, entities.PermissionNotificationSend)
+	g, ok := AuthorizeNotificationRoute(ctx, "id")
+	require.True(t, ok)
+	require.True(t, g.Matches(ctx, "id"))
+	require.False(t, g.Matches(ctx, "other"))
+	require.False(t, g.Matches(withAuthenticatedPrincipal(context.Background(), actor, entities.PermissionNotificationSend), "id"))
+	_, ok = AuthorizeNotificationRoute(withAuthenticatedPrincipal(context.Background(), actor, entities.PermissionNotificationWebhook), "id")
+	require.False(t, ok)
+	actor.Admin = false
+	_, ok = AuthorizeNotificationRoute(withAuthenticatedPrincipal(context.Background(), actor, entities.PermissionNotificationSend), "id")
+	require.False(t, ok)
+}

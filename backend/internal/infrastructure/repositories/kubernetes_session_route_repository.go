@@ -553,3 +553,25 @@ func (r *KubernetesSessionRouteRepository) DeleteRunnerRoute(ctx context.Context
 	}
 	return err
 }
+
+// NotificationRecipient reads a single personal route. Never pass the
+// privileged context, runtime credentials or settings to the caller.
+func (r *KubernetesSessionRouteRepository) NotificationRecipient(ctx context.Context, id string, grant auth.NotificationRouteGrant) (*portrepos.SessionRoute, error) {
+	if !grant.Matches(ctx, id) || len(SessionRouteSecretPrefix)+len(id) > 253 {
+		return nil, nil
+	}
+	point := authzscope.WithSessionRouteRead(ctx, r.namespace, r.secretName(id))
+	route, err := r.GetFresh(point, id)
+	if err != nil || route == nil {
+		return nil, err
+	}
+	if !grant.Matches(ctx, id) || route.SessionID != id || route.UserID == "" || route.TeamID != "" || (route.Scope != "" && route.Scope != string(entities.ScopeUser)) {
+		return nil, nil
+	}
+	return &portrepos.SessionRoute{
+		SessionID: id, UserID: route.UserID, Scope: route.Scope, InitialMessage: route.InitialMessage,
+		StartedAt: route.StartedAt, AllocationID: route.AllocationID, Generation: route.Generation,
+		ManagerID: route.ManagerID, RemoteSessionID: route.RemoteSessionID, Pool: route.Pool,
+		DeletionRequestID: route.DeletionRequestID,
+	}, nil
+}
