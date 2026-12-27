@@ -190,7 +190,7 @@ func (t *APIToken) IsExpiredAt(now time.Time) bool {
 // admin permission grants everything.
 func (t *APIToken) HasPermission(p Permission) bool {
 	for _, perm := range t.permissions {
-		if perm == p || perm == PermissionAdmin {
+		if perm == p || (perm == PermissionAdmin && GoogleConnectionLegacyPermission(p) == "") {
 			return true
 		}
 	}
