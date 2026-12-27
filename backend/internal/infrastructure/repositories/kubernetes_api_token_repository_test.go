@@ -1414,7 +1414,7 @@ func TestGitHubUsePermissionVersion(t *testing.T) {
 		var meta apiTokenMetadataJSON
 		require.NoError(t, json.Unmarshal(secret.Data[SecretKeyAPITokenMetadata], &meta))
 		require.Equal(t, explicitAPITokenPermissionVersion, meta.PermissionVersion)
-		for v := 0; v <= 29; v++ {
+		for v := 0; v <= explicitAPITokenPermissionVersion; v++ {
 			for mask := 0; mask < 4; mask++ {
 				meta.PermissionVersion = v
 				meta.Permissions = []string{"session:read", "admin", "github_identity:unlink"}
@@ -1428,7 +1428,7 @@ func TestGitHubUsePermissionVersion(t *testing.T) {
 				require.NoError(t, err)
 				result, err := repo.fromSecret(secret)
 				require.NoError(t, err)
-				require.Equal(t, v < 29 && mask&1 != 0 || v == 29 && mask&2 != 0, result.HasPermission(entities.PermissionGitHubUse), "version %d mask %d", v, mask)
+				require.Equal(t, v < 29 && mask&1 != 0 || v >= 29 && mask&2 != 0, result.HasPermission(entities.PermissionGitHubUse), "version %d mask %d", v, mask)
 				require.Equal(t, v >= 4 || mask&1 != 0, result.HasPermission(entities.PermissionGitHubIdentityUnlink))
 			}
 		}
