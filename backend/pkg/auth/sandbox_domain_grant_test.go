@@ -17,6 +17,7 @@ func TestSandboxDomainGrant(t *testing.T) {
 	grant, ok := AuthorizeSandboxPolicyDomainsRead(ctx, target)
 	require.True(t, ok)
 	require.True(t, grant.Matches(ctx, target))
+	require.False(t, SandboxPolicyDomainsReplaceIgnoredGrant(grant).Matches(ctx, target))
 	require.False(t, grant.Matches(withAuthenticatedPrincipal(context.Background(), identity, permission), target))
 	_, ok = AuthorizeSandboxPolicyDomainsReplaceIgnored(ctx, target)
 	require.False(t, ok)

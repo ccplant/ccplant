@@ -40,17 +40,30 @@ func SandboxPolicyDomainTarget(policy *entities.SandboxPolicy) SandboxDomainTarg
 }
 
 type sandboxDomainGrant struct {
-	request *authenticatedIdentity
-	target  SandboxDomainTarget
+	request   *authenticatedIdentity
+	target    SandboxDomainTarget
+	operation entities.Permission
 }
 
 type SessionSandboxDomainsReadGrant struct{ sandboxDomainGrant }
 type SandboxPolicyDomainsReadGrant struct{ sandboxDomainGrant }
 type SandboxPolicyDomainsReplaceIgnoredGrant struct{ sandboxDomainGrant }
 
-func (g sandboxDomainGrant) Matches(ctx context.Context, target SandboxDomainTarget) bool {
+func (g sandboxDomainGrant) matches(ctx context.Context, target SandboxDomainTarget, operation entities.Permission) bool {
 	actor, ok := AuthenticatedPrincipalFromContext(ctx)
-	return ok && actor.snapshot == g.request && g.target == target
+	return ok && actor.snapshot == g.request && g.target == target && g.operation == operation
+}
+
+func (g SessionSandboxDomainsReadGrant) Matches(ctx context.Context, target SandboxDomainTarget) bool {
+	return g.matches(ctx, target, entities.PermissionSandboxDomainReadSession)
+}
+
+func (g SandboxPolicyDomainsReadGrant) Matches(ctx context.Context, target SandboxDomainTarget) bool {
+	return g.matches(ctx, target, entities.PermissionSandboxDomainReadPolicy)
+}
+
+func (g SandboxPolicyDomainsReplaceIgnoredGrant) Matches(ctx context.Context, target SandboxDomainTarget) bool {
+	return g.matches(ctx, target, entities.PermissionSandboxDomainReplaceIgnored)
 }
 
 func authorizeSandboxDomain(ctx context.Context, permission entities.Permission, target SandboxDomainTarget) (sandboxDomainGrant, bool) {
@@ -85,7 +98,7 @@ func authorizeSandboxDomain(ctx context.Context, permission entities.Permission,
 	if !allowed {
 		return sandboxDomainGrant{}, false
 	}
-	return sandboxDomainGrant{request: actor.snapshot, target: target}, true
+	return sandboxDomainGrant{request: actor.snapshot, target: target, operation: permission}, true
 }
 
 func AuthorizeSessionSandboxDomainsRead(ctx context.Context, target SandboxDomainTarget) (SessionSandboxDomainsReadGrant, bool) {
