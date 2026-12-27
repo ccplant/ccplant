@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"github.com/takutakahashi/agentapi-proxy/internal/serviceauth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
 )
 
@@ -37,5 +38,8 @@ func AuthorizeSystemSettings(ctx context.Context, op entities.Permission, t Syst
 func (g SystemSettingsGrant) Matches(ctx context.Context, op entities.Permission, t SystemSettingsTarget) bool {
 	actor, ok := AuthenticatedPrincipalFromContext(ctx)
 	p, present := authzscope.FromContext(ctx)
+	if _, service := serviceauth.FromContext(ctx); service {
+		return false
+	}
 	return ok && present && ctx.Err() == nil && actor == g.actor && g.target == t && g.op == op && p.ActorID == actor.snapshot.storage.ActorID && p.UserID == actor.snapshot.storage.UserID && p.Admin == actor.snapshot.storage.Admin
 }

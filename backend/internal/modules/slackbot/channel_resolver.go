@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"strings"
 	"sync"
 
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
@@ -141,8 +142,15 @@ func (r *SlackChannelResolver) ResolveChannelName(ctx context.Context, channelID
 	return name, nil
 }
 
+// IsWorkerSecret identifies the reserved System namespace, including control
+// credentials. A SlackBot registration cannot select these by name.
+func IsWorkerSecret(name string) bool { return strings.HasPrefix(name, "agentapi-worker-") }
+
 // GetBotToken retrieves the Slack bot token from a Kubernetes Secret.
 func (r *SlackChannelResolver) GetBotToken(ctx context.Context, secretName, secretKey string) (string, error) {
+	if IsWorkerSecret(secretName) {
+		return "", fmt.Errorf("reserved worker credential")
+	}
 	if secretName == "" {
 		return "", fmt.Errorf("bot token secret name is empty")
 	}

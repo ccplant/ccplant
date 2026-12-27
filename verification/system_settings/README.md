@@ -21,7 +21,7 @@ v25 未満の API トークンは未知だった操作名を除去し、従来 a
 
 保存先は専用テーブル agentapi_system_settings。旧行は予約キー、Secret の名前・種別、版、名前空間が一致する場合にだけ専用レコードとして扱う。別所有者や矛盾するラベルは拒否する。新規行には system ラベルも保存する。SQL は不変版の作成と head の CAS を一括実行する。Kubernetes 直接利用では同じ版の作成競合と resourceVersion で保護し、複数オブジェクト間の原子性はない。運用上の移行・バックアップは既存の管理経路を維持する。
 
-実行時の管理設定オーバーレイは従来どおり無効。Provider は KV ハンドルを保持せず、Reload、Start、Apply は永続化や設定変更をしない。信頼した起動経路でサービスごとに読取口を渡し、呼出しごとに専用の許可証を発行する。Worker、Slack Worker、Webhook、コールバック、非同期ジョブに管理設定の取得・変更経路はない。
+実行時の管理設定オーバーレイは従来どおり無効。Provider は KV ハンドルを保持せず、Reload、Start、Apply は永続化や設定変更をしない。信頼した起動経路でサービスごとに読取口を渡し、呼出しごとに専用の許可証を発行する。Worker、Slack Worker は管理者の認証情報が併存しても拒否する（TestSystemSettingsRejectsWorkerEvenWithAdminContext）。Webhook、コールバック、非同期ジョブに管理設定の取得・変更経路はない。
 
 ## 検証方法
 
