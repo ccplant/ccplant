@@ -56,12 +56,14 @@ func (r *V2Runtime) session(w http.ResponseWriter, _ *http.Request) {
 	r.mu.Lock()
 	id, state, closed := r.journal.SessionID, r.journal.State, r.journal.Closed
 	baseline := r.journal.Baseline
+	subagents := r.subagents.snapshot()
 	sequence := r.journal.Next - 1
 	busy := r.journal.work.Busy()
 	r.mu.Unlock()
 	writeV2JSON(w, map[string]any{
 		"protocolVersion": ProtocolVersionV2, "sessionId": id,
-		"initialize": r.initialize, "baseline": baseline, "state": state, "closed": closed, "sequence": sequence, "busy": busy,
+		"initialize": r.initialize, "baseline": baseline, "state": state, "closed": closed, "sequence": sequence,
+		"busy": busy, "subagents": subagents,
 	})
 }
 
@@ -254,10 +256,17 @@ func (r *V2Runtime) dispatch(ctx context.Context, request jsonrpc.Message) (json
 			Type string `json:"type"`
 		} `json:"replayFrom"`
 	}
+	if err := json.Unmarshal(request.Params, &params); err != nil {
+		return nil, invalidParamsError("sessionId must identify the current conversation")
+	}
 	r.mu.Lock()
 	id, closed := r.journal.SessionID, r.journal.Closed
+	childCancel := !closed && method == "session/cancel" && r.subagents.children.canCancel(params.SessionID)
 	r.mu.Unlock()
-	if err := json.Unmarshal(request.Params, &params); err != nil || params.SessionID != id {
+	if params.SessionID != id && childCancel {
+		return json.RawMessage("{}"), r.rpc.Notify(method, request.Params)
+	}
+	if params.SessionID == "" || params.SessionID != id {
 		return nil, &jsonrpc.RPCError{Code: -32602, Message: "sessionId must identify the current conversation"}
 	}
 	if closed && method != "session/resume" && method != "session/load" && method != "session/close" {
@@ -277,6 +286,7 @@ func (r *V2Runtime) dispatch(ctx context.Context, request jsonrpc.Message) (json
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		next := r.journal
+		next.work = next.work.Clone()
 		if events := finish(&next.work, err == nil); len(events) > 0 {
 			next.append("_ccplant/background_work", nil)
 			next.Events[len(next.Events)-1].Work = events
@@ -318,6 +328,9 @@ func (r *V2Runtime) dispatch(ctx context.Context, request jsonrpc.Message) (json
 			next.append("session/closed", request.Params)
 			next.Events[len(next.Events)-1].Work = next.work.Suspend()
 			commitErr = r.commit(next)
+			if commitErr == nil {
+				r.subagents = v2Subagents{}
+			}
 		})
 		var rpcErr *jsonrpc.RPCError
 		if err != nil {

@@ -143,6 +143,14 @@ func runAcpServer(cmd *cobra.Command, args []string) error {
 	}
 
 	acpClient, procDoneCh, listenErrCh, err := startACPAdapter(ctx, ctx, agentArgs, agentProfile)
+	if agentProfile == acp.AgentProfilePi && procDoneCh != nil {
+		defer func() {
+			stop()
+			if err := <-procDoneCh; err != nil && !errors.Is(err, context.Canceled) {
+				log.Printf("[acp-server] Pi adapter shutdown: %v", err)
+			}
+		}()
+	}
 	if err != nil {
 		return err
 	}
@@ -461,12 +469,19 @@ func startACPAdapter(ctx, setupCtx context.Context, agentArgs []string, agentPro
 		return nil, nil, nil, fmt.Errorf("failed to create stdout pipe: %w", err)
 	}
 
+	// Pi uses EOF to shut down the Pi RPC subprocess before forced termination.
+	if agentProfile == acp.AgentProfilePi {
+		proc.Cancel = agentStdin.Close
+		proc.WaitDelay = 5 * time.Second
+	}
+
 	if err := proc.Start(); err != nil {
 		return nil, nil, nil, fmt.Errorf("failed to start agent %q: %w", agentArgs[0], err)
 	}
 	log.Printf("[acp-server] agent started (pid=%d)", proc.Process.Pid)
 	procDoneCh := make(chan error, 1)
 	go func() {
+		defer close(procDoneCh)
 		procDoneCh <- proc.Wait()
 	}()
 
@@ -482,7 +497,7 @@ func startACPAdapter(ctx, setupCtx context.Context, agentArgs []string, agentPro
 
 	// Perform the ACP handshake.
 	if err := acpClient.Initialize(setupCtx); err != nil {
-		return nil, nil, nil, fmt.Errorf("ACP initialization failed: %w", err)
+		return nil, procDoneCh, nil, fmt.Errorf("ACP initialization failed: %w", err)
 	}
 
 	return acpClient, procDoneCh, listenErrCh, nil
