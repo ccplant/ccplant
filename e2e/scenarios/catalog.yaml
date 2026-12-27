@@ -1093,6 +1093,19 @@ scenarios:
       pool: ""
       manager_namespace: ""
       local_ccplant_binary: ""
+  - id: api.session.acp-air-native-subagents
+    category: session
+    description: Codex と Claude の AIR 子セッションの所有権、通知と終了の伝播、履歴復元、および Pi のフォールバックを検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestACPAIRNativeSubagents
+    timeout: 6m
+    capabilities: [external-session-manager, kubernetes-session-inspection]
+    parameters:
+      live_session: true
+      pool: ""
+      manager_namespace: ""
+      local_ccplant_binary: ""
   - id: api.session.acp-compaction-visibility
     category: session
     description: Codex ACP の compaction が専用イベントになり、resume 後も ID・状態・イベント内容を保持する
