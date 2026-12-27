@@ -103,6 +103,7 @@ type Server struct {
 	sessionAllocationNotifier   sessionrunnercore.AllocationNotifier // Wakes long-polling runners when durable allocations are created
 	sessionAllocationRedis      *redis.Client
 	routeStatusBus              portrepos.RouteStatusEventBus
+	auditCancel                 func()
 	routeStatusCancel           context.CancelFunc
 	userFileRepo                portrepos.UserFileRepository       // User-managed files repository
 	sessionProfileRepo          portrepos.SessionProfileRepository // Session profile repository
@@ -352,7 +353,7 @@ func NewServer(cfg *config.Config, verbose bool) *Server {
 		log.Printf("[RUNTIME_CONFIG] Loaded system settings version %d", runtimeProvider.Version())
 	}
 	if k8sSessionManager != nil {
-		k8sSessionManager.SetConfigProvider(runtimeProvider)
+		k8sSessionManager.SetConfigProvider(runtimeProvider.SessionManager())
 	}
 	runtimeConfigCtx, runtimeConfigCancel := context.WithCancel(context.Background())
 	runtimeProvider.Start(runtimeConfigCtx, 30*time.Second, func(err error) { log.Printf("[RUNTIME_CONFIG] Reload failed: %v", err) })
@@ -736,7 +737,7 @@ func NewServer(cfg *config.Config, verbose bool) *Server {
 		log.Printf("Failed to initialize notification service: %v", err)
 	} else {
 		s.notificationSvc = notificationSvc
-		notificationSvc.SetBaseURLResolver(func() string { return runtimeProvider.String("notifications.base_url") })
+		notificationSvc.SetBaseURLResolver(runtimeProvider.NotificationURLResolver())
 		if applicationKVStore != nil {
 			notificationSvc.SetManagedSlackWorkspaceRepository(repositories.NewKVStoreManagedSlackWorkspaceRepository(applicationKVStore, namespace))
 		}
@@ -2072,6 +2073,9 @@ func (s *Server) startRouteStatusRelay(controller interface{ StartRouteStatusRel
 
 // Shutdown gracefully stops all running sessions and waits for them to terminate
 func (s *Server) Shutdown(timeout time.Duration) error {
+	if s.auditCancel != nil {
+		s.auditCancel()
+	}
 	if s.runtimeConfigCancel != nil {
 		s.runtimeConfigCancel()
 	}

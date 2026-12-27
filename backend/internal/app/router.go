@@ -397,6 +397,7 @@ func NewRouter(e *echo.Echo, server *Server) *Router {
 			WithSettingsRepository(server.settingsRepo).
 			WithSessionProfileRepository(server.sessionProfileRepo).
 			WithSlackBots(slackBotRepo, slackResolver).
+			WithLeaseNamespace(cfg.WorkerLeaseNamespace()).
 			WithLeases(buildWorkerLeaseClient(cfg)).
 			WithSessionDeleter(sessionController.DeleteSessionFromWorker).
 			WithSessionPoolAllocationCleaner(server.DeleteSessionPoolAllocation).
@@ -803,8 +804,11 @@ func (r *Router) registerConditionalRoutes() error {
 	r.echo.GET("/teams/:team/config", r.handlers.teamConfigController.Get)
 	r.echo.PUT("/teams/:team/config", r.handlers.teamConfigController.Update)
 	if r.handlers.teamMembershipController != nil {
-		r.echo.GET("/teams/:team/members", r.handlers.teamMembershipController.Get, auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
-		r.echo.POST("/teams/:team/members/sync", r.handlers.teamMembershipController.Sync, auth.RequirePermission(entities.PermissionSessionCreate, r.server.container.AuthService))
+		r.echo.GET("/teams/:team/members", r.handlers.teamMembershipController.Get)
+		r.echo.POST("/teams/:team/members/sync", r.handlers.teamMembershipController.Sync)
+		r.echo.POST("/teams/:team/members", r.handlers.teamMembershipController.Add)
+		r.echo.PATCH("/teams/:team/members/:principal", r.handlers.teamMembershipController.UpdateRole)
+		r.echo.DELETE("/teams/:team/members/:principal", r.handlers.teamMembershipController.Remove)
 	}
 	log.Printf("[ROUTES] User info endpoint registered")
 

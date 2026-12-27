@@ -204,6 +204,9 @@ func runKVStoreBackfillSecret(ctx context.Context, command *cobra.Command, names
 	}
 	destination = wrappedDestination
 
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	ctx, source, destination = bindNamedSecrets(ctx, source, destination, names, o)
 	records, err := collectNamedSecretRecords(ctx, source, o.namespace, names)
 	if err != nil {
 		return err

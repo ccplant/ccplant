@@ -3,7 +3,6 @@ package controllers
 import (
 	"bytes"
 	"context"
-	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +17,7 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/modules/schedule"
 	"github.com/takutakahashi/agentapi-proxy/internal/modules/sessionttl"
 	"github.com/takutakahashi/agentapi-proxy/internal/modules/slackbot"
+	"github.com/takutakahashi/agentapi-proxy/internal/serviceauth"
 	"github.com/takutakahashi/agentapi-proxy/internal/settingsaccess"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	sessionuc "github.com/takutakahashi/agentapi-proxy/internal/usecases/session"
@@ -37,6 +37,7 @@ type WorkerControlController struct {
 	executionTokenKey string
 	teams             workerTeamEnsurer
 	routes            repositories.SessionRouteRepository
+	leaseNamespace    string
 	leases            schedule.LeaseClient
 	scheduleManager   schedule.Manager
 	sessionDeleter    func(echo.Context) error
@@ -99,13 +100,7 @@ func (wc *WorkerControlController) WithSlackWorkerToken(token string) *WorkerCon
 }
 
 func (wc *WorkerControlController) AuthenticateSlack(next echo.HandlerFunc) echo.HandlerFunc {
-	return func(c echo.Context) error {
-		if !constantTimeBearer(c, wc.slackToken) {
-			return c.NoContent(http.StatusUnauthorized)
-		}
-		c.Response().Header().Set("Cache-Control", "no-store")
-		return next(c)
-	}
+	return wc.credentials().Slack(next)
 }
 
 func (wc *WorkerControlController) RegisterManagedSlackWorkspace(c echo.Context) error {
@@ -127,15 +122,15 @@ func (wc *WorkerControlController) RegisterManagedSlackWorkspace(c echo.Context)
 	return c.NoContent(http.StatusNoContent)
 }
 
-func constantTimeBearer(c echo.Context, expected string) bool {
-	if expected == "" {
-		return false
-	}
-	provided, ok := strings.CutPrefix(c.Request().Header.Get(echo.HeaderAuthorization), "Bearer ")
-	return ok && len(provided) == len(expected) && subtle.ConstantTimeCompare([]byte(provided), []byte(expected)) == 1
+func (wc *WorkerControlController) credentials() serviceauth.Workers {
+	return serviceauth.NewWorkers(wc.token, wc.slackToken)
 }
 
 func (wc *WorkerControlController) ListSlackBots(c echo.Context) error {
+	p, authenticated := serviceauth.FromContext(c.Request().Context())
+	if !authenticated || (p.Kind() != serviceauth.Worker && p.Kind() != serviceauth.SlackWorker) {
+		return c.NoContent(http.StatusForbidden)
+	}
 	repo, ok := wc.slackBots.(repositories.SlackBotInternalRepository)
 	if !ok {
 		return c.NoContent(http.StatusServiceUnavailable)
@@ -149,38 +144,6 @@ func (wc *WorkerControlController) ListSlackBots(c echo.Context) error {
 		result = append(result, slackbot.ToResponse(bot))
 	}
 	return c.JSON(http.StatusOK, result)
-}
-
-func (wc *WorkerControlController) GetSlackBotCredentials(c echo.Context) error {
-	if wc.slackBots == nil || wc.slackTokens == nil {
-		return c.NoContent(http.StatusServiceUnavailable)
-	}
-	bot, err := wc.slackBots.Get(c.Request().Context(), c.Param("id"))
-	if err != nil {
-		return c.NoContent(http.StatusNotFound)
-	}
-	var appToken, botToken string
-	if bot.SettingsSecretID() != "" {
-		owner := bot.UserID()
-		if bot.Scope() == entities.ScopeTeam {
-			owner = bot.TeamID()
-		}
-		appToken, err = wc.slackTokens.GetSettingsSecretValue(c.Request().Context(), owner, bot.SettingsSecretID(), bot.SettingsAppTokenKey())
-		if err == nil {
-			botToken, err = wc.slackTokens.GetSettingsSecretValue(c.Request().Context(), owner, bot.SettingsSecretID(), bot.SettingsBotTokenKey())
-		}
-	} else if bot.BotTokenSecretName() != "" {
-		appToken, err = wc.slackTokens.GetBotToken(c.Request().Context(), bot.BotTokenSecretName(), bot.AppTokenSecretKey())
-		if err == nil {
-			botToken, err = wc.slackTokens.GetBotToken(c.Request().Context(), bot.BotTokenSecretName(), bot.BotTokenSecretKey())
-		}
-	} else {
-		return c.NoContent(http.StatusNoContent)
-	}
-	if err != nil {
-		return c.JSON(http.StatusBadGateway, map[string]string{"error": "failed to resolve slackbot credentials"})
-	}
-	return c.JSON(http.StatusOK, map[string]string{"app_token": appToken, "bot_token": botToken})
 }
 
 func (wc *WorkerControlController) WithScheduleManager(manager schedule.Manager) *WorkerControlController {
@@ -206,13 +169,10 @@ func (wc *WorkerControlController) WithSessionTTLDeletionRepository(repo session
 // Authenticate rejects requests before they reach any worker-control handler.
 // Handler-level checks are intentionally retained as defense in depth.
 func (wc *WorkerControlController) Authenticate(next echo.HandlerFunc) echo.HandlerFunc {
-	return func(c echo.Context) error {
-		if !wc.authorized(c) {
-			return c.NoContent(http.StatusUnauthorized)
-		}
-		c.Response().Header().Set("Cache-Control", "no-store")
-		return next(c)
+	if wc.manager == nil {
+		return func(c echo.Context) error { return c.NoContent(http.StatusUnauthorized) }
 	}
+	return wc.credentials().Control(next)
 }
 
 type scheduleJob struct {
@@ -344,7 +304,7 @@ func workerSessionInfoFrom(session entities.Session) workerSessionInfo {
 }
 
 func NewWorkerControlController(manager repositories.SessionManager, token string, executionTokenKey string, teams workerTeamEnsurer, routes repositories.SessionRouteRepository) *WorkerControlController {
-	controller := &WorkerControlController{manager: manager, token: token, executionTokenKey: executionTokenKey}
+	controller := &WorkerControlController{leaseNamespace: "default", manager: manager, token: token, executionTokenKey: executionTokenKey}
 	controller.teams = teams
 	controller.routes = routes
 	return controller
@@ -361,46 +321,6 @@ type workerLeaseRequest struct {
 	DurationMS int64  `json:"duration_ms"`
 }
 
-func (wc *WorkerControlController) Lease(c echo.Context) error {
-	if !wc.authorized(c) {
-		return c.NoContent(http.StatusUnauthorized)
-	}
-	return wc.lease(c)
-}
-
-func (wc *WorkerControlController) SlackLease(c echo.Context) error { return wc.lease(c) }
-
-func (wc *WorkerControlController) lease(c echo.Context) error {
-	if wc.leases == nil {
-		return c.NoContent(http.StatusServiceUnavailable)
-	}
-	var req workerLeaseRequest
-	if err := c.Bind(&req); err != nil || req.Identity == "" {
-		return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid lease request"})
-	}
-	if req.DurationMS <= 0 && req.Action != "release" {
-		return c.JSON(http.StatusBadRequest, map[string]string{"error": "duration_ms must be positive"})
-	}
-	key := c.Param("leaseName")
-	duration := time.Duration(req.DurationMS) * time.Millisecond
-	var acquired bool
-	var err error
-	switch req.Action {
-	case "acquire":
-		acquired, err = wc.leases.Acquire(c.Request().Context(), key, req.Identity, duration)
-	case "renew":
-		acquired, err = wc.leases.Renew(c.Request().Context(), key, req.Identity, duration)
-	case "release":
-		acquired, err = wc.leases.Release(c.Request().Context(), key, req.Identity)
-	default:
-		return c.JSON(http.StatusBadRequest, map[string]string{"error": "unsupported lease action"})
-	}
-	if err != nil {
-		return c.JSON(http.StatusBadGateway, map[string]string{"error": err.Error()})
-	}
-	return c.JSON(http.StatusOK, map[string]bool{"acquired": acquired})
-}
-
 func (wc *WorkerControlController) runtimeID(ctx context.Context, publicID string) string {
 	if wc.routes == nil {
 		return publicID
@@ -413,10 +333,7 @@ func (wc *WorkerControlController) runtimeID(ctx context.Context, publicID strin
 }
 
 func (wc *WorkerControlController) authorized(c echo.Context) bool {
-	if wc == nil || wc.manager == nil || wc.token == "" {
-		return false
-	}
-	return constantTimeBearer(c, wc.token)
+	return wc != nil && wc.manager != nil && wc.credentials().AcceptsControl(c.Request())
 }
 
 func (wc *WorkerControlController) slackBotForRequest(ctx context.Context, botID, workspaceID, memberID string) (*entities.SlackBot, error) {
@@ -501,6 +418,9 @@ func (wc *WorkerControlController) slackIdentityAllowed(ctx context.Context, bot
 // SlackCompleteIdentity accepts identity evidence only from the restricted
 // Slack worker credential. member_id is taken from Slack's authenticated event.
 func (wc *WorkerControlController) SlackCompleteIdentity(c echo.Context) error {
+	if p, ok := serviceauth.FromContext(c.Request().Context()); !ok || p.Kind() != serviceauth.SlackWorker {
+		return echo.ErrForbidden
+	}
 	if wc.settings == nil {
 		return c.NoContent(http.StatusServiceUnavailable)
 	}
@@ -524,6 +444,9 @@ func (wc *WorkerControlController) SlackCompleteIdentity(c echo.Context) error {
 }
 
 func (wc *WorkerControlController) SlackResolveHome(c echo.Context) error {
+	if p, ok := serviceauth.FromContext(c.Request().Context()); !ok || p.Kind() != serviceauth.SlackWorker {
+		return echo.ErrForbidden
+	}
 	settings, err := resolveSlackHomeSettingsForWorker(c.Request().Context(), wc.settings, c.QueryParam("workspace_id"), c.QueryParam("member_id"))
 	if err != nil {
 		return echo.NewHTTPError(http.StatusForbidden, "Slack home identity is not authorized")
@@ -1510,35 +1433,4 @@ func (s *workerAliasSession) Request() *entities.RunServerRequest {
 		return &copy
 	}
 	return request
-}
-
-func (wc *WorkerControlController) Stock(c echo.Context) error {
-	if !wc.authorized(c) {
-		return c.NoContent(http.StatusUnauthorized)
-	}
-	stock, ok := wc.manager.(workerStockManager)
-	if !ok {
-		return c.NoContent(http.StatusNotImplemented)
-	}
-	dind := c.QueryParam("dind") == "true"
-	switch c.Request().Method {
-	case http.MethodGet:
-		count, err := stock.CountStockSessions(c.Request().Context(), dind)
-		if err != nil {
-			return c.JSON(http.StatusBadGateway, map[string]string{"error": err.Error()})
-		}
-		return c.JSON(http.StatusOK, map[string]int{"count": count})
-	case http.MethodPost:
-		if err := stock.CreateStockSession(c.Request().Context(), dind); err != nil {
-			return c.JSON(http.StatusBadGateway, map[string]string{"error": err.Error()})
-		}
-		return c.NoContent(http.StatusCreated)
-	case http.MethodDelete:
-		if err := stock.PurgeStaleStockSessions(c.Request().Context()); err != nil {
-			return c.JSON(http.StatusBadGateway, map[string]string{"error": err.Error()})
-		}
-		return c.NoContent(http.StatusNoContent)
-	default:
-		return c.NoContent(http.StatusMethodNotAllowed)
-	}
 }

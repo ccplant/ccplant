@@ -50,17 +50,7 @@ var ServerCmd = &cobra.Command{
 var _ = []any{startScheduleWorker, startStockInventoryWorker, startSlackSocketManager}
 
 func resolveKubernetesNamespace(candidates ...string) string {
-	for _, candidate := range candidates {
-		if namespace := strings.TrimSpace(candidate); namespace != "" {
-			return namespace
-		}
-	}
-	if data, err := os.ReadFile("/var/run/secrets/kubernetes.io/serviceaccount/namespace"); err == nil {
-		if namespace := strings.TrimSpace(string(data)); namespace != "" {
-			return namespace
-		}
-	}
-	return "default"
+return config.ResolveKubernetesNamespace(candidates...)
 }
 
 func resolvePersistenceNamespace(configData *config.Config) string {

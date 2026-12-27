@@ -64,7 +64,7 @@ type GitHubAuthProvider struct {
 	config          *config.GitHubAuthConfig
 	client          *http.Client
 	userCache       *utils.TTLCache       // token hash → UserCache, TTL 5m
-	teamCache       *utils.TTLCache       // username → []GitHubTeamMembership, TTL 30s
+	teamCache       *utils.TTLCache       // username → []GitHubTeamMembership, TTL 5m
 	teamMappingRepo TeamMappingRepository // ConfigMap persistent cache (optional, may be nil)
 	authGroup       singleflight.Group    // coalesces concurrent requests for the same token
 }
@@ -112,7 +112,7 @@ func (p *GitHubAuthProvider) UpdateConfig(cfg *config.GitHubAuthConfig) {
 
 // SetTeamMappingRepo injects a persistent ConfigMap-backed team mapping repository.
 // When set, team memberships will be read from and written to the ConfigMap as a
-// secondary cache layer (behind the 30-second in-memory teamCache).
+// secondary cache layer (behind the 5-minute in-memory teamCache).
 func (p *GitHubAuthProvider) SetTeamMappingRepo(repo TeamMappingRepository) {
 	p.teamMappingRepo = repo
 }
@@ -167,7 +167,7 @@ func (p *GitHubAuthProvider) authenticate(ctx context.Context, token string) (*U
 				Role:        cachedUser.Role,
 				Permissions: cachedUser.Permissions,
 				AuthType:    "github_oauth",
-				GitHubUser:  cachedUser.User,
+				GitHubUser:  cloneProviderUser(cachedUser.User),
 				EnvFile:     cachedUser.EnvFile,
 			}, nil
 		}
@@ -185,7 +185,9 @@ func (p *GitHubAuthProvider) authenticate(ctx context.Context, token string) (*U
 	if err != nil {
 		return nil, err
 	}
-	return result.(*UserContext), nil
+	copy := *result.(*UserContext)
+	copy.GitHubUser = cloneProviderUser(copy.GitHubUser)
+	return &copy, nil
 }
 
 // CachedTeamMemberships returns memberships previously resolved for a GitHub
@@ -203,7 +205,6 @@ func (p *GitHubAuthProvider) CachedTeamMemberships(ctx context.Context, username
 	if err != nil || !found {
 		return nil, found, err
 	}
-	p.teamCache.Set(username, teams)
 	return append([]GitHubTeamMembership(nil), teams...), true, nil
 }
 
@@ -219,7 +220,7 @@ func (p *GitHubAuthProvider) authenticateUncached(ctx context.Context, token str
 				Role:        cachedUser.Role,
 				Permissions: cachedUser.Permissions,
 				AuthType:    "github_oauth",
-				GitHubUser:  cachedUser.User,
+				GitHubUser:  cloneProviderUser(cachedUser.User),
 				EnvFile:     cachedUser.EnvFile,
 			}, nil
 		}
@@ -304,12 +305,15 @@ func (p *GitHubAuthProvider) authenticateUncached(ctx context.Context, token str
 	// Cache the complete user information (disabled in test environment)
 	if !isTestEnvironment() {
 		cacheKey := fmt.Sprintf("user:%s", hashToken(token))
-		p.userCache.Set(cacheKey, &UserCache{
-			User:        user,
-			Role:        role,
-			Permissions: permissions,
-			EnvFile:     envFile,
-		})
+		// A second cache must never extend the membership deadline.
+		if remaining := time.Until(p.teamCache.Deadline(user.Login)); remaining > 0 {
+			p.userCache.SetWithTTL(cacheKey, &UserCache{
+				User:        user,
+				Role:        role,
+				Permissions: permissions,
+				EnvFile:     envFile,
+			}, remaining)
+		}
 		log.Printf("[AUTH_DEBUG] Cached user info for %s: role=%s, permissions=%v", user.Login, role, permissions)
 	}
 
@@ -358,7 +362,7 @@ func (p *GitHubAuthProvider) getUser(ctx context.Context, token string) (*GitHub
 
 // getUserTeamsOptimized retrieves only configured team memberships from GitHub API.
 // It checks two cache layers before hitting the GitHub API:
-//  1. 30-second in-memory TTL cache (keyed by username)
+//  1. 5-minute in-memory TTL cache (keyed by username)
 //  2. ConfigMap persistent cache (keyed by username) — populated across pod restarts
 //
 // On a cache miss, it fetches from GitHub and updates both cache layers.
@@ -390,7 +394,7 @@ func (p *GitHubAuthProvider) cachedUserTeams(ctx context.Context, username strin
 		teams := cached.([]GitHubTeamMembership)
 		if len(teams) > 0 {
 			log.Printf("[TEAM_CACHE] in-memory cache hit for user %s", username)
-			return teams, true
+			return append([]GitHubTeamMembership(nil), teams...), true
 		}
 		log.Printf("[TEAM_CACHE] ignoring empty in-memory cache for user %s", username)
 	}
@@ -401,8 +405,6 @@ func (p *GitHubAuthProvider) cachedUserTeams(ctx context.Context, username strin
 			log.Printf("[TEAM_CACHE] Warning: failed to read ConfigMap cache for user %s: %v", username, err)
 		} else if found && len(teams) > 0 {
 			log.Printf("[TEAM_CACHE] ConfigMap cache hit for user %s (%d teams)", username, len(teams))
-			// Warm up the in-memory cache so subsequent requests within 30s are free
-			p.teamCache.Set(username, teams)
 			return teams, true
 		}
 	}
@@ -410,7 +412,7 @@ func (p *GitHubAuthProvider) cachedUserTeams(ctx context.Context, username strin
 }
 
 func (p *GitHubAuthProvider) cacheUserTeams(ctx context.Context, username string, teams []GitHubTeamMembership) {
-	p.teamCache.Set(username, teams)
+	p.teamCache.Set(username, append([]GitHubTeamMembership(nil), teams...))
 	if p.teamMappingRepo != nil {
 		if setErr := p.teamMappingRepo.Set(ctx, username, teams); setErr != nil {
 			log.Printf("[TEAM_CACHE] Warning: failed to write ConfigMap cache for user %s: %v", username, setErr)
@@ -889,4 +891,13 @@ func (p *GitHubAuthProvider) doGitHubRequest(req *http.Request) (*http.Response,
 		}
 	})
 	return resp, err
+}
+
+func cloneProviderUser(u *GitHubUserInfo) *GitHubUserInfo {
+	if u == nil {
+		return nil
+	}
+	v := *u
+	v.Teams = slices.Clone(u.Teams)
+	return &v
 }

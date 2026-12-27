@@ -180,9 +180,11 @@ func migrateTeamServiceAccounts(
 func migratedPermissions(perms []entities.Permission, personal bool) []entities.Permission {
 	perms = entities.InheritLegacyAPITokenPermissions(perms, false)
 	perms = entities.StripLegacyLocalUserPermissions(perms)
+	perms = entities.InheritLegacySystemSettingsPermissions(perms)
 	perms = entities.StripLegacyMemoryPermissions(perms)
 	perms = entities.InheritLegacySharePermissions(perms)
 	perms = entities.InheritLegacyTeamPermissions(perms, false)
+	perms = entities.InheritLegacyMembershipPermissions(perms, false)
 	perms = entities.InheritLegacyStoragePermissions(perms)
 	perms = entities.InheritLegacyProfilePermissions(perms)
 	if personal {
@@ -199,6 +201,7 @@ func migratedPermissions(perms []entities.Permission, personal bool) []entities.
 	perms = entities.InheritLegacyUserFilePermissions(perms, false)
 	perms = entities.InheritLegacySandboxPolicyPermissions(perms, false)
 	perms = entities.InheritLegacySlackIdentityPermissions(perms, false)
+	perms = entities.InheritLegacyAuditPermissions(perms)
 	perms = entities.InheritLegacyAddonPermissions(perms, false)
 	return entities.InheritLegacyAntigravityPermissions(entities.InheritLegacyCodexPermissions(entities.InheritLegacyOneTimeSecretPermissions(perms)))
 }

@@ -34,3 +34,10 @@ KubernetesSettingsRepository が SettingsLookupAllowed または SettingsGranted
 Settings.tla の Init は認証済み主体、操作、許可、所有者、旧形式と競合を列挙する。
 Check は発行、取得、確定時の検査を1遷移にまとめ、Safe は許可された場合の必要条件を独立に検査する。
 launch は起動時の読み取りを表す。個別の内部用途の投影内容、暗号化、所属の取得処理、外部サービスの挙動はモデル外とし、Go と専用 Preview の api.settings.permissions で補う。
+
+## 内部認証との統合
+
+#1036 の serviceauth.FromContext で Worker を識別し、取得時には Matches で同じ有効な要求であることを確認する。
+対話ユーザーとの混在は拒否する。両 Worker の起動経路は Launch、Profile、Base に限る。
+SlackWorker にのみ Slack、HomeIndex、ChallengeIndex を追加する。管理用トークン検索や一般設定の書き込みには使用できない。
+TestSettingsWorkerBoundary が種別と要求終了後の失効を、TestSettingsServiceGrants が対象の拘束と一覧の投影を検査する。

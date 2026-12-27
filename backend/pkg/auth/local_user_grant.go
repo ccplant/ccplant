@@ -90,7 +90,7 @@ func AuthorizeLocalUser[Op localUserOperation](ctx context.Context, id entities.
 		for _, p := range op.Permissions {
 			local := slices.Contains(entities.LocalUserPermissions(), p)
 			google := entities.GoogleConnectionLegacyPermission(p) != "" && GoogleAllowed(ctx, p)
-			if (!local && !google) || !actor.HasPermission(p) {
+			if (!local && !google && !slices.Contains(entities.MembershipPermissions(), p)) || !actor.HasPermission(p) {
 				return zero, false
 			}
 		}

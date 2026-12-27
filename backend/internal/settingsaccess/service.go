@@ -6,6 +6,7 @@ import (
 	"context"
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"github.com/takutakahashi/agentapi-proxy/internal/serviceauth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
 )
@@ -25,12 +26,17 @@ const (
 )
 
 type read struct {
+	worker  serviceauth.Principal
 	purpose purpose
 	owner   string
 }
 
 func bind(ctx context.Context, p purpose, name string) context.Context {
-	return context.WithValue(ctx, key{}, read{p, name})
+	g := read{purpose: p, owner: name}
+	if worker, ok := serviceauth.FromContext(ctx); ok {
+		g.worker = worker
+	}
+	return context.WithValue(ctx, key{}, g)
 }
 func Base(ctx context.Context) context.Context                 { return bind(ctx, baseLayer, "base") }
 func Launch(ctx context.Context, name string) context.Context  { return bind(ctx, launch, name) }
@@ -39,14 +45,38 @@ func Profile(ctx context.Context, name string) context.Context { return bind(ctx
 func Secret(ctx context.Context, name string) context.Context  { return bind(ctx, secret, name) }
 func ManagerIndex(ctx context.Context) context.Context         { return bind(ctx, managerIndex, "") }
 func ChallengeIndex(ctx context.Context) context.Context       { return bind(ctx, challengeIndex, "") }
+
+// A worker cannot carry a read across requests or borrow an interactive grant.
+func (r read) matches(ctx context.Context) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	if r.worker.Kind() == 0 {
+		_, worker := serviceauth.FromContext(ctx)
+		return !worker
+	}
+	if !r.worker.Matches(ctx) {
+		return false
+	}
+	if _, mixed := auth.AuthenticatedPrincipalFromContext(ctx); mixed {
+		return false
+	}
+	switch r.worker.Kind() {
+	case serviceauth.SlackWorker:
+		return r.purpose == slack || r.purpose == homeIndex || r.purpose == challengeIndex || r.purpose == launch || r.purpose == profile || r.purpose == baseLayer
+	case serviceauth.Worker:
+		return r.purpose == launch || r.purpose == profile || r.purpose == baseLayer
+	}
+	return false
+}
 func List(ctx context.Context) bool {
 	r, _ := ctx.Value(key{}).(read)
-	return ctx.Err() == nil && (r.purpose == managerIndex || r.purpose == challengeIndex || r.purpose == homeIndex)
+	return r.matches(ctx) && (r.purpose == managerIndex || r.purpose == challengeIndex || r.purpose == homeIndex)
 }
 func Allows(ctx context.Context, name string) bool {
 	r, _ := ctx.Value(key{}).(read)
 	scope := auth.SettingsScope(name)
-	if ctx.Err() != nil || scope == (authzscope.ScopeID{}) {
+	if !r.matches(ctx) || scope == (authzscope.ScopeID{}) {
 		return false
 	}
 	if List(ctx) {

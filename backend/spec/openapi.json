@@ -258,6 +258,66 @@
         }
       }
     },
+    "/admin/audit-events/retention": {
+      "get": {
+        "tags": [
+          "Audit"
+        ],
+        "summary": "Read tenant audit retention (administrator only)",
+        "responses": {
+          "200": {
+            "description": "Retention policy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditRetention"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Audit"
+        ],
+        "summary": "Update tenant audit retention (administrator only)",
+        "responses": {
+          "200": {
+            "description": "Retention policy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditRetention"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "409": {
+            "description": "Stale version"
+          },
+          "400": {
+            "description": "Invalid retention"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuditRetention"
+              }
+            }
+          }
+        }
+      }
+    },
     "/admin/audit-events": {
       "get": {
         "tags": [
@@ -736,6 +796,61 @@
           "schema": { "type": "string" }
         }
       ],
+      "post": {
+        "operationId": "grantTeamMembership",
+        "summary": "Grant direct membership in a ccplant team",
+        "tags": [
+          "Settings"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "principal_id",
+                  "expected_generation"
+                ],
+                "properties": {
+                  "principal_id": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "expected_generation": {
+                    "type": "integer",
+                    "format": "int64",
+                    "minimum": 0
+                  },
+                  "role": {
+                    "type": "string",
+                    "enum": [
+                      "member"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Membership changed"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "403": {
+            "description": "Operation or scope denied"
+          },
+          "404": {
+            "description": "Team not found"
+          },
+          "409": {
+            "description": "Stale generation or sync in progress"
+          }
+        }
+      },
       "get": {
         "summary": "Get persisted team membership",
         "operationId": "getTeamMembers",
@@ -751,6 +866,119 @@
           },
           "403": { "description": "Team access denied" },
           "404": { "description": "Team not found" }
+        }
+      }
+    },
+    "/teams/{team}/members/{principal}": {
+      "parameters": [
+        {
+          "name": "team",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "principal",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "patch": {
+        "operationId": "setTeamMembershipRole",
+        "summary": "Change the role of a direct member",
+        "tags": [
+          "Settings"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "role",
+                  "expected_generation"
+                ],
+                "properties": {
+                  "principal_id": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "role": {
+                    "type": "string",
+                    "enum": [
+                      "member",
+                      "admin"
+                    ]
+                  },
+                  "expected_generation": {
+                    "type": "integer",
+                    "format": "int64",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Membership changed"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "403": {
+            "description": "Operation or scope denied"
+          },
+          "404": {
+            "description": "Team not found"
+          },
+          "409": {
+            "description": "Stale generation or sync in progress"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "revokeTeamMembership",
+        "summary": "Remove direct membership without modifying GitHub",
+        "tags": [
+          "Settings"
+        ],
+        "parameters": [
+          {
+            "name": "expected_generation",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Membership changed"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "403": {
+            "description": "Operation or scope denied"
+          },
+          "404": {
+            "description": "Team not found"
+          },
+          "409": {
+            "description": "Stale generation or sync in progress"
+          }
         }
       }
     },
@@ -5580,7 +5808,7 @@
     "/admin/system-settings": {
       "get": {
         "summary": "Get the current or a historical admin settings snapshot",
-        "description": "Returns the complete versioned system settings document. Secret values are omitted and represented in secret_configured. Requires admin permission.",
+        "description": "Returns the complete versioned system settings document. Secret values are omitted and represented in secret_configured. Requires admin and system_settings:read.",
         "operationId": "getAdminSystemSettings",
         "tags": [
           "Admin Settings"
@@ -5614,7 +5842,7 @@
       },
       "put": {
         "summary": "Create a new admin settings version",
-        "description": "Stores one immutable, complete settings.json snapshot and atomically advances the current head. base_version provides optimistic concurrency control. Omitted secret fields retain their current values.",
+        "description": "Requires admin and system_settings:update. Stores one immutable, complete settings.json snapshot and atomically advances the current head. base_version provides optimistic concurrency control. Omitted secret fields retain their current values.",
         "operationId": "updateAdminSystemSettings",
         "tags": [
           "Admin Settings"
@@ -5655,7 +5883,7 @@
     "/admin/system-settings/versions": {
       "get": {
         "summary": "List admin settings versions",
-        "description": "Lists immutable settings snapshots newest first. Requires admin permission.",
+        "description": "Lists immutable settings snapshots newest first. Requires admin and system_settings:list_versions.",
         "operationId": "listAdminSystemSettingsVersions",
         "tags": [
           "Admin Settings"
@@ -9361,6 +9589,25 @@
           }
         }
       },
+      "AuditRetention": {
+        "type": "object",
+        "required": [
+          "days",
+          "version"
+        ],
+        "properties": {
+          "days": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 3650,
+            "description": "Zero keeps events indefinitely"
+          },
+          "version": {
+            "type": "string",
+            "description": "Current storage revision"
+          }
+        }
+      },
       "AuditEventSummary": {
         "type": "object",
         "required": [
@@ -9417,7 +9664,6 @@
             "required": [
               "method",
               "route",
-              "ip",
               "status"
             ],
             "properties": {
@@ -9434,6 +9680,18 @@
                 "type": "integer"
               }
             }
+          },
+          "scope": {
+            "type": "string",
+            "enum": [
+              "user",
+              "team",
+              "system"
+            ]
+          },
+          "owner": {
+            "type": "string",
+            "description": "Only with audit_event:sensitive"
           }
         }
       },
@@ -9468,14 +9726,38 @@
             "format": "uuid"
           },
           "executor": {
-            "$ref": "#/components/schemas/ExecutorAuditInvocation"
+            "type": "object",
+            "required": [
+              "id",
+              "started_at",
+              "directory"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "started_at": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "directory": {
+                "type": "string"
+              },
+              "args": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "minItems": 1
+              }
+            }
           },
           "api": {
             "type": "object",
             "required": [
               "method",
               "route",
-              "ip",
               "status"
             ],
             "properties": {
@@ -9492,6 +9774,18 @@
                 "type": "integer"
               }
             }
+          },
+          "scope": {
+            "type": "string",
+            "enum": [
+              "user",
+              "team",
+              "system"
+            ]
+          },
+          "owner": {
+            "type": "string",
+            "description": "Only with audit_event:sensitive"
           }
         }
       },
@@ -9617,6 +9911,7 @@
         "type": "object",
         "required": ["principal_id", "login", "sources", "role"],
         "properties": {
+          "direct": { "type": "boolean" },
           "principal_id": { "type": "string" },
           "login": { "type": "string" },
           "role": { "type": "string", "enum": ["admin", "member"] },
@@ -9634,8 +9929,10 @@
       },
       "TeamMembershipState": {
         "type": "object",
-        "required": ["members", "unlinked_external_member_count", "sync"],
+        "required": ["generation", "capabilities", "members", "unlinked_external_member_count", "sync"],
         "properties": {
+          "generation": { "type": "integer", "format": "int64" },
+          "capabilities": { "type": "object", "additionalProperties": { "type": "boolean" } },
           "members": { "type": "array", "items": { "$ref": "#/components/schemas/TeamMember" } },
           "unlinked_external_member_count": { "type": "integer" },
           "sync": {
@@ -13251,6 +13548,13 @@
                 "system_addon:update",
                 "system_addon:delete",
                 "system_addon:approve",
+                "audit_event:list",
+                "audit_event:read",
+                "audit_event:executor_list",
+                "audit_event:executor_read",
+                "audit_event:sensitive",
+                "audit_event:retention_read",
+                "audit_event:retention_update",
                 "codex_auth:config",
                 "antigravity_auth:config",
                 "codex_auth:create",
@@ -13260,6 +13564,9 @@
                 "codex_auth:cancel",
                 "antigravity_auth:cancel",
                 "codex_auth:exchange",
+                "system_settings:read",
+                "system_settings:list_versions",
+                "system_settings:update",
                 "memory:save",
                 "memory:search",
                 "memory:read",

@@ -7,6 +7,7 @@ import (
 
 	"github.com/oklog/ulid/v2"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"github.com/takutakahashi/agentapi-proxy/internal/serviceauth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
 )
 
@@ -45,6 +46,9 @@ type SettingsGrant struct {
 }
 
 func AuthorizeSettings(ctx context.Context, name string, op entities.Permission) (SettingsGrant, bool) {
+	if _, service := serviceauth.FromContext(ctx); service {
+		return SettingsGrant{}, false
+	}
 	actor, ok := AuthenticatedPrincipalFromContext(ctx)
 	if !ok || ctx.Err() != nil || !slices.Contains(entities.SettingsPermissions(), op) || !actor.HasPermission(op) {
 		return SettingsGrant{}, false

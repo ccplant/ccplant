@@ -87,6 +87,13 @@ scenarios:
     package: ./scenarios/api
     test: TestTeamPermissions
     timeout: 3m
+  - id: api.settings.team-membership
+    category: settings
+    description: 新規チームで直接所属の追加・ロール更新・解除、越境拒否、世代競合と API トークン失効を確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestTeamMembershipAuthorization
+    timeout: 3m
   - id: api.settings.team-creator-access
     category: settings
     description: 非管理者が作成直後にチームの admin メンバーとして登録され、チームとその Settings・Credentials を操作でき、チーム削除後は所属が解除され読み書きが拒否されることを検証する
@@ -411,6 +418,13 @@ scenarios:
       manager_id: ""
       auth_challenge_fixture: false
       manager_namespace: ""
+  - id: api.auth.worker-permissions
+    category: auth
+    description: 管理者と個人トークンが内部 Worker の在庫・リース・資格情報を操作できないことを確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestWorkerPermissions
+    timeout: 2m
   - id: api.auth.api-token-permissions
     category: auth
     description: 個人・チーム API トークンの権限上限、越境拒否、管理者要件、メタデータと失効を検証する
@@ -809,6 +823,13 @@ scenarios:
     test: TestServerBinarySplit
     timeout: 3m
     capabilities: [kubernetes-provisioner-server-fixture]
+  - id: api.auth.audit-permissions
+    category: auth
+    description: 専用Previewで監査イベントの操作別権限・機微情報・チーム越境拒否・失効・保持日数を変えない競合確認
+    kind: go-test
+    package: ./scenarios/api
+    test: TestAuditPermissions
+    timeout: 2m
   - id: api.session.audit-events
     category: session
     description: API の応答と IP、および実 Session の executor 経由の Bash が KV に記録されることを確認する
@@ -1483,6 +1504,13 @@ scenarios:
     package: ./scenarios/api
     test: TestSessionProfilesList
     timeout: 30s
+  - id: api.settings.system-settings-grant
+    category: settings
+    description: 管理者とシステム設定の操作別権限、失効、版競合を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSystemSettingsGrant
+    timeout: 2m
   - id: api.settings.memory-grant
     category: settings
     description: 個人とチームのテスト用 Memory で操作別権限、越境拒否、版競合、失効を確認する

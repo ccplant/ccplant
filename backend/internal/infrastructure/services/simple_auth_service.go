@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -31,6 +32,7 @@ type apiTokenRecord struct {
 	legacyCodexPermissions            bool
 	legacyAntigravityPermissions      bool
 	legacyTeamPermissions             bool
+	legacyMembershipPermissions       bool
 	legacySessionSecretPermissions    bool
 	legacySandboxDomainPermissions    bool
 	legacySandboxPolicyPermissions    bool
@@ -247,6 +249,7 @@ func (s *SimpleAuthService) ReconcileAPITokens(ctx context.Context) error {
 			legacyCodexPermissions:            t.HasLegacyCodexPermissions(),
 			legacyAntigravityPermissions:      t.HasLegacyAntigravityPermissions(),
 			legacyTeamPermissions:             t.HasLegacyTeamPermissions(),
+			legacyMembershipPermissions:       t.HasLegacyMembershipPermissions(),
 			legacySessionSecretPermissions:    t.HasLegacySessionSecretPermissions(),
 			legacySandboxDomainPermissions:    t.HasLegacySandboxDomainPermissions(),
 			legacySandboxPolicyPermissions:    t.HasLegacySandboxPolicyPermissions(),
@@ -304,6 +307,7 @@ func (s *SimpleAuthService) SetTeamMembershipResolver(repo repositories.TeamConf
 func (s *SimpleAuthService) resolveTeamMemberships(ctx context.Context, user *entities.User, memberships []entities.GitHubTeamMembership) error {
 	s.mu.RLock()
 	repo := s.teamConfigRepo
+	membershipsSource := s.githubMembershipResolver
 	rules := append([]config.TeamDiscoveryRule(nil), s.teamDiscovery...)
 	s.mu.RUnlock()
 	if repo == nil {
@@ -313,6 +317,28 @@ func (s *SimpleAuthService) resolveTeamMemberships(ctx context.Context, user *en
 	teamIDs, resolved, err := resolver.ResolveForPrincipal(ctx, memberships, string(user.ID()))
 	if err != nil {
 		return err
+	}
+	if direct, ok := membershipsSource.(interface {
+		DirectTeamIDs(context.Context, string) ([]string, error)
+	}); ok {
+		ids, readErr := direct.DirectTeamIDs(ctx, string(user.ID()))
+		if readErr != nil {
+			return readErr
+		}
+		for _, id := range ids {
+			t, findErr := repo.FindByTeamID(ctx, id)
+			if findErr == nil && t != nil && t.TeamID() == id && t.PrincipalID() == id && len(t.OwnerIDs()) > 0 {
+				if !resolved {
+					for _, m := range memberships {
+						teamIDs = append(teamIDs, m.Organization+"/"+m.TeamSlug)
+					}
+				}
+				teamIDs = append(teamIDs, id)
+				resolved = true
+			}
+		}
+		slices.Sort(teamIDs)
+		teamIDs = slices.Compact(teamIDs)
 	}
 	if resolved {
 		user.SetResolvedTeamIDs(teamIDs)
@@ -357,8 +383,33 @@ func (s *SimpleAuthService) ValidateAPIKey(ctx context.Context, apiKey string) (
 	// Resolve ownership from storage on a request-local user.
 	user = user.Clone()
 	var memberships []entities.GitHubTeamMembership
-	if githubInfo := user.GitHubInfo(); githubInfo != nil {
-		memberships = githubInfo.Teams()
+	s.mu.RLock()
+	source, provider := s.githubMembershipResolver, s.githubProvider
+	s.mu.RUnlock()
+	if resolver, ok := source.(interface {
+		ApplicationMemberships(context.Context, string) ([]auth.GitHubTeamMembership, bool, error)
+	}); ok {
+		external, builtIn, loadErr := resolver.ApplicationMemberships(ctx, string(user.ID()))
+		if loadErr != nil {
+			external = nil
+			builtIn = false
+		}
+		if builtIn && provider != nil {
+			if teams, found, err := provider.CachedTeamMemberships(ctx, string(user.ID())); err == nil && found {
+				external = append(external, teams...)
+			}
+		}
+		for _, team := range external {
+			memberships = append(memberships, entities.GitHubTeamMembership{ConnectionID: team.ConnectionID, Organization: team.Organization, TeamSlug: team.TeamSlug, TeamName: team.TeamName, Role: team.Role})
+		}
+		if info := user.GitHubInfo(); info != nil {
+			copy := *info
+			user.SetGitHubInfo(&copy, memberships)
+		} else if len(memberships) > 0 {
+			user.SetGitHubInfo(entities.NewGitHubUserInfo(0, string(user.ID()), "", "", "", "", ""), memberships)
+		}
+	} else if info := user.GitHubInfo(); info != nil {
+		memberships = info.Teams()
 	}
 	if err := s.resolveTeamMemberships(ctx, user, memberships); err != nil {
 		return nil, fmt.Errorf("resolve ccplant team memberships: %w", err)
@@ -477,6 +528,7 @@ func (s *SimpleAuthService) authenticateAPITokenRepositoryMiss(ctx context.Conte
 		legacyCodexPermissions:            token.HasLegacyCodexPermissions(),
 		legacyAntigravityPermissions:      token.HasLegacyAntigravityPermissions(),
 		legacyTeamPermissions:             token.HasLegacyTeamPermissions(),
+		legacyMembershipPermissions:       token.HasLegacyMembershipPermissions(),
 		legacySessionSecretPermissions:    token.HasLegacySessionSecretPermissions(),
 		legacySandboxDomainPermissions:    token.HasLegacySandboxDomainPermissions(),
 		legacySandboxPolicyPermissions:    token.HasLegacySandboxPolicyPermissions(),
@@ -551,6 +603,9 @@ func validateAPITokenRecord(ctx context.Context, rec *apiTokenRecord, localUsers
 			if rec.legacyTeamPermissions && user.IsAdmin() {
 				user.SetPermissions(entities.InheritLegacyTeamPermissions(user.Permissions(), true))
 			}
+			if rec.legacyMembershipPermissions && user.IsAdmin() {
+				user.SetPermissions(entities.InheritLegacyMembershipPermissions(user.Permissions(), true))
+			}
 			if rec.legacySessionSecretPermissions && user.IsAdmin() {
 				user.SetPermissions(entities.InheritLegacySessionSecretPermissions(user.Permissions(), true))
 				user.SetPermissions(entities.InheritLegacyOneTimeSecretPermissions(user.Permissions()))
@@ -619,6 +674,7 @@ func (s *SimpleAuthService) LoadAPIToken(ctx context.Context, token *entities.AP
 		legacyCodexPermissions:            token.HasLegacyCodexPermissions(),
 		legacyAntigravityPermissions:      token.HasLegacyAntigravityPermissions(),
 		legacyTeamPermissions:             token.HasLegacyTeamPermissions(),
+		legacyMembershipPermissions:       token.HasLegacyMembershipPermissions(),
 		legacySessionSecretPermissions:    token.HasLegacySessionSecretPermissions(),
 		legacySandboxDomainPermissions:    token.HasLegacySandboxDomainPermissions(),
 		legacySandboxPolicyPermissions:    token.HasLegacySandboxPolicyPermissions(),
@@ -935,7 +991,8 @@ func (s *SimpleAuthService) authenticateWithToken(ctx context.Context, token str
 			s.mu.RUnlock()
 
 			if exists {
-				// Update existing user with latest GitHub info, teams, and role
+				// Avoid mutating another request or extending its cached membership.
+				existingUser = existingUser.Clone()
 				existingUser.SetGitHubInfo(githubInfo, teams)
 				if userContext.Role != "" {
 					if err := existingUser.SetRoles([]entities.Role{entities.Role(userContext.Role)}); err != nil {

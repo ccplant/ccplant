@@ -70,6 +70,8 @@
 
 `frontend.auth.github-app-user-organizations` は GitHub App user Connection の作成・編集画面で、入力欄に残った org が保存リクエストに含まれ、既存割り当てとの競合時に API のメッセージが表示されることを確認します。テストログインの完了がログイン画面に表示され、ログイン Cookie が作成されないことも検証します。API の応答はブラウザー内で差し替えます。
 
+`api.auth.audit-permissions` は専用 Preview に限り、一時チーム・トークンを作成後に削除します。保持日数を変えずに設定の版を進め、同じ旧版による変更の拒否を検証します。
+
 `api.auth.addon-permissions` は専用 Preview の API origin（https://ccplant-api-pr-番号.fly.dev） を addon_manifest_origin に指定し、一時チームとトークンで承認・実行・失効と越境拒否を検証します。同一 origin を使うシステム Addon テストは順番に実行してください。
 
 `api.auth.sandbox-domain-permissions` は、一時ポリシーと個人トークンで観測結果の読み取りと除外リストの更新の分離、旧権限だけの新規トークンの拒否、失効を確認します。失効済みトークンと有効な主体で同時に置換し、有効な一方の一覧だけが残ることも確認します。作成したポリシーとトークンは削除します。`api.auth.sandbox-domain-team-scope` は一時チームとチームトークンを作成し、所属チームからの取得・更新と、別チームからの拒否を確認します。`api.auth.sandbox-domain-policy-transfer` は個人ポリシーの集計をチーム移譲の前後で照合し、dry-run で移譲されないことと親ポリシー削除後の取得拒否を検証します。
@@ -476,3 +478,7 @@ go test -tags=e2e -v ./scenarios/api -run '^TestSessionPersistenceSuspendResume$
 専用 Preview で一時的な管理者・一般ユーザー、各トークン、ログイン画面に表示しない架空の Google 接続を作成する。旧権限の拒否、管理者要件、本人の連携開始、接続無効化、state の再利用拒否、トークン削除後の拒否を検証する。実在ユーザーは連携しない。無効化後にダミーのコードで callback を呼び、外部交換前に拒否されることを確認する。作成した主体、接続、トークン、ユーザーは終了時に削除する。
 
 `api.settings.memory-grant` は一意なテスト用データを個人・チーム別に保存し、検索・参照、他チームの拒否、更新・削除時の版競合、トークン取消後の拒否を確認します。検索はテストのマーカーに限定し、作成した ID のみを削除します。
+
+`api.settings.team-membership` は管理者認証でテスト専用ユーザーとチーム、短期トークンを作成し、直接付与、ロール変更、競合、解除時のチームスコープとトークン失効を確認します。GitHub の所属や外部サービスを変更せず、テスト後に作成データを削除します。
+
+`api.settings.system-settings-grant` は専用 Preview の管理者で一時トークンを発行し、参照・履歴一覧・更新の分離、失効、版競合を確認します。実環境の設定を保存しないよう更新には一致しない基底版を使用します。
