@@ -52,6 +52,7 @@ type APIToken struct {
 	legacyAntigravityPermissions      bool
 	legacyTeamPermissions             bool
 	legacyMembershipPermissions       bool
+	legacyRunnerPermissions           bool
 	legacySessionSecretPermissions    bool
 	legacySandboxDomainPermissions    bool
 	legacySandboxPolicyPermissions    bool
@@ -199,6 +200,9 @@ func (t *APIToken) IsExpiredAt(now time.Time) bool {
 // HasPermission reports whether the token grants the given permission. The
 // legacy admin shortcut does not apply to token management.
 func (t *APIToken) HasPermission(p Permission) bool {
+	if slices.Contains(RunnerPermissions(), p) {
+		return slices.Contains(t.permissions, p) && (p == PermissionRunnerLogs || slices.Contains(t.permissions, PermissionAdmin))
+	}
 	if GitHubConnectionLegacyPermission(p) != "" {
 		return slices.Contains(t.permissions, p)
 	}
@@ -319,6 +323,7 @@ func (t *APIToken) HasLegacyCredentialPermissions() bool {
 	return t.legacyCredentialPermissions
 }
 
+func (t *APIToken) MarkLegacyRunnerPermissions()         { t.legacyRunnerPermissions = true }
 func (t *APIToken) MarkLegacySharePermissions()          { t.legacySharePermissions = true }
 func (t *APIToken) MarkLegacyAPITokenPermissions()       { t.legacyAPITokenPermissions = true }
 func (t *APIToken) MarkLegacyTeamPermissions()           { t.legacyTeamPermissions = true }
@@ -340,6 +345,7 @@ func (t *APIToken) HasLegacyCodexPermissions() bool         { return t.legacyCod
 func (t *APIToken) HasLegacyAntigravityPermissions() bool   { return t.legacyAntigravityPermissions }
 func (t *APIToken) HasLegacyTeamPermissions() bool          { return t.legacyTeamPermissions }
 func (t *APIToken) HasLegacyMembershipPermissions() bool    { return t.legacyMembershipPermissions }
+func (t *APIToken) HasLegacyRunnerPermissions() bool        { return t.legacyRunnerPermissions }
 func (t *APIToken) HasLegacySessionSecretPermissions() bool { return t.legacySessionSecretPermissions }
 
 func (t *APIToken) MarkLegacySettingsSecretPermissions() {

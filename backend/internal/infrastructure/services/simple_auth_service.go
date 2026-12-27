@@ -35,6 +35,7 @@ type apiTokenRecord struct {
 	legacyAntigravityPermissions      bool
 	legacyTeamPermissions             bool
 	legacyMembershipPermissions       bool
+	legacyRunnerPermissions           bool
 	legacySessionSecretPermissions    bool
 	legacySandboxDomainPermissions    bool
 	legacySandboxPolicyPermissions    bool
@@ -254,6 +255,7 @@ func (s *SimpleAuthService) ReconcileAPITokens(ctx context.Context) error {
 			legacyAntigravityPermissions:      t.HasLegacyAntigravityPermissions(),
 			legacyTeamPermissions:             t.HasLegacyTeamPermissions(),
 			legacyMembershipPermissions:       t.HasLegacyMembershipPermissions(),
+			legacyRunnerPermissions:           t.HasLegacyRunnerPermissions(),
 			legacySessionSecretPermissions:    t.HasLegacySessionSecretPermissions(),
 			legacySandboxDomainPermissions:    t.HasLegacySandboxDomainPermissions(),
 			legacySandboxPolicyPermissions:    t.HasLegacySandboxPolicyPermissions(),
@@ -535,6 +537,7 @@ func (s *SimpleAuthService) authenticateAPITokenRepositoryMiss(ctx context.Conte
 		legacyAntigravityPermissions:      token.HasLegacyAntigravityPermissions(),
 		legacyTeamPermissions:             token.HasLegacyTeamPermissions(),
 		legacyMembershipPermissions:       token.HasLegacyMembershipPermissions(),
+		legacyRunnerPermissions:           token.HasLegacyRunnerPermissions(),
 		legacySessionSecretPermissions:    token.HasLegacySessionSecretPermissions(),
 		legacySandboxDomainPermissions:    token.HasLegacySandboxDomainPermissions(),
 		legacySandboxPolicyPermissions:    token.HasLegacySandboxPolicyPermissions(),
@@ -618,6 +621,9 @@ func validateAPITokenRecord(ctx context.Context, rec *apiTokenRecord, localUsers
 			if rec.legacyMembershipPermissions && user.IsAdmin() {
 				user.SetPermissions(entities.InheritLegacyMembershipPermissions(user.Permissions(), true))
 			}
+			if rec.legacyRunnerPermissions && user.IsAdmin() {
+				user.SetPermissions(entities.InheritLegacyRunnerPermissions(user.Permissions(), true))
+			}
 			if rec.legacySessionSecretPermissions && user.IsAdmin() {
 				user.SetPermissions(entities.InheritLegacySessionSecretPermissions(user.Permissions(), true))
 				user.SetPermissions(entities.InheritLegacyOneTimeSecretPermissions(user.Permissions()))
@@ -689,6 +695,7 @@ func (s *SimpleAuthService) LoadAPIToken(ctx context.Context, token *entities.AP
 		legacyAntigravityPermissions:      token.HasLegacyAntigravityPermissions(),
 		legacyTeamPermissions:             token.HasLegacyTeamPermissions(),
 		legacyMembershipPermissions:       token.HasLegacyMembershipPermissions(),
+		legacyRunnerPermissions:           token.HasLegacyRunnerPermissions(),
 		legacySessionSecretPermissions:    token.HasLegacySessionSecretPermissions(),
 		legacySandboxDomainPermissions:    token.HasLegacySandboxDomainPermissions(),
 		legacySandboxPolicyPermissions:    token.HasLegacySandboxPolicyPermissions(),

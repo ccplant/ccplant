@@ -552,7 +552,7 @@ func TestAPITokenSandboxDomainPermissionVersion(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "org/team", restored.TeamID())
 		if version == sandboxDomainPermissionVersion {
-			want := entities.InheritLegacyStoragePermissions(entities.InheritLegacyMembershipPermissions(entities.InheritLegacyTeamPermissions(entities.InheritLegacySharePermissions(entities.InheritLegacyAPITokenPermissions(entities.InheritLegacySessionPoolPermissions(permissions, false), false)), false), false))
+			want := entities.InheritLegacyStoragePermissions(entities.InheritLegacyRunnerPermissions(entities.InheritLegacyMembershipPermissions(entities.InheritLegacyTeamPermissions(entities.InheritLegacySharePermissions(entities.InheritLegacyAPITokenPermissions(entities.InheritLegacySessionPoolPermissions(permissions, false), false)), false), false), false))
 			want = entities.InheritLegacyGoogleConnectionPermissions(want, false)
 			want = entities.InheritLegacySessionSecretPermissions(want, false)
 			want = entities.InheritLegacyCredentialPermissions(want, false)
@@ -1477,6 +1477,37 @@ func TestSessionPoolPermissionVersion(t *testing.T) {
 					}
 				}
 				require.Equal(t, want, restored.HasPermission(p), "v%d mask=%d permission=%s", v, mask, p)
+			}
+		}
+	}
+}
+
+func TestRunnerPermissionVersion(t *testing.T) {
+	repo := NewKubernetesAPITokenRepository(fake.NewSimpleClientset(), "test")
+	secret, err := repo.toSecret(newTestPersonalToken("runner", "fixture-runner"))
+	require.NoError(t, err)
+	var m apiTokenMetadataJSON
+	require.NoError(t, json.Unmarshal(secret.Data[SecretKeyAPITokenMetadata], &m))
+	require.GreaterOrEqual(t, m.PermissionVersion, 32)
+	for v := 0; v <= 32; v++ {
+		for mask := 0; mask < 64; mask++ {
+			m.PermissionVersion = v
+			m.Permissions = nil
+			for i, p := range append(entities.RunnerPermissions(), entities.PermissionSessionRead, entities.PermissionAdmin) {
+				if mask&(1<<i) != 0 {
+					m.Permissions = append(m.Permissions, string(p))
+				}
+			}
+			secret.Data[SecretKeyAPITokenMetadata], err = json.Marshal(m)
+			require.NoError(t, err)
+			tok, err := repo.fromSecret(secret)
+			require.NoError(t, err)
+			for i, p := range entities.RunnerPermissions() {
+				want := mask&(1<<i) != 0 && (i == 0 || mask&32 != 0)
+				if v < 32 {
+					want = i == 0 && mask&16 != 0 || i != 0 && mask&32 != 0
+				}
+				require.Equal(t, want, tok.HasPermission(p), "v%d mask=%d %s", v, mask, p)
 			}
 		}
 	}
