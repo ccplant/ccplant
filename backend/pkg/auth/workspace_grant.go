@@ -20,16 +20,16 @@ type workspaceOperation interface {
 }
 
 type workspaceTarget struct {
-	id, owner, team, version, uid, source, snapshot string
-	scope                                           entities.ResourceScope
-	created                                         time.Time
+	id, owner, team, version, uid, source, snapshot, status string
+	scope                                                   entities.ResourceScope
+	created                                                 time.Time
 }
 
 func workspaceIdentity(template *entities.SessionContextTemplate) workspaceTarget {
 	return workspaceTarget{
 		id: template.ID, owner: template.OwnerUserID, team: template.TeamID,
 		version: template.ResourceVersion, uid: template.StorageUID, source: template.SourceSessionID,
-		snapshot: template.SnapshotID, scope: template.Scope, created: template.CreatedAt.UTC(),
+		status: template.Status, snapshot: template.SnapshotID, scope: template.Scope, created: template.CreatedAt.UTC(),
 	}
 }
 

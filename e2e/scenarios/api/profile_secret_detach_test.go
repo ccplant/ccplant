@@ -75,7 +75,25 @@ func TestProfileSecretDetach(t *testing.T) {
 	profilePath := "/session-profiles/" + url.PathEscape(created.ID)
 	cleanup(profilePath)
 
-	request(t, c, http.MethodDelete, secretsPath+"/"+url.PathEscape(deletedID), nil, nil, http.StatusNoContent)
+	secretPath := secretsPath + "/" + url.PathEscape(deletedID)
+	for _, allow := range []bool{false, true} {
+		permissions := []string{"session:create"}
+		want := http.StatusForbidden
+		if allow {
+			permissions = append(permissions, "session_profile:secret_detach")
+			want = http.StatusNoContent
+		}
+		var token tokenStateCreateResponse
+		request(t, c, http.MethodPost, "/api-tokens", map[string]any{
+			"name": apitest.UniqueName(), "scope": "personal", "permissions": permissions,
+			"expires_at": time.Now().Add(10 * time.Minute).UTC().Format(time.RFC3339),
+		}, &token, http.StatusCreated)
+		if token.Token.ID == "" || token.PlaintextToken == "" {
+			t.Fatal("missing personal token")
+		}
+		cleanup("/api-tokens/" + url.PathEscape(token.Token.ID))
+		request(t, c.WithBearer(token.PlaintextToken), http.MethodDelete, secretPath, nil, nil, want)
+	}
 	var updated profile
 	request(t, c, http.MethodGet, profilePath, nil, &updated, http.StatusOK)
 	if !slices.Equal(updated.Config.SecretIDs, []string{retainedID}) ||

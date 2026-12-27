@@ -436,6 +436,7 @@ func TestAPITokenProfilePermissionVersion(t *testing.T) {
 			current, err := repo.fromSecret(secret)
 			require.NoError(t, err)
 			require.NotContains(t, current.Permissions(), entities.PermissionProfileUpdate)
+			require.NotContains(t, current.Permissions(), entities.PermissionProfileSecretDetach)
 			require.NotContains(t, current.Permissions(), entities.PermissionWorkspaceRead)
 			require.NotContains(t, current.Permissions(), entities.PermissionWorkspaceUse)
 			require.NotContains(t, current.Permissions(), entities.PermissionProfileRead)
@@ -470,6 +471,8 @@ func TestAPITokenProfilePermissionVersion(t *testing.T) {
 			previous, err := repo.fromSecret(secret)
 			require.NoError(t, err)
 			require.NotContains(t, previous.Permissions(), entities.PermissionProfileRead)
+			require.Equal(t, tc.write, previous.HasPermission(entities.PermissionProfileSecretDetach))
+			require.Equal(t, tc.write, legacy.HasPermission(entities.PermissionProfileSecretDetach))
 			require.Equal(t, tc.token.Scope() == entities.APITokenScopeUser,
 				slices.Contains(previous.Permissions(), entities.PermissionPersonalAPIKeyRead))
 			require.Equal(t, tc.token.Scope() == entities.APITokenScopeUser,
@@ -589,5 +592,23 @@ func TestAPITokenSessionSecretPermissionVersion(t *testing.T) {
 				require.Equal(t, version == 7 || mask&2 != 0, got.HasPermission(entities.PermissionSessionSecretReauthorize))
 			}
 		}
+	}
+}
+
+func TestAPITokenProfilePermissionVersionUnknownDetach(t *testing.T) {
+	repo := NewKubernetesAPITokenRepository(fake.NewSimpleClientset(), "test")
+	secret, err := repo.toSecret(newTestPersonalToken("reader", "test-read-token"))
+	require.NoError(t, err)
+	var metadata apiTokenMetadataJSON
+	require.NoError(t, json.Unmarshal(secret.Data[SecretKeyAPITokenMetadata], &metadata))
+	metadata.Permissions = []string{string(entities.PermissionProfileCopy), string(entities.PermissionProfileSecretDetach)}
+	for version := 0; version <= profileSecretDetachPermissionVersion; version++ {
+		metadata.PermissionVersion = version
+		secret.Data[SecretKeyAPITokenMetadata], err = json.Marshal(metadata)
+		require.NoError(t, err)
+		restored, err := repo.fromSecret(secret)
+		require.NoError(t, err)
+		require.True(t, restored.HasPermission(entities.PermissionProfileCopy))
+		require.Equal(t, version == profileSecretDetachPermissionVersion, restored.HasPermission(entities.PermissionProfileSecretDetach), "version %d", version)
 	}
 }

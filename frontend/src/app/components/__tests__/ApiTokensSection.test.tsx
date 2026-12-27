@@ -282,11 +282,12 @@ describe('ApiTokensSection — create (POST /api-tokens)', () => {
 
     const labels = [
       'session:create', 'session:read', 'session:update', 'session:delete',
+      'session_secret:list', 'session_secret:create', 'session_secret:reauthorize',
       'session_profile:read', 'session_profile:create', 'session_profile:update',
       'session_profile:delete', 'session_profile:rollback', 'session_profile:copy',
       'workspace:list', 'workspace:read', 'workspace:create', 'workspace:import',
       'workspace:update', 'workspace:delete', 'workspace:use',
-      'session_profile:transfer', 'personal_api_key:read', 'personal_api_key:issue', 'personal_api_key:revoke', 'admin',
+      'session_profile:transfer', 'session_profile:secret_detach', 'personal_api_key:read', 'personal_api_key:issue', 'personal_api_key:revoke', 'admin',
       'github_connection:list',
       'github_connection:create',
       'github_connection:read',

@@ -60,6 +60,7 @@ const (
 // User represents a user domain entity
 type User struct {
 	namedAPIToken   bool
+	profileDefaults []Permission
 	id              UserID
 	userType        UserType
 	username        string
@@ -204,49 +205,55 @@ type GitHubTeamMembership struct {
 // NewUser creates a new user
 func NewUser(id UserID, userType UserType, username string) *User {
 	now := time.Now()
-	return &User{
+	user := &User{
 		id:          id,
 		userType:    userType,
 		username:    username,
 		status:      UserStatusActive,
 		roles:       []Role{RoleUser},
-		permissions: []Permission{PermissionSessionCreate, PermissionSessionRead},
+		permissions: append([]Permission{PermissionSessionCreate, PermissionSessionRead}, WorkspacePermissions()...),
 		createdAt:   now,
 		lastUsedAt:  &now,
 	}
+	user.refreshProfileDefaults()
+	return user
 }
 
 // NewGitHubUser creates a new GitHub user
 func NewGitHubUser(id UserID, username, email string, githubInfo *GitHubUserInfo) *User {
 	now := time.Now()
-	return &User{
+	user := &User{
 		id:          id,
 		userType:    UserTypeGitHub,
 		username:    username,
 		email:       &email,
 		status:      UserStatusActive,
 		roles:       []Role{RoleUser},
-		permissions: []Permission{PermissionSessionCreate, PermissionSessionRead},
+		permissions: append([]Permission{PermissionSessionCreate, PermissionSessionRead}, WorkspacePermissions()...),
 		createdAt:   now,
 		lastUsedAt:  &now,
 		githubInfo:  githubInfo,
 	}
+	user.refreshProfileDefaults()
+	return user
 }
 
 // NewServiceAccountUser creates a new service account user
 func NewServiceAccountUser(id UserID, teamID string, permissions []Permission) *User {
 	now := time.Now()
-	return &User{
+	user := &User{
 		id:          id,
 		userType:    UserTypeServiceAccount,
 		username:    string(id),
 		status:      UserStatusActive,
 		roles:       []Role{RoleUser},
-		permissions: permissions,
+		permissions: slices.Clone(permissions),
 		createdAt:   now,
 		lastUsedAt:  &now,
 		teamID:      teamID,
 	}
+	user.refreshProfileDefaults()
+	return user
 }
 
 // ID returns the user ID
@@ -362,6 +369,7 @@ func (u *User) SetRoles(roles []Role) error {
 func (u *User) SetPermissions(permissions []Permission) {
 	u.permissions = make([]Permission, len(permissions))
 	copy(u.permissions, permissions)
+	u.refreshProfileDefaults()
 }
 
 // AddPermission adds a permission to the user
@@ -373,6 +381,7 @@ func (u *User) AddPermission(permission Permission) {
 		}
 	}
 	u.permissions = append(u.permissions, permission)
+	u.refreshProfileDefaults()
 }
 
 // RemovePermission removes a permission from the user
@@ -380,6 +389,7 @@ func (u *User) RemovePermission(permission Permission) {
 	for i, p := range u.permissions {
 		if p == permission {
 			u.permissions = append(u.permissions[:i], u.permissions[i+1:]...)
+			u.refreshProfileDefaults()
 			return
 		}
 	}
@@ -434,13 +444,11 @@ func (u *User) HasPermission(permission Permission) bool {
 		}
 		return slices.Contains(u.GitHubConnectionPermissions(), permission)
 	}
-	if legacy := legacyWorkspacePermission(permission); legacy != "" {
-		return u.IsAdmin() || slices.Contains(u.permissions, permission) ||
-			(!u.namedAPIToken && slices.Contains(u.permissions, legacy))
+	if slices.Contains(WorkspacePermissions(), permission) {
+		return (!u.namedAPIToken && u.IsAdmin()) || slices.Contains(u.permissions, permission)
 	}
-	if legacy := legacyProfilePermission(permission); legacy != "" || permission == PermissionProfileTransfer {
-		return u.IsAdmin() || slices.Contains(u.permissions, permission) ||
-			(!u.namedAPIToken && legacy != "" && slices.Contains(u.permissions, legacy))
+	if slices.Contains(ProfilePermissions(), permission) {
+		return (!u.namedAPIToken && u.IsAdmin()) || slices.Contains(u.permissions, permission) || slices.Contains(u.profileDefaults, permission)
 	}
 	if permission == PermissionPersonalAPIKeyRevoke {
 		return u.UserType() != UserTypeServiceAccount && (u.IsAdmin() || slices.Contains(u.permissions, permission))
