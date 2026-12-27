@@ -35,7 +35,7 @@ func CheckpointCredential(hash, manager, session string, generation int64) strin
 		return ""
 	}
 	mac := hmac.New(sha256.New, key)
-	fmt.Fprintf(mac, "ccplant/checkpoint/v1/%q/%q/%d", manager, session, generation)
+	_, _ = fmt.Fprintf(mac, "ccplant/checkpoint/v1/%q/%q/%d", manager, session, generation)
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
