@@ -25,8 +25,10 @@ import (
 	runnerstore "github.com/takutakahashi/agentapi-proxy/internal/infrastructure/sessionrunner"
 	"github.com/takutakahashi/agentapi-proxy/internal/interfaces/controllers"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/services"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
+	"github.com/takutakahashi/agentapi-proxy/pkg/config"
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
 	"k8s.io/client-go/kubernetes/fake"
 )
@@ -546,6 +548,15 @@ func routeContext(e *echo.Echo, method, path, sessionID string) (echo.Context, *
 	return ctx, rec
 }
 
+type sandboxDomainAuthService struct {
+	services.AuthService
+	user *entities.User
+}
+
+func (s sandboxDomainAuthService) ValidateAPIKey(context.Context, string) (*entities.User, error) {
+	return s.user, nil
+}
+
 func TestGetSessionSandboxDomainsRoutesToExternalRuntime(t *testing.T) {
 	manager := &fakeSessionManager{sessions: map[string]*fakeSession{}}
 	tunnel := &sandboxDomainTunnel{}
@@ -560,7 +571,12 @@ func TestGetSessionSandboxDomainsRoutesToExternalRuntime(t *testing.T) {
 	)
 	ctx, recorder := routeContext(echo.New(), http.MethodGet, "/sessions/public-id/sandbox-domains", "public-id")
 
-	require.NoError(t, controller.GetSessionSandboxDomains(ctx))
+	user := entities.NewUser("user-1", entities.UserTypeRegular, "user-1")
+	user.MarkNamedAPIToken()
+	user.AddPermission(entities.PermissionSandboxDomainReadSession)
+	ctx.Request().Header.Set("X-API-Key", "sandbox-domain-test")
+	service := sandboxDomainAuthService{user: user}
+	require.NoError(t, auth.AuthMiddleware(&config.Config{}, service)(controller.GetSessionSandboxDomains)(ctx))
 	require.Equal(t, http.StatusOK, recorder.Code)
 	require.Equal(t, "manager-a", tunnel.managerID)
 	require.Equal(t, "public-id", tunnel.sessionID)

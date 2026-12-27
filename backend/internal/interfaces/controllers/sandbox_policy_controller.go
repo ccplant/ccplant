@@ -322,7 +322,9 @@ func (c *SandboxPolicyController) UpdateIgnoredDomains(ctx echo.Context) error {
 		}
 		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to get sandbox policy")
 	}
-	if !c.canModify(user, policy) {
+	requestCtx := ctx.Request().Context()
+	grant, ok := auth.AuthorizeSandboxPolicyDomainsReplaceIgnored(requestCtx, auth.SandboxPolicyDomainTarget(policy))
+	if !ok {
 		return echo.NewHTTPError(http.StatusForbidden, "Access denied")
 	}
 
@@ -331,8 +333,11 @@ func (c *SandboxPolicyController) UpdateIgnoredDomains(ctx echo.Context) error {
 		return echo.NewHTTPError(http.StatusBadRequest, "Invalid request body")
 	}
 
-	data, err := c.domainRepo.ReplaceIgnored(ctx.Request().Context(), policy.ID(), req.Ignored, time.Now())
+	data, err := c.domainRepo.ReplaceIgnored(ctx.Request().Context(), policy.ID(), req.Ignored, time.Now(), grant)
 	if err != nil {
+		if errors.Is(err, portrepos.ErrSandboxDomainTargetChanged) {
+			return echo.NewHTTPError(http.StatusConflict, err.Error())
+		}
 		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to update ignored domains")
 	}
 
@@ -387,12 +392,17 @@ func (c *SandboxPolicyController) GetSandboxPolicyDomains(ctx echo.Context) erro
 		}
 		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to get sandbox policy")
 	}
-	if !c.canAccess(user, policy) {
+	requestCtx := ctx.Request().Context()
+	grant, ok := auth.AuthorizeSandboxPolicyDomainsRead(requestCtx, auth.SandboxPolicyDomainTarget(policy))
+	if !ok {
 		return echo.NewHTTPError(http.StatusNotFound, "Sandbox policy not found")
 	}
 
-	data, err := c.domainRepo.Get(ctx.Request().Context(), policy.ID())
+	data, err := c.domainRepo.Get(ctx.Request().Context(), policy.ID(), grant)
 	if err != nil {
+		if errors.Is(err, portrepos.ErrSandboxDomainTargetChanged) {
+			return echo.NewHTTPError(http.StatusConflict, err.Error())
+		}
 		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to read domain data")
 	}
 

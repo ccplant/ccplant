@@ -302,6 +302,20 @@ scenarios:
     package: ./scenarios/api
     test: TestUnauthenticatedAccessDenied
     timeout: 30s
+  - id: api.auth.sandbox-domain-permissions
+    category: auth
+    description: Sandbox Domain の操作別権限、新規トークンでの旧権限の拒否、トークン失効を確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSandboxDomainPermissions
+    timeout: 1m
+  - id: api.auth.sandbox-domain-team-scope
+    category: auth
+    description: Sandbox Domain のチーム内の許可と別チームからの拒否を確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSandboxDomainTeamScope
+    timeout: 1m
   - id: api.auth.github-connection-permissions
     category: auth
     description: GitHub Connection の操作別権限、一般トークンからの管理操作の拒否、トークン失効を検証する

@@ -18,10 +18,10 @@ func TestKVStoreSandboxDomainRepositoryPersistsAndMergesWithLibSQL(t *testing.T)
 	store, err := kvstore.NewLibSQLStore(ctx, "file://"+filepath.Join(t.TempDir(), "domains.db"), "")
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, store.Close()) })
-	repo := NewKVStoreSandboxDomainRepository(store, "test")
+	repo := NewKVStoreSandboxDomainRepository(store, "test", nil)
 	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
 
-	_, err = repo.ReplaceIgnored(ctx, "POLICY-1", []string{"ignored.example"}, now)
+	_, err = repo.replaceIgnored(ctx, "POLICY-1", []string{"ignored.example"}, now, func() error { return nil })
 	require.NoError(t, err)
 	stored, err := repo.MergeObserved(ctx, "POLICY-1", []string{"b.example", "a.example", "a.example"}, []string{"blocked.example"}, now.Add(time.Minute))
 	require.NoError(t, err)
@@ -29,7 +29,7 @@ func TestKVStoreSandboxDomainRepositoryPersistsAndMergesWithLibSQL(t *testing.T)
 	require.Equal(t, []string{"blocked.example"}, stored.Denied)
 	require.Equal(t, []string{"ignored.example"}, stored.Ignored)
 
-	loaded, err := repo.Get(ctx, "POLICY-1")
+	loaded, err := repo.get(ctx, "POLICY-1")
 	require.NoError(t, err)
 	require.Equal(t, stored, loaded)
 	records, err := store.List(ctx, kvstore.Query{Kind: kvstore.KindConfigMap, Namespace: "test", LabelSelector: LabelSandboxDomainType + "=" + LabelSandboxDomainTypeValue})
@@ -43,7 +43,7 @@ func TestKVStoreSandboxDomainRepositoryReadsLegacyKubernetesDocument(t *testing.
 	store, err := kvstore.NewLibSQLStore(ctx, "file://"+filepath.Join(t.TempDir(), "legacy.db"), "")
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, store.Close()) })
-	repo := NewKVStoreSandboxDomainRepository(store, "test")
+	repo := NewKVStoreSandboxDomainRepository(store, "test", nil)
 	legacyData := `{"allowed":["legacy.example"],"denied":[],"ignored":["skip.example"],"updated_at":"2026-12-11T12:00:00Z"}`
 	doc := map[string]any{
 		"apiVersion": "v1", "kind": "ConfigMap",
@@ -55,13 +55,13 @@ func TestKVStoreSandboxDomainRepositoryReadsLegacyKubernetesDocument(t *testing.
 	_, err = store.Create(ctx, repo.newRecord("policy-legacy", raw))
 	require.NoError(t, err)
 
-	loaded, err := repo.Get(ctx, "policy-legacy")
+	loaded, err := repo.get(ctx, "policy-legacy")
 	require.NoError(t, err)
 	require.Equal(t, []string{"legacy.example"}, loaded.Allowed)
 	require.Equal(t, []string{"skip.example"}, loaded.Ignored)
 	_, err = repo.MergeObserved(ctx, "policy-legacy", []string{"new.example"}, nil, time.Now())
 	require.NoError(t, err)
-	loaded, err = repo.Get(ctx, "policy-legacy")
+	loaded, err = repo.get(ctx, "policy-legacy")
 	require.NoError(t, err)
 	require.Equal(t, []string{"legacy.example", "new.example"}, loaded.Allowed)
 }
@@ -69,7 +69,7 @@ func TestKVStoreSandboxDomainRepositoryReadsLegacyKubernetesDocument(t *testing.
 func TestKVStoreSandboxDomainRepositoryConcurrentMergePreservesBothWriters(t *testing.T) {
 	ctx := context.Background()
 	store := kvstore.NewKubernetesStore(fake.NewSimpleClientset())
-	repo := NewKVStoreSandboxDomainRepository(store, "test")
+	repo := NewKVStoreSandboxDomainRepository(store, "test", nil)
 
 	var wg sync.WaitGroup
 	errs := make(chan error, 2)
@@ -86,12 +86,12 @@ func TestKVStoreSandboxDomainRepositoryConcurrentMergePreservesBothWriters(t *te
 	for mergeErr := range errs {
 		require.NoError(t, mergeErr)
 	}
-	loaded, err := repo.Get(ctx, "policy-race")
+	loaded, err := repo.get(ctx, "policy-race")
 	require.NoError(t, err)
 	require.Equal(t, []string{"first.example", "second.example"}, loaded.Allowed)
 
 	require.NoError(t, repo.Delete(ctx, "policy-race"))
-	loaded, err = repo.Get(ctx, "policy-race")
+	loaded, err = repo.get(ctx, "policy-race")
 	require.NoError(t, err)
 	require.Nil(t, loaded)
 }

@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 )
 
 type collectorSessionManager struct {
@@ -46,7 +47,7 @@ type collectorDomainRepository struct {
 	merges map[string]*portrepos.SandboxDomainData
 }
 
-func (r *collectorDomainRepository) Get(context.Context, string) (*portrepos.SandboxDomainData, error) {
+func (r *collectorDomainRepository) Get(context.Context, string, auth.SandboxPolicyDomainsReadGrant) (*portrepos.SandboxDomainData, error) {
 	return nil, nil
 }
 func (r *collectorDomainRepository) MergeObserved(_ context.Context, policy string, allowed, denied []string, at time.Time) (*portrepos.SandboxDomainData, error) {
@@ -56,7 +57,7 @@ func (r *collectorDomainRepository) MergeObserved(_ context.Context, policy stri
 	r.merges[policy] = data
 	return data, nil
 }
-func (r *collectorDomainRepository) ReplaceIgnored(context.Context, string, []string, time.Time) (*portrepos.SandboxDomainData, error) {
+func (r *collectorDomainRepository) ReplaceIgnored(context.Context, string, []string, time.Time, auth.SandboxPolicyDomainsReplaceIgnoredGrant) (*portrepos.SandboxDomainData, error) {
 	return nil, nil
 }
 func (r *collectorDomainRepository) Delete(context.Context, string) error { return nil }

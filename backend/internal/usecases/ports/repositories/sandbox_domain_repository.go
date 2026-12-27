@@ -2,7 +2,10 @@ package repositories
 
 import (
 	"context"
+	"errors"
 	"time"
+
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 )
 
 // SandboxDomainData is the durable, policy-owned union of runtime sandbox
@@ -15,9 +18,11 @@ type SandboxDomainData struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
+var ErrSandboxDomainTargetChanged = errors.New("sandbox policy changed during domain operation")
+
 type SandboxDomainRepository interface {
-	Get(context.Context, string) (*SandboxDomainData, error)
+	Get(context.Context, string, auth.SandboxPolicyDomainsReadGrant) (*SandboxDomainData, error)
 	MergeObserved(context.Context, string, []string, []string, time.Time) (*SandboxDomainData, error)
-	ReplaceIgnored(context.Context, string, []string, time.Time) (*SandboxDomainData, error)
+	ReplaceIgnored(context.Context, string, []string, time.Time, auth.SandboxPolicyDomainsReplaceIgnoredGrant) (*SandboxDomainData, error)
 	Delete(context.Context, string) error
 }

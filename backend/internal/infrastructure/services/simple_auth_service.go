@@ -23,6 +23,7 @@ import (
 // for fast authentication lookups and immediate revocation.
 type apiTokenRecord struct {
 	legacyGitHubConnectionPermissions bool
+	legacySandboxDomainPermissions    bool
 	tokenID                           string
 	userID                            entities.UserID
 	scope                             entities.APITokenScope
@@ -223,6 +224,7 @@ func (s *SimpleAuthService) ReconcileAPITokens(ctx context.Context) error {
 			permissions:                       t.Permissions(),
 			expiresAt:                         t.ExpiresAt(),
 			legacyGitHubConnectionPermissions: t.HasLegacyGitHubConnectionPermissions(),
+			legacySandboxDomainPermissions:    t.HasLegacySandboxDomainPermissions(),
 		}
 	}
 	s.mu.Lock()
@@ -433,6 +435,7 @@ func (s *SimpleAuthService) authenticateAPITokenRepositoryMiss(ctx context.Conte
 		tokenID: token.ID(), userID: token.UserID(), scope: token.Scope(), teamID: token.TeamID(),
 		permissions: token.Permissions(), expiresAt: token.ExpiresAt(),
 		legacyGitHubConnectionPermissions: token.HasLegacyGitHubConnectionPermissions(),
+		legacySandboxDomainPermissions:    token.HasLegacySandboxDomainPermissions(),
 	}
 	user, err := s.authenticateNamedAPIKey(ctx, secret, rec, localUsers)
 	if err != nil {
@@ -475,6 +478,9 @@ func validateAPITokenRecord(ctx context.Context, rec *apiTokenRecord, localUsers
 			if rec.legacyGitHubConnectionPermissions && user.IsAdmin() {
 				user.SetPermissions(entities.InheritLegacyGitHubConnectionPermissions(user.Permissions(), true))
 			}
+			if rec.legacySandboxDomainPermissions && user.IsAdmin() {
+				user.SetPermissions(entities.InheritLegacySandboxDomainPermissions(user.Permissions(), true))
+			}
 			user.MarkNamedAPIToken()
 			if !user.IsActive() {
 				return nil, errors.New("user account is not active")
@@ -510,6 +516,7 @@ func (s *SimpleAuthService) LoadAPIToken(ctx context.Context, token *entities.AP
 		permissions:                       token.Permissions(),
 		expiresAt:                         token.ExpiresAt(),
 		legacyGitHubConnectionPermissions: token.HasLegacyGitHubConnectionPermissions(),
+		legacySandboxDomainPermissions:    token.HasLegacySandboxDomainPermissions(),
 	}
 	// The named-token store is now authoritative for this secret. Shadow it
 	// so any identical legacy apiKeys entry (loaded before or after this) is

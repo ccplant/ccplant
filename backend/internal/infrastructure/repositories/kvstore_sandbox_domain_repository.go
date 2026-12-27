@@ -9,8 +9,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/kvstore"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 )
 
 const (
@@ -42,13 +44,42 @@ type sandboxDomainDocument struct {
 type KVStoreSandboxDomainRepository struct {
 	store     kvstore.Store
 	namespace string
+	policies  portrepos.SandboxPolicyRepository
 }
 
-func NewKVStoreSandboxDomainRepository(store kvstore.Store, namespace string) *KVStoreSandboxDomainRepository {
-	return &KVStoreSandboxDomainRepository{store: store, namespace: namespace}
+func NewKVStoreSandboxDomainRepository(store kvstore.Store, namespace string, policies portrepos.SandboxPolicyRepository) *KVStoreSandboxDomainRepository {
+	return &KVStoreSandboxDomainRepository{store: store, namespace: namespace, policies: policies}
 }
 
-func (r *KVStoreSandboxDomainRepository) Get(ctx context.Context, policyID string) (*portrepos.SandboxDomainData, error) {
+func (r *KVStoreSandboxDomainRepository) Get(ctx context.Context, policyID string, grant auth.SandboxPolicyDomainsReadGrant) (*portrepos.SandboxDomainData, error) {
+	if err := r.verifyTarget(ctx, policyID, grant.Matches); err != nil {
+		return nil, err
+	}
+	data, err := r.get(ctx, policyID)
+	if err != nil {
+		return nil, err
+	}
+	if err := r.verifyTarget(ctx, policyID, grant.Matches); err != nil {
+		return nil, err
+	}
+	return data, nil
+}
+
+func (r *KVStoreSandboxDomainRepository) verifyTarget(ctx context.Context, id string, matches func(context.Context, auth.SandboxDomainTarget) bool) error {
+	policy, err := r.policies.GetByID(ctx, id)
+	if err != nil {
+		var notFound entities.ErrSandboxPolicyNotFound
+		if !errors.As(err, &notFound) {
+			return err
+		}
+	}
+	if policy == nil || !matches(ctx, auth.SandboxPolicyDomainTarget(policy)) {
+		return portrepos.ErrSandboxDomainTargetChanged
+	}
+	return nil
+}
+
+func (r *KVStoreSandboxDomainRepository) get(ctx context.Context, policyID string) (*portrepos.SandboxDomainData, error) {
 	_, data, found, err := r.load(ctx, policyID)
 	if err != nil || !found {
 		return data, err
@@ -107,11 +138,27 @@ func (r *KVStoreSandboxDomainRepository) MergeObserved(
 	return nil, fmt.Errorf("persist sandbox domains: %w", kvstore.ErrConflict)
 }
 
-func (r *KVStoreSandboxDomainRepository) ReplaceIgnored(
+func (r *KVStoreSandboxDomainRepository) ReplaceIgnored(ctx context.Context, policyID string, ignored []string, updatedAt time.Time, grant auth.SandboxPolicyDomainsReplaceIgnoredGrant) (*portrepos.SandboxDomainData, error) {
+	verify := func() error { return r.verifyTarget(ctx, policyID, grant.Matches) }
+	if err := verify(); err != nil {
+		return nil, err
+	}
+	data, err := r.replaceIgnored(ctx, policyID, ignored, updatedAt, verify)
+	if err != nil {
+		return nil, err
+	}
+	if err := verify(); err != nil {
+		return nil, err
+	}
+	return data, nil
+}
+
+func (r *KVStoreSandboxDomainRepository) replaceIgnored(
 	ctx context.Context,
 	policyID string,
 	ignored []string,
 	updatedAt time.Time,
+	check func() error,
 ) (*portrepos.SandboxDomainData, error) {
 	ignored = normalizedSandboxDomainValues(ignored)
 	for attempt := 0; attempt < sandboxDomainMaxRetries; attempt++ {
@@ -131,6 +178,9 @@ func (r *KVStoreSandboxDomainRepository) ReplaceIgnored(
 		}
 		if len(value) > sandboxDomainMaxRecordBytes {
 			return nil, fmt.Errorf("sandbox domain record exceeds %d bytes", sandboxDomainMaxRecordBytes)
+		}
+		if err := check(); err != nil {
+			return nil, err
 		}
 		if found {
 			record.Value = value

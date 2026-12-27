@@ -528,3 +528,34 @@ func TestAPITokenGitHubConnectionPermissionVersion(t *testing.T) {
 		})
 	}
 }
+
+func TestAPITokenSandboxDomainPermissionVersion(t *testing.T) {
+	repo := NewKubernetesAPITokenRepository(fake.NewSimpleClientset(), "test")
+	permissions := []entities.Permission{
+		entities.PermissionSessionRead, entities.PermissionSandboxDomainReplaceIgnored,
+	}
+	for version := 0; version <= sandboxDomainPermissionVersion; version++ {
+		token := entities.NewAPIToken("tok_version", "apt_test_secret", "apt_test", "version test",
+			entities.APITokenScopeTeam, "alice", "org/team", permissions, nil, "alice")
+		secret, err := repo.toSecret(token)
+		require.NoError(t, err)
+		var metadata apiTokenMetadataJSON
+		require.NoError(t, json.Unmarshal(secret.Data[SecretKeyAPITokenMetadata], &metadata))
+		metadata.PermissionVersion = version
+		secret.Data[SecretKeyAPITokenMetadata], err = json.Marshal(metadata)
+		require.NoError(t, err)
+
+		restored, err := repo.fromSecret(secret)
+		require.NoError(t, err)
+		require.Equal(t, "org/team", restored.TeamID())
+		if version == sandboxDomainPermissionVersion {
+			require.Equal(t, permissions, restored.Permissions())
+			require.False(t, restored.HasLegacySandboxDomainPermissions())
+			continue
+		}
+		require.True(t, restored.HasLegacySandboxDomainPermissions())
+		require.Contains(t, restored.Permissions(), entities.PermissionSandboxDomainReadSession)
+		require.Contains(t, restored.Permissions(), entities.PermissionSandboxDomainReadPolicy)
+		require.NotContains(t, restored.Permissions(), entities.PermissionSandboxDomainReplaceIgnored)
+	}
+}

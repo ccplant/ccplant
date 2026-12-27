@@ -505,7 +505,7 @@ func NewServer(cfg *config.Config, verbose bool) *Server {
 	if sandboxDomainStore == nil {
 		sandboxDomainStore = kvstore.NewKubernetesStore(persistenceClient)
 	}
-	sandboxDomainRepo := portrepos.SandboxDomainRepository(repositories.NewKVStoreSandboxDomainRepository(sandboxDomainStore, namespace))
+	sandboxDomainRepo := portrepos.SandboxDomainRepository(repositories.NewKVStoreSandboxDomainRepository(sandboxDomainStore, namespace, sandboxPolicyRepo))
 	log.Printf("[SERVER] Sandbox domain datastore repository initialized")
 
 	// Initialize session route repository (Kubernetes Secret-backed)
