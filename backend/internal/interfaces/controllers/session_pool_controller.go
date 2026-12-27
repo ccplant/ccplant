@@ -75,6 +75,7 @@ type managerSnapshotGrant[Op snapshotUpload | snapshotDownload] struct {
 	request                       *http.Request
 	snapshotID                    string
 	requestedManagerID, runtimeID string
+	assignment                    persistenceAssignment
 }
 
 func authorizeManagerSnapshot[Op snapshotUpload | snapshotDownload](c *SessionPoolController, ctx echo.Context) (managerSnapshotGrant[Op], error) {
@@ -105,7 +106,7 @@ func authorizeManagerSnapshot[Op snapshotUpload | snapshotDownload](c *SessionPo
 	if template == nil || templateID == "" || template.ID != templateID || template.SnapshotID != snapshotID {
 		return denied, missing
 	}
-	sameScope := templateMatchesRouteScope(template, route)
+	sameScope := templateMatchesRouteScope(template, route.SessionRoute)
 	if upload {
 		if !sameScope || template.SourceSessionID != route.SessionID || template.Status != entities.SessionContextTemplatePreparing {
 			return denied, missing
@@ -116,7 +117,7 @@ func authorizeManagerSnapshot[Op snapshotUpload | snapshotDownload](c *SessionPo
 			return denied, missing
 		}
 	}
-	return managerSnapshotGrant[Op]{request: request, requestedManagerID: ctx.Param("id"), runtimeID: route.SessionID, snapshotID: template.SnapshotID}, nil
+	return managerSnapshotGrant[Op]{request: request, requestedManagerID: ctx.Param("id"), runtimeID: route.SessionID, snapshotID: template.SnapshotID, assignment: route.assignment}, nil
 }
 
 func (g managerSnapshotGrant[Op]) matches(ctx echo.Context) bool {
@@ -169,7 +170,17 @@ func (c *SessionPoolController) loadTemplateSnapshot(ctx echo.Context, grant man
 	return ctx.Stream(http.StatusOK, "application/zstd", body)
 }
 
-func (c *SessionPoolController) persistenceRoute(ctx echo.Context) (*portrepos.SessionRoute, error) {
+type persistenceAssignment struct {
+	allocation, registration, runner, manager, pool, runtimeHash string
+	session, owner, scope, team, template                        string
+	generation                                                   int64
+}
+type assignedPersistenceRoute struct {
+	*portrepos.SessionRoute
+	assignment persistenceAssignment
+}
+
+func (c *SessionPoolController) persistenceRoute(ctx echo.Context) (*assignedPersistenceRoute, error) {
 	req := ctx.Request()
 	route, status := AuthorizeSessionRuntimeCredential(ctx, c.routes)
 	if status != http.StatusOK || len(req.Header.Values("Authorization")) != 1 || len(ctx.QueryParams()["generation"]) != 1 {
@@ -177,7 +188,7 @@ func (c *SessionPoolController) persistenceRoute(ctx echo.Context) (*portrepos.S
 	}
 	return verifyPersistenceAssignment(ctx, c.store, route, ctx.Param("id"))
 }
-func verifyPersistenceAssignment(ctx echo.Context, store core.Store, route *portrepos.SessionRoute, managerID string) (*portrepos.SessionRoute, error) {
+func verifyPersistenceAssignment(ctx echo.Context, store core.Store, route *portrepos.SessionRoute, managerID string) (*assignedPersistenceRoute, error) {
 	req := ctx.Request()
 	denied := echo.NewHTTPError(http.StatusForbidden)
 	if store == nil || route == nil || route.Transport != portrepos.SessionRouteTransportDirectRuntime || route.SessionID == "" || route.SessionID != ctx.Param("sessionId") || route.ManagerID == "" || route.ManagerID != managerID || route.RemoteSessionID == "" || route.Generation <= 0 || route.Pool == "" || route.DeletionRequestID != "" {
@@ -188,14 +199,22 @@ func verifyPersistenceAssignment(ctx echo.Context, store core.Store, route *port
 		return nil, denied
 	}
 	a, err := store.GetAllocation(req.Context(), route.SessionID)
-	if err != nil || a == nil || a.SessionID != route.SessionID || a.Generation != route.Generation || a.ManagerID != route.ManagerID || a.Pool != route.Pool || a.RunnerID != route.RemoteSessionID || a.RuntimeTokenHash != route.RuntimeTokenHash || (a.Status != core.AllocationRunning && a.Status != core.AllocationClaimed) {
+	if err != nil || !runtimeAllocationMatches(a, route, time.Now()) || (a.Status != core.AllocationRunning && a.Status != core.AllocationClaimed) {
 		return nil, denied
 	}
 	r, err := store.GetRunner(req.Context(), a.RunnerID)
-	if err != nil || r == nil || r.ID != a.RunnerID || r.ManagerID != a.ManagerID || r.Pool != a.Pool || (r.Status != core.RunnerRunning && r.Status != core.RunnerClaiming) {
+	if err != nil || !runtimeRegistrationMatches(a, r) || req.Context().Err() != nil {
 		return nil, denied
 	}
-	return route, nil
+	// Legacy routes do not carry an allocation ID. Pin the live ID even
+	// for those routes and never mutate the repository's projection.
+	snapshot := *route
+	snapshot.AllocationID = a.AllocationID
+	return &assignedPersistenceRoute{SessionRoute: &snapshot, assignment: persistenceAssignment{
+		allocation: a.AllocationID, registration: a.RunnerRegistration, runner: a.RunnerID,
+		manager: a.ManagerID, pool: a.Pool, generation: a.Generation, runtimeHash: a.RuntimeTokenHash,
+		session: a.SessionID, owner: route.UserID, scope: route.Scope, team: route.TeamID, template: route.ContextTemplateID,
+	}}, nil
 }
 
 func templateMatchesRouteScope(template *entities.SessionContextTemplate, route *portrepos.SessionRoute) bool {
@@ -265,10 +284,10 @@ func (c *SessionPoolController) SaveManagerManagedFiles(ctx echo.Context) error 
 	}
 	req.Owner = route.UserID
 	current, e := c.persistenceRoute(ctx)
-	if e != nil || current.UserID != route.UserID || current.Generation != route.Generation || current.RemoteSessionID != route.RemoteSessionID || current.Pool != route.Pool {
+	if e != nil || current.assignment != route.assignment {
 		return workspaceAccessDenied()
 	}
-	bound, ok := auth.CredentialRunnerContext(ctx.Request().Context(), route.ManagerID, current, ctx.Param("sessionId"), bearerToken(ctx.Request()))
+	bound, ok := auth.CredentialRunnerContext(ctx.Request().Context(), route.ManagerID, current.SessionRoute, ctx.Param("sessionId"), bearerToken(ctx.Request()))
 	if !ok {
 		return echo.NewHTTPError(http.StatusForbidden)
 	}

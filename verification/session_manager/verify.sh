@@ -13,7 +13,7 @@ scratch=$(mktemp -d)
 trap 'find "$scratch" -depth -delete' EXIT
 cp "$root/verification/session_manager/SessionManager.tla" "$scratch/"
 cd "$scratch"
-for mutation in none admin permission scope request target operation generation version expiry manager runner pool active token stream restore route emptyPayload; do
+for mutation in none allocation registration admin permission scope request target operation generation version expiry manager runner pool active token stream restore route emptyPayload; do
   cat >SessionManager.cfg <<CFG
 CONSTANT Broken = "$mutation"
 SPECIFICATION Spec
