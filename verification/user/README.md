@@ -65,3 +65,9 @@ TLC の探索結果は User が生成 125・固有 40 状態、LocalUser が生�
 一覧は復号済みの各行を個別に検証し、不正なプロフィールを返さない。
 ID 指定では別人のプロフィール不備を切り離し、対象の検証失敗や UUID を判定できない
 デコードエラーは認証失敗として扱う（TestLocalUserInvalidProfileIsolation）。
+
+暗号化 KV の個人トークンは管理者ロールだけでは読み書きできない。
+localTokenStorage は発行・一覧・取消の許可証を照合した上で、監査用の主体 ID と
+対象のローカル UUID だけを持つ保存用コンテキストを当該呼び出しに限定して渡す。
+TestAdminLocalUserEncryptedTokenBoundary が暗号化 LibSQL 上で通常の要求への漏れ、
+他者トークンの取消拒否、対象トークンの発行・一覧・取消を検証する。
