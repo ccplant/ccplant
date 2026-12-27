@@ -59,6 +59,9 @@ func (c *SettingsController) BeginSlackIdentityChallenge(ctx echo.Context) error
 	if user == nil || !user.OwnsResource(entities.UserID(name)) {
 		return echo.NewHTTPError(http.StatusForbidden, "personal settings are required")
 	}
+	if _, ok := auth.AuthorizeSlackIdentity[auth.SlackLink](ctx.Request().Context(), entities.NewSettings(name)); !ok {
+		return echo.ErrForbidden
+	}
 	if c.slackIdentitySvc == nil {
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "managed Slack connection is unavailable")
 	}
@@ -82,12 +85,16 @@ func (c *SettingsController) BeginSlackIdentityChallenge(ctx echo.Context) error
 	if err != nil {
 		settings = entities.NewSettings(name)
 	}
+	grant, ok := auth.AuthorizeSlackIdentity[auth.SlackLink](ctx.Request().Context(), settings)
+	if !ok {
+		return echo.ErrForbidden
+	}
 	if current := settings.SlackIdentity(); current != nil {
 		return echo.NewHTTPError(http.StatusConflict, "clear the existing Slack identity before linking another account")
 	}
 	settings.SetSlackChallenge(&entities.SlackIdentityChallenge{Lookup: lookup, WorkspaceID: workspaceID, Salt: salt, Hash: slackidentity.Digest(name, workspaceID, salt, normalizedCode), ExpiresAt: time.Now().Add(10 * time.Minute).UTC(), AttemptsRemaining: 5})
-	if err := c.repo.Save(ctx.Request().Context(), settings); err != nil {
-		return echo.NewHTTPError(http.StatusInternalServerError, "failed to save challenge")
+	if err := c.saveSlackLink(ctx.Request().Context(), settings, grant); err != nil {
+		return err
 	}
 	return ctx.JSON(http.StatusAccepted, map[string]any{"code": displayCode, "expires_in_seconds": 600, "workspace_id": workspaceID})
 }
@@ -346,7 +353,7 @@ func (c *SettingsController) GetSettings(ctx echo.Context) error {
 		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to get settings")
 	}
 
-	return ctx.JSON(http.StatusOK, c.toResponse(settings))
+	return ctx.JSON(http.StatusOK, c.authorizedResponse(ctx.Request().Context(), settings))
 }
 
 // UpdateSettings handles PUT /settings/:name
@@ -432,6 +439,11 @@ func (c *SettingsController) UpdateSettings(ctx echo.Context) error {
 		}
 	}
 
+	identityChange := req.SlackIdentity != nil || req.SlackHomeChannelEnabled != nil
+	grant, allowed := auth.AuthorizeSlackIdentity[auth.SlackLink](ctx.Request().Context(), settings)
+	if identityChange && !allowed {
+		return echo.ErrForbidden
+	}
 	if err := updateModelConnections(settings, &req); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 	}
@@ -566,40 +578,11 @@ func (c *SettingsController) UpdateSettings(ctx echo.Context) error {
 		settings.SetGitHubAppInstallationID(installationID)
 	}
 
-	// Update Slack User ID
-	if req.SlackIdentity != nil {
-		identity := req.SlackIdentity
-		if !user.OwnsResource(entities.UserID(name)) {
-			return echo.NewHTTPError(http.StatusBadRequest, "Slack identity is available only in personal settings")
+	if identityChange {
+		if err := c.applySlackIdentity(ctx, settings, req); err != nil {
+			return err
 		}
-		if identity.ConnectionID == "" || identity.ConnectionID == "managed" || !slackIdentifierPattern.MatchString(identity.WorkspaceID) || !slackIdentifierPattern.MatchString(identity.MemberID) {
-			return echo.NewHTTPError(http.StatusBadRequest, "custom Slack identity requires connection_id, workspace_id, and member_id")
-		}
-		if current := settings.SlackIdentity(); current != nil && (current.ConnectionID != identity.ConnectionID || current.WorkspaceID != identity.WorkspaceID || current.MemberID != identity.MemberID) {
-			return echo.NewHTTPError(http.StatusConflict, "clear the existing Slack identity before registering another identity")
-		}
-		settings.SetSlackIdentity(&entities.SlackMemberIdentity{ConnectionID: identity.ConnectionID, WorkspaceID: identity.WorkspaceID, MemberID: identity.MemberID, Assurance: "manual_custom", VerifiedAt: time.Now().UTC()})
-		settings.SetSlackChallenge(nil)
 	}
-	if req.SlackHomeChannelEnabled != nil {
-		if !user.OwnsResource(entities.UserID(name)) {
-			return echo.NewHTTPError(http.StatusBadRequest, "Slack home channel is available only in personal settings")
-		}
-		if *req.SlackHomeChannelEnabled {
-			identity := settings.SlackIdentity()
-			if identity == nil || identity.Assurance != "dm_verified" || identity.ConnectionID != "managed" {
-				return echo.NewHTTPError(http.StatusConflict, "complete the Slack DM challenge before enabling the home channel")
-			}
-			if bindings, ok := c.repo.(repositories.SlackIdentityBindingRepository); ok {
-				owner, err := bindings.ResolveVerifiedSlackIdentity(ctx.Request().Context(), identity.ConnectionID, identity.WorkspaceID, identity.MemberID)
-				if err != nil || owner != name {
-					return echo.NewHTTPError(http.StatusConflict, "the verified Slack identity is no longer linked to this user")
-				}
-			}
-		}
-		settings.SetSlackHomeChannelEnabled(*req.SlackHomeChannelEnabled)
-	}
-
 	if req.SlackUserID != nil {
 		settings.SetSlackUserID(*req.SlackUserID)
 
@@ -732,8 +715,11 @@ func (c *SettingsController) UpdateSettings(ctx echo.Context) error {
 		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 	}
 
-	// Save
-	if err := c.repo.Save(ctx.Request().Context(), settings); err != nil {
+	if identityChange {
+		if err := c.saveSlackLink(ctx.Request().Context(), settings, grant); err != nil {
+			return err
+		}
+	} else if err := c.repo.Save(ctx.Request().Context(), settings); err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to save settings")
 	}
 	for _, manager := range removedExternalManagers {
@@ -747,7 +733,7 @@ func (c *SettingsController) UpdateSettings(ctx echo.Context) error {
 		}
 	}
 
-	return ctx.JSON(http.StatusOK, c.toResponse(settings))
+	return ctx.JSON(http.StatusOK, c.authorizedResponse(ctx.Request().Context(), settings))
 }
 
 func (c *SettingsController) ClearSlackIdentity(ctx echo.Context) error {
@@ -756,24 +742,17 @@ func (c *SettingsController) ClearSlackIdentity(ctx echo.Context) error {
 	if user == nil || !user.OwnsResource(entities.UserID(name)) {
 		return echo.NewHTTPError(http.StatusForbidden, "personal settings are required")
 	}
+	if _, ok := auth.AuthorizeSlackIdentity[auth.SlackUnlink](ctx.Request().Context(), entities.NewSettings(name)); !ok {
+		return echo.ErrForbidden
+	}
 	c.slackIdentityMu.Lock()
 	defer c.slackIdentityMu.Unlock()
 	settings, err := c.repo.FindByName(ctx.Request().Context(), name)
 	if err != nil {
 		return echo.NewHTTPError(http.StatusNotFound, "settings not found")
 	}
-	identity := settings.SlackIdentity()
-	if bindings, ok := c.repo.(repositories.SlackIdentityBindingRepository); ok {
-		// Remove the global authority first. A crash can leave stale display data,
-		// but can never leave Slack access active after unlinking.
-		if err := bindings.ReleaseSlackIdentity(ctx.Request().Context(), name, identity); err != nil {
-			return echo.NewHTTPError(http.StatusConflict, "failed to release Slack identity").SetInternal(err)
-		}
-	}
-	settings.SetSlackIdentity(nil)
-	settings.SetSlackChallenge(nil)
-	if err := c.repo.Save(ctx.Request().Context(), settings); err != nil {
-		return echo.NewHTTPError(http.StatusInternalServerError, "failed to clear Slack identity")
+	if err := c.unlinkSlack(ctx.Request().Context(), settings); err != nil {
+		return err
 	}
 	return ctx.NoContent(http.StatusNoContent)
 }
@@ -800,15 +779,16 @@ func (c *SettingsController) DeleteSettings(ctx echo.Context) error {
 		if len(settings.SecretSettings()) != 0 || len(settings.PendingSecretDetaches()) != 0 {
 			return echo.NewHTTPError(http.StatusConflict, "delete settings secrets first")
 		}
-		if bindings, ok := c.repo.(repositories.SlackIdentityBindingRepository); ok {
-			// Revoke the external principal before deleting its settings. This is
-			// fail-closed if deletion is interrupted between the two operations.
-			if err := bindings.ReleaseSlackIdentity(ctx.Request().Context(), name, settings.SlackIdentity()); err != nil {
-				return echo.NewHTTPError(http.StatusConflict, "failed to release Slack identity").SetInternal(err)
+		if settings.SlackIdentity() != nil || settings.SlackChallenge() != nil {
+			if err := c.unlinkSlack(ctx.Request().Context(), settings); err != nil {
+				return err
 			}
 		}
 	}
 	err := c.repo.Delete(ctx.Request().Context(), name)
+	if err == repositories.ErrSlackIdentityConflict {
+		return echo.ErrConflict
+	}
 	if err == repositories.ErrSettingsSecretConflict {
 		return echo.NewHTTPError(http.StatusConflict, "settings secrets changed")
 	}
@@ -996,8 +976,7 @@ func (c *SettingsController) toResponse(settings *entities.Settings) *SettingsRe
 	resp.GitHubAppInstallationID = settings.GitHubAppInstallationID()
 	resp.GitHubRepositories = settings.GitHubRepositories()
 	resp.SlackUserID = settings.SlackUserID()
-	resp.SlackIdentity = settings.SlackIdentity()
-	resp.SlackHomeChannelEnabled = settings.SlackHomeChannelEnabled()
+
 	resp.NotificationChannels = settings.NotificationChannels()
 	resp.DefaultSessionProfileID = settings.DefaultSessionProfileID()
 	resp.EnabledTeamProfileIDs = settings.EnabledTeamSessionProfileIDs()
@@ -1082,4 +1061,44 @@ func generateSettingsESMSecret(length int) (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(b), nil
+}
+
+func (c *SettingsController) applySlackIdentity(ctx echo.Context, settings *entities.Settings, req UpdateSettingsRequest) error {
+	user := auth.GetUserFromContext(ctx)
+	name := settings.Name()
+
+	if req.SlackIdentity != nil {
+		identity := req.SlackIdentity
+		if !user.OwnsResource(entities.UserID(name)) {
+			return echo.NewHTTPError(http.StatusBadRequest, "Slack identity is available only in personal settings")
+		}
+		if strings.TrimSpace(identity.ConnectionID) != identity.ConnectionID || identity.ConnectionID == "" || identity.ConnectionID == "managed" || !slackIdentifierPattern.MatchString(identity.WorkspaceID) || !slackIdentifierPattern.MatchString(identity.MemberID) {
+			return echo.NewHTTPError(http.StatusBadRequest, "custom Slack identity requires connection_id, workspace_id, and member_id")
+		}
+		if current := settings.SlackIdentity(); current != nil && (current.ConnectionID != identity.ConnectionID || current.WorkspaceID != identity.WorkspaceID || current.MemberID != identity.MemberID) {
+			return echo.NewHTTPError(http.StatusConflict, "clear the existing Slack identity before registering another identity")
+		}
+		settings.SetSlackIdentity(&entities.SlackMemberIdentity{ConnectionID: identity.ConnectionID, WorkspaceID: identity.WorkspaceID, MemberID: identity.MemberID, Assurance: "manual_custom", VerifiedAt: time.Now().UTC()})
+		settings.SetSlackChallenge(nil)
+	}
+	if req.SlackHomeChannelEnabled != nil {
+		if !user.OwnsResource(entities.UserID(name)) {
+			return echo.NewHTTPError(http.StatusBadRequest, "Slack home channel is available only in personal settings")
+		}
+		if *req.SlackHomeChannelEnabled {
+			identity := settings.SlackIdentity()
+			if identity == nil || identity.Assurance != "dm_verified" || identity.ConnectionID != "managed" {
+				return echo.NewHTTPError(http.StatusConflict, "complete the Slack DM challenge before enabling the home channel")
+			}
+			if bindings, ok := c.repo.(repositories.SlackIdentityBindingRepository); ok {
+				owner, err := bindings.ResolveVerifiedSlackIdentity(ctx.Request().Context(), identity.ConnectionID, identity.WorkspaceID, identity.MemberID)
+				if err != nil || owner != name {
+					return echo.NewHTTPError(http.StatusConflict, "the verified Slack identity is no longer linked to this user")
+				}
+			}
+		}
+		settings.SetSlackHomeChannelEnabled(*req.SlackHomeChannelEnabled)
+	}
+
+	return nil
 }

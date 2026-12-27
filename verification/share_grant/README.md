@@ -20,4 +20,4 @@
 
 専用テーブル agentapi_share_secrets を使用し、旧 agentapi_shares は Secret がない場合だけ読む。旧行は現在のセッションまたは経路から所有者を解決し、新規保存時に所有者とスコープを固定する。セッションの公開 ID は再利用しない前提。世代は非公開のリンクトークンで識別し、保存時に直前の世代と Secret の resourceVersion を比較する。競合時は再取得が必要。所属・API トークンの変更は次の認証から反映する。転送直前のリンク再検証後に開始したストリームは途中で切断しない。
 
-v15 未満は未知だった session_share:* を除去し、管理用 read と上表の従来条件に対応する権限だけを復元する。v15 以降は明示権限のみ。TestAPITokenSharePermissionVersion が組合せを検査する。専用 Preview の api.session.share-grant では本人の管理、共有先チームの閲覧・送信制限、管理越境、汎用権限のみの拒否、トークンとリンクの取消を確認する。
+v15 未満は未知だった session_share:* を除去し、管理用 read と上表の従来条件に対応する権限だけを復元する。旧管理者トークンは認証時に管理者として確認できた場合のみ従来の全共有操作を継承する。v15 以降は明示権限のみ。TestAPITokenSharePermissionVersion が組合せを検査する。専用 Preview の api.session.share-grant では本人の管理、共有先チームの閲覧・送信制限、管理越境、汎用権限のみの拒否、トークンとリンクの取消を確認する。

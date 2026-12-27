@@ -59,26 +59,27 @@ const (
 
 // User represents a user domain entity
 type User struct {
-	namedAPIToken   bool
-	profileDefaults []Permission
-	storageDefaults []Permission
-	shareDefaults   []Permission
-	id              UserID
-	userType        UserType
-	username        string
-	email           *string
-	displayName     *string
-	avatarURL       *string
-	status          UserStatus
-	roles           []Role
-	permissions     []Permission
-	envFile         string
-	createdAt       time.Time
-	lastUsedAt      *time.Time
-	githubInfo      *GitHubUserInfo
-	teamID          string // For service accounts only
-	resolvedTeamIDs []string
-	teamsResolved   bool
+	namedAPIToken    bool
+	profileDefaults  []Permission
+	storageDefaults  []Permission
+	userFileDefaults []Permission
+	shareDefaults    []Permission
+	id               UserID
+	userType         UserType
+	username         string
+	email            *string
+	displayName      *string
+	avatarURL        *string
+	status           UserStatus
+	roles            []Role
+	permissions      []Permission
+	envFile          string
+	createdAt        time.Time
+	lastUsedAt       *time.Time
+	githubInfo       *GitHubUserInfo
+	teamID           string // For service accounts only
+	resolvedTeamIDs  []string
+	teamsResolved    bool
 }
 
 // Clone returns a request-local copy. Authentication services may cache User
@@ -213,13 +214,14 @@ func NewUser(id UserID, userType UserType, username string) *User {
 		username:    username,
 		status:      UserStatusActive,
 		roles:       []Role{RoleUser},
-		permissions: append([]Permission{PermissionSessionCreate, PermissionSessionRead}, append(WorkspacePermissions(), SandboxPolicyPermissions()...)...),
+		permissions: append([]Permission{PermissionSessionCreate, PermissionSessionRead}, DefaultInteractiveResourcePermissions()...),
 		createdAt:   now,
 		lastUsedAt:  &now,
 	}
 	user.refreshProfileDefaults()
 	user.refreshStorageDefaults()
 	user.refreshShareDefaults()
+	user.refreshUserFileDefaults()
 	return user
 }
 
@@ -233,7 +235,7 @@ func NewGitHubUser(id UserID, username, email string, githubInfo *GitHubUserInfo
 		email:       &email,
 		status:      UserStatusActive,
 		roles:       []Role{RoleUser},
-		permissions: append([]Permission{PermissionSessionCreate, PermissionSessionRead}, append(WorkspacePermissions(), SandboxPolicyPermissions()...)...),
+		permissions: append([]Permission{PermissionSessionCreate, PermissionSessionRead}, DefaultInteractiveResourcePermissions()...),
 		createdAt:   now,
 		lastUsedAt:  &now,
 		githubInfo:  githubInfo,
@@ -241,6 +243,7 @@ func NewGitHubUser(id UserID, username, email string, githubInfo *GitHubUserInfo
 	user.refreshProfileDefaults()
 	user.refreshStorageDefaults()
 	user.refreshShareDefaults()
+	user.refreshUserFileDefaults()
 	return user
 }
 
@@ -261,6 +264,7 @@ func NewServiceAccountUser(id UserID, teamID string, permissions []Permission) *
 	user.refreshProfileDefaults()
 	user.refreshStorageDefaults()
 	user.refreshShareDefaults()
+	user.refreshUserFileDefaults()
 	return user
 }
 
@@ -380,6 +384,7 @@ func (u *User) SetPermissions(permissions []Permission) {
 	u.refreshProfileDefaults()
 	u.refreshStorageDefaults()
 	u.refreshShareDefaults()
+	u.refreshUserFileDefaults()
 }
 
 // AddPermission adds a permission to the user
@@ -394,6 +399,7 @@ func (u *User) AddPermission(permission Permission) {
 	u.refreshProfileDefaults()
 	u.refreshStorageDefaults()
 	u.refreshShareDefaults()
+	u.refreshUserFileDefaults()
 }
 
 // RemovePermission removes a permission from the user
@@ -404,6 +410,7 @@ func (u *User) RemovePermission(permission Permission) {
 			u.refreshProfileDefaults()
 			u.refreshStorageDefaults()
 			u.refreshShareDefaults()
+			u.refreshUserFileDefaults()
 			return
 		}
 	}
@@ -449,10 +456,16 @@ func (u *User) HasPermission(permission Permission) bool {
 	if slices.Contains(SharePermissions(), permission) {
 		return (!u.namedAPIToken && u.IsAdmin()) || slices.Contains(u.permissions, permission) || slices.Contains(u.shareDefaults, permission)
 	}
+	if slices.Contains(TeamPermissions(), permission) {
+		return slices.Contains(u.permissions, permission) || (!u.namedAPIToken && slices.Contains(InheritLegacyTeamPermissions(u.permissions, u.IsAdmin()), permission))
+	}
+	if slices.Contains(UserFilePermissions(), permission) {
+		return (!u.namedAPIToken && u.IsAdmin()) || slices.Contains(u.permissions, permission) || slices.Contains(u.userFileDefaults, permission)
+	}
 	if slices.Contains(StoragePermissions(), permission) {
 		return (!u.namedAPIToken && u.IsAdmin()) || slices.Contains(u.permissions, permission) || slices.Contains(u.storageDefaults, permission)
 	}
-	if slices.Contains(SandboxPolicyPermissions(), permission) {
+	if slices.Contains(SlackIdentityPermissions(), permission) || slices.Contains(SandboxPolicyPermissions(), permission) {
 		return (!u.namedAPIToken && u.IsAdmin()) || slices.Contains(u.permissions, permission)
 	}
 	if slices.Contains(SettingsSecretPermissions(), permission) {

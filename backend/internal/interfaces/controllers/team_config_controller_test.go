@@ -83,7 +83,7 @@ func TestTeamConfigControllerCreateAndListAsRegularUser(t *testing.T) {
 	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
 	recorder := httptest.NewRecorder()
 	ctx := e.NewContext(req, recorder)
-	ctx.Set("authz_context", authz)
+	authenticateTeamRequest(t, ctx, authz.User)
 	require.NoError(t, controller.Create(ctx))
 	require.Equal(t, http.StatusCreated, recorder.Code)
 	require.Contains(t, recorder.Body.String(), `"team_id":"team-`)
@@ -92,14 +92,14 @@ func TestTeamConfigControllerCreateAndListAsRegularUser(t *testing.T) {
 
 	listRecorder := httptest.NewRecorder()
 	listCtx := e.NewContext(httptest.NewRequest(http.MethodGet, "/teams", nil), listRecorder)
-	listCtx.Set("authz_context", authz)
+	authenticateTeamRequest(t, listCtx, authz.User)
 	require.NoError(t, controller.List(listCtx))
 	require.Contains(t, listRecorder.Body.String(), `"name":"Platform / コア"`)
 
 	duplicateRecorder := httptest.NewRecorder()
 	duplicateCtx := e.NewContext(httptest.NewRequest(http.MethodPost, "/teams", bytes.NewBufferString(`{"name":"Platform / コア"}`)), duplicateRecorder)
 	duplicateCtx.Request().Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
-	duplicateCtx.Set("authz_context", authz)
+	authenticateTeamRequest(t, duplicateCtx, authz.User)
 	err := controller.Create(duplicateCtx)
 	require.Error(t, err)
 	require.Equal(t, http.StatusConflict, err.(*echo.HTTPError).Code)
@@ -114,11 +114,13 @@ func TestTeamConfigControllerListIncludesTeamBoundToGitHubTeam(t *testing.T) {
 	repo := &teamConfigControllerRepo{teams: map[string]*entities.TeamConfig{team.TeamID(): team}}
 	controller := NewTeamConfigController(repo)
 	e := echo.New()
-	authz := &auth.AuthorizationContext{TeamScope: auth.TeamScopeAuth{Teams: []string{"example/platform"}}}
+	user := entities.NewUser("alice", entities.UserTypeRegular, "alice")
+	user.SetGitHubInfo(entities.NewGitHubUserInfo(1, "alice", "", "", "", "", ""), []entities.GitHubTeamMembership{{Organization: "example", TeamSlug: "platform"}})
+	authz := &auth.AuthorizationContext{User: user}
 
 	recorder := httptest.NewRecorder()
 	ctx := e.NewContext(httptest.NewRequest(http.MethodGet, "/teams", nil), recorder)
-	ctx.Set("authz_context", authz)
+	authenticateTeamRequest(t, ctx, authz.User)
 	require.NoError(t, controller.List(ctx))
 	require.Contains(t, recorder.Body.String(), `"name":"Platform"`)
 }
@@ -138,7 +140,7 @@ func TestTeamConfigControllerRenameAndDelete(t *testing.T) {
 	renameCtx.SetParamNames("team")
 	renameCtx.SetParamValues(team.TeamID())
 	renameCtx.Request().Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
-	renameCtx.Set("authz_context", authz)
+	authenticateTeamRequest(t, renameCtx, authz.User)
 	require.NoError(t, controller.Rename(renameCtx))
 	require.Equal(t, "After", team.Name())
 
@@ -146,7 +148,7 @@ func TestTeamConfigControllerRenameAndDelete(t *testing.T) {
 	deleteCtx := e.NewContext(httptest.NewRequest(http.MethodDelete, "/teams/"+team.TeamID(), nil), deleteRecorder)
 	deleteCtx.SetParamNames("team")
 	deleteCtx.SetParamValues(team.TeamID())
-	deleteCtx.Set("authz_context", authz)
+	authenticateTeamRequest(t, deleteCtx, authz.User)
 	require.NoError(t, controller.Delete(deleteCtx))
 	require.Equal(t, http.StatusNoContent, deleteRecorder.Code)
 	require.Empty(t, repo.teams)
@@ -167,7 +169,7 @@ func TestTeamConfigControllerUpdateRequiresExternalTeamMembership(t *testing.T) 
 	ctx := e.NewContext(req, httptest.NewRecorder())
 	ctx.SetParamNames("team")
 	ctx.SetParamValues(team.TeamID())
-	ctx.Set("authz_context", authz)
+	authenticateTeamRequest(t, ctx, authz.User)
 	err := controller.Update(ctx)
 	var httpErr *echo.HTTPError
 	require.ErrorAs(t, err, &httpErr)
@@ -181,7 +183,7 @@ func TestTeamConfigControllerUpdateRequiresExternalTeamMembership(t *testing.T) 
 	ctx = e.NewContext(req, recorder)
 	ctx.SetParamNames("team")
 	ctx.SetParamValues(team.TeamID())
-	ctx.Set("authz_context", authz)
+	authenticateTeamRequest(t, ctx, authz.User)
 	require.NoError(t, controller.Update(ctx))
 	require.Equal(t, http.StatusOK, recorder.Code)
 }
@@ -219,4 +221,20 @@ func TestTeamMembershipResponseIncludesOwnersAcrossSyncs(t *testing.T) {
 	require.Equal(t, "octocat", synced.Members[0].Login)
 	require.Equal(t, "admin", synced.Members[0].Role)
 	require.Equal(t, "member", synced.Members[1].Role)
+}
+
+func authenticateTeamRequest(t *testing.T, ctx echo.Context, user *entities.User) {
+	t.Helper()
+	user.SetPermissions(entities.TeamPermissions())
+	authenticateSecretRequest(t, ctx, user)
+}
+
+func (r *teamConfigControllerRepo) CommitTeam(ctx context.Context, m auth.TeamMutation, t *entities.TeamConfig) error {
+	if !m.Allows(ctx, m.Operation(), t) {
+		return errors.New("invalid grant")
+	}
+	if m.Operation() == entities.PermissionTeamDelete {
+		return r.Delete(ctx, t.TeamID())
+	}
+	return r.Save(ctx, t)
 }

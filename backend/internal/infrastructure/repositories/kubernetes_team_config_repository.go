@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/services"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 )
 
 const (
@@ -103,24 +105,34 @@ func (r *KubernetesTeamConfigRepository) Save(ctx context.Context, config *entit
 	existing, err := r.client.CoreV1().Secrets(r.namespace).Get(ctx, secretName, metav1.GetOptions{})
 	if err != nil {
 		if errors.IsNotFound(err) {
+			if config.Revision() != "" {
+				return errors.NewConflict(corev1.Resource("secrets"), secretName, fmt.Errorf("team deleted"))
+			}
 			// Create new secret
-			_, err = r.client.CoreV1().Secrets(r.namespace).Create(ctx, secret, metav1.CreateOptions{})
+			created, err := r.client.CoreV1().Secrets(r.namespace).Create(ctx, secret, metav1.CreateOptions{})
 			if err != nil {
 				return fmt.Errorf("failed to create team config secret: %w", err)
 			}
+			config.SetRevision(created.ResourceVersion)
 			return nil
 		}
 		return fmt.Errorf("failed to get team config secret: %w", err)
 	}
 
+	// Discovery, label backfills and service-account writes must not
+	// overwrite a more recent owner or mapping change.
+	if existing.ResourceVersion != config.Revision() {
+		return errors.NewConflict(corev1.Resource("secrets"), secretName, fmt.Errorf("team changed"))
+	}
 	// Update existing secret
 	existing.Data = secret.Data
 	existing.Labels = secret.Labels
-	_, err = r.client.CoreV1().Secrets(r.namespace).Update(ctx, existing, metav1.UpdateOptions{})
+	updated, err := r.client.CoreV1().Secrets(r.namespace).Update(ctx, existing, metav1.UpdateOptions{})
 	if err != nil {
 		return fmt.Errorf("failed to update team config secret: %w", err)
 	}
 
+	config.SetRevision(updated.ResourceVersion)
 	return nil
 }
 
@@ -157,12 +169,13 @@ func (r *KubernetesTeamConfigRepository) FindByTeamID(ctx context.Context, teamI
 		return nil, fmt.Errorf("failed to marshal adopted team config: %w", err)
 	}
 	secret.Data[SecretKeyConfig] = data
-	if _, err = r.client.CoreV1().Secrets(r.namespace).Update(ctx, secret, metav1.UpdateOptions{}); err != nil {
+	if secret, err = r.client.CoreV1().Secrets(r.namespace).Update(ctx, secret, metav1.UpdateOptions{}); err != nil {
 		if errors.IsConflict(err) {
 			return r.FindByTeamID(ctx, teamID)
 		}
 		return nil, fmt.Errorf("failed to adopt legacy team config: %w", err)
 	}
+	config.SetRevision(secret.ResourceVersion)
 	return config, nil
 }
 
@@ -406,6 +419,7 @@ func (r *KubernetesTeamConfigRepository) fromSecret(secret *corev1.Secret) (*ent
 	}
 
 	config := entities.NewTeamConfig(jsonData.TeamID, serviceAccount, jsonData.EnvVars)
+	config.SetRevision(secret.ResourceVersion)
 	config.SetPrincipalID(jsonData.PrincipalID)
 	config.SetName(jsonData.Name)
 	config.SetOwnerIDs(jsonData.OwnerIDs)
@@ -433,4 +447,79 @@ func sanitizeTeamIDForLabel(teamID string) string {
 	}
 
 	return sanitized
+}
+
+// CommitTeam applies only the granted field change to the current record.
+// Never upsert a stale update, including after deletion and recreation.
+func (r *KubernetesTeamConfigRepository) CommitTeam(ctx context.Context, m auth.TeamMutation, t *entities.TeamConfig) error {
+	op := m.Operation()
+	if !m.Allows(ctx, op, t) {
+		return fmt.Errorf("invalid team mutation")
+	}
+	secrets := r.client.CoreV1().Secrets(r.namespace)
+	name := r.secretName(t.TeamID())
+	var secret *corev1.Secret
+	if op == entities.PermissionTeamCreate {
+		secret = &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: r.namespace}, Type: corev1.SecretTypeOpaque}
+		fresh := entities.NewTeamConfig(t.TeamID(), nil, nil)
+		fresh.SetName(t.Name())
+		fresh.SetOwnerIDs(t.OwnerIDs())
+		fresh.SetPrincipalID(t.PrincipalID())
+		t = fresh
+	} else {
+		var err error
+		secret, err = secrets.Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			return err
+		}
+		current, err := r.fromSecret(secret)
+		if err != nil {
+			return err
+		}
+		if secret.ResourceVersion == "" || !m.Allows(ctx, op, current) {
+			return errors.NewConflict(corev1.Resource("secrets"), name, fmt.Errorf("team changed"))
+		}
+		switch op {
+		case entities.PermissionTeamDelete:
+			return secrets.Delete(ctx, name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{ResourceVersion: &secret.ResourceVersion}})
+		case entities.PermissionTeamRename:
+			current.SetName(t.Name())
+		case entities.PermissionTeamBind:
+			bindings := []entities.ExternalTeamBinding{}
+			for _, b := range current.ExternalTeams() {
+				if b.ManagedBy == "discovery" {
+					bindings = append(bindings, b)
+				}
+			}
+			for _, b := range t.ExternalTeams() {
+				if b.ManagedBy == "discovery" {
+					continue
+				}
+				if b.ManagedBy != "api" || !m.CanBind(ctx, b) {
+					return fmt.Errorf("unauthorized GitHub binding")
+				}
+				bindings = append(bindings, b)
+			}
+			slices.SortFunc(bindings, func(a, b entities.ExternalTeamBinding) int { return strings.Compare(a.GitHubTeam(), b.GitHubTeam()) })
+			current.SetExternalTeams(bindings)
+		default:
+			return fmt.Errorf("invalid operation")
+		}
+		t = current
+	}
+	if err := t.Validate(); err != nil {
+		return err
+	}
+	data, err := r.toJSON(t)
+	if err != nil {
+		return err
+	}
+	secret.Data = map[string][]byte{SecretKeyConfig: data}
+	secret.Labels = teamConfigLabels(t, sanitizeTeamIDForLabel(t.TeamID()))
+	if op == entities.PermissionTeamCreate {
+		_, err = secrets.Create(ctx, secret, metav1.CreateOptions{})
+	} else {
+		_, err = secrets.Update(ctx, secret, metav1.UpdateOptions{})
+	}
+	return err
 }

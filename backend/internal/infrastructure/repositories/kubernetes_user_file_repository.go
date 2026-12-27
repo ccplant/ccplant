@@ -2,7 +2,7 @@ package repositories
 
 import (
 	"context"
-	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -13,8 +13,10 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 
+	"github.com/google/uuid"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
-	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
+	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 )
 
 const (
@@ -51,157 +53,180 @@ func NewKubernetesUserFileRepository(client kubernetes.Interface, namespace stri
 	}
 }
 
-// Save creates or updates a file entry inside the user's Secret.
-func (r *KubernetesUserFileRepository) Save(ctx context.Context, userID string, file *entities.UserFile) error {
-	if err := file.Validate(); err != nil {
-		return fmt.Errorf("invalid user file: %w", err)
+const (
+	userFileOwner   = "agentapi.proxy/user-files-owner"
+	userFileVersion = "agentapi.proxy/user-files-version"
+)
+
+// Legacy records have only a lossy DNS key. Accept a canonical spelling only;
+// once written, require the exact original owner even on a colliding key.
+func (r *KubernetesUserFileRepository) load(ctx context.Context, owner string) (*corev1.Secret, error) {
+	secret, err := r.client.CoreV1().Secrets(r.namespace).Get(ctx, r.secretName(owner), metav1.GetOptions{})
+	if errors.IsNotFound(err) {
+		return nil, nil
 	}
-
-	secretName := r.secretName(userID)
-	now := time.Now().UTC().Format(time.RFC3339)
-
-	// Load existing files to preserve others.
-	existing, err := r.client.CoreV1().Secrets(r.namespace).Get(ctx, secretName, metav1.GetOptions{})
-	var currentFiles []*entities.UserFile
-	if err == nil {
-		currentFiles = secretDataToUserFiles(existing.Data)
-	}
-
-	// Update existing entry or append a new one.
-	updated := false
-	for i, f := range currentFiles {
-		if f.ID() == file.ID() {
-			currentFiles[i] = file
-			updated = true
-			break
-		}
-	}
-	if !updated {
-		currentFiles = append(currentFiles, file)
-	}
-
-	secretData := userFilesToSecretData(currentFiles)
-
-	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      secretName,
-			Namespace: r.namespace,
-			Labels: map[string]string{
-				LabelUserFiles: "true",
-			},
-			Annotations: map[string]string{
-				AnnotationUserFilesUpdatedAt: now,
-			},
-		},
-		Type: corev1.SecretTypeOpaque,
-		Data: secretData,
-	}
-
-	_, createErr := r.client.CoreV1().Secrets(r.namespace).Create(ctx, secret, metav1.CreateOptions{})
-	if createErr != nil {
-		if errors.IsAlreadyExists(createErr) {
-			existing.Data = secretData
-			existing.Labels = secret.Labels
-			if existing.Annotations == nil {
-				existing.Annotations = map[string]string{}
-			}
-			existing.Annotations[AnnotationUserFilesUpdatedAt] = now
-			_, updateErr := r.client.CoreV1().Secrets(r.namespace).Update(ctx, existing, metav1.UpdateOptions{})
-			if updateErr != nil {
-				return fmt.Errorf("failed to update user files secret: %w", updateErr)
-			}
-			return nil
-		}
-		return fmt.Errorf("failed to create user files secret: %w", createErr)
-	}
-	return nil
-}
-
-// FindByID retrieves a single file by ID from the user's Secret.
-func (r *KubernetesUserFileRepository) FindByID(ctx context.Context, userID string, fileID string) (*entities.UserFile, error) {
-	files, err := r.List(ctx, userID)
 	if err != nil {
 		return nil, err
 	}
-	for _, f := range files {
-		if f.ID() == fileID {
-			return f, nil
-		}
+	stored := secret.Annotations[userFileOwner]
+	if stored == "" {
+		stored = strings.TrimPrefix(secret.Name, UserFilesSecretPrefix)
 	}
-	return nil, fmt.Errorf("user file not found: %s", fileID)
+	if stored != owner || secret.Labels[LabelUserFiles] != "true" {
+		return nil, portrepos.ErrUserFileDenied
+	}
+	return secret, nil
 }
 
-// List retrieves all files for the given user.
-func (r *KubernetesUserFileRepository) List(ctx context.Context, userID string) ([]*entities.UserFile, error) {
-	secretName := r.secretName(userID)
-	secret, err := r.client.CoreV1().Secrets(r.namespace).Get(ctx, secretName, metav1.GetOptions{})
+func userFileRevision(secret *corev1.Secret) string {
+	if version := secret.Annotations[userFileVersion]; version != "" {
+		return strconv.Quote(version)
+	}
+	return strconv.Quote(secret.ResourceVersion)
+}
+
+// Save the entire per-owner collection with the exact resourceVersion read
+// above. Never retry a failed CAS against a replacement record.
+func (r *KubernetesUserFileRepository) commit(ctx context.Context, owner string, secret *corev1.Secret, files []*entities.UserFile) (string, error) {
+	client := r.client.CoreV1().Secrets(r.namespace)
+	create := secret == nil
+	if create {
+		secret = &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: r.secretName(owner), Namespace: r.namespace, Labels: map[string]string{LabelUserFiles: "true"}}, Type: corev1.SecretTypeOpaque}
+	}
+	if secret.Annotations == nil {
+		secret.Annotations = make(map[string]string)
+	}
+	secret.Annotations[userFileOwner] = owner
+	secret.Annotations[userFileVersion] = uuid.NewString()
+	secret.Annotations[AnnotationUserFilesUpdatedAt] = time.Now().UTC().Format(time.RFC3339Nano)
+	secret.Data = userFilesToSecretData(files)
+	var err error
+	switch {
+	case create:
+		_, err = client.Create(ctx, secret, metav1.CreateOptions{})
+	default:
+		// Keep an empty record on last deletion. LibSQL resets the CAS version on recreation.
+		_, err = client.Update(ctx, secret, metav1.UpdateOptions{})
+	}
+	if errors.IsConflict(err) || errors.IsAlreadyExists(err) || errors.IsNotFound(err) {
+		return "", portrepos.ErrUserFileConflict
+	}
+	return userFileRevision(secret), err
+}
+
+func (r *KubernetesUserFileRepository) Create(ctx context.Context, owner string, file *entities.UserFile, g auth.UserFileGrant[auth.UserFileCreate]) (string, error) {
+	if file == nil || !g.Matches(ctx, owner, file.ID()) {
+		return "", portrepos.ErrUserFileDenied
+	}
+	if err := file.Validate(); err != nil {
+		return "", err
+	}
+	secret, err := r.load(ctx, owner)
 	if err != nil {
-		if errors.IsNotFound(err) {
-			return []*entities.UserFile{}, nil
+		return "", err
+	}
+	var files []*entities.UserFile
+	if secret != nil {
+		files = secretDataToUserFiles(secret.Data)
+		for _, old := range files {
+			if old.ID() == file.ID() {
+				return "", portrepos.ErrUserFileConflict
+			}
 		}
-		return nil, fmt.Errorf("failed to get user files secret: %w", err)
+	}
+	return r.commit(ctx, owner, secret, append(files, file))
+}
+
+func (r *KubernetesUserFileRepository) List(ctx context.Context, owner string, g auth.UserFileGrant[auth.UserFileList]) ([]*entities.UserFile, error) {
+	if !g.Matches(ctx, owner, "") {
+		return nil, portrepos.ErrUserFileDenied
+	}
+	secret, err := r.load(ctx, owner)
+	if err != nil || secret == nil {
+		return nil, err
+	}
+	files := secretDataToUserFiles(secret.Data)
+	for i, file := range files {
+		files[i] = file.Metadata()
+	}
+	return files, nil
+}
+
+func (r *KubernetesUserFileRepository) ForSession(ctx context.Context, session, owner string, g auth.UserFileUseGrant) ([]*entities.UserFile, error) {
+	if !g.Matches(ctx, session, owner) {
+		return nil, portrepos.ErrUserFileDenied
+	}
+	secret, err := r.load(ctx, owner)
+	if err != nil || secret == nil {
+		return nil, err
+	}
+	if !g.Matches(ctx, session, owner) {
+		return nil, portrepos.ErrUserFileDenied
 	}
 	return secretDataToUserFiles(secret.Data), nil
 }
 
-// Delete removes a file entry from the user's Secret.
-func (r *KubernetesUserFileRepository) Delete(ctx context.Context, userID string, fileID string) error {
-	secretName := r.secretName(userID)
-
-	secret, err := r.client.CoreV1().Secrets(r.namespace).Get(ctx, secretName, metav1.GetOptions{})
+func (r *KubernetesUserFileRepository) lookup(ctx context.Context, owner, id, expected string) (*corev1.Secret, []*entities.UserFile, int, error) {
+	secret, err := r.load(ctx, owner)
 	if err != nil {
-		if errors.IsNotFound(err) {
-			return fmt.Errorf("user file not found: %s", fileID)
+		return nil, nil, 0, err
+	}
+	if secret != nil {
+		if expected != "" && expected != "*" && expected != userFileRevision(secret) {
+			return nil, nil, 0, portrepos.ErrUserFileConflict
 		}
-		return fmt.Errorf("failed to get user files secret: %w", err)
-	}
-
-	current := secretDataToUserFiles(secret.Data)
-	filtered := make([]*entities.UserFile, 0, len(current))
-	found := false
-	for _, f := range current {
-		if f.ID() == fileID {
-			found = true
-			continue
+		files := secretDataToUserFiles(secret.Data)
+		for i, file := range files {
+			if file.ID() == id {
+				return secret, files, i, nil
+			}
 		}
-		filtered = append(filtered, f)
 	}
-	if !found {
-		return fmt.Errorf("user file not found: %s", fileID)
-	}
-
-	if len(filtered) == 0 {
-		// Delete the secret entirely when no files remain.
-		deleteErr := r.client.CoreV1().Secrets(r.namespace).Delete(ctx, secretName, metav1.DeleteOptions{})
-		if deleteErr != nil && !errors.IsNotFound(deleteErr) {
-			return fmt.Errorf("failed to delete user files secret: %w", deleteErr)
-		}
-		return nil
-	}
-
-	secret.Data = userFilesToSecretData(filtered)
-	if _, updateErr := r.client.CoreV1().Secrets(r.namespace).Update(ctx, secret, metav1.UpdateOptions{}); updateErr != nil {
-		return fmt.Errorf("failed to update user files secret after deletion: %w", updateErr)
-	}
-	return nil
+	return nil, nil, 0, portrepos.ErrUserFileNotFound
 }
 
-// ToManagedFiles converts all user files to the ManagedFile format used by
-// SessionSettings so they can be written to the container by the provisioner.
-func (r *KubernetesUserFileRepository) ToManagedFiles(ctx context.Context, userID string) ([]sessionsettings.ManagedFile, error) {
-	files, err := r.List(ctx, userID)
+func (r *KubernetesUserFileRepository) FindByID(ctx context.Context, owner, id string, g auth.UserFileGrant[auth.UserFileRead]) (*entities.UserFile, string, error) {
+	if !g.Matches(ctx, owner, id) {
+		return nil, "", portrepos.ErrUserFileDenied
+	}
+	secret, files, i, err := r.lookup(ctx, owner, id, "")
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	managed := make([]sessionsettings.ManagedFile, 0, len(files))
-	for _, f := range files {
-		managed = append(managed, sessionsettings.ManagedFile{
-			Path:        f.Path(),
-			Content:     f.Content(),
-			Permissions: f.Permissions(),
-		})
+	return files[i].Metadata(), userFileRevision(secret), nil
+}
+
+func (r *KubernetesUserFileRepository) Update(ctx context.Context, owner, id, expected string, g auth.UserFileGrant[auth.UserFileUpdate], edit entities.UserFilePatch) (*entities.UserFile, string, error) {
+	if !g.Matches(ctx, owner, id) {
+		return nil, "", portrepos.ErrUserFileDenied
 	}
-	return managed, nil
+	secret, files, i, err := r.lookup(ctx, owner, id, expected)
+	if err != nil {
+		return nil, "", err
+	}
+	file := files[i]
+	file.Apply(edit)
+	if !g.Matches(ctx, owner, file.ID()) {
+		return nil, "", portrepos.ErrUserFileDenied
+	}
+	if err = file.Validate(); err != nil {
+		return nil, "", err
+	}
+	file.SetUpdatedAt(time.Now().UTC())
+	version, err := r.commit(ctx, owner, secret, files)
+	return file.Metadata(), version, err
+}
+
+func (r *KubernetesUserFileRepository) Delete(ctx context.Context, owner, id, expected string, g auth.UserFileGrant[auth.UserFileDelete]) error {
+	if !g.Matches(ctx, owner, id) {
+		return portrepos.ErrUserFileDenied
+	}
+	secret, files, i, err := r.lookup(ctx, owner, id, expected)
+	if err != nil {
+		return err
+	}
+	_, err = r.commit(ctx, owner, secret, slices.Delete(files, i, i+1))
+	return err
 }
 
 // secretName returns the Secret name for the given userID.
@@ -239,8 +264,8 @@ func userFilesToSecretData(files []*entities.UserFile) map[string][]byte {
 		if f.Permissions() != "" {
 			data[prefix+".permissions"] = []byte(f.Permissions())
 		}
-		data[prefix+".created_at"] = []byte(f.CreatedAt().UTC().Format(time.RFC3339))
-		data[prefix+".updated_at"] = []byte(f.UpdatedAt().UTC().Format(time.RFC3339))
+		data[prefix+".created_at"] = []byte(f.CreatedAt().UTC().Format(time.RFC3339Nano))
+		data[prefix+".updated_at"] = []byte(f.UpdatedAt().UTC().Format(time.RFC3339Nano))
 	}
 	return data
 }

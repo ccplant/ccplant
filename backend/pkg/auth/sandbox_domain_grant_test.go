@@ -65,7 +65,7 @@ func TestSandboxDomainCollectionGrantFencesRuntimeAndPolicy(t *testing.T) {
 	require.True(t, allowed)
 	current := source
 	observe := func(context.Context) SandboxDomainSource { return current }
-	merge, ok := collect.Complete(ctx, observe)
+	merge, ok := collect.Complete(ctx, observe, nil, nil)
 	require.True(t, ok)
 	require.True(t, merge.Matches(ctx, SandboxPolicyDomainTarget(policy)))
 	require.False(t, merge.Matches(WithSandboxDomainCollection(context.Background()), SandboxPolicyDomainTarget(policy)))
@@ -77,7 +77,8 @@ func TestSandboxDomainCollectionGrantFencesRuntimeAndPolicy(t *testing.T) {
 	_, allowed = AuthorizeSandboxDomainCollection(ctx, source, policy)
 	require.False(t, allowed)
 
-	runtimeCtx := WithSandboxDomainRuntimeRead(ctx, "session")
+	runtimeCtx, ok := collect.RuntimeRead(ctx, source)
+	require.True(t, ok)
 	require.True(t, SandboxDomainRuntimeReadAuthorized(runtimeCtx, "session"))
 	require.False(t, SandboxDomainRuntimeReadAuthorized(runtimeCtx, "other-session"))
 	require.False(t, SandboxDomainRuntimeReadAuthorized(ctx, "session"))
@@ -98,4 +99,55 @@ func TestSandboxDomainTransferRequiresAdministratorForPersonalDestination(t *tes
 	require.True(t, allowed)
 	require.True(t, grant.Matches(ctx, policy, entities.ScopeUser, "alice", ""))
 	require.False(t, grant.Matches(ctx, policy, entities.ScopeUser, "bob", ""))
+}
+
+func TestSandboxDomainRuntimeBinding(t *testing.T) {
+	identity := authzscope.Principal{ActorID: "alice", UserID: "alice"}
+	request := func() context.Context {
+		return withAuthenticatedPrincipal(context.Background(), identity, entities.PermissionSandboxDomainReadSession)
+	}
+	ctx, cancel := context.WithCancel(request())
+	defer cancel()
+	target := SandboxDomainTarget{ID: "s", Scope: "user", Owner: "alice"}
+	require.False(t, SandboxDomainRuntimeReadAuthorized(ctx, target.ID))
+	grant, ok := AuthorizeSessionSandboxDomainsRead(ctx, target)
+	require.True(t, ok)
+	_, ok = grant.RuntimeRead(request(), target)
+	require.False(t, ok)
+	runtime, ok := grant.RuntimeRead(ctx, target)
+	require.True(t, ok)
+	require.True(t, SandboxDomainRuntimeMatches(runtime, target))
+	target.RuntimeGeneration++
+	require.False(t, SandboxDomainRuntimeMatches(runtime, target))
+	_, ok = grant.RuntimeRead(ctx, target)
+	require.False(t, ok)
+	cancel()
+	require.False(t, SandboxDomainRuntimeReadAuthorized(runtime, target.ID))
+}
+
+func TestSandboxDomainObservationSnapshot(t *testing.T) {
+	ctx := WithSandboxDomainCollection(context.Background())
+	p := entities.NewSandboxPolicy("p", "p", "", nil, nil, entities.ScopeUser, "alice", "")
+	s := SandboxDomainSource{Runtime: SandboxDomainTarget{ID: "s"}, PolicyID: p.ID(), PolicyVersion: p.DomainVersion()}
+	g, ok := AuthorizeSandboxDomainCollection(ctx, s, p)
+	require.True(t, ok)
+	mixed := withAuthenticatedPrincipal(ctx, authzscope.Principal{ActorID: "alice", UserID: "alice"}, entities.PermissionSandboxDomainReadSession)
+	_, ok = AuthorizeSandboxDomainCollection(mixed, s, p)
+	require.False(t, ok)
+	_, ok = g.RuntimeRead(mixed, s)
+	require.False(t, ok)
+	allowed, denied := []string{"one"}, []string{"two"}
+	m, ok := g.Complete(ctx, func(context.Context) SandboxDomainSource { return s }, allowed, denied)
+	require.True(t, ok)
+	allowed[0], denied[0] = "bad", "bad"
+	for range 2 {
+		a, d := m.Observations()
+		require.Equal(t, []string{"one"}, a)
+		require.Equal(t, []string{"two"}, d)
+		a[0], d[0] = "bad", "bad"
+	}
+	require.False(t, m.Matches(mixed, SandboxPolicyDomainTarget(p)))
+	s.Runtime.RuntimeGeneration++
+	_, ok = g.RuntimeRead(ctx, s)
+	require.False(t, ok)
 }

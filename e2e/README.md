@@ -1,5 +1,9 @@
 # ccplant E2E
 
+`api.settings.user-file-permissions` は一時ファイル、チーム、トークンを作成し、個人 CRUD、チームからの越境拒否、値の非開示、版競合、失効を検証します。
+
+`api.session.user-file-use` は `E2E_PARAM_LIVE_SESSION=true` と専用 Preview の `E2E_PARAM_POOL` が必要です。個人プロファイルと codex-acp セッションを2組起動し、利用権限がある場合のみファイル内容が一致することを一時 Secret の消費で確認します。両シナリオとも作成したリソースを終了時に削除します。
+
 `api.session.secret-permissions` は専用 Preview の `E2E_PARAM_POOL` と `E2E_PARAM_LIVE_SESSION=true` を使い、個人セッションで登録、一覧、再認可の分離と、チームトークン・旧権限だけの新規トークン・失効後の拒否を確認します。一時チーム、トークン、プロファイル、セッションは終了時に削除します。一時 Secret はランダム生成し有効期間は 300 秒です。
 
 `api.auth.github-user-admin` は `E2E_PROXY_SERVER_BINARY` に指定した実 API を一時 SQLite、Redis、ローカルの GitHub API fixture で起動します。PATH に `redis-server` が必要です。preview の検証では対象 PR の preview image に含まれる `ccplant-server` の絶対パスを指定します。指定された数値 ID のユーザーはチーム所属なしで管理者専用 API を利用でき、通常のチームメンバーと設定外のユーザーには管理者権限が付かないことを確認します。GitHub への接続や実アカウントの認証は不要です。
@@ -38,7 +42,9 @@
 
 `api.integration.pprof-internal-only` は `E2E_PARAM_PPROF_URL` に指定した IPv4 ループバック URL でヒーププロファイルを取得します。Fly.io preview では API Machine 内で実行し、Kubernetes では Pod 内またはポートフォワード経由で実行できます。`E2E_TARGET_API_URL` には公開 API の URL、`E2E_PARAM_BACKEND_IP` にはテスト実行元から到達可能なバックエンドの非ループバック IP を指定します。`E2E_TARGET_FRONTEND_URL` を指定するとフロントの経路も検証します。Kubernetes で Pod IP からの取得も検証する場合は `E2E_PARAM_EXPECT_POD_PPROF=true` を指定します。HTTP リクエストは認証情報を送信せず、シナリオはリソースを作成しません。
 
-`api.settings.team-creator-access` は実行ユーザーの権限を `session:read`、`session:create`、`session:delete` に絞った一時個人トークンを発行し、同じ非管理者トークンでチーム作成直後の所属と admin ロール、チーム名の変更、チームの Session Profile の作成・削除、Settings と Credentials の保存・取得・削除、チーム削除後の所属解除と Settings・Credentials の読み書き拒否を確認します。検証用のリソースは終了時に削除します。
+`api.settings.team-permissions` は一時チームを2件作り、所有者の操作、チーム限定トークンの一覧・参照範囲、旧権限のみの拒否、GitHub 連携拒否とトークン失効を検証します。終了時に一時トークンとチームを削除します。
+
+`api.settings.team-creator-access` はチーム、Session Profile、Credentials の操作権限を明示した一時個人トークンを発行し、同じ非管理者トークンでチーム作成直後の所属と admin ロール、チーム名の変更、チームの Session Profile の作成・削除、Settings と Credentials の保存・取得・削除、チーム削除後の所属解除と Settings・Credentials の読み書き拒否を確認します。検証用のリソースは終了時に削除します。
 `api.integration.heartbeat-admission` は、認証済みの Manager heartbeat が本文を待つ間、同じ Manager の重複要求が 503 になり、切断後に再送できることを確認します。`E2E_TARGET_API_URL` には、本文をストリーミングできる単一の preview API インスタンスの URL を指定します。GitHub Bearer 認証で一時 Manager を作成し、終了時に削除します。
 
 `api.integration.runner-liveness-writes` は管理者認証で一時 Manager、Pool、runner 登録を作成します。Manager をオフラインのままにし、runner がポーリングで認証された後に割り当てを拒まれる場合も、連続ポーリングで生存時刻が変わらず、1 分後には更新されることを確認します。作成したリソースは終了時に削除します。セッションや Pod は起動しません。
@@ -58,7 +64,7 @@
 
 `frontend.auth.github-app-user-organizations` は GitHub App user Connection の作成・編集画面で、入力欄に残った org が保存リクエストに含まれ、既存割り当てとの競合時に API のメッセージが表示されることを確認します。テストログインの完了がログイン画面に表示され、ログイン Cookie が作成されないことも検証します。API の応答はブラウザー内で差し替えます。
 
-`api.auth.sandbox-domain-permissions` は、一時ポリシーと個人トークンで観測結果の読み取りと除外リストの更新の分離、旧権限だけの新規トークンの拒否、失効を確認します。作成したポリシーとトークンは削除します。`api.auth.sandbox-domain-team-scope` は一時チームとチームトークンを作成し、所属チームからの取得・更新と、別チームからの拒否を確認します。`api.auth.sandbox-domain-policy-transfer` は個人ポリシーの集計をチーム移譲の前後で照合し、dry-run で移譲されないことと親ポリシー削除後の取得拒否を検証します。
+`api.auth.sandbox-domain-permissions` は、一時ポリシーと個人トークンで観測結果の読み取りと除外リストの更新の分離、旧権限だけの新規トークンの拒否、失効を確認します。失効済みトークンと有効な主体で同時に置換し、有効な一方の一覧だけが残ることも確認します。作成したポリシーとトークンは削除します。`api.auth.sandbox-domain-team-scope` は一時チームとチームトークンを作成し、所属チームからの取得・更新と、別チームからの拒否を確認します。`api.auth.sandbox-domain-policy-transfer` は個人ポリシーの集計をチーム移譲の前後で照合し、dry-run で移譲されないことと親ポリシー削除後の取得拒否を検証します。
 
 `api.auth.github-connection-permissions` は管理者の認証で一時個人トークンを発行し、操作別の一覧権限、新規トークンでの旧権限の拒否、管理者専用操作の拒否、トークン失効を確認します。GitHub への接続は行わず、一時トークンは削除します。
 
@@ -451,3 +457,5 @@ go test -tags=e2e -v ./scenarios/api -run '^TestSessionPersistenceSuspendResume$
 
 `api.auth.credential-permissions` は本人の資格情報のメタデータ取得と一時チームの資格情報の作成・取得・削除、個人への越境拒否、旧権限だけの新規トークンの拒否、失効を確認します。作成した資格情報・トークン・チームは終了時に削除します。
 `api.auth.sandbox-policy-permissions` は個人ポリシーで作成・一覧・取得・更新・Profile 割当を個別に許可し、汎用権限、Domain 参照、失効済みトークンを拒否することを確認します。一時 Profile、Policy とトークンを削除します。`api.auth.sandbox-domain-team-scope` は Policy のチーム越境も検証します。
+
+`api.auth.slack-identity-permissions` は未連携の専用 Preview 主体で一時カスタム連携を作成し、操作別トークンの許可・拒否、Settings の非開示、ワークスペース・メンバー・接続の変更競合、解除と失効を確認します。既存連携があれば中断し、自分で作成した連携とトークンを削除します。実 Slack への送信、Worker 資格情報、セッション起動は不要です。

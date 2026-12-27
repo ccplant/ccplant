@@ -23,7 +23,7 @@ var ErrSandboxDomainTargetChanged = errors.New("sandbox policy changed during do
 type SandboxDomainRepository interface {
 	Get(context.Context, string, auth.SandboxPolicyDomainsReadGrant) (*SandboxDomainData, error)
 	AuthorizeCollection(context.Context, auth.SandboxDomainSource) (auth.SandboxDomainCollectGrant, error)
-	MergeObserved(context.Context, string, []string, []string, time.Time, []auth.SandboxDomainMergeGrant) (*SandboxDomainData, error)
+	MergeObserved(context.Context, string, time.Time, []auth.SandboxDomainMergeGrant) (*SandboxDomainData, error)
 	ReplaceIgnored(context.Context, string, []string, time.Time, auth.SandboxPolicyDomainsReplaceIgnoredGrant) (*SandboxDomainData, error)
 	DeletePolicy(context.Context, string, auth.SandboxPolicyDomainsCleanupGrant) error
 }

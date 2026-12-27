@@ -93,7 +93,7 @@ func routedSandboxDomainSource(route *portrepos.SessionRoute) auth.SandboxDomain
 }
 
 func (c *routedSandboxDomainCollector) read(ctx context.Context, route *portrepos.SessionRoute) (*portrepos.SandboxDomains, error) {
-	if !c.tunnel.IsConnected(ctx, route.ManagerID) {
+	if !auth.SandboxDomainRuntimeMatches(ctx, routedSandboxDomainSource(route).Runtime) || !c.tunnel.IsConnected(ctx, route.ManagerID) {
 		return nil, fmt.Errorf("manager is not connected")
 	}
 	target := "http://esm.local/api/v1/sessions/" + url.PathEscape(route.RemoteSessionID) + "/sandbox-domains"

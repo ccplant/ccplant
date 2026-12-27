@@ -1,4 +1,5 @@
 ---- MODULE SandboxDomainAuthorization ----
+CONSTANT Broken
 Operations == {"read-session", "read-policy", "replace-ignored", "delete-policy", "transfer-policy"}
 LegacyPermissions == {"session:read", "session:create"}
 Targets == [id : {0, 1}, owner : {0, 1}, generation : {0, 1}, revision : {0, 1}]
@@ -10,16 +11,16 @@ LegacyPermission(op) == IF op \in {"replace-ignored", "delete-policy", "transfer
 
 RestoredPermissions ==
     IF oldVersion
-    THEN {op \in Operations : admin \/ LegacyPermission(op) \in legacy}
+    THEN IF Broken = "legacy" THEN explicit ELSE {op \in Operations : admin \/ LegacyPermission(op) \in legacy}
     ELSE explicit
 
 CanIssue == operation \in RestoredPermissions
 
 Matches ==
     /\ CanIssue
-    /\ operation = usedOperation
-    /\ request = usedRequest
-    /\ issuedTarget = usedTarget
+    /\ (Broken = "operation" \/ operation = usedOperation)
+    /\ (Broken = "request" \/ request = usedRequest)
+    /\ (Broken = "target" \/ issuedTarget = usedTarget)
 
 Init ==
     /\ operation \in Operations

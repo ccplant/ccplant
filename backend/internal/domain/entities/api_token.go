@@ -39,11 +39,15 @@ var ErrAPITokenAlreadyExists = errors.New("api token already exists")
 // or returned by list/get operations.
 type APIToken struct {
 	legacyGitHubConnectionPermissions bool
+	legacySharePermissions            bool
+	legacyTeamPermissions             bool
 	legacySessionSecretPermissions    bool
 	legacySandboxDomainPermissions    bool
 	legacySandboxPolicyPermissions    bool
+	legacySlackIdentityPermissions    bool
 	legacyCredentialPermissions       bool
 	legacySettingsSecretPermissions   bool
+	legacyUserFilePermissions         bool
 	id                                string
 	secret                            string // plaintext token; returned only once on creation
 	displayPrefix                     string // short, safe prefix for display on list/get
@@ -269,6 +273,13 @@ func (t *APIToken) MarkLegacySandboxPolicyPermissions() {
 func (t *APIToken) HasLegacySandboxPolicyPermissions() bool {
 	return t.legacySandboxPolicyPermissions
 }
+func (t *APIToken) MarkLegacySlackIdentityPermissions() {
+	t.legacySlackIdentityPermissions = true
+}
+
+func (t *APIToken) HasLegacySlackIdentityPermissions() bool {
+	return t.legacySlackIdentityPermissions
+}
 
 func (t *APIToken) MarkLegacyCredentialPermissions() {
 	t.legacyCredentialPermissions = true
@@ -277,13 +288,23 @@ func (t *APIToken) HasLegacyCredentialPermissions() bool {
 	return t.legacyCredentialPermissions
 }
 
+func (t *APIToken) MarkLegacySharePermissions()             { t.legacySharePermissions = true }
+func (t *APIToken) MarkLegacyTeamPermissions()              { t.legacyTeamPermissions = true }
 func (t *APIToken) MarkLegacySessionSecretPermissions()     { t.legacySessionSecretPermissions = true }
+func (t *APIToken) HasLegacySharePermissions() bool         { return t.legacySharePermissions }
+func (t *APIToken) HasLegacyTeamPermissions() bool          { return t.legacyTeamPermissions }
 func (t *APIToken) HasLegacySessionSecretPermissions() bool { return t.legacySessionSecretPermissions }
 
 func (t *APIToken) MarkLegacySettingsSecretPermissions() {
 	t.legacySettingsSecretPermissions = true
 }
+func (t *APIToken) MarkLegacyUserFilePermissions() {
+	t.legacyUserFilePermissions = true
+}
 
 func (t *APIToken) HasLegacySettingsSecretPermissions() bool {
 	return t.legacySettingsSecretPermissions
+}
+func (t *APIToken) HasLegacyUserFilePermissions() bool {
+	return t.legacyUserFilePermissions
 }
