@@ -106,10 +106,11 @@ func testSlackPostingBroker(t *testing.T, webAPI bool) {
 		t.Fatalf("session failed before becoming ready: %s", status)
 	}
 	// Select only this session in the dedicated namespace.
+	runnerID := waitForDinDRunnerID(t, c, session.ID, pool, 90*time.Second)
 	// The delivery record below verifies that the selected Pod owns this session.
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	raw, err := apitest.KubectlCommand(ctx, namespace, "get", "pods", "-l", "agentapi.proxy/session-id="+session.ID,
+	raw, err := apitest.KubectlCommand(ctx, namespace, "get", "pods", "-l", "agentapi.proxy/session-id="+runnerID,
 		"-o", "jsonpath={.items[*].metadata.name}").Output()
 	if err != nil {
 		t.Fatalf("find preview session Pod: %v", err)
