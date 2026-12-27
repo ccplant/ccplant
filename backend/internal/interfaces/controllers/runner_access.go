@@ -119,7 +119,7 @@ func serveRunnerLog[Op interface{ runnerLogOp | runnerAdminLogOp }](c *SessionPo
 			if err != nil {
 				return target, sessionRunnerStoreError(err)
 			}
-			if !g.actor.CanManageRunnerPool(target.runner.Pool, bindings) {
+			if !g.actor.CanManagePool(target.runner.Pool, bindings) {
 				return target, echo.ErrNotFound
 			}
 		}

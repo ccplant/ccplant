@@ -408,7 +408,7 @@ func (w *directRuntimeWorker) executeRequest(commandCtx context.Context, command
 			"snapshot_id": query.Get("snapshot_id"),
 			"park_herdr":  query.Get("park_herdr") == "true",
 		})
-		err := executeControlCommand(commandCtx, w.client, w.checkpointAgentType(commandCtx), controlCommand{Type: "checkpoint_session_state", Payload: payload})
+		err := executeControlCommand(commandCtx, w.client, w.checkpointAgentType(commandCtx), controlCommand{Type: "checkpoint_session_state", Payload: payload, runtime: w.cfg})
 		if status := sessionSetupCheckpointStatus(err); status != 0 {
 			_ = w.postFrames(commandCtx, []core.ResponseFrame{{ID: uuid.NewString(), RequestID: command.ID, CommandStreamID: command.StreamID, Sequence: 0, Status: status, Done: true, CreatedAt: time.Now().UTC()}})
 			return

@@ -67,12 +67,8 @@ func (c *SessionPoolController) runnerSupply(ctx context.Context, r *core.Runner
 	return err == nil && supplier.Pool == r.Pool && supplier.ManagerID == r.ManagerID && supplier.Enabled && !supplier.Draining
 }
 
-type runnerPoolLocker interface {
-	WithPoolLock(context.Context, string, func(context.Context) error) error
-}
-
 func (c *SessionPoolController) withRunnerPool(ctx context.Context, pool string, action func(context.Context) error) error {
-	if locker, ok := c.store.(runnerPoolLocker); ok {
+	if locker, ok := c.store.(core.SessionPoolLocker); ok {
 		return locker.WithPoolLock(ctx, pool, action)
 	}
 	return action(ctx)

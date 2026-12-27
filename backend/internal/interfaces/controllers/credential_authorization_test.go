@@ -11,7 +11,6 @@ import (
 
 	"github.com/labstack/echo/v4"
 	"github.com/stretchr/testify/require"
-	"github.com/takutakahashi/agentapi-proxy/internal/core/sessionrunner"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/repositories"
 	"github.com/takutakahashi/agentapi-proxy/internal/interfaces/controllers"
@@ -66,20 +65,19 @@ func TestCredentialAuthorizationHTTP(t *testing.T) {
 
 func TestCredentialManagerGrant(t *testing.T) {
 	hash := sha256.Sum256([]byte("fixture"))
-	manager := &sessionrunner.Manager{ID: "manager", ConnectionTokenHash: hex.EncodeToString(hash[:])}
-	route := &portrepos.SessionRoute{ManagerID: "manager", UserID: "alice", SessionID: "public", RemoteSessionID: "local"}
+	route := &portrepos.SessionRoute{RuntimeTokenHash: hex.EncodeToString(hash[:]), ManagerID: "manager", UserID: "alice", SessionID: "public", RemoteSessionID: "local"}
 	for _, id := range []string{"local", "public"} {
-		ctx, ok := auth.CredentialManagerContext(context.Background(), manager, route, id, "fixture")
+		ctx, ok := auth.CredentialRunnerContext(context.Background(), "manager", route, id, "fixture")
 		require.True(t, ok)
 		require.True(t, auth.CredentialGranted(ctx, "alice", entities.PermissionCredentialsWrite))
 		require.False(t, auth.CredentialGranted(ctx, "bob", entities.PermissionCredentialsWrite))
 		require.False(t, auth.CredentialGranted(ctx, "alice", entities.PermissionCredentialsUse))
 	}
-	_, ok := auth.CredentialManagerContext(context.Background(), manager, route, "other", "fixture")
+	_, ok := auth.CredentialRunnerContext(context.Background(), "manager", route, "other", "fixture")
 	require.False(t, ok)
-	_, ok = auth.CredentialManagerContext(context.Background(), manager, route, "local", "invalid")
+	_, ok = auth.CredentialRunnerContext(context.Background(), "manager", route, "local", "invalid")
 	require.False(t, ok)
 	route.ManagerID = "other"
-	_, ok = auth.CredentialManagerContext(context.Background(), manager, route, "local", "fixture")
+	_, ok = auth.CredentialRunnerContext(context.Background(), "manager", route, "local", "fixture")
 	require.False(t, ok)
 }

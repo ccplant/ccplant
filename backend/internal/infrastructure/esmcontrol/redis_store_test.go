@@ -60,6 +60,12 @@ func TestRedisStoreWaitingFrameReadDoesNotPoll(t *testing.T) {
 		t.Fatal("frame notifier did not become ready")
 	}
 
+	select {
+	case <-store.commandNotifier.ready:
+	case <-time.After(time.Second):
+		t.Fatal("command notifier did not become ready")
+	}
+
 	// Warm the command connection so handshake commands are excluded. A waiting
 	// frame reader performs an initial read, a post-registration race check, and
 	// one fallback read at the deadline instead of polling every 250 ms.

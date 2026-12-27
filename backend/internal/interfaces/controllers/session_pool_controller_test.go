@@ -3,8 +3,11 @@ package controllers
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/services"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -24,6 +27,8 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/repositories"
 	infra "github.com/takutakahashi/agentapi-proxy/internal/infrastructure/sessionrunner"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
+	"github.com/takutakahashi/agentapi-proxy/pkg/config"
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
 	"go.opentelemetry.io/otel"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
@@ -32,9 +37,10 @@ import (
 )
 
 type statusTestTunnel struct {
-	connected map[string]bool
-	mu        sync.Mutex
-	requests  []string
+	beforeResponse func() error
+	connected      map[string]bool
+	mu             sync.Mutex
+	requests       []string
 }
 
 type runnerInventoryTunnel struct {
@@ -70,6 +76,11 @@ func (t *statusTestTunnel) Do(_ context.Context, id, _, _ string, req *http.Requ
 	t.mu.Lock()
 	t.requests = append(t.requests, req.URL.String())
 	t.mu.Unlock()
+	if t.beforeResponse != nil {
+		if err := t.beforeResponse(); err != nil {
+			return nil, err
+		}
+	}
 	body := `{"version":"v1.2.3","running_runners":2,"used_runners":1}`
 	return &http.Response{StatusCode: http.StatusOK, Status: "200 OK", Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header), Request: req}, nil
 }
@@ -118,15 +129,20 @@ func TestSaveManagerManagedFilesPersistsInParentStore(t *testing.T) {
 	requireNoError(t, err)
 	requireNoError(t, store.CreateManager(context.Background(), &core.Manager{ID: "manager-a", Enabled: true, ConnectionTokenHash: tokenHash}))
 	routes := repositories.NewKubernetesSessionRouteRepository(client, "test")
-	requireNoError(t, routes.Save(context.Background(), &portrepos.SessionRoute{SessionID: "session-a", RemoteSessionID: "runtime-a", ManagerID: "manager-a", UserID: "alice"}))
+	assign := newPersistenceFixture(store)
+	assign.add(t, routes, &portrepos.SessionRoute{SessionID: "session-a", RemoteSessionID: "runtime-a", ManagerID: "manager-a", UserID: "alice"})
+	denied := callSessionPoolHandler(t, NewSessionPoolController(assign, routes).SaveManagerManagedFiles, http.MethodPut, "/?generation=1", nil, map[string]string{"id": "manager-a", "sessionId": "session-a"}, map[string]string{"Authorization": "Bearer " + token})
+	if denied.Code != http.StatusUnauthorized {
+		t.Fatal(denied.Code)
+	}
 	files := &managedFilesStoreStub{}
-	controller := NewSessionPoolController(store, routes).WithManagedFileStore(files)
+	controller := NewSessionPoolController(assign, routes).WithManagedFileStore(files)
 
 	result := callSessionPoolHandler(t, controller.SaveManagerManagedFiles, http.MethodPut,
 		"/internal/session-managers/manager-a/sessions/runtime-a/managed-files",
 		map[string]any{"owner": "alice", "files": []map[string]any{{"path": "/home/agentapi/.codex/auth.json", "content": "updated"}}},
-		map[string]string{"id": "manager-a", "sessionId": "runtime-a"},
-		map[string]string{"Authorization": "Bearer " + token})
+		map[string]string{"id": "manager-a", "sessionId": "session-a"},
+		map[string]string{"Authorization": "Bearer fixture-runtime"})
 	if result.Code != http.StatusNoContent {
 		t.Fatalf("managed files status=%d body=%s", result.Code, result.Body.String())
 	}
@@ -139,11 +155,12 @@ func TestManagerTemplateSnapshotBindsWorkspaceToSessionRoute(t *testing.T) {
 	ctx := context.Background()
 	client := fake.NewSimpleClientset()
 	store := infra.NewStore(kvstore.NewKubernetesStore(client), "test")
-	token, tokenHash, err := newSessionRunnerToken()
+	_, tokenHash, err := newSessionRunnerToken()
 	requireNoError(t, err)
 	manager := &core.Manager{ID: "manager-a", Enabled: true, ConnectionTokenHash: tokenHash}
 	requireNoError(t, store.CreateManager(ctx, manager))
 	routes := repositories.NewKubernetesSessionRouteRepository(client, "test")
+	assign := newPersistenceFixture(store)
 	for _, route := range []*portrepos.SessionRoute{
 		{SessionID: "source-session", RemoteSessionID: "source-runtime", ManagerID: manager.ID, UserID: "alice", Scope: string(entities.ScopeUser)},
 		{SessionID: "restore-session", RemoteSessionID: "restore-runtime", ManagerID: manager.ID, UserID: "alice", Scope: string(entities.ScopeUser), ContextTemplateID: "tpl_ready"},
@@ -151,7 +168,7 @@ func TestManagerTemplateSnapshotBindsWorkspaceToSessionRoute(t *testing.T) {
 		{SessionID: "personal-session", RemoteSessionID: "personal-runtime", ManagerID: manager.ID, UserID: "alice", Scope: string(entities.ScopeUser), ContextTemplateID: "tpl_team"},
 		{SessionID: "unbound-session", RemoteSessionID: "unbound-runtime", ManagerID: manager.ID, UserID: "alice", Scope: string(entities.ScopeUser)},
 	} {
-		requireNoError(t, routes.Save(ctx, route))
+		assign.add(t, routes, route)
 	}
 	teamWorkspace := &entities.SessionContextTemplate{ID: "tpl_team", SnapshotID: "tpl_team", Scope: entities.ScopeTeam, TeamID: "org/team", Status: entities.SessionContextTemplateReady}
 	templates := &contextTemplateStateRepo{templates: []*entities.SessionContextTemplate{
@@ -165,12 +182,12 @@ func TestManagerTemplateSnapshotBindsWorkspaceToSessionRoute(t *testing.T) {
 	snapshots := &importedWorkspaceStore{values: map[string][]byte{
 		"tpl_team": []byte("shared"), "tpl_ready": []byte("owned"), "tpl_other": []byte("other"), "tpl_foreign": []byte("foreign"),
 	}}
-	controller := NewSessionPoolController(store, routes).
+	controller := NewSessionPoolController(assign, routes).
 		WithSessionStateStore(snapshots).
 		WithSessionContextTemplates(templates)
-	headers := map[string]string{"Authorization": "Bearer " + token}
+	headers := map[string]string{"Authorization": "Bearer fixture-runtime"}
 	params := func(runtimeID, snapshotID string) map[string]string {
-		return map[string]string{"id": manager.ID, "sessionId": runtimeID, "snapshotId": snapshotID}
+		return map[string]string{"id": manager.ID, "sessionId": strings.Replace(runtimeID, "-runtime", "-session", 1), "snapshotId": snapshotID}
 	}
 
 	ownedSave := callSessionPoolHandler(t, controller.SaveManagerTemplateSnapshot, http.MethodPut,
@@ -271,7 +288,7 @@ func TestManagerAndRunnerLogsUseSeparateEndpoints(t *testing.T) {
 	controller := NewSessionPoolController(store, nil).WithManagerTunnel(tunnel)
 	user := entities.NewUser("alice", entities.UserTypeRegular, "alice")
 
-	managerLogs := callSessionPoolHandlerAs(t, controller.GetManagerLogs, http.MethodGet, "/session-managers/manager-a/logs?session_id=session-a&tail=10", nil, map[string]string{"id": "manager-a"}, nil, user)
+	managerLogs := callSessionPoolHandlerAs(t, controller.GetManagerLogs, http.MethodGet, "/session-managers/manager-a/logs?tail=10", nil, map[string]string{"id": "manager-a"}, nil, user)
 	if managerLogs.Code != http.StatusOK {
 		t.Fatalf("manager logs status=%d body=%s", managerLogs.Code, managerLogs.Body.String())
 	}
@@ -282,7 +299,7 @@ func TestManagerAndRunnerLogsUseSeparateEndpoints(t *testing.T) {
 
 	tunnel.mu.Lock()
 	defer tunnel.mu.Unlock()
-	if len(tunnel.requests) != 2 || tunnel.requests[0] != "http://manager/internal/esm-management/logs?session_id=session-a&tail=10" || tunnel.requests[1] != "http://manager/internal/esm-management/logs?runner_id=runner-a&session_id=session-a&tail=20" {
+	if len(tunnel.requests) != 2 || tunnel.requests[0] != "http://manager/internal/esm-management/logs?tail=10" || tunnel.requests[1] != "http://manager/internal/esm-management/logs?runner_id=runner-a&session_id=session-a&tail=20" {
 		t.Fatalf("requests=%v", tunnel.requests)
 	}
 }
@@ -333,7 +350,7 @@ func TestUseBindingCannotOperateManager(t *testing.T) {
 func TestAdminManagerAndSessionLogs(t *testing.T) {
 	store := infra.NewStore(kvstore.NewKubernetesStore(fake.NewSimpleClientset()), "test")
 	requestCtx := context.Background()
-	requireNoError(t, store.CreateManager(requestCtx, &core.Manager{ID: "manager-a", Enabled: true}))
+	requireNoError(t, store.CreateManager(requestCtx, &core.Manager{Scope: core.ManagerScopeSystem, ID: "manager-a", Enabled: true}))
 	tunnel := &statusTestTunnel{connected: map[string]bool{"manager-a": true}}
 	controller := NewSessionPoolController(store, nil).WithManagerTunnel(tunnel)
 
@@ -388,6 +405,16 @@ func TestListManageablePoolStatusFiltersPoolsAndFetchesLiveManagerStatus(t *test
 	if len(result.Managers) != 1 || result.Managers[0].Manager.ID != "manager-a" || !result.Managers[0].Online || result.Managers[0].Status["version"] != "v1.2.3" {
 		t.Fatalf("managers=%+v", result.Managers)
 	}
+	bindings, err := store.ListBindings(ctx, "managed")
+	requireNoError(t, err)
+	controller.WithManagerTunnel(&statusTestTunnel{connected: map[string]bool{"manager-a": true}, beforeResponse: func() error {
+		return store.DeleteBinding(ctx, bindings[0].ID)
+	}})
+	rec = callSessionPoolHandlerAs(t, controller.ListManageablePoolStatus, http.MethodGet, "/session-pools/status", nil, nil, nil, user)
+	if rec.Code != http.StatusForbidden || strings.Contains(rec.Body.String(), "v1.2.3") {
+		t.Fatal("capacity returned after revocation")
+	}
+
 }
 
 func TestCanManagePoolFromBindingsFailsClosedAtAuthorizationBoundary(t *testing.T) {
@@ -708,7 +735,7 @@ func (s *managerAuthCountingStore) GetManager(ctx context.Context, id string) (*
 	return s.Store.GetManager(ctx, id)
 }
 
-func TestManagerAuthenticationCachesVerifiedCredential(t *testing.T) {
+func TestManagerAuthenticationRechecksVerifiedCredential(t *testing.T) {
 	base := infra.NewStore(kvstore.NewKubernetesStore(fake.NewSimpleClientset()), "test")
 	token, tokenHash, err := newSessionRunnerToken()
 	requireNoError(t, err)
@@ -723,8 +750,8 @@ func TestManagerAuthenticationCachesVerifiedCredential(t *testing.T) {
 			t.Fatalf("version status=%d body=%s", result.Code, result.Body.String())
 		}
 	}
-	if calls := store.getManagerCalls.Load(); calls != 1 {
-		t.Fatalf("GetManager calls=%d, want 1", calls)
+	if calls := store.getManagerCalls.Load(); calls != 2 {
+		t.Fatalf("GetManager calls=%d, want 2", calls)
 	}
 }
 
@@ -979,7 +1006,7 @@ func TestPoolSupplierWeightCreatePatchAndValidation(t *testing.T) {
 	ctx := context.Background()
 	store := infra.NewStore(kvstore.NewKubernetesStore(fake.NewSimpleClientset()), "test")
 	controller := NewSessionPoolController(store, nil)
-	requireNoError(t, store.CreateManager(ctx, &core.Manager{ID: "manager-a", Name: "Manager A", Enabled: true}))
+	requireNoError(t, store.CreateManager(ctx, &core.Manager{ID: "manager-a", Name: "Manager A", Enabled: true, Scope: core.ManagerScopeSystem}))
 	requireNoError(t, store.CreateLogicalPool(ctx, &core.LogicalPool{Name: "linux", Enabled: true}))
 
 	created := callSessionPoolHandler(t, controller.CreatePoolSupplier, http.MethodPost, "/session-pools/linux/suppliers/manager-a",
@@ -1059,7 +1086,7 @@ func TestSessionManagerHeartbeatUsesSharedLivenessWithoutPersistingManager(t *te
 	}
 }
 
-func TestSessionManagerHeartbeatResolvesCurrentManagerIDFromToken(t *testing.T) {
+func TestSessionManagerHeartbeatRejectsStaleManagerID(t *testing.T) {
 	store := infra.NewStore(kvstore.NewKubernetesStore(fake.NewSimpleClientset()), "test")
 	token, tokenHash, err := newSessionRunnerToken()
 	if err != nil {
@@ -1073,15 +1100,8 @@ func TestSessionManagerHeartbeatResolvesCurrentManagerIDFromToken(t *testing.T) 
 
 	result := callSessionPoolHandler(t, controller.HeartbeatManager, http.MethodPost, "/internal/session-managers/stale-manager-id/heartbeat",
 		nil, map[string]string{"id": "stale-manager-id"}, map[string]string{"Authorization": "Bearer " + token})
-	if result.Code != http.StatusOK {
-		t.Fatalf("heartbeat status=%d body=%s", result.Code, result.Body.String())
-	}
-	var heartbeat struct {
-		ManagerID string `json:"manager_id"`
-	}
-	decodeRecorder(t, result, &heartbeat)
-	if heartbeat.ManagerID != manager.ID {
-		t.Fatalf("manager_id = %q, want %q", heartbeat.ManagerID, manager.ID)
+	if result.Code != http.StatusUnauthorized {
+		t.Fatal(result.Code)
 	}
 }
 
@@ -1673,18 +1693,10 @@ func TestSessionPoolRunnerClaimLifecycle(t *testing.T) {
 	store := infra.NewStore(kvstore.NewKubernetesStore(fake.NewSimpleClientset()), "test")
 	controller := NewSessionPoolController(store, nil)
 
-	managerResult := callSessionPoolHandler(t, controller.CreateManager, http.MethodPost, "/admin/session-managers",
-		map[string]any{"id": "manager-a", "name": "Manager A"}, nil, nil)
-	if managerResult.Code != http.StatusCreated {
-		t.Fatalf("create manager status=%d body=%s", managerResult.Code, managerResult.Body.String())
-	}
-	var created struct {
-		ConnectionToken string `json:"connection_token"`
-	}
-	decodeRecorder(t, managerResult, &created)
-	if created.ConnectionToken == "" {
-		t.Fatal("manager connection token was not returned")
-	}
+	token, hash, err := newSessionRunnerToken()
+	requireNoError(t, err)
+	requireNoError(t, store.CreateManager(context.Background(), &core.Manager{ID: "manager-a", Enabled: true, ConnectionTokenHash: hash}))
+	created := struct{ ConnectionToken string }{token}
 	previousVersion := buildinfo.Version
 	buildinfo.Version = "v2.4.0"
 	t.Cleanup(func() { buildinfo.Version = previousVersion })
@@ -1701,16 +1713,20 @@ func TestSessionPoolRunnerClaimLifecycle(t *testing.T) {
 		t.Fatalf("upstream_version = %q", heartbeat.UpstreamVersion)
 	}
 	if _, err := store.GetManager(context.Background(), "manager-a"); err != nil {
-		t.Fatalf("created manager not persisted: %v, body=%s", err, managerResult.Body.String())
+		t.Fatalf("created manager not persisted: %v", err)
 	}
 
+	manager, err := store.GetManager(context.Background(), "manager-a")
+	requireNoError(t, err)
+	manager.Scope = core.ManagerScopeSystem
+	requireNoError(t, store.UpdateManager(context.Background(), manager))
 	logicalPoolResult := callSessionPoolHandler(t, controller.CreateLogicalPool, http.MethodPost, "/admin/session-pools",
 		map[string]any{"name": "linux"}, nil, nil)
 	if logicalPoolResult.Code != http.StatusCreated {
 		t.Fatalf("create logical pool status=%d body=%s", logicalPoolResult.Code, logicalPoolResult.Body.String())
 	}
-	poolResult := callSessionPoolHandler(t, controller.CreatePoolSupplier, http.MethodPost, "/admin/session-managers/manager-a/pools",
-		map[string]any{"pool": "linux", "min_idle": 1, "max_runners": 2}, map[string]string{"id": "manager-a"}, nil)
+	poolResult := callSessionPoolHandler(t, controller.CreatePoolSupplier, http.MethodPost, "/session-pools/linux/suppliers/manager-a",
+		map[string]any{"pool": "linux", "min_idle": 1, "max_runners": 2}, map[string]string{"id": "manager-a", "pool": "linux"}, nil)
 	if poolResult.Code != http.StatusCreated {
 		t.Fatalf("create pool status=%d body=%s", poolResult.Code, poolResult.Body.String())
 	}
@@ -1725,7 +1741,7 @@ func TestSessionPoolRunnerClaimLifecycle(t *testing.T) {
 		t.Fatalf("create binding status=%d body=%s", bindingResult.Code, bindingResult.Body.String())
 	}
 	bindings, err := store.ListBindings(context.Background(), "linux")
-	if err != nil || len(bindings) != 1 || !bindings[0].Enabled {
+	if err != nil || len(bindings) != 2 || !bindings[0].Enabled || !bindings[1].Enabled {
 		t.Fatalf("binding should default enabled: bindings=%+v err=%v", bindings, err)
 	}
 
@@ -2221,7 +2237,12 @@ func TestDeleteLogicalPoolCascadesRelatedResources(t *testing.T) {
 }
 
 func callSessionPoolHandler(t *testing.T, handler echo.HandlerFunc, method, target string, body any, params, headers map[string]string) *httptest.ResponseRecorder {
-	return callSessionPoolHandlerAs(t, handler, method, target, body, params, headers, nil)
+	var user *entities.User
+	if strings.Contains(target, "/session-pools") {
+		user = entities.NewUser("fixture-admin", entities.UserTypeAdmin, "admin")
+		requireNoError(t, user.SetRoles([]entities.Role{entities.RoleAdmin}))
+	}
+	return callSessionPoolHandlerAs(t, handler, method, target, body, params, headers, user)
 }
 
 func callSessionPoolHandlerAs(t *testing.T, handler echo.HandlerFunc, method, target string, body any, params, headers map[string]string, user *entities.User) *httptest.ResponseRecorder {
@@ -2230,6 +2251,9 @@ func callSessionPoolHandlerAs(t *testing.T, handler echo.HandlerFunc, method, ta
 	if body != nil {
 		raw, _ = json.Marshal(body)
 	}
+	if headers["Authorization"] == "Bearer fixture-runtime" {
+		target += "?generation=1"
+	}
 	req := httptest.NewRequest(method, target, bytes.NewReader(raw))
 	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
 	for key, value := range headers {
@@ -2237,8 +2261,16 @@ func callSessionPoolHandlerAs(t *testing.T, handler echo.HandlerFunc, method, ta
 	}
 	recorder := httptest.NewRecorder()
 	ctx := echo.New().NewContext(req, recorder)
+	if user == nil && strings.HasPrefix(target, "/admin/session-managers/") {
+		user = entities.NewUser("admin-fixture", entities.UserTypeAdmin, "admin")
+		requireNoError(t, user.SetRoles([]entities.Role{entities.RoleAdmin}))
+	}
 	if user != nil {
-		ctx.Set("internal_user", user)
+		if len(user.Permissions()) == 0 {
+			user.SetPermissions(entities.SessionManagerPermissions())
+		}
+		req.Header.Set("X-API-Key", "fixture")
+		requireNoError(t, auth.AuthMiddleware(&config.Config{}, managerFixtureAuth{user: user})(func(echo.Context) error { return nil })(ctx))
 	}
 	names := make([]string, 0, len(params))
 	values := make([]string, 0, len(params))
@@ -2476,5 +2508,139 @@ func TestManagerHeartbeatStillReplacesErrorOfNonDirectRoute(t *testing.T) {
 	}
 	if got.Status != "active" {
 		t.Fatalf("status=%s, want active", got.Status)
+	}
+}
+
+type managerFixtureAuth struct {
+	services.AuthService
+	user *entities.User
+}
+
+func (a managerFixtureAuth) ValidateAPIKey(context.Context, string) (*entities.User, error) {
+	return a.user, nil
+}
+
+type persistenceFixture struct {
+	core.Store
+	allocations map[string]*core.Allocation
+}
+
+func newPersistenceFixture(s core.Store) *persistenceFixture {
+	return &persistenceFixture{s, map[string]*core.Allocation{}}
+}
+func (f *persistenceFixture) GetAllocation(_ context.Context, id string) (*core.Allocation, error) {
+	return f.allocations[id], nil
+}
+func (f *persistenceFixture) add(t *testing.T, routes portrepos.SessionRouteRepository, r *portrepos.SessionRoute) {
+	t.Helper()
+	hash := sha256.Sum256([]byte("fixture-runtime"))
+	r.RuntimeTokenHash = hex.EncodeToString(hash[:])
+	r.Generation = 1
+	r.Pool = "fixture"
+	r.Transport = portrepos.SessionRouteTransportDirectRuntime
+	requireNoError(t, routes.Save(context.Background(), r))
+	requireNoError(t, f.CreateRunner(context.Background(), &core.Runner{ID: r.RemoteSessionID, ManagerID: r.ManagerID, Pool: r.Pool, Status: core.RunnerRunning}))
+	f.allocations[r.SessionID] = &core.Allocation{SessionID: r.SessionID, ManagerID: r.ManagerID, Pool: r.Pool, RunnerID: r.RemoteSessionID, RuntimeTokenHash: r.RuntimeTokenHash, Generation: 1, Status: core.AllocationRunning}
+}
+
+func TestManagerGrantRequestOperationAndOwner(t *testing.T) {
+	user := entities.NewUser("alice", entities.UserTypeRegular, "alice")
+	user.SetPermissions(entities.SessionManagerPermissions())
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	ctx := echo.New().NewContext(req, httptest.NewRecorder())
+	ctx.SetParamNames("id")
+	ctx.SetParamValues("mine")
+	m := &core.Manager{ID: "mine", Scope: core.ManagerScopeUser, OwnerID: "alice"}
+	op := entities.PermissionSessionManagerRead
+	ctx.Set("internal_user", user)
+	if _, err := grantManager(ctx, op, m); err == nil {
+		t.Fatal("accepted mutable user")
+	}
+	req.Header.Set("X-API-Key", "fixture")
+	requireNoError(t, auth.AuthMiddleware(&config.Config{}, managerFixtureAuth{user: user})(func(echo.Context) error { return nil })(ctx))
+	g, err := grantManager(ctx, op, m)
+	requireNoError(t, err)
+	if !g.matches(ctx, op, m) || g.matches(ctx, entities.PermissionSessionManagerUpdate, m) {
+		t.Fatal("operation mismatch")
+	}
+	m.OwnerID = "bob"
+	if g.matches(ctx, op, m) {
+		t.Fatal("owner mismatch")
+	}
+	m.OwnerID = "alice"
+	ctx.SetRequest(ctx.Request().Clone(ctx.Request().Context()))
+	if g.matches(ctx, op, m) {
+		t.Fatal("request mismatch")
+	}
+	m.Scope = core.ManagerScopeSystem
+	m.OwnerID = ""
+	if _, err = grantManager(ctx, entities.PermissionSessionManagerAdminLogs, m); err == nil {
+		t.Fatal("permission alone conferred admin")
+	}
+}
+
+func TestManagerPersistenceRejectsStaleRunner(t *testing.T) {
+	client := fake.NewSimpleClientset()
+	f := newPersistenceFixture(infra.NewStore(kvstore.NewKubernetesStore(client), "test"))
+	requireNoError(t, f.CreateManager(context.Background(), &core.Manager{ID: "m", Enabled: true}))
+	routes := repositories.NewKubernetesSessionRouteRepository(client, "test")
+	f.add(t, routes, &portrepos.SessionRoute{SessionID: "s", RemoteSessionID: "runner", ManagerID: "m", UserID: "alice"})
+	c := NewSessionPoolController(f, routes)
+	req := httptest.NewRequest(http.MethodGet, "/?generation=1", nil)
+	req.Header.Set("Authorization", "Bearer fixture-runtime")
+	ctx := echo.New().NewContext(req, httptest.NewRecorder())
+	ctx.SetParamNames("id", "sessionId")
+	ctx.SetParamValues("m", "s")
+	_, err := c.persistenceRoute(ctx)
+	requireNoError(t, err)
+	for _, change := range []func(*core.Allocation){
+		func(a *core.Allocation) { a.Generation++ }, func(a *core.Allocation) { a.ManagerID = "other" }, func(a *core.Allocation) { a.SessionID = "other" }, func(a *core.Allocation) { a.Pool = "other" }, func(a *core.Allocation) { a.RunnerID = "other" }, func(a *core.Allocation) { a.Status = core.AllocationCompleted }, func(a *core.Allocation) { a.RuntimeTokenHash = "" }} {
+		a := f.allocations["s"]
+		original := *a
+		change(a)
+		if _, err := c.persistenceRoute(ctx); err == nil {
+			t.Fatal("stale assignment")
+		}
+		*a = original
+	}
+}
+
+func TestPoolGrantRequestBoundary(t *testing.T) {
+	store := infra.NewStore(kvstore.NewKubernetesStore(fake.NewSimpleClientset()), "test")
+	c := NewSessionPoolController(store, nil)
+	ctx := echo.New().NewContext(httptest.NewRequest(http.MethodPatch, "/session-pools/p", nil), httptest.NewRecorder())
+	ctx.SetParamNames("pool")
+	ctx.SetParamValues("p")
+	ctx.Set("internal_user", &entities.User{})
+	if c.PatchLogicalPool(ctx) == nil {
+		t.Fatal("mutable identity accepted")
+	}
+	authenticateSecret(t, ctx, "alice", nil, entities.PermissionSessionRead, entities.PermissionSessionCreate)
+	if c.ListPools(ctx) == nil {
+		t.Fatal("generic permission accepted")
+	}
+	authenticateSecret(t, ctx, "alice", nil, entities.PermissionSessionPoolUpdate)
+	if err := store.CreateBinding(ctx.Request().Context(), &core.Binding{Pool: "p", SubjectType: core.SubjectUser, SubjectID: "alice", Role: core.BindingRoleManageAndUse, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	var saved poolGrant[poolUpdate]
+	var req *http.Request
+	err := runPoolOperation(c, ctx, "p", func(e echo.Context, g poolGrant[poolUpdate]) error {
+		saved, req = g, e.Request()
+		if !g.matches(c, e, "p") || g.matches(c, e, "q") {
+			t.Fatal("target mismatch")
+		}
+		e.SetRequest(req.Clone(req.Context()))
+		if g.matches(c, e, "p") {
+			t.Fatal("replay")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx.SetRequest(req)
+	if saved.matches(c, ctx, "p") {
+		t.Fatal("lock expired")
 	}
 }

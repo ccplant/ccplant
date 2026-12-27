@@ -73,6 +73,9 @@ const (
 	runnerPermissionVersion              = 32
 	auditPermissionVersion               = 27
 	settingsPermissionVersion            = 28
+	githubUsePermissionVersion           = 29
+	sessionPoolPermissionVersion         = 30
+	sessionManagerPermissionVersion      = 31
 	explicitAPITokenPermissionVersion    = runnerPermissionVersion
 )
 
@@ -347,6 +350,9 @@ func (r *KubernetesAPITokenRepository) fromSecret(secret *corev1.Secret) (*entit
 		perms[i] = entities.Permission(p)
 	}
 
+	if meta.PermissionVersion < sessionPoolPermissionVersion {
+		perms = entities.InheritLegacySessionPoolPermissions(perms, false)
+	}
 	if meta.PermissionVersion < apiTokenPermissionVersion {
 		perms = entities.InheritLegacyAPITokenPermissions(perms, false)
 	}
@@ -407,6 +413,9 @@ func (r *KubernetesAPITokenRepository) fromSecret(secret *corev1.Secret) (*entit
 	if meta.PermissionVersion < settingsSecretPermissionVersion {
 		perms = entities.InheritLegacySettingsSecretPermissions(perms, false)
 	}
+	if meta.PermissionVersion < githubUsePermissionVersion {
+		perms = entities.InheritLegacyGitHubUse(perms)
+	}
 	if meta.PermissionVersion < settingsPermissionVersion {
 		perms = entities.InheritLegacySettingsPermissions(perms, false)
 	}
@@ -424,6 +433,9 @@ func (r *KubernetesAPITokenRepository) fromSecret(secret *corev1.Secret) (*entit
 	}
 	if meta.PermissionVersion < auditPermissionVersion {
 		perms = entities.InheritLegacyAuditPermissions(perms)
+	}
+	if meta.PermissionVersion < sessionManagerPermissionVersion {
+		perms = entities.InheritLegacySessionManagerPermissions(perms, false)
 	}
 	if meta.PermissionVersion < addonPermissionVersion {
 		perms = entities.InheritLegacyAddonPermissions(perms, false)
@@ -475,6 +487,9 @@ func (r *KubernetesAPITokenRepository) fromSecret(secret *corev1.Secret) (*entit
 	if meta.PermissionVersion < sharePermissionVersion {
 		token.MarkLegacySharePermissions()
 	}
+	if meta.PermissionVersion < sessionManagerPermissionVersion {
+		token.MarkLegacySessionManagerPermissions()
+	}
 	if meta.PermissionVersion < addonPermissionVersion {
 		token.MarkLegacyAddonPermissions()
 	}
@@ -485,6 +500,9 @@ func (r *KubernetesAPITokenRepository) fromSecret(secret *corev1.Secret) (*entit
 		token.MarkLegacyAntigravityPermissions()
 	}
 	token.SetRevision(secret.ResourceVersion)
+	if meta.PermissionVersion < sessionPoolPermissionVersion {
+		token.MarkLegacySessionPoolPermissions()
+	}
 	if meta.PermissionVersion < apiTokenPermissionVersion {
 		token.MarkLegacyAPITokenPermissions()
 	}

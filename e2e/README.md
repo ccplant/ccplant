@@ -76,6 +76,8 @@
 
 `api.auth.sandbox-domain-permissions` は、一時ポリシーと個人トークンで観測結果の読み取りと除外リストの更新の分離、旧権限だけの新規トークンの拒否、失効を確認します。失効済みトークンと有効な主体で同時に置換し、有効な一方の一覧だけが残ることも確認します。作成したポリシーとトークンは削除します。`api.auth.sandbox-domain-team-scope` は一時チームとチームトークンを作成し、所属チームからの取得・更新と、別チームからの拒否を確認します。`api.auth.sandbox-domain-policy-transfer` は個人ポリシーの集計をチーム移譲の前後で照合し、dry-run で移譲されないことと親ポリシー削除後の取得拒否を検証します。
 
+`api.auth.github-connection-grant` は専用 pool で一時的なテスト接続を作り、管理・利用の分離、dry-run、失効を確認します。外部認証は行いません。
+
 `api.auth.github-connection-permissions` は管理者の認証で一時個人トークンを発行し、操作別の一覧権限、新規トークンでの旧権限の拒否、管理者専用操作の拒否、トークン失効を確認します。GitHub への接続は行わず、一時トークンは削除します。
 
 `api.auth.github-connection-test-mode` は github.com と GHES のテスト用 Connection を OAuth 設定なしで作成します。公開ログイン API と認証済みアカウント連携 API が GitHub 認可 URL を発行せず、認証済みセッションの dry-run が Connection のダミー資格情報を選択して値をマスクすることを確認します。`E2E_PARAM_POOL` に preview 専用 Pool を指定します。セッションは起動せず、作成した Connection を削除します。

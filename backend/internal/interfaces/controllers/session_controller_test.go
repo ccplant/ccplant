@@ -297,6 +297,7 @@ func TestStartPersonalSessionUsesOrganizationBrokerBeforeAuthenticatedConnection
 				User:          entities.NewUser(entities.UserID("alice"), entities.UserTypeRegular, "alice"),
 				PersonalScope: auth.PersonalScopeAuth{UserID: "alice", CanCreate: true, CanRead: true},
 			})
+			authenticateShareTest(t, ctx, entities.NewUser("alice", entities.UserTypeRegular, "alice"))
 			auth.SetCredentialContext(ctx, &auth.CredentialContext{Kind: auth.CredentialKindGitHub, Token: "personal-token", ConnectionID: "personal-connection"})
 
 			creator := &previewSessionCreator{allowCreate: !tc.dryRun}

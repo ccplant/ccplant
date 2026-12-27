@@ -48,10 +48,12 @@ func legacyProfilePermission(permission Permission) Permission {
 // MarkNamedAPIToken makes the authenticated user's permissions explicit.
 func (u *User) MarkNamedAPIToken() {
 	u.namedAPIToken = true
+	u.githubDefaults = nil
 	u.shareDefaults = nil
 	u.oneTimeDefaults = nil
 	u.runnerDefaults = nil
 	u.membershipDefaults = nil
+	u.poolDefaults = nil
 	u.codexDefaults = nil
 	u.antigravityDefaults = nil
 	u.storageDefaults = nil

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
 	"io"
 	"net/http"
 	"net/url"
@@ -71,12 +72,24 @@ func runBackupSessionState(_ *cobra.Command, _ []string) error {
 	if home == "" {
 		home = "/home/agentapi"
 	}
+	var runtime *sessionsettings.ParentRuntimeConfig
+	if os.Getenv("CCPLANT_RUNTIME_FROM_STDIN") == "1" {
+		runtime = &sessionsettings.ParentRuntimeConfig{}
+		if err := json.NewDecoder(io.LimitReader(os.Stdin, 16384)).Decode(runtime); err != nil {
+			return fmt.Errorf("runtime identity unavailable")
+		}
+		snapshot := os.Getenv("AGENTAPI_SESSION_TEMPLATE_SNAPSHOT_ID")
+		if _, err := runtime.PersistenceURL(snapshot); snapshot == "" || err != nil {
+			return fmt.Errorf("invalid snapshot runtime")
+		}
+		token = runtime.Token
+	}
 	if volumePath := strings.TrimSpace(os.Getenv("AGENTAPI_SESSION_STATE_VOLUME_PATH")); volumePath != "" {
 		if err := writeSessionStateVolume(volumePath, agentType, readACPSessionID(cwd), home, cwd); err != nil {
 			return err
 		}
 		if snapshotID := strings.TrimSpace(os.Getenv("AGENTAPI_SESSION_TEMPLATE_SNAPSHOT_ID")); snapshotID != "" {
-			return uploadVolumeTemplateSnapshot(proxy, token, id, snapshotID, volumePath)
+			return uploadVolumeTemplateSnapshot(proxy, token, id, snapshotID, volumePath, runtime)
 		}
 		return nil
 	}
@@ -111,6 +124,9 @@ func runBackupSessionState(_ *cobra.Command, _ []string) error {
 		bodyWriter.CloseWithError(sessionstate.Pack(bodyWriter, agentType, readACPSessionID(cwd), home, cwd))
 	}()
 	uploadURL, err := sessionStateUploadURL(proxy, id, snapshotID)
+	if runtime != nil {
+		uploadURL, err = runtime.PersistenceURL(snapshotID)
+	}
 	if err != nil {
 		_ = bodyReader.Close()
 		return err
@@ -144,7 +160,7 @@ func sessionStateHTTPClient() *http.Client {
 	// Session state endpoints are exposed by the in-cluster control plane.
 	// Workload proxy variables point at the local agent and can turn an
 	// otherwise valid snapshot upload into an unrelated HTTP 404.
-	return &http.Client{Timeout: 10 * time.Minute, Transport: &http.Transport{Proxy: nil}}
+	return &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }, Timeout: 10 * time.Minute, Transport: &http.Transport{Proxy: nil}}
 }
 
 func sessionStateUploadURL(proxy, runtimeID, snapshotID string) (string, error) {
@@ -183,7 +199,7 @@ func sessionRestoreCompletedInDir(dir, sessionID string) (bool, error) {
 	return len(matches) == 1, err
 }
 
-func uploadVolumeTemplateSnapshot(proxy, token, runtimeID, snapshotID, path string) error {
+func uploadVolumeTemplateSnapshot(proxy, token, runtimeID, snapshotID, path string, runtime ...*sessionsettings.ParentRuntimeConfig) error {
 	if !strings.HasPrefix(snapshotID, "tpl_") {
 		return fmt.Errorf("invalid template snapshot ID")
 	}
@@ -192,14 +208,21 @@ func uploadVolumeTemplateSnapshot(proxy, token, runtimeID, snapshotID, path stri
 		return err
 	}
 	defer func() { _ = archive.Close() }()
-	req, err := internalRequest(http.MethodPut, proxy+"/internal/session-state/"+url.PathEscape(runtimeID)+"?snapshot_id="+url.QueryEscape(snapshotID), token, archive)
+	target := proxy + "/internal/session-state/" + url.PathEscape(runtimeID) + "?snapshot_id=" + url.QueryEscape(snapshotID)
+	if len(runtime) > 0 && runtime[0] != nil {
+		target, err = runtime[0].PersistenceURL(snapshotID)
+		if err != nil {
+			return err
+		}
+	}
+	req, err := internalRequest(http.MethodPut, target, token, archive)
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/zstd")
 	// SESSION_STATE_PROXY_URL is an in-cluster control endpoint. Workload HTTP
 	// proxy variables target the local agent and must not intercept snapshots.
-	resp, err := (&http.Client{Timeout: 10 * time.Minute, Transport: &http.Transport{Proxy: nil}}).Do(req)
+	resp, err := (&http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }, Timeout: 10 * time.Minute, Transport: &http.Transport{Proxy: nil}}).Do(req)
 	if err != nil {
 		return err
 	}

@@ -42,6 +42,7 @@ func (u *User) TokenDelegationCheck() func(Permission) bool {
 	frozen.codexDefaults = slices.Clone(u.codexDefaults)
 	frozen.oneTimeDefaults = slices.Clone(u.oneTimeDefaults)
 	frozen.runnerDefaults = slices.Clone(u.runnerDefaults)
+	frozen.poolDefaults = slices.Clone(u.poolDefaults)
 	frozen.membershipDefaults = slices.Clone(u.membershipDefaults)
 	return func(p Permission) bool {
 		if p == "" || p == "*" || p == PermissionAdmin && !frozen.IsAdmin() {

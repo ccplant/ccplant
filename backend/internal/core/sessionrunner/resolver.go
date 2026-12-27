@@ -3,6 +3,7 @@ package sessionrunner
 import (
 	"context"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"sort"
 	"strings"
@@ -86,6 +87,8 @@ type AuthorizedRoute interface {
 }
 
 type authorizedRoute struct {
+	policy        routePolicy
+	tags          map[string]string
 	kind          RouteKind
 	poolName      string
 	bindingID     string
@@ -268,6 +271,8 @@ func (r *Resolver) ResolveRoute(ctx context.Context, subject Subject, request Ro
 		route.managers = append(route.managers, candidate.manager)
 	}
 	route.selected = selected.manager
+	route.tags = maps.Clone(request.Tags)
+	route.policy = routePolicy{subject: subject, managerID: selected.manager.ID, managerScope: selected.manager.Scope, managerOwner: selected.manager.OwnerID, managerCreated: selected.manager.CreatedAt, poolCreated: resolved.Pool.CreatedAt, poolUpdated: resolved.Pool.UpdatedAt, bindingCreated: resolved.Binding.CreatedAt, bindingUpdated: resolved.Binding.UpdatedAt, supplierCreated: selected.supplier.CreatedAt, supplierUpdated: selected.supplier.UpdatedAt}
 	return route, nil
 }
 
@@ -462,16 +467,27 @@ func bindingScope(kind SubjectType, id string) authzscope.ScopeID {
 }
 
 func effectiveBinding(bindings []*Binding, pool string, subject Subject) *Binding {
+	if pool == "" || strings.TrimSpace(subject.ID) == "" || (subject.Type != SubjectUser && subject.Type != SubjectTeam) {
+		return nil
+	}
 	var all *Binding
 	for _, binding := range bindings {
-		if binding.Pool != pool {
+		if binding == nil || binding.Pool != pool {
 			continue
 		}
 		if authzscope.Allows(bindingScope(binding.SubjectType, binding.SubjectID), bindingScope(subject.Type, subject.ID)) {
+			// Opting back in must share the current global policy and quota.
+			if binding.GlobalOverride && binding.Enabled {
+				continue
+			}
 			return binding
 		}
 		if binding.Enabled && binding.SubjectType == SubjectAll && binding.SubjectID == "" {
-			all = binding
+			copy := *binding
+			copy.NormalizeRoles()
+			if copy.Role == BindingRoleUse {
+				all = binding
+			}
 		}
 	}
 	return all
@@ -488,4 +504,31 @@ func poolMatchesTags(pool *LogicalPool, tags map[string]string) bool {
 		}
 	}
 	return true
+}
+
+// routePolicy snapshots the selected binding, supplier, and manager identity.
+// Heartbeats update liveness independently of the configuration versions.
+type routePolicy struct {
+	subject                                                                                    Subject
+	managerID                                                                                  string
+	managerScope                                                                               ManagerScope
+	managerOwner                                                                               string
+	managerCreated                                                                             time.Time
+	poolCreated, poolUpdated, bindingCreated, bindingUpdated, supplierCreated, supplierUpdated time.Time
+}
+
+func (r *Resolver) RevalidateRoute(ctx context.Context, subject Subject, route AuthorizedRoute) error {
+	issued, ok := route.(*authorizedRoute)
+	if !ok || issued == nil || ctx.Err() != nil || issued.kind != RouteKindPool || issued.policy.subject != subject || issued.policy.managerID == "" || issued.selected == nil || issued.selected.ID != issued.policy.managerID {
+		return ErrUnauthorized
+	}
+	current, err := r.ResolveRoute(ctx, subject, RouteRequest{RequestedPool: issued.poolName, RequiredManagerID: issued.policy.managerID, Tags: issued.tags})
+	if err != nil {
+		return fmt.Errorf("%w: pool placement no longer eligible", ErrUnauthorized)
+	}
+	next, ok := current.(*authorizedRoute)
+	if !ok || next.policy != issued.policy || next.bindingID != issued.bindingID || next.maxConcurrent != issued.maxConcurrent || ctx.Err() != nil {
+		return ErrUnauthorized
+	}
+	return nil
 }

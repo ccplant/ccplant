@@ -6,7 +6,6 @@ import (
 
 	"context"
 	"encoding/json"
-	"github.com/takutakahashi/agentapi-proxy/internal/core/sessionrunner"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"path/filepath"
 	"testing"
@@ -211,9 +210,8 @@ func TestCredentialListFiltersOwnersAndValues(t *testing.T) {
 func managedTestGrant(t *testing.T, owner string, files []sessionsettings.ManagedFile, expected map[string]string) context.Context {
 	t.Helper()
 	hash := sha256.Sum256([]byte("fixture"))
-	manager := &sessionrunner.Manager{ID: "manager", ConnectionTokenHash: hex.EncodeToString(hash[:])}
-	route := &portrepos.SessionRoute{ManagerID: "manager", SessionID: "session", UserID: owner}
-	ctx, ok := auth.CredentialManagerContext(context.Background(), manager, route, "session", "fixture")
+	route := &portrepos.SessionRoute{RuntimeTokenHash: hex.EncodeToString(hash[:]), ManagerID: "manager", SessionID: "session", UserID: owner}
+	ctx, ok := auth.CredentialRunnerContext(context.Background(), "manager", route, "session", "fixture")
 	if !ok {
 		t.Fatal("missing manager context")
 	}
