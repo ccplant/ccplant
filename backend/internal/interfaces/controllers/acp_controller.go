@@ -560,12 +560,14 @@ func (c *ACPController) proxyToBridge(ctx echo.Context, req acpRequest) error {
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		if req.Method == "session/set_config_option" || req.Method == "_session/rewind" || isGatewayAuthRPC(req.Method) {
+		if req.Method == "session/set_config_option" || req.Method == "_session/rewind" || req.Method == "_session/async_task/stop" || isGatewayAuthRPC(req.Method) {
 			var rpcResp acpResponse
 			if err := json.NewDecoder(resp.Body).Decode(&rpcResp); err != nil {
 				return ctx.JSON(http.StatusOK, acpErrResp(req.ID, -32603, "failed to decode bridge response: "+err.Error()))
 			}
-			return ctx.JSON(http.StatusOK, rpcResp)
+			if req.Method != "_session/async_task/stop" || rpcResp.Error != nil {
+				return ctx.JSON(http.StatusOK, rpcResp)
+			}
 		}
 		return ctx.JSON(http.StatusOK, acpSuccessResp(req.ID, struct{}{}))
 	}
@@ -721,12 +723,14 @@ func (c *ACPController) proxyToOutboundBridge(ctx echo.Context, route *portrepos
 		return ctx.JSON(http.StatusOK, acpErrResp(req.ID, -32603, fmt.Sprintf("bridge error (HTTP %d)", resp.StatusCode)))
 	}
 	log.Printf("[ACP] %s routed over outbound runtime (proxySessionId=%s bridgeSessionId=%s)", req.Method, proxySessionID, info.SessionID)
-	if req.Method == "session/set_config_option" || req.Method == "_session/rewind" || isGatewayAuthRPC(req.Method) {
+	if req.Method == "session/set_config_option" || req.Method == "_session/rewind" || req.Method == "_session/async_task/stop" || isGatewayAuthRPC(req.Method) {
 		var rpcResp acpResponse
 		if err := json.NewDecoder(resp.Body).Decode(&rpcResp); err != nil {
 			return ctx.JSON(http.StatusOK, acpErrResp(req.ID, -32603, "failed to decode bridge response"))
 		}
-		return ctx.JSON(http.StatusOK, rpcResp)
+		if req.Method != "_session/async_task/stop" || rpcResp.Error != nil {
+			return ctx.JSON(http.StatusOK, rpcResp)
+		}
 	}
 	return ctx.JSON(http.StatusOK, acpSuccessResp(req.ID, struct{}{}))
 }

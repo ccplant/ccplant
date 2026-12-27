@@ -46,7 +46,7 @@ type Client struct {
 
 	loadingSession atomic.Bool
 	loadingRoot    string
-	children       map[string]subagentSession
+	children       subagentTree
 
 	updateMu       sync.Mutex
 	pendingUpdates []SessionUpdate

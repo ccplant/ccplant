@@ -1,10 +1,17 @@
 import { expect, test, type Page } from '@playwright/test'
 
-async function openChat(page: Page, origin: string, initial: object[], live: object[], protocolVersion = 1) {
+type FixtureEvent = ({ sessionUpdate: string } | { method: string }) & Record<string, unknown>
+
+async function openChat(page: Page, origin: string, initial: FixtureEvent[], live: FixtureEvent[], protocolVersion = 1) {
   const sessionId = 'acp-session-events-fixture'
-  const notification = (update: object) => ({
+  const notification = (update: FixtureEvent) => ({
     jsonrpc: '2.0',
-    ...('method' in update ? update : { method: 'session/update', params: { sessionId, update } }),
+    ...('method' in update ? update : {
+      method: 'session/update',
+      ...(update.sessionUpdate.startsWith('background_')
+        ? { params: { sessionId }, backgroundWork: [update] }
+        : { params: { sessionId, update } }),
+    }),
   })
   await page.context().addCookies([{ name: 'agentapi_token', value: sessionId, url: origin }])
   await page.route('**/api/v1/**', route => route.fulfill({ json: {} }))
@@ -34,12 +41,12 @@ async function openChat(page: Page, origin: string, initial: object[], live: obj
     await route.fulfill({ contentType: 'text/event-stream', body })
   })
 
-  await page.goto(`/sessions/${sessionId}`)
+  await page.goto(`/sessions/${sessionId}`, { waitUntil: 'domcontentloaded' })
   return {
     releaseEvents,
     async reloadHistory() {
       replay = true
-      await page.reload()
+      await page.reload({ waitUntil: 'domcontentloaded' })
     },
   }
 }
@@ -328,4 +335,55 @@ test('AIR task cards preserve independent live and replayed state @acp-air-async
   await expect(page.getByText('Failed', { exact: true })).toBeVisible()
   await expect(page.getByText('Processed the batch', { exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Stop Background A' })).toHaveCount(0)
+})
+
+test('ACP v2 separates foreground and background outcomes across suspend and replay @acp-v2-background-work', async ({ page }, testInfo) => {
+  const foreground = (state: string, stopReason?: string) => ({
+    sessionUpdate: 'background_foreground_state', state, stopReason,
+  })
+  const work = (workType: string, asyncTaskId: string, name: string, state: string, fields: object = {}) => ({
+    sessionUpdate: 'background_work_update', workType, asyncTaskId, name, state, ...fields,
+  })
+  const run = await openChat(page, new URL(String(testInfo.project.use.baseURL)).origin, [
+    foreground('running'),
+    work('tool_call', 'same', 'Watcher', 'running', { canStop: true, summary: 'Scanning files' }),
+    work('terminal', 'same', 'Server', 'running'),
+    foreground('idle', 'end_turn'),
+  ], [
+    work('tool_call', 'same', 'Watcher', 'cancelled'),
+    work('terminal', 'same', 'Server', 'failed', { summary: 'Exited with code 3' }),
+    work('subagent', 'child', 'Detached child', 'running', { canStop: true }),
+    work('tool_call', 'old', 'Unconfirmed watcher', 'running', { canStop: true }),
+    foreground('suspended'),
+    work('subagent', 'child', 'Detached child', 'running', { canStop: false, summary: 'Restored child' }),
+    foreground('idle'),
+  ], 2)
+
+  await expect(page.getByLabel('Foreground work')).toHaveText('Foreground idle', { timeout: 30_000 })
+  await expect(page.getByPlaceholder('Write a comment...')).toBeEnabled()
+  await expect(page.getByText('Scanning files')).toBeVisible()
+  await expect(page.getByTitle('Force Stop (ESC)')).toHaveCount(0)
+
+  const cancel = page.waitForRequest(request => request.url().endsWith('/rpc') && request.method() === 'POST')
+  await page.route('**/rpc', route => route.fulfill({ json: { jsonrpc: '2.0', result: {} } }))
+  await page.getByRole('button', { name: 'Stop Watcher' }).click()
+  expect((await cancel).postDataJSON()).toMatchObject({
+    method: '_session/async_task/stop',
+    params: { sessionId: 'acp-session-events-fixture', workType: 'tool_call', asyncTaskId: 'same' },
+  })
+  await expect(page.getByText('Cancelled', { exact: true })).toHaveCount(0)
+  run.releaseEvents()
+
+  const assertFinal = async () => {
+    await expect(page.getByText('Cancelled', { exact: true })).toBeVisible({ timeout: 30_000 })
+    await expect(page.getByText('Exited with code 3')).toBeVisible()
+    await expect(page.getByText('Unconfirmed', { exact: true })).toBeVisible()
+    await expect(page.getByText('Restored child')).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Stop Unconfirmed watcher' })).toHaveCount(0)
+    await expect(page.getByLabel('Foreground work')).toHaveText('Foreground idle')
+    await expect(page.getByPlaceholder('Write a comment...')).toBeEnabled()
+  }
+  await assertFinal()
+  await run.reloadHistory()
+  await assertFinal()
 })

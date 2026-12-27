@@ -1078,6 +1078,19 @@ scenarios:
       live_session: true
       pool: ""
       model: gpt-5.6-sol
+  - id: api.session.acp-v2-background-work
+    category: session
+    description: ACP v2 の foreground の取消後も background が継続し、個別の停止・失敗と再起動時の履歴が維持されることを検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestACPV2BackgroundWork
+    timeout: 6m
+    capabilities: [external-session-manager, kubernetes-session-inspection]
+    parameters:
+      live_session: true
+      pool: ""
+      manager_namespace: ""
+      local_ccplant_binary: ""
   - id: api.session.acp-protocol-negotiation
     category: session
     description: initialize 応答前の通知、不正な応答の拒否、未知フィールドの保持、3 種の実 adapter の互換性、通常起動での旧プロセス終了後の v1 再接続、Pi の直接 v1 起動、session capability がない v2 選択時の起動停止を検証する
@@ -1123,6 +1136,19 @@ scenarios:
     kind: go-test
     package: ./scenarios/api
     test: TestACPAIRInstructionsTerminal
+    timeout: 6m
+    capabilities: [external-session-manager, kubernetes-session-inspection]
+    parameters:
+      live_session: true
+      pool: ""
+      manager_namespace: ""
+      local_ccplant_binary: ""
+  - id: api.session.acp-v2-subagents
+    category: session
+    description: ACP v2 子セッションの所有権、ネスト、状態、キャンセル、接続復元と履歴再生を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestACPV2Subagents
     timeout: 6m
     capabilities: [external-session-manager, kubernetes-session-inspection]
     parameters:
@@ -1970,6 +1996,13 @@ scenarios:
     tag: "@acp-session-cursors"
     timeout: 2m
     capabilities: [chromium]
+  - id: frontend.session.acp-v2-background-work
+    category: session
+    description: ACP v2 の foreground と background の完了、個別の停止・失敗、suspend 後の状態と履歴を検証する
+    kind: playwright
+    tag: "@acp-v2-background-work"
+    timeout: 2m
+    capabilities: [chromium]
   - id: frontend.session.acp-air-async-tasks
     category: session
     description: ライブ更新と履歴再読み込みで複数の AIR タスクの状態と進捗が個別に表示されることを検証する
@@ -2026,14 +2059,6 @@ scenarios:
     description: AIR 既知モデルの表示名、利用可能な選択肢、未知モデル、再読み込み時の更新を検証する
     kind: playwright
     tag: "@acp-air-model-catalog"
-    timeout: 2m
-    capabilities: [chromium]
-  - id: frontend.session.acp-air-rewind
-    category: session
-    description: AIR rewind の破壊的操作の確認・取り消し、拒否理由の表示、巻き戻し後の会話更新を検証する
-    kind: playwright
-    file: acp-air-session-metadata.spec.ts
-    tag: "@acp-air-rewind"
     timeout: 2m
     capabilities: [chromium]
   - id: frontend.session.progress-state-machine

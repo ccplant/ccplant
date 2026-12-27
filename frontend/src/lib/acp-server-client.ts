@@ -15,7 +15,7 @@ import { acpToolDiffs } from './acp-diff';
 
 import type { ACPConfigOption } from './agentapi-proxy-client';
 import { planOperationMessage, type ACPPlanOperation } from './acp-plan';
-import { hasSessionFailureError, sessionEventMessage, type ACPSessionEvent } from './acp-session-events';
+import { backgroundWorkMessages, hasSessionFailureError, sessionEventMessage, type ACPSessionEvent } from './acp-session-events';
 import { SessionMessage, PendingAction } from '../types/agentapi';
 import { loadFullGlobalSettings, getDefaultProxySettings } from '../types/settings';
 
@@ -34,6 +34,7 @@ interface JSONRPCResponse<T = unknown> {
   result?: T;
   error?: { code: number; message: string; data?: unknown };
   method?: string;
+  backgroundWork?: ACPSessionEvent[];
   params?: unknown;
 }
 
@@ -376,8 +377,8 @@ export class ACPServerClient {
     await this.rpc('_session/subagent/cancel', { sessionId, childSessionId: childId });
   }
 
-  async stopAsyncTask(sessionId: string, asyncTaskId: string): Promise<void> {
-    await this.rpc('_session/async_task/stop', { sessionId, asyncTaskId });
+  async stopAsyncTask(sessionId: string, asyncTaskId: string, workType?: string): Promise<void> {
+    await this.rpc('_session/async_task/stop', { sessionId, asyncTaskId, workType });
   }
 
   /** Set a session configuration option, such as the active model. */
@@ -446,6 +447,14 @@ export class ACPServerClient {
     const dispatchEvent = (data: string) => {
       try {
         const msg: JSONRPCResponse = JSON.parse(data);
+        for (const work of backgroundWorkMessages(msg.backgroundWork, nextId)) {
+          if (work.acpForeground) {
+            streamingMsgId = null;
+            streamingThoughtId = null;
+            streamingUserMsgId = null;
+          }
+          callbacks.onMessage(work);
+        }
 
         if (msg.method === '_ccplant/rewind_result') {
           const result = msg.params as { cursorId?: string; result?: { rewound?: boolean } };

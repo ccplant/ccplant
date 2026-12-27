@@ -529,19 +529,24 @@ func (t outboundACPTestTunnel) Do(_ context.Context, _, _, _ string, req *http.R
 }
 
 func TestACPController_BuiltInRPCUsesScopedOutboundRuntime(t *testing.T) {
-	forwarded := make(chan string, 3)
+	forwarded := make(chan string, 4)
 	runtime := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
 		case http.MethodGet + " /session":
 			_ = json.NewEncoder(w).Encode(map[string]string{"sessionId": "bridge-session"})
 		case http.MethodPost + " /rpc":
 			var request struct {
+				Method string `json:"method"`
 				Params struct {
 					SessionID string `json:"sessionId"`
 				} `json:"params"`
 			}
 			_ = json.NewDecoder(r.Body).Decode(&request)
 			forwarded <- request.Params.SessionID
+			if request.Method == "_session/async_task/stop" {
+				_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"background work cannot be stopped"}}`))
+				return
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": 1, "result": map[string]bool{"rewound": true}})
 		default:
 			http.NotFound(w, r)
@@ -571,6 +576,7 @@ func TestACPController_BuiltInRPCUsesScopedOutboundRuntime(t *testing.T) {
 		{"session/prompt", "user1", `"prompt":[]`, `"result"`},
 		{"_session/rewind", "user2", `"cursorId":"before:1","confirmed":true`, `"permission denied"`},
 		{"_session/rewind", "user1", `"cursorId":"before:1","confirmed":true`, `"rewound":true`},
+		{"_session/async_task/stop", "user1", `"workType":"tool_call","asyncTaskId":"job"`, `"code":-32602`},
 	} {
 		body := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":%q,"params":{"sessionId":"built-in",%s}}`, tc.method, tc.params)
 		c, rec := setupEchoContext(e, http.MethodPost, "/acp", body, tc.userID)

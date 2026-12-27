@@ -7,18 +7,20 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
 
 func TestV2StateReplayAndDuplicates(t *testing.T) {
-	journal := v2Journal{}
+	journal := v2Journal{SessionID: "active"}
 	journal.append("session/baseline", json.RawMessage("{}"))
 	running := v2Update{
-		fields: SessionUpdateV2Fields{Kind: "state_update", State: "running"},
-		state:  json.RawMessage(`{"state":"running","background":[]}`),
-		params: json.RawMessage(`{"sessionId":"active","update":{"state":"running","background":[]}}`),
+		session: "active",
+		fields:  SessionUpdateV2Fields{Kind: "state_update", State: "running"},
+		state:   json.RawMessage(`{"state":"running","background":[]}`),
+		params:  json.RawMessage(`{"sessionId":"active","update":{"state":"running","background":[]}}`),
 	}
 	require.True(t, journal.apply(running, true))
 	require.Nil(t, journal.State)
@@ -55,9 +57,15 @@ func TestV2JournalFailureKeepsUnpublishedState(t *testing.T) {
 
 	// The path cannot be atomically replaced when it names a directory.
 	runtime.path = dir
-	next := initial
-	next.append("session/update", json.RawMessage("{}"))
-	require.ErrorContains(t, runtime.commit(next), "persist v2 session")
+	update := json.RawMessage(`{"sessionUpdate":"subagent_update","sessionId":"child"}`)
+	runtime.record(v2Update{
+		session: "active",
+		fields:  SessionUpdateV2Fields{Kind: "subagent_update"},
+		state:   update,
+		params:  json.RawMessage(`{"sessionId":"active","update":` + string(update) + `}`),
+	})
+	require.ErrorContains(t, runtime.err, "persist v2 session")
+	require.Empty(t, runtime.subagents.children)
 	require.Equal(t, uint64(2), runtime.journal.Next)
 	require.Equal(t, published, runtime.changed)
 	require.Equal(t, browserCursor, runtime.browser.cursor)
@@ -145,4 +153,83 @@ func TestV2BrowserJournalFollowsCommittedLifecycle(t *testing.T) {
 	require.NotContains(t, response.Body.String(), "session/baseline")
 	require.Contains(t, response.Body.String(), DisplayTerminalMethod)
 	require.Contains(t, response.Body.String(), "replay_complete")
+}
+
+func TestV2BrowserHistoryAndSSEOrderBackgroundWorkWithTerminals(t *testing.T) {
+	runtime := V2Runtime{
+		path: filepath.Join(t.TempDir(), "journal.json"), changed: make(chan struct{}), failed: make(chan struct{}),
+	}
+	require.NoError(t, runtime.completeOpen("session/new", "", json.RawMessage(`{"sessionId":"active"}`), false, nil))
+	runtime.receive(json.RawMessage(`{"sessionId":"active","update":{"sessionUpdate":"state_update","state":"running"}}`))
+
+	history := httptest.NewRecorder()
+	runtime.messages(history, httptest.NewRequest("GET", "/messages?view=browser", nil))
+	var snapshot struct {
+		Messages    []v2ViewMessage `json:"messages"`
+		LastEventID uint64          `json:"lastEventId"`
+	}
+	require.NoError(t, json.Unmarshal(history.Body.Bytes(), &snapshot))
+	require.Len(t, snapshot.Messages, 2)
+	require.Len(t, snapshot.Messages[1].BackgroundWork, 1)
+	require.Equal(t, "running", snapshot.Messages[1].BackgroundWork[0].State)
+
+	runtime.receive(json.RawMessage(`{"sessionId":"active","update":{"sessionUpdate":"terminal_output_chunk","terminalId":"one","data":"aGVsbG8="}}`))
+	runtime.receive(json.RawMessage(`{"sessionId":"active","update":{"sessionUpdate":"state_update","state":"idle"}}`))
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	stream := httptest.NewRecorder()
+	cursor := strconv.FormatUint(snapshot.LastEventID, 10)
+	runtime.stream(stream, httptest.NewRequest("GET", "/sse?view=browser&lastEventId="+cursor, nil).WithContext(ctx))
+	body := stream.Body.String()
+	require.NotContains(t, body, "session/baseline")
+	require.NotContains(t, body, "aGVsbG8=")
+	_, afterTerminal, found := strings.Cut(body, DisplayTerminalMethod)
+	require.True(t, found)
+	require.Contains(t, afterTerminal, `"backgroundWork":[{"sessionUpdate":"background_foreground_state","state":"idle"`)
+}
+
+func TestV2RewindCannotChangePendingWork(t *testing.T) {
+	runtime := V2Runtime{
+		path: filepath.Join(t.TempDir(), "journal.json"), changed: make(chan struct{}), failed: make(chan struct{}),
+	}
+	require.NoError(t, runtime.completeOpen("session/new", "", json.RawMessage(`{"sessionId":"active"}`), false, nil))
+	for _, update := range []string{
+		`{"sessionId":"active","update":{"sessionUpdate":"tool_call","toolCallId":"queued","status":"pending"}}`,
+		`{"sessionId":"active","update":{"sessionUpdate":"tool_call_update","toolCallId":"paused","status":"paused"}}`,
+		`{"sessionId":"active","update":{"sessionUpdate":"subagent_update","sessionId":"child","state":{"state":"idle","background":[]}}}`,
+		`{"sessionId":"child","update":{"sessionUpdate":"subagent_update","sessionId":"nested","state":{"state":"running"}}}`,
+		`{"sessionId":"active","update":{"sessionUpdate":"state_update","state":"idle","background":[{"type":"tool_call","toolCallId":"queued"},{"type":"tool_call","toolCallId":"paused"}]}}`,
+	} {
+		runtime.receive(json.RawMessage(update))
+	}
+	// Idle foreground and non-busy work still have records to preserve.
+	require.False(t, runtime.journal.work.Busy())
+	require.Len(t, runtime.journal.work.listed, 2)
+	require.Equal(t, "child", runtime.subagents.snapshot()["nested"].ParentSessionID)
+
+	history := func(query string) string {
+		response := httptest.NewRecorder()
+		runtime.messages(response, httptest.NewRequest("GET", "/messages?"+query, nil))
+		return response.Body.String()
+	}
+	nativeBefore, browserBefore := history("format=history"), history("view=browser")
+	require.Contains(t, browserBefore, `"state":"queued"`)
+	require.Contains(t, browserBefore, `"state":"paused"`)
+	diskBefore, err := os.ReadFile(runtime.path)
+	require.NoError(t, err)
+	childrenBefore := runtime.subagents.snapshot()
+	for _, method := range []string{"_session/rewind", "_ccplant/workspace_rewind"} {
+		response := httptest.NewRecorder()
+		request := httptest.NewRequest("POST", "/rpc", strings.NewReader(
+			`{"jsonrpc":"2.0","id":1,"method":"`+method+`","params":{"sessionId":"active","cursorId":"cursor","checkpointId":"checkpoint","confirmed":true}}`))
+		runtime.handleRPC(response, request)
+		require.JSONEq(t, `{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"unsupported ACP v2 runtime method"}}`, response.Body.String())
+	}
+	require.Equal(t, nativeBefore, history("format=history"))
+	require.Equal(t, browserBefore, history("view=browser"))
+	require.Equal(t, childrenBefore, runtime.subagents.snapshot())
+	require.Len(t, runtime.journal.work.listed, 2)
+	diskAfter, err := os.ReadFile(runtime.path)
+	require.NoError(t, err)
+	require.Equal(t, diskBefore, diskAfter)
 }

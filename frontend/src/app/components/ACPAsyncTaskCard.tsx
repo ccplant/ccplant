@@ -9,7 +9,10 @@ const labels = new Map([
   ['queued', 'Queued'],
   ['running', 'Running'],
   ['paused', 'Paused'],
+  ['unconfirmed', 'Unconfirmed'],
+  ['requires_action', 'Waiting for action'],
   ['completed', 'Completed'],
+  ['exited', 'Exited'],
   ['failed', 'Failed'],
   ['cancelled', 'Cancelled'],
 ]);
@@ -20,14 +23,16 @@ export default function ACPAsyncTaskCard({ task, onStop }: {
 }) {
   const [stopping, setStopping] = useState(false);
   const [error, setError] = useState('');
-  const active = !task.replayed && !!task.state && !isTerminalAsyncTask(task.state);
+  const active = !task.replayed && !!task.state && task.state !== 'unconfirmed' && !isTerminalAsyncTask(task.state);
   const name = task.name || task.id;
+  const pending = stopping || task.stopping;
 
   async function stop() {
     setStopping(true);
     setError('');
     try {
       await onStop?.();
+      if (task.workType) setStopping(false);
     } catch {
       setStopping(false);
       setError('Could not stop the background task. Try again.');
@@ -35,10 +40,10 @@ export default function ACPAsyncTaskCard({ task, onStop }: {
   }
 
   return (
-    <ResourceRow actions={active && task.canStop && onStop && (
-      <button type="button" className={actionClass('quiet')} disabled={stopping}
+    <ResourceRow actions={active && (task.canStop || pending) && onStop && (
+      <button type="button" className={actionClass('quiet')} disabled={pending}
         aria-label={`Stop ${name}`} onClick={() => void stop()}>
-        {stopping ? 'Stopping…' : 'Stop task'}
+        {pending ? 'Stopping…' : 'Stop task'}
       </button>
     )}>
       <strong>{name}</strong>{' '}
