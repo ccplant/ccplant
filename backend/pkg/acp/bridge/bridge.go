@@ -83,7 +83,7 @@ type Bridge struct {
 	promptCompletions chan promptCompletion
 	runDone           chan struct{}
 	outputFile        string       // path to append conversation history in acp-posts format
-	operationMu       sync.RWMutex // serializes prompt acceptance with rewind
+	operationMu       sync.RWMutex // excludes rewind and fork from other session operations
 	updateMu          sync.Mutex   // serializes queued updates with rewind publication
 	historyFile       string       // raw JSON-RPC JSONL used to restore GET /messages
 
@@ -104,6 +104,10 @@ type Bridge struct {
 	lastSuccessfulRewind    string
 	rewindUncertain         bool
 	restoredHistory         bool
+	cursorMu                sync.RWMutex
+	cursorFile              string
+	cursors                 []Cursor
+	ready                   chan struct{}
 	restoredSubagentEvents  map[string]int
 	subagentHistoryIndices  []int
 	restoredCursors         map[string]struct{}
@@ -330,6 +334,7 @@ func New(client *acp.Client, sessionId string, verbose bool, outputFile string, 
 		pendingPermissions: make(map[int64]pendingPermission),
 		elicitations:       make(map[string]*pendingElicitation),
 		currentStatus:      "stable",
+		ready:              make(chan struct{}),
 		promptCompletions:  make(chan promptCompletion),
 		runDone:            make(chan struct{}),
 		asyncTasks:         make(map[string]string),
@@ -713,6 +718,11 @@ func (b *Bridge) Run(ctx context.Context) {
 	defer b.cancelElicitations()
 	defer b.cancelPermissions()
 	perms := b.acp.PermissionRequests()
+	for _, update := range b.acp.TakeUpdates() {
+		b.emitUpdate(update)
+	}
+	b.flushChunkBuffer()
+	close(b.ready)
 
 	for {
 		select {
@@ -804,19 +814,29 @@ func (b *Bridge) emitUpdateLocked(update acp.SessionUpdate) {
 			Kind  string `json:"sessionUpdate"`
 			ID    string `json:"sessionId"`
 			State struct {
-				Status     string `json:"state"`
-				StopReason string `json:"stopReason"`
+				Status string `json:"state"`
 			} `json:"state"`
 		}
 		if json.Unmarshal(event.Update, &child) == nil && child.Kind == "subagent_update" &&
-			child.ID != "" && child.State.Status == "idle" && child.State.StopReason == "cancelled" {
+			child.ID != "" && !update.Replayed && (child.State.Status == "idle" || child.State.Status == "unknown") {
 			b.cancelPermissionsFor(child.ID)
 			b.cancelElicitationsFor(child.ID)
 		}
 	}
 	if update.Kind == acp.SessionUpdateKindCursorUpdate {
+		if update.SourceSessionId != b.sessionId || update.CursorID == "" {
+			return
+		}
+		b.cursorMu.Lock()
+		next := slices.DeleteFunc(slices.Clone(b.cursors), func(cursor Cursor) bool { return cursor.ID == update.CursorID })
+		next = append(next, Cursor{ID: update.CursorID, Fork: update.CursorCapabilities["fork"] != nil})
+		if err := b.persistCursors(next); err != nil {
+			log.Printf("[bridge] failed to persist ACP cursors: %v", err)
+		}
+		b.cursors = next
+		b.cursorMu.Unlock()
 		_, restored := b.restoredCursors[update.CursorID]
-		if update.CursorID == "" || (update.Replayed && restored && update.HasRewindCapability()) {
+		if update.Replayed && restored && update.HasRewindCapability() {
 			return
 		}
 		if update.Replayed && restored {
@@ -828,6 +848,7 @@ func (b *Bridge) emitUpdateLocked(update acp.SessionUpdate) {
 			}
 		}
 	}
+
 	if update.Replayed && b.restoredHistory {
 		// Older history files stored compaction updates without IDs. Accept
 		// agent replay for those compactions so their state can be recovered.
@@ -954,6 +975,11 @@ func (b *Bridge) flushChunkBufferLocked() {
 // When autoApprove is set, the first available option is selected immediately
 // without broadcasting to the UI.
 func (b *Bridge) handlePermissionRequest(req acp.PermissionRequest) {
+	// The child may have ended while this request was queued.
+	if b.acp != nil && !b.acp.CanInteractWithSession(req.Params.SessionId) {
+		_ = req.Reply("")
+		return
+	}
 	if b.autoApprove {
 		if len(req.Params.Options) > 0 {
 			log.Printf("[bridge] auto-approving permission request (option=%s)", req.Params.Options[0].OptionId)

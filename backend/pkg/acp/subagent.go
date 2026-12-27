@@ -15,6 +15,7 @@ type subagentSession struct {
 	parent     string
 	canCancel  bool
 	active     bool
+	airEnded   bool
 	asyncTasks map[string]struct{}
 }
 
@@ -30,6 +31,17 @@ func (c *Client) HasActiveSubagentWork() bool {
 	return false
 }
 
+// RetainSubagents drops ownership of children removed by a conversation cut.
+func (c *Client) RetainSubagents(retained map[string]struct{}) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for id := range c.children {
+		if _, keep := retained[id]; !keep {
+			delete(c.children, id)
+		}
+	}
+}
+
 func (c *Client) OwnsSession(id string) bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -39,6 +51,13 @@ func (c *Client) OwnsSession(id string) bool {
 func (c *Client) ownsSessionLocked(id string) bool {
 	_, child := c.children[id]
 	return id != "" && (id == c.sessionId || id == c.loadingRoot || child)
+}
+
+// CanInteractWithSession also checks whether a native AIR child has ended.
+func (c *Client) CanInteractWithSession(id string) bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.ownsSessionLocked(id) && !c.children[id].airEnded
 }
 
 func (c *Client) routeSessionUpdate(source string, raw json.RawMessage) (SessionUpdate, bool) {
@@ -57,6 +76,21 @@ func (c *Client) routeSessionUpdate(source string, raw json.RawMessage) (Session
 	_, child := c.children[source]
 	if root != "" && source != root && !child {
 		return SessionUpdate{}, false
+	}
+	airUpdate, airTerminal := false, false
+	switch discriminator.Kind {
+	case "subagent_spawned", "subagent_state_update":
+		if root == "" || c.clientCapabilities.Meta == nil ||
+			!agentSupportsAIR(c.negotiated, nativeSubagentSessionsCapability) {
+			return SessionUpdate{}, false
+		}
+		airTerminal = discriminator.Kind == "subagent_state_update"
+		raw = c.normalizeAIRSubagentLocked(source, raw, airTerminal)
+		if raw == nil {
+			return SessionUpdate{}, false
+		}
+		airUpdate = true
+		discriminator.Kind = "subagent_update"
 	}
 	switch discriminator.Kind {
 	case SessionUpdateKindSubagentEvent:
@@ -95,7 +129,8 @@ func (c *Client) routeSessionUpdate(source string, raw json.RawMessage) (Session
 			return SessionUpdate{}, false
 		}
 		session.parent = source
-		if c.loadingSession.Load() {
+		replaying := c.loadingSession.Load()
+		if replaying {
 			raw, _ = SubagentHistoryEvent(raw)
 		} else {
 			if patch.State != nil {
@@ -107,7 +142,13 @@ func (c *Client) routeSessionUpdate(source string, raw json.RawMessage) (Session
 				}
 			}
 		}
-		if !c.loadingSession.Load() && patch.Capabilities != nil {
+		if airUpdate {
+			session.canCancel = false
+			session.airEnded = airTerminal
+			if airTerminal {
+				session.active = false
+			}
+		} else if !replaying && patch.Capabilities != nil {
 			var capabilities struct {
 				Cancel *struct{} `json:"cancel"`
 			}
@@ -166,7 +207,7 @@ func (c *Client) routeSessionUpdate(source string, raw json.RawMessage) (Session
 func (c *Client) CancelSubagent(id string) error {
 	c.mu.RLock()
 	child, ok := c.children[id]
-	canCancel := c.loadingRoot == "" && ok && child.canCancel
+	canCancel := c.loadingRoot == "" && ok && child.canCancel && !child.airEnded
 	c.mu.RUnlock()
 	if !canCancel {
 		return invalidParamsError("subagent cannot be cancelled")

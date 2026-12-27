@@ -182,6 +182,11 @@ func (b *Bridge) publishRewind(method string, record rewindRecord) error {
 			return err
 		}
 	} else {
+		if record.Start != nil {
+			if err := b.pruneCursorsAfterRewind(*record.Start); err != nil {
+				return err
+			}
+		}
 		if err := b.persistRewind(raw); err != nil {
 			return err
 		}
@@ -192,6 +197,9 @@ func (b *Bridge) publishRewind(method string, record rewindRecord) error {
 		b.clearHistoricalFileReportsLocked(*record.Start)
 		b.lastSuccessfulRewind = record.CursorID
 		b.rebuildHistoryLocked()
+		if b.acp != nil {
+			b.acp.RetainSubagents(b.retainedSubagentsLocked())
+		}
 	}
 	b.history = append(b.history, raw)
 	b.lastHistoryWasUserChunk = false
@@ -208,6 +216,27 @@ func (b *Bridge) publishRewind(method string, record rewindRecord) error {
 	})
 	b.updateActivityStatusLocked()
 	return nil
+}
+
+func (b *Bridge) retainedSubagentsLocked() map[string]struct{} {
+	retained := make(map[string]struct{})
+	for _, index := range b.subagentHistoryIndices {
+		var envelope struct {
+			Params sessionUpdateParams `json:"params"`
+		}
+		if json.Unmarshal(b.history[index], &envelope) != nil || envelope.Params.Update.Subagent == nil {
+			continue
+		}
+		var patch struct {
+			Kind string `json:"sessionUpdate"`
+			ID   string `json:"sessionId"`
+		}
+		if json.Unmarshal(envelope.Params.Update.Subagent.Update, &patch) == nil &&
+			patch.Kind == "subagent_update" && patch.ID != "" {
+			retained[patch.ID] = struct{}{}
+		}
+	}
+	return retained
 }
 
 func (b *Bridge) persistRewind(raw json.RawMessage) error {

@@ -29,7 +29,7 @@ function adapter() {
     if (method === 'initialize') {
       assert.equal(params.clientCapabilities._meta?.jetbrains.air.capabilities.includes('sessionRewind') ?? false, supported);
       send({ id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true },
-        _meta: { jetbrains: { air: { version: 1, capabilities: ['sessionRewind', 'agentFileChangeReport'] } } } } });
+        _meta: { jetbrains: { air: { version: 1, capabilities: ['sessionRewind', 'agentFileChangeReport', 'nativeSubagentSessions'] } } } } });
       return;
     }
     if (method === 'session/load') {
@@ -83,6 +83,12 @@ function adapter() {
       if (prompt === 'finish subagent') {
         update('async_task_state_update', { asyncTaskId: 'task', state: 'completed' }, 'child');
         childWork = false;
+      }
+      if (prompt === 'spawn native child') {
+        update('subagent_spawned', { subagentSessionId: 'native', name: 'native child' });
+      }
+      if (prompt === 'end native child') {
+        update('subagent_state_update', { subagentSessionId: 'native', state: 'completed' });
       }
       update('agent_message_chunk', text(`answer: ${prompt}`));
       send({ id, result: { stopReason: 'end_turn' } });
@@ -223,9 +229,16 @@ async function main() {
         assert.deepEqual((await rewind('before:1')).result, { rewound: false, reason: 'backgroundWork' });
         assert.equal((await get('/messages')).userPromptCount, 4);
         await prompt('finish subagent');
+        await prompt('spawn native child');
+        assert.deepEqual((await rewind('before:1')).result, { rewound: false, reason: 'backgroundWork' });
+        await prompt('end native child');
+        const cursors = (await get('/session')).cursors;
+        assert.ok(cursors.some(cursor => cursor.cursorId === 'before:1' && cursor.fork));
+        assert.ok(cursors.every(cursor => cursor.cursorId !== 'before:999'));
         assert.deepEqual((await rewind('before:1')).result, { rewound: true });
         const after = await get('/messages');
         assert.equal(after.userPromptCount, 1);
+        assert.deepEqual((await get('/session')).cursors ?? [], []);
         assert.ok(after.lastEventId > before.lastEventId);
         assert.deepEqual(after.lastRewind, { cursorId: 'before:1', result: { rewound: true } });
         const replayed = await replay(before.lastEventId);

@@ -13,7 +13,10 @@ import (
 	"github.com/google/uuid"
 )
 
-const fileChangeReportCapability = "agentFileChangeReport"
+const (
+	fileChangeReportCapability       = "agentFileChangeReport"
+	nativeSubagentSessionsCapability = "nativeSubagentSessions"
+)
 
 type airPayload struct {
 	Version      int      `json:"version"`
