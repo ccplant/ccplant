@@ -1040,11 +1040,11 @@ func (r *Router) registerConditionalRoutes() error {
 	// Add file routes if user file repository is available (Kubernetes mode only)
 	if r.server.userFileRepo != nil && r.handlers.fileController != nil {
 		log.Printf("[ROUTES] Registering user file endpoints...")
-		r.echo.POST("/files", r.handlers.fileController.CreateFile, auth.RequirePermission(entities.PermissionSessionCreate, r.server.container.AuthService))
-		r.echo.GET("/files", r.handlers.fileController.ListFiles, auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
-		r.echo.GET("/files/:fileId", r.handlers.fileController.GetFile, auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
-		r.echo.PUT("/files/:fileId", r.handlers.fileController.UpdateFile, auth.RequirePermission(entities.PermissionSessionCreate, r.server.container.AuthService))
-		r.echo.DELETE("/files/:fileId", r.handlers.fileController.DeleteFile, auth.RequirePermission(entities.PermissionSessionCreate, r.server.container.AuthService))
+		r.echo.POST("/files", r.handlers.fileController.CreateFile, auth.RequireUserFile[auth.UserFileCreate])
+		r.echo.GET("/files", r.handlers.fileController.ListFiles, auth.RequireUserFile[auth.UserFileList])
+		r.echo.GET("/files/:fileId", r.handlers.fileController.GetFile, auth.RequireUserFile[auth.UserFileRead])
+		r.echo.PUT("/files/:fileId", r.handlers.fileController.UpdateFile, auth.RequireUserFile[auth.UserFileUpdate])
+		r.echo.DELETE("/files/:fileId", r.handlers.fileController.DeleteFile, auth.RequireUserFile[auth.UserFileDelete])
 		log.Printf("[ROUTES] User file endpoints registered")
 	} else {
 		log.Printf("[ROUTES] User file repository not available, skipping file routes")

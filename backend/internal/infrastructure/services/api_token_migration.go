@@ -189,6 +189,7 @@ func migratedPermissions(perms []entities.Permission, personal bool) []entities.
 	perms = entities.InheritLegacySessionSecretPermissions(perms, false)
 	perms = entities.InheritLegacyCredentialPermissions(perms, false)
 	perms = entities.InheritLegacySettingsSecretPermissions(perms, false)
+	perms = entities.InheritLegacyUserFilePermissions(perms, false)
 	return entities.InheritLegacySandboxPolicyPermissions(perms, false)
 }
 

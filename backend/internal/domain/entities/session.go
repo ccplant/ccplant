@@ -317,6 +317,8 @@ type RunServerRequest struct {
 	Environment     map[string]string
 	// ProfileEnvironment is applied above team/user settings and below explicit Environment.
 	ProfileEnvironment map[string]string
+	// OmitUserFiles persists a denial across asynchronous allocation.
+	OmitUserFiles bool
 	// ProfileFiles are resolved from SessionProfileID and are never accepted from the API.
 	ProfileFiles        []sessionsettings.ManagedFile
 	ProfileRepositories []sessionsettings.RepositoryConfig

@@ -58,7 +58,7 @@ func NewKubernetesCredentialsRepository(client kubernetes.Interface, namespace s
 // SaveFiles replaces the managed-file snapshot for a credential owner. The
 // backing client may be a KV adapter; callers do not need Kubernetes access.
 func (r *KubernetesCredentialsRepository) SaveFiles(ctx context.Context, name string, files []sessionsettings.ManagedFile) error {
-	if !auth.CredentialGranted(ctx, name, entities.PermissionCredentialsWrite) {
+	if !auth.ManagedFilesGranted(ctx, name, files, nil) {
 		return errCredentialDenied
 	}
 	if name == "" {
@@ -330,7 +330,7 @@ func (r *KubernetesCredentialsRepository) secretName(name string) string {
 // SaveFilesIfUnchanged prevents an older runtime from overwriting an OAuth refresh
 // or a credential replacement performed by another session or the settings UI.
 func (r *KubernetesCredentialsRepository) SaveFilesIfUnchanged(ctx context.Context, owner string, files []sessionsettings.ManagedFile, expected map[string]string) error {
-	if !auth.CredentialGranted(ctx, owner, entities.PermissionCredentialsWrite) {
+	if expected == nil || !auth.ManagedFilesGranted(ctx, owner, files, expected) {
 		return errCredentialDenied
 	}
 	if owner == "" {

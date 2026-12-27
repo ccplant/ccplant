@@ -1,5 +1,9 @@
 # ccplant E2E
 
+`api.settings.user-file-permissions` は一時ファイル、チーム、トークンを作成し、個人 CRUD、チームからの越境拒否、値の非開示、版競合、失効を検証します。
+
+`api.session.user-file-use` は `E2E_PARAM_LIVE_SESSION=true` と専用 Preview の `E2E_PARAM_POOL` が必要です。個人プロファイルと codex-acp セッションを2組起動し、利用権限がある場合のみファイル内容が一致することを一時 Secret の消費で確認します。両シナリオとも作成したリソースを終了時に削除します。
+
 `api.session.secret-permissions` は専用 Preview の `E2E_PARAM_POOL` と `E2E_PARAM_LIVE_SESSION=true` を使い、個人セッションで登録、一覧、再認可の分離と、チームトークン・旧権限だけの新規トークン・失効後の拒否を確認します。一時チーム、トークン、プロファイル、セッションは終了時に削除します。一時 Secret はランダム生成し有効期間は 300 秒です。
 
 `api.auth.github-user-admin` は `E2E_PROXY_SERVER_BINARY` に指定した実 API を一時 SQLite、Redis、ローカルの GitHub API fixture で起動します。PATH に `redis-server` が必要です。preview の検証では対象 PR の preview image に含まれる `ccplant-server` の絶対パスを指定します。指定された数値 ID のユーザーはチーム所属なしで管理者専用 API を利用でき、通常のチームメンバーと設定外のユーザーには管理者権限が付かないことを確認します。GitHub への接続や実アカウントの認証は不要です。
