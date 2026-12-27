@@ -87,6 +87,14 @@ scenarios:
     package: ./scenarios/api
     test: TestTeamPermissions
     timeout: 3m
+  - id: api.settings.runner-authorization
+    category: settings
+    description: 専用の一時 Manager とプールで Runner 登録、一覧権限、越境拒否、退役、再登録競合と失効を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSessionRunnerAuthorization
+    timeout: 3m
+
   - id: api.settings.team-membership
     category: settings
     description: 新規チームで直接所属の追加・ロール更新・解除、越境拒否、世代競合と API トークン失効を確認する
@@ -519,6 +527,18 @@ scenarios:
     test: TestRunnerAllocationCoordination
     timeout: 8m
     capabilities: [external-session-manager, session-runner-admin-inventory, billable-agent]
+    parameters:
+      live_session: true
+      pool: ""
+      agent_type: codex-acp
+  - id: api.session.allocation-grant-boundary
+    category: session
+    description: 実セッションの割当確定と別 Pool の Runner・Manager・汎用権限からの越境拒否を確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestAllocationGrantBoundary
+    timeout: 10m
+    capabilities: [external-session-manager, session-runner-admin-inventory]
     parameters:
       live_session: true
       pool: ""
@@ -1295,6 +1315,16 @@ scenarios:
     test: TestNativeSessionStateMachine
     timeout: 3m
     capabilities: [native-session-manager]
+    parameters:
+      live_session: true
+  - id: api.session.grant
+    category: session
+    description: 専用poolでSession開始・検索・状態・ACP・再起動の権限分離、チーム越境拒否、失効を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSessionGrant
+    timeout: 10m
+    capabilities: [external-session-manager]
     parameters:
       live_session: true
   - id: api.session.route-state-machine

@@ -51,6 +51,7 @@ func (u *User) MarkNamedAPIToken() {
 	u.githubDefaults = nil
 	u.shareDefaults = nil
 	u.oneTimeDefaults = nil
+	u.runnerDefaults = nil
 	u.membershipDefaults = nil
 	u.poolDefaults = nil
 	u.codexDefaults = nil

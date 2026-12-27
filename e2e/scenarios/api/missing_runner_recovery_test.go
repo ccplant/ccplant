@@ -86,17 +86,33 @@ func TestMissingRunnerRecovery(t *testing.T) {
 	var claim struct {
 		LeaseID    string `json:"lease_id"`
 		Allocation struct {
-			SessionID string `json:"session_id"`
+			AllocationID string `json:"allocation_id"`
+			Generation   int64  `json:"generation"`
+			SessionID    string `json:"session_id"`
 		} `json:"allocation"`
 	}
 	managerRunnerRequest(t, c, registration.RunnerToken, "", runnerID, http.MethodGet, "/internal/session-runners/allocations/next?wait=20s", nil, &claim, http.StatusOK)
-	if claim.LeaseID == "" || claim.Allocation.SessionID != sessionID {
+	if claim.Allocation.Generation <= 0 || claim.Allocation.AllocationID == "" || claim.LeaseID == "" || claim.Allocation.SessionID != sessionID {
 		t.Fatalf("runner did not claim the expected session: got session=%q", claim.Allocation.SessionID)
 	}
-	managerRunnerRequest(t, c, registration.RunnerToken, "", runnerID, http.MethodPost, "/internal/session-runners/allocations/"+url.PathEscape(sessionID)+"/ack", map[string]any{
-		"lease_id": claim.LeaseID,
-	}, nil, http.StatusOK)
-
+	path := "/internal/session-runners/allocations/" + url.PathEscape(sessionID)
+	result := func(action string, id string, gen int64, lease string, code int) {
+		t.Helper()
+		managerRunnerRequest(t, c, registration.RunnerToken, "", runnerID, http.MethodPost, path+"/"+action, map[string]any{
+			"lease_id": lease, "allocation_id": id, "generation": gen}, nil, code)
+	}
+	first := claim
+	for _, action := range []string{"ack", "fail"} {
+		result(action, first.Allocation.AllocationID+"-other", first.Allocation.Generation, first.LeaseID, http.StatusConflict)
+		result(action, first.Allocation.AllocationID, first.Allocation.Generation+1, first.LeaseID, http.StatusConflict)
+	}
+	result("fail", first.Allocation.AllocationID, first.Allocation.Generation, first.LeaseID, http.StatusOK)
+	managerRunnerRequest(t, c, registration.RunnerToken, "", runnerID, http.MethodGet, "/internal/session-runners/allocations/next?wait=20s", nil, &claim, http.StatusOK)
+	if first.Allocation.AllocationID != claim.Allocation.AllocationID || claim.Allocation.SessionID != sessionID || first.Allocation.Generation >= claim.Allocation.Generation || first.LeaseID == claim.LeaseID {
+		t.Fatal("retry did not rotate lease and generation")
+	}
+	result("ack", first.Allocation.AllocationID, first.Allocation.Generation, first.LeaseID, http.StatusConflict)
+	result("ack", claim.Allocation.AllocationID, claim.Allocation.Generation, claim.LeaseID, http.StatusOK)
 	deadline := time.Now().Add(3 * time.Minute)
 	for {
 		if !runnerInventoryContains(t, c, runnerID) {

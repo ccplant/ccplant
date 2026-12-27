@@ -62,6 +62,9 @@ type AdminUsageSummary struct {
 }
 
 func (c *UsageController) Get(ctx echo.Context) error {
+	if !sessionUsageAllowed(ctx, entities.PermissionSessionUsageAggregate) {
+		return echo.ErrForbidden
+	}
 	query, err := c.authorizedQuery(ctx)
 	if err != nil {
 		return err
@@ -73,6 +76,9 @@ func (c *UsageController) Get(ctx echo.Context) error {
 }
 
 func (c *UsageController) GetAdmin(ctx echo.Context) error {
+	if !sessionCollection(ctx, entities.PermissionSessionAdminUsage) {
+		return echo.ErrForbidden
+	}
 	query := entities.UsageQuery{
 		AgentType:            ctx.QueryParam("agent_type"),
 		Provider:             ctx.QueryParam("provider"),
@@ -114,6 +120,9 @@ func (c *UsageController) authorizedQuery(ctx echo.Context) (entities.UsageQuery
 }
 
 func (c *UsageController) ExportParquet(ctx echo.Context) error {
+	if !sessionUsageAllowed(ctx, entities.PermissionSessionUsageExport) {
+		return echo.ErrForbidden
+	}
 	query, err := c.authorizedQuery(ctx)
 	if err != nil {
 		return err
@@ -192,7 +201,7 @@ func (c *UsageController) GetSession(ctx echo.Context) error {
 		return echo.NewHTTPError(http.StatusNotFound, "session not found")
 	}
 	authz := auth.GetAuthorizationContext(ctx)
-	if authz == nil || !authz.CanAccessResource(session.UserID(), string(session.Scope()), session.TeamID()) {
+	if authz == nil || !sessionAllowed(ctx, entities.PermissionSessionUsageRead, session.ID(), session.UserID(), string(session.Scope()), session.TeamID()) {
 		return echo.NewHTTPError(http.StatusForbidden, "not authorized for session")
 	}
 	query := entities.UsageQuery{SessionID: session.ID()}
@@ -245,7 +254,7 @@ func (c *UsageController) Create(ctx echo.Context) error {
 		return echo.NewHTTPError(http.StatusNotFound, "session not found")
 	}
 	authz := auth.GetAuthorizationContext(ctx)
-	if authz == nil || !authz.CanModifyResource(session.UserID(), string(session.Scope()), session.TeamID()) {
+	if authz == nil || !sessionAllowed(ctx, entities.PermissionSessionUsageRecord, session.ID(), session.UserID(), string(session.Scope()), session.TeamID()) {
 		return echo.NewHTTPError(http.StatusForbidden, "not authorized for session")
 	}
 	for i := range batch.Events {

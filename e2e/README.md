@@ -296,6 +296,8 @@ CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成�
 
 `api.session.claude-workspace-import-infers-id`は、`sessionId`を含まないJSONLを`<claude-session-id>.jsonl`という名前で公開import APIへ送り、別の`session_id`指定なしでWorkspace名と復元用snapshotへIDが反映される経路を検証します。作成したWorkspaceは成功・失敗にかかわらず削除します。
 
+`api.session.grant` は専用 pool で個人セッションを開始し、操作別トークンの分離、旧汎用権限のみの拒否、チームからの越境拒否、失効を確認します。E2E_PARAM_LIVE_SESSION=true と E2E_PARAM_POOL が必要です。
+
 `api.session.route-state-machine` は XSM-03/XSM-09 専用シナリオとして外部 Session Manager に実セッションを作ります。dry-runで選択poolのtransportが`direct_session_runtime`であることを先に確認し、検索でactiveが観測された直後に公開routeのstatusがruntimeの準備完了を返すことを起動時と再開時に確認します。manager controlによるsuspend中はstatusがsuspendedを返し、読み取りのmessagesリクエストは転送されず再開中の応答になります。同じ公開IDの検索結果が一件であること、manager controlによるdelete後に検索とproxyの反復観測の両方からrouteが消えたままであることも確認します。チャットを送信せず、失敗時もセッションを削除します。`E2E_PARAM_LIVE_SESSION=true` と `E2E_PARAM_POOL` が必要です。previewではPR専用poolを指定してください。既定の`pi`はこのsuspend経路で会話のcheckpointを要求しません。`E2E_PARAM_AGENT_TYPE`で上書きできます。
 
 `api.session.pool-weighted-routing` は `E2E_PARAM_MANAGER_ID` の online Session Manager に、一意な allocator labelを共有する一時poolを2つ作成します。既定profileのpool指定を隔離する一時profileを使い、各creator bindingをweight 1と9へ更新し、weight 0が拒否されること、poolを明示しないdry-run 100回で両poolが選ばれ、weight 9側の選択回数がweight 1側を上回ることを確認します。厳密な比率は要求しません。実Sessionや課金チャットは作成せず、Profile、Supplier、Poolは失敗時も削除します。
@@ -315,6 +317,8 @@ CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成�
 `api.session.allocation-request-handoff` は XSM-02 専用シナリオです。公開要求を PR 専用 pool へ投入し、SM-01 runner claim を経て同じ公開 ID の runtime が active/running へ収束することと、検索結果に target が一件だけ現れることを確認します。`E2E_PARAM_LIVE_SESSION=true` と `E2E_PARAM_POOL` が必須で、作成した session は失敗時も削除します。
 
 `api.session.runner-allocation-coordination` は XSM-01 専用です。`E2E_PARAM_LIVE_SESSION=true` と preview 専用の `E2E_PARAM_POOL` を指定して実 session を開始し、admin runner inventory 上で同じ session を所有する runner が常に高々1台で、allocation と runner がともに `running` へ収束すること、session 削除後に ownership 関連が消えることを確認します。失敗時も作成した session を cleanup します。
+
+`api.session.allocation-grant-boundary` は専用 Preview の `E2E_PARAM_POOL` と `E2E_PARAM_LIVE_SESSION=true` を指定し、実 Runner の確定後に汎用トークン・別 Pool の Runner・Manager による取得や結果送信を拒否し、現担当が変化しないことを検証します。テスト専用の登録と Session を終了時に削除します。
 
 `api.session.missing-runner-recovery` は、接続中の preview Session Manager に一時 pool と fake runner を登録し、その runner が allocation を acknowledge したまま manager inventory に一度も現れない障害を決定論的に作ります。lease 期限後に allocation が再キューされ、旧 runner が admin inventory から `draining` tombstone として除外されることを確認します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_MANAGER_ID`、同じ manager の接続 Secret から安全に渡した `E2E_SESSION_MANAGER_CONNECTION_TOKEN` が必要です。token はログへ出力しません。session、runner、専用 pool／supplier は成功・失敗時とも cleanup します。
 

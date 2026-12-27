@@ -9,7 +9,6 @@ import (
 	"github.com/labstack/echo/v4"
 	core "github.com/takutakahashi/agentapi-proxy/internal/core/sessioncontrol"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
-	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 )
 
 type SessionControlController struct {
@@ -36,7 +35,7 @@ func NewSessionControlController(store core.Store, manager ProvisionerManager) *
 }
 
 func (sc *SessionControlController) authorized(c echo.Context) bool {
-	if sc.manager == nil {
+	if sc.manager == nil || c.Param("sessionId") == "" || len(c.Request().Header.Values("Authorization")) != 1 || c.Request().Context().Err() != nil {
 		return false
 	}
 	h := c.Request().Header.Get("Authorization")
@@ -48,7 +47,8 @@ func (sc *SessionControlController) authorized(c echo.Context) bool {
 }
 
 func (sc *SessionControlController) WaitCommands(c echo.Context) error {
-	if !sc.authorized(c) {
+	grant := controlGrant{c.Request(), c.Param("sessionId"), "wait"}
+	if !grant.valid(sc, c, "wait") {
 		return c.NoContent(http.StatusUnauthorized)
 	}
 	if err := sc.store.TouchConnection(c.Request().Context(), c.Param("sessionId")); err != nil {
@@ -61,6 +61,9 @@ func (sc *SessionControlController) WaitCommands(c echo.Context) error {
 	if err != nil {
 		return c.JSON(http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
 	}
+	if !grant.valid(sc, c, "wait") {
+		return c.NoContent(http.StatusForbidden)
+	}
 	if len(commands) == 0 {
 		return c.NoContent(http.StatusNoContent)
 	}
@@ -68,7 +71,8 @@ func (sc *SessionControlController) WaitCommands(c echo.Context) error {
 }
 
 func (sc *SessionControlController) AppendEvents(c echo.Context) error {
-	if !sc.authorized(c) {
+	grant := controlGrant{c.Request(), c.Param("sessionId"), "events"}
+	if !grant.valid(sc, c, "events") {
 		return c.NoContent(http.StatusUnauthorized)
 	}
 	if err := sc.store.TouchConnection(c.Request().Context(), c.Param("sessionId")); err != nil {
@@ -85,10 +89,16 @@ func (sc *SessionControlController) AppendEvents(c echo.Context) error {
 			return c.JSON(http.StatusBadRequest, map[string]string{"error": "event id and type are required"})
 		}
 		if (event.Type == "command_completed" || event.Type == "command_failed") && event.CommandStreamID != "" {
+			if !grant.valid(sc, c, "events") {
+				return c.NoContent(http.StatusForbidden)
+			}
 			if err := sc.store.AckCommand(c.Request().Context(), c.Param("sessionId"), event.CommandStreamID); err != nil {
 				return c.JSON(http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
 			}
 		}
+	}
+	if !grant.valid(sc, c, "events") {
+		return c.NoContent(http.StatusForbidden)
 	}
 	lastID, err := sc.store.AppendEvents(c.Request().Context(), c.Param("sessionId"), request.Events)
 	if err != nil {
@@ -114,13 +124,17 @@ func waitSessionControlEvents(c echo.Context, store core.Store, reader sessionCo
 	if session == nil {
 		return echo.NewHTTPError(http.StatusNotFound, "session not found")
 	}
-	authz := auth.GetAuthorizationContext(c)
-	if !authz.CanAccessResource(session.UserID(), string(session.Scope()), session.TeamID()) {
+
+	if !sessionAllowed(c, entities.PermissionSessionControlEvents, session.ID(), session.UserID(), string(session.Scope()), session.TeamID()) {
 		return echo.NewHTTPError(http.StatusForbidden, "access denied")
 	}
-	events, err := store.ReadEvents(c.Request().Context(), c.Param("sessionId"), c.QueryParam("after"), parseWait(c.QueryParam("wait")), parseControlCount(c.QueryParam("count")))
+	events, err := store.ReadEvents(c.Request().Context(), c.Param("sessionId"), c.QueryParam("after"), parseWait(c.QueryParam("events")), parseControlCount(c.QueryParam("count")))
 	if err != nil {
 		return c.JSON(http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
+	}
+	current := reader.GetSession(c.Param("sessionId"))
+	if current == nil || current.ID() != session.ID() || !current.StartedAt().Equal(session.StartedAt()) || !sessionAllowed(c, entities.PermissionSessionControlEvents, current.ID(), current.UserID(), string(current.Scope()), current.TeamID()) {
+		return echo.ErrForbidden
 	}
 	if len(events) == 0 {
 		return c.NoContent(http.StatusNoContent)
@@ -134,4 +148,13 @@ func parseControlCount(raw string) int64 {
 		return 100
 	}
 	return value
+}
+
+type controlGrant struct {
+	request            *http.Request
+	session, operation string
+}
+
+func (g controlGrant) valid(sc *SessionControlController, c echo.Context, op string) bool {
+	return g.request == c.Request() && g.operation == op && g.session == c.Param("sessionId") && sc.authorized(c)
 }

@@ -30,11 +30,13 @@ type apiTokenRecord struct {
 	legacySessionPoolPermissions      bool
 	legacyAPITokenPermissions         bool
 	legacySessionManagerPermissions   bool
+	legacySessionPermissions          bool
 	legacyAddonPermissions            bool
 	legacyCodexPermissions            bool
 	legacyAntigravityPermissions      bool
 	legacyTeamPermissions             bool
 	legacyMembershipPermissions       bool
+	legacyRunnerPermissions           bool
 	legacySessionSecretPermissions    bool
 	legacySandboxDomainPermissions    bool
 	legacySandboxPolicyPermissions    bool
@@ -249,11 +251,13 @@ func (s *SimpleAuthService) ReconcileAPITokens(ctx context.Context) error {
 			legacySessionPoolPermissions:      t.HasLegacySessionPoolPermissions(),
 			legacyAPITokenPermissions:         t.HasLegacyAPITokenPermissions(),
 			legacySessionManagerPermissions:   t.HasLegacySessionManagerPermissions(),
+			legacySessionPermissions:          t.HasLegacySessionPermissions(),
 			legacyAddonPermissions:            t.HasLegacyAddonPermissions(),
 			legacyCodexPermissions:            t.HasLegacyCodexPermissions(),
 			legacyAntigravityPermissions:      t.HasLegacyAntigravityPermissions(),
 			legacyTeamPermissions:             t.HasLegacyTeamPermissions(),
 			legacyMembershipPermissions:       t.HasLegacyMembershipPermissions(),
+			legacyRunnerPermissions:           t.HasLegacyRunnerPermissions(),
 			legacySessionSecretPermissions:    t.HasLegacySessionSecretPermissions(),
 			legacySandboxDomainPermissions:    t.HasLegacySandboxDomainPermissions(),
 			legacySandboxPolicyPermissions:    t.HasLegacySandboxPolicyPermissions(),
@@ -530,11 +534,13 @@ func (s *SimpleAuthService) authenticateAPITokenRepositoryMiss(ctx context.Conte
 		legacySessionPoolPermissions:      token.HasLegacySessionPoolPermissions(),
 		legacyAPITokenPermissions:         token.HasLegacyAPITokenPermissions(),
 		legacySessionManagerPermissions:   token.HasLegacySessionManagerPermissions(),
+		legacySessionPermissions:          token.HasLegacySessionPermissions(),
 		legacyAddonPermissions:            token.HasLegacyAddonPermissions(),
 		legacyCodexPermissions:            token.HasLegacyCodexPermissions(),
 		legacyAntigravityPermissions:      token.HasLegacyAntigravityPermissions(),
 		legacyTeamPermissions:             token.HasLegacyTeamPermissions(),
 		legacyMembershipPermissions:       token.HasLegacyMembershipPermissions(),
+		legacyRunnerPermissions:           token.HasLegacyRunnerPermissions(),
 		legacySessionSecretPermissions:    token.HasLegacySessionSecretPermissions(),
 		legacySandboxDomainPermissions:    token.HasLegacySandboxDomainPermissions(),
 		legacySandboxPolicyPermissions:    token.HasLegacySandboxPolicyPermissions(),
@@ -594,6 +600,9 @@ func validateAPITokenRecord(ctx context.Context, rec *apiTokenRecord, localUsers
 			if rec.legacySharePermissions && user.IsAdmin() {
 				user.SetPermissions(append(user.Permissions(), entities.SharePermissions()...))
 			}
+			if rec.legacySessionPermissions && user.IsAdmin() {
+				user.SetPermissions(append(user.Permissions(), entities.SessionPermissions()...))
+			}
 			if rec.legacySessionManagerPermissions && user.IsAdmin() {
 				user.SetPermissions(append(user.Permissions(), entities.SessionManagerPermissions()...))
 			}
@@ -617,6 +626,9 @@ func validateAPITokenRecord(ctx context.Context, rec *apiTokenRecord, localUsers
 			}
 			if rec.legacyMembershipPermissions && user.IsAdmin() {
 				user.SetPermissions(entities.InheritLegacyMembershipPermissions(user.Permissions(), true))
+			}
+			if rec.legacyRunnerPermissions && user.IsAdmin() {
+				user.SetPermissions(entities.InheritLegacyRunnerPermissions(user.Permissions(), true))
 			}
 			if rec.legacySessionSecretPermissions && user.IsAdmin() {
 				user.SetPermissions(entities.InheritLegacySessionSecretPermissions(user.Permissions(), true))
@@ -684,11 +696,13 @@ func (s *SimpleAuthService) LoadAPIToken(ctx context.Context, token *entities.AP
 		legacySessionPoolPermissions:      token.HasLegacySessionPoolPermissions(),
 		legacyAPITokenPermissions:         token.HasLegacyAPITokenPermissions(),
 		legacySessionManagerPermissions:   token.HasLegacySessionManagerPermissions(),
+		legacySessionPermissions:          token.HasLegacySessionPermissions(),
 		legacyAddonPermissions:            token.HasLegacyAddonPermissions(),
 		legacyCodexPermissions:            token.HasLegacyCodexPermissions(),
 		legacyAntigravityPermissions:      token.HasLegacyAntigravityPermissions(),
 		legacyTeamPermissions:             token.HasLegacyTeamPermissions(),
 		legacyMembershipPermissions:       token.HasLegacyMembershipPermissions(),
+		legacyRunnerPermissions:           token.HasLegacyRunnerPermissions(),
 		legacySessionSecretPermissions:    token.HasLegacySessionSecretPermissions(),
 		legacySandboxDomainPermissions:    token.HasLegacySandboxDomainPermissions(),
 		legacySandboxPolicyPermissions:    token.HasLegacySandboxPolicyPermissions(),

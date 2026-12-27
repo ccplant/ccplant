@@ -41,6 +41,9 @@ func NewSessionUsageController(repository portrepos.SessionRuntimeRepository, te
 }
 
 func (c *SessionUsageController) GetDashboard(ctx echo.Context) error {
+	if !sessionUsageAllowed(ctx, entities.PermissionSessionUsageDashboard) {
+		return echo.ErrForbidden
+	}
 	from, err := time.Parse(time.RFC3339, ctx.QueryParam("from"))
 	if err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "from must be RFC3339")
@@ -104,6 +107,9 @@ func (c *SessionUsageController) GetDashboard(ctx echo.Context) error {
 }
 
 func (c *SessionUsageController) GetAdminDashboard(ctx echo.Context) error {
+	if !sessionCollection(ctx, entities.PermissionSessionAdminDashboard) {
+		return echo.ErrForbidden
+	}
 	from, to, timezone, location, limit, err := bindSessionRuntimeRange(ctx)
 	if err != nil {
 		return err

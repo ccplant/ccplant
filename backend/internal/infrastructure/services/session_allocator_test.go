@@ -311,7 +311,11 @@ func TestCompleteSessionAllocationDeletesAllocationSecret(t *testing.T) {
 		t.Fatalf("saveSessionAllocation() error = %v", err)
 	}
 
-	allocation, err := manager.CompleteSessionAllocation(context.Background(), "test-session", sessionallocation.AllocationResult{
+	claim, err := manager.getSessionAllocation(context.Background(), "test-session")
+	if err != nil {
+		t.Fatal(err)
+	}
+	allocation, err := manager.CompleteSessionAllocation(context.Background(), "test-session", sessionallocation.AllocationResult{AllocationID: claim.AllocationID, Generation: claim.Generation,
 		Status:             sessionallocation.StatusAssigned,
 		AllocatedSessionID: "allocated-session",
 	})
@@ -401,7 +405,11 @@ func TestCompleteSessionAllocationRetainsFailedAllocation(t *testing.T) {
 		t.Fatalf("saveSessionAllocation() error = %v", err)
 	}
 
-	if _, err := manager.CompleteSessionAllocation(ctx, "failed-session", sessionallocation.AllocationResult{
+	claim, err := manager.getSessionAllocation(ctx, "failed-session")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.CompleteSessionAllocation(ctx, "failed-session", sessionallocation.AllocationResult{AllocationID: claim.AllocationID, Generation: claim.Generation,
 		Status:  sessionallocation.StatusError,
 		Message: "pod admission denied",
 	}); err != nil {
@@ -589,7 +597,7 @@ func TestSessionAllocationInvalidatesSessionListCache(t *testing.T) {
 		t.Fatalf("invalidations after save = %d, want 1", cache.invalidations)
 	}
 
-	if err := manager.deleteSessionAllocation(context.Background(), "test-session"); err != nil {
+	if _, err := manager.DeletePendingSessionAllocation(context.Background(), "test-session"); err != nil {
 		t.Fatalf("deleteSessionAllocation() error = %v", err)
 	}
 	if cache.invalidations != 2 {
@@ -677,4 +685,97 @@ func (n *subscribeHookNotifier) Subscribe(context.Context) (<-chan struct{}, fun
 	}
 	ch := make(chan struct{})
 	return ch, func() { close(ch) }, nil
+}
+
+func TestExternalAllocationRevokesProvisionOnCancelAndRecreate(t *testing.T) {
+	t.Setenv("LOG_DIR", t.TempDir())
+	cfg := config.DefaultConfig()
+	cfg.KubernetesSession.Namespace = "test-ns"
+	m, err := NewKubernetesSessionManagerWithClient(cfg, false, logger.NewLogger(), fake.NewSimpleClientset())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	submit := func() (*sessionallocation.AllocationRequest, *ProvisionRequest) {
+		if err := m.SubmitExternalSessionAllocation(ctx, "manager", "session", &sessionsettings.SessionSettings{}, &entities.RunServerRequest{UserID: "owner"}, nil); err != nil {
+			t.Fatal(err)
+		}
+		a, ok, err := m.NextExternalSessionAllocation(ctx, "manager", 0)
+		if !ok || err != nil {
+			t.Fatalf("claim: %v", err)
+		}
+		p, ok, err := m.ClaimProvisionRequest(ctx, "session", "pod")
+		if !ok || err != nil {
+			t.Fatalf("provision: %v", err)
+		}
+		if _, ok := m.CurrentProvisionClaim(ctx, "session", p.RequestID, "pod"); !ok {
+			t.Fatal("current claim rejected")
+		}
+		if _, ok := m.CurrentProvisionClaim(ctx, "session", p.RequestID, "other"); ok {
+			t.Fatal("other pod received settings")
+		}
+		return a, p
+	}
+	a, p := submit()
+	if deleted, err := m.DeletePendingSessionAllocation(ctx, "session"); !deleted || err != nil {
+		t.Fatalf("cancel: %v", err)
+	}
+	b, q := submit()
+	if a.AllocationID == b.AllocationID || p.RequestID == q.RequestID {
+		t.Fatal("identity reused")
+	}
+	if _, ok := m.CurrentProvisionClaim(ctx, "session", p.RequestID, "pod"); ok {
+		t.Fatal("old claim received replacement settings")
+	}
+	if err := m.revokeAllocationProvision(ctx, "session", a.AllocationID); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := m.CurrentProvisionClaim(ctx, "session", q.RequestID, "pod"); !ok {
+		t.Fatal("replacement revoked")
+	}
+	r := sessionallocation.AllocationResult{ManagerID: "manager", AllocationID: a.AllocationID, Generation: a.Generation, Status: sessionallocation.StatusAssigned, AllocatedSessionID: "session"}
+	if _, err := m.CompleteExternalSessionAllocation(ctx, "session", r); err == nil {
+		t.Fatal("old allocation accepted")
+	}
+	r.AllocationID = b.AllocationID
+	r.ManagerID = "other"
+	if _, err := m.CompleteExternalSessionAllocation(ctx, "session", r); err == nil {
+		t.Fatal("other manager accepted")
+	}
+	r.ManagerID = "manager"
+	if _, err := m.CompleteExternalSessionAllocation(ctx, "session", r); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestProvisionRequestCleanupFencesIncompleteRecords(t *testing.T) {
+	m := newWorkloadTestManager(t, false)
+	ctx := context.Background()
+	if err := m.CreateProvisionRequestFromSettings(ctx, "s", &sessionsettings.SessionSettings{}); err != nil {
+		t.Fatal(err)
+	}
+	secrets := m.client.CoreV1().Secrets(m.namespace)
+	name := provisionRequestSecretName("s")
+	sec, err := secrets.Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sec.Data = nil
+	sec.Labels["agentapi.proxy/session-id"] = "other"
+	if _, err := secrets.Update(ctx, sec, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.DeleteProvisionRequest(ctx, "s"); err == nil {
+		t.Fatal("deleted request with mismatched owner")
+	}
+	sec.Labels["agentapi.proxy/session-id"] = "s"
+	if _, err := secrets.Update(ctx, sec, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.DeleteProvisionRequest(ctx, "s"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := secrets.Get(ctx, name, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatal("incomplete request not removed")
+	}
 }

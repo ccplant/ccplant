@@ -8425,7 +8425,7 @@
     "/session-runners/{id}/logs": {
       "get": {
         "summary": "Read session runner logs",
-        "description": "Requires manage access to the runner's pool.",
+        "description": "Requires session_runner:logs and manage access to the runner's pool.",
         "operationId": "getSessionRunnerLogs",
         "tags": [
           "Session Pools"
@@ -8467,7 +8467,7 @@
     "/admin/session-runners": {
       "get": {
         "summary": "List all session runners",
-        "description": "Returns the administrator inventory of pooled and direct runners, including live status, pool origin, and linked session.",
+        "description": "Requires admin and session_runner:list. Returns the administrator inventory of pooled and direct runners, including live status, pool origin, and linked session.",
         "operationId": "listAdminSessionRunners",
         "tags": [
           "Session Pools"
@@ -8485,7 +8485,7 @@
     "/admin/session-runners/{id}/logs": {
       "get": {
         "summary": "Read any session runner logs",
-        "description": "Reads logs for a pooled or direct runner. Requires admin permission.",
+        "description": "Reads logs for a pooled or direct runner. Requires admin and session_runner:admin_logs.",
         "operationId": "getAdminSessionRunnerLogs",
         "tags": [
           "Session Pools"
@@ -8538,7 +8538,7 @@
     "/admin/session-runners/{id}": {
       "delete": {
         "summary": "Delete a session runner and its resources",
-        "description": "Deletes the runner workload through its session manager, including Service, Deployment or Pod, PVC, session-labelled Secrets, allocation, and route metadata. Requires admin permission.",
+        "description": "Deletes the runner workload through its session manager, including Service, Deployment or Pod, PVC, session-labelled Secrets, allocation, and route metadata. Requires admin and session_runner:delete.",
         "operationId": "deleteAdminSessionRunner",
         "tags": [
           "Session Pools"
@@ -13570,6 +13570,44 @@
                 "audit_event:sensitive",
                 "audit_event:retention_read",
                 "audit_event:retention_update",
+                "session:start",
+                "session:search",
+                "session:annotate",
+                "session:terminate",
+                "session:pause",
+                "session:resume",
+                "session:restart",
+                "session:restart_status",
+                "session:suspend",
+                "session:status",
+                "session:status_stream",
+                "session:status_wait",
+                "session:messages",
+                "session:message_wait",
+                "session:send_message",
+                "session:events",
+                "session:control_events",
+                "session:runtime_read",
+                "session:runtime_operate",
+                "session:export",
+                "session:acp_initialize",
+                "session:acp_new",
+                "session:acp_list",
+                "session:acp_close",
+                "session:acp_resume",
+                "session:acp_load",
+                "session:acp_prompt",
+                "session:acp_cancel",
+                "session:acp_config",
+                "session:acp_stop",
+                "session:acp_events",
+                "session:usage_record",
+                "session:usage_read",
+                "session:usage_aggregate",
+                "session:usage_dashboard",
+                "session:usage_export",
+                "session:admin_usage",
+                "session:admin_dashboard",
                 "session_manager:register",
                 "session_manager:available",
                 "session_manager:list",

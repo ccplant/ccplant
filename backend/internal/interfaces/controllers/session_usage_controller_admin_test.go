@@ -40,6 +40,7 @@ func TestAdminSessionRuntimeDashboardOmitsTenantDimensions(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	ctx := e.NewContext(request, recorder)
 
+	authenticateUsageAdmin(t, ctx)
 	require.NoError(t, controller.GetAdminDashboard(ctx))
 	require.True(t, repository.query.AllPrincipals)
 	require.Empty(t, repository.query.PrincipalID)

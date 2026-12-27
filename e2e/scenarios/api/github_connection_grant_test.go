@@ -26,9 +26,9 @@ func TestGitHubConnectionGrant(t *testing.T) {
 	}
 	path := "/admin/github-connections/" + url.PathEscape(conn.ID)
 	cleanupAuthorizationResource(t, owner, path)
-	generic, _ := userFileToken(t, owner, "", "admin", "session:create", "session:read")
+	generic, _ := userFileToken(t, owner, "", "admin", "session:start", "session:read")
 	reader, revoke := userFileToken(t, owner, "", "admin", "github_connection:read")
-	use, _ := userFileToken(t, owner, "", "session:create", "session:read", "github_connection:use")
+	use, _ := userFileToken(t, owner, "", "session:start", "session:read", "github_connection:use")
 	check := func(actor *apitest.Client, method, target string, body any, status int) {
 		t.Helper()
 		if err := actor.Do(t.Context(), method, target, body, nil, status); err != nil {

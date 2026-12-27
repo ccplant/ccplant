@@ -46,7 +46,8 @@ Claim(r, l) ==
                     recoveryRunner, recoveryGeneration,
                     recoveryAppliedGeneration, recoveryFenceViolated>>
 
-Acknowledge(r, l) ==
+Acknowledge(r, l, g) ==
+    /\ g = generation
     /\ status = "leased"
     /\ owner = r
     /\ leaseID = l
@@ -89,7 +90,8 @@ RequeueCapturedRecovery ==
     /\ UNCHANGED <<startedGeneration, recoveryCaptured, recoveryRunner,
                     recoveryGeneration>>
 
-FailLease(r, l) ==
+FailLease(r, l, g) ==
+    /\ g = generation
     /\ status = "leased"
     /\ owner = r
     /\ leaseID = l
@@ -115,11 +117,11 @@ ReclaimExpired(r, l) ==
 
 Next ==
     \/ \E r \in Runners, l \in LeaseIDs: Claim(r, l)
-    \/ \E r \in Runners, l \in LeaseIDs: Acknowledge(r, l)
+    \/ \E r \in Runners, l \in LeaseIDs, g \in 1..MaxGeneration: Acknowledge(r, l, g)
     \/ \E g \in 1..MaxGeneration: MarkStarted(g)
     \/ CaptureRecovery
     \/ RequeueCapturedRecovery
-    \/ \E r \in Runners, l \in LeaseIDs: FailLease(r, l)
+    \/ \E r \in Runners, l \in LeaseIDs, g \in 1..MaxGeneration: FailLease(r, l, g)
     \/ \E r \in Runners, l \in LeaseIDs: ReclaimExpired(r, l)
 
 Spec == Init /\ [][Next]_vars

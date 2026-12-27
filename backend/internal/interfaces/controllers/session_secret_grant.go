@@ -91,13 +91,14 @@ type runtimeSecretOp interface {
 // The phantom operation prevents conversion between grants for different
 // purposes. Recheck request identity and the stored generation before use.
 type secretGrant[Op any] struct {
-	op         Op
-	request    *http.Request
-	actor      auth.AuthenticatedPrincipal
-	target     secretTarget
-	id, key    string
-	credential [32]byte
-	refs       map[string]map[string]struct{}
+	allocationID string
+	op           Op
+	request      *http.Request
+	actor        auth.AuthenticatedPrincipal
+	target       secretTarget
+	id, key      string
+	credential   [32]byte
+	refs         map[string]map[string]struct{}
 }
 
 func issueHuman[Op humanSecretOp](c *SessionSecretController, ctx echo.Context) (secretGrant[Op], error) {
@@ -131,7 +132,7 @@ func issueRuntime[Op runtimeSecretOp](c *SessionSecretController, ctx echo.Conte
 	var g secretGrant[Op]
 	id := ctx.Param("sessionId")
 	token, ok := strings.CutPrefix(ctx.Request().Header.Get("Authorization"), "Bearer ")
-	if !ok || token == "" {
+	if !ok || token == "" || len(ctx.Request().Header.Values("Authorization")) != 1 {
 		return g, false
 	}
 	s, err := c.snapshot(ctx.Request().Context(), id)
@@ -144,6 +145,11 @@ func issueRuntime[Op runtimeSecretOp](c *SessionSecretController, ctx echo.Conte
 		if err != nil || gen <= 0 || gen != r.Generation || r.Transport != portrepos.SessionRouteTransportDirectRuntime || !sessionAllowsSecretAccess(r.Status) || subtle.ConstantTimeCompare([]byte(hex.EncodeToString(digest[:])), []byte(r.RuntimeTokenHash)) != 1 {
 			return g, false
 		}
+		assignment, valid := currentRuntimeAssignment(ctx.Request().Context(), c.runners, r, c.now())
+		if !valid || len(ctx.QueryParams()["generation"]) != 1 {
+			return g, false
+		}
+		g.allocationID = assignment
 		g.refs = secretReferenceSet(r.AuthorizedSecretReferences, r.SettingsName, r.AuthorizedSecretIDs)
 	} else {
 		validator, ok := c.manager.(interface{ ValidateSessionControlToken(string, string) bool })
@@ -186,7 +192,7 @@ func runtimeCurrent[Op runtimeSecretOp](c *SessionSecretController, ctx echo.Con
 		return false
 	}
 	now, ok := issueRuntime[Op](c, ctx)
-	return ok && now.target == g.target && now.credential == g.credential && reflect.DeepEqual(now.refs, g.refs)
+	return ok && now.target == g.target && now.allocationID == g.allocationID && now.credential == g.credential && reflect.DeepEqual(now.refs, g.refs)
 }
 
 func (g secretGrant[Op]) owns(secret *corev1.Secret) bool {

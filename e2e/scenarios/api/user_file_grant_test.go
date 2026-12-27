@@ -130,7 +130,7 @@ func TestUserFileSessionUse(t *testing.T) {
 	createUserFile(t, owner, owner, path, value)
 	for _, allow := range []bool{false, true} {
 		t.Run(fmt.Sprintf("use=%t", allow), func(t *testing.T) {
-			perms := []string{"session:create", "session:read", "session_profile:read"}
+			perms := []string{"session:start", "session:read", "session_profile:read"}
 			check := "test ! -e " + path
 			if allow {
 				perms = append(perms, "user_file:use")

@@ -459,7 +459,7 @@ func (r *recordingSessionRouteRepository) List(context.Context, string) ([]*port
 func (r *recordingSessionRouteRepository) Delete(context.Context, string) error { return nil }
 
 func TestLocalAllocationClientCompleteRestoresRouteFromDurableAllocation(t *testing.T) {
-	queue := &durableAllocationQueue{allocation: &coreallocation.AllocationRequest{
+	queue := &durableAllocationQueue{allocation: &coreallocation.AllocationRequest{AllocationID: "request", Generation: 1, Status: coreallocation.StatusAllocating,
 		SessionID: "public-id",
 		Request: &entities.RunServerRequest{
 			UserID:         "user-id",
@@ -472,7 +472,7 @@ func TestLocalAllocationClientCompleteRestoresRouteFromDurableAllocation(t *test
 	routes := &recordingSessionRouteRepository{}
 	client := newLocalAllocationClient(queue, routes)
 
-	err := client.Complete(context.Background(), "public-id", coreallocation.AllocationResult{
+	err := client.Complete(context.Background(), "public-id", coreallocation.AllocationResult{AllocationID: "request", Generation: 1,
 		Status:             coreallocation.StatusAssigned,
 		AllocatedSessionID: "runtime-id",
 	})
@@ -497,11 +497,11 @@ func TestLocalAllocationClientCompleteRestoresRouteFromDurableAllocation(t *test
 }
 
 func TestLocalAllocationClientCompleteKeepsAllocationWhenRouteSaveFails(t *testing.T) {
-	queue := &durableAllocationQueue{allocation: &coreallocation.AllocationRequest{SessionID: "public-id"}}
+	queue := &durableAllocationQueue{allocation: &coreallocation.AllocationRequest{AllocationID: "request", Generation: 1, Status: coreallocation.StatusAllocating, SessionID: "public-id"}}
 	routes := &recordingSessionRouteRepository{saveErr: errors.New("route unavailable")}
 	client := newLocalAllocationClient(queue, routes)
 
-	err := client.Complete(context.Background(), "public-id", coreallocation.AllocationResult{
+	err := client.Complete(context.Background(), "public-id", coreallocation.AllocationResult{AllocationID: "request", Generation: 1,
 		Status:             coreallocation.StatusAssigned,
 		AllocatedSessionID: "runtime-id",
 	})
@@ -517,7 +517,7 @@ func TestLocalAllocationClientCompleteFailsWhenDurableAllocationIsMissing(t *tes
 	queue := &durableAllocationQueue{getErr: errors.New("not found")}
 	client := newLocalAllocationClient(queue, &recordingSessionRouteRepository{})
 
-	err := client.Complete(context.Background(), "public-id", coreallocation.AllocationResult{
+	err := client.Complete(context.Background(), "public-id", coreallocation.AllocationResult{AllocationID: "request", Generation: 1,
 		Status:             coreallocation.StatusAssigned,
 		AllocatedSessionID: "runtime-id",
 	})

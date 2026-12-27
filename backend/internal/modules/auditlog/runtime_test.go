@@ -49,7 +49,7 @@ func TestAuditRuntimeFencesReplacement(t *testing.T) {
 		{"no owner", sid, "", "fixture", false, 403},
 		{"unknown owner", sid, "invalid", "fixture", false, 403},
 		{"mismatched team", sid, "user", "fixture", false, 403},
-		{"another session", uuid.NewString(), "team", "fixture", false, 409},
+		{"another session", uuid.NewString(), "team", "fixture", false, 401},
 		{"replaced", sid, "team", "fixture", true, 409},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

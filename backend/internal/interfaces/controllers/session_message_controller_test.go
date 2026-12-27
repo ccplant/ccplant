@@ -151,6 +151,7 @@ func makeWaitEchoContext(t *testing.T, sessionID string, queryParams map[string]
 		},
 	}
 	c.Set("authz_context", authzCtx)
+	authenticateSessionFixture(c)
 	return c, rec
 }
 
@@ -259,16 +260,12 @@ func TestWaitSessionMessages_RemoteRouteReturnsPacedUpdate(t *testing.T) {
 	assert.Equal(t, "public-remote", resp["session_id"])
 }
 
-func TestWaitSessionMessages_DirectRuntimeLeaseReturnsPacedUpdate(t *testing.T) {
+func TestWaitSessionMessages_DirectRuntimeLeaseCannotProveOwnership(t *testing.T) {
 	controller := NewSessionController(
 		&mockWaitProvider{manager: newMockWaitSessionManager(nil)}, nil,
 		WithESMControlTunnel(mockConnectedWaitTunnel{sessionID: "direct-runtime"}),
 	)
-	c, rec := makeWaitEchoContext(t, "direct-runtime", nil, "user-1")
+	c, _ := makeWaitEchoContext(t, "direct-runtime", nil, "user-1")
 
-	require.NoError(t, controller.WaitSessionMessages(c))
-	assert.Equal(t, http.StatusOK, rec.Code)
-	var resp map[string]interface{}
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
-	assert.Equal(t, true, resp["updated"])
+	require.ErrorIs(t, controller.WaitSessionMessages(c), echo.ErrNotFound)
 }

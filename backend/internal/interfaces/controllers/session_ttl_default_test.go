@@ -55,6 +55,7 @@ func TestStartSchedulesSessionTTLDeletionAfterActive(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	c := echo.New().NewContext(request, recorder)
 	c.Set("authz_context", &auth.AuthorizationContext{User: entities.NewUser("owner", entities.UserTypeRegular, "owner"), PersonalScope: auth.PersonalScopeAuth{UserID: "owner", CanCreate: true}})
+	authenticateSessionFixture(c)
 	repo := &recordingTTLDeletions{}
 	before := time.Now().UTC()
 	controller := NewSessionController(sessionTTLDefaultManager{}, &triggerIdentityCreator{}, WithSessionTTLDeletionRepository(repo))
@@ -111,6 +112,7 @@ func TestStartAppliesDefaultSessionTTL(t *testing.T) {
 				c.Set("trigger_execution_claims", claims)
 			}
 			c.Set("authz_context", &auth.AuthorizationContext{User: entities.NewUser("owner", entities.UserTypeRegular, "owner"), PersonalScope: auth.PersonalScopeAuth{UserID: "owner", CanCreate: true}})
+			authenticateSessionFixture(c)
 			creator := &triggerIdentityCreator{}
 			controller := NewSessionController(sessionTTLDefaultManager{}, creator, append(append([]SessionControllerOption{}, tc.options...), WithScheduleExecutionManager(allowScheduleStart{}))...)
 			require.NoError(t, controller.StartSession(c))
@@ -160,6 +162,7 @@ func TestScheduledStartRejectsReplayBeforeCreatingAnotherSession(t *testing.T) {
 			User:          entities.NewUser("owner", entities.UserTypeRegular, "owner"),
 			PersonalScope: auth.PersonalScopeAuth{UserID: "owner", CanCreate: true},
 		})
+		authenticateSessionFixture(c)
 		controller := NewSessionController(sessionTTLDefaultManager{}, creator, WithScheduleExecutionManager(manager))
 		return controller.StartSession(c)
 	}

@@ -243,7 +243,7 @@ func NewRouter(e *echo.Echo, server *Server) *Router {
 	if slackBotRepo != nil {
 		sessionControllerOptions = append(sessionControllerOptions, controllers.WithSlackBotRepository(slackBotRepo))
 		if server.sessionProfileRepo != nil && sqlPosting {
-			slackPostingController = buildSlackPostingController(server, slackBotRepo, githubConnectionsController)
+			slackPostingController = buildSlackPostingController(server, slackBotRepo, githubConnectionsController).WithRunnerStore(server.sessionRunnerStore)
 			sessionControllerOptions = append(sessionControllerOptions, controllers.WithSlackPosting(slackPostingController))
 		}
 	}
@@ -351,10 +351,10 @@ func NewRouter(e *echo.Echo, server *Server) *Router {
 	var sessionRuntimeController *controllers.SessionRuntimeController
 	var sessionSecretController *controllers.SessionSecretController
 	if server.persistenceClient != nil {
-		sessionSecretController = controllers.NewSessionSecretController(server.persistenceClient, server.namespace, server.sessionManager, server.sessionRouteRepo, server.settingsRepo)
+		sessionSecretController = controllers.NewSessionSecretController(server.persistenceClient, server.namespace, server.sessionManager, server.sessionRouteRepo, server.settingsRepo).WithRunnerStore(server.sessionRunnerStore)
 	}
 	if k8sManager, ok := server.sessionManager.(*services.KubernetesSessionManager); ok {
-		provisionerController = controllers.NewProvisionerController(k8sManager, k8sManager, server.settingsRepo, server.sessionRouteRepo, server.sessionStateStore)
+		provisionerController = controllers.NewProvisionerController(k8sManager, k8sManager, server.settingsRepo, server.sessionRouteRepo, server.sessionStateStore).WithSessionAssignments(server.sessionRunnerStore, server.contextTemplateRepo)
 		if server.sessionControlStore != nil {
 			sessionControlController = controllers.NewSessionControlController(server.sessionControlStore, k8sManager)
 		}
@@ -537,8 +537,8 @@ func (r *Router) registerCoreRoutes() error {
 
 	// ACP (Agent Client Protocol) JSON-RPC 2.0 endpoints
 	log.Printf("[ROUTES] Registering ACP endpoints...")
-	r.echo.POST("/acp", r.handlers.acpController.HandleRPC, auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
-	r.echo.GET("/acp", r.handlers.acpController.HandleSessionSSE, auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
+	r.echo.POST("/acp", r.handlers.acpController.HandleRPC)
+	r.echo.GET("/acp", r.handlers.acpController.HandleSessionSSE)
 	r.echo.OPTIONS("/acp", func(c echo.Context) error {
 		log.Printf("[ACP] OPTIONS /acp preflight: origin=%s", c.Request().Header.Get("Origin"))
 		c.Response().Header().Set("Access-Control-Allow-Headers", "Origin, Content-Type, Accept, Authorization, Acp-Session-Id")
@@ -552,22 +552,15 @@ func (r *Router) registerCoreRoutes() error {
 	r.echo.POST("/start", r.handlers.sessionController.StartSession)
 	r.echo.GET("/search", r.handlers.sessionController.SearchSessions)
 	if r.handlers.usageController != nil {
-		r.echo.POST("/internal/usage-events", r.handlers.usageController.Create,
-			auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
-		r.echo.GET("/usage", r.handlers.usageController.Get,
-			auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
-		r.echo.GET("/admin/usage", r.handlers.usageController.GetAdmin,
-			auth.RequirePermission(entities.PermissionAdmin, r.server.container.AuthService))
-		r.echo.GET("/usage/export.parquet", r.handlers.usageController.ExportParquet,
-			auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
-		r.echo.GET("/sessions/:sessionId/usage", r.handlers.usageController.GetSession,
-			auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
+		r.echo.POST("/internal/usage-events", r.handlers.usageController.Create)
+		r.echo.GET("/usage", r.handlers.usageController.Get)
+		r.echo.GET("/admin/usage", r.handlers.usageController.GetAdmin)
+		r.echo.GET("/usage/export.parquet", r.handlers.usageController.ExportParquet)
+		r.echo.GET("/sessions/:sessionId/usage", r.handlers.usageController.GetSession)
 	}
 	if r.handlers.sessionUsageController != nil {
-		r.echo.GET("/session-usage/dashboard", r.handlers.sessionUsageController.GetDashboard,
-			auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
-		r.echo.GET("/admin/session-usage/dashboard", r.handlers.sessionUsageController.GetAdminDashboard,
-			auth.RequirePermission(entities.PermissionAdmin, r.server.container.AuthService))
+		r.echo.GET("/session-usage/dashboard", r.handlers.sessionUsageController.GetDashboard)
+		r.echo.GET("/admin/session-usage/dashboard", r.handlers.sessionUsageController.GetAdminDashboard)
 	}
 	r.echo.PATCH("/sessions/:sessionId/annotations", r.handlers.sessionController.UpdateSessionAnnotations)
 	r.echo.POST("/sessions/:sessionId/resume", r.handlers.sessionController.ResumeSession)
@@ -709,8 +702,7 @@ func (r *Router) registerCoreRoutes() error {
 		log.Printf("[ROUTES] Internal session control long-poll endpoints registered")
 	}
 	if r.handlers.sessionControlReaderController != nil {
-		r.echo.GET("/sessions/:sessionId/control/events/wait", r.handlers.sessionControlReaderController.WaitEvents,
-			auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
+		r.echo.GET("/sessions/:sessionId/control/events/wait", r.handlers.sessionControlReaderController.WaitEvents)
 	}
 	if r.handlers.esmControlController != nil {
 		r.echo.GET("/internal/external-session-manager/control/commands", r.handlers.esmControlController.WaitCommands)
@@ -920,8 +912,6 @@ func (r *Router) registerConditionalRoutes() error {
 		r.echo.DELETE("/users/me/google-identities/:identity_id", controller.Unlink, auth.RequireGoogleOperation(entities.PermissionGoogleIdentityUnlink))
 	}
 	if r.handlers.sessionPoolController != nil {
-		admin := auth.RequirePermission(entities.PermissionAdmin, r.server.container.AuthService)
-		poolRead := auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService)
 		r.echo.POST("/session-managers/registration-tokens", r.handlers.sessionPoolController.IssueManagerRegistrationToken, auth.RequirePermission(entities.PermissionSessionManagerRegister, r.server.container.AuthService))
 		r.echo.POST("/session-managers/enroll", r.handlers.sessionPoolController.EnrollManager)
 		r.echo.GET("/session-managers", r.handlers.sessionPoolController.ListOwnedManagers, auth.RequirePermission(entities.PermissionSessionManagerList, r.server.container.AuthService))
@@ -929,11 +919,11 @@ func (r *Router) registerConditionalRoutes() error {
 		r.echo.POST("/session-managers/:id/restart", r.handlers.sessionPoolController.RestartManager, auth.RequirePermission(entities.PermissionSessionManagerRestart, r.server.container.AuthService))
 		r.echo.POST("/session-managers/:id/upgrade", r.handlers.sessionPoolController.UpgradeManager, auth.RequirePermission(entities.PermissionSessionManagerUpgrade, r.server.container.AuthService))
 		r.echo.GET("/session-pools/status", r.handlers.sessionPoolController.ListManageablePoolStatus, auth.RequirePermission(entities.PermissionSessionPoolCapacity, r.server.container.AuthService))
-		r.echo.GET("/session-runners/:id/logs", r.handlers.sessionPoolController.GetRunnerLogs, poolRead)
-		r.echo.GET("/admin/session-runners", r.handlers.sessionPoolController.ListAdminRunners, admin)
+		r.echo.GET("/session-runners/:id/logs", r.handlers.sessionPoolController.GetRunnerLogs)
+		r.echo.GET("/admin/session-runners", r.handlers.sessionPoolController.ListAdminRunners)
 		r.echo.GET("/admin/session-managers/:id/logs", r.handlers.sessionPoolController.GetAdminManagerLogs, auth.RequirePermission(entities.PermissionSessionManagerAdminLogs, r.server.container.AuthService))
-		r.echo.GET("/admin/session-runners/:id/logs", r.handlers.sessionPoolController.GetAdminRunnerLogs, admin)
-		r.echo.DELETE("/admin/session-runners/:id", r.handlers.sessionPoolController.DeleteAdminRunner, admin)
+		r.echo.GET("/admin/session-runners/:id/logs", r.handlers.sessionPoolController.GetAdminRunnerLogs)
+		r.echo.DELETE("/admin/session-runners/:id", r.handlers.sessionPoolController.DeleteAdminRunner)
 		r.echo.GET("/session-managers/:id", r.handlers.sessionPoolController.GetOwnedManager, auth.RequirePermission(entities.PermissionSessionManagerRead, r.server.container.AuthService))
 		r.echo.PATCH("/session-managers/:id", r.handlers.sessionPoolController.PatchOwnedManager, auth.RequirePermission(entities.PermissionSessionManagerUpdate, r.server.container.AuthService))
 		r.echo.DELETE("/session-managers/:id", r.handlers.sessionPoolController.DeleteOwnedManager, auth.RequirePermission(entities.PermissionSessionManagerDelete, r.server.container.AuthService))
