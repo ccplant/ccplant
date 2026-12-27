@@ -2,6 +2,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
+const readline = require('node:readline');
 const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
 
@@ -106,8 +107,7 @@ function verifyFallback(behavior, name = 'codex-acp') {
   const v1 = fallback.params;
   assert.deepEqual(Object.keys(v1).sort(), ['clientCapabilities', 'protocolVersion']);
   assert.equal(v1.protocolVersion, 1);
-  assert.deepEqual(v1.clientCapabilities.fs, { readTextFile: true, writeTextFile: true });
-  assert.ok(v1.clientCapabilities._meta.jetbrains.air.capabilities.includes('customInstructions'));
+  verifyV1Profile(v1.clientCapabilities, name);
   const response = resultOf(run);
   assert.equal(response.protocolVersion, 1);
   assert.deepEqual(response.agentCapabilities.fixtureExtension, { kept: true });
@@ -129,27 +129,114 @@ function verifyPiWire() {
   assert.equal(result.protocolVersion, 1);
 }
 
-function verifyAdapters() {
-  for (const [adapter, version, name] of [
-    ['codex-acp', 2, '@agentclientprotocol/codex-acp'],
-    ['claude-agent-acp', 2, '@agentclientprotocol/claude-agent-acp'],
-    ['pi-acp', 1, 'pi-acp'],
+async function verifyAdapters() {
+  for (const [adapter, version, name, release] of [
+    ['codex-acp', 2, '@agentclientprotocol/codex-acp', '2.14.1'],
+    ['claude-agent-acp', 2, '@agentclientprotocol/claude-agent-acp', '0.117.1'],
+    ['pi-acp', 1, 'pi-acp', '0.0.36'],
   ]) {
     const result = resultOf(initialize(adapter, workspace));
     assert.equal(result.protocolVersion, version, adapter);
     const info = version === 2 ? result.info : result.agentInfo;
     assert.equal(info.name, name);
-    assert.ok(info.version);
+    assert.equal(info.version, release, adapter);
     if (version === 2) {
       assert.ok(result.capabilities.session.prompt);
       assert.ok(result.capabilities.providers);
       assert.equal(result.agentCapabilities, undefined);
+      const legacy = await initializeRealV1(adapter);
+      assert.equal(legacy.protocolVersion, 1, adapter);
+      assert.equal(legacy.agentInfo.name, name);
+      assert.equal(legacy.agentInfo.version, release);
+      assert.equal(legacy.agentCapabilities.loadSession, true);
+      assert.equal(legacy.agentCapabilities.promptCapabilities.image, true);
+      assert.ok(legacy.agentCapabilities.providers);
+      assert.equal(legacy.capabilities, undefined);
     } else {
       assert.equal(result.agentCapabilities.loadSession, true);
       assert.equal(result.agentCapabilities.promptCapabilities.image, true);
       assert.equal(result.capabilities, undefined);
     }
     console.log(`${adapter} ${info.version}: ACP v${version}`);
+  }
+}
+
+// Real current Codex/Claude accept v2, so refusal/reconnect is induced by
+// fixtures below. Independently exercise the legacy handshake of each binary.
+async function initializeRealV1(adapter) {
+  const proc = spawn(adapter, [], { cwd: workspace, stdio: ['pipe', 'pipe', 'inherit'] });
+  const lines = readline.createInterface({ input: proc.stdout });
+  const closed = new Promise(resolve => proc.once('close', resolve));
+  const timeout = setTimeout(() => proc.kill('SIGKILL'), 30000);
+  try {
+    return await new Promise((resolve, reject) => {
+      proc.once('error', reject);
+      proc.stdin.once('error', reject);
+      lines.once('close', () => reject(new Error(adapter + ' closed without an initialize result')));
+      lines.on('line', line => {
+        try {
+          const response = JSON.parse(line);
+          if (response.id !== 1) return;
+          assert.equal(response.jsonrpc, '2.0');
+          assert.equal(response.error, undefined, line);
+          resolve(response.result);
+        } catch (error) {
+          reject(error);
+        }
+      });
+      proc.stdin.write(JSON.stringify({
+        jsonrpc: '2.0', id: 1, method: 'initialize', params: {
+          protocolVersion: 1,
+          clientCapabilities: v1Profile(adapter),
+        },
+      }) + '\n');
+    });
+  } finally {
+    clearTimeout(timeout);
+    lines.close();
+    proc.kill('SIGKILL');
+    await closed;
+  }
+}
+
+function v1Profile(name) {
+  const baseline = { fs: { readTextFile: true, writeTextFile: true }, terminal: false };
+  if (name === 'pi-acp') return baseline;
+  return {
+    ...baseline,
+    elicitation: { form: {}, url: {} },
+    plan: {},
+    subagents: {},
+    session: { cursors: {}, compaction: {}, notices: {}, configOptions: { boolean: {} } },
+    _meta: {
+      terminal_output_delta: true,
+      jetbrains: { air: {
+        version: 1,
+        capabilities: ['asyncTasks', 'recommendedValue', 'sessionFailure', 'diffPatch',
+          'agentFileChangeReport', 'customInstructions', 'nativeSubagentSessions'],
+      } },
+    },
+  };
+}
+
+function verifyV1Profile(actual, name) {
+  const expected = v1Profile(name);
+  if (name === 'pi-acp') {
+    assert.deepEqual(actual, expected);
+    return;
+  }
+
+  assert.partialDeepStrictEqual(actual, {
+    ...expected,
+    _meta: {
+      terminal_output_delta: true,
+      jetbrains: { air: { version: 1 } },
+    },
+  });
+  const airCapabilities = actual._meta.jetbrains.air.capabilities;
+  assert.ok(Array.isArray(airCapabilities), name + ' AIR capabilities must be an array');
+  for (const capability of expected._meta.jetbrains.air.capabilities) {
+    assert.ok(airCapabilities.includes(capability), name + ' must advertise AIR ' + capability);
   }
 }
 
@@ -170,7 +257,7 @@ async function verifyLiveV1(name, behavior, negotiate = true) {
   server.on('error', error => { logs += error.message; });
   const closed = new Promise(resolve => server.once('close', () => { exited = true; resolve(); }));
   try {
-    const deadline = Date.now() + 10000;
+    const deadline = Date.now() + 20000;
     while (!fs.existsSync(socketPath) && !exited && Date.now() < deadline) {
       await new Promise(resolve => setTimeout(resolve, 25));
     }
@@ -203,12 +290,7 @@ async function verifyLiveV1(name, behavior, negotiate = true) {
     }
     const { params } = messages.at(-1);
     assert.deepEqual(Object.keys(params).sort(), ['clientCapabilities', 'protocolVersion']);
-    assert.deepEqual(params.clientCapabilities.fs, { readTextFile: true, writeTextFile: true });
-    if (pi) {
-      assert.deepEqual(params.clientCapabilities, { fs: params.clientCapabilities.fs, terminal: false });
-    } else {
-      assert.ok(params.clientCapabilities._meta.jetbrains.air.capabilities.includes('customInstructions'));
-    }
+    verifyV1Profile(params.clientCapabilities, name);
   } catch (error) {
     throw new Error(`${name} ${behavior}: ${error.message}\n${logs}`, { cause: error });
   } finally {
@@ -219,9 +301,9 @@ async function verifyLiveV1(name, behavior, negotiate = true) {
   }
 }
 
-function verifyLiveV2WithoutSessionCapability() {
-  const cwd = path.join(workspace, 'live-v2');
-  const adapter = adapterFixture(cwd, 'unknownV2');
+function verifyLiveV2WithoutSessionCapability(name) {
+  const cwd = path.join(workspace, 'live-v2-' + name);
+  const adapter = adapterFixture(cwd, 'unknownV2', name);
   const socket = path.join(cwd, 'acp.sock');
   const run = spawnSync(binary, ['acp-server', '--negotiate-protocol', '--socket', socket, '--', adapter], {
     cwd, encoding: 'utf8', timeout: 10000,
@@ -245,12 +327,14 @@ async function main() {
     verifyFallback('refuseV2', 'claude-agent-acp');
     verifyFallback('unknownV2', 'claude-agent-acp');
     verifyPiWire();
-    verifyAdapters();
-    await verifyLiveV1('codex-acp', 'selectV1');
-    await verifyLiveV1('claude-agent-acp', 'refuseV2');
+    await verifyAdapters();
+    for (const name of ['codex-acp', 'claude-agent-acp']) {
+      await verifyLiveV1(name, 'selectV1');
+      await verifyLiveV1(name, 'refuseV2');
+      verifyLiveV2WithoutSessionCapability(name);
+    }
     await verifyLiveV1('pi-acp', 'unknownV2');
     await verifyLiveV1('codex-acp', 'unknownV2', false);
-    verifyLiveV2WithoutSessionCapability();
   } finally {
     fs.rmSync(workspace, { recursive: true, force: true });
   }

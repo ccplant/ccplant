@@ -135,9 +135,9 @@ ACP v2 runtime のブラウザーは `/messages?view=browser` と `/sse?view=bro
 
 `api.integration.kv-backfill-secret` は `E2E_KV_SERVER_BINARY` に指定した `ccplant-server`（preview 検証では preview image から取り出したバイナリ）を実行します。`E2E_KV_POSTGRES_BIN_DIR` に `initdb` と `pg_ctl` のディレクトリを指定し、非 root ユーザーで実行します。一時ディレクトリ内の libSQL と Unix ソケットで接続する PostgreSQL に別々の暗号鍵を設定します。Kubernetes API fixture からの初期コピー、バックエンドの自動選択、両方向のコピー、dry-run と再実行を確認し、テスト終了時に DB と fixture を破棄します。
 
-`api.session.claude-async-task-status-under-burst` は preview 専用 Pool の Session Pod 内で、そのイメージの `ccplant acp-server` と模擬 ACP エージェントを起動します。更新を集中させ、タスクの個別停止と進捗の保持、完了後の `stable` への復帰、再起動後の所有カーソルの復元を検証します。モデル API は呼び出さず、Session と一時ファイルはテストが削除します。preview では `E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_PARAM_MANAGER_NAMESPACE` と、必要に応じて `E2E_KUBECTL` を指定します。ローカルでは `E2E_PARAM_LOCAL_CCPLANT_BINARY` に検証対象バイナリの絶対パスを指定します。Node.js と `mkfifo` が必要です。
+`api.session.claude-async-task-status-under-burst` は preview 専用 Pool の Session Pod 内で、そのイメージの `ccplant acp-server` と模擬 ACP エージェントを起動します。Codex と Claude の profile で更新を集中させ、複数タスクの状態遷移、個別停止と進捗の保持、完了後の `stable` への復帰、再起動後の所有カーソルの復元を検証します。Pi の profile では AIR タスク通知を無視することを確認します。モデル API は呼び出さず、Session と一時ファイルはテストが削除します。preview では `E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_PARAM_MANAGER_NAMESPACE` と、必要に応じて `E2E_KUBECTL` を指定します。ローカルでは `E2E_PARAM_LOCAL_CCPLANT_BINARY` に検証対象バイナリの絶対パスを指定します。Node.js と `mkfifo` が必要です。
 
-`frontend.session.acp-air-async-tasks` はブラウザー内の ACP fixture を使い、ライブ更新および履歴再読み込み後に非同期タスクがチャットに出ないことを検証します。
+`frontend.session.acp-air-async-tasks` はブラウザー内の ACP fixture を使い、ライブ更新と履歴再読み込みの両方で、複数の非同期タスクの状態と進捗がチャットに個別表示されることを検証します。
 
 `api.integration.frontend-proxy-stdout` は、Helm でレンダリングしたサイドカー設定をローカルの nginx で起動し、アクセスログと上流エラーが stdout に出ること、正常なリクエストのクエリ文字列がアクセスログに含まれないことを確認します。Linux 上の PATH に Helm と nginx が必要です。`E2E_PARAM_LOCAL_NGINX=true` を指定してください。一時 Unix ソケットとループバックの上流サーバーはテスト終了時に破棄します。
 
@@ -341,11 +341,19 @@ CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成�
 
 `api.session.acp-capability-profiles`はPR専用poolでCodex、Claude、Piの実sessionを順に起動し、各ACP handshakeが完了してruntimeが稼働すること、Session Podがagent別のinitialize capability profileを選択したこと、`GET /{sessionId}/session` がそのsession固有のnegotiated capability snapshotを返すことを検証します。標準のprompt・MCP・session・auth capabilityに加え、`providers`、`fork`など未知の拡張も欠落しないことを実adapter応答で確認し、wire payloadの完全なJSON shapeはbackendのagent別fixture round-trip testで固定します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_SESSION_MANAGER_NAMESPACE`が必須で、作成した3 sessionは成功・失敗時とも削除します。
 
-`api.session.acp-protocol-negotiation` は preview runner の `ccplant acp-server --initialize-only` で Codex と Claude の v2、Pi の v1 を検証します。fixture で initialize 応答前の通知、不正な応答の拒否、Codex と Claude の v2 拒否・v1 選択時の別プロセスでの再接続、Pi の初回 v1 capability shape、未知の wire field の保持を確認します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_PARAM_MANAGER_NAMESPACE` が必要です。ローカルでは `E2E_PARAM_LOCAL_CCPLANT_BINARY` と PATH 上の3 adapter を使用できます。
+`api.session.acp-protocol-negotiation` は runner image と同じバージョンの実アダプターで initialize を検証します。
 
-通常起動の E2E では `ccplant acp-server --negotiate-protocol -- <adapter>` を実行します。v1 へのフォールバックでは、プローブ用プロセスを終了・回収してから新しいプロセスに v1 の capability を送り、`/session` でセッションの準備完了を確認します。Pi とフラグを省略した起動は初回から v1 を使います。v2 が選ばれても session capability がない場合は HTTP の待ち受けやセッション作成に進む前に起動エラーになります。
+| アダプター | バージョン | プロトコル選択 | v1 client capability profile |
+| --- | --- | --- | --- |
+| `codex-acp` | 2.14.1 | v2、対応する拒否または v1 選択時に v1 へ再接続 | filesystem、elicitation、plan、session 拡張、AIR |
+| `claude-agent-acp` | 0.117.1 | v2、対応する拒否または v1 選択時に v1 へ再接続 | filesystem、elicitation、plan、session 拡張、AIR |
+| `pi-acp` | 0.0.36 | 初回から v1 | filesystem の読み書きと `terminal: false` |
 
-[#869](https://github.com/ccplant/ccplant/issues/869) では、選択された v2 接続上でのセッション作成と baseline の取り込み、prompt と state notification の適用、load / resume / fork を実装します。v2 state の永続化と replay、sequence 順序、再接続時の重複通知・古い state の処理も #869 の対象です。
+Codex と Claude は実バイナリの v2・v1 handshake を検証します。拒否や v1 選択を返す fixture では、通常起動の `ccplant acp-server --negotiate-protocol` がプローブ用プロセスを回収してから別プロセスを v1 で初期化し、`/session` を公開することを検証します。v1 profile では `nativeSubagentSessions` を含む必須の AIR capability を確認します。session capability がない v2 応答では、セッションを作成したり HTTP を待ち受けたりする前に起動エラーになります。session capability がある v2 接続でのセッション操作は、下記の lifecycle シナリオで検証します。
+
+`api.session.acp-pi-v1` は通常起動の実 `pi-acp` と Pi CLI（image では 0.84.2）を使います。一時ホームとループバックのモデル応答を使い、v1 初期化、設定変更、prompt、実ファイル読み取り tool call、その結果を使った応答、stdin の EOF による終了、再起動後の `session/load` と履歴再生、古い session ID から新規作成へのフォールバックを検証します。`--negotiate-protocol` あり・なしの両方で v1 initialize を一度だけ送ります。
+
+negotiation と Pi v1 の両シナリオを preview で実行する場合は `E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_PARAM_MANAGER_NAMESPACE` を指定します。ローカル実行では `E2E_PARAM_LOCAL_CCPLANT_BINARY` に対象バイナリの絶対パスを指定し、Node.js と表の実アダプター、Pi CLI を PATH に置きます。
 
 `api.session.acp-v2-lifecycle` は、同じ adapter プロセスでの v2 negotiation と session 作成、未知フィールドを含む通知の永続化、SSE の再接続、重複した state と古い state の扱い、再起動時の resume、完全な load、途中までの replay の拒否、fork、close を模擬 adapter で検証します。モデル API は使いません。ローカルでは Node.js と `E2E_PARAM_LOCAL_CCPLANT_BINARY` に指定したバイナリを使用します。preview では `E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_PARAM_MANAGER_NAMESPACE` が必要です。一時ファイルと作成したセッションはシナリオが削除します。
 
