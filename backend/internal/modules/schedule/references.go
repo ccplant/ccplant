@@ -1,0 +1,155 @@
+package schedule
+
+import (
+	"context"
+	"github.com/takutakahashi/agentapi-proxy/pkg/executiontoken"
+	"reflect"
+	"slices"
+
+	core "github.com/takutakahashi/agentapi-proxy/internal/core/sessionrunner"
+	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	ports "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
+	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
+)
+
+type ownerResolver interface {
+	ScheduleTeams(context.Context, string) ([]string, error)
+}
+type references struct {
+	owners   ownerResolver
+	profiles ports.SessionProfileRepository
+	policies ports.SandboxPolicyRepository
+	storage  ports.StorageRepository
+	pools    core.ResolverStore
+}
+
+func (m *KubernetesManager) WithReferences(owners any, profiles ports.SessionProfileRepository, policies ports.SandboxPolicyRepository, storage ports.StorageRepository, pools core.ResolverStore) *KubernetesManager {
+	resolver, _ := owners.(ownerResolver)
+	m.refs = references{resolver, profiles, policies, storage, pools}
+	return m
+}
+func (h *Handlers) validReferences(ctx context.Context, s *Schedule, old SessionConfig) bool {
+	a, ok := auth.AuthenticatedPrincipalFromContext(ctx)
+	if !ok {
+		return false
+	}
+	if m, ok := h.manager.(*KubernetesManager); ok {
+		return m.refs.valid(ctx, s, old, a.StorageIdentity().TeamIDs)
+	}
+	return true
+}
+func (r references) teams(ctx context.Context, s *Schedule) ([]string, error) {
+	if !validOwner(s) {
+		return nil, ErrExecutionUnavailable
+	}
+	if s.GetScope() == entities.ScopeTeam {
+		return []string{s.TeamID}, nil
+	}
+	if r.owners == nil {
+		return nil, nil
+	}
+	return r.owners.ScheduleTeams(ctx, s.UserID)
+}
+func (r references) valid(ctx context.Context, s *Schedule, old SessionConfig, teams []string) bool {
+	if !validOwner(s) {
+		return false
+	}
+	owned := func(scope entities.ResourceScope, user, team string) bool {
+		return authzscope.Allows(authzscope.ResourceScope(string(scope), user, team), authzscope.ResourceScope(string(s.GetScope()), s.UserID, s.TeamID))
+	}
+	config := s.SessionConfig
+	if id := config.SessionProfileID; id != "" && id != old.SessionProfileID {
+		if r.profiles == nil {
+			return false
+		}
+		p, err := r.profiles.Get(ctx, id)
+		if err != nil || p == nil || p.ID() != id || (!owned(p.Scope(), p.UserID(), p.TeamID()) && !(s.GetScope() == entities.ScopeUser && p.Scope() == entities.ScopeTeam && slices.Contains(teams, p.TeamID()))) {
+			return false
+		}
+	}
+	p, before := config.Params, old.Params
+	if p == nil {
+		return true
+	}
+	if before == nil {
+		before = &entities.SessionParams{}
+	}
+	if p.Sandbox != nil && p.Sandbox.PolicyID != "" && (before.Sandbox == nil || p.Sandbox.PolicyID != before.Sandbox.PolicyID) {
+		if r.policies == nil {
+			return false
+		}
+		policy, err := r.policies.GetByID(ctx, p.Sandbox.PolicyID)
+		if err != nil || policy == nil || policy.ID() != p.Sandbox.PolicyID || !owned(policy.Scope(), policy.OwnerID(), policy.TeamID()) {
+			return false
+		}
+	}
+	for _, mount := range p.Storages {
+		if slices.ContainsFunc(before.Storages, func(prev entities.StorageAttachment) bool { return reflect.DeepEqual(prev, mount) }) {
+			continue
+		}
+		if r.storage == nil || mount.StorageID == "" {
+			return false
+		}
+		storage, err := r.storage.GetByID(ctx, mount.StorageID)
+		if err != nil || storage == nil || storage.ID() != mount.StorageID || !owned(storage.Scope(), storage.OwnerID(), storage.TeamID()) {
+			return false
+		}
+	}
+	if (p.Pool != "" && p.Pool != before.Pool) || (p.ManagerID != "" && p.ManagerID != before.ManagerID) {
+		if r.pools == nil {
+			return false
+		}
+		subject := core.Subject{Type: core.SubjectUser, ID: s.UserID}
+		if s.GetScope() == entities.ScopeTeam {
+			subject = core.Subject{Type: core.SubjectTeam, ID: s.TeamID}
+		}
+		_, err := core.NewResolver(r.pools, 0).ResolveRoute(ctx, subject, core.RouteRequest{RequestedPool: p.Pool, RequiredManagerID: p.ManagerID, Tags: config.Tags})
+		if err != nil {
+			return false
+		}
+	}
+	return true
+}
+
+// ExecutionTeams never uses the creator's saved membership snapshot.
+func (m *KubernetesManager) ExecutionTeams(ctx context.Context, s *Schedule) ([]string, error) {
+	return m.refs.teams(ctx, s)
+}
+
+// AdmitStart checks the stored configuration at the same revision consumed by
+// BeginClaim. The transport cannot provide overrides, even for a valid lease.
+func (m *KubernetesManager) AdmitStart(ctx context.Context, c executiontoken.ExecutionClaims, out *entities.StartRequest) error {
+	if c.ScheduleID == "" || c.ExecutionID == "" || c.SessionID == "" || c.WebhookID != "" || c.WebhookTriggerID != "" || c.SlackBotID != "" || c.TriggeredUserID != "" {
+		return ErrExecutionUnavailable
+	}
+	return m.begin(ctx, c.ScheduleID, c.ExecutionID, c.SessionID, c.ExpiresAt, func(s *Schedule, p *PendingExecution) bool {
+		if s.UserID != c.UserID || s.TeamID != c.TeamID || s.GetScope() != c.Scope {
+			return false
+		}
+		teams, err := m.ExecutionTeams(ctx, s)
+		if err != nil {
+			return false
+		}
+		for _, team := range c.Teams {
+			if !slices.Contains(teams, team) {
+				return false
+			}
+		}
+		if !m.refs.valid(ctx, s, SessionConfig{}, teams) {
+			return false
+		}
+		cfg := s.SessionConfig
+		tags := cfg.SessionTags(s.ID, s.Name, p.ClaimedAt)
+		if p.Manual && !cfg.ReuseSession {
+			tags["schedule_execution_id"] = p.ExecutionID
+		}
+		if cfg.Params != nil && c.Scope == entities.ScopeTeam {
+			params := *cfg.Params
+			params.GithubToken = ""
+			cfg.Params = &params
+		}
+		*out = entities.StartRequest{Environment: cfg.Environment, Tags: tags, Params: cfg.Params, Scope: c.Scope, TeamID: c.TeamID, SessionProfileID: cfg.SessionProfileID, ReuseMatchTags: tags, ReuseMessage: cfg.EffectiveReuseMessage(), ReuseSession: cfg.ReuseSession}
+		return true
+	})
+}

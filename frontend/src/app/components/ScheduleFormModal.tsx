@@ -214,6 +214,7 @@ export default function ScheduleFormModal({
 
       if (isEditing && editingSchedule) {
         const updateData: UpdateScheduleRequest = {
+          expected_version: editingSchedule.config_version,
           ...scheduleData,
         }
         await client.updateSchedule(editingSchedule.id, updateData)

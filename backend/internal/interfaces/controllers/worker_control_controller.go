@@ -176,16 +176,15 @@ func (wc *WorkerControlController) Authenticate(next echo.HandlerFunc) echo.Hand
 }
 
 type scheduleJob struct {
-	LeaseExpiresUnix int64                 `json:"lease_expires_unix"`
-	ScheduleID       string                `json:"schedule_id"`
-	ExecutionID      string                `json:"execution_id"`
-	SessionID        string                `json:"session_id"`
-	ExecutionToken   string                `json:"execution_token"`
-	StartRequest     entities.StartRequest `json:"start_request"`
+	LeaseExpiresUnix int64  `json:"lease_expires_unix"`
+	ScheduleID       string `json:"schedule_id"`
+	ExecutionID      string `json:"execution_id"`
+	SessionID        string `json:"session_id"`
+	ExecutionToken   string `json:"execution_token"`
 }
 
 func (wc *WorkerControlController) ClaimDueSchedules(c echo.Context) error {
-	if !wc.authorized(c) {
+	if !wc.authorized(c) || !workerPermit[claimSchedules](c).matches(c) {
 		return c.NoContent(http.StatusUnauthorized)
 	}
 	if wc.executionTokenKey == "" {
@@ -200,23 +199,28 @@ func (wc *WorkerControlController) ClaimDueSchedules(c echo.Context) error {
 	}
 	jobs := make([]scheduleJob, 0, len(items))
 	for _, item := range items {
-		claims := executiontoken.ExecutionClaims{ScheduleID: item.ID, ExecutionID: item.PendingExecution.ExecutionID, SessionID: item.PendingExecution.SessionID, UserID: item.UserID, Scope: item.GetScope(), TeamID: item.TeamID, Teams: sessionuc.ResolveTeams(item.GetScope(), item.TeamID, item.UserTeams), ExpiresAt: item.PendingExecution.ExpiresAt.Unix()}
+		resolver, ok := wc.scheduleManager.(interface {
+			ExecutionTeams(context.Context, *schedule.Schedule) ([]string, error)
+		})
+		if !ok {
+			return echo.ErrServiceUnavailable
+		}
+		teams, err := resolver.ExecutionTeams(c.Request().Context(), item)
+		if err != nil {
+			continue
+		}
+		claims := executiontoken.ExecutionClaims{ScheduleID: item.ID, ExecutionID: item.PendingExecution.ExecutionID, SessionID: item.PendingExecution.SessionID, UserID: item.UserID, Scope: item.GetScope(), TeamID: item.TeamID, Teams: teams, ExpiresAt: item.PendingExecution.ExpiresAt.Unix()}
 		token, err := executiontoken.SignExecutionToken([]byte(wc.executionTokenKey), claims)
 		if err != nil {
 			return err
 		}
-		tags := item.SessionConfig.SessionTags(item.ID, item.Name, item.PendingExecution.ClaimedAt)
-		startRequest := entities.StartRequest{Environment: item.SessionConfig.Environment, Tags: tags, Params: item.SessionConfig.Params, Scope: item.GetScope(), TeamID: item.TeamID, SessionProfileID: item.SessionConfig.SessionProfileID}
-		startRequest.ReuseMatchTags = tags
-		startRequest.ReuseMessage = item.SessionConfig.EffectiveReuseMessage()
-		startRequest.ReuseSession = item.SessionConfig.ReuseSession
-		jobs = append(jobs, scheduleJob{LeaseExpiresUnix: claims.ExpiresAt, ScheduleID: item.ID, ExecutionID: claims.ExecutionID, SessionID: claims.SessionID, ExecutionToken: token, StartRequest: startRequest})
+		jobs = append(jobs, scheduleJob{LeaseExpiresUnix: claims.ExpiresAt, ScheduleID: item.ID, ExecutionID: claims.ExecutionID, SessionID: claims.SessionID, ExecutionToken: token})
 	}
 	return c.JSON(http.StatusOK, map[string]any{"jobs": jobs})
 }
 
 func (wc *WorkerControlController) FinalizeSchedule(c echo.Context) error {
-	if !wc.authorized(c) {
+	if !wc.authorized(c) || !workerPermit[finalizeSchedule](c).matches(c) {
 		return c.NoContent(http.StatusUnauthorized)
 	}
 	if wc.scheduleManager == nil {
@@ -242,6 +246,18 @@ func (wc *WorkerControlController) FinalizeSchedule(c echo.Context) error {
 	}
 	if req.Retryable && (req.Status != "failed" || req.SessionID == "") {
 		return echo.NewHTTPError(http.StatusBadRequest, "retryable execution requires a failed status and session_id")
+	}
+	if req.SessionReused {
+		item, err := wc.scheduleManager.Get(c.Request().Context(), c.Param("id"))
+		if err != nil || item == nil || item.PendingExecution == nil || item.PendingExecution.ExecutionID != req.ExecutionID {
+			return echo.ErrConflict
+		}
+		if item.PendingExecution.SessionID != req.SessionID {
+			session := wc.manager.GetSession(req.SessionID)
+			if !item.SessionConfig.ReuseSession || session == nil || session.Tags()["schedule_id"] != item.ID || session.Scope() != item.GetScope() || session.TeamID() != item.TeamID || (item.GetScope() == entities.ScopeUser && session.UserID() != item.UserID) {
+				return echo.ErrConflict
+			}
+		}
 	}
 	record := schedule.ExecutionRecord{ExecutionID: req.ExecutionID, SessionID: req.SessionID, Status: req.Status, Error: req.Error, ExecutedAt: time.Now(), SessionReused: req.SessionReused, Retryable: req.Retryable}
 	if err := wc.scheduleManager.FinalizeClaim(c.Request().Context(), c.Param("id"), req.ExecutionID, req.LeaseExpiresUnix, record); err != nil {
@@ -1472,4 +1488,20 @@ func (s *workerAliasSession) Request() *entities.RunServerRequest {
 		return &copy
 	}
 	return request
+}
+
+type claimSchedules struct{}
+type finalizeSchedule struct{}
+type scheduleWorkerGrant[Op claimSchedules | finalizeSchedule] struct {
+	principal serviceauth.Principal
+	request   *http.Request
+	id        string
+}
+
+func workerPermit[Op claimSchedules | finalizeSchedule](c echo.Context) scheduleWorkerGrant[Op] {
+	p, _ := serviceauth.FromContext(c.Request().Context())
+	return scheduleWorkerGrant[Op]{p, c.Request(), c.Param("id")}
+}
+func (g scheduleWorkerGrant[Op]) matches(c echo.Context) bool {
+	return g.principal.Kind() == serviceauth.Worker && g.principal.Matches(c.Request().Context()) && g.request == c.Request() && g.id == c.Param("id")
 }

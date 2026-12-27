@@ -561,7 +561,7 @@ func TestAPITokenSandboxDomainPermissionVersion(t *testing.T) {
 			want = entities.InheritLegacyUserFilePermissions(want, false)
 			want = entities.InheritLegacySandboxPolicyPermissions(want, false)
 			want = entities.InheritLegacySlackIdentityPermissions(want, false)
-			require.Equal(t, entities.InheritLegacyAntigravityPermissions(entities.InheritLegacyCodexPermissions(entities.InheritLegacyAddonPermissions(entities.InheritLegacySessionManagerPermissions(entities.InheritLegacySessionPermissions(entities.InheritLegacyOneTimeSecretPermissions(want), false), false), false))), restored.Permissions())
+			require.Equal(t, entities.InheritLegacySchedulePermissions(entities.InheritLegacyAntigravityPermissions(entities.InheritLegacyCodexPermissions(entities.InheritLegacyAddonPermissions(entities.InheritLegacySessionManagerPermissions(entities.InheritLegacySessionPermissions(entities.InheritLegacyOneTimeSecretPermissions(want), false), false), false)))), restored.Permissions())
 			require.False(t, restored.HasLegacySandboxDomainPermissions())
 			continue
 		}
@@ -1538,6 +1538,31 @@ func TestRunnerPermissionVersion(t *testing.T) {
 					want = i == 0 && mask&16 != 0 || i != 0 && mask&32 != 0
 				}
 				require.Equal(t, want, tok.HasPermission(p), "v%d mask=%d %s", v, mask, p)
+			}
+		}
+	}
+}
+
+func TestSchedulePermissionVersion(t *testing.T) {
+	repo := NewKubernetesAPITokenRepository(fake.NewSimpleClientset(), "test")
+	secret, err := repo.toSecret(newTestPersonalToken("schedule", "schedule-fixture"))
+	require.NoError(t, err)
+	var m apiTokenMetadataJSON
+	require.NoError(t, json.Unmarshal(secret.Data[SecretKeyAPITokenMetadata], &m))
+	require.GreaterOrEqual(t, m.PermissionVersion, 36)
+	for _, scope := range []string{"user", "team"} {
+		m.Scope = scope
+		for v := 0; v <= 36; v++ {
+			m.PermissionVersion = v
+			for _, p := range append(entities.SchedulePermissions(), entities.PermissionSessionCreate, entities.PermissionSessionRead, entities.PermissionAdmin) {
+				m.Permissions = []string{string(p)}
+				secret.Data[SecretKeyAPITokenMetadata], err = json.Marshal(m)
+				require.NoError(t, err)
+				tok, err := repo.fromSecret(secret)
+				require.NoError(t, err)
+				for _, op := range entities.SchedulePermissions() {
+					require.Equal(t, v < 36 || p == op, tok.HasPermission(op), "v%d %s %s %s", v, scope, p, op)
+				}
 			}
 		}
 	}

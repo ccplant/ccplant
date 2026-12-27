@@ -13,6 +13,9 @@ import (
 	"github.com/labstack/echo/v4"
 	"github.com/stretchr/testify/require"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/services"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
+	"github.com/takutakahashi/agentapi-proxy/pkg/config"
 	"k8s.io/client-go/kubernetes/fake"
 )
 
@@ -248,6 +251,7 @@ func TestHandlers_CreateSchedule(t *testing.T) {
 			rec := httptest.NewRecorder()
 			c := e.NewContext(req, rec)
 
+			setTestUser(c, "test-user")
 			err := handlers.CreateSchedule(c)
 			if err != nil {
 				he, ok := err.(*echo.HTTPError)
@@ -506,7 +510,10 @@ func setTestUser(c echo.Context, userID string) {
 		entities.PermissionSessionUpdate,
 		entities.PermissionSessionDelete,
 	})
-	c.Set("internal_user", user)
+	c.Request().Header.Set("X-API-Key", "schedule-fixture")
+	if err := auth.AuthMiddleware(&config.Config{}, fixtureAuth{user: user})(func(echo.Context) error { return nil })(c); err != nil {
+		panic(err)
+	}
 }
 
 type cancelAfterReservationManager struct {
@@ -559,4 +566,13 @@ func TestTriggerScheduleFinalizesAfterRequestCancellation(t *testing.T) {
 	require.Equal(t, ScheduleStatusCompleted, got.Status)
 	require.Len(t, got.ExecutionHistory, 1)
 	require.Equal(t, "failed", got.ExecutionHistory[0].Status)
+}
+
+type fixtureAuth struct {
+	services.AuthService
+	user *entities.User
+}
+
+func (a fixtureAuth) ValidateAPIKey(context.Context, string) (*entities.User, error) {
+	return a.user, nil
 }

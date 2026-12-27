@@ -2,6 +2,7 @@ package schedule
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -120,17 +121,19 @@ type CreateScheduleRequest struct {
 
 // UpdateScheduleRequest represents the request body for updating a schedule
 type UpdateScheduleRequest struct {
-	Name          *string            `json:"name,omitempty"`
-	Status        *ScheduleStatus    `json:"status,omitempty"`
-	ScheduledAt   *time.Time         `json:"scheduled_at,omitempty"`
-	CronExpr      *string            `json:"cron_expr,omitempty"`
-	Timezone      *string            `json:"timezone,omitempty"`
-	SessionConfig *SessionConfig     `json:"session_config,omitempty"`
-	Labels        *map[string]string `json:"labels,omitempty"`
+	ExpectedVersion *uint64            `json:"expected_version,omitempty"`
+	Name            *string            `json:"name,omitempty"`
+	Status          *ScheduleStatus    `json:"status,omitempty"`
+	ScheduledAt     *time.Time         `json:"scheduled_at,omitempty"`
+	CronExpr        *string            `json:"cron_expr,omitempty"`
+	Timezone        *string            `json:"timezone,omitempty"`
+	SessionConfig   *SessionConfig     `json:"session_config,omitempty"`
+	Labels          *map[string]string `json:"labels,omitempty"`
 }
 
 // ScheduleResponse represents the response for a schedule
 type ScheduleResponse struct {
+	ConfigVersion    uint64                        `json:"config_version"`
 	ID               string                        `json:"id"`
 	Name             string                        `json:"name"`
 	UserID           string                        `json:"user_id"`
@@ -204,11 +207,10 @@ func (h *Handlers) CreateSchedule(c echo.Context) error {
 	// Get user from context
 	user := auth.GetUserFromContext(c)
 	var userID string
-	if user != nil {
-		userID = string(user.ID())
-	} else {
-		userID = "anonymous"
+	if user == nil {
+		return echo.ErrUnauthorized
 	}
+	userID = string(user.ID())
 
 	// Resolve scope for service accounts: service accounts are transparently routed
 	// to team scope so that their resources are owned by the team, not a personal user.
@@ -276,17 +278,18 @@ func (h *Handlers) CreateSchedule(c echo.Context) error {
 	}
 	schedule.NextExecutionAt = nextAt
 
-	if !auth.AllowsGitHubReference(c.Request().Context(), nil, schedule.SessionConfig.Params) {
+	g, ok := permit[createOp](c, schedule)
+	if !ok || !referenceChanges(c.Request().Context(), SessionConfig{}, schedule.SessionConfig) || !h.validReferences(c.Request().Context(), schedule, SessionConfig{}) {
 		return echo.ErrForbidden
 	}
-	if err := h.manager.Create(c.Request().Context(), schedule); err != nil {
+	if err := h.create(c, g, schedule); err != nil {
 		log.Printf("Failed to create schedule: %v", err)
 		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to create schedule")
 	}
 
 	log.Printf("Created schedule %s (%s) for user %s", schedule.ID, schedule.Name, userID)
 
-	return c.JSON(http.StatusCreated, h.toResponse(schedule))
+	return c.JSON(http.StatusCreated, h.toResponse(c, schedule))
 }
 
 // ListSchedules handles GET /schedules
@@ -316,6 +319,10 @@ func (h *Handlers) ListSchedules(c echo.Context) error {
 	}
 
 	// Build filter (without UserID to get all schedules, we'll filter by authorization below)
+	g, ok := permit[listOp](c, nil)
+	if !ok {
+		return echo.ErrForbidden
+	}
 	filter := ScheduleFilter{
 		Scope:   entities.ResourceScope(scopeFilter),
 		TeamID:  teamIDFilter,
@@ -369,21 +376,10 @@ func (h *Handlers) ListSchedules(c echo.Context) error {
 			}
 		}
 
-		// Admin can access all team-scoped schedules; user-scoped requires ownership.
-		// Admin privileges do not extend to other users' personal resources.
-		if scheduleScope == entities.ScopeTeam {
-			// Team-scoped: admin or team member can see
-			if user != nil && (user.CanAccessTeam(s.TeamID)) {
-				responses = append(responses, h.toResponse(s))
-			}
-		} else {
-			// User-scoped: only owner can see, regardless of admin status
-			if user != nil && user.OwnsResource(entities.UserID(s.UserID)) {
-				responses = append(responses, h.toResponse(s))
-			}
+		if g.matches(c, nil) && actorAllows(g.actor, s) {
+			responses = append(responses, h.toResponse(c, s))
 		}
 	}
-
 	return c.JSON(http.StatusOK, map[string]interface{}{
 		"schedules": responses,
 	})
@@ -398,21 +394,15 @@ func (h *Handlers) GetSchedule(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusBadRequest, "Schedule ID is required")
 	}
 
-	schedule, err := h.manager.Get(c.Request().Context(), id)
+	schedule, g, err := getGranted[readOp](h, c)
 	if err != nil {
-		if _, ok := err.(ErrScheduleNotFound); ok {
-			return echo.NewHTTPError(http.StatusNotFound, "Schedule not found")
-		}
-		log.Printf("Failed to get schedule %s: %v", id, err)
-		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to get schedule")
+		return err
+	}
+	if !g.matches(c, schedule) {
+		return echo.ErrForbidden
 	}
 
-	// Check authorization
-	if !h.userCanAccessSchedule(c, schedule) {
-		return echo.NewHTTPError(http.StatusForbidden, "You don't have permission to access this schedule")
-	}
-
-	return c.JSON(http.StatusOK, h.toResponse(schedule))
+	return c.JSON(http.StatusOK, h.toResponse(c, schedule))
 }
 
 // UpdateSchedule handles PUT /schedules/:id
@@ -424,24 +414,30 @@ func (h *Handlers) UpdateSchedule(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusBadRequest, "Schedule ID is required")
 	}
 
-	schedule, err := h.manager.Get(c.Request().Context(), id)
+	schedule, g, err := getGranted[updateOp](h, c)
 	if err != nil {
-		if _, ok := err.(ErrScheduleNotFound); ok {
-			return echo.NewHTTPError(http.StatusNotFound, "Schedule not found")
-		}
-		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to get schedule")
-	}
-
-	// Check authorization
-	if !h.userCanAccessSchedule(c, schedule) {
-		return echo.NewHTTPError(http.StatusForbidden, "You don't have permission to update this schedule")
+		return err
 	}
 
 	var req UpdateScheduleRequest
+	copyJSON, err := json.Marshal(schedule.SessionConfig)
+	if err != nil {
+		return err
+	}
+	var config SessionConfig
+	if err := json.Unmarshal(copyJSON, &config); err != nil {
+		return err
+	}
+	config.Environment = nil
+	req.SessionConfig = &config
 	if err := c.Bind(&req); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "Invalid request body")
 	}
 
+	if req.ExpectedVersion != nil && *req.ExpectedVersion != schedule.ConfigVersion {
+		return echo.ErrConflict
+	}
+	before := schedule.SessionConfig
 	// Apply updates
 	if req.Name != nil {
 		schedule.Name = *req.Name
@@ -476,7 +472,7 @@ func (h *Handlers) UpdateSchedule(c echo.Context) error {
 		} else {
 			req.SessionConfig.Environment = mergeScheduleSecretMap(schedule.SessionConfig.Environment, req.SessionConfig.Environment)
 		}
-		if !auth.AllowsGitHubReference(c.Request().Context(), schedule.SessionConfig.Params, req.SessionConfig.Params) {
+		if !referenceChanges(c.Request().Context(), before, *req.SessionConfig) {
 			return echo.ErrForbidden
 		}
 		schedule.SessionConfig = *req.SessionConfig
@@ -505,7 +501,10 @@ func (h *Handlers) UpdateSchedule(c echo.Context) error {
 		schedule.NextExecutionAt = nextAt
 	}
 
-	if err := h.manager.Update(c.Request().Context(), schedule); err != nil {
+	if !h.validReferences(c.Request().Context(), schedule, before) {
+		return echo.ErrForbidden
+	}
+	if err := h.update(c, g, schedule); err != nil {
 		if errors.Is(err, ErrExecutionUnavailable) || apierrors.IsConflict(err) {
 			return echo.NewHTTPError(http.StatusConflict, "Schedule changed or the requested transition is unavailable")
 		}
@@ -515,7 +514,7 @@ func (h *Handlers) UpdateSchedule(c echo.Context) error {
 
 	log.Printf("Updated schedule %s", id)
 
-	return c.JSON(http.StatusOK, h.toResponse(schedule))
+	return c.JSON(http.StatusOK, h.toResponse(c, schedule))
 }
 
 func mergeScheduleSecretMap(existing, provided map[string]string) map[string]string {
@@ -538,20 +537,15 @@ func (h *Handlers) DeleteSchedule(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusBadRequest, "Schedule ID is required")
 	}
 
-	schedule, err := h.manager.Get(c.Request().Context(), id)
+	schedule, g, err := getGranted[deleteOp](h, c)
 	if err != nil {
-		if _, ok := err.(ErrScheduleNotFound); ok {
-			return echo.NewHTTPError(http.StatusNotFound, "Schedule not found")
+		return err
+	}
+
+	if err := h.remove(c, g, schedule); err != nil {
+		if errors.Is(err, ErrExecutionUnavailable) || apierrors.IsConflict(err) {
+			return echo.ErrConflict
 		}
-		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to get schedule")
-	}
-
-	// Check authorization
-	if !h.userCanAccessSchedule(c, schedule) {
-		return echo.NewHTTPError(http.StatusForbidden, "You don't have permission to delete this schedule")
-	}
-
-	if err := h.manager.Delete(c.Request().Context(), id); err != nil {
 		log.Printf("Failed to delete schedule %s: %v", id, err)
 		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to delete schedule")
 	}
@@ -573,26 +567,17 @@ func (h *Handlers) TriggerSchedule(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusBadRequest, "Schedule ID is required")
 	}
 
-	schedule, err := h.manager.Get(c.Request().Context(), id)
+	schedule, g, err := getGranted[triggerOp](h, c)
 	if err != nil {
-		if _, ok := err.(ErrScheduleNotFound); ok {
-			return echo.NewHTTPError(http.StatusNotFound, "Schedule not found")
-		}
-		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to get schedule")
-	}
-
-	// Check authorization
-	if !h.userCanAccessSchedule(c, schedule) {
-		return echo.NewHTTPError(http.StatusForbidden, "You don't have permission to trigger this schedule")
+		return err
 	}
 
 	// Build the launch request for this manual trigger.
-	// For the Teams field we prefer the live auth context (most up-to-date team
-	// memberships), falling back to the memberships captured at schedule creation time.
+
 	scheduleScope := schedule.GetScope() // Use GetScope() to handle default value
 	executedAt := h.clock.Now()
 	ctx := c.Request().Context()
-	pending, err := h.manager.BeginManualExecution(ctx, schedule, executedAt)
+	pending, err := h.reserve(c, g, schedule)
 	if err != nil {
 		if errors.Is(err, ErrExecutionUnavailable) || apierrors.IsConflict(err) {
 			return echo.NewHTTPError(http.StatusConflict, "Schedule is not available for execution")
@@ -601,14 +586,7 @@ func (h *Handlers) TriggerSchedule(c echo.Context) error {
 	}
 	sessionID := pending.SessionID
 
-	// Resolve user teams: prefer live auth context, fall back to saved UserTeams
-	var userTeams []string
-	authzCtx := auth.GetAuthorizationContext(c)
-	if authzCtx != nil {
-		userTeams = authzCtx.TeamScope.Teams
-	} else {
-		userTeams = schedule.UserTeams
-	}
+	userTeams := g.actor.StorageIdentity().TeamIDs
 	teams := sessionuc.ResolveTeams(scheduleScope, schedule.TeamID, userTeams)
 
 	// /start owns reuse. Distinct manual reservations can share a timestamp.
@@ -746,8 +724,9 @@ func (h *Handlers) TriggerSchedule(c echo.Context) error {
 }
 
 // toResponse converts a Schedule to ScheduleResponse
-func (h *Handlers) toResponse(s *Schedule) ScheduleResponse {
-	return ScheduleResponse{
+func (h *Handlers) toResponse(c echo.Context, s *Schedule) ScheduleResponse {
+	out := ScheduleResponse{
+		ConfigVersion:    s.ConfigVersion,
 		ID:               s.ID,
 		Name:             s.Name,
 		UserID:           s.UserID,
@@ -766,6 +745,12 @@ func (h *Handlers) toResponse(s *Schedule) ScheduleResponse {
 		CreatedAt:        s.CreatedAt,
 		UpdatedAt:        s.UpdatedAt,
 	}
+	if _, ok := permit[historyOp](c, s); !ok {
+		out.LastExecution = nil
+		out.ExecutionHistory = nil
+		out.ExecutionCount = 0
+	}
+	return out
 }
 
 func scheduleSessionConfigResponse(config SessionConfig) ScheduleSessionConfigResponse {
@@ -795,22 +780,6 @@ func cloneRedactedSessionParams(params *entities.SessionParams) *entities.Sessio
 	return &copy
 }
 
-// userCanAccessSchedule checks if the current user can access the schedule
-// For team-scoped schedules, all team members have access
-// For user-scoped schedules, only the owner has access
-func (h *Handlers) userCanAccessSchedule(c echo.Context, schedule *Schedule) bool {
-	user := auth.GetUserFromContext(c)
-	if user == nil {
-		return false
-	}
-	return user.CanAccessResource(
-		entities.UserID(schedule.UserID),
-		string(schedule.GetScope()), // Use GetScope() to handle default value
-		schedule.TeamID,
-	)
-}
-
-// setCORSHeaders sets CORS headers for all schedule endpoints
 func (h *Handlers) setCORSHeaders(c echo.Context) {
 	c.Response().Header().Set("Access-Control-Allow-Origin", "*")
 	c.Response().Header().Set("Access-Control-Allow-Methods", "GET, HEAD, PUT, PATCH, POST, DELETE, OPTIONS")

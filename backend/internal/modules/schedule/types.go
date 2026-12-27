@@ -21,6 +21,7 @@ const (
 // Schedule represents a scheduled session configuration
 type Schedule struct {
 	resourceVersion string
+	ConfigVersion   uint64 `json:"config_version,omitempty"`
 
 	// ID is the unique identifier for the schedule
 	ID string `json:"id"`
@@ -82,6 +83,7 @@ type Schedule struct {
 const ExecutionLeaseDuration = 5 * time.Minute
 
 type PendingExecution struct {
+	ConfigVersion uint64 `json:"config_version,omitempty"`
 	// AwaitingStart is consumed durably before dispatch. Legacy claims lack
 	// this field and may already have dispatched.
 	Manual        bool      `json:"manual,omitempty"`

@@ -57,6 +57,7 @@ func scheduleSecretName(id string) string {
 
 // KubernetesManager implements Manager using Kubernetes Secrets
 type KubernetesManager struct {
+	refs      references
 	client    kubernetes.Interface
 	namespace string
 	mu        sync.RWMutex
@@ -106,6 +107,7 @@ func (m *KubernetesManager) Create(ctx context.Context, schedule *Schedule) erro
 	}
 
 	now := m.clock.Now()
+	schedule.ConfigVersion = 1
 	schedule.CreatedAt = now
 	schedule.UpdatedAt = now
 
@@ -192,7 +194,7 @@ func (m *KubernetesManager) Update(ctx context.Context, schedule *Schedule) erro
 	if err != nil {
 		return err
 	}
-	if current.resourceVersion != schedule.resourceVersion {
+	if current.ID != schedule.ID || current.UserID != schedule.UserID || current.TeamID != schedule.TeamID || current.GetScope() != schedule.GetScope() || current.ConfigVersion != schedule.ConfigVersion || current.resourceVersion != schedule.resourceVersion {
 		return ErrExecutionUnavailable
 	}
 	if current.Status == ScheduleStatusCompleted && schedule.Status != ScheduleStatusCompleted {
@@ -214,6 +216,7 @@ func (m *KubernetesManager) Update(ctx context.Context, schedule *Schedule) erro
 		return ErrExecutionUnavailable
 	}
 
+	schedule.ConfigVersion++
 	schedule.UpdatedAt = now
 
 	if err := m.saveSchedule(ctx, schedule, true); err != nil {
@@ -308,6 +311,9 @@ func (m *KubernetesManager) claimSchedule(ctx context.Context, id string, now ti
 		if teamID := secret.Annotations[AnnotationScheduleTeamID]; teamID != "" {
 			item.TeamID = teamID
 		}
+		if item.ID != id || !validOwner(&item) {
+			return nil, false, nil
+		}
 		if item.Status != ScheduleStatusActive || (item.PendingExecution == nil && !item.IsDue(now)) ||
 			(item.PendingExecution != nil && item.PendingExecution.ExpiresAt.After(now)) {
 			return nil, false, nil
@@ -317,6 +323,7 @@ func (m *KubernetesManager) claimSchedule(ctx context.Context, id string, now ti
 		}
 		// Reclaim the same execution. BeginClaim permits dispatch only if
 		// the prior holder never consumed its start permission.
+		item.PendingExecution.ConfigVersion = item.ConfigVersion
 		item.PendingExecution.ClaimedAt = now
 		item.PendingExecution.ExpiresAt = now.Add(lease)
 		item.UpdatedAt = now
@@ -344,7 +351,7 @@ func (m *KubernetesManager) BeginManualExecution(ctx context.Context, snapshot *
 		if err != nil {
 			return nil, err
 		}
-		if item.UserID != snapshot.UserID || item.GetScope() != snapshot.GetScope() || item.TeamID != snapshot.TeamID {
+		if !validOwner(item) || item.ConfigVersion != snapshot.ConfigVersion || item.UserID != snapshot.UserID || item.GetScope() != snapshot.GetScope() || item.TeamID != snapshot.TeamID {
 			return nil, ErrExecutionUnavailable
 		}
 		retryingKnownFailure := item.Status == ScheduleStatusCompleted && item.IsOneTime() &&
@@ -355,7 +362,7 @@ func (m *KubernetesManager) BeginManualExecution(ctx context.Context, snapshot *
 		pending := &PendingExecution{
 			ExecutionID: m.ids.New(), SessionID: m.ids.New(),
 			ClaimedAt: now, ExpiresAt: now.Add(ExecutionLeaseDuration),
-			AwaitingStart: true, Manual: true,
+			ConfigVersion: item.ConfigVersion, AwaitingStart: true, Manual: true,
 		}
 		if item.IsOneTime() && item.PendingExecution == nil {
 			item.Status = ScheduleStatusActive
@@ -392,6 +399,9 @@ func pendingScheduleExecution(item *Schedule, executionID string) *PendingExecut
 // BeginClaim consumes the permission to create or reuse a session before either
 // side effect. An interrupted dispatch may be reconciled, but never repeated.
 func (m *KubernetesManager) BeginClaim(ctx context.Context, id, executionID, sessionID string, expiresUnix int64) error {
+	return m.begin(ctx, id, executionID, sessionID, expiresUnix, nil)
+}
+func (m *KubernetesManager) begin(ctx context.Context, id, executionID, sessionID string, expiresUnix int64, admit func(*Schedule, *PendingExecution) bool) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for range 3 {
@@ -404,8 +414,11 @@ func (m *KubernetesManager) BeginClaim(ctx context.Context, id, executionID, ses
 		// manual execution is still waiting to enter /start.
 		canStart := item.Status == ScheduleStatusActive ||
 			(item.Status == ScheduleStatusCompleted && item.ManualExecutions[executionID] != nil)
-		if !canStart || pending == nil || !pending.AwaitingStart ||
+		if !validOwner(item) || !canStart || pending == nil || pending.ConfigVersion != item.ConfigVersion || !pending.AwaitingStart ||
 			pending.SessionID != sessionID || pending.ExpiresAt.Unix() != expiresUnix || !pending.ExpiresAt.After(m.clock.Now()) {
+			return ErrExecutionUnavailable
+		}
+		if admit != nil && !admit(item, pending) {
 			return ErrExecutionUnavailable
 		}
 		pending.AwaitingStart = false
@@ -437,7 +450,7 @@ func (m *KubernetesManager) FinalizeClaim(ctx context.Context, id, executionID s
 			}
 		}
 		pending := pendingScheduleExecution(item, executionID)
-		if pending == nil || pending.ExpiresAt.Unix() != expiresUnix {
+		if !validOwner(item) || pending == nil || pending.ConfigVersion != item.ConfigVersion || !pending.ExpiresAt.After(m.clock.Now()) || pending.ExpiresAt.Unix() != expiresUnix || record.ExecutionID != "" && record.ExecutionID != executionID || record.SessionID != "" && !record.SessionReused && record.SessionID != pending.SessionID {
 			return ErrExecutionUnavailable
 		}
 		if pending.AwaitingStart && (record.Status == "success" ||
@@ -567,6 +580,9 @@ func (m *KubernetesManager) loadSchedule(ctx context.Context, id string) (*Sched
 		return nil, fmt.Errorf("failed to unmarshal schedule: %w", err)
 	}
 
+	if schedule.ID != id {
+		return nil, ErrExecutionUnavailable
+	}
 	schedule.resourceVersion = secret.ResourceVersion
 	if teamID := secret.Annotations[AnnotationScheduleTeamID]; teamID != "" {
 		schedule.TeamID = teamID
@@ -663,7 +679,20 @@ func (m *KubernetesManager) saveSchedule(ctx context.Context, schedule *Schedule
 // deleteScheduleSecret deletes a schedule's Kubernetes Secret
 func (m *KubernetesManager) deleteScheduleSecret(ctx context.Context, id string) error {
 	secretName := scheduleSecretName(id)
-	err := m.client.CoreV1().Secrets(m.namespace).Delete(ctx, secretName, metav1.DeleteOptions{})
+	opts := metav1.DeleteOptions{}
+	if g, ok := ctx.Value(deleteKey{}).(grant[deleteOp]); ok {
+		current, err := m.loadSchedule(ctx, id)
+		if err != nil {
+			return err
+		}
+		if g.id != id || g.owner != current.UserID || g.team != current.TeamID || g.scope != current.GetScope() || g.version != current.ConfigVersion || g.revision != current.resourceVersion {
+			return ErrExecutionUnavailable
+		}
+		if g.revision != "" {
+			opts.Preconditions = &metav1.Preconditions{ResourceVersion: &g.revision}
+		}
+	}
+	err := m.client.CoreV1().Secrets(m.namespace).Delete(ctx, secretName, opts)
 	if err != nil {
 		if errors.IsNotFound(err) {
 			return ErrScheduleNotFound{ID: id}

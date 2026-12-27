@@ -389,7 +389,28 @@ func (s *SimpleAuthService) ValidateAPIKey(ctx context.Context, apiKey string) (
 
 	// Application sessions can reuse the same API key across team changes.
 	// Resolve ownership from storage on a request-local user.
-	user = user.Clone()
+	return s.resolveApplicationMemberships(ctx, user.Clone())
+}
+
+// ScheduleTeams uses the same expiring provider cache and direct memberships
+// as authentication. A captured list from schedule creation is not authority.
+func (s *SimpleAuthService) ScheduleTeams(ctx context.Context, id string) ([]string, error) {
+	user, err := s.resolveApplicationMemberships(ctx, entities.NewUser(entities.UserID(id), entities.UserTypeRegular, id))
+	if err != nil {
+		return nil, err
+	}
+	if ids, resolved := user.ResolvedTeamIDs(); resolved {
+		return ids, nil
+	}
+	var teams []string
+	if info := user.GitHubInfo(); info != nil {
+		for _, m := range info.Teams() {
+			teams = append(teams, m.Organization+"/"+m.TeamSlug)
+		}
+	}
+	return teams, nil
+}
+func (s *SimpleAuthService) resolveApplicationMemberships(ctx context.Context, user *entities.User) (*entities.User, error) {
 	var memberships []entities.GitHubTeamMembership
 	s.mu.RLock()
 	source, provider := s.githubMembershipResolver, s.githubProvider
