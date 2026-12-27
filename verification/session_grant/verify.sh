@@ -22,7 +22,7 @@ tlc() {
 
 tlc SessionGrant.cfg
 if [[ "${1:-}" == "--mutations" ]]; then
-  for mutation in operation request target scope principal expired assignment generation manager registration pool runner status share; do
+  for mutation in operation request target scope principal expired assignment generation manager registration pool runner status phase queue share; do
     sed "s/\"none\"/\"$mutation\"/" SessionGrant.cfg > "$mutation.cfg"
     if tlc "$mutation.cfg" > "$mutation.log" 2>&1 || ! grep -Fq 'Invariant Bound is violated' "$mutation.log"; then
       cat "$mutation.log"

@@ -61,7 +61,7 @@ func RunPullClient(ctx context.Context, srv *Server, cfg PullClientConfig) error
 	}
 	srv.SetRestartSettingsHandler(func(settings *sessionsettings.SessionSettings) {
 		if settings.ParentRuntime != nil && settings.ParentRuntime.Enabled {
-			go runDirectRuntimeClient(ctx, client.Transport, settings.ParentRuntime, cfg.PodName, srv.port)
+			go runDirectRuntimeClient(ctx, client.Transport, settings.ParentRuntime, cfg.PodName, srv.port, srv)
 		}
 	})
 	if cfg.RunnerPool != "" {
@@ -93,7 +93,7 @@ func RunPullClient(ctx context.Context, srv *Server, cfg PullClientConfig) error
 			continue
 		}
 		if runtime := provisionReq.Settings.ParentRuntime; runtime != nil && runtime.Enabled {
-			go runDirectRuntimeClient(ctx, client.Transport, runtime, cfg.PodName, srv.port)
+			go runDirectRuntimeClient(ctx, client.Transport, runtime, cfg.PodName, srv.port, srv)
 		}
 
 		srv.SetStatusReporter(func(st Status, msg, errorCode string) {
@@ -219,7 +219,7 @@ func runRunnerClaimClient(ctx context.Context, srv *Server, client *http.Client,
 				return fmt.Errorf("adopt workload identity runner: %w", err)
 			}
 		}
-		go runDirectRuntimeClient(ctx, client.Transport, claim.Settings.ParentRuntime, cfg.RunnerID, srv.port)
+		go runDirectRuntimeClient(ctx, client.Transport, claim.Settings.ParentRuntime, cfg.RunnerID, srv.port, srv)
 		if err := ackRunnerClaim(ctx, client, cfg, claim.Allocation.SessionID, claim.LeaseID, claim.Allocation.AllocationID, claim.Allocation.Generation); err != nil {
 			return fmt.Errorf("ack runner claim: %w", err)
 		}

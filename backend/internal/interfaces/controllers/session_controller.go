@@ -22,6 +22,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
+	"github.com/takutakahashi/agentapi-proxy/internal/core/esmcontrol"
 	corerepo "github.com/takutakahashi/agentapi-proxy/internal/core/repository"
 	sessionrunnercore "github.com/takutakahashi/agentapi-proxy/internal/core/sessionrunner"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
@@ -2335,6 +2336,22 @@ func (c *SessionController) suspendRemoteSession(ctx echo.Context, route *reposi
 	if !sessionAllowed(ctx, entities.PermissionSessionSuspend, route.SessionID, route.UserID, route.Scope, route.TeamID) {
 		return echo.NewHTTPError(http.StatusForbidden, "You don't have permission to access this session")
 	}
+	if route.Transport == repositories.SessionRouteTransportDirectRuntime {
+		if route.Status != "suspended" {
+			resp, err := c.runnerLifecycle(ctx.Request().Context(), route, "suspend", uuid.NewString())
+			if err != nil {
+				return err
+			}
+			_ = resp.Body.Close()
+			if resp.StatusCode/100 != 2 {
+				return echo.NewHTTPError(resp.StatusCode, "session is busy")
+			}
+			if err := c.recordRemoteLifecycleStatus(ctx.Request().Context(), route, "suspended"); err != nil {
+				return echo.ErrConflict
+			}
+		}
+		return ctx.JSON(http.StatusOK, map[string]string{"session_id": route.SessionID, "status": "suspended"})
+	}
 	if route.RemoteSessionID == "" || c.esmControlTunnel == nil || !c.esmControlTunnel.IsConnected(ctx.Request().Context(), route.ManagerID) {
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "External session manager outbound control connection is unavailable")
 	}
@@ -2814,6 +2831,17 @@ func (c *SessionController) resumeRemoteSession(ctx echo.Context, route *reposit
 }
 
 func (c *SessionController) requestRemoteResume(ctx echo.Context, route *repositories.SessionRoute) (*http.Response, error) {
+	if route.Transport == repositories.SessionRouteTransportDirectRuntime {
+		previous := route.Status
+		if err := c.recordRemoteLifecycleStatus(ctx.Request().Context(), route, "resuming"); err != nil {
+			return nil, echo.ErrConflict
+		}
+		resp, err := c.runnerLifecycle(ctx.Request().Context(), route, "resume", uuid.NewString())
+		if err != nil || resp.StatusCode/100 != 2 {
+			_ = c.recordRemoteLifecycleStatus(context.WithoutCancel(ctx.Request().Context()), route, previous)
+		}
+		return resp, err
+	}
 	if route.RemoteSessionID == "" {
 		return nil, echo.NewHTTPError(http.StatusServiceUnavailable, "External session manager has not reported a session yet")
 	}
@@ -3523,15 +3551,14 @@ func (c *SessionController) getRoutedSessionSandboxDomains(ctx echo.Context, ses
 	if route.SessionID != sessionID || !grant.Matches(requestCtx, routedSandboxDomainTarget(route)) {
 		return echo.NewHTTPError(http.StatusConflict, "Session route changed before domain read")
 	}
-	if c.esmControlTunnel == nil || !c.esmControlTunnel.IsConnected(ctx.Request().Context(), route.ManagerID) {
+	if route.Transport != repositories.SessionRouteTransportDirectRuntime || route.Generation <= 0 || c.esmControlTunnel == nil || !c.esmControlTunnel.IsConnected(requestCtx, route.SessionID) {
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "Network filter not available")
 	}
-	targetURL := "http://esm.local/api/v1/sessions/" + url.PathEscape(route.RemoteSessionID) + "/sandbox-domains"
-	req, err := http.NewRequestWithContext(ctx.Request().Context(), http.MethodGet, targetURL, nil)
+	req, err := esmcontrol.NewSandboxDomainsRequest(requestCtx, route.SessionID, route.RemoteSessionID, route.Generation)
 	if err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to build sandbox domain request").SetInternal(err)
 	}
-	resp, err := c.esmControlTunnel.Do(ctx.Request().Context(), route.ManagerID, route.SessionID, route.RemoteSessionID, req)
+	resp, err := c.esmControlTunnel.Do(requestCtx, route.SessionID, route.SessionID, route.RemoteSessionID, req)
 	if err != nil {
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "Network filter not available").SetInternal(err)
 	}

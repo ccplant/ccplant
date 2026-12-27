@@ -23,7 +23,8 @@ vars == <<profileSecrets, launchSnapshot, capabilitySecrets,
 ValueFor(secret) == IF secret = SecretA THEN ValueA ELSE ValueB
 
 \* For a pool route the authoritative allocation must still match the
-\* current runner, pool, generation, token hash and live status.
+\* current assignment ID, runner registration, enabled manager, pool,
+\* generation, token hash and live status (SessionGrant.RunnerChecks).
 Gate(allocation, token, requestGeneration, generation, scope, secret, allowedReferences) ==
   /\ (~EnforceAllocation \/ allocation)
   /\ (~EnforceToken \/ token)
