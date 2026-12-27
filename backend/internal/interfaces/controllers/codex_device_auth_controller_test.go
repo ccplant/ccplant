@@ -196,7 +196,7 @@ func TestCodexDeviceAuthWorkloadFlow(t *testing.T) {
 	startRequest.Header.Set("X-Forwarded-Proto", "https")
 	startRequest.Host = "proxy.example"
 	startContext := e.NewContext(startRequest, startRecorder)
-	startContext.Set("internal_user", user)
+	authenticateShareTest(t, startContext, user)
 	require.NoError(t, controller.StartDeviceAuth(startContext))
 	assert.Equal(t, http.StatusAccepted, startRecorder.Code)
 	require.Regexp(t, `^cda-[0-9a-f]{32}$`, launcher.request.AttemptID)
@@ -247,7 +247,7 @@ func TestCodexDeviceAuthAttemptStateSharedAcrossReplicas(t *testing.T) {
 	startRequest.Header.Set("X-Forwarded-Proto", "https")
 	startRequest.Host = "proxy.example"
 	startContext := e.NewContext(startRequest, startRecorder)
-	startContext.Set("internal_user", user)
+	authenticateShareTest(t, startContext, user)
 	require.NoError(t, owner.StartDeviceAuth(startContext))
 	require.Equal(t, http.StatusAccepted, startRecorder.Code)
 	attemptID := launcher.request.AttemptID
@@ -256,7 +256,7 @@ func TestCodexDeviceAuthAttemptStateSharedAcrossReplicas(t *testing.T) {
 		recorder := httptest.NewRecorder()
 		request := httptest.NewRequest(http.MethodGet, "/codex/device-auth/"+attemptID, nil)
 		ctx := e.NewContext(request, recorder)
-		ctx.Set("internal_user", user)
+		authenticateShareTest(t, ctx, user)
 		ctx.SetParamNames("attemptId")
 		ctx.SetParamValues(attemptID)
 		require.NoError(t, controller.GetAttempt(ctx))
@@ -316,7 +316,7 @@ func TestCodexDeviceAuthCallbackBaseURLOverride(t *testing.T) {
 	req.Header.Set("X-Forwarded-Host", "dev.ccplant.com")
 	req.Header.Set("X-Forwarded-Prefix", "/api/proxy")
 	ctx := e.NewContext(req, recorder)
-	ctx.Set("internal_user", user)
+	authenticateShareTest(t, ctx, user)
 
 	require.NoError(t, controller.StartDeviceAuth(ctx))
 	assert.Equal(t, http.StatusAccepted, recorder.Code)
@@ -334,7 +334,7 @@ func TestCodexDeviceAuthCallbackBaseURLRejectsInvalid(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/codex/device-auth", strings.NewReader(`{"scope":"user"}`))
 	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
 	ctx := e.NewContext(req, recorder)
-	ctx.Set("internal_user", user)
+	authenticateShareTest(t, ctx, user)
 
 	err := controller.StartDeviceAuth(ctx)
 	require.Error(t, err)

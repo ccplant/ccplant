@@ -130,7 +130,7 @@ func TestLauncherStartRoutesToFirstConnectedManager(t *testing.T) {
 		managerEntry("manager-a", nil),
 		managerEntry("manager-b", nil),
 	))
-	if err := launcher.StartCodexDeviceAuth(context.Background(), validWorkload()); err != nil {
+	if err := launcher.startWorkload(context.Background(), validWorkload()); err != nil {
 		t.Fatal(err)
 	}
 	if len(tunnel.requests) != 1 {
@@ -156,7 +156,7 @@ func TestLauncherStartRequiresRequestedManager(t *testing.T) {
 	))
 	request := validWorkload()
 	request.ManagerID = "manager-b"
-	if err := launcher.StartCodexDeviceAuth(context.Background(), request); err != nil {
+	if err := launcher.startWorkload(context.Background(), request); err != nil {
 		t.Fatal(err)
 	}
 	if len(tunnel.requests) != 1 {
@@ -179,7 +179,7 @@ func TestLauncherStartSkipsManagersWithoutWorkloadSupport(t *testing.T) {
 		managerEntry("manager-a", nil),
 		managerEntry("manager-b", nil),
 	))
-	if err := launcher.StartCodexDeviceAuth(context.Background(), validWorkload()); err != nil {
+	if err := launcher.startWorkload(context.Background(), validWorkload()); err != nil {
 		t.Fatal(err)
 	}
 	if len(tunnel.requests) != 2 {
@@ -195,7 +195,7 @@ func TestLauncherStartFailsWithoutConnectedManager(t *testing.T) {
 	launcher := NewCodexDeviceAuthLauncher(tunnel, authorizedDirectory(
 		managerEntry("manager-a", nil),
 	))
-	err := launcher.StartCodexDeviceAuth(context.Background(), validWorkload())
+	err := launcher.startWorkload(context.Background(), validWorkload())
 	if err == nil || !strings.Contains(err.Error(), "no authorized and healthy session pool") {
 		t.Fatalf("err = %v, want no eligible pool error", err)
 	}
@@ -205,7 +205,7 @@ func TestLauncherStartRejectsIncompleteRequests(t *testing.T) {
 	launcher := NewCodexDeviceAuthLauncher(&fakeTunnel{}, &fakeDirectory{})
 	request := validWorkload()
 	request.Token = ""
-	if err := launcher.StartCodexDeviceAuth(context.Background(), request); err == nil {
+	if err := launcher.startWorkload(context.Background(), request); err == nil {
 		t.Fatal("expected validation error")
 	}
 }
@@ -217,7 +217,7 @@ func TestLauncherStartFailsClosedWithoutSubjectBinding(t *testing.T) {
 	tunnel := &fakeTunnel{connected: map[string]bool{"private-manager": true}}
 	launcher := NewCodexDeviceAuthLauncher(tunnel, directory)
 
-	err := launcher.StartCodexDeviceAuth(context.Background(), validWorkload())
+	err := launcher.startWorkload(context.Background(), validWorkload())
 	if err == nil || !strings.Contains(err.Error(), "no authorized and healthy session pool") {
 		t.Fatalf("err = %v, want fail-closed authorization error", err)
 	}
@@ -231,13 +231,13 @@ func TestLauncherStartUsesResolverSelectedLocalRoute(t *testing.T) {
 	local := &fakeLocalLauncher{}
 	launcher := NewCodexDeviceAuthLauncher(nil, directory, local)
 
-	if err := launcher.StartCodexDeviceAuth(context.Background(), validWorkload()); err != nil {
+	if err := launcher.startWorkload(context.Background(), validWorkload()); err != nil {
 		t.Fatal(err)
 	}
 	if len(local.starts) != 1 || local.starts[0].AttemptID != validWorkload().AttemptID {
 		t.Fatalf("local starts = %#v", local.starts)
 	}
-	if err := launcher.CancelCodexDeviceAuth(context.Background(), validWorkload().AttemptID); err != nil {
+	if err := launcher.cancelWorkload(context.Background(), validWorkload().AttemptID); err != nil {
 		t.Fatal(err)
 	}
 	if len(local.cancels) != 1 || local.cancels[0] != validWorkload().AttemptID {
@@ -252,7 +252,7 @@ func TestLauncherPoolRouteOutranksLocalRoute(t *testing.T) {
 	local := &fakeLocalLauncher{}
 	launcher := NewCodexDeviceAuthLauncher(tunnel, directory, local)
 
-	if err := launcher.StartCodexDeviceAuth(context.Background(), validWorkload()); err != nil {
+	if err := launcher.startWorkload(context.Background(), validWorkload()); err != nil {
 		t.Fatal(err)
 	}
 	if len(local.starts) != 0 {
@@ -276,7 +276,7 @@ func TestLauncherStartOnlyUsesSupplierOfResolvedPool(t *testing.T) {
 	tunnel := &fakeTunnel{connected: map[string]bool{authorized.ID: true, unauthorized.ID: true}}
 	launcher := NewCodexDeviceAuthLauncher(tunnel, directory)
 
-	if err := launcher.StartCodexDeviceAuth(context.Background(), validWorkload()); err != nil {
+	if err := launcher.startWorkload(context.Background(), validWorkload()); err != nil {
 		t.Fatal(err)
 	}
 	if len(tunnel.requests) != 1 || tunnel.requests[0].managerID != authorized.ID {
@@ -291,7 +291,7 @@ func TestLauncherStartIgnoresDisabledAndDrainingManagers(t *testing.T) {
 		managerEntry("draining", func(m *sessionrunnercore.Manager) { m.Draining = true }),
 		managerEntry("enabled", nil),
 	))
-	if err := launcher.StartCodexDeviceAuth(context.Background(), validWorkload()); err != nil {
+	if err := launcher.startWorkload(context.Background(), validWorkload()); err != nil {
 		t.Fatal(err)
 	}
 	if len(tunnel.requests) != 1 || tunnel.requests[0].managerID != "enabled" {
@@ -309,7 +309,7 @@ func TestLauncherPrefersCapabilityThenDefaultThenHeartbeat(t *testing.T) {
 		}),
 		managerEntry("fresh", func(m *sessionrunnercore.Manager) { m.LastHeartbeatAt = time.Now() }),
 	))
-	if err := launcher.StartCodexDeviceAuth(context.Background(), validWorkload()); err != nil {
+	if err := launcher.startWorkload(context.Background(), validWorkload()); err != nil {
 		t.Fatal(err)
 	}
 	if tunnel.requests[0].managerID != "capable" {
@@ -322,10 +322,10 @@ func TestLauncherCancelTargetsOwnerManager(t *testing.T) {
 	launcher := NewCodexDeviceAuthLauncher(tunnel, authorizedDirectory(
 		managerEntry("manager-a", nil), managerEntry("manager-b", nil),
 	))
-	if err := launcher.StartCodexDeviceAuth(context.Background(), validWorkload()); err != nil {
+	if err := launcher.startWorkload(context.Background(), validWorkload()); err != nil {
 		t.Fatal(err)
 	}
-	if err := launcher.CancelCodexDeviceAuth(context.Background(), "cda-0123456789abcdef"); err != nil {
+	if err := launcher.cancelWorkload(context.Background(), "cda-0123456789abcdef"); err != nil {
 		t.Fatal(err)
 	}
 	if len(tunnel.requests) != 2 {
@@ -340,11 +340,11 @@ func TestLauncherCancelTargetsOwnerManager(t *testing.T) {
 func TestLauncherCancelToleratesMissingWorkload(t *testing.T) {
 	tunnel := &fakeTunnel{connected: map[string]bool{"manager-a": true}, statuses: map[string]int{}}
 	launcher := NewCodexDeviceAuthLauncher(tunnel, authorizedDirectory(managerEntry("manager-a", nil)))
-	if err := launcher.StartCodexDeviceAuth(context.Background(), validWorkload()); err != nil {
+	if err := launcher.startWorkload(context.Background(), validWorkload()); err != nil {
 		t.Fatal(err)
 	}
 	tunnel.statuses["manager-a"] = http.StatusNotFound
-	if err := launcher.CancelCodexDeviceAuth(context.Background(), "cda-0123456789abcdef"); err != nil {
+	if err := launcher.cancelWorkload(context.Background(), "cda-0123456789abcdef"); err != nil {
 		t.Fatalf("cancel should tolerate a missing workload: %v", err)
 	}
 }
@@ -354,7 +354,7 @@ func TestLauncherCancelUnknownAttemptBroadcasts(t *testing.T) {
 	launcher := NewCodexDeviceAuthLauncher(tunnel, authorizedDirectory(
 		managerEntry("manager-a", nil), managerEntry("manager-b", nil), managerEntry("manager-c", nil),
 	))
-	if err := launcher.CancelCodexDeviceAuth(context.Background(), "cda-unknown"); err != nil {
+	if err := launcher.cancelWorkload(context.Background(), "cda-unknown"); err != nil {
 		t.Fatal(err)
 	}
 	if len(tunnel.requests) != 2 {
@@ -379,7 +379,7 @@ func TestLauncherAvailableRequiresConnectedManager(t *testing.T) {
 
 func TestLauncherSurfacesDirectoryFailure(t *testing.T) {
 	launcher := NewCodexDeviceAuthLauncher(&fakeTunnel{}, &fakeDirectory{err: errors.New("boom")})
-	if err := launcher.StartCodexDeviceAuth(context.Background(), validWorkload()); err == nil {
+	if err := launcher.startWorkload(context.Background(), validWorkload()); err == nil {
 		t.Fatal("expected directory error")
 	}
 }
@@ -390,10 +390,47 @@ func TestLauncherNeverLaunchesInProcess(t *testing.T) {
 	// which is the regression that motivated the tunnel-only design.
 	tunnel := &fakeTunnel{connected: map[string]bool{}, err: nil}
 	launcher := NewCodexDeviceAuthLauncher(tunnel, &fakeDirectory{})
-	if err := launcher.StartCodexDeviceAuth(context.Background(), validWorkload()); err == nil {
+	if err := launcher.startWorkload(context.Background(), validWorkload()); err == nil {
 		t.Fatal("expected failure when no manager is enrolled")
 	}
 	if len(tunnel.requests) != 0 {
 		t.Fatalf("requests = %d, want 0", len(tunnel.requests))
+	}
+}
+
+func TestCodexManagerPinnedAcrossReplicas(t *testing.T) {
+	tunnel := &fakeTunnel{connected: map[string]bool{"manager-a": true, "manager-b": true}, statuses: map[string]int{"manager-a": http.StatusAccepted, "manager-b": http.StatusAccepted}}
+	directory := authorizedDirectory(managerEntry("manager-a", nil), managerEntry("manager-b", nil))
+	launcher := NewCodexDeviceAuthLauncher(tunnel, directory)
+	request := validWorkload()
+	subject := sessionrunnercore.Subject{Type: sessionrunnercore.SubjectUser, ID: request.SubjectID}
+	if _, err := launcher.ResolveCodexManager(t.Context(), subject, "outside"); err == nil {
+		t.Fatal("accepted unknown manager")
+	}
+	id, err := launcher.ResolveCodexManager(t.Context(), subject, "manager-b")
+	if err != nil || id != "manager-b" {
+		t.Fatalf("wrong target: %q %v", id, err)
+	}
+	request.ManagerID = id
+	request.Provider = "codex"
+	if err := launcher.StartCodexDeviceAuth(t.Context(), request); err == nil {
+		t.Fatal("ungranted dispatch")
+	}
+	if err := launcher.CancelBoundCodex(t.Context(), request.AttemptID, id); err == nil {
+		t.Fatal("ungranted cleanup")
+	}
+	if err := launcher.startWorkload(t.Context(), request); err != nil {
+		t.Fatal(err)
+	}
+	if err := launcher.cancelBound(t.Context(), request.AttemptID, "manager-a"); err == nil {
+		t.Fatal("cancelled wrong manager")
+	}
+	replica := NewCodexDeviceAuthLauncher(tunnel, directory)
+	tunnel.statuses[id] = http.StatusNoContent
+	if err := replica.cancelBound(t.Context(), request.AttemptID, id); err != nil {
+		t.Fatal(err)
+	}
+	if len(tunnel.requests) != 2 || tunnel.requests[0].managerID != id || tunnel.requests[1].managerID != id {
+		t.Fatal("dispatch or cancellation escaped manager binding")
 	}
 }

@@ -2,6 +2,7 @@ package entities
 
 import (
 	"errors"
+	"slices"
 	"time"
 )
 
@@ -42,6 +43,7 @@ type APIToken struct {
 	legacyGitHubConnectionPermissions bool
 	legacyLocalUserPermissions        bool
 	legacySharePermissions            bool
+	legacyCodexPermissions            bool
 	legacyTeamPermissions             bool
 	legacySessionSecretPermissions    bool
 	legacySandboxDomainPermissions    bool
@@ -189,6 +191,9 @@ func (t *APIToken) IsExpiredAt(now time.Time) bool {
 // HasPermission reports whether the token grants the given permission. The
 // admin permission grants everything.
 func (t *APIToken) HasPermission(p Permission) bool {
+	if slices.Contains(CodexPermissions(), p) {
+		return slices.Contains(t.permissions, p)
+	}
 	for _, perm := range t.permissions {
 		if perm == p || perm == PermissionAdmin {
 			return true
@@ -301,9 +306,11 @@ func (t *APIToken) HasLegacyCredentialPermissions() bool {
 }
 
 func (t *APIToken) MarkLegacySharePermissions()             { t.legacySharePermissions = true }
+func (t *APIToken) MarkLegacyCodexPermissions()             { t.legacyCodexPermissions = true }
 func (t *APIToken) MarkLegacyTeamPermissions()              { t.legacyTeamPermissions = true }
 func (t *APIToken) MarkLegacySessionSecretPermissions()     { t.legacySessionSecretPermissions = true }
 func (t *APIToken) HasLegacySharePermissions() bool         { return t.legacySharePermissions }
+func (t *APIToken) HasLegacyCodexPermissions() bool         { return t.legacyCodexPermissions }
 func (t *APIToken) HasLegacyTeamPermissions() bool          { return t.legacyTeamPermissions }
 func (t *APIToken) HasLegacySessionSecretPermissions() bool { return t.legacySessionSecretPermissions }
 

@@ -195,7 +195,7 @@ func migratedPermissions(perms []entities.Permission, personal bool) []entities.
 	perms = entities.InheritLegacySettingsSecretPermissions(perms, false)
 	perms = entities.InheritLegacyUserFilePermissions(perms, false)
 	perms = entities.InheritLegacySandboxPolicyPermissions(perms, false)
-	return entities.InheritLegacySlackIdentityPermissions(perms, false)
+	return entities.InheritLegacyCodexPermissions(entities.InheritLegacySlackIdentityPermissions(perms, false))
 }
 
 func buildMigrationPersonalToken(id, secret string, userID entities.UserID, createdAt, updatedAt time.Time) *entities.APIToken {
