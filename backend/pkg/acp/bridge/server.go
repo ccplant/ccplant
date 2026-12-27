@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"sync"
 
 	"github.com/labstack/echo/v4"
 	"github.com/labstack/echo/v4/middleware"
@@ -28,6 +29,9 @@ type Server struct {
 	bridge  *Bridge
 	echo    *echo.Echo
 	verbose bool
+
+	gatewayKeyOnce                      sync.Once
+	gatewayPublicKey, gatewayPrivateKey *[32]byte
 }
 
 // NewServer creates a new HTTP transport server backed by the given Bridge.
@@ -67,6 +71,8 @@ func (s *Server) registerRoutes() {
 	// of raw JSON-RPC 2.0 objects.
 	s.echo.GET("/messages", s.handleGetMessages)
 	s.echo.POST("/rpc", s.handleRPC)
+	s.echo.GET(acp.GatewayAuthBridgePath, s.handleGatewayAuthKey)
+	s.echo.POST(acp.GatewayAuthBridgePath, s.handleGatewayAuth)
 	s.echo.GET("/sse", s.handleSSE)
 	// /events is the agentapi-compatible SSE endpoint consumed by the proxy's
 	// watchAgentAPIStatus goroutine.  It emits status_change events whenever

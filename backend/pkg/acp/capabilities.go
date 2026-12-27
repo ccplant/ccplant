@@ -44,6 +44,7 @@ func ClientCapabilitiesForAgent(profile AgentProfile) ClientCapabilities {
 
 	switch profile {
 	case AgentProfileCodex, AgentProfileClaude:
+		capabilities.Auth = &ClientAuthCapabilities{Meta: GatewayAuthCapability{Gateway: true}}
 		capabilities.Elicitation = &ElicitationCapabilities{Form: &struct{}{}, URL: &struct{}{}}
 		capabilities.Plan = &PlanCapabilities{}
 		capabilities.Session = &ClientSessionCapabilities{
