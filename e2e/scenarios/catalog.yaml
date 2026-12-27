@@ -1033,6 +1033,17 @@ scenarios:
       live_session: true
       pool: ""
       claude_session_profile_id: ""
+  - id: api.session.acp-session-index
+    category: session
+    description: ACP AIR のセッション索引、ページング、改名、アーカイブ、購読、Pi の除外と更新権限を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestACPSessionIndex
+    timeout: 15m
+    capabilities: [external-session-manager]
+    parameters:
+      live_session: true
+      pool: ""
   - id: api.session.acp-capability-profiles
     category: session
     description: Codex・Claude・Piの実ACP handshakeがagent別profileを選択し、標準・拡張capabilityのlosslessなsession snapshotをAPIへ公開する
@@ -1859,6 +1870,13 @@ scenarios:
     description: ACP compaction の進行・完了・失敗と詳細の開閉、notice の severity・action をライブ配信と履歴再読み込みで検証する
     kind: playwright
     tag: "@acp-session-events"
+    timeout: 2m
+    capabilities: [chromium]
+  - id: frontend.session.acp-subagents
+    category: session
+    description: ACP の親子ツリー、子の出力の分離、停止の対象と完了通知、履歴再読み込みを検証する
+    kind: playwright
+    tag: "@acp-subagents"
     timeout: 2m
     capabilities: [chromium]
   - id: frontend.session.acp-pending-permission

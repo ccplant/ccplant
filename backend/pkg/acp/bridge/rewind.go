@@ -83,6 +83,26 @@ func (b *Bridge) discardHistoryLocked(start int) {
 	}
 }
 
+// Reports are per-turn snapshots. A conversation cut keeps the workspace at
+// its current state, so reports from retained turns must also be invalidated.
+func (b *Bridge) clearHistoricalFileReportsLocked(end int) {
+	for i, raw := range b.history[:end] {
+		if !bytes.Contains(raw, []byte(`"fileChanges"`)) {
+			continue
+		}
+		var message, params, update map[string]json.RawMessage
+		if json.Unmarshal(raw, &message) != nil || string(message["method"]) != `"session/update"` ||
+			json.Unmarshal(message["params"], &params) != nil ||
+			json.Unmarshal(params["update"], &update) != nil || update["fileChanges"] == nil {
+			continue
+		}
+		delete(update, "fileChanges")
+		params["update"], _ = json.Marshal(update)
+		message["params"], _ = json.Marshal(params)
+		b.history[i], _ = json.Marshal(message)
+	}
+}
+
 func (b *Bridge) Rewind(ctx context.Context, cursorID string) (acp.RewindResult, error) {
 	if !b.operationMu.TryLock() {
 		return acp.RewindResult{Reason: "busy"}, nil
@@ -90,6 +110,9 @@ func (b *Bridge) Rewind(ctx context.Context, cursorID string) (acp.RewindResult,
 	defer b.operationMu.Unlock()
 	if b.rewindUncertain {
 		return acp.RewindResult{}, errors.New("session rewind outcome is unknown")
+	}
+	if b.acp != nil {
+		b.drainUpdates()
 	}
 	b.histMu.RLock()
 	start, known := b.rewindPoints[cursorID]
@@ -104,7 +127,7 @@ func (b *Bridge) Rewind(ctx context.Context, cursorID string) (acp.RewindResult,
 	if busy {
 		return acp.RewindResult{Reason: "busy"}, nil
 	}
-	if background {
+	if background || b.acp.HasActiveSubagentWork() {
 		return acp.RewindResult{Reason: "backgroundWork"}, nil
 	}
 	// A disconnected browser must not interrupt the destructive operation.
@@ -166,6 +189,7 @@ func (b *Bridge) publishRewind(method string, record rewindRecord) error {
 	}
 	if record.Start != nil {
 		b.discardHistoryLocked(*record.Start)
+		b.clearHistoricalFileReportsLocked(*record.Start)
 		b.lastSuccessfulRewind = record.CursorID
 		b.rebuildHistoryLocked()
 	}

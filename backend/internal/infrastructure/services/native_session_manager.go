@@ -59,26 +59,28 @@ type NativeSession struct {
 	status          string
 	statusMessage   string
 	description     string
+	annotations     entities.SessionAnnotations
 	cancel          context.CancelFunc
 	deleteDone      chan struct{}
 	deleteErr       error
 }
 
 type nativeSessionState struct {
-	ID                string                     `json:"id"`
-	Request           *entities.RunServerRequest `json:"request"`
-	RootDir           string                     `json:"root_dir"`
-	AgentPort         int                        `json:"agent_port"`
-	AgentSocket       string                     `json:"agent_socket,omitempty"`
-	ProvisionerPort   int                        `json:"provisioner_port"`
-	PID               int                        `json:"pid"`
-	StartedAt         time.Time                  `json:"started_at"`
-	UpdatedAt         time.Time                  `json:"updated_at"`
-	LastMessageAt     time.Time                  `json:"last_message_at"`
-	Status            string                     `json:"status"`
-	StatusMessage     string                     `json:"status_message,omitempty"`
-	Description       string                     `json:"description,omitempty"`
-	FilesystemSandbox bool                       `json:"filesystem_sandbox,omitempty"`
+	ID                string                      `json:"id"`
+	Request           *entities.RunServerRequest  `json:"request"`
+	RootDir           string                      `json:"root_dir"`
+	AgentPort         int                         `json:"agent_port"`
+	AgentSocket       string                      `json:"agent_socket,omitempty"`
+	ProvisionerPort   int                         `json:"provisioner_port"`
+	PID               int                         `json:"pid"`
+	StartedAt         time.Time                   `json:"started_at"`
+	UpdatedAt         time.Time                   `json:"updated_at"`
+	LastMessageAt     time.Time                   `json:"last_message_at"`
+	Status            string                      `json:"status"`
+	StatusMessage     string                      `json:"status_message,omitempty"`
+	Annotations       entities.SessionAnnotations `json:"annotations,omitempty"`
+	Description       string                      `json:"description,omitempty"`
+	FilesystemSandbox bool                        `json:"filesystem_sandbox,omitempty"`
 }
 
 func NewNativeSessionManager(stateDir, proxyURL, provisionerToken, upstreamAuthToken, binaryPath string, filesystemSandbox bool) (*NativeSessionManager, error) {
@@ -431,6 +433,30 @@ func (m *NativeSessionManager) GetSession(id string) entities.Session {
 		return nil
 	}
 	return session
+}
+
+func (m *NativeSessionManager) UpdateSessionAnnotations(ctx context.Context, id string, patch entities.UpdateSessionAnnotationsRequest) (entities.SessionAnnotations, error) {
+	if err := ctx.Err(); err != nil {
+		return entities.SessionAnnotations{}, err
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	s := m.sessions[id]
+	if s == nil {
+		return entities.SessionAnnotations{}, fmt.Errorf("session not found: %s", id)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.deleteDone != nil {
+		return entities.SessionAnnotations{}, fmt.Errorf("session is being deleted: %s", id)
+	}
+	previous := s.annotations
+	s.annotations = applySessionAnnotationPatch(previous, patch)
+	if err := m.persistSessionLocked(s); err != nil {
+		s.annotations = previous
+		return entities.SessionAnnotations{}, err
+	}
+	return s.annotations, nil
 }
 
 func (m *NativeSessionManager) ListSessions(filter entities.SessionFilter) []entities.Session {
@@ -791,7 +817,7 @@ func (m *NativeSessionManager) nativeSession(id string) *NativeSession {
 func (m *NativeSessionManager) persistSessionLocked(s *NativeSession) error {
 	state := nativeSessionState{ID: s.id, Request: s.request, RootDir: s.rootDir, AgentPort: s.agentPort,
 		AgentSocket: s.agentSocket, ProvisionerPort: s.provisionerPort, PID: s.pid, StartedAt: s.startedAt, UpdatedAt: s.updatedAt,
-		LastMessageAt: s.lastMessageAt, Status: s.status, StatusMessage: s.statusMessage, Description: s.description,
+		LastMessageAt: s.lastMessageAt, Status: s.status, StatusMessage: s.statusMessage, Description: s.description, Annotations: s.annotations,
 		FilesystemSandbox: m.filesystemSandbox}
 	data, err := json.MarshalIndent(state, "", "  ")
 	if err != nil {
@@ -877,7 +903,7 @@ func (m *NativeSessionManager) restoreSessions() error {
 		s := &NativeSession{id: state.ID, request: state.Request, rootDir: sessionDir,
 			agentPort: state.AgentPort, provisionerPort: state.ProvisionerPort, pid: state.PID,
 			startedAt: state.StartedAt, updatedAt: state.UpdatedAt, lastMessageAt: state.LastMessageAt,
-			status: state.Status, statusMessage: state.StatusMessage, description: state.Description}
+			status: state.Status, statusMessage: state.StatusMessage, description: state.Description, annotations: state.Annotations}
 		s.setAgentSocket(socket)
 		if state.Status != "running" || fenceErr == nil ||
 			!nativeProcessMatchesSession(state.PID, state.RootDir) || !s.runtimeHealthy() {
@@ -1047,6 +1073,12 @@ func (s *NativeSession) Description() string {
 	defer s.mu.RUnlock()
 	return s.description
 }
+func (s *NativeSession) Annotations() entities.SessionAnnotations {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.annotations
+}
+
 func (s *NativeSession) StatusMessage() string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

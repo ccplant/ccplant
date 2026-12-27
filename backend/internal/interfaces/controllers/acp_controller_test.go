@@ -122,14 +122,20 @@ type fakeACPRouteRepo struct {
 	route *repositories.SessionRoute
 }
 
-func (r *fakeACPRouteRepo) Save(context.Context, *repositories.SessionRoute) error { return nil }
+func (r *fakeACPRouteRepo) Save(_ context.Context, route *repositories.SessionRoute) error {
+	r.route = route
+	return nil
+}
 func (r *fakeACPRouteRepo) Get(_ context.Context, sessionID string) (*repositories.SessionRoute, error) {
 	if r.route != nil && r.route.SessionID == sessionID {
 		return r.route, nil
 	}
 	return nil, nil
 }
-func (r *fakeACPRouteRepo) List(context.Context, string) ([]*repositories.SessionRoute, error) {
+func (r *fakeACPRouteRepo) List(_ context.Context, owner string) ([]*repositories.SessionRoute, error) {
+	if r.route != nil && (owner == "" || owner == r.route.UserID) {
+		return []*repositories.SessionRoute{r.route}, nil
+	}
 	return nil, nil
 }
 func (r *fakeACPRouteRepo) Delete(context.Context, string) error { return nil }
@@ -518,8 +524,8 @@ func (t outboundACPTestTunnel) Do(_ context.Context, _, _, _ string, req *http.R
 	return http.DefaultClient.Do(req)
 }
 
-func TestACPController_BuiltInPromptUsesOutboundRuntime(t *testing.T) {
-	var rpcSessionID string
+func TestACPController_BuiltInRPCUsesScopedOutboundRuntime(t *testing.T) {
+	forwarded := make(chan string, 3)
 	runtime := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
 		case http.MethodGet + " /session":
@@ -531,8 +537,8 @@ func TestACPController_BuiltInPromptUsesOutboundRuntime(t *testing.T) {
 				} `json:"params"`
 			}
 			_ = json.NewDecoder(r.Body).Decode(&request)
-			rpcSessionID = request.Params.SessionID
-			w.WriteHeader(http.StatusOK)
+			forwarded <- request.Params.SessionID
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": 1, "result": map[string]bool{"rewound": true}})
 		default:
 			http.NotFound(w, r)
 		}
@@ -552,13 +558,40 @@ func TestACPController_BuiltInPromptUsesOutboundRuntime(t *testing.T) {
 	)
 	ctrl.SetESMControlTunnel(outboundACPTestTunnel{target: runtimeURL})
 	e := echo.New()
-	body := `{"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"built-in","prompt":[]}}`
-	c, rec := setupEchoContext(e, http.MethodPost, "/acp", body, "user1")
-	if err := ctrl.HandleRPC(c); err != nil {
-		t.Fatal(err)
-	}
-	if rec.Code != http.StatusOK || rpcSessionID != "bridge-session" {
-		t.Fatalf("status=%d rpc session=%q body=%s", rec.Code, rpcSessionID, rec.Body.String())
+	for _, tc := range []struct {
+		method string
+		userID string
+		params string
+		want   string
+	}{
+		{"session/prompt", "user1", `"prompt":[]`, `"result"`},
+		{"_session/rewind", "user2", `"cursorId":"before:1","confirmed":true`, `"permission denied"`},
+		{"_session/rewind", "user1", `"cursorId":"before:1","confirmed":true`, `"rewound":true`},
+	} {
+		body := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":%q,"params":{"sessionId":"built-in",%s}}`, tc.method, tc.params)
+		c, rec := setupEchoContext(e, http.MethodPost, "/acp", body, tc.userID)
+		if err := ctrl.HandleRPC(c); err != nil {
+			t.Fatal(err)
+		}
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), tc.want) {
+			t.Fatalf("%s for %s: status=%d body=%s", tc.method, tc.userID, rec.Code, rec.Body.String())
+		}
+		if tc.userID == "user2" {
+			select {
+			case id := <-forwarded:
+				t.Fatalf("unauthorized rewind forwarded to %q", id)
+			default:
+			}
+			continue
+		}
+		select {
+		case id := <-forwarded:
+			if id != "bridge-session" {
+				t.Fatalf("%s forwarded with session ID %q", tc.method, id)
+			}
+		default:
+			t.Fatalf("%s did not reach the bridge", tc.method)
+		}
 	}
 }
 

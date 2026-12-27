@@ -22,14 +22,14 @@ function adapter() {
   const history = fs.existsSync('provider.json') ? JSON.parse(fs.readFileSync('provider.json')) : [];
   const save = () => fs.writeFileSync('provider.json', JSON.stringify(history));
   let background = false;
-  let subagent = false;
+  let childWork = false;
 
   lines.on('line', line => {
     const { id, method, params } = JSON.parse(line);
     if (method === 'initialize') {
       assert.equal(params.clientCapabilities._meta?.jetbrains.air.capabilities.includes('sessionRewind') ?? false, supported);
       send({ id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true },
-        _meta: { jetbrains: { air: { version: 1, capabilities: ['sessionRewind'] } } } } });
+        _meta: { jetbrains: { air: { version: 1, capabilities: ['sessionRewind', 'agentFileChangeReport'] } } } } });
       return;
     }
     if (method === 'session/load') {
@@ -52,19 +52,38 @@ function adapter() {
       }
       history.push(prompt);
       save();
+      if (prompt === 'keep this turn') {
+        fs.writeFileSync('kept.txt', 'workspace contents from retained turn');
+        const { requestId } = params._meta.jetbrains.air.agentFileChangeReportRequest;
+        update('session_info_update', { _meta: { jetbrains: { air: {
+          version: 1, agentFileChangeReport: {
+            version: 1, requestId, status: 'reported', paths: [require('node:path').resolve('kept.txt')], declaredComplete: true,
+          },
+        } } } });
+        update('subagent_update', { sessionId: 'retained-child', title: 'retained child', state: { state: 'idle' } });
+      }
       if (prompt === 'discard this turn') {
         fs.writeFileSync('work.txt', 'workspace contents from discarded turn');
         update('tool_call', { toolCallId: 'edit', status: 'pending', kind: 'edit' });
         update('tool_call_update', { toolCallId: 'edit', status: 'completed' });
         update('async_task_spawned', { asyncTaskId: 'task', state: 'running', canStop: true });
         background = true;
-        subagent = true;
+        childWork = true;
+        update('subagent_update', { sessionId: 'child', title: 'discarded child', state: { state: 'running' } });
+        update('async_task_spawned', { asyncTaskId: 'task', state: 'running', canStop: true }, 'child');
+        update('async_task_state_update', { asyncTaskId: 'task', state: 'completed' }, 'foreign');
       }
       if (prompt === 'finish background work') {
         update('async_task_state_update', { asyncTaskId: 'task', state: 'completed' });
         background = false;
       }
-      if (prompt === 'finish subagent') subagent = false;
+      if (prompt === 'mark subagent idle') {
+        update('subagent_update', { sessionId: 'child', state: { state: 'idle' } });
+      }
+      if (prompt === 'finish subagent') {
+        update('async_task_state_update', { asyncTaskId: 'task', state: 'completed' }, 'child');
+        childWork = false;
+      }
       update('agent_message_chunk', text(`answer: ${prompt}`));
       send({ id, result: { stopReason: 'end_turn' } });
       return;
@@ -72,10 +91,7 @@ function adapter() {
     assert.equal(method, '_session/rewind');
     assert.equal(supported, true);
     assert.equal(background, false, 'the bridge must refuse tracked background work before forwarding');
-    if (subagent) {
-      send({ id, result: { rewound: false, reason: 'backgroundWork' } });
-      return;
-    }
+    assert.equal(childWork, false, 'the bridge must refuse owned child work before forwarding');
     const index = Number(params.cursorId.slice('before:'.length));
     assert.ok(index > 0 && index < history.length);
     history.splice(index);
@@ -191,18 +207,21 @@ async function main() {
       await run(binary, dir, name, async ({ get, prompt, rewind, replay }) => {
         assert.equal((await get('/session')).supportsRewind, true);
         await prompt('keep this turn');
+        assert.match(JSON.stringify((await get('/messages')).messages), /"fileChanges".*"kept.txt"/);
         await prompt('discard this turn');
         const before = await get('/messages');
         assert.deepEqual(before.userPrompts.map(point => point.rewindCursorId), [undefined, 'before:1']);
         assert.ok((await rewind('before:1', false)).error);
         assert.ok((await rewind('before:1', true, 'foreign')).error);
+        assert.ok((await rewind('before:1', true, 'child')).error);
+        assert.match(JSON.stringify(before.messages), /retained child/);
         assert.ok((await rewind('before:999')).error);
         assert.deepEqual((await rewind('before:1')).result, { rewound: false, reason: 'backgroundWork' });
         await prompt('finish background work');
         assert.deepEqual((await rewind('before:1')).result, { rewound: false, reason: 'backgroundWork' });
-        const refused = await get('/messages');
-        assert.equal(refused.userPromptCount, 3);
-        assert.deepEqual(refused.lastRewind, { cursorId: 'before:1', result: { rewound: false, reason: 'backgroundWork' } });
+        await prompt('mark subagent idle');
+        assert.deepEqual((await rewind('before:1')).result, { rewound: false, reason: 'backgroundWork' });
+        assert.equal((await get('/messages')).userPromptCount, 4);
         await prompt('finish subagent');
         assert.deepEqual((await rewind('before:1')).result, { rewound: true });
         const after = await get('/messages');
@@ -214,8 +233,10 @@ async function main() {
         assert.equal(replayed.at(-1).params.cursorId, 'before:1');
         assert.equal(replayed.at(-1).params.confirmed, true);
         assert.match(JSON.stringify(after.messages), /answer: keep this turn/);
-        assert.doesNotMatch(JSON.stringify(after.messages), /discard this turn|async_task|tool_call/);
+        assert.doesNotMatch(JSON.stringify(after.messages), /discard this turn|discarded child|async_task|tool_call|fileChanges/);
+        assert.match(JSON.stringify(after.messages), /retained child/);
         assert.ok((await rewind('before:1')).error);
+        assert.equal(fs.readFileSync(path.join(dir, 'kept.txt'), 'utf8'), 'workspace contents from retained turn');
         assert.equal(fs.readFileSync(path.join(dir, 'work.txt'), 'utf8'), 'workspace contents from discarded turn');
       });
       await run(binary, dir, name, async ({ get, prompt }) => {
@@ -225,7 +246,10 @@ async function main() {
         assert.deepEqual(restored.userPrompts.map(point => point.preview), ['keep this turn']);
         assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'provider.json'))), ['keep this turn']);
         await prompt('new branch');
-        assert.equal((await get('/messages')).userPromptCount, 2);
+        const afterPrompt = await get('/messages');
+        assert.equal(afterPrompt.userPromptCount, 2);
+        assert.match(JSON.stringify(afterPrompt.messages), /retained child/);
+        assert.doesNotMatch(JSON.stringify(restored.messages), /fileChanges|discarded child/);
       });
     }
     await run(binary, path.join(root, 'pi'), 'pi-acp', async ({ get, prompt, rewind }) => {

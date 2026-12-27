@@ -143,15 +143,14 @@ func (s *Server) handleGetMessages(c echo.Context) error {
 	userPrompts := b.userPromptInfosLocked()
 	userPromptIndex := len(userPrompts) - 1
 	lastEventID := len(b.history) - 1
-	start, end := b.lastUserMessageIdx, len(b.history)
+	var snapshot []json.RawMessage
 	if indexParam := c.QueryParam("userPromptIndex"); indexParam != "" {
 		index, err := strconv.Atoi(indexParam)
 		if err != nil {
 			b.histMu.RUnlock()
 			return c.JSON(http.StatusBadRequest, map[string]string{"error": "userPromptIndex must be an integer"})
 		}
-		var ok bool
-		start, end, ok = b.userPromptRangeLocked(index)
+		start, end, ok := b.userPromptRangeLocked(index)
 		if !ok {
 			b.histMu.RUnlock()
 			return c.JSON(http.StatusBadRequest, map[string]string{
@@ -160,12 +159,12 @@ func (s *Server) handleGetMessages(c echo.Context) error {
 		}
 		userPromptIndex = index
 		lastEventID = -1
+		snapshot = b.history[start:end]
+	} else {
+		snapshot = b.messagesSnapshotLocked()
 	}
-	if start < 0 {
-		start = 0
-	}
-	messages := make([]json.RawMessage, 0, end-start)
-	for _, raw := range b.history[start:end] {
+	messages := make([]json.RawMessage, 0, len(snapshot))
+	for _, raw := range snapshot {
 		if !bytes.Equal(raw, discardedEvent) {
 			messages = append(messages, raw)
 		}
@@ -293,6 +292,9 @@ func (s *Server) handleRPC(c echo.Context) error {
 			return c.JSON(http.StatusBadRequest,
 				rpcErrorResp(env.ID, -32602, "invalid params: "+err.Error()))
 		}
+		if params.SessionId != "" && params.SessionId != s.bridge.SessionID() {
+			return c.JSON(http.StatusBadRequest, rpcErrorResp(env.ID, -32602, "sessionId does not match active ACP session"))
+		}
 		if err := validatePromptContent(params.Prompt); err != nil {
 			return c.JSON(http.StatusBadRequest,
 				rpcErrorResp(env.ID, -32602, err.Error()))
@@ -306,7 +308,27 @@ func (s *Server) handleRPC(c echo.Context) error {
 		// 202: the agent is working asynchronously; the result arrives via SSE.
 		return c.JSON(http.StatusAccepted, map[string]bool{"ok": true})
 
+	case "_session/subagent/cancel":
+		if !s.bridge.operationMu.TryRLock() {
+			return c.JSON(http.StatusConflict, rpcErrorResp(env.ID, -32000, "session operation in progress"))
+		}
+		defer s.bridge.operationMu.RUnlock()
+		var params struct {
+			ChildID string `json:"childSessionId"`
+		}
+		if json.Unmarshal(env.Params, &params) != nil || s.bridge.acp == nil || s.bridge.acp.CancelSubagent(params.ChildID) != nil {
+			return c.JSON(http.StatusBadRequest, rpcErrorResp(env.ID, -32602, "subagent cannot be cancelled"))
+		}
+		s.bridge.cancelPermissionsFor(params.ChildID)
+		s.bridge.cancelElicitationsFor(params.ChildID)
+		return c.JSON(http.StatusOK, map[string]bool{"ok": true})
+
 	case "session/cancel":
+		var params acp.SessionCancelParams
+		if len(env.Params) > 0 && (json.Unmarshal(env.Params, &params) != nil ||
+			(params.SessionId != "" && params.SessionId != s.bridge.SessionID())) {
+			return c.JSON(http.StatusBadRequest, rpcErrorResp(env.ID, -32602, "sessionId does not match active ACP session"))
+		}
 		if err := s.bridge.Cancel(c.Request().Context()); err != nil {
 			log.Printf("[acp-server] session/cancel cleanup failed: %v", err)
 		}
@@ -319,7 +341,7 @@ func (s *Server) handleRPC(c echo.Context) error {
 			CursorID  string `json:"cursorId"`
 			Confirmed bool   `json:"confirmed"`
 		}
-		if env.ID == nil || json.Unmarshal(env.Params, &params) != nil || params.SessionID != s.bridge.SessionID() || params.CursorID == "" || !params.Confirmed {
+		if env.ID == nil || json.Unmarshal(env.Params, &params) != nil || params.SessionID == "" || params.SessionID != s.bridge.SessionID() || params.CursorID == "" || !params.Confirmed {
 			return c.JSON(http.StatusOK, rpcErrorResp(env.ID, -32602, "rewind requires an active session, cursor and explicit confirmation"))
 		}
 		result, err := s.bridge.Rewind(c.Request().Context(), params.CursorID)
@@ -329,6 +351,10 @@ func (s *Server) handleRPC(c echo.Context) error {
 		return c.JSON(http.StatusOK, map[string]any{"jsonrpc": "2.0", "id": env.ID, "result": result})
 
 	case "_session/async_task/stop":
+		if !s.bridge.operationMu.TryRLock() {
+			return c.JSON(http.StatusConflict, rpcErrorResp(env.ID, -32000, "session operation in progress"))
+		}
+		defer s.bridge.operationMu.RUnlock()
 		if env.ID == nil {
 			return c.JSON(http.StatusBadRequest, rpcErrorResp(nil, -32600, "id is required to stop an async task"))
 		}

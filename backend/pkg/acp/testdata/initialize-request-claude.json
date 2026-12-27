@@ -1,6 +1,7 @@
 {
   "protocolVersion": 1,
   "clientCapabilities": {
+    "subagents": {},
     "elicitation": {"form": {}, "url": {}},
     "fs": {
       "readTextFile": true,

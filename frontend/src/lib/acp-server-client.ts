@@ -114,7 +114,7 @@ export interface ACPServerEventCallbacks {
   onThoughtChunk?: (msgId: number, thought: string) => void;
   onToolUpdate?: (toolCallId: string, status: string) => void;
   onToolInputUpdate?: (toolCallId: string, input: unknown, title?: string, locations?: Array<{ path: string; line?: number }>) => void;
-  onPermission?: (action: PendingAction, rpcId: number) => void;
+  onPermission?: (action: PendingAction, rpcId: number, owner?: string) => void;
   onPermissionState?: (permissions: ACPPermission[]) => void;
   onElicitationState?: (requests: ACPElicitation[]) => void;
   onTitleUpdate?: (title: string) => void;
@@ -371,6 +371,10 @@ export class ACPServerClient {
     await this.rpc<void>('session/cancel', { sessionId });
   }
 
+  async cancelSubagent(sessionId: string, childId: string): Promise<void> {
+    await this.rpc('_session/subagent/cancel', { sessionId, childSessionId: childId });
+  }
+
   async stopAsyncTask(sessionId: string, asyncTaskId: string): Promise<void> {
     await this.rpc('_session/async_task/stop', { sessionId, asyncTaskId });
   }
@@ -558,6 +562,7 @@ export class ACPServerClient {
             }
 
             case 'notice':
+            case '_ccplant_subagent_event':
             case 'async_task_spawned':
             case 'async_task_progress':
             case 'async_task_state_update':
@@ -646,7 +651,7 @@ export class ACPServerClient {
 
         const permission = permissionFromMessage(msg);
         if (permission) {
-          callbacks.onPermission?.(permission.action, permission.rpcId);
+          callbacks.onPermission?.(permission.action, permission.rpcId, permission.sessionId);
           return;
         }
 

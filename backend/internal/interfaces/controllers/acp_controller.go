@@ -10,6 +10,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -38,6 +39,7 @@ type ACPController struct {
 	// bridgeSessionCache maps proxy session ID → bridge-internal session ID.
 	// Populated on first use to avoid fetching GET /session on every RPC call.
 	bridgeSessionCache sync.Map
+	indexSubscriptions acpIndexSubscriptions
 }
 
 func (c *ACPController) SetESMControlTunnel(tunnel ESMControlTunnel) {
@@ -119,13 +121,19 @@ func (c *ACPController) HandleRPC(ctx echo.Context) error {
 		return c.handleSessionNew(ctx, req)
 	case "session/list":
 		return c.handleSessionList(ctx, req)
+	case "_session/batch_get":
+		return c.handleIndexBatchGet(ctx, req)
+	case "_session/rename", "_session/archive", "_session/unarchive":
+		return c.handleIndexMutation(ctx, req)
+	case "_session/list/subscribe", "_session/list/unsubscribe":
+		return c.handleIndexSubscription(ctx, req)
 	case "session/close":
 		return c.handleSessionClose(ctx, req)
 	case "session/resume":
 		return c.handleSessionResume(ctx, req)
 	case "session/load":
 		return c.handleSessionLoad(ctx, req)
-	case "session/prompt", "session/cancel", "session/set_config_option", "_session/async_task/stop", "_session/rewind":
+	case "session/prompt", "session/cancel", "session/set_config_option", "_session/async_task/stop", "_session/subagent/cancel", "_session/rewind":
 		return c.proxyToBridge(ctx, req)
 	default:
 		return ctx.JSON(http.StatusOK, acpErrResp(req.ID, -32601, "Method not found: "+req.Method))
@@ -150,6 +158,10 @@ func (c *ACPController) handleInitialize(ctx echo.Context, req acpRequest) error
 		"serverInfo": map[string]string{
 			"name": "agentapi-proxy",
 		},
+	}
+	var params acpIndexParams
+	if json.Unmarshal(req.Params, &params) == nil && slices.Contains(params.Meta.JetBrains.AIR.Capabilities, "sessionIndex") {
+		result["_meta"] = acpIndexMeta(map[string]any{"version": 1, "capabilities": []string{"sessionIndex", "sessionBatchGet", "sessionArchive", "sessionRename", "sessionListSubscribe"}})
 	}
 	return ctx.JSON(http.StatusOK, acpSuccessResp(req.ID, result))
 }
@@ -238,9 +250,12 @@ type sessionListParams struct {
 }
 
 func (c *ACPController) handleSessionList(ctx echo.Context, req acpRequest) error {
-	var params sessionListParams
-	if len(req.Params) > 0 {
-		_ = json.Unmarshal(req.Params, &params)
+	var params acpIndexParams
+	if len(req.Params) > 0 && json.Unmarshal(req.Params, &params) != nil {
+		return ctx.JSON(http.StatusOK, acpErrResp(req.ID, -32602, "invalid list params"))
+	}
+	if params.Meta.JetBrains.AIR.List != nil {
+		return c.handleIndexList(ctx, req, params)
 	}
 
 	authzCtx := auth.GetAuthorizationContext(ctx)
@@ -676,6 +691,9 @@ func (c *ACPController) proxyToOutboundBridge(ctx echo.Context, route *portrepos
 // Streams live session/update notifications from the per-session bridge until
 // the client disconnects. History is NOT replayed here; clients fetch it separately.
 func (c *ACPController) HandleSessionSSE(ctx echo.Context) error {
+	if subscriptionID := ctx.QueryParam("subscriptionId"); subscriptionID != "" {
+		return c.streamIndexSubscription(ctx, subscriptionID)
+	}
 	log.Printf("[ACP] HandleSessionSSE: called (method=%s, origin=%s)",
 		ctx.Request().Method,
 		ctx.Request().Header.Get("Origin"),
