@@ -272,13 +272,7 @@ func NewRouter(e *echo.Echo, server *Server) *Router {
 	if apiKeyRepo != nil {
 		getOrCreatePersonalAPIKeyUC := personal_api_key.NewGetOrCreatePersonalAPIKeyUseCase(apiKeyRepo)
 
-		// Get auth service for loading API keys into memory
-		var authService controllers.AuthServiceForPersonalAPIKey
-		if simpleAuth, ok := server.container.AuthService.(*services.SimpleAuthService); ok {
-			authService = simpleAuth
-		}
-
-		personalAPIKeyController = controllers.NewPersonalAPIKeyController(getOrCreatePersonalAPIKeyUC, authService)
+		personalAPIKeyController = controllers.NewPersonalAPIKeyController(getOrCreatePersonalAPIKeyUC)
 		log.Printf("[ROUTER] Personal API key controller initialized")
 	}
 
@@ -994,8 +988,9 @@ func (r *Router) registerConditionalRoutes() error {
 	// Add personal API key routes if controller is available (Kubernetes mode only)
 	if r.handlers.personalAPIKeyController != nil {
 		log.Printf("[ROUTES] Registering personal API key endpoints...")
-		r.echo.GET("/users/me/api-key", r.handlers.personalAPIKeyController.GetPersonalAPIKeyMetadata, auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
-		r.echo.POST("/users/me/api-key", r.handlers.personalAPIKeyController.GetOrCreatePersonalAPIKey, auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
+		r.echo.GET("/users/me/api-key", r.handlers.personalAPIKeyController.GetPersonalAPIKeyMetadata)
+		r.echo.POST("/users/me/api-key", r.handlers.personalAPIKeyController.GetOrCreatePersonalAPIKey)
+		r.echo.DELETE("/users/me/api-key", r.handlers.personalAPIKeyController.RevokePersonalAPIKey)
 		log.Printf("[ROUTES] Personal API key endpoints registered")
 	} else {
 		log.Printf("[ROUTES] Personal API key controller not available, skipping personal API key routes")

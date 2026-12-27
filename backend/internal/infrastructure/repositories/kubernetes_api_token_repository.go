@@ -44,7 +44,10 @@ const (
 	APITokenSecretPrefix = "agentapi-api-token-"
 )
 
-const explicitAPITokenPermissionVersion = 1
+const (
+	personalAPIKeyPermissionVersion   = 2
+	explicitAPITokenPermissionVersion = personalAPIKeyPermissionVersion
+)
 
 // apiTokenMetadataJSON is the JSON representation of token metadata stored in
 // the Secret. It intentionally excludes the plaintext secret.
@@ -319,6 +322,9 @@ func (r *KubernetesAPITokenRepository) fromSecret(secret *corev1.Secret) (*entit
 
 	if meta.PermissionVersion == 0 {
 		perms = entities.InheritLegacyProfilePermissions(perms)
+	}
+	if meta.PermissionVersion < personalAPIKeyPermissionVersion && meta.Scope != string(entities.APITokenScopeTeam) {
+		perms = entities.InheritLegacyPersonalAPIKeyPermissions(perms)
 	}
 	var expiresAt *time.Time
 	if meta.ExpiresAt != nil {

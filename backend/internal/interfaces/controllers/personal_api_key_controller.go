@@ -2,101 +2,94 @@ package controllers
 
 import (
 	"context"
-	"log"
+	"errors"
 	"net/http"
 
 	"github.com/labstack/echo/v4"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"github.com/takutakahashi/agentapi-proxy/internal/usecases/personal_api_key"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 )
 
-// GetOrCreatePersonalAPIKeyUseCase defines the interface for personal API key use case
 type GetOrCreatePersonalAPIKeyUseCase interface {
-	Execute(ctx context.Context, userID entities.UserID) (*entities.PersonalAPIKey, error)
-	Find(ctx context.Context, userID entities.UserID) (*entities.PersonalAPIKey, error)
+	Read(context.Context, auth.PersonalAPIKeyReadGrant) (personal_api_key.Metadata, error)
+	Issue(context.Context, auth.PersonalAPIKeyIssueGrant) (*entities.PersonalAPIKey, error)
+	Revoke(context.Context, auth.PersonalAPIKeyRevokeGrant) error
 }
 
-// AuthServiceForPersonalAPIKey defines the interface for auth service methods needed by this controller
-type AuthServiceForPersonalAPIKey interface {
-	LoadPersonalAPIKey(ctx context.Context, apiKey *entities.PersonalAPIKey) error
-}
-
-// PersonalAPIKeyController handles personal API key related requests
 type PersonalAPIKeyController struct {
-	getOrCreateAPIKeyUC GetOrCreatePersonalAPIKeyUseCase
-	authService         AuthServiceForPersonalAPIKey
+	keys GetOrCreatePersonalAPIKeyUseCase
 }
 
-// NewPersonalAPIKeyController creates a new PersonalAPIKeyController
-func NewPersonalAPIKeyController(
-	getOrCreateAPIKeyUC GetOrCreatePersonalAPIKeyUseCase,
-	authService AuthServiceForPersonalAPIKey,
-) *PersonalAPIKeyController {
-	return &PersonalAPIKeyController{
-		getOrCreateAPIKeyUC: getOrCreateAPIKeyUC,
-		authService:         authService,
-	}
+func NewPersonalAPIKeyController(keys GetOrCreatePersonalAPIKeyUseCase) *PersonalAPIKeyController {
+	return &PersonalAPIKeyController{keys: keys}
 }
 
-// GetOrCreatePersonalAPIKey handles GET /users/me/api-key and POST /users/me/api-key requests
-// GET returns the existing API key (without revealing the key value for security)
-// POST creates a new API key or regenerates if one already exists
 func (c *PersonalAPIKeyController) GetOrCreatePersonalAPIKey(ctx echo.Context) error {
-	setSensitiveResponseHeaders(ctx)
-	// Get authorization context from middleware
-	authzCtx := auth.GetAuthorizationContext(ctx)
-	if authzCtx == nil {
-		return echo.NewHTTPError(http.StatusUnauthorized, "authentication required")
-	}
-
-	userID := entities.UserID(authzCtx.PersonalScope.UserID)
-	if userID == "" {
-		return echo.NewHTTPError(http.StatusBadRequest, "user ID is required")
-	}
-
-	// Execute use case
-	apiKey, err := c.getOrCreateAPIKeyUC.Execute(ctx.Request().Context(), userID)
+	grant, err := authorizePersonalAPIKey(ctx, auth.AuthorizePersonalAPIKeyIssue)
 	if err != nil {
-		log.Printf("Failed to get or create personal API key for user %s: %v", userID, err)
-		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to get or create personal API key")
+		return err
 	}
-
-	// Load the API key into auth service for immediate use
-	if c.authService != nil {
-		if err := c.authService.LoadPersonalAPIKey(ctx.Request().Context(), apiKey); err != nil {
-			log.Printf("Warning: failed to load personal API key into auth service for user %s: %v", userID, err)
-			// Don't fail the request, just log the warning
-		} else {
-			log.Printf("Loaded personal API key into auth service for user: %s", userID)
-		}
+	key, err := c.keys.Issue(ctx.Request().Context(), grant)
+	if err != nil {
+		return personalAPIKeyHTTPError(err)
 	}
-
-	// Return API key details
-	// Note: For GET requests, we might want to hide the actual key value for security
-	// For POST requests (creation), we return the full key so user can save it
-	response := map[string]interface{}{
-		"user_id":    string(apiKey.UserID()),
-		"api_key":    apiKey.APIKey(), // Return full key (user should save this)
-		"created_at": apiKey.CreatedAt(),
-		"updated_at": apiKey.UpdatedAt(),
-	}
-
-	return ctx.JSON(http.StatusOK, response)
+	return ctx.JSON(http.StatusOK, map[string]any{
+		"user_id":    key.UserID(),
+		"api_key":    key.APIKey(),
+		"created_at": key.CreatedAt(),
+		"updated_at": key.UpdatedAt(),
+	})
 }
 
-// GetPersonalAPIKeyMetadata is intentionally read-only. It reports whether a
-// key exists without creating one or returning bearer credential material.
 func (c *PersonalAPIKeyController) GetPersonalAPIKeyMetadata(ctx echo.Context) error {
-	setSensitiveResponseHeaders(ctx)
-	authzCtx := auth.GetAuthorizationContext(ctx)
-	if authzCtx == nil || authzCtx.PersonalScope.UserID == "" {
-		return echo.NewHTTPError(http.StatusUnauthorized, "authentication required")
+	grant, err := authorizePersonalAPIKey(ctx, auth.AuthorizePersonalAPIKeyRead)
+	if err != nil {
+		return err
 	}
-	apiKey, err := c.getOrCreateAPIKeyUC.Find(ctx.Request().Context(), entities.UserID(authzCtx.PersonalScope.UserID))
-	return ctx.JSON(http.StatusOK, map[string]interface{}{
-		"user_id": authzCtx.PersonalScope.UserID,
-		"exists":  err == nil && apiKey != nil,
-	})
+	metadata, err := c.keys.Read(ctx.Request().Context(), grant)
+	if err != nil {
+		return personalAPIKeyHTTPError(err)
+	}
+	return ctx.JSON(http.StatusOK, metadata)
+}
+
+func (c *PersonalAPIKeyController) RevokePersonalAPIKey(ctx echo.Context) error {
+	grant, err := authorizePersonalAPIKey(ctx, auth.AuthorizePersonalAPIKeyRevoke)
+	if err != nil {
+		return err
+	}
+	if err := c.keys.Revoke(ctx.Request().Context(), grant); err != nil {
+		return personalAPIKeyHTTPError(err)
+	}
+	return ctx.NoContent(http.StatusNoContent)
+}
+
+func authorizePersonalAPIKey[T any](ctx echo.Context, authorize func(context.Context) (T, bool)) (T, error) {
+	var empty T
+	setSensitiveResponseHeaders(ctx)
+	request := ctx.Request().Context()
+	if _, ok := auth.AuthenticatedPrincipalFromContext(request); !ok {
+		return empty, echo.NewHTTPError(http.StatusUnauthorized, "authentication required")
+	}
+	grant, ok := authorize(request)
+	if !ok {
+		return empty, echo.NewHTTPError(http.StatusForbidden, "insufficient permissions")
+	}
+	return grant, nil
+}
+
+func personalAPIKeyHTTPError(err error) error {
+	switch {
+	case errors.Is(err, personal_api_key.ErrInvalidGrant):
+		return echo.NewHTTPError(http.StatusForbidden, "insufficient permissions")
+	case errors.Is(err, entities.ErrPersonalAPIKeyConflict):
+		return echo.NewHTTPError(http.StatusConflict, "personal API key changed concurrently")
+	case errors.Is(err, entities.ErrPersonalAPIKeyNotFound):
+		return echo.NewHTTPError(http.StatusNotFound, "personal API key not found")
+	default:
+		return echo.NewHTTPError(http.StatusInternalServerError, "personal API key operation failed")
+	}
 }
 
 func setSensitiveResponseHeaders(ctx echo.Context) {

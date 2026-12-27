@@ -462,5 +462,5 @@ func TestAPITokenController_PersonalAPIKeyEndpointStillWorks(t *testing.T) {
 	// behave unchanged. It is wired separately in the router; here we just
 	// assert the controller type is still instantiable to guard against
 	// accidental removal.
-	_ = NewPersonalAPIKeyController(nil, nil)
+	_ = NewPersonalAPIKeyController(nil)
 }

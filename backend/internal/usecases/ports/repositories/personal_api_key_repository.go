@@ -11,10 +11,10 @@ type PersonalAPIKeyRepository interface {
 	// FindByUserID retrieves a personal API key by user ID
 	FindByUserID(ctx context.Context, userID entities.UserID) (*entities.PersonalAPIKey, error)
 
-	// Save persists a personal API key
+	// Save creates a key or conditionally replaces a revoked key.
 	Save(ctx context.Context, apiKey *entities.PersonalAPIKey) error
 
-	// Delete removes a personal API key
+	// Delete revokes the key observed in this operation.
 	Delete(ctx context.Context, userID entities.UserID) error
 
 	// List retrieves all personal API keys

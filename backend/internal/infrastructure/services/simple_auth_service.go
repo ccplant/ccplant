@@ -44,6 +44,8 @@ type SimpleAuthService struct {
 	apiKeyConnections         map[string]apiKeyConnection
 	apiTokens                 map[string]*apiTokenRecord // keyed by plaintext secret
 	apiTokenRepo              repositories.APITokenRepository
+	personalKeyLookup         personalAPIKeyLookup
+	personalKeyOwners         map[string]entities.UserID
 	localUserRepo             repositories.LocalUserRepository
 	githubProvider            *auth.GitHubAuthProvider
 	githubAuthConfig          *config.GitHubAuthConfig
@@ -107,6 +109,7 @@ func (s *SimpleAuthService) SetGitHubMembershipResolver(resolver interface {
 func NewSimpleAuthService() *SimpleAuthService {
 	return &SimpleAuthService{
 		apiKeys:                   make(map[string]*services.APIKey),
+		personalKeyOwners:         make(map[string]entities.UserID),
 		users:                     make(map[entities.UserID]*entities.User),
 		keyToUserID:               make(map[string]entities.UserID),
 		apiKeyConnections:         make(map[string]apiKeyConnection),
@@ -347,7 +350,7 @@ func (s *SimpleAuthService) validateAPIKey(ctx context.Context, apiKey string) (
 		if err != nil {
 			return nil, err
 		}
-		return validateAPITokenRecord(ctx, rec, repo, time.Now())
+		return s.authenticateNamedAPIKey(ctx, apiKey, rec, repo)
 	}
 
 	// Check if API key exists
@@ -356,13 +359,17 @@ func (s *SimpleAuthService) validateAPIKey(ctx context.Context, apiKey string) (
 		rec, repo, err := s.copyAPITokenLocked(apiKey)
 		s.mu.RUnlock()
 		if err == nil {
-			return validateAPITokenRecord(ctx, rec, repo, time.Now())
+			return s.authenticateNamedAPIKey(ctx, apiKey, rec, repo)
 		}
 		// A token created on another replica is already authoritative in the
 		// repository even though this replica's periodic cache reconciliation
 		// has not run yet. Resolve a cache miss synchronously so create's 201
 		// response is an immediate global authentication boundary.
-		return s.authenticateAPITokenRepositoryMiss(ctx, apiKey)
+		user, err := s.authenticateAPITokenRepositoryMiss(ctx, apiKey)
+		if errors.Is(err, errNamedAPITokenNotFound) {
+			return s.authenticateStoredPersonalKey(ctx, apiKey)
+		}
+		return user, err
 	}
 
 	// Check if API key is expired
@@ -381,9 +388,17 @@ func (s *SimpleAuthService) validateAPIKey(ctx context.Context, apiKey string) (
 		s.mu.RUnlock()
 		return nil, errors.New("user not found")
 	}
+	owner, personal := s.personalKeyOwners[apiKey]
 	s.mu.RUnlock()
+	if personal {
+		if err := s.validateStoredPersonalKey(ctx, owner, apiKey); err != nil {
+			return nil, err
+		}
+	}
 	return user, nil
 }
+
+var errNamedAPITokenNotFound = errors.New("invalid API key")
 
 func (s *SimpleAuthService) authenticateAPITokenRepositoryMiss(ctx context.Context, secret string) (*entities.User, error) {
 	s.mu.RLock()
@@ -391,7 +406,7 @@ func (s *SimpleAuthService) authenticateAPITokenRepositoryMiss(ctx context.Conte
 	localUsers := s.localUserRepo
 	s.mu.RUnlock()
 	if repo == nil {
-		return nil, errors.New("invalid API key")
+		return nil, errNamedAPITokenNotFound
 	}
 	var token *entities.APIToken
 	var err error
@@ -407,7 +422,7 @@ func (s *SimpleAuthService) authenticateAPITokenRepositoryMiss(ctx context.Conte
 		telemetry.SetAttributes(ctx, telemetry.String("auth.outcome", outcome))
 	})
 	if errors.Is(err, entities.ErrAPITokenNotFound) {
-		return nil, errors.New("invalid API key")
+		return nil, errNamedAPITokenNotFound
 	}
 	if err != nil {
 		return nil, errors.New("API token repository unavailable")
@@ -416,7 +431,7 @@ func (s *SimpleAuthService) authenticateAPITokenRepositoryMiss(ctx context.Conte
 		tokenID: token.ID(), userID: token.UserID(), scope: token.Scope(), teamID: token.TeamID(),
 		permissions: token.Permissions(), expiresAt: token.ExpiresAt(),
 	}
-	user, err := validateAPITokenRecord(ctx, rec, localUsers, time.Now())
+	user, err := s.authenticateNamedAPIKey(ctx, secret, rec, localUsers)
 	if err != nil {
 		return nil, err
 	}
@@ -978,6 +993,7 @@ func (s *SimpleAuthService) LoadPersonalAPIKey(ctx context.Context, personalAPIK
 
 	userID := personalAPIKey.UserID()
 	apiKey := personalAPIKey.APIKey()
+	s.personalKeyOwners[apiKey] = userID
 
 	// Check if user already exists
 	user, exists := s.users[userID]

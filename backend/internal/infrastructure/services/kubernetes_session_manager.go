@@ -3,7 +3,6 @@ package services
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
@@ -30,6 +29,7 @@ import (
 	coreRunner "github.com/takutakahashi/agentapi-proxy/internal/core/sessionrunner"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	infrasessionallocation "github.com/takutakahashi/agentapi-proxy/internal/infrastructure/sessionallocation"
+	personalapikey "github.com/takutakahashi/agentapi-proxy/internal/usecases/personal_api_key"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/pkg/acp"
 	"github.com/takutakahashi/agentapi-proxy/pkg/config"
@@ -7738,16 +7738,6 @@ func (m *KubernetesSessionManager) GetInitialMessage(ctx context.Context, sessio
 	return m.getInitialMessageFromSecret(ctx, session.ServiceName())
 }
 
-// generatePersonalAPIKey generates a random API key for personal use
-// This uses the same format as team service account keys
-func generatePersonalAPIKey() (string, error) {
-	keyBytes := make([]byte, 32)
-	if _, err := rand.Read(keyBytes); err != nil {
-		return "", err
-	}
-	return "ap_" + hex.EncodeToString(keyBytes), nil
-}
-
 func (m *KubernetesSessionManager) ensurePersonalAPIKey(ctx context.Context, userID string) *entities.PersonalAPIKey {
 	if m.personalAPIKeyRepo == nil || userID == "" {
 		return nil
@@ -7757,15 +7747,9 @@ func (m *KubernetesSessionManager) ensurePersonalAPIKey(ctx context.Context, use
 		return apiKey
 	}
 
-	log.Printf("[K8S_SESSION] No personal API key found for user %s, creating new one", userID)
-	generatedKey, genErr := generatePersonalAPIKey()
-	if genErr != nil {
-		log.Printf("[K8S_SESSION] Warning: failed to generate personal API key: %v", genErr)
-		return nil
-	}
-	apiKey = entities.NewPersonalAPIKey(entities.UserID(userID), generatedKey)
-	if saveErr := m.personalAPIKeyRepo.Save(ctx, apiKey); saveErr != nil {
-		log.Printf("[K8S_SESSION] Warning: failed to save personal API key for user %s: %v", userID, saveErr)
+	apiKey, err = personalapikey.NewGetOrCreatePersonalAPIKeyUseCase(m.personalAPIKeyRepo).Execute(ctx, entities.UserID(userID))
+	if err != nil {
+		log.Printf("[K8S_SESSION] Failed to ensure personal API key for user %s: %v", userID, err)
 		return nil
 	}
 	if m.personalAPIKeyLoader != nil {

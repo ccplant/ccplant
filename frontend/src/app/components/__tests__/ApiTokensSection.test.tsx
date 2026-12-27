@@ -284,7 +284,7 @@ describe('ApiTokensSection — create (POST /api-tokens)', () => {
       'session:create', 'session:read', 'session:update', 'session:delete',
       'session_profile:read', 'session_profile:create', 'session_profile:update',
       'session_profile:delete', 'session_profile:rollback', 'session_profile:copy',
-      'session_profile:transfer', 'admin',
+      'session_profile:transfer', 'personal_api_key:read', 'personal_api_key:issue', 'personal_api_key:revoke', 'admin',
     ]
     for (const l of labels) {
       expect(screen.getByText(new RegExp(l))).toBeInTheDocument()
