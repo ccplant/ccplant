@@ -406,7 +406,7 @@ func NewRouter(e *echo.Echo, server *Server) *Router {
 			WithLeaseNamespace(cfg.WorkerLeaseNamespace()).
 			WithLeases(buildWorkerLeaseClient(cfg)).
 			WithSessionDeleter(sessionController.DeleteSessionFromWorker).
-			WithSessionPoolAllocationCleaner(server.DeleteSessionPoolAllocation).
+			WithSessionPoolAllocationCleaner(server.deleteSessionPoolAllocation).
 			WithSessionTTLDeletionRepository(sessionTTLDeletions)
 		if server.notificationSvc != nil {
 			workerControlController.WithManagedSlackWorkspaceRegistrar(server.notificationSvc)
@@ -651,11 +651,11 @@ func (r *Router) registerCoreRoutes() error {
 	}
 	if r.handlers.workerControlController != nil {
 		worker := r.echo.Group("/internal/worker", r.handlers.workerControlController.Authenticate)
-		worker.POST("/sessions/:sessionId", r.handlers.workerControlController.CreateSession)
+		worker.POST("/sessions/:sessionId", r.handlers.workerControlController.RejectUnboundSessionMutation)
 		worker.GET("/sessions", r.handlers.workerControlController.ListSessions)
 		worker.DELETE("/sessions/:sessionId", r.handlers.workerControlController.DeleteSession)
-		worker.POST("/sessions/:sessionId/messages", r.handlers.workerControlController.SendMessage)
-		worker.POST("/sessions/:sessionId/stop", r.handlers.workerControlController.StopAgent)
+		worker.POST("/sessions/:sessionId/messages", r.handlers.workerControlController.RejectUnboundSessionMutation)
+		worker.POST("/sessions/:sessionId/stop", r.handlers.workerControlController.RejectUnboundSessionMutation)
 		worker.GET("/stock", r.handlers.workerControlController.Stock)
 		worker.POST("/stock", r.handlers.workerControlController.Stock)
 		worker.DELETE("/stock", r.handlers.workerControlController.Stock)

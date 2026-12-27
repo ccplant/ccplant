@@ -2059,6 +2059,10 @@ func (s *Server) DeleteProvisionRequest(ctx context.Context, sessionID string) e
 }
 
 func (s *Server) DeleteSessionPoolAllocation(ctx context.Context, sessionID string) error {
+	return s.deleteSessionPoolAllocation(ctx, sessionID, nil)
+}
+
+func (s *Server) deleteSessionPoolAllocation(ctx context.Context, sessionID string, expected *portrepos.SessionRoute) error {
 	if s.sessionRunnerStore == nil {
 		return nil
 	}
@@ -2068,6 +2072,9 @@ func (s *Server) DeleteSessionPoolAllocation(ctx context.Context, sessionID stri
 	}
 	if err != nil {
 		return err
+	}
+	if expected != nil && (expected.SessionID != sessionID || expected.AllocationID == "" || allocation.AllocationID != expected.AllocationID || allocation.Generation != expected.Generation || allocation.Pool != expected.Pool || allocation.ManagerID != expected.ManagerID || allocation.RunnerID != expected.RemoteSessionID || allocation.RuntimeTokenHash != expected.RuntimeTokenHash) {
+		return errors.New("session allocation changed before TTL cleanup")
 	}
 	var registered *sessionrunnercore.Runner
 	if allocation.RunnerID != "" {
