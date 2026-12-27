@@ -48,3 +48,9 @@ Runner は自身の ID と世代、期限を検査してエージェントと付
 TestSessionGrantLifecycleDelivery、TestRuntimeLifecycleBoundToRunner、api.session.route-state-machine でこの境界を検証する。
 
 再開では StageResume が更新した設定を要求 ID と Session に結び付けて暗号化し、Redis に最長 2 分だけ保持する。処理終了時に削除する。ReadResume は対応する runtime の資格情報で復号し、世代・割当と所有者の照合後に Runner へ返す。TestSessionResumeReference は別の資格情報による取得と削除後の再取得を拒否する。
+
+### Parent proxy
+
+親から転送される DELETE /sessions/:sessionId と POST /sessions/:sessionId/resume は従来の汎用 Session 四権限から、serviceauth.AuthenticateParent の署名検証と ParentProxy 主体へ移行した。attachParentProxy は署名対象の一操作だけを付与する。sessionGrant.matches はメソッド、URI、Session ID と転送元の個人またはチームを照合する。対話ユーザーの権限展開、管理者例外、トークン復元、永続テーブルの追加はない。転送ヘッダーは従来の信頼済み通信経路を前提とし、単独では権限を与えない。
+
+SessionGrant.tla の parent の lifecycle は再開・削除の限定、forwardedScope は所有範囲の一致を表す。TestParentProxyScope は署名付きの許可、別対象・別操作・自動化と設定の拒否、リクエスト終了時の失効を検査する。Preview の TestSessionGrant は転送ヘッダーだけのアクセス拒否と正規の Session 操作を検査する。

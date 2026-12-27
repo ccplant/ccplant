@@ -16,6 +16,7 @@ type Kind uint8
 const (
 	Worker Kind = iota + 1
 	SlackWorker
+	ParentProxy
 )
 
 type requestKey struct{}
@@ -23,8 +24,9 @@ type Principal struct {
 	request *requestKeyID
 }
 type requestKeyID struct {
-	kind Kind
-	done <-chan struct{}
+	parent *ParentRequest
+	kind   Kind
+	done   <-chan struct{}
 }
 
 func (p Principal) Kind() Kind {
@@ -87,7 +89,7 @@ func (w Workers) authenticate(kind Kind, expected string, next echo.HandlerFunc)
 		}
 		ctx, cancel := context.WithCancel(r.Context())
 		defer cancel()
-		p := Principal{&requestKeyID{kind, ctx.Done()}}
+		p := Principal{&requestKeyID{kind: kind, done: ctx.Done()}}
 		c.SetRequest(r.WithContext(context.WithValue(ctx, requestKey{}, p)))
 		c.Response().Header().Set("Cache-Control", "no-store")
 		return next(c)
