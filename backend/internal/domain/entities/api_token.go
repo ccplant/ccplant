@@ -44,6 +44,7 @@ type APIToken struct {
 	legacyGitHubConnectionPermissions bool
 	legacyLocalUserPermissions        bool
 	legacySharePermissions            bool
+	legacySessionPoolPermissions      bool
 	legacyAPITokenPermissions         bool
 	legacyAddonPermissions            bool
 	legacyCodexPermissions            bool
@@ -203,7 +204,7 @@ func (t *APIToken) HasPermission(p Permission) bool {
 	if slices.Contains(SystemSettingsPermissions(), p) {
 		return slices.Contains(t.permissions, PermissionAdmin) && slices.Contains(t.permissions, p)
 	}
-	if slices.Contains(MembershipPermissions(), p) || slices.Contains(AuditPermissions(), p) || slices.Contains(SettingsPermissions(), p) || slices.Contains(MemoryPermissions(), p) || slices.Contains(AddonPermissions(), p) || slices.Contains(AntigravityPermissions(), p) || slices.Contains(CodexPermissions(), p) || slices.Contains(APITokenPermissions(), p) || slices.Contains(OneTimeSecretPermissions(), p) {
+	if slices.Contains(SessionPoolPermissions(), p) || slices.Contains(MembershipPermissions(), p) || slices.Contains(AuditPermissions(), p) || slices.Contains(SettingsPermissions(), p) || slices.Contains(MemoryPermissions(), p) || slices.Contains(AddonPermissions(), p) || slices.Contains(AntigravityPermissions(), p) || slices.Contains(CodexPermissions(), p) || slices.Contains(APITokenPermissions(), p) || slices.Contains(OneTimeSecretPermissions(), p) {
 		return slices.Contains(t.permissions, p)
 	}
 	for _, perm := range t.permissions {
@@ -318,11 +319,13 @@ func (t *APIToken) HasLegacyCredentialPermissions() bool {
 }
 
 func (t *APIToken) MarkLegacySharePermissions()             { t.legacySharePermissions = true }
+func (t *APIToken) MarkLegacySessionPoolPermissions()       { t.legacySessionPoolPermissions = true }
 func (t *APIToken) MarkLegacyAPITokenPermissions()          { t.legacyAPITokenPermissions = true }
 func (t *APIToken) MarkLegacyTeamPermissions()              { t.legacyTeamPermissions = true }
 func (t *APIToken) MarkLegacyMembershipPermissions()        { t.legacyMembershipPermissions = true }
 func (t *APIToken) MarkLegacySessionSecretPermissions()     { t.legacySessionSecretPermissions = true }
 func (t *APIToken) HasLegacySharePermissions() bool         { return t.legacySharePermissions }
+func (t *APIToken) HasLegacySessionPoolPermissions() bool   { return t.legacySessionPoolPermissions }
 func (t *APIToken) HasLegacyAPITokenPermissions() bool      { return t.legacyAPITokenPermissions }
 func (t *APIToken) MarkLegacyAddonPermissions()             { t.legacyAddonPermissions = true }
 func (t *APIToken) MarkLegacyCodexPermissions()             { t.legacyCodexPermissions = true }
