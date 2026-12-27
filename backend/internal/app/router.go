@@ -857,6 +857,8 @@ func (r *Router) registerConditionalRoutes() error {
 		admin := auth.RequirePermission(entities.PermissionAdmin, r.server.container.AuthService)
 		c := r.handlers.adminLocalUserController
 		r.echo.POST("/admin/users", c.Create, admin)
+		r.echo.GET("/admin/users", c.List, admin)
+		r.echo.PUT("/admin/users/:id", c.Update, admin)
 		r.echo.GET("/admin/users/:id", c.Get, admin)
 		r.echo.DELETE("/admin/users/:id", c.Delete, admin)
 		r.echo.PUT("/admin/users/:id/status", c.TransitionStatus, admin)

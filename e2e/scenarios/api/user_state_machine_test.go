@@ -25,7 +25,7 @@ func TestUserStateMachine(t *testing.T) {
 	username := "u-" + apitest.UniqueName()
 	var user e2eLocalUser
 	request(t, admin, http.MethodPost, "/admin/users", map[string]string{"username": username, "display_name": "SM-18 E2E"}, &user, http.StatusCreated)
-	if user.ID == "" || user.Status != "active" {
+	if user.ID == "" || user.Username != username || user.Status != "active" {
 		t.Fatalf("created user = %+v", user)
 	}
 	userPath := "/admin/users/" + url.PathEscape(user.ID)
@@ -49,7 +49,7 @@ func TestUserStateMachine(t *testing.T) {
 		} `json:"token"`
 		PlaintextToken string `json:"plaintext_token"`
 	}
-	request(t, admin, http.MethodPost, userPath+"/api-tokens", map[string]string{"name": "sm18"}, &issued, http.StatusCreated)
+	request(t, admin, http.MethodPost, userPath+"/api-tokens", map[string]string{"name": "sm18", "expires_in": "10m"}, &issued, http.StatusCreated)
 	tokenID = issued.Token.ID
 	if tokenID == "" || issued.PlaintextToken == "" {
 		t.Fatal("token response omitted metadata")

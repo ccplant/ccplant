@@ -349,6 +349,11 @@ func attachStoragePrincipal(c echo.Context, authzCtx *AuthorizationContext) {
 		TeamIDs: authzCtx.TeamScope.Teams, Admin: authzCtx.TeamScope.IsAdmin,
 	}
 	var permissions []entities.Permission
+	for _, p := range entities.LocalUserPermissions() {
+		if authzCtx.User.HasPermission(p) {
+			permissions = append(permissions, p)
+		}
+	}
 	for _, permission := range append(append(entities.SlackIdentityPermissions(), entities.UserFilePermissions()...), entities.SharePermissions()...) {
 		if authzCtx.User.HasPermission(permission) {
 			permissions = append(permissions, permission)

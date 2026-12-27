@@ -878,7 +878,7 @@ func TestAPITokenSharePermissionVersion(t *testing.T) {
 	require.NoError(t, err)
 	var meta apiTokenMetadataJSON
 	require.NoError(t, json.Unmarshal(secret.Data[SecretKeyAPITokenMetadata], &meta))
-	require.Equal(t, 15, meta.PermissionVersion)
+	require.Equal(t, explicitAPITokenPermissionVersion, meta.PermissionVersion)
 	for _, version := range []int{0, 11, 14, 15} {
 		for mask := 0; mask < 4; mask++ {
 			meta.PermissionVersion = version
@@ -904,6 +904,32 @@ func TestAPITokenSharePermissionVersion(t *testing.T) {
 			for _, p := range []entities.Permission{entities.PermissionShareCreate, entities.PermissionShareUpdate, entities.PermissionShareRevoke} {
 				require.Equal(t, version < 15 && mask&2 != 0, token.HasPermission(p))
 			}
+		}
+	}
+}
+
+func TestLocalUserPermissionVersion(t *testing.T) {
+	r := NewKubernetesAPITokenRepository(fake.NewSimpleClientset(), "test")
+	s, err := r.toSecret(newTestPersonalToken("user", "fixture-user"))
+	require.NoError(t, err)
+	var meta apiTokenMetadataJSON
+	require.NoError(t, json.Unmarshal(s.Data[SecretKeyAPITokenMetadata], &meta))
+	require.Equal(t, explicitAPITokenPermissionVersion, meta.PermissionVersion)
+	for v := 0; v <= 16; v++ {
+		meta.PermissionVersion = v
+		meta.Permissions = []string{"admin", "session:create", "session:read"}
+		if v < 16 {
+			for _, p := range entities.LocalUserPermissions() {
+				meta.Permissions = append(meta.Permissions, string(p))
+			}
+		}
+		s.Data[SecretKeyAPITokenMetadata], err = json.Marshal(meta)
+		require.NoError(t, err)
+		tok, err := r.fromSecret(s)
+		require.NoError(t, err)
+		require.Equal(t, v < 16, tok.HasLegacyLocalUserPermissions())
+		for _, p := range entities.LocalUserPermissions() {
+			require.NotContains(t, tok.Permissions(), p)
 		}
 	}
 }
