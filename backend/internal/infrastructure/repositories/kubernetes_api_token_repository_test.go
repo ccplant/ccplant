@@ -552,7 +552,7 @@ func TestAPITokenSandboxDomainPermissionVersion(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "org/team", restored.TeamID())
 		if version == sandboxDomainPermissionVersion {
-			want := entities.InheritLegacyStoragePermissions(permissions)
+			want := entities.InheritLegacyStoragePermissions(entities.InheritLegacySharePermissions(permissions))
 			want = entities.InheritLegacySessionSecretPermissions(want, false)
 			want = entities.InheritLegacyCredentialPermissions(want, false)
 			want = entities.InheritLegacySettingsSecretPermissions(want, false)
@@ -721,7 +721,7 @@ func TestStoragePermissionVersion(t *testing.T) {
 	require.NoError(t, err)
 	var m apiTokenMetadataJSON
 	require.NoError(t, json.Unmarshal(secret.Data[SecretKeyAPITokenMetadata], &m))
-	require.Equal(t, 11, m.PermissionVersion)
+	require.Equal(t, explicitAPITokenPermissionVersion, m.PermissionVersion)
 	for v := 0; v <= 11; v++ {
 		m.PermissionVersion = v
 		for _, legacy := range []entities.Permission{entities.PermissionSessionRead, entities.PermissionSessionCreate} {
@@ -734,6 +734,41 @@ func TestStoragePermissionVersion(t *testing.T) {
 			require.Equal(t, v < 11 && legacy == entities.PermissionSessionRead, restored.HasPermission(entities.PermissionStorageFileRead))
 			require.Equal(t, v < 11 && legacy == entities.PermissionSessionCreate, restored.HasPermission(entities.PermissionStorageAttach))
 			require.Equal(t, v == 11 || legacy == entities.PermissionSessionCreate, restored.HasPermission(entities.PermissionStorageDelete))
+		}
+	}
+}
+
+func TestAPITokenSharePermissionVersion(t *testing.T) {
+	repo := NewKubernetesAPITokenRepository(fake.NewSimpleClientset(), "test")
+	secret, err := repo.toSecret(newTestPersonalToken("reader", "test-reader"))
+	require.NoError(t, err)
+	var meta apiTokenMetadataJSON
+	require.NoError(t, json.Unmarshal(secret.Data[SecretKeyAPITokenMetadata], &meta))
+	require.Equal(t, 15, meta.PermissionVersion)
+	for _, version := range []int{0, 11, 14, 15} {
+		for mask := 0; mask < 4; mask++ {
+			meta.PermissionVersion = version
+			meta.Permissions = []string{"session:create", "session_profile:copy"}
+			if version < 15 {
+				meta.Permissions = append(meta.Permissions, "session_share:prompt", "session_share:update")
+			}
+			if mask&1 != 0 {
+				meta.Permissions = append(meta.Permissions, "session:read")
+			}
+			if mask&2 != 0 {
+				meta.Permissions = append(meta.Permissions, "session:update")
+			}
+			secret.Data[SecretKeyAPITokenMetadata], err = json.Marshal(meta)
+			require.NoError(t, err)
+			token, err := repo.fromSecret(secret)
+			require.NoError(t, err)
+			require.Contains(t, token.Permissions(), entities.PermissionProfileCopy)
+			require.Equal(t, version < 15, token.HasPermission(entities.PermissionShareRead))
+			require.Equal(t, version < 15 && mask&1 != 0, token.HasPermission(entities.PermissionShareView))
+			require.Equal(t, version < 15 && mask == 3, token.HasPermission(entities.PermissionSharePrompt))
+			for _, p := range []entities.Permission{entities.PermissionShareCreate, entities.PermissionShareUpdate, entities.PermissionShareRevoke} {
+				require.Equal(t, version < 15 && mask&2 != 0, token.HasPermission(p))
+			}
 		}
 	}
 }

@@ -62,6 +62,7 @@ type User struct {
 	namedAPIToken   bool
 	profileDefaults []Permission
 	storageDefaults []Permission
+	shareDefaults   []Permission
 	id              UserID
 	userType        UserType
 	username        string
@@ -218,6 +219,7 @@ func NewUser(id UserID, userType UserType, username string) *User {
 	}
 	user.refreshProfileDefaults()
 	user.refreshStorageDefaults()
+	user.refreshShareDefaults()
 	return user
 }
 
@@ -238,6 +240,7 @@ func NewGitHubUser(id UserID, username, email string, githubInfo *GitHubUserInfo
 	}
 	user.refreshProfileDefaults()
 	user.refreshStorageDefaults()
+	user.refreshShareDefaults()
 	return user
 }
 
@@ -257,6 +260,7 @@ func NewServiceAccountUser(id UserID, teamID string, permissions []Permission) *
 	}
 	user.refreshProfileDefaults()
 	user.refreshStorageDefaults()
+	user.refreshShareDefaults()
 	return user
 }
 
@@ -375,6 +379,7 @@ func (u *User) SetPermissions(permissions []Permission) {
 	copy(u.permissions, permissions)
 	u.refreshProfileDefaults()
 	u.refreshStorageDefaults()
+	u.refreshShareDefaults()
 }
 
 // AddPermission adds a permission to the user
@@ -388,6 +393,7 @@ func (u *User) AddPermission(permission Permission) {
 	u.permissions = append(u.permissions, permission)
 	u.refreshProfileDefaults()
 	u.refreshStorageDefaults()
+	u.refreshShareDefaults()
 }
 
 // RemovePermission removes a permission from the user
@@ -397,6 +403,7 @@ func (u *User) RemovePermission(permission Permission) {
 			u.permissions = append(u.permissions[:i], u.permissions[i+1:]...)
 			u.refreshProfileDefaults()
 			u.refreshStorageDefaults()
+			u.refreshShareDefaults()
 			return
 		}
 	}
@@ -439,6 +446,9 @@ func (u *User) Activate() error {
 
 // HasPermission checks if the user has a specific permission
 func (u *User) HasPermission(permission Permission) bool {
+	if slices.Contains(SharePermissions(), permission) {
+		return (!u.namedAPIToken && u.IsAdmin()) || slices.Contains(u.permissions, permission) || slices.Contains(u.shareDefaults, permission)
+	}
 	if slices.Contains(StoragePermissions(), permission) {
 		return (!u.namedAPIToken && u.IsAdmin()) || slices.Contains(u.permissions, permission) || slices.Contains(u.storageDefaults, permission)
 	}

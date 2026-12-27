@@ -2379,7 +2379,7 @@ func (c *SessionController) canAccessRuntime(ctx echo.Context, owner, scope, tea
 	if authz != nil && authz.CanAccessResource(owner, scope, team) {
 		return true
 	}
-	if c.shareController == nil || !c.shareController.allowsRuntime(ctx, ctx.Param("sessionId")) {
+	if c.shareController == nil || !c.shareController.allowsRuntime(ctx, ctx.Param("sessionId")) || !c.shareController.recheck(ctx, owner, scope, team) {
 		return false
 	}
 	ctx.Response().Before(func() {
@@ -2393,7 +2393,7 @@ func (c *SessionController) runtimeSessionRoute(ctx echo.Context, lookup func(co
 	requestCtx := ctx.Request().Context()
 	route, err := lookup(requestCtx, sessionID)
 	if route == nil && err == nil && c.shareController != nil && c.shareController.allowsRuntime(ctx, sessionID) {
-		return getSharedSessionRoute(requestCtx, c.sessionRouteRepo, sessionID)
+		return getSharedSessionRoute(ctx, c.sessionRouteRepo, sessionID)
 	}
 	return route, err
 }
@@ -2536,6 +2536,9 @@ func (c *SessionController) routeToSession(ctx echo.Context) error {
 	proxy.Director = func(req *http.Request) {
 		originalDirector(req)
 
+		if _, shared := ctx.Get(runtimeGrantKey).(auth.ShareRuntimeGrant); shared {
+			stripShareCredentials(req.Header)
+		}
 		// Remove session ID from path before forwarding
 		originalPath := req.URL.Path
 		pathParts := strings.SplitN(originalPath, "/", 3)
@@ -2608,6 +2611,9 @@ func (c *SessionController) routeToSession(ctx echo.Context) error {
 		http.Error(w, "Bad Gateway", http.StatusBadGateway)
 	}
 
+	if c.shareController != nil && !c.shareController.recheck(ctx, session.UserID(), string(session.Scope()), session.TeamID()) {
+		return echo.ErrForbidden
+	}
 	proxy.ServeHTTP(w, req)
 	return nil
 }
@@ -2717,6 +2723,12 @@ func (c *SessionController) routeToRemoteSessionRequest(ctx echo.Context, route 
 	}
 	req.Header = ctx.Request().Header.Clone()
 	telemetry.InjectHTTP(ctx.Request().Context(), req)
+	if _, shared := ctx.Get(runtimeGrantKey).(auth.ShareRuntimeGrant); shared {
+		if route.SessionID != sessionID || !c.shareController.recheck(ctx, route.UserID, route.Scope, route.TeamID) {
+			return echo.ErrForbidden
+		}
+		stripShareCredentials(req.Header)
+	}
 	resp, tunnelErr := c.esmControlTunnel.Do(ctx.Request().Context(), route.SessionID, route.SessionID, route.RemoteSessionID, req)
 	if tunnelErr != nil {
 		return echo.NewHTTPError(http.StatusBadGateway, tunnelErr.Error())

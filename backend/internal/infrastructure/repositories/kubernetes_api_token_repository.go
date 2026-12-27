@@ -55,7 +55,8 @@ const (
 	settingsSecretPermissionVersion      = 9
 	sandboxPolicyPermissionVersion       = 10
 	storagePermissionVersion             = 11
-	explicitAPITokenPermissionVersion    = storagePermissionVersion
+	sharePermissionVersion               = 15
+	explicitAPITokenPermissionVersion    = sharePermissionVersion
 )
 
 // apiTokenMetadataJSON is the JSON representation of token metadata stored in
@@ -329,6 +330,9 @@ func (r *KubernetesAPITokenRepository) fromSecret(secret *corev1.Secret) (*entit
 		perms[i] = entities.Permission(p)
 	}
 
+	if meta.PermissionVersion < sharePermissionVersion {
+		perms = entities.InheritLegacySharePermissions(perms)
+	}
 	if meta.PermissionVersion < storagePermissionVersion {
 		perms = entities.InheritLegacyStoragePermissions(perms)
 	}

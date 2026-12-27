@@ -48,6 +48,7 @@ func legacyProfilePermission(permission Permission) Permission {
 // MarkNamedAPIToken makes the authenticated user's permissions explicit.
 func (u *User) MarkNamedAPIToken() {
 	u.namedAPIToken = true
+	u.shareDefaults = nil
 	u.storageDefaults = nil
 	u.profileDefaults = nil
 }

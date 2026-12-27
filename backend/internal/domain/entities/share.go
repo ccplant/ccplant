@@ -19,13 +19,14 @@ func (m SessionShareMode) Valid() bool {
 
 // SessionShare represents a shared session link
 type SessionShare struct {
-	token     string
-	sessionID string
-	createdBy string
-	createdAt time.Time
-	expiresAt *time.Time
-	Mode      SessionShareMode
-	TeamID    string
+	token                                   string
+	sessionID                               string
+	createdBy                               string
+	createdAt                               time.Time
+	expiresAt                               *time.Time
+	Mode                                    SessionShareMode
+	TeamID                                  string
+	SessionOwner, SessionScope, SessionTeam string
 }
 
 // NewSessionShare creates a new SessionShare

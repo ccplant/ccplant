@@ -519,7 +519,7 @@ func TestUpdateSessionAnnotationsRejectsUnauthorizedRoutedSession(t *testing.T) 
 }
 
 func (t *directRuntimeTunnel) IsConnected(_ context.Context, managerID string) bool {
-	return managerID == "public-id"
+	return managerID == "public-id" || managerID == "shared-id"
 }
 
 func (t *directRuntimeTunnel) Do(_ context.Context, managerID, _, _ string, req *http.Request) (*http.Response, error) {
@@ -1365,7 +1365,7 @@ func TestSharedSessionUsesEncryptedDirectRuntimeRoute(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, store.Close()) })
 
-	const namespace, sessionID, teamID = "test", "public-id", "team-a"
+	const namespace, sessionID, teamID = "test", "shared-id", "team-a"
 	client := kvstore.NewKubernetesAdapter(fake.NewSimpleClientset(), store)
 	routes := infrarepos.NewKubernetesSessionRouteRepository(client, namespace)
 	shares := infrarepos.NewKubernetesShareRepository(client, namespace)
@@ -1379,7 +1379,27 @@ func TestSharedSessionUsesEncryptedDirectRuntimeRoute(t *testing.T) {
 	}))
 	share := entities.NewSessionShare(sessionID, "owner")
 	share.TeamID, share.Mode = teamID, entities.ShareReadWrite
-	require.NoError(t, shares.Save(share))
+	authenticate := func(c echo.Context, u *entities.User) {
+		c.Request().Header.Set("X-API-Key", "test-share")
+		require.NoError(t, auth.AuthMiddleware(&config.Config{}, sandboxDomainAuthService{user: u})(func(echo.Context) error { return nil })(c))
+	}
+	owner := entities.NewUser("owner", entities.UserTypeRegular, "owner")
+	owner.AddPermission(entities.PermissionSessionUpdate)
+	owner.SetResolvedTeamIDs([]string{teamID})
+	ownerRequest := echo.New().NewContext(httptest.NewRequest(http.MethodPost, "/", nil), httptest.NewRecorder())
+	authenticate(ownerRequest, owner)
+	ownerCtx := ownerRequest.Request().Context()
+	target := auth.ShareTarget{ID: sessionID, Owner: "owner", Scope: "user"}
+	write, ok := auth.AuthorizeShareWrite(ownerCtx, target, nil, share)
+	require.True(t, ok)
+	require.NoError(t, shares.Save(ownerCtx, share, write))
+	view, ok := auth.AuthorizeShareView(ownerCtx, sessionID)
+	require.True(t, ok)
+	_, err = shares.FindBySessionID(ownerCtx, sessionID, view)
+	require.ErrorIs(t, err, repositories.ErrShareNotFound)
+	_, err = shares.FindForChange(ownerCtx, sessionID, view)
+	require.ErrorIs(t, err, repositories.ErrShareNotFound)
+	require.ErrorIs(t, shares.Save(ownerCtx, share, write), repositories.ErrShareConflict)
 
 	// Use a cold route cache, as when a recipient reaches a different API replica.
 	routes = infrarepos.NewKubernetesSessionRouteRepository(client, namespace)
@@ -1406,7 +1426,7 @@ func TestSharedSessionUsesEncryptedDirectRuntimeRoute(t *testing.T) {
 		reqCtx := echo.New().NewContext(req, rec)
 		reqCtx.SetParamNames("sessionId")
 		reqCtx.SetParamValues(sessionID)
-		reqCtx.Set("internal_user", member)
+		authenticate(reqCtx, member)
 		reqCtx.Set("authz_context", &auth.AuthorizationContext{
 			User: member, PersonalScope: auth.PersonalScopeAuth{UserID: string(member.ID())},
 		})
@@ -1428,7 +1448,20 @@ func TestSharedSessionUsesEncryptedDirectRuntimeRoute(t *testing.T) {
 	require.Equal(t, http.StatusOK, response.Code)
 	require.Equal(t, "/rpc", tunnel.path)
 
-	require.NoError(t, shares.Delete(sessionID))
+	lookup, ok := auth.AuthorizeShareSettings(ownerCtx, target, entities.PermissionShareRevoke)
+	require.True(t, ok)
+	revoke, ok := auth.AuthorizeShareRevoke(ownerCtx, lookup, share)
+	require.True(t, ok)
+	replacement := entities.NewSessionShare(sessionID, "owner")
+	replacement.Mode, replacement.TeamID = entities.ShareReadOnly, teamID
+	rotate, ok := auth.AuthorizeShareWrite(ownerCtx, target, share, replacement)
+	require.True(t, ok)
+	require.NoError(t, shares.Save(ownerCtx, replacement, rotate))
+	require.ErrorIs(t, shares.Delete(ownerCtx, sessionID, revoke), repositories.ErrShareConflict)
+	require.ErrorIs(t, shares.Save(ownerCtx, replacement, rotate), repositories.ErrShareConflict)
+	revoke, ok = auth.AuthorizeShareRevoke(ownerCtx, lookup, replacement)
+	require.True(t, ok)
+	require.NoError(t, shares.Delete(ownerCtx, sessionID, revoke))
 	revoked, _ := request(http.MethodGet, "/"+sessionID+"/messages", "")
 	httpError := new(echo.HTTPError)
 	require.ErrorAs(t, controller.RouteToSession(revoked), &httpError)
