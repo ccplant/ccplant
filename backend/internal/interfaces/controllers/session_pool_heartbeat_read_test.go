@@ -95,9 +95,9 @@ func TestSessionManagerHeartbeatReadsAllocationsOnceWithoutSettings(t *testing.T
 	require.Len(t, response.AllocatedRunnerIDs, sessions)
 	require.Len(t, response.AllocatedRunnerPolicies, sessions)
 	for runnerID, policy := range response.AllocatedRunnerPolicies {
-		require.Equal(t, "alice", policy.UserID, runnerID)
+		require.Empty(t, policy.UserID, runnerID)
 		require.Equal(t, 30, policy.AutoSuspendMinutes, runnerID)
-		require.NotEmpty(t, policy.ID, runnerID)
+		require.Empty(t, policy.ID, runnerID)
 	}
 	require.Len(t, response.Pools, 1)
 	require.Equal(t, sessions, response.Pools[0].TotalRunners)

@@ -83,3 +83,14 @@ func (p AuthenticatedPrincipal) AuditTeam() (string, bool) {
 func (p AuthenticatedPrincipal) ManagerAdmin() bool {
 	return p.snapshot != nil && p.snapshot.managerAdmin && !p.snapshot.teamOnly && !p.snapshot.tokenService
 }
+
+func (p AuthenticatedPrincipal) ManagerSettingsTeams() []string {
+	if !p.HasPermission(entities.PermissionSessionManagerAvailable) {
+		return nil
+	}
+	var ids []string
+	for _, t := range p.snapshot.githubTeams {
+		ids = append(ids, t.Organization+"/"+t.TeamSlug)
+	}
+	return ids
+}

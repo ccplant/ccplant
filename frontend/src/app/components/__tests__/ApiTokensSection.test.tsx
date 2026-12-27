@@ -333,6 +333,7 @@ describe('ApiTokensSection — create (POST /api-tokens)', () => {
       'audit_event:retention_read',
       'audit_event:retention_update',
       'session_manager:register',
+      'session_manager:available',
       'session_manager:list',
       'session_manager:read',
       'session_manager:update',

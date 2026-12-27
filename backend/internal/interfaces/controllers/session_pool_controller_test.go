@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/services"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -27,6 +26,7 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/repositories"
 	infra "github.com/takutakahashi/agentapi-proxy/internal/infrastructure/sessionrunner"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/services"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/config"
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
@@ -2638,5 +2638,33 @@ func TestPoolGrantRequestBoundary(t *testing.T) {
 	ctx.SetRequest(req)
 	if saved.matches(c, ctx, "p") {
 		t.Fatal("lock expired")
+	}
+}
+
+func TestManagerCheckpointDoesNotAuthorizeExecution(t *testing.T) {
+	client := fake.NewSimpleClientset()
+	f := newPersistenceFixture(infra.NewStore(kvstore.NewKubernetesStore(client), "test"))
+	requireNoError(t, f.CreateManager(context.Background(), &core.Manager{ID: "m", Enabled: true}))
+	routes := repositories.NewKubernetesSessionRouteRepository(client, "test")
+	route := &portrepos.SessionRoute{SessionID: "s", RemoteSessionID: "runner", ManagerID: "m", UserID: "alice"}
+	f.add(t, routes, route)
+	c := NewSessionRuntimeController(&runtimeControllerStore{}, routes).WithRunnerStore(f)
+	req := httptest.NewRequest(http.MethodPost, "/?generation=1", nil)
+	proof := sessionsettings.CheckpointCredential(route.RuntimeTokenHash, "m", "s", 1)
+	req.Header.Set("X-Checkpoint-Token", proof)
+	ctx := echo.New().NewContext(req, httptest.NewRecorder())
+	ctx.SetParamNames("sessionId")
+	ctx.SetParamValues("s")
+	if _, status := c.checkpointRoute(ctx); status != http.StatusOK {
+		t.Fatal(status)
+	}
+	req.Header.Set("Authorization", "Bearer "+proof)
+	if _, status := AuthorizeSessionRuntimeCredential(ctx, routes); status == http.StatusOK {
+		t.Fatal("checkpoint authorized execution")
+	}
+	req.Header.Del("Authorization")
+	f.allocations["s"].Generation++
+	if _, status := c.checkpointRoute(ctx); status == http.StatusOK {
+		t.Fatal("stale checkpoint")
 	}
 }

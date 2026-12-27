@@ -3,6 +3,7 @@ package entities
 import "slices"
 
 const (
+	PermissionSessionManagerAvailable Permission = "session_manager:available"
 	PermissionSessionManagerRegister  Permission = "session_manager:register"
 	PermissionSessionManagerList      Permission = "session_manager:list"
 	PermissionSessionManagerRead      Permission = "session_manager:read"
@@ -16,7 +17,7 @@ const (
 )
 
 func SessionManagerPermissions() []Permission {
-	return []Permission{PermissionSessionManagerRegister, PermissionSessionManagerList, PermissionSessionManagerRead, PermissionSessionManagerUpdate, PermissionSessionManagerDelete, PermissionSessionManagerRotate, PermissionSessionManagerLogs, PermissionSessionManagerRestart, PermissionSessionManagerUpgrade, PermissionSessionManagerAdminLogs}
+	return []Permission{PermissionSessionManagerAvailable, PermissionSessionManagerRegister, PermissionSessionManagerList, PermissionSessionManagerRead, PermissionSessionManagerUpdate, PermissionSessionManagerDelete, PermissionSessionManagerRotate, PermissionSessionManagerLogs, PermissionSessionManagerRestart, PermissionSessionManagerUpgrade, PermissionSessionManagerAdminLogs}
 }
 
 // Inert permission names stored before v31 cannot confer access.
@@ -24,6 +25,9 @@ func InheritLegacySessionManagerPermissions(input []Permission, admin bool) []Pe
 	out := slices.DeleteFunc(slices.Clone(input), func(p Permission) bool { return slices.Contains(SessionManagerPermissions(), p) })
 	if admin {
 		return append(out, SessionManagerPermissions()...)
+	}
+	if slices.Contains(input, PermissionSettingsList) {
+		out = append(out, PermissionSessionManagerAvailable)
 	}
 	if slices.Contains(input, PermissionSessionRead) {
 		out = append(out, PermissionSessionManagerList, PermissionSessionManagerRead, PermissionSessionManagerLogs)

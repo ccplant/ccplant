@@ -173,19 +173,23 @@ func (c *SessionPoolController) persistenceRoute(ctx echo.Context) (*portrepos.S
 	if status != http.StatusOK || len(req.Header.Values("Authorization")) != 1 || len(ctx.QueryParams()["generation"]) != 1 {
 		return nil, echo.NewHTTPError(http.StatusUnauthorized)
 	}
+	return verifyPersistenceAssignment(ctx, c.store, route, ctx.Param("id"))
+}
+func verifyPersistenceAssignment(ctx echo.Context, store core.Store, route *portrepos.SessionRoute, managerID string) (*portrepos.SessionRoute, error) {
+	req := ctx.Request()
 	denied := echo.NewHTTPError(http.StatusForbidden)
-	if route.SessionID == "" || route.SessionID != ctx.Param("sessionId") || route.ManagerID == "" || route.ManagerID != ctx.Param("id") || route.RemoteSessionID == "" || route.Generation <= 0 || route.Pool == "" || route.DeletionRequestID != "" {
+	if store == nil || route == nil || route.Transport != portrepos.SessionRouteTransportDirectRuntime || route.SessionID == "" || route.SessionID != ctx.Param("sessionId") || route.ManagerID == "" || route.ManagerID != managerID || route.RemoteSessionID == "" || route.Generation <= 0 || route.Pool == "" || route.DeletionRequestID != "" {
 		return nil, denied
 	}
-	m, err := c.store.GetManager(req.Context(), route.ManagerID)
+	m, err := store.GetManager(req.Context(), route.ManagerID)
 	if err != nil || m == nil || !m.Enabled || m.ID != route.ManagerID || verifySessionRunnerToken(m.ConnectionTokenHash, bearerToken(req)) {
 		return nil, denied
 	}
-	a, err := c.store.GetAllocation(req.Context(), route.SessionID)
+	a, err := store.GetAllocation(req.Context(), route.SessionID)
 	if err != nil || a == nil || a.SessionID != route.SessionID || a.Generation != route.Generation || a.ManagerID != route.ManagerID || a.Pool != route.Pool || a.RunnerID != route.RemoteSessionID || a.RuntimeTokenHash != route.RuntimeTokenHash || (a.Status != core.AllocationRunning && a.Status != core.AllocationClaimed) {
 		return nil, denied
 	}
-	r, err := c.store.GetRunner(req.Context(), a.RunnerID)
+	r, err := store.GetRunner(req.Context(), a.RunnerID)
 	if err != nil || r == nil || r.ID != a.RunnerID || r.ManagerID != a.ManagerID || r.Pool != a.Pool || (r.Status != core.RunnerRunning && r.Status != core.RunnerClaiming) {
 		return nil, denied
 	}

@@ -39,6 +39,9 @@ func TestSessionManagerPermissions(t *testing.T) {
 		return owner.WithBearer(tok.PlaintextToken), path
 	}
 	legacy, _ := issue("", "admin", "session:create", "session:read")
+	available, _ := issue("", "settings:list", "session_manager:available")
+	request(t, available, "GET", "/settings/managers", nil, nil, 200)
+	request(t, legacy, "GET", "/settings/managers", nil, nil, 403)
 	request(t, legacy, http.MethodGet, base, nil, nil, 403)
 	request(t, legacy, "POST", base+"/registration-tokens", map[string]string{"name": "fixture"}, nil, 403)
 	personal, _ := issue("", "session_manager:register", "session_manager:read", "session_manager:list", "session_manager:update", "session_manager:rotate", "session_manager:delete")
