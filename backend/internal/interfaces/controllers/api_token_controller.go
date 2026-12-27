@@ -136,14 +136,12 @@ func (c *APITokenController) Create(ctx echo.Context) error {
 		perms = append(perms, entities.Permission(p))
 	}
 	if len(perms) == 0 {
-		// Derive a safe default from the caller's own session permissions so a
-		// token is never granted a permission the caller does not have (e.g. a
-		// read-only caller must not silently receive session:delete). The
-		// use case still re-validates that every permission is a subset of the
-		// caller's permissions.
-		perms = deriveDefaultPermissions(user)
+		actor, ok := auth.AuthenticatedPrincipalFromContext(ctx.Request().Context())
+		if !ok || !actor.HasPermission(entities.PermissionAPITokenIssue) {
+			return echo.NewHTTPError(http.StatusForbidden, "access denied")
+		}
+		perms = deriveDefaultPermissions(actor)
 	}
-
 	var expiresAt *time.Time
 	if req.ExpiresAt != nil && *req.ExpiresAt != "" {
 		t, err := time.Parse(time.RFC3339, *req.ExpiresAt)
@@ -154,7 +152,6 @@ func (c *APITokenController) Create(ctx echo.Context) error {
 	}
 
 	out, err := c.createUC.Execute(ctx.Request().Context(), &apitokenuc.CreateAPITokenInput{
-		Caller:      user,
 		Name:        name,
 		Scope:       internalScope,
 		TeamID:      req.TeamID,
@@ -188,7 +185,6 @@ func (c *APITokenController) List(ctx echo.Context) error {
 	teamID := ctx.QueryParam("team_id")
 
 	out, err := c.listUC.Execute(ctx.Request().Context(), &apitokenuc.ListAPITokenInput{
-		Caller: user,
 		Scope:  internalScope,
 		TeamID: teamID,
 	})
@@ -216,10 +212,12 @@ func (c *APITokenController) Get(ctx echo.Context) error {
 	}
 
 	out, err := c.getUC.Execute(ctx.Request().Context(), &apitokenuc.GetAPITokenInput{
-		Caller:  user,
 		TokenID: tokenID,
 	})
 	if err != nil {
+		if errors.Is(err, auth.ErrAPITokenDenied) {
+			return echo.NewHTTPError(http.StatusForbidden, "access denied")
+		}
 		if errors.Is(err, entities.ErrAPITokenNotFound) {
 			// Uniform 404: never reveal whether the token exists in another scope.
 			return echo.NewHTTPError(http.StatusNotFound, "api token not found")
@@ -247,9 +245,14 @@ func (c *APITokenController) Delete(ctx echo.Context) error {
 	}
 
 	if err := c.deleteUC.Execute(ctx.Request().Context(), &apitokenuc.DeleteAPITokenInput{
-		Caller:  user,
 		TokenID: tokenID,
 	}); err != nil {
+		if errors.Is(err, auth.ErrAPITokenDenied) {
+			return echo.NewHTTPError(http.StatusForbidden, "access denied")
+		}
+		if errors.Is(err, entities.ErrAPITokenConflict) {
+			return echo.NewHTTPError(http.StatusConflict, "token changed")
+		}
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to delete api token")
 	}
 	return ctx.NoContent(http.StatusNoContent)
@@ -258,14 +261,11 @@ func (c *APITokenController) Delete(ctx echo.Context) error {
 // mapCreateError translates use-case authorization/validation errors into HTTP
 // statuses without leaking internal details.
 func (c *APITokenController) mapCreateError(err error) error {
+	if errors.Is(err, auth.ErrAPITokenDenied) {
+		return echo.NewHTTPError(http.StatusForbidden, "access denied")
+	}
 	msg := err.Error()
 	switch {
-	case contains(msg, "not a member"):
-		return echo.NewHTTPError(http.StatusForbidden, "access denied")
-	case contains(msg, "not granted to the caller"):
-		return echo.NewHTTPError(http.StatusForbidden, "requested permissions exceed caller permissions")
-	case contains(msg, "service accounts cannot create"):
-		return echo.NewHTTPError(http.StatusForbidden, "access denied")
 	case contains(msg, "team_id is required"):
 		return echo.NewHTTPError(http.StatusBadRequest, "team_id is required for team-scoped tokens")
 	case contains(msg, "invalid scope"):
@@ -279,10 +279,11 @@ func (c *APITokenController) mapCreateError(err error) error {
 
 // mapListError translates list use-case errors into HTTP statuses.
 func (c *APITokenController) mapListError(err error) error {
+	if errors.Is(err, auth.ErrAPITokenDenied) {
+		return echo.NewHTTPError(http.StatusForbidden, "access denied")
+	}
 	msg := err.Error()
 	switch {
-	case contains(msg, "not a member"):
-		return echo.NewHTTPError(http.StatusForbidden, "access denied")
 	case contains(msg, "team_id is required"):
 		return echo.NewHTTPError(http.StatusBadRequest, "team_id is required for team-scoped tokens")
 	case contains(msg, "invalid scope"):
@@ -340,7 +341,7 @@ func internalScopeToPublic(internal string) string {
 // session permissions. The result may be empty if the caller holds none of the
 // session permissions, in which case the use case rejects the request with a
 // 400 (permissions cannot be empty) rather than silently over-granting.
-func deriveDefaultPermissions(user *entities.User) []entities.Permission {
+func deriveDefaultPermissions(actor auth.AuthenticatedPrincipal) []entities.Permission {
 	sessionPerms := []entities.Permission{
 		entities.PermissionSessionCreate,
 		entities.PermissionSessionRead,
@@ -349,7 +350,7 @@ func deriveDefaultPermissions(user *entities.User) []entities.Permission {
 	}
 	out := make([]entities.Permission, 0, len(sessionPerms))
 	for _, p := range sessionPerms {
-		if user.HasPermission(p) {
+		if actor.CanDelegateTokenPermission(p) {
 			out = append(out, p)
 		}
 	}

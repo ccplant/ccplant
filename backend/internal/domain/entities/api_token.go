@@ -39,10 +39,12 @@ var ErrAPITokenAlreadyExists = errors.New("api token already exists")
 // is returned to the caller exactly once, on creation. It must never be logged
 // or returned by list/get operations.
 type APIToken struct {
+	revision                          string
 	legacyGoogleConnectionPermissions bool
 	legacyGitHubConnectionPermissions bool
 	legacyLocalUserPermissions        bool
 	legacySharePermissions            bool
+	legacyAPITokenPermissions         bool
 	legacyCodexPermissions            bool
 	legacyTeamPermissions             bool
 	legacySessionSecretPermissions    bool
@@ -189,13 +191,13 @@ func (t *APIToken) IsExpiredAt(now time.Time) bool {
 }
 
 // HasPermission reports whether the token grants the given permission. The
-// admin permission grants everything.
+// legacy admin shortcut does not apply to token management.
 func (t *APIToken) HasPermission(p Permission) bool {
-	if slices.Contains(CodexPermissions(), p) {
+	if slices.Contains(CodexPermissions(), p) || slices.Contains(APITokenPermissions(), p) || slices.Contains(OneTimeSecretPermissions(), p) {
 		return slices.Contains(t.permissions, p)
 	}
 	for _, perm := range t.permissions {
-		if perm == p || perm == PermissionAdmin {
+		if perm == p || (perm == PermissionAdmin && GoogleConnectionLegacyPermission(p) == "") {
 			return true
 		}
 	}
@@ -306,10 +308,12 @@ func (t *APIToken) HasLegacyCredentialPermissions() bool {
 }
 
 func (t *APIToken) MarkLegacySharePermissions()             { t.legacySharePermissions = true }
-func (t *APIToken) MarkLegacyCodexPermissions()             { t.legacyCodexPermissions = true }
+func (t *APIToken) MarkLegacyAPITokenPermissions()          { t.legacyAPITokenPermissions = true }
 func (t *APIToken) MarkLegacyTeamPermissions()              { t.legacyTeamPermissions = true }
 func (t *APIToken) MarkLegacySessionSecretPermissions()     { t.legacySessionSecretPermissions = true }
 func (t *APIToken) HasLegacySharePermissions() bool         { return t.legacySharePermissions }
+func (t *APIToken) HasLegacyAPITokenPermissions() bool      { return t.legacyAPITokenPermissions }
+func (t *APIToken) MarkLegacyCodexPermissions()             { t.legacyCodexPermissions = true }
 func (t *APIToken) HasLegacyCodexPermissions() bool         { return t.legacyCodexPermissions }
 func (t *APIToken) HasLegacyTeamPermissions() bool          { return t.legacyTeamPermissions }
 func (t *APIToken) HasLegacySessionSecretPermissions() bool { return t.legacySessionSecretPermissions }
@@ -327,6 +331,11 @@ func (t *APIToken) HasLegacySettingsSecretPermissions() bool {
 func (t *APIToken) HasLegacyUserFilePermissions() bool {
 	return t.legacyUserFilePermissions
 }
+
+func (t *APIToken) Revision() string     { return t.revision }
+func (t *APIToken) SetRevision(v string) { t.revision = v }
+
+var ErrAPITokenConflict = errors.New("api token changed")
 
 func (t *APIToken) MarkLegacyLocalUserPermissions()     { t.legacyLocalUserPermissions = true }
 func (t *APIToken) HasLegacyLocalUserPermissions() bool { return t.legacyLocalUserPermissions }

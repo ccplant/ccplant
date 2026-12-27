@@ -402,6 +402,13 @@ scenarios:
       manager_id: ""
       auth_challenge_fixture: false
       manager_namespace: ""
+  - id: api.auth.api-token-permissions
+    category: auth
+    description: 個人・チーム API トークンの権限上限、越境拒否、管理者要件、メタデータと失効を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestAPITokenPermissions
+    timeout: 3m
   - id: api.auth.token-state-machine
     category: auth
     description: API tokenのvalid、期限到達、revoke/delete後の継続拒否を直接検証する
@@ -935,6 +942,18 @@ scenarios:
     kind: go-test
     package: ./scenarios/api
     test: TestSessionSecretPermissions
+    timeout: 8m
+    capabilities: [external-session-manager]
+    parameters:
+      live_session: true
+      pool: ""
+      agent_type: codex-acp
+  - id: api.session.one-time-secret
+    category: session
+    description: 専用セッションの一時 Secret で v19 の操作別権限、期限上限、再認可競合と発行資格の失効を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestOneTimeSecretAuthorization
     timeout: 8m
     capabilities: [external-session-manager]
     parameters:

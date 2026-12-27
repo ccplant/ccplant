@@ -6858,7 +6858,7 @@
     "/api-tokens": {
       "get": {
         "summary": "List API tokens",
-        "description": "Lists named API tokens accessible to the authenticated user. Personal (user-scoped) tokens are strictly owner-only. Team-scoped tokens are visible to team members. The plaintext secret is never returned; each item only exposes a short token_prefix.",
+        "description": "Requires api_token:list. Lists named API tokens accessible to the authenticated user. Personal (user-scoped) tokens are strictly owner-only. Team-scoped tokens are visible to team members. The plaintext secret is never returned; each item only exposes a short token_prefix.",
         "operationId": "listAPITokens",
         "tags": [
           "API Tokens"
@@ -6876,7 +6876,7 @@
             "name": "scope",
             "in": "query",
             "required": false,
-            "description": "Filter by scope: 'personal' or 'team'. Omit to return both the caller's personal tokens and tokens for teams the caller belongs to.",
+            "description": "Filter by scope: 'personal' or 'team'. Defaults to personal. Service accounts must specify team scope and their own team ID.",
             "schema": {
               "type": "string",
               "enum": [
@@ -6916,7 +6916,7 @@
       },
       "post": {
         "summary": "Create an API token",
-        "description": "Creates a new named, revocable API token. Personal tokens authenticate as the owner; team tokens authenticate as a team-scoped service account. The plaintext secret is returned exactly once in the response. The response carries Cache-Control: no-store. Requested permissions cannot be broader than the caller's permissions; when omitted they default to the caller's own session permissions (never granting a permission the caller lacks). Team tokens require team membership (admins qualify). Name is required (1..64 characters after trimming). Scope uses the public vocabulary 'personal' (default) or 'team'.",
+        "description": "Requires api_token:issue. Creates a new named, revocable API token. Personal tokens authenticate as the owner; team tokens authenticate as a team-scoped service account. The plaintext secret is returned exactly once in the response. The response carries Cache-Control: no-store. Requested permissions cannot be broader than the caller's permissions; when omitted they default to the caller's own session permissions (never granting a permission the caller lacks). Team tokens require team membership (admins qualify). Name is required (1..64 characters after trimming). Scope uses the public vocabulary 'personal' (default) or 'team'.",
         "operationId": "createAPIToken",
         "tags": [
           "API Tokens"
@@ -6974,7 +6974,7 @@
     "/api-tokens/{tokenId}": {
       "get": {
         "summary": "Get an API token",
-        "description": "Returns metadata for a single API token. The plaintext secret is never returned. A 404 is returned both when the token does not exist and when the caller is not authorized to view it, so existence across scopes is not leaked.",
+        "description": "Requires api_token:read. Returns metadata for a single API token. The plaintext secret is never returned. A 404 is returned both when the token does not exist and when the caller is not authorized to view it, so existence across scopes is not leaked.",
         "operationId": "getAPIToken",
         "tags": [
           "API Tokens"
@@ -7019,7 +7019,7 @@
       },
       "delete": {
         "summary": "Delete an API token",
-        "description": "Deletes (revokes) an API token. Personal tokens can only be deleted by the owner. Team tokens can be deleted by the creator or an admin. The operation is idempotent: a 204 is returned for nonexistent or not-authorized token IDs without leaking whether the token exists in another scope. Revocation takes effect immediately on the replica handling the delete (in-memory auth map); across other replicas it is eventually consistent via periodic reconciliation with the token store. Global immediate cross-replica revocation is not guaranteed.",
+        "description": "Requires api_token:revoke. Deletes (revokes) an API token. Personal tokens can only be deleted by the owner. Team tokens can be deleted by the creator within the team or an admin. The operation is idempotent: a 204 is returned for nonexistent or not-authorized token IDs without leaking whether the token exists in another scope. Revocation takes effect immediately on the replica handling the delete (in-memory auth map); across other replicas it is eventually consistent via periodic reconciliation with the token store. Global immediate cross-replica revocation is not guaranteed.",
         "operationId": "deleteAPIToken",
         "tags": [
           "API Tokens"
@@ -8813,6 +8813,7 @@
       "post": {
         "summary": "Create an API token for a user principal",
         "operationId": "createAdminUserToken",
+        "description": "Requires administrator role and local_user:token_create.",
         "tags": [
           "Users"
         ],
@@ -8864,6 +8865,7 @@
       "get": {
         "summary": "List API tokens for a user principal",
         "operationId": "listAdminUserTokens",
+        "description": "Requires administrator role and local_user:token_list.",
         "tags": [
           "Users"
         ],
@@ -8907,6 +8909,7 @@
       "delete": {
         "summary": "Revoke an API token for a user principal",
         "operationId": "revokeAdminUserToken",
+        "description": "Requires administrator role and local_user:token_delete.",
         "tags": [
           "Users"
         ],
@@ -12822,6 +12825,10 @@
                 "session_share:revoke",
                 "session_share:view",
                 "session_share:prompt",
+                "api_token:issue",
+                "api_token:list",
+                "api_token:read",
+                "api_token:revoke",
                 "codex_auth:config",
                 "codex_auth:create",
                 "codex_auth:read",

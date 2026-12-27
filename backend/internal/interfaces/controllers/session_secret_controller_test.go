@@ -20,6 +20,8 @@ import (
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/config"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
@@ -83,7 +85,7 @@ func TestSessionSecretCreateAndConsumeOnce(t *testing.T) {
 	createCtx := e.NewContext(createReq, createRec)
 	createCtx.SetParamNames("sessionId")
 	createCtx.SetParamValues("session-1")
-	authenticateSecret(t, createCtx, "user-1", nil, entities.SessionSecretPermissions()...)
+	authenticateSecret(t, createCtx, "user-1", nil, entities.OneTimeSecretPermissions()...)
 	require.NoError(t, controller.Create(createCtx))
 	require.Equal(t, http.StatusCreated, createRec.Code)
 	var created struct {
@@ -117,7 +119,7 @@ func TestSessionSecretCreateAndConsumeOnce(t *testing.T) {
 	listCtx := e.NewContext(listReq, listRec)
 	listCtx.SetParamNames("sessionId")
 	listCtx.SetParamValues("session-1")
-	authenticateSecret(t, listCtx, "user-1", nil, entities.SessionSecretPermissions()...)
+	authenticateSecret(t, listCtx, "user-1", nil, entities.OneTimeSecretPermissions()...)
 	require.NoError(t, controller.List(listCtx))
 	query, ok := client.Actions()[len(client.Actions())-1].(k8stesting.ListAction)
 	require.True(t, ok)
@@ -141,7 +143,7 @@ func TestSessionSecretCreateAndConsumeOnce(t *testing.T) {
 	reauthorizeCtx := e.NewContext(reauthorizeReq, reauthorizeRec)
 	reauthorizeCtx.SetParamNames("sessionId", "secretId")
 	reauthorizeCtx.SetParamValues("session-1", created.SecretID)
-	authenticateSecret(t, reauthorizeCtx, "user-1", nil, entities.SessionSecretPermissions()...)
+	authenticateSecret(t, reauthorizeCtx, "user-1", nil, entities.OneTimeSecretPermissions()...)
 	require.NoError(t, controller.Reauthorize(reauthorizeCtx))
 	require.Equal(t, http.StatusOK, reauthorizeRec.Code)
 	require.NotContains(t, reauthorizeRec.Body.String(), "very-secret")
@@ -170,7 +172,7 @@ func TestSessionSecretDirectRuntimeAuthAndExpiry(t *testing.T) {
 	createCtx := e.NewContext(createReq, createRec)
 	createCtx.SetParamNames("sessionId")
 	createCtx.SetParamValues("session-2")
-	authenticateSecret(t, createCtx, "user-1", nil, entities.SessionSecretPermissions()...)
+	authenticateSecret(t, createCtx, "user-1", nil, entities.OneTimeSecretPermissions()...)
 	require.NoError(t, controller.Create(createCtx))
 	var created struct {
 		SecretID string `json:"secret_id"`
@@ -201,7 +203,7 @@ func TestSessionSecretConsumeNextWithoutID(t *testing.T) {
 	createCtx := e.NewContext(createReq, httptest.NewRecorder())
 	createCtx.SetParamNames("sessionId")
 	createCtx.SetParamValues("session-next")
-	authenticateSecret(t, createCtx, "user-1", nil, entities.SessionSecretPermissions()...)
+	authenticateSecret(t, createCtx, "user-1", nil, entities.OneTimeSecretPermissions()...)
 	require.NoError(t, controller.Create(createCtx))
 
 	consume := func() *httptest.ResponseRecorder {
@@ -377,7 +379,7 @@ func TestSessionSecretRequestScopeAndGeneration(t *testing.T) {
 		authenticateSecret(t, ctx, id, teams, perms...)
 		return ctx
 	}
-	list := entities.PermissionSessionSecretList
+	list := entities.PermissionOneTimeSecretList
 	ctx := newCtx("alice", nil, list)
 	g, err := issueHuman[listSecrets](c, ctx)
 	require.NoError(t, err)
@@ -406,7 +408,7 @@ func TestSessionSecretReplacementDuringConsume(t *testing.T) {
 	ctx.Request().Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
 	ctx.SetParamNames("sessionId")
 	ctx.SetParamValues("s")
-	authenticateSecret(t, ctx, "alice", nil, entities.PermissionSessionSecretCreate)
+	authenticateSecret(t, ctx, "alice", nil, entities.PermissionOneTimeSecretCreate)
 	require.NoError(t, c.Create(ctx))
 	client.PrependReactor("list", "secrets", func(k8stesting.Action) (bool, runtime.Object, error) {
 		route.Generation = 2
@@ -441,4 +443,95 @@ func TestSessionSecretRunnerGrant(t *testing.T) {
 		change(&b)
 		require.False(t, g.allows(req, &b, now))
 	}
+}
+
+func TestSessionSecretExpiryDuringCommit(t *testing.T) {
+	for _, next := range []bool{false, true} {
+		t.Run(fmt.Sprintf("next=%v", next), func(t *testing.T) {
+			client := fake.NewSimpleClientset()
+			now := time.Now().UTC()
+			session := entities.NewProxySession("session", "owner", entities.ScopeUser, "", nil, now)
+			controller := NewSessionSecretController(client, "test", oneTimeSecretManagerStub{session: session, token: "runtime"}, nil)
+			controller.now = func() time.Time { return now }
+			req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"value":"fixture","expires_in_seconds":1}`))
+			req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+			rec := httptest.NewRecorder()
+			ctx := echo.New().NewContext(req, rec)
+			ctx.SetParamNames("sessionId")
+			ctx.SetParamValues("session")
+			authenticateSecret(t, ctx, "owner", nil, entities.PermissionSessionSecretCreate)
+			require.Error(t, controller.Create(ctx))
+			authenticateSecret(t, ctx, "owner", nil, entities.PermissionOneTimeSecretCreate)
+			require.NoError(t, controller.Create(ctx))
+			var created struct {
+				ID string `json:"secret_id"`
+			}
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &created))
+			require.NotEmpty(t, created.ID)
+			client.PrependReactor("update", "secrets", func(k8stesting.Action) (bool, runtime.Object, error) {
+				now = now.Add(time.Second)
+				return false, nil, nil
+			})
+			req = httptest.NewRequest(http.MethodGet, "/", nil)
+			req.Header.Set("Authorization", "Bearer runtime")
+			rec = httptest.NewRecorder()
+			ctx = echo.New().NewContext(req, rec)
+			if next {
+				ctx.SetParamNames("sessionId")
+				ctx.SetParamValues("session")
+				require.NoError(t, controller.ConsumeNext(ctx))
+				require.Equal(t, http.StatusNotFound, rec.Code)
+			} else {
+				ctx.SetParamNames("sessionId", "secretId")
+				ctx.SetParamValues("session", created.ID)
+				require.NoError(t, controller.Consume(ctx))
+				require.Equal(t, http.StatusGone, rec.Code)
+			}
+			require.Empty(t, rec.Body.Bytes())
+		})
+	}
+}
+
+func TestSessionSecretSelectionCannotMove(t *testing.T) {
+	now := time.Now().UTC()
+	session := entities.NewProxySession("session", "owner", entities.ScopeUser, "", nil, now)
+	c := NewSessionSecretController(fake.NewSimpleClientset(), "test", oneTimeSecretManagerStub{session: session, token: "runtime"}, nil)
+	newCtx := func() echo.Context {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.Header.Set("Authorization", "Bearer runtime")
+		ctx := echo.New().NewContext(req, httptest.NewRecorder())
+		ctx.SetParamNames("sessionId")
+		ctx.SetParamValues("session")
+		return ctx
+	}
+	ctx := newCtx()
+	grant, ok := issueRuntime[consumeNextSecret](c, ctx)
+	require.True(t, ok)
+	s := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: oneTimeSecretName("session", "a"), UID: "uid", ResourceVersion: "1",
+		Labels:      map[string]string{oneTimeSecretResourceLabel: "true", oneTimeSecretSessionHash: oneTimeSecretSessionLabel("session")},
+		Annotations: map[string]string{oneTimeSecretSessionID: "session", oneTimeSecretID: "a", oneTimeBinding: grant.target.binding(), oneTimeSecretExpiresAt: now.Add(time.Minute).Format(time.RFC3339Nano)}},
+		Data: map[string][]byte{oneTimeSecretValueKey: []byte("fixture")}}
+	use, ok := selectOneTime(grant, s)
+	require.True(t, ok)
+	_, status := use.consume(c, newCtx(), s)
+	require.Equal(t, http.StatusUnauthorized, status)
+	for _, change := range []func(*corev1.Secret){
+		func(x *corev1.Secret) { x.UID = "replacement" },
+		func(x *corev1.Secret) { x.ResourceVersion = "2" },
+		func(x *corev1.Secret) {
+			x.Annotations[oneTimeSecretExpiresAt] = now.Add(time.Hour).Format(time.RFC3339Nano)
+		},
+		func(x *corev1.Secret) {
+			x.Name = oneTimeSecretName("session", "b")
+			x.Annotations[oneTimeSecretID] = "b"
+		},
+		func(x *corev1.Secret) { x.Labels[oneTimeSecretResourceLabel] = "false" },
+	} {
+		other := s.DeepCopy()
+		change(other)
+		value, status := use.consume(c, ctx, other)
+		require.Equal(t, http.StatusNotFound, status)
+		require.Empty(t, value)
+	}
+	require.Empty(t, c.client.(*fake.Clientset).Actions())
 }

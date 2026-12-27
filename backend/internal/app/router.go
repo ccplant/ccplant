@@ -593,11 +593,11 @@ func (r *Router) registerCoreRoutes() error {
 	r.echo.DELETE("/sessions/:sessionId", r.handlers.sessionController.DeleteSession)
 	if r.handlers.sessionSecretController != nil {
 		r.echo.GET("/sessions/:sessionId/secrets", r.handlers.sessionSecretController.List,
-			auth.RequireSessionSecret(entities.PermissionSessionSecretList))
+			auth.RequireSessionSecret(entities.PermissionOneTimeSecretList))
 		r.echo.POST("/sessions/:sessionId/secrets", r.handlers.sessionSecretController.Create,
-			auth.RequireSessionSecret(entities.PermissionSessionSecretCreate))
+			auth.RequireSessionSecret(entities.PermissionOneTimeSecretCreate))
 		r.echo.POST("/sessions/:sessionId/secrets/:secretId/reauthorize", r.handlers.sessionSecretController.Reauthorize,
-			auth.RequireSessionSecret(entities.PermissionSessionSecretReauthorize))
+			auth.RequireSessionSecret(entities.PermissionOneTimeSecretReauthorize))
 		r.echo.GET("/internal/session-control/:sessionId/secrets/next", r.handlers.sessionSecretController.ConsumeNext)
 		r.echo.GET("/internal/session-control/:sessionId/secrets/:secretId", r.handlers.sessionSecretController.Consume)
 		r.echo.GET("/internal/session-control/:sessionId/settings-secrets", r.handlers.sessionSecretController.ListAuthorized)
@@ -998,10 +998,10 @@ func (r *Router) registerConditionalRoutes() error {
 	// in Kubernetes mode only, where the API token repository is initialized.
 	if r.handlers.apiTokenController != nil {
 		log.Printf("[ROUTES] Registering API token endpoints...")
-		r.echo.GET("/api-tokens", r.handlers.apiTokenController.List, auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
-		r.echo.POST("/api-tokens", r.handlers.apiTokenController.Create, auth.RequirePermission(entities.PermissionSessionCreate, r.server.container.AuthService))
-		r.echo.GET("/api-tokens/:tokenId", r.handlers.apiTokenController.Get, auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
-		r.echo.DELETE("/api-tokens/:tokenId", r.handlers.apiTokenController.Delete, auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
+		r.echo.GET("/api-tokens", r.handlers.apiTokenController.List)
+		r.echo.POST("/api-tokens", r.handlers.apiTokenController.Create)
+		r.echo.GET("/api-tokens/:tokenId", r.handlers.apiTokenController.Get)
+		r.echo.DELETE("/api-tokens/:tokenId", r.handlers.apiTokenController.Delete)
 		log.Printf("[ROUTES] API token endpoints registered")
 	} else {
 		log.Printf("[ROUTES] API token controller not available, skipping API token routes")

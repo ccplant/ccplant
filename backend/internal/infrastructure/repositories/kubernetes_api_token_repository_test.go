@@ -552,14 +552,15 @@ func TestAPITokenSandboxDomainPermissionVersion(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "org/team", restored.TeamID())
 		if version == sandboxDomainPermissionVersion {
-			want := entities.InheritLegacyStoragePermissions(entities.InheritLegacyTeamPermissions(entities.InheritLegacySharePermissions(permissions), false))
+			want := entities.InheritLegacyStoragePermissions(entities.InheritLegacyTeamPermissions(entities.InheritLegacySharePermissions(entities.InheritLegacyAPITokenPermissions(permissions, false)), false))
 			want = entities.InheritLegacyGoogleConnectionPermissions(want, false)
 			want = entities.InheritLegacySessionSecretPermissions(want, false)
 			want = entities.InheritLegacyCredentialPermissions(want, false)
 			want = entities.InheritLegacySettingsSecretPermissions(want, false)
 			want = entities.InheritLegacyUserFilePermissions(want, false)
 			want = entities.InheritLegacySandboxPolicyPermissions(want, false)
-			require.Equal(t, entities.InheritLegacyCodexPermissions(entities.InheritLegacySlackIdentityPermissions(want, false)), restored.Permissions())
+			want = entities.InheritLegacySlackIdentityPermissions(want, false)
+			require.Equal(t, entities.InheritLegacyCodexPermissions(entities.InheritLegacyOneTimeSecretPermissions(want)), restored.Permissions())
 			require.False(t, restored.HasLegacySandboxDomainPermissions())
 			continue
 		}
@@ -936,7 +937,7 @@ func TestLocalUserPermissionVersion(t *testing.T) {
 }
 func TestGoogleConnectionPermissionVersion(t *testing.T) {
 	repo := NewKubernetesAPITokenRepository(fake.NewSimpleClientset(), "test")
-	secret, err := repo.toSecret(newTestPersonalToken("google", "fixture"))
+	secret, err := repo.toSecret(newTestPersonalToken("google", "fixture-google"))
 	require.NoError(t, err)
 	var meta apiTokenMetadataJSON
 	require.NoError(t, json.Unmarshal(secret.Data[SecretKeyAPITokenMetadata], &meta))
@@ -968,6 +969,87 @@ func TestGoogleConnectionPermissionVersion(t *testing.T) {
 					want = slices.Contains(meta.Permissions, string(entities.GoogleConnectionLegacyPermission(p)))
 				}
 				require.Equal(t, want, tok.HasPermission(p), "v%d mask=%d %s", version, mask, p)
+			}
+		}
+	}
+}
+
+func TestAPITokenManagementVersion(t *testing.T) {
+	repo := NewKubernetesAPITokenRepository(fake.NewSimpleClientset(), "test")
+	secret, err := repo.toSecret(newTestPersonalToken("caller", "fixture-token"))
+	require.NoError(t, err)
+	var m apiTokenMetadataJSON
+	require.NoError(t, json.Unmarshal(secret.Data[SecretKeyAPITokenMetadata], &m))
+	require.Equal(t, explicitAPITokenPermissionVersion, m.PermissionVersion)
+	for v := 0; v <= 18; v++ {
+		m.PermissionVersion = v
+		for _, scope := range []string{"user", "team"} {
+			m.Scope = scope
+			m.TeamID = ""
+			if scope == "team" {
+				m.TeamID = "org/team"
+			}
+			for _, legacy := range []string{"session:read", "session:create", "session:delete", "admin"} {
+				m.Permissions = []string{legacy, "api_token:revoke"}
+				secret.Data[SecretKeyAPITokenMetadata], err = json.Marshal(m)
+				require.NoError(t, err)
+				restored, err := repo.fromSecret(secret)
+				require.NoError(t, err)
+				require.Equal(t, v < 18, restored.HasLegacyAPITokenPermissions())
+				for _, op := range entities.APITokenPermissions() {
+					want := v == 18 && op == entities.PermissionAPITokenRevoke
+					if v < 18 {
+						switch op {
+						case entities.PermissionAPITokenIssue:
+							want = legacy == "session:create"
+						case entities.PermissionAPITokenList, entities.PermissionAPITokenRead, entities.PermissionAPITokenRevoke:
+							want = legacy == "session:read"
+						}
+					}
+					require.Equal(t, want, restored.HasPermission(op), "v%d %s %s %s", v, scope, legacy, op)
+				}
+			}
+		}
+	}
+}
+
+func TestOneTimeSecretPermissionVersions(t *testing.T) {
+	repo := NewKubernetesAPITokenRepository(fake.NewSimpleClientset(), "test")
+	secret, err := repo.toSecret(newTestPersonalToken("reader", "test-reader"))
+	require.NoError(t, err)
+	var meta apiTokenMetadataJSON
+	require.NoError(t, json.Unmarshal(secret.Data[SecretKeyAPITokenMetadata], &meta))
+	require.GreaterOrEqual(t, meta.PermissionVersion, 19)
+	for _, scope := range []entities.APITokenScope{entities.APITokenScopeTeam, entities.APITokenScopeUser} {
+		meta.Scope = string(scope)
+		for version := 0; version <= 19; version++ {
+			meta.PermissionVersion = version
+			for mask := 0; mask < 32; mask++ {
+				meta.Permissions = nil
+				for i, p := range append(entities.SessionSecretPermissions(), entities.PermissionSessionRead, entities.PermissionSessionCreate) {
+					if mask&(1<<i) != 0 {
+						meta.Permissions = append(meta.Permissions, string(p))
+					}
+				}
+				if version < 19 {
+					for _, op := range entities.OneTimeSecretPermissions() {
+						meta.Permissions = append(meta.Permissions, string(op))
+					}
+				}
+				secret.Data[SecretKeyAPITokenMetadata], err = json.Marshal(meta)
+				require.NoError(t, err)
+				got, err := repo.fromSecret(secret)
+				require.NoError(t, err)
+				for i, op := range entities.OneTimeSecretPermissions() {
+					want := version < 19 && mask&(1<<i) != 0
+					if version < 7 {
+						want = mask&16 != 0
+						if i == 0 {
+							want = mask&8 != 0
+						}
+					}
+					require.Equal(t, want, got.HasPermission(op), "scope=%s version=%d mask=%d op=%s", scope, version, mask, op)
+				}
 			}
 		}
 	}

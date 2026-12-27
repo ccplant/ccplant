@@ -34,7 +34,7 @@ CFG
 }
 
 check none
-for gate in request purpose session generation owner lease permission; do
+for gate in request purpose session generation owner lease permission secretID revision deadline; do
   check "$gate" GrantIsCurrent
 done
 check no-cas AtMostOncePerAuthorization
