@@ -5685,10 +5685,31 @@
         }
       }
     },
+    "/settings/managers": {
+      "get": {
+        "summary": "List selectable managers from personal and member settings",
+        "description": "Requires settings:list. System settings are excluded.",
+        "operationId": "listAvailableSettingsManagers",
+        "tags": [
+          "Settings"
+        ],
+        "responses": {
+          "200": {
+            "description": "Selectable managers without authentication secrets"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        }
+      }
+    },
     "/settings/{name}": {
       "get": {
         "summary": "Get settings",
-        "description": "Returns settings for a user or team. Users can access their own settings or settings of teams they belong to.",
+        "description": "Requires settings:read. The target must be personal settings of the caller or a team membership. Administrators may also access org/slug teams and the reserved system name base.",
         "operationId": "getSettings",
         "tags": [
           "Settings"
@@ -5698,7 +5719,7 @@
             "name": "name",
             "in": "path",
             "required": true,
-            "description": "Settings name (user ID or team name like 'org-team')",
+            "description": "Personal ID, team ID, URL-encoded org/slug or base",
             "schema": {
               "type": "string"
             }
@@ -5745,6 +5766,14 @@
                   "updated_at": "2025-01-02T00:00:00Z"
                 }
               }
+            },
+            "headers": {
+              "ETag": {
+                "description": "Opaque settings revision",
+                "schema": {
+                  "type": "string"
+                }
+              }
             }
           },
           "401": {
@@ -5760,7 +5789,7 @@
       },
       "put": {
         "summary": "Update settings",
-        "description": "Creates or updates settings for a user or team. Users can modify their own settings or team settings if they have admin/maintainer role.",
+        "description": "Requires settings:write. The target must be personal settings of the caller or a team membership. Administrators may also access org/slug teams and the reserved system name base.",
         "operationId": "updateSettings",
         "tags": [
           "Settings"
@@ -5770,7 +5799,15 @@
             "name": "name",
             "in": "path",
             "required": true,
-            "description": "Settings name (user ID or team name like 'org-team')",
+            "description": "Personal ID, team ID, URL-encoded org/slug or base",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "description": "ETag from GET. If provided, must match the current settings revision.",
             "schema": {
               "type": "string"
             }
@@ -5891,12 +5928,18 @@
           },
           "403": {
             "description": "Forbidden - cannot modify these settings"
+          },
+          "409": {
+            "description": "Concurrent modification or dependent records"
+          },
+          "412": {
+            "description": "Stale ETag"
           }
         }
       },
       "delete": {
         "summary": "Delete settings",
-        "description": "Deletes settings for a user or team. Also deletes associated credentials and MCP servers secrets.",
+        "description": "Requires settings:delete. The target must be personal settings of the caller or a team membership. Administrators may also access org/slug teams and the reserved system name base.",
         "operationId": "deleteSettings",
         "tags": [
           "Settings"
@@ -5906,7 +5949,15 @@
             "name": "name",
             "in": "path",
             "required": true,
-            "description": "Settings name (user ID or team name like 'org-team')",
+            "description": "Personal ID, team ID, URL-encoded org/slug or base",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "description": "ETag from GET. If provided, must match the current settings revision.",
             "schema": {
               "type": "string"
             }
@@ -5937,6 +5988,12 @@
           },
           "404": {
             "description": "Settings not found"
+          },
+          "409": {
+            "description": "Concurrent modification or dependent records"
+          },
+          "412": {
+            "description": "Stale ETag"
           }
         }
       }
@@ -13236,6 +13293,10 @@
                 "storage:file_put",
                 "storage:file_delete",
                 "storage:attach",
+                "settings:list",
+                "settings:read",
+                "settings:write",
+                "settings:delete",
                 "user_file:list",
                 "user_file:read",
                 "user_file:create",

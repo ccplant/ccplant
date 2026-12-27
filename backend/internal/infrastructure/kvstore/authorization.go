@@ -62,8 +62,10 @@ func authorizeRecord(ctx context.Context, record Record, operation string) bool 
 	// must be readable even when startup runs as a non-admin principal. Keep all
 	// mutations behind the normal owner check; the settings controller separately
 	// restricts base updates and deletes to administrators.
-	if operation == "decrypt" && record.Labels["agentapi.proxy/settings-name"] == "base" {
-		return true
+	if record.Kind == KindSecret && record.Labels["agentapi.proxy/settings-name"] == "base" {
+		allowed := principal.Admin || operation == "decrypt" && authzscope.CanReadBaseSettings(ctx, record.Namespace, record.Key)
+		auditStorageAccess(principal.ActorID, ownerScopeForRecord(record), record, operation, allowed)
+		return allowed
 	}
 	ref := resolveLegacyScope(record.Labels)
 	if ref.domain == ownerUnresolved {

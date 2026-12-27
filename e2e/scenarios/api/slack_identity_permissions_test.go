@@ -49,7 +49,7 @@ func TestSlackIdentityPermissions(t *testing.T) {
 	link, _ := issue("slack_identity:link")
 	read, readerPath := issue("slack_identity:read")
 	unlink, _ := issue("slack_identity:unlink")
-	legacy, _ := issue("session:read", "session:create")
+	legacy, _ := issue("settings:read", "settings:write")
 	connection := apitest.UniqueName()
 	identity := map[string]string{"connection_id": connection, "workspace_id": "T-TEST", "member_id": "U-TEST"}
 	body := map[string]any{"slack_identity": identity}

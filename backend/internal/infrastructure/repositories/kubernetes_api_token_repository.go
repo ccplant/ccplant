@@ -68,7 +68,8 @@ const (
 	antigravityPermissionVersion         = 21
 	addonPermissionVersion               = 22
 	memoryPermissionVersion              = 23
-	explicitAPITokenPermissionVersion    = memoryPermissionVersion
+	settingsPermissionVersion            = 28
+	explicitAPITokenPermissionVersion    = settingsPermissionVersion
 )
 
 // apiTokenMetadataJSON is the JSON representation of token metadata stored in
@@ -393,6 +394,9 @@ func (r *KubernetesAPITokenRepository) fromSecret(secret *corev1.Secret) (*entit
 	if meta.PermissionVersion < settingsSecretPermissionVersion {
 		perms = entities.InheritLegacySettingsSecretPermissions(perms, false)
 	}
+	if meta.PermissionVersion < settingsPermissionVersion {
+		perms = entities.InheritLegacySettingsPermissions(perms, false)
+	}
 	if meta.PermissionVersion < userFilePermissionVersion {
 		perms = entities.InheritLegacyUserFilePermissions(perms, false)
 	}
@@ -479,6 +483,9 @@ func (r *KubernetesAPITokenRepository) fromSecret(secret *corev1.Secret) (*entit
 	}
 	if meta.PermissionVersion < settingsSecretPermissionVersion {
 		token.MarkLegacySettingsSecretPermissions()
+	}
+	if meta.PermissionVersion < settingsPermissionVersion {
+		token.MarkLegacySettingsPermissions()
 	}
 	if meta.PermissionVersion < userFilePermissionVersion {
 		token.MarkLegacyUserFilePermissions()

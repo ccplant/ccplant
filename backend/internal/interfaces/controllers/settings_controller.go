@@ -17,6 +17,7 @@ import (
 	"github.com/labstack/echo/v4"
 	sessionrunnercore "github.com/takutakahashi/agentapi-proxy/internal/core/sessionrunner"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"github.com/takutakahashi/agentapi-proxy/internal/settingsaccess"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/slackidentity"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
@@ -81,7 +82,7 @@ func (c *SettingsController) BeginSlackIdentityChallenge(ctx echo.Context) error
 
 	c.slackIdentityMu.Lock()
 	defer c.slackIdentityMu.Unlock()
-	settings, err := c.repo.FindByName(ctx.Request().Context(), name)
+	settings, err := c.repo.FindByName(settingsaccess.Slack(ctx.Request().Context(), name), name)
 	if err != nil {
 		settings = entities.NewSettings(name)
 	}
@@ -288,10 +289,21 @@ func (c *SettingsController) GetAvailableManagers(ctx echo.Context) error {
 	}
 
 	managers := make([]AvailableManagerEntry, 0)
-	userID := string(user.ID())
+	actor, ok := auth.AuthenticatedPrincipalFromContext(ctx.Request().Context())
+	if !ok || !actor.HasPermission(entities.PermissionSettingsList) {
+		return echo.ErrForbidden
+	}
+	userID := actor.StorageIdentity().UserID
+	lookup := func(name string) (*entities.Settings, error) {
+		g, ok := auth.AuthorizeSettings(ctx.Request().Context(), name, entities.PermissionSettingsList)
+		if !ok {
+			return nil, echo.ErrForbidden
+		}
+		return c.repo.FindByName(g.Bind(ctx.Request().Context()), name)
+	}
 
 	// Collect from user's own settings
-	if userSettings, err := c.repo.FindByName(ctx.Request().Context(), userID); err == nil {
+	if userSettings, err := lookup(userID); err == nil {
 		for _, m := range userSettings.ExternalSessionManagers() {
 			if m.HMACSecret == "" || !m.IsPoolEnabled() || m.Pool == "" {
 				continue
@@ -309,7 +321,7 @@ func (c *SettingsController) GetAvailableManagers(ctx echo.Context) error {
 	if user.GitHubInfo() != nil {
 		for _, team := range user.GitHubInfo().Teams() {
 			teamID := team.Organization + "/" + team.TeamSlug
-			if teamSettings, err := c.repo.FindByName(ctx.Request().Context(), teamID); err == nil {
+			if teamSettings, err := lookup(teamID); err == nil {
 				for _, m := range teamSettings.ExternalSessionManagers() {
 					if m.HMACSecret == "" || !m.IsPoolEnabled() || m.Pool == "" {
 						continue
@@ -341,11 +353,12 @@ func (c *SettingsController) GetSettings(ctx echo.Context) error {
 	}
 
 	// Check access permission
-	if !c.canAccess(user, name) {
+	access, permitted := auth.AuthorizeSettings(ctx.Request().Context(), name, entities.PermissionSettingsRead)
+	if !permitted {
 		return echo.NewHTTPError(http.StatusForbidden, "Access denied")
 	}
 
-	settings, err := c.repo.FindByName(ctx.Request().Context(), name)
+	settings, err := c.repo.FindByName(access.Bind(ctx.Request().Context()), name)
 	if err != nil {
 		if strings.Contains(err.Error(), "not found") {
 			return echo.NewHTTPError(http.StatusNotFound, "Settings not found")
@@ -353,6 +366,7 @@ func (c *SettingsController) GetSettings(ctx echo.Context) error {
 		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to get settings")
 	}
 
+	ctx.Response().Header().Set("ETag", strconv.Quote(settings.SettingsRevision()))
 	return ctx.JSON(http.StatusOK, c.authorizedResponse(ctx.Request().Context(), settings))
 }
 
@@ -369,7 +383,8 @@ func (c *SettingsController) UpdateSettings(ctx echo.Context) error {
 	}
 
 	// Check modify permission
-	if !c.canModify(user, name) {
+	access, permitted := auth.AuthorizeSettings(ctx.Request().Context(), name, entities.PermissionSettingsWrite)
+	if !permitted {
 		return echo.NewHTTPError(http.StatusForbidden, "Access denied")
 	}
 
@@ -413,16 +428,20 @@ func (c *SettingsController) UpdateSettings(ctx echo.Context) error {
 	}
 
 	// Get existing settings or create new one
-	settings, err := c.repo.FindByName(ctx.Request().Context(), name)
+	settings, err := c.repo.FindByName(access.Bind(ctx.Request().Context()), name)
 	isNewSettings := err != nil
 	if isNewSettings {
-		exists, checkErr := c.repo.Exists(ctx.Request().Context(), name)
+		exists, checkErr := c.repo.Exists(access.Bind(ctx.Request().Context()), name)
 		if checkErr != nil || exists {
 			return echo.NewHTTPError(http.StatusInternalServerError, "Failed to load settings")
 		}
 		// Create new settings if not exists
 		settings = entities.NewSettings(name)
 	}
+	if !settingsMatch(ctx, settings) {
+		return echo.NewHTTPError(http.StatusPreconditionFailed)
+	}
+	commit := access.Observe(settings).Bind(ctx.Request().Context())
 	if req.TeamProfileCredentials != nil {
 		enabledIDs := settings.EnabledTeamSessionProfileIDs()
 		if req.EnabledTeamProfileIDs != nil {
@@ -716,10 +735,13 @@ func (c *SettingsController) UpdateSettings(ctx echo.Context) error {
 	}
 
 	if identityChange {
-		if err := c.saveSlackLink(ctx.Request().Context(), settings, grant); err != nil {
+		if err := c.saveSlackLink(commit, settings, grant); err != nil {
 			return err
 		}
-	} else if err := c.repo.Save(ctx.Request().Context(), settings); err != nil {
+	} else if err := c.repo.Save(commit, settings); err != nil {
+		if err == repositories.ErrSettingsConflict {
+			return echo.ErrConflict
+		}
 		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to save settings")
 	}
 	for _, manager := range removedExternalManagers {
@@ -747,7 +769,7 @@ func (c *SettingsController) ClearSlackIdentity(ctx echo.Context) error {
 	}
 	c.slackIdentityMu.Lock()
 	defer c.slackIdentityMu.Unlock()
-	settings, err := c.repo.FindByName(ctx.Request().Context(), name)
+	settings, err := c.repo.FindByName(settingsaccess.Slack(ctx.Request().Context(), name), name)
 	if err != nil {
 		return echo.NewHTTPError(http.StatusNotFound, "settings not found")
 	}
@@ -770,22 +792,30 @@ func (c *SettingsController) DeleteSettings(ctx echo.Context) error {
 	}
 
 	// Check modify permission
-	if !c.canModify(user, name) {
+	access, permitted := auth.AuthorizeSettings(ctx.Request().Context(), name, entities.PermissionSettingsDelete)
+	if !permitted {
 		return echo.NewHTTPError(http.StatusForbidden, "Access denied")
 	}
 
-	settings, _ := c.repo.FindByName(ctx.Request().Context(), name)
-	if settings != nil {
-		if len(settings.SecretSettings()) != 0 || len(settings.PendingSecretDetaches()) != 0 {
-			return echo.NewHTTPError(http.StatusConflict, "delete settings secrets first")
-		}
-		if settings.SlackIdentity() != nil || settings.SlackChallenge() != nil {
-			if err := c.unlinkSlack(ctx.Request().Context(), settings); err != nil {
-				return err
-			}
+	settings, loadErr := c.repo.FindByName(access.Bind(ctx.Request().Context()), name)
+	if loadErr != nil || settings == nil {
+		return echo.ErrNotFound
+	}
+	if !settingsMatch(ctx, settings) {
+		return echo.NewHTTPError(http.StatusPreconditionFailed)
+	}
+	if len(settings.SecretSettings()) != 0 || len(settings.PendingSecretDetaches()) != 0 {
+		return echo.NewHTTPError(http.StatusConflict, "delete settings secrets first")
+	}
+	if settings.SlackIdentity() != nil || settings.SlackChallenge() != nil {
+		if err := c.unlinkSlack(ctx.Request().Context(), settings); err != nil {
+			return err
 		}
 	}
-	err := c.repo.Delete(ctx.Request().Context(), name)
+	err := c.repo.Delete(access.Observe(settings).Bind(ctx.Request().Context()), name)
+	if err == repositories.ErrSettingsConflict {
+		return echo.ErrConflict
+	}
 	if err == repositories.ErrSlackIdentityConflict {
 		return echo.ErrConflict
 	}
@@ -798,12 +828,10 @@ func (c *SettingsController) DeleteSettings(ctx echo.Context) error {
 		}
 		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to delete settings")
 	}
-	if settings != nil {
-		for _, manager := range settings.ExternalSessionManagers() {
-			if manager.HMACSecret != "" {
-				if cleanupErr := c.deleteExternalManagerRegistration(ctx.Request().Context(), manager); cleanupErr != nil {
-					return echo.NewHTTPError(http.StatusConflict, "settings deleted but manager cleanup failed").SetInternal(cleanupErr)
-				}
+	for _, manager := range settings.ExternalSessionManagers() {
+		if manager.HMACSecret != "" {
+			if cleanupErr := c.deleteExternalManagerRegistration(ctx.Request().Context(), manager); cleanupErr != nil {
+				return echo.NewHTTPError(http.StatusConflict, "settings deleted but manager cleanup failed").SetInternal(cleanupErr)
 			}
 		}
 	}
@@ -1101,4 +1129,9 @@ func (c *SettingsController) applySlackIdentity(ctx echo.Context, settings *enti
 	}
 
 	return nil
+}
+
+func settingsMatch(ctx echo.Context, s *entities.Settings) bool {
+	match := ctx.Request().Header.Get("If-Match")
+	return match == "" || s.SettingsRevision() != "" && match == strconv.Quote(s.SettingsRevision())
 }

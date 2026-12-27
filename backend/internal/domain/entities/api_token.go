@@ -55,6 +55,7 @@ type APIToken struct {
 	legacySlackIdentityPermissions    bool
 	legacyCredentialPermissions       bool
 	legacySettingsSecretPermissions   bool
+	legacySettingsPermissions         bool
 	legacyUserFilePermissions         bool
 	id                                string
 	secret                            string // plaintext token; returned only once on creation
@@ -195,7 +196,7 @@ func (t *APIToken) IsExpiredAt(now time.Time) bool {
 // HasPermission reports whether the token grants the given permission. The
 // legacy admin shortcut does not apply to token management.
 func (t *APIToken) HasPermission(p Permission) bool {
-	if slices.Contains(MemoryPermissions(), p) || slices.Contains(AddonPermissions(), p) || slices.Contains(AntigravityPermissions(), p) || slices.Contains(CodexPermissions(), p) || slices.Contains(APITokenPermissions(), p) || slices.Contains(OneTimeSecretPermissions(), p) {
+	if slices.Contains(SettingsPermissions(), p) || slices.Contains(MemoryPermissions(), p) || slices.Contains(AddonPermissions(), p) || slices.Contains(AntigravityPermissions(), p) || slices.Contains(CodexPermissions(), p) || slices.Contains(APITokenPermissions(), p) || slices.Contains(OneTimeSecretPermissions(), p) {
 		return slices.Contains(t.permissions, p)
 	}
 	for _, perm := range t.permissions {
@@ -327,12 +328,18 @@ func (t *APIToken) HasLegacySessionSecretPermissions() bool { return t.legacySes
 func (t *APIToken) MarkLegacySettingsSecretPermissions() {
 	t.legacySettingsSecretPermissions = true
 }
+func (t *APIToken) MarkLegacySettingsPermissions() {
+	t.legacySettingsPermissions = true
+}
 func (t *APIToken) MarkLegacyUserFilePermissions() {
 	t.legacyUserFilePermissions = true
 }
 
 func (t *APIToken) HasLegacySettingsSecretPermissions() bool {
 	return t.legacySettingsSecretPermissions
+}
+func (t *APIToken) HasLegacySettingsPermissions() bool {
+	return t.legacySettingsPermissions
 }
 func (t *APIToken) HasLegacyUserFilePermissions() bool {
 	return t.legacyUserFilePermissions

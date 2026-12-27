@@ -19,6 +19,7 @@ import (
 	sessionallocation "github.com/takutakahashi/agentapi-proxy/internal/core/sessionallocation"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/services"
+	"github.com/takutakahashi/agentapi-proxy/internal/settingsaccess"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
 )
@@ -639,7 +640,7 @@ func (pc *ProvisionerController) authorizedExternalManager(c echo.Context) (stri
 			return "", "", false
 		}
 	}
-	settingsList, err := pc.settingsRepo.List(c.Request().Context())
+	settingsList, err := pc.settingsRepo.List(settingsaccess.ManagerIndex(c.Request().Context()))
 	if err != nil {
 		return "", "", false
 	}

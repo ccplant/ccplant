@@ -28,6 +28,7 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/services"
 	"github.com/takutakahashi/agentapi-proxy/internal/modules/schedule"
 	"github.com/takutakahashi/agentapi-proxy/internal/modules/sessionttl"
+	"github.com/takutakahashi/agentapi-proxy/internal/settingsaccess"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	sessionuc "github.com/takutakahashi/agentapi-proxy/internal/usecases/session"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
@@ -242,12 +243,12 @@ func (c *SessionController) githubRepositoriesForSession(ctx context.Context, re
 		settingsName = userID
 	}
 	if settingsName != "" && c.settingsRepo != nil {
-		exists, err := c.settingsRepo.Exists(ctx, settingsName)
+		exists, err := c.settingsRepo.Exists(settingsaccess.Launch(ctx, settingsName), settingsName)
 		if err != nil {
 			return nil, fmt.Errorf("check scoped GitHub repositories: %w", err)
 		}
 		if exists {
-			settings, err := c.settingsRepo.FindByName(ctx, settingsName)
+			settings, err := c.settingsRepo.FindByName(settingsaccess.Launch(ctx, settingsName), settingsName)
 			if err != nil {
 				return nil, fmt.Errorf("load scoped GitHub repositories: %w", err)
 			}
@@ -2897,7 +2898,7 @@ func (c *SessionController) remoteResumeSettings(ctx echo.Context, route *reposi
 		if route.Scope == string(entities.ScopeTeam) && route.TeamID != "" {
 			settingsName = route.TeamID
 		}
-		if stored, findErr := c.settingsRepo.FindByName(ctx.Request().Context(), settingsName); findErr == nil && stored != nil && stored.AutoSuspend() != nil {
+		if stored, findErr := c.settingsRepo.FindByName(settingsaccess.Launch(ctx.Request().Context(), settingsName), settingsName); findErr == nil && stored != nil && stored.AutoSuspend() != nil {
 			policy := stored.AutoSuspend()
 			settings.Session.AutoSuspendEnabled = &policy.Enabled
 			settings.Session.AutoSuspendMinutes = policy.IdleTimeoutMinutes
@@ -3654,7 +3655,7 @@ func (c *SessionController) resolveSettingsDefaultSessionProfile(
 	if scope == entities.ScopeTeam && teamID != "" {
 		settingsName = teamID
 	}
-	settings, err := c.settingsRepo.FindByName(ctx, settingsName)
+	settings, err := c.settingsRepo.FindByName(settingsaccess.Launch(ctx, settingsName), settingsName)
 	if err != nil || settings == nil || settings.DefaultSessionProfileID() == "" {
 		return nil
 	}

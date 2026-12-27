@@ -180,6 +180,10 @@ func TestEncryptedStoreAllowsBaseSettingsReadButRejectsMutation(t *testing.T) {
 	}
 
 	user := authzscope.WithPrincipal(context.Background(), authzscope.Principal{ActorID: "alice", UserID: "alice"})
+	if _, err := store.Get(user, KindSecret, "ns", "base"); !errors.Is(err, ErrNotFound) {
+		t.Fatal("ungranted base read")
+	}
+	user = authzscope.WithBaseSettingsRead(user, "ns", "base")
 	if _, err := store.Get(user, KindSecret, "ns", "base"); err != nil {
 		t.Fatalf("base settings Get: %v", err)
 	}

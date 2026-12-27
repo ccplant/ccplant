@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"github.com/takutakahashi/agentapi-proxy/internal/settingsaccess"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/urlutil"
@@ -318,7 +319,7 @@ func (c *SettingsController) authorizedSecretSettings(ctx echo.Context, id strin
 	if op == entities.PermissionSettingsSecretCreate {
 		return entities.NewSettings(owner), grant, nil
 	}
-	settings, err := c.repo.FindByName(request, owner)
+	settings, err := c.repo.FindByName(settingsaccess.Secret(request, owner), owner)
 	if err != nil || settings == nil || !grant.Matches(request, settings.Name(), id, op) {
 		return nil, grant, echo.NewHTTPError(http.StatusNotFound, "settings not found")
 	}

@@ -22,7 +22,7 @@ type slackSnapshot struct {
 }
 
 func snapshotSlack(s *entities.Settings) slackSnapshot {
-	target := slackSnapshot{owner: s.Name(), revision: s.SlackRevision(), home: s.SlackHomeChannelEnabled()}
+	target := slackSnapshot{owner: s.Name(), revision: s.SettingsRevision(), home: s.SlackHomeChannelEnabled()}
 	if i := s.SlackIdentity(); i != nil {
 		target.linked = true
 		target.identity = *i
@@ -101,7 +101,7 @@ func BindSlackUnlink(ctx context.Context, g SlackIdentityGrant[SlackUnlink], s *
 	if !g.Matches(ctx, s) {
 		return SlackIdentityMutation{}, false
 	}
-	return SlackIdentityMutation{actor: g.actor, before: g.target, after: slackSnapshot{owner: s.Name(), revision: s.SlackRevision()}, unlink: true}, true
+	return SlackIdentityMutation{actor: g.actor, before: g.target, after: slackSnapshot{owner: s.Name(), revision: s.SettingsRevision()}, unlink: true}, true
 }
 func (m SlackIdentityMutation) Matches(ctx context.Context, current, next *entities.Settings) bool {
 	actor, ok := AuthenticatedPrincipalFromContext(ctx)

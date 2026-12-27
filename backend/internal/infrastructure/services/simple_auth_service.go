@@ -37,6 +37,7 @@ type apiTokenRecord struct {
 	legacySlackIdentityPermissions    bool
 	legacyCredentialPermissions       bool
 	legacySettingsSecretPermissions   bool
+	legacySettingsPermissions         bool
 	legacyUserFilePermissions         bool
 	tokenID                           string
 	userID                            entities.UserID
@@ -252,6 +253,7 @@ func (s *SimpleAuthService) ReconcileAPITokens(ctx context.Context) error {
 			legacySlackIdentityPermissions:    t.HasLegacySlackIdentityPermissions(),
 			legacyCredentialPermissions:       t.HasLegacyCredentialPermissions(),
 			legacySettingsSecretPermissions:   t.HasLegacySettingsSecretPermissions(),
+			legacySettingsPermissions:         t.HasLegacySettingsPermissions(),
 			legacyUserFilePermissions:         t.HasLegacyUserFilePermissions(),
 		}
 	}
@@ -481,6 +483,7 @@ func (s *SimpleAuthService) authenticateAPITokenRepositoryMiss(ctx context.Conte
 		legacySlackIdentityPermissions:    token.HasLegacySlackIdentityPermissions(),
 		legacyCredentialPermissions:       token.HasLegacyCredentialPermissions(),
 		legacySettingsSecretPermissions:   token.HasLegacySettingsSecretPermissions(),
+		legacySettingsPermissions:         token.HasLegacySettingsPermissions(),
 		legacyUserFilePermissions:         token.HasLegacyUserFilePermissions(),
 	}
 	user, err := s.authenticateNamedAPIKey(ctx, secret, rec, localUsers)
@@ -567,6 +570,9 @@ func validateAPITokenRecord(ctx context.Context, rec *apiTokenRecord, localUsers
 			if rec.legacySettingsSecretPermissions && user.IsAdmin() {
 				user.SetPermissions(entities.InheritLegacySettingsSecretPermissions(user.Permissions(), true))
 			}
+			if rec.legacySettingsPermissions && user.IsAdmin() {
+				user.SetPermissions(entities.InheritLegacySettingsPermissions(user.Permissions(), true))
+			}
 			if rec.legacyUserFilePermissions && user.IsAdmin() {
 				user.SetPermissions(entities.InheritLegacyUserFilePermissions(user.Permissions(), true))
 			}
@@ -619,6 +625,7 @@ func (s *SimpleAuthService) LoadAPIToken(ctx context.Context, token *entities.AP
 		legacySlackIdentityPermissions:    token.HasLegacySlackIdentityPermissions(),
 		legacyCredentialPermissions:       token.HasLegacyCredentialPermissions(),
 		legacySettingsSecretPermissions:   token.HasLegacySettingsSecretPermissions(),
+		legacySettingsPermissions:         token.HasLegacySettingsPermissions(),
 		legacyUserFilePermissions:         token.HasLegacyUserFilePermissions(),
 	}
 	// The named-token store is now authoritative for this secret. Shadow it

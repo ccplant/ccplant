@@ -44,7 +44,7 @@ func TestSettingsConnectionAPI(t *testing.T) {
 	ctx := e.NewContext(request, rec)
 	ctx.SetParamNames("name")
 	ctx.SetParamValues("test-user")
-	ctx.Set("internal_user", createTestUser("test-user", false))
+	authenticateShareTest(t, ctx, createTestUser("test-user", false))
 	require.NoError(t, h.UpdateSettings(ctx))
 	require.Equal(t, 200, rec.Code)
 	require.NotContains(t, rec.Body.String(), "secret-value")
