@@ -617,3 +617,21 @@ func TestTypedPromptFailurePersistsAndRestoresStatus(t *testing.T) {
 		})
 	}
 }
+
+func TestLatestSnapshotIncludesSubagentsFromEarlierTurns(t *testing.T) {
+	b := New(nil, "session-1", false, "", false)
+	b.broadcast(userPromptUpdate(t, "first prompt"))
+	b.emitUpdate(acp.SessionUpdate{
+		Kind: acp.SessionUpdateKindSubagentEvent,
+		Subagent: &acp.SubagentEvent{
+			SessionID: "session-1",
+			Update:    json.RawMessage(`{"sessionUpdate":"subagent_update","sessionId":"child"}`),
+		},
+	})
+	b.broadcast(userPromptUpdate(t, "second prompt"))
+
+	messages, lastEventID := b.MessagesSnapshot()
+	if len(messages) != 2 || lastEventID != 2 || !bytes.Contains(messages[0], []byte("subagent_update")) {
+		t.Fatalf("latest snapshot = %s, lastEventID = %d", messages, lastEventID)
+	}
+}

@@ -90,8 +90,9 @@ function FormField({ name, field, value, required, onChange }: FieldProps) {
   );
 }
 
-export function ACPElicitationCard({ request, onReply }: {
+export function ACPElicitationCard({ request, owner, onReply }: {
   request: ACPElicitation;
+  owner?: string;
   onReply: (result: ACPElicitationResult) => Promise<void>;
 }) {
   const titleId = useId();
@@ -130,6 +131,7 @@ export function ACPElicitationCard({ request, onReply }: {
   return (
     <section aria-labelledby={titleId} className="rounded-lg border border-[var(--cc-color-border)] bg-[var(--cc-color-surface)] p-3 text-[var(--cc-color-text)]">
       <h2 id={titleId} className="font-semibold">{isForm ? 'エージェントからの入力依頼' : '外部サイトでの承認'}</h2>
+      {owner && <p className="break-all">{owner}</p>}
       <p className="my-2 break-words whitespace-pre-wrap">{request.message}</p>
       <p className="mb-2 text-sm">期限 <time dateTime={request.expiresAt}>{new Date(expiration).toLocaleTimeString()}</time></p>
       <form className="space-y-2" onSubmit={event => {

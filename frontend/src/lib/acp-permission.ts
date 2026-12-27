@@ -3,6 +3,7 @@ import type { PendingAction } from '../types/agentapi';
 export interface ACPPermission {
   action: PendingAction;
   rpcId: number;
+  sessionId?: string;
 }
 
 interface PermissionMessage {
@@ -12,6 +13,7 @@ interface PermissionMessage {
 }
 
 interface PermissionParams {
+  sessionId?: string;
   toolCall?: { toolCallId: string; title?: string };
   options?: { optionId: string; name?: string; description?: string }[];
 }
@@ -24,6 +26,7 @@ export function permissionFromMessage(message: PermissionMessage): ACPPermission
 
   return {
     rpcId,
+    sessionId: params.sessionId,
     action: {
       type: 'answer_question',
       tool_use_id: params.toolCall?.toolCallId ?? '',

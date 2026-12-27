@@ -2,6 +2,7 @@ import type { SessionMessage } from '../types/agentapi';
 
 export interface ACPSessionEvent {
   sessionUpdate: string;
+  subagent?: SessionMessage['subagent'];
   content?: unknown;
   asyncTaskId?: unknown;
   canStop?: unknown;
@@ -51,6 +52,9 @@ export function hasSessionFailureError(data: unknown): boolean {
 
 export function sessionEventMessage(update: ACPSessionEvent, id: number, time: string): SessionMessage | undefined {
   const base = { id, time, role: 'agent' as const, content: '' };
+  if (update.sessionUpdate === '_ccplant_subagent_event' && update.subagent?.sessionId && update.subagent.update) {
+    return { ...base, subagent: update.subagent };
+  }
   if (update.sessionUpdate === 'session_info_update') {
     const report = update.fileChanges;
     if (report && typeof report === 'object') {
