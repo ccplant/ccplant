@@ -61,3 +61,7 @@ v16 未満の未知の操作名は除去し、従来のローカル管理者に�
 TLC の探索結果は User が生成 125・固有 40 状態、LocalUser が生成 100・固有 81 状態。
 既存の 4 変異に加えて role / permission / binding / cas / fallback の 5 変異を
 それぞれ対応する不変条件で検出した。
+
+一覧は復号済みの各行を個別に検証し、不正なプロフィールを返さない。
+ID 指定では別人のプロフィール不備を切り離し、対象の検証失敗や UUID を判定できない
+デコードエラーは認証失敗として扱う（TestLocalUserInvalidProfileIsolation）。
