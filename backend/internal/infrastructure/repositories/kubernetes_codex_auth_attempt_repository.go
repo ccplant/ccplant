@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"sort"
 
 	corev1 "k8s.io/api/core/v1"
@@ -34,22 +35,29 @@ func NewKubernetesAntigravityAuthAttemptRepository(client kubernetes.Interface, 
 }
 
 func (r *KubernetesCodexAuthAttemptRepository) Create(ctx context.Context, attempt *codexauth.Attempt) error {
+	if r.prefix == "codex" && !auth.CodexCreateAllowed(ctx, attempt) {
+		return codexauth.ErrAttemptConflict
+	}
 	secrets := r.client.CoreV1().Secrets(r.namespace)
 	lock := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: r.lockName(attempt.CredentialName), Labels: map[string]string{r.label: "lock"}}, Data: map[string][]byte{"attempt_id": []byte(attempt.ID)}}
-	if _, err := secrets.Create(ctx, lock, metav1.CreateOptions{}); err != nil {
+	created, err := secrets.Create(ctx, lock, metav1.CreateOptions{})
+	if err != nil {
 		if apierrors.IsAlreadyExists(err) {
 			return codexauth.ErrAttemptActive
 		}
 		return fmt.Errorf("claim device auth target: %w", err)
 	}
 	if err := r.createAttempt(ctx, attempt); err != nil {
-		_ = secrets.Delete(ctx, lock.Name, metav1.DeleteOptions{})
+		_ = secrets.Delete(ctx, lock.Name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &created.UID, ResourceVersion: &created.ResourceVersion}})
 		return err
 	}
 	return nil
 }
 
 func (r *KubernetesCodexAuthAttemptRepository) createAttempt(ctx context.Context, attempt *codexauth.Attempt) error {
+	if r.prefix == "codex" && !auth.CodexCreateAllowed(ctx, attempt) {
+		return codexauth.ErrAttemptConflict
+	}
 	raw, err := json.Marshal(attempt)
 	if err != nil {
 		return err
@@ -63,6 +71,13 @@ func (r *KubernetesCodexAuthAttemptRepository) createAttempt(ctx context.Context
 }
 
 func (r *KubernetesCodexAuthAttemptRepository) Get(ctx context.Context, id string) (*codexauth.Attempt, error) {
+	a, err := r.get(ctx, id)
+	if err == nil && r.prefix == "codex" && !auth.CodexReadAllowed(ctx, a) {
+		return nil, codexauth.ErrAttemptNotFound
+	}
+	return a, err
+}
+func (r *KubernetesCodexAuthAttemptRepository) get(ctx context.Context, id string) (*codexauth.Attempt, error) {
 	secret, err := r.client.CoreV1().Secrets(r.namespace).Get(ctx, r.attemptName(id), metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
 		return nil, codexauth.ErrAttemptNotFound
@@ -73,6 +88,9 @@ func (r *KubernetesCodexAuthAttemptRepository) Get(ctx context.Context, id strin
 	var attempt codexauth.Attempt
 	if err := json.Unmarshal(secret.Data["attempt.json"], &attempt); err != nil {
 		return nil, fmt.Errorf("decode device auth attempt: %w", err)
+	}
+	if attempt.ID != id {
+		return nil, codexauth.ErrAttemptNotFound
 	}
 	return &attempt, nil
 }
@@ -91,8 +109,16 @@ func (r *KubernetesCodexAuthAttemptRepository) Mutate(ctx context.Context, id st
 		if err := json.Unmarshal(secret.Data["attempt.json"], &attempt); err != nil {
 			return nil, err
 		}
+		if attempt.ID != id || r.prefix == "codex" && !auth.CodexMutationAllowed(ctx, &attempt) {
+			return nil, codexauth.ErrAttemptConflict
+		}
+		before := attempt
+		before.TokenHash = append([]byte(nil), attempt.TokenHash...)
 		if err := transition(&attempt); err != nil {
 			return &attempt, err
+		}
+		if r.prefix == "codex" && !auth.CodexTransitionAllowed(ctx, &before, &attempt) {
+			return nil, codexauth.ErrAttemptConflict
 		}
 		raw, err := json.Marshal(&attempt)
 		if err != nil {
@@ -110,6 +136,9 @@ func (r *KubernetesCodexAuthAttemptRepository) Mutate(ctx context.Context, id st
 }
 
 func (r *KubernetesCodexAuthAttemptRepository) ActiveByCredential(ctx context.Context, name string) (*codexauth.Attempt, error) {
+	if r.prefix == "codex" && !auth.CodexActiveAllowed(ctx, name) {
+		return nil, codexauth.ErrAttemptNotFound
+	}
 	lock, err := r.client.CoreV1().Secrets(r.namespace).Get(ctx, r.lockName(name), metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
 		return nil, codexauth.ErrAttemptNotFound
@@ -117,10 +146,22 @@ func (r *KubernetesCodexAuthAttemptRepository) ActiveByCredential(ctx context.Co
 	if err != nil {
 		return nil, err
 	}
-	return r.Get(ctx, string(lock.Data["attempt_id"]))
+	a, err := r.get(ctx, string(lock.Data["attempt_id"]))
+	if err == nil && a.CredentialName != name {
+		return nil, codexauth.ErrAttemptConflict
+	}
+	if err == nil && r.prefix == "codex" {
+		if _, ok := auth.BindCodexAttempt(ctx, a); !ok {
+			return nil, codexauth.ErrAttemptActive
+		}
+	}
+	return a, err
 }
 
 func (r *KubernetesCodexAuthAttemptRepository) LatestByUser(ctx context.Context, userID string) (*codexauth.Attempt, error) {
+	if r.prefix == "codex" && !auth.CodexLatestAllowed(ctx, userID) {
+		return nil, codexauth.ErrAttemptNotFound
+	}
 	list, err := r.client.CoreV1().Secrets(r.namespace).List(ctx, metav1.ListOptions{LabelSelector: r.label + "=true"})
 	if err != nil {
 		return nil, err
@@ -136,11 +177,25 @@ func (r *KubernetesCodexAuthAttemptRepository) LatestByUser(ctx context.Context,
 		return nil, codexauth.ErrAttemptNotFound
 	}
 	sort.Slice(matches, func(i, j int) bool { return matches[i].ExpiresAt.After(matches[j].ExpiresAt) })
+	if r.prefix == "codex" {
+		if _, ok := auth.BindCodexAttempt(ctx, matches[0]); !ok {
+			return nil, codexauth.ErrAttemptNotFound
+		}
+	}
 	return matches[0], nil
 }
 
 func (r *KubernetesCodexAuthAttemptRepository) Release(ctx context.Context, attempt *codexauth.Attempt) error {
 	secrets := r.client.CoreV1().Secrets(r.namespace)
+	if r.prefix == "codex" {
+		current, err := r.get(ctx, attempt.ID)
+		if err != nil {
+			return err
+		}
+		if !auth.CodexReleaseAllowed(ctx, current) || current.CredentialName != attempt.CredentialName {
+			return codexauth.ErrAttemptConflict
+		}
+	}
 	lock, err := secrets.Get(ctx, r.lockName(attempt.CredentialName), metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
 		return nil

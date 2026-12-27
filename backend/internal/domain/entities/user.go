@@ -65,6 +65,7 @@ type User struct {
 	userFileDefaults []Permission
 	shareDefaults    []Permission
 	oneTimeDefaults  []Permission
+	codexDefaults    []Permission
 	id               UserID
 	userType         UserType
 	username         string
@@ -223,6 +224,7 @@ func NewUser(id UserID, userType UserType, username string) *User {
 	user.refreshStorageDefaults()
 	user.refreshShareDefaults()
 	user.refreshOneTimeDefaults()
+	user.refreshCodexDefaults()
 	user.refreshUserFileDefaults()
 	return user
 }
@@ -246,6 +248,7 @@ func NewGitHubUser(id UserID, username, email string, githubInfo *GitHubUserInfo
 	user.refreshStorageDefaults()
 	user.refreshShareDefaults()
 	user.refreshOneTimeDefaults()
+	user.refreshCodexDefaults()
 	user.refreshUserFileDefaults()
 	return user
 }
@@ -268,6 +271,7 @@ func NewServiceAccountUser(id UserID, teamID string, permissions []Permission) *
 	user.refreshStorageDefaults()
 	user.refreshShareDefaults()
 	user.refreshOneTimeDefaults()
+	user.refreshCodexDefaults()
 	user.refreshUserFileDefaults()
 	return user
 }
@@ -389,6 +393,7 @@ func (u *User) SetPermissions(permissions []Permission) {
 	u.refreshStorageDefaults()
 	u.refreshShareDefaults()
 	u.refreshOneTimeDefaults()
+	u.refreshCodexDefaults()
 	u.refreshUserFileDefaults()
 }
 
@@ -405,6 +410,7 @@ func (u *User) AddPermission(permission Permission) {
 	u.refreshStorageDefaults()
 	u.refreshShareDefaults()
 	u.refreshOneTimeDefaults()
+	u.refreshCodexDefaults()
 	u.refreshUserFileDefaults()
 }
 
@@ -417,6 +423,7 @@ func (u *User) RemovePermission(permission Permission) {
 			u.refreshStorageDefaults()
 			u.refreshShareDefaults()
 			u.refreshOneTimeDefaults()
+			u.refreshCodexDefaults()
 			u.refreshUserFileDefaults()
 			return
 		}
@@ -468,6 +475,9 @@ func (u *User) HasPermission(permission Permission) bool {
 	}
 	if slices.Contains(SharePermissions(), permission) {
 		return (!u.namedAPIToken && u.IsAdmin()) || slices.Contains(u.permissions, permission) || slices.Contains(u.shareDefaults, permission)
+	}
+	if slices.Contains(CodexPermissions(), permission) {
+		return (!u.namedAPIToken && u.IsAdmin()) || slices.Contains(u.permissions, permission) || slices.Contains(u.codexDefaults, permission)
 	}
 	if slices.Contains(TeamPermissions(), permission) {
 		return slices.Contains(u.permissions, permission) || (!u.namedAPIToken && slices.Contains(InheritLegacyTeamPermissions(u.permissions, u.IsAdmin()), permission))

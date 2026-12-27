@@ -54,6 +54,8 @@ type Result struct {
 // TokenHash contains only a SHA-256 digest; the bearer token itself exists only
 // in the workload request Secret.
 type Attempt struct {
+	ManagerID      string `json:"manager_id,omitempty"`
+	Scope          string `json:"scope,omitempty"`
 	ID             string `json:"id"`
 	UserID         string `json:"user_id"`
 	CredentialName string `json:"credential_name"`

@@ -47,7 +47,9 @@ type antigravityAuthInputResponse struct {
 }
 
 func NewAntigravityAuthController(repo repositories.CredentialsRepository, launcher codexauth.WorkloadLauncher) *AntigravityAuthController {
-	return &AntigravityAuthController{CodexDeviceAuthController: NewCodexDeviceAuthController(repo, launcher)}
+	base := NewCodexDeviceAuthController(repo, launcher)
+	base.antigravity = true
+	return &AntigravityAuthController{CodexDeviceAuthController: base}
 }
 
 func (c *AntigravityAuthController) GetName() string { return "AntigravityAuthController" }

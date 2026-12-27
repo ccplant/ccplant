@@ -560,7 +560,7 @@ func TestAPITokenSandboxDomainPermissionVersion(t *testing.T) {
 			want = entities.InheritLegacyUserFilePermissions(want, false)
 			want = entities.InheritLegacySandboxPolicyPermissions(want, false)
 			want = entities.InheritLegacySlackIdentityPermissions(want, false)
-			require.Equal(t, entities.InheritLegacyOneTimeSecretPermissions(want), restored.Permissions())
+			require.Equal(t, entities.InheritLegacyCodexPermissions(entities.InheritLegacyOneTimeSecretPermissions(want)), restored.Permissions())
 			require.False(t, restored.HasLegacySandboxDomainPermissions())
 			continue
 		}
@@ -1050,6 +1050,46 @@ func TestOneTimeSecretPermissionVersions(t *testing.T) {
 					}
 					require.Equal(t, want, got.HasPermission(op), "scope=%s version=%d mask=%d op=%s", scope, version, mask, op)
 				}
+			}
+		}
+	}
+}
+
+func TestCodexAuthPermissionVersion(t *testing.T) {
+	admin := entities.NewAPIToken("admin", "test-value", "test-val", "test", entities.APITokenScopeUser, "alice", "", []entities.Permission{entities.PermissionAdmin}, nil, "alice")
+	for _, op := range entities.CodexPermissions() {
+		require.False(t, admin.HasPermission(op))
+	}
+	repo := NewKubernetesAPITokenRepository(fake.NewSimpleClientset(), "test")
+	secret, err := repo.toSecret(newTestPersonalToken("reader", "codex-reader"))
+	require.NoError(t, err)
+	var meta apiTokenMetadataJSON
+	require.NoError(t, json.Unmarshal(secret.Data[SecretKeyAPITokenMetadata], &meta))
+	require.Equal(t, 20, meta.PermissionVersion)
+	for _, v := range []int{0, 7, 8, 17, 18, 19, 20} {
+		for mask := 0; mask < 8; mask++ {
+			meta.PermissionVersion = v
+			meta.Permissions = []string{"session_profile:copy"}
+			if v < 20 {
+				for _, p := range entities.CodexPermissions() {
+					meta.Permissions = append(meta.Permissions, string(p))
+				}
+			}
+			for i, p := range []string{"session:read", "session:create", "credentials:write"} {
+				if mask&(1<<i) != 0 {
+					meta.Permissions = append(meta.Permissions, p)
+				}
+			}
+			secret.Data[SecretKeyAPITokenMetadata], err = json.Marshal(meta)
+			require.NoError(t, err)
+			token, err := repo.fromSecret(secret)
+			require.NoError(t, err)
+			require.Equal(t, v < 20, token.HasLegacyCodexPermissions())
+			require.True(t, token.HasPermission(entities.PermissionProfileCopy))
+			require.Equal(t, v < 20 && mask&1 != 0, token.HasPermission(entities.PermissionCodexConfig))
+			require.Equal(t, v < 20 && ((v < 8 && mask&2 != 0) || (v >= 8 && mask&4 != 0)), token.HasPermission(entities.PermissionCodexCreate), "v%d mask%d", v, mask)
+			for _, p := range []entities.Permission{entities.PermissionCodexRead, entities.PermissionCodexCancel, entities.PermissionCodexExchange} {
+				require.Equal(t, v < 20 && mask&2 != 0, token.HasPermission(p))
 			}
 		}
 	}

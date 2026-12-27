@@ -64,7 +64,8 @@ const (
 	googleConnectionPermissionVersion    = 17
 	apiTokenPermissionVersion            = 18
 	oneTimeSecretPermissionVersion       = 19
-	explicitAPITokenPermissionVersion    = oneTimeSecretPermissionVersion
+	codexPermissionVersion               = 20
+	explicitAPITokenPermissionVersion    = codexPermissionVersion
 )
 
 // apiTokenMetadataJSON is the JSON representation of token metadata stored in
@@ -398,6 +399,9 @@ func (r *KubernetesAPITokenRepository) fromSecret(secret *corev1.Secret) (*entit
 	if meta.PermissionVersion < oneTimeSecretPermissionVersion {
 		perms = entities.InheritLegacyOneTimeSecretPermissions(perms)
 	}
+	if meta.PermissionVersion < codexPermissionVersion {
+		perms = entities.InheritLegacyCodexPermissions(perms)
+	}
 	var expiresAt *time.Time
 	if meta.ExpiresAt != nil {
 		t, err := time.Parse(time.RFC3339Nano, *meta.ExpiresAt)
@@ -438,6 +442,9 @@ func (r *KubernetesAPITokenRepository) fromSecret(secret *corev1.Secret) (*entit
 	}
 	if meta.PermissionVersion < sharePermissionVersion {
 		token.MarkLegacySharePermissions()
+	}
+	if meta.PermissionVersion < codexPermissionVersion {
+		token.MarkLegacyCodexPermissions()
 	}
 	token.SetRevision(secret.ResourceVersion)
 	if meta.PermissionVersion < apiTokenPermissionVersion {

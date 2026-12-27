@@ -4,7 +4,9 @@ package api_test
 
 import (
 	"context"
+	"github.com/ccplant/ccplant/e2e/pkg/apitest"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"regexp"
@@ -38,10 +40,51 @@ func TestAuthAttemptStateMachine(t *testing.T) {
 		{"Antigravity", "/antigravity/auth/sso", "/antigravity/auth", "aga-"},
 	} {
 		t.Run(provider.name, func(t *testing.T) {
+			starter := c
+			var generic, reader, outsider, canceller *apitest.Client
+			var readerPath string
+			if provider.name == "Codex" {
+				var team struct {
+					ID string `json:"team_id"`
+				}
+				request(t, c, http.MethodPost, "/teams", map[string]string{"name": apitest.UniqueName()}, &team, http.StatusCreated)
+				if team.ID == "" {
+					t.Fatal("team missing")
+				}
+				cleanupAuthorizationResource(t, c, "/teams/"+url.PathEscape(team.ID))
+				issue := func(teamID string, permissions ...string) (*apitest.Client, string) {
+					t.Helper()
+					body := map[string]any{"name": apitest.UniqueName(), "scope": "personal", "permissions": permissions, "expires_at": time.Now().Add(10 * time.Minute).UTC().Format(time.RFC3339)}
+					if teamID != "" {
+						body["scope"] = "team"
+						body["team_id"] = teamID
+					}
+					var token tokenStateCreateResponse
+					request(t, c, http.MethodPost, "/api-tokens", body, &token, http.StatusCreated)
+					if token.Token.ID == "" || token.PlaintextToken == "" {
+						t.Fatal("token missing")
+					}
+					path := "/api-tokens/" + url.PathEscape(token.Token.ID)
+					cleanupAuthorizationResource(t, c, path)
+					return c.WithBearer(token.PlaintextToken), path
+				}
+
+				generic, _ = issue("", "session:read", "session:create", "credentials:write")
+				starter, _ = issue("", "codex_auth:create")
+				reader, readerPath = issue("", "codex_auth:config", "codex_auth:read", "codex_auth:exchange")
+				canceller, _ = issue("", "codex_auth:cancel")
+				outsider, _ = issue(team.ID, "codex_auth:read", "codex_auth:cancel", "codex_auth:create")
+				request(t, generic, http.MethodGet, provider.start+"/config", nil, nil, http.StatusForbidden)
+				request(t, reader, http.MethodGet, provider.start+"/config", nil, nil, http.StatusOK)
+				for _, denied := range []*apitest.Client{generic, outsider} {
+					request(t, denied, http.MethodPost, provider.start, map[string]string{"scope": "user", "manager_id": managerID}, nil, http.StatusForbidden)
+				}
+				request(t, starter, http.MethodPost, provider.start, map[string]string{"scope": "user", "manager_id": apitest.UniqueName()}, nil, http.StatusServiceUnavailable)
+			}
 			start := func() authAttempt {
 				t.Helper()
 				var a authAttempt
-				request(t, c, http.MethodPost, provider.start, map[string]string{
+				request(t, starter, http.MethodPost, provider.start, map[string]string{
 					"manager_id": managerID,
 					"scope":      "user",
 				}, &a, http.StatusAccepted)
@@ -73,6 +116,17 @@ func TestAuthAttemptStateMachine(t *testing.T) {
 			}
 
 			first := start()
+			if provider.name == "Codex" {
+				request(t, generic, http.MethodGet, path(first), nil, nil, http.StatusForbidden)
+				request(t, generic, http.MethodPost, provider.start+"/token", nil, nil, http.StatusForbidden)
+				request(t, reader, http.MethodPost, provider.start+"/token", nil, nil, http.StatusOK)
+				request(t, reader, http.MethodGet, path(first), nil, nil, http.StatusOK)
+				request(t, reader, http.MethodDelete, path(first), nil, nil, http.StatusForbidden)
+				request(t, outsider, http.MethodGet, path(first), nil, nil, http.StatusNotFound)
+				request(t, outsider, http.MethodDelete, path(first), nil, nil, http.StatusNotFound)
+				request(t, c, http.MethodDelete, readerPath, nil, nil, http.StatusNoContent)
+				request(t, reader, http.MethodGet, path(first), nil, nil, http.StatusUnauthorized)
+			}
 			if provider.name == "Antigravity" && challengeFixture {
 				provideAntigravityChallenge(t, namespace, first.ID)
 			}
@@ -93,7 +147,11 @@ func TestAuthAttemptStateMachine(t *testing.T) {
 			request(t, c, http.MethodPost, provider.start, map[string]string{
 				"manager_id": managerID, "scope": "user",
 			}, nil, http.StatusConflict)
-			request(t, c, http.MethodDelete, path(first), nil, nil, http.StatusNoContent)
+			if provider.name == "Codex" {
+				request(t, canceller, http.MethodDelete, path(first), nil, nil, http.StatusNoContent)
+			} else {
+				request(t, c, http.MethodDelete, path(first), nil, nil, http.StatusNoContent)
+			}
 			if got := read(first).Status; got != "cancelled" {
 				t.Fatalf("cancelled attempt status = %s", got)
 			}
