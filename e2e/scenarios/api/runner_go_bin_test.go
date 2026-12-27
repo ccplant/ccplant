@@ -23,16 +23,13 @@ func TestRunnerGoBin(t *testing.T) {
 
 	const check = `
 test "$(id -u)" -ne 0
-test -d /tmp/gobin
-test "$(stat -c '%u' /tmp/gobin)" -eq 0
-test ! -w /tmp/gobin
-test -z "${GOBIN:-}"
 test "${GOPATH:-}" = "$HOME/go"
+test "${GOBIN:-}" = "$GOPATH/bin"
 case ":$PATH:" in
   *:/tmp/gobin:*) exit 1 ;;
 esac
 case ":$PATH:" in
-  *:"$HOME/go/bin":*) ;;
+  *:"$GOBIN":*) ;;
   *) exit 1 ;;
 esac
 `

@@ -474,7 +474,7 @@ scenarios:
       team_id: ""
   - id: api.session.runner-go-bin
     category: session
-    description: 実 runner の通常ユーザーが /tmp/gobin に書き込めず、Go の標準インストール先が PATH に含まれることを確認する
+    description: 実 runner の GOPATH と GOBIN の既定値、および GOBIN が PATH に含まれることを確認する
     kind: go-test
     package: ./scenarios/api
     test: TestRunnerGoBin

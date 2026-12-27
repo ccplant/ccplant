@@ -127,7 +127,7 @@ session:
     credentialConfigMap: ""
     audience: ""
     expirationSeconds: 3600
-  image: "ghcr.io/ccplant/ccplant-agent:assets-1d0bb5453725f693fc387bc5b0924cdc"
+  image: "ghcr.io/ccplant/ccplant-agent:assets-7d8cb170140b109a8f81baf2eaa76e28"
   # Source image for the ccplant binary injected into session Pods.
   # Empty follows the session-manager image.
   cliImage: ""

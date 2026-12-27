@@ -101,9 +101,6 @@ RUN mkdir -p /etc/codex && chown agentapi:agentapi /etc/codex
 # Keep the historical absolute CLI path usable once the volume is populated.
 RUN ln -s /opt/ccplant/bin/ccplant /usr/local/bin/ccplant
 
-# Reserve the legacy location in sticky /tmp so the runner user cannot write there.
-RUN install -d -o root -g root -m 0755 /tmp/gobin
-
 # Switch to non-root user
 USER agentapi
 
@@ -117,6 +114,7 @@ RUN git config --global core.excludesfile ~/.gitignore_global
 
 # Set Go environment variables to use /home/agentapi directory
 ENV GOPATH=/home/agentapi/go
+ENV GOBIN=$GOPATH/bin
 ENV GOMODCACHE=/home/agentapi/go/pkg/mod
 ENV GOCACHE=/home/agentapi/.cache/go-build
 
@@ -132,7 +130,7 @@ RUN curl -LsSf https://astral.sh/uv/install.sh | sh && \
 
 # Install global JavaScript packages under the unprivileged user's home.
 ENV NPM_CONFIG_PREFIX=/home/agentapi/.npm-global
-ENV PATH="/opt/ccplant/bin:/opt/cursor/bin:/home/agentapi/.cargo/bin:/home/agentapi/.local/bin:/home/agentapi/.local/share/mise/shims:/home/agentapi/.npm-global/bin:$PATH:/home/agentapi/go/bin"
+ENV PATH="/opt/ccplant/bin:/opt/cursor/bin:/home/agentapi/.cargo/bin:/home/agentapi/.local/bin:/home/agentapi/.local/share/mise/shims:/home/agentapi/.npm-global/bin:$PATH:$GOBIN"
 RUN node --version && npm --version && npx --version
 
 # Resolve agent CLIs and ACP adapters when the image is built. Build arguments
