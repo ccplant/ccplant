@@ -52,7 +52,7 @@ type SettingsSecretMetadataReader interface {
 	ListSettingsSecretMetadata(context.Context, string, auth.SettingsSecretListGrant) ([]entities.SecretSetting, error)
 }
 
-var ErrSlackIdentityConflict = errors.New("Slack identity changed")
+var ErrSlackIdentityConflict = errors.New("slack identity changed")
 
 type SlackIdentityWriter interface {
 	SaveSlackIdentity(context.Context, *entities.Settings, auth.SlackIdentityMutation) error
