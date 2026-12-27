@@ -191,6 +191,46 @@ func TestDeleteImportedClaudeWorkspaceUsesCentralSnapshotStore(t *testing.T) {
 	}
 }
 
+type directTemplateRoutes struct {
+	repositories.SessionRouteRepository
+	route *repositories.SessionRoute
+}
+
+func (r *directTemplateRoutes) Get(context.Context, string) (*repositories.SessionRoute, error) {
+	return r.route, nil
+}
+
+func TestDeleteDirectTemplateUsesCentralSnapshotStore(t *testing.T) {
+	workspace := &entities.SessionContextTemplate{
+		ID: "tpl_direct", SourceSessionID: "session", SnapshotID: "tpl_direct",
+		OwnerUserID: "alice", Scope: entities.ScopeUser, AgentType: "claude-acp", Status: entities.SessionContextTemplateReady,
+	}
+	repo := &importedWorkspaceRepo{created: workspace}
+	store := &importedWorkspaceStore{values: map[string][]byte{"tpl_direct": []byte("snapshot")}}
+	tunnel := &contextTemplateTunnel{}
+	controller := &SessionController{
+		esmControlTunnel:       tunnel,
+		sessionRouteRepo:       &directTemplateRoutes{route: &repositories.SessionRoute{SessionID: "session", ManagerID: "manager-a", RemoteSessionID: "runner", Transport: repositories.SessionRouteTransportDirectRuntime}},
+		sessionManagerProvider: sessionTTLDefaultManager{}, contextTemplateRepo: repo, sessionStateStore: store,
+	}
+	req := httptest.NewRequest(http.MethodDelete, "/workspaces/tpl_direct", nil)
+	recorder := httptest.NewRecorder()
+	ctx := echo.New().NewContext(req, recorder)
+	ctx.SetPath("/workspaces/:workspaceId")
+	ctx.SetParamNames("workspaceId")
+	ctx.SetParamValues("tpl_direct")
+	authenticateWorkspaceTestRequest(t, ctx, nil)
+	if err := controller.DeleteWorkspace(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if tunnel.request != nil {
+		t.Fatal("forwarded snapshot deletion to manager")
+	}
+	if repo.created != nil || len(store.values) != 0 {
+		t.Fatal("workspace metadata or snapshot remained")
+	}
+}
+
 func assertImportedFile(t *testing.T, path, want string) {
 	t.Helper()
 	data, err := os.ReadFile(path)
