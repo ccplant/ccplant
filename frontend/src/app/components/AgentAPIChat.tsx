@@ -491,6 +491,10 @@ function AgentAPIChatSession({ sessionId: propSessionId, forkId }: AgentAPIChatP
             if (agentAPIRef.current) {
               // Shared callback object used for both normal ACP and early-ACP-fallback paths.
               const acpCallbacks = {
+                  onSessionReset: (id: string) => {
+                    setMessages([]);
+                    setACPInfo(info => ({ ...info, sessionId: id, status: info?.status ?? 'ready', protocolVersion: 2 }));
+                  },
                   onMessage: (msg: SessionMessage) => {
                     setMessages(prev => [...prev, msg]);
                   },
@@ -1676,7 +1680,7 @@ function AgentAPIChatSession({ sessionId: propSessionId, forkId }: AgentAPIChatP
 
     // Only act on hidden → visible transitions
     if (!isPageVisible || !wasHidden) return;
-    if (activeACPSessionId === undefined || !sessionId || !agentAPIRef.current) return;
+    if (activeACPSessionId === undefined || !sessionId || !agentAPIRef.current || acpInfo?.protocolVersion === 2) return;
 
     const reconnectACP = async () => {
       console.log('[ACP] Page became visible, refreshing messages and checking SSE connection...');
@@ -1816,7 +1820,7 @@ function AgentAPIChatSession({ sessionId: propSessionId, forkId }: AgentAPIChatP
     };
 
     reconnectACP();
-  }, [isPageVisible, activeACPSessionId, sessionId, acpServerEnabled, applyACPConfigOptions, receivePermission, refreshACPCursors, forkId]);
+  }, [isPageVisible, activeACPSessionId, acpInfo?.protocolVersion, sessionId, acpServerEnabled, applyACPConfigOptions, receivePermission, refreshACPCursors, forkId]);
 
   // Handle new messages and auto-scroll
   useEffect(() => {

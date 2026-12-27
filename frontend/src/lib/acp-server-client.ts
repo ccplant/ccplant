@@ -107,6 +107,7 @@ export interface ACPPromptContentBlock {
 }
 
 export interface ACPServerEventCallbacks {
+  onSessionReset?: (sessionId: string) => void;
   onMessage: (message: SessionMessage) => void;
   onChunk?: (msgId: number, text: string) => void;
   onImageChunk?: (msgId: number, image: { mimeType: string; data: string }) => void;
@@ -453,6 +454,14 @@ export class ACPServerClient {
           callbacks.onElicitationState?.(msg.params);
           return;
         }
+        if (msg.method === 'session/baseline') {
+          const baseline = msg.params as { reset?: boolean; sessionId: string };
+          if (baseline.reset) {
+            streamingMsgId = streamingThoughtId = streamingUserMsgId = null;
+            callbacks.onSessionReset?.(baseline.sessionId);
+          }
+          return;
+        }
         if (msg.method === DISPLAY_TERMINAL_METHOD) {
           const message = displayTerminalMessage(msg.params, nextId());
           if (message) callbacks.onMessage(message);
@@ -683,7 +692,7 @@ export class ACPServerClient {
     const connect = async (retryDelay = 1000) => {
       if (abortController.signal.aborted) return;
       try {
-        const response = await fetch(this.acpUrl, {
+        const response = await fetch(`${this.acpUrl}?view=browser`, {
           method: 'GET',
           headers: {
             ...this.getHeaders(),

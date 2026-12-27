@@ -1962,6 +1962,15 @@ scenarios:
     tag: "@acp-v2-display-terminal"
     timeout: 60s
     capabilities: [chromium]
+  - id: frontend.session.acp-v2-terminal-live
+    category: session
+    description: Preview runner 上の ACP v2 runtime から、通常のセッションルート経由でターミナルの作成・更新・出力・破棄・再接続をブラウザーで検証する
+    kind: playwright
+    tag: "@acp-v2-terminal-live"
+    timeout: 6m
+    capabilities: [chromium, external-session-manager]
+    parameters:
+      pool: ""
   - id: frontend.session.acp-air-model-catalog
     category: session
     description: AIR 既知モデルの表示名、利用可能な選択肢、未知モデル、再読み込み時の更新を検証する

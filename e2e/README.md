@@ -87,7 +87,9 @@ Addon は `api.integration.addon-security-boundary` でcatalog認証とresource 
 
 `frontend.session.acp-v2-display-terminal` はブラウザーでターミナルのツール紐付け、出力差し替え、終了後の追記、破棄、履歴再表示を検証します。固定の bridge API 応答を使用します。バックエンドでは `go test ./pkg/acp -run TestV2DisplayTerminal` でセッション所有権、ストリーミングサニタイズ、64 KiB 上限、順序付き wire 履歴からの状態復元を検証できます。
 
-ACP v2 のセッション統合（#869）では、承認済み journal の順序で `session/update` を `acp.DisplayTerminalProjection.Apply` に渡し、raw journal を保持します。ブラウザー向け `_ccplant/display_terminal` に射影結果を載せ、元の terminal 出力は配信しません。ツール本体の upsert、セッション所有権の確定、カーソル発行と重複除去は v2 runtime が管理します。同じ表示イベント列を SSE と `GET /messages` の `messages` に載せ、`lastEventId` をその列の末尾に合わせます。完全な replay や fork では新しい projection を使い、同じセッションを復元する際は journal を先頭から処理して UTF-8 と ANSI のパーサー状態を復元します。確定した `session/close` で `Dispose` を呼び、同じ ID のセッションを再開する場合は `Reopen` を呼びます。通常起動での v2 セッション提供とこの配信統合が完了するまで、display terminal capability は公開しません。
+ACP v2 runtime のブラウザーは `/messages?view=browser` と `/sse?view=browser` を使います。確定済みの raw journal からツールとサニタイズ済み表示イベントを同じ順序で組み立て、履歴末尾の `lastEventId` から再接続します。通常の v2 negotiate 起動で利用できます。ネイティブクライアント向けの raw journal と sequence は従来どおりです。
+
+`frontend.session.acp-v2-terminal-live` は `E2E_PARAM_POOL` で指定した Preview pool に一時セッションとプロファイルを作ります。模擬 ACP v2 adapter を同梱の `ccplant acp-server --negotiate-protocol` で起動し、実際のセッションの HTTP ルートとチャット画面を通じて表示、出力の置換と追記、破棄、カーソル再接続、履歴復元を検証します。モデル API は使用しません。作成したセッションとプロファイルは終了時に削除します。
 
 `api.session.acp-plan-operations` は専用 Pool で Codex、Claude、Pi の実セッションを起動し、Codex の Plan モードから識別子付き Markdown、Claude から識別子付きチェックリスト、Pi から通常応答が得られることを履歴 API で検証します。Claude の既定 Profile にモデル認証がない環境では、認証済みの Claude Session Profile を `E2E_PARAM_CLAUDE_SESSION_PROFILE_ID` に指定できます。`E2E_PARAM_LIVE_SESSION=true` と `E2E_PARAM_POOL` が必要です。シナリオが作成したセッションは終了時に削除します。
 

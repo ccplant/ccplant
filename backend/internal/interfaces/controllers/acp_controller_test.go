@@ -572,7 +572,7 @@ func TestACPController_DirectRuntimeSSEUsesOutboundTunnel(t *testing.T) {
 	const secret = "remote-sse-secret"
 	requestSeen := make(chan struct{}, 1)
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/sse" {
+		if r.URL.RequestURI() != "/sse?view=browser" {
 			t.Errorf("remote path = %q", r.URL.Path)
 			http.NotFound(w, r)
 			return
@@ -615,7 +615,7 @@ func TestACPController_DirectRuntimeSSEUsesOutboundTunnel(t *testing.T) {
 	proxy := httptest.NewServer(e)
 	defer proxy.Close()
 
-	req, err := http.NewRequest(http.MethodGet, proxy.URL+"/acp", nil)
+	req, err := http.NewRequest(http.MethodGet, proxy.URL+"/acp?view=browser", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

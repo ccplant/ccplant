@@ -19,6 +19,7 @@ import (
 	"github.com/labstack/echo/v4"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/pkg/acp"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/hmacutil"
 )
@@ -761,7 +762,7 @@ func (c *ACPController) HandleSessionSSE(ctx echo.Context) error {
 
 	// Stream events from the bridge's /sse endpoint, forwarding Last-Event-ID so
 	// the bridge replays history from the correct position on reconnect.
-	c.streamBridgeSSE(ctx.Request().Context(), addr, w, flusher, hasFlusher, lastEventID)
+	c.streamBridgeSSE(ctx.Request().Context(), addr, runtimeSSEPath(ctx), w, flusher, hasFlusher, lastEventID)
 	return nil
 }
 
@@ -803,7 +804,7 @@ func (c *ACPController) HandleTrustedSessionSSE(ctx echo.Context) error {
 	if ok {
 		flusher.Flush()
 	}
-	c.streamBridgeSSE(ctx.Request().Context(), session.Addr(), w, flusher, ok, lastEventID)
+	c.streamBridgeSSE(ctx.Request().Context(), session.Addr(), runtimeSSEPath(ctx), w, flusher, ok, lastEventID)
 	return nil
 }
 
@@ -828,8 +829,15 @@ func (c *ACPController) handleRemoteSessionSSE(ctx echo.Context, route *portrepo
 	if lastEventID == "" {
 		lastEventID = ctx.QueryParam("lastEventId")
 	}
-	c.streamRemoteBridgeSSE(ctx.Request().Context(), route, w, flusher, hasFlusher, lastEventID)
+	c.streamRemoteBridgeSSE(ctx.Request().Context(), route, runtimeSSEPath(ctx), w, flusher, hasFlusher, lastEventID)
 	return nil
+}
+
+func runtimeSSEPath(ctx echo.Context) string {
+	if ctx.QueryParam("view") == "browser" {
+		return "/sse?" + acp.V2BrowserViewQuery
+	}
+	return "/sse"
 }
 
 // sseEvent holds the fields of a parsed SSE event.
@@ -852,27 +860,28 @@ type sseEvent struct {
 // drop the client connection while the agent is idle between messages.
 func (c *ACPController) streamBridgeSSE(
 	ctx context.Context,
-	addr string,
+	addr, path string,
 	w io.Writer,
 	flusher http.Flusher,
 	hasFlusher bool,
 	lastEventID string,
 ) {
 	c.streamSSE(ctx, w, flusher, hasFlusher, lastEventID, func(ctx context.Context, lastEventID string) (<-chan sseEvent, func()) {
-		return c.dialBridgeSSE(ctx, addr, lastEventID)
+		return c.dialBridgeSSE(ctx, addr, path, lastEventID)
 	})
 }
 
 func (c *ACPController) streamRemoteBridgeSSE(
 	ctx context.Context,
 	route *portrepos.SessionRoute,
+	path string,
 	w io.Writer,
 	flusher http.Flusher,
 	hasFlusher bool,
 	lastEventID string,
 ) {
 	c.streamSSE(ctx, w, flusher, hasFlusher, lastEventID, func(ctx context.Context, lastEventID string) (<-chan sseEvent, func()) {
-		return c.dialRemoteBridgeSSE(ctx, route, lastEventID)
+		return c.dialRemoteBridgeSSE(ctx, route, path, lastEventID)
 	})
 }
 
@@ -974,11 +983,11 @@ func (c *ACPController) streamSSE(
 // closes (bridge dropped or ctx cancelled via cleanup).
 func (c *ACPController) dialBridgeSSE(
 	ctx context.Context,
-	addr, lastEventID string,
+	addr, path, lastEventID string,
 ) (<-chan sseEvent, func()) {
 	eventCh := make(chan sseEvent, 8)
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+"/sse", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+path, nil)
 	if err != nil {
 		log.Printf("[ACP] SSE: failed to create bridge request: %v", err)
 		close(eventCh)
@@ -1007,7 +1016,7 @@ func (c *ACPController) dialBridgeSSE(
 func (c *ACPController) dialRemoteBridgeSSE(
 	ctx context.Context,
 	route *portrepos.SessionRoute,
-	lastEventID string,
+	path, lastEventID string,
 ) (<-chan sseEvent, func()) {
 	eventCh := make(chan sseEvent, 8)
 	if route.Transport != portrepos.SessionRouteTransportDirectRuntime {
@@ -1016,7 +1025,7 @@ func (c *ACPController) dialRemoteBridgeSSE(
 		return eventCh, func() {}
 	}
 	tunnelKey := route.SessionID
-	targetURL := "http://session.local/sse"
+	targetURL := "http://session.local" + path
 	if c.esmControlTunnel == nil || !c.esmControlTunnel.IsConnected(ctx, tunnelKey) {
 		log.Printf("[ACP] SSE: outbound session runtime connection is unavailable")
 		close(eventCh)
