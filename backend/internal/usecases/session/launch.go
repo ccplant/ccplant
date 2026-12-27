@@ -6,6 +6,7 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/core/sessionrunner"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
 	"github.com/takutakahashi/agentapi-proxy/pkg/telemetry"
@@ -334,6 +335,11 @@ func (uc *LaunchUseCase) launch(ctx context.Context, sessionID string, req Launc
 		Storages:                 append([]entities.ResolvedStorageAttachment(nil), req.Storages...),
 	}
 
+	// Preserve the caller's denial when a worker later claims this request.
+	if _, authenticated := auth.AuthenticatedPrincipalFromContext(ctx); authenticated {
+		_, allowed := auth.AuthorizeUserFileUse(ctx, sessionID, runReq)
+		runReq.OmitUserFiles = !allowed
+	}
 	session, err := uc.sessionManager.CreateSession(ctx, sessionID, runReq, req.WebhookPayload)
 	if err != nil {
 		return LaunchResult{}, err

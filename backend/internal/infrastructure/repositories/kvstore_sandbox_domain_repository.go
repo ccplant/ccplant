@@ -106,6 +106,9 @@ func (r *KVStoreSandboxDomainRepository) policySnapshot(ctx context.Context, id 
 		return nil, nil, err
 	}
 	policy, err := repo.loadFromConfigMap(document)
+	if err == nil && (policy == nil || policy.ID() != id) {
+		return nil, nil, portrepos.ErrSandboxDomainTargetChanged
+	}
 	return document, policy, err
 }
 
@@ -252,9 +255,15 @@ func (r *KVStoreSandboxDomainRepository) AuthorizeCollection(ctx context.Context
 	return grant, nil
 }
 
-func (r *KVStoreSandboxDomainRepository) MergeObserved(ctx context.Context, id string, allowed, denied []string, observedAt time.Time, grants []auth.SandboxDomainMergeGrant) (*portrepos.SandboxDomainData, error) {
+func (r *KVStoreSandboxDomainRepository) MergeObserved(ctx context.Context, id string, observedAt time.Time, grants []auth.SandboxDomainMergeGrant) (*portrepos.SandboxDomainData, error) {
 	if len(grants) == 0 {
 		return nil, portrepos.ErrSandboxDomainTargetChanged
+	}
+	var allowed, denied []string
+	for _, grant := range grants {
+		a, d := grant.Observations()
+		allowed = append(allowed, a...)
+		denied = append(denied, d...)
 	}
 	allowed = normalizedSandboxDomainValues(allowed)
 	denied = normalizedSandboxDomainValues(denied)

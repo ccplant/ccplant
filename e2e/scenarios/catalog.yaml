@@ -325,7 +325,7 @@ scenarios:
     timeout: 2m
   - id: api.auth.sandbox-domain-permissions
     category: auth
-    description: Sandbox Domain の操作別権限、新規トークンでの旧権限の拒否、トークン失効を確認する
+    description: Sandbox Domain の操作別権限、新規トークンでの旧権限の拒否、失効済み書込者と有効な同時置換の競合を確認する
     kind: go-test
     package: ./scenarios/api
     test: TestSandboxDomainPermissions
@@ -1421,6 +1421,24 @@ scenarios:
     package: ./scenarios/api
     test: TestSessionProfilesList
     timeout: 30s
+  - id: api.settings.user-file-permissions
+    category: settings
+    description: 個人ファイルの操作別権限、チームトークン拒否、非開示、競合、失効を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestUserFilePermissions
+    timeout: 2m
+  - id: api.session.user-file-use
+    category: session
+    description: user_file:use の有無で個人セッションへのファイル反映を切り替え、実ファイルを照合する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestUserFileSessionUse
+    timeout: 10m
+    capabilities: [external-session-manager]
+    parameters:
+      live_session: true
+      pool: ""
   - id: api.settings.secret-permissions
     category: settings
     description: Settings Secret の操作権限、本人・所属・越境、競合、失効、参照解除を検証する

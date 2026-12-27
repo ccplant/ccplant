@@ -556,6 +556,7 @@ func TestAPITokenSandboxDomainPermissionVersion(t *testing.T) {
 			want = entities.InheritLegacySessionSecretPermissions(want, false)
 			want = entities.InheritLegacyCredentialPermissions(want, false)
 			want = entities.InheritLegacySettingsSecretPermissions(want, false)
+			want = entities.InheritLegacyUserFilePermissions(want, false)
 			want = entities.InheritLegacySandboxPolicyPermissions(want, false)
 			require.Equal(t, entities.InheritLegacySlackIdentityPermissions(want, false), restored.Permissions())
 			require.False(t, restored.HasLegacySandboxDomainPermissions())
@@ -662,7 +663,7 @@ func TestAPITokenSettingsSecretPermissionVersion(t *testing.T) {
 	repo := NewKubernetesAPITokenRepository(fake.NewSimpleClientset(), "test")
 	for _, scope := range []entities.APITokenScope{entities.APITokenScopeUser, entities.APITokenScopeTeam} {
 		for _, legacy := range []entities.Permission{entities.PermissionSessionRead, entities.PermissionSessionCreate, entities.PermissionSessionUpdate} {
-			for version := 0; version <= 9; version++ {
+			for version := 0; version <= explicitAPITokenPermissionVersion; version++ {
 				permissions := []entities.Permission{legacy}
 				if version < 9 {
 					permissions = append(permissions, entities.SettingsSecretPermissions()...)
@@ -705,7 +706,7 @@ func TestSandboxPolicyPermissionVersion(t *testing.T) {
 			require.NoError(t, err)
 			restored, err := repo.fromSecret(secret)
 			require.NoError(t, err)
-			for _, p := range entities.SandboxPolicyPermissions() {
+			for _, p := range entities.SandboxPolicyV10Permissions() {
 				old := entities.PermissionSessionCreate
 				if p == entities.PermissionSandboxPolicyRead || p == entities.PermissionSandboxPolicyList {
 					old = entities.PermissionSessionRead
@@ -735,6 +736,88 @@ func TestStoragePermissionVersion(t *testing.T) {
 			require.Equal(t, v < 11 && legacy == entities.PermissionSessionRead, restored.HasPermission(entities.PermissionStorageFileRead))
 			require.Equal(t, v < 11 && legacy == entities.PermissionSessionCreate, restored.HasPermission(entities.PermissionStorageAttach))
 			require.Equal(t, v == 11 || legacy == entities.PermissionSessionCreate, restored.HasPermission(entities.PermissionStorageDelete))
+		}
+	}
+}
+
+func TestAPITokenUserFilePermissionVersion(t *testing.T) {
+	repo := NewKubernetesAPITokenRepository(fake.NewSimpleClientset(), "test")
+	for _, scope := range []entities.APITokenScope{entities.APITokenScopeUser, entities.APITokenScopeTeam} {
+		token := entities.NewAPIToken("test", "fixture", "test", "test", scope, "alice", "team", []entities.Permission{entities.PermissionSessionRead}, nil, "alice")
+		secret, err := repo.toSecret(token)
+		require.NoError(t, err)
+		var meta apiTokenMetadataJSON
+		require.NoError(t, json.Unmarshal(secret.Data[SecretKeyAPITokenMetadata], &meta))
+		require.Equal(t, explicitAPITokenPermissionVersion, meta.PermissionVersion)
+		for v := 0; v <= 12; v++ {
+			for mask := 0; mask < 4; mask++ {
+				meta.PermissionVersion = v
+				meta.Permissions = []string{string(entities.PermissionProfileCopy)}
+				if mask&1 != 0 {
+					meta.Permissions = append(meta.Permissions, "session:read")
+				}
+				if mask&2 != 0 {
+					meta.Permissions = append(meta.Permissions, "session:create")
+				}
+				if v < 12 {
+					for _, op := range entities.UserFilePermissions() {
+						meta.Permissions = append(meta.Permissions, string(op))
+					}
+				}
+				secret.Data[SecretKeyAPITokenMetadata], err = json.Marshal(meta)
+				require.NoError(t, err)
+				restored, err := repo.fromSecret(secret)
+				require.NoError(t, err)
+				require.Equal(t, v < 12, restored.HasLegacyUserFilePermissions())
+				require.Contains(t, restored.Permissions(), entities.PermissionProfileCopy)
+				for _, op := range entities.UserFilePermissions() {
+					want := mask&2 != 0
+					if op == entities.PermissionUserFileList || op == entities.PermissionUserFileRead {
+						want = mask&1 != 0
+					}
+					require.Equal(t, v < 12 && want, restored.HasPermission(op), "scope=%s version=%d mask=%d op=%s", scope, v, mask, op)
+				}
+			}
+		}
+	}
+}
+
+func TestAPITokenSandboxDomainInjectedPermissions(t *testing.T) {
+	repo := NewKubernetesAPITokenRepository(fake.NewSimpleClientset(), "test")
+	reads := []entities.Permission{entities.PermissionSandboxDomainReadSession, entities.PermissionSandboxDomainReadPolicy}
+	writes := []entities.Permission{entities.PermissionSandboxDomainReplaceIgnored, entities.PermissionSandboxPolicyTransfer, entities.PermissionSandboxPolicyDelete}
+	for version := 0; version <= explicitAPITokenPermissionVersion; version++ {
+		for mask := 0; mask < 8; mask++ {
+			perms := []entities.Permission{"unknown"}
+			if mask&1 != 0 {
+				perms = append(perms, entities.PermissionSessionRead)
+			}
+			if mask&2 != 0 {
+				perms = append(perms, entities.PermissionSessionCreate)
+			}
+			if mask&4 != 0 {
+				perms = append(perms, reads...)
+				perms = append(perms, writes...)
+			}
+			token := entities.NewAPIToken("tok_version", "apt_test_secret", "apt_test", "test", entities.APITokenScopeUser, "alice", "", perms, nil, "alice")
+			secret, err := repo.toSecret(token)
+			require.NoError(t, err)
+			var meta apiTokenMetadataJSON
+			require.NoError(t, json.Unmarshal(secret.Data[SecretKeyAPITokenMetadata], &meta))
+			meta.PermissionVersion = version
+			secret.Data[SecretKeyAPITokenMetadata], err = json.Marshal(meta)
+			require.NoError(t, err)
+			restored, err := repo.fromSecret(secret)
+			require.NoError(t, err)
+			for i, group := range [][]entities.Permission{reads, writes} {
+				want := mask&4 != 0
+				if version < sandboxDomainPermissionVersion {
+					want = mask&(1<<i) != 0
+				}
+				for _, perm := range group {
+					require.Equal(t, want, slices.Contains(restored.Permissions(), perm), "version=%d mask=%d permission=%s", version, mask, perm)
+				}
+			}
 		}
 	}
 }

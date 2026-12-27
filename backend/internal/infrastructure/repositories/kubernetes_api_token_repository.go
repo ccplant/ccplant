@@ -55,6 +55,7 @@ const (
 	settingsSecretPermissionVersion      = 9
 	sandboxPolicyPermissionVersion       = 10
 	storagePermissionVersion             = 11
+	userFilePermissionVersion            = 12
 	slackIdentityPermissionVersion       = 13
 	explicitAPITokenPermissionVersion    = slackIdentityPermissionVersion
 )
@@ -363,6 +364,9 @@ func (r *KubernetesAPITokenRepository) fromSecret(secret *corev1.Secret) (*entit
 	if meta.PermissionVersion < settingsSecretPermissionVersion {
 		perms = entities.InheritLegacySettingsSecretPermissions(perms, false)
 	}
+	if meta.PermissionVersion < userFilePermissionVersion {
+		perms = entities.InheritLegacyUserFilePermissions(perms, false)
+	}
 	if meta.PermissionVersion < sandboxPolicyPermissionVersion {
 		perms = entities.InheritLegacySandboxPolicyPermissions(perms, false)
 	}
@@ -409,6 +413,9 @@ func (r *KubernetesAPITokenRepository) fromSecret(secret *corev1.Secret) (*entit
 	}
 	if meta.PermissionVersion < settingsSecretPermissionVersion {
 		token.MarkLegacySettingsSecretPermissions()
+	}
+	if meta.PermissionVersion < userFilePermissionVersion {
+		token.MarkLegacyUserFilePermissions()
 	}
 	if meta.PermissionVersion < sandboxPolicyPermissionVersion {
 		token.MarkLegacySandboxPolicyPermissions()

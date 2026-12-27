@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/takutakahashi/agentapi-proxy/internal/core/sessionallocation"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/config"
 	"github.com/takutakahashi/agentapi-proxy/pkg/logger"
@@ -32,6 +33,7 @@ type fakeSettingsRepository struct {
 }
 
 type fakeUserFileRepository struct {
+	portrepos.UserFileRepository
 	files map[string][]*entities.UserFile
 }
 
@@ -128,33 +130,11 @@ func TestBuildSessionSettings_ProjectsSelectedProfileSecrets(t *testing.T) {
 	require.Contains(t, got.UnsyncedFilePaths, "/home/agentapi/.projected-secret")
 }
 
-func (r *fakeUserFileRepository) Save(_ context.Context, userID string, file *entities.UserFile) error {
-	r.files[userID] = append(r.files[userID], file)
-	return nil
-}
-
-func (r *fakeUserFileRepository) FindByID(_ context.Context, userID, fileID string) (*entities.UserFile, error) {
-	for _, file := range r.files[userID] {
-		if file.ID() == fileID {
-			return file, nil
-		}
+func (r *fakeUserFileRepository) ForSession(ctx context.Context, session, owner string, grant auth.UserFileUseGrant) ([]*entities.UserFile, error) {
+	if !grant.Matches(ctx, session, owner) {
+		return nil, portrepos.ErrUserFileDenied
 	}
-	return nil, fmt.Errorf("user file not found: %s", fileID)
-}
-
-func (r *fakeUserFileRepository) List(_ context.Context, userID string) ([]*entities.UserFile, error) {
-	return r.files[userID], nil
-}
-
-func (r *fakeUserFileRepository) Delete(_ context.Context, userID, fileID string) error {
-	files := r.files[userID]
-	for i, file := range files {
-		if file.ID() == fileID {
-			r.files[userID] = append(files[:i], files[i+1:]...)
-			return nil
-		}
-	}
-	return fmt.Errorf("user file not found: %s", fileID)
+	return r.files[owner], nil
 }
 
 func TestBuildSessionSettings_UserFilesComeFromInjectedRepository(t *testing.T) {
@@ -184,7 +164,10 @@ func TestBuildSessionSettings_UserFilesComeFromInjectedRepository(t *testing.T) 
 	session := NewKubernetesSession("test-session", req,
 		"test-deploy", "test-service", "test-pvc", "test-ns", 9000, nil, nil)
 
-	settings := manager.buildSessionSettings(context.Background(), session, req, nil)
+	if got := manager.buildSessionSettings(context.Background(), session, req, nil); len(got.Files) != 0 {
+		t.Fatal("unauthenticated request received user files")
+	}
+	settings := manager.buildSessionSettings(credentialAllocationFixture(req), session, req, nil)
 	if len(settings.Files) != 1 {
 		t.Fatalf("managed files count = %d, want 1", len(settings.Files))
 	}

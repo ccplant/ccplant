@@ -3407,7 +3407,11 @@ func (c *SessionController) GetSessionSandboxDomains(ctx echo.Context) error {
 	if !ok {
 		return echo.NewHTTPError(http.StatusNotImplemented, "Sandbox domains not available for this session type")
 	}
-	domains, err := reader.GetSessionSandboxDomains(auth.WithSandboxDomainRuntimeRead(requestCtx, sessionID), sessionID)
+	runtimeCtx, ok := grant.RuntimeRead(requestCtx, sessionSandboxDomainTarget(session))
+	if !ok || !auth.SandboxDomainRuntimeReadAuthorized(runtimeCtx, sessionID) {
+		return echo.NewHTTPError(http.StatusConflict, "Session changed before domain read")
+	}
+	domains, err := reader.GetSessionSandboxDomains(runtimeCtx, sessionID)
 	if err != nil {
 		log.Printf("[SESSION] Failed to fetch sandbox domains for %s: %v", sessionID, err)
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "Network filter not available")
@@ -3426,7 +3430,7 @@ func (c *SessionController) GetSessionSandboxDomains(ctx echo.Context) error {
 }
 
 func sessionSandboxDomainTarget(session entities.Session) auth.SandboxDomainTarget {
-	return auth.SandboxDomainTarget{ID: session.ID(), Owner: session.UserID(), Scope: string(session.Scope()), Team: session.TeamID(), CreatedAt: session.StartedAt()}
+	return auth.SandboxDomainSessionTarget(session)
 }
 
 func routedSandboxDomainTarget(route *repositories.SessionRoute) auth.SandboxDomainTarget {
@@ -3451,6 +3455,9 @@ func (c *SessionController) getRoutedSessionSandboxDomains(ctx echo.Context, ses
 	grant, ok := auth.AuthorizeSessionSandboxDomainsRead(requestCtx, routedSandboxDomainTarget(route))
 	if !ok {
 		return echo.NewHTTPError(http.StatusForbidden, "You don't have permission to access this session")
+	}
+	if route.SessionID != sessionID || !grant.Matches(requestCtx, routedSandboxDomainTarget(route)) {
+		return echo.NewHTTPError(http.StatusConflict, "Session route changed before domain read")
 	}
 	if c.esmControlTunnel == nil || !c.esmControlTunnel.IsConnected(ctx.Request().Context(), route.ManagerID) {
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "Network filter not available")

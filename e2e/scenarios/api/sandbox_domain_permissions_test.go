@@ -6,6 +6,7 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"slices"
 	"testing"
 	"time"
 
@@ -27,6 +28,7 @@ func TestSandboxDomainPermissions(t *testing.T) {
 	cleanupSandboxDomainPolicy(t, owner, path)
 	request(t, owner, http.MethodGet, path+"/domains", nil, nil, http.StatusOK)
 
+	var revoked *apitest.Client
 	for _, tc := range []struct {
 		name        string
 		permissions []string
@@ -49,6 +51,9 @@ func TestSandboxDomainPermissions(t *testing.T) {
 			tokenPath := "/api-tokens/" + url.PathEscape(token.Token.ID)
 			cleanupAuthorizationResource(t, owner, tokenPath)
 			restricted := owner.WithBearer(token.PlaintextToken)
+			if tc.write == http.StatusOK {
+				revoked = restricted
+			}
 			request(t, restricted, http.MethodGet, path+"/domains", nil, nil, tc.read)
 			request(t, restricted, http.MethodPut, path+"/domains/ignored", map[string][]string{
 				"ignored": {"ignored.example"},
@@ -62,6 +67,37 @@ func TestSandboxDomainPermissions(t *testing.T) {
 			request(t, owner, http.MethodDelete, tokenPath, nil, nil, http.StatusOK, http.StatusNoContent)
 			request(t, restricted, http.MethodGet, path+"/domains", nil, nil, http.StatusUnauthorized)
 		})
+	}
+	if revoked == nil {
+		t.Fatal("missing revoked writer")
+	}
+	// Both writes must be accepted in some serial order. A revoked writer
+	// cannot replace either result, even when racing a valid request.
+	writes := [][]string{{"a.example", "b.example"}, {"c.example", "d.example"}}
+	start := make(chan struct{})
+	done := make(chan error, len(writes)+1)
+	for _, ignored := range writes {
+		go func() {
+			<-start
+			done <- owner.Do(t.Context(), http.MethodPut, path+"/domains/ignored", map[string][]string{"ignored": ignored}, nil, http.StatusOK)
+		}()
+	}
+	go func() {
+		<-start
+		done <- revoked.Do(t.Context(), http.MethodPut, path+"/domains/ignored", map[string][]string{"ignored": {"revoked.example"}}, nil, http.StatusUnauthorized)
+	}()
+	close(start)
+	for range len(writes) + 1 {
+		if err := <-done; err != nil {
+			t.Errorf("concurrent ignored replacement: %v", err)
+		}
+	}
+	var published struct {
+		Ignored []string `json:"ignored"`
+	}
+	request(t, owner, http.MethodGet, path+"/domains", nil, &published, http.StatusOK)
+	if !slices.Equal(published.Ignored, writes[0]) && !slices.Equal(published.Ignored, writes[1]) {
+		t.Fatal("published ignored list is not a complete authorized replacement")
 	}
 }
 

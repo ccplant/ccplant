@@ -1,8 +1,13 @@
 package repositories
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+
 	"context"
 	"encoding/json"
+	"github.com/takutakahashi/agentapi-proxy/internal/core/sessionrunner"
+	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"path/filepath"
 	"testing"
 
@@ -98,10 +103,13 @@ func TestCredentialSyncRejectsOlderSessionSnapshot(t *testing.T) {
 	client := fake.NewSimpleClientset()
 	repo := NewKubernetesCredentialsRepository(client, "test")
 	path := "/home/agentapi/.codex/auth.json"
-	if err := repo.SaveFiles(credentialTestGrant(t, "alice", entities.PermissionCredentialsWrite), "alice", []sessionsettings.ManagedFile{{Path: path, Content: "new-token"}}); err != nil {
+	newFiles := []sessionsettings.ManagedFile{{Path: path, Content: "new-token"}}
+	if err := repo.SaveFiles(managedTestGrant(t, "alice", newFiles, nil), "alice", newFiles); err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.SaveFilesIfUnchanged(credentialTestGrant(t, "alice", entities.PermissionCredentialsWrite), "alice", []sessionsettings.ManagedFile{{Path: path, Content: "stale-token"}}, map[string]string{path: "old-hash"}); err == nil {
+	stale := []sessionsettings.ManagedFile{{Path: path, Content: "stale-token"}}
+	expected := map[string]string{path: "old-hash"}
+	if err := repo.SaveFilesIfUnchanged(managedTestGrant(t, "alice", stale, expected), "alice", stale, expected); err == nil {
 		t.Fatal("stale credential overwrote latest token")
 	}
 	credentials, err := repo.FindByName(credentialTestGrant(t, "alice", entities.PermissionCredentialsUse), "alice")
@@ -116,7 +124,7 @@ func TestCredentialSyncRejectsOlderSessionSnapshot(t *testing.T) {
 func TestCredentialGrantCollision(t *testing.T) {
 	repo := NewKubernetesCredentialsRepository(fake.NewSimpleClientset(), "test")
 	save := func(name string) error {
-		return repo.SaveFiles(credentialTestGrant(t, name, entities.PermissionCredentialsWrite), name, nil)
+		return repo.SaveFiles(managedTestGrant(t, name, nil, nil), name, nil)
 	}
 	if err := save("org/team"); err != nil {
 		t.Fatal(err)
@@ -150,7 +158,8 @@ func TestCredentialRecreationRejectsStaleVersion(t *testing.T) {
 	defer cleanup()
 	write := credentialTestGrant(t, "alice", entities.PermissionCredentialsWrite)
 	save := func() {
-		if err := repo.SaveFiles(write, "alice", []sessionsettings.ManagedFile{{Path: "file", Content: "fixture"}}); err != nil {
+		files := []sessionsettings.ManagedFile{{Path: "file", Content: "fixture"}}
+		if err := repo.SaveFiles(managedTestGrant(t, "alice", files, nil), "alice", files); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -180,7 +189,8 @@ func TestCredentialRecreationRejectsStaleVersion(t *testing.T) {
 func TestCredentialListFiltersOwnersAndValues(t *testing.T) {
 	repo := NewKubernetesCredentialsRepository(fake.NewSimpleClientset(), "test")
 	for _, name := range []string{"alice", "team", "other"} {
-		if err := repo.SaveFiles(credentialTestGrant(t, name, entities.PermissionCredentialsWrite), name, []sessionsettings.ManagedFile{{Path: "file", Content: "fixture"}}); err != nil {
+		files := []sessionsettings.ManagedFile{{Path: "file", Content: "fixture"}}
+		if err := repo.SaveFiles(managedTestGrant(t, name, files, nil), name, files); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -195,5 +205,36 @@ func TestCredentialListFiltersOwnersAndValues(t *testing.T) {
 		if item.Name() == "other" || len(item.Files()) != 1 || item.Files()[0].Content != "" {
 			t.Fatal("unscoped record or value in list")
 		}
+	}
+}
+
+func managedTestGrant(t *testing.T, owner string, files []sessionsettings.ManagedFile, expected map[string]string) context.Context {
+	t.Helper()
+	hash := sha256.Sum256([]byte("fixture"))
+	manager := &sessionrunner.Manager{ID: "manager", ConnectionTokenHash: hex.EncodeToString(hash[:])}
+	route := &portrepos.SessionRoute{ManagerID: "manager", SessionID: "session", UserID: owner}
+	ctx, ok := auth.CredentialManagerContext(context.Background(), manager, route, "session", "fixture")
+	if !ok {
+		t.Fatal("missing manager context")
+	}
+	bound, ok := auth.BindManagedFiles(ctx, owner, files, expected)
+	if !ok {
+		t.Fatal("missing managed file grant")
+	}
+	return bound
+}
+
+func TestManagedFileSnapshotGrant(t *testing.T) {
+	files := []sessionsettings.ManagedFile{{Path: "file", Content: "fixture"}}
+	bound := managedTestGrant(t, "alice", files, nil)
+	if !auth.ManagedFilesGranted(bound, "alice", files, nil) || auth.ManagedFilesGranted(bound, "bob", files, nil) || auth.ManagedFilesGranted(bound, "alice", files, map[string]string{}) {
+		t.Fatal("invalid snapshot binding")
+	}
+	files[0].Path = "other"
+	if auth.ManagedFilesGranted(bound, "alice", files, nil) {
+		t.Fatal("accepted modified snapshot")
+	}
+	if _, ok := auth.BindManagedFiles(credentialTestGrant(t, "alice", entities.PermissionCredentialsWrite), "alice", files, nil); ok {
+		t.Fatal("ordinary credential write authorized runtime sync")
 	}
 }
