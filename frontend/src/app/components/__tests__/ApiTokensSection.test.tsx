@@ -304,6 +304,8 @@ describe('ApiTokensSection — create (POST /api-tokens)', () => {
       'sandbox_domain:read_session',
       'sandbox_domain:read_policy',
       'sandbox_domain:replace_ignored',
+      'sandbox_policy:delete',
+      'sandbox_policy:transfer',
       'github_identity:list',
       'github_identity:link',
       'github_identity:unlink',

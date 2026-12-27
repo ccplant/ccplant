@@ -37,7 +37,8 @@ type SandboxParams struct {
 	Enabled bool `json:"enabled,omitempty"`
 	// PolicyID references a SandboxPolicy resource whose domain lists are merged into the session.
 	// Session-level AllowedDomains and DeniedDomains are appended on top of the policy.
-	PolicyID string `json:"policy_id,omitempty"`
+	PolicyID      string `json:"policy_id,omitempty"`
+	PolicyVersion string `json:"-"`
 	// AllowedDomains is the list of hostnames, IPv4 addresses, and IPv4 CIDR ranges whose
 	// traffic is permitted (allowlist mode). IP addresses and ranges bypass the proxy via
 	// direct iptables rules. Takes precedence over DeniedDomains.

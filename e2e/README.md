@@ -48,7 +48,7 @@
 
 `frontend.auth.github-app-user-organizations` は GitHub App user Connection の作成・編集画面で、入力欄に残った org が保存リクエストに含まれ、既存割り当てとの競合時に API のメッセージが表示されることを確認します。テストログインの完了がログイン画面に表示され、ログイン Cookie が作成されないことも検証します。API の応答はブラウザー内で差し替えます。
 
-`api.auth.sandbox-domain-permissions` は、一時ポリシーと個人トークンで観測結果の読み取りと除外リストの更新の分離、旧権限だけの新規トークンの拒否、失効を確認します。作成したポリシーとトークンは削除します。`api.auth.sandbox-domain-team-scope` は一時チームとチームトークンを作成し、所属チームからの取得・更新と、別チームからの拒否を確認します。
+`api.auth.sandbox-domain-permissions` は、一時ポリシーと個人トークンで観測結果の読み取りと除外リストの更新の分離、旧権限だけの新規トークンの拒否、失効を確認します。作成したポリシーとトークンは削除します。`api.auth.sandbox-domain-team-scope` は一時チームとチームトークンを作成し、所属チームからの取得・更新と、別チームからの拒否を確認します。`api.auth.sandbox-domain-policy-transfer` は個人ポリシーの集計をチーム移譲の前後で照合し、dry-run で移譲されないことと親ポリシー削除後の取得拒否を検証します。
 
 `api.auth.github-connection-permissions` は管理者の認証で一時個人トークンを発行し、操作別の一覧権限、新規トークンでの旧権限の拒否、管理者専用操作の拒否、トークン失効を確認します。GitHub への接続は行わず、一時トークンは削除します。
 
@@ -292,7 +292,7 @@ CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成�
 
 `api.session.dind-image` は `session.dind.image` を既定値以外に設定した preview Manager の専用 pool で、Docker を有効にした実 session Pod の `docker-dind` イメージを検証します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_SESSION_MANAGER_NAMESPACE`、期待する `E2E_PARAM_DIND_IMAGE` が必要です。`E2E_KUBECTL` で対象 namespace を参照できるコマンドを指定できます。作成した session は終了時に削除します。
 
-`api.session.network-sandbox-enforcement` は preview 専用 pool の実 Pod に allowlist policy を適用し、proxy 環境変数を無視した直接 HTTPS でも許可先だけ成功すること、禁止先が失敗することを検証します。さらに、NFA が返した適用済み policy fingerprint を provisioner が照合したログと、policy とは独立した起動引数で設定された `.invalid` 宛ての実 HTTP proxy カナリアが、許可した `/API` とその配下に `204`、ルートや範囲外のパスに `403` を返すことを確認します。agent workload から nfa control API の参照・変更がともに `401` になること、Pod spec に deferred passthrough と control credential/socket の露出がなく、canary 起動引数があることも検査します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_SESSION_MANAGER_NAMESPACE` が必要で、作成した session、profile、sandbox policy は成功・失敗時とも cleanup します。
+`api.session.network-sandbox-enforcement` は preview 専用 pool の実 Pod に allowlist policy を適用し、proxy 環境変数を無視した直接 HTTPS でも許可先だけ成功すること、禁止先が失敗することを検証します。さらに、NFA が返した適用済み policy fingerprint を provisioner が照合したログと、policy とは独立した起動引数で設定された `.invalid` 宛ての実 HTTP proxy カナリアが、許可した `/API` とその配下に `204`、ルートや範囲外のパスに `403` を返すことを確認します。agent workload から nfa control API の参照・変更がともに `401` になること、Pod spec に deferred passthrough と control credential/socket の露出がなく、canary 起動引数があることも検査します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_SESSION_MANAGER_NAMESPACE` が必要です。実行前に稼働セッションがない専用 PR Namespace を使用し、権限を限定したトークンで観測結果を取得します。作成した session、profile、sandbox policy、トークンは終了時に削除します。
 
 `api.session.sandbox-count-mode-domain-discovery` は preview 専用 pool の実 Pod に count mode の allowlist policy を適用し、拒否判定先への通信が継続すること、session の live domain API が拒否判定と count mode metadata を返すこと、remote Session Manager 越しの collector が同じ判定を application datastore の policy 集約へ永続化することを検証します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_SESSION_MANAGER_NAMESPACE` が必要で、作成した session、profile、sandbox policy は成功・失敗時とも cleanup します。
 

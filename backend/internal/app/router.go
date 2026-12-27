@@ -1015,7 +1015,7 @@ func (r *Router) registerConditionalRoutes() error {
 		r.echo.GET("/sandbox-policies/:id/domains", r.handlers.sandboxPolicyController.GetSandboxPolicyDomains, auth.RequireSandboxDomainPermission(entities.PermissionSandboxDomainReadPolicy))
 		r.echo.PUT("/sandbox-policies/:id/domains/ignored", r.handlers.sandboxPolicyController.UpdateIgnoredDomains, auth.RequireSandboxDomainPermission(entities.PermissionSandboxDomainReplaceIgnored))
 		r.echo.PUT("/sandbox-policies/:id", r.handlers.sandboxPolicyController.UpdateSandboxPolicy, auth.RequirePermission(entities.PermissionSessionCreate, r.server.container.AuthService))
-		r.echo.DELETE("/sandbox-policies/:id", r.handlers.sandboxPolicyController.DeleteSandboxPolicy, auth.RequirePermission(entities.PermissionSessionCreate, r.server.container.AuthService))
+		r.echo.DELETE("/sandbox-policies/:id", r.handlers.sandboxPolicyController.DeleteSandboxPolicy, auth.RequireSandboxDomainPermission(entities.PermissionSandboxPolicyDelete))
 		log.Printf("[ROUTES] Sandbox policy endpoints registered")
 	} else {
 		log.Printf("[ROUTES] Sandbox policy repository not available, skipping sandbox policy routes")

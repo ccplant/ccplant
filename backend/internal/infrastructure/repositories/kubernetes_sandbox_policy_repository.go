@@ -14,6 +14,7 @@ import (
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
 )
 
@@ -75,6 +76,7 @@ func (r *KubernetesSandboxPolicyRepository) Create(ctx context.Context, policy *
 		Data: map[string]string{ConfigMapKeySandboxPolicy: string(data)},
 	}
 
+	cm.Annotations[sandboxDomainVersionAnnotation] = sandboxDomainEmptyVersion
 	_, err = r.client.CoreV1().ConfigMaps(r.namespace).Create(ctx, cm, metav1.CreateOptions{})
 	if err != nil {
 		if k8serrors.IsAlreadyExists(err) {
@@ -147,62 +149,67 @@ func (r *KubernetesSandboxPolicyRepository) Update(ctx context.Context, policy *
 		return fmt.Errorf("failed to get sandbox policy ConfigMap for update: %w", err)
 	}
 
+	current, err := r.loadFromConfigMap(existing)
+	if err != nil {
+		return err
+	}
+	if !current.CreatedAt().Equal(policy.CreatedAt()) ||
+		(!policy.StoredUpdatedAt().IsZero() && !current.UpdatedAt().Equal(policy.StoredUpdatedAt())) {
+		return repositories.ErrResourceOwnershipConflict
+	}
+
 	data, err := r.toJSONBytes(policy)
 	if err != nil {
 		return fmt.Errorf("failed to marshal sandbox policy: %w", err)
 	}
 
 	existing.Labels = r.buildLabels(policy)
-	existing.Annotations = r.buildAnnotations(policy)
+	existing.Annotations = r.annotationsPreservingDomainVersion(existing, policy)
 	if existing.Data == nil {
 		existing.Data = make(map[string]string)
 	}
 	existing.Data[ConfigMapKeySandboxPolicy] = string(data)
 
 	_, err = r.client.CoreV1().ConfigMaps(r.namespace).Update(ctx, existing, metav1.UpdateOptions{})
+	if k8serrors.IsConflict(err) {
+		return repositories.ErrResourceOwnershipConflict
+	}
 	if err != nil {
 		return fmt.Errorf("failed to update sandbox policy ConfigMap: %w", err)
 	}
 	return nil
 }
 
-func (r *KubernetesSandboxPolicyRepository) TransferOwnership(ctx context.Context, id string, expected, target repositories.ResourceOwnership) error {
-	cm, err := r.client.CoreV1().ConfigMaps(r.namespace).Get(ctx, r.configMapName(id), metav1.GetOptions{})
-	if err != nil {
+// The unchanged publication pointer travels with the policy ownership in the
+// same conditional update. Old grants are fenced by the changed policy version.
+func (r *KubernetesSandboxPolicyRepository) TransferSandboxPolicy(ctx context.Context, id string, target repositories.ResourceOwnership, grant auth.SandboxPolicyDomainsRebindGrant) error {
+	for attempt := 0; attempt < sandboxDomainMaxRetries; attempt++ {
+		cm, err := r.client.CoreV1().ConfigMaps(r.namespace).Get(ctx, r.configMapName(id), metav1.GetOptions{})
 		if k8serrors.IsNotFound(err) {
 			return entities.ErrSandboxPolicyNotFound{ID: id}
 		}
-		return fmt.Errorf("failed to get sandbox policy for ownership transfer: %w", err)
-	}
-	var stored sandboxPolicyJSON
-	if err := json.Unmarshal([]byte(cm.Data[ConfigMapKeySandboxPolicy]), &stored); err != nil {
-		return fmt.Errorf("failed to decode sandbox policy for ownership transfer: %w", err)
-	}
-	if entities.ResourceScope(stored.Scope) != expected.Scope || stored.OwnerID != expected.OwnerID || stored.TeamID != expected.TeamID {
-		return repositories.ErrResourceOwnershipConflict
-	}
-	stored.Scope, stored.OwnerID, stored.TeamID, stored.UpdatedAt = string(target.Scope), target.OwnerID, target.TeamID, time.Now()
-	if target.Scope != entities.ScopeTeam {
-		stored.TeamID = ""
-	}
-	data, err := json.Marshal(&stored)
-	if err != nil {
-		return err
-	}
-	cm.Data[ConfigMapKeySandboxPolicy] = string(data)
-	policy, err := r.loadFromConfigMap(cm)
-	if err != nil {
-		return err
-	}
-	policy.SetOwnership(target.Scope, target.OwnerID, target.TeamID)
-	cm.Labels, cm.Annotations = r.buildLabels(policy), r.buildAnnotations(policy)
-	if _, err := r.client.CoreV1().ConfigMaps(r.namespace).Update(authzscope.WithOwnershipTransfer(ctx), cm, metav1.UpdateOptions{}); err != nil {
-		if k8serrors.IsConflict(err) {
+		if err != nil {
+			return err
+		}
+		policy, err := r.loadFromConfigMap(cm)
+		if err != nil {
+			return err
+		}
+		if !grant.Matches(ctx, policy, target.Scope, target.OwnerID, target.TeamID) {
 			return repositories.ErrResourceOwnershipConflict
 		}
-		return fmt.Errorf("failed to transfer sandbox policy ownership: %w", err)
+		policy.SetOwnership(target.Scope, target.OwnerID, target.TeamID)
+		data, err := r.toJSONBytes(policy)
+		if err != nil {
+			return err
+		}
+		cm.Data[ConfigMapKeySandboxPolicy] = string(data)
+		cm.Labels, cm.Annotations = r.buildLabels(policy), r.annotationsPreservingDomainVersion(cm, policy)
+		if _, err = r.client.CoreV1().ConfigMaps(r.namespace).Update(authzscope.WithOwnershipTransfer(ctx), cm, metav1.UpdateOptions{}); !k8serrors.IsConflict(err) {
+			return err
+		}
 	}
-	return nil
+	return repositories.ErrResourceOwnershipConflict
 }
 
 func (r *KubernetesSandboxPolicyRepository) Delete(ctx context.Context, id string) error {
@@ -250,6 +257,14 @@ func (r *KubernetesSandboxPolicyRepository) buildLabels(p *entities.SandboxPolic
 		labels[LabelSandboxPolicyTeamHash] = hashID(p.TeamID())
 	}
 	return labels
+}
+
+func (r *KubernetesSandboxPolicyRepository) annotationsPreservingDomainVersion(cm *corev1.ConfigMap, policy *entities.SandboxPolicy) map[string]string {
+	annotations := r.buildAnnotations(policy)
+	if version := cm.Annotations[sandboxDomainVersionAnnotation]; version != "" {
+		annotations[sandboxDomainVersionAnnotation] = version
+	}
+	return annotations
 }
 
 func (r *KubernetesSandboxPolicyRepository) buildAnnotations(p *entities.SandboxPolicy) map[string]string {

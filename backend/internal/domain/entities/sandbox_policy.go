@@ -18,17 +18,18 @@ func (e ErrSandboxPolicyNotFound) Error() string {
 // Sessions reference a policy by ID; the policy's domain lists are merged
 // with any session-level overrides at creation time.
 type SandboxPolicy struct {
-	id             string
-	name           string
-	description    string
-	allowedDomains []string
-	deniedDomains  []string
-	countMode      bool
-	scope          ResourceScope
-	ownerID        string
-	teamID         string
-	createdAt      time.Time
-	updatedAt      time.Time
+	id              string
+	name            string
+	description     string
+	allowedDomains  []string
+	deniedDomains   []string
+	countMode       bool
+	scope           ResourceScope
+	ownerID         string
+	teamID          string
+	createdAt       time.Time
+	updatedAt       time.Time
+	storedUpdatedAt time.Time
 }
 
 // NewSandboxPolicy creates a new SandboxPolicy.
@@ -98,7 +99,16 @@ func (p *SandboxPolicy) SetOwnership(scope ResourceScope, ownerID, teamID string
 }
 
 func (p *SandboxPolicy) SetCreatedAt(t time.Time) { p.createdAt = t }
-func (p *SandboxPolicy) SetUpdatedAt(t time.Time) { p.updatedAt = t }
+func (p *SandboxPolicy) SetUpdatedAt(t time.Time) {
+	p.updatedAt = t
+	p.storedUpdatedAt = t
+}
+
+func (p *SandboxPolicy) StoredUpdatedAt() time.Time { return p.storedUpdatedAt }
+
+func (p *SandboxPolicy) DomainVersion() string {
+	return p.createdAt.UTC().Format(time.RFC3339Nano) + "/" + p.updatedAt.UTC().Format(time.RFC3339Nano)
+}
 
 func (p *SandboxPolicy) Validate() error {
 	if p.id == "" {

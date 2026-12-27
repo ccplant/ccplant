@@ -259,6 +259,9 @@ func (c *SandboxPolicyController) UpdateSandboxPolicy(ctx echo.Context) error {
 		if errors.As(err, &notFound) {
 			return echo.NewHTTPError(http.StatusNotFound, "Sandbox policy not found")
 		}
+		if errors.Is(err, portrepos.ErrResourceOwnershipConflict) {
+			return echo.NewHTTPError(http.StatusConflict, "Sandbox policy changed during update")
+		}
 		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to update sandbox policy")
 	}
 
@@ -285,16 +288,23 @@ func (c *SandboxPolicyController) DeleteSandboxPolicy(ctx echo.Context) error {
 		return echo.NewHTTPError(http.StatusForbidden, "Access denied")
 	}
 
-	if c.domainRepo != nil {
-		if err := c.domainRepo.Delete(ctx.Request().Context(), policy.ID()); err != nil {
-			return echo.NewHTTPError(http.StatusInternalServerError, "Failed to delete sandbox policy domain data")
+	requestCtx := ctx.Request().Context()
+	if c.domainRepo == nil {
+		err = c.repo.Delete(requestCtx, policy.ID())
+	} else {
+		grant, ok := auth.AuthorizeSandboxPolicyDomainsCleanup(requestCtx, policy)
+		if !ok {
+			return echo.NewHTTPError(http.StatusForbidden, "Access denied")
 		}
+		err = c.domainRepo.DeletePolicy(requestCtx, policy.ID(), grant)
 	}
-
-	if err := c.repo.Delete(ctx.Request().Context(), policy.ID()); err != nil {
+	if err != nil {
 		var notFound entities.ErrSandboxPolicyNotFound
 		if errors.As(err, &notFound) {
 			return echo.NewHTTPError(http.StatusNotFound, "Sandbox policy not found")
+		}
+		if errors.Is(err, portrepos.ErrSandboxDomainTargetChanged) {
+			return echo.NewHTTPError(http.StatusConflict, err.Error())
 		}
 		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to delete sandbox policy")
 	}

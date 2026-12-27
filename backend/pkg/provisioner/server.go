@@ -1084,6 +1084,9 @@ func (s *Server) handleSandboxDomains(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !authorizeLifecycleCredential(w, r) {
+		return
+	}
 	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, s.controlURL()+"/domains", nil)
 	if err != nil {
 		http.Error(w, "invalid network filter request", http.StatusInternalServerError)

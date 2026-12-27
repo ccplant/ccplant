@@ -125,9 +125,10 @@ type SandboxDomains struct {
 // running session. The provider's bool result distinguishes unknown metadata
 // (for example during a rolling upgrade) from a known disabled sandbox.
 type SessionSandboxRuntime struct {
-	Enabled   bool   `json:"enabled"`
-	CountMode bool   `json:"count_mode"`
-	PolicyID  string `json:"policy_id,omitempty"`
+	Enabled       bool   `json:"enabled"`
+	CountMode     bool   `json:"count_mode"`
+	PolicyID      string `json:"policy_id,omitempty"`
+	PolicyVersion string `json:"policy_version,omitempty"`
 }
 
 type SessionSandboxRuntimeProvider interface {

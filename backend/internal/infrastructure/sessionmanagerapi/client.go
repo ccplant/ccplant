@@ -17,6 +17,7 @@ import (
 	coreallocation "github.com/takutakahashi/agentapi-proxy/internal/core/sessionallocation"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
 	"github.com/takutakahashi/agentapi-proxy/pkg/telemetry"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
@@ -451,6 +452,9 @@ func (c *Client) TouchSession(ctx context.Context, id string, at time.Time) erro
 }
 
 func (c *Client) GetSessionSandboxDomains(ctx context.Context, id string) (*portrepos.SandboxDomains, error) {
+	if !auth.SandboxDomainRuntimeReadAuthorized(ctx, id) {
+		return nil, fmt.Errorf("sandbox domain runtime read is unauthorized")
+	}
 	var response portrepos.SandboxDomains
 	if err := c.do(ctx, http.MethodGet, "/sessions/"+url.PathEscape(id)+"/sandbox-domains", nil, &response); err != nil {
 		return nil, err

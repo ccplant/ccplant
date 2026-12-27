@@ -33,6 +33,7 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/esmcontrol"
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/services"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/codexauth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/hmacutil"
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
@@ -174,7 +175,8 @@ func (h *Handlers) GetSandboxDomains(c echo.Context) error {
 	if !ok {
 		return echo.NewHTTPError(http.StatusNotImplemented, "sandbox domains are not supported")
 	}
-	domains, err := reader.GetSessionSandboxDomains(c.Request().Context(), c.Param("sessionId"))
+	id := c.Param("sessionId")
+	domains, err := reader.GetSessionSandboxDomains(auth.WithSandboxDomainRuntimeRead(c.Request().Context(), id), id)
 	if err != nil {
 		log.Printf("[SESSION_MANAGER] Sandbox domain read failed for %s: %v", c.Param("sessionId"), err)
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "sandbox domains are unavailable")

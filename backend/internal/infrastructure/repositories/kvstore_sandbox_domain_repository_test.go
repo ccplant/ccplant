@@ -3,95 +3,185 @@ package repositories
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/labstack/echo/v4"
 	"github.com/stretchr/testify/require"
+	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/kvstore"
+	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/services"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
+	"github.com/takutakahashi/agentapi-proxy/pkg/config"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
 )
 
-func TestKVStoreSandboxDomainRepositoryPersistsAndMergesWithLibSQL(t *testing.T) {
+type sandboxTestAuth struct {
+	services.AuthService
+	user *entities.User
+}
+
+func (a sandboxTestAuth) ValidateAPIKey(context.Context, string) (*entities.User, error) {
+	return a.user, nil
+}
+
+func sandboxTestRequest(t *testing.T, teams ...string) context.Context {
+	t.Helper()
+	user := entities.NewUser("alice", entities.UserTypeRegular, "alice")
+	user.SetResolvedTeamIDs(teams)
+	user.SetPermissions([]entities.Permission{entities.PermissionSessionCreate, entities.PermissionSessionRead})
+	c := echo.New().NewContext(httptest.NewRequest(http.MethodGet, "/sandbox-policies", nil), httptest.NewRecorder())
+	c.Request().Header.Set("X-API-Key", "sandbox-test")
+	require.NoError(t, auth.AuthMiddleware(&config.Config{}, sandboxTestAuth{user: user})(func(echo.Context) error { return nil })(c))
+	return c.Request().Context()
+}
+
+func sandboxFixture(t *testing.T) (*KVStoreSandboxDomainRepository, *KubernetesSandboxPolicyRepository, *entities.SandboxPolicy) {
+	t.Helper()
 	ctx := context.Background()
 	store, err := kvstore.NewLibSQLStore(ctx, "file://"+filepath.Join(t.TempDir(), "domains.db"), "")
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, store.Close()) })
-	repo := NewKVStoreSandboxDomainRepository(store, "test", nil)
-	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
-
-	_, err = repo.replaceIgnored(ctx, "POLICY-1", []string{"ignored.example"}, now, func() error { return nil })
+	policies := NewKubernetesSandboxPolicyRepository(kvstore.NewKubernetesAdapter(fake.NewSimpleClientset(), store), "test")
+	policy := entities.NewSandboxPolicy("policy", "sandbox", "", nil, nil, entities.ScopeUser, "alice", "")
+	require.NoError(t, policies.Create(ctx, policy))
+	policy, err = policies.GetByID(ctx, policy.ID())
 	require.NoError(t, err)
-	stored, err := repo.MergeObserved(ctx, "POLICY-1", []string{"b.example", "a.example", "a.example"}, []string{"blocked.example"}, now.Add(time.Minute))
-	require.NoError(t, err)
-	require.Equal(t, []string{"a.example", "b.example"}, stored.Allowed)
-	require.Equal(t, []string{"blocked.example"}, stored.Denied)
-	require.Equal(t, []string{"ignored.example"}, stored.Ignored)
-
-	loaded, err := repo.get(ctx, "POLICY-1")
-	require.NoError(t, err)
-	require.Equal(t, stored, loaded)
-	records, err := store.List(ctx, kvstore.Query{Kind: kvstore.KindConfigMap, Namespace: "test", LabelSelector: LabelSandboxDomainType + "=" + LabelSandboxDomainTypeValue})
-	require.NoError(t, err)
-	require.Len(t, records, 1)
-	require.Equal(t, "agentapi-sandbox-domains-policy-1", records[0].Key)
+	return NewKVStoreSandboxDomainRepository(store, "test", policies), policies, policy
 }
 
-func TestKVStoreSandboxDomainRepositoryReadsLegacyKubernetesDocument(t *testing.T) {
-	ctx := context.Background()
-	store, err := kvstore.NewLibSQLStore(ctx, "file://"+filepath.Join(t.TempDir(), "legacy.db"), "")
+func sandboxRead(t *testing.T, repo *KVStoreSandboxDomainRepository, ctx context.Context, policy *entities.SandboxPolicy) *portrepos.SandboxDomainData {
+	t.Helper()
+	grant, ok := auth.AuthorizeSandboxPolicyDomainsRead(ctx, auth.SandboxPolicyDomainTarget(policy))
+	require.True(t, ok)
+	data, err := repo.Get(ctx, policy.ID(), grant)
 	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, store.Close()) })
-	repo := NewKVStoreSandboxDomainRepository(store, "test", nil)
+	return data
+}
+
+func sandboxMergeGrant(t *testing.T, repo *KVStoreSandboxDomainRepository, ctx context.Context, policy *entities.SandboxPolicy) auth.SandboxDomainMergeGrant {
+	t.Helper()
+	source := auth.SandboxDomainSource{Runtime: auth.SandboxDomainTarget{ID: "runtime", CreatedAt: time.Now()}, PolicyID: policy.ID(), PolicyVersion: policy.DomainVersion()}
+	grant, err := repo.AuthorizeCollection(ctx, source)
+	require.NoError(t, err)
+	merge, ok := grant.Complete(ctx, func(context.Context) auth.SandboxDomainSource { return source })
+	require.True(t, ok)
+	return merge
+}
+
+func TestSandboxDomainPublicationReadsLegacyAndMerges(t *testing.T) {
+	repo, policies, policy := sandboxFixture(t)
+	ctx := sandboxTestRequest(t)
+	document, err := policies.client.CoreV1().ConfigMaps("test").Get(ctx, policies.configMapName(policy.ID()), metav1.GetOptions{})
+	require.NoError(t, err)
+	delete(document.Annotations, sandboxDomainVersionAnnotation)
+	_, err = policies.client.CoreV1().ConfigMaps("test").Update(ctx, document, metav1.UpdateOptions{})
+	require.NoError(t, err)
+	legacyKey := repo.recordName(policy.ID())
 	legacyData := `{"allowed":["legacy.example"],"denied":[],"ignored":["skip.example"],"updated_at":"2026-12-11T12:00:00Z"}`
 	doc := map[string]any{
 		"apiVersion": "v1", "kind": "ConfigMap",
-		"metadata": map[string]any{"name": repo.recordName("policy-legacy"), "namespace": "test", "labels": repo.labels("policy-legacy")},
+		"metadata": map[string]any{"name": legacyKey, "namespace": "test", "labels": repo.labels(policy.ID())},
 		"data":     map[string]string{sandboxDomainDataKey: legacyData},
 	}
 	raw, err := json.Marshal(doc)
 	require.NoError(t, err)
-	_, err = store.Create(ctx, repo.newRecord("policy-legacy", raw))
+	_, err = repo.store.Create(ctx, kvstore.Record{Kind: kvstore.KindConfigMap, Namespace: "test", Key: legacyKey, Labels: repo.labels(policy.ID()), Value: raw})
 	require.NoError(t, err)
+	require.Equal(t, []string{"skip.example"}, sandboxRead(t, repo, ctx, policy).Ignored)
 
-	loaded, err := repo.get(ctx, "policy-legacy")
+	write, ok := auth.AuthorizeSandboxPolicyDomainsReplaceIgnored(ctx, auth.SandboxPolicyDomainTarget(policy))
+	require.True(t, ok)
+	_, err = repo.ReplaceIgnored(ctx, policy.ID(), []string{"ignored.example"}, time.Now(), write)
 	require.NoError(t, err)
-	require.Equal(t, []string{"legacy.example"}, loaded.Allowed)
-	require.Equal(t, []string{"skip.example"}, loaded.Ignored)
-	_, err = repo.MergeObserved(ctx, "policy-legacy", []string{"new.example"}, nil, time.Now())
+	collect := auth.WithSandboxDomainCollection(context.Background())
+	merge := sandboxMergeGrant(t, repo, collect, policy)
+	_, err = repo.MergeObserved(collect, policy.ID(), []string{"second.example"}, []string{"blocked.example"}, time.Now(), []auth.SandboxDomainMergeGrant{merge})
 	require.NoError(t, err)
-	loaded, err = repo.get(ctx, "policy-legacy")
+	loaded := sandboxRead(t, repo, ctx, policy)
+	require.Equal(t, []string{"legacy.example", "second.example"}, loaded.Allowed)
+	require.Equal(t, []string{"blocked.example"}, loaded.Denied)
+	require.Equal(t, []string{"ignored.example"}, loaded.Ignored)
+	records, err := repo.store.List(ctx, kvstore.Query{Kind: kvstore.KindConfigMap, Namespace: "test", LabelSelector: LabelSandboxDomainType + "=" + LabelSandboxDomainTypeValue})
 	require.NoError(t, err)
-	require.Equal(t, []string{"legacy.example", "new.example"}, loaded.Allowed)
+	require.Len(t, records, 1)
+	require.NotEqual(t, legacyKey, records[0].Key)
 }
 
-func TestKVStoreSandboxDomainRepositoryConcurrentMergePreservesBothWriters(t *testing.T) {
-	ctx := context.Background()
-	store := kvstore.NewKubernetesStore(fake.NewSimpleClientset())
-	repo := NewKVStoreSandboxDomainRepository(store, "test", nil)
+type sandboxPublicationHook struct {
+	kvstore.Store
+	afterCreate func()
+}
 
-	var wg sync.WaitGroup
-	errs := make(chan error, 2)
-	for _, domain := range []string{"first.example", "second.example"} {
-		wg.Add(1)
-		go func(domain string) {
-			defer wg.Done()
-			_, mergeErr := repo.MergeObserved(ctx, "policy-race", []string{domain}, nil, time.Now())
-			errs <- mergeErr
-		}(domain)
+func (s *sandboxPublicationHook) Create(ctx context.Context, record kvstore.Record) (kvstore.Record, error) {
+	created, err := s.Store.Create(ctx, record)
+	if err == nil {
+		s.afterCreate()
 	}
-	wg.Wait()
-	close(errs)
-	for mergeErr := range errs {
-		require.NoError(t, mergeErr)
-	}
-	loaded, err := repo.get(ctx, "policy-race")
-	require.NoError(t, err)
-	require.Equal(t, []string{"first.example", "second.example"}, loaded.Allowed)
+	return created, err
+}
 
-	require.NoError(t, repo.Delete(ctx, "policy-race"))
-	loaded, err = repo.get(ctx, "policy-race")
+func TestSandboxDomainPublicationFencesTransferAndReplacement(t *testing.T) {
+	for _, tc := range []string{"transfer", "replacement"} {
+		t.Run(tc, func(t *testing.T) {
+			repo, policies, policy := sandboxFixture(t)
+			ctx := sandboxTestRequest(t, "org/team")
+			write, ok := auth.AuthorizeSandboxPolicyDomainsReplaceIgnored(ctx, auth.SandboxPolicyDomainTarget(policy))
+			require.True(t, ok)
+			_, err := repo.ReplaceIgnored(ctx, policy.ID(), []string{"original.example"}, time.Now(), write)
+			require.NoError(t, err)
+			collection := auth.WithSandboxDomainCollection(context.Background())
+			merge := sandboxMergeGrant(t, repo, collection, policy)
+			var once sync.Once
+			repo.store = &sandboxPublicationHook{Store: repo.store, afterCreate: func() {
+				once.Do(func() {
+					if tc == "transfer" {
+						grant, allowed := auth.AuthorizeSandboxPolicyDomainsRebind(ctx, policy, entities.ScopeTeam, "alice", "org/team")
+						require.True(t, allowed)
+						require.NoError(t, policies.TransferSandboxPolicy(ctx, policy.ID(), portrepos.ResourceOwnership{Scope: entities.ScopeTeam, OwnerID: "alice", TeamID: "org/team"}, grant))
+					} else {
+						grant, allowed := auth.AuthorizeSandboxPolicyDomainsCleanup(ctx, policy)
+						require.True(t, allowed)
+						require.NoError(t, repo.DeletePolicy(ctx, policy.ID(), grant))
+						require.NoError(t, policies.Create(ctx, entities.NewSandboxPolicy(policy.ID(), policy.Name(), "", nil, nil, entities.ScopeUser, "alice", "")))
+					}
+				})
+			}}
+			_, err = repo.MergeObserved(collection, policy.ID(), nil, []string{"stale.example"}, time.Now(), []auth.SandboxDomainMergeGrant{merge})
+			require.ErrorIs(t, err, portrepos.ErrSandboxDomainTargetChanged)
+			current, err := policies.GetByID(ctx, policy.ID())
+			require.NoError(t, err)
+			data := sandboxRead(t, repo, ctx, current)
+			if tc == "transfer" {
+				require.Equal(t, []string{"original.example"}, data.Ignored)
+				require.Empty(t, data.Denied)
+			} else {
+				require.Nil(t, data)
+			}
+		})
+	}
+}
+
+func TestSandboxDomainPublicationConcurrentMerges(t *testing.T) {
+	repo, _, policy := sandboxFixture(t)
+	ctx := auth.WithSandboxDomainCollection(context.Background())
+	grant := sandboxMergeGrant(t, repo, ctx, policy)
+	grants := []auth.SandboxDomainMergeGrant{grant}
+	interleaved := false
+	repo.store = &sandboxPublicationHook{Store: repo.store, afterCreate: func() {
+		if !interleaved {
+			interleaved = true
+			_, err := repo.MergeObserved(ctx, policy.ID(), nil, []string{"second.example"}, time.Now(), grants)
+			require.NoError(t, err)
+		}
+	}}
+	_, err := repo.MergeObserved(ctx, policy.ID(), nil, []string{"first.example"}, time.Now(), grants)
 	require.NoError(t, err)
-	require.Nil(t, loaded)
+	require.ElementsMatch(t, []string{"first.example", "second.example"}, sandboxRead(t, repo, sandboxTestRequest(t), policy).Denied)
 }

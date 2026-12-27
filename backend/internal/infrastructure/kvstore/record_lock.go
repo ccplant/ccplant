@@ -188,7 +188,8 @@ func initialRecordVersion(record Record) int64 {
 	if IsReplicationRecordLock(record) && record.Version > 1 {
 		return record.Version
 	}
-	if record.Kind == KindSecret && libSQLTableForRecord(record) == contextTemplateTable {
+	if (record.Kind == KindSecret && libSQLTableForRecord(record) == contextTemplateTable) ||
+		(record.Kind == KindConfigMap && libSQLTableForRecord(record) == "agentapi_sandbox_policies") {
 		var generation [8]byte
 		if _, err := rand.Read(generation[:]); err != nil {
 			panic(err)

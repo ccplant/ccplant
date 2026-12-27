@@ -19,6 +19,7 @@ type authenticatedIdentity struct {
 	permissions           []entities.Permission
 	teamOnly              bool
 	githubConnectionAdmin bool
+	sandboxPolicyAdmin    bool
 	sandboxPolicyTeamIDs  []string
 }
 
@@ -31,7 +32,7 @@ func withAuthenticatedPrincipal(ctx context.Context, principal authzscope.Princi
 func withScopedAuthenticatedPrincipal(ctx context.Context, principal authzscope.Principal, teamOnly bool, permissions ...entities.Permission) context.Context {
 	principal.TeamIDs = append([]string(nil), principal.TeamIDs...)
 	principal.DelegatedUserIDs = append([]string(nil), principal.DelegatedUserIDs...)
-	snapshot := &authenticatedIdentity{storage: principal, permissions: slices.Clone(permissions), teamOnly: teamOnly, sandboxPolicyTeamIDs: principal.TeamIDs}
+	snapshot := &authenticatedIdentity{storage: principal, permissions: slices.Clone(permissions), teamOnly: teamOnly, sandboxPolicyAdmin: principal.Admin, sandboxPolicyTeamIDs: principal.TeamIDs}
 	return context.WithValue(ctx, authenticatedPrincipalKey{}, AuthenticatedPrincipal{snapshot: snapshot})
 }
 

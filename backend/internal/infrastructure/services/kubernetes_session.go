@@ -404,7 +404,11 @@ func (s *KubernetesSession) SandboxRuntime() (portrepos.SessionSandboxRuntime, b
 		return portrepos.SessionSandboxRuntime{}, true
 	}
 	sandbox := s.request.Sandbox
-	return portrepos.SessionSandboxRuntime{Enabled: sandbox.Enabled, CountMode: sandbox.CountMode, PolicyID: sandbox.PolicyID}, true
+	if settings := s.ProvisionSettings(); settings != nil && settings.Sandbox != nil {
+		filter := settings.Sandbox
+		return portrepos.SessionSandboxRuntime{Enabled: filter.Enabled, CountMode: filter.CountMode, PolicyID: filter.PolicyID, PolicyVersion: filter.PolicyVersion}, true
+	}
+	return portrepos.SessionSandboxRuntime{Enabled: sandbox.Enabled, CountMode: sandbox.CountMode, PolicyID: sandbox.PolicyID, PolicyVersion: sandbox.PolicyVersion}, true
 }
 
 // ModelOptions returns the model switching candidates configured for the

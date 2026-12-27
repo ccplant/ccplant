@@ -316,6 +316,13 @@ scenarios:
     package: ./scenarios/api
     test: TestSandboxDomainTeamScope
     timeout: 1m
+  - id: api.auth.sandbox-domain-policy-transfer
+    category: auth
+    description: Sandbox Domain の集計が所有権移譲で保持され、親の削除で参照できなくなることを確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSandboxDomainPolicyTransferAndDelete
+    timeout: 1m
   - id: api.auth.github-connection-permissions
     category: auth
     description: GitHub Connection の操作別権限、一般トークンからの管理操作の拒否、トークン失効を検証する

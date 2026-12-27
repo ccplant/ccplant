@@ -9,6 +9,7 @@ import (
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 )
 
 const sandboxDomainCollectionConcurrency = 8
@@ -48,92 +49,135 @@ func (c *SandboxDomainCollector) start(ctx context.Context) {
 	}
 }
 
+type sandboxDomainCollectionSource struct {
+	initial auth.SandboxDomainSource
+	current func(context.Context) auth.SandboxDomainSource
+	read    func(context.Context) (*portrepos.SandboxDomains, error)
+}
+
 type sandboxDomainCollectionResult struct {
-	policyID string
-	session  string
-	domains  *portrepos.SandboxDomains
-	err      error
+	source  sandboxDomainCollectionSource
+	grant   auth.SandboxDomainCollectGrant
+	domains *portrepos.SandboxDomains
 }
 
 func (c *SandboxDomainCollector) collect(ctx context.Context) {
-	startedAt := time.Now()
 	sessions, err := c.listSessions(ctx)
 	if err != nil {
 		log.Printf("[SANDBOX_DOMAIN_COLLECTOR] List sessions failed: %v", err)
 		return
 	}
+	sources := make([]sandboxDomainCollectionSource, 0, len(sessions))
+	for _, session := range sessions {
+		if session == nil {
+			continue
+		}
+		source := localSandboxDomainSource(session)
+		if source.PolicyID == "" {
+			continue
+		}
+		sources = append(sources, sandboxDomainCollectionSource{
+			initial: source,
+			current: func(context.Context) auth.SandboxDomainSource {
+				return localSandboxDomainSource(c.sessionManager.GetSession(session.ID()))
+			},
+			read: func(ctx context.Context) (*portrepos.SandboxDomains, error) {
+				return c.domainReader.GetSessionSandboxDomains(auth.WithSandboxDomainRuntimeRead(ctx, session.ID()), session.ID())
+			},
+		})
+	}
+	collectSandboxDomainSources(ctx, c.domainRepo, sources)
+}
 
-	results := make(chan sandboxDomainCollectionResult)
+func collectSandboxDomainSources(ctx context.Context, repo portrepos.SandboxDomainRepository, sources []sandboxDomainCollectionSource) {
+	ctx = auth.WithSandboxDomainCollection(ctx)
+	results := make(chan sandboxDomainCollectionResult, len(sources))
 	semaphore := make(chan struct{}, sandboxDomainCollectionConcurrency)
 	var workers sync.WaitGroup
-	eligible := 0
-	for _, session := range sessions {
-		policyID := sandboxPolicyID(session)
-		if policyID == "" {
-			continue
+	for _, source := range sources {
+		select {
+		case semaphore <- struct{}{}:
+		case <-ctx.Done():
+			workers.Wait()
+			return
 		}
-		eligible++
 		workers.Add(1)
-		go func(session entities.Session, policyID string) {
+		go func() {
 			defer workers.Done()
-			select {
-			case semaphore <- struct{}{}:
-				defer func() { <-semaphore }()
-			case <-ctx.Done():
-				return
-			}
+			defer func() { <-semaphore }()
 			readCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			defer cancel()
-			domains, readErr := c.domainReader.GetSessionSandboxDomains(readCtx, session.ID())
-			select {
-			case results <- sandboxDomainCollectionResult{policyID: policyID, session: session.ID(), domains: domains, err: readErr}:
-			case <-ctx.Done():
+			grant, err := repo.AuthorizeCollection(readCtx, source.initial)
+			if err != nil {
+				log.Printf("[SANDBOX_DOMAIN_COLLECTOR] Cannot authorize collection for session=%s: %v", source.initial.Runtime.ID, err)
+				return
 			}
-		}(session, policyID)
+			if source.current(readCtx) != source.initial {
+				return
+			}
+			domains, err := source.read(readCtx)
+			if err != nil {
+				log.Printf("[SANDBOX_DOMAIN_COLLECTOR] Read failed session=%s: %v", source.initial.Runtime.ID, err)
+				return
+			}
+			if domains != nil {
+				results <- sandboxDomainCollectionResult{source: source, grant: grant, domains: domains}
+			}
+		}()
 	}
-	go func() {
-		workers.Wait()
-		close(results)
-	}()
+	workers.Wait()
+	close(results)
 
-	type domainSets struct {
-		allowed map[string]struct{}
-		denied  map[string]struct{}
+	type batch struct {
+		allowed, denied map[string]struct{}
+		grants          []auth.SandboxDomainMergeGrant
 	}
-	policyData := make(map[string]*domainSets)
-	succeeded := 0
-	failed := 0
+	policies := make(map[string]*batch)
 	for result := range results {
-		if result.err != nil || result.domains == nil {
-			failed++
-			log.Printf("[SANDBOX_DOMAIN_COLLECTOR] Read failed session=%s: %v", result.session, result.err)
+		merge, ok := result.grant.Complete(ctx, result.source.current)
+		if !ok {
 			continue
 		}
-		succeeded++
-		sets := policyData[result.policyID]
-		if sets == nil {
-			sets = &domainSets{allowed: make(map[string]struct{}), denied: make(map[string]struct{})}
-			policyData[result.policyID] = sets
+		id := result.source.initial.PolicyID
+		group := policies[id]
+		if group == nil {
+			group = &batch{allowed: make(map[string]struct{}), denied: make(map[string]struct{})}
+			policies[id] = group
 		}
+		group.grants = append(group.grants, merge)
 		for _, domain := range result.domains.Allowed {
-			sets.allowed[domain] = struct{}{}
+			group.allowed[domain] = struct{}{}
 		}
 		for _, domain := range result.domains.Denied {
-			sets.denied[domain] = struct{}{}
+			group.denied[domain] = struct{}{}
 		}
 	}
+	for id, group := range policies {
+		if _, err := repo.MergeObserved(ctx, id, sortedDomainSet(group.allowed), sortedDomainSet(group.denied), time.Now(), group.grants); err != nil {
+			log.Printf("[SANDBOX_DOMAIN_COLLECTOR] Merge failed policy=%s: %v", id, err)
+		}
+	}
+}
 
-	updated := 0
-	for policyID, sets := range policyData {
-		allowed := sortedDomainSet(sets.allowed)
-		denied := sortedDomainSet(sets.denied)
-		if _, err := c.domainRepo.MergeObserved(ctx, policyID, allowed, denied, time.Now()); err != nil {
-			log.Printf("[SANDBOX_DOMAIN_COLLECTOR] Merge failed policy=%s: %v", policyID, err)
-			continue
-		}
-		updated++
+func localSandboxDomainSource(session entities.Session) auth.SandboxDomainSource {
+	if session == nil {
+		return auth.SandboxDomainSource{}
 	}
-	log.Printf("[SANDBOX_DOMAIN_COLLECTOR] Completed sessions_seen=%d eligible=%d succeeded=%d failed=%d policies_updated=%d duration_ms=%d", len(sessions), eligible, succeeded, failed, updated, time.Since(startedAt).Milliseconds())
+	source := auth.SandboxDomainSource{Runtime: auth.SandboxDomainTarget{
+		ID: session.ID(), Owner: session.UserID(), Scope: string(session.Scope()), Team: session.TeamID(), CreatedAt: session.StartedAt(),
+	}}
+	if provider, ok := session.(portrepos.SessionSandboxRuntimeProvider); ok {
+		if sandbox, known := provider.SandboxRuntime(); known {
+			if sandbox.Enabled {
+				source.PolicyID, source.PolicyVersion = sandbox.PolicyID, sandbox.PolicyVersion
+			}
+			return source
+		}
+	}
+	if provider, ok := session.(interface{ SandboxPolicyID() string }); ok {
+		source.PolicyID = provider.SandboxPolicyID()
+	}
+	return source
 }
 
 func (c *SandboxDomainCollector) listSessions(ctx context.Context) ([]entities.Session, error) {
@@ -141,18 +185,6 @@ func (c *SandboxDomainCollector) listSessions(ctx context.Context) ([]entities.S
 		return lister.ListSessionsContext(ctx, entities.SessionFilter{})
 	}
 	return c.sessionManager.ListSessions(entities.SessionFilter{}), nil
-}
-
-func sandboxPolicyID(session entities.Session) string {
-	if provider, ok := session.(portrepos.SessionSandboxRuntimeProvider); ok {
-		if sandbox, known := provider.SandboxRuntime(); known {
-			return sandbox.PolicyID
-		}
-	}
-	if provider, ok := session.(interface{ SandboxPolicyID() string }); ok {
-		return provider.SandboxPolicyID()
-	}
-	return ""
 }
 
 func sortedDomainSet(values map[string]struct{}) []string {

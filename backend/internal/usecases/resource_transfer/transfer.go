@@ -302,7 +302,8 @@ func (uc *UseCase) transferSandboxPolicy(ctx context.Context, req Request, targe
 	if err != nil {
 		return Result{}, err
 	}
-	if !canModify(req.Actor, p.OwnerID(), p.Scope(), p.TeamID(), req.TargetScope) {
+	actor, ok := auth.AuthenticatedPrincipalFromContext(ctx)
+	if !ok || !actor.HasPermission(entities.PermissionSandboxPolicyTransfer) || !canModify(req.Actor, p.OwnerID(), p.Scope(), p.TeamID(), req.TargetScope) {
 		return Result{}, fmt.Errorf("access denied")
 	}
 	res := result(req, endpoint(p.Scope(), p.OwnerID(), p.TeamID()), targetUserID)
@@ -310,14 +311,19 @@ func (uc *UseCase) transferSandboxPolicy(ctx context.Context, req Request, targe
 	if req.DryRun {
 		return res, nil
 	}
-	err = transferOwnership(ctx, uc.sandboxPolicyRepo, req.ResourceID, res.From, portrepos.ResourceOwnership{
-		Scope: req.TargetScope, OwnerID: targetUserID, TeamID: req.TargetTeamID,
-	}, func() { p.SetOwnership(req.TargetScope, targetUserID, req.TargetTeamID) })
-	if err == nil {
-		if _, atomic := uc.sandboxPolicyRepo.(portrepos.ResourceOwnershipTransferRepository); !atomic {
-			err = uc.sandboxPolicyRepo.Update(ctx, p)
-		}
+	target := portrepos.ResourceOwnership{Scope: req.TargetScope, OwnerID: targetUserID}
+	if req.TargetScope == entities.ScopeTeam {
+		target.TeamID = req.TargetTeamID
 	}
+	grant, allowed := auth.AuthorizeSandboxPolicyDomainsRebind(ctx, p, target.Scope, target.OwnerID, target.TeamID)
+	if !allowed {
+		return Result{}, fmt.Errorf("access denied")
+	}
+	repo, ok := uc.sandboxPolicyRepo.(portrepos.SandboxPolicyDomainTransferRepository)
+	if !ok {
+		return Result{}, fmt.Errorf("sandbox policy transfer is not configured")
+	}
+	err = repo.TransferSandboxPolicy(ctx, p.ID(), target, grant)
 	if err != nil {
 		return Result{}, err
 	}

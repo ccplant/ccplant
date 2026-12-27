@@ -53,6 +53,12 @@ func TestSandboxDomainPermissions(t *testing.T) {
 			request(t, restricted, http.MethodPut, path+"/domains/ignored", map[string][]string{
 				"ignored": {"ignored.example"},
 			}, nil, tc.write)
+			if tc.name == "legacy names" {
+				request(t, restricted, http.MethodPost, "/resources/transfer", map[string]any{
+					"resource_type": "sandbox_policy", "resource_id": policy.ID, "dry_run": true,
+				}, nil, http.StatusForbidden)
+				request(t, restricted, http.MethodDelete, path, nil, nil, http.StatusForbidden)
+			}
 			request(t, owner, http.MethodDelete, tokenPath, nil, nil, http.StatusOK, http.StatusNoContent)
 			request(t, restricted, http.MethodGet, path+"/domains", nil, nil, http.StatusUnauthorized)
 		})
@@ -129,4 +135,74 @@ func cleanupSandboxDomainPolicy(t *testing.T, c *apitest.Client, path string) {
 			t.Errorf("cleanup %s: %v", path, err)
 		}
 	})
+}
+
+func TestSandboxDomainPolicyTransferAndDelete(t *testing.T) {
+	owner := client(t)
+	var team struct {
+		ID string `json:"team_id"`
+	}
+	request(t, owner, http.MethodPost, "/teams", map[string]string{"name": apitest.UniqueName()}, &team, http.StatusCreated)
+	if team.ID == "" {
+		t.Fatal("team ID is missing")
+	}
+	cleanupAuthorizationResource(t, owner, "/teams/"+url.PathEscape(team.ID))
+	var policy struct {
+		ID string `json:"id"`
+	}
+	request(t, owner, http.MethodPost, "/sandbox-policies", map[string]string{
+		"name": apitest.UniqueName(), "scope": "user",
+	}, &policy, http.StatusCreated)
+	if policy.ID == "" {
+		t.Fatal("sandbox policy ID is missing")
+	}
+	path := "/sandbox-policies/" + url.PathEscape(policy.ID)
+	cleanupSandboxDomainPolicy(t, owner, path)
+
+	var token tokenStateCreateResponse
+	request(t, owner, http.MethodPost, "/api-tokens", map[string]any{
+		"name": apitest.UniqueName(), "scope": "team", "team_id": team.ID,
+		"permissions": []string{"sandbox_domain:read_policy"},
+		"expires_at":  time.Now().Add(10 * time.Minute).UTC().Format(time.RFC3339),
+	}, &token, http.StatusCreated)
+	if token.Token.ID == "" || token.PlaintextToken == "" {
+		t.Fatal("team token is missing")
+	}
+	cleanupAuthorizationResource(t, owner, "/api-tokens/"+url.PathEscape(token.Token.ID))
+	member := owner.WithBearer(token.PlaintextToken)
+	request(t, member, http.MethodGet, path+"/domains", nil, nil, http.StatusNotFound)
+	request(t, owner, http.MethodPut, path+"/domains/ignored", map[string][]string{
+		"ignored": {"keep.example"},
+	}, nil, http.StatusOK)
+
+	move := map[string]any{
+		"resource_type": "sandbox_policy", "resource_id": policy.ID, "target_scope": "team", "target_team_id": team.ID, "dry_run": true,
+	}
+	request(t, owner, http.MethodPost, "/resources/transfer", move, nil, http.StatusOK)
+	request(t, member, http.MethodGet, path+"/domains", nil, nil, http.StatusNotFound)
+	move["dry_run"] = false
+	request(t, owner, http.MethodPost, "/resources/transfer", move, nil, http.StatusOK)
+	var observed struct {
+		Ignored []string `json:"ignored"`
+	}
+	request(t, member, http.MethodGet, path+"/domains", nil, &observed, http.StatusOK)
+	if len(observed.Ignored) != 1 || observed.Ignored[0] != "keep.example" {
+		t.Fatalf("transfer changed the published domain record: %v", observed.Ignored)
+	}
+	var transferToken tokenStateCreateResponse
+	request(t, owner, http.MethodPost, "/api-tokens", map[string]any{
+		"name": apitest.UniqueName(), "scope": "personal",
+		"permissions": []string{"sandbox_policy:transfer"},
+		"expires_at":  time.Now().Add(10 * time.Minute).UTC().Format(time.RFC3339),
+	}, &transferToken, http.StatusCreated)
+	if transferToken.Token.ID == "" || transferToken.PlaintextToken == "" {
+		t.Fatal("policy transfer token is missing")
+	}
+	cleanupAuthorizationResource(t, owner, "/api-tokens/"+url.PathEscape(transferToken.Token.ID))
+	request(t, owner.WithBearer(transferToken.PlaintextToken), http.MethodPost, "/resources/transfer", map[string]any{
+		"resource_type": "sandbox_policy", "resource_id": policy.ID, "target_scope": "user", "dry_run": true,
+	}, nil, http.StatusForbidden)
+
+	request(t, owner, http.MethodDelete, path, nil, nil, http.StatusOK)
+	request(t, member, http.MethodGet, path+"/domains", nil, nil, http.StatusNotFound)
 }

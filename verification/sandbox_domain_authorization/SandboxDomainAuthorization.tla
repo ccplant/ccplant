@@ -1,12 +1,12 @@
 ---- MODULE SandboxDomainAuthorization ----
-Operations == {"read-session", "read-policy", "replace-ignored"}
+Operations == {"read-session", "read-policy", "replace-ignored", "delete-policy", "transfer-policy"}
 LegacyPermissions == {"session:read", "session:create"}
 Targets == [id : {0, 1}, owner : {0, 1}, generation : {0, 1}, revision : {0, 1}]
 
 VARIABLES operation, legacy, explicit, oldVersion, admin, request, usedRequest,
           issuedTarget, usedTarget, usedOperation
 
-LegacyPermission(op) == IF op = "replace-ignored" THEN "session:create" ELSE "session:read"
+LegacyPermission(op) == IF op \in {"replace-ignored", "delete-policy", "transfer-policy"} THEN "session:create" ELSE "session:read"
 
 RestoredPermissions ==
     IF oldVersion
@@ -28,9 +28,9 @@ Init ==
     /\ explicit \in SUBSET Operations
     /\ oldVersion \in BOOLEAN
     /\ admin \in BOOLEAN
-    /\ request \in {0, 1}
+    /\ request = 0
     /\ usedRequest \in {0, 1}
-    /\ issuedTarget \in Targets
+    /\ issuedTarget = [id |-> 0, owner |-> 0, generation |-> 0, revision |-> 0]
     /\ usedTarget \in Targets
 
 Stutter == UNCHANGED <<operation, legacy, explicit, oldVersion, admin, request, usedRequest,

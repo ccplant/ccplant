@@ -50,7 +50,14 @@ func (c *ResourceTransferController) TransferResource(ctx echo.Context) error {
 		return echo.NewHTTPError(http.StatusBadRequest, "resource_id is required")
 	}
 
-	if req.ResourceType != string(resource_transfer.ResourceSessionProfile) {
+	switch resource_transfer.ResourceType(req.ResourceType) {
+	case resource_transfer.ResourceSandboxPolicy:
+		actor, ok := auth.AuthenticatedPrincipalFromContext(ctx.Request().Context())
+		if !ok || !actor.HasPermission(entities.PermissionSandboxPolicyTransfer) {
+			return echo.NewHTTPError(http.StatusForbidden, "Insufficient permissions")
+		}
+	case resource_transfer.ResourceSessionProfile:
+	default:
 		if err := c.authService.ValidatePermission(ctx.Request().Context(), user, entities.PermissionSessionCreate); err != nil {
 			return echo.NewHTTPError(http.StatusForbidden, "Insufficient permissions")
 		}

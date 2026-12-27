@@ -3373,7 +3373,7 @@ func (c *SessionController) GetSessionSandboxDomains(ctx echo.Context) error {
 	if !ok {
 		return echo.NewHTTPError(http.StatusNotImplemented, "Sandbox domains not available for this session type")
 	}
-	domains, err := reader.GetSessionSandboxDomains(ctx.Request().Context(), sessionID)
+	domains, err := reader.GetSessionSandboxDomains(auth.WithSandboxDomainRuntimeRead(requestCtx, sessionID), sessionID)
 	if err != nil {
 		log.Printf("[SESSION] Failed to fetch sandbox domains for %s: %v", sessionID, err)
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "Network filter not available")

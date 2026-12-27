@@ -361,6 +361,7 @@ func attachStoragePrincipal(c echo.Context, authzCtx *AuthorizationContext) {
 	if ok {
 		user := authzCtx.User
 		if c.Get("trigger_execution_claims") == nil {
+			actor.snapshot.sandboxPolicyAdmin = user.IsAdmin()
 			actor.snapshot.sandboxPolicyTeamIDs = buildAuthorizationContext(user).TeamScope.Teams
 			effective := user.SandboxDomainPermissions()
 			for _, permission := range entities.SandboxDomainPermissions() {

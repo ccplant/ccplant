@@ -3,13 +3,15 @@ package entities
 import "slices"
 
 const (
+	PermissionSandboxPolicyDelete         Permission = "sandbox_policy:delete"
+	PermissionSandboxPolicyTransfer       Permission = "sandbox_policy:transfer"
 	PermissionSandboxDomainReadSession    Permission = "sandbox_domain:read_session"
 	PermissionSandboxDomainReadPolicy     Permission = "sandbox_domain:read_policy"
 	PermissionSandboxDomainReplaceIgnored Permission = "sandbox_domain:replace_ignored"
 )
 
 func SandboxDomainPermissions() []Permission {
-	return []Permission{PermissionSandboxDomainReadSession, PermissionSandboxDomainReadPolicy, PermissionSandboxDomainReplaceIgnored}
+	return []Permission{PermissionSandboxDomainReadSession, PermissionSandboxDomainReadPolicy, PermissionSandboxDomainReplaceIgnored, PermissionSandboxPolicyDelete, PermissionSandboxPolicyTransfer}
 }
 
 func InheritLegacySandboxDomainPermissions(permissions []Permission, admin bool) []Permission {
@@ -21,7 +23,7 @@ func InheritLegacySandboxDomainPermissions(permissions []Permission, admin bool)
 		result = append(result, PermissionSandboxDomainReadSession, PermissionSandboxDomainReadPolicy)
 	}
 	if admin || slices.Contains(permissions, PermissionSessionCreate) {
-		result = append(result, PermissionSandboxDomainReplaceIgnored)
+		result = append(result, PermissionSandboxDomainReplaceIgnored, PermissionSandboxPolicyDelete, PermissionSandboxPolicyTransfer)
 	}
 	return result
 }
