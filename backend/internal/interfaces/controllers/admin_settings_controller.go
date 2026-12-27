@@ -13,8 +13,11 @@ import (
 	"time"
 
 	"github.com/labstack/echo/v4"
+	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/kvstore"
 	"github.com/takutakahashi/agentapi-proxy/internal/runtimeconfig"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
+	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
 	proxyconfig "github.com/takutakahashi/agentapi-proxy/pkg/config"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -45,7 +48,14 @@ func (c *AdminSettingsController) WithRuntimeConfigProvider(provider *runtimecon
 	return c
 }
 
-func (c *AdminSettingsController) runtimeDefaults() map[string]interface{} {
+func canLoadSettingsHead(op entities.Permission, base int64) bool {
+	return op == entities.PermissionSystemSettingsRead && base == 0 || op == entities.PermissionSystemSettingsUpdate
+}
+
+func (c *AdminSettingsController) runtimeDefaults(ctx context.Context, g auth.SystemSettingsGrant, op entities.Permission, version int64) map[string]interface{} {
+	if !canLoadSettingsHead(op, version) || !g.Matches(ctx, op, c.target(version)) {
+		return nil
+	}
 	if c.provider != nil {
 		return adminSettingsDefaults(c.provider.Current())
 	}
@@ -102,46 +112,76 @@ var adminSecretPaths = []string{
 	"integrations.google_client_secret", "integrations.todoist_client_secret",
 }
 
+func (c *AdminSettingsController) target(version int64) auth.SystemSettingsTarget {
+	return auth.SystemSettingsTarget{Scope: authzscope.SystemScope(), Namespace: c.namespace, Version: version}
+}
+
 func (c *AdminSettingsController) Get(ctx echo.Context) error {
-	var (
-		doc adminSettingsDocument
-		err error
-	)
+	var version int64
+	var err error
 	if requested := ctx.QueryParam("version"); requested != "" {
-		version, parseErr := strconv.ParseInt(requested, 10, 64)
-		if parseErr != nil || version < 1 {
-			return echo.NewHTTPError(http.StatusBadRequest, "version must be a positive integer")
+		version, err = strconv.ParseInt(requested, 10, 64)
+		if err != nil || version < 1 {
+			return echo.ErrBadRequest
 		}
-		doc, _, err = c.loadVersion(ctx.Request().Context(), version)
+	}
+	request := ctx.Request().Context()
+	g, ok := auth.AuthorizeSystemSettings(request, entities.PermissionSystemSettingsRead, c.target(version))
+	if !ok {
+		return echo.ErrForbidden
+	}
+	ctx.Response().Header().Set("Cache-Control", "private, no-store")
+	var doc adminSettingsDocument
+	if version > 0 {
+		doc, _, err = c.loadVersion(request, g, version)
 	} else {
-		doc, _, err = c.loadCurrent(ctx.Request().Context())
+		doc, _, err = c.loadCurrent(request, g, entities.PermissionSystemSettingsRead, 0)
 	}
 	if errors.Is(err, kvstore.ErrNotFound) {
-		doc = adminSettingsDocument{SchemaVersion: 1, Sections: cloneSections(c.runtimeDefaults())}
+		if version != 0 {
+			return echo.ErrNotFound
+		}
+		doc = adminSettingsDocument{SchemaVersion: 1, Sections: cloneSections(c.runtimeDefaults(request, g, entities.PermissionSystemSettingsRead, 0))}
 		return ctx.JSON(http.StatusOK, sanitizeAdminSettings(doc, c.runtimeApplied()))
 	}
 	if err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to load admin settings").SetInternal(err)
 	}
 	if ctx.QueryParam("version") == "" {
-		mergeMissing(doc.Sections, c.runtimeDefaults())
+		mergeMissing(doc.Sections, c.runtimeDefaults(request, g, entities.PermissionSystemSettingsRead, 0))
 	}
 	return ctx.JSON(http.StatusOK, sanitizeAdminSettings(doc, c.runtimeApplied()))
 }
 
 func (c *AdminSettingsController) ListVersions(ctx echo.Context) error {
-	records, err := c.store.List(ctx.Request().Context(), kvstore.Query{
+	request := ctx.Request().Context()
+	g, ok := auth.AuthorizeSystemSettings(request, entities.PermissionSystemSettingsList, c.target(0))
+	if !ok {
+		return echo.ErrForbidden
+	}
+	versions, err := c.listVersions(request, g)
+	if err != nil {
+		return echo.NewHTTPError(http.StatusInternalServerError, "failed to list admin settings versions").SetInternal(err)
+	}
+	return ctx.JSON(http.StatusOK, map[string]interface{}{"versions": versions})
+}
+
+func (c *AdminSettingsController) listVersions(ctx context.Context, g auth.SystemSettingsGrant) ([]adminSettingsVersion, error) {
+	if !g.Matches(ctx, entities.PermissionSystemSettingsList, c.target(0)) {
+		return nil, kvstore.ErrAccessDenied
+	}
+	records, err := c.store.List(ctx, kvstore.Query{
 		Kind:          kvstore.KindSecret,
 		Namespace:     c.namespace,
 		KeyPrefix:     adminSettingsVersionPrefix,
 		LabelSelector: adminSettingsTypeLabel + "=" + adminSettingsVersionType,
 	})
 	if err != nil {
-		return echo.NewHTTPError(http.StatusInternalServerError, "failed to list admin settings versions").SetInternal(err)
+		return nil, err
 	}
 	versions := make([]adminSettingsVersion, 0)
 	for _, record := range records {
-		if !strings.HasPrefix(record.Key, adminSettingsVersionPrefix) {
+		if record.Namespace != c.namespace || !strings.HasPrefix(record.Key, adminSettingsVersionPrefix) {
 			continue
 		}
 		doc, err := decodeDocument(record)
@@ -150,7 +190,7 @@ func (c *AdminSettingsController) ListVersions(ctx echo.Context) error {
 		}
 	}
 	sort.Slice(versions, func(i, j int) bool { return versions[i].Version > versions[j].Version })
-	return ctx.JSON(http.StatusOK, map[string]interface{}{"versions": versions})
+	return versions, nil
 }
 
 func (c *AdminSettingsController) Put(ctx echo.Context) error {
@@ -165,49 +205,36 @@ func (c *AdminSettingsController) Put(ctx echo.Context) error {
 		return echo.NewHTTPError(http.StatusBadRequest, "sections is required")
 	}
 
-	current, headRecord, err := c.loadCurrent(ctx.Request().Context())
+	request := ctx.Request().Context()
+	g, ok := auth.AuthorizeSystemSettings(request, entities.PermissionSystemSettingsUpdate, c.target(requested.BaseVersion))
+	if !ok {
+		return echo.ErrForbidden
+	}
+	current, headRecord, err := c.loadCurrent(request, g, entities.PermissionSystemSettingsUpdate, requested.BaseVersion)
+	if errors.Is(err, kvstore.ErrConflict) {
+		return echo.ErrConflict
+	}
 	if errors.Is(err, kvstore.ErrNotFound) {
 		if requested.BaseVersion != 0 {
 			return echo.NewHTTPError(http.StatusConflict, "admin settings version is stale")
 		}
-		current = adminSettingsDocument{Sections: cloneSections(c.runtimeDefaults())}
+		current = adminSettingsDocument{Sections: cloneSections(c.runtimeDefaults(request, g, entities.PermissionSystemSettingsUpdate, requested.BaseVersion))}
 	} else if err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to load admin settings").SetInternal(err)
 	} else if requested.BaseVersion != current.Version {
 		return echo.NewHTTPError(http.StatusConflict, "admin settings version is stale")
 	}
-	mergeMissing(current.Sections, c.runtimeDefaults())
+	mergeMissing(current.Sections, c.runtimeDefaults(request, g, entities.PermissionSystemSettingsUpdate, requested.BaseVersion))
 
 	preserveOmittedSecrets(current.Sections, requested.Sections)
 	now := time.Now().UTC()
 	doc := adminSettingsDocument{SchemaVersion: 1, Version: current.Version + 1, Sections: requested.Sections, UpdatedAt: now}
-	versionValue, err := marshalSecret(versionKey(doc.Version), "admin-system-settings-version", adminSettingsDataKey, doc)
-	if err != nil {
-		return echo.NewHTTPError(http.StatusInternalServerError, "failed to encode admin settings").SetInternal(err)
-	}
-	if _, err = c.store.Create(ctx.Request().Context(), kvstore.Record{Kind: kvstore.KindSecret, Namespace: c.namespace, Key: versionKey(doc.Version), Value: versionValue}); err != nil {
-		if errors.Is(err, kvstore.ErrConflict) {
-			return echo.NewHTTPError(http.StatusConflict, "admin settings version is stale")
-		}
-		return echo.NewHTTPError(http.StatusInternalServerError, "failed to save admin settings version").SetInternal(err)
-	}
-
-	head := adminSettingsHead{CurrentVersion: doc.Version, UpdatedAt: now}
-	headValue, err := marshalSecret(adminSettingsHeadKey, "admin-system-settings-head", adminSettingsHeadDataKey, head)
-	if err != nil {
-		return echo.NewHTTPError(http.StatusInternalServerError, "failed to encode admin settings head").SetInternal(err)
-	}
-	if headRecord.Key == "" {
-		_, err = c.store.Create(ctx.Request().Context(), kvstore.Record{Kind: kvstore.KindSecret, Namespace: c.namespace, Key: adminSettingsHeadKey, Value: headValue})
-	} else {
-		headRecord.Value = headValue
-		_, err = c.store.Update(ctx.Request().Context(), headRecord)
-	}
+	err = c.commit(request, g, doc, headRecord)
 	if errors.Is(err, kvstore.ErrConflict) {
-		return echo.NewHTTPError(http.StatusConflict, "admin settings were updated by another request")
+		return echo.ErrConflict
 	}
 	if err != nil {
-		return echo.NewHTTPError(http.StatusInternalServerError, "failed to update admin settings head").SetInternal(err)
+		return echo.NewHTTPError(http.StatusInternalServerError, "failed to save settings").SetInternal(err)
 	}
 	if c.provider != nil {
 		if err := c.provider.Apply(doc.Version, doc.Sections); err != nil {
@@ -215,6 +242,60 @@ func (c *AdminSettingsController) Put(ctx echo.Context) error {
 		}
 	}
 	return ctx.JSON(http.StatusOK, sanitizeAdminSettings(doc, c.runtimeApplied()))
+}
+
+func (c *AdminSettingsController) commit(ctx context.Context, g auth.SystemSettingsGrant, doc adminSettingsDocument, head kvstore.Record) error {
+	allowed := func() bool {
+		return doc.Version > 0 && g.Matches(ctx, entities.PermissionSystemSettingsUpdate, c.target(doc.Version-1))
+	}
+	if !allowed() {
+		return kvstore.ErrAccessDenied
+	}
+	snapshot, err := c.record(versionKey(doc.Version), adminSettingsVersionType, adminSettingsDataKey, doc)
+	if err != nil {
+		return err
+	}
+	next, err := c.record(adminSettingsHeadKey, "admin-system-settings-head", adminSettingsHeadDataKey, adminSettingsHead{CurrentVersion: doc.Version, UpdatedAt: doc.UpdatedAt})
+	if err != nil {
+		return err
+	}
+	action := kvstore.MutationCreate
+	if doc.Version > 1 {
+		var old adminSettingsHead
+		if head.Namespace != c.namespace || head.Key != adminSettingsHeadKey || decodeSecretData(head, adminSettingsHeadDataKey, &old) != nil || old.CurrentVersion != doc.Version-1 {
+			return kvstore.ErrConflict
+		}
+		next.Version = head.Version
+		action = kvstore.MutationUpdate
+	}
+	if !allowed() {
+		return kvstore.ErrAccessDenied
+	}
+	if tx, ok := c.store.(kvstore.AtomicMutator); ok {
+		if action == kvstore.MutationUpdate && next.Version <= 0 {
+			return kvstore.ErrConflict
+		}
+		_, err = tx.ApplyAtomically(ctx, []kvstore.Mutation{{Type: kvstore.MutationCreate, Record: snapshot}, {Type: action, Record: next}})
+		return err
+	}
+	// Kubernetes has no multi-record transaction. The immutable key serializes writers.
+	if _, err = c.store.Create(ctx, snapshot); err != nil {
+		return err
+	}
+	if !allowed() {
+		return kvstore.ErrAccessDenied
+	}
+	if action == kvstore.MutationCreate {
+		_, err = c.store.Create(ctx, next)
+	} else {
+		_, err = c.store.Update(ctx, next)
+	}
+	return err
+}
+
+func (c *AdminSettingsController) record(name, kind, key string, value any) (kvstore.Record, error) {
+	raw, err := marshalSecret(name, kind, key, value)
+	return kvstore.Record{Kind: kvstore.KindSecret, Namespace: c.namespace, Key: name, Labels: map[string]string{adminSettingsTypeLabel: kind, "agentapi.proxy/scope": authzscope.ScopeSystem}, Value: raw}, err
 }
 
 func adminSettingsDefaults(cfg *proxyconfig.Config) map[string]interface{} {
@@ -325,7 +406,10 @@ func setNestedValue(root map[string]interface{}, path string, value interface{})
 	current[parts[len(parts)-1]] = value
 }
 
-func (c *AdminSettingsController) loadCurrent(ctx context.Context) (adminSettingsDocument, kvstore.Record, error) {
+func (c *AdminSettingsController) loadCurrent(ctx context.Context, g auth.SystemSettingsGrant, op entities.Permission, base int64) (adminSettingsDocument, kvstore.Record, error) {
+	if !canLoadSettingsHead(op, base) || !g.Matches(ctx, op, c.target(base)) {
+		return adminSettingsDocument{}, kvstore.Record{}, kvstore.ErrAccessDenied
+	}
 	headRecord, err := c.store.Get(ctx, kvstore.KindSecret, c.namespace, adminSettingsHeadKey)
 	if err != nil {
 		return adminSettingsDocument{}, kvstore.Record{}, err
@@ -334,14 +418,36 @@ func (c *AdminSettingsController) loadCurrent(ctx context.Context) (adminSetting
 	if err := decodeSecretData(headRecord, adminSettingsHeadDataKey, &head); err != nil {
 		return adminSettingsDocument{}, headRecord, err
 	}
-	doc, _, err := c.loadVersion(ctx, head.CurrentVersion)
+	if headRecord.Namespace != c.namespace || headRecord.Key != adminSettingsHeadKey || head.CurrentVersion < 1 {
+		return adminSettingsDocument{}, headRecord, kvstore.ErrAccessDenied
+	}
+	if op == entities.PermissionSystemSettingsUpdate && head.CurrentVersion != base {
+		return adminSettingsDocument{}, headRecord, kvstore.ErrConflict
+	}
+	if !g.Matches(ctx, op, c.target(base)) {
+		return adminSettingsDocument{}, headRecord, kvstore.ErrAccessDenied
+	}
+	record, err := c.store.Get(ctx, kvstore.KindSecret, c.namespace, versionKey(head.CurrentVersion))
+	if err != nil {
+		return adminSettingsDocument{}, headRecord, fmt.Errorf("inconsistent settings head: %v", err)
+	}
+	if record.Namespace != c.namespace || record.Key != versionKey(head.CurrentVersion) {
+		return adminSettingsDocument{}, headRecord, kvstore.ErrAccessDenied
+	}
+	doc, err := decodeDocument(record)
 	return doc, headRecord, err
 }
 
-func (c *AdminSettingsController) loadVersion(ctx context.Context, version int64) (adminSettingsDocument, kvstore.Record, error) {
+func (c *AdminSettingsController) loadVersion(ctx context.Context, g auth.SystemSettingsGrant, version int64) (adminSettingsDocument, kvstore.Record, error) {
+	if version < 1 || !g.Matches(ctx, entities.PermissionSystemSettingsRead, c.target(version)) {
+		return adminSettingsDocument{}, kvstore.Record{}, kvstore.ErrAccessDenied
+	}
 	record, err := c.store.Get(ctx, kvstore.KindSecret, c.namespace, versionKey(version))
 	if err != nil {
 		return adminSettingsDocument{}, kvstore.Record{}, err
+	}
+	if record.Namespace != c.namespace || record.Key != versionKey(version) {
+		return adminSettingsDocument{}, record, kvstore.ErrAccessDenied
 	}
 	doc, err := decodeDocument(record)
 	return doc, record, err
@@ -351,6 +457,9 @@ func decodeDocument(record kvstore.Record) (adminSettingsDocument, error) {
 	var doc adminSettingsDocument
 	if err := decodeSecretData(record, adminSettingsDataKey, &doc); err != nil {
 		return doc, err
+	}
+	if doc.Version < 1 || record.Key != versionKey(doc.Version) {
+		return doc, kvstore.ErrAccessDenied
 	}
 	if doc.Sections == nil {
 		doc.Sections = map[string]interface{}{}
@@ -363,6 +472,27 @@ func decodeSecretData(record kvstore.Record, key string, target interface{}) err
 	if err := json.Unmarshal(record.Value, &secret); err != nil {
 		return fmt.Errorf("decode KV secret: %w", err)
 	}
+	kind := adminSettingsVersionType
+	if key == adminSettingsHeadDataKey {
+		kind = "admin-system-settings-head"
+	}
+	if record.Kind != kvstore.KindSecret || secret.Name != record.Key || secret.Namespace != "" && secret.Namespace != record.Namespace || secret.Labels[adminSettingsTypeLabel] != kind {
+		return kvstore.ErrAccessDenied
+	}
+	// Legacy System ownership requires a reserved key and matching typed envelope.
+	for _, labels := range []map[string]string{record.Labels, secret.Labels, secret.Annotations} {
+		if scope, exists := labels["agentapi.proxy/scope"]; exists && scope != authzscope.ScopeSystem {
+			return kvstore.ErrAccessDenied
+		}
+		if labels["agentapi.proxy/type"] != "" && labels["agentapi.proxy/type"] != kind {
+			return kvstore.ErrAccessDenied
+		}
+		for _, k := range []string{"user-id", "team-id", "owner-id", "owner-hash", "team-hash"} {
+			if labels["agentapi.proxy/"+k] != "" {
+				return kvstore.ErrAccessDenied
+			}
+		}
+	}
 	if err := json.Unmarshal(secret.Data[key], target); err != nil {
 		return fmt.Errorf("decode KV document: %w", err)
 	}
@@ -374,7 +504,7 @@ func marshalSecret(name, recordType, dataKey string, value interface{}) ([]byte,
 	if err != nil {
 		return nil, err
 	}
-	secret := corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{"agentapi.proxy/type": recordType}}, Type: corev1.SecretTypeOpaque, Data: map[string][]byte{dataKey: data}}
+	secret := corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{adminSettingsTypeLabel: recordType, "agentapi.proxy/scope": authzscope.ScopeSystem}}, Type: corev1.SecretTypeOpaque, Data: map[string][]byte{dataKey: data}}
 	return json.Marshal(secret)
 }
 

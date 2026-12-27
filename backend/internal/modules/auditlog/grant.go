@@ -6,6 +6,7 @@ import (
 
 	"github.com/labstack/echo/v4"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"github.com/takutakahashi/agentapi-proxy/internal/serviceauth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 )
 
@@ -57,7 +58,8 @@ func authorize[T target](ctx context.Context, s *Store, t T) (grant[T], error) {
 }
 func (g grant[T]) valid(ctx context.Context, s *Store) bool {
 	p, ok := auth.AuthenticatedPrincipalFromContext(ctx)
-	return ok && ctx.Err() == nil && s != nil && s.namespace != "" && g.store == s && p == g.principal && p.AuditAdmin() && p.HasPermission(permission(g.target))
+	_, worker := serviceauth.FromContext(ctx)
+	return !worker && ok && ctx.Err() == nil && s != nil && s.namespace != "" && g.store == s && p == g.principal && p.AuditAdmin() && p.HasPermission(permission(g.target))
 }
 func (g grant[T]) disclose(e Event) Event {
 	_, summary := any(g.target).(page)

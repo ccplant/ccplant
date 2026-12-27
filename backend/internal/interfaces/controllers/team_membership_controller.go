@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -29,10 +30,14 @@ func NewTeamMembershipController(teams ports.TeamConfigRepository, memberships p
 
 type teamMemberResponse struct {
 	entities.TeamMember
-	Role string `json:"role"`
+	Role   string `json:"role"`
+	Direct bool   `json:"direct,omitempty"`
 }
 
 type teamMembershipResponse struct {
+	Generation   int64           `json:"generation"`
+	Capabilities map[string]bool `json:"capabilities"`
+
 	Members                     []teamMemberResponse `json:"members"`
 	UnlinkedExternalMemberCount int                  `json:"unlinked_external_member_count"`
 	Sync                        teamSyncStatus       `json:"sync"`
@@ -62,17 +67,28 @@ func (c *TeamMembershipController) Get(ctx echo.Context) error {
 	if err != nil {
 		return err
 	}
-	if !canAccessTeamConfig(auth.GetAuthorizationContext(ctx), team) {
-		return echo.NewHTTPError(http.StatusForbidden, "team access denied")
+	request := ctx.Request().Context()
+	grant, ok := auth.AuthorizeMembership[auth.MembershipRead](request, team, nil)
+	if !ok {
+		return echo.ErrForbidden
 	}
-	snapshot, found, err := c.memberships.Get(ctx.Request().Context(), team.PrincipalID())
+	snapshot, err := c.snapshot(request, team)
 	if err != nil {
-		return echo.NewHTTPError(http.StatusInternalServerError, "failed to load team members").SetInternal(err)
+		return err
 	}
-	if !found {
-		snapshot = &entities.TeamMembershipSnapshot{}
+	current, err := c.loadTeam(ctx)
+	if err != nil || !grant.Matches(request, current, snapshot) {
+		return echo.ErrConflict
 	}
-	return ctx.JSON(http.StatusOK, membershipResponse(team, snapshot))
+	result := membershipResponse(team, snapshot)
+	_, syncAllowed := auth.AuthorizeMembership[auth.MembershipSync](request, team, snapshot)
+	_, add := auth.AuthorizeMembership[auth.MembershipAdd](request, team, snapshot)
+	_, remove := auth.AuthorizeMembership[auth.MembershipRemove](request, team, snapshot)
+	_, role := auth.AuthorizeMembership[auth.MembershipRole](request, team, snapshot)
+	direct := team.TeamID() == team.PrincipalID() && strings.HasPrefix(team.TeamID(), "team-") && len(team.OwnerIDs()) > 0
+	result.Capabilities = map[string]bool{"sync": syncAllowed, "grant": direct && add, "revoke": direct && remove, "role": direct && role}
+	ctx.Response().Header().Set("Cache-Control", "no-store")
+	return ctx.JSON(http.StatusOK, result)
 }
 
 func (c *TeamMembershipController) Sync(ctx echo.Context) error {
@@ -80,7 +96,8 @@ func (c *TeamMembershipController) Sync(ctx echo.Context) error {
 	if err != nil {
 		return err
 	}
-	if !canManageTeam(auth.GetAuthorizationContext(ctx), team) {
+	grant, ok := auth.AuthorizeMembership[auth.MembershipSync](ctx.Request().Context(), team, nil)
+	if !ok {
 		return echo.NewHTTPError(http.StatusForbidden, "team access denied")
 	}
 	user := auth.GetUserFromContext(ctx)
@@ -92,7 +109,11 @@ func (c *TeamMembershipController) Sync(ctx echo.Context) error {
 		return echo.NewHTTPError(http.StatusUnprocessableEntity, "a linked GitHub account is required").SetInternal(err)
 	}
 	builtInToken := strings.TrimSpace(strings.TrimPrefix(ctx.Request().Header.Get("Authorization"), "Bearer "))
-	result, err := c.syncTeam(ctx.Request().Context(), team, principalID, "manual", builtInToken)
+	if !strings.HasPrefix(builtInToken, "gho_") && !strings.HasPrefix(builtInToken, "ghp_") && !strings.HasPrefix(builtInToken, "github_pat_") {
+		builtInToken = ""
+	}
+	request, permit := newMembershipSync(ctx.Request().Context(), team, principalID, "manual", builtInToken, grant)
+	result, err := c.syncTeam(request, team, permit)
 	if errors.Is(err, ports.ErrTeamSyncRateLimited) {
 		snapshot, _, _ := c.memberships.Get(ctx.Request().Context(), team.PrincipalID())
 		retryAfter := 60
@@ -116,13 +137,17 @@ func (c *TeamMembershipController) Sync(ctx echo.Context) error {
 
 func (c *TeamMembershipController) loadTeam(ctx echo.Context) (*entities.TeamConfig, error) {
 	team, err := c.teams.FindByTeamID(ctx.Request().Context(), ctx.Param("team"))
-	if err != nil {
+	if err != nil || team == nil || team.TeamID() != ctx.Param("team") || team.PrincipalID() == "" {
 		return nil, echo.NewHTTPError(http.StatusNotFound, "team config not found")
 	}
 	return team, nil
 }
 
-func (c *TeamMembershipController) syncTeam(ctx context.Context, team *entities.TeamConfig, actorPrincipalID, reason, builtInToken string) (_ *teamSyncResponse, resultErr error) {
+func (c *TeamMembershipController) syncTeam(ctx context.Context, team *entities.TeamConfig, permit membershipSync) (_ *teamSyncResponse, resultErr error) {
+	actorPrincipalID, reason, builtInToken := permit.actor, permit.reason, permit.token
+	if !permit.matches(ctx, team) {
+		return nil, ports.ErrTeamSyncConflict
+	}
 	bindings := team.ExternalTeams()
 	if len(bindings) == 0 {
 		return nil, errors.New("team has no GitHub team bindings")
@@ -141,7 +166,7 @@ func (c *TeamMembershipController) syncTeam(ctx context.Context, team *entities.
 	defer func() {
 		if resultErr != nil {
 			_ = c.memberships.ReleaseSync(context.Background(), team.PrincipalID(), operationID)
-			log.Printf("[TEAM_MEMBERSHIP_SYNC] failed operation=%s team=%s reason=%s error=%v", operationID, team.PrincipalID(), reason, resultErr)
+			log.Printf("[TEAM_MEMBERSHIP_SYNC] failed operation=%s team=%s reason=%s", operationID, team.PrincipalID(), reason)
 		}
 	}()
 
@@ -203,6 +228,10 @@ func (c *TeamMembershipController) syncTeam(ctx context.Context, team *entities.
 
 	now := time.Now().UTC()
 	snapshot := &entities.TeamMembershipSnapshot{TeamPrincipalID: team.PrincipalID(), ExternalMembers: external, Members: members, SyncedAt: now, SyncedBy: actorPrincipalID, SyncReason: reason}
+	current, err := c.teams.FindByTeamID(ctx, team.TeamID())
+	if err != nil || current == nil || ctx.Err() != nil || !permit.matches(ctx, current) {
+		return nil, ports.ErrTeamSyncConflict
+	}
 	if err := c.memberships.Replace(ctx, snapshot, operationID); err != nil {
 		return nil, err
 	}
@@ -263,7 +292,8 @@ func (c *TeamMembershipController) AutoSyncForPrincipalWithToken(ctx context.Con
 	}
 	var failures []error
 	for _, team := range matched {
-		if _, err := c.syncTeam(ctx, team, principalID, reason, builtInToken); err != nil && !errors.Is(err, ports.ErrTeamSyncRateLimited) && !errors.Is(err, ports.ErrTeamSyncInProgress) {
+		request, permit := newMembershipSync(ctx, team, principalID, reason, builtInToken, auth.MembershipGrant[auth.MembershipSync]{})
+		if _, err := c.syncTeam(request, team, permit); err != nil && !errors.Is(err, ports.ErrTeamSyncRateLimited) && !errors.Is(err, ports.ErrTeamSyncInProgress) {
 			failures = append(failures, fmt.Errorf("sync team %s: %w", team.TeamID(), err))
 		}
 	}
@@ -282,7 +312,16 @@ func membershipResponse(team *entities.TeamConfig, snapshot *entities.TeamMember
 	ownerIDs := team.OwnerIDs()
 	members := make([]teamMemberResponse, 0, len(snapshot.Members)+len(ownerIDs))
 	seen := make(map[string]bool, len(snapshot.Members))
+	for _, d := range snapshot.Direct {
+		if !team.IsOwner(d.PrincipalID) {
+			members = append(members, teamMemberResponse{TeamMember: entities.TeamMember{PrincipalID: d.PrincipalID, Sources: []entities.ExternalIdentityRef{}}, Role: d.Role, Direct: true})
+			seen[d.PrincipalID] = true
+		}
+	}
 	for _, member := range snapshot.Members {
+		if seen[member.PrincipalID] {
+			continue
+		}
 		role := "member"
 		if team.IsOwner(member.PrincipalID) {
 			role = "admin"
@@ -303,7 +342,7 @@ func membershipResponse(team *entities.TeamConfig, snapshot *entities.TeamMember
 	if !snapshot.LastStartedAt.IsZero() {
 		sync.NextSyncAt = snapshot.LastStartedAt.Add(time.Minute)
 	}
-	return teamMembershipResponse{Members: members, UnlinkedExternalMemberCount: unlinkedExternalMemberCount(snapshot), Sync: sync}
+	return teamMembershipResponse{Generation: snapshot.Generation, Members: members, UnlinkedExternalMemberCount: unlinkedExternalMemberCount(snapshot), Sync: sync}
 }
 
 func unlinkedExternalMemberCount(snapshot *entities.TeamMembershipSnapshot) int {
@@ -324,4 +363,33 @@ func unlinkedExternalMemberCount(snapshot *entities.TeamMembershipSnapshot) int 
 
 func externalIdentityKey(connectionID string, githubUserID int64) string {
 	return fmt.Sprintf("%s\x00%d", connectionID, githubUserID)
+}
+
+// Only live provider evidence selected in the identity callback can start an
+// automatic sync. Manual sync must retain its authenticated grant as well.
+type syncRequestKey struct{}
+type syncRequest byte
+type membershipSync struct {
+	request                                         *syncRequest
+	actor, reason, token, team, principal, revision string
+	bindings                                        []entities.ExternalTeamBinding
+	manual                                          auth.MembershipGrant[auth.MembershipSync]
+}
+
+func newMembershipSync(ctx context.Context, t *entities.TeamConfig, actor, reason, token string, manual auth.MembershipGrant[auth.MembershipSync]) (context.Context, membershipSync) {
+	request := new(syncRequest)
+	return context.WithValue(ctx, syncRequestKey{}, request), membershipSync{request: request, actor: actor, reason: reason, token: token, team: t.TeamID(), principal: t.PrincipalID(), revision: t.Revision(), bindings: t.ExternalTeams(), manual: manual}
+}
+func (g membershipSync) matches(ctx context.Context, t *entities.TeamConfig) bool {
+	if ctx.Err() != nil || g.request == nil || ctx.Value(syncRequestKey{}) != g.request || g.actor == "" || g.team == "" || g.principal == "" || t == nil || t.TeamID() != g.team || t.PrincipalID() != g.principal || t.Revision() != g.revision || !slices.Equal(t.ExternalTeams(), g.bindings) {
+		return false
+	}
+	switch g.reason {
+	case "manual":
+		return g.manual.Matches(ctx, t, nil)
+	case "identity_created", "identity_linked":
+		return true
+	default:
+		return false
+	}
 }

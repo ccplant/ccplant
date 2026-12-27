@@ -68,6 +68,8 @@ const (
 	antigravityPermissionVersion         = 21
 	addonPermissionVersion               = 22
 	memoryPermissionVersion              = 23
+	systemSettingsPermissionVersion      = 25
+	membershipPermissionVersion          = 26
 	auditPermissionVersion               = 27
 	explicitAPITokenPermissionVersion    = auditPermissionVersion
 )
@@ -349,6 +351,9 @@ func (r *KubernetesAPITokenRepository) fromSecret(secret *corev1.Secret) (*entit
 	if meta.PermissionVersion < localUserPermissionVersion {
 		perms = entities.StripLegacyLocalUserPermissions(perms)
 	}
+	if meta.PermissionVersion < systemSettingsPermissionVersion {
+		perms = entities.InheritLegacySystemSettingsPermissions(perms)
+	}
 	if meta.PermissionVersion < memoryPermissionVersion {
 		perms = entities.StripLegacyMemoryPermissions(perms)
 	}
@@ -357,6 +362,9 @@ func (r *KubernetesAPITokenRepository) fromSecret(secret *corev1.Secret) (*entit
 	}
 	if meta.PermissionVersion < teamPermissionVersion {
 		perms = entities.InheritLegacyTeamPermissions(perms, false)
+	}
+	if meta.PermissionVersion < membershipPermissionVersion {
+		perms = entities.InheritLegacyMembershipPermissions(perms, false)
 	}
 	if meta.PermissionVersion < storagePermissionVersion {
 		perms = entities.InheritLegacyStoragePermissions(perms)
@@ -474,6 +482,9 @@ func (r *KubernetesAPITokenRepository) fromSecret(secret *corev1.Secret) (*entit
 	}
 	if meta.PermissionVersion < teamPermissionVersion {
 		token.MarkLegacyTeamPermissions()
+	}
+	if meta.PermissionVersion < membershipPermissionVersion {
+		token.MarkLegacyMembershipPermissions()
 	}
 	if meta.PermissionVersion < sandboxDomainPermissionVersion {
 		token.MarkLegacySandboxDomainPermissions()

@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/kvstore"
+	"github.com/takutakahashi/agentapi-proxy/internal/serviceauth"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/services"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/config"
@@ -162,4 +163,28 @@ func TestAuditRejectsMissingOwnerAndForgedAppend(t *testing.T) {
 	r.Labels[scopeLabel] = "user"
 	_, err = s.decode(r)
 	require.ErrorIs(t, err, kvstore.ErrNotFound)
+}
+
+func TestAuditMixedServiceAndAdminDenied(t *testing.T) {
+	w := serviceauth.NewWorkers("control", "slack")
+	s := NewStore(kvstore.NewKubernetesStore(fake.NewClientset()), "tenant")
+	ctx := adminRequest(t, entities.PermissionAdmin, entities.PermissionAuditList)
+	g, err := authorize(ctx, s, page{"", 25})
+	require.NoError(t, err)
+	for token, middleware := range map[string]echo.MiddlewareFunc{"control": w.Control, "slack": w.Slack} {
+		req := httptest.NewRequestWithContext(ctx, "GET", "/admin/audit-events", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		c := echo.New().NewContext(req, httptest.NewRecorder())
+		called := false
+		require.NoError(t, middleware(func(c echo.Context) error {
+			called = true
+			mixed := c.Request().Context()
+			_, err := authorize(mixed, s, page{"", 25})
+			require.ErrorIs(t, err, echo.ErrForbidden)
+			_, _, err = s.listPage(mixed, g)
+			require.ErrorIs(t, err, kvstore.ErrAccessDenied)
+			return nil
+		})(c))
+		require.True(t, called)
+	}
 }

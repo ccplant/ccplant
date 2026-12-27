@@ -14,6 +14,8 @@ export default function GitHubTeamsPage() {
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [members, setMembers] = useState<TeamMembershipState | null>(null)
+  const [principal, setPrincipal] = useState('')
+  const [changing, setChanging] = useState(false)
   const [syncing, setSyncing] = useState(false)
   const [syncResult, setSyncResult] = useState<TeamMembershipSyncResult | null>(null)
   const [now, setNow] = useState(() => Date.now())
@@ -21,6 +23,8 @@ export default function GitHubTeamsPage() {
   const load = useCallback(async () => {
     if (!scopeId) return
     setLoading(true)
+    setMembers(null)
+    setConfig(null)
     try {
       const client = createAgentAPIProxyClientFromStorage()
       const [value, membership] = await Promise.all([client.getTeamConfig(scopeId), client.getTeamMembers(scopeId)])
@@ -72,11 +76,29 @@ export default function GitHubTeamsPage() {
     }
   }
 
+  const change = async (id: string, action: 'grant' | 'revoke' | 'admin' | 'member') => {
+    if (!members || !scopeId || config?.team_id !== scopeId || changing) return
+    if (action === 'revoke' && !window.confirm('このユーザーの直接付与を解除しますか？ GitHub 経由の所属は維持されます。')) return
+    setChanging(true)
+    try {
+      const client = createAgentAPIProxyClientFromStorage()
+      await client.changeTeamMember(scopeId, id, members.generation, action)
+      setMembers(await client.getTeamMembers(scopeId))
+      setPrincipal('')
+      setError(null)
+    } catch {
+      await load()
+      setError('所属を更新できませんでした。最新の一覧、権限、ユーザー ID を確認してください。')
+    } finally {
+      setChanging(false)
+    }
+  }
+
   if (loading) return <p className="text-sm text-gray-500">読み込み中...</p>
 
   const nextSyncAt = members?.sync.next_sync_at ? new Date(members.sync.next_sync_at).getTime() : 0
   const retrySeconds = Math.max(0, Math.ceil((nextSyncAt - now) / 1000))
-  const syncDisabled = syncing || retrySeconds > 0 || !config?.github_teams.length
+  const syncDisabled = changing || !members?.capabilities?.sync || syncing || retrySeconds > 0 || !config?.github_teams.length
   return (
     <div className="max-w-3xl space-y-6">
       <div>
@@ -112,9 +134,27 @@ export default function GitHubTeamsPage() {
           </button>
         </div>
         {syncResult && <p className="mt-3 rounded-md bg-green-50 p-3 text-sm text-green-700">同期しました（追加 {syncResult.added_count}人・削除 {syncResult.removed_count}人）</p>}
+        <p className="my-3 text-sm text-gray-500">GitHub の所属は最大 5 分間キャッシュされます。直接付与はこのチーム内だけで有効です。所属管理者は一般メンバーの追加と解除ができます。</p>
+        {members?.capabilities?.grant && (
+          <form className="flex flex-wrap gap-2" onSubmit={(event) => { event.preventDefault(); void change(principal.trim(), 'grant') }}>
+            <input required aria-label="ユーザーの UUID" placeholder="ユーザーの UUID" className="min-w-0 flex-1 rounded-md border px-3 py-2 text-sm dark:bg-gray-900" value={principal} onChange={e => setPrincipal(e.target.value)} />
+            <button type="submit" disabled={changing || syncing || !principal.trim()} className="rounded-md border px-3 py-2 text-sm disabled:opacity-50">直接付与</button>
+          </form>
+        )}
         {members && members.members.length > 0 && (
           <ul className="mt-4 divide-y">
-            {members.members.map((member) => <li key={member.principal_id} className="flex justify-between py-2 text-sm"><span>{member.login || member.principal_id}</span><span className="font-mono text-xs text-gray-500">{member.role === 'admin' ? 'Admin · ' : ''}{member.principal_id}</span></li>)}
+            {members.members.map(member => (
+              <li key={member.principal_id} className="flex flex-wrap items-center justify-between gap-2 py-3 text-sm">
+                <div className="min-w-0">
+                  <div>{member.login || member.principal_id}</div>
+                  <div className="break-all text-xs text-gray-500">{member.direct ? (member.role === 'admin' ? '所属管理者' : '直接付与') : member.role === 'admin' ? '所有者' : 'GitHub 同期'} {member.login && member.principal_id}</div>
+                </div>
+                {member.direct && <div className="flex gap-3">
+                  {members.capabilities.role && <button type="button" disabled={changing || syncing} className="text-blue-600" onClick={() => change(member.principal_id, member.role === 'admin' ? 'member' : 'admin')}>{member.role === 'admin' ? '一般に変更' : '所属管理者に変更'}</button>}
+                  {members.capabilities.revoke && (member.role !== 'admin' || members.capabilities.role) && <button type="button" disabled={changing || syncing} className="text-red-600" onClick={() => change(member.principal_id, 'revoke')}>解除</button>}
+                </div>}
+              </li>
+            ))}
           </ul>
         )}
       </section>

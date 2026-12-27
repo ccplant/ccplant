@@ -393,7 +393,15 @@ func attachStoragePrincipal(c echo.Context, authzCtx *AuthorizationContext) {
 			}
 			actor.snapshot.tokenService = authzCtx.IsServiceAccount()
 			actor.snapshot.tokenDelegation = user.TokenDelegationCheck()
-			for _, p := range append(entities.APITokenPermissions(), entities.TeamPermissions()...) {
+			if user.IsAdmin() || slices.Contains(user.Permissions(), entities.PermissionAdmin) {
+				actor.snapshot.systemSettingsAdmin = true
+				for _, op := range entities.SystemSettingsPermissions() {
+					if user.HasPermission(op) {
+						actor.snapshot.permissions = append(actor.snapshot.permissions, op)
+					}
+				}
+			}
+			for _, p := range append(append(entities.APITokenPermissions(), entities.TeamPermissions()...), entities.MembershipPermissions()...) {
 				if user.HasPermission(p) {
 					actor.snapshot.permissions = append(actor.snapshot.permissions, p)
 				}

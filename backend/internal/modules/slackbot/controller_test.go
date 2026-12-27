@@ -780,3 +780,24 @@ func TestSlackBotTeamsUsesAuthorizedMemberships(t *testing.T) {
 	_, err = slackBotTeams(c, entities.ScopeUser, []string{"org/one", "org/other"})
 	assertHTTPError(t, err, http.StatusForbidden)
 }
+
+func TestWorkerSecretRegistrationDenied(t *testing.T) {
+	repo := newMockSlackBotRepository()
+	controller := NewSlackBotController(repo)
+	name := "agentapi-worker-control"
+	c, _ := makeSlackBotEchoContext(t, http.MethodPost, "/slackbots", CreateSlackBotRequest{Name: "test", BotTokenSecretName: name}, "owner")
+	var denied *echo.HTTPError
+	require.ErrorAs(t, controller.CreateSlackBot(c), &denied)
+	require.Equal(t, http.StatusForbidden, denied.Code)
+	require.Empty(t, repo.bots)
+	repo.bots["bot"] = entities.NewSlackBot("bot", "test", "owner")
+	c, _ = makeSlackBotEchoContext(t, http.MethodPut, "/slackbots/bot", UpdateSlackBotRequest{BotTokenSecretName: &name}, "owner")
+	c.SetParamNames("id")
+	c.SetParamValues("bot")
+	require.ErrorAs(t, controller.UpdateSlackBot(c), &denied)
+	require.Equal(t, http.StatusForbidden, denied.Code)
+	require.Empty(t, repo.bots["bot"].BotTokenSecretName())
+	resolver := NewSlackChannelResolver(nil, "ns")
+	_, err := resolver.GetBotToken(context.Background(), name, "bot-token")
+	require.Error(t, err)
+}

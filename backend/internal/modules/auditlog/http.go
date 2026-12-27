@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
 	"io"
 	"log/slog"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"github.com/labstack/echo/v4"
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/kvstore"
 	"github.com/takutakahashi/agentapi-proxy/internal/interfaces/controllers"
+	"github.com/takutakahashi/agentapi-proxy/internal/serviceauth"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/executorproxy"
@@ -107,7 +109,7 @@ func (store *Store) APIRequests(clientIP echo.IPExtractor) echo.MiddlewareFunc {
 		return func(c echo.Context) error {
 			request := c.Request()
 			event := Event{
-				Scope: "system", ID: uuid.NewString(), Kind: "api", RecordedAt: time.Now().UTC(),
+				Scope: authzscope.ScopeSystem, ID: uuid.NewString(), Kind: "api", RecordedAt: time.Now().UTC(),
 				API: &APIRequest{Method: request.Method, IP: clientIP(request)},
 			}
 			response := c.Response()
@@ -170,6 +172,12 @@ func isInternalAuditPoll(method, route string) bool {
 func (store *Store) receiveExecutorAudit(routes repositories.SessionRouteRepository, manager repositories.SessionManager) echo.HandlerFunc {
 	return func(c echo.Context) error {
 		req := c.Request()
+		if _, worker := serviceauth.FromContext(req.Context()); worker {
+			return echo.ErrForbidden
+		}
+		if len(req.Header.Values("Authorization")) != 1 {
+			return echo.ErrUnauthorized
+		}
 		sessionID := c.Param("sessionId")
 		if !ValidID(sessionID) {
 			return echo.ErrBadRequest

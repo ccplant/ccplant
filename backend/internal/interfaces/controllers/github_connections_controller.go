@@ -1462,6 +1462,10 @@ func (c *GitHubConnectionsController) PrincipalForExternalIdentity(ctx context.C
 		}
 		for _, identity := range identities {
 			if identity.GitHubUserID == githubUserID {
+				connection, _, _, err := c.loadConnection(ctx, identity.ConnectionID)
+				if err != nil || !connection.Enabled || !c.isBuiltInConnection(connection) {
+					continue
+				}
 				return identity.PrincipalID, true, nil
 			}
 		}
@@ -1495,18 +1499,16 @@ func (c *GitHubConnectionsController) FetchExternalTeamMembers(ctx context.Conte
 	if err != nil {
 		return nil, err
 	}
-	merged := make(map[int64]entities.ExternalTeamMember)
+	fetched := false
+	merged := make(map[string]entities.ExternalTeamMember)
 	merge := func(members []entities.ExternalTeamMember) {
+		fetched = true
 		for _, member := range members {
-			if current, ok := merged[member.GitHubUserID]; ok {
+			if current, ok := merged[externalIdentityKey(member.ConnectionID, member.GitHubUserID)]; ok {
 				current.Sources = append(current.Sources, member.Sources...)
-				merged[member.GitHubUserID] = current
+				merged[externalIdentityKey(member.ConnectionID, member.GitHubUserID)] = current
 			} else {
-				member.ConnectionID = ""
-				for i := range member.Sources {
-					member.Sources[i].ConnectionID = ""
-				}
-				merged[member.GitHubUserID] = member
+				merged[externalIdentityKey(member.ConnectionID, member.GitHubUserID)] = member
 			}
 		}
 	}
@@ -1539,10 +1541,16 @@ func (c *GitHubConnectionsController) FetchExternalTeamMembers(ctx context.Conte
 	}
 	if len(builtInToken) > 0 && builtInToken[0] != "" {
 		if members, err := c.fetchGitHubTeamMembers(ctx, c.builtInConnection(), builtInToken[0], binding); err == nil {
+			for i := range members {
+				members[i].ConnectionID = ""
+				for j := range members[i].Sources {
+					members[i].Sources[j].ConnectionID = ""
+				}
+			}
 			merge(members)
 		}
 	}
-	if len(merged) > 0 {
+	if fetched {
 		result := make([]entities.ExternalTeamMember, 0, len(merged))
 		for _, member := range merged {
 			result = append(result, member)
@@ -1598,14 +1606,29 @@ func (c *GitHubConnectionsController) ResolveTeamMemberships(ctx context.Context
 	result := make([]auth.GitHubTeamMembership, 0)
 	seen := make(map[string]struct{})
 	for _, snapshot := range snapshots {
+		if !snapshot.Fresh(time.Now()) {
+			for _, m := range snapshot.Members {
+				if m.PrincipalID != principalID {
+					continue
+				}
+				live, _, err := c.ResolveLiveTeamMemberships(ctx, principalID)
+				return live, true, err
+			}
+			continue
+		}
 		for _, member := range snapshot.Members {
 			if member.PrincipalID != principalID {
 				continue
 			}
 			for _, identity := range member.Sources {
-				if identity.ConnectionID != "" {
+				if identity.ConnectionID == "" {
+					current, found, err := c.PrincipalForExternalIdentity(ctx, "", identity.GitHubUserID)
+					if err != nil || !found || current != principalID {
+						continue
+					}
+				} else {
 					var linked githubIdentity
-					if _, err := c.loadObject(ctx, identitySecretName(identity.ConnectionID, identity.GitHubUserID), &linked); err != nil || linked.PrincipalID != principalID {
+					if _, err := c.loadObject(ctx, identitySecretName(identity.ConnectionID, identity.GitHubUserID), &linked); err != nil || linked.PrincipalID != principalID || linked.ConnectionID != identity.ConnectionID || linked.GitHubUserID != identity.GitHubUserID {
 						continue
 					}
 				}
@@ -1614,6 +1637,9 @@ func (c *GitHubConnectionsController) ResolveTeamMemberships(ctx context.Context
 						continue
 					}
 					for _, source := range external.Sources {
+						if source.ConnectionID != identity.ConnectionID || source.Organization == "" || source.TeamSlug == "" {
+							continue
+						}
 						key := strings.ToLower(source.Organization) + "\x00" + strings.ToLower(source.TeamSlug)
 						if _, exists := seen[key]; exists {
 							continue
@@ -1644,13 +1670,6 @@ func (c *GitHubConnectionsController) ResolveTeamMembershipsForGitHubUser(ctx co
 	memberships, resolved, err := c.ResolveTeamMemberships(ctx, principal.ID)
 	if err != nil || !resolved {
 		return memberships, resolved, err
-	}
-	// Existing built-in OAuth principals can predate durable membership
-	// snapshots. Treat an empty persisted result as unresolved so the teams
-	// already fetched by GitHubAuthProvider are preserved during migration.
-	// Once synchronization records memberships, the durable result takes over.
-	if len(memberships) == 0 {
-		return nil, false, nil
 	}
 	return memberships, true, nil
 }
@@ -2980,4 +2999,45 @@ func principalSubject(user *entities.User) string {
 		return fmt.Sprintf("github:%d", info.ID())
 	}
 	return "internal:" + string(user.ID())
+}
+
+// DirectTeamIDs never grants an org/slug, even if a team has external bindings.
+// These records are read for every login and API token request so an explicit
+// removal takes effect on the next authentication.
+func (c *GitHubConnectionsController) DirectTeamIDs(ctx context.Context, id string) ([]string, error) {
+	if c.membershipRepo == nil || id == "" {
+		return nil, nil
+	}
+	snapshots, err := c.membershipRepo.ListForPrincipal(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, s := range snapshots {
+		if s == nil || !strings.HasPrefix(s.TeamPrincipalID, "team-") || strings.Contains(s.TeamPrincipalID, "/") {
+			continue
+		}
+		if role := s.DirectRole(id); role == "admin" || role == "member" {
+			ids = append(ids, s.TeamPrincipalID)
+		}
+	}
+	return ids, nil
+}
+
+// Resolve the stable provider subject without creating identities at authentication time.
+func (c *GitHubConnectionsController) ApplicationMemberships(ctx context.Context, id string) ([]auth.GitHubTeamMembership, bool, error) {
+	if c.membershipRepo == nil || id == "" {
+		return nil, false, nil
+	}
+	principals, err := c.listPrincipals(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	for _, p := range principals {
+		if applicationUserID(p) == id {
+			teams, _, err := c.ResolveTeamMemberships(ctx, p.ID)
+			return teams, strings.HasPrefix(p.InternalUserID, "github:"), err
+		}
+	}
+	return nil, false, nil
 }

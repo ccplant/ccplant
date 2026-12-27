@@ -352,7 +352,7 @@ func NewServer(cfg *config.Config, verbose bool) *Server {
 		log.Printf("[RUNTIME_CONFIG] Loaded system settings version %d", runtimeProvider.Version())
 	}
 	if k8sSessionManager != nil {
-		k8sSessionManager.SetConfigProvider(runtimeProvider)
+		k8sSessionManager.SetConfigProvider(runtimeProvider.SessionManager())
 	}
 	runtimeConfigCtx, runtimeConfigCancel := context.WithCancel(context.Background())
 	runtimeProvider.Start(runtimeConfigCtx, 30*time.Second, func(err error) { log.Printf("[RUNTIME_CONFIG] Reload failed: %v", err) })
@@ -736,7 +736,7 @@ func NewServer(cfg *config.Config, verbose bool) *Server {
 		log.Printf("Failed to initialize notification service: %v", err)
 	} else {
 		s.notificationSvc = notificationSvc
-		notificationSvc.SetBaseURLResolver(func() string { return runtimeProvider.String("notifications.base_url") })
+		notificationSvc.SetBaseURLResolver(runtimeProvider.NotificationURLResolver())
 		if applicationKVStore != nil {
 			notificationSvc.SetManagedSlackWorkspaceRepository(repositories.NewKVStoreManagedSlackWorkspaceRepository(applicationKVStore, namespace))
 		}

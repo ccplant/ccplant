@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
 	"io"
 	"log/slog"
 	"net/http"
@@ -32,7 +33,7 @@ func (s *Store) loadPolicy(ctx context.Context) (Retention, error) {
 		return Retention{}, err
 	}
 	var doc corev1.ConfigMap
-	if json.Unmarshal(r.Value, &doc) != nil || r.Kind != kvstore.KindConfigMap || r.Namespace != s.namespace || doc.Namespace != s.namespace || r.Key != retentionKey || doc.Name != retentionKey || doc.Data["scope"] != "system" || r.Version <= 0 {
+	if json.Unmarshal(r.Value, &doc) != nil || r.Kind != kvstore.KindConfigMap || r.Namespace != s.namespace || doc.Namespace != s.namespace || r.Key != retentionKey || doc.Name != retentionKey || doc.Data["scope"] != authzscope.ScopeSystem || !authzscope.Allows(authzscope.ResourceScope(doc.Data["scope"], doc.Data["user_id"], doc.Data["team_id"]), authzscope.SystemScope()) || r.Version <= 0 {
 		return Retention{}, kvstore.ErrAccessDenied
 	}
 	days, err := strconv.Atoi(doc.Data["days"])
@@ -111,7 +112,7 @@ func (s *Store) writePolicy(ctx context.Context, g grant[retentionUpdate]) (Rete
 	if current.Version != g.target.Version {
 		return Retention{}, kvstore.ErrConflict
 	}
-	doc := corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: retentionKey, Namespace: s.namespace}, Data: map[string]string{"scope": "system", "days": strconv.Itoa(g.target.Days)}}
+	doc := corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: retentionKey, Namespace: s.namespace}, Data: map[string]string{"scope": authzscope.ScopeSystem, "days": strconv.Itoa(g.target.Days)}}
 	value, err := json.Marshal(doc)
 	if err != nil {
 		return Retention{}, err

@@ -22,16 +22,13 @@ const (
 )
 
 // Provider is the single runtime source of truth for system configuration.
-// The immutable Helm/environment configuration is the base layer and the latest
-// versioned KV document is overlaid on top.
+// It holds only the startup configuration. It has no access to persisted snapshots.
 type Provider struct {
 	mu        sync.RWMutex
-	base      *config.Config
 	current   *config.Config
 	sections  map[string]interface{}
 	version   int64
-	store     kvstore.Store
-	ns        string
+	api       runtimeReader
 	listeners []func(*config.Config)
 }
 
@@ -44,15 +41,29 @@ type storedDocument struct {
 	Sections map[string]interface{} `json:"sections"`
 }
 
-func New(base *config.Config, store kvstore.Store, namespace string) *Provider {
-	baseCopy := cloneConfig(base)
-	return &Provider{base: baseCopy, current: cloneConfig(baseCopy), sections: map[string]interface{}{}, store: store, ns: namespace}
+func New(base *config.Config, _ kvstore.Store, _ string) *Provider {
+	p := &Provider{current: cloneConfig(base), sections: map[string]interface{}{}}
+	p.api = runtimeReader{provider: p, service: apiService}
+	return p
 }
 
-func (p *Provider) Current() *config.Config {
-	p.mu.RLock()
-	defer p.mu.RUnlock()
-	return cloneConfig(p.current)
+func (p *Provider) Current() *config.Config { return p.api.Current() }
+
+// SessionManager returns a read-only service capability at trusted startup.
+func (p *Provider) SessionManager() interface {
+	Current() *config.Config
+	AgentDefaults() settingspatch.SettingsPatch
+} {
+	return runtimeReader{provider: p, service: managerService}
+}
+
+// NotificationURLResolver never delegates access to arbitrary configuration paths.
+func (p *Provider) NotificationURLResolver() func() string {
+	r := runtimeReader{provider: p, service: notificationService}
+	return func() string {
+		call := new(runtimeCall)
+		return p.notificationURL(call, r.issue(call, readURL))
+	}
 }
 
 func (p *Provider) Version() int64 {
@@ -61,13 +72,11 @@ func (p *Provider) Version() int64 {
 	return p.version
 }
 
-func (p *Provider) Sections() map[string]interface{} {
-	p.mu.RLock()
-	defer p.mu.RUnlock()
-	return cloneMap(p.sections)
-}
-
-func (p *Provider) String(path string) string {
+func (p *Provider) notificationURL(call *runtimeCall, g runtimeGrant) string {
+	if !g.matches(p, call, readURL) {
+		return ""
+	}
+	const path = "notifications.base_url"
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	var current interface{} = p.sections
@@ -85,7 +94,10 @@ func (p *Provider) String(path string) string {
 	return value
 }
 
-func (p *Provider) AgentDefaults() settingspatch.SettingsPatch {
+func (p *Provider) agentDefaults(call *runtimeCall, g runtimeGrant) settingspatch.SettingsPatch {
+	if !g.matches(p, call, readDefaults) {
+		return settingspatch.SettingsPatch{}
+	}
 	p.mu.RLock()
 	agents := p.sections["agents"]
 	p.mu.RUnlock()
@@ -456,11 +468,4 @@ func cloneConfig(source *config.Config) *config.Config {
 		return &fallback
 	}
 	return &cloned
-}
-
-func cloneMap(source map[string]interface{}) map[string]interface{} {
-	data, _ := json.Marshal(source)
-	cloned := map[string]interface{}{}
-	_ = json.Unmarshal(data, &cloned)
-	return cloned
 }

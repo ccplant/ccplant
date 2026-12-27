@@ -95,6 +95,18 @@ describe('AgentAPIProxyClient team settings', () => {
     );
   });
 
+  it('binds member changes to the selected team, principal and generation', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(null, { status: 204 }));
+    const client = new AgentAPIProxyClient({ baseURL: 'http://proxy.example.test' });
+    await client.changeTeamMember('team/a', 'member/b', 1, 'grant');
+    await client.changeTeamMember('team/a', 'member/b', 2, 'admin');
+    await client.changeTeamMember('team/a', 'member/b', 3, 'revoke');
+    const base = 'http://proxy.example.test/teams/team%2Fa/members';
+    expect(fetchMock).toHaveBeenCalledWith(base, expect.objectContaining({ method: 'POST', body: JSON.stringify({ principal_id: 'member/b', expected_generation: 1, role: 'member' }) }));
+    expect(fetchMock).toHaveBeenCalledWith(base + '/member%2Fb', expect.objectContaining({ method: 'PATCH', body: JSON.stringify({ principal_id: 'member/b', expected_generation: 2, role: 'admin' }) }));
+    expect(fetchMock).toHaveBeenCalledWith(base + '/member%2Fb?expected_generation=3', expect.objectContaining({ method: 'DELETE' }));
+  });
+
   it('synchronizes members through the encoded team endpoint', async () => {
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
       new Response(JSON.stringify({ operation_id: 'op-1', member_count: 2 }), {

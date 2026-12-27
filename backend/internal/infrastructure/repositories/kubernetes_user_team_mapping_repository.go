@@ -77,7 +77,7 @@ func (r *KubernetesUserTeamMappingRepository) Get(ctx context.Context, username 
 		return nil, false, fmt.Errorf("failed to unmarshal team mapping for user %s: %w", username, err)
 	}
 
-	if r.ttl > 0 && time.Since(entry.UpdatedAt) > r.ttl {
+	if r.ttl > 0 && (entry.UpdatedAt.After(time.Now()) || time.Since(entry.UpdatedAt) >= r.ttl) {
 		return nil, false, nil
 	}
 

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/controlapi"
 	"github.com/takutakahashi/agentapi-proxy/internal/modules/schedule"
 	"github.com/takutakahashi/agentapi-proxy/internal/modules/slackbot"
@@ -319,40 +320,55 @@ func (c *workerSlackEventClient) defaultDeliveryBotToken() (string, error) {
 }
 
 func (c *workerSlackEventClient) GetBotToken(ctx context.Context, secretName, secretKey string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	if secretName == workerDefaultSlackSecretName {
-		if secretKey == "app-token" {
+		switch secretKey {
+		case "app-token":
 			return c.defaultAppToken, nil
+		case "bot-token":
+			return c.defaultBotToken, nil
 		}
-		return c.defaultBotToken, nil
+	}
+	if secretName == "" || slackbot.IsWorkerSecret(secretName) {
+		return "", fmt.Errorf("invalid worker credential reference")
 	}
 	bots, err := c.repo.ListAll(ctx)
 	if err != nil {
 		return "", err
 	}
 	for _, bot := range bots {
-		if bot.BotTokenSecretName() == secretName {
-			app, token, err := c.repo.Credentials(ctx, bot.ID())
-			if secretKey == bot.AppTokenSecretKey() {
-				return app, err
-			}
-			return token, err
+		if bot.Status() == entities.SlackBotStatusActive && bot.SettingsSecretID() == "" && bot.BotTokenSecretName() == secretName {
+			return c.credentialKey(ctx, bot.ID(), secretKey, bot.AppTokenSecretKey(), bot.BotTokenSecretKey())
 		}
 	}
 	return "", fmt.Errorf("Slack credential not found")
 }
 
-func (c *workerSlackEventClient) GetSettingsSecretValue(ctx context.Context, _ string, secretID, key string) (string, error) {
+func (c *workerSlackEventClient) credentialKey(ctx context.Context, id, key, appKey, botKey string) (string, error) {
+	if key == "" || appKey == botKey || (key != appKey && key != botKey) {
+		return "", fmt.Errorf("invalid Slack credential key")
+	}
+	app, bot, err := c.repo.Credentials(ctx, id)
+	if key == appKey {
+		return app, err
+	}
+	return bot, err
+}
+
+func (c *workerSlackEventClient) GetSettingsSecretValue(ctx context.Context, owner string, secretID, key string) (string, error) {
+	if owner == "" || secretID == "" {
+		return "", fmt.Errorf("missing Slack credential owner or reference")
+	}
 	bots, err := c.repo.ListAll(ctx)
 	if err != nil {
 		return "", err
 	}
 	for _, bot := range bots {
-		if bot.SettingsSecretID() == secretID {
-			app, token, err := c.repo.Credentials(ctx, bot.ID())
-			if key == bot.SettingsAppTokenKey() {
-				return app, err
-			}
-			return token, err
+		matches := bot.Scope() == entities.ScopeUser && bot.UserID() == owner && bot.TeamID() == "" || bot.Scope() == entities.ScopeTeam && bot.TeamID() == owner
+		if matches && bot.Status() == entities.SlackBotStatusActive && bot.SettingsSecretID() == secretID {
+			return c.credentialKey(ctx, bot.ID(), key, bot.SettingsAppTokenKey(), bot.SettingsBotTokenKey())
 		}
 	}
 	return "", fmt.Errorf("Slack credential not found")

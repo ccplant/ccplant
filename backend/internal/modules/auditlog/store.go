@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
 	"net/http"
 	"strings"
 	"time"
@@ -201,8 +202,8 @@ func (e Event) valid() bool {
 		return false
 	}
 	switch e.Scope {
-	case "system":
-		if e.Owner != "" || e.ActorID != "" || e.Kind != "api" {
+	case authzscope.ScopeSystem:
+		if !authzscope.Allows(authzscope.ResourceScope(e.Scope, e.ActorID, e.Owner), authzscope.SystemScope()) || e.Kind != "api" {
 			return false
 		}
 	case "user":
