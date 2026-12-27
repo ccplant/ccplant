@@ -61,9 +61,11 @@ func (wc *WorkerControlController) checkBotLaunch(ctx context.Context, b *entiti
 		return false
 	}
 	manager, _ := wc.scheduleManager.(*schedule.KubernetesManager)
-	if !manager.ValidateSlackBotDispatch(ctx, b, cfg) {
+	teams, ok := manager.SlackBotTeams(ctx, b)
+	if !ok || !manager.ValidateSlackBotDispatch(ctx, b, cfg, teams) {
 		return false
 	}
+	r.Teams = teams
 	current, err := wc.slackBotForRequest(ctx, b.ID(), r.Tags["slack_workspace_id"], r.Tags["slack_member_id"])
 	return err == nil && current.Revision() == b.Revision() && current.UserID() == b.UserID() && current.Scope() == b.Scope() && current.TeamID() == b.TeamID()
 }
