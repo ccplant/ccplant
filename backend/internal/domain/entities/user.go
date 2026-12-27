@@ -507,6 +507,12 @@ func (u *User) HasPermission(permission Permission) bool {
 	if slices.Contains(AuditPermissions(), permission) {
 		return u.CanAdministerAudit() && (!u.namedAPIToken || slices.Contains(u.permissions, permission))
 	}
+	if slices.Contains(SessionManagerPermissions(), permission) {
+		if permission == PermissionSessionManagerAdminLogs && !u.IsAdmin() && !slices.Contains(u.permissions, PermissionAdmin) {
+			return false
+		}
+		return slices.Contains(u.permissions, permission) || (!u.namedAPIToken && slices.Contains(InheritLegacySessionManagerPermissions(u.permissions, u.IsAdmin()), permission))
+	}
 	if slices.Contains(AddonPermissions(), permission) {
 		if slices.Contains(SystemAddonPermissions(), permission) && !u.IsAdmin() && !slices.Contains(u.permissions, PermissionAdmin) {
 			return false

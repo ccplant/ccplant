@@ -467,3 +467,26 @@ func TestWorkloadIdentityRunnerClaimFences(t *testing.T) {
 	require.True(t, found)
 	require.Equal(t, "session-plain", ordinary.SessionID)
 }
+
+func TestManagerCommitFencesReplayAndReplacement(t *testing.T) {
+	ctx := context.Background()
+	store := NewStore(kvstore.NewKubernetesStore(fake.NewSimpleClientset()), "test")
+	m := &core.Manager{ID: "fixture", Scope: core.ManagerScopeUser, OwnerID: "alice", RegistrationTokenHash: "pending", RegistrationExpiresAt: time.Now().Add(time.Minute)}
+	require.NoError(t, store.CreateManager(ctx, m))
+	before, err := store.GetManager(ctx, m.ID)
+	require.NoError(t, err)
+	next := *before
+	next.RegistrationTokenHash = ""
+	next.ConnectionTokenHash = "used"
+	next.Enabled = true
+	require.NoError(t, store.CommitManager(ctx, before, &next))
+	require.ErrorIs(t, store.CommitManager(ctx, before, &next), core.ErrConflict)
+	require.ErrorIs(t, store.CommitManager(ctx, before, nil), core.ErrConflict)
+	current, err := store.GetManager(ctx, m.ID)
+	require.NoError(t, err)
+	require.NoError(t, store.DeleteManager(ctx, m.ID))
+	m.OwnerID = "bob"
+	require.NoError(t, store.CreateManager(ctx, m))
+	require.ErrorIs(t, store.CommitManager(ctx, current, &next), core.ErrConflict)
+	require.ErrorIs(t, store.CommitManager(ctx, current, nil), core.ErrConflict)
+}

@@ -420,6 +420,12 @@ func attachStoragePrincipal(c echo.Context, authzCtx *AuthorizationContext) {
 					}
 				}
 			}
+			actor.snapshot.managerAdmin = user.IsAdmin() || slices.Contains(user.Permissions(), entities.PermissionAdmin)
+			for _, permission := range entities.SessionManagerPermissions() {
+				if user.HasPermission(permission) {
+					actor.snapshot.permissions = append(actor.snapshot.permissions, permission)
+				}
+			}
 			for _, permission := range entities.AddonPermissions() {
 				if user.HasPermission(permission) {
 					actor.snapshot.permissions = append(actor.snapshot.permissions, permission)

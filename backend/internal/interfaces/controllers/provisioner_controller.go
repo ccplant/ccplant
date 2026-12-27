@@ -644,12 +644,19 @@ func (pc *ProvisionerController) authorizedExternalManager(c echo.Context) (stri
 	if err != nil {
 		return "", "", false
 	}
+	found := ""
 	for _, settings := range settingsList {
 		for _, manager := range settings.ExternalSessionManagers() {
 			if manager.HMACSecret != "" && subtle.ConstantTimeCompare([]byte(manager.HMACSecret), []byte(token)) == 1 {
-				return manager.ID, manager.HMACSecret, true
+				if manager.ID == "" || found != "" {
+					return "", "", false
+				}
+				found = manager.ID
 			}
 		}
+	}
+	if found != "" {
+		return found, token, true
 	}
 	return "", "", false
 }
