@@ -2,12 +2,13 @@
 CONSTANT Mutation
 VARIABLES actor, failed, phase
 vars == <<actor, failed, phase>>
-Actors == {"user", "share", "worker", "slack", "runtime", "state"}
+Actors == {"parent", "user", "share", "worker", "slack", "runtime", "state"}
 Common == {"operation", "request", "target", "scope", "principal", "expired"}
 RunnerChecks == {"assignment", "generation", "manager", "registration", "pool", "runner", "status", "phase", "queue"}
 Checks == Common \cup CASE actor \in {"runtime", "state"} -> RunnerChecks
                        [] actor = "share" -> {"share"}
                        [] actor = "slack" -> {"assignment"}
+                       [] actor = "parent" -> {"lifecycle", "forwardedScope"}
                        [] OTHER -> {}
 Init == actor \in Actors /\ failed = "valid" /\ phase = "lookup"
 Invalidate == /\ phase \in {"lookup", "waiting"}

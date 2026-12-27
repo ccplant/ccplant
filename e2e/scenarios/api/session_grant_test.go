@@ -18,6 +18,7 @@ func TestSessionGrant(t *testing.T) {
 		t.Fatal("live_session and dedicated pool required")
 	}
 	owner := client(t)
+	checkForwardingBoundary(t, owner)
 	tag := apitest.UniqueName()
 	input := map[string]any{"scope": "user", "tags": map[string]string{"e2e_run": tag}, "params": map[string]any{"pool": pool, "agent_type": "pi", "session_ttl": "10m", "docker": map[string]any{"enabled": false}}}
 	generic, _ := userFileToken(t, owner, "", "session:create", "session:read", "session:update", "session:delete", "admin")
@@ -73,4 +74,25 @@ func TestSessionGrant(t *testing.T) {
 	check(owner, http.MethodDelete, revoke, nil, 204)
 	check(reader, http.MethodGet, status, nil, 401)
 	check(owner, http.MethodGet, status, nil, 200)
+}
+
+// Forwarded metadata alone never authenticates a service on the public API.
+func checkForwardingBoundary(t *testing.T, c *apitest.Client) {
+	t.Helper()
+	for _, path := range []string{"/settings/" + apitest.UniqueName(), "/schedules", "/webhooks"} {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, c.BaseURL+path, nil)
+		if err != nil {
+			t.Fatal("invalid forwarding test request")
+		}
+		req.Header.Set("X-Forwarded-User", "preview-fixture")
+		req.Header.Set("X-Forwarded-Team", "preview-fixture")
+		resp, err := c.HTTP.Do(req)
+		if err != nil {
+			t.Fatal("forwarding test failed")
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusUnauthorized && resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("forwarded headers on %s returned %d", path, resp.StatusCode)
+		}
+	}
 }

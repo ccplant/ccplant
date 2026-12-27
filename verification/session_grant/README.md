@@ -3,7 +3,7 @@
 `bash verification/session_grant/verify.sh --mutations` で TLC を実行する。
 `lookup` は認証と対象取得、`waiting` は許可証発行から転送・応答まで、`committed` は対象への作用または情報返却。
 `Invalidate` は一つの条件が取得前または待機中に崩れる場合を列挙する。失効は判定器が失効を観測した時点を指す。
-`Bound` は不一致のまま確定しないこと。16 種類の条件を個別に無効にして反例を確認する。
+`Bound` は不一致のまま確定しないこと。18 種類の条件を個別に無効にして反例を確認する。
 複数ストアのトランザクション、ネットワーク送信後の取り消し、既発行の署名 URL の失効はモデル化しない。
 
 ## 入口と確定処理
@@ -53,3 +53,9 @@ TestSessionGrantLifecycleDelivery、TestRuntimeLifecycleBoundToRunner、api.sess
 再開では StageResume が更新した設定を要求 ID と Session に結び付けて暗号化し、Redis に最長 2 分だけ保持する。処理終了時に削除する。ReadResume は対応する runtime の資格情報で復号し、世代・割当と所有者の照合後に Runner へ返す。TestSessionResumeReference は別の資格情報による取得と削除後の再取得を拒否する。
 
 MCPHandler.RegisterRoutes はリクエストごとに認証済み主体と利用者の一致を確認する。各ツールは Echo に API リクエストを再投入し、元の資格情報で再認証する。許可証を持ち越さず、SessionGrant の lookup 以降は対応する HTTP 行と共通である。旧形式の復元規則と専用テーブルは変更しない。
+
+### Parent proxy
+
+親から転送される DELETE /sessions/:sessionId と POST /sessions/:sessionId/resume は従来の汎用 Session 四権限から、serviceauth.AuthenticateParent の署名検証と ParentProxy 主体へ移行した。attachParentProxy は署名対象の一操作だけを付与する。sessionGrant.matches はメソッド、URI、Session ID と転送元の個人またはチームを照合する。対話ユーザーの権限展開、管理者例外、トークン復元、永続テーブルの追加はない。転送ヘッダーは従来の信頼済み通信経路を前提とし、単独では権限を与えない。
+
+SessionGrant.tla の parent の lifecycle は再開・削除の限定、forwardedScope は所有範囲の一致を表す。TestParentProxyScope は署名付きの許可、別対象・別操作・自動化と設定の拒否、リクエスト終了時の失効を検査する。Preview の TestSessionGrant は転送ヘッダーだけのアクセス拒否と正規の Session 操作を検査する。

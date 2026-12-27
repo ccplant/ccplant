@@ -275,6 +275,14 @@ func NewGitHubUser(id UserID, username, email string, githubInfo *GitHubUserInfo
 	return user
 }
 
+// NewParentProxyUser intentionally skips every interactive role expansion.
+func NewParentProxyUser(id UserID, team string, op Permission) *User {
+	if id == "" || op != PermissionSessionResume && op != PermissionSessionTerminate {
+		return nil
+	}
+	return &User{id: id, userType: UserTypeServiceAccount, username: string(id), status: UserStatusActive, roles: []Role{RoleUser}, teamID: team, namedAPIToken: true, permissions: []Permission{op}}
+}
+
 // NewServiceAccountUser creates a new service account user
 func NewServiceAccountUser(id UserID, teamID string, permissions []Permission) *User {
 	now := time.Now()
