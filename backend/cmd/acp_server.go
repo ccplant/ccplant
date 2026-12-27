@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/takutakahashi/agentapi-proxy/internal/buildinfo"
@@ -153,13 +154,26 @@ func runAcpServer(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("failed to create stdout pipe: %w", err)
 	}
 
+	// Pi uses EOF to shut down the Pi RPC subprocess it owns. Give the adapter
+	// time to do that before exec falls back to killing it.
+	if agentProfile == acp.AgentProfilePi {
+		proc.Cancel = agentStdin.Close
+		proc.WaitDelay = 5 * time.Second
+	}
+
 	if err := proc.Start(); err != nil {
 		return fmt.Errorf("failed to start agent %q: %w", agentArgs[0], err)
 	}
 	log.Printf("[acp-server] agent started (pid=%d)", proc.Process.Pid)
 	procDoneCh := make(chan error, 1)
+	procReaped := make(chan struct{})
 	go func() {
+		defer close(procReaped)
 		procDoneCh <- proc.Wait()
+	}()
+	defer func() {
+		stop()
+		<-procReaped
 	}()
 
 	// Create ACP client and wire it to the subprocess pipes.

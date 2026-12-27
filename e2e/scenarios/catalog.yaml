@@ -1080,6 +1080,19 @@ scenarios:
       pool: ""
       manager_namespace: ""
       local_ccplant_binary: ""
+  - id: api.session.acp-pi-v1
+    category: session
+    description: 実 Pi ACP 0.0.36 と Pi CLI の通常起動、v1 capability、設定変更、prompt と tool call、終了処理、再起動時の session/load と復元失敗時の新規作成を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestACPPiV1
+    timeout: 8m
+    capabilities: [external-session-manager, kubernetes-session-inspection]
+    parameters:
+      live_session: true
+      pool: ""
+      manager_namespace: ""
+      local_ccplant_binary: ""
   - id: api.session.acp-air-instructions-terminal
     category: session
     description: ACP のカスタム指示の negotiation・非公開ログと、ターミナル出力の順序・上限・サニタイズ・履歴復元を検証する。Pi v1 の prompt、tool call、config、session load も検証する

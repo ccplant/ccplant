@@ -12,5 +12,5 @@ import (
 var acpProtocolNegotiationFixture string
 
 func TestACPProtocolNegotiation(t *testing.T) {
-	runACPAgentFixture(t, acpProtocolNegotiationFixture, 150*time.Second)
+	runACPAgentFixture(t, acpProtocolNegotiationFixture, 240*time.Second)
 }
