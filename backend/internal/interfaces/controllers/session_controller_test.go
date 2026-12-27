@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/takutakahashi/agentapi-proxy/pkg/config"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -197,6 +198,7 @@ func TestStartSessionDryRunReturnsRedactedPlanWithoutCreatingSession(t *testing.
 		User:          entities.NewUser(entities.UserID("alice"), entities.UserTypeAPIKey, "alice"),
 		PersonalScope: auth.PersonalScopeAuth{UserID: "alice", CanCreate: true, CanRead: true},
 	})
+	authenticateSessionFixture(ctx)
 	creator := &previewSessionCreator{}
 	controller := NewSessionController(nil, creator)
 
@@ -228,6 +230,7 @@ func TestStartSessionFallsBackToBuiltInGitHubTokenForUnlinkedOrganizationConnect
 		User:          entities.NewUser(entities.UserID("alice"), entities.UserTypeRegular, "alice"),
 		PersonalScope: auth.PersonalScopeAuth{UserID: "alice", CanCreate: true, CanRead: true},
 	})
+	authenticateSessionFixture(ctx)
 	auth.SetCredentialContext(ctx, &auth.CredentialContext{Kind: auth.CredentialKindGitHub, Token: "built-in-token"})
 
 	creator := &previewSessionCreator{}
@@ -249,6 +252,7 @@ func TestStartPersonalSessionWithoutRepositoryUsesBuiltInGitHubToken(t *testing.
 		User:          entities.NewUser(entities.UserID("alice"), entities.UserTypeRegular, "alice"),
 		PersonalScope: auth.PersonalScopeAuth{UserID: "alice", CanCreate: true, CanRead: true},
 	})
+	authenticateSessionFixture(ctx)
 	auth.SetCredentialContext(ctx, &auth.CredentialContext{Kind: auth.CredentialKindGitHub, Token: "built-in-token"})
 
 	creator := &previewSessionCreator{}
@@ -297,6 +301,7 @@ func TestStartPersonalSessionUsesOrganizationBrokerBeforeAuthenticatedConnection
 				User:          entities.NewUser(entities.UserID("alice"), entities.UserTypeRegular, "alice"),
 				PersonalScope: auth.PersonalScopeAuth{UserID: "alice", CanCreate: true, CanRead: true},
 			})
+			authenticateSessionFixture(ctx)
 			authenticateShareTest(t, ctx, entities.NewUser("alice", entities.UserTypeRegular, "alice"))
 			auth.SetCredentialContext(ctx, &auth.CredentialContext{Kind: auth.CredentialKindGitHub, Token: "personal-token", ConnectionID: "personal-connection"})
 
@@ -334,6 +339,7 @@ func TestStartSessionUsesProfileConnectionBeforeBuiltInGitHubToken(t *testing.T)
 		User:          entities.NewUser(entities.UserID("alice"), entities.UserTypeRegular, "alice"),
 		PersonalScope: auth.PersonalScopeAuth{UserID: "alice", CanCreate: true, CanRead: true},
 	})
+	authenticateSessionFixture(ctx)
 	auth.SetCredentialContext(ctx, &auth.CredentialContext{Kind: auth.CredentialKindGitHub, Token: "built-in-token", ConnectionID: "built-in"})
 
 	creator := &previewSessionCreator{}
@@ -383,6 +389,7 @@ func TestStartSessionRejectsUnauthorizedWorkloadIdentity(t *testing.T) {
 			UserID: "alice", CanCreate: true, CanRead: true,
 		},
 	})
+	authenticateSessionFixture(ctx)
 
 	controller := NewSessionController(nil, unauthorizedWorkloadIdentityCreator{})
 	var httpErr *echo.HTTPError
@@ -403,6 +410,7 @@ func TestStartSessionReturnsQuotaExceeded(t *testing.T) {
 			UserID: "alice", CanCreate: true, CanRead: true,
 		},
 	})
+	authenticateSessionFixture(ctx)
 
 	controller := NewSessionController(nil, quotaErrorSessionCreator{})
 	if err := controller.StartSession(ctx); err != nil {
@@ -578,6 +586,7 @@ func TestStartPersonalSessionWithoutRepositoryUsesConnectionBroker(t *testing.T)
 		User:          entities.NewUser("alice", entities.UserTypeRegular, "alice"),
 		PersonalScope: auth.PersonalScopeAuth{UserID: "alice", CanRead: true, CanCreate: true},
 	})
+	authenticateSessionFixture(ctx)
 	settings := entities.NewSettings("alice")
 	settings.SetGitHubRepositories([]string{"^acme/shared$"})
 	creator := &previewSessionCreator{}
@@ -870,4 +879,18 @@ func TestStartSessionDryRunRedactsMountedModelRouting(t *testing.T) {
 	require.Contains(t, paths, "/pi/models_json/providers/ccplant/baseUrl")
 	require.Contains(t, paths, "/claude_connection/endpoint_path")
 	require.Contains(t, paths, "/codex_connection/endpoint_path")
+}
+
+func authenticateSessionFixture(c echo.Context) {
+	az := auth.GetAuthorizationContext(c)
+	u := az.User
+	if u == nil {
+		u = entities.NewUser(entities.UserID(az.PersonalScope.UserID), entities.UserTypeRegular, az.PersonalScope.UserID)
+	}
+	u.SetResolvedTeamIDs(az.TeamScope.Teams)
+	c.Request().Header.Set("X-API-Key", "fixture")
+	service := &MockAuthService{validateAPIKey: func(context.Context, string) (*entities.User, error) { return u, nil }}
+	if err := auth.AuthMiddleware(&config.Config{}, service)(func(echo.Context) error { return nil })(c); err != nil {
+		panic(err)
+	}
 }

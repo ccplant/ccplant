@@ -68,6 +68,7 @@ type User struct {
 	shareDefaults       []Permission
 	oneTimeDefaults     []Permission
 	membershipDefaults  []Permission
+	sessionDefaults     []Permission
 	poolDefaults        []Permission
 	codexDefaults       []Permission
 	antigravityDefaults []Permission
@@ -509,6 +510,9 @@ func (u *User) HasPermission(permission Permission) bool {
 	}
 	if slices.Contains(MemoryPermissions(), permission) {
 		return slices.Contains(u.permissions, permission)
+	}
+	if IsSessionOperation(permission) {
+		return slices.Contains(u.permissions, permission) || (!u.namedAPIToken && (u.IsAdmin() || slices.Contains(u.sessionDefaults, permission)))
 	}
 	if slices.Contains(SessionPoolPermissions(), permission) {
 		return slices.Contains(u.permissions, permission) || (!u.namedAPIToken && (u.IsAdmin() || slices.Contains(u.poolDefaults, permission)))

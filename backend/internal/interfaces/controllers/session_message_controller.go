@@ -7,8 +7,8 @@ import (
 	"time"
 
 	"github.com/labstack/echo/v4"
+	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
-	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 )
 
 // ProxyMessageWatcher is implemented by session managers that support per-session
@@ -31,7 +31,6 @@ type ProxyMessageWatcher interface {
 //     catch up to the latest state on their next poll.
 func (c *SessionController) WaitSessionMessages(ctx echo.Context) error {
 	sessionID := ctx.Param("sessionId")
-	authzCtx := auth.GetAuthorizationContext(ctx)
 
 	manager := c.getSessionManager()
 	session := manager.GetSession(sessionID)
@@ -49,26 +48,15 @@ func (c *SessionController) WaitSessionMessages(ctx echo.Context) error {
 				return echo.NewHTTPError(http.StatusInternalServerError, "failed to look up session route")
 			}
 			if route != nil && route.RemoteSessionID != "" {
-				if !authzCtx.CanAccessResource(route.UserID, route.Scope, route.TeamID) {
+				if !sessionAllowed(ctx, entities.PermissionSessionMessageWait, route.SessionID, route.UserID, route.Scope, route.TeamID) {
 					return echo.NewHTTPError(http.StatusForbidden, "access denied")
 				}
 				return waitRemoteMessageRefresh(ctx, sessionID)
 			}
 		}
-		// Direct runtimes renew a parent-owned connection lease keyed by the
-		// public session ID. This is also authoritative while a route repository
-		// replica is catching up after rollout.
-		if c.esmControlTunnel != nil && c.esmControlTunnel.IsConnected(ctx.Request().Context(), sessionID) {
-			return waitRemoteMessageRefresh(ctx, sessionID)
-		}
-		// This endpoint carries no session data; it only tells an authenticated
-		// client to re-read the separately authorized /messages endpoint. Some
-		// API-only compositions intentionally keep routing out of this controller,
-		// so absence from both local state and injected route caches must not turn
-		// the chat refresh loop into a permanent 404.
-		return waitRemoteMessageRefresh(ctx, sessionID)
+		return echo.ErrNotFound
 	}
-	if !authzCtx.CanAccessResource(session.UserID(), string(session.Scope()), session.TeamID()) {
+	if !sessionAllowed(ctx, entities.PermissionSessionMessageWait, session.ID(), session.UserID(), string(session.Scope()), session.TeamID()) {
 		return echo.NewHTTPError(http.StatusForbidden, "access denied")
 	}
 

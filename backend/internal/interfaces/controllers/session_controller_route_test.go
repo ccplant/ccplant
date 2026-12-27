@@ -225,6 +225,7 @@ func TestStartSessionReusesMatchingDirectRuntimeThroughPromptCommand(t *testing.
 		User:          entities.NewUser("user-1", entities.UserTypeRegular, "user-1"),
 		PersonalScope: auth.PersonalScopeAuth{UserID: "user-1", CanCreate: true, CanRead: true},
 	})
+	authenticateSessionFixture(ctx)
 
 	if err := controller.StartSession(ctx); err != nil {
 		t.Fatal(err)
@@ -267,6 +268,7 @@ func TestStartSessionInterruptsRunningDirectRuntimeBeforePrompt(t *testing.T) {
 		User:          entities.NewUser("user-1", entities.UserTypeRegular, "user-1"),
 		PersonalScope: auth.PersonalScopeAuth{UserID: "user-1", CanCreate: true, CanRead: true},
 	})
+	authenticateSessionFixture(ctx)
 
 	if err := controller.StartSession(ctx); err != nil {
 		t.Fatal(err)
@@ -293,6 +295,7 @@ func TestStartSessionStopsRunningManagedSessionBeforePrompt(t *testing.T) {
 		User:          entities.NewUser("user-1", entities.UserTypeRegular, "user-1"),
 		PersonalScope: auth.PersonalScopeAuth{UserID: "user-1", CanCreate: true, CanRead: true},
 	})
+	authenticateSessionFixture(ctx)
 
 	if err := controller.StartSession(ctx); err != nil {
 		t.Fatal(err)
@@ -379,6 +382,7 @@ func TestSearchSessionsPushesPersonalOwnerIntoRouteQuery(t *testing.T) {
 	rec := httptest.NewRecorder()
 	ctx := e.NewContext(req, rec)
 	ctx.Set("authz_context", &auth.AuthorizationContext{PersonalScope: auth.PersonalScopeAuth{UserID: "user-1", CanRead: true}})
+	authenticateSessionFixture(ctx)
 
 	require.NoError(t, controller.SearchSessions(ctx))
 	require.Equal(t, "user-1", routeRepo.lastFilter.UserID)
@@ -404,6 +408,7 @@ func TestSearchSessionsPushesAuthorizedTeamsIntoRouteQuery(t *testing.T) {
 		PersonalScope: auth.PersonalScopeAuth{UserID: "user-1", CanRead: true},
 		TeamScope:     auth.TeamScopeAuth{Teams: []string{"acme/a", "acme/b"}},
 	})
+	authenticateSessionFixture(ctx)
 
 	require.NoError(t, controller.SearchSessions(ctx))
 	require.ElementsMatch(t, []string{"acme/a", "acme/b"}, routeRepo.lastFilter.TeamIDs)
@@ -482,6 +487,7 @@ func TestUpdateSessionAnnotationsPersistsRoutedSession(t *testing.T) {
 		User:          entities.NewUser("user-1", entities.UserTypeRegular, "user-1"),
 		PersonalScope: auth.PersonalScopeAuth{UserID: "user-1", CanCreate: true, CanRead: true, CanUpdate: true},
 	})
+	authenticateSessionFixture(ctx)
 
 	require.NoError(t, controller.UpdateSessionAnnotations(ctx))
 	require.Equal(t, http.StatusOK, rec.Code)
@@ -510,6 +516,7 @@ func TestUpdateSessionAnnotationsRejectsUnauthorizedRoutedSession(t *testing.T) 
 		User:          entities.NewUser("other", entities.UserTypeRegular, "other"),
 		PersonalScope: auth.PersonalScopeAuth{UserID: "other", CanUpdate: true},
 	})
+	authenticateSessionFixture(ctx)
 
 	err := controller.UpdateSessionAnnotations(ctx)
 	httpErr, ok := err.(*echo.HTTPError)
@@ -545,6 +552,7 @@ func routeContext(e *echo.Echo, method, path, sessionID string) (echo.Context, *
 	ctx.Set("authz_context", &auth.AuthorizationContext{
 		PersonalScope: auth.PersonalScopeAuth{UserID: "user-1", CanRead: true},
 	})
+	authenticateSessionFixture(ctx)
 	return ctx, rec
 }
 
@@ -613,6 +621,7 @@ func TestSearchSessionsIsolatesRequestedTeamAcrossLocalAndRoutedSessions(t *test
 		PersonalScope: auth.PersonalScopeAuth{UserID: "user-1", CanRead: true},
 		TeamScope:     auth.TeamScopeAuth{Teams: []string{"acme/a", "acme/b"}},
 	})
+	authenticateSessionFixture(ctx)
 
 	if err := controller.SearchSessions(ctx); err != nil {
 		t.Fatal(err)
@@ -651,6 +660,7 @@ func TestSearchSessionsIncludesTeamRouteOwnedByAnotherMember(t *testing.T) {
 		PersonalScope: auth.PersonalScopeAuth{UserID: "team-member", CanRead: true},
 		TeamScope:     auth.TeamScopeAuth{Teams: []string{"acme/a"}},
 	})
+	authenticateSessionFixture(ctx)
 
 	if err := controller.SearchSessions(ctx); err != nil {
 		t.Fatal(err)
@@ -699,6 +709,7 @@ func TestSearchSessionsExposesModelOptionsFromSessionProfileForRoutedSessions(t 
 	ctx.Set("authz_context", &auth.AuthorizationContext{
 		PersonalScope: auth.PersonalScopeAuth{UserID: "user-1", CanRead: true},
 	})
+	authenticateSessionFixture(ctx)
 
 	if err := controller.SearchSessions(ctx); err != nil {
 		t.Fatal(err)
@@ -747,6 +758,7 @@ func TestSearchSessionsPreloadsDistinctProfilesConcurrently(t *testing.T) {
 		e := echo.New()
 		ctx := e.NewContext(httptest.NewRequest(http.MethodGet, "/search", nil), httptest.NewRecorder())
 		ctx.Set("authz_context", &auth.AuthorizationContext{PersonalScope: auth.PersonalScopeAuth{UserID: "user-1", CanRead: true}})
+		authenticateSessionFixture(ctx)
 		done <- controller.SearchSessions(ctx)
 	}()
 	deadline := time.Now().Add(time.Second)
@@ -1631,5 +1643,18 @@ func TestRemoteStatusChangeReachesStatusWait(t *testing.T) {
 	}
 	if evt.SessionID != "public-id" || evt.Status != "active" {
 		t.Fatalf("event = %+v, want public-id active", evt)
+	}
+}
+
+func authenticateSessionFixture(c echo.Context) {
+	az := auth.GetAuthorizationContext(c)
+	u := az.User
+	if u == nil {
+		u = entities.NewUser(entities.UserID(az.PersonalScope.UserID), entities.UserTypeRegular, az.PersonalScope.UserID)
+	}
+	u.SetResolvedTeamIDs(az.TeamScope.Teams)
+	c.Request().Header.Set("X-API-Key", "fixture")
+	if err := auth.AuthMiddleware(&config.Config{}, sandboxDomainAuthService{user: u})(func(echo.Context) error { return nil })(c); err != nil {
+		panic(err)
 	}
 }

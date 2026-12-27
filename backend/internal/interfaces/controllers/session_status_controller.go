@@ -26,6 +26,9 @@ type ProxyStatusWatcher interface {
 // any session accessible to the authenticated user changes its status.
 // A heartbeat comment is sent every 30 seconds to keep the connection alive.
 func (c *SessionController) StreamSessionsStatus(ctx echo.Context) error {
+	if !sessionCollection(ctx, entities.PermissionSessionStatusStream) {
+		return echo.ErrForbidden
+	}
 	authzCtx := auth.GetAuthorizationContext(ctx)
 
 	manager := c.getSessionManager()
@@ -79,7 +82,7 @@ func (c *SessionController) StreamSessionsStatus(ctx echo.Context) error {
 			if session == nil {
 				continue
 			}
-			if !authzCtx.CanAccessResource(session.UserID(), string(session.Scope()), session.TeamID()) {
+			if session.ID() != evt.SessionID || !sessionAllowed(ctx, entities.PermissionSessionStatusStream, session.ID(), session.UserID(), string(session.Scope()), session.TeamID()) {
 				continue
 			}
 			if err := writeSessionStatusSSEEvent(r, evt); err != nil {
@@ -90,7 +93,8 @@ func (c *SessionController) StreamSessionsStatus(ctx echo.Context) error {
 			}
 
 		case evt := <-remoteEventCh:
-			if !c.canAccessRemoteStatusEvent(ctx, authzCtx, evt) {
+
+			if !c.canAccessRemoteStatusEvent(ctx, authzCtx, evt, entities.PermissionSessionStatusStream) {
 				continue
 			}
 			if err := writeSessionStatusSSEEvent(r, evt); err != nil {
@@ -120,6 +124,9 @@ func (c *SessionController) StreamSessionsStatus(ctx echo.Context) error {
 // Query parameters:
 //   - timeout: max wait time in seconds (default 30, max 60)
 func (c *SessionController) WaitSessionsStatus(ctx echo.Context) error {
+	if !sessionCollection(ctx, entities.PermissionSessionStatusWait) {
+		return echo.ErrForbidden
+	}
 	authzCtx := auth.GetAuthorizationContext(ctx)
 
 	timeoutSec := 30
@@ -160,13 +167,14 @@ func (c *SessionController) WaitSessionsStatus(ctx echo.Context) error {
 			if session == nil {
 				continue
 			}
-			if !authzCtx.CanAccessResource(session.UserID(), string(session.Scope()), session.TeamID()) {
+			if session.ID() != evt.SessionID || !sessionAllowed(ctx, entities.PermissionSessionStatusWait, session.ID(), session.UserID(), string(session.Scope()), session.TeamID()) {
 				continue
 			}
 			return ctx.JSON(http.StatusOK, evt)
 
 		case evt := <-remoteEventCh:
-			if !c.canAccessRemoteStatusEvent(ctx, authzCtx, evt) {
+
+			if !c.canAccessRemoteStatusEvent(ctx, authzCtx, evt, entities.PermissionSessionStatusWait) {
 				continue
 			}
 			return ctx.JSON(http.StatusOK, evt)
@@ -180,7 +188,7 @@ func (c *SessionController) WaitSessionsStatus(ctx echo.Context) error {
 	}
 }
 
-func (c *SessionController) canAccessRemoteStatusEvent(ctx echo.Context, authzCtx *auth.AuthorizationContext, evt portrepos.SessionStatusEvent) bool {
+func (c *SessionController) canAccessRemoteStatusEvent(ctx echo.Context, authzCtx *auth.AuthorizationContext, evt portrepos.SessionStatusEvent, op entities.Permission) bool {
 	if c.sessionRouteRepo == nil || authzCtx == nil {
 		return false
 	}
@@ -188,7 +196,7 @@ func (c *SessionController) canAccessRemoteStatusEvent(ctx echo.Context, authzCt
 	if err != nil || route == nil {
 		return false
 	}
-	return authzCtx.CanAccessResource(route.UserID, route.Scope, route.TeamID)
+	return route.SessionID == evt.SessionID && sessionAllowed(ctx, op, route.SessionID, route.UserID, route.Scope, route.TeamID)
 }
 
 // writeSessionStatusSSEEvent marshals evt and writes a data event to the SSE response.

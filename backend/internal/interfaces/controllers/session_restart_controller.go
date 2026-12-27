@@ -43,7 +43,7 @@ type restartSettingsResolver interface {
 
 const workerAuthorizedDeleteContextKey = "worker_authorized_session_delete"
 
-func (c *SessionController) restartConfiguration(ctx echo.Context) (sessionConfigurationStore, *core.Configuration, error) {
+func (c *SessionController) restartConfiguration(ctx echo.Context, op entities.Permission) (sessionConfigurationStore, *core.Configuration, error) {
 	store, ok := c.sessionRunnerStore.(sessionConfigurationStore)
 	if !ok {
 		return nil, nil, echo.NewHTTPError(501, "settings reload is unavailable")
@@ -53,7 +53,7 @@ func (c *SessionController) restartConfiguration(ctx echo.Context) (sessionConfi
 		return nil, nil, echo.NewHTTPError(409, "session has no saved startup input; provide startup_input explicitly")
 	}
 	az := auth.GetAuthorizationContext(ctx)
-	if az == nil || !az.CanAccessResource(cfg.UserID, cfg.Scope, cfg.TeamID) {
+	if az == nil || !sessionAllowed(ctx, op, cfg.SessionID, cfg.UserID, cfg.Scope, cfg.TeamID) {
 		return nil, nil, echo.NewHTTPError(403, "session access denied")
 	}
 	// Do not resolve another person's credentials with the caller's identity.
@@ -73,7 +73,7 @@ func configurationStatus(ctx echo.Context, cfg *core.Configuration) error {
 	return ctx.JSON(http.StatusOK, map[string]interface{}{"session_id": cfg.SessionID, "phase": cfg.Phase, "revision": cfg.Revision, "request_id": cfg.RequestID, "error": cfg.Error})
 }
 func (c *SessionController) RestartStatus(ctx echo.Context) error {
-	_, cfg, err := c.restartConfiguration(ctx)
+	_, cfg, err := c.restartConfiguration(ctx, entities.PermissionSessionRestartStatus)
 	if err != nil {
 		return err
 	}
@@ -88,6 +88,13 @@ func (c *SessionController) PauseSession(ctx echo.Context) error {
 	return c.changeSessionRuntime(ctx, true)
 }
 func (c *SessionController) changeSessionRuntime(ctx echo.Context, pause bool) error {
+	op := entities.PermissionSessionRestart
+	if pause {
+		op = entities.PermissionSessionPause
+	}
+	if actor, ok := auth.AuthenticatedPrincipalFromContext(ctx.Request().Context()); !ok || !actor.HasPermission(op) {
+		return echo.ErrForbidden
+	}
 	var input struct {
 		StartupInput   *entities.StartRequest `json:"startup_input"`
 		ReloadSettings *bool                  `json:"reload_settings"`
@@ -100,13 +107,13 @@ func (c *SessionController) changeSessionRuntime(ctx echo.Context, pause bool) e
 			return echo.NewHTTPError(400, "invalid restart request")
 		}
 	}
-	store, cfg, err := c.restartConfiguration(ctx)
+	store, cfg, err := c.restartConfiguration(ctx, op)
 	if err != nil && input.StartupInput != nil {
 		if e, ok := err.(*echo.HTTPError); ok && e.Code == 409 {
 			if err := c.saveLegacyStartupInput(ctx, input.StartupInput); err != nil {
 				return err
 			}
-			store, cfg, err = c.restartConfiguration(ctx)
+			store, cfg, err = c.restartConfiguration(ctx, op)
 		}
 	}
 	if err != nil {
@@ -444,7 +451,7 @@ func (c *SessionController) checkRestartHold(ctx echo.Context) error {
 }
 
 func (c *SessionController) checkRestartHoldFor(ctx echo.Context, canAccess func(echo.Context, string, string, string) bool) error {
-	if authorized, _ := ctx.Get(workerAuthorizedDeleteContextKey).(bool); authorized {
+	if workerDeleteAllowed(ctx) {
 		return nil
 	}
 	store, ok := c.sessionRunnerStore.(sessionConfigurationStore)

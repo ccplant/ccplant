@@ -30,6 +30,7 @@ type apiTokenRecord struct {
 	legacySessionPoolPermissions      bool
 	legacyAPITokenPermissions         bool
 	legacySessionManagerPermissions   bool
+	legacySessionPermissions          bool
 	legacyAddonPermissions            bool
 	legacyCodexPermissions            bool
 	legacyAntigravityPermissions      bool
@@ -249,6 +250,7 @@ func (s *SimpleAuthService) ReconcileAPITokens(ctx context.Context) error {
 			legacySessionPoolPermissions:      t.HasLegacySessionPoolPermissions(),
 			legacyAPITokenPermissions:         t.HasLegacyAPITokenPermissions(),
 			legacySessionManagerPermissions:   t.HasLegacySessionManagerPermissions(),
+			legacySessionPermissions:          t.HasLegacySessionPermissions(),
 			legacyAddonPermissions:            t.HasLegacyAddonPermissions(),
 			legacyCodexPermissions:            t.HasLegacyCodexPermissions(),
 			legacyAntigravityPermissions:      t.HasLegacyAntigravityPermissions(),
@@ -530,6 +532,7 @@ func (s *SimpleAuthService) authenticateAPITokenRepositoryMiss(ctx context.Conte
 		legacySessionPoolPermissions:      token.HasLegacySessionPoolPermissions(),
 		legacyAPITokenPermissions:         token.HasLegacyAPITokenPermissions(),
 		legacySessionManagerPermissions:   token.HasLegacySessionManagerPermissions(),
+		legacySessionPermissions:          token.HasLegacySessionPermissions(),
 		legacyAddonPermissions:            token.HasLegacyAddonPermissions(),
 		legacyCodexPermissions:            token.HasLegacyCodexPermissions(),
 		legacyAntigravityPermissions:      token.HasLegacyAntigravityPermissions(),
@@ -593,6 +596,9 @@ func validateAPITokenRecord(ctx context.Context, rec *apiTokenRecord, localUsers
 			}
 			if rec.legacySharePermissions && user.IsAdmin() {
 				user.SetPermissions(append(user.Permissions(), entities.SharePermissions()...))
+			}
+			if rec.legacySessionPermissions && user.IsAdmin() {
+				user.SetPermissions(append(user.Permissions(), entities.SessionPermissions()...))
 			}
 			if rec.legacySessionManagerPermissions && user.IsAdmin() {
 				user.SetPermissions(append(user.Permissions(), entities.SessionManagerPermissions()...))
@@ -684,6 +690,7 @@ func (s *SimpleAuthService) LoadAPIToken(ctx context.Context, token *entities.AP
 		legacySessionPoolPermissions:      token.HasLegacySessionPoolPermissions(),
 		legacyAPITokenPermissions:         token.HasLegacyAPITokenPermissions(),
 		legacySessionManagerPermissions:   token.HasLegacySessionManagerPermissions(),
+		legacySessionPermissions:          token.HasLegacySessionPermissions(),
 		legacyAddonPermissions:            token.HasLegacyAddonPermissions(),
 		legacyCodexPermissions:            token.HasLegacyCodexPermissions(),
 		legacyAntigravityPermissions:      token.HasLegacyAntigravityPermissions(),

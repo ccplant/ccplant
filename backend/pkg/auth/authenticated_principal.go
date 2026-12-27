@@ -15,6 +15,7 @@ type AuthenticatedPrincipal struct {
 }
 
 type authenticatedIdentity struct {
+	sessionAdmin          bool
 	tokenDelegation       func(entities.Permission) bool
 	tokenService          bool
 	auditAdmin            bool
@@ -93,4 +94,10 @@ func (p AuthenticatedPrincipal) ManagerSettingsTeams() []string {
 		ids = append(ids, t.Organization+"/"+t.TeamSlug)
 	}
 	return ids
+}
+
+// SessionAdministrator preserves the admin prerequisite independently of
+// the per-operation permission on a named token.
+func (p AuthenticatedPrincipal) SessionAdministrator() bool {
+	return p.snapshot != nil && !p.snapshot.teamOnly && p.snapshot.sessionAdmin
 }

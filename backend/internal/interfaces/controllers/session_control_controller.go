@@ -9,7 +9,6 @@ import (
 	"github.com/labstack/echo/v4"
 	core "github.com/takutakahashi/agentapi-proxy/internal/core/sessioncontrol"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
-	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 )
 
 type SessionControlController struct {
@@ -114,8 +113,8 @@ func waitSessionControlEvents(c echo.Context, store core.Store, reader sessionCo
 	if session == nil {
 		return echo.NewHTTPError(http.StatusNotFound, "session not found")
 	}
-	authz := auth.GetAuthorizationContext(c)
-	if !authz.CanAccessResource(session.UserID(), string(session.Scope()), session.TeamID()) {
+
+	if !sessionAllowed(c, entities.PermissionSessionControlEvents, session.ID(), session.UserID(), string(session.Scope()), session.TeamID()) {
 		return echo.NewHTTPError(http.StatusForbidden, "access denied")
 	}
 	events, err := store.ReadEvents(c.Request().Context(), c.Param("sessionId"), c.QueryParam("after"), parseWait(c.QueryParam("wait")), parseControlCount(c.QueryParam("count")))

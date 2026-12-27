@@ -113,7 +113,11 @@ func (c *ACPController) HandleRPC(ctx echo.Context) error {
 	}
 
 	switch req.Method {
+
 	case "initialize":
+		if !sessionCollection(ctx, entities.PermissionSessionACPInitialize) {
+			return echo.ErrForbidden
+		}
 		return c.handleInitialize(ctx, req)
 	case "session/new":
 		return c.handleSessionNew(ctx, req)
@@ -183,6 +187,9 @@ func (c *ACPController) handleSessionNew(ctx echo.Context, req acpRequest) error
 		return ctx.JSON(http.StatusOK, acpErrResp(req.ID, -32602, "cwd is required"))
 	}
 
+	if !sessionCollection(ctx, entities.PermissionSessionACPNew) {
+		return echo.ErrForbidden
+	}
 	authzCtx := auth.GetAuthorizationContext(ctx)
 	userID := authzCtx.PersonalScope.UserID
 	userRole := "user"
@@ -213,6 +220,9 @@ func (c *ACPController) handleSessionNew(ctx echo.Context, req acpRequest) error
 	startReq.TeamID = resolvedTeamID
 
 	sessionID := uuid.New().String()
+	if !sessionAllowed(ctx, entities.PermissionSessionACPNew, sessionID, userID, string(startReq.Scope), startReq.TeamID) {
+		return echo.ErrForbidden
+	}
 	session, err := c.sessionCreator.CreateSession(ctx.Request().Context(), sessionID, startReq, userID, userRole, teams)
 	if err != nil {
 		log.Printf("[ACP] session/new failed: %v", err)
@@ -243,6 +253,9 @@ func (c *ACPController) handleSessionList(ctx echo.Context, req acpRequest) erro
 		_ = json.Unmarshal(req.Params, &params)
 	}
 
+	if !sessionCollection(ctx, entities.PermissionSessionACPList) {
+		return echo.ErrForbidden
+	}
 	authzCtx := auth.GetAuthorizationContext(ctx)
 	userID := authzCtx.PersonalScope.UserID
 
@@ -254,7 +267,12 @@ func (c *ACPController) handleSessionList(ctx echo.Context, req acpRequest) erro
 		filter.Tags = map[string]string{"cwd": params.Cwd}
 	}
 
-	sessions := c.sessionManagerProvider.GetSessionManager().ListSessions(filter)
+	var sessions []entities.Session
+	for _, session := range c.sessionManagerProvider.GetSessionManager().ListSessions(filter) {
+		if session != nil && sessionAllowed(ctx, entities.PermissionSessionACPList, session.ID(), session.UserID(), string(session.Scope()), session.TeamID()) {
+			sessions = append(sessions, session)
+		}
+	}
 
 	// Decode cursor to determine start index.
 	startIdx := 0
@@ -320,12 +338,11 @@ func (c *ACPController) handleSessionClose(ctx echo.Context, req acpRequest) err
 		return ctx.JSON(http.StatusOK, acpErrResp(req.ID, -32602, "sessionId is required"))
 	}
 
-	authzCtx := auth.GetAuthorizationContext(ctx)
 	session := c.sessionManagerProvider.GetSessionManager().GetSession(params.SessionId)
 	if session == nil {
 		return ctx.JSON(http.StatusOK, acpErrResp(req.ID, -32602, "session not found"))
 	}
-	if !authzCtx.CanModifyResource(session.UserID(), string(session.Scope()), session.TeamID()) {
+	if session.ID() != params.SessionId || !sessionAllowed(ctx, entities.PermissionSessionACPClose, session.ID(), session.UserID(), string(session.Scope()), session.TeamID()) {
 		return ctx.JSON(http.StatusOK, acpErrResp(req.ID, -32603, "permission denied"))
 	}
 
@@ -355,12 +372,11 @@ func (c *ACPController) handleSessionResume(ctx echo.Context, req acpRequest) er
 		return ctx.JSON(http.StatusOK, acpErrResp(req.ID, -32602, "sessionId is required"))
 	}
 
-	authzCtx := auth.GetAuthorizationContext(ctx)
 	session := c.sessionManagerProvider.GetSessionManager().GetSession(params.SessionId)
 	if session == nil {
 		return ctx.JSON(http.StatusOK, acpErrResp(req.ID, -32602, "session not found"))
 	}
-	if !authzCtx.CanAccessResource(session.UserID(), string(session.Scope()), session.TeamID()) {
+	if session.ID() != params.SessionId || !sessionAllowed(ctx, entities.PermissionSessionACPResume, session.ID(), session.UserID(), string(session.Scope()), session.TeamID()) {
 		return ctx.JSON(http.StatusOK, acpErrResp(req.ID, -32603, "permission denied"))
 	}
 	if ensurer, ok := c.sessionManagerProvider.GetSessionManager().(portrepos.SessionWorkloadEnsurer); ok {
@@ -407,12 +423,11 @@ func (c *ACPController) handleSessionLoad(ctx echo.Context, req acpRequest) erro
 		return ctx.JSON(http.StatusOK, acpErrResp(req.ID, -32602, "sessionId is required"))
 	}
 
-	authzCtx := auth.GetAuthorizationContext(ctx)
 	session := c.sessionManagerProvider.GetSessionManager().GetSession(params.SessionId)
 	if session == nil {
 		return ctx.JSON(http.StatusOK, acpErrResp(req.ID, -32602, "session not found"))
 	}
-	if !authzCtx.CanAccessResource(session.UserID(), string(session.Scope()), session.TeamID()) {
+	if session.ID() != params.SessionId || !sessionAllowed(ctx, entities.PermissionSessionACPLoad, session.ID(), session.UserID(), string(session.Scope()), session.TeamID()) {
 		return ctx.JSON(http.StatusOK, acpErrResp(req.ID, -32603, "permission denied"))
 	}
 
@@ -466,19 +481,18 @@ func (c *ACPController) proxyToBridge(ctx echo.Context, req acpRequest) error {
 	if route, routeErr := c.directRuntimeRoute(ctx.Request().Context(), baseParams.SessionId); routeErr != nil {
 		return ctx.JSON(http.StatusOK, acpErrResp(req.ID, -32603, "session route lookup failed"))
 	} else if route != nil {
-		authzCtx := auth.GetAuthorizationContext(ctx)
-		if authzCtx == nil || !authzCtx.CanAccessResource(route.UserID, route.Scope, route.TeamID) {
+
+		if route.SessionID != baseParams.SessionId || !sessionAllowed(ctx, acpOperation(req.Method), route.SessionID, route.UserID, route.Scope, route.TeamID) {
 			return ctx.JSON(http.StatusOK, acpErrResp(req.ID, -32603, "permission denied"))
 		}
 		return c.proxyToOutboundBridge(ctx, route, req, baseParams.SessionId)
 	}
 
-	authzCtx := auth.GetAuthorizationContext(ctx)
 	session := c.sessionManagerProvider.GetSessionManager().GetSession(baseParams.SessionId)
 	if session == nil {
 		return ctx.JSON(http.StatusOK, acpErrResp(req.ID, -32602, "session not found"))
 	}
-	if !authzCtx.CanAccessResource(session.UserID(), string(session.Scope()), session.TeamID()) {
+	if session.ID() != baseParams.SessionId || !sessionAllowed(ctx, acpOperation(req.Method), session.ID(), session.UserID(), string(session.Scope()), session.TeamID()) {
 		return ctx.JSON(http.StatusOK, acpErrResp(req.ID, -32603, "permission denied"))
 	}
 	if c.runtimeRequiresOutbound() {
@@ -550,8 +564,8 @@ func (c *ACPController) proxyResultToBridge(ctx echo.Context, req acpRequest) er
 	if route, routeErr := c.directRuntimeRoute(ctx.Request().Context(), sessionId); routeErr != nil {
 		return ctx.JSON(http.StatusInternalServerError, map[string]string{"message": "session route lookup failed"})
 	} else if route != nil {
-		authzCtx := auth.GetAuthorizationContext(ctx)
-		if authzCtx == nil || !authzCtx.CanAccessResource(route.UserID, route.Scope, route.TeamID) {
+
+		if route.SessionID != sessionId || !sessionAllowed(ctx, entities.PermissionSessionACPPrompt, route.SessionID, route.UserID, route.Scope, route.TeamID) {
 			return ctx.JSON(http.StatusForbidden, map[string]string{"message": "permission denied"})
 		}
 		body, err := json.Marshal(req)
@@ -569,12 +583,11 @@ func (c *ACPController) proxyResultToBridge(ctx echo.Context, req acpRequest) er
 		return ctx.JSON(http.StatusOK, map[string]interface{}{})
 	}
 
-	authzCtx := auth.GetAuthorizationContext(ctx)
 	session := c.sessionManagerProvider.GetSessionManager().GetSession(sessionId)
 	if session == nil {
 		return ctx.JSON(http.StatusNotFound, map[string]string{"message": "session not found"})
 	}
-	if !authzCtx.CanAccessResource(session.UserID(), string(session.Scope()), session.TeamID()) {
+	if session.ID() != sessionId || !sessionAllowed(ctx, entities.PermissionSessionACPPrompt, session.ID(), session.UserID(), string(session.Scope()), session.TeamID()) {
 		return ctx.JSON(http.StatusForbidden, map[string]string{"message": "permission denied"})
 	}
 	if c.runtimeRequiresOutbound() {
@@ -686,7 +699,6 @@ func (c *ACPController) HandleSessionSSE(ctx echo.Context) error {
 		return ctx.JSON(http.StatusBadRequest, map[string]string{"message": "Acp-Session-Id header is required"})
 	}
 
-	authzCtx := auth.GetAuthorizationContext(ctx)
 	if c.sessionRouteRepo != nil {
 		route, err := c.sessionRouteRepo.Get(ctx.Request().Context(), sessionId)
 		if err != nil {
@@ -694,7 +706,7 @@ func (c *ACPController) HandleSessionSSE(ctx echo.Context) error {
 			return ctx.JSON(http.StatusInternalServerError, map[string]string{"message": "session route lookup failed"})
 		}
 		if route != nil && route.Transport == portrepos.SessionRouteTransportDirectRuntime {
-			if !authzCtx.CanAccessResource(route.UserID, route.Scope, route.TeamID) {
+			if route.SessionID != sessionId || !sessionAllowed(ctx, entities.PermissionSessionACPEvents, route.SessionID, route.UserID, route.Scope, route.TeamID) {
 				return ctx.JSON(http.StatusForbidden, map[string]string{"message": "permission denied"})
 			}
 			return c.handleRemoteSessionSSE(ctx, route)
@@ -705,7 +717,7 @@ func (c *ACPController) HandleSessionSSE(ctx echo.Context) error {
 		log.Printf("[ACP] HandleSessionSSE: session not found (sessionId=%s)", sessionId)
 		return ctx.JSON(http.StatusNotFound, map[string]string{"message": "session not found"})
 	}
-	if !authzCtx.CanAccessResource(session.UserID(), string(session.Scope()), session.TeamID()) {
+	if session.ID() != sessionId || !sessionAllowed(ctx, entities.PermissionSessionACPEvents, session.ID(), session.UserID(), string(session.Scope()), session.TeamID()) {
 		log.Printf("[ACP] HandleSessionSSE: permission denied (sessionId=%s)", sessionId)
 		return ctx.JSON(http.StatusForbidden, map[string]string{"message": "permission denied"})
 	}
@@ -1069,4 +1081,18 @@ func scanSSE(ctx context.Context, body io.Reader, eventCh chan<- sseEvent) {
 		case <-ctx.Done():
 		}
 	}
+}
+
+func acpOperation(method string) entities.Permission {
+	switch method {
+	case "session/prompt":
+		return entities.PermissionSessionACPPrompt
+	case "session/cancel":
+		return entities.PermissionSessionACPCancel
+	case "session/set_config_option":
+		return entities.PermissionSessionACPConfig
+	case "_session/async_task/stop":
+		return entities.PermissionSessionACPStop
+	}
+	return ""
 }

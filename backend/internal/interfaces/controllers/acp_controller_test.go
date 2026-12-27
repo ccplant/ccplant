@@ -184,6 +184,7 @@ func setupEchoContext(e *echo.Echo, method, path, body string, userID string) (e
 		},
 	}
 	c.Set("authz_context", authzCtx)
+	authenticateSessionFixture(c)
 	return c, rec
 }
 
@@ -604,6 +605,7 @@ func TestACPController_DirectRuntimeSSEUsesOutboundTunnel(t *testing.T) {
 	e := echo.New()
 	e.GET("/acp", func(c echo.Context) error {
 		c.Set("authz_context", &auth.AuthorizationContext{PersonalScope: auth.PersonalScopeAuth{UserID: "user1", CanRead: true}})
+		authenticateSessionFixture(c)
 		return ctrl.HandleSessionSSE(c)
 	})
 	proxy := httptest.NewServer(e)

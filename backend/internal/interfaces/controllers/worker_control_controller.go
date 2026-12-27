@@ -522,6 +522,9 @@ func (wc *WorkerControlController) sessionForSlackCommand(ctx context.Context, i
 
 // ValidateSlackRelay fences an event stream to one exact Slack assignment.
 func (wc *WorkerControlController) ValidateSlackRelay(c echo.Context) error {
+	if _, ok := grantWorker(c, serviceauth.SlackWorker, "ValidateSlackRelay"); !ok {
+		return c.NoContent(http.StatusUnauthorized)
+	}
 	session, err := wc.slackSession(c.Request().Context(), c.Param("sessionId"))
 	if err != nil {
 		return err
@@ -569,6 +572,9 @@ func (wc *WorkerControlController) authorizeSlackAssignment(ctx context.Context,
 // SlackListSessions accepts only the exact routing dimensions used by a Slack
 // thread. Ownership is derived from the registered bot rather than caller input.
 func (wc *WorkerControlController) SlackListSessions(c echo.Context) error {
+	if _, ok := grantWorker(c, serviceauth.SlackWorker, "SlackListSessions"); !ok {
+		return c.NoContent(http.StatusUnauthorized)
+	}
 	botID := strings.TrimSpace(c.QueryParam("tag.slackbot_id"))
 	channel := strings.TrimSpace(c.QueryParam("tag.slack_channel"))
 	thread := strings.TrimSpace(c.QueryParam("tag.slack_thread_ts"))
@@ -748,6 +754,9 @@ func (wc *WorkerControlController) slackAttachableSessions(ctx context.Context, 
 // SlackListAttachableSessions lists only sessions owned by the Slack bot's
 // authoritative user/team principal.
 func (wc *WorkerControlController) SlackListAttachableSessions(c echo.Context) error {
+	if _, ok := grantWorker(c, serviceauth.SlackWorker, "SlackListAttachableSessions"); !ok {
+		return c.NoContent(http.StatusUnauthorized)
+	}
 	assignment := slackCommandAssignment(c)
 	if assignment.SlackBotID == "" || assignment.WorkspaceID == "" || assignment.MemberID == "" {
 		return echo.NewHTTPError(http.StatusBadRequest, "slackbot_id, workspace_id, and member_id are required")
@@ -769,6 +778,9 @@ func (wc *WorkerControlController) SlackListAttachableSessions(c echo.Context) e
 
 // SlackAttachSession binds one existing session to an exact Slack thread.
 func (wc *WorkerControlController) SlackAttachSession(c echo.Context) error {
+	if _, ok := grantWorker(c, serviceauth.SlackWorker, "SlackAttachSession"); !ok {
+		return c.NoContent(http.StatusUnauthorized)
+	}
 	var values map[string]string
 	if err := c.Bind(&values); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "invalid Slack assignment")
@@ -835,6 +847,9 @@ func (wc *WorkerControlController) SlackAttachSession(c echo.Context) error {
 }
 
 func (wc *WorkerControlController) SlackCreateSession(c echo.Context) error {
+	if _, ok := grantWorker(c, serviceauth.SlackWorker, "SlackCreateSession"); !ok {
+		return c.NoContent(http.StatusUnauthorized)
+	}
 	var req entities.RunServerRequest
 	if err := c.Bind(&req); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "invalid request")
@@ -884,6 +899,9 @@ func (wc *WorkerControlController) SlackCreateSession(c echo.Context) error {
 }
 
 func (wc *WorkerControlController) SlackSendMessage(c echo.Context) error {
+	if _, ok := grantWorker(c, serviceauth.SlackWorker, "SlackSendMessage"); !ok {
+		return c.NoContent(http.StatusUnauthorized)
+	}
 	session, err := wc.slackSession(c.Request().Context(), c.Param("sessionId"))
 	if err != nil {
 		return err
@@ -987,6 +1005,9 @@ func (wc *WorkerControlController) doRemoteSessionRequest(ctx context.Context, r
 }
 
 func (wc *WorkerControlController) SlackStopAgent(c echo.Context) error {
+	if _, ok := grantWorker(c, serviceauth.SlackWorker, "SlackStopAgent"); !ok {
+		return c.NoContent(http.StatusUnauthorized)
+	}
 	session, err := wc.slackSession(c.Request().Context(), c.Param("sessionId"))
 	if err != nil {
 		return err
@@ -1042,6 +1063,9 @@ func (wc *WorkerControlController) stopAgent(ctx context.Context, publicID strin
 }
 
 func (wc *WorkerControlController) CreateSession(c echo.Context) error {
+	if _, ok := grantWorker(c, serviceauth.Worker, "CreateSession"); !ok {
+		return c.NoContent(http.StatusUnauthorized)
+	}
 	if !wc.authorized(c) {
 		return c.NoContent(http.StatusUnauthorized)
 	}
@@ -1066,6 +1090,9 @@ func (wc *WorkerControlController) CreateSession(c echo.Context) error {
 }
 
 func (wc *WorkerControlController) ListSessions(c echo.Context) error {
+	if _, ok := grantWorker(c, serviceauth.Worker, "ListSessions"); !ok {
+		return c.NoContent(http.StatusUnauthorized)
+	}
 	if !wc.authorized(c) {
 		return c.NoContent(http.StatusUnauthorized)
 	}
@@ -1177,6 +1204,9 @@ func (wc *WorkerControlController) ListSessions(c echo.Context) error {
 }
 
 func (wc *WorkerControlController) DeleteSession(c echo.Context) error {
+	if _, ok := grantWorker(c, serviceauth.Worker, "DeleteSession"); !ok {
+		return c.NoContent(http.StatusUnauthorized)
+	}
 	if !wc.authorized(c) {
 		return c.NoContent(http.StatusUnauthorized)
 	}
@@ -1230,6 +1260,9 @@ func (wc *WorkerControlController) DeleteSession(c echo.Context) error {
 // reservations whose session deletion completed successfully. Failed requests
 // remain durable and will be retried by the next worker trigger.
 func (wc *WorkerControlController) ExecuteSessionTTLDeletions(c echo.Context) error {
+	if _, ok := grantWorker(c, serviceauth.Worker, "ExecuteSessionTTLDeletions"); !ok {
+		return c.NoContent(http.StatusUnauthorized)
+	}
 	if !wc.authorized(c) {
 		return c.NoContent(http.StatusUnauthorized)
 	}
@@ -1356,6 +1389,9 @@ func sessionTTLDeletionBusy(status string) bool {
 }
 
 func (wc *WorkerControlController) SendMessage(c echo.Context) error {
+	if _, ok := grantWorker(c, serviceauth.Worker, "SendMessage"); !ok {
+		return c.NoContent(http.StatusUnauthorized)
+	}
 	if !wc.authorized(c) {
 		return c.NoContent(http.StatusUnauthorized)
 	}
@@ -1372,6 +1408,9 @@ func (wc *WorkerControlController) SendMessage(c echo.Context) error {
 }
 
 func (wc *WorkerControlController) StopAgent(c echo.Context) error {
+	if _, ok := grantWorker(c, serviceauth.Worker, "StopAgent"); !ok {
+		return c.NoContent(http.StatusUnauthorized)
+	}
 	if !wc.authorized(c) {
 		return c.NoContent(http.StatusUnauthorized)
 	}
