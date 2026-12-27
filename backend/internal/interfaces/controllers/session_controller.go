@@ -2832,11 +2832,36 @@ func (c *SessionController) resumeRemoteSession(ctx echo.Context, route *reposit
 
 func (c *SessionController) requestRemoteResume(ctx echo.Context, route *repositories.SessionRoute) (*http.Response, error) {
 	if route.Transport == repositories.SessionRouteTransportDirectRuntime {
+		id := uuid.NewString()
+		if c.sessionRunnerStore != nil {
+			raw, err := c.remoteResumeSettings(ctx, route)
+			if err != nil {
+				return nil, err
+			}
+			if len(raw) == 0 {
+				return nil, echo.ErrConflict
+			}
+			var settings sessionsettings.SessionSettings
+			if json.Unmarshal(raw, &settings) != nil || settings.ParentRuntime == nil || settings.ParentRuntime.Generation != route.Generation || settings.Session.ID != route.SessionID {
+				return nil, echo.ErrConflict
+			}
+			stager, ok := c.esmControlTunnel.(interface {
+				StageResume(context.Context, string, string, string, []byte) (func(), error)
+			})
+			if !ok {
+				return nil, echo.ErrServiceUnavailable
+			}
+			clear, err := stager.StageResume(ctx.Request().Context(), route.SessionID, id, settings.ParentRuntime.Token, raw)
+			if err != nil {
+				return nil, echo.ErrServiceUnavailable
+			}
+			defer clear()
+		}
 		previous := route.Status
 		if err := c.recordRemoteLifecycleStatus(ctx.Request().Context(), route, "resuming"); err != nil {
 			return nil, echo.ErrConflict
 		}
-		resp, err := c.runnerLifecycle(ctx.Request().Context(), route, "resume", uuid.NewString())
+		resp, err := c.runnerLifecycle(ctx.Request().Context(), route, "resume", id)
 		if err != nil || resp.StatusCode/100 != 2 {
 			_ = c.recordRemoteLifecycleStatus(context.WithoutCancel(ctx.Request().Context()), route, previous)
 		}

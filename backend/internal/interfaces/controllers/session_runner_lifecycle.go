@@ -52,7 +52,25 @@ func (c *SessionRuntimeController) prepareLifecycle(ctx context.Context, grant r
 	switch ref.Operation {
 	case "resume":
 		fresh, err := freshSessionRoute(ctx, c.routes, r.SessionID)
-		return sameSessionRoute(fresh, r, err) && fresh.Status == "resuming"
+		if !sameSessionRoute(fresh, r, err) || fresh.Status != "resuming" {
+			return false
+		}
+		if grant.allocation == "" {
+			return true
+		}
+		reader, ok := c.store.(interface {
+			ReadResume(context.Context, string, string, string) ([]byte, error)
+		})
+		if !ok {
+			return false
+		}
+		data, err := reader.ReadResume(ctx, r.SessionID, ref.RequestID, bearerToken(grant.request))
+		if err != nil || json.Unmarshal(data, &ref.Settings) != nil || ref.Settings == nil || ref.Settings.Session.ID != r.SessionID || ref.Settings.Session.UserID != r.UserID || ref.Settings.Session.TeamID != r.TeamID {
+			return false
+		}
+		ref.Settings.ParentRuntime = nil
+		cmd.Body, err = json.Marshal(ref)
+		return err == nil
 	case "suspend", "restart/validate", "stop":
 		return true
 	case "pause", "restart":
