@@ -90,9 +90,10 @@ func TestTeamMembershipAuthorization(t *testing.T) {
 	checkScope(false)
 	request(t, legacy, http.MethodGet, path, nil, nil, http.StatusForbidden)
 	request(t, legacy, http.MethodPost, path+"/sync", nil, nil, http.StatusForbidden)
-	request(t, member, http.MethodGet, path, nil, nil, http.StatusForbidden)
+	// Scoped storage can hide the team before the controller checks membership.
+	request(t, member, http.MethodGet, path, nil, nil, http.StatusForbidden, http.StatusNotFound)
 	add := map[string]any{"principal_id": user.ID, "expected_generation": read(owner, "")}
-	request(t, member, http.MethodPost, path, add, nil, http.StatusForbidden)
+	request(t, member, http.MethodPost, path, add, nil, http.StatusForbidden, http.StatusNotFound)
 	request(t, owner, http.MethodPost, path, add, nil, http.StatusNoContent)
 	request(t, owner, http.MethodPost, path, add, nil, http.StatusConflict)
 	checkScope(true)
@@ -105,7 +106,7 @@ func TestTeamMembershipAuthorization(t *testing.T) {
 	request(t, owner, http.MethodDelete, target+"?expected_generation=0", nil, nil, http.StatusConflict)
 	request(t, owner, http.MethodDelete, target+"?expected_generation="+strconv.FormatInt(generation, 10), nil, nil, http.StatusNoContent)
 	checkScope(false)
-	request(t, member, http.MethodGet, path, nil, nil, http.StatusForbidden)
+	request(t, member, http.MethodGet, path, nil, nil, http.StatusForbidden, http.StatusNotFound)
 	read(owner, "")
 	request(t, admin, http.MethodDelete, key, nil, nil, http.StatusNoContent)
 	request(t, member, http.MethodGet, path, nil, nil, http.StatusUnauthorized)
