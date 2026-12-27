@@ -1055,6 +1055,17 @@ scenarios:
     parameters:
       live_session: true
       pool: ""
+  - id: api.session.acp-profile-launch-capabilities
+    category: session
+    description: プロファイルの起動別 ACP 設定が手動起動とスケジュール実行の initialize に反映される
+    kind: go-test
+    package: ./scenarios/api
+    test: TestACPProfileLaunchCapabilities
+    timeout: 14m
+    capabilities: [external-session-manager]
+    parameters:
+      live_session: true
+      pool: ""
   - id: api.session.acp-capability-profiles
     category: session
     description: Codex・Claude・Piの実ACP handshakeがagent別profileを選択し、標準・拡張capabilityのlosslessなsession snapshotをAPIへ公開する

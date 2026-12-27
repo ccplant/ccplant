@@ -22,7 +22,7 @@ func (c *Client) customInstructionsMeta(text string) (map[string]any, error) {
 	}
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	if strings.TrimSpace(text) == "" || c.clientCapabilities.Meta == nil ||
+	if strings.TrimSpace(text) == "" || !c.clientCapabilities.supportsAIR(customInstructionsCapability) ||
 		!agentSupportsAIR(c.negotiated, customInstructionsCapability) {
 		return nil, nil
 	}

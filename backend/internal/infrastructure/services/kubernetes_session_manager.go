@@ -8214,6 +8214,11 @@ fi`,
 			Args:    []string{"--allowed-hosts", "*", "--allowed-origins", "*", "--port", fmt.Sprintf("%d", m.k8sConfig.BasePort)},
 		}
 	}
+	settings.Startup.AutonomousLaunch = req.AutonomousLaunch
+	settings.Startup.ACPCapabilities = req.ProfileACPCapabilities
+	if len(settings.Startup.Args) > 0 && settings.Startup.Args[0] == "acp-server" {
+		settings.Startup.Args = append(append([]string{"acp-server"}, settings.Startup.ACPCapabilityArgs()...), settings.Startup.Args[1:]...)
+	}
 	settings.Startup.CommandWrapperTemplate = req.ProfileCommandWrapper
 	settings.PolicyYAML = req.ProfilePolicyYAML
 	settings.AuthorizedTeamIDs = append([]string(nil), req.ProfileAuthorizedTeamIDs...)

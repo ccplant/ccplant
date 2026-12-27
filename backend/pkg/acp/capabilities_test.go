@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestAgentProfileForCommand(t *testing.T) {
@@ -153,4 +155,26 @@ func assertJSONBytesEqual(t *testing.T, want, got []byte) {
 	if string(gotCanonical) != string(wantCanonical) {
 		t.Fatalf("fixture mismatch\n got: %s\nwant: %s", got, want)
 	}
+}
+
+func TestSelectClientCapabilities(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		agent    AgentProfile
+		selected []string
+		want     string
+	}{
+		{"empty", AgentProfileClaude, []string{}, `{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false}`},
+		{"adapter intersection", AgentProfilePi, []string{"fs.readTextFile", "plan", "asyncTasks"}, `{"fs":{"readTextFile":true,"writeTextFile":false},"terminal":false}`},
+		{"independent features", AgentProfileClaude, []string{"elicitation.form", "session.notices", "customInstructions"}, `{"elicitation":{"form":{}},"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false,"session":{"notices":{}},"_meta":{"jetbrains":{"air":{"version":1,"capabilities":["customInstructions"]}}}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.NoError(t, ValidateCapabilitySelection(tc.selected))
+			data, err := json.Marshal(SelectClientCapabilities(tc.agent, tc.selected))
+			require.NoError(t, err)
+			require.JSONEq(t, tc.want, string(data))
+		})
+	}
+	require.Error(t, ValidateCapabilitySelection([]string{"terminal"}))
+	require.Equal(t, ClientCapabilitiesForAgent(AgentProfileCodex), SelectClientCapabilities(AgentProfileCodex, nil))
 }

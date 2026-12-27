@@ -450,6 +450,7 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 	}
 	sessionTTLDefault := c.interactiveSessionTTL
 	if claims, ok := ctx.Get("trigger_execution_claims").(executiontoken.ExecutionClaims); ok {
+		startReq.AutonomousLaunch = true
 		switch {
 		case claims.ScheduleID != "":
 			sessionTTLDefault = c.scheduleSessionTTL
@@ -2838,7 +2839,7 @@ func (c *SessionController) remoteResumeSettings(ctx echo.Context, route *reposi
 					}
 				}
 			}
-			resolved, resolveErr := c.reloadSessionSettings(ctx.Request().Context(), &resumeCfg, resumeCfg.ProfileID, az)
+			resolved, resolveErr := c.reloadSessionSettings(ctx.Request().Context(), &resumeCfg, resumeCfg.ProfileID, az, settings.Startup.AutonomousLaunch)
 			if resolveErr != nil {
 				return nil, resolveErr
 			}
@@ -3780,6 +3781,8 @@ func applySessionProfile(
 			}
 		}
 		applyProfileSessionState(startReq, cfg.SessionState())
+		startReq.AutonomousLaunch = startReq.AutonomousLaunch || startReq.Params.Oneshot
+		startReq.ProfileACPCapabilities = cfg.ACPCapabilities().ForLaunch(startReq.AutonomousLaunch)
 	}
 }
 

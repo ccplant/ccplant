@@ -1817,6 +1817,7 @@ func (s *Server) buildAgentCommand(settings *sessionsettings.SessionSettings, en
 		listenArgs = []string{"--socket", socket}
 	}
 
+	acpArgs := append(append([]string{"acp-server"}, listenArgs...), settings.Startup.ACPCapabilityArgs()...)
 	switch agentType {
 	case "claude-acp":
 		// Start the acp-server bridge that wraps claude-agent-acp (ACP agent) via stdio.
@@ -1824,7 +1825,7 @@ func (s *Server) buildAgentCommand(settings *sessionsettings.SessionSettings, en
 		// --output-file writes conversation history in acp-posts JSONL format for Slack integration.
 		// claude-agent-acp is the official ACP adapter for the Claude Agent SDK:
 		// https://github.com/agentclientprotocol/claude-agent-acp
-		args := append([]string{"acp-server"}, listenArgs...)
+		args := acpArgs
 		return agentapiProxyBinary, append(args, []string{
 			"--history-file", filepath.Join(runtimeHome, ".session", "acp-history.jsonl"),
 			"--output-file", acpHistoryPath,
@@ -1845,7 +1846,7 @@ func (s *Server) buildAgentCommand(settings *sessionsettings.SessionSettings, en
 			// agent still resolve to the executor client as intended.
 			adapterCommand = []string{containerJavaScriptRuntime, containerCodexACPEntrypoint}
 		}
-		args := append([]string{"acp-server"}, listenArgs...)
+		args := acpArgs
 		args = append(args,
 			"--history-file", filepath.Join(runtimeHome, ".session", "acp-history.jsonl"),
 			"--auto-approve",
@@ -1859,7 +1860,7 @@ func (s *Server) buildAgentCommand(settings *sessionsettings.SessionSettings, en
 		// selected compatible API connection.
 		// https://github.com/svkozak/pi-acp
 		ensurePiEnv(envMap)
-		args := append([]string{"acp-server"}, listenArgs...)
+		args := acpArgs
 		return agentapiProxyBinary, append(args, []string{
 			"--auto-approve",
 			"--",
@@ -1870,7 +1871,7 @@ func (s *Server) buildAgentCommand(settings *sessionsettings.SessionSettings, en
 		// Start the acp-server bridge that wraps Cursor Agent CLI's native ACP server via stdio.
 		// https://cursor.com/docs/cli/acp
 		// --auto-approve bypasses the UI permission modal at the ACP bridge layer.
-		args := append([]string{"acp-server"}, listenArgs...)
+		args := acpArgs
 		return agentapiProxyBinary, append(args, []string{
 			"--auto-approve",
 			"--raw-json-log",
@@ -1882,7 +1883,7 @@ func (s *Server) buildAgentCommand(settings *sessionsettings.SessionSettings, en
 		// Start the bridge around Antigravity CLI's native ACP v1 server. The
 		// session container is the permission boundary, so both bridge and CLI
 		// approval prompts are disabled for unattended operation.
-		args := append([]string{"acp-server"}, listenArgs...)
+		args := acpArgs
 		return agentapiProxyBinary, append(args, []string{
 			"--auto-approve",
 			"--",

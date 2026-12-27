@@ -177,7 +177,7 @@ func (c *SessionController) changeSessionRuntime(ctx echo.Context, pause bool) e
 			profileID = *input.ProfileID
 		}
 		refresh = func(ctx context.Context) (*sessionsettings.SessionSettings, error) {
-			return c.reloadSessionSettings(ctx, cfg, profileID, az)
+			return c.reloadSessionSettings(ctx, cfg, profileID, az, old.Startup.AutonomousLaunch)
 		}
 		next, err = refresh(ctx.Request().Context())
 		if err != nil {
@@ -470,7 +470,7 @@ func (c *SessionController) checkRestartHoldFor(ctx echo.Context, canAccess func
 	return nil
 }
 
-func (c *SessionController) reloadSessionSettings(ctx context.Context, cfg *core.Configuration, profileID string, az *auth.AuthorizationContext) (*sessionsettings.SessionSettings, error) {
+func (c *SessionController) reloadSessionSettings(ctx context.Context, cfg *core.Configuration, profileID string, az *auth.AuthorizationContext, autonomous bool) (*sessionsettings.SessionSettings, error) {
 	resolver, ok := c.sessionCreator.(restartSettingsResolver)
 	if !ok {
 		return nil, echo.NewHTTPError(501, "settings reload is unavailable")
@@ -482,6 +482,7 @@ func (c *SessionController) reloadSessionSettings(ctx context.Context, cfg *core
 	start.Scope = entities.ResourceScope(cfg.Scope)
 	start.TeamID = cfg.TeamID
 	start.TriggeredUserID = cfg.TriggeredUserID
+	start.AutonomousLaunch = autonomous
 	if profileID != "" {
 		if c.sessionProfileRepo == nil {
 			return nil, echo.NewHTTPError(503, "session profiles unavailable")

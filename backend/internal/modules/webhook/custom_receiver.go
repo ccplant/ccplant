@@ -321,6 +321,7 @@ Please ensure the webhook payload is valid JSON.
 	}
 
 	result, err := c.launcher.Launch(ctx.Request().Context(), sessionID, sessionuc.LaunchRequest{
+		AutonomousLaunch:         true,
 		UserID:                   wh.UserID(),
 		Scope:                    wh.Scope(),
 		TeamID:                   wh.TeamID(),
