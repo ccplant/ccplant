@@ -45,9 +45,9 @@ func TestHeartbeatPreservesClaimBeforeAcknowledgement(t *testing.T) {
 			must(store.Enqueue(ctx, &core.Allocation{SessionID: "session", Pool: "pool"}))
 			lease := 45 * time.Second
 			if tc.expired {
-				lease = -time.Second
+				lease = time.Nanosecond
 			}
-			a, found, err := store.ClaimNext(ctx, "pool", "runner", lease)
+			a, found, err := store.ClaimNext(testRunnerClaim(ctx, store, "runner"), "pool", "runner", lease)
 			must(err)
 			if !found {
 				t.Fatal("not claimed")
@@ -95,7 +95,7 @@ func TestHeartbeatPreservesClaimBeforeAcknowledgement(t *testing.T) {
 				r.StatusUpdatedAt = time.Now().Add(-time.Hour)
 				must(routes.Save(ctx, r))
 				must(store.CreateRunner(ctx, &core.Runner{ID: "replacement", ManagerID: "manager", Pool: "pool", Status: core.RunnerIdle}))
-				next, found, err := store.ClaimNext(ctx, "pool", "replacement", 45*time.Second)
+				next, found, err := store.ClaimNext(testRunnerClaim(ctx, store, "replacement"), "pool", "replacement", 45*time.Second)
 				must(err)
 				if !found {
 					t.Fatal("lost allocation cannot be recovered")
@@ -112,13 +112,13 @@ func TestHeartbeatPreservesClaimBeforeAcknowledgement(t *testing.T) {
 				if recovered.Status != "starting" || !recovered.StatusUpdatedAt.After(r.StatusUpdatedAt) {
 					t.Fatal("replacement inherited old completion TTL")
 				}
-				_, err = store.Acknowledge(ctx, a.SessionID, a.RunnerID, a.LeaseID)
+				_, err = store.Acknowledge(testRunnerResult(ctx, store, a.RunnerID, a, core.AllocationClaimed), a.SessionID, a.RunnerID, a.LeaseID)
 				if !errors.Is(err, core.ErrConflict) {
 					t.Fatal("old lease can still acknowledge")
 				}
 				a = next
 			}
-			_, err = store.Acknowledge(ctx, a.SessionID, a.RunnerID, a.LeaseID)
+			_, err = store.Acknowledge(testRunnerResult(ctx, store, a.RunnerID, a, core.AllocationClaimed), a.SessionID, a.RunnerID, a.LeaseID)
 			must(err)
 		})
 	}

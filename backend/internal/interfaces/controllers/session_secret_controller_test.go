@@ -431,8 +431,8 @@ func TestSessionSecretReplacementDuringConsume(t *testing.T) {
 func TestSessionSecretRunnerGrant(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	now := time.Now()
-	g := runnerSecretGrant{request: req, session: "s", runner: "r", manager: "m", pool: "p", lease: "l", generation: 1}
-	a := core.Allocation{SessionID: "s", RunnerID: "r", ManagerID: "m", Pool: "p", LeaseID: "l", Generation: 1, LeaseExpiresAt: now.Add(time.Minute), Status: core.AllocationLeased}
+	g := runnerSecretGrant{request: req, id: "a", session: "s", runner: "r", manager: "m", pool: "p", lease: "l", generation: 1}
+	a := core.Allocation{AllocationID: "a", SessionID: "s", RunnerID: "r", ManagerID: "m", Pool: "p", LeaseID: "l", Generation: 1, LeaseExpiresAt: now.Add(time.Minute), Status: core.AllocationLeased}
 	require.True(t, g.allows(req, &a, now))
 	require.False(t, g.allows(req.Clone(req.Context()), &a, now))
 	require.False(t, g.allows(req, &a, a.LeaseExpiresAt))
@@ -534,4 +534,42 @@ func TestSessionSecretSelectionCannotMove(t *testing.T) {
 		require.Empty(t, value)
 	}
 	require.Empty(t, c.client.(*fake.Clientset).Actions())
+}
+
+type runtimeAllocationStore struct {
+	core.Store
+	current core.Allocation
+}
+
+func (s *runtimeAllocationStore) GetAllocation(context.Context, string) (*core.Allocation, error) {
+	return &s.current, nil
+}
+
+func TestSessionSecretAllocationRevokedBeforeRouteRefresh(t *testing.T) {
+	hash := sha256.Sum256([]byte("runtime"))
+	route := &portrepos.SessionRoute{SessionID: "s", UserID: "alice", Pool: "pool", ManagerID: "manager", RemoteSessionID: "runner", Generation: 1, Transport: portrepos.SessionRouteTransportDirectRuntime, RuntimeTokenHash: hex.EncodeToString(hash[:]), Status: "active"}
+	a := core.Allocation{AllocationID: "id", SessionID: "s", Pool: "pool", RunnerID: "runner", ManagerID: "manager", Generation: 1, Status: core.AllocationRunning, RuntimeTokenHash: route.RuntimeTokenHash}
+	store := &runtimeAllocationStore{current: a}
+	c := NewSessionSecretController(fake.NewSimpleClientset(), "test", nil, oneTimeSecretRouteRepo{route}).WithRunnerStore(store)
+	req := httptest.NewRequest(http.MethodGet, "/?generation=1", nil)
+	req.Header.Set("Authorization", "Bearer runtime")
+	ctx := echo.New().NewContext(req, httptest.NewRecorder())
+	ctx.SetParamNames("sessionId")
+	ctx.SetParamValues("s")
+	grant, ok := issueRuntime[consumeNextSecret](c, ctx)
+	require.True(t, ok)
+	for _, change := range []func(*core.Allocation){
+		func(a *core.Allocation) { a.Generation++ },
+		func(a *core.Allocation) { a.AllocationID = "replacement" },
+		func(a *core.Allocation) { a.Status = core.AllocationPending },
+		func(a *core.Allocation) { a.RunnerID = "other" },
+		func(a *core.Allocation) { a.Pool = "other" },
+		func(a *core.Allocation) { a.ManagerID = "other" },
+		func(a *core.Allocation) { a.RuntimeTokenHash = "rotated" },
+		func(a *core.Allocation) { a.Status = core.AllocationLeased; a.LeaseExpiresAt = c.now() },
+	} {
+		store.current = a
+		change(&store.current)
+		require.False(t, runtimeCurrent(c, ctx, grant))
+	}
 }

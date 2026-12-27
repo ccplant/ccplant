@@ -1069,6 +1069,9 @@ func (c *localAllocationClient) Complete(ctx context.Context, sessionID string, 
 		if allocation == nil {
 			return fmt.Errorf("load allocation %s before saving session route: allocation not found", sessionID)
 		}
+		if !result.MatchesClaim(allocation) {
+			return fmt.Errorf("stale allocation completion")
+		}
 		if allocation.SessionID != sessionID {
 			return fmt.Errorf("load allocation %s before saving session route: durable allocation has session ID %s", sessionID, allocation.SessionID)
 		}

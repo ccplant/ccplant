@@ -351,7 +351,7 @@ func NewRouter(e *echo.Echo, server *Server) *Router {
 	var sessionRuntimeController *controllers.SessionRuntimeController
 	var sessionSecretController *controllers.SessionSecretController
 	if server.persistenceClient != nil {
-		sessionSecretController = controllers.NewSessionSecretController(server.persistenceClient, server.namespace, server.sessionManager, server.sessionRouteRepo, server.settingsRepo)
+		sessionSecretController = controllers.NewSessionSecretController(server.persistenceClient, server.namespace, server.sessionManager, server.sessionRouteRepo, server.settingsRepo).WithRunnerStore(server.sessionRunnerStore)
 	}
 	if k8sManager, ok := server.sessionManager.(*services.KubernetesSessionManager); ok {
 		provisionerController = controllers.NewProvisionerController(k8sManager, k8sManager, server.settingsRepo, server.sessionRouteRepo, server.sessionStateStore)
@@ -905,8 +905,6 @@ func (r *Router) registerConditionalRoutes() error {
 		r.echo.DELETE("/users/me/google-identities/:identity_id", controller.Unlink, auth.RequireGoogleOperation(entities.PermissionGoogleIdentityUnlink))
 	}
 	if r.handlers.sessionPoolController != nil {
-		admin := auth.RequirePermission(entities.PermissionAdmin, r.server.container.AuthService)
-		poolRead := auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService)
 		r.echo.POST("/session-managers/registration-tokens", r.handlers.sessionPoolController.IssueManagerRegistrationToken, auth.RequirePermission(entities.PermissionSessionManagerRegister, r.server.container.AuthService))
 		r.echo.POST("/session-managers/enroll", r.handlers.sessionPoolController.EnrollManager)
 		r.echo.GET("/session-managers", r.handlers.sessionPoolController.ListOwnedManagers, auth.RequirePermission(entities.PermissionSessionManagerList, r.server.container.AuthService))
@@ -914,11 +912,11 @@ func (r *Router) registerConditionalRoutes() error {
 		r.echo.POST("/session-managers/:id/restart", r.handlers.sessionPoolController.RestartManager, auth.RequirePermission(entities.PermissionSessionManagerRestart, r.server.container.AuthService))
 		r.echo.POST("/session-managers/:id/upgrade", r.handlers.sessionPoolController.UpgradeManager, auth.RequirePermission(entities.PermissionSessionManagerUpgrade, r.server.container.AuthService))
 		r.echo.GET("/session-pools/status", r.handlers.sessionPoolController.ListManageablePoolStatus, auth.RequirePermission(entities.PermissionSessionPoolCapacity, r.server.container.AuthService))
-		r.echo.GET("/session-runners/:id/logs", r.handlers.sessionPoolController.GetRunnerLogs, poolRead)
-		r.echo.GET("/admin/session-runners", r.handlers.sessionPoolController.ListAdminRunners, admin)
+		r.echo.GET("/session-runners/:id/logs", r.handlers.sessionPoolController.GetRunnerLogs)
+		r.echo.GET("/admin/session-runners", r.handlers.sessionPoolController.ListAdminRunners)
 		r.echo.GET("/admin/session-managers/:id/logs", r.handlers.sessionPoolController.GetAdminManagerLogs, auth.RequirePermission(entities.PermissionSessionManagerAdminLogs, r.server.container.AuthService))
-		r.echo.GET("/admin/session-runners/:id/logs", r.handlers.sessionPoolController.GetAdminRunnerLogs, admin)
-		r.echo.DELETE("/admin/session-runners/:id", r.handlers.sessionPoolController.DeleteAdminRunner, admin)
+		r.echo.GET("/admin/session-runners/:id/logs", r.handlers.sessionPoolController.GetAdminRunnerLogs)
+		r.echo.DELETE("/admin/session-runners/:id", r.handlers.sessionPoolController.DeleteAdminRunner)
 		r.echo.GET("/session-managers/:id", r.handlers.sessionPoolController.GetOwnedManager, auth.RequirePermission(entities.PermissionSessionManagerRead, r.server.container.AuthService))
 		r.echo.PATCH("/session-managers/:id", r.handlers.sessionPoolController.PatchOwnedManager, auth.RequirePermission(entities.PermissionSessionManagerUpdate, r.server.container.AuthService))
 		r.echo.DELETE("/session-managers/:id", r.handlers.sessionPoolController.DeleteOwnedManager, auth.RequirePermission(entities.PermissionSessionManagerDelete, r.server.container.AuthService))

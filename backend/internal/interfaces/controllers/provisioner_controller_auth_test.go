@@ -335,3 +335,7 @@ func TestSessionSecretProvisionGrant(t *testing.T) {
 		})
 	}
 }
+
+func (scopedProvisionerManagerStub) CurrentProvisionClaim(context.Context, string, string, string) (*services.ProvisionRequest, bool) {
+	return &services.ProvisionRequest{SessionID: "session-a", RequestID: "v1", ClaimedBy: "pod", Status: "claimed"}, true
+}

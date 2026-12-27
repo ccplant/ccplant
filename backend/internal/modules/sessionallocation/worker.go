@@ -97,11 +97,11 @@ func (w *Worker) processAllocation(ctx context.Context, req *core.AllocationRequ
 		req.SessionID, req.Requirements.Sandbox, req.Requirements.DinD, req.Requirements.AgentType)
 	sess, err := w.creator.CreateSessionDirect(auth.WithCredentialAllocation(ctx, req), req.SessionID, req.Request, req.WebhookPayload)
 	if err != nil {
-		_ = w.client.Complete(context.Background(), req.SessionID, core.AllocationResult{Status: core.StatusError, Message: err.Error()})
+		_ = w.client.Complete(context.Background(), req.SessionID, core.AllocationResult{AllocationID: req.AllocationID, Generation: req.Generation, Status: core.StatusError, Message: err.Error()})
 		log.Printf("[SESSION_ALLOCATOR] Allocation failed for %s: %v", req.SessionID, err)
 		return
 	}
-	if err := w.client.Complete(context.Background(), req.SessionID, core.AllocationResult{Status: core.StatusAssigned, AllocatedSessionID: sess.ID()}); err != nil {
+	if err := w.client.Complete(context.Background(), req.SessionID, core.AllocationResult{AllocationID: req.AllocationID, Generation: req.Generation, Status: core.StatusAssigned, AllocatedSessionID: sess.ID()}); err != nil {
 		log.Printf("[SESSION_ALLOCATOR] Failed to mark allocation %s assigned: %v", req.SessionID, err)
 		return
 	}

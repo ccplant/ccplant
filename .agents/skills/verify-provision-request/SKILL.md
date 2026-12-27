@@ -22,4 +22,6 @@ The model explores two provisioners, one live session object, and up to two gene
 
 Compare the coverage above with the code and run the regressions before advancing the sync commit. If a trace occurs only because a model action treats two Go/Kubernetes operations as atomic, correct that action. If a trace follows legal code operations, reproduce it in the Go or API regression and fix the guard or its persistence boundary.
 
-Sync commit: 3369172ee9b53c8b8bf2e3946a02ececc4e383f6
+Sync commit: c5ae7fd371ccf8e3ba990ad71781c2bfa7e9cf25
+
+The complementary model in `verification/session_allocation_grants` checks request, assignment and generation changes between authorization and commit. Run its verify.sh when these checks change.

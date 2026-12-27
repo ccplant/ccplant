@@ -62,7 +62,7 @@ atomicity between runner and allocation records, or unbounded state sizes.
 
 ## Keeping the model synchronized
 
-Last synchronized against implementation commit `050c68d2fd9f23a9508f6d1d40ee74a4d0aa4614`.
+Last synchronized against implementation commit `c5ae7fd371ccf8e3ba990ad71781c2bfa7e9cf25`.
 
 When covered code changes, compare its guards, CAS boundary, generation
 increments, lease identity checks, and recovery inputs with
@@ -76,3 +76,5 @@ remove the `a.Generation != generation` rejection from
 `Store.RequeueUnstarted`, run the verification command, and confirm
 `TestStaleRecoveryCannotRequeueNewGenerationForSameRunner` fails. Restore the
 guard, then rerun the full command until TLC and Go both pass.
+
+The complementary model in `verification/session_allocation_grants` checks request, assignment and generation changes between authorization and commit. Run its verify.sh when these checks change.
