@@ -39,6 +39,7 @@ type routeJSON struct {
 	HMACSecret                 string                            `json:"hmac_secret"`
 	Transport                  string                            `json:"transport,omitempty"`
 	RuntimeTokenHash           string                            `json:"runtime_token_hash,omitempty"`
+	AllocationID               string                            `json:"allocation_id,omitempty"`
 	Generation                 int64                             `json:"generation,omitempty"`
 	UserID                     string                            `json:"user_id,omitempty"`
 	Scope                      string                            `json:"scope,omitempty"`
@@ -93,13 +94,13 @@ func (r *KubernetesSessionRouteRepository) secretName(sessionID string) string {
 // Save creates or updates a session route secret
 func (r *KubernetesSessionRouteRepository) Save(ctx context.Context, route *portrepos.SessionRoute) error {
 	data, err := json.Marshal(&routeJSON{
-		SessionID:                  route.SessionID,
-		RemoteSessionID:            route.RemoteSessionID,
-		ManagerID:                  route.ManagerID,
-		HMACSecret:                 route.HMACSecret,
-		Transport:                  route.Transport,
-		RuntimeTokenHash:           route.RuntimeTokenHash,
-		Generation:                 route.Generation,
+		SessionID:        route.SessionID,
+		RemoteSessionID:  route.RemoteSessionID,
+		ManagerID:        route.ManagerID,
+		HMACSecret:       route.HMACSecret,
+		Transport:        route.Transport,
+		RuntimeTokenHash: route.RuntimeTokenHash,
+		AllocationID:     route.AllocationID, Generation: route.Generation,
 		UserID:                     route.UserID,
 		Scope:                      route.Scope,
 		TeamID:                     route.TeamID,
@@ -251,14 +252,14 @@ func (r *KubernetesSessionRouteRepository) GetFresh(ctx context.Context, session
 	}
 
 	route := &portrepos.SessionRoute{
-		Revision:                   &portrepos.SessionRouteRevision{ResourceVersion: secret.ResourceVersion, Status: rj.Status, StatusUpdatedAt: rj.StatusUpdatedAt},
-		SessionID:                  rj.SessionID,
-		RemoteSessionID:            rj.RemoteSessionID,
-		ManagerID:                  rj.ManagerID,
-		HMACSecret:                 rj.HMACSecret,
-		Transport:                  rj.Transport,
-		RuntimeTokenHash:           rj.RuntimeTokenHash,
-		Generation:                 rj.Generation,
+		Revision:         &portrepos.SessionRouteRevision{ResourceVersion: secret.ResourceVersion, Status: rj.Status, StatusUpdatedAt: rj.StatusUpdatedAt},
+		SessionID:        rj.SessionID,
+		RemoteSessionID:  rj.RemoteSessionID,
+		ManagerID:        rj.ManagerID,
+		HMACSecret:       rj.HMACSecret,
+		Transport:        rj.Transport,
+		RuntimeTokenHash: rj.RuntimeTokenHash,
+		AllocationID:     rj.AllocationID, Generation: rj.Generation,
 		UserID:                     rj.UserID,
 		Scope:                      rj.Scope,
 		TeamID:                     rj.TeamID,
@@ -441,14 +442,14 @@ func decodeSessionRoutes(secrets []corev1.Secret) []*portrepos.SessionRoute {
 			continue
 		}
 		routes = append(routes, &portrepos.SessionRoute{
-			Revision:                   &portrepos.SessionRouteRevision{ResourceVersion: secret.ResourceVersion, Status: rj.Status, StatusUpdatedAt: rj.StatusUpdatedAt},
-			SessionID:                  rj.SessionID,
-			RemoteSessionID:            rj.RemoteSessionID,
-			ManagerID:                  rj.ManagerID,
-			HMACSecret:                 rj.HMACSecret,
-			Transport:                  rj.Transport,
-			RuntimeTokenHash:           rj.RuntimeTokenHash,
-			Generation:                 rj.Generation,
+			Revision:         &portrepos.SessionRouteRevision{ResourceVersion: secret.ResourceVersion, Status: rj.Status, StatusUpdatedAt: rj.StatusUpdatedAt},
+			SessionID:        rj.SessionID,
+			RemoteSessionID:  rj.RemoteSessionID,
+			ManagerID:        rj.ManagerID,
+			HMACSecret:       rj.HMACSecret,
+			Transport:        rj.Transport,
+			RuntimeTokenHash: rj.RuntimeTokenHash,
+			AllocationID:     rj.AllocationID, Generation: rj.Generation,
 			UserID:                     rj.UserID,
 			Scope:                      rj.Scope,
 			TeamID:                     rj.TeamID,
@@ -538,7 +539,7 @@ func (r *KubernetesSessionRouteRepository) DeleteRunnerRoute(ctx context.Context
 	if err != nil || current == nil {
 		return err
 	}
-	if current.ManagerID != expected.ManagerID || current.RemoteSessionID != expected.RemoteSessionID || current.Generation != expected.Generation || current.Revision == nil || expected.Revision == nil || expected.Revision.ResourceVersion != current.Revision.ResourceVersion {
+	if current.SessionID != expected.SessionID || current.UserID != expected.UserID || current.TeamID != expected.TeamID || current.Scope != expected.Scope || current.AllocationID != expected.AllocationID || current.DeletionRequestID != expected.DeletionRequestID || current.ManagerID != expected.ManagerID || current.RemoteSessionID != expected.RemoteSessionID || current.Generation != expected.Generation || current.Revision == nil || expected.Revision == nil || expected.Revision.ResourceVersion != current.Revision.ResourceVersion {
 		return fmt.Errorf("runner route changed")
 	}
 	options := metav1.DeleteOptions{}

@@ -218,37 +218,14 @@ func (h *Handlers) CreateSchedule(c echo.Context) error {
 	req.Scope = entities.ResourceScope(resolvedScope)
 	req.TeamID = resolvedTeamID
 
-	// Validate team scope: user must be a member of the team.
-	// Use AuthorizationContext.CanCreateInTeam which handles service accounts correctly
-	// (service accounts have their team populated in TeamScope.TeamPermissions).
-	if req.Scope == entities.ScopeTeam {
-		if req.TeamID == "" {
-			return echo.NewHTTPError(http.StatusBadRequest, "team_id is required when scope is 'team'")
-		}
-		if user == nil {
-			return echo.NewHTTPError(http.StatusUnauthorized, "Authentication required for team-scoped schedules")
-		}
-		if authzCtx := auth.GetAuthorizationContext(c); authzCtx == nil || !authzCtx.CanCreateInTeam(req.TeamID) {
-			log.Printf("User %s is not a member of team %s", userID, req.TeamID)
-			return echo.NewHTTPError(http.StatusForbidden, "You are not a member of this team")
-		}
+	if req.Scope == entities.ScopeTeam && req.TeamID == "" {
+		return echo.ErrBadRequest
 	}
-
 	// Never persist the request credential in a schedule. Runtime credentials
 	// are resolved from managed settings when the worker asks the control API to
 	// create a session; bearer tokens are authentication material, not schedule
 	// configuration.
 	sessionConfig := req.SessionConfig
-
-	// For user-scoped schedules, capture the creator's team memberships so that
-	// the background worker can inject team-level settings (Bedrock, MCP, etc.)
-	// when executing the schedule without an HTTP auth context.
-	var userTeams []string
-	if req.Scope != entities.ScopeTeam {
-		if azCtx := auth.GetAuthorizationContext(c); azCtx != nil {
-			userTeams = azCtx.TeamScope.Teams
-		}
-	}
 
 	status := ScheduleStatusActive
 	if req.Status != nil {
@@ -262,7 +239,6 @@ func (h *Handlers) CreateSchedule(c echo.Context) error {
 		UserID:        userID,
 		Scope:         req.Scope,
 		TeamID:        req.TeamID,
-		UserTeams:     userTeams,
 		Status:        status,
 		Labels:        resourcelabel.Copy(req.Labels),
 		ScheduledAt:   req.ScheduledAt,
@@ -482,14 +458,6 @@ func (h *Handlers) UpdateSchedule(c echo.Context) error {
 			return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 		}
 		schedule.Labels = resourcelabel.Copy(*req.Labels)
-	}
-
-	// Refresh UserTeams from the current auth context so that team membership
-	// changes since schedule creation are picked up.
-	if schedule.GetScope() != entities.ScopeTeam {
-		if azCtx := auth.GetAuthorizationContext(c); azCtx != nil {
-			schedule.UserTeams = azCtx.TeamScope.Teams
-		}
 	}
 
 	// Recalculate next execution if schedule changed

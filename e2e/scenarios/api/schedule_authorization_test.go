@@ -24,7 +24,7 @@ func TestScheduleAuthorization(t *testing.T) {
 	generic, _ := userFileToken(t, owner, "", "session:read", "session:create")
 	reader, revoke := userFileToken(t, owner, "", "schedule:read")
 	editor, _ := userFileToken(t, owner, "", "schedule:update")
-	service, _ := userFileToken(t, owner, team.ID, "schedule:read", "schedule:trigger", "schedule:update", "schedule:delete")
+	service, _ := userFileToken(t, owner, team.ID, "schedule:create_team", "schedule:read", "schedule:trigger", "schedule:update", "schedule:delete")
 	creator, _ := userFileToken(t, owner, "", "schedule:create")
 	body := map[string]any{"name": apitest.UniqueName(), "scheduled_at": time.Now().UTC().Add(time.Hour), "status": "paused", "session_config": map[string]any{"environment": map[string]string{"CHECK": "fixture"}}}
 	var item struct {
@@ -35,6 +35,15 @@ func TestScheduleAuthorization(t *testing.T) {
 			Env  map[string]string `json:"environment"`
 		} `json:"session_config"`
 	}
+	var created scheduleState
+	request(t, service, http.MethodPost, "/schedules", body, &created, 201)
+	if created.ID == "" {
+		t.Fatal("missing team schedule")
+	}
+	teamPath := "/schedules/" + url.PathEscape(created.ID)
+	t.Cleanup(func() { request(t, owner, http.MethodDelete, teamPath, nil, nil, 200, 404) })
+	request(t, service, http.MethodGet, teamPath, nil, nil, 200)
+	request(t, owner, http.MethodGet, teamPath, nil, nil, 200)
 	request(t, generic, http.MethodPost, "/schedules", body, nil, 403)
 	request(t, creator, http.MethodPost, "/schedules", body, &item, 201)
 	if item.ID == "" {

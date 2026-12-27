@@ -427,6 +427,7 @@ describe('ApiTokensSection — create (POST /api-tokens)', () => {
       'team_membership:revoke',
       'team_membership:role',
       'schedule:create',
+      'schedule:create_team',
       'schedule:list',
       'schedule:read',
       'schedule:update',

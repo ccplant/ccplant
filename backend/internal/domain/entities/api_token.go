@@ -46,6 +46,7 @@ type APIToken struct {
 	legacySharePermissions            bool
 	legacySessionPoolPermissions      bool
 	legacyAPITokenPermissions         bool
+	legacySchedulePermissions         bool
 	legacySessionManagerPermissions   bool
 	legacySessionPermissions          bool
 	legacyAddonPermissions            bool
@@ -335,6 +336,8 @@ func (t *APIToken) MarkLegacyMembershipPermissions()     { t.legacyMembershipPer
 func (t *APIToken) MarkLegacySessionSecretPermissions()  { t.legacySessionSecretPermissions = true }
 func (t *APIToken) HasLegacySharePermissions() bool      { return t.legacySharePermissions }
 func (t *APIToken) HasLegacyAPITokenPermissions() bool   { return t.legacyAPITokenPermissions }
+func (t *APIToken) MarkLegacySchedulePermissions()       { t.legacySchedulePermissions = true }
+func (t *APIToken) HasLegacySchedulePermissions() bool   { return t.legacySchedulePermissions }
 func (t *APIToken) MarkLegacySessionManagerPermissions() { t.legacySessionManagerPermissions = true }
 func (t *APIToken) MarkLegacySessionPermissions()        { t.legacySessionPermissions = true }
 func (t *APIToken) MarkLegacyAddonPermissions()          { t.legacyAddonPermissions = true }

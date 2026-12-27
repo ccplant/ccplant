@@ -107,23 +107,37 @@ func runtimeOperation(ctx echo.Context) entities.Permission {
 }
 
 type workerSessionGrant struct {
-	principal  serviceauth.Principal
-	req        *http.Request
-	op, id     string
-	reconciler bool
+	principal   serviceauth.Principal
+	req         *http.Request
+	op, id      string
+	reconciler  bool
+	relay       bool
+	method, uri string
 }
 
 func grantWorker(c echo.Context, kind serviceauth.Kind, op string) (workerSessionGrant, bool) {
+	switch op {
+	case "ValidateSlackRelay", "SlackListSessions", "SlackListAttachableSessions", "SlackAttachSession", "SlackCreateSession", "SlackSendMessage", "SlackStopAgent":
+		if kind != serviceauth.SlackWorker {
+			return workerSessionGrant{}, false
+		}
+	case "CreateSession", "ListSessions", "DeleteSession", "ExecuteSessionTTLDeletions", "SendMessage", "StopAgent":
+		if kind != serviceauth.Worker {
+			return workerSessionGrant{}, false
+		}
+	default:
+		return workerSessionGrant{}, false
+	}
 	p, ok := serviceauth.FromContext(c.Request().Context())
 	if !ok || p.Kind() != kind {
 		return workerSessionGrant{}, false
 	}
-	g := workerSessionGrant{principal: p, req: c.Request(), op: op, id: c.Param("sessionId")}
+	g := workerSessionGrant{method: c.Request().Method, uri: c.Request().URL.RequestURI(), principal: p, req: c.Request(), op: op, id: c.Param("sessionId")}
 	c.Set(workerAuthorizedDeleteContextKey, g)
 	return g, g.matches(c, op)
 }
 func (g workerSessionGrant) matches(c echo.Context, op string) bool {
-	return g.req != nil && g.req == c.Request() && g.req.Context().Err() == nil && g.id == c.Param("sessionId") && g.op == op && (g.principal.Matches(g.req.Context()) || g.reconciler && op == "DeleteSession")
+	return g.req != nil && g.req == c.Request() && g.req.Context().Err() == nil && g.id == c.Param("sessionId") && g.op == op && (g.method == g.req.Method && g.uri == g.req.URL.RequestURI() && g.principal.Matches(g.req.Context()) || g.reconciler && op == "DeleteSession")
 }
 func workerDeleteAllowed(c echo.Context) bool {
 	g, ok := c.Get(workerAuthorizedDeleteContextKey).(workerSessionGrant)

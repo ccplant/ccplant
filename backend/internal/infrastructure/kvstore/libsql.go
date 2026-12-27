@@ -443,6 +443,9 @@ func (s *LibSQLStore) Update(ctx context.Context, record Record) (Record, error)
 			return Record{}, ErrConflict
 		}
 	}
+	if protectedTaskTable(ctx, table) {
+		return Record{}, errRetiredTask
+	}
 	assignments := strings.Join(libSQLQueryColumns, " = ?, ") + " = ?"
 	where := "namespace = ? AND key = ? AND version = ?"
 	statement := fmt.Sprintf(`UPDATE %s SET version = version + 1,
@@ -490,6 +493,9 @@ func (s *LibSQLStore) Get(ctx context.Context, kind Kind, namespace, key string)
 		if err != nil {
 			return Record{}, s.markTransientRead(err)
 		}
+	}
+	if protectedTaskTable(ctx, table) {
+		return Record{}, errRetiredTask
 	}
 	where := "namespace = ? AND key = ?"
 	args := []any{namespace, key}
@@ -543,6 +549,9 @@ func (s *LibSQLStore) Delete(ctx context.Context, kind Kind, namespace, key stri
 	table, err := s.tableContaining(ctx, kind, namespace, key)
 	if err != nil {
 		return err
+	}
+	if protectedTaskTable(ctx, table) {
+		return errRetiredTask
 	}
 	where := "namespace = ? AND key = ? AND version = ?"
 	args := []any{namespace, key, version}

@@ -42,7 +42,9 @@ func TestUsageControllerGetAdminAggregatesWithoutTenantDimensions(t *testing.T) 
 	request := httptest.NewRequest("GET", "/admin/usage?from=2026-11-01T00:00:00Z&to=2026-12-01T00:00:00Z", nil)
 	recorder := httptest.NewRecorder()
 
-	if err := controller.GetAdmin(e.NewContext(request, recorder)); err != nil {
+	ctx := e.NewContext(request, recorder)
+	authenticateUsageAdmin(t, ctx)
+	if err := controller.GetAdmin(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if recorder.Code != 200 {
@@ -70,4 +72,13 @@ func TestUsageControllerGetAdminAggregatesWithoutTenantDimensions(t *testing.T) 
 	if _, exists := response["by_model"]; !exists {
 		t.Fatalf("response omitted model aggregate: %s", recorder.Body.String())
 	}
+}
+
+func authenticateUsageAdmin(t *testing.T, c echo.Context) {
+	t.Helper()
+	u := entities.NewUser("admin", entities.UserTypeRegular, "admin")
+	if err := u.SetRoles([]entities.Role{entities.RoleAdmin}); err != nil {
+		t.Fatal(err)
+	}
+	authenticateShareTest(t, c, u)
 }

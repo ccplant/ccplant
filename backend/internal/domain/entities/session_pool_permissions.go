@@ -42,10 +42,8 @@ func InheritLegacySessionPoolPermissions(input []Permission, admin bool) []Permi
 
 func (u *User) refreshPoolDefaults() {
 	u.poolDefaults = nil
-	u.sessionDefaults = nil
 	if u.namedAPIToken {
 		return
 	}
-	u.sessionDefaults = InheritLegacySessionPermissions(u.permissions, false)
 	u.poolDefaults = InheritLegacySessionPoolPermissions(u.permissions, false)
 }

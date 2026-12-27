@@ -498,6 +498,9 @@ func (r *KubernetesAPITokenRepository) fromSecret(secret *corev1.Secret) (*entit
 	if meta.PermissionVersion < sessionOperationVersion {
 		token.MarkLegacySessionPermissions()
 	}
+	if meta.PermissionVersion < schedulePermissionVersion {
+		token.MarkLegacySchedulePermissions()
+	}
 	if meta.PermissionVersion < sessionManagerPermissionVersion {
 		token.MarkLegacySessionManagerPermissions()
 	}

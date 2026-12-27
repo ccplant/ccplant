@@ -309,6 +309,9 @@ func (m *KubernetesManager) claimSchedule(ctx context.Context, id string, now ti
 			return nil, false, fmt.Errorf("failed to unmarshal schedule for claim: %w", err)
 		}
 		if teamID := secret.Annotations[AnnotationScheduleTeamID]; teamID != "" {
+			if item.TeamID != "" && item.TeamID != teamID {
+				return nil, false, nil
+			}
 			item.TeamID = teamID
 		}
 		if item.ID != id || !validOwner(&item) {
@@ -585,6 +588,9 @@ func (m *KubernetesManager) loadSchedule(ctx context.Context, id string) (*Sched
 	}
 	schedule.resourceVersion = secret.ResourceVersion
 	if teamID := secret.Annotations[AnnotationScheduleTeamID]; teamID != "" {
+		if schedule.TeamID != "" && schedule.TeamID != teamID {
+			return nil, ErrExecutionUnavailable
+		}
 		schedule.TeamID = teamID
 	}
 	return &schedule, nil
@@ -623,6 +629,9 @@ func (m *KubernetesManager) loadSchedules(ctx context.Context, labelSelector str
 		// Prefer team_id from annotation over JSON data
 		// Use the annotation value as-is (should be in slash format: org/team-slug)
 		if annotationTeamID, ok := secret.Annotations[AnnotationScheduleTeamID]; ok && annotationTeamID != "" {
+			if schedule.TeamID != "" && schedule.TeamID != annotationTeamID {
+				continue
+			}
 			schedule.TeamID = annotationTeamID
 		}
 

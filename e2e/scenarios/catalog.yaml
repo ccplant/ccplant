@@ -1317,6 +1317,16 @@ scenarios:
     capabilities: [native-session-manager]
     parameters:
       live_session: true
+  - id: api.session.grant
+    category: session
+    description: 専用poolでSession開始・検索・状態・ACP・再起動の権限分離、チーム越境拒否、失効を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSessionGrant
+    timeout: 10m
+    capabilities: [external-session-manager]
+    parameters:
+      live_session: true
   - id: api.session.route-state-machine
     category: session
     description: pool配置がdirect runtimeを必須とし、manager制御のsuspend/resume/delete後も同じ公開IDへ収束して削除後に復活しない
@@ -1329,6 +1339,13 @@ scenarios:
       live_session: true
       pool: ""
       agent_type: pi
+  - id: api.auth.retired-task
+    category: auth
+    description: Task と Task Group の廃止済み操作を本人・個人トークン・チームトークンから実行できないことを検査する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestRetiredTaskRoutes
+    timeout: 3m
   - id: api.session.pool-permissions
     category: session
     description: Pool管理と利用を分離し、チーム越境・最終管理者の削除・失効後の参照を拒否する

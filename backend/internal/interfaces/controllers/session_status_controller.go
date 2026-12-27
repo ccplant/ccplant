@@ -3,6 +3,7 @@ package controllers
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"log"
 	"net/http"
 	"strconv"

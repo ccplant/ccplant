@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	runnercore "github.com/takutakahashi/agentapi-proxy/internal/core/sessionrunner"
 	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
 	"io"
 	"log/slog"
@@ -22,8 +23,8 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/pkg/executorproxy"
 )
 
-func (store *Store) Register(e *echo.Echo, routes repositories.SessionRouteRepository, manager repositories.SessionManager) {
-	e.POST("/internal/session-runtime/:sessionId/executor-audit-events", store.receiveExecutorAudit(routes, manager))
+func (store *Store) Register(e *echo.Echo, routes repositories.SessionRouteRepository, manager repositories.SessionManager, runners ...runnercore.Store) {
+	e.POST("/internal/session-runtime/:sessionId/executor-audit-events", store.receiveExecutorAudit(routes, manager, runners...))
 	e.GET("/admin/audit-events/retention", store.getRetention)
 	e.PUT("/admin/audit-events/retention", store.setRetention)
 	e.GET("/admin/audit-events", func(c echo.Context) error {
@@ -169,7 +170,11 @@ func isInternalAuditPoll(method, route string) bool {
 	}
 }
 
-func (store *Store) receiveExecutorAudit(routes repositories.SessionRouteRepository, manager repositories.SessionManager) echo.HandlerFunc {
+func (store *Store) receiveExecutorAudit(routes repositories.SessionRouteRepository, manager repositories.SessionManager, runners ...runnercore.Store) echo.HandlerFunc {
+	var runnerStore runnercore.Store
+	if len(runners) > 0 {
+		runnerStore = runners[0]
+	}
 	return func(c echo.Context) error {
 		req := c.Request()
 		if _, worker := serviceauth.FromContext(req.Context()); worker {
@@ -184,7 +189,7 @@ func (store *Store) receiveExecutorAudit(routes repositories.SessionRouteReposit
 		}
 		resolve := func() (owner, int) {
 			if c.QueryParam("generation") != "" {
-				route, status := controllers.AuthorizeSessionRuntimeCredential(c, routes)
+				route, status := controllers.AuthorizeAssignedRuntime(c, routes, runnerStore)
 				if status != http.StatusOK {
 					return owner{}, status
 				}

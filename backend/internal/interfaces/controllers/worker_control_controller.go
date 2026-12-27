@@ -184,7 +184,7 @@ type scheduleJob struct {
 }
 
 func (wc *WorkerControlController) ClaimDueSchedules(c echo.Context) error {
-	if !wc.authorized(c) || !workerPermit[claimSchedules](c).matches(c) {
+	if !wc.authorized(c) || !workerPermit[claimSchedules](c).matches(c) || c.Param("id") != "" {
 		return c.NoContent(http.StatusUnauthorized)
 	}
 	if wc.executionTokenKey == "" {
@@ -193,7 +193,7 @@ func (wc *WorkerControlController) ClaimDueSchedules(c echo.Context) error {
 	if wc.scheduleManager == nil {
 		return c.NoContent(http.StatusServiceUnavailable)
 	}
-	items, err := wc.scheduleManager.ClaimDueSchedules(c.Request().Context(), time.Now(), schedule.ExecutionLeaseDuration)
+	items, err := wc.claimScheduledJobs(c, workerPermit[claimSchedules](c))
 	if err != nil {
 		return c.JSON(http.StatusBadGateway, map[string]string{"error": err.Error()})
 	}
@@ -247,6 +247,8 @@ func (wc *WorkerControlController) FinalizeSchedule(c echo.Context) error {
 	if req.Retryable && (req.Status != "failed" || req.SessionID == "") {
 		return echo.NewHTTPError(http.StatusBadRequest, "retryable execution requires a failed status and session_id")
 	}
+	permit := workerPermit[finalizeSchedule](c)
+	permit.execution, permit.session, permit.expires = req.ExecutionID, req.SessionID, req.LeaseExpiresUnix
 	if req.SessionReused {
 		item, err := wc.scheduleManager.Get(c.Request().Context(), c.Param("id"))
 		if err != nil || item == nil || item.PendingExecution == nil || item.PendingExecution.ExecutionID != req.ExecutionID {
@@ -260,7 +262,7 @@ func (wc *WorkerControlController) FinalizeSchedule(c echo.Context) error {
 		}
 	}
 	record := schedule.ExecutionRecord{ExecutionID: req.ExecutionID, SessionID: req.SessionID, Status: req.Status, Error: req.Error, ExecutedAt: time.Now(), SessionReused: req.SessionReused, Retryable: req.Retryable}
-	if err := wc.scheduleManager.FinalizeClaim(c.Request().Context(), c.Param("id"), req.ExecutionID, req.LeaseExpiresUnix, record); err != nil {
+	if err := wc.finalizeScheduledJob(c, permit, record); err != nil {
 		return c.JSON(http.StatusConflict, map[string]string{"error": err.Error()})
 	}
 	return c.NoContent(http.StatusNoContent)
@@ -539,7 +541,7 @@ func (wc *WorkerControlController) sessionForSlackCommand(ctx context.Context, i
 // ValidateSlackRelay fences an event stream to one exact Slack assignment.
 func (wc *WorkerControlController) ValidateSlackRelay(c echo.Context) error {
 	if _, ok := grantWorker(c, serviceauth.SlackWorker, "ValidateSlackRelay"); !ok {
-		return c.NoContent(http.StatusUnauthorized)
+		return echo.ErrUnauthorized
 	}
 	session, err := wc.slackSession(c.Request().Context(), c.Param("sessionId"))
 	if err != nil {
@@ -549,7 +551,13 @@ func (wc *WorkerControlController) ValidateSlackRelay(c echo.Context) error {
 		SlackBotID: c.QueryParam("slackbot_id"), Channel: c.QueryParam("channel"), ThreadTS: c.QueryParam("thread_ts"),
 		WorkspaceID: c.QueryParam("workspace_id"), MemberID: c.QueryParam("member_id"),
 	}
-	return wc.authorizeSlackAssignment(c.Request().Context(), session, assignment)
+	if err := wc.authorizeSlackAssignment(c.Request().Context(), session, assignment); err != nil {
+		return err
+	}
+	g := c.Get(workerAuthorizedDeleteContextKey).(workerSessionGrant)
+	g.relay = true
+	c.Set(workerAuthorizedDeleteContextKey, g)
+	return nil
 }
 
 type slackAssignmentRequest struct {
@@ -1493,15 +1501,30 @@ func (s *workerAliasSession) Request() *entities.RunServerRequest {
 type claimSchedules struct{}
 type finalizeSchedule struct{}
 type scheduleWorkerGrant[Op claimSchedules | finalizeSchedule] struct {
-	principal serviceauth.Principal
-	request   *http.Request
-	id        string
+	principal              serviceauth.Principal
+	request                *http.Request
+	id, execution, session string
+	expires                int64
 }
 
 func workerPermit[Op claimSchedules | finalizeSchedule](c echo.Context) scheduleWorkerGrant[Op] {
 	p, _ := serviceauth.FromContext(c.Request().Context())
-	return scheduleWorkerGrant[Op]{p, c.Request(), c.Param("id")}
+	return scheduleWorkerGrant[Op]{principal: p, request: c.Request(), id: c.Param("id")}
 }
 func (g scheduleWorkerGrant[Op]) matches(c echo.Context) bool {
 	return g.principal.Kind() == serviceauth.Worker && g.principal.Matches(c.Request().Context()) && g.request == c.Request() && g.id == c.Param("id")
+}
+
+func (wc *WorkerControlController) claimScheduledJobs(c echo.Context, g scheduleWorkerGrant[claimSchedules]) ([]*schedule.Schedule, error) {
+	if !g.matches(c) || g.id != "" {
+		return nil, echo.ErrForbidden
+	}
+	return wc.scheduleManager.ClaimDueSchedules(c.Request().Context(), time.Now(), schedule.ExecutionLeaseDuration)
+}
+
+func (wc *WorkerControlController) finalizeScheduledJob(c echo.Context, g scheduleWorkerGrant[finalizeSchedule], result schedule.ExecutionRecord) error {
+	if !g.matches(c) || g.id == "" || g.execution == "" || g.execution != result.ExecutionID || g.session != result.SessionID || g.expires <= 0 {
+		return echo.ErrForbidden
+	}
+	return wc.scheduleManager.FinalizeClaim(c.Request().Context(), g.id, g.execution, g.expires, result)
 }

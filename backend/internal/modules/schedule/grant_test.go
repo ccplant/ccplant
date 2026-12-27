@@ -72,3 +72,26 @@ func TestScheduleAdmissionOwnerAndConfiguration(t *testing.T) {
 	require.NoError(t, m.Update(ctx, current))
 	require.Error(t, m.FinalizeClaim(ctx, s.ID, p.ExecutionID, p.ExpiresAt.Unix(), ExecutionRecord{Status: "success", SessionID: p.SessionID}))
 }
+
+func TestScheduleChangedOrExpiredBeforeStart(t *testing.T) {
+	ctx := context.Background()
+	m := NewKubernetesManager(fake.NewSimpleClientset(), "default")
+	due := time.Now().Add(-time.Minute)
+	s := &Schedule{ID: "personal", Name: "job", UserID: "owner", ScheduledAt: &due, NextExecutionAt: &due, Status: ScheduleStatusActive, UserTeams: []string{"old"}}
+	require.NoError(t, m.Create(ctx, s))
+	items, err := m.ClaimDueSchedules(ctx, time.Now(), time.Minute)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	require.Empty(t, items[0].UserTeams)
+	p := items[0].PendingExecution
+	claims := executiontoken.ExecutionClaims{ScheduleID: s.ID, ExecutionID: p.ExecutionID, SessionID: p.SessionID, UserID: s.UserID, Scope: s.GetScope(), ExpiresAt: p.ExpiresAt.Unix()}
+	var req entities.StartRequest
+	m.refs.owners = departedCreator{}
+	require.Error(t, m.AdmitStart(ctx, claims, &req))
+	m.refs.owners = nil
+	current, err := m.Get(ctx, s.ID)
+	require.NoError(t, err)
+	current.Name = "changed"
+	require.NoError(t, m.Update(ctx, current))
+	require.Error(t, m.AdmitStart(ctx, claims, &req))
+}

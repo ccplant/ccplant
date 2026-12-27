@@ -763,6 +763,10 @@ func (c *ACPController) HandleSessionSSE(ctx echo.Context) error {
 // caller-specific controller has already authorized one exact session. It is
 // intentionally registered only beneath /internal/slack-worker.
 func (c *ACPController) HandleTrustedSessionSSE(ctx echo.Context) error {
+	g, ok := ctx.Get(workerAuthorizedDeleteContextKey).(workerSessionGrant)
+	if !ok || !g.relay || !g.matches(ctx, "ValidateSlackRelay") {
+		return echo.ErrForbidden
+	}
 	sessionID := ctx.Param("sessionId")
 	if c.sessionRouteRepo != nil {
 		route, err := c.sessionRouteRepo.Get(ctx.Request().Context(), sessionID)

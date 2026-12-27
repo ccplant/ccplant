@@ -72,6 +72,17 @@ func (r references) valid(ctx context.Context, s *Schedule, old SessionConfig, t
 	if p == nil {
 		return true
 	}
+	// Raw cluster Secret names have no schedule ownership metadata.
+	if p.Slack != nil && (p.Slack.BotTokenSecretName != "" || p.Slack.BotTokenSecretKey != "") {
+		return false
+	}
+	if p.Docker != nil {
+		for _, reg := range p.Docker.Registries {
+			if reg.SecretName != "" {
+				return false
+			}
+		}
+	}
 	if before == nil {
 		before = &entities.SessionParams{}
 	}

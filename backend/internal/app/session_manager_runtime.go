@@ -115,15 +115,12 @@ func NewSessionManagerRuntime(parent context.Context, cfg *config.Config, verbos
 	persistence := manager.GetClient()
 	var applicationStore kvstore.Store
 	if !remoteMode {
-		var wrapped bool
-		applicationStore, wrapped, err = buildApplicationKVStore(cfg.KVStore, persistence)
+		applicationStore, _, err = buildApplicationKVStore(cfg.KVStore, persistence)
 		if err != nil {
 			_ = manager.Shutdown(5 * time.Second)
 			return nil, fmt.Errorf("initialize session-manager KV store: %w", err)
 		}
-		if wrapped {
-			persistence = kvstore.NewKubernetesAdapter(persistence, applicationStore)
-		}
+		persistence = kvstore.ApplicationPersistence(persistence, applicationStore)
 	}
 
 	applicationNamespace := cfg.KVStore.Namespace

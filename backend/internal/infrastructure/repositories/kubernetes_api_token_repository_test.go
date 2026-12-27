@@ -1561,7 +1561,8 @@ func TestSchedulePermissionVersion(t *testing.T) {
 				tok, err := repo.fromSecret(secret)
 				require.NoError(t, err)
 				for _, op := range entities.SchedulePermissions() {
-					require.Equal(t, v < 36 || p == op, tok.HasPermission(op), "v%d %s %s %s", v, scope, p, op)
+					legacy := op != entities.PermissionScheduleTeamCreate || p == entities.PermissionSessionCreate
+					require.Equal(t, (v < 36 && legacy) || (v >= 36 && p == op), tok.HasPermission(op), "v%d %s %s %s", v, scope, p, op)
 				}
 			}
 		}

@@ -48,6 +48,9 @@ func actorAllows(a auth.AuthenticatedPrincipal, s *Schedule) bool {
 		return false
 	}
 	p := a.StorageIdentity()
+	if team, only := a.AuditTeam(); only {
+		return s.GetScope() == entities.ScopeTeam && team == s.TeamID
+	}
 	target := authzscope.ResourceScope(string(s.GetScope()), s.UserID, s.TeamID)
 	if s.GetScope() == entities.ScopeTeam {
 		return p.Admin || authzscope.AllowsTeamMembership(s.TeamID, p.TeamIDs)
@@ -67,6 +70,9 @@ func permit[Op operation](c echo.Context, s *Schedule) (grant[Op], bool) {
 	switch any(g.op).(type) {
 	case createOp:
 		permission = entities.PermissionScheduleCreate
+		if s != nil && s.GetScope() == entities.ScopeTeam {
+			permission = entities.PermissionScheduleTeamCreate
+		}
 	case listOp:
 		permission = entities.PermissionScheduleList
 	case readOp:
@@ -90,7 +96,7 @@ func permit[Op operation](c echo.Context, s *Schedule) (grant[Op], bool) {
 	if !actorAllows(actor, s) {
 		return g, false
 	}
-	if permission == entities.PermissionScheduleCreate {
+	if permission == entities.PermissionScheduleCreate || permission == entities.PermissionScheduleTeamCreate {
 		if actor.StorageIdentity().ActorID != s.UserID {
 			return g, false
 		}
@@ -171,7 +177,7 @@ func referenceChanges(ctx context.Context, before, after SessionConfig) bool {
 	if changed(before.SessionProfileID, after.SessionProfileID, entities.PermissionProfileRead) ||
 		changed(old.Pool, next.Pool, entities.PermissionSessionPoolUse) ||
 		changed(old.ManagerID, next.ManagerID, entities.PermissionSessionManagerAvailable) ||
-		changed(old.CredentialSource, next.CredentialSource, entities.PermissionCredentialsUse) ||
+		(next.CredentialSource != "none" && changed(old.CredentialSource, next.CredentialSource, entities.PermissionCredentialsUse)) ||
 		changed(old.ResumeFrom, next.ResumeFrom, entities.PermissionWorkspaceUse) ||
 		changed(before.Tags["repository"], after.Tags["repository"], entities.PermissionGitHubUse) {
 		return false
