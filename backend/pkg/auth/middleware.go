@@ -354,7 +354,7 @@ func attachStoragePrincipal(c echo.Context, authzCtx *AuthorizationContext) {
 			permissions = append(permissions, permission)
 		}
 	}
-	for _, permission := range append(append(entities.SessionSecretPermissions(), entities.SandboxPolicyPermissions()...), entities.StoragePermissions()...) {
+	for _, permission := range append(append(entities.OneTimeSecretPermissions(), entities.SandboxPolicyPermissions()...), entities.StoragePermissions()...) {
 		if authzCtx.User.HasPermission(permission) {
 			permissions = append(permissions, permission)
 		}

@@ -926,6 +926,18 @@ scenarios:
       live_session: true
       pool: ""
       agent_type: codex-acp
+  - id: api.session.one-time-secret
+    category: session
+    description: 専用セッションの一時 Secret で v19 の操作別権限、期限上限、再認可競合と発行資格の失効を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestOneTimeSecretAuthorization
+    timeout: 8m
+    capabilities: [external-session-manager]
+    parameters:
+      live_session: true
+      pool: ""
+      agent_type: codex-acp
   - id: api.session.profile-secret-access
     category: session
     description: Fly poolのセッションがprofile認可済みSecretをAPI経由で取得しenvと相対path指定のfileへ投影する

@@ -6,7 +6,7 @@ CONSTANT Mutation
 Statuses == {"authorized", "consumed", "expired", "deleted"}
 
 \* Between issue and use a grant can lose any subset of these facts.
-Gates == {"request", "purpose", "session", "generation", "owner", "lease", "permission"}
+Gates == {"request", "purpose", "session", "generation", "owner", "lease", "permission", "secretID", "revision", "deadline"}
 VARIABLES status, grants, disclosures, deleted, lost, unauthorized
 
 vars == <<status, grants, disclosures, deleted, lost, unauthorized>>
@@ -54,7 +54,7 @@ Reauthorize ==
   /\ grants < 2
   /\ IF Mutation = "terminal-reauthorize"
         THEN status \in {"consumed", "expired", "deleted"}
-        ELSE status = "consumed"
+        ELSE status \in {"consumed","expired"}
   /\ status' = "authorized"
   /\ grants' = grants + 1
   /\ UNCHANGED disclosures
