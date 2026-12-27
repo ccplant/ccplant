@@ -1078,6 +1078,7 @@ func (c *localAllocationClient) Complete(ctx context.Context, sessionID string, 
 			route.Scope = string(allocation.Request.Scope)
 			route.TeamID = allocation.Request.TeamID
 			route.Tags = allocation.Request.Tags
+			route.AgentType = allocation.Request.AgentType
 			route.InitialMessage = allocation.Request.InitialMessage
 			route.SettingsName = sessionSettingsName(allocation.Request)
 			route.AuthorizedSecretIDs = append([]string(nil), allocation.Request.ProfileSecretIDs...)

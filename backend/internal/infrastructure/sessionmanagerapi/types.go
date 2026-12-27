@@ -17,6 +17,7 @@ const RoutePrefix = "/internal/session-manager/v1"
 // field the API process needs for authorization, routing, and public response
 // rendering without depending on a concrete Kubernetes session type.
 type SessionDTO struct {
+	AgentType       string                           `json:"agent_type,omitempty"`
 	ID              string                           `json:"id"`
 	Addr            string                           `json:"addr"`
 	UserID          string                           `json:"user_id"`
@@ -125,6 +126,7 @@ func newSessionDTO(session entities.Session) SessionDTO {
 	}
 	if provider, ok := session.(sessionRequestProvider); ok {
 		if req := provider.Request(); req != nil {
+			dto.AgentType = req.AgentType
 			if req.Sandbox != nil && dto.Sandbox == nil {
 				dto.SandboxPolicyID = req.Sandbox.PolicyID
 				sandbox := portrepos.SessionSandboxRuntime{Enabled: req.Sandbox.Enabled, CountMode: req.Sandbox.CountMode, PolicyID: req.Sandbox.PolicyID}
@@ -164,6 +166,7 @@ type remoteSession struct {
 	dto SessionDTO
 }
 
+func (s *remoteSession) AgentType() string                        { return s.dto.AgentType }
 func (s *remoteSession) ID() string                               { return s.dto.ID }
 func (s *remoteSession) Addr() string                             { return s.dto.Addr }
 func (s *remoteSession) UserID() string                           { return s.dto.UserID }
