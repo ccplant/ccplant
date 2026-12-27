@@ -747,3 +747,35 @@ func TestExternalAllocationRevokesProvisionOnCancelAndRecreate(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestProvisionRequestCleanupFencesIncompleteRecords(t *testing.T) {
+	m := newWorkloadTestManager(t, false)
+	ctx := context.Background()
+	if err := m.CreateProvisionRequestFromSettings(ctx, "s", &sessionsettings.SessionSettings{}); err != nil {
+		t.Fatal(err)
+	}
+	secrets := m.client.CoreV1().Secrets(m.namespace)
+	name := provisionRequestSecretName("s")
+	sec, err := secrets.Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sec.Data = nil
+	sec.Labels["agentapi.proxy/session-id"] = "other"
+	if _, err := secrets.Update(ctx, sec, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.DeleteProvisionRequest(ctx, "s"); err == nil {
+		t.Fatal("deleted request with mismatched owner")
+	}
+	sec.Labels["agentapi.proxy/session-id"] = "s"
+	if _, err := secrets.Update(ctx, sec, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.DeleteProvisionRequest(ctx, "s"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := secrets.Get(ctx, name, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatal("incomplete request not removed")
+	}
+}
