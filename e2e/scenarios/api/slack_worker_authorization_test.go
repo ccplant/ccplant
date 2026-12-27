@@ -54,6 +54,14 @@ func TestSlackWorkerAuthorizationBoundary(t *testing.T) {
 	requestSlackWorker(t, c, workerToken, http.MethodPost, "/internal/slack-worker/managed-workspace", registration, nil, http.StatusNoContent)
 	requestSlackWorker(t, c, workerToken, http.MethodPost, "/internal/slack-worker/managed-workspace", registration, nil, http.StatusNoContent)
 
+	otherWorkspace := "T-FOREIGN"
+	if otherWorkspace == workspaceID {
+		otherWorkspace = "T-SECOND"
+	}
+	t.Run("managed workspace immutable", func(t *testing.T) {
+		requestSlackWorker(t, c, workerToken, http.MethodPost, "/internal/slack-worker/managed-workspace", map[string]string{"workspace_id": otherWorkspace}, nil, http.StatusConflict)
+		requestSlackWorker(t, c, workerToken, http.MethodPost, "/internal/slack-worker/managed-workspace", registration, nil, http.StatusNoContent)
+	})
 	settingsPath := "/settings/" + url.PathEscape(user.PrincipalID)
 	var before map[string]any
 	request(t, c, http.MethodGet, settingsPath, nil, &before, http.StatusOK)
@@ -88,7 +96,13 @@ func TestSlackWorkerAuthorizationBoundary(t *testing.T) {
 		"code":         challenge.Code,
 	}
 	request(t, c, http.MethodPost, "/internal/slack-worker/slack-identities/complete", completion, nil, http.StatusUnauthorized)
+	t.Run("managed workspace challenge isolation", func(t *testing.T) {
+		completion["workspace_id"] = otherWorkspace
+		defer func() { completion["workspace_id"] = workspaceID }()
+		requestSlackWorker(t, c, workerToken, http.MethodPost, "/internal/slack-worker/slack-identities/complete", completion, nil, http.StatusConflict)
+	})
 	requestSlackWorker(t, c, workerToken, http.MethodPost, "/internal/slack-worker/slack-identities/complete", completion, nil, http.StatusNoContent)
+	requestSlackWorker(t, c, workerToken, http.MethodPost, "/internal/slack-worker/slack-identities/complete", completion, nil, http.StatusConflict)
 
 	var after map[string]any
 	request(t, c, http.MethodGet, settingsPath, nil, &after, http.StatusOK)
@@ -111,6 +125,7 @@ func TestSlackWorkerAuthorizationBoundary(t *testing.T) {
 		Owner string `json:"owner"`
 	}
 	requestSlackWorker(t, c, workerToken, http.MethodGet, resolvePath, nil, &resolved, http.StatusOK)
+	requestSlackWorker(t, c, workerToken, http.MethodGet, strings.Replace(resolvePath, url.QueryEscape(workspaceID), otherWorkspace, 1), nil, nil, http.StatusForbidden)
 	if resolved.Owner != user.PrincipalID {
 		t.Fatal("home-channel principal resolved to a different CCPlant user")
 	}

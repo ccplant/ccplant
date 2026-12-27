@@ -87,3 +87,39 @@ func TestSlackIdentityPermissions(t *testing.T) {
 	request(t, owner, http.MethodDelete, readerPath, nil, nil, http.StatusNoContent)
 	request(t, read, http.MethodGet, path, nil, nil, http.StatusUnauthorized)
 }
+
+// TestManagedSlackWorkspaceAuthorization runs after the restricted deploy job
+// registered its workspace. No Slack API or external delivery is required.
+func TestManagedSlackWorkspaceAuthorization(t *testing.T) {
+	owner := client(t)
+	var user struct {
+		ID string `json:"principal_id"`
+	}
+	request(t, owner, http.MethodGet, "/user/info", nil, &user, 200)
+	if user.ID == "" {
+		t.Fatal("missing principal")
+	}
+	path := "/settings/" + url.PathEscape(user.ID) + "/slack-identity"
+	var before struct {
+		Identity any `json:"slack_identity"`
+	}
+	request(t, owner, http.MethodGet, path, nil, &before, 200, 404)
+	if before.Identity != nil {
+		t.Fatal("requires an unlinked preview principal")
+	}
+	generic, _ := userFileToken(t, owner, "", "session:read", "session:create")
+	link, revoke := userFileToken(t, owner, "", "slack_identity:link")
+	request(t, link, http.MethodPost, "/internal/slack-worker/managed-workspace", map[string]string{"workspace_id": "T-OTHER"}, nil, 401)
+	request(t, generic, http.MethodPost, path+"/challenge", map[string]any{}, nil, 403)
+	request(t, link, http.MethodPost, "/settings/"+apitest.UniqueName()+"/slack-identity/challenge", map[string]any{}, nil, 403)
+	var result struct {
+		Workspace string `json:"workspace_id"`
+	}
+	request(t, link, http.MethodPost, path+"/challenge", map[string]any{}, &result, 202)
+	cleanupAuthorizationResource(t, owner, path)
+	if result.Workspace == "" {
+		t.Fatal("missing trusted workspace")
+	}
+	request(t, owner, http.MethodDelete, revoke, nil, nil, 204)
+	request(t, link, http.MethodPost, path+"/challenge", map[string]any{}, nil, 401)
+}

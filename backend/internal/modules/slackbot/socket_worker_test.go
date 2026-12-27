@@ -46,7 +46,7 @@ func TestSocketWorkerAndSimulationShareMentionIngress(t *testing.T) {
 	deliver := func(ts, text string) {
 		t.Helper()
 		inner := json.RawMessage(`{"type":"message","user":"U1","text":` + mustJSONText(t, text) + `,"channel":"C1","ts":"` + ts + `"}`)
-		worker.processEventsAPIEvent(t.Context(), slackevents.EventsAPIEvent{
+		worker.processEventsAPIEvent(socketContext(t.Context(), "T1", bot.ID(), "UBOT", worker.botToken), slackevents.EventsAPIEvent{
 			Type:   slackevents.CallbackEvent,
 			TeamID: "T1",
 			Data:   &slackevents.EventsAPICallbackEvent{Type: slackevents.CallbackEvent, TeamID: "T1", InnerEvent: &inner},
