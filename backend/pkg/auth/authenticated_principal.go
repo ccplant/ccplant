@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"github.com/takutakahashi/agentapi-proxy/internal/serviceauth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
 )
 
@@ -15,6 +16,7 @@ type AuthenticatedPrincipal struct {
 }
 
 type authenticatedIdentity struct {
+	parent                serviceauth.Principal
 	sessionAdmin          bool
 	tokenDelegation       func(entities.Permission) bool
 	tokenService          bool
@@ -48,7 +50,13 @@ func withScopedAuthenticatedPrincipal(ctx context.Context, principal authzscope.
 
 func AuthenticatedPrincipalFromContext(ctx context.Context) (AuthenticatedPrincipal, bool) {
 	principal, ok := ctx.Value(authenticatedPrincipalKey{}).(AuthenticatedPrincipal)
-	return principal, ok && principal.snapshot != nil && principal.snapshot.storage.ActorID != ""
+	if !ok || principal.snapshot == nil || principal.snapshot.storage.ActorID == "" {
+		return AuthenticatedPrincipal{}, false
+	}
+	if proxy := principal.snapshot.parent; proxy.Kind() == serviceauth.ParentProxy && !proxy.Matches(ctx) {
+		return AuthenticatedPrincipal{}, false
+	}
+	return principal, true
 }
 
 // StorageIdentity returns a copy of the verified identity for a storage adapter.

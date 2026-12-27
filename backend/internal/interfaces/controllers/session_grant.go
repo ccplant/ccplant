@@ -49,8 +49,18 @@ func (g sessionGrant) matches(c echo.Context, op entities.Permission, t sessionT
 	req := c.Request()
 	actor, ok := auth.AuthenticatedPrincipalFromContext(req.Context())
 	p, has := authzscope.FromContext(req.Context())
-	_, internal := serviceauth.FromContext(req.Context())
-	return ok && has && !internal && p.ActorID == actor.StorageIdentity().ActorID && p.UserID == actor.StorageIdentity().UserID && req.Context().Err() == nil && g.req == req && g.method == req.Method && g.path == req.URL.RequestURI() && actor == g.actor && g.op == op && g.target == t && (c.Param("sessionId") == "" || c.Param("sessionId") == t.id)
+	service, internal := serviceauth.FromContext(req.Context())
+	if internal {
+		parent, valid := service.Parent()
+		if !valid || parent.SessionID != t.id || c.Param("sessionId") != t.id || parent.Method != req.Method || parent.URI != req.URL.RequestURI() || parent.User != p.ActorID || parent.Team != t.team || parent.Team == "" && parent.User != t.owner {
+			return false
+		}
+		allowed := req.Method == http.MethodPost && op == entities.PermissionSessionResume || req.Method == http.MethodDelete && op == entities.PermissionSessionTerminate
+		if !allowed {
+			return false
+		}
+	}
+	return ok && has && p.ActorID == actor.StorageIdentity().ActorID && p.UserID == actor.StorageIdentity().UserID && req.Context().Err() == nil && g.req == req && g.method == req.Method && g.path == req.URL.RequestURI() && actor == g.actor && g.op == op && g.target == t && (c.Param("sessionId") == "" || c.Param("sessionId") == t.id)
 }
 func sessionAllowed(c echo.Context, op entities.Permission, id, owner, scope, team string) bool {
 	if id == "" {
