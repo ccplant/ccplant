@@ -87,11 +87,11 @@ func (g APITokenGrant) Allows(ctx context.Context, op entities.Permission, t *en
 		return false
 	}
 	if op == entities.PermissionAPITokenIssue || op == entities.PermissionLocalUserTokenCreate {
-		if t.CreatedBy() != actor || team && t.UserID() != ServiceAccountTokenUserID(t.TeamID()) || s.tokenDelegation == nil {
+		if t.CreatedBy() != actor || team && t.UserID() != ServiceAccountTokenUserID(t.TeamID()) {
 			return false
 		}
 		for _, p := range t.Permissions() {
-			if !s.tokenDelegation(p) {
+			if !g.actor.CanDelegateTokenPermission(p) {
 				return false
 			}
 		}
@@ -126,4 +126,9 @@ func (g APITokenGrant) Revoke(ctx context.Context, t *entities.APIToken) (APITok
 }
 func (r APITokenRevocation) Matches(ctx context.Context, t *entities.APIToken) bool {
 	return r.token != nil && r.grant.Allows(ctx, r.grant.op, t) && r.revision == t.Revision() && r.token.Secret() == t.Secret() && r.token.UserID() == t.UserID() && r.token.Scope() == t.Scope() && r.token.TeamID() == t.TeamID() && r.token.CreatedBy() == t.CreatedBy()
+}
+
+// CanDelegateTokenPermission checks the same snapshot for defaults and explicit requests.
+func (a AuthenticatedPrincipal) CanDelegateTokenPermission(p entities.Permission) bool {
+	return a.snapshot != nil && a.snapshot.tokenDelegation != nil && a.snapshot.tokenDelegation(p)
 }

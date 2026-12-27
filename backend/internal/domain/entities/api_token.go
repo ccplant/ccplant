@@ -190,7 +190,7 @@ func (t *APIToken) IsExpiredAt(now time.Time) bool {
 }
 
 // HasPermission reports whether the token grants the given permission. The
-// admin permission grants everything.
+// legacy admin shortcut does not apply to token management.
 func (t *APIToken) HasPermission(p Permission) bool {
 	if slices.Contains(APITokenPermissions(), p) {
 		return slices.Contains(t.permissions, p)
