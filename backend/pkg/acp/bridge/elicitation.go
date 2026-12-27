@@ -30,7 +30,7 @@ func (b *Bridge) addElicitation(req acp.ElicitationRequest) {
 		return
 	}
 	cancel := func() { req.Reply <- acp.ElicitationResult{Action: "cancel"} }
-	if (req.Params.SessionID != b.sessionId && (b.acp == nil || !b.acp.OwnsSession(req.Params.SessionID))) || len(b.elicitations) >= 8 {
+	if (req.Params.SessionID != b.sessionId && (b.acp == nil || !b.acp.CanInteractWithSession(req.Params.SessionID))) || len(b.elicitations) >= 8 {
 		cancel()
 		return
 	}
