@@ -24,7 +24,7 @@ func localUserContext(t *testing.T, method, path string, body any, caller *entit
 	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
 	rec := httptest.NewRecorder()
 	ctx := e.NewContext(req, rec)
-	ctx.Set("internal_user", caller)
+	authenticateSecretRequest(t, ctx, caller)
 	ctx.SetParamNames(names...)
 	ctx.SetParamValues(values...)
 	return ctx, rec

@@ -16,6 +16,7 @@ import (
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	apitokenuc "github.com/takutakahashi/agentapi-proxy/internal/usecases/api_token"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 )
 
 // mockAPITokenRepo is an in-memory APITokenRepository for controller tests.
@@ -119,7 +120,10 @@ func makeAPITokenEchoContextWithParam(t *testing.T, method, path, tokenID string
 	rec := httptest.NewRecorder()
 	c := e.NewContext(req, rec)
 	if user != nil {
-		c.Set("internal_user", user)
+		for _, p := range entities.APITokenPermissions() {
+			user.AddPermission(p)
+		}
+		authenticateSecretRequest(t, c, user)
 	}
 	if tokenID != "" {
 		c.SetParamNames("tokenId")
@@ -440,8 +444,8 @@ func TestAPITokenController_Delete_NonOwner_NoLeak_204(t *testing.T) {
 func TestAPITokenController_Delete_TeamCreatorOrAdmin(t *testing.T) {
 	ctrl, repo, authSvc := setupAPITokenController()
 	creator := newTestGitHubUser("creator", "org", "team")
-	out, err := apitokenuc.NewCreateAPITokenUseCase(repo, authSvc).Execute(context.Background(), &apitokenuc.CreateAPITokenInput{
-		Caller:      creator,
+	ec, _ := makeAPITokenEchoContext(t, http.MethodPost, "/api-tokens", nil, creator)
+	out, err := apitokenuc.NewCreateAPITokenUseCase(repo, authSvc).Execute(ec.Request().Context(), &apitokenuc.CreateAPITokenInput{
 		Scope:       "team",
 		TeamID:      "org/team",
 		Name:        "team",
@@ -463,4 +467,11 @@ func TestAPITokenController_PersonalAPIKeyEndpointStillWorks(t *testing.T) {
 	// assert the controller type is still instantiable to guard against
 	// accidental removal.
 	_ = NewPersonalAPIKeyController(nil)
+}
+
+func (r *mockAPITokenRepo) DeleteGranted(ctx context.Context, g auth.APITokenRevocation, t *entities.APIToken) error {
+	if !g.Matches(ctx, r.byID[t.ID()]) {
+		return entities.ErrAPITokenConflict
+	}
+	return r.Delete(ctx, t.ID())
 }

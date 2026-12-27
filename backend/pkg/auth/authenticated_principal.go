@@ -15,6 +15,8 @@ type AuthenticatedPrincipal struct {
 }
 
 type authenticatedIdentity struct {
+	tokenDelegation       func(entities.Permission) bool
+	tokenService          bool
 	storage               authzscope.Principal
 	permissions           []entities.Permission
 	teamOnly              bool

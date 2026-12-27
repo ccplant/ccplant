@@ -3,10 +3,15 @@ package api_token
 import (
 	"context"
 	"errors"
+	"net/http/httptest"
 	"testing"
 	"time"
 
+	"github.com/labstack/echo/v4"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/services"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
+	"github.com/takutakahashi/agentapi-proxy/pkg/config"
 )
 
 // --- fakes ---
@@ -118,8 +123,7 @@ func TestCreateAPIToken_Personal(t *testing.T) {
 	uc := NewCreateAPITokenUseCase(repo, auth)
 	caller := callerWith([]entities.Permission{entities.PermissionSessionRead, entities.PermissionSessionCreate})
 
-	out, err := uc.Execute(context.Background(), &CreateAPITokenInput{
-		Caller:      caller,
+	out, err := uc.Execute(tokenRequest(t, caller), &CreateAPITokenInput{
 		Name:        "laptop",
 		Scope:       "user",
 		Permissions: []entities.Permission{entities.PermissionSessionRead},
@@ -150,8 +154,7 @@ func TestCreateAPIToken_Team_RequiresMembership(t *testing.T) {
 
 	// caller is NOT a member of org/team
 	caller := callerWith([]entities.Permission{entities.PermissionSessionCreate}, "other-team")
-	_, err := uc.Execute(context.Background(), &CreateAPITokenInput{
-		Caller:      caller,
+	_, err := uc.Execute(tokenRequest(t, caller), &CreateAPITokenInput{
 		Scope:       "team",
 		TeamID:      "org/team",
 		Permissions: []entities.Permission{entities.PermissionSessionCreate},
@@ -165,8 +168,7 @@ func TestCreateAPIToken_Team_MemberSucceeds(t *testing.T) {
 	repo := newFakeRepo()
 	uc := NewCreateAPITokenUseCase(repo, &fakeAuth{})
 	caller := callerWith([]entities.Permission{entities.PermissionSessionCreate}, "team")
-	out, err := uc.Execute(context.Background(), &CreateAPITokenInput{
-		Caller:      caller,
+	out, err := uc.Execute(tokenRequest(t, caller), &CreateAPITokenInput{
 		Scope:       "team",
 		TeamID:      "org/team",
 		Permissions: []entities.Permission{entities.PermissionSessionCreate},
@@ -189,8 +191,7 @@ func TestCreateAPIToken_PermissionsNoBroaderThanCaller(t *testing.T) {
 	repo := newFakeRepo()
 	uc := NewCreateAPITokenUseCase(repo, &fakeAuth{})
 	caller := callerWith([]entities.Permission{entities.PermissionSessionRead})
-	_, err := uc.Execute(context.Background(), &CreateAPITokenInput{
-		Caller:      caller,
+	_, err := uc.Execute(tokenRequest(t, caller), &CreateAPITokenInput{
 		Scope:       "user",
 		Permissions: []entities.Permission{entities.PermissionSessionCreate}, // caller lacks this
 	})
@@ -203,8 +204,7 @@ func TestCreateAPIToken_AdminCanExceedAndCreateAnyTeamToken(t *testing.T) {
 	repo := newFakeRepo()
 	uc := NewCreateAPITokenUseCase(repo, &fakeAuth{})
 	admin := adminCaller()
-	out, err := uc.Execute(context.Background(), &CreateAPITokenInput{
-		Caller:      admin,
+	out, err := uc.Execute(tokenRequest(t, admin), &CreateAPITokenInput{
 		Scope:       "team",
 		TeamID:      "org/anyteam",
 		Permissions: []entities.Permission{entities.PermissionSessionDelete},
@@ -222,8 +222,7 @@ func TestCreateAPIToken_ServiceAccountCannotCreatePersonal(t *testing.T) {
 	uc := NewCreateAPITokenUseCase(repo, &fakeAuth{})
 	sa := entities.NewServiceAccountUser(entities.UserID("sa-x"), "org/team",
 		[]entities.Permission{entities.PermissionSessionCreate})
-	_, err := uc.Execute(context.Background(), &CreateAPITokenInput{
-		Caller:      sa,
+	_, err := uc.Execute(tokenRequest(t, sa), &CreateAPITokenInput{
 		Scope:       "user",
 		Permissions: []entities.Permission{entities.PermissionSessionCreate},
 	})
@@ -240,8 +239,7 @@ func TestCreateAPIToken_RetriesOnIDCollision(t *testing.T) {
 	// a fixed id is not possible. Skip: just verify normal path doesn't loop.
 	_ = repo
 	uc := NewCreateAPITokenUseCase(repo, &fakeAuth{})
-	out, err := uc.Execute(context.Background(), &CreateAPITokenInput{
-		Caller:      callerWith([]entities.Permission{entities.PermissionSessionRead}),
+	out, err := uc.Execute(tokenRequest(t, callerWith([]entities.Permission{entities.PermissionSessionRead})), &CreateAPITokenInput{
 		Scope:       "user",
 		Permissions: []entities.Permission{entities.PermissionSessionRead},
 	})
@@ -256,8 +254,7 @@ func TestCreateAPIToken_RetriesOnIDCollision(t *testing.T) {
 func TestCreateAPIToken_InvalidScope(t *testing.T) {
 	repo := newFakeRepo()
 	uc := NewCreateAPITokenUseCase(repo, &fakeAuth{})
-	_, err := uc.Execute(context.Background(), &CreateAPITokenInput{
-		Caller:      callerWith([]entities.Permission{entities.PermissionSessionRead}),
+	_, err := uc.Execute(tokenRequest(t, callerWith([]entities.Permission{entities.PermissionSessionRead})), &CreateAPITokenInput{
 		Scope:       "bogus",
 		Permissions: []entities.Permission{entities.PermissionSessionRead},
 	})
@@ -270,8 +267,7 @@ func TestCreateAPIToken_ExpiresAtPreserved(t *testing.T) {
 	repo := newFakeRepo()
 	uc := NewCreateAPITokenUseCase(repo, &fakeAuth{})
 	exp := time.Now().Add(time.Hour)
-	out, err := uc.Execute(context.Background(), &CreateAPITokenInput{
-		Caller:      callerWith([]entities.Permission{entities.PermissionSessionRead}),
+	out, err := uc.Execute(tokenRequest(t, callerWith([]entities.Permission{entities.PermissionSessionRead})), &CreateAPITokenInput{
 		Scope:       "user",
 		Permissions: []entities.Permission{entities.PermissionSessionRead},
 		ExpiresAt:   &exp,
@@ -289,14 +285,12 @@ func TestCreateAPIToken_ExpiresAtPreserved(t *testing.T) {
 func TestListAPIToken_PersonalOnly(t *testing.T) {
 	repo := newFakeRepo()
 	uc := NewCreateAPITokenUseCase(repo, &fakeAuth{})
-	_, _ = uc.Execute(context.Background(), &CreateAPITokenInput{
-		Caller: callerWith([]entities.Permission{entities.PermissionSessionRead}), Scope: "user",
+	_, _ = uc.Execute(tokenRequest(t, callerWith([]entities.Permission{entities.PermissionSessionRead})), &CreateAPITokenInput{Scope: "user",
 		Permissions: []entities.Permission{entities.PermissionSessionRead},
 	})
 	listUC := NewListAPITokenUseCase(repo)
-	out, err := listUC.Execute(context.Background(), &ListAPITokenInput{
-		Caller: callerWith([]entities.Permission{entities.PermissionSessionRead}),
-		Scope:  "user",
+	out, err := listUC.Execute(tokenRequest(t, callerWith([]entities.Permission{entities.PermissionSessionRead})), &ListAPITokenInput{
+		Scope: "user",
 	})
 	if err != nil {
 		t.Fatalf("List: %v", err)
@@ -309,24 +303,21 @@ func TestListAPIToken_PersonalOnly(t *testing.T) {
 func TestListAPIToken_TeamMembershipEnforced(t *testing.T) {
 	repo := newFakeRepo()
 	createUC := NewCreateAPITokenUseCase(repo, &fakeAuth{})
-	_, _ = createUC.Execute(context.Background(), &CreateAPITokenInput{
-		Caller: callerWith([]entities.Permission{entities.PermissionSessionCreate}, "team"),
-		Scope:  "team", TeamID: "org/team",
+	_, _ = createUC.Execute(tokenRequest(t, callerWith([]entities.Permission{entities.PermissionSessionCreate}, "team")), &CreateAPITokenInput{
+		Scope: "team", TeamID: "org/team",
 		Permissions: []entities.Permission{entities.PermissionSessionCreate},
 	})
 	listUC := NewListAPITokenUseCase(repo)
 	// non-member
-	_, err := listUC.Execute(context.Background(), &ListAPITokenInput{
-		Caller: callerWith([]entities.Permission{entities.PermissionSessionRead}, "other"),
-		Scope:  "team", TeamID: "org/team",
+	_, err := listUC.Execute(tokenRequest(t, callerWith([]entities.Permission{entities.PermissionSessionRead}, "other")), &ListAPITokenInput{
+		Scope: "team", TeamID: "org/team",
 	})
 	if err == nil {
 		t.Fatal("expected forbidden for non-member")
 	}
 	// member
-	out, err := listUC.Execute(context.Background(), &ListAPITokenInput{
-		Caller: callerWith([]entities.Permission{entities.PermissionSessionRead}, "team"),
-		Scope:  "team", TeamID: "org/team",
+	out, err := listUC.Execute(tokenRequest(t, callerWith([]entities.Permission{entities.PermissionSessionRead}, "team")), &ListAPITokenInput{
+		Scope: "team", TeamID: "org/team",
 	})
 	if err != nil {
 		t.Fatalf("member List: %v", err)
@@ -341,16 +332,13 @@ func TestListAPIToken_TeamMembershipEnforced(t *testing.T) {
 func TestGetAPIToken_OwnerOnly(t *testing.T) {
 	repo := newFakeRepo()
 	createUC := NewCreateAPITokenUseCase(repo, &fakeAuth{})
-	out, _ := createUC.Execute(context.Background(), &CreateAPITokenInput{
-		Caller: callerWith([]entities.Permission{entities.PermissionSessionRead}), Scope: "user",
+	out, _ := createUC.Execute(tokenRequest(t, callerWith([]entities.Permission{entities.PermissionSessionRead})), &CreateAPITokenInput{Scope: "user",
 		Permissions: []entities.Permission{entities.PermissionSessionRead},
 	})
 	getUC := NewGetAPITokenUseCase(repo)
 
 	// owner
-	got, err := getUC.Execute(context.Background(), &GetAPITokenInput{
-		Caller: callerWith([]entities.Permission{entities.PermissionSessionRead}), TokenID: out.Token.ID(),
-	})
+	got, err := getUC.Execute(tokenRequest(t, callerWith([]entities.Permission{entities.PermissionSessionRead})), &GetAPITokenInput{TokenID: out.Token.ID()})
 	if err != nil {
 		t.Fatalf("owner get: %v", err)
 	}
@@ -361,15 +349,13 @@ func TestGetAPIToken_OwnerOnly(t *testing.T) {
 	// other user => NotFound (no leak)
 	other := entities.NewUser(entities.UserID("other-1"), entities.UserTypeRegular, "other")
 	other.SetPermissions([]entities.Permission{entities.PermissionSessionRead})
-	_, err = getUC.Execute(context.Background(), &GetAPITokenInput{Caller: other, TokenID: out.Token.ID()})
+	_, err = getUC.Execute(tokenRequest(t, other), &GetAPITokenInput{TokenID: out.Token.ID()})
 	if !errors.Is(err, entities.ErrAPITokenNotFound) {
 		t.Errorf("expected NotFound, got %v", err)
 	}
 
 	// truly nonexistent => NotFound
-	_, err = getUC.Execute(context.Background(), &GetAPITokenInput{
-		Caller: callerWith([]entities.Permission{entities.PermissionSessionRead}), TokenID: "nope",
-	})
+	_, err = getUC.Execute(tokenRequest(t, callerWith([]entities.Permission{entities.PermissionSessionRead})), &GetAPITokenInput{TokenID: "nope"})
 	if !errors.Is(err, entities.ErrAPITokenNotFound) {
 		t.Errorf("expected NotFound for missing, got %v", err)
 	}
@@ -378,14 +364,13 @@ func TestGetAPIToken_OwnerOnly(t *testing.T) {
 func TestGetAPIToken_TeamMemberCanRead(t *testing.T) {
 	repo := newFakeRepo()
 	createUC := NewCreateAPITokenUseCase(repo, &fakeAuth{})
-	out, _ := createUC.Execute(context.Background(), &CreateAPITokenInput{
-		Caller: callerWith([]entities.Permission{entities.PermissionSessionCreate}, "team"),
-		Scope:  "team", TeamID: "org/team",
+	out, _ := createUC.Execute(tokenRequest(t, callerWith([]entities.Permission{entities.PermissionSessionCreate}, "team")), &CreateAPITokenInput{
+		Scope: "team", TeamID: "org/team",
 		Permissions: []entities.Permission{entities.PermissionSessionCreate},
 	})
 	getUC := NewGetAPITokenUseCase(repo)
 	member := callerWith([]entities.Permission{entities.PermissionSessionRead}, "team")
-	got, err := getUC.Execute(context.Background(), &GetAPITokenInput{Caller: member, TokenID: out.Token.ID()})
+	got, err := getUC.Execute(tokenRequest(t, member), &GetAPITokenInput{TokenID: out.Token.ID()})
 	if err != nil {
 		t.Fatalf("member get: %v", err)
 	}
@@ -400,15 +385,14 @@ func TestDeleteAPIToken_OwnerDeletesAndRevokes(t *testing.T) {
 	repo := newFakeRepo()
 	auth := &fakeAuth{}
 	createUC := NewCreateAPITokenUseCase(repo, auth)
-	out, _ := createUC.Execute(context.Background(), &CreateAPITokenInput{
-		Caller: callerWith([]entities.Permission{entities.PermissionSessionRead}), Scope: "user",
+	out, _ := createUC.Execute(tokenRequest(t, callerWith([]entities.Permission{entities.PermissionSessionRead})), &CreateAPITokenInput{Scope: "user",
 		Permissions: []entities.Permission{entities.PermissionSessionRead},
 	})
 	deleteUC := NewDeleteAPITokenUseCase(repo, auth)
 	// ensure owner.ID matches creator
 	owner := entities.NewUser(out.Token.UserID(), entities.UserTypeRegular, "owner")
 	owner.SetPermissions([]entities.Permission{entities.PermissionSessionRead})
-	if err := deleteUC.Execute(context.Background(), &DeleteAPITokenInput{Caller: owner, TokenID: out.Token.ID()}); err != nil {
+	if err := deleteUC.Execute(tokenRequest(t, owner), &DeleteAPITokenInput{TokenID: out.Token.ID()}); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
 	if len(auth.revoked) != 1 || auth.revoked[0] != out.Token.Secret() {
@@ -424,14 +408,13 @@ func TestDeleteAPIToken_NonOwnerNoDeleteNoLeak(t *testing.T) {
 	repo := newFakeRepo()
 	auth := &fakeAuth{}
 	createUC := NewCreateAPITokenUseCase(repo, auth)
-	out, _ := createUC.Execute(context.Background(), &CreateAPITokenInput{
-		Caller: callerWith([]entities.Permission{entities.PermissionSessionRead}), Scope: "user",
+	out, _ := createUC.Execute(tokenRequest(t, callerWith([]entities.Permission{entities.PermissionSessionRead})), &CreateAPITokenInput{Scope: "user",
 		Permissions: []entities.Permission{entities.PermissionSessionRead},
 	})
 	deleteUC := NewDeleteAPITokenUseCase(repo, auth)
 	other := entities.NewUser(entities.UserID("other-1"), entities.UserTypeRegular, "other")
 	other.SetPermissions([]entities.Permission{entities.PermissionSessionRead})
-	if err := deleteUC.Execute(context.Background(), &DeleteAPITokenInput{Caller: other, TokenID: out.Token.ID()}); err != nil {
+	if err := deleteUC.Execute(tokenRequest(t, other), &DeleteAPITokenInput{TokenID: out.Token.ID()}); err != nil {
 		t.Fatalf("delete returned error (should be silent): %v", err)
 	}
 	// token must still exist
@@ -448,8 +431,7 @@ func TestDeleteAPIToken_TeamCreatorOrAdmin(t *testing.T) {
 	auth := &fakeAuth{}
 	createUC := NewCreateAPITokenUseCase(repo, auth)
 	creator := callerWith([]entities.Permission{entities.PermissionSessionCreate}, "team")
-	out, _ := createUC.Execute(context.Background(), &CreateAPITokenInput{
-		Caller: creator, Scope: "team", TeamID: "org/team",
+	out, _ := createUC.Execute(tokenRequest(t, creator), &CreateAPITokenInput{Scope: "team", TeamID: "org/team",
 		Permissions: []entities.Permission{entities.PermissionSessionCreate},
 	})
 	deleteUC := NewDeleteAPITokenUseCase(repo, auth)
@@ -459,7 +441,7 @@ func TestDeleteAPIToken_TeamCreatorOrAdmin(t *testing.T) {
 	member.SetPermissions([]entities.Permission{entities.PermissionSessionCreate})
 	info := entities.NewGitHubUserInfo(2, "member", "member", "m@example.com", "", "", "")
 	member.SetGitHubInfo(info, []entities.GitHubTeamMembership{{Organization: "org", TeamSlug: "team"}})
-	if err := deleteUC.Execute(context.Background(), &DeleteAPITokenInput{Caller: member, TokenID: out.Token.ID()}); err != nil {
+	if err := deleteUC.Execute(tokenRequest(t, member), &DeleteAPITokenInput{TokenID: out.Token.ID()}); err != nil {
 		t.Fatalf("delete error: %v", err)
 	}
 	if _, err := repo.GetByID(context.Background(), out.Token.ID()); err != nil {
@@ -467,7 +449,7 @@ func TestDeleteAPIToken_TeamCreatorOrAdmin(t *testing.T) {
 	}
 
 	// creator can delete
-	if err := deleteUC.Execute(context.Background(), &DeleteAPITokenInput{Caller: creator, TokenID: out.Token.ID()}); err != nil {
+	if err := deleteUC.Execute(tokenRequest(t, creator), &DeleteAPITokenInput{TokenID: out.Token.ID()}); err != nil {
 		t.Fatalf("creator delete: %v", err)
 	}
 	if _, err := repo.GetByID(context.Background(), out.Token.ID()); !errors.Is(err, entities.ErrAPITokenNotFound) {
@@ -475,11 +457,10 @@ func TestDeleteAPIToken_TeamCreatorOrAdmin(t *testing.T) {
 	}
 
 	// recreate and admin can delete
-	out2, _ := createUC.Execute(context.Background(), &CreateAPITokenInput{
-		Caller: creator, Scope: "team", TeamID: "org/team",
+	out2, _ := createUC.Execute(tokenRequest(t, creator), &CreateAPITokenInput{Scope: "team", TeamID: "org/team",
 		Permissions: []entities.Permission{entities.PermissionSessionCreate},
 	})
-	if err := deleteUC.Execute(context.Background(), &DeleteAPITokenInput{Caller: adminCaller(), TokenID: out2.Token.ID()}); err != nil {
+	if err := deleteUC.Execute(tokenRequest(t, adminCaller()), &DeleteAPITokenInput{TokenID: out2.Token.ID()}); err != nil {
 		t.Fatalf("admin delete: %v", err)
 	}
 }
@@ -487,9 +468,7 @@ func TestDeleteAPIToken_TeamCreatorOrAdmin(t *testing.T) {
 func TestDeleteAPIToken_IdempotentNonexistent(t *testing.T) {
 	repo := newFakeRepo()
 	deleteUC := NewDeleteAPITokenUseCase(repo, &fakeAuth{})
-	if err := deleteUC.Execute(context.Background(), &DeleteAPITokenInput{
-		Caller: callerWith([]entities.Permission{entities.PermissionSessionRead}), TokenID: "ghost",
-	}); err != nil {
+	if err := deleteUC.Execute(tokenRequest(t, callerWith([]entities.Permission{entities.PermissionSessionRead})), &DeleteAPITokenInput{TokenID: "ghost"}); err != nil {
 		t.Errorf("idempotent delete returned error: %v", err)
 	}
 }
@@ -512,12 +491,37 @@ func TestCreateAPIToken_SandboxDomainPermissions(t *testing.T) {
 			if tc.named {
 				caller.MarkNamedAPIToken()
 			}
-			_, err := uc.Execute(context.Background(), &CreateAPITokenInput{
-				Caller: caller, Name: "sandbox-domain", Scope: "user", Permissions: []entities.Permission{tc.requested},
-			})
+			_, err := uc.Execute(tokenRequest(t, caller), &CreateAPITokenInput{Name: "sandbox-domain", Scope: "user", Permissions: []entities.Permission{tc.requested}})
 			if (err == nil) != tc.allowed {
 				t.Fatalf("token creation error = %v, expected allowed = %t", err, tc.allowed)
 			}
 		})
 	}
+}
+
+type tokenAuthService struct {
+	services.AuthService
+	user *entities.User
+}
+
+func (a tokenAuthService) ValidateAPIKey(context.Context, string) (*entities.User, error) {
+	return a.user, nil
+}
+func tokenRequest(t *testing.T, user *entities.User) context.Context {
+	t.Helper()
+	for _, p := range entities.APITokenPermissions() {
+		user.AddPermission(p)
+	}
+	ec := echo.New().NewContext(httptest.NewRequest("GET", "/api-tokens", nil), httptest.NewRecorder())
+	ec.Request().Header.Set("X-API-Key", "fixture")
+	if err := auth.AuthMiddleware(&config.Config{}, tokenAuthService{user: user})(func(echo.Context) error { return nil })(ec); err != nil {
+		t.Fatal(err)
+	}
+	return ec.Request().Context()
+}
+func (r *fakeRepo) DeleteGranted(ctx context.Context, g auth.APITokenRevocation, t *entities.APIToken) error {
+	if !g.Matches(ctx, r.byID[t.ID()]) {
+		return entities.ErrAPITokenConflict
+	}
+	return r.Delete(ctx, t.ID())
 }

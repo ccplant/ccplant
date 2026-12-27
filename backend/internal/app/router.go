@@ -999,10 +999,10 @@ func (r *Router) registerConditionalRoutes() error {
 	// in Kubernetes mode only, where the API token repository is initialized.
 	if r.handlers.apiTokenController != nil {
 		log.Printf("[ROUTES] Registering API token endpoints...")
-		r.echo.GET("/api-tokens", r.handlers.apiTokenController.List, auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
-		r.echo.POST("/api-tokens", r.handlers.apiTokenController.Create, auth.RequirePermission(entities.PermissionSessionCreate, r.server.container.AuthService))
-		r.echo.GET("/api-tokens/:tokenId", r.handlers.apiTokenController.Get, auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
-		r.echo.DELETE("/api-tokens/:tokenId", r.handlers.apiTokenController.Delete, auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
+		r.echo.GET("/api-tokens", r.handlers.apiTokenController.List)
+		r.echo.POST("/api-tokens", r.handlers.apiTokenController.Create)
+		r.echo.GET("/api-tokens/:tokenId", r.handlers.apiTokenController.Get)
+		r.echo.DELETE("/api-tokens/:tokenId", r.handlers.apiTokenController.Delete)
 		log.Printf("[ROUTES] API token endpoints registered")
 	} else {
 		log.Printf("[ROUTES] API token controller not available, skipping API token routes")
