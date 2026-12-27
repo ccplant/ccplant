@@ -33,8 +33,8 @@ var ErrManagedSlackWorkspaceConflict = errors.New("managed Slack workspace confl
 // managed/default Slack worker. Register is immutable: it returns the existing
 // workspace when another value was registered first.
 type ManagedSlackWorkspaceRepository interface {
-	Get(context.Context) (workspaceID string, found bool, err error)
-	Register(context.Context, string) (workspaceID string, err error)
+	Get(context.Context, auth.ManagedWorkspaceGrant[auth.ManagedWorkspaceRead]) (workspaceID string, found bool, err error)
+	Register(context.Context, string, auth.ManagedWorkspaceGrant[auth.ManagedWorkspaceRegister]) (workspaceID string, err error)
 }
 
 func (s *Service) SetManagedSlackWorkspaceRepository(repo ManagedSlackWorkspaceRepository) {
@@ -51,11 +51,25 @@ func (s *Service) SendSlackIdentityChallenge(memberID, code string) error {
 }
 
 func (s *Service) ManagedSlackWorkspaceID(ctx context.Context) (string, error) {
+	grant, ok := auth.AuthorizeManagedWorkspace[auth.ManagedWorkspaceRead](ctx, auth.ManagedWorkspaceTarget{})
+	if !ok {
+		return "", errors.New("managed workspace lookup denied")
+	}
+	id, err := s.lookupWorkspace(ctx, grant)
+	if err != nil {
+		return "", err
+	}
+	if !grant.Matches(ctx, auth.ManagedWorkspaceTarget{}) || !auth.ValidSlackIdentifier(id) {
+		return "", errors.New("managed workspace unavailable")
+	}
+	return id, nil
+}
+func (s *Service) lookupWorkspace(ctx context.Context, grant auth.ManagedWorkspaceGrant[auth.ManagedWorkspaceRead]) (string, error) {
 	if s.managedWorkspaceID != "" {
 		return s.managedWorkspaceID, nil
 	}
 	if s.managedWorkspace != nil {
-		workspaceID, found, err := s.managedWorkspace.Get(ctx)
+		workspaceID, found, err := s.managedWorkspace.Get(ctx, grant)
 		if err != nil {
 			return "", fmt.Errorf("load managed Slack workspace: %w", err)
 		}
@@ -75,7 +89,11 @@ func (s *Service) ManagedSlackWorkspaceID(ctx context.Context) (string, error) {
 // stale or misconfigured worker cannot silently move existing identities to a
 // different Slack workspace.
 func (s *Service) RegisterManagedSlackWorkspace(ctx context.Context, workspaceID string) error {
-	workspaceID = strings.TrimSpace(workspaceID)
+	target := auth.ManagedWorkspaceTarget{Workspace: workspaceID}
+	grant, ok := auth.AuthorizeManagedWorkspace[auth.ManagedWorkspaceRegister](ctx, target)
+	if !ok {
+		return errors.New("managed workspace registration denied")
+	}
 	if workspaceID == "" {
 		return fmt.Errorf("managed Slack workspace ID is required")
 	}
@@ -88,11 +106,11 @@ func (s *Service) RegisterManagedSlackWorkspace(ctx context.Context, workspaceID
 	if s.managedWorkspace == nil {
 		return fmt.Errorf("managed Slack workspace persistence is unavailable")
 	}
-	registered, err := s.managedWorkspace.Register(ctx, workspaceID)
+	registered, err := s.managedWorkspace.Register(ctx, workspaceID, grant)
 	if err != nil {
 		return fmt.Errorf("register managed Slack workspace: %w", err)
 	}
-	if registered != workspaceID {
+	if registered != workspaceID || !grant.Matches(ctx, target) {
 		return ErrManagedSlackWorkspaceConflict
 	}
 	return nil

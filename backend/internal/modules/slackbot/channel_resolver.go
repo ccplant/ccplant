@@ -37,7 +37,7 @@ type SlackChannelResolver struct {
 	secretClient kubernetes.Interface
 	namespace    string
 	slackAPIBase string // base URL for the Slack API, e.g. "https://slack.com/api"
-	// in-memory cache: channel ID → channel name (cleared on pod restart)
+	// Keys are scoped to the verified socket credential, workspace and channel.
 	cache        sync.Map
 	settingsRepo repositories.SettingsRepository
 }
@@ -114,41 +114,50 @@ func (r *SlackChannelResolver) WithSlackAPIBase(base string) *SlackChannelResolv
 //  2. Kubernetes ConfigMap (persistent)
 //  3. Slack API conversations.info (requires bot token with channels:read / groups:read scope)
 func (r *SlackChannelResolver) ResolveChannelName(ctx context.Context, channelID, botToken string) (string, error) {
-	// 1. In-memory cache
-	if v, ok := r.cache.Load(channelID); ok {
+	read, ok := channelPermit[channelRead](ctx, r, channelID, botToken)
+	if !ok {
+		return "", errChannelScope
+	}
+	if v, found := r.cache.Load(read.key); found && read.matches(ctx, r) {
 		return v.(string), nil
 	}
-
-	// 2. ConfigMap cache
-	name, found, err := "", false, error(nil)
 	if r.cacheClient != nil {
-		name, found, err = r.loadFromConfigMap(ctx, channelID)
-	}
-	if err != nil {
-		log.Printf("[CHANNEL_RESOLVER] ConfigMap read error: %v", err)
-		// non-fatal: proceed to API call
-	}
-	if found {
-		r.cache.Store(channelID, name)
-		return name, nil
-	}
-
-	// 3. Slack API
-	name, err = r.fetchFromSlack(ctx, channelID, botToken)
-	if err != nil {
-		return "", fmt.Errorf("failed to resolve channel %s from Slack API: %w", channelID, err)
-	}
-
-	// Update both caches
-	r.cache.Store(channelID, name)
-	if r.cacheClient != nil {
-		if upsertErr := r.upsertConfigMap(ctx, channelID, name); upsertErr != nil {
-			log.Printf("[CHANNEL_RESOLVER] Failed to update ConfigMap cache: %v", upsertErr)
-			// non-fatal: return the resolved name anyway
+		name, found, err := r.loadFromConfigMap(ctx, read)
+		if err != nil {
+			return "", err
+		}
+		if found && read.matches(ctx, r) {
+			r.cache.Store(read.key, name)
+			return name, nil
 		}
 	}
-
+	if !read.matches(ctx, r) {
+		return "", errChannelScope
+	}
+	name, err := r.fetchFromSlack(ctx, channelID, botToken)
+	if err != nil {
+		return "", err
+	}
+	write, ok := channelPermit[channelWrite](ctx, r, channelID, botToken)
+	if !ok {
+		return "", errChannelScope
+	}
+	if r.cacheClient != nil {
+		if err := r.upsertConfigMap(ctx, write, name); err != nil {
+			return "", err
+		}
+	}
+	if !write.matches(ctx, r) {
+		return "", errChannelScope
+	}
+	r.cache.Store(write.key, name)
 	return name, nil
+}
+
+var errChannelScope = fmt.Errorf("slack channel authorization unavailable")
+
+func (r *SlackChannelResolver) ownsCache(cm *corev1.ConfigMap) bool {
+	return cm != nil && cm.Namespace == r.namespace && cm.Name == slackChannelCacheConfigMapName && cm.Labels[slackChannelCacheLabel] == slackChannelCacheLabelValue
 }
 
 // IsWorkerSecret identifies the reserved System namespace, including control
@@ -182,7 +191,10 @@ func (r *SlackChannelResolver) GetBotToken(ctx context.Context, secretName, secr
 
 // loadFromConfigMap looks up a channel ID in the persistent ConfigMap cache.
 // Returns (name, true, nil) on hit, ("", false, nil) on miss, ("", false, err) on error.
-func (r *SlackChannelResolver) loadFromConfigMap(ctx context.Context, channelID string) (string, bool, error) {
+func (r *SlackChannelResolver) loadFromConfigMap(ctx context.Context, g channelGrant[channelRead]) (string, bool, error) {
+	if !g.matches(ctx, r) {
+		return "", false, errChannelScope
+	}
 	cm, err := r.cacheClient.CoreV1().ConfigMaps(r.namespace).Get(ctx, slackChannelCacheConfigMapName, metav1.GetOptions{})
 	if err != nil {
 		if k8serrors.IsNotFound(err) {
@@ -191,15 +203,21 @@ func (r *SlackChannelResolver) loadFromConfigMap(ctx context.Context, channelID 
 		return "", false, err
 	}
 
+	if !r.ownsCache(cm) || !g.matches(ctx, r) {
+		return "", false, errChannelScope
+	}
 	if cm.Data == nil {
 		return "", false, nil
 	}
-	name, ok := cm.Data[channelID]
+	name, ok := cm.Data[g.key]
 	return name, ok, nil
 }
 
 // upsertConfigMap creates or updates the cache ConfigMap with the given channel ID→name mapping.
-func (r *SlackChannelResolver) upsertConfigMap(ctx context.Context, channelID, channelName string) error {
+func (r *SlackChannelResolver) upsertConfigMap(ctx context.Context, g channelGrant[channelWrite], channelName string) error {
+	if !g.matches(ctx, r) {
+		return errChannelScope
+	}
 	cm, err := r.cacheClient.CoreV1().ConfigMaps(r.namespace).Get(ctx, slackChannelCacheConfigMapName, metav1.GetOptions{})
 	if err != nil {
 		if !k8serrors.IsNotFound(err) {
@@ -215,18 +233,23 @@ func (r *SlackChannelResolver) upsertConfigMap(ctx context.Context, channelID, c
 				},
 			},
 			Data: map[string]string{
-				channelID: channelName,
+				g.key: channelName,
 			},
+		}
+		if !g.matches(ctx, r) {
+			return errChannelScope
 		}
 		_, err = r.cacheClient.CoreV1().ConfigMaps(r.namespace).Create(ctx, newCM, metav1.CreateOptions{})
 		return err
 	}
 
-	// Update existing ConfigMap
+	if !r.ownsCache(cm) || !g.matches(ctx, r) {
+		return errChannelScope
+	}
 	if cm.Data == nil {
 		cm.Data = make(map[string]string)
 	}
-	cm.Data[channelID] = channelName
+	cm.Data[g.key] = channelName
 	_, err = r.cacheClient.CoreV1().ConfigMaps(r.namespace).Update(ctx, cm, metav1.UpdateOptions{})
 	return err
 }
@@ -285,6 +308,9 @@ func (r *SlackChannelResolver) fetchFromSlack(ctx context.Context, channelID, bo
 		return "", fmt.Errorf("slack API error: %s", result.Error)
 	}
 
+	if result.Channel.ID != channelID {
+		return "", errChannelScope
+	}
 	// Direct-message conversations (D...) do not have a channel name. Treat the
 	// stable conversation ID as their resolvable name so callers can use the
 	// same channel filter path without turning a successful Slack response into
