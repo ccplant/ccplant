@@ -2,7 +2,7 @@ package schedule
 
 import (
 	"context"
-	"github.com/takutakahashi/agentapi-proxy/pkg/executiontoken"
+	"errors"
 	"reflect"
 	"slices"
 
@@ -11,6 +11,7 @@ import (
 	ports "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
+	"github.com/takutakahashi/agentapi-proxy/pkg/executiontoken"
 )
 
 type ownerResolver interface {
@@ -127,10 +128,44 @@ func (r references) valid(ctx context.Context, s *Schedule, old SessionConfig, t
 	return true
 }
 
+// Only delegate the team needed by a personal schedule's team profile.
+// Other memberships cannot authorize additional runtime settings.
+func (r references) delegatedTeams(ctx context.Context, s *Schedule, teams []string) ([]string, error) {
+	if s.GetScope() == entities.ScopeTeam {
+		return []string{s.TeamID}, nil
+	}
+	if id := s.SessionConfig.SessionProfileID; id != "" {
+		if r.profiles == nil {
+			return nil, ErrExecutionUnavailable
+		}
+		profile, err := r.profiles.Get(ctx, id)
+		if err != nil || profile == nil || profile.ID() != id {
+			return nil, ErrExecutionUnavailable
+		}
+		if profile.Scope() == entities.ScopeTeam {
+			if !slices.Contains(teams, profile.TeamID()) {
+				return nil, ErrExecutionUnavailable
+			}
+			return []string{profile.TeamID()}, nil
+		}
+	}
+	return nil, nil
+}
+
 // ExecutionTeams never uses the creator's saved membership snapshot.
 func (m *KubernetesManager) ExecutionTeams(ctx context.Context, s *Schedule) ([]string, error) {
-	return m.refs.teams(ctx, s)
+	teams, err := m.refs.teams(ctx, s)
+	if err != nil {
+		return nil, err
+	}
+	return m.refs.delegatedTeams(ctx, s, teams)
 }
+
+var (
+	ErrDispatchIdentity   = errors.New("schedule execution owner mismatch")
+	ErrDispatchMembership = errors.New("schedule team authorization unavailable")
+	ErrDispatchReference  = errors.New("schedule reference unavailable")
+)
 
 // AdmitStart checks the stored configuration at the same revision consumed by
 // BeginClaim. The transport cannot provide overrides, even for a valid lease.
@@ -138,20 +173,21 @@ func (m *KubernetesManager) AdmitStart(ctx context.Context, c executiontoken.Exe
 	if c.ScheduleID == "" || c.ExecutionID == "" || c.SessionID == "" || c.WebhookID != "" || c.WebhookTriggerID != "" || c.SlackBotID != "" || c.TriggeredUserID != "" {
 		return ErrExecutionUnavailable
 	}
-	return m.begin(ctx, c.ScheduleID, c.ExecutionID, c.SessionID, c.ExpiresAt, func(s *Schedule, p *PendingExecution) bool {
+	var denied error
+	err := m.begin(ctx, c.ScheduleID, c.ExecutionID, c.SessionID, c.ExpiresAt, func(s *Schedule, p *PendingExecution) bool {
 		if s.UserID != c.UserID || s.TeamID != c.TeamID || s.GetScope() != c.Scope {
+			denied = ErrDispatchIdentity
 			return false
 		}
-		teams, err := m.ExecutionTeams(ctx, s)
-		if err != nil {
-			return false
-		}
-		for _, team := range c.Teams {
-			if !slices.Contains(teams, team) {
+		if s.GetScope() == entities.ScopeTeam || len(c.Teams) > 0 {
+			teams, err := m.ExecutionTeams(ctx, s)
+			if err != nil || !slices.Equal(teams, c.Teams) {
+				denied = ErrDispatchMembership
 				return false
 			}
 		}
-		if !m.refs.valid(ctx, s, SessionConfig{}, teams) {
+		if !m.refs.valid(ctx, s, SessionConfig{}, c.Teams) {
+			denied = ErrDispatchReference
 			return false
 		}
 		cfg := s.SessionConfig
@@ -167,4 +203,8 @@ func (m *KubernetesManager) AdmitStart(ctx context.Context, c executiontoken.Exe
 		*out = entities.StartRequest{Environment: cfg.Environment, Tags: tags, Params: cfg.Params, Scope: c.Scope, TeamID: c.TeamID, SessionProfileID: cfg.SessionProfileID, ReuseMatchTags: tags, ReuseMessage: cfg.EffectiveReuseMessage(), ReuseSession: cfg.ReuseSession}
 		return true
 	})
+	if denied != nil {
+		return denied
+	}
+	return err
 }

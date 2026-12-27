@@ -442,7 +442,20 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 		manager, ok := c.scheduleManager.(interface {
 			AdmitStart(context.Context, executiontoken.ExecutionClaims, *entities.StartRequest) error
 		})
-		if !ok || dryRun || manager.AdmitStart(ctx.Request().Context(), claims, &startReq) != nil {
+		if !ok || dryRun {
+			return echo.NewHTTPError(http.StatusConflict, "Schedule admission unavailable")
+		}
+		if err := manager.AdmitStart(ctx.Request().Context(), claims, &startReq); err != nil {
+			switch err {
+			case schedule.ErrDispatchIdentity, schedule.ErrDispatchReference, schedule.ErrDispatchMembership:
+				return echo.NewHTTPError(http.StatusConflict, err.Error())
+			case schedule.ErrExecutionUnavailable:
+				return echo.NewHTTPError(http.StatusConflict, "Schedule reservation expired or already attempted")
+			}
+			if errors.As(err, new(schedule.ErrScheduleNotFound)) {
+				return echo.NewHTTPError(http.StatusConflict, "Schedule reservation not found")
+			}
+
 			return echo.NewHTTPError(http.StatusConflict, "Schedule dispatch unavailable or already attempted")
 		}
 	} else {
