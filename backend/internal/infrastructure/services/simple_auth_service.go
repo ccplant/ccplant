@@ -23,6 +23,7 @@ import (
 // for fast authentication lookups and immediate revocation.
 type apiTokenRecord struct {
 	legacyGitHubConnectionPermissions bool
+	legacySharePermissions            bool
 	legacyTeamPermissions             bool
 	legacySessionSecretPermissions    bool
 	legacySandboxDomainPermissions    bool
@@ -231,6 +232,7 @@ func (s *SimpleAuthService) ReconcileAPITokens(ctx context.Context) error {
 			permissions:                       t.Permissions(),
 			expiresAt:                         t.ExpiresAt(),
 			legacyGitHubConnectionPermissions: t.HasLegacyGitHubConnectionPermissions(),
+			legacySharePermissions:            t.HasLegacySharePermissions(),
 			legacyTeamPermissions:             t.HasLegacyTeamPermissions(),
 			legacySessionSecretPermissions:    t.HasLegacySessionSecretPermissions(),
 			legacySandboxDomainPermissions:    t.HasLegacySandboxDomainPermissions(),
@@ -449,6 +451,7 @@ func (s *SimpleAuthService) authenticateAPITokenRepositoryMiss(ctx context.Conte
 		tokenID: token.ID(), userID: token.UserID(), scope: token.Scope(), teamID: token.TeamID(),
 		permissions: token.Permissions(), expiresAt: token.ExpiresAt(),
 		legacyGitHubConnectionPermissions: token.HasLegacyGitHubConnectionPermissions(),
+		legacySharePermissions:            token.HasLegacySharePermissions(),
 		legacyTeamPermissions:             token.HasLegacyTeamPermissions(),
 		legacySessionSecretPermissions:    token.HasLegacySessionSecretPermissions(),
 		legacySandboxDomainPermissions:    token.HasLegacySandboxDomainPermissions(),
@@ -498,6 +501,9 @@ func validateAPITokenRecord(ctx context.Context, rec *apiTokenRecord, localUsers
 			user := localUser.ToUser(rec.permissions)
 			if rec.legacyGitHubConnectionPermissions && user.IsAdmin() {
 				user.SetPermissions(entities.InheritLegacyGitHubConnectionPermissions(user.Permissions(), true))
+			}
+			if rec.legacySharePermissions && user.IsAdmin() {
+				user.SetPermissions(append(user.Permissions(), entities.SharePermissions()...))
 			}
 			if rec.legacyTeamPermissions && user.IsAdmin() {
 				user.SetPermissions(entities.InheritLegacyTeamPermissions(user.Permissions(), true))
@@ -558,6 +564,7 @@ func (s *SimpleAuthService) LoadAPIToken(ctx context.Context, token *entities.AP
 		permissions:                       token.Permissions(),
 		expiresAt:                         token.ExpiresAt(),
 		legacyGitHubConnectionPermissions: token.HasLegacyGitHubConnectionPermissions(),
+		legacySharePermissions:            token.HasLegacySharePermissions(),
 		legacyTeamPermissions:             token.HasLegacyTeamPermissions(),
 		legacySessionSecretPermissions:    token.HasLegacySessionSecretPermissions(),
 		legacySandboxDomainPermissions:    token.HasLegacySandboxDomainPermissions(),

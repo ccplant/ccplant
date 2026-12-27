@@ -1,6 +1,9 @@
 package controllers
 
 import (
+	"context"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
+	"github.com/takutakahashi/agentapi-proxy/pkg/config"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -19,11 +22,11 @@ type sessionShareLookup struct {
 	share *entities.SessionShare
 }
 
-func (r sessionShareLookup) FindBySessionID(sessionID string) (*entities.SessionShare, error) {
-	if sessionID == r.share.SessionID() {
-		return r.share, nil
+func (r sessionShareLookup) Runtime(req *http.Request, id string, g auth.ShareLookupGrant) (auth.ShareRuntimeGrant, bool) {
+	if id != r.share.SessionID() {
+		return auth.ShareRuntimeGrant{}, false
 	}
-	return nil, nil
+	return g.Runtime(req, r.share)
 }
 
 func TestSessionShareRuntimePermissions(t *testing.T) {
@@ -59,7 +62,7 @@ func TestSessionShareRuntimePermissions(t *testing.T) {
 			controller := NewShareController(nil, sessionShareLookup{share: share})
 			ctx := echo.New().NewContext(httptest.NewRequest(tc.method, "/"+sessionID+tc.path, strings.NewReader(tc.body)), httptest.NewRecorder())
 			if tc.user != nil {
-				ctx.Set("internal_user", tc.user)
+				authenticateShareTest(t, ctx, tc.user)
 			}
 			if got := controller.allowsRuntime(ctx, sessionID); got != tc.allowed {
 				t.Fatalf("allowed = %v, want %v", got, tc.allowed)
@@ -92,7 +95,7 @@ func TestSharedRuntimeHonorsSessionRestartHold(t *testing.T) {
 	ctx := e.NewContext(httptest.NewRequest(http.MethodGet, "/shared/messages", nil), httptest.NewRecorder())
 	ctx.SetParamNames("sessionId")
 	ctx.SetParamValues("shared")
-	ctx.Set("internal_user", entities.NewServiceAccountUser("member", "team-a", []entities.Permission{
+	authenticateShareTest(t, ctx, entities.NewServiceAccountUser("member", "team-a", []entities.Permission{
 		entities.PermissionSessionRead,
 	}))
 	if err := controller.RouteToSession(ctx); err == nil || err.(*echo.HTTPError).Code != http.StatusLocked {
@@ -107,5 +110,14 @@ func TestSharedRuntimeHonorsSessionRestartHold(t *testing.T) {
 	ctx.SetRequest(httptest.NewRequest(http.MethodDelete, "/sessions/shared", nil))
 	if err := controller.DeleteSession(ctx); err == nil || err.(*echo.HTTPError).Code != http.StatusForbidden {
 		t.Fatalf("shared grant must not authorize lifecycle operations, got %v", err)
+	}
+}
+
+func authenticateShareTest(t *testing.T, c echo.Context, u *entities.User) {
+	t.Helper()
+	c.Request().Header.Set("X-API-Key", "test-share")
+	service := &MockAuthService{validateAPIKey: func(context.Context, string) (*entities.User, error) { return u, nil }}
+	if err := auth.AuthMiddleware(&config.Config{}, service)(func(echo.Context) error { return nil })(c); err != nil {
+		t.Fatal(err)
 	}
 }

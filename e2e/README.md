@@ -10,6 +10,8 @@
 
 `api.session.runner-go-bin` は専用 preview の起動済み runner Pod で、`GOPATH` と `GOBIN` の既定値、および `GOBIN` が `PATH` に含まれることを確認します。`E2E_PARAM_MANAGER_NAMESPACE` と `E2E_PARAM_RUNNER_POD` を指定します。`E2E_KUBECTL` には pods/exec が可能なコマンドを指定できます。Pod 内の設定やファイルは変更しません。
 
+`api.session.share-grant` は `E2E_PARAM_LIVE_SESSION=true` と専用の `E2E_PARAM_POOL` を指定して実セッションを作成し、共有先チームの閲覧、読み取り専用時の送信拒否、設定更新と取消、API トークン失効を確認します。セッション、共有、チーム、一時トークンは終了時に削除します。
+
 実backendを検証するGo APIシナリオと、実frontendを検証するPlaywrightシナリオを、共通のAPI・worker・操作画面で実行します。
 `api.integration.slackbot-scope-authorization` は一時チームとチームトークンを作り、チーム SlackBot に対する所属内の操作と別チームからの拒否を確認します。Slack へ接続せず、作成したリソースは終了時に削除します。
 `api.integration.storage-grant` は一時チーム、API トークン、個人・チームの object_snapshot を作成し、操作別権限、越境拒否、添付拒否、失効、削除済みファイルの再保存拒否を検証します。終了時に作成物を削除します。

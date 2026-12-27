@@ -1137,6 +1137,18 @@ scenarios:
     capabilities: [external-session-manager, billable-agent]
     parameters:
       live_session: true
+  - id: api.session.share-grant
+    category: session
+    description: 共有の発行・置換・取消、チーム閲覧と送信制限、トークン失効を確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSessionShareGrant
+    timeout: 8m
+    capabilities: [external-session-manager]
+    parameters:
+      live_session: true
+      pool: ""
+      agent_type: pi
   - id: api.session.lifecycle-state-machine
     category: session
     description: Kubernetesセッションが稼働、停止、同一IDでの再開、終了を経て、終了後の再開を拒否する

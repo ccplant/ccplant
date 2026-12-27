@@ -241,10 +241,5 @@ func (uc *MCPSessionToolsUseCase) DeleteSession(ctx context.Context, sessionID, 
 		return err
 	}
 
-	// Delete associated share link if exists (ignore errors as share may not exist)
-	if uc.shareRepo != nil {
-		_ = uc.shareRepo.Delete(sessionID)
-	}
-
-	return uc.sessionManager.DeleteSession(sessionID)
+	return repositories.DeleteSessionAndShare(uc.sessionManager, uc.shareRepo, sessionID)
 }

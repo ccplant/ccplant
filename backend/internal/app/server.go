@@ -2020,12 +2020,7 @@ func (s *Server) findESMByID(ctx context.Context, userID string, teams []string,
 
 // DeleteSessionByID deletes a session by ID
 func (s *Server) DeleteSessionByID(sessionID string) error {
-	// Delete associated share link if exists (ignore errors as share may not exist)
-	if s.shareRepo != nil {
-		_ = s.shareRepo.Delete(sessionID)
-	}
-
-	return s.sessionManager.DeleteSession(sessionID)
+	return portrepos.DeleteSessionAndShare(s.sessionManager, s.shareRepo, sessionID)
 }
 
 // DeletePendingSessionAllocation deletes an allocation request that has not

@@ -58,7 +58,8 @@ const (
 	userFilePermissionVersion            = 12
 	slackIdentityPermissionVersion       = 13
 	teamPermissionVersion                = 14
-	explicitAPITokenPermissionVersion    = teamPermissionVersion
+	sharePermissionVersion               = 15
+	explicitAPITokenPermissionVersion    = sharePermissionVersion
 )
 
 // apiTokenMetadataJSON is the JSON representation of token metadata stored in
@@ -332,6 +333,9 @@ func (r *KubernetesAPITokenRepository) fromSecret(secret *corev1.Secret) (*entit
 		perms[i] = entities.Permission(p)
 	}
 
+	if meta.PermissionVersion < sharePermissionVersion {
+		perms = entities.InheritLegacySharePermissions(perms)
+	}
 	if meta.PermissionVersion < teamPermissionVersion {
 		perms = entities.InheritLegacyTeamPermissions(perms, false)
 	}
@@ -408,6 +412,9 @@ func (r *KubernetesAPITokenRepository) fromSecret(secret *corev1.Secret) (*entit
 	}
 	if meta.PermissionVersion < sessionSecretPermissionVersion {
 		token.MarkLegacySessionSecretPermissions()
+	}
+	if meta.PermissionVersion < sharePermissionVersion {
+		token.MarkLegacySharePermissions()
 	}
 	if meta.PermissionVersion < teamPermissionVersion {
 		token.MarkLegacyTeamPermissions()

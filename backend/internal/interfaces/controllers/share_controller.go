@@ -57,33 +57,45 @@ func (c *ShareController) GetName() string {
 // sessionIdentity also resolves sessions allocated to an external manager.
 func (c *ShareController) sessionIdentity(ctx echo.Context, allowSharedRoute bool) (owner, scope, team string, err error) {
 	id := ctx.Param("sessionId")
-	if session := c.getSessionManager().GetSession(id); session != nil {
+	if session := c.getSessionManager().GetSession(id); session != nil && session.ID() == id {
 		return session.UserID(), string(session.Scope()), session.TeamID(), nil
 	}
 	if c.sessionRouteRepo != nil {
 		route, routeErr := c.sessionRouteRepo.Get(ctx.Request().Context(), id)
 		if route == nil && routeErr == nil && allowSharedRoute {
-			route, routeErr = getSharedSessionRoute(ctx.Request().Context(), c.sessionRouteRepo, id)
+			route, routeErr = getSharedSessionRoute(ctx, c.sessionRouteRepo, id)
 		}
 		if routeErr != nil {
 			return "", "", "", echo.NewHTTPError(http.StatusServiceUnavailable, "Failed to resolve session").SetInternal(routeErr)
 		}
-		if route != nil && route.Status != "templated" && route.UserID != "" {
+		if route != nil && route.SessionID == id && route.Status != "templated" && route.UserID != "" {
 			return route.UserID, route.Scope, route.TeamID, nil
 		}
 	}
 	return "", "", "", echo.NewHTTPError(http.StatusNotFound, "Session not found")
 }
 
-func (c *ShareController) canManage(ctx echo.Context) error {
-	owner, _, _, err := c.sessionIdentity(ctx, false)
+func (c *ShareController) settingsGrant(ctx echo.Context, permissions ...entities.Permission) (auth.ShareTarget, auth.ShareLookupGrant, error) {
+	owner, scope, team, err := c.sessionIdentity(ctx, false)
+	t := auth.ShareTarget{ID: ctx.Param("sessionId"), Owner: owner, Scope: scope, Team: team}
 	if err != nil {
-		return err
+		return t, auth.ShareLookupGrant{}, err
 	}
-	if !auth.UserOwnsSession(ctx, owner) {
-		return echo.NewHTTPError(http.StatusForbidden, "Only the owner can manage sharing")
+	for _, p := range permissions {
+		if g, ok := auth.AuthorizeShareSettings(ctx.Request().Context(), t, p); ok {
+			return t, g, nil
+		}
 	}
-	return nil
+	return t, auth.ShareLookupGrant{}, echo.NewHTTPError(http.StatusForbidden, "Sharing denied")
+}
+func shareError(err error) error {
+	if errors.Is(err, repositories.ErrShareNotFound) {
+		return echo.NewHTTPError(http.StatusNotFound, "Share not found")
+	}
+	if errors.Is(err, repositories.ErrShareConflict) {
+		return echo.NewHTTPError(http.StatusConflict, "Sharing changed")
+	}
+	return echo.NewHTTPError(http.StatusServiceUnavailable, "Sharing unavailable").SetInternal(err)
 }
 
 type sessionShareSettings struct {
@@ -107,7 +119,8 @@ func shareResponse(share *entities.SessionShare) map[string]interface{} {
 // CreateShare creates or replaces the sharing settings.
 func (c *ShareController) CreateShare(ctx echo.Context) error {
 	c.setCORSHeaders(ctx)
-	if err := c.canManage(ctx); err != nil {
+	target, lookup, err := c.settingsGrant(ctx, entities.PermissionShareCreate, entities.PermissionShareUpdate)
+	if err != nil {
 		return err
 	}
 	if c.sessionRouteRepo != nil {
@@ -129,18 +142,28 @@ func (c *ShareController) CreateShare(ctx echo.Context) error {
 	}
 	share := entities.NewSessionShare(ctx.Param("sessionId"), string(user.ID()))
 	share.Mode, share.TeamID = settings.Mode, settings.TeamID
-	if err := c.shareRepo.Save(share); err != nil {
-		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to save sharing settings").SetInternal(err)
+	request := ctx.Request().Context()
+	old, err := c.shareRepo.FindForChange(request, target.ID, lookup)
+	if err != nil && !errors.Is(err, repositories.ErrShareNotFound) {
+		return shareError(err)
+	}
+	grant, ok := auth.AuthorizeShareWrite(request, target, old, share)
+	if !ok {
+		return echo.NewHTTPError(http.StatusForbidden, "Sharing denied")
+	}
+	if err := c.shareRepo.Save(request, share, grant); err != nil {
+		return shareError(err)
 	}
 	return ctx.JSON(http.StatusOK, shareResponse(share))
 }
 
 func (c *ShareController) GetShare(ctx echo.Context) error {
 	c.setCORSHeaders(ctx)
-	if err := c.canManage(ctx); err != nil {
+	target, lookup, err := c.settingsGrant(ctx, entities.PermissionShareRead)
+	if err != nil {
 		return err
 	}
-	share, err := c.shareRepo.FindBySessionID(ctx.Param("sessionId"))
+	share, err := c.shareRepo.FindBySessionID(ctx.Request().Context(), target.ID, lookup)
 	if errors.Is(err, repositories.ErrShareNotFound) {
 		return echo.NewHTTPError(http.StatusNotFound, "Share not found for this session")
 	}
@@ -155,14 +178,21 @@ func (c *ShareController) GetShare(ctx echo.Context) error {
 
 func (c *ShareController) DeleteShare(ctx echo.Context) error {
 	c.setCORSHeaders(ctx)
-	if err := c.canManage(ctx); err != nil {
+	target, lookup, err := c.settingsGrant(ctx, entities.PermissionShareRevoke)
+	if err != nil {
 		return err
 	}
-	if err := c.shareRepo.Delete(ctx.Param("sessionId")); err != nil {
-		if errors.Is(err, repositories.ErrShareNotFound) {
-			return echo.NewHTTPError(http.StatusNotFound, "Share not found for this session")
-		}
-		return echo.NewHTTPError(http.StatusServiceUnavailable, "Failed to revoke sharing").SetInternal(err)
+	request := ctx.Request().Context()
+	current, err := c.shareRepo.FindForChange(request, target.ID, lookup)
+	if err != nil {
+		return shareError(err)
+	}
+	grant, ok := auth.AuthorizeShareRevoke(request, lookup, current)
+	if !ok {
+		return echo.NewHTTPError(http.StatusForbidden, "Sharing denied")
+	}
+	if err := c.shareRepo.Delete(request, target.ID, grant); err != nil {
+		return shareError(err)
 	}
 	return ctx.NoContent(http.StatusNoContent)
 }
@@ -178,42 +208,55 @@ func (c *ShareController) Access(ctx echo.Context) error {
 	if authz := auth.GetAuthorizationContext(ctx); authz != nil && authz.CanAccessResource(owner, scope, team) {
 		return ctx.JSON(http.StatusOK, map[string]string{"mode": "direct"})
 	}
-	if !mode.Valid() {
+	if !mode.Valid() || !c.recheck(ctx, owner, scope, team) {
 		return echo.NewHTTPError(http.StatusForbidden, "Session access denied")
 	}
 	return ctx.JSON(http.StatusOK, map[string]entities.SessionShareMode{"mode": mode})
 }
 
-func getSharedSessionRoute(ctx context.Context, repo repositories.SessionRouteRepository, sessionID string) (*repositories.SessionRoute, error) {
+func getSharedSessionRoute(ctx echo.Context, repo repositories.SessionRouteRepository, sessionID string) (*repositories.SessionRoute, error) {
 	reader, ok := repo.(interface {
-		GetSharedRoute(context.Context, string) (*repositories.SessionRoute, error)
+		GetSharedRoute(context.Context, string, auth.ShareRuntimeGrant) (*repositories.SessionRoute, error)
 	})
 	if !ok {
 		return nil, nil
 	}
-	route, err := reader.GetSharedRoute(ctx, sessionID)
+	grant, ok := ctx.Get(runtimeGrantKey).(auth.ShareRuntimeGrant)
+	if !ok {
+		return nil, nil
+	}
+	route, err := reader.GetSharedRoute(ctx.Request().Context(), sessionID, grant)
 	if route != nil && route.WorkloadIdentityProfile != "" {
 		return nil, nil
 	}
 	return route, err
 }
 
-func (c *ShareController) sharedMode(ctx echo.Context, sessionID string) entities.SessionShareMode {
-	user := auth.GetUserFromContext(ctx)
-	if user == nil || !user.HasPermission(entities.PermissionSessionRead) {
+const runtimeGrantKey = "session_share_runtime_grant"
+
+func (c *ShareController) sharedMode(ctx echo.Context, id string) entities.SessionShareMode {
+	req := ctx.Request()
+	lookup, ok := auth.AuthorizeShareView(req.Context(), id)
+	if !ok {
 		return ""
 	}
-	share, err := c.shareRepo.FindBySessionID(sessionID)
-	if err != nil || share == nil || !share.Mode.Valid() || share.IsExpired() {
+	g, ok := c.shareRepo.Runtime(req, id, lookup)
+	if !ok {
 		return ""
 	}
-	if share.TeamID != "" && !user.IsMemberOfTeam(share.TeamID) {
+	if prior, present := ctx.Get(runtimeGrantKey).(auth.ShareRuntimeGrant); present && prior != g {
 		return ""
 	}
-	if share.Mode == entities.ShareReadWrite && !user.HasPermission(entities.PermissionSessionUpdate) {
-		return entities.ShareReadOnly
+	ctx.Set(runtimeGrantKey, g)
+	return g.Mode()
+}
+
+func (c *ShareController) recheck(ctx echo.Context, owner, scope, team string) bool {
+	g, ok := ctx.Get(runtimeGrantKey).(auth.ShareRuntimeGrant)
+	if !ok {
+		return true
 	}
-	return share.Mode
+	return g.TargetMatches(owner, scope, team) && c.sharedMode(ctx, ctx.Param("sessionId")).Valid()
 }
 
 // allowsRuntime limits grants to chat data and prompts on one exact session.
@@ -265,7 +308,7 @@ func (c *ShareController) allowsRuntime(ctx echo.Context, sessionID string) bool
 		req.Body = io.NopCloser(bytes.NewReader(body))
 		req.ContentLength = int64(len(body))
 		req.Header.Del("Content-Length")
-		return true
+		return c.sharedMode(ctx, sessionID) == entities.ShareReadWrite
 	}
 	return false
 }
@@ -275,7 +318,11 @@ func (c *ShareController) RouteToSharedSession(ctx echo.Context) error {
 	shareToken := ctx.Param("shareToken")
 
 	// Find share by token
-	share, err := c.shareRepo.FindByToken(shareToken)
+	grant, ok := auth.AuthorizeLegacyShare(ctx.Request(), shareToken)
+	if !ok {
+		return echo.NewHTTPError(http.StatusForbidden, "Shared sessions are read-only")
+	}
+	share, err := c.shareRepo.FindByToken(ctx.Request(), shareToken, grant)
 	if err != nil || share == nil || share.Mode != "" {
 		return echo.NewHTTPError(http.StatusNotFound, "Invalid share token")
 	}
@@ -287,15 +334,14 @@ func (c *ShareController) RouteToSharedSession(ctx echo.Context) error {
 
 	// Get session
 	session := c.getSessionManager().GetSession(share.SessionID())
-	if session == nil {
+	if session == nil || session.ID() != share.SessionID() || share.Token() != shareToken {
 		return echo.NewHTTPError(http.StatusNotFound, "Session not found")
 	}
 
-	// Only allow read-only methods (GET, HEAD) for shared sessions
-	if ctx.Request().Method != http.MethodGet && ctx.Request().Method != http.MethodHead && ctx.Request().Method != http.MethodOptions {
-		return echo.NewHTTPError(http.StatusForbidden, "Shared sessions are read-only")
+	valid := func() bool {
+		current, err := c.shareRepo.FindByToken(ctx.Request(), shareToken, grant)
+		return err == nil && current != nil && current.SessionID() == share.SessionID() && current.Token() == shareToken && current.Mode == "" && !current.IsExpired()
 	}
-
 	// Skip auth check for OPTIONS requests
 	if ctx.Request().Method == http.MethodOptions {
 		c.setCORSHeaders(ctx)
@@ -306,6 +352,9 @@ func (c *ShareController) RouteToSharedSession(ctx echo.Context) error {
 		route, routeErr := c.sessionRouteRepo.Get(ctx.Request().Context(), share.SessionID())
 		if routeErr != nil {
 			return echo.NewHTTPError(http.StatusServiceUnavailable, "Failed to resolve shared session runtime").SetInternal(routeErr)
+		}
+		if route != nil && (route.SessionID != share.SessionID() || route.WorkloadIdentityProfile != "") {
+			return echo.ErrForbidden
 		}
 		if route != nil && route.Transport == repositories.SessionRouteTransportDirectRuntime {
 			if c.runtimeTunnel == nil || !c.runtimeTunnel.IsConnected(ctx.Request().Context(), route.SessionID) {
@@ -326,6 +375,10 @@ func (c *ShareController) RouteToSharedSession(ctx echo.Context) error {
 				return echo.NewHTTPError(http.StatusInternalServerError, "Failed to build shared runtime request")
 			}
 			req.Header = ctx.Request().Header.Clone()
+			stripShareCredentials(req.Header)
+			if !valid() {
+				return echo.ErrForbidden
+			}
 			resp, tunnelErr := c.runtimeTunnel.Do(ctx.Request().Context(), route.SessionID, route.SessionID, route.RemoteSessionID, req)
 			if tunnelErr != nil {
 				return echo.NewHTTPError(http.StatusBadGateway, tunnelErr.Error())
@@ -379,7 +432,7 @@ func (c *ShareController) RouteToSharedSession(ctx echo.Context) error {
 		}
 		// Add header to indicate this is a shared session access
 		req.Header.Set("X-Shared-Session", "true")
-		req.Header.Set("X-Share-Token", shareToken)
+		stripShareCredentials(req.Header)
 	}
 
 	originalModifyResponse := proxy.ModifyResponse
@@ -405,10 +458,13 @@ func (c *ShareController) RouteToSharedSession(ctx echo.Context) error {
 	}
 
 	proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
-		log.Printf("Proxy error for shared session %s (token: %s): %v", share.SessionID(), shareToken, err)
+		log.Printf("Proxy error for shared session %s", share.SessionID())
 		http.Error(w, "Bad Gateway", http.StatusBadGateway)
 	}
 
+	if !valid() {
+		return echo.ErrForbidden
+	}
 	proxy.ServeHTTP(w, req)
 	return nil
 }
@@ -420,4 +476,10 @@ func (c *ShareController) setCORSHeaders(ctx echo.Context) {
 	ctx.Response().Header().Set("Access-Control-Allow-Headers", "Origin, Content-Type, Accept, Authorization, X-Requested-With, X-Forwarded-For, X-Forwarded-Proto, X-Forwarded-Host, X-API-Key")
 	ctx.Response().Header().Set("Access-Control-Allow-Credentials", "true")
 	ctx.Response().Header().Set("Access-Control-Max-Age", "86400")
+}
+
+func stripShareCredentials(h http.Header) {
+	for _, k := range []string{"Authorization", "Cookie", "X-API-Key", "X-Share-Token"} {
+		h.Del(k)
+	}
 }

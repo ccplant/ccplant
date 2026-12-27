@@ -74,3 +74,30 @@ func TestSimpleAuthServiceRejectsSuspendedPersistedLocalUser(t *testing.T) {
 		t.Fatal("suspended user's existing token authenticated")
 	}
 }
+
+func TestAPITokenShareAdminCompatibility(t *testing.T) {
+	local, err := entities.NewLocalUser("operator", "Operator", "", entities.RoleAdmin, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, legacy := range []bool{false, true} {
+		svc := NewSimpleAuthService()
+		svc.SetLocalUserRepository(localUserRepoStub{user: local})
+		token := entities.NewAPIToken("tok", "apt_share", "apt_shar", "test", entities.APITokenScopeUser, local.ID, "", []entities.Permission{entities.PermissionAdmin}, nil, "admin")
+		if legacy {
+			token.MarkLegacySharePermissions()
+		}
+		if err := svc.LoadAPIToken(context.Background(), token); err != nil {
+			t.Fatal(err)
+		}
+		got, err := svc.ValidateAPIKey(context.Background(), "apt_share")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, op := range entities.SharePermissions() {
+			if got.HasPermission(op) != legacy {
+				t.Fatalf("legacy=%v, unexpected permission %s", legacy, op)
+			}
+		}
+	}
+}
