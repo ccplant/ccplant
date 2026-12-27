@@ -366,9 +366,20 @@ func (h *Handler) sandboxDomains(c echo.Context) error {
 		return unsupported(c, "sandbox domains are not supported")
 	}
 	id := c.Param("sessionId")
-	domains, err := reader.GetSessionSandboxDomains(auth.WithSandboxDomainRuntimeRead(c.Request().Context(), id), id)
+	session := h.manager.GetSession(id)
+	if session == nil {
+		return echo.NewHTTPError(http.StatusNotFound)
+	}
+	runtimeCtx, authorized := auth.SandboxDomainManagerRead(c.Request(), session, h.tokenHash)
+	if !authorized {
+		return echo.NewHTTPError(http.StatusForbidden)
+	}
+	domains, err := reader.GetSessionSandboxDomains(runtimeCtx, id)
 	if err != nil {
 		return internalError(c, err)
+	}
+	if !auth.SandboxDomainRuntimeMatches(runtimeCtx, auth.SandboxDomainSessionTarget(h.manager.GetSession(id))) {
+		return echo.NewHTTPError(http.StatusConflict)
 	}
 	return c.JSON(http.StatusOK, domains)
 }

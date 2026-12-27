@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/labstack/echo/v4"
@@ -33,6 +34,9 @@ type SandboxDomainTarget struct {
 }
 
 func SandboxPolicyDomainTarget(policy *entities.SandboxPolicy) SandboxDomainTarget {
+	if policy == nil {
+		return SandboxDomainTarget{}
+	}
 	return SandboxDomainTarget{
 		ID: policy.ID(), Owner: policy.OwnerID(), Scope: string(policy.Scope()),
 		Team: policy.TeamID(), CreatedAt: policy.CreatedAt(), UpdatedAt: policy.UpdatedAt(),
@@ -74,7 +78,7 @@ func authorizeSandboxDomain(ctx context.Context, permission entities.Permission,
 
 	identity := actor.snapshot.storage
 	session := permission == entities.PermissionSandboxDomainReadSession
-	if !session && actor.snapshot.teamOnly && target.Scope != string(entities.ScopeTeam) {
+	if actor.snapshot.teamOnly && target.Scope != string(entities.ScopeTeam) {
 		return sandboxDomainGrant{}, false
 	}
 	var allowed bool
@@ -167,7 +171,7 @@ func AuthorizeSandboxPolicyDomainsRebind(ctx context.Context, policy *entities.S
 			(scope == entities.ScopeTeam && !canAccessTeam(policy.TeamID())) {
 			return SandboxPolicyDomainsRebindGrant{}, false
 		}
-	} else if !owns(policy.OwnerID()) {
+	} else if policy.Scope() != entities.ScopeUser || !owns(policy.OwnerID()) {
 		return SandboxPolicyDomainsRebindGrant{}, false
 	}
 	return SandboxPolicyDomainsRebindGrant{request: identity, from: SandboxPolicyDomainTarget(policy), scope: scope, owner: owner, team: team}, true
@@ -191,6 +195,9 @@ type sandboxDomainCollectionKey struct{}
 type sandboxDomainCollection struct{ marker byte }
 
 func WithSandboxDomainCollection(ctx context.Context) context.Context {
+	if _, public := AuthenticatedPrincipalFromContext(ctx); public || ctx.Err() != nil {
+		return ctx
+	}
 	return context.WithValue(ctx, sandboxDomainCollectionKey{}, &sandboxDomainCollection{})
 }
 
@@ -201,13 +208,14 @@ type SandboxDomainCollectGrant struct {
 }
 
 type SandboxDomainMergeGrant struct {
-	collection SandboxDomainCollectGrant
-	current    func(context.Context) SandboxDomainSource
+	collection      SandboxDomainCollectGrant
+	current         func(context.Context) SandboxDomainSource
+	allowed, denied []string
 }
 
 func AuthorizeSandboxDomainCollection(ctx context.Context, source SandboxDomainSource, policy *entities.SandboxPolicy) (SandboxDomainCollectGrant, bool) {
-	collection, ok := ctx.Value(sandboxDomainCollectionKey{}).(*sandboxDomainCollection)
-	if !ok || source.Runtime.ID == "" || source.PolicyID != policy.ID() {
+	collection, ok := sandboxCollection(ctx)
+	if !ok || ctx.Err() != nil || policy == nil || source.PolicyID == "" || source.Runtime.ID == "" || source.PolicyID != policy.ID() {
 		return SandboxDomainCollectGrant{}, false
 	}
 	if source.PolicyVersion != "" {
@@ -223,29 +231,27 @@ func AuthorizeSandboxDomainCollection(ctx context.Context, source SandboxDomainS
 	return SandboxDomainCollectGrant{collection: collection, source: source, policy: SandboxPolicyDomainTarget(policy)}, true
 }
 
-func (g SandboxDomainCollectGrant) Complete(ctx context.Context, current func(context.Context) SandboxDomainSource) (SandboxDomainMergeGrant, bool) {
-	collection, ok := ctx.Value(sandboxDomainCollectionKey{}).(*sandboxDomainCollection)
-	if !ok || collection != g.collection || current == nil || current(ctx) != g.source {
+func (g SandboxDomainCollectGrant) Complete(ctx context.Context, current func(context.Context) SandboxDomainSource, allowed, denied []string) (SandboxDomainMergeGrant, bool) {
+	collection, ok := sandboxCollection(ctx)
+	if !ok || ctx.Err() != nil || collection != g.collection || current == nil || current(ctx) != g.source {
 		return SandboxDomainMergeGrant{}, false
 	}
-	return SandboxDomainMergeGrant{collection: g, current: current}, true
+	return SandboxDomainMergeGrant{collection: g, current: current, allowed: slices.Clone(allowed), denied: slices.Clone(denied)}, true
 }
 
 func (g SandboxDomainMergeGrant) Matches(ctx context.Context, policy SandboxDomainTarget) bool {
+	collection, ok := sandboxCollection(ctx)
+	return ok && ctx.Err() == nil && g.current != nil && collection == g.collection.collection && g.collection.policy == policy && g.current(ctx) == g.collection.source
+}
+
+// Observations returns copies of the verdicts captured for this runtime.
+// A caller cannot attach an independent batch to the publication grant.
+func (g SandboxDomainMergeGrant) Observations() (allowed, denied []string) {
+	return slices.Clone(g.allowed), slices.Clone(g.denied)
+}
+
+func sandboxCollection(ctx context.Context) (*sandboxDomainCollection, bool) {
 	collection, ok := ctx.Value(sandboxDomainCollectionKey{}).(*sandboxDomainCollection)
-	return ok && collection == g.collection.collection && g.collection.policy == policy && g.current(ctx) == g.collection.source
-}
-
-type sandboxDomainRuntimeReadKey struct{}
-type sandboxDomainRuntimeReadGrant struct{ runtimeID string }
-
-// WithSandboxDomainRuntimeRead is called after the public read grant or the
-// private manager transport has authenticated and selected the local runtime.
-func WithSandboxDomainRuntimeRead(ctx context.Context, id string) context.Context {
-	return context.WithValue(ctx, sandboxDomainRuntimeReadKey{}, sandboxDomainRuntimeReadGrant{runtimeID: id})
-}
-
-func SandboxDomainRuntimeReadAuthorized(ctx context.Context, id string) bool {
-	grant, ok := ctx.Value(sandboxDomainRuntimeReadKey{}).(sandboxDomainRuntimeReadGrant)
-	return ok && id != "" && grant.runtimeID == id
+	_, public := AuthenticatedPrincipalFromContext(ctx)
+	return collection, ok && !public && ctx.Err() == nil
 }

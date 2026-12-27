@@ -226,6 +226,8 @@ type sandboxDomainTestManager struct {
 	called string
 }
 
+func (m *sandboxDomainTestManager) GetSession(string) entities.Session { return &proxyTestSession{} }
+
 func (m *sandboxDomainTestManager) GetSessionSandboxDomains(_ context.Context, id string) (*repositories.SandboxDomains, error) {
 	m.called = id
 	return &repositories.SandboxDomains{Allowed: []string{"ok.example"}, Denied: []string{"audit.example"}}, nil

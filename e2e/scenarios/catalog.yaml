@@ -325,7 +325,7 @@ scenarios:
     timeout: 2m
   - id: api.auth.sandbox-domain-permissions
     category: auth
-    description: Sandbox Domain の操作別権限、新規トークンでの旧権限の拒否、トークン失効を確認する
+    description: Sandbox Domain の操作別権限、新規トークンでの旧権限の拒否、失効済み書込者と有効な同時置換の競合を確認する
     kind: go-test
     package: ./scenarios/api
     test: TestSandboxDomainPermissions

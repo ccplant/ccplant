@@ -34,6 +34,9 @@ func (m *KubernetesSessionManager) GetSessionSandboxDomains(ctx context.Context,
 	if session == nil {
 		return nil, fmt.Errorf("session not found: %s", id)
 	}
+	if !auth.SandboxDomainRuntimeMatches(ctx, auth.SandboxDomainSessionTarget(session)) {
+		return nil, fmt.Errorf("sandbox runtime changed")
+	}
 	ks, ok := session.(*KubernetesSession)
 	if !ok {
 		return nil, fmt.Errorf("sandbox domains unavailable for session type")
@@ -62,7 +65,7 @@ func (m *KubernetesSessionManager) GetSessionSandboxDomains(ctx context.Context,
 	if domains.Denied == nil {
 		domains.Denied = []string{}
 	}
-	if m.GetSession(id) != session {
+	if m.GetSession(id) != session || !auth.SandboxDomainRuntimeMatches(ctx, auth.SandboxDomainSessionTarget(session)) {
 		return nil, fmt.Errorf("session changed during the domain read")
 	}
 	return &domains, nil
