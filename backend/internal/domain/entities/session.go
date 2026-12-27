@@ -294,6 +294,7 @@ type RepositoryInfo struct {
 
 // RunServerRequest contains parameters needed to run an agentapi server
 type RunServerRequest struct {
+	SlackSimulation bool `json:"-"`
 	// TriggerExecutionID binds a signed remote /start request to its persisted
 	// admission claim. It is internal and distinct from the requested session ID.
 	TriggerExecutionID string `json:"-"`

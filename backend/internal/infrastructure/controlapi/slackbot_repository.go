@@ -89,6 +89,7 @@ func slackBotEntity(response *slackbot.SlackBotResponse) *entities.SlackBot {
 	bot := entities.NewSlackBot(response.ID, response.Name, response.UserID)
 	bot.SetOwnership(response.Scope, response.UserID, response.TeamID)
 	bot.SetTeams(response.Teams)
+	bot.SetRevision(response.Revision)
 	bot.SetStatus(response.Status)
 	bot.SetBotTokenSecretName(response.BotTokenSecretName)
 	bot.SetBotTokenSecretKey(response.BotTokenSecretKey)
@@ -118,6 +119,7 @@ func slackbotSessionConfig(config *slackbot.SlackBotSessionConfig) *entities.Web
 	result.SetTags(config.Tags)
 	result.SetEnvironment(config.Environment)
 	result.SetSessionProfileID(config.SessionProfileID)
+	result.SetWorkspaceSelector(config.WorkspaceSelector)
 	if config.Params != nil {
 		result.SetParams(&entities.SessionParams{Pool: config.Params.Pool, ManagerID: config.Params.ManagerID, AgentType: config.Params.AgentType, Model: config.Params.Model, Oneshot: config.Params.Oneshot, AuthProxy: config.Params.AuthProxy, RepoFullName: config.Params.RepoFullName, CredentialSource: config.Params.CredentialSource})
 	}

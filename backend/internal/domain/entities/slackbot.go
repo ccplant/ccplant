@@ -20,6 +20,7 @@ const (
 // Each SlackBot corresponds to a Slack App installation (one bot token).
 // In Socket Mode, events are received via WebSocket rather than HTTP webhook.
 type SlackBot struct {
+	revision                string
 	id                      string
 	name                    string
 	userID                  string
@@ -443,4 +444,10 @@ type ErrSlackBotNotFound struct {
 
 func (e ErrSlackBotNotFound) Error() string {
 	return fmt.Sprintf("slackbot not found: %s", e.ID)
+}
+
+func (s *SlackBot) Revision() string     { return s.revision }
+func (s *SlackBot) SetRevision(v string) { s.revision = v }
+func (s *SlackBot) ValidOwner() bool {
+	return s != nil && s.ID() != "" && s.UserID() != "" && s.UserID() != "anonymous" && (s.Scope() == ScopeUser && s.TeamID() == "" || s.Scope() == ScopeTeam && s.TeamID() != "")
 }

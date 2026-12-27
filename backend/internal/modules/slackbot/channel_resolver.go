@@ -57,8 +57,16 @@ func (r *SlackChannelResolver) GetSettingsSecretValue(ctx context.Context, setti
 	if err != nil {
 		return "", fmt.Errorf("failed to load settings secret: %w", err)
 	}
+	if settings == nil || settings.Name() != settingsName || secretID == "" || key == "" {
+		return "", fmt.Errorf("invalid Slack credential target")
+	}
 	for _, secret := range settings.SecretSettings() {
 		if secret.ID == secretID {
+			for _, projection := range secret.Projections {
+				if projection.Key == key {
+					return "", fmt.Errorf("projected Slack credential denied")
+				}
+			}
 			value, ok := secret.Values[key]
 			if !ok || value == "" {
 				return "", fmt.Errorf("key %q not found in settings secret", key)

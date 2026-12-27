@@ -399,7 +399,7 @@ func attachStoragePrincipal(c echo.Context, authzCtx *AuthorizationContext) {
 			}
 			actor.snapshot.tokenService = authzCtx.IsServiceAccount()
 			actor.snapshot.tokenDelegation = user.TokenDelegationCheck()
-			for _, op := range append(entities.WebhookPermissions(), entities.SchedulePermissions()...) {
+			for _, op := range append(append(entities.WebhookPermissions(), entities.SchedulePermissions()...), entities.SlackBotPermissions()...) {
 				if user.HasPermission(op) {
 					actor.snapshot.permissions = append(actor.snapshot.permissions, op)
 				}

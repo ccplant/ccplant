@@ -13,8 +13,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"github.com/takutakahashi/agentapi-proxy/internal/modules/schedule"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/services"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
+	"github.com/takutakahashi/agentapi-proxy/pkg/config"
 )
 
 // --- Mock SlackBot repository ---
@@ -157,33 +160,8 @@ func makeSlackBotEchoContextWithTeams(t *testing.T, method, path string, body in
 	c := e.NewContext(req, rec)
 	if userID != "" {
 		user := entities.NewUser(entities.UserID(userID), entities.UserTypeAPIKey, userID)
-		c.Set("internal_user", user)
-
-		authzCtx := &auth.AuthorizationContext{
-			User: user,
-			PersonalScope: auth.PersonalScopeAuth{
-				UserID:    userID,
-				CanCreate: true,
-				CanRead:   true,
-				CanUpdate: true,
-				CanDelete: true,
-			},
-			TeamScope: auth.TeamScopeAuth{
-				Teams:           teamIDs,
-				TeamPermissions: make(map[string]auth.TeamPermissions),
-				IsAdmin:         false,
-			},
-		}
-		for _, tid := range teamIDs {
-			authzCtx.TeamScope.TeamPermissions[tid] = auth.TeamPermissions{
-				TeamID:    tid,
-				CanCreate: true,
-				CanRead:   true,
-				CanUpdate: true,
-				CanDelete: true,
-			}
-		}
-		c.Set("authz_context", authzCtx)
+		user.SetResolvedTeamIDs(teamIDs)
+		authenticateBotFixture(t, c, user)
 	}
 	return c, rec
 }
@@ -332,9 +310,16 @@ func TestCreateSlackBot_Unauthenticated(t *testing.T) {
 	assertHTTPError(t, err, http.StatusUnauthorized)
 }
 
+type fixtureReferences struct{}
+
+func (fixtureReferences) ValidateAutomation(_ context.Context, _ string, _ string, _ entities.ResourceScope, _ string, _, after schedule.SessionConfig, _ bool) ([]string, bool) {
+	return nil, after.SessionProfileID == "profile-slack" && after.Params != nil && after.Params.Pool == "pool-a" && after.Params.ManagerID == "manager-a"
+}
+
 func TestCreateSlackBot_WithAllOptionalFields(t *testing.T) {
 	repo := newMockSlackBotRepository()
-	controller := NewSlackBotController(repo)
+	controller := NewSlackBotController(repo, Connection{Name: "my-k8s-secret", Key: "xoxb-token"})
+	controller.refs = fixtureReferences{}
 
 	c, rec := makeSlackBotEchoContext(t, http.MethodPost, "/slackbots", CreateSlackBotRequest{
 		Name:                "Full Bot",
@@ -568,33 +553,8 @@ func makeSlackBotEchoContextWithQuery(t *testing.T, path string, userID string, 
 	c := e.NewContext(req, rec)
 	if userID != "" {
 		user := entities.NewUser(entities.UserID(userID), entities.UserTypeAPIKey, userID)
-		c.Set("internal_user", user)
-
-		authzCtx := &auth.AuthorizationContext{
-			User: user,
-			PersonalScope: auth.PersonalScopeAuth{
-				UserID:    userID,
-				CanCreate: true,
-				CanRead:   true,
-				CanUpdate: true,
-				CanDelete: true,
-			},
-			TeamScope: auth.TeamScopeAuth{
-				Teams:           teamIDs,
-				TeamPermissions: make(map[string]auth.TeamPermissions),
-				IsAdmin:         false,
-			},
-		}
-		for _, tid := range teamIDs {
-			authzCtx.TeamScope.TeamPermissions[tid] = auth.TeamPermissions{
-				TeamID:    tid,
-				CanCreate: true,
-				CanRead:   true,
-				CanUpdate: true,
-				CanDelete: true,
-			}
-		}
-		c.Set("authz_context", authzCtx)
+		user.SetResolvedTeamIDs(teamIDs)
+		authenticateBotFixture(t, c, user)
 	}
 	return c, rec
 }
@@ -800,4 +760,74 @@ func TestWorkerSecretRegistrationDenied(t *testing.T) {
 	resolver := NewSlackChannelResolver(nil, "ns")
 	_, err := resolver.GetBotToken(context.Background(), name, "bot-token")
 	require.Error(t, err)
+}
+
+type botAuthFixture struct {
+	services.AuthService
+	user *entities.User
+}
+
+func (a botAuthFixture) ValidateAPIKey(context.Context, string) (*entities.User, error) {
+	return a.user, nil
+}
+func authenticateBotFixture(t *testing.T, c echo.Context, user *entities.User) {
+	t.Helper()
+	c.Request().Header.Set("X-API-Key", "fixture")
+	require.NoError(t, auth.AuthMiddleware(&config.Config{}, botAuthFixture{user: user})(func(echo.Context) error { return nil })(c))
+}
+
+func TestSlackBotOperationIsolation(t *testing.T) {
+	repo := newMockSlackBotRepository()
+	bot := entities.NewSlackBot("bot", "fixture", "owner")
+	bot.SetAllowedUserIDs([]string{"U1"})
+	bot.SetSettingsSecret("existing", "bot-token", "app-token")
+	require.NoError(t, repo.Create(context.Background(), bot))
+	controller := NewSlackBotController(repo)
+	actor := func(body any, perms ...entities.Permission) (echo.Context, *httptest.ResponseRecorder) {
+		c, r := makeSlackBotEchoContext(t, http.MethodPut, "/slackbots/bot", body, "")
+		u := entities.NewUser("owner", entities.UserTypeAPIKey, "owner")
+		u.MarkNamedAPIToken()
+		u.SetPermissions(perms)
+		authenticateBotFixture(t, c, u)
+		c.SetParamNames("id")
+		c.SetParamValues("bot")
+		return c, r
+	}
+	c, _ := actor(nil, entities.PermissionSessionCreate, entities.PermissionSessionRead)
+	require.Error(t, controller.GetSlackBot(c))
+	c, r := actor(nil, entities.PermissionSlackBotRead)
+	require.NoError(t, controller.GetSlackBot(c))
+	require.NotContains(t, r.Body.String(), "existing")
+	require.NotContains(t, r.Body.String(), "U1")
+	c, r = actor(nil, entities.PermissionSlackBotRead, entities.PermissionSlackBotIdentities)
+	require.NoError(t, controller.GetSlackBot(c))
+	require.Contains(t, r.Body.String(), "U1")
+	require.NotContains(t, r.Body.String(), "existing")
+	c, _ = actor(map[string]any{"allowed_user_ids": []string{"U2"}}, entities.PermissionSlackBotUpdate)
+	require.Error(t, controller.UpdateSlackBot(c))
+	c, _ = actor(map[string]any{"name": "renamed"}, entities.PermissionSlackBotUpdate)
+	require.NoError(t, controller.UpdateSlackBot(c))
+	got, err := repo.Get(context.Background(), "bot")
+	require.NoError(t, err)
+	require.Equal(t, "existing", got.SettingsSecretID())
+	require.Equal(t, []string{"U1"}, got.AllowedUserIDs())
+	c, _ = actor(map[string]any{"dry_run": false, "event": SlackEvent{Type: "app_mention", User: "U1", Channel: "C1", Ts: "1.0"}}, entities.PermissionSlackBotSimulate)
+	require.Error(t, controller.SimulateSlackBot(c))
+}
+
+func TestSlackBotLaunchReferences(t *testing.T) {
+	bot := entities.NewSlackBot("id", "test", "owner")
+	cfg := entities.NewWebhookSessionConfig()
+	cfg.SetParams(&entities.SessionParams{RepoFullName: "org/configured", Pool: "pool"})
+	bot.SetSessionConfig(cfg)
+	req := entities.StartRequest{Params: &entities.SessionParams{RepoFullName: "org/configured", Pool: "pool"}, Tags: map[string]string{"repository": "org/configured"}}
+	require.True(t, MatchesLaunch(bot, req, false))
+	req.Params.Pool = "other"
+	require.False(t, MatchesLaunch(bot, req, false))
+	req.Params.Pool = "pool"
+	req.Params.RepoFullName = "org/other"
+	require.False(t, MatchesLaunch(bot, req, false))
+	req.Params.RepoFullName = "org/configured"
+	req.Tags["repository"] = "org/other"
+	require.False(t, MatchesLaunch(bot, req, false))
 }

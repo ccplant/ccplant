@@ -103,8 +103,11 @@ func TestTriggerStartBindsSignedIdentity(t *testing.T) {
 			body := `{"scope":"user","team_id":"other/team","tags":{"schedule_id":"forged","webhook_id":"forged","slackbot_id":"forged"},"params":{"oneshot":true}}`
 			options := []SessionControllerOption{WithScheduleExecutionManager(allowScheduleStart{})}
 			if origin == "slackbot_id" {
-				body = `{"scope":"user","team_id":"other/team","tags":{"schedule_id":"forged","webhook_id":"forged","slackbot_id":"forged","slack_channel":"C1","slack_thread_ts":"1.2","slack_workspace_id":"T1","slack_member_id":"U1","slack_delivery_transport":"worker-rpc-v1"},"params":{"oneshot":true}}`
+				body = `{"scope":"user","team_id":"other/team","tags":{"schedule_id":"forged","webhook_id":"forged","slackbot_id":"forged","slackbot_revision":"r1","slack_channel":"C1","slack_thread_ts":"1.2","slack_workspace_id":"T1","slack_member_id":"U1","slack_delivery_transport":"worker-rpc-v1"},"params":{"oneshot":true}}`
 				bot := entities.NewSlackBot("bot", "bot", "owner")
+				bot.SetRevision("r1")
+				claims.SlackBotRevision = "r1"
+				claims.SlackRequestHash = slackBodyDigest(t, body)
 				bot.SetOwnership(entities.ScopeTeam, "owner", "org/team")
 				bot.SetAllowedUserIDs([]string{"U1"})
 				options = append(options, WithSlackBotRepository(&triggerSlackBotRepo{bot: bot}))
@@ -144,8 +147,11 @@ func TestTriggerStartBindsSignedIdentity(t *testing.T) {
 
 func TestSlackTriggerStartRejectsUnverifiedAssignment(t *testing.T) {
 	claims := executiontoken.ExecutionClaims{SessionID: "session", SlackBotID: "bot", UserID: "owner", Scope: entities.ScopeTeam, TeamID: "org/team", Teams: []string{"org/team"}}
-	body := `{"tags":{"slack_channel":"C1","slack_thread_ts":"1.2","slack_workspace_id":"T1","slack_member_id":"U1","slack_delivery_transport":"worker-rpc-v1"}}`
+	body := `{"tags":{"slackbot_revision":"r1","slack_channel":"C1","slack_thread_ts":"1.2","slack_workspace_id":"T1","slack_member_id":"U1","slack_delivery_transport":"worker-rpc-v1"}}`
 	bot := entities.NewSlackBot("bot", "bot", "owner")
+	bot.SetRevision("r1")
+	claims.SlackBotRevision = "r1"
+	claims.SlackRequestHash = slackBodyDigest(t, body)
 	bot.SetOwnership(entities.ScopeTeam, "owner", "org/team")
 	bot.SetAllowedUserIDs([]string{"U2"})
 
@@ -186,6 +192,7 @@ func TestSlackHomeTriggerStartAcceptsVerifiedIdentityWithoutPersistedBot(t *test
 		SessionID: "session", SlackBotID: "slack-home:owner", UserID: "owner", Scope: entities.ScopeUser,
 	}
 	body := `{"tags":{"slack_channel":"D1","slack_thread_ts":"1.2","slack_workspace_id":"T1","slack_member_id":"U1","slack_delivery_transport":"worker-rpc-v1"},"params":{"oneshot":true}}`
+	claims.SlackRequestHash = slackBodyDigest(t, body)
 	e := echo.New()
 	request := httptest.NewRequest(http.MethodPost, "/start", strings.NewReader(body))
 	request.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
@@ -218,6 +225,7 @@ func TestSlackHomeTriggerStartRejectsMismatchedSyntheticBot(t *testing.T) {
 		SessionID: "session", SlackBotID: "slack-home:other", UserID: "owner", Scope: entities.ScopeUser,
 	}
 	body := `{"tags":{"slack_channel":"D1","slack_thread_ts":"1.2","slack_workspace_id":"T1","slack_member_id":"U1","slack_delivery_transport":"worker-rpc-v1"}}`
+	claims.SlackRequestHash = slackBodyDigest(t, body)
 	e := echo.New()
 	request := httptest.NewRequest(http.MethodPost, "/start", strings.NewReader(body))
 	request.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
@@ -277,4 +285,25 @@ func TestWebhookStartBoundToBodyAndRevision(t *testing.T) {
 	f.used, f.change = false, true
 	require.False(t, c.admitWebhook(t.Context(), x, req))
 	require.False(t, c.admitWebhook(t.Context(), x, req))
+}
+
+func slackBodyDigest(t *testing.T, body string) string {
+	t.Helper()
+	var request entities.StartRequest
+	require.NoError(t, json.Unmarshal([]byte(body), &request))
+	return executiontoken.WebhookRequestDigest(request)
+}
+
+func TestSlackTriggerRevision(t *testing.T) {
+	bot := entities.NewSlackBot("bot", "fixture", "owner")
+	bot.SetRevision("v1")
+	controller := NewSessionController(triggerIdentityManager{}, &triggerIdentityCreator{}, WithSlackBotRepository(&triggerSlackBotRepo{bot: bot}))
+	req := entities.StartRequest{Tags: map[string]string{"slack_channel": "C1", "slack_thread_ts": "1.0", "slack_delivery_transport": "worker-rpc-v1", "slack_workspace_id": "T1", "slack_member_id": "U1", "slackbot_revision": "v1"}}
+	claims := executiontoken.ExecutionClaims{SlackBotID: "bot", UserID: "owner", Scope: entities.ScopeUser, SlackBotRevision: "v1", SlackRequestHash: executiontoken.WebhookRequestDigest(req)}
+	require.NoError(t, controller.authorizeSlackTrigger(t.Context(), claims, req))
+	bot.SetStatus(entities.SlackBotStatusPaused)
+	require.Error(t, controller.authorizeSlackTrigger(t.Context(), claims, req))
+	bot.SetStatus(entities.SlackBotStatusActive)
+	bot.SetRevision("v2")
+	require.Error(t, controller.authorizeSlackTrigger(t.Context(), claims, req))
 }

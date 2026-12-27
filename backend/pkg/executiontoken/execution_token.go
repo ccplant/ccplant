@@ -15,6 +15,10 @@ import (
 // ExecutionClaims authorizes a schedule, webhook, or SlackBot call to the normal session
 // creation API. It carries identity, not session configuration.
 type ExecutionClaims struct {
+	SlackBotRevision   string                 `json:"slackbot_revision,omitempty"`
+	SlackRequestHash   string                 `json:"slack_request_hash,omitempty"`
+	SlackSimulation    bool                   `json:"slack_simulation,omitempty"`
+	SlackDryRun        bool                   `json:"slack_dry_run,omitempty"`
 	ScheduleID         string                 `json:"schedule_id,omitempty"`
 	SlackBotID         string                 `json:"slackbot_id,omitempty"`
 	WebhookID          string                 `json:"webhook_id,omitempty"`

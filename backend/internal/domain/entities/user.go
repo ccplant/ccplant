@@ -517,7 +517,7 @@ func (u *User) Activate() error {
 
 // HasPermission checks if the user has a specific permission
 func (u *User) HasPermission(permission Permission) bool {
-	if slices.Contains(WebhookPermissions(), permission) || slices.Contains(SchedulePermissions(), permission) {
+	if slices.Contains(SlackBotPermissions(), permission) || slices.Contains(WebhookPermissions(), permission) || slices.Contains(SchedulePermissions(), permission) {
 		return !u.namedAPIToken || slices.Contains(u.permissions, permission)
 	}
 	if slices.Contains(RunnerPermissions(), permission) {

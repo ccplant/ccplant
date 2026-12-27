@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	runnercore "github.com/takutakahashi/agentapi-proxy/internal/core/sessionrunner"
 	"io"
 	"log"
 	"net/http"
@@ -16,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
+	runnercore "github.com/takutakahashi/agentapi-proxy/internal/core/sessionrunner"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/settingsaccess"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
@@ -110,7 +110,7 @@ func (s *SlackPostingController) bind(ctx context.Context, id, principal string,
 
 func (s *SlackPostingController) authorizedBot(ctx context.Context, grant slackPostingGrant) (*entities.SlackBot, error) {
 	bot, err := s.bots.Get(ctx, grant.Policy.SlackBotID)
-	if err != nil || bot == nil || bot.Status() != entities.SlackBotStatusActive {
+	if err != nil || !bot.ValidOwner() || bot.ID() != grant.Policy.SlackBotID || bot.Status() != entities.SlackBotStatusActive {
 		return nil, echo.ErrForbidden
 	}
 	if bot.Scope() == entities.ScopeTeam {

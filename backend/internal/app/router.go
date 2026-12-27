@@ -403,6 +403,7 @@ func NewRouter(e *echo.Echo, server *Server) *Router {
 			WithSettingsRepository(server.settingsRepo).
 			WithSessionProfileRepository(server.sessionProfileRepo).
 			WithSlackBots(slackBotRepo, slackResolver).
+			WithSlackConnection(slackbot.Connection{Name: cfg.KubernetesSession.SlackBotTokenSecretName, Key: cfg.KubernetesSession.SlackBotTokenSecretKey}).
 			WithLeaseNamespace(cfg.WorkerLeaseNamespace()).
 			WithLeases(buildWorkerLeaseClient(cfg)).
 			WithSessionDeleter(sessionController.DeleteSessionFromWorker).

@@ -30,6 +30,7 @@ type apiTokenRecord struct {
 	legacySessionPoolPermissions      bool
 	legacyAPITokenPermissions         bool
 	legacyWebhookPermissions          bool
+	legacySlackBotPermissions         bool
 	legacySchedulePermissions         bool
 	legacySessionManagerPermissions   bool
 	legacySessionPermissions          bool
@@ -253,6 +254,7 @@ func (s *SimpleAuthService) ReconcileAPITokens(ctx context.Context) error {
 			legacySessionPoolPermissions:      t.HasLegacySessionPoolPermissions(),
 			legacyAPITokenPermissions:         t.HasLegacyAPITokenPermissions(),
 			legacyWebhookPermissions:          t.HasLegacyWebhookPermissions(),
+			legacySlackBotPermissions:         t.HasLegacySlackBotPermissions(),
 			legacySchedulePermissions:         t.HasLegacySchedulePermissions(),
 			legacySessionManagerPermissions:   t.HasLegacySessionManagerPermissions(),
 			legacySessionPermissions:          t.HasLegacySessionPermissions(),
@@ -559,6 +561,7 @@ func (s *SimpleAuthService) authenticateAPITokenRepositoryMiss(ctx context.Conte
 		legacySessionPoolPermissions:      token.HasLegacySessionPoolPermissions(),
 		legacyAPITokenPermissions:         token.HasLegacyAPITokenPermissions(),
 		legacyWebhookPermissions:          token.HasLegacyWebhookPermissions(),
+		legacySlackBotPermissions:         token.HasLegacySlackBotPermissions(),
 		legacySchedulePermissions:         token.HasLegacySchedulePermissions(),
 		legacySessionManagerPermissions:   token.HasLegacySessionManagerPermissions(),
 		legacySessionPermissions:          token.HasLegacySessionPermissions(),
@@ -633,6 +636,9 @@ func validateAPITokenRecord(ctx context.Context, rec *apiTokenRecord, localUsers
 			if rec.legacyWebhookPermissions && user.IsAdmin() {
 				user.AddPermission(entities.PermissionWebhookTeamCreate)
 				user.AddPermission(entities.PermissionWebhookTransfer)
+			}
+			if rec.legacySlackBotPermissions && user.IsAdmin() {
+				user.AddPermission(entities.PermissionSlackBotTransfer)
 			}
 			if rec.legacySchedulePermissions && user.IsAdmin() && !slices.Contains(user.Permissions(), entities.PermissionScheduleTeamCreate) {
 				user.SetPermissions(append(user.Permissions(), entities.PermissionScheduleTeamCreate))
@@ -730,6 +736,7 @@ func (s *SimpleAuthService) LoadAPIToken(ctx context.Context, token *entities.AP
 		legacySessionPoolPermissions:      token.HasLegacySessionPoolPermissions(),
 		legacyAPITokenPermissions:         token.HasLegacyAPITokenPermissions(),
 		legacyWebhookPermissions:          token.HasLegacyWebhookPermissions(),
+		legacySlackBotPermissions:         token.HasLegacySlackBotPermissions(),
 		legacySchedulePermissions:         token.HasLegacySchedulePermissions(),
 		legacySessionManagerPermissions:   token.HasLegacySessionManagerPermissions(),
 		legacySessionPermissions:          token.HasLegacySessionPermissions(),
