@@ -57,3 +57,5 @@ var ErrSlackIdentityConflict = errors.New("slack identity changed")
 type SlackIdentityWriter interface {
 	SaveSlackIdentity(context.Context, *entities.Settings, auth.SlackIdentityMutation) error
 }
+
+var ErrSettingsConflict = errors.New("settings changed")

@@ -43,6 +43,7 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/modules/schedule"
 	"github.com/takutakahashi/agentapi-proxy/internal/modules/sessioncount"
 	"github.com/takutakahashi/agentapi-proxy/internal/runtimeconfig"
+	"github.com/takutakahashi/agentapi-proxy/internal/settingsaccess"
 	personalapikeyuc "github.com/takutakahashi/agentapi-proxy/internal/usecases/personal_api_key"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	serviceaccountuc "github.com/takutakahashi/agentapi-proxy/internal/usecases/service_account"
@@ -1840,7 +1841,7 @@ func (s *Server) applyPoolAutoSuspendPolicy(ctx context.Context, settings *sessi
 	if scope == entities.ScopeTeam && teamID != "" {
 		settingsName = teamID
 	}
-	stored, err := s.settingsRepo.FindByName(ctx, settingsName)
+	stored, err := s.settingsRepo.FindByName(settingsaccess.Launch(ctx, settingsName), settingsName)
 	if err != nil || stored == nil || stored.AutoSuspend() == nil {
 		return
 	}
@@ -1935,7 +1936,7 @@ func (s *Server) findAutomaticAssignmentESM(ctx context.Context, userID string, 
 	}
 
 	// Search user settings first
-	userSettings, err := s.settingsRepo.FindByName(ctx, userID)
+	userSettings, err := s.settingsRepo.FindByName(settingsaccess.Launch(ctx, userID), userID)
 	if err == nil && userSettings != nil {
 		for _, esm := range userSettings.ExternalSessionManagers() {
 			if esm.Pool == "" && esm.IsAutomaticAssignmentEnabled() && externalSessionManagerMatches(esm, tags) {
@@ -1947,7 +1948,7 @@ func (s *Server) findAutomaticAssignmentESM(ctx context.Context, userID string, 
 
 	// Search team settings
 	for _, teamID := range teams {
-		teamSettings, err := s.settingsRepo.FindByName(ctx, teamID)
+		teamSettings, err := s.settingsRepo.FindByName(settingsaccess.Launch(ctx, teamID), teamID)
 		if err != nil {
 			continue
 		}
@@ -1996,7 +1997,7 @@ func (s *Server) findESMByID(ctx context.Context, userID string, teams []string,
 	}
 
 	// Search user settings
-	userSettings, err := s.settingsRepo.FindByName(ctx, userID)
+	userSettings, err := s.settingsRepo.FindByName(settingsaccess.Launch(ctx, userID), userID)
 	if err == nil && userSettings != nil {
 		for _, esm := range userSettings.ExternalSessionManagers() {
 			if esm.ID == managerID {
@@ -2007,7 +2008,7 @@ func (s *Server) findESMByID(ctx context.Context, userID string, teams []string,
 
 	// Search team settings
 	for _, teamID := range teams {
-		teamSettings, err := s.settingsRepo.FindByName(ctx, teamID)
+		teamSettings, err := s.settingsRepo.FindByName(settingsaccess.Launch(ctx, teamID), teamID)
 		if err != nil {
 			continue
 		}

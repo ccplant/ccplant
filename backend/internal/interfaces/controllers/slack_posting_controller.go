@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"github.com/takutakahashi/agentapi-proxy/internal/settingsaccess"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -148,7 +149,7 @@ func (s *SlackPostingController) profileToken(ctx context.Context, grant slackPo
 	} else if grant.Scope == entities.ScopeTeam || owner != grant.Principal {
 		return "", echo.ErrForbidden
 	}
-	settings, err := s.settings.FindByName(ctx, owner)
+	settings, err := s.settings.FindByName(settingsaccess.Slack(ctx, owner), owner)
 	if err != nil || settings == nil {
 		return "", echo.ErrForbidden
 	}

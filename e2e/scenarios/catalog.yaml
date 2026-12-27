@@ -1536,6 +1536,13 @@ scenarios:
     parameters:
       live_session: true
       pool: ""
+  - id: api.settings.permissions
+    category: settings
+    description: Settings の権限分離、基底例外、本人、チーム、競合、失効を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSettingsPermissions
+    timeout: 2m
   - id: api.settings.secret-permissions
     category: settings
     description: Settings Secret の操作権限、本人・所属・越境、競合、失効、参照解除を検証する

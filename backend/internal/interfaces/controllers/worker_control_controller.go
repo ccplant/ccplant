@@ -18,6 +18,7 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/modules/sessionttl"
 	"github.com/takutakahashi/agentapi-proxy/internal/modules/slackbot"
 	"github.com/takutakahashi/agentapi-proxy/internal/serviceauth"
+	"github.com/takutakahashi/agentapi-proxy/internal/settingsaccess"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	sessionuc "github.com/takutakahashi/agentapi-proxy/internal/usecases/session"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/slackidentity"
@@ -377,13 +378,13 @@ func resolveSlackHomeSettingsForWorker(ctx context.Context, repo repositories.Se
 		owner = resolved
 	}
 	if owner != "" {
-		settings, err := repo.FindByName(ctx, owner)
+		settings, err := repo.FindByName(settingsaccess.Slack(ctx, owner), owner)
 		if err != nil || !validSlackHomeSettingsForWorker(settings, workspaceID, memberID) {
 			return nil, fmt.Errorf("Slack home channel is disabled")
 		}
 		return settings, nil
 	}
-	all, err := repo.List(ctx)
+	all, err := repo.List(settingsaccess.HomeIndex(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -417,6 +418,9 @@ func (wc *WorkerControlController) slackIdentityAllowed(ctx context.Context, bot
 // SlackCompleteIdentity accepts identity evidence only from the restricted
 // Slack worker credential. member_id is taken from Slack's authenticated event.
 func (wc *WorkerControlController) SlackCompleteIdentity(c echo.Context) error {
+	if p, ok := serviceauth.FromContext(c.Request().Context()); !ok || p.Kind() != serviceauth.SlackWorker {
+		return echo.ErrForbidden
+	}
 	if wc.settings == nil {
 		return c.NoContent(http.StatusServiceUnavailable)
 	}
@@ -440,6 +444,9 @@ func (wc *WorkerControlController) SlackCompleteIdentity(c echo.Context) error {
 }
 
 func (wc *WorkerControlController) SlackResolveHome(c echo.Context) error {
+	if p, ok := serviceauth.FromContext(c.Request().Context()); !ok || p.Kind() != serviceauth.SlackWorker {
+		return echo.ErrForbidden
+	}
 	settings, err := resolveSlackHomeSettingsForWorker(c.Request().Context(), wc.settings, c.QueryParam("workspace_id"), c.QueryParam("member_id"))
 	if err != nil {
 		return echo.NewHTTPError(http.StatusForbidden, "Slack home identity is not authorized")
@@ -457,7 +464,7 @@ func slackIdentityAllowed(ctx context.Context, settingsRepo repositories.Setting
 	if settingsRepo == nil {
 		return false
 	}
-	settings, err := settingsRepo.FindByName(ctx, bot.UserID())
+	settings, err := settingsRepo.FindByName(settingsaccess.Slack(ctx, bot.UserID()), bot.UserID())
 	if err != nil || settings.SlackIdentity() == nil {
 		return false
 	}

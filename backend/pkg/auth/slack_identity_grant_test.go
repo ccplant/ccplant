@@ -29,9 +29,9 @@ func TestSlackGrantBoundToRequestAndTarget(t *testing.T) {
 	require.True(t, ok)
 	require.True(t, m.Matches(ctx, before, next))
 	require.False(t, m.Matches(newRequest(), before, next))
-	before.SetSlackRevision("new")
+	before.SetSettingsRevision("new")
 	require.False(t, m.Matches(ctx, before, next))
-	before.SetSlackRevision("")
+	before.SetSettingsRevision("")
 	i := *next.SlackIdentity()
 	i.ConnectionID = "managed"
 	next.SetSlackIdentity(&i)

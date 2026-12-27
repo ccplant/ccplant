@@ -3,7 +3,6 @@ package slackbot
 import (
 	"context"
 	"fmt"
-	"github.com/takutakahashi/agentapi-proxy/internal/usecases/slackidentity"
 	"net/http"
 	"sort"
 	"strings"
@@ -12,7 +11,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"github.com/takutakahashi/agentapi-proxy/internal/settingsaccess"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/internal/usecases/slackidentity"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
 )
@@ -565,7 +566,7 @@ func (c *SlackBotController) validatePersonalFeatures(ctx context.Context, bot *
 	if c.settingsRepo == nil {
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "Slack identity verification is unavailable")
 	}
-	settings, err := c.settingsRepo.FindByName(ctx, bot.UserID())
+	settings, err := c.settingsRepo.FindByName(settingsaccess.Slack(ctx, bot.UserID()), bot.UserID())
 	if err != nil || settings.SlackIdentity() == nil {
 		return echo.NewHTTPError(http.StatusConflict, "complete the Slack DM challenge before enabling personal bot features")
 	}
@@ -708,7 +709,7 @@ func (c *SlackBotController) validateSecretRef(ctx echo.Context, bot *entities.S
 	if !ok {
 		return echo.NewHTTPError(http.StatusForbidden, "settings secret use denied")
 	}
-	settings, err := c.settingsRepo.FindByName(ctx.Request().Context(), settingsName)
+	settings, err := c.settingsRepo.FindByName(settingsaccess.Slack(ctx.Request().Context(), settingsName), settingsName)
 	if err != nil || !grant.Matches(ctx.Request().Context(), settings.Name(), ref.SecretID, entities.PermissionSettingsSecretUse) {
 		return echo.NewHTTPError(http.StatusBadRequest, "referenced secret was not found")
 	}

@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"github.com/takutakahashi/agentapi-proxy/internal/settingsaccess"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -79,7 +80,7 @@ func (c *SessionSecretController) getAuthorizedWithGrant(ctx echo.Context, grant
 		if _, allowed := allowedIDs[secretID]; !allowed {
 			continue
 		}
-		settings, err := c.settings.FindByName(ctx.Request().Context(), settingsName)
+		settings, err := c.settings.FindByName(settingsaccess.Secret(ctx.Request().Context(), settingsName), settingsName)
 		if err != nil || settings == nil || settings.Name() != settingsName {
 			continue
 		}
@@ -126,7 +127,7 @@ func (c *SessionSecretController) listAuthorizedWithGrant(ctx echo.Context, gran
 	}
 	result := make([]authorizedSecretMetadata, 0)
 	for settingsName, allowedIDs := range authorized {
-		settings, err := c.settings.FindByName(ctx.Request().Context(), settingsName)
+		settings, err := c.settings.FindByName(settingsaccess.Secret(ctx.Request().Context(), settingsName), settingsName)
 		if err != nil || settings == nil || settings.Name() != settingsName {
 			continue
 		}
