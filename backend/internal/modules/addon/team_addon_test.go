@@ -10,7 +10,9 @@ import (
 
 	"github.com/labstack/echo/v4"
 	"github.com/stretchr/testify/require"
+	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/kvstore"
+	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/services"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/config"
 )
@@ -41,7 +43,7 @@ func testManifestDigest() string {
 	return config.AddonPermissionDigest(resolver.capabilities, resolver.tagPolicy)
 }
 
-func (r *fakeTeamAddonRepository) Create(_ context.Context, addon *TeamAddon) error {
+func (r *fakeTeamAddonRepository) Create(_ context.Context, addon *TeamAddon, _ mutationGrant[createOp]) error {
 	for _, existing := range r.addons {
 		if existing.UIOrigin == addon.UIOrigin {
 			return kvstore.ErrConflict
@@ -67,7 +69,7 @@ func TestTeamAddonRegistrationRejectsDuplicateOriginAndAvoidsIdentityABA(t *test
 	err := controller.Create(ctx)
 	require.Equal(t, http.StatusConflict, err.(*echo.HTTPError).Code)
 
-	require.NoError(t, repository.Delete(context.Background(), &first))
+	require.NoError(t, repository.Delete(context.Background(), &first, mutationGrant[deleteOp]{}))
 	ctx, rec = teamAddonContext(t, http.MethodPost, "/team-addons", input, permissions)
 	require.NoError(t, controller.Create(ctx))
 	var second TeamAddon
@@ -75,7 +77,8 @@ func TestTeamAddonRegistrationRejectsDuplicateOriginAndAvoidsIdentityABA(t *test
 	require.NotEqual(t, first.ID, second.ID)
 	require.Equal(t, teamAddonRecordName(first.UIOrigin), teamAddonRecordName(second.UIOrigin))
 }
-func (r *fakeTeamAddonRepository) Get(_ context.Context, id string) (*TeamAddon, error) {
+func (r *fakeTeamAddonRepository) Get(_ context.Context, g readGrant) (*TeamAddon, error) {
+	id := g.id
 	addon := r.addons[id]
 	if addon == nil {
 		return nil, nil
@@ -83,7 +86,9 @@ func (r *fakeTeamAddonRepository) Get(_ context.Context, id string) (*TeamAddon,
 	copy := *addon
 	return &copy, nil
 }
-func (r *fakeTeamAddonRepository) List(_ context.Context, teamIDs []string, allowAll bool) ([]*TeamAddon, error) {
+func (r *fakeTeamAddonRepository) List(ctx context.Context, g readGrant) ([]*TeamAddon, error) {
+	teamIDs := g.teams()
+	allowAll := g.allows(ctx, entities.PermissionSystemAddonCreate, entities.PermissionSystemAddonUpdate)
 	teams := map[string]bool{}
 	for _, teamID := range teamIDs {
 		teams[teamID] = true
@@ -97,12 +102,12 @@ func (r *fakeTeamAddonRepository) List(_ context.Context, teamIDs []string, allo
 	}
 	return result, nil
 }
-func (r *fakeTeamAddonRepository) Update(_ context.Context, addon *TeamAddon) error {
+func (r *fakeTeamAddonRepository) Update(_ context.Context, addon *TeamAddon, _ mutationGrant[updateOp]) error {
 	copy := *addon
 	r.addons[addon.ID] = &copy
 	return nil
 }
-func (r *fakeTeamAddonRepository) Delete(_ context.Context, addon *TeamAddon) error {
+func (r *fakeTeamAddonRepository) Delete(_ context.Context, addon *TeamAddon, _ mutationGrant[deleteOp]) error {
 	delete(r.addons, addon.ID)
 	return nil
 }
@@ -124,10 +129,22 @@ func teamAddonContext(t *testing.T, method, path string, body interface{}, teams
 	for teamID := range teams {
 		teamIDs = append(teamIDs, teamID)
 	}
-	ctx.Set("authz_context", &auth.AuthorizationContext{
-		PersonalScope: auth.PersonalScopeAuth{UserID: "user-1"},
-		TeamScope:     auth.TeamScopeAuth{Teams: teamIDs, TeamPermissions: teams},
-	})
+	user := entities.NewUser("user-1", entities.UserTypeRegular, "fixture")
+	user.SetResolvedTeamIDs(teamIDs)
+	perms := []entities.Permission{entities.PermissionSessionRead}
+	for _, p := range teams {
+		if p.CanCreate {
+			perms = append(perms, entities.PermissionSessionCreate)
+		}
+		if p.CanUpdate {
+			perms = append(perms, entities.PermissionSessionUpdate)
+		}
+		if p.CanDelete {
+			perms = append(perms, entities.PermissionSessionDelete)
+		}
+	}
+	user.SetPermissions(perms)
+	authenticateAddon(t, ctx, user)
 	return ctx, rec
 }
 
@@ -279,4 +296,28 @@ func TestCatalogLetsOperatorRegistrationReserveOriginAcrossAccessLevels(t *testi
 	require.NoError(t, catalog.List(ctx))
 	require.NotContains(t, rec.Body.String(), "ta-team")
 	require.NotContains(t, rec.Body.String(), `"name":"operator"`)
+}
+
+type addonAuthService struct {
+	services.AuthService
+	user *entities.User
+}
+
+func (a addonAuthService) ValidateAPIKey(context.Context, string) (*entities.User, error) {
+	return a.user, nil
+}
+func authenticateAddon(t *testing.T, c echo.Context, user *entities.User) {
+	t.Helper()
+	c.Request().Header.Set("X-API-Key", "fixture")
+	require.NoError(t, auth.AuthMiddleware(&config.Config{}, addonAuthService{user: user})(func(echo.Context) error { return nil })(c))
+}
+
+func (r *fakeTeamAddonRepository) OriginUsed(ctx context.Context, g readGrant, origin string) (bool, error) {
+	items, err := r.List(ctx, g)
+	for _, a := range items {
+		if a.UIOrigin == origin {
+			return true, nil
+		}
+	}
+	return false, err
 }

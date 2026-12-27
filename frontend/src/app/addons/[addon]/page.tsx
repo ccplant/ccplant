@@ -26,13 +26,28 @@ export default function AddonShellPage() {
   const api = useMemo(() => createCurrentDeploymentAgentAPIProxyClient(), [])
 
   useEffect(() => {
+    let active = true
+    setAddon(null)
+    setLoading(true)
+    setError(null)
+    setFrameLoaded(false)
+    setGeneratedSecret(null)
+    responses.current.clear()
     api.getAddonCatalog().then(async (catalog) => {
       const found = catalog.addons.find((item) => item.name === addonName)
       if (!found) throw new Error('このaddonは無効か、利用権限がありません')
       if (new URL(found.ui_origin).origin === window.location.origin) throw new Error('Addonはccplantと別originで配信する必要があります')
-	  await api.validateAddonManifest(found.name)
-      setAddon(found)
-    }).catch((reason) => setError(reason instanceof Error ? reason.message : 'Addonを読み込めませんでした')).finally(() => setLoading(false))
+      const approval = await api.validateAddonManifest(found.name)
+      if (!approval.valid || !found.revision || approval.revision !== found.revision) {
+        throw new Error('Addon の登録が変更されました。再読み込みしてください')
+      }
+      if (active) setAddon(found)
+    }).catch((reason) => {
+      if (active) setError(reason instanceof Error ? reason.message : 'Addonを読み込めませんでした')
+    }).finally(() => {
+      if (active) setLoading(false)
+    })
+    return () => { active = false }
   }, [addonName, api])
 
   const broker = useMemo(() => addon ? new AddonCapabilityBroker({

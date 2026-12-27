@@ -483,6 +483,12 @@ func (u *User) HasPermission(permission Permission) bool {
 	if slices.Contains(SharePermissions(), permission) {
 		return (!u.namedAPIToken && u.IsAdmin()) || slices.Contains(u.permissions, permission) || slices.Contains(u.shareDefaults, permission)
 	}
+	if slices.Contains(AddonPermissions(), permission) {
+		if slices.Contains(SystemAddonPermissions(), permission) && !u.IsAdmin() && !slices.Contains(u.permissions, PermissionAdmin) {
+			return false
+		}
+		return slices.Contains(u.permissions, permission) || (!u.namedAPIToken && slices.Contains(InheritLegacyAddonPermissions(u.permissions, u.IsAdmin()), permission))
+	}
 	if slices.Contains(CodexPermissions(), permission) {
 		return (!u.namedAPIToken && u.IsAdmin()) || slices.Contains(u.permissions, permission) || slices.Contains(u.codexDefaults, permission)
 	}

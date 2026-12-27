@@ -1375,7 +1375,7 @@ export class AgentAPIProxyClient {
     return this.makeRequest('/addon-catalog');
   }
 
-  async validateAddonManifest(name: string): Promise<{ valid: true; manifest_digest: string }> {
+  async validateAddonManifest(name: string): Promise<{ valid: true; manifest_digest: string; revision: string }> {
     return this.makeRequest(`/addon-catalog/${encodeURIComponent(name)}/validate-manifest`);
   }
 

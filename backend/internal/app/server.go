@@ -26,6 +26,7 @@ import (
 	"github.com/labstack/echo/v4"
 	"github.com/labstack/echo/v4/middleware"
 	"github.com/redis/go-redis/v9"
+	"github.com/takutakahashi/agentapi-proxy/internal/buildinfo"
 	"github.com/takutakahashi/agentapi-proxy/internal/core/esmcontrol"
 	corerepo "github.com/takutakahashi/agentapi-proxy/internal/core/repository"
 	"github.com/takutakahashi/agentapi-proxy/internal/core/sessioncontrol"
@@ -705,6 +706,7 @@ func NewServer(cfg *config.Config, verbose bool) *Server {
 			log.Printf("[AUTH_INIT] Warning: AGENTAPI_AUTH_ADMIN_KEY is set but the auth service does not support API keys; it will be ignored")
 		}
 	}
+	registerAddonPreview(e, buildinfo.Version)
 	e.Use(auth.AuthMiddleware(runtimeProvider, container.AuthService))
 
 	// Initialize OAuth provider if configured.
