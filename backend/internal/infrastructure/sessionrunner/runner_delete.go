@@ -34,10 +34,10 @@ func (s *Store) DeleteRunnerAllocationIfCurrent(ctx context.Context, want *core.
 	if err != nil {
 		return err
 	}
-	if a.SessionID != want.SessionID || a.ManagerID != want.ManagerID || a.RunnerID != want.RunnerID || a.Pool != want.Pool || a.Generation != want.Generation || a.LeaseID != want.LeaseID || a.Status != want.Status || !a.CreatedAt.Equal(want.CreatedAt) {
+	if a.AllocationID != want.AllocationID || a.RunnerRegistration != want.RunnerRegistration || a.SessionID != want.SessionID || a.ManagerID != want.ManagerID || a.RunnerID != want.RunnerID || a.Pool != want.Pool || a.Generation != want.Generation || a.LeaseID != want.LeaseID || a.Status != want.Status || !a.CreatedAt.Equal(want.CreatedAt) {
 		return core.ErrConflict
 	}
-	settings, err := s.kv.Get(ctx, kvstore.KindSecret, s.namespace, allocationSettingsName(a.SessionID))
+	settings, err := s.kv.Get(ctx, kvstore.KindSecret, s.namespace, allocationSettingsName(settingsRef(&a)))
 	found := err == nil
 	if err != nil && !errors.Is(err, kvstore.ErrNotFound) {
 		return err

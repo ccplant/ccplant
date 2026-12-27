@@ -16,6 +16,13 @@ const (
 	allocationMigrationBatch   = 8
 )
 
+// New allocations do not share detached settings with previous incarnations.
+func settingsRef(a *core.Allocation) string {
+	if a.SettingsID == "" {
+		return a.SessionID
+	}
+	return a.SessionID + "\x00" + a.SettingsID
+}
 func allocationSettingsName(id string) string { return allocationSettingsPrefix + hashName(id) }
 
 func sessionMetaFromSettings(settings []byte) json.RawMessage {
@@ -49,7 +56,7 @@ func (s *Store) detachAllocationSettings(ctx context.Context, allocation *core.A
 	if len(allocation.ProvisionSettings) == 0 {
 		return nil
 	}
-	if err := s.saveAllocationSettings(ctx, allocation.SessionID, allocation.ProvisionSettings); err != nil {
+	if err := s.saveAllocationSettings(ctx, settingsRef(allocation), allocation.ProvisionSettings); err != nil {
 		return err
 	}
 	allocation.SessionMeta = sessionMetaFromSettings(allocation.ProvisionSettings)
@@ -60,7 +67,7 @@ func (s *Store) attachAllocationSettings(ctx context.Context, allocation *core.A
 	if len(allocation.ProvisionSettings) > 0 {
 		return nil
 	}
-	settings, err := s.loadAllocationSettings(ctx, allocation.SessionID)
+	settings, err := s.loadAllocationSettings(ctx, settingsRef(allocation))
 	if err != nil {
 		return err
 	}
@@ -160,7 +167,7 @@ func (s *Store) migrateAllocation(ctx context.Context, sessionID string) (*core.
 		if len(allocation.ProvisionSettings) > 0 || len(allocation.SessionMeta) > 0 {
 			return nil
 		}
-		settings, err := s.loadAllocationSettings(ctx, sessionID)
+		settings, err := s.loadAllocationSettings(ctx, settingsRef(&allocation))
 		if err != nil {
 			return err
 		}

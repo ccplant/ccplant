@@ -1806,7 +1806,7 @@ func (s *Server) createPoolSession(ctx context.Context, route sessionrunnercore.
 		SettingsName:      sessionSettingsName(runReq), AuthorizedSecretIDs: append([]string(nil), runReq.ProfileSecretIDs...), AuthorizedSecretReferences: append([]entities.ProfileSecretReference(nil), runReq.ProfileSecretReferences...),
 		Sandbox: sessionRouteSandbox(settings.Sandbox),
 	}); err != nil {
-		rollbackErr := s.sessionRunnerStore.DeletePendingAllocation(context.WithoutCancel(ctx), sessionID, allocation.Generation)
+		rollbackErr := s.sessionRunnerStore.DeletePendingAllocation(sessionrunnercore.WithCancellation(context.WithoutCancel(ctx), allocation), sessionID, allocation.Generation)
 		if rollbackErr != nil && !errors.Is(rollbackErr, sessionrunnercore.ErrNotFound) {
 			return nil, fmt.Errorf("save pending pool session route: %w (rollback allocation: %v)", err, rollbackErr)
 		}
@@ -2062,10 +2062,29 @@ func (s *Server) DeleteSessionPoolAllocation(ctx context.Context, sessionID stri
 		return nil
 	}
 	allocation, err := s.sessionRunnerStore.GetAllocation(ctx, sessionID)
-	if err == nil && allocation.RunnerID != "" {
-		_ = s.sessionRunnerStore.DeleteRunner(ctx, allocation.RunnerID)
+	if errors.Is(err, sessionrunnercore.ErrNotFound) {
+		return nil
 	}
-	return s.sessionRunnerStore.DeleteAllocation(ctx, sessionID)
+	if err != nil {
+		return err
+	}
+	var registered *sessionrunnercore.Runner
+	if allocation.RunnerID != "" {
+		registered, err = s.sessionRunnerStore.GetRunner(ctx, allocation.RunnerID)
+		if err != nil && !errors.Is(err, sessionrunnercore.ErrNotFound) {
+			return err
+		}
+		if err != nil || registered == nil || registered.Pool != allocation.Pool || registered.ManagerID != allocation.ManagerID || allocation.RunnerRegistration != sessionrunnercore.RegistrationDigest(registered) {
+			registered = nil
+		}
+	}
+	if err := s.sessionRunnerStore.DeleteAllocation(sessionrunnercore.WithCancellation(ctx, allocation), sessionID); err != nil {
+		return err
+	}
+	if registered != nil {
+		_ = s.sessionRunnerStore.DeleteRunner(sessionrunnercore.WithRunnerFence(ctx, registered), registered.ID)
+	}
+	return nil
 }
 
 func (s *Server) startRouteStatusRelay(controller interface{ StartRouteStatusRelay(context.Context) }) {

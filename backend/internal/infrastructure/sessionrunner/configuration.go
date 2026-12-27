@@ -2,6 +2,7 @@ package sessionrunner
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"time"
@@ -136,10 +137,31 @@ func (s *Store) SaveConfiguration(ctx context.Context, c *core.Configuration) er
 	return err
 }
 func (s *Store) UpdateProvisionSettings(ctx context.Context, id string, settings []byte) error {
+	// Write an immutable replacement before the allocation CAS. A failed
+	// update must never change the settings visible to an existing lease.
 	var a core.Allocation
-	return s.mutate(ctx, allocationName(id), &a, func() error {
+	var original core.Allocation
+	replacement := rand.Text()
+	err := s.mutate(ctx, allocationName(id), &a, func() error {
+		if a.SessionID != id || id == "" {
+			return core.ErrConflict
+		}
+		if original.SessionID == "" {
+			original = a
+		} else if a.AllocationID != original.AllocationID || a.Generation != original.Generation || a.SettingsID != original.SettingsID || !a.CreatedAt.Equal(original.CreatedAt) {
+			return core.ErrConflict
+		}
+		a.SettingsID = replacement
 		a.ProvisionSettings = settings
+		a.SessionMeta = sessionMetaFromSettings(settings)
 		a.UpdatedAt = s.now()
 		return nil
 	})
+	if err == nil {
+		return s.delete(context.WithoutCancel(ctx), allocationSettingsName(settingsRef(&original)))
+	}
+	if errors.Is(err, core.ErrConflict) || errors.Is(err, core.ErrNotFound) {
+		_ = s.delete(context.WithoutCancel(ctx), allocationSettingsName(settingsRef(&core.Allocation{SessionID: id, SettingsID: replacement})))
+	}
+	return err
 }

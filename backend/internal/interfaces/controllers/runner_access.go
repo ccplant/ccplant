@@ -63,6 +63,7 @@ func (g runnerAccess[Op]) matches(ec echo.Context) bool {
 }
 
 type runnerLogTarget struct {
+	allocationID            string
 	runner                  core.RunnerIdentity
 	manager, session, lease string
 	generation              int64
@@ -92,6 +93,7 @@ func (c *SessionPoolController) resolveRunnerLog(ctx context.Context, id, manage
 		if out.session != "" || a.Pool != r.Pool || a.ManagerID != "" && a.ManagerID != r.ManagerID || a.SessionID == "" {
 			return out, echo.ErrConflict
 		}
+		out.allocationID = a.AllocationID
 		out.session, out.lease, out.generation, out.status = a.SessionID, a.LeaseID, a.Generation, a.Status
 	}
 	if out.session == "" {

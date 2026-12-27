@@ -351,7 +351,7 @@ func NewRouter(e *echo.Echo, server *Server) *Router {
 	var sessionRuntimeController *controllers.SessionRuntimeController
 	var sessionSecretController *controllers.SessionSecretController
 	if server.persistenceClient != nil {
-		sessionSecretController = controllers.NewSessionSecretController(server.persistenceClient, server.namespace, server.sessionManager, server.sessionRouteRepo, server.settingsRepo)
+		sessionSecretController = controllers.NewSessionSecretController(server.persistenceClient, server.namespace, server.sessionManager, server.sessionRouteRepo, server.settingsRepo).WithRunnerStore(server.sessionRunnerStore)
 	}
 	if k8sManager, ok := server.sessionManager.(*services.KubernetesSessionManager); ok {
 		provisionerController = controllers.NewProvisionerController(k8sManager, k8sManager, server.settingsRepo, server.sessionRouteRepo, server.sessionStateStore)

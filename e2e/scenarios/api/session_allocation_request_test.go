@@ -28,9 +28,11 @@ type sessionManagerTestClient struct {
 }
 
 type allocationRequest struct {
-	SessionID string `json:"session_id"`
-	ManagerID string `json:"manager_id"`
-	Status    string `json:"status"`
+	AllocationID string `json:"allocation_id"`
+	Generation   int64  `json:"generation"`
+	SessionID    string `json:"session_id"`
+	ManagerID    string `json:"manager_id"`
+	Status       string `json:"status"`
 }
 
 func sessionManagerClient(t *testing.T) *sessionManagerTestClient {
@@ -164,6 +166,7 @@ func TestSessionAllocationRequestStateMachine(t *testing.T) {
 	ready.Wait()
 	close(start)
 
+	var winner allocationRequest
 	claims := 0
 	empty := 0
 	for range 2 {
@@ -174,6 +177,7 @@ func TestSessionAllocationRequestStateMachine(t *testing.T) {
 		switch result.status {
 		case http.StatusOK:
 			claims++
+			winner = result.allocation
 			if result.allocation.SessionID != sessionID || result.allocation.ManagerID != managerID || result.allocation.Status != "allocating" {
 				t.Fatalf("claimed allocation does not match request: session=%q manager=%q status=%q", result.allocation.SessionID, result.allocation.ManagerID, result.allocation.Status)
 			}
@@ -187,8 +191,27 @@ func TestSessionAllocationRequestStateMachine(t *testing.T) {
 		t.Fatalf("concurrent claim must have one winner and one empty result; winners=%d empty=%d", claims, empty)
 	}
 
+	if winner.AllocationID == "" || winner.Generation <= 0 {
+		t.Fatal("missing claim identity")
+	}
+	for _, test := range []struct {
+		manager, id string
+		generation  int64
+	}{
+		{managerID + "-other", winner.AllocationID, winner.Generation},
+		{managerID, winner.AllocationID + "-other", winner.Generation},
+		{managerID, winner.AllocationID, winner.Generation + 1},
+	} {
+		ctx, cancel = context.WithTimeout(context.Background(), 20*time.Second)
+		status, err = c.do(ctx, http.MethodPost, allocationPath+"/result", map[string]any{"status": "error", "manager_id": test.manager, "allocation_id": test.id, "generation": test.generation}, nil)
+		cancel()
+		if err != nil {
+			t.Fatal(err)
+		}
+		requireManagerStatus(t, status, http.StatusConflict, http.StatusInternalServerError)
+	}
 	ctx, cancel = context.WithTimeout(context.Background(), 20*time.Second)
-	status, err = c.do(ctx, http.MethodPost, allocationPath+"/result", map[string]any{"status": "assigned"}, nil)
+	status, err = c.do(ctx, http.MethodPost, allocationPath+"/result", map[string]any{"status": "assigned", "allocation_id": winner.AllocationID, "generation": winner.Generation, "manager_id": managerID}, nil)
 	cancel()
 	if err != nil {
 		t.Fatal(err)
@@ -197,7 +220,8 @@ func TestSessionAllocationRequestStateMachine(t *testing.T) {
 
 	ctx, cancel = context.WithTimeout(context.Background(), 20*time.Second)
 	status, err = c.do(ctx, http.MethodPost, allocationPath+"/result", map[string]any{
-		"status":               "assigned",
+		"status":     "assigned",
+		"manager_id": managerID, "allocation_id": winner.AllocationID, "generation": winner.Generation,
 		"allocated_session_id": "e2e-assigned-" + sessionID,
 	}, nil)
 	cancel()

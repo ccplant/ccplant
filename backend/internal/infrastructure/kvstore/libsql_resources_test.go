@@ -766,3 +766,35 @@ VALUES (?, 'ns', 'agentapi-team-addon-test', 17, ?, '', 'team:fixture', ?, 'fixt
 		t.Fatalf("migrated rows %d, err %v", count, err)
 	}
 }
+
+func TestLibSQLAllocationTablesFenceRecreation(t *testing.T) {
+	ctx := context.Background()
+	s, err := NewLibSQLStore(ctx, "file://"+filepath.Join(t.TempDir(), "allocations.db"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	for _, tc := range []struct{ table, key, label, value string }{
+		{"agentapi_session_allocations", "agentapi-session-allocation-pool-a", "session-runner-resource", "allocation"},
+		{"agentapi_session_allocation_requests", "agentapi-session-allocation-a", "session-allocation", "true"},
+		{"agentapi_provision_requests", "agentapi-provision-request-a", "provision-request", "true"},
+	} {
+		r := Record{Kind: KindSecret, Namespace: "ns", Key: tc.key, Labels: map[string]string{"agentapi.proxy/" + tc.label: tc.value}, Value: []byte(`{}`)}
+		if libSQLTableForRecord(r) != tc.table {
+			t.Fatalf("wrong table for %s", tc.key)
+		}
+		old, err := s.Create(ctx, r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Delete(ctx, r.Kind, r.Namespace, r.Key, old.Version); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Create(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Delete(ctx, r.Kind, r.Namespace, r.Key, old.Version); !errors.Is(err, ErrConflict) {
+			t.Fatalf("stale delete %s: %v", tc.key, err)
+		}
+	}
+}

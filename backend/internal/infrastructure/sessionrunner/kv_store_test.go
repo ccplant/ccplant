@@ -21,18 +21,18 @@ func TestDeletePendingAllocationFencesGenerationAndClaimOwnership(t *testing.T) 
 	ctx := context.Background()
 	store := NewStore(kvstore.NewKubernetesStore(fake.NewSimpleClientset()), "test")
 	require.NoError(t, store.Enqueue(ctx, &core.Allocation{SessionID: "retryable", Pool: "linux", Generation: 2}))
-	require.ErrorIs(t, store.DeletePendingAllocation(ctx, "retryable", 1), core.ErrConflict)
-	require.NoError(t, store.DeletePendingAllocation(ctx, "retryable", 2))
+	require.ErrorIs(t, store.DeletePendingAllocation(testObservation(ctx, store, "retryable", false), "retryable", 1), core.ErrConflict)
+	require.NoError(t, store.DeletePendingAllocation(testObservation(ctx, store, "retryable", false), "retryable", 2))
 	_, err := store.GetAllocation(ctx, "retryable")
 	require.ErrorIs(t, err, core.ErrNotFound)
 
 	require.NoError(t, store.Enqueue(ctx, &core.Allocation{SessionID: "claimed", Pool: "linux", Generation: 1}))
 	require.NoError(t, store.CreateRunner(ctx, &core.Runner{ID: "runner", ManagerID: "manager", Pool: "linux"}))
-	allocation, found, err := store.ClaimNext(ctx, "linux", "runner", time.Minute)
+	allocation, found, err := store.ClaimNext(testRunnerClaim(ctx, store, "runner"), "linux", "runner", time.Minute)
 	require.NoError(t, err)
 	require.True(t, found)
 	require.Equal(t, "claimed", allocation.SessionID)
-	require.ErrorIs(t, store.DeletePendingAllocation(ctx, "claimed", 1), core.ErrConflict)
+	require.ErrorIs(t, store.DeletePendingAllocation(testObservation(ctx, store, "claimed", false), "claimed", 1), core.ErrConflict)
 	preserved, err := store.GetAllocation(ctx, "claimed")
 	require.NoError(t, err)
 	require.Equal(t, core.AllocationLeased, preserved.Status)
@@ -48,7 +48,7 @@ func TestKVStoreSecretListsUseResourceSelectors(t *testing.T) {
 
 	_, err := store.ListManagers(ctx)
 	require.NoError(t, err)
-	_, found, err := store.ClaimNext(ctx, "linux", "runner-a", time.Minute)
+	_, found, err := store.ClaimNext(testRunnerClaim(ctx, store, "runner-a"), "linux", "runner-a", time.Minute)
 	require.NoError(t, err)
 	require.True(t, found)
 
@@ -166,7 +166,7 @@ func TestKVStoreClaimIsAtomicAndFenced(t *testing.T) {
 		wg.Add(1)
 		go func(id string) {
 			defer wg.Done()
-			allocation, ok, err := store.ClaimNext(ctx, "linux", id, time.Minute)
+			allocation, ok, err := store.ClaimNext(testRunnerClaim(ctx, store, id), "linux", id, time.Minute)
 			require.NoError(t, err)
 			if ok {
 				results <- allocation
@@ -182,9 +182,9 @@ func TestKVStoreClaimIsAtomicAndFenced(t *testing.T) {
 	require.Len(t, claimed, 1)
 
 	allocation := claimed[0]
-	_, err := store.Acknowledge(ctx, allocation.SessionID, "stale-runner", allocation.LeaseID)
+	_, err := store.Acknowledge(testRunnerResult(ctx, store, "stale-runner", allocation, core.AllocationClaimed), allocation.SessionID, "stale-runner", allocation.LeaseID)
 	require.ErrorIs(t, err, core.ErrConflict)
-	acked, err := store.Acknowledge(ctx, allocation.SessionID, allocation.RunnerID, allocation.LeaseID)
+	acked, err := store.Acknowledge(testRunnerResult(ctx, store, allocation.RunnerID, allocation, core.AllocationClaimed), allocation.SessionID, allocation.RunnerID, allocation.LeaseID)
 	require.NoError(t, err)
 	require.Equal(t, core.AllocationClaimed, acked.Status)
 }
@@ -216,14 +216,14 @@ func TestAcknowledgeRetryRepairsRunnerAfterAllocationCommit(t *testing.T) {
 	store := NewStore(backend, "test")
 	require.NoError(t, store.CreateRunner(ctx, &core.Runner{ID: "runner-a", ManagerID: "manager-a", Pool: "linux"}))
 	require.NoError(t, store.Enqueue(ctx, &core.Allocation{SessionID: "session-a", Pool: "linux"}))
-	allocation, found, err := store.ClaimNext(ctx, "linux", "runner-a", time.Minute)
+	allocation, found, err := store.ClaimNext(testRunnerClaim(ctx, store, "runner-a"), "linux", "runner-a", time.Minute)
 	require.NoError(t, err)
 	require.True(t, found)
 
 	backend.mu.Lock()
 	backend.armed = true
 	backend.mu.Unlock()
-	_, err = store.Acknowledge(ctx, allocation.SessionID, allocation.RunnerID, allocation.LeaseID)
+	_, err = store.Acknowledge(testRunnerResult(ctx, store, allocation.RunnerID, allocation, core.AllocationClaimed), allocation.SessionID, allocation.RunnerID, allocation.LeaseID)
 	require.ErrorContains(t, err, "injected runner update failure")
 	committed, err := store.GetAllocation(ctx, allocation.SessionID)
 	require.NoError(t, err)
@@ -232,15 +232,15 @@ func TestAcknowledgeRetryRepairsRunnerAfterAllocationCommit(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, core.RunnerClaiming, runner.Status)
 
-	repaired, err := store.Acknowledge(ctx, allocation.SessionID, allocation.RunnerID, allocation.LeaseID)
+	repaired, err := store.Acknowledge(testRunnerResult(ctx, store, allocation.RunnerID, allocation, core.AllocationClaimed), allocation.SessionID, allocation.RunnerID, allocation.LeaseID)
 	require.NoError(t, err)
 	require.Equal(t, core.AllocationClaimed, repaired.Status)
 	runner, err = store.GetRunner(ctx, allocation.RunnerID)
 	require.NoError(t, err)
 	require.Equal(t, core.RunnerRunning, runner.Status)
-	_, err = store.Acknowledge(ctx, allocation.SessionID, "stale-runner", allocation.LeaseID)
+	_, err = store.Acknowledge(testRunnerResult(ctx, store, "stale-runner", allocation, core.AllocationClaimed), allocation.SessionID, "stale-runner", allocation.LeaseID)
 	require.ErrorIs(t, err, core.ErrConflict)
-	_, err = store.Acknowledge(ctx, allocation.SessionID, allocation.RunnerID, "stale-lease")
+	_, err = store.Acknowledge(testRunnerResult(ctx, store, allocation.RunnerID, allocation, core.AllocationClaimed), allocation.SessionID, allocation.RunnerID, "stale-lease")
 	require.ErrorIs(t, err, core.ErrConflict)
 }
 
@@ -252,12 +252,12 @@ func TestKVStoreExpiredLeaseCanBeReclaimed(t *testing.T) {
 	now := time.Now().UTC()
 	store.now = func() time.Time { return now }
 	require.NoError(t, store.Enqueue(ctx, &core.Allocation{SessionID: "session-a", Pool: "linux"}))
-	first, ok, err := store.ClaimNext(ctx, "linux", "runner-a", time.Second)
+	first, ok, err := store.ClaimNext(testRunnerClaim(ctx, store, "runner-a"), "linux", "runner-a", time.Second)
 	require.NoError(t, err)
 	require.True(t, ok)
 
 	now = now.Add(2 * time.Second)
-	second, ok, err := store.ClaimNext(ctx, "linux", "runner-b", time.Second)
+	second, ok, err := store.ClaimNext(testRunnerClaim(ctx, store, "runner-b"), "linux", "runner-b", time.Second)
 	require.NoError(t, err)
 	require.True(t, ok)
 	require.NotEqual(t, first.LeaseID, second.LeaseID)
@@ -265,7 +265,7 @@ func TestKVStoreExpiredLeaseCanBeReclaimed(t *testing.T) {
 	require.NotEqual(t, first.RuntimeToken, second.RuntimeToken)
 	require.ErrorIs(t, store.MarkStarted(ctx, first.SessionID, first.Generation), core.ErrConflict)
 	require.Equal(t, "runner-b", second.RunnerID)
-	_, err = store.Acknowledge(ctx, first.SessionID, first.RunnerID, first.LeaseID)
+	_, err = store.Acknowledge(testRunnerResult(ctx, store, first.RunnerID, first, core.AllocationClaimed), first.SessionID, first.RunnerID, first.LeaseID)
 	require.True(t, errors.Is(err, core.ErrConflict))
 }
 
@@ -285,10 +285,10 @@ func TestKVStoreClaimMatchesDinDCapability(t *testing.T) {
 		Requirements: map[string]string{"dind": "true"},
 	}))
 
-	_, found, err := store.ClaimNext(ctx, "linux", "plain-runner", time.Minute)
+	_, found, err := store.ClaimNext(testRunnerClaim(ctx, store, "plain-runner"), "linux", "plain-runner", time.Minute)
 	require.NoError(t, err)
 	require.False(t, found)
-	allocation, found, err := store.ClaimNext(ctx, "linux", "dind-runner", time.Minute)
+	allocation, found, err := store.ClaimNext(testRunnerClaim(ctx, store, "dind-runner"), "linux", "dind-runner", time.Minute)
 	require.NoError(t, err)
 	require.True(t, found)
 	require.Equal(t, "docker-session", allocation.SessionID)
@@ -303,11 +303,11 @@ func TestKVStoreClaimOnlyUsesAuthorizedManagers(t *testing.T) {
 		SessionID: "session-a", Pool: "linux", AuthorizedManagerIDs: []string{"manager-a"},
 	}))
 
-	_, found, err := store.ClaimNext(ctx, "linux", "runner-b", time.Minute)
+	_, found, err := store.ClaimNext(testRunnerClaim(ctx, store, "runner-b"), "linux", "runner-b", time.Minute)
 	require.NoError(t, err)
 	require.False(t, found)
 
-	allocation, found, err := store.ClaimNext(ctx, "linux", "runner-a", time.Minute)
+	allocation, found, err := store.ClaimNext(testRunnerClaim(ctx, store, "runner-a"), "linux", "runner-a", time.Minute)
 	require.NoError(t, err)
 	require.True(t, found)
 	require.Equal(t, "manager-a", allocation.ManagerID)
@@ -424,7 +424,7 @@ func TestWorkloadIdentityRunnerClaimFences(t *testing.T) {
 	require.NoError(t, store.Enqueue(ctx, &core.Allocation{SessionID: "session-wif", Pool: "linux", WorkloadIdentity: &grant}))
 
 	for _, id := range []string{"plain", "stale", "wrong-manager", "wrong-profile"} {
-		_, found, err := store.ClaimNextAuthorized(ctx, "linux", id, time.Minute, func(context.Context, core.WorkloadIdentityGrant) (bool, error) {
+		_, found, err := store.ClaimNextAuthorized(testRunnerClaim(ctx, store, id), "linux", id, time.Minute, func(context.Context, core.WorkloadIdentityGrant) (bool, error) {
 			t.Fatal("mismatched runner invoked authorization")
 			return false, nil
 		})
@@ -432,11 +432,11 @@ func TestWorkloadIdentityRunnerClaimFences(t *testing.T) {
 		require.False(t, found, id)
 	}
 
-	_, found, err := store.ClaimNext(ctx, "linux", "matching", time.Minute)
+	_, found, err := store.ClaimNext(testRunnerClaim(ctx, store, "matching"), "linux", "matching", time.Minute)
 	require.NoError(t, err)
 	require.False(t, found)
 
-	_, found, err = store.ClaimNextAuthorized(ctx, "linux", "matching", time.Minute, func(context.Context, core.WorkloadIdentityGrant) (bool, error) {
+	_, found, err = store.ClaimNextAuthorized(testRunnerClaim(ctx, store, "matching"), "linux", "matching", time.Minute, func(context.Context, core.WorkloadIdentityGrant) (bool, error) {
 		return false, nil
 	})
 	require.NoError(t, err)
@@ -446,26 +446,74 @@ func TestWorkloadIdentityRunnerClaimFences(t *testing.T) {
 	require.Equal(t, core.AllocationPending, pending.Status)
 	require.Empty(t, pending.LeaseID)
 
-	allocation, found, err := store.ClaimNextAuthorized(ctx, "linux", "matching", time.Minute, func(_ context.Context, actual core.WorkloadIdentityGrant) (bool, error) {
+	allocation, found, err := store.ClaimNextAuthorized(testRunnerClaim(ctx, store, "matching"), "linux", "matching", time.Minute, func(_ context.Context, actual core.WorkloadIdentityGrant) (bool, error) {
 		require.Equal(t, grant, actual)
 		return true, nil
 	})
 	require.NoError(t, err)
 	require.True(t, found)
-	_, err = store.Fail(ctx, allocation.SessionID, "matching", allocation.LeaseID)
+	_, err = store.Fail(testRunnerResult(ctx, store, "matching", allocation, core.AllocationPending), allocation.SessionID, "matching", allocation.LeaseID)
 	require.NoError(t, err)
 	runner, err := store.GetRunner(ctx, "matching")
 	require.NoError(t, err)
 	require.Equal(t, core.RunnerDraining, runner.Status)
 
 	require.NoError(t, store.Enqueue(ctx, &core.Allocation{SessionID: "session-plain", Pool: "linux"}))
-	_, found, err = store.ClaimNext(ctx, "linux", "stale", time.Minute)
+	_, found, err = store.ClaimNext(testRunnerClaim(ctx, store, "stale"), "linux", "stale", time.Minute)
 	require.NoError(t, err)
 	require.False(t, found)
-	ordinary, found, err := store.ClaimNext(ctx, "linux", "plain", time.Minute)
+	ordinary, found, err := store.ClaimNext(testRunnerClaim(ctx, store, "plain"), "linux", "plain", time.Minute)
 	require.NoError(t, err)
 	require.True(t, found)
 	require.Equal(t, "session-plain", ordinary.SessionID)
+}
+
+func TestAllocationGrantsFenceRetryAndRecreation(t *testing.T) {
+	ctx := context.Background()
+	s := NewStore(kvstore.NewKubernetesStore(fake.NewSimpleClientset()), "test")
+	for _, id := range []string{"first", "second"} {
+		require.NoError(t, s.CreateRunner(ctx, &core.Runner{ID: id, ManagerID: "manager", Pool: "linux", TokenHash: id}))
+	}
+	enqueue := func() {
+		require.NoError(t, s.Enqueue(ctx, &core.Allocation{SessionID: "session", Pool: "linux", Generation: 1, RuntimeToken: "initial"}))
+	}
+	enqueue()
+	before, _ := s.GetAllocation(ctx, "session")
+	cancel := core.WithCancellation(ctx, before)
+	_, _, err := s.ClaimNext(ctx, "linux", "first", time.Minute)
+	require.Error(t, err)
+	claim := func(id string) *core.Allocation {
+		a, ok, err := s.ClaimNext(testRunnerClaim(ctx, s, id), "linux", id, time.Minute)
+		require.NoError(t, err)
+		require.True(t, ok)
+		return a
+	}
+	a := claim("first")
+	ack := testRunnerResult(ctx, s, "first", a, core.AllocationClaimed)
+	_, err = s.Fail(ack, "session", "first", a.LeaseID)
+	require.Error(t, err)
+	require.Error(t, s.DeleteAllocation(cancel, "session"))
+	_, err = s.Fail(testRunnerResult(ctx, s, "first", a, core.AllocationPending), "session", "first", a.LeaseID)
+	require.NoError(t, err)
+	b := claim("second")
+	require.Greater(t, b.Generation, a.Generation)
+	require.NotEqual(t, b.RuntimeToken, a.RuntimeToken)
+	_, err = s.Acknowledge(ack, "session", "first", a.LeaseID)
+	require.Error(t, err)
+	for _, old := range []*core.Allocation{a, b} {
+		wrong := *old
+		wrong.Generation--
+		_, err = s.Acknowledge(testRunnerResult(ctx, s, "second", &wrong, core.AllocationClaimed), "session", "second", b.LeaseID)
+		require.Error(t, err)
+	}
+	_, err = s.Acknowledge(testRunnerResult(ctx, s, "second", b, core.AllocationClaimed), "session", "second", b.LeaseID)
+	require.NoError(t, err)
+	require.NoError(t, s.DeleteAllocation(testObservation(ctx, s, "session", false), "session"))
+	enqueue()
+	require.Error(t, s.DeleteAllocation(cancel, "session"))
+	replacement, err := s.GetAllocation(ctx, "session")
+	require.NoError(t, err)
+	require.NotEqual(t, a.AllocationID, replacement.AllocationID)
 }
 
 func TestManagerCommitFencesReplayAndReplacement(t *testing.T) {

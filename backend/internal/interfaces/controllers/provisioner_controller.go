@@ -39,6 +39,7 @@ type templateSnapshotSaver interface {
 }
 
 type ProvisionerManager interface {
+	CurrentProvisionClaim(context.Context, string, string, string) (*services.ProvisionRequest, bool)
 	ValidateProvisionerToken(token string) bool
 	ValidateSessionControlToken(sessionID, token string) bool
 	ConnectProvisioner(ctx context.Context, req services.ProvisionerConnectRequest) error
@@ -439,6 +440,7 @@ func (pc *ProvisionerController) GetNextSessionAllocation(c echo.Context) error 
 	if !ok {
 		return c.NoContent(http.StatusNoContent)
 	}
+	c.Response().Header().Set("Cache-Control", "no-store")
 	return c.JSON(http.StatusOK, req)
 }
 
@@ -453,6 +455,7 @@ func (pc *ProvisionerController) CompleteSessionAllocation(c echo.Context) error
 	if result.Status == "" {
 		return c.JSON(http.StatusBadRequest, map[string]string{"error": "status is required"})
 	}
+	result.ManagerID = ""
 	allocation, err := pc.allocationQueue.CompleteSessionAllocation(c.Request().Context(), c.Param("sessionId"), result)
 	if err != nil {
 		return c.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})
@@ -513,9 +516,13 @@ func (pc *ProvisionerController) GetNextExternalSessionAllocation(c echo.Context
 	if !found {
 		return c.NoContent(http.StatusNoContent)
 	}
+	if current, _, valid := pc.authorizedExternalManager(c); !valid || current == "" || current != managerID || req == nil || req.ManagerID != current || req.Status != sessionallocation.StatusAllocating || req.AllocationID == "" || req.Generation <= 0 {
+		return c.NoContent(http.StatusConflict)
+	}
 	if c.QueryParam("metadata_only") == "true" {
 		req = allocationMetadata(req)
 	}
+	c.Response().Header().Set("Cache-Control", "no-store")
 	return c.JSON(http.StatusOK, req)
 }
 
@@ -536,6 +543,9 @@ func allocationMetadata(req *sessionallocation.AllocationRequest) *sessionalloca
 	}
 	copyReq := *req
 	copyReq.ProvisionSettings = nil
+	copyReq.WebhookPayload = nil
+	copyReq.Runtime = nil
+	copyReq.RuntimeProfile = nil
 	if req.Request != nil {
 		copyReq.Request = &entities.RunServerRequest{
 			UserID:    req.Request.UserID,
@@ -564,6 +574,7 @@ func (pc *ProvisionerController) CompleteExternalSessionAllocation(c echo.Contex
 	if result.Status == sessionallocation.StatusAssigned && result.AllocatedSessionID == "" {
 		return c.JSON(http.StatusBadRequest, map[string]string{"error": "allocated_session_id is required when status is assigned"})
 	}
+	result.ManagerID = managerID
 	allocation, err := pc.allocationQueue.CompleteExternalSessionAllocation(c.Request().Context(), c.Param("sessionId"), result)
 	if err != nil {
 		return c.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})
@@ -615,8 +626,8 @@ func (pc *ProvisionerController) authorized(c echo.Context) bool {
 		return false
 	}
 	h := c.Request().Header.Get("Authorization")
-	token := strings.TrimPrefix(h, "Bearer ")
-	return pc.manager.ValidateProvisionerToken(token)
+	token, ok := strings.CutPrefix(h, "Bearer ")
+	return ok && token != "" && len(c.Request().Header.Values("Authorization")) == 1 && pc.manager.ValidateProvisionerToken(token)
 }
 
 func (pc *ProvisionerController) authorizedSession(c echo.Context, sessionID string) bool {
@@ -625,7 +636,7 @@ func (pc *ProvisionerController) authorizedSession(c echo.Context, sessionID str
 	}
 	header := c.Request().Header.Get("Authorization")
 	token, ok := strings.CutPrefix(header, "Bearer ")
-	return ok && token != "" && pc.manager.ValidateSessionControlToken(sessionID, token)
+	return ok && token != "" && len(c.Request().Header.Values("Authorization")) == 1 && pc.manager.ValidateSessionControlToken(sessionID, token)
 }
 
 func (pc *ProvisionerController) authorizedExternalManager(c echo.Context) (string, string, bool) {
@@ -687,9 +698,13 @@ type provisionSecretGrant struct {
 }
 
 func (pc *ProvisionerController) deliverProvisionSettings(c echo.Context, g provisionSecretGrant, p *services.ProvisionRequest) error {
-	if g.request != c.Request() || g.request.Context().Err() != nil || g.session != c.Param("sessionId") || g.session != p.SessionID || g.revision == "" || g.revision != p.RequestID || g.pod != p.ClaimedBy || !pc.authorizedSession(c, g.session) {
+	if p == nil || g.request == nil || p.Status != "claimed" || g.request != c.Request() || g.request.Context().Err() != nil || g.session != c.Param("sessionId") || g.session != p.SessionID || g.revision == "" || g.revision != p.RequestID || g.pod != p.ClaimedBy || !pc.authorizedSession(c, g.session) {
 		return c.NoContent(http.StatusUnauthorized)
 	}
 	c.Response().Header().Set("Cache-Control", "no-store")
-	return c.JSON(http.StatusOK, p)
+	current, ok := pc.manager.CurrentProvisionClaim(g.request.Context(), g.session, g.revision, g.pod)
+	if !ok || current == nil || current.SessionID != g.session || current.RequestID != g.revision || current.ClaimedBy != g.pod || current.Status != "claimed" || g.request.Context().Err() != nil {
+		return c.NoContent(http.StatusConflict)
+	}
+	return c.JSON(http.StatusOK, current)
 }

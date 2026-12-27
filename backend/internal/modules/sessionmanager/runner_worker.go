@@ -47,9 +47,10 @@ type runnerPool struct {
 }
 type nativeClaim struct {
 	Allocation struct {
-		SessionID  string `json:"session_id"`
-		ManagerID  string `json:"manager_id"`
-		Generation int64  `json:"generation"`
+		AllocationID string `json:"allocation_id"`
+		SessionID    string `json:"session_id"`
+		ManagerID    string `json:"manager_id"`
+		Generation   int64  `json:"generation"`
 	} `json:"allocation"`
 	LeaseID      string                           `json:"lease_id"`
 	RuntimeToken string                           `json:"runtime_token"`
@@ -190,14 +191,14 @@ func (w *RunnerWorker) runSlotOnce(ctx context.Context, pool string) {
 			continue
 		}
 		if claim.Settings == nil || claim.RuntimeToken == "" || claim.Allocation.SessionID == "" {
-			_ = w.complete(ctx, runnerID, runnerToken, claim.Allocation.SessionID, claim.LeaseID, "fail")
+			_ = w.complete(ctx, runnerID, runnerToken, claim.Allocation.SessionID, claim.LeaseID, claim.Allocation.AllocationID, claim.Allocation.Generation, "fail")
 			continue
 		}
 		claim.Settings.ParentRuntime = &sessionsettings.ParentRuntimeConfig{Enabled: true, Endpoint: w.upstream, SessionID: claim.Allocation.SessionID, ManagerID: claim.Allocation.ManagerID, Token: claim.RuntimeToken, Generation: claim.Allocation.Generation}
 		req := runRequestFromSettings(claim.Settings)
 		creator, ok := w.manager.(directSessionManager)
 		if !ok {
-			_ = w.complete(ctx, runnerID, runnerToken, claim.Allocation.SessionID, claim.LeaseID, "fail")
+			_ = w.complete(ctx, runnerID, runnerToken, claim.Allocation.SessionID, claim.LeaseID, claim.Allocation.AllocationID, claim.Allocation.Generation, "fail")
 			return
 		}
 		// The parent route addresses the allocated workload by runner ID. Keep the
@@ -205,10 +206,10 @@ func (w *RunnerWorker) runSlotOnce(ctx context.Context, pool string) {
 		// (especially DELETE) target the process that was actually created.
 		if _, err = creator.CreateSessionDirect(ctx, runnerID, req, nil); err != nil {
 			log.Printf("[SESSION_RUNNER] create %s for session %s: %v", runnerID, claim.Allocation.SessionID, err)
-			_ = w.complete(ctx, runnerID, runnerToken, claim.Allocation.SessionID, claim.LeaseID, "fail")
+			_ = w.complete(ctx, runnerID, runnerToken, claim.Allocation.SessionID, claim.LeaseID, claim.Allocation.AllocationID, claim.Allocation.Generation, "fail")
 			continue
 		}
-		if err = w.complete(ctx, runnerID, runnerToken, claim.Allocation.SessionID, claim.LeaseID, "ack"); err != nil {
+		if err = w.complete(ctx, runnerID, runnerToken, claim.Allocation.SessionID, claim.LeaseID, claim.Allocation.AllocationID, claim.Allocation.Generation, "ack"); err != nil {
 			log.Printf("[SESSION_RUNNER] ack %s: %v", claim.Allocation.SessionID, err)
 		}
 		return
@@ -234,8 +235,8 @@ func (w *RunnerWorker) claim(ctx context.Context, id, token, pool string, observ
 	status, err := observer.Send(ctx, w.client, req, err, heartbeat.RunnerPoll, id, started, &out)
 	return &out, status == http.StatusOK && err == nil, err
 }
-func (w *RunnerWorker) complete(ctx context.Context, id, token, sessionID, leaseID, action string) error {
-	raw, _ := json.Marshal(map[string]string{"lease_id": leaseID})
+func (w *RunnerWorker) complete(ctx context.Context, id, token, sessionID, leaseID, allocationID string, generation int64, action string) error {
+	raw, _ := json.Marshal(map[string]any{"allocation_id": allocationID, "generation": generation, "lease_id": leaseID})
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, w.upstream+"/internal/session-runners/allocations/"+url.PathEscape(sessionID)+"/"+action, bytes.NewReader(raw))
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("X-Session-Runner-ID", id)
