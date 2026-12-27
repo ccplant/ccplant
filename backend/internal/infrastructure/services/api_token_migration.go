@@ -177,12 +177,22 @@ func migrateTeamServiceAccounts(
 	return count, nil
 }
 
+func migratedPermissions(perms []entities.Permission, personal bool) []entities.Permission {
+	perms = entities.InheritLegacyProfilePermissions(perms)
+	if personal {
+		perms = entities.InheritLegacyPersonalAPIKeyPermissions(perms)
+	}
+	perms = entities.InheritLegacyWorkspacePermissions(perms)
+	perms = entities.InheritLegacyGitHubConnectionPermissions(perms, false)
+	perms = entities.InheritLegacySandboxDomainPermissions(perms, false)
+	return entities.InheritLegacySessionSecretPermissions(perms, false)
+}
+
 func buildMigrationPersonalToken(id, secret string, userID entities.UserID, createdAt, updatedAt time.Time) *entities.APIToken {
 	return entities.RestoreAPIToken(
 		id, secret, apitoken.DisplayPrefix(secret), "migrated",
 		entities.APITokenScopeUser, userID, "",
-		entities.InheritLegacySandboxDomainPermissions(entities.InheritLegacyGitHubConnectionPermissions(
-			entities.InheritLegacyWorkspacePermissions(entities.InheritLegacyPersonalAPIKeyPermissions(entities.InheritLegacyProfilePermissions(defaultMigrationPermissions))), false), false), nil, userID,
+		migratedPermissions(defaultMigrationPermissions, true), nil, userID,
 		createdAt, updatedAt,
 	)
 }
@@ -191,8 +201,7 @@ func buildMigrationTeamToken(id, secret, teamID string, userID entities.UserID, 
 	return entities.RestoreAPIToken(
 		id, secret, apitoken.DisplayPrefix(secret), "migrated",
 		entities.APITokenScopeTeam, userID, teamID,
-		entities.InheritLegacySandboxDomainPermissions(entities.InheritLegacyGitHubConnectionPermissions(
-			entities.InheritLegacyWorkspacePermissions(entities.InheritLegacyProfilePermissions(perms)), false), false), nil, userID,
+		migratedPermissions(perms, false), nil, userID,
 		createdAt, updatedAt,
 	)
 }

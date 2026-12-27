@@ -282,6 +282,7 @@ describe('ApiTokensSection — create (POST /api-tokens)', () => {
 
     const labels = [
       'session:create', 'session:read', 'session:update', 'session:delete',
+      'session_secret:list', 'session_secret:create', 'session_secret:reauthorize',
       'session_profile:read', 'session_profile:create', 'session_profile:update',
       'session_profile:delete', 'session_profile:rollback', 'session_profile:copy',
       'workspace:list', 'workspace:read', 'workspace:create', 'workspace:import',

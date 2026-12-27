@@ -39,6 +39,7 @@ var ErrAPITokenAlreadyExists = errors.New("api token already exists")
 // or returned by list/get operations.
 type APIToken struct {
 	legacyGitHubConnectionPermissions bool
+	legacySessionSecretPermissions    bool
 	legacySandboxDomainPermissions    bool
 	id                                string
 	secret                            string // plaintext token; returned only once on creation
@@ -258,3 +259,6 @@ func (t *APIToken) MarkLegacySandboxDomainPermissions() {
 func (t *APIToken) HasLegacySandboxDomainPermissions() bool {
 	return t.legacySandboxDomainPermissions
 }
+
+func (t *APIToken) MarkLegacySessionSecretPermissions()     { t.legacySessionSecretPermissions = true }
+func (t *APIToken) HasLegacySessionSecretPermissions() bool { return t.legacySessionSecretPermissions }

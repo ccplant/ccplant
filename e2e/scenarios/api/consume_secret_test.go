@@ -17,6 +17,14 @@ import (
 )
 
 func TestSessionSecretStateMachine(t *testing.T) {
+	runSessionSecret(t, false)
+}
+
+func TestSessionSecretPermissions(t *testing.T) {
+	runSessionSecret(t, true)
+}
+
+func runSessionSecret(t *testing.T, checkPermissions bool) {
 	if !strings.EqualFold(os.Getenv("E2E_PARAM_LIVE_SESSION"), "true") {
 		t.Skip("set E2E_PARAM_LIVE_SESSION=true to run the resource-consuming consume-secret scenario")
 	}
@@ -87,10 +95,51 @@ func TestSessionSecretStateMachine(t *testing.T) {
 	}
 	sessionID = created.SessionID
 
+	writer, reader, renew := c, c, c
+	var other *apitest.Client
+	path := "/sessions/" + url.PathEscape(sessionID) + "/secrets"
+	if checkPermissions {
+		issue := func(team string, perms ...string) (*apitest.Client, string) {
+			t.Helper()
+			body := map[string]any{"name": apitest.UniqueName(), "scope": "personal", "permissions": perms, "expires_at": time.Now().Add(10 * time.Minute).UTC().Format(time.RFC3339)}
+			if team != "" {
+				body["scope"] = "team"
+				body["team_id"] = team
+			}
+			var token tokenStateCreateResponse
+			request(t, c, http.MethodPost, "/api-tokens", body, &token, http.StatusCreated)
+			if token.Token.ID == "" || token.PlaintextToken == "" {
+				t.Fatal("missing temporary token")
+			}
+			tokenPath := "/api-tokens/" + url.PathEscape(token.Token.ID)
+			cleanupAuthorizationResource(t, c, tokenPath)
+			return c.WithBearer(token.PlaintextToken), tokenPath
+		}
+		var team struct {
+			ID string `json:"team_id"`
+		}
+		request(t, c, http.MethodPost, "/teams", map[string]string{"name": apitest.UniqueName()}, &team, http.StatusCreated)
+		if team.ID == "" {
+			t.Fatal("missing temporary team")
+		}
+		cleanupAuthorizationResource(t, c, "/teams/"+url.PathEscape(team.ID))
+		other, _ = issue(team.ID, "session_secret:list", "session_secret:create", "session_secret:reauthorize")
+		generic, revoke := issue("", "session:read", "session:create")
+		request(t, generic, http.MethodGet, path, nil, nil, http.StatusForbidden)
+		request(t, generic, http.MethodPost, path, map[string]string{"value": "denied"}, nil, http.StatusForbidden)
+		request(t, generic, http.MethodPost, path+"/missing/reauthorize", map[string]any{}, nil, http.StatusForbidden)
+		request(t, c, http.MethodDelete, revoke, nil, nil, http.StatusOK, http.StatusNoContent)
+		request(t, generic, http.MethodGet, path, nil, nil, http.StatusUnauthorized)
+		writer, _ = issue("", "session_secret:create")
+		reader, _ = issue("", "session_secret:list")
+		renew, _ = issue("", "session_secret:reauthorize")
+		request(t, writer, http.MethodGet, path, nil, nil, http.StatusForbidden)
+		request(t, reader, http.MethodPost, path, map[string]string{"value": "denied"}, nil, http.StatusForbidden)
+	}
 	var registered struct {
 		SecretID string `json:"secret_id"`
 	}
-	request(t, c, http.MethodPost, "/sessions/"+url.PathEscape(sessionID)+"/secrets", map[string]any{
+	request(t, writer, http.MethodPost, path, map[string]any{
 		"value": secretValue, "expires_in_seconds": 300,
 	}, &registered, http.StatusCreated)
 	secretValue = ""
@@ -98,11 +147,21 @@ func TestSessionSecretStateMachine(t *testing.T) {
 		t.Fatal("register secret response must contain secret_id")
 	}
 
-	firstConsumedAt := waitForSecretConsumedAfter(t, c, sessionID, registered.SecretID, "", 4*time.Minute)
-	request(t, c, http.MethodPost, "/sessions/"+url.PathEscape(sessionID)+"/secrets/"+url.PathEscape(registered.SecretID)+"/reauthorize", map[string]any{
+	firstConsumedAt := waitForSecretConsumedAfter(t, reader, sessionID, registered.SecretID, "", 4*time.Minute)
+	reauthorize := path + "/" + url.PathEscape(registered.SecretID) + "/reauthorize"
+	if checkPermissions {
+		// The owner just observed this consumed ID. Scoped storage hides the
+		// session with 404, while a controller-level denial returns 403.
+		denied := []int{http.StatusForbidden, http.StatusNotFound}
+		request(t, other, http.MethodGet, path, nil, nil, denied...)
+		request(t, other, http.MethodPost, path, map[string]string{"value": "denied"}, nil, denied...)
+		request(t, other, http.MethodPost, reauthorize, map[string]any{}, nil, denied...)
+		request(t, writer, http.MethodPost, reauthorize, map[string]any{}, nil, http.StatusForbidden)
+	}
+	request(t, renew, http.MethodPost, reauthorize, map[string]any{
 		"expires_in_seconds": 300,
 	}, nil, http.StatusOK)
-	waitForSecretConsumedAfter(t, c, sessionID, registered.SecretID, firstConsumedAt, 2*time.Minute)
+	waitForSecretConsumedAfter(t, reader, sessionID, registered.SecretID, firstConsumedAt, 2*time.Minute)
 }
 
 func consumeSecretValue(t *testing.T) string {

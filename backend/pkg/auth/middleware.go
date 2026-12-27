@@ -348,6 +348,11 @@ func attachStoragePrincipal(c echo.Context, authzCtx *AuthorizationContext) {
 		TeamIDs: authzCtx.TeamScope.Teams, Admin: authzCtx.TeamScope.IsAdmin,
 	}
 	var permissions []entities.Permission
+	for _, permission := range entities.SessionSecretPermissions() {
+		if authzCtx.User.HasPermission(permission) {
+			permissions = append(permissions, permission)
+		}
+	}
 	for _, permission := range append(append(entities.ProfilePermissions(), entities.WorkspacePermissions()...), entities.PermissionPersonalAPIKeyRead, entities.PermissionPersonalAPIKeyIssue, entities.PermissionPersonalAPIKeyRevoke) {
 		if authzCtx.User.HasPermission(permission) {
 			permissions = append(permissions, permission)

@@ -1369,7 +1369,8 @@ func (c *SessionPoolController) claimRunnerAllocation(ctx echo.Context, stage *s
 			if err := c.prepareClaimRoute(ctx.Request().Context(), allocation, runner); err != nil {
 				return sessionRunnerStoreError(err)
 			}
-			return ctx.JSON(http.StatusOK, runnerClaimResponse(allocation, runner))
+			grant := runnerSecretGrant{request: ctx.Request(), session: allocation.SessionID, generation: allocation.Generation, lease: allocation.LeaseID, runner: runner.ID, manager: runner.ManagerID, pool: runner.Pool}
+			return c.deliverRunnerSettings(ctx, grant)
 		}
 		if wait <= 0 || c.now().After(deadline) {
 			return ctx.NoContent(http.StatusNoContent)
@@ -2182,6 +2183,9 @@ func (c *SessionPoolController) prepareClaimRoute(ctx context.Context, allocatio
 			return core.ErrUnauthorized
 		}
 	}
+	if route.Generation > allocation.Generation {
+		return core.ErrConflict
+	}
 	if route.Generation != allocation.Generation {
 		// A replacement must not inherit the previous runtime's completion TTL.
 		route.Status = "starting"
@@ -2259,17 +2263,41 @@ func (c *SessionPoolController) listManagerAllocations(ctx context.Context, mana
 	return result, nil
 }
 
-func runnerClaimResponse(allocation *core.Allocation, runner *core.Runner) map[string]any {
+// Only an authenticated runner with the current lease may receive the
+// materialized settings. A replacement can win while the route is saved.
+type runnerSecretGrant struct {
+	request                               *http.Request
+	session, lease, runner, manager, pool string
+	generation                            int64
+}
+
+func (g runnerSecretGrant) allows(req *http.Request, a *core.Allocation, now time.Time) bool {
+	return req != nil && g.request == req && req.Context().Err() == nil && a != nil && g.session != "" && g.session == a.SessionID && g.generation > 0 && g.generation == a.Generation &&
+		g.runner != "" && g.runner == a.RunnerID && g.manager != "" && g.manager == a.ManagerID && g.pool == a.Pool && g.lease != "" && g.lease == a.LeaseID && a.Status == core.AllocationLeased && now.Before(a.LeaseExpiresAt)
+}
+
+func (c *SessionPoolController) deliverRunnerSettings(ctx echo.Context, grant runnerSecretGrant) error {
+	allocation, err := c.store.GetAllocation(ctx.Request().Context(), grant.session)
+	if err != nil || !grant.allows(ctx.Request(), allocation, c.now()) {
+		return echo.NewHTTPError(http.StatusConflict)
+	}
+
 	var settings *sessionsettings.SessionSettings
 	if len(allocation.ProvisionSettings) > 0 {
-		_ = json.Unmarshal(allocation.ProvisionSettings, &settings)
+		if err := json.Unmarshal(allocation.ProvisionSettings, &settings); err != nil {
+			return echo.NewHTTPError(http.StatusConflict)
+		}
 	}
 	if settings != nil {
-		settings.ParentRuntime = &sessionsettings.ParentRuntimeConfig{Enabled: true, SessionID: allocation.SessionID, ManagerID: runner.ManagerID, Token: allocation.RuntimeToken, Generation: allocation.Generation}
+		if settings.Session.ID != "" && settings.Session.ID != grant.session {
+			return echo.NewHTTPError(http.StatusConflict)
+		}
+		settings.ParentRuntime = &sessionsettings.ParentRuntimeConfig{Enabled: true, SessionID: allocation.SessionID, ManagerID: grant.manager, Token: allocation.RuntimeToken, Generation: allocation.Generation}
 	}
 	copy := *allocation
 	copy.RuntimeToken, copy.RuntimeTokenHash, copy.ProvisionSettings = "", "", nil
-	return map[string]any{"allocation": &copy, "lease_id": allocation.LeaseID, "runtime_token": allocation.RuntimeToken, "settings": settings}
+	ctx.Response().Header().Set("Cache-Control", "no-store")
+	return ctx.JSON(http.StatusOK, map[string]any{"allocation": &copy, "lease_id": allocation.LeaseID, "runtime_token": allocation.RuntimeToken, "settings": settings})
 }
 
 func redactManager(manager *core.Manager) *core.Manager {
