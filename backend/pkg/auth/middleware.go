@@ -391,6 +391,12 @@ func attachStoragePrincipal(c echo.Context, authzCtx *AuthorizationContext) {
 					actor.snapshot.permissions = append(actor.snapshot.permissions, p)
 				}
 			}
+			actor.snapshot.googleConnectionAdmin = user.CanAdministerGoogleConnections()
+			for _, p := range user.GoogleConnectionPermissions() {
+				if entities.GoogleConnectionLegacyPermission(p) != "" {
+					actor.snapshot.permissions = append(actor.snapshot.permissions, p)
+				}
+			}
 			actor.snapshot.sandboxPolicyAdmin = user.IsAdmin()
 			actor.snapshot.sandboxPolicyTeamIDs = buildAuthorizationContext(user).TeamScope.Teams
 			for _, permission := range append(entities.CredentialPermissions(), entities.SettingsSecretPermissions()...) {

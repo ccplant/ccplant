@@ -22,6 +22,7 @@ import (
 // apiTokenRecord is the in-memory representation of a named API token used
 // for fast authentication lookups and immediate revocation.
 type apiTokenRecord struct {
+	legacyGoogleConnectionPermissions bool
 	legacyGitHubConnectionPermissions bool
 	legacyLocalUserPermissions        bool
 	legacySharePermissions            bool
@@ -232,6 +233,7 @@ func (s *SimpleAuthService) ReconcileAPITokens(ctx context.Context) error {
 			teamID:                            t.TeamID(),
 			permissions:                       t.Permissions(),
 			expiresAt:                         t.ExpiresAt(),
+			legacyGoogleConnectionPermissions: t.HasLegacyGoogleConnectionPermissions(),
 			legacyGitHubConnectionPermissions: t.HasLegacyGitHubConnectionPermissions(),
 			legacyLocalUserPermissions:        t.HasLegacyLocalUserPermissions(),
 			legacySharePermissions:            t.HasLegacySharePermissions(),
@@ -452,6 +454,7 @@ func (s *SimpleAuthService) authenticateAPITokenRepositoryMiss(ctx context.Conte
 	rec := &apiTokenRecord{
 		tokenID: token.ID(), userID: token.UserID(), scope: token.Scope(), teamID: token.TeamID(),
 		permissions: token.Permissions(), expiresAt: token.ExpiresAt(),
+		legacyGoogleConnectionPermissions: token.HasLegacyGoogleConnectionPermissions(),
 		legacyGitHubConnectionPermissions: token.HasLegacyGitHubConnectionPermissions(),
 		legacyLocalUserPermissions:        token.HasLegacyLocalUserPermissions(),
 		legacySharePermissions:            token.HasLegacySharePermissions(),
@@ -502,6 +505,9 @@ func validateAPITokenRecord(ctx context.Context, rec *apiTokenRecord, localUsers
 		localUser, err := localUsers.LookupForAuthentication(ctx, rec.userID)
 		if err == nil {
 			user := localUser.ToUser(rec.permissions)
+			if rec.legacyGoogleConnectionPermissions && user.IsAdmin() {
+				user.SetPermissions(entities.InheritLegacyGoogleConnectionPermissions(user.Permissions(), true))
+			}
 			if rec.legacyGitHubConnectionPermissions && user.IsAdmin() {
 				user.SetPermissions(entities.InheritLegacyGitHubConnectionPermissions(user.Permissions(), true))
 			}
@@ -569,6 +575,7 @@ func (s *SimpleAuthService) LoadAPIToken(ctx context.Context, token *entities.AP
 		teamID:                            token.TeamID(),
 		permissions:                       token.Permissions(),
 		expiresAt:                         token.ExpiresAt(),
+		legacyGoogleConnectionPermissions: token.HasLegacyGoogleConnectionPermissions(),
 		legacyGitHubConnectionPermissions: token.HasLegacyGitHubConnectionPermissions(),
 		legacyLocalUserPermissions:        token.HasLegacyLocalUserPermissions(),
 		legacySharePermissions:            token.HasLegacySharePermissions(),

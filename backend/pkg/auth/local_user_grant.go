@@ -88,7 +88,9 @@ func AuthorizeLocalUser[Op localUserOperation](ctx context.Context, id entities.
 		}
 	case LocalUserTokenCreate:
 		for _, p := range op.Permissions {
-			if !slices.Contains(entities.LocalUserPermissions(), p) || !actor.HasPermission(p) {
+			local := slices.Contains(entities.LocalUserPermissions(), p)
+			google := entities.GoogleConnectionLegacyPermission(p) != "" && GoogleAllowed(ctx, p)
+			if (!local && !google) || !actor.HasPermission(p) {
 				return zero, false
 			}
 		}
