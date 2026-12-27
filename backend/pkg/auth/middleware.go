@@ -325,6 +325,8 @@ func authenticateTriggerExecution(c echo.Context, secret string, now time.Time) 
 		return false
 	}
 	user := entities.NewUser(entities.UserID(claims.UserID), entities.UserTypeRegular, claims.UserID)
+	user.MarkNamedAPIToken()
+	user.AddPermission(entities.PermissionWorkspaceUse)
 	authzCtx := buildAuthorizationContext(user)
 	authzCtx.TeamScope.Teams = append([]string(nil), claims.Teams...)
 	for _, teamID := range claims.Teams {
@@ -346,7 +348,7 @@ func attachStoragePrincipal(c echo.Context, authzCtx *AuthorizationContext) {
 		TeamIDs: authzCtx.TeamScope.Teams, Admin: authzCtx.TeamScope.IsAdmin,
 	}
 	var permissions []entities.Permission
-	for _, permission := range append(entities.ProfilePermissions(), entities.PermissionPersonalAPIKeyRead, entities.PermissionPersonalAPIKeyIssue, entities.PermissionPersonalAPIKeyRevoke) {
+	for _, permission := range append(append(entities.ProfilePermissions(), entities.WorkspacePermissions()...), entities.PermissionPersonalAPIKeyRead, entities.PermissionPersonalAPIKeyIssue, entities.PermissionPersonalAPIKeyRevoke) {
 		if authzCtx.User.HasPermission(permission) {
 			permissions = append(permissions, permission)
 		}
@@ -354,7 +356,7 @@ func attachStoragePrincipal(c echo.Context, authzCtx *AuthorizationContext) {
 	if authzCtx.User.IsAdmin() || slices.Contains(authzCtx.User.Permissions(), entities.PermissionSessionCreate) {
 		permissions = append(permissions, entities.PermissionSessionCreate)
 	}
-	ctx := withAuthenticatedPrincipal(c.Request().Context(), principal, permissions...)
+	ctx := withScopedAuthenticatedPrincipal(c.Request().Context(), principal, authzCtx.ServiceAccountTeamID() != "", permissions...)
 	c.SetRequest(c.Request().WithContext(authzscope.WithPrincipal(ctx, principal)))
 }
 

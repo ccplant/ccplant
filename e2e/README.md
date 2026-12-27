@@ -256,6 +256,8 @@ CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成�
 
 `api.session.claude-workspace-import-resume`は、手元のClaude Codeが生成したJSONLを公開import APIへ送り、所有権付きWorkspaceから`claude-acp` sessionを開始して以前の会話markerを回答できることを検証します。`E2E_PARAM_LIVE_SESSION=true`、preview専用の`E2E_PARAM_POOL`、ローカルJSONLを指す`E2E_PARAM_CLAUDE_TRANSCRIPT_PATH`、その会話だけが知る非秘匿markerを`E2E_PARAM_CLAUDE_RESUME_MARKER`へ指定してください。必要ならClaude credentialを投影する一時profileを`E2E_PARAM_SESSION_PROFILE_ID`、既存connectionを`E2E_PARAM_CONNECTION_ID`で選べます。JSONL本文はログへ出力しません。作成したsessionとWorkspaceは成功・失敗にかかわらず削除します。
 
+`api.session.workspace-authorization` は、個人・チームの Workspace を小さな JSONL から作成し、操作別トークンによる一覧・取得、別スコープと未付与操作の拒否、API トークン失効を確認します。作成したチーム、Workspace、トークンを削除し、実セッションは起動しません。
+
 `api.session.claude-workspace-import-infers-id`は、`sessionId`を含まないJSONLを`<claude-session-id>.jsonl`という名前で公開import APIへ送り、別の`session_id`指定なしでWorkspace名と復元用snapshotへIDが反映される経路を検証します。作成したWorkspaceは成功・失敗にかかわらず削除します。
 
 `api.session.route-state-machine` は XSM-03/XSM-09 専用シナリオとして外部 Session Manager に実セッションを作ります。dry-runで選択poolのtransportが`direct_session_runtime`であることを先に確認し、検索でactiveが観測された直後に公開routeのstatusがruntimeの準備完了を返すことを起動時と再開時に確認します。manager controlによるsuspend中はstatusがsuspendedを返し、読み取りのmessagesリクエストは転送されず再開中の応答になります。同じ公開IDの検索結果が一件であること、manager controlによるdelete後に検索とproxyの反復観測の両方からrouteが消えたままであることも確認します。チャットを送信せず、失敗時もセッションを削除します。`E2E_PARAM_LIVE_SESSION=true` と `E2E_PARAM_POOL` が必要です。previewではPR専用poolを指定してください。既定の`pi`はこのsuspend経路で会話のcheckpointを要求しません。`E2E_PARAM_AGENT_TYPE`で上書きできます。
@@ -401,7 +403,7 @@ go test -tags=e2e -v ./scenarios/api -run '^TestSessionPersistenceSuspendResume$
 
 `api.integration.postgres-encrypted-secondary-chart` は Kubernetes または encrypted libSQL を primary として API の Helm chart をレンダリングし、PostgreSQL secondary の環境変数が生成されることと、接続先が未設定ならスキーマ検証で拒否されることを確認します。PATH 上の Helm または `E2E_HELM` に指定した実行ファイルを使用します。クラスタにリソースは作成しません。
 
-`api.integration.postgres-encrypted-migration` は PR 専用 namespace に一時 PostgreSQL と preview API image の検証 Pod を作成します。旧 PostgreSQL の通常テーブルと、改名前後のパーティションから独立したリソーステーブルへ移行し、旧親テーブルの削除と既存行の保存を確認します。既存の GitHub lease に対して、ネームスペースとセッションハッシュで複合インデックスを使えることを実行計画で確認します。異なるローカル鍵を使って `libsql-encrypted -> postgres-encrypted -> libsql-encrypted` を移行・照合し、PostgreSQL の raw 行が平文ではなく destination key ID を持つ envelope であることを確認します。`E2E_SESSION_MANAGER_NAMESPACE` と digest 付き `E2E_API_IMAGE` が必要で、Pod、Service、fixture Secret は成功・失敗時とも削除します。
+`api.integration.postgres-encrypted-migration` は PR 専用 namespace に一時 PostgreSQL と preview API image の検証 Pod を作成します。旧 PostgreSQL の通常テーブルと、改名前後のパーティションから独立したリソーステーブルへ移行し、旧親テーブルの削除と既存行の保存を確認します。共用 Secret テーブルにある Session Context Template の行が、版・所有スコープ・値を保持したまま専用テーブルに移ることも確認します。既存の GitHub lease に対して、ネームスペースとセッションハッシュで複合インデックスを使えることを実行計画で確認します。異なるローカル鍵を使って `libsql-encrypted -> postgres-encrypted -> libsql-encrypted` を移行・照合し、PostgreSQL の raw 行が平文ではなく destination key ID を持つ envelope であることを確認します。`E2E_SESSION_MANAGER_NAMESPACE` と digest 付き `E2E_API_IMAGE` が必要で、Pod、Service、fixture Secret は成功・失敗時とも削除します。
 
 `api.integration.postgres-database-migration` は一時 PostgreSQL と preview API image で database モードの COPY、異なる鍵での KV 照合、利用量とセッション統計の移行を検証します。環境変数と fixture の cleanup は encrypted migration シナリオと同じです。
 

@@ -422,6 +422,10 @@ func (u *User) Activate() error {
 
 // HasPermission checks if the user has a specific permission
 func (u *User) HasPermission(permission Permission) bool {
+	if legacy := legacyWorkspacePermission(permission); legacy != "" {
+		return u.IsAdmin() || slices.Contains(u.permissions, permission) ||
+			(!u.namedAPIToken && slices.Contains(u.permissions, legacy))
+	}
 	if legacy := legacyProfilePermission(permission); legacy != "" || permission == PermissionProfileTransfer {
 		return u.IsAdmin() || slices.Contains(u.permissions, permission) ||
 			(!u.namedAPIToken && legacy != "" && slices.Contains(u.permissions, legacy))

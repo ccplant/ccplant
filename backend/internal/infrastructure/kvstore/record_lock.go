@@ -182,11 +182,18 @@ func decodeRecordLock(record Record) (recordLockDocument, error) {
 	return document, nil
 }
 
-// initialRecordVersion preserves the acquisition version only for internal
-// lock records. Ordinary application records still start at version 1.
+// initialRecordVersion preserves the acquisition version for internal locks.
+// Workspace revisions use a fresh version range for every creation.
 func initialRecordVersion(record Record) int64 {
 	if IsReplicationRecordLock(record) && record.Version > 1 {
 		return record.Version
+	}
+	if record.Kind == KindSecret && libSQLTableForRecord(record) == contextTemplateTable {
+		var generation [8]byte
+		if _, err := rand.Read(generation[:]); err != nil {
+			panic(err)
+		}
+		return int64(binary.BigEndian.Uint64(generation[:])>>2) + 2
 	}
 	return 1
 }

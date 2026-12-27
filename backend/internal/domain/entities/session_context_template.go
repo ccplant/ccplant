@@ -9,6 +9,7 @@ const (
 
 // SessionContextTemplate is an immutable checkpoint converted from a session.
 type SessionContextTemplate struct {
+	StorageUID       string            `json:"-"`
 	ResourceVersion  string            `json:"-"`
 	AllowPersonalUse bool              `json:"allow_personal_use,omitempty"`
 	ID               string            `json:"id"`

@@ -152,6 +152,16 @@ INSERT INTO agentapi_kv (kind, namespace, key, version, value, updated_at, owner
   ('configmap', 'legacy', 'memory-record', 9, decode('ff', 'hex'), '2026-01-01T00:00:00Z', '', '{"labels":{"agentapi.proxy/type":"memory"}}'),
   ('configmap', 'legacy', 'ttl-v2', 6, decode('dd', 'hex'), '2026-01-01T00:00:00Z', '', '{"labels":{"agentapi.proxy/session-ttl-deletion":"v2"}}'),
   ('configmap', 'legacy', 'unclassified', 2, decode('beef', 'hex'), '2026-01-01T00:00:00Z', '', '{"labels":{}}');
+
+CREATE TABLE agentapi_secrets (
+  namespace TEXT NOT NULL, key TEXT NOT NULL, version BIGINT NOT NULL,
+  value BYTEA NOT NULL, updated_at TIMESTAMPTZ NOT NULL,
+  owner_scope TEXT NOT NULL, metadata JSONB NOT NULL, PRIMARY KEY (namespace, key)
+);
+INSERT INTO agentapi_secrets VALUES
+  ('legacy', 'agentapi-context-template-workspace', 11, decode('abcd', 'hex'),
+   '2026-01-01T00:00:00Z', 'workspace-owner',
+   '{"labels":{"agentapi.proxy/context-template":"true"}}');
 `
 	if partitioned {
 		legacySchema += "UPDATE agentapi_kv SET resource_table = 'agentapi_settings' WHERE key = 'settings';"
@@ -286,6 +296,8 @@ FROM (
   UNION ALL SELECT tableoid::regclass, key, version, owner_scope, value, updated_at, namespace FROM agentapi_esm_commands
   UNION ALL SELECT tableoid::regclass, key, version, owner_scope, value, updated_at, namespace FROM agentapi_github_broker_leases
   UNION ALL SELECT tableoid::regclass, key, version, owner_scope, value, updated_at, namespace FROM agentapi_memories
+  UNION ALL SELECT tableoid::regclass, key, version, owner_scope, value, updated_at, namespace FROM agentapi_session_context_templates
+  UNION ALL SELECT tableoid::regclass, key, version, owner_scope, value, updated_at, namespace FROM agentapi_secrets
   UNION ALL SELECT tableoid::regclass, key, version, owner_scope, value, updated_at, namespace FROM agentapi_settings
   UNION ALL SELECT tableoid::regclass, key, version, owner_scope, value, updated_at, namespace FROM agentapi_session_ttl_deletions
   UNION ALL SELECT tableoid::regclass, key, version, owner_scope, value, updated_at, namespace FROM agentapi_config_maps
@@ -295,6 +307,7 @@ WHERE namespace = 'legacy' AND updated_at = '2026-01-01T00:00:00Z' ORDER BY key`
 		t.Fatal(err)
 	}
 	wantLegacy := strings.Join([]string{
+		"agentapi_session_context_templates:11:workspace-owner:abcd",
 		"agentapi_audit_events:3::aa",
 		"agentapi_webhook_deliveries:4::bb",
 		"agentapi_esm_commands:5::cc",

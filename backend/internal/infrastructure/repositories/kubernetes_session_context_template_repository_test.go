@@ -37,7 +37,7 @@ func TestKubernetesSessionContextTemplateRepositoryCRUD(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "updated", got.Name)
 
-	require.NoError(t, repo.Delete(context.Background(), template.ID))
+	require.NoError(t, repo.Delete(context.Background(), template))
 	got, err = repo.Get(context.Background(), template.ID)
 	require.NoError(t, err)
 	require.Nil(t, got)

@@ -46,7 +46,8 @@ const (
 
 const (
 	personalAPIKeyPermissionVersion   = 2
-	explicitAPITokenPermissionVersion = personalAPIKeyPermissionVersion
+	workspacePermissionVersion        = 3
+	explicitAPITokenPermissionVersion = workspacePermissionVersion
 )
 
 // apiTokenMetadataJSON is the JSON representation of token metadata stored in
@@ -325,6 +326,9 @@ func (r *KubernetesAPITokenRepository) fromSecret(secret *corev1.Secret) (*entit
 	}
 	if meta.PermissionVersion < personalAPIKeyPermissionVersion && meta.Scope != string(entities.APITokenScopeTeam) {
 		perms = entities.InheritLegacyPersonalAPIKeyPermissions(perms)
+	}
+	if meta.PermissionVersion < workspacePermissionVersion {
+		perms = entities.InheritLegacyWorkspacePermissions(perms)
 	}
 	var expiresAt *time.Time
 	if meta.ExpiresAt != nil {

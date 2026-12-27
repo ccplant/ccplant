@@ -15,7 +15,6 @@ import (
 	"github.com/labstack/echo/v4"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
-	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionstate"
 )
 
@@ -37,7 +36,7 @@ func (*importedWorkspaceRepo) List(context.Context, repositories.SessionContextT
 func (*importedWorkspaceRepo) Update(context.Context, *entities.SessionContextTemplate) error {
 	return nil
 }
-func (r *importedWorkspaceRepo) Delete(context.Context, string) error {
+func (r *importedWorkspaceRepo) Delete(context.Context, *entities.SessionContextTemplate) error {
 	r.created = nil
 	return nil
 }
@@ -90,10 +89,7 @@ func claudeImportContextWithFilename(t *testing.T, transcript, filename string, 
 	req.Header.Set(echo.HeaderContentType, writer.FormDataContentType())
 	recorder := httptest.NewRecorder()
 	ctx := echo.New().NewContext(req, recorder)
-	ctx.Set("authz_context", &auth.AuthorizationContext{
-		User:          entities.NewUser("alice", entities.UserTypeRegular, "alice"),
-		PersonalScope: auth.PersonalScopeAuth{UserID: "alice", CanCreate: true, CanRead: true},
-	})
+	authenticateWorkspaceTestRequest(t, ctx, nil)
 	return ctx, recorder
 }
 
@@ -186,10 +182,7 @@ func TestDeleteImportedClaudeWorkspaceUsesCentralSnapshotStore(t *testing.T) {
 	ctx.SetPath("/workspaces/:workspaceId")
 	ctx.SetParamNames("workspaceId")
 	ctx.SetParamValues("tpl_imported")
-	ctx.Set("authz_context", &auth.AuthorizationContext{
-		User:          entities.NewUser("alice", entities.UserTypeRegular, "alice"),
-		PersonalScope: auth.PersonalScopeAuth{UserID: "alice", CanDelete: true},
-	})
+	authenticateWorkspaceTestRequest(t, ctx, nil)
 	if err := controller.DeleteWorkspace(ctx); err != nil {
 		t.Fatal(err)
 	}
