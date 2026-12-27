@@ -160,8 +160,10 @@ func TestSlackChannelResolver_ResolveChannelName_InMemoryCache(t *testing.T) {
 	resolver := NewSlackChannelResolver(client, "test-ns")
 	ctx := context.Background()
 
-	// Pre-populate in-memory cache
-	resolver.cache.Store("C123456", "dev-alerts")
+	ctx = channelFixture(t, ctx, "T1", "C123456", "xoxb-token")
+	g, ok := channelPermit[channelRead](ctx, resolver, "C123456", "xoxb-token")
+	require.True(t, ok)
+	resolver.cache.Store(g.key, "dev-alerts")
 
 	name, err := resolver.ResolveChannelName(ctx, "C123456", "xoxb-token")
 	if err != nil {
@@ -177,14 +179,17 @@ func TestSlackChannelResolver_ResolveChannelName_ConfigMapCache(t *testing.T) {
 	resolver := NewSlackChannelResolver(client, "test-ns")
 	ctx := context.Background()
 
-	// Create ConfigMap with cached channel mapping
+	ctx = channelFixture(t, ctx, "T1", "C789012", "xoxb-token")
+	g, allowed := channelPermit[channelRead](ctx, resolver, "C789012", "xoxb-token")
+	require.True(t, allowed)
 	cm := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      slackChannelCacheConfigMapName,
+			Labels:    map[string]string{slackChannelCacheLabel: slackChannelCacheLabelValue},
 			Namespace: "test-ns",
 		},
 		Data: map[string]string{
-			"C789012": "backend-team",
+			g.key: "backend-team",
 		},
 	}
 	if _, err := client.CoreV1().ConfigMaps("test-ns").Create(ctx, cm, metav1.CreateOptions{}); err != nil {
@@ -200,7 +205,7 @@ func TestSlackChannelResolver_ResolveChannelName_ConfigMapCache(t *testing.T) {
 	}
 
 	// Verify it was also stored in in-memory cache
-	v, ok := resolver.cache.Load("C789012")
+	v, ok := resolver.cache.Load(g.key)
 	if !ok {
 		t.Error("Expected in-memory cache to be populated after ConfigMap hit")
 	}
@@ -235,15 +240,8 @@ func TestSlackChannelResolver_ResolveChannelName_SlackAPI(t *testing.T) {
 
 	client := fake.NewSimpleClientset()
 	resolver := NewSlackChannelResolver(client, "test-ns")
-	// The mock server is set up but not used directly in this test; the resolver uses
-	// the in-memory cache path to avoid making real HTTP calls.
-	_ = mockServer
-
-	ctx := context.Background()
-
-	// This call will fail because the mock URL is different, but we can test
-	// that the ConfigMap upsert path works by pre-seeding the in-memory cache.
-	resolver.cache.Store("C999888", "prod-deploys")
+	resolver.WithSlackAPIBase(mockServer.URL)
+	ctx := channelFixture(t, t.Context(), "T1", "C999888", "xoxb-real-token")
 	name, err := resolver.ResolveChannelName(ctx, "C999888", "xoxb-real-token")
 	if err != nil {
 		t.Fatalf("ResolveChannelName() error = %v", err)
@@ -271,7 +269,7 @@ func TestSlackChannelResolver_ResolveChannelName_DirectMessageFallsBackToID(t *t
 	defer mockServer.Close()
 
 	resolver := NewSlackChannelResolver(fake.NewSimpleClientset(), "test-ns").WithSlackAPIBase(mockServer.URL)
-	name, err := resolver.ResolveChannelName(context.Background(), channelID, "xoxb-real-token")
+	name, err := resolver.ResolveChannelName(channelFixture(t, t.Context(), "T1", channelID, "xoxb-real-token"), channelID, "xoxb-real-token")
 	require.NoError(t, err)
 	require.Equal(t, channelID, name)
 }
@@ -282,7 +280,10 @@ func TestSlackChannelResolver_UpsertConfigMap_Create(t *testing.T) {
 	ctx := context.Background()
 
 	// ConfigMap does not exist yet
-	err := resolver.upsertConfigMap(ctx, "C111", "general")
+	ctx = channelFixture(t, ctx, "T1", "C111", "fixture")
+	g, ok := channelPermit[channelWrite](ctx, resolver, "C111", "fixture")
+	require.True(t, ok)
+	err := resolver.upsertConfigMap(ctx, g, "general")
 	if err != nil {
 		t.Fatalf("upsertConfigMap() error = %v", err)
 	}
@@ -292,8 +293,8 @@ func TestSlackChannelResolver_UpsertConfigMap_Create(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ConfigMap not found after upsert: %v", err)
 	}
-	if cm.Data["C111"] != "general" {
-		t.Errorf("ConfigMap data[C111] = %q, want %q", cm.Data["C111"], "general")
+	if cm.Data[g.key] != "general" {
+		t.Errorf("ConfigMap data[C111] = %q, want %q", cm.Data[g.key], "general")
 	}
 }
 
@@ -391,6 +392,7 @@ func TestSlackChannelResolver_UpsertConfigMap_Update(t *testing.T) {
 	cm := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      slackChannelCacheConfigMapName,
+			Labels:    map[string]string{slackChannelCacheLabel: slackChannelCacheLabelValue},
 			Namespace: "test-ns",
 		},
 		Data: map[string]string{
@@ -402,7 +404,10 @@ func TestSlackChannelResolver_UpsertConfigMap_Update(t *testing.T) {
 	}
 
 	// Add another channel
-	err := resolver.upsertConfigMap(ctx, "C222", "random")
+	ctx = channelFixture(t, ctx, "T1", "C222", "fixture")
+	g, ok := channelPermit[channelWrite](ctx, resolver, "C222", "fixture")
+	require.True(t, ok)
+	err := resolver.upsertConfigMap(ctx, g, "random")
 	if err != nil {
 		t.Fatalf("upsertConfigMap() error = %v", err)
 	}
@@ -415,7 +420,58 @@ func TestSlackChannelResolver_UpsertConfigMap_Update(t *testing.T) {
 	if updated.Data["C111"] != "general" {
 		t.Errorf("ConfigMap data[C111] = %q, want %q", updated.Data["C111"], "general")
 	}
-	if updated.Data["C222"] != "random" {
-		t.Errorf("ConfigMap data[C222] = %q, want %q", updated.Data["C222"], "random")
+	if updated.Data[g.key] != "random" {
+		t.Errorf("ConfigMap data[C222] = %q, want %q", updated.Data[g.key], "random")
 	}
+}
+
+func channelFixture(t *testing.T, ctx context.Context, team, channel, token string) context.Context {
+	t.Helper()
+	ctx, ok := socketEventContext(socketContext(ctx, team, "default", "UBOT", token), "default", team, channel)
+	require.True(t, ok)
+	return ctx
+}
+
+func TestManagedSlackChannelScope(t *testing.T) {
+	r := NewSlackChannelResolver(fake.NewSimpleClientset(), "ns")
+	first := channelFixture(t, t.Context(), "T1", "C1", "token-a")
+	second := channelFixture(t, t.Context(), "T2", "C1", "token-b")
+	grant, ok := channelPermit[channelWrite](first, r, "C1", "token-a")
+	require.True(t, ok)
+	require.ErrorIs(t, r.upsertConfigMap(second, grant, "wrong"), errChannelScope)
+	require.NoError(t, r.upsertConfigMap(first, grant, "first"))
+	other, ok := channelPermit[channelRead](second, r, "C1", "token-b")
+	require.True(t, ok)
+	_, hit, err := r.loadFromConfigMap(second, other)
+	require.NoError(t, err)
+	require.False(t, hit)
+	_, err = r.ResolveChannelName(first, "C2", "token-a")
+	require.ErrorIs(t, err, errChannelScope)
+	_, err = r.ResolveChannelName(first, "C1", "token-b")
+	require.ErrorIs(t, err, errChannelScope)
+	_, err = r.ResolveChannelName(t.Context(), "C1", "token-a")
+	require.ErrorIs(t, err, errChannelScope)
+	_, ok = socketEventContext(first, "default", "T2", "C1")
+	require.False(t, ok)
+	_, ok = socketEventContext(first, "other", "T1", "C1")
+	require.False(t, ok)
+}
+func TestManagedSlackRevokedDuringFetch(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		cancel()
+		_, _ = w.Write([]byte(`{"ok":true,"channel":{"id":"C1","name":"private"}}`))
+	}))
+	defer server.Close()
+	client := fake.NewSimpleClientset()
+	r := NewSlackChannelResolver(client, "ns").WithSlackAPIBase(server.URL)
+	bound := channelFixture(t, ctx, "T1", "C1", "fixture")
+	g, ok := channelPermit[channelRead](bound, r, "C1", "fixture")
+	require.True(t, ok)
+	_, err := r.ResolveChannelName(bound, "C1", "fixture")
+	require.Error(t, err)
+	_, hit := r.cache.Load(g.key)
+	require.False(t, hit)
+	require.Len(t, client.Actions(), 1)
 }
