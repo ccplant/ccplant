@@ -143,7 +143,7 @@ type SandboxPolicyDomainsRebindGrant struct {
 
 func AuthorizeSandboxPolicyDomainsRebind(ctx context.Context, policy *entities.SandboxPolicy, scope entities.ResourceScope, owner, team string) (SandboxPolicyDomainsRebindGrant, bool) {
 	actor, ok := AuthenticatedPrincipalFromContext(ctx)
-	if !ok || !actor.HasPermission(entities.PermissionSandboxPolicyTransfer) || policy.ID() == "" {
+	if !ok || ctx.Err() != nil || policy == nil || !actor.HasPermission(entities.PermissionSandboxPolicyTransfer) || policy.ID() == "" || (actor.snapshot.teamOnly && (policy.Scope() != entities.ScopeTeam || scope != entities.ScopeTeam)) {
 		return SandboxPolicyDomainsRebindGrant{}, false
 	}
 	identity := actor.snapshot

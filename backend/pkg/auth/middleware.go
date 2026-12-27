@@ -385,6 +385,9 @@ func attachStoragePrincipal(c echo.Context, authzCtx *AuthorizationContext) {
 			}
 			effective := user.SandboxDomainPermissions()
 			for _, permission := range entities.SandboxDomainPermissions() {
+				if permission == entities.PermissionSandboxPolicyDelete || permission == entities.PermissionSandboxPolicyTransfer {
+					continue
+				}
 				if slices.Contains(effective, permission) {
 					actor.snapshot.permissions = append(actor.snapshot.permissions, permission)
 				}

@@ -34,3 +34,22 @@ func TestSandboxPolicyGrant(t *testing.T) {
 		t.Fatal("stale grant accepted")
 	}
 }
+
+func TestSandboxPolicyGenericPermissionsDoNotAuthorize(t *testing.T) {
+	for _, named := range []bool{true, false} {
+		user := entities.NewUser("alice", entities.UserTypeRegular, "alice")
+		user.SetPermissions([]entities.Permission{entities.PermissionSessionCreate, entities.PermissionSessionRead})
+		if named {
+			user.MarkNamedAPIToken()
+		}
+		for _, op := range entities.SandboxPolicyPermissions() {
+			if user.HasPermission(op) {
+				t.Fatalf("implicit permission %s named=%v", op, named)
+			}
+			user.AddPermission(op)
+			if !user.HasPermission(op) {
+				t.Fatalf("missing explicit permission %s", op)
+			}
+		}
+	}
+}

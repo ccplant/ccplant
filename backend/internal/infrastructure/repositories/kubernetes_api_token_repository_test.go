@@ -662,7 +662,7 @@ func TestAPITokenSettingsSecretPermissionVersion(t *testing.T) {
 	repo := NewKubernetesAPITokenRepository(fake.NewSimpleClientset(), "test")
 	for _, scope := range []entities.APITokenScope{entities.APITokenScopeUser, entities.APITokenScopeTeam} {
 		for _, legacy := range []entities.Permission{entities.PermissionSessionRead, entities.PermissionSessionCreate, entities.PermissionSessionUpdate} {
-			for version := 0; version <= 9; version++ {
+			for version := 0; version <= explicitAPITokenPermissionVersion; version++ {
 				permissions := []entities.Permission{legacy}
 				if version < 9 {
 					permissions = append(permissions, entities.SettingsSecretPermissions()...)
@@ -705,7 +705,7 @@ func TestSandboxPolicyPermissionVersion(t *testing.T) {
 			require.NoError(t, err)
 			restored, err := repo.fromSecret(secret)
 			require.NoError(t, err)
-			for _, p := range entities.SandboxPolicyPermissions() {
+			for _, p := range entities.SandboxPolicyV10Permissions() {
 				old := entities.PermissionSessionCreate
 				if p == entities.PermissionSandboxPolicyRead || p == entities.PermissionSandboxPolicyList {
 					old = entities.PermissionSessionRead
