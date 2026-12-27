@@ -56,7 +56,10 @@ function FormField({ name, field, value, required, onChange }: FieldProps) {
       {description}
       {choices ? (
         <select {...common} value={value === undefined ? '' : choices.findIndex(choice => choice.const === value)}
-          onChange={event => onChange(choices[Number(event.target.value)]?.const)}>
+          onChange={event => {
+            const index = event.currentTarget.value;
+            onChange(index === '' ? undefined : choices[Number(index)]?.const);
+          }}>
           <option value="">選択してください</option>
           {choices.map((choice, index) => <option key={choice.const} value={index}>{choice.title || choice.const}</option>)}
         </select>
