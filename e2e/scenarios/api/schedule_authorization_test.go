@@ -55,12 +55,17 @@ func TestScheduleAuthorization(t *testing.T) {
 	if item.Version != 1 || len(item.Config.Env) != 0 || len(item.Config.Keys) != 1 {
 		t.Fatal("invalid public schedule")
 	}
-	for _, c := range []*apitest.Client{generic, service} {
-		request(t, c, http.MethodGet, path, nil, nil, 403)
-		request(t, c, http.MethodPut, path, body, nil, 403)
-		request(t, c, http.MethodPost, path+"/trigger", nil, nil, 403)
-		request(t, c, http.MethodDelete, path, nil, nil, 403)
+	denied := func(c *apitest.Client, want ...int) {
+		t.Helper()
+		request(t, c, http.MethodGet, path, nil, nil, want...)
+		request(t, c, http.MethodPut, path, body, nil, want...)
+		request(t, c, http.MethodPost, path+"/trigger", nil, nil, want...)
+		request(t, c, http.MethodDelete, path, nil, nil, want...)
 	}
+	denied(generic, http.StatusForbidden)
+	// The tenant filter may hide a foreign row before handler authorization.
+	denied(service, http.StatusForbidden, http.StatusNotFound)
+	request(t, owner, http.MethodGet, path, nil, nil, http.StatusOK)
 	request(t, reader, http.MethodGet, "/schedules", nil, nil, 403)
 	update := map[string]any{"expected_version": 1, "session_config": map[string]any{"params": map[string]string{"message": "prompt"}}}
 	request(t, editor, http.MethodPut, path, update, &item, 200)
