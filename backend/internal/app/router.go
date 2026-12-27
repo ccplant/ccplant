@@ -973,11 +973,11 @@ func (r *Router) registerConditionalRoutes() error {
 		log.Printf("[ROUTES] Codex device auth endpoints registered")
 	}
 	if r.handlers.antigravityAuthController != nil {
-		r.echo.GET("/antigravity/auth/config", r.handlers.antigravityAuthController.GetConfig, auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
-		r.echo.POST("/antigravity/auth/sso", r.handlers.antigravityAuthController.StartSSO, auth.RequireCredentialPermission(entities.PermissionCredentialsWrite))
-		r.echo.GET("/antigravity/auth/:attemptId", r.handlers.antigravityAuthController.GetAttempt, auth.RequirePermission(entities.PermissionSessionCreate, r.server.container.AuthService))
-		r.echo.POST("/antigravity/auth/:attemptId/input", r.handlers.antigravityAuthController.SubmitInput, auth.RequirePermission(entities.PermissionSessionCreate, r.server.container.AuthService))
-		r.echo.DELETE("/antigravity/auth/:attemptId", r.handlers.antigravityAuthController.CancelAttempt, auth.RequirePermission(entities.PermissionSessionCreate, r.server.container.AuthService))
+		r.echo.GET("/antigravity/auth/config", r.handlers.antigravityAuthController.GetConfig)
+		r.echo.POST("/antigravity/auth/sso", r.handlers.antigravityAuthController.StartSSO)
+		r.echo.GET("/antigravity/auth/:attemptId", r.handlers.antigravityAuthController.GetAttempt)
+		r.echo.POST("/antigravity/auth/:attemptId/input", r.handlers.antigravityAuthController.SubmitInput)
+		r.echo.DELETE("/antigravity/auth/:attemptId", r.handlers.antigravityAuthController.CancelAttempt)
 		r.echo.POST("/internal/antigravity-auth/:attemptId/challenge", r.handlers.antigravityAuthController.ReportChallenge)
 		r.echo.GET("/internal/antigravity-auth/:attemptId/input", r.handlers.antigravityAuthController.WorkerInput)
 		r.echo.POST("/internal/antigravity-auth/:attemptId/result", r.handlers.antigravityAuthController.ReportResult)

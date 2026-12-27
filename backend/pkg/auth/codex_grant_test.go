@@ -63,3 +63,58 @@ func TestCodexAttemptBinding(t *testing.T) {
 	stop()
 	require.False(t, CodexMutationAllowed(ended, &a))
 }
+
+func TestAntigravityAuthOperationBinding(t *testing.T) {
+	principal := authzscope.Principal{ActorID: "owner", UserID: "owner", TeamIDs: []string{"team"}}
+	actor := withAuthenticatedPrincipal(t.Context(), principal, entities.AntigravityPermissions()...)
+	_, ok := AuthorizeCodex(actor, entities.PermissionAntigravityRead, "owner", "aga-test", "", "", "")
+	require.False(t, ok)
+	_, ok = AuthorizeAntigravity(actor, entities.PermissionAntigravityCreate, "owner", "", "team", "outside", "manager")
+	require.False(t, ok)
+	create, ok := AuthorizeAntigravity(actor, entities.PermissionAntigravityCreate, "owner", "", "team", "team", "manager")
+	require.True(t, ok)
+	digest := sha256.Sum256([]byte("fixture"))
+	a := codexauth.Attempt{ID: "aga-test", UserID: "owner", CredentialName: "team", Scope: "team", ManagerID: "manager", ExpiresAt: time.Now().Add(time.Minute), Status: codexauth.StatusStarting, TokenHash: digest[:]}
+	create, ok = BindCodexAttempt(create, &a)
+	require.True(t, ok)
+	w := codexauth.WorkloadRequest{AttemptID: a.ID, SubjectType: a.Scope, SubjectID: a.CredentialName, Token: "fixture", ManagerID: a.ManagerID, ExpiresAt: a.ExpiresAt, Provider: "antigravity"}
+	require.True(t, CodexDispatchAllowed(create, w))
+	w.Provider = "codex"
+	require.False(t, CodexDispatchAllowed(create, w))
+	w.Provider = "antigravity"
+	w.ManagerID = "wrong"
+	require.False(t, CodexDispatchAllowed(create, w))
+	a.Status = codexauth.StatusWaitingForUser
+	input, ok := AuthorizeAntigravity(actor, entities.PermissionAntigravityInput, "owner", a.ID, "", "", "")
+	require.True(t, ok)
+	input, ok = BindCodexAttempt(input, &a)
+	require.True(t, ok)
+	input, ok = BindAntigravityInput(input, "fixture input")
+	require.True(t, ok)
+	next := a
+	next.Input = "fixture input"
+	next.InputVersion++
+	require.True(t, CodexTransitionAllowed(input, &a, &next))
+	stale := next
+	stale.InputVersion++
+	require.False(t, CodexTransitionAllowed(input, &next, &stale))
+	next.Input = "changed"
+	require.False(t, CodexTransitionAllowed(input, &a, &next))
+	changed := a
+	changed.ManagerID = "different"
+	require.False(t, CodexMutationAllowed(input, &changed))
+	for _, operation := range []AntigravityWorkerOperation{AntigravityInput, AntigravityChallenge, AntigravityResult} {
+		worker, valid := BindCodexAttempt(AntigravityWorkerLookup(t.Context(), a.ID, "fixture", operation), &a)
+		require.True(t, valid)
+		require.False(t, AttemptProviderAllowed(worker, "codex"))
+		require.False(t, CodexMutationAllowed(worker, &changed))
+		next = a
+		next.Finalizing = true
+		require.Equal(t, operation == AntigravityResult, CodexTransitionAllowed(worker, &a, &next))
+		next = a
+		next.Challenge.Transcript = "repeat"
+		require.Equal(t, operation == AntigravityChallenge, CodexTransitionAllowed(worker, &a, &next))
+		_, valid = BindCodexAttempt(AntigravityWorkerLookup(t.Context(), a.ID, "wrong", operation), &a)
+		require.False(t, valid)
+	}
+}
