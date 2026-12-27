@@ -809,6 +809,13 @@ scenarios:
     test: TestServerBinarySplit
     timeout: 3m
     capabilities: [kubernetes-provisioner-server-fixture]
+  - id: api.auth.audit-permissions
+    category: auth
+    description: 専用Previewで監査イベントの操作別権限・機微情報・チーム越境拒否・失効・保持日数を変えない競合確認
+    kind: go-test
+    package: ./scenarios/api
+    test: TestAuditPermissions
+    timeout: 2m
   - id: api.session.audit-events
     category: session
     description: API の応答と IP、および実 Session の executor 経由の Bash が KV に記録されることを確認する

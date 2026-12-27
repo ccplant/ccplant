@@ -258,6 +258,66 @@
         }
       }
     },
+    "/admin/audit-events/retention": {
+      "get": {
+        "tags": [
+          "Audit"
+        ],
+        "summary": "Read tenant audit retention (administrator only)",
+        "responses": {
+          "200": {
+            "description": "Retention policy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditRetention"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Audit"
+        ],
+        "summary": "Update tenant audit retention (administrator only)",
+        "responses": {
+          "200": {
+            "description": "Retention policy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditRetention"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "409": {
+            "description": "Stale version"
+          },
+          "400": {
+            "description": "Invalid retention"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuditRetention"
+              }
+            }
+          }
+        }
+      }
+    },
     "/admin/audit-events": {
       "get": {
         "tags": [
@@ -9304,6 +9364,25 @@
           }
         }
       },
+      "AuditRetention": {
+        "type": "object",
+        "required": [
+          "days",
+          "version"
+        ],
+        "properties": {
+          "days": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 3650,
+            "description": "Zero keeps events indefinitely"
+          },
+          "version": {
+            "type": "string",
+            "description": "Current storage revision"
+          }
+        }
+      },
       "AuditEventSummary": {
         "type": "object",
         "required": [
@@ -9360,7 +9439,6 @@
             "required": [
               "method",
               "route",
-              "ip",
               "status"
             ],
             "properties": {
@@ -9377,6 +9455,18 @@
                 "type": "integer"
               }
             }
+          },
+          "scope": {
+            "type": "string",
+            "enum": [
+              "user",
+              "team",
+              "system"
+            ]
+          },
+          "owner": {
+            "type": "string",
+            "description": "Only with audit_event:sensitive"
           }
         }
       },
@@ -9411,14 +9501,38 @@
             "format": "uuid"
           },
           "executor": {
-            "$ref": "#/components/schemas/ExecutorAuditInvocation"
+            "type": "object",
+            "required": [
+              "id",
+              "started_at",
+              "directory"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "started_at": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "directory": {
+                "type": "string"
+              },
+              "args": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "minItems": 1
+              }
+            }
           },
           "api": {
             "type": "object",
             "required": [
               "method",
               "route",
-              "ip",
               "status"
             ],
             "properties": {
@@ -9435,6 +9549,18 @@
                 "type": "integer"
               }
             }
+          },
+          "scope": {
+            "type": "string",
+            "enum": [
+              "user",
+              "team",
+              "system"
+            ]
+          },
+          "owner": {
+            "type": "string",
+            "description": "Only with audit_event:sensitive"
           }
         }
       },
@@ -13194,6 +13320,13 @@
                 "system_addon:update",
                 "system_addon:delete",
                 "system_addon:approve",
+                "audit_event:list",
+                "audit_event:read",
+                "audit_event:executor_list",
+                "audit_event:executor_read",
+                "audit_event:sensitive",
+                "audit_event:retention_read",
+                "audit_event:retention_update",
                 "codex_auth:config",
                 "antigravity_auth:config",
                 "codex_auth:create",

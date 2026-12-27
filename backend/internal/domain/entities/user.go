@@ -486,6 +486,9 @@ func (u *User) HasPermission(permission Permission) bool {
 	if slices.Contains(SharePermissions(), permission) {
 		return (!u.namedAPIToken && u.IsAdmin()) || slices.Contains(u.permissions, permission) || slices.Contains(u.shareDefaults, permission)
 	}
+	if slices.Contains(AuditPermissions(), permission) {
+		return u.CanAdministerAudit() && (!u.namedAPIToken || slices.Contains(u.permissions, permission))
+	}
 	if slices.Contains(AddonPermissions(), permission) {
 		if slices.Contains(SystemAddonPermissions(), permission) && !u.IsAdmin() && !slices.Contains(u.permissions, PermissionAdmin) {
 			return false
