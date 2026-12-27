@@ -89,6 +89,7 @@ var libSQLResourceTables = []libSQLResourceTable{
 	{name: "agentapi_slack_identities", kind: KindSecret, keyPrefix: "agentapi-slack-identity-"},
 	{name: "agentapi_managed_slack_workspaces", kind: KindConfigMap, labelKey: "agentapi.proxy/managed-slack-workspace", labelValue: "true", keyPrefix: "agentapi-managed-slack-workspace"},
 	{name: "agentapi_worker_settings", kind: KindSecret, keyPrefix: "agentapi-worker-"},
+	{name: "agentapi_team_addons", kind: KindConfigMap, labelKey: "agentapi.proxy/team-addon", labelValue: "true", keyPrefix: "agentapi-team-addon-"},
 	{name: "agentapi_system_addons", kind: KindConfigMap, labelKey: "agentapi.proxy/system-addon", labelValue: "true", keyPrefix: "agentapi-system-addon-"},
 	{name: "agentapi_session_profile_graph_revisions", kind: KindConfigMap, labelKey: "agentapi.proxy/session-profile-graph-revision", labelValue: "true", keyPrefix: "agentapi-session-profile-graph-revision"},
 	{name: contextTemplateTable, kind: KindSecret, labelKey: contextTemplateLabel, labelValue: "true", keyPrefix: contextTemplateKeyPrefix},

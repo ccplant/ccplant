@@ -512,26 +512,18 @@ func (r *Router) RegisterRoutes() error {
 func (r *Router) registerCoreRoutes() error {
 	// Health check endpoint
 	r.echo.GET("/health", r.handlers.healthController.HealthCheck)
-	r.echo.GET("/addon-catalog", r.handlers.addonCatalog.List,
-		auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
-	r.echo.GET("/addon-catalog/:name/validate-manifest", r.handlers.addonCatalog.ValidateManifest,
-		auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
-	r.echo.GET("/team-addons", r.handlers.teamAddonController.List,
-		auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
-	r.echo.POST("/team-addons", r.handlers.teamAddonController.Create,
-		auth.RequirePermission(entities.PermissionSessionCreate, r.server.container.AuthService))
-	r.echo.POST("/team-addons/manifest", r.handlers.teamAddonController.DiscoverManifest,
-		auth.RequirePermission(entities.PermissionSessionCreate, r.server.container.AuthService))
-	r.echo.PUT("/team-addons/:id", r.handlers.teamAddonController.Update,
-		auth.RequirePermission(entities.PermissionSessionUpdate, r.server.container.AuthService))
-	r.echo.DELETE("/team-addons/:id", r.handlers.teamAddonController.Delete,
-		auth.RequirePermission(entities.PermissionSessionDelete, r.server.container.AuthService))
-	admin := auth.RequirePermission(entities.PermissionAdmin, r.server.container.AuthService)
-	r.echo.GET("/admin/system-addons", r.handlers.systemAddonController.List, admin)
-	r.echo.POST("/admin/system-addons", r.handlers.systemAddonController.Create, admin)
-	r.echo.POST("/admin/system-addons/manifest", r.handlers.systemAddonController.DiscoverManifest, admin)
-	r.echo.PUT("/admin/system-addons/:name", r.handlers.systemAddonController.Update, admin)
-	r.echo.DELETE("/admin/system-addons/:name", r.handlers.systemAddonController.Delete, admin)
+	r.echo.GET("/addon-catalog", r.handlers.addonCatalog.List, addonmodule.RequireOperation(entities.PermissionAddonCatalogList))
+	r.echo.GET("/addon-catalog/:name/validate-manifest", r.handlers.addonCatalog.ValidateManifest, addonmodule.RequireOperation(entities.PermissionAddonExecute))
+	r.echo.GET("/team-addons", r.handlers.teamAddonController.List, addonmodule.RequireOperation(entities.PermissionTeamAddonList))
+	r.echo.POST("/team-addons", r.handlers.teamAddonController.Create, addonmodule.RequireOperation(entities.PermissionTeamAddonCreate))
+	r.echo.POST("/team-addons/manifest", r.handlers.teamAddonController.DiscoverManifest, addonmodule.RequireOperation(entities.PermissionTeamAddonDiscover))
+	r.echo.PUT("/team-addons/:id", r.handlers.teamAddonController.Update, addonmodule.RequireOperation(entities.PermissionTeamAddonUpdate))
+	r.echo.DELETE("/team-addons/:id", r.handlers.teamAddonController.Delete, addonmodule.RequireOperation(entities.PermissionTeamAddonDelete))
+	r.echo.GET("/admin/system-addons", r.handlers.systemAddonController.List, addonmodule.RequireOperation(entities.PermissionSystemAddonList))
+	r.echo.POST("/admin/system-addons", r.handlers.systemAddonController.Create, addonmodule.RequireOperation(entities.PermissionSystemAddonCreate))
+	r.echo.POST("/admin/system-addons/manifest", r.handlers.systemAddonController.DiscoverManifest, addonmodule.RequireOperation(entities.PermissionSystemAddonDiscover))
+	r.echo.PUT("/admin/system-addons/:name", r.handlers.systemAddonController.Update, addonmodule.RequireOperation(entities.PermissionSystemAddonUpdate))
+	r.echo.DELETE("/admin/system-addons/:name", r.handlers.systemAddonController.Delete, addonmodule.RequireOperation(entities.PermissionSystemAddonDelete))
 
 	// Static file serving for /public/* (no authentication required)
 	// Embedded from spec/openapi.json - independent of working directory

@@ -6,13 +6,13 @@ test('resource primitives and addon appearance share semantic tokens @design-sys
   const addon = {
     name: 'design-system-fixture', display_name: 'Design system fixture',
     description: 'Shared resource row fixture', publisher: 'E2E', ui_origin: addonOrigin,
-    entry_url: '/addons/design-system-fixture', access: 'authenticated', capabilities: ['schedules.read'],
+    revision: 'fixture', entry_url: '/addons/design-system-fixture', access: 'authenticated', capabilities: ['schedules.read'],
   }
 
   const authCookie = { name: 'agentapi_token', value: process.env.E2E_AUTH_COOKIE || 'design-system-e2e-fixture', url: frontendOrigin }
   await page.context().addCookies([authCookie])
   await page.route('**/api/v1/addon-catalog', route => route.fulfill({ json: { addons: [addon] } }))
-  await page.route('**/api/v1/addon-catalog/design-system-fixture/validate-manifest', route => route.fulfill({ json: { valid: true, manifest_digest: 'approved' } }))
+  await page.route('**/api/v1/addon-catalog/design-system-fixture/validate-manifest', route => route.fulfill({ json: { valid: true, revision: 'fixture', manifest_digest: 'approved' } }))
   await page.route('**/api/v1/team-addons*', route => route.fulfill({ json: { addons: [] } }))
   await page.route('**/api/user/info', route => route.fulfill({ json: { proxy: { teams: [], team_principals: [], repositories: [] } } }))
   await page.route(`${addonOrigin}/`, route => route.fulfill({

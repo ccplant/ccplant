@@ -45,6 +45,7 @@ type APIToken struct {
 	legacyLocalUserPermissions        bool
 	legacySharePermissions            bool
 	legacyAPITokenPermissions         bool
+	legacyAddonPermissions            bool
 	legacyCodexPermissions            bool
 	legacyTeamPermissions             bool
 	legacySessionSecretPermissions    bool
@@ -193,7 +194,7 @@ func (t *APIToken) IsExpiredAt(now time.Time) bool {
 // HasPermission reports whether the token grants the given permission. The
 // legacy admin shortcut does not apply to token management.
 func (t *APIToken) HasPermission(p Permission) bool {
-	if slices.Contains(CodexPermissions(), p) || slices.Contains(APITokenPermissions(), p) || slices.Contains(OneTimeSecretPermissions(), p) {
+	if slices.Contains(AddonPermissions(), p) || slices.Contains(CodexPermissions(), p) || slices.Contains(APITokenPermissions(), p) || slices.Contains(OneTimeSecretPermissions(), p) {
 		return slices.Contains(t.permissions, p)
 	}
 	for _, perm := range t.permissions {
@@ -313,7 +314,9 @@ func (t *APIToken) MarkLegacyTeamPermissions()              { t.legacyTeamPermis
 func (t *APIToken) MarkLegacySessionSecretPermissions()     { t.legacySessionSecretPermissions = true }
 func (t *APIToken) HasLegacySharePermissions() bool         { return t.legacySharePermissions }
 func (t *APIToken) HasLegacyAPITokenPermissions() bool      { return t.legacyAPITokenPermissions }
+func (t *APIToken) MarkLegacyAddonPermissions()             { t.legacyAddonPermissions = true }
 func (t *APIToken) MarkLegacyCodexPermissions()             { t.legacyCodexPermissions = true }
+func (t *APIToken) HasLegacyAddonPermissions() bool         { return t.legacyAddonPermissions }
 func (t *APIToken) HasLegacyCodexPermissions() bool         { return t.legacyCodexPermissions }
 func (t *APIToken) HasLegacyTeamPermissions() bool          { return t.legacyTeamPermissions }
 func (t *APIToken) HasLegacySessionSecretPermissions() bool { return t.legacySessionSecretPermissions }

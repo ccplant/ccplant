@@ -148,3 +148,10 @@ func shortAuditHash(value string) string {
 	digest := sha256.Sum256([]byte(value))
 	return hex.EncodeToString(digest[:8])
 }
+
+// MatchesOwnerScope accepts the explicit legacy owner or the storage-derived
+// scope used by Kubernetes and encrypted stores. Callers must also validate
+// the resource labels against the decoded document.
+func (r Record) MatchesOwnerScope(legacy string) bool {
+	return r.OwnerScope == legacy || r.OwnerScope == ownerScopeForRecord(r)
+}

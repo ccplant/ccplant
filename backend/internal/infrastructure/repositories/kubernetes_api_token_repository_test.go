@@ -560,7 +560,8 @@ func TestAPITokenSandboxDomainPermissionVersion(t *testing.T) {
 			want = entities.InheritLegacyUserFilePermissions(want, false)
 			want = entities.InheritLegacySandboxPolicyPermissions(want, false)
 			want = entities.InheritLegacySlackIdentityPermissions(want, false)
-			require.Equal(t, entities.InheritLegacyCodexPermissions(entities.InheritLegacyOneTimeSecretPermissions(want)), restored.Permissions())
+			want = entities.InheritLegacyAddonPermissions(entities.InheritLegacyOneTimeSecretPermissions(want), false)
+			require.Equal(t, entities.InheritLegacyCodexPermissions(want), restored.Permissions())
 			require.False(t, restored.HasLegacySandboxDomainPermissions())
 			continue
 		}
@@ -1065,7 +1066,7 @@ func TestCodexAuthPermissionVersion(t *testing.T) {
 	require.NoError(t, err)
 	var meta apiTokenMetadataJSON
 	require.NoError(t, json.Unmarshal(secret.Data[SecretKeyAPITokenMetadata], &meta))
-	require.Equal(t, 20, meta.PermissionVersion)
+	require.Equal(t, explicitAPITokenPermissionVersion, meta.PermissionVersion)
 	for _, v := range []int{0, 7, 8, 17, 18, 19, 20} {
 		for mask := 0; mask < 8; mask++ {
 			meta.PermissionVersion = v
@@ -1090,6 +1091,56 @@ func TestCodexAuthPermissionVersion(t *testing.T) {
 			require.Equal(t, v < 20 && ((v < 8 && mask&2 != 0) || (v >= 8 && mask&4 != 0)), token.HasPermission(entities.PermissionCodexCreate), "v%d mask%d", v, mask)
 			for _, p := range []entities.Permission{entities.PermissionCodexRead, entities.PermissionCodexCancel, entities.PermissionCodexExchange} {
 				require.Equal(t, v < 20 && mask&2 != 0, token.HasPermission(p))
+			}
+		}
+	}
+}
+
+func TestAddonPermissionVersion(t *testing.T) {
+	r := NewKubernetesAPITokenRepository(fake.NewSimpleClientset(), "test")
+	s, err := r.toSecret(newTestPersonalToken("addon", "fixture-addon"))
+	require.NoError(t, err)
+	var m apiTokenMetadataJSON
+	require.NoError(t, json.Unmarshal(s.Data[SecretKeyAPITokenMetadata], &m))
+	require.GreaterOrEqual(t, m.PermissionVersion, 22)
+	legacy := []entities.Permission{entities.PermissionSessionRead, entities.PermissionSessionCreate, entities.PermissionSessionUpdate, entities.PermissionSessionDelete, entities.PermissionAdmin}
+	for v := 0; v <= 22; v++ {
+		for mask := 0; mask < 64; mask++ {
+			m.PermissionVersion = v
+			m.Permissions = []string{"unknown", "*"}
+			for i, p := range legacy {
+				if mask&(1<<i) != 0 {
+					m.Permissions = append(m.Permissions, string(p))
+				}
+			}
+			if mask&32 != 0 {
+				for _, p := range entities.AddonPermissions() {
+					m.Permissions = append(m.Permissions, string(p))
+				}
+			}
+			s.Data[SecretKeyAPITokenMetadata], err = json.Marshal(m)
+			require.NoError(t, err)
+			tok, err := r.fromSecret(s)
+			require.NoError(t, err)
+			require.Equal(t, v < 22, tok.HasLegacyAddonPermissions())
+			for _, p := range entities.AddonPermissions() {
+				bit := 16
+				switch p {
+				case entities.PermissionTeamAddonList, entities.PermissionAddonCatalogList, entities.PermissionAddonExecute:
+					bit = 1
+				case entities.PermissionTeamAddonCreate, entities.PermissionTeamAddonDiscover:
+					bit = 2
+				case entities.PermissionTeamAddonUpdate:
+					bit = 4
+				case entities.PermissionTeamAddonDelete:
+					bit = 8
+				case entities.PermissionTeamAddonApprove:
+					bit = 6
+				}
+				if v >= 22 {
+					bit = 32
+				}
+				require.Equal(t, mask&bit != 0, tok.HasPermission(p), "v%d mask %d operation %s", v, mask, p)
 			}
 		}
 	}

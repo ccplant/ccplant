@@ -16,6 +16,7 @@ vi.mock('@/lib/agentapi-proxy-client', () => ({ createCurrentDeploymentAgentAPIP
 
 const addon = {
   name: 'repository-review',
+  revision: 'fixture',
   display_name: 'Repository review',
   description: 'Review repositories',
   publisher: 'ccplant',
@@ -31,7 +32,7 @@ beforeEach(() => {
   const happyDOM = (window as Window & { happyDOM?: { settings: { disableIframePageLoading: boolean } } }).happyDOM
   if (happyDOM) happyDOM.settings.disableIframePageLoading = true
   mocks.getAddonCatalog.mockResolvedValue({ addons: [addon] })
-  mocks.validateAddonManifest.mockResolvedValue(undefined)
+  mocks.validateAddonManifest.mockResolvedValue({ valid: true, revision: 'fixture' })
 })
 
 afterEach(() => {
@@ -41,6 +42,13 @@ afterEach(() => {
 })
 
 describe('AddonShellPage layout', () => {
+  it('rejects a registration replaced after listing', async () => {
+    mocks.validateAddonManifest.mockResolvedValue({ valid: true, revision: 'replacement' })
+    render(<AddonShellPage />)
+    await screen.findByText(/登録が変更されました/)
+    expect(screen.queryByTitle('Repository review')).not.toBeInTheDocument()
+  })
+
   it('keeps the ccplant top bar and responsive navigation around the addon frame', async () => {
     render(<AddonShellPage />)
 
