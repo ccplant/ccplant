@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"time"
 
 	"github.com/labstack/echo/v4"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
@@ -40,14 +41,42 @@ type contextSessionGetter interface {
 }
 
 type notificationSession struct {
-	ID             string
-	UserID         string
-	Scope          entities.ResourceScope
-	TeamID         string
-	InitialMessage string
+	StartedAt                                      time.Time
+	Routed                                         bool
+	AllocationID, ManagerID, RemoteSessionID, Pool string
+	Generation                                     int64
+	ID                                             string
+	UserID                                         string
+	Scope                                          entities.ResourceScope
+	TeamID                                         string
+	InitialMessage                                 string
 }
 
 func (h *NotificationHandlers) resolveNotificationSession(ctx context.Context, id string) (*notificationSession, error) {
+	// Prefer durable routes even when the manager omits allocation and deletion metadata.
+	if h.sessionRoutes != nil {
+		get := h.sessionRoutes.Get
+		if fresh, ok := h.sessionRoutes.(interface {
+			GetFresh(context.Context, string) (*portrepos.SessionRoute, error)
+		}); ok {
+			get = fresh.GetFresh
+		}
+		route, err := get(ctx, id)
+		if err != nil {
+			return nil, fmt.Errorf("look up session route: %w", err)
+		}
+		if route != nil {
+			if route.DeletionRequestID != "" || route.SessionID != id {
+				return nil, nil
+			}
+			return &notificationSession{
+				Routed: true, AllocationID: route.AllocationID, Generation: route.Generation,
+				StartedAt: route.StartedAt.UTC(), ManagerID: route.ManagerID, RemoteSessionID: route.RemoteSessionID, Pool: route.Pool,
+				ID: route.SessionID, UserID: route.UserID, Scope: entities.ResourceScope(route.Scope),
+				TeamID: route.TeamID, InitialMessage: route.InitialMessage,
+			}, nil
+		}
+	}
 	var lookupErr error
 	if getter, ok := h.sessionManager.(contextSessionGetter); ok {
 		session, err := getter.GetSessionContext(ctx, id)
@@ -62,24 +91,6 @@ func (h *NotificationHandlers) resolveNotificationSession(ctx context.Context, i
 		}
 	}
 
-	if h.sessionRoutes != nil {
-		get := h.sessionRoutes.Get
-		if fresh, ok := h.sessionRoutes.(interface {
-			GetFresh(context.Context, string) (*portrepos.SessionRoute, error)
-		}); ok {
-			get = fresh.GetFresh
-		}
-		route, err := get(ctx, id)
-		if err != nil {
-			return nil, fmt.Errorf("look up session route: %w", err)
-		}
-		if route != nil {
-			return &notificationSession{
-				ID: route.SessionID, UserID: route.UserID, Scope: entities.ResourceScope(route.Scope),
-				TeamID: route.TeamID, InitialMessage: route.InitialMessage,
-			}, nil
-		}
-	}
 	if lookupErr != nil {
 		return nil, fmt.Errorf("look up session: %w", lookupErr)
 	}
@@ -88,7 +99,7 @@ func (h *NotificationHandlers) resolveNotificationSession(ctx context.Context, i
 
 func notificationSessionFromEntity(session entities.Session) *notificationSession {
 	return &notificationSession{
-		ID: session.ID(), UserID: session.UserID(), Scope: session.Scope(),
+		StartedAt: session.StartedAt().UTC(), ID: session.ID(), UserID: session.UserID(), Scope: session.Scope(),
 		TeamID: session.TeamID(), InitialMessage: session.Description(),
 	}
 }

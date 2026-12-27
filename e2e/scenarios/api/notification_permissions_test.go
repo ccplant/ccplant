@@ -5,7 +5,9 @@ package api_test
 import (
 	"net/http"
 	"net/url"
+	"os"
 	"testing"
+	"time"
 
 	"github.com/ccplant/ccplant/e2e/pkg/apitest"
 )
@@ -91,4 +93,49 @@ func TestNotificationPermissions(t *testing.T) {
 	request(t, owner, http.MethodDelete, sub, body, nil, http.StatusOK)
 	request(t, admin, http.MethodDelete, revoke, nil, nil, http.StatusNoContent)
 	request(t, owner, http.MethodGet, history, nil, nil, http.StatusUnauthorized)
+}
+
+func TestNotificationSessionAdmin(t *testing.T) {
+	pool := os.Getenv("E2E_PARAM_POOL")
+	if pool == "" || os.Getenv("E2E_PARAM_LIVE_SESSION") != "true" {
+		t.Fatal("dedicated pool required")
+	}
+	admin := client(t)
+	owner, id, _ := notificationFixture(t, admin, "session:start", "session_pool:use", "session_profile:read", "credentials:use", "notification:send")
+	other, foreign, _ := notificationFixture(t, admin, "notification:send")
+	bindings := "/session-pools/" + url.PathEscape(pool) + "/bindings"
+	var binding struct {
+		ID string `json:"id"`
+	}
+	request(t, admin, http.MethodPost, bindings, map[string]any{"subject_type": "user", "subject_id": id, "role": "use", "weight": 1, "enabled": true}, &binding, 201)
+	if binding.ID == "" {
+		t.Fatal("missing binding")
+	}
+	t.Cleanup(func() {
+		request(t, admin, http.MethodDelete, bindings+"/"+url.PathEscape(binding.ID), nil, nil, 204, 404)
+	})
+	var session searchSession
+	input := map[string]any{"scope": "user", "params": map[string]any{"pool": pool, "agent_type": "pi", "session_ttl": "10m", "docker": map[string]bool{"enabled": false}}}
+	request(t, owner, http.MethodPost, "/start", input, &session, 200, 201, 202)
+	if session.SessionID == "" {
+		t.Fatal("missing session")
+	}
+	path := "/sessions/" + url.PathEscape(session.SessionID)
+	deleted := false
+	t.Cleanup(func() {
+		if !deleted {
+			deleteAndWaitForNoRunnerOwner(t, admin, path, session.SessionID, 2*time.Minute)
+		}
+	})
+	msg := map[string]string{"session_id": session.SessionID, "title": apitest.UniqueName(), "body": "fixture"}
+	const send = "/notifications/send"
+	request(t, owner, http.MethodPost, send, msg, nil, 200)
+	request(t, other, http.MethodPost, send, msg, nil, 404)
+	request(t, admin, http.MethodPost, send, msg, nil, 200)
+	msg["user_id"] = foreign
+	request(t, admin, http.MethodPost, send, msg, nil, 403)
+	delete(msg, "user_id")
+	deleteAndWaitForNoRunnerOwner(t, admin, path, session.SessionID, 2*time.Minute)
+	deleted = true
+	request(t, admin, http.MethodPost, send, msg, nil, 404)
 }

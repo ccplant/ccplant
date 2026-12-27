@@ -74,8 +74,8 @@ func AuthorizeNotification[Op NotificationOperation](ctx context.Context, owner,
 		return NotificationGrant[Op]{}, false
 	}
 	id := actor.snapshot.storage
-	directAdmin := op.permission() == entities.PermissionNotificationSend && target == "" && id.Admin && !actor.snapshot.tokenService
-	if !directAdmin && !authzscope.Allows(authzscope.UserScope(owner), authzscope.UserScope(id.UserID)) {
+	sendAdmin := op.permission() == entities.PermissionNotificationSend && id.Admin && !actor.snapshot.tokenService
+	if !sendAdmin && !authzscope.Allows(authzscope.UserScope(owner), authzscope.UserScope(id.UserID)) {
 		return NotificationGrant[Op]{}, false
 	}
 	return NotificationGrant[Op]{actor: actor, owner: owner, target: target}, true

@@ -1,13 +1,14 @@
 ------------------------- MODULE NotificationGrants -------------------------
 EXTENDS Naturals
 CONSTANT Broken
-VARIABLES phase, request, owner, op, destination, revision, active, bad
-vars == <<phase, request, owner, op, destination, revision, active, bad>>
+VARIABLES phase, request, owner, op, destination, revision, session, active, bad
+vars == <<phase, request, owner, op, destination, revision, session, active, bad>>
 Init ==
  /\ phase = "issued"
  /\ request = 1 /\ owner = "alice" /\ op = "send"
- /\ destination = "device" /\ revision = 1 /\ active = TRUE /\ bad = FALSE
+ /\ destination = "device" /\ revision = 1 /\ session = 1 /\ active = TRUE /\ bad = FALSE
 Match ==
+ /\ (session = 1 \/ Broken = "session")
  /\ (request = 1 \/ Broken = "request")
  /\ (owner = "alice" \/ Broken = "owner")
  /\ (op = "send" \/ Broken = "operation")
@@ -15,6 +16,7 @@ Match ==
  /\ (revision = 1 \/ Broken = "revision")
  /\ (active \/ Broken = "disabled")
 Change ==
+ /\ session' \in {session,2}
  /\ phase # "done"
  /\ request' \in {request,2} /\ owner' \in {owner,"bob"}
  /\ op' \in {op,"read"} /\ destination' \in {destination,"other"}
@@ -24,8 +26,8 @@ Commit ==
  /\ phase # "done"
  /\ phase' \in IF phase = "issued" THEN {"retry","done"} ELSE {"done"}
  /\ bad' = ((Match \/ (Broken = "retry" /\ phase = "retry")) /\
-             (request # 1 \/ owner # "alice" \/ op # "send" \/ destination # "device" \/ revision # 1 \/ ~active))
- /\ UNCHANGED <<request,owner,op,destination,revision,active>>
+             (request # 1 \/ owner # "alice" \/ op # "send" \/ destination # "device" \/ revision # 1 \/ session # 1 \/ ~active))
+ /\ UNCHANGED <<request,owner,op,destination,revision, session, active>>
 Spec == Init /\ [][Change \/ Commit]_vars
 Authorized == ~bad
 =============================================================================
