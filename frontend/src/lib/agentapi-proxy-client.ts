@@ -476,7 +476,7 @@ export interface ACPSessionCallbacks {
   onConfigOptionsUpdate?: (configOptions: ACPConfigOption[]) => void;
   onCursorUpdate?: () => void;
   /** Called when a permission request arrives from the agent. */
-  onPermission: (action: PendingAction, rpcId: number) => void;
+  onPermission: (action: PendingAction, rpcId: number, owner?: string) => void;
   onPermissionState?: (permissions: ACPPermission[]) => void;
   onElicitationState?: (requests: ACPElicitation[]) => void;
   /** Called when the message SSE stream opens. */
@@ -691,6 +691,7 @@ function parseACPJSONRPCMessages(rawMsgs: ACPJSONRPCMessage[]): SessionMessage[]
         }
         case 'session_info_update':
         case 'notice':
+        case '_ccplant_subagent_event':
         case 'async_task_spawned':
         case 'async_task_progress':
         case 'async_task_state_update':
@@ -3159,7 +3160,9 @@ export class AgentAPIProxyClient {
     }>(this.withACPFork(`/${sessionId}/messages${query}`));
 
     const rawMessages = resp?.messages ?? [];
-    const messages = parseACPJSONRPCMessages(rawMessages);
+    const parsed = parseACPJSONRPCMessages(rawMessages);
+    // The latest snapshot includes the session-wide subagent history.
+    const messages = userPromptIndex === undefined ? parsed : parsed.filter(message => !message.subagent);
     if (this.debug) {
       console.log(`[ACP] getACPMessageHistory: ${messages.length} messages restored (userPromptIndex=${userPromptIndex ?? 'latest'})`);
     }
@@ -3388,6 +3391,7 @@ export class AgentAPIProxyClient {
 
             case 'session_info_update':
             case 'notice':
+            case '_ccplant_subagent_event':
             case 'async_task_spawned':
             case 'async_task_progress':
             case 'async_task_state_update':
@@ -3479,7 +3483,7 @@ export class AgentAPIProxyClient {
         // ── session/request_permission (agent → client RPC) ──────────────
         const permission = permissionFromMessage(msg);
         if (permission) {
-          callbacks.onPermission?.(permission.action, permission.rpcId);
+          callbacks.onPermission?.(permission.action, permission.rpcId, permission.sessionId);
           return;
         }
 
@@ -3615,6 +3619,16 @@ export class AgentAPIProxyClient {
         jsonrpc: '2.0',
         method: 'session/cancel',
         params: { sessionId: acpSessionId },
+      }),
+    });
+  }
+
+  async cancelACPSubagent(sessionId: string, childId: string): Promise<void> {
+    await this.makeRequest<unknown>(this.withACPFork(`/${sessionId}/rpc`), {
+      method: 'POST',
+      body: JSON.stringify({
+        jsonrpc: '2.0', id: Date.now(), method: '_session/subagent/cancel',
+        params: { childSessionId: childId },
       }),
     });
   }

@@ -1848,6 +1848,13 @@ scenarios:
     tag: "@acp-session-events"
     timeout: 2m
     capabilities: [chromium]
+  - id: frontend.session.acp-subagents
+    category: session
+    description: ACP の親子ツリー、子の出力の分離、停止の対象と完了通知、履歴再読み込みを検証する
+    kind: playwright
+    tag: "@acp-subagents"
+    timeout: 2m
+    capabilities: [chromium]
   - id: frontend.session.acp-pending-permission
     category: session
     description: チャットを開く前の ACP 承認依頼を再表示し、回答の再試行と回答後の消去を検証する

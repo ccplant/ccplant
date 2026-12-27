@@ -296,8 +296,8 @@ func (s *Server) handleRPC(c echo.Context) error {
 			return c.JSON(http.StatusBadRequest,
 				rpcErrorResp(env.ID, -32602, "invalid params: "+err.Error()))
 		}
-		if c.QueryParam("acpFork") != "" && params.SessionId != s.bridge.SessionID() {
-			return c.JSON(http.StatusBadRequest, rpcErrorResp(env.ID, -32602, "sessionId does not match active ACP fork"))
+		if (params.SessionId != "" || c.QueryParam("acpFork") != "") && params.SessionId != s.bridge.SessionID() {
+			return c.JSON(http.StatusBadRequest, rpcErrorResp(env.ID, -32602, "sessionId does not match active ACP session"))
 		}
 		if err := validatePromptContent(params.Prompt); err != nil {
 			return c.JSON(http.StatusBadRequest,
@@ -311,6 +311,17 @@ func (s *Server) handleRPC(c echo.Context) error {
 		}
 		// 202: the agent is working asynchronously; the result arrives via SSE.
 		return c.JSON(http.StatusAccepted, map[string]bool{"ok": true})
+
+	case "_session/subagent/cancel":
+		var params struct {
+			ChildID string `json:"childSessionId"`
+		}
+		if json.Unmarshal(env.Params, &params) != nil || s.bridge.acp == nil || s.bridge.acp.CancelSubagent(params.ChildID) != nil {
+			return c.JSON(http.StatusBadRequest, rpcErrorResp(env.ID, -32602, "subagent cannot be cancelled"))
+		}
+		s.bridge.cancelPermissionsFor(params.ChildID)
+		s.bridge.cancelElicitationsFor(params.ChildID)
+		return c.JSON(http.StatusOK, map[string]bool{"ok": true})
 
 	case "session/cancel":
 		if c.QueryParam("acpFork") != "" {
