@@ -483,6 +483,12 @@ func (u *User) HasPermission(permission Permission) bool {
 	if slices.Contains(SandboxDomainPermissions(), permission) {
 		return slices.Contains(u.SandboxDomainPermissions(), permission)
 	}
+	if legacy := GoogleConnectionLegacyPermission(permission); legacy != "" {
+		if legacy == PermissionAdmin && !u.CanAdministerGoogleConnections() {
+			return false
+		}
+		return slices.Contains(u.GoogleConnectionPermissions(), permission)
+	}
 	if legacy := GitHubConnectionLegacyPermission(permission); legacy != "" {
 		if legacy == PermissionAdmin && !u.CanAdministerGitHubConnections() {
 			return false

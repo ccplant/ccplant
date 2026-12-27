@@ -38,6 +38,7 @@ var ErrAPITokenAlreadyExists = errors.New("api token already exists")
 // is returned to the caller exactly once, on creation. It must never be logged
 // or returned by list/get operations.
 type APIToken struct {
+	legacyGoogleConnectionPermissions bool
 	legacyGitHubConnectionPermissions bool
 	legacySharePermissions            bool
 	legacyTeamPermissions             bool
@@ -247,6 +248,16 @@ func copyTime(t *time.Time) *time.Time {
 	}
 	cp := *t
 	return &cp
+}
+
+// MarkLegacyGoogleConnectionPermissions records that the token predates
+// explicit Google connection permissions.
+func (t *APIToken) MarkLegacyGoogleConnectionPermissions() {
+	t.legacyGoogleConnectionPermissions = true
+}
+
+func (t *APIToken) HasLegacyGoogleConnectionPermissions() bool {
+	return t.legacyGoogleConnectionPermissions
 }
 
 // MarkLegacyGitHubConnectionPermissions records that the token predates
