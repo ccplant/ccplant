@@ -8457,6 +8457,47 @@
             "description": "Username already exists"
           }
         }
+      },
+      "get": {
+        "summary": "List local users",
+        "operationId": "listAdminUsers",
+        "tags": [
+          "Users"
+        ],
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "BearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "User principal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/AdminUser"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        }
       }
     },
     "/admin/users/{principalId}": {
@@ -8504,6 +8545,203 @@
           },
           "404": {
             "description": "User not found"
+          }
+        }
+      },
+      "delete": {
+        "summary": "Delete a local user",
+        "operationId": "deleteAdminUser",
+        "tags": [
+          "Users"
+        ],
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "principalId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "User not found"
+          },
+          "204": {
+            "description": "Deleted"
+          }
+        }
+      },
+      "put": {
+        "summary": "Edit a local user profile",
+        "operationId": "updateAdminUser",
+        "tags": [
+          "Users"
+        ],
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "principalId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "User principal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminUser"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "User not found"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "409": {
+            "description": "State or version conflict"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "expected_version"
+                ],
+                "properties": {
+                  "display_name": {
+                    "type": "string"
+                  },
+                  "email": {
+                    "type": "string"
+                  },
+                  "expected_version": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/users/{principalId}/status": {
+      "put": {
+        "summary": "Change local user status",
+        "operationId": "transitionAdminUser",
+        "tags": [
+          "Users"
+        ],
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "principalId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "User principal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminUser"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "User not found"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "409": {
+            "description": "State or version conflict"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "from",
+                  "to"
+                ],
+                "properties": {
+                  "from": {
+                    "type": "string"
+                  },
+                  "to": {
+                    "type": "string"
+                  },
+                  "expected_version": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
           }
         }
       }
@@ -12584,6 +12822,17 @@
                 "session_share:revoke",
                 "session_share:view",
                 "session_share:prompt",
+                "local_user:create",
+                "local_user:read",
+                "local_user:delete",
+                "local_user:suspend",
+                "local_user:resume",
+                "local_user:deactivate",
+                "local_user:token_create",
+                "local_user:token_list",
+                "local_user:token_delete",
+                "local_user:list",
+                "local_user:update",
                 "storage:list",
                 "storage:read",
                 "storage:create",
@@ -12726,7 +12975,9 @@
           "status": {
             "type": "string",
             "enum": [
-              "active"
+              "active",
+              "suspended",
+              "inactive"
             ]
           },
           "created_at": {
@@ -12734,6 +12985,9 @@
             "format": "date-time"
           },
           "created_by": {
+            "type": "string"
+          },
+          "version": {
             "type": "string"
           }
         }
@@ -12779,6 +13033,14 @@
           "expires_in": {
             "type": "string",
             "default": "720h"
+          },
+          "permissions": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^local_user:"
+            },
+            "description": "Explicit local user operations granted by the issuing administrator."
           }
         }
       }

@@ -409,6 +409,14 @@ scenarios:
     package: ./scenarios/api
     test: TestTokenStateMachine
     timeout: 1m
+  - id: api.auth.local-user-permissions
+    category: auth
+    description: 専用ユーザーで管理者ロールと操作権限、版競合、失効、同名再作成を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestLocalUserPermissions
+    timeout: 2m
+    capabilities: [admin-local-users]
   - id: api.auth.user-state-machine
     category: auth
     description: local userのsuspend中認証拒否、admin限定restore、inactive終端性、古いrestoreの拒否を検証する

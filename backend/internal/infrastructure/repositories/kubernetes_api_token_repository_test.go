@@ -909,6 +909,31 @@ func TestAPITokenSharePermissionVersion(t *testing.T) {
 	}
 }
 
+func TestLocalUserPermissionVersion(t *testing.T) {
+	r := NewKubernetesAPITokenRepository(fake.NewSimpleClientset(), "test")
+	s, err := r.toSecret(newTestPersonalToken("user", "fixture-user"))
+	require.NoError(t, err)
+	var meta apiTokenMetadataJSON
+	require.NoError(t, json.Unmarshal(s.Data[SecretKeyAPITokenMetadata], &meta))
+	require.Equal(t, explicitAPITokenPermissionVersion, meta.PermissionVersion)
+	for v := 0; v <= 16; v++ {
+		meta.PermissionVersion = v
+		meta.Permissions = []string{"admin", "session:create", "session:read"}
+		if v < 16 {
+			for _, p := range entities.LocalUserPermissions() {
+				meta.Permissions = append(meta.Permissions, string(p))
+			}
+		}
+		s.Data[SecretKeyAPITokenMetadata], err = json.Marshal(meta)
+		require.NoError(t, err)
+		tok, err := r.fromSecret(s)
+		require.NoError(t, err)
+		require.Equal(t, v < 16, tok.HasLegacyLocalUserPermissions())
+		for _, p := range entities.LocalUserPermissions() {
+			require.NotContains(t, tok.Permissions(), p)
+		}
+	}
+}
 func TestGoogleConnectionPermissionVersion(t *testing.T) {
 	repo := NewKubernetesAPITokenRepository(fake.NewSimpleClientset(), "test")
 	secret, err := repo.toSecret(newTestPersonalToken("google", "fixture"))
