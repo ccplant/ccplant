@@ -62,7 +62,7 @@ func TestWorkspaceAuthorization(t *testing.T) {
 	personalPath := "/workspaces/" + url.PathEscape(personalID)
 	teamPath := "/workspaces/" + url.PathEscape(teamWorkspaceID)
 
-	sessionOnly, _ := createToken([]string{"session:read", "session:create"}, "")
+	sessionOnly, _ := createToken([]string{"session:read", "session:start"}, "")
 	request(t, sessionOnly, http.MethodGet, personalPath, nil, nil, http.StatusForbidden)
 	request(t, sessionOnly, http.MethodGet, "/workspaces", nil, nil, http.StatusForbidden)
 	request(t, sessionOnly, http.MethodPost, "/start?dry_run=true",
@@ -75,7 +75,7 @@ func TestWorkspaceAuthorization(t *testing.T) {
 	request(t, sessionOnly, http.MethodPost, "/start?dry_run=true", map[string]string{"scope": "user", "context_template_id": personalID}, nil, http.StatusForbidden)
 
 	// A selector resolves only visible ready revisions, even without list/read.
-	launcher, launcherPath := createToken([]string{"session:create", "workspace:use"}, team.ID)
+	launcher, launcherPath := createToken([]string{"session:start", "workspace:use"}, team.ID)
 	start := func(selector map[string]string, want int) {
 		t.Helper()
 		request(t, launcher, http.MethodPost, "/start?dry_run=true", map[string]any{"scope": "team", "team_id": team.ID, "workspace_selector": selector}, nil, want)

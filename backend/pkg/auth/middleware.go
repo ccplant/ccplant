@@ -107,7 +107,7 @@ func AuthMiddleware(provider config.Provider, authService services.AuthService) 
 			}
 
 			// Skip auth for public static files
-			if strings.HasPrefix(path, "/public") {
+			if path == "/public" || strings.HasPrefix(path, "/public/") {
 				return nil
 			}
 

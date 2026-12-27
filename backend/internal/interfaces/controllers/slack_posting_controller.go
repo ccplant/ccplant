@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	runnercore "github.com/takutakahashi/agentapi-proxy/internal/core/sessionrunner"
 	"io"
 	"log"
 	"net/http"
@@ -52,6 +53,7 @@ type slackPostingDelivery struct {
 }
 
 type SlackPostingController struct {
+	runners      runnercore.Store
 	settings     repositories.SettingsRepository
 	records      typedcorev1.ConfigMapInterface
 	profiles     repositories.SessionProfileRepository
@@ -163,7 +165,7 @@ func (s *SlackPostingController) profileToken(ctx context.Context, grant slackPo
 func (s *SlackPostingController) authenticate(c echo.Context) error {
 	id := c.Param("sessionId")
 	if c.QueryParam("generation") != "" {
-		route, status := AuthorizeSessionRuntimeCredential(c, s.routes)
+		route, status := AuthorizeAssignedRuntime(c, s.routes, s.runners)
 		if status != http.StatusOK {
 			return echo.NewHTTPError(status)
 		}
@@ -425,4 +427,9 @@ func (s *SlackPostingController) deleteGrant(ctx context.Context, id string) {
 	if err := s.records.Delete(cleanupCtx, "slack-posting-grant-"+id, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
 		log.Printf("Slack posting grant cleanup failed for session %s: %v", id, err)
 	}
+}
+
+func (s *SlackPostingController) WithRunnerStore(store runnercore.Store) *SlackPostingController {
+	s.runners = store
+	return s
 }

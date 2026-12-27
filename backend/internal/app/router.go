@@ -243,7 +243,7 @@ func NewRouter(e *echo.Echo, server *Server) *Router {
 	if slackBotRepo != nil {
 		sessionControllerOptions = append(sessionControllerOptions, controllers.WithSlackBotRepository(slackBotRepo))
 		if server.sessionProfileRepo != nil && sqlPosting {
-			slackPostingController = buildSlackPostingController(server, slackBotRepo, githubConnectionsController)
+			slackPostingController = buildSlackPostingController(server, slackBotRepo, githubConnectionsController).WithRunnerStore(server.sessionRunnerStore)
 			sessionControllerOptions = append(sessionControllerOptions, controllers.WithSlackPosting(slackPostingController))
 		}
 	}
@@ -354,7 +354,7 @@ func NewRouter(e *echo.Echo, server *Server) *Router {
 		sessionSecretController = controllers.NewSessionSecretController(server.persistenceClient, server.namespace, server.sessionManager, server.sessionRouteRepo, server.settingsRepo).WithRunnerStore(server.sessionRunnerStore)
 	}
 	if k8sManager, ok := server.sessionManager.(*services.KubernetesSessionManager); ok {
-		provisionerController = controllers.NewProvisionerController(k8sManager, k8sManager, server.settingsRepo, server.sessionRouteRepo, server.sessionStateStore)
+		provisionerController = controllers.NewProvisionerController(k8sManager, k8sManager, server.settingsRepo, server.sessionRouteRepo, server.sessionStateStore).WithSessionAssignments(server.sessionRunnerStore, server.contextTemplateRepo)
 		if server.sessionControlStore != nil {
 			sessionControlController = controllers.NewSessionControlController(server.sessionControlStore, k8sManager)
 		}

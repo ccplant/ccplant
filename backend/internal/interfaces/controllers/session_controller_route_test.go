@@ -911,8 +911,8 @@ func TestDeleteSessionAlreadyAbsentIsIdempotent(t *testing.T) {
 	if response["session_id"] != "missing-id" || response["status"] != "terminated" {
 		t.Fatalf("response = %#v, want missing-id terminated", response)
 	}
-	if store.deletedConfiguration != "missing-id" {
-		t.Fatalf("deleted configuration = %q, want missing-id", store.deletedConfiguration)
+	if store.deletedConfiguration != "" {
+		t.Fatalf("deleted configuration = %q, want no deletion without a verified target", store.deletedConfiguration)
 	}
 }
 
@@ -1340,7 +1340,7 @@ func TestRouteToSessionUsesDirectSessionRuntime(t *testing.T) {
 	manager := &ensuringSessionManager{fakeSessionManager: &fakeSessionManager{sessions: map[string]*fakeSession{}}}
 	tunnel := &directRuntimeTunnel{}
 	routeRepo := &fakeACPRouteRepo{route: &repositories.SessionRoute{
-		SessionID: "public-id", RemoteSessionID: "remote-id", ManagerID: "manager-a", Transport: "direct_session_runtime",
+		SessionID: "public-id", RemoteSessionID: "remote-id", ManagerID: "manager-a", Transport: "direct_session_runtime", UserID: "user-1", Scope: "user",
 	}}
 	controller := controllers.NewSessionController(
 		&routeSessionManagerProvider{manager: manager},

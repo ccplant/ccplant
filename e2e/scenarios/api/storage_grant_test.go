@@ -37,7 +37,7 @@ func TestStorageGrant(t *testing.T) {
 		cleanupAuthorizationResource(t, c, path)
 		return c.WithBearer(token.PlaintextToken), path
 	}
-	generic, _ := issue("", "session:create", "session:read")
+	generic, _ := issue("", "session:start", "session:read")
 	perms := []string{"storage:list", "storage:read", "storage:create", "storage:update", "storage:delete", "storage:file_list", "storage:file_put", "storage:file_read", "storage:file_delete"}
 	owner, tokenPath := issue("", perms...)
 	member, _ := issue(team.ID, perms...)

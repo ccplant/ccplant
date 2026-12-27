@@ -133,7 +133,9 @@ func TestSlackRelayAuthorizesDurableRouteSession(t *testing.T) {
 	ctx.SetParamNames("sessionId")
 	ctx.SetParamValues("session-1")
 
-	require.NoError(t, controller.ValidateSlackRelay(ctx))
+	require.ErrorIs(t, controller.ValidateSlackRelay(ctx), echo.ErrUnauthorized)
+	req.Header.Set(echo.HeaderAuthorization, "Bearer slack-token")
+	require.NoError(t, controller.AuthenticateSlack(controller.ValidateSlackRelay)(ctx))
 }
 
 func TestSlackAttachPersistsExactThreadAndMakesItReusable(t *testing.T) {
@@ -297,7 +299,8 @@ func TestSlackRelayDurableRouteKeepsExactAssignmentFence(t *testing.T) {
 	ctx.SetParamNames("sessionId")
 	ctx.SetParamValues("session-1")
 
-	err := controller.ValidateSlackRelay(ctx)
+	req.Header.Set("Authorization", "Bearer slack-token")
+	err := controller.AuthenticateSlack(controller.ValidateSlackRelay)(ctx)
 	var httpErr *echo.HTTPError
 	require.ErrorAs(t, err, &httpErr)
 	require.Equal(t, http.StatusForbidden, httpErr.Code)

@@ -549,6 +549,7 @@ func TestSessionSecretAllocationRevokedBeforeRouteRefresh(t *testing.T) {
 	hash := sha256.Sum256([]byte("runtime"))
 	route := &portrepos.SessionRoute{SessionID: "s", UserID: "alice", Pool: "pool", ManagerID: "manager", RemoteSessionID: "runner", Generation: 1, Transport: portrepos.SessionRouteTransportDirectRuntime, RuntimeTokenHash: hex.EncodeToString(hash[:]), Status: "active"}
 	a := core.Allocation{AllocationID: "id", SessionID: "s", Pool: "pool", RunnerID: "runner", ManagerID: "manager", Generation: 1, Status: core.AllocationRunning, RuntimeTokenHash: route.RuntimeTokenHash}
+	a.RunnerRegistration = core.RegistrationDigest(&core.Runner{TokenHash: "test"})
 	store := &runtimeAllocationStore{current: a}
 	c := NewSessionSecretController(fake.NewSimpleClientset(), "test", nil, oneTimeSecretRouteRepo{route}).WithRunnerStore(store)
 	req := httptest.NewRequest(http.MethodGet, "/?generation=1", nil)
@@ -558,8 +559,14 @@ func TestSessionSecretAllocationRevokedBeforeRouteRefresh(t *testing.T) {
 	ctx.SetParamValues("s")
 	grant, ok := issueRuntime[consumeNextSecret](c, ctx)
 	require.True(t, ok)
+	runtime := &SessionRuntimeController{routes: oneTimeSecretRouteRepo{route}, runners: store}
+	commands, ok := runtime.runtimeGrant(ctx, route, readCommands)
+	require.True(t, ok)
+	require.True(t, commands.current(runtime, ctx, readCommands))
+	require.False(t, commands.current(runtime, ctx, postFrames))
 	for _, change := range []func(*core.Allocation){
 		func(a *core.Allocation) { a.Generation++ },
+		func(a *core.Allocation) { a.RunnerRegistration = "changed" },
 		func(a *core.Allocation) { a.AllocationID = "replacement" },
 		func(a *core.Allocation) { a.Status = core.AllocationPending },
 		func(a *core.Allocation) { a.RunnerID = "other" },
@@ -571,5 +578,13 @@ func TestSessionSecretAllocationRevokedBeforeRouteRefresh(t *testing.T) {
 		store.current = a
 		change(&store.current)
 		require.False(t, runtimeCurrent(c, ctx, grant))
+		require.False(t, commands.current(runtime, ctx, readCommands))
 	}
+}
+
+func (s *runtimeAllocationStore) GetManager(context.Context, string) (*core.Manager, error) {
+	return &core.Manager{ID: "manager", Enabled: true}, nil
+}
+func (s *runtimeAllocationStore) GetRunner(context.Context, string) (*core.Runner, error) {
+	return &core.Runner{ID: "runner", ManagerID: "manager", Pool: "pool", Status: core.RunnerRunning, TokenHash: "test"}, nil
 }

@@ -112,9 +112,9 @@ func TestSessionPoolPermissions(t *testing.T) {
 	waitForTeamPoolOnline(t, owner, name, manager, 30*time.Second)
 	check(consumer, available, true)
 	start := map[string]any{"scope": "team", "team_id": b, "params": map[string]any{"pool": name, "agent_type": "pi", "docker": map[string]bool{"enabled": false}}}
-	noUse, _ := issue(owner, b, "session:create", "session:read")
+	noUse, _ := issue(owner, b, "session:start", "session:read")
 	request(t, noUse, http.MethodPost, "/start?dry_run=true", start, nil, 403)
-	use, _ := issue(owner, b, "session:create", "session:read", "session_pool:use")
+	use, _ := issue(owner, b, "session:start", "session:read", "session_pool:use")
 	var preview struct {
 		Placement struct {
 			Pool string `json:"pool"`

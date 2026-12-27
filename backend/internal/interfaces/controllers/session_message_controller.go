@@ -51,7 +51,7 @@ func (c *SessionController) WaitSessionMessages(ctx echo.Context) error {
 				if !sessionAllowed(ctx, entities.PermissionSessionMessageWait, route.SessionID, route.UserID, route.Scope, route.TeamID) {
 					return echo.NewHTTPError(http.StatusForbidden, "access denied")
 				}
-				return waitRemoteMessageRefresh(ctx, sessionID)
+				return c.waitRemoteMessageRefresh(ctx, route)
 			}
 		}
 		return echo.ErrNotFound
@@ -119,6 +119,10 @@ func (c *SessionController) WaitSessionMessages(ctx echo.Context) error {
 				// Session deleted or manager shutting down
 				return ctx.JSON(http.StatusOK, map[string]interface{}{"updated": false})
 			}
+			current := manager.GetSession(sessionID)
+			if evt.SessionID != sessionID || current == nil || current.ID() != sessionID || current.UserID() != session.UserID() || current.TeamID() != session.TeamID() || current.Scope() != session.Scope() || !sessionAllowed(ctx, entities.PermissionSessionMessageWait, current.ID(), current.UserID(), string(current.Scope()), current.TeamID()) {
+				return echo.ErrForbidden
+			}
 			log.Printf("[MSG_WAIT] Session %s: message update received at %s", sessionID, evt.Timestamp)
 			return ctx.JSON(http.StatusOK, map[string]interface{}{
 				"updated":    true,
@@ -132,13 +136,17 @@ func (c *SessionController) WaitSessionMessages(ctx echo.Context) error {
 	}
 }
 
-func waitRemoteMessageRefresh(ctx echo.Context, sessionID string) error {
+func (c *SessionController) waitRemoteMessageRefresh(ctx echo.Context, route *portrepos.SessionRoute) error {
+	sessionID := route.SessionID
 	timer := time.NewTimer(time.Second)
 	defer timer.Stop()
 	select {
 	case <-ctx.Request().Context().Done():
 		return nil
 	case timestamp := <-timer.C:
+		if !c.routeCurrent(ctx.Request().Context(), route) || !sessionAllowed(ctx, entities.PermissionSessionMessageWait, sessionID, route.UserID, route.Scope, route.TeamID) {
+			return echo.ErrForbidden
+		}
 		return ctx.JSON(http.StatusOK, map[string]interface{}{
 			"updated": true, "session_id": sessionID, "timestamp": timestamp,
 		})

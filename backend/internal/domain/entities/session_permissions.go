@@ -110,3 +110,10 @@ func InheritLegacySessionPermissions(input []Permission, admin bool) []Permissio
 	}
 	return out
 }
+
+func (u *User) refreshSessionDefaults() {
+	u.sessionDefaults = nil
+	if !u.namedAPIToken {
+		u.sessionDefaults = InheritLegacySessionPermissions(u.permissions, false)
+	}
+}

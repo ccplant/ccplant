@@ -523,7 +523,7 @@ func (wc *WorkerControlController) sessionForSlackCommand(ctx context.Context, i
 // ValidateSlackRelay fences an event stream to one exact Slack assignment.
 func (wc *WorkerControlController) ValidateSlackRelay(c echo.Context) error {
 	if _, ok := grantWorker(c, serviceauth.SlackWorker, "ValidateSlackRelay"); !ok {
-		return c.NoContent(http.StatusUnauthorized)
+		return echo.ErrUnauthorized
 	}
 	session, err := wc.slackSession(c.Request().Context(), c.Param("sessionId"))
 	if err != nil {
@@ -533,7 +533,13 @@ func (wc *WorkerControlController) ValidateSlackRelay(c echo.Context) error {
 		SlackBotID: c.QueryParam("slackbot_id"), Channel: c.QueryParam("channel"), ThreadTS: c.QueryParam("thread_ts"),
 		WorkspaceID: c.QueryParam("workspace_id"), MemberID: c.QueryParam("member_id"),
 	}
-	return wc.authorizeSlackAssignment(c.Request().Context(), session, assignment)
+	if err := wc.authorizeSlackAssignment(c.Request().Context(), session, assignment); err != nil {
+		return err
+	}
+	g := c.Get(workerAuthorizedDeleteContextKey).(workerSessionGrant)
+	g.relay = true
+	c.Set(workerAuthorizedDeleteContextKey, g)
+	return nil
 }
 
 type slackAssignmentRequest struct {

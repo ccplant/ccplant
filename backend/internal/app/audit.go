@@ -38,7 +38,7 @@ func (s *Server) setupAudit() {
 	if apiRequestAuditEnabled() {
 		s.echo.Pre(store.APIRequests(auditIPExtractor(os.Getenv("AGENTAPI_AUDIT_TRUSTED_PROXY_CIDRS"))))
 	}
-	store.Register(s.echo, s.sessionRouteRepo, s.sessionManager)
+	store.Register(s.echo, s.sessionRouteRepo, s.sessionManager, s.sessionRunnerStore)
 	s.auditCancel = store.StartRetention()
 }
 
