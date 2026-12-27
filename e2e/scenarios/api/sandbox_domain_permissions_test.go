@@ -87,11 +87,13 @@ func TestSandboxDomainTeamScope(t *testing.T) {
 	cleanupSandboxDomainPolicy(t, owner, path)
 
 	for _, tc := range []struct {
-		team        string
-		read, write int
+		team    string
+		ignored string
+		read    int
+		write   []int
 	}{
-		{team, http.StatusOK, http.StatusOK},
-		{otherTeam, http.StatusNotFound, http.StatusForbidden},
+		{team, "member.example", http.StatusOK, []int{http.StatusOK}},
+		{otherTeam, "outsider.example", http.StatusNotFound, []int{http.StatusForbidden, http.StatusNotFound}},
 	} {
 		var token tokenStateCreateResponse
 		request(t, owner, http.MethodPost, "/api-tokens", map[string]any{
@@ -106,8 +108,15 @@ func TestSandboxDomainTeamScope(t *testing.T) {
 		member := owner.WithBearer(token.PlaintextToken)
 		request(t, member, http.MethodGet, path+"/domains", nil, nil, tc.read)
 		request(t, member, http.MethodPut, path+"/domains/ignored", map[string][]string{
-			"ignored": {"ignored.example"},
-		}, nil, tc.write)
+			"ignored": {tc.ignored},
+		}, nil, tc.write...)
+	}
+	var observed struct {
+		Ignored []string `json:"ignored"`
+	}
+	request(t, owner, http.MethodGet, path+"/domains", nil, &observed, http.StatusOK)
+	if len(observed.Ignored) != 1 || observed.Ignored[0] != "member.example" {
+		t.Fatalf("unexpected ignored domains after cross-team request: %v", observed.Ignored)
 	}
 }
 
