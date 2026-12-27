@@ -64,7 +64,11 @@ func (r references) valid(ctx context.Context, s *Schedule, old SessionConfig, t
 			return false
 		}
 		p, err := r.profiles.Get(ctx, id)
-		if err != nil || p == nil || p.ID() != id || (!owned(p.Scope(), p.UserID(), p.TeamID()) && !(s.GetScope() == entities.ScopeUser && p.Scope() == entities.ScopeTeam && slices.Contains(teams, p.TeamID()))) {
+		if err != nil || p == nil || p.ID() != id {
+			return false
+		}
+		teamProfile := s.GetScope() == entities.ScopeUser && p.Scope() == entities.ScopeTeam && slices.Contains(teams, p.TeamID())
+		if !owned(p.Scope(), p.UserID(), p.TeamID()) && !teamProfile {
 			return false
 		}
 	}

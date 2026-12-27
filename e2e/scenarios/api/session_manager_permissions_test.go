@@ -5,6 +5,7 @@ package api_test
 import (
 	"net/http"
 	"net/url"
+	"os"
 	"testing"
 	"time"
 
@@ -98,4 +99,16 @@ func TestSessionManagerPermissions(t *testing.T) {
 	request(t, manager, "GET", "/internal"+path+"/version", nil, nil, 401)
 	request(t, personal, "DELETE", path, nil, nil, 204)
 	request(t, member, "DELETE", teamPath, nil, nil, 204)
+}
+
+// Run against an existing dedicated manager, including after workload retirement.
+// These two independent API reads both need the control queue to make progress.
+func TestSessionManagerControlProgress(t *testing.T) {
+	id, pool := os.Getenv("E2E_PARAM_MANAGER_ID"), os.Getenv("E2E_PARAM_POOL")
+	if id == "" || pool == "" {
+		t.Skip("requires a dedicated preview manager and pool")
+	}
+	c := client(t)
+	waitForTeamPoolOnline(t, c, pool, id, 15*time.Second)
+	request(t, c, http.MethodGet, "/admin/session-runners", nil, nil, http.StatusOK)
 }
