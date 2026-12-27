@@ -382,14 +382,14 @@ func (c *GoogleConnectionsController) Test(ctx echo.Context) error {
 	if !grant.Matches(ctx.Request().Context(), auth.GoogleTarget{Connection: connection.ID}) {
 		return echo.NewHTTPError(http.StatusForbidden)
 	}
-	_, secretErr := c.resolveClientSecret(ctx.Request().Context(), connection)
+	configured := c.secretConfigured(ctx.Request().Context(), connection)
 	req, _ := http.NewRequestWithContext(ctx.Request().Context(), http.MethodGet, "https://accounts.google.com/.well-known/openid-configuration", nil)
 	resp, discoveryErr := c.httpClient.Do(req)
 	if resp != nil {
 		_ = resp.Body.Close()
 	}
 	reachable := discoveryErr == nil && resp != nil && resp.StatusCode == http.StatusOK
-	return ctx.JSON(http.StatusOK, map[string]bool{"discovery_reachable": reachable, "secret_resolvable": secretErr == nil})
+	return ctx.JSON(http.StatusOK, map[string]bool{"discovery_reachable": reachable, "secret_resolvable": configured})
 }
 
 func (c *GoogleConnectionsController) ListLoginOptions(ctx echo.Context) error {
@@ -636,10 +636,10 @@ func (c *GoogleConnectionsController) completeAuthorization(ctx context.Context,
 		return googleOAuthGrant{state: state}, echo.NewHTTPError(http.StatusConflict, "OAuth state has already been used")
 	}
 	connection, _, _, err := c.loadConnection(ctx, state.ConnectionID)
-	if err != nil || !state.matches(connection) || !c.googleCurrent(ctx, state) {
+	if err != nil || !state.matches(connection) {
 		return googleOAuthGrant{state: state}, echo.NewHTTPError(http.StatusUnauthorized, "Google connection is unavailable")
 	}
-	clientSecret, err := c.resolveClientSecret(ctx, connection)
+	clientSecret, err := c.exchangeSecret(ctx, googleExchangeGrant{request: ctx, state: state}, connection)
 	if err != nil {
 		return googleOAuthGrant{state: state}, echo.NewHTTPError(http.StatusUnauthorized, "Google connection secret is unavailable")
 	}
@@ -858,8 +858,28 @@ func saveGoogleConnection[Op googleWrite](c *GoogleConnectionsController, grant 
 	}
 	var op Op
 	_, create := any(op).(auth.GoogleCreate)
-	if create != (rv == "") {
+	if create != (rv == "") || connection.version != rv {
 		return echo.NewHTTPError(http.StatusConflict)
+	}
+	if !create {
+		current, oldSecret, currentVersion, err := c.loadConnection(ctx, connection.ID)
+		if err != nil {
+			return err
+		}
+		if currentVersion != rv {
+			return apierrors.NewConflict(corev1.Resource("secrets"), googleConnectionSecretName(connection.ID), errors.New("stale Google connection version"))
+		}
+		switch any(op).(type) {
+		case auth.GoogleUpdate:
+			// The ordinary update operation cannot replace the credential.
+			connection.SecretSource, connection.SecretEnvironment, clientSecret = current.SecretSource, current.SecretEnvironment, oldSecret
+		case auth.GoogleSecretSet, auth.GoogleSecretDelete:
+			current.SecretSource, current.SecretEnvironment, current.UpdatedAt = connection.SecretSource, connection.SecretEnvironment, connection.UpdatedAt
+			connection = current
+			if _, deleting := any(op).(auth.GoogleSecretDelete); deleting {
+				connection.SecretSource, connection.SecretEnvironment, clientSecret = "", "", ""
+			}
+		}
 	}
 	record, err := json.Marshal(connection)
 	if err != nil {
@@ -887,35 +907,46 @@ func (c *GoogleConnectionsController) loadConnection(ctx context.Context, id str
 		return googleConnection{}, "", "", err
 	}
 	if id == "" || connection.ID != id || secret.Name != googleConnectionSecretName(id) {
-		return googleConnection{}, "", "", errors.New("Google connection target mismatch")
+		return googleConnection{}, "", "", errors.New("unexpected Google connection target")
 	}
 	connection.version = secret.ResourceVersion
 	return connection, string(secret.Data["client_secret"]), secret.ResourceVersion, nil
 }
 
-func (c *GoogleConnectionsController) resolveClientSecret(ctx context.Context, connection googleConnection) (string, error) {
-	switch connection.SecretSource {
-	case "encrypted":
-		current, secret, _, err := c.loadConnection(ctx, connection.ID)
-		if err != nil || current.version != connection.version || !current.UpdatedAt.Equal(connection.UpdatedAt) || secret == "" {
-			return "", errors.New("encrypted client secret is not configured")
-		}
-		return secret, nil
-	case "environment":
-		value := os.Getenv(connection.SecretEnvironment)
-		if value == "" {
-			return "", errors.New("client secret environment variable is empty")
-		}
-		return value, nil
-	default:
-		return "", errors.New("client secret is not configured")
+// googleExchangeGrant exists only after the single-use state was consumed.
+type googleExchangeGrant struct {
+	request context.Context
+	state   googleOAuthState
+}
+
+func (c *GoogleConnectionsController) exchangeSecret(ctx context.Context, grant googleExchangeGrant, connection googleConnection) (string, error) {
+	if grant.request != ctx || !grant.state.matches(connection) || !c.googleCurrent(ctx, grant.state) {
+		return "", errors.New("stale Google authorization")
 	}
+	current, secret, _, err := c.loadConnection(ctx, connection.ID)
+	if err != nil || !grant.state.matches(current) {
+		return "", errors.New("stale Google connection")
+	}
+	switch current.SecretSource {
+	case "encrypted":
+	case "environment":
+		if !googleSecretEnvPattern.MatchString(current.SecretEnvironment) {
+			return "", errors.New("invalid Google credential source")
+		}
+		secret = os.Getenv(current.SecretEnvironment)
+	default:
+		return "", errors.New("missing Google credential")
+	}
+	if secret == "" {
+		return "", errors.New("missing Google credential")
+	}
+	return secret, nil
 }
 
 func (c *GoogleConnectionsController) secretConfigured(ctx context.Context, connection googleConnection) bool {
 	switch connection.SecretSource {
 	case "environment":
-		return os.Getenv(connection.SecretEnvironment) != ""
+		return googleSecretEnvPattern.MatchString(connection.SecretEnvironment) && os.Getenv(connection.SecretEnvironment) != ""
 	case "encrypted":
 		_, secret, _, err := c.loadConnection(ctx, connection.ID)
 		return err == nil && secret != ""

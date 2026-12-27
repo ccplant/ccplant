@@ -2,15 +2,19 @@ package controllers
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/labstack/echo/v4"
 	"github.com/stretchr/testify/require"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/kvstore"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
@@ -188,4 +192,58 @@ func TestGoogleOAuthGrantFences(t *testing.T) {
 	require.Error(t, err)
 	_, err = c.resolveLoginPrincipal(ctx, grant)
 	require.Error(t, err)
+}
+
+type googleFixtureExchange struct{ calls atomic.Int32 }
+
+func (f *googleFixtureExchange) RoundTrip(*http.Request) (*http.Response, error) {
+	f.calls.Add(1)
+	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"access_token":"fixture","id_token":"fixture"}`))}, nil
+}
+
+func TestGoogleOAuthConsumeBeforeExchange(t *testing.T) {
+	ctx := t.Context()
+	client := kvstore.NewKubernetesAdapter(fake.NewSimpleClientset(), newGitHubStateMachineStore(t))
+	c := NewGoogleConnectionsController(client, "test", "https://fixture.invalid", true, NewGitHubConnectionsController(client, "test", ""))
+	const env = "GOOGLE_OAUTH_FIXTURE_CLIENT_SECRET"
+	t.Setenv(env, "fixture")
+	transport := &googleFixtureExchange{}
+	c.httpClient = &http.Client{Transport: transport}
+	grant := googleLoginFixture(t, c, googleConnection{ID: "fixture", OAuthClientID: "fixture", SecretSource: "environment", SecretEnvironment: env}, googleClaims{Subject: "fixture", EmailVerified: true, Email: "user@example.invalid"})
+	c.validateIDToken = func(context.Context, string, string) (*googleClaims, error) { return &grant.claims, nil }
+	_, err := c.exchangeSecret(ctx, googleExchangeGrant{}, grant.connection)
+	require.Error(t, err)
+	results := make(chan error, 2)
+	for range 2 {
+		go func() { _, err := c.completeAuthorization(ctx, grant.state.ID, "fixture", "login"); results <- err }()
+	}
+	first, second := <-results, <-results
+	require.NotEqual(t, first == nil, second == nil)
+	require.EqualValues(t, 1, transport.calls.Load())
+}
+
+func TestGoogleUserCannotUnlinkForeignIdentity(t *testing.T) {
+	client := fake.NewSimpleClientset()
+	principals := NewGitHubConnectionsController(client, "test", "")
+	c := NewGoogleConnectionsController(client, "test", "https://fixture.invalid", true, principals)
+	grant := googleLoginFixture(t, c, googleConnection{ID: "fixture", AllowUserCreation: true}, googleClaims{Subject: "fixture", Email: "fixture@example.invalid", EmailVerified: true})
+	_, err := c.resolveLoginPrincipal(grant.request, grant)
+	require.NoError(t, err)
+	foreign := entities.NewUser("other", entities.UserTypeRegular, "other@example.invalid")
+	foreign.SetPermissions([]entities.Permission{entities.PermissionGoogleIdentityUnlink})
+	_, err = principals.getOrCreatePrincipalForUser(t.Context(), foreign)
+	require.NoError(t, err)
+	identities, err := c.listIdentities(t.Context())
+	require.NoError(t, err)
+	require.Len(t, identities, 1)
+	ctx := echo.New().NewContext(httptest.NewRequest(http.MethodDelete, "/", nil), httptest.NewRecorder())
+	ctx.SetParamNames("identity_id")
+	ctx.SetParamValues(identities[0].ID)
+	authenticateSecretRequest(t, ctx, foreign)
+	var httpErr *echo.HTTPError
+	require.ErrorAs(t, c.Unlink(ctx), &httpErr)
+	require.Equal(t, http.StatusNotFound, httpErr.Code)
+	after, err := c.listIdentities(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, identities, after)
 }
