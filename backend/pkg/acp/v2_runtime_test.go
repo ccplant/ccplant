@@ -1,9 +1,12 @@
 package acp
 
 import (
+	"context"
 	"encoding/json"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -43,6 +46,7 @@ func TestV2JournalFailureKeepsUnpublishedState(t *testing.T) {
 	initial.append("session/baseline", json.RawMessage("{}"))
 	require.NoError(t, runtime.commit(initial))
 	published := runtime.changed
+	browserCursor := runtime.browser.cursor
 	data, err := os.ReadFile(file)
 	require.NoError(t, err)
 	var stored v2Journal
@@ -56,9 +60,89 @@ func TestV2JournalFailureKeepsUnpublishedState(t *testing.T) {
 	require.ErrorContains(t, runtime.commit(next), "persist v2 session")
 	require.Equal(t, uint64(2), runtime.journal.Next)
 	require.Equal(t, published, runtime.changed)
+	require.Equal(t, browserCursor, runtime.browser.cursor)
 	select {
 	case <-runtime.failed:
 	default:
 		t.Fatal("journal error did not signal the server to stop")
 	}
+}
+
+func TestV2BrowserJournalFollowsCommittedLifecycle(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "journal.json")
+	runtime := V2Runtime{path: file, changed: make(chan struct{}), failed: make(chan struct{})}
+	require.NoError(t, runtime.completeOpen("session/new", "", json.RawMessage(`{"sessionId":"active"}`), false, nil))
+	update := func(session, kind, fields string) {
+		runtime.receive(json.RawMessage(`{"sessionId":"` + session + `","update":{"sessionUpdate":"` + kind + `",` + fields + `}}`))
+	}
+	update("active", "tool_call_update", `"toolCallId":"run","title":"Run","content":[{"type":"terminal","terminalId":"one"},{"type":"terminal","terminalId":"two"}]`)
+	update("active", "terminal_output_chunk", `"terminalId":"one","data":"YRtd"`) // a followed by the start of OSC
+	update("foreign", "terminal_output_chunk", `"terminalId":"one","data":"bm8="`)
+	before := runtime.browser.cursor
+	require.Greater(t, before, runtime.journal.Next-1)
+	require.Equal(t, "session/update", runtime.browser.events[1].Message.Method)
+	require.Contains(t, string(runtime.browser.events[1].Message.Params), `"sessionUpdate":"tool_call"`)
+	require.Contains(t, string(runtime.journal.Events[1].Message.Params), `"sessionUpdate":"tool_call_update"`)
+
+	data, err := os.ReadFile(file)
+	require.NoError(t, err)
+	var saved v2Journal
+	require.NoError(t, json.Unmarshal(data, &saved))
+	runtime.browser.reset(saved.SessionID, saved.BrowserStart)
+	runtime.browser.project(saved.Events)
+	require.Equal(t, before, runtime.browser.cursor)
+	update("active", "terminal_output_chunk", `"terminalId":"one","data":"aGlkZGVuB2I="`) // finish OSC, then b
+	require.Contains(t, string(runtime.browser.events[len(runtime.browser.events)-1].Message.Params), `"data":"b"`)
+
+	closed := runtime.journal
+	closed.Closed = true
+	closed.append("session/closed", json.RawMessage(`{"sessionId":"active"}`))
+	require.NoError(t, runtime.commit(closed))
+	require.Len(t, runtime.browser.events, int(before)+4)
+	for _, event := range runtime.browser.events[len(runtime.browser.events)-2:] {
+		require.Equal(t, DisplayTerminalMethod, event.Message.Method)
+		require.Contains(t, string(event.Message.Params), `"disposed":true`)
+	}
+	update("active", "terminal_output_chunk", `"terminalId":"one","data":"bm8="`)
+	closedCursor := runtime.browser.cursor
+	require.NoError(t, runtime.completeOpen("session/resume", "active", json.RawMessage(`{}`), false, nil))
+	update("active", "terminal_output_chunk", `"terminalId":"one","data":"bm8="`)
+	require.Equal(t, closedCursor+1, runtime.browser.cursor)
+
+	beforeFork := runtime.browser.cursor
+	require.NoError(t, runtime.completeOpen("session/fork", "active", json.RawMessage(`{"sessionId":"fork"}`), false, nil))
+	update("fork", "terminal_output_chunk", `"terminalId":"one","data":"bmV3"`)
+	require.Len(t, runtime.browser.events, 2)
+	require.Equal(t, beforeFork+1, runtime.browser.events[0].Sequence)
+	require.Equal(t, beforeFork+2, runtime.browser.cursor)
+	require.Contains(t, string(runtime.browser.events[1].Message.Params), `"revision":1`)
+	require.Equal(t, beforeFork, runtime.journal.BrowserStart)
+
+	beforeReplay := runtime.browser.cursor
+	var pending []v2Update
+	runtime.pending = &pending
+	update("fork", "terminal_output_chunk", `"terminalId":"one","data":"cmVwbGF5"`)
+	runtime.pending = nil
+	require.ErrorContains(t, runtime.completeOpen("session/resume", "fork", json.RawMessage(`{}`), true, pending), "replay_complete")
+	require.Equal(t, beforeReplay, runtime.browser.cursor)
+
+	runtime.pending = &pending
+	update("fork", "replay_complete", `"fixture":true`)
+	runtime.pending = nil
+	require.NoError(t, runtime.completeOpen("session/resume", "fork", json.RawMessage(`{}`), true, pending))
+	require.Len(t, runtime.browser.events, 3)
+	require.Equal(t, beforeReplay+1, runtime.browser.events[0].Sequence)
+	require.Contains(t, string(runtime.browser.events[1].Message.Params), `"data":"replay"`)
+	require.Contains(t, string(runtime.browser.events[1].Message.Params), `"revision":1`)
+
+	// EventSource reconnects with a query cursor when it opens a new connection.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	response := httptest.NewRecorder()
+	cursor := strconv.FormatUint(beforeReplay+1, 10)
+	req := httptest.NewRequest("GET", "/sse?view=browser&lastEventId="+cursor, nil).WithContext(ctx)
+	runtime.stream(response, req)
+	require.NotContains(t, response.Body.String(), "session/baseline")
+	require.Contains(t, response.Body.String(), DisplayTerminalMethod)
+	require.Contains(t, response.Body.String(), "replay_complete")
 }
