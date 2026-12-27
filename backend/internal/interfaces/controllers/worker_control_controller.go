@@ -504,13 +504,14 @@ func (wc *WorkerControlController) SlackCompleteIdentity(c echo.Context) error {
 		return c.NoContent(http.StatusServiceUnavailable)
 	}
 	var req struct {
-		WorkspaceID string `json:"workspace_id"`
-		MemberID    string `json:"member_id"`
-		ChannelType string `json:"channel_type"`
-		EventID     string `json:"event_id"`
-		Code        string `json:"code"`
+		ConnectionID string `json:"connection_id"`
+		WorkspaceID  string `json:"workspace_id"`
+		MemberID     string `json:"member_id"`
+		ChannelType  string `json:"channel_type"`
+		EventID      string `json:"event_id"`
+		Code         string `json:"code"`
 	}
-	if c.Bind(&req) != nil || req.ChannelType != "im" || req.WorkspaceID == "" || req.MemberID == "" || req.EventID == "" || req.Code == "" {
+	if c.Bind(&req) != nil || req.ChannelType != "im" || (req.ConnectionID != "" && req.ConnectionID != "managed") || !slackIdentifierPattern.MatchString(req.WorkspaceID) || !slackIdentifierPattern.MatchString(req.MemberID) || req.EventID == "" || req.Code == "" {
 		return echo.NewHTTPError(http.StatusBadRequest, "authenticated Slack DM evidence is required")
 	}
 	if _, err := slackidentity.Complete(c.Request().Context(), wc.settings, req.WorkspaceID, req.MemberID, req.Code); err != nil {
@@ -543,11 +544,7 @@ func slackIdentityAllowed(ctx context.Context, settingsRepo repositories.Setting
 	if err != nil || settings.SlackIdentity() == nil {
 		return false
 	}
-	identity := settings.SlackIdentity()
-	if identity.WorkspaceID != workspaceID || identity.MemberID != memberID {
-		return false
-	}
-	return identity.Assurance == "dm_verified" && identity.ConnectionID == "managed"
+	return slackidentity.ManagedMatches(ctx, settingsRepo, settings, workspaceID, memberID)
 }
 
 func (wc *WorkerControlController) slackSession(ctx context.Context, id string) (entities.Session, error) {

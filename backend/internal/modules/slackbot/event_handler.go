@@ -254,11 +254,7 @@ func (h *SlackBotEventHandler) memberIdentityAllowed(ctx context.Context, bot *e
 	if isSlackHomeBotID(bot.ID()) && !settings.SlackHomeChannelEnabled() {
 		return false
 	}
-	identity := settings.SlackIdentity()
-	if identity.WorkspaceID != workspaceID || identity.MemberID != memberID {
-		return false
-	}
-	return identity.Assurance == "dm_verified" && identity.ConnectionID == "managed"
+	return slackidentity.ManagedMatches(ctx, h.settingsRepo, settings, workspaceID, memberID)
 }
 
 // SlackEventClient is the Slack boundary used after Socket Mode has decoded an event.

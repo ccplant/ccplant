@@ -557,7 +557,8 @@ func TestAPITokenSandboxDomainPermissionVersion(t *testing.T) {
 			want = entities.InheritLegacyCredentialPermissions(want, false)
 			want = entities.InheritLegacySettingsSecretPermissions(want, false)
 			want = entities.InheritLegacyUserFilePermissions(want, false)
-			require.Equal(t, entities.InheritLegacySandboxPolicyPermissions(want, false), restored.Permissions())
+			want = entities.InheritLegacySandboxPolicyPermissions(want, false)
+			require.Equal(t, entities.InheritLegacySlackIdentityPermissions(want, false), restored.Permissions())
 			require.False(t, restored.HasLegacySandboxDomainPermissions())
 			continue
 		}
@@ -747,7 +748,7 @@ func TestAPITokenUserFilePermissionVersion(t *testing.T) {
 		require.NoError(t, err)
 		var meta apiTokenMetadataJSON
 		require.NoError(t, json.Unmarshal(secret.Data[SecretKeyAPITokenMetadata], &meta))
-		require.Equal(t, 12, meta.PermissionVersion)
+		require.Equal(t, explicitAPITokenPermissionVersion, meta.PermissionVersion)
 		for v := 0; v <= 12; v++ {
 			for mask := 0; mask < 4; mask++ {
 				meta.PermissionVersion = v
@@ -816,6 +817,33 @@ func TestAPITokenSandboxDomainInjectedPermissions(t *testing.T) {
 				for _, perm := range group {
 					require.Equal(t, want, slices.Contains(restored.Permissions(), perm), "version=%d mask=%d permission=%s", version, mask, perm)
 				}
+			}
+		}
+	}
+}
+
+func TestSlackIdentityPermissionVersion(t *testing.T) {
+	repo := NewKubernetesAPITokenRepository(fake.NewSimpleClientset(), "test")
+	secret, err := repo.toSecret(newTestPersonalToken("reader", "test-reader"))
+	require.NoError(t, err)
+	var meta apiTokenMetadataJSON
+	require.NoError(t, json.Unmarshal(secret.Data[SecretKeyAPITokenMetadata], &meta))
+	require.GreaterOrEqual(t, meta.PermissionVersion, 13)
+	for _, version := range []int{0, 11, 12, 13} {
+		for _, legacy := range []entities.Permission{entities.PermissionSessionRead, entities.PermissionSessionCreate} {
+			meta.PermissionVersion = version
+			meta.Permissions = []string{string(legacy)}
+			if version < 13 {
+				for _, p := range entities.SlackIdentityPermissions() {
+					meta.Permissions = append(meta.Permissions, string(p))
+				}
+			}
+			secret.Data[SecretKeyAPITokenMetadata], err = json.Marshal(meta)
+			require.NoError(t, err)
+			restored, err := repo.fromSecret(secret)
+			require.NoError(t, err)
+			for _, op := range entities.SlackIdentityPermissions() {
+				require.Equal(t, version < 13 && ((legacy == entities.PermissionSessionRead) == (op == entities.PermissionSlackIdentityRead)), restored.HasPermission(op))
 			}
 		}
 	}

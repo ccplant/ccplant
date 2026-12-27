@@ -42,6 +42,7 @@ type APIToken struct {
 	legacySessionSecretPermissions    bool
 	legacySandboxDomainPermissions    bool
 	legacySandboxPolicyPermissions    bool
+	legacySlackIdentityPermissions    bool
 	legacyCredentialPermissions       bool
 	legacySettingsSecretPermissions   bool
 	legacyUserFilePermissions         bool
@@ -269,6 +270,13 @@ func (t *APIToken) MarkLegacySandboxPolicyPermissions() {
 
 func (t *APIToken) HasLegacySandboxPolicyPermissions() bool {
 	return t.legacySandboxPolicyPermissions
+}
+func (t *APIToken) MarkLegacySlackIdentityPermissions() {
+	t.legacySlackIdentityPermissions = true
+}
+
+func (t *APIToken) HasLegacySlackIdentityPermissions() bool {
+	return t.legacySlackIdentityPermissions
 }
 
 func (t *APIToken) MarkLegacyCredentialPermissions() {

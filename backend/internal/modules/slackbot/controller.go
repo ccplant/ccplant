@@ -3,6 +3,7 @@ package slackbot
 import (
 	"context"
 	"fmt"
+	"github.com/takutakahashi/agentapi-proxy/internal/usecases/slackidentity"
 	"net/http"
 	"sort"
 	"strings"
@@ -563,7 +564,7 @@ func (c *SlackBotController) validatePersonalFeatures(ctx context.Context, bot *
 		return echo.NewHTTPError(http.StatusConflict, "complete the Slack DM challenge before enabling personal bot features")
 	}
 	identity := settings.SlackIdentity()
-	if identity.Assurance != "dm_verified" || identity.ConnectionID != "managed" || !bot.IsUserIDAllowed(identity.MemberID) {
+	if !slackidentity.ManagedMatches(ctx, c.settingsRepo, settings, identity.WorkspaceID, identity.MemberID) || !bot.IsUserIDAllowed(identity.MemberID) {
 		return echo.NewHTTPError(http.StatusConflict, "the verified Slack identity is not authorized for this bot")
 	}
 	return nil

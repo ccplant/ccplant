@@ -1715,6 +1715,13 @@ scenarios:
     package: ./scenarios/api
     test: TestSlackBotSharedRoutingValidation
     timeout: 2m
+  - id: api.auth.slack-identity-permissions
+    category: auth
+    description: Slack 外部送信なしで個人連携、参照、解除、越境拒否、競合とトークン失効を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSlackIdentityPermissions
+    timeout: 2m
   - id: api.integration.slack-worker-authorization
     category: integration
     description: Slack workerだけが認証済みworkspaceを冪等登録してDM challengeのmemberを確定し、検証済みidentityによるホーム解決とunlink後の失効を検証する

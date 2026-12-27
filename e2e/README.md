@@ -453,3 +453,5 @@ go test -tags=e2e -v ./scenarios/api -run '^TestSessionPersistenceSuspendResume$
 
 `api.auth.credential-permissions` は本人の資格情報のメタデータ取得と一時チームの資格情報の作成・取得・削除、個人への越境拒否、旧権限だけの新規トークンの拒否、失効を確認します。作成した資格情報・トークン・チームは終了時に削除します。
 `api.auth.sandbox-policy-permissions` は個人ポリシーで作成・一覧・取得・更新・Profile 割当を個別に許可し、汎用権限、Domain 参照、失効済みトークンを拒否することを確認します。一時 Profile、Policy とトークンを削除します。`api.auth.sandbox-domain-team-scope` は Policy のチーム越境も検証します。
+
+`api.auth.slack-identity-permissions` は未連携の専用 Preview 主体で一時カスタム連携を作成し、操作別トークンの許可・拒否、Settings の非開示、ワークスペース・メンバー・接続の変更競合、解除と失効を確認します。既存連携があれば中断し、自分で作成した連携とトークンを削除します。実 Slack への送信、Worker 資格情報、セッション起動は不要です。

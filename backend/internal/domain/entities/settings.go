@@ -174,6 +174,7 @@ type Settings struct {
 	githubRepositories      []string          // Additional repositories available to scoped sessions through the GitHub App broker
 	slackUserID             string            // Slack DM notification user ID
 	slackIdentity           *SlackMemberIdentity
+	slackRevision           string
 	slackChallenge          *SlackIdentityChallenge
 	slackHomeChannelEnabled bool     // Allow the verified Slack identity to operate personal sessions from DM
 	notificationChannels    []string // Active notification channels (e.g. "web", "slack")
@@ -678,3 +679,7 @@ func (s *Settings) PendingSecretDetaches() []string { return slices.Clone(s.pend
 func (s *Settings) SetPendingSecretDetaches(ids []string) {
 	s.pendingSecretDetaches = slices.Clone(ids)
 }
+
+// SlackRevision is the persistence fence, never accepted from an API request.
+func (s *Settings) SlackRevision() string            { return s.slackRevision }
+func (s *Settings) SetSlackRevision(revision string) { s.slackRevision = revision }
