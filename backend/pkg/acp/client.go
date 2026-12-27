@@ -34,6 +34,7 @@ type Client struct {
 	rpc                *jsonrpc.Client
 	verbose            bool
 	clientCapabilities ClientCapabilities
+	agentProfile       AgentProfile
 
 	sessionId          string
 	workspaceRoot      string
@@ -70,6 +71,7 @@ func NewClientWithAgentProfile(r io.Reader, w io.Writer, verbose bool, profile A
 		rpc:                  jsonrpc.New(r, w, verbose),
 		verbose:              verbose,
 		clientCapabilities:   ClientCapabilitiesForAgent(profile),
+		agentProfile:         profile,
 		updatesReady:         make(chan struct{}, 1),
 		permCh:               make(chan PermissionRequest, 8),
 		elicitations:         make(chan ElicitationRequest, 8),
@@ -263,6 +265,9 @@ func (c *Client) handleSessionUpdate(raw json.RawMessage) {
 	}
 	update, accepted := c.routeSessionUpdate(notification.SessionID, notification.Update)
 	if !accepted {
+		return
+	}
+	if c.agentProfile == AgentProfilePi && update.Kind.IsAsyncTask() {
 		return
 	}
 	update.Replayed = c.loadingSession.Load()

@@ -6,6 +6,7 @@ package bridge
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -49,6 +50,7 @@ type sessionUpdateParams struct {
 	Update      acp.SessionUpdate `json:"update"`
 	Time        time.Time         `json:"time"`
 	RewindStart *int              `json:"rewindStart,omitempty"`
+	Replayed    bool              `json:"replayed,omitempty"`
 }
 
 // ----------------------------------------------------------------------------
@@ -65,6 +67,11 @@ type subscriber struct {
 // Bridge
 // ----------------------------------------------------------------------------
 
+type asyncTaskStopCompletion struct {
+	id   string
+	done chan struct{}
+}
+
 type promptCompletion struct {
 	clientID json.RawMessage
 	result   acp.PromptResult
@@ -75,17 +82,18 @@ type promptCompletion struct {
 // It does not translate ACP semantics – it reconstructs JSON-RPC envelopes from
 // the parsed events that acp.Client exposes and broadcasts them to subscribers.
 type Bridge struct {
-	acp               *acp.Client
-	sessionId         string
-	verbose           bool
-	autoApprove       bool // when true, permission requests are auto-approved without broadcasting to the UI
-	serverCtx         context.Context
-	promptCompletions chan promptCompletion
-	runDone           chan struct{}
-	outputFile        string       // path to append conversation history in acp-posts format
-	operationMu       sync.RWMutex // excludes rewind and fork from other session operations
-	updateMu          sync.Mutex   // serializes queued updates with rewind publication
-	historyFile       string       // raw JSON-RPC JSONL used to restore GET /messages
+	acp                 *acp.Client
+	sessionId           string
+	verbose             bool
+	autoApprove         bool // when true, permission requests are auto-approved without broadcasting to the UI
+	serverCtx           context.Context
+	promptCompletions   chan promptCompletion
+	taskStopCompletions chan asyncTaskStopCompletion
+	runDone             chan struct{}
+	outputFile          string       // path to append conversation history in acp-posts format
+	historyFile         string       // raw JSON-RPC JSONL used to restore GET /messages
+	operationMu         sync.RWMutex // excludes rewind and fork from other session operations
+	updateMu            sync.Mutex   // serializes queued updates with rewind publication
 
 	subsMu       sync.Mutex
 	subs         []*subscriber
@@ -127,18 +135,18 @@ type Bridge struct {
 	chunkText strings.Builder
 
 	// Status tracking: "running" while a prompt is being processed or a
-	// non-terminal Claude ACP async task remains active, "stable" otherwise.
+	// non-terminal ACP AIR async task remains active, "stable" otherwise.
 	// Mirrors the agentapi status convention so the proxy can watch GET /events.
-	statusMu       sync.RWMutex
-	currentStatus  string
-	activePrompts  int
-	promptFailed   bool
-	asyncTasks     map[string]string // active task ID -> owning tool call ID
-	finishedTasks  map[string]struct{}
-	stoppableTasks map[string]struct{}
-	statusSubsMu   sync.Mutex
-	statusSubs     []*statusSubscriber
-	lifecycle      *lifecycleGuard
+	statusMu      sync.RWMutex
+	currentStatus string
+	activePrompts int
+	promptFailed  bool
+	asyncTasks    map[string]asyncTask // active tasks only
+	finishedTasks map[string]struct{}
+	taskHistory   map[[sha256.Size]byte]struct{}
+	statusSubsMu  sync.Mutex
+	statusSubs    []*statusSubscriber
+	lifecycle     *lifecycleGuard
 }
 
 // SetHistoryFile restores prior raw bridge events and persists future events.
@@ -215,7 +223,7 @@ func (b *Bridge) rebuildHistoryLocked() {
 	b.lifecycle = newLifecycleGuard()
 	clear(b.finishedTasks)
 	clear(b.asyncTasks)
-	clear(b.stoppableTasks)
+	clear(b.taskHistory)
 	for index, raw := range b.history {
 		isUser := isUserMessageRaw(raw)
 		if isUser && !b.lastHistoryWasUserChunk {
@@ -230,7 +238,8 @@ func (b *Bridge) rebuildHistoryLocked() {
 			Error  *rpcError           `json:"error"`
 		}
 		_ = json.Unmarshal(raw, &envelope)
-		if envelope.Params.Update.Kind == acp.SessionUpdateKindCursorUpdate && envelope.Params.SessionId != b.sessionId {
+		update := envelope.Params.Update
+		if (update.Kind == acp.SessionUpdateKindCursorUpdate || update.Kind.IsAsyncTask()) && envelope.Params.SessionId != b.sessionId {
 			b.history[index] = discardedEvent
 			continue
 		}
@@ -262,8 +271,16 @@ func (b *Bridge) rebuildHistoryLocked() {
 			if envelope.Params.SessionId == b.sessionId {
 				update := envelope.Params.Update
 				if update.Kind.IsAsyncTask() && update.AsyncTaskId != "" {
-					update.Replayed = true
-					b.recordAsyncTask(update)
+					b.taskHistory[asyncTaskFingerprint(update)] = struct{}{}
+					if terminalAsyncState(update.AsyncState) {
+						b.finishedTasks[update.AsyncTaskId] = struct{}{}
+					}
+					envelope.Params.Replayed = true
+					if historical, err := json.Marshal(jsonRPCMsg{
+						JSONRPC: "2.0", Method: "session/update", Params: envelope.Params,
+					}); err == nil {
+						raw = historical
+					}
 				}
 				if update.Kind == acp.SessionUpdateKindCursorUpdate && update.CursorID != "" {
 					b.restoredCursors[update.CursorID] = struct{}{}
@@ -326,23 +343,24 @@ type statusSubscriber struct {
 // broadcasting them to the UI (equivalent to always selecting the first option).
 func New(client *acp.Client, sessionId string, verbose bool, outputFile string, autoApprove bool) *Bridge {
 	return &Bridge{
-		acp:                client,
-		sessionId:          sessionId,
-		verbose:            verbose,
-		autoApprove:        autoApprove,
-		outputFile:         outputFile,
-		pendingPermissions: make(map[int64]pendingPermission),
-		elicitations:       make(map[string]*pendingElicitation),
-		currentStatus:      "stable",
-		ready:              make(chan struct{}),
-		promptCompletions:  make(chan promptCompletion),
-		runDone:            make(chan struct{}),
-		asyncTasks:         make(map[string]string),
-		finishedTasks:      make(map[string]struct{}),
-		stoppableTasks:     make(map[string]struct{}),
-		lastUserMessageIdx: -1,
-		liveRewindStart:    -1,
-		lifecycle:          newLifecycleGuard(),
+		acp:                 client,
+		sessionId:           sessionId,
+		verbose:             verbose,
+		autoApprove:         autoApprove,
+		outputFile:          outputFile,
+		pendingPermissions:  make(map[int64]pendingPermission),
+		elicitations:        make(map[string]*pendingElicitation),
+		currentStatus:       "stable",
+		ready:               make(chan struct{}),
+		promptCompletions:   make(chan promptCompletion),
+		taskStopCompletions: make(chan asyncTaskStopCompletion),
+		runDone:             make(chan struct{}),
+		asyncTasks:          make(map[string]asyncTask),
+		finishedTasks:       make(map[string]struct{}),
+		taskHistory:         make(map[[sha256.Size]byte]struct{}),
+		lastUserMessageIdx:  -1,
+		liveRewindStart:     -1,
+		lifecycle:           newLifecycleGuard(),
 	}
 }
 
@@ -626,27 +644,108 @@ func (b *Bridge) updateActivityStatusLocked() {
 	b.notifyStatusChange(prev, status)
 }
 
-// recordAsyncTask keeps historical activity out of the live session status.
-func (b *Bridge) recordAsyncTask(update acp.SessionUpdate) {
-	switch update.AsyncState {
+type asyncTask struct {
+	toolCallID string
+	state      string
+	canStop    bool
+	stopping   bool
+}
+
+func asyncTaskFingerprint(update acp.SessionUpdate) [sha256.Size]byte {
+	raw, _ := json.Marshal(update)
+	return sha256.Sum256(raw)
+}
+
+func terminalAsyncState(state string) bool {
+	switch state {
 	case "completed", "failed", "stopped", "cancelled":
-		b.finishedTasks[update.AsyncTaskId] = struct{}{}
-		delete(b.asyncTasks, update.AsyncTaskId)
-		delete(b.stoppableTasks, update.AsyncTaskId)
+		return true
 	default:
-		_, finished := b.finishedTasks[update.AsyncTaskId]
-		if update.Replayed || finished {
+		return false
+	}
+}
+
+// recordAsyncTask projects live events into session activity. Historical events
+// remain in the transcript without acquiring or releasing live task ownership.
+func (b *Bridge) recordAsyncTask(update acp.SessionUpdate) {
+	id := update.AsyncTaskId
+	task, active := b.asyncTasks[id]
+	if update.Replayed {
+		if !active && terminalAsyncState(update.AsyncState) {
+			b.finishedTasks[id] = struct{}{}
+		}
+		return
+	}
+	if _, finished := b.finishedTasks[id]; finished {
+		return
+	}
+	if terminalAsyncState(update.AsyncState) {
+		b.finishedTasks[id] = struct{}{}
+		delete(b.asyncTasks, id)
+		return
+	}
+	switch update.AsyncState {
+	case "running", "paused":
+		task.state = update.AsyncState
+	case "queued":
+		if task.state == "" {
+			task.state = "queued"
+		}
+	default:
+		if !active && update.Kind != acp.SessionUpdateKindAsyncTaskSpawned &&
+			update.Kind != acp.SessionUpdateKindAsyncTaskProgress {
 			return
 		}
-		if update.Kind == acp.SessionUpdateKindAsyncTaskSpawned && update.AsyncCanStop {
-			b.stoppableTasks[update.AsyncTaskId] = struct{}{}
+		if task.state == "" {
+			task.state = "running"
 		}
-		if update.Kind == acp.SessionUpdateKindAsyncTaskSpawned ||
-			update.AsyncState == "queued" || update.AsyncState == "running" || update.AsyncState == "paused" {
-			if update.ToolCallId != "" || b.asyncTasks[update.AsyncTaskId] == "" {
-				b.asyncTasks[update.AsyncTaskId] = update.ToolCallId
-			}
-		}
+	}
+	if update.ToolCallId != "" {
+		task.toolCallID = update.ToolCallId
+	}
+	if update.AsyncCanStop != nil {
+		task.canStop = *update.AsyncCanStop
+	}
+	b.asyncTasks[id] = task
+}
+
+func (b *Bridge) finishAsyncTaskCancellationLocked(id string, task asyncTask) {
+	delete(b.asyncTasks, id)
+	b.finishedTasks[id] = struct{}{}
+	b.broadcast(jsonRPCMsg{
+		JSONRPC: "2.0",
+		Method:  "session/update",
+		Params: sessionUpdateParams{
+			SessionId: b.sessionId,
+			Update: acp.SessionUpdate{
+				Kind:        acp.SessionUpdateKindAsyncTaskStateUpdate,
+				AsyncTaskId: id,
+				ToolCallId:  task.toolCallID,
+				AsyncState:  "cancelled",
+			},
+			Time: time.Now(),
+		},
+	})
+}
+
+// completeAsyncTaskStop lets the event loop publish any adapter updates sent
+// before its stop response, then closes the task if the adapter left it active.
+func (b *Bridge) completeAsyncTaskStop(id string) {
+	stop := asyncTaskStopCompletion{id: id, done: make(chan struct{})}
+	select {
+	case b.taskStopCompletions <- stop:
+		<-stop.done
+	case <-b.runDone:
+		b.finishAsyncTaskStop(id)
+	}
+}
+
+func (b *Bridge) finishAsyncTaskStop(id string) {
+	b.statusMu.Lock()
+	defer b.statusMu.Unlock()
+	if task, active := b.asyncTasks[id]; active {
+		b.finishAsyncTaskCancellationLocked(id, task)
+		b.updateActivityStatusLocked()
 	}
 }
 
@@ -656,25 +755,8 @@ func (b *Bridge) recordAsyncTask(update acp.SessionUpdate) {
 // on the adapter version. Neither lifecycle may outlive the execution fence.
 func (b *Bridge) cancelOutstandingLifecycle() {
 	b.statusMu.Lock()
-	tasks := b.asyncTasks
-	clear(b.stoppableTasks)
-	b.asyncTasks = make(map[string]string)
-	for taskID, toolCallID := range tasks {
-		b.finishedTasks[taskID] = struct{}{}
-		b.broadcast(jsonRPCMsg{
-			JSONRPC: "2.0",
-			Method:  "session/update",
-			Params: sessionUpdateParams{
-				SessionId: b.sessionId,
-				Update: acp.SessionUpdate{
-					Kind:        acp.SessionUpdateKindAsyncTaskStateUpdate,
-					AsyncTaskId: taskID,
-					ToolCallId:  toolCallID,
-					AsyncState:  "cancelled",
-				},
-				Time: time.Now(),
-			},
-		})
+	for id, task := range b.asyncTasks {
+		b.finishAsyncTaskCancellationLocked(id, task)
 	}
 	b.updateActivityStatusLocked()
 	b.statusMu.Unlock()
@@ -740,6 +822,7 @@ func (b *Bridge) Run(ctx context.Context) {
 			}
 			b.updateMu.Unlock()
 			if !ok {
+				b.flushChunkBuffer()
 				return
 			}
 
@@ -748,6 +831,11 @@ func (b *Bridge) Run(ctx context.Context) {
 			// prompt response. Publish those updates in transcript order.
 			b.drainUpdates()
 			b.finishPrompt(completion.clientID, completion.result, completion.err)
+
+		case stop := <-b.taskStopCompletions:
+			b.drainUpdates()
+			b.finishAsyncTaskStop(stop.id)
+			close(stop.done)
 
 		case req := <-b.acp.ElicitationRequests():
 			b.addElicitation(req)
@@ -870,11 +958,18 @@ func (b *Bridge) emitUpdateLocked(update acp.SessionUpdate) {
 		b.flushChunkBuffer()
 		b.statusMu.Lock()
 		defer b.statusMu.Unlock()
+		if update.Replayed {
+			fingerprint := asyncTaskFingerprint(update)
+			if _, known := b.taskHistory[fingerprint]; known {
+				return
+			}
+			b.taskHistory[fingerprint] = struct{}{}
+		}
 		b.recordAsyncTask(update)
 		b.broadcast(jsonRPCMsg{
 			JSONRPC: "2.0",
 			Method:  "session/update",
-			Params:  sessionUpdateParams{SessionId: b.sessionId, Update: update, Time: time.Now()},
+			Params:  sessionUpdateParams{SessionId: b.sessionId, Update: update, Time: time.Now(), Replayed: update.Replayed},
 		})
 		b.updateActivityStatusLocked()
 		return
@@ -1344,11 +1439,14 @@ func (b *Bridge) broadcast(msg jsonRPCMsg) {
 	}
 	b.histMu.Unlock()
 
-	for _, sub := range b.subs {
+	for i := len(b.subs) - 1; i >= 0; i-- {
+		sub := b.subs[i]
 		select {
 		case sub.ch <- raw:
 		default:
-			// Slow subscriber – drop the message rather than blocking.
+			// Reconnect from the last delivered history index on overflow.
+			close(sub.ch)
+			b.subs = append(b.subs[:i], b.subs[i+1:]...)
 		}
 	}
 }

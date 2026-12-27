@@ -605,7 +605,7 @@ function parseACPJSONRPCMessages(rawMsgs: ACPJSONRPCMessage[]): SessionMessage[]
 
   for (const msg of rawMsgs) {
     if (msg.method === 'session/update') {
-      const acpParams = msg.params as { sessionId: string; update: ACPSessionUpdate; time?: string };
+      const acpParams = msg.params as { sessionId: string; update: ACPSessionUpdate; time?: string; replayed?: boolean };
       const update = acpParams?.update;
       if (!update) continue;
       const now = acpParams?.time || new Date().toISOString();
@@ -706,7 +706,7 @@ function parseACPJSONRPCMessages(rawMsgs: ACPJSONRPCMessage[]): SessionMessage[]
         case 'async_task_state_update':
         case 'compaction_update':
         case 'compaction_summary_chunk': {
-          const message = sessionEventMessage(update, nextLocalId++, now);
+          const message = sessionEventMessage(update, nextLocalId++, now, acpParams.replayed);
           if (message) {
             streamingMsgId = null;
             result.push(message);
@@ -3268,7 +3268,7 @@ export class AgentAPIProxyClient {
 
         // ── session/update notification ──────────────────────────────────
         if (msg.method === 'session/update') {
-          const acpParams = msg.params as { sessionId: string; update: ACPSessionUpdate; time?: string };
+          const acpParams = msg.params as { sessionId: string; update: ACPSessionUpdate; time?: string; replayed?: boolean };
           const update = acpParams?.update;
           if (!update) return;
 
@@ -3414,7 +3414,7 @@ export class AgentAPIProxyClient {
             case 'async_task_state_update':
             case 'compaction_update':
             case 'compaction_summary_chunk': {
-              const message = sessionEventMessage(update, nextLocalId++, now);
+              const message = sessionEventMessage(update, nextLocalId++, now, acpParams.replayed);
               if (message) {
                 streamingMsgId = null;
                 callbacks.onMessage(message);
