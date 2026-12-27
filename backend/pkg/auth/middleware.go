@@ -357,6 +357,16 @@ func attachStoragePrincipal(c echo.Context, authzCtx *AuthorizationContext) {
 		permissions = append(permissions, entities.PermissionSessionCreate)
 	}
 	ctx := withScopedAuthenticatedPrincipal(c.Request().Context(), principal, authzCtx.ServiceAccountTeamID() != "", permissions...)
+	actor, ok := AuthenticatedPrincipalFromContext(ctx)
+	if ok {
+		user := authzCtx.User
+		actor.snapshot.githubConnectionAdmin = user.CanAdministerGitHubConnections()
+		for _, permission := range user.GitHubConnectionPermissions() {
+			if entities.GitHubConnectionLegacyPermission(permission) != "" {
+				actor.snapshot.permissions = append(actor.snapshot.permissions, permission)
+			}
+		}
+	}
 	c.SetRequest(c.Request().WithContext(authzscope.WithPrincipal(ctx, principal)))
 }
 

@@ -302,6 +302,13 @@ scenarios:
     package: ./scenarios/api
     test: TestUnauthenticatedAccessDenied
     timeout: 30s
+  - id: api.auth.github-connection-permissions
+    category: auth
+    description: GitHub Connection の操作別権限、一般トークンからの管理操作の拒否、トークン失効を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestGitHubConnectionPermissions
+    timeout: 1m
   - id: api.auth.github-app-user-connection
     category: auth
     description: GitHub App user-to-server Connectionがoffline_accessに固定され、secretを公開せずログイン認可URLを生成する

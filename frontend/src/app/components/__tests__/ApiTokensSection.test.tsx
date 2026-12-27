@@ -287,9 +287,26 @@ describe('ApiTokensSection — create (POST /api-tokens)', () => {
       'workspace:list', 'workspace:read', 'workspace:create', 'workspace:import',
       'workspace:update', 'workspace:delete', 'workspace:use',
       'session_profile:transfer', 'personal_api_key:read', 'personal_api_key:issue', 'personal_api_key:revoke', 'admin',
+      'github_connection:list',
+      'github_connection:create',
+      'github_connection:read',
+      'github_connection:update',
+      'github_connection:delete',
+      'github_connection_secret:set',
+      'github_connection_secret:delete',
+      'github_connection:test',
+      'github_app_private_key:set',
+      'github_app_private_key:delete',
+      'github_app:test',
+      'github_principal:delete',
+      'github_principal:repair',
+      'github_connection:list_available',
+      'github_identity:list',
+      'github_identity:link',
+      'github_identity:unlink',
     ]
     for (const l of labels) {
-      expect(screen.getByText(new RegExp(l))).toBeInTheDocument()
+      expect(screen.getByText((label) => label.endsWith(`(${l})`))).toBeInTheDocument()
     }
     // The obsolete wildcard-permission label ('すべての操作 (*)') must not be offered.
     expect(screen.queryByText(/すべての操作/)).not.toBeInTheDocument()

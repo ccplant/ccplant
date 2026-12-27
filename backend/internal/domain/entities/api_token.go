@@ -38,18 +38,19 @@ var ErrAPITokenAlreadyExists = errors.New("api token already exists")
 // is returned to the caller exactly once, on creation. It must never be logged
 // or returned by list/get operations.
 type APIToken struct {
-	id            string
-	secret        string // plaintext token; returned only once on creation
-	displayPrefix string // short, safe prefix for display on list/get
-	name          string
-	scope         APITokenScope
-	userID        UserID // identity the token authenticates as
-	teamID        string // populated when scope == APITokenScopeTeam
-	permissions   []Permission
-	expiresAt     *time.Time
-	createdBy     UserID // the user that created the token
-	createdAt     time.Time
-	updatedAt     time.Time
+	legacyGitHubConnectionPermissions bool
+	id                                string
+	secret                            string // plaintext token; returned only once on creation
+	displayPrefix                     string // short, safe prefix for display on list/get
+	name                              string
+	scope                             APITokenScope
+	userID                            UserID // identity the token authenticates as
+	teamID                            string // populated when scope == APITokenScopeTeam
+	permissions                       []Permission
+	expiresAt                         *time.Time
+	createdBy                         UserID // the user that created the token
+	createdAt                         time.Time
+	updatedAt                         time.Time
 }
 
 // NewAPIToken creates a new APIToken with the given immutable identity fields.
@@ -237,4 +238,14 @@ func copyTime(t *time.Time) *time.Time {
 	}
 	cp := *t
 	return &cp
+}
+
+// MarkLegacyGitHubConnectionPermissions records that the token predates
+// explicit GitHub connection permissions.
+func (t *APIToken) MarkLegacyGitHubConnectionPermissions() {
+	t.legacyGitHubConnectionPermissions = true
+}
+
+func (t *APIToken) HasLegacyGitHubConnectionPermissions() bool {
+	return t.legacyGitHubConnectionPermissions
 }

@@ -15,9 +15,10 @@ type AuthenticatedPrincipal struct {
 }
 
 type authenticatedIdentity struct {
-	storage     authzscope.Principal
-	permissions []entities.Permission
-	teamOnly    bool
+	storage               authzscope.Principal
+	permissions           []entities.Permission
+	teamOnly              bool
+	githubConnectionAdmin bool
 }
 
 type authenticatedPrincipalKey struct{}
