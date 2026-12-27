@@ -1,0 +1,108 @@
+{{- $session := .Values.session | default dict }}
+{{- $manager := .Values.sessionManager | default dict }}
+{{- $external := $manager.kubernetesSession | default dict }}
+{{- $builtin := .Values.kubernetesSession | default dict }}
+{{- if or (eq (dig "dind" "mode" "" $session) "dink") (eq (dig "dind" "mode" "" $external) "dink") (eq (dig "dind" "mode" "" $builtin) "dink") }}
+{{- $name := printf "dink-%s-%s" .Release.Namespace .Release.Name }}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ $name }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods", "configmaps", "persistentvolumeclaims", "services"]
+      - apiGroups: ["apps"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["deployments"]
+      - apiGroups: ["networking.k8s.io"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["networkpolicies"]
+  matchConditions:
+    - name: session-daemon
+      expression: >-
+        request.namespace == '{{ .Release.Namespace }}' &&
+        request.userInfo.username.startsWith('system:serviceaccount:{{ .Release.Namespace }}:dink-instance-')
+  variables:
+    - name: account
+      expression: request.userInfo.username.split(':')[3]
+    - name: scope
+      expression: variables.account.substring(14,30)
+    - name: resource
+      expression: request.resource.resource
+    - name: workload
+      expression: variables.resource in ['pods', 'deployments']
+    - name: pod
+      expression: "variables.resource == 'deployments' ? dyn(object).spec.template.spec : dyn(object).spec"
+  validations:
+    - expression: >-
+        has(object.metadata.name) && object.metadata.name != variables.account &&
+        authorizer.group(request.resource.group).resource(variables.resource)
+          .namespace(request.namespace).name(object.metadata.name).check('get').allowed()
+      message: The daemon must have a named GET grant for the reserved slot.
+    - expression: >-
+        object.metadata.labels['dink.io/scope-hash'] == variables.scope &&
+        object.metadata.ownerReferences.size() == 1 &&
+        object.metadata.ownerReferences[0].kind == 'ConfigMap' &&
+        object.metadata.ownerReferences[0].name == variables.account &&
+        (!has(object.metadata.finalizers) || object.metadata.finalizers.size() == 0 ||
+          (variables.resource == 'persistentvolumeclaims' && object.metadata.finalizers.all(f, f == 'kubernetes.io/pvc-protection')))
+      message: Only resources owned by this session are allowed.
+    - expression: >-
+        !variables.workload || (
+          (!has(variables.pod.serviceAccountName) || variables.pod.serviceAccountName == 'default') &&
+          variables.pod.automountServiceAccountToken == false &&
+          (!has(variables.pod.hostNetwork) || !variables.pod.hostNetwork) &&
+          (!has(variables.pod.hostPID) || !variables.pod.hostPID) &&
+          (!has(variables.pod.hostIPC) || !variables.pod.hostIPC) &&
+          !has(variables.pod.imagePullSecrets) &&
+          !has(variables.pod.nodeName) &&
+          !has(variables.pod.runtimeClassName) &&
+          (!has(variables.pod.volumes) || variables.pod.volumes.all(v,
+            has(v.emptyDir) ||
+            (has(v.configMap) && variables.resource == 'deployments' && v.configMap.name == object.metadata.name) ||
+            (has(v.persistentVolumeClaim) && v.persistentVolumeClaim.claimName.startsWith('dink-' + variables.account.substring(14) + '-volume-')))))
+      message: Child workloads must use the tokenless default account and session-local storage.
+    - expression: >-
+        !variables.workload || (variables.pod.containers + (has(variables.pod.initContainers) ? variables.pod.initContainers : [])).all(c,
+          !has(c.envFrom) && (!has(c.env) || c.env.all(e, !has(e.valueFrom))) &&
+          (!has(c.ports) || c.ports.all(p, !has(p.hostPort))) &&
+          has(c.securityContext) &&
+          (!has(c.securityContext.privileged) || !c.securityContext.privileged) &&
+          c.securityContext.allowPrivilegeEscalation == false &&
+          has(c.securityContext.capabilities) && 'ALL' in c.securityContext.capabilities.drop &&
+          (!has(c.securityContext.capabilities.add) || c.securityContext.capabilities.add.all(cap, cap == 'NET_BIND_SERVICE')))
+      message: Child containers cannot request elevated privileges or external credentials.
+    - expression: >-
+        variables.resource != 'deployments' ||
+        dyn(object).spec.template.metadata.labels['dink.io/scope-hash'] == variables.scope
+      message: DNS workload must belong to this session.
+    - expression: >-
+        variables.resource != 'services' ||
+        (dyn(object).spec.type == 'ClusterIP' && !has(dyn(object).spec.externalIPs) &&
+         dyn(object).spec.selector['dink.io/scope-hash'] == variables.scope)
+      message: Only session-local ClusterIP services are allowed.
+    - expression: >-
+        variables.resource != 'networkpolicies' ||
+        dyn(object).spec.podSelector.matchLabels['dink.io/scope-hash'] == variables.scope
+      message: Network policies must select this session.
+    - expression: >-
+        variables.resource != 'persistentvolumeclaims' ||
+        (!has(dyn(object).spec.volumeName) && !has(dyn(object).spec.dataSource) &&
+         !has(dyn(object).spec.dataSourceRef) && !has(dyn(object).spec.selector))
+      message: Only new volumes may be provisioned.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ $name }}
+spec:
+  policyName: {{ $name }}
+  validationActions: [Deny]
+{{- end }}

@@ -4185,6 +4185,9 @@ func (m *KubernetesSessionManager) createDeployment(ctx context.Context, session
 	if err != nil {
 		return err
 	}
+	if err := m.prepareDink(ctx, session, deployment); err != nil {
+		return err
+	}
 	_, err = m.client.AppsV1().Deployments(m.namespace).Create(ctx, deployment, metav1.CreateOptions{})
 	return err
 }
@@ -4193,6 +4196,9 @@ func (m *KubernetesSessionManager) createDeployment(ctx context.Context, session
 func (m *KubernetesSessionManager) createPod(ctx context.Context, session *KubernetesSession, req *entities.RunServerRequest) error {
 	deployment, err := m.buildDeployment(ctx, session, req)
 	if err != nil {
+		return err
+	}
+	if err := m.prepareDink(ctx, session, deployment); err != nil {
 		return err
 	}
 	podTemplate := deployment.Spec.Template
@@ -4309,7 +4315,7 @@ func (m *KubernetesSessionManager) buildDeployment(ctx context.Context, session 
 	var dindSidecar *corev1.Container
 	var dindEnvVars []corev1.EnvVar
 	var dindVolumes []corev1.Volume
-	if dindEnabled {
+	if dindEnabled && m.k8sConfig.DinDMode != config.KubernetesSessionDinDModeDink {
 		var dockerConfig *sessionsettings.DockerConfig
 		if req.Docker != nil {
 			registries := make([]sessionsettings.RegistryConfig, 0, len(req.Docker.Registries))
@@ -4697,6 +4703,14 @@ func (m *KubernetesSessionManager) buildDeployment(ctx context.Context, session 
 	}
 	if m.k8sConfig.PodResources != nil {
 		deployment.Spec.Template.Spec.Resources = m.k8sConfig.PodResources.DeepCopy()
+	}
+	if dindEnabled && m.k8sConfig.DinDMode == config.KubernetesSessionDinDModeDink {
+		if session.workloadIdentity != nil || len(req.Docker.Registries) > 0 {
+			return nil, fmt.Errorf("dink does not support workload identities or registry credentials")
+		}
+		if err := m.configureDink(session.id, deployment); err != nil {
+			return nil, err
+		}
 	}
 	if identity := session.workloadIdentity; identity != nil {
 		profiles, err := loadWorkloadIdentityProfiles()

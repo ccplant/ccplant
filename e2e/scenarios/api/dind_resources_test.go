@@ -69,6 +69,12 @@ func TestDinDSidecarImage(t *testing.T) {
 
 func inspectDinDSession(t *testing.T) map[string]string {
 	t.Helper()
+	namespace, runnerID := startDinDRunner(t)
+	return sessionContainersForRunner(t, namespace, runnerID)
+}
+
+func startDinDRunner(t *testing.T) (string, string) {
+	t.Helper()
 	pool := strings.TrimSpace(os.Getenv("E2E_PARAM_POOL"))
 	namespace := strings.TrimSpace(os.Getenv("E2E_SESSION_MANAGER_NAMESPACE"))
 	if pool == "" || namespace == "" {
@@ -99,7 +105,7 @@ func inspectDinDSession(t *testing.T) map[string]string {
 
 	waitForSessionStatus(t, c, tag, created.SessionID, 4*time.Minute, "active", "running", "stable")
 	runnerID := waitForDinDRunnerID(t, c, created.SessionID, pool, 90*time.Second)
-	return sessionContainersForRunner(t, namespace, runnerID)
+	return namespace, runnerID
 }
 
 func waitForDinDRunnerID(t *testing.T, c *apitest.Client, sessionID, pool string, timeout time.Duration) string {

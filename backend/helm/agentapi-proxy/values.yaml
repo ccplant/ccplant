@@ -1298,7 +1298,9 @@ kubernetesSession:
   dind:
     # privileged runs legacy privileged DinD. pod-userns runs a rootful Docker
     # daemon without privileged=true, isolated by a Kubernetes Pod user namespace.
+    # dink uses named Kubernetes resources and the pinned dink image by default.
     mode: privileged
+    slots: 20
     image: docker:dind
     resources:
       requests: {cpu: "2", memory: 2Gi}
