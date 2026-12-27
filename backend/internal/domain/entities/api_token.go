@@ -196,7 +196,7 @@ func (t *APIToken) HasPermission(p Permission) bool {
 		return slices.Contains(t.permissions, p)
 	}
 	for _, perm := range t.permissions {
-		if perm == p || perm == PermissionAdmin {
+		if perm == p || (perm == PermissionAdmin && GoogleConnectionLegacyPermission(p) == "") {
 			return true
 		}
 	}

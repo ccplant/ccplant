@@ -936,7 +936,7 @@ func TestLocalUserPermissionVersion(t *testing.T) {
 }
 func TestGoogleConnectionPermissionVersion(t *testing.T) {
 	repo := NewKubernetesAPITokenRepository(fake.NewSimpleClientset(), "test")
-	secret, err := repo.toSecret(newTestPersonalToken("google", "fixture"))
+	secret, err := repo.toSecret(newTestPersonalToken("google", "fixture-google"))
 	require.NoError(t, err)
 	var meta apiTokenMetadataJSON
 	require.NoError(t, json.Unmarshal(secret.Data[SecretKeyAPITokenMetadata], &meta))
