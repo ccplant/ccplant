@@ -472,6 +472,17 @@ scenarios:
       pool: ""
       manager_namespace: ""
       team_id: ""
+  - id: api.session.runner-go-bin
+    category: session
+    description: 実 runner の通常ユーザーが /tmp/gobin に書き込めず、Go の標準インストール先が PATH に含まれることを確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestRunnerGoBin
+    timeout: 1m
+    capabilities: [external-session-manager, kubernetes-session-inspection]
+    parameters:
+      manager_namespace: ""
+      runner_pod: ""
   - id: api.session.runner-pod-annotations
     category: session
     description: Helm の session.podAnnotations が実 runner Pod の metadata.annotations に反映される
