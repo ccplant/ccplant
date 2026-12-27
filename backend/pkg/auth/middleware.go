@@ -412,6 +412,14 @@ func attachStoragePrincipal(c echo.Context, authzCtx *AuthorizationContext) {
 					actor.snapshot.permissions = append(actor.snapshot.permissions, p)
 				}
 			}
+			if user.CanAdministerAudit() && !authzCtx.IsServiceAccount() {
+				actor.snapshot.auditAdmin = true
+				for _, p := range entities.AuditPermissions() {
+					if user.HasPermission(p) {
+						actor.snapshot.permissions = append(actor.snapshot.permissions, p)
+					}
+				}
+			}
 			for _, permission := range entities.AddonPermissions() {
 				if user.HasPermission(permission) {
 					actor.snapshot.permissions = append(actor.snapshot.permissions, permission)

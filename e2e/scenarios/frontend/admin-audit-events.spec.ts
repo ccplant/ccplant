@@ -43,3 +43,50 @@ test('admin audit logs paginate by cursor and load Bash arguments on demand @adm
   await expect(page.getByText('203.0.113.3')).toBeVisible()
   expect(cursors).toEqual([null, 'opaque-next', null])
 })
+
+test('audit retention detects a concurrent change and hides restricted fields @admin-audit-events', async ({ page }, testInfo) => {
+  const origin = new URL(String(testInfo.project.use.baseURL)).origin
+  await page.context().addCookies([{ name: 'agentapi_token', value: 'audit-policy-fixture', url: origin }])
+  let policy = { days: 30, version: '1' }
+  let writes = 0
+  await page.route('**/api/v1/**', async route => {
+    const path = new URL(route.request().url()).pathname
+    if (path.endsWith('/user/info')) {
+      await route.fulfill({ json: { principal_id: 'fixture', username: 'fixture', is_admin: true, teams: [], team_principals: [] } })
+    } else if (path.endsWith('/audit-events/retention')) {
+      if (route.request().method() === 'PUT') {
+        writes++
+        const input = route.request().postDataJSON()
+        expect(input).toEqual({ days: 90, version: policy.version })
+        if (writes === 1) {
+          policy = { days: 60, version: '2' }
+          await route.fulfill({ status: 409, json: {} })
+          return
+        }
+        policy = { days: 90, version: '3' }
+      }
+      await route.fulfill({ json: policy })
+    } else if (path.endsWith('/audit-events')) {
+      await route.fulfill({ json: { events: [{ id: 'one', kind: 'executor', recorded_at: '2026-12-21T10:00:00Z', session_id: 'fixture', executor: {} }] } })
+    } else if (path.endsWith('/executor/fixture/one')) {
+      await route.fulfill({ json: { id: 'one', executor: {} } })
+    } else {
+      await route.fulfill({ json: {} })
+    }
+  })
+  await page.goto('/admin/audit-events')
+  await page.getByRole('button', { name: '実行詳細' }).click()
+  await expect(page.getByText(/機微情報の参照権限/)).toBeVisible()
+  await expect(page.getByLabel('実行引数')).toHaveCount(0)
+  const days = page.getByLabel('監査ログの保持日数')
+  const save = page.getByRole('button', { name: '保持期間を保存' })
+  await expect(days).toHaveValue('30')
+  await days.fill('90')
+  await save.click()
+  await expect(days).toHaveValue('60')
+  await expect(page.getByText(/別の管理者/)).toBeVisible()
+  await days.fill('90')
+  await save.click()
+  await expect(page.getByText('保持期間を保存しました。')).toBeVisible()
+  expect(writes).toBe(2)
+})

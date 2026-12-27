@@ -102,6 +102,7 @@ type Server struct {
 	sessionAllocationNotifier   sessionrunnercore.AllocationNotifier // Wakes long-polling runners when durable allocations are created
 	sessionAllocationRedis      *redis.Client
 	routeStatusBus              portrepos.RouteStatusEventBus
+	auditCancel                 func()
 	routeStatusCancel           context.CancelFunc
 	userFileRepo                portrepos.UserFileRepository       // User-managed files repository
 	sessionProfileRepo          portrepos.SessionProfileRepository // Session profile repository
@@ -2071,6 +2072,9 @@ func (s *Server) startRouteStatusRelay(controller interface{ StartRouteStatusRel
 
 // Shutdown gracefully stops all running sessions and waits for them to terminate
 func (s *Server) Shutdown(timeout time.Duration) error {
+	if s.auditCancel != nil {
+		s.auditCancel()
+	}
 	if s.runtimeConfigCancel != nil {
 		s.runtimeConfigCancel()
 	}

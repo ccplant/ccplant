@@ -1281,3 +1281,37 @@ func TestSystemSettingsPermissionVersion(t *testing.T) {
 		}
 	}
 }
+
+func TestAuditPermissionVersion(t *testing.T) {
+	r := NewKubernetesAPITokenRepository(fake.NewSimpleClientset(), "test")
+	s, err := r.toSecret(newTestPersonalToken("fixture-audit", "fixture-audit-token"))
+	require.NoError(t, err)
+	var m apiTokenMetadataJSON
+	require.NoError(t, json.Unmarshal(s.Data[SecretKeyAPITokenMetadata], &m))
+	require.GreaterOrEqual(t, m.PermissionVersion, 27)
+	for v := 0; v <= 27; v++ {
+		for mask := 0; mask < 4; mask++ {
+			m.PermissionVersion = v
+			m.Permissions = []string{"session:read", "session:create", "*"}
+			if mask&1 != 0 {
+				m.Permissions = append(m.Permissions, "admin")
+			}
+			if mask&2 != 0 {
+				for _, p := range entities.AuditPermissions() {
+					m.Permissions = append(m.Permissions, string(p))
+				}
+			}
+			s.Data[SecretKeyAPITokenMetadata], err = json.Marshal(m)
+			require.NoError(t, err)
+			tok, err := r.fromSecret(s)
+			require.NoError(t, err)
+			for _, p := range entities.AuditPermissions() {
+				want := mask&2 != 0
+				if v < 27 {
+					want = mask&1 != 0 && p != entities.PermissionAuditRetentionRead && p != entities.PermissionAuditRetentionUpdate
+				}
+				require.Equal(t, want, tok.HasPermission(p), "v%d %d %s", v, mask, p)
+			}
+		}
+	}
+}

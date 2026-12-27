@@ -17,6 +17,7 @@ type AuthenticatedPrincipal struct {
 type authenticatedIdentity struct {
 	tokenDelegation       func(entities.Permission) bool
 	tokenService          bool
+	auditAdmin            bool
 	storage               authzscope.Principal
 	permissions           []entities.Permission
 	teamOnly              bool
@@ -60,4 +61,20 @@ func (p AuthenticatedPrincipal) StorageIdentity() authzscope.Principal {
 
 func (p AuthenticatedPrincipal) HasPermission(permission entities.Permission) bool {
 	return p.snapshot != nil && slices.Contains(p.snapshot.permissions, permission)
+}
+
+func (p AuthenticatedPrincipal) AuditAdmin() bool {
+	return p.snapshot != nil && p.snapshot.auditAdmin && !p.snapshot.teamOnly && !p.snapshot.tokenService
+}
+
+// AuditTeam returns the sole owner of a team credential. Ordinary membership
+// does not make a personal request a team operation.
+func (p AuthenticatedPrincipal) AuditTeam() (string, bool) {
+	if p.snapshot == nil || !p.snapshot.teamOnly {
+		return "", false
+	}
+	if len(p.snapshot.storage.TeamIDs) != 1 {
+		return "", true
+	}
+	return p.snapshot.storage.TeamIDs[0], true
 }
