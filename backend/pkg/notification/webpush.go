@@ -3,9 +3,11 @@ package notification
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/url"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/SherClockHolmes/webpush-go"
 )
@@ -86,7 +88,7 @@ func (s *WebPushService) SendNotification(sub Subscription, title, body string, 
 	}
 
 	// Create webpush options
-	options := &webpush.Options{
+	options := &webpush.Options{HTTPClient: &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		Subscriber:      s.vapidContactEmail,
 		VAPIDPublicKey:  s.vapidPublicKey,
 		VAPIDPrivateKey: s.vapidPrivateKey,
@@ -105,7 +107,10 @@ func (s *WebPushService) SendNotification(sub Subscription, title, body string, 
 		}
 	}()
 
-	if resp.StatusCode >= 400 {
+	if resp.StatusCode == http.StatusServiceUnavailable {
+		return errTransient
+	}
+	if resp.StatusCode >= 300 {
 		return fmt.Errorf("notification rejected with status %d", resp.StatusCode)
 	}
 
@@ -145,7 +150,7 @@ func (s *WebPushService) SendNotificationWithOptions(sub Subscription, title, bo
 	}
 
 	// Create webpush options
-	options := &webpush.Options{
+	options := &webpush.Options{HTTPClient: &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		Subscriber:      s.vapidContactEmail,
 		VAPIDPublicKey:  s.vapidPublicKey,
 		VAPIDPrivateKey: s.vapidPrivateKey,
@@ -173,7 +178,10 @@ func (s *WebPushService) SendNotificationWithOptions(sub Subscription, title, bo
 		}
 	}()
 
-	if resp.StatusCode >= 400 {
+	if resp.StatusCode == http.StatusServiceUnavailable {
+		return errTransient
+	}
+	if resp.StatusCode >= 300 {
 		return fmt.Errorf("notification rejected with status %d", resp.StatusCode)
 	}
 

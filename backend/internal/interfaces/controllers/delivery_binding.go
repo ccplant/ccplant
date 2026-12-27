@@ -12,6 +12,7 @@ import (
 	"github.com/labstack/echo/v4"
 	da "github.com/takutakahashi/agentapi-proxy/internal/deliveryauth"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"github.com/takutakahashi/agentapi-proxy/internal/settingsaccess"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 )
 
@@ -22,16 +23,21 @@ func (wc *WorkerControlController) resolveDelivery(ctx context.Context, id strin
 	if !da.Slack(ctx) || id == "" || len(body) == 0 {
 		return empty, false
 	}
-	session, err := wc.slackSession(ctx, id)
-	if err != nil || session == nil || session.ID() != id || session.UserID() == "" || session.UserID() == "anonymous" || validateSlackSessionAssignment(session, a) != nil {
-		return empty, false
+	var route *repositories.SessionRoute
+	var err error
+	if wc.routes != nil {
+		route, err = freshSessionRoute(ctx, wc.routes, id)
+		if err != nil {
+			return empty, false
+		}
 	}
-	switch session.Status() {
-	case entities.SessionStatusTerminated, entities.SessionStatusTerminating, entities.SessionStatusStopped:
-		return empty, false
+	var session entities.Session
+	if route != nil {
+		session = sessionFromRoute(route)
+	} else {
+		session = wc.manager.GetSession(id)
 	}
-	validScope := session.Scope() == entities.ScopeUser && session.TeamID() == "" || session.Scope() == entities.ScopeTeam && session.TeamID() != ""
-	if !validScope {
+	if session == nil || session.ID() != id || session.UserID() == "" || session.UserID() == "anonymous" || !validPostingScope(session.Scope(), session.TeamID()) || !slackPostingSessionActive(session.Status()) || session.Tags()["slack_delivery_transport"] != "worker-rpc-v1" || validateSlackSessionAssignment(session, a) != nil {
 		return empty, false
 	}
 	bot, err := wc.slackBotForRequest(ctx, a.SlackBotID, a.WorkspaceID, a.MemberID)
@@ -53,17 +59,28 @@ func (wc *WorkerControlController) resolveDelivery(ctx context.Context, id strin
 		return empty, false
 	}
 	b := entities.DeliveryBinding{Source: "slack-worker", Purpose: dest, SessionID: id, SessionStarted: session.StartedAt().UnixNano(), UserID: session.UserID(), TeamID: session.TeamID(), Scope: session.Scope(), BotID: a.SlackBotID, Workspace: a.WorkspaceID, Channel: a.Channel, Thread: a.ThreadTS, Member: a.MemberID, ReplyMember: reply, BotCreated: created.UnixNano(), Revision: revision.UnixNano(), PayloadHash: fmt.Sprintf("%x", sha256.Sum256(body))}
-	if wc.routes != nil {
-		route, err := wc.routes.Get(ctx, id)
-		if err != nil {
-			return empty, false
-		}
-		if route != nil {
-			if route.SessionID != id || route.UserID != b.UserID || route.TeamID != b.TeamID || entities.ResourceScope(route.Scope) != b.Scope || validateSlackSessionAssignment(sessionFromRoute(route), a) != nil {
+	if !strings.HasPrefix(bot.ID(), slackHomeBotIDPrefix) {
+		b.BotRevision = bot.Revision()
+		if bot.SettingsSecretID() != "" {
+			if wc.settings == nil {
 				return empty, false
 			}
-			b.Generation, b.Manager, b.Allocation = route.Generation, route.ManagerID, route.AllocationID
+			owner := bot.UserID()
+			if bot.Scope() == entities.ScopeTeam {
+				owner = bot.TeamID()
+			}
+			settings, err := wc.settings.FindByName(settingsaccess.Slack(ctx, owner), owner)
+			if err != nil || settings == nil || settings.Name() != owner || settings.UpdatedAt().IsZero() {
+				return empty, false
+			}
+			b.SettingsVersion = settings.UpdatedAt().UnixNano()
 		}
+	}
+	if route != nil {
+		if route.DeletionRequestID != "" {
+			return empty, false
+		}
+		b.Generation, b.Manager, b.Allocation, b.Runtime = route.Generation, route.ManagerID, route.AllocationID, route.RemoteSessionID
 	}
 	return b, true
 }
@@ -86,6 +103,7 @@ func (wc *WorkerControlController) deliveryCurrent(ctx context.Context, d *entit
 		return false
 	}
 	expected, ok := wc.resolveDelivery(ctx, d.SessionID, d.Destination, a, b.ReplyMember, d.Payload)
+	expected.Key, expected.Trace = d.IdempotencyKey, d.TraceID
 	return ok && expected == b
 }
 
@@ -96,6 +114,10 @@ func (wc *WorkerControlController) enqueueBound(c echo.Context, req enqueueDeliv
 		return echo.ErrForbidden
 	}
 	d := &entities.Delivery{SessionID: id, TraceID: req.TraceID, IdempotencyKey: string(dest) + ":" + req.IdempotencyKey, Destination: dest, Payload: payload, Binding: b}
+	if strings.TrimSpace(d.TraceID) == "" {
+		d.TraceID = d.IdempotencyKey
+	}
+	d.Binding.Key, d.Binding.Trace = d.IdempotencyKey, d.TraceID
 	ctx = da.Bind[da.Enqueue](ctx, da.EnqueueTarget(d), wc.deliveryCurrent)
 	stored, _, err := wc.deliveries.Enqueue(ctx, d)
 	if err != nil {

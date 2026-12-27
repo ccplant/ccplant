@@ -28,3 +28,22 @@ func TestLocalUserGrant(t *testing.T) {
 		}
 	}
 }
+
+func TestLocalUserNotificationDelegation(t *testing.T) {
+	admin := authzscope.Principal{ActorID: "admin", UserID: "admin", Admin: true}
+	for _, op := range entities.NotificationPermissions() {
+		cmd := LocalUserTokenCreate{Permissions: []entities.Permission{op}}
+		for _, allowed := range []bool{true, false} {
+			permissions := []entities.Permission{entities.PermissionLocalUserTokenCreate}
+			if allowed {
+				permissions = append(permissions, op)
+			}
+			ctx := withAuthenticatedPrincipal(context.Background(), admin, permissions...)
+			_, ok := AuthorizeLocalUser(ctx, "fixture", cmd)
+			require.Equal(t, allowed, ok)
+		}
+	}
+	ctx := withAuthenticatedPrincipal(context.Background(), admin, entities.PermissionLocalUserTokenCreate, entities.PermissionSettingsWrite)
+	_, ok := AuthorizeLocalUser(ctx, "fixture", LocalUserTokenCreate{Permissions: []entities.Permission{entities.PermissionSettingsWrite}})
+	require.False(t, ok)
+}

@@ -535,6 +535,12 @@ func TestSlackWorkerAgentDeliveryIsPersistedBeforeDispatch(t *testing.T) {
 		return r
 	}
 	check("dispatch", controller.SlackDispatchDelivery, `{"owner":"worker-a","generation":1}`, 409)
+	bot.SetRevision("rotated")
+	check("dispatch", controller.SlackDispatchDelivery, string(req), 409)
+	bot.SetRevision("")
+	routes.route.Status = entities.SessionStatusTerminated
+	check("dispatch", controller.SlackDispatchDelivery, string(req), 409)
+	routes.route.Status = entities.SessionStatusActive
 	routes.route.Generation++
 	check("dispatch", controller.SlackDispatchDelivery, string(req), 409)
 	routes.route.Generation--

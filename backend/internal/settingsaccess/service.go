@@ -23,6 +23,7 @@ const (
 	managerIndex
 	challengeIndex
 	homeIndex
+	notification
 )
 
 type read struct {
@@ -38,8 +39,11 @@ func bind(ctx context.Context, p purpose, name string) context.Context {
 	}
 	return context.WithValue(ctx, key{}, g)
 }
-func Base(ctx context.Context) context.Context                 { return bind(ctx, baseLayer, "base") }
-func Launch(ctx context.Context, name string) context.Context  { return bind(ctx, launch, name) }
+func Base(ctx context.Context) context.Context                { return bind(ctx, baseLayer, "base") }
+func Launch(ctx context.Context, name string) context.Context { return bind(ctx, launch, name) }
+func Notification(ctx context.Context, name string) context.Context {
+	return bind(ctx, notification, name)
+}
 func Slack(ctx context.Context, name string) context.Context   { return bind(ctx, slack, name) }
 func Profile(ctx context.Context, name string) context.Context { return bind(ctx, profile, name) }
 func Secret(ctx context.Context, name string) context.Context  { return bind(ctx, secret, name) }
@@ -90,6 +94,8 @@ func Allows(ctx context.Context, name string) bool {
 		return authzscope.Allows(scope, authzscope.SystemScope())
 	case secret:
 		return true
+	case notification:
+		return authzscope.Allows(scope, authzscope.UserScope(name))
 	case launch, slack, profile:
 		return !authzscope.Allows(scope, authzscope.SystemScope())
 	}

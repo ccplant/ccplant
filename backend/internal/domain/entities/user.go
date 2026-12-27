@@ -59,36 +59,37 @@ const (
 
 // User represents a user domain entity
 type User struct {
-	githubDefaults      []Permission
-	namedAPIToken       bool
-	profileDefaults     []Permission
-	storageDefaults     []Permission
-	settingsDefaults    []Permission
-	userFileDefaults    []Permission
-	shareDefaults       []Permission
-	oneTimeDefaults     []Permission
-	runnerDefaults      []Permission
-	membershipDefaults  []Permission
-	sessionDefaults     []Permission
-	poolDefaults        []Permission
-	codexDefaults       []Permission
-	antigravityDefaults []Permission
-	id                  UserID
-	userType            UserType
-	username            string
-	email               *string
-	displayName         *string
-	avatarURL           *string
-	status              UserStatus
-	roles               []Role
-	permissions         []Permission
-	envFile             string
-	createdAt           time.Time
-	lastUsedAt          *time.Time
-	githubInfo          *GitHubUserInfo
-	teamID              string // For service accounts only
-	resolvedTeamIDs     []string
-	teamsResolved       bool
+	githubDefaults       []Permission
+	namedAPIToken        bool
+	profileDefaults      []Permission
+	storageDefaults      []Permission
+	settingsDefaults     []Permission
+	userFileDefaults     []Permission
+	shareDefaults        []Permission
+	oneTimeDefaults      []Permission
+	runnerDefaults       []Permission
+	notificationDefaults []Permission
+	membershipDefaults   []Permission
+	sessionDefaults      []Permission
+	poolDefaults         []Permission
+	codexDefaults        []Permission
+	antigravityDefaults  []Permission
+	id                   UserID
+	userType             UserType
+	username             string
+	email                *string
+	displayName          *string
+	avatarURL            *string
+	status               UserStatus
+	roles                []Role
+	permissions          []Permission
+	envFile              string
+	createdAt            time.Time
+	lastUsedAt           *time.Time
+	githubInfo           *GitHubUserInfo
+	teamID               string // For service accounts only
+	resolvedTeamIDs      []string
+	teamsResolved        bool
 }
 
 // Clone returns a request-local copy. Authentication services may cache User
@@ -517,8 +518,11 @@ func (u *User) Activate() error {
 
 // HasPermission checks if the user has a specific permission
 func (u *User) HasPermission(permission Permission) bool {
-	if slices.Contains(WebhookPermissions(), permission) || slices.Contains(SchedulePermissions(), permission) {
+	if slices.Contains(SlackBotPermissions(), permission) || slices.Contains(WebhookPermissions(), permission) || slices.Contains(SchedulePermissions(), permission) {
 		return !u.namedAPIToken || slices.Contains(u.permissions, permission)
+	}
+	if slices.Contains(NotificationPermissions(), permission) {
+		return slices.Contains(u.permissions, permission) || !u.namedAPIToken && slices.Contains(u.notificationDefaults, permission)
 	}
 	if slices.Contains(RunnerPermissions(), permission) {
 		if permission != PermissionRunnerLogs && (u.UserType() == UserTypeServiceAccount || !u.IsAdmin() && !slices.Contains(u.permissions, PermissionAdmin)) {
@@ -623,7 +627,7 @@ func (u *User) HasPermission(permission Permission) bool {
 	if slices.Contains(WorkspacePermissions(), permission) {
 		return (!u.namedAPIToken && u.IsAdmin()) || slices.Contains(u.permissions, permission)
 	}
-	if slices.Contains(ProfilePermissions(), permission) {
+	if permission == PermissionSlackPostingConfigure || slices.Contains(ProfilePermissions(), permission) {
 		return (!u.namedAPIToken && u.IsAdmin()) || slices.Contains(u.permissions, permission) || slices.Contains(u.profileDefaults, permission)
 	}
 	if permission == PermissionPersonalAPIKeyRevoke {

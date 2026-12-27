@@ -118,13 +118,18 @@ type triggerSessionDryRunner interface {
 // replaced with recorders, and deferred work is run synchronously for the response.
 func SimulateSlackBotEvent(ctx context.Context, repo repositories.SlackBotRepository, sessionManager repositories.SessionManager, profileRepo repositories.SessionProfileRepository, settingsRepo repositories.SettingsRepository, bot *entities.SlackBot, req SlackBotSimulationRequest) SlackBotSimulationResponse {
 	dryRun := req.isDryRun()
-	recorder := &simulationSessionManager{reader: sessionManager, execute: !dryRun}
+	target, _ := repo.(*simulationRepo)
+	recorder := &simulationSessionManager{target: target, reader: sessionManager, execute: !dryRun}
 	if dryRunner, ok := sessionManager.(triggerSessionDryRunner); ok {
 		recorder.dryRunner = dryRunner
 	}
 	slack := &simulationSlackClient{channelName: req.ChannelName, threadMessages: req.ThreadMessages, rootMessageTS: req.RootMessageTS}
 	handler := NewSlackBotEventHandler(repo, recorder, "simulation-secret", "bot-token", slack, "https://simulation.invalid", false, profileRepo)
 	handler.WithSettingsRepository(settingsRepo)
+	if target != nil {
+		recorder.home = simulationHome{localSlackHomeControl{repo: settingsRepo}, target}
+		handler.WithSlackHomeControl(recorder.home)
+	}
 	if !dryRun {
 		handler.WithSessionRelay(recorder)
 	}
@@ -273,6 +278,8 @@ func (s *simulationSlackClient) PostEphemeral(_ context.Context, channel, member
 }
 
 type simulationSessionManager struct {
+	home          simulationHome
+	target        *simulationRepo
 	reader        repositories.SessionManager
 	dryRunner     triggerSessionDryRunner
 	execute       bool
@@ -290,6 +297,13 @@ func (s *simulationSessionManager) Ensure(_ context.Context, _ RelayAssignment, 
 }
 
 func (s *simulationSessionManager) CreateSession(ctx context.Context, id string, req *entities.RunServerRequest, webhookPayload []byte) (entities.Session, error) {
+	if s.target != nil {
+		b, err := s.target.Get(ctx, s.target.id)
+		if err != nil || req.Tags["slackbot_id"] != b.ID() || req.UserID != b.UserID() || req.Scope != b.Scope() || req.TeamID != b.TeamID() {
+			return nil, fmt.Errorf("simulation assignment changed")
+		}
+		req.SlackSimulation = true
+	}
 	s.sessionID, s.createRequest = id, req
 	if s.execute {
 		if s.reader == nil {
@@ -313,13 +327,16 @@ func (s *simulationSessionManager) CreateSession(ctx context.Context, id string,
 }
 func (s *simulationSessionManager) GetSession(id string) entities.Session {
 	if s.reader != nil {
-		return s.reader.GetSession(id)
+		session := s.reader.GetSession(id)
+		if s.belongs(session) {
+			return session
+		}
 	}
 	return nil
 }
 func (s *simulationSessionManager) ListSessions(filter entities.SessionFilter) []entities.Session {
 	if s.reader != nil {
-		return s.reader.ListSessions(filter)
+		return s.visible(s.reader.ListSessions(filter))
 	}
 	return nil
 }
@@ -327,12 +344,14 @@ func (s *simulationSessionManager) ListSessionsContext(ctx context.Context, filt
 	if reader, ok := s.reader.(interface {
 		ListSessionsContext(context.Context, entities.SessionFilter) ([]entities.Session, error)
 	}); ok {
-		return reader.ListSessionsContext(ctx, filter)
+		sessions, err := reader.ListSessionsContext(ctx, filter)
+		return s.visible(sessions), err
 	}
 	return s.ListSessions(filter), nil
 }
 func (s *simulationSessionManager) ListAttachableSlackSessions(ctx context.Context, assignment SlackSessionAssignment) ([]SlackSessionSummary, error) {
 	control, ok := s.reader.(SlackSessionControl)
+	ok = ok && s.canAttach(ctx, assignment)
 	if !ok {
 		return nil, fmt.Errorf("session attachments are not supported by the simulation target")
 	}
@@ -340,6 +359,7 @@ func (s *simulationSessionManager) ListAttachableSlackSessions(ctx context.Conte
 }
 func (s *simulationSessionManager) AttachSlackSession(ctx context.Context, sessionID string, assignment SlackSessionAssignment) (SlackSessionSummary, error) {
 	control, ok := s.reader.(SlackSessionControl)
+	ok = ok && s.canAttach(ctx, assignment)
 	if !ok {
 		return SlackSessionSummary{}, fmt.Errorf("session attachments are not supported by the simulation target")
 	}
@@ -356,6 +376,9 @@ func (s *simulationSessionManager) StopAgent(_ context.Context, id string) error
 }
 func (s *simulationSessionManager) GetMessages(ctx context.Context, id string) ([]repositories.Message, error) {
 	if s.reader != nil {
+		if s.target != nil && s.GetSession(id) == nil {
+			return nil, fmt.Errorf("simulation target mismatch")
+		}
 		return s.reader.GetMessages(ctx, id)
 	}
 	return nil, nil
@@ -392,3 +415,50 @@ func (*simulationSession) UpdatedAt() time.Time            { return time.Time{} 
 func (*simulationSession) LastMessageAt() time.Time        { return time.Time{} }
 func (s *simulationSession) Description() string           { return s.req.InitialMessage }
 func (*simulationSession) Cancel()                         {}
+
+func (s *simulationSessionManager) belongs(session entities.Session) bool {
+	if s.target == nil {
+		return true
+	}
+	return session != nil && (session.Tags()["slackbot_id"] == s.target.id || s.target.home && session.Tags()["slackbot_id"] == slackHomeBotID(s.target.owner)) && session.Scope() == s.target.scope && session.TeamID() == s.target.team && session.UserID() == s.target.owner
+}
+func (s *simulationSessionManager) visible(sessions []entities.Session) []entities.Session {
+	var result []entities.Session
+	for _, session := range sessions {
+		if s.belongs(session) {
+			result = append(result, session)
+		}
+	}
+	return result
+}
+
+// A synthetic event cannot complete a DM challenge. Only the authenticated
+// owner's independently verified managed identity can use a personal picker.
+type simulationHome struct {
+	localSlackHomeControl
+	target *simulationRepo
+}
+
+func (s simulationHome) CompleteSlackIdentity(context.Context, string, string, string, string) error {
+	return fmt.Errorf("identity linking requires a Slack event")
+}
+func (s simulationHome) ResolveSlackHome(ctx context.Context, workspace, member string) (SlackHomePrincipal, error) {
+	if _, err := s.target.Get(ctx, s.target.id); err != nil {
+		return SlackHomePrincipal{}, err
+	}
+	principal, err := s.localSlackHomeControl.ResolveSlackHome(ctx, workspace, member)
+	if err != nil || principal.Owner != s.target.owner || s.target.scope != entities.ScopeUser || !s.target.home {
+		return SlackHomePrincipal{}, fmt.Errorf("simulation identity mismatch")
+	}
+	return principal, nil
+}
+func (s *simulationSessionManager) canAttach(ctx context.Context, a SlackSessionAssignment) bool {
+	if s.target == nil {
+		return true
+	}
+	if a.BotID != slackHomeBotID(s.target.owner) {
+		return false
+	}
+	_, err := s.home.ResolveSlackHome(ctx, a.WorkspaceID, a.MemberID)
+	return err == nil
+}

@@ -408,6 +408,9 @@ func (m *SlackSocketManager) newWorker(botKey string) *SlackSocketWorker {
 
 	// App token and bot token are stored in the same Secret (different keys)
 	secretName := bot.BotTokenSecretName()
+	if bot.Revision() != "" && !(Connection{Name: m.defaultBotTokenSecretName, Key: m.defaultBotTokenSecretKey}).Allows(bot) {
+		return nil
+	}
 	if secretName == "" {
 		log.Printf("[SOCKET_MANAGER] SlackBot %s has no custom BotTokenSecretName; skipping", botKey)
 		return nil

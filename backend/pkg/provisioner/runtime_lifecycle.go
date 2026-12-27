@@ -17,7 +17,7 @@ import (
 func (w *directRuntimeWorker) lifecycle(ctx context.Context, cmd core.Command) int {
 	var ref sessionsettings.RuntimeLifecycle
 	s := w.server
-	if s == nil || w.cfg == nil || cmd.ManagerID != w.cfg.SessionID || cmd.SessionID != w.cfg.SessionID || cmd.RemoteSessionID != w.instanceID || cmd.Method != http.MethodPost || cmd.RawQuery != "" || json.Unmarshal(cmd.Body, &ref) != nil || ref.Generation != w.cfg.Generation || ref.RequestID == "" || ref.Operation != "restart" && ref.Settings != nil {
+	if s == nil || w.cfg == nil || cmd.ManagerID != w.cfg.SessionID || cmd.SessionID != w.cfg.SessionID || cmd.RemoteSessionID != w.instanceID || cmd.Method != http.MethodPost || cmd.RawQuery != "" || json.Unmarshal(cmd.Body, &ref) != nil || ref.Generation != w.cfg.Generation || ref.RequestID == "" || ref.Operation != "restart" && ref.Operation != "resume" && ref.Settings != nil {
 		return 403
 	}
 	s.lifecycleMu.Lock()
@@ -66,13 +66,13 @@ func (w *directRuntimeWorker) lifecycle(ctx context.Context, cmd core.Command) i
 			return 409
 		}
 		var next sessionsettings.SessionSettings
-		if ref.Operation == "resume" {
+		if ref.Operation == "resume" && ref.Settings == nil {
 			data, err := json.Marshal(old)
 			if err != nil || json.Unmarshal(data, &next) != nil {
 				return 500
 			}
 		} else {
-			if ref.Settings == nil || ref.Settings.Session.ID != old.Session.ID || ref.Settings.Session.UserID != old.Session.UserID || ref.Settings.Session.TeamID != old.Session.TeamID || ref.Settings.Session.Scope != old.Session.Scope || sessionsettings.ValidateRestart(old, ref.Settings) != nil || !reflect.DeepEqual(old.Sandbox, ref.Settings.Sandbox) || !reflect.DeepEqual(old.Docker, ref.Settings.Docker) {
+			if ref.Settings == nil || ref.Settings.Session.ID != old.Session.ID || ref.Settings.Session.UserID != old.Session.UserID || ref.Settings.Session.TeamID != old.Session.TeamID || ref.Settings.Session.Scope != old.Session.Scope || ref.Settings.Session.AgentType != old.Session.AgentType || ref.Operation == "restart" && sessionsettings.ValidateRestart(old, ref.Settings) != nil || !reflect.DeepEqual(old.Sandbox, ref.Settings.Sandbox) || !reflect.DeepEqual(old.Docker, ref.Settings.Docker) {
 				return 422
 			}
 			next = *ref.Settings

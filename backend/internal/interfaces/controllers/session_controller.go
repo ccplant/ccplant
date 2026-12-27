@@ -29,6 +29,7 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/services"
 	"github.com/takutakahashi/agentapi-proxy/internal/modules/schedule"
 	"github.com/takutakahashi/agentapi-proxy/internal/modules/sessionttl"
+	"github.com/takutakahashi/agentapi-proxy/internal/modules/slackbot"
 	"github.com/takutakahashi/agentapi-proxy/internal/settingsaccess"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	sessionuc "github.com/takutakahashi/agentapi-proxy/internal/usecases/session"
@@ -439,6 +440,9 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 	if err := ctx.Bind(&startReq); err != nil {
 		log.Print("Invalid start body, using defaults")
 	}
+	if triggered && claims.SlackBotID != "" && (claims.SlackRequestHash == "" || claims.SlackDryRun != dryRun || claims.SlackRequestHash != executiontoken.WebhookRequestDigest(startReq)) {
+		return echo.ErrForbidden
+	}
 	if triggered && claims.WebhookID != "" {
 		if dryRun || !c.admitWebhook(ctx.Request().Context(), claims, startReq) {
 			return echo.NewHTTPError(http.StatusConflict, "Webhook dispatch unavailable or already attempted")
@@ -447,7 +451,20 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 		manager, ok := c.scheduleManager.(interface {
 			AdmitStart(context.Context, executiontoken.ExecutionClaims, *entities.StartRequest) error
 		})
-		if !ok || dryRun || manager.AdmitStart(ctx.Request().Context(), claims, &startReq) != nil {
+		if !ok || dryRun {
+			return echo.NewHTTPError(http.StatusConflict, "Schedule admission unavailable")
+		}
+		if err := manager.AdmitStart(ctx.Request().Context(), claims, &startReq); err != nil {
+			switch err {
+			case schedule.ErrDispatchIdentity, schedule.ErrDispatchReference, schedule.ErrDispatchMembership:
+				return echo.NewHTTPError(http.StatusConflict, err.Error())
+			case schedule.ErrExecutionUnavailable:
+				return echo.NewHTTPError(http.StatusConflict, "Schedule reservation expired or already attempted")
+			}
+			if errors.As(err, new(schedule.ErrScheduleNotFound)) {
+				return echo.NewHTTPError(http.StatusConflict, "Schedule reservation not found")
+			}
+
 			return echo.NewHTTPError(http.StatusConflict, "Schedule dispatch unavailable or already attempted")
 		}
 	} else {
@@ -912,6 +929,9 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 
 	hasSlackPosting := postingProfile != nil && postingProfile.Config().SlackPosting() != nil
 	if hasSlackPosting {
+		if !sessionAllowed(ctx, entities.PermissionSessionStart, sessionID, userID, string(startReq.Scope), startReq.TeamID) {
+			return echo.ErrForbidden
+		}
 		if c.slackPosting == nil {
 			return echo.ErrServiceUnavailable
 		}
@@ -932,6 +952,9 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 		return err
 	}
 	if !sessionAllowed(ctx, entities.PermissionSessionStart, sessionID, userID, string(startReq.Scope), startReq.TeamID) {
+		if hasSlackPosting {
+			c.slackPosting.deleteGrant(ctx.Request().Context(), sessionID)
+		}
 		return echo.ErrForbidden
 	}
 	session, err := c.sessionCreator.CreateSession(ctx.Request().Context(), sessionID, startReq, userID, userRole, teams)
@@ -1005,6 +1028,21 @@ func (c *SessionController) authorizeSlackTrigger(ctx context.Context, claims ex
 	}
 	if err != nil || bot == nil {
 		return echo.NewHTTPError(http.StatusForbidden, "unknown Slack assignment")
+	}
+	if !bot.ValidOwner() || bot.ID() != claims.SlackBotID || bot.Status() != entities.SlackBotStatusActive && !claims.SlackSimulation || bot.Revision() != claims.SlackBotRevision {
+		return echo.ErrForbidden
+	}
+	if !strings.HasPrefix(bot.ID(), slackHomeBotIDPrefix) {
+		if !slackbot.MatchesLaunch(bot, req, claims.SlackSimulation) {
+			return echo.ErrForbidden
+		}
+		if bot.Revision() == "" || tags["slackbot_revision"] != bot.Revision() {
+			return echo.ErrForbidden
+		}
+		manager, _ := c.scheduleManager.(*schedule.KubernetesManager)
+		if !manager.ValidateSlackBotDispatch(ctx, bot, slackbot.SessionReferences(bot)) {
+			return echo.ErrForbidden
+		}
 	}
 	if claims.UserID != bot.UserID() || claims.Scope != bot.Scope() || claims.TeamID != bot.TeamID() {
 		return echo.NewHTTPError(http.StatusForbidden, "Slack assignment ownership mismatch")
@@ -2832,11 +2870,36 @@ func (c *SessionController) resumeRemoteSession(ctx echo.Context, route *reposit
 
 func (c *SessionController) requestRemoteResume(ctx echo.Context, route *repositories.SessionRoute) (*http.Response, error) {
 	if route.Transport == repositories.SessionRouteTransportDirectRuntime {
+		id := uuid.NewString()
+		if c.sessionRunnerStore != nil {
+			raw, err := c.remoteResumeSettings(ctx, route)
+			if err != nil {
+				return nil, err
+			}
+			if len(raw) == 0 {
+				return nil, echo.ErrConflict
+			}
+			var settings sessionsettings.SessionSettings
+			if json.Unmarshal(raw, &settings) != nil || settings.ParentRuntime == nil || settings.ParentRuntime.Generation != route.Generation || settings.Session.ID != route.SessionID {
+				return nil, echo.ErrConflict
+			}
+			stager, ok := c.esmControlTunnel.(interface {
+				StageResume(context.Context, string, string, string, []byte) (func(), error)
+			})
+			if !ok {
+				return nil, echo.ErrServiceUnavailable
+			}
+			clear, err := stager.StageResume(ctx.Request().Context(), route.SessionID, id, settings.ParentRuntime.Token, raw)
+			if err != nil {
+				return nil, echo.ErrServiceUnavailable
+			}
+			defer clear()
+		}
 		previous := route.Status
 		if err := c.recordRemoteLifecycleStatus(ctx.Request().Context(), route, "resuming"); err != nil {
 			return nil, echo.ErrConflict
 		}
-		resp, err := c.runnerLifecycle(ctx.Request().Context(), route, "resume", uuid.NewString())
+		resp, err := c.runnerLifecycle(ctx.Request().Context(), route, "resume", id)
 		if err != nil || resp.StatusCode/100 != 2 {
 			_ = c.recordRemoteLifecycleStatus(context.WithoutCancel(ctx.Request().Context()), route, previous)
 		}

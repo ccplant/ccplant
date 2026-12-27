@@ -24,7 +24,7 @@ type notificationHistory struct {
 // history must expose failed without also exposing delivered/clicked. Retrying
 // is explicitly at-least-once: each API request creates a distinct attempt.
 func TestNotificationStateMachine(t *testing.T) {
-	c := client(t)
+	c, _, _ := notificationFixture(t, client(t), "notification:subscribe", "notification:unsubscribe", "notification:send", "notification:history")
 	name := apitest.UniqueName()
 	endpoint := "https://fcm.googleapis.com/fcm/send/" + name
 	request(t, c, http.MethodPost, "/notification/subscribe", map[string]any{

@@ -179,5 +179,8 @@ func TestWorkerCredentialDisclosure(t *testing.T) {
 	resolver.onRead = nil
 	bot.SetBotTokenSecretName("agentapi-worker-control")
 	call("slack", "id", 403)
+	bot.SetSettingsSecret("", "", "")
+	bot.SetBotTokenSecretName("agentapi-slackbot-other")
+	call("slack", "id", 403)
 	require.Equal(t, 6, resolver.reads)
 }

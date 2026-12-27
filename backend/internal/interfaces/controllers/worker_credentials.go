@@ -14,11 +14,11 @@ import (
 // Only the Slack worker can resolve a persisted active bot's credential.
 // Neither the HTTP request nor a job may supply the owner, key or secret name.
 type workerCredentialGrant struct {
-	principal                                   serviceauth.Principal
-	controller                                  *WorkerControlController
-	scope                                       entities.ResourceScope
-	owner, id, secret, settings, appKey, botKey string
-	created, updated                            time.Time
+	principal                                             serviceauth.Principal
+	controller                                            *WorkerControlController
+	scope                                                 entities.ResourceScope
+	owner, id, secret, settings, appKey, botKey, revision string
+	created, updated                                      time.Time
 }
 
 func (wc *WorkerControlController) issueCredentialGrant(ctx context.Context, id string) (workerCredentialGrant, int) {
@@ -34,10 +34,10 @@ func (wc *WorkerControlController) issueCredentialGrant(ctx context.Context, id 
 	if err != nil || bot == nil {
 		return zero, http.StatusNotFound
 	}
-	if bot.ID() != id || bot.Status() != entities.SlackBotStatusActive || slackbot.IsWorkerSecret(bot.BotTokenSecretName()) || !p.Matches(ctx) {
+	if !bot.ValidOwner() || bot.ID() != id || bot.Status() != entities.SlackBotStatusActive || slackbot.IsWorkerSecret(bot.BotTokenSecretName()) || !p.Matches(ctx) {
 		return zero, http.StatusForbidden
 	}
-	g := workerCredentialGrant{principal: p, controller: wc, scope: bot.Scope(), id: id, secret: bot.BotTokenSecretName(), settings: bot.SettingsSecretID(), created: bot.CreatedAt(), updated: bot.UpdatedAt()}
+	g := workerCredentialGrant{principal: p, revision: bot.Revision(), controller: wc, scope: bot.Scope(), id: id, secret: bot.BotTokenSecretName(), settings: bot.SettingsSecretID(), created: bot.CreatedAt(), updated: bot.UpdatedAt()}
 	switch g.scope {
 	case entities.ScopeUser:
 		if bot.TeamID() != "" {
@@ -54,6 +54,9 @@ func (wc *WorkerControlController) issueCredentialGrant(ctx context.Context, id 
 	case g.settings != "":
 		g.appKey, g.botKey = bot.SettingsAppTokenKey(), bot.SettingsBotTokenKey()
 	case g.secret != "":
+		if !wc.slackConnection.Allows(bot) {
+			return zero, http.StatusForbidden
+		}
 		g.appKey, g.botKey = bot.AppTokenSecretKey(), bot.BotTokenSecretKey()
 	default:
 		return zero, http.StatusNoContent
@@ -98,4 +101,9 @@ func (wc *WorkerControlController) readWorkerCredentials(c echo.Context, g worke
 		return c.NoContent(http.StatusForbidden)
 	}
 	return c.JSON(http.StatusOK, map[string]string{"app_token": app, "bot_token": bot})
+}
+
+func (wc *WorkerControlController) WithSlackConnection(c slackbot.Connection) *WorkerControlController {
+	wc.slackConnection = c
+	return wc
 }

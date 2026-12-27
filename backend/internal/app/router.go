@@ -337,7 +337,7 @@ func NewRouter(e *echo.Echo, server *Server) *Router {
 	// Create session profile controller if session profile repository is available
 	var sessionProfileController *controllers.SessionProfileController
 	if server.sessionProfileRepo != nil {
-		sessionProfileController = controllers.NewSessionProfileController(server.sessionProfileRepo, server.settingsRepo)
+		sessionProfileController = controllers.NewSessionProfileController(server.sessionProfileRepo, server.settingsRepo).WithPostingBots(slackBotRepo)
 		sessionProfileController.SetSandboxPolicies(server.sandboxPolicyRepo)
 		log.Printf("[ROUTER] Session profile controller initialized")
 	}
@@ -403,6 +403,7 @@ func NewRouter(e *echo.Echo, server *Server) *Router {
 			WithSettingsRepository(server.settingsRepo).
 			WithSessionProfileRepository(server.sessionProfileRepo).
 			WithSlackBots(slackBotRepo, slackResolver).
+			WithSlackConnection(slackbot.Connection{Name: cfg.KubernetesSession.SlackBotTokenSecretName, Key: cfg.KubernetesSession.SlackBotTokenSecretKey}).
 			WithLeaseNamespace(cfg.WorkerLeaseNamespace()).
 			WithLeases(buildWorkerLeaseClient(cfg)).
 			WithSessionDeleter(sessionController.DeleteSessionFromWorker).
@@ -685,9 +686,9 @@ func (r *Router) registerCoreRoutes() error {
 		slackWorker.POST("/sessions/:sessionId/deliveries/agent", r.handlers.workerControlController.SlackEnqueueAgentDelivery)
 		slackWorker.POST("/sessions/:sessionId/deliveries/slack", r.handlers.workerControlController.SlackEnqueueSlackDelivery)
 		slackWorker.POST("/deliveries/claim", r.handlers.workerControlController.SlackClaimDelivery)
+		slackWorker.POST("/deliveries/:deliveryId/dispatch", r.handlers.workerControlController.SlackDispatchDelivery)
 		slackWorker.GET("/deliveries", r.handlers.workerControlController.SlackGetDeliveryTrace)
 		slackWorker.GET("/deliveries/:deliveryId", r.handlers.workerControlController.SlackGetDelivery)
-		slackWorker.POST("/deliveries/:deliveryId/dispatch", r.handlers.workerControlController.SlackDispatchDelivery)
 		slackWorker.POST("/deliveries/:deliveryId/complete", r.handlers.workerControlController.SlackCompleteDelivery)
 		slackWorker.POST("/deliveries/:deliveryId/retry", r.handlers.workerControlController.SlackRetryDelivery)
 		slackWorker.POST("/deliveries/:deliveryId/fail", r.handlers.workerControlController.SlackFailDelivery)
@@ -821,14 +822,15 @@ func (r *Router) registerConditionalRoutes() error {
 	if r.server.notificationSvc != nil {
 		log.Printf("[ROUTES] Registering notification endpoints...")
 		// UI-compatible routes (proxied from agentapi-ui)
-		r.echo.POST("/notification/subscribe", r.handlers.notificationHandlers.Subscribe, auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
-		r.echo.GET("/notification/subscribe", r.handlers.notificationHandlers.GetSubscriptions, auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
-		r.echo.DELETE("/notification/subscribe", r.handlers.notificationHandlers.DeleteSubscription, auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
+		r.echo.POST("/notification/subscribe", r.handlers.notificationHandlers.Subscribe, auth.RequirePermission(entities.PermissionNotificationSubscribe, r.server.container.AuthService))
+		r.echo.GET("/notification/subscribe", r.handlers.notificationHandlers.GetSubscriptions, auth.RequirePermission(entities.PermissionNotificationListSubscriptions, r.server.container.AuthService))
+		r.echo.DELETE("/notification/subscribe", r.handlers.notificationHandlers.DeleteSubscription, auth.RequirePermission(entities.PermissionNotificationUnsubscribe, r.server.container.AuthService))
 
 		// Internal routes
-		r.echo.POST("/notifications/webhook", r.handlers.notificationHandlers.Webhook, auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
-		r.echo.GET("/notifications/history", r.handlers.notificationHandlers.GetHistory, auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
-		r.echo.POST("/notifications/send", r.handlers.notificationHandlers.SendNotification, auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
+		r.echo.POST("/notifications/webhook", r.handlers.notificationHandlers.Webhook, auth.RequirePermission(entities.PermissionNotificationWebhook, r.server.container.AuthService))
+		r.echo.GET("/notifications/history", r.handlers.notificationHandlers.GetHistory, auth.RequirePermission(entities.PermissionNotificationHistory, r.server.container.AuthService))
+		r.echo.POST("/notifications/send", r.handlers.notificationHandlers.SendNotification, auth.RequirePermission(entities.PermissionNotificationSend, r.server.container.AuthService))
+		r.echo.POST("/notifications/history/:id/read", r.handlers.notificationHandlers.MarkRead, auth.RequirePermission(entities.PermissionNotificationMarkRead, r.server.container.AuthService))
 		log.Printf("[ROUTES] Notification endpoints registered")
 	} else {
 		log.Printf("[ROUTES] Notification service not available, skipping notification routes")

@@ -374,7 +374,7 @@ func attachStoragePrincipal(c echo.Context, authzCtx *AuthorizationContext) {
 			permissions = append(permissions, permission)
 		}
 	}
-	for _, permission := range append(append(entities.ProfilePermissions(), entities.WorkspacePermissions()...), entities.PermissionPersonalAPIKeyRead, entities.PermissionPersonalAPIKeyIssue, entities.PermissionPersonalAPIKeyRevoke) {
+	for _, permission := range append(append(entities.ProfilePermissions(), entities.WorkspacePermissions()...), entities.PermissionPersonalAPIKeyRead, entities.PermissionPersonalAPIKeyIssue, entities.PermissionPersonalAPIKeyRevoke, entities.PermissionSlackPostingConfigure) {
 		if authzCtx.User.HasPermission(permission) {
 			permissions = append(permissions, permission)
 		}
@@ -399,12 +399,12 @@ func attachStoragePrincipal(c echo.Context, authzCtx *AuthorizationContext) {
 			}
 			actor.snapshot.tokenService = authzCtx.IsServiceAccount()
 			actor.snapshot.tokenDelegation = user.TokenDelegationCheck()
-			for _, op := range append(entities.WebhookPermissions(), entities.SchedulePermissions()...) {
+			for _, op := range append(append(entities.WebhookPermissions(), entities.SchedulePermissions()...), entities.SlackBotPermissions()...) {
 				if user.HasPermission(op) {
 					actor.snapshot.permissions = append(actor.snapshot.permissions, op)
 				}
 			}
-			for _, op := range entities.RunnerPermissions() {
+			for _, op := range append(entities.RunnerPermissions(), entities.NotificationPermissions()...) {
 				if user.HasPermission(op) {
 					actor.snapshot.permissions = append(actor.snapshot.permissions, op)
 				}

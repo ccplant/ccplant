@@ -2,9 +2,10 @@ package services
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"log"
+	"github.com/google/uuid"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
@@ -40,181 +41,87 @@ func NewKubernetesSubscriptionSecretSyncer(
 	}
 }
 
-// Sync creates or updates the subscription Secret for a user
-func (s *KubernetesSubscriptionSecretSyncer) Sync(userID string) error {
-	ctx := context.Background()
+func (s *KubernetesSubscriptionSecretSyncer) GetSecretName(id string) string {
+	return fmt.Sprintf("%s-%s", s.secretPrefix, sanitizeLabelValue(id))
+}
 
-	// Get current subscriptions from storage
-	subscriptions, err := s.storage.GetSubscriptions(userID)
+func (s *KubernetesSubscriptionSecretSyncer) Sync(id string) error {
+	rows, err := s.storage.GetSubscriptions(id)
 	if err != nil {
-		return fmt.Errorf("failed to get subscriptions: %w", err)
+		return err
 	}
+	_, _, err = s.Subscriptions(context.Background(), id, func([]notification.Subscription) ([]notification.Subscription, error) { return rows, nil })
+	return err
+}
 
-	// Serialize subscriptions to JSON
-	data, err := json.Marshal(subscriptions)
-	if err != nil {
-		return fmt.Errorf("failed to marshal subscriptions: %w", err)
+func (s *KubernetesSubscriptionSecretSyncer) Subscriptions(ctx context.Context, id string, edit func([]notification.Subscription) ([]notification.Subscription, error)) ([]notification.Subscription, string, error) {
+	return notificationRows(ctx, s, id, s.GetSecretName(id), "subscriptions.json", "notification-subscription", func(r notification.Subscription) string { return r.UserID }, edit)
+}
+func (s *KubernetesSubscriptionSecretSyncer) History(ctx context.Context, id string, edit func([]notification.NotificationHistory) ([]notification.NotificationHistory, error)) ([]notification.NotificationHistory, error) {
+	name := fmt.Sprintf("notification-history-%x", sha256.Sum256([]byte(id)))
+	rows, _, err := notificationRows(ctx, s, id, name, "history.json", "notification-history", func(r notification.NotificationHistory) string { return r.UserID }, edit)
+	return rows, err
+}
+
+// Keep the resourceVersion from the original read. A racing update, delete or
+// recreation must fail this operation rather than silently overwrite it.
+func notificationRows[T any](ctx context.Context, s *KubernetesSubscriptionSecretSyncer, id, name, key, component string, owner func(T) string, edit func([]T) ([]T, error)) ([]T, string, error) {
+	const ownerKey = "agentapi.proxy/notification-owner"
+	if id == "" {
+		return nil, "", notification.ErrStale
 	}
-
-	secretName := fmt.Sprintf("%s-%s", s.secretPrefix, sanitizeLabelValue(userID))
-
-	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      secretName,
-			Namespace: s.namespace,
-			Labels: map[string]string{
-				"app.kubernetes.io/name":       "agentapi-proxy",
-				"app.kubernetes.io/managed-by": "agentapi-proxy",
-				"app.kubernetes.io/component":  "notification-subscription",
-				"agentapi.proxy/user-id":       sanitizeLabelValue(userID),
-			},
-		},
-		Type: corev1.SecretTypeOpaque,
-		Data: map[string][]byte{
-			"subscriptions.json": data,
-		},
-	}
-
-	// Try to get existing secret
-	existingSecret, err := s.clientset.CoreV1().Secrets(s.namespace).Get(ctx, secretName, metav1.GetOptions{})
-	if err != nil {
-		if errors.IsNotFound(err) {
-			// Create new secret
-			_, createErr := s.clientset.CoreV1().Secrets(s.namespace).Create(ctx, secret, metav1.CreateOptions{})
-			if createErr != nil {
-				return fmt.Errorf("failed to create subscription secret: %w", createErr)
+	secrets := s.clientset.CoreV1().Secrets(s.namespace)
+	secret, err := secrets.Get(ctx, name, metav1.GetOptions{})
+	missing := errors.IsNotFound(err)
+	rows := []T{}
+	if missing {
+		secret = &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: s.namespace, Labels: map[string]string{
+			"app.kubernetes.io/name": "agentapi-proxy", "app.kubernetes.io/managed-by": "agentapi-proxy", "app.kubernetes.io/component": component, "agentapi.proxy/user-id": sanitizeLabelValue(id),
+		}}, Type: corev1.SecretTypeOpaque, Data: map[string][]byte{}}
+	} else if err != nil {
+		return nil, "", err
+	} else {
+		stored := secret.Annotations[ownerKey]
+		if secret.Labels["app.kubernetes.io/component"] != component || secret.Labels["agentapi.proxy/user-id"] != sanitizeLabelValue(id) || stored != "" && stored != id || json.Unmarshal(secret.Data[key], &rows) != nil {
+			return nil, "", notification.ErrStale
+		}
+		if stored == "" && len(rows) == 0 && sanitizeLabelValue(id) != id {
+			return nil, "", notification.ErrStale
+		}
+		for _, r := range rows {
+			if owner(r) != id {
+				return nil, "", notification.ErrStale
 			}
-			log.Printf("[SUBSCRIPTION_SECRET_SYNCER] Created subscription secret %s for user %s", secretName, userID)
-			return nil
 		}
-		return fmt.Errorf("failed to get subscription secret: %w", err)
 	}
-
-	// Update existing secret
-	existingSecret.Data = secret.Data
-	existingSecret.Labels = secret.Labels
-	_, err = s.clientset.CoreV1().Secrets(s.namespace).Update(ctx, existingSecret, metav1.UpdateOptions{})
-	if err != nil {
-		return fmt.Errorf("failed to update subscription secret: %w", err)
-	}
-	log.Printf("[SUBSCRIPTION_SECRET_SYNCER] Updated subscription secret %s for user %s", secretName, userID)
-
-	return nil
-}
-
-// UpdateSubscriptions writes subs directly to the Kubernetes Secret, bypassing local file storage.
-// This implements notification.SubscriptionWriter.
-func (s *KubernetesSubscriptionSecretSyncer) UpdateSubscriptions(userID string, subs []notification.Subscription) error {
-	ctx := context.Background()
-
-	data, err := json.Marshal(subs)
-	if err != nil {
-		return fmt.Errorf("failed to marshal subscriptions: %w", err)
-	}
-
-	secretName := s.GetSecretName(userID)
-
-	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      secretName,
-			Namespace: s.namespace,
-			Labels: map[string]string{
-				"app.kubernetes.io/name":       "agentapi-proxy",
-				"app.kubernetes.io/managed-by": "agentapi-proxy",
-				"app.kubernetes.io/component":  "notification-subscription",
-				"agentapi.proxy/user-id":       sanitizeLabelValue(userID),
-			},
-		},
-		Type: corev1.SecretTypeOpaque,
-		Data: map[string][]byte{
-			"subscriptions.json": data,
-		},
-	}
-
-	existing, err := s.clientset.CoreV1().Secrets(s.namespace).Get(ctx, secretName, metav1.GetOptions{})
-	if err != nil {
-		if errors.IsNotFound(err) {
-			_, createErr := s.clientset.CoreV1().Secrets(s.namespace).Create(ctx, secret, metav1.CreateOptions{})
-			if createErr != nil {
-				return fmt.Errorf("failed to create subscription secret: %w", createErr)
+	if edit != nil {
+		rows, err = edit(rows)
+		if err != nil {
+			return nil, "", err
+		}
+		for _, r := range rows {
+			if owner(r) != id {
+				return nil, "", notification.ErrStale
 			}
-			log.Printf("[SUBSCRIPTION_SECRET_SYNCER] Created subscription secret %s for user %s", secretName, userID)
-			return nil
 		}
-		return fmt.Errorf("failed to get subscription secret: %w", err)
-	}
-
-	existing.Data = secret.Data
-	existing.Labels = secret.Labels
-	if _, updateErr := s.clientset.CoreV1().Secrets(s.namespace).Update(ctx, existing, metav1.UpdateOptions{}); updateErr != nil {
-		return fmt.Errorf("failed to update subscription secret: %w", updateErr)
-	}
-	log.Printf("[SUBSCRIPTION_SECRET_SYNCER] Updated subscription secret %s for user %s (%d subs)", secretName, userID, len(subs))
-	return nil
-}
-
-// GetSecretName returns the secret name for a given user ID
-func (s *KubernetesSubscriptionSecretSyncer) GetSecretName(userID string) string {
-	return fmt.Sprintf("%s-%s", s.secretPrefix, sanitizeLabelValue(userID))
-}
-
-// GetSubscriptions reads all active subscriptions for a user from the Kubernetes Secret.
-// This implements notification.SubscriptionReader.
-func (s *KubernetesSubscriptionSecretSyncer) GetSubscriptions(userID string) ([]notification.Subscription, error) {
-	ctx := context.Background()
-	secretName := s.GetSecretName(userID)
-
-	secret, err := s.clientset.CoreV1().Secrets(s.namespace).Get(ctx, secretName, metav1.GetOptions{})
-	if err != nil {
-		if errors.IsNotFound(err) {
-			return []notification.Subscription{}, nil
+		if secret.Annotations == nil {
+			secret.Annotations = map[string]string{}
 		}
-		return nil, fmt.Errorf("failed to get subscription secret %s: %w", secretName, err)
-	}
-
-	data, ok := secret.Data["subscriptions.json"]
-	if !ok {
-		return []notification.Subscription{}, nil
-	}
-
-	var subs []notification.Subscription
-	if err := json.Unmarshal(data, &subs); err != nil {
-		return nil, fmt.Errorf("failed to unmarshal subscriptions from secret %s: %w", secretName, err)
-	}
-
-	log.Printf("[SUBSCRIPTION_SECRET_SYNCER] Read %d subscriptions for user %s from secret %s", len(subs), userID, secretName)
-	return subs, nil
-}
-
-// GetAllSubscriptions reads all active subscriptions from all Kubernetes Secrets
-// that have the notification-subscription label.
-// This implements notification.SubscriptionReader.
-func (s *KubernetesSubscriptionSecretSyncer) GetAllSubscriptions() ([]notification.Subscription, error) {
-	ctx := context.Background()
-
-	secretList, err := s.clientset.CoreV1().Secrets(s.namespace).List(ctx, metav1.ListOptions{
-		LabelSelector: "app.kubernetes.io/component=notification-subscription",
-	})
-	if err != nil {
-		return nil, fmt.Errorf("failed to list subscription secrets: %w", err)
-	}
-
-	var allSubs []notification.Subscription
-	for _, secret := range secretList.Items {
-		data, ok := secret.Data["subscriptions.json"]
-		if !ok {
-			continue
+		secret.Annotations[ownerKey] = id
+		secret.Annotations["agentapi.proxy/notification-revision"] = uuid.NewString()
+		secret.Data[key], err = json.Marshal(rows)
+		if err != nil {
+			return nil, "", err
 		}
-
-		var subs []notification.Subscription
-		if err := json.Unmarshal(data, &subs); err != nil {
-			log.Printf("[SUBSCRIPTION_SECRET_SYNCER] Warning: failed to unmarshal subscriptions from secret %s: %v", secret.Name, err)
-			continue
+		if missing {
+			secret, err = secrets.Create(ctx, secret, metav1.CreateOptions{})
+		} else {
+			secret, err = secrets.Update(ctx, secret, metav1.UpdateOptions{})
 		}
-
-		allSubs = append(allSubs, subs...)
+		if err != nil {
+			return nil, "", err
+		}
 	}
-
-	log.Printf("[SUBSCRIPTION_SECRET_SYNCER] Read %d total subscriptions from %d secrets", len(allSubs), len(secretList.Items))
-	return allSubs, nil
+	version := fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%s:%s:%s:%s", secret.UID, secret.ResourceVersion, secret.Annotations["agentapi.proxy/notification-revision"], secret.Data[key]))))
+	return rows, version, nil
 }

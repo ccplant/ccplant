@@ -36,7 +36,7 @@ func TestSlackWebAPIProxy(t *testing.T) {
 	cfg.SetSlackPosting(&entities.SlackPostingPolicy{SecretID: "secret", AllowWebAPI: true})
 	profile.SetConfig(cfg)
 	routes := &runtimeRouteRepo{route: &repositories.SessionRoute{
-		SessionID: "session", Generation: 1, RuntimeTokenHash: fmt.Sprintf("%x", sha256.Sum256([]byte("test-runtime-token"))),
+		SessionID: "session", UserID: "alice", Scope: "user", Generation: 1, RuntimeTokenHash: fmt.Sprintf("%x", sha256.Sum256([]byte("test-runtime-token"))),
 		Transport: repositories.SessionRouteTransportDirectRuntime, Status: entities.SessionStatusActive,
 	}}
 	controller := NewSlackPostingController(fake.NewSimpleClientset().CoreV1().ConfigMaps("test"),
