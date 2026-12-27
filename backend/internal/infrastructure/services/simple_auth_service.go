@@ -426,6 +426,10 @@ func (s *SimpleAuthService) validateAPIKey(ctx context.Context, apiKey string) (
 		if err := s.validateStoredPersonalKey(ctx, owner, apiKey); err != nil {
 			return nil, err
 		}
+		// A cached login may carry interactive Memory permissions. Personal keys predate v23.
+		limited := *user
+		limited.SetPermissions(entities.StripLegacyMemoryPermissions(user.Permissions()))
+		return &limited, nil
 	}
 	return user, nil
 }

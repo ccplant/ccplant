@@ -24,5 +24,5 @@ func InheritLegacySlackIdentityPermissions(perms []Permission, admin bool) []Per
 }
 
 func DefaultInteractiveResourcePermissions() []Permission {
-	return append(append(WorkspacePermissions(), SandboxPolicyPermissions()...), SlackIdentityPermissions()...)
+	return append(append(append(WorkspacePermissions(), SandboxPolicyPermissions()...), SlackIdentityPermissions()...), MemoryPermissions()...)
 }

@@ -785,6 +785,14 @@ func (r *Router) registerSessionProxyRoutes() {
 
 // registerConditionalRoutes registers routes based on server configuration
 func (r *Router) registerConditionalRoutes() error {
+	if r.server.GetPersistenceClient() != nil || r.server.kvStore != nil {
+		memory := controllers.MemoryController{Repo: repositories.NewMemoryRepository(r.server.GetApplicationKVStore(), r.server.namespace)}
+		r.echo.POST("/memories", memory.Save)
+		r.echo.GET("/memories", memory.Search)
+		r.echo.GET("/memories/:memoryId", memory.Read)
+		r.echo.PUT("/memories/:memoryId", memory.Change)
+		r.echo.DELETE("/memories/:memoryId", memory.Change)
+	}
 	// User info endpoint (requires authentication)
 	log.Printf("[ROUTES] Registering user info endpoint...")
 	r.echo.GET("/user/info", r.handlers.userController.GetUserInfo, auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
