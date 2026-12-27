@@ -1023,3 +1023,13 @@ func (s *Store) CommitManager(ctx context.Context, expected, next *core.Manager)
 	}
 	return err
 }
+
+func (s *Store) WithPoolLock(ctx context.Context, pool string, fn func(context.Context) error) error {
+	if pool == "" {
+		return core.ErrUnauthorized
+	}
+	// Use a distinct lock target from replication of the pool record itself.
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	return kvstore.WithRecordLock(ctx, s.kv, kvstore.Record{Kind: kvstore.KindSecret, Namespace: s.namespace, Key: "session-pool-policy-" + hashName(pool)}, fn)
+}

@@ -72,6 +72,13 @@ type managerOperationalStatus struct {
 // manage binding and managers which supply those pools. Manager status is
 // deliberately fetched live over the outbound control tunnel on every call.
 func (c *SessionPoolController) ListManageablePoolStatus(ctx echo.Context) error {
+	return runPoolOperation(c, ctx, ctx.Param("pool"), c.listManageablePoolStatus)
+}
+
+func (c *SessionPoolController) listManageablePoolStatus(ctx echo.Context, g poolGrant[poolCapacity]) error {
+	if !g.matches(c, ctx, ctx.Param("pool")) {
+		return poolDenied()
+	}
 	requestCtx := ctx.Request().Context()
 	var pools []*core.LogicalPool
 	var bindings []*core.Binding
@@ -85,11 +92,10 @@ func (c *SessionPoolController) ListManageablePoolStatus(ctx echo.Context) error
 	if err := group.Wait(); err != nil {
 		return sessionRunnerStoreError(err)
 	}
-	user := auth.GetUserFromContext(ctx)
 	manageable := make(map[string]bool)
 	visiblePools := make([]*core.LogicalPool, 0)
 	for _, pool := range pools {
-		if canManagePoolFromBindings(user, pool.Name, bindings) {
+		if g.actor.CanManagePool(pool.Name, bindings) {
 			manageable[pool.Name] = true
 			visiblePools = append(visiblePools, pool)
 		}
@@ -139,11 +145,39 @@ func (c *SessionPoolController) ListManageablePoolStatus(ctx echo.Context) error
 		}(&statuses[i])
 	}
 	wg.Wait()
+	// A tunnel round trip may outlive a management binding or supplier.
+	if !g.matches(c, ctx, "") {
+		return poolDenied()
+	}
+	if len(statuses) > 0 {
+		current, err := c.store.ListBindings(requestCtx, "")
+		if err != nil {
+			return sessionRunnerStoreError(err)
+		}
+		for _, pool := range visiblePools {
+			live, err := c.store.GetLogicalPool(requestCtx, pool.Name)
+			if err != nil || live == nil || !live.CreatedAt.Equal(pool.CreatedAt) || !g.actor.CanManagePool(pool.Name, current) {
+				return poolDenied()
+			}
+		}
+		for _, supplier := range suppliers {
+			if !manageable[supplier.Pool] {
+				continue
+			}
+			live, err := c.store.GetPoolSupplier(requestCtx, supplier.ManagerID, supplier.Pool)
+			if err != nil || live == nil || !live.CreatedAt.Equal(supplier.CreatedAt) || !live.UpdatedAt.Equal(supplier.UpdatedAt) {
+				return poolDenied()
+			}
+		}
+	}
 	return ctx.JSON(http.StatusOK, map[string]any{"session_pools": visiblePools, "session_managers": statuses})
 }
 
 func canManagePoolFromBindings(user *entities.User, pool string, bindings []*core.Binding) bool {
-	if user == nil || user.IsAdmin() {
+	if user == nil {
+		return false
+	}
+	if user.IsAdmin() {
 		return true
 	}
 	for _, binding := range bindings {
@@ -620,9 +654,9 @@ func (c *SessionPoolController) requireManageableManager(ctx echo.Context, manag
 	}
 	for _, supplier := range suppliers {
 		if supplier.Enabled && supplier.ManagerID == managerID {
-			if ok, checkErr := c.canManagePool(ctx.Request().Context(), auth.GetUserFromContext(ctx), supplier.Pool); checkErr != nil {
+			if bindings, checkErr := c.store.ListBindings(ctx.Request().Context(), supplier.Pool); checkErr != nil {
 				return sessionRunnerStoreError(checkErr)
-			} else if current, e := managerActor(ctx, op); ok && e == nil && grant.request == ctx.Request() && grant.id == ctx.Param("id") && grant.actor == current && grant.op == op {
+			} else if current, e := managerActor(ctx, op); actor.CanManagePool(supplier.Pool, bindings) && e == nil && grant.request == ctx.Request() && grant.id == ctx.Param("id") && grant.actor == current && grant.op == op {
 				return nil
 			}
 		}

@@ -237,6 +237,9 @@ func NewRouter(e *echo.Echo, server *Server) *Router {
 		controllers.WithRouteStatusEventBus(server.routeStatusBus),
 	}
 	var slackPostingController *controllers.SlackPostingController
+	if server.persistenceClient != nil {
+		sessionControllerOptions = append(sessionControllerOptions, controllers.WithGitHubWebhookRepository(repositories.NewKubernetesWebhookRepository(server.persistenceClient, server.namespace)))
+	}
 	if slackBotRepo != nil {
 		sessionControllerOptions = append(sessionControllerOptions, controllers.WithSlackBotRepository(slackBotRepo))
 		if server.sessionProfileRepo != nil && sqlPosting {
@@ -597,8 +600,7 @@ func (r *Router) registerCoreRoutes() error {
 		r.echo.GET("/internal/session-control/:sessionId/settings-secrets/:secretId", r.handlers.sessionSecretController.GetAuthorized)
 	}
 	if r.handlers.sessionPoolController != nil {
-		r.echo.GET("/available-session-pools", r.handlers.sessionPoolController.ListAvailablePools,
-			auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
+		r.echo.GET("/available-session-pools", r.handlers.sessionPoolController.ListAvailablePools, auth.RequirePermission(entities.PermissionSessionPoolAvailable, r.server.container.AuthService))
 		r.echo.POST("/internal/session-runners/register", r.handlers.sessionPoolController.RegisterRunner)
 		r.echo.GET("/internal/session-runners/allocations/next", r.handlers.sessionPoolController.ClaimRunnerAllocation)
 		r.echo.POST("/internal/session-runners/allocations/:sessionId/ack", r.handlers.sessionPoolController.AckRunnerAllocation)
@@ -913,14 +915,13 @@ func (r *Router) registerConditionalRoutes() error {
 	if r.handlers.sessionPoolController != nil {
 		admin := auth.RequirePermission(entities.PermissionAdmin, r.server.container.AuthService)
 		poolRead := auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService)
-		poolWrite := auth.RequirePermission(entities.PermissionSessionCreate, r.server.container.AuthService)
 		r.echo.POST("/session-managers/registration-tokens", r.handlers.sessionPoolController.IssueManagerRegistrationToken, auth.RequirePermission(entities.PermissionSessionManagerRegister, r.server.container.AuthService))
 		r.echo.POST("/session-managers/enroll", r.handlers.sessionPoolController.EnrollManager)
 		r.echo.GET("/session-managers", r.handlers.sessionPoolController.ListOwnedManagers, auth.RequirePermission(entities.PermissionSessionManagerList, r.server.container.AuthService))
-		r.echo.GET("/session-pools/status", r.handlers.sessionPoolController.ListManageablePoolStatus, poolRead)
 		r.echo.GET("/session-managers/:id/logs", r.handlers.sessionPoolController.GetManagerLogs, auth.RequirePermission(entities.PermissionSessionManagerLogs, r.server.container.AuthService))
 		r.echo.POST("/session-managers/:id/restart", r.handlers.sessionPoolController.RestartManager, auth.RequirePermission(entities.PermissionSessionManagerRestart, r.server.container.AuthService))
 		r.echo.POST("/session-managers/:id/upgrade", r.handlers.sessionPoolController.UpgradeManager, auth.RequirePermission(entities.PermissionSessionManagerUpgrade, r.server.container.AuthService))
+		r.echo.GET("/session-pools/status", r.handlers.sessionPoolController.ListManageablePoolStatus, auth.RequirePermission(entities.PermissionSessionPoolCapacity, r.server.container.AuthService))
 		r.echo.GET("/session-runners/:id/logs", r.handlers.sessionPoolController.GetRunnerLogs, poolRead)
 		r.echo.GET("/admin/session-runners", r.handlers.sessionPoolController.ListAdminRunners, admin)
 		r.echo.GET("/admin/session-managers/:id/logs", r.handlers.sessionPoolController.GetAdminManagerLogs, auth.RequirePermission(entities.PermissionSessionManagerAdminLogs, r.server.container.AuthService))
@@ -930,18 +931,18 @@ func (r *Router) registerConditionalRoutes() error {
 		r.echo.PATCH("/session-managers/:id", r.handlers.sessionPoolController.PatchOwnedManager, auth.RequirePermission(entities.PermissionSessionManagerUpdate, r.server.container.AuthService))
 		r.echo.DELETE("/session-managers/:id", r.handlers.sessionPoolController.DeleteOwnedManager, auth.RequirePermission(entities.PermissionSessionManagerDelete, r.server.container.AuthService))
 		r.echo.POST("/session-managers/:id/registration-token", r.handlers.sessionPoolController.RotateManagerRegistrationToken, auth.RequirePermission(entities.PermissionSessionManagerRotate, r.server.container.AuthService))
-		r.echo.POST("/session-pools", r.handlers.sessionPoolController.CreateLogicalPool, poolWrite)
-		r.echo.GET("/session-pools", r.handlers.sessionPoolController.ListPools, poolRead)
-		r.echo.PATCH("/session-pools/:pool", r.handlers.sessionPoolController.PatchLogicalPool, poolWrite)
-		r.echo.DELETE("/session-pools/:pool", r.handlers.sessionPoolController.DeleteLogicalPool, poolWrite)
-		r.echo.POST("/session-pools/:pool/bindings", r.handlers.sessionPoolController.CreateBinding, poolWrite)
-		r.echo.GET("/session-pools/:pool/bindings", r.handlers.sessionPoolController.ListBindings, poolRead)
-		r.echo.PATCH("/session-pools/:pool/bindings/:bindingId", r.handlers.sessionPoolController.PatchBinding, poolWrite)
-		r.echo.DELETE("/session-pools/:pool/bindings/:bindingId", r.handlers.sessionPoolController.DeleteBinding, poolWrite)
-		r.echo.POST("/session-pools/:pool/suppliers/:id", r.handlers.sessionPoolController.CreatePoolSupplier, poolWrite)
-		r.echo.GET("/session-pools/:pool/suppliers", r.handlers.sessionPoolController.ListPoolSuppliers, poolRead)
-		r.echo.PATCH("/session-pools/:pool/suppliers/:id", r.handlers.sessionPoolController.PatchPoolSupplier, poolWrite)
-		r.echo.DELETE("/session-pools/:pool/suppliers/:id", r.handlers.sessionPoolController.DeletePoolSupplier, poolWrite)
+		r.echo.POST("/session-pools", r.handlers.sessionPoolController.CreateLogicalPool, auth.RequirePermission(entities.PermissionSessionPoolCreate, r.server.container.AuthService))
+		r.echo.GET("/session-pools", r.handlers.sessionPoolController.ListPools, auth.RequirePermission(entities.PermissionSessionPoolList, r.server.container.AuthService))
+		r.echo.PATCH("/session-pools/:pool", r.handlers.sessionPoolController.PatchLogicalPool, auth.RequirePermission(entities.PermissionSessionPoolUpdate, r.server.container.AuthService))
+		r.echo.DELETE("/session-pools/:pool", r.handlers.sessionPoolController.DeleteLogicalPool, auth.RequirePermission(entities.PermissionSessionPoolDelete, r.server.container.AuthService))
+		r.echo.POST("/session-pools/:pool/bindings", r.handlers.sessionPoolController.CreateBinding, auth.RequirePermission(entities.PermissionSessionPoolBindingCreate, r.server.container.AuthService))
+		r.echo.GET("/session-pools/:pool/bindings", r.handlers.sessionPoolController.ListBindings, auth.RequirePermission(entities.PermissionSessionPoolBindingList, r.server.container.AuthService))
+		r.echo.PATCH("/session-pools/:pool/bindings/:bindingId", r.handlers.sessionPoolController.PatchBinding, auth.RequirePermission(entities.PermissionSessionPoolBindingUpdate, r.server.container.AuthService))
+		r.echo.DELETE("/session-pools/:pool/bindings/:bindingId", r.handlers.sessionPoolController.DeleteBinding, auth.RequirePermission(entities.PermissionSessionPoolBindingDelete, r.server.container.AuthService))
+		r.echo.POST("/session-pools/:pool/suppliers/:id", r.handlers.sessionPoolController.CreatePoolSupplier, auth.RequirePermission(entities.PermissionSessionPoolSupplierCreate, r.server.container.AuthService))
+		r.echo.GET("/session-pools/:pool/suppliers", r.handlers.sessionPoolController.ListPoolSuppliers, auth.RequirePermission(entities.PermissionSessionPoolSupplierList, r.server.container.AuthService))
+		r.echo.PATCH("/session-pools/:pool/suppliers/:id", r.handlers.sessionPoolController.PatchPoolSupplier, auth.RequirePermission(entities.PermissionSessionPoolSupplierUpdate, r.server.container.AuthService))
+		r.echo.DELETE("/session-pools/:pool/suppliers/:id", r.handlers.sessionPoolController.DeletePoolSupplier, auth.RequirePermission(entities.PermissionSessionPoolSupplierDelete, r.server.container.AuthService))
 	}
 
 	if r.handlers.googleOAuthController != nil {

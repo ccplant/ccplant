@@ -15,17 +15,18 @@ import (
 // ExecutionClaims authorizes a schedule, webhook, or SlackBot call to the normal session
 // creation API. It carries identity, not session configuration.
 type ExecutionClaims struct {
-	ScheduleID      string                 `json:"schedule_id,omitempty"`
-	SlackBotID      string                 `json:"slackbot_id,omitempty"`
-	WebhookID       string                 `json:"webhook_id,omitempty"`
-	TriggeredUserID string                 `json:"triggered_user_id,omitempty"`
-	ExecutionID     string                 `json:"execution_id"`
-	SessionID       string                 `json:"session_id"`
-	UserID          string                 `json:"user_id"`
-	Scope           entities.ResourceScope `json:"scope"`
-	TeamID          string                 `json:"team_id,omitempty"`
-	Teams           []string               `json:"teams,omitempty"`
-	ExpiresAt       int64                  `json:"expires_at"`
+	ScheduleID       string                 `json:"schedule_id,omitempty"`
+	SlackBotID       string                 `json:"slackbot_id,omitempty"`
+	WebhookID        string                 `json:"webhook_id,omitempty"`
+	WebhookTriggerID string                 `json:"webhook_trigger_id,omitempty"`
+	TriggeredUserID  string                 `json:"triggered_user_id,omitempty"`
+	ExecutionID      string                 `json:"execution_id"`
+	SessionID        string                 `json:"session_id"`
+	UserID           string                 `json:"user_id"`
+	Scope            entities.ResourceScope `json:"scope"`
+	TeamID           string                 `json:"team_id,omitempty"`
+	Teams            []string               `json:"teams,omitempty"`
+	ExpiresAt        int64                  `json:"expires_at"`
 }
 
 func SignExecutionToken(secret []byte, claims ExecutionClaims) (string, error) {
