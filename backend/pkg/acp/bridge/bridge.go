@@ -97,6 +97,8 @@ type Bridge struct {
 
 	subsMu       sync.Mutex
 	subs         []*subscriber
+	gatewayMu    sync.Mutex
+	gateway      gatewayChallenge
 	elicitations map[string]*pendingElicitation // guarded by subsMu
 
 	// Message history: every broadcast message is appended so that reconnecting
@@ -134,19 +136,20 @@ type Bridge struct {
 	chunkKind acp.SessionUpdateKind
 	chunkText strings.Builder
 
-	// Status tracking: "running" while a prompt is being processed or a
-	// non-terminal ACP AIR async task remains active, "stable" otherwise.
+	// Prompts, async tasks and native background children contribute to the
+	// session activity used by the proxy for idle suspension.
 	// Mirrors the agentapi status convention so the proxy can watch GET /events.
-	statusMu      sync.RWMutex
-	currentStatus string
-	activePrompts int
-	promptFailed  bool
-	asyncTasks    map[string]asyncTask // active tasks only
-	finishedTasks map[string]struct{}
-	taskHistory   map[[sha256.Size]byte]struct{}
-	statusSubsMu  sync.Mutex
-	statusSubs    []*statusSubscriber
-	lifecycle     *lifecycleGuard
+	statusMu            sync.RWMutex
+	currentStatus       string
+	activePrompts       int
+	promptFailed        bool
+	asyncTasks          map[string]asyncTask // active tasks only
+	backgroundSubagents map[string]struct{}  // live native children, keyed by child session ID
+	finishedTasks       map[string]struct{}
+	taskHistory         map[[sha256.Size]byte]struct{}
+	statusSubsMu        sync.Mutex
+	statusSubs          []*statusSubscriber
+	lifecycle           *lifecycleGuard
 }
 
 // SetHistoryFile restores prior raw bridge events and persists future events.
@@ -365,6 +368,7 @@ func New(client *acp.Client, sessionId string, verbose bool, outputFile string, 
 		taskStopCompletions: make(chan asyncTaskStopCompletion),
 		runDone:             make(chan struct{}),
 		asyncTasks:          make(map[string]asyncTask),
+		backgroundSubagents: make(map[string]struct{}),
 		finishedTasks:       make(map[string]struct{}),
 		taskHistory:         make(map[[sha256.Size]byte]struct{}),
 		lastUserMessageIdx:  -1,
@@ -647,7 +651,7 @@ func (b *Bridge) completePrompt(failed bool) {
 
 func (b *Bridge) updateActivityStatusLocked() {
 	status := "stable"
-	if b.activePrompts > 0 || len(b.asyncTasks) > 0 {
+	if b.activePrompts > 0 || len(b.asyncTasks) > 0 || len(b.backgroundSubagents) > 0 {
 		status = "running"
 	} else if b.promptFailed {
 		status = "error"
@@ -767,6 +771,8 @@ func (b *Bridge) finishAsyncTaskStop(id string) {
 // expose a terminal as an async task or only as a running tool call, depending
 // on the adapter version. Neither lifecycle may outlive the execution fence.
 func (b *Bridge) cancelOutstandingLifecycle() {
+	// Claude reports native child outcomes after session/cancel. Keep those
+	// children active until their terminal events reach the bridge.
 	b.statusMu.Lock()
 	for id, task := range b.asyncTasks {
 		b.finishAsyncTaskCancellationLocked(id, task)
@@ -919,9 +925,22 @@ func (b *Bridge) emitUpdateLocked(update acp.SessionUpdate) {
 			} `json:"state"`
 		}
 		if json.Unmarshal(event.Update, &child) == nil && child.Kind == "subagent_update" &&
-			child.ID != "" && !update.Replayed && (child.State.Status == "idle" || child.State.Status == "unknown") {
-			b.cancelPermissionsFor(child.ID)
-			b.cancelElicitationsFor(child.ID)
+			child.ID != "" && !update.Replayed {
+			ended := child.State.Status == "idle" || child.State.Status == "unknown"
+			if ended {
+				b.cancelPermissionsFor(child.ID)
+				b.cancelElicitationsFor(child.ID)
+			}
+			if update.BackgroundSubagent {
+				b.statusMu.Lock()
+				defer b.statusMu.Unlock()
+				defer b.updateActivityStatusLocked()
+				if ended {
+					delete(b.backgroundSubagents, child.ID)
+				} else if child.State.Status == "running" {
+					b.backgroundSubagents[child.ID] = struct{}{}
+				}
+			}
 		}
 	}
 	if update.Kind == acp.SessionUpdateKindCursorUpdate {
@@ -1144,6 +1163,11 @@ func (b *Bridge) SendPrompt(clientID json.RawMessage, prompt []acp.ContentBlock)
 	defer b.operationMu.RUnlock()
 	if b.rewindUncertain {
 		return errors.New("session rewind outcome is unknown")
+	}
+	b.gatewayMu.Lock()
+	defer b.gatewayMu.Unlock()
+	if b.gateway.Status == "submitting" {
+		return fmt.Errorf("gateway authentication is in progress")
 	}
 	b.updateMu.Lock()
 	defer b.updateMu.Unlock()

@@ -1,5 +1,5 @@
 import { permissionFromMessage, permissionSnapshot, type ACPPermission } from './acp-permission';
-import { terminalResultText, type ACPTerminalOutput } from './acp-terminal';
+import { DISPLAY_TERMINAL_METHOD, displayTerminalMessage, terminalResultText, type ACPTerminalOutput } from './acp-terminal';
 import { acpToolDiffs } from './acp-diff';
 import { acpPlanToMarkdown, planOperationMessage, type ACPPlanOperation } from './acp-plan';
 import { hasSessionFailureError, sessionEventMessage, type ACPSessionEvent } from './acp-session-events';
@@ -276,6 +276,7 @@ export interface ACPSessionInfo {
   supportsRewind?: boolean;
   cursors?: ACPCursor[];
   cursorForks?: boolean;
+  protocolVersion?: number;
   sessionId: string;
   status: string;
   model?: unknown;
@@ -445,6 +446,7 @@ export interface ACPInitializationSubscription extends EventSubscription {
 /** Callbacks for subscribeToACPSessionEvents. */
 export interface ACPSessionCallbacks {
   onRewind?: (cursorId: string) => void;
+  onSessionReset?: (sessionId: string) => void;
   /** Called for each complete or streaming agent message. */
   onMessage: (message: SessionMessage) => void;
   /** Called with additional text to append to an existing streaming message. */
@@ -604,6 +606,11 @@ function parseACPJSONRPCMessages(rawMsgs: ACPJSONRPCMessage[]): SessionMessage[]
   let streamingMsgId: number | null = null;
 
   for (const msg of rawMsgs) {
+    if (msg.method === DISPLAY_TERMINAL_METHOD) {
+      const message = displayTerminalMessage(msg.params, nextLocalId++);
+      if (message) result.push(message);
+      continue;
+    }
     if (msg.method === 'session/update') {
       const acpParams = msg.params as { sessionId: string; update: ACPSessionUpdate; time?: string; replayed?: boolean };
       const update = acpParams?.update;
@@ -3159,7 +3166,7 @@ export class AgentAPIProxyClient {
     _acpSessionId: string,
     userPromptIndex?: number
   ): Promise<ACPMessageHistoryResult> {
-    const query = userPromptIndex !== undefined ? `?userPromptIndex=${userPromptIndex}` : '';
+    const query = userPromptIndex !== undefined ? `&userPromptIndex=${userPromptIndex}` : '';
     const resp = await this.makeRequest<{
       messages: ACPJSONRPCMessage[];
       lastEventId?: number;
@@ -3167,7 +3174,7 @@ export class AgentAPIProxyClient {
       userPromptIndex?: number;
       userPrompts?: ACPUserPromptInfo[];
       lastSuccessfulRewindCursorId?: string;
-    }>(this.withACPFork(`/${sessionId}/messages${query}`));
+    }>(this.withACPFork(`/${sessionId}/messages?view=browser${query}`));
 
     const rawMessages = resp?.messages ?? [];
     const parsed = parseACPJSONRPCMessages(rawMessages);
@@ -3207,14 +3214,14 @@ export class AgentAPIProxyClient {
   ): EventSubscription {
     const isUsingProxy = this.baseURL.includes('/api/v1');
     const sseUrl = this.withACPFork(isUsingProxy
-      ? `/api/v1/${sessionId}/sse`
-      : `${this.baseURL}/${sessionId}/sse`);
+      ? `/api/v1/${sessionId}/sse?view=browser`
+      : `${this.baseURL}/${sessionId}/sse?view=browser`);
 
     if (this.debug) {
       console.log(`[AgentAPIProxy] ACP SSE subscribe: ${sseUrl}`);
     }
 
-    let nextLocalId = 1;
+    let nextLocalId = Date.now();
     // Track the current streaming agent message id (for chunk accumulation).
     let streamingMsgId: number | null = null;
     let streamingUserMsgId: number | null = null;
@@ -3263,6 +3270,21 @@ export class AgentAPIProxyClient {
         if (msg.method === '_ccplant/rewind_result') {
           const result = msg.params as { cursorId?: string; result?: ACPRewindResult };
           if (result?.cursorId && result.result?.rewound) callbacks.onRewind?.(result.cursorId);
+          return;
+        }
+
+        if (msg.method === 'session/baseline') {
+          const baseline = msg.params as { reset?: boolean; sessionId: string };
+          if (baseline.reset) {
+            streamingMsgId = streamingUserMsgId = null;
+            callbacks.onSessionReset?.(baseline.sessionId);
+          }
+          return;
+        }
+
+        if (msg.method === DISPLAY_TERMINAL_METHOD) {
+          const message = displayTerminalMessage(msg.params, nextLocalId++);
+          if (message) callbacks.onMessage(message);
           return;
         }
 

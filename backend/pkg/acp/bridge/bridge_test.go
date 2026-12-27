@@ -684,3 +684,37 @@ func TestLatestSnapshotIncludesSubagentsFromEarlierTurns(t *testing.T) {
 		t.Fatalf("latest snapshot = %s, lastEventID = %d", messages, lastEventID)
 	}
 }
+
+func TestBackgroundSubagentActivityTracksLiveGenerations(t *testing.T) {
+	b := New(nil, "root", false, "", false)
+	update := func(state string, replayed bool) {
+		b.emitUpdate(acp.SessionUpdate{
+			Kind:               acp.SessionUpdateKindSubagentEvent,
+			BackgroundSubagent: true,
+			Replayed:           replayed,
+			Subagent: &acp.SubagentEvent{
+				SessionID: "root",
+				Update:    json.RawMessage(`{"sessionUpdate":"subagent_update","sessionId":"child","state":{"state":"` + state + `"}}`),
+			},
+		})
+	}
+	checkStatus := func(want string) {
+		t.Helper()
+		if got := b.Status(); got != want {
+			t.Fatalf("status = %q, want %q", got, want)
+		}
+	}
+
+	update("running", true)
+	checkStatus("stable")
+	update("running", false)
+	update("running", false)
+	update("idle", true)
+	checkStatus("running")
+	update("unknown", false)
+	checkStatus("stable")
+	update("running", false)
+	checkStatus("running")
+	update("idle", false)
+	checkStatus("stable")
+}

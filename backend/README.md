@@ -489,3 +489,13 @@ default, with a maximum of 50. SQL backends page over an index of persisted
 audit events. The Kubernetes backend uses the API server's continuation
 token. The list omits Bash arguments and the UI fetches them only when an
 administrator opens the event details.
+
+### Opt-in ACP v2 runtime
+
+Start a native v2 session with `ccplant acp-server --negotiate-protocol --socket /absolute/path.sock -- <adapter>`. The selected adapter must advertise the v2 session capability. Pi and ordinary launches use v1. If the adapter selects v1 during negotiation, the runtime starts a fresh v1 connection.
+
+The runtime serves a single active conversation. `GET /session` returns its `sessionId`, current raw `state` (null when unconfirmed), latest lifecycle `baseline` result, initialize response and last committed `sequence`. `GET /messages` returns the current journal as JSON-RPC notifications. `GET /sse` streams the same notifications with increasing numeric SSE IDs. Reconnect with `Last-Event-ID` to receive only later entries. Each `session/baseline` starts a new foreground-state snapshot. A baseline with `reset: true` also replaces the current transcript. With `replay: true`, foreground state is synchronized after `replay_complete`.
+
+`POST /rpc` accepts v2 JSON-RPC for the current conversation. In addition to prompt, cancel and close, it supports resume and capability-gated fork. The runtime's `session/load` alias requests `session/resume` with `replayFrom: { "type": "start" }`. A full load replaces the current transcript after the adapter completes replay. A successful fork switches the runtime to the returned session ID and starts its transcript from the fork baseline. Clients can explicitly load that session to retrieve its retained history.
+
+The journal is stored beside `--history-file` with the suffix `.v2.json`, or beside `--session-file` (by default `{cwd}/.acp-session-id`) with that suffix. On restart, the runtime resumes the saved conversation and serves its durable history. An explicit full load refreshes adapter-retained history after an interruption. Starting with only a saved v1 session ID requests a full adapter replay. The opt-in runtime exposes native v2 payloads directly. Proxy and chat UI adoption are separate from this CLI path.

@@ -85,3 +85,35 @@ func TestAIRSubagentOwnershipAndOutcomes(t *testing.T) {
 		})
 	}
 }
+
+func TestAIRBackgroundSubagentsRequireClaudeAndPeerCapability(t *testing.T) {
+	for _, tt := range []struct {
+		profile AgentProfile
+		peer    string
+		want    bool
+	}{
+		{AgentProfileClaude, `"nativeSubagentSessions","backgroundSubagents"`, true},
+		{AgentProfileClaude, `"nativeSubagentSessions"`, false},
+		{AgentProfileCodex, `"nativeSubagentSessions","backgroundSubagents"`, false},
+	} {
+		c := NewClientWithAgentProfile(strings.NewReader(""), io.Discard, false, tt.profile)
+		c.negotiated.Meta = map[string]json.RawMessage{
+			"jetbrains": json.RawMessage(`{"air":{"version":1,"capabilities":[` + tt.peer + `]}}`),
+		}
+		c.setSessionRuntimeInfo("root", t.TempDir(), nil, nil)
+		spawn := json.RawMessage(`{"sessionUpdate":"subagent_spawned","subagentSessionId":"child"}`)
+		for _, replayed := range []bool{true, false} {
+			c.loadingSession.Store(replayed)
+			update, accepted := c.routeSessionUpdate("root", spawn)
+			require.True(t, accepted)
+			require.Equal(t, tt.want, update.BackgroundSubagent)
+			require.Equal(t, !replayed || !tt.want, c.CanInteractWithSession("child"))
+		}
+		for _, state := range []string{"completed", "failed", "cancelled", "disconnected"} {
+			raw := `{"sessionUpdate":"subagent_state_update","subagentSessionId":"child","state":"` + state + `"}`
+			update, accepted := c.routeSessionUpdate("root", json.RawMessage(raw))
+			require.True(t, accepted)
+			require.Equal(t, tt.want, update.BackgroundSubagent)
+		}
+	}
+}

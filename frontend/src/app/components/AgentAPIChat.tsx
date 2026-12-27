@@ -3,6 +3,7 @@
 import { visiblePlanMessages } from '../../lib/acp-plan';
 import ACPAsyncTaskCard from './ACPAsyncTaskCard';
 import { ACPSubagentTree } from './ACPSubagentTree';
+import { displayTerminalsByTool } from '../../lib/acp-terminal';
 import { sessionEventMessages } from '../../lib/acp-session-events';
 import { useState, useEffect, useRef, useCallback, useMemo, type ClipboardEvent, type ReactElement, type TouchEvent } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
@@ -505,6 +506,10 @@ function AgentAPIChatSession({ sessionId: propSessionId, forkId }: AgentAPIChatP
               // Shared callback object used for both normal ACP and early-ACP-fallback paths.
               const acpCallbacks = {
                   onRewind: refreshAfterRewind,
+                  onSessionReset: (id: string) => {
+                    setMessages([]);
+                    setACPInfo(info => ({ ...info, sessionId: id, status: info?.status ?? 'ready', protocolVersion: 2 }));
+                  },
                   onMessage: (msg: SessionMessage) => {
                     setMessages(prev => [...prev, msg]);
                   },
@@ -1046,6 +1051,7 @@ function AgentAPIChatSession({ sessionId: propSessionId, forkId }: AgentAPIChatP
     : 'text-yellow-600 dark:text-yellow-400';
   const connectionStatusDotClass = isConnectionStatusConnected ? 'bg-green-500' : 'bg-yellow-500';
   const tokenUsage = useMemo(() => getSessionTokenUsage(acpInfo, messages), [acpInfo, messages]);
+  const terminalsByTool = useMemo(() => displayTerminalsByTool(messages), [messages]);
   const timeline = useMemo(() => sessionEventMessages(visiblePlanMessages(messages)), [messages]);
   const relatedLinks = useMemo(() => getRelatedLinks(sessionAnnotations), [sessionAnnotations]);
   const [permissionState, setPermissionState] = useState<{ sessionId: string; requests: ACPPermission[] } | null>(null);
@@ -1692,7 +1698,7 @@ function AgentAPIChatSession({ sessionId: propSessionId, forkId }: AgentAPIChatP
 
     // Only act on hidden → visible transitions
     if (!isPageVisible || !wasHidden) return;
-    if (activeACPSessionId === undefined || !sessionId || !agentAPIRef.current) return;
+    if (activeACPSessionId === undefined || !sessionId || !agentAPIRef.current || acpInfo?.protocolVersion === 2) return;
 
     const reconnectACP = async () => {
       console.log('[ACP] Page became visible, refreshing messages and checking SSE connection...');
@@ -1838,7 +1844,7 @@ function AgentAPIChatSession({ sessionId: propSessionId, forkId }: AgentAPIChatP
     };
 
     reconnectACP();
-  }, [isPageVisible, activeACPSessionId, sessionId, acpServerEnabled, applyACPConfigOptions, receivePermission, refreshACPCursors, forkId, refreshAfterRewind]);
+  }, [isPageVisible, activeACPSessionId, acpInfo?.protocolVersion, sessionId, acpServerEnabled, applyACPConfigOptions, receivePermission, refreshACPCursors, forkId, refreshAfterRewind]);
 
   // Handle new messages and auto-scroll
   useEffect(() => {
@@ -2432,7 +2438,7 @@ function AgentAPIChatSession({ sessionId: propSessionId, forkId }: AgentAPIChatP
             const processedIds = new Set<number>();
 
             timeline.forEach((message) => {
-              if (message.subagent) return;
+              if (message.subagent || message.displayTerminal || message.displayTerminalRefs) return;
               if (message.asyncTask) {
                 const task = message.asyncTask;
                 renderedMessages.push(
@@ -2477,6 +2483,7 @@ function AgentAPIChatSession({ sessionId: propSessionId, forkId }: AgentAPIChatP
                     key={message.id}
                     message={message}
                     toolResult={toolResult}
+                    displayTerminals={terminalsByTool.get(message.toolUseId)}
                     formatTimestamp={formatTimestamp}
                     fontSettings={fontSettings}
                     isClaudeAgent={agentType === 'claude' || agentType === 'codex' || isACPAgentType(agentType)}

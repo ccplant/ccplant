@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -30,6 +31,7 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/modules/sessionttl"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	sessionuc "github.com/takutakahashi/agentapi-proxy/internal/usecases/session"
+	"github.com/takutakahashi/agentapi-proxy/pkg/acp"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
 	"github.com/takutakahashi/agentapi-proxy/pkg/executiontoken"
@@ -2366,6 +2368,9 @@ func (c *SessionController) runtimeSessionRoute(ctx echo.Context, lookup func(co
 
 // RouteToSession routes requests to the appropriate agentapi server instance.
 func (c *SessionController) RouteToSession(ctx echo.Context) error {
+	if path.Clean("/"+ctx.Param("*")) == acp.GatewayAuthBridgePath {
+		return echo.NewHTTPError(http.StatusNotFound)
+	}
 	if err := c.checkRestartHoldFor(ctx, c.canAccessRuntime); err != nil {
 		return err
 	}

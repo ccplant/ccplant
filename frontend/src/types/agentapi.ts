@@ -311,6 +311,8 @@ export interface SessionMessage {
   notice?: { title: string; severity: string; action?: { label: string; url: string } };
   fileChanges?: { id: string; paths: string[]; partial: boolean; unavailable: boolean };
   sessionFailure?: { id: string; revision: number; title: string; severity: 'warning' | 'error'; code: string; retryable: boolean };
+  displayTerminal?: import('../lib/acp-terminal').ACPDisplayTerminal;
+  displayTerminalRefs?: { toolCallId: string; ids: string[] };
   toolDiffUpdate?: { toolCallId: string; diffs: ACPDiff[] };
   diffs?: ACPDiff[];
   toolUseId?: string;

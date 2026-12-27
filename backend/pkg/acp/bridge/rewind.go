@@ -118,6 +118,11 @@ func (b *Bridge) Rewind(ctx context.Context, cursorID string) (acp.RewindResult,
 		return acp.RewindResult{Reason: "busy"}, nil
 	}
 	defer b.operationMu.Unlock()
+	b.gatewayMu.Lock()
+	defer b.gatewayMu.Unlock()
+	if b.gateway.Status == "submitting" {
+		return acp.RewindResult{Reason: "busy"}, nil
+	}
 	if b.rewindUncertain {
 		return acp.RewindResult{}, errors.New("session rewind outcome is unknown")
 	}
@@ -137,7 +142,7 @@ func (b *Bridge) Rewind(ctx context.Context, cursorID string) (acp.RewindResult,
 	}
 	b.statusMu.RLock()
 	busy := b.activePrompts > 0
-	background := len(b.asyncTasks) > 0 || len(b.lifecycle.runningToolCallIDs()) > 0
+	background := len(b.asyncTasks) > 0 || len(b.backgroundSubagents) > 0 || len(b.lifecycle.runningToolCallIDs()) > 0
 	b.statusMu.RUnlock()
 	if busy {
 		return acp.RewindResult{Reason: "busy"}, nil

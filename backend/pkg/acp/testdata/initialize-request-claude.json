@@ -1,6 +1,7 @@
 {
   "protocolVersion": 1,
   "clientCapabilities": {
+    "auth": {"_meta": {"gateway": true}},
     "subagents": {},
     "elicitation": {"form": {}, "url": {}},
     "fs": {
@@ -20,7 +21,7 @@
         "air": {
           "version": 1,
           "capabilities": [
-            "asyncTasks", "ccplantWorkspaceRewindV1", "recommendedValue", "sessionFailure", "diffPatch", "agentFileChangeReport", "customInstructions", "nativeSubagentSessions"
+            "asyncTasks", "ccplantWorkspaceRewindV1", "recommendedValue", "sessionFailure", "diffPatch", "agentFileChangeReport", "customInstructions", "nativeSubagentSessions", "backgroundSubagents"
           ]
         }
       },
