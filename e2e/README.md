@@ -44,6 +44,8 @@
 
 `api.integration.pprof-internal-only` は `E2E_PARAM_PPROF_URL` に指定した IPv4 ループバック URL でヒーププロファイルを取得します。Fly.io preview では API Machine 内で実行し、Kubernetes では Pod 内またはポートフォワード経由で実行できます。`E2E_TARGET_API_URL` には公開 API の URL、`E2E_PARAM_BACKEND_IP` にはテスト実行元から到達可能なバックエンドの非ループバック IP を指定します。`E2E_TARGET_FRONTEND_URL` を指定するとフロントの経路も検証します。Kubernetes で Pod IP からの取得も検証する場合は `E2E_PARAM_EXPECT_POD_PPROF=true` を指定します。HTTP リクエストは認証情報を送信せず、シナリオはリソースを作成しません。
 
+`api.auth.api-token-permissions` は一時チームと短期トークンを作成し、発行時の権限上限、スコープ分離、管理者要件、メタデータの機密性、失効を検証します。チームとトークンは終了時に削除します。
+
 `api.settings.team-permissions` は一時チームを2件作り、所有者の操作、チーム限定トークンの一覧・参照範囲、旧権限のみの拒否、GitHub 連携拒否とトークン失効を検証します。終了時に一時トークンとチームを削除します。
 
 `api.settings.team-creator-access` はチーム、Session Profile、Credentials の操作権限を明示した一時個人トークンを発行し、同じ非管理者トークンでチーム作成直後の所属と admin ロール、チーム名の変更、チームの Session Profile の作成・削除、Settings と Credentials の保存・取得・削除、チーム削除後の所属解除と Settings・Credentials の読み書き拒否を確認します。検証用のリソースは終了時に削除します。

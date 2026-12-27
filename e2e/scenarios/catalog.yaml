@@ -402,6 +402,13 @@ scenarios:
       manager_id: ""
       auth_challenge_fixture: false
       manager_namespace: ""
+  - id: api.auth.api-token-permissions
+    category: auth
+    description: 個人・チーム API トークンの権限上限、越境拒否、管理者要件、メタデータと失効を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestAPITokenPermissions
+    timeout: 3m
   - id: api.auth.token-state-machine
     category: auth
     description: API tokenのvalid、期限到達、revoke/delete後の継続拒否を直接検証する

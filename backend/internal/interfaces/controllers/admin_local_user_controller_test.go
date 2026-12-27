@@ -148,6 +148,19 @@ func TestAdminLocalUserEncryptedTokenBoundary(t *testing.T) {
 		return string(user.ID)
 	}
 	id, other := create("fixture"), create("other")
+	// UUID delegation authorizes storage access only. A named administrator
+	// without the default session permissions may not mint those permissions.
+	limited := admin.Clone()
+	limited.SetPermissions([]entities.Permission{entities.PermissionAdmin, entities.PermissionLocalUserTokenCreate})
+	limited.MarkNamedAPIToken()
+	denied, _ := localUserContext(t, http.MethodPost, "/admin/users/"+id+"/api-tokens", map[string]string{"name": "blocked"}, limited, []string{"id"}, []string{id})
+	var deniedErr *echo.HTTPError
+	require.ErrorAs(t, c.CreateToken(denied), &deniedErr)
+	require.Equal(t, http.StatusForbidden, deniedErr.Code)
+	rows, err := tokens.ListByOwner(context.Background(), entities.UserID(id))
+	require.NoError(t, err)
+	require.Empty(t, rows)
+
 	ctx, rec := localUserContext(t, http.MethodPost, "/admin/users/"+id+"/api-tokens", map[string]any{"name": "test", "permissions": []string{"local_user:read"}}, admin, []string{"id"}, []string{id})
 	require.NoError(t, c.CreateToken(ctx))
 	var token createLocalUserTokenResponse

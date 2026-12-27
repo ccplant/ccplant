@@ -552,7 +552,7 @@ func TestAPITokenSandboxDomainPermissionVersion(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "org/team", restored.TeamID())
 		if version == sandboxDomainPermissionVersion {
-			want := entities.InheritLegacyStoragePermissions(entities.InheritLegacyTeamPermissions(entities.InheritLegacySharePermissions(permissions), false))
+			want := entities.InheritLegacyStoragePermissions(entities.InheritLegacyTeamPermissions(entities.InheritLegacySharePermissions(entities.InheritLegacyAPITokenPermissions(permissions, false)), false))
 			want = entities.InheritLegacyGoogleConnectionPermissions(want, false)
 			want = entities.InheritLegacySessionSecretPermissions(want, false)
 			want = entities.InheritLegacyCredentialPermissions(want, false)
@@ -968,6 +968,45 @@ func TestGoogleConnectionPermissionVersion(t *testing.T) {
 					want = slices.Contains(meta.Permissions, string(entities.GoogleConnectionLegacyPermission(p)))
 				}
 				require.Equal(t, want, tok.HasPermission(p), "v%d mask=%d %s", version, mask, p)
+			}
+		}
+	}
+}
+
+func TestAPITokenManagementVersion(t *testing.T) {
+	repo := NewKubernetesAPITokenRepository(fake.NewSimpleClientset(), "test")
+	secret, err := repo.toSecret(newTestPersonalToken("caller", "fixture-token"))
+	require.NoError(t, err)
+	var m apiTokenMetadataJSON
+	require.NoError(t, json.Unmarshal(secret.Data[SecretKeyAPITokenMetadata], &m))
+	require.Equal(t, 18, m.PermissionVersion)
+	for v := 0; v <= 18; v++ {
+		m.PermissionVersion = v
+		for _, scope := range []string{"user", "team"} {
+			m.Scope = scope
+			m.TeamID = ""
+			if scope == "team" {
+				m.TeamID = "org/team"
+			}
+			for _, legacy := range []string{"session:read", "session:create", "session:delete", "admin"} {
+				m.Permissions = []string{legacy, "api_token:revoke"}
+				secret.Data[SecretKeyAPITokenMetadata], err = json.Marshal(m)
+				require.NoError(t, err)
+				restored, err := repo.fromSecret(secret)
+				require.NoError(t, err)
+				require.Equal(t, v < 18, restored.HasLegacyAPITokenPermissions())
+				for _, op := range entities.APITokenPermissions() {
+					want := v == 18 && op == entities.PermissionAPITokenRevoke
+					if v < 18 {
+						switch op {
+						case entities.PermissionAPITokenIssue:
+							want = legacy == "session:create"
+						case entities.PermissionAPITokenList, entities.PermissionAPITokenRead, entities.PermissionAPITokenRevoke:
+							want = legacy == "session:read"
+						}
+					}
+					require.Equal(t, want, restored.HasPermission(op), "v%d %s %s %s", v, scope, legacy, op)
+				}
 			}
 		}
 	}

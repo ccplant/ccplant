@@ -386,7 +386,9 @@ func attachStoragePrincipal(c echo.Context, authzCtx *AuthorizationContext) {
 			if info := user.GitHubInfo(); info != nil {
 				actor.snapshot.githubTeams = slices.Clone(info.Teams())
 			}
-			for _, p := range entities.TeamPermissions() {
+			actor.snapshot.tokenService = authzCtx.IsServiceAccount()
+			actor.snapshot.tokenDelegation = user.TokenDelegationCheck()
+			for _, p := range append(entities.APITokenPermissions(), entities.TeamPermissions()...) {
 				if user.HasPermission(p) {
 					actor.snapshot.permissions = append(actor.snapshot.permissions, p)
 				}
