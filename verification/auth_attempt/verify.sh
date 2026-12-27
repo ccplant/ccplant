@@ -45,7 +45,7 @@ check reservation ExclusiveSave ExclusiveSave
 check release-on-error ExclusiveSave ExclusiveSave
 # The independent boundary model checks substitution at issuance and retry.
 cp "$root/verification/auth_attempt/CodexGrant.tla" .
-for field in none request owner scope attempt manager operation; do
+for field in none request owner scope attempt manager provider payload operation; do
   cat > CodexGrant.cfg <<CFG
 CONSTANT Broken = "$field"
 INIT Init
@@ -66,4 +66,4 @@ CFG
 done
 
 cd "$root/backend"
-mise x go@1.26.11 -- go test ./internal/interfaces/controllers ./internal/infrastructure/repositories -run '^Test(CodexDeviceAuth|DeviceAuth|AntigravityAuth|AuthAttempt|CodexAuthAttempt)' -count=1 -timeout 1m
+mise x go@1.26.11 -- go test ./pkg/auth ./internal/interfaces/controllers ./internal/infrastructure/repositories -run '^Test(CodexDeviceAuth|DeviceAuth|Antigravity|AuthAttempt|CodexAuthAttempt)' -count=1 -timeout 1m

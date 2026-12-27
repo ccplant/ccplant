@@ -1,11 +1,13 @@
 package addon
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"net/http"
 	"sort"
 
 	"github.com/labstack/echo/v4"
-	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
+	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/pkg/config"
 )
 
@@ -19,6 +21,7 @@ type Catalog struct {
 }
 
 type CatalogEntry struct {
+	Revision     string                 `json:"revision"`
 	Name         string                 `json:"name"`
 	DisplayName  string                 `json:"display_name"`
 	Description  string                 `json:"description,omitempty"`
@@ -54,7 +57,11 @@ func (c *Catalog) WithSystemRepository(repository SystemAddonRepository) *Catalo
 }
 
 func (c *Catalog) List(ctx echo.Context) error {
-	user := auth.GetUserFromContext(ctx)
+	g, err := authorize(ctx.Request().Context(), entities.PermissionAddonCatalogList, "", "")
+	if err != nil {
+		return err
+	}
+	admin := g.actor.StorageIdentity().Admin
 	entries := make([]CatalogEntry, 0, len(c.addons))
 	operatorOrigins := make(map[string]struct{}, len(c.addons))
 	for name, configured := range c.addons {
@@ -66,19 +73,19 @@ func (c *Catalog) List(ctx echo.Context) error {
 		if access == "" {
 			access = "authenticated"
 		}
-		if access == "admin" && (user == nil || !user.IsAdmin()) {
+		if access == "admin" && !admin {
 			continue
 		}
 		capabilities := append([]string(nil), configured.Capabilities...)
 		sort.Strings(capabilities)
 		entries = append(entries, CatalogEntry{
-			Name: name, DisplayName: configured.DisplayName, Description: configured.Description,
+			Revision: executionTarget{scope: "static", origin: configured.UIOrigin, digest: configured.ManifestDigest}.revision(name), Name: name, DisplayName: configured.DisplayName, Description: configured.Description,
 			Publisher: configured.Publisher, IconURL: configured.IconURL, UIOrigin: configured.UIOrigin,
 			EntryURL: "/addons/" + name, Access: access, Capabilities: capabilities, TagPolicy: configured.TagPolicy, Scope: "operator",
 		})
 	}
 	if c.systemRepository != nil {
-		registered, err := c.systemRepository.List(ctx.Request().Context())
+		registered, err := c.systemRepository.List(ctx.Request().Context(), g)
 		if err != nil {
 			return echo.NewHTTPError(http.StatusInternalServerError, "failed to list system addons").SetInternal(err)
 		}
@@ -92,30 +99,26 @@ func (c *Catalog) List(ctx echo.Context) error {
 				continue
 			}
 			operatorOrigins[addon.UIOrigin] = struct{}{}
-			if !addon.Enabled || addon.ManifestDigest == "" || (addon.Access == "admin" && (user == nil || !user.IsAdmin())) {
+			if !addon.Enabled || addon.ManifestDigest == "" || (addon.Access == "admin" && !admin) {
 				continue
 			}
 			capabilities := append([]string(nil), addon.Capabilities...)
 			sort.Strings(capabilities)
 			entries = append(entries, CatalogEntry{
-				Name: addon.Name, DisplayName: addon.DisplayName, Description: addon.Description,
+				Revision: systemTarget(addon).revision(addon.Name), Name: addon.Name, DisplayName: addon.DisplayName, Description: addon.Description,
 				Publisher: addon.Publisher, IconURL: addon.IconURL, UIOrigin: addon.UIOrigin,
 				EntryURL: "/addons/" + addon.Name, Access: addon.Access, Capabilities: capabilities,
-				TagPolicy: addon.TagPolicy, Scope: "operator", Manageable: user != nil && user.IsAdmin(),
+				TagPolicy: addon.TagPolicy, Scope: "operator", Manageable: admin && (g.actor.HasPermission(entities.PermissionSystemAddonUpdate) || g.actor.HasPermission(entities.PermissionSystemAddonDelete)),
 			})
 		}
 	}
 	if c.teamRepository != nil {
-		authz := auth.GetAuthorizationContext(ctx)
-		if authz == nil {
-			return echo.NewHTTPError(http.StatusUnauthorized)
-		}
-		registered, err := c.teamRepository.List(ctx.Request().Context(), authz.TeamScope.Teams, false)
+		registered, err := c.teamRepository.List(ctx.Request().Context(), g)
 		if err != nil {
 			return echo.NewHTTPError(http.StatusInternalServerError, "failed to list team addons").SetInternal(err)
 		}
 		for _, addon := range registered {
-			if !addon.Enabled || addon.ManifestDigest == "" || !canReadTeamAddon(authz, addon.TeamID) {
+			if !addon.Enabled || addon.ManifestDigest == "" || !g.member(addon.TeamID) {
 				continue
 			}
 			if _, operatorOwned := operatorOrigins[addon.UIOrigin]; operatorOwned {
@@ -124,10 +127,10 @@ func (c *Catalog) List(ctx echo.Context) error {
 			capabilities := append([]string(nil), addon.Capabilities...)
 			sort.Strings(capabilities)
 			entries = append(entries, CatalogEntry{
-				Name: addon.ID, DisplayName: addon.DisplayName, Description: addon.Description,
+				Revision: teamTarget(addon).revision(addon.ID), Name: addon.ID, DisplayName: addon.DisplayName, Description: addon.Description,
 				Publisher: addon.TeamID, UIOrigin: addon.UIOrigin, EntryURL: "/addons/" + addon.ID,
 				Access: "authenticated", Capabilities: capabilities, TagPolicy: addon.TagPolicy, Scope: "team", TeamID: addon.TeamID,
-				Manageable: canUpdateTeamAddon(authz, addon.TeamID) || canDeleteTeamAddon(authz, addon.TeamID),
+				Manageable: g.actor.HasPermission(entities.PermissionTeamAddonUpdate) || g.actor.HasPermission(entities.PermissionTeamAddonDelete),
 			})
 		}
 	}
@@ -140,69 +143,96 @@ func (c *Catalog) List(ctx echo.Context) error {
 // authority from an older approval.
 func (c *Catalog) ValidateManifest(ctx echo.Context) error {
 	name := ctx.Param("name")
-	origin, digest, found, err := c.approvedManifest(ctx, name)
+	g, err := authorize(ctx.Request().Context(), entities.PermissionAddonExecute, name, "")
 	if err != nil {
 		return err
 	}
-	if !found || digest == "" {
+	target, err := c.approvedManifest(ctx, g)
+	if err != nil {
+		return err
+	}
+	if target.digest == "" {
 		return echo.NewHTTPError(http.StatusNotFound, "addon is unavailable or has no approved permission manifest")
 	}
-	manifest, resolveErr := c.manifestResolver.Resolve(ctx.Request().Context(), origin)
-	if resolveErr != nil {
-		return echo.NewHTTPError(http.StatusBadGateway, resolveErr.Error())
+	manifest, err := c.manifestResolver.Resolve(ctx.Request().Context(), target.origin)
+	if err != nil {
+		return echo.NewHTTPError(http.StatusBadGateway, err.Error())
 	}
-	if manifest.Digest != digest {
-		return ctx.JSON(http.StatusConflict, map[string]interface{}{
-			"message":  "addon permissions changed and must be approved again",
-			"manifest": manifest,
-		})
+	current, err := c.approvedManifest(ctx, g)
+	if err != nil {
+		return err
 	}
-	return ctx.JSON(http.StatusOK, map[string]interface{}{"valid": true, "manifest_digest": digest})
+	if current != target {
+		return echo.NewHTTPError(http.StatusConflict, "addon changed during validation")
+	}
+	if manifest.Digest != target.digest {
+		return ctx.JSON(http.StatusConflict, map[string]any{"message": "addon permissions changed and must be approved again", "manifest": manifest})
+	}
+	return ctx.JSON(http.StatusOK, map[string]any{"valid": true, "manifest_digest": target.digest, "revision": target.revision(name)})
 }
 
-func (c *Catalog) approvedManifest(ctx echo.Context, name string) (string, string, bool, error) {
-	user := auth.GetUserFromContext(ctx)
-	if configured, ok := c.addons[name]; ok && configured.Enabled {
-		if configured.Access != "admin" || (user != nil && user.IsAdmin()) {
-			return configured.UIOrigin, configured.ManifestDigest, true, nil
-		}
+type executionTarget struct {
+	scope, team, origin, digest string
+	version                     int64
+}
+
+func (c *Catalog) approvedManifest(ctx echo.Context, g readGrant) (executionTarget, error) {
+	if !g.allows(ctx.Request().Context(), entities.PermissionAddonExecute) || g.id == "" {
+		return executionTarget{}, echo.NewHTTPError(http.StatusForbidden)
 	}
-	operatorOrigins := map[string]struct{}{}
-	for _, configured := range c.addons {
-		if configured.Enabled {
-			operatorOrigins[configured.UIOrigin] = struct{}{}
+	admin := g.actor.StorageIdentity().Admin
+	if a, ok := c.addons[g.id]; ok {
+		if a.Enabled && (a.Access != "admin" || admin) {
+			return executionTarget{scope: "static", origin: a.UIOrigin, digest: a.ManifestDigest}, nil
+		}
+		return executionTarget{}, nil
+	}
+	origins := map[string]bool{}
+	for _, a := range c.addons {
+		if a.Enabled {
+			origins[a.UIOrigin] = true
 		}
 	}
 	if c.systemRepository != nil {
-		addons, err := c.systemRepository.List(ctx.Request().Context())
+		registered, err := c.systemRepository.List(ctx.Request().Context(), g)
 		if err != nil {
-			return "", "", false, echo.NewHTTPError(http.StatusInternalServerError, "failed to load system addon").SetInternal(err)
+			return executionTarget{}, echo.NewHTTPError(http.StatusInternalServerError, "failed to load system addon").SetInternal(err)
 		}
-		for _, addon := range addons {
-			operatorOrigins[addon.UIOrigin] = struct{}{}
-			if addon.Name == name && addon.Enabled && (addon.Access != "admin" || (user != nil && user.IsAdmin())) {
-				return addon.UIOrigin, addon.ManifestDigest, true, nil
+		for _, a := range registered {
+			if _, reserved := c.addons[a.Name]; reserved || origins[a.UIOrigin] {
+				continue
+			}
+			origins[a.UIOrigin] = true
+			if a.Name == g.id {
+				if a.Enabled && (a.Access != "admin" || admin) {
+					return systemTarget(a), nil
+				}
+				return executionTarget{}, nil
 			}
 		}
 	}
-	if c.teamRepository == nil {
-		return "", "", false, nil
-	}
-	authz := auth.GetAuthorizationContext(ctx)
-	if authz == nil {
-		return "", "", false, echo.NewHTTPError(http.StatusUnauthorized)
-	}
-	addons, err := c.teamRepository.List(ctx.Request().Context(), authz.TeamScope.Teams, false)
-	if err != nil {
-		return "", "", false, echo.NewHTTPError(http.StatusInternalServerError, "failed to load team addon").SetInternal(err)
-	}
-	for _, addon := range addons {
-		if addon.ID == name && addon.Enabled && canReadTeamAddon(authz, addon.TeamID) {
-			if _, reserved := operatorOrigins[addon.UIOrigin]; reserved {
-				return "", "", false, nil
+	if c.teamRepository != nil {
+		registered, err := c.teamRepository.List(ctx.Request().Context(), g)
+		if err != nil {
+			return executionTarget{}, echo.NewHTTPError(http.StatusInternalServerError, "failed to load team addon").SetInternal(err)
+		}
+		for _, a := range registered {
+			if a.ID == g.id && a.Enabled && !origins[a.UIOrigin] && g.member(a.TeamID) {
+				return teamTarget(a), nil
 			}
-			return addon.UIOrigin, addon.ManifestDigest, true, nil
 		}
 	}
-	return "", "", false, nil
+	return executionTarget{}, nil
+}
+
+func systemTarget(a *SystemAddon) executionTarget {
+	return executionTarget{scope: "system", origin: a.UIOrigin, digest: a.ManifestDigest, version: a.version}
+}
+func teamTarget(a *TeamAddon) executionTarget {
+	return executionTarget{scope: "team", team: a.TeamID, origin: a.UIOrigin, digest: a.ManifestDigest, version: a.version}
+}
+
+// The shell must load exactly the registration it saw in the catalog.
+func (t executionTarget) revision(name string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%q:%q:%q:%q:%q:%d", name, t.scope, t.team, t.origin, t.digest, t.version))))
 }

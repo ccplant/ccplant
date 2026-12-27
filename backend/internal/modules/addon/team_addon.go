@@ -14,9 +14,9 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
+	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/kvstore"
-	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
-	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
+
 	"github.com/takutakahashi/agentapi-proxy/pkg/config"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -48,11 +48,12 @@ type TeamAddon struct {
 }
 
 type TeamAddonRepository interface {
-	Create(context.Context, *TeamAddon) error
-	Get(context.Context, string) (*TeamAddon, error)
-	List(context.Context, []string, bool) ([]*TeamAddon, error)
-	Update(context.Context, *TeamAddon) error
-	Delete(context.Context, *TeamAddon) error
+	Create(context.Context, *TeamAddon, mutationGrant[createOp]) error
+	Get(context.Context, readGrant) (*TeamAddon, error)
+	OriginUsed(context.Context, readGrant, string) (bool, error)
+	List(context.Context, readGrant) ([]*TeamAddon, error)
+	Update(context.Context, *TeamAddon, mutationGrant[updateOp]) error
+	Delete(context.Context, *TeamAddon, mutationGrant[deleteOp]) error
 }
 
 type KVTeamAddonRepository struct {
@@ -64,7 +65,10 @@ func NewKVTeamAddonRepository(store kvstore.Store, namespace string) *KVTeamAddo
 	return &KVTeamAddonRepository{store: store, namespace: namespace}
 }
 
-func (r *KVTeamAddonRepository) Create(ctx context.Context, addon *TeamAddon) error {
+func (r *KVTeamAddonRepository) Create(ctx context.Context, addon *TeamAddon, grant mutationGrant[createOp]) error {
+	if !grant.matches(ctx, addon) {
+		return echo.NewHTTPError(http.StatusForbidden)
+	}
 	record, err := r.record(addon)
 	if err != nil {
 		return err
@@ -77,7 +81,11 @@ func (r *KVTeamAddonRepository) Create(ctx context.Context, addon *TeamAddon) er
 	return nil
 }
 
-func (r *KVTeamAddonRepository) Get(ctx context.Context, id string) (*TeamAddon, error) {
+func (r *KVTeamAddonRepository) Get(ctx context.Context, g readGrant) (*TeamAddon, error) {
+	if g.id == "" || !g.allows(ctx, entities.PermissionTeamAddonUpdate, entities.PermissionTeamAddonDelete) {
+		return nil, echo.NewHTTPError(http.StatusForbidden)
+	}
+	id := g.id
 	records, err := r.store.List(ctx, kvstore.Query{Kind: kvstore.KindConfigMap, Namespace: r.namespace, LabelSelector: teamAddonLabel + "=true", KeyPrefix: teamAddonRecordPrefix})
 	if err != nil {
 		return nil, err
@@ -88,13 +96,40 @@ func (r *KVTeamAddonRepository) Get(ctx context.Context, id string) (*TeamAddon,
 			return nil, decodeErr
 		}
 		if addon.ID == id {
+			if !g.member(addon.TeamID) {
+				return nil, echo.NewHTTPError(http.StatusForbidden)
+			}
 			return addon, nil
 		}
 	}
 	return nil, nil
 }
 
-func (r *KVTeamAddonRepository) List(ctx context.Context, teamIDs []string, allowAll bool) ([]*TeamAddon, error) {
+func (r *KVTeamAddonRepository) OriginUsed(ctx context.Context, g readGrant, origin string) (bool, error) {
+	if !g.allows(ctx, entities.PermissionSystemAddonCreate, entities.PermissionSystemAddonUpdate) {
+		return false, echo.NewHTTPError(http.StatusForbidden)
+	}
+	records, err := r.store.List(ctx, kvstore.Query{Kind: kvstore.KindConfigMap, Namespace: r.namespace, LabelSelector: teamAddonLabel + "=true", KeyPrefix: teamAddonRecordPrefix})
+	if err != nil {
+		return false, err
+	}
+	for _, record := range records {
+		addon, err := decodeTeamAddon(record)
+		if err != nil {
+			return false, err
+		}
+		if addon.UIOrigin == origin {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (r *KVTeamAddonRepository) List(ctx context.Context, g readGrant) ([]*TeamAddon, error) {
+	if !g.allows(ctx, entities.PermissionTeamAddonList, entities.PermissionAddonCatalogList, entities.PermissionAddonExecute) {
+		return nil, echo.NewHTTPError(http.StatusForbidden)
+	}
+	teamIDs := g.teams()
 	records, err := r.store.List(ctx, kvstore.Query{Kind: kvstore.KindConfigMap, Namespace: r.namespace, LabelSelector: teamAddonLabel + "=true", KeyPrefix: teamAddonRecordPrefix})
 	if err != nil {
 		return nil, err
@@ -109,10 +144,8 @@ func (r *KVTeamAddonRepository) List(ctx context.Context, teamIDs []string, allo
 		if decodeErr != nil {
 			return nil, decodeErr
 		}
-		if !allowAll {
-			if _, ok := teams[addon.TeamID]; !ok {
-				continue
-			}
+		if _, ok := teams[addon.TeamID]; !ok {
+			continue
 		}
 		result = append(result, addon)
 	}
@@ -125,7 +158,10 @@ func (r *KVTeamAddonRepository) List(ctx context.Context, teamIDs []string, allo
 	return result, nil
 }
 
-func (r *KVTeamAddonRepository) Update(ctx context.Context, addon *TeamAddon) error {
+func (r *KVTeamAddonRepository) Update(ctx context.Context, addon *TeamAddon, grant mutationGrant[updateOp]) error {
+	if !grant.matches(ctx, addon) {
+		return echo.NewHTTPError(http.StatusForbidden)
+	}
 	record, err := r.record(addon)
 	if err != nil {
 		return err
@@ -139,7 +175,10 @@ func (r *KVTeamAddonRepository) Update(ctx context.Context, addon *TeamAddon) er
 	return nil
 }
 
-func (r *KVTeamAddonRepository) Delete(ctx context.Context, addon *TeamAddon) error {
+func (r *KVTeamAddonRepository) Delete(ctx context.Context, addon *TeamAddon, grant mutationGrant[deleteOp]) error {
+	if !grant.matches(ctx, addon) {
+		return echo.NewHTTPError(http.StatusForbidden)
+	}
 	return r.store.Delete(ctx, kvstore.KindConfigMap, r.namespace, teamAddonRecordName(addon.UIOrigin), addon.version)
 }
 
@@ -171,6 +210,10 @@ func decodeTeamAddon(record kvstore.Record) (*TeamAddon, error) {
 	var addon TeamAddon
 	if err := json.Unmarshal([]byte(object.Data[teamAddonDataKey]), &addon); err != nil {
 		return nil, fmt.Errorf("decode team addon %s: %w", record.Key, err)
+	}
+	digest := sha256.Sum256([]byte(addon.TeamID))
+	if addon.TeamID == "" || addon.ID == "" || record.Key != teamAddonRecordName(addon.UIOrigin) || record.Labels[teamAddonLabel] != "true" || record.Labels[teamAddonTeamLabel] != hex.EncodeToString(digest[:])[:16] || !record.MatchesOwnerScope("team:"+addon.TeamID) {
+		return nil, errors.New("invalid team addon ownership")
 	}
 	addon.version = record.Version
 	return &addon, nil
@@ -208,20 +251,7 @@ func (c *TeamAddonController) WithManifestResolver(resolver ManifestResolver) *T
 }
 
 func (c *TeamAddonController) DiscoverManifest(ctx echo.Context) error {
-	return discoverManifest(ctx, c.manifestResolver, func(request manifestDiscoveryRequest) error {
-		authz := auth.GetAuthorizationContext(ctx)
-		if authz == nil {
-			return echo.NewHTTPError(http.StatusUnauthorized)
-		}
-		teamID := strings.TrimSpace(request.TeamID)
-		if teamID == "" {
-			return echo.NewHTTPError(http.StatusBadRequest, "team_id is required")
-		}
-		if !canCreateTeamAddon(authz, teamID) {
-			return echo.NewHTTPError(http.StatusForbidden, "team creation denied")
-		}
-		return nil
-	})
+	return discoverManifest(ctx, c.manifestResolver, entities.PermissionTeamAddonDiscover)
 }
 
 func (c *TeamAddonController) WithOperatorAddons(addons map[string]config.AddonConfig) *TeamAddonController {
@@ -234,21 +264,12 @@ func (c *TeamAddonController) WithOperatorAddons(addons map[string]config.AddonC
 }
 
 func (c *TeamAddonController) List(ctx echo.Context) error {
-	authz := auth.GetAuthorizationContext(ctx)
-	if authz == nil {
-		return echo.NewHTTPError(http.StatusUnauthorized)
+
+	g, err := authorize(ctx.Request().Context(), entities.PermissionTeamAddonList, "", strings.TrimSpace(ctx.QueryParam("team_id")))
+	if err != nil {
+		return err
 	}
-	teamIDs := authz.TeamScope.Teams
-	if requested := strings.TrimSpace(ctx.QueryParam("team_id")); requested != "" {
-		if !canReadTeamAddon(authz, requested) {
-			return echo.NewHTTPError(http.StatusForbidden, "team access denied")
-		}
-		teamIDs = []string{requested}
-	}
-	// Team addon administration is intentionally membership-bound. A global
-	// administrator may operate the separately configured operator catalog,
-	// but must not implicitly enumerate or execute a team's untrusted UI.
-	addons, err := c.repository.List(ctx.Request().Context(), teamIDs, false)
+	addons, err := c.repository.List(ctx.Request().Context(), g)
 	if err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to list team addons").SetInternal(err)
 	}
@@ -256,10 +277,7 @@ func (c *TeamAddonController) List(ctx echo.Context) error {
 }
 
 func (c *TeamAddonController) Create(ctx echo.Context) error {
-	authz := auth.GetAuthorizationContext(ctx)
-	if authz == nil {
-		return echo.NewHTTPError(http.StatusUnauthorized)
-	}
+
 	ctx.Request().Body = http.MaxBytesReader(ctx.Response(), ctx.Request().Body, 64<<10)
 	var request teamAddonRequest
 	decoder := json.NewDecoder(ctx.Request().Body)
@@ -271,7 +289,8 @@ func (c *TeamAddonController) Create(ctx echo.Context) error {
 	if request.TeamID == "" {
 		return echo.NewHTTPError(http.StatusBadRequest, "team_id is required")
 	}
-	if !canCreateTeamAddon(authz, request.TeamID) {
+	g, err := authorize(ctx.Request().Context(), entities.PermissionTeamAddonCreate, "ta-"+strings.ReplaceAll(uuid.NewString(), "-", ""), request.TeamID)
+	if err != nil {
 		return echo.NewHTTPError(http.StatusForbidden, "team creation denied")
 	}
 	now := c.now().UTC()
@@ -279,11 +298,11 @@ func (c *TeamAddonController) Create(ctx echo.Context) error {
 	if err := validateManifestOrigin(origin); err != nil {
 		return err
 	}
-	manifest, manifestErr := approveManifest(ctx.Request().Context(), c.manifestResolver, origin, strings.TrimSpace(request.ManifestDigest))
+	manifest, approval, manifestErr := g.approve(ctx.Request().Context(), c.manifestResolver, origin, strings.TrimSpace(request.ManifestDigest))
 	if manifestErr != nil {
 		return manifestErr
 	}
-	addon := &TeamAddon{ID: "ta-" + strings.ReplaceAll(uuid.NewString(), "-", ""), TeamID: request.TeamID, DisplayName: strings.TrimSpace(request.DisplayName), Description: strings.TrimSpace(request.Description), UIOrigin: origin, Capabilities: append([]string(nil), manifest.Permissions.Capabilities...), TagPolicy: cloneAddonTagPolicy(manifest.Permissions.TagPolicy), ManifestDigest: manifest.Digest, Enabled: true, CreatedBy: authz.PersonalScope.UserID, CreatedAt: now, UpdatedAt: now}
+	addon := &TeamAddon{ID: g.id, TeamID: request.TeamID, DisplayName: strings.TrimSpace(request.DisplayName), Description: strings.TrimSpace(request.Description), UIOrigin: origin, Capabilities: append([]string(nil), manifest.Permissions.Capabilities...), TagPolicy: cloneAddonTagPolicy(manifest.Permissions.TagPolicy), ManifestDigest: manifest.Digest, Enabled: true, CreatedBy: g.actor.StorageIdentity().ActorID, CreatedAt: now, UpdatedAt: now}
 	if err := validateTeamAddon(addon); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 	}
@@ -291,17 +310,15 @@ func (c *TeamAddonController) Create(ctx echo.Context) error {
 		return echo.NewHTTPError(http.StatusConflict, "ui_origin is already registered")
 	}
 	if c.systemRepository != nil {
-		registered, err := c.systemRepository.List(ctx.Request().Context())
+		used, err := c.systemRepository.OriginUsed(ctx.Request().Context(), g, addon.UIOrigin)
 		if err != nil {
-			return echo.NewHTTPError(http.StatusInternalServerError, "failed to validate team addon").SetInternal(err)
+			return echo.NewHTTPError(http.StatusInternalServerError, "origin lookup failed").SetInternal(err)
 		}
-		for _, existing := range registered {
-			if existing.UIOrigin == addon.UIOrigin {
-				return echo.NewHTTPError(http.StatusConflict, "ui_origin is already registered")
-			}
+		if used {
+			return echo.NewHTTPError(http.StatusConflict, "ui_origin is already registered")
 		}
 	}
-	if err := c.repository.Create(ctx.Request().Context(), addon); err != nil {
+	if err := c.repository.Create(ctx.Request().Context(), addon, bind[createOp](approval, addon, addon.version)); err != nil {
 		if errors.Is(err, kvstore.ErrConflict) {
 			return echo.NewHTTPError(http.StatusConflict, "ui_origin is already registered")
 		}
@@ -311,21 +328,26 @@ func (c *TeamAddonController) Create(ctx echo.Context) error {
 }
 
 func (c *TeamAddonController) Update(ctx echo.Context) error {
-	authz := auth.GetAuthorizationContext(ctx)
-	if authz == nil {
-		return echo.NewHTTPError(http.StatusUnauthorized)
+	g, err := authorize(ctx.Request().Context(), entities.PermissionTeamAddonUpdate, ctx.Param("id"), "")
+	if err != nil {
+		return err
 	}
 	ctx.Request().Body = http.MaxBytesReader(ctx.Response(), ctx.Request().Body, 64<<10)
-	addon, err := c.repository.Get(ctx.Request().Context(), ctx.Param("id"))
+	addon, err := c.repository.Get(ctx.Request().Context(), g)
 	if err != nil {
+		var denied *echo.HTTPError
+		if errors.As(err, &denied) {
+			return denied
+		}
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to load team addon").SetInternal(err)
 	}
 	if addon == nil {
 		return echo.NewHTTPError(http.StatusNotFound, "team addon not found")
 	}
-	if !canUpdateTeamAddon(authz, addon.TeamID) {
+	if !g.member(addon.TeamID) || addon.ID != g.id {
 		return echo.NewHTTPError(http.StatusForbidden, "team update denied")
 	}
+	g.team = addon.TeamID
 	var request teamAddonRequest
 	decoder := json.NewDecoder(ctx.Request().Body)
 	decoder.DisallowUnknownFields()
@@ -338,7 +360,7 @@ func (c *TeamAddonController) Update(ctx echo.Context) error {
 	if strings.TrimSpace(request.UIOrigin) != addon.UIOrigin {
 		return echo.NewHTTPError(http.StatusBadRequest, "ui_origin is immutable; create a new registration")
 	}
-	manifest, manifestErr := approveManifest(ctx.Request().Context(), c.manifestResolver, addon.UIOrigin, strings.TrimSpace(request.ManifestDigest))
+	manifest, approval, manifestErr := g.approve(ctx.Request().Context(), c.manifestResolver, addon.UIOrigin, strings.TrimSpace(request.ManifestDigest))
 	if manifestErr != nil {
 		return manifestErr
 	}
@@ -354,7 +376,7 @@ func (c *TeamAddonController) Update(ctx echo.Context) error {
 	if err := validateTeamAddon(addon); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 	}
-	if err := c.repository.Update(ctx.Request().Context(), addon); err != nil {
+	if err := c.repository.Update(ctx.Request().Context(), addon, bind[updateOp](approval, addon, addon.version)); err != nil {
 		if errors.Is(err, kvstore.ErrConflict) {
 			return echo.NewHTTPError(http.StatusConflict, "team addon changed concurrently")
 		}
@@ -364,51 +386,32 @@ func (c *TeamAddonController) Update(ctx echo.Context) error {
 }
 
 func (c *TeamAddonController) Delete(ctx echo.Context) error {
-	authz := auth.GetAuthorizationContext(ctx)
-	if authz == nil {
-		return echo.NewHTTPError(http.StatusUnauthorized)
-	}
-	addon, err := c.repository.Get(ctx.Request().Context(), ctx.Param("id"))
+	g, err := authorize(ctx.Request().Context(), entities.PermissionTeamAddonDelete, ctx.Param("id"), "")
 	if err != nil {
+		return err
+	}
+	addon, err := c.repository.Get(ctx.Request().Context(), g)
+	if err != nil {
+		var denied *echo.HTTPError
+		if errors.As(err, &denied) {
+			return denied
+		}
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to load team addon").SetInternal(err)
 	}
 	if addon == nil {
 		return echo.NewHTTPError(http.StatusNotFound, "team addon not found")
 	}
-	if !canDeleteTeamAddon(authz, addon.TeamID) {
+	if !g.member(addon.TeamID) || addon.ID != g.id {
 		return echo.NewHTTPError(http.StatusForbidden, "team deletion denied")
 	}
-	if err := c.repository.Delete(ctx.Request().Context(), addon); err != nil && !errors.Is(err, kvstore.ErrNotFound) {
+	g.team = addon.TeamID
+	if err := c.repository.Delete(ctx.Request().Context(), addon, bind[deleteOp](approvalGrant{readGrant: g}, addon, addon.version)); err != nil && !errors.Is(err, kvstore.ErrNotFound) {
 		if errors.Is(err, kvstore.ErrConflict) {
 			return echo.NewHTTPError(http.StatusConflict, "team addon changed concurrently")
 		}
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to delete team addon").SetInternal(err)
 	}
 	return ctx.NoContent(http.StatusNoContent)
-}
-
-// Team addon permissions deliberately do not inherit AuthorizationContext's
-// global administrator bypass. Loading an addon executes code from a
-// team-controlled origin, so explicit membership evidence and its resolved
-// per-team permission are required at every CRUD boundary.
-func canCreateTeamAddon(authz *auth.AuthorizationContext, teamID string) bool {
-	permissions, ok := authz.TeamScope.TeamPermissions[teamID]
-	return ok && permissions.CanCreate && authzscope.Allows(authzscope.TeamScope(teamID), authzscope.TeamScope(teamID))
-}
-
-func canReadTeamAddon(authz *auth.AuthorizationContext, teamID string) bool {
-	permissions, ok := authz.TeamScope.TeamPermissions[teamID]
-	return ok && permissions.CanRead && authzscope.Allows(authzscope.TeamScope(teamID), authzscope.TeamScope(teamID))
-}
-
-func canUpdateTeamAddon(authz *auth.AuthorizationContext, teamID string) bool {
-	permissions, ok := authz.TeamScope.TeamPermissions[teamID]
-	return ok && permissions.CanUpdate && authzscope.Allows(authzscope.TeamScope(teamID), authzscope.TeamScope(teamID))
-}
-
-func canDeleteTeamAddon(authz *auth.AuthorizationContext, teamID string) bool {
-	permissions, ok := authz.TeamScope.TeamPermissions[teamID]
-	return ok && permissions.CanDelete && authzscope.Allows(authzscope.TeamScope(teamID), authzscope.TeamScope(teamID))
 }
 
 func validateTeamAddon(addon *TeamAddon) error {

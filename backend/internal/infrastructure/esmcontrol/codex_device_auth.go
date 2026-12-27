@@ -109,7 +109,7 @@ func (l *CodexDeviceAuthLauncher) AvailableForSubject(ctx context.Context, subje
 }
 
 func (l *CodexDeviceAuthLauncher) StartCodexDeviceAuth(ctx context.Context, request codexauth.WorkloadRequest) error {
-	if request.Provider != "antigravity" && !auth.CodexDispatchAllowed(ctx, request) {
+	if !auth.CodexDispatchAllowed(ctx, request) {
 		return codexauth.ErrAttemptConflict
 	}
 	return l.startWorkload(ctx, request)
@@ -163,7 +163,7 @@ func (l *CodexDeviceAuthLauncher) startOnManager(ctx context.Context, request co
 		return "", errors.New("external Codex auth workload tunnel is unavailable")
 	}
 	managers := orderManagers(resolved.Managers())
-	if request.Provider == "codex" && request.ManagerID == "" {
+	if (request.Provider == "codex" || request.Provider == "antigravity") && request.ManagerID == "" {
 		return "", errors.New("unbound auth manager")
 	}
 	log.Printf("[CODEX_AUTH_ESM] Attempt %s resolved pool=%s binding=%s with %d candidate manager(s)", request.AttemptID, resolved.PoolName(), resolved.BindingID(), len(managers))
@@ -209,10 +209,8 @@ func (l *CodexDeviceAuthLauncher) startOnManager(ctx context.Context, request co
 }
 
 func (l *CodexDeviceAuthLauncher) CancelCodexDeviceAuth(ctx context.Context, attemptID string) error {
-	if !strings.HasPrefix(attemptID, "aga-") {
-		return codexauth.ErrAttemptConflict
-	}
-	return l.cancelWorkload(ctx, attemptID)
+	// A public cancellation must use CancelBoundCodex with a bound grant.
+	return codexauth.ErrAttemptConflict
 }
 func (l *CodexDeviceAuthLauncher) cancelWorkload(ctx context.Context, attemptID string) error {
 	if attemptID == "" {

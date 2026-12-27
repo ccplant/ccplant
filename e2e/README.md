@@ -68,6 +68,8 @@
 
 `frontend.auth.github-app-user-organizations` は GitHub App user Connection の作成・編集画面で、入力欄に残った org が保存リクエストに含まれ、既存割り当てとの競合時に API のメッセージが表示されることを確認します。テストログインの完了がログイン画面に表示され、ログイン Cookie が作成されないことも検証します。API の応答はブラウザー内で差し替えます。
 
+`api.auth.addon-permissions` は専用 Preview の Workers origin を addon_manifest_origin に指定し、一時チームとトークンで承認・実行・失効と越境拒否を検証します。同一 origin を使うシステム Addon テストは順番に実行してください。
+
 `api.auth.sandbox-domain-permissions` は、一時ポリシーと個人トークンで観測結果の読み取りと除外リストの更新の分離、旧権限だけの新規トークンの拒否、失効を確認します。失効済みトークンと有効な主体で同時に置換し、有効な一方の一覧だけが残ることも確認します。作成したポリシーとトークンは削除します。`api.auth.sandbox-domain-team-scope` は一時チームとチームトークンを作成し、所属チームからの取得・更新と、別チームからの拒否を確認します。`api.auth.sandbox-domain-policy-transfer` は個人ポリシーの集計をチーム移譲の前後で照合し、dry-run で移譲されないことと親ポリシー削除後の取得拒否を検証します。
 
 `api.auth.github-connection-permissions` は管理者の認証で一時個人トークンを発行し、操作別の一覧権限、新規トークンでの旧権限の拒否、管理者専用操作の拒否、トークン失効を確認します。GitHub への接続は行わず、一時トークンは削除します。
@@ -393,7 +395,8 @@ ccplant session-manager install \
 
 `frontend.session.source-clone-ui` は active session の操作メニューから「このセッションから新しく開始」を選び、複製元を残す案内が表示され、開始リクエストへ `src_session_id` が設定されることをブラウザUIで確認します。API応答はブラウザ内で固定し、実sessionは作成しません。復元処理とsource保持のlive確認は `api.session.source-clone` が担当します。
 
-`api.auth.attempt-state-machine` は `E2E_PARAM_MANAGER_ID` で指定した PR 専用 Kubernetes Session Manager で Codex と Antigravity の認証 worker を起動し、challenge、同一資格情報に対する競合開始の拒否、キャンセル、別 ID での再試行、旧試行を再キャンセルしても新試行が維持されることを確認します。対象 API には worker から到達可能な callback base URL が必要です。テストは外部プロバイダーにログインせず、作成した試行は失敗時もキャンセルします。preview のストアに残る終端試行レコードは環境の後片付けで確認してください。
+`api.auth.attempt-state-machine` は一時チームと操作別の短期トークンを作り、両プロバイダーの旧汎用権限・チーム専用トークンの拒否、失効、Manager 指定を確認します。Antigravity は入力専用トークンでテスト文字列を送り、取消後に拒否されることも検証します。 `E2E_PARAM_MANAGER_ID` で指定した PR 専用 Kubernetes Session Manager で Codex と Antigravity の認証 worker を起動し、challenge、同一資格情報に対する競合開始の拒否、キャンセル、別 ID での再試行、旧試行を再キャンセルしても新試行が維持されることを確認します。対象 API には worker から到達可能な callback base URL が必要です。テストは外部プロバイダーにログインせず、作成した試行は失敗時もキャンセルします。preview のストアに残る終端試行レコードは環境の後片付けで確認してください。
+`E2E_PARAM_AUTH_CHALLENGE_FIXTURE=true` の場合は `E2E_PARAM_MANAGER_NAMESPACE=ccplant-pr-<PR番号>` を指定し、当該試行の Pod 内でテスト用 challenge を通知します。worker の資格は Pod 外に取り出しません。
 
 `api.auth.token-state-machine` は personal API tokenを短い期限付きで作成し、期限前だけ認証できること、期限到達後は拒否されること、別tokenを明示revoke/deleteした後に反復しても再受理されないことを検証します。実sessionやSession Manager poolは使用せず、作成したtokenは成功・失敗時とも削除します。
 

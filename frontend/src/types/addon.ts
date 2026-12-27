@@ -25,6 +25,7 @@ export interface AddonPermissionManifest {
 }
 
 export interface AddonCatalogEntry {
+  revision?: string
   name: string
   display_name: string
   description?: string

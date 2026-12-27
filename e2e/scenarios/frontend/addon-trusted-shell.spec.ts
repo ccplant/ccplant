@@ -8,11 +8,11 @@ test('addon runs in a trusted capability shell @addon-trusted-shell', async ({ p
     json: {
       addons: [{
         name: 'review', display_name: 'Review addon', description: 'E2E trusted shell fixture', publisher: 'E2E',
-        ui_origin: 'https://addon.example.test', entry_url: '/addons/review', capabilities: [],
+        ui_origin: 'https://addon.example.test', revision: 'fixture', entry_url: '/addons/review', capabilities: [],
       }],
     },
   }))
-  await page.route('**/api/v1/addon-catalog/review/validate-manifest', route => route.fulfill({ json: { valid: true, manifest_digest: 'approved' } }))
+  await page.route('**/api/v1/addon-catalog/review/validate-manifest', route => route.fulfill({ json: { valid: true, revision: 'fixture', manifest_digest: 'approved' } }))
   await page.route('https://addon.example.test/', route => route.fulfill({
     contentType: 'text/html',
     body: `<!doctype html><body><p id="status">waiting</p><script>
@@ -45,7 +45,7 @@ test('addon shell rejects a same-origin application @addon-trusted-shell', async
     json: {
       addons: [{
         name: 'unsafe', display_name: 'Unsafe addon', ui_origin: frontendOrigin,
-        entry_url: '/addons/unsafe', access: 'authenticated', capabilities: [],
+        revision: 'fixture', entry_url: '/addons/unsafe', access: 'authenticated', capabilities: [],
       }],
     },
   }))
@@ -63,12 +63,12 @@ test('team addon broker pins resource creation to its registered team @addon-tru
   await page.context().addCookies([{ name: 'agentapi_token', value: 'addon-ui-e2e-fixture', url: frontendOrigin }])
   await page.route('**/api/v1/addon-catalog', route => route.fulfill({
     json: { addons: [{
-      name: addonName, display_name: 'Team addon', ui_origin: addonOrigin, entry_url: `/addons/${addonName}`,
+      name: addonName, display_name: 'Team addon', ui_origin: addonOrigin, revision: 'fixture', entry_url: `/addons/${addonName}`,
       access: 'authenticated', scope: 'team', team_id: 'acme/platform', capabilities: ['schedules.create'],
       tag_policy: { required: { environment: 'staging' }, visible_keys: ['environment', 'repository'] },
     }] },
   }))
-  await page.route(`**/api/v1/addon-catalog/${addonName}/validate-manifest`, route => route.fulfill({ json: { valid: true, manifest_digest: 'approved' } }))
+  await page.route(`**/api/v1/addon-catalog/${addonName}/validate-manifest`, route => route.fulfill({ json: { valid: true, revision: 'fixture', manifest_digest: 'approved' } }))
   await page.route('**/api/v1/schedules', async route => {
     const input = route.request().postDataJSON() as Record<string, unknown>
     scheduleRequests.push(input)
@@ -109,7 +109,7 @@ test('addon shell blocks a changed permission manifest until reapproval @addon-t
   await page.route('**/api/v1/addon-catalog', route => route.fulfill({
     json: { addons: [{
       name: 'changed', display_name: 'Changed addon', ui_origin: 'https://changed-addon.example.test',
-      entry_url: '/addons/changed', access: 'authenticated', capabilities: ['schedules.read'],
+      revision: 'fixture', entry_url: '/addons/changed', access: 'authenticated', capabilities: ['schedules.read'],
     }] },
   }))
   await page.route('**/api/v1/addon-catalog/changed/validate-manifest', route => route.fulfill({

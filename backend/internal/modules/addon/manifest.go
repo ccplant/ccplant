@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/labstack/echo/v4"
+	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/pkg/config"
 )
 
@@ -46,7 +47,7 @@ type manifestDiscoveryRequest struct {
 	TeamID   string `json:"team_id,omitempty"`
 }
 
-func discoverManifest(ctx echo.Context, resolver ManifestResolver, authorize func(manifestDiscoveryRequest) error) error {
+func discoverManifest(ctx echo.Context, resolver ManifestResolver, op entities.Permission) error {
 	ctx.Request().Body = http.MaxBytesReader(ctx.Response(), ctx.Request().Body, 4<<10)
 	var request manifestDiscoveryRequest
 	decoder := json.NewDecoder(ctx.Request().Body)
@@ -54,16 +55,21 @@ func discoverManifest(ctx echo.Context, resolver ManifestResolver, authorize fun
 	if err := decoder.Decode(&request); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "invalid request")
 	}
-	if authorize != nil {
-		if err := authorize(request); err != nil {
-			return err
-		}
+	origin, team := strings.TrimSpace(request.UIOrigin), strings.TrimSpace(request.TeamID)
+	if (op == entities.PermissionTeamAddonDiscover) != (team != "") {
+		return echo.NewHTTPError(http.StatusBadRequest, "invalid discovery scope")
 	}
-	origin := strings.TrimSpace(request.UIOrigin)
+	g, err := authorize(ctx.Request().Context(), op, origin, team)
+	if err != nil {
+		return err
+	}
+	if !g.allows(ctx.Request().Context(), entities.PermissionTeamAddonDiscover, entities.PermissionSystemAddonDiscover) {
+		return echo.NewHTTPError(http.StatusForbidden)
+	}
 	if err := validateManifestOrigin(origin); err != nil {
 		return err
 	}
-	manifest, err := resolver.Resolve(ctx.Request().Context(), origin)
+	manifest, err := resolver.Resolve(ctx.Request().Context(), g.id)
 	if err != nil {
 		return echo.NewHTTPError(http.StatusBadGateway, err.Error())
 	}

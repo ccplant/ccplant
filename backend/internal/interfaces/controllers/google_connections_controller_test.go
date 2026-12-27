@@ -2,6 +2,7 @@ package controllers
 
 import (
 	"context"
+	"encoding/base64"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -203,7 +204,11 @@ func (f *googleFixtureExchange) RoundTrip(*http.Request) (*http.Response, error)
 
 func TestGoogleOAuthConsumeBeforeExchange(t *testing.T) {
 	ctx := t.Context()
-	client := kvstore.NewKubernetesAdapter(fake.NewSimpleClientset(), newGitHubStateMachineStore(t))
+	ring, err := kvstore.NewLocalKeyring("fixture", map[string]string{"fixture": base64.StdEncoding.EncodeToString(make([]byte, 32))})
+	require.NoError(t, err)
+	store, err := kvstore.NewEncryptedStore(newGitHubStateMachineStore(t), ring)
+	require.NoError(t, err)
+	client := kvstore.NewKubernetesAdapter(fake.NewSimpleClientset(), store)
 	c := NewGoogleConnectionsController(client, "test", "https://fixture.invalid", true, NewGitHubConnectionsController(client, "test", ""))
 	const env = "GOOGLE_OAUTH_FIXTURE_CLIENT_SECRET"
 	t.Setenv(env, "fixture")
@@ -211,7 +216,7 @@ func TestGoogleOAuthConsumeBeforeExchange(t *testing.T) {
 	c.httpClient = &http.Client{Transport: transport}
 	grant := googleLoginFixture(t, c, googleConnection{ID: "fixture", OAuthClientID: "fixture", SecretSource: "environment", SecretEnvironment: env}, googleClaims{Subject: "fixture", EmailVerified: true, Email: "user@example.invalid"})
 	c.validateIDToken = func(context.Context, string, string) (*googleClaims, error) { return &grant.claims, nil }
-	_, err := c.exchangeSecret(ctx, googleExchangeGrant{}, grant.connection)
+	_, err = c.exchangeSecret(ctx, googleExchangeGrant{}, grant.connection)
 	require.Error(t, err)
 	results := make(chan error, 2)
 	for range 2 {

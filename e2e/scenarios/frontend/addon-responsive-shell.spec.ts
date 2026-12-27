@@ -9,13 +9,13 @@ test('addon keeps ccplant navigation at desktop and mobile sizes @addon-responsi
     description: 'Responsive shell fixture',
     publisher: 'E2E',
     ui_origin: addonOrigin,
-    entry_url: '/addons/responsive-review',
+    revision: 'fixture', entry_url: '/addons/responsive-review',
     capabilities: [],
   }
 
   await page.context().addCookies([{ name: 'agentapi_token', value: 'addon-responsive-e2e-fixture', url: frontendOrigin }])
   await page.route('**/api/v1/addon-catalog*', route => route.fulfill({ json: { addons: [addon] } }))
-  await page.route('**/api/v1/addon-catalog/responsive-review/validate-manifest', route => route.fulfill({ json: { valid: true, manifest_digest: 'approved' } }))
+  await page.route('**/api/v1/addon-catalog/responsive-review/validate-manifest', route => route.fulfill({ json: { valid: true, revision: 'fixture', manifest_digest: 'approved' } }))
   await page.route('**/api/user/info', route => route.fulfill({ json: { proxy: { teams: [], team_principals: [], repositories: [] } } }))
   await page.route(`${addonOrigin}/`, route => route.fulfill({
     contentType: 'text/html',
