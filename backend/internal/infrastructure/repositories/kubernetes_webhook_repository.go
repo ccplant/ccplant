@@ -11,16 +11,17 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/services"
+	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
+	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/client-go/kubernetes"
-
-	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
-	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/services"
-	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
-	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
 )
 
 const (
@@ -47,12 +48,13 @@ const (
 
 // webhookJSON is the JSON representation for storage
 type webhookJSON struct {
-	ID     string                 `json:"id"`
-	Name   string                 `json:"name"`
-	UserID string                 `json:"user_id"`
-	Scope  entities.ResourceScope `json:"scope,omitempty"`
-	TeamID string                 `json:"team_id,omitempty"`
-	Labels map[string]string      `json:"labels,omitempty"`
+	Revision string                 `json:"config_revision,omitempty"`
+	ID       string                 `json:"id"`
+	Name     string                 `json:"name"`
+	UserID   string                 `json:"user_id"`
+	Scope    entities.ResourceScope `json:"scope,omitempty"`
+	TeamID   string                 `json:"team_id,omitempty"`
+	Labels   map[string]string      `json:"labels,omitempty"`
 	// UserTeams holds the GitHub team slugs of the webhook creator, captured at
 	// create/update time.  Persisted so the webhook handler can inject team-level
 	// settings without a live auth context.
@@ -162,6 +164,9 @@ func webhookSecretName(id string) string {
 
 // Create creates a new webhook
 func (r *KubernetesWebhookRepository) Create(ctx context.Context, webhook *entities.Webhook) error {
+	if !auth.WebhookCommit[auth.WebhookCreate](ctx, webhook) && !auth.WebhookCommit[auth.WebhookTeamCreate](ctx, webhook) {
+		return repositories.ErrResourceOwnershipConflict
+	}
 	if err := webhook.Validate(); err != nil {
 		return err
 	}
@@ -189,7 +194,8 @@ func (r *KubernetesWebhookRepository) Create(ctx context.Context, webhook *entit
 	}
 
 	// Save webhook to its own Secret
-	if err := r.saveWebhook(ctx, webhook); err != nil {
+	webhook.SetRevision(uuid.NewString())
+	if err := r.saveWebhook(ctx, webhook, nil); err != nil {
 		return fmt.Errorf("failed to save webhook: %w", err)
 	}
 
@@ -258,19 +264,28 @@ func (r *KubernetesWebhookRepository) Update(ctx context.Context, webhook *entit
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	// Check if webhook exists
-	secretName := webhookSecretName(webhook.ID())
-	_, err := r.client.CoreV1().Secrets(r.namespace).Get(ctx, secretName, metav1.GetOptions{})
+	old, previous, err := r.readVersion(ctx, webhook.ID())
 	if err != nil {
-		if errors.IsNotFound(err) {
-			return entities.ErrWebhookNotFound{ID: webhook.ID()}
-		}
-		return fmt.Errorf("failed to get webhook: %w", err)
+		return err
 	}
-
+	if old.Revision() != webhook.Revision() || old.UserID() != webhook.UserID() || old.Scope() != webhook.Scope() || old.TeamID() != webhook.TeamID() || old.WebhookType() != webhook.WebhookType() || !auth.WebhookCommit[auth.WebhookUpdate](ctx, old) && !auth.WebhookCommit[auth.WebhookRotate](ctx, old) {
+		return repositories.ErrResourceOwnershipConflict
+	}
+	if auth.WebhookCommit[auth.WebhookRotate](ctx, old) {
+		// A rotate grant can replace only the signing secret.
+		old.SetSecret(webhook.Secret())
+		webhook = old
+	} else if old.Secret() != webhook.Secret() || old.SignatureType() != webhook.SignatureType() || old.SignatureHeader() != webhook.SignatureHeader() || old.SignaturePrefix() != webhook.SignaturePrefix() {
+		if _, ok := auth.IssueWebhook[auth.WebhookRotate](ctx, old.ID(), old); !ok {
+			return repositories.ErrResourceOwnershipConflict
+		}
+	}
+	webhook.SetLastDelivery(old.LastDelivery())
+	webhook.SetDeliveryCount(old.DeliveryCount())
+	webhook.SetRevision(uuid.NewString())
 	webhook.SetUpdatedAt(time.Now())
 
-	if err := r.saveWebhook(ctx, webhook); err != nil {
+	if err := r.saveWebhook(ctx, webhook, previous); err != nil {
 		return fmt.Errorf("failed to save webhook: %w", err)
 	}
 
@@ -279,7 +294,7 @@ func (r *KubernetesWebhookRepository) Update(ctx context.Context, webhook *entit
 
 // TransferOwnership is the ownership transfer linearization point. It updates
 // the Secret with the resourceVersion read alongside the expected owner and
-// leaves all other Secret data untouched.
+// invalidates delivery metadata and credentials for the former scope.
 func (r *KubernetesWebhookRepository) TransferOwnership(ctx context.Context, id string, expected, target repositories.ResourceOwnership) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -297,8 +312,14 @@ func (r *KubernetesWebhookRepository) TransferOwnership(ctx context.Context, id 
 	if stored.Scope == "" {
 		stored.Scope = entities.ScopeUser
 	}
-	if stored.Scope != expected.Scope || stored.UserID != expected.OwnerID || stored.TeamID != expected.TeamID {
+	if stored.ID != id || !auth.WebhookTransferCommit(ctx, r.jsonToEntity(&stored), target.Scope, target.OwnerID, target.TeamID) || stored.Scope != expected.Scope || stored.UserID != expected.OwnerID || stored.TeamID != expected.TeamID {
 		return repositories.ErrResourceOwnershipConflict
+	}
+	stored.Revision = uuid.NewString()
+	stored.LastDelivery, stored.DeliveryCount, stored.UserTeams = nil, 0, nil
+	stored.Secret, err = generateWebhookSecret(32)
+	if err != nil {
+		return err
 	}
 	stored.Scope, stored.UserID, stored.TeamID, stored.UpdatedAt = target.Scope, target.OwnerID, target.TeamID, time.Now()
 	if target.Scope != entities.ScopeTeam {
@@ -337,7 +358,14 @@ func (r *KubernetesWebhookRepository) Delete(ctx context.Context, id string) err
 	defer r.mu.Unlock()
 
 	secretName := webhookSecretName(id)
-	err := r.client.CoreV1().Secrets(r.namespace).Delete(ctx, secretName, metav1.DeleteOptions{})
+	old, previous, err := r.readVersion(ctx, id)
+	if err != nil {
+		return err
+	}
+	if !auth.WebhookCommit[auth.WebhookDelete](ctx, old) {
+		return repositories.ErrResourceOwnershipConflict
+	}
+	err = r.client.CoreV1().Secrets(r.namespace).Delete(ctx, secretName, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{ResourceVersion: &previous.ResourceVersion}})
 	if err != nil {
 		if errors.IsNotFound(err) {
 			return entities.ErrWebhookNotFound{ID: id}
@@ -358,6 +386,15 @@ func (r *KubernetesWebhookRepository) ClaimDelivery(ctx context.Context, webhook
 	if strings.TrimSpace(deliveryID) == "" {
 		return nil, false, fmt.Errorf("delivery ID is required")
 	}
+	w, err := r.Get(ctx, webhookID)
+	binding, ok := repositories.WebhookDispatchFor(ctx, w, deliveryID)
+	if err != nil || !ok {
+		return nil, false, repositories.ErrResourceOwnershipConflict
+	}
+	encoded, err := json.Marshal(binding)
+	if err != nil {
+		return nil, false, err
+	}
 	record := entities.NewWebhookDeliveryRecord(deliveryID, entities.DeliveryStatusProcessing)
 	data, err := json.Marshal(deliveryRecordToJSON(record))
 	if err != nil {
@@ -365,7 +402,7 @@ func (r *KubernetesWebhookRepository) ClaimDelivery(ctx context.Context, webhook
 	}
 	secretName := webhookDeliverySecretName(webhookID, deliveryID)
 	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: secretName, Namespace: r.namespace, Labels: map[string]string{
+		ObjectMeta: metav1.ObjectMeta{Name: secretName, Namespace: r.namespace, Annotations: map[string]string{"agentapi.proxy/dispatch": string(encoded)}, Labels: map[string]string{
 			LabelWebhookDelivery: "true", LabelWebhookID: webhookID,
 		}},
 		Type: corev1.SecretTypeOpaque,
@@ -379,6 +416,9 @@ func (r *KubernetesWebhookRepository) ClaimDelivery(ctx context.Context, webhook
 	existing, err := r.client.CoreV1().Secrets(r.namespace).Get(ctx, secretName, metav1.GetOptions{})
 	if err != nil {
 		return nil, false, fmt.Errorf("failed to read existing delivery claim: %w", err)
+	}
+	if existing.Annotations["agentapi.proxy/dispatch"] != string(encoded) {
+		return nil, false, repositories.ErrResourceOwnershipConflict
 	}
 	existingRecord, err := deliveryRecordFromData(existing.Data[SecretKeyWebhookDelivery])
 	if err != nil {
@@ -399,6 +439,15 @@ func (r *KubernetesWebhookRepository) CompleteDelivery(ctx context.Context, webh
 		secret, err := r.client.CoreV1().Secrets(r.namespace).Get(ctx, secretName, metav1.GetOptions{})
 		if err != nil {
 			return fmt.Errorf("failed to get delivery claim: %w", err)
+		}
+		w, err := r.Get(ctx, webhookID)
+		binding, ok := repositories.WebhookDispatchFor(ctx, w, record.ID())
+		if err != nil || !ok || binding.Purpose == "start" {
+			return repositories.ErrResourceOwnershipConflict
+		}
+		encoded, err := json.Marshal(binding)
+		if err != nil || secret.Annotations["agentapi.proxy/dispatch"] != string(encoded) {
+			return repositories.ErrResourceOwnershipConflict
 		}
 		current, err := deliveryRecordFromData(secret.Data[SecretKeyWebhookDelivery])
 		if err != nil {
@@ -521,15 +570,18 @@ func (r *KubernetesWebhookRepository) RecordDelivery(ctx context.Context, id str
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	webhook, err := r.loadWebhook(ctx, id)
+	webhook, previous, err := r.readVersion(ctx, id)
 	if err != nil {
 		return err
 	}
 
+	if _, ok := repositories.WebhookDispatchFor(ctx, webhook, record.ID()); !ok {
+		return repositories.ErrResourceOwnershipConflict
+	}
 	webhook.SetLastDelivery(record)
 	webhook.IncrementDeliveryCount()
 
-	if err := r.saveWebhook(ctx, webhook); err != nil {
+	if err := r.saveWebhook(ctx, webhook, previous); err != nil {
 		return fmt.Errorf("failed to save webhook: %w", err)
 	}
 
@@ -538,26 +590,33 @@ func (r *KubernetesWebhookRepository) RecordDelivery(ctx context.Context, id str
 
 // loadWebhook loads a single webhook from its Kubernetes Secret
 func (r *KubernetesWebhookRepository) loadWebhook(ctx context.Context, id string) (*entities.Webhook, error) {
+	w, _, err := r.readVersion(ctx, id)
+	return w, err
+}
+func (r *KubernetesWebhookRepository) readVersion(ctx context.Context, id string) (*entities.Webhook, *corev1.Secret, error) {
 	secretName := webhookSecretName(id)
 	secret, err := r.client.CoreV1().Secrets(r.namespace).Get(ctx, secretName, metav1.GetOptions{})
 	if err != nil {
 		if errors.IsNotFound(err) {
-			return nil, entities.ErrWebhookNotFound{ID: id}
+			return nil, nil, entities.ErrWebhookNotFound{ID: id}
 		}
-		return nil, fmt.Errorf("failed to get webhook secret: %w", err)
+		return nil, nil, fmt.Errorf("failed to get webhook secret: %w", err)
 	}
 
 	data, ok := secret.Data[SecretKeyWebhook]
 	if !ok {
-		return nil, fmt.Errorf("webhook secret missing data key: %s", SecretKeyWebhook)
+		return nil, nil, fmt.Errorf("webhook secret missing data key: %s", SecretKeyWebhook)
 	}
 
 	var wj webhookJSON
 	if err := json.Unmarshal(data, &wj); err != nil {
-		return nil, fmt.Errorf("failed to unmarshal webhook: %w", err)
+		return nil, nil, fmt.Errorf("failed to unmarshal webhook: %w", err)
 	}
 
-	return r.jsonToEntity(&wj), nil
+	if wj.ID != id || !consistentWebhook(secret, &wj) {
+		return nil, nil, repositories.ErrResourceOwnershipConflict
+	}
+	return r.jsonToEntity(&wj), secret, nil
 }
 
 // loadAllWebhooks loads all webhooks from Kubernetes Secrets
@@ -592,12 +651,9 @@ func (r *KubernetesWebhookRepository) loadAllWebhooks(ctx context.Context, filte
 			continue
 		}
 
-		// Prefer team_id from annotation over JSON data
-		// Use the annotation value as-is (should be in slash format: org/team-slug)
-		if annotationTeamID, ok := secret.Annotations[AnnotationWebhookTeamID]; ok && annotationTeamID != "" {
-			wj.TeamID = annotationTeamID
+		if !consistentWebhook(&secret, &wj) {
+			continue
 		}
-
 		webhook := r.jsonToEntity(&wj)
 		result = append(result, webhook)
 	}
@@ -606,7 +662,7 @@ func (r *KubernetesWebhookRepository) loadAllWebhooks(ctx context.Context, filte
 }
 
 // saveWebhook saves a webhook to its own Kubernetes Secret
-func (r *KubernetesWebhookRepository) saveWebhook(ctx context.Context, webhook *entities.Webhook) error {
+func (r *KubernetesWebhookRepository) saveWebhook(ctx context.Context, webhook *entities.Webhook, previous *corev1.Secret) error {
 	wj := r.entityToJSON(webhook)
 	data, err := json.Marshal(wj)
 	if err != nil {
@@ -641,35 +697,23 @@ func (r *KubernetesWebhookRepository) saveWebhook(ctx context.Context, webhook *
 		},
 	}
 
-	// Try to create first
-	_, err = r.client.CoreV1().Secrets(r.namespace).Create(ctx, secret, metav1.CreateOptions{})
-	if err != nil {
-		if errors.IsAlreadyExists(err) {
-			existing, getErr := r.client.CoreV1().Secrets(r.namespace).Get(ctx, secretName, metav1.GetOptions{})
-			if getErr != nil {
-				return fmt.Errorf("failed to get existing secret: %w", getErr)
-			}
-
-			existing.Data[SecretKeyWebhook] = data
-			// Ensure labels and annotations are set
-			existing.Labels = labels
-			existing.Annotations = annotations
-
-			_, err = r.client.CoreV1().Secrets(r.namespace).Update(ctx, existing, metav1.UpdateOptions{})
-			if err != nil {
-				return fmt.Errorf("failed to update webhook secret: %w", err)
-			}
-			return nil
-		}
-		return fmt.Errorf("failed to create webhook secret: %w", err)
+	if previous == nil {
+		_, err = r.client.CoreV1().Secrets(r.namespace).Create(ctx, secret, metav1.CreateOptions{})
+	} else {
+		previous.Data[SecretKeyWebhook] = data
+		previous.Labels, previous.Annotations = labels, annotations
+		_, err = r.client.CoreV1().Secrets(r.namespace).Update(ctx, previous, metav1.UpdateOptions{})
 	}
-
-	return nil
+	return err
 }
 
 // jsonToEntity converts JSON representation to entity
 func (r *KubernetesWebhookRepository) jsonToEntity(wj *webhookJSON) *entities.Webhook {
 	webhook := entities.NewWebhook(wj.ID, wj.Name, wj.UserID, wj.Type)
+	webhook.SetRevision(wj.Revision)
+	if wj.Revision == "" {
+		webhook.SetRevision(fmt.Sprintf("legacy-%d-%d", wj.CreatedAt.UnixNano(), wj.UpdatedAt.UnixNano()))
+	}
 	webhook.SetScope(wj.Scope)
 	webhook.SetTeamID(wj.TeamID)
 	webhook.SetLabels(wj.Labels)
@@ -770,6 +814,7 @@ func (r *KubernetesWebhookRepository) jsonToEntity(wj *webhookJSON) *entities.We
 // entityToJSON converts entity to JSON representation
 func (r *KubernetesWebhookRepository) entityToJSON(w *entities.Webhook) *webhookJSON {
 	wj := &webhookJSON{
+		Revision:        w.Revision(),
 		ID:              w.ID(),
 		Name:            w.Name(),
 		UserID:          w.UserID(),
@@ -928,4 +973,21 @@ func matchWebhookRepository(pattern, repository string) bool {
 	}
 
 	return false
+}
+
+// Legacy rows may lack labels. Conflicting metadata cannot change the owner.
+func consistentWebhook(s *corev1.Secret, w *webhookJSON) bool {
+	if w.ID == "" || s.Name != webhookSecretName(w.ID) {
+		return false
+	}
+	scope := w.Scope
+	if scope == "" {
+		scope = entities.ScopeUser
+	}
+	for key, expected := range map[string]string{LabelWebhookID: w.ID, LabelWebhookUserID: w.UserID, LabelWebhookScope: string(scope), LabelWebhookTeamIDHash: services.HashTeamID(w.TeamID)} {
+		if v := s.Labels[key]; v != "" && v != expected {
+			return false
+		}
+	}
+	return s.Annotations[AnnotationWebhookTeamID] == "" || s.Annotations[AnnotationWebhookTeamID] == w.TeamID
 }

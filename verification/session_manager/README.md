@@ -26,3 +26,13 @@ Runner は公開 Session ID と世代を指定して親 API に直接接続す�
 verify.sh は SessionManager.tla の Issue、Race、Commit を TLC で検証する。Entry は発行時の主体・権限、Boundary は取得または確定時の対象・操作・リクエストと競合条件を表す。各検査を欠落させた場合の反例も要求する。実 HTTP は api.auth.session-manager-permissions で検証する。
 
 Runner の POST /internal/session-provisioners/:sessionId/claim-pool-stock は StockMetadata の明示リストに限定し、ClaimPoolStockSession でも絞り込む。Manager の POST /internal/session-runtime/:sessionId/checkpoint は世代別検証値に束縛した専用資格を checkpointRoute で検証し、verifyPersistenceAssignment で割当を再照合する。実行用の Bearer としては使用できない。TestMarkPoolStockClaimedUsesLocalManagerAndProvisionerToken と TestManagerCheckpointDoesNotAuthorizeExecution に対応する。
+
+## ESM の経路確認
+
+|操作|配信先と照合|回帰テスト|
+|---|---|---|
+|管理、状態、ログ、Runner 在庫・削除、workload identity、デバイス認証|Manager ID と管理操作を照合。Session の実行リクエストは配信しない|TestESMControlCommandBoundary、TestSessionManagerControlProgress|
+|担当 workload の削除|配信時に経路・世代・割当・Runner を照合し、実行内容を含まない DELETE に限定|TestESMWorkloadDeleteAndStatus|
+|テンプレートの保存・復元・削除|直接接続時は Runner が親 API のストアと送受信し、削除も Workspace の権限で同じストアに適用|TestDeleteDirectTemplateUsesCentralSnapshotStore、TestSessionContextTemplateStateMachine|
+|セッションのドメイン取得とポリシー集計 (sandboxDomains)|API の読取許可または収集元の照合後、専用リクエストに公開 Session ID・Runner・世代を束縛。Runner が現世代を確認しローカルに限定した GET を行う|TestGetSessionSandboxDomainsRoutesToExternalRuntime、TestRoutedSandboxDomainCollectorUsesDurableRoutePolicy、TestSandboxDomainsOnlyAuthorizedRuntime、TestDirectRuntimeSandboxDomainRead|
+|ACP、ワーカー、状態照会、プロンプト、checkpoint|公開 Session ID の runtime キューを使用。休止・再開・再起動の対応は #1003 と調整|TestCheckpointTunneledRuntimeTargetsDirectRuntimeConnection|

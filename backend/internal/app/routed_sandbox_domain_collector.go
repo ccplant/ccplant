@@ -7,9 +7,10 @@ import (
 	"io"
 	"log"
 	"net/http"
-	"net/url"
+
 	"time"
 
+	"github.com/takutakahashi/agentapi-proxy/internal/core/esmcontrol"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 )
@@ -80,7 +81,7 @@ func (c *routedSandboxDomainCollector) collect(ctx context.Context) {
 }
 
 func routedSandboxDomainSource(route *portrepos.SessionRoute) auth.SandboxDomainSource {
-	if route == nil || route.Sandbox == nil || !route.Sandbox.Enabled || route.ManagerID == "" || route.RemoteSessionID == "" {
+	if route == nil || route.Transport != portrepos.SessionRouteTransportDirectRuntime || route.Generation <= 0 || route.Sandbox == nil || !route.Sandbox.Enabled || route.ManagerID == "" || route.RemoteSessionID == "" {
 		return auth.SandboxDomainSource{}
 	}
 	return auth.SandboxDomainSource{
@@ -93,21 +94,20 @@ func routedSandboxDomainSource(route *portrepos.SessionRoute) auth.SandboxDomain
 }
 
 func (c *routedSandboxDomainCollector) read(ctx context.Context, route *portrepos.SessionRoute) (*portrepos.SandboxDomains, error) {
-	if !auth.SandboxDomainRuntimeMatches(ctx, routedSandboxDomainSource(route).Runtime) || !c.tunnel.IsConnected(ctx, route.ManagerID) {
-		return nil, fmt.Errorf("manager is not connected")
+	if !auth.SandboxDomainRuntimeMatches(ctx, routedSandboxDomainSource(route).Runtime) || !c.tunnel.IsConnected(ctx, route.SessionID) {
+		return nil, fmt.Errorf("runtime is not connected")
 	}
-	target := "http://esm.local/api/v1/sessions/" + url.PathEscape(route.RemoteSessionID) + "/sandbox-domains"
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	req, err := esmcontrol.NewSandboxDomainsRequest(ctx, route.SessionID, route.RemoteSessionID, route.Generation)
 	if err != nil {
 		return nil, err
 	}
-	resp, err := c.tunnel.Do(ctx, route.ManagerID, route.SessionID, route.RemoteSessionID, req)
+	resp, err := c.tunnel.Do(ctx, route.SessionID, route.SessionID, route.RemoteSessionID, req)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("manager returned HTTP %d", resp.StatusCode)
+		return nil, fmt.Errorf("runtime returned HTTP %d", resp.StatusCode)
 	}
 	var domains portrepos.SandboxDomains
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&domains); err != nil {

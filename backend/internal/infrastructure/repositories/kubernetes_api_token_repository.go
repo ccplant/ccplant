@@ -78,6 +78,7 @@ const (
 	sessionManagerPermissionVersion      = 31
 	sessionOperationVersion              = 34
 	schedulePermissionVersion            = 36
+	webhookPermissionVersion             = 37
 	notificationPermissionVersion        = 38
 	explicitAPITokenPermissionVersion    = notificationPermissionVersion
 )
@@ -455,6 +456,9 @@ func (r *KubernetesAPITokenRepository) fromSecret(secret *corev1.Secret) (*entit
 	if meta.PermissionVersion < schedulePermissionVersion {
 		perms = entities.InheritLegacySchedulePermissions(perms)
 	}
+	if meta.PermissionVersion < webhookPermissionVersion {
+		perms = entities.InheritLegacyWebhookPermissions(perms)
+	}
 	if meta.PermissionVersion < notificationPermissionVersion {
 		perms = entities.InheritLegacyNotificationPermissions(perms, false)
 	}
@@ -505,6 +509,12 @@ func (r *KubernetesAPITokenRepository) fromSecret(secret *corev1.Secret) (*entit
 	if meta.PermissionVersion < schedulePermissionVersion {
 		token.MarkLegacySchedulePermissions()
 	}
+	if meta.PermissionVersion < webhookPermissionVersion {
+		token.MarkLegacyWebhookPermissions()
+	}
+	if meta.PermissionVersion < notificationPermissionVersion {
+		token.MarkLegacyNotificationPermissions()
+	}
 	if meta.PermissionVersion < sessionManagerPermissionVersion {
 		token.MarkLegacySessionManagerPermissions()
 	}
@@ -532,9 +542,6 @@ func (r *KubernetesAPITokenRepository) fromSecret(secret *corev1.Secret) (*entit
 	}
 	if meta.PermissionVersion < runnerPermissionVersion {
 		token.MarkLegacyRunnerPermissions()
-	}
-	if meta.PermissionVersion < notificationPermissionVersion {
-		token.MarkLegacyNotificationPermissions()
 	}
 	if meta.PermissionVersion < sandboxDomainPermissionVersion {
 		token.MarkLegacySandboxDomainPermissions()

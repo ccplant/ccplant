@@ -3,6 +3,7 @@ package webhook
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -179,6 +180,9 @@ func (c *WebhookGitHubController) handleGitHubWebhook(ctx echo.Context, webhookI
 		return ctx.JSON(http.StatusNotFound, map[string]string{"error": "Webhook not found"})
 	}
 
+	if !matchedWebhook.ValidOwner() || matchedWebhook.ID() != webhookID || matchedWebhook.WebhookType() != entities.WebhookTypeGitHub || matchedWebhook.Secret() == "" {
+		return echo.NewHTTPError(http.StatusUnauthorized)
+	}
 	// Verify signature using the shared SignatureVerifier
 	if !c.signatureVerifier.VerifyGitHubSignature(body, signature, matchedWebhook.Secret()) {
 		log.Printf("[WEBHOOK] Signature verification failed for webhook %s", webhookID)
@@ -204,9 +208,16 @@ func (c *WebhookGitHubController) handleGitHubWebhook(ctx echo.Context, webhookI
 		return ctx.JSON(http.StatusOK, map[string]string{"message": "pong", "webhook_id": matchedWebhook.ID()})
 	}
 
+	if strings.HasPrefix(deliveryID, "start:") {
+		return echo.NewHTTPError(http.StatusBadRequest)
+	}
+	ctx.SetRequest(ctx.Request().WithContext(verifiedContext(repositories.BindWebhookDispatch(ctx.Request().Context(), matchedWebhook, "github:"+event, deliveryID, body), matchedWebhook)))
 	claim, claimed, err := c.sessionService.ClaimDelivery(ctx.Request().Context(), matchedWebhook.ID(), deliveryID)
 	if err != nil {
 		log.Printf("[WEBHOOK] Failed to claim delivery: %v", err)
+		if errors.Is(err, repositories.ErrResourceOwnershipConflict) {
+			return echo.NewHTTPError(http.StatusConflict, "Delivery no longer valid")
+		}
 		if deliveryID == "" {
 			return ctx.JSON(http.StatusBadRequest, map[string]string{"error": "Missing X-GitHub-Delivery header"})
 		}
@@ -249,6 +260,10 @@ func (c *WebhookGitHubController) handleGitHubWebhook(ctx echo.Context, webhookI
 	}
 
 	// Match triggers
+	if !allowedGitHub(matchedWebhook, event, &payload) {
+		_ = c.sessionService.RecordDelivery(ctx.Request().Context(), webhookID, deliveryID, entities.DeliveryStatusSkipped, nil, "", false, nil)
+		return echo.NewHTTPError(http.StatusForbidden, "Event outside webhook scope")
+	}
 	matchResult := c.matchTriggers(matchedWebhook.Triggers(), event, &payload)
 	if matchResult == nil {
 		log.Printf("[WEBHOOK] No matching trigger for webhook %s, event=%s, action=%s",

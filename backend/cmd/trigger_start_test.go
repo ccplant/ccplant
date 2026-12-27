@@ -13,6 +13,7 @@ import (
 	"github.com/labstack/echo/v4"
 	"github.com/stretchr/testify/require"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/repositories"
 	"github.com/takutakahashi/agentapi-proxy/internal/modules/schedule"
 	"github.com/takutakahashi/agentapi-proxy/internal/modules/slackbot"
 	"github.com/takutakahashi/agentapi-proxy/internal/modules/webhook"
@@ -28,7 +29,7 @@ type scheduleTriggerAuth struct{ services.AuthService }
 func (scheduleTriggerAuth) ValidateAPIKey(context.Context, string) (*entities.User, error) {
 	u := entities.NewUser("owner", entities.UserTypeAPIKey, "owner")
 	u.MarkNamedAPIToken()
-	u.SetPermissions([]entities.Permission{entities.PermissionScheduleTrigger})
+	u.SetPermissions([]entities.Permission{entities.PermissionScheduleTrigger, entities.PermissionWebhookCreate, entities.PermissionWebhookExecute})
 	return u, nil
 }
 
@@ -144,9 +145,17 @@ func TestAPITriggersUseStartEndpoint(t *testing.T) {
 	sc.SetInitialMessageTemplate("finish {{.event}}")
 	tr := entities.NewWebhookTrigger("trigger", "smoke")
 	tr.SetSessionConfig(sc)
-	service := webhook.NewWebhookSessionService(nil, manager, nil)
+	repo := repositories.NewKubernetesWebhookRepository(fake.NewSimpleClientset(), "test")
+	wh.SetTriggers([]entities.WebhookTrigger{tr})
+	ctx := c.Request().Context()
+	create, ok := auth.IssueWebhook[auth.WebhookCreate](ctx, wh.ID(), wh)
+	require.True(t, ok)
+	require.NoError(t, repo.Create(create.Bind(ctx), wh))
+	execute, ok := auth.IssueWebhook[auth.WebhookExecute](ctx, wh.ID(), wh)
+	require.True(t, ok)
+	service := webhook.NewWebhookSessionService(repo, manager, nil)
 	payload := []byte(`{"event":"test"}`)
-	id, reused, err := service.CreateSessionFromWebhook(context.Background(), webhook.SessionCreationParams{Webhook: wh, Trigger: &tr, Tags: map[string]string{"webhook_id": "webhook", "trigger_id": "trigger"}, Payload: map[string]interface{}{"event": "test"}, RawPayload: payload, MountPayload: true})
+	id, reused, err := service.CreateSessionFromWebhook(execute.Bind(ctx), webhook.SessionCreationParams{Webhook: wh, Trigger: &tr, Tags: map[string]string{"webhook_id": "webhook", "trigger_id": "trigger"}, Payload: map[string]interface{}{"event": "test"}, RawPayload: payload, MountPayload: true})
 	require.NoError(t, err)
 	require.False(t, reused)
 	require.Len(t, starts, 2)

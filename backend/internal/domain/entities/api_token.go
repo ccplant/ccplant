@@ -46,6 +46,7 @@ type APIToken struct {
 	legacySharePermissions            bool
 	legacySessionPoolPermissions      bool
 	legacyAPITokenPermissions         bool
+	legacyWebhookPermissions          bool
 	legacySchedulePermissions         bool
 	legacySessionManagerPermissions   bool
 	legacySessionPermissions          bool
@@ -203,7 +204,7 @@ func (t *APIToken) IsExpiredAt(now time.Time) bool {
 // HasPermission reports whether the token grants the given permission. The
 // legacy admin shortcut does not apply to token management.
 func (t *APIToken) HasPermission(p Permission) bool {
-	if slices.Contains(SchedulePermissions(), p) {
+	if slices.Contains(WebhookPermissions(), p) || slices.Contains(SchedulePermissions(), p) {
 		return slices.Contains(t.permissions, p)
 	}
 	if slices.Contains(NotificationPermissions(), p) {
@@ -341,7 +342,9 @@ func (t *APIToken) MarkLegacyMembershipPermissions()     { t.legacyMembershipPer
 func (t *APIToken) MarkLegacySessionSecretPermissions()  { t.legacySessionSecretPermissions = true }
 func (t *APIToken) HasLegacySharePermissions() bool      { return t.legacySharePermissions }
 func (t *APIToken) HasLegacyAPITokenPermissions() bool   { return t.legacyAPITokenPermissions }
+func (t *APIToken) MarkLegacyWebhookPermissions()        { t.legacyWebhookPermissions = true }
 func (t *APIToken) MarkLegacySchedulePermissions()       { t.legacySchedulePermissions = true }
+func (t *APIToken) HasLegacyWebhookPermissions() bool    { return t.legacyWebhookPermissions }
 func (t *APIToken) HasLegacySchedulePermissions() bool   { return t.legacySchedulePermissions }
 func (t *APIToken) MarkLegacySessionManagerPermissions() { t.legacySessionManagerPermissions = true }
 func (t *APIToken) MarkLegacySessionPermissions()        { t.legacySessionPermissions = true }

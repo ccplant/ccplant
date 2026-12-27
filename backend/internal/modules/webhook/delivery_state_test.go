@@ -2,7 +2,6 @@ package webhook
 
 import (
 	"bytes"
-	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -13,14 +12,21 @@ import (
 	"github.com/labstack/echo/v4"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	infrrepos "github.com/takutakahashi/agentapi-proxy/internal/infrastructure/repositories"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
+	"github.com/takutakahashi/agentapi-proxy/pkg/config"
 	"k8s.io/client-go/kubernetes/fake"
 )
 
 func TestGitHubDeliveryRetryCreatesExactlyOneSession(t *testing.T) {
 	const secret = "delivery-state-secret"
-	ctx := context.Background()
+	ec := echo.New().NewContext(httptest.NewRequest("GET", "/", nil), httptest.NewRecorder())
+	ec.Request().Header.Set("X-API-Key", "test")
+	if err := auth.AuthMiddleware(&config.Config{}, webhookAuthFixture{})(func(echo.Context) error { return nil })(ec); err != nil {
+		t.Fatal(err)
+	}
+	ctx := ec.Request().Context()
 	repo := infrrepos.NewKubernetesWebhookRepository(fake.NewSimpleClientset(), "default")
-	webhook := entities.NewWebhook("webhook-1", "delivery", "owner", entities.WebhookTypeGitHub)
+	webhook := entities.NewWebhook("webhook-1", "delivery", "alice", entities.WebhookTypeGitHub)
 	webhook.SetSecret(secret)
 	trigger := entities.NewWebhookTrigger("trigger-1", "push")
 	githubConditions := entities.NewWebhookGitHubConditions()
@@ -29,7 +35,8 @@ func TestGitHubDeliveryRetryCreatesExactlyOneSession(t *testing.T) {
 	conditions.SetGitHub(githubConditions)
 	trigger.SetConditions(conditions)
 	webhook.SetTriggers([]entities.WebhookTrigger{trigger})
-	if err := repo.Create(ctx, webhook); err != nil {
+	g, _ := auth.IssueWebhook[auth.WebhookCreate](ctx, webhook.ID(), webhook)
+	if err := repo.Create(g.Bind(ctx), webhook); err != nil {
 		t.Fatal(err)
 	}
 	manager := &webhookLaunchSessionManager{}
