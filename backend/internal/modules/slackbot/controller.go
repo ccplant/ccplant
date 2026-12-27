@@ -697,8 +697,12 @@ func (c *SlackBotController) validateSecretRef(ctx echo.Context, bot *entities.S
 	if bot.Scope() == entities.ScopeTeam {
 		settingsName = bot.TeamID()
 	}
+	grant, ok := auth.AuthorizeSettingsSecret(ctx.Request().Context(), settingsName, ref.SecretID, entities.PermissionSettingsSecretUse)
+	if !ok {
+		return echo.NewHTTPError(http.StatusForbidden, "settings secret use denied")
+	}
 	settings, err := c.settingsRepo.FindByName(ctx.Request().Context(), settingsName)
-	if err != nil {
+	if err != nil || !grant.Matches(ctx.Request().Context(), settings.Name(), ref.SecretID, entities.PermissionSettingsSecretUse) {
 		return echo.NewHTTPError(http.StatusBadRequest, "referenced secret was not found")
 	}
 	botKey, appKey := ref.BotTokenKey, ref.AppTokenKey

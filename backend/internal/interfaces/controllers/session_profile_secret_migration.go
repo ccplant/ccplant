@@ -11,6 +11,7 @@ import (
 	"github.com/labstack/echo/v4"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/modelprovider"
 )
 
@@ -89,7 +90,18 @@ func (c *SessionProfileController) migrateProfileCompatibleAPI(ctx context.Conte
 		connection.HasAPIKey = false
 		setConnection(connection)
 	}
-	if err := appender.AppendSettingsSecrets(ctx, owner, additions); err != nil {
+	grants := make([]auth.SettingsSecretGrant, len(additions))
+	for i, item := range additions {
+		grant, allowed := auth.AuthorizeSettingsSecret(ctx, owner, item.ID, entities.PermissionSettingsSecretCreate)
+		if !allowed || !auth.AuthorizeProfileSettingsSecrets(ctx, profile, *config) {
+			return echo.NewHTTPError(http.StatusForbidden, "settings secret creation denied")
+		}
+		if _, allowed = auth.AuthorizeSettingsSecret(ctx, owner, item.ID, entities.PermissionSettingsSecretUse); !allowed {
+			return echo.NewHTTPError(http.StatusForbidden, "settings secret use denied")
+		}
+		grants[i] = grant
+	}
+	if err := appender.AppendSettingsSecrets(ctx, owner, additions, grants); err != nil {
 		return echo.NewHTTPError(http.StatusConflict, "could not save migrated settings secrets; reload and try again")
 	}
 	config.SetCompatibleAPISecretIDs(references)

@@ -1167,6 +1167,9 @@ func (c *SessionProfileController) validateProfileSecretReferences(ctx context.C
 		return nil
 	}
 	owner := entities.SlackPostingSettingsOwner(profile, *cfg)
+	if !auth.AuthorizeProfileSettingsSecrets(ctx, profile, *cfg) {
+		return echo.NewHTTPError(http.StatusForbidden, "settings secret use denied")
+	}
 	canDetach := previous != nil && entities.SlackPostingSettingsOwner(profile, *previous) == owner
 	settings, err := c.settingsRepo.FindByName(ctx, owner)
 	if err != nil {

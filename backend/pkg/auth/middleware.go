@@ -373,7 +373,7 @@ func attachStoragePrincipal(c echo.Context, authzCtx *AuthorizationContext) {
 		} else {
 			actor.snapshot.sandboxPolicyAdmin = user.IsAdmin()
 			actor.snapshot.sandboxPolicyTeamIDs = buildAuthorizationContext(user).TeamScope.Teams
-			for _, permission := range entities.CredentialPermissions() {
+			for _, permission := range append(entities.CredentialPermissions(), entities.SettingsSecretPermissions()...) {
 				if user.HasPermission(permission) {
 					actor.snapshot.permissions = append(actor.snapshot.permissions, permission)
 				}

@@ -432,6 +432,12 @@ func (u *User) Activate() error {
 
 // HasPermission checks if the user has a specific permission
 func (u *User) HasPermission(permission Permission) bool {
+	if slices.Contains(SettingsSecretPermissions(), permission) {
+		if u.namedAPIToken {
+			return slices.Contains(u.permissions, permission)
+		}
+		return slices.Contains(InheritLegacySettingsSecretPermissions(u.permissions, u.IsAdmin()), permission)
+	}
 	if slices.Contains(CredentialPermissions(), permission) {
 		return slices.Contains(u.CredentialPermissions(), permission)
 	}

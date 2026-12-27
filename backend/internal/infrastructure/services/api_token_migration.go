@@ -186,7 +186,8 @@ func migratedPermissions(perms []entities.Permission, personal bool) []entities.
 	perms = entities.InheritLegacyGitHubConnectionPermissions(perms, false)
 	perms = entities.InheritLegacySandboxDomainPermissions(perms, false)
 	perms = entities.InheritLegacySessionSecretPermissions(perms, false)
-	return entities.InheritLegacyCredentialPermissions(perms, false)
+	perms = entities.InheritLegacyCredentialPermissions(perms, false)
+	return entities.InheritLegacySettingsSecretPermissions(perms, false)
 }
 
 func buildMigrationPersonalToken(id, secret string, userID entities.UserID, createdAt, updatedAt time.Time) *entities.APIToken {

@@ -738,6 +738,9 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 		if err != nil {
 			return sessionProfileResolutionHTTPError(err)
 		}
+		if profile != nil && !auth.AuthorizeProfileSettingsSecrets(ctx.Request().Context(), profile, profileCfg) {
+			return echo.NewHTTPError(http.StatusForbidden, "settings secret use denied")
+		}
 		applySessionProfile(&startReq, profile, profileCfg, explicitSandbox, explicitDocker)
 		postingProfile = profile
 		if profile != nil && profile.Scope() == entities.ScopeTeam && startReq.Scope != entities.ScopeTeam {

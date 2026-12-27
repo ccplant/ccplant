@@ -26,6 +26,7 @@ type apiTokenRecord struct {
 	legacySessionSecretPermissions    bool
 	legacySandboxDomainPermissions    bool
 	legacyCredentialPermissions       bool
+	legacySettingsSecretPermissions   bool
 	tokenID                           string
 	userID                            entities.UserID
 	scope                             entities.APITokenScope
@@ -229,6 +230,7 @@ func (s *SimpleAuthService) ReconcileAPITokens(ctx context.Context) error {
 			legacySessionSecretPermissions:    t.HasLegacySessionSecretPermissions(),
 			legacySandboxDomainPermissions:    t.HasLegacySandboxDomainPermissions(),
 			legacyCredentialPermissions:       t.HasLegacyCredentialPermissions(),
+			legacySettingsSecretPermissions:   t.HasLegacySettingsSecretPermissions(),
 		}
 	}
 	s.mu.Lock()
@@ -442,6 +444,7 @@ func (s *SimpleAuthService) authenticateAPITokenRepositoryMiss(ctx context.Conte
 		legacySessionSecretPermissions:    token.HasLegacySessionSecretPermissions(),
 		legacySandboxDomainPermissions:    token.HasLegacySandboxDomainPermissions(),
 		legacyCredentialPermissions:       token.HasLegacyCredentialPermissions(),
+		legacySettingsSecretPermissions:   token.HasLegacySettingsSecretPermissions(),
 	}
 	user, err := s.authenticateNamedAPIKey(ctx, secret, rec, localUsers)
 	if err != nil {
@@ -493,6 +496,9 @@ func validateAPITokenRecord(ctx context.Context, rec *apiTokenRecord, localUsers
 			if rec.legacyCredentialPermissions && user.IsAdmin() {
 				user.SetPermissions(entities.InheritLegacyCredentialPermissions(user.Permissions(), true))
 			}
+			if rec.legacySettingsSecretPermissions && user.IsAdmin() {
+				user.SetPermissions(entities.InheritLegacySettingsSecretPermissions(user.Permissions(), true))
+			}
 			user.MarkNamedAPIToken()
 			if !user.IsActive() {
 				return nil, errors.New("user account is not active")
@@ -531,6 +537,7 @@ func (s *SimpleAuthService) LoadAPIToken(ctx context.Context, token *entities.AP
 		legacySessionSecretPermissions:    token.HasLegacySessionSecretPermissions(),
 		legacySandboxDomainPermissions:    token.HasLegacySandboxDomainPermissions(),
 		legacyCredentialPermissions:       token.HasLegacyCredentialPermissions(),
+		legacySettingsSecretPermissions:   token.HasLegacySettingsSecretPermissions(),
 	}
 	// The named-token store is now authoritative for this secret. Shadow it
 	// so any identical legacy apiKeys entry (loaded before or after this) is
