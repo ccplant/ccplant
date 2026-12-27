@@ -188,7 +188,7 @@ export default function ApiTokenCreateModal({
               付与する権限を選択してください。未選択の場合は既定の権限が適用されます。
             </p>
             <div className="space-y-2">
-              {API_TOKEN_PERMISSIONS.map((perm) => (
+              {API_TOKEN_PERMISSIONS.filter((perm) => scope !== 'team' || !perm.startsWith('personal_api_key:')).map((perm) => (
                 <label
                   key={perm}
                   className="flex items-center gap-2 cursor-pointer text-sm text-gray-700 dark:text-gray-300"

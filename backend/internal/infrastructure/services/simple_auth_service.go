@@ -22,12 +22,14 @@ import (
 // apiTokenRecord is the in-memory representation of a named API token used
 // for fast authentication lookups and immediate revocation.
 type apiTokenRecord struct {
-	tokenID     string
-	userID      entities.UserID
-	scope       entities.APITokenScope
-	teamID      string
-	permissions []entities.Permission
-	expiresAt   *time.Time
+	legacyGitHubConnectionPermissions bool
+	legacySandboxDomainPermissions    bool
+	tokenID                           string
+	userID                            entities.UserID
+	scope                             entities.APITokenScope
+	teamID                            string
+	permissions                       []entities.Permission
+	expiresAt                         *time.Time
 }
 
 type GitHubConnectionCredentialResolver interface {
@@ -44,6 +46,8 @@ type SimpleAuthService struct {
 	apiKeyConnections         map[string]apiKeyConnection
 	apiTokens                 map[string]*apiTokenRecord // keyed by plaintext secret
 	apiTokenRepo              repositories.APITokenRepository
+	personalKeyLookup         personalAPIKeyLookup
+	personalKeyOwners         map[string]entities.UserID
 	localUserRepo             repositories.LocalUserRepository
 	githubProvider            *auth.GitHubAuthProvider
 	githubAuthConfig          *config.GitHubAuthConfig
@@ -107,6 +111,7 @@ func (s *SimpleAuthService) SetGitHubMembershipResolver(resolver interface {
 func NewSimpleAuthService() *SimpleAuthService {
 	return &SimpleAuthService{
 		apiKeys:                   make(map[string]*services.APIKey),
+		personalKeyOwners:         make(map[string]entities.UserID),
 		users:                     make(map[entities.UserID]*entities.User),
 		keyToUserID:               make(map[string]entities.UserID),
 		apiKeyConnections:         make(map[string]apiKeyConnection),
@@ -212,12 +217,14 @@ func (s *SimpleAuthService) ReconcileAPITokens(ctx context.Context) error {
 	next := make(map[string]*apiTokenRecord, len(tokens))
 	for _, t := range tokens {
 		next[t.Secret()] = &apiTokenRecord{
-			tokenID:     t.ID(),
-			userID:      t.UserID(),
-			scope:       t.Scope(),
-			teamID:      t.TeamID(),
-			permissions: t.Permissions(),
-			expiresAt:   t.ExpiresAt(),
+			tokenID:                           t.ID(),
+			userID:                            t.UserID(),
+			scope:                             t.Scope(),
+			teamID:                            t.TeamID(),
+			permissions:                       t.Permissions(),
+			expiresAt:                         t.ExpiresAt(),
+			legacyGitHubConnectionPermissions: t.HasLegacyGitHubConnectionPermissions(),
+			legacySandboxDomainPermissions:    t.HasLegacySandboxDomainPermissions(),
 		}
 	}
 	s.mu.Lock()
@@ -347,7 +354,7 @@ func (s *SimpleAuthService) validateAPIKey(ctx context.Context, apiKey string) (
 		if err != nil {
 			return nil, err
 		}
-		return validateAPITokenRecord(ctx, rec, repo, time.Now())
+		return s.authenticateNamedAPIKey(ctx, apiKey, rec, repo)
 	}
 
 	// Check if API key exists
@@ -356,13 +363,17 @@ func (s *SimpleAuthService) validateAPIKey(ctx context.Context, apiKey string) (
 		rec, repo, err := s.copyAPITokenLocked(apiKey)
 		s.mu.RUnlock()
 		if err == nil {
-			return validateAPITokenRecord(ctx, rec, repo, time.Now())
+			return s.authenticateNamedAPIKey(ctx, apiKey, rec, repo)
 		}
 		// A token created on another replica is already authoritative in the
 		// repository even though this replica's periodic cache reconciliation
 		// has not run yet. Resolve a cache miss synchronously so create's 201
 		// response is an immediate global authentication boundary.
-		return s.authenticateAPITokenRepositoryMiss(ctx, apiKey)
+		user, err := s.authenticateAPITokenRepositoryMiss(ctx, apiKey)
+		if errors.Is(err, errNamedAPITokenNotFound) {
+			return s.authenticateStoredPersonalKey(ctx, apiKey)
+		}
+		return user, err
 	}
 
 	// Check if API key is expired
@@ -381,9 +392,17 @@ func (s *SimpleAuthService) validateAPIKey(ctx context.Context, apiKey string) (
 		s.mu.RUnlock()
 		return nil, errors.New("user not found")
 	}
+	owner, personal := s.personalKeyOwners[apiKey]
 	s.mu.RUnlock()
+	if personal {
+		if err := s.validateStoredPersonalKey(ctx, owner, apiKey); err != nil {
+			return nil, err
+		}
+	}
 	return user, nil
 }
+
+var errNamedAPITokenNotFound = errors.New("invalid API key")
 
 func (s *SimpleAuthService) authenticateAPITokenRepositoryMiss(ctx context.Context, secret string) (*entities.User, error) {
 	s.mu.RLock()
@@ -391,7 +410,7 @@ func (s *SimpleAuthService) authenticateAPITokenRepositoryMiss(ctx context.Conte
 	localUsers := s.localUserRepo
 	s.mu.RUnlock()
 	if repo == nil {
-		return nil, errors.New("invalid API key")
+		return nil, errNamedAPITokenNotFound
 	}
 	var token *entities.APIToken
 	var err error
@@ -407,7 +426,7 @@ func (s *SimpleAuthService) authenticateAPITokenRepositoryMiss(ctx context.Conte
 		telemetry.SetAttributes(ctx, telemetry.String("auth.outcome", outcome))
 	})
 	if errors.Is(err, entities.ErrAPITokenNotFound) {
-		return nil, errors.New("invalid API key")
+		return nil, errNamedAPITokenNotFound
 	}
 	if err != nil {
 		return nil, errors.New("API token repository unavailable")
@@ -415,8 +434,10 @@ func (s *SimpleAuthService) authenticateAPITokenRepositoryMiss(ctx context.Conte
 	rec := &apiTokenRecord{
 		tokenID: token.ID(), userID: token.UserID(), scope: token.Scope(), teamID: token.TeamID(),
 		permissions: token.Permissions(), expiresAt: token.ExpiresAt(),
+		legacyGitHubConnectionPermissions: token.HasLegacyGitHubConnectionPermissions(),
+		legacySandboxDomainPermissions:    token.HasLegacySandboxDomainPermissions(),
 	}
-	user, err := validateAPITokenRecord(ctx, rec, localUsers, time.Now())
+	user, err := s.authenticateNamedAPIKey(ctx, secret, rec, localUsers)
 	if err != nil {
 		return nil, err
 	}
@@ -454,6 +475,12 @@ func validateAPITokenRecord(ctx context.Context, rec *apiTokenRecord, localUsers
 		localUser, err := localUsers.GetByID(ctx, rec.userID)
 		if err == nil {
 			user := localUser.ToUser(rec.permissions)
+			if rec.legacyGitHubConnectionPermissions && user.IsAdmin() {
+				user.SetPermissions(entities.InheritLegacyGitHubConnectionPermissions(user.Permissions(), true))
+			}
+			if rec.legacySandboxDomainPermissions && user.IsAdmin() {
+				user.SetPermissions(entities.InheritLegacySandboxDomainPermissions(user.Permissions(), true))
+			}
 			user.MarkNamedAPIToken()
 			if !user.IsActive() {
 				return nil, errors.New("user account is not active")
@@ -482,12 +509,14 @@ func (s *SimpleAuthService) LoadAPIToken(ctx context.Context, token *entities.AP
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.apiTokens[token.Secret()] = &apiTokenRecord{
-		tokenID:     token.ID(),
-		userID:      token.UserID(),
-		scope:       token.Scope(),
-		teamID:      token.TeamID(),
-		permissions: token.Permissions(),
-		expiresAt:   token.ExpiresAt(),
+		tokenID:                           token.ID(),
+		userID:                            token.UserID(),
+		scope:                             token.Scope(),
+		teamID:                            token.TeamID(),
+		permissions:                       token.Permissions(),
+		expiresAt:                         token.ExpiresAt(),
+		legacyGitHubConnectionPermissions: token.HasLegacyGitHubConnectionPermissions(),
+		legacySandboxDomainPermissions:    token.HasLegacySandboxDomainPermissions(),
 	}
 	// The named-token store is now authoritative for this secret. Shadow it
 	// so any identical legacy apiKeys entry (loaded before or after this) is
@@ -688,9 +717,7 @@ func (s *SimpleAuthService) authenticateWithToken(ctx context.Context, token str
 				// back to the deployment-wide GitHub endpoint.
 				return nil, fmt.Errorf("resolve GitHub connection credential: %w", err)
 			}
-			connectionConfig := *githubConfig
-			connectionConfig.BaseURL = resolved.APIURL
-			connectionConfig.ConnectionID = resolved.ConnectionID
+			connectionConfig := githubConfig.ForConnection(resolved.ConnectionID, resolved.APIURL)
 			providerKey := resolved.ConnectionID + "\x00" + resolved.APIURL
 			s.mu.Lock()
 			githubProvider = s.githubConnectionProviders[providerKey]
@@ -786,6 +813,10 @@ func (s *SimpleAuthService) authenticateWithToken(ctx context.Context, token str
 						Role:         t.Role,
 					})
 				}
+			}
+
+			if userContext.Role == "" && githubInfo != nil {
+				userContext.Role = string(entities.RoleUser)
 			}
 
 			// Check if user already exists
@@ -978,6 +1009,7 @@ func (s *SimpleAuthService) LoadPersonalAPIKey(ctx context.Context, personalAPIK
 
 	userID := personalAPIKey.UserID()
 	apiKey := personalAPIKey.APIKey()
+	s.personalKeyOwners[apiKey] = userID
 
 	// Check if user already exists
 	user, exists := s.users[userID]

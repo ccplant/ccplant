@@ -4,10 +4,13 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"time"
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 )
 
 // GetOrCreatePersonalAPIKeyUseCase handles getting or creating a personal API key for a user
@@ -15,10 +18,44 @@ type GetOrCreatePersonalAPIKeyUseCase struct {
 	apiKeyRepo repositories.PersonalAPIKeyRepository
 }
 
-// Find returns an existing key without creating or rotating credential
-// material. Callers must not serialize the returned APIKey value.
-func (uc *GetOrCreatePersonalAPIKeyUseCase) Find(ctx context.Context, userID entities.UserID) (*entities.PersonalAPIKey, error) {
-	return uc.apiKeyRepo.FindByUserID(ctx, userID)
+var ErrInvalidGrant = errors.New("invalid personal API key grant")
+
+type Metadata struct {
+	UserID    entities.UserID `json:"user_id"`
+	Exists    bool            `json:"exists"`
+	CreatedAt *time.Time      `json:"created_at,omitempty"`
+}
+
+func (uc *GetOrCreatePersonalAPIKeyUseCase) Read(ctx context.Context, grant auth.PersonalAPIKeyReadGrant) (Metadata, error) {
+	owner, ok := grant.Owner(ctx)
+	if !ok {
+		return Metadata{}, ErrInvalidGrant
+	}
+	key, err := uc.apiKeyRepo.FindByUserID(ctx, owner)
+	if errors.Is(err, entities.ErrPersonalAPIKeyNotFound) {
+		return Metadata{UserID: owner}, nil
+	}
+	if err != nil {
+		return Metadata{}, err
+	}
+	created := key.CreatedAt()
+	return Metadata{UserID: owner, Exists: true, CreatedAt: &created}, nil
+}
+
+func (uc *GetOrCreatePersonalAPIKeyUseCase) Issue(ctx context.Context, grant auth.PersonalAPIKeyIssueGrant) (*entities.PersonalAPIKey, error) {
+	owner, ok := grant.Owner(ctx)
+	if !ok {
+		return nil, ErrInvalidGrant
+	}
+	return uc.Execute(ctx, owner)
+}
+
+func (uc *GetOrCreatePersonalAPIKeyUseCase) Revoke(ctx context.Context, grant auth.PersonalAPIKeyRevokeGrant) error {
+	owner, ok := grant.Owner(ctx)
+	if !ok {
+		return ErrInvalidGrant
+	}
+	return uc.apiKeyRepo.Delete(ctx, owner)
 }
 
 // NewGetOrCreatePersonalAPIKeyUseCase creates a new GetOrCreatePersonalAPIKeyUseCase
@@ -30,29 +67,28 @@ func NewGetOrCreatePersonalAPIKeyUseCase(
 	}
 }
 
-// Execute gets or creates a personal API key for the specified user
+// Execute gets or creates a key for an owner resolved by the session runtime.
 func (uc *GetOrCreatePersonalAPIKeyUseCase) Execute(ctx context.Context, userID entities.UserID) (*entities.PersonalAPIKey, error) {
-	// Try to find existing personal API key
-	apiKey, err := uc.apiKeyRepo.FindByUserID(ctx, userID)
-	if err == nil && apiKey != nil {
-		// API key already exists
-		return apiKey, nil
+	key, err := uc.apiKeyRepo.FindByUserID(ctx, userID)
+	if !errors.Is(err, entities.ErrPersonalAPIKeyNotFound) {
+		return key, err
 	}
-
-	// API key doesn't exist, create new one
-	generatedKey, err := generateAPIKey()
+	generated, err := generateAPIKey()
 	if err != nil {
-		return nil, fmt.Errorf("failed to generate API key: %w", err)
+		return nil, fmt.Errorf("generate personal API key: %w", err)
 	}
-
-	apiKey = entities.NewPersonalAPIKey(userID, generatedKey)
-
-	// Save to repository
-	if err := uc.apiKeyRepo.Save(ctx, apiKey); err != nil {
-		return nil, fmt.Errorf("failed to save personal API key for user %s: %w", userID, err)
+	key = entities.NewPersonalAPIKey(userID, generated)
+	if err := uc.apiKeyRepo.Save(ctx, key); err != nil {
+		if errors.Is(err, entities.ErrPersonalAPIKeyConflict) {
+			winner, findErr := uc.apiKeyRepo.FindByUserID(ctx, userID)
+			if errors.Is(findErr, entities.ErrPersonalAPIKeyNotFound) {
+				return nil, entities.ErrPersonalAPIKeyConflict
+			}
+			return winner, findErr
+		}
+		return nil, fmt.Errorf("save personal API key: %w", err)
 	}
-
-	return apiKey, nil
+	return key, nil
 }
 
 // generateAPIKey generates a random API key

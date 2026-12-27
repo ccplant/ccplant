@@ -201,6 +201,8 @@ func AuthMiddleware(provider config.Provider, authService services.AuthService) 
 			// Try GitHub authentication (placeholder for now)
 			if cfg.Auth.GitHub != nil && cfg.Auth.GitHub.Enabled {
 				if user, err = tryInternalGitHubAuth(c, cfg, authService); err == nil {
+					user = user.Clone()
+					user.AddPermission(entities.PermissionPersonalAPIKeyRevoke)
 					c.Set("internal_user", user)
 					telemetry.SetAttributes(c.Request().Context(), telemetry.String("auth.method", "github"))
 					token := ExtractTokenFromHeader(c.Request().Header.Get(cfg.Auth.GitHub.TokenHeader))
@@ -323,6 +325,8 @@ func authenticateTriggerExecution(c echo.Context, secret string, now time.Time) 
 		return false
 	}
 	user := entities.NewUser(entities.UserID(claims.UserID), entities.UserTypeRegular, claims.UserID)
+	user.MarkNamedAPIToken()
+	user.AddPermission(entities.PermissionWorkspaceUse)
 	authzCtx := buildAuthorizationContext(user)
 	authzCtx.TeamScope.Teams = append([]string(nil), claims.Teams...)
 	for _, teamID := range claims.Teams {
@@ -330,8 +334,8 @@ func authenticateTriggerExecution(c echo.Context, secret string, now time.Time) 
 	}
 	c.Set("internal_user", user)
 	c.Set("authz_context", authzCtx)
-	attachStoragePrincipal(c, authzCtx)
 	c.Set("trigger_execution_claims", claims)
+	attachStoragePrincipal(c, authzCtx)
 	return true
 }
 
@@ -344,7 +348,7 @@ func attachStoragePrincipal(c echo.Context, authzCtx *AuthorizationContext) {
 		TeamIDs: authzCtx.TeamScope.Teams, Admin: authzCtx.TeamScope.IsAdmin,
 	}
 	var permissions []entities.Permission
-	for _, permission := range entities.ProfilePermissions() {
+	for _, permission := range append(append(entities.ProfilePermissions(), entities.WorkspacePermissions()...), entities.PermissionPersonalAPIKeyRead, entities.PermissionPersonalAPIKeyIssue, entities.PermissionPersonalAPIKeyRevoke) {
 		if authzCtx.User.HasPermission(permission) {
 			permissions = append(permissions, permission)
 		}
@@ -352,7 +356,27 @@ func attachStoragePrincipal(c echo.Context, authzCtx *AuthorizationContext) {
 	if authzCtx.User.IsAdmin() || slices.Contains(authzCtx.User.Permissions(), entities.PermissionSessionCreate) {
 		permissions = append(permissions, entities.PermissionSessionCreate)
 	}
-	ctx := withAuthenticatedPrincipal(c.Request().Context(), principal, permissions...)
+	ctx := withScopedAuthenticatedPrincipal(c.Request().Context(), principal, authzCtx.ServiceAccountTeamID() != "", permissions...)
+	actor, ok := AuthenticatedPrincipalFromContext(ctx)
+	if ok {
+		user := authzCtx.User
+		if c.Get("trigger_execution_claims") == nil {
+			actor.snapshot.sandboxPolicyAdmin = user.IsAdmin()
+			actor.snapshot.sandboxPolicyTeamIDs = buildAuthorizationContext(user).TeamScope.Teams
+			effective := user.SandboxDomainPermissions()
+			for _, permission := range entities.SandboxDomainPermissions() {
+				if slices.Contains(effective, permission) {
+					actor.snapshot.permissions = append(actor.snapshot.permissions, permission)
+				}
+			}
+		}
+		actor.snapshot.githubConnectionAdmin = user.CanAdministerGitHubConnections()
+		for _, permission := range user.GitHubConnectionPermissions() {
+			if entities.GitHubConnectionLegacyPermission(permission) != "" {
+				actor.snapshot.permissions = append(actor.snapshot.permissions, permission)
+			}
+		}
+	}
 	c.SetRequest(c.Request().WithContext(authzscope.WithPrincipal(ctx, principal)))
 }
 

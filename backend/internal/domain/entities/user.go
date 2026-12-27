@@ -422,9 +422,30 @@ func (u *User) Activate() error {
 
 // HasPermission checks if the user has a specific permission
 func (u *User) HasPermission(permission Permission) bool {
+	if slices.Contains(SandboxDomainPermissions(), permission) {
+		return slices.Contains(u.SandboxDomainPermissions(), permission)
+	}
+	if legacy := GitHubConnectionLegacyPermission(permission); legacy != "" {
+		if legacy == PermissionAdmin && !u.CanAdministerGitHubConnections() {
+			return false
+		}
+		return slices.Contains(u.GitHubConnectionPermissions(), permission)
+	}
+	if legacy := legacyWorkspacePermission(permission); legacy != "" {
+		return u.IsAdmin() || slices.Contains(u.permissions, permission) ||
+			(!u.namedAPIToken && slices.Contains(u.permissions, legacy))
+	}
 	if legacy := legacyProfilePermission(permission); legacy != "" || permission == PermissionProfileTransfer {
 		return u.IsAdmin() || slices.Contains(u.permissions, permission) ||
 			(!u.namedAPIToken && legacy != "" && slices.Contains(u.permissions, legacy))
+	}
+	if permission == PermissionPersonalAPIKeyRevoke {
+		return u.UserType() != UserTypeServiceAccount && (u.IsAdmin() || slices.Contains(u.permissions, permission))
+	}
+	if permission == PermissionPersonalAPIKeyRead || permission == PermissionPersonalAPIKeyIssue {
+		return u.UserType() != UserTypeServiceAccount && (u.IsAdmin() ||
+			slices.Contains(u.permissions, permission) ||
+			(!u.namedAPIToken && slices.Contains(u.permissions, PermissionSessionRead)))
 	}
 	target := authzscope.PermissionScope(string(permission))
 	if u.IsAdmin() {

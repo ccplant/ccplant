@@ -112,6 +112,23 @@ HTTP または HTTPS の絶対 URL を指定し、ユーザー情報・クエリ
 }
 ```
 
+### GitHub ユーザーへの管理者権限付与
+
+proxy の `auth.github.user_mapping.admin_user_ids` に GitHub の数値ユーザー ID を指定します。
+外部認証設定ファイルでは `github.user_mapping.admin_user_ids`、Helm では
+`authConfig.github.user_mapping.admin_user_ids` を使います。
+
+```yaml
+auth:
+  github:
+    user_mapping:
+      admin_user_ids: [12345678]
+```
+
+対象ユーザーは GitHub 認証に成功すると、チーム所属にかかわらず `admin` になります。
+ID は proxy の `auth.github.base_url` が指す GitHub API のアカウントに適用されます。
+設定の反映には proxy を再起動してください。
+
 ### GitHub Enterprise Server設定
 
 ```json

@@ -11,6 +11,13 @@ categories:
     description: 外部連携
 
 scenarios:
+  - id: api.auth.github-user-admin
+    category: auth
+    description: GitHub の数値ユーザー ID による管理者付与とチーム認可を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestGitHubUserAdmin
+    timeout: 1m
   - id: api.integration.frontend-webhook-ip-access
     category: integration
     description: frontend 全体の拒否と webhook の公開・送信元 CIDR 制限を検証する
@@ -272,6 +279,22 @@ scenarios:
     package: ./scenarios/api
     test: TestSessionProfileVersioning
     timeout: 1m
+  - id: api.auth.personal-api-key-permissions
+    category: auth
+    description: 個人 API キーの専用権限、メタデータの秘匿、発行拒否、トークン失効を確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestPersonalAPIKeyPermissions
+    timeout: 1m
+  - id: api.auth.personal-api-key-lifecycle
+    category: auth
+    description: 専用権限での発行競合、所有スコープ、実キーの失効と再発行を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestPersonalAPIKeyLifecycle
+    timeout: 2m
+    parameters:
+      disposable_preview_version: ""
   - id: api.auth.current-user
     category: auth
     description: 認証済みユーザー情報を取得できる
@@ -286,6 +309,34 @@ scenarios:
     package: ./scenarios/api
     test: TestUnauthenticatedAccessDenied
     timeout: 30s
+  - id: api.auth.sandbox-domain-permissions
+    category: auth
+    description: Sandbox Domain の操作別権限、新規トークンでの旧権限の拒否、トークン失効を確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSandboxDomainPermissions
+    timeout: 1m
+  - id: api.auth.sandbox-domain-team-scope
+    category: auth
+    description: Sandbox Domain のチーム内の許可と別チームからの拒否を確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSandboxDomainTeamScope
+    timeout: 1m
+  - id: api.auth.sandbox-domain-policy-transfer
+    category: auth
+    description: Sandbox Domain の集計が所有権移譲で保持され、親の削除で参照できなくなることを確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSandboxDomainPolicyTransferAndDelete
+    timeout: 1m
+  - id: api.auth.github-connection-permissions
+    category: auth
+    description: GitHub Connection の操作別権限、一般トークンからの管理操作の拒否、トークン失効を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestGitHubConnectionPermissions
+    timeout: 1m
   - id: api.auth.github-app-user-connection
     category: auth
     description: GitHub App user-to-server Connectionがoffline_accessに固定され、secretを公開せずログイン認可URLを生成する
@@ -456,6 +507,17 @@ scenarios:
       pool: ""
       manager_namespace: ""
       team_id: ""
+  - id: api.session.runner-go-bin
+    category: session
+    description: 実 runner の GOPATH と GOBIN の既定値、および GOBIN が PATH に含まれることを確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestRunnerGoBin
+    timeout: 1m
+    capabilities: [external-session-manager, kubernetes-session-inspection]
+    parameters:
+      manager_namespace: ""
+      runner_pod: ""
   - id: api.session.runner-pod-annotations
     category: session
     description: Helm の session.podAnnotations が実 runner Pod の metadata.annotations に反映される
@@ -755,7 +817,7 @@ scenarios:
     timeout: 1m
   - id: api.integration.postgres-encrypted-migration
     category: integration
-    description: 旧PostgreSQLの通常テーブルと改名前後のパーティションを独立したリソーステーブルへ移行し、旧親テーブルの削除、既存の GitHub lease のセッションハッシュ検索計画、暗号化済みlibSQLとの往復移行を検証する
+    description: 旧PostgreSQLの通常テーブルと改名前後のパーティションを独立したリソーステーブルへ移行し、旧親テーブルの削除、既存の GitHub lease のセッションハッシュ検索計画、Session Context Template の専用テーブル移行、暗号化済みlibSQLとの往復移行を検証する
     kind: go-test
     package: ./scenarios/api
     test: TestPostgreSQLEncryptedMigration
@@ -1205,6 +1267,13 @@ scenarios:
       claude_resume_marker: ""
       session_profile_id: ""
       connection_id: ""
+  - id: api.session.workspace-authorization
+    category: session
+    description: Workspace の操作権限、チーム境界、旧 API 別名と API トークン失効を確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestWorkspaceAuthorization
+    timeout: 3m
   - id: api.session.claude-workspace-import-infers-id
     category: session
     description: session IDを別指定せずClaude JSONLのファイル名から推定してWorkspaceをimportできる

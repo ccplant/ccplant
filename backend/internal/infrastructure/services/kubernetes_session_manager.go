@@ -3,7 +3,6 @@ package services
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
@@ -30,6 +29,7 @@ import (
 	coreRunner "github.com/takutakahashi/agentapi-proxy/internal/core/sessionrunner"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	infrasessionallocation "github.com/takutakahashi/agentapi-proxy/internal/infrastructure/sessionallocation"
+	personalapikey "github.com/takutakahashi/agentapi-proxy/internal/usecases/personal_api_key"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/pkg/acp"
 	"github.com/takutakahashi/agentapi-proxy/pkg/config"
@@ -3021,7 +3021,7 @@ func (m *KubernetesSessionManager) PrepareSessionResume(ctx context.Context, id 
 		req.Storages = append(req.Storages, resolved)
 	}
 	if settings.Sandbox != nil {
-		req.Sandbox = &entities.SandboxParams{Enabled: settings.Sandbox.Enabled, PolicyID: settings.Sandbox.PolicyID, AllowedDomains: settings.Sandbox.AllowedDomains, DeniedDomains: settings.Sandbox.DeniedDomains, CountMode: settings.Sandbox.CountMode}
+		req.Sandbox = &entities.SandboxParams{Enabled: settings.Sandbox.Enabled, PolicyID: settings.Sandbox.PolicyID, PolicyVersion: settings.Sandbox.PolicyVersion, AllowedDomains: settings.Sandbox.AllowedDomains, DeniedDomains: settings.Sandbox.DeniedDomains, CountMode: settings.Sandbox.CountMode}
 	}
 	if settings.Docker != nil {
 		req.Docker = &entities.DockerParams{Enabled: settings.Docker.Enabled}
@@ -5110,6 +5110,13 @@ func (m *KubernetesSessionManager) resolveSandboxParams(ctx context.Context, req
 		DeniedDomains:  req.Sandbox.DeniedDomains,
 		CountMode:      req.Sandbox.CountMode,
 	}
+	if req.ProvisionSettings != nil && req.ProvisionSettings.Sandbox != nil {
+		applied := req.ProvisionSettings.Sandbox
+		if applied.PolicyID == req.Sandbox.PolicyID && applied.PolicyVersion != "" {
+			effective.PolicyVersion = applied.PolicyVersion
+			return effective
+		}
+	}
 	if req.Sandbox.PolicyID == "" || m.sandboxPolicyRepo == nil {
 		return effective
 	}
@@ -5118,6 +5125,7 @@ func (m *KubernetesSessionManager) resolveSandboxParams(ctx context.Context, req
 		log.Printf("[K8S_SESSION] sandbox policy %s unavailable; enforcing deny-all: %v", req.Sandbox.PolicyID, err)
 		return &entities.SandboxParams{Enabled: true}
 	}
+	effective.PolicyVersion = policy.DomainVersion()
 	effective.AllowedDomains = append(policy.AllowedDomains(), effective.AllowedDomains...)
 	effective.DeniedDomains = append(policy.DeniedDomains(), effective.DeniedDomains...)
 	if policy.CountMode() {
@@ -7738,16 +7746,6 @@ func (m *KubernetesSessionManager) GetInitialMessage(ctx context.Context, sessio
 	return m.getInitialMessageFromSecret(ctx, session.ServiceName())
 }
 
-// generatePersonalAPIKey generates a random API key for personal use
-// This uses the same format as team service account keys
-func generatePersonalAPIKey() (string, error) {
-	keyBytes := make([]byte, 32)
-	if _, err := rand.Read(keyBytes); err != nil {
-		return "", err
-	}
-	return "ap_" + hex.EncodeToString(keyBytes), nil
-}
-
 func (m *KubernetesSessionManager) ensurePersonalAPIKey(ctx context.Context, userID string) *entities.PersonalAPIKey {
 	if m.personalAPIKeyRepo == nil || userID == "" {
 		return nil
@@ -7757,15 +7755,9 @@ func (m *KubernetesSessionManager) ensurePersonalAPIKey(ctx context.Context, use
 		return apiKey
 	}
 
-	log.Printf("[K8S_SESSION] No personal API key found for user %s, creating new one", userID)
-	generatedKey, genErr := generatePersonalAPIKey()
-	if genErr != nil {
-		log.Printf("[K8S_SESSION] Warning: failed to generate personal API key: %v", genErr)
-		return nil
-	}
-	apiKey = entities.NewPersonalAPIKey(entities.UserID(userID), generatedKey)
-	if saveErr := m.personalAPIKeyRepo.Save(ctx, apiKey); saveErr != nil {
-		log.Printf("[K8S_SESSION] Warning: failed to save personal API key for user %s: %v", userID, saveErr)
+	apiKey, err = personalapikey.NewGetOrCreatePersonalAPIKeyUseCase(m.personalAPIKeyRepo).Execute(ctx, entities.UserID(userID))
+	if err != nil {
+		log.Printf("[K8S_SESSION] Failed to ensure personal API key for user %s: %v", userID, err)
 		return nil
 	}
 	if m.personalAPIKeyLoader != nil {
@@ -8409,6 +8401,7 @@ fi`,
 	settings.Sandbox = &sessionsettings.SandboxConfig{
 		Enabled:        true,
 		PolicyID:       req.Sandbox.PolicyID,
+		PolicyVersion:  effectiveSandbox.PolicyVersion,
 		AllowedDomains: effectiveSandbox.AllowedDomains,
 		DeniedDomains:  effectiveSandbox.DeniedDomains,
 		CountMode:      effectiveSandbox.CountMode,

@@ -4,6 +4,7 @@ package api_test
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"os"
@@ -26,6 +27,9 @@ func TestSandboxCountModeDomainDiscovery(t *testing.T) {
 		t.Fatal("E2E_PARAM_POOL and E2E_SESSION_MANAGER_NAMESPACE are required")
 	}
 
+	if !strings.HasPrefix(namespace, "ccplant-pr-") || len(sandboxDomainActiveRunners(t, namespace)) != 0 {
+		t.Fatal("count-mode verification requires a dedicated PR namespace with no active session runtimes")
+	}
 	c := client(t)
 	name := apitest.UniqueName()
 	var policy struct {
@@ -41,7 +45,7 @@ func TestSandboxCountModeDomainDiscovery(t *testing.T) {
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
-		_ = c.Do(ctx, http.MethodDelete, "/sandbox-policies/"+url.PathEscape(policy.ID), nil, nil, http.StatusNoContent, http.StatusNotFound)
+		_ = c.Do(ctx, http.MethodDelete, "/sandbox-policies/"+url.PathEscape(policy.ID), nil, nil, http.StatusOK, http.StatusNotFound)
 	})
 
 	var profile struct {
@@ -72,11 +76,15 @@ func TestSandboxCountModeDomainDiscovery(t *testing.T) {
 		t.Fatal("start response omitted session_id")
 	}
 	t.Cleanup(func() {
-		deleteAndWaitForNoRunnerOwner(t, c, "/sessions/"+url.PathEscape(created.SessionID), created.SessionID, 2*time.Minute)
+		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+		defer cancel()
+		if err := c.Do(ctx, http.MethodDelete, "/sessions/"+url.PathEscape(created.SessionID), nil, nil, http.StatusOK, http.StatusAccepted, http.StatusNotFound); err != nil {
+			t.Errorf("delete count-mode session: %v", err)
+		}
 	})
 
 	waitForSessionStatus(t, c, name, created.SessionID, 4*time.Minute, "active", "running", "stable")
-	runnerID := waitForDinDRunnerID(t, c, created.SessionID, pool, 90*time.Second)
+	runnerID := waitForSandboxDomainActiveRunner(t, namespace, 90*time.Second)
 	podName := networkSandboxPodName(t, namespace, runnerID)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -85,8 +93,65 @@ func TestSandboxCountModeDomainDiscovery(t *testing.T) {
 		t.Fatalf("count-mode request was blocked: %v: %s", err, strings.TrimSpace(string(output)))
 	}
 
-	assertCountModeSessionDomains(t, c, created.SessionID, "www.iana.org", 45*time.Second)
+	var token tokenStateCreateResponse
+	request(t, c, http.MethodPost, "/api-tokens", map[string]any{
+		"name": apitest.UniqueName(), "scope": "personal",
+		"permissions": []string{"sandbox_domain:read_session"},
+		"expires_at":  time.Now().Add(10 * time.Minute).UTC().Format(time.RFC3339),
+	}, &token, http.StatusCreated)
+	if token.Token.ID == "" || token.PlaintextToken == "" {
+		t.Fatal("session domain token is missing")
+	}
+	cleanupAuthorizationResource(t, c, "/api-tokens/"+url.PathEscape(token.Token.ID))
+	restricted := c.WithBearer(token.PlaintextToken)
+	assertCountModeSessionDomains(t, restricted, created.SessionID, "www.iana.org", 45*time.Second)
+	request(t, restricted, http.MethodGet, "/sandbox-policies/"+url.PathEscape(policy.ID)+"/domains", nil, nil, http.StatusForbidden)
 	assertCountModePolicyDomains(t, c, policy.ID, "www.iana.org", 90*time.Second)
+}
+
+// The dedicated workload namespace identifies the test's only adopted runtime.
+func sandboxDomainActiveRunners(t *testing.T, namespace string) []string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	raw, err := apitest.KubectlCommand(ctx, namespace, "get", "services", "-l", "agentapi.proxy/session-id,!agentapi.proxy/stock", "-o", "json").Output()
+	if err != nil {
+		t.Fatalf("list adopted sandbox runners: %v", err)
+	}
+	var list struct {
+		Items []struct {
+			Metadata struct {
+				Labels map[string]string `json:"labels"`
+			} `json:"metadata"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(raw, &list); err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, service := range list.Items {
+		if id := service.Metadata.Labels["agentapi.proxy/session-id"]; id != "" {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+func waitForSandboxDomainActiveRunner(t *testing.T, namespace string, timeout time.Duration) string {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		ids := sandboxDomainActiveRunners(t, namespace)
+		if len(ids) == 1 {
+			return ids[0]
+		}
+		if len(ids) > 1 {
+			t.Fatal("multiple active runtimes in the dedicated sandbox namespace")
+		}
+		time.Sleep(2 * time.Second)
+	}
+	t.Fatal("no adopted sandbox runner became available")
+	return ""
 }
 
 type countModeDomainsResponse struct {

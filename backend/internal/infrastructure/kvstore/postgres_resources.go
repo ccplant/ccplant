@@ -108,6 +108,16 @@ SELECT `+route+` AS destination, kind, `+postgresRecordColumns+" FROM "+legacyTa
 			}
 		}
 	}
+	// Move records written before context templates had a dedicated table.
+	// A conflicting destination row aborts startup and rolls back the move.
+	if _, err := tx.ExecContext(ctx, `WITH moved AS (
+DELETE FROM agentapi_secrets
+WHERE metadata -> 'labels' ->> $1::text = 'true' OR starts_with(key, $2)
+RETURNING `+postgresRecordColumns+`
+) INSERT INTO `+contextTemplateTable+` (`+postgresRecordColumns+`)
+SELECT `+postgresRecordColumns+` FROM moved`, contextTemplateLabel, contextTemplateKeyPrefix); err != nil {
+		return fmt.Errorf("migrate session context templates: %w", err)
+	}
 	_, err := tx.ExecContext(ctx, postgresAuditIndex)
 	return err
 }

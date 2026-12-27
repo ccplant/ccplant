@@ -1,8 +1,14 @@
 # ccplant E2E
 
+`api.auth.github-user-admin` は `E2E_PROXY_SERVER_BINARY` に指定した実 API を一時 SQLite、Redis、ローカルの GitHub API fixture で起動します。PATH に `redis-server` が必要です。preview の検証では対象 PR の preview image に含まれる `ccplant-server` の絶対パスを指定します。指定された数値 ID のユーザーはチーム所属なしで管理者専用 API を利用でき、通常のチームメンバーと設定外のユーザーには管理者権限が付かないことを確認します。GitHub への接続や実アカウントの認証は不要です。
+
+`api.session.runner-go-bin` は専用 preview の起動済み runner Pod で、`GOPATH` と `GOBIN` の既定値、および `GOBIN` が `PATH` に含まれることを確認します。`E2E_PARAM_MANAGER_NAMESPACE` と `E2E_PARAM_RUNNER_POD` を指定します。`E2E_KUBECTL` には pods/exec が可能なコマンドを指定できます。Pod 内の設定やファイルは変更しません。
+
 実backendを検証するGo APIシナリオと、実frontendを検証するPlaywrightシナリオを、共通のAPI・worker・操作画面で実行します。
 `api.integration.slackbot-scope-authorization` は一時チームとチームトークンを作り、チーム SlackBot に対する所属内の操作と別チームからの拒否を確認します。Slack へ接続せず、作成したリソースは終了時に削除します。
 `api.session.profile-write-grant` は本人の一時トークンに `session:create` と `session_profile:read` だけを付与し、個人 Profile の取得は成功して更新と削除は拒否されることを確認します。別スコープのチームトークンによる変更の拒否と、Profile の明示的な権限によるコピー先チームでの操作も確認します。作成したリソースは終了時に削除します。
+`api.auth.personal-api-key-permissions` は一時個人トークンで個人 API キーのメタデータ取得と発行の権限が分かれていること、キー本体がメタデータに含まれないこと、トークン削除後は認証が拒否されることを確認します。個人 API キー自体は発行しません。
+`api.auth.personal-api-key-lifecycle` は個人キーの並行発行、チーム越境の拒否、失効、再発行を確認します。個人キーがコピー済みの専用 PR Preview では、破棄予定の環境の完全なリリースバージョンを `E2E_PARAM_DISPOSABLE_PREVIEW_VERSION` で指定します。API の PR 番号と稼働中のバージョンを照合してからコピーを失効させます。テスト用キー・トークン・チームは終了時に削除または失効します。
 
 `api.settings.profile-secret-detach` は個人 Settings Secret の削除で、Session Profile の通常の Secret、互換 API、Slack 投稿の参照が解除され、別の Secret を保持したまま編集できることを確認します。検証用の Secret とプロファイルは終了時に削除し、外部サービスには接続しません。
 
@@ -43,6 +49,10 @@
 `api.session.audit-events` は管理者認証で API の監査イベント ID から KV 上のメソッド・ルート・ステータス・IP を確認し、実 Session Pod の Bash を executor 経由で起動してセッション ID・引数・作業ディレクトリの保存を確認します。`E2E_PARAM_LIVE_SESSION=true`、executor を有効にした `E2E_PARAM_POOL`、`E2E_PARAM_MANAGER_NAMESPACE` が必要です。`E2E_KUBECTL` には Pod の読み取りと pods/exec ができるコマンドを指定できます。実行ユーザーに管理権限がない場合、preview 専用管理者の Bearer トークンを `E2E_AUDIT_ADMIN_BEARER` として実行プロセスに渡します。作成したセッションは削除し、監査イベントは KV に残ります。
 
 `frontend.auth.github-app-user-organizations` は GitHub App user Connection の作成・編集画面で、入力欄に残った org が保存リクエストに含まれ、既存割り当てとの競合時に API のメッセージが表示されることを確認します。テストログインの完了がログイン画面に表示され、ログイン Cookie が作成されないことも検証します。API の応答はブラウザー内で差し替えます。
+
+`api.auth.sandbox-domain-permissions` は、一時ポリシーと個人トークンで観測結果の読み取りと除外リストの更新の分離、旧権限だけの新規トークンの拒否、失効を確認します。作成したポリシーとトークンは削除します。`api.auth.sandbox-domain-team-scope` は一時チームとチームトークンを作成し、所属チームからの取得・更新と、別チームからの拒否を確認します。`api.auth.sandbox-domain-policy-transfer` は個人ポリシーの集計をチーム移譲の前後で照合し、dry-run で移譲されないことと親ポリシー削除後の取得拒否を検証します。
+
+`api.auth.github-connection-permissions` は管理者の認証で一時個人トークンを発行し、操作別の一覧権限、新規トークンでの旧権限の拒否、管理者専用操作の拒否、トークン失効を確認します。GitHub への接続は行わず、一時トークンは削除します。
 
 `api.auth.github-connection-test-mode` は github.com と GHES のテスト用 Connection を OAuth 設定なしで作成します。公開ログイン API と認証済みアカウント連携 API が GitHub 認可 URL を発行せず、認証済みセッションの dry-run が Connection のダミー資格情報を選択して値をマスクすることを確認します。`E2E_PARAM_POOL` に preview 専用 Pool を指定します。セッションは起動せず、作成した Connection を削除します。
 
@@ -254,6 +264,8 @@ CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成�
 
 `api.session.claude-workspace-import-resume`は、手元のClaude Codeが生成したJSONLを公開import APIへ送り、所有権付きWorkspaceから`claude-acp` sessionを開始して以前の会話markerを回答できることを検証します。`E2E_PARAM_LIVE_SESSION=true`、preview専用の`E2E_PARAM_POOL`、ローカルJSONLを指す`E2E_PARAM_CLAUDE_TRANSCRIPT_PATH`、その会話だけが知る非秘匿markerを`E2E_PARAM_CLAUDE_RESUME_MARKER`へ指定してください。必要ならClaude credentialを投影する一時profileを`E2E_PARAM_SESSION_PROFILE_ID`、既存connectionを`E2E_PARAM_CONNECTION_ID`で選べます。JSONL本文はログへ出力しません。作成したsessionとWorkspaceは成功・失敗にかかわらず削除します。
 
+`api.session.workspace-authorization` は、個人・チームの Workspace を小さな JSONL から作成し、操作別トークンによる一覧・取得、別スコープと未付与操作の拒否、API トークン失効を確認します。作成したチーム、Workspace、トークンを削除し、実セッションは起動しません。
+
 `api.session.claude-workspace-import-infers-id`は、`sessionId`を含まないJSONLを`<claude-session-id>.jsonl`という名前で公開import APIへ送り、別の`session_id`指定なしでWorkspace名と復元用snapshotへIDが反映される経路を検証します。作成したWorkspaceは成功・失敗にかかわらず削除します。
 
 `api.session.route-state-machine` は XSM-03/XSM-09 専用シナリオとして外部 Session Manager に実セッションを作ります。dry-runで選択poolのtransportが`direct_session_runtime`であることを先に確認し、検索でactiveが観測された直後に公開routeのstatusがruntimeの準備完了を返すことを起動時と再開時に確認します。manager controlによるsuspend中はstatusがsuspendedを返し、読み取りのmessagesリクエストは転送されず再開中の応答になります。同じ公開IDの検索結果が一件であること、manager controlによるdelete後に検索とproxyの反復観測の両方からrouteが消えたままであることも確認します。チャットを送信せず、失敗時もセッションを削除します。`E2E_PARAM_LIVE_SESSION=true` と `E2E_PARAM_POOL` が必要です。previewではPR専用poolを指定してください。既定の`pi`はこのsuspend経路で会話のcheckpointを要求しません。`E2E_PARAM_AGENT_TYPE`で上書きできます。
@@ -282,7 +294,7 @@ CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成�
 
 `api.session.dind-image` は `session.dind.image` を既定値以外に設定した preview Manager の専用 pool で、Docker を有効にした実 session Pod の `docker-dind` イメージを検証します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_SESSION_MANAGER_NAMESPACE`、期待する `E2E_PARAM_DIND_IMAGE` が必要です。`E2E_KUBECTL` で対象 namespace を参照できるコマンドを指定できます。作成した session は終了時に削除します。
 
-`api.session.network-sandbox-enforcement` は preview 専用 pool の実 Pod に allowlist policy を適用し、proxy 環境変数を無視した直接 HTTPS でも許可先だけ成功すること、禁止先が失敗することを検証します。さらに、NFA が返した適用済み policy fingerprint を provisioner が照合したログと、policy とは独立した起動引数で設定された `.invalid` 宛ての実 HTTP proxy カナリアが、許可した `/API` とその配下に `204`、ルートや範囲外のパスに `403` を返すことを確認します。agent workload から nfa control API の参照・変更がともに `401` になること、Pod spec に deferred passthrough と control credential/socket の露出がなく、canary 起動引数があることも検査します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_SESSION_MANAGER_NAMESPACE` が必要で、作成した session、profile、sandbox policy は成功・失敗時とも cleanup します。
+`api.session.network-sandbox-enforcement` は preview 専用 pool の実 Pod に allowlist policy を適用し、proxy 環境変数を無視した直接 HTTPS でも許可先だけ成功すること、禁止先が失敗することを検証します。さらに、NFA が返した適用済み policy fingerprint を provisioner が照合したログと、policy とは独立した起動引数で設定された `.invalid` 宛ての実 HTTP proxy カナリアが、許可した `/API` とその配下に `204`、ルートや範囲外のパスに `403` を返すことを確認します。agent workload から nfa control API の参照・変更がともに `401` になること、Pod spec に deferred passthrough と control credential/socket の露出がなく、canary 起動引数があることも検査します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_SESSION_MANAGER_NAMESPACE` が必要です。実行前に稼働セッションがない専用 PR Namespace を使用し、権限を限定したトークンで観測結果を取得します。作成した session、profile、sandbox policy、トークンは終了時に削除します。
 
 `api.session.sandbox-count-mode-domain-discovery` は preview 専用 pool の実 Pod に count mode の allowlist policy を適用し、拒否判定先への通信が継続すること、session の live domain API が拒否判定と count mode metadata を返すこと、remote Session Manager 越しの collector が同じ判定を application datastore の policy 集約へ永続化することを検証します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_SESSION_MANAGER_NAMESPACE` が必要で、作成した session、profile、sandbox policy は成功・失敗時とも cleanup します。
 
@@ -399,7 +411,7 @@ go test -tags=e2e -v ./scenarios/api -run '^TestSessionPersistenceSuspendResume$
 
 `api.integration.postgres-encrypted-secondary-chart` は Kubernetes または encrypted libSQL を primary として API の Helm chart をレンダリングし、PostgreSQL secondary の環境変数が生成されることと、接続先が未設定ならスキーマ検証で拒否されることを確認します。PATH 上の Helm または `E2E_HELM` に指定した実行ファイルを使用します。クラスタにリソースは作成しません。
 
-`api.integration.postgres-encrypted-migration` は PR 専用 namespace に一時 PostgreSQL と preview API image の検証 Pod を作成します。旧 PostgreSQL の通常テーブルと、改名前後のパーティションから独立したリソーステーブルへ移行し、旧親テーブルの削除と既存行の保存を確認します。既存の GitHub lease に対して、ネームスペースとセッションハッシュで複合インデックスを使えることを実行計画で確認します。異なるローカル鍵を使って `libsql-encrypted -> postgres-encrypted -> libsql-encrypted` を移行・照合し、PostgreSQL の raw 行が平文ではなく destination key ID を持つ envelope であることを確認します。`E2E_SESSION_MANAGER_NAMESPACE` と digest 付き `E2E_API_IMAGE` が必要で、Pod、Service、fixture Secret は成功・失敗時とも削除します。
+`api.integration.postgres-encrypted-migration` は PR 専用 namespace に一時 PostgreSQL と preview API image の検証 Pod を作成します。旧 PostgreSQL の通常テーブルと、改名前後のパーティションから独立したリソーステーブルへ移行し、旧親テーブルの削除と既存行の保存を確認します。共用 Secret テーブルにある Session Context Template の行が、版・所有スコープ・値を保持したまま専用テーブルに移ることも確認します。既存の GitHub lease に対して、ネームスペースとセッションハッシュで複合インデックスを使えることを実行計画で確認します。異なるローカル鍵を使って `libsql-encrypted -> postgres-encrypted -> libsql-encrypted` を移行・照合し、PostgreSQL の raw 行が平文ではなく destination key ID を持つ envelope であることを確認します。`E2E_SESSION_MANAGER_NAMESPACE` と digest 付き `E2E_API_IMAGE` が必要で、Pod、Service、fixture Secret は成功・失敗時とも削除します。
 
 `api.integration.postgres-database-migration` は一時 PostgreSQL と preview API image で database モードの COPY、異なる鍵での KV 照合、利用量とセッション統計の移行を検証します。環境変数と fixture の cleanup は encrypted migration シナリオと同じです。
 

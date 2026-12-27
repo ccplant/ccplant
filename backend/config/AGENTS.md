@@ -43,6 +43,10 @@ mise コマンドを利用することができます。言語のインタプリ
 
 `docker` は CLI と Compose plugin のみで、Docker daemon は同梱されていません。`node`、`npm`、`npx` は Node.js 22 の公式ディストリビューションです。必要な言語処理系や追加ツールが見つからない場合は `mise` または `uv` を優先して利用してください。
 
+### ランナーでのバイナリ配置
+
+ランナーでは `GOPATH` の既定値が `$HOME/go` で、`go install` の配置先 `GOBIN` は `$HOME/go/bin` です。このディレクトリは `PATH` に含まれます。
+
 ### test, lint
 
 リモートにプッシュする前に、ローカルでのテストと lint 実行を徹底してください。

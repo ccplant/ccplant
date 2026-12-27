@@ -66,6 +66,12 @@ const (
 	libSQLSessionIDHash     = `json_extract(metadata, '$.labels."` + sessionIDHashLabel + `"')`
 )
 
+const (
+	contextTemplateTable     = "agentapi_session_context_templates"
+	contextTemplateLabel     = "agentapi.proxy/context-template"
+	contextTemplateKeyPrefix = "agentapi-context-template-"
+)
+
 var libSQLResourceTables = []libSQLResourceTable{
 	{name: githubBrokerLeaseTable, kind: KindSecret, labelKey: githubBrokerLeaseLabel, labelValue: "true", keyPrefix: "github-broker-"},
 	{name: "agentapi_github_connections", kind: KindSecret, labelKey: "agentapi.ccplant.io/github-connection", labelValue: "true", keyPrefix: "github-connection-"},
@@ -85,6 +91,7 @@ var libSQLResourceTables = []libSQLResourceTable{
 	{name: "agentapi_worker_settings", kind: KindSecret, keyPrefix: "agentapi-worker-"},
 	{name: "agentapi_system_addons", kind: KindConfigMap, labelKey: "agentapi.proxy/system-addon", labelValue: "true", keyPrefix: "agentapi-system-addon-"},
 	{name: "agentapi_session_profile_graph_revisions", kind: KindConfigMap, labelKey: "agentapi.proxy/session-profile-graph-revision", labelValue: "true", keyPrefix: "agentapi-session-profile-graph-revision"},
+	{name: contextTemplateTable, kind: KindSecret, labelKey: contextTemplateLabel, labelValue: "true", keyPrefix: contextTemplateKeyPrefix},
 	{name: "agentapi_notification_subscriptions", kind: KindSecret, keyPrefix: "notification-subscriptions-"},
 	{name: auditTable, kind: KindSecret, keyPrefix: AuditKeyPrefix},
 	{name: "agentapi_settings", kind: KindSecret, labelKey: "agentapi.proxy/settings", labelValue: "true"},

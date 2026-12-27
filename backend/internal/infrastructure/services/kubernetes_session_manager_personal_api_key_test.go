@@ -26,7 +26,7 @@ func (r *fakePersonalAPIKeyRepo) FindByUserID(_ context.Context, userID entities
 	if k, ok := r.keys[userID]; ok {
 		return k, nil
 	}
-	return nil, &notFoundError{}
+	return nil, entities.ErrPersonalAPIKeyNotFound
 }
 
 func (r *fakePersonalAPIKeyRepo) Save(_ context.Context, k *entities.PersonalAPIKey) error {
@@ -46,11 +46,6 @@ func (r *fakePersonalAPIKeyRepo) List(_ context.Context) ([]*entities.PersonalAP
 	}
 	return out, nil
 }
-
-// notFoundError satisfies the error interface and is treated as "not found".
-type notFoundError struct{}
-
-func (e *notFoundError) Error() string { return "not found" }
 
 // fakePersonalAPIKeyLoader records calls to LoadPersonalAPIKey.
 type fakePersonalAPIKeyLoader struct {

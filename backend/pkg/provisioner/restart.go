@@ -73,11 +73,18 @@ func cleanRestartFiles(settings *sessionsettings.SessionSettings, home string) e
 
 // The provisioner stays alive while its agent and companion processes stop.
 // Lifecycle commands are authenticated with the manager's startup credential.
-func (s *Server) authorizeLifecycle(w http.ResponseWriter, r *http.Request) bool {
+func authorizeLifecycleCredential(w http.ResponseWriter, r *http.Request) bool {
 	expected := os.Getenv("PROVISIONER_TOKEN")
 	actual := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if expected == "" || subtle.ConstantTimeCompare([]byte(actual), []byte(expected)) != 1 {
 		http.Error(w, "unauthorized", 401)
+		return false
+	}
+	return true
+}
+
+func (s *Server) authorizeLifecycle(w http.ResponseWriter, r *http.Request) bool {
+	if !authorizeLifecycleCredential(w, r) {
 		return false
 	}
 	if r.Method != http.MethodPost {

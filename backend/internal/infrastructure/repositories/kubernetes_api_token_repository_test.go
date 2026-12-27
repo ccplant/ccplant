@@ -3,6 +3,7 @@ package repositories
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -435,11 +436,22 @@ func TestAPITokenProfilePermissionVersion(t *testing.T) {
 			current, err := repo.fromSecret(secret)
 			require.NoError(t, err)
 			require.NotContains(t, current.Permissions(), entities.PermissionProfileUpdate)
+			require.NotContains(t, current.Permissions(), entities.PermissionWorkspaceRead)
+			require.NotContains(t, current.Permissions(), entities.PermissionWorkspaceUse)
 			require.NotContains(t, current.Permissions(), entities.PermissionProfileRead)
+			require.NotContains(t, current.Permissions(), entities.PermissionPersonalAPIKeyRead)
+			require.NotContains(t, current.Permissions(), entities.PermissionPersonalAPIKeyIssue)
 
 			var metadata apiTokenMetadataJSON
 			require.NoError(t, json.Unmarshal(secret.Data[SecretKeyAPITokenMetadata], &metadata))
 			require.Equal(t, explicitAPITokenPermissionVersion, metadata.PermissionVersion)
+			metadata.PermissionVersion = personalAPIKeyPermissionVersion
+			secret.Data[SecretKeyAPITokenMetadata], err = json.Marshal(metadata)
+			require.NoError(t, err)
+			workspaceLegacy, err := repo.fromSecret(secret)
+			require.NoError(t, err)
+			require.Contains(t, workspaceLegacy.Permissions(), entities.PermissionWorkspaceRead)
+			require.Equal(t, tc.write, workspaceLegacy.HasPermission(entities.PermissionWorkspaceUse))
 			metadata.PermissionVersion = 0
 			secret.Data[SecretKeyAPITokenMetadata], err = json.Marshal(metadata)
 			require.NoError(t, err)
@@ -447,10 +459,103 @@ func TestAPITokenProfilePermissionVersion(t *testing.T) {
 			legacy, err := repo.fromSecret(secret)
 			require.NoError(t, err)
 			require.Contains(t, legacy.Permissions(), entities.PermissionProfileRead)
+			require.Equal(t, tc.token.Scope() == entities.APITokenScopeUser,
+				slices.Contains(legacy.Permissions(), entities.PermissionPersonalAPIKeyRead))
+			require.Equal(t, tc.token.Scope() == entities.APITokenScopeUser,
+				slices.Contains(legacy.Permissions(), entities.PermissionPersonalAPIKeyIssue))
+
+			metadata.PermissionVersion = 1
+			secret.Data[SecretKeyAPITokenMetadata], err = json.Marshal(metadata)
+			require.NoError(t, err)
+			previous, err := repo.fromSecret(secret)
+			require.NoError(t, err)
+			require.NotContains(t, previous.Permissions(), entities.PermissionProfileRead)
+			require.Equal(t, tc.token.Scope() == entities.APITokenScopeUser,
+				slices.Contains(previous.Permissions(), entities.PermissionPersonalAPIKeyRead))
+			require.Equal(t, tc.token.Scope() == entities.APITokenScopeUser,
+				slices.Contains(previous.Permissions(), entities.PermissionPersonalAPIKeyIssue))
 			require.Equal(t, tc.write, legacy.HasPermission(entities.PermissionProfileUpdate))
 			require.Equal(t, tc.write, legacy.HasPermission(entities.PermissionProfileDelete))
 			require.Equal(t, tc.write, legacy.HasPermission(entities.PermissionProfileCopy))
 			require.NotContains(t, legacy.Permissions(), entities.PermissionProfileTransfer)
 		})
+	}
+}
+
+func TestAPITokenGitHubConnectionPermissionVersion(t *testing.T) {
+	repo := NewKubernetesAPITokenRepository(fake.NewSimpleClientset(), "test")
+	for _, tc := range []struct {
+		name        string
+		permissions []entities.Permission
+		allowed     []entities.Permission
+		denied      []entities.Permission
+	}{
+		{"read", []entities.Permission{entities.PermissionSessionRead},
+			[]entities.Permission{entities.PermissionGitHubListAvailable, entities.PermissionGitHubIdentityList},
+			[]entities.Permission{entities.PermissionGitHubIdentityLink, entities.PermissionGitHubIdentityUnlink, entities.PermissionGitHubList}},
+		{"create", []entities.Permission{entities.PermissionSessionCreate},
+			[]entities.Permission{entities.PermissionGitHubIdentityLink, entities.PermissionGitHubIdentityUnlink},
+			[]entities.Permission{entities.PermissionGitHubListAvailable, entities.PermissionGitHubIdentityList, entities.PermissionGitHubCreate}},
+		{"explicit admin without a role", []entities.Permission{entities.PermissionAdmin},
+			[]entities.Permission{entities.PermissionGitHubCreate, entities.PermissionGitHubAppKeyDelete, entities.PermissionGitHubPrincipalRepair},
+			[]entities.Permission{entities.PermissionGitHubListAvailable, entities.PermissionGitHubIdentityUnlink}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			token := entities.NewAPIToken("tok_version", "apt_test_secret", "apt_test", "version test",
+				entities.APITokenScopeUser, "alice", "", tc.permissions, nil, "alice")
+			secret, err := repo.toSecret(token)
+			require.NoError(t, err)
+			current, err := repo.fromSecret(secret)
+			require.NoError(t, err)
+			require.Equal(t, tc.permissions, current.Permissions())
+			require.False(t, current.HasLegacyGitHubConnectionPermissions())
+
+			var metadata apiTokenMetadataJSON
+			require.NoError(t, json.Unmarshal(secret.Data[SecretKeyAPITokenMetadata], &metadata))
+			metadata.PermissionVersion = workspacePermissionVersion
+			secret.Data[SecretKeyAPITokenMetadata], err = json.Marshal(metadata)
+			require.NoError(t, err)
+
+			legacy, err := repo.fromSecret(secret)
+			require.NoError(t, err)
+			require.True(t, legacy.HasLegacyGitHubConnectionPermissions())
+			for _, operation := range tc.allowed {
+				require.Contains(t, legacy.Permissions(), operation)
+			}
+			for _, operation := range tc.denied {
+				require.NotContains(t, legacy.Permissions(), operation)
+			}
+		})
+	}
+}
+
+func TestAPITokenSandboxDomainPermissionVersion(t *testing.T) {
+	repo := NewKubernetesAPITokenRepository(fake.NewSimpleClientset(), "test")
+	permissions := []entities.Permission{
+		entities.PermissionSessionRead, entities.PermissionSandboxDomainReplaceIgnored,
+	}
+	for version := 0; version <= sandboxDomainPermissionVersion; version++ {
+		token := entities.NewAPIToken("tok_version", "apt_test_secret", "apt_test", "version test",
+			entities.APITokenScopeTeam, "alice", "org/team", permissions, nil, "alice")
+		secret, err := repo.toSecret(token)
+		require.NoError(t, err)
+		var metadata apiTokenMetadataJSON
+		require.NoError(t, json.Unmarshal(secret.Data[SecretKeyAPITokenMetadata], &metadata))
+		metadata.PermissionVersion = version
+		secret.Data[SecretKeyAPITokenMetadata], err = json.Marshal(metadata)
+		require.NoError(t, err)
+
+		restored, err := repo.fromSecret(secret)
+		require.NoError(t, err)
+		require.Equal(t, "org/team", restored.TeamID())
+		if version == sandboxDomainPermissionVersion {
+			require.Equal(t, permissions, restored.Permissions())
+			require.False(t, restored.HasLegacySandboxDomainPermissions())
+			continue
+		}
+		require.True(t, restored.HasLegacySandboxDomainPermissions())
+		require.Contains(t, restored.Permissions(), entities.PermissionSandboxDomainReadSession)
+		require.Contains(t, restored.Permissions(), entities.PermissionSandboxDomainReadPolicy)
+		require.NotContains(t, restored.Permissions(), entities.PermissionSandboxDomainReplaceIgnored)
 	}
 }

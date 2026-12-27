@@ -871,6 +871,13 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 			return err
 		}
 	}
+	if err := c.checkWorkspaceLaunch(ctx, contextTemplate, startReq); err != nil {
+		if hasSlackPosting {
+			c.slackPosting.deleteGrant(ctx.Request().Context(), sessionID)
+		}
+		c.revokeGitHubBrokerLeases(ctx.Request().Context(), sessionID)
+		return err
+	}
 	session, err := c.sessionCreator.CreateSession(ctx.Request().Context(), sessionID, startReq, userID, userRole, teams)
 	if err != nil {
 		if hasSlackPosting {
@@ -897,7 +904,7 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 		}
 		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to create session")
 	}
-	c.recordContextTemplateUse(ctx.Request().Context(), contextTemplate)
+	c.recordContextTemplateUse(ctx, contextTemplate, startReq)
 	if owner, ok := session.(sessionConfigurationOwnerProvider); ok {
 		if store, ok := c.sessionRunnerStore.(sessionConfigurationOwnerStore); ok {
 			apiVersion, kind, name, uid := owner.ConfigurationOwnerReference()
@@ -2066,7 +2073,7 @@ func (c *SessionController) DeleteSession(ctx echo.Context) error {
 					if authzCtx == nil || !authzCtx.CanAccessResource(route.UserID, route.Scope, route.TeamID) {
 						return echo.NewHTTPError(http.StatusForbidden, "You don't have permission to access this session")
 					}
-					return ctx.JSON(http.StatusGone, map[string]string{"error": "session_templated", "template_id": route.ContextTemplateID})
+					return c.workspaceTombstone(ctx, route.ContextTemplateID)
 				}
 				if route.ManagerID == "" && route.RemoteSessionID != "" {
 					return c.deleteLocalSessionAlias(ctx, route)
@@ -2390,7 +2397,7 @@ func (c *SessionController) routeToSession(ctx echo.Context) error {
 					if authzCtx == nil || !authzCtx.CanAccessResource(route.UserID, route.Scope, route.TeamID) {
 						return echo.NewHTTPError(http.StatusForbidden, "You don't have permission to access this session")
 					}
-					return ctx.JSON(http.StatusGone, map[string]string{"error": "session_templated", "template_id": route.ContextTemplateID})
+					return c.workspaceTombstone(ctx, route.ContextTemplateID)
 				}
 				if route.Transport == repositories.SessionRouteTransportDirectRuntime {
 					return c.routeToRemoteSession(ctx, route)
@@ -2409,7 +2416,7 @@ func (c *SessionController) routeToSession(ctx echo.Context) error {
 			if c.contextTemplateRepo != nil {
 				authzCtx := auth.GetAuthorizationContext(ctx)
 				if authzCtx != nil {
-					templates, listErr := c.contextTemplateRepo.List(ctx.Request().Context(), repositories.SessionContextTemplateFilter{UserID: authzCtx.PersonalScope.UserID, TeamIDs: authzCtx.TeamScope.Teams})
+					templates, listErr := c.listAuthorizedWorkspaces(ctx.Request().Context(), false)
 					if listErr == nil {
 						for _, template := range templates {
 							if template.SourceSessionID == sessionID {
@@ -3356,8 +3363,9 @@ func (c *SessionController) GetSessionSandboxDomains(ctx echo.Context) error {
 		return c.getRoutedSessionSandboxDomains(ctx, sessionID)
 	}
 
-	authzCtx := auth.GetAuthorizationContext(ctx)
-	if !authzCtx.CanAccessResource(session.UserID(), string(session.Scope()), session.TeamID()) {
+	requestCtx := ctx.Request().Context()
+	grant, ok := auth.AuthorizeSessionSandboxDomainsRead(requestCtx, sessionSandboxDomainTarget(session))
+	if !ok {
 		return echo.NewHTTPError(http.StatusForbidden, "You don't have permission to access this session")
 	}
 
@@ -3365,10 +3373,14 @@ func (c *SessionController) GetSessionSandboxDomains(ctx echo.Context) error {
 	if !ok {
 		return echo.NewHTTPError(http.StatusNotImplemented, "Sandbox domains not available for this session type")
 	}
-	domains, err := reader.GetSessionSandboxDomains(ctx.Request().Context(), sessionID)
+	domains, err := reader.GetSessionSandboxDomains(auth.WithSandboxDomainRuntimeRead(requestCtx, sessionID), sessionID)
 	if err != nil {
 		log.Printf("[SESSION] Failed to fetch sandbox domains for %s: %v", sessionID, err)
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "Network filter not available")
+	}
+	current := c.getSessionManager().GetSession(sessionID)
+	if current == nil || !grant.Matches(requestCtx, sessionSandboxDomainTarget(current)) {
+		return echo.NewHTTPError(http.StatusConflict, "Session changed during domain read")
 	}
 	response := SandboxDomainsResponse{Allowed: domains.Allowed, Denied: domains.Denied}
 	if provider, ok := session.(repositories.SessionSandboxRuntimeProvider); ok {
@@ -3377,6 +3389,17 @@ func (c *SessionController) GetSessionSandboxDomains(ctx echo.Context) error {
 		}
 	}
 	return ctx.JSON(http.StatusOK, response)
+}
+
+func sessionSandboxDomainTarget(session entities.Session) auth.SandboxDomainTarget {
+	return auth.SandboxDomainTarget{ID: session.ID(), Owner: session.UserID(), Scope: string(session.Scope()), Team: session.TeamID(), CreatedAt: session.StartedAt()}
+}
+
+func routedSandboxDomainTarget(route *repositories.SessionRoute) auth.SandboxDomainTarget {
+	return auth.SandboxDomainTarget{
+		ID: route.SessionID, Owner: route.UserID, Scope: route.Scope, Team: route.TeamID, CreatedAt: route.StartedAt,
+		Runtime: route.ManagerID + "/" + route.RemoteSessionID, RuntimeGeneration: route.Generation,
+	}
 }
 
 func (c *SessionController) getRoutedSessionSandboxDomains(ctx echo.Context, sessionID string) error {
@@ -3390,8 +3413,9 @@ func (c *SessionController) getRoutedSessionSandboxDomains(ctx echo.Context, ses
 	if route == nil || route.ManagerID == "" || route.RemoteSessionID == "" {
 		return echo.NewHTTPError(http.StatusNotFound, "Session not found")
 	}
-	authzCtx := auth.GetAuthorizationContext(ctx)
-	if authzCtx == nil || !authzCtx.CanAccessResource(route.UserID, route.Scope, route.TeamID) {
+	requestCtx := ctx.Request().Context()
+	grant, ok := auth.AuthorizeSessionSandboxDomainsRead(requestCtx, routedSandboxDomainTarget(route))
+	if !ok {
 		return echo.NewHTTPError(http.StatusForbidden, "You don't have permission to access this session")
 	}
 	if c.esmControlTunnel == nil || !c.esmControlTunnel.IsConnected(ctx.Request().Context(), route.ManagerID) {
@@ -3413,6 +3437,10 @@ func (c *SessionController) getRoutedSessionSandboxDomains(ctx echo.Context, ses
 	var domains repositories.SandboxDomains
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&domains); err != nil {
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "Network filter not available").SetInternal(err)
+	}
+	current, err := c.sessionRouteRepo.Get(requestCtx, sessionID)
+	if err != nil || current == nil || !grant.Matches(requestCtx, routedSandboxDomainTarget(current)) {
+		return echo.NewHTTPError(http.StatusConflict, "Session route changed during domain read")
 	}
 	response := SandboxDomainsResponse{Allowed: domains.Allowed, Denied: domains.Denied, Sandbox: route.Sandbox}
 	if response.Allowed == nil {

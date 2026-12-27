@@ -266,6 +266,17 @@ func (a *configMapAdapter) Get(ctx context.Context, name string, opts metav1.Get
 
 func (a *configMapAdapter) Delete(ctx context.Context, name string, opts metav1.DeleteOptions) error {
 	record, err := a.store.Get(ctx, KindConfigMap, a.namespace, name)
+	if err == nil && opts.Preconditions != nil {
+		if version := opts.Preconditions.ResourceVersion; version != nil && *version != strconv.FormatInt(record.Version, 10) {
+			err = ErrConflict
+		}
+		if uid := opts.Preconditions.UID; err == nil && uid != nil {
+			var object corev1.ConfigMap
+			if err = json.Unmarshal(record.Value, &object); err == nil && object.UID != *uid {
+				err = ErrConflict
+			}
+		}
+	}
 	if err == nil {
 		err = a.store.Delete(ctx, KindConfigMap, a.namespace, name, record.Version)
 	}

@@ -272,13 +272,7 @@ func NewRouter(e *echo.Echo, server *Server) *Router {
 	if apiKeyRepo != nil {
 		getOrCreatePersonalAPIKeyUC := personal_api_key.NewGetOrCreatePersonalAPIKeyUseCase(apiKeyRepo)
 
-		// Get auth service for loading API keys into memory
-		var authService controllers.AuthServiceForPersonalAPIKey
-		if simpleAuth, ok := server.container.AuthService.(*services.SimpleAuthService); ok {
-			authService = simpleAuth
-		}
-
-		personalAPIKeyController = controllers.NewPersonalAPIKeyController(getOrCreatePersonalAPIKeyUC, authService)
+		personalAPIKeyController = controllers.NewPersonalAPIKeyController(getOrCreatePersonalAPIKeyUC)
 		log.Printf("[ROUTER] Personal API key controller initialized")
 	}
 
@@ -630,7 +624,7 @@ func (r *Router) registerCoreRoutes() error {
 	r.echo.GET("/sessions/:sessionId/messages/wait", r.handlers.sessionController.WaitSessionMessages)
 	// Sandbox domain viewer (must be before /:sessionId/* catch-all)
 	r.echo.GET("/sessions/:sessionId/sandbox-domains", r.handlers.sessionController.GetSessionSandboxDomains,
-		auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
+		auth.RequireSandboxDomainPermission(entities.PermissionSandboxDomainReadSession))
 	log.Printf("[ROUTES] Session status/message push endpoints registered (SSE + long-poll)")
 
 	if r.handlers.resourceTransferController != nil {
@@ -869,30 +863,27 @@ func (r *Router) registerConditionalRoutes() error {
 		r.echo.DELETE("/admin/users/:id/api-tokens/:tokenId", c.DeleteToken, admin)
 	}
 	if r.handlers.githubConnectionsController != nil {
-		admin := auth.RequirePermission(entities.PermissionAdmin, r.server.container.AuthService)
-		read := auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService)
-		write := auth.RequirePermission(entities.PermissionSessionCreate, r.server.container.AuthService)
 		controller := r.handlers.githubConnectionsController
 		r.echo.GET("/github-connections/login-options", controller.ListLoginOptions)
 		r.echo.POST("/github-connections/login", controller.StartLogin)
-		r.echo.GET("/admin/github-connections", controller.List, admin)
-		r.echo.POST("/admin/github-connections", controller.Create, admin)
-		r.echo.GET("/admin/github-connections/:id", controller.Get, admin)
-		r.echo.PATCH("/admin/github-connections/:id", controller.Update, admin)
-		r.echo.DELETE("/admin/github-connections/:id", controller.Delete, admin)
-		r.echo.PUT("/admin/github-connections/:id/secret", controller.UpdateSecret, admin)
-		r.echo.DELETE("/admin/github-connections/:id/secret", controller.DeleteSecret, admin)
-		r.echo.POST("/admin/github-connections/:id/test", controller.Test, admin)
-		r.echo.PUT("/admin/github-connections/:id/github-app/private-key", controller.UpdateGitHubAppPrivateKey, admin)
-		r.echo.DELETE("/admin/github-connections/:id/github-app/private-key", controller.DeleteGitHubAppPrivateKey, admin)
-		r.echo.POST("/admin/github-connections/:id/github-app/test", controller.TestGitHubApp, admin)
-		r.echo.DELETE("/admin/principals/:principalId", controller.DeletePrincipal, admin)
-		r.echo.POST("/admin/principals/:principalId/repair", controller.RepairPrincipal, admin)
+		r.echo.GET("/admin/github-connections", controller.List, auth.RequireGitHubConnectionOperation(entities.PermissionGitHubList, ""))
+		r.echo.POST("/admin/github-connections", controller.Create, auth.RequireGitHubConnectionOperation(entities.PermissionGitHubCreate, ""))
+		r.echo.GET("/admin/github-connections/:id", controller.Get, auth.RequireGitHubConnectionOperation(entities.PermissionGitHubRead, "id"))
+		r.echo.PATCH("/admin/github-connections/:id", controller.Update, auth.RequireGitHubConnectionOperation(entities.PermissionGitHubUpdate, "id"))
+		r.echo.DELETE("/admin/github-connections/:id", controller.Delete, auth.RequireGitHubConnectionOperation(entities.PermissionGitHubDelete, "id"))
+		r.echo.PUT("/admin/github-connections/:id/secret", controller.UpdateSecret, auth.RequireGitHubConnectionOperation(entities.PermissionGitHubSecretSet, "id"))
+		r.echo.DELETE("/admin/github-connections/:id/secret", controller.DeleteSecret, auth.RequireGitHubConnectionOperation(entities.PermissionGitHubSecretDelete, "id"))
+		r.echo.POST("/admin/github-connections/:id/test", controller.Test, auth.RequireGitHubConnectionOperation(entities.PermissionGitHubTest, "id"))
+		r.echo.PUT("/admin/github-connections/:id/github-app/private-key", controller.UpdateGitHubAppPrivateKey, auth.RequireGitHubConnectionOperation(entities.PermissionGitHubAppKeySet, "id"))
+		r.echo.DELETE("/admin/github-connections/:id/github-app/private-key", controller.DeleteGitHubAppPrivateKey, auth.RequireGitHubConnectionOperation(entities.PermissionGitHubAppKeyDelete, "id"))
+		r.echo.POST("/admin/github-connections/:id/github-app/test", controller.TestGitHubApp, auth.RequireGitHubConnectionOperation(entities.PermissionGitHubAppTest, "id"))
+		r.echo.DELETE("/admin/principals/:principalId", controller.DeletePrincipal, auth.RequireGitHubConnectionOperation(entities.PermissionGitHubPrincipalDelete, "principalId"))
+		r.echo.POST("/admin/principals/:principalId/repair", controller.RepairPrincipal, auth.RequireGitHubConnectionOperation(entities.PermissionGitHubPrincipalRepair, "principalId"))
 		r.echo.GET("/internal/sessions/:sessionId/github-credentials", controller.BrokerCredentials)
-		r.echo.GET("/github-connections", controller.ListAvailable, read)
-		r.echo.GET("/users/me/github-identities", controller.ListIdentities, read)
-		r.echo.POST("/users/me/github-identities/link", controller.StartLink, write)
-		r.echo.DELETE("/users/me/github-identities/:identity_id", controller.Unlink, write)
+		r.echo.GET("/github-connections", controller.ListAvailable, auth.RequireGitHubConnectionOperation(entities.PermissionGitHubListAvailable, ""))
+		r.echo.GET("/users/me/github-identities", controller.ListIdentities, auth.RequireGitHubConnectionOperation(entities.PermissionGitHubIdentityList, ""))
+		r.echo.POST("/users/me/github-identities/link", controller.StartLink, auth.RequireGitHubConnectionOperation(entities.PermissionGitHubIdentityLink, ""))
+		r.echo.DELETE("/users/me/github-identities/:identity_id", controller.Unlink, auth.RequireGitHubConnectionOperation(entities.PermissionGitHubIdentityUnlink, "identity_id"))
 	}
 	if r.handlers.googleConnectionsController != nil {
 		admin := auth.RequirePermission(entities.PermissionAdmin, r.server.container.AuthService)
@@ -994,8 +985,9 @@ func (r *Router) registerConditionalRoutes() error {
 	// Add personal API key routes if controller is available (Kubernetes mode only)
 	if r.handlers.personalAPIKeyController != nil {
 		log.Printf("[ROUTES] Registering personal API key endpoints...")
-		r.echo.GET("/users/me/api-key", r.handlers.personalAPIKeyController.GetPersonalAPIKeyMetadata, auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
-		r.echo.POST("/users/me/api-key", r.handlers.personalAPIKeyController.GetOrCreatePersonalAPIKey, auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
+		r.echo.GET("/users/me/api-key", r.handlers.personalAPIKeyController.GetPersonalAPIKeyMetadata)
+		r.echo.POST("/users/me/api-key", r.handlers.personalAPIKeyController.GetOrCreatePersonalAPIKey)
+		r.echo.DELETE("/users/me/api-key", r.handlers.personalAPIKeyController.RevokePersonalAPIKey)
 		log.Printf("[ROUTES] Personal API key endpoints registered")
 	} else {
 		log.Printf("[ROUTES] Personal API key controller not available, skipping personal API key routes")
@@ -1020,10 +1012,10 @@ func (r *Router) registerConditionalRoutes() error {
 		r.echo.POST("/sandbox-policies", r.handlers.sandboxPolicyController.CreateSandboxPolicy, auth.RequirePermission(entities.PermissionSessionCreate, r.server.container.AuthService))
 		r.echo.GET("/sandbox-policies", r.handlers.sandboxPolicyController.ListSandboxPolicies, auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
 		r.echo.GET("/sandbox-policies/:id", r.handlers.sandboxPolicyController.GetSandboxPolicy, auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
-		r.echo.GET("/sandbox-policies/:id/domains", r.handlers.sandboxPolicyController.GetSandboxPolicyDomains, auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
-		r.echo.PUT("/sandbox-policies/:id/domains/ignored", r.handlers.sandboxPolicyController.UpdateIgnoredDomains, auth.RequirePermission(entities.PermissionSessionCreate, r.server.container.AuthService))
+		r.echo.GET("/sandbox-policies/:id/domains", r.handlers.sandboxPolicyController.GetSandboxPolicyDomains, auth.RequireSandboxDomainPermission(entities.PermissionSandboxDomainReadPolicy))
+		r.echo.PUT("/sandbox-policies/:id/domains/ignored", r.handlers.sandboxPolicyController.UpdateIgnoredDomains, auth.RequireSandboxDomainPermission(entities.PermissionSandboxDomainReplaceIgnored))
 		r.echo.PUT("/sandbox-policies/:id", r.handlers.sandboxPolicyController.UpdateSandboxPolicy, auth.RequirePermission(entities.PermissionSessionCreate, r.server.container.AuthService))
-		r.echo.DELETE("/sandbox-policies/:id", r.handlers.sandboxPolicyController.DeleteSandboxPolicy, auth.RequirePermission(entities.PermissionSessionCreate, r.server.container.AuthService))
+		r.echo.DELETE("/sandbox-policies/:id", r.handlers.sandboxPolicyController.DeleteSandboxPolicy, auth.RequireSandboxDomainPermission(entities.PermissionSandboxPolicyDelete))
 		log.Printf("[ROUTES] Sandbox policy endpoints registered")
 	} else {
 		log.Printf("[ROUTES] Sandbox policy repository not available, skipping sandbox policy routes")

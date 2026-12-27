@@ -134,6 +134,7 @@ func parseFileSecretKey(k string) (int, bool) {
 type SandboxConfig struct {
 	Enabled        bool     `yaml:"enabled"                   json:"enabled"`
 	PolicyID       string   `yaml:"policy_id,omitempty"       json:"policy_id,omitempty"`
+	PolicyVersion  string   `yaml:"policy_version,omitempty" json:"policy_version,omitempty"`
 	AllowedDomains []string `yaml:"allowed_domains,omitempty" json:"allowed_domains,omitempty"`
 	DeniedDomains  []string `yaml:"denied_domains,omitempty"  json:"denied_domains,omitempty"`
 	CountMode      bool     `yaml:"count_mode,omitempty"      json:"count_mode,omitempty"`

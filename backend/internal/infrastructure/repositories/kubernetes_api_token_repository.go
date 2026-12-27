@@ -44,7 +44,13 @@ const (
 	APITokenSecretPrefix = "agentapi-api-token-"
 )
 
-const explicitAPITokenPermissionVersion = 1
+const (
+	personalAPIKeyPermissionVersion   = 2
+	workspacePermissionVersion        = 3
+	githubConnectionPermissionVersion = 4
+	sandboxDomainPermissionVersion    = 5
+	explicitAPITokenPermissionVersion = sandboxDomainPermissionVersion
+)
 
 // apiTokenMetadataJSON is the JSON representation of token metadata stored in
 // the Secret. It intentionally excludes the plaintext secret.
@@ -320,6 +326,18 @@ func (r *KubernetesAPITokenRepository) fromSecret(secret *corev1.Secret) (*entit
 	if meta.PermissionVersion == 0 {
 		perms = entities.InheritLegacyProfilePermissions(perms)
 	}
+	if meta.PermissionVersion < personalAPIKeyPermissionVersion && meta.Scope != string(entities.APITokenScopeTeam) {
+		perms = entities.InheritLegacyPersonalAPIKeyPermissions(perms)
+	}
+	if meta.PermissionVersion < workspacePermissionVersion {
+		perms = entities.InheritLegacyWorkspacePermissions(perms)
+	}
+	if meta.PermissionVersion < githubConnectionPermissionVersion {
+		perms = entities.InheritLegacyGitHubConnectionPermissions(perms, false)
+	}
+	if meta.PermissionVersion < sandboxDomainPermissionVersion {
+		perms = entities.InheritLegacySandboxDomainPermissions(perms, false)
+	}
 	var expiresAt *time.Time
 	if meta.ExpiresAt != nil {
 		t, err := time.Parse(time.RFC3339Nano, *meta.ExpiresAt)
@@ -332,7 +350,7 @@ func (r *KubernetesAPITokenRepository) fromSecret(secret *corev1.Secret) (*entit
 		expiresAt = &t
 	}
 
-	return entities.RestoreAPIToken(
+	token := entities.RestoreAPIToken(
 		meta.ID,
 		string(secretBytes),
 		meta.TokenPrefix,
@@ -345,5 +363,12 @@ func (r *KubernetesAPITokenRepository) fromSecret(secret *corev1.Secret) (*entit
 		entities.UserID(meta.CreatedBy),
 		meta.CreatedAt,
 		meta.UpdatedAt,
-	), nil
+	)
+	if meta.PermissionVersion < githubConnectionPermissionVersion {
+		token.MarkLegacyGitHubConnectionPermissions()
+	}
+	if meta.PermissionVersion < sandboxDomainPermissionVersion {
+		token.MarkLegacySandboxDomainPermissions()
+	}
+	return token, nil
 }

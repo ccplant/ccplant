@@ -1160,3 +1160,34 @@ func TestGitHubConnectionOrganizationCatchAll(t *testing.T) {
 		})
 	}
 }
+
+func TestGitHubOAuthStateIsBoundToModeAndConnectionGeneration(t *testing.T) {
+	ctx := context.Background()
+	controller := NewGitHubConnectionsController(fake.NewSimpleClientset(), "test", "", true)
+	connection := githubConnection{
+		ID: "fixture", Name: "fixture", Enabled: true, SecretSource: "encrypted",
+		BaseURL: "https://github.example.com", APIURL: "https://github.example.com/api/v3",
+		CreatedAt: time.Now().UTC(),
+	}
+	require.NoError(t, controller.saveConnection(ctx, connection, "client-secret", ""))
+	state := githubOAuthState{
+		ID: "login", Mode: "login", ConnectionID: connection.ID,
+		ConnectionCreatedAt: &connection.CreatedAt, ExpiresAt: time.Now().Add(time.Minute),
+	}
+	require.NoError(t, controller.createObject(ctx, stateSecretName(state.ID), githubOAuthStateLabel, state, nil))
+
+	request := httptest.NewRequest(http.MethodGet, "/auth/github-connections/callback?state=login&code=fixture", nil)
+	err := controller.Callback(echo.New().NewContext(request, httptest.NewRecorder()))
+	require.ErrorContains(t, err, "OAuth state is invalid or expired")
+	mode, err := controller.OAuthStateMode(ctx, state.ID)
+	require.NoError(t, err)
+	require.Equal(t, "login", mode)
+
+	require.NoError(t, controller.client.CoreV1().Secrets("test").Delete(ctx, connectionSecretName(connection.ID), metav1.DeleteOptions{}))
+	connection.CreatedAt = connection.CreatedAt.Add(time.Second)
+	require.NoError(t, controller.saveConnection(ctx, connection, "client-secret", ""))
+	_, err = controller.CompleteLogin(ctx, state.ID, "fixture")
+	require.ErrorContains(t, err, "GitHub connection is unavailable")
+	_, err = controller.OAuthStateMode(ctx, state.ID)
+	require.Error(t, err)
+}

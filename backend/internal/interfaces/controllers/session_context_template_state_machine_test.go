@@ -14,6 +14,7 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
+	"github.com/takutakahashi/agentapi-proxy/pkg/config"
 )
 
 type contextTemplateTunnel struct {
@@ -86,7 +87,9 @@ func (r *contextTemplateStateRepo) Update(_ context.Context, item *entities.Sess
 	}
 	return nil
 }
-func (r *contextTemplateStateRepo) Delete(context.Context, string) error { return nil }
+func (r *contextTemplateStateRepo) Delete(context.Context, *entities.SessionContextTemplate) error {
+	return nil
+}
 
 type contextTemplateRouteRepo struct {
 	saved   *repositories.SessionRoute
@@ -110,13 +113,13 @@ func (*contextTemplateRouteRepo) List(context.Context, string) ([]*repositories.
 func (*contextTemplateRouteRepo) Delete(context.Context, string) error { return nil }
 
 func TestRecoverPendingContextTemplatePublishesRouteBeforeReady(t *testing.T) {
-	template := &entities.SessionContextTemplate{ID: "tpl_one", SourceSessionID: "session-one", Status: entities.SessionContextTemplatePreparing}
+	template := &entities.SessionContextTemplate{ID: "tpl_one", SourceSessionID: "session-one", OwnerUserID: "alice", Status: entities.SessionContextTemplatePreparing}
 	templates := &contextTemplateStateRepo{templates: []*entities.SessionContextTemplate{template}}
 	routes := &contextTemplateRouteRepo{}
 	controller := &SessionController{contextTemplateRepo: templates, sessionRouteRepo: routes}
 	route := &repositories.SessionRoute{SessionID: "session-one", UserID: "alice", Status: "active", StatusUpdatedAt: time.Now().Add(-time.Minute)}
 
-	recovered, err := controller.recoverPendingContextTemplate(context.Background(), "session-one", route)
+	recovered, err := controller.recoverPendingContextTemplate(workspaceRecoveryTestContext(t), "session-one", route)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,12 +132,12 @@ func TestRecoverPendingContextTemplatePublishesRouteBeforeReady(t *testing.T) {
 }
 
 func TestRecoverPendingContextTemplateKeepsPreparingWhenRouteSaveFails(t *testing.T) {
-	template := &entities.SessionContextTemplate{ID: "tpl_one", SourceSessionID: "session-one", Status: entities.SessionContextTemplatePreparing}
+	template := &entities.SessionContextTemplate{ID: "tpl_one", SourceSessionID: "session-one", OwnerUserID: "alice", Status: entities.SessionContextTemplatePreparing}
 	controller := &SessionController{
 		contextTemplateRepo: &contextTemplateStateRepo{templates: []*entities.SessionContextTemplate{template}},
 		sessionRouteRepo:    &contextTemplateRouteRepo{saveErr: errors.New("conflict")},
 	}
-	recovered, err := controller.recoverPendingContextTemplate(context.Background(), "session-one", &repositories.SessionRoute{SessionID: "session-one", UserID: "alice"})
+	recovered, err := controller.recoverPendingContextTemplate(workspaceRecoveryTestContext(t), "session-one", &repositories.SessionRoute{SessionID: "session-one", UserID: "alice"})
 	if err == nil || recovered != nil {
 		t.Fatalf("recovered=%+v err=%v", recovered, err)
 	}
@@ -145,11 +148,11 @@ func TestRecoverPendingContextTemplateKeepsPreparingWhenRouteSaveFails(t *testin
 
 func TestRecoverPendingContextTemplateRejectsAmbiguousReservation(t *testing.T) {
 	repo := &contextTemplateStateRepo{templates: []*entities.SessionContextTemplate{
-		{ID: "tpl_one", SourceSessionID: "session-one", Status: entities.SessionContextTemplatePreparing},
-		{ID: "tpl_two", SourceSessionID: "session-one", Status: entities.SessionContextTemplatePreparing},
+		{ID: "tpl_one", SourceSessionID: "session-one", OwnerUserID: "alice", Status: entities.SessionContextTemplatePreparing},
+		{ID: "tpl_two", SourceSessionID: "session-one", OwnerUserID: "alice", Status: entities.SessionContextTemplatePreparing},
 	}}
 	controller := &SessionController{contextTemplateRepo: repo, sessionRouteRepo: &contextTemplateRouteRepo{}}
-	if recovered, err := controller.recoverPendingContextTemplate(context.Background(), "session-one", &repositories.SessionRoute{SessionID: "session-one", UserID: "alice"}); err == nil || recovered != nil {
+	if recovered, err := controller.recoverPendingContextTemplate(workspaceRecoveryTestContext(t), "session-one", &repositories.SessionRoute{SessionID: "session-one", UserID: "alice"}); err == nil || recovered != nil {
 		t.Fatalf("recovered=%+v err=%v", recovered, err)
 	}
 }
@@ -192,7 +195,7 @@ func TestUpdateWorkspaceReplacesTags(t *testing.T) {
 	ctx.SetPath("/workspaces/:workspaceId")
 	ctx.SetParamNames("workspaceId")
 	ctx.SetParamValues(template.ID)
-	ctx.Set("authz_context", &auth.AuthorizationContext{PersonalScope: auth.PersonalScopeAuth{UserID: "alice"}})
+	authenticateWorkspaceTestRequest(t, ctx, nil)
 
 	if err := controller.UpdateWorkspace(ctx); err != nil {
 		t.Fatal(err)
@@ -214,7 +217,7 @@ func TestUpdateWorkspaceRejectsEmptyTagWithoutMutation(t *testing.T) {
 	ctx.SetPath("/workspaces/:workspaceId")
 	ctx.SetParamNames("workspaceId")
 	ctx.SetParamValues(template.ID)
-	ctx.Set("authz_context", &auth.AuthorizationContext{PersonalScope: auth.PersonalScopeAuth{UserID: "alice"}})
+	authenticateWorkspaceTestRequest(t, ctx, nil)
 
 	err := controller.UpdateWorkspace(ctx)
 	httpErr, ok := err.(*echo.HTTPError)
@@ -234,7 +237,7 @@ func TestResolveStartWorkspaceSelectorFollowsReplacement(t *testing.T) {
 	controller := &SessionController{contextTemplateRepo: repo}
 	newContext := func() echo.Context {
 		ctx := echo.New().NewContext(httptest.NewRequest(http.MethodPost, "/start", nil), httptest.NewRecorder())
-		ctx.Set("authz_context", &auth.AuthorizationContext{PersonalScope: auth.PersonalScopeAuth{UserID: "alice", CanRead: true}})
+		authenticateWorkspaceTestRequest(t, ctx, nil)
 		return ctx
 	}
 	selector := &entities.WorkspaceSelector{Name: "slackbot-base", Tags: map[string]string{"purpose": "slackbot"}}
@@ -262,7 +265,7 @@ func TestResolveStartWorkspaceSelectorRejectsAmbiguousMatch(t *testing.T) {
 	}}
 	controller := &SessionController{contextTemplateRepo: repo}
 	ctx := echo.New().NewContext(httptest.NewRequest(http.MethodPost, "/start", nil), httptest.NewRecorder())
-	ctx.Set("authz_context", &auth.AuthorizationContext{PersonalScope: auth.PersonalScopeAuth{UserID: "alice", CanRead: true}})
+	authenticateWorkspaceTestRequest(t, ctx, nil)
 	req := entities.StartRequest{Scope: entities.ScopeUser, WorkspaceSelector: &entities.WorkspaceSelector{Name: "base"}}
 	_, err := controller.resolveStartWorkspace(ctx, &req, false)
 	httpErr, ok := err.(*echo.HTTPError)
@@ -290,10 +293,7 @@ func TestResolveTeamWorkspaceForPersonalSession(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			template.AllowPersonalUse = tt.allow
 			ctx := echo.New().NewContext(httptest.NewRequest(http.MethodPost, "/start", nil), httptest.NewRecorder())
-			ctx.Set("authz_context", &auth.AuthorizationContext{
-				PersonalScope: auth.PersonalScopeAuth{UserID: "alice", CanCreate: true},
-				TeamScope:     auth.TeamScopeAuth{Teams: tt.teams},
-			})
+			authenticateWorkspaceTestRequest(t, ctx, tt.teams)
 			req := entities.StartRequest{Scope: entities.ScopeUser, WorkspaceID: template.ID}
 			_, err := controller.resolveStartWorkspace(ctx, &req, false)
 			if tt.wantStatus != 0 {
@@ -307,4 +307,24 @@ func TestResolveTeamWorkspaceForPersonalSession(t *testing.T) {
 			}
 		})
 	}
+}
+
+func authenticateWorkspaceTestRequest(t *testing.T, ctx echo.Context, teams []string) {
+	t.Helper()
+	user := entities.NewUser("alice", entities.UserTypeRegular, "alice")
+	user.SetResolvedTeamIDs(teams)
+	ctx.Request().Header.Set("X-API-Key", "workspace-test")
+	service := &MockAuthService{validateAPIKey: func(context.Context, string) (*entities.User, error) {
+		return user, nil
+	}}
+	if err := auth.AuthMiddleware(&config.Config{}, service)(func(echo.Context) error { return nil })(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func workspaceRecoveryTestContext(t *testing.T) context.Context {
+	t.Helper()
+	ctx := echo.New().NewContext(httptest.NewRequest(http.MethodPost, "/sessions/session-one/templateize", nil), httptest.NewRecorder())
+	authenticateWorkspaceTestRequest(t, ctx, nil)
+	return ctx.Request().Context()
 }

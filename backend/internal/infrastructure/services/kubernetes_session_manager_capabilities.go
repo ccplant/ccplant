@@ -8,6 +8,7 @@ import (
 	"time"
 
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 )
 
 func (m *KubernetesSessionManager) TouchSession(ctx context.Context, id string, at time.Time) error {
@@ -26,6 +27,9 @@ func (m *KubernetesSessionManager) TouchSession(ctx context.Context, id string, 
 }
 
 func (m *KubernetesSessionManager) GetSessionSandboxDomains(ctx context.Context, id string) (*portrepos.SandboxDomains, error) {
+	if !auth.SandboxDomainRuntimeReadAuthorized(ctx, id) {
+		return nil, fmt.Errorf("sandbox domain runtime read is unauthorized")
+	}
 	session := m.GetSession(id)
 	if session == nil {
 		return nil, fmt.Errorf("session not found: %s", id)
@@ -38,6 +42,8 @@ func (m *KubernetesSessionManager) GetSessionSandboxDomains(ctx context.Context,
 	if err != nil {
 		return nil, err
 	}
+	token := deriveSessionControlToken(m.k8sConfig.ProvisionerToken, ks.ID())
+	request.Header.Set("Authorization", "Bearer "+token)
 	response, err := (&http.Client{Timeout: 5 * time.Second}).Do(request)
 	if err != nil {
 		return nil, fmt.Errorf("query session network filter: %w", err)
@@ -55,6 +61,9 @@ func (m *KubernetesSessionManager) GetSessionSandboxDomains(ctx context.Context,
 	}
 	if domains.Denied == nil {
 		domains.Denied = []string{}
+	}
+	if m.GetSession(id) != session {
+		return nil, fmt.Errorf("session changed during the domain read")
 	}
 	return &domains, nil
 }
