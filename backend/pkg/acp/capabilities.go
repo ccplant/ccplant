@@ -14,9 +14,13 @@ const (
 	AgentProfilePi      AgentProfile = "pi"
 )
 
-// AgentProfileForCommand maps the executable used by acp-server to a stable
+// AgentProfileForCommand maps the adapter invocation used by acp-server to a stable
 // negotiation profile. filepath.Base also handles absolute adapter paths.
-func AgentProfileForCommand(command string) AgentProfile {
+func AgentProfileForCommand(command string, args ...string) AgentProfile {
+	// Executor-backed sessions run the Codex adapter script directly through Node.
+	if filepath.Base(command) == "node" && len(args) > 0 && filepath.Base(args[0]) == "codex-acp" {
+		return AgentProfileCodex
+	}
 	switch filepath.Base(command) {
 	case "codex-acp":
 		return AgentProfileCodex

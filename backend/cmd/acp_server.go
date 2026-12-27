@@ -105,7 +105,7 @@ func runAcpServer(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	agentProfile := acp.AgentProfileForCommand(agentArgs[0])
+	agentProfile := acp.AgentProfileForCommand(agentArgs[0], agentArgs[1:]...)
 	// Set up root context that cancels on SIGINT/SIGTERM.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

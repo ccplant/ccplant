@@ -49,22 +49,54 @@ func TestACPGatewayAuth(t *testing.T) {
 			call := func(method, challenge, baseURL string, wantError bool) acpGatewayChallenge {
 				t.Helper()
 				var raw json.RawMessage
+				params := map[string]any{"sessionId": session}
+				if challenge != "" {
+					params["challengeId"] = challenge
+				}
+				if method == "complete" {
+					params["methodId"] = "gateway"
+					params["gateway"] = map[string]any{
+						"baseUrl": baseURL, "headers": map[string]string{"Authorization": "Bearer " + marker},
+					}
+				}
 				request(t, c, http.MethodPost, "/acp", map[string]any{
 					"jsonrpc": "2.0", "id": 1, "method": "_ccplant/gateway_auth/" + method,
-					"params": map[string]any{
-						"sessionId": session, "challengeId": challenge, "methodId": "gateway",
-						"gateway": map[string]any{"baseUrl": baseURL, "headers": map[string]string{"Authorization": "Bearer " + marker}},
-					},
+					"params": params,
 				}, &raw, http.StatusOK)
 				if strings.Contains(string(raw), marker) {
 					t.Fatal("gateway credential appeared in an RPC response")
 				}
 				var reply struct {
 					Result acpGatewayChallenge
-					Error  *struct{ Code int }
+					Error  *struct {
+						Code    int
+						Message string
+					}
 				}
-				if json.Unmarshal(raw, &reply) != nil || (reply.Error != nil) != wantError {
-					t.Fatalf("unexpected RPC outcome for %s", method)
+				if json.Unmarshal(raw, &reply) != nil {
+					t.Fatalf("invalid RPC response for %s", method)
+				}
+				if reply.Error != nil {
+					if !wantError {
+						// Only report fixed bridge/controller messages. Adapter and transport
+						// errors can contain request data.
+						switch reply.Error.Message {
+						case "gateway authentication unavailable", "permission denied",
+							"failed to resolve bridge session ID", "could not securely relay gateway authentication",
+							"session runtime connection is unavailable", "gateway authentication requires the active session":
+							t.Fatalf("%s RPC failed (%d): %s", method, reply.Error.Code, reply.Error.Message)
+						default:
+							t.Fatalf("%s RPC failed (%d)", method, reply.Error.Code)
+						}
+					}
+					if reply.Error.Code != -32602 {
+						t.Fatalf("%s RPC returned code %d, want -32602", method, reply.Error.Code)
+					}
+					if adapter.protocol == "" && reply.Error.Message != "gateway authentication unavailable" {
+						t.Fatal("Pi start did not report that gateway authentication is unavailable")
+					}
+				} else if wantError {
+					t.Fatalf("%s RPC succeeded, want error", method)
 				}
 				return reply.Result
 			}

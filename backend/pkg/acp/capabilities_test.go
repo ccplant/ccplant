@@ -10,17 +10,21 @@ import (
 func TestAgentProfileForCommand(t *testing.T) {
 	tests := []struct {
 		command string
+		args    []string
 		want    AgentProfile
 	}{
 		{command: "codex-acp", want: AgentProfileCodex},
 		{command: "/usr/local/bin/claude-agent-acp", want: AgentProfileClaude},
 		{command: "/opt/pi-acp", want: AgentProfilePi},
 		{command: "custom-acp", want: AgentProfileGeneric},
+		{command: "/usr/local/bin/node", args: []string{"/home/agentapi/.npm-global/bin/codex-acp"}, want: AgentProfileCodex},
+		{command: "/usr/local/bin/node", args: []string{"custom-acp.js", "codex-acp"}, want: AgentProfileGeneric},
+		{command: "node", want: AgentProfileGeneric},
 	}
 
 	for _, tt := range tests {
-		if got := AgentProfileForCommand(tt.command); got != tt.want {
-			t.Errorf("AgentProfileForCommand(%q) = %q, want %q", tt.command, got, tt.want)
+		if got := AgentProfileForCommand(tt.command, tt.args...); got != tt.want {
+			t.Errorf("AgentProfileForCommand(%q, %q) = %q, want %q", tt.command, tt.args, got, tt.want)
 		}
 	}
 }
