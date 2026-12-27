@@ -121,3 +121,30 @@ func TestPackClaudeTranscriptCreatesMinimalResumeSnapshot(t *testing.T) {
 }
 
 func transcriptString(id string) string { return "{\"sessionId\":\"" + id + "\"}\n" }
+
+func TestPackConversationPreservesACPForkState(t *testing.T) {
+	home, cwd, source := conversationWorkspace(t)
+	const forkID = "5f0bef2d-481d-4698-b4bf-a04a226a721f"
+	const childID = "99999999-9999-9999-9999-999999999999"
+	files := map[string]string{
+		".session/acp-history.jsonl.cursors.json":                            "source cursor state",
+		".session/acp-history.jsonl.forks/" + forkID + ".id":                 childID,
+		".session/acp-history.jsonl.forks/" + forkID + ".jsonl":              "fork history",
+		".session/acp-history.jsonl.forks/" + forkID + ".jsonl.cursors.json": "fork cursor state",
+		".claude/projects/p/" + childID + ".jsonl":                           "fork transcript",
+	}
+	for path, content := range files {
+		mustWrite(t, filepath.Join(home, path), content)
+	}
+	var archive bytes.Buffer
+	if err := PackConversation(&archive, "claude-acp", source, home, cwd); err != nil {
+		t.Fatal(err)
+	}
+	destination := t.TempDir()
+	if err := Unpack(bytes.NewReader(archive.Bytes()), destination, t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	for path, content := range files {
+		assertFile(t, filepath.Join(destination, path), content)
+	}
+}

@@ -1913,6 +1913,13 @@ scenarios:
     tag: "@acp-elicitation-url"
     timeout: 2m
     capabilities: [chromium]
+  - id: frontend.session.acp-session-cursors
+    category: session
+    description: ACP カーソルの選択、古いカーソルの拒否、分岐した会話の再読み込み、未対応時の操作非表示を検証する
+    kind: playwright
+    tag: "@acp-session-cursors"
+    timeout: 2m
+    capabilities: [chromium]
   - id: frontend.session.acp-air-async-tasks
     category: session
     description: ライブ更新と履歴再読み込みで AIR タスクがチャットに表示されないことを検証する
