@@ -8,6 +8,8 @@
 
 実backendを検証するGo APIシナリオと、実frontendを検証するPlaywrightシナリオを、共通のAPI・worker・操作画面で実行します。
 `api.integration.slackbot-scope-authorization` は一時チームとチームトークンを作り、チーム SlackBot に対する所属内の操作と別チームからの拒否を確認します。Slack へ接続せず、作成したリソースは終了時に削除します。
+`api.integration.storage-grant` は一時チーム、API トークン、個人・チームの object_snapshot を作成し、操作別権限、越境拒否、添付拒否、失効、削除済みファイルの再保存拒否を検証します。終了時に作成物を削除します。
+
 `api.session.profile-write-grant` は汎用権限のみでの一覧・詳細・履歴・プレビュー拒否、失効済みトークンの拒否も検証します。本人の一時トークンに `session:create` と `session_profile:read` だけを付与し、個人 Profile の取得は成功して更新と削除は拒否されることを確認します。別スコープのチームトークンによる変更の拒否と、Profile の明示的な権限によるコピー先チームでの操作も確認します。作成したリソースは終了時に削除します。
 `api.auth.personal-api-key-permissions` は一時個人トークンで個人 API キーのメタデータ取得と発行の権限が分かれていること、キー本体がメタデータに含まれないこと、トークン削除後は認証が拒否されることを確認します。個人 API キー自体は発行しません。
 `api.auth.personal-api-key-lifecycle` は個人キーの並行発行、チーム越境の拒否、失効、再発行を確認します。個人キーがコピー済みの専用 PR Preview では、破棄予定の環境の完全なリリースバージョンを `E2E_PARAM_DISPOSABLE_PREVIEW_VERSION` で指定します。API の PR 番号と稼働中のバージョンを照合してからコピーを失効させます。テスト用キー・トークン・チームは終了時に削除または失効します。

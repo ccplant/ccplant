@@ -12,6 +12,7 @@ import (
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
 )
 
@@ -79,13 +80,17 @@ func (r *Resolver) Resolve(ctx context.Context, request Request) ([]entities.Res
 			}
 		}
 
+		grant, allowed := auth.AuthorizeStorage[auth.StorageAttach](ctx, attachment.StorageID, "")
+		if !allowed {
+			return nil, fmt.Errorf("storage attachment denied")
+		}
 		storage, err := r.storages.GetByID(ctx, attachment.StorageID)
 		if err != nil {
 			return nil, fmt.Errorf("load storage %q: %w", attachment.StorageID, err)
 		}
 		storedScope := authzscope.ResourceScope(string(storage.Scope()), storage.OwnerID(), storage.TeamID())
 		requestedScope := authzscope.ResourceScope(string(request.Scope), request.UserID, request.TeamID)
-		if storage.Scope() != request.Scope || !authzscope.Allows(storedScope, requestedScope) {
+		if !grant.Allows(ctx, storage, "") || storage.Scope() != request.Scope || !authzscope.Allows(storedScope, requestedScope) {
 			return nil, fmt.Errorf("storage %q does not belong to the session scope", attachment.StorageID)
 		}
 		if storage.State() != entities.StorageStateReady {

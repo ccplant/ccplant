@@ -117,18 +117,22 @@ func (c *StorageController) Create(ctx echo.Context) error {
 	if storage.Kind() == entities.StorageKindObjectSnapshot && c.objects == nil {
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "object storage provider is not configured")
 	}
-	if err := c.repo.Create(ctx.Request().Context(), storage); err != nil {
+	grant, ok := auth.AuthorizeStorage[auth.StorageCreate](ctx.Request().Context(), storage.ID(), "")
+	if !ok || !grant.Allows(ctx.Request().Context(), storage, "") {
+		return echo.NewHTTPError(http.StatusForbidden, "Access denied")
+	}
+	if err := c.repo.Create(ctx.Request().Context(), storage, grant); err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to create storage")
 	}
 	return ctx.JSON(http.StatusCreated, storageResponse(storage))
 }
 
 func (c *StorageController) Get(ctx echo.Context) error {
-	storage, user, err := c.authorizedStorage(ctx)
+	storage, _, err := authorizedStorage[auth.StorageRead](c, ctx)
 	if err != nil {
 		return err
 	}
-	_ = user
+
 	return ctx.JSON(http.StatusOK, storageResponse(storage))
 }
 
@@ -136,6 +140,10 @@ func (c *StorageController) List(ctx echo.Context) error {
 	user := auth.GetUserFromContext(ctx)
 	if user == nil {
 		return echo.NewHTTPError(http.StatusUnauthorized, "Authentication required")
+	}
+	grant, ok := auth.AuthorizeStorage[auth.StorageList](ctx.Request().Context(), "", "")
+	if !ok {
+		return echo.NewHTTPError(http.StatusForbidden, "Access denied")
 	}
 	scope, teamID := auth.ResolveUserScope(user, ctx.QueryParam("scope"), ctx.QueryParam("team_id"))
 	var storages []*entities.Storage
@@ -163,15 +171,19 @@ func (c *StorageController) List(ctx echo.Context) error {
 	if err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to list storages")
 	}
-	response := &StorageListResponse{Storages: make([]*StorageResponse, 0, len(storages)), Total: len(storages)}
+	response := &StorageListResponse{Storages: make([]*StorageResponse, 0, len(storages))}
 	for _, storage := range storages {
+		if !grant.Allows(ctx.Request().Context(), storage, "") {
+			continue
+		}
+		response.Total++
 		response.Storages = append(response.Storages, storageResponse(storage))
 	}
 	return ctx.JSON(http.StatusOK, response)
 }
 
 func (c *StorageController) Update(ctx echo.Context) error {
-	storage, _, err := c.authorizedStorage(ctx)
+	storage, grant, err := authorizedStorage[auth.StorageUpdate](c, ctx)
 	if err != nil {
 		return err
 	}
@@ -195,7 +207,7 @@ func (c *StorageController) Update(ctx echo.Context) error {
 	if validateErr := storage.Validate(); validateErr != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, validateErr.Error())
 	}
-	if updateErr := c.repo.Update(ctx.Request().Context(), storage); updateErr != nil {
+	if updateErr := c.repo.Update(ctx.Request().Context(), storage, auth.BindStorageUpdate(ctx.Request().Context(), grant, storage)); updateErr != nil {
 		if k8serrors.IsConflict(updateErr) {
 			return echo.NewHTTPError(http.StatusConflict, "storage was updated concurrently")
 		}
@@ -205,27 +217,30 @@ func (c *StorageController) Update(ctx echo.Context) error {
 }
 
 func (c *StorageController) Delete(ctx echo.Context) error {
-	storage, _, err := c.authorizedStorage(ctx)
+	storage, grant, err := authorizedStorage[auth.StorageDelete](c, ctx)
 	if err != nil {
 		return err
 	}
 	if storage.State() != entities.StorageStateDeleting {
 		storage.SetState(entities.StorageStateDeleting)
-		if updateErr := c.repo.Update(ctx.Request().Context(), storage); updateErr != nil {
+		if updateErr := c.repo.Update(ctx.Request().Context(), storage, auth.BindStorageUpdate(ctx.Request().Context(), grant, storage)); updateErr != nil {
 			if k8serrors.IsConflict(updateErr) {
 				return echo.NewHTTPError(http.StatusConflict, "storage was updated concurrently")
 			}
 			return echo.NewHTTPError(http.StatusInternalServerError, "Failed to start deleting storage")
 		}
 	}
-	if deleteErr := c.repo.Delete(ctx.Request().Context(), storage.ID()); deleteErr != nil {
+	if deleteErr := c.repo.Delete(ctx.Request().Context(), storage, grant); deleteErr != nil {
+		if k8serrors.IsConflict(deleteErr) {
+			return echo.NewHTTPError(http.StatusConflict, "storage was updated concurrently")
+		}
 		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to delete storage")
 	}
 	return ctx.NoContent(http.StatusNoContent)
 }
 
 func (c *StorageController) ListFiles(ctx echo.Context) error {
-	storage, _, err := c.authorizedStorage(ctx)
+	storage, _, err := authorizedStorage[auth.StorageFileList](c, ctx)
 	if err != nil {
 		return err
 	}
@@ -247,7 +262,7 @@ func (c *StorageController) ListFiles(ctx echo.Context) error {
 }
 
 func (c *StorageController) PutFile(ctx echo.Context) error {
-	storage, _, err := c.authorizedStorage(ctx)
+	storage, grant, err := authorizedStorage[auth.StorageFilePut](c, ctx)
 	if err != nil {
 		return err
 	}
@@ -282,7 +297,11 @@ func (c *StorageController) PutFile(ctx echo.Context) error {
 	if putErr := c.objects.Put(ctx.Request().Context(), storage.ID(), digest, content); putErr != nil {
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "failed to store file content")
 	}
-	committed, commitErr := c.commitFile(ctx, storage.ID(), entities.StorageFile{Path: filePath, Digest: digest, Size: int64(len(content)), Mode: mode})
+	bound, allowed := auth.BindStorageFile(ctx.Request().Context(), grant, storage)
+	if !allowed {
+		return echo.NewHTTPError(http.StatusForbidden, "Access denied")
+	}
+	committed, commitErr := c.commitFile(ctx, bound, entities.StorageFile{Path: filePath, Digest: digest, Size: int64(len(content)), Mode: mode})
 	if commitErr != nil {
 		return commitErr
 	}
@@ -290,7 +309,7 @@ func (c *StorageController) PutFile(ctx echo.Context) error {
 }
 
 func (c *StorageController) GetFile(ctx echo.Context) error {
-	storage, _, err := c.authorizedStorage(ctx)
+	storage, _, err := authorizedStorage[auth.StorageFileRead](c, ctx)
 	if err != nil {
 		return err
 	}
@@ -319,7 +338,7 @@ func (c *StorageController) GetFile(ctx echo.Context) error {
 }
 
 func (c *StorageController) DeleteFile(ctx echo.Context) error {
-	storage, _, err := c.authorizedStorage(ctx)
+	storage, grant, err := authorizedStorage[auth.StorageFileDelete](c, ctx)
 	if err != nil {
 		return err
 	}
@@ -330,21 +349,25 @@ func (c *StorageController) DeleteFile(ctx echo.Context) error {
 	if validateErr := entities.ValidateStoragePath(filePath); validateErr != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, validateErr.Error())
 	}
-	committed, commitErr := c.commitFile(ctx, storage.ID(), entities.StorageFile{Path: filePath, Deleted: true})
+	bound, allowed := auth.BindStorageFile(ctx.Request().Context(), grant, storage)
+	if !allowed {
+		return echo.NewHTTPError(http.StatusForbidden, "Access denied")
+	}
+	committed, commitErr := c.commitFile(ctx, bound, entities.StorageFile{Path: filePath, Deleted: true})
 	if commitErr != nil {
 		return commitErr
 	}
 	return ctx.JSON(http.StatusOK, storageFileResponse(committed))
 }
 
-func (c *StorageController) commitFile(ctx echo.Context, storageID string, file entities.StorageFile) (entities.StorageFile, error) {
+func (c *StorageController) commitFile(ctx echo.Context, grant auth.StorageFileGrant, file entities.StorageFile) (entities.StorageFile, error) {
 	for attempt := 0; attempt < 8; attempt++ {
-		storage, getErr := c.repo.GetByID(ctx.Request().Context(), storageID)
+		storage, getErr := c.repo.GetByID(ctx.Request().Context(), ctx.Param("id"))
 		if getErr != nil {
 			return entities.StorageFile{}, echo.NewHTTPError(http.StatusNotFound, "Storage not found")
 		}
 		user := auth.GetUserFromContext(ctx)
-		if user == nil || !storageUserCanAccess(user, storage) {
+		if !grant.Matches(ctx.Request().Context(), storage, file) || user == nil || !storageUserCanAccess(user, storage) {
 			return entities.StorageFile{}, echo.NewHTTPError(http.StatusForbidden, "Access denied")
 		}
 		if storage.State() != entities.StorageStateReady {
@@ -357,7 +380,7 @@ func (c *StorageController) commitFile(ctx echo.Context, storageID string, file 
 			}
 			return entities.StorageFile{}, echo.NewHTTPError(http.StatusInternalServerError, "failed to apply file metadata")
 		}
-		updateErr := c.repo.Update(ctx.Request().Context(), storage)
+		updateErr := c.repo.Update(ctx.Request().Context(), storage, grant.BindManifest(ctx.Request().Context(), storage))
 		if updateErr == nil {
 			committed, _ := storage.File(file.Path)
 			return committed, nil
@@ -369,23 +392,27 @@ func (c *StorageController) commitFile(ctx echo.Context, storageID string, file 
 	return entities.StorageFile{}, echo.NewHTTPError(http.StatusConflict, "storage is too busy; retry the write")
 }
 
-func (c *StorageController) authorizedStorage(ctx echo.Context) (*entities.Storage, *entities.User, error) {
+func authorizedStorage[Op auth.StorageOperation](c *StorageController, ctx echo.Context) (*entities.Storage, auth.StorageGrant[Op], error) {
+	grant, ok := auth.AuthorizeStorage[Op](ctx.Request().Context(), ctx.Param("id"), ctx.Param("*"))
+	if !ok {
+		return nil, grant, echo.NewHTTPError(http.StatusForbidden, "Access denied")
+	}
 	user := auth.GetUserFromContext(ctx)
 	if user == nil {
-		return nil, nil, echo.NewHTTPError(http.StatusUnauthorized, "Authentication required")
+		return nil, grant, echo.NewHTTPError(http.StatusUnauthorized, "Authentication required")
 	}
 	storage, err := c.repo.GetByID(ctx.Request().Context(), ctx.Param("id"))
 	if err != nil {
 		var notFound entities.ErrStorageNotFound
 		if errors.As(err, &notFound) {
-			return nil, nil, echo.NewHTTPError(http.StatusNotFound, "Storage not found")
+			return nil, grant, echo.NewHTTPError(http.StatusNotFound, "Storage not found")
 		}
-		return nil, nil, echo.NewHTTPError(http.StatusInternalServerError, "Failed to get storage")
+		return nil, grant, echo.NewHTTPError(http.StatusInternalServerError, "Failed to get storage")
 	}
-	if !storageUserCanAccess(user, storage) {
-		return nil, nil, echo.NewHTTPError(http.StatusForbidden, "Access denied")
+	if !grant.Allows(ctx.Request().Context(), storage, ctx.Param("*")) || !storageUserCanAccess(user, storage) {
+		return nil, grant, echo.NewHTTPError(http.StatusForbidden, "Access denied")
 	}
-	return storage, user, nil
+	return storage, grant, nil
 }
 
 func storageResponse(storage *entities.Storage) *StorageResponse {
