@@ -85,6 +85,10 @@ Addon は `api.integration.addon-security-boundary` でcatalog認証とresource 
 
 `frontend.session.acp-air-file-changes` と `frontend.session.acp-air-model-catalog` は、実チャット画面で変更レポートのパスと取得不能の表示、モデルの表示名と選択肢、再読み込み後の状態を検証します。API 応答はブラウザー内で固定し、実セッションは作成しません。
 
+`frontend.session.acp-v2-display-terminal` はブラウザーでターミナルのツール紐付け、出力差し替え、終了後の追記、破棄、履歴再表示を検証します。固定の bridge API 応答を使用します。バックエンドでは `go test ./pkg/acp -run TestV2DisplayTerminal` でセッション所有権、ストリーミングサニタイズ、64 KiB 上限、順序付き wire 履歴からの状態復元を検証できます。
+
+ACP v2 のセッション統合（#869）では、承認済み journal の順序で `session/update` を `acp.DisplayTerminalProjection.Apply` に渡し、raw journal を保持します。ブラウザー向け `_ccplant/display_terminal` に射影結果を載せ、元の terminal 出力は配信しません。ツール本体の upsert、セッション所有権の確定、カーソル発行と重複除去は v2 runtime が管理します。同じ表示イベント列を SSE と `GET /messages` の `messages` に載せ、`lastEventId` をその列の末尾に合わせます。完全な replay や fork では新しい projection を使い、同じセッションを復元する際は journal を先頭から処理して UTF-8 と ANSI のパーサー状態を復元します。確定した `session/close` で `Dispose` を呼び、同じ ID のセッションを再開する場合は `Reopen` を呼びます。通常起動での v2 セッション提供とこの配信統合が完了するまで、display terminal capability は公開しません。
+
 `api.session.acp-plan-operations` は専用 Pool で Codex、Claude、Pi の実セッションを起動し、Codex の Plan モードから識別子付き Markdown、Claude から識別子付きチェックリスト、Pi から通常応答が得られることを履歴 API で検証します。Claude の既定 Profile にモデル認証がない環境では、認証済みの Claude Session Profile を `E2E_PARAM_CLAUDE_SESSION_PROFILE_ID` に指定できます。`E2E_PARAM_LIVE_SESSION=true` と `E2E_PARAM_POOL` が必要です。シナリオが作成したセッションは終了時に削除します。
 
 `api.session.github-broker-repository-routing` は preview の実 Session Pod で、`gh pr list --repo` と `gh api` の引数による追加リポジトリの選択、wrapper と Git credential helper の HTTP 403 診断、origin の拒否後に既定の broker リクエストを送る挙動を検証します。管理者認証と `E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_PARAM_MANAGER_NAMESPACE` が必要です。GitHub には接続せず、一時テスト接続、プロファイル、セッションは終了時に削除します。

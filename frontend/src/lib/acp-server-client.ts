@@ -1,6 +1,6 @@
 import { permissionFromMessage, permissionSnapshot, type ACPPermission } from './acp-permission';
 import type { ACPElicitation, ACPElicitationResult } from './acp-elicitation';
-import { terminalResultText, type ACPTerminalOutput } from './acp-terminal';
+import { DISPLAY_TERMINAL_METHOD, displayTerminalMessage, terminalResultText, type ACPTerminalOutput } from './acp-terminal';
 import { acpToolDiffs } from './acp-diff';
 /**
  * ACP (Agent Client Protocol) Server Client
@@ -451,6 +451,11 @@ export class ACPServerClient {
         }
         if (msg.method === '_ccplant/elicitation_state' && Array.isArray(msg.params)) {
           callbacks.onElicitationState?.(msg.params);
+          return;
+        }
+        if (msg.method === DISPLAY_TERMINAL_METHOD) {
+          const message = displayTerminalMessage(msg.params, nextId());
+          if (message) callbacks.onMessage(message);
           return;
         }
         if (msg.method === 'session/update') {

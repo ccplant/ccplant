@@ -1955,6 +1955,13 @@ scenarios:
     tag: "@acp-air-terminal"
     timeout: 60s
     capabilities: [chromium]
+  - id: frontend.session.acp-v2-display-terminal
+    category: session
+    description: ACP v2 の表示専用ターミナルのツール紐付け、出力差し替え、終了後の追記、破棄、再読み込みを検証する
+    kind: playwright
+    tag: "@acp-v2-display-terminal"
+    timeout: 60s
+    capabilities: [chromium]
   - id: frontend.session.acp-air-model-catalog
     category: session
     description: AIR 既知モデルの表示名、利用可能な選択肢、未知モデル、再読み込み時の更新を検証する

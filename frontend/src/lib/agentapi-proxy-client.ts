@@ -1,5 +1,5 @@
 import { permissionFromMessage, permissionSnapshot, type ACPPermission } from './acp-permission';
-import { terminalResultText, type ACPTerminalOutput } from './acp-terminal';
+import { DISPLAY_TERMINAL_METHOD, displayTerminalMessage, terminalResultText, type ACPTerminalOutput } from './acp-terminal';
 import { acpToolDiffs } from './acp-diff';
 import { acpPlanToMarkdown, planOperationMessage, type ACPPlanOperation } from './acp-plan';
 import { hasSessionFailureError, sessionEventMessage, type ACPSessionEvent } from './acp-session-events';
@@ -595,6 +595,11 @@ function parseACPJSONRPCMessages(rawMsgs: ACPJSONRPCMessage[]): SessionMessage[]
   let streamingMsgId: number | null = null;
 
   for (const msg of rawMsgs) {
+    if (msg.method === DISPLAY_TERMINAL_METHOD) {
+      const message = displayTerminalMessage(msg.params, nextLocalId++);
+      if (message) result.push(message);
+      continue;
+    }
     if (msg.method === 'session/update') {
       const acpParams = msg.params as { sessionId: string; update: ACPSessionUpdate; time?: string; replayed?: boolean };
       const update = acpParams?.update;
@@ -3247,6 +3252,12 @@ export class AgentAPIProxyClient {
 
         if (this.debug) {
           console.log('[AgentAPIProxy] ACP SSE message:', msg);
+        }
+
+        if (msg.method === DISPLAY_TERMINAL_METHOD) {
+          const message = displayTerminalMessage(msg.params, nextLocalId++);
+          if (message) callbacks.onMessage(message);
+          return;
         }
 
         // ── session/update notification ──────────────────────────────────
