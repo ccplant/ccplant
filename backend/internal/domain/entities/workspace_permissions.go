@@ -20,11 +20,10 @@ func WorkspacePermissions() []Permission {
 // Legacy workspace CRUD used the ownership check after authentication.
 // Imports and session launches additionally required session creation rights.
 func InheritLegacyWorkspacePermissions(permissions []Permission) []Permission {
-	result := slices.Clone(permissions)
-	for _, permission := range WorkspacePermissions() {
-		if slices.Contains(result, permission) {
-			continue
-		}
+	operations := WorkspacePermissions()
+	// Pre-versioned strings must never extend the historical permission set.
+	result := slices.DeleteFunc(slices.Clone(permissions), func(p Permission) bool { return slices.Contains(operations, p) })
+	for _, permission := range operations {
 		if (permission == PermissionWorkspaceUse || permission == PermissionWorkspaceImport) && !slices.Contains(permissions, PermissionSessionCreate) &&
 			!slices.Contains(permissions, PermissionAdmin) && !slices.Contains(permissions, "*") {
 			continue
@@ -32,15 +31,4 @@ func InheritLegacyWorkspacePermissions(permissions []Permission) []Permission {
 		result = append(result, permission)
 	}
 	return result
-}
-
-func legacyWorkspacePermission(permission Permission) Permission {
-	switch permission {
-	case PermissionWorkspaceList, PermissionWorkspaceRead:
-		return PermissionSessionRead
-	case PermissionWorkspaceCreate, PermissionWorkspaceImport, PermissionWorkspaceUpdate, PermissionWorkspaceDelete, PermissionWorkspaceUse:
-		return PermissionSessionCreate
-	default:
-		return ""
-	}
 }

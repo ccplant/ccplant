@@ -1269,7 +1269,7 @@ scenarios:
       connection_id: ""
   - id: api.session.workspace-authorization
     category: session
-    description: Workspace の操作権限、チーム境界、旧 API 別名と API トークン失効を確認する
+    description: Workspace の操作権限、チーム境界、旧 API 別名、selector の越境拒否・重複競合と API トークン失効を確認する
     kind: go-test
     package: ./scenarios/api
     test: TestWorkspaceAuthorization

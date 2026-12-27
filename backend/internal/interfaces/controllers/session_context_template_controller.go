@@ -430,7 +430,7 @@ func (c *SessionController) loadWorkspace(ctx echo.Context, permission entities.
 	if err != nil {
 		return nil, err
 	}
-	if template == nil {
+	if template == nil || template.ID != id {
 		return nil, echo.NewHTTPError(http.StatusNotFound, "context template not found")
 	}
 	return template, nil
@@ -621,6 +621,7 @@ func (c *SessionController) manageTunneledContextSnapshot(ctx context.Context, r
 }
 
 func (c *SessionController) resolveContextTemplate(ctx echo.Context, req *entities.StartRequest) (*entities.SessionContextTemplate, error) {
+	var selected *auth.WorkspaceGrant[auth.WorkspaceUse]
 	if req.WorkspaceSelector != nil {
 		if req.WorkspaceID != "" || req.ContextTemplateID != "" {
 			return nil, echo.NewHTTPError(http.StatusBadRequest, "workspace_selector and workspace_id are mutually exclusive")
@@ -632,6 +633,11 @@ func (c *SessionController) resolveContextTemplate(ctx echo.Context, req *entiti
 		if err != nil {
 			return nil, err
 		}
+		grant, ok := auth.AuthorizeWorkspace[auth.WorkspaceUse](ctx.Request().Context(), workspace)
+		if !ok {
+			return nil, workspaceAccessDenied()
+		}
+		selected = &grant
 		req.WorkspaceID = workspace.ID
 		// Persist the concrete workspace on the created session. The selector
 		// remains on the SlackBot and is intentionally re-evaluated for the next
@@ -654,11 +660,17 @@ func (c *SessionController) resolveContextTemplate(ctx echo.Context, req *entiti
 	if c.contextTemplateRepo == nil {
 		return nil, echo.NewHTTPError(http.StatusNotImplemented, "session context templates are unavailable")
 	}
+	if !workspaceHasPermission(ctx.Request().Context(), entities.PermissionWorkspaceUse) {
+		return nil, workspaceAccessDenied()
+	}
 	template, err := c.contextTemplateRepo.Get(ctx.Request().Context(), workspaceID)
 	if err != nil {
 		return nil, err
 	}
-	if template == nil || template.Status != entities.SessionContextTemplateReady {
+	if selected != nil && !selected.Matches(ctx.Request().Context(), template) {
+		return nil, echo.NewHTTPError(http.StatusConflict, "selected workspace changed")
+	}
+	if template == nil || template.ID != workspaceID || template.Status != entities.SessionContextTemplateReady {
 		return nil, echo.NewHTTPError(http.StatusNotFound, "context template not found")
 	}
 	requestCtx := ctx.Request().Context()
@@ -1047,7 +1059,7 @@ func (c *SessionController) workspaceTombstone(ctx echo.Context, workspaceID str
 		template, err := c.contextTemplateRepo.Get(requestCtx, workspaceID)
 		if err == nil {
 			grant, ok := auth.AuthorizeWorkspace[auth.WorkspaceRead](requestCtx, template)
-			if ok && grant.Matches(requestCtx, template) {
+			if ok && template.ID == workspaceID && grant.Matches(requestCtx, template) {
 				response["template_id"] = workspaceID
 			}
 		}

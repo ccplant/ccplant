@@ -59,3 +59,24 @@ func TestWorkspaceTeamCredentialIsBoundToTeam(t *testing.T) {
 		t.Fatal("a team credential read another team's workspace")
 	}
 }
+
+func TestWorkspaceUseGrantRejectsChangedIdentity(t *testing.T) {
+	ctx := withAuthenticatedPrincipal(t.Context(), authzscope.Principal{ActorID: "alice", UserID: "alice"}, entities.PermissionWorkspaceUse)
+	target := entities.SessionContextTemplate{ID: "tpl_a", OwnerUserID: "alice", Status: entities.SessionContextTemplateReady, StorageUID: "a"}
+	grant, ok := AuthorizeWorkspace[WorkspaceUse](ctx, &target)
+	if !ok || !grant.Matches(ctx, &target) {
+		t.Fatal("valid target rejected")
+	}
+	for _, change := range []func(*entities.SessionContextTemplate){
+		func(w *entities.SessionContextTemplate) { w.Status = entities.SessionContextTemplatePreparing },
+		func(w *entities.SessionContextTemplate) { w.StorageUID = "b" },
+		func(w *entities.SessionContextTemplate) { w.OwnerUserID = "bob" },
+		func(w *entities.SessionContextTemplate) { w.ID = "tpl_b" },
+	} {
+		other := target
+		change(&other)
+		if grant.Matches(ctx, &other) {
+			t.Fatal("changed target accepted")
+		}
+	}
+}
