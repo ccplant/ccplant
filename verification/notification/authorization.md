@@ -10,7 +10,7 @@
 |DELETE 同上|session:read|unsubscribe、本人の endpoint|DeleteSubscription、他方式を除外|TestNotificationPermissions|
 |GET /notifications/history|session:read|history、本人|GetNotificationHistory、全行の所有者照合後ページ化|TestNotificationStateMachine|
 |POST /notifications/history/:id/read|新設|mark_read、本人の配信済み ID|MarkRead、History の更新時に照合|TestNotificationCommit、TestNotificationPermissions|
-|POST /notifications/send、client・helpers send-notification、CLI broker|session:read、ローカルファイル|send、本人。管理者ロールは他者へ直接送信可。broker は Session を固定|SendNotification、deliver、attempt|TestNotificationPermissions、TestSendNotificationNeverReplaysAmbiguousFailure|
+|POST /notifications/send、client・helpers send-notification、CLI broker|session:read、ローカルファイル|send、本人。管理者ロールと send の両方で他者へ直接または個人 Session 指定で送信可。broker は Session を固定|SendNotification、deliver、attempt|TestNotificationPermissions、TestSendNotificationNeverReplaysAmbiguousFailure|
 |POST /notifications/webhook|session:read、全購読を走査|webhook、個人 Session の所有者に限定|ProcessWebhook、deliver、attempt|TestNotificationGrant、TestNotificationRetry|
 |PUT /settings/:name の通知項目|settings:write|configure と settings:write、本人|Settings の保存成功後 Configure、配信時は保存済み設定を再取得|TestNotificationPermissions、TestNotificationRetry|
 |Session Manager の Codex 期限切れコールバック|個人 Session|System の専用接続、個人所有者に限り codex_auth_required|NotifyCodex、deliver、attempt|TestNotificationRetry|
@@ -24,3 +24,8 @@ v38 未満は当時無効な新名称をすべて破棄し、session:read から
 購読は agentapi_notification_subscriptions、履歴は agentapi_notification_history に保存する。所有者単位で resourceVersion を使い、更新競合を再適用しない。旧購読は全行の所有者も検証する。履歴は直近100件。配送中は発行元、宛先、用途、設定版を固定し、履歴には宛先のハッシュを保存する。Web Push の明示的な 503 のみ同じ処理内で1回再試行する。CLI の再試行は受付前の Session 検索失敗のみ。外部送信の確定点は送信直前の最終照合であり、既にプロバイダーへ渡した要求は撤回できない。
 
 `verify.sh` は配信・失敗・既読の状態遷移を検査する。`verify-grants.sh` は NotificationGrants.tla の Init を許可証発行、Change をリクエスト・主体・操作・宛先・版・有効性の変化、Commit を Matches と attempt の初回・再送照合に対応させる。Authorized は照合不一致のまま確定できないことを表す。7変異で反例を確認する。削除・再作成は版変更に抽象化する（TestNotificationOwnerAndRecreation、TestNotificationCommit）。
+
+NotificationGrants の session は resolveNotificationSession で取得し sameSession で各配信・再試行前に照合する世代を表す。ローカルは開始時刻、永続ルートは開始時刻・割当・世代・Manager・実行先・Pool を固定する。削除要求中やローカルとルートの切替も拒否する。TestNotificationSessionReplacement と TestNotificationGrant で検証する。管理者例外は NotificationSend に限定し、Webhook と購読・履歴には適用しない。
+
+管理者の POST /notifications/send は NotificationRouteGrant で同じリクエスト内の指定 ID だけを NotificationRecipient で再取得する。個人の宛先と世代に必要な項目だけを投影し、実行資格情報と設定は返さない。TestNotificationRoutePointRead、TestNotificationRouteGrant、TestNotificationSessionAdmin に対応する。
+モデルの role は他者の個人 Session を指定する送信者のロールを表す。admin 変異で管理者要件の欠落を検出する。

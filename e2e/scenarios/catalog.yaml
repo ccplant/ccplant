@@ -1942,6 +1942,16 @@ scenarios:
       pool: ""
       agent_type: pi
       slack_workspace_id: T-E2E
+  - id: api.session.notification-admin
+    category: session
+    description: 専用 Pool の個人 Session に対し管理者送信、越境と削除後の拒否を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestNotificationSessionAdmin
+    timeout: 10m
+    capabilities: [external-session-manager]
+    parameters:
+      live_session: true
   - id: api.integration.notification-permissions
     category: integration
     description: 一時ユーザーで通知権限、宛先隔離、購読再作成、失効を検証する

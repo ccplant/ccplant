@@ -85,3 +85,53 @@ func TestResolveNotificationSessionPreservesRouteFailure(t *testing.T) {
 	require.Nil(t, session)
 	require.ErrorContains(t, err, "route store unavailable")
 }
+
+type notificationIncarnation struct {
+	entities.Session
+	start time.Time
+}
+
+func (s notificationIncarnation) ID() string                    { return "id" }
+func (s notificationIncarnation) UserID() string                { return "owner" }
+func (s notificationIncarnation) TeamID() string                { return "" }
+func (s notificationIncarnation) Scope() entities.ResourceScope { return entities.ScopeUser }
+func (s notificationIncarnation) Description() string           { return "same" }
+func (s notificationIncarnation) StartedAt() time.Time          { return s.start }
+
+func TestNotificationSessionReplacement(t *testing.T) {
+	ctx := context.Background()
+	local := notificationIncarnation{start: time.Unix(10, 0)}
+	manager := &contextNotificationManager{session: local}
+	routes := &notificationRouteRepository{}
+	h := NewNotificationHandlers(nil, manager, routes)
+	snapshot := func() func() bool {
+		s, err := h.resolveNotificationSession(ctx, "id")
+		require.NoError(t, err)
+		require.NotNil(t, s)
+		current := h.sameSession(ctx, *s)
+		require.True(t, current())
+		return current
+	}
+	current := snapshot()
+	local.start = local.start.Add(time.Second)
+	manager.session = local
+	require.False(t, current())
+	current = snapshot()
+	original := repositories.SessionRoute{SessionID: "id", UserID: "owner", Scope: string(entities.ScopeUser), InitialMessage: "same", StartedAt: local.start, AllocationID: "a", Generation: 1}
+	routes.route = &original
+	require.False(t, current())
+	current = snapshot()
+	for _, change := range []func(*repositories.SessionRoute){
+		func(r *repositories.SessionRoute) { r.Generation++ },
+		func(r *repositories.SessionRoute) { r.AllocationID = "b" },
+		func(r *repositories.SessionRoute) { r.StartedAt = r.StartedAt.Add(time.Second) },
+		func(r *repositories.SessionRoute) { r.DeletionRequestID = "delete" },
+	} {
+		next := original
+		change(&next)
+		routes.route = &next
+		require.False(t, current())
+	}
+	routes.route = nil
+	require.False(t, current())
+}

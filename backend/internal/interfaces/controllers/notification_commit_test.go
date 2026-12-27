@@ -10,7 +10,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/kvstore"
+	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/repositories"
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/services"
+	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/config"
 	"github.com/takutakahashi/agentapi-proxy/pkg/notification"
@@ -56,4 +58,32 @@ func TestNotificationCommit(t *testing.T) {
 		return nil, nil
 	})
 	require.Error(t, err, "stale write after concurrent replacement")
+}
+
+func TestNotificationRoutePointRead(t *testing.T) {
+	system := context.Background()
+	db, err := kvstore.NewLibSQLStore(system, "file://"+filepath.Join(t.TempDir(), "routes.db"), "")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	routes := repositories.NewKubernetesSessionRouteRepository(kvstore.NewKubernetesAdapter(fake.NewSimpleClientset(), db), "test")
+	require.NoError(t, routes.Save(system, &portrepos.SessionRoute{SessionID: "id", UserID: "alice", Scope: "user", Generation: 2, RuntimeTokenHash: "test", AuthorizedSecretIDs: []string{"test"}}))
+	user := entities.NewUser("bob", entities.UserTypeRegular, "bob")
+	require.NoError(t, user.SetRoles([]entities.Role{entities.RoleAdmin}))
+	user.SetPermissions([]entities.Permission{entities.PermissionNotificationSend})
+	ec := echo.New().NewContext(httptest.NewRequest("POST", "/notifications/send", nil), httptest.NewRecorder())
+	ec.Request().Header.Set("X-API-Key", "fixture")
+	require.NoError(t, auth.AuthMiddleware(&config.Config{}, sandboxDomainAuthService{user: user})(func(echo.Context) error { return nil })(ec))
+	ctx := ec.Request().Context()
+	g, ok := auth.AuthorizeNotificationRoute(ctx, "id")
+	require.True(t, ok)
+	got, err := routes.NotificationRecipient(ctx, "id", g)
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	require.Equal(t, "alice", got.UserID)
+	require.Equal(t, int64(2), got.Generation)
+	require.Empty(t, got.RuntimeTokenHash)
+	require.Empty(t, got.AuthorizedSecretIDs)
+	got, err = routes.NotificationRecipient(ctx, "id", auth.NotificationRouteGrant{})
+	require.NoError(t, err)
+	require.Nil(t, got)
 }
