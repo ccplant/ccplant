@@ -1974,7 +1974,7 @@ func (c *SessionController) UpdateSessionAnnotations(ctx echo.Context) error {
 	}
 
 	var req entities.UpdateSessionAnnotationsRequest
-	if err := ctx.Bind(&req); err != nil {
+	if err := ctx.Bind(&req); err != nil || req.ACPArchived != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "Invalid request body")
 	}
 
@@ -2016,7 +2016,7 @@ func (c *SessionController) updateRoutedSessionAnnotations(ctx echo.Context, ses
 	}
 
 	var req entities.UpdateSessionAnnotationsRequest
-	if err := ctx.Bind(&req); err != nil {
+	if err := ctx.Bind(&req); err != nil || req.ACPArchived != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "Invalid request body")
 	}
 	if req.PRURL != nil {

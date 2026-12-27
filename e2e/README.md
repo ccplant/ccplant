@@ -334,7 +334,13 @@ CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成�
 `api.session.acp-gateway-auth` は専用 pool の Codex、Claude、Pi セッションで gateway 認証の対応差、再接続後の状態取得、取消、期限、完了、応答・SSE・履歴・Pod ログへの資格情報の非露出を検証します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_SESSION_MANAGER_NAMESPACE` が必要です。専用のダミー資格情報を使い、モデルへの prompt は送信しません。
 
 `api.session.acp-capability-profiles`はPR専用poolでCodex、Claude、Piの実sessionを順に起動し、各ACP handshakeが完了してruntimeが稼働すること、Session Podがagent別のinitialize capability profileを選択したこと、`GET /{sessionId}/session` がそのsession固有のnegotiated capability snapshotを返すことを検証します。標準のprompt・MCP・session・auth capabilityに加え、`providers`、`fork`など未知の拡張も欠落しないことを実adapter応答で確認し、wire payloadの完全なJSON shapeはbackendのagent別fixture round-trip testで固定します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_SESSION_MANAGER_NAMESPACE`が必須で、作成した3 sessionは成功・失敗時とも削除します。
-`api.session.acp-protocol-negotiation` は preview runner の `ccplant acp-server --initialize-only` で Codex と Claude の v2、Pi の v1 を検証します。fixture で initialize 応答前の通知、不正な応答の拒否、Codex と Claude の v2 拒否・v1 選択時の別プロセスでの再接続、Pi の初回 v1 capability shape、未知の wire field の保持を確認します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_PARAM_MANAGER_NAMESPACE` が必要です。ローカルでは `E2E_PARAM_LOCAL_CCPLANT_BINARY` と PATH 上の3 adapter を使用できます。診断コマンドは initialize 後に終了し、通常のセッションは ACP v1 を使用します。
+
+`api.session.acp-protocol-negotiation` は preview runner の `ccplant acp-server --initialize-only` で Codex と Claude の v2、Pi の v1 を検証します。fixture で initialize 応答前の通知、不正な応答の拒否、Codex と Claude の v2 拒否・v1 選択時の別プロセスでの再接続、Pi の初回 v1 capability shape、未知の wire field の保持を確認します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_POOL`、`E2E_PARAM_MANAGER_NAMESPACE` が必要です。ローカルでは `E2E_PARAM_LOCAL_CCPLANT_BINARY` と PATH 上の3 adapter を使用できます。
+
+通常起動の E2E では `ccplant acp-server --negotiate-protocol -- <adapter>` を実行します。v1 へのフォールバックでは、プローブ用プロセスを終了・回収してから新しいプロセスに v1 の capability を送り、`/session` でセッションの準備完了を確認します。Pi とフラグを省略した起動は初回から v1 を使います。v2 が選ばれた場合は HTTP の待ち受けやセッション作成に進む前に起動エラーになります。
+
+[#869](https://github.com/ccplant/ccplant/issues/869) では、選択された v2 接続上でのセッション作成と baseline の取り込み、prompt と state notification の適用、load / resume / fork を実装します。v2 state の永続化と replay、sequence 順序、再接続時の重複通知・古い state の処理も #869 の対象です。
+
 `api.session.acp-air-instructions-terminal` の Pi fixture は、v1 初期化後の config 変更、prompt と tool call 通知、再起動時の session/load も検証します。
 
 `api.session.codex-hidden-model-effort`はPR専用poolで`gpt-5.6-sol`など明示された同梱hidden modelの実Codex ACP sessionを起動し、`GET /{sessionId}/session` が`reasoning_effort`の候補を公開することと、`session/set_config_option`で`high`へ変更できることを検証します。チャットメッセージは送信しません。`E2E_PARAM_LIVE_SESSION=true`と`E2E_PARAM_POOL`が必須で、モデルは`E2E_PARAM_MODEL`（既定`gpt-5.6-sol`）で指定でき、作成したsessionは成功・失敗時とも削除します。

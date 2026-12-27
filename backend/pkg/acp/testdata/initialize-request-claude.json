@@ -2,6 +2,7 @@
   "protocolVersion": 1,
   "clientCapabilities": {
     "auth": {"_meta": {"gateway": true}},
+    "subagents": {},
     "elicitation": {"form": {}, "url": {}},
     "fs": {
       "readTextFile": true,

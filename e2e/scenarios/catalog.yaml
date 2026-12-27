@@ -1044,6 +1044,17 @@ scenarios:
     parameters:
       live_session: true
       pool: ""
+  - id: api.session.acp-session-index
+    category: session
+    description: ACP AIR のセッション索引、ページング、改名、アーカイブ、購読、Pi の除外と更新権限を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestACPSessionIndex
+    timeout: 15m
+    capabilities: [external-session-manager]
+    parameters:
+      live_session: true
+      pool: ""
   - id: api.session.acp-capability-profiles
     category: session
     description: Codex・Claude・Piの実ACP handshakeがagent別profileを選択し、標準・拡張capabilityのlosslessなsession snapshotをAPIへ公開する
@@ -1069,11 +1080,11 @@ scenarios:
       model: gpt-5.6-sol
   - id: api.session.acp-protocol-negotiation
     category: session
-    description: initialize 応答前の通知、不正な応答の拒否、v1 へのプロセス再接続、Pi の v1 専用 wire と 3 種の実 adapter の互換性を検証する
+    description: initialize 応答前の通知、不正な応答の拒否、未知フィールドの保持、3 種の実 adapter の互換性、通常起動での旧プロセス終了後の v1 再接続、Pi の直接 v1 起動、v2 選択時の起動停止を検証する
     kind: go-test
     package: ./scenarios/api
     test: TestACPProtocolNegotiation
-    timeout: 6m
+    timeout: 8m
     capabilities: [external-session-manager, kubernetes-session-inspection]
     parameters:
       live_session: true
@@ -1857,6 +1868,13 @@ scenarios:
     description: ACP compaction の進行・完了・失敗と詳細の開閉、notice の severity・action をライブ配信と履歴再読み込みで検証する
     kind: playwright
     tag: "@acp-session-events"
+    timeout: 2m
+    capabilities: [chromium]
+  - id: frontend.session.acp-subagents
+    category: session
+    description: ACP の親子ツリー、子の出力の分離、停止の対象と完了通知、履歴再読み込みを検証する
+    kind: playwright
+    tag: "@acp-subagents"
     timeout: 2m
     capabilities: [chromium]
   - id: frontend.session.acp-pending-permission

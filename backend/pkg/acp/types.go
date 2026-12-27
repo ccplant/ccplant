@@ -14,6 +14,7 @@ import (
 // ClientCapabilities describes what the client supports.
 type ClientCapabilities struct {
 	Auth        *ClientAuthCapabilities  `json:"auth,omitempty"`
+	Subagents   *struct{}                `json:"subagents,omitempty"`
 	Elicitation *ElicitationCapabilities `json:"elicitation,omitempty"`
 	// Filesystem access (fs/read_text_file, fs/write_text_file)
 	Filesystem FileSystemCapabilities `json:"fs"`
@@ -336,7 +337,8 @@ type Plan struct {
 // SessionUpdate is a discriminated union; Kind determines which fields apply.
 type SessionUpdate struct {
 	// Discriminant field
-	Kind SessionUpdateKind `json:"sessionUpdate"`
+	Kind     SessionUpdateKind `json:"sessionUpdate"`
+	Subagent *SubagentEvent    `json:"subagent,omitempty"`
 
 	// agent_message_chunk / user_message_chunk / agent_thought_chunk
 	// Content is a ContentBlock object (not a string) per ACP spec.
