@@ -297,3 +297,41 @@ func TestSaveSessionStateAllowsProvisionerCredentialOnlyForMappedRuntime(t *test
 		})
 	}
 }
+
+func TestSessionSecretProvisionGrant(t *testing.T) {
+	pc := &ProvisionerController{manager: scopedProvisionerManagerStub{}}
+	for _, change := range []string{"", "request", "session", "revision", "pod", "credential"} {
+		t.Run(change, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			req.Header.Set("Authorization", "Bearer session-a-token")
+			rec := httptest.NewRecorder()
+			ctx := echo.New().NewContext(req, rec)
+			ctx.SetParamNames("sessionId")
+			ctx.SetParamValues("session-a")
+			g := provisionSecretGrant{req, "session-a", "v1", "pod"}
+			p := &services.ProvisionRequest{SessionID: "session-a", RequestID: "v1", ClaimedBy: "pod", Status: "claimed"}
+			switch change {
+			case "request":
+				ctx.SetRequest(req.Clone(req.Context()))
+			case "session":
+				p.SessionID = "other"
+			case "revision":
+				p.RequestID = "v2"
+			case "pod":
+				p.ClaimedBy = "other"
+			case "credential":
+				req.Header.Del("Authorization")
+			}
+			if err := pc.deliverProvisionSettings(ctx, g, p); err != nil {
+				t.Fatal(err)
+			}
+			if change == "" {
+				if rec.Code != http.StatusOK {
+					t.Fatalf("valid grant status %d", rec.Code)
+				}
+			} else if rec.Code != http.StatusUnauthorized || rec.Body.Len() != 0 {
+				t.Fatalf("reused grant status %d", rec.Code)
+			}
+		})
+	}
+}

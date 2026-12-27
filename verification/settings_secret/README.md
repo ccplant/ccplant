@@ -12,7 +12,7 @@
 |Settings 全体の保存・削除|Settings の更新権限|保存は現在の Secret と解除待ち ID を保持。削除は先に個別削除が必要。ResourceVersion で競合検出|SettingsRepository のテスト|
 |Session Profile 作成・編集、互換 API 移行、SlackBot 登録|各リソースの操作権限、所有者と参照検証|use を各 ID に要求。移行は create も AppendSettingsSecrets で照合|TestProfileEditDropsPreviouslyDeletedSecret、TestAppendSettingsSecretsKeepsExistingValuesOnRetry|
 |HTTP セッション起動と継承|プロファイル選択時の所属・本人確認|AuthorizeProfileSettingsSecrets で親を含む所有者別の use。起動後は保存した参照が有効範囲|TestSettingsSecretGrant、api.session.profile-team-parent-secret|
-|internal/session-control/:sessionId/settings-secrets と /:secretId|稼働状態、control token または runtime token と世代|sessionSecretGrant がリクエスト・セッション・一覧と値・保存済み所有者と ID を照合。旧 ID 配列は起動時の Settings 所有者に限定|TestSessionSettingsSecretRequiresPersistedCapability|
+|internal/session-control/:sessionId/settings-secrets と /:secretId|稼働状態、control token または runtime token と世代|issueRuntime の secretGrant と runtimeCurrent がリクエスト・セッション・一覧と値・保存済み所有者と ID を照合。旧 ID 配列は起動時の Settings 所有者に限定|TestSessionSettingsSecretRequiresPersistedCapability|
 |ワーカー、Webhook、スケジュール、投影、互換 API、Slack 投稿と socket|内部起動経路、保存されたプロファイル・Bot・投稿許可証|実行主体は登録済み参照の範囲で利用。Slack 投稿は実行時も所属と現行ポリシーを確認。共有 URL に Secret 取得権限は付与しない|session_secret_controller_test、slack_posting_controller_test、model_connections_test|
 
 権限バージョン 9 未満は当時無効の settings_secret 権限名をすべて除き、session:read から list、session:create から残りを復元する。旧管理者は従来の管理者判定を認証時に反映する。参照解除の移行境界は #1001 の版 6。TestAPITokenSettingsSecretPermissionVersion で個人とチームの各版を検査する。公開 API は旧版を発行できないため、Preview では新規トークンの旧権限拒否・明示権限・失効を検査する。

@@ -438,6 +438,12 @@ func (u *User) HasPermission(permission Permission) bool {
 		}
 		return slices.Contains(InheritLegacySettingsSecretPermissions(u.permissions, u.IsAdmin()), permission)
 	}
+	if slices.Contains(CredentialPermissions(), permission) {
+		return slices.Contains(u.CredentialPermissions(), permission)
+	}
+	if slices.Contains(SessionSecretPermissions(), permission) {
+		return slices.Contains(u.permissions, permission) || (!u.namedAPIToken && slices.Contains(InheritLegacySessionSecretPermissions(u.permissions, u.IsAdmin()), permission))
+	}
 	if slices.Contains(SandboxDomainPermissions(), permission) {
 		return slices.Contains(u.SandboxDomainPermissions(), permission)
 	}

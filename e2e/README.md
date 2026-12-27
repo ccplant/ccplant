@@ -1,5 +1,7 @@
 # ccplant E2E
 
+`api.session.secret-permissions` は専用 Preview の `E2E_PARAM_POOL` と `E2E_PARAM_LIVE_SESSION=true` を使い、個人セッションで登録、一覧、再認可の分離と、チームトークン・旧権限だけの新規トークン・失効後の拒否を確認します。一時チーム、トークン、プロファイル、セッションは終了時に削除します。一時 Secret はランダム生成し有効期間は 300 秒です。
+
 `api.auth.github-user-admin` は `E2E_PROXY_SERVER_BINARY` に指定した実 API を一時 SQLite、Redis、ローカルの GitHub API fixture で起動します。PATH に `redis-server` が必要です。preview の検証では対象 PR の preview image に含まれる `ccplant-server` の絶対パスを指定します。指定された数値 ID のユーザーはチーム所属なしで管理者専用 API を利用でき、通常のチームメンバーと設定外のユーザーには管理者権限が付かないことを確認します。GitHub への接続や実アカウントの認証は不要です。
 
 `api.session.runner-go-bin` は専用 preview の起動済み runner Pod で、`GOPATH` と `GOBIN` の既定値、および `GOBIN` が `PATH` に含まれることを確認します。`E2E_PARAM_MANAGER_NAMESPACE` と `E2E_PARAM_RUNNER_POD` を指定します。`E2E_KUBECTL` には pods/exec が可能なコマンドを指定できます。Pod 内の設定やファイルは変更しません。
@@ -442,3 +444,5 @@ go test -tags=e2e -v ./scenarios/api -run '^TestSessionPersistenceSuspendResume$
 リソース作成は不要です。
 
 `api.session.slack-web-api-proxy` は preview の Session Pod から Slack の `auth.test` を Unix ソケット経由で呼び出し（curl の GET とフォーム POST、Node の GET）、ダミーの Bot トークンに対する Slack の応答が返ることを確認します。続いてプロファイルから汎用転送の許可を外し、同じセッションで 403 を確認します。Slack への投稿は発生しません。 `E2E_PARAM_LIVE_SESSION=true`、専用の `E2E_PARAM_POOL`、`E2E_PARAM_MANAGER_NAMESPACE` が必要です。作成したセッション、プロファイル、シークレットは終了時に削除します。
+
+`api.auth.credential-permissions` は本人の資格情報のメタデータ取得と一時チームの資格情報の作成・取得・削除、個人への越境拒否、旧権限だけの新規トークンの拒否、失効を確認します。作成した資格情報・トークン・チームは終了時に削除します。
