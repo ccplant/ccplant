@@ -469,3 +469,5 @@ go test -tags=e2e -v ./scenarios/api -run '^TestSessionPersistenceSuspendResume$
 ### api.auth.google-connection-permissions
 
 専用 Preview で一時的な管理者・一般ユーザー、各トークン、ログイン画面に表示しない架空の Google 接続を作成する。旧権限の拒否、管理者要件、本人の連携開始、接続無効化、state の再利用拒否、トークン削除後の拒否を検証する。実在ユーザーは連携しない。無効化後にダミーのコードで callback を呼び、外部交換前に拒否されることを確認する。作成した主体、接続、トークン、ユーザーは終了時に削除する。
+
+`api.settings.memory-grant` は一意なテスト用データを個人・チーム別に保存し、検索・参照、他チームの拒否、更新・削除時の版競合、トークン取消後の拒否を確認します。検索はテストのマーカーに限定し、作成した ID のみを削除します。
