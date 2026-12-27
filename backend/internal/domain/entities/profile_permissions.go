@@ -3,19 +3,20 @@ package entities
 import "slices"
 
 const (
-	PermissionProfileRead     Permission = "session_profile:read"
-	PermissionProfileCreate   Permission = "session_profile:create"
-	PermissionProfileUpdate   Permission = "session_profile:update"
-	PermissionProfileDelete   Permission = "session_profile:delete"
-	PermissionProfileRollback Permission = "session_profile:rollback"
-	PermissionProfileCopy     Permission = "session_profile:copy"
-	PermissionProfileTransfer Permission = "session_profile:transfer"
+	PermissionProfileSecretDetach Permission = "session_profile:secret_detach"
+	PermissionProfileRead         Permission = "session_profile:read"
+	PermissionProfileCreate       Permission = "session_profile:create"
+	PermissionProfileUpdate       Permission = "session_profile:update"
+	PermissionProfileDelete       Permission = "session_profile:delete"
+	PermissionProfileRollback     Permission = "session_profile:rollback"
+	PermissionProfileCopy         Permission = "session_profile:copy"
+	PermissionProfileTransfer     Permission = "session_profile:transfer"
 )
 
 func ProfilePermissions() []Permission {
 	return []Permission{
 		PermissionProfileRead, PermissionProfileCreate, PermissionProfileUpdate,
-		PermissionProfileDelete, PermissionProfileRollback, PermissionProfileCopy, PermissionProfileTransfer,
+		PermissionProfileDelete, PermissionProfileRollback, PermissionProfileCopy, PermissionProfileTransfer, PermissionProfileSecretDetach,
 	}
 }
 
@@ -37,7 +38,7 @@ func legacyProfilePermission(permission Permission) Permission {
 	case PermissionProfileRead:
 		return PermissionSessionRead
 	case PermissionProfileCreate, PermissionProfileUpdate, PermissionProfileDelete,
-		PermissionProfileRollback, PermissionProfileCopy:
+		PermissionProfileRollback, PermissionProfileCopy, PermissionProfileSecretDetach:
 		return PermissionSessionCreate
 	default:
 		return ""

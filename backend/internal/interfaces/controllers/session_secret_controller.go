@@ -60,11 +60,11 @@ func NewSessionSecretController(client kubernetes.Interface, namespace string, m
 // by the session profile. The runtime bearer token authenticates the session;
 // the server-resolved route capability authorizes the resource.
 func (c *SessionSecretController) GetAuthorized(ctx echo.Context) error {
-	authorized, ok := c.authorizedSettingsSecrets(ctx, ctx.Param("sessionId"))
+	grant, ok := c.sessionSecretAccess(ctx, entities.PermissionSettingsSecretUse)
 	if !ok {
 		return ctx.NoContent(http.StatusUnauthorized)
 	}
-	if c.settings == nil || len(authorized) == 0 {
+	if c.settings == nil || len(grant.refs) == 0 {
 		return ctx.NoContent(http.StatusNotFound)
 	}
 	secretID := ctx.Param("secretId")
@@ -72,12 +72,12 @@ func (c *SessionSecretController) GetAuthorized(ctx echo.Context) error {
 	if key == "" {
 		return ctx.NoContent(http.StatusBadRequest)
 	}
-	for settingsName, allowedIDs := range authorized {
-		if _, allowed := allowedIDs[secretID]; !allowed {
+	for settingsName := range grant.refs {
+		if !grant.matches(ctx, settingsName, secretID, entities.PermissionSettingsSecretUse) {
 			continue
 		}
 		settings, err := c.settings.FindByName(ctx.Request().Context(), settingsName)
-		if err != nil || settings == nil {
+		if err != nil || settings == nil || settings.Name() != settingsName {
 			continue
 		}
 		for _, secret := range settings.SecretSettings() {
@@ -98,11 +98,11 @@ func (c *SessionSecretController) GetAuthorized(ctx echo.Context) error {
 // ListAuthorized returns metadata for settings Secrets explicitly selected by
 // the session profile. Values and projections are never included.
 func (c *SessionSecretController) ListAuthorized(ctx echo.Context) error {
-	authorized, ok := c.authorizedSettingsSecrets(ctx, ctx.Param("sessionId"))
+	grant, ok := c.sessionSecretAccess(ctx, entities.PermissionSettingsSecretList)
 	if !ok {
 		return ctx.NoContent(http.StatusUnauthorized)
 	}
-	if c.settings == nil || len(authorized) == 0 {
+	if c.settings == nil || len(grant.refs) == 0 {
 		return ctx.NoContent(http.StatusNotFound)
 	}
 	type authorizedSecretMetadata struct {
@@ -111,13 +111,13 @@ func (c *SessionSecretController) ListAuthorized(ctx echo.Context) error {
 		Keys []string `json:"keys"`
 	}
 	result := make([]authorizedSecretMetadata, 0)
-	for settingsName, allowedIDs := range authorized {
+	for settingsName := range grant.refs {
 		settings, err := c.settings.FindByName(ctx.Request().Context(), settingsName)
-		if err != nil || settings == nil {
+		if err != nil || settings == nil || settings.Name() != settingsName {
 			continue
 		}
 		for _, secret := range settings.SecretSettings() {
-			if _, allowed := allowedIDs[secret.ID]; !allowed {
+			if !grant.matches(ctx, settings.Name(), secret.ID, entities.PermissionSettingsSecretList) {
 				continue
 			}
 			keys := make([]string, 0, len(secret.Values))
@@ -131,6 +131,29 @@ func (c *SessionSecretController) ListAuthorized(ctx echo.Context) error {
 	sort.Slice(result, func(i, j int) bool { return result[i].Name < result[j].Name })
 	ctx.Response().Header().Set("Cache-Control", "no-store")
 	return ctx.JSON(http.StatusOK, map[string]interface{}{"secrets": result})
+}
+
+// sessionSecretGrant is minted only after validating the control token or
+// direct runtime generation against a live session and its saved references.
+type sessionSecretGrant struct {
+	request   *http.Request
+	sessionID string
+	op        entities.Permission
+	refs      map[string]map[string]struct{}
+}
+
+func (c *SessionSecretController) sessionSecretAccess(ctx echo.Context, op entities.Permission) (sessionSecretGrant, bool) {
+	id := ctx.Param("sessionId")
+	refs, ok := c.authorizedSettingsSecrets(ctx, id)
+	if !ok || id == "" || ctx.Request().Context().Err() != nil {
+		return sessionSecretGrant{}, false
+	}
+	return sessionSecretGrant{ctx.Request(), id, op, refs}, true
+}
+
+func (g sessionSecretGrant) matches(ctx echo.Context, owner, id string, op entities.Permission) bool {
+	_, ok := g.refs[owner][id]
+	return ok && ctx.Request() == g.request && ctx.Request().Context().Err() == nil && ctx.Param("sessionId") == g.sessionID && g.op == op
 }
 
 func (c *SessionSecretController) authorizedSettingsSecrets(ctx echo.Context, sessionID string) (map[string]map[string]struct{}, bool) {

@@ -634,10 +634,10 @@ func TestAppendSettingsSecretsKeepsExistingValuesOnRetry(t *testing.T) {
 	initial := entities.SecretSetting{ID: "existing", Name: "Existing", Values: map[string]string{"token": "initial"}, Version: 1}
 	migrated := entities.SecretSetting{ID: "migrated", Name: "Migrated", Values: map[string]string{"api_key": "fixture"}, Version: 1}
 
-	require.NoError(t, repo.AppendSettingsSecrets(ctx, "owner", []entities.SecretSetting{initial}))
-	require.NoError(t, repo.AppendSettingsSecrets(ctx, "owner", []entities.SecretSetting{migrated}))
+	require.NoError(t, repo.appendSettingsSecrets(ctx, "owner", []entities.SecretSetting{initial}))
+	require.NoError(t, repo.appendSettingsSecrets(ctx, "owner", []entities.SecretSetting{migrated}))
 	migrated.Name = "Migrated gateway"
-	require.NoError(t, repo.AppendSettingsSecrets(ctx, "owner", []entities.SecretSetting{migrated}))
+	require.NoError(t, repo.appendSettingsSecrets(ctx, "owner", []entities.SecretSetting{migrated}))
 
 	settings, err := repo.FindByName(ctx, "owner")
 	require.NoError(t, err)
@@ -647,8 +647,24 @@ func TestAppendSettingsSecretsKeepsExistingValuesOnRetry(t *testing.T) {
 	require.Equal(t, migrated.Name, settings.SecretSettings()[1].Name)
 
 	migrated.Values = map[string]string{"api_key": "replacement"}
-	require.Error(t, repo.AppendSettingsSecrets(ctx, "owner", []entities.SecretSetting{migrated}))
+	require.Error(t, repo.appendSettingsSecrets(ctx, "owner", []entities.SecretSetting{migrated}))
 	settings, err = repo.FindByName(ctx, "owner")
 	require.NoError(t, err)
 	require.Equal(t, "fixture", settings.SecretSettings()[1].Values["api_key"])
+}
+
+func TestSettingsSecretSurvivesStaleSettingsSave(t *testing.T) {
+	ctx := context.Background()
+	repo := NewKubernetesSettingsRepository(fake.NewSimpleClientset(), "default")
+	stale := entities.NewSettings("alice")
+	require.NoError(t, repo.Save(ctx, stale))
+	item := entities.SecretSetting{ID: "s", Name: "one", Version: 1, Values: map[string]string{"key": "fixture"}}
+	require.NoError(t, repo.appendSettingsSecrets(ctx, "alice", []entities.SecretSetting{item}))
+	require.NoError(t, repo.Save(ctx, stale))
+	require.Error(t, repo.Delete(ctx, "alice"))
+	stored, err := repo.FindByName(ctx, "alice")
+	require.NoError(t, err)
+	require.Len(t, stored.SecretSettings(), 1)
+	require.Equal(t, item.Values, stored.SecretSettings()[0].Values)
+	require.Error(t, repo.AppendSettingsSecrets(ctx, "alice", []entities.SecretSetting{item}, nil))
 }

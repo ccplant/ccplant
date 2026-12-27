@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -49,7 +50,8 @@ const (
 	workspacePermissionVersion        = 3
 	githubConnectionPermissionVersion = 4
 	sandboxDomainPermissionVersion    = 5
-	explicitAPITokenPermissionVersion = sandboxDomainPermissionVersion
+	settingsSecretPermissionVersion   = 9
+	explicitAPITokenPermissionVersion = settingsSecretPermissionVersion
 )
 
 // apiTokenMetadataJSON is the JSON representation of token metadata stored in
@@ -326,6 +328,12 @@ func (r *KubernetesAPITokenRepository) fromSecret(secret *corev1.Secret) (*entit
 	if meta.PermissionVersion == 0 {
 		perms = entities.InheritLegacyProfilePermissions(perms)
 	}
+	if meta.PermissionVersion < 6 {
+		perms = slices.DeleteFunc(perms, func(p entities.Permission) bool { return p == entities.PermissionProfileSecretDetach })
+		if slices.Contains(perms, entities.PermissionSessionCreate) {
+			perms = append(perms, entities.PermissionProfileSecretDetach)
+		}
+	}
 	if meta.PermissionVersion < personalAPIKeyPermissionVersion && meta.Scope != string(entities.APITokenScopeTeam) {
 		perms = entities.InheritLegacyPersonalAPIKeyPermissions(perms)
 	}
@@ -337,6 +345,9 @@ func (r *KubernetesAPITokenRepository) fromSecret(secret *corev1.Secret) (*entit
 	}
 	if meta.PermissionVersion < sandboxDomainPermissionVersion {
 		perms = entities.InheritLegacySandboxDomainPermissions(perms, false)
+	}
+	if meta.PermissionVersion < settingsSecretPermissionVersion {
+		perms = entities.InheritLegacySettingsSecretPermissions(perms, false)
 	}
 	var expiresAt *time.Time
 	if meta.ExpiresAt != nil {
@@ -369,6 +380,9 @@ func (r *KubernetesAPITokenRepository) fromSecret(secret *corev1.Secret) (*entit
 	}
 	if meta.PermissionVersion < sandboxDomainPermissionVersion {
 		token.MarkLegacySandboxDomainPermissions()
+	}
+	if meta.PermissionVersion < settingsSecretPermissionVersion {
+		token.MarkLegacySettingsSecretPermissions()
 	}
 	return token, nil
 }
