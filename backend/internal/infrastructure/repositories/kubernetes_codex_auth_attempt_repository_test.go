@@ -68,3 +68,36 @@ func (r *KubernetesCodexAuthAttemptRepository) createFixture(t *testing.T, a *co
 	_, err = r.client.CoreV1().Secrets(r.namespace).Create(t.Context(), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: r.attemptName(a.ID)}, Data: map[string][]byte{"attempt.json": raw}}, metav1.CreateOptions{})
 	return err
 }
+
+func TestAntigravityAuthAttemptManagerConflict(t *testing.T) {
+	client := fake.NewSimpleClientset()
+	repo := NewKubernetesAntigravityAuthAttemptRepository(client, "preview")
+	hash := sha256.Sum256([]byte("fixture"))
+	a := &codexauth.Attempt{ID: "aga-fixture", UserID: "alice", CredentialName: "alice", Scope: "user", ManagerID: "first", TokenHash: hash[:], ExpiresAt: time.Now().Add(time.Minute), Status: codexauth.StatusStarting}
+	require.Error(t, repo.Create(t.Context(), a))
+	require.NoError(t, repo.createFixture(t, a))
+	_, err := repo.Get(auth.CodexWorkerLookup(t.Context(), a.ID, "fixture", true), a.ID)
+	require.Error(t, err)
+	lookup := auth.AntigravityWorkerLookup(t.Context(), a.ID, "fixture", auth.AntigravityResult)
+	row, err := repo.Get(lookup, a.ID)
+	require.NoError(t, err)
+	ctx, ok := auth.BindCodexAttempt(lookup, row)
+	require.True(t, ok)
+	client.PrependReactor("update", "secrets", func(k8stesting.Action) (bool, runtime.Object, error) {
+		key := schema.GroupVersionResource{Version: "v1", Resource: "secrets"}
+		name := repo.attemptName(a.ID)
+		obj, err := client.Tracker().Get(key, "preview", name)
+		require.NoError(t, err)
+		latest := obj.(*corev1.Secret).DeepCopy()
+		moved := *a
+		moved.ManagerID = "second"
+		latest.Data["attempt.json"], err = json.Marshal(&moved)
+		require.NoError(t, err)
+		require.NoError(t, client.Tracker().Update(key, latest, "preview"))
+		return true, nil, apierrors.NewConflict(key.GroupResource(), name, errors.New("fixture conflict"))
+	})
+	calls := 0
+	_, err = repo.Mutate(ctx, a.ID, func(current *codexauth.Attempt) error { calls++; current.Finalizing = true; return nil })
+	require.ErrorIs(t, err, codexauth.ErrAttemptConflict)
+	require.Equal(t, 1, calls)
+}

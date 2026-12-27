@@ -14,6 +14,7 @@ import (
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/pkg/apitoken"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
+	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
 )
 
 type LocalUserTokenAuth interface {
@@ -199,6 +200,17 @@ func localUserPermissions(role entities.Role) []entities.Permission {
 	return p
 }
 
+// Restrict this derived context to a single token repository call chain.
+// Keep the issuer for auditing and delegate only the verified local UUID.
+func localTokenStorage[Op auth.LocalUserTokenCreate | auth.LocalUserTokenList | auth.LocalUserTokenDelete](ctx context.Context, g auth.LocalUserGrant[Op]) (context.Context, error) {
+	id, _, ok := g.Command(ctx)
+	actor, authenticated := auth.AuthenticatedPrincipalFromContext(ctx)
+	if !ok || !authenticated {
+		return nil, echo.NewHTTPError(http.StatusForbidden)
+	}
+	return authzscope.WithPrincipal(ctx, authzscope.Principal{ActorID: actor.StorageIdentity().ActorID, DelegatedUserIDs: []string{string(id)}}), nil
+}
+
 func (c *AdminLocalUserController) CreateToken(ctx echo.Context) error {
 	var req createLocalUserTokenRequest
 	if err := ctx.Bind(&req); err != nil {
@@ -244,11 +256,15 @@ func (c *AdminLocalUserController) CreateToken(ctx echo.Context) error {
 		return echo.NewHTTPError(401)
 	}
 	token := entities.NewAPIToken(id, secret, apitoken.DisplayPrefix(secret), name, entities.APITokenScopeUser, user.ID, "", append(localUserPermissions(user.Role), command.Permissions...), &expires, entities.UserID(actor.StorageIdentity().ActorID))
-	grant, err := auth.GrantAPIToken(ctx.Request().Context(), entities.PermissionLocalUserTokenCreate, user.ID, "", "")
+	storage, err := localTokenStorage(ctx.Request().Context(), g)
+	if err != nil {
+		return err
+	}
+	grant, err := auth.GrantAPIToken(storage, entities.PermissionLocalUserTokenCreate, entities.UserID(ctx.Param("id")), "", "")
 	if err != nil {
 		return echo.NewHTTPError(http.StatusForbidden, "access denied")
 	}
-	if err := apitokenuc.CreateGranted(ctx.Request().Context(), c.tokens, grant, entities.PermissionLocalUserTokenCreate, token); err != nil {
+	if err := apitokenuc.CreateGranted(storage, c.tokens, grant, entities.PermissionLocalUserTokenCreate, token); err != nil {
 		if errors.Is(err, auth.ErrAPITokenDenied) {
 			return echo.NewHTTPError(http.StatusForbidden, "requested permissions exceed caller permissions")
 		}
@@ -270,15 +286,19 @@ func (c *AdminLocalUserController) ListTokens(ctx echo.Context) error {
 	if _, err := c.users.ForTokenList(ctx.Request().Context(), g); err != nil {
 		return localUserError(err)
 	}
-	grant, err := auth.GrantAPIToken(ctx.Request().Context(), entities.PermissionLocalUserTokenList, id, "", "")
+	storage, err := localTokenStorage(ctx.Request().Context(), g)
+	if err != nil {
+		return err
+	}
+	grant, err := auth.GrantAPIToken(storage, entities.PermissionLocalUserTokenList, id, "", "")
 	if err != nil {
 		return echo.NewHTTPError(http.StatusForbidden, "access denied")
 	}
-	tokens, err := c.tokens.ListByOwner(ctx.Request().Context(), id)
+	tokens, err := c.tokens.ListByOwner(storage, id)
 	if err != nil {
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "failed to list api tokens")
 	}
-	tokens, err = grant.Filter(ctx.Request().Context(), entities.PermissionLocalUserTokenList, tokens)
+	tokens, err = grant.Filter(storage, entities.PermissionLocalUserTokenList, tokens)
 	if err != nil {
 		return echo.NewHTTPError(http.StatusForbidden, "access denied")
 	}
@@ -302,19 +322,23 @@ func (c *AdminLocalUserController) DeleteToken(ctx echo.Context) error {
 	if !valid {
 		return echo.NewHTTPError(403)
 	}
-	grant, err := auth.GrantAPIToken(ctx.Request().Context(), entities.PermissionLocalUserTokenDelete, id, "", op.TokenID)
+	storage, err := localTokenStorage(ctx.Request().Context(), g)
+	if err != nil {
+		return err
+	}
+	grant, err := auth.GrantAPIToken(storage, entities.PermissionLocalUserTokenDelete, id, "", op.TokenID)
 	if err != nil {
 		return echo.NewHTTPError(http.StatusForbidden, "access denied")
 	}
-	token, err := c.tokens.GetByID(ctx.Request().Context(), op.TokenID)
+	token, err := c.tokens.GetByID(storage, op.TokenID)
 	if err != nil || token.Scope() != entities.APITokenScopeUser || token.UserID() != id {
 		return echo.NewHTTPError(http.StatusNotFound, "api token not found")
 	}
-	revocation, ok := grant.Revoke(ctx.Request().Context(), token)
+	revocation, ok := grant.Revoke(storage, token)
 	if !ok {
 		return echo.NewHTTPError(http.StatusNotFound, "api token not found")
 	}
-	if err := apitokenuc.DeleteGranted(ctx.Request().Context(), c.tokens, revocation, token); err != nil {
+	if err := apitokenuc.DeleteGranted(storage, c.tokens, revocation, token); err != nil {
 		if errors.Is(err, entities.ErrAPITokenConflict) {
 			return echo.NewHTTPError(http.StatusConflict, "token changed")
 		}
