@@ -12521,6 +12521,7 @@
                 "session_profile:rollback",
                 "session_profile:copy",
                 "session_profile:transfer",
+                "session_profile:secret_detach",
                 "workspace:list",
                 "workspace:read",
                 "workspace:create",

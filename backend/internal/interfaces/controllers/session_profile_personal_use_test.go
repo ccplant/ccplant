@@ -93,13 +93,7 @@ func TestListPersonalSessionProfilesIncludesProfilesFromUserTeams(t *testing.T) 
 	req := httptest.NewRequest(http.MethodGet, "/session-profiles?scope=user", nil)
 	rec := httptest.NewRecorder()
 	ctx := e.NewContext(req, rec)
-	user := entities.NewUser("alice", entities.UserTypeRegular, "alice")
-	ctx.Set("internal_user", user)
-	ctx.Set("authz_context", &auth.AuthorizationContext{
-		User: user, PersonalScope: auth.PersonalScopeAuth{UserID: "alice", CanRead: true},
-		TeamScope: auth.TeamScopeAuth{Teams: []string{"acme/platform"}},
-	})
-
+	authenticateWorkspaceTestRequest(t, ctx, []string{"acme/platform"})
 	require.NoError(t, controller.ListSessionProfiles(ctx))
 	require.Equal(t, http.StatusOK, rec.Code)
 	var response struct {
@@ -129,13 +123,7 @@ func TestListAvailableTeamProfilesMarksPersonalOptIn(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/session-profiles?scope=user&include_available_team_profiles=true", nil)
 	rec := httptest.NewRecorder()
 	ctx := e.NewContext(req, rec)
-	user := entities.NewUser("alice", entities.UserTypeRegular, "alice")
-	ctx.Set("internal_user", user)
-	ctx.Set("authz_context", &auth.AuthorizationContext{
-		User: user, PersonalScope: auth.PersonalScopeAuth{UserID: "alice", CanRead: true},
-		TeamScope: auth.TeamScopeAuth{Teams: []string{"acme/platform"}},
-	})
-
+	authenticateWorkspaceTestRequest(t, ctx, []string{"acme/platform"})
 	require.NoError(t, controller.ListSessionProfiles(ctx))
 	var response struct {
 		Profiles []SessionProfileResponse `json:"session_profiles"`
