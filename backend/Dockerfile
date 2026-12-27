@@ -98,6 +98,6 @@ ENTRYPOINT ["/usr/local/bin/ccplant-server"]
 
 # Compatibility runtime for Docker Compose and local process sessions.
 # Kubernetes managers use the ccplant target and inject its CLI into ccplant-agent.
-FROM ghcr.io/ccplant/ccplant-agent:assets-7d8cb170140b109a8f81baf2eaa76e28 AS runtime
+FROM ghcr.io/ccplant/ccplant-agent:assets-52a4786b5fdba2f56d916aecc6418a35 AS runtime
 COPY --from=cli-builder /app/bin/ccplant /opt/ccplant/bin/ccplant
 COPY --from=server-builder /app/bin/ccplant-server /opt/ccplant/bin/ccplant-server
