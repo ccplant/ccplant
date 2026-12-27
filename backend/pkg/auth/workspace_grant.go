@@ -141,11 +141,15 @@ func AuthorizeWorkspaceLaunch(ctx context.Context, template *entities.SessionCon
 	if !ok {
 		return WorkspaceLaunchGrant{}, false
 	}
+	sourceScope := template.Scope
+	if sourceScope == "" {
+		sourceScope = entities.ScopeUser
+	}
 	if template.AllowsPersonalRestore(scope, team) {
 		if grant.actor.snapshot.teamOnly {
 			return WorkspaceLaunchGrant{}, false
 		}
-	} else if (template.Scope != scope && !(template.Scope == "" && scope == entities.ScopeUser)) || template.TeamID != team {
+	} else if sourceScope != scope || template.TeamID != team {
 		return WorkspaceLaunchGrant{}, false
 	}
 	return WorkspaceLaunchGrant{workspace: grant, scope: scope, team: team, personal: template.AllowPersonalUse}, true
