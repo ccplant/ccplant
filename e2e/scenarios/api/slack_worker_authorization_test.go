@@ -35,6 +35,7 @@ func TestSlackWorkerAuthorizationBoundary(t *testing.T) {
 		}
 	})
 	t.Run("worker lease isolation", func(t *testing.T) { checkWorkerLeases(t, c, workerToken) })
+	t.Run("delivery worker isolation", func(t *testing.T) { checkDeliveryWorker(t, c, workerToken) })
 	var user struct {
 		PrincipalID string `json:"principal_id"`
 	}
@@ -134,7 +135,7 @@ func testDefaultCredentialSlackDelivery(t *testing.T, c *apitest.Client, workerT
 	memberID := "U-DEFAULT-" + tag
 	var bot slackBotState
 	request(t, c, http.MethodPost, "/slackbots", map[string]any{
-		"name": tag, "scope": "user", "status": "paused",
+		"name": tag, "scope": "user", "status": "active",
 		"allowed_event_types": []string{"message"}, "allowed_user_ids": []string{memberID},
 	}, &bot, http.StatusCreated)
 	if bot.ID == "" {
@@ -218,8 +219,8 @@ func availablePreviewPool(t *testing.T, c *apitest.Client) string {
 	}
 	request(t, c, http.MethodGet, "/available-session-pools", nil, &response, http.StatusOK)
 	for _, candidate := range response.Pools {
-		if candidate.Name == pool {
-			return pool
+		if candidate.Name == pool || candidate.Name == "ccplant-pr-"+prNumber {
+			return candidate.Name
 		}
 	}
 	return ""

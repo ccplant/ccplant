@@ -412,17 +412,17 @@ func (m *SessionManager) ClaimDelivery(ctx context.Context, owner string) (*enti
 
 func (m *SessionManager) CompleteDelivery(ctx context.Context, delivery *entities.Delivery, owner string) error {
 	return m.do(ctx, http.MethodPost, "/internal/slack-worker/deliveries/"+url.PathEscape(delivery.ID)+"/complete",
-		map[string]any{"owner": owner, "generation": delivery.LeaseGeneration}, nil)
+		map[string]any{"owner": owner, "lease_proof": delivery.LeaseProof, "generation": delivery.LeaseGeneration}, nil)
 }
 
 func (m *SessionManager) RetryDelivery(ctx context.Context, delivery *entities.Delivery, owner, message string, delay time.Duration) error {
 	return m.do(ctx, http.MethodPost, "/internal/slack-worker/deliveries/"+url.PathEscape(delivery.ID)+"/retry",
-		map[string]any{"owner": owner, "generation": delivery.LeaseGeneration, "error": message, "delay_ms": delay.Milliseconds()}, nil)
+		map[string]any{"owner": owner, "lease_proof": delivery.LeaseProof, "generation": delivery.LeaseGeneration, "error": message, "delay_ms": delay.Milliseconds()}, nil)
 }
 
 func (m *SessionManager) FailDelivery(ctx context.Context, delivery *entities.Delivery, owner, message string) error {
 	return m.do(ctx, http.MethodPost, "/internal/slack-worker/deliveries/"+url.PathEscape(delivery.ID)+"/fail",
-		map[string]any{"owner": owner, "generation": delivery.LeaseGeneration, "error": message}, nil)
+		map[string]any{"owner": owner, "lease_proof": delivery.LeaseProof, "generation": delivery.LeaseGeneration, "error": message}, nil)
 }
 
 func (m *SessionManager) ExecuteAgentDelivery(ctx context.Context, payload entities.AgentDeliveryPayload) error {
@@ -546,4 +546,13 @@ func matches(session entities.Session, filter entities.SessionFilter) bool {
 		}
 	}
 	return true
+}
+
+func (m *SessionManager) DispatchDelivery(ctx context.Context, d *entities.Delivery, owner string) (*entities.Delivery, error) {
+	var out entities.Delivery
+	err := m.do(ctx, http.MethodPost, "/internal/slack-worker/deliveries/"+url.PathEscape(d.ID)+"/dispatch", map[string]any{"owner": owner, "generation": d.LeaseGeneration, "lease_proof": d.LeaseProof}, &out)
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
 }

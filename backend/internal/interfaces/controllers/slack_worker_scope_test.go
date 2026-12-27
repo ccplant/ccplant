@@ -52,8 +52,8 @@ func invokeSlackController(t *testing.T, controller *controllers.WorkerControlCo
 	rec := httptest.NewRecorder()
 	ctx := e.NewContext(req, rec)
 	if sessionID != "" {
-		ctx.SetParamNames("sessionId")
-		ctx.SetParamValues(sessionID)
+		ctx.SetParamNames("sessionId", "deliveryId")
+		ctx.SetParamValues(sessionID, sessionID)
 	}
 	err := controller.AuthenticateSlack(handler)(ctx)
 	if httpErr, ok := err.(*echo.HTTPError); ok {
@@ -491,17 +491,11 @@ func TestSlackWorkerAgentDeliveryIsPersistedBeforeDispatch(t *testing.T) {
 	require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
 	var response entities.Delivery
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &response))
-	stored, err := deliveries.Get(context.Background(), response.ID)
-	require.NoError(t, err)
-	require.Equal(t, entities.OutboxDeliveryPending, stored.Status)
-	require.Equal(t, entities.DeliveryDestinationAgent, stored.Destination)
-	var payload entities.AgentDeliveryPayload
-	require.NoError(t, json.Unmarshal(stored.Payload, &payload))
-	require.Equal(t, "session-1", payload.SessionID)
-	require.Equal(t, "follow up", payload.Message)
-	require.True(t, payload.StopFirst)
-	require.Equal(t, "U1", payload.Assignment["member_id"])
-
+	_, err = deliveries.Get(context.Background(), response.ID)
+	require.ErrorIs(t, err, portrepos.ErrDeliveryConflict)
+	require.Equal(t, entities.OutboxDeliveryPending, response.Status)
+	require.Equal(t, entities.DeliveryDestinationAgent, response.Destination)
+	require.Empty(t, response.Payload)
 	trace := invokeSlackController(t, controller, http.MethodGet, "/internal/slack-worker/deliveries?trace_id=trace-controller-1", "",
 		controller.SlackGetDeliveryTrace, "")
 	require.Equal(t, http.StatusOK, trace.Code, trace.Body.String())
@@ -525,4 +519,37 @@ func TestSlackWorkerAgentDeliveryIsPersistedBeforeDispatch(t *testing.T) {
 	require.Equal(t, 1, observation.JournalEventCount)
 	require.Equal(t, 1, observation.ProjectedEventCount)
 	require.True(t, observation.EventProjectionComplete)
+	// An authenticated claim releases a one-generation proof, never the body.
+	base := "/internal/slack-worker/deliveries/"
+	claim := invokeSlackController(t, controller, http.MethodPost, base+"claim", `{"owner":"worker-a","destinations":["agent"]}`, controller.SlackClaimDelivery, "")
+	require.Equal(t, 200, claim.Code)
+	var leased entities.Delivery
+	require.NoError(t, json.Unmarshal(claim.Body.Bytes(), &leased))
+	require.NotEmpty(t, leased.LeaseProof)
+	require.Empty(t, leased.Payload)
+	req, err := json.Marshal(map[string]any{"owner": "worker-a", "generation": leased.LeaseGeneration, "lease_proof": leased.LeaseProof})
+	require.NoError(t, err)
+	check := func(action string, h echo.HandlerFunc, input string, want int) *httptest.ResponseRecorder {
+		r := invokeSlackController(t, controller, http.MethodPost, base+leased.ID+"/"+action, input, h, leased.ID)
+		require.Equal(t, want, r.Code)
+		return r
+	}
+	check("dispatch", controller.SlackDispatchDelivery, `{"owner":"worker-a","generation":1}`, 409)
+	routes.route.Generation++
+	check("dispatch", controller.SlackDispatchDelivery, string(req), 409)
+	routes.route.Generation--
+	routes.route.Tags["slack_channel"] = "C2"
+	check("dispatch", controller.SlackDispatchDelivery, string(req), 409)
+	routes.route.Tags["slack_channel"] = "C1"
+	sent := check("dispatch", controller.SlackDispatchDelivery, string(req), 200)
+	require.Contains(t, sent.Body.String(), "follow up")
+	check("dispatch", controller.SlackDispatchDelivery, string(req), 409)
+	bot.SetStatus(entities.SlackBotStatusPaused)
+	check("retry", controller.SlackRetryDelivery, string(req), 409)
+	bot.SetStatus(entities.SlackBotStatusActive)
+	check("complete", controller.SlackCompleteDelivery, string(req), 409)
+	check("fail", controller.SlackFailDelivery, string(req), 409)
+	denied = invokeSlackController(t, controller, http.MethodGet, base+leased.ID, "", controller.SlackGetDelivery, leased.ID)
+	require.Equal(t, 404, denied.Code)
+
 }
