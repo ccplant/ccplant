@@ -6,11 +6,13 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"testing"
+	"time"
 
 	"github.com/labstack/echo/v4"
 	"github.com/stretchr/testify/require"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
 )
 
@@ -74,7 +76,7 @@ func TestGoogleConnectionLoginCreatesLinkedIdentity(t *testing.T) {
 		HostedDomain:  "example.com",
 	}
 
-	principal, err := controller.resolveLoginPrincipal(context.Background(), connection, claims)
+	principal, err := controller.resolveLoginPrincipal(context.Background(), googleLoginFixture(t, controller, connection, *claims))
 	require.NoError(t, err)
 
 	var identity googleIdentity
@@ -92,7 +94,7 @@ func TestCannotUnlinkGoogleConnectionUsedByCurrentLogin(t *testing.T) {
 	controller := NewGoogleConnectionsController(client, "test", "https://service.example.com", true, principals)
 	connection := googleConnection{ID: "workspace", Name: "Google Workspace", AllowUserCreation: true}
 	claims := &googleClaims{Subject: "subject-1", Email: "alice@example.com", EmailVerified: true}
-	principal, err := controller.resolveLoginPrincipal(context.Background(), connection, claims)
+	principal, err := controller.resolveLoginPrincipal(context.Background(), googleLoginFixture(t, controller, connection, *claims))
 	require.NoError(t, err)
 
 	var identity googleIdentity
@@ -104,7 +106,9 @@ func TestCannotUnlinkGoogleConnectionUsedByCurrentLogin(t *testing.T) {
 	ctx := e.NewContext(req, httptest.NewRecorder())
 	ctx.SetParamNames("identity_id")
 	ctx.SetParamValues(identity.ID)
-	ctx.Set("internal_user", entities.NewUser(entities.UserID(principal.ID), entities.UserTypeRegular, claims.Email))
+	user := entities.NewUser(entities.UserID(principal.ID), entities.UserTypeRegular, claims.Email)
+	user.SetPermissions([]entities.Permission{entities.PermissionGoogleIdentityUnlink})
+	authenticateSecretRequest(t, ctx, user)
 	auth.SetCredentialContext(ctx, &auth.CredentialContext{Kind: auth.CredentialKindAPIKey, Provider: "google", ConnectionID: connection.ID})
 
 	err = controller.Unlink(ctx)
@@ -130,4 +134,58 @@ func TestLoadPrincipalForUserBackfillsApplicationUserID(t *testing.T) {
 	loaded, err := principals.loadPrincipalForUser(context.Background(), user)
 	require.NoError(t, err)
 	require.Equal(t, "legacy-user", loaded.ApplicationUserID)
+}
+
+func googleLoginFixture(t *testing.T, c *GoogleConnectionsController, connection googleConnection, claims googleClaims) googleOAuthGrant {
+	t.Helper()
+	ctx := context.Background()
+	connection.Enabled = true
+	connection.AllowLogin = true
+	connection.CreatedAt = time.Now().UTC()
+	connection.UpdatedAt = connection.CreatedAt
+	require.NoError(t, c.principals.createObject(ctx, googleConnectionSecretName(connection.ID), googleConnectionLabel, connection, nil))
+	connection, _, _, err := c.loadConnection(ctx, connection.ID)
+	require.NoError(t, err)
+	state, err := c.createState(ctx, connection, "login", "", "", c.callbackURL, "")
+	require.NoError(t, err)
+	claims.Nonce = state.Nonce
+	return googleOAuthGrant{request: ctx, state: state, connection: connection, claims: claims}
+}
+
+func TestGoogleOAuthGrantFences(t *testing.T) {
+	client := fake.NewSimpleClientset()
+	c := NewGoogleConnectionsController(client, "test", "https://fixture.example", true, NewGitHubConnectionsController(client, "test", ""))
+	grant := googleLoginFixture(t, c, googleConnection{ID: "fixture", AllowUserCreation: true}, googleClaims{EmailVerified: true, Subject: "fixture-subject", Email: "user@example.invalid"})
+	ctx := grant.request
+	require.True(t, grant.matches(ctx, "login"))
+	require.False(t, grant.matches(ctx, "link"))
+	require.False(t, grant.matches(t.Context(), "login"))
+	for i := range 5 {
+		changed := grant
+		switch i {
+		case 0:
+			changed.connection.ID = "other"
+		case 1:
+			changed.connection.UpdatedAt = changed.connection.UpdatedAt.Add(time.Second)
+		case 2:
+			changed.connection.Enabled = false
+		case 3:
+			changed.state.PrincipalID = "other"
+		case 4:
+			changed.state.ExpiresAt = time.Now().Add(-time.Minute)
+		}
+		_, err := c.resolveLoginPrincipal(ctx, changed)
+		require.Error(t, err)
+	}
+	_, err := c.linkIdentity(ctx, grant, googleIdentity{ConnectionID: "foreign", PrincipalID: "other", Subject: grant.claims.Subject})
+	require.Error(t, err)
+	_, err = c.completeAuthorization(ctx, grant.state.ID, "fixture", "link")
+	require.Error(t, err)
+	require.NoError(t, client.CoreV1().Secrets("test").Delete(ctx, googleConnectionSecretName(grant.connection.ID), metav1.DeleteOptions{}))
+	_, err = c.completeAuthorization(ctx, grant.state.ID, "fixture", "login")
+	require.Error(t, err)
+	_, err = c.OAuthStateMode(ctx, grant.state.ID)
+	require.Error(t, err)
+	_, err = c.resolveLoginPrincipal(ctx, grant)
+	require.Error(t, err)
 }

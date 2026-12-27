@@ -3,7 +3,10 @@ package services
 import (
 	"context"
 	"errors"
+	"github.com/stretchr/testify/require"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 )
@@ -17,7 +20,7 @@ func (r localUserRepoStub) GetByUsername(_ context.Context, username string) (*e
 	}
 	return r.user, nil
 }
-func (r localUserRepoStub) GetByID(_ context.Context, id entities.UserID) (*entities.LocalUser, error) {
+func (r localUserRepoStub) LookupForAuthentication(_ context.Context, id entities.UserID) (*entities.LocalUser, error) {
 	if r.user == nil || r.user.ID != id {
 		return nil, entities.ErrLocalUserNotFound
 	}
@@ -97,6 +100,21 @@ func TestAPITokenShareAdminCompatibility(t *testing.T) {
 		for _, op := range entities.SharePermissions() {
 			if got.HasPermission(op) != legacy {
 				t.Fatalf("legacy=%v, unexpected permission %s", legacy, op)
+			}
+		}
+	}
+}
+
+func TestLocalUserLegacyAdminOperations(t *testing.T) {
+	for _, role := range []entities.Role{entities.RoleAdmin, entities.RoleUser} {
+		u, err := entities.NewLocalUser("fixture", "", "", role, "admin")
+		require.NoError(t, err)
+		for _, legacy := range []bool{false, true} {
+			rec := &apiTokenRecord{scope: entities.APITokenScopeUser, userID: u.ID, permissions: []entities.Permission{entities.PermissionAdmin}, legacyLocalUserPermissions: legacy}
+			actor, err := validateAPITokenRecord(context.Background(), rec, localUserRepoStub{user: u}, time.Now())
+			require.NoError(t, err)
+			for _, p := range entities.LocalUserPermissions() {
+				require.Equal(t, legacy && role == entities.RoleAdmin && slices.Contains(entities.LegacyLocalUserAdminPermissions(), p), actor.HasPermission(p), string(p))
 			}
 		}
 	}

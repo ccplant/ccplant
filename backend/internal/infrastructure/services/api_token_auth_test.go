@@ -18,7 +18,7 @@ func (r *blockingLocalUserRepo) Create(context.Context, *entities.LocalUser) err
 func (r *blockingLocalUserRepo) GetByUsername(context.Context, string) (*entities.LocalUser, error) {
 	return nil, entities.ErrLocalUserNotFound
 }
-func (r *blockingLocalUserRepo) GetByID(context.Context, entities.UserID) (*entities.LocalUser, error) {
+func (r *blockingLocalUserRepo) LookupForAuthentication(context.Context, entities.UserID) (*entities.LocalUser, error) {
 	close(r.entered)
 	<-r.release
 	return nil, entities.ErrLocalUserNotFound

@@ -460,6 +460,12 @@ func (u *User) Activate() error {
 
 // HasPermission checks if the user has a specific permission
 func (u *User) HasPermission(permission Permission) bool {
+	if slices.Contains(APITokenPermissions(), permission) {
+		return slices.Contains(u.permissions, permission) || (!u.namedAPIToken && slices.Contains(InheritLegacyAPITokenPermissions(u.permissions, u.IsAdmin()), permission))
+	}
+	if slices.Contains(LocalUserPermissions(), permission) {
+		return (!u.namedAPIToken && u.IsAdmin()) || slices.Contains(u.permissions, permission)
+	}
 	if slices.Contains(SharePermissions(), permission) {
 		return (!u.namedAPIToken && u.IsAdmin()) || slices.Contains(u.permissions, permission) || slices.Contains(u.shareDefaults, permission)
 	}
@@ -492,6 +498,12 @@ func (u *User) HasPermission(permission Permission) bool {
 	}
 	if slices.Contains(SandboxDomainPermissions(), permission) {
 		return slices.Contains(u.SandboxDomainPermissions(), permission)
+	}
+	if legacy := GoogleConnectionLegacyPermission(permission); legacy != "" {
+		if legacy == PermissionAdmin && !u.CanAdministerGoogleConnections() {
+			return false
+		}
+		return slices.Contains(u.GoogleConnectionPermissions(), permission)
 	}
 	if legacy := GitHubConnectionLegacyPermission(permission); legacy != "" {
 		if legacy == PermissionAdmin && !u.CanAdministerGitHubConnections() {

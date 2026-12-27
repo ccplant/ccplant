@@ -857,6 +857,8 @@ func (r *Router) registerConditionalRoutes() error {
 		admin := auth.RequirePermission(entities.PermissionAdmin, r.server.container.AuthService)
 		c := r.handlers.adminLocalUserController
 		r.echo.POST("/admin/users", c.Create, admin)
+		r.echo.GET("/admin/users", c.List, admin)
+		r.echo.PUT("/admin/users/:id", c.Update, admin)
 		r.echo.GET("/admin/users/:id", c.Get, admin)
 		r.echo.DELETE("/admin/users/:id", c.Delete, admin)
 		r.echo.PUT("/admin/users/:id/status", c.TransitionStatus, admin)
@@ -888,24 +890,21 @@ func (r *Router) registerConditionalRoutes() error {
 		r.echo.DELETE("/users/me/github-identities/:identity_id", controller.Unlink, auth.RequireGitHubConnectionOperation(entities.PermissionGitHubIdentityUnlink, "identity_id"))
 	}
 	if r.handlers.googleConnectionsController != nil {
-		admin := auth.RequirePermission(entities.PermissionAdmin, r.server.container.AuthService)
-		read := auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService)
-		write := auth.RequirePermission(entities.PermissionSessionCreate, r.server.container.AuthService)
 		controller := r.handlers.googleConnectionsController
 		r.echo.GET("/google-connections/login-options", controller.ListLoginOptions)
 		r.echo.POST("/google-connections/login", controller.StartLogin)
-		r.echo.GET("/admin/google-connections", controller.List, admin)
-		r.echo.POST("/admin/google-connections", controller.Create, admin)
-		r.echo.GET("/admin/google-connections/:id", controller.Get, admin)
-		r.echo.PATCH("/admin/google-connections/:id", controller.Update, admin)
-		r.echo.DELETE("/admin/google-connections/:id", controller.Delete, admin)
-		r.echo.PUT("/admin/google-connections/:id/secret", controller.UpdateSecret, admin)
-		r.echo.DELETE("/admin/google-connections/:id/secret", controller.DeleteSecret, admin)
-		r.echo.POST("/admin/google-connections/:id/test", controller.Test, admin)
-		r.echo.GET("/google-connections", controller.ListAvailable, read)
-		r.echo.GET("/users/me/google-identities", controller.ListIdentities, read)
-		r.echo.POST("/users/me/google-identities/link", controller.StartLink, write)
-		r.echo.DELETE("/users/me/google-identities/:identity_id", controller.Unlink, write)
+		r.echo.GET("/admin/google-connections", controller.List, auth.RequireGoogleOperation(entities.PermissionGoogleList))
+		r.echo.POST("/admin/google-connections", controller.Create, auth.RequireGoogleOperation(entities.PermissionGoogleCreate))
+		r.echo.GET("/admin/google-connections/:id", controller.Get, auth.RequireGoogleOperation(entities.PermissionGoogleRead))
+		r.echo.PATCH("/admin/google-connections/:id", controller.Update, auth.RequireGoogleOperation(entities.PermissionGoogleUpdate))
+		r.echo.DELETE("/admin/google-connections/:id", controller.Delete, auth.RequireGoogleOperation(entities.PermissionGoogleDelete))
+		r.echo.PUT("/admin/google-connections/:id/secret", controller.UpdateSecret, auth.RequireGoogleOperation(entities.PermissionGoogleSecretSet))
+		r.echo.DELETE("/admin/google-connections/:id/secret", controller.DeleteSecret, auth.RequireGoogleOperation(entities.PermissionGoogleSecretDelete))
+		r.echo.POST("/admin/google-connections/:id/test", controller.Test, auth.RequireGoogleOperation(entities.PermissionGoogleTest))
+		r.echo.GET("/google-connections", controller.ListAvailable, auth.RequireGoogleOperation(entities.PermissionGoogleListAvailable))
+		r.echo.GET("/users/me/google-identities", controller.ListIdentities, auth.RequireGoogleOperation(entities.PermissionGoogleIdentityList))
+		r.echo.POST("/users/me/google-identities/link", controller.StartLink, auth.RequireGoogleOperation(entities.PermissionGoogleIdentityLink))
+		r.echo.DELETE("/users/me/google-identities/:identity_id", controller.Unlink, auth.RequireGoogleOperation(entities.PermissionGoogleIdentityUnlink))
 	}
 	if r.handlers.sessionPoolController != nil {
 		admin := auth.RequirePermission(entities.PermissionAdmin, r.server.container.AuthService)
@@ -999,10 +998,10 @@ func (r *Router) registerConditionalRoutes() error {
 	// in Kubernetes mode only, where the API token repository is initialized.
 	if r.handlers.apiTokenController != nil {
 		log.Printf("[ROUTES] Registering API token endpoints...")
-		r.echo.GET("/api-tokens", r.handlers.apiTokenController.List, auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
-		r.echo.POST("/api-tokens", r.handlers.apiTokenController.Create, auth.RequirePermission(entities.PermissionSessionCreate, r.server.container.AuthService))
-		r.echo.GET("/api-tokens/:tokenId", r.handlers.apiTokenController.Get, auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
-		r.echo.DELETE("/api-tokens/:tokenId", r.handlers.apiTokenController.Delete, auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
+		r.echo.GET("/api-tokens", r.handlers.apiTokenController.List)
+		r.echo.POST("/api-tokens", r.handlers.apiTokenController.Create)
+		r.echo.GET("/api-tokens/:tokenId", r.handlers.apiTokenController.Get)
+		r.echo.DELETE("/api-tokens/:tokenId", r.handlers.apiTokenController.Delete)
 		log.Printf("[ROUTES] API token endpoints registered")
 	} else {
 		log.Printf("[ROUTES] API token controller not available, skipping API token routes")

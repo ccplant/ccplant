@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -59,6 +60,9 @@ const (
 	slackIdentityPermissionVersion       = 13
 	teamPermissionVersion                = 14
 	sharePermissionVersion               = 15
+	localUserPermissionVersion           = 16
+	googleConnectionPermissionVersion    = 17
+	apiTokenPermissionVersion            = 18
 	oneTimeSecretPermissionVersion       = 19
 	explicitAPITokenPermissionVersion    = oneTimeSecretPermissionVersion
 )
@@ -334,6 +338,12 @@ func (r *KubernetesAPITokenRepository) fromSecret(secret *corev1.Secret) (*entit
 		perms[i] = entities.Permission(p)
 	}
 
+	if meta.PermissionVersion < apiTokenPermissionVersion {
+		perms = entities.InheritLegacyAPITokenPermissions(perms, false)
+	}
+	if meta.PermissionVersion < localUserPermissionVersion {
+		perms = entities.StripLegacyLocalUserPermissions(perms)
+	}
 	if meta.PermissionVersion < sharePermissionVersion {
 		perms = entities.InheritLegacySharePermissions(perms)
 	}
@@ -357,6 +367,9 @@ func (r *KubernetesAPITokenRepository) fromSecret(secret *corev1.Secret) (*entit
 	}
 	if meta.PermissionVersion < workspacePermissionVersion {
 		perms = entities.InheritLegacyWorkspacePermissions(perms)
+	}
+	if meta.PermissionVersion < googleConnectionPermissionVersion {
+		perms = entities.InheritLegacyGoogleConnectionPermissions(perms, false)
 	}
 	if meta.PermissionVersion < githubConnectionPermissionVersion {
 		perms = entities.InheritLegacyGitHubConnectionPermissions(perms, false)
@@ -411,14 +424,24 @@ func (r *KubernetesAPITokenRepository) fromSecret(secret *corev1.Secret) (*entit
 		meta.CreatedAt,
 		meta.UpdatedAt,
 	)
+	if meta.PermissionVersion < googleConnectionPermissionVersion {
+		token.MarkLegacyGoogleConnectionPermissions()
+	}
 	if meta.PermissionVersion < githubConnectionPermissionVersion {
 		token.MarkLegacyGitHubConnectionPermissions()
 	}
 	if meta.PermissionVersion < sessionSecretPermissionVersion {
 		token.MarkLegacySessionSecretPermissions()
 	}
+	if meta.PermissionVersion < localUserPermissionVersion {
+		token.MarkLegacyLocalUserPermissions()
+	}
 	if meta.PermissionVersion < sharePermissionVersion {
 		token.MarkLegacySharePermissions()
+	}
+	token.SetRevision(secret.ResourceVersion)
+	if meta.PermissionVersion < apiTokenPermissionVersion {
+		token.MarkLegacyAPITokenPermissions()
 	}
 	if meta.PermissionVersion < teamPermissionVersion {
 		token.MarkLegacyTeamPermissions()
@@ -442,4 +465,23 @@ func (r *KubernetesAPITokenRepository) fromSecret(secret *corev1.Secret) (*entit
 		token.MarkLegacySlackIdentityPermissions()
 	}
 	return token, nil
+}
+
+func (r *KubernetesAPITokenRepository) DeleteGranted(ctx context.Context, grant auth.APITokenRevocation, t *entities.APIToken) error {
+	if !grant.Matches(ctx, t) {
+		return auth.ErrAPITokenDenied
+	}
+	current, err := r.GetByID(ctx, t.ID())
+	if err != nil {
+		return err
+	}
+	version := current.Revision()
+	if version == "" || !grant.Matches(ctx, current) {
+		return entities.ErrAPITokenConflict
+	}
+	err = r.client.CoreV1().Secrets(r.namespace).Delete(ctx, r.secretName(t.ID()), metav1.DeleteOptions{Preconditions: &metav1.Preconditions{ResourceVersion: &version}})
+	if errors.IsConflict(err) {
+		return entities.ErrAPITokenConflict
+	}
+	return err
 }

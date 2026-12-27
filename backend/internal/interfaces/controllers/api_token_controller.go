@@ -154,7 +154,6 @@ func (c *APITokenController) Create(ctx echo.Context) error {
 	}
 
 	out, err := c.createUC.Execute(ctx.Request().Context(), &apitokenuc.CreateAPITokenInput{
-		Caller:      user,
 		Name:        name,
 		Scope:       internalScope,
 		TeamID:      req.TeamID,
@@ -188,7 +187,6 @@ func (c *APITokenController) List(ctx echo.Context) error {
 	teamID := ctx.QueryParam("team_id")
 
 	out, err := c.listUC.Execute(ctx.Request().Context(), &apitokenuc.ListAPITokenInput{
-		Caller: user,
 		Scope:  internalScope,
 		TeamID: teamID,
 	})
@@ -216,10 +214,12 @@ func (c *APITokenController) Get(ctx echo.Context) error {
 	}
 
 	out, err := c.getUC.Execute(ctx.Request().Context(), &apitokenuc.GetAPITokenInput{
-		Caller:  user,
 		TokenID: tokenID,
 	})
 	if err != nil {
+		if errors.Is(err, auth.ErrAPITokenDenied) {
+			return echo.NewHTTPError(http.StatusForbidden, "access denied")
+		}
 		if errors.Is(err, entities.ErrAPITokenNotFound) {
 			// Uniform 404: never reveal whether the token exists in another scope.
 			return echo.NewHTTPError(http.StatusNotFound, "api token not found")
@@ -247,9 +247,14 @@ func (c *APITokenController) Delete(ctx echo.Context) error {
 	}
 
 	if err := c.deleteUC.Execute(ctx.Request().Context(), &apitokenuc.DeleteAPITokenInput{
-		Caller:  user,
 		TokenID: tokenID,
 	}); err != nil {
+		if errors.Is(err, auth.ErrAPITokenDenied) {
+			return echo.NewHTTPError(http.StatusForbidden, "access denied")
+		}
+		if errors.Is(err, entities.ErrAPITokenConflict) {
+			return echo.NewHTTPError(http.StatusConflict, "token changed")
+		}
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to delete api token")
 	}
 	return ctx.NoContent(http.StatusNoContent)
@@ -258,6 +263,9 @@ func (c *APITokenController) Delete(ctx echo.Context) error {
 // mapCreateError translates use-case authorization/validation errors into HTTP
 // statuses without leaking internal details.
 func (c *APITokenController) mapCreateError(err error) error {
+	if errors.Is(err, auth.ErrAPITokenDenied) {
+		return echo.NewHTTPError(http.StatusForbidden, "access denied")
+	}
 	msg := err.Error()
 	switch {
 	case contains(msg, "not a member"):
@@ -279,6 +287,9 @@ func (c *APITokenController) mapCreateError(err error) error {
 
 // mapListError translates list use-case errors into HTTP statuses.
 func (c *APITokenController) mapListError(err error) error {
+	if errors.Is(err, auth.ErrAPITokenDenied) {
+		return echo.NewHTTPError(http.StatusForbidden, "access denied")
+	}
 	msg := err.Error()
 	switch {
 	case contains(msg, "not a member"):

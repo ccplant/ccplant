@@ -15,12 +15,15 @@ type AuthenticatedPrincipal struct {
 }
 
 type authenticatedIdentity struct {
+	tokenDelegation       func(entities.Permission) bool
+	tokenService          bool
 	storage               authzscope.Principal
 	permissions           []entities.Permission
 	teamOnly              bool
 	sessionTeamCapability bool
 	githubTeams           []entities.GitHubTeamMembership
 	githubConnectionAdmin bool
+	googleConnectionAdmin bool
 	sandboxPolicyAdmin    bool
 	sandboxPolicyTeamIDs  []string
 }
