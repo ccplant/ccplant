@@ -16,26 +16,28 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/takutakahashi/agentapi-proxy/internal/buildinfo"
 	"github.com/takutakahashi/agentapi-proxy/pkg/acp"
 	"github.com/takutakahashi/agentapi-proxy/pkg/acp/bridge"
 	"github.com/takutakahashi/agentapi-proxy/pkg/acp/jsonrpc"
 )
 
 var (
-	acpInitializeOnly   bool
-	acpPort             string
-	acpHost             string
-	acpSocket           string
-	acpCwd              string
-	acpSessionID        string
-	acpSessionFile      string
-	acpOutputFile       string
-	acpHistoryFile      string
-	acpVerbose          bool
-	acpRawJSONLog       bool
-	acpAutoApprove      bool
-	acpRequireResume    bool
-	acpInstructionsFile string
+	acpInitializeOnly    bool
+	acpNegotiateProtocol bool
+	acpPort              string
+	acpHost              string
+	acpSocket            string
+	acpCwd               string
+	acpSessionID         string
+	acpSessionFile       string
+	acpOutputFile        string
+	acpHistoryFile       string
+	acpVerbose           bool
+	acpRawJSONLog        bool
+	acpAutoApprove       bool
+	acpRequireResume     bool
+	acpInstructionsFile  string
 )
 
 // AcpServerCmd starts an ACP agent over stdio and exposes it as an
@@ -65,6 +67,7 @@ Example:
 
 func init() {
 	AcpServerCmd.Flags().BoolVar(&acpInitializeOnly, "initialize-only", false, "Negotiate ACP and print the initialize response, without opening a session")
+	AcpServerCmd.Flags().BoolVar(&acpNegotiateProtocol, "negotiate-protocol", false, "Negotiate ACP before starting a session (live sessions require v1)")
 	AcpServerCmd.Flags().StringVarP(&acpPort, "port", "p", "3284", "HTTP port to listen on")
 	AcpServerCmd.Flags().StringVar(&acpHost, "host", "0.0.0.0", "IP address for the HTTP server to listen on")
 	AcpServerCmd.Flags().StringVar(&acpSocket, "socket", "", "Unix socket path for the HTTP server (disables TCP listener)")
@@ -116,8 +119,9 @@ func runAcpServer(cmd *cobra.Command, args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	clientInfo := acp.AgentInfo{Name: "ccplant", Version: buildinfo.Version}
 	if acpInitializeOnly {
-		result, err := negotiateACP(ctx, cwd, agentArgs, agentProfile)
+		result, err := acp.NegotiateInitialize(ctx, agentProfile, clientInfo, acpInitializeExchange(cwd, agentArgs))
 		if err != nil {
 			return err
 		}
@@ -128,6 +132,18 @@ func runAcpServer(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+
+	if acpNegotiateProtocol {
+		// The probe and live adapter inherit the same process working directory.
+		result, err := acp.ProbeInitializeV2(ctx, agentProfile, clientInfo, acpInitializeExchange("", agentArgs))
+		if err != nil {
+			return fmt.Errorf("ACP protocol negotiation failed: %w", err)
+		}
+		if result != nil {
+			return fmt.Errorf("agent selected ACP v2, which requires v2 session lifecycle support (ccplant #869)")
+		}
+	}
+
 
 	acpClient, procDoneCh, listenErrCh, err := startACPAdapter(ctx, ctx, agentArgs, agentProfile)
 	if err != nil {
