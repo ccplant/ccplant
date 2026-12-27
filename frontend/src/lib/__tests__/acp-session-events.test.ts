@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { sessionEventMessage, sessionEventMessages, type ACPSessionEvent } from '../acp-session-events';
+import { backgroundWorkMessages, sessionEventMessage, sessionEventMessages, type ACPSessionEvent } from '../acp-session-events';
 
 function taskEvent(id: number, kind: string, taskID: string, fields: Partial<ACPSessionEvent> = {}, replayed = false) {
   return sessionEventMessage({ sessionUpdate: kind, asyncTaskId: taskID, ...fields }, id, '', replayed)!;
@@ -34,5 +34,27 @@ describe('ACP task timeline', () => {
 
     expect(timeline[0].asyncTask).toMatchObject({ name: 'Task A', state: 'running', replayed: false, canStop: true });
     expect(timeline[1].asyncTask).toMatchObject({ id: 'b', state: 'running', replayed: true });
+  });
+
+  it('folds v2 work by entity type and drops control authority on suspension', () => {
+    let id = 1;
+    const projected = backgroundWorkMessages([
+      { sessionUpdate: 'background_work_update', workType: 'terminal', asyncTaskId: 'same', state: 'failed' },
+      { sessionUpdate: 'background_work_update', workType: 'tool_call', asyncTaskId: 'same', state: 'running', canStop: true },
+      { sessionUpdate: 'background_work_update', workType: 'subagent', asyncTaskId: 'child', state: 'running', stopping: true },
+      { sessionUpdate: 'background_foreground_state', state: 'suspended' },
+      { sessionUpdate: 'background_work_update', workType: 'tool_call', asyncTaskId: 'same', state: 'queued', canStop: true },
+      { sessionUpdate: 'background_foreground_state', state: 'idle' },
+    ], () => id++);
+    const timeline = sessionEventMessages([
+      taskEvent(0, 'async_task_spawned', 'same', { canStop: true }),
+      ...projected,
+    ]);
+    expect(timeline.map(message => message.asyncTask)).toMatchObject([
+      { id: 'same', state: 'running', canStop: true },
+      { id: 'same', workType: 'terminal', state: 'failed' },
+      { id: 'same', workType: 'tool_call', state: 'queued', canStop: true },
+      { id: 'child', workType: 'subagent', state: 'unconfirmed', canStop: false, stopping: false },
+    ]);
   });
 });

@@ -73,3 +73,29 @@ type SessionUpdateV2Fields struct {
 	State      string `json:"state,omitempty"`
 	StopReason string `json:"stopReason,omitempty"`
 }
+
+// UnmarshalJSON reads foreground fields only for state_update. Other update
+// kinds can use state for their own shape, including the nested snapshot in
+// subagent_update. WireV2 retains those payloads verbatim.
+func (f *SessionUpdateV2Fields) UnmarshalJSON(raw []byte) error {
+	var fields struct {
+		Kind       string          `json:"sessionUpdate"`
+		State      json.RawMessage `json:"state"`
+		StopReason json.RawMessage `json:"stopReason"`
+	}
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return err
+	}
+	*f = SessionUpdateV2Fields{Kind: fields.Kind}
+	if fields.Kind == "state_update" {
+		if len(fields.State) != 0 {
+			if err := json.Unmarshal(fields.State, &f.State); err != nil {
+				return err
+			}
+		}
+		if len(fields.StopReason) != 0 {
+			return json.Unmarshal(fields.StopReason, &f.StopReason)
+		}
+	}
+	return nil
+}

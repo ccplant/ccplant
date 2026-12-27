@@ -524,7 +524,7 @@ func (t outboundACPTestTunnel) Do(_ context.Context, _, _, _ string, req *http.R
 	return http.DefaultClient.Do(req)
 }
 
-func TestACPController_BuiltInPromptUsesOutboundRuntime(t *testing.T) {
+func TestACPController_BuiltInRPCUsesOutboundRuntime(t *testing.T) {
 	var rpcSessionID string
 	runtime := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
@@ -532,12 +532,17 @@ func TestACPController_BuiltInPromptUsesOutboundRuntime(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]string{"sessionId": "bridge-session"})
 		case http.MethodPost + " /rpc":
 			var request struct {
+				Method string `json:"method"`
 				Params struct {
 					SessionID string `json:"sessionId"`
 				} `json:"params"`
 			}
 			_ = json.NewDecoder(r.Body).Decode(&request)
 			rpcSessionID = request.Params.SessionID
+			if request.Method == "_session/async_task/stop" {
+				_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":2,"error":{"code":-32602,"message":"background work cannot be stopped"}}`))
+				return
+			}
 			w.WriteHeader(http.StatusOK)
 		default:
 			http.NotFound(w, r)
@@ -564,6 +569,17 @@ func TestACPController_BuiltInPromptUsesOutboundRuntime(t *testing.T) {
 		t.Fatal(err)
 	}
 	if rec.Code != http.StatusOK || rpcSessionID != "bridge-session" {
+		t.Fatalf("status=%d rpc session=%q body=%s", rec.Code, rpcSessionID, rec.Body.String())
+	}
+	rpcSessionID = ""
+	body = `{"jsonrpc":"2.0","id":2,"method":"_session/async_task/stop","params":{"sessionId":"built-in","workType":"tool_call","asyncTaskId":"job"}}`
+	c, rec = setupEchoContext(e, http.MethodPost, "/acp", body, "user1")
+	if err := ctrl.HandleRPC(c); err != nil {
+		t.Fatal(err)
+	}
+	response := parseRPCResponse(t, rec)
+	rpcError, ok := response["error"].(map[string]interface{})
+	if rec.Code != http.StatusOK || rpcSessionID != "bridge-session" || !ok || rpcError["code"] != float64(-32602) {
 		t.Fatalf("status=%d rpc session=%q body=%s", rec.Code, rpcSessionID, rec.Body.String())
 	}
 }

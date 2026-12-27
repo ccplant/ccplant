@@ -2,7 +2,7 @@ import { permissionFromMessage, permissionSnapshot, type ACPPermission } from '.
 import { terminalResultText, type ACPTerminalOutput } from './acp-terminal';
 import { acpToolDiffs } from './acp-diff';
 import { acpPlanToMarkdown, planOperationMessage, type ACPPlanOperation } from './acp-plan';
-import { hasSessionFailureError, sessionEventMessage, type ACPSessionEvent } from './acp-session-events';
+import { backgroundWorkMessages, hasSessionFailureError, sessionEventMessage, type ACPSessionEvent } from './acp-session-events';
 import {
   Session,
   ResourceScope,
@@ -405,6 +405,7 @@ export interface ACPJSONRPCMessage {
   jsonrpc: '2.0';
   id?: number | string | null;
   method?: string;
+  backgroundWork?: ACPSessionEvent[];
   params?: unknown;
   result?: unknown;
   error?: { code: number; message: string; data?: unknown };
@@ -595,6 +596,10 @@ function parseACPJSONRPCMessages(rawMsgs: ACPJSONRPCMessage[]): SessionMessage[]
   let streamingMsgId: number | null = null;
 
   for (const msg of rawMsgs) {
+    for (const work of backgroundWorkMessages(msg.backgroundWork, () => nextLocalId++)) {
+      if (work.acpForeground) streamingMsgId = null;
+      result.push(work);
+    }
     if (msg.method === 'session/update') {
       const acpParams = msg.params as { sessionId: string; update: ACPSessionUpdate; time?: string; replayed?: boolean };
       const update = acpParams?.update;
@@ -3150,7 +3155,7 @@ export class AgentAPIProxyClient {
     _acpSessionId: string,
     userPromptIndex?: number
   ): Promise<ACPMessageHistoryResult> {
-    const query = userPromptIndex !== undefined ? `?userPromptIndex=${userPromptIndex}` : '';
+    const query = userPromptIndex !== undefined ? `?format=history&userPromptIndex=${userPromptIndex}` : '?format=history';
     const resp = await this.makeRequest<{
       messages: ACPJSONRPCMessage[];
       lastEventId?: number;
@@ -3244,6 +3249,13 @@ export class AgentAPIProxyClient {
         onMessage: (event: MessageEvent) => {
           try {
         const msg: ACPJSONRPCMessage = JSON.parse(event.data);
+        for (const work of backgroundWorkMessages(msg.backgroundWork, () => nextLocalId++)) {
+          if (work.acpForeground) {
+            streamingMsgId = null;
+            streamingUserMsgId = null;
+          }
+          callbacks.onMessage(work);
+        }
 
         if (this.debug) {
           console.log('[AgentAPIProxy] ACP SSE message:', msg);
@@ -3633,14 +3645,14 @@ export class AgentAPIProxyClient {
     });
   }
 
-  async stopACPAsyncTask(sessionId: string, acpSessionId: string, asyncTaskId: string): Promise<void> {
+  async stopACPAsyncTask(sessionId: string, acpSessionId: string, asyncTaskId: string, workType?: string): Promise<void> {
     const response = await this.makeRequest<{ error?: { message: string } }>(this.withACPFork(`/${sessionId}/rpc`), {
       method: 'POST',
       body: JSON.stringify({
         jsonrpc: '2.0',
         id: Date.now(),
         method: '_session/async_task/stop',
-        params: { sessionId: acpSessionId, asyncTaskId },
+        params: { sessionId: acpSessionId, asyncTaskId, workType },
       }),
     });
     if (response.error) throw new Error(response.error.message);

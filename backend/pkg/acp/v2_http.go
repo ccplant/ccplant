@@ -56,10 +56,11 @@ func (r *V2Runtime) session(w http.ResponseWriter, _ *http.Request) {
 	id, state, closed := r.journal.SessionID, r.journal.State, r.journal.Closed
 	baseline := r.journal.Baseline
 	sequence := r.journal.Next - 1
+	busy := r.journal.work.Busy()
 	r.mu.Unlock()
 	writeV2JSON(w, map[string]any{
 		"protocolVersion": ProtocolVersionV2, "sessionId": id,
-		"initialize": r.initialize, "baseline": baseline, "state": state, "closed": closed, "sequence": sequence,
+		"initialize": r.initialize, "baseline": baseline, "state": state, "closed": closed, "sequence": sequence, "busy": busy,
 	})
 }
 
@@ -76,20 +77,37 @@ func (r *V2Runtime) status(w http.ResponseWriter, _ *http.Request) {
 	writeV2JSON(w, map[string]string{"status": status})
 }
 
-func (r *V2Runtime) messages(w http.ResponseWriter, _ *http.Request) {
+type v2ViewMessage struct {
+	jsonrpc.Message
+	BackgroundWork []BackgroundWorkEvent `json:"backgroundWork,omitempty"`
+}
+
+func (event v2Event) view() v2ViewMessage {
+	return v2ViewMessage{Message: event.Message, BackgroundWork: event.Work}
+}
+
+func (r *V2Runtime) messages(w http.ResponseWriter, req *http.Request) {
 	r.mu.Lock()
-	events := r.journal.Events
+	events, cursor := r.journal.Events, r.journal.Next-1
 	r.mu.Unlock()
-	messages := make([]jsonrpc.Message, 0, len(events))
+	messages := make([]v2ViewMessage, 0, len(events))
 	for _, event := range events {
-		messages = append(messages, event.Message)
+		messages = append(messages, event.view())
+	}
+	if req.URL.Query().Get("format") == "history" {
+		writeV2JSON(w, map[string]any{"messages": messages, "lastEventId": cursor})
+		return
 	}
 	writeV2JSON(w, messages)
 }
 
 func (r *V2Runtime) stream(w http.ResponseWriter, req *http.Request) {
 	var cursor uint64
-	if raw := req.Header.Get("Last-Event-ID"); raw != "" {
+	raw := req.Header.Get("Last-Event-ID")
+	if raw == "" {
+		raw = req.URL.Query().Get("lastEventId")
+	}
+	if raw != "" {
 		var err error
 		cursor, err = strconv.ParseUint(raw, 10, 64)
 		if err != nil {
@@ -119,7 +137,7 @@ func (r *V2Runtime) stream(w http.ResponseWriter, req *http.Request) {
 		changed := r.changed
 		r.mu.Unlock()
 		for _, event := range events[index:] {
-			data, err := json.Marshal(event.Message)
+			data, err := json.Marshal(event.view())
 			if err != nil {
 				return
 			}
@@ -184,6 +202,8 @@ func (r *V2Runtime) dispatch(ctx context.Context, request jsonrpc.Message) (json
 	}
 	var params struct {
 		SessionID  string          `json:"sessionId"`
+		WorkType   string          `json:"workType"`
+		TaskID     string          `json:"asyncTaskId"`
 		CursorID   json.RawMessage `json:"cursorId"`
 		ReplayFrom *struct {
 			Type string `json:"type"`
@@ -201,6 +221,27 @@ func (r *V2Runtime) dispatch(ctx context.Context, request jsonrpc.Message) (json
 	switch method {
 	case "session/cancel":
 		return json.RawMessage("{}"), r.rpc.Notify(method, request.Params)
+	case "_session/async_task/stop":
+		r.mu.Lock()
+		call, finish, err := r.journal.work.PrepareCancel(params.WorkType, params.TaskID)
+		r.mu.Unlock()
+		if err != nil {
+			return nil, err
+		}
+		result, err := call.Send(ctx, r.rpc)
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		next := r.journal
+		if events := finish(&next.work, err == nil); len(events) > 0 {
+			next.append("_ccplant/background_work", nil)
+			next.Events[len(next.Events)-1].Work = events
+			if commitErr := r.commit(next); commitErr != nil {
+				return nil, commitErr
+			}
+		} else {
+			r.journal.work = next.work
+		}
+		return result, err
 	case "session/prompt", "session/set_config_option", "session/status", "session/options":
 		return r.rpc.Call(ctx, method, request.Params)
 	case "session/load", "session/resume":
@@ -238,6 +279,7 @@ func (r *V2Runtime) dispatch(ctx context.Context, request jsonrpc.Message) (json
 		next.Closed = true
 		next.State = nil
 		next.append("session/closed", request.Params)
+		next.Events[len(next.Events)-1].Work = next.work.Suspend()
 		if err := r.commit(next); err != nil {
 			return nil, err
 		}

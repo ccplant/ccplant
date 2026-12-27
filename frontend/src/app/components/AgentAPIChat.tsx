@@ -1029,6 +1029,15 @@ function AgentAPIChatSession({ sessionId: propSessionId, forkId }: AgentAPIChatP
   const connectionStatusDotClass = isConnectionStatusConnected ? 'bg-green-500' : 'bg-yellow-500';
   const tokenUsage = useMemo(() => getSessionTokenUsage(acpInfo, messages), [acpInfo, messages]);
   const timeline = useMemo(() => sessionEventMessages(visiblePlanMessages(messages)), [messages]);
+  const foreground = useMemo(() => messages.reduce<SessionMessage["acpForeground"]>(
+    (last, message) => message.acpForeground ?? last, undefined,
+  ), [messages]);
+  const foregroundRunning = foreground
+    ? foreground.state !== 'idle' && foreground.state !== 'suspended'
+    : agentStatus?.status === 'running';
+  const canStopForeground = foreground
+    ? foreground.state === 'running' || foreground.state === 'requires_action'
+    : foregroundRunning;
   const relatedLinks = useMemo(() => getRelatedLinks(sessionAnnotations), [sessionAnnotations]);
   const [permissionState, setPermissionState] = useState<{ sessionId: string; requests: ACPPermission[] } | null>(null);
   const receivePermission = useCallback((sessionId: string, request: ACPPermission) => {
@@ -1841,7 +1850,7 @@ function AgentAPIChatSession({ sessionId: propSessionId, forkId }: AgentAPIChatP
     if (!messageContent && attachedImages.length === 0 && messageType === 'user') return;
     if (isLoading || !isConnected || (forkId && !acpInfo?.sessionId)) return;
     
-    if (agentStatus?.status === 'running' && messageType === 'user') {
+    if (foregroundRunning && messageType === 'user') {
       setError('Agent is currently running. Please wait for it to become stable.');
       return;
     }
@@ -1936,7 +1945,7 @@ function AgentAPIChatSession({ sessionId: propSessionId, forkId }: AgentAPIChatP
     } finally {
       setIsLoading(false);
     }
-  }, [inputValue, attachedImages, isLoading, isConnected, sessionId, agentStatus, loadRecentMessages, acpInfo, acpServerEnabled, forkId]);
+  }, [inputValue, attachedImages, isLoading, isConnected, sessionId, foregroundRunning, loadRecentMessages, acpInfo, acpServerEnabled, forkId]);
 
   const sendComposerMessage = useCallback(async () => {
     if (!selectedHerdrTerminal) {
@@ -2169,8 +2178,19 @@ function AgentAPIChatSession({ sessionId: propSessionId, forkId }: AgentAPIChatP
             )}
 
 
+            {foreground && (
+              <span role="status" aria-label="Foreground work">
+                {foreground.state === 'idle' ? (
+                  foreground.stopReason === 'error' ? 'Turn failed' :
+                    foreground.stopReason === 'cancelled' ? 'Turn cancelled' : 'Foreground idle'
+                ) : foreground.state === 'running' ? 'Foreground running' :
+                  foreground.state === 'requires_action' ? 'Waiting for action' :
+                    foreground.state === 'suspended' ? 'Session suspended' : 'Foreground unconfirmed'}
+              </span>
+            )}
+
             {/* Stop Button */}
-            {agentStatus?.status === 'running' && (
+            {canStopForeground && (
               <button
                 onClick={sendStopSignal}
                 disabled={!isConnected || isLoading}
@@ -2413,13 +2433,13 @@ function AgentAPIChatSession({ sessionId: propSessionId, forkId }: AgentAPIChatP
                 const task = message.asyncTask;
                 renderedMessages.push(
                   <ACPAsyncTaskCard
-                    key={`${sessionId}:task:${task.id}`}
+                    key={JSON.stringify([sessionId, task.workType, task.id])}
                     task={task}
                     onStop={sessionId && isConnected ? async () => {
                       if (acpServerEnabled && acpServerClientRef.current) {
-                        await acpServerClientRef.current.stopAsyncTask(sessionId, task.id);
+                        await acpServerClientRef.current.stopAsyncTask(sessionId, task.id, task.workType);
                       } else if (agentAPIRef.current && acpInfo?.sessionId) {
-                        await agentAPIRef.current.stopACPAsyncTask(sessionId, acpInfo.sessionId, task.id);
+                        await agentAPIRef.current.stopACPAsyncTask(sessionId, acpInfo.sessionId, task.id, task.workType);
                       } else {
                         throw new Error('ACP connection unavailable');
                       }
@@ -2936,13 +2956,13 @@ function AgentAPIChatSession({ sessionId: propSessionId, forkId }: AgentAPIChatP
                   ? "Connecting..."
                   : selectedHerdrTerminal
                     ? "選択した Herdr エージェントへ送信..."
-                    : agentStatus?.status === 'running'
+                    : foregroundRunning
                     ? "Agent is running, please wait..."
                     : "Write a comment..."
               }
               className="w-full resize-none border border-gray-300 dark:border-gray-600 rounded-md px-3 py-2 bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 placeholder-gray-500 dark:placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 min-h-[80px]"
               rows={3}
-              disabled={!isConnected || !isInitialLoadComplete || (selectedHerdrTerminal ? isHerdrActionPending : isLoading || agentStatus?.status === 'running')}
+              disabled={!isConnected || !isInitialLoadComplete || (selectedHerdrTerminal ? isHerdrActionPending : isLoading || foregroundRunning)}
             />
             {showTemplates && templates.length > 0 && (
               <div className="absolute z-50 w-full bottom-full mb-1 bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 rounded-md shadow-lg max-h-60 overflow-y-auto">
@@ -3016,7 +3036,7 @@ function AgentAPIChatSession({ sessionId: propSessionId, forkId }: AgentAPIChatP
                   <button
                     type="button"
                     onClick={() => imageInputRef.current?.click()}
-                    disabled={!!selectedHerdrTerminal || !isConnected || isLoading || agentStatus?.status === 'running' || attachedImages.length >= 4}
+                    disabled={!!selectedHerdrTerminal || !isConnected || isLoading || foregroundRunning || attachedImages.length >= 4}
                     className="rounded-md bg-sky-600 px-2 py-2 text-xs text-white transition-colors hover:bg-sky-700 disabled:cursor-not-allowed disabled:bg-gray-300 dark:disabled:bg-gray-600"
                     title="画像をアップロード（最大4枚、ペースト対応）"
                     aria-label="画像を添付"
@@ -3093,7 +3113,7 @@ function AgentAPIChatSession({ sessionId: propSessionId, forkId }: AgentAPIChatP
                 )}
                 <button
                   onClick={() => void sendComposerMessage()}
-                  disabled={!isConnected || (selectedHerdrTerminal ? isHerdrActionPending || !inputValue.trim() : isLoading || (!inputValue.trim() && attachedImages.length === 0) || agentStatus?.status === 'running')}
+                  disabled={!isConnected || (selectedHerdrTerminal ? isHerdrActionPending || !inputValue.trim() : isLoading || (!inputValue.trim() && attachedImages.length === 0) || foregroundRunning)}
                   aria-label="Send"
                   className="shrink-0 px-3 sm:px-4 py-2 bg-green-600 text-white rounded-md hover:bg-green-700 focus:outline-none focus:ring-2 focus:ring-green-500 focus:ring-offset-2 disabled:bg-gray-300 dark:disabled:bg-gray-600 disabled:cursor-not-allowed text-sm font-medium"
                 >

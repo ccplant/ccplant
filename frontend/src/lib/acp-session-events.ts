@@ -5,7 +5,10 @@ export interface ACPSessionEvent {
   subagent?: SessionMessage['subagent'];
   content?: unknown;
   asyncTaskId?: unknown;
+  workType?: unknown;
+  stopReason?: unknown;
   canStop?: unknown;
+  stopping?: unknown;
   state?: unknown;
   name?: unknown;
   compactionId?: unknown;
@@ -101,12 +104,22 @@ export function sessionEventMessage(update: ACPSessionEvent, id: number, time: s
     };
   }
 
+  if (update.sessionUpdate === 'background_foreground_state' && typeof update.state === 'string') {
+    return { ...base, acpForeground: {
+      state: replayed ? 'suspended' : update.state,
+      stopReason: !replayed && typeof update.stopReason === 'string' ? update.stopReason : undefined,
+    } };
+  }
+
   if (typeof update.asyncTaskId === 'string' && update.asyncTaskId) {
     return {
       ...base,
       asyncTask: {
         id: update.asyncTaskId,
+        workType: update.sessionUpdate === 'background_work_update' && typeof update.workType === 'string'
+          ? update.workType : undefined,
         canStop: typeof update.canStop === 'boolean' ? update.canStop : undefined,
+        stopping: update.sessionUpdate === 'background_work_update' ? update.stopping === true : undefined,
         state: update.state === 'stopped' ? 'cancelled' :
           typeof update.state === 'string' ? update.state :
           update.sessionUpdate === 'async_task_spawned' ? 'running' : undefined,
@@ -137,8 +150,19 @@ export function sessionEventMessage(update: ACPSessionEvent, id: number, time: s
   };
 }
 
+/** Project the optional ccplant background view attached to a native v2 event. */
+export function backgroundWorkMessages(events: ACPSessionEvent[] | undefined, nextId: () => number): SessionMessage[] {
+  if (!Array.isArray(events)) return [];
+  const time = new Date().toISOString();
+  return events.flatMap(event => {
+    if (event?.sessionUpdate !== 'background_work_update' && event?.sessionUpdate !== 'background_foreground_state') return [];
+    const message = sessionEventMessage(event, nextId(), time);
+    return message ? [message] : [];
+  });
+}
+
 export function isTerminalAsyncTask(state?: string): boolean {
-  return state === 'completed' || state === 'failed' || state === 'cancelled';
+  return state === 'completed' || state === 'failed' || state === 'cancelled' || state === 'exited';
 }
 
 /** Fold task and compaction updates at their first timeline position. */
@@ -154,6 +178,18 @@ export function sessionEventMessages(messages: SessionMessage[]): SessionMessage
   const result: SessionMessage[] = [];
   for (const message of messages) {
     if (message.toolDiffUpdate) continue;
+    if (message.acpForeground) {
+      if (message.acpForeground.state === 'suspended') {
+        for (const position of tasks.values()) {
+          const previous = result[position];
+          const task = previous.asyncTask!;
+          if (task.workType && !isTerminalAsyncTask(task.state)) {
+            result[position] = { ...previous, asyncTask: { ...task, state: 'unconfirmed', canStop: false, stopping: false } };
+          }
+        }
+      }
+      continue;
+    }
     const failure = message.sessionFailure;
     if (failure) {
       const position = failures.get(failure.id) ?? result.length;
@@ -171,19 +207,22 @@ export function sessionEventMessages(messages: SessionMessage[]): SessionMessage
     }
     const task = message.asyncTask;
     if (task) {
-      const position = tasks.get(task.id) ?? result.length;
+      const key = JSON.stringify([task.workType, task.id]);
+      const position = tasks.get(key) ?? result.length;
       const previous = result[position];
       const current = previous?.asyncTask;
       const sameLifecycle = !current || current.replayed === task.replayed;
       const historicalPatch = !!current && !current.replayed && task.replayed;
-      const terminal = isTerminalAsyncTask(current?.state);
-      const queuedRegression = sameLifecycle && task.state === 'queued' &&
+      const terminal = task.workType !== 'subagent' && isTerminalAsyncTask(current?.state);
+      const queuedRegression = !task.workType && sameLifecycle && task.state === 'queued' &&
         (current?.state === 'running' || current?.state === 'paused');
-      tasks.set(task.id, position);
+      tasks.set(key, position);
       result[position] = {
         ...(previous ?? message),
         asyncTask: {
           id: task.id,
+          workType: task.workType,
+          stopping: historicalPatch ? current?.stopping : task.stopping,
           canStop: historicalPatch ? current?.canStop : task.canStop ?? (sameLifecycle ? current?.canStop : undefined),
           state: historicalPatch || terminal || queuedRegression
             ? current?.state

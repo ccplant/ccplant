@@ -42,11 +42,13 @@ type v2Journal struct {
 	State     json.RawMessage `json:"state,omitempty"`
 	Closed    bool            `json:"closed,omitempty"`
 	lastState json.RawMessage
+	work      V2Background
 }
 
 type v2Event struct {
-	Sequence uint64          `json:"sequence"`
-	Message  jsonrpc.Message `json:"message"`
+	Sequence uint64                `json:"sequence"`
+	Message  jsonrpc.Message       `json:"message"`
+	Work     []BackgroundWorkEvent `json:"backgroundWork,omitempty"`
 }
 
 type v2Update struct {
@@ -254,6 +256,7 @@ func (r *V2Runtime) completeOpen(method, source string, result json.RawMessage, 
 		next.Events = nil
 	}
 	next.SessionID = id
+	next.work = V2Background{SessionID: id}
 	next.State = nil
 	next.lastState = nil
 	next.Closed = false
@@ -268,6 +271,9 @@ func (r *V2Runtime) completeOpen(method, source string, result json.RawMessage, 
 		return err
 	}
 	next.append("session/baseline", baseline)
+	if !reset {
+		next.Events[len(next.Events)-1].Work = next.work.Suspend()
+	}
 	replaying := replay
 	for _, update := range pending {
 		if update.session != id {
@@ -280,6 +286,9 @@ func (r *V2Runtime) completeOpen(method, source string, result json.RawMessage, 
 			replaying = false
 		}
 		next.apply(update, replaying)
+		if update.fields.Kind == "replay_complete" {
+			next.Events[len(next.Events)-1].Work = next.work.Suspend()
+		}
 	}
 	if replaying {
 		return errors.New("ACP v2 replay ended without replay_complete")
@@ -320,6 +329,7 @@ func (r *V2Runtime) record(update v2Update) {
 		return
 	}
 	next := r.journal
+	next.work = next.work.Clone()
 	if next.apply(update, false) {
 		if err := r.commit(next); err != nil {
 			log.Printf("[acp-server] ACP v2 journal: %v", err)
@@ -346,6 +356,10 @@ func (j *v2Journal) apply(update v2Update, replaying bool) bool {
 		j.lastState = update.params
 	}
 	j.append("session/update", update.params)
+	j.Events[len(j.Events)-1].Work = j.work.Observe(SessionUpdateV2Params{
+		SessionID: update.session,
+		Update:    WireV2[SessionUpdateV2Fields]{data: update.state},
+	})
 	return true
 }
 

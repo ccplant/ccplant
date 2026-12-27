@@ -306,7 +306,8 @@ export interface SessionMessage {
       capabilities?: { cancel?: object | null } | null;
     };
   };
-  asyncTask?: { id: string; canStop?: boolean; state?: string; name?: string; description?: string; summary?: string; error?: string; replayed?: boolean };
+  acpForeground?: { state: string; stopReason?: string };
+  asyncTask?: { id: string; workType?: string; canStop?: boolean; stopping?: boolean; state?: string; name?: string; description?: string; summary?: string; error?: string; replayed?: boolean };
   compaction?: { id: string; status?: string; summary?: string[]; chunk?: string[]; error?: string | null };
   notice?: { title: string; severity: string; action?: { label: string; url: string } };
   fileChanges?: { id: string; paths: string[]; partial: boolean; unavailable: boolean };
