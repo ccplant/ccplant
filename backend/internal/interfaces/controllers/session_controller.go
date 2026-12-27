@@ -2073,7 +2073,7 @@ func (c *SessionController) DeleteSession(ctx echo.Context) error {
 					if authzCtx == nil || !authzCtx.CanAccessResource(route.UserID, route.Scope, route.TeamID) {
 						return echo.NewHTTPError(http.StatusForbidden, "You don't have permission to access this session")
 					}
-					return ctx.JSON(http.StatusGone, map[string]string{"error": "session_templated", "template_id": route.ContextTemplateID})
+					return c.workspaceTombstone(ctx, route.ContextTemplateID)
 				}
 				if route.ManagerID == "" && route.RemoteSessionID != "" {
 					return c.deleteLocalSessionAlias(ctx, route)
@@ -2397,7 +2397,7 @@ func (c *SessionController) routeToSession(ctx echo.Context) error {
 					if authzCtx == nil || !authzCtx.CanAccessResource(route.UserID, route.Scope, route.TeamID) {
 						return echo.NewHTTPError(http.StatusForbidden, "You don't have permission to access this session")
 					}
-					return ctx.JSON(http.StatusGone, map[string]string{"error": "session_templated", "template_id": route.ContextTemplateID})
+					return c.workspaceTombstone(ctx, route.ContextTemplateID)
 				}
 				if route.Transport == repositories.SessionRouteTransportDirectRuntime {
 					return c.routeToRemoteSession(ctx, route)

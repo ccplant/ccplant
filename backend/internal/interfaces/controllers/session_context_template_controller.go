@@ -1039,3 +1039,18 @@ func (c *SessionController) listAuthorizedWorkspaces(ctx context.Context, use bo
 	}
 	return visible, nil
 }
+
+func (c *SessionController) workspaceTombstone(ctx echo.Context, workspaceID string) error {
+	response := map[string]string{"error": "session_templated"}
+	requestCtx := ctx.Request().Context()
+	if c.contextTemplateRepo != nil && workspaceID != "" && workspaceHasPermission(requestCtx, entities.PermissionWorkspaceRead) {
+		template, err := c.contextTemplateRepo.Get(requestCtx, workspaceID)
+		if err == nil {
+			grant, ok := auth.AuthorizeWorkspace[auth.WorkspaceRead](requestCtx, template)
+			if ok && grant.Matches(requestCtx, template) {
+				response["template_id"] = workspaceID
+			}
+		}
+	}
+	return ctx.JSON(http.StatusGone, response)
+}
