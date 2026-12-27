@@ -134,10 +134,10 @@ func NewSessionManagerRuntime(parent context.Context, cfg *config.Config, verbos
 	if err := runtimeProvider.Reload(parent); err != nil {
 		log.Printf("[SESSION_MANAGER] Runtime settings reload failed; using startup configuration: %v", err)
 	} else if runtimeProvider.Version() > 0 {
-		cfg = runtimeProvider.Current()
+		cfg = runtimeProvider.SessionManager().Current()
 	}
 	if !remoteMode {
-		manager.SetConfigProvider(runtimeProvider)
+		manager.SetConfigProvider(runtimeProvider.SessionManager())
 	}
 	runtimeCtx, runtimeCancel := context.WithCancel(parent)
 	runtimeProvider.Start(runtimeCtx, 30*time.Second, func(err error) {

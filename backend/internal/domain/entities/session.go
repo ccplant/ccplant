@@ -3,6 +3,7 @@ package entities
 import (
 	"time"
 
+	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
 	"github.com/takutakahashi/agentapi-proxy/pkg/modelprovider"
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
 )
@@ -16,7 +17,7 @@ const (
 	// ScopeTeam indicates the resource is owned by a team
 	ScopeTeam ResourceScope = "team"
 	// ScopeSystem is explicit and never inferred from an absent owner.
-	ScopeSystem ResourceScope = "system"
+	ScopeSystem ResourceScope = authzscope.ScopeSystem
 )
 
 // SlackParams represents Slack integration parameters

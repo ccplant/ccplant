@@ -1190,7 +1190,7 @@ func TestMemoryPermissionVersion(t *testing.T) {
 	require.NoError(t, err)
 	var meta apiTokenMetadataJSON
 	require.NoError(t, json.Unmarshal(secret.Data[SecretKeyAPITokenMetadata], &meta))
-	require.Equal(t, 23, meta.PermissionVersion)
+	require.Equal(t, explicitAPITokenPermissionVersion, meta.PermissionVersion)
 	for v := 0; v <= 23; v++ {
 		for _, explicit := range []bool{false, true} {
 			meta.PermissionVersion = v
@@ -1207,6 +1207,36 @@ func TestMemoryPermissionVersion(t *testing.T) {
 			require.Contains(t, token.Permissions(), entities.PermissionProfileCopy)
 			for _, op := range entities.MemoryPermissions() {
 				require.Equal(t, v == 23 && explicit, token.HasPermission(op), "v%d %s", v, op)
+			}
+		}
+	}
+}
+
+func TestSystemSettingsPermissionVersion(t *testing.T) {
+	repo := NewKubernetesAPITokenRepository(fake.NewSimpleClientset(), "test")
+	secret, err := repo.toSecret(newTestPersonalToken("settings", "fixture-settings"))
+	require.NoError(t, err)
+	var meta apiTokenMetadataJSON
+	require.NoError(t, json.Unmarshal(secret.Data[SecretKeyAPITokenMetadata], &meta))
+	require.Equal(t, 25, meta.PermissionVersion)
+	for version := 0; version <= 25; version++ {
+		for mask := 0; mask < 16; mask++ {
+			meta.PermissionVersion = version
+			meta.Permissions = []string{"session:read", "session:create", "memory:save"}
+			if mask&8 != 0 {
+				meta.Permissions = append(meta.Permissions, "admin")
+			}
+			for i, op := range entities.SystemSettingsPermissions() {
+				if mask&(1<<i) != 0 {
+					meta.Permissions = append(meta.Permissions, string(op))
+				}
+			}
+			secret.Data[SecretKeyAPITokenMetadata], err = json.Marshal(meta)
+			require.NoError(t, err)
+			token, err := repo.fromSecret(secret)
+			require.NoError(t, err)
+			for i, op := range entities.SystemSettingsPermissions() {
+				require.Equal(t, mask&8 != 0 && (version < 25 || mask&(1<<i) != 0), token.HasPermission(op), "v%d mask=%d %s", version, mask, op)
 			}
 		}
 	}

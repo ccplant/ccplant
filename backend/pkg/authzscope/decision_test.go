@@ -14,3 +14,15 @@ func TestScopeAuthorization(t *testing.T) {
 		t.Fatal("a missing scope or grant was accepted")
 	}
 }
+
+func TestScopeAuthorizationSystem(t *testing.T) {
+	system := SystemScope()
+	if !Allows(ResourceScope(ScopeSystem, "", ""), system) {
+		t.Fatal("missing system scope")
+	}
+	for _, s := range []ScopeID{{}, UserScope("global"), TeamScope("global"), ResourceScope("", "", ""), ResourceScope("unknown", "", ""), ResourceScope(ScopeSystem, "owner", ""), ResourceScope(ScopeSystem, "", "team")} {
+		if Allows(system, s) || Allows(s, system) {
+			t.Fatal("invalid System alias")
+		}
+	}
+}
