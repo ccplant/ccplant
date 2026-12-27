@@ -526,7 +526,7 @@ func (c *SessionPoolController) DeleteAdminRunner(ctx echo.Context) error {
 				continue
 			}
 			sessionIDs[allocation.SessionID] = true
-			if err := c.store.DeleteAllocation(requestCtx, allocation.SessionID); err != nil && err != core.ErrNotFound {
+			if err := c.store.DeleteAllocation(core.WithCancellation(requestCtx, allocation), allocation.SessionID); err != nil && err != core.ErrNotFound {
 				return sessionRunnerStoreError(err)
 			}
 		}

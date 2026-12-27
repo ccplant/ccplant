@@ -124,6 +124,8 @@ var libSQLResourceTables = []libSQLResourceTable{
 	{name: "agentapi_session_pool_suppliers", kind: KindSecret, labelKey: "agentapi.proxy/session-runner-resource", labelValue: "pool-supplier", keyPrefix: "agentapi-session-pool-supplier-", indexColumns: []string{"runner_pool"}},
 	{name: "agentapi_session_pool_bindings", kind: KindSecret, labelKey: "agentapi.proxy/session-runner-resource", labelValue: "binding", keyPrefix: "agentapi-session-pool-binding-", indexColumns: []string{"runner_pool"}},
 	{name: "agentapi_session_runners", kind: KindSecret, labelKey: "agentapi.proxy/session-runner-resource", labelValue: "runner", keyPrefix: "agentapi-session-runner-", indexColumns: []string{"runner_pool", "runner_manager", "runner_status", "runner_dind"}},
+	{name: "agentapi_session_allocation_requests", kind: KindSecret, labelKey: "agentapi.proxy/session-allocation", labelValue: "true"},
+	{name: "agentapi_provision_requests", kind: KindSecret, labelKey: "agentapi.proxy/provision-request", labelValue: "true", keyPrefix: "agentapi-provision-request-"},
 	{name: "agentapi_session_allocations", kind: KindSecret, labelKey: "agentapi.proxy/session-runner-resource", labelValue: "allocation", keyPrefix: "agentapi-session-allocation-pool-", indexColumns: []string{"runner_pool", "runner_manager", "runner_status", "runner_dind"}},
 	{name: "agentapi_session_configurations", kind: KindSecret, labelKey: "agentapi.proxy/session-runner-resource", labelValue: "configuration", keyPrefix: "agentapi-session-configuration-"},
 	{name: "agentapi_session_allocation_settings", kind: KindSecret, labelKey: "agentapi.proxy/session-runner-resource", labelValue: "allocation-settings", keyPrefix: "agentapi-session-allocation-settings-"},

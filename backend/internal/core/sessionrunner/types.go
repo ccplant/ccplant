@@ -232,6 +232,9 @@ const (
 )
 
 type Allocation struct {
+	RunnerRegistration   string                 `json:"runner_registration,omitempty"`
+	AllocationID         string                 `json:"allocation_id,omitempty"`
+	SettingsID           string                 `json:"settings_id,omitempty"`
 	SessionID            string                 `json:"session_id"`
 	Pool                 string                 `json:"pool"`
 	BindingID            string                 `json:"binding_id,omitempty"`

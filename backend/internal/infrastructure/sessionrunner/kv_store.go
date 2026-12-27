@@ -602,6 +602,11 @@ func (s *Store) DeleteRunner(ctx context.Context, id string) error {
 
 func (s *Store) Enqueue(ctx context.Context, allocation *core.Allocation) error {
 	now := s.now()
+	if allocation.SessionID == "" || allocation.Pool == "" || ctx.Err() != nil {
+		return core.ErrConflict
+	}
+	allocation.AllocationID = rand.Text()
+	allocation.SettingsID = allocation.AllocationID
 	allocation.Status = core.AllocationPending
 	if allocation.Generation <= 0 {
 		allocation.Generation = 1
@@ -612,7 +617,11 @@ func (s *Store) Enqueue(ctx context.Context, allocation *core.Allocation) error 
 	} else if !errors.Is(err, kvstore.ErrNotFound) {
 		return err
 	}
-	return s.create(ctx, allocationName(allocation.SessionID), "allocation", allocation.Pool, allocation)
+	err := s.create(ctx, allocationName(allocation.SessionID), "allocation", allocation.Pool, allocation)
+	if errors.Is(err, core.ErrConflict) {
+		_ = s.delete(context.WithoutCancel(ctx), allocationSettingsName(settingsRef(allocation)))
+	}
+	return err
 }
 
 func (s *Store) GetAllocation(ctx context.Context, id string) (*core.Allocation, error) {
@@ -694,11 +703,31 @@ func (s *Store) ListManagerAllocations(ctx context.Context, managerID string) ([
 }
 
 func (s *Store) DeleteAllocation(ctx context.Context, sessionID string) error {
-	if err := s.delete(ctx, allocationName(sessionID)); err != nil {
+	var a core.Allocation
+	record, err := s.get(ctx, allocationName(sessionID), &a)
+	if errors.Is(err, core.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
 		return err
 	}
-	s.metaRepairAttempted.Delete(sessionID)
-	return s.delete(ctx, allocationSettingsName(sessionID))
+	if a.SessionID != sessionID || !core.CancellationMatches(ctx, &a) {
+		return core.ErrConflict
+	}
+	return s.deleteObservedAllocation(ctx, record, &a)
+}
+func (s *Store) deleteObservedAllocation(ctx context.Context, record kvstore.Record, a *core.Allocation) error {
+	if ctx.Err() != nil || a.SessionID == "" || record.Key != allocationName(a.SessionID) {
+		return core.ErrConflict
+	}
+	if err := s.kv.Delete(ctx, record.Kind, record.Namespace, record.Key, record.Version); err != nil {
+		if errors.Is(err, kvstore.ErrConflict) {
+			return core.ErrConflict
+		}
+		return err
+	}
+	s.metaRepairAttempted.Delete(a.SessionID)
+	return s.delete(ctx, allocationSettingsName(settingsRef(a)))
 }
 
 // DeletePendingAllocation rolls back an allocation only while it is still the
@@ -713,17 +742,10 @@ func (s *Store) DeletePendingAllocation(ctx context.Context, sessionID string, g
 	if allocation.Status != core.AllocationPending || allocation.Generation != generation {
 		return core.ErrConflict
 	}
-	if err := s.kv.Delete(ctx, record.Kind, record.Namespace, record.Key, record.Version); err != nil {
-		if errors.Is(err, kvstore.ErrConflict) {
-			return core.ErrConflict
-		}
-		return err
+	if allocation.SessionID != sessionID || !core.CancellationMatches(ctx, &allocation) {
+		return core.ErrConflict
 	}
-	s.metaRepairAttempted.Delete(sessionID)
-	if err := s.delete(ctx, allocationSettingsName(sessionID)); err != nil && !errors.Is(err, core.ErrNotFound) {
-		return err
-	}
-	return nil
+	return s.deleteObservedAllocation(ctx, record, &allocation)
 }
 
 func (s *Store) ClaimNext(ctx context.Context, pool, runnerID string, lease time.Duration) (*core.Allocation, bool, error) {
@@ -735,7 +757,7 @@ func (s *Store) ClaimNextAuthorized(ctx context.Context, pool, runnerID string, 
 	if err != nil {
 		return nil, false, err
 	}
-	if runner.Pool != pool {
+	if runner.Pool != pool || runner.ID != runnerID || lease <= 0 || !core.AllocationAllowed(ctx, runner, core.AllocationLeased, nil) {
 		return nil, false, core.ErrUnauthorized
 	}
 	// NotIn intentionally includes legacy rows without a materialized status.
@@ -776,11 +798,11 @@ func (s *Store) ClaimNextAuthorized(ctx context.Context, pool, runnerID string, 
 	for i := range candidates {
 		item := &candidates[i]
 		allocation := item.allocation
-		if !runnerMatchesAllocation(runner, &allocation) {
+		if allocation.SessionID == "" || item.record.Key != allocationName(allocation.SessionID) || !core.AllocationAllowed(ctx, runner, core.AllocationLeased, &allocation) || !runnerMatchesAllocation(runner, &allocation) {
 			continue
 		}
 		now := s.now()
-		claimable := allocation.Status == core.AllocationPending || (allocation.Status == core.AllocationLeased && now.After(allocation.LeaseExpiresAt))
+		claimable := allocation.Status == core.AllocationPending || (allocation.Status == core.AllocationLeased && !now.Before(allocation.LeaseExpiresAt))
 		if !claimable {
 			continue
 		}
@@ -822,9 +844,16 @@ func (s *Store) ClaimNextAuthorized(ctx context.Context, pool, runnerID string, 
 			allocation.RuntimeTokenHash = hex.EncodeToString(digest[:])
 			allocation.Generation++
 		}
+		if allocation.AllocationID == "" {
+			allocation.AllocationID = rand.Text()
+		}
+		if allocation.Generation < 1 {
+			allocation.Generation = 1
+		}
 		allocation.Status = core.AllocationLeased
 		allocation.ManagerID = runner.ManagerID
 		allocation.RunnerID = runnerID
+		allocation.RunnerRegistration = core.RegistrationDigest(runner)
 		allocation.LeaseID = leaseID
 		now = s.now()
 		allocation.LeaseExpiresAt = now.Add(lease)
@@ -838,6 +867,10 @@ func (s *Store) ClaimNextAuthorized(ctx context.Context, pool, runnerID string, 
 		addSessionRunnerQueryLabels(item.document.Metadata.Labels, &allocation)
 		item.record.Labels = item.document.Metadata.Labels
 		item.record.Value, _ = json.Marshal(item.document)
+		fresh, err := s.GetRunner(ctx, runnerID)
+		if err != nil || fresh.Status != core.RunnerClaiming || allocation.RunnerRegistration != core.RegistrationDigest(fresh) || !core.AllocationAllowed(ctx, fresh, core.AllocationLeased, &allocation) || !runnerMatchesAllocation(fresh, &allocation) {
+			return nil, false, core.ErrConflict
+		}
 		if _, err := s.kv.Update(ctx, item.record); errors.Is(err, kvstore.ErrConflict) {
 			return nil, false, nil
 		} else if err != nil {
@@ -899,6 +932,10 @@ func (s *Store) transitionLease(ctx context.Context, sessionID, runnerID, leaseI
 		if err != nil {
 			return nil, err
 		}
+		runner, err := s.GetRunner(ctx, runnerID)
+		if err != nil || allocation.SessionID != sessionID || runner.ID != runnerID || !core.AllocationAllowed(ctx, runner, status, &allocation) || !runnerMatchesAllocation(runner, &allocation) {
+			return nil, core.ErrConflict
+		}
 		if status == core.AllocationClaimed && allocation.RunnerID == runnerID && allocation.LeaseID == leaseID &&
 			(allocation.Status == core.AllocationClaimed || allocation.Status == core.AllocationRunning) {
 			// The allocation CAS and runner CAS are separate writes. If the first
@@ -912,12 +949,20 @@ func (s *Store) transitionLease(ctx context.Context, sessionID, runnerID, leaseI
 		if allocation.RunnerID != runnerID || allocation.LeaseID != leaseID || allocation.Status != core.AllocationLeased {
 			return nil, core.ErrConflict
 		}
-		if s.now().After(allocation.LeaseExpiresAt) {
+		if runner.Status != core.RunnerClaiming || !s.now().Before(allocation.LeaseExpiresAt) {
 			return nil, core.ErrConflict
 		}
 		allocation.Status = status
 		allocation.UpdatedAt = s.now()
 		if status == core.AllocationPending {
+			token, err := randomToken(32)
+			if err != nil {
+				return nil, err
+			}
+			digest := sha256.Sum256([]byte(token))
+			allocation.RuntimeToken, allocation.RuntimeTokenHash = token, hex.EncodeToString(digest[:])
+			allocation.ManagerID = ""
+			allocation.RunnerRegistration = ""
 			allocation.RunnerID, allocation.LeaseID = "", ""
 			allocation.LeaseExpiresAt = time.Time{}
 			allocation.Generation++

@@ -1309,13 +1309,13 @@ func TestSessionManagerHeartbeatReportsPoliciesOnlyForActiveAllocations(t *testi
 	if err := store.Enqueue(ctx, &core.Allocation{SessionID: "active-session", Pool: "linux", ProvisionSettings: settings}); err != nil {
 		t.Fatal(err)
 	}
-	if _, found, err := store.ClaimNext(ctx, "linux", "active-runner", time.Minute); err != nil || !found {
+	if _, found, err := store.ClaimNext(testRunnerClaim(ctx, store, "active-runner"), "linux", "active-runner", time.Minute); err != nil || !found {
 		t.Fatalf("claim active allocation: found=%v err=%v", found, err)
 	}
 	if err := store.Enqueue(ctx, &core.Allocation{SessionID: "missing-active-session", Pool: "linux", ProvisionSettings: settings}); err != nil {
 		t.Fatal(err)
 	}
-	if _, found, err := store.ClaimNext(ctx, "linux", "missing-active-runner", time.Minute); err != nil || !found {
+	if _, found, err := store.ClaimNext(testRunnerClaim(ctx, store, "missing-active-runner"), "linux", "missing-active-runner", time.Minute); err != nil || !found {
 		t.Fatalf("claim missing active allocation: found=%v err=%v", found, err)
 	}
 	if err := store.Enqueue(ctx, &core.Allocation{
@@ -1616,11 +1616,11 @@ func TestSessionManagerHeartbeatRepairsMissingRunnerRoute(t *testing.T) {
 	if err := store.Enqueue(ctx, &core.Allocation{SessionID: "session-a", Pool: "linux"}); err != nil {
 		t.Fatal(err)
 	}
-	allocation, found, err := store.ClaimNext(ctx, "linux", "runner-a", time.Minute)
+	allocation, found, err := store.ClaimNext(testRunnerClaim(ctx, store, "runner-a"), "linux", "runner-a", time.Minute)
 	if err != nil || !found {
 		t.Fatalf("claim allocation: found=%v err=%v", found, err)
 	}
-	if _, err := store.Acknowledge(ctx, allocation.SessionID, "runner-a", allocation.LeaseID); err != nil {
+	if _, err := store.Acknowledge(testRunnerResult(ctx, store, "runner-a", allocation, core.AllocationClaimed), allocation.SessionID, "runner-a", allocation.LeaseID); err != nil {
 		t.Fatal(err)
 	}
 	if err := routes.Save(ctx, &portrepos.SessionRoute{SessionID: "session-a", ManagerID: "manager-a"}); err != nil {
@@ -1749,8 +1749,9 @@ func TestSessionPoolRunnerClaimLifecycle(t *testing.T) {
 		t.Fatalf("claim status=%d body=%s", claimResult.Code, claimResult.Body.String())
 	}
 	var claim struct {
-		LeaseID      string `json:"lease_id"`
-		RuntimeToken string `json:"runtime_token"`
+		Allocation   core.Allocation `json:"allocation"`
+		LeaseID      string          `json:"lease_id"`
+		RuntimeToken string          `json:"runtime_token"`
 	}
 	decodeRecorder(t, claimResult, &claim)
 	if claim.LeaseID == "" || claim.RuntimeToken != "runtime-secret" {
@@ -1758,7 +1759,7 @@ func TestSessionPoolRunnerClaimLifecycle(t *testing.T) {
 	}
 
 	ackResult := callSessionPoolHandler(t, controller.AckRunnerAllocation, http.MethodPost, "/internal/session-runners/allocations/session-a/ack",
-		map[string]any{"lease_id": claim.LeaseID}, map[string]string{"sessionId": "session-a"},
+		map[string]any{"lease_id": claim.LeaseID, "allocation_id": claim.Allocation.AllocationID, "generation": claim.Allocation.Generation}, map[string]string{"sessionId": "session-a"},
 		map[string]string{"Authorization": "Bearer " + registered.RunnerToken, "X-Session-Runner-ID": "runner-a"})
 	if ackResult.Code != http.StatusOK {
 		t.Fatalf("ack status=%d body=%s", ackResult.Code, ackResult.Body.String())

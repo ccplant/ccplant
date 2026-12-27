@@ -184,20 +184,23 @@ func sessionAllocationSecretName(sessionID string) string {
 	return sessionAllocationSecretPrefix + sessionID
 }
 
-func (m *KubernetesSessionManager) getSessionAllocation(ctx context.Context, sessionID string) (*sessionallocation.AllocationRequest, error) {
-	sec, err := m.client.CoreV1().Secrets(m.namespace).Get(ctx, sessionAllocationSecretName(sessionID), metav1.GetOptions{})
-	if err != nil {
-		return nil, err
+func (m *KubernetesSessionManager) readAllocation(ctx context.Context, id string) (*sessionallocation.AllocationRequest, *corev1.Secret, error) {
+	if id == "" || ctx.Err() != nil {
+		return nil, nil, errAllocationConflict
 	}
-	data := sec.Data[sessionAllocationDataKey]
-	if len(data) == 0 {
-		return nil, fmt.Errorf("session allocation Secret %s has no %s", sec.Name, sessionAllocationDataKey)
+	sec, err := m.client.CoreV1().Secrets(m.namespace).Get(ctx, sessionAllocationSecretName(id), metav1.GetOptions{})
+	if err != nil {
+		return nil, nil, err
 	}
 	var req sessionallocation.AllocationRequest
-	if err := json.Unmarshal(data, &req); err != nil {
-		return nil, fmt.Errorf("decode session allocation: %w", err)
+	if json.Unmarshal(sec.Data[sessionAllocationDataKey], &req) != nil || req.SessionID != id || sec.Labels["agentapi.proxy/session-id"] != id || sec.Labels["agentapi.proxy/session-allocation"] != "true" || sec.Labels["agentapi.proxy/session-allocation-status"] != string(req.Status) || (sec.Labels["agentapi.proxy/external-session-manager-id"] != "") != (req.ManagerID != "") {
+		return nil, nil, errAllocationConflict
 	}
-	return &req, nil
+	return &req, sec, nil
+}
+func (m *KubernetesSessionManager) getSessionAllocation(ctx context.Context, id string) (*sessionallocation.AllocationRequest, error) {
+	req, _, err := m.readAllocation(ctx, id)
+	return req, err
 }
 
 // GetSessionAllocation returns the durable allocation request. Allocator
@@ -208,6 +211,16 @@ func (m *KubernetesSessionManager) GetSessionAllocation(ctx context.Context, ses
 }
 
 func (m *KubernetesSessionManager) saveSessionAllocation(ctx context.Context, req *sessionallocation.AllocationRequest) error {
+	if req == nil || req.SessionID == "" || ctx.Err() != nil {
+		return errAllocationConflict
+	}
+	if req.AllocationID == "" {
+		req.AllocationID = rand.Text()
+	}
+	req.Generation = 1
+	if req.Runtime != nil && req.Runtime.Generation > 0 {
+		req.Generation = req.Runtime.Generation
+	}
 	req.UpdatedAt = time.Now().UTC()
 	data, err := json.Marshal(req)
 	if err != nil {
@@ -243,46 +256,32 @@ func (m *KubernetesSessionManager) saveSessionAllocation(ctx context.Context, re
 		labels["agentapi.proxy/agent-type"] = req.Requirements.AgentType
 	}
 
-	sec, err := m.client.CoreV1().Secrets(m.namespace).Get(ctx, name, metav1.GetOptions{})
-	if apierrors.IsNotFound(err) {
-		sec = &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      name,
-				Namespace: m.namespace,
-				Labels:    labels,
-			},
-			Type: corev1.SecretTypeOpaque,
-			Data: map[string][]byte{sessionAllocationDataKey: data},
-		}
-		created, createErr := m.client.CoreV1().Secrets(m.namespace).Create(ctx, sec, metav1.CreateOptions{})
-		err = createErr
-		if err == nil {
-			m.updateAllocationInformer(created, req.Status)
-			m.invalidateSessionAllocationListCache()
-			m.invalidateSessionListCache("session allocation save")
-		}
-		return err
+	sec := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      name,
+			Namespace: m.namespace,
+			Labels:    labels,
+		},
+		Type: corev1.SecretTypeOpaque,
+		Data: map[string][]byte{sessionAllocationDataKey: data},
 	}
-	if err != nil {
-		return err
-	}
-	sec.Labels = labels
-	if sec.Data == nil {
-		sec.Data = make(map[string][]byte)
-	}
-	sec.Data[sessionAllocationDataKey] = data
-	updated, updateErr := m.client.CoreV1().Secrets(m.namespace).Update(ctx, sec, metav1.UpdateOptions{})
-	err = updateErr
+	created, createErr := m.client.CoreV1().Secrets(m.namespace).Create(ctx, sec, metav1.CreateOptions{})
+	err = createErr
 	if err == nil {
-		m.updateAllocationInformer(updated, req.Status)
+		m.updateAllocationInformer(created, req.Status)
 		m.invalidateSessionAllocationListCache()
 		m.invalidateSessionListCache("session allocation save")
 	}
 	return err
 }
 
-func (m *KubernetesSessionManager) deleteSessionAllocation(ctx context.Context, sessionID string) error {
-	err := m.client.CoreV1().Secrets(m.namespace).Delete(ctx, sessionAllocationSecretName(sessionID), metav1.DeleteOptions{})
+// Delete exactly the version seen by cancellation or returned by completion.
+func (m *KubernetesSessionManager) deleteSessionAllocation(ctx context.Context, sec *corev1.Secret) error {
+	sessionID := sec.Labels["agentapi.proxy/session-id"]
+	if ctx.Err() != nil || sessionID == "" || sec.Name != sessionAllocationSecretName(sessionID) {
+		return errAllocationConflict
+	}
+	err := m.client.CoreV1().Secrets(m.namespace).Delete(ctx, sec.Name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &sec.UID, ResourceVersion: &sec.ResourceVersion}})
 	if apierrors.IsNotFound(err) {
 		return nil
 	}
@@ -320,7 +319,7 @@ func (m *KubernetesSessionManager) deleteAllocationFromInformer(sessionID string
 // session yet. Allocating requests can otherwise become permanently orphaned
 // when their selected manager disappears after claiming them.
 func (m *KubernetesSessionManager) DeletePendingSessionAllocation(ctx context.Context, sessionID string) (bool, error) {
-	allocation, err := m.getSessionAllocation(ctx, sessionID)
+	allocation, sec, err := m.readAllocation(ctx, sessionID)
 	if apierrors.IsNotFound(err) {
 		return false, nil
 	}
@@ -330,7 +329,31 @@ func (m *KubernetesSessionManager) DeletePendingSessionAllocation(ctx context.Co
 	if allocation.Status != sessionallocation.StatusPending && allocation.Status != sessionallocation.StatusAllocating && allocation.Status != sessionallocation.StatusError {
 		return false, nil
 	}
-	if err := m.deleteSessionAllocation(ctx, sessionID); err != nil {
+	if allocation.ManagerID != "" {
+		// First fence completion. A failed CAS must not revoke the winning
+		// worker's provision request. A failed cleanup can retry from error.
+		if allocation.Status != sessionallocation.StatusError {
+			allocation.Status = sessionallocation.StatusError
+			allocation.Message = "allocation cancelled"
+			allocation.UpdatedAt = time.Now().UTC()
+			raw, err := json.Marshal(allocation)
+			if err != nil {
+				return false, err
+			}
+			sec.Data[sessionAllocationDataKey] = raw
+			sec.Labels["agentapi.proxy/session-allocation-status"] = string(allocation.Status)
+			sec, err = m.client.CoreV1().Secrets(m.namespace).Update(ctx, sec, metav1.UpdateOptions{})
+			if err != nil {
+				return false, err
+			}
+			m.updateAllocationInformer(sec, allocation.Status)
+			m.invalidateSessionAllocationListCache()
+		}
+		if err := m.revokeAllocationProvision(ctx, sessionID, allocation.AllocationID); err != nil {
+			return false, err
+		}
+	}
+	if err := m.deleteSessionAllocation(ctx, sec); err != nil {
 		return false, err
 	}
 	if err := m.notifySessionAllocation(ctx); err != nil {
@@ -387,12 +410,16 @@ func (m *KubernetesSessionManager) claimNextSessionAllocation(ctx context.Contex
 }
 
 func (m *KubernetesSessionManager) SubmitExternalSessionAllocation(ctx context.Context, managerID, sessionID string, settings *sessionsettings.SessionSettings, req *entities.RunServerRequest, runtime *sessionallocation.RuntimeBootstrap) error {
-	if err := m.CreateProvisionRequestFromSettings(ctx, sessionID, settings); err != nil {
+	if managerID == "" || sessionID == "" || req == nil || settings == nil || settings.Session.ID != "" && settings.Session.ID != sessionID {
+		return errAllocationConflict
+	}
+	id := rand.Text()
+	if err := m.createProvisionRequest(ctx, &ProvisionRequest{AllocationID: id, RequestID: sessionID + "-provision-" + rand.Text(), SessionID: sessionID, Type: provisionRequestType, Settings: settings, Status: "pending", UpdatedAt: time.Now().UTC()}); err != nil {
 		return fmt.Errorf("failed to create external provision request: %w", err)
 	}
 	allocation := &sessionallocation.AllocationRequest{
-		SessionID:         sessionID,
-		ManagerID:         managerID,
+		SessionID: sessionID,
+		ManagerID: managerID, AllocationID: id,
 		Request:           req,
 		ProvisionSettings: settings,
 		Status:            sessionallocation.StatusPending,
@@ -402,7 +429,9 @@ func (m *KubernetesSessionManager) SubmitExternalSessionAllocation(ctx context.C
 		RuntimeProfile:    m.ExternalRuntimeProfile(),
 	}
 	if err := m.saveSessionAllocation(ctx, allocation); err != nil {
-		_ = m.deleteProvisionRequest(context.Background(), sessionID)
+		if cleanupErr := m.revokeAllocationProvision(context.WithoutCancel(ctx), sessionID, id); cleanupErr != nil {
+			return errors.Join(err, cleanupErr)
+		}
 		return fmt.Errorf("failed to submit external session allocation: %w", err)
 	}
 	if err := m.notifySessionAllocation(ctx); err != nil {
@@ -461,53 +490,68 @@ func (m *KubernetesSessionManager) claimNextExternalSessionAllocation(ctx contex
 	return m.claimAllocationSettings(ctx, secrets, managerID)
 }
 
-func (m *KubernetesSessionManager) CompleteExternalSessionAllocation(ctx context.Context, sessionID string, result sessionallocation.AllocationResult) (*sessionallocation.AllocationRequest, error) {
-	req, err := m.getSessionAllocation(ctx, sessionID)
-	if err != nil {
-		return nil, err
-	}
-	if err := validateSessionAllocationCompletion(req, result); err != nil {
-		return nil, err
-	}
-	req.Status = result.Status
-	req.Message = result.Message
-	req.AllocatedSessionID = result.AllocatedSessionID
-	if err := m.saveSessionAllocation(ctx, req); err != nil {
-		return nil, err
-	}
-	if err := m.notifySessionAllocation(ctx); err != nil {
-		return nil, err
-	}
-	if result.Status != sessionallocation.StatusError {
-		if err := m.deleteSessionAllocation(context.Background(), sessionID); err != nil {
-			log.Printf("[EXTERNAL_SESSION_ALLOCATOR] Warning: failed to delete completed allocation %s: %v", sessionID, err)
-		}
-	}
-	return req, nil
+var errAllocationConflict = errors.New("allocation no longer matches claim")
+
+type completionGrant struct {
+	ctx      context.Context
+	session  string
+	external bool
+	result   sessionallocation.AllocationResult
 }
 
-func (m *KubernetesSessionManager) CompleteSessionAllocation(ctx context.Context, sessionID string, result sessionallocation.AllocationResult) (*sessionallocation.AllocationRequest, error) {
-	req, err := m.getSessionAllocation(ctx, sessionID)
+func (m *KubernetesSessionManager) CompleteExternalSessionAllocation(ctx context.Context, id string, r sessionallocation.AllocationResult) (*sessionallocation.AllocationRequest, error) {
+	return m.commitAllocationResult(completionGrant{ctx, id, true, r})
+}
+func (m *KubernetesSessionManager) CompleteSessionAllocation(ctx context.Context, id string, r sessionallocation.AllocationResult) (*sessionallocation.AllocationRequest, error) {
+	return m.commitAllocationResult(completionGrant{ctx, id, false, r})
+}
+func (m *KubernetesSessionManager) commitAllocationResult(g completionGrant) (*sessionallocation.AllocationRequest, error) {
+	if g.ctx == nil || g.external != (g.result.ManagerID != "") {
+		return nil, errAllocationConflict
+	}
+	req, sec, err := m.readAllocation(g.ctx, g.session)
 	if err != nil {
 		return nil, err
 	}
-	if err := validateSessionAllocationCompletion(req, result); err != nil {
+	if err := validateSessionAllocationCompletion(req, g.result); err != nil {
 		return nil, err
 	}
-	req.Status = result.Status
-	req.Message = result.Message
-	req.AllocatedSessionID = result.AllocatedSessionID
-	if err := m.saveSessionAllocation(ctx, req); err != nil {
+	if !g.result.MatchesClaim(req) {
+		return nil, errAllocationConflict
+	}
+	req.Status, req.Message, req.AllocatedSessionID = g.result.Status, g.result.Message, g.result.AllocatedSessionID
+	req.UpdatedAt = time.Now().UTC()
+	raw, err := json.Marshal(req)
+	if err != nil {
 		return nil, err
 	}
-	if err := m.notifySessionAllocation(ctx); err != nil {
+	sec.Data[sessionAllocationDataKey] = raw
+	sec.Labels["agentapi.proxy/session-allocation-status"] = string(req.Status)
+	saved, err := m.client.CoreV1().Secrets(m.namespace).Update(g.ctx, sec, metav1.UpdateOptions{})
+	if err != nil {
 		return nil, err
 	}
-	if result.Status != sessionallocation.StatusError {
-		if err := m.deleteSessionAllocation(context.Background(), sessionID); err != nil {
-			log.Printf("[SESSION_ALLOCATOR] Warning: failed to delete completed allocation %s: %v", sessionID, err)
+	m.updateAllocationInformer(saved, req.Status)
+	m.invalidateSessionAllocationListCache()
+	m.invalidateSessionListCache("session allocation completion")
+	if g.external && g.result.Status == sessionallocation.StatusError {
+		if err := m.revokeAllocationProvision(g.ctx, g.session, req.AllocationID); err != nil {
+			return nil, err
 		}
 	}
+
+	if err := m.notifySessionAllocation(g.ctx); err != nil {
+		return nil, err
+	}
+	if req.Status == sessionallocation.StatusAssigned {
+		if err := m.deleteSessionAllocation(context.WithoutCancel(g.ctx), saved); err != nil {
+			log.Printf("[SESSION_ALLOCATOR] completed allocation cleanup failed for %s", g.session)
+		}
+	}
+	req.ProvisionSettings = nil
+	req.Runtime = nil
+	req.WebhookPayload = nil
+	req.RuntimeProfile = nil
 	return req, nil
 }
 
@@ -587,13 +631,20 @@ func (m *KubernetesSessionManager) claimAllocationSettings(ctx context.Context, 
 			}
 			return nil, false, err
 		}
-		return &req, true, nil
+		current, err := m.getSessionAllocation(ctx, id)
+		if err != nil {
+			return nil, false, err
+		}
+		if current.Status != sessionallocation.StatusAllocating || current.ManagerID != manager || current.AllocationID != req.AllocationID || current.Generation != req.Generation {
+			return nil, false, errAllocationConflict
+		}
+		return current, true, nil
 	}
 	return nil, false, nil
 }
 
 func (m *KubernetesSessionManager) commitAllocationSettings(g allocationSettingsGrant, sec *corev1.Secret, req *sessionallocation.AllocationRequest) error {
-	if g.ctx == nil || g.session == "" || req.SessionID != g.session || req.ManagerID != g.manager || sec.ResourceVersion != g.version || sec.Name != sessionAllocationSecretName(g.session) || req.Status != sessionallocation.StatusPending {
+	if g.ctx == nil || g.ctx.Err() != nil || g.session == "" || req.SessionID != g.session || req.ManagerID != g.manager || sec.ResourceVersion != g.version || sec.Name != sessionAllocationSecretName(g.session) || req.Status != sessionallocation.StatusPending {
 		return fmt.Errorf("invalid allocation grant")
 	}
 	if settings := req.ProvisionSettings; settings != nil {
@@ -603,6 +654,13 @@ func (m *KubernetesSessionManager) commitAllocationSettings(g allocationSettings
 		if parent := settings.ParentRuntime; parent != nil && parent.Enabled && (parent.SessionID != g.session || req.Runtime != nil && parent.Generation != g.generation) {
 			return fmt.Errorf("allocation runtime mismatch")
 		}
+	}
+	// Legacy pending rows acquire a fresh identity at their first claim.
+	if req.AllocationID == "" {
+		req.AllocationID = rand.Text()
+	}
+	if req.Generation <= 0 {
+		req.Generation = max(int64(1), g.generation)
 	}
 	req.Status = sessionallocation.StatusAllocating
 	req.UpdatedAt = time.Now().UTC()

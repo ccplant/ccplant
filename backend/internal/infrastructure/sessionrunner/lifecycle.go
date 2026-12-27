@@ -134,7 +134,7 @@ func (s *Store) changeRunnerStatusOrAlready(ctx context.Context, id string, from
 func (s *Store) RequeueUnstarted(ctx context.Context, id, runnerID string, generation int64) (*core.Allocation, error) {
 	var a core.Allocation
 	err := s.mutate(ctx, allocationName(id), &a, func() error {
-		if a.RunnerID != runnerID || a.Generation != generation || (a.Status != core.AllocationLeased && a.Status != core.AllocationClaimed) {
+		if !core.RecoveryMatches(ctx, &a) || a.SessionID != id || a.RunnerID != runnerID || a.Generation != generation || (a.Status != core.AllocationLeased && a.Status != core.AllocationClaimed) {
 			return core.ErrConflict
 		}
 		token, err := randomToken(32)
@@ -147,6 +147,7 @@ func (s *Store) RequeueUnstarted(ctx context.Context, id, runnerID string, gener
 		a.Generation++
 		a.Status = core.AllocationPending
 		a.ManagerID = ""
+		a.RunnerRegistration = ""
 		a.RunnerID = ""
 		a.LeaseID = ""
 		a.LeaseExpiresAt = time.Time{}

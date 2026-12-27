@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
+	runnercore "github.com/takutakahashi/agentapi-proxy/internal/core/sessionrunner"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/settingsaccess"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
@@ -37,6 +38,7 @@ type sessionSecretManager interface {
 }
 
 type SessionSecretController struct {
+	runners   runnercore.Store
 	client    kubernetes.Interface
 	namespace string
 	manager   sessionSecretManager
@@ -543,4 +545,9 @@ func oneTimeSecretName(sessionID, id string) string {
 func oneTimeSecretSessionLabel(sessionID string) string {
 	digest := sha256.Sum256([]byte(sessionID))
 	return hex.EncodeToString(digest[:16])
+}
+
+func (c *SessionSecretController) WithRunnerStore(runners runnercore.Store) *SessionSecretController {
+	c.runners = runners
+	return c
 }

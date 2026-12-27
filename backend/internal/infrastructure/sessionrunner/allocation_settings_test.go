@@ -102,7 +102,7 @@ func TestAllocationSettingsAreStoredOutsideTheAllocationRecord(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, settings, fetched.ProvisionSettings)
 
-	claimed, found, err := s.ClaimNext(ctx, "pool", "runner", time.Minute)
+	claimed, found, err := s.ClaimNext(testRunnerClaim(ctx, s, "runner"), "pool", "runner", time.Minute)
 	require.NoError(t, err)
 	require.True(t, found)
 	require.Equal(t, settings, claimed.ProvisionSettings)
@@ -118,8 +118,8 @@ func TestAllocationSettingsAreStoredOutsideTheAllocationRecord(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, settings, unchanged.ProvisionSettings)
 
-	require.NoError(t, s.DeleteAllocation(ctx, "session"))
-	leftover, err := s.loadAllocationSettings(ctx, "session")
+	require.NoError(t, s.DeleteAllocation(testObservation(ctx, s, "session", false), "session"))
+	leftover, err := s.loadAllocationSettings(ctx, settingsRef(unchanged))
 	require.NoError(t, err)
 	require.Nil(t, leftover)
 }
@@ -225,13 +225,13 @@ func TestLegacyInlineAllocationIsSplitWhenClaimed(t *testing.T) {
 	writeLegacyAllocation(t, s, &core.Allocation{SessionID: "session", Pool: "pool", Status: core.AllocationPending, Generation: 1,
 		CreatedAt: time.Now().UTC(), ProvisionSettings: settings})
 
-	claimed, found, err := s.ClaimNext(ctx, "pool", "runner", time.Minute)
+	claimed, found, err := s.ClaimNext(testRunnerClaim(ctx, s, "runner"), "pool", "runner", time.Minute)
 	require.NoError(t, err)
 	require.True(t, found)
 	require.Equal(t, settings, claimed.ProvisionSettings)
 	require.Empty(t, storedAllocation(t, s, "session").ProvisionSettings)
 
-	requeued, err := s.RequeueUnstarted(ctx, "session", "runner", claimed.Generation)
+	requeued, err := s.RequeueUnstarted(testObservation(ctx, s, "session", true), "session", "runner", claimed.Generation)
 	require.NoError(t, err)
 	require.Equal(t, settings, requeued.ProvisionSettings)
 }
@@ -310,4 +310,18 @@ func TestMeasureManagerAllocationList(t *testing.T) {
 		t.Logf("allocations=%d settings=%dKB  before(2 full reads)=%s  after(1 light read)=%s  speedup=%.0fx  single settings read=%s",
 			count, settingsBytes/1024, before.Round(time.Millisecond), after.Round(100*time.Microsecond), float64(before)/float64(after), single.Round(100*time.Microsecond))
 	}
+}
+
+func TestAllocationSettingsConflictPreservesPreviousVersion(t *testing.T) {
+	ctx := context.Background()
+	backend := &versionedMemoryStore{records: make(map[string]kvstore.Record)}
+	flaky := &failAllocationUpdateStore{Store: backend}
+	s := NewStore(flaky, "test")
+	settings := testProvisionSettings(t, "owner", 1024)
+	require.NoError(t, s.Enqueue(ctx, &core.Allocation{SessionID: "session", Pool: "pool", ProvisionSettings: settings}))
+	flaky.remaining = 5
+	require.ErrorIs(t, s.UpdateProvisionSettings(ctx, "session", testProvisionSettings(t, "replacement", 1024)), core.ErrConflict)
+	current, err := s.GetAllocation(ctx, "session")
+	require.NoError(t, err)
+	require.Equal(t, settings, current.ProvisionSettings)
 }

@@ -25,6 +25,15 @@ type runnerInventoryItem struct {
 // one live allocation has exactly one runner owner and both records converge
 // to running before the session is exposed as active.
 func TestRunnerAllocationCoordination(t *testing.T) {
+	runLiveAllocation(t, false)
+}
+
+func TestAllocationGrantBoundary(t *testing.T) {
+	runLiveAllocation(t, true)
+}
+
+func runLiveAllocation(t *testing.T, checkGrants bool) {
+	t.Helper()
 	if !strings.EqualFold(os.Getenv("E2E_PARAM_LIVE_SESSION"), "true") {
 		t.Skip("set E2E_PARAM_LIVE_SESSION=true to allocate a real Kubernetes session")
 	}
@@ -63,6 +72,17 @@ func TestRunnerAllocationCoordination(t *testing.T) {
 	waitForSessionStatus(t, c, tag, created.SessionID, 4*time.Minute, "active", "running", "stable")
 	waitForSingleRunningOwner(t, c, created.SessionID, pool, 90*time.Second)
 
+	if checkGrants {
+		owners := runnerOwners(t, c, created.SessionID)
+		if len(owners) != 1 {
+			t.Fatal("missing current runner")
+		}
+		checkAllocationBoundary(t, c, created.SessionID, owners[0].ID)
+		current := runnerOwners(t, c, created.SessionID)
+		if len(current) != 1 || current[0].ID != owners[0].ID || current[0].Status != "running" {
+			t.Fatal("denied result changed allocation")
+		}
+	}
 	deleteAndWaitForNoRunnerOwner(t, c, sessionPath, created.SessionID, 2*time.Minute)
 	deleted = true
 }
@@ -125,5 +145,65 @@ func deleteAndWaitForNoRunnerOwner(t *testing.T, c *apitest.Client, sessionPath,
 			t.Fatalf("deleted session %s still owns runners: %+v", sessionID, owners)
 		}
 		time.Sleep(2 * time.Second)
+	}
+}
+
+func checkAllocationBoundary(t *testing.T, c *apitest.Client, session, owner string) {
+	t.Helper()
+	base := "/internal/session-runners/allocations/"
+	result := map[string]any{"lease_id": "invalid", "generation": 1, "allocation_id": "wrong"}
+	generic, _ := userFileToken(t, c, "", "session:read", "session:create")
+	for _, caller := range []*apitest.Client{generic, c} {
+		request(t, caller, http.MethodGet, base+"next?wait=0", nil, nil, http.StatusUnauthorized, http.StatusForbidden)
+		for _, action := range []string{"ack", "fail"} {
+			request(t, caller, http.MethodPost, base+url.PathEscape(session)+"/"+action, result, nil, http.StatusUnauthorized, http.StatusForbidden)
+		}
+	}
+	name := "allocation-grant-" + apitest.UniqueName()
+	var pending struct {
+		Manager struct {
+			ID string `json:"id"`
+		} `json:"manager"`
+		RegistrationToken string `json:"registration_token"`
+	}
+	request(t, c, http.MethodPost, "/session-managers/registration-tokens", map[string]string{
+		"name": name, "scope": "user",
+	}, &pending, http.StatusCreated)
+	managerPath := "/session-managers/" + url.PathEscape(pending.Manager.ID)
+	t.Cleanup(func() {
+		request(t, c, http.MethodDelete, managerPath, nil, nil, http.StatusNoContent, http.StatusNotFound)
+	})
+	var enrolled struct {
+		ConnectionToken string `json:"connection_token"`
+	}
+	request(t, c, http.MethodPost, "/session-managers/enroll", map[string]string{
+		"instance_id": name, "registration_token": pending.RegistrationToken,
+	}, &enrolled, http.StatusOK)
+
+	poolPath := "/session-pools/" + url.PathEscape(name)
+	request(t, c, http.MethodPost, "/session-pools", map[string]string{"name": name}, nil, http.StatusCreated)
+	t.Cleanup(func() {
+		request(t, c, http.MethodDelete, poolPath, nil, nil, http.StatusNoContent, http.StatusNotFound)
+	})
+	request(t, c, http.MethodPost, poolPath+"/suppliers/"+url.PathEscape(pending.Manager.ID), map[string]any{
+		"min_idle": 0, "max_runners": 1, "enabled": true,
+	}, nil, http.StatusCreated)
+	var registered struct {
+		RunnerToken string `json:"runner_token"`
+		Runner      struct {
+			LastSeen time.Time `json:"last_seen"`
+		} `json:"runner"`
+	}
+	managerRunnerRequest(t, c, enrolled.ConnectionToken, pending.Manager.ID, "", http.MethodPost,
+		"/internal/session-runners/register", map[string]string{"runner_id": name, "pool": name}, &registered, http.StatusCreated)
+
+	t.Cleanup(func() {
+		request(t, c, http.MethodDelete, "/admin/session-runners/"+url.PathEscape(name)+"?manager_id="+url.QueryEscape(pending.Manager.ID), nil, nil, http.StatusNoContent, http.StatusNotFound)
+	})
+	for _, credential := range []string{enrolled.ConnectionToken, registered.RunnerToken} {
+		managerRunnerRequest(t, c, credential, "", owner, http.MethodGet, base+"next?wait=0", nil, nil, http.StatusUnauthorized, http.StatusForbidden)
+	}
+	for _, action := range []string{"ack", "fail"} {
+		managerRunnerRequest(t, c, registered.RunnerToken, "", name, http.MethodPost, base+url.PathEscape(session)+"/"+action, result, nil, http.StatusConflict, http.StatusForbidden)
 	}
 }

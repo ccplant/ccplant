@@ -168,6 +168,7 @@ func localPullProxyAddress(client *http.Client, target string) (string, bool, er
 
 type runnerClaimResponse struct {
 	Allocation struct {
+		AllocationID     string          `json:"allocation_id"`
 		SessionID        string          `json:"session_id"`
 		ManagerID        string          `json:"manager_id"`
 		Generation       int64           `json:"generation"`
@@ -204,7 +205,7 @@ func runRunnerClaimClient(ctx context.Context, srv *Server, client *http.Client,
 			continue
 		}
 		if claim.Settings == nil || claim.RuntimeToken == "" || claim.Allocation.SessionID == "" {
-			_ = failRunnerClaim(ctx, client, cfg, claim.Allocation.SessionID, claim.LeaseID)
+			_ = failRunnerClaim(ctx, client, cfg, claim.Allocation.SessionID, claim.LeaseID, claim.Allocation.AllocationID, claim.Allocation.Generation)
 			continue
 		}
 		applyRunnerClaimParent(claim, cfg.ProxyURL)
@@ -214,12 +215,12 @@ func runRunnerClaimClient(ctx context.Context, srv *Server, client *http.Client,
 			err := markPoolStockClaimedWithRetry(adoptCtx, client, cfg, claim.Settings)
 			cancel()
 			if err != nil {
-				_ = failRunnerClaim(ctx, client, cfg, claim.Allocation.SessionID, claim.LeaseID)
+				_ = failRunnerClaim(ctx, client, cfg, claim.Allocation.SessionID, claim.LeaseID, claim.Allocation.AllocationID, claim.Allocation.Generation)
 				return fmt.Errorf("adopt workload identity runner: %w", err)
 			}
 		}
 		go runDirectRuntimeClient(ctx, client.Transport, claim.Settings.ParentRuntime, cfg.RunnerID, srv.port)
-		if err := ackRunnerClaim(ctx, client, cfg, claim.Allocation.SessionID, claim.LeaseID); err != nil {
+		if err := ackRunnerClaim(ctx, client, cfg, claim.Allocation.SessionID, claim.LeaseID, claim.Allocation.AllocationID, claim.Allocation.Generation); err != nil {
 			return fmt.Errorf("ack runner claim: %w", err)
 		}
 		if !boundIdentity {
@@ -270,12 +271,12 @@ func pollRunnerClaim(ctx context.Context, client *http.Client, cfg PullClientCon
 	return &result, status == http.StatusOK && err == nil, err
 }
 
-func ackRunnerClaim(ctx context.Context, client *http.Client, cfg PullClientConfig, sessionID, leaseID string) error {
-	return postRunnerJSON(ctx, client, cfg, "/internal/session-runners/allocations/"+url.PathEscape(sessionID)+"/ack", map[string]string{"lease_id": leaseID})
+func ackRunnerClaim(ctx context.Context, client *http.Client, cfg PullClientConfig, sessionID, leaseID, allocationID string, generation int64) error {
+	return postRunnerJSON(ctx, client, cfg, "/internal/session-runners/allocations/"+url.PathEscape(sessionID)+"/ack", map[string]any{"allocation_id": allocationID, "generation": generation, "lease_id": leaseID})
 }
 
-func failRunnerClaim(ctx context.Context, client *http.Client, cfg PullClientConfig, sessionID, leaseID string) error {
-	return postRunnerJSON(ctx, client, cfg, "/internal/session-runners/allocations/"+url.PathEscape(sessionID)+"/fail", map[string]string{"lease_id": leaseID})
+func failRunnerClaim(ctx context.Context, client *http.Client, cfg PullClientConfig, sessionID, leaseID, allocationID string, generation int64) error {
+	return postRunnerJSON(ctx, client, cfg, "/internal/session-runners/allocations/"+url.PathEscape(sessionID)+"/fail", map[string]any{"allocation_id": allocationID, "generation": generation, "lease_id": leaseID})
 }
 
 func postRunnerJSON(ctx context.Context, client *http.Client, cfg PullClientConfig, path string, body any) error {
