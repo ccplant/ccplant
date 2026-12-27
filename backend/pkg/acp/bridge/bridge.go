@@ -94,6 +94,8 @@ type Bridge struct {
 
 	subsMu       sync.Mutex
 	subs         []*subscriber
+	gatewayMu    sync.Mutex
+	gateway      gatewayChallenge
 	elicitations map[string]*pendingElicitation // guarded by subsMu
 
 	// Message history: every broadcast message is appended so that reconnecting
@@ -1045,6 +1047,11 @@ func (b *Bridge) handlePermissionRequest(req acp.PermissionRequest) {
 func (b *Bridge) SendPrompt(clientID json.RawMessage, prompt []acp.ContentBlock) error {
 	b.forkMu.Lock()
 	defer b.forkMu.Unlock()
+	b.gatewayMu.Lock()
+	defer b.gatewayMu.Unlock()
+	if b.gateway.Status == "submitting" {
+		return fmt.Errorf("gateway authentication is in progress")
+	}
 	promptCtx := b.serverCtx
 	bridgeRunning := promptCtx != nil
 	if !bridgeRunning {

@@ -3,13 +3,12 @@ package bridge
 import (
 	"encoding/json"
 	"strings"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/takutakahashi/agentapi-proxy/pkg/acp"
+	"github.com/takutakahashi/agentapi-proxy/pkg/acp/internal/terminaltext"
 )
 
-const maxTerminalOutput = 64 * 1024
+const maxTerminalOutput = terminaltext.MaxOutputBytes
 
 type terminalReport struct {
 	ID       string  `json:"terminal_id"`
@@ -64,7 +63,7 @@ type terminalState struct {
 	exited    bool
 	truncated bool
 	output    strings.Builder
-	escape    escapeState
+	escape    terminaltext.Sanitizer
 }
 
 func (state *terminalState) apply(update *acp.SessionUpdate, metadata terminalMetadata, finished bool) {
@@ -85,10 +84,10 @@ func (state *terminalState) apply(update *acp.SessionUpdate, metadata terminalMe
 		}
 	}
 	if input.Command != "" {
-		state.command = cleanTerminalLabel(input.Command)
+		state.command = terminaltext.CleanLabel(input.Command)
 	}
 	if input.Cwd != "" {
-		state.cwd = cleanTerminalLabel(input.Cwd)
+		state.cwd = terminaltext.CleanLabel(input.Cwd)
 	}
 
 	event := acp.TerminalOutput{ID: state.id, Command: state.command, Cwd: state.cwd}
@@ -101,7 +100,7 @@ func (state *terminalState) apply(update *acp.SessionUpdate, metadata terminalMe
 		case "stdout", "stderr", "combined":
 			event.Stream = chunk.Stream
 		}
-		event.Data, event.Truncated = state.escape.clean(chunk.Data, maxTerminalOutput-state.output.Len())
+		event.Data, event.Truncated = state.escape.Clean(chunk.Data, maxTerminalOutput-state.output.Len())
 		state.truncated = state.truncated || event.Truncated
 		state.output.WriteString(event.Data)
 	}
@@ -109,7 +108,7 @@ func (state *terminalState) apply(update *acp.SessionUpdate, metadata terminalMe
 		state.exited = true
 		state.exitCode = exit.ExitCode
 		if exit.Signal != nil {
-			signal := cleanTerminalLabel(*exit.Signal)
+			signal := terminaltext.CleanLabel(*exit.Signal)
 			state.signal = &signal
 		}
 	}
@@ -119,80 +118,4 @@ func (state *terminalState) apply(update *acp.SessionUpdate, metadata terminalMe
 		event.Output = state.output.String()
 	}
 	update.Terminal = &event
-}
-
-func cleanTerminalLabel(value string) string {
-	var escape escapeState
-	clean, _ := escape.clean(value, 4096)
-	return clean
-}
-
-type escapeState uint8
-
-const (
-	terminalText escapeState = iota
-	terminalEscape
-	terminalIntermediate
-	terminalCSI
-	terminalString
-	terminalStringEscape
-)
-
-// Escape state survives chunk boundaries, including OSC hyperlinks and
-// sequences split immediately after ESC.
-func (state *escapeState) clean(input string, budget int) (string, bool) {
-	var result strings.Builder
-	for _, r := range input {
-		switch *state {
-		case terminalText:
-			switch r {
-			case 0x1b:
-				*state = terminalEscape
-			case 0x9b:
-				*state = terminalCSI
-			case 0x90, 0x98, 0x9d, 0x9e, 0x9f:
-				*state = terminalString
-			default:
-				if !unicode.IsControl(r) || r == '\n' || r == '\t' {
-					if result.Len()+utf8.RuneLen(r) > budget {
-						return result.String(), true
-					}
-					result.WriteRune(r)
-				}
-			}
-		case terminalEscape:
-			switch {
-			case r == '[':
-				*state = terminalCSI
-			case r == ']' || r == 'P' || r == 'X' || r == '^' || r == '_':
-				*state = terminalString
-			case r >= 0x20 && r <= 0x2f:
-				*state = terminalIntermediate
-			default:
-				*state = terminalText
-			}
-		case terminalCSI:
-			if r >= 0x40 && r <= 0x7e {
-				*state = terminalText
-			}
-		case terminalIntermediate:
-			if r >= 0x30 {
-				*state = terminalText
-			}
-		case terminalString:
-			switch r {
-			case 0x07, 0x9c:
-				*state = terminalText
-			case 0x1b:
-				*state = terminalStringEscape
-			}
-		case terminalStringEscape:
-			if r == '\\' {
-				*state = terminalText
-			} else {
-				*state = terminalString
-			}
-		}
-	}
-	return result.String(), false
 }

@@ -626,7 +626,7 @@ describe('AgentAPIProxyClient ACP SSE cursor', () => {
     }, 7);
 
     const source = FakeEventSource.instances[0];
-    expect(source.url).toBe('http://proxy.example.test/session-1/sse?lastEventId=7');
+    expect(source.url).toBe('http://proxy.example.test/session-1/sse?view=browser&lastEventId=7');
     const payload = JSON.stringify({
       jsonrpc: '2.0',
       method: 'session/update',
@@ -759,7 +759,7 @@ describe('AgentAPIProxyClient ACP initialization subscription', () => {
       onPermission: vi.fn(),
       onError: vi.fn(),
     });
-    expect(FakeEventSource.instance.url).toBe('/api/v1/session-1/sse');
+    expect(FakeEventSource.instance.url).toBe('/api/v1/session-1/sse?view=browser');
     FakeEventSource.instance.onopen?.();
 
     await expect(subscription.opened).resolves.toBe(true);

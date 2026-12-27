@@ -1033,6 +1033,17 @@ scenarios:
       live_session: true
       pool: ""
       claude_session_profile_id: ""
+  - id: api.session.acp-gateway-auth
+    category: session
+    description: 実 ACP adapter の gateway 認証の対応差、再接続、取消、期限、完了と資格情報の非露出を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestACPGatewayAuth
+    timeout: 28m
+    capabilities: [external-session-manager, kubernetes-session-inspection]
+    parameters:
+      live_session: true
+      pool: ""
   - id: api.session.acp-session-index
     category: session
     description: ACP AIR のセッション索引、ページング、改名、アーカイブ、購読、Pi の除外と更新権限を検証する
@@ -1981,6 +1992,22 @@ scenarios:
     tag: "@acp-air-terminal"
     timeout: 60s
     capabilities: [chromium]
+  - id: frontend.session.acp-v2-display-terminal
+    category: session
+    description: ACP v2 の表示専用ターミナルのツール紐付け、出力差し替え、終了後の追記、破棄、再読み込みを検証する
+    kind: playwright
+    tag: "@acp-v2-display-terminal"
+    timeout: 60s
+    capabilities: [chromium]
+  - id: frontend.session.acp-v2-terminal-live
+    category: session
+    description: Preview runner 上の ACP v2 runtime から、通常のセッションルート経由でターミナルの作成・更新・出力・破棄・再接続をブラウザーで検証する
+    kind: playwright
+    tag: "@acp-v2-terminal-live"
+    timeout: 6m
+    capabilities: [chromium, external-session-manager]
+    parameters:
+      pool: ""
   - id: frontend.session.acp-air-model-catalog
     category: session
     description: AIR 既知モデルの表示名、利用可能な選択肢、未知モデル、再読み込み時の更新を検証する

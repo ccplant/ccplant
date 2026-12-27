@@ -13,6 +13,7 @@ import (
 
 // ClientCapabilities describes what the client supports.
 type ClientCapabilities struct {
+	Auth        *ClientAuthCapabilities  `json:"auth,omitempty"`
 	Subagents   *struct{}                `json:"subagents,omitempty"`
 	Elicitation *ElicitationCapabilities `json:"elicitation,omitempty"`
 	// Filesystem access (fs/read_text_file, fs/write_text_file)
