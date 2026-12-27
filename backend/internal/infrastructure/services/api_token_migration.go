@@ -183,6 +183,7 @@ func migratedPermissions(perms []entities.Permission, personal bool) []entities.
 	perms = entities.StripLegacyMemoryPermissions(perms)
 	perms = entities.InheritLegacySharePermissions(perms)
 	perms = entities.InheritLegacyTeamPermissions(perms, false)
+	perms = entities.InheritLegacyMembershipPermissions(perms, false)
 	perms = entities.InheritLegacyStoragePermissions(perms)
 	perms = entities.InheritLegacyProfilePermissions(perms)
 	if personal {

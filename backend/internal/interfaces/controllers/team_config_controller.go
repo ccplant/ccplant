@@ -165,7 +165,13 @@ func (c *TeamConfigController) Delete(ctx echo.Context) error {
 		return err
 	}
 	if c.membershipRepo != nil {
-		_ = c.membershipRepo.Delete(ctx.Request().Context(), team.PrincipalID())
+		mutation, ok := grant.Mutation(ctx.Request().Context(), entities.PermissionTeamDelete, team)
+		if !ok {
+			return teamDenied()
+		}
+		if err := c.membershipRepo.Delete(ctx.Request().Context(), team, mutation); err != nil {
+			return echo.ErrServiceUnavailable
+		}
 	}
 	return ctx.NoContent(http.StatusNoContent)
 }
@@ -273,33 +279,6 @@ func (c *TeamConfigController) commit(ctx context.Context, g auth.TeamGrant, op 
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to commit team").SetInternal(err)
 	}
 	return nil
-}
-
-func canManageTeam(authz *auth.AuthorizationContext, team *entities.TeamConfig) bool {
-	if len(team.OwnerIDs()) == 0 {
-		return canAccessTeamConfig(authz, team)
-	}
-	return authz != nil && (authz.TeamScope.IsAdmin ||
-		(authz.User != nil && team.IsOwner(string(authz.User.ID()))))
-}
-
-func canAccessTeamConfig(authz *auth.AuthorizationContext, team *entities.TeamConfig) bool {
-	if authz == nil {
-		return false
-	}
-	principalID := strings.TrimSpace(team.PrincipalID())
-	if authz.TeamScope.IsAdmin || authz.CanAccessTeam(team.TeamID()) || (principalID != "" && authz.CanAccessTeam(principalID)) ||
-		(authz.User != nil && team.IsOwner(string(authz.User.ID()))) {
-		return true
-	}
-	for _, binding := range team.ExternalTeams() {
-		for _, memberTeam := range authz.TeamScope.Teams {
-			if strings.EqualFold(strings.TrimSpace(memberTeam), binding.GitHubTeam()) {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 func bindingKey(binding entities.ExternalTeamBinding) string {

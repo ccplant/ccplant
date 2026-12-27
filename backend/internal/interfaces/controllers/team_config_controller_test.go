@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/labstack/echo/v4"
@@ -237,4 +238,59 @@ func (r *teamConfigControllerRepo) CommitTeam(ctx context.Context, m auth.TeamMu
 		return r.Delete(ctx, t.TeamID())
 	}
 	return r.Save(ctx, t)
+}
+func canManageTeam(authz *auth.AuthorizationContext, team *entities.TeamConfig) bool {
+	if len(team.OwnerIDs()) == 0 {
+		return canAccessTeamConfig(authz, team)
+	}
+	return authz != nil && (authz.TeamScope.IsAdmin ||
+		(authz.User != nil && team.IsOwner(string(authz.User.ID()))))
+}
+
+func canAccessTeamConfig(authz *auth.AuthorizationContext, team *entities.TeamConfig) bool {
+	if authz == nil {
+		return false
+	}
+	principalID := strings.TrimSpace(team.PrincipalID())
+	if authz.TeamScope.IsAdmin || authz.CanAccessTeam(team.TeamID()) || (principalID != "" && authz.CanAccessTeam(principalID)) ||
+		(authz.User != nil && team.IsOwner(string(authz.User.ID()))) {
+		return true
+	}
+	for _, binding := range team.ExternalTeams() {
+		for _, memberTeam := range authz.TeamScope.Teams {
+			if strings.EqualFold(strings.TrimSpace(memberTeam), binding.GitHubTeam()) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func TestTeamMembershipScopeParity(t *testing.T) {
+	for _, owners := range [][]string{nil, {"owner"}} {
+		team := entities.NewTeamConfig("team-test", nil, nil)
+		team.SetPrincipalID("team-test")
+		team.SetOwnerIDs(owners)
+		team.SetExternalTeams([]entities.ExternalTeamBinding{{Organization: "org", TeamSlug: "team"}})
+		for _, tc := range []struct {
+			id    string
+			teams []string
+			admin bool
+		}{
+			{"owner", nil, false}, {"outsider", nil, false}, {"member", []string{"team-test"}, false}, {"mapped", []string{"org/team"}, false}, {"admin", nil, true},
+		} {
+			user := entities.NewUser(entities.UserID(tc.id), entities.UserTypeRegular, tc.id)
+			user.SetResolvedTeamIDs(tc.teams)
+			if tc.admin {
+				require.NoError(t, user.SetRoles([]entities.Role{entities.RoleAdmin}))
+			}
+			ctx := echo.New().NewContext(httptest.NewRequest(http.MethodGet, "/", nil), httptest.NewRecorder())
+			authenticateSecretRequest(t, ctx, user)
+			prev := auth.GetAuthorizationContext(ctx)
+			_, read := auth.AuthorizeMembership[auth.MembershipRead](ctx.Request().Context(), team, nil)
+			_, syncOK := auth.AuthorizeMembership[auth.MembershipSync](ctx.Request().Context(), team, nil)
+			require.Equal(t, canAccessTeamConfig(prev, team), read, tc.id)
+			require.Equal(t, canManageTeam(prev, team), syncOK, tc.id)
+		}
+	}
 }

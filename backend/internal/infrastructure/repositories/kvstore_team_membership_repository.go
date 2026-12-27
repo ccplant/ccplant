@@ -13,6 +13,7 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/kvstore"
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/services"
 	ports "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 )
 
 const (
@@ -90,6 +91,9 @@ func (r *KVStoreTeamMembershipRepository) list(ctx context.Context, selector str
 
 func (r *KVStoreTeamMembershipRepository) AcquireSync(ctx context.Context, teamPrincipalID, operationID string, now time.Time) (*entities.TeamMembershipSnapshot, error) {
 	now = now.UTC()
+	if teamPrincipalID == "" || operationID == "" || ctx.Err() != nil {
+		return nil, ports.ErrTeamSyncConflict
+	}
 	record, err := r.store.Get(ctx, kvstore.KindSecret, r.namespace, r.recordName(teamPrincipalID))
 	if errors.Is(err, kvstore.ErrNotFound) {
 		snapshot := &entities.TeamMembershipSnapshot{SchemaVersion: 1, TeamPrincipalID: teamPrincipalID, ExternalMembers: []entities.ExternalTeamMember{}, Members: []entities.TeamMember{}, LastStartedAt: now, LeaseUntil: now.Add(teamMembershipLeaseDuration), OperationID: operationID}
@@ -108,6 +112,9 @@ func (r *KVStoreTeamMembershipRepository) AcquireSync(ctx context.Context, teamP
 	snapshot, err := decodeTeamMembershipRecord(record)
 	if err != nil {
 		return nil, err
+	}
+	if snapshot.TeamPrincipalID != teamPrincipalID || operationID == "" {
+		return nil, ports.ErrTeamSyncConflict
 	}
 	if snapshot.OperationID != "" && snapshot.LeaseUntil.After(now) {
 		return nil, ports.ErrTeamSyncInProgress
@@ -136,11 +143,12 @@ func (r *KVStoreTeamMembershipRepository) Replace(ctx context.Context, snapshot 
 	if err != nil {
 		return err
 	}
-	if current.OperationID != operationID {
+	if operationID == "" || current.TeamPrincipalID != snapshot.TeamPrincipalID || current.OperationID != operationID || !current.LeaseUntil.After(time.Now()) || !current.LeaseUntil.After(snapshot.SyncedAt) || snapshot.SyncedAt.Before(current.LastStartedAt) {
 		return ports.ErrTeamSyncConflict
 	}
 	snapshot.SchemaVersion = 1
 	snapshot.Generation = current.Generation + 1
+	snapshot.Direct = current.Direct
 	snapshot.LastStartedAt = current.LastStartedAt
 	snapshot.LeaseUntil = time.Time{}
 	snapshot.OperationID = ""
@@ -170,13 +178,21 @@ func (r *KVStoreTeamMembershipRepository) ReleaseSync(ctx context.Context, teamP
 	return r.update(ctx, record, snapshot)
 }
 
-func (r *KVStoreTeamMembershipRepository) Delete(ctx context.Context, teamPrincipalID string) error {
+func (r *KVStoreTeamMembershipRepository) Delete(ctx context.Context, team *entities.TeamConfig, grant auth.TeamMutation) error {
+	if !grant.Allows(ctx, entities.PermissionTeamDelete, team) {
+		return ports.ErrTeamSyncConflict
+	}
+	teamPrincipalID := team.PrincipalID()
 	record, err := r.store.Get(ctx, kvstore.KindSecret, r.namespace, r.recordName(teamPrincipalID))
 	if errors.Is(err, kvstore.ErrNotFound) {
 		return nil
 	}
 	if err != nil {
 		return err
+	}
+	snapshot, err := decodeTeamMembershipRecord(record)
+	if err != nil || snapshot.TeamPrincipalID != teamPrincipalID || !grant.Allows(ctx, entities.PermissionTeamDelete, team) {
+		return ports.ErrTeamSyncConflict
 	}
 	return r.store.Delete(ctx, record.Kind, record.Namespace, record.Key, record.Version)
 }
@@ -202,6 +218,9 @@ func (r *KVStoreTeamMembershipRepository) update(ctx context.Context, record kvs
 
 func membershipLabels(snapshot *entities.TeamMembershipSnapshot) map[string]string {
 	labels := map[string]string{LabelTeamMembership: "true", LabelTeamID: snapshot.TeamPrincipalID}
+	for _, member := range snapshot.Direct {
+		labels[membershipMemberLabel(member.PrincipalID)] = "true"
+	}
 	for _, member := range snapshot.Members {
 		if principalID := strings.TrimSpace(member.PrincipalID); principalID != "" {
 			labels[membershipMemberLabel(principalID)] = "true"
@@ -240,4 +259,32 @@ func decodeTeamMembershipRecord(record kvstore.Record) (*entities.TeamMembership
 		snapshot.Members = []entities.TeamMember{}
 	}
 	return &snapshot, nil
+}
+
+func (r *KVStoreTeamMembershipRepository) Change(ctx context.Context, teams ports.TeamConfigRepository, id string, change auth.MembershipChange) error {
+	record, err := r.store.Get(ctx, kvstore.KindSecret, r.namespace, r.recordName(id))
+	create := errors.Is(err, kvstore.ErrNotFound)
+	s := &entities.TeamMembershipSnapshot{TeamPrincipalID: id, SchemaVersion: 1}
+	if !create {
+		if err != nil {
+			return err
+		}
+		s, err = decodeTeamMembershipRecord(record)
+		if err != nil {
+			return err
+		}
+	}
+	team, err := teams.FindByTeamID(ctx, id)
+	if err != nil || team == nil || team.PrincipalID() != id || s.OperationID != "" && s.LeaseUntil.After(time.Now()) || !change.Apply(ctx, team, s) {
+		return ports.ErrTeamSyncConflict
+	}
+	if create {
+		_, err = r.store.Create(ctx, r.newRecord(s))
+	} else {
+		err = r.update(ctx, record, s)
+	}
+	if errors.Is(err, kvstore.ErrConflict) || errors.Is(err, kvstore.ErrNotFound) {
+		return ports.ErrTeamSyncConflict
+	}
+	return err
 }

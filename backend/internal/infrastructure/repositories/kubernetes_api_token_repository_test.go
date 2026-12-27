@@ -552,7 +552,7 @@ func TestAPITokenSandboxDomainPermissionVersion(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "org/team", restored.TeamID())
 		if version == sandboxDomainPermissionVersion {
-			want := entities.InheritLegacyStoragePermissions(entities.InheritLegacyTeamPermissions(entities.InheritLegacySharePermissions(entities.InheritLegacyAPITokenPermissions(permissions, false)), false))
+			want := entities.InheritLegacyStoragePermissions(entities.InheritLegacyMembershipPermissions(entities.InheritLegacyTeamPermissions(entities.InheritLegacySharePermissions(entities.InheritLegacyAPITokenPermissions(permissions, false)), false), false))
 			want = entities.InheritLegacyGoogleConnectionPermissions(want, false)
 			want = entities.InheritLegacySessionSecretPermissions(want, false)
 			want = entities.InheritLegacyCredentialPermissions(want, false)
@@ -1190,7 +1190,7 @@ func TestMemoryPermissionVersion(t *testing.T) {
 	require.NoError(t, err)
 	var meta apiTokenMetadataJSON
 	require.NoError(t, json.Unmarshal(secret.Data[SecretKeyAPITokenMetadata], &meta))
-	require.Equal(t, 23, meta.PermissionVersion)
+	require.Equal(t, explicitAPITokenPermissionVersion, meta.PermissionVersion)
 	for v := 0; v <= 23; v++ {
 		for _, explicit := range []bool{false, true} {
 			meta.PermissionVersion = v
@@ -1207,6 +1207,46 @@ func TestMemoryPermissionVersion(t *testing.T) {
 			require.Contains(t, token.Permissions(), entities.PermissionProfileCopy)
 			for _, op := range entities.MemoryPermissions() {
 				require.Equal(t, v == 23 && explicit, token.HasPermission(op), "v%d %s", v, op)
+			}
+		}
+	}
+}
+
+func TestMembershipPermissionVersion(t *testing.T) {
+	repo := NewKubernetesAPITokenRepository(fake.NewSimpleClientset(), "test")
+	secret, err := repo.toSecret(newTestPersonalToken("reader", "membership-fixture"))
+	require.NoError(t, err)
+	var meta apiTokenMetadataJSON
+	require.NoError(t, json.Unmarshal(secret.Data[SecretKeyAPITokenMetadata], &meta))
+	require.GreaterOrEqual(t, meta.PermissionVersion, 26)
+	for _, scope := range []string{"team", "user"} {
+		meta.Scope = scope
+		for version := 0; version <= 26; version++ {
+			meta.PermissionVersion = version
+			for mask := 0; mask < 8; mask++ {
+				meta.Permissions = nil
+				if mask&1 != 0 {
+					meta.Permissions = append(meta.Permissions, "session:read")
+				}
+				if mask&2 != 0 {
+					meta.Permissions = append(meta.Permissions, "session:create")
+				}
+				if mask&4 != 0 {
+					for _, op := range entities.MembershipPermissions() {
+						meta.Permissions = append(meta.Permissions, string(op))
+					}
+				}
+				secret.Data[SecretKeyAPITokenMetadata], err = json.Marshal(meta)
+				require.NoError(t, err)
+				token, err := repo.fromSecret(secret)
+				require.NoError(t, err)
+				for _, op := range entities.MembershipPermissions() {
+					want := mask&4 != 0
+					if version < 26 {
+						want = op == entities.PermissionMembershipRead && mask&1 != 0 || op == entities.PermissionMembershipSync && mask&2 != 0
+					}
+					require.Equal(t, want, token.HasPermission(op), "version=%d scope=%s mask=%d permission=%s", version, scope, mask, op)
+				}
 			}
 		}
 	}
