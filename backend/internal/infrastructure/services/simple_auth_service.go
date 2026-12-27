@@ -936,6 +936,7 @@ func (s *SimpleAuthService) CreateServiceAccountForTeam(ctx context.Context, tea
 	}
 
 	// Create User entity
+	permissions = append(permissions, entities.WorkspacePermissions()...)
 	user := entities.NewServiceAccountUser(userID, teamID, permissions)
 
 	// Create ServiceAccount entity

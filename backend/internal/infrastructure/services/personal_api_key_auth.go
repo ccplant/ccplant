@@ -43,7 +43,7 @@ func (s *SimpleAuthService) authenticateStoredPersonalKey(ctx context.Context, s
 		return nil, err
 	}
 	user := entities.NewUser(key.UserID(), entities.UserTypeRegular, string(key.UserID()))
-	user.SetPermissions(defaultMigrationPermissions)
+	user.SetPermissions(append(defaultMigrationPermissions, entities.WorkspacePermissions()...))
 	return user, nil
 }
 

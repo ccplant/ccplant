@@ -68,6 +68,29 @@ func TestWorkspaceAuthorization(t *testing.T) {
 	request(t, sessionOnly, http.MethodPost, "/start?dry_run=true",
 		map[string]string{"scope": "user", "workspace_id": personalID}, nil, http.StatusForbidden)
 
+	alias := "/session-context-templates/"
+	request(t, sessionOnly, http.MethodGet, alias+personalID, nil, nil, http.StatusForbidden)
+	request(t, sessionOnly, http.MethodPatch, alias+personalID, map[string]string{"name": "denied"}, nil, http.StatusForbidden)
+	request(t, sessionOnly, http.MethodDelete, alias+personalID, nil, nil, http.StatusForbidden)
+	request(t, sessionOnly, http.MethodPost, "/start?dry_run=true", map[string]string{"scope": "user", "context_template_id": personalID}, nil, http.StatusForbidden)
+
+	// A selector resolves only visible ready revisions, even without list/read.
+	launcher, launcherPath := createToken([]string{"session:create", "workspace:use"}, team.ID)
+	start := func(selector map[string]string, want int) {
+		t.Helper()
+		request(t, launcher, http.MethodPost, "/start?dry_run=true", map[string]any{"scope": "team", "team_id": team.ID, "workspace_selector": selector}, nil, want)
+	}
+	start(map[string]string{"id": personalID}, http.StatusNotFound)
+	request(t, launcher, http.MethodPost, "/start?dry_run=true", map[string]string{"scope": "team", "team_id": team.ID, "context_template_id": personalID}, nil, http.StatusForbidden)
+	duplicate := importWorkspace("team", team.ID)
+	name := apitest.UniqueName()
+	for _, id := range []string{teamWorkspaceID, duplicate} {
+		request(t, owner, http.MethodPatch, alias+id, map[string]string{"name": name}, nil, http.StatusOK)
+	}
+	start(map[string]string{"name": name}, http.StatusConflict)
+	request(t, owner, http.MethodDelete, launcherPath, nil, nil, http.StatusNoContent)
+	start(map[string]string{"name": name}, http.StatusUnauthorized)
+
 	reader, readerTokenPath := createToken([]string{"workspace:list", "workspace:read"}, team.ID)
 	request(t, reader, http.MethodGet, teamPath, nil, nil, http.StatusOK)
 	request(t, reader, http.MethodGet, "/session-context-templates/"+url.PathEscape(teamWorkspaceID), nil, nil, http.StatusOK)

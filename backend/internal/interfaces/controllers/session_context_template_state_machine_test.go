@@ -328,3 +328,50 @@ func workspaceRecoveryTestContext(t *testing.T) context.Context {
 	authenticateWorkspaceTestRequest(t, ctx, nil)
 	return ctx.Request().Context()
 }
+
+type changedTemplateRepo struct{ *contextTemplateStateRepo }
+
+func (r changedTemplateRepo) Get(ctx context.Context, id string) (*entities.SessionContextTemplate, error) {
+	item, err := r.contextTemplateStateRepo.Get(ctx, id)
+	if err != nil || item == nil {
+		return nil, err
+	}
+	changed := *item
+	changed.ResourceVersion = "2"
+	return &changed, nil
+}
+
+func TestWorkspaceSelectorRejectsChangedVersion(t *testing.T) {
+	repo := changedTemplateRepo{&contextTemplateStateRepo{templates: []*entities.SessionContextTemplate{{
+		ID: "tpl_selected", SnapshotID: "tpl_selected", Name: "base", OwnerUserID: "alice", Scope: entities.ScopeUser, Status: entities.SessionContextTemplateReady, ResourceVersion: "1",
+	}}}}
+	controller := &SessionController{contextTemplateRepo: repo}
+	ctx := echo.New().NewContext(httptest.NewRequest(http.MethodPost, "/start", nil), httptest.NewRecorder())
+	authenticateWorkspaceTestRequest(t, ctx, nil)
+	req := entities.StartRequest{Scope: entities.ScopeUser, WorkspaceSelector: &entities.WorkspaceSelector{Name: "base"}}
+	_, err := controller.resolveStartWorkspace(ctx, &req, true)
+	var httpErr *echo.HTTPError
+	if !errors.As(err, &httpErr) || httpErr.Code != http.StatusConflict || req.Params != nil {
+		t.Fatalf("changed selection was not rejected before restore: %v", err)
+	}
+}
+
+func TestManagerSnapshotGrantBinding(t *testing.T) {
+	newRequest := func() echo.Context {
+		ctx := echo.New().NewContext(httptest.NewRequest(http.MethodGet, "/", nil), httptest.NewRecorder())
+		ctx.SetParamNames("id", "sessionId", "snapshotId")
+		ctx.SetParamValues("manager", "runtime", "tpl_one")
+		return ctx
+	}
+	ctx := newRequest()
+	grant := managerSnapshotGrant[snapshotDownload]{request: ctx.Request(), requestedManagerID: "manager", runtimeID: "runtime", snapshotID: "tpl_one"}
+	if !grant.matches(ctx) || grant.matches(newRequest()) || (managerSnapshotGrant[snapshotDownload]{}).matches(ctx) {
+		t.Fatal("invalid request binding")
+	}
+	for _, params := range [][]string{{"other", "runtime", "tpl_one"}, {"manager", "other", "tpl_one"}, {"manager", "runtime", "tpl_two"}} {
+		ctx.SetParamValues(params...)
+		if grant.matches(ctx) {
+			t.Fatal("snapshot grant accepted different route")
+		}
+	}
+}

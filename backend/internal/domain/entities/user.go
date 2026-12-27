@@ -210,7 +210,7 @@ func NewUser(id UserID, userType UserType, username string) *User {
 		username:    username,
 		status:      UserStatusActive,
 		roles:       []Role{RoleUser},
-		permissions: []Permission{PermissionSessionCreate, PermissionSessionRead},
+		permissions: append([]Permission{PermissionSessionCreate, PermissionSessionRead}, WorkspacePermissions()...),
 		createdAt:   now,
 		lastUsedAt:  &now,
 	}
@@ -226,7 +226,7 @@ func NewGitHubUser(id UserID, username, email string, githubInfo *GitHubUserInfo
 		email:       &email,
 		status:      UserStatusActive,
 		roles:       []Role{RoleUser},
-		permissions: []Permission{PermissionSessionCreate, PermissionSessionRead},
+		permissions: append([]Permission{PermissionSessionCreate, PermissionSessionRead}, WorkspacePermissions()...),
 		createdAt:   now,
 		lastUsedAt:  &now,
 		githubInfo:  githubInfo,
@@ -431,9 +431,8 @@ func (u *User) HasPermission(permission Permission) bool {
 		}
 		return slices.Contains(u.GitHubConnectionPermissions(), permission)
 	}
-	if legacy := legacyWorkspacePermission(permission); legacy != "" {
-		return u.IsAdmin() || slices.Contains(u.permissions, permission) ||
-			(!u.namedAPIToken && slices.Contains(u.permissions, legacy))
+	if slices.Contains(WorkspacePermissions(), permission) {
+		return (!u.namedAPIToken && u.IsAdmin()) || slices.Contains(u.permissions, permission)
 	}
 	if legacy := legacyProfilePermission(permission); legacy != "" || permission == PermissionProfileTransfer {
 		return u.IsAdmin() || slices.Contains(u.permissions, permission) ||
