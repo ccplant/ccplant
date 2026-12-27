@@ -176,14 +176,16 @@ async function main() {
       assert.deepEqual((await rpc('session/load', 'root')).result, {});
       const replay = await request('/session');
       assert.equal(replay.state, null);
+      assert.equal(replay.busy, false);
       assert.equal(replay.subagents.child.state.stopReason, 'end_turn');
       assert.equal(replay.subagents.child.canCancel, false);
       assert.equal(replay.subagents.nested.state, null);
       assert.equal(replay.subagents['new-child'].state.state, 'running');
-      const history = (await request('/messages')).slice(1).map(message => message.params);
-      assert.deepEqual(history.filter(event => event.update.sessionUpdate === 'replay_complete').map(event => event.sessionId),
-        ['nested', 'child', 'root']);
-      assert.ok(history.some(event => event.update.senderSessionId === 'unavailable'));
+      const history = (await request('/messages')).slice(1);
+      const completions = history.filter(event => event.params.update.sessionUpdate === 'replay_complete');
+      assert.deepEqual(completions.map(event => event.params.sessionId), ['nested', 'child', 'root']);
+      assert.deepEqual(completions.map(event => event.backgroundWork?.map(work => work.state)), [undefined, undefined, ['suspended']]);
+      assert.ok(history.some(event => event.params.update.senderSessionId === 'unavailable'));
     });
     console.log('ACP v2 subagent ownership, native updates, completion, cancellation and replay passed');
   } finally {

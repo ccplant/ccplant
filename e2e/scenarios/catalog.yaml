@@ -1078,6 +1078,19 @@ scenarios:
       live_session: true
       pool: ""
       model: gpt-5.6-sol
+  - id: api.session.acp-v2-background-work
+    category: session
+    description: ACP v2 の foreground の取消後も background が継続し、個別の停止・失敗と再起動時の履歴が維持されることを検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestACPV2BackgroundWork
+    timeout: 6m
+    capabilities: [external-session-manager, kubernetes-session-inspection]
+    parameters:
+      live_session: true
+      pool: ""
+      manager_namespace: ""
+      local_ccplant_binary: ""
   - id: api.session.acp-protocol-negotiation
     category: session
     description: initialize 応答前の通知、不正な応答の拒否、未知フィールドの保持、3 種の実 adapter の互換性、通常起動での旧プロセス終了後の v1 再接続、Pi の直接 v1 起動、session capability がない v2 選択時の起動停止を検証する
@@ -1968,6 +1981,13 @@ scenarios:
     description: ACP カーソルの選択、古いカーソルの拒否、分岐した会話の再読み込み、未対応時の操作非表示を検証する
     kind: playwright
     tag: "@acp-session-cursors"
+    timeout: 2m
+    capabilities: [chromium]
+  - id: frontend.session.acp-v2-background-work
+    category: session
+    description: ACP v2 の foreground と background の完了、個別の停止・失敗、suspend 後の状態と履歴を検証する
+    kind: playwright
+    tag: "@acp-v2-background-work"
     timeout: 2m
     capabilities: [chromium]
   - id: frontend.session.acp-air-async-tasks

@@ -39,36 +39,47 @@ func (b *v2BrowserJournal) display(update DisplayTerminalUpdate) {
 
 func (b *v2BrowserJournal) project(events []v2Event) {
 	for _, event := range events {
-		message := event.Message
-		switch message.Method {
-		case "session/baseline":
-			b.terminal.Reopen(b.terminal.sessionID)
+		first := len(b.events)
+		b.projectMessage(event.Message)
+		if len(event.Work) == 0 {
+			continue
+		}
+		if first == len(b.events) {
+			b.append(jsonrpc.Message{JSONRPC: "2.0", Method: "_ccplant/background_work"})
+		}
+		b.events[first].Work = event.Work
+	}
+}
+
+func (b *v2BrowserJournal) projectMessage(message jsonrpc.Message) {
+	switch message.Method {
+	case "session/baseline":
+		b.terminal.Reopen(b.terminal.sessionID)
+		b.append(message)
+	case "session/closed":
+		b.append(message)
+		for _, update := range b.terminal.Dispose(b.terminal.sessionID) {
+			b.display(update)
+		}
+	case "session/update":
+		var update SessionUpdateV2Params
+		var kind struct {
+			Name string `json:"sessionUpdate"`
+		}
+		if json.Unmarshal(message.Params, &update) != nil || update.SessionID != b.terminal.sessionID ||
+			json.Unmarshal(update.Update.data, &kind) != nil {
+			return
+		}
+		switch kind.Name {
+		case "tool_call", "tool_call_update":
+			b.tool(message, update, kind.Name)
+		case "terminal_update", "terminal_output_chunk":
+			// The browser consumes sanitized text and metadata.
+		default:
 			b.append(message)
-		case "session/closed":
-			b.append(message)
-			for _, update := range b.terminal.Dispose(b.terminal.sessionID) {
-				b.display(update)
-			}
-		case "session/update":
-			var update SessionUpdateV2Params
-			var kind struct {
-				Name string `json:"sessionUpdate"`
-			}
-			if json.Unmarshal(message.Params, &update) != nil || update.SessionID != b.terminal.sessionID ||
-				json.Unmarshal(update.Update.data, &kind) != nil {
-				continue
-			}
-			switch kind.Name {
-			case "tool_call", "tool_call_update":
-				b.tool(message, update, kind.Name)
-			case "terminal_update", "terminal_output_chunk":
-				// The browser consumes sanitized text and metadata.
-			default:
-				b.append(message)
-			}
-			if projected := b.terminal.Apply(update); projected != nil {
-				b.display(*projected)
-			}
+		}
+		if projected := b.terminal.Apply(update); projected != nil {
+			b.display(*projected)
 		}
 	}
 }

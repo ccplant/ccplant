@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -152,4 +153,37 @@ func TestV2BrowserJournalFollowsCommittedLifecycle(t *testing.T) {
 	require.NotContains(t, response.Body.String(), "session/baseline")
 	require.Contains(t, response.Body.String(), DisplayTerminalMethod)
 	require.Contains(t, response.Body.String(), "replay_complete")
+}
+
+func TestV2BrowserHistoryAndSSEOrderBackgroundWorkWithTerminals(t *testing.T) {
+	runtime := V2Runtime{
+		path: filepath.Join(t.TempDir(), "journal.json"), changed: make(chan struct{}), failed: make(chan struct{}),
+	}
+	require.NoError(t, runtime.completeOpen("session/new", "", json.RawMessage(`{"sessionId":"active"}`), false, nil))
+	runtime.receive(json.RawMessage(`{"sessionId":"active","update":{"sessionUpdate":"state_update","state":"running"}}`))
+
+	history := httptest.NewRecorder()
+	runtime.messages(history, httptest.NewRequest("GET", "/messages?view=browser", nil))
+	var snapshot struct {
+		Messages    []v2ViewMessage `json:"messages"`
+		LastEventID uint64          `json:"lastEventId"`
+	}
+	require.NoError(t, json.Unmarshal(history.Body.Bytes(), &snapshot))
+	require.Len(t, snapshot.Messages, 2)
+	require.Len(t, snapshot.Messages[1].BackgroundWork, 1)
+	require.Equal(t, "running", snapshot.Messages[1].BackgroundWork[0].State)
+
+	runtime.receive(json.RawMessage(`{"sessionId":"active","update":{"sessionUpdate":"terminal_output_chunk","terminalId":"one","data":"aGVsbG8="}}`))
+	runtime.receive(json.RawMessage(`{"sessionId":"active","update":{"sessionUpdate":"state_update","state":"idle"}}`))
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	stream := httptest.NewRecorder()
+	cursor := strconv.FormatUint(snapshot.LastEventID, 10)
+	runtime.stream(stream, httptest.NewRequest("GET", "/sse?view=browser&lastEventId="+cursor, nil).WithContext(ctx))
+	body := stream.Body.String()
+	require.NotContains(t, body, "session/baseline")
+	require.NotContains(t, body, "aGVsbG8=")
+	_, afterTerminal, found := strings.Cut(body, DisplayTerminalMethod)
+	require.True(t, found)
+	require.Contains(t, afterTerminal, `"backgroundWork":[{"sessionUpdate":"background_foreground_state","state":"idle"`)
 }
