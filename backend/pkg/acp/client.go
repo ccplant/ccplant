@@ -106,7 +106,7 @@ func (c *Client) registerHandlers() {
 			return nil, fmt.Errorf("parse request_permission: %w", err)
 		}
 
-		if !c.OwnsSession(p.SessionId) {
+		if !c.CanInteractWithSession(p.SessionId) {
 			return nil, invalidParamsError("permission request does not belong to the active session")
 		}
 
