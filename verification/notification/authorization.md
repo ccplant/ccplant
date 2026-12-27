@@ -4,6 +4,7 @@
 
 |入口|従来の判定|操作・主体と範囲|取得・確定|テスト|
 |---|---|---|---|---|
+|POST /admin/users/:id/api-tokens|local_user:token_create と発行者の委譲範囲|管理者が明示した保有通知権限だけ|AuthorizeLocalUser、APITokenGrant|TestLocalUserNotificationDelegation、TestNotificationPermissions|
 |POST /notification/subscribe|session:read|subscribe、本人の Web Push endpoint|Subscribe、Subscriptions 内で再照合・置換|TestNotificationPermissions|
 |GET 同上|session:read|list_subscriptions、本人|GetSubscriptions、鍵除外|TestNotificationPermissions|
 |DELETE 同上|session:read|unsubscribe、本人の endpoint|DeleteSubscription、他方式を除外|TestNotificationPermissions|

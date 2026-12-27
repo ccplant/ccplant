@@ -36,10 +36,10 @@ func notificationFixture(t *testing.T, admin *apitest.Client, permissions ...str
 
 func TestNotificationPermissions(t *testing.T) {
 	admin := client(t)
-	ops := []string{"notification:history", "notification:send", "notification:subscribe", "notification:list_subscriptions", "notification:unsubscribe", "notification:mark_read", "notification:webhook", "settings:write", "notification:configure"}
+	ops := []string{"notification:history", "notification:send", "notification:subscribe", "notification:list_subscriptions", "notification:unsubscribe", "notification:mark_read", "notification:webhook", "notification:configure"}
 	owner, id, revoke := notificationFixture(t, admin, ops...)
 	other, foreign, _ := notificationFixture(t, admin, ops...)
-	generic, _, _ := notificationFixture(t, admin, "session:read", "session:create")
+	generic, _, _ := notificationFixture(t, admin)
 	const sub = "/notification/subscribe"
 	const history = "/notifications/history"
 	const send = "/notifications/send"
