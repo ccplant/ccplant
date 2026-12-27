@@ -270,7 +270,7 @@ func (c *Client) handleSessionUpdate(raw json.RawMessage) {
 	c.updateMu.Lock()
 	// Keep task lifecycle events in the same FIFO as transcript updates. A
 	// dropped completion can leave a finished turn running indefinitely.
-	if len(c.pendingUpdates) >= 64 && !c.keepQueuedUpdate(n.Update.Kind) {
+	if len(c.pendingUpdates) >= 64 && !n.Update.Replayed && !c.keepQueuedUpdate(n.Update.Kind) {
 		c.updateMu.Unlock()
 		log.Printf("[acp] update queue full, dropping update kind=%s", n.Update.Kind)
 		return
@@ -454,26 +454,33 @@ func (c *Client) LoadSession(ctx context.Context, sessionId, cwd string, mcpServ
 }
 
 func (c *Client) LoadSessionWithInstructions(ctx context.Context, sessionId, cwd string, mcpServers []McpServer, instructions string) error {
+	return c.RestoreSession(ctx, "session/load", sessionId, cwd, mcpServers, instructions, "")
+}
+
+func (c *Client) RestoreSession(ctx context.Context, method, sessionId, cwd string, mcpServers []McpServer, instructions, cursorID string) error {
 	meta, err := c.customInstructionsMeta(instructions)
 	if err != nil {
 		return err
 	}
 	if !filepath.IsAbs(cwd) {
-		return fmt.Errorf("acp session/load: cwd must be absolute")
+		return fmt.Errorf("acp %s: cwd must be absolute", method)
 	}
 	if mcpServers == nil {
 		mcpServers = []McpServer{}
 	}
-	params := SessionLoadParams{Meta: meta, SessionId: sessionId, Cwd: cwd, McpServers: mcpServers}
+	params := SessionLoadParams{Meta: meta, SessionId: sessionId, Cwd: cwd, McpServers: mcpServers, CursorID: cursorID}
 	c.loadingSession.Store(true)
-	raw, err := c.callSessionSetup(ctx, "session/load", params, meta != nil)
+	raw, err := c.callSessionSetup(ctx, method, params, meta != nil)
 	c.loadingSession.Store(false)
-	if err != nil {
-		return fmt.Errorf("acp session/load: %w", err)
-	}
 	var result SessionLoadResult
-	if err := json.Unmarshal(raw, &result); err != nil {
-		return fmt.Errorf("acp session/load: parse result: %w", err)
+	if err == nil {
+		err = json.Unmarshal(raw, &result)
+	}
+	if err != nil {
+		c.updateMu.Lock()
+		c.pendingUpdates = nil
+		c.updateMu.Unlock()
+		return fmt.Errorf("acp %s: %w", method, err)
 	}
 	// session/load responses do not echo sessionId; the loaded ID is the one
 	// supplied by the client in the request.

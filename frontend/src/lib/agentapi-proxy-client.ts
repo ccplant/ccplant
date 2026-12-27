@@ -232,6 +232,7 @@ export interface AgentAPIProxyClientConfig {
   maxSessions?: number;
   sessionTimeout?: number;
   debug?: boolean;
+  acpForkId?: string;
 }
 
 export class AgentAPIProxyError extends Error {
@@ -266,7 +267,14 @@ export interface ACPConfigOption {
   _meta?: { jetbrains?: { air?: { recommendedValue?: unknown } } };
 }
 
+export interface ACPCursor {
+  cursorId: string;
+  fork: boolean;
+}
+
 export interface ACPSessionInfo {
+  cursors?: ACPCursor[];
+  cursorForks?: boolean;
   sessionId: string;
   status: string;
   model?: unknown;
@@ -466,6 +474,7 @@ export interface ACPSessionCallbacks {
    * Called when the agent reports updated session configuration options.
    */
   onConfigOptionsUpdate?: (configOptions: ACPConfigOption[]) => void;
+  onCursorUpdate?: () => void;
   /** Called when a permission request arrives from the agent. */
   onPermission: (action: PendingAction, rpcId: number) => void;
   onPermissionState?: (permissions: ACPPermission[]) => void;
@@ -770,6 +779,7 @@ export class AgentAPIProxyClient {
   private maxSessions: number;
   private sessionTimeout: number;
   private debug: boolean;
+  private acpForkId?: string;
 
   constructor(config: AgentAPIProxyClientConfig) {
     this.baseURL = config.baseURL.replace(/\/$/, ''); // Remove trailing slash
@@ -778,6 +788,7 @@ export class AgentAPIProxyClient {
     this.maxSessions = config.maxSessions || 10;
     this.sessionTimeout = config.sessionTimeout || 300000; // 5 minutes
     this.debug = debugAllowed(config.debug === true);
+    this.acpForkId = config.acpForkId;
 
     if (this.debug) {
       console.log('[AgentAPIProxy] Initialized with config:', {
@@ -1652,9 +1663,9 @@ export class AgentAPIProxyClient {
     onError?: (error: Error) => void,
   ): EventSubscription {
     const isUsingProxy = this.baseURL.includes('/api/v1');
-    const url = isUsingProxy
+    const url = this.withACPFork(isUsingProxy
       ? `/api/v1/${sessionId}/events`
-      : `${this.baseURL}/${sessionId}/events`;
+      : `${this.baseURL}/${sessionId}/events`);
     let source: EventSource | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let stableTimer: ReturnType<typeof setTimeout> | null = null;
@@ -3043,6 +3054,28 @@ export class AgentAPIProxyClient {
   //   GET  /{sessionId}/sse      – SSE stream of JSON-RPC 2.0 messages (agent → client)
   // ──────────────────────────────────────────────────────────────────────────
 
+  private withACPFork(path: string): string {
+    if (!this.acpForkId) return path;
+    return `${path}${path.includes('?') ? '&' : '?'}acpFork=${encodeURIComponent(this.acpForkId)}`;
+  }
+
+  async forkACPSession(sessionId: string, acpSessionId: string, cursorId: string): Promise<string> {
+    const response = await this.makeRequest<{ result?: { forkId: string }; error?: { message: string } }>(
+      this.withACPFork(`/${sessionId}/rpc`),
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          jsonrpc: '2.0', id: Date.now(), method: 'session/fork', params: { sessionId: acpSessionId, cursorId },
+        }),
+      }
+    );
+    const forkId = response.result?.forkId;
+    if (!forkId || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(forkId)) {
+      throw new Error(response.error?.message || 'ACP fork ID is missing or invalid');
+    }
+    return forkId;
+  }
+
   /**
    * Returns ACP session info if the session uses ACP transport, null otherwise.
    * Use this to detect whether a session is ACP-based.
@@ -3052,7 +3085,7 @@ export class AgentAPIProxyClient {
       if (this.debug) {
         console.log(`[ACP] getACPSessionInfo called (proxySessionId=${sessionId})`);
       }
-      const info = await this.makeRequest<ACPSessionInfo>(`/${sessionId}/session`);
+      const info = await this.makeRequest<ACPSessionInfo>(this.withACPFork(`/${sessionId}/session`));
       if (this.debug) {
         console.log(`[ACP] getACPSessionInfo completed (proxySessionId=${sessionId})`);
       }
@@ -3123,7 +3156,7 @@ export class AgentAPIProxyClient {
       userPromptCount?: number;
       userPromptIndex?: number;
       userPrompts?: ACPUserPromptInfo[];
-    }>(`/${sessionId}/messages${query}`);
+    }>(this.withACPFork(`/${sessionId}/messages${query}`));
 
     const rawMessages = resp?.messages ?? [];
     const messages = parseACPJSONRPCMessages(rawMessages);
@@ -3159,9 +3192,9 @@ export class AgentAPIProxyClient {
     deferUntilHistory = false
   ): EventSubscription {
     const isUsingProxy = this.baseURL.includes('/api/v1');
-    const sseUrl = isUsingProxy
+    const sseUrl = this.withACPFork(isUsingProxy
       ? `/api/v1/${sessionId}/sse`
-      : `${this.baseURL}/${sessionId}/sse`;
+      : `${this.baseURL}/${sessionId}/sse`);
 
     if (this.debug) {
       console.log(`[AgentAPIProxy] ACP SSE subscribe: ${sseUrl}`);
@@ -3232,6 +3265,9 @@ export class AgentAPIProxyClient {
           }
 
           switch (update.sessionUpdate) {
+            case 'cursor_update':
+              if (!acpSessionId || acpParams.sessionId === acpSessionId) callbacks.onCursorUpdate?.();
+              break;
             case 'agent_message_chunk': {
               const text = acpExtractText(update.content);
               const image = acpExtractImage(update.content);
@@ -3526,7 +3562,7 @@ export class AgentAPIProxyClient {
     prompt: ACPPromptContentBlock[],
     promptId: number
   ): Promise<void> {
-    await this.makeRequest<unknown>(`/${sessionId}/rpc`, {
+    await this.makeRequest<unknown>(this.withACPFork(`/${sessionId}/rpc`), {
       method: 'POST',
       body: JSON.stringify({
         jsonrpc: '2.0',
@@ -3550,7 +3586,7 @@ export class AgentAPIProxyClient {
     rpcId: number,
     optionId: string
   ): Promise<void> {
-    await this.makeRequest<unknown>(`/${sessionId}/rpc`, {
+    await this.makeRequest<unknown>(this.withACPFork(`/${sessionId}/rpc`), {
       method: 'POST',
       body: JSON.stringify({
         jsonrpc: '2.0',
@@ -3563,7 +3599,7 @@ export class AgentAPIProxyClient {
   }
 
   async replyToACPElicitation(sessionId: string, id: string, result: ACPElicitationResult): Promise<void> {
-    await this.makeRequest<unknown>(`/${sessionId}/rpc`, {
+    await this.makeRequest<unknown>(this.withACPFork(`/${sessionId}/rpc`), {
       method: 'POST',
       body: JSON.stringify({ jsonrpc: '2.0', id, result }),
     });
@@ -3573,7 +3609,7 @@ export class AgentAPIProxyClient {
    * Cancel the current ACP session turn.
    */
   async cancelACPSession(sessionId: string, acpSessionId: string): Promise<void> {
-    await this.makeRequest<unknown>(`/${sessionId}/rpc`, {
+    await this.makeRequest<unknown>(this.withACPFork(`/${sessionId}/rpc`), {
       method: 'POST',
       body: JSON.stringify({
         jsonrpc: '2.0',
@@ -3584,7 +3620,7 @@ export class AgentAPIProxyClient {
   }
 
   async stopACPAsyncTask(sessionId: string, acpSessionId: string, asyncTaskId: string): Promise<void> {
-    const response = await this.makeRequest<{ error?: { message: string } }>(`/${sessionId}/rpc`, {
+    const response = await this.makeRequest<{ error?: { message: string } }>(this.withACPFork(`/${sessionId}/rpc`), {
       method: 'POST',
       body: JSON.stringify({
         jsonrpc: '2.0',
@@ -3610,7 +3646,7 @@ export class AgentAPIProxyClient {
       configOptions?: ACPConfigOption[];
       result?: { configOptions?: ACPConfigOption[] };
       error?: { message: string };
-    }>(`/${sessionId}/rpc`, {
+    }>(this.withACPFork(`/${sessionId}/rpc`), {
       method: 'POST',
       body: JSON.stringify({
         jsonrpc: '2.0',
@@ -3933,9 +3969,9 @@ export function createAgentAPIProxyClient(config: AgentAPIProxyClientConfig): Ag
 }
 
 // Factory function to create client using stored settings
-export function createAgentAPIProxyClientFromStorage(repoFullname?: string): AgentAPIProxyClient {
+export function createAgentAPIProxyClientFromStorage(repoFullname?: string, acpForkId?: string): AgentAPIProxyClient {
   const config = getAgentAPIProxyConfigFromStorage(repoFullname);
-  return new AgentAPIProxyClient(config);
+  return new AgentAPIProxyClient({ ...config, acpForkId });
 }
 
 // Cluster administration always targets the proxy paired with this UI

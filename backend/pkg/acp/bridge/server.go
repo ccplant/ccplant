@@ -28,6 +28,7 @@ type Server struct {
 	bridge  *Bridge
 	echo    *echo.Echo
 	verbose bool
+	forks   *forkRoutes
 }
 
 // NewServer creates a new HTTP transport server backed by the given Bridge.
@@ -52,6 +53,14 @@ func NewServer(b *Bridge, verbose bool) *Server {
 	}
 
 	s := &Server{bridge: b, echo: e, verbose: verbose}
+	e.Use(func(next echo.HandlerFunc) echo.HandlerFunc {
+		return func(c echo.Context) error {
+			if c.QueryParam("acpFork") != "" && s.forks == nil {
+				return echo.NewHTTPError(http.StatusNotFound, "ACP fork not found")
+			}
+			return next(c)
+		}
+	})
 	s.registerRoutes()
 	return s
 }
@@ -191,6 +200,8 @@ func (s *Server) handleGetSession(c echo.Context) error {
 	return c.JSON(http.StatusOK, acpSessionResponse{
 		SessionId:              sessionId,
 		Status:                 "ready",
+		CursorForks:            s.forks != nil,
+		Cursors:                s.bridge.Cursors(),
 		Model:                  info.Model,
 		KnownModels:            info.KnownModels,
 		Modes:                  info.Modes,
@@ -200,6 +211,8 @@ func (s *Server) handleGetSession(c echo.Context) error {
 }
 
 type acpSessionResponse struct {
+	CursorForks            bool                        `json:"cursorForks,omitempty"`
+	Cursors                []Cursor                    `json:"cursors,omitempty"`
 	KnownModels            []acp.KnownModel            `json:"knownModels,omitempty"`
 	SessionId              string                      `json:"sessionId"`
 	Status                 string                      `json:"status"`
@@ -270,6 +283,8 @@ func (s *Server) handleRPC(c echo.Context) error {
 
 	// ── Case 2: Client-initiated request or notification ─────────────────────
 	switch env.Method {
+	case "session/fork":
+		return s.handleFork(c, env)
 	case "session/prompt":
 		// Require an id so we can correlate the async result via SSE.
 		if env.ID == nil {
@@ -280,6 +295,9 @@ func (s *Server) handleRPC(c echo.Context) error {
 		if err := json.Unmarshal(env.Params, &params); err != nil {
 			return c.JSON(http.StatusBadRequest,
 				rpcErrorResp(env.ID, -32602, "invalid params: "+err.Error()))
+		}
+		if c.QueryParam("acpFork") != "" && params.SessionId != s.bridge.SessionID() {
+			return c.JSON(http.StatusBadRequest, rpcErrorResp(env.ID, -32602, "sessionId does not match active ACP fork"))
 		}
 		if err := validatePromptContent(params.Prompt); err != nil {
 			return c.JSON(http.StatusBadRequest,
@@ -295,6 +313,14 @@ func (s *Server) handleRPC(c echo.Context) error {
 		return c.JSON(http.StatusAccepted, map[string]bool{"ok": true})
 
 	case "session/cancel":
+		if c.QueryParam("acpFork") != "" {
+			var params struct {
+				SessionID string `json:"sessionId"`
+			}
+			if json.Unmarshal(env.Params, &params) != nil || params.SessionID != s.bridge.SessionID() {
+				return c.JSON(http.StatusBadRequest, rpcErrorResp(env.ID, -32602, "sessionId does not match active ACP fork"))
+			}
+		}
 		if err := s.bridge.Cancel(c.Request().Context()); err != nil {
 			log.Printf("[acp-server] session/cancel cleanup failed: %v", err)
 		}
