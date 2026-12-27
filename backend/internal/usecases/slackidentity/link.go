@@ -88,7 +88,7 @@ func Complete(ctx context.Context, repo repositories.SettingsRepository, workspa
 
 		identity := &entities.SlackMemberIdentity{ConnectionID: "managed", WorkspaceID: workspaceID, MemberID: memberID, Assurance: "dm_verified", VerifiedAt: time.Now().UTC()}
 		if bindings, ok := repo.(verifiedWriter); ok {
-			request := &claimRequest{}
+			request := new(claimRequest)
 			ctx = context.WithValue(ctx, claimKey{}, request)
 			grant := VerifiedClaim{request: request, owner: settings.Name(), hash: challenge.Hash, identity: *identity}
 			if err := bindings.ClaimVerifiedSlackIdentity(ctx, settings.Name(), challenge.Hash, identity, grant); err != nil {
@@ -116,7 +116,7 @@ func Complete(ctx context.Context, repo repositories.SettingsRepository, workspa
 
 // VerifiedClaim can only be issued after checking the challenge against the
 // authenticated DM. The repository consumes it against the current challenge.
-type claimRequest struct{ marker byte }
+type claimRequest byte
 type claimKey struct{}
 type VerifiedClaim struct {
 	request     *claimRequest

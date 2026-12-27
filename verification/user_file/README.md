@@ -13,6 +13,7 @@ v12 未満のトークンは当時未知の user_file:* を除去し旧権限か
 |PUT /files/:fileId|本人|user_file:update、UserFileUpdate と ID|Update、差分適用後に検証|同上|
 |DELETE /files/:fileId|本人|user_file:delete、UserFileDelete と ID|Delete、最終削除も空集合を保存|TestUserFileRepositoryGrantAndCAS、TestUserFilePermissions|
 |起動・割当|従来は起動時の利用者 ID|user_file:use、本人のセッションまたは確保済み割当、UserFileUseGrant|ForSession、設定生成のみ|TestUserFileSessionGrant、TestUserFileSessionUse|
+|GET / PUT / DELETE /credentials/:name|本人・所属チームまたは当該チーム専用主体|credentials:read / write / delete と対象に対応する CredentialGrant|GetCredentials / UploadCredentials / DeleteCredentials、既存の版検査|TestCredentialPermissions|
 |PUT /internal/session-control/:sessionId/managed-files|セッション内部トークン|セッションと同期所有者を検証し ManagedFileGrant|管理側へ転送または SaveFiles 系|ManagedFile、Credential 系 Go テスト|
 |PUT /internal/session-managers/:id/sessions/:sessionId/managed-files|Manager 内部トークン|担当経路・所有者検証後に ManagedFileGrant を再発行|SaveFiles / SaveFilesIfUnchanged|同上|
 
