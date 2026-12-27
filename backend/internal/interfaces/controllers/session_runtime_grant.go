@@ -34,6 +34,13 @@ func freshSessionRoute(ctx context.Context, repo repositories.SessionRouteReposi
 	return repo.Get(ctx, id)
 }
 
+func runtimeAllocationMatches(a *core.Allocation, r *repositories.SessionRoute, now time.Time) bool {
+	return a.CurrentRuntime(r.SessionID, r.Pool, r.ManagerID, r.RemoteSessionID, r.RuntimeTokenHash, r.Generation, now) && a.AllocationID != "" && (r.AllocationID == "" || a.AllocationID == r.AllocationID)
+}
+func runtimeRegistrationMatches(a *core.Allocation, runner *core.Runner) bool {
+	return runner != nil && runner.ID == a.RunnerID && runner.ManagerID == a.ManagerID && runner.Pool == a.Pool && (runner.Status == core.RunnerRunning || runner.Status == core.RunnerClaiming) && a.RunnerRegistration != "" && core.RegistrationDigest(runner) == a.RunnerRegistration
+}
+
 // Pool routes are projections. Neither a still valid route token nor a
 // manager heartbeat establishes that its runner still owns the allocation.
 func currentRuntimeAssignment(ctx context.Context, store core.Store, r *repositories.SessionRoute, now time.Time) (string, bool) {
@@ -47,7 +54,7 @@ func currentRuntimeAssignment(ctx context.Context, store core.Store, r *reposito
 		return "", false
 	}
 	a, err := store.GetAllocation(ctx, r.SessionID)
-	if err != nil || !a.CurrentRuntime(r.SessionID, r.Pool, r.ManagerID, r.RemoteSessionID, r.RuntimeTokenHash, r.Generation, now) || a.AllocationID == "" || r.AllocationID != "" && a.AllocationID != r.AllocationID {
+	if err != nil || !runtimeAllocationMatches(a, r, now) {
 		return "", false
 	}
 	m, err := store.GetManager(ctx, a.ManagerID)
@@ -55,7 +62,7 @@ func currentRuntimeAssignment(ctx context.Context, store core.Store, r *reposito
 		return "", false
 	}
 	runner, err := store.GetRunner(ctx, a.RunnerID)
-	if err != nil || runner == nil || runner.ID != a.RunnerID || runner.ManagerID != a.ManagerID || runner.Pool != a.Pool || runner.Status != core.RunnerRunning && runner.Status != core.RunnerClaiming || a.RunnerRegistration == "" || core.RegistrationDigest(runner) != a.RunnerRegistration {
+	if err != nil || !runtimeRegistrationMatches(a, runner) {
 		return "", false
 	}
 	return a.AllocationID, true

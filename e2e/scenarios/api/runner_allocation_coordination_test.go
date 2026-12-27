@@ -197,10 +197,21 @@ func checkAllocationBoundary(t *testing.T, c *apitest.Client, session, owner str
 	}
 	managerRunnerRequest(t, c, enrolled.ConnectionToken, pending.Manager.ID, "", http.MethodPost,
 		"/internal/session-runners/register", map[string]string{"runner_id": name, "pool": name}, &registered, http.StatusCreated)
-
 	t.Cleanup(func() {
 		request(t, c, http.MethodDelete, "/admin/session-runners/"+url.PathEscape(name)+"?manager_id="+url.QueryEscape(pending.Manager.ID)+"&force=true", nil, nil, http.StatusNoContent, http.StatusNotFound)
 	})
+	if enrolled.ConnectionToken == "" || registered.RunnerToken == "" {
+		t.Fatal("missing test credentials")
+	}
+	// Neither a Manager nor a registered Runner token authorizes runtime persistence.
+	persistence := "/internal" + managerPath + "/sessions/" + url.PathEscape(session)
+	for _, caller := range []*apitest.Client{generic, c.WithBearer(enrolled.ConnectionToken), c.WithBearer(registered.RunnerToken)} {
+		request(t, caller, http.MethodPut, persistence+"/managed-files?generation=1", map[string]any{"files": []any{}}, nil, http.StatusUnauthorized, http.StatusForbidden)
+		for _, method := range []string{http.MethodPut, http.MethodGet} {
+			request(t, caller, method, persistence+"/template-snapshots/tpl_fixture?generation=1", nil, nil, http.StatusUnauthorized, http.StatusForbidden)
+		}
+	}
+
 	for _, credential := range []string{enrolled.ConnectionToken, registered.RunnerToken} {
 		managerRunnerRequest(t, c, credential, "", owner, http.MethodGet, base+"next?wait=0", nil, nil, http.StatusUnauthorized, http.StatusForbidden)
 	}

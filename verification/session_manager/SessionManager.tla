@@ -12,6 +12,7 @@ Entry == IF op \in Owned \cup Control THEN {"permission","scope","restore"}
          ELSE IF op = "enroll" THEN {"token","expiry"}
          ELSE {"manager","token","active"}
 Boundary == {"request","target","operation"}
+  \cup (IF op \in {"upload","download","managedFiles"} THEN {"allocation","registration"} ELSE {})
   \cup (IF op \in Persistence THEN {"manager","pool","runner","generation","active","token"} ELSE {})
   \cup (IF op \in {"enroll","update","rotate","delete"} THEN {"version"} ELSE {})
   \cup (IF op = "enroll" THEN {"expiry"} ELSE {})

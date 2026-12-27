@@ -321,7 +321,7 @@ CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成�
 
 `api.session.runner-allocation-coordination` は XSM-01 専用です。`E2E_PARAM_LIVE_SESSION=true` と preview 専用の `E2E_PARAM_POOL` を指定して実 session を開始し、admin runner inventory 上で同じ session を所有する runner が常に高々1台で、allocation と runner がともに `running` へ収束すること、session 削除後に ownership 関連が消えることを確認します。失敗時も作成した session を cleanup します。
 
-`api.session.allocation-grant-boundary` は専用 Preview の `E2E_PARAM_POOL` と `E2E_PARAM_LIVE_SESSION=true` を指定し、実 Runner の確定後に汎用トークン・別 Pool の Runner・Manager による取得や結果送信を拒否し、現担当が変化しないことを検証します。テスト専用の登録と Session を終了時に削除します。
+`api.session.allocation-grant-boundary` は専用 Preview の `E2E_PARAM_POOL` と `E2E_PARAM_LIVE_SESSION=true` を指定し、実 Runner の確定後に汎用トークン・別 Pool の Runner・Manager による取得や結果送信を拒否し、現担当が変化しないことを検証します。テスト専用の登録と Session を終了時に削除します。 別の Runner 登録・Manager 接続・汎用 API トークンによる managed-files と template-snapshots の保存・取得の拒否も確認する。
 
 `api.session.missing-runner-recovery` は、接続中の preview Session Manager に一時 pool と fake runner を登録し、その runner が allocation を acknowledge したまま manager inventory に一度も現れない障害を決定論的に作ります。lease 期限後に allocation が再キューされ、旧 runner が admin inventory から `draining` tombstone として除外されることを確認します。`E2E_PARAM_LIVE_SESSION=true`、`E2E_PARAM_MANAGER_ID`、同じ manager の接続 Secret から安全に渡した `E2E_SESSION_MANAGER_CONNECTION_TOKEN` が必要です。token はログへ出力しません。session、runner、専用 pool／supplier は成功・失敗時とも cleanup します。
 

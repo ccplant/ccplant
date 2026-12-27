@@ -533,7 +533,7 @@ scenarios:
       agent_type: codex-acp
   - id: api.session.allocation-grant-boundary
     category: session
-    description: 実セッションの割当確定と別 Pool の Runner・Manager・汎用権限からの越境拒否を確認する
+    description: 実セッションの割当確定と別 Pool の Runner・Manager・汎用権限からの割当結果・managed-files・template-snapshots への越境拒否を確認する
     kind: go-test
     package: ./scenarios/api
     test: TestAllocationGrantBoundary

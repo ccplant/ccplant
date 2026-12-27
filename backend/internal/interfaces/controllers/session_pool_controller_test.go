@@ -2541,7 +2541,9 @@ func (f *persistenceFixture) add(t *testing.T, routes portrepos.SessionRouteRepo
 	r.Transport = portrepos.SessionRouteTransportDirectRuntime
 	requireNoError(t, routes.Save(context.Background(), r))
 	requireNoError(t, f.CreateRunner(context.Background(), &core.Runner{ID: r.RemoteSessionID, ManagerID: r.ManagerID, Pool: r.Pool, Status: core.RunnerRunning}))
-	f.allocations[r.SessionID] = &core.Allocation{SessionID: r.SessionID, ManagerID: r.ManagerID, Pool: r.Pool, RunnerID: r.RemoteSessionID, RuntimeTokenHash: r.RuntimeTokenHash, Generation: 1, Status: core.AllocationRunning}
+	runner, err := f.GetRunner(t.Context(), r.RemoteSessionID)
+	requireNoError(t, err)
+	f.allocations[r.SessionID] = &core.Allocation{AllocationID: "allocation-" + r.SessionID, RunnerRegistration: core.RegistrationDigest(runner), SessionID: r.SessionID, ManagerID: r.ManagerID, Pool: r.Pool, RunnerID: r.RemoteSessionID, RuntimeTokenHash: r.RuntimeTokenHash, Generation: 1, Status: core.AllocationRunning}
 }
 
 func TestManagerGrantRequestOperationAndOwner(t *testing.T) {
@@ -2595,6 +2597,10 @@ func TestManagerPersistenceRejectsStaleRunner(t *testing.T) {
 	_, err := c.persistenceRoute(ctx)
 	requireNoError(t, err)
 	for _, change := range []func(*core.Allocation){
+		func(a *core.Allocation) { a.AllocationID = "" }, func(a *core.Allocation) { a.RunnerRegistration = "" }, func(a *core.Allocation) { a.RunnerRegistration = "other" }, func(a *core.Allocation) {
+			a.Status = core.AllocationLeased
+			a.LeaseExpiresAt = time.Now().Add(time.Minute)
+		},
 		func(a *core.Allocation) { a.Generation++ }, func(a *core.Allocation) { a.ManagerID = "other" }, func(a *core.Allocation) { a.SessionID = "other" }, func(a *core.Allocation) { a.Pool = "other" }, func(a *core.Allocation) { a.RunnerID = "other" }, func(a *core.Allocation) { a.Status = core.AllocationCompleted }, func(a *core.Allocation) { a.RuntimeTokenHash = "" }} {
 		a := f.allocations["s"]
 		original := *a
@@ -2671,5 +2677,85 @@ func TestManagerCheckpointDoesNotAuthorizeExecution(t *testing.T) {
 	f.allocations["s"].Generation++
 	if _, status := c.checkpointRoute(ctx); status == http.StatusOK {
 		t.Fatal("stale checkpoint")
+	}
+}
+
+// The first read authenticates a valid assignment. Before the second read,
+// replace only the allocation, or register the same runner name again and
+// update the allocation to its new registration. Both new pairs are valid.
+type replacingPersistenceStore struct {
+	*persistenceFixture
+	reads        int
+	registration bool
+}
+
+func (s *replacingPersistenceStore) GetRunner(ctx context.Context, id string) (*core.Runner, error) {
+	r, err := s.persistenceFixture.GetRunner(ctx, id)
+	if err != nil || !s.registration || s.reads < 2 {
+		return r, err
+	}
+	copy := *r
+	copy.TokenHash = "replacement"
+	return &copy, nil
+}
+func (s *replacingPersistenceStore) GetAllocation(ctx context.Context, id string) (*core.Allocation, error) {
+	s.reads++
+	a, err := s.persistenceFixture.GetAllocation(ctx, id)
+	if err != nil || s.reads < 2 {
+		return a, err
+	}
+	copy := *a
+	if s.registration {
+		runner, e := s.GetRunner(ctx, a.RunnerID)
+		if e != nil {
+			return nil, e
+		}
+		copy.RunnerRegistration = core.RegistrationDigest(runner)
+	} else {
+		copy.AllocationID = "replacement"
+	}
+	return &copy, nil
+}
+
+func TestPersistenceAssignmentPinned(t *testing.T) {
+	for _, change := range []string{"allocation", "registration", "route-mismatch"} {
+		for _, op := range []string{"managed-files", "upload", "download"} {
+			t.Run(change+"/"+op, func(t *testing.T) {
+				client := fake.NewSimpleClientset()
+				store := newPersistenceFixture(infra.NewStore(kvstore.NewKubernetesStore(client), "test"))
+				requireNoError(t, store.CreateManager(t.Context(), &core.Manager{ID: "manager", Enabled: true}))
+				routes := repositories.NewKubernetesSessionRouteRepository(client, "test")
+				route := &portrepos.SessionRoute{ManagerID: "manager", SessionID: "session", RemoteSessionID: "runtime", UserID: "alice", Scope: "user", ContextTemplateID: "tpl_fixture"}
+				if change == "route-mismatch" {
+					route.AllocationID = "stale"
+				}
+				store.add(t, routes, route)
+				replacing := &replacingPersistenceStore{persistenceFixture: store, registration: change == "registration"}
+				files := &managedFilesStoreStub{}
+				snapshot := &importedWorkspaceStore{values: map[string][]byte{}}
+				tpl := &entities.SessionContextTemplate{ID: "tpl_fixture", SnapshotID: "tpl_fixture", SourceSessionID: "session", OwnerUserID: "alice", Scope: entities.ScopeUser, Status: entities.SessionContextTemplatePreparing}
+				controller := NewSessionPoolController(replacing, routes).WithManagedFileStore(files).WithSessionStateStore(snapshot).WithSessionContextTemplates(&contextTemplateStateRepo{templates: []*entities.SessionContextTemplate{tpl}})
+				handler, method := controller.SaveManagerManagedFiles, http.MethodPut
+				want := http.StatusForbidden
+				switch op {
+				case "upload":
+					handler = controller.SaveManagerTemplateSnapshot
+					if change != "route-mismatch" {
+						want = http.StatusServiceUnavailable
+					}
+				case "download":
+					handler, method = controller.LoadManagerTemplateSnapshot, http.MethodGet
+					snapshot.values[tpl.ID] = []byte("private-fixture")
+					tpl.Status = entities.SessionContextTemplateReady
+				}
+				rec := callSessionPoolHandler(t, handler, method, "/fixture", map[string]any{"owner": "alice", "files": []map[string]string{{"path": "/home/agentapi/.codex/auth.json", "content": "fixture"}}}, map[string]string{"id": "manager", "sessionId": "session", "snapshotId": tpl.ID}, map[string]string{"Authorization": "Bearer fixture-runtime"})
+				if rec.Code != want || files.owner != "" || op == "upload" && len(snapshot.values) != 0 || strings.Contains(rec.Body.String(), "private-fixture") {
+					t.Fatalf("stale %s status %d, wanted %d", op, rec.Code, want)
+				}
+				if change != "route-mismatch" && replacing.reads < 2 {
+					t.Fatal("missing final verification")
+				}
+			})
+		}
 	}
 }

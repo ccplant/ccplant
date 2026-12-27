@@ -36,3 +36,9 @@ Runner の POST /internal/session-provisioners/:sessionId/claim-pool-stock は S
 |テンプレートの保存・復元・削除|直接接続時は Runner が親 API のストアと送受信し、削除も Workspace の権限で同じストアに適用|TestDeleteDirectTemplateUsesCentralSnapshotStore、TestSessionContextTemplateStateMachine|
 |セッションのドメイン取得とポリシー集計 (sandboxDomains)|API の読取許可または収集元の照合後、専用リクエストに公開 Session ID・Runner・世代を束縛。Runner が現世代を確認しローカルに限定した GET を行う|TestGetSessionSandboxDomainsRoutesToExternalRuntime、TestRoutedSandboxDomainCollectorUsesDurableRoutePolicy、TestSandboxDomainsOnlyAuthorizedRuntime、TestDirectRuntimeSandboxDomainRead|
 |ACP、ワーカー、状態照会、プロンプト、checkpoint|公開 Session ID の runtime キューを使用。休止・再開・再起動の対応は #1003 と調整|TestCheckpointTunneledRuntimeTargetsDirectRuntimeConnection|
+
+## 永続化の確定時の照合
+
+managedFiles・upload・download は有効な Runtime 認証が必要。Manager 接続や Runner 登録のトークン単独では拒否する。verifyPersistenceAssignment は通常実行と同じ runtimeAllocationMatches と runtimeRegistrationMatches を使い、保存・開示には割当が claimed または running のときだけ許可する。旧 Route に割当 ID がない場合も、最初に読み取った現行割当 ID を固定する。
+
+Boundary の allocation と registration は persistenceAssignment に保持した割当 ID と登録ダイジェストに対応する。managed-files は本文の検証後、snapshot upload は EOF、download はストリーム開示前に再照合する。TestPersistenceAssignmentPinned は同一世代・同名 Runner のまま整合する別の組に入れ替わる場合も検証する。TestAllocationGrantBoundary は専用 Preview 上で実割当に対する異種トークンの拒否を確認する。
