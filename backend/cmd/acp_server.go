@@ -24,21 +24,22 @@ import (
 )
 
 var (
-	acpInitializeOnly    bool
-	acpNegotiateProtocol bool
-	acpPort              string
-	acpHost              string
-	acpSocket            string
-	acpCwd               string
-	acpSessionID         string
-	acpSessionFile       string
-	acpOutputFile        string
-	acpHistoryFile       string
-	acpVerbose           bool
-	acpRawJSONLog        bool
-	acpAutoApprove       bool
-	acpRequireResume     bool
-	acpInstructionsFile  string
+	acpInitializeOnly     bool
+	acpClientCapabilities string
+	acpNegotiateProtocol  bool
+	acpPort               string
+	acpHost               string
+	acpSocket             string
+	acpCwd                string
+	acpSessionID          string
+	acpSessionFile        string
+	acpOutputFile         string
+	acpHistoryFile        string
+	acpVerbose            bool
+	acpRawJSONLog         bool
+	acpAutoApprove        bool
+	acpRequireResume      bool
+	acpInstructionsFile   string
 )
 
 // AcpServerCmd starts an ACP agent over stdio and exposes it as an
@@ -68,6 +69,7 @@ Example:
 
 func init() {
 	AcpServerCmd.Flags().BoolVar(&acpInitializeOnly, "initialize-only", false, "Negotiate ACP and print the initialize response, without opening a session")
+	AcpServerCmd.Flags().StringVar(&acpClientCapabilities, "client-capabilities", "", "Comma-separated ACP v1 client capability allowlist")
 	AcpServerCmd.Flags().BoolVar(&acpNegotiateProtocol, "negotiate-protocol", false, "Negotiate ACP before starting a session")
 	AcpServerCmd.Flags().StringVarP(&acpPort, "port", "p", "3284", "HTTP port to listen on")
 	AcpServerCmd.Flags().StringVar(&acpHost, "host", "0.0.0.0", "IP address for the HTTP server to listen on")
@@ -113,6 +115,20 @@ func runAcpServer(cmd *cobra.Command, args []string) error {
 	}
 
 	agentProfile := acp.AgentProfileForCommand(agentArgs[0], agentArgs[1:]...)
+	var selected []string
+	if cmd.Flags().Changed("client-capabilities") {
+		selected = []string{}
+		if acpClientCapabilities != "" {
+			selected = strings.Split(acpClientCapabilities, ",")
+		}
+		if err := acp.ValidateCapabilitySelection(selected); err != nil {
+			return err
+		}
+		if acpNegotiateProtocol || acpInitializeOnly {
+			return errors.New("--client-capabilities requires an ACP v1 server session")
+		}
+	}
+	capabilities := acp.SelectClientCapabilities(agentProfile, selected)
 	// Set up root context that cancels on SIGINT/SIGTERM.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -142,7 +158,7 @@ func runAcpServer(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	acpClient, procDoneCh, listenErrCh, err := startACPAdapter(ctx, ctx, agentArgs, agentProfile)
+	acpClient, procDoneCh, listenErrCh, err := startACPAdapter(ctx, ctx, agentArgs, agentProfile, capabilities)
 	if agentProfile == acp.AgentProfilePi && procDoneCh != nil {
 		defer func() {
 			stop()
@@ -155,7 +171,7 @@ func runAcpServer(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	cursorSupport := agentProfile == acp.AgentProfileCodex || agentProfile == acp.AgentProfileClaude
+	cursorSupport := capabilities.Session != nil && capabilities.Session.Cursors != nil
 	historyFile := acpHistoryFile
 	statePath := historyFile
 	if statePath == "" {
@@ -206,7 +222,7 @@ func runAcpServer(cmd *cobra.Command, args []string) error {
 			setupCtx, cancelSetup := context.WithTimeout(requestCtx, time.Minute)
 			defer cancelSetup()
 			childCtx, stopChild := context.WithCancel(ctx)
-			client, procDone, listenDone, err := startACPAdapter(childCtx, setupCtx, agentArgs, agentProfile)
+			client, procDone, listenDone, err := startACPAdapter(childCtx, setupCtx, agentArgs, agentProfile, capabilities)
 			if err != nil {
 				stopChild()
 				return nil, err
@@ -453,7 +469,7 @@ func loadSavedACPSession(ctx context.Context, path, cwd string, supported, requi
 	return true, nil
 }
 
-func startACPAdapter(ctx, setupCtx context.Context, agentArgs []string, agentProfile acp.AgentProfile) (*acp.Client, <-chan error, <-chan error, error) {
+func startACPAdapter(ctx, setupCtx context.Context, agentArgs []string, agentProfile acp.AgentProfile, capabilities acp.ClientCapabilities) (*acp.Client, <-chan error, <-chan error, error) {
 	log.Printf("[acp-server] starting agent: %v", agentArgs)
 
 	// Launch the ACP agent subprocess.
@@ -487,7 +503,7 @@ func startACPAdapter(ctx, setupCtx context.Context, agentArgs []string, agentPro
 
 	// Create ACP client and wire it to the subprocess pipes.
 	log.Printf("[acp-server] using capability profile %q", agentProfile)
-	acpClient := acp.NewClientWithAgentProfile(agentStdout, agentStdin, acpVerbose, agentProfile)
+	acpClient := acp.NewClientWithCapabilities(agentStdout, agentStdin, acpVerbose, agentProfile, capabilities)
 
 	// Start the JSON-RPC read loop.
 	listenErrCh := make(chan error, 1)

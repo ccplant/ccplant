@@ -71,6 +71,56 @@ type SessionProfileConfig struct {
 	mcpServers               *MCPServersSettings
 	sessionState             *SessionStateConfig
 	policyYAML               string
+	acpCapabilities          ACPCapabilityConfig
+}
+
+// ACPCapabilityConfig selects ACP v1 client capabilities by launch mode.
+// Nil uses the inherited or adapter defaults. An empty list advertises no optional capabilities.
+type ACPCapabilityConfig struct {
+	Interactive *[]string `json:"interactive,omitempty"`
+	Autonomous  *[]string `json:"autonomous,omitempty"`
+}
+
+func (c *SessionProfileConfig) ACPCapabilities() ACPCapabilityConfig {
+	return c.acpCapabilities.clone()
+}
+
+func (c *SessionProfileConfig) ACPCapabilitiesOrNil() *ACPCapabilityConfig {
+	value := c.ACPCapabilities()
+	if value.Interactive == nil && value.Autonomous == nil {
+		return nil
+	}
+	return &value
+}
+
+func (c *SessionProfileConfig) SetACPCapabilities(value ACPCapabilityConfig) {
+	c.acpCapabilities = value.clone()
+}
+
+func (c ACPCapabilityConfig) clone() ACPCapabilityConfig {
+	if c.Interactive != nil {
+		v := slices.Clone(*c.Interactive)
+		if v == nil {
+			v = []string{}
+		}
+		c.Interactive = &v
+	}
+	if c.Autonomous != nil {
+		v := slices.Clone(*c.Autonomous)
+		if v == nil {
+			v = []string{}
+		}
+		c.Autonomous = &v
+	}
+	return c
+}
+
+// ForLaunch returns nil for adapter defaults, or the explicit allowlist.
+func (c ACPCapabilityConfig) ForLaunch(autonomous bool) *[]string {
+	if autonomous {
+		return c.Autonomous
+	}
+	return c.Interactive
 }
 
 // SessionStateConfig selects profile-owned Storage-backed state.

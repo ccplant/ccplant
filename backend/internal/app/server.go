@@ -1635,6 +1635,8 @@ func (s *Server) createLocalSession(ctx context.Context, route sessionrunnercore
 		ProfileSkills: startReq.ProfileSkills, ProfileCommandWrapper: startReq.ProfileCommandWrapper,
 		ProfileSystemPrompt:      startReq.ProfileSystemPrompt,
 		ProfilePolicyYAML:        startReq.ProfilePolicyYAML,
+		ProfileACPCapabilities:   startReq.ProfileACPCapabilities,
+		AutonomousLaunch:         startReq.AutonomousLaunch,
 		ProfileAuthorizedTeamIDs: append([]string(nil), startReq.ProfileAuthorizedTeamIDs...),
 		Storages:                 startReq.ResolvedStorages,
 	})
@@ -2371,6 +2373,8 @@ func (s *Server) runRequestForStart(sessionID string, startReq entities.StartReq
 		ProfileCommandWrapper:    startReq.ProfileCommandWrapper,
 		ProfileSystemPrompt:      startReq.ProfileSystemPrompt,
 		ProfilePolicyYAML:        startReq.ProfilePolicyYAML,
+		ProfileACPCapabilities:   startReq.ProfileACPCapabilities,
+		AutonomousLaunch:         startReq.AutonomousLaunch,
 		ProfileAuthorizedTeamIDs: append([]string(nil), startReq.ProfileAuthorizedTeamIDs...),
 		ProfileSecretIDs:         append([]string(nil), startReq.ProfileSecretIDs...),
 		ProfileSecretReferences:  append([]entities.ProfileSecretReference(nil), startReq.ProfileSecretReferences...),

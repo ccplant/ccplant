@@ -68,10 +68,15 @@ func NewClient(r io.Reader, w io.Writer, verbose bool) *Client {
 // NewClientWithAgentProfile creates an ACP client whose initialize payload is
 // limited to capabilities supported for the selected agent integration.
 func NewClientWithAgentProfile(r io.Reader, w io.Writer, verbose bool, profile AgentProfile) *Client {
+	return NewClientWithCapabilities(r, w, verbose, profile, ClientCapabilitiesForAgent(profile))
+}
+
+// NewClientWithCapabilities initializes the client using the selected adapter capabilities.
+func NewClientWithCapabilities(r io.Reader, w io.Writer, verbose bool, profile AgentProfile, capabilities ClientCapabilities) *Client {
 	c := &Client{
 		rpc:                  jsonrpc.New(r, w, verbose),
 		verbose:              verbose,
-		clientCapabilities:   ClientCapabilitiesForAgent(profile),
+		clientCapabilities:   capabilities,
 		agentProfile:         profile,
 		updatesReady:         make(chan struct{}, 1),
 		permCh:               make(chan PermissionRequest, 8),
@@ -157,6 +162,9 @@ func (c *Client) registerHandlers() {
 
 	// fs/read_text_file (agent→client, bidirectional RPC)
 	c.rpc.RegisterRequestHandler("fs/read_text_file", func(_ context.Context, raw json.RawMessage) (interface{}, error) {
+		if !c.clientCapabilities.Filesystem.ReadTextFile {
+			return nil, invalidParamsError("fs/read_text_file is disabled")
+		}
 		var p FsReadTextFileParams
 		if err := json.Unmarshal(raw, &p); err != nil {
 			return nil, invalidParamsError("invalid fs/read_text_file parameters")
@@ -178,6 +186,9 @@ func (c *Client) registerHandlers() {
 
 	// fs/write_text_file (agent→client, bidirectional RPC)
 	c.rpc.RegisterRequestHandler("fs/write_text_file", func(_ context.Context, raw json.RawMessage) (interface{}, error) {
+		if !c.clientCapabilities.Filesystem.WriteTextFile {
+			return nil, invalidParamsError("fs/write_text_file is disabled")
+		}
 		var p FsWriteTextFileParams
 		if err := json.Unmarshal(raw, &p); err != nil {
 			return nil, invalidParamsError("invalid fs/write_text_file parameters")
@@ -268,7 +279,7 @@ func (c *Client) handleSessionUpdate(raw json.RawMessage) {
 	if !accepted {
 		return
 	}
-	if c.agentProfile == AgentProfilePi && update.Kind.IsAsyncTask() {
+	if update.Kind.IsAsyncTask() && !c.clientCapabilities.supportsAIR("asyncTasks") {
 		return
 	}
 	update.Replayed = c.loadingSession.Load()
@@ -331,6 +342,7 @@ func (c *Client) Initialize(ctx context.Context) error {
 		return err
 	}
 	snapshot := result.capabilitySnapshot()
+	snapshot.ClientCapabilities = &c.clientCapabilities
 	c.mu.Lock()
 	c.agentCaps = snapshot.AgentCapabilities
 	c.negotiated = snapshot

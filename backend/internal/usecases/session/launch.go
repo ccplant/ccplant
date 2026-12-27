@@ -74,6 +74,8 @@ type LaunchRequest struct {
 	ProfileGitHubRepositories []string
 	ProfileCommandWrapper     string
 	ProfileSystemPrompt       string
+	ProfileACPCapabilities    *[]string
+	AutonomousLaunch          bool
 	ProfilePolicyYAML         string
 	ProfileAuthorizedTeamIDs  []string
 	ResolvedSessionProfileID  string
@@ -329,6 +331,8 @@ func (uc *LaunchUseCase) launch(ctx context.Context, sessionID string, req Launc
 		ProfileCommandWrapper:    req.ProfileCommandWrapper,
 		ProfileSystemPrompt:      req.ProfileSystemPrompt,
 		ProfilePolicyYAML:        req.ProfilePolicyYAML,
+		ProfileACPCapabilities:   req.ProfileACPCapabilities,
+		AutonomousLaunch:         req.AutonomousLaunch,
 		ProfileAuthorizedTeamIDs: append([]string(nil), req.ProfileAuthorizedTeamIDs...),
 		ResolvedSessionProfileID: resolvedSessionProfileID,
 		Storages:                 append([]entities.ResolvedStorageAttachment(nil), req.Storages...),
@@ -653,6 +657,14 @@ func mergeProfileConfigSources(base, override entities.SessionProfileConfig) ent
 		}
 		local.SetMCPServers(servers)
 	}
+	capabilities, inheritedCapabilities := local.ACPCapabilities(), base.ACPCapabilities()
+	if capabilities.Interactive == nil {
+		capabilities.Interactive = inheritedCapabilities.Interactive
+	}
+	if capabilities.Autonomous == nil {
+		capabilities.Autonomous = inheritedCapabilities.Autonomous
+	}
+	local.SetACPCapabilities(capabilities)
 	if local.SessionState() == nil {
 		local.SetSessionState(base.SessionState())
 	}
@@ -734,6 +746,7 @@ func applyProfileToLaunchRequest(cfg entities.SessionProfileConfig, req *LaunchR
 	req.ProfileCommandWrapper = cfg.CommandWrapperTemplate()
 	req.ProfileSystemPrompt = cfg.SystemPrompt()
 	req.ProfilePolicyYAML = cfg.PolicyYAML()
+	req.ProfileACPCapabilities = cfg.ACPCapabilities().ForLaunch(req.AutonomousLaunch)
 	req.ProfileAuthorizedTeamIDs = cfg.AuthorizedTeamIDs()
 	if cfg.SettingsTeamID() != "" {
 		req.SettingsTeamID = cfg.SettingsTeamID()

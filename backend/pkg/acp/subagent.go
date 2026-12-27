@@ -123,7 +123,7 @@ func (c *Client) routeSessionUpdate(source string, raw json.RawMessage) (Session
 	airUpdate, airTerminal := false, false
 	switch discriminator.Kind {
 	case "subagent_spawned", "subagent_state_update":
-		if root == "" || c.clientCapabilities.Meta == nil ||
+		if root == "" || !c.clientCapabilities.supportsAIR(nativeSubagentSessionsCapability) ||
 			!agentSupportsAIR(c.negotiated, nativeSubagentSessionsCapability) {
 			return SessionUpdate{}, false
 		}
@@ -135,13 +135,13 @@ func (c *Client) routeSessionUpdate(source string, raw json.RawMessage) (Session
 		airUpdate = true
 		discriminator.Kind = "subagent_update"
 	}
-	background := airUpdate && c.agentProfile == AgentProfileClaude &&
+	background := airUpdate && c.clientCapabilities.supportsAIR(backgroundSubagentsCapability) &&
 		agentSupportsAIR(c.negotiated, backgroundSubagentsCapability)
 	switch discriminator.Kind {
 	case SessionUpdateKindSubagentEvent:
 		return SessionUpdate{}, false
 	case "subagent_update", "session_message", "session_message_chunk":
-		if root == "" || c.clientCapabilities.Subagents == nil {
+		if root == "" || (!airUpdate && c.clientCapabilities.Subagents == nil) {
 			return SessionUpdate{}, false
 		}
 	default:

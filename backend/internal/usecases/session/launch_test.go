@@ -1291,3 +1291,38 @@ func TestLaunchProfileAuthenticationMethods(t *testing.T) {
 		})
 	}
 }
+
+func TestLaunchSelectsCapabilitiesByMode(t *testing.T) {
+	profile := entities.NewSessionProfile("profile-acp", "ACP", "user-1")
+	config := entities.NewSessionProfileConfig()
+	interactive := []string{"fs.readTextFile"}
+	autonomous := []string{}
+	config.SetACPCapabilities(entities.ACPCapabilityConfig{Interactive: &interactive, Autonomous: &autonomous})
+	profile.SetConfig(config)
+
+	for _, tc := range []struct {
+		name       string
+		autonomous bool
+		want       []string
+	}{
+		{"interactive", false, interactive},
+		{"autonomous", true, autonomous},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			manager := &recordingSessionManager{}
+			launcher := NewLaunchUseCase(manager).WithSessionProfileRepository(
+				&fakeSessionProfileRepo{profiles: []*entities.SessionProfile{profile}},
+			)
+			_, err := launcher.Launch(context.Background(), "session-acp", LaunchRequest{
+				UserID: "user-1", SessionProfileID: profile.ID(), AutonomousLaunch: tc.autonomous,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			selected := manager.req.ProfileACPCapabilities
+			if selected == nil || !reflect.DeepEqual(*selected, tc.want) || manager.req.AutonomousLaunch != tc.autonomous {
+				t.Fatalf("launch selected %v (autonomous=%v), want %v (autonomous=%v)", selected, manager.req.AutonomousLaunch, tc.want, tc.autonomous)
+			}
+		})
+	}
+}

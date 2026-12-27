@@ -411,10 +411,20 @@ type RepositoryConfig struct {
 
 // StartupConfig holds the startup command configuration.
 type StartupConfig struct {
-	Command                []string `yaml:"command,omitempty"                  json:"command,omitempty"`
-	Args                   []string `yaml:"args,omitempty"                     json:"args,omitempty"`
-	PreScript              string   `yaml:"pre_script,omitempty"               json:"pre_script,omitempty"`
-	CommandWrapperTemplate string   `yaml:"command_wrapper_template,omitempty" json:"command_wrapper_template,omitempty"`
+	AutonomousLaunch       bool      `yaml:"autonomous_launch,omitempty" json:"autonomous_launch,omitempty"`
+	ACPCapabilities        *[]string `yaml:"acp_capabilities,omitempty" json:"acp_capabilities,omitempty"`
+	Command                []string  `yaml:"command,omitempty"                  json:"command,omitempty"`
+	Args                   []string  `yaml:"args,omitempty"                     json:"args,omitempty"`
+	PreScript              string    `yaml:"pre_script,omitempty"               json:"pre_script,omitempty"`
+	CommandWrapperTemplate string    `yaml:"command_wrapper_template,omitempty" json:"command_wrapper_template,omitempty"`
+}
+
+// ACPCapabilityArgs preserves an explicit empty selection on the command line.
+func (s StartupConfig) ACPCapabilityArgs() []string {
+	if s.ACPCapabilities == nil {
+		return nil
+	}
+	return []string{"--client-capabilities=" + strings.Join(*s.ACPCapabilities, ",")}
 }
 
 // GithubConfig holds GitHub authentication configuration reference info.

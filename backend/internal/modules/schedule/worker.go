@@ -249,9 +249,10 @@ func (w *Worker) buildLaunchRequest(schedule *Schedule, sessionID string, execut
 	}
 
 	return sessionuc.LaunchRequest{
-		UserID: schedule.UserID,
-		Scope:  scheduleScope,
-		TeamID: schedule.TeamID,
+		AutonomousLaunch: true,
+		UserID:           schedule.UserID,
+		Scope:            scheduleScope,
+		TeamID:           schedule.TeamID,
 		// ResolveTeams centralises the scope-based teams logic so that it cannot
 		// accidentally diverge between the worker and the manual-trigger handler.
 		Teams:                    sessionuc.ResolveTeams(scheduleScope, schedule.TeamID, schedule.UserTeams),
