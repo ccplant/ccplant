@@ -1864,7 +1864,7 @@ scenarios:
     capabilities: [chromium]
   - id: frontend.session.acp-elicitation-url
     category: session
-    description: ACP URL の承認前の移動先表示、同意、待機、完了と危険な URL の非表示を検証する
+    description: ACP URL の承認前の移動先表示、承認拒否時の遷移防止、承認後の遷移、完了と危険な URL の非表示を検証する
     kind: playwright
     tag: "@acp-elicitation-url"
     timeout: 2m

@@ -164,16 +164,20 @@ export function ACPElicitationCard({ request, onReply }: {
         {error && <p role="alert">{error}</p>}
         <div className="flex flex-wrap gap-2">
           {isForm && fields && <button type="submit" className={actionClass('primary')} disabled={sending}>回答を送信</button>}
-          {!isForm && url && request.status !== 'completed' && (
+          {!isForm && url && request.status === 'pending' && (
+            <button type="button" className={actionClass('primary')} disabled={sending}
+              onClick={() => void reply({ action: 'accept' })}>
+              同意する
+            </button>
+          )}
+          {!isForm && url && request.status === 'waiting' && (
             <a href={url.href} target="_blank" rel="noreferrer noopener" className={actionClass('primary')}
               onClick={event => {
                 if (sending || Date.now() >= expiration) {
                   event.preventDefault();
-                  return;
                 }
-                if (request.status === 'pending') void reply({ action: 'accept' });
               }}>
-              {request.status === 'waiting' ? 'もう一度開く' : '同意して開く'}
+              外部サイトを開く
             </a>
           )}
           {request.status === 'pending' && (
