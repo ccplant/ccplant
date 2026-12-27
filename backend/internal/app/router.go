@@ -839,8 +839,10 @@ func (r *Router) registerConditionalRoutes() error {
 		r.echo.DELETE("/settings/:name/secrets/:secretId", r.handlers.settingsController.DeleteSecret)
 		r.echo.GET("/settings/:name", r.handlers.settingsController.GetSettings, auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
 		r.echo.PUT("/settings/:name", r.handlers.settingsController.UpdateSettings, auth.RequirePermission(entities.PermissionSessionCreate, r.server.container.AuthService))
-		r.echo.POST("/settings/:name/slack-identity/challenge", r.handlers.settingsController.BeginSlackIdentityChallenge, auth.RequirePermission(entities.PermissionSessionCreate, r.server.container.AuthService))
-		r.echo.DELETE("/settings/:name/slack-identity", r.handlers.settingsController.ClearSlackIdentity, auth.RequirePermission(entities.PermissionSessionCreate, r.server.container.AuthService))
+		r.echo.GET("/settings/:name/slack-identity", r.handlers.settingsController.GetSlackIdentity)
+		r.echo.PUT("/settings/:name/slack-identity", r.handlers.settingsController.PutSlackIdentity)
+		r.echo.POST("/settings/:name/slack-identity/challenge", r.handlers.settingsController.BeginSlackIdentityChallenge)
+		r.echo.DELETE("/settings/:name/slack-identity", r.handlers.settingsController.ClearSlackIdentity)
 		r.echo.DELETE("/settings/:name", r.handlers.settingsController.DeleteSettings, auth.RequirePermission(entities.PermissionSessionCreate, r.server.container.AuthService))
 		log.Printf("[ROUTES] Settings endpoints registered")
 	} else {

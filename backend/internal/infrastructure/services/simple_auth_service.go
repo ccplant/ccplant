@@ -27,6 +27,7 @@ type apiTokenRecord struct {
 	legacySessionSecretPermissions    bool
 	legacySandboxDomainPermissions    bool
 	legacySandboxPolicyPermissions    bool
+	legacySlackIdentityPermissions    bool
 	legacyCredentialPermissions       bool
 	legacySettingsSecretPermissions   bool
 	tokenID                           string
@@ -233,6 +234,7 @@ func (s *SimpleAuthService) ReconcileAPITokens(ctx context.Context) error {
 			legacySessionSecretPermissions:    t.HasLegacySessionSecretPermissions(),
 			legacySandboxDomainPermissions:    t.HasLegacySandboxDomainPermissions(),
 			legacySandboxPolicyPermissions:    t.HasLegacySandboxPolicyPermissions(),
+			legacySlackIdentityPermissions:    t.HasLegacySlackIdentityPermissions(),
 			legacyCredentialPermissions:       t.HasLegacyCredentialPermissions(),
 			legacySettingsSecretPermissions:   t.HasLegacySettingsSecretPermissions(),
 		}
@@ -449,6 +451,7 @@ func (s *SimpleAuthService) authenticateAPITokenRepositoryMiss(ctx context.Conte
 		legacySessionSecretPermissions:    token.HasLegacySessionSecretPermissions(),
 		legacySandboxDomainPermissions:    token.HasLegacySandboxDomainPermissions(),
 		legacySandboxPolicyPermissions:    token.HasLegacySandboxPolicyPermissions(),
+		legacySlackIdentityPermissions:    token.HasLegacySlackIdentityPermissions(),
 		legacyCredentialPermissions:       token.HasLegacyCredentialPermissions(),
 		legacySettingsSecretPermissions:   token.HasLegacySettingsSecretPermissions(),
 	}
@@ -505,6 +508,9 @@ func validateAPITokenRecord(ctx context.Context, rec *apiTokenRecord, localUsers
 			if rec.legacySandboxPolicyPermissions && user.IsAdmin() {
 				user.SetPermissions(entities.InheritLegacySandboxPolicyPermissions(user.Permissions(), true))
 			}
+			if rec.legacySlackIdentityPermissions && user.IsAdmin() {
+				user.SetPermissions(entities.InheritLegacySlackIdentityPermissions(user.Permissions(), true))
+			}
 			if rec.legacyCredentialPermissions && user.IsAdmin() {
 				user.SetPermissions(entities.InheritLegacyCredentialPermissions(user.Permissions(), true))
 			}
@@ -550,6 +556,7 @@ func (s *SimpleAuthService) LoadAPIToken(ctx context.Context, token *entities.AP
 		legacySessionSecretPermissions:    token.HasLegacySessionSecretPermissions(),
 		legacySandboxDomainPermissions:    token.HasLegacySandboxDomainPermissions(),
 		legacySandboxPolicyPermissions:    token.HasLegacySandboxPolicyPermissions(),
+		legacySlackIdentityPermissions:    token.HasLegacySlackIdentityPermissions(),
 		legacyCredentialPermissions:       token.HasLegacyCredentialPermissions(),
 		legacySettingsSecretPermissions:   token.HasLegacySettingsSecretPermissions(),
 	}
@@ -971,7 +978,7 @@ func (s *SimpleAuthService) CreateServiceAccountForTeam(ctx context.Context, tea
 	}
 
 	// Create User entity
-	permissions = append(permissions, append(entities.WorkspacePermissions(), entities.SandboxPolicyPermissions()...)...)
+	permissions = append(permissions, entities.DefaultInteractiveResourcePermissions()...)
 	user := entities.NewServiceAccountUser(userID, teamID, permissions)
 
 	// Create ServiceAccount entity
