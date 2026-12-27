@@ -6,11 +6,6 @@ const sessionPage = /^\/sessions\/[a-zA-Z0-9_-]+\/?$/
 
 export async function proxy(request: NextRequest) {
   const pathname = request.nextUrl.pathname
-  // Dedicated PR origins expose only a fixed declaration for manifest E2E.
-  if (pathname === "/.well-known/ccplant-addon.json" && request.method === "GET" &&
-      /^ccplant-pr-[0-9]+\.[a-z0-9-]+\.workers\.dev$/.test(request.nextUrl.hostname)) {
-    return NextResponse.json({ version: 1, permissions: { capabilities: ["schedules.read"] } })
-  }
 
   // Allow access to login page, API routes and static assets
   if (
