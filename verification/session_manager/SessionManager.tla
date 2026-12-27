@@ -5,7 +5,7 @@ vars == <<op,denied,phase>>
 Owned == {"register","list","read","update","delete","rotate","adminLogs"}
 Control == {"logs","upgrade","restart"}
 Connection == {"profile","heartbeat","version","commands","frames","workloadDelete"}
-Persistence == {"upload","download","managedFiles","checkpoint"}
+Persistence == {"upload","download","managedFiles","checkpoint","sandboxDomains"}
 Actions == Owned \cup Control \cup Connection \cup Persistence \cup {"enroll"}
 Entry == IF op \in Owned \cup Control THEN {"permission","scope","restore"}
           \cup (IF op = "adminLogs" THEN {"admin"} ELSE {})
