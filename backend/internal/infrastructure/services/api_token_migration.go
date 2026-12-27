@@ -178,6 +178,7 @@ func migrateTeamServiceAccounts(
 }
 
 func migratedPermissions(perms []entities.Permission, personal bool) []entities.Permission {
+	perms = entities.InheritLegacyTeamPermissions(perms, false)
 	perms = entities.InheritLegacyStoragePermissions(perms)
 	perms = entities.InheritLegacyProfilePermissions(perms)
 	if personal {

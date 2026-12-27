@@ -552,7 +552,7 @@ func TestAPITokenSandboxDomainPermissionVersion(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "org/team", restored.TeamID())
 		if version == sandboxDomainPermissionVersion {
-			want := entities.InheritLegacyStoragePermissions(permissions)
+			want := entities.InheritLegacyStoragePermissions(entities.InheritLegacyTeamPermissions(permissions, false))
 			want = entities.InheritLegacySessionSecretPermissions(want, false)
 			want = entities.InheritLegacyCredentialPermissions(want, false)
 			want = entities.InheritLegacySettingsSecretPermissions(want, false)
@@ -844,6 +844,30 @@ func TestSlackIdentityPermissionVersion(t *testing.T) {
 			require.NoError(t, err)
 			for _, op := range entities.SlackIdentityPermissions() {
 				require.Equal(t, version < 13 && ((legacy == entities.PermissionSessionRead) == (op == entities.PermissionSlackIdentityRead)), restored.HasPermission(op))
+			}
+		}
+	}
+}
+
+func TestTeamPermissionVersion(t *testing.T) {
+	repo := NewKubernetesAPITokenRepository(fake.NewSimpleClientset(), "test")
+	secret, err := repo.toSecret(newTestPersonalToken("reader", "test-read-token"))
+	require.NoError(t, err)
+	var meta apiTokenMetadataJSON
+	require.NoError(t, json.Unmarshal(secret.Data[SecretKeyAPITokenMetadata], &meta))
+	require.Equal(t, 14, meta.PermissionVersion)
+	for v := 0; v <= 14; v++ {
+		meta.PermissionVersion = v
+		for _, legacy := range []string{"session:read", "session:create", "session:delete"} {
+			meta.Permissions = []string{legacy, "team:delete"}
+			secret.Data[SecretKeyAPITokenMetadata], err = json.Marshal(meta)
+			require.NoError(t, err)
+			restored, err := repo.fromSecret(secret)
+			require.NoError(t, err)
+			for _, op := range entities.TeamPermissions() {
+				read := op == entities.PermissionTeamRead || op == entities.PermissionTeamList
+				want := v < 14 && (read && legacy == "session:read" || !read && legacy == "session:create") || v == 14 && op == entities.PermissionTeamDelete
+				require.Equal(t, want, restored.HasPermission(op), "v%d %s %s", v, legacy, op)
 			}
 		}
 	}

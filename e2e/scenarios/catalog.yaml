@@ -80,6 +80,13 @@ scenarios:
     timeout: 2m
     parameters:
       tempo_url: ""
+  - id: api.settings.team-permissions
+    category: settings
+    description: チーム操作別権限、サービスアカウントの越境拒否、所有者と GitHub 所属の確認、トークン失効を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestTeamPermissions
+    timeout: 3m
   - id: api.settings.team-creator-access
     category: settings
     description: 非管理者が作成直後にチームの admin メンバーとして登録され、チームとその Settings・Credentials を操作でき、チーム削除後は所属が解除され読み書きが拒否されることを検証する

@@ -260,6 +260,7 @@
       "get": {
         "summary": "List accessible ccplant teams",
         "operationId": "listTeams",
+        "description": "Requires team:list and access to the target scope.",
         "tags": [
           "Settings"
         ],
@@ -289,7 +290,7 @@
       },
       "post": {
         "summary": "Create a ccplant team",
-        "description": "Creates a team with a generated team-<ULID> identity. Any authenticated user may create a team, and names need not be unique.",
+        "description": "Creates a team with a generated team-<ULID> identity. Requires team:create and a unique name. The caller becomes the owner.",
         "operationId": "createTeam",
         "tags": [
           "Settings"
@@ -344,6 +345,7 @@
       "patch": {
         "summary": "Rename a ccplant team",
         "operationId": "renameTeam",
+        "description": "Requires team:rename and access to the target scope.",
         "tags": [
           "Settings"
         ],
@@ -388,6 +390,7 @@
       "delete": {
         "summary": "Delete a ccplant team",
         "operationId": "deleteTeam",
+        "description": "Requires team:delete and access to the target scope.",
         "tags": [
           "Settings"
         ],
@@ -418,6 +421,7 @@
       "get": {
         "summary": "Get a ccplant team configuration",
         "operationId": "getTeamConfig",
+        "description": "Requires team:read and access to the target scope.",
         "tags": [
           "Settings"
         ],
@@ -440,6 +444,7 @@
       "put": {
         "summary": "Update GitHub Team mappings",
         "operationId": "updateTeamConfig",
+        "description": "Requires team:bind and access to the target scope.",
         "tags": [
           "Settings"
         ],
@@ -12578,6 +12583,12 @@
                 "storage:create",
                 "storage:update",
                 "storage:delete",
+                "team:list",
+                "team:read",
+                "team:create",
+                "team:rename",
+                "team:delete",
+                "team:bind",
                 "storage:file_list",
                 "storage:file_read",
                 "storage:file_put",
