@@ -3,7 +3,7 @@ import { expect, test, type Page } from '@playwright/test'
 const sessionId = 'acp-elicitation-fixture'
 const expiresAt = new Date(Date.now() + 5 * 60_000).toISOString()
 
-async function openChat(page: Page, origin: string, initial: Record<string, unknown>[]) {
+async function openChat(page: Page, origin: string, initial: Record<string, unknown>[], rejectFirstApproval = false) {
   let requests: Record<string, unknown>[] = initial.map(request => ({ sessionId, expiresAt, status: 'pending', ...request }))
   const replies: { id: string; result: { action: string; content?: object } }[] = []
   await page.context().addCookies([{ name: 'agentapi_token', value: sessionId, url: origin }])
@@ -22,6 +22,10 @@ async function openChat(page: Page, origin: string, initial: Record<string, unkn
     const reply = route.request().postDataJSON() as typeof replies[number]
     replies.push(reply)
     if (reply.id === 'url' && reply.result.action === 'accept') {
+      if (rejectFirstApproval) {
+        rejectFirstApproval = false
+        return route.fulfill({ status: 400, json: { error: 'Approval rejected by fixture' } })
+      }
       requests = requests.map(request => request['id'] === 'url' ? { ...request, status: 'waiting' } : request)
     } else {
       requests = requests.filter(request => request['id'] !== reply.id)
@@ -83,20 +87,28 @@ test('ACP URL approval requires consent, shows completion, and disables unsafe U
   const run = await openChat(page, new URL(String(testInfo.project.use.baseURL)).origin, [
     { id: 'url', mode: 'url', message: 'Approve the integration', url: 'https://approval.example.test/connect' },
     { id: 'unsafe', mode: 'url', message: 'Unsafe destination', url: 'javascript:void(0)' },
-  ])
+  ], true)
   const card = page.getByRole('region', { name: '外部サイトでの承認' }).filter({ hasText: 'Approve the integration' })
   const unsafe = page.getByRole('region', { name: '外部サイトでの承認' }).filter({ hasText: 'Unsafe destination' })
   await expect(card.getByText('approval.example.test')).toBeVisible({ timeout: 15_000 })
   await expect(card.locator('time')).toHaveAttribute('datetime', expiresAt)
   await expect(unsafe.getByRole('link')).toHaveCount(0)
   expect(run.replies).toHaveLength(0)
-  const consent = card.getByRole('link', { name: '同意して開く' })
-  await expect(consent).toHaveAttribute('rel', /noopener/)
-  const [external] = await Promise.all([page.waitForEvent('popup'), consent.click()])
+  const consent = card.getByRole('button', { name: '同意する' })
+  await expect(card.getByRole('link')).toHaveCount(0)
+  await consent.click()
+  await expect(card.getByRole('alert')).toBeVisible()
+  await expect(card.getByRole('link')).toHaveCount(0)
+  expect(context.pages()).toEqual([page])
+  await consent.click()
+  await expect(card.getByRole('status')).toHaveText('外部サイトでの承認を待っています。')
+  const destination = card.getByRole('link', { name: '外部サイトを開く' })
+  await expect(destination).toHaveAttribute('rel', /noopener/)
+  const [external] = await Promise.all([page.waitForEvent('popup'), destination.click()])
   await expect(external).toHaveURL('https://approval.example.test/connect')
   await external.close()
-  await expect.poll(() => run.replies).toMatchObject([{ id: 'url', result: { action: 'accept' } }])
-  await expect(card.getByRole('status')).toHaveText('外部サイトでの承認を待っています。')
+  expect(run.replies).toHaveLength(2)
+  expect(run.replies.at(-1)).toMatchObject({ id: 'url', result: { action: 'accept' } })
   run.finishURL()
   await expect(card.getByRole('status')).toHaveText('外部サイトでの承認が完了しました。')
   await expect(card.getByRole('link')).toHaveCount(0)
