@@ -418,6 +418,13 @@ scenarios:
       manager_id: ""
       auth_challenge_fixture: false
       manager_namespace: ""
+  - id: api.auth.worker-permissions
+    category: auth
+    description: 管理者と個人トークンが内部 Worker の在庫・リース・資格情報を操作できないことを確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestWorkerPermissions
+    timeout: 2m
   - id: api.auth.api-token-permissions
     category: auth
     description: 個人・チーム API トークンの権限上限、越境拒否、管理者要件、メタデータと失効を検証する
@@ -1490,6 +1497,13 @@ scenarios:
     package: ./scenarios/api
     test: TestSessionProfilesList
     timeout: 30s
+  - id: api.settings.system-settings-grant
+    category: settings
+    description: 管理者とシステム設定の操作別権限、失効、版競合を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSystemSettingsGrant
+    timeout: 2m
   - id: api.settings.memory-grant
     category: settings
     description: 個人とチームのテスト用 Memory で操作別権限、越境拒否、版競合、失効を確認する

@@ -481,6 +481,10 @@ func (u *User) Activate() error {
 
 // HasPermission checks if the user has a specific permission
 func (u *User) HasPermission(permission Permission) bool {
+	if slices.Contains(SystemSettingsPermissions(), permission) {
+		admin := u.IsAdmin() || slices.Contains(u.permissions, PermissionAdmin)
+		return admin && (!u.namedAPIToken || slices.Contains(u.permissions, permission))
+	}
 	if slices.Contains(MemoryPermissions(), permission) {
 		return slices.Contains(u.permissions, permission)
 	}

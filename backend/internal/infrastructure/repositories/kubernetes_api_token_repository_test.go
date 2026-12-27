@@ -1251,3 +1251,33 @@ func TestMembershipPermissionVersion(t *testing.T) {
 		}
 	}
 }
+
+func TestSystemSettingsPermissionVersion(t *testing.T) {
+	repo := NewKubernetesAPITokenRepository(fake.NewSimpleClientset(), "test")
+	secret, err := repo.toSecret(newTestPersonalToken("settings", "fixture-settings"))
+	require.NoError(t, err)
+	var meta apiTokenMetadataJSON
+	require.NoError(t, json.Unmarshal(secret.Data[SecretKeyAPITokenMetadata], &meta))
+	require.Equal(t, explicitAPITokenPermissionVersion, meta.PermissionVersion)
+	for version := 0; version <= 26; version++ {
+		for mask := 0; mask < 16; mask++ {
+			meta.PermissionVersion = version
+			meta.Permissions = []string{"session:read", "session:create", "memory:save"}
+			if mask&8 != 0 {
+				meta.Permissions = append(meta.Permissions, "admin")
+			}
+			for i, op := range entities.SystemSettingsPermissions() {
+				if mask&(1<<i) != 0 {
+					meta.Permissions = append(meta.Permissions, string(op))
+				}
+			}
+			secret.Data[SecretKeyAPITokenMetadata], err = json.Marshal(meta)
+			require.NoError(t, err)
+			token, err := repo.fromSecret(secret)
+			require.NoError(t, err)
+			for i, op := range entities.SystemSettingsPermissions() {
+				require.Equal(t, mask&8 != 0 && (version < 25 || mask&(1<<i) != 0), token.HasPermission(op), "v%d mask=%d %s", version, mask, op)
+			}
+		}
+	}
+}

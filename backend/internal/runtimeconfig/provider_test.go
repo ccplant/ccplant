@@ -120,7 +120,7 @@ func TestProviderDoesNotApplyAdminSettingsAtRuntime(t *testing.T) {
 	require.Nil(t, notified)
 
 	// Admin-set agent defaults are not surfaced either.
-	defaults := provider.AgentDefaults()
+	defaults := provider.SessionManager().AgentDefaults()
 	require.Empty(t, defaults.AuthMode)
 	require.Empty(t, defaults.EnvVars)
 
@@ -180,3 +180,23 @@ func TestProviderReloadDoesNotApplyStoredDocument(t *testing.T) {
 
 // keep imports used by the test store wiring (runtime is referenced indirectly)
 var _ runtime.Object = (*corev1.Secret)(nil)
+
+func TestSystemSettingsServiceMatrix(t *testing.T) {
+	p := New(&config.Config{}, nil, "fixture")
+	q := New(&config.Config{}, nil, "fixture")
+	call := new(runtimeCall)
+	for _, svc := range []service{0, apiService, managerService, notificationService} {
+		for _, op := range []operation{0, readBase, readURL, readDefaults} {
+			r := runtimeReader{p, svc}
+			g := r.issue(call, op)
+			want := map[service]map[operation]bool{apiService: {readBase: true}, managerService: {readBase: true, readDefaults: true}, notificationService: {readURL: true}}[svc][op]
+			require.Equal(t, want, g.matches(p, call, op))
+			require.False(t, g.matches(q, call, op))
+			require.False(t, g.matches(p, new(runtimeCall), op))
+			require.False(t, g.matches(p, call, op+1))
+			if svc == notificationService {
+				require.Nil(t, p.currentConfig(call, g))
+			}
+		}
+	}
+}
