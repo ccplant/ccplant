@@ -566,3 +566,27 @@ func TestSlackWorkerAgentDeliveryIsPersistedBeforeDispatch(t *testing.T) {
 	require.Equal(t, 404, denied.Code)
 
 }
+
+func TestSlackWorkerHomeDeliveryRequiresCurrentVerification(t *testing.T) {
+	store, err := infras.NewLibSQLStore(context.Background(), "file://"+filepath.Join(t.TempDir(), "home.db"), "")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, store.Close()) })
+	settings := entities.NewSettings("owner")
+	identity := &entities.SlackMemberIdentity{ConnectionID: "managed", WorkspaceID: "T1", MemberID: "U1", Assurance: "dm_verified", VerifiedAt: time.Now()}
+	settings.SetSlackIdentity(identity)
+	repo := &scopedSettingsRepo{}
+	require.NoError(t, repo.Save(context.Background(), settings))
+	route := &portrepos.SessionRoute{SessionID: "session-1", UserID: "owner", Scope: "user", StartedAt: time.Now(), Status: entities.SessionStatusActive, Tags: map[string]string{
+		"slackbot_id": "slack-home:owner", "slack_channel": "D1", "slack_thread_ts": "100.1", "slack_workspace_id": "T1", "slack_member_id": "U1", "slack_delivery_transport": "worker-rpc-v1",
+	}}
+	wc := controllers.NewWorkerControlController(&fakeSessionManager{}, "generic", "", nil, &cleanupRouteRepository{route: route}).WithSlackWorkerToken("slack-token").WithManagedSlackWorkspaceRegistrar(workerManagedFixture{}).WithSettingsRepository(repo).WithDeliveryRepository(infrapos.NewDeliveryRepository(store, "test"))
+	enqueue := func() int {
+		return invokeSlackController(t, wc, http.MethodPost, "/internal/slack-worker/sessions/session-1/deliveries/slack", `{"slackbot_id":"slack-home:owner","workspace_id":"T1","member_id":"U1","channel":"D1","thread_ts":"100.1","idempotency_key":"home","message":"reply","cursor":"1"}`, wc.SlackEnqueueSlackDelivery, "session-1").Code
+	}
+	require.Equal(t, http.StatusAccepted, enqueue())
+	require.Equal(t, http.StatusAccepted, enqueue())
+	settings.SetSlackIdentity(nil)
+	require.Equal(t, http.StatusForbidden, enqueue())
+	settings.SetSlackIdentity(identity)
+	require.Equal(t, http.StatusConflict, enqueue())
+}

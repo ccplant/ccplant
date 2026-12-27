@@ -446,10 +446,24 @@ func assertDefaultCredentialDeliverySelected(t *testing.T, c *apitest.Client, wo
 				}
 			}
 			requestSlackWorker(t, c, workerToken, "POST", item+"/retry", map[string]any{"owner": "fixture", "generation": 1}, nil, 409)
-			botPath := "/slackbots/" + url.PathEscape(assignment["slackbot_id"])
-			request(t, c, "PUT", botPath, map[string]string{"status": "paused"}, nil, 200)
-			requestSlackWorker(t, c, workerToken, "POST", path, requestBody, nil, 403)
-			request(t, c, "PUT", botPath, map[string]string{"status": "active"}, nil, 200)
+			if owner, home := strings.CutPrefix(assignment["slackbot_id"], "slack-home:"); home {
+				identity := "/settings/" + url.PathEscape(owner) + "/slack-identity"
+				request(t, c, http.MethodDelete, identity, nil, nil, http.StatusNoContent)
+				requestSlackWorker(t, c, workerToken, "POST", path, requestBody, nil, 403)
+				var challenge struct {
+					Code string `json:"code"`
+				}
+				request(t, c, http.MethodPost, identity+"/challenge", map[string]any{}, &challenge, http.StatusAccepted)
+				requestSlackWorker(t, c, workerToken, http.MethodPost, "/internal/slack-worker/slack-identities/complete", map[string]string{
+					"workspace_id": assignment["workspace_id"], "member_id": assignment["member_id"], "channel_type": "im",
+					"event_id": fmt.Sprintf("EvDelivery%d", time.Now().UnixNano()), "code": challenge.Code,
+				}, nil, http.StatusNoContent)
+			} else {
+				botPath := "/slackbots/" + url.PathEscape(assignment["slackbot_id"])
+				request(t, c, "PUT", botPath, map[string]string{"status": "paused"}, nil, 200)
+				requestSlackWorker(t, c, workerToken, "POST", path, requestBody, nil, 403)
+				request(t, c, "PUT", botPath, map[string]string{"status": "active"}, nil, 200)
+			}
 			requestSlackWorker(t, c, workerToken, "GET", item, nil, nil, 404)
 			requestSlackWorker(t, c, workerToken, "POST", path, requestBody, nil, 409)
 			var stale deliveryTraceObservation
