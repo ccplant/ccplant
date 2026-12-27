@@ -658,3 +658,52 @@ func TestLibSQLSeparatesSlackPostingFromOutbox(t *testing.T) {
 		t.Fatalf("Slack broker deliveries = %d, outbox = %d", deliveries, outbox)
 	}
 }
+
+func TestLibSQLMigratesContextTemplatesFromExtensionRecords(t *testing.T) {
+	ctx := t.Context()
+	url := "file://" + filepath.Join(t.TempDir(), "templates.db")
+	store, err := NewLibSQLStore(ctx, url, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := Record{
+		Kind: KindSecret, Namespace: "ns", Key: contextTemplateKeyPrefix + "workspace",
+		Labels: map[string]string{contextTemplateLabel: "true"}, Value: []byte(`{"id":"workspace"}`),
+		OwnerScope: "owner",
+	}
+	created, err := store.Create(ctx, record)
+	if err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	// Reproduce a database written by the previous release.
+	_, err = store.db.ExecContext(ctx, `
+INSERT INTO agentapi_extension_records (kind, namespace, key, version, value, updated_at, owner_scope, metadata)
+SELECT 'secret', namespace, key, version, value, updated_at, owner_scope, metadata
+FROM agentapi_session_context_templates;
+DELETE FROM agentapi_session_context_templates;`)
+	closeErr := store.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if closeErr != nil {
+		t.Fatal(closeErr)
+	}
+
+	store, err = NewLibSQLStore(ctx, url, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	var dedicated, fallback int
+	err = store.db.QueryRowContext(ctx, `SELECT
+		(SELECT COUNT(*) FROM agentapi_session_context_templates),
+		(SELECT COUNT(*) FROM agentapi_extension_records)`).Scan(&dedicated, &fallback)
+	if err != nil || dedicated != 1 || fallback != 0 {
+		t.Fatalf("dedicated = %d, fallback = %d, err = %v", dedicated, fallback, err)
+	}
+	got, err := store.Get(ctx, record.Kind, record.Namespace, record.Key)
+	if err != nil || got.Version != created.Version || got.OwnerScope != created.OwnerScope || string(got.Value) != string(record.Value) {
+		t.Fatalf("migrated template = %#v, err = %v", got, err)
+	}
+}

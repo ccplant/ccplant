@@ -401,7 +401,7 @@ go test -tags=e2e -v ./scenarios/api -run '^TestSessionPersistenceSuspendResume$
 
 `api.integration.postgres-encrypted-secondary-chart` は Kubernetes または encrypted libSQL を primary として API の Helm chart をレンダリングし、PostgreSQL secondary の環境変数が生成されることと、接続先が未設定ならスキーマ検証で拒否されることを確認します。PATH 上の Helm または `E2E_HELM` に指定した実行ファイルを使用します。クラスタにリソースは作成しません。
 
-`api.integration.postgres-encrypted-migration` は PR 専用 namespace に一時 PostgreSQL と preview API image の検証 Pod を作成します。旧 PostgreSQL の通常テーブルと、改名前後のパーティションから独立したリソーステーブルへ移行し、旧親テーブルの削除と既存行の保存を確認します。既存の GitHub lease に対して、ネームスペースとセッションハッシュで複合インデックスを使えることを実行計画で確認します。異なるローカル鍵を使って `libsql-encrypted -> postgres-encrypted -> libsql-encrypted` を移行・照合し、PostgreSQL の raw 行が平文ではなく destination key ID を持つ envelope であることを確認します。`E2E_SESSION_MANAGER_NAMESPACE` と digest 付き `E2E_API_IMAGE` が必要で、Pod、Service、fixture Secret は成功・失敗時とも削除します。
+`api.integration.postgres-encrypted-migration` は PR 専用 namespace に一時 PostgreSQL と preview API image の検証 Pod を作成します。旧 PostgreSQL の通常テーブルと、改名前後のパーティションから独立したリソーステーブルへ移行し、旧親テーブルの削除と既存行の保存を確認します。共用 Secret テーブルにある Session Context Template の行が、版・所有スコープ・値を保持したまま専用テーブルに移ることも確認します。既存の GitHub lease に対して、ネームスペースとセッションハッシュで複合インデックスを使えることを実行計画で確認します。異なるローカル鍵を使って `libsql-encrypted -> postgres-encrypted -> libsql-encrypted` を移行・照合し、PostgreSQL の raw 行が平文ではなく destination key ID を持つ envelope であることを確認します。`E2E_SESSION_MANAGER_NAMESPACE` と digest 付き `E2E_API_IMAGE` が必要で、Pod、Service、fixture Secret は成功・失敗時とも削除します。
 
 `api.integration.postgres-database-migration` は一時 PostgreSQL と preview API image で database モードの COPY、異なる鍵での KV 照合、利用量とセッション統計の移行を検証します。環境変数と fixture の cleanup は encrypted migration シナリオと同じです。
 
