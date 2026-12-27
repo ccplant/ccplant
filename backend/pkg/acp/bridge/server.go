@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -137,47 +138,56 @@ func (s *Server) handleStatus(c echo.Context) error {
 // The response includes userPromptCount and userPrompts metadata so clients can
 // build turn navigation UI.
 func (s *Server) handleGetMessages(c echo.Context) error {
-	indexParam := c.QueryParam("userPromptIndex")
-	userPromptCount := s.bridge.UserPromptCount()
-	userPrompts := s.bridge.UserPromptInfos()
-
-	var (
-		msgs            []json.RawMessage
-		userPromptIndex int
-		lastEventID     = -1
-	)
-	if indexParam == "" {
-		msgs, lastEventID = s.bridge.MessagesSnapshot()
-		userPromptIndex = s.bridge.LatestUserPromptIndex()
-	} else {
+	b := s.bridge
+	b.histMu.RLock()
+	userPrompts := b.userPromptInfosLocked()
+	userPromptIndex := len(userPrompts) - 1
+	lastEventID := len(b.history) - 1
+	start, end := b.lastUserMessageIdx, len(b.history)
+	if indexParam := c.QueryParam("userPromptIndex"); indexParam != "" {
 		index, err := strconv.Atoi(indexParam)
 		if err != nil {
-			return c.JSON(http.StatusBadRequest, map[string]string{
-				"error": "userPromptIndex must be an integer",
-			})
+			b.histMu.RUnlock()
+			return c.JSON(http.StatusBadRequest, map[string]string{"error": "userPromptIndex must be an integer"})
 		}
 		var ok bool
-		msgs, ok = s.bridge.MessagesForUserPromptIndex(index)
+		start, end, ok = b.userPromptRangeLocked(index)
 		if !ok {
+			b.histMu.RUnlock()
 			return c.JSON(http.StatusBadRequest, map[string]string{
-				"error": fmt.Sprintf("userPromptIndex %d is out of range (count=%d)", index, userPromptCount),
+				"error": fmt.Sprintf("userPromptIndex %d is out of range (count=%d)", index, len(userPrompts)),
 			})
 		}
 		userPromptIndex = index
+		lastEventID = -1
 	}
-
-	if msgs == nil {
-		msgs = []json.RawMessage{}
+	if start < 0 {
+		start = 0
 	}
+	messages := make([]json.RawMessage, 0, end-start)
+	for _, raw := range b.history[start:end] {
+		if !bytes.Equal(raw, discardedEvent) {
+			messages = append(messages, raw)
+		}
+	}
+	lastRewind := b.rewindResult
+	lastSuccessfulRewind := b.lastSuccessfulRewind
+	b.histMu.RUnlock()
 
 	resp := map[string]interface{}{
-		"messages":        msgs,
+		"messages":        messages,
 		"lastEventId":     lastEventID,
-		"userPromptCount": userPromptCount,
+		"userPromptCount": len(userPrompts),
 		"userPrompts":     userPrompts,
 	}
 	if userPromptIndex >= 0 {
 		resp["userPromptIndex"] = userPromptIndex
+	}
+	if lastSuccessfulRewind != "" {
+		resp["lastSuccessfulRewindCursorId"] = lastSuccessfulRewind
+	}
+	if lastRewind != nil {
+		resp["lastRewind"] = map[string]any{"cursorId": lastRewind.CursorID, "result": lastRewind.Result}
 	}
 	return c.JSON(http.StatusOK, resp)
 }
@@ -193,6 +203,7 @@ func (s *Server) handleGetSession(c echo.Context) error {
 		Status:                 "ready",
 		Model:                  info.Model,
 		KnownModels:            info.KnownModels,
+		SupportsRewind:         s.bridge.acp != nil && s.bridge.acp.SupportsRewind(),
 		Modes:                  info.Modes,
 		ConfigOptions:          info.ConfigOptions,
 		NegotiatedCapabilities: info.NegotiatedCapabilities,
@@ -200,6 +211,7 @@ func (s *Server) handleGetSession(c echo.Context) error {
 }
 
 type acpSessionResponse struct {
+	SupportsRewind         bool                        `json:"supportsRewind,omitempty"`
 	KnownModels            []acp.KnownModel            `json:"knownModels,omitempty"`
 	SessionId              string                      `json:"sessionId"`
 	Status                 string                      `json:"status"`
@@ -300,6 +312,21 @@ func (s *Server) handleRPC(c echo.Context) error {
 		}
 		// Notifications don't require a response; requests get a simple ack.
 		return c.JSON(http.StatusOK, map[string]bool{"ok": true})
+
+	case "_session/rewind":
+		var params struct {
+			SessionID string `json:"sessionId"`
+			CursorID  string `json:"cursorId"`
+			Confirmed bool   `json:"confirmed"`
+		}
+		if env.ID == nil || json.Unmarshal(env.Params, &params) != nil || params.SessionID != s.bridge.SessionID() || params.CursorID == "" || !params.Confirmed {
+			return c.JSON(http.StatusOK, rpcErrorResp(env.ID, -32602, "rewind requires an active session, cursor and explicit confirmation"))
+		}
+		result, err := s.bridge.Rewind(c.Request().Context(), params.CursorID)
+		if err != nil {
+			return c.JSON(http.StatusOK, rpcErrorResp(env.ID, -32000, err.Error()))
+		}
+		return c.JSON(http.StatusOK, map[string]any{"jsonrpc": "2.0", "id": env.ID, "result": result})
 
 	case "_session/async_task/stop":
 		if env.ID == nil {

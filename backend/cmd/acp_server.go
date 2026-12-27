@@ -106,6 +106,9 @@ func runAcpServer(cmd *cobra.Command, args []string) error {
 	}
 
 	agentProfile := acp.AgentProfileForCommand(agentArgs[0])
+	if filepath.Base(agentArgs[0]) == "node" && len(agentArgs) > 1 && filepath.Base(agentArgs[1]) == "codex-acp" {
+		agentProfile = acp.AgentProfileCodex
+	}
 	// Set up root context that cancels on SIGINT/SIGTERM.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

@@ -125,7 +125,7 @@ func (c *ACPController) HandleRPC(ctx echo.Context) error {
 		return c.handleSessionResume(ctx, req)
 	case "session/load":
 		return c.handleSessionLoad(ctx, req)
-	case "session/prompt", "session/cancel", "session/set_config_option", "_session/async_task/stop":
+	case "session/prompt", "session/cancel", "session/set_config_option", "_session/async_task/stop", "_session/rewind":
 		return c.proxyToBridge(ctx, req)
 	default:
 		return ctx.JSON(http.StatusOK, acpErrResp(req.ID, -32601, "Method not found: "+req.Method))
@@ -525,7 +525,7 @@ func (c *ACPController) proxyToBridge(ctx echo.Context, req acpRequest) error {
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		if req.Method == "session/set_config_option" {
+		if req.Method == "session/set_config_option" || req.Method == "_session/rewind" {
 			var rpcResp acpResponse
 			if err := json.NewDecoder(resp.Body).Decode(&rpcResp); err != nil {
 				return ctx.JSON(http.StatusOK, acpErrResp(req.ID, -32603, "failed to decode bridge response: "+err.Error()))
@@ -658,7 +658,7 @@ func (c *ACPController) proxyToOutboundBridge(ctx echo.Context, route *portrepos
 		return ctx.JSON(http.StatusOK, acpErrResp(req.ID, -32603, fmt.Sprintf("bridge error (HTTP %d)", resp.StatusCode)))
 	}
 	log.Printf("[ACP] %s routed over outbound runtime (proxySessionId=%s bridgeSessionId=%s)", req.Method, proxySessionID, info.SessionID)
-	if req.Method == "session/set_config_option" {
+	if req.Method == "session/set_config_option" || req.Method == "_session/rewind" {
 		var rpcResp acpResponse
 		if err := json.NewDecoder(resp.Body).Decode(&rpcResp); err != nil {
 			return ctx.JSON(http.StatusOK, acpErrResp(req.ID, -32603, "failed to decode bridge response"))

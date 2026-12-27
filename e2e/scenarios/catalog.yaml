@@ -1082,6 +1082,19 @@ scenarios:
       pool: ""
       manager_namespace: ""
       local_ccplant_binary: ""
+  - id: api.session.acp-air-rewind
+    category: session
+    description: AIR rewind の negotiation、明示確認、background work の拒否、ワークスペースと会話履歴の整合、再起動後の復元を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestACPAIRSessionRewind
+    timeout: 6m
+    capabilities: [external-session-manager, kubernetes-session-inspection]
+    parameters:
+      live_session: true
+      pool: ""
+      manager_namespace: ""
+      local_ccplant_binary: ""
   - id: api.session.acp-compaction-visibility
     category: session
     description: Codex ACP の compaction が専用イベントになり、resume 後も ID・状態・イベント内容を保持する
@@ -1909,6 +1922,14 @@ scenarios:
     description: AIR 既知モデルの表示名、利用可能な選択肢、未知モデル、再読み込み時の更新を検証する
     kind: playwright
     tag: "@acp-air-model-catalog"
+    timeout: 2m
+    capabilities: [chromium]
+  - id: frontend.session.acp-air-rewind
+    category: session
+    description: AIR rewind の破壊的操作の確認・取り消し、拒否理由の表示、巻き戻し後の会話更新を検証する
+    kind: playwright
+    file: acp-air-session-metadata.spec.ts
+    tag: "@acp-air-rewind"
     timeout: 2m
     capabilities: [chromium]
   - id: frontend.session.progress-state-machine
