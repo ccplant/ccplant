@@ -821,14 +821,15 @@ func (r *Router) registerConditionalRoutes() error {
 	if r.server.notificationSvc != nil {
 		log.Printf("[ROUTES] Registering notification endpoints...")
 		// UI-compatible routes (proxied from agentapi-ui)
-		r.echo.POST("/notification/subscribe", r.handlers.notificationHandlers.Subscribe, auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
-		r.echo.GET("/notification/subscribe", r.handlers.notificationHandlers.GetSubscriptions, auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
-		r.echo.DELETE("/notification/subscribe", r.handlers.notificationHandlers.DeleteSubscription, auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
+		r.echo.POST("/notification/subscribe", r.handlers.notificationHandlers.Subscribe, auth.RequirePermission(entities.PermissionNotificationSubscribe, r.server.container.AuthService))
+		r.echo.GET("/notification/subscribe", r.handlers.notificationHandlers.GetSubscriptions, auth.RequirePermission(entities.PermissionNotificationListSubscriptions, r.server.container.AuthService))
+		r.echo.DELETE("/notification/subscribe", r.handlers.notificationHandlers.DeleteSubscription, auth.RequirePermission(entities.PermissionNotificationUnsubscribe, r.server.container.AuthService))
 
 		// Internal routes
-		r.echo.POST("/notifications/webhook", r.handlers.notificationHandlers.Webhook, auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
-		r.echo.GET("/notifications/history", r.handlers.notificationHandlers.GetHistory, auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
-		r.echo.POST("/notifications/send", r.handlers.notificationHandlers.SendNotification, auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
+		r.echo.POST("/notifications/webhook", r.handlers.notificationHandlers.Webhook, auth.RequirePermission(entities.PermissionNotificationWebhook, r.server.container.AuthService))
+		r.echo.GET("/notifications/history", r.handlers.notificationHandlers.GetHistory, auth.RequirePermission(entities.PermissionNotificationHistory, r.server.container.AuthService))
+		r.echo.POST("/notifications/send", r.handlers.notificationHandlers.SendNotification, auth.RequirePermission(entities.PermissionNotificationSend, r.server.container.AuthService))
+		r.echo.POST("/notifications/history/:id/read", r.handlers.notificationHandlers.MarkRead, auth.RequirePermission(entities.PermissionNotificationMarkRead, r.server.container.AuthService))
 		log.Printf("[ROUTES] Notification endpoints registered")
 	} else {
 		log.Printf("[ROUTES] Notification service not available, skipping notification routes")

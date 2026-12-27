@@ -295,7 +295,7 @@ func startScheduleWorker(configData *config.Config, proxyServer *app.Server) *sc
 	namespace := resolveKubernetesNamespace(configData.ScheduleWorker.Namespace, configData.KubernetesSession.Namespace)
 
 	// Create schedule manager
-	scheduleManager := schedule.NewKubernetesManager(proxyServer.GetPersistenceClient(), namespace)
+	scheduleManager := proxyServer.GetScheduleManager()
 
 	// Parse worker config durations
 	checkInterval, err := time.ParseDuration(configData.ScheduleWorker.CheckInterval)

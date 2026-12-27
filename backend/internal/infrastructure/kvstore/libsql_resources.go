@@ -94,6 +94,7 @@ var libSQLResourceTables = []libSQLResourceTable{
 	{name: "agentapi_session_profile_graph_revisions", kind: KindConfigMap, labelKey: "agentapi.proxy/session-profile-graph-revision", labelValue: "true", keyPrefix: "agentapi-session-profile-graph-revision"},
 	{name: contextTemplateTable, kind: KindSecret, labelKey: contextTemplateLabel, labelValue: "true", keyPrefix: contextTemplateKeyPrefix},
 	{name: "agentapi_notification_subscriptions", kind: KindSecret, keyPrefix: "notification-subscriptions-"},
+	{name: "agentapi_notification_history", kind: KindSecret, keyPrefix: "notification-history-"},
 	{name: "agentapi_audit_retention", kind: KindConfigMap, keyPrefix: "ccplant-retention-audit-"},
 	{name: auditTable, kind: KindSecret, keyPrefix: AuditKeyPrefix},
 	{name: "agentapi_settings", kind: KindSecret, labelKey: "agentapi.proxy/settings", labelValue: "true"},

@@ -188,7 +188,7 @@ func initialRecordVersion(record Record) int64 {
 	if IsReplicationRecordLock(record) && record.Version > 1 {
 		return record.Version
 	}
-	if (record.Kind == KindSecret && (libSQLTableForRecord(record) == contextTemplateTable || libSQLTableForRecord(record) == "agentapi_session_allocations" || libSQLTableForRecord(record) == "agentapi_session_allocation_requests" || libSQLTableForRecord(record) == "agentapi_provision_requests" || libSQLTableForRecord(record) == "agentapi_settings" || libSQLTableForRecord(record) == "agentapi_credentials" || libSQLTableForRecord(record) == "agentapi_team_configs" || libSQLTableForRecord(record) == "agentapi_api_tokens")) ||
+	if (record.Kind == KindSecret && (libSQLTableForRecord(record) == contextTemplateTable || libSQLTableForRecord(record) == "agentapi_session_allocations" || libSQLTableForRecord(record) == "agentapi_session_allocation_requests" || libSQLTableForRecord(record) == "agentapi_provision_requests" || libSQLTableForRecord(record) == "agentapi_settings" || libSQLTableForRecord(record) == "agentapi_credentials" || libSQLTableForRecord(record) == "agentapi_team_configs" || libSQLTableForRecord(record) == "agentapi_notification_history" || libSQLTableForRecord(record) == "agentapi_notification_subscriptions" || libSQLTableForRecord(record) == "agentapi_api_tokens")) ||
 		(record.Kind == KindConfigMap && (libSQLTableForRecord(record) == "agentapi_sandbox_policies" || libSQLTableForRecord(record) == "agentapi_team_addons" || libSQLTableForRecord(record) == "agentapi_system_addons")) {
 		var generation [8]byte
 		if _, err := rand.Read(generation[:]); err != nil {

@@ -2,6 +2,7 @@ package controllers
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -106,6 +107,23 @@ func TestStartAppliesDefaultSessionTTL(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.claims != nil && tc.claims.WebhookID != "" {
+				w := entities.NewWebhook(tc.claims.WebhookID, "ttl", "owner", entities.WebhookTypeCustom)
+				w.SetRevision("revision")
+				w.SetTriggers([]entities.WebhookTrigger{entities.NewWebhookTrigger("trigger", "ttl")})
+				tc.options = append(append([]SessionControllerOption{}, tc.options...), WithGitHubWebhookRepository(&webhookStartFixture{w: w}))
+				var body entities.StartRequest
+				require.NoError(t, json.Unmarshal([]byte(tc.body), &body))
+				body.Scope = entities.ScopeUser
+				body.Tags = map[string]string{"webhook_id": w.ID(), "webhook_revision": w.Revision(), "trigger_id": "trigger"}
+				data, err := json.Marshal(body)
+				require.NoError(t, err)
+				tc.body = string(data)
+				claims := *tc.claims
+				claims.ExecutionID, claims.WebhookTriggerID, claims.WebhookRevision = "execution", "trigger", w.Revision()
+				claims.WebhookRequestHash = executiontoken.WebhookRequestDigest(body)
+				tc.claims = &claims
+			}
 			request := httptest.NewRequest(http.MethodPost, "/start", strings.NewReader(tc.body))
 			request.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
 			recorder := httptest.NewRecorder()
@@ -123,6 +141,9 @@ func TestStartAppliesDefaultSessionTTL(t *testing.T) {
 			authenticateSessionFixture(c)
 			creator := &triggerIdentityCreator{}
 			controller := NewSessionController(sessionTTLDefaultManager{}, creator, append(append([]SessionControllerOption{}, tc.options...), WithScheduleExecutionManager(allowScheduleStart{}))...)
+			if tc.claims != nil && tc.claims.SlackBotID != "" {
+				controller.scheduleManager = &schedulemodule.KubernetesManager{}
+			}
 			require.NoError(t, controller.StartSession(c))
 			require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
 			require.Equal(t, tc.want, sessionuc.ResolveSessionTTL(creator.request.Params))

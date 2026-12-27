@@ -12,6 +12,7 @@ import (
 	"github.com/labstack/echo/v4"
 	"github.com/stretchr/testify/require"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"github.com/takutakahashi/agentapi-proxy/internal/modules/schedule"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
@@ -110,7 +111,7 @@ func TestTriggerStartBindsSignedIdentity(t *testing.T) {
 				claims.SlackRequestHash = slackBodyDigest(t, body)
 				bot.SetOwnership(entities.ScopeTeam, "owner", "org/team")
 				bot.SetAllowedUserIDs([]string{"U1"})
-				options = append(options, WithSlackBotRepository(&triggerSlackBotRepo{bot: bot}))
+				options = append(options, WithScheduleExecutionManager(&schedule.KubernetesManager{}), WithSlackBotRepository(&triggerSlackBotRepo{bot: bot}))
 			}
 			request := httptest.NewRequest(http.MethodPost, "/start", strings.NewReader(body))
 			request.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
@@ -161,7 +162,7 @@ func TestSlackTriggerStartRejectsUnverifiedAssignment(t *testing.T) {
 		status  int
 	}{
 		{name: "repository unavailable", status: http.StatusServiceUnavailable},
-		{name: "member not allowed", options: []SessionControllerOption{WithSlackBotRepository(&triggerSlackBotRepo{bot: bot})}, status: http.StatusForbidden},
+		{name: "member not allowed", options: []SessionControllerOption{WithScheduleExecutionManager(&schedule.KubernetesManager{}), WithSlackBotRepository(&triggerSlackBotRepo{bot: bot})}, status: http.StatusForbidden},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := echo.New()
@@ -297,7 +298,7 @@ func slackBodyDigest(t *testing.T, body string) string {
 func TestSlackTriggerRevision(t *testing.T) {
 	bot := entities.NewSlackBot("bot", "fixture", "owner")
 	bot.SetRevision("v1")
-	controller := NewSessionController(triggerIdentityManager{}, &triggerIdentityCreator{}, WithSlackBotRepository(&triggerSlackBotRepo{bot: bot}))
+	controller := NewSessionController(triggerIdentityManager{}, &triggerIdentityCreator{}, WithScheduleExecutionManager(&schedule.KubernetesManager{}), WithSlackBotRepository(&triggerSlackBotRepo{bot: bot}))
 	req := entities.StartRequest{Tags: map[string]string{"slack_channel": "C1", "slack_thread_ts": "1.0", "slack_delivery_transport": "worker-rpc-v1", "slack_workspace_id": "T1", "slack_member_id": "U1", "slackbot_revision": "v1"}}
 	claims := executiontoken.ExecutionClaims{SlackBotID: "bot", UserID: "owner", Scope: entities.ScopeUser, SlackBotRevision: "v1", SlackRequestHash: executiontoken.WebhookRequestDigest(req)}
 	require.NoError(t, controller.authorizeSlackTrigger(t.Context(), claims, req))

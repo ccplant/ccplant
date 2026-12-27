@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/controlapi"
+	"github.com/takutakahashi/agentapi-proxy/internal/modules/schedule"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/config"
@@ -43,7 +44,7 @@ func TestSlackWorkerUsesNormalStartAPI(t *testing.T) {
 	stored := entities.NewWebhookSessionConfig()
 	stored.SetParams(&entities.SessionParams{RepoFullName: "org/repo", CredentialSource: "triggered_user"})
 	bot.SetSessionConfig(stored)
-	controller := NewSessionController(&slackStartManager{}, creator, WithSlackBotRepository(&triggerSlackBotRepo{bot: bot}))
+	controller := NewSessionController(&slackStartManager{}, creator, WithScheduleExecutionManager(&schedule.KubernetesManager{}), WithSlackBotRepository(&triggerSlackBotRepo{bot: bot}))
 	cfg := &config.Config{}
 	cfg.Worker.ControlAPIToken = "worker-secret"
 	cfg.Worker.ExecutionTokenSigningKey = "worker-secret"

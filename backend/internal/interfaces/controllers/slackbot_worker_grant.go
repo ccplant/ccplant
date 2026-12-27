@@ -61,8 +61,7 @@ func (wc *WorkerControlController) checkBotLaunch(ctx context.Context, b *entiti
 		return false
 	}
 	manager, _ := wc.scheduleManager.(*schedule.KubernetesManager)
-	_, ok := manager.ValidateAutomation(ctx, b.ID(), b.UserID(), b.Scope(), b.TeamID(), schedule.SessionConfig{}, cfg, true)
-	if !ok {
+	if !manager.ValidateSlackBotDispatch(ctx, b, cfg) {
 		return false
 	}
 	current, err := wc.slackBotForRequest(ctx, b.ID(), r.Tags["slack_workspace_id"], r.Tags["slack_member_id"])

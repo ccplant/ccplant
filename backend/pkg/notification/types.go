@@ -11,6 +11,8 @@ const (
 
 // SubscribeRequest represents the request body for subscribing to push notifications
 type SubscribeRequest struct {
+	UserID   string            `json:"user_id,omitempty"`
+	TeamID   string            `json:"team_id,omitempty"`
 	Endpoint string            `json:"endpoint" validate:"required"`
 	Keys     map[string]string `json:"keys" validate:"required"`
 }
@@ -23,6 +25,7 @@ type SubscribeResponse struct {
 
 // Subscription represents a push notification subscription in the system
 type Subscription struct {
+	Revision          string            `json:"revision,omitempty"`
 	ID                string            `json:"id"`
 	UserID            string            `json:"user_id"`
 	UserType          string            `json:"user_type"`
@@ -59,18 +62,21 @@ type WebhookRequest struct {
 
 // NotificationHistory represents a notification that was sent
 type NotificationHistory struct {
-	ID             string                 `json:"id"`
-	UserID         string                 `json:"user_id"`
-	SubscriptionID string                 `json:"subscription_id"`
-	Title          string                 `json:"title"`
-	Body           string                 `json:"body"`
-	Type           string                 `json:"type"`
-	SessionID      string                 `json:"session_id"`
-	Data           map[string]interface{} `json:"data"`
-	SentAt         time.Time              `json:"sent_at"`
-	Delivered      bool                   `json:"delivered"`
-	Clicked        bool                   `json:"clicked"`
-	ErrorMessage   *string                `json:"error_message"`
+	Issuer          string                 `json:"issuer,omitempty"`
+	DestinationHash string                 `json:"destination_hash,omitempty"`
+	ConfigVersion   string                 `json:"config_version,omitempty"`
+	ID              string                 `json:"id"`
+	UserID          string                 `json:"user_id"`
+	SubscriptionID  string                 `json:"subscription_id"`
+	Title           string                 `json:"title"`
+	Body            string                 `json:"body"`
+	Type            string                 `json:"type"`
+	SessionID       string                 `json:"session_id"`
+	Data            map[string]interface{} `json:"data"`
+	SentAt          time.Time              `json:"sent_at"`
+	Delivered       bool                   `json:"delivered"`
+	Clicked         bool                   `json:"clicked"`
+	ErrorMessage    *string                `json:"error_message"`
 }
 
 // HistoryResponse represents the response for notification history endpoint
@@ -82,7 +88,10 @@ type HistoryResponse struct {
 
 // DeleteSubscriptionRequest represents the request body for deleting a subscription
 type DeleteSubscriptionRequest struct {
-	Endpoint string `json:"endpoint" validate:"required"`
+	SubscriptionID string `json:"subscription_id,omitempty"`
+	UserID         string `json:"user_id,omitempty"`
+	TeamID         string `json:"team_id,omitempty"`
+	Endpoint       string `json:"endpoint" validate:"required"`
 }
 
 // SendNotificationRequest represents the request body for sending a notification via API

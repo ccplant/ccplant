@@ -79,6 +79,7 @@ const (
 	sessionOperationVersion              = 34
 	schedulePermissionVersion            = 36
 	webhookPermissionVersion             = 37
+	notificationPermissionVersion        = 38
 	slackBotPermissionVersion            = 39
 	explicitAPITokenPermissionVersion    = slackBotPermissionVersion
 )
@@ -459,6 +460,9 @@ func (r *KubernetesAPITokenRepository) fromSecret(secret *corev1.Secret) (*entit
 	if meta.PermissionVersion < webhookPermissionVersion {
 		perms = entities.InheritLegacyWebhookPermissions(perms)
 	}
+	if meta.PermissionVersion < notificationPermissionVersion {
+		perms = entities.InheritLegacyNotificationPermissions(perms, false)
+	}
 	if meta.PermissionVersion < slackBotPermissionVersion {
 		perms = entities.InheritLegacySlackBotPermissions(perms)
 	}
@@ -511,6 +515,9 @@ func (r *KubernetesAPITokenRepository) fromSecret(secret *corev1.Secret) (*entit
 	}
 	if meta.PermissionVersion < webhookPermissionVersion {
 		token.MarkLegacyWebhookPermissions()
+	}
+	if meta.PermissionVersion < notificationPermissionVersion {
+		token.MarkLegacyNotificationPermissions()
 	}
 	if meta.PermissionVersion < slackBotPermissionVersion {
 		token.MarkLegacySlackBotPermissions()
