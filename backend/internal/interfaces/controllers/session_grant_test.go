@@ -1,9 +1,13 @@
 package controllers
 
 import (
+	esm "github.com/takutakahashi/agentapi-proxy/internal/core/esmcontrol"
+	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/labstack/echo/v4"
 	"github.com/stretchr/testify/require"
@@ -39,4 +43,20 @@ func TestSessionGrantBinding(t *testing.T) {
 	_, ok = grantSession(c, op, target)
 	require.False(t, ok)
 	require.ErrorIs(t, (&ACPController{}).HandleTrustedSessionSSE(c), echo.ErrForbidden)
+}
+
+func TestSessionGrantLifecycleDelivery(t *testing.T) {
+	r := &repositories.SessionRoute{SessionID: "public", RemoteSessionID: "runner", Status: "resuming", Generation: 2}
+	c := &SessionRuntimeController{routes: &runtimeRouteRepo{route: r}}
+	grant := runtimeGrant{generation: 2, allocation: "a"}
+	cmd := esm.Command{Method: "POST", SessionID: "public", ManagerID: "public", RemoteSessionID: "runner", Deadline: time.Now().Add(time.Minute), Path: sessionsettings.RuntimeLifecyclePath, Body: []byte(`{"operation":"resume","generation":2,"allocation_id":"a","request_id":"ref"}`)}
+	require.True(t, c.prepareLifecycle(t.Context(), grant, r, &cmd))
+	stale := grant
+	stale.allocation = "old"
+	require.False(t, c.prepareLifecycle(t.Context(), stale, r, &cmd))
+	stale = grant
+	stale.generation++
+	require.False(t, c.prepareLifecycle(t.Context(), stale, r, &cmd))
+	cmd.Body = []byte(`{"operation":"restart","generation":2,"allocation_id":"a","request_id":"ref","settings":{}}`)
+	require.False(t, c.prepareLifecycle(t.Context(), grant, r, &cmd))
 }

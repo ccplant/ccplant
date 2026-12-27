@@ -1,0 +1,80 @@
+package controllers
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"time"
+
+	"github.com/labstack/echo/v4"
+	esm "github.com/takutakahashi/agentapi-proxy/internal/core/esmcontrol"
+	runner "github.com/takutakahashi/agentapi-proxy/internal/core/sessionrunner"
+	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
+)
+
+func (c *SessionController) runnerLifecycle(ctx context.Context, r *repositories.SessionRoute, op, id string) (*http.Response, error) {
+	if c.esmControlTunnel == nil || r.Transport != repositories.SessionRouteTransportDirectRuntime || r.RemoteSessionID == "" || r.Generation <= 0 || !c.routeCurrent(ctx, r) {
+		return nil, echo.ErrConflict
+	}
+	store, _ := c.sessionRunnerStore.(runner.Store)
+	allocation, ok := currentRuntimeAssignment(ctx, store, r, time.Now())
+	if !ok {
+		return nil, echo.ErrForbidden
+	}
+	ref := sessionsettings.RuntimeLifecycle{Operation: op, RequestID: id, Generation: r.Generation, AllocationID: allocation}
+	body, err := json.Marshal(ref)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://session.local"+sessionsettings.RuntimeLifecyclePath, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.esmControlTunnel.Do(ctx, r.SessionID, r.SessionID, r.RemoteSessionID, req)
+	if err != nil {
+		return nil, echo.ErrBadGateway
+	}
+	if !c.routeCurrent(ctx, r) {
+		_ = resp.Body.Close()
+		return nil, echo.ErrConflict
+	}
+	return resp, nil
+}
+
+// Re-resolve a queued action under the current assignment. A stale command
+// must not reach a replacement, even when it owns the same public session ID.
+func (c *SessionRuntimeController) prepareLifecycle(ctx context.Context, grant runtimeGrant, r *repositories.SessionRoute, cmd *esm.Command) bool {
+	var ref sessionsettings.RuntimeLifecycle
+	if cmd.Method != http.MethodPost || cmd.SessionID != r.SessionID || cmd.ManagerID != r.SessionID || cmd.RemoteSessionID != r.RemoteSessionID || cmd.RawQuery != "" || !time.Now().Before(cmd.Deadline) || json.Unmarshal(cmd.Body, &ref) != nil || ref.Settings != nil || ref.RequestID == "" || ref.Generation != grant.generation || ref.AllocationID != grant.allocation {
+		return false
+	}
+	switch ref.Operation {
+	case "resume":
+		fresh, err := freshSessionRoute(ctx, c.routes, r.SessionID)
+		return sameSessionRoute(fresh, r, err) && fresh.Status == "resuming"
+	case "suspend", "restart/validate", "stop":
+		return true
+	case "pause", "restart":
+		store, ok := c.runners.(sessionConfigurationStore)
+		if !ok {
+			return false
+		}
+		cfg, err := store.GetConfiguration(ctx, r.SessionID)
+		if err != nil || cfg == nil || cfg.RequestID != ref.RequestID || cfg.UserID != r.UserID || cfg.TeamID != r.TeamID || cfg.SessionID != r.SessionID || cfg.Scope != r.Scope {
+			return false
+		}
+		if ref.Operation == "pause" {
+			return cfg.Phase == "pausing"
+		}
+		if cfg.Phase != "restarting" || json.Unmarshal(cfg.Settings, &ref.Settings) != nil || ref.Settings == nil || ref.Settings.Session.ID != r.SessionID {
+			return false
+		}
+		ref.Settings.ParentRuntime = nil
+		cmd.Body, err = json.Marshal(ref)
+		return err == nil
+	default:
+		return false
+	}
+}

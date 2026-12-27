@@ -216,7 +216,19 @@ func (c *SessionRuntimeController) waitRequests(ctx echo.Context, stage *string)
 	if !grant.current(c, ctx, readCommands) {
 		return ctx.NoContent(http.StatusForbidden)
 	}
-	return ctx.JSON(http.StatusOK, map[string]interface{}{"requests": requests, "next_cursor": requests[len(requests)-1].StreamID})
+	cursor := requests[len(requests)-1].StreamID
+	outgoing := make([]core.Command, 0, len(requests))
+	for _, cmd := range requests {
+		if cmd.Path == sessionsettings.RuntimeLifecyclePath && !c.prepareLifecycle(ctx.Request().Context(), grant, route, &cmd) {
+			continue
+		}
+		outgoing = append(outgoing, cmd)
+	}
+	if !grant.current(c, ctx, readCommands) {
+		return ctx.NoContent(http.StatusForbidden)
+	}
+	ctx.Response().Header().Set("Cache-Control", "no-store")
+	return ctx.JSON(http.StatusOK, map[string]interface{}{"requests": outgoing, "next_cursor": cursor})
 }
 
 func (c *SessionRuntimeController) AppendFrames(ctx echo.Context) error {

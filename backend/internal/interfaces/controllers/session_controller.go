@@ -2330,6 +2330,22 @@ func (c *SessionController) suspendRemoteSession(ctx echo.Context, route *reposi
 	if !sessionAllowed(ctx, entities.PermissionSessionSuspend, route.SessionID, route.UserID, route.Scope, route.TeamID) {
 		return echo.NewHTTPError(http.StatusForbidden, "You don't have permission to access this session")
 	}
+	if route.Transport == repositories.SessionRouteTransportDirectRuntime {
+		if route.Status != "suspended" {
+			resp, err := c.runnerLifecycle(ctx.Request().Context(), route, "suspend", uuid.NewString())
+			if err != nil {
+				return err
+			}
+			_ = resp.Body.Close()
+			if resp.StatusCode/100 != 2 {
+				return echo.NewHTTPError(resp.StatusCode, "session is busy")
+			}
+			if err := c.recordRemoteLifecycleStatus(ctx.Request().Context(), route, "suspended"); err != nil {
+				return echo.ErrConflict
+			}
+		}
+		return ctx.JSON(http.StatusOK, map[string]string{"session_id": route.SessionID, "status": "suspended"})
+	}
 	if route.RemoteSessionID == "" || c.esmControlTunnel == nil || !c.esmControlTunnel.IsConnected(ctx.Request().Context(), route.ManagerID) {
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "External session manager outbound control connection is unavailable")
 	}
@@ -2809,6 +2825,17 @@ func (c *SessionController) resumeRemoteSession(ctx echo.Context, route *reposit
 }
 
 func (c *SessionController) requestRemoteResume(ctx echo.Context, route *repositories.SessionRoute) (*http.Response, error) {
+	if route.Transport == repositories.SessionRouteTransportDirectRuntime {
+		previous := route.Status
+		if err := c.recordRemoteLifecycleStatus(ctx.Request().Context(), route, "resuming"); err != nil {
+			return nil, echo.ErrConflict
+		}
+		resp, err := c.runnerLifecycle(ctx.Request().Context(), route, "resume", uuid.NewString())
+		if err != nil || resp.StatusCode/100 != 2 {
+			_ = c.recordRemoteLifecycleStatus(context.WithoutCancel(ctx.Request().Context()), route, previous)
+		}
+		return resp, err
+	}
 	if route.RemoteSessionID == "" {
 		return nil, echo.NewHTTPError(http.StatusServiceUnavailable, "External session manager has not reported a session yet")
 	}

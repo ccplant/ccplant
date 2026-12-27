@@ -11,6 +11,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"reflect"
 	"time"
 
 	"github.com/google/uuid"
@@ -193,6 +194,9 @@ func (c *SessionController) changeSessionRuntime(ctx echo.Context, pause bool) e
 		cfg.ProfileID = profileID
 	}
 
+	if route != nil && route.Transport == repositories.SessionRouteTransportDirectRuntime && (!reflect.DeepEqual(old.Sandbox, next.Sandbox) || !reflect.DeepEqual(old.Docker, next.Docker)) {
+		return echo.NewHTTPError(422, "changing sandbox or Docker requires a new runner")
+	}
 	if err := sessionsettings.ValidateRestart(old, next); err != nil {
 		return echo.NewHTTPError(422, err.Error())
 	}
@@ -210,7 +214,7 @@ func (c *SessionController) changeSessionRuntime(ctx echo.Context, pause bool) e
 		return echo.NewHTTPError(500, "failed to encode settings")
 	}
 	if route != nil {
-		if err := c.sendRestartToManager(ctx.Request().Context(), route, "restart/validate", requestID, next, old); err != nil {
+		if err := c.sendRestartCommand(ctx.Request().Context(), route, "restart/validate", requestID, next, old); err != nil {
 			var httpErr *echo.HTTPError
 			if errors.As(err, &httpErr) {
 				return httpErr
@@ -259,7 +263,7 @@ func (c *SessionController) changeSessionRuntime(ctx echo.Context, pause bool) e
 			return
 		}
 		if route != nil {
-			err = c.sendRestartToManager(workCtx, route, "pause", requestID, old)
+			err = c.sendRestartCommand(workCtx, route, "pause", requestID, old)
 		} else {
 			err = c.getSessionManager().(repositories.SessionRestarter).PauseSession(workCtx, cfg.SessionID)
 		}
@@ -316,7 +320,7 @@ func (c *SessionController) changeSessionRuntime(ctx echo.Context, pause bool) e
 			if pause {
 				action = "pause"
 			}
-			if err := c.sendRestartToManager(workCtx, route, action, requestID, next); err != nil {
+			if err := c.sendRestartCommand(workCtx, route, action, requestID, next); err != nil {
 				fail(err)
 				return
 			}
@@ -383,7 +387,18 @@ func (c *SessionController) restartCurrentSettings(ctx echo.Context, cfg *core.C
 	}
 	return &settings, route, nil
 }
-func (c *SessionController) sendRestartToManager(ctx context.Context, route *repositories.SessionRoute, action, id string, settings *sessionsettings.SessionSettings, current ...*sessionsettings.SessionSettings) error {
+func (c *SessionController) sendRestartCommand(ctx context.Context, route *repositories.SessionRoute, action, id string, settings *sessionsettings.SessionSettings, current ...*sessionsettings.SessionSettings) error {
+	if route.Transport == repositories.SessionRouteTransportDirectRuntime {
+		resp, err := c.runnerLifecycle(ctx, route, action, id)
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode/100 != 2 {
+			return restartManagerResponseError(resp)
+		}
+		return nil
+	}
 	if c.esmControlTunnel == nil {
 		return fmt.Errorf("manager unavailable")
 	}
@@ -416,7 +431,7 @@ func (c *SessionController) sendRestartToManager(ctx context.Context, route *rep
 }
 func (c *SessionController) waitRestartIdle(ctx context.Context, id string, route *repositories.SessionRoute, policy string) error {
 	if policy == "interrupt" && route != nil {
-		if err := c.sendRestartToManager(ctx, route, "stop", uuid.NewString(), nil); err != nil {
+		if err := c.sendRestartCommand(ctx, route, "stop", uuid.NewString(), nil); err != nil {
 			return err
 		}
 	}

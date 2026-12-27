@@ -1530,8 +1530,8 @@ func TestRouteToSuspendedRemoteSessionTransparentlyStartsResume(t *testing.T) {
 	tunnel := &lifecycleTunnel{}
 	routeRepo := &deletionRouteRepo{route: &repositories.SessionRoute{
 		SessionID: "public-id", RemoteSessionID: "remote-id", ManagerID: "manager-a",
-		Transport: repositories.SessionRouteTransportDirectRuntime,
-		UserID:    "user-1", Scope: string(entities.ScopeUser), Status: "suspended",
+		Transport: repositories.SessionRouteTransportDirectRuntime, Generation: 1,
+		UserID: "user-1", Scope: string(entities.ScopeUser), Status: "suspended",
 	}}
 	var statusWhenResumeSent string
 	tunnel.onDo = func() { statusWhenResumeSent = routeRepo.route.Status }
@@ -1548,7 +1548,7 @@ func TestRouteToSuspendedRemoteSessionTransparentlyStartsResume(t *testing.T) {
 	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") != "2" {
 		t.Fatalf("status=%d retry-after=%q body=%s", rec.Code, rec.Header().Get("Retry-After"), rec.Body.String())
 	}
-	if tunnel.path != "/api/v1/sessions/remote-id/resume" || !strings.Contains(rec.Body.String(), `"code":"session_resuming"`) {
+	if tunnel.path != sessionsettings.RuntimeLifecyclePath || !strings.Contains(rec.Body.String(), `"code":"session_resuming"`) {
 		t.Fatalf("resume path=%q body=%s", tunnel.path, rec.Body.String())
 	}
 	if routeRepo.route.Status != "resuming" {
