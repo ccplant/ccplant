@@ -237,6 +237,9 @@ func NewRouter(e *echo.Echo, server *Server) *Router {
 		controllers.WithRouteStatusEventBus(server.routeStatusBus),
 	}
 	var slackPostingController *controllers.SlackPostingController
+	if server.persistenceClient != nil {
+		sessionControllerOptions = append(sessionControllerOptions, controllers.WithGitHubWebhookRepository(repositories.NewKubernetesWebhookRepository(server.persistenceClient, server.namespace)))
+	}
 	if slackBotRepo != nil {
 		sessionControllerOptions = append(sessionControllerOptions, controllers.WithSlackBotRepository(slackBotRepo))
 		if server.sessionProfileRepo != nil && sqlPosting {

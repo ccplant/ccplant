@@ -374,6 +374,13 @@ scenarios:
     package: ./scenarios/api
     test: TestGoogleConnectionPermissions
     timeout: 2m
+  - id: api.auth.github-connection-grant
+    category: auth
+    description: GitHub 接続の管理・利用分離とトークン失効をテスト接続で確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestGitHubConnectionGrant
+    timeout: 2m
   - id: api.auth.github-connection-permissions
     category: auth
     description: GitHub Connection の操作別権限、一般トークンからの管理操作の拒否、トークン失効を検証する

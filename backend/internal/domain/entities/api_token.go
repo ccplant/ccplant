@@ -197,6 +197,9 @@ func (t *APIToken) IsExpiredAt(now time.Time) bool {
 // HasPermission reports whether the token grants the given permission. The
 // legacy admin shortcut does not apply to token management.
 func (t *APIToken) HasPermission(p Permission) bool {
+	if GitHubConnectionLegacyPermission(p) != "" {
+		return slices.Contains(t.permissions, p)
+	}
 	if slices.Contains(SystemSettingsPermissions(), p) {
 		return slices.Contains(t.permissions, PermissionAdmin) && slices.Contains(t.permissions, p)
 	}
