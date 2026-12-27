@@ -11,6 +11,13 @@ categories:
     description: 外部連携
 
 scenarios:
+  - id: api.auth.github-user-admin
+    category: auth
+    description: GitHub の数値ユーザー ID による管理者付与とチーム認可を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestGitHubUserAdmin
+    timeout: 1m
   - id: api.integration.frontend-webhook-ip-access
     category: integration
     description: frontend 全体の拒否と webhook の公開・送信元 CIDR 制限を検証する

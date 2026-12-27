@@ -196,9 +196,7 @@ func (s *Server) handleGitHubConnectionOAuthCallback(c echo.Context) error {
 	if s.config.Auth.GitHub == nil {
 		return echo.NewHTTPError(http.StatusUnauthorized, "GitHub authentication is not configured")
 	}
-	authConfig := *s.config.Auth.GitHub
-	authConfig.BaseURL = result.APIURL
-	authConfig.ConnectionID = result.ConnectionID
+	authConfig := s.config.Auth.GitHub.ForConnection(result.ConnectionID, result.APIURL)
 	provider := auth.NewGitHubAuthProvider(&authConfig)
 	userContext, err := provider.Authenticate(c.Request().Context(), result.AccessToken)
 	if err != nil {

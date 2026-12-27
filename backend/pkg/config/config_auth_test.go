@@ -289,3 +289,16 @@ func TestLoadConfigWithAuthConfigFile(t *testing.T) {
 		}
 	}
 }
+
+func TestGitHubConnectionAdminUserIDsAreScopedToAPI(t *testing.T) {
+	base := GitHubAuthConfig{
+		BaseURL:     "https://api.github.com/",
+		UserMapping: GitHubUserMapping{AdminUserIDs: []int64{12345678}},
+	}
+	if got := base.ForConnection("cloud", "https://api.github.com").UserMapping.AdminUserIDs; len(got) != 1 || got[0] != 12345678 {
+		t.Fatalf("same GitHub API admin IDs = %v", got)
+	}
+	if got := base.ForConnection("enterprise", "https://github.example.com/api/v3").UserMapping.AdminUserIDs; len(got) != 0 {
+		t.Fatalf("different GitHub API admin IDs = %v", got)
+	}
+}

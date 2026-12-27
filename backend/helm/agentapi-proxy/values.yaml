@@ -1150,6 +1150,7 @@ authConfig:
 #     # They receive default_role and default_permissions. Defaults to false.
 #     allow_users_without_team: false
 #     default_role: "user"
+#     admin_user_ids: [12345678]
 #     default_permissions:
 #       - "read"
 #       - "session:create"
