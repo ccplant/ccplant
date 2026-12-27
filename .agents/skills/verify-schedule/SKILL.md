@@ -15,8 +15,8 @@ New reservations require an active schedule or an explicitly retryable terminal 
 | --- | --- |
 | Due | `backend/internal/modules/schedule/types.go` `IsDue` and `cron.go` `CalculateNextExecution` |
 | Claim, Reclaim, Expire | `kubernetes_manager.go` `claimSchedule` commits the Secret resourceVersion and preserves both IDs and admission state on reclaim |
-| Begin | `BeginClaim` consumes `AwaitingStart` with the same conditional write. `SessionController.StartSession` calls it before session creation or reuse. The local `Worker.executeSchedule` uses the same admission rule. |
-| Manual claim and begin | `Handlers.TriggerSchedule` calls `BeginManualExecution` to persist a fresh reservation, and `BeginClaim` consumes that reservation in `/start`. The model adds one independent reservation through `ReserveParallel` and `BeginParallel`. Completed one-shots are reopened only for a failed, explicitly retryable execution with a concrete session ID. |
+| Begin | `AdmitStart` and `BeginClaim` share the `begin` check that consumes `AwaitingStart` with the same conditional write. `SessionController.StartSession` calls it before session creation or reuse. The local `Worker.executeSchedule` uses the same admission rule. |
+| Manual claim and begin | `Handlers.TriggerSchedule` calls `BeginManualExecution` to persist a fresh reservation, and `AdmitStart` and `BeginClaim` share the `begin` check that consumes that reservation in `/start`. The model adds one independent reservation through `ReserveParallel` and `BeginParallel`. Completed one-shots are reopened only for a failed, explicitly retryable execution with a concrete session ID. |
 | Finalize | `FinalizeClaim` checks execution ID and lease expiry, saves history and status together, and treats a retry of an execution still in history as a no-op. `FinalizeParallel` updates history without changing the primary reservation or status. |
 | Edit, ReadEdit | `Handlers.UpdateSchedule` reads then writes through `KubernetesManager.Update`. A stale resourceVersion or a completed-to-active transition is rejected. A change to the schedule time or cron expression is rejected while the primary reservation is live. An expired reservation is preserved when the timing changes, so a later reclaim retains its execution ID and admission state. |
 
@@ -36,4 +36,6 @@ The normal model must pass in both modes. Each mutation must violate the expecte
 
 Use the pstack `/statechart` skill to read the shortest counterexample for each failure and inspect the state chart for a passing model. For an unexpected result, follow the action-to-code mapping above to establish whether a guard or atomic write changed. Confirm that the corresponding Go regression also detects a scratch change to the guard before accepting a revised model.
 
-The model was synchronized with schedule implementation commit `7771e5440a64715422e80f508e748fc414ae58a4`. After intentional changes, run the verifier and update the synchronization record to the reviewed implementation commit. The live API scenarios are `api.integration.schedule-state-machine`, `api.integration.scheduled-session-admission`, and `api.integration.scheduled-session-runtime-failure`.
+The model was synchronized with schedule implementation commit `cc682b5b248886bbf0ba5436b46a0b734b3b0ad3`. After intentional changes, run the verifier and update the synchronization record to the reviewed implementation commit. The live API scenarios are `api.integration.schedule-state-machine`, `api.integration.scheduled-session-admission`, and `api.integration.scheduled-session-runtime-failure`.
+
+Run `verification/schedule/verify-access.sh` for request, owner, operation, reference, lease and version checks. See `verification/schedule/authorization.md` for the code mapping.

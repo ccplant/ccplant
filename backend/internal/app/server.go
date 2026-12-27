@@ -600,7 +600,7 @@ func NewServer(cfg *config.Config, verbose bool) *Server {
 		codexDeviceAuthLauncher = infraesmcontrol.NewCodexDeviceAuthLauncher(esmControlTunnel, sessionRunnerStore, localCodexAuthLauncher)
 		log.Printf("[SERVER] Codex device auth workloads use authorized session routes")
 	}
-	scheduleManager := schedule.NewKubernetesManager(persistenceClient, namespace)
+	scheduleManager := schedule.NewKubernetesManager(persistenceClient, namespace).WithReferences(container.AuthService, sessionProfileRepo, sandboxPolicyRepo, storageRepo, sessionRunnerStore)
 
 	s := &Server{
 		config:                      cfg,

@@ -2,6 +2,7 @@ package controllers
 
 import (
 	"context"
+	"github.com/takutakahashi/agentapi-proxy/pkg/executiontoken"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -18,7 +19,6 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	sessionuc "github.com/takutakahashi/agentapi-proxy/internal/usecases/session"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
-	"github.com/takutakahashi/agentapi-proxy/pkg/executiontoken"
 )
 
 type sessionTTLDefaultManager struct{ triggerIdentityManager }
@@ -28,6 +28,10 @@ func (sessionTTLDefaultManager) ListSessions(entities.SessionFilter) []entities.
 func (m sessionTTLDefaultManager) GetSessionManager() repositories.SessionManager { return m }
 
 type allowScheduleStart struct{ schedulemodule.Manager }
+
+func (allowScheduleStart) AdmitStart(context.Context, executiontoken.ExecutionClaims, *entities.StartRequest) error {
+	return nil
+}
 
 func (allowScheduleStart) BeginClaim(context.Context, string, string, string, int64) error {
 	return nil

@@ -28,6 +28,12 @@ func TestSlackWorkerAuthorizationBoundary(t *testing.T) {
 	if workerToken == "" {
 		t.Fatal("E2E_SLACK_WORKER_TOKEN is required")
 	}
+	t.Run("schedule worker isolation", func(t *testing.T) {
+		for _, path := range []string{"/internal/worker/schedules/claim-due", "/internal/worker/schedules/nonexistent/finalize"} {
+			request(t, c, http.MethodPost, path, nil, nil, http.StatusUnauthorized)
+			requestSlackWorker(t, c, workerToken, http.MethodPost, path, nil, nil, http.StatusUnauthorized)
+		}
+	})
 	t.Run("worker lease isolation", func(t *testing.T) { checkWorkerLeases(t, c, workerToken) })
 	var user struct {
 		PrincipalID string `json:"principal_id"`

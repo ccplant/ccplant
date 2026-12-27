@@ -29,6 +29,7 @@ type apiTokenRecord struct {
 	legacySharePermissions            bool
 	legacySessionPoolPermissions      bool
 	legacyAPITokenPermissions         bool
+	legacySchedulePermissions         bool
 	legacySessionManagerPermissions   bool
 	legacySessionPermissions          bool
 	legacyAddonPermissions            bool
@@ -250,6 +251,7 @@ func (s *SimpleAuthService) ReconcileAPITokens(ctx context.Context) error {
 			legacySharePermissions:            t.HasLegacySharePermissions(),
 			legacySessionPoolPermissions:      t.HasLegacySessionPoolPermissions(),
 			legacyAPITokenPermissions:         t.HasLegacyAPITokenPermissions(),
+			legacySchedulePermissions:         t.HasLegacySchedulePermissions(),
 			legacySessionManagerPermissions:   t.HasLegacySessionManagerPermissions(),
 			legacySessionPermissions:          t.HasLegacySessionPermissions(),
 			legacyAddonPermissions:            t.HasLegacyAddonPermissions(),
@@ -389,7 +391,28 @@ func (s *SimpleAuthService) ValidateAPIKey(ctx context.Context, apiKey string) (
 
 	// Application sessions can reuse the same API key across team changes.
 	// Resolve ownership from storage on a request-local user.
-	user = user.Clone()
+	return s.resolveApplicationMemberships(ctx, user.Clone())
+}
+
+// ScheduleTeams uses the same expiring provider cache and direct memberships
+// as authentication. A captured list from schedule creation is not authority.
+func (s *SimpleAuthService) ScheduleTeams(ctx context.Context, id string) ([]string, error) {
+	user, err := s.resolveApplicationMemberships(ctx, entities.NewUser(entities.UserID(id), entities.UserTypeRegular, id))
+	if err != nil {
+		return nil, err
+	}
+	if ids, resolved := user.ResolvedTeamIDs(); resolved {
+		return ids, nil
+	}
+	var teams []string
+	if info := user.GitHubInfo(); info != nil {
+		for _, m := range info.Teams() {
+			teams = append(teams, m.Organization+"/"+m.TeamSlug)
+		}
+	}
+	return teams, nil
+}
+func (s *SimpleAuthService) resolveApplicationMemberships(ctx context.Context, user *entities.User) (*entities.User, error) {
 	var memberships []entities.GitHubTeamMembership
 	s.mu.RLock()
 	source, provider := s.githubMembershipResolver, s.githubProvider
@@ -533,6 +556,7 @@ func (s *SimpleAuthService) authenticateAPITokenRepositoryMiss(ctx context.Conte
 		legacySharePermissions:            token.HasLegacySharePermissions(),
 		legacySessionPoolPermissions:      token.HasLegacySessionPoolPermissions(),
 		legacyAPITokenPermissions:         token.HasLegacyAPITokenPermissions(),
+		legacySchedulePermissions:         token.HasLegacySchedulePermissions(),
 		legacySessionManagerPermissions:   token.HasLegacySessionManagerPermissions(),
 		legacySessionPermissions:          token.HasLegacySessionPermissions(),
 		legacyAddonPermissions:            token.HasLegacyAddonPermissions(),
@@ -602,6 +626,9 @@ func validateAPITokenRecord(ctx context.Context, rec *apiTokenRecord, localUsers
 			}
 			if rec.legacySessionPermissions && user.IsAdmin() {
 				user.SetPermissions(append(user.Permissions(), entities.SessionPermissions()...))
+			}
+			if rec.legacySchedulePermissions && user.IsAdmin() && !slices.Contains(user.Permissions(), entities.PermissionScheduleTeamCreate) {
+				user.SetPermissions(append(user.Permissions(), entities.PermissionScheduleTeamCreate))
 			}
 			if rec.legacySessionManagerPermissions && user.IsAdmin() {
 				user.SetPermissions(append(user.Permissions(), entities.SessionManagerPermissions()...))
@@ -695,6 +722,7 @@ func (s *SimpleAuthService) LoadAPIToken(ctx context.Context, token *entities.AP
 		legacySharePermissions:            token.HasLegacySharePermissions(),
 		legacySessionPoolPermissions:      token.HasLegacySessionPoolPermissions(),
 		legacyAPITokenPermissions:         token.HasLegacyAPITokenPermissions(),
+		legacySchedulePermissions:         token.HasLegacySchedulePermissions(),
 		legacySessionManagerPermissions:   token.HasLegacySessionManagerPermissions(),
 		legacySessionPermissions:          token.HasLegacySessionPermissions(),
 		legacyAddonPermissions:            token.HasLegacyAddonPermissions(),

@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import { Schedule, CreateScheduleRequest, UpdateScheduleRequest, ScheduleSessionConfig, COMMON_TIMEZONES } from '../../types/schedule'
 import { createAgentAPIProxyClientFromStorage } from '../../lib/agentapi-proxy-client'
 import CronExpressionInput from './CronExpressionInput'
@@ -46,6 +46,28 @@ export default function ScheduleFormModal({
 
   const isEditing = !!editingSchedule
 
+  const resetForm = useCallback(() => {
+    setName('')
+    setExecutionType('recurring')
+    setCronExpr('')
+    setScheduledAt('')
+    setTimezone('Asia/Tokyo')
+    setMessage('')
+    setModel('')
+    setRepository('')
+    setSessionProfileId('')
+    setOneshot(false)
+    setReuseSession(false)
+    setReuseMessage('')
+    setEnvVarPairs([{ key: '', value: '' }])
+    setError(null)
+  }, [])
+
+  const handleClose = useCallback(() => {
+    resetForm()
+    onClose()
+  }, [onClose, resetForm])
+
   // Initialize form when editing
   useEffect(() => {
     if (editingSchedule) {
@@ -74,7 +96,7 @@ export default function ScheduleFormModal({
     } else {
       resetForm()
     }
-  }, [editingSchedule, isOpen])
+  }, [editingSchedule, isOpen, resetForm])
 
   // ESC key to close modal
   useEffect(() => {
@@ -91,29 +113,7 @@ export default function ScheduleFormModal({
     return () => {
       document.removeEventListener('keydown', handleKeyDown)
     }
-  }, [isOpen])
-
-  const resetForm = () => {
-    setName('')
-    setExecutionType('recurring')
-    setCronExpr('')
-    setScheduledAt('')
-    setTimezone('Asia/Tokyo')
-    setMessage('')
-    setModel('')
-    setRepository('')
-    setSessionProfileId('')
-    setOneshot(false)
-    setReuseSession(false)
-    setReuseMessage('')
-    setEnvVarPairs([{ key: '', value: '' }])
-    setError(null)
-  }
-
-  const handleClose = () => {
-    resetForm()
-    onClose()
-  }
+  }, [isOpen, handleClose])
 
   const formatDateTimeLocal = (isoString: string): string => {
     try {
@@ -214,6 +214,7 @@ export default function ScheduleFormModal({
 
       if (isEditing && editingSchedule) {
         const updateData: UpdateScheduleRequest = {
+          expected_version: editingSchedule.config_version,
           ...scheduleData,
         }
         await client.updateSchedule(editingSchedule.id, updateData)

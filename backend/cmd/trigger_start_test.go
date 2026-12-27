@@ -16,10 +16,21 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/modules/schedule"
 	"github.com/takutakahashi/agentapi-proxy/internal/modules/slackbot"
 	"github.com/takutakahashi/agentapi-proxy/internal/modules/webhook"
+	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/services"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/config"
 	"github.com/takutakahashi/agentapi-proxy/pkg/executiontoken"
 	"k8s.io/client-go/kubernetes/fake"
 )
+
+type scheduleTriggerAuth struct{ services.AuthService }
+
+func (scheduleTriggerAuth) ValidateAPIKey(context.Context, string) (*entities.User, error) {
+	u := entities.NewUser("owner", entities.UserTypeAPIKey, "owner")
+	u.MarkNamedAPIToken()
+	u.SetPermissions([]entities.Permission{entities.PermissionScheduleTrigger})
+	return u, nil
+}
 
 type triggerStartClock struct{ now time.Time }
 
@@ -110,8 +121,8 @@ func TestAPITriggersUseStartEndpoint(t *testing.T) {
 	c := e.NewContext(req, rec)
 	c.SetParamNames("id")
 	c.SetParamValues("schedule")
-	c.Set("internal_user", entities.NewUser("owner", entities.UserTypeAPIKey, "owner"))
-	require.NoError(t, handler.TriggerSchedule(c))
+	req.Header.Set("X-API-Key", "schedule-test")
+	require.NoError(t, auth.AuthMiddleware(&config.Config{}, scheduleTriggerAuth{})(handler.TriggerSchedule)(c))
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	require.Len(t, starts, 1)
 	require.Equal(t, "schedule", origins[0].ScheduleID)

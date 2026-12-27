@@ -50,7 +50,7 @@ var ServerCmd = &cobra.Command{
 var _ = []any{startScheduleWorker, startStockInventoryWorker, startSlackSocketManager}
 
 func resolveKubernetesNamespace(candidates ...string) string {
-return config.ResolveKubernetesNamespace(candidates...)
+	return config.ResolveKubernetesNamespace(candidates...)
 }
 
 func resolvePersistenceNamespace(configData *config.Config) string {
@@ -295,7 +295,7 @@ func startScheduleWorker(configData *config.Config, proxyServer *app.Server) *sc
 	namespace := resolveKubernetesNamespace(configData.ScheduleWorker.Namespace, configData.KubernetesSession.Namespace)
 
 	// Create schedule manager
-	scheduleManager := schedule.NewKubernetesManager(proxyServer.GetPersistenceClient(), namespace)
+	scheduleManager := proxyServer.GetScheduleManager()
 
 	// Parse worker config durations
 	checkInterval, err := time.ParseDuration(configData.ScheduleWorker.CheckInterval)

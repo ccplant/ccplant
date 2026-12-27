@@ -11365,6 +11365,10 @@
       "UpdateScheduleRequest": {
         "type": "object",
         "properties": {
+          "expected_version": {
+            "type": "integer",
+            "description": "Reject edits with 409 if config_version changed"
+          },
           "name": {
             "type": "string",
             "description": "Name of the schedule"
@@ -11396,6 +11400,10 @@
       "ScheduleResponse": {
         "type": "object",
         "properties": {
+          "config_version": {
+            "type": "integer",
+            "description": "Monotonic schedule configuration version"
+          },
           "id": {
             "type": "string",
             "description": "Unique schedule ID"
@@ -13571,6 +13579,14 @@
                 "audit_event:retention_read",
                 "audit_event:retention_update",
                 "session:start",
+                "schedule:create",
+                "schedule:create_team",
+                "schedule:list",
+                "schedule:read",
+                "schedule:update",
+                "schedule:delete",
+                "schedule:trigger",
+                "schedule:history",
                 "session:search",
                 "session:annotate",
                 "session:terminate",

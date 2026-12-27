@@ -24,6 +24,7 @@ export interface ScheduleSessionConfig {
 
 // Schedule entity
 export interface Schedule {
+  config_version?: number
   id: string;
   name: string;
   status: ScheduleStatus;
@@ -58,6 +59,7 @@ export interface CreateScheduleRequest {
 
 // Update schedule request
 export interface UpdateScheduleRequest {
+  expected_version?: number
   name?: string;
   scheduled_at?: string;
   cron_expr?: string;

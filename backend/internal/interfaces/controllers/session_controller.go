@@ -431,24 +431,38 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 	}
 
 	sessionID := uuid.New().String()
-	if claims, ok := ctx.Get("trigger_execution_claims").(executiontoken.ExecutionClaims); ok {
+	var startReq entities.StartRequest
+	claims, triggered := ctx.Get("trigger_execution_claims").(executiontoken.ExecutionClaims)
+	if triggered {
 		sessionID = claims.SessionID
-		if existing := c.getSessionManager().GetSession(sessionID); existing != nil {
+	}
+	if err := ctx.Bind(&startReq); err != nil {
+		log.Print("Invalid start body, using defaults")
+	}
+	if triggered && claims.ScheduleID != "" {
+		manager, ok := c.scheduleManager.(interface {
+			AdmitStart(context.Context, executiontoken.ExecutionClaims, *entities.StartRequest) error
+		})
+		if !ok || dryRun {
+			return echo.NewHTTPError(http.StatusConflict, "Schedule admission unavailable")
+		}
+		if err := manager.AdmitStart(ctx.Request().Context(), claims, &startReq); err != nil {
+			switch err {
+			case schedule.ErrDispatchIdentity, schedule.ErrDispatchReference, schedule.ErrDispatchMembership:
+				return echo.NewHTTPError(http.StatusConflict, err.Error())
+			case schedule.ErrExecutionUnavailable:
+				return echo.NewHTTPError(http.StatusConflict, "Schedule reservation expired or already attempted")
+			}
+			if errors.As(err, new(schedule.ErrScheduleNotFound)) {
+				return echo.NewHTTPError(http.StatusConflict, "Schedule reservation not found")
+			}
+
+			return echo.NewHTTPError(http.StatusConflict, "Schedule dispatch unavailable or already attempted")
+		}
+	} else {
+		if triggered && c.getSessionManager().GetSession(sessionID) != nil {
 			return ctx.JSON(http.StatusOK, map[string]interface{}{"session_id": sessionID})
 		}
-		if claims.ScheduleID != "" && !dryRun {
-			if c.scheduleManager == nil {
-				return echo.NewHTTPError(http.StatusServiceUnavailable, "Schedule execution manager unavailable")
-			}
-			if err := c.scheduleManager.BeginClaim(ctx.Request().Context(), claims.ScheduleID, claims.ExecutionID, sessionID, claims.ExpiresAt); err != nil {
-				return echo.NewHTTPError(http.StatusConflict, "Schedule dispatch unavailable or already attempted")
-			}
-		}
-	}
-
-	var startReq entities.StartRequest
-	if err := ctx.Bind(&startReq); err != nil {
-		log.Printf("Failed to parse request body (using defaults): %v", err)
 	}
 	sessionTTLDefault := c.interactiveSessionTTL
 	if claims, ok := ctx.Get("trigger_execution_claims").(executiontoken.ExecutionClaims); ok {
