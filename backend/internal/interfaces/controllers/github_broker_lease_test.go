@@ -27,7 +27,7 @@ func TestBrokerLeaseReadFailures(t *testing.T) {
 		{"revoked after transient failure", []error{io.ErrUnexpectedEOF}, http.StatusUnauthorized, 2},
 		{"persistent transient failure", []error{io.ErrUnexpectedEOF, io.ErrUnexpectedEOF}, http.StatusServiceUnavailable, 2},
 		{"remote libSQL transient failure", []error{kvstore.ErrTransientRead, kvstore.ErrTransientRead}, http.StatusServiceUnavailable, 2},
-		{"remote libSQL recovers", []error{kvstore.ErrTransientRead}, http.StatusOK, 2},
+		{"remote libSQL recovers", []error{kvstore.ErrTransientRead}, http.StatusOK, 3},
 		{"permanent failure", []error{errors.New("storage failed")}, http.StatusServiceUnavailable, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

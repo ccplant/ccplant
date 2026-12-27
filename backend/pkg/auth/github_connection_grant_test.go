@@ -45,3 +45,15 @@ func TestGitHubConnectionGrant(t *testing.T) {
 		})
 	}
 }
+
+func TestGitHubTeamCredentialCannotActAsPersonalIdentity(t *testing.T) {
+	identity := authzscope.Principal{ActorID: "bot", TeamIDs: []string{"org/team"}}
+	for _, op := range []entities.Permission{entities.PermissionGitHubIdentityLink, entities.PermissionGitHubIdentityList, entities.PermissionGitHubIdentityUnlink, entities.PermissionGitHubRead} {
+		ctx := withScopedAuthenticatedPrincipal(t.Context(), identity, true, op)
+		actor, _ := AuthenticatedPrincipalFromContext(ctx)
+		actor.snapshot.githubConnectionAdmin = true
+		if _, ok := authorizeGitHubConnection(ctx, op, "id"); ok {
+			t.Fatalf("team credential accepted for %s", op)
+		}
+	}
+}

@@ -54,6 +54,7 @@ func TestResolveTeamMembershipsUsesPersistedSnapshotAndLinkedIdentity(t *testing
 	ctx := context.Background()
 	client := fake.NewSimpleClientset()
 	controller := NewGitHubConnectionsController(client, "test", "")
+	require.NoError(t, controller.saveConnection(ctx, githubConnection{ID: "github", Enabled: true}, "", ""))
 	identity := githubIdentity{ID: "identity-1", PrincipalID: "principal-1", ConnectionID: "github", GitHubUserID: 42, Login: "alice"}
 	created, err := controller.linkIdentity(ctx, identity, "token-that-must-not-be-used", nil)
 	require.NoError(t, err)

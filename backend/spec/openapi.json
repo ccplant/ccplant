@@ -13621,6 +13621,7 @@
                 "personal_api_key:issue",
                 "personal_api_key:revoke",
                 "google_connection:list",
+                "github_connection:use",
                 "github_connection:list",
                 "google_connection:create",
                 "github_connection:create",

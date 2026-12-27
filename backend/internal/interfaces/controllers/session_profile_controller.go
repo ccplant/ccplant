@@ -241,6 +241,9 @@ func (c *SessionProfileController) CreateSessionProfile(ctx echo.Context) error 
 	if err := validateSessionProfileConfig(config); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 	}
+	if !auth.AllowsGitHubReference(ctx.Request().Context(), nil, config.Params()) {
+		return echo.ErrForbidden
+	}
 	profile.SetConfig(config)
 
 	if err := c.checkPolicyAssignment(ctx, profile); err != nil {
@@ -584,7 +587,10 @@ func (c *SessionProfileController) RollbackSessionProfile(ctx echo.Context) erro
 		return echo.NewHTTPError(http.StatusNotFound, "session profile version not found")
 	}
 	target.SetOwnership(profile.Scope(), profile.UserID(), profile.TeamID())
-	targetConfig := target.Config()
+	previousConfig, targetConfig := profile.Config(), target.Config()
+	if !auth.AllowsGitHubReference(ctx.Request().Context(), previousConfig.Params(), targetConfig.Params()) {
+		return echo.ErrForbidden
+	}
 	if err := c.validateSourceSessionProfile(ctx.Request().Context(), user, target, targetConfig); err != nil {
 		return err
 	}
@@ -751,6 +757,9 @@ func (c *SessionProfileController) UpdateSessionProfile(ctx echo.Context) error 
 		}
 		if err := c.validateProfileSecretReferences(ctx.Request().Context(), profile, &config, &previous); err != nil {
 			return err
+		}
+		if !auth.AllowsGitHubReference(ctx.Request().Context(), previous.Params(), config.Params()) {
+			return echo.ErrForbidden
 		}
 		if err := applyProfileConnections(&config, profile.Config(), *req.Config); err != nil {
 			return echo.NewHTTPError(http.StatusBadRequest, err.Error())

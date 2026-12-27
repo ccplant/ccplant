@@ -1358,3 +1358,32 @@ func TestAPITokenSettingsPermissionVersion(t *testing.T) {
 		}
 	}
 }
+
+func TestGitHubUsePermissionVersion(t *testing.T) {
+	repo := NewKubernetesAPITokenRepository(fake.NewSimpleClientset(), "test")
+	for _, token := range []*entities.APIToken{newTestPersonalToken("one", "test-personal"), newTestTeamToken("two", "test-team")} {
+		secret, err := repo.toSecret(token)
+		require.NoError(t, err)
+		var meta apiTokenMetadataJSON
+		require.NoError(t, json.Unmarshal(secret.Data[SecretKeyAPITokenMetadata], &meta))
+		require.Equal(t, 29, meta.PermissionVersion)
+		for v := 0; v <= 29; v++ {
+			for mask := 0; mask < 4; mask++ {
+				meta.PermissionVersion = v
+				meta.Permissions = []string{"session:read", "admin", "github_identity:unlink"}
+				if mask&1 != 0 {
+					meta.Permissions = append(meta.Permissions, "session:create")
+				}
+				if mask&2 != 0 {
+					meta.Permissions = append(meta.Permissions, "github_connection:use")
+				}
+				secret.Data[SecretKeyAPITokenMetadata], err = json.Marshal(meta)
+				require.NoError(t, err)
+				result, err := repo.fromSecret(secret)
+				require.NoError(t, err)
+				require.Equal(t, v < 29 && mask&1 != 0 || v == 29 && mask&2 != 0, result.HasPermission(entities.PermissionGitHubUse), "version %d mask %d", v, mask)
+				require.Equal(t, v >= 4 || mask&1 != 0, result.HasPermission(entities.PermissionGitHubIdentityUnlink))
+			}
+		}
+	}
+}

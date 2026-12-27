@@ -380,6 +380,7 @@ describe('ApiTokensSection — create (POST /api-tokens)', () => {
       'workspace:update', 'workspace:delete', 'workspace:use',
       'session_profile:transfer', 'session_profile:secret_detach', 'personal_api_key:read', 'personal_api_key:issue', 'personal_api_key:revoke', 'admin',
       'google_connection:list',
+      'github_connection:use',
       'github_connection:list',
       'google_connection:create',
       'github_connection:create',

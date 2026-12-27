@@ -59,6 +59,7 @@ const (
 
 // User represents a user domain entity
 type User struct {
+	githubDefaults      []Permission
 	namedAPIToken       bool
 	profileDefaults     []Permission
 	storageDefaults     []Permission
@@ -223,6 +224,7 @@ func NewUser(id UserID, userType UserType, username string) *User {
 		createdAt:   now,
 		lastUsedAt:  &now,
 	}
+	user.refreshGitHubDefaults()
 	user.refreshProfileDefaults()
 	user.refreshStorageDefaults()
 	user.refreshShareDefaults()
@@ -250,6 +252,7 @@ func NewGitHubUser(id UserID, username, email string, githubInfo *GitHubUserInfo
 		lastUsedAt:  &now,
 		githubInfo:  githubInfo,
 	}
+	user.refreshGitHubDefaults()
 	user.refreshProfileDefaults()
 	user.refreshStorageDefaults()
 	user.refreshShareDefaults()
@@ -276,6 +279,7 @@ func NewServiceAccountUser(id UserID, teamID string, permissions []Permission) *
 		lastUsedAt:  &now,
 		teamID:      teamID,
 	}
+	user.refreshGitHubDefaults()
 	user.refreshProfileDefaults()
 	user.refreshStorageDefaults()
 	user.refreshShareDefaults()
@@ -394,6 +398,7 @@ func (u *User) SetRoles(roles []Role) error {
 	}
 	u.roles = make([]Role, len(roles))
 	copy(u.roles, roles)
+	u.refreshGitHubDefaults()
 	return nil
 }
 
@@ -401,6 +406,7 @@ func (u *User) SetRoles(roles []Role) error {
 func (u *User) SetPermissions(permissions []Permission) {
 	u.permissions = make([]Permission, len(permissions))
 	copy(u.permissions, permissions)
+	u.refreshGitHubDefaults()
 	u.refreshProfileDefaults()
 	u.refreshStorageDefaults()
 	u.refreshShareDefaults()
@@ -421,6 +427,7 @@ func (u *User) AddPermission(permission Permission) {
 		}
 	}
 	u.permissions = append(u.permissions, permission)
+	u.refreshGitHubDefaults()
 	u.refreshProfileDefaults()
 	u.refreshStorageDefaults()
 	u.refreshShareDefaults()
@@ -437,6 +444,7 @@ func (u *User) RemovePermission(permission Permission) {
 	for i, p := range u.permissions {
 		if p == permission {
 			u.permissions = append(u.permissions[:i], u.permissions[i+1:]...)
+			u.refreshGitHubDefaults()
 			u.refreshProfileDefaults()
 			u.refreshStorageDefaults()
 			u.refreshShareDefaults()

@@ -72,7 +72,8 @@ const (
 	membershipPermissionVersion          = 26
 	auditPermissionVersion               = 27
 	settingsPermissionVersion            = 28
-	explicitAPITokenPermissionVersion    = settingsPermissionVersion
+	githubUsePermissionVersion           = 29
+	explicitAPITokenPermissionVersion    = githubUsePermissionVersion
 )
 
 // apiTokenMetadataJSON is the JSON representation of token metadata stored in
@@ -402,6 +403,9 @@ func (r *KubernetesAPITokenRepository) fromSecret(secret *corev1.Secret) (*entit
 	}
 	if meta.PermissionVersion < settingsSecretPermissionVersion {
 		perms = entities.InheritLegacySettingsSecretPermissions(perms, false)
+	}
+	if meta.PermissionVersion < githubUsePermissionVersion {
+		perms = entities.InheritLegacyGitHubUse(perms)
 	}
 	if meta.PermissionVersion < settingsPermissionVersion {
 		perms = entities.InheritLegacySettingsPermissions(perms, false)
