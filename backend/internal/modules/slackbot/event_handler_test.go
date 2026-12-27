@@ -738,24 +738,29 @@ func TestSlackDMLinksIdentityThenCreatesPersonalHomeSession(t *testing.T) {
 
 // ---- Tests for resolveBotByChannel ----
 
+func channelRoutingFixture(t *testing.T, namespace, secretName, channelID, name string) (context.Context, *SlackChannelResolver) {
+	t.Helper()
+	const token = "fixture"
+	client := fake.NewSimpleClientset(&corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: secretName, Namespace: namespace},
+		Data:       map[string][]byte{"bot-token": []byte(token)},
+	})
+	resolver := NewSlackChannelResolver(client, namespace)
+	ctx := channelFixture(t, context.Background(), "T1", channelID, token)
+	g, ok := channelPermit[channelWrite](ctx, resolver, channelID, token)
+	require.True(t, ok)
+	require.NoError(t, resolver.upsertConfigMap(ctx, g, name))
+	return ctx, resolver
+}
+
 func TestResolveBotByChannel_Success(t *testing.T) {
 	const (
 		namespace  = "test-ns"
 		secretName = "bot-token-secret"
-		channelID  = "C-test-channel"
+		channelID  = "C-TEST-CHANNEL"
 	)
 
-	fakeClient := fake.NewSimpleClientset(
-		&corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: secretName, Namespace: namespace},
-			Data:       map[string][]byte{"bot-token": []byte("xoxb-test-token")},
-		},
-		&corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Name: "agentapi-slack-channel-cache", Namespace: namespace},
-			Data:       map[string]string{channelID: "dev-alerts"},
-		},
-	)
-	resolver := NewSlackChannelResolver(fakeClient, namespace)
+	ctx, resolver := channelRoutingFixture(t, namespace, secretName, channelID, "dev-alerts")
 
 	// Bot with matching AllowedChannelNames and no custom bot token
 	repo := newMockSlackBotRepository()
@@ -766,7 +771,7 @@ func TestResolveBotByChannel_Success(t *testing.T) {
 
 	handler := NewSlackBotEventHandler(repo, &mockSessionManager{}, secretName, "bot-token", resolver, "", false, nil)
 
-	resolved, err := handler.resolveBotByChannel(context.Background(), buildEventPayload(channelID, "test").Event)
+	resolved, err := handler.resolveBotByChannel(ctx, buildEventPayload(channelID, "test").Event)
 	require.NoError(t, err)
 	require.NotNil(t, resolved, "should resolve bot by channel name")
 	assert.Equal(t, "bot-uuid-1", resolved.ID())
@@ -779,17 +784,7 @@ func TestResolveBotByChannel_TeamScopedBotSuccess(t *testing.T) {
 		channelID  = "C0AJABWPZMF"
 	)
 
-	fakeClient := fake.NewSimpleClientset(
-		&corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: secretName, Namespace: namespace},
-			Data:       map[string][]byte{"bot-token": []byte("xoxb-test-token")},
-		},
-		&corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Name: "agentapi-slack-channel-cache", Namespace: namespace},
-			Data:       map[string]string{channelID: "dev-alerts"},
-		},
-	)
-	resolver := NewSlackChannelResolver(fakeClient, namespace)
+	ctx, resolver := channelRoutingFixture(t, namespace, secretName, channelID, "dev-alerts")
 
 	repo := newMockSlackBotRepository()
 	bot := entities.NewSlackBot("bot-team-uuid", "Team Dev Alerts Bot", "user-1")
@@ -800,7 +795,7 @@ func TestResolveBotByChannel_TeamScopedBotSuccess(t *testing.T) {
 
 	handler := NewSlackBotEventHandler(repo, &mockSessionManager{}, secretName, "bot-token", resolver, "", false, nil)
 
-	resolved, err := handler.resolveBotByChannel(context.Background(), buildEventPayload(channelID, "test").Event)
+	resolved, err := handler.resolveBotByChannel(ctx, buildEventPayload(channelID, "test").Event)
 	require.NoError(t, err)
 	require.NotNil(t, resolved, "should resolve team-scoped bot by channel name")
 	assert.Equal(t, "bot-team-uuid", resolved.ID())
@@ -810,20 +805,10 @@ func TestResolveBotByChannel_NoMatch(t *testing.T) {
 	const (
 		namespace  = "test-ns"
 		secretName = "bot-token-secret"
-		channelID  = "C-other-channel"
+		channelID  = "C-OTHER-CHANNEL"
 	)
 
-	fakeClient := fake.NewSimpleClientset(
-		&corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: secretName, Namespace: namespace},
-			Data:       map[string][]byte{"bot-token": []byte("xoxb-test")},
-		},
-		&corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Name: "agentapi-slack-channel-cache", Namespace: namespace},
-			Data:       map[string]string{channelID: "general"}, // "dev" not in "general"
-		},
-	)
-	resolver := NewSlackChannelResolver(fakeClient, namespace)
+	ctx, resolver := channelRoutingFixture(t, namespace, secretName, channelID, "general")
 
 	repo := newMockSlackBotRepository()
 	bot := entities.NewSlackBot("bot-uuid-1", "Dev Bot", "user-1")
@@ -832,7 +817,7 @@ func TestResolveBotByChannel_NoMatch(t *testing.T) {
 
 	handler := NewSlackBotEventHandler(repo, &mockSessionManager{}, secretName, "bot-token", resolver, "", false, nil)
 
-	resolved, err := handler.resolveBotByChannel(context.Background(), buildEventPayload(channelID, "test").Event)
+	resolved, err := handler.resolveBotByChannel(ctx, buildEventPayload(channelID, "test").Event)
 	require.NoError(t, err)
 	assert.Nil(t, resolved, "should not match any bot when channel name doesn't match AllowedChannelNames")
 }
@@ -841,20 +826,10 @@ func TestResolveBotByChannel_BotWithCustomToken_Skipped(t *testing.T) {
 	const (
 		namespace  = "test-ns"
 		secretName = "bot-token-secret"
-		channelID  = "C-dev"
+		channelID  = "C-DEV"
 	)
 
-	fakeClient := fake.NewSimpleClientset(
-		&corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: secretName, Namespace: namespace},
-			Data:       map[string][]byte{"bot-token": []byte("xoxb-test")},
-		},
-		&corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Name: "agentapi-slack-channel-cache", Namespace: namespace},
-			Data:       map[string]string{channelID: "dev-alerts"},
-		},
-	)
-	resolver := NewSlackChannelResolver(fakeClient, namespace)
+	ctx, resolver := channelRoutingFixture(t, namespace, secretName, channelID, "dev-alerts")
 
 	repo := newMockSlackBotRepository()
 	bot := entities.NewSlackBot("bot-uuid-1", "Custom Token Bot", "user-1")
@@ -864,7 +839,7 @@ func TestResolveBotByChannel_BotWithCustomToken_Skipped(t *testing.T) {
 
 	handler := NewSlackBotEventHandler(repo, &mockSessionManager{}, secretName, "bot-token", resolver, "", false, nil)
 
-	resolved, err := handler.resolveBotByChannel(context.Background(), buildEventPayload(channelID, "test").Event)
+	resolved, err := handler.resolveBotByChannel(ctx, buildEventPayload(channelID, "test").Event)
 	require.NoError(t, err)
 	assert.Nil(t, resolved, "bot with custom bot token must not be matched via default endpoint")
 }
@@ -895,20 +870,10 @@ func TestResolveBotByChannel_EmptyAllowedChannelNames_Skipped(t *testing.T) {
 	const (
 		namespace  = "test-ns"
 		secretName = "bot-token-secret"
-		channelID  = "C-dev"
+		channelID  = "C-DEV"
 	)
 
-	fakeClient := fake.NewSimpleClientset(
-		&corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: secretName, Namespace: namespace},
-			Data:       map[string][]byte{"bot-token": []byte("xoxb-test")},
-		},
-		&corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Name: "agentapi-slack-channel-cache", Namespace: namespace},
-			Data:       map[string]string{channelID: "dev-alerts"},
-		},
-	)
-	resolver := NewSlackChannelResolver(fakeClient, namespace)
+	ctx, resolver := channelRoutingFixture(t, namespace, secretName, channelID, "dev-alerts")
 
 	repo := newMockSlackBotRepository()
 	bot := entities.NewSlackBot("bot-uuid-1", "All Channels Bot", "user-1")
@@ -917,7 +882,7 @@ func TestResolveBotByChannel_EmptyAllowedChannelNames_Skipped(t *testing.T) {
 
 	handler := NewSlackBotEventHandler(repo, &mockSessionManager{}, secretName, "bot-token", resolver, "", false, nil)
 
-	resolved, err := handler.resolveBotByChannel(context.Background(), buildEventPayload(channelID, "test").Event)
+	resolved, err := handler.resolveBotByChannel(ctx, buildEventPayload(channelID, "test").Event)
 	require.NoError(t, err)
 	assert.Nil(t, resolved, "bot with empty AllowedChannelNames cannot be identified via default endpoint")
 }
@@ -1156,20 +1121,10 @@ func TestProcessEvent_DefaultID_ResolveBotByChannel_UsesCorrectBotID(t *testing.
 	const (
 		namespace  = "test-ns"
 		secretName = "bot-token-secret"
-		channelID  = "C-dev-ch"
+		channelID  = "C-DEV-CH"
 	)
 
-	fakeClient := fake.NewSimpleClientset(
-		&corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: secretName, Namespace: namespace},
-			Data:       map[string][]byte{"bot-token": []byte("xoxb-test")},
-		},
-		&corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Name: "agentapi-slack-channel-cache", Namespace: namespace},
-			Data:       map[string]string{channelID: "dev-alerts"},
-		},
-	)
-	resolver := NewSlackChannelResolver(fakeClient, namespace)
+	ctx, resolver := channelRoutingFixture(t, namespace, secretName, channelID, "dev-alerts")
 
 	repo := newMockSlackBotRepository()
 	bot := entities.NewSlackBot("registered-bot-uuid", "Dev Bot", "user-1")
@@ -1182,7 +1137,7 @@ func TestProcessEvent_DefaultID_ResolveBotByChannel_UsesCorrectBotID(t *testing.
 	handler := NewSlackBotEventHandler(repo, sessionMgr, secretName, "bot-token", resolver, "", false, nil)
 
 	payload := buildEventPayload(channelID, "hello bot")
-	err := handler.ProcessEvent(context.Background(), "default", payload)
+	err := handler.ProcessEvent(ctx, "default", payload)
 	require.NoError(t, err)
 
 	ok := waitForCondition(2*time.Second, 10*time.Millisecond, func() bool {
@@ -1225,20 +1180,10 @@ func TestProcessEvent_DefaultID_NoBotMatch_DropsEvent(t *testing.T) {
 	const (
 		namespace  = "test-ns"
 		secretName = "bot-token-secret"
-		channelID  = "C-other"
+		channelID  = "C-OTHER"
 	)
 
-	fakeClient := fake.NewSimpleClientset(
-		&corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: secretName, Namespace: namespace},
-			Data:       map[string][]byte{"bot-token": []byte("xoxb-test")},
-		},
-		&corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Name: "agentapi-slack-channel-cache", Namespace: namespace},
-			Data:       map[string]string{channelID: "general"},
-		},
-	)
-	resolver := NewSlackChannelResolver(fakeClient, namespace)
+	ctx, resolver := channelRoutingFixture(t, namespace, secretName, channelID, "general")
 
 	repo := newMockSlackBotRepository()
 	// Bot only allows "dev-alerts", not "general" → no match
@@ -1250,7 +1195,7 @@ func TestProcessEvent_DefaultID_NoBotMatch_DropsEvent(t *testing.T) {
 	handler := NewSlackBotEventHandler(repo, sessionMgr, secretName, "bot-token", resolver, "", false, nil)
 
 	payload := buildEventPayload(channelID, "hello")
-	err := handler.ProcessEvent(context.Background(), "default", payload)
+	err := handler.ProcessEvent(ctx, "default", payload)
 	require.NoError(t, err)
 
 	// No session should be created when no registered bot matches the channel.
