@@ -1034,7 +1034,7 @@ func (c *SessionController) authorizeSlackTrigger(ctx context.Context, claims ex
 			return echo.ErrForbidden
 		}
 		manager, _ := c.scheduleManager.(*schedule.KubernetesManager)
-		if !manager.ValidateSlackBotDispatch(ctx, bot, slackbot.SessionReferences(bot)) {
+		if !manager.ValidateSlackBotDispatch(ctx, bot, slackbot.SessionReferences(bot), claims.Teams) {
 			return echo.ErrForbidden
 		}
 	}

@@ -341,6 +341,15 @@ func (s *simulationSessionManager) ListSessions(filter entities.SessionFilter) [
 	return nil
 }
 func (s *simulationSessionManager) ListSessionsContext(ctx context.Context, filter entities.SessionFilter) ([]entities.Session, error) {
+	if s.target != nil && s.execute && filter.SlackReplyMemberID != "" && s.target.routes != nil {
+		bot, err := s.target.Get(ctx, s.target.id)
+		if err != nil {
+			return nil, err
+		}
+		if bot.Status() == entities.SlackBotStatusPaused {
+			return s.target.simulatedReplies(ctx, bot, filter)
+		}
+	}
 	if reader, ok := s.reader.(interface {
 		ListSessionsContext(context.Context, entities.SessionFilter) ([]entities.Session, error)
 	}); ok {
@@ -461,4 +470,53 @@ func (s *simulationSessionManager) canAttach(ctx context.Context, a SlackSession
 	}
 	_, err := s.home.ResolveSlackHome(ctx, a.WorkspaceID, a.MemberID)
 	return err == nil
+}
+
+// Paused bots cannot use Worker RPC. For an explicitly authorized offline
+// simulation, project only routing metadata of this revision's shared thread.
+// No message content or credentials are loaded, and SendMessage is a recorder.
+func (r *simulationRepo) simulatedReplies(ctx context.Context, b *entities.SlackBot, f entities.SessionFilter) ([]entities.Session, error) {
+	if b.Revision() == "" || !r.valid(b) || b.PersonalFeaturesEnabled() || !b.IsUserIDAllowed(f.SlackReplyMemberID) || b.SettingsSecretID() == "" {
+		return nil, nil
+	}
+	tags := map[string]string{"slackbot_id": b.ID(), "slackbot_revision": b.Revision(), "slack_delivery_transport": "worker-rpc-v1"}
+	for _, k := range []string{"slack_channel", "slack_thread_ts", "slack_workspace_id"} {
+		if f.Tags[k] == "" {
+			return nil, nil
+		}
+		tags[k] = f.Tags[k]
+	}
+	routes, err := r.routes.ListFiltered(ctx, repositories.SessionRouteFilter{UserID: b.UserID(), Scope: string(b.Scope()), TeamID: b.TeamID(), Tags: tags})
+	if err != nil {
+		return nil, fmt.Errorf("simulation thread unavailable")
+	}
+	if _, err := r.Get(ctx, b.ID()); err != nil {
+		return nil, err
+	}
+	var sessions []entities.Session
+	for _, route := range routes {
+		if route == nil || route.DeletionRequestID != "" || route.SessionID == "" || route.UserID != b.UserID() || route.Scope != string(b.Scope()) || route.TeamID != b.TeamID() {
+			continue
+		}
+		member := route.Tags["slack_member_id"]
+		if member == "" || !b.IsUserIDAllowed(member) {
+			continue
+		}
+		matched := true
+		for k, v := range tags {
+			if route.Tags[k] != v {
+				matched = false
+				break
+			}
+		}
+		if !matched {
+			continue
+		}
+		projected := map[string]string{"slack_member_id": member}
+		for k, v := range tags {
+			projected[k] = v
+		}
+		sessions = append(sessions, entities.NewProxySessionWithStatus(route.SessionID, route.UserID, b.Scope(), route.TeamID, projected, route.StartedAt, route.Status))
+	}
+	return sessions, nil
 }
