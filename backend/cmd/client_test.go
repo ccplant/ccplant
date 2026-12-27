@@ -30,7 +30,7 @@ func TestSendNotificationWithRetryRetries503(t *testing.T) {
 	response, err := sendNotificationWithRetry(context.Background(), func(context.Context) (*client.SendNotificationResponse, error) {
 		attempts++
 		if attempts < 3 {
-			return nil, &client.HTTPStatusError{StatusCode: http.StatusServiceUnavailable, Body: "unavailable"}
+			return nil, &client.HTTPStatusError{StatusCode: http.StatusServiceUnavailable, Body: "Session lookup is temporarily unavailable"}
 		}
 		return &client.SendNotificationResponse{Success: true}, nil
 	}, func(context.Context, time.Duration) error {
@@ -806,4 +806,11 @@ func TestRunCycleMaxCountReached(t *testing.T) {
 	// CYCLE_ENABLED must have been deleted when the limit was reached
 	_, statErr := os.Stat(cycleEnabledPath)
 	assert.True(t, os.IsNotExist(statErr), "CYCLE_ENABLED should have been removed when max-count was reached")
+}
+
+func TestSendNotificationNeverReplaysAmbiguousFailure(t *testing.T) {
+	_, err := sendNotificationWithRetry(context.Background(), func(context.Context) (*client.SendNotificationResponse, error) {
+		return nil, &client.HTTPStatusError{StatusCode: http.StatusServiceUnavailable, Body: "unavailable"}
+	}, func(context.Context, time.Duration) error { t.Fatal("ambiguous send replayed"); return nil })
+	assert.Error(t, err)
 }

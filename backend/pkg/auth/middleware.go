@@ -404,7 +404,7 @@ func attachStoragePrincipal(c echo.Context, authzCtx *AuthorizationContext) {
 					actor.snapshot.permissions = append(actor.snapshot.permissions, op)
 				}
 			}
-			for _, op := range entities.RunnerPermissions() {
+			for _, op := range append(entities.RunnerPermissions(), entities.NotificationPermissions()...) {
 				if user.HasPermission(op) {
 					actor.snapshot.permissions = append(actor.snapshot.permissions, op)
 				}

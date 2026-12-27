@@ -384,6 +384,11 @@ func (c *SettingsController) UpdateSettings(ctx echo.Context) error {
 	if err := ctx.Bind(&req); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "Invalid request body")
 	}
+	configure := req.SlackUserID != nil || req.NotificationChannels != nil
+	ng, permitted := auth.AuthorizeNotification[auth.NotificationConfigure](ctx.Request().Context(), name, "")
+	if configure && (!permitted || name != string(user.ID())) {
+		return echo.ErrForbidden
+	}
 	if req.EnabledTeamProfileIDs != nil {
 		if !user.OwnsResource(entities.UserID(name)) {
 			return echo.NewHTTPError(http.StatusBadRequest, "enabled_team_session_profile_ids is available only in personal settings")
@@ -596,40 +601,10 @@ func (c *SettingsController) UpdateSettings(ctx echo.Context) error {
 	}
 	if req.SlackUserID != nil {
 		settings.SetSlackUserID(*req.SlackUserID)
-
-		if c.notificationSvc != nil {
-			channels := settings.NotificationChannels()
-			slackEnabled := len(channels) == 0 || containsString(channels, "slack")
-			if *req.SlackUserID == "" {
-				_ = c.notificationSvc.DeleteSlackSubscription(string(user.ID()))
-			} else if slackEnabled {
-				if _, err := c.notificationSvc.SubscribeSlack(user, *req.SlackUserID); err != nil {
-					log.Printf("[SETTINGS] Failed to create Slack subscription: %v", err)
-				}
-			}
-		}
 	}
-
-	// Update notification channels — toggle Active on existing subscriptions instead of deleting them
 	if req.NotificationChannels != nil {
 		settings.SetNotificationChannels(*req.NotificationChannels)
-
-		if c.notificationSvc != nil {
-			userID := string(user.ID())
-			channels := *req.NotificationChannels
-			// len == 0 means all channels enabled (backward compat)
-			slackEnabled := len(channels) == 0 || containsString(channels, "slack")
-			webEnabled := len(channels) == 0 || containsString(channels, "web")
-
-			if err := c.notificationSvc.SetSubscriptionTypeActive(userID, notification.SubscriptionTypeSlack, slackEnabled); err != nil {
-				log.Printf("[SETTINGS] Failed to update Slack subscription active state: %v", err)
-			}
-			if err := c.notificationSvc.SetSubscriptionTypeActive(userID, notification.SubscriptionTypeWebPush, webEnabled); err != nil {
-				log.Printf("[SETTINGS] Failed to update WebPush subscription active state: %v", err)
-			}
-		}
 	}
-
 	var removedExternalManagers []entities.ExternalSessionManagerEntry
 	type externalManagerUpdate struct {
 		current entities.ExternalSessionManagerEntry
@@ -735,6 +710,11 @@ func (c *SettingsController) UpdateSettings(ctx echo.Context) error {
 			return echo.ErrConflict
 		}
 		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to save settings")
+	}
+	if configure && c.notificationSvc != nil {
+		if err := c.notificationSvc.Configure(ctx.Request().Context(), ng, name, settings.SlackUserID(), settings.NotificationChannels()); err != nil {
+			return echo.NewHTTPError(http.StatusConflict, "notification settings sync failed")
+		}
 	}
 	for _, manager := range removedExternalManagers {
 		if err := c.deleteExternalManagerRegistration(ctx.Request().Context(), manager); err != nil {

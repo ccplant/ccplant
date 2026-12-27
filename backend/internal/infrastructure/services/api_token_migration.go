@@ -207,6 +207,7 @@ func migratedPermissions(perms []entities.Permission, personal bool) []entities.
 	perms = entities.InheritLegacySessionPermissions(perms, false)
 	perms = entities.InheritLegacyWebhookPermissions(perms)
 	perms = entities.InheritLegacySchedulePermissions(perms)
+	perms = entities.InheritLegacyNotificationPermissions(perms, false)
 	perms = entities.InheritLegacySessionManagerPermissions(perms, false)
 	perms = entities.InheritLegacyAddonPermissions(perms, false)
 	return entities.InheritLegacyAntigravityPermissions(entities.InheritLegacyCodexPermissions(entities.InheritLegacyOneTimeSecretPermissions(perms)))

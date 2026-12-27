@@ -1,0 +1,26 @@
+# 通知の認可と形式検証（#1031）
+
+`internal/app/router.go` の登録と `internal/app/server.go` の接続を対象とする。HTTP は認証ミドルウェアがリクエストごとに生成した主体を使う。表の権限の接頭辞は `notification:`。発行は `auth.AuthorizeNotification[Op]`、照合は `NotificationGrant[Op].Matches`。サービスは操作ごとに異なる型を要求する。
+
+|入口|従来の判定|操作・主体と範囲|取得・確定|テスト|
+|---|---|---|---|---|
+|POST /admin/users/:id/api-tokens|local_user:token_create と発行者の委譲範囲|管理者が明示した保有通知権限だけ|AuthorizeLocalUser、APITokenGrant|TestLocalUserNotificationDelegation、TestNotificationPermissions|
+|POST /notification/subscribe|session:read|subscribe、本人の Web Push endpoint|Subscribe、Subscriptions 内で再照合・置換|TestNotificationPermissions|
+|GET 同上|session:read|list_subscriptions、本人|GetSubscriptions、鍵除外|TestNotificationPermissions|
+|DELETE 同上|session:read|unsubscribe、本人の endpoint|DeleteSubscription、他方式を除外|TestNotificationPermissions|
+|GET /notifications/history|session:read|history、本人|GetNotificationHistory、全行の所有者照合後ページ化|TestNotificationStateMachine|
+|POST /notifications/history/:id/read|新設|mark_read、本人の配信済み ID|MarkRead、History の更新時に照合|TestNotificationCommit、TestNotificationPermissions|
+|POST /notifications/send、client・helpers send-notification、CLI broker|session:read、ローカルファイル|send、本人。管理者ロールは他者へ直接送信可。broker は Session を固定|SendNotification、deliver、attempt|TestNotificationPermissions、TestSendNotificationNeverReplaysAmbiguousFailure|
+|POST /notifications/webhook|session:read、全購読を走査|webhook、個人 Session の所有者に限定|ProcessWebhook、deliver、attempt|TestNotificationGrant、TestNotificationRetry|
+|PUT /settings/:name の通知項目|settings:write|configure と settings:write、本人|Settings の保存成功後 Configure、配信時は保存済み設定を再取得|TestNotificationPermissions、TestNotificationRetry|
+|Session Manager の Codex 期限切れコールバック|個人 Session|System の専用接続、個人所有者に限り codex_auth_required|NotifyCodex、deliver、attempt|TestNotificationRetry|
+
+チーム Session は所属か管理者を確認後、個人への配信を行わない。チーム専用主体、共有・実行トークンには個人用許可証を発行しない。所属・ロールと API トークン失効は認証時のスナップショットで次のリクエストから反映する。失効前に受け付けた処理ではリクエストの取消と Session、設定、購読の変更を別途検査する。旧 Session の空スコープは個人 ID が存在し Team が空のときのみ許す。未登録の旧 NotificationController と CLIUtils、ACP の Herdr bridge は外部入口に接続しない。#1038 の永続配送ジョブは別経路。
+
+v38 未満は当時無効な新名称をすべて破棄し、session:read から旧6操作、復元した settings:write から configure を継承する。旧管理者ロールの例外も既存操作のみ。新規の名前付きトークンは個別の明示権限を必要とする（TestNotificationPermissionVersion）。
+
+## 保存と照合
+
+購読は agentapi_notification_subscriptions、履歴は agentapi_notification_history に保存する。所有者単位で resourceVersion を使い、更新競合を再適用しない。旧購読は全行の所有者も検証する。履歴は直近100件。配送中は発行元、宛先、用途、設定版を固定し、履歴には宛先のハッシュを保存する。Web Push の明示的な 503 のみ同じ処理内で1回再試行する。CLI の再試行は受付前の Session 検索失敗のみ。外部送信の確定点は送信直前の最終照合であり、既にプロバイダーへ渡した要求は撤回できない。
+
+`verify.sh` は配信・失敗・既読の状態遷移を検査する。`verify-grants.sh` は NotificationGrants.tla の Init を許可証発行、Change をリクエスト・主体・操作・宛先・版・有効性の変化、Commit を Matches と attempt の初回・再送照合に対応させる。Authorized は照合不一致のまま確定できないことを表す。7変異で反例を確認する。削除・再作成は版変更に抽象化する（TestNotificationOwnerAndRecreation、TestNotificationCommit）。

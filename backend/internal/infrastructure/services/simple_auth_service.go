@@ -39,6 +39,7 @@ type apiTokenRecord struct {
 	legacyTeamPermissions             bool
 	legacyMembershipPermissions       bool
 	legacyRunnerPermissions           bool
+	legacyNotificationPermissions     bool
 	legacySessionSecretPermissions    bool
 	legacySandboxDomainPermissions    bool
 	legacySandboxPolicyPermissions    bool
@@ -262,6 +263,7 @@ func (s *SimpleAuthService) ReconcileAPITokens(ctx context.Context) error {
 			legacyTeamPermissions:             t.HasLegacyTeamPermissions(),
 			legacyMembershipPermissions:       t.HasLegacyMembershipPermissions(),
 			legacyRunnerPermissions:           t.HasLegacyRunnerPermissions(),
+			legacyNotificationPermissions:     t.HasLegacyNotificationPermissions(),
 			legacySessionSecretPermissions:    t.HasLegacySessionSecretPermissions(),
 			legacySandboxDomainPermissions:    t.HasLegacySandboxDomainPermissions(),
 			legacySandboxPolicyPermissions:    t.HasLegacySandboxPolicyPermissions(),
@@ -568,6 +570,7 @@ func (s *SimpleAuthService) authenticateAPITokenRepositoryMiss(ctx context.Conte
 		legacyTeamPermissions:             token.HasLegacyTeamPermissions(),
 		legacyMembershipPermissions:       token.HasLegacyMembershipPermissions(),
 		legacyRunnerPermissions:           token.HasLegacyRunnerPermissions(),
+		legacyNotificationPermissions:     token.HasLegacyNotificationPermissions(),
 		legacySessionSecretPermissions:    token.HasLegacySessionSecretPermissions(),
 		legacySandboxDomainPermissions:    token.HasLegacySandboxDomainPermissions(),
 		legacySandboxPolicyPermissions:    token.HasLegacySandboxPolicyPermissions(),
@@ -661,6 +664,9 @@ func validateAPITokenRecord(ctx context.Context, rec *apiTokenRecord, localUsers
 			if rec.legacyMembershipPermissions && user.IsAdmin() {
 				user.SetPermissions(entities.InheritLegacyMembershipPermissions(user.Permissions(), true))
 			}
+			if rec.legacyNotificationPermissions && user.IsAdmin() {
+				user.SetPermissions(entities.InheritLegacyNotificationPermissions(user.Permissions(), true))
+			}
 			if rec.legacyRunnerPermissions && user.IsAdmin() {
 				user.SetPermissions(entities.InheritLegacyRunnerPermissions(user.Permissions(), true))
 			}
@@ -739,6 +745,7 @@ func (s *SimpleAuthService) LoadAPIToken(ctx context.Context, token *entities.AP
 		legacyTeamPermissions:             token.HasLegacyTeamPermissions(),
 		legacyMembershipPermissions:       token.HasLegacyMembershipPermissions(),
 		legacyRunnerPermissions:           token.HasLegacyRunnerPermissions(),
+		legacyNotificationPermissions:     token.HasLegacyNotificationPermissions(),
 		legacySessionSecretPermissions:    token.HasLegacySessionSecretPermissions(),
 		legacySandboxDomainPermissions:    token.HasLegacySandboxDomainPermissions(),
 		legacySandboxPolicyPermissions:    token.HasLegacySandboxPolicyPermissions(),
@@ -787,7 +794,7 @@ func (s *SimpleAuthService) ValidatePermission(ctx context.Context, user *entiti
 		return errors.New("user cannot be nil")
 	}
 
-	if slices.Contains(entities.SessionPoolPermissions(), permission) {
+	if slices.Contains(entities.NotificationPermissions(), permission) || slices.Contains(entities.SessionPoolPermissions(), permission) {
 		if user.HasPermission(permission) {
 			return nil
 		}

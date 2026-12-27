@@ -502,110 +502,13 @@ NOTIFICATION_RATE_LIMIT: 100
 
 ### 通知送信コマンド
 
-agentapi-proxyのhelperサブコマンドとして、登録済みの購読に対してプッシュ通知を送信します。
+`ccplant helpers send-notification` は `ccplant client send-notification` と同じ認証済み API と `notification:send` を使います。宛先には `--session-id` と `--user-id` のどちらか一方を指定します。他者への直接送信には管理者ロールも必要です。
 
-#### 基本的な使い方
-
-```bash
-# 特定ユーザーに通知送信
-ccplant helpers send-notification \
-  --user-id "user_123" \
-  --title "新しいメッセージ" \
-  --body "Claude からの返答が到着しました" \
-  --url "/session/abc123"
-
-# 特定セッションの全ユーザーに通知送信
-ccplant helpers send-notification \
-  --session-id "abc123" \
-  --title "セッション更新" \
-  --body "セッションのステータスが変更されました"
-
-# GitHubユーザーのみに通知送信
-ccplant helpers send-notification \
-  --user-type "github" \
-  --title "重要な通知" \
-  --body "システムメンテナンスのお知らせ"
+```sh
+ccplant helpers send-notification --session-id "$AGENTAPI_SESSION_ID" --title "完了" --body "処理が完了しました"
 ```
 
-#### コマンドオプション
-
-```bash
-ccplant helpers send-notification [OPTIONS]
-
-オプション:
-  --user-id string          特定のユーザーIDに送信
-  --user-type string        特定のユーザータイプに送信 (github, api_key)
-  --username string         特定のユーザー名に送信
-  --session-id string       特定のセッションIDに関連するユーザーに送信
-  --title string            通知のタイトル (必須)
-  --body string             通知の本文 (必須)
-  --url string              通知クリック時のURL
-  --icon string             通知アイコンのURL (デフォルト: /icon-192x192.png)
-  --badge string            バッジアイコンのURL
-  --ttl int                 通知の生存時間（秒）(デフォルト: 86400)
-  --urgency string          通知の緊急度 (low, normal, high) (デフォルト: normal)
-  --dry-run                 実際には送信せず、送信対象の購読のみ表示
-  --verbose, -v             詳細な実行ログを表示
-  --config string           設定ファイルのパス
-
-例:
-  # 単一ユーザーに送信
-ccplant helpers send-notification \
-    --user-id "user_123" \
-    --title "新着メッセージ" \
-    --body "新しい返答があります" \
-    --url "/session/abc123"
-  
-  # セッション関連の全ユーザーに送信
-ccplant helpers send-notification \
-    --session-id "session_456" \
-    --title "セッション完了" \
-    --body "処理が完了しました"
-  
-  # GitHub認証ユーザーのみに送信
-ccplant helpers send-notification \
-    --user-type "github" \
-    --title "機能追加のお知らせ" \
-    --body "新機能がリリースされました"
-  
-  # 送信前の確認（dry-run）
-ccplant helpers send-notification \
-    --user-id "user_123" \
-    --title "テスト通知" \
-    --body "これはテストです" \
-    --dry-run
-```
-
-#### 設定ファイル
-
-VAPID設定などは環境変数または設定ファイルで指定：
-
-```yaml
-# config.yaml
-vapid:
-  public_key: "BG3OGHrl3YJ5PHpl0GSqtALSDRZFj4Bcq..."
-  private_key: "your-private-key"
-  contact_email: "admin@example.com"
-
-notifications:
-  default_ttl: 86400
-  default_icon: "/icon-192x192.png"
-  rate_limit: 100
-```
-
-#### 戻り値
-
-```bash
-# 成功時
-Successfully sent notifications to 3 subscriptions
-- user_123 (github): delivered
-- user_456 (api_key): delivered  
-- user_789 (github): failed (invalid endpoint)
-
-# エラー時
-Error: No subscriptions found for the specified criteria
-Error: VAPID configuration not found
-```
+ローカルの購読ファイルからの一斉送信、ユーザー種別による抽出、独自の配信オプションは利用できません。`--dry-run` は引数だけを検査します。
 
 ## 統合例
 

@@ -56,6 +56,7 @@ type APIToken struct {
 	legacyTeamPermissions             bool
 	legacyMembershipPermissions       bool
 	legacyRunnerPermissions           bool
+	legacyNotificationPermissions     bool
 	legacySessionSecretPermissions    bool
 	legacySandboxDomainPermissions    bool
 	legacySandboxPolicyPermissions    bool
@@ -206,6 +207,9 @@ func (t *APIToken) HasPermission(p Permission) bool {
 	if slices.Contains(WebhookPermissions(), p) || slices.Contains(SchedulePermissions(), p) {
 		return slices.Contains(t.permissions, p)
 	}
+	if slices.Contains(NotificationPermissions(), p) {
+		return slices.Contains(t.permissions, p)
+	}
 	if slices.Contains(RunnerPermissions(), p) {
 		return slices.Contains(t.permissions, p) && (p == PermissionRunnerLogs || slices.Contains(t.permissions, PermissionAdmin))
 	}
@@ -330,6 +334,7 @@ func (t *APIToken) HasLegacyCredentialPermissions() bool {
 }
 
 func (t *APIToken) MarkLegacyRunnerPermissions()         { t.legacyRunnerPermissions = true }
+func (t *APIToken) MarkLegacyNotificationPermissions()   { t.legacyNotificationPermissions = true }
 func (t *APIToken) MarkLegacySharePermissions()          { t.legacySharePermissions = true }
 func (t *APIToken) MarkLegacyAPITokenPermissions()       { t.legacyAPITokenPermissions = true }
 func (t *APIToken) MarkLegacyTeamPermissions()           { t.legacyTeamPermissions = true }
@@ -358,6 +363,7 @@ func (t *APIToken) HasLegacyAntigravityPermissions() bool   { return t.legacyAnt
 func (t *APIToken) HasLegacyTeamPermissions() bool          { return t.legacyTeamPermissions }
 func (t *APIToken) HasLegacyMembershipPermissions() bool    { return t.legacyMembershipPermissions }
 func (t *APIToken) HasLegacyRunnerPermissions() bool        { return t.legacyRunnerPermissions }
+func (t *APIToken) HasLegacyNotificationPermissions() bool  { return t.legacyNotificationPermissions }
 func (t *APIToken) HasLegacySessionSecretPermissions() bool { return t.legacySessionSecretPermissions }
 
 func (t *APIToken) MarkLegacySettingsSecretPermissions() {

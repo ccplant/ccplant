@@ -79,7 +79,8 @@ const (
 	sessionOperationVersion              = 34
 	schedulePermissionVersion            = 36
 	webhookPermissionVersion             = 37
-	explicitAPITokenPermissionVersion    = webhookPermissionVersion
+	notificationPermissionVersion        = 38
+	explicitAPITokenPermissionVersion    = notificationPermissionVersion
 )
 
 // apiTokenMetadataJSON is the JSON representation of token metadata stored in
@@ -458,6 +459,9 @@ func (r *KubernetesAPITokenRepository) fromSecret(secret *corev1.Secret) (*entit
 	if meta.PermissionVersion < webhookPermissionVersion {
 		perms = entities.InheritLegacyWebhookPermissions(perms)
 	}
+	if meta.PermissionVersion < notificationPermissionVersion {
+		perms = entities.InheritLegacyNotificationPermissions(perms, false)
+	}
 	var expiresAt *time.Time
 	if meta.ExpiresAt != nil {
 		t, err := time.Parse(time.RFC3339Nano, *meta.ExpiresAt)
@@ -507,6 +511,9 @@ func (r *KubernetesAPITokenRepository) fromSecret(secret *corev1.Secret) (*entit
 	}
 	if meta.PermissionVersion < webhookPermissionVersion {
 		token.MarkLegacyWebhookPermissions()
+	}
+	if meta.PermissionVersion < notificationPermissionVersion {
+		token.MarkLegacyNotificationPermissions()
 	}
 	if meta.PermissionVersion < sessionManagerPermissionVersion {
 		token.MarkLegacySessionManagerPermissions()
