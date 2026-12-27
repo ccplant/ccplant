@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	runnercore "github.com/takutakahashi/agentapi-proxy/internal/core/sessionrunner"
+	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
 	"io"
 	"log"
 	"net/http"
@@ -39,7 +40,7 @@ type SessionRuntimeController struct {
 // External session managers call this parent-owned endpoint instead of joining
 // the parent's Redis control stream.
 func (c *SessionRuntimeController) Checkpoint(ctx echo.Context) error {
-	route, status := c.authorize(ctx)
+	route, status := c.checkpointRoute(ctx)
 	if status != http.StatusOK {
 		return ctx.NoContent(status)
 	}
@@ -65,6 +66,9 @@ func (c *SessionRuntimeController) Checkpoint(ctx echo.Context) error {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if ctx.Request().Header.Get("X-Checkpoint-Token") != "" {
+			return ctx.NoContent(http.StatusBadGateway)
+		}
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		return echo.NewHTTPError(resp.StatusCode, string(body))
 	}
@@ -265,4 +269,29 @@ func logSessionRuntimeFailure(ctx echo.Context, route *repositories.SessionRoute
 	}
 	log.Printf("[SESSION_RUNTIME] %s %s rejected with HTTP %d for session %s (generation=%s, operation=%s): %v",
 		ctx.Request().Method, path.Base(ctx.Request().URL.Path), status, sessionID, ctx.QueryParam("generation"), operation, err)
+}
+
+// A Manager can trigger a checkpoint but never read the runtime stream or
+// response data. Other runtime handlers do not accept this credential.
+func (c *SessionRuntimeController) checkpointRoute(ctx echo.Context) (*repositories.SessionRoute, int) {
+	req := ctx.Request()
+	values := req.Header.Values("X-Checkpoint-Token")
+	if len(values) == 0 {
+		return c.authorize(ctx)
+	}
+	if len(values) != 1 || values[0] == "" || len(req.Header.Values("Authorization")) != 0 || c.routes == nil || c.store == nil || len(ctx.QueryParams()["generation"]) != 1 {
+		return nil, http.StatusUnauthorized
+	}
+	r, err := c.routes.Get(req.Context(), ctx.Param("sessionId"))
+	if err != nil || r == nil || ctx.QueryParam("generation") != strconv.FormatInt(r.Generation, 10) {
+		return nil, http.StatusUnauthorized
+	}
+	expected := sessionsettings.CheckpointCredential(r.RuntimeTokenHash, r.ManagerID, r.SessionID, r.Generation)
+	if expected == "" || subtle.ConstantTimeCompare([]byte(expected), []byte(values[0])) != 1 {
+		return nil, http.StatusUnauthorized
+	}
+	if _, err := verifyPersistenceAssignment(ctx, c.runners, r, r.ManagerID); err != nil {
+		return nil, http.StatusForbidden
+	}
+	return r, http.StatusOK
 }

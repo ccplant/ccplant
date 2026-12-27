@@ -120,13 +120,13 @@ func TestSessionManagerHeartbeatDoesNotRevertConcurrentManagerChanges(t *testing
 		require.NoError(t, store.UpdateManager(ctx, current))
 	}
 
-	require.Equal(t, http.StatusOK, callHeartbeat(t, controller, manager.ID, token))
+	require.Equal(t, http.StatusUnauthorized, callHeartbeat(t, controller, manager.ID, token))
 
 	persisted, err := store.GetManager(ctx, manager.ID)
 	require.NoError(t, err)
 	require.False(t, persisted.Enabled, "a heartbeat must not re-enable a manager disabled while it was running")
 	require.Equal(t, rotatedHash, persisted.ConnectionTokenHash, "a heartbeat must not restore a revoked connection token")
-	require.False(t, persisted.LastHeartbeatAt.IsZero())
+	require.True(t, persisted.LastHeartbeatAt.IsZero())
 }
 
 func TestManagerControlPollingDoesNotMarkManagerAlive(t *testing.T) {

@@ -539,6 +539,9 @@ func (u *User) HasPermission(permission Permission) bool {
 		return u.CanAdministerAudit() && (!u.namedAPIToken || slices.Contains(u.permissions, permission))
 	}
 	if slices.Contains(SessionManagerPermissions(), permission) {
+		if permission == PermissionSessionManagerAvailable && !u.namedAPIToken {
+			return u.HasPermission(PermissionSettingsList)
+		}
 		if permission == PermissionSessionManagerAdminLogs && !u.IsAdmin() && !slices.Contains(u.permissions, PermissionAdmin) {
 			return false
 		}

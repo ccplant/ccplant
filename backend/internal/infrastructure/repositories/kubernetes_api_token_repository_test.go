@@ -1369,7 +1369,7 @@ func TestAPITokenSessionManagerPermissionVersion(t *testing.T) {
 		require.NoError(t, json.Unmarshal(secret.Data[SecretKeyAPITokenMetadata], &meta))
 		require.Equal(t, explicitAPITokenPermissionVersion, meta.PermissionVersion)
 		for v := 0; v <= 31; v++ {
-			for mask := 0; mask < 8; mask++ {
+			for mask := 0; mask < 16; mask++ {
 				meta.PermissionVersion = v
 				meta.Permissions = []string{string(entities.PermissionProfileCopy)}
 				if mask&1 != 0 {
@@ -1380,6 +1380,9 @@ func TestAPITokenSessionManagerPermissionVersion(t *testing.T) {
 				}
 				if mask&4 != 0 {
 					meta.Permissions = append(meta.Permissions, "admin")
+				}
+				if mask&8 != 0 {
+					meta.Permissions = append(meta.Permissions, string(entities.PermissionSettingsList))
 				}
 				if v < 31 {
 					for _, op := range entities.SessionManagerPermissions() {
@@ -1394,7 +1397,9 @@ func TestAPITokenSessionManagerPermissionVersion(t *testing.T) {
 				require.Contains(t, restored.Permissions(), entities.PermissionProfileCopy)
 				for _, op := range entities.SessionManagerPermissions() {
 					want := mask&2 != 0
-					if op == entities.PermissionSessionManagerAdminLogs {
+					if op == entities.PermissionSessionManagerAvailable {
+						want = v < 28 && mask&1 != 0 || v >= 28 && mask&8 != 0
+					} else if op == entities.PermissionSessionManagerAdminLogs {
 						want = mask&4 != 0
 					} else if op == entities.PermissionSessionManagerLogs || op == entities.PermissionSessionManagerList || op == entities.PermissionSessionManagerRead {
 						want = mask&1 != 0
