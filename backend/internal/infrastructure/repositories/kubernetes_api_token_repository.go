@@ -71,7 +71,8 @@ const (
 	systemSettingsPermissionVersion      = 25
 	membershipPermissionVersion          = 26
 	auditPermissionVersion               = 27
-	explicitAPITokenPermissionVersion    = auditPermissionVersion
+	sessionPoolPermissionVersion         = 30
+	explicitAPITokenPermissionVersion    = sessionPoolPermissionVersion
 )
 
 // apiTokenMetadataJSON is the JSON representation of token metadata stored in
@@ -345,6 +346,9 @@ func (r *KubernetesAPITokenRepository) fromSecret(secret *corev1.Secret) (*entit
 		perms[i] = entities.Permission(p)
 	}
 
+	if meta.PermissionVersion < sessionPoolPermissionVersion {
+		perms = entities.InheritLegacySessionPoolPermissions(perms, false)
+	}
 	if meta.PermissionVersion < apiTokenPermissionVersion {
 		perms = entities.InheritLegacyAPITokenPermissions(perms, false)
 	}
@@ -477,6 +481,9 @@ func (r *KubernetesAPITokenRepository) fromSecret(secret *corev1.Secret) (*entit
 		token.MarkLegacyAntigravityPermissions()
 	}
 	token.SetRevision(secret.ResourceVersion)
+	if meta.PermissionVersion < sessionPoolPermissionVersion {
+		token.MarkLegacySessionPoolPermissions()
+	}
 	if meta.PermissionVersion < apiTokenPermissionVersion {
 		token.MarkLegacyAPITokenPermissions()
 	}

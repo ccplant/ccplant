@@ -552,7 +552,7 @@ func TestAPITokenSandboxDomainPermissionVersion(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "org/team", restored.TeamID())
 		if version == sandboxDomainPermissionVersion {
-			want := entities.InheritLegacyStoragePermissions(entities.InheritLegacyMembershipPermissions(entities.InheritLegacyTeamPermissions(entities.InheritLegacySharePermissions(entities.InheritLegacyAPITokenPermissions(permissions, false)), false), false))
+			want := entities.InheritLegacyStoragePermissions(entities.InheritLegacyMembershipPermissions(entities.InheritLegacyTeamPermissions(entities.InheritLegacySharePermissions(entities.InheritLegacyAPITokenPermissions(entities.InheritLegacySessionPoolPermissions(permissions, false), false)), false), false))
 			want = entities.InheritLegacyGoogleConnectionPermissions(want, false)
 			want = entities.InheritLegacySessionSecretPermissions(want, false)
 			want = entities.InheritLegacyCredentialPermissions(want, false)
@@ -1311,6 +1311,47 @@ func TestAuditPermissionVersion(t *testing.T) {
 					want = mask&1 != 0 && p != entities.PermissionAuditRetentionRead && p != entities.PermissionAuditRetentionUpdate
 				}
 				require.Equal(t, want, tok.HasPermission(p), "v%d %d %s", v, mask, p)
+			}
+		}
+	}
+}
+
+func TestSessionPoolPermissionVersion(t *testing.T) {
+	repo := NewKubernetesAPITokenRepository(fake.NewSimpleClientset(), "test")
+	secret, err := repo.toSecret(newTestPersonalToken("pool-fixture", "pool-fixture-value"))
+	require.NoError(t, err)
+	var meta apiTokenMetadataJSON
+	require.NoError(t, json.Unmarshal(secret.Data[SecretKeyAPITokenMetadata], &meta))
+	require.GreaterOrEqual(t, meta.PermissionVersion, 30)
+	for v := 0; v <= explicitAPITokenPermissionVersion; v++ {
+		for mask := 0; mask < 8; mask++ {
+			meta.PermissionVersion = v
+			meta.Permissions = []string{"*"}
+			if mask&1 != 0 {
+				meta.Permissions = append(meta.Permissions, "session:read")
+			}
+			if mask&2 != 0 {
+				meta.Permissions = append(meta.Permissions, "session:create")
+			}
+			if mask&4 != 0 {
+				meta.Permissions = append(meta.Permissions, "session_pool:delete", "session_pool:capacity")
+			}
+			secret.Data[SecretKeyAPITokenMetadata], err = json.Marshal(meta)
+			require.NoError(t, err)
+			restored, err := repo.fromSecret(secret)
+			require.NoError(t, err)
+			require.Equal(t, v < 30, restored.HasLegacySessionPoolPermissions())
+			for _, p := range entities.SessionPoolPermissions() {
+				want := mask&4 != 0 && (p == entities.PermissionSessionPoolDelete || p == entities.PermissionSessionPoolCapacity)
+				if v < 30 {
+					switch p {
+					case entities.PermissionSessionPoolAvailable, entities.PermissionSessionPoolCapacity, entities.PermissionSessionPoolList, entities.PermissionSessionPoolBindingList, entities.PermissionSessionPoolSupplierList:
+						want = mask&1 != 0
+					default:
+						want = mask&2 != 0
+					}
+				}
+				require.Equal(t, want, restored.HasPermission(p), "v%d mask=%d permission=%s", v, mask, p)
 			}
 		}
 	}

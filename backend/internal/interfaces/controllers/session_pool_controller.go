@@ -728,13 +728,20 @@ func (c *SessionPoolController) supplierManager(ctx echo.Context) (*core.Manager
 	if err != nil {
 		return nil, sessionRunnerStoreError(err)
 	}
-	if user := auth.GetUserFromContext(ctx); user != nil && !c.managerAuthorized(user, manager) {
+	if actor, ok := auth.AuthenticatedPrincipalFromContext(ctx.Request().Context()); !ok || manager == nil || manager.ID != ctx.Param("id") || !actor.OwnsPoolManager(manager) {
 		return nil, echo.NewHTTPError(http.StatusNotFound, "session manager not found")
 	}
 	return manager, nil
 }
 
 func (c *SessionPoolController) CreatePoolSupplier(ctx echo.Context) error {
+	return runPoolOperation(c, ctx, ctx.Param("pool"), c.createPoolSupplier)
+}
+
+func (c *SessionPoolController) createPoolSupplier(ctx echo.Context, g poolGrant[poolSupplierCreate]) error {
+	if !g.matches(c, ctx, ctx.Param("pool")) {
+		return poolDenied()
+	}
 	manager, err := c.supplierManager(ctx)
 	if err != nil {
 		return err
@@ -745,9 +752,12 @@ func (c *SessionPoolController) CreatePoolSupplier(ctx echo.Context) error {
 	if err := ctx.Bind(&supplier); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "invalid request")
 	}
-	if supplier.Pool == "" {
-		supplier.Pool = ctx.Param("pool")
+	if (supplier.Pool != "" && supplier.Pool != g.pool) || (supplier.ManagerID != "" && supplier.ManagerID != g.manager) {
+		return poolDenied()
 	}
+	supplier.Pool = g.pool
+	supplier.IdleRunners, supplier.TotalRunners = 0, 0
+	supplier.PendingRunners, supplier.PendingIdentityRunners = nil, nil
 	if strings.TrimSpace(supplier.Pool) == "" {
 		return echo.NewHTTPError(http.StatusBadRequest, "pool name is required")
 	}
@@ -756,9 +766,6 @@ func (c *SessionPoolController) CreatePoolSupplier(ctx echo.Context) error {
 	}
 	if _, err := c.store.GetLogicalPool(ctx.Request().Context(), supplier.Pool); err != nil {
 		return sessionRunnerStoreError(err)
-	}
-	if err := c.requirePoolManage(ctx, supplier.Pool); err != nil {
-		return err
 	}
 	if supplier.MinIdle < 0 || supplier.MaxRunners < 0 || (supplier.MaxRunners > 0 && supplier.MinIdle > supplier.MaxRunners) {
 		return echo.NewHTTPError(http.StatusBadRequest, "invalid runner limits")
@@ -786,22 +793,24 @@ func (c *SessionPoolController) CreateLogicalPool(ctx echo.Context) error {
 	if problems := validation.IsValidLabelValue(input.Name); len(problems) > 0 {
 		return echo.NewHTTPError(http.StatusBadRequest, "pool name must be a valid Kubernetes label value")
 	}
-	user := auth.GetUserFromContext(ctx)
-	if user != nil && !user.IsAdmin() {
-		if input.TeamID == "" || !user.IsMemberOfTeam(input.TeamID) {
-			return echo.NewHTTPError(http.StatusForbidden, "team membership required")
+	return runPoolOperation(c, ctx, input.Name, func(ctx echo.Context, g poolGrant[poolCreate]) error {
+		if !g.matches(c, ctx, input.Name) {
+			return poolDenied()
 		}
-	}
-	enabled := true
-	if input.Enabled != nil {
-		enabled = *input.Enabled
-	}
-	pool := core.LogicalPool{Name: input.Name, Labels: input.Labels, Enabled: enabled}
-	if err := c.store.CreateLogicalPool(ctx.Request().Context(), &pool); err != nil {
-		return sessionRunnerStoreError(err)
-	}
-	if user != nil {
-		binding := &core.Binding{Pool: pool.Name, SubjectType: core.SubjectUser, SubjectID: string(user.ID()), Role: core.BindingRoleManageAndUse, Enabled: true}
+		if !g.actor.PoolAdmin() {
+			if !g.actor.PoolSubjectAllowed(core.Subject{Type: core.SubjectTeam, ID: input.TeamID}) {
+				return echo.NewHTTPError(http.StatusForbidden, "team membership required")
+			}
+		}
+		enabled := true
+		if input.Enabled != nil {
+			enabled = *input.Enabled
+		}
+		pool := core.LogicalPool{Name: input.Name, Labels: input.Labels, Enabled: enabled}
+		if err := c.store.CreateLogicalPool(ctx.Request().Context(), &pool); err != nil {
+			return sessionRunnerStoreError(err)
+		}
+		binding := &core.Binding{Pool: pool.Name, SubjectType: core.SubjectUser, SubjectID: g.actor.StorageIdentity().ActorID, Role: core.BindingRoleManageAndUse, Enabled: true}
 		if input.TeamID != "" {
 			binding.SubjectType, binding.SubjectID = core.SubjectTeam, input.TeamID
 		}
@@ -809,15 +818,17 @@ func (c *SessionPoolController) CreateLogicalPool(ctx echo.Context) error {
 			_ = c.store.DeleteLogicalPool(ctx.Request().Context(), pool.Name)
 			return sessionRunnerStoreError(err)
 		}
-	}
-	return ctx.JSON(http.StatusCreated, &pool)
+		return ctx.JSON(http.StatusCreated, &pool)
+	})
 }
 
 func (c *SessionPoolController) ListPoolSuppliers(ctx echo.Context) error {
-	if poolName := ctx.Param("pool"); poolName != "" {
-		if err := c.requirePoolManage(ctx, poolName); err != nil {
-			return err
-		}
+	return runPoolOperation(c, ctx, ctx.Param("pool"), c.listPoolSuppliers)
+}
+
+func (c *SessionPoolController) listPoolSuppliers(ctx echo.Context, g poolGrant[poolSupplierList]) error {
+	if !g.matches(c, ctx, ctx.Param("pool")) {
+		return poolDenied()
 	}
 	suppliers, err := c.store.ListPoolSuppliers(ctx.Request().Context())
 	if err != nil {
@@ -835,32 +846,47 @@ func (c *SessionPoolController) ListPoolSuppliers(ctx echo.Context) error {
 }
 
 func (c *SessionPoolController) ListPools(ctx echo.Context) error {
+	return runPoolOperation(c, ctx, ctx.Param("pool"), c.listPools)
+}
+
+func (c *SessionPoolController) listPools(ctx echo.Context, g poolGrant[poolList]) error {
+	if !g.matches(c, ctx, ctx.Param("pool")) {
+		return poolDenied()
+	}
 	pools, err := c.store.ListLogicalPools(ctx.Request().Context())
 	if err != nil {
 		return sessionRunnerStoreError(err)
 	}
-	user := auth.GetUserFromContext(ctx)
-	if user == nil || user.IsAdmin() {
+	if g.actor.PoolAdmin() {
 		return ctx.JSON(http.StatusOK, map[string]any{"session_pools": pools})
 	}
 	result := make([]*core.LogicalPool, 0, len(pools))
 	for _, pool := range pools {
-		if ok, checkErr := c.canAccessPool(ctx.Request().Context(), user, pool.Name); checkErr != nil {
-			return sessionRunnerStoreError(checkErr)
-		} else if ok {
-			result = append(result, pool)
+		bindings, err := c.store.ListBindings(ctx.Request().Context(), pool.Name)
+		if err != nil {
+			return sessionRunnerStoreError(err)
+		}
+		for _, binding := range bindings {
+			if binding.Pool == pool.Name && g.actor.PoolBindingVisible(binding) {
+				result = append(result, pool)
+				break
+			}
 		}
 	}
 	return ctx.JSON(http.StatusOK, map[string]any{"session_pools": result})
 }
 
 func (c *SessionPoolController) PatchLogicalPool(ctx echo.Context) error {
+	return runPoolOperation(c, ctx, ctx.Param("pool"), c.patchLogicalPool)
+}
+
+func (c *SessionPoolController) patchLogicalPool(ctx echo.Context, g poolGrant[poolUpdate]) error {
+	if !g.matches(c, ctx, ctx.Param("pool")) {
+		return poolDenied()
+	}
 	pool, err := c.store.GetLogicalPool(ctx.Request().Context(), ctx.Param("pool"))
 	if err != nil {
 		return sessionRunnerStoreError(err)
-	}
-	if err := c.requirePoolManage(ctx, pool.Name); err != nil {
-		return err
 	}
 	var patch struct {
 		Labels  map[string]string `json:"labels,omitempty"`
@@ -875,6 +901,9 @@ func (c *SessionPoolController) PatchLogicalPool(ctx echo.Context) error {
 	if patch.Enabled != nil {
 		pool.Enabled = *patch.Enabled
 	}
+	if pool.Name != g.pool {
+		return poolDenied()
+	}
 	if err := c.store.UpdateLogicalPool(ctx.Request().Context(), pool); err != nil {
 		return sessionRunnerStoreError(err)
 	}
@@ -882,13 +911,17 @@ func (c *SessionPoolController) PatchLogicalPool(ctx echo.Context) error {
 }
 
 func (c *SessionPoolController) DeleteLogicalPool(ctx echo.Context) error {
+	return runPoolOperation(c, ctx, ctx.Param("pool"), c.deleteLogicalPool)
+}
+
+func (c *SessionPoolController) deleteLogicalPool(ctx echo.Context, g poolGrant[poolDelete]) error {
+	if !g.matches(c, ctx, ctx.Param("pool")) {
+		return poolDenied()
+	}
 	requestCtx := ctx.Request().Context()
 	poolName := ctx.Param("pool")
 	if _, err := c.store.GetLogicalPool(requestCtx, poolName); err != nil {
 		return sessionRunnerStoreError(err)
-	}
-	if err := c.requirePoolManage(ctx, poolName); err != nil {
-		return err
 	}
 	runners, err := c.store.ListRunners(requestCtx, poolName)
 	if err != nil {
@@ -917,11 +950,17 @@ func (c *SessionPoolController) DeleteLogicalPool(ctx echo.Context) error {
 		return sessionRunnerStoreError(err)
 	}
 	for _, allocation := range allocations {
+		if allocation.Pool != g.pool {
+			return poolDenied()
+		}
 		if err := c.store.DeleteAllocation(requestCtx, allocation.SessionID); err != nil {
 			return sessionRunnerStoreError(err)
 		}
 	}
 	for _, runner := range runners {
+		if runner.Pool != g.pool {
+			return poolDenied()
+		}
 		if err := c.store.DeleteRunner(requestCtx, runner.ID); err != nil {
 			return sessionRunnerStoreError(err)
 		}
@@ -934,6 +973,9 @@ func (c *SessionPoolController) DeleteLogicalPool(ctx echo.Context) error {
 		}
 	}
 	for _, binding := range bindings {
+		if binding.Pool != g.pool {
+			return poolDenied()
+		}
 		if err := c.store.DeleteBinding(requestCtx, binding.ID); err != nil {
 			return sessionRunnerStoreError(err)
 		}
@@ -945,15 +987,19 @@ func (c *SessionPoolController) DeleteLogicalPool(ctx echo.Context) error {
 }
 
 func (c *SessionPoolController) PatchPoolSupplier(ctx echo.Context) error {
+	return runPoolOperation(c, ctx, ctx.Param("pool"), c.patchPoolSupplier)
+}
+
+func (c *SessionPoolController) patchPoolSupplier(ctx echo.Context, g poolGrant[poolSupplierUpdate]) error {
+	if !g.matches(c, ctx, ctx.Param("pool")) {
+		return poolDenied()
+	}
 	if _, err := c.supplierManager(ctx); err != nil {
 		return err
 	}
 	pool, err := c.store.GetPoolSupplier(ctx.Request().Context(), ctx.Param("id"), ctx.Param("pool"))
 	if err != nil {
 		return sessionRunnerStoreError(err)
-	}
-	if err := c.requirePoolManage(ctx, pool.Pool); err != nil {
-		return err
 	}
 	var patch struct {
 		Labels     map[string]string `json:"labels,omitempty"`
@@ -990,6 +1036,9 @@ func (c *SessionPoolController) PatchPoolSupplier(ctx echo.Context) error {
 	if pool.Weight <= 0 {
 		return echo.NewHTTPError(http.StatusBadRequest, "weight must be greater than zero")
 	}
+	if pool.Pool != g.pool || pool.ManagerID != g.manager {
+		return poolDenied()
+	}
 	if err := c.store.UpdatePoolSupplier(ctx.Request().Context(), pool); err != nil {
 		return sessionRunnerStoreError(err)
 	}
@@ -997,6 +1046,13 @@ func (c *SessionPoolController) PatchPoolSupplier(ctx echo.Context) error {
 }
 
 func (c *SessionPoolController) DeletePoolSupplier(ctx echo.Context) error {
+	return runPoolOperation(c, ctx, ctx.Param("pool"), c.deletePoolSupplier)
+}
+
+func (c *SessionPoolController) deletePoolSupplier(ctx echo.Context, g poolGrant[poolSupplierDelete]) error {
+	if !g.matches(c, ctx, ctx.Param("pool")) {
+		return poolDenied()
+	}
 	if _, err := c.supplierManager(ctx); err != nil {
 		return err
 	}
@@ -1004,9 +1060,6 @@ func (c *SessionPoolController) DeletePoolSupplier(ctx echo.Context) error {
 	managerID, poolName := ctx.Param("id"), ctx.Param("pool")
 	if _, err := c.store.GetPoolSupplier(requestCtx, managerID, poolName); err != nil {
 		return sessionRunnerStoreError(err)
-	}
-	if err := c.requirePoolManage(ctx, poolName); err != nil {
-		return err
 	}
 	runners, err := c.store.ListRunners(requestCtx, poolName)
 	if err != nil {
@@ -1019,6 +1072,9 @@ func (c *SessionPoolController) DeletePoolSupplier(ctx echo.Context) error {
 	}
 	for _, runner := range runners {
 		if runner.ManagerID == managerID {
+			if runner.Pool != g.pool {
+				return poolDenied()
+			}
 			if err := c.store.DeleteRunner(requestCtx, runner.ID); err != nil {
 				return sessionRunnerStoreError(err)
 			}
@@ -1041,13 +1097,24 @@ func allocationIsActive(allocation *core.Allocation) bool {
 }
 
 func (c *SessionPoolController) CreateBinding(ctx echo.Context) error {
+	return runPoolOperation(c, ctx, ctx.Param("pool"), c.createBinding)
+}
+
+func (c *SessionPoolController) createBinding(ctx echo.Context, g poolGrant[poolBindingCreate]) error {
+	if !g.matches(c, ctx, ctx.Param("pool")) {
+		return poolDenied()
+	}
 	var binding core.Binding
 	binding.Enabled = true
 	binding.Weight = 1
 	if err := ctx.Bind(&binding); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "invalid request")
 	}
-	binding.Pool = ctx.Param("pool")
+	if binding.Pool != "" && binding.Pool != g.pool {
+		return poolDenied()
+	}
+	binding.GlobalOverride = !g.manage
+	binding.Pool = g.pool
 	if len(binding.Roles) > 0 {
 		binding.Role = ""
 	} else if binding.Role == "" {
@@ -1069,17 +1136,8 @@ func (c *SessionPoolController) CreateBinding(ctx echo.Context) error {
 	if err := c.ensureLogicalPoolExists(ctx.Request().Context(), binding.Pool); err != nil {
 		return sessionRunnerStoreError(err)
 	}
-	user := auth.GetUserFromContext(ctx)
-	canManage := user == nil || user.IsAdmin()
-	if !canManage {
-		var err error
-		canManage, err = c.canManagePool(ctx.Request().Context(), user, binding.Pool)
-		if err != nil {
-			return sessionRunnerStoreError(err)
-		}
-	}
-	if !canManage {
-		if binding.Role != core.BindingRoleUse || !bindingAppliesToUser(&binding, user) || binding.SubjectType == core.SubjectAll {
+	if !g.manage {
+		if binding.Role != core.BindingRoleUse || !g.actor.PoolBindingVisible(&binding) || binding.SubjectType == core.SubjectAll {
 			return echo.NewHTTPError(http.StatusForbidden, "pool manage binding required")
 		}
 		bindings, listErr := c.store.ListBindings(ctx.Request().Context(), binding.Pool)
@@ -1088,7 +1146,7 @@ func (c *SessionPoolController) CreateBinding(ctx echo.Context) error {
 		}
 		var globalUse *core.Binding
 		for _, candidate := range bindings {
-			if candidate.Enabled && candidate.Role == core.BindingRoleUse && candidate.SubjectType == core.SubjectAll && candidate.SubjectID == "" {
+			if candidate.Pool == g.pool && candidate.Enabled && candidate.Role == core.BindingRoleUse && candidate.SubjectType == core.SubjectAll && candidate.SubjectID == "" {
 				globalUse = candidate
 				break
 			}
@@ -1109,10 +1167,14 @@ func (c *SessionPoolController) CreateBinding(ctx echo.Context) error {
 }
 
 func (c *SessionPoolController) DeleteBinding(ctx echo.Context) error {
-	pool := ctx.Param("pool")
-	if err := c.requirePoolManage(ctx, pool); err != nil {
-		return err
+	return runPoolOperation(c, ctx, ctx.Param("pool"), c.deleteBinding)
+}
+
+func (c *SessionPoolController) deleteBinding(ctx echo.Context, g poolGrant[poolBindingDelete]) error {
+	if !g.matches(c, ctx, ctx.Param("pool")) {
+		return poolDenied()
 	}
+	pool := ctx.Param("pool")
 	bindings, err := c.store.ListBindings(ctx.Request().Context(), pool)
 	if err != nil {
 		return sessionRunnerStoreError(err)
@@ -1120,7 +1182,7 @@ func (c *SessionPoolController) DeleteBinding(ctx echo.Context) error {
 	found := false
 	var target *core.Binding
 	for _, binding := range bindings {
-		if binding.ID == ctx.Param("bindingId") {
+		if binding.Pool == g.pool && binding.ID == g.binding {
 			found = true
 			target = binding
 		}
@@ -1138,34 +1200,46 @@ func (c *SessionPoolController) DeleteBinding(ctx echo.Context) error {
 }
 
 func (c *SessionPoolController) ListBindings(ctx echo.Context) error {
+	return runPoolOperation(c, ctx, ctx.Param("pool"), c.listBindings)
+}
+
+func (c *SessionPoolController) listBindings(ctx echo.Context, g poolGrant[poolBindingList]) error {
+	if !g.matches(c, ctx, ctx.Param("pool")) {
+		return poolDenied()
+	}
 	pool := ctx.Param("pool")
 	bindings, err := c.store.ListBindings(ctx.Request().Context(), pool)
 	if err != nil {
 		return sessionRunnerStoreError(err)
 	}
-	user := auth.GetUserFromContext(ctx)
-	if user != nil && !user.IsAdmin() {
-		canManage, checkErr := c.canManagePool(ctx.Request().Context(), user, pool)
-		if checkErr != nil {
-			return sessionRunnerStoreError(checkErr)
+	for _, b := range bindings {
+		if b == nil || b.Pool != g.pool {
+			return poolDenied()
 		}
-		if !canManage {
-			visible := make([]*core.Binding, 0, len(bindings))
-			for _, binding := range bindings {
-				if bindingAppliesToUser(binding, user) && (binding.SubjectType != core.SubjectAll || binding.Enabled) {
-					visible = append(visible, binding)
-				}
+	}
+	if !g.manage {
+		visible := make([]*core.Binding, 0, len(bindings))
+		for _, binding := range bindings {
+			if g.actor.PoolBindingVisible(binding) && (binding.SubjectType != core.SubjectAll || binding.Enabled) {
+				visible = append(visible, binding)
 			}
-			if len(visible) == 0 {
-				return echo.NewHTTPError(http.StatusForbidden, "pool use or manage binding required")
-			}
-			bindings = visible
 		}
+		if len(visible) == 0 {
+			return echo.NewHTTPError(http.StatusForbidden, "pool use or manage binding required")
+		}
+		bindings = visible
 	}
 	return ctx.JSON(http.StatusOK, map[string]any{"pool_bindings": bindings})
 }
 
 func (c *SessionPoolController) PatchBinding(ctx echo.Context) error {
+	return runPoolOperation(c, ctx, ctx.Param("pool"), c.patchBinding)
+}
+
+func (c *SessionPoolController) patchBinding(ctx echo.Context, g poolGrant[poolBindingUpdate]) error {
+	if !g.matches(c, ctx, ctx.Param("pool")) {
+		return poolDenied()
+	}
 	pool := ctx.Param("pool")
 	bindings, err := c.store.ListBindings(ctx.Request().Context(), pool)
 	if err != nil {
@@ -1173,7 +1247,7 @@ func (c *SessionPoolController) PatchBinding(ctx echo.Context) error {
 	}
 	var binding *core.Binding
 	for _, candidate := range bindings {
-		if candidate.ID == ctx.Param("bindingId") {
+		if candidate.Pool == g.pool && candidate.ID == g.binding {
 			binding = candidate
 			break
 		}
@@ -1192,21 +1266,16 @@ func (c *SessionPoolController) PatchBinding(ctx echo.Context) error {
 	if err := ctx.Bind(&patch); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "invalid request")
 	}
-	user := auth.GetUserFromContext(ctx)
-	canManage := user == nil || user.IsAdmin()
-	if !canManage {
-		canManage, err = c.canManagePool(ctx.Request().Context(), user, pool)
-		if err != nil {
-			return sessionRunnerStoreError(err)
-		}
-	}
-	if !canManage {
-		if binding.Role != core.BindingRoleUse || binding.SubjectType == core.SubjectAll || !bindingAppliesToUser(binding, user) {
+	if !g.manage {
+		if binding.Role != core.BindingRoleUse || binding.SubjectType == core.SubjectAll || !g.actor.PoolBindingVisible(binding) {
 			return echo.NewHTTPError(http.StatusForbidden, "pool manage binding required")
 		}
 		if patch.Enabled == nil || patch.Role != nil || patch.Roles != nil || patch.Weight != nil || patch.MaxConcurrent != nil {
 			return echo.NewHTTPError(http.StatusForbidden, "use binding may only change enabled")
 		}
+	}
+	if g.manage && (patch.Role != nil || patch.Roles != nil) {
+		binding.GlobalOverride = false
 	}
 	if patch.Role != nil {
 		binding.Role = *patch.Role
@@ -1256,16 +1325,22 @@ func hasOtherEnabledManageBinding(bindings []*core.Binding, bindingID string) bo
 }
 
 func (c *SessionPoolController) ListAvailablePools(ctx echo.Context) error {
-	user := auth.GetUserFromContext(ctx)
-	if user == nil {
-		return echo.NewHTTPError(http.StatusUnauthorized, "authentication required")
+	return runPoolOperation(c, ctx, ctx.Param("pool"), c.listAvailablePools)
+}
+
+func (c *SessionPoolController) listAvailablePools(ctx echo.Context, g poolGrant[poolAvailable]) error {
+	if !g.matches(c, ctx, ctx.Param("pool")) {
+		return poolDenied()
 	}
-	subject := poolSubjectForUser(user)
-	if teamID := strings.TrimSpace(ctx.QueryParam("team_id")); teamID != "" {
-		if !user.CanAccessTeam(teamID) {
-			return echo.NewHTTPError(http.StatusForbidden, "team membership required")
-		}
-		subject = core.Subject{Type: core.SubjectTeam, ID: teamID}
+	subject := core.Subject{Type: core.SubjectUser, ID: g.actor.StorageIdentity().UserID}
+	if team, only := g.actor.AuditTeam(); only {
+		subject = core.Subject{Type: core.SubjectTeam, ID: team}
+	}
+	if team := strings.TrimSpace(g.team); team != "" {
+		subject = core.Subject{Type: core.SubjectTeam, ID: team}
+	}
+	if !g.actor.CanSelectPoolSubject(subject) {
+		return poolDenied()
 	}
 	pools, err := c.resolver.AvailablePools(ctx.Request().Context(), subject)
 	if err != nil {
@@ -2379,25 +2454,11 @@ func validatePoolBindingRole(kind core.SubjectType, binding *core.Binding) error
 	return nil
 }
 
-func (c *SessionPoolController) requirePoolManage(ctx echo.Context, pool string) error {
-	user := auth.GetUserFromContext(ctx)
-	// Admin routes already enforce authentication in middleware. Keeping nil
-	// permissive also supports internal controller calls without an HTTP identity.
-	if user == nil || user.IsAdmin() {
-		return nil
-	}
-	ok, err := c.canManagePool(ctx.Request().Context(), user, pool)
-	if err != nil {
-		return sessionRunnerStoreError(err)
-	}
-	if !ok {
-		return echo.NewHTTPError(http.StatusForbidden, "pool manage binding required")
-	}
-	return nil
-}
-
 func (c *SessionPoolController) canManagePool(ctx context.Context, user *entities.User, pool string) (bool, error) {
-	if user == nil || user.IsAdmin() {
+	if user == nil {
+		return false, nil
+	}
+	if user.IsAdmin() {
 		return true, nil
 	}
 	bindings, err := c.store.ListBindings(ctx, pool)
@@ -2405,45 +2466,6 @@ func (c *SessionPoolController) canManagePool(ctx context.Context, user *entitie
 		return false, err
 	}
 	return canManagePoolFromBindings(user, pool, bindings), nil
-}
-
-func (c *SessionPoolController) canAccessPool(ctx context.Context, user *entities.User, pool string) (bool, error) {
-	if user == nil || user.IsAdmin() {
-		return true, nil
-	}
-	bindings, err := c.store.ListBindings(ctx, pool)
-	if err != nil {
-		return false, err
-	}
-	for _, binding := range bindings {
-		if bindingAppliesToUser(binding, user) && (binding.SubjectType != core.SubjectAll || binding.Enabled) {
-			return true, nil
-		}
-	}
-	return false, nil
-}
-
-func bindingAppliesToUser(binding *core.Binding, user *entities.User) bool {
-	if binding == nil || user == nil {
-		return false
-	}
-	switch binding.SubjectType {
-	case core.SubjectAll:
-		return binding.SubjectID == ""
-	case core.SubjectUser:
-		return user.OwnsResource(entities.UserID(binding.SubjectID))
-	case core.SubjectTeam:
-		return user.IsMemberOfTeam(binding.SubjectID)
-	default:
-		return false
-	}
-}
-
-func poolSubjectForUser(user *entities.User) core.Subject {
-	if user.UserType() == entities.UserTypeServiceAccount && user.TeamID() != "" {
-		return core.Subject{Type: core.SubjectTeam, ID: user.TeamID()}
-	}
-	return core.Subject{Type: core.SubjectUser, ID: string(user.ID())}
 }
 
 func parseRunnerWait(raw string) time.Duration {

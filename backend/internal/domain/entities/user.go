@@ -66,6 +66,7 @@ type User struct {
 	shareDefaults       []Permission
 	oneTimeDefaults     []Permission
 	membershipDefaults  []Permission
+	poolDefaults        []Permission
 	codexDefaults       []Permission
 	antigravityDefaults []Permission
 	id                  UserID
@@ -227,6 +228,7 @@ func NewUser(id UserID, userType UserType, username string) *User {
 	user.refreshShareDefaults()
 	user.refreshOneTimeDefaults()
 	user.refreshMembershipDefaults()
+	user.refreshPoolDefaults()
 	user.refreshCodexDefaults()
 	user.refreshAntigravityDefaults()
 	user.refreshUserFileDefaults()
@@ -253,6 +255,7 @@ func NewGitHubUser(id UserID, username, email string, githubInfo *GitHubUserInfo
 	user.refreshShareDefaults()
 	user.refreshOneTimeDefaults()
 	user.refreshMembershipDefaults()
+	user.refreshPoolDefaults()
 	user.refreshCodexDefaults()
 	user.refreshAntigravityDefaults()
 	user.refreshUserFileDefaults()
@@ -278,6 +281,7 @@ func NewServiceAccountUser(id UserID, teamID string, permissions []Permission) *
 	user.refreshShareDefaults()
 	user.refreshOneTimeDefaults()
 	user.refreshMembershipDefaults()
+	user.refreshPoolDefaults()
 	user.refreshCodexDefaults()
 	user.refreshAntigravityDefaults()
 	user.refreshUserFileDefaults()
@@ -402,6 +406,7 @@ func (u *User) SetPermissions(permissions []Permission) {
 	u.refreshShareDefaults()
 	u.refreshOneTimeDefaults()
 	u.refreshMembershipDefaults()
+	u.refreshPoolDefaults()
 	u.refreshCodexDefaults()
 	u.refreshAntigravityDefaults()
 	u.refreshUserFileDefaults()
@@ -421,6 +426,7 @@ func (u *User) AddPermission(permission Permission) {
 	u.refreshShareDefaults()
 	u.refreshOneTimeDefaults()
 	u.refreshMembershipDefaults()
+	u.refreshPoolDefaults()
 	u.refreshCodexDefaults()
 	u.refreshAntigravityDefaults()
 	u.refreshUserFileDefaults()
@@ -436,6 +442,7 @@ func (u *User) RemovePermission(permission Permission) {
 			u.refreshShareDefaults()
 			u.refreshOneTimeDefaults()
 			u.refreshMembershipDefaults()
+			u.refreshPoolDefaults()
 			u.refreshCodexDefaults()
 			u.refreshAntigravityDefaults()
 			u.refreshUserFileDefaults()
@@ -487,6 +494,9 @@ func (u *User) HasPermission(permission Permission) bool {
 	}
 	if slices.Contains(MemoryPermissions(), permission) {
 		return slices.Contains(u.permissions, permission)
+	}
+	if slices.Contains(SessionPoolPermissions(), permission) {
+		return slices.Contains(u.permissions, permission) || (!u.namedAPIToken && (u.IsAdmin() || slices.Contains(u.poolDefaults, permission)))
 	}
 	if slices.Contains(APITokenPermissions(), permission) {
 		return slices.Contains(u.permissions, permission) || (!u.namedAPIToken && slices.Contains(InheritLegacyAPITokenPermissions(u.permissions, u.IsAdmin()), permission))

@@ -27,6 +27,7 @@ type apiTokenRecord struct {
 	legacyGitHubConnectionPermissions bool
 	legacyLocalUserPermissions        bool
 	legacySharePermissions            bool
+	legacySessionPoolPermissions      bool
 	legacyAPITokenPermissions         bool
 	legacyAddonPermissions            bool
 	legacyCodexPermissions            bool
@@ -243,6 +244,7 @@ func (s *SimpleAuthService) ReconcileAPITokens(ctx context.Context) error {
 			legacyGitHubConnectionPermissions: t.HasLegacyGitHubConnectionPermissions(),
 			legacyLocalUserPermissions:        t.HasLegacyLocalUserPermissions(),
 			legacySharePermissions:            t.HasLegacySharePermissions(),
+			legacySessionPoolPermissions:      t.HasLegacySessionPoolPermissions(),
 			legacyAPITokenPermissions:         t.HasLegacyAPITokenPermissions(),
 			legacyAddonPermissions:            t.HasLegacyAddonPermissions(),
 			legacyCodexPermissions:            t.HasLegacyCodexPermissions(),
@@ -521,6 +523,7 @@ func (s *SimpleAuthService) authenticateAPITokenRepositoryMiss(ctx context.Conte
 		legacyGitHubConnectionPermissions: token.HasLegacyGitHubConnectionPermissions(),
 		legacyLocalUserPermissions:        token.HasLegacyLocalUserPermissions(),
 		legacySharePermissions:            token.HasLegacySharePermissions(),
+		legacySessionPoolPermissions:      token.HasLegacySessionPoolPermissions(),
 		legacyAPITokenPermissions:         token.HasLegacyAPITokenPermissions(),
 		legacyAddonPermissions:            token.HasLegacyAddonPermissions(),
 		legacyCodexPermissions:            token.HasLegacyCodexPermissions(),
@@ -594,6 +597,9 @@ func validateAPITokenRecord(ctx context.Context, rec *apiTokenRecord, localUsers
 			if rec.legacyAntigravityPermissions && user.IsAdmin() {
 				user.SetPermissions(append(user.Permissions(), entities.AntigravityPermissions()...))
 			}
+			if rec.legacySessionPoolPermissions && user.IsAdmin() {
+				user.SetPermissions(entities.InheritLegacySessionPoolPermissions(user.Permissions(), true))
+			}
 			if rec.legacyAPITokenPermissions && user.IsAdmin() {
 				user.SetPermissions(entities.InheritLegacyAPITokenPermissions(user.Permissions(), true))
 			}
@@ -663,6 +669,7 @@ func (s *SimpleAuthService) LoadAPIToken(ctx context.Context, token *entities.AP
 		legacyGitHubConnectionPermissions: token.HasLegacyGitHubConnectionPermissions(),
 		legacyLocalUserPermissions:        token.HasLegacyLocalUserPermissions(),
 		legacySharePermissions:            token.HasLegacySharePermissions(),
+		legacySessionPoolPermissions:      token.HasLegacySessionPoolPermissions(),
 		legacyAPITokenPermissions:         token.HasLegacyAPITokenPermissions(),
 		legacyAddonPermissions:            token.HasLegacyAddonPermissions(),
 		legacyCodexPermissions:            token.HasLegacyCodexPermissions(),
@@ -716,6 +723,12 @@ func (s *SimpleAuthService) ValidatePermission(ctx context.Context, user *entiti
 		return errors.New("user cannot be nil")
 	}
 
+	if slices.Contains(entities.SessionPoolPermissions(), permission) {
+		if user.HasPermission(permission) {
+			return nil
+		}
+		return errors.New("session pool permission required")
+	}
 	// Check if user has the permission
 	for _, userPerm := range user.Permissions() {
 		if userPerm == permission {

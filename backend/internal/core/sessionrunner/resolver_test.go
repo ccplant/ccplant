@@ -539,3 +539,48 @@ func TestResolverWithoutEffectiveBindingLeavesPoolSelectionUnchanged(t *testing.
 		require.Empty(t, available)
 	}
 }
+
+func TestPoolRouteRevocation(t *testing.T) {
+	ctx := context.Background()
+	subject := Subject{Type: SubjectUser, ID: "alice"}
+	for name, mutate := range map[string]func(*resolverStore){
+		"pool disabled":       func(s *resolverStore) { s.pools[0].Enabled = false },
+		"pool recreated":      func(s *resolverStore) { s.pools[0].CreatedAt = time.Now() },
+		"binding revoked":     func(s *resolverStore) { s.bindings[0].Enabled = false },
+		"binding replaced":    func(s *resolverStore) { s.bindings[0].CreatedAt = time.Now() },
+		"quota changed":       func(s *resolverStore) { s.bindings[0].MaxConcurrent = 1 },
+		"supplier drained":    func(s *resolverStore) { s.suppliers[0].Draining = true },
+		"supplier replaced":   func(s *resolverStore) { s.suppliers[0].CreatedAt = time.Now() },
+		"manager transferred": func(s *resolverStore) { s.managers[0].OwnerID = "new" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := &resolverStore{pools: []*LogicalPool{{Name: "pool", Enabled: true}}, bindings: []*Binding{{ID: "binding", Pool: "pool", SubjectType: SubjectUser, SubjectID: "alice", Role: BindingRoleUse, Enabled: true}}, suppliers: []*PoolSupplier{{Pool: "pool", ManagerID: "m", Enabled: true}}, managers: []*Manager{directManager("m")}}
+			r := NewResolver(store, 0)
+			route, err := r.ResolveRoute(ctx, subject, RouteRequest{})
+			require.NoError(t, err)
+			require.NoError(t, r.RevalidateRoute(ctx, subject, route))
+			require.ErrorIs(t, r.RevalidateRoute(ctx, Subject{Type: SubjectTeam, ID: "alice"}, route), ErrUnauthorized)
+			mutate(store)
+			require.ErrorIs(t, r.RevalidateRoute(ctx, subject, route), ErrUnauthorized)
+		})
+	}
+}
+
+func TestPoolGlobalOverrideCannotOutliveGrant(t *testing.T) {
+	subject := Subject{Type: SubjectUser, ID: "alice"}
+	personal := &Binding{Pool: "p", SubjectType: subject.Type, SubjectID: subject.ID, Role: BindingRoleUse, Enabled: true, GlobalOverride: true}
+	global := &Binding{Pool: "p", SubjectType: SubjectAll, Role: BindingRoleUse, Enabled: true, MaxConcurrent: 2}
+	if effectiveBinding([]*Binding{personal}, "p", subject) != nil {
+		t.Fatal("revoked global grant retained")
+	}
+	for _, bindings := range [][]*Binding{{personal, global}, {global, personal}} {
+		personal.Enabled = true
+		if effectiveBinding(bindings, "p", subject) != global {
+			t.Fatal("global quota bypass")
+		}
+		personal.Enabled = false
+		if effectiveBinding(bindings, "p", subject) != personal {
+			t.Fatal("opt-out ignored")
+		}
+	}
+}
