@@ -218,6 +218,7 @@ func (c *SessionSecretController) createWithGrant(ctx echo.Context, grant secret
 
 	id := uuid.NewString()
 	expiresAt := c.now().UTC().Add(lifetime)
+	write := oneTimeWrite[createSecret]{grant: grant, expires: expiresAt, id: id}
 	secret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      oneTimeSecretName(sessionID, id),
@@ -236,7 +237,7 @@ func (c *SessionSecretController) createWithGrant(ctx echo.Context, grant secret
 		Type: corev1.SecretTypeOpaque,
 		Data: map[string][]byte{oneTimeSecretValueKey: []byte(input.Value)},
 	}
-	if !humanCurrent(c, ctx, grant) {
+	if !write.current(c, ctx, secret) {
 		return echo.NewHTTPError(http.StatusConflict)
 	}
 	if _, err := c.client.CoreV1().Secrets(c.namespace).Create(ctx.Request().Context(), secret, metav1.CreateOptions{}); err != nil {
@@ -361,12 +362,15 @@ func (c *SessionSecretController) reauthorizeWithGrant(ctx echo.Context, grant s
 	}
 
 	expiresAt := c.now().UTC().Add(lifetime)
+	write := oneTimeWrite[reauthorizeSecret]{grant: grant, expires: expiresAt, id: grant.id, uid: string(secret.UID), revision: secret.ResourceVersion}
 	delete(secret.Annotations, oneTimeSecretConsumedAt)
 	secret.Annotations[oneTimeSecretExpiresAt] = expiresAt.Format(time.RFC3339Nano)
-	if !humanCurrent(c, ctx, grant) {
+	if !write.current(c, ctx, secret) {
 		return echo.NewHTTPError(http.StatusConflict)
 	}
-	if _, err := secrets.Update(ctx.Request().Context(), secret, metav1.UpdateOptions{}); err != nil {
+	if _, err := secrets.Update(ctx.Request().Context(), secret, metav1.UpdateOptions{}); apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
+		return echo.ErrConflict
+	} else if err != nil {
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "failed to reauthorize secret")
 	}
 	if !humanCurrent(c, ctx, grant) {
@@ -404,35 +408,16 @@ func (c *SessionSecretController) consumeWithGrant(ctx echo.Context, grant secre
 	if err != nil {
 		return ctx.NoContent(http.StatusServiceUnavailable)
 	}
-	if !grant.owns(secret) || secret.Annotations[oneTimeSecretConsumedAt] != "" {
-		return ctx.NoContent(http.StatusNotFound)
-	}
-	expiresAt, err := time.Parse(time.RFC3339Nano, secret.Annotations[oneTimeSecretExpiresAt])
-	if err != nil || !c.now().Before(expiresAt) {
-		secret.Annotations[oneTimeSecretConsumedAt] = c.now().UTC().Format(time.RFC3339Nano)
-		if !runtimeCurrent(c, ctx, grant) {
-			return ctx.NoContent(http.StatusUnauthorized)
-		}
-		_, _ = secrets.Update(ctx.Request().Context(), secret, metav1.UpdateOptions{})
-		return ctx.NoContent(http.StatusGone)
-	}
-	value, ok := secret.Data[oneTimeSecretValueKey]
+	use, ok := selectOneTime(grant, secret)
 	if !ok {
 		return ctx.NoContent(http.StatusNotFound)
 	}
-	secret.Annotations[oneTimeSecretConsumedAt] = c.now().UTC().Format(time.RFC3339Nano)
-	if !runtimeCurrent(c, ctx, grant) {
-		return ctx.NoContent(http.StatusUnauthorized)
+	value, status := use.consume(c, ctx, secret)
+	if status == http.StatusConflict {
+		status = http.StatusNotFound
 	}
-	_, err = secrets.Update(ctx.Request().Context(), secret, metav1.UpdateOptions{})
-	if apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
-		return ctx.NoContent(http.StatusNotFound)
-	}
-	if err != nil {
-		return ctx.NoContent(http.StatusServiceUnavailable)
-	}
-	if !runtimeCurrent(c, ctx, grant) {
-		return ctx.NoContent(http.StatusUnauthorized)
+	if status != http.StatusOK {
+		return ctx.NoContent(status)
 	}
 	ctx.Response().Header().Set("Cache-Control", "no-store")
 	return ctx.JSON(http.StatusOK, map[string]string{"value": string(value)})
@@ -468,36 +453,20 @@ func (c *SessionSecretController) consumeNextWithGrant(ctx echo.Context, grant s
 		conflicted := false
 		for i := range items.Items {
 			secret := &items.Items[i]
-			if !grant.owns(secret) || secret.Annotations[oneTimeSecretConsumedAt] != "" {
-				continue
-			}
-			expiresAt, err := time.Parse(time.RFC3339Nano, secret.Annotations[oneTimeSecretExpiresAt])
-			if err != nil || !c.now().Before(expiresAt) {
-				secret.Annotations[oneTimeSecretConsumedAt] = c.now().UTC().Format(time.RFC3339Nano)
-				if !runtimeCurrent(c, ctx, grant) {
-					return ctx.NoContent(http.StatusUnauthorized)
-				}
-				_, _ = secrets.Update(ctx.Request().Context(), secret, metav1.UpdateOptions{})
-				continue
-			}
-			value, ok := secret.Data[oneTimeSecretValueKey]
+			use, ok := selectOneTime(grant, secret)
 			if !ok {
 				continue
 			}
-			secret.Annotations[oneTimeSecretConsumedAt] = c.now().UTC().Format(time.RFC3339Nano)
-			if !runtimeCurrent(c, ctx, grant) {
-				return ctx.NoContent(http.StatusUnauthorized)
-			}
-			_, err = secrets.Update(ctx.Request().Context(), secret, metav1.UpdateOptions{})
-			if apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
+			value, status := use.consume(c, ctx, secret)
+			if status == http.StatusConflict {
 				conflicted = true
 				break
 			}
-			if err != nil {
-				return ctx.NoContent(http.StatusServiceUnavailable)
+			if status == http.StatusNotFound || status == http.StatusGone {
+				continue
 			}
-			if !runtimeCurrent(c, ctx, grant) {
-				return ctx.NoContent(http.StatusUnauthorized)
+			if status != http.StatusOK {
+				return ctx.NoContent(status)
 			}
 			ctx.Response().Header().Set("Cache-Control", "no-store")
 			return ctx.JSON(http.StatusOK, map[string]string{"value": string(value)})
@@ -507,6 +476,62 @@ func (c *SessionSecretController) consumeNextWithGrant(ctx echo.Context, grant s
 		}
 	}
 	return ctx.NoContent(http.StatusNotFound)
+}
+
+type oneTimeConsumeOp interface {
+	consumeSecret | consumeNextSecret
+}
+
+// Selection turns the runtime's session-level grant into a grant for exactly
+// one authorization of one object. No value leaves storage before a winning CAS.
+type oneTimeUse[Op oneTimeConsumeOp] struct {
+	grant                         secretGrant[Op]
+	name, uid, revision, deadline string
+}
+
+func selectOneTime[Op oneTimeConsumeOp](grant secretGrant[Op], s *corev1.Secret) (oneTimeUse[Op], bool) {
+	if !grant.owns(s) || s.Annotations[oneTimeSecretConsumedAt] != "" {
+		return oneTimeUse[Op]{}, false
+	}
+	return oneTimeUse[Op]{grant: grant, name: s.Name, uid: string(s.UID), revision: s.ResourceVersion, deadline: s.Annotations[oneTimeSecretExpiresAt]}, true
+}
+
+func (u oneTimeUse[Op]) consume(c *SessionSecretController, ctx echo.Context, s *corev1.Secret) ([]byte, int) {
+	if !runtimeCurrent(c, ctx, u.grant) {
+		return nil, http.StatusUnauthorized
+	}
+	if !u.grant.owns(s) || s.Name != u.name || string(s.UID) != u.uid || s.ResourceVersion != u.revision || s.Annotations[oneTimeSecretExpiresAt] != u.deadline || s.Annotations[oneTimeSecretConsumedAt] != "" {
+		return nil, http.StatusNotFound
+	}
+	expires, err := time.Parse(time.RFC3339Nano, u.deadline)
+	now := c.now().UTC()
+	expired := err != nil || !now.Before(expires)
+	if _, ok := s.Data[oneTimeSecretValueKey]; !ok && !expired {
+		return nil, http.StatusNotFound
+	}
+	consumed := now.Format(time.RFC3339Nano)
+	s.Annotations[oneTimeSecretConsumedAt] = consumed
+	saved, err := c.client.CoreV1().Secrets(c.namespace).Update(ctx.Request().Context(), s, metav1.UpdateOptions{})
+	if apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
+		return nil, http.StatusConflict
+	}
+	if err != nil {
+		return nil, http.StatusServiceUnavailable
+	}
+	if !runtimeCurrent(c, ctx, u.grant) {
+		return nil, http.StatusUnauthorized
+	}
+	if expired || !c.now().Before(expires) {
+		return nil, http.StatusGone
+	}
+	if saved == nil || saved.Name != u.name || string(saved.UID) != u.uid || !u.grant.owns(saved) || saved.Annotations[oneTimeSecretConsumedAt] != consumed || saved.Annotations[oneTimeSecretExpiresAt] != u.deadline {
+		return nil, http.StatusConflict
+	}
+	value, ok := saved.Data[oneTimeSecretValueKey]
+	if !ok {
+		return nil, http.StatusNotFound
+	}
+	return value, http.StatusOK
 }
 
 func oneTimeSecretName(sessionID, id string) string {

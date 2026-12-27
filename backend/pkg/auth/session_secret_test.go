@@ -29,12 +29,12 @@ func TestSessionSecretLegacyPermissionParity(t *testing.T) {
 				}
 				switch kind {
 				case "restored":
-					u.SetPermissions(entities.InheritLegacySessionSecretPermissions(legacy, admin))
+					u.SetPermissions(entities.InheritLegacyOneTimeSecretPermissions(entities.InheritLegacySessionSecretPermissions(legacy, admin)))
 					u.MarkNamedAPIToken()
 				case "new":
 					u.MarkNamedAPIToken()
 				case "team":
-					u = entities.NewServiceAccountUser("svc", "org/dev", entities.InheritLegacySessionSecretPermissions(legacy, false))
+					u = entities.NewServiceAccountUser("svc", "org/dev", entities.InheritLegacyOneTimeSecretPermissions(entities.InheritLegacySessionSecretPermissions(legacy, false)))
 					u.MarkNamedAPIToken()
 				}
 				ctx := echo.New().NewContext(httptest.NewRequest(http.MethodGet, "/", nil), httptest.NewRecorder())
@@ -46,9 +46,9 @@ func TestSessionSecretLegacyPermissionParity(t *testing.T) {
 					owner, scope, team := target[0], target[1], target[2]
 					require.Equal(t, old.CanAccessResource(owner, scope, team), principal.CanAccessSessionSecret(owner, scope, team))
 				}
-				for _, op := range entities.SessionSecretPermissions() {
+				for _, op := range entities.OneTimeSecretPermissions() {
 					bit := 2
-					if op == entities.PermissionSessionSecretList {
+					if op == entities.PermissionOneTimeSecretList {
 						bit = 1
 					}
 					expected := kind != "new" && (u.IsAdmin() || mask&bit != 0)

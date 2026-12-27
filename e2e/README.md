@@ -464,6 +464,8 @@ go test -tags=e2e -v ./scenarios/api -run '^TestSessionPersistenceSuspendResume$
 
 `api.auth.slack-identity-permissions` は未連携の専用 Preview 主体で一時カスタム連携を作成し、操作別トークンの許可・拒否、Settings の非開示、ワークスペース・メンバー・接続の変更競合、解除と失効を確認します。既存連携があれば中断し、自分で作成した連携とトークンを削除します。実 Slack への送信、Worker 資格情報、セッション起動は不要です。
 
+`api.session.one-time-secret` は専用 Preview の pool と live_session=true で実行します。使い捨ての個人セッションで自動生成した値だけを消費し、v19 の権限分離、越境拒否、再認可時の有効期限上限と二重更新、トークン失効を確認します。
+
 ### api.auth.google-connection-permissions
 
 専用 Preview で一時的な管理者・一般ユーザー、各トークン、ログイン画面に表示しない架空の Google 接続を作成する。旧権限の拒否、管理者要件、本人の連携開始、接続無効化、state の再利用拒否、トークン削除後の拒否を検証する。実在ユーザーは連携しない。無効化後にダミーのコードで callback を呼び、外部交換前に拒否されることを確認する。作成した主体、接続、トークン、ユーザーは終了時に削除する。

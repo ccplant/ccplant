@@ -593,11 +593,11 @@ func (r *Router) registerCoreRoutes() error {
 	r.echo.DELETE("/sessions/:sessionId", r.handlers.sessionController.DeleteSession)
 	if r.handlers.sessionSecretController != nil {
 		r.echo.GET("/sessions/:sessionId/secrets", r.handlers.sessionSecretController.List,
-			auth.RequireSessionSecret(entities.PermissionSessionSecretList))
+			auth.RequireSessionSecret(entities.PermissionOneTimeSecretList))
 		r.echo.POST("/sessions/:sessionId/secrets", r.handlers.sessionSecretController.Create,
-			auth.RequireSessionSecret(entities.PermissionSessionSecretCreate))
+			auth.RequireSessionSecret(entities.PermissionOneTimeSecretCreate))
 		r.echo.POST("/sessions/:sessionId/secrets/:secretId/reauthorize", r.handlers.sessionSecretController.Reauthorize,
-			auth.RequireSessionSecret(entities.PermissionSessionSecretReauthorize))
+			auth.RequireSessionSecret(entities.PermissionOneTimeSecretReauthorize))
 		r.echo.GET("/internal/session-control/:sessionId/secrets/next", r.handlers.sessionSecretController.ConsumeNext)
 		r.echo.GET("/internal/session-control/:sessionId/secrets/:secretId", r.handlers.sessionSecretController.Consume)
 		r.echo.GET("/internal/session-control/:sessionId/settings-secrets", r.handlers.sessionSecretController.ListAuthorized)

@@ -528,6 +528,7 @@ func validateAPITokenRecord(ctx context.Context, rec *apiTokenRecord, localUsers
 			}
 			if rec.legacySessionSecretPermissions && user.IsAdmin() {
 				user.SetPermissions(entities.InheritLegacySessionSecretPermissions(user.Permissions(), true))
+				user.SetPermissions(entities.InheritLegacyOneTimeSecretPermissions(user.Permissions()))
 			}
 			if rec.legacySandboxDomainPermissions && user.IsAdmin() {
 				user.SetPermissions(entities.InheritLegacySandboxDomainPermissions(user.Permissions(), true))

@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/labstack/echo/v4"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
@@ -104,11 +105,11 @@ func issueHuman[Op humanSecretOp](c *SessionSecretController, ctx echo.Context) 
 	var permission entities.Permission
 	switch any(g.op).(type) {
 	case listSecrets:
-		permission = entities.PermissionSessionSecretList
+		permission = entities.PermissionOneTimeSecretList
 	case createSecret:
-		permission = entities.PermissionSessionSecretCreate
+		permission = entities.PermissionOneTimeSecretCreate
 	case reauthorizeSecret:
-		permission = entities.PermissionSessionSecretReauthorize
+		permission = entities.PermissionOneTimeSecretReauthorize
 	}
 	actor, ok := auth.AuthenticatedPrincipalFromContext(ctx.Request().Context())
 	if !ok || !actor.HasPermission(permission) {
@@ -189,6 +190,25 @@ func runtimeCurrent[Op runtimeSecretOp](c *SessionSecretController, ctx echo.Con
 }
 
 func (g secretGrant[Op]) owns(secret *corev1.Secret) bool {
+	if secret == nil || secret.Labels[oneTimeSecretResourceLabel] != "true" || secret.Labels[oneTimeSecretSessionHash] != oneTimeSecretSessionLabel(g.target.Session) {
+		return false
+	}
 	id := secret.Annotations[oneTimeSecretID]
 	return id != "" && (g.id == "" || g.id == id) && secret.Name == oneTimeSecretName(g.target.Session, id) && secret.Annotations[oneTimeSecretSessionID] == g.target.Session && secret.Annotations[oneTimeBinding] == g.target.binding()
+}
+
+// oneTimeWrite binds the generated ID and deadline after input validation.
+// Reauthorization also pins the consumed record read for this request.
+type oneTimeWrite[Op interface {
+	createSecret | reauthorizeSecret
+}] struct {
+	grant             secretGrant[Op]
+	id, uid, revision string
+	expires           time.Time
+}
+
+func (w oneTimeWrite[Op]) current(c *SessionSecretController, ctx echo.Context, s *corev1.Secret) bool {
+	return humanCurrent(c, ctx, w.grant) && w.grant.owns(s) && s.Annotations[oneTimeSecretID] == w.id &&
+		string(s.UID) == w.uid && s.ResourceVersion == w.revision && s.Annotations[oneTimeSecretConsumedAt] == "" &&
+		s.Annotations[oneTimeSecretExpiresAt] == w.expires.Format(time.RFC3339Nano) && c.now().Before(w.expires)
 }
