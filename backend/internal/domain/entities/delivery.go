@@ -1,7 +1,9 @@
 package entities
 
 import (
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"time"
 )
 
@@ -63,7 +65,17 @@ type DeliveryTrace struct {
 
 // Delivery is one durable outbox item. Payload is destination-specific JSON;
 // credentials are never persisted in it.
+type DeliveryBinding struct {
+	BotID, Channel, ThreadTS, WorkspaceID, MemberID, ReplyMemberID string
+	Owner, Team                                                    string
+	Scope                                                          ResourceScope
+	BotVersion, BotCreated, SessionStarted, SettingsVersion        int64
+	Purpose                                                        DeliveryDestination
+	Digest                                                         string
+}
+
 type Delivery struct {
+	Binding         DeliveryBinding      `json:"binding"`
 	ID              string               `json:"id"`
 	TraceID         string               `json:"trace_id"`
 	SessionID       string               `json:"session_id"`
@@ -99,4 +111,15 @@ type SlackDeliveryPayload struct {
 	ThreadTS   string `json:"thread_ts"`
 	Cursor     string `json:"cursor"`
 	Message    string `json:"message"`
+}
+
+// DeliveryDigest covers the immutable request, excluding mutable lease state.
+func (d *Delivery) DeliveryDigest() string {
+	b := d.Binding
+	b.Digest = ""
+	data, err := json.Marshal([]any{d.SessionID, d.Destination, d.IdempotencyKey, d.TraceID, b, d.Payload})
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(data))
 }

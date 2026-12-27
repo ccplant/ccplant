@@ -215,7 +215,7 @@ func (t *APIToken) HasPermission(p Permission) bool {
 	if slices.Contains(SystemSettingsPermissions(), p) {
 		return slices.Contains(t.permissions, PermissionAdmin) && slices.Contains(t.permissions, p)
 	}
-	if IsSessionOperation(p) || slices.Contains(SessionPoolPermissions(), p) || slices.Contains(SessionManagerPermissions(), p) || slices.Contains(MembershipPermissions(), p) || slices.Contains(AuditPermissions(), p) || slices.Contains(SettingsPermissions(), p) || slices.Contains(MemoryPermissions(), p) || slices.Contains(AddonPermissions(), p) || slices.Contains(AntigravityPermissions(), p) || slices.Contains(CodexPermissions(), p) || slices.Contains(APITokenPermissions(), p) || slices.Contains(OneTimeSecretPermissions(), p) {
+	if p == PermissionSlackPostingConfigure || IsSessionOperation(p) || slices.Contains(SessionPoolPermissions(), p) || slices.Contains(SessionManagerPermissions(), p) || slices.Contains(MembershipPermissions(), p) || slices.Contains(AuditPermissions(), p) || slices.Contains(SettingsPermissions(), p) || slices.Contains(MemoryPermissions(), p) || slices.Contains(AddonPermissions(), p) || slices.Contains(AntigravityPermissions(), p) || slices.Contains(CodexPermissions(), p) || slices.Contains(APITokenPermissions(), p) || slices.Contains(OneTimeSecretPermissions(), p) {
 		return slices.Contains(t.permissions, p)
 	}
 	for _, perm := range t.permissions {

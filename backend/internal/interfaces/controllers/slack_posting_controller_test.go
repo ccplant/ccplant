@@ -24,7 +24,7 @@ func TestSlackPostingDryRunRecordsAndEnforcesProfile(t *testing.T) {
 	config.SetSlackPosting(&entities.SlackPostingPolicy{SlackBotID: bot.ID(), AllowedChannelIDs: []string{channel}})
 	profile.SetConfig(config)
 	routes := &runtimeRouteRepo{route: &repositories.SessionRoute{
-		SessionID: "session", Generation: 1, RuntimeTokenHash: fmt.Sprintf("%x", sha256.Sum256([]byte("test-runtime-token"))),
+		SessionID: "session", UserID: "alice", Scope: "user", Generation: 1, RuntimeTokenHash: fmt.Sprintf("%x", sha256.Sum256([]byte("test-runtime-token"))),
 		Transport: repositories.SessionRouteTransportDirectRuntime, Status: entities.SessionStatusActive,
 	}}
 	controller := NewSlackPostingController(fake.NewSimpleClientset().CoreV1().ConfigMaps("test"),
@@ -73,6 +73,13 @@ func TestSlackPostingDryRunRecordsAndEnforcesProfile(t *testing.T) {
 	_, err = post("dry_run=ture", `{"channel":"C0123"}`)
 	require.Error(t, err)
 
+	routes.route.UserID = "mallory"
+	require.ErrorIs(t, controller.Get(c), echo.ErrForbidden)
+	routes.route.UserID = "alice"
+	profile.SetVersion(profile.Version() + 1)
+	require.ErrorIs(t, controller.Get(c), echo.ErrForbidden)
+	_, err = post("dry_run=true", `{"channel":"C0123"}`)
+	require.ErrorIs(t, err, echo.ErrForbidden)
 	config.SetSlackPosting(&entities.SlackPostingPolicy{SlackBotID: bot.ID(), AllowedChannelIDs: []string{"C9999"}})
 	profile.SetConfig(config)
 	for _, payload := range []string{`{"channel":"C0123"}`, `{"channel":"C9999"}`} {

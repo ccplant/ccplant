@@ -105,11 +105,11 @@ func testSlackPostingBroker(t *testing.T, webAPI bool) {
 	if status == "error" || status == "failed" {
 		t.Fatalf("session failed before becoming ready: %s", status)
 	}
-	// The scenario requires a dedicated namespace with a single runner.
+	// Select only this session in the dedicated namespace.
 	// The delivery record below verifies that the selected Pod owns this session.
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	raw, err := apitest.KubectlCommand(ctx, namespace, "get", "pods", "-l", "agentapi.proxy/session-id",
+	raw, err := apitest.KubectlCommand(ctx, namespace, "get", "pods", "-l", "agentapi.proxy/session-id="+session.ID,
 		"-o", "jsonpath={.items[*].metadata.name}").Output()
 	if err != nil {
 		t.Fatalf("find preview session Pod: %v", err)
@@ -228,4 +228,10 @@ req.setTimeout(10000, () => req.destroy(new Error('Slack socket request timed ou
 	request(t, c, http.MethodPut, profilePath, profileInput(denied), nil, http.StatusOK)
 	expectForbidden(allowed)
 	expectForbidden(denied)
+	// Restoring the channel does not restore the original posting authority.
+	request(t, c, http.MethodPut, profilePath, profileInput(allowed), nil, http.StatusOK)
+	expectForbidden(allowed)
+	if output := probe("-o", "/dev/null", "-w", "%{http_code}", "http://unix/slack/deliveries/"+result.ID); strings.TrimSpace(string(output)) != "403" {
+		t.Fatalf("stale delivery history returned %q", output)
+	}
 }

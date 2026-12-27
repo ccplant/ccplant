@@ -13532,6 +13532,7 @@
                 "session_profile:copy",
                 "session_profile:transfer",
                 "session_profile:secret_detach",
+                "slack_posting:configure",
                 "session_share:create",
                 "session_share:update",
                 "session_share:read",

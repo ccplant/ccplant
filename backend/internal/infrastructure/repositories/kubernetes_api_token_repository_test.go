@@ -1592,3 +1592,27 @@ func TestWebhookPermissionVersion(t *testing.T) {
 		}
 	}
 }
+
+func TestSlackPostingPermissionVersion(t *testing.T) {
+	repo := NewKubernetesAPITokenRepository(fake.NewSimpleClientset(), "test")
+	secret, err := repo.toSecret(newTestPersonalToken("posting", "posting-fixture"))
+	require.NoError(t, err)
+	var m apiTokenMetadataJSON
+	require.NoError(t, json.Unmarshal(secret.Data[SecretKeyAPITokenMetadata], &m))
+	require.GreaterOrEqual(t, m.PermissionVersion, 40)
+	for _, scope := range []string{"personal", "team"} {
+		m.Scope = scope
+		for _, v := range []int{0, 1, 39, 40} {
+			m.PermissionVersion = v
+			for _, p := range []entities.Permission{entities.PermissionSessionCreate, entities.PermissionProfileRead, entities.PermissionProfileUpdate, entities.PermissionProfileRollback, entities.PermissionProfileCreate, entities.PermissionAdmin, entities.PermissionSlackPostingConfigure} {
+				m.Permissions = []string{string(p)}
+				secret.Data[SecretKeyAPITokenMetadata], err = json.Marshal(m)
+				require.NoError(t, err)
+				restored, err := repo.fromSecret(secret)
+				require.NoError(t, err)
+				legacy := p == entities.PermissionProfileUpdate || p == entities.PermissionProfileCreate || p == entities.PermissionProfileRollback || v == 0 && p == entities.PermissionSessionCreate
+				require.Equal(t, v < 40 && legacy || v >= 40 && p == entities.PermissionSlackPostingConfigure, restored.HasPermission(entities.PermissionSlackPostingConfigure), "v%d %s %s", v, scope, p)
+			}
+		}
+	}
+}

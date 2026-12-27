@@ -11,6 +11,7 @@ import (
 )
 
 type DeliveryWorkerAPI interface {
+	DispatchDelivery(context.Context, *entities.Delivery, string) error
 	ClaimDelivery(context.Context, string) (*entities.Delivery, error)
 	CompleteDelivery(context.Context, *entities.Delivery, string) error
 	RetryDelivery(context.Context, *entities.Delivery, string, string, time.Duration) error
@@ -82,6 +83,9 @@ func (w *DeliveryWorker) deliver(ctx context.Context, delivery *entities.Deliver
 		if err := json.Unmarshal(delivery.Payload, &payload); err != nil {
 			return fmt.Errorf("decode agent delivery: %w", err)
 		}
+		if err := w.api.DispatchDelivery(ctx, delivery, w.owner); err != nil {
+			return err
+		}
 		return w.api.ExecuteAgentDelivery(ctx, payload)
 	case entities.DeliveryDestinationSlack:
 		var payload entities.SlackDeliveryPayload
@@ -90,6 +94,9 @@ func (w *DeliveryWorker) deliver(ctx context.Context, delivery *entities.Deliver
 		}
 		token, err := w.slack.DeliveryBotToken(ctx, payload.SlackBotID)
 		if err != nil {
+			return err
+		}
+		if err := w.api.DispatchDelivery(ctx, delivery, w.owner); err != nil {
 			return err
 		}
 		return w.slack.PostMessage(ctx, payload.Channel, payload.ThreadTS, payload.Message, token)

@@ -491,17 +491,9 @@ func TestSlackWorkerAgentDeliveryIsPersistedBeforeDispatch(t *testing.T) {
 	require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
 	var response entities.Delivery
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &response))
-	stored, err := deliveries.Get(context.Background(), response.ID)
-	require.NoError(t, err)
-	require.Equal(t, entities.OutboxDeliveryPending, stored.Status)
-	require.Equal(t, entities.DeliveryDestinationAgent, stored.Destination)
-	var payload entities.AgentDeliveryPayload
-	require.NoError(t, json.Unmarshal(stored.Payload, &payload))
-	require.Equal(t, "session-1", payload.SessionID)
-	require.Equal(t, "follow up", payload.Message)
-	require.True(t, payload.StopFirst)
-	require.Equal(t, "U1", payload.Assignment["member_id"])
-
+	_, err = deliveries.Get(context.Background(), response.ID)
+	require.ErrorIs(t, err, portrepos.ErrDeliveryConflict)
+	require.NotContains(t, rec.Body.String(), "follow up")
 	trace := invokeSlackController(t, controller, http.MethodGet, "/internal/slack-worker/deliveries?trace_id=trace-controller-1", "",
 		controller.SlackGetDeliveryTrace, "")
 	require.Equal(t, http.StatusOK, trace.Code, trace.Body.String())
@@ -525,4 +517,31 @@ func TestSlackWorkerAgentDeliveryIsPersistedBeforeDispatch(t *testing.T) {
 	require.Equal(t, 1, observation.JournalEventCount)
 	require.Equal(t, 1, observation.ProjectedEventCount)
 	require.True(t, observation.EventProjectionComplete)
+	claim := invokeSlackController(t, controller, http.MethodPost, "/internal/slack-worker/deliveries/claim", `{"owner":"worker"}`, controller.SlackClaimDelivery, "")
+	require.Equal(t, http.StatusOK, claim.Code)
+	var stored entities.Delivery
+	require.NoError(t, json.Unmarshal(claim.Body.Bytes(), &stored))
+	require.Equal(t, response.ID, stored.ID)
+	require.Equal(t, entities.DeliveryDestinationAgent, stored.Destination)
+	var payload entities.AgentDeliveryPayload
+	require.NoError(t, json.Unmarshal(stored.Payload, &payload))
+	require.Equal(t, "session-1", payload.SessionID)
+	require.Equal(t, "follow up", payload.Message)
+	require.True(t, payload.StopFirst)
+	require.Equal(t, "U1", payload.Assignment["member_id"])
+
+	dispatch := func(digest string) int {
+		return invokeSlackController(t, controller, http.MethodPost, "/internal/slack-worker/deliveries/"+stored.ID+"/dispatch", fmt.Sprintf(`{"owner":"worker","generation":1,"digest":"%s"}`, digest), func(c echo.Context) error {
+			c.SetParamNames("deliveryId")
+			c.SetParamValues(stored.ID)
+			return controller.SlackDispatchDelivery(c)
+		}, "").Code
+	}
+	require.Equal(t, http.StatusNoContent, dispatch(stored.DeliveryDigest()))
+	require.Equal(t, http.StatusConflict, dispatch("other"))
+	bot.SetUpdatedAt(bot.UpdatedAt().Add(time.Second))
+	require.Equal(t, http.StatusConflict, dispatch(stored.DeliveryDigest()))
+	revoked := invokeSlackController(t, controller, http.MethodGet, "/internal/slack-worker/deliveries?trace_id=trace-controller-1", "", controller.SlackGetDeliveryTrace, "")
+	require.NotContains(t, revoked.Body.String(), stored.ID)
+
 }

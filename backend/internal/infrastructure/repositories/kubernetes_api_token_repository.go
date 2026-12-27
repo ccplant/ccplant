@@ -79,7 +79,8 @@ const (
 	sessionOperationVersion              = 34
 	schedulePermissionVersion            = 36
 	webhookPermissionVersion             = 37
-	explicitAPITokenPermissionVersion    = webhookPermissionVersion
+	slackPostingPermissionVersion        = 40
+	explicitAPITokenPermissionVersion    = slackPostingPermissionVersion
 )
 
 // apiTokenMetadataJSON is the JSON representation of token metadata stored in
@@ -457,6 +458,10 @@ func (r *KubernetesAPITokenRepository) fromSecret(secret *corev1.Secret) (*entit
 	}
 	if meta.PermissionVersion < webhookPermissionVersion {
 		perms = entities.InheritLegacyWebhookPermissions(perms)
+	}
+	if meta.PermissionVersion < slackPostingPermissionVersion {
+		perms = slices.DeleteFunc(perms, func(p entities.Permission) bool { return p == entities.PermissionSlackPostingConfigure })
+		perms = entities.InheritPostingConfiguration(perms)
 	}
 	var expiresAt *time.Time
 	if meta.ExpiresAt != nil {
