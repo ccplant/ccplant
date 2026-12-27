@@ -4,7 +4,7 @@ VARIABLES op, denied, phase
 vars == <<op,denied,phase>>
 Owned == {"register","list","read","update","delete","rotate","adminLogs"}
 Control == {"logs","upgrade","restart"}
-Connection == {"profile","heartbeat","version","commands","frames"}
+Connection == {"profile","heartbeat","version","commands","frames","workloadDelete"}
 Persistence == {"upload","download","managedFiles","checkpoint"}
 Actions == Owned \cup Control \cup Connection \cup Persistence \cup {"enroll"}
 Entry == IF op \in Owned \cup Control THEN {"permission","scope","restore"}
@@ -17,7 +17,8 @@ Boundary == {"request","target","operation"}
   \cup (IF op = "enroll" THEN {"expiry"} ELSE {})
   \cup (IF op \in Control THEN {"pool","active"} ELSE {})
   \cup (IF op \in Connection THEN {"manager","token","active"} ELSE {})
-  \cup (IF op \in {"commands","frames"} THEN {"stream"} ELSE {})
+  \cup (IF op \in {"commands","frames","workloadDelete"} THEN {"stream"} ELSE {})
+  \cup (IF op = "workloadDelete" THEN {"runner","pool","generation","route","emptyPayload"} ELSE {})
 Pass(checks) == denied \cap checks \subseteq {Broken}
 Init == /\ op \in Actions /\ phase = "new" /\ denied \in SUBSET Entry
 Issue == /\ phase = "new" /\ Pass(Entry)
