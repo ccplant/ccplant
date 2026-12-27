@@ -60,6 +60,9 @@ func (c *SessionController) TemplateizeSession(ctx echo.Context) error {
 	if authz == nil || !authz.CanModifyResource(ownerUserID, string(scope), teamID) {
 		return echo.NewHTTPError(http.StatusForbidden, "You don't have permission to templateize this session")
 	}
+	if !workspaceHasPermission(ctx.Request().Context(), entities.PermissionWorkspaceCreate) {
+		return workspaceAccessDenied()
+	}
 	var input templateizeSessionRequest
 	if err := ctx.Bind(&input); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "invalid request")
@@ -105,13 +108,16 @@ func (c *SessionController) TemplateizeSession(ctx echo.Context) error {
 	templateID := "tpl_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	agentType, sessionProfileID, tags := c.templateLaunchContext(ctx.Request().Context(), sessionID, session, remoteRoute)
 	template := &entities.SessionContextTemplate{ID: templateID, SourceSessionID: sessionID, SnapshotID: templateID, Name: input.Name, Description: strings.TrimSpace(input.Description), OwnerUserID: ownerUserID, Scope: scope, TeamID: teamID, AgentType: agentType, SessionProfileID: sessionProfileID, Tags: tags, Status: entities.SessionContextTemplatePreparing, CreatedAt: time.Now().UTC()}
-	if err := c.contextTemplateRepo.Create(ctx.Request().Context(), template); err != nil {
+	if err := c.createWorkspace(ctx.Request().Context(), template); err != nil {
+		if errors.Is(err, errWorkspaceAccess) {
+			return workspaceAccessDenied()
+		}
 		return echo.NewHTTPError(http.StatusConflict, "failed to reserve context template")
 	}
 	rollback := true
 	defer func() {
 		if rollback {
-			_ = c.contextTemplateRepo.Delete(context.Background(), templateID)
+			c.rollbackWorkspaceReservation(context.WithoutCancel(ctx.Request().Context()), template)
 		}
 	}()
 	if tunneledSnapshot {
@@ -159,8 +165,7 @@ func (c *SessionController) TemplateizeSession(ctx echo.Context) error {
 	}
 	c.cleanupSessionConfiguration(ctx.Request().Context(), sessionID)
 	c.revokeGitHubBrokerLeases(ctx.Request().Context(), sessionID)
-	template.Status = entities.SessionContextTemplateReady
-	if err := c.contextTemplateRepo.Update(ctx.Request().Context(), template); err != nil {
+	if err := c.finalizeWorkspaceReservation(ctx.Request().Context(), template); err != nil {
 		rollback = false
 		return echo.NewHTTPError(http.StatusInternalServerError, "template created but finalization is pending").SetInternal(err)
 	}
@@ -182,7 +187,8 @@ func (c *SessionController) recoverPendingContextTemplate(ctx context.Context, s
 	}
 	var pending *entities.SessionContextTemplate
 	for _, candidate := range authzTemplates {
-		if candidate.SourceSessionID == sessionID && candidate.Status == entities.SessionContextTemplatePreparing {
+		if candidate.SourceSessionID == sessionID && candidate.Status == entities.SessionContextTemplatePreparing &&
+			candidate.OwnerUserID == route.UserID && effectiveWorkspaceScope(candidate.Scope) == effectiveWorkspaceScope(entities.ResourceScope(route.Scope)) && candidate.TeamID == route.TeamID {
 			if pending != nil {
 				return nil, errors.New("multiple preparing context templates for source session")
 			}
@@ -192,15 +198,16 @@ func (c *SessionController) recoverPendingContextTemplate(ctx context.Context, s
 	if pending == nil {
 		return nil, nil
 	}
+	if _, ok := auth.AuthorizeWorkspace[auth.WorkspaceCreate](ctx, pending); !ok {
+		return nil, errWorkspaceAccess
+	}
 	if route.Status != "templated" || route.ContextTemplateID != pending.ID {
 		route.Status, route.ContextTemplateID, route.StatusUpdatedAt = "templated", pending.ID, time.Now().UTC()
 		if err := c.sessionRouteRepo.Save(ctx, route); err != nil {
 			return nil, err
 		}
 	}
-	pending.Status = entities.SessionContextTemplateReady
-	if err := c.contextTemplateRepo.Update(ctx, pending); err != nil {
-		pending.Status = entities.SessionContextTemplatePreparing
+	if err := c.finalizeWorkspaceReservation(ctx, pending); err != nil {
 		return nil, err
 	}
 	return pending, nil
@@ -223,6 +230,9 @@ func (c *SessionController) ImportClaudeWorkspace(ctx echo.Context) error {
 	if authz == nil {
 		return echo.NewHTTPError(http.StatusUnauthorized)
 	}
+	if !workspaceHasPermission(ctx.Request().Context(), entities.PermissionWorkspaceImport) {
+		return workspaceAccessDenied()
+	}
 	ctx.Request().Body = http.MaxBytesReader(ctx.Response(), ctx.Request().Body, maxClaudeTranscriptImportBytes+(1<<20))
 	parseErr := ctx.Request().ParseMultipartForm(1 << 20)
 	if ctx.Request().MultipartForm != nil {
@@ -244,7 +254,7 @@ func (c *SessionController) ImportClaudeWorkspace(ctx echo.Context) error {
 	if scope == entities.ScopeTeam && teamID == "" {
 		return echo.NewHTTPError(http.StatusBadRequest, "team_id is required for team scope")
 	}
-	if !authz.CanCreateResource(string(scope), teamID) {
+	if scope == entities.ScopeTeam && !authz.CanAccessTeam(teamID) {
 		return echo.NewHTTPError(http.StatusForbidden, "user cannot create workspaces in the requested scope")
 	}
 
@@ -272,6 +282,25 @@ func (c *SessionController) ImportClaudeWorkspace(ctx echo.Context) error {
 	}
 
 	templateID := "tpl_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	ownerUserID := authz.PersonalScope.UserID
+	if ownerUserID == "" && authz.User != nil {
+		ownerUserID = string(authz.User.ID())
+	}
+	name := strings.TrimSpace(ctx.FormValue("name"))
+	if name == "" {
+		name = "Claude session " + sessionID
+	}
+	template := &entities.SessionContextTemplate{
+		ID: templateID, SourceSessionID: "import:" + templateID, SnapshotID: templateID,
+		Name: name, Description: strings.TrimSpace(ctx.FormValue("description")),
+		OwnerUserID: ownerUserID, Scope: scope, TeamID: teamID, AgentType: "claude-acp",
+		Status: entities.SessionContextTemplateReady, CreatedAt: time.Now().UTC(),
+	}
+	requestCtx := ctx.Request().Context()
+	grant, ok := auth.AuthorizeWorkspace[auth.WorkspaceImport](requestCtx, template)
+	if !ok {
+		return workspaceAccessDenied()
+	}
 	archiveReader, archiveWriter := io.Pipe()
 	packErr := make(chan error, 1)
 	go func() {
@@ -291,23 +320,15 @@ func (c *SessionController) ImportClaudeWorkspace(ctx echo.Context) error {
 		return echo.NewHTTPError(http.StatusBadRequest, "failed to encode Claude transcript").SetInternal(err)
 	}
 
-	ownerUserID := authz.PersonalScope.UserID
-	if ownerUserID == "" && authz.User != nil {
-		ownerUserID = string(authz.User.ID())
-	}
-	name := strings.TrimSpace(ctx.FormValue("name"))
-	if name == "" {
-		name = "Claude session " + sessionID
-	}
-	template := &entities.SessionContextTemplate{
-		ID: templateID, SourceSessionID: "import:" + templateID, SnapshotID: templateID,
-		Name: name, Description: strings.TrimSpace(ctx.FormValue("description")),
-		OwnerUserID: ownerUserID, Scope: scope, TeamID: teamID, AgentType: "claude-acp",
-		Status: entities.SessionContextTemplateReady, CreatedAt: time.Now().UTC(),
-	}
-	if err := c.contextTemplateRepo.Create(ctx.Request().Context(), template); err != nil {
+	if !grant.Matches(requestCtx, template) {
 		if deleter, ok := c.sessionStateStore.(services.SessionStateDeleter); ok {
-			_ = deleter.Delete(context.Background(), templateID)
+			_ = deleter.Delete(context.WithoutCancel(requestCtx), templateID)
+		}
+		return workspaceAccessDenied()
+	}
+	if err := c.contextTemplateRepo.Create(requestCtx, template); err != nil {
+		if deleter, ok := c.sessionStateStore.(services.SessionStateDeleter); ok {
+			_ = deleter.Delete(context.WithoutCancel(ctx.Request().Context()), templateID)
 		}
 		return echo.NewHTTPError(http.StatusConflict, "failed to create imported workspace").SetInternal(err)
 	}
@@ -394,7 +415,10 @@ func (c *SessionController) checkpointTunneledRuntimeSnapshot(ctx context.Contex
 	return nil
 }
 
-func (c *SessionController) authorizedTemplate(ctx echo.Context, modify bool) (*entities.SessionContextTemplate, error) {
+func (c *SessionController) loadWorkspace(ctx echo.Context, permission entities.Permission) (*entities.SessionContextTemplate, error) {
+	if !workspaceHasPermission(ctx.Request().Context(), permission) {
+		return nil, workspaceAccessDenied()
+	}
 	if c.contextTemplateRepo == nil {
 		return nil, echo.NewHTTPError(http.StatusNotImplemented, "session context templates are unavailable")
 	}
@@ -409,14 +433,6 @@ func (c *SessionController) authorizedTemplate(ctx echo.Context, modify bool) (*
 	if template == nil {
 		return nil, echo.NewHTTPError(http.StatusNotFound, "context template not found")
 	}
-	authz := auth.GetAuthorizationContext(ctx)
-	allowed := authz != nil && authz.CanAccessResource(template.OwnerUserID, string(template.Scope), template.TeamID)
-	if modify {
-		allowed = authz != nil && authz.CanModifyResource(template.OwnerUserID, string(template.Scope), template.TeamID)
-	}
-	if !allowed {
-		return nil, echo.NewHTTPError(http.StatusForbidden, "context template access denied")
-	}
 	return template, nil
 }
 
@@ -424,11 +440,7 @@ func (c *SessionController) ListSessionContextTemplates(ctx echo.Context) error 
 	if c.contextTemplateRepo == nil {
 		return echo.NewHTTPError(http.StatusNotImplemented, "session context templates are unavailable")
 	}
-	authz := auth.GetAuthorizationContext(ctx)
-	if authz == nil {
-		return echo.NewHTTPError(http.StatusUnauthorized)
-	}
-	items, err := c.contextTemplateRepo.List(ctx.Request().Context(), repositories.SessionContextTemplateFilter{UserID: authz.PersonalScope.UserID, TeamIDs: authz.TeamScope.Teams})
+	items, err := c.listAuthorizedWorkspaces(ctx.Request().Context(), false)
 	if err != nil {
 		return err
 	}
@@ -439,11 +451,7 @@ func (c *SessionController) ListWorkspaces(ctx echo.Context) error {
 	if c.contextTemplateRepo == nil {
 		return echo.NewHTTPError(http.StatusNotImplemented, "workspaces are unavailable")
 	}
-	authz := auth.GetAuthorizationContext(ctx)
-	if authz == nil {
-		return echo.NewHTTPError(http.StatusUnauthorized)
-	}
-	items, err := c.contextTemplateRepo.List(ctx.Request().Context(), repositories.SessionContextTemplateFilter{UserID: authz.PersonalScope.UserID, TeamIDs: authz.TeamScope.Teams})
+	items, err := c.listAuthorizedWorkspaces(ctx.Request().Context(), false)
 	if err != nil {
 		return err
 	}
@@ -463,17 +471,27 @@ func (c *SessionController) DeleteWorkspace(ctx echo.Context) error {
 }
 
 func (c *SessionController) GetSessionContextTemplate(ctx echo.Context) error {
-	template, err := c.authorizedTemplate(ctx, false)
+	template, err := c.loadWorkspace(ctx, entities.PermissionWorkspaceRead)
 	if err != nil {
 		return err
+	}
+	requestCtx := ctx.Request().Context()
+	grant, ok := auth.AuthorizeWorkspace[auth.WorkspaceRead](requestCtx, template)
+	if !ok || !grant.Matches(requestCtx, template) {
+		return workspaceAccessDenied()
 	}
 	return ctx.JSON(http.StatusOK, template)
 }
 
 func (c *SessionController) UpdateSessionContextTemplate(ctx echo.Context) error {
-	template, err := c.authorizedTemplate(ctx, true)
+	template, err := c.loadWorkspace(ctx, entities.PermissionWorkspaceUpdate)
 	if err != nil {
 		return err
+	}
+	requestCtx := ctx.Request().Context()
+	grant, ok := auth.AuthorizeWorkspace[auth.WorkspaceUpdate](requestCtx, template)
+	if !ok {
+		return workspaceAccessDenied()
 	}
 	var input struct {
 		Name             *string            `json:"name"`
@@ -506,7 +524,10 @@ func (c *SessionController) UpdateSessionContextTemplate(ctx echo.Context) error
 		}
 		template.Tags = tags
 	}
-	if err := c.contextTemplateRepo.Update(ctx.Request().Context(), template); err != nil {
+	if !grant.Matches(requestCtx, template) {
+		return workspaceAccessDenied()
+	}
+	if err := c.contextTemplateRepo.Update(requestCtx, template); err != nil {
 		if apierrors.IsConflict(err) {
 			return echo.NewHTTPError(http.StatusConflict, "workspace changed while saving; reload and try again")
 		}
@@ -531,9 +552,14 @@ func normalizeWorkspaceTags(input map[string]string) (map[string]string, error) 
 }
 
 func (c *SessionController) DeleteSessionContextTemplate(ctx echo.Context) error {
-	template, err := c.authorizedTemplate(ctx, true)
+	template, err := c.loadWorkspace(ctx, entities.PermissionWorkspaceDelete)
 	if err != nil {
 		return err
+	}
+	requestCtx := ctx.Request().Context()
+	grant, ok := auth.AuthorizeWorkspace[auth.WorkspaceDelete](requestCtx, template)
+	if !ok {
+		return workspaceAccessDenied()
 	}
 	snapshotManager, remoteSnapshot := c.getSessionManager().(repositories.SessionContextSnapshotManager)
 	deleter, localSnapshot := c.sessionStateStore.(services.SessionStateDeleter)
@@ -549,7 +575,13 @@ func (c *SessionController) DeleteSessionContextTemplate(ctx echo.Context) error
 	if !importedSnapshot && !tunneledSnapshot && !remoteSnapshot && !localSnapshot {
 		return echo.NewHTTPError(http.StatusNotImplemented, "template snapshot deletion is unavailable")
 	}
-	if err := c.contextTemplateRepo.Delete(ctx.Request().Context(), template.ID); err != nil {
+	if !grant.Matches(requestCtx, template) {
+		return workspaceAccessDenied()
+	}
+	if err := c.contextTemplateRepo.Delete(requestCtx, template); err != nil {
+		if apierrors.IsConflict(err) {
+			return echo.NewHTTPError(http.StatusConflict, "workspace changed while deleting; reload and try again")
+		}
 		return err
 	}
 	var deleteErr error
@@ -614,6 +646,9 @@ func (c *SessionController) resolveContextTemplate(ctx echo.Context, req *entiti
 		return nil, echo.NewHTTPError(http.StatusBadRequest, "workspace_id and context_template_id must match when both are provided")
 	}
 	if workspaceID == "" {
+		if req.Params != nil && strings.HasPrefix(strings.TrimSpace(req.Params.ResumeFrom), "tpl_") {
+			return nil, echo.NewHTTPError(http.StatusBadRequest, "workspace snapshots require workspace_id")
+		}
 		return nil, nil
 	}
 	if c.contextTemplateRepo == nil {
@@ -626,13 +661,19 @@ func (c *SessionController) resolveContextTemplate(ctx echo.Context, req *entiti
 	if template == nil || template.Status != entities.SessionContextTemplateReady {
 		return nil, echo.NewHTTPError(http.StatusNotFound, "context template not found")
 	}
-	authz := auth.GetAuthorizationContext(ctx)
-	if authz == nil || !authz.CanAccessResource(template.OwnerUserID, string(template.Scope), template.TeamID) {
-		return nil, echo.NewHTTPError(http.StatusForbidden, "context template access denied")
+	requestCtx := ctx.Request().Context()
+	grant, ok := auth.AuthorizeWorkspace[auth.WorkspaceUse](requestCtx, template)
+	if !ok || !grant.Matches(requestCtx, template) {
+		return nil, workspaceAccessDenied()
 	}
-	if !template.AllowsPersonalRestore(req.Scope, req.TeamID) && (req.Scope != template.Scope || req.TeamID != template.TeamID) {
+	if !template.AllowsPersonalRestore(req.Scope, req.TeamID) && (req.Scope != effectiveWorkspaceScope(template.Scope) || req.TeamID != template.TeamID) {
 		return nil, echo.NewHTTPError(http.StatusBadRequest, "session scope must match context template scope")
 	}
+	launch, ok := auth.AuthorizeWorkspaceLaunch(requestCtx, template, req.Scope, req.TeamID)
+	if !ok {
+		return nil, workspaceAccessDenied()
+	}
+	ctx.Set(workspaceLaunchContextKey, launch)
 	if req.Params == nil {
 		req.Params = &entities.SessionParams{}
 	}
@@ -642,9 +683,7 @@ func (c *SessionController) resolveContextTemplate(ctx echo.Context, req *entiti
 	if len(template.Tags) == 0 && c.sessionRouteRepo != nil {
 		if route, routeErr := c.sessionRouteRepo.Get(ctx.Request().Context(), template.SourceSessionID); routeErr == nil && route != nil {
 			template.AgentType, template.SessionProfileID, template.Tags = c.templateLaunchContext(ctx.Request().Context(), template.SourceSessionID, nil, route)
-			if updateErr := c.contextTemplateRepo.Update(ctx.Request().Context(), template); updateErr != nil {
-				log.Printf("failed to backfill context template launch metadata for %s: %v", template.ID, updateErr)
-			}
+
 		}
 	}
 	applyContextTemplateLaunch(req, template)
@@ -670,21 +709,12 @@ func (c *SessionController) resolveWorkspaceSelector(ctx echo.Context, selector 
 		normalizedTags[key] = value
 	}
 	selector.Tags = normalizedTags
-	authz := auth.GetAuthorizationContext(ctx)
-	if authz == nil {
-		return nil, echo.NewHTTPError(http.StatusUnauthorized)
-	}
-	items, err := c.contextTemplateRepo.List(ctx.Request().Context(), repositories.SessionContextTemplateFilter{
-		UserID: authz.PersonalScope.UserID, TeamIDs: authz.TeamScope.Teams,
-	})
+	items, err := c.listAuthorizedWorkspaces(ctx.Request().Context(), true)
 	if err != nil {
 		return nil, err
 	}
 	matches := make([]*entities.SessionContextTemplate, 0, 1)
 	for _, item := range items {
-		if !authz.CanAccessResource(item.OwnerUserID, string(item.Scope), item.TeamID) {
-			continue
-		}
 		if item.Status != entities.SessionContextTemplateReady || (selector.ID != "" && item.ID != selector.ID) || (selector.Name != "" && item.Name != selector.Name) {
 			continue
 		}
@@ -788,17 +818,24 @@ func (c *SessionController) snapshotSourceSessionAsWorkspace(ctx echo.Context, s
 		TeamID: teamID, AgentType: agentType, SessionProfileID: sessionProfileID,
 		Tags: tags, Status: entities.SessionContextTemplatePreparing, CreatedAt: time.Now().UTC(),
 	}
+	if _, ok := auth.AuthorizeWorkspace[auth.WorkspaceCreate](ctx.Request().Context(), template); !ok ||
+		!workspaceHasPermission(ctx.Request().Context(), entities.PermissionWorkspaceUse) {
+		return nil, workspaceAccessDenied()
+	}
 	if !persist {
 		template.Status = entities.SessionContextTemplateReady
 		return template, nil
 	}
-	if err := c.contextTemplateRepo.Create(ctx.Request().Context(), template); err != nil {
+	if err := c.createWorkspace(ctx.Request().Context(), template); err != nil {
+		if errors.Is(err, errWorkspaceAccess) {
+			return nil, workspaceAccessDenied()
+		}
 		return nil, echo.NewHTTPError(http.StatusConflict, "failed to reserve workspace")
 	}
 	rollback := true
 	defer func() {
 		if rollback {
-			_ = c.contextTemplateRepo.Delete(context.Background(), templateID)
+			c.rollbackWorkspaceReservation(context.WithoutCancel(ctx.Request().Context()), template)
 		}
 	}()
 
@@ -827,8 +864,7 @@ func (c *SessionController) snapshotSourceSessionAsWorkspace(ctx echo.Context, s
 		}
 	}
 
-	template.Status = entities.SessionContextTemplateReady
-	if err := c.contextTemplateRepo.Update(ctx.Request().Context(), template); err != nil {
+	if err := c.finalizeWorkspaceReservation(ctx.Request().Context(), template); err != nil {
 		rollback = false
 		return nil, echo.NewHTTPError(http.StatusInternalServerError, "workspace created but finalization is pending").SetInternal(err)
 	}
@@ -896,14 +932,110 @@ func applyContextTemplateLaunch(req *entities.StartRequest, template *entities.S
 	}
 }
 
-func (c *SessionController) recordContextTemplateUse(ctx context.Context, template *entities.SessionContextTemplate) {
+const workspaceLaunchContextKey = "authorized_workspace_launch"
+
+func effectiveWorkspaceScope(scope entities.ResourceScope) entities.ResourceScope {
+	if scope == "" {
+		return entities.ScopeUser
+	}
+	return scope
+}
+
+func (c *SessionController) checkWorkspaceLaunch(ctx echo.Context, template *entities.SessionContextTemplate, req entities.StartRequest) error {
+	if template == nil {
+		return nil
+	}
+	grant, ok := ctx.Get(workspaceLaunchContextKey).(auth.WorkspaceLaunchGrant)
+	requestCtx := ctx.Request().Context()
+	current, err := c.contextTemplateRepo.Get(requestCtx, template.ID)
+	if err != nil {
+		return err
+	}
+	if !ok || !grant.Matches(requestCtx, current, req.Scope, req.TeamID) ||
+		req.Params == nil || req.Params.ResumeFrom != current.SnapshotID {
+		return echo.NewHTTPError(http.StatusConflict, "workspace changed while preparing session; reload and try again")
+	}
+	return nil
+}
+
+func (c *SessionController) recordContextTemplateUse(ctx echo.Context, template *entities.SessionContextTemplate, req entities.StartRequest) {
 	if template == nil {
 		return
 	}
+	grant, ok := ctx.Get(workspaceLaunchContextKey).(auth.WorkspaceLaunchGrant)
+	requestCtx := ctx.Request().Context()
+	current, err := c.contextTemplateRepo.Get(requestCtx, template.ID)
+	if err != nil || !ok || !grant.Matches(requestCtx, current, req.Scope, req.TeamID) {
+		return
+	}
 	now := time.Now().UTC()
-	template.LastUsedAt = &now
-	template.UseCount++
-	if err := c.contextTemplateRepo.Update(ctx, template); err != nil {
+	current.LastUsedAt = &now
+	current.UseCount++
+	if err := c.contextTemplateRepo.Update(requestCtx, current); err != nil {
 		log.Printf("failed to update context template usage for %s: %v", template.ID, err)
 	}
+}
+
+var errWorkspaceAccess = errors.New("context template access denied")
+
+func workspaceAccessDenied() error {
+	return echo.NewHTTPError(http.StatusForbidden, errWorkspaceAccess.Error())
+}
+
+func workspaceHasPermission(ctx context.Context, permission entities.Permission) bool {
+	actor, ok := auth.AuthenticatedPrincipalFromContext(ctx)
+	return ok && ctx.Err() == nil && actor.HasPermission(permission)
+}
+
+func (c *SessionController) createWorkspace(ctx context.Context, template *entities.SessionContextTemplate) error {
+	grant, ok := auth.AuthorizeWorkspace[auth.WorkspaceCreate](ctx, template)
+	if !ok || !grant.Matches(ctx, template) {
+		return errWorkspaceAccess
+	}
+	return c.contextTemplateRepo.Create(ctx, template)
+}
+
+func (c *SessionController) finalizeWorkspaceReservation(ctx context.Context, template *entities.SessionContextTemplate) error {
+	grant, ok := auth.AuthorizeWorkspace[auth.WorkspaceCreate](ctx, template)
+	if !ok || !grant.Matches(ctx, template) || template.Status != entities.SessionContextTemplatePreparing {
+		return errWorkspaceAccess
+	}
+	ready := *template
+	ready.Status = entities.SessionContextTemplateReady
+	if err := c.contextTemplateRepo.Update(ctx, &ready); err != nil {
+		return err
+	}
+	*template = ready
+	return nil
+}
+
+func (c *SessionController) rollbackWorkspaceReservation(ctx context.Context, template *entities.SessionContextTemplate) {
+	grant, ok := auth.AuthorizeWorkspace[auth.WorkspaceCreate](ctx, template)
+	if ok && grant.Matches(ctx, template) && template.Status == entities.SessionContextTemplatePreparing {
+		if err := c.contextTemplateRepo.Delete(ctx, template); err != nil {
+			log.Printf("failed to roll back workspace reservation %s: %v", template.ID, err)
+		}
+	}
+}
+
+func (c *SessionController) listAuthorizedWorkspaces(ctx context.Context, use bool) ([]*entities.SessionContextTemplate, error) {
+	grant, authorized := auth.AuthorizeWorkspaceList(ctx, use)
+	if !authorized {
+		return nil, workspaceAccessDenied()
+	}
+	userID, teamIDs, ok := grant.Scope(ctx)
+	if !ok {
+		return nil, workspaceAccessDenied()
+	}
+	templates, err := c.contextTemplateRepo.List(ctx, repositories.SessionContextTemplateFilter{UserID: userID, TeamIDs: teamIDs})
+	if err != nil {
+		return nil, err
+	}
+	visible := make([]*entities.SessionContextTemplate, 0, len(templates))
+	for _, template := range templates {
+		if grant.Allows(ctx, template) {
+			visible = append(visible, template)
+		}
+	}
+	return visible, nil
 }

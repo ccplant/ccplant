@@ -1221,6 +1221,13 @@ scenarios:
       claude_resume_marker: ""
       session_profile_id: ""
       connection_id: ""
+  - id: api.session.workspace-authorization
+    category: session
+    description: Workspace の操作権限、チーム境界、旧 API 別名と API トークン失効を確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestWorkspaceAuthorization
+    timeout: 3m
   - id: api.session.claude-workspace-import-infers-id
     category: session
     description: session IDを別指定せずClaude JSONLのファイル名から推定してWorkspaceをimportできる

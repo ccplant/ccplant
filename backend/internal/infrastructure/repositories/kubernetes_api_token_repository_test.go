@@ -436,6 +436,8 @@ func TestAPITokenProfilePermissionVersion(t *testing.T) {
 			current, err := repo.fromSecret(secret)
 			require.NoError(t, err)
 			require.NotContains(t, current.Permissions(), entities.PermissionProfileUpdate)
+			require.NotContains(t, current.Permissions(), entities.PermissionWorkspaceRead)
+			require.NotContains(t, current.Permissions(), entities.PermissionWorkspaceUse)
 			require.NotContains(t, current.Permissions(), entities.PermissionProfileRead)
 			require.NotContains(t, current.Permissions(), entities.PermissionPersonalAPIKeyRead)
 			require.NotContains(t, current.Permissions(), entities.PermissionPersonalAPIKeyIssue)
@@ -443,6 +445,13 @@ func TestAPITokenProfilePermissionVersion(t *testing.T) {
 			var metadata apiTokenMetadataJSON
 			require.NoError(t, json.Unmarshal(secret.Data[SecretKeyAPITokenMetadata], &metadata))
 			require.Equal(t, explicitAPITokenPermissionVersion, metadata.PermissionVersion)
+			metadata.PermissionVersion = personalAPIKeyPermissionVersion
+			secret.Data[SecretKeyAPITokenMetadata], err = json.Marshal(metadata)
+			require.NoError(t, err)
+			workspaceLegacy, err := repo.fromSecret(secret)
+			require.NoError(t, err)
+			require.Contains(t, workspaceLegacy.Permissions(), entities.PermissionWorkspaceRead)
+			require.Equal(t, tc.write, workspaceLegacy.HasPermission(entities.PermissionWorkspaceUse))
 			metadata.PermissionVersion = 0
 			secret.Data[SecretKeyAPITokenMetadata], err = json.Marshal(metadata)
 			require.NoError(t, err)

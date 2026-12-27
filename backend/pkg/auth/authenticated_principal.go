@@ -17,14 +17,19 @@ type AuthenticatedPrincipal struct {
 type authenticatedIdentity struct {
 	storage     authzscope.Principal
 	permissions []entities.Permission
+	teamOnly    bool
 }
 
 type authenticatedPrincipalKey struct{}
 
 func withAuthenticatedPrincipal(ctx context.Context, principal authzscope.Principal, permissions ...entities.Permission) context.Context {
+	return withScopedAuthenticatedPrincipal(ctx, principal, false, permissions...)
+}
+
+func withScopedAuthenticatedPrincipal(ctx context.Context, principal authzscope.Principal, teamOnly bool, permissions ...entities.Permission) context.Context {
 	principal.TeamIDs = append([]string(nil), principal.TeamIDs...)
 	principal.DelegatedUserIDs = append([]string(nil), principal.DelegatedUserIDs...)
-	snapshot := &authenticatedIdentity{storage: principal, permissions: slices.Clone(permissions)}
+	snapshot := &authenticatedIdentity{storage: principal, permissions: slices.Clone(permissions), teamOnly: teamOnly}
 	return context.WithValue(ctx, authenticatedPrincipalKey{}, AuthenticatedPrincipal{snapshot: snapshot})
 }
 

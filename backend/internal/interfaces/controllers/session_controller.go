@@ -871,6 +871,13 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 			return err
 		}
 	}
+	if err := c.checkWorkspaceLaunch(ctx, contextTemplate, startReq); err != nil {
+		if hasSlackPosting {
+			c.slackPosting.deleteGrant(ctx.Request().Context(), sessionID)
+		}
+		c.revokeGitHubBrokerLeases(ctx.Request().Context(), sessionID)
+		return err
+	}
 	session, err := c.sessionCreator.CreateSession(ctx.Request().Context(), sessionID, startReq, userID, userRole, teams)
 	if err != nil {
 		if hasSlackPosting {
@@ -897,7 +904,7 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 		}
 		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to create session")
 	}
-	c.recordContextTemplateUse(ctx.Request().Context(), contextTemplate)
+	c.recordContextTemplateUse(ctx, contextTemplate, startReq)
 	if owner, ok := session.(sessionConfigurationOwnerProvider); ok {
 		if store, ok := c.sessionRunnerStore.(sessionConfigurationOwnerStore); ok {
 			apiVersion, kind, name, uid := owner.ConfigurationOwnerReference()
@@ -2409,7 +2416,7 @@ func (c *SessionController) routeToSession(ctx echo.Context) error {
 			if c.contextTemplateRepo != nil {
 				authzCtx := auth.GetAuthorizationContext(ctx)
 				if authzCtx != nil {
-					templates, listErr := c.contextTemplateRepo.List(ctx.Request().Context(), repositories.SessionContextTemplateFilter{UserID: authzCtx.PersonalScope.UserID, TeamIDs: authzCtx.TeamScope.Teams})
+					templates, listErr := c.listAuthorizedWorkspaces(ctx.Request().Context(), false)
 					if listErr == nil {
 						for _, template := range templates {
 							if template.SourceSessionID == sessionID {

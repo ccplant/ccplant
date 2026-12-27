@@ -707,3 +707,28 @@ DELETE FROM agentapi_session_context_templates;`)
 		t.Fatalf("migrated template = %#v, err = %v", got, err)
 	}
 }
+
+func TestWorkspaceRecreationRejectsStaleVersion(t *testing.T) {
+	store, err := NewLibSQLStore(t.Context(), "file://"+filepath.Join(t.TempDir(), "workspace.db"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	record := Record{Kind: KindSecret, Namespace: "ns", Key: contextTemplateKeyPrefix + "same-id", Value: []byte("snapshot")}
+	original, err := store.Create(t.Context(), record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Delete(t.Context(), record.Kind, record.Namespace, record.Key, original.Version); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Create(t.Context(), record); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Delete(t.Context(), record.Kind, record.Namespace, record.Key, original.Version); !errors.Is(err, ErrConflict) {
+		t.Fatalf("delete with original workspace version = %v, want conflict", err)
+	}
+	if _, err := store.Update(t.Context(), original); !errors.Is(err, ErrConflict) {
+		t.Fatalf("update with original workspace version = %v, want conflict", err)
+	}
+}
