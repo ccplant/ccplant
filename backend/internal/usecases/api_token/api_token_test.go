@@ -493,3 +493,31 @@ func TestDeleteAPIToken_IdempotentNonexistent(t *testing.T) {
 		t.Errorf("idempotent delete returned error: %v", err)
 	}
 }
+
+func TestCreateAPIToken_SandboxDomainPermissions(t *testing.T) {
+	uc := NewCreateAPITokenUseCase(newFakeRepo(), &fakeAuth{})
+	for _, tc := range []struct {
+		name               string
+		granted, requested entities.Permission
+		named, allowed     bool
+	}{
+		{"interactive session reader", entities.PermissionSessionRead, entities.PermissionSandboxDomainReadPolicy, false, true},
+		{"interactive session creator", entities.PermissionSessionCreate, entities.PermissionSandboxDomainReplaceIgnored, false, true},
+		{"interactive reader cannot delegate update", entities.PermissionSessionRead, entities.PermissionSandboxDomainReplaceIgnored, false, false},
+		{"named reader cannot inherit", entities.PermissionSessionRead, entities.PermissionSandboxDomainReadPolicy, true, false},
+		{"named reader can delegate explicit operation", entities.PermissionSandboxDomainReadSession, entities.PermissionSandboxDomainReadSession, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			caller := callerWith([]entities.Permission{tc.granted})
+			if tc.named {
+				caller.MarkNamedAPIToken()
+			}
+			_, err := uc.Execute(context.Background(), &CreateAPITokenInput{
+				Caller: caller, Name: "sandbox-domain", Scope: "user", Permissions: []entities.Permission{tc.requested},
+			})
+			if (err == nil) != tc.allowed {
+				t.Fatalf("token creation error = %v, expected allowed = %t", err, tc.allowed)
+			}
+		})
+	}
+}

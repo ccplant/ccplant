@@ -334,8 +334,8 @@ func authenticateTriggerExecution(c echo.Context, secret string, now time.Time) 
 	}
 	c.Set("internal_user", user)
 	c.Set("authz_context", authzCtx)
-	attachStoragePrincipal(c, authzCtx)
 	c.Set("trigger_execution_claims", claims)
+	attachStoragePrincipal(c, authzCtx)
 	return true
 }
 
@@ -360,6 +360,16 @@ func attachStoragePrincipal(c echo.Context, authzCtx *AuthorizationContext) {
 	actor, ok := AuthenticatedPrincipalFromContext(ctx)
 	if ok {
 		user := authzCtx.User
+		if c.Get("trigger_execution_claims") == nil {
+			actor.snapshot.sandboxPolicyAdmin = user.IsAdmin()
+			actor.snapshot.sandboxPolicyTeamIDs = buildAuthorizationContext(user).TeamScope.Teams
+			effective := user.SandboxDomainPermissions()
+			for _, permission := range entities.SandboxDomainPermissions() {
+				if slices.Contains(effective, permission) {
+					actor.snapshot.permissions = append(actor.snapshot.permissions, permission)
+				}
+			}
+		}
 		actor.snapshot.githubConnectionAdmin = user.CanAdministerGitHubConnections()
 		for _, permission := range user.GitHubConnectionPermissions() {
 			if entities.GitHubConnectionLegacyPermission(permission) != "" {

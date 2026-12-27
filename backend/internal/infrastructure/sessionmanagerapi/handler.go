@@ -18,6 +18,7 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/services"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
 )
 
@@ -360,7 +361,8 @@ func (h *Handler) sandboxDomains(c echo.Context) error {
 	if !ok {
 		return unsupported(c, "sandbox domains are not supported")
 	}
-	domains, err := reader.GetSessionSandboxDomains(c.Request().Context(), c.Param("sessionId"))
+	id := c.Param("sessionId")
+	domains, err := reader.GetSessionSandboxDomains(auth.WithSandboxDomainRuntimeRead(c.Request().Context(), id), id)
 	if err != nil {
 		return internalError(c, err)
 	}

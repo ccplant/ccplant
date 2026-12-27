@@ -484,10 +484,7 @@ func NewServer(cfg *config.Config, verbose bool) *Server {
 	log.Printf("[SERVER] Local user repository initialized")
 
 	// Initialize sandbox policy repository (Kubernetes ConfigMap-backed)
-	sandboxPolicyRepo := portrepos.SandboxPolicyRepository(repositories.NewKubernetesSandboxPolicyRepository(
-		persistenceClient,
-		namespace,
-	))
+	sandboxPolicyRepo := repositories.NewKubernetesSandboxPolicyRepository(persistenceClient, namespace)
 	if k8sSessionManager != nil {
 		k8sSessionManager.SetSandboxPolicyRepository(sandboxPolicyRepo)
 	}
@@ -505,7 +502,7 @@ func NewServer(cfg *config.Config, verbose bool) *Server {
 	if sandboxDomainStore == nil {
 		sandboxDomainStore = kvstore.NewKubernetesStore(persistenceClient)
 	}
-	sandboxDomainRepo := portrepos.SandboxDomainRepository(repositories.NewKVStoreSandboxDomainRepository(sandboxDomainStore, namespace))
+	sandboxDomainRepo := portrepos.SandboxDomainRepository(repositories.NewKVStoreSandboxDomainRepository(sandboxDomainStore, namespace, sandboxPolicyRepo))
 	log.Printf("[SERVER] Sandbox domain datastore repository initialized")
 
 	// Initialize session route repository (Kubernetes Secret-backed)
@@ -1815,7 +1812,7 @@ func sessionRouteSandbox(sandbox *sessionsettings.SandboxConfig) *portrepos.Sess
 		return nil
 	}
 	return &portrepos.SessionSandboxRuntime{
-		Enabled: sandbox.Enabled, CountMode: sandbox.CountMode, PolicyID: sandbox.PolicyID,
+		Enabled: sandbox.Enabled, CountMode: sandbox.CountMode, PolicyID: sandbox.PolicyID, PolicyVersion: sandbox.PolicyVersion,
 	}
 }
 

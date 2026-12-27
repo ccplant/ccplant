@@ -13,12 +13,22 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 )
 
 type collectorSessionManager struct {
 	portrepos.SessionManager
 	sessions []entities.Session
 	err      error
+}
+
+func (m *collectorSessionManager) GetSession(id string) entities.Session {
+	for _, session := range m.sessions {
+		if session.ID() == id {
+			return session
+		}
+	}
+	return nil
 }
 
 func (m *collectorSessionManager) ListSessions(entities.SessionFilter) []entities.Session {
@@ -46,20 +56,33 @@ type collectorDomainRepository struct {
 	merges map[string]*portrepos.SandboxDomainData
 }
 
-func (r *collectorDomainRepository) Get(context.Context, string) (*portrepos.SandboxDomainData, error) {
+func (r *collectorDomainRepository) Get(context.Context, string, auth.SandboxPolicyDomainsReadGrant) (*portrepos.SandboxDomainData, error) {
 	return nil, nil
 }
-func (r *collectorDomainRepository) MergeObserved(_ context.Context, policy string, allowed, denied []string, at time.Time) (*portrepos.SandboxDomainData, error) {
+func (r *collectorDomainRepository) AuthorizeCollection(ctx context.Context, source auth.SandboxDomainSource) (auth.SandboxDomainCollectGrant, error) {
+	policy := entities.NewSandboxPolicy(source.PolicyID, "test", "", nil, nil, entities.ScopeUser, "user", "")
+	policy.SetCreatedAt(time.Time{})
+	policy.SetUpdatedAt(time.Time{})
+	source.Runtime.CreatedAt = source.Runtime.CreatedAt.UTC()
+	grant, allowed := auth.AuthorizeSandboxDomainCollection(ctx, source, policy)
+	if !allowed {
+		return grant, portrepos.ErrSandboxDomainTargetChanged
+	}
+	return grant, nil
+}
+func (r *collectorDomainRepository) MergeObserved(_ context.Context, policy string, allowed, denied []string, at time.Time, grants []auth.SandboxDomainMergeGrant) (*portrepos.SandboxDomainData, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	data := &portrepos.SandboxDomainData{Allowed: allowed, Denied: denied, UpdatedAt: at}
 	r.merges[policy] = data
 	return data, nil
 }
-func (r *collectorDomainRepository) ReplaceIgnored(context.Context, string, []string, time.Time) (*portrepos.SandboxDomainData, error) {
+func (r *collectorDomainRepository) ReplaceIgnored(context.Context, string, []string, time.Time, auth.SandboxPolicyDomainsReplaceIgnoredGrant) (*portrepos.SandboxDomainData, error) {
 	return nil, nil
 }
-func (r *collectorDomainRepository) Delete(context.Context, string) error { return nil }
+func (r *collectorDomainRepository) DeletePolicy(context.Context, string, auth.SandboxPolicyDomainsCleanupGrant) error {
+	return nil
+}
 
 type collectorSession struct {
 	id      string
@@ -74,7 +97,7 @@ func (s collectorSession) Scope() entities.ResourceScope { return entities.Scope
 func (s collectorSession) TeamID() string                { return "" }
 func (s collectorSession) Tags() map[string]string       { return nil }
 func (s collectorSession) Status() string                { return "active" }
-func (s collectorSession) StartedAt() time.Time          { return time.Time{} }
+func (s collectorSession) StartedAt() time.Time          { return time.Unix(10, 0).UTC() }
 func (s collectorSession) UpdatedAt() time.Time          { return time.Time{} }
 func (s collectorSession) LastMessageAt() time.Time      { return time.Time{} }
 func (s collectorSession) Description() string           { return "" }
@@ -113,7 +136,12 @@ func TestSandboxDomainCollectorPreservesListErrors(t *testing.T) {
 type routedCollectorRoutes struct{ routes []*portrepos.SessionRoute }
 
 func (r *routedCollectorRoutes) Save(context.Context, *portrepos.SessionRoute) error { return nil }
-func (r *routedCollectorRoutes) Get(context.Context, string) (*portrepos.SessionRoute, error) {
+func (r *routedCollectorRoutes) Get(_ context.Context, id string) (*portrepos.SessionRoute, error) {
+	for _, route := range r.routes {
+		if route.SessionID == id {
+			return route, nil
+		}
+	}
 	return nil, nil
 }
 func (r *routedCollectorRoutes) List(context.Context, string) ([]*portrepos.SessionRoute, error) {
@@ -131,7 +159,7 @@ func (t *routedCollectorTunnel) Do(_ context.Context, managerID, sessionID, remo
 
 func TestRoutedSandboxDomainCollectorUsesDurableRoutePolicy(t *testing.T) {
 	routes := &routedCollectorRoutes{routes: []*portrepos.SessionRoute{
-		{SessionID: "public", RemoteSessionID: "runtime", ManagerID: "manager", Sandbox: &portrepos.SessionSandboxRuntime{Enabled: true, CountMode: true, PolicyID: "policy"}},
+		{SessionID: "public", StartedAt: time.Unix(10, 0).UTC(), RemoteSessionID: "runtime", ManagerID: "manager", Sandbox: &portrepos.SessionSandboxRuntime{Enabled: true, CountMode: true, PolicyID: "policy"}},
 		{SessionID: "unknown-policy", RemoteSessionID: "runtime-2", ManagerID: "manager"},
 	}}
 	tunnel := &routedCollectorTunnel{}

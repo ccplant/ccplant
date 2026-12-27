@@ -3021,7 +3021,7 @@ func (m *KubernetesSessionManager) PrepareSessionResume(ctx context.Context, id 
 		req.Storages = append(req.Storages, resolved)
 	}
 	if settings.Sandbox != nil {
-		req.Sandbox = &entities.SandboxParams{Enabled: settings.Sandbox.Enabled, PolicyID: settings.Sandbox.PolicyID, AllowedDomains: settings.Sandbox.AllowedDomains, DeniedDomains: settings.Sandbox.DeniedDomains, CountMode: settings.Sandbox.CountMode}
+		req.Sandbox = &entities.SandboxParams{Enabled: settings.Sandbox.Enabled, PolicyID: settings.Sandbox.PolicyID, PolicyVersion: settings.Sandbox.PolicyVersion, AllowedDomains: settings.Sandbox.AllowedDomains, DeniedDomains: settings.Sandbox.DeniedDomains, CountMode: settings.Sandbox.CountMode}
 	}
 	if settings.Docker != nil {
 		req.Docker = &entities.DockerParams{Enabled: settings.Docker.Enabled}
@@ -5110,6 +5110,13 @@ func (m *KubernetesSessionManager) resolveSandboxParams(ctx context.Context, req
 		DeniedDomains:  req.Sandbox.DeniedDomains,
 		CountMode:      req.Sandbox.CountMode,
 	}
+	if req.ProvisionSettings != nil && req.ProvisionSettings.Sandbox != nil {
+		applied := req.ProvisionSettings.Sandbox
+		if applied.PolicyID == req.Sandbox.PolicyID && applied.PolicyVersion != "" {
+			effective.PolicyVersion = applied.PolicyVersion
+			return effective
+		}
+	}
 	if req.Sandbox.PolicyID == "" || m.sandboxPolicyRepo == nil {
 		return effective
 	}
@@ -5118,6 +5125,7 @@ func (m *KubernetesSessionManager) resolveSandboxParams(ctx context.Context, req
 		log.Printf("[K8S_SESSION] sandbox policy %s unavailable; enforcing deny-all: %v", req.Sandbox.PolicyID, err)
 		return &entities.SandboxParams{Enabled: true}
 	}
+	effective.PolicyVersion = policy.DomainVersion()
 	effective.AllowedDomains = append(policy.AllowedDomains(), effective.AllowedDomains...)
 	effective.DeniedDomains = append(policy.DeniedDomains(), effective.DeniedDomains...)
 	if policy.CountMode() {
@@ -8393,6 +8401,7 @@ fi`,
 	settings.Sandbox = &sessionsettings.SandboxConfig{
 		Enabled:        true,
 		PolicyID:       req.Sandbox.PolicyID,
+		PolicyVersion:  effectiveSandbox.PolicyVersion,
 		AllowedDomains: effectiveSandbox.AllowedDomains,
 		DeniedDomains:  effectiveSandbox.DeniedDomains,
 		CountMode:      effectiveSandbox.CountMode,

@@ -251,3 +251,34 @@ func TestHandleSandboxPolicyReturnsServiceUnavailable(t *testing.T) {
 		t.Fatalf("status = %d, want %d", resp.Code, http.StatusServiceUnavailable)
 	}
 }
+
+func TestSandboxDomainsRequiresSessionControlCredential(t *testing.T) {
+	t.Setenv("PROVISIONER_TOKEN", "runtime-control")
+	filter := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/domains" || r.Header.Get("Authorization") != "Bearer runtime-control" {
+			t.Error("unexpected request forwarded to the filter")
+		}
+		_, _ = io.WriteString(w, `{"allowed":[],"denied":["denied.example"]}`)
+	}))
+	defer filter.Close()
+
+	server := &Server{httpClient: filter.Client(), filterURL: filter.URL}
+	for _, handler := range []http.Handler{http.HandlerFunc(server.handleSandboxDomains), server.lifecycleHandler()} {
+		for _, tc := range []struct {
+			token string
+			want  int
+		}{
+			{"", http.StatusUnauthorized},
+			{"Bearer another-runtime", http.StatusUnauthorized},
+			{"Bearer runtime-control", http.StatusOK},
+		} {
+			req := httptest.NewRequest(http.MethodGet, "/sandbox-domains", nil)
+			req.Header.Set("Authorization", tc.token)
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, req)
+			if response.Code != tc.want {
+				t.Errorf("sandbox domain response = %d, want %d", response.Code, tc.want)
+			}
+		}
+	}
+}

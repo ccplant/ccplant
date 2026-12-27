@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 )
 
 // SandboxPolicyFilter defines filter criteria for listing sandbox policies.
@@ -22,4 +23,8 @@ type SandboxPolicyRepository interface {
 	List(ctx context.Context, filter SandboxPolicyFilter) ([]*entities.SandboxPolicy, error)
 	Update(ctx context.Context, policy *entities.SandboxPolicy) error
 	Delete(ctx context.Context, id string) error
+}
+
+type SandboxPolicyDomainTransferRepository interface {
+	TransferSandboxPolicy(context.Context, string, ResourceOwnership, auth.SandboxPolicyDomainsRebindGrant) error
 }

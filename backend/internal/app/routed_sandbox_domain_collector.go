@@ -8,11 +8,10 @@ import (
 	"log"
 	"net/http"
 	"net/url"
-	"sort"
-	"sync"
 	"time"
 
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 )
 
 type sandboxDomainControlTunnel interface {
@@ -51,79 +50,46 @@ func (c *routedSandboxDomainCollector) start(ctx context.Context) {
 }
 
 func (c *routedSandboxDomainCollector) collect(ctx context.Context) {
-	startedAt := time.Now()
 	routes, err := c.routes.List(ctx, "")
 	if err != nil {
 		log.Printf("[ROUTED_SANDBOX_DOMAIN_COLLECTOR] List routes failed: %v", err)
 		return
 	}
-	results := make(chan sandboxDomainCollectionResult)
-	semaphore := make(chan struct{}, sandboxDomainCollectionConcurrency)
-	var workers sync.WaitGroup
-	eligible := 0
+	sources := make([]sandboxDomainCollectionSource, 0, len(routes))
 	for _, route := range routes {
-		if route == nil || route.Sandbox == nil || !route.Sandbox.Enabled || route.Sandbox.PolicyID == "" || route.ManagerID == "" || route.RemoteSessionID == "" {
+		source := routedSandboxDomainSource(route)
+		if source.PolicyID == "" {
 			continue
 		}
-		eligible++
-		workers.Add(1)
-		go func(route *portrepos.SessionRoute) {
-			defer workers.Done()
-			select {
-			case semaphore <- struct{}{}:
-				defer func() { <-semaphore }()
-			case <-ctx.Done():
-				return
-			}
-			readCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			defer cancel()
-			domains, readErr := c.read(readCtx, route)
-			select {
-			case results <- sandboxDomainCollectionResult{policyID: route.Sandbox.PolicyID, session: route.SessionID, domains: domains, err: readErr}:
-			case <-ctx.Done():
-			}
-		}(route)
+		sources = append(sources, sandboxDomainCollectionSource{
+			initial: source,
+			current: func(ctx context.Context) auth.SandboxDomainSource {
+				current, err := c.routes.Get(ctx, route.SessionID)
+				if err != nil {
+					log.Printf("[ROUTED_SANDBOX_DOMAIN_COLLECTOR] Route recheck failed session=%s: %v", route.SessionID, err)
+					return auth.SandboxDomainSource{}
+				}
+				return routedSandboxDomainSource(current)
+			},
+			read: func(ctx context.Context) (*portrepos.SandboxDomains, error) {
+				return c.read(ctx, route)
+			},
+		})
 	}
-	go func() {
-		workers.Wait()
-		close(results)
-	}()
+	collectSandboxDomainSources(ctx, c.domains, sources)
+}
 
-	type domainSets struct {
-		allowed map[string]struct{}
-		denied  map[string]struct{}
+func routedSandboxDomainSource(route *portrepos.SessionRoute) auth.SandboxDomainSource {
+	if route == nil || route.Sandbox == nil || !route.Sandbox.Enabled || route.ManagerID == "" || route.RemoteSessionID == "" {
+		return auth.SandboxDomainSource{}
 	}
-	policyData := make(map[string]*domainSets)
-	succeeded, failed := 0, 0
-	for result := range results {
-		if result.err != nil || result.domains == nil {
-			failed++
-			log.Printf("[ROUTED_SANDBOX_DOMAIN_COLLECTOR] Read failed session=%s: %v", result.session, result.err)
-			continue
-		}
-		succeeded++
-		sets := policyData[result.policyID]
-		if sets == nil {
-			sets = &domainSets{allowed: make(map[string]struct{}), denied: make(map[string]struct{})}
-			policyData[result.policyID] = sets
-		}
-		for _, domain := range result.domains.Allowed {
-			sets.allowed[domain] = struct{}{}
-		}
-		for _, domain := range result.domains.Denied {
-			sets.denied[domain] = struct{}{}
-		}
+	return auth.SandboxDomainSource{
+		Runtime: auth.SandboxDomainTarget{
+			ID: route.SessionID, Owner: route.UserID, Scope: route.Scope, Team: route.TeamID,
+			Runtime: route.ManagerID + "/" + route.RemoteSessionID, CreatedAt: route.StartedAt, RuntimeGeneration: route.Generation,
+		},
+		PolicyID: route.Sandbox.PolicyID, PolicyVersion: route.Sandbox.PolicyVersion,
 	}
-	updated := 0
-	for policyID, sets := range policyData {
-		allowed, denied := domainSetValues(sets.allowed), domainSetValues(sets.denied)
-		if _, err := c.domains.MergeObserved(ctx, policyID, allowed, denied, time.Now()); err != nil {
-			log.Printf("[ROUTED_SANDBOX_DOMAIN_COLLECTOR] Merge failed policy=%s: %v", policyID, err)
-			continue
-		}
-		updated++
-	}
-	log.Printf("[ROUTED_SANDBOX_DOMAIN_COLLECTOR] Completed routes_seen=%d eligible=%d succeeded=%d failed=%d policies_updated=%d duration_ms=%d", len(routes), eligible, succeeded, failed, updated, time.Since(startedAt).Milliseconds())
 }
 
 func (c *routedSandboxDomainCollector) read(ctx context.Context, route *portrepos.SessionRoute) (*portrepos.SandboxDomains, error) {
@@ -148,13 +114,4 @@ func (c *routedSandboxDomainCollector) read(ctx context.Context, route *portrepo
 		return nil, err
 	}
 	return &domains, nil
-}
-
-func domainSetValues(values map[string]struct{}) []string {
-	result := make([]string, 0, len(values))
-	for value := range values {
-		result = append(result, value)
-	}
-	sort.Strings(result)
-	return result
 }
