@@ -2,6 +2,7 @@ package repositories
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -15,9 +16,11 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	domainservices "github.com/takutakahashi/agentapi-proxy/internal/domain/services"
 	infraservices "github.com/takutakahashi/agentapi-proxy/internal/infrastructure/services"
+	"github.com/takutakahashi/agentapi-proxy/internal/settingsaccess"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/slackidentity"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
+	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -253,6 +256,10 @@ func (r *KubernetesSettingsRepository) saveSettings(ctx context.Context, setting
 		return fmt.Errorf("invalid settings: %w", err)
 	}
 
+	write := auth.SettingsGranted(ctx, settings.Name(), entities.PermissionSettingsWrite, settings.SettingsRevision())
+	if (!write && mutation == nil) || settingsaccess.Scope(settings.Name()) == "" {
+		return portrepos.ErrSettingsConflict
+	}
 	secretName := r.secretName(settings.Name())
 	labelValue := sanitizeLabelValue(settings.Name())
 
@@ -263,8 +270,9 @@ func (r *KubernetesSettingsRepository) saveSettings(ctx context.Context, setting
 
 	secret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      secretName,
-			Namespace: r.namespace,
+			Name:        secretName,
+			Annotations: settingsAnnotations(settings.Name()),
+			Namespace:   r.namespace,
 			Labels: map[string]string{
 				LabelSettings:     "true",
 				LabelSettingsName: labelValue,
@@ -279,15 +287,35 @@ func (r *KubernetesSettingsRepository) saveSettings(ctx context.Context, setting
 	secrets := r.client.CoreV1().Secrets(r.namespace)
 	existing, err := secrets.Get(ctx, secretName, metav1.GetOptions{})
 	if errors.IsNotFound(err) {
+		if settings.SettingsRevision() != "" {
+			return portrepos.ErrSettingsConflict
+		}
 		if mutation != nil {
+			if !write {
+				var fields settingsJSON
+				if err := json.Unmarshal(data, &fields); err != nil {
+					return err
+				}
+				only := settingsJSON{Name: settings.Name(), CreatedAt: fields.CreatedAt, UpdatedAt: fields.UpdatedAt, SlackIdentity: fields.SlackIdentity, SlackChallenge: fields.SlackChallenge, SlackHomeChannelEnabled: fields.SlackHomeChannelEnabled}
+				secret.Data[SecretKeySettings], err = json.Marshal(only)
+				if err != nil {
+					return err
+				}
+			}
 			if !mutation.Matches(ctx, entities.NewSettings(settings.Name()), settings) {
 				return portrepos.ErrSlackIdentityConflict
 			}
 		} else if settings.SlackIdentity() != nil || settings.SlackChallenge() != nil || settings.SlackHomeChannelEnabled() {
 			return portrepos.ErrSlackIdentityConflict
 		}
-		_, err = secrets.Create(ctx, secret, metav1.CreateOptions{})
+		created, err := secrets.Create(ctx, secret, metav1.CreateOptions{})
+		if err == nil {
+			settings.SetSettingsRevision(settingsRevision(created))
+		}
 		if errors.IsAlreadyExists(err) {
+			if mutation == nil {
+				return portrepos.ErrSettingsConflict
+			}
 			return portrepos.ErrSlackIdentityConflict
 		}
 		return err
@@ -296,9 +324,22 @@ func (r *KubernetesSettingsRepository) saveSettings(ctx context.Context, setting
 		return err
 	}
 	var current, updated settingsJSON
-	if json.Unmarshal(existing.Data[SecretKeySettings], &current) != nil || json.Unmarshal(data, &updated) != nil || (current.Name != "" && current.Name != settings.Name()) {
+	if json.Unmarshal(existing.Data[SecretKeySettings], &current) != nil || json.Unmarshal(data, &updated) != nil || storedOwner(existing, current.Name) != settings.Name() {
 		return portrepos.ErrSettingsSecretConflict
 	}
+	if settingsRevision(existing) != settings.SettingsRevision() {
+		if mutation != nil {
+			return portrepos.ErrSlackIdentityConflict
+		}
+		return portrepos.ErrSettingsConflict
+	}
+	if !write {
+		current.SlackIdentity = updated.SlackIdentity
+		current.SlackChallenge = updated.SlackChallenge
+		current.SlackHomeChannelEnabled = updated.SlackHomeChannelEnabled
+		updated = current
+	}
+	updated.Name = settings.Name()
 	updated.SecretSettings = current.SecretSettings
 	updated.PendingSecretDetaches = current.PendingSecretDetaches
 	if mutation == nil {
@@ -309,9 +350,6 @@ func (r *KubernetesSettingsRepository) saveSettings(ctx context.Context, setting
 		stored, err := r.fromSecret(ctx, existing)
 		if err != nil {
 			return err
-		}
-		if stored.Name() == "" {
-			stored.SetName(settings.Name())
 		}
 		if !mutation.Matches(ctx, stored, settings) {
 			return portrepos.ErrSlackIdentityConflict
@@ -327,7 +365,14 @@ func (r *KubernetesSettingsRepository) saveSettings(ctx context.Context, setting
 		return err
 	}
 	secret.ResourceVersion = existing.ResourceVersion
-	_, err = secrets.Update(ctx, secret, metav1.UpdateOptions{})
+	secret.UID = existing.UID
+	saved, err := secrets.Update(ctx, secret, metav1.UpdateOptions{})
+	if err == nil {
+		settings.SetSettingsRevision(settingsRevision(saved))
+	}
+	if errors.IsConflict(err) && mutation == nil {
+		return portrepos.ErrSettingsConflict
+	}
 	if errors.IsConflict(err) && mutation != nil {
 		return portrepos.ErrSlackIdentityConflict
 	}
@@ -422,9 +467,6 @@ func (r *KubernetesSettingsRepository) modifySettingsSecrets(ctx context.Context
 				return err
 			}
 		}
-		if settings.Name() == "" {
-			settings.SetName(owner)
-		}
 		if settings.Name() != owner {
 			return portrepos.ErrSettingsSecretConflict
 		}
@@ -439,6 +481,7 @@ func (r *KubernetesSettingsRepository) modifySettingsSecrets(ctx context.Context
 		if stored.Data == nil {
 			stored.Data = make(map[string][]byte)
 		}
+		stored.Annotations = settingsAnnotations(owner)
 		stored.Data[SecretKeySettings] = data
 		if create {
 			_, err = secrets.Create(ctx, stored, metav1.CreateOptions{})
@@ -451,8 +494,15 @@ func (r *KubernetesSettingsRepository) modifySettingsSecrets(ctx context.Context
 
 // FindByName retrieves settings by name
 func (r *KubernetesSettingsRepository) FindByName(ctx context.Context, name string) (*entities.Settings, error) {
+	if !auth.SettingsLookupAllowed(ctx, name) && (settingsaccess.List(ctx) || !settingsaccess.Allows(ctx, name)) {
+		return nil, portrepos.ErrSettingsNotFound
+	}
+
 	secretName := r.secretName(name)
 
+	if name == "base" && settingsaccess.Allows(ctx, name) {
+		ctx = authzscope.WithBaseSettingsRead(ctx, r.namespace, secretName)
+	}
 	secret, err := r.client.CoreV1().Secrets(r.namespace).Get(ctx, secretName, metav1.GetOptions{})
 	if err != nil {
 		if errors.IsNotFound(err) {
@@ -461,16 +511,16 @@ func (r *KubernetesSettingsRepository) FindByName(ctx context.Context, name stri
 		return nil, fmt.Errorf("failed to get settings secret: %w", err)
 	}
 
+	var doc settingsJSON
+	if json.Unmarshal(secret.Data[SecretKeySettings], &doc) != nil || storedOwner(secret, doc.Name) != name {
+		return nil, portrepos.ErrSettingsNotFound
+	}
 	settings, err := r.fromSecret(ctx, secret)
 	if err != nil {
 		return nil, err
 	}
 
-	// Always ensure the name matches the requested name.
-	// The stored JSON may have an empty name (legacy entries), so we set it here.
-	if settings.Name() == "" {
-		settings.SetName(name)
-	} else if settings.Name() != name {
+	if settings.Name() != name {
 		return nil, portrepos.ErrSettingsNotFound
 	}
 
@@ -542,19 +592,26 @@ func (r *KubernetesSettingsRepository) CompleteSecretDetach(ctx context.Context,
 
 // Delete removes settings by name
 func (r *KubernetesSettingsRepository) Delete(ctx context.Context, name string) error {
+	if !auth.SettingsLookupAllowed(ctx, name) {
+		return portrepos.ErrSettingsNotFound
+	}
+
 	secretName := r.secretName(name)
 
 	secrets := r.client.CoreV1().Secrets(r.namespace)
 	stored, err := secrets.Get(ctx, secretName, metav1.GetOptions{})
 	if err == nil {
 		var current settingsJSON
-		if json.Unmarshal(stored.Data[SecretKeySettings], &current) != nil || (current.Name != "" && current.Name != name) || len(current.SecretSettings) > 0 || len(current.PendingSecretDetaches) > 0 {
+		if json.Unmarshal(stored.Data[SecretKeySettings], &current) != nil || storedOwner(stored, current.Name) != name || len(current.SecretSettings) > 0 || len(current.PendingSecretDetaches) > 0 {
 			return portrepos.ErrSettingsSecretConflict
+		}
+		if !auth.SettingsGranted(ctx, name, entities.PermissionSettingsDelete, settingsRevision(stored)) {
+			return portrepos.ErrSettingsConflict
 		}
 		if current.SlackIdentity != nil || current.SlackChallenge != nil {
 			return portrepos.ErrSlackIdentityConflict
 		}
-		err = secrets.Delete(ctx, secretName, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{ResourceVersion: &stored.ResourceVersion}})
+		err = secrets.Delete(ctx, secretName, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &stored.UID, ResourceVersion: &stored.ResourceVersion}})
 	}
 	if err != nil {
 		if errors.IsNotFound(err) {
@@ -568,9 +625,13 @@ func (r *KubernetesSettingsRepository) Delete(ctx context.Context, name string) 
 
 // Exists checks if settings exist for the given name
 func (r *KubernetesSettingsRepository) Exists(ctx context.Context, name string) (bool, error) {
+	if !auth.SettingsLookupAllowed(ctx, name) && (settingsaccess.List(ctx) || !settingsaccess.Allows(ctx, name)) {
+		return false, portrepos.ErrSettingsNotFound
+	}
+
 	secretName := r.secretName(name)
 
-	_, err := r.client.CoreV1().Secrets(r.namespace).Get(ctx, secretName, metav1.GetOptions{})
+	stored, err := r.client.CoreV1().Secrets(r.namespace).Get(ctx, secretName, metav1.GetOptions{})
 	if err != nil {
 		if errors.IsNotFound(err) {
 			return false, nil
@@ -578,11 +639,19 @@ func (r *KubernetesSettingsRepository) Exists(ctx context.Context, name string) 
 		return false, fmt.Errorf("failed to check settings existence: %w", err)
 	}
 
+	var doc settingsJSON
+	if json.Unmarshal(stored.Data[SecretKeySettings], &doc) != nil || storedOwner(stored, doc.Name) != name {
+		return false, portrepos.ErrSettingsConflict
+	}
 	return true, nil
 }
 
 // List retrieves all settings
 func (r *KubernetesSettingsRepository) List(ctx context.Context) ([]*entities.Settings, error) {
+	if !settingsaccess.List(ctx) {
+		return nil, portrepos.ErrSettingsNotFound
+	}
+
 	secrets, err := r.client.CoreV1().Secrets(r.namespace).List(ctx, metav1.ListOptions{
 		LabelSelector: fmt.Sprintf("%s=true", LabelSettings),
 	})
@@ -592,12 +661,16 @@ func (r *KubernetesSettingsRepository) List(ctx context.Context) ([]*entities.Se
 
 	var settingsList []*entities.Settings
 	for _, secret := range secrets.Items {
+		var doc settingsJSON
+		if json.Unmarshal(secret.Data[SecretKeySettings], &doc) != nil || !settingsaccess.Allows(ctx, storedOwner(&secret, doc.Name)) {
+			continue
+		}
 		settings, err := r.fromSecret(ctx, &secret)
 		if err != nil {
 			// Skip invalid settings
 			continue
 		}
-		settingsList = append(settingsList, settings)
+		settingsList = append(settingsList, settingsaccess.ProjectIndex(ctx, settings))
 	}
 
 	return settingsList, nil
@@ -784,12 +857,12 @@ func (r *KubernetesSettingsRepository) fromSecret(ctx context.Context, secret *c
 
 	// Use the name from JSON; fall back to the Secret label if it is empty
 	// (which can happen with settings stored before the name field was populated).
-	settingsName := sj.Name
+	settingsName := storedOwner(secret, sj.Name)
 	if settingsName == "" {
-		settingsName = secret.Labels[LabelSettingsName]
+		return nil, portrepos.ErrSettingsNotFound
 	}
 	settings := entities.NewSettings(settingsName)
-	settings.SetSlackRevision(string(secret.UID) + "/" + secret.ResourceVersion)
+	settings.SetSettingsRevision(settingsRevision(secret))
 	settings.SetCreatedAt(sj.CreatedAt)
 	settings.SetUpdatedAt(sj.UpdatedAt)
 	settings.SetPendingSecretDetaches(sj.PendingSecretDetaches)
@@ -1062,10 +1135,8 @@ func (r *KubernetesSettingsRepository) ListSettingsSecretMetadata(ctx context.Co
 	if err := json.Unmarshal(stored.Data[SecretKeySettings], &doc); err != nil {
 		return nil, err
 	}
-	if doc.Name == "" {
-		doc.Name = owner
-	}
-	if !grant.Matches(ctx, doc.Name) {
+	doc.Name = storedOwner(stored, doc.Name)
+	if doc.Name == "" || !grant.Matches(ctx, doc.Name) {
 		return nil, portrepos.ErrSettingsNotFound
 	}
 	result := make([]entities.SecretSetting, 0, len(doc.SecretSettings))
@@ -1080,4 +1151,19 @@ func (r *KubernetesSettingsRepository) ListSettingsSecretMetadata(ctx context.Co
 		result = append(result, entities.SecretSetting{ID: item.ID, Name: item.Name, Tags: item.Tags, Values: keys, Projections: item.Projections, Version: item.Version, CreatedAt: item.CreatedAt, UpdatedAt: item.UpdatedAt})
 	}
 	return result, nil
+}
+
+func storedOwner(s *corev1.Secret, name string) string {
+	label := s.Labels[LabelSettingsName]
+	owner := settingsaccess.StoredName(name, label, s.Annotations)
+	if owner == "" || s.Name != SettingsSecretPrefix+sanitizeSecretName(owner) || label != "" && label != sanitizeLabelValue(owner) {
+		return ""
+	}
+	return owner
+}
+func settingsAnnotations(owner string) map[string]string {
+	return map[string]string{settingsaccess.ScopeAnnotation: settingsaccess.Scope(owner), "agentapi.proxy/settings-generation": rand.Text()}
+}
+func settingsRevision(s *corev1.Secret) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(string(s.UID)+"/"+s.ResourceVersion+"/"+s.Annotations["agentapi.proxy/settings-generation"]+"/"+string(s.Data[SecretKeySettings]))))
 }

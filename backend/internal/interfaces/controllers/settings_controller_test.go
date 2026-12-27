@@ -95,7 +95,7 @@ func TestGetAvailableManagersReturnsExplicitlySelectableManagers(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/settings/managers", nil)
 	rec := httptest.NewRecorder()
 	ctx := e.NewContext(req, rec)
-	ctx.Set("internal_user", createTestUser("test-user", false))
+	authenticateShareTest(t, ctx, createTestUser("test-user", false))
 
 	require.NoError(t, controller.GetAvailableManagers(ctx))
 	require.Equal(t, http.StatusOK, rec.Code)
@@ -262,7 +262,7 @@ func TestUpdateSettings_PreserveExistingCredentials(t *testing.T) {
 			c.SetParamValues("test-user")
 
 			user := createTestUser("test-user", true)
-			c.Set("internal_user", user)
+			authenticateShareTest(t, c, user)
 
 			err = h.UpdateSettings(c)
 			assert.NoError(t, err)
@@ -298,7 +298,7 @@ func TestUpdateSettings_DefaultSessionProfileID(t *testing.T) {
 	c := e.NewContext(req, rec)
 	c.SetParamNames("name")
 	c.SetParamValues("test-user")
-	c.Set("internal_user", createTestUser("test-user", true))
+	authenticateShareTest(t, c, createTestUser("test-user", true))
 
 	err = h.UpdateSettings(c)
 	require.NoError(t, err)
@@ -327,7 +327,7 @@ func TestUpdateSettings_EnabledTeamSessionProfileIDsArePersonal(t *testing.T) {
 	c := e.NewContext(req, rec)
 	c.SetParamNames("name")
 	c.SetParamValues("test-user")
-	c.Set("internal_user", createTestUser("test-user", false))
+	authenticateShareTest(t, c, createTestUser("test-user", false))
 
 	require.NoError(t, h.UpdateSettings(c))
 	saved, err := repo.FindByName(context.Background(), "test-user")
@@ -340,7 +340,7 @@ func TestUpdateSettings_EnabledTeamSessionProfileIDsArePersonal(t *testing.T) {
 	teamCtx := e.NewContext(teamReq, teamRec)
 	teamCtx.SetParamNames("name")
 	teamCtx.SetParamValues("org/team")
-	teamCtx.Set("internal_user", createTestUser("test-user", true))
+	authenticateShareTest(t, teamCtx, createTestUser("test-user", true))
 	require.Error(t, h.UpdateSettings(teamCtx))
 }
 
@@ -359,7 +359,7 @@ func TestUpdateSettings_TeamProfileCredentialSourcesArePersonalAndEnabled(t *tes
 	c := e.NewContext(req, rec)
 	c.SetParamNames("name")
 	c.SetParamValues("test-user")
-	c.Set("internal_user", createTestUser("test-user", false))
+	authenticateShareTest(t, c, createTestUser("test-user", false))
 	require.NoError(t, h.UpdateSettings(c))
 
 	saved, err := repo.FindByName(context.Background(), "test-user")
@@ -374,7 +374,7 @@ func TestUpdateSettings_TeamProfileCredentialSourcesArePersonalAndEnabled(t *tes
 	c = e.NewContext(req, httptest.NewRecorder())
 	c.SetParamNames("name")
 	c.SetParamValues("test-user")
-	c.Set("internal_user", createTestUser("test-user", false))
+	authenticateShareTest(t, c, createTestUser("test-user", false))
 	require.Error(t, h.UpdateSettings(c))
 }
 
@@ -392,7 +392,7 @@ func TestUpdateSettingsAutoSuspend(t *testing.T) {
 	c := e.NewContext(req, rec)
 	c.SetParamNames("name")
 	c.SetParamValues("test-user")
-	c.Set("internal_user", createTestUser("test-user", true))
+	authenticateShareTest(t, c, createTestUser("test-user", true))
 
 	require.NoError(t, h.UpdateSettings(c))
 	assert.Equal(t, http.StatusOK, rec.Code)
@@ -418,7 +418,7 @@ func TestUpdateSettingsRejectsInvalidAutoSuspend(t *testing.T) {
 	c := e.NewContext(req, rec)
 	c.SetParamNames("name")
 	c.SetParamValues("test-user")
-	c.Set("internal_user", createTestUser("test-user", true))
+	authenticateShareTest(t, c, createTestUser("test-user", true))
 
 	err = h.UpdateSettings(c)
 	require.Error(t, err)
@@ -439,7 +439,7 @@ func TestUpdateSettingsRejectsDirectExternalSessionManagerRegistration(t *testin
 	c := e.NewContext(req, rec)
 	c.SetParamNames("name")
 	c.SetParamValues("test-user")
-	c.Set("internal_user", createTestUser("test-user", true))
+	authenticateShareTest(t, c, createTestUser("test-user", true))
 
 	err = h.UpdateSettings(c)
 	require.Error(t, err)
@@ -460,7 +460,7 @@ func TestUpdateSettings_GitHubAppInstallationID(t *testing.T) {
 	c := e.NewContext(req, rec)
 	c.SetParamNames("name")
 	c.SetParamValues("org/team-a")
-	c.Set("internal_user", createTestUser("test-user", true))
+	authenticateShareTest(t, c, createTestUser("test-user", true))
 
 	require.NoError(t, h.UpdateSettings(c))
 	saved, err := repo.FindByName(context.Background(), "org/team-a")
@@ -486,7 +486,7 @@ func TestUpdateSettings_RejectsInvalidGitHubAppInstallationID(t *testing.T) {
 	c := e.NewContext(req, rec)
 	c.SetParamNames("name")
 	c.SetParamValues("test-user")
-	c.Set("internal_user", createTestUser("test-user", true))
+	authenticateShareTest(t, c, createTestUser("test-user", true))
 
 	err = h.UpdateSettings(c)
 	var httpErr *echo.HTTPError

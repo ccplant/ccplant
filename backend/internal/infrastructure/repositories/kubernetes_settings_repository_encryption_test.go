@@ -6,9 +6,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"k8s.io/client-go/kubernetes/fake"
-
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"github.com/takutakahashi/agentapi-proxy/internal/settingsaccess"
+	"k8s.io/client-go/kubernetes/fake"
 )
 
 func TestKubernetesSettingsRepository_EncryptDecrypt_Bedrock(t *testing.T) {
@@ -27,11 +27,11 @@ func TestKubernetesSettingsRepository_EncryptDecrypt_Bedrock(t *testing.T) {
 	settings.SetBedrock(bedrock)
 
 	// Save
-	err := repo.Save(ctx, settings)
+	err := repo.Save(settingsWriteRequest(t, settings), settings)
 	require.NoError(t, err)
 
 	// Load
-	loaded, err := repo.FindByName(ctx, "test-encrypt")
+	loaded, err := repo.FindByName(settingsaccess.Launch(ctx, "test-encrypt"), "test-encrypt")
 	require.NoError(t, err)
 
 	// Verify credentials are preserved (Noop encryption returns plaintext)
@@ -51,11 +51,11 @@ func TestKubernetesSettingsRepository_EncryptDecrypt_OAuthToken(t *testing.T) {
 	settings.SetClaudeCodeOAuthToken("test-oauth-token-12345")
 
 	// Save
-	err := repo.Save(ctx, settings)
+	err := repo.Save(settingsWriteRequest(t, settings), settings)
 	require.NoError(t, err)
 
 	// Load
-	loaded, err := repo.FindByName(ctx, "test-oauth")
+	loaded, err := repo.FindByName(settingsaccess.Launch(ctx, "test-oauth"), "test-oauth")
 	require.NoError(t, err)
 
 	// Verify token is preserved
@@ -87,11 +87,11 @@ func TestKubernetesSettingsRepository_EncryptDecrypt_MCPServers(t *testing.T) {
 	settings.SetMCPServers(mcpServers)
 
 	// Save
-	err := repo.Save(ctx, settings)
+	err := repo.Save(settingsWriteRequest(t, settings), settings)
 	require.NoError(t, err)
 
 	// Load
-	loaded, err := repo.FindByName(ctx, "test-mcp")
+	loaded, err := repo.FindByName(settingsaccess.Launch(ctx, "test-mcp"), "test-mcp")
 	require.NoError(t, err)
 
 	// Verify MCP server env and headers are preserved
@@ -133,11 +133,11 @@ func TestKubernetesSettingsRepository_EncryptDecrypt_AllFields(t *testing.T) {
 	settings.SetMCPServers(mcpServers)
 
 	// Save
-	err := repo.Save(ctx, settings)
+	err := repo.Save(settingsWriteRequest(t, settings), settings)
 	require.NoError(t, err)
 
 	// Load
-	loaded, err := repo.FindByName(ctx, "test-all")
+	loaded, err := repo.FindByName(settingsaccess.Launch(ctx, "test-all"), "test-all")
 	require.NoError(t, err)
 
 	// Verify all fields
@@ -164,11 +164,11 @@ func TestKubernetesSettingsRepository_EmptyValues(t *testing.T) {
 	settings.SetClaudeCodeOAuthToken("")
 
 	// Save
-	err := repo.Save(ctx, settings)
+	err := repo.Save(settingsWriteRequest(t, settings), settings)
 	require.NoError(t, err)
 
 	// Load
-	loaded, err := repo.FindByName(ctx, "test-empty")
+	loaded, err := repo.FindByName(settingsaccess.Launch(ctx, "test-empty"), "test-empty")
 	require.NoError(t, err)
 
 	// Verify empty values are preserved

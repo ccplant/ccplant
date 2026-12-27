@@ -374,6 +374,13 @@ scenarios:
     package: ./scenarios/api
     test: TestGoogleConnectionPermissions
     timeout: 2m
+  - id: api.auth.github-connection-grant
+    category: auth
+    description: GitHub 接続の管理・利用分離とトークン失効をテスト接続で確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestGitHubConnectionGrant
+    timeout: 2m
   - id: api.auth.github-connection-permissions
     category: auth
     description: GitHub Connection の操作別権限、一般トークンからの管理操作の拒否、トークン失効を検証する
@@ -1546,6 +1553,13 @@ scenarios:
     parameters:
       live_session: true
       pool: ""
+  - id: api.settings.permissions
+    category: settings
+    description: Settings の権限分離、基底例外、本人、チーム、競合、失効を検証する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestSettingsPermissions
+    timeout: 2m
   - id: api.settings.secret-permissions
     category: settings
     description: Settings Secret の操作権限、本人・所属・越境、競合、失効、参照解除を検証する

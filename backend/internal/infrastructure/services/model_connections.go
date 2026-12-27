@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"github.com/takutakahashi/agentapi-proxy/internal/settingsaccess"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/pkg/modelprovider"
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
@@ -92,7 +93,7 @@ func (m *KubernetesSessionManager) prepareModelConnections(ctx context.Context, 
 			if m.settingsRepo == nil {
 				return fmt.Errorf("team settings unavailable")
 			}
-			exists, err := m.settingsRepo.Exists(ctx, team)
+			exists, err := m.settingsRepo.Exists(settingsaccess.Launch(ctx, team), team)
 			if err != nil || !exists {
 				return fmt.Errorf("selected team settings are not configured")
 			}
@@ -125,12 +126,12 @@ func (m *KubernetesSessionManager) prepareModelConnections(ctx context.Context, 
 		if owner == "" || m.settingsRepo == nil {
 			continue
 		}
-		exists, err := m.settingsRepo.Exists(ctx, owner)
+		exists, err := m.settingsRepo.Exists(settingsaccess.Launch(ctx, owner), owner)
 		if err != nil {
 			return fmt.Errorf("failed to read connection settings")
 		}
 		if exists {
-			settings, err := m.settingsRepo.FindByName(ctx, owner)
+			settings, err := m.settingsRepo.FindByName(settingsaccess.Launch(ctx, owner), owner)
 			if err != nil {
 				return fmt.Errorf("failed to read connection settings")
 			}
@@ -172,7 +173,7 @@ func (m *KubernetesSessionManager) prepareModelConnections(ctx context.Context, 
 			if m.settingsRepo == nil || profileOwner == "" {
 				return fmt.Errorf("compatible API settings are unavailable")
 			}
-			settings, err := m.settingsRepo.FindByName(ctx, profileOwner)
+			settings, err := m.settingsRepo.FindByName(settingsaccess.Launch(ctx, profileOwner), profileOwner)
 			if err != nil || settings == nil {
 				return fmt.Errorf("compatible API settings are unavailable")
 			}

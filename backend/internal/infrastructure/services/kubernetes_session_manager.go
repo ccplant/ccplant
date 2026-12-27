@@ -29,10 +29,12 @@ import (
 	coreRunner "github.com/takutakahashi/agentapi-proxy/internal/core/sessionrunner"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	infrasessionallocation "github.com/takutakahashi/agentapi-proxy/internal/infrastructure/sessionallocation"
+	"github.com/takutakahashi/agentapi-proxy/internal/settingsaccess"
 	personalapikey "github.com/takutakahashi/agentapi-proxy/internal/usecases/personal_api_key"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/pkg/acp"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
+	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
 	"github.com/takutakahashi/agentapi-proxy/pkg/config"
 	"github.com/takutakahashi/agentapi-proxy/pkg/logger"
 	"github.com/takutakahashi/agentapi-proxy/pkg/modelprovider"
@@ -628,7 +630,7 @@ func (m *KubernetesSessionManager) resolveAutoSuspendPolicy(ctx context.Context,
 		if req.Scope == entities.ScopeTeam && req.TeamID != "" {
 			settingsName = req.TeamID
 		}
-		settings, err := m.settingsRepo.FindByName(ctx, settingsName)
+		settings, err := m.settingsRepo.FindByName(settingsaccess.Launch(ctx, settingsName), settingsName)
 		if err == nil && settings.AutoSuspend() != nil {
 			policy := settings.AutoSuspend()
 			if !policy.Enabled {
@@ -4103,7 +4105,7 @@ func (m *KubernetesSessionManager) defaultAgentTypeForRequest(ctx context.Contex
 		settingsName = req.UserID
 	}
 	if settingsName != "" && m.settingsRepo != nil {
-		settings, err := m.settingsRepo.FindByName(ctx, settingsName)
+		settings, err := m.settingsRepo.FindByName(settingsaccess.Launch(ctx, settingsName), settingsName)
 		if err != nil {
 			log.Printf("[K8S_SESSION] Warning: failed to read default agent type for %s: %v", settingsName, err)
 		} else if agentType := settings.DefaultAgentType(); agentType != "" {
@@ -8503,7 +8505,7 @@ func (m *KubernetesSessionManager) applyProfileSecretProjections(
 		stored, loaded := settingsCache[ref.SettingsName]
 		if !loaded {
 			var err error
-			stored, err = m.settingsRepo.FindByName(ctx, ref.SettingsName)
+			stored, err = m.settingsRepo.FindByName(settingsaccess.Launch(ctx, ref.SettingsName), ref.SettingsName)
 			if err != nil {
 				log.Printf("[K8S_SESSION] Warning: failed to resolve profile Secret projections for session %s: %v", sessionID, err)
 			}
@@ -8627,7 +8629,7 @@ func (m *KubernetesSessionManager) setTeamGitHubInstallationToken(
 		return
 	}
 
-	teamSettings, err := m.settingsRepo.FindByName(ctx, req.TeamID)
+	teamSettings, err := m.settingsRepo.FindByName(settingsaccess.Launch(ctx, req.TeamID), req.TeamID)
 	if err != nil {
 		return
 	}
@@ -8872,10 +8874,16 @@ func (m *KubernetesSessionManager) deleteOneshotSettingsSecret(ctx context.Conte
 
 // readSettingsPatch reads the settings.json from an agentapi-settings-* Secret
 // and returns it as a SettingsPatch. Returns nil if the secret does not exist or cannot be parsed.
-func (m *KubernetesSessionManager) readSettingsPatch(ctx context.Context, secretName string) *settingspatch.SettingsPatch {
+func (m *KubernetesSessionManager) readSettingsPatch(ctx context.Context, secretName, owner string) *settingspatch.SettingsPatch {
 	client, namespace := m.client, m.namespace
 	if m.settingsSecretClient != nil {
 		client, namespace = m.settingsSecretClient, m.settingsSecretNamespace
+	}
+	if !settingsaccess.Allows(ctx, owner) {
+		return nil
+	}
+	if owner == "base" {
+		ctx = authzscope.WithBaseSettingsRead(ctx, namespace, secretName)
 	}
 	secret, err := client.CoreV1().Secrets(namespace).Get(ctx, secretName, metav1.GetOptions{})
 	if err != nil {
@@ -8886,6 +8894,25 @@ func (m *KubernetesSessionManager) readSettingsPatch(ctx context.Context, secret
 	}
 	data, ok := secret.Data["settings.json"]
 	if !ok {
+		return nil
+	}
+	var doc struct {
+		Name string `json:"name"`
+	}
+	if json.Unmarshal(data, &doc) != nil {
+		return nil
+	}
+	label := secret.Labels["agentapi.proxy/settings-name"]
+	// Unmanaged launch patches predate JSON ownership. A selected org/slug
+	// was stored as org-slug. Never use this compatibility path for managed
+	// Settings or to override explicit ownership.
+	if doc.Name == "" && label == "" && secret.Labels["agentapi.proxy/settings"] != "true" {
+		legacyKey := strings.Replace(owner, "/", "-", 1)
+		if owner == "base" || (legacyKey == sanitizeSecretName(owner) && secret.Name == "agentapi-settings-"+legacyKey) {
+			doc.Name = owner
+		}
+	}
+	if settingsaccess.StoredName(doc.Name, label, secret.Annotations) != owner || label != "" && label != sanitizeLabelValue(owner) {
 		return nil
 	}
 	patch, err := settingspatch.FromJSON(data)
@@ -8935,11 +8962,14 @@ func (m *KubernetesSessionManager) readLegacyBaseMCPPatch(ctx context.Context, s
 // The repository is responsible for storage details such as encrypted_env_vars, so
 // session startup receives plaintext values before merge/materialize.
 func (m *KubernetesSessionManager) readSettingsPatchByName(ctx context.Context, settingsName string) *settingspatch.SettingsPatch {
-	if settingsName == "" {
+	if settingsName != "base" {
+		ctx = settingsaccess.Launch(ctx, settingsName)
+	}
+	if !settingsaccess.Allows(ctx, settingsName) {
 		return nil
 	}
 	secretName := fmt.Sprintf("agentapi-settings-%s", sanitizeSecretName(settingsName))
-	rawPatch := m.readSettingsPatch(ctx, secretName)
+	rawPatch := m.readSettingsPatch(ctx, secretName, settingsName)
 	if m.settingsRepo == nil {
 		return rawPatch
 	}
@@ -9047,9 +9077,9 @@ func (m *KubernetesSessionManager) resolveSettings(
 	if m.k8sConfig.SettingsBaseSecret != "" {
 		var base *settingspatch.SettingsPatch
 		if m.k8sConfig.SettingsBaseSecret == "agentapi-settings-base" {
-			base = m.readSettingsPatchByName(ctx, "base")
+			base = m.readSettingsPatchByName(settingsaccess.Base(ctx), "base")
 		} else {
-			base = m.readSettingsPatch(ctx, m.k8sConfig.SettingsBaseSecret)
+			base = m.readSettingsPatch(settingsaccess.Base(ctx), m.k8sConfig.SettingsBaseSecret, "base")
 		}
 		if base != nil {
 			layers = append(layers, *base)
@@ -9152,7 +9182,7 @@ func (m *KubernetesSessionManager) resolvePreferredTeamID(ctx context.Context, r
 	userPatch := m.readSettingsPatchByName(ctx, req.UserID)
 	if userPatch == nil {
 		userSecretName := fmt.Sprintf("agentapi-settings-%s", sanitizeSecretName(req.UserID))
-		userPatch = m.readSettingsPatch(ctx, userSecretName)
+		userPatch = m.readSettingsPatch(settingsaccess.Launch(ctx, req.UserID), userSecretName, req.UserID)
 	}
 	if userPatch == nil || userPatch.PreferredTeamID == "" {
 		return ""

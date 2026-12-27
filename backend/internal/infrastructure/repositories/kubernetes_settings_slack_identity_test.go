@@ -10,6 +10,7 @@ import (
 	"github.com/labstack/echo/v4"
 	"github.com/stretchr/testify/require"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"github.com/takutakahashi/agentapi-proxy/internal/settingsaccess"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/slackidentity"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/config"
@@ -43,14 +44,14 @@ func TestSlackChallengeConsumeIsSingleUse(t *testing.T) {
 	repo := NewKubernetesSettingsRepository(fake.NewSimpleClientset(), "default")
 	code := issueChallenge(t, repo, "owner")
 	ctx := t.Context()
-	stale, err := repo.FindByName(ctx, "owner")
+	stale, err := repo.FindByName(settingsaccess.Launch(ctx, "owner"), "owner")
 	require.NoError(t, err)
 	_, err = slackidentity.Complete(ctx, repo, "T1", "U1", code)
 	require.NoError(t, err)
-	require.NoError(t, repo.Save(ctx, stale))
+	require.Error(t, repo.Save(settingsWriteRequest(t, stale), stale))
 	_, err = slackidentity.Complete(ctx, repo, "T1", "U1", code)
 	require.Error(t, err)
-	stored, err := repo.FindByName(ctx, "owner")
+	stored, err := repo.FindByName(settingsaccess.Launch(ctx, "owner"), "owner")
 	require.NoError(t, err)
 	require.Nil(t, stored.SlackChallenge())
 	require.Equal(t, "dm_verified", stored.SlackIdentity().Assurance)
@@ -68,7 +69,7 @@ func TestVerifiedSlackIdentityHasOneGlobalOwner(t *testing.T) {
 	owner, err := repo.ResolveVerifiedSlackIdentity(ctx, "managed", "T1", "U1")
 	require.NoError(t, err)
 	require.Equal(t, "owner-a", owner)
-	s, err := repo.FindByName(ctx, owner)
+	s, err := repo.FindByName(settingsaccess.Launch(ctx, owner), owner)
 	require.NoError(t, err)
 	stale := *s
 	grant, ok := auth.AuthorizeSlackIdentity[auth.SlackUnlink](ctx, s)
@@ -78,8 +79,8 @@ func TestVerifiedSlackIdentityHasOneGlobalOwner(t *testing.T) {
 	s.SetSlackIdentity(nil)
 	require.NoError(t, repo.SaveSlackIdentity(ctx, s, change))
 	require.Error(t, repo.SaveSlackIdentity(ctx, s, change))
-	require.NoError(t, repo.Save(ctx, &stale))
-	fresh, err := repo.FindByName(ctx, owner)
+	require.Error(t, repo.Save(settingsWriteRequest(t, &stale), &stale))
+	fresh, err := repo.FindByName(settingsaccess.Launch(ctx, owner), owner)
 	require.NoError(t, err)
 	require.Nil(t, fresh.SlackIdentity())
 	_, err = slackidentity.Complete(ctx, repo, "T1", "U1", b)
@@ -87,4 +88,19 @@ func TestVerifiedSlackIdentityHasOneGlobalOwner(t *testing.T) {
 	owner, err = repo.ResolveVerifiedSlackIdentity(ctx, "managed", "T1", "U1")
 	require.NoError(t, err)
 	require.Equal(t, "owner-b", owner)
+}
+
+func settingsWriteRequest(t *testing.T, s *entities.Settings) context.Context {
+	t.Helper()
+	ctx := slackRequest(t, s.Name())
+	g, ok := auth.AuthorizeSettings(ctx, s.Name(), entities.PermissionSettingsWrite)
+	require.True(t, ok)
+	return g.Observe(s).Bind(ctx)
+}
+func settingsDeleteRequest(t *testing.T, s *entities.Settings) context.Context {
+	t.Helper()
+	ctx := slackRequest(t, s.Name())
+	g, ok := auth.AuthorizeSettings(ctx, s.Name(), entities.PermissionSettingsDelete)
+	require.True(t, ok)
+	return g.Observe(s).Bind(ctx)
 }

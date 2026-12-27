@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"github.com/takutakahashi/agentapi-proxy/internal/settingsaccess"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/pkg/agentpolicy"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
@@ -240,6 +241,9 @@ func (c *SessionProfileController) CreateSessionProfile(ctx echo.Context) error 
 	if err := validateSessionProfileConfig(config); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 	}
+	if !auth.AllowsGitHubReference(ctx.Request().Context(), nil, config.Params()) {
+		return echo.ErrForbidden
+	}
 	profile.SetConfig(config)
 
 	if err := c.checkPolicyAssignment(ctx, profile); err != nil {
@@ -307,7 +311,7 @@ func (c *SessionProfileController) ListSessionProfiles(ctx echo.Context) error {
 			group.Go(func() error {
 				// Settings are optional here: preserve the existing behavior where a
 				// missing/unavailable preference record simply enables no team profiles.
-				settings, _ = c.settingsRepo.FindByName(groupCtx, userID)
+				settings, _ = c.settingsRepo.FindByName(settingsaccess.Profile(groupCtx, userID), userID)
 				return nil
 			})
 		}
@@ -365,11 +369,11 @@ func listEnabledTeamSessionProfiles(
 	if profileRepo == nil || settingsRepo == nil || userID == "" || len(teamIDs) == 0 {
 		return nil, nil
 	}
-	exists, err := settingsRepo.Exists(ctx, userID)
+	exists, err := settingsRepo.Exists(settingsaccess.Profile(ctx, userID), userID)
 	if err != nil || !exists {
 		return nil, err
 	}
-	settings, err := settingsRepo.FindByName(ctx, userID)
+	settings, err := settingsRepo.FindByName(settingsaccess.Profile(ctx, userID), userID)
 	if err != nil || settings == nil {
 		return nil, err
 	}
@@ -469,7 +473,7 @@ func (c *SessionProfileController) PreviewSessionProfile(ctx echo.Context) error
 		if scope == entities.ScopeTeam && resolvedTeamID != "" {
 			settingsName = resolvedTeamID
 		}
-		settings, err := c.settingsRepo.FindByName(ctx.Request().Context(), settingsName)
+		settings, err := c.settingsRepo.FindByName(settingsaccess.Profile(ctx.Request().Context(), settingsName), settingsName)
 		if err == nil && settings != nil && settings.DefaultSessionProfileID() != "" {
 			defaultID := settings.DefaultSessionProfileID()
 			for _, p := range profiles {
@@ -583,7 +587,10 @@ func (c *SessionProfileController) RollbackSessionProfile(ctx echo.Context) erro
 		return echo.NewHTTPError(http.StatusNotFound, "session profile version not found")
 	}
 	target.SetOwnership(profile.Scope(), profile.UserID(), profile.TeamID())
-	targetConfig := target.Config()
+	previousConfig, targetConfig := profile.Config(), target.Config()
+	if !auth.AllowsGitHubReference(ctx.Request().Context(), previousConfig.Params(), targetConfig.Params()) {
+		return echo.ErrForbidden
+	}
 	if err := c.validateSourceSessionProfile(ctx.Request().Context(), user, target, targetConfig); err != nil {
 		return err
 	}
@@ -750,6 +757,9 @@ func (c *SessionProfileController) UpdateSessionProfile(ctx echo.Context) error 
 		}
 		if err := c.validateProfileSecretReferences(ctx.Request().Context(), profile, &config, &previous); err != nil {
 			return err
+		}
+		if !auth.AllowsGitHubReference(ctx.Request().Context(), previous.Params(), config.Params()) {
+			return echo.ErrForbidden
 		}
 		if err := applyProfileConnections(&config, profile.Config(), *req.Config); err != nil {
 			return echo.NewHTTPError(http.StatusBadRequest, err.Error())
@@ -1181,7 +1191,7 @@ func (c *SessionProfileController) validateProfileSecretReferences(ctx context.C
 		return echo.NewHTTPError(http.StatusForbidden, "settings secret use denied")
 	}
 	canDetach := previous != nil && entities.SlackPostingSettingsOwner(profile, *previous) == owner
-	settings, err := c.settingsRepo.FindByName(ctx, owner)
+	settings, err := c.settingsRepo.FindByName(settingsaccess.Profile(ctx, owner), owner)
 	if err != nil {
 		if !canDetach || !errors.Is(err, repositories.ErrSettingsNotFound) {
 			return echo.NewHTTPError(http.StatusBadRequest, "referenced settings secrets were not found")

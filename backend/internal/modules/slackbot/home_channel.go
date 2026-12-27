@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"github.com/takutakahashi/agentapi-proxy/internal/settingsaccess"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 )
 
@@ -24,7 +25,7 @@ func resolveSlackHomeSettings(ctx context.Context, repo repositories.SettingsRep
 		if err != nil {
 			return nil, err
 		}
-		settings, err := repo.FindByName(ctx, owner)
+		settings, err := repo.FindByName(settingsaccess.Slack(ctx, owner), owner)
 		if err != nil {
 			return nil, err
 		}
@@ -33,7 +34,7 @@ func resolveSlackHomeSettings(ctx context.Context, repo repositories.SettingsRep
 		}
 		return nil, fmt.Errorf("Slack home channel is not enabled")
 	}
-	all, err := repo.List(ctx)
+	all, err := repo.List(settingsaccess.HomeIndex(ctx))
 	if err != nil {
 		return nil, err
 	}

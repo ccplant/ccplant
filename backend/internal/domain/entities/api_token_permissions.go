@@ -36,6 +36,7 @@ func (u *User) TokenDelegationCheck() func(Permission) bool {
 	frozen.permissions = slices.Clone(u.permissions)
 	frozen.profileDefaults = slices.Clone(u.profileDefaults)
 	frozen.storageDefaults = slices.Clone(u.storageDefaults)
+	frozen.settingsDefaults = slices.Clone(u.settingsDefaults)
 	frozen.userFileDefaults = slices.Clone(u.userFileDefaults)
 	frozen.shareDefaults = slices.Clone(u.shareDefaults)
 	frozen.codexDefaults = slices.Clone(u.codexDefaults)

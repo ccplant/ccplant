@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/takutakahashi/agentapi-proxy/internal/settingsaccess"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	corev1 "k8s.io/api/core/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
@@ -52,7 +53,7 @@ func (r *SlackChannelResolver) GetSettingsSecretValue(ctx context.Context, setti
 	if r.settingsRepo == nil {
 		return "", fmt.Errorf("settings repository is not configured")
 	}
-	settings, err := r.settingsRepo.FindByName(ctx, settingsName)
+	settings, err := r.settingsRepo.FindByName(settingsaccess.Slack(ctx, settingsName), settingsName)
 	if err != nil {
 		return "", fmt.Errorf("failed to load settings secret: %w", err)
 	}

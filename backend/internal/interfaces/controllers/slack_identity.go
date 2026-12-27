@@ -7,6 +7,7 @@ import (
 
 	"github.com/labstack/echo/v4"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"github.com/takutakahashi/agentapi-proxy/internal/settingsaccess"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/urlutil"
@@ -27,7 +28,7 @@ func (c *SettingsController) GetSlackIdentity(ctx echo.Context) error {
 	if _, ok := auth.AuthorizeSlackIdentity[auth.SlackRead](request, entities.NewSettings(name)); !ok {
 		return echo.ErrForbidden
 	}
-	settings, err := c.repo.FindByName(request, name)
+	settings, err := c.repo.FindByName(settingsaccess.Slack(request, name), name)
 	if err != nil || settings.Name() != name {
 		return echo.ErrNotFound
 	}
@@ -47,7 +48,7 @@ func (c *SettingsController) PutSlackIdentity(ctx echo.Context) error {
 	if err := ctx.Bind(&req); err != nil || req.SlackIdentity == nil && req.SlackHomeChannelEnabled == nil {
 		return echo.ErrBadRequest
 	}
-	settings, err := c.repo.FindByName(request, name)
+	settings, err := c.repo.FindByName(settingsaccess.Slack(request, name), name)
 	if errors.Is(err, repositories.ErrSettingsNotFound) {
 		settings = entities.NewSettings(name)
 	} else if err != nil {

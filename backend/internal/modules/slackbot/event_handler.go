@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/takutakahashi/agentapi-proxy/internal/core/configrender"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"github.com/takutakahashi/agentapi-proxy/internal/settingsaccess"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	sessionuc "github.com/takutakahashi/agentapi-proxy/internal/usecases/session"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/slackidentity"
@@ -247,7 +248,7 @@ func (h *SlackBotEventHandler) memberIdentityAllowed(ctx context.Context, bot *e
 	if bot == nil {
 		return false
 	}
-	settings, err := h.settingsRepo.FindByName(ctx, bot.UserID())
+	settings, err := h.settingsRepo.FindByName(settingsaccess.Slack(ctx, bot.UserID()), bot.UserID())
 	if err != nil || settings.SlackIdentity() == nil {
 		return false
 	}

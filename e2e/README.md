@@ -22,6 +22,8 @@
 `api.auth.personal-api-key-permissions` は一時個人トークンで個人 API キーのメタデータ取得と発行の権限が分かれていること、キー本体がメタデータに含まれないこと、トークン削除後は認証が拒否されることを確認します。個人 API キー自体は発行しません。
 `api.auth.personal-api-key-lifecycle` は個人キーの並行発行、チーム越境の拒否、失効、再発行を確認します。個人キーがコピー済みの専用 PR Preview では、破棄予定の環境の完全なリリースバージョンを `E2E_PARAM_DISPOSABLE_PREVIEW_VERSION` で指定します。API の PR 番号と稼働中のバージョンを照合してからコピーを失効させます。テスト用キー・トークン・チームは終了時に削除または失効します。
 
+`api.settings.permissions` は本人・基底設定を参照し、一時チームの設定のみを保存・削除して、専用権限、越境拒否、失効、古い ETag の拒否を検証する。
+
 `api.settings.secret-permissions` は個人・チームの一時トークン、プロファイルと Secret を作成し、操作別権限、越境拒否、更新競合、トークン失効、削除と参照解除の両権限を確認します。終了時に作成した Secret、プロファイル、トークン、チームを削除します。
 
 `api.settings.profile-secret-detach` は一時トークンの settings_secret:delete のみでは削除が拒否され、session_profile:secret_detach を加えると個人 Settings Secret の削除で、Session Profile の通常の Secret、互換 API、Slack 投稿の参照が解除され、別の Secret を保持したまま編集できることを確認します。検証用の Secret とプロファイルは終了時に削除し、外部サービスには接続しません。
@@ -73,6 +75,8 @@
 `api.auth.addon-permissions` は専用 Preview の API origin（https://ccplant-api-pr-番号.fly.dev） を addon_manifest_origin に指定し、一時チームとトークンで承認・実行・失効と越境拒否を検証します。同一 origin を使うシステム Addon テストは順番に実行してください。
 
 `api.auth.sandbox-domain-permissions` は、一時ポリシーと個人トークンで観測結果の読み取りと除外リストの更新の分離、旧権限だけの新規トークンの拒否、失効を確認します。失効済みトークンと有効な主体で同時に置換し、有効な一方の一覧だけが残ることも確認します。作成したポリシーとトークンは削除します。`api.auth.sandbox-domain-team-scope` は一時チームとチームトークンを作成し、所属チームからの取得・更新と、別チームからの拒否を確認します。`api.auth.sandbox-domain-policy-transfer` は個人ポリシーの集計をチーム移譲の前後で照合し、dry-run で移譲されないことと親ポリシー削除後の取得拒否を検証します。
+
+`api.auth.github-connection-grant` は専用 pool で一時的なテスト接続を作り、管理・利用の分離、dry-run、失効を確認します。外部認証は行いません。
 
 `api.auth.github-connection-permissions` は管理者の認証で一時個人トークンを発行し、操作別の一覧権限、新規トークンでの旧権限の拒否、管理者専用操作の拒否、トークン失効を確認します。GitHub への接続は行わず、一時トークンは削除します。
 

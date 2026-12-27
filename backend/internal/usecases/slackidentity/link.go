@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"github.com/takutakahashi/agentapi-proxy/internal/settingsaccess"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 )
 
@@ -57,7 +58,7 @@ func Complete(ctx context.Context, repo repositories.SettingsRepository, workspa
 	if ctx.Err() != nil || len(normalized) != 16 || workspaceID == "" || memberID == "" {
 		return "", ErrInvalidCode
 	}
-	all, err := repo.List(ctx)
+	all, err := repo.List(settingsaccess.ChallengeIndex(ctx))
 	if err != nil {
 		return "", fmt.Errorf("list Slack link challenges: %w", err)
 	}
