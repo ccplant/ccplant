@@ -736,3 +736,16 @@ func TestSettingsLegacyResolution(t *testing.T) {
 		})
 	}
 }
+
+func TestSlackPostingSettingsVersionSurvivesDefaultAgentRead(t *testing.T) {
+	r := NewKubernetesSettingsRepository(fake.NewSimpleClientset(), "test")
+	s := entities.NewSettings("owner")
+	s.SetDefaultAgentType("pi")
+	require.NoError(t, r.Save(settingsWriteRequest(t, s), s))
+	ctx := settingsaccess.Slack(t.Context(), s.Name())
+	for range 2 {
+		got, err := r.FindByName(ctx, s.Name())
+		require.NoError(t, err)
+		require.Equal(t, s.UpdatedAt().UnixNano(), got.UpdatedAt().UnixNano())
+	}
+}

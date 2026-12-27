@@ -81,8 +81,9 @@ func testSlackBotOfflineDelivery(t *testing.T, verifyReplay, verifySharedCredent
 	c := client(t)
 	name := apitest.UniqueName()
 	channelName := "slackbot-" + name
-	replyMarker := name + "-relay-reply"
-	firstReplyMarker := name + "-first-reply"
+	// Independent nonces prevent a replayed first answer satisfying the second turn.
+	replyMarker := strings.TrimPrefix(apitest.UniqueName(), "e2e-")
+	firstReplyMarker := strings.TrimPrefix(name, "e2e-")
 	rootTS := fmt.Sprintf("%d.000001", time.Now().Unix())
 	searchPath := "/search?scope=user&tag.e2e_run=" + url.QueryEscape(name)
 	var botPath string
@@ -163,6 +164,11 @@ func testSlackBotOfflineDelivery(t *testing.T, verifyReplay, verifySharedCredent
 			// SlackBot fallback overriding the authoritative profile resolution.
 		},
 	}
+	if verifyReplay {
+		// Worker SSE requires an active bot. No App token means this fixture
+		// cannot establish a Slack Socket Mode connection during the replay.
+		delete(botConfig, "app_token")
+	}
 	if verifySharedCredential {
 		var user struct {
 			PrincipalID string `json:"principal_id"`
@@ -226,16 +232,21 @@ func testSlackBotOfflineDelivery(t *testing.T, verifyReplay, verifySharedCredent
 	}
 	waitForSessionStatus(t, c, name, sessionID, 4*time.Minute, "active", "running", "stable")
 	waitForSingleRunningOwner(t, c, sessionID, pool, 90*time.Second)
+	waitForSlackBotRouteReply(t, c, sessionID, firstReplyMarker, 3*time.Minute)
 	if verifyReplay {
 		if first.RelayCursor == nil || *first.RelayCursor != "-1" {
 			t.Fatal("new SlackBot session did not request replay from the beginning")
 		}
-		waitForSlackBotRouteReply(t, c, sessionID, firstReplyMarker, 3*time.Minute)
 		query := url.Values{
 			"slackbot_id": {created.ID}, "channel": {"C-E2E"}, "thread_ts": {rootTS},
 			"workspace_id": {"T-E2E"}, "member_id": {"U-E2E"},
 		}
+		events := "/internal/slack-worker/sessions/" + url.PathEscape(sessionID) + "/events?" + query.Encode()
+		requestSlackWorker(t, c, workerToken, http.MethodGet, events, nil, nil, http.StatusForbidden)
+		request(t, c, http.MethodPut, botPath, map[string]string{"status": "active"}, nil, http.StatusOK)
 		waitForSlackBotReplayedReply(t, c, sessionID, query, workerToken, *first.RelayCursor, firstReplyMarker)
+		request(t, c, http.MethodPut, botPath, map[string]string{"status": "paused"}, nil, http.StatusOK)
+		requestSlackWorker(t, c, workerToken, http.MethodGet, events, nil, nil, http.StatusForbidden)
 	}
 
 	secondTS := fmt.Sprintf("%d.000002", time.Now().Unix())
@@ -243,18 +254,11 @@ func testSlackBotOfflineDelivery(t *testing.T, verifyReplay, verifySharedCredent
 	if second.DryRun || second.Decision != "create_or_reuse" {
 		t.Fatalf("reused offline delivery was not admitted: %+v", second)
 	}
-	if verifyReplay && second.Session == nil {
-		// When ingress finds the thread assignment, it sends directly to that
-		// session. The simulator records the send without invoking /start.
-		if !slices.Contains(second.SideEffects, "send_message_to_session") {
-			t.Fatalf("offline delivery did not route to the assigned thread: %+v", second)
-		}
-	} else {
-		if second.Session == nil || second.Session.ID != sessionID || !second.Session.Reused {
-			t.Fatalf("offline delivery did not reuse session %q: %+v", sessionID, second.Session)
-		}
-		waitForSlackBotRouteReply(t, c, sessionID, replyMarker, 3*time.Minute)
+	// With the bot paused again, a recorded side effect alone is not a reply.
+	if second.Session == nil || second.Session.ID != sessionID || !second.Session.Reused {
+		t.Fatal("offline delivery did not reuse the original session")
 	}
+	waitForSlackBotRouteReply(t, c, sessionID, replyMarker, 3*time.Minute)
 	if verifyReplay && (second.RelayCursor == nil || *second.RelayCursor != "") {
 		t.Fatal("reused SlackBot session should subscribe without replaying its history")
 	}
