@@ -14,6 +14,16 @@
       "description": "Current server"
     }
   ],
+  "x-ccplant-acp-runtime": {
+    "description": "Direct acp-server HTTP contract when --negotiate-protocol selects v2.",
+    "paths": {
+      "/session": { "get": { "description": "Session ID, raw initialize and baseline results, current raw foreground state or null, closed flag, and latest committed sequence." } },
+      "/status": { "get": { "description": "Latest ACP foreground state or unknown." } },
+      "/messages": { "get": { "description": "Ordered raw JSON-RPC notifications for the current transcript, including runtime session/baseline and session/closed notifications." } },
+      "/sse": { "get": { "description": "Ordered notifications with persistent numeric IDs. Last-Event-ID resumes strictly after that sequence." } },
+      "/rpc": { "post": { "description": "Native JSON-RPC calls scoped to the current session. session/load requests full v2 resume replay. A successful fork switches the active session." } }
+    }
+  },
   "paths": {
     "/admin/audit-events": {
       "get": {
