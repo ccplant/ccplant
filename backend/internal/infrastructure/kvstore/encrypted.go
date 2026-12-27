@@ -427,6 +427,9 @@ type envelopeJSON struct {
 }
 
 func (s *encryptedStore) seal(ctx context.Context, record *Record) ([]byte, error) {
+	if guard, ok := s.backend.(interface{ validDocument(Record) bool }); ok && !guard.validDocument(*record) {
+		return nil, errRetiredTask
+	}
 	actualLabels, err := documentLabels(record.Kind, record.Value)
 	if err != nil {
 		return nil, fmt.Errorf("extract KV document labels: %w", err)
@@ -527,6 +530,10 @@ func (s *encryptedStore) open(ctx context.Context, record *Record) error {
 		return ErrDecrypt
 	}
 	record.Value = plaintext
+	if guard, ok := s.backend.(interface{ validDocument(Record) bool }); ok && !guard.validDocument(*record) {
+		clear(plaintext)
+		return errRetiredTask
+	}
 	return nil
 }
 
