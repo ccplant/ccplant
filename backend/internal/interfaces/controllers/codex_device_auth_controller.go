@@ -125,14 +125,21 @@ type subjectWorkloadAvailability interface {
 	AvailableForSubject(context.Context, sessionrunnercore.Subject) bool
 }
 
+func (c *CodexDeviceAuthController) authorizeAttempt(ctx context.Context, codexOp, antigravityOp entities.Permission, owner, id, scope, credential, manager string) (context.Context, bool) {
+	if c.antigravity {
+		return auth.AuthorizeAntigravity(ctx, antigravityOp, owner, id, scope, credential, manager)
+	}
+	return auth.AuthorizeCodex(ctx, codexOp, owner, id, scope, credential, manager)
+}
+
 func (c *CodexDeviceAuthController) GetConfig(ctx echo.Context) error {
 	if auth.GetUserFromContext(ctx) == nil {
 		return echo.NewHTTPError(http.StatusUnauthorized, "Authentication required")
 	}
-	if !c.antigravity {
+	{
 		user := auth.GetUserFromContext(ctx)
 		subject := deviceAuthSubject(user, StartDeviceAuthRequest{Scope: ctx.QueryParam("scope"), TeamID: ctx.QueryParam("team_id")})
-		if _, ok := auth.AuthorizeCodex(ctx.Request().Context(), entities.PermissionCodexConfig, string(user.ID()), "", string(subject.Type), subject.ID, ""); !ok {
+		if _, ok := c.authorizeAttempt(ctx.Request().Context(), entities.PermissionCodexConfig, entities.PermissionAntigravityConfig, string(user.ID()), "", string(subject.Type), subject.ID, ""); !ok {
 			return echo.ErrForbidden
 		}
 	}
@@ -169,7 +176,7 @@ func (c *CodexDeviceAuthController) StartDeviceAuth(ctx echo.Context) error {
 	subject := deviceAuthSubject(user, req)
 	manager := strings.TrimSpace(req.ManagerID)
 	authorize := func() (context.Context, bool) {
-		return auth.AuthorizeCodex(ctx.Request().Context(), entities.PermissionCodexCreate, string(user.ID()), "", string(subject.Type), credentialName, manager)
+		return c.authorizeAttempt(ctx.Request().Context(), entities.PermissionCodexCreate, entities.PermissionAntigravityCreate, string(user.ID()), "", string(subject.Type), credentialName, manager)
 	}
 	if _, ok := authorize(); !ok {
 		return echo.ErrForbidden
@@ -194,7 +201,7 @@ func (c *CodexDeviceAuthController) StartDeviceAuth(ctx echo.Context) error {
 		if !req.Replace {
 			return echo.NewHTTPError(http.StatusConflict, "Codex device auth is already in progress")
 		}
-		cancel, ok := auth.AuthorizeCodex(ctx.Request().Context(), entities.PermissionCodexCancel, string(user.ID()), prior.ID, "", "", "")
+		cancel, ok := c.authorizeAttempt(ctx.Request().Context(), entities.PermissionCodexCancel, entities.PermissionAntigravityCancel, string(user.ID()), prior.ID, "", "", "")
 		if !ok || prior.UserID != string(user.ID()) || prior.ManagerID != manager {
 			return echo.ErrForbidden
 		}
@@ -207,8 +214,12 @@ func (c *CodexDeviceAuthController) StartDeviceAuth(ctx echo.Context) error {
 	if err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to create device auth token")
 	}
-	attemptID := "cda-" + strings.ReplaceAll(uuid.NewString(), "-", "")
-	attempt := &deviceAuthAttempt{ID: attemptID, ManagerID: manager, Scope: string(subject.Type), UserID: string(user.ID()), CredentialName: credentialName, TokenHash: tokenHash, Status: codexauth.StatusStarting, ExpiresAt: time.Now().UTC().Add(deviceAuthTTL)}
+	prefix, provider, ttl := "cda-", "codex", deviceAuthTTL
+	if c.antigravity {
+		prefix, provider, ttl = "aga-", "antigravity", antigravityAuthTTL
+	}
+	attemptID := prefix + strings.ReplaceAll(uuid.NewString(), "-", "")
+	attempt := &deviceAuthAttempt{ID: attemptID, ManagerID: manager, Scope: string(subject.Type), UserID: string(user.ID()), CredentialName: credentialName, TokenHash: tokenHash, Status: codexauth.StatusStarting, ExpiresAt: time.Now().UTC().Add(ttl)}
 	start, ok = auth.BindCodexAttempt(start, durableAttempt(attempt))
 	if !ok || !auth.CodexCreateAllowed(start, durableAttempt(attempt)) {
 		return echo.ErrForbidden
@@ -227,10 +238,18 @@ func (c *CodexDeviceAuthController) StartDeviceAuth(ctx echo.Context) error {
 	c.attempts.Store(attemptID, attempt)
 	c.active.Store(credentialName, attemptID)
 	c.userLatest.Store(attempt.UserID, attemptID)
-	callbackURL, err := c.deviceAuthCallbackURL(ctx)
+	var callbackURL string
+	if c.antigravity {
+		callbackURL, err = antigravityCallbackURL(c.callbackBaseURL)
+	} else {
+		callbackURL, err = c.deviceAuthCallbackURL(ctx)
+	}
 	if err != nil {
 		log.Printf("[CODEX_DEVICE_AUTH] Failed to build callback URL for attempt %s: %v", attemptID, err)
 		_ = c.finishAttempt(context.WithoutCancel(start), attempt, codexauth.StatusFailed)
+		if c.antigravity {
+			return echo.NewHTTPError(http.StatusServiceUnavailable, err.Error())
+		}
 		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 	}
 
@@ -239,17 +258,20 @@ func (c *CodexDeviceAuthController) StartDeviceAuth(ctx echo.Context) error {
 		SubjectType: string(subject.Type), SubjectID: subject.ID,
 	}
 	workload.ManagerID = manager
-	workload.Provider = "codex"
+	workload.Provider = provider
 	if !auth.CodexDispatchAllowed(start, workload) {
 		return echo.ErrForbidden
 	}
 	log.Printf("[CODEX_DEVICE_AUTH] Launching workload for attempt %s", attemptID)
 	if err := c.launcher.StartCodexDeviceAuth(start, workload); err != nil {
-		log.Printf("[CODEX_DEVICE_AUTH] Failed to launch workload for attempt %s: %v", attemptID, err)
+		log.Printf("[AUTH_ATTEMPT] Failed to launch workload for attempt %s", attemptID)
 		_ = c.finishAttempt(context.WithoutCancel(start), attempt, codexauth.StatusFailed)
-		return echo.NewHTTPError(http.StatusServiceUnavailable, fmt.Sprintf("Failed to start Codex device auth: %v", err))
+		return echo.NewHTTPError(http.StatusServiceUnavailable, "Failed to start authentication workload")
 	}
 	log.Printf("[CODEX_DEVICE_AUTH] Workload accepted for attempt %s", attemptID)
+	if c.antigravity {
+		return ctx.JSON(http.StatusAccepted, antigravityResponse(attempt))
+	}
 	return ctx.JSON(http.StatusAccepted, responseForAttempt(attempt))
 }
 
@@ -266,21 +288,24 @@ func (c *CodexDeviceAuthController) GetAttempt(ctx echo.Context) error {
 		return echo.NewHTTPError(http.StatusUnauthorized, "Authentication required")
 	}
 	request := ctx.Request().Context()
-	if !c.antigravity {
-		bound, ok := auth.AuthorizeCodex(request, entities.PermissionCodexRead, string(user.ID()), ctx.Param("attemptId"), "", "", "")
+	{
+		bound, ok := c.authorizeAttempt(request, entities.PermissionCodexRead, entities.PermissionAntigravityRead, string(user.ID()), ctx.Param("attemptId"), "", "", "")
 		if !ok {
 			return echo.ErrForbidden
 		}
 		request = bound
 	}
 	attempt, ok := c.loadAttempt(request, ctx.Param("attemptId"))
-	if ok && !c.antigravity {
+	if ok {
 		request, ok = auth.BindCodexAttempt(request, durableAttempt(attempt))
 	}
 	if !ok || !user.OwnsResource(entities.UserID(attempt.UserID)) {
 		return echo.NewHTTPError(http.StatusNotFound, "Codex device auth attempt not found")
 	}
 	attempt = c.expireAttempt(request, attempt)
+	if c.antigravity {
+		return ctx.JSON(http.StatusOK, antigravityResponse(attempt))
+	}
 	return ctx.JSON(http.StatusOK, responseForAttempt(attempt))
 }
 
@@ -290,15 +315,15 @@ func (c *CodexDeviceAuthController) CancelAttempt(ctx echo.Context) error {
 		return echo.NewHTTPError(http.StatusUnauthorized, "Authentication required")
 	}
 	request := ctx.Request().Context()
-	if !c.antigravity {
-		bound, ok := auth.AuthorizeCodex(request, entities.PermissionCodexCancel, string(user.ID()), ctx.Param("attemptId"), "", "", "")
+	{
+		bound, ok := c.authorizeAttempt(request, entities.PermissionCodexCancel, entities.PermissionAntigravityCancel, string(user.ID()), ctx.Param("attemptId"), "", "", "")
 		if !ok {
 			return echo.ErrForbidden
 		}
 		request = bound
 	}
 	attempt, ok := c.loadAttempt(request, ctx.Param("attemptId"))
-	if ok && !c.antigravity {
+	if ok {
 		request, ok = auth.BindCodexAttempt(request, durableAttempt(attempt))
 	}
 	if !ok || !user.OwnsResource(entities.UserID(attempt.UserID)) {
@@ -447,11 +472,11 @@ func (c *CodexDeviceAuthController) recordResult(ctx echo.Context, attempt *devi
 	return status, c.releaseAttempt(ctx.Request().Context(), finished)
 }
 
-func (c *CodexDeviceAuthController) cleanupWorkload(id string, delay time.Duration) {
+func (c *CodexDeviceAuthController) cleanupWorkload(ctx context.Context, a *deviceAuthAttempt, delay time.Duration) {
 	if c.launcher != nil {
 		time.AfterFunc(delay, func() {
-			if err := c.launcher.CancelCodexDeviceAuth(context.Background(), id); err != nil {
-				log.Printf("Failed to clean auth workload for attempt %s: %v", id, err)
+			if err := c.cancelWorkload(ctx, a); err != nil {
+				log.Printf("Failed to clean auth workload for attempt %s: %v", a.ID, err)
 			}
 		})
 	}
@@ -475,7 +500,7 @@ func (c *CodexDeviceAuthController) authorizeWorker(ctx echo.Context) (*deviceAu
 	if !ok {
 		return nil, false
 	}
-	if !c.antigravity {
+	{
 		bound, valid := auth.BindCodexAttempt(ctx.Request().Context(), durableAttempt(attempt))
 		if !valid {
 			return nil, false
@@ -643,14 +668,14 @@ func (c *CodexDeviceAuthController) mutateAttempt(ctx context.Context, attempt *
 	attempt.mu.Lock()
 	defer attempt.mu.Unlock()
 	current := snapshotAttempt(attempt)
-	if !c.antigravity && !auth.CodexMutationAllowed(ctx, current) {
+	if !auth.CodexMutationAllowed(ctx, current) {
 		return nil, codexauth.ErrAttemptConflict
 	}
 	before := *current
 	if err := transition(current); err != nil {
 		return current, err
 	}
-	if !c.antigravity && !auth.CodexTransitionAllowed(ctx, &before, current) {
+	if !auth.CodexTransitionAllowed(ctx, &before, current) {
 		return nil, codexauth.ErrAttemptConflict
 	}
 	attempt.Status = current.Status
@@ -784,7 +809,7 @@ func (c *CodexDeviceAuthController) workerContext(ctx echo.Context, result bool)
 func (c *CodexDeviceAuthController) cancelWorkload(ctx context.Context, a *deviceAuthAttempt) error {
 	if bound, ok := c.launcher.(interface {
 		CancelBoundCodex(context.Context, string, string) error
-	}); ok && !c.antigravity {
+	}); ok {
 		return bound.CancelBoundCodex(ctx, a.ID, a.ManagerID)
 	}
 	return c.launcher.CancelCodexDeviceAuth(ctx, a.ID)

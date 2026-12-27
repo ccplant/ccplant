@@ -65,7 +65,8 @@ const (
 	apiTokenPermissionVersion            = 18
 	oneTimeSecretPermissionVersion       = 19
 	codexPermissionVersion               = 20
-	explicitAPITokenPermissionVersion    = codexPermissionVersion
+	antigravityPermissionVersion         = 21
+	explicitAPITokenPermissionVersion    = antigravityPermissionVersion
 )
 
 // apiTokenMetadataJSON is the JSON representation of token metadata stored in
@@ -402,6 +403,9 @@ func (r *KubernetesAPITokenRepository) fromSecret(secret *corev1.Secret) (*entit
 	if meta.PermissionVersion < codexPermissionVersion {
 		perms = entities.InheritLegacyCodexPermissions(perms)
 	}
+	if meta.PermissionVersion < antigravityPermissionVersion {
+		perms = entities.InheritLegacyAntigravityPermissions(perms)
+	}
 	var expiresAt *time.Time
 	if meta.ExpiresAt != nil {
 		t, err := time.Parse(time.RFC3339Nano, *meta.ExpiresAt)
@@ -445,6 +449,9 @@ func (r *KubernetesAPITokenRepository) fromSecret(secret *corev1.Secret) (*entit
 	}
 	if meta.PermissionVersion < codexPermissionVersion {
 		token.MarkLegacyCodexPermissions()
+	}
+	if meta.PermissionVersion < antigravityPermissionVersion {
+		token.MarkLegacyAntigravityPermissions()
 	}
 	token.SetRevision(secret.ResourceVersion)
 	if meta.PermissionVersion < apiTokenPermissionVersion {

@@ -59,29 +59,30 @@ const (
 
 // User represents a user domain entity
 type User struct {
-	namedAPIToken    bool
-	profileDefaults  []Permission
-	storageDefaults  []Permission
-	userFileDefaults []Permission
-	shareDefaults    []Permission
-	oneTimeDefaults  []Permission
-	codexDefaults    []Permission
-	id               UserID
-	userType         UserType
-	username         string
-	email            *string
-	displayName      *string
-	avatarURL        *string
-	status           UserStatus
-	roles            []Role
-	permissions      []Permission
-	envFile          string
-	createdAt        time.Time
-	lastUsedAt       *time.Time
-	githubInfo       *GitHubUserInfo
-	teamID           string // For service accounts only
-	resolvedTeamIDs  []string
-	teamsResolved    bool
+	namedAPIToken       bool
+	profileDefaults     []Permission
+	storageDefaults     []Permission
+	userFileDefaults    []Permission
+	shareDefaults       []Permission
+	oneTimeDefaults     []Permission
+	codexDefaults       []Permission
+	antigravityDefaults []Permission
+	id                  UserID
+	userType            UserType
+	username            string
+	email               *string
+	displayName         *string
+	avatarURL           *string
+	status              UserStatus
+	roles               []Role
+	permissions         []Permission
+	envFile             string
+	createdAt           time.Time
+	lastUsedAt          *time.Time
+	githubInfo          *GitHubUserInfo
+	teamID              string // For service accounts only
+	resolvedTeamIDs     []string
+	teamsResolved       bool
 }
 
 // Clone returns a request-local copy. Authentication services may cache User
@@ -225,6 +226,7 @@ func NewUser(id UserID, userType UserType, username string) *User {
 	user.refreshShareDefaults()
 	user.refreshOneTimeDefaults()
 	user.refreshCodexDefaults()
+	user.refreshAntigravityDefaults()
 	user.refreshUserFileDefaults()
 	return user
 }
@@ -249,6 +251,7 @@ func NewGitHubUser(id UserID, username, email string, githubInfo *GitHubUserInfo
 	user.refreshShareDefaults()
 	user.refreshOneTimeDefaults()
 	user.refreshCodexDefaults()
+	user.refreshAntigravityDefaults()
 	user.refreshUserFileDefaults()
 	return user
 }
@@ -272,6 +275,7 @@ func NewServiceAccountUser(id UserID, teamID string, permissions []Permission) *
 	user.refreshShareDefaults()
 	user.refreshOneTimeDefaults()
 	user.refreshCodexDefaults()
+	user.refreshAntigravityDefaults()
 	user.refreshUserFileDefaults()
 	return user
 }
@@ -394,6 +398,7 @@ func (u *User) SetPermissions(permissions []Permission) {
 	u.refreshShareDefaults()
 	u.refreshOneTimeDefaults()
 	u.refreshCodexDefaults()
+	u.refreshAntigravityDefaults()
 	u.refreshUserFileDefaults()
 }
 
@@ -411,6 +416,7 @@ func (u *User) AddPermission(permission Permission) {
 	u.refreshShareDefaults()
 	u.refreshOneTimeDefaults()
 	u.refreshCodexDefaults()
+	u.refreshAntigravityDefaults()
 	u.refreshUserFileDefaults()
 }
 
@@ -424,6 +430,7 @@ func (u *User) RemovePermission(permission Permission) {
 			u.refreshShareDefaults()
 			u.refreshOneTimeDefaults()
 			u.refreshCodexDefaults()
+			u.refreshAntigravityDefaults()
 			u.refreshUserFileDefaults()
 			return
 		}
@@ -478,6 +485,9 @@ func (u *User) HasPermission(permission Permission) bool {
 	}
 	if slices.Contains(CodexPermissions(), permission) {
 		return (!u.namedAPIToken && u.IsAdmin()) || slices.Contains(u.permissions, permission) || slices.Contains(u.codexDefaults, permission)
+	}
+	if slices.Contains(AntigravityPermissions(), permission) {
+		return (!u.namedAPIToken && u.IsAdmin()) || slices.Contains(u.permissions, permission) || slices.Contains(u.antigravityDefaults, permission)
 	}
 	if slices.Contains(TeamPermissions(), permission) {
 		return slices.Contains(u.permissions, permission) || (!u.namedAPIToken && slices.Contains(InheritLegacyTeamPermissions(u.permissions, u.IsAdmin()), permission))

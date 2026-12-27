@@ -51,6 +51,7 @@ func (u *User) MarkNamedAPIToken() {
 	u.shareDefaults = nil
 	u.oneTimeDefaults = nil
 	u.codexDefaults = nil
+	u.antigravityDefaults = nil
 	u.storageDefaults = nil
 	u.userFileDefaults = nil
 	u.profileDefaults = nil
