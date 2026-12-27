@@ -105,12 +105,17 @@ func (r *KubernetesLocalUserRepository) find(ctx context.Context, id entities.Us
 		if s.Data[localUserDataKey] == nil {
 			continue
 		}
-		u, err := decodeLocalUser(s)
-		if err != nil {
+		// Only validate the selected identity. An invalid profile must not
+		// prevent another owner from authenticating or being suspended.
+		var identity struct {
+			ID entities.UserID `json:"id"`
+		}
+		if err := json.Unmarshal(s.Data[localUserDataKey], &identity); err != nil {
 			return nil, nil, err
 		}
-		if u.ID == id {
-			return s, u, nil
+		if identity.ID == id {
+			u, err := decodeLocalUser(s)
+			return s, u, err
 		}
 	}
 	return nil, nil, entities.ErrLocalUserNotFound
@@ -134,7 +139,8 @@ func (r *KubernetesLocalUserRepository) List(ctx context.Context, g auth.LocalUs
 		}
 		u, err := decodeLocalUser(&rows[i])
 		if err != nil {
-			return nil, err
+			// Never expose a malformed record or trust its asserted role.
+			continue
 		}
 		users = append(users, *u)
 	}

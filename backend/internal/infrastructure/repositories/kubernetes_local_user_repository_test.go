@@ -2,12 +2,14 @@ package repositories
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"github.com/labstack/echo/v4"
 	"github.com/stretchr/testify/require"
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/kvstore"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/config"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"net/http/httptest"
 	"path/filepath"
 	"testing"
@@ -130,4 +132,34 @@ func TestLocalUserDeleteRecreateAndCAS(t *testing.T) {
 	require.ErrorIs(t, err, entities.ErrLocalUserDeleted)
 	_, err = r.LookupForAuthentication(ctx, replacement.ID)
 	require.NoError(t, err)
+}
+
+func TestLocalUserInvalidProfileIsolation(t *testing.T) {
+	ctx := localAdminRequest(t)
+	client := fake.NewSimpleClientset()
+	r := NewKubernetesLocalUserRepository(client, "test")
+	bad, err := entities.NewLocalUser("oldfixture", "", "", entities.RoleUser, "admin")
+	require.NoError(t, err)
+	require.NoError(t, createLocalFixture(t, r, bad))
+	row, _, err := r.find(ctx, bad.ID)
+	require.NoError(t, err)
+	bad.Role = "invalid"
+	row.Data[localUserDataKey], err = json.Marshal(bad)
+	require.NoError(t, err)
+	_, err = client.CoreV1().Secrets("test").Update(ctx, row, metav1.UpdateOptions{})
+	require.NoError(t, err)
+	good, err := entities.NewLocalUser("newfixture", "", "", entities.RoleUser, "admin")
+	require.NoError(t, err)
+	require.NoError(t, createLocalFixture(t, r, good))
+	_, err = r.LookupForAuthentication(ctx, bad.ID)
+	require.Error(t, err)
+	require.NotErrorIs(t, err, entities.ErrLocalUserNotFound)
+	_, err = r.LookupForAuthentication(ctx, good.ID)
+	require.NoError(t, err)
+	grant, ok := auth.AuthorizeLocalUser(ctx, "", auth.LocalUserList{})
+	require.True(t, ok)
+	users, err := r.List(ctx, grant)
+	require.NoError(t, err)
+	require.Len(t, users, 1)
+	require.Equal(t, good.ID, users[0].ID)
 }
