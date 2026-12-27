@@ -302,6 +302,7 @@ describe('ApiTokensSection — create (POST /api-tokens)', () => {
       'github_principal:delete',
       'github_principal:repair',
       'github_connection:list_available',
+      'credentials:read', 'credentials:write', 'credentials:delete', 'credentials:use', 'credentials:list',
       'sandbox_domain:read_session',
       'sandbox_domain:read_policy',
       'sandbox_domain:replace_ignored',

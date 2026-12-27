@@ -756,6 +756,14 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 			return echo.NewHTTPError(http.StatusForbidden, "session profile authorizes a team the current user cannot read")
 		}
 	}
+	// Carry the denial through asynchronous allocation, where the original
+	// HTTP principal is no longer present.
+	if actor, ok := auth.AuthenticatedPrincipalFromContext(ctx.Request().Context()); ok && !actor.HasPermission(entities.PermissionCredentialsUse) {
+		if startReq.Params == nil {
+			startReq.Params = &entities.SessionParams{}
+		}
+		startReq.Params.CredentialSource = "none"
+	}
 	reuseResolution := map[string]interface{}{"reason": "reuse_not_requested", "requested": false}
 	if contextTemplate != nil && startReq.SrcSessionID == "" {
 		if err := c.checkWorkspaceLaunch(ctx, contextTemplate, startReq); err != nil {
