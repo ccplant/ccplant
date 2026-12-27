@@ -337,7 +337,7 @@ func NewRouter(e *echo.Echo, server *Server) *Router {
 	// Create session profile controller if session profile repository is available
 	var sessionProfileController *controllers.SessionProfileController
 	if server.sessionProfileRepo != nil {
-		sessionProfileController = controllers.NewSessionProfileController(server.sessionProfileRepo, server.settingsRepo)
+		sessionProfileController = controllers.NewSessionProfileController(server.sessionProfileRepo, server.settingsRepo).WithPostingBots(slackBotRepo)
 		sessionProfileController.SetSandboxPolicies(server.sandboxPolicyRepo)
 		log.Printf("[ROUTER] Session profile controller initialized")
 	}
@@ -403,6 +403,7 @@ func NewRouter(e *echo.Echo, server *Server) *Router {
 			WithSettingsRepository(server.settingsRepo).
 			WithSessionProfileRepository(server.sessionProfileRepo).
 			WithSlackBots(slackBotRepo, slackResolver).
+			WithSlackConnection(slackbot.Connection{Name: cfg.KubernetesSession.SlackBotTokenSecretName, Key: cfg.KubernetesSession.SlackBotTokenSecretKey}).
 			WithLeaseNamespace(cfg.WorkerLeaseNamespace()).
 			WithLeases(buildWorkerLeaseClient(cfg)).
 			WithSessionDeleter(sessionController.DeleteSessionFromWorker).
@@ -685,6 +686,7 @@ func (r *Router) registerCoreRoutes() error {
 		slackWorker.POST("/sessions/:sessionId/deliveries/agent", r.handlers.workerControlController.SlackEnqueueAgentDelivery)
 		slackWorker.POST("/sessions/:sessionId/deliveries/slack", r.handlers.workerControlController.SlackEnqueueSlackDelivery)
 		slackWorker.POST("/deliveries/claim", r.handlers.workerControlController.SlackClaimDelivery)
+		slackWorker.POST("/deliveries/:deliveryId/dispatch", r.handlers.workerControlController.SlackDispatchDelivery)
 		slackWorker.GET("/deliveries", r.handlers.workerControlController.SlackGetDeliveryTrace)
 		slackWorker.GET("/deliveries/:deliveryId", r.handlers.workerControlController.SlackGetDelivery)
 		slackWorker.POST("/deliveries/:deliveryId/complete", r.handlers.workerControlController.SlackCompleteDelivery)

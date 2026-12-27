@@ -7,15 +7,16 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
+	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/services"
+	repoports "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
+	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
-
-	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
-	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/services"
-	repoports "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
-	"github.com/takutakahashi/agentapi-proxy/pkg/authzscope"
 )
 
 const (
@@ -40,6 +41,7 @@ const (
 // slackBotJSON is the storage representation. Older records stored unchecked
 // team IDs under "teams". Only authorized_teams is used at launch.
 type slackBotJSON struct {
+	Revision                string                    `json:"revision,omitempty"`
 	ID                      string                    `json:"id"`
 	Name                    string                    `json:"name"`
 	UserID                  string                    `json:"user_id"`
@@ -87,6 +89,9 @@ func slackBotSecretName(id string) string {
 
 // Create creates a new SlackBot
 func (r *KubernetesSlackBotRepository) Create(ctx context.Context, slackBot *entities.SlackBot) error {
+	if !auth.SlackBotCommit[auth.SlackBotCreate](ctx, slackBot) || !auth.SlackBotFields(ctx, nil, slackBot) {
+		return repoports.ErrResourceOwnershipConflict
+	}
 	if err := slackBot.Validate(); err != nil {
 		return err
 	}
@@ -105,7 +110,7 @@ func (r *KubernetesSlackBotRepository) Create(ctx context.Context, slackBot *ent
 	}
 
 	// Save slackbot to its own Secret
-	if err := r.saveSlackBot(ctx, slackBot); err != nil {
+	if err := r.saveSlackBot(ctx, slackBot, nil); err != nil {
 		return fmt.Errorf("failed to save slackbot: %w", err)
 	}
 
@@ -195,19 +200,16 @@ func (r *KubernetesSlackBotRepository) Update(ctx context.Context, slackBot *ent
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	// Check if slackbot exists
-	secretName := slackBotSecretName(slackBot.ID())
-	_, err := r.client.CoreV1().Secrets(r.namespace).Get(ctx, secretName, metav1.GetOptions{})
+	existing, old, err := r.current(ctx, slackBot.ID())
 	if err != nil {
-		if errors.IsNotFound(err) {
-			return entities.ErrSlackBotNotFound{ID: slackBot.ID()}
-		}
-		return fmt.Errorf("failed to get slackbot: %w", err)
+		return err
 	}
-
+	if !auth.SlackBotCommit[auth.SlackBotUpdate](ctx, old) || !auth.SlackBotCommit[auth.SlackBotUpdate](ctx, slackBot) || !auth.SlackBotFields(ctx, old, slackBot) || !old.CreatedAt().Equal(slackBot.CreatedAt()) {
+		return repoports.ErrResourceOwnershipConflict
+	}
 	slackBot.SetUpdatedAt(time.Now())
 
-	if err := r.saveSlackBot(ctx, slackBot); err != nil {
+	if err := r.saveSlackBot(ctx, slackBot, existing); err != nil {
 		return fmt.Errorf("failed to save slackbot: %w", err)
 	}
 
@@ -231,11 +233,17 @@ func (r *KubernetesSlackBotRepository) TransferOwnership(ctx context.Context, id
 	if stored.Scope == "" {
 		stored.Scope = entities.ScopeUser
 	}
-	if stored.Scope != expected.Scope || stored.UserID != expected.OwnerID || stored.TeamID != expected.TeamID {
+	if stored.ID != id || !auth.SlackBotTransferCommit(ctx, r.jsonToEntity(&stored), target.Scope, target.OwnerID, target.TeamID) || stored.Scope != expected.Scope || stored.UserID != expected.OwnerID || stored.TeamID != expected.TeamID {
 		return repoports.ErrResourceOwnershipConflict
 	}
 	stored.Scope, stored.UserID, stored.TeamID, stored.UpdatedAt = target.Scope, target.OwnerID, target.TeamID, time.Now()
 	stored.AuthorizedTeams = nil
+	// An owner-local secret ID cannot be rebound to the destination settings.
+	if stored.SettingsSecretID != "" {
+		stored.SettingsSecretID, stored.SettingsBotTokenKey, stored.SettingsAppTokenKey = "", "", ""
+		stored.Status = entities.SlackBotStatusPaused
+	}
+	stored.Revision = uuid.NewString()
 	if target.Scope != entities.ScopeTeam {
 		stored.TeamID = ""
 	}
@@ -272,7 +280,14 @@ func (r *KubernetesSlackBotRepository) Delete(ctx context.Context, id string) er
 	defer r.mu.Unlock()
 
 	secretName := slackBotSecretName(id)
-	err := r.client.CoreV1().Secrets(r.namespace).Delete(ctx, secretName, metav1.DeleteOptions{})
+	secret, old, err := r.current(ctx, id)
+	if err != nil {
+		return err
+	}
+	if !auth.SlackBotCommit[auth.SlackBotDelete](ctx, old) {
+		return repoports.ErrResourceOwnershipConflict
+	}
+	err = r.client.CoreV1().Secrets(r.namespace).Delete(ctx, secretName, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{ResourceVersion: &secret.ResourceVersion}})
 	if err != nil {
 		if errors.IsNotFound(err) {
 			return entities.ErrSlackBotNotFound{ID: id}
@@ -285,26 +300,35 @@ func (r *KubernetesSlackBotRepository) Delete(ctx context.Context, id string) er
 
 // loadSlackBot loads a single slackbot from its Kubernetes Secret
 func (r *KubernetesSlackBotRepository) loadSlackBot(ctx context.Context, id string) (*entities.SlackBot, error) {
+	_, bot, err := r.current(ctx, id)
+	return bot, err
+}
+
+func (r *KubernetesSlackBotRepository) current(ctx context.Context, id string) (*corev1.Secret, *entities.SlackBot, error) {
 	secretName := slackBotSecretName(id)
 	secret, err := r.client.CoreV1().Secrets(r.namespace).Get(ctx, secretName, metav1.GetOptions{})
 	if err != nil {
 		if errors.IsNotFound(err) {
-			return nil, entities.ErrSlackBotNotFound{ID: id}
+			return nil, nil, entities.ErrSlackBotNotFound{ID: id}
 		}
-		return nil, fmt.Errorf("failed to get slackbot secret: %w", err)
+		return nil, nil, fmt.Errorf("failed to get slackbot secret: %w", err)
 	}
 
 	data, ok := secret.Data[SecretKeySlackBot]
 	if !ok {
-		return nil, fmt.Errorf("slackbot secret missing data key: %s", SecretKeySlackBot)
+		return nil, nil, fmt.Errorf("slackbot secret missing data key: %s", SecretKeySlackBot)
 	}
 
 	var sbj slackBotJSON
 	if err := json.Unmarshal(data, &sbj); err != nil {
-		return nil, fmt.Errorf("failed to unmarshal slackbot: %w", err)
+		return nil, nil, fmt.Errorf("failed to unmarshal slackbot: %w", err)
 	}
 
-	return r.jsonToEntity(&sbj), nil
+	bot := r.jsonToEntity(&sbj)
+	if !bot.ValidOwner() || bot.ID() != id || secret.Annotations[AnnotationSlackBotTeamID] != "" && secret.Annotations[AnnotationSlackBotTeamID] != bot.TeamID() {
+		return nil, nil, repoports.ErrResourceOwnershipConflict
+	}
+	return secret, bot, nil
 }
 
 // loadAllSlackBots loads all slackbots from Kubernetes Secrets
@@ -329,13 +353,10 @@ func (r *KubernetesSlackBotRepository) loadAllSlackBots(ctx context.Context) ([]
 			continue
 		}
 
-		// Prefer team_id from annotation over JSON data
-		// Use the annotation value as-is (should be in slash format: org/team-slug)
-		if annotationTeamID, ok := secret.Annotations[AnnotationSlackBotTeamID]; ok && annotationTeamID != "" {
-			sbj.TeamID = annotationTeamID
-		}
-
 		slackBot := r.jsonToEntity(&sbj)
+		if !slackBot.ValidOwner() || secret.Name != slackBotSecretName(slackBot.ID()) || secret.Annotations[AnnotationSlackBotTeamID] != "" && secret.Annotations[AnnotationSlackBotTeamID] != slackBot.TeamID() {
+			continue
+		}
 		result = append(result, slackBot)
 	}
 
@@ -343,7 +364,7 @@ func (r *KubernetesSlackBotRepository) loadAllSlackBots(ctx context.Context) ([]
 }
 
 // saveSlackBot saves a slackbot to its own Kubernetes Secret
-func (r *KubernetesSlackBotRepository) saveSlackBot(ctx context.Context, slackBot *entities.SlackBot) error {
+func (r *KubernetesSlackBotRepository) saveSlackBot(ctx context.Context, slackBot *entities.SlackBot, existing *corev1.Secret) error {
 	secretName := slackBotSecretName(slackBot.ID())
 
 	// If tokens are provided, auto-set botTokenSecretName to this bot's own secret
@@ -352,6 +373,7 @@ func (r *KubernetesSlackBotRepository) saveSlackBot(ctx context.Context, slackBo
 	}
 
 	sbj := r.entityToJSON(slackBot)
+	sbj.Revision = uuid.NewString()
 	data, err := json.Marshal(sbj)
 	if err != nil {
 		return fmt.Errorf("failed to marshal slackbot: %w", err)
@@ -394,55 +416,26 @@ func (r *KubernetesSlackBotRepository) saveSlackBot(ctx context.Context, slackBo
 		Data: secretData,
 	}
 
-	// Try to create first
-	_, err = r.client.CoreV1().Secrets(r.namespace).Create(ctx, secret, metav1.CreateOptions{})
-	if err != nil {
-		if errors.IsAlreadyExists(err) {
-			existing, getErr := r.client.CoreV1().Secrets(r.namespace).Get(ctx, secretName, metav1.GetOptions{})
-			if getErr != nil {
-				return fmt.Errorf("failed to get existing secret: %w", getErr)
-			}
-
-			var stored slackBotJSON
-			if err := json.Unmarshal(existing.Data[SecretKeySlackBot], &stored); err != nil {
-				return fmt.Errorf("failed to decode existing slackbot: %w", err)
-			}
-			if stored.Scope == "" {
-				stored.Scope = entities.ScopeUser
-			}
-			if stored.Scope != sbj.Scope || stored.UserID != sbj.UserID || stored.TeamID != sbj.TeamID {
-				return repoports.ErrResourceOwnershipConflict
-			}
-
-			// Update JSON
-			existing.Data[SecretKeySlackBot] = data
-			// Only overwrite token keys if new values are provided
-			// (preserve existing tokens when not being updated)
-			if slackBot.BotToken() != "" {
-				existing.Data["bot-token"] = []byte(slackBot.BotToken())
-			}
-			if slackBot.AppToken() != "" {
-				existing.Data["app-token"] = []byte(slackBot.AppToken())
-			}
-			// If BotTokenSecretName was cleared (empty), remove the stored tokens
-			// so the bot falls back to the global default token.
-			if slackBot.BotTokenSecretName() == "" {
-				delete(existing.Data, "bot-token")
-				delete(existing.Data, "app-token")
-			}
-			existing.Labels = labels
-			existing.Annotations = annotations
-
-			_, err = r.client.CoreV1().Secrets(r.namespace).Update(ctx, existing, metav1.UpdateOptions{})
-			if err != nil {
-				return fmt.Errorf("failed to update slackbot secret: %w", err)
-			}
-			return nil
+	if existing == nil {
+		_, err = r.client.CoreV1().Secrets(r.namespace).Create(ctx, secret, metav1.CreateOptions{})
+	} else {
+		for k, v := range secret.Data {
+			existing.Data[k] = v
 		}
-		return fmt.Errorf("failed to create slackbot secret: %w", err)
+		if slackBot.BotTokenSecretName() == "" {
+			delete(existing.Data, "bot-token")
+			delete(existing.Data, "app-token")
+		}
+		existing.Labels, existing.Annotations = labels, annotations
+		_, err = r.client.CoreV1().Secrets(r.namespace).Update(ctx, existing, metav1.UpdateOptions{})
 	}
-
-	return nil
+	if errors.IsConflict(err) || errors.IsAlreadyExists(err) {
+		return repoports.ErrResourceOwnershipConflict
+	}
+	if err == nil {
+		slackBot.SetRevision(sbj.Revision)
+	}
+	return err
 }
 
 // jsonToEntity converts JSON representation to entity
@@ -484,6 +477,11 @@ func (r *KubernetesSlackBotRepository) jsonToEntity(sbj *slackBotJSON) *entities
 	slackBot.SetNotifyOnSessionCreated(sbj.NotifyOnSessionCreated)
 	slackBot.SetAllowBotMessages(sbj.AllowBotMessages)
 	slackBot.SetPersonalFeaturesEnabled(sbj.PersonalFeaturesEnabled)
+	revision := sbj.Revision
+	if revision == "" {
+		revision = fmt.Sprintf("legacy:%d:%d", sbj.CreatedAt.UnixNano(), sbj.UpdatedAt.UnixNano())
+	}
+	slackBot.SetRevision(revision)
 	slackBot.SetCreatedAt(sbj.CreatedAt)
 	slackBot.SetUpdatedAt(sbj.UpdatedAt)
 	return slackBot

@@ -29,6 +29,7 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/services"
 	"github.com/takutakahashi/agentapi-proxy/internal/modules/schedule"
 	"github.com/takutakahashi/agentapi-proxy/internal/modules/sessionttl"
+	"github.com/takutakahashi/agentapi-proxy/internal/modules/slackbot"
 	"github.com/takutakahashi/agentapi-proxy/internal/settingsaccess"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	sessionuc "github.com/takutakahashi/agentapi-proxy/internal/usecases/session"
@@ -438,6 +439,9 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 	}
 	if err := ctx.Bind(&startReq); err != nil {
 		log.Print("Invalid start body, using defaults")
+	}
+	if triggered && claims.SlackBotID != "" && (claims.SlackRequestHash == "" || claims.SlackDryRun != dryRun || claims.SlackRequestHash != executiontoken.WebhookRequestDigest(startReq)) {
+		return echo.ErrForbidden
 	}
 	if triggered && claims.WebhookID != "" {
 		if dryRun || !c.admitWebhook(ctx.Request().Context(), claims, startReq) {
@@ -925,6 +929,9 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 
 	hasSlackPosting := postingProfile != nil && postingProfile.Config().SlackPosting() != nil
 	if hasSlackPosting {
+		if !sessionAllowed(ctx, entities.PermissionSessionStart, sessionID, userID, string(startReq.Scope), startReq.TeamID) {
+			return echo.ErrForbidden
+		}
 		if c.slackPosting == nil {
 			return echo.ErrServiceUnavailable
 		}
@@ -945,6 +952,9 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 		return err
 	}
 	if !sessionAllowed(ctx, entities.PermissionSessionStart, sessionID, userID, string(startReq.Scope), startReq.TeamID) {
+		if hasSlackPosting {
+			c.slackPosting.deleteGrant(ctx.Request().Context(), sessionID)
+		}
 		return echo.ErrForbidden
 	}
 	session, err := c.sessionCreator.CreateSession(ctx.Request().Context(), sessionID, startReq, userID, userRole, teams)
@@ -1018,6 +1028,21 @@ func (c *SessionController) authorizeSlackTrigger(ctx context.Context, claims ex
 	}
 	if err != nil || bot == nil {
 		return echo.NewHTTPError(http.StatusForbidden, "unknown Slack assignment")
+	}
+	if !bot.ValidOwner() || bot.ID() != claims.SlackBotID || bot.Status() != entities.SlackBotStatusActive && !claims.SlackSimulation || bot.Revision() != claims.SlackBotRevision {
+		return echo.ErrForbidden
+	}
+	if !strings.HasPrefix(bot.ID(), slackHomeBotIDPrefix) {
+		if !slackbot.MatchesLaunch(bot, req, claims.SlackSimulation) {
+			return echo.ErrForbidden
+		}
+		if bot.Revision() == "" || tags["slackbot_revision"] != bot.Revision() {
+			return echo.ErrForbidden
+		}
+		manager, _ := c.scheduleManager.(*schedule.KubernetesManager)
+		if !manager.ValidateSlackBotDispatch(ctx, bot, slackbot.SessionReferences(bot)) {
+			return echo.ErrForbidden
+		}
 	}
 	if claims.UserID != bot.UserID() || claims.Scope != bot.Scope() || claims.TeamID != bot.TeamID() {
 		return echo.NewHTTPError(http.StatusForbidden, "Slack assignment ownership mismatch")

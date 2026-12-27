@@ -223,15 +223,27 @@ func (uc *UseCase) transferSlackBot(ctx context.Context, req Request, targetUser
 	if uc.slackBotRepo == nil {
 		return Result{}, fmt.Errorf("slackbot repository is not configured")
 	}
-	b, err := uc.slackBotRepo.Get(ctx, req.ResourceID)
+	b, grant, err := auth.LoadSlackBot[auth.SlackBotTransfer](ctx, req.ResourceID, uc.slackBotRepo.Get)
+	if err == auth.ErrSlackBotDenied {
+		return Result{}, fmt.Errorf("access denied")
+	}
 	if err != nil {
 		return Result{}, err
 	}
-	if !canModify(req.Actor, b.UserID(), b.Scope(), b.TeamID(), req.TargetScope) {
+	actor, ok := auth.SlackBotActor(ctx, entities.PermissionSlackBotTransfer)
+	allowed := grant.Matches(ctx, b)
+	if !ok || !allowed || actor.StorageIdentity().ActorID != string(req.Actor.ID()) || targetUserID != string(req.Actor.ID()) || !canModify(req.Actor, b.UserID(), b.Scope(), b.TeamID(), req.TargetScope) {
+		return Result{}, fmt.Errorf("access denied")
+	}
+	ctx, ok = auth.BindSlackBotTransfer(ctx, grant, b, req.TargetScope, targetUserID, req.TargetTeamID)
+	if !ok {
 		return Result{}, fmt.Errorf("access denied")
 	}
 	res := result(req, endpoint(b.Scope(), b.UserID(), b.TeamID()), targetUserID)
 	res.Warnings = append(res.Warnings, "resources referenced by this slackbot are not transferred automatically")
+	if b.SettingsSecretID() != "" {
+		res.Warnings = append(res.Warnings, "the Settings Secret reference will be removed and the bot paused")
+	}
 	if req.DryRun {
 		return res, nil
 	}
@@ -260,6 +272,9 @@ func (uc *UseCase) transferSessionProfile(ctx context.Context, req Request, targ
 	}
 	res := result(req, endpoint(p.Scope(), p.UserID(), p.TeamID()), targetUserID)
 	profileConfig := p.Config()
+	if profileConfig.SlackPosting() != nil {
+		res.Warnings = append(res.Warnings, "Slack posting settings will be removed from the copy")
+	}
 	detachSecretReferences := p.Scope() == entities.ScopeUser && req.TargetScope == entities.ScopeTeam && (len(profileConfig.SecretIDs()) > 0 || len(profileConfig.EffectiveCompatibleAPISecretIDs()) > 0)
 	if detachSecretReferences {
 		res.Warnings = append(res.Warnings, "settings secret references will be removed from the team copy of a personal session profile")
@@ -283,6 +298,7 @@ func (uc *UseCase) transferSessionProfile(ctx context.Context, req Request, targ
 		cfg.SetCompatibleAPISecretID("")
 		cfg.SetCompatibleAPISecretIDs(nil)
 	}
+	cfg.SetSlackPosting(nil)
 	copied.SetConfig(cfg)
 	copier, ok := uc.sessionProfileRepo.(portrepos.SessionProfileCopier)
 	if !ok {

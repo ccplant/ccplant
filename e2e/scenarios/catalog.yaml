@@ -433,6 +433,13 @@ scenarios:
       manager_id: ""
       auth_challenge_fixture: false
       manager_namespace: ""
+  - id: api.auth.delivery-permissions
+    category: auth
+    description: 管理者と個人 API トークンでは配送、イベント、リースの各内部操作を実行できないことを確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestDeliveryPermissions
+    timeout: 2m
   - id: api.auth.worker-permissions
     category: auth
     description: 管理者と個人トークンが内部 Worker の在庫・リース・資格情報を操作できないことを確認する
@@ -1825,7 +1832,7 @@ scenarios:
     timeout: 1m
   - id: api.integration.slackbot-scope-authorization
     category: integration
-    description: チーム所属だけが SlackBot の作成・取得・一覧・更新・削除・シミュレーションを許可することを検証する
+    description: SlackBot のチーム境界、操作別権限、Slack ID と接続の分離、トークン失効、本人からチームへの移譲を検証する
     kind: go-test
     package: ./scenarios/api
     test: TestSlackBotScopeAuthorization
@@ -1906,6 +1913,13 @@ scenarios:
     package: ./scenarios/api
     test: TestSlackBotSharedRoutingValidation
     timeout: 2m
+  - id: api.auth.managed-slack-workspace
+    category: auth
+    description: 管理 Workspace 連携開始、本人以外・汎用権限・登録拒否と失効を外部送信せず確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestManagedSlackWorkspaceAuthorization
+    timeout: 3m
   - id: api.auth.slack-identity-permissions
     category: auth
     description: Slack 外部送信なしで個人連携、参照、解除、越境拒否、競合とトークン失効を検証する

@@ -227,3 +227,27 @@ func (m *KubernetesManager) ValidateAutomation(ctx context.Context, id, user str
 	a, ok := auth.AuthenticatedPrincipalFromContext(ctx)
 	return nil, ok && referenceChanges(ctx, before, after) && refs.valid(ctx, s, before, a.StorageIdentity().TeamIDs)
 }
+
+// ValidateSlackBotDispatch checks explicitly selected settings teams against
+// current memberships. SlackBots, unlike schedules, can name settings teams
+// independently of the session profile.
+func (m *KubernetesManager) ValidateSlackBotDispatch(ctx context.Context, b *entities.SlackBot, cfg SessionConfig) bool {
+	if m == nil || !b.ValidOwner() {
+		return false
+	}
+	s := &Schedule{ID: b.ID(), UserID: b.UserID(), Scope: b.Scope(), TeamID: b.TeamID(), SessionConfig: cfg}
+	current, err := m.refs.teams(ctx, s)
+	if err != nil {
+		return false
+	}
+	selected := b.Teams()
+	if b.Scope() == entities.ScopeTeam {
+		selected = []string{b.TeamID()}
+	}
+	for _, team := range selected {
+		if team == "" || !slices.Contains(current, team) {
+			return false
+		}
+	}
+	return m.refs.valid(ctx, s, SessionConfig{}, selected)
+}

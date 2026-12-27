@@ -18,7 +18,7 @@
 `api.session.share-grant` は `E2E_PARAM_LIVE_SESSION=true` と専用の `E2E_PARAM_POOL` を指定して実セッションを作成し、共有先チームの閲覧、読み取り専用時の送信拒否、設定更新と取消、API トークン失効を確認します。セッション、共有、チーム、一時トークンは終了時に削除します。
 
 実backendを検証するGo APIシナリオと、実frontendを検証するPlaywrightシナリオを、共通のAPI・worker・操作画面で実行します。
-`api.integration.slackbot-scope-authorization` は一時チームとチームトークンを作り、チーム SlackBot に対する所属内の操作と別チームからの拒否を確認します。Slack へ接続せず、作成したリソースは終了時に削除します。
+`api.integration.slackbot-scope-authorization` は一時チームとチームトークンを作り、チーム SlackBot に対する所属内の操作と別チームからの拒否を確認します。Slack へ接続せず、作成したリソースは終了時に削除します。 また、停止中の個人 Bot を一時チームへ移譲し、API トークン失効と Slack ID・接続情報の独立した認可を確認する。
 `api.integration.storage-grant` は一時チーム、API トークン、個人・チームの object_snapshot を作成し、操作別権限、越境拒否、添付拒否、失効、削除済みファイルの再保存拒否を検証します。終了時に作成物を削除します。
 
 `api.session.profile-write-grant` は汎用権限のみでの一覧・詳細・履歴・プレビュー拒否、失効済みトークンの拒否も検証します。本人の一時トークンに `session:create` と `session_profile:read` だけを付与し、個人 Profile の取得は成功して更新と削除は拒否されることを確認します。別スコープのチームトークンによる変更の拒否と、Profile の明示的な権限によるコピー先チームでの操作も確認します。作成したリソースは終了時に削除します。
@@ -258,6 +258,8 @@ APIシナリオは、認証済みユーザー・未認証拒否、セッショ�
 `frontend.settings.team-session-profile-pool` はteam Session ProfileのPool設定画面を開き、候補取得リクエストにprofile所有teamの`team_id`が設定され、そのteamで利用可能なPoolが選択肢へ表示されることを検証します。API応答だけをブラウザ内で隔離し、ProfileやPoolは作成しません。
 
 `api.integration.slackbot-shared-routing-validation`はdefault Slack credentialを共有する複数Botについて、同一channelでもuser allowlistが非重複なら同時にactive化できることと、create・update・resumeで複数Botが同時一致する設定を`409 Conflict`で拒否することを検証します。実Slack eventの配送は行わず、作成した設定を自身で削除します。
+
+`api.auth.delivery-permissions` は管理者と一時個人トークンの配送 API 拒否を確認し、トークンを削除する。専用配備の `TestSlackWorkerAuthorizationBoundary` は Worker 資格で trace 読み取りと架空リース拒否を確認する。専用 pool が見える場合は一時 Bot と session を使って宛先違い、停止、再有効化後の配送失効を検証し、両方を削除する。Preview に実 Slack 資格情報は不要。
 
 `api.integration.slack-worker-authorization`は通常のuser認証がSlack worker内部APIに使えないこと、`auth.test`で確認したmanaged workspaceの登録を模したworker専用リクエストが冪等であること、challenge開始時にmemberを入力せず、`E2E_SLACK_WORKER_TOKEN`で認証したSlack workerだけがDMイベント由来のworkspace/memberを確定できることを検証します。DM本人確認の完了だけで個人セッション操作が自動的に有効になり、検証済みidentityを解決できること、unlink直後に解決不能となること、challenge hash・salt・試行回数がsettings応答へ出ないことも確認します。workspaceは`E2E_PARAM_SLACK_WORKSPACE_ID`（既定`T-E2E`）で指定します。previewでは専用principalを使用し、Slack worker Secretの値はcatalog parameterへ保存せず、直接実行プロセスの環境変数として渡してください。実Slack DMは送信しません。
 

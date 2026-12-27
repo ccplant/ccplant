@@ -352,6 +352,7 @@ func TestSlackSessionAttach(t *testing.T) {
 	// bot-specific secret. This is an explicit selection of the worker's default
 	// Slack credential, and exercises the production delivery lookup which must
 	// not call the empty per-Bot credentials endpoint.
+	request(t, c, http.MethodPut, simulationBotPath, map[string]string{"status": "active"}, nil, http.StatusOK)
 	assignment["slackbot_id"] = simulationBot.ID
 	requestSlackWorker(t, c, workerToken, http.MethodPost, attachPath, assignment, nil, http.StatusOK)
 	messagePath := "/internal/slack-worker/sessions/" + url.PathEscape(started.SessionID) + "/messages"
@@ -416,6 +417,9 @@ func assertDefaultCredentialDeliverySelected(t *testing.T, c *apitest.Client, wo
 		ID string `json:"id"`
 	}
 	path := "/internal/slack-worker/sessions/" + url.PathEscape(sessionID) + "/deliveries/slack"
+	requestBody["channel"] = "C-OTHER"
+	requestSlackWorker(t, c, workerToken, http.MethodPost, path, requestBody, nil, http.StatusForbidden)
+	requestBody["channel"] = assignment["channel"]
 	requestSlackWorker(t, c, workerToken, http.MethodPost, path, requestBody, &queued, http.StatusAccepted)
 	if queued.ID == "" {
 		t.Fatal("default-credential Slack delivery has no ID")
@@ -430,6 +434,28 @@ func assertDefaultCredentialDeliverySelected(t *testing.T, c *apitest.Client, wo
 		if found && delivery.Attempts > 0 && delivery.LastError != "" {
 			if delivery.LastError != "default Slack credential is unavailable" {
 				t.Fatalf("persisted default-credential Bot used the wrong credential path: %q\n%s", delivery.LastError, formatDeliveryTrace(trace))
+			}
+			// Changing configuration fences both status reads and re-enqueue
+			// with the original key, even after the same Bot is re-enabled.
+			item := "/internal/slack-worker/deliveries/" + url.PathEscape(queued.ID)
+			var status map[string]any
+			requestSlackWorker(t, c, workerToken, "GET", item, nil, &status, 200)
+			for _, key := range []string{"payload", "lease_proof", "binding", "event_journal", "idempotency_key"} {
+				if _, ok := status[key]; ok {
+					t.Fatal("private delivery data exposed")
+				}
+			}
+			requestSlackWorker(t, c, workerToken, "POST", item+"/retry", map[string]any{"owner": "fixture", "generation": 1}, nil, 409)
+			botPath := "/slackbots/" + url.PathEscape(assignment["slackbot_id"])
+			request(t, c, "PUT", botPath, map[string]string{"status": "paused"}, nil, 200)
+			requestSlackWorker(t, c, workerToken, "POST", path, requestBody, nil, 403)
+			request(t, c, "PUT", botPath, map[string]string{"status": "active"}, nil, 200)
+			requestSlackWorker(t, c, workerToken, "GET", item, nil, nil, 404)
+			requestSlackWorker(t, c, workerToken, "POST", path, requestBody, nil, 409)
+			var stale deliveryTraceObservation
+			requestSlackWorker(t, c, workerToken, "GET", tracePath, nil, &stale, 200)
+			if len(stale.Deliveries)+len(stale.Events) != 0 {
+				t.Fatal("stale delivery remained visible")
 			}
 			return
 		}

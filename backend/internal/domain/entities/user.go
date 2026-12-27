@@ -518,7 +518,7 @@ func (u *User) Activate() error {
 
 // HasPermission checks if the user has a specific permission
 func (u *User) HasPermission(permission Permission) bool {
-	if slices.Contains(WebhookPermissions(), permission) || slices.Contains(SchedulePermissions(), permission) {
+	if slices.Contains(SlackBotPermissions(), permission) || slices.Contains(WebhookPermissions(), permission) || slices.Contains(SchedulePermissions(), permission) {
 		return !u.namedAPIToken || slices.Contains(u.permissions, permission)
 	}
 	if slices.Contains(NotificationPermissions(), permission) {
@@ -627,7 +627,7 @@ func (u *User) HasPermission(permission Permission) bool {
 	if slices.Contains(WorkspacePermissions(), permission) {
 		return (!u.namedAPIToken && u.IsAdmin()) || slices.Contains(u.permissions, permission)
 	}
-	if slices.Contains(ProfilePermissions(), permission) {
+	if permission == PermissionSlackPostingConfigure || slices.Contains(ProfilePermissions(), permission) {
 		return (!u.namedAPIToken && u.IsAdmin()) || slices.Contains(u.permissions, permission) || slices.Contains(u.profileDefaults, permission)
 	}
 	if permission == PermissionPersonalAPIKeyRevoke {

@@ -78,6 +78,27 @@ func TestProfileSlackPostingCredentials(t *testing.T) {
 		}
 	}
 	assertPolicy("default", "")
+	issue := func(permissions ...string) *apitest.Client {
+		t.Helper()
+		var issued tokenStateCreateResponse
+		request(t, c, http.MethodPost, "/api-tokens", map[string]any{
+			"name": apitest.UniqueName(), "scope": "personal", "permissions": permissions,
+			"expires_at": time.Now().Add(10 * time.Minute).UTC().Format(time.RFC3339),
+		}, &issued, http.StatusCreated)
+		if issued.Token.ID == "" || issued.PlaintextToken == "" {
+			t.Fatal("missing posting token")
+		}
+		cleanupAuthorizationResource(t, c, "/api-tokens/"+url.PathEscape(issued.Token.ID))
+		return c.WithBearer(issued.PlaintextToken)
+	}
+	limited := issue("session_profile:read", "session_profile:update", "session:create")
+	configured := issue("session_profile:read", "session_profile:update", "slack_posting:configure")
+	change := map[string]any{"config": map[string]any{"slack_posting": map[string]any{"slackbot_id": "default", "allowed_channel_ids": []string{"C0987"}}}}
+	request(t, limited, http.MethodPut, profilePath, change, nil, http.StatusForbidden)
+	request(t, configured, http.MethodPut, profilePath, change, nil, http.StatusOK)
+	request(t, limited, http.MethodPut, profilePath, map[string]any{"description": "keep posting"}, nil, http.StatusOK)
+	request(t, configured, http.MethodPut, profilePath, map[string]any{"config": config("", secret.ID)}, nil, http.StatusForbidden)
+
 	request(t, c, http.MethodPut, profilePath, map[string]any{"config": config("", secret.ID)}, nil, http.StatusOK)
 	assertPolicy("", secret.ID)
 	request(t, c, http.MethodPut, profilePath, map[string]any{"config": config("default", secret.ID)}, nil, http.StatusBadRequest)

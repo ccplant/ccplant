@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/controlapi"
+	"github.com/takutakahashi/agentapi-proxy/internal/modules/schedule"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/config"
@@ -39,7 +40,11 @@ func TestSlackWorkerUsesNormalStartAPI(t *testing.T) {
 	bot := entities.NewSlackBot("bot", "bot", "owner")
 	bot.SetOwnership(entities.ScopeTeam, "owner", "org/team")
 	bot.SetAllowedUserIDs([]string{"U1"})
-	controller := NewSessionController(&slackStartManager{}, creator, WithSlackBotRepository(&triggerSlackBotRepo{bot: bot}))
+	bot.SetRevision("r1")
+	stored := entities.NewWebhookSessionConfig()
+	stored.SetParams(&entities.SessionParams{RepoFullName: "org/repo", CredentialSource: "triggered_user"})
+	bot.SetSessionConfig(stored)
+	controller := NewSessionController(&slackStartManager{}, creator, WithScheduleExecutionManager(&schedule.KubernetesManager{}), WithSlackBotRepository(&triggerSlackBotRepo{bot: bot}))
 	cfg := &config.Config{}
 	cfg.Worker.ControlAPIToken = "worker-secret"
 	cfg.Worker.ExecutionTokenSigningKey = "worker-secret"
@@ -56,12 +61,15 @@ func TestSlackWorkerUsesNormalStartAPI(t *testing.T) {
 	client := controlapi.NewSessionManager(control.URL, "worker-secret").WithControlPath("/internal/slack-worker").WithExecutionTokenSigningKey("worker-secret").WithSessionAPIURL(api.URL)
 	request := &entities.RunServerRequest{
 		UserID: "owner", TriggeredUserID: "actor", Scope: entities.ScopeTeam, TeamID: "org/team", Teams: []string{"org/team"},
-		Tags: map[string]string{"slackbot_id": "bot", "slack_channel": "channel", "slack_thread_ts": "123.45", "slack_workspace_id": "T1", "slack_member_id": "U1", "slack_delivery_transport": "worker-rpc-v1"},
-		Pool: "linux", InitialMessage: "Investigate", AgentType: "codex", Model: "test-model",
-		SlackParams: &entities.SlackParams{Channel: "channel", ThreadTS: "123.45", BotTokenSecretName: "custom-bot"},
-		RepoInfo:    &entities.RepositoryInfo{FullName: "org/repo"}, ResolvedSessionProfileID: "profile",
+		Tags:           map[string]string{"slackbot_revision": "r1", "slackbot_id": "bot", "slack_channel": "channel", "slack_thread_ts": "123.45", "slack_workspace_id": "T1", "slack_member_id": "U1", "slack_delivery_transport": "worker-rpc-v1"},
+		InitialMessage: "Investigate", AgentType: "codex", Model: "test-model",
+		SlackParams:      &entities.SlackParams{Channel: "channel", ThreadTS: "123.45", BotTokenSecretName: "custom-bot"},
+		RepoInfo:         &entities.RepositoryInfo{FullName: "org/repo"},
 		CredentialSource: "triggered_user", CycleMessage: "continue", CycleMaxCount: 3,
 	}
+	_, err := client.CreateSession(context.Background(), "invalid", request, nil)
+	require.Error(t, err, "worker cannot supply a Slack token reference")
+	request.SlackParams = nil
 	session, err := client.CreateSession(context.Background(), "slack-session", request, nil)
 	require.NoError(t, err)
 	require.Equal(t, "slack-session", session.ID())
@@ -70,9 +78,9 @@ func TestSlackWorkerUsesNormalStartAPI(t *testing.T) {
 	require.Equal(t, entities.ScopeTeam, creator.request.Scope)
 	require.Equal(t, "org/team", creator.request.TeamID)
 	require.Equal(t, request.SlackParams, creator.request.Params.Slack)
-	require.Equal(t, "linux", creator.request.Params.Pool)
+	require.Empty(t, creator.request.Params.Pool)
 	require.Equal(t, "Investigate", creator.request.Params.Message)
-	require.Equal(t, "profile", creator.request.SessionProfileID)
+	require.Empty(t, creator.request.SessionProfileID)
 	require.Equal(t, "org/repo", creator.request.Tags["repository"])
 	require.Equal(t, "triggered_user", creator.request.Params.CredentialSource)
 	require.Equal(t, 3, creator.request.Params.CycleMaxCount)
