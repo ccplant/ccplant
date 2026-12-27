@@ -277,6 +277,10 @@ func (c *SessionPoolController) SaveManagerManagedFiles(ctx echo.Context) error 
 			return echo.NewHTTPError(http.StatusBadRequest, "invalid managed-file snapshot")
 		}
 	}
+	bound, ok := auth.CredentialManagerContext(ctx.Request().Context(), manager, route, ctx.Param("sessionId"), bearerToken(ctx.Request()))
+	if !ok {
+		return echo.NewHTTPError(http.StatusForbidden)
+	}
 	if req.SyncID != "" {
 		conditional, ok := c.managedFiles.(interface {
 			SaveFilesIfUnchanged(context.Context, string, []sessionsettings.ManagedFile, map[string]string) error
@@ -284,12 +288,12 @@ func (c *SessionPoolController) SaveManagerManagedFiles(ctx echo.Context) error 
 		if !ok || req.Expected == nil {
 			return ctx.NoContent(http.StatusConflict)
 		}
-		if err := conditional.SaveFilesIfUnchanged(ctx.Request().Context(), req.Owner, req.Files, req.Expected); err != nil {
+		if err := conditional.SaveFilesIfUnchanged(bound, req.Owner, req.Files, req.Expected); err != nil {
 			return ctx.NoContent(http.StatusConflict)
 		}
 		return ctx.NoContent(http.StatusNoContent)
 	}
-	if err := c.managedFiles.SaveFiles(ctx.Request().Context(), req.Owner, req.Files); err != nil {
+	if err := c.managedFiles.SaveFiles(bound, req.Owner, req.Files); err != nil {
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "managed-file persistence is unavailable")
 	}
 	return ctx.NoContent(http.StatusNoContent)

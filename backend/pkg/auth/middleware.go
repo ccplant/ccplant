@@ -326,7 +326,7 @@ func authenticateTriggerExecution(c echo.Context, secret string, now time.Time) 
 	}
 	user := entities.NewUser(entities.UserID(claims.UserID), entities.UserTypeRegular, claims.UserID)
 	user.MarkNamedAPIToken()
-	user.SetPermissions([]entities.Permission{entities.PermissionSessionCreate, entities.PermissionSessionRead, entities.PermissionWorkspaceUse})
+	user.SetPermissions([]entities.Permission{entities.PermissionSessionCreate, entities.PermissionSessionRead, entities.PermissionWorkspaceUse, entities.PermissionCredentialsUse})
 	authzCtx := buildAuthorizationContext(user)
 	authzCtx.TeamScope.Teams = append([]string(nil), claims.Teams...)
 	for _, teamID := range claims.Teams {
@@ -360,9 +360,19 @@ func attachStoragePrincipal(c echo.Context, authzCtx *AuthorizationContext) {
 	actor, ok := AuthenticatedPrincipalFromContext(ctx)
 	if ok {
 		user := authzCtx.User
-		if c.Get("trigger_execution_claims") == nil {
+		if claims, execution := c.Get("trigger_execution_claims").(executiontoken.ExecutionClaims); execution {
+			actor.snapshot.permissions = append(actor.snapshot.permissions, entities.PermissionCredentialsUse)
+			if claims.TriggeredUserID != "" {
+				actor.snapshot.storage.DelegatedUserIDs = []string{claims.TriggeredUserID}
+			}
+		} else {
 			actor.snapshot.sandboxPolicyAdmin = user.IsAdmin()
 			actor.snapshot.sandboxPolicyTeamIDs = buildAuthorizationContext(user).TeamScope.Teams
+			for _, permission := range entities.CredentialPermissions() {
+				if user.HasPermission(permission) {
+					actor.snapshot.permissions = append(actor.snapshot.permissions, permission)
+				}
+			}
 			effective := user.SandboxDomainPermissions()
 			for _, permission := range entities.SandboxDomainPermissions() {
 				if slices.Contains(effective, permission) {

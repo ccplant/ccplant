@@ -97,19 +97,13 @@ func TestOwnerAuthorizationDoesNotNormalizePrincipalID(t *testing.T) {
 	)
 	user.SetGitHubInfo(user.GitHubInfo(), []entities.GitHubTeamMembership{{Organization: "acme", TeamSlug: "platform"}})
 
-	credentials := NewCredentialsController(nil)
 	settings := NewSettingsController(nil, nil)
-	require.True(t, credentials.canAccess(user, principalID))
-	require.True(t, credentials.canModify(user, principalID))
 	require.True(t, settings.canAccess(user, principalID))
 	require.True(t, settings.canModify(user, principalID))
-	require.True(t, credentials.canAccess(user, "acme/platform"))
 	require.True(t, settings.canAccess(user, "acme/platform"))
 
 	// A principal that normalizes to the team name must not gain team access.
 	user.SetGitHubInfo(user.GitHubInfo(), nil)
-	require.False(t, credentials.canAccess(user, "acme/platform"))
-	require.False(t, credentials.canModify(user, "acme/platform"))
 	require.False(t, settings.canAccess(user, "acme/platform"))
 	require.False(t, settings.canModify(user, "acme/platform"))
 }

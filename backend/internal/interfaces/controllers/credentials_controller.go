@@ -2,6 +2,7 @@ package controllers
 
 import (
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/sessionsettings"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 )
 
 // CredentialsController handles credentials-related HTTP requests
@@ -39,6 +41,7 @@ type CredentialsFileInfo struct {
 
 // CredentialsResponse is the response body for credentials (raw data is never returned).
 type CredentialsResponse struct {
+	Version   string                `json:"version,omitempty"`
 	Name      string                `json:"name"`
 	HasData   bool                  `json:"has_data"` // true if any file has been uploaded
 	Files     []CredentialsFileInfo `json:"files"`    // per-file-type status
@@ -64,12 +67,16 @@ func (c *CredentialsController) GetCredentials(ctx echo.Context) error {
 		return echo.NewHTTPError(http.StatusBadRequest, "Name is required")
 	}
 
-	if !c.canAccess(user, name) {
+	grant, allowed := auth.AuthorizeCredentials(ctx.Request().Context(), name, entities.PermissionCredentialsRead)
+	if !allowed {
 		return echo.NewHTTPError(http.StatusForbidden, "Access denied")
 	}
 
-	creds, err := c.repo.FindByName(ctx.Request().Context(), name)
+	creds, err := c.repo.FindByName(grant.Bind(ctx.Request().Context()), name)
 	if err != nil {
+		if errors.Is(err, entities.ErrCredentialConflict) || apierrors.IsConflict(err) {
+			return echo.NewHTTPError(http.StatusConflict, "Credentials changed")
+		}
 		if strings.Contains(err.Error(), "not found") {
 			return echo.NewHTTPError(http.StatusNotFound, "Credentials not found")
 		}
@@ -97,7 +104,8 @@ func (c *CredentialsController) UploadCredentials(ctx echo.Context) error {
 		return echo.NewHTTPError(http.StatusBadRequest, "Name is required")
 	}
 
-	if !c.canModify(user, name) {
+	grant, allowed := auth.AuthorizeCredentials(ctx.Request().Context(), name, entities.PermissionCredentialsWrite)
+	if !allowed {
 		return echo.NewHTTPError(http.StatusForbidden, "Access denied")
 	}
 
@@ -129,13 +137,16 @@ func (c *CredentialsController) UploadCredentials(ctx echo.Context) error {
 	creds := entities.NewCredentials(name, rawData)
 	creds.SetFileType(fileType)
 
-	if err := c.repo.Save(ctx.Request().Context(), creds); err != nil {
+	if err := c.repo.Save(grant.AtVersion(ctx.QueryParam("expected_version")).Bind(ctx.Request().Context()), creds); err != nil {
+		if errors.Is(err, entities.ErrCredentialConflict) || apierrors.IsConflict(err) || apierrors.IsAlreadyExists(err) {
+			return echo.NewHTTPError(http.StatusConflict, "Credentials changed")
+		}
 		log.Printf("[CREDENTIALS] Failed to save credentials %s (type=%s): %v", name, fileType, err)
 		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to save credentials")
 	}
 
 	// Return the aggregate view so the caller sees the full per-file status.
-	updated, err := c.repo.FindByName(ctx.Request().Context(), name)
+	updated, err := c.repo.FindByName(grant.Bind(ctx.Request().Context()), name)
 	if err != nil {
 		// Fallback: return what we know.
 		return ctx.JSON(http.StatusOK, c.toResponse(creds))
@@ -174,12 +185,16 @@ func (c *CredentialsController) DeleteCredentials(ctx echo.Context) error {
 		return echo.NewHTTPError(http.StatusBadRequest, "Name is required")
 	}
 
-	if !c.canModify(user, name) {
+	grant, allowed := auth.AuthorizeCredentials(ctx.Request().Context(), name, entities.PermissionCredentialsDelete)
+	if !allowed {
 		return echo.NewHTTPError(http.StatusForbidden, "Access denied")
 	}
 
-	err := c.repo.Delete(ctx.Request().Context(), name)
+	err := c.repo.Delete(grant.AtVersion(ctx.QueryParam("expected_version")).Bind(ctx.Request().Context()), name)
 	if err != nil {
+		if errors.Is(err, entities.ErrCredentialConflict) || apierrors.IsConflict(err) {
+			return echo.NewHTTPError(http.StatusConflict, "Credentials changed")
+		}
 		if strings.Contains(err.Error(), "not found") {
 			return echo.NewHTTPError(http.StatusNotFound, "Credentials not found")
 		}
@@ -189,58 +204,6 @@ func (c *CredentialsController) DeleteCredentials(ctx echo.Context) error {
 	return ctx.JSON(http.StatusOK, map[string]bool{
 		"success": true,
 	})
-}
-
-// canAccess checks if the user can access credentials for the given name
-func (c *CredentialsController) canAccess(user *entities.User, name string) bool {
-	log.Printf("[CREDENTIALS_ACCESS] Checking access for user=%s, requestedName=%s", user.ID(), name)
-
-	// Admin can access everything
-	if user.IsAdmin() {
-		log.Printf("[CREDENTIALS_ACCESS] GRANTED: user=%s is admin", user.ID())
-		return true
-	}
-
-	// Check if it's the user's own credentials
-	if user.OwnsResource(entities.UserID(name)) {
-		log.Printf("[CREDENTIALS_ACCESS] GRANTED: user=%s owns credentials (userID match)", user.ID())
-		return true
-	}
-
-	// Check if user belongs to the team
-	if user.IsMemberOfTeam(name) {
-		log.Printf("[CREDENTIALS_ACCESS] GRANTED: user=%s is member of team %s", user.ID(), name)
-		return true
-	}
-
-	log.Printf("[CREDENTIALS_ACCESS] DENIED: user=%s has no access to credentials %q", user.ID(), name)
-	return false
-}
-
-// canModify checks if the user can modify credentials for the given name
-func (c *CredentialsController) canModify(user *entities.User, name string) bool {
-	log.Printf("[CREDENTIALS_MODIFY] Checking modify permission for user=%s, requestedName=%s", user.ID(), name)
-
-	// Admin can modify everything
-	if user.IsAdmin() {
-		log.Printf("[CREDENTIALS_MODIFY] GRANTED: user=%s is admin", user.ID())
-		return true
-	}
-
-	// Check if it's the user's own credentials
-	if user.OwnsResource(entities.UserID(name)) {
-		log.Printf("[CREDENTIALS_MODIFY] GRANTED: user=%s owns credentials (userID match)", user.ID())
-		return true
-	}
-
-	// Check if user belongs to the team
-	if user.IsMemberOfTeam(name) {
-		log.Printf("[CREDENTIALS_MODIFY] GRANTED: user=%s is member of team %s", user.ID(), name)
-		return true
-	}
-
-	log.Printf("[CREDENTIALS_MODIFY] DENIED: user=%s has no modify permission for credentials %q", user.ID(), name)
-	return false
 }
 
 // toResponse converts a Credentials entity to a response (raw data is never exposed).
@@ -263,6 +226,7 @@ func (c *CredentialsController) toResponse(creds *entities.Credentials) *Credent
 
 	return &CredentialsResponse{
 		Name:      creds.Name(),
+		Version:   creds.Version,
 		HasData:   creds.HasData(),
 		Files:     fileInfos,
 		CreatedAt: creds.CreatedAt().Format("2006-01-02T15:04:05Z07:00"),

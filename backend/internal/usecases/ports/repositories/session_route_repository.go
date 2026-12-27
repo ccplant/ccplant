@@ -97,3 +97,10 @@ type SessionRouteFilter struct {
 type FilteredSessionRouteRepository interface {
 	ListFiltered(ctx context.Context, filter SessionRouteFilter) ([]*SessionRoute, error)
 }
+
+func (r *SessionRoute) CredentialRouteOwner(managerID, sessionID string) string {
+	if r == nil || r.ManagerID != managerID || (r.SessionID != sessionID && r.RemoteSessionID != sessionID) {
+		return ""
+	}
+	return r.UserID
+}

@@ -32,6 +32,7 @@ import (
 	personalapikey "github.com/takutakahashi/agentapi-proxy/internal/usecases/personal_api_key"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"github.com/takutakahashi/agentapi-proxy/pkg/acp"
+	"github.com/takutakahashi/agentapi-proxy/pkg/auth"
 	"github.com/takutakahashi/agentapi-proxy/pkg/config"
 	"github.com/takutakahashi/agentapi-proxy/pkg/logger"
 	"github.com/takutakahashi/agentapi-proxy/pkg/modelprovider"
@@ -6733,6 +6734,10 @@ func (m *KubernetesSessionManager) SetUserFileRepository(repo portrepos.UserFile
 // Kubernetes Secret, so that pre-KV credentials are not lost during the
 // transition. Files already present from the KV store take precedence.
 func (m *KubernetesSessionManager) loadCredentialFiles(ctx context.Context, owner string) ([]sessionsettings.ManagedFile, string) {
+	ctx = auth.CredentialRuntimeContext(ctx, owner)
+	if !auth.CredentialGranted(ctx, owner, entities.PermissionCredentialsUse) {
+		return nil, ""
+	}
 	secretName := fmt.Sprintf("agentapi-agent-files-%s", sanitizeLabelValue(owner))
 	var files []sessionsettings.ManagedFile
 
@@ -6743,6 +6748,9 @@ func (m *KubernetesSessionManager) loadCredentialFiles(ctx context.Context, owne
 	}
 
 	if secret, err := m.client.CoreV1().Secrets(m.namespace).Get(ctx, secretName, metav1.GetOptions{}); err == nil && len(secret.Data) > 0 {
+		if !auth.CredentialOwnerMatches(owner, secret.Annotations, secret.Labels) {
+			return files, secretName
+		}
 		legacy := sessionsettings.SecretDataToFiles(secret.Data)
 		if len(legacy) > 0 {
 			seen := make(map[string]bool, len(files))

@@ -309,6 +309,13 @@ scenarios:
     package: ./scenarios/api
     test: TestUnauthenticatedAccessDenied
     timeout: 30s
+  - id: api.auth.credential-permissions
+    category: auth
+    description: Credentials の操作分離、チーム境界、失効を確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestCredentialPermissions
+    timeout: 1m
   - id: api.auth.sandbox-domain-permissions
     category: auth
     description: Sandbox Domain の操作別権限、新規トークンでの旧権限の拒否、トークン失効を確認する

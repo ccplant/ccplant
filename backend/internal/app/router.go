@@ -951,9 +951,9 @@ func (r *Router) registerConditionalRoutes() error {
 	// Add credentials routes if credentials repository is available (Kubernetes mode only)
 	if r.server.credentialsRepo != nil && r.handlers.credentialsController != nil {
 		log.Printf("[ROUTES] Registering credentials endpoints...")
-		r.echo.GET("/credentials/:name", r.handlers.credentialsController.GetCredentials, auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
-		r.echo.PUT("/credentials/:name", r.handlers.credentialsController.UploadCredentials, auth.RequirePermission(entities.PermissionSessionCreate, r.server.container.AuthService))
-		r.echo.DELETE("/credentials/:name", r.handlers.credentialsController.DeleteCredentials, auth.RequirePermission(entities.PermissionSessionCreate, r.server.container.AuthService))
+		r.echo.GET("/credentials/:name", r.handlers.credentialsController.GetCredentials, auth.RequireCredentialPermission(entities.PermissionCredentialsRead))
+		r.echo.PUT("/credentials/:name", r.handlers.credentialsController.UploadCredentials, auth.RequireCredentialPermission(entities.PermissionCredentialsWrite))
+		r.echo.DELETE("/credentials/:name", r.handlers.credentialsController.DeleteCredentials, auth.RequireCredentialPermission(entities.PermissionCredentialsDelete))
 		log.Printf("[ROUTES] Credentials endpoints registered")
 	} else {
 		log.Printf("[ROUTES] Credentials repository not available, skipping credentials routes")
@@ -963,7 +963,7 @@ func (r *Router) registerConditionalRoutes() error {
 	if r.handlers.codexDeviceAuthController != nil {
 		log.Printf("[ROUTES] Registering Codex device auth endpoints...")
 		r.echo.GET("/codex/device-auth/config", r.handlers.codexDeviceAuthController.GetConfig, auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
-		r.echo.POST("/codex/device-auth", r.handlers.codexDeviceAuthController.StartDeviceAuth, auth.RequirePermission(entities.PermissionSessionCreate, r.server.container.AuthService))
+		r.echo.POST("/codex/device-auth", r.handlers.codexDeviceAuthController.StartDeviceAuth, auth.RequireCredentialPermission(entities.PermissionCredentialsWrite))
 		r.echo.POST("/codex/device-auth/token", r.handlers.codexDeviceAuthController.PollDeviceAuth, auth.RequirePermission(entities.PermissionSessionCreate, r.server.container.AuthService))
 		r.echo.GET("/codex/device-auth/:attemptId", r.handlers.codexDeviceAuthController.GetAttempt, auth.RequirePermission(entities.PermissionSessionCreate, r.server.container.AuthService))
 		r.echo.DELETE("/codex/device-auth/:attemptId", r.handlers.codexDeviceAuthController.CancelAttempt, auth.RequirePermission(entities.PermissionSessionCreate, r.server.container.AuthService))
@@ -973,7 +973,7 @@ func (r *Router) registerConditionalRoutes() error {
 	}
 	if r.handlers.antigravityAuthController != nil {
 		r.echo.GET("/antigravity/auth/config", r.handlers.antigravityAuthController.GetConfig, auth.RequirePermission(entities.PermissionSessionRead, r.server.container.AuthService))
-		r.echo.POST("/antigravity/auth/sso", r.handlers.antigravityAuthController.StartSSO, auth.RequirePermission(entities.PermissionSessionCreate, r.server.container.AuthService))
+		r.echo.POST("/antigravity/auth/sso", r.handlers.antigravityAuthController.StartSSO, auth.RequireCredentialPermission(entities.PermissionCredentialsWrite))
 		r.echo.GET("/antigravity/auth/:attemptId", r.handlers.antigravityAuthController.GetAttempt, auth.RequirePermission(entities.PermissionSessionCreate, r.server.container.AuthService))
 		r.echo.POST("/antigravity/auth/:attemptId/input", r.handlers.antigravityAuthController.SubmitInput, auth.RequirePermission(entities.PermissionSessionCreate, r.server.container.AuthService))
 		r.echo.DELETE("/antigravity/auth/:attemptId", r.handlers.antigravityAuthController.CancelAttempt, auth.RequirePermission(entities.PermissionSessionCreate, r.server.container.AuthService))

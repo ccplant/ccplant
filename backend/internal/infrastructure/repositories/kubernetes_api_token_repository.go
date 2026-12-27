@@ -9,12 +9,11 @@ import (
 	"slices"
 	"time"
 
+	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
-
-	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 )
 
 const (
@@ -51,7 +50,8 @@ const (
 	githubConnectionPermissionVersion    = 4
 	sandboxDomainPermissionVersion       = 5
 	profileSecretDetachPermissionVersion = 6
-	explicitAPITokenPermissionVersion    = profileSecretDetachPermissionVersion
+	credentialPermissionVersion          = 8
+	explicitAPITokenPermissionVersion    = credentialPermissionVersion
 )
 
 // apiTokenMetadataJSON is the JSON representation of token metadata stored in
@@ -346,6 +346,9 @@ func (r *KubernetesAPITokenRepository) fromSecret(secret *corev1.Secret) (*entit
 	if meta.PermissionVersion < sandboxDomainPermissionVersion {
 		perms = entities.InheritLegacySandboxDomainPermissions(perms, false)
 	}
+	if meta.PermissionVersion < credentialPermissionVersion {
+		perms = entities.InheritLegacyCredentialPermissions(perms, false)
+	}
 	var expiresAt *time.Time
 	if meta.ExpiresAt != nil {
 		t, err := time.Parse(time.RFC3339Nano, *meta.ExpiresAt)
@@ -377,6 +380,9 @@ func (r *KubernetesAPITokenRepository) fromSecret(secret *corev1.Secret) (*entit
 	}
 	if meta.PermissionVersion < sandboxDomainPermissionVersion {
 		token.MarkLegacySandboxDomainPermissions()
+	}
+	if meta.PermissionVersion < credentialPermissionVersion {
+		token.MarkLegacyCredentialPermissions()
 	}
 	return token, nil
 }
