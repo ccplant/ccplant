@@ -433,6 +433,13 @@ scenarios:
       manager_id: ""
       auth_challenge_fixture: false
       manager_namespace: ""
+  - id: api.auth.delivery-permissions
+    category: auth
+    description: 管理者と個人 API トークンでは配送、イベント、リースの各内部操作を実行できないことを確認する
+    kind: go-test
+    package: ./scenarios/api
+    test: TestDeliveryPermissions
+    timeout: 2m
   - id: api.auth.worker-permissions
     category: auth
     description: 管理者と個人トークンが内部 Worker の在庫・リース・資格情報を操作できないことを確認する

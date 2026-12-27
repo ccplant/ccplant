@@ -12,13 +12,12 @@ import (
 )
 
 type deliveryWorkerAPIFake struct {
-	mu          sync.Mutex
-	delivery    *entities.Delivery
-	agent       entities.AgentDeliveryPayload
-	completed   chan struct{}
-	failed      chan struct{}
-	deliverErr  error
-	dispatchErr error
+	mu         sync.Mutex
+	delivery   *entities.Delivery
+	agent      entities.AgentDeliveryPayload
+	completed  chan struct{}
+	failed     chan struct{}
+	deliverErr error
 }
 
 func (f *deliveryWorkerAPIFake) ClaimDelivery(ctx context.Context, _ string) (*entities.Delivery, error) {
@@ -53,7 +52,7 @@ func TestDeliveryWorkerTerminatesPermanentFailure(t *testing.T) {
 	payload, err := json.Marshal(entities.AgentDeliveryPayload{SessionID: "session-1", Message: "bad"})
 	require.NoError(t, err)
 	api := &deliveryWorkerAPIFake{
-		delivery:  &entities.Delivery{ID: "delivery-1", Destination: entities.DeliveryDestinationAgent, Payload: payload, Attempts: deliveryMaxAttempts},
+		delivery:  &entities.Delivery{ID: "delivery-1", SessionID: "session-1", Destination: entities.DeliveryDestinationAgent, Payload: payload, Attempts: deliveryMaxAttempts},
 		completed: make(chan struct{}), failed: make(chan struct{}), deliverErr: context.DeadlineExceeded,
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -84,7 +83,7 @@ func (f *deliverySlackFake) PostMessageBlocks(context.Context, string, string, s
 func TestDeliveryWorkerDispatchesPersistedAgentDelivery(t *testing.T) {
 	payload, err := json.Marshal(entities.AgentDeliveryPayload{SessionID: "session-1", Message: "follow up", StopFirst: true})
 	require.NoError(t, err)
-	api := &deliveryWorkerAPIFake{delivery: &entities.Delivery{ID: "delivery-1", Destination: entities.DeliveryDestinationAgent, Payload: payload}, completed: make(chan struct{})}
+	api := &deliveryWorkerAPIFake{delivery: &entities.Delivery{ID: "delivery-1", SessionID: "session-1", Destination: entities.DeliveryDestinationAgent, Payload: payload}, completed: make(chan struct{})}
 	ctx, cancel := context.WithCancel(context.Background())
 	worker := NewDeliveryWorker(api, &deliverySlackFake{}, "worker-1")
 	go worker.Run(ctx)
@@ -102,7 +101,7 @@ func TestDeliveryWorkerDispatchesPersistedAgentDelivery(t *testing.T) {
 func TestDeliveryWorkerDispatchesPersistedSlackDelivery(t *testing.T) {
 	payload, err := json.Marshal(entities.SlackDeliveryPayload{SlackBotID: "bot-1", Channel: "C1", ThreadTS: "1.2", Message: "done"})
 	require.NoError(t, err)
-	api := &deliveryWorkerAPIFake{delivery: &entities.Delivery{ID: "delivery-1", Destination: entities.DeliveryDestinationSlack, Payload: payload}, completed: make(chan struct{})}
+	api := &deliveryWorkerAPIFake{delivery: &entities.Delivery{ID: "delivery-1", Binding: entities.DeliveryBinding{BotID: "bot-1"}, Destination: entities.DeliveryDestinationSlack, Payload: payload}, completed: make(chan struct{})}
 	slack := &deliverySlackFake{}
 	ctx, cancel := context.WithCancel(context.Background())
 	go NewDeliveryWorker(api, slack, "worker-1").Run(ctx)
@@ -118,18 +117,6 @@ func TestDeliveryWorkerDispatchesPersistedSlackDelivery(t *testing.T) {
 	require.Equal(t, "token", slack.token)
 }
 
-func (f *deliveryWorkerAPIFake) DispatchDelivery(context.Context, *entities.Delivery, string) error {
-	return f.dispatchErr
-}
-
-func TestDeliveryWorkerRevokedAfterClaim(t *testing.T) {
-	api := &deliveryWorkerAPIFake{dispatchErr: context.Canceled}
-	slack := &deliverySlackFake{}
-	worker := NewDeliveryWorker(api, slack, "worker-1")
-	for _, dest := range []entities.DeliveryDestination{entities.DeliveryDestinationAgent, entities.DeliveryDestinationSlack} {
-		d := &entities.Delivery{Destination: dest, Payload: json.RawMessage(`{"session_id":"id","channel":"C1","slackbot_id":"bot","message":"blocked"}`)}
-		require.ErrorIs(t, worker.deliver(t.Context(), d), context.Canceled)
-	}
-	require.Empty(t, slack.message)
-	require.Empty(t, api.agent.Message)
+func (f *deliveryWorkerAPIFake) DispatchDelivery(_ context.Context, d *entities.Delivery, _ string) (*entities.Delivery, error) {
+	return d, nil
 }

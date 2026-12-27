@@ -35,6 +35,7 @@ func TestSlackWorkerAuthorizationBoundary(t *testing.T) {
 		}
 	})
 	t.Run("worker lease isolation", func(t *testing.T) { checkWorkerLeases(t, c, workerToken) })
+	t.Run("delivery worker isolation", func(t *testing.T) { checkDeliveryWorker(t, c, workerToken) })
 	var user struct {
 		PrincipalID string `json:"principal_id"`
 	}
@@ -130,39 +131,48 @@ func TestSlackWorkerAuthorizationBoundary(t *testing.T) {
 		t.Fatal("home-channel principal resolved to a different CCPlant user")
 	}
 
-	request(t, c, http.MethodDelete, settingsPath+"/slack-identity", nil, nil, http.StatusNoContent)
-	requestSlackWorker(t, c, workerToken, http.MethodGet, resolvePath, nil, nil, http.StatusForbidden)
-
 	// The deploy workflow owns the restricted worker credential. Once the
 	// separately installed PR Session Manager exposes its deterministic pool,
 	// reuse that credential to run the reply-delivery scenario in the same job.
 	if pool := availablePreviewPool(t, c); pool != "" {
 		t.Run("default-credential-reply-delivery", func(t *testing.T) {
-			testDefaultCredentialSlackDelivery(t, c, workerToken, pool, workspaceID)
+			testDefaultCredentialSlackDelivery(t, c, workerToken, pool, workspaceID, user.PrincipalID, memberID)
 		})
 	}
+	request(t, c, http.MethodDelete, settingsPath+"/slack-identity", nil, nil, http.StatusNoContent)
+	requestSlackWorker(t, c, workerToken, http.MethodGet, resolvePath, nil, nil, http.StatusForbidden)
 }
 
-func testDefaultCredentialSlackDelivery(t *testing.T, c *apitest.Client, workerToken, pool, workspaceID string) {
+func testDefaultCredentialSlackDelivery(t *testing.T, c *apitest.Client, workerToken, pool, workspaceID, principal, memberID string) {
 	t.Helper()
 	tag := apitest.UniqueName()
-	memberID := "U-DEFAULT-" + tag
-	var bot slackBotState
-	request(t, c, http.MethodPost, "/slackbots", map[string]any{
-		"name": tag, "scope": "user", "status": "paused",
-		"allowed_event_types": []string{"message"}, "allowed_user_ids": []string{memberID},
-	}, &bot, http.StatusCreated)
-	if bot.ID == "" {
-		t.Fatal("default-credential SlackBot has no ID")
+	channel := "C-" + tag
+	var bot struct {
+		ID      string `json:"id"`
+		Message string `json:"message"`
 	}
-	botPath := "/slackbots/" + url.PathEscape(bot.ID)
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		defer cancel()
-		if err := c.Do(ctx, http.MethodDelete, botPath, nil, nil, http.StatusNoContent, http.StatusNotFound); err != nil {
-			t.Errorf("delete default-credential SlackBot: %v", err)
-		}
-	})
+	request(t, c, http.MethodPost, "/slackbots", map[string]any{
+		"name": tag, "scope": "user", "status": "active",
+		"allowed_event_types": []string{"message"}, "allowed_user_ids": []string{memberID}, "allowed_channel_names": []string{channel},
+	}, &bot, http.StatusCreated, http.StatusConflict)
+	if bot.ID == "" && strings.Contains(bot.Message, "slackbot routing overlaps") {
+		// A pre-existing catch-all bot owns this credential group. Never edit
+		// it or bypass routing admission. Use the verified DM assignment instead.
+		t.Log("routing overlap: exercising the default credential via Slack Home")
+		bot.ID = "slack-home:" + principal
+		channel = "D-" + tag
+	} else if bot.ID == "" {
+		t.Fatal("default-credential SlackBot has no ID")
+	} else {
+		botPath := "/slackbots/" + url.PathEscape(bot.ID)
+		t.Cleanup(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			if err := c.Do(ctx, http.MethodDelete, botPath, nil, nil, http.StatusNoContent, http.StatusNotFound); err != nil {
+				t.Errorf("delete default-credential SlackBot: %v", err)
+			}
+		})
+	}
 
 	var started searchSession
 	request(t, c, http.MethodPost, "/start", map[string]any{
@@ -181,6 +191,7 @@ func testDefaultCredentialSlackDelivery(t *testing.T, c *apitest.Client, workerT
 		}
 	})
 
+	waitForSessionStatus(t, c, tag, started.SessionID, 80*time.Second, "active", "running")
 	query := "slackbot_id=" + url.QueryEscape(bot.ID) + "&workspace_id=" + url.QueryEscape(workspaceID) + "&member_id=" + url.QueryEscape(memberID)
 	deadline := time.Now().Add(45 * time.Second)
 	for {
@@ -202,7 +213,7 @@ func testDefaultCredentialSlackDelivery(t *testing.T, c *apitest.Client, workerT
 	}
 
 	assignment := map[string]string{
-		"slackbot_id": bot.ID, "channel": "C-E2E-DEFAULT", "thread_ts": fmt.Sprintf("%d.000001", time.Now().Unix()),
+		"slackbot_id": bot.ID, "channel": channel, "thread_ts": fmt.Sprintf("%d.000001", time.Now().Unix()),
 		"workspace_id": workspaceID, "member_id": memberID,
 	}
 	attachPath := "/internal/slack-worker/sessions/" + url.PathEscape(started.SessionID) + "/attach"
@@ -233,8 +244,8 @@ func availablePreviewPool(t *testing.T, c *apitest.Client) string {
 	}
 	request(t, c, http.MethodGet, "/available-session-pools", nil, &response, http.StatusOK)
 	for _, candidate := range response.Pools {
-		if candidate.Name == pool {
-			return pool
+		if candidate.Name == pool || candidate.Name == "ccplant-pr-"+prNumber {
+			return candidate.Name
 		}
 	}
 	return ""

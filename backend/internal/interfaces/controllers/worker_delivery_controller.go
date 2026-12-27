@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/labstack/echo/v4"
+	da "github.com/takutakahashi/agentapi-proxy/internal/deliveryauth"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 )
@@ -31,7 +32,7 @@ func (r enqueueDeliveryRequest) assignment() slackAssignmentRequest {
 }
 
 func (wc *WorkerControlController) SlackEnqueueAgentDelivery(c echo.Context) error {
-	if !slackDeliveryWorker(c) {
+	if !da.Slack(c.Request().Context()) {
 		return echo.ErrUnauthorized
 	}
 	if wc.deliveries == nil {
@@ -46,11 +47,11 @@ func (wc *WorkerControlController) SlackEnqueueAgentDelivery(c echo.Context) err
 	if err != nil {
 		return err
 	}
-	return wc.queueDelivery(c, req, &entities.Delivery{TraceID: req.TraceID, SessionID: c.Param("sessionId"), IdempotencyKey: "agent:" + req.IdempotencyKey, Destination: entities.DeliveryDestinationAgent, Payload: payload})
+	return wc.enqueueBound(c, req, entities.DeliveryDestinationAgent, payload)
 }
 
 func (wc *WorkerControlController) SlackEnqueueSlackDelivery(c echo.Context) error {
-	if !slackDeliveryWorker(c) {
+	if !da.Slack(c.Request().Context()) {
 		return echo.ErrUnauthorized
 	}
 	if wc.deliveries == nil {
@@ -64,11 +65,11 @@ func (wc *WorkerControlController) SlackEnqueueSlackDelivery(c echo.Context) err
 	if err != nil {
 		return err
 	}
-	return wc.queueDelivery(c, req, &entities.Delivery{TraceID: req.TraceID, SessionID: c.Param("sessionId"), IdempotencyKey: "slack:" + req.IdempotencyKey, Destination: entities.DeliveryDestinationSlack, Payload: payload})
+	return wc.enqueueBound(c, req, entities.DeliveryDestinationSlack, payload)
 }
 
 func (wc *WorkerControlController) SlackClaimDelivery(c echo.Context) error {
-	if !slackDeliveryWorker(c) {
+	if !da.Slack(c.Request().Context()) {
 		return echo.ErrUnauthorized
 	}
 	if wc.deliveries == nil {
@@ -81,16 +82,20 @@ func (wc *WorkerControlController) SlackClaimDelivery(c echo.Context) error {
 	if err := c.Bind(&req); err != nil || strings.TrimSpace(req.Owner) == "" {
 		return echo.NewHTTPError(http.StatusBadRequest, "owner is required")
 	}
+	ctx := da.Bind[da.Claim](c.Request().Context(), da.ClaimTarget(req.Owner, req.Destinations), wc.deliveryCurrent)
 	deadline := time.Now().Add(20 * time.Second)
 	for {
-		now := time.Now().UTC()
-		ctx := repositories.AuthorizeDelivery(c.Request().Context(), repositories.ClaimDelivery, wc.currentDelivery, req.Owner, req.Destinations, now, 3*time.Minute)
-		delivery, err := wc.deliveries.ClaimNext(ctx, req.Owner, req.Destinations, now, 3*time.Minute)
+		delivery, err := wc.deliveries.ClaimNext(ctx, req.Owner, req.Destinations, time.Now().UTC(), 3*time.Minute)
 		if err != nil {
 			return echo.NewHTTPError(http.StatusConflict, err.Error())
 		}
 		if delivery != nil {
-			return c.JSON(http.StatusOK, delivery)
+			return c.JSON(http.StatusOK, map[string]any{
+				"id": delivery.ID, "session_id": delivery.SessionID, "destination": delivery.Destination,
+				"lease_owner": delivery.LeaseOwner, "lease_generation": delivery.LeaseGeneration,
+				"lease_proof": delivery.LeaseProof, "lease_expires_at": delivery.LeaseExpiresAt,
+				"attempts": delivery.Attempts, "binding": map[string]string{"bot_id": delivery.Binding.BotID},
+			})
 		}
 		if time.Now().After(deadline) {
 			return c.NoContent(http.StatusNoContent)
@@ -104,22 +109,17 @@ func (wc *WorkerControlController) SlackClaimDelivery(c echo.Context) error {
 }
 
 func (wc *WorkerControlController) SlackCompleteDelivery(c echo.Context) error {
-	if !slackDeliveryWorker(c) {
+	if !da.Slack(c.Request().Context()) {
 		return echo.ErrUnauthorized
 	}
 	if wc.deliveries == nil {
 		return c.NoContent(http.StatusServiceUnavailable)
 	}
-	var req struct {
-		Owner      string `json:"owner"`
-		Generation int64  `json:"generation"`
-	}
+	var req deliveryLease
 	if err := c.Bind(&req); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "invalid delivery completion")
 	}
-	now := time.Now().UTC()
-	ctx := repositories.AuthorizeDelivery(c.Request().Context(), repositories.CompleteDelivery, wc.currentDelivery, c.Param("deliveryId"), req.Owner, req.Generation, now)
-	if err := wc.deliveries.Complete(ctx, c.Param("deliveryId"), req.Owner, req.Generation, now); err != nil {
+	if err := wc.deliveries.Complete(da.Bind[da.Complete](c.Request().Context(), req.target(c), wc.deliveryCurrent), c.Param("deliveryId"), req.Owner, req.Generation, time.Now().UTC()); err != nil {
 		if errors.Is(err, repositories.ErrDeliveryConflict) {
 			return echo.NewHTTPError(http.StatusConflict, err.Error())
 		}
@@ -129,25 +129,21 @@ func (wc *WorkerControlController) SlackCompleteDelivery(c echo.Context) error {
 }
 
 func (wc *WorkerControlController) SlackRetryDelivery(c echo.Context) error {
-	if !slackDeliveryWorker(c) {
+	if !da.Slack(c.Request().Context()) {
 		return echo.ErrUnauthorized
 	}
 	if wc.deliveries == nil {
 		return c.NoContent(http.StatusServiceUnavailable)
 	}
-	var req struct {
-		Owner      string `json:"owner"`
-		Generation int64  `json:"generation"`
-		Error      string `json:"error"`
-		DelayMS    int64  `json:"delay_ms"`
-	}
+	var req deliveryLease
 	if err := c.Bind(&req); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "invalid delivery retry")
 	}
+	if req.DelayMS < 0 || req.DelayMS > 3600000 {
+		return echo.ErrBadRequest
+	}
 	now := time.Now().UTC()
-	available := now.Add(time.Duration(req.DelayMS) * time.Millisecond)
-	ctx := repositories.AuthorizeDelivery(c.Request().Context(), repositories.RetryDelivery, wc.currentDelivery, c.Param("deliveryId"), req.Owner, req.Generation, req.Error, available, now)
-	if err := wc.deliveries.Retry(ctx, c.Param("deliveryId"), req.Owner, req.Generation, req.Error, available, now); err != nil {
+	if err := wc.deliveries.Retry(da.Bind[da.Retry](c.Request().Context(), req.target(c), wc.deliveryCurrent), c.Param("deliveryId"), req.Owner, req.Generation, req.reason(), now.Add(time.Duration(req.DelayMS)*time.Millisecond), now); err != nil {
 		if errors.Is(err, repositories.ErrDeliveryConflict) {
 			return echo.NewHTTPError(http.StatusConflict, err.Error())
 		}
@@ -157,23 +153,17 @@ func (wc *WorkerControlController) SlackRetryDelivery(c echo.Context) error {
 }
 
 func (wc *WorkerControlController) SlackFailDelivery(c echo.Context) error {
-	if !slackDeliveryWorker(c) {
+	if !da.Slack(c.Request().Context()) {
 		return echo.ErrUnauthorized
 	}
 	if wc.deliveries == nil {
 		return c.NoContent(http.StatusServiceUnavailable)
 	}
-	var req struct {
-		Owner      string `json:"owner"`
-		Generation int64  `json:"generation"`
-		Error      string `json:"error"`
-	}
+	var req deliveryLease
 	if err := c.Bind(&req); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "invalid delivery failure")
 	}
-	now := time.Now().UTC()
-	ctx := repositories.AuthorizeDelivery(c.Request().Context(), repositories.FailDelivery, wc.currentDelivery, c.Param("deliveryId"), req.Owner, req.Generation, req.Error, now)
-	if err := wc.deliveries.Fail(ctx, c.Param("deliveryId"), req.Owner, req.Generation, req.Error, now); err != nil {
+	if err := wc.deliveries.Fail(da.Bind[da.Fail](c.Request().Context(), req.target(c), wc.deliveryCurrent), c.Param("deliveryId"), req.Owner, req.Generation, req.reason(), time.Now().UTC()); err != nil {
 		if errors.Is(err, repositories.ErrDeliveryConflict) {
 			return echo.NewHTTPError(http.StatusConflict, err.Error())
 		}
@@ -183,22 +173,23 @@ func (wc *WorkerControlController) SlackFailDelivery(c echo.Context) error {
 }
 
 func (wc *WorkerControlController) SlackGetDelivery(c echo.Context) error {
-	if !slackDeliveryWorker(c) {
+	if !da.Slack(c.Request().Context()) {
 		return echo.ErrUnauthorized
 	}
 	if wc.deliveries == nil {
 		return c.NoContent(http.StatusServiceUnavailable)
 	}
-
-	ctx := repositories.AuthorizeDelivery(c.Request().Context(), repositories.ReadDelivery, wc.currentDelivery, c.Param("deliveryId"))
-	delivery, err := wc.deliveries.Get(ctx, c.Param("deliveryId"))
+	delivery, err := wc.deliveries.Get(da.Bind[da.Read](c.Request().Context(), da.Target{ID: c.Param("deliveryId")}, wc.deliveryCurrent), c.Param("deliveryId"))
+	if errors.Is(err, repositories.ErrDeliveryConflict) {
+		return echo.ErrNotFound
+	}
 	if err != nil {
 		return err
 	}
 	if delivery == nil {
 		return c.NoContent(http.StatusNotFound)
 	}
-	return c.JSON(http.StatusOK, deliveryObservation{ID: delivery.ID, Status: delivery.Status})
+	return c.JSON(http.StatusOK, observeDelivery(delivery))
 }
 
 type deliveryObservation struct {
@@ -219,7 +210,7 @@ type deliveryObservation struct {
 // SlackGetDeliveryTrace exposes a credential-free observation projection for
 // E2E and operations. Payloads and idempotency keys are intentionally omitted.
 func (wc *WorkerControlController) SlackGetDeliveryTrace(c echo.Context) error {
-	if !slackDeliveryWorker(c) {
+	if !da.Slack(c.Request().Context()) {
 		return echo.ErrUnauthorized
 	}
 	if wc.deliveries == nil {
@@ -229,21 +220,13 @@ func (wc *WorkerControlController) SlackGetDeliveryTrace(c echo.Context) error {
 	if traceID == "" {
 		return echo.NewHTTPError(http.StatusBadRequest, "trace_id is required")
 	}
-
-	ctx := repositories.AuthorizeDelivery(c.Request().Context(), repositories.TraceDelivery, wc.currentDelivery, traceID)
-	trace, err := wc.deliveries.Trace(ctx, traceID)
+	trace, err := wc.deliveries.Trace(da.Bind[da.Trace](c.Request().Context(), da.Target{ID: traceID}, wc.deliveryCurrent), traceID)
 	if err != nil {
 		return err
 	}
 	observations := make([]deliveryObservation, 0, len(trace.Deliveries))
 	for _, delivery := range trace.Deliveries {
-		observations = append(observations, deliveryObservation{
-			ID: delivery.ID, TraceID: delivery.TraceID, SessionID: delivery.SessionID,
-			Destination: delivery.Destination, Status: delivery.Status, Attempts: delivery.Attempts,
-			AvailableAt: delivery.AvailableAt, LeaseGeneration: delivery.LeaseGeneration,
-			LeaseExpiresAt: delivery.LeaseExpiresAt, LastError: delivery.LastError,
-			CreatedAt: delivery.CreatedAt, UpdatedAt: delivery.UpdatedAt,
-		})
+		observations = append(observations, observeDelivery(delivery))
 	}
 	return c.JSON(http.StatusOK, map[string]any{
 		"trace_id": traceID, "deliveries": observations, "events": trace.Events,

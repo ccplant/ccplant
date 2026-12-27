@@ -1,9 +1,7 @@
 package entities
 
 import (
-	"crypto/sha256"
 	"encoding/json"
-	"fmt"
 	"time"
 )
 
@@ -65,18 +63,10 @@ type DeliveryTrace struct {
 
 // Delivery is one durable outbox item. Payload is destination-specific JSON;
 // credentials are never persisted in it.
-type DeliveryBinding struct {
-	BotRevision                                                    string
-	BotID, Channel, ThreadTS, WorkspaceID, MemberID, ReplyMemberID string
-	Owner, Team                                                    string
-	Scope                                                          ResourceScope
-	BotVersion, BotCreated, SessionStarted, SettingsVersion        int64
-	Purpose                                                        DeliveryDestination
-	Digest                                                         string
-}
-
 type Delivery struct {
 	Binding         DeliveryBinding      `json:"binding"`
+	LeaseProof      string               `json:"lease_proof,omitempty"`
+	Dispatched      bool                 `json:"dispatched,omitempty"`
 	ID              string               `json:"id"`
 	TraceID         string               `json:"trace_id"`
 	SessionID       string               `json:"session_id"`
@@ -114,13 +104,31 @@ type SlackDeliveryPayload struct {
 	Message    string `json:"message"`
 }
 
-// DeliveryDigest covers the immutable request, excluding mutable lease state.
-func (d *Delivery) DeliveryDigest() string {
-	b := d.Binding
-	b.Digest = ""
-	data, err := json.Marshal([]any{d.SessionID, d.Destination, d.IdempotencyKey, d.TraceID, b, d.Payload})
-	if err != nil {
-		return ""
-	}
-	return fmt.Sprintf("%x", sha256.Sum256(data))
+// DeliveryBinding records both ends of one immutable Slack thread assignment.
+// Configuration timestamps are persisted values, not the time of a retry.
+type DeliveryBinding struct {
+	Source          string              `json:"source"`
+	Purpose         DeliveryDestination `json:"purpose"`
+	SessionID       string              `json:"session_id"`
+	Scope           ResourceScope       `json:"scope"`
+	UserID          string              `json:"user_id"`
+	TeamID          string              `json:"team_id,omitempty"`
+	BotID           string              `json:"bot_id"`
+	Workspace       string              `json:"workspace"`
+	Channel         string              `json:"channel"`
+	Thread          string              `json:"thread"`
+	Member          string              `json:"member"`
+	ReplyMember     string              `json:"reply_member,omitempty"`
+	BotCreated      int64               `json:"bot_created"`
+	Revision        int64               `json:"revision"`
+	SessionStarted  int64               `json:"session_started"`
+	Generation      int64               `json:"generation"`
+	Allocation      string              `json:"allocation,omitempty"`
+	Manager         string              `json:"manager,omitempty"`
+	BotRevision     string              `json:"bot_revision,omitempty"`
+	SettingsVersion int64               `json:"settings_version,omitempty"`
+	Runtime         string              `json:"runtime,omitempty"`
+	Key             string              `json:"key"`
+	Trace           string              `json:"trace"`
+	PayloadHash     string              `json:"payload_hash"`
 }

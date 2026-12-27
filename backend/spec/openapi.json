@@ -15,6 +15,33 @@
     }
   ],
   "paths": {
+    "/internal/slack-worker/sessions/{sessionId}/deliveries/agent": {
+      "post": {"operationId": "slackWorkerDeliveryEnqueueAgent", "tags": ["Worker Control"], "summary": "Enqueue an assigned agent delivery", "description": "Restricted to the authenticated Slack worker. User and general worker credentials are rejected.", "responses": {"202": {"description": "Enqueue an assigned agent delivery", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/DeliveryObservation"}}}}, "401": {"description": "Slack worker credential required"}, "409": {"description": "Assignment, configuration, payload or lease changed"}}, "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/DeliveryEnqueue"}}}}, "parameters": [{"name": "sessionId", "required": true, "schema": {"type": "string"}, "in": "path"}]}
+    },
+    "/internal/slack-worker/sessions/{sessionId}/deliveries/slack": {
+      "post": {"operationId": "slackWorkerDeliveryEnqueueSlack", "tags": ["Worker Control"], "summary": "Enqueue an assigned slack delivery", "description": "Restricted to the authenticated Slack worker. User and general worker credentials are rejected.", "responses": {"202": {"description": "Enqueue an assigned slack delivery", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/DeliveryObservation"}}}}, "401": {"description": "Slack worker credential required"}, "409": {"description": "Assignment, configuration, payload or lease changed"}}, "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/DeliveryEnqueue"}}}}, "parameters": [{"name": "sessionId", "required": true, "schema": {"type": "string"}, "in": "path"}]}
+    },
+    "/internal/slack-worker/deliveries/claim": {
+      "post": {"operationId": "slackWorkerDeliveryClaim", "tags": ["Worker Control"], "summary": "Claim metadata and a short-lived lease proof without the payload", "description": "Restricted to the authenticated Slack worker. User and general worker credentials are rejected.", "responses": {"200": {"description": "Claim metadata and a short-lived lease proof without the payload", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/DeliveryClaimResult"}}}}, "401": {"description": "Slack worker credential required"}, "409": {"description": "Assignment, configuration, payload or lease changed"}, "204": {"description": "No eligible item"}}, "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/DeliveryClaim"}}}}}
+    },
+    "/internal/slack-worker/deliveries": {
+      "get": {"operationId": "slackWorkerDeliveryTrace", "tags": ["Worker Control"], "summary": "Observe authorized journal events for a trace", "description": "Restricted to the authenticated Slack worker. User and general worker credentials are rejected.", "responses": {"200": {"description": "Observe authorized journal events for a trace", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/DeliveryTimeline"}}}}, "401": {"description": "Slack worker credential required"}, "409": {"description": "Assignment, configuration, payload or lease changed"}}, "parameters": [{"name": "trace_id", "required": true, "schema": {"type": "string"}, "in": "query"}]}
+    },
+    "/internal/slack-worker/deliveries/{deliveryId}": {
+      "get": {"operationId": "slackWorkerDeliveryRead", "tags": ["Worker Control"], "summary": "Read the current delivery status", "description": "Restricted to the authenticated Slack worker. User and general worker credentials are rejected.", "responses": {"200": {"description": "Read the current delivery status", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/DeliveryObservation"}}}}, "401": {"description": "Slack worker credential required"}, "409": {"description": "Assignment, configuration, payload or lease changed"}, "404": {"description": "Unknown or revoked delivery"}}, "parameters": [{"name": "deliveryId", "required": true, "schema": {"type": "string"}, "in": "path"}]}
+    },
+    "/internal/slack-worker/deliveries/{deliveryId}/dispatch": {
+      "post": {"operationId": "slackWorkerDeliveryDispatch", "tags": ["Worker Control"], "summary": "Consume one lease to obtain its bound payload", "description": "Restricted to the authenticated Slack worker. User and general worker credentials are rejected.", "responses": {"200": {"description": "Consume one lease to obtain its bound payload", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/DeliveryDispatch"}}}}, "401": {"description": "Slack worker credential required"}, "409": {"description": "Assignment, configuration, payload or lease changed"}}, "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/DeliveryLease"}}}}, "parameters": [{"name": "deliveryId", "required": true, "schema": {"type": "string"}, "in": "path"}]}
+    },
+    "/internal/slack-worker/deliveries/{deliveryId}/retry": {
+      "post": {"operationId": "slackWorkerDeliveryRetry", "tags": ["Worker Control"], "summary": "Retry the current delivery attempt", "description": "Restricted to the authenticated Slack worker. User and general worker credentials are rejected.", "responses": {"204": {"description": "Retry the current delivery attempt"}, "401": {"description": "Slack worker credential required"}, "409": {"description": "Assignment, configuration, payload or lease changed"}}, "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/DeliveryLease"}}}}, "parameters": [{"name": "deliveryId", "required": true, "schema": {"type": "string"}, "in": "path"}]}
+    },
+    "/internal/slack-worker/deliveries/{deliveryId}/complete": {
+      "post": {"operationId": "slackWorkerDeliveryComplete", "tags": ["Worker Control"], "summary": "Complete the current delivery attempt", "description": "Restricted to the authenticated Slack worker. User and general worker credentials are rejected.", "responses": {"204": {"description": "Complete the current delivery attempt"}, "401": {"description": "Slack worker credential required"}, "409": {"description": "Assignment, configuration, payload or lease changed"}}, "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/DeliveryLease"}}}}, "parameters": [{"name": "deliveryId", "required": true, "schema": {"type": "string"}, "in": "path"}]}
+    },
+    "/internal/slack-worker/deliveries/{deliveryId}/fail": {
+      "post": {"operationId": "slackWorkerDeliveryFail", "tags": ["Worker Control"], "summary": "Fail the current delivery attempt", "description": "Restricted to the authenticated Slack worker. User and general worker credentials are rejected.", "responses": {"204": {"description": "Fail the current delivery attempt"}, "401": {"description": "Slack worker credential required"}, "409": {"description": "Assignment, configuration, payload or lease changed"}}, "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/DeliveryLease"}}}}, "parameters": [{"name": "deliveryId", "required": true, "schema": {"type": "string"}, "in": "path"}]}
+    },
     "/memories": {
       "post": {
         "operationId": "saveMemory",
@@ -9573,6 +9600,41 @@
   },
   "components": {
     "schemas": {
+    "DeliveryEnqueue": {
+      "type": "object",
+      "required": ["message", "idempotency_key", "slackbot_id", "channel", "thread_ts", "workspace_id", "member_id"],
+      "properties": {"message": {"type": "string"}, "idempotency_key": {"type": "string"}, "slackbot_id": {"type": "string"}, "channel": {"type": "string"}, "thread_ts": {"type": "string"}, "workspace_id": {"type": "string"}, "member_id": {"type": "string"}, "cursor": {"type": "string", "description": "Required for Slack deliveries"}, "trace_id": {"type": "string"}, "stop_first": {"type": "boolean"}, "reply_member_id": {"type": "string"}}
+    },
+    "DeliveryClaim": {
+      "type": "object",
+      "required": ["owner"],
+      "properties": {"owner": {"type": "string"}, "destinations": {"type": "array", "items": {"type": "string", "enum": ["agent", "slack"]}}}
+    },
+    "DeliveryLease": {
+      "type": "object",
+      "required": ["owner", "generation", "lease_proof"],
+      "properties": {"owner": {"type": "string"}, "generation": {"type": "integer", "format": "int64"}, "lease_proof": {"type": "string", "writeOnly": true}, "error": {"type": "string"}, "delay_ms": {"type": "integer", "format": "int64"}}
+    },
+    "DeliveryClaimResult": {
+      "type": "object",
+      "required": ["id", "session_id", "destination", "lease_owner", "lease_generation", "lease_proof", "lease_expires_at", "attempts", "binding"],
+      "properties": {"id": {"type": "string"}, "session_id": {"type": "string"}, "destination": {"type": "string"}, "lease_owner": {"type": "string"}, "lease_generation": {"type": "integer", "format": "int64"}, "lease_proof": {"type": "string"}, "lease_expires_at": {"type": "string"}, "attempts": {"type": "integer", "format": "int64"}, "binding": {"type": "object", "required": ["bot_id"], "properties": {"bot_id": {"type": "string"}}}}
+    },
+    "DeliveryObservation": {
+      "type": "object",
+      "required": ["id", "trace_id", "session_id", "destination", "status", "attempts"],
+      "properties": {"id": {"type": "string"}, "trace_id": {"type": "string"}, "session_id": {"type": "string"}, "destination": {"type": "string"}, "status": {"type": "string"}, "attempts": {"type": "integer", "format": "int64"}, "last_error": {"type": "string"}, "lease_generation": {"type": "integer", "format": "int64"}}
+    },
+    "DeliveryDispatch": {
+      "type": "object",
+      "required": ["id", "session_id", "destination", "lease_generation", "payload"],
+      "properties": {"id": {"type": "string"}, "session_id": {"type": "string"}, "destination": {"type": "string"}, "lease_generation": {"type": "integer", "format": "int64"}, "payload": {"type": "object"}}
+    },
+    "DeliveryTimeline": {
+      "type": "object",
+      "required": ["trace_id", "deliveries", "events", "event_projection_complete", "journal_event_count", "projected_event_count"],
+      "properties": {"trace_id": {"type": "string"}, "deliveries": {"type": "array", "items": {"$ref": "#/components/schemas/DeliveryObservation"}}, "events": {"type": "array", "items": {"type": "object", "required": ["delivery_id", "trace_id", "sequence", "type", "status"], "properties": {"delivery_id": {"type": "string"}, "trace_id": {"type": "string"}, "sequence": {"type": "integer", "format": "int64"}, "type": {"type": "string"}, "status": {"type": "string"}}}}, "event_projection_complete": {"type": "boolean"}, "journal_event_count": {"type": "integer", "format": "int64"}, "projected_event_count": {"type": "integer", "format": "int64"}}
+    },
       "MemorySummary": {
         "type": "object",
         "required": ["id", "title", "revision"],

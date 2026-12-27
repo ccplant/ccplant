@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+	da "github.com/takutakahashi/agentapi-proxy/internal/deliveryauth"
 	"github.com/takutakahashi/agentapi-proxy/internal/domain/entities"
 	"github.com/takutakahashi/agentapi-proxy/internal/infrastructure/kvstore"
 	portrepos "github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
@@ -66,22 +68,17 @@ func appendDeliveryEvent(delivery *entities.Delivery, eventType entities.Deliver
 }
 
 func (r *DeliveryRepository) Enqueue(ctx context.Context, delivery *entities.Delivery) (*entities.Delivery, bool, error) {
-	op := portrepos.QueueAgent
-	if delivery != nil && delivery.Destination == entities.DeliveryDestinationSlack {
-		op = portrepos.QueueSlack
-	}
-	g, ok := portrepos.DeliveryAccess(ctx, op, delivery)
-	if !ok || !g.Allows(ctx, delivery) {
-		return nil, false, portrepos.ErrDeliveryConflict
-	}
 	if delivery == nil || strings.TrimSpace(delivery.IdempotencyKey) == "" || len(delivery.Payload) == 0 {
 		return nil, false, errors.New("delivery idempotency key and payload are required")
 	}
 	if delivery.Destination != entities.DeliveryDestinationAgent && delivery.Destination != entities.DeliveryDestinationSlack {
 		return nil, false, errors.New("unsupported delivery destination")
 	}
+	if !da.Allows[da.Enqueue](ctx, da.EnqueueTarget(delivery)) || !da.Current[da.Enqueue](ctx, delivery) {
+		return nil, false, portrepos.ErrDeliveryConflict
+	}
 	now := time.Now().UTC()
-	copy := *delivery
+	copy := entities.Delivery{SessionID: delivery.SessionID, Binding: delivery.Binding, TraceID: delivery.TraceID, IdempotencyKey: delivery.IdempotencyKey, Destination: delivery.Destination, Payload: bytes.Clone(delivery.Payload)}
 	copy.ID = deliveryID(copy.IdempotencyKey)
 	if strings.TrimSpace(copy.TraceID) == "" {
 		copy.TraceID = copy.IdempotencyKey
@@ -103,22 +100,24 @@ func (r *DeliveryRepository) Enqueue(ctx context.Context, delivery *entities.Del
 	if err != nil {
 		return nil, false, err
 	}
-	if !g.Allows(ctx, existing) || existing.SessionID != copy.SessionID || existing.TraceID != copy.TraceID || existing.Binding != copy.Binding || existing.Destination != copy.Destination || !bytes.Equal(existing.Payload, copy.Payload) {
+	if existing == nil || existing.ID != copy.ID || existing.IdempotencyKey != copy.IdempotencyKey || existing.TraceID != copy.TraceID || existing.Binding != copy.Binding || existing.SessionID != copy.SessionID || existing.Destination != copy.Destination || !bytes.Equal(existing.Payload, copy.Payload) || !da.Current[da.Enqueue](ctx, existing) {
 		return nil, false, portrepos.ErrDeliveryConflict
 	}
 	return existing, false, nil
 }
 
 func (r *DeliveryRepository) ClaimNext(ctx context.Context, owner string, destinations []entities.DeliveryDestination, now time.Time, lease time.Duration) (*entities.Delivery, error) {
-	g, ok := portrepos.DeliveryAccess(ctx, portrepos.ClaimDelivery, owner, destinations, now, lease)
-	if !ok {
-		return nil, portrepos.ErrDeliveryConflict
-	}
 	if strings.TrimSpace(owner) == "" || lease <= 0 {
 		return nil, errors.New("delivery owner and positive lease are required")
 	}
+	if !da.Allows[da.Claim](ctx, da.ClaimTarget(owner, destinations)) {
+		return nil, portrepos.ErrDeliveryConflict
+	}
 	allowed := map[entities.DeliveryDestination]bool{}
 	for _, destination := range destinations {
+		if destination != entities.DeliveryDestinationSlack && destination != entities.DeliveryDestinationAgent {
+			return nil, portrepos.ErrDeliveryConflict
+		}
 		allowed[destination] = true
 	}
 	for attempt := 0; attempt < 8; attempt++ {
@@ -142,10 +141,31 @@ func (r *DeliveryRepository) ClaimNext(ctx context.Context, owner string, destin
 			if d.Status == entities.OutboxDeliveryLeased && d.LeaseExpiresAt.After(now) {
 				continue
 			}
-			if !g.Allows(ctx, d) {
+			if d.Status != entities.OutboxDeliveryPending && d.Status != entities.OutboxDeliveryLeased {
+				continue
+			}
+			if !da.Current[da.Claim](ctx, d) {
+				if !da.Allows[da.Claim](ctx, da.ClaimTarget(owner, destinations)) {
+					return nil, portrepos.ErrDeliveryConflict
+				}
+				// Never retarget an old item. Retire it without releasing the payload.
+				d.Status = entities.OutboxDeliveryFailed
+				d.LeaseOwner, d.LeaseProof, d.LeaseExpiresAt = "", "", time.Time{}
+				d.LastError = "delivery assignment revoked"
+				d.UpdatedAt = now
+				event := appendDeliveryEvent(d, entities.DeliveryEventFailed, "", d.LastError, now)
+				row, encodeErr := r.encode(d, candidate.record.Version)
+				if encodeErr != nil {
+					return nil, encodeErr
+				}
+				if err := r.updateWithEvent(ctx, row, event); err != nil && !errors.Is(err, kvstore.ErrConflict) {
+					return nil, err
+				}
 				continue
 			}
 			eligible = true
+			d.LeaseProof = uuid.NewString()
+			d.Dispatched = false
 			d.Status = entities.OutboxDeliveryLeased
 			d.LeaseOwner = owner
 			d.LeaseGeneration++
@@ -176,11 +196,7 @@ func (r *DeliveryRepository) ClaimNext(ctx context.Context, owner string, destin
 }
 
 func (r *DeliveryRepository) Complete(ctx context.Context, id, owner string, generation int64, now time.Time) error {
-	g, ok := portrepos.DeliveryAccess(ctx, portrepos.CompleteDelivery, id, owner, generation, now)
-	if !ok {
-		return portrepos.ErrDeliveryConflict
-	}
-	return r.transition(ctx, g, id, owner, generation, entities.DeliveryEventDelivered, now, func(d *entities.Delivery) {
+	return r.transition(ctx, id, owner, generation, entities.DeliveryEventDelivered, now, func(d *entities.Delivery) {
 		d.Status = entities.OutboxDeliveryDelivered
 		d.LeaseOwner = ""
 		d.LeaseExpiresAt = time.Time{}
@@ -190,11 +206,7 @@ func (r *DeliveryRepository) Complete(ctx context.Context, id, owner string, gen
 }
 
 func (r *DeliveryRepository) Retry(ctx context.Context, id, owner string, generation int64, message string, availableAt, now time.Time) error {
-	g, ok := portrepos.DeliveryAccess(ctx, portrepos.RetryDelivery, id, owner, generation, message, availableAt, now)
-	if !ok {
-		return portrepos.ErrDeliveryConflict
-	}
-	return r.transition(ctx, g, id, owner, generation, entities.DeliveryEventRetryScheduled, now, func(d *entities.Delivery) {
+	return r.transition(ctx, id, owner, generation, entities.DeliveryEventRetryScheduled, now, func(d *entities.Delivery) {
 		d.Status = entities.OutboxDeliveryPending
 		d.LeaseOwner = ""
 		d.LeaseExpiresAt = time.Time{}
@@ -205,11 +217,7 @@ func (r *DeliveryRepository) Retry(ctx context.Context, id, owner string, genera
 }
 
 func (r *DeliveryRepository) Fail(ctx context.Context, id, owner string, generation int64, message string, now time.Time) error {
-	g, ok := portrepos.DeliveryAccess(ctx, portrepos.FailDelivery, id, owner, generation, message, now)
-	if !ok {
-		return portrepos.ErrDeliveryConflict
-	}
-	return r.transition(ctx, g, id, owner, generation, entities.DeliveryEventFailed, now, func(d *entities.Delivery) {
+	return r.transition(ctx, id, owner, generation, entities.DeliveryEventFailed, now, func(d *entities.Delivery) {
 		d.Status = entities.OutboxDeliveryFailed
 		d.LeaseOwner = ""
 		d.LeaseExpiresAt = time.Time{}
@@ -218,15 +226,31 @@ func (r *DeliveryRepository) Fail(ctx context.Context, id, owner string, generat
 	})
 }
 
-func (r *DeliveryRepository) transition(ctx context.Context, g portrepos.DeliveryGrant, id, owner string, generation int64, eventType entities.DeliveryEventType, now time.Time, mutate func(*entities.Delivery)) error {
+func (r *DeliveryRepository) transition(ctx context.Context, id, owner string, generation int64, eventType entities.DeliveryEventType, now time.Time, mutate func(*entities.Delivery)) error {
 	for attempt := 0; attempt < 5; attempt++ {
 		record, d, err := r.getRecord(ctx, id)
 		if err != nil {
 			return err
 		}
-		if d == nil || d.Status != entities.OutboxDeliveryLeased || d.LeaseOwner != owner || d.LeaseGeneration != generation || !now.Before(d.LeaseExpiresAt) || !g.Allows(ctx, d) {
+		if d == nil || d.Status != entities.OutboxDeliveryLeased || d.LeaseOwner != owner || d.LeaseGeneration != generation {
 			return portrepos.ErrDeliveryConflict
 		}
+		if !d.LeaseExpiresAt.After(now) {
+			return portrepos.ErrDeliveryConflict
+		}
+		var allowed bool
+		switch eventType {
+		case entities.DeliveryEventDelivered:
+			allowed = da.Lease[da.Complete](ctx, d) && d.Dispatched
+		case entities.DeliveryEventRetryScheduled:
+			allowed = da.Lease[da.Retry](ctx, d)
+		case entities.DeliveryEventFailed:
+			allowed = da.Lease[da.Fail](ctx, d)
+		}
+		if !allowed {
+			return portrepos.ErrDeliveryConflict
+		}
+		d.LeaseProof = ""
 		mutate(d)
 		event := appendDeliveryEvent(d, eventType, owner, d.LastError, now)
 		updated, err := r.encode(d, record.Version)
@@ -242,37 +266,18 @@ func (r *DeliveryRepository) transition(ctx context.Context, g portrepos.Deliver
 }
 
 func (r *DeliveryRepository) Get(ctx context.Context, id string) (*entities.Delivery, error) {
-	g, ok := portrepos.DeliveryAccess(ctx, portrepos.ReadDelivery, id)
-	if !ok {
+	if !da.Allows[da.Read](ctx, da.Target{ID: id}) {
 		return nil, portrepos.ErrDeliveryConflict
 	}
 	_, delivery, err := r.getRecord(ctx, id)
-	if err == nil && !g.Allows(ctx, delivery) {
-		return nil, nil
-	}
-	if delivery != nil {
-		redactDelivery(delivery)
+	if delivery != nil && !da.Current[da.Read](ctx, delivery) {
+		return nil, portrepos.ErrDeliveryConflict
 	}
 	return delivery, err
 }
 
-func redactDelivery(d *entities.Delivery) {
-	d.Payload = nil
-	d.Binding = entities.DeliveryBinding{}
-	d.IdempotencyKey = ""
-	d.LeaseOwner = ""
-	if d.LastError != "default Slack credential is unavailable" {
-		d.LastError = ""
-	}
-	for i := range d.EventJournal {
-		d.EventJournal[i].Error = ""
-		d.EventJournal[i].Owner = ""
-	}
-}
-
 func (r *DeliveryRepository) Trace(ctx context.Context, traceID string) (*entities.DeliveryTrace, error) {
-	g, ok := portrepos.DeliveryAccess(ctx, portrepos.TraceDelivery, traceID)
-	if !ok {
+	if !da.Allows[da.Trace](ctx, da.Target{ID: traceID}) {
 		return nil, portrepos.ErrDeliveryConflict
 	}
 	if strings.TrimSpace(traceID) == "" {
@@ -290,11 +295,14 @@ func (r *DeliveryRepository) Trace(ctx context.Context, traceID string) (*entiti
 		if err != nil {
 			return nil, err
 		}
-		if delivery.TraceID != traceID || !g.Allows(ctx, delivery) {
+		if delivery.TraceID != traceID || !da.Current[da.Trace](ctx, delivery) {
 			continue
 		}
 		deliveries = append(deliveries, delivery)
-		for _, event := range delivery.EventJournal {
+		for i, event := range delivery.EventJournal {
+			if event.TraceID != traceID || event.DeliveryID != delivery.ID || event.Sequence != int64(i+1) || event.ID != fmt.Sprintf("%s-%020d", delivery.ID, i+1) {
+				return nil, portrepos.ErrDeliveryConflict
+			}
 			journalByID[event.ID] = event
 		}
 	}
@@ -309,7 +317,7 @@ func (r *DeliveryRepository) Trace(ctx context.Context, traceID string) (*entiti
 		if err != nil {
 			return nil, err
 		}
-		if _, visible := journalByID[event.ID]; visible && event.TraceID == traceID {
+		if expected, ok := journalByID[event.ID]; ok && expected == event && record.Key == deliveryEventPrefix+event.ID {
 			projectedByID[event.ID] = event
 		}
 	}
@@ -336,13 +344,6 @@ func (r *DeliveryRepository) Trace(ctx context.Context, traceID string) (*entiti
 				break
 			}
 		}
-	}
-	for _, d := range deliveries {
-		redactDelivery(d)
-	}
-	for i := range events {
-		events[i].Error = ""
-		events[i].Owner = ""
 	}
 	return &entities.DeliveryTrace{TraceID: traceID, Deliveries: deliveries, Events: events,
 		JournalEventCount: len(journalByID), ProjectedEventCount: len(projectedByID), ProjectionComplete: projectionComplete}, nil
@@ -463,7 +464,7 @@ func decodeDelivery(record kvstore.Record) (*entities.Delivery, error) {
 	if err := json.Unmarshal([]byte(object.Data[deliveryDataKey]), &delivery); err != nil {
 		return nil, fmt.Errorf("decode delivery: %w", err)
 	}
-	if delivery.ID == "" || delivery.ID != deliveryID(delivery.IdempotencyKey) || record.Key != deliveryPrefix+delivery.ID {
+	if delivery.ID != deliveryID(delivery.IdempotencyKey) || record.Key != deliveryPrefix+delivery.ID {
 		return nil, portrepos.ErrDeliveryConflict
 	}
 	return &delivery, nil
@@ -481,17 +482,22 @@ func decodeDeliveryEvent(record kvstore.Record) (entities.DeliveryEvent, error) 
 	return event, nil
 }
 
-func (r *DeliveryRepository) Dispatch(ctx context.Context, id, owner string, generation int64, digest string) error {
-	g, ok := portrepos.DeliveryAccess(ctx, portrepos.DispatchDelivery, id, owner, generation, digest)
-	if !ok {
-		return portrepos.ErrDeliveryConflict
-	}
-	_, d, err := r.getRecord(ctx, id)
+// Dispatch consumes a single lease generation immediately before the side effect.
+func (r *DeliveryRepository) Dispatch(ctx context.Context, id string, now time.Time) (*entities.Delivery, error) {
+	record, d, err := r.getRecord(ctx, id)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if !g.Allows(ctx, d) || d.ID != id || d.Status != entities.OutboxDeliveryLeased || d.LeaseOwner != owner || d.LeaseGeneration != generation || d.Binding.Digest != digest || !time.Now().Before(d.LeaseExpiresAt) {
-		return portrepos.ErrDeliveryConflict
+	if d == nil || d.Dispatched || d.Status != entities.OutboxDeliveryLeased || !d.LeaseExpiresAt.After(now) || !da.Lease[da.Dispatch](ctx, d) {
+		return nil, portrepos.ErrDeliveryConflict
 	}
-	return nil
+	d.Dispatched = true
+	row, err := r.encode(d, record.Version)
+	if err != nil {
+		return nil, err
+	}
+	if _, err = r.store.Update(ctx, row); err != nil {
+		return nil, portrepos.ErrDeliveryConflict
+	}
+	return d, nil
 }
