@@ -48,4 +48,14 @@ func legacyProfilePermission(permission Permission) Permission {
 // MarkNamedAPIToken makes the authenticated user's permissions explicit.
 func (u *User) MarkNamedAPIToken() {
 	u.namedAPIToken = true
+	u.profileDefaults = nil
+}
+
+// Keep role defaults separate from explicit permissions. Authentication may
+// mark a user as a named token after constructing it from the local account.
+func (u *User) refreshProfileDefaults() {
+	if !u.namedAPIToken {
+		expanded := InheritLegacyProfilePermissions(u.permissions)
+		u.profileDefaults = expanded[len(u.permissions):]
+	}
 }

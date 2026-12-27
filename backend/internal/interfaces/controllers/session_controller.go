@@ -760,6 +760,11 @@ func (c *SessionController) startSession(ctx echo.Context) error {
 		}
 	}
 	reuseResolution := map[string]interface{}{"reason": "reuse_not_requested", "requested": false}
+	if contextTemplate != nil && startReq.SrcSessionID == "" {
+		if err := c.checkWorkspaceLaunch(ctx, contextTemplate, startReq); err != nil {
+			return err
+		}
+	}
 	if dryRun {
 		if existingID, reused, status, err := c.previewReuseStartSession(ctx, startReq, userID); err != nil {
 			return err

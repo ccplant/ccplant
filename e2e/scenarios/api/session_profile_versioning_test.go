@@ -99,6 +99,17 @@ func TestSessionProfileWriteGrant(t *testing.T) {
 	}
 	cleanupAuthorizationResource(t, c, "/api-tokens/"+url.PathEscape(token.Token.ID))
 
+	var generic tokenStateCreateResponse
+	request(t, c, http.MethodPost, "/api-tokens", map[string]any{
+		"name": apitest.UniqueName(), "scope": "personal",
+		"permissions": []string{"session:read", "session:create"},
+		"expires_at":  time.Now().Add(10 * time.Minute).UTC().Format(time.RFC3339),
+	}, &generic, http.StatusCreated)
+	if generic.Token.ID == "" || generic.PlaintextToken == "" {
+		t.Fatal("generic token is missing")
+	}
+	cleanupAuthorizationResource(t, c, "/api-tokens/"+url.PathEscape(generic.Token.ID))
+
 	var sessionOnly tokenStateCreateResponse
 	request(t, c, http.MethodPost, "/api-tokens", map[string]any{
 		"name": apitest.UniqueName(), "scope": "personal",
@@ -119,6 +130,11 @@ func TestSessionProfileWriteGrant(t *testing.T) {
 	}
 	path := "/session-profiles/" + url.PathEscape(profile.ID)
 	cleanupAuthorizationResource(t, c, path)
+	genericClient := c.WithBearer(generic.PlaintextToken)
+	for _, endpoint := range []string{"/session-profiles", path, path + "/versions"} {
+		request(t, genericClient, http.MethodGet, endpoint, nil, nil, http.StatusForbidden)
+	}
+	request(t, genericClient, http.MethodPost, "/session-profiles/preview", map[string]string{"scope": "user"}, nil, http.StatusForbidden)
 	originalName := profile.Name
 	name := apitest.UniqueName()
 	patch := map[string]string{"name": name}
@@ -127,6 +143,20 @@ func TestSessionProfileWriteGrant(t *testing.T) {
 	request(t, sessionClient, http.MethodGet, path, nil, &readable, http.StatusOK)
 	if readable.ID != profile.ID {
 		t.Fatalf("profile read permission returned the wrong profile: %+v", readable)
+	}
+	request(t, sessionClient, http.MethodGet, path+"/versions", nil, nil, http.StatusOK)
+	request(t, sessionClient, http.MethodPost, "/session-profiles/preview", map[string]string{"scope": "user"}, nil, http.StatusOK)
+	teamClient := c.WithBearer(token.PlaintextToken)
+	request(t, teamClient, http.MethodGet, path, nil, nil, http.StatusForbidden, http.StatusNotFound)
+	request(t, teamClient, http.MethodGet, path+"/versions", nil, nil, http.StatusForbidden, http.StatusNotFound)
+	var listed struct {
+		Profiles []versionedSessionProfile `json:"session_profiles"`
+	}
+	request(t, teamClient, http.MethodGet, "/session-profiles", nil, &listed, http.StatusOK)
+	for _, item := range listed.Profiles {
+		if item.ID == profile.ID {
+			t.Fatal("personal profile appeared in the team list")
+		}
 	}
 	request(t, sessionClient, http.MethodPut, path, patch, nil, http.StatusForbidden)
 	request(t, sessionClient, http.MethodDelete, path, nil, nil, http.StatusForbidden)
@@ -142,7 +172,6 @@ func TestSessionProfileWriteGrant(t *testing.T) {
 	}
 
 	rollback := map[string]int{"version": 1}
-	teamClient := c.WithBearer(token.PlaintextToken)
 	request(t, teamClient, http.MethodPost, path+"/rollback", rollback, nil, http.StatusForbidden, http.StatusNotFound)
 	request(t, teamClient, http.MethodDelete, path, nil, nil, http.StatusForbidden, http.StatusNotFound)
 	request(t, c, http.MethodGet, path, nil, &unchanged, http.StatusOK)
@@ -165,10 +194,14 @@ func TestSessionProfileWriteGrant(t *testing.T) {
 	}
 	copiedPath := "/session-profiles/" + url.PathEscape(copied.TargetResourceID)
 	cleanupAuthorizationResource(t, c, copiedPath)
+	request(t, teamClient, http.MethodGet, copiedPath, nil, nil, http.StatusOK)
+	request(t, teamClient, http.MethodGet, copiedPath+"/versions", nil, nil, http.StatusOK)
 	request(t, teamClient, http.MethodPut, copiedPath, patch, &profile, http.StatusOK)
 	request(t, teamClient, http.MethodPost, copiedPath+"/rollback", rollback, &profile, http.StatusOK)
 	request(t, teamClient, http.MethodDelete, copiedPath, nil, nil, http.StatusNoContent)
 
+	request(t, c, http.MethodDelete, "/api-tokens/"+url.PathEscape(sessionOnly.Token.ID), nil, nil, http.StatusNoContent)
+	request(t, sessionClient, http.MethodGet, path, nil, nil, http.StatusUnauthorized)
 	request(t, c, http.MethodDelete, path, nil, nil, http.StatusNoContent)
 	request(t, c, http.MethodGet, path, nil, nil, http.StatusNotFound)
 }

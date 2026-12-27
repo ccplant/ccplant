@@ -43,7 +43,7 @@ check drop-recovery FailedFinalizationRecoverable FailedFinalizationRecoverable
 
 model=WorkspaceGrant
 check none GrantBinding
-for field in request operation target version destination; do
+for field in request operation target status generation scope version destination; do
   check "$field" GrantBinding GrantBinding
 done
 

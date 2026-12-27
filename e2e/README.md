@@ -6,13 +6,13 @@
 
 実backendを検証するGo APIシナリオと、実frontendを検証するPlaywrightシナリオを、共通のAPI・worker・操作画面で実行します。
 `api.integration.slackbot-scope-authorization` は一時チームとチームトークンを作り、チーム SlackBot に対する所属内の操作と別チームからの拒否を確認します。Slack へ接続せず、作成したリソースは終了時に削除します。
-`api.session.profile-write-grant` は本人の一時トークンに `session:create` と `session_profile:read` だけを付与し、個人 Profile の取得は成功して更新と削除は拒否されることを確認します。別スコープのチームトークンによる変更の拒否と、Profile の明示的な権限によるコピー先チームでの操作も確認します。作成したリソースは終了時に削除します。
+`api.session.profile-write-grant` は汎用権限のみでの一覧・詳細・履歴・プレビュー拒否、失効済みトークンの拒否も検証します。本人の一時トークンに `session:create` と `session_profile:read` だけを付与し、個人 Profile の取得は成功して更新と削除は拒否されることを確認します。別スコープのチームトークンによる変更の拒否と、Profile の明示的な権限によるコピー先チームでの操作も確認します。作成したリソースは終了時に削除します。
 `api.auth.personal-api-key-permissions` は一時個人トークンで個人 API キーのメタデータ取得と発行の権限が分かれていること、キー本体がメタデータに含まれないこと、トークン削除後は認証が拒否されることを確認します。個人 API キー自体は発行しません。
 `api.auth.personal-api-key-lifecycle` は個人キーの並行発行、チーム越境の拒否、失効、再発行を確認します。個人キーがコピー済みの専用 PR Preview では、破棄予定の環境の完全なリリースバージョンを `E2E_PARAM_DISPOSABLE_PREVIEW_VERSION` で指定します。API の PR 番号と稼働中のバージョンを照合してからコピーを失効させます。テスト用キー・トークン・チームは終了時に削除または失効します。
 
 `api.settings.secret-permissions` は個人・チームの一時トークン、プロファイルと Secret を作成し、操作別権限、越境拒否、更新競合、トークン失効、削除と参照解除の両権限を確認します。終了時に作成した Secret、プロファイル、トークン、チームを削除します。
 
-`api.settings.profile-secret-detach` は個人 Settings Secret の削除で、Session Profile の通常の Secret、互換 API、Slack 投稿の参照が解除され、別の Secret を保持したまま編集できることを確認します。検証用の Secret とプロファイルは終了時に削除し、外部サービスには接続しません。
+`api.settings.profile-secret-detach` は一時トークンの settings_secret:delete のみでは削除が拒否され、session_profile:secret_detach を加えると個人 Settings Secret の削除で、Session Profile の通常の Secret、互換 API、Slack 投稿の参照が解除され、別の Secret を保持したまま編集できることを確認します。検証用の Secret とプロファイルは終了時に削除し、外部サービスには接続しません。
 
 `api.integration.canceled-schedule-trigger` は起動を遅延させた実セッションで、有効な予約中の日時変更が 409 になり、手動実行を切断しても単発スケジュールの終了と履歴保存が完了することを確認します。`E2E_PARAM_LIVE_SESSION=true` と preview 専用の `E2E_PARAM_POOL` が必要です。作成したプロファイル、スケジュール、セッションは終了時に削除します。
  `api.session.profile-slack-posting-credentials` はプロファイルに既定 Bot とトークン Secret を順に保存し、無効な参照と複数指定の拒否を確認します。検証用プロファイルと Secret は終了時に削除し、Slack へは接続しません。
@@ -266,7 +266,7 @@ CRUDはランダムな`e2e-`接頭辞を持つ専用リソースだけを作成�
 
 `api.session.claude-workspace-import-resume`は、手元のClaude Codeが生成したJSONLを公開import APIへ送り、所有権付きWorkspaceから`claude-acp` sessionを開始して以前の会話markerを回答できることを検証します。`E2E_PARAM_LIVE_SESSION=true`、preview専用の`E2E_PARAM_POOL`、ローカルJSONLを指す`E2E_PARAM_CLAUDE_TRANSCRIPT_PATH`、その会話だけが知る非秘匿markerを`E2E_PARAM_CLAUDE_RESUME_MARKER`へ指定してください。必要ならClaude credentialを投影する一時profileを`E2E_PARAM_SESSION_PROFILE_ID`、既存connectionを`E2E_PARAM_CONNECTION_ID`で選べます。JSONL本文はログへ出力しません。作成したsessionとWorkspaceは成功・失敗にかかわらず削除します。
 
-`api.session.workspace-authorization` は、個人・チームの Workspace を小さな JSONL から作成し、操作別トークンによる一覧・取得、別スコープと未付与操作の拒否、API トークン失効を確認します。作成したチーム、Workspace、トークンを削除し、実セッションは起動しません。
+`api.session.workspace-authorization` は、個人・チームの Workspace を小さな JSONL から作成し、操作別トークンによる一覧・取得、別スコープと未付与操作の拒否、旧 API 別名での権限分離、selector の越境拒否・同名競合、起動用 API トークン失効を確認します。作成したチーム、Workspace、トークンを削除し、実セッションは起動しません。
 
 `api.session.claude-workspace-import-infers-id`は、`sessionId`を含まないJSONLを`<claude-session-id>.jsonl`という名前で公開import APIへ送り、別の`session_id`指定なしでWorkspace名と復元用snapshotへIDが反映される経路を検証します。作成したWorkspaceは成功・失敗にかかわらず削除します。
 

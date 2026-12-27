@@ -267,7 +267,7 @@ scenarios:
     timeout: 1m
   - id: api.session.profile-write-grant
     category: session
-    description: Profile 専用権限と所有スコープを検証し、本人の session:create だけでは変更できず、コピー先チームは明示的な Profile 権限で変更できることを確認する
+    description: Profile の読み取り・履歴・失効・所有スコープを検証し、本人の session:create だけでは変更できず、コピー先チームは明示的な Profile 権限で変更できることを確認する
     kind: go-test
     package: ./scenarios/api
     test: TestSessionProfileWriteGrant
@@ -1269,7 +1269,7 @@ scenarios:
       connection_id: ""
   - id: api.session.workspace-authorization
     category: session
-    description: Workspace の操作権限、チーム境界、旧 API 別名と API トークン失効を確認する
+    description: Workspace の操作権限、チーム境界、旧 API 別名、selector の越境拒否・重複競合と API トークン失効を確認する
     kind: go-test
     package: ./scenarios/api
     test: TestWorkspaceAuthorization
@@ -1404,7 +1404,7 @@ scenarios:
     timeout: 2m
   - id: api.settings.profile-secret-detach
     category: settings
-    description: Settings Secret を削除すると Session Profile の割り当てが解除され、他の Secret を保持したまま編集できる
+    description: 専用権限を持つトークンで Settings Secret を削除すると Session Profile の割り当てが解除され、他の Secret を保持したまま編集できる
     kind: go-test
     package: ./scenarios/api
     test: TestProfileSecretDetach
