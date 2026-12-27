@@ -67,7 +67,7 @@ type sandboxDomainTunnel struct {
 }
 
 func (t *sandboxDomainTunnel) IsConnected(_ context.Context, managerID string) bool {
-	return managerID == "manager-a"
+	return managerID == "public-id"
 }
 
 func (t *sandboxDomainTunnel) Do(_ context.Context, managerID, sessionID, remoteID string, req *http.Request) (*http.Response, error) {
@@ -76,6 +76,7 @@ func (t *sandboxDomainTunnel) Do(_ context.Context, managerID, sessionID, remote
 }
 
 type lifecycleTunnel struct {
+	staged   []byte
 	path     string
 	paths    []string
 	body     []byte
@@ -111,6 +112,10 @@ func (t *lifecycleTunnel) IsConnected(_ context.Context, managerID string) bool 
 	return managerID == "manager-a"
 }
 
+func (t *lifecycleTunnel) StageResume(_ context.Context, _, _, _ string, raw []byte) (func(), error) {
+	t.staged = raw
+	return func() {}, nil
+}
 func (t *lifecycleTunnel) Do(_ context.Context, _, _, _ string, req *http.Request) (*http.Response, error) {
 	if t.onDo != nil {
 		t.onDo()
@@ -573,6 +578,7 @@ func TestGetSessionSandboxDomainsRoutesToExternalRuntime(t *testing.T) {
 		&routeSessionManagerProvider{manager: manager}, nil,
 		controllers.WithSessionRouteRepository(&fakeACPRouteRepo{route: &repositories.SessionRoute{
 			SessionID: "public-id", RemoteSessionID: "remote-id", ManagerID: "manager-a",
+			Transport: repositories.SessionRouteTransportDirectRuntime, Generation: 1,
 			UserID: "user-1", Scope: string(entities.ScopeUser), Sandbox: sandbox,
 		}}),
 		controllers.WithESMControlTunnel(tunnel),
@@ -586,10 +592,10 @@ func TestGetSessionSandboxDomainsRoutesToExternalRuntime(t *testing.T) {
 	service := sandboxDomainAuthService{user: user}
 	require.NoError(t, auth.AuthMiddleware(&config.Config{}, service)(controller.GetSessionSandboxDomains)(ctx))
 	require.Equal(t, http.StatusOK, recorder.Code)
-	require.Equal(t, "manager-a", tunnel.managerID)
+	require.Equal(t, "public-id", tunnel.managerID)
 	require.Equal(t, "public-id", tunnel.sessionID)
 	require.Equal(t, "remote-id", tunnel.remoteID)
-	require.Equal(t, "/api/v1/sessions/remote-id/sandbox-domains", tunnel.path)
+	require.Equal(t, "/internal/sandbox-domains", tunnel.path)
 	var response controllers.SandboxDomainsResponse
 	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &response))
 	require.Equal(t, []string{"ok.example"}, response.Allowed)
@@ -1196,12 +1202,12 @@ func TestSuspendRemoteSessionFallsBackToPublicSessionID(t *testing.T) {
 	}
 }
 
-func TestResumeRemoteSessionFallsBackToPublicSessionID(t *testing.T) {
+func TestResumeDirectSessionNeverFallsBackToManager(t *testing.T) {
 	tunnel := &lifecycleTunnel{statuses: []int{http.StatusNotFound, http.StatusOK}}
 	routeRepo := &deletionRouteRepo{route: &repositories.SessionRoute{
 		SessionID: "public-id", RemoteSessionID: "remote-id", ManagerID: "manager-a",
-		Transport: repositories.SessionRouteTransportDirectRuntime,
-		UserID:    "user-1", Scope: string(entities.ScopeUser), Status: "suspended",
+		Transport: repositories.SessionRouteTransportDirectRuntime, Generation: 1,
+		UserID: "user-1", Scope: string(entities.ScopeUser), Status: "suspended",
 	}}
 	controller := controllers.NewSessionController(
 		&routeSessionManagerProvider{manager: &fakeSessionManager{sessions: map[string]*fakeSession{}}}, nil,
@@ -1212,8 +1218,8 @@ func TestResumeRemoteSessionFallsBackToPublicSessionID(t *testing.T) {
 	if err := controller.ResumeSession(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if rec.Code != http.StatusOK || !reflect.DeepEqual(tunnel.paths, []string{
-		"/api/v1/sessions/remote-id/resume", "/api/v1/sessions/public-id/resume",
+	if rec.Code != http.StatusNotFound || !reflect.DeepEqual(tunnel.paths, []string{
+		"/internal/runtime-lifecycle",
 	}) {
 		t.Fatalf("status=%d paths=%v body=%s", rec.Code, tunnel.paths, rec.Body.String())
 	}
@@ -1290,8 +1296,8 @@ func TestResumeRemoteSessionRefreshesCredentialsFromSavedInput(t *testing.T) {
 		&routeSessionManagerProvider{manager: manager}, resumeSettingsCreator{},
 		controllers.WithSessionRouteRepository(&deletionRouteRepo{route: &repositories.SessionRoute{
 			SessionID: "public-id", RemoteSessionID: "remote-id", ManagerID: "manager-a",
-			Transport: repositories.SessionRouteTransportDirectRuntime,
-			UserID:    "user-1", Scope: string(entities.ScopeUser), Status: "suspended",
+			Transport: repositories.SessionRouteTransportDirectRuntime, Generation: 2,
+			UserID: "user-1", Scope: string(entities.ScopeUser), Status: "suspended",
 		}}),
 		controllers.WithESMControlTunnel(tunnel),
 		controllers.WithSessionRunnerStore(store),
@@ -1302,7 +1308,8 @@ func TestResumeRemoteSessionRefreshesCredentialsFromSavedInput(t *testing.T) {
 		t.Fatal(err)
 	}
 	var got sessionsettings.SessionSettings
-	if err := json.Unmarshal(tunnel.body, &got); err != nil {
+	require.NotContains(t, string(tunnel.body), "fresh-token")
+	if err := json.Unmarshal(tunnel.staged, &got); err != nil {
 		t.Fatal(err)
 	}
 	if got.Env["GITHUB_TOKEN"] != "fresh-token" {
@@ -1530,8 +1537,8 @@ func TestRouteToSuspendedRemoteSessionTransparentlyStartsResume(t *testing.T) {
 	tunnel := &lifecycleTunnel{}
 	routeRepo := &deletionRouteRepo{route: &repositories.SessionRoute{
 		SessionID: "public-id", RemoteSessionID: "remote-id", ManagerID: "manager-a",
-		Transport: repositories.SessionRouteTransportDirectRuntime,
-		UserID:    "user-1", Scope: string(entities.ScopeUser), Status: "suspended",
+		Transport: repositories.SessionRouteTransportDirectRuntime, Generation: 1,
+		UserID: "user-1", Scope: string(entities.ScopeUser), Status: "suspended",
 	}}
 	var statusWhenResumeSent string
 	tunnel.onDo = func() { statusWhenResumeSent = routeRepo.route.Status }
@@ -1548,7 +1555,7 @@ func TestRouteToSuspendedRemoteSessionTransparentlyStartsResume(t *testing.T) {
 	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") != "2" {
 		t.Fatalf("status=%d retry-after=%q body=%s", rec.Code, rec.Header().Get("Retry-After"), rec.Body.String())
 	}
-	if tunnel.path != "/api/v1/sessions/remote-id/resume" || !strings.Contains(rec.Body.String(), `"code":"session_resuming"`) {
+	if tunnel.path != "/internal/runtime-lifecycle" || !strings.Contains(rec.Body.String(), `"code":"session_resuming"`) {
 		t.Fatalf("resume path=%q body=%s", tunnel.path, rec.Body.String())
 	}
 	if routeRepo.route.Status != "resuming" {

@@ -24,12 +24,12 @@ func TestSessionGrant(t *testing.T) {
 	check := func(actor *apitest.Client, method, path string, body any, codes ...int) {
 		t.Helper()
 		if err := actor.Do(t.Context(), method, path, body, nil, codes...); err != nil {
-			t.Fatalf("%s %s expected %v", method, path, codes)
+			t.Fatal(err)
 		}
 	}
 	check(generic, http.MethodPost, "/start?dry_run=true", input, 403)
 	check(generic, http.MethodGet, "/search", nil, 403)
-	check(generic, http.MethodGet, "/admin/usage", nil, 403)
+	check(generic, http.MethodGet, "/admin/session-usage/dashboard", nil, 403)
 	check(generic, http.MethodPost, "/acp", map[string]any{"id": 1, "jsonrpc": "2.0", "method": "initialize"}, 403)
 	starter, _ := userFileToken(t, owner, "", "session:start", "session_pool:use", "session_profile:read", "credentials:use")
 	var started searchSession

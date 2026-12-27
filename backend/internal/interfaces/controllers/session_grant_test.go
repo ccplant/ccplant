@@ -1,9 +1,15 @@
 package controllers
 
 import (
+	"github.com/alicebob/miniredis/v2"
+	"github.com/redis/go-redis/v9"
+	esm "github.com/takutakahashi/agentapi-proxy/internal/core/esmcontrol"
+	queue "github.com/takutakahashi/agentapi-proxy/internal/infrastructure/esmcontrol"
+	"github.com/takutakahashi/agentapi-proxy/internal/usecases/ports/repositories"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/labstack/echo/v4"
 	"github.com/stretchr/testify/require"
@@ -39,4 +45,31 @@ func TestSessionGrantBinding(t *testing.T) {
 	_, ok = grantSession(c, op, target)
 	require.False(t, ok)
 	require.ErrorIs(t, (&ACPController{}).HandleTrustedSessionSSE(c), echo.ErrForbidden)
+}
+
+func TestSessionGrantLifecycleDelivery(t *testing.T) {
+	r := &repositories.SessionRoute{SessionID: "public", RemoteSessionID: "runner", Status: "resuming", Generation: 2}
+	client := redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+	store := queue.NewRedisStore(client)
+	c := &SessionRuntimeController{routes: &runtimeRouteRepo{route: r}, store: store}
+	clear, err := queue.NewTunnel(store).StageResume(t.Context(), "public", "ref", "fixture", []byte(`{"session":{"id":"public"}}`))
+	require.NoError(t, err)
+	defer clear()
+	req := httptest.NewRequest("GET", "/", nil)
+	req.Header.Set("Authorization", "Bearer fixture")
+	grant := runtimeGrant{request: req, generation: 2, allocation: "a"}
+	cmd := esm.Command{Method: "POST", SessionID: "public", ManagerID: "public", RemoteSessionID: "runner", Deadline: time.Now().Add(time.Minute), Path: esm.RuntimeLifecyclePath, Body: []byte(`{"operation":"resume","generation":2,"allocation_id":"a","request_id":"ref"}`)}
+	original := cmd
+	require.True(t, c.prepareLifecycle(t.Context(), grant, r, &cmd))
+	require.Contains(t, string(cmd.Body), "settings")
+	cmd = original
+	stale := grant
+	stale.allocation = "old"
+	require.False(t, c.prepareLifecycle(t.Context(), stale, r, &cmd))
+	stale = grant
+	stale.generation++
+	require.False(t, c.prepareLifecycle(t.Context(), stale, r, &cmd))
+	cmd.Body = []byte(`{"operation":"restart","generation":2,"allocation_id":"a","request_id":"ref","settings":{}}`)
+	require.False(t, c.prepareLifecycle(t.Context(), grant, r, &cmd))
 }

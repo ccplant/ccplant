@@ -3,7 +3,7 @@
 `bash verification/session_grant/verify.sh --mutations` で TLC を実行する。
 `lookup` は認証と対象取得、`waiting` は許可証発行から転送・応答まで、`committed` は対象への作用または情報返却。
 `Invalidate` は一つの条件が取得前または待機中に崩れる場合を列挙する。失効は判定器が失効を観測した時点を指す。
-`Bound` は不一致のまま確定しないこと。14 種類の条件を個別に無効にして反例を確認する。
+`Bound` は不一致のまま確定しないこと。16 種類の条件を個別に無効にして反例を確認する。
 複数ストアのトランザクション、ネットワーク送信後の取り消し、既発行の署名 URL の失効はモデル化しない。
 
 ## 入口と確定処理
@@ -39,3 +39,12 @@
 - 所属は共通の認証キャッシュに従う。期限内は脱退反映が遅れ得る。再認証・再取得が必要な要求では所属を確認できなければ拒否する。処理中の主体は要求のスナップショットで、発行済みストリームをトークン削除時に一括切断しない。
 - 共有の転送前、Runner の待機後・結果確定前は対象を再照合する。旧 route の割当 ID が空でも現在の割当から取得し許可証に固定する。再割当、登録変更、失効は TestSessionSecretAllocationRevokedBeforeRouteRefresh、別要求・別操作は TestSessionGrantBinding で確認する。
 - libsql_resources.go の agentapi_session_routes、agentapi_session_runners、agentapi_session_managers、agentapi_session_allocation_requests 等の専用テーブルを維持する。再起動の設定やテンプレート、状態オブジェクトも既存の保存先を維持する。配送再試行は配送側の責務。
+
+### Direct runtime の制御
+
+直接接続では runnerLifecycle が公開 Session 宛ての逆方向 RPC を発行する。キューに置く RuntimeLifecycle は操作名、要求 ID、世代、割当 ID だけを含む。
+prepareLifecycle は待機後に現行割当を照合し、queue は Manager と Runner の宛先分離、phase は保存済み段階の一致を表す。再起動設定は本人または所属チームが確定した同じ要求 ID の restarting 段階に限り Runner の応答へ展開する。Manager の制御キューには渡さない。
+Runner は自身の ID と世代、期限を検査してエージェントと付随処理を止め、同じ Runner で再開する。休止中も制御接続と Pod は残る。Sandbox や Docker を変更する再起動は別の割当を必要とするため、停止前に拒否する。
+TestSessionGrantLifecycleDelivery、TestRuntimeLifecycleBoundToRunner、api.session.route-state-machine でこの境界を検証する。
+
+再開では StageResume が更新した設定を要求 ID と Session に結び付けて暗号化し、Redis に最長 2 分だけ保持する。処理終了時に削除する。ReadResume は対応する runtime の資格情報で復号し、世代・割当と所有者の照合後に Runner へ返す。TestSessionResumeReference は別の資格情報による取得と削除後の再取得を拒否する。

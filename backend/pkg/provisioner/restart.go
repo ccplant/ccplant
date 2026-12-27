@@ -84,6 +84,13 @@ func authorizeLifecycleCredential(w http.ResponseWriter, r *http.Request) bool {
 }
 
 func (s *Server) authorizeLifecycle(w http.ResponseWriter, r *http.Request) bool {
+	s.mu.RLock()
+	direct := s.activeSettings != nil && s.activeSettings.ParentRuntime != nil && s.activeSettings.ParentRuntime.Enabled
+	s.mu.RUnlock()
+	if direct {
+		http.Error(w, "direct runner lifecycle required", http.StatusForbidden)
+		return false
+	}
 	if !authorizeLifecycleCredential(w, r) {
 		return false
 	}
