@@ -23,3 +23,5 @@ agentapi_schedules 専用テーブルを維持する。Schedule.tla の実行状
 - v36 未満の個人・チームトークンは TestSchedulePermissionVersion で各版の復元を検証する。チーム作成の従来の管理者例外はローカルユーザー認証時のロール確認後に適用する。Preview では永続レコードの版を改変しない。
 - 所属判定は通常の最大5分のキャッシュに従う。既に認証されたリクエストでは主体を固定し、新しい要求と起動時には再評価する。開始確定後の変更は既に送信済みの処理を取り消さない。古い設定版の結果は確定を拒否する。
 - WorkerControlController の claim-due と finalize は従来のヘッダー照合に加え serviceauth.Worker と scheduleWorkerGrant を要求する。ローカル定期処理は HTTP 経由で公開しない。実行トークンによる /start は AdmitStart と begin で検証し、リクエストの起動設定を保存値で置き換える。監査用の作成者はチームの権限根拠にしない。
+
+Preview の TestSlackWorkerAuthorizationBoundary 内で Slack Worker と通常ユーザーからの claim・finalize を拒否する。通常 Worker の直接呼び出しと宛先違いの拒否は TestWorkerClaimsAndFinalizesScheduleJob で隔離検証し、実際の Worker は TestScheduledSessionAdmission で観測する。

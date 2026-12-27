@@ -30,7 +30,16 @@ func TestWorkerClaimsAndFinalizesScheduleJob(t *testing.T) {
 			ReuseSession: true,
 		},
 	}))
-	controller := controllers.NewWorkerControlController(&fakeSessionManager{sessions: map[string]*fakeSession{}}, "secret", "execution-secret", nil, nil).WithScheduleManager(manager)
+	controller := controllers.NewWorkerControlController(&fakeSessionManager{sessions: map[string]*fakeSession{}}, "secret", "execution-secret", nil, nil).WithScheduleManager(manager).WithSlackWorkerToken("slack-fixture")
+	for _, handler := range []echo.HandlerFunc{controller.ClaimDueSchedules, controller.FinalizeSchedule} {
+		for _, credential := range []string{"", "Bearer slack-fixture", "Bearer wrong"} {
+			denied := httptest.NewRequest(http.MethodPost, "/", nil)
+			denied.Header.Set(echo.HeaderAuthorization, credential)
+			recorder := httptest.NewRecorder()
+			require.NoError(t, controller.Authenticate(handler)(echo.New().NewContext(denied, recorder)))
+			require.Equal(t, http.StatusUnauthorized, recorder.Code)
+		}
+	}
 	req := httptest.NewRequest(http.MethodPost, "/internal/worker/schedules/claim-due", nil)
 	req.Header.Set(echo.HeaderAuthorization, "Bearer secret")
 	rec := httptest.NewRecorder()
@@ -64,6 +73,13 @@ func TestWorkerClaimsAndFinalizesScheduleJob(t *testing.T) {
 	req.Header.Set(echo.HeaderAuthorization, "Bearer secret")
 	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
 	ec := echo.New().NewContext(req, httptest.NewRecorder())
+	ec.SetParamNames("id")
+	ec.SetParamValues("another")
+	require.ErrorIs(t, controller.Authenticate(controller.FinalizeSchedule)(ec), echo.ErrConflict)
+	req = httptest.NewRequest(http.MethodPost, "/internal/worker/schedules/schedule-1/finalize", bytes.NewReader(body))
+	req.Header.Set(echo.HeaderAuthorization, "Bearer secret")
+	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+	ec = echo.New().NewContext(req, httptest.NewRecorder())
 	ec.SetParamNames("id")
 	ec.SetParamValues("schedule-1")
 	require.NoError(t, controller.Authenticate(controller.FinalizeSchedule)(ec))
